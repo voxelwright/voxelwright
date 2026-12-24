@@ -102,6 +102,9 @@ export interface Answer extends DisplayOutcome {
   regionHandle?: number
   /** Phase 4C: Returned breakaway support id from `breakawayRegister` (0 if rejected). */
   breakawayId?: number
+  /** All enabled aircraft on a step. Blade phase is radians, clearance is cells below the skid plane
+   * or null when no surface is found within 1024 cells. An empty list clears the last removed aircraft. */
+  rotorcraft?: { id: number; rpm: number; phase: number; damaged: boolean; clearance: number | null; grounded: boolean }[]
   /** Reply to a non-boardable `spawnAttachment` ask (#2541): never sets `spawned`, so boom/ball attachments never enter the living spawn/seat reply queue. */
   attachment?: { handle: number; id: number }
   /** Reply to `wreckerAssemble` (#2541): `ok` indicates whether the core accepted all three bodies and created both joints. */
@@ -117,6 +120,7 @@ type Core = DisplayCore & CoreSubset<
   | 'bodies_words' | 'bodies_count' | 'bodies_tried' | 'bodies_ignite'
   | 'world_edit' | 'world_forget' | 'bodies_release' | 'bodies_throw'
   | 'bodies_burning' | 'bodies_flowing' | 'living_spawn' | 'living_last'
+  | 'enable_rotorcraft' | 'drive_rotorcraft' | 'rotorcraft_telemetry'
   | 'living_motor' | 'living_drive' | 'living_repair' | 'living_pilot'
   | 'living_follow' | 'living_end' | 'living_figure' | 'living_walk'
   | 'living_vanish' | 'living_ways' | 'living_kick' | 'living_down'
@@ -156,6 +160,25 @@ const joints = new Map<number, number>()
 interface WreckerEntry { chassis: number; boom: number; ball: number; hinge: number; rope: number }
 const wreckers = new Map<number, WreckerEntry>()
 const validU32Id = (n: number): boolean => Number.isInteger(n) && n > 0 && n <= 0xffff_ffff
+const rotorcraftIds = new Set<number>()
+function enableRotorcraft(core: Core, id: number): void {
+  if (validU32Id(id) && core.enable_rotorcraft(id) === 1) rotorcraftIds.add(id)
+}
+function readRotorcraft(core: Core): Answer['rotorcraft'] {
+  if (!rotorcraftIds.size) return
+  const snapshot: NonNullable<Answer['rotorcraft']> = []
+  for (const id of rotorcraftIds) {
+    const ptr = core.rotorcraft_telemetry(id)
+    if (!ptr) {
+      rotorcraftIds.delete(id)
+      continue
+    }
+    // The next read reuses the same five floats.
+    const v = wasmView(Float32Array, core.memory, ptr, 5)
+    snapshot.push({ id, rpm: v[0], phase: v[1], damaged: v[2] !== 0, clearance: v[3] < 0 ? null : v[3], grounded: v[4] !== 0 })
+  }
+  return snapshot
+}
 const readWreckerAnchors = (core: Core, handle: number): { handle: number; anchors: readonly [[number, number, number], [number, number, number]] | null } => {
   const rig = wreckers.get(handle)
   if (!rig || !core.wrecker_rope_anchors_world || !core.wrecker_rope_anchors_ptr) return { handle, anchors: null }
@@ -504,6 +527,7 @@ type MoverMessage = Ask
 async function handle(data: MoverMessage, received: number): Promise<void> {
   if (dead) return
   if ('podium' in data) {
+    if (podiumOn !== data.podium) rotorcraftIds.clear()
     podiumOn = data.podium
     rubbleStampInflightId = 0
     const core = await ready
@@ -539,7 +563,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     rubbleStampInflightId = 0
     ready = watched(applyBudget(next).then(loadRoadMarks))
     void prev.then((c) => dropped(c), () => {})
-    branchTargets = []; bayAt = null; if (pendingBay) { pendingBay.onStart?.(); pendingBay.onDone?.(); pendingBay = null } here = Promise.resolve(); joints.clear(); wreckers.clear(); tireTracked.clear()
+    branchTargets = []; bayAt = null; if (pendingBay) { pendingBay.onStart?.(); pendingBay.onDone?.(); pendingBay = null } here = Promise.resolve(); joints.clear(); wreckers.clear(); tireTracked.clear(); rotorcraftIds.clear()
     return
   }
   if ('bayReady' in data) {
@@ -620,7 +644,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       lappedAt = now
       lappedSupport = supportMs
     }
-    if (action.kind === 'forget') { clearDisplayChecks(); rubbleStampInflightId = 0; branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); wreckers.clear(); tireTracked.clear(); core.world_forget(); applyPagedConfig(core); return }
+    if (action.kind === 'forget') { clearDisplayChecks(); rubbleStampInflightId = 0; branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); wreckers.clear(); tireTracked.clear(); rotorcraftIds.clear(); core.world_forget(); applyPagedConfig(core); return }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
       // Every drive says whether boost is held (a drive without it means off, as in world.mjs); rain wetness is owned
@@ -637,6 +661,11 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     if (ask.vanish !== undefined) { tireTracked.delete(ask.vanish); core.living_vanish(ask.vanish) }
     const motor = (id: number, numbers: Float32Array) => tellMotor(core, id, numbers)
     if (ask.motor) motor(ask.motor.id, ask.motor.numbers)
+    if (ask.enableRotorcraft !== undefined) enableRotorcraft(core, ask.enableRotorcraft)
+    if (ask.driveRotorcraft) {
+      const { id, collective, forward, lateral, yaw } = ask.driveRotorcraft
+      if (validU32Id(id)) core.drive_rotorcraft(id, collective, forward, lateral, yaw)
+    }
     if (ask.pilot) {
       const line = ask.pilot.line
       if (line?.length) wasmView(Float32Array, core.memory, core.edits_room(line.length), line.length).set(line)
@@ -803,7 +832,8 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       const n = core.living_spawn(size[0], size[1], size[2], low[0], low[1], low[2], take ? 1 : 0), at = core.bodies_words()
       const words = wasmView(Uint32Array, core.memory, at, n).slice(), spawned = core.living_last()
       if (spawned) {
-        tellMotor(core, spawned, motor)
+        const fitted = tellMotor(core, spawned, motor)
+        if (fitted && action.value.rotorcraft === true) enableRotorcraft(core, spawned)
         tellMass(core, spawned, mass)
       }
       reply({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, spawned })
@@ -900,6 +930,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     const droppedSeconds = isStep ? core.bodies_last_dropped_dt?.() : undefined
     const simDt = isStep ? core.bodies_last_pose_dt?.() : undefined
     const steps = isStep ? core.bodies_last_steps?.() : undefined
+    const rotorcraft = isStep ? readRotorcraft(core) : undefined
     const ploughed = ploughedBy(words)
     lap('poseCopyMs')
     const ms = performance.now() - t0, bodies = core.bodies_count(), tried = core.bodies_tried()
@@ -947,7 +978,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       const work = counted && core.bodies_step_stats ? readStepWork(core.memory, core.bodies_step_stats()) : undefined
       stages = { ...laps, ...(work ? { work } : {}), sectorBuilds: ((core.bodies_sector_builds?.() ?? 0) - buildsFrom) >>> 0, grownBytes: core.memory.buffer.byteLength - memoryFrom, ...spin() }
     }
-    reply({ words, ...(ploughed ? { ploughed } : {}), ms, bodies, tried, released, repaired, ...(tires ? { tires } : {}), ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, ...(droppedSeconds ? { droppedSeconds } : {}), simDt, steps, drawMoves, poseHorizon } : {}), burning, flowing, wasmBytes, hanging, ...looked, ...(ask.cleave ? { cleft: true as const, cleftCells } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(wreckerAssembled !== undefined ? { wreckerAssembled } : {}), ...(wreckerAnchors !== undefined ? { wreckerAnchors } : {}), ...paged })
+    reply({ words, ...(ploughed ? { ploughed } : {}), ms, bodies, tried, released, repaired, ...(tires ? { tires } : {}), ...(rotorcraft ? { rotorcraft } : {}), ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, ...(droppedSeconds ? { droppedSeconds } : {}), simDt, steps, drawMoves, poseHorizon } : {}), burning, flowing, wasmBytes, hanging, ...looked, ...(ask.cleave ? { cleft: true as const, cleftCells } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(wreckerAssembled !== undefined ? { wreckerAssembled } : {}), ...(wreckerAnchors !== undefined ? { wreckerAnchors } : {}), ...paged })
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined
