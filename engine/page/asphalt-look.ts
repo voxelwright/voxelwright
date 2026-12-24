@@ -416,6 +416,12 @@ const asphWetStyleC: bool = ${styleC ? 'true' : 'false'};
 // look sets it; a world without surveyed streets has no such look, and leaves it at 1.
 var<private> asphGrit: f32 = 1.0;
 
+// A pool of a depth (0 to 1) over the stones here: the tall ones stand out of its rim, so it ends in broken water and not in a line.
+fn asphPool(depth: f32) -> f32 {
+  let stone = 0.72 * clamp((asphGrit - 0.70) / 1.05, 0.0, 1.0);
+  return smoothstep(stone - 0.06, stone + 0.26, depth) * smoothstep(0.0, 0.16, depth);
+}
+
 // 0..1: how much of the wet-night mirror a top face takes (asphalt only, soaked, at night).
 fn asphWetNight(stuff: u32, localWet: f32, day: f32) -> f32 {
   var w = 0.0;

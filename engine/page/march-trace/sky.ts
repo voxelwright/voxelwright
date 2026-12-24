@@ -168,32 +168,40 @@ fn rainWets(p: vec3f, level: u32, packed: u32, wet: f32) -> bool {
   return false;
 }
 
-// The trace and its roughness classifier must agree on pool edges.
-// Leave exposed binder between the deep spots in a soaked street.
-fn puddleCover(p: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
+// How high water stands: 0 where it starts to, below that a film that thins to damp stone. On a surveyed road it follows the
+// ground (retention: wheel paths, dips and patches, less the slope that sheds it, core/src/road.rs) and the gutter, and only
+// a little noise, the unevenness the survey is too coarse for.
+fn waterStand(p: vec3f, n: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
   let low = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
   let mid = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw);
-  // A pool ends where the road rises out of it, within a hand's width: a soft edge made the whole street one dull mirror.
-  let lip = noise2(p.xz * 0.37 + shadeExtra.patRipple.zw);
-  let field = low * 0.68 + mid * 0.32 + (lip - 0.5) * 0.05 + retention;
-  let bias = select(0.0, 0.12, stuff == 6u && shadeExtra.skyReflect.w > 0.0);
-  let edge = 0.56 - 0.12 * wet;
-  let depth = smoothstep(edge, edge + 0.022, field - bias);
-  return depth * smoothstep(0.04, 0.26, wet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
+  let road = stuff == 6u && shadeExtra.skyReflect.w > 0.0;
+  let noise = low * 0.68 + mid * 0.32;
+  // On a steep street rain does not stand, but it does not leave either: it runs down it as a film, deepest where the ground is.
+  let grade = dot(n.xz, n.xz) / max(n.y * n.y, 0.01);
+  let shed = 0.24 * grade / (0.0036 + grade);
+  let rag = noise2(p.xz * 0.23 + shadeExtra.patWet.xy) - 0.5;
+  let field = select(noise + retention, 0.40 + 0.75 * (noise - 0.5) + 0.16 * rag + 1.3 * (retention + shed) + 0.22 * roadGutter - 0.35 * shed, road);
+  return field - (0.52 - 0.16 * wet);
+}
+// The trace and its roughness classifier must agree on where water stands.
+fn puddleCover(p: vec3f, n: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
+  return smoothstep(0.0, 0.12 + 0.04 * wet, waterStand(p, n, stuff, retention, wet)) * smoothstep(0.04, 0.26, wet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
 }
 
-struct WetPuddle { localWet: f32, puddle: f32, rippleN: vec3f }
+// film: 0 where the stones are only damp, 1 where water covers all between them.
+struct WetPuddle { localWet: f32, puddle: f32, rippleN: vec3f, film: f32 }
 
 // Evaluates physically dry rain shadows, world-locked puddles, and animated concentric raindrop ripples on faceIdx == 3.
 fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, localWet: f32, wide: f32, retention: f32) -> WetPuddle {
-  var res = WetPuddle(0.0, 0.0, n);
+  var res = WetPuddle(0.0, 0.0, n, 1.0);
   let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
   if (g.weather.y > 0.01 && n.y > 0.5 && canWet) {
     if (localWet > 0.01) {
-      let puddle = puddleCover(p, stuff, retention, localWet);
+      let stand = waterStand(p, n, stuff, retention, localWet);
+      let puddle = smoothstep(0.0, 0.12 + 0.04 * localWet, stand) * smoothstep(0.04, 0.26, localWet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
       var outN = n;
       let microWet = (vec2f(noise2(p.xz * 0.23 + shadeExtra.patWet.xy), noise2(p.zx * 0.29 + shadeExtra.patWet.zw)) - vec2f(0.5))
-        * (0.024 * localWet * (1.0 - puddle * 0.85));
+        * (0.030 * localWet * (1.0 - puddle * 0.65));
       outN = vec3f(outN.x + microWet.x, outN.y, outN.z + microWet.y);
       if (shadeExtra.skyReflect.w >= 0.0 && g.weather.x > 0.01 && puddle > 0.04 && localWet > 0.08 && wide > 0.65) {
         let ripFade = smoothstep(0.65, 2.2, wide) * puddle * min(g.weather.x, localWet);
@@ -222,9 +230,9 @@ fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, localWet: f32, wid
           * (1.0 - age1) * smoothstep(0.0, 0.08, age1) * (1.0 - smoothstep(0.14, 0.32, dist1));
 
         let ripGrad = (off0 / max(dist0, 1e-4)) * wave0 + (off1 / max(dist1, 1e-4)) * wave1 * 0.75;
-        outN = vec3f(outN.x + ripGrad.x * 0.068 * ripFade, outN.y, outN.z + ripGrad.y * 0.068 * ripFade);
+        outN = vec3f(outN.x + ripGrad.x * 0.13 * ripFade, outN.y, outN.z + ripGrad.y * 0.13 * ripFade);
       }
-      res = WetPuddle(localWet, puddle, normalize(outN));
+      res = WetPuddle(localWet, puddle, normalize(outN), smoothstep(-0.26, 0.02, stand));
     }
   }
   return res;

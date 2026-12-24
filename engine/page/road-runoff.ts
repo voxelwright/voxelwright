@@ -33,6 +33,8 @@ fn canopyOffset(car: Canopy, pos: vec2f) -> vec2f {
 
 export const ROAD_WATER = /* wgsl */ `
 ${layout}
+// How near the kerb the last looked-up point lies, 0 to 1 over its last half metre: rain off the whole street runs there.
+var<private> roadGutter: f32 = 0.0;
 // x is film, y a parking bay. Fetch from the absolute lattice even
 // between updates and across a camera rebase. Never filter a roof test.
 fn roadWaterAt(p: vec3f) -> vec2f {
@@ -43,6 +45,7 @@ fn roadWaterAt(p: vec3f) -> vec2f {
   let border = min(uv, vec2f(f32(FLOW_SIDE - 1)) - uv);
   let edge = min(border.x, border.y);
   var value = vec2f(wet, 0.0);
+  roadGutter = 0.0;
   if (waterMap.activeMap != 0 && edge > 0.0) {
     let i = vec2i(floor(uv));
     let f = fract(uv);
@@ -52,6 +55,8 @@ fn roadWaterAt(p: vec3f) -> vec2f {
     let d = flowPixel(i + vec2i(1));
     let w = vec4f(a.x,b.x,c.x,d.x);
     let film = select(vec4f(wet), w, w >= vec4f(0.0));
+    let kerb = select(vec4f(0.0), vec4f(1.0), w < vec4f(-0.9));
+    roadGutter = clamp(2.0 * mix(mix(kerb.x, kerb.y, f.x), mix(kerb.z, kerb.w, f.x), f.y), 0.0, 1.0);
     value.x = mix(wet, mix(mix(film.x, film.y, f.x), mix(film.z, film.w, f.x), f.y), smoothstep(0.0, 8.0, edge));
     let index = i32(round(flowPixel(vec2i(floor(uv + 0.5))).w * 127.0)) - 1;
     if (index >= 0 && index < waterMap.count) {

@@ -700,7 +700,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
           let at = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
           let localWet = surfaceWater(at, level, packed, false).x;
           if (localWet > 0.01 && (!checkRainSky || rainWets(at, level, packed, localWet))) {
-            let puddle = puddleCover(p, stuff, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)), localWet);
+            let puddle = puddleCover(p, surfaceNormal(packed, v1.z), stuff, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)), localWet);
             let m = looks.material[stuff];
             let baseR = select(m.rough, min(m.rough, 0.22), polished);
             let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetStreet(packed, stuff, localWet, g.day));
@@ -897,7 +897,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   if (NIGHT && wetNight > 0.0 && shadeExtra.anchorInfo.w < 0.5) {
     let lamp = wetLampHeads(startR, safe, hitR.t, effRough, g.pixel, v1.x);
     let signs = wetLitSigns(startR, safe, hitR.t, effRough, g.pixel);
-    seen += lamp.rgb + signs.rgb;
+    seen += lamp.rgb + signs.rgb * 2.5;
     if (lamp.w >= 0.0) { outReflT = min(outReflT, lamp.w); }
     if (signs.w >= 0.0) { outReflT = min(outReflT, signs.w); }
   }

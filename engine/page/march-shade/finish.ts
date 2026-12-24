@@ -486,7 +486,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind);
       if (glassStock(hit.kind)) { mirror = 0.0; }
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
-      var wp = WetPuddle(0.0, 0.0, n);
+      var wp = WetPuddle(0.0, 0.0, n, 1.0);
       // Style C night on wet streets. Zero by day or with the style off.
       var wetNight = 0.0;
       var effRough = lp.rough;
@@ -531,13 +531,17 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
               // The surveyed road has already absorbed its water in roadLayer.
               ${world.options.surveyedWalls ? 'if (stuff != 6u) ' : ''}{ own *= asphWetAlbedo(packed, wp.localWet, wp.puddle); }
               wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
-              effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
-              let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
+              if (stuff == 6u) { wp.puddle = asphPool(wp.puddle); }
+              let thin = select(1.0, wp.film, stuff == 6u);
+              effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight) + 0.14 * wetNight * (1.0 - thin);
+              let wetMirror = (wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight)) * mix(0.60, 1.0, thin);
               let grit = select(1.0, mix(asphGrit, 1.0, wp.puddle), stuff == 6u);
-              mirror = max(mirror, wetMirror * grit);
-              own *= mix(1.0, 0.45 + 0.55 * min(grit, 2.2), wetNight);
+              mirror = max(mirror, wetMirror * grit * select(1.0, markSheen, stuff == 6u));
+              // Where a lamp lies on the film each wet stone flashes and the binder between them is black; where none does the road is calm.
+              let flash = smoothstep(0.03, 0.30, dot(own, vec3f(0.2126, 0.7152, 0.0722)));
+              own *= mix(1.0, (0.45 + 0.55 * pow(min(grit, 1.75), 1.0 + 1.2 * flash)) * mix(0.85, 1.0, thin), wetNight);
               // A soaked slab is darker and cooler than the lamp over it, like the road beside it.
-              if (asphWetPaving(packed)) { own *= mix(vec3f(1.0), vec3f(0.58, 0.66, 0.80), wetNight); }
+              if (asphWetPaving(packed)) { own *= mix(vec3f(1.0), vec3f(0.42, 0.50, 0.62), wetNight); }
               ${world.options.surveyedWalls ? `if (stuff == 6u && markFinish.coating > 0.0) {
                 let film = coatingFilm(markFinish.coating, wp.localWet, wp.puddle);
                 own *= film.x;
@@ -654,7 +658,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (NIGHT && wetNight > 0.0 && shadeExtra.anchorInfo.w < 0.5) {
             let lamp = wetLampHeads(startR, safeDir, farHit.t, effRough, g.pixel, hit.t);
             let signs = wetLitSigns(startR, safeDir, farHit.t, effRough, g.pixel);
-            seen += lamp.rgb + signs.rgb;
+            seen += lamp.rgb + signs.rgb * 2.5;
             reflT = select(max(lamp.w, signs.w), min(lamp.w, signs.w), lamp.w >= 0.0 && signs.w >= 0.0);
           }
         }

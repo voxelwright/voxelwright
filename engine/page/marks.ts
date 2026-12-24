@@ -223,6 +223,8 @@ var<private> markStop: f32;
 // anti-aliased reflector rims and housings, independently of lens retroreflection.
 var<private> markProtected: f32 = 1.0;
 var<private> markFinish: MarkFinish = MarkFinish(0.0, 1.0, 0.8, 0.0, 0.0, 0.0);
+// How well the road's own surface holds a film of rain: polished wheel paths, tar and new black top shine, old open stone does not.
+var<private> markSheen: f32 = 1.0;
 // The share of [lo, hi] a box of half-width w round x covers.
 fn markBand(x: f32, lo: f32, hi: f32, w: f32) -> f32 { return clamp((min(hi, x + w) - max(lo, x - w)) / (2.0 * w), 0.0, 1.0); }
 // The same for a band either side of a line, lo to hi from it.
@@ -302,6 +304,7 @@ fn markLines(col: vec4f, skin: ptr<function, vec3f>, slot: u32, d: f32, w: f32, 
 const MARK_CROSSINGS_LAZY: bool = ${MARK_CROSSINGS_LAZY ? 'true' : 'false'};
 fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool) -> vec4f {
   markStop = 0.0;
+  markSheen = 1.0;
   markProtected = 0.0;
   markFinish = MarkFinish(0.0, 1.0, 0.8, 0.0, 0.0, 0.0);
   let ro = eye / ROAD_UNIT;
@@ -585,6 +588,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     tar = max(tar, markBoth(hand, 0.0, 0.38 + 0.23 * blot, cutWide));
   }
   let barePolish = skin.y;
+  markSheen = mix(mix((1.0 - 0.35 * age) * (1.0 + 0.9 * clamp(rut, 0.0, 1.0)), 1.35, repaired), 2.0, tar);
   c = mix(c, vec4f(0.017, 0.017, 0.019, 0.0), tar * 0.92);
   skin = mix(skin, vec3f(0.36, 1.0, 0.0), tar * 0.92);
   var abrasion = 0.0;
