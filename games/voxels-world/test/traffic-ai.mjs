@@ -304,6 +304,8 @@ async function runHeadlessStreet(opts, fn) {
     st.frame(0.05, view)
     await settled()
     st.frame(0.05, view)
+    // (That frame takes the map in, but for a few milliseconds by the clock: a busy machine needs more frames, in which no time goes by in the street.)
+    for (const late = performance.now() + 20_000; !(st.ready && st.debug.heldSquares.length) && performance.now() < late; ) { st.frame(0, view); await new Promise((r) => setTimeout(r, 5)) }
 
     const ctx = {
       st,

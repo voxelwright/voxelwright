@@ -727,17 +727,23 @@ console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 ite
       onCrash: (info) => crashes.push(info),
     })
     const view = { eye: [500, 80, 500], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
-    st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
-    st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
+    /** Goes on until something is there, however long a busy machine takes over it; no time goes by in the street. */
+    const until = async (there) => {
+      const late = performance.now() + 20_000
+      for (;;) {
+        const got = there()
+        if (got || performance.now() > late) return got
+        st.frame(0, view)
+        await new Promise((r) => setTimeout(r, 5))
+      }
+    }
     st.frame(0.05, view)
     // Blast behind car 1 wakes it as an unmounted thrown car (`id=99`, `ridden: false`), which strikes car 2 ahead (#411 item 3).
-    const thrown = st.spawnEmergency({ roadKey: '7001/1/2', s: 200, siren: false })
+    const thrown = await until(() => st.spawnEmergency({ roadKey: '7001/1/2', s: 200, siren: false }))
     assert.ok(thrown, 'spawned blast-thrown car')
     shocks.push({ at: [260, 41, 516.5], radius: 20, t: clk })
     clk += 0.05; st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 20))
+    await until(() => wokenNpc)
     const struck = st.spawnEmergency({ roadKey: '7001/1/2', s: 280, siren: false })
     assert.ok(wokenNpc && struck, 'woke thrown NPC car and spawned target ahead')
     for (let i = 0; i < 20 && !crashes.some((c) => c.ridden === false); i++) {

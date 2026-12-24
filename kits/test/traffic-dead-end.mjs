@@ -146,7 +146,7 @@ async function runVallejoStreet({ square, rain = 0.85 }, fn) {
   globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
   globalThis.matchMedia = () => ({ matches: false })
   globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
-  globalThis.fetch = async (url) => {
+  const answer = async (url) => {
     const s = String(url)
     if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '551.7_4183.5': { path: 'sq.json' } } }), { status: 200 })
     if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(square), { status: 200 })
@@ -156,7 +156,15 @@ async function runVallejoStreet({ square, rain = 0.85 }, fn) {
     if (s.endsWith('cars/van.json')) return new Response(JSON.stringify(van), { status: 200 })
     return new Response('{}', { status: 404 })
   }
-
+  /** Files asked for and not read yet. */
+  let unread = 0
+  globalThis.fetch = async (url) => {
+    unread++
+    const got = await answer(url), read = got.json.bind(got)
+    if (!got.ok) unread--
+    else got.json = async () => { try { return await read() } finally { unread-- } }
+    return got
+  }
   let clockSec = 1000
   const noopPieces = {
     add: () => ({
@@ -205,11 +213,18 @@ async function runVallejoStreet({ square, rain = 0.85 }, fn) {
       up: [0, 1, 0],
       tanHalf: 0.9,
     }
-    st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
-    st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
-    st.frame(0.05, view)
+    // The street reads its files and takes the map in over some frames, by the clock. Until its first cars are all there no time goes by in it:
+    // on a slow machine they came after a check had set its dice, were given others, and jammed.
+    const late = performance.now() + 20_000
+    for (let cars = 0, same = 0; same < 5; ) {
+      st.frame(0, view)
+      await new Promise((r) => setTimeout(r, 5))
+      const now = st.snapshot(517400, 664180, 9000).filter((a) => a.kind === 'traffic').length
+      same = now && now === cars && !unread ? same + 1 : 0
+      cars = now
+      if (performance.now() > late) throw Error(`after 20 s the street has ${cars} cars and ${unread} files to read`)
+    }
+    for (let i = 0; i < 3; i++) st.frame(0.05, view)
 
     const step = (dt = 0.05) => {
       clockSec += dt
