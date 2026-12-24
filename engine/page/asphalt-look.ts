@@ -543,8 +543,9 @@ fn finishRoad(base: vec3f, rough: f32, normal: vec3f, p: vec3f, rd: vec3f, hit: 
   }
   let layer = roadLayer(look.albedo, look.rough, water, p, saturate(dot(look.n, -rd)),
     1.0 - smoothstep(0.12, 0.55, dot(look.n, g.sun)), hit.out < 0.0, binder);
-  // Soaked binder gives back little of a lamp's light but the glint on it: by night the road is near black and faintly blue.
-  let night = select(0.0, water.x * (1.0 - smoothstep(${f(ASPHALT.styleWetNightFrom)}, ${f(ASPHALT.styleWetNightTo)}, g.day)) * (1.0 - marking01(look.albedo)), asphStyleC);
+  // Soaked binder gives back little of a lamp's light but the glint on it: by night the road is near black and faintly blue. Paint
+  // of any shade keeps its colour, and so does the course a crater lays bare.
+  let night = select(0.0, water.x * (1.0 - smoothstep(${f(ASPHALT.styleWetNightFrom)}, ${f(ASPHALT.styleWetNightTo)}, g.day)) * (1.0 - max(marking01(look.albedo), max(markProtected, markFinish.beads))), asphStyleC && hit.out >= 0.0);
   return RoadSkin(layer.albedo * mix(vec3f(1.0), vec3f(${ASPHALT.styleWetNightTint.join(', ')}), night), look.n, layer.roughness, layer.glint);
 }
 `
