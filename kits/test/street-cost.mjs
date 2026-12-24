@@ -21,15 +21,15 @@ if (AGAINST) {
   const best = {}, hashes = {}
   for (let k = 0; k < Number(arg('rounds', 2)); k++) for (const [name, root] of [['other', resolve(AGAINST)], ['this', HERE]]) for (const r of run(root)) {
     const key = `${r.seed} ${r.how}`
-    ;(hashes[key] ??= new Set()).add(r.hash)
+    ;((hashes[key] ??= {})[name] ??= new Set()).add(r.hash)
     const b = (best[key] ??= {})[name]
     if (!b || r.ms < b.ms) best[key][name] = r
   }
   let same = true
   for (const [key, { other, this: mine }] of Object.entries(best)) {
-    const equal = hashes[key].size === 1
+    const { other: theirs, this: ours } = hashes[key], repeats = theirs.size === 1 && ours.size === 1, equal = repeats && [...theirs][0] === [...ours][0]
     same &&= equal
-    console.log(`${equal ? 'ok  ' : 'FAIL'} seed ${key}: ${other.ms.toFixed(3)} -> ${mine.ms.toFixed(3)} ms a step (cars ${other.street.toFixed(3)} -> ${mine.street.toFixed(3)}, walkers ${other.folk.toFixed(3)} -> ${mine.folk.toFixed(3)}); ${mine.cars} cars, ${mine.people} people; ${equal ? 'the same to the last bit' : 'THEY DO NOT DO THE SAME'}`)
+    console.log(`${equal ? 'ok  ' : 'FAIL'} seed ${key}: ${other.ms.toFixed(3)} -> ${mine.ms.toFixed(3)} ms a step (cars ${other.street.toFixed(3)} -> ${mine.street.toFixed(3)}, walkers ${other.folk.toFixed(3)} -> ${mine.folk.toFixed(3)}); ${mine.cars} cars, ${mine.people} people; ${equal ? 'the same to the last bit' : repeats ? 'THEY DO NOT DO THE SAME' : `ONE CHECKOUT DOES NOT REPEAT ITSELF (${theirs.size} and ${ours.size} ways)`}`)
   }
   process.exit(same ? 0 : 1)
 }
@@ -85,6 +85,9 @@ const loaded = countReads(), wall = performance.now.bind(performance)
 async function play(seed, how) {
   const core = city(), driving = how === 'driving', shocks = []
   let clock = 1000 + seed * 37, at = 0, sim = 0
+  // The page's clock goes by the steps from the start: what is done by the milliseconds (the map taken in, the shops set out so many
+  // a frame, the street's own waits) is then the same on every run and every machine.
+  performance.now = () => sim * 1000 + 1e6
   const spot = (off) => { const x = FROM[0] + WAY[0] * at - WAY[1] * off, z = FROM[1] + WAY[1] * at + WAY[0] * off; return [x, core.feet_at(Math.round(x), Math.round(z)), z] }
   // On foot along the shops, 6 m from the middle of the street; in the car down its middle.
   const speed = driving ? 95 : 22, side = driving ? -16 : 62, car = { id: 9001, alive: true, size: [47, 15, 19], state: { speed: driving ? speed : 0, horizontalSpeed: driving ? speed : 0, go: driving ? 1 : 0 }, motor: { front: 0 }, controls: 'drive' }
@@ -111,11 +114,12 @@ async function play(seed, how) {
   for (let i = 0; i < 3; i++) { st.frame(DT, view); await loaded() }
   await mapIn(st, view)
   await st.macro.load()
+  // The whole map round here before the first step, not as much of it as the disk was in time for.
+  for (let held = -1, still = 0; still < 8; ) { sim += DT; st.frame(0, view); await loaded(); const n = st.debug.heldSquares.length; still = n === held ? still + 1 : 0; held = n }
   for (let i = 0; i < 40; i++) { shops.frame(view); await new Promise((r) => setTimeout(r, 1)) }
+  for (let i = 0; i < 4000 && (i < 60 || !shops.built); i++) { sim += DT; clock += DT; shops.frame(view) }
   for (const c of st.snapshot(...FROM, 1e5)) if (c.kind === 'traffic') st.remove(c.id)
   st.rng = seed
-  // From here the street's own clock goes by the steps: what it does by the milliseconds is the same on every machine.
-  performance.now = () => sim * 1000 + 1e6
   const hash = createHash('sha256'), put = (...v) => hash.update(new Float64Array(v.map((n) => n ?? -1)))
   let street_ = 0, folk = 0, counted = 0, cars = 0, people = 0
   const WARM = 300
