@@ -187,7 +187,7 @@ for (const fps of [30, 60]) {
     const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
     const sys = living({
       body: () => null, person: () => false, kind: () => 0, wake() {}, hud,
-      input: { ...input, held: (code) => is.held.has(code), push: (layer) => { if (layer.name === 'beside') is.beside = layer.key; if (layer.name !== 'mounted') return () => {}; is.key = layer.key; return () => { is.keptHeld = Boolean(layer.keepHeld) } } },
+      input: { ...input, held: (code) => is.held.has(code), push: (layer) => { if (layer.name === 'beside') is.beside = layer.key; if (layer.name !== 'mounted') return () => {}; is.key = layer.key; is.cameHeld = Boolean(layer.keepHeld); return () => { is.keptHeld = Boolean(layer.keepHeld) } } },
       send: (ask) => {
         if (ask.drive) is.drives.push(ask.drive)
         if (!ask.spawn) return
@@ -206,9 +206,18 @@ for (const fps of [30, 60]) {
       ground: () => 0, made: () => [], pose, seat: true,
     })
     const thing = await sys.spawn(car([0, 0, 0]))
-    sys.mount(thing)
+    sys.mount(thing, hooks.held ? { keepHeld: true } : undefined)
     thing.state = { id: 40, speed: 0, horizontalSpeed: 0, feet: 4, touches: 0, frame: [0, 0, 1], roadPulse: 0 }
     return { is, sys, thing, go: (speed, sideways = 0) => { thing.state.speed = speed; thing.state.horizontalSpeed = Math.hypot(speed, sideways) } }
+  }
+  // #2590: whoever gets in with forward held drives off with it. The seat's own keys and the walker's both let it be, for that time only.
+  for (const held of [true, false]) {
+    const { is, sys } = await wheel({ held }), told = is.ridden.at(-1), came = is.cameHeld
+    sys.mount(null)
+    let mode = null, kept = null
+    const me = person({ send() {}, wake() {}, own: false, kind: () => 0, input: { ...input, push: (layer) => { mode = layer; return () => { kept = Boolean(mode.keepHeld) } } }, hud, pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
+    me.walk(true); me.walk(false, false, undefined, held)
+    check(came === held && told[0] && told[1] === held && is.keptHeld === false && kept === held, `keys held as they get in are ${held ? 'kept' : 'dropped'}`)
   }
   for (const [name, speed, sideways] of [['rolling forward', 60, 0], ['rolling back', -40, 0], ['sliding sideways', 0, 24]]) {
     const { is, sys, thing, go } = await wheel()

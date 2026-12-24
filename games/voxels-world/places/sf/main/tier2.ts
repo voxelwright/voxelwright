@@ -544,7 +544,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
     getResetInProgress: () => worldUi.resetInProgress, wakeBodies: () => { if (!far) wake() }, dead: () => playerHealth.health === 0,
     getAlive: () => alive, getTelemetry: () => worldUi.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
-    arms: () => combatSpells?.arms() ?? null, carWay: () => carEntry?.told, carLands: () => carEntry?.landsAt,
+    arms: () => combatSpells?.arms() ?? null, carWay: () => carEntry?.told, carLands: () => carEntry?.landsAt, settling: () => carEntry?.settling ?? null,
     tripping: () => { const at = mapNav?.entryCtrl?.state; return at === 'going' || at === 'leaving' },
     onFoot: (event) => {
       pipelines.ears?.environment.feet(event)
@@ -898,6 +898,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     moverWorker: () => moverBridge.moverWorker,
     moverAge: () => moverBridge.moverAge,
     beforeStunts(dt, reset) {
+      carEntry?.settle(dt)
       const interrupted = reset || !!cs.rewind && cs.rewind.state !== 'live'
       playFeat?.roam?.frame(dt, interrupted)
       playFeat?.delivery?.ctrl?.northBeach?.beforeStunts(dt, interrupted)
