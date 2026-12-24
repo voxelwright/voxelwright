@@ -3,6 +3,8 @@ use super::super::*;
 use super::surface::{about, qmul, ray};
 use super::{FRONTS, HOLD, Live};
 
+mod rotorcraft;
+
 /// State unique to flying or hovering living bodies (brooms, helicopters, boats/hovercraft, flying walkers).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FlyerState {
@@ -12,6 +14,8 @@ pub struct FlyerState {
     pub lift: f32,
     /// Whether the flyer is airborne (engine carrying weight) rather than parked on the ground.
     pub aloft: bool,
+    /// Explicitly enabled on a pure flyer. Motor retunes keep the running rotor.
+    rotorcraft: Option<rotorcraft::Rotorcraft>,
     /// Remaining barrel-roll angle to turn through (radians).
     pub(super) rolling: f32,
     /// Accumulated barrel-roll angle turned so far (radians).
@@ -21,7 +25,7 @@ pub struct FlyerState {
 impl FlyerState {
     #[inline]
     pub fn new(hover: f32, lift: f32) -> Self {
-        Self { hover, lift, aloft: false, rolling: 0.0, rolled: 0.0 }
+        Self { hover, lift, ..Self::default() }
     }
 
     /// Updates flight capabilities in place while preserving live `aloft`/`rolling`/`rolled` state (#1497).
@@ -204,6 +208,16 @@ pub(super) fn step_flyer(live: &mut Live, fl: &mut FlyerState, b: &mut Body, gro
     } else {
         [live.heading.cos(), 0.0, live.heading.sin()]
     };
+    if let Some(rotor) = &mut fl.rotorcraft {
+        live.hop = false;
+        fl.rolling = 0.0;
+        fl.rolled = 0.0;
+        live.heading = flat[2].atan2(flat[0]);
+        // Discard expired axes together so a later three-axis drive cannot revive stale lateral input.
+        [live.rise, live.go, live.side, live.turn] = [rise, go, side, turning];
+        rotor.step(b, live, flat, fl.lift, &mut fl.aloft, ground, o, h);
+        return;
+    }
     let touching = b.apart < 0.05;
     // Update aloft flag before upright attitude so nose/bank and heading match.
     if fl.can_fly() {
