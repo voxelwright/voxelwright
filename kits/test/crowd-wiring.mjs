@@ -509,6 +509,21 @@ console.log('4. street.ts WASM panic flow fields & divergent blast roles (flee/s
   })
 }
 
+// The ground round a crash is read a tile a step: all at once, it held the frame of the crash up for 13 ms (#2590).
+{
+  const plain = await freshCore(), cx = 700, cz = 4070, at = [cx + 420, plain.feet_at(cx + 420, cz), cz], shocks = [], reads = []
+  let now = 0, laid = 0
+  const core = { ...plain, nav_bake_area: (...a) => { const n = plain.nav_bake_area(...a); now += n; return n }, nav_flow_build: () => { laid++; return plain.nav_flow_build() } }
+  await runStreetWasm(core, { cx, cz, shocks }, async ({ stepFolk, getClock }) => {
+    stepFolk(0.05)
+    shocks.push({ at, radius: 14, t: getClock() })
+    for (let i = 0; i < 40; i++) { now = 0; stepFolk(0.05); reads.push(now) }
+  })
+  const all = reads.reduce((a, b) => a + b, 0)
+  check(all >= 9 && Math.max(...reads) === 1 && reads.at(-1) === 0, `the ${all} tiles round a blast 42 m off are read one a step, ${Math.max(...reads)} at most`)
+  check(laid === 2 && plain.nav_bake_area(at[0], at[2], 2, 25) === 0 && plain.nav_flow_sample(at[0] + 20, at[1], at[2]) === 1, `the ways out are laid ${laid} times: at once, and when the rest of the ground is read`)
+}
+
 // ── 5. `street.ts` Geometric Rain-Awning Shelter Seeking (`rain > 0.3`) ──────
 console.log('5. street.ts geometric rain-awning shelter seeking (rain > 0.3)')
 {

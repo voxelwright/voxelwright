@@ -271,6 +271,9 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
 
   const probeOff: [number, number, number] = [0, 0, 0]
   const probeHead: [number, number, number] = [0, 0, 0]
+  /** The ways back that were looked along in this frame: aside x and z, from how high, and how much of each is free. */
+  const askedWay = new Float64Array(12 * 4)
+  let askedWays = 0
   /** Whether the eye could be here: in nothing, and with nothing a cell from it (something a cell thick is missed two off) nor two (`clearWay`'s own rule). */
   const spotClear = (x: number, y: number, z: number): boolean => {
     const s = deps.stands
@@ -1135,10 +1138,16 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // All the rays that bring the eye in at once are asked, not the upper one alone: past the top of a thin awning that one
       // was clear from over the roof, the eye went over to there, and the others met the awning: 0.8 m in a frame at 34 km/h (#1924).
       const over = headPos[1] - at[1]
+      // (Asked again for the same way in the same frame it is the same answer: straight back from the roof was looked along two
+      // and three times over, in every frame in which the eye does not go aside.)
+      askedWays = 0
       const freeFrom = (high: number): number => {
+        for (let i = 0; i < askedWays; i++) if (askedWay[i * 4] === eyeWantX && askedWay[i * 4 + 1] === eyeWantZ && askedWay[i * 4 + 2] === high) return askedWay[i * 4 + 3]
         probeHead[0] = at[0]; probeHead[1] = at[1] + over * high; probeHead[2] = at[2]
         const way = [eyeWantX - at[0], chaseWantY - probeHead[1], eyeWantZ - at[2]] as const
-        return Math.min(clearWay(deps.stands, probeHead, way), besideFree(probeHead, way))
+        const free = Math.min(clearWay(deps.stands, probeHead, way), besideFree(probeHead, way))
+        if (askedWays * 4 < askedWay.length) { const k = askedWays++ * 4; askedWay[k] = eyeWantX; askedWay[k + 1] = eyeWantZ; askedWay[k + 2] = high; askedWay[k + 3] = free }
+        return free
       }
       // Along a row of shops the way straight behind the car is under their awnings: the eye came in and down, and the underside of
       // one filled half the picture. There is room on the street's side, so it goes out there, and the car stands nearer the shops in the picture.
