@@ -9,7 +9,7 @@ Numbers come from opened sources in [../sources.md](../sources.md); our code is 
   Exposure is `1 / (2^EV100 × 1.2)`. Point lights are in lumens, with intensity `I = Φ / 4π` in candela.
 - Karis (UE4, 2013) "adopted a physically accurate inverse-square falloff and switched to the photometric
   brightness unit of lumens".
-- We have neither: exposure is a fixed blend of 1.08 by day and 0.70 by night, and each light is a tuned number.
+- We have neither: exposure is a fixed blend of 1.0 by day and 0.65 by night, and each light is a tuned number.
   That works while one person tunes everything against the same exposure. It breaks when (a) a pass is added with
   its own multiplier, (b) someone adds eye adaptation, or (c) a light must look right both by day and by night,
   because no single number does both under fixed exposure. If physical units come, they come for every source at
