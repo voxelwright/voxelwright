@@ -722,7 +722,7 @@ console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 ite
           return th
         },
         place(th, at) { const p = poses.get(th); if (p) poses.set(th, { ...p, at: [at[0], 48.5, at[2]] }) },
-        kick() {}, vanish() {}, hit() {}, mount() {},
+        kick() {}, blasted() {}, vanish() {}, hit() {}, mount() {},
       },
       hud: { cue: () => ({ remove() {} }), notice() {} },
       input: { held: () => false, always: () => () => {}, push: () => () => {} },

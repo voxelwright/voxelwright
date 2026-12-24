@@ -579,8 +579,10 @@ export interface Living {
   vanish(thing: Thing, opts?: { suppressDismount?: boolean }): void
   /** Whether a thing was cut and lives on (#332), as the core said on its last birth: drawn as its own cells, never its look. */
   carved(thing: Thing): boolean
-  /** So much speed given to a thing at once (cells a second): thrown by a blast it was not alive for. On this page's own solver only. */
+  /** So much speed given to a thing at once (cells a second). On this page's own solver only. */
   kick(thing: Thing, speed: readonly [number, number, number]): void
+  /** A blast a thing was not alive for (its middle and radius, cells): pushed and hurt by it as those that lived were (#2590). On this page's own solver only. */
+  blasted(thing: Thing, at: readonly [number, number, number], radius: number): void
   /**
    * Drives a car along a line itself (#712, core bodies/pilot.rs), stepped with the physics: `line` x, z pairs in the
    * world's cells (null keeps the line it has), held `offset` cells right of it at `speed` cells a second. What its

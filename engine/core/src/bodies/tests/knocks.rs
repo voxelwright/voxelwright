@@ -18,6 +18,8 @@ struct Hit {
     crushes: u32,
     /// How far its nose pitched up or down, at the most (degrees).
     tipped: f32,
+    /// The hardest blow the page was told of: its speed (cells a second), and how high over the car's middle it was told (cells).
+    told: (f32, f32),
 }
 
 /// What a car is driven into, 6 m tall and 1 m thick or more.
@@ -109,6 +111,12 @@ fn into_wall(Drive { car, wall, deg, kmh, go, then, over, past, turn: steer }: D
         bodies.drive(id, if struck.is_some_and(|when| frame > when + 30) { then } else { go }, if struck.is_some_and(|when| frame > when + 12) { steer } else { 0.0 }, 0.0, false, false);
         bodies.out.clear();
         bodies.advance(1.0 / 60.0);
+        for s in super::contacts::records(&bodies.out, STRUCK).iter().filter(|s| s[0] == id) {
+            let speed = f32::from_bits(s[5]);
+            if speed > hit.told.0 {
+                hit.told = (speed, f32::from_bits(s[3]) - living::tests::spot(&bodies, id)[1]);
+            }
+        }
         let b = living::tests::the(&bodies, id);
         let now = way(&bodies);
         let face = b.points.iter().map(|&p| { let w = bodies.origin.told(add(b.pos, turn(b.rot, p))); (w[0] - on[0]) * into[0] + (w[2] - on[1]) * into[1] }).fold(f32::MIN, f32::max);
@@ -511,4 +519,14 @@ fn a_house_after_an_alley_does_not_roll_a_car_over() {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// The wall pushes a car at the height of its middle, but the page is told of the blow where the bumper came to it: told half a
+/// metre up, one hit on a pole at 140 km/h was three times as hard on the windscreen and broke it out (#2590).
+#[test]
+fn a_blow_on_a_wall_is_told_of_at_the_bumper() {
+    for (deg, over) in [(90.0f32, 0.0f32), (45.0, CLAY)] {
+        let hit = into_wall(Drive { car: "raked", wall: Wall::Flat, deg, kmh: 60.0, go: 0.7, then: 0.7, over, past: 0, turn: 0.0 });
+        assert!(hit.told.0 > 50.0 && hit.told.1 < -3.0, "at {deg} degrees it was told of at {:.0} cells/s, {:.1} cells over its middle", hit.told.0, hit.told.1);
+    }
 }

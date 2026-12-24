@@ -20,9 +20,15 @@ import {
   WETNESS,
   evalSurfaceWetness,
   wallRainCover,
+  wetAlbedo,
+  wetDamp,
+  wetFilm,
   wetNormal,
 } from '../page/material/wetness.ts'
 import { WALL_RAIN, WALL_RAIN_WGSL, wallHeightFromDamp, wallPorosity, wallRunoffColumn } from '../page/material/wall-rain.ts'
+import { SURFACE_CLASSES } from '../page/material/surface-class.ts'
+import { STREET_TRIM, packPavement } from '../page/street-trim.ts'
+import { shopJoinery, RUN_FLOATS } from '../page/shop-joinery.ts'
 import { NIGHT_SURFACE_WGSL } from '../page/march-shade-wgsl.ts'
 import { surfaceWgsl } from '../page/march-shade/surface.ts'
 import { shadeCode } from '../page/march-shade.ts'
@@ -470,20 +476,22 @@ test('normal flattening & unit length: |n\'| == 1 within 1e-5, approaches up in 
 
 test('wallRainCover matches exact formula, clamps to [0, 1], and is zero-NaN/Inf safe', () => {
   for (const rain of [0, 0.3, 0.7, 1.0]) {
-    for (const h of [0, 1, 4, 8, 20, 60]) {
+    for (const h of [0, 1, 4, 6.5, 8, 20, 60]) {
       for (const runoff of [0, 0.4, 1.0]) {
         for (const openness of [0, 0.5, 1.0]) {
           const got = wallRainCover(rain, h, runoff, openness)
-          const expected = Math.min(1, Math.max(0, rain * Math.max(0.85 * Math.exp(-h / 4.0), Math.max(0.70 * runoff, 0.25 * openness))))
+          const expected = Math.min(1, Math.max(0, rain * Math.max(0.85 * (1 - smooth(5, 8, h)), Math.max(0.70 * runoff, 0.25 * openness))))
           assert.ok(Math.abs(got - expected) < 1e-7, `wallRainCover(${rain},${h},${runoff},${openness}): ${got} vs ${expected}`)
         }
       }
     }
   }
 
-  // Splash band dominates near ground (h=0), decays at 4-cell scale, openness floors high walls.
+  // The splash soaks the lowest 5 cells, is half gone at 6.5 and never passes 8. Openness floors high walls.
   assert.ok(Math.abs(wallRainCover(1.0, 0, 0, 0) - 0.85) < 1e-7)
-  assert.ok(Math.abs(wallRainCover(1.0, 4, 0, 0) - 0.85 * Math.exp(-1)) < 1e-7)
+  assert.ok(Math.abs(wallRainCover(1.0, 5, 0, 0) - 0.85) < 1e-7)
+  assert.ok(Math.abs(wallRainCover(1.0, 6.5, 0, 0) - 0.425) < 1e-7)
+  assert.equal(wallRainCover(1.0, 8, 0, 0), 0)
   assert.ok(Math.abs(wallRainCover(1.0, 40, 0, 1.0) - 0.25) < 1e-6)
   assert.ok(Math.abs(wallRainCover(1.0, 40, 1.0, 1.0) - 0.70) < 1e-6)
 
@@ -661,7 +669,7 @@ function scalarWgsl(src, name, params) {
     return ((h ^ (h >>> 15)) >>> 8) / 16777216
   }
   const lib = {
-    hash2i, smoothstep: smooth, floor: Math.floor, abs: Math.abs, log: Math.log,
+    hash2i, smoothstep: smooth, floor: Math.floor, abs: Math.abs, log: Math.log, max: Math.max,
     fract: (x) => x - Math.floor(x), select: (f, t, c) => (c ? t : f), mix: (x, y, t) => x + (y - x) * t,
     clamp: (x, lo, hi) => Math.min(Math.max(x, lo), hi),
   }
@@ -713,6 +721,93 @@ test('wall runoff: 3-cell columns whose fronts slide down slowly, seamless at th
   assert.equal(wallHeightFromDamp(0, 0.5), WETNESS.wallHeightClamp)
   assert.ok(wallRainCover(1, wallHeightFromDamp(0, 0), 0, 0) < 1e-6)
   assert.ok(readFileSync(new URL('../page/brick-surface.ts', import.meta.url), 'utf8').includes(`exp(-f32(dy - 1) * ${WALL_RAIN.dampDecay})`), 'the bake still decays at the rate read back')
+})
+
+// The stone foundation at Clay and Powell measured wallFoot / wallMid = 0.99 in rain (#2648): the splash had faded to
+// nothing at knee height, and the foundation is a drawn panel (street-trim.ts, material 24) that never asked for rain.
+const SPLASH_RAIN = 0.7
+const lumaOf = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+const wetLuma = (paint, porosity, cover) => lumaOf(wetAlbedo(paint, porosity, wetDamp(cover), 0, wetFilm(cover)))
+
+test('splash band: brick and stone walls darken at 0.25 m against 1.5 m, through the brickmap\'s own rounding, and not at all when dry', () => {
+  // What the brickmap keeps of the height: 4 bits of exp(-0.38 per cell), dulled by its noise, and nothing past 8 cells.
+  const readBack = (cells, noise) => {
+    const cell = Math.floor(cells)
+    const damp = cell < 8 ? Math.round(Math.exp(-cell * WALL_RAIN.dampDecay) * noise * 15) / 15 : 0
+    return wallHeightFromDamp(damp, cells - cell)
+  }
+  const ratio = (paint, porosity, rain, noise) => {
+    const at = (cells) => wetLuma(paint, porosity, wallRainCover(rain, readBack(cells, noise), 0, 1))
+    return at(2.5) / at(15)
+  }
+  for (const noise of [0.52, 0.76, 1]) {
+    const brick = ratio([0.417, 0.146, 0.10], wallPorosity(8), SPLASH_RAIN, noise)
+    const stone = ratio([0.44, 0.44, 0.43], wallPorosity(14), SPLASH_RAIN, noise)
+    const concrete = ratio([0.44, 0.44, 0.43], wallPorosity(7), SPLASH_RAIN, noise)
+    assert.ok(brick <= 0.75, `brick ${brick.toFixed(3)} at noise ${noise}`)
+    assert.ok(concrete <= 0.75, `concrete ${concrete.toFixed(3)} at noise ${noise}`)
+    assert.ok(stone <= 0.88, `dense stone ${stone.toFixed(3)} at noise ${noise}`)
+    for (const porosity of [wallPorosity(8), wallPorosity(14), wallPorosity(7)]) {
+      assert.equal(ratio([0.44, 0.44, 0.43], porosity, 0, noise), 1, 'dry walls are one colour')
+    }
+  }
+})
+
+test('splash band: the drawn stone foundation is wetted over the pavement in front of it, up a hill and at both ends', () => {
+  const trim = uncommented(STREET_TRIM)
+  const overPavement = scalarWgsl(STREET_TRIM, 'trimOverPavement', ['packed', 'u', 'y'])
+  assert.equal(wgslBody(trim, 'trimOverPavement').match(/\breturn\b/g)?.length, 1, 'one exit')
+  assert.doesNotMatch(trim, /@group|@binding|\boverride\b|solidNear|kindNear/)
+  const from = trim.indexOf('if (mat == 24.0) {')
+  const block = trim.slice(from, trim.indexOf('if (mat == 21.0)', from))
+  assert.match(block, /let cover = shopRainCover\(shopRain, i\.norm\.y, false, trimOverPavement\(pane, uv\.x, y\)\);/)
+  assert.match(block, /shopFilm = shopWetFilm\(/, 'and it shines')
+  const porosity = Number(block.match(/let stone = shopWetPaint\(tint \* \([^)]*\), ([\d.]+), cover\);/)?.[1])
+  assert.equal(porosity, SURFACE_CLASSES.concrete.porosity, 'it soaks like the paving it stands on')
+  assert.match(block, /return stone \* light \*/)
+
+  // A foundation 60 cells long whose pavement climbs one cell in ten, as the core hands it over: level, and starting
+  // six cells under the lower end.
+  const pavement = (x) => 100 + Math.round(4 * (x + 30) / 10) / 4
+  const width = 60, base = 94, height = 32
+  const joinery = (nx, nz) => {
+    const memory = new WebAssembly.Memory({ initial: 1 })
+    const run = new Float32Array(memory.buffer, 0, RUN_FLOATS)
+    run.set([0, base, 0, width, nx, nz, 4, 0, 0, 24, height, 0])
+    const along = (x, z) => x * nz - z * nx
+    const land = {
+      memory, bay_street_faces_local: () => 0, bay_street_face_count: () => 1, world_kind: () => 9,
+      ground_at: (x, z) => Math.floor(pavement(along(x, z))) - 1, surface4_at: (x, z) => pavement(along(x, z)) * 4,
+    }
+    const { data } = shopJoinery(land, 0, 0, [], [], undefined, true)
+    const panels = []
+    for (let i = 0; i < data.length; i += 20) if (data[i + 3] === -24) panels.push(data.slice(i, i + 20))
+    return panels
+  }
+  for (const [nx, nz] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
+    const panels = joinery(nx, nz)
+    assert.equal(panels.length, 1)
+    const p = panels[0], half = Math.hypot(p[4], p[6])
+    const alongAt = (u) => (p[0] + p[4] * (2 * u - 1)) * nz - (p[2] + p[6] * (2 * u - 1)) * nx
+    assert.ok(half > 29 && half < 31)
+    for (const u of [0.02, 0.25, 0.5, 0.75, 0.98]) {
+      const ground = 100 + (alongAt(u) + 30) / 10
+      const cover = (cells, rain) => wallRainCover(rain, overPavement(p[19], u, ground + cells - base), 0, 1)
+      assert.ok(Math.abs(overPavement(p[19], u, ground + 2.5 - base) - 2.5) < 0.5, `height over the pavement at ${u} (${nx},${nz})`)
+      const paint = [1.58 * 0.39, 1.48 * 0.39, 1.35 * 0.39]
+      const ratio = (rain) => wetLuma(paint, porosity, cover(2.5, rain)) / wetLuma(paint, porosity, cover(15, rain))
+      assert.ok(ratio(SPLASH_RAIN) <= 0.75, `foundation foot ${ratio(SPLASH_RAIN).toFixed(3)} at ${u}`)
+      assert.equal(ratio(0), 1, 'a dry day keeps its paint')
+      assert.equal(wetLuma(paint, porosity, cover(2.5, 0)), lumaOf(paint))
+    }
+  }
+  // Ten bits an end, held exactly by a float.
+  for (const [l, r] of [[0, 0], [6.25, 12.75], [255.75, 255.75], [-3, 900], [NaN, 7]]) {
+    const packed = Math.fround(packPavement(l, r)), want = (c) => Math.min(255.75, Math.max(0, c || 0))
+    assert.equal(packed, packPavement(l, r))
+    assert.equal(300 - overPavement(packed, 0, 300), want(l))
+    assert.equal(300 - overPavement(packed, 1, 300), want(r))
+  }
 })
 
 test('wall porosity follows the surface classes, and every wall helper is single-exit with no binding, override or probe', () => {

@@ -181,6 +181,7 @@ export interface CoreBrowserExports {
   living_ghost(x: number, y: number, z: number, wide: number, tall: number, deep: number): number
   living_through(ghost: number, body: number): number
   living_kick(id: number, vx: number, vy: number, vz: number): number
+  living_blast(id: number, x: number, y: number, z: number, radius: number): number
   bodies_passing(id: number): number
   // ffi/mend.rs
   world_mend_rows(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number

@@ -351,6 +351,8 @@ export function sculptedVisiblePartRanges(
     const r = ranges[i]
     if (r.count <= 0) continue
     if (r.partId >= 0 && r.partId < 32 && ((mask >>> r.partId) & 1) === 0) continue
+    // Hubs have no bit of their own: they go with the body, so a loose panel does not draw the brakes of four wheels (#2590).
+    if (r.partId >= SCULPTED_PART_ID.HUB_FL && (mask & 1) === 0) continue
     if (skipShatteredPanes && r.paneId > 0) {
       // Match hero-mesh wreck glass rule: clearing GLASS_FIXED hides all panes (including door glass).
       if (!fixedGlassVisible) continue

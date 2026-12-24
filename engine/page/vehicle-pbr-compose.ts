@@ -439,6 +439,7 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   if (!glass && SCULPTED_CRASH_DEFORM) {
     surf = vehicleDamagePaintWear(in, m, surf, fw);
     surf = vehicleDamageLampWear(in, surf, crackMod);
+    surf = vehicleDamageChar(in, surf, fw);
   }
   surf = vehiclePbrWeatherSurface(in, m, surf, fw, motion);
 
@@ -524,6 +525,10 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
       bulletHoleMod,
       lampDamage,
     );
+    if (SCULPTED_CRASH_DEFORM) {
+      // Fire takes what is left of the lamp lenses too: a burnt-out car draws no glass at all (#2590).
+      outColor *= 1.0 - clamp(sculptedCrashMeta[in.car].crashFlags.w - 1.0, 0.0, 1.0);
+    }
   } else {
     var em = vehiclePbrLampEmissive(in, m, surf.emissive, fw, bulbs, lampDamage);
     em += vehiclePbrRotorEmissive(in, rotorHeat);

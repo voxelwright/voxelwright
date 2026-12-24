@@ -10,10 +10,12 @@ different places. Each kept view is
                 game can be laid over the context picture pixel for pixel
 
 `score_photo_vs_render` compares such a pair on the CPU with fixed arithmetic, and `rank_weaknesses` puts the worst
-fronts first. No model runs, nothing is fetched and no browser is started.
+fronts first. No model runs, nothing is fetched and no browser is started. `house_render_judge.mjs` takes the renders and
+has them scored by the `score` command here.
 
     PY=~/.village/engine/bay/venv/bin/python
     $PY engine/bay/house_views.py --split clay_powell --out ~/.village/ws4/views/clay_powell
+    $PY engine/bay/house_views.py score --views-manifest <views-manifest.json> --renders <folder of <view>.png> --out <scores.json>
 
 A camera's x and z are solved. Its height is not in the records on this disk: it is taken as EYE above the ground under
 it, as the paint survey does. The crops and `views-manifest.json` are private photographs of real houses. They stay out
@@ -24,6 +26,7 @@ import argparse
 import json
 import math
 import struct
+import sys
 import time
 from collections import Counter
 from functools import lru_cache
@@ -511,6 +514,75 @@ def rank_weaknesses(scores):
     return [{**s, "rank": i + 1} for i, s in enumerate(scored)] + [{**s, "rank": None} for s in rest]
 
 
+def unroll_render(render, pose, plane, shape):
+    """A render at a context pose, drawn on the front's own plane as the rectified crop is: (picture, where the render has it).
+
+    `plane` is a manifest's row of the front and `shape` the crop's (height, width). Both crops of a view and the render are
+    then the same wall, and level lines on it lie level in the picture however slanted the view was.
+    """
+    (h, w), (rh, rw) = shape, render.shape[:2]
+    u = (np.arange(w) + 0.5) / w * plane["width_m"]
+    y = plane["picture_high_m"] - (np.arange(h) + 0.5) / h * (plane["picture_high_m"] - plane["picture_low_m"])
+    at = project(pose, front_point({"origin": plane["origin_m"], "right": plane["right"]}, u[None, :], y[:, None]))
+    inside = (np.nan_to_num(at, nan=-9) >= -0.5).all(-1) & (np.nan_to_num(at, nan=1e9) <= (rw - 0.5, rh - 0.5)).all(-1)
+    col, row = np.where(inside, at[..., 0], 0).clip(0, rw - 1), np.where(inside, at[..., 1], 0).clip(0, rh - 1)
+    c0, r0 = np.floor(col).astype(int), np.floor(row).astype(int)
+    c1, r1, fc, fr = np.minimum(c0 + 1, rw - 1), np.minimum(r0 + 1, rh - 1), (col - c0)[..., None], (row - r0)[..., None]
+    p = lambda j, i: render[j, i].astype("f4")
+    out = (p(r0, c0) * (1 - fc) + p(r0, c1) * fc) * (1 - fr) + (p(r1, c0) * (1 - fc) + p(r1, c1) * fc) * fr
+    return np.rint(out).astype("u1"), inside
+
+
+BLANK = 4  # sRGB steps between the 1st and 99th percentile under which a render is no picture at all
+
+
+def score_view(view, plane, crops, render):
+    """One view's render against both crops: {name, rectified, context}. `crops` holds the four pictures of the view.
+
+    The rectified score is the one to rank by. The limits were measured on rectified pairs, and the edge measures look
+    along the picture's own rows and columns, which only there are the wall's.
+    """
+    pose, name, no = view["pose"], view["name"], lambda reason: {"name": view["name"], "pixels": 0, "status": "abstained", "reason": reason}
+    if render.shape != (pose["height"], pose["width"], 3):
+        return {"name": name, "rectified": no("wrong_size"), "context": no("wrong_size")}
+    if np.ptp(np.percentile(render, (1, 99))) < BLANK:
+        return {"name": name, "rectified": no("blank_render"), "context": no("blank_render")}
+    flat, inside = unroll_render(render, pose, plane, crops["rectified"].shape[:2])
+    return {"name": name,
+            "rectified": score_photo_vs_render(crops["rectified"], flat, crops["rectified_mask"] & inside, name, view["slip_px"]["rectified"]),
+            "context": score_photo_vs_render(crops["context"], render, crops["context_mask"], name, view["slip_px"]["context"])}
+
+
+def score_command(args):
+    """`score`: every named view of a manifest that has a render, scored, in the manifest's order."""
+    parser = argparse.ArgumentParser(prog="house_views.py score", description=score_command.__doc__)
+    parser.add_argument("--views-manifest", type=Path, required=True, help="what this program wrote beside the crops")
+    parser.add_argument("--renders", type=Path, required=True, help="a folder of <view>.png, each at its view's pose and size")
+    parser.add_argument("--out", type=Path, required=True, help="the scores as JSON, outside git")
+    parser.add_argument("--views", nargs="+", help="only these views")
+    args = parser.parse_args(args)
+    out = private_folder(args.out.expanduser().parent) / args.out.name
+    source = args.views_manifest.expanduser()
+    found = [(v, f["plane"]) for b in json.loads(source.read_text())["buildings"] for f in b["fronts"] for v in f["views"]]
+    if args.views and (unknown := sorted(set(args.views) - {v["name"] for v, _ in found})):
+        raise SystemExit(f"{source} has no view {unknown[:3]}")
+    rows = []
+    for view, plane in found:
+        path = args.renders.expanduser() / f"{view['name']}.png"
+        if (args.views and view["name"] not in args.views) or not path.is_file():
+            continue
+        crops = {}
+        for kind, file in view["files"].items():
+            with Image.open(source.parent / file) as img:
+                crops[kind] = np.asarray(img.convert("L")) > 127 if kind.endswith("_mask") else np.asarray(img.convert("RGB"))
+        with Image.open(path) as img:
+            rows.append(score_view(view, plane, crops, np.asarray(img.convert("RGB"))))
+    part = out.with_suffix(".part")
+    part.write_bytes(hc.encoded({"version": 1, "scores": rows}))
+    part.replace(out)
+    print(f"{out}  {len(rows)} views")
+
+
 # ── What is on this disk
 class City:
     """The outlines and ground of the pinned release's near tiles, read as they are asked for."""
@@ -747,4 +819,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    score_command(sys.argv[2:]) if sys.argv[1:2] == ["score"] else main()

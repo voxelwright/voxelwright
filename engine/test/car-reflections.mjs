@@ -18,6 +18,7 @@
 //       * `med`, `high`, `ultra` SSR tiers actually hit the rendered scene color (picking up the vivid cyan stripe
 //         that exists only in scene color, NOT in the analytical OBB paint), differentiating them from `low` proxy-only.
 //       * `ultra` runs at full native trace resolution while `low`/`med`/`high` run at half trace resolution.
+//       * With the `carReflCull` switch on and off (#2646), every tier draws the same frames texel for texel, wet and dry.
 //       * Dry road (`wetness = 0`) skips GPU work completely on `low`/`med` (`prepare() === false`) and does not
 //         bleed onto dry asphalt on `high`/`ultra`.
 //
@@ -411,7 +412,9 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 }
       sp.draw(3, 1)
       sp.end()
 
-      const ran = carRefl.prepare({
+      const refl = opts.refl ?? carRefl
+      const ran = refl.prepare({
+        cull: opts.cull ?? true,
         encoder: enc,
         quality,
         view,
@@ -443,7 +446,7 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 }
           colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
         })
         rp.setViewport(0, 0, activeSize[0], activeSize[1], 0, 1)
-        carRefl.record(rp, false)
+        refl.record(rp, false)
         rp.end()
       }
       enc.copyTextureToBuffer({ texture: colorTex }, { buffer: readBuf, bytesPerRow }, [W, H])
@@ -476,8 +479,9 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 }
           nans,
         }
       }
-      const stats = { ...carRefl.stats }
+      const stats = { ...refl.stats }
       return {
+        texels: opts.texels ? u16 : null,
         ran,
         stats,
         playerRoad: sampleBox(pxPlayerRoad[0], pxPlayerRoad[1], 14),
@@ -502,13 +506,39 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 }
     out.dryMed = await runCase('med', 0.0, 1)
     out.dryUltra = await runCase('ultra', 0.0, 1)
 
+    // The cull (#2646) skips only work whose result is known, so both arms must draw the same texels. Each arm has a pass
+    // of its own, so frame number and history start alike; the third frame blends history made by its own arm.
+    const parity = []
+    const plainFrame = {}
+    for (const tier of ['low', 'med', 'high', 'ultra']) for (const [name, wet, scene] of [
+      ['wet', 0.9, {}], ['wet, split reflections', 0.9, { staticReflView: staticView0 }], ['dry', 0, {}], ['dry glass', 0, { glassWall: true }],
+    ]) {
+      const arms = []
+      for (const cull of [true, false]) {
+        const refl = createCarReflections(device, 'rgba16float')
+        await refl.warm(tier)
+        const frames = []
+        for (let i = 0; i < 3; i++) frames.push(await runCase(tier, wet, 1, { ...scene, refl, cull, texels: true, cameraCut: i === 0, time: 2.5 + i / 60 }))
+        arms.push(frames)
+        refl.destroy()
+      }
+      const base = plainFrame[Boolean(scene.glassWall)] ??= (await runCase('off', 0, 1, { ...scene, texels: true })).texels
+      let differ = 0, drawn = 0
+      for (let f = 0; f < 3; f++) for (let y = 0; y < H; y++) for (let x = 0; x < W * 4; x++) {
+        const at = y * (bytesPerRow / 2) + x
+        if (arms[0][f].texels[at] !== arms[1][f].texels[at]) differ++
+        if (arms[1][f].texels[at] !== base[at]) drawn++
+      }
+      parity.push({ tier, name, ran: arms.map((a) => a[2].ran), culled: arms.map((a) => a[2].stats.culled), differ, drawn })
+    }
+
     carRefl.destroy()
     staticTex0.destroy(); staticTex1.destroy()
     vis0Tex.destroy(); vis1Tex.destroy(); colorTex.destroy(); depthTex.destroy(); readBuf.destroy(); synthBuf.destroy()
-    return { out, gpuErrors, pxPlayerRoad, pxPlayerBody, pxTrafficRoad, pxGlassWall }
+    return { out, parity, gpuErrors, pxPlayerRoad, pxPlayerBody, pxTrafficRoad, pxGlassWall }
   })
 
-  const { out, gpuErrors, pxPlayerRoad, pxPlayerBody, pxTrafficRoad, pxGlassWall } = result
+  const { out, parity, gpuErrors, pxPlayerRoad, pxPlayerBody, pxTrafficRoad, pxGlassWall } = result
   check(gpuErrors.length === 0, `zero WebGPU validation/uncaptured errors across all 5 tiers (${gpuErrors.join('; ')})`)
 
   const lum = (rgb) => rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722
@@ -542,6 +572,13 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 }
   check(out.low.playerRoad.maxCyan < 0.05, `low proxy-only sees no scene-only cyan stripe (maxCyan=${out.low.playerRoad.maxCyan.toFixed(3)})`)
   for (const tier of ['med', 'high', 'ultra']) {
     check(out[tier].playerRoad.maxCyan > 0.08, `${tier} SSR reflects rendered cyan stripe from scene color (maxCyan=${out[tier].playerRoad.maxCyan.toFixed(3)})`)
+  }
+
+  // The cull changes the time, never the picture.
+  for (const p of parity) {
+    check(p.differ === 0 && p.ran[0] === p.ran[1], `${p.tier}, ${p.name}: 3 frames with the cull on and off are the same (${p.differ} channels differ, ${p.drawn} drawn on)`)
+    if (p.ran[0]) check(p.culled[0] === true && p.culled[1] === false, `${p.tier}, ${p.name}: the two arms really were on and off`)
+    if (p.name.startsWith('wet') || (p.name === 'dry glass' && p.tier === 'ultra')) check(p.drawn > 0, `${p.tier}, ${p.name}: there was a reflection to compare`)
   }
 
   // Dry road behavior: low & med skip GPU completely; ultra leaves dry asphalt untouched.

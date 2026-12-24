@@ -685,15 +685,17 @@ pub(super) fn sweep_world_point(
 }
 
 /// Where a wall that is as high pushes a vehicle, from its middle up (cells).
-const WALL_PUSHES: f32 = -1.0;
+pub(super) const WALL_PUSHES: f32 = -1.0;
 
 /// Has a wall that stands at the height of a vehicle's middle too push it there, and not where it came first. The bumper of
 /// a drawn car is half a metre under its middle and ahead of all else, so the side of a house took 54 km/h off it down there
 /// in one step and threw it on its side (Clay St at 740 m, 45 degrees and 90 km/h: 372 degrees/s of roll, #2590). A car's
-/// front gives until the whole height of it is on the wall. What is lower than the middle still trips it.
-pub(super) fn meet_whole(b: &Body, found: &mut [(V, V, V, f32)], origin: Origin, ground: &mut Ground) {
+/// front gives until the whole height of it is on the wall. What is lower than the middle still trips it. Returns how far
+/// under that the lowest of them came (cells), 0 for none.
+pub(super) fn meet_whole(b: &Body, found: &mut [(V, V, V, f32)], origin: Origin, ground: &mut Ground) -> f32 {
+    let mut low = 0.0f32;
     if turn(b.rot, [0.0, 1.0, 0.0])[1] < 0.8 {
-        return;
+        return low;
     }
     for (r, ahead, n, _) in found.iter_mut().filter(|f| f.2[1].abs() <= 0.3 && f.0[1] < WALL_PUSHES) {
         // (A swept touch says by itself where the wall will be met.)
@@ -706,6 +708,8 @@ pub(super) fn meet_whole(b: &Body, found: &mut [(V, V, V, f32)], origin: Origin,
         if swept {
             ahead[1] += WALL_PUSHES - r[1];
         }
+        low = low.max(WALL_PUSHES - r[1]);
         r[1] = WALL_PUSHES;
     }
+    low
 }

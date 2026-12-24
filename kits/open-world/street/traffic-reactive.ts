@@ -182,6 +182,12 @@ export function createTrafficReactive(tc: TrafficShared) {
     }
   }
 
+  /** Whether a blast moves a car: the core's own rule for what lives (bodies/living `blow_away`). One it would not move is not made into a body for it. */
+  const blastReaches = (c: Car, s: { at: readonly [number, number, number]; radius: number }) => {
+    const [w, h, d] = c.model.size
+    return Math.hypot(c.x - s.at[0], c.y + h / 2 - s.at[1], c.z - s.at[2]) < s.radius * 3 + Math.hypot(w, h, d) / 2
+  }
+
   const shaken = (view: View) => {
     const simTime = tc.simTimeNow()
     if (tc.o.cuts) {
@@ -208,14 +214,14 @@ export function createTrafficReactive(tc: TrafficShared) {
         }
       }
       const candidates = [...tc.parked.values(), ...tc.traffic]
-        .filter((c) => !vehicleThingOf(c.lifecycle) && !!c.model.motor && Math.hypot(c.x - s.at[0], c.z - s.at[2]) < reach && Math.abs(c.y - s.at[1]) < reach)
+        .filter((c) => !vehicleThingOf(c.lifecycle) && !!c.model.motor && blastReaches(c, s))
         .sort((a, b) => Math.hypot(a.x - s.at[0], a.z - s.at[2]) - Math.hypot(b.x - s.at[0], b.z - s.at[2]))
       const near = candidates.filter((c, i) => i < 3 || inside(c))
       for (const c of near) {
         const dx = c.x - s.at[0], dz = c.z - s.at[2], d = Math.hypot(dx, dz) || 1, k = 1 - d / reach
         if (c.kind === 'traffic') { const idx = tc.traffic.indexOf(c); if (idx >= 0) tc.traffic.splice(idx, 1); tc.letGo(c); c.kind = 'parked' }
         tc.releaseParkedSlot(c, true)
-        tc.pending.set(c, { inside: false, push: [(dx / d) * 160 * k, 60 + 80 * k, (dz / d) * 160 * k] })
+        tc.pending.set(c, { inside: false, push: [(dx / d) * 160 * k, 60 + 80 * k, (dz / d) * 160 * k], blast: { at: s.at, radius: s.radius, t: s.t } })
       }
       for (const c of tc.traffic) if (Math.hypot(c.x - s.at[0], c.z - s.at[2]) < 800) c.shaken = simTime
       tc.looks.push({ at: s.at, radius: s.radius, when: simTime + 1.5, retries: 4 })
