@@ -578,7 +578,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
       const by = b.vel[a] * h + out[a] * clears + apart[a] * leans
       // (Squeezed between a car and a shop front, it is not let into the front either.)
       if (a !== 1 && Math.abs(by) > 1e-4) {
-        for (let i = 0; i < 3; i++) p[i] = b.pos[i] + (i === a ? by + Math.sign(by) * Math.min(b.part.reach * 0.7, 3) : 0)
+        for (let i = 0; i < 3; i++) p[i] = b.pos[i] + (i === a ? by + Math.sign(by) : 0)
         if (o.wall(Math.floor(p[0]), Math.floor(b.pos[1] + 0.5), Math.floor(p[2]))) continue
       }
       b.pos[a] += by

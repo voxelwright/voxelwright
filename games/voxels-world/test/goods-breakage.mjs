@@ -34,17 +34,20 @@ const X = 52000, WALL = 66000, WIDE = 40, WIDTH = 38, SHOPS = 24
 /** A row of shops along x that look to +z over 4 m of pavement. What people see of it lies two cells over its top cell. */
 async function street({ slope = 0, ahead = Infinity } = {}) {
   const live = new Set(), cars = [], struck = [], broke = [], memory = new WebAssembly.Memory({ initial: 4 })
-  let time = 10, origin = [0, 0]
+  let time = 10, built = false, listed = 0
   const top = (x) => 500 + Math.floor((x - X) * slope), seen = (x) => 502 + (x - X) * slope
   const land = {
     memory, ground_at: top, surface4_at: (x, z) => Math.round(seen(x) * 4) - (z >= WALL + WIDE ? 4 : 0), top_at: (x, z) => z >= WALL + WIDE ? 6 : 7,
-    world_kind: (x, y, z) => y <= top(x) ? z >= WALL + WIDE ? 6 : 7 : z < WALL || x >= X + ahead ? 9 : 0,
-    bay_street_revision: () => 1, bay_street_face_count: () => SHOPS, bay_street_blade_edited: () => 0,
+    world_kind: (x, y, z) => y <= top(x) ? z >= WALL + WIDE ? 6 : 7 : z < WALL || x >= X + (built ? ahead : Infinity) ? 9 : 0,
+    bay_street_revision: () => 1, bay_street_face_count: () => listed, bay_street_blade_edited: () => 0,
     bay_street_faces_local(x, z) {
-      origin = [x, z]
       const runs = new Float32Array(memory.buffer, 0, SHOPS * RUN_FLOATS).fill(0)
+      // (Those near the eye, as the core does.)
+      listed = 0
       for (let i = 0; i < SHOPS; i++) {
-        const at = i * RUN_FLOATS, mid = X + (i + 0.5) * WIDTH
+        const at = listed * RUN_FLOATS, mid = X + (i + 0.5) * WIDTH
+        if (Math.abs(mid - x) > 1200) continue
+        listed++
         for (const [k, v] of Object.entries({ x: mid - x, ground: top(mid), z: WALL - z, width: WIDTH, nz: 1, seed: 4000 + i * 11, canopy: 1, height: 35 })) runs[at + RUN[k]] = v
       }
       return 0
@@ -75,6 +78,7 @@ async function street({ slope = 0, ahead = Infinity } = {}) {
     async settle() { for (let i = 0; i < 400 && !scene.built; i++) { s.frame(0); await null } },
   }
   s.frame(); await Promise.resolve(); s.frame(); await s.settle()
+  built = true
   assert.ok(s.stands().length > 12, `the row has set out ${s.stands().length} things`)
   return s
 }
