@@ -37,9 +37,10 @@ const BLADE_POWER = 2.6, BOARD_POWER = 2.4
 const BLADE_FACE = 2.4, BOARD_FACE = 1.9
 /**
  * A neon blade's halo on the wall it hangs from (#2591): how strong against its light on the street, where it has halved,
- * how far it reaches, and from how far the eye sees it (cells). Short, so the rooms behind the wall stay out of it.
+ * how far it reaches, and from how far the eye sees it (cells). Short, so the rooms behind the wall stay out of it, and so
+ * that a street of blades costs little: every pixel within reach asks about each of them.
  */
-const HALO = 1.5, HALO_HALF = 15, HALO_RANGE = 110, HALO_REACH = 520
+const HALO = 1.5, HALO_HALF = 15, HALO_RANGE = 64, HALO_REACH = 380
 /** A red wall gives back nothing of a green tube, so a share of the halo is the tube's glow without its colour. */
 const HALO_WHITE = 0.22
 /** Between a street lamp's 65 and nothing: a sign gives way to lamps, signals and cars where a tier runs out of lights. */
