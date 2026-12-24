@@ -145,6 +145,7 @@ let checks = [
   ['sign-light', 'node', ['test/sign-light.mjs'], false, here, { noCore: true }],
   ['sign-light-frame', 'node', ['../games/voxels-world/test/sign-light-frame.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
+  ['dig-feedback', 'node', ['test/dig-feedback.mjs'], false, here, { noCore: true }],
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
   ['play-hud', 'node', ['--test', 'test/play-hud.mjs'], false, here, { noCore: true }],
   ['hud-style-reads', 'node', ['test/hud-style-reads.mjs'], false, here, { noCore: true }],

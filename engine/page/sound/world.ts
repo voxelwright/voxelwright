@@ -24,6 +24,8 @@ import { vehicleProbe } from './vehicle-probe.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import { environmentSound } from './environment.ts'
+import type { ExcavationStratum } from '../crumbs.ts'
+import { consumePendingDigAudio, stratumForMaterial } from '../dig-tool.ts'
 
 /** What the page gives once: how to ask the land, and what is so now. */
 export interface Scene {
@@ -386,9 +388,39 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     if (!m || typeof m !== 'object' || typeof m.like !== 'string' || !Object.hasOwn(MOODS, m.like)) { realm = null; return }
     realm = { key: moodKey(m.like, 0, typeof m.mode === 'string' && Object.hasOwn(MODES, m.mode) ? m.mode : ''), pace: num(m.pace, PACE[0], PACE[1], 0), drive: typeof m.drive === 'number' ? num(m.drive, 0, 1, 0) : null, now: m.now === true }
   }
+  /** Plays distinct existing/procedural excavation impact cues per subsurface stratum or metallic bedrock bounce (#2540). */
+  const excavate = (stratum: ExcavationStratum, at: readonly [number, number, number], intensity = 1) => {
+    if (simPaused) return
+    const f = Math.min(1, Math.max(0.25, Number.isFinite(intensity) ? intensity : 1))
+    const vary = 0.92 + 0.16 * Math.random()
+    if (stratum !== 'bedrock') roomDirty = true
+    if (stratum === 'asphalt') {
+      voice.play(HIT.asphalt, { at, force: 0.92 * f, size: 1.05 * vary, reach: 9, travels: false, bus: BUS.impact })
+      voice.play(BREAK.concrete, { at, after: 0.035, force: 0.72 * f, size: 1.15 * vary, reach: 10, travels: false, bus: BUS.impact })
+    } else if (stratum === 'gravel') {
+      voice.play(HIT.sand, { at, force: 0.85 * f, size: 0.95 * vary, reach: 7, travels: false, bus: BUS.impact })
+      voice.play(WORLD.stepLoose, { at, after: 0.03, force: 0.70 * f, size: 1.1 * vary, reach: 7, travels: false, bus: BUS.impact })
+    } else if (stratum === 'clay') {
+      voice.play(HIT.earth, { at, force: 0.88 * f, size: 1.1 * vary, reach: 7, travels: false, bus: BUS.impact })
+      voice.play(BREAK.earth, { at, after: 0.04, force: 0.65 * f, size: 1.05 * vary, reach: 8, travels: false, bus: BUS.impact })
+    } else if (stratum === 'scrap brick') {
+      voice.play(HIT.brick, { at, force: 0.86 * f, size: 0.98 * vary, reach: 8, travels: false, bus: BUS.impact })
+      voice.play(BREAK.brick, { at, after: 0.035, force: 0.65 * f, size: 1.0 * vary, reach: 9, travels: false, bus: BUS.impact })
+    } else if (stratum === 'mineral ore') {
+      voice.play(HIT.rock, { at, force: 0.88 * f, size: 0.88 * vary, reach: 9, travels: false, bus: BUS.impact })
+      voice.play(BREAK.rock, { at, after: 0.025, force: 0.62 * f, size: 0.85 * vary, reach: 9, travels: false, bus: BUS.impact })
+      voice.play(COMBAT_PATCHES.parrySparks, { at, after: 0.015, force: 0.52 * f, size: 0.72 * vary, reach: 8, travels: false, bus: BUS.impact })
+    } else if (stratum === 'bedrock') {
+      voice.play(HIT.steel, { at, force: 0.95 * f, size: 0.78 * vary, reach: 10, travels: false, bus: BUS.impact })
+      voice.play(COMBAT_PATCHES.ricochet, { at, after: 0.012, force: 0.75 * f, size: 0.85 * vary, reach: 10, travels: false, bus: BUS.impact })
+    } else {
+      voice.play(HIT.rock, { at, force: 0.90 * f, size: 0.95 * vary, reach: 9, travels: false, bus: BUS.impact })
+      voice.play(BREAK.rock, { at, after: 0.03, force: 0.68 * f, size: 0.92 * vary, reach: 9, travels: false, bus: BUS.impact })
+    }
+  }
   return {
     environment,
-    voice, blast, count, music, radio, combat, sounded, tuned, follows,
+    voice, blast, excavate, count, music, radio, combat, sounded, tuned, follows,
     /** The racing mix, for the page to tell what the race is doing: `racing('zoneSlowMo', true)`, `racingPulse('pursuitBreakerSmash')`. `highSpeed` and `inTunnel` are read from the driven car and the room each frame, when there is one. */
     racing(flag: RacingFlag, on: boolean) { voice.mixer?.set(flag, on) },
     racingPulse(flag: RacingFlag, seconds?: number) { voice.mixer?.pulse(flag, seconds) },
@@ -653,6 +685,12 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     /** A tool was used and this is what it met (what the page's tools return): the stuff struck answers. */
     used(tool: string, hit: { at: readonly [number, number, number]; material: number } | null | undefined) {
       if (tool === 'Cannon') { combat.cannonFire({ force: 0.9, reach: 20 }); return }
+      if (tool === 'Drill') {
+        const pending = consumePendingDigAudio()
+        if (pending) { excavate(pending.stratum, pending.at, pending.intensity); return }
+        if (hit) excavate(stratumForMaterial(hit.material), hit.at, 0.9)
+        return
+      }
       if (!hit) return
       const own = things?.hit(hit.at), ownBreak = things?.breaks(hit.at)
       const name = MATERIALS[hit.material] ?? 'brick', vary = { size: 0.9 + 0.2 * Math.random(), force: 0.75 + 0.2 * Math.random() }

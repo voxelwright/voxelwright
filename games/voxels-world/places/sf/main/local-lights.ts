@@ -18,10 +18,13 @@ import type { Street } from '../../../../../engine/page/street-api.ts'
 import { nightWeight } from '../../../../../engine/page/style.ts'
 import { SIDE } from '../../../../../engine/page/world.ts'
 import { signLight } from '../../../../../engine/page/sign-light.ts'
+import { isDiggingActive } from '../../../../../engine/page/dig-tool.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 
 const DEFAULT_SPACE_Y = 6_000
 const ROOM_SPEED = 15
+/** Eye depth (cells below `ground_at`) at which the automatic underground headlamp & worklight switch on (#2540). */
+export const UNDERGROUND_HEADLAMP_DEPTH = 8
 const SIDES: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 const SIDE_OFFSETS: readonly number[] = [0, 10, -10]
 const FRONT_AXES: readonly (readonly [number, number, number])[] = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
@@ -89,13 +92,14 @@ const addTunnelBay = (
 export type { PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
 
 export interface LocalLightsDeps {
-  readonly core: Pick<Core, 'world_kind'>
+  readonly core: Pick<Core, 'world_kind'> & Partial<Pick<Core, 'ground_at'>>
   readonly pose: Pick<Pose, 'x' | 'y' | 'z'>
   readonly march: Pick<Marcher, 'localLights' | 'lights' | 'rain' | 'day' | 'span'>
   readonly off: ReadonlySet<string>
   readonly started: number
   readonly features: { lights(sink: LocalLightSink): void }
   readonly spaceY?: number
+  readonly isDigToolActive?: () => boolean
   readonly getPlayHooks: () => PlayHooks | null
   readonly getActiveFeatures: () => Pick<QualityFeatures, 'fastShade' | 'gi'>
   readonly getActiveSpec?: () => Pick<QualitySpec, 'gi'>
@@ -111,11 +115,13 @@ export interface LocalLightsDeps {
 export interface LocalLightsController {
   readonly lampPhaseOverride: number | null
   readonly placedLamps: PlacedLamp[]
+  readonly headlampActive: boolean
   inRoom(): boolean
   rainSheltered(): boolean
   roomedBy(dt: number, speed: number): number
   trackLampEdit(edit: Edit): void
   emitTunnelLights(sink: LocalLightSink, v: View): void
+  emitPlayerHeadlamp(sink: LocalLightSink, v: View): boolean
   updateLocalLights(v: View, phases: number): void
   setPortalLights(fn: ((sink: LocalLightSink) => void) | null): void
   setWorkbenchLights(fn: ((sink: LocalLightSink, phases: number) => void) | null): void
@@ -127,7 +133,7 @@ export interface LocalLightsController {
 /** Creates the zero-allocation local-lights, indoor room detection, and lamp-edit tracker for `main.ts`. */
 export function createLocalLights(deps: LocalLightsDeps): LocalLightsController {
   const {
-    core, pose, march, off, started, features,
+    core, pose, march, off, started, features, isDigToolActive,
     getPlayHooks, getActiveFeatures, getActiveSpec, getPodiumActive,
     getStreetLife, getFalling, getSmoke, getCombat, getPillars, getClusterLightsEnabled,
   } = deps
@@ -138,7 +144,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
   // Leaves and water are not counted. The last test is what keeps an awning out: under one on the pavement the
   // metre towards the street is open (swept over the start street at 1.5 to 2.5 m: none of the open air counted).
   // Eased over a quarter of a second or so, as eyes take to a room; 0 or 1 once settled.
-  let roomed = 0, overhead = false, sheltered = false
+  let roomed = 0, overhead = false, sheltered = false, lastSpeed = 0, headlampOn = false
   let roomX = NaN, roomY = NaN, roomZ = NaN, roomAt = -1e9, roomCached = false
   const stands = (x: number, y: number, z: number): boolean => {
     const k = core.world_kind(x, y, z) & 15
@@ -193,6 +199,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
   // learn that nobody at that speed is in a room: a room has walls on three sides within 8 m. (A car's tracks, wheels
   // and camera ask the core about the ground under it all the same, `groundUnder`: those sectors are still made here.)
   const roomedBy = (dt: number, speed: number): number => {
+    lastSpeed = speed
     const probe = pose.y < spaceY && speed < ROOM_SPEED
     const to = probe && inRoom() ? 1 : 0
     // Reuse the head column even under a bridge with all four sides open.
@@ -241,6 +248,48 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     }
   }
 
+  // Automatic player headlamp + close warm worklight (#2540): switches on underground (eye.y < ground_at - 8),
+  // inside an enclosed room/bore (`inRoom()`), or while using the Drill tool, leveraging `march/draw.ts`'s existing
+  // daytime `hasLocal` switch with zero WGSL changes and zero daytime cost on open sunlit streets.
+  const emitPlayerHeadlamp = (sink: LocalLightSink, v: View): boolean => {
+    let underground = false
+    if (typeof core.ground_at === 'function') {
+      const ground = core.ground_at(Math.round(v.eye[0]), Math.round(v.eye[2]))
+      underground = Number.isFinite(ground) && v.eye[1] < ground - UNDERGROUND_HEADLAMP_DEPTH
+    }
+    const enclosed = pose.y < spaceY && lastSpeed < ROOM_SPEED && inRoom()
+    let digActive = false
+    if (isDigToolActive) {
+      digActive = isDigToolActive()
+    } else {
+      const toolName = (globalThis as { engine?: { tool?: unknown } }).engine?.tool
+      digActive = typeof toolName === 'string' ? toolName === 'Drill' : isDiggingActive()
+    }
+    if (!underground && !enclosed && !digActive) {
+      headlampOn = false
+      return false
+    }
+    headlampOn = true
+    const ex = v.eye[0], ey = v.eye[1], ez = v.eye[2]
+    const darkSpace = underground || enclosed
+    // Forward LED headlamp spotlight along view forward (priority 160 -> guaranteed inside Low's 2-slot extraReserve).
+    const spotPower = darkSpace ? 3.2 : 2.4
+    sink.addSpot(
+      ex, ey + 0.5, ez,
+      v.forward[0], v.forward[1], v.forward[2],
+      1.0 * spotPower, 0.94 * spotPower, 0.82 * spotPower,
+      240, 72, 0.52, 0.88, 0.65, 0.0, 1.1, 160, LIGHT_EXTRA,
+    )
+    // Close warm worklight fill at torso height so tunnel walls, ceiling, and flying rubble stay legible around the eye.
+    const pointPower = darkSpace ? 1.55 : 1.05
+    sink.addPoint(
+      ex, ey - 1.0, ez,
+      1.0 * pointPower, 0.80 * pointPower, 0.56 * pointPower,
+      95, 34, 0.65, 155, LIGHT_EXTRA,
+    )
+    return true
+  }
+
   let portalLights: ((sink: LocalLightSink) => void) | null = null
   let workbenchLights: ((sink: LocalLightSink, phases: number) => void) | null = null
   /** The strobe mask every lens and light source draws instead of the clock's (`engine.setLampPhases`, #584); null follows the clock. */
@@ -270,6 +319,8 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     if (!podiumActive) features.lights(march.localLights)
     emitPlacedLamps(march.localLights)
     emitTunnelLights(march.localLights, v)
+    if (!podiumActive) emitPlayerHeadlamp(march.localLights, v)
+    else headlampOn = false
     // Localized flickering amber-orange firelight tightly centered in the burning wreck's front engine bay (#584):
     // scaled cleanly by daylight & tight 2.8m falloff so flames light the charred hood/engine without washing rear tires,
     // gutted cargo interiors, or window rims bright orange in noon sunlight!
@@ -320,16 +371,18 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
   return {
     get lampPhaseOverride() { return lampPhaseOverride },
     placedLamps,
+    get headlampActive() { return headlampOn },
     inRoom,
     roomedBy,
     rainSheltered: () => sheltered,
     trackLampEdit,
     emitTunnelLights,
+    emitPlayerHeadlamp,
     updateLocalLights,
     setPortalLights: (fn) => { portalLights = fn },
     setWorkbenchLights: (fn) => { workbenchLights = fn },
     setLampPhases: (mask) => (lampPhaseOverride = mask === null ? null : mask & 15),
     resolveLampPhases: (seconds) => lampPhaseOverride ?? patrolPulseMask(seconds),
-    clear: () => { placedLamps.length = 0 },
+    clear: () => { placedLamps.length = 0; headlampOn = false; lastSpeed = 0 },
   }
 }

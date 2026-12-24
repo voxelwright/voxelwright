@@ -515,6 +515,168 @@ export function panelCrumbColour(colour: readonly [number,number,number], localH
     colour[2] + (HERO_SOOT[2]-colour[2])*ash]
 }
 
+/** Subsurface strata and bedrock bounce handled by tactile excavation bursts (#2540). */
+export type ExcavationStratum =
+  | 'asphalt'
+  | 'gravel'
+  | 'clay'
+  | 'sandstone'
+  | 'scrap brick'
+  | 'mineral ore'
+  | 'bedrock'
+
+export interface ExcavationBurstOptions {
+  /** Radius in finest cells over which excavated chunks scatter (default 5). */
+  readonly radius?: number
+  /** Outward spray direction (typically opposite the drill aim ray) for sparks and bounce chips. */
+  readonly dir?: readonly [number, number, number]
+  /** Excavated cell count used to scale burst density cleanly within a bounded range. */
+  readonly amount?: number
+}
+
+export interface ExcavationStratumStyle {
+  /** Primary linear RGB chunk colour (sRGB decoded via ** 2.2). */
+  readonly primary: readonly [number, number, number]
+  /** Secondary linear RGB accent colour (aggregate, timber splinter, copper/gold vein, or basalt chip). */
+  readonly secondary: readonly [number, number, number]
+  readonly edge: number
+  readonly fast: number
+  readonly lasts: number
+  readonly chunks: number
+  readonly accentKind: boolean | 'splinter'
+  readonly sparks: number
+  readonly sparkColour: readonly [number, number, number]
+  readonly sparkSpeed: number
+}
+
+/** Calibrated linear-HDR chunk and spark profiles for every excavated subsurface stratum (#2540). */
+export const EXCAVATION_STRATA: Readonly<Record<ExcavationStratum, ExcavationStratumStyle>> = {
+  asphalt: {
+    primary: [0.072, 0.076, 0.088],
+    secondary: [0.24, 0.23, 0.21],
+    edge: 0.58,
+    fast: 0.68,
+    lasts: 2.1,
+    chunks: 26,
+    accentKind: true,
+    sparks: 0,
+    sparkColour: [1.0, 0.78, 0.30],
+    sparkSpeed: 90,
+  },
+  gravel: {
+    primary: [0.27, 0.26, 0.22],
+    secondary: [0.16, 0.15, 0.13],
+    edge: 0.38,
+    fast: 0.74,
+    lasts: 1.8,
+    chunks: 34,
+    accentKind: false,
+    sparks: 0,
+    sparkColour: [1.0, 0.78, 0.30],
+    sparkSpeed: 85,
+  },
+  clay: {
+    primary: [0.195, 0.078, 0.032],
+    secondary: [0.13, 0.082, 0.044],
+    edge: 0.54,
+    fast: 0.52,
+    lasts: 2.0,
+    chunks: 28,
+    accentKind: false,
+    sparks: 0,
+    sparkColour: [1.0, 0.78, 0.30],
+    sparkSpeed: 80,
+  },
+  sandstone: {
+    primary: [0.39, 0.25, 0.10],
+    secondary: [0.26, 0.18, 0.09],
+    edge: 0.52,
+    fast: 0.78,
+    lasts: 2.1,
+    chunks: 30,
+    accentKind: true,
+    sparks: 6,
+    sparkColour: [1.0, 0.80, 0.38],
+    sparkSpeed: 88,
+  },
+  'scrap brick': {
+    primary: [0.37, 0.09, 0.045],
+    secondary: [0.185, 0.088, 0.036],
+    edge: 0.48,
+    fast: 0.66,
+    lasts: 2.1,
+    chunks: 26,
+    accentKind: 'splinter',
+    sparks: 0,
+    sparkColour: [1.0, 0.78, 0.30],
+    sparkSpeed: 85,
+  },
+  'mineral ore': {
+    primary: [0.14, 0.42, 0.28],
+    secondary: [0.82, 0.56, 0.12],
+    edge: 0.48,
+    fast: 0.82,
+    lasts: 2.2,
+    chunks: 32,
+    accentKind: true,
+    sparks: 16,
+    sparkColour: [1.0, 0.86, 0.34],
+    sparkSpeed: 102,
+  },
+  bedrock: {
+    primary: [0.032, 0.035, 0.040],
+    secondary: [0.085, 0.090, 0.100],
+    edge: 0.26,
+    fast: 0.95,
+    lasts: 1.2,
+    chunks: 8,
+    accentKind: true,
+    sparks: 28,
+    sparkColour: [1.0, 0.70, 0.22],
+    sparkSpeed: 130,
+  },
+}
+
+/** Emits stratum-colored rubble chunks and/or bounce sparks onto any `Crumbs` sink (`burst` + `spark`), zero WGSL changes (#2540). */
+export function emitExcavationBurst(
+  sink: Pick<Crumbs, 'burst' | 'spark'>,
+  at: readonly [number, number, number],
+  stratum: ExcavationStratum,
+  options: ExcavationBurstOptions = {},
+): void {
+  const style = EXCAVATION_STRATA[stratum]
+  const radius = Math.max(0.8, options.radius ?? 5)
+  if (stratum === 'bedrock') {
+    sink.spark(at, style.sparks, {
+      dir: options.dir ?? [0, 1, 0],
+      spread: 0.72,
+      speed: style.sparkSpeed,
+      colour: style.sparkColour,
+      lasts: 0.54,
+      size: 0.17,
+    })
+    sink.burst(at, Math.min(radius, 2.2), style.chunks, style.primary, style.edge, style.lasts, style.fast, style.accentKind)
+    return
+  }
+  const scale = typeof options.amount === 'number' && options.amount > 0
+    ? Math.max(0.65, Math.min(1.6, Math.sqrt(options.amount / 180)))
+    : 1
+  const primaryCount = Math.max(4, Math.round(style.chunks * 0.65 * scale))
+  const accentCount = Math.max(2, Math.round(style.chunks * 0.35 * scale))
+  sink.burst(at, radius, primaryCount, style.primary, style.edge, style.lasts, style.fast, false)
+  sink.burst(at, radius * 0.85, accentCount, style.secondary, style.edge * 0.78, style.lasts * 0.9, style.fast * 1.12, style.accentKind)
+  if (style.sparks > 0) {
+    sink.spark(at, Math.max(3, Math.round(style.sparks * scale)), {
+      dir: options.dir,
+      spread: 0.9,
+      speed: style.sparkSpeed,
+      colour: style.sparkColour,
+      lasts: 0.48,
+      size: 0.15,
+    })
+  }
+}
+
 export interface Crumbs {
   /** Throws `count` crumbs of one colour (linear red, green, blue) out of a ball at `at` (finest cells, the world's), `radius` cells across. */
   /** `lasts` is how many seconds they are there for (a few, unless said); `fast` how hard they are thrown, 1 as a blast throws. */
@@ -528,6 +690,8 @@ export interface Crumbs {
   steam: ((at: readonly [number, number, number], amount: number) => void) | null
   /** Throws bright incandescent sparks (metallic parry sparks, ricochet sparks, molten plasma droplets) with GPU depth-bounce physics (#166). */
   spark(at: readonly [number, number, number], count?: number, options?: SparkOptions): void
+  /** Throws stratum-colored excavated rubble chunks and rock/ore/bedrock bounce sparks on dig hits (#2540). */
+  excavate(at: readonly [number, number, number], stratum: ExcavationStratum, options?: ExcavationBurstOptions): void
   /** Sheds fluttering wind-advected GPU foliage leaves on bullet or blast canopy impacts (#1561). */
   leaves(
     at: readonly [number, number, number],
@@ -1152,6 +1316,9 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
           0, kind, flags, under,
         )
       }
+    },
+    excavate(at, stratum, options) {
+      emitExcavationBurst(self, at, stratum, options)
     },
     setWind(dirX, dirZ, speedMs) {
       const len = Math.hypot(dirX, dirZ) || 1
