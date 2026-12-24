@@ -575,6 +575,24 @@ const worldPos = (inst, node) => {
   assert.ok(handMove > 1.2, `root-only step rebuilds p.handR world origin with root motion (${handMove.toFixed(2)} cells)`)
   assert.notEqual(inst.activeTime, time0, 'root-only step advances activeTime smoothly')
   assert.notEqual(inst.upperTime, upperTime0, 'root-only step advances upperTime smoothly')
+  // Told to aim behind itself, a body comes round over a few frames (#2590); once round, it keeps to the aim to the frame.
+  {
+    const turn = createAnimInstance(player, crowdVariety(42, player.name))
+    const stand = (yaw, ads) => ({ at: [0, 0, 0], yaw, seed: 42, handR, weaponAnim: { tool: 'ak47', ads, fireAge: Infinity } })
+    for (let f = 0; f < 4; f++) stepCharacterAnim(turn, stand(0, false), [0, 0, 0], f * DT, null, 2)
+    let was = turn.facing, most = 0, t = 4 * DT
+    const wrap = (a) => a - Math.round(a / (2 * Math.PI)) * 2 * Math.PI
+    for (let f = 0; f < 18; f++, t += DT) {
+      stepCharacterAnim(turn, stand(3, true), [0, 0, 0], t, null, 2)
+      most = Math.max(most, Math.abs(wrap(turn.facing - was)))
+      was = turn.facing
+      if (f === 5) assert.ok(Math.abs(wrap(turn.facing - 3)) < 0.35, `a tenth of a second on, most of the turn is done (${turn.facing.toFixed(2)})`)
+    }
+    assert.ok(most < 1.2, `the turn to the aim is no snap (${most.toFixed(2)} rad in one frame)`)
+    assert.ok(Math.abs(wrap(turn.facing - 3)) < 1e-6, 'and it ends on the aim')
+    stepCharacterAnim(turn, stand(2.2, true), [0, 0, 0], t, null, 2)
+    assert.ok(Math.abs(wrap(turn.facing - 2.2)) < 1e-6, 'an aim it already has is followed to the frame')
+  }
   // Verify standing-loop wrap on a root-only frame increments cycles and updates cadence.
   {
     const standInst = createAnimInstance(player, crowdVariety(77, player.name))

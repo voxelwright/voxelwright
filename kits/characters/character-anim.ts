@@ -84,6 +84,8 @@ const MAX_FREE_TURN = 14
 const RISE_TURN = 7, RISE_TURN_SECONDS = 0.45
 /** Faster when a weapon is out and the body follows the aim. */
 const TURN_RATE_ARMED = 28
+/** How fast it comes round to an aim that is behind it (a second): most of a half turn in a tenth of one. */
+const TURN_RATE_AIM = 24
 /** Backwards locomotion (armed, moving against the way the body faces): enter beyond 105 degrees, leave inside 75. */
 const BACK_ENTER = (105 * Math.PI) / 180
 const BACK_EXIT = (75 * Math.PI) / 180
@@ -299,6 +301,8 @@ export interface CharacterAnimInstance {
   /** How long the last step of the turn was (seconds). */
   pivotStep: number
   pivotWay: number
+  /** What is left of the turn to the aim that it began with (radians), or NaN when it is not aiming. */
+  aimLeft: number
   turnShoes: [TurnShoe, TurnShoe]
   /** The way the body faced when it was asked to set off, NaN while nobody asks it to go. */
   setOff: number
@@ -492,6 +496,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     pivotDrop: 0,
     pivotStep: 0,
     pivotWay: 0,
+    aimLeft: NaN,
     turnShoes: [turnShoe(NaN, NaN), turnShoe(NaN, NaN)],
     setOff: NaN,
     grade: 0,
@@ -869,9 +874,14 @@ interface ShoulderFit { shoulder: number; arm: number; delta: Float64Array }
 interface FreeArmFit { shoulders: ShoulderFit[]; hands: number[]; elbows: number[] }
 const freeArmFits = new WeakMap<CharacterClip, FreeArmFit>()
 
+function isFreeArmClip(asset: CharacterAsset, clip: number): boolean {
+  const a = asset.clipAliases
+  return clip === a.idle || clip === a.walk || clip === a.stroll || clip === a.briskWalk || clip === a.run
+}
+
 function fitFreeArms(asset: CharacterAsset, clip: number, r: Float32Array): void {
   const a = asset.clipAliases
-  if (clip !== a.idle && clip !== a.walk && clip !== a.stroll && clip !== a.briskWalk && clip !== a.run) return
+  if (!isFreeArmClip(asset, clip)) return
   // The borrowed walks have a different donor from the elder's slow
   // shuffle. Calibrate them separately and leave the original stoop alone.
   const borrowedWalk = clip === a.briskWalk || clip === a.stroll
@@ -958,7 +968,7 @@ function evalClipTrs(
   }
 }
 
-const HANGS = { walking: 0.62, running: 0.08 } as const
+const HANGS = { walking: 0.62, running: 0.22 } as const
 // Build the layer against the current gait before crossfading it. Do this for
 // the outgoing layer and the inertializer's look-ahead sample too, so a quick
 // interruption never blends through a frame of standing shoulders.
@@ -976,9 +986,9 @@ function composeUpper(
   t.set(baseT)
   s.set(baseS)
   for (let i = 0; i < asset.nodes.length; i++) {
-    if (i === arm[0] || i === arm[1]) {
+    if (i === arm[0] || i === arm[1] || i === arm[2]) {
       blendRotation(baseR, r, i * 4, hangs)
-    } else if (i !== arm[2] && asset.upperBodyMask[i]) {
+    } else if (asset.upperBodyMask[i]) {
       const j = i * 4
       r[j] = baseR[j]; r[j + 1] = baseR[j + 1]; r[j + 2] = baseR[j + 2]; r[j + 3] = baseR[j + 3]
     }
@@ -2824,14 +2834,26 @@ function leftToTurn(inst: CharacterAnimInstance, yaw: number): number {
 function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, dt: number, snap: boolean, recorded = NaN): void {
   inst.sinceRise = p.gettingUp?.on ? 0 : inst.sinceRise + dt
   if (!p.gettingUp?.on) inst.letDown.since = Infinity
-  if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || p.climbing || isAimingFacing(p)) {
+  if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || p.climbing) {
     inst.facing = target
+    inst.aimLeft = isAimingFacing(p) ? 0 : NaN
     inst.hasFacing = true
     inst.lookAhead = 0
     inst.glanceYaw = 0
     inst.pivotWay = 0
     return
   }
+  if (isAimingFacing(p)) {
+    // Told to aim behind itself it comes round in a few frames, not in none (#2590). Once round it is where the aim is,
+    // to the frame: only the turn it began with is eased, never what the mouse does after.
+    if (Number.isNaN(inst.aimLeft)) inst.aimLeft = wrapAngle(inst.facing - target)
+    inst.aimLeft *= Math.exp(-dt * TURN_RATE_AIM)
+    if (Math.abs(inst.aimLeft) < 0.004) inst.aimLeft = 0
+    inst.facing = wrapAngle(target + inst.aimLeft)
+    inst.lookAhead = inst.glanceYaw = inst.pivotWay = 0
+    return
+  }
+  inst.aimLeft = NaN
   const free = !armed(p) || followsTravel(p)
   const rawGlance = p.glance !== undefined && Number.isFinite(p.glance) ? Math.max(-0.85, Math.min(0.85, p.glance)) : 0
   inst.glanceYaw += (rawGlance - inst.glanceYaw) * (1 - Math.exp(-dt * 14))
@@ -3205,16 +3227,56 @@ function updateRightHandAttachment(
     }
   }
   if (sidearmCarry) {
-    // An open hand's thumb axis rolls the prop across the thigh. Follow the
-    // drawn body through turns, retaining the wrist's swing in its forward plane.
+    // An open hand's thumb axis rolls the prop across the thigh. Standing and walking, keep it
+    // hanging beside the leg; at a run, follow the swinging forearm slightly outward so the barrel
+    // never cuts through the wrist, forearm, or torso.
     const inv = 1 / Math.hypot(m[0], m[1], m[2])
-    const swing = (hu[0] * m[8] + hu[1] * m[9] + hu[2] * m[10]) * inv
+    const bRx = m[0] * inv, bRy = m[1] * inv, bRz = m[2] * inv
+    const bUx = m[4] * inv, bUy = m[5] * inv, bUz = m[6] * inv
+    const bBx = m[8] * inv, bBy = m[9] * inv, bBz = m[10] * inv
+    const swing = hu[0] * bBx + hu[1] * bBy + hu[2] * bBz
     const forward = Math.max(0.32, Math.min(0.65, 0.44 + 0.35 * swing))
     const down = Math.sqrt(1 - forward * forward)
-    for (let k = 0; k < 3; k++) {
-      h[k] = m[k] * inv
-      h[3 + k] = (down * m[4 + k] + forward * m[8 + k]) * inv
-      h[6 + k] = (down * m[8 + k] - forward * m[4 + k]) * inv
+    const runW = smoothstep01((Math.hypot(inst.velX, inst.velZ) - 18) / 14)
+    if (runW <= 1e-4) {
+      h[0] = bRx; h[1] = bRy; h[2] = bRz
+      h[3] = down * bUx + forward * bBx; h[4] = down * bUy + forward * bBy; h[5] = down * bUz + forward * bBz
+      h[6] = down * bBx - forward * bUx; h[7] = down * bBy - forward * bUy; h[8] = down * bBz - forward * bUz
+    } else {
+      const wFx = -down * bUx - forward * bBx, wFy = -down * bUy - forward * bBy, wFz = -down * bUz - forward * bBz
+      const armR = limbRigFor(asset).armR
+      let faX = -bBx, faY = -0.25 * bUy, faZ = -bBz
+      if (armR) {
+        const eo = armR[1] * 16
+        const ex = m[0] * wm[eo + 12] + m[4] * wm[eo + 13] + m[8] * wm[eo + 14] + m[12] + anchor[0]
+        const ey = m[1] * wm[eo + 12] + m[5] * wm[eo + 13] + m[9] * wm[eo + 14] + m[13] + anchor[1]
+        const ez = m[2] * wm[eo + 12] + m[6] * wm[eo + 13] + m[10] * wm[eo + 14] + m[14] + anchor[2]
+        const dx = wx - ex, dy = wy - ey, dz = wz - ez, dl = Math.hypot(dx, dy, dz)
+        if (dl > 1e-4) { faX = dx / dl; faY = dy / dl; faZ = dz / dl }
+      }
+      // Keep the running barrel forward, slightly outward (+right) and only gently pitched down (~15-25 deg)
+      // so the grip stays aligned inside the curled palm instead of poking out the back of the hand or stabbing the thigh.
+      const faOut = Math.max(0, faX * bRx + faY * bRy + faZ * bRz)
+      const faPitch = Math.max(-0.34, Math.min(0.06, faX * bUx + faY * bUy + faZ * bUz))
+      const pitch = -0.24 + 0.35 * faPitch
+      const out = 0.2 + 0.25 * faOut
+      let rFx = -0.92 * bBx + out * bRx + pitch * bUx
+      let rFy = -0.92 * bBy + out * bRy + pitch * bUy
+      let rFz = -0.92 * bBz + out * bRz + pitch * bUz
+      const rFl = Math.hypot(rFx, rFy, rFz) || 1
+      rFx /= rFl; rFy /= rFl; rFz /= rFl
+      let fX = wFx + (rFx - wFx) * runW, fY = wFy + (rFy - wFy) * runW, fZ = wFz + (rFz - wFz) * runW
+      const fL = Math.hypot(fX, fY, fZ) || 1
+      fX /= fL; fY /= fL; fZ /= fL
+      // Orthonormal right-handed weapon frame: col0=right, col1=-barrelFwd, col2=-sightsUp.
+      let rX = fY * bUz - fZ * bUy, rY = fZ * bUx - fX * bUz, rZ = fX * bUy - fY * bUx
+      const rL = Math.hypot(rX, rY, rZ)
+      if (rL > 1e-4) { rX /= rL; rY /= rL; rZ /= rL }
+      else { rX = bRx; rY = bRy; rZ = bRz }
+      const uX = -fX, uY = -fY, uZ = -fZ
+      h[0] = rX; h[1] = rY; h[2] = rZ
+      h[3] = uX; h[4] = uY; h[5] = uZ
+      h[6] = rY * uZ - rZ * uY; h[7] = rZ * uX - rX * uZ; h[8] = rX * uY - rY * uX
     }
     h[9] = rx; h[10] = ry; h[11] = rz
   } else if (!usedTwoHand) {
@@ -3235,7 +3297,10 @@ function updateRightHandAttachment(
   }
   // Seat the handle inside the curled fingers on the palm side.
   if (inst.carryWeight) {
-    for (let k = 0; k < 3; k++) h[9 + k] += inst.carryWeight * (0.16 * h[6 + k] - 0.2 * h[k])
+    const runW = smoothstep01((Math.hypot(inst.velX, inst.velZ) - 18) / 14)
+    const fwdShift = -0.35 * runW
+    const downShift = 0.16 * (1 - runW) - 0.12 * runW
+    for (let k = 0; k < 3; k++) h[9 + k] += inst.carryWeight * (downShift * h[6 + k] + fwdShift * h[3 + k] - 0.2 * h[k])
   }
 }
 
@@ -3689,19 +3754,20 @@ export function stepCharacterAnim(
   const spineNode = asset.bones.spine
   // Fully settled into the same stance: the base already sampled this exact pose.
   const stance = wantUpper === want && blendAlpha === 1 && upperAlpha === 1
+  const baseFreeArms = lodTier === 0 && isFreeArmClip(asset, inst.activeClip)
   if (!stance && spineNode >= 0 && (upperClipObj || (inst.upperPrevClip >= 0 && upperAlpha < 1))) {
     const smoothU = upperAlpha * upperAlpha * (3 - 2 * upperAlpha)
     if (upperClipObj) {
       const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
       evalClipTrs(asset, upperClipObj, inst.upperTime, inst.upperT, inst.upperR, inst.upperS, false, upperYawOff)
-      fitFreeArms(asset, inst.upperClip, inst.upperR)
+      if (!inst.upperLowCarry || baseFreeArms) fitFreeArms(asset, inst.upperClip, inst.upperR)
       composeUpper(asset, inst.upperLowCarry ? hangs : 0, inst.localT, inst.localR, inst.localS, inst.upperT, inst.upperR, inst.upperS)
       if (inst.upperPrevClip >= 0 && upperAlpha < 1) {
         const upPrev = asset.clips[inst.upperPrevClip]
         if (upPrev) {
           const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
           evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
-          fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
+          if (!inst.upperPrevLowCarry || baseFreeArms) fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
           composeUpper(asset, inst.upperPrevLowCarry ? hangs : 0, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
           blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.upperT, inst.upperR, inst.upperS, smoothU, mask)
         }
@@ -3723,7 +3789,7 @@ export function stepCharacterAnim(
       if (upPrev) {
         const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
         evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
-        fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
+        if (!inst.upperPrevLowCarry || baseFreeArms) fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
         composeUpper(asset, inst.upperPrevLowCarry ? hangs : 0, inst.localT, inst.localR, inst.localS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
         blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.localT, inst.localR, inst.localS, smoothU, mask)
       }
@@ -3769,7 +3835,7 @@ export function stepCharacterAnim(
         : inst.upperTime
       const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
       evalClipTrs(asset, upperClipObj, nextUpperT, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, upperYawOff)
-      if (lodTier === 0) fitFreeArms(asset, inst.upperClip, inst.upperPrevR)
+      if (!inst.upperLowCarry || baseFreeArms) fitFreeArms(asset, inst.upperClip, inst.upperPrevR)
       composeUpper(asset, inst.upperLowCarry ? hangs : 0, inst.blendT, inst.blendR, inst.blendS, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS)
       for (let i = 0; i < nNodes; i++) {
         if (!mask[i]) continue

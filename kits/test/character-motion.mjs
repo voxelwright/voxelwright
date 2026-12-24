@@ -113,6 +113,31 @@ check(() => {
   ok('sidearms hang beside the leg with a closed grip while standing, walking and turning')
 })
 
+// Running with a sidearm keeps the barrel forward and slightly outward/down (never pitched
+// steeply into the thigh or poking the grip out the back of the hand).
+check(() => {
+  for (const tool of ['sixSeven', 'deagle', 'mac10']) {
+    const inst = createAnimInstance(player)
+    const h = new Float64Array(12)
+    const p = { at: [0, 0, 0], yaw: 0, seed: 1, own: true, walking: 1, running: 1, pace: 48, handR: h, weaponAnim: { tool, ads: false, fireAge: Infinity } }
+    for (let i = 0; i < 150; i++) {
+      p.at[2] -= p.pace * DT
+      stepCharacterAnim(inst, p, [0, 0, 0], i * DT)
+      if (i < 45) continue
+      const right = norm(inst.model.subarray(0, 3)), back = norm(inst.model.subarray(8, 11))
+      const fwd = [-back[0], -back[1], -back[2]]
+      const barrel = [-h[3], -h[4], -h[5]], sightsUp = [-h[6], -h[7], -h[8]]
+      const grip = h.subarray(9)
+      assert.ok(dot(barrel, fwd) > 0.72, `${tool} running barrel points forward (got ${dot(barrel, fwd).toFixed(2)})`)
+      assert.ok(dot(barrel, right) > 0.05, `${tool} running barrel clears torso outward (got ${dot(barrel, right).toFixed(2)})`)
+      assert.ok(barrel[1] > -0.52 && barrel[1] < 0.25, `${tool} running barrel pitch stays natural (got y=${barrel[1].toFixed(2)})`)
+      assert.ok(sightsUp[1] > 0.75, `${tool} running sights stay upright (got y=${sightsUp[1].toFixed(2)})`)
+      assert.ok(Math.hypot(...sub(grip, world(inst, player.bones.rightHand))) < 1.35, `${tool} grip stays in the right palm`)
+    }
+  }
+  ok('sidearms stay aligned forward-and-outward in the right palm while running')
+})
+
 // #1405. Inspect the composed pose, not the choice of gait. A full idle
 // overlay used to pin both hands to the hips even with the right leg clip.
 check(() => {
@@ -901,10 +926,15 @@ check(() => {
   step({ yaw: Math.PI / 2, walking: 1, pace: 14, weaponAnim: gun(false) })
   step({ yaw: Math.PI / 2, weaponAnim: gun(false) })
   assert.ok(inst.snapElapsed < inst.snapDuration, 'the second change blends from a snapshot')
-  step({ yaw: Math.PI / 2, weaponAnim: gun(true) })
+  // (It comes round to the aim in a few frames, #2590: the drawn body with it, and nothing of the blend on top.)
+  for (let i = 0; i < 12; i++) {
+    step({ yaw: Math.PI / 2, weaponAnim: gun(true) })
+    const off = Math.abs(wrap(drawnYaw(inst) - inst.facing))
+    assert.ok(off < 1e-3, `aiming in the middle of a blend, the body is drawn the way it faces (${deg(off).toFixed(1)} deg off)`)
+  }
   const left = Math.abs(wrap(drawnYaw(inst) - Math.PI / 2))
-  assert.ok(left < 1e-3, `aiming in the middle of a blend, the body faces the aim at once (${deg(left).toFixed(1)} deg left)`)
-  ok('#1083 aiming in the middle of a clip blend turns the drawn body at once')
+  assert.ok(left < 0.02, `and faces the aim within a fifth of a second (${deg(left).toFixed(1)} deg left)`)
+  ok('#1083 aiming in the middle of a clip blend turns the drawn body with the aim')
 })
 check(() => {
   // A bare three-joint limb, for the two solves the shipped rigs do not reach.

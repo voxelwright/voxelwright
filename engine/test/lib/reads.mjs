@@ -29,3 +29,16 @@ export function countReads(held = () => false) {
     } while (left.length)
   }
 }
+
+/**
+ * Lets a street take in the map it has read. It does so by the clock, a few milliseconds of it a frame, so a busy machine
+ * needs more frames than a check steps: its first cars then came later, to other dice, or were not there when the check
+ * asked for one. No time goes by in the street meanwhile, and where the map is in already nothing is done.
+ */
+export async function mapIn(st, view) {
+  for (const late = performance.now() + 20_000; !st.debug.heldSquares.length; ) {
+    if (performance.now() > late) throw Error('the street has not taken its map in after 20 s')
+    st.frame(0, view)
+    await new Promise((r) => setTimeout(r, 5))
+  }
+}

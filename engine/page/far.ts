@@ -24,7 +24,7 @@
 // two, and the cells (with their painted walls) are kept.
 //
 //   ?farreach=500        metres from the eye where faces begin (0: no far model)
-//   ?farnear=100         metres from the eye where they begin in the wedge
+//   ?farnear=100         metres from the eye where they begin in the wedge, from its apex
 //   ?farlight=3.44,1.23  the faces' light, fill and gain (the listing's `light`: #423's, which their colours were fitted under)
 //   ?fardetail=0.75      how many pixels across a face must be to be drawn
 //   ?farlanding=<url>    a landing cut's landing.json (sf/far/landing.mjs), for a release that does not list one
@@ -39,6 +39,7 @@ import { LOCAL } from './local.ts'
 import { mark, FAR_UPLOAD } from './pace-probe.ts'
 import { streamFar } from './stream-probe.ts'
 import { uploadFaces } from './far-upload.ts'
+import { FacePages, createFarCull, shownWgsl, type AskedList, type FarCull, type ListName } from './far-cull.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
 import { DriveDetail, drivePackDistance, wantsFarDetail } from './far-stream.ts'
 import type { StreamHint } from './road-stream.ts'
@@ -468,6 +469,9 @@ ${STYLE_C ? '  out.span = vec2f(select(lu, lw, axis == 1u) * b.cell, y1 - y0);\n
 // Dedicated additive neon-wash vertex shader (#429): rejects faces outside every active neon emitter's cylinder before
 // rasterization while keeping surviving faces' clip position bit-identical to vs so depthCompare == 'equal' hits.
 @vertex fn vsNeon(@builtin(vertex_index) vi: u32, @location(0) w0: u32, @location(1) w1: u32, @location(2) w2: u32, @location(3) w3: u32, @location(4) w4: u32) -> Out {
+  return neonVertex(vi, w0, w1, w2, w3, w4);
+}
+fn neonVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
   var out = farVertex(vi, w0, w1, w2, w3, w4);
   if (out.pos.z < 0.0) { return out; }
   let x = f32(w0 & 0x7ffu);
@@ -1217,9 +1221,22 @@ interface Head { sections: Section[]; styles: { storey: number; bay: number; wid
  *  `counts[r * (L + 1)]` its count, then its count at each of the L detail levels (0 where it has none). */
 export interface FarFlat { secs: number; box: Float64Array; axes: Float64Array; slot: Int32Array; hero: Uint8Array; runFrom: Int32Array; way: Int32Array; start: Int32Array; counts: Int32Array; L: number }
 export interface FarDrawSection { s: Pick<Section, 'layer' | 'c0' | 'c2' | 'runs' | 'lo' | 'hi'>; slot: number }
-export interface FarDrawHeld { buffer: GPUBuffer; sections: FarDrawSection[]; flat?: FarFlat; born?: number }
+export interface FarDrawHeld { buffer: GPUBuffer; sections: FarDrawSection[]; flat?: FarFlat; born?: number; /** Its first face's place in `buffer`, where that is a page of many bands (far-cull.ts). */ first?: number }
 export interface FarDrawTile { key: string; lo: number[]; hi: number[]; anyHeld: boolean; lastSeen: number; lastD: number; full: boolean; owned?: boolean; own?: boolean; listed: boolean[]; held: (FarDrawHeld | null | 'coming')[] }
 /** What a frame's draw loop reads besides the tiles. `planes`: the view's four side planes (`setPlanes`). */
+/** How near the landing's eye the eye must be for its cut and its wedge to be used, cells. */
+const LANDED = 200
+/** The lens (half its height's tangent) the wedge's faces begin nearer through: under 50 degrees, where at 720 pixels tall a cell of the march is over 3 pixels across (the realm's is 25). Not by the picture's own pixels: the page's scale moves with its load, and the foreground would flip between cells and faces. */
+const NARROW = Math.tan((50 * Math.PI) / 360)
+/**
+ * Whether a view is the front page's own long look from the wedge's apex, whose faces begin a hundred metres off. By its
+ * lens alone a window wider than 16:9, whose lens is kept low to hold its sides (fov.ts), had the baked city from a
+ * hundred metres on wherever one played, every face of it drawn twice, and so had anyone who aimed (#2590).
+ * `page`: the front page itself (`cutAlone`), whose eye flies hundreds of metres to a sign while its cells stay round the
+ * apex: there the lens alone says it, or the roofs between the two reaches would be drawn by neither.
+ */
+export const looksFromWedge = (wedge: { at: readonly number[] }, x: number, z: number, tanHalf: number, page = false): boolean =>
+  tanHalf < NARROW && (page || Math.hypot(x - wedge.at[0], z - wedge.at[1]) < LANDED)
 /** Inner CPU culling reach in cells matching the shader's full `ditherReach` cross-fade band (#1657). */
 export const farCutReach = (rawCutReach: number): number => Math.max(0, rawCutReach - farHandoverHalfBand(rawCutReach))
 
@@ -1227,7 +1244,7 @@ export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float
 /** The calls the loop makes on a render pass. */
 export interface FarDrawPass { setVertexBuffer(slot: number, buffer: GPUBuffer): void; setBindGroup(index: number, group: GPUBindGroup, offsets: Uint32Array, start: number, length: number): void; draw(vertices: number, instances: number, firstVertex: number, firstInstance: number): void }
 
-export function flattenBand(sections: readonly FarDrawSection[], L: number): FarFlat {
+export function flattenBand(sections: readonly FarDrawSection[], L: number, first = 0): FarFlat {
   const secs = sections.length
   let runs = 0
   for (const { s } of sections) runs += s.runs.length
@@ -1240,7 +1257,7 @@ export function flattenBand(sections: readonly FarDrawSection[], L: number): Far
     f.hero[i] = s.layer === 'hero' ? 1 : 0
     f.runFrom[i] = r
     for (const run of s.runs) {
-      f.way[r] = run.way; f.start[r] = run.start
+      f.way[r] = run.way; f.start[r] = first + run.start
       const o = r * (L + 1)
       f.counts[o] = run.count
       for (let k = 0; k < L; k++) f.counts[o + 1 + k] = run.lods[k] ?? 0
@@ -1394,6 +1411,14 @@ export class FarDraws {
     }
     if (!same) this.choose(v, tiles)
   }
+  /** The lists as they stand, for the GPU to test face by face (far-cull.ts). */
+  lists(): { name: ListName; list: AskedList }[] {
+    return [
+      { name: 'opaque', list: { n: this.on, bufs: this.oBufs, slot: this.oSlot, start: this.oStart, count: this.oCount } },
+      { name: 'draw', list: { n: this.n, bufs: this.bufs, slot: this.slot, start: this.start, count: this.count } },
+      { name: 'neon', list: { n: this.nn, bufs: this.nBufs, slot: this.nSlot, start: this.nStart, count: this.nCount } },
+    ]
+  }
   /** Number of boundary/discard draws queued for `issueBoundary`. */
   get boundaryDraws(): number { return this.n }
   /** Issues already-prepared boundary/discard draws on `out`. */
@@ -1453,7 +1478,7 @@ export class FarDraws {
         lastTile = ti
         tileNeon = neonCount > 0 && hits(this.bandBox, bi * 6, neonBoxes, neonCount)
       }
-      const f = h.flat ??= flattenBand(h.sections, L)
+      const f = h.flat ??= flattenBand(h.sections, L, h.first)
       const box = f.box, axes = f.axes, buf = h.buffer
       const own = tiles[ti].own === true && v.changed.size > 0
       for (let si = 0; si < f.secs; si++) {
@@ -1548,8 +1573,10 @@ export interface Far {
   /** Pixels across a face must be to be drawn. */
   detail: number
   fineDetail?: boolean
+  /** Whether faces are tested one by one on the GPU before they are drawn, where the page can (far-cull.ts). Turned off, the same frame is drawn whole, for comparing. */
+  culls: boolean
   /** What the last frame drew, and what is held. */
-  readonly stats: { faces: number; sections: number; tiles: number; held: number; heldBytes: number; fetched: number; fetchedBytes: number; coming: number; covered: number; failed: number; error: string }
+  readonly stats: { faces: number; sections: number; tiles: number; held: number; heldBytes: number; fetched: number; fetchedBytes: number; coming: number; covered: number; failed: number; error: string; /** 'on' while the faces drawn are tested one by one on the GPU (far-cull.ts), or why the last frame's were not. */ cull: string }
   /** Whether every band the view needs is here. */
   readonly whole: boolean
   /** Whether the first picture's share is here: at the landing, its cut of every tile in the view (each held, or asked and failed). */
@@ -1623,8 +1650,8 @@ export async function far(
   opts?: { readonly bayHorizon?: boolean },
 ): Promise<Far> {
   const getMarch = typeof march === 'function' ? march : () => march
-  const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, failed: 0, error: '' }
-  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], releaseHeld() {}, releaseScreenTargets() {}, destroy() {}, edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
+  const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, failed: 0, error: '', cull: 'off' }
+  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, culls: false, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], releaseHeld() {}, releaseScreenTargets() {}, destroy() {}, edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
   const reachAsked = bounded(query.get('farreach'), 500, 0, 20_000)
   if (!base || reachAsked <= 0) return none
   // A folder with far.json in it, or a release's manifest (engine/sf/release.md), whose `far` is the same listing.
@@ -1798,7 +1825,7 @@ export async function far(
   let blockCap = 512, blockUsed = 0
   const blockFree: number[] = []
   let blockMirror = new Uint8Array(blockCap * blockStride)
-  let blockBuf = device.createBuffer({ label: 'far sections', size: blockCap * blockStride, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  let blockBuf = device.createBuffer({ label: 'far sections', size: blockCap * blockStride, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let blockBind = device.createBindGroup({ layout: blockLayout, entries: [{ binding: 0, resource: { buffer: blockBuf, size: 64 } }] })
   const secBytes = new Uint8Array(64)
   const secF32 = new Float32Array(secBytes.buffer)
@@ -1811,7 +1838,7 @@ export async function far(
       next.set(blockMirror)
       blockMirror = next
       blockBuf.destroy()
-      blockBuf = device.createBuffer({ label: 'far sections', size: blockCap * blockStride, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      blockBuf = device.createBuffer({ label: 'far sections', size: blockCap * blockStride, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(blockBuf, 0, blockMirror, 0, blockUsed * blockStride)
       blockBind = device.createBindGroup({ layout: blockLayout, entries: [{ binding: 0, resource: { buffer: blockBuf, size: 64 } }] })
     }
@@ -1822,9 +1849,33 @@ export async function far(
 
   // ── Tiles ──
   const size = listing.size, bands = listing.bands, lods = listing.lods
-  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[] }[]; used: number; seenAt: number; flat?: FarFlat; born?: number }
+  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[] }[]; used: number; seenAt: number; flat?: FarFlat; born?: number; first?: number; letGo?: () => void }
+  // The faces tested one by one on the GPU, each against what the march met, before any is drawn (far-cull.ts, #2590).
+  // `?farcull=0` draws every asked section whole, for comparing; phones and the picture tools always do.
+  const pages = DEVICE === 'desktop' && query.get('farcull') !== '0' ? new FacePages(device) : null
+  let cull: FarCull | null = null, gone = false
+  let shownPipes: Record<'opaque' | 'boundary' | 'picture' | 'neon', GPURenderPipeline>[] | null = null
+  const warmCull = async () => {
+    if (!pages) return
+    const made = await createFarCull(device, pages, uniforms)
+    if (gone) { made.destroy(); return }
+    const shownLayout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout, made.layout] })
+    const pipes = await withShader(device, 'far shown', shownWgsl(FAR_WGSL), (mod) => Promise.all([false, true].map(async (hasVel) => {
+      const vel = hasVel ? 'Vel' : '', formats = hasVel ? [format, VEL_FORMAT] : [format]
+      const of = (desc: GPURenderPipelineDescriptor, entryPoint = 'vsShown') => createRenderPipelineAsync(device, { ...desc, label: `${desc.label} shown`, layout: shownLayout, vertex: { module: mod, entryPoint } }, { warmPhase: 'first5m' })
+      const neon = equalPipelineDesc(mod, `fsNeon${vel}`, ...formats)
+      const [opaque, boundary, picture, washed] = await Promise.all([
+        of(pipelineDesc(mod, `fsOpaque${vel}`, ...formats)), of(boundaryDepthDesc(mod, `fsBoundaryDepth${vel}`, ...formats)), of(equalPipelineDesc(mod, `fs${vel}`, ...formats)),
+        of({ ...neon, fragment: { ...neon.fragment!, targets: hasVel ? [{ format, blend: neonBlend }, { format: VEL_FORMAT, writeMask: 0 }] : [{ format, blend: neonBlend }] } }, 'vsNeonShown'),
+      ])
+      return { opaque, boundary, picture, neon: washed }
+    })))
+    if (gone) { made.destroy(); return }
+    shownPipes = pipes; cull = made
+  }
+  if (pages) void warmCull().catch((e) => { stats.error = `far cull: ${String((e as Error)?.message ?? e).slice(0, 180)}`; console.warn('far cull unavailable', e) })
   /** Lets a band's buffers go: destroys its face buffer and recycles its sections' uniform slots. */
-  const drop = (h: Held) => { h.buffer.destroy(); for (const s of h.sections) blockFree.push(s.slot) }
+  const drop = (h: Held) => { if (h.letGo) h.letGo(); else h.buffer.destroy(); for (const s of h.sections) blockFree.push(s.slot) }
   /** The tiles whose ground the far model draws: the march hands only these over (`grounded`). */
   const owned = grounded(listing)
   // A tile's slots: its bands, then (last) the landing's cut of it.
@@ -1956,16 +2007,19 @@ export async function far(
       const { head, faces, wire: wireBytes } = await fetcher.read({ priority: finer ? 'low' : 'auto', url: new URL(rec.path, releaseBaseUrl).href, hash: rec.sha256, packHash: inPack && packs?.hashes ? packs.hashes[inPack.packUrl.slice(inPack.packUrl.lastIndexOf('/') + 1)] : undefined, pack: inPack?.packUrl ?? null, member: inPack?.relPath ?? null, size: rec.bytes ?? -1 })
       if (epoch !== releaseEpoch) {
         releaseBuffer(faces.buffer)
-        if (t.held[band] === 'coming') t.held[band] = null
+        // (`releaseHeld` has emptied its place: what is 'coming' there now is a later load's.)
         stats.coming = Math.max(0, stats.coming - 1)
         return
       }
       try {
         // A slice a call (far-upload.ts, #958): the tile is held once its last slice is in, never before.
         const bandSlot = <T>(bytes: number, work: () => T) => withUploadSlot(bytes, work, band)
+        const run = pages?.take(faces.byteLength) ?? null
+        const letGo = run ? () => run.give() : undefined
         await uploadFaces(device, `far ${t.key}/${band}`, faces, bandSlot, (buffer) => {
           if (epoch !== releaseEpoch) {
-            buffer.destroy()
+            if (letGo) letGo()
+            else buffer.destroy()
             return
           }
           // The windows' styles from the first object that has them (a cut's are its bands').
@@ -1991,12 +2045,16 @@ export async function far(
             for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
             return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
           })
-          t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame, seenAt: performance.now(), born: bornSec }
+          t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame, seenAt: performance.now(), born: bornSec, first: run?.first ?? 0, letGo }
           stats.fetched++
           t.fails[band] = 0
           if (failedGround.has(t.key) && t.fails.every((f) => f === 0)) failedGround.delete(t.key)
           stats.fetchedBytes += wireBytes
-        })
+        }, run, () => epoch !== releaseEpoch)
+        if (epoch !== releaseEpoch) {
+          stats.coming = Math.max(0, stats.coming - 1)
+          return
+        }
       } finally {
         releaseBuffer(faces.buffer)
       }
@@ -2032,13 +2090,9 @@ export async function far(
   let moveX = NaN, moveY = NaN, moveZ = NaN, lastMovedAt = 0
   /** Faces held at most, by device class (bay.ts `BUDGETS`: 20 bytes each, 60 MiB on a phone): past this the furthest tiles' finer bands are let go. */
   const BUDGET = bounded(query.get('farfaces'), HELD.faces, 100_000, 20_000_000, true)
-  /** The lens (half its height's tangent) the wedge's faces begin nearer through: under 50 degrees, where at 720 pixels tall a cell of the march is over 3 pixels across (the realm's is 25). Not by the picture's own pixels: the page's scale moves with its load, and the foreground would flip between cells and faces. */
-  const NARROW = Math.tan((50 * Math.PI) / 360)
   /** The faces' light (Listing `light`, or `?farlight=fill,gain`): the engine's own where neither says. */
   const lit = query.get('farlight')?.split(',').map(Number)
   const light = lit?.length === 2 && lit.every(Number.isFinite) ? { fill: lit[0], gain: lit[1] } : listing.light ?? { fill: 1, gain: 1 }
-  /** How near the landing's eye the eye must be for its cut to be used, cells. */
-  const LANDED = 200
   /** How wide the view the landing's cut was made for is, up and across (the tangents of their halves, a hair over): any view if it does not say. */
   const cutTan = landing?.fov && landing.size ? { y: Math.tan((landing.fov * Math.PI) / 360) * 1.001, x: Math.tan((landing.fov * Math.PI) / 360) * (landing.size[0] / landing.size[1]) * 1.001 } : { y: Infinity, x: Infinity }
   /** Which way the eye the cut was made for looks, if it says. */
@@ -2065,7 +2119,7 @@ export async function far(
   let kept: readonly number[] | null = null
 
   const self: Far = {
-    listing, reach: reachAsked, cutAlone: false, near: bounded(query.get('farnear'), 100, 0, 5_000), detail: bounded(query.get('fardetail'), 0.75, 0.05, 16), stats,
+    listing, reach: reachAsked, cutAlone: false, near: bounded(query.get('farnear'), 100, 0, 5_000), detail: bounded(query.get('fardetail'), 0.75, 0.05, 16), culls: true, stats,
     get whole() { return whole },
     get ready() { return ready },
     shown() { first = false },
@@ -2124,6 +2178,9 @@ export async function far(
         t.full = false
       }
       draws.reset()
+      // (Every band is let go, and an upload still under way stops at its next slice: the pages go too.)
+      cull?.release()
+      pages?.destroy()
       own?.texture.destroy()
       own = null
       maskTex?.texture.destroy()
@@ -2136,6 +2193,7 @@ export async function far(
       stats.covered = 0
     },
     releaseScreenTargets() {
+      cull?.screenGone()
       own?.texture.destroy()
       own = null
       maskTex?.texture.destroy()
@@ -2144,6 +2202,9 @@ export async function far(
     destroy() {
       try { self.releaseHeld() } catch { /* ignore */ }
       try { fetcher.destroy?.() } catch { /* ignore */ }
+      gone = true
+      cull?.destroy(); cull = null
+      pages?.destroy()
       for (const b of [uniforms, windows, fallbackMotion, lockerTable, blockBuf]) {
         try { b.destroy() } catch { /* ignore */ }
       }
@@ -2502,7 +2563,7 @@ export async function far(
     stats.held = held; stats.heldBytes = heldBytes
     // The faces' light was read off a clear afternoon: it is theirs as far as the day is clear (the march's own overcast).
     const fair = Math.max(0, Math.min(1, activeMarch.day)) * (1 - Math.max(activeMarch.rain, activeMarch.cloud, 0.2 * activeMarch.fog))
-    const w = listing.wedge && view.tanHalf < NARROW ? listing.wedge : null
+    const w = listing.wedge && looksFromWedge(listing.wedge, ex, ez, view.tanHalf, self.cutAlone) ? listing.wedge : null
     const near = Math.min(reach, 10 * Math.max(self.near, onCut || exact ? landing?.reach ?? self.reach : 0))
     const wedge = w ? [w.at[0], w.at[1], w.far * 10, near, (w.from * Math.PI) / 180, (w.to * Math.PI) / 180] : null
     const photoFit = w && cutTan.y < NARROW ? fair * Math.max(0, 1 - Math.hypot(ex - w.at[0], ez - w.at[1]) / LANDED)
@@ -2559,16 +2620,6 @@ export async function far(
       bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: activeMarch.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: activeMarch.screen.view }, { binding: 5, resource: { buffer: lockerTable } }, { binding: 6, resource: { buffer: motionBuf } }, { binding: 7, resource: aerial }, { binding: 8, resource: aerialSampler }] })
       viewBinds.set(depth, bind)
     }
-    const out = encoder.beginRenderPass({
-      label: 'far',
-      colorAttachments: colours.map((view, idx) => ({
-        view,
-        loadOp: clear || (clearPortalMask && idx === 1) ? 'clear' as const : 'load' as const,
-        storeOp: 'store' as const,
-        clearValue: clearPortalMask && idx === 1 ? [1, 1, 1, 1] : [0, 0, 0, 0],
-      })),
-      depthStencilAttachment: { view: ownDepth(allocSz), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
-    })
     let neonCount = 0
     if (neonPipeline && activeMarch.lights > 0 && activeMarch.neonLights.length > 0) {
       const list = activeMarch.neonLights
@@ -2588,9 +2639,6 @@ export async function far(
         neonCount++
       }
     }
-    out.setViewport(0, 0, sz[0], sz[1], 0, 1)
-    out.setScissorRect(0, 0, sz[0], sz[1])
-    out.setBindGroup(0, bind)
     const canOpaque = Boolean(!clear && !wedge && !exact && opaquePipeline && depthSeedPipe)
     const rawCutReach = wedge ? near : reach
     const cutReach = farCutReach(rawCutReach)
@@ -2611,8 +2659,42 @@ export async function far(
     dv.nowSec = uBuf[31]
     dv.editCount = edits.length
     draws.prepare(tiles, dv)
+    // (Through a portal, in the landing's cut and for the picture tools it is drawn whole, as it always was.)
+    const pipes = canOpaque && !clearPortalMask && self.culls && cull ? shownPipes?.[colours.length === 2 ? 1 : 0] : null
+    const tested = Boolean(pipes && cull && cull.test(encoder, depth, sz, allocSz, draws.lists(), blockBuf, blockStride, 0.9 * cutReach))
+    if (!clear) stats.cull = tested ? 'on' : !pages || !self.culls ? 'off' : !shownPipes ? 'pipelines not made' : !pipes ? `drawn whole${clearPortalMask ? ' through a portal' : exact ? ' at the landing' : ''}` : cull!.stats.refused
+    const out = encoder.beginRenderPass({
+      label: 'far',
+      colorAttachments: colours.map((view, idx) => ({
+        view,
+        loadOp: clear || (clearPortalMask && idx === 1) ? 'clear' as const : 'load' as const,
+        storeOp: 'store' as const,
+        clearValue: clearPortalMask && idx === 1 ? [1, 1, 1, 1] : [0, 0, 0, 0],
+      })),
+      depthStencilAttachment: { view: ownDepth(allocSz), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    })
+    out.setViewport(0, 0, sz[0], sz[1], 0, 1)
+    out.setScissorRect(0, 0, sz[0], sz[1])
+    out.setBindGroup(0, bind)
     // Issue zero-discard opaque draws BEFORE boundary draws so Apple TBDR HSR populates tile depth first (#1181).
-    if (canOpaque && draws.opaqueDraws > 0) {
+    if (tested && cull && pipes) {
+      if (cull.has('opaque')) {
+        out.setPipeline(depthSeedPipe!)
+        out.draw(3)
+        out.setPipeline(pipes.opaque)
+        cull.issue(out, 'opaque')
+      }
+      if (cull.has('draw')) {
+        out.setPipeline(pipes.boundary)
+        cull.issue(out, 'draw')
+        out.setPipeline(pipes.picture)
+        cull.issue(out, 'draw')
+      }
+      if (cull.has('neon')) {
+        out.setPipeline(pipes.neon)
+        cull.issue(out, 'neon')
+      }
+    } else if (canOpaque && draws.opaqueDraws > 0) {
       out.setPipeline(depthSeedPipe!)
       out.draw(3)
       out.setPipeline(opaquePipeline!)
@@ -2620,7 +2702,7 @@ export async function far(
     }
     // Split boundary sections into cheap depth-only prepass (ours() + discard, writeMask: 0) followed by
     // zero-discard depthCompare == 'equal' colour pass so shadeFar runs once per frontmost surviving pixel (#1181).
-    if (draws.boundaryDraws > 0) {
+    if (!tested && draws.boundaryDraws > 0) {
       if (boundaryDepthPipe) {
         out.setPipeline(boundaryDepthPipe)
         draws.issueBoundary(out, blockBind, blockStride)
@@ -2628,7 +2710,7 @@ export async function far(
       out.setPipeline(pipeline)
       draws.issueBoundary(out, blockBind, blockStride)
     }
-    if (draws.neonDraws > 0) {
+    if (!tested && draws.neonDraws > 0) {
       out.setPipeline(neonPipeline!)
       draws.issueNeon(out, blockBind, blockStride)
     }

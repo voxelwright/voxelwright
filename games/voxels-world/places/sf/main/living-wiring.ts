@@ -1,5 +1,8 @@
 // Living vehicles/creatures setup, ground contact shades, 3D wheel vehicle feed,
 // ground height queries, and loose body count extracted from `engine/page/main.ts`.
+import { ON as BAY_ON, holds } from '../../../../../engine/page/bay.ts'
+import type { Edit } from '../../../../../engine/page/edits.ts'
+import { flightPilot } from '../flight/pilot.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import type { DrivingVfxPass } from '../../../../../engine/page/driving-vfx.ts'
 import type { FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
@@ -64,6 +67,8 @@ export interface PlayerSirenInfo {
 
 export interface LivingWiringDeps {
   readonly query: URLSearchParams
+  readonly getInner: () => object
+  readonly lay: (edit: Edit) => number
   readonly core: Pick<Core, 'world_kind' | 'world_clear_way' | 'ground_at' | 'top_at' | 'world_under' | 'world_road_top'>
   readonly mover: { postMessage(ask: Ask): void }
   readonly far: Link | null
@@ -108,7 +113,7 @@ export interface LivingWiringDeps {
   readonly getRacing: () => RacingFeature | null
   readonly getPillars: () => PillarsLoop | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
-  readonly living: (options: LivingOptions) => Living
+  readonly living: (options: LivingOptions & { rotorcraft?: ReturnType<typeof flightPilot> }) => Living
   readonly stunts: typeof stuntsFn
   readonly thing: typeof thingFn
   readonly refitLook: typeof refitLookFn
@@ -233,7 +238,12 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
   }
 
   const carRadio = far ? createCarRadio(far, () => getEars()?.radio) : null
-  const alive = living({
+  const alive: Living = living({
+    rotorcraft: BAY_ON && !far && core.world_under ? flightPilot({
+      world_kind: core.world_kind,
+      world_under: core.world_under,
+      loaded: (x0, z0, x1, z1) => holds(deps.getInner(), x0, z0, x1, z1, 1),
+    }, deps.lay, making => alive.spawn(making), pose) : undefined,
     body: () => { const f = getMe().feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === getMe().id,
     onEnter: onEnterThing,

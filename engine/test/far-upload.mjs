@@ -78,4 +78,13 @@ const far = readFileSync(new URL('../page/far.ts', import.meta.url), 'utf8')
 check(/uploadFaces\(/.test(far) && !/writeBuffer\(\s*buffer\s*,\s*0\s*,\s*faces\s*\)/.test(far), 'far.ts uploads a tile through uploadFaces, not as one writeBuffer of its faces')
 
 if (failures.length) { console.log(`\n${failures.length} failed`); process.exit(1) }
+{
+  // The far model let go between two slices (#2590): nothing more is written, the run is given back and nothing is held.
+  const faces = new Uint8Array(FAR_CHUNK_BYTES * 3), wrote = []
+  let gone = false, gave = 0, held = 0
+  await uploadFaces({ createBuffer() { throw new Error('no buffer of its own') }, queue: { writeBuffer: (_b, at) => { if (gone) throw new Error('written after it was let go'); wrote.push(at) } } }, 'cut off', faces,
+    async (_bytes, work) => { const r = work(); if (wrote.length === 1) gone = true; return r }, () => held++, { buffer: {}, first: 10, give: () => gave++ }, () => gone)
+  if (wrote.join() !== '200' || gave !== 1 || held) throw new Error(`cut off: wrote at ${wrote}, given back ${gave} times, held ${held}`)
+  console.log('  ok   an upload stops where the far model is let go')
+}
 console.log('\nfar-upload: all ok')

@@ -157,6 +157,9 @@ export const paceOf = (by: number): number => by < 0.5 ? PACES.walk * by / 0.5 :
 const UNARMED = 45
 /** How long it takes to wind up from a jog to a sprint, and to let it go again (seconds). */
 const WINDS_UP = 0.9, WINDS_DOWN = 0.35
+/** With a gun in hand the eye on a desk stands further to the right, so that the gun is beside the body and not behind it;
+ *  aiming, it comes in over that shoulder (cells, on top of `BEHIND.desk`, #2590). */
+const AIMS = { carries: 3, aside: 4.5, back: -20, over: -0.5 } as const
 /** What a sprint does to the eye behind it: how much wider it opens (degrees), how far it falls back (cells), and how far it leans into a bend (radians). */
 const RUSH = { wide: 8, back: 7, roll: 0.022 } as const
 /** On a wall or over a drop the eye stands off, so that what is above and below the body is in the picture (cells). */
@@ -254,7 +257,7 @@ export interface Me {
   /** What its right hand carries (#246, held.ts): boxes on the hand, over whatever a rule's look carries. Undefined for an empty hand. */
   carry: Extra[] | undefined
   /** Equipped combat weapon visual state (weapon-pose.ts): mesh on handR, optional upper-body move, aim-facing strafe, and skinned weapon animation state. */
-  weapon: { model?: WeaponMesh; move?: Doing; strafe?: boolean; shoulder?: boolean; anim?: PersonWeaponAnim } | null
+  weapon: { model?: WeaponMesh; move?: Doing; strafe?: boolean; shoulder?: boolean; /** Aiming down it, held: the eye comes in over the shoulder. */ ads?: boolean; anim?: PersonWeaponAnim } | null
   /** Whether the player's own character figure was drawn in third-person on the last prepare. */
   readonly visible: boolean
   /** The figure's chest as it was last drawn (right, up, back, the upper spine: world cells), or null when it is not. */
@@ -362,7 +365,7 @@ export function person(o: {
   }
   /** How fast it is going down (cells a second, eased), and when it last left its feet or opened its canopy: for what its limbs do in the air. */
   let footfall = 0, fallSpeed = 0, airSeconds = 0, feetKnown = false
-  let sinking = 0, airborne = 0, hung = 0, jetOut = 0, seated = 0, stoodOff = 0, standOff = 0, shoulder = 0
+  let sinking = 0, airborne = 0, hung = 0, jetOut = 0, seated = 0, stoodOff = 0, standOff = 0, shoulder = 0, aimsIn = 0
   // Which way is up for the body as the core last said (the turn from its own upright to the world's), and the eye's, which follows it over a fifth of a second.
   let frame: Q = [0, 0, 0, 1], tilt: Q = [0, 0, 0, 1]
   const tilted = () => Math.abs(frame[3]) < 0.9999
@@ -1548,10 +1551,13 @@ export function person(o: {
         const near = behind()
         // On a sideways phone the lower crosshair mark meets the head at level pitch.
         // Ease right on draw so the carry dot and both shoulder zooms share the same sightline.
-        if (near === BEHIND.touchWide) shoulder += ((armed()?.shoulder ? 10 : 0) - shoulder) * (1 - Math.exp(-dt / 0.035))
+        const gun = armed()
+        if (near === BEHIND.touchWide) shoulder += ((gun?.shoulder ? 10 : 0) - shoulder) * (1 - Math.exp(-dt / 0.035))
+        else if (near === BEHIND.desk) shoulder += ((gun?.shoulder ? gun.ads ? AIMS.aside : AIMS.carries : 0) - shoulder) * (1 - Math.exp(-dt / 0.07))
         else shoulder = 0
-        const back = inHead ? 0 : near.back + 30 * hung + SEATED.back * seated + STAND_OFF.back * stoodOff + JET_BACK * jetOut + JET_BOOST_BACK * jet.boosting + RUSH.back * rushes + CLIMBS.back * climbOut + SLIDES.back * slideOut
-        const over = inHead ? 0 : near.over + 12 * hung + SEATED.over * seated + STAND_OFF.over * stoodOff + JET_OVER * jetOut + CLIMBS.over * climbOut + SLIDES.over * slideOut
+        aimsIn += ((near === BEHIND.desk && gun?.shoulder && gun.ads ? 1 : 0) - aimsIn) * (1 - Math.exp(-dt / 0.07))
+        const back = inHead ? 0 : near.back + 30 * hung + SEATED.back * seated + STAND_OFF.back * stoodOff + JET_BACK * jetOut + JET_BOOST_BACK * jet.boosting + RUSH.back * rushes + CLIMBS.back * climbOut + SLIDES.back * slideOut + AIMS.back * aimsIn
+        const over = inHead ? 0 : near.over + 12 * hung + SEATED.over * seated + STAND_OFF.over * stoodOff + JET_OVER * jetOut + CLIMBS.over * climbOut + SLIDES.over * slideOut + AIMS.over * aimsIn
         lens.wide = scoped ? 0 : RUSH.wide * rushes; lens.roll += (RUSH.roll * lean * rushes - lens.roll) * (1 - Math.exp(-dt * 6))
         if (lens.wide < 0.01) lens.wide = 0
         if (Math.abs(lens.roll) < 1e-5) lens.roll = 0
