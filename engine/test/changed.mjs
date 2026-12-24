@@ -182,7 +182,7 @@ export const RULES = [
   [/^games\/voxels-world\/places\/sf\/main\/physics-sbv-bridge\.ts$/, 'slabs of the paged world drawn on between two mover answers (#2268)', ['types', 'sbv-draw-ahead']],
   [/^engine\/page\/debris-shards\.ts$/, 'cosmetic 3D instanced chipped GPU debris shards with SurfaceAttr, sun shadows, L0/paged bounce & sub-pixel cull (#1778)', ['types', 'phase4c-gpu', 'wgsl-dawn-check']],
   [/^engine\/page\/ambient-air\.ts$/, 'camera-wrapped toroidal GPU ambient-life volumes (#1558)', ['types', 'wgsl-dawn-check', 'ambient-air']],
-  [/^engine\/page\/car-reflections\.ts$/, 'multi-tier player and traffic car reflections pass', ['types', 'wgsl-dawn-check', 'car-reflections', 'quality-tier-matrix']],
+  [/^engine\/(page\/car-reflections\.ts|test\/car-reflections-opt\.mjs)$/, 'multi-tier player and traffic car reflections pass, and the work it skips (#2646)', ['types', 'wgsl-dawn-check', 'car-reflections-opt', 'car-reflections', 'overlay-pass', 'quality-tier-matrix', 'pipeline-registry', 'pipeline-chokepoint']],
   [/^engine\/page\/(wind-field(-wgsl)?|cloth-banners)\.ts$/, '3D wind/shockwave compute field, swaying voxel trees, and dynamic cloth/wire physics (#1561)', ['types', 'wgsl-dawn-check', 'wind-living-world', 'catenary-wires']],
   [/^engine\/page\/(driving-optics|driving-vfx|racing\/racing-line)\.ts$/, 'high-speed driving & street-racing shaders (#1567)', ['types', 'wgsl-dawn-check', 'driving-v4-shaders', 'racing-core']],
   [/^engine\/page\/(atmosphere-optics|sdf-sculpt|smoke-grid|water|gpu-particles)\.ts$/, 'GPU compute fluids, visual debris shards, coastal atmosphere & 120 fps GPU SDF sculpting (#1568, #1778)', ['types', 'wgsl-dawn-check', 'gpu-particles', 'fluids-debris-sculpt-v4', 'phase4c-gpu', 'smoke-grid']],

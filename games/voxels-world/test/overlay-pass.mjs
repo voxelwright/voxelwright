@@ -185,6 +185,10 @@ console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
     'the contact shadows leave a body alone only in a frame that draws people (#2498)',
   )
   check(
+    /carReflInputScratch\.cull = !off\.has\(CAR_REFL_CULL\)/.test(fxSrc),
+    "carReflCull in engine.off reaches the car reflections pass, for the frame ledger's paired A/B (#2646)",
+  )
+  check(
     fxSrc.indexOf('smoke.prepare(') > 0 && fxSrc.indexOf('smoke.prepare(') < fxSrc.indexOf('froxel.prepare('),
     "smoke's solid flames write depth before froxel fog looks for depth edges (#1182)",
   )
