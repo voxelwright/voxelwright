@@ -107,10 +107,36 @@ check(() => {
       assert.ok(h[4] > 0.65 && dot(back, along) > 0.25, tool + ' hangs down and forward')
       assert.ok(dot(right, sub(grip, p.at)) > 1.9, tool + ' clears the leg')
       assert.ok(Math.hypot(...sub(grip, world(inst, player.bones.rightHand))) < 1, tool + ' stays in the palm')
-      assert.ok(Math.hypot(...sub(grip, world(inst, tip))) < 0.83, tool + ' fingers wrap the grip')
+      // (The first finger is on the trigger, a cell ahead of the middle of the grip; how the palm lies is weapon-clearance.mjs's.)
+      assert.ok(Math.hypot(...sub(grip, world(inst, tip))) < 1.25, tool + ' fingers wrap the grip')
     }
   }
   ok('sidearms hang beside the leg with a closed grip while standing, walking and turning')
+})
+
+// Running with a sidearm keeps the barrel forward and slightly outward/down (never pitched
+// steeply into the thigh or poking the grip out the back of the hand).
+check(() => {
+  for (const tool of ['sixSeven', 'deagle', 'mac10']) {
+    const inst = createAnimInstance(player)
+    const h = new Float64Array(12)
+    const p = { at: [0, 0, 0], yaw: 0, seed: 1, own: true, walking: 1, running: 1, pace: 48, handR: h, weaponAnim: { tool, ads: false, fireAge: Infinity } }
+    for (let i = 0; i < 150; i++) {
+      p.at[2] -= p.pace * DT
+      stepCharacterAnim(inst, p, [0, 0, 0], i * DT)
+      if (i < 45) continue
+      const right = norm(inst.model.subarray(0, 3)), back = norm(inst.model.subarray(8, 11))
+      const fwd = [-back[0], -back[1], -back[2]]
+      const barrel = [-h[3], -h[4], -h[5]], sightsUp = [-h[6], -h[7], -h[8]]
+      const grip = h.subarray(9)
+      assert.ok(dot(barrel, fwd) > 0.72, `${tool} running barrel points forward (got ${dot(barrel, fwd).toFixed(2)})`)
+      assert.ok(dot(barrel, right) > 0.05, `${tool} running barrel clears torso outward (got ${dot(barrel, right).toFixed(2)})`)
+      assert.ok(barrel[1] > -0.52 && barrel[1] < 0.25, `${tool} running barrel pitch stays natural (got y=${barrel[1].toFixed(2)})`)
+      assert.ok(sightsUp[1] > 0.75, `${tool} running sights stay upright (got y=${sightsUp[1].toFixed(2)})`)
+      assert.ok(Math.hypot(...sub(grip, world(inst, player.bones.rightHand))) < 1.35, `${tool} grip stays in the right palm`)
+    }
+  }
+  ok('sidearms stay aligned forward-and-outward in the right palm while running')
 })
 
 // #1405. Inspect the composed pose, not the choice of gait. A full idle
@@ -901,10 +927,15 @@ check(() => {
   step({ yaw: Math.PI / 2, walking: 1, pace: 14, weaponAnim: gun(false) })
   step({ yaw: Math.PI / 2, weaponAnim: gun(false) })
   assert.ok(inst.snapElapsed < inst.snapDuration, 'the second change blends from a snapshot')
-  step({ yaw: Math.PI / 2, weaponAnim: gun(true) })
+  // (It comes round to the aim in a few frames, #2590: the drawn body with it, and nothing of the blend on top.)
+  for (let i = 0; i < 12; i++) {
+    step({ yaw: Math.PI / 2, weaponAnim: gun(true) })
+    const off = Math.abs(wrap(drawnYaw(inst) - inst.facing))
+    assert.ok(off < 1e-3, `aiming in the middle of a blend, the body is drawn the way it faces (${deg(off).toFixed(1)} deg off)`)
+  }
   const left = Math.abs(wrap(drawnYaw(inst) - Math.PI / 2))
-  assert.ok(left < 1e-3, `aiming in the middle of a blend, the body faces the aim at once (${deg(left).toFixed(1)} deg left)`)
-  ok('#1083 aiming in the middle of a clip blend turns the drawn body at once')
+  assert.ok(left < 0.02, `and faces the aim within a fifth of a second (${deg(left).toFixed(1)} deg left)`)
+  ok('#1083 aiming in the middle of a clip blend turns the drawn body with the aim')
 })
 check(() => {
   // A bare three-joint limb, for the two solves the shipped rigs do not reach.
@@ -1123,7 +1154,8 @@ check(() => {
     assert.ok(r.sinkWorst >= flat.sinkWorst - 0.6, `${label}: an ankle sinks ${(flat.sinkWorst - r.sinkWorst).toFixed(2)} cells further into the slope than on the flat`)
     assert.ok(r.leanWorst < (25 * Math.PI) / 180, `${label}: the chest leans ${deg(r.leanWorst).toFixed(0)} deg`)
     assert.ok(r.handWorst < 8.5, `${label}: the hands part ${r.handWorst.toFixed(1)} cells (the rifle needs both)`)
-    assert.ok(r.aimWorst > 0.99, `${label}: the barrel runs from the grip to the other hand (dot ${r.aimWorst.toFixed(3)})`)
+    // (To its wrist, which is under the fore-end the hand holds and not on the barrel's own line: 14 degrees at the most.)
+    assert.ok(r.aimWorst > 0.97, `${label}: the barrel runs from the grip to the other hand (dot ${r.aimWorst.toFixed(3)})`)
   }
   ok(`#1176 armed runs up and down a ${GRADE * 100}% stepped slope keep one gait, no jump clip, ankles no deeper in the slope than on the flat, the chest within 25 deg, the rifle in both hands`)
 })
@@ -1644,6 +1676,28 @@ check(() => {
     assert.ok(waves(one), 'another donor\'s wave')
   }
   ok('#1968 the page lends the player\'s asking first, nothing to those gone, and again when a donor comes late')
+  { // #2590: a slot nobody waits for is filled a slice a frame, and comes to the same clips; a clip asked for between two slices is not lost.
+    const slices = (sliceMs, asked) => {
+      const { models, one, loading, failed, load } = page(), clips = one.asset.clips.length
+      let frames = 0, idle = 0
+      while (idle < 3 && frames < 20_000) {
+        const had = one.asset
+        if (asked && frames === 5) askClip(one.asks, one.asset, 'wave')
+        assert.equal(borrow.stepLoans({ models, player: one.id, donorSlugs: slugs, loading, failed, load, sliceMs }), null)
+        assert.ok(one.asset.clips.length <= had.clips.length + 1, 'one clip a frame at the most')
+        idle = one.asset === had && !one.loan && !one.borrowKeys.length ? idle + 1 : 0
+        frames++
+      }
+      return { asset: one.asset, frames, clips }
+    }
+    const whole = slices(undefined), thin = slices(0), asked = slices(0, true)
+    assert.ok(whole.asset.clips.length > whole.clips + 5 && thin.frames > whole.frames * 10, `${thin.asset.clips.length - thin.clips} clips in ${thin.frames} slices (whole: ${whole.frames} frames)`)
+    assert.deepEqual(thin.asset.clipAliases, whole.asset.clipAliases)
+    assert.deepEqual(thin.asset.clips.map((c) => [c.name, c.channels.length, c.channels[0].values.at(-1)]), whole.asset.clips.map((c) => [c.name, c.channels.length, c.channels[0].values.at(-1)]))
+    assert.ok(asked.asset.clipNameLookup.has('wave'), 'the clip asked for between two slices is there')
+    assert.deepEqual(Object.keys(asked.asset.clipAliases).sort(), Object.keys(whole.asset.clipAliases).sort(), 'and so are all the slots')
+    ok(`#2590 ${whole.asset.clips.length - whole.clips} clips are lent in ${thin.frames} slices as they are whole`)
+  }
 })
 
 if (failed.length) {

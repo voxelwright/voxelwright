@@ -6,6 +6,7 @@ import type { FrameLoopController } from './frame-loop.ts'
 import type { GameServices } from './services.ts'
 import { openGpu, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import { getTextureCompressor } from '../../../../../engine/page/tex-compress.ts'
+import { moveWorldMarks } from '../../../../../engine/page/world-marks.ts'
 import type { createShaderProbeOwner } from './shader-probe-owner.ts'
 import { openGpuPipelinesFor } from './pipelines-plugin.ts'
 
@@ -52,6 +53,7 @@ export function createGpuRecovery({ ctx, probe, buildGpuRenderStack, mountHwUiIf
       const savedFarExcl = gpuSvc.pipelines!.farModel.snapshotExclusions?.() ?? null
       const keptQuickTuner = gpuSvc.pipelines!.quickTuner
       const camera = camSvc.controller!
+      const lostMarch = gpuSvc.pipelines!.march
 
       // 1. Unified destroy() across every active GPU render pass, RenderGraph, target, and World.
       gpuSvc.gpuGeneration++
@@ -145,6 +147,8 @@ export function createGpuRecovery({ ctx, probe, buildGpuRenderStack, mountHwUiIf
         farModel: stagedPipelines.farModel,
         pipelines: stagedPipelines,
       }
+      // (The tyres, the mover and the world's reset hold the marcher they booted with.)
+      moveWorldMarks(lostMarch, stagedPipelines.march)
       for (const hook of gpuSvc.lifecycleHooks) {
         await hook.rebind?.(rebindPayload)
       }

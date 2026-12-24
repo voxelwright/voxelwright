@@ -432,6 +432,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   }
 
   st.lastGiRan = false
+  st.lastGiCarried = false
   st.lastLegacyGiRan = false
   st.lastRestirRan = false
   st.lastReflRan = false

@@ -111,6 +111,11 @@ export function canvasBudgetFor(profile: QualityProfile, tier: BudgetTier, dynam
 
 /** Minimum dynamic resolution floor on desktop/tablet/iGPU/XR (#1598: Crisp Resolution First — never 0.5x blurry mush). */
 export const CRISP_DESKTOP_MIN_SCALE = 0.8
+/**
+ * The desktop floor of High and Ultra under a frame rate of 72 or more (`GovernorRange.fastMin`, #2590), with the
+ * temporal upscaler on. Only a limit the player chose asks for such a rate; Performance's own lock keeps its floor.
+ */
+export const FAST_DESKTOP_MIN_SCALE = 0.7
 /** Minimum dynamic resolution floor on phone `high`/`ultra` (~1.36–1.68M px on 3x DPR phones capped to 2x Retina, #1598). */
 export const CRISP_PHONE_MIN_SCALE = 0.9
 /** Minimum dynamic resolution floor on phone `med` (1.44M px backing canvas -> 1.30–1.44M px rendered + RCAS, #1598). */
@@ -122,7 +127,7 @@ export const CRISP_PHONE_MED_MIN_SCALE = 0.95
  * while letting an active upscaler preset act as a ceiling without ever dropping below the floor or disabling the governor.
  */
 export function scaleRangeFor(
-  _mode: UpscaleMode,
+  mode: UpscaleMode,
   tier: QualityTier,
   fastShade: boolean,
   phone = DEVICE === 'phone',
@@ -158,6 +163,7 @@ export function scaleRangeFor(
     max,
     quality,
     driveMin,
+    ...(mode === 'tsr' && !phone && !fastShade && (tier === 'high' || tier === 'ultra') ? { fastMin: Math.min(driveMin, FAST_DESKTOP_MIN_SCALE) } : {}),
     emergencyMin,
     ...(stepMask !== undefined ? { stepMask } : {}),
   }
@@ -244,6 +250,10 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     world_trim_edited: 6,
     acoustics_probe_room: 6,
     acoustics_probe_path: 7,
+    acoustics_room_begin: 6,
+    acoustics_room_step: 1,
+    acoustics_path_begin: 7,
+    acoustics_path_step: 1,
   }
   // A live rollback may predate the survey. Keep optional calls guarded
   // even if the page was first opened on a core with the opposite ABI.
@@ -251,6 +261,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     'bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_wall_field', 'bay_wall_field_words', 'bay_upper_window_at', 'bay_upper_window_ptr', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step',
     'bay_street_revision', 'bay_street_work', 'bay_street_faces_local', 'bay_street_face_count', 'bay_street_blade_edited', 'world_edit_walk_in',
     'world_stops', 'world_trim_edited', 'world_display_cut_tag', 'surface4_at', 'world_clear_way', 'world_columns', 'world_axis_hit', 'world_ped_blocked',
+    'acoustics_room_begin', 'acoustics_room_step', 'acoustics_path_begin', 'acoustics_path_step',
   ])
   const core = Object.defineProperties(
     {},

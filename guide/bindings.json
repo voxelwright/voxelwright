@@ -1549,12 +1549,8 @@
     "engine/page/sound/music/conductor.ts": "lines:^cut\\(mood|^const \\[lo, hi\\] = steady",
     "engine/test/radio.mjs": "lines:^b?check\\(",
     "engine/test/ai-audio.mjs": "lines:^const check =",
-    "engine/page/sound/sim-engine.ts": "lines:^export const realRpm|^export const throttleOf|village-engine|postMessage",
-    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS|IDLE_LOOP_SECONDS)|^const FOLD_SECONDS|^export function targetDb|-b:a",
-    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|off > on - 3|^const (COMB_DB|RIPPLE_DB|RIPPLE_IDLE_DB|IDLE_ALIKE) =",
     "engine/page/sound/live-engine.ts": "lines:^export (const|function)|match: /",
-    "engine/test/engine-live.mjs": "lines:^const (COMB_DB|IDLE_BODY_DB|IDLE_HISS_DB|COST_MS) =",
-    "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle"
+    "engine/test/engine-live.mjs": "lines:^const (COMB_DB|IDLE_BODY_DB|IDLE_HISS_DB|COST_MS) ="
   },
   "guide/studio.md": {
     "services/deploy/studio-navigation.mjs": "lines:^const studioPages|pushState|popstate",
@@ -1695,12 +1691,6 @@
   "tools/animation-colab/README.md": {
     "tools/animation-colab/generate_motion.mjs": "options",
     "tools/animation-colab/hymotion_colab.py": "file"
-  },
-  "tools/engine-sim/README.md": {
-    "tools/engine-sim/CMakeLists.txt": "lines:^add_executable|find_package",
-    "tools/engine-sim/render/render.cpp": "lines:^//   engine-sim-render|^//       \\[--|v_theta = -units::rpm",
-    "tools/engine-sim/include/engine.h": "lines:double (tailpipe|silencerLoss|flowNoise) =",
-    "engine/sound/engine-loops.mjs": "lines:^//   node engine/sound/engine-loops.mjs"
   },
   "tools/sculpted-cars/README.md": {
     "engine/factory/sculpt/render-prompts.mjs": "lines:formatSharedHelpersBlock|--shared-dir",

@@ -129,13 +129,31 @@ export function createPedObstacles(o: StreetOptions, graph: StreetWorldGraph, ve
     return false
   }
 
+  /** Whether any car's box is within `radius`. The grid holds each box with room around it, so only the cells next to the place count. */
+  const touchesCar = (px: number, py: number, pz: number, radius: number): boolean => {
+    const count = pedCarGrid.queryRadius(px, pz, radius, carQueryScratch), r2 = radius * radius
+    for (let qi = 0; qi < count; qi++) {
+      const b = pedCarBoxes[carQueryScratch[qi]]
+      if (py >= b.cy + b.tall - 2.0 || py + 17 <= b.cy + 1) continue
+      const maxR = Math.max(b.hl, b.hw) + radius + 2
+      const dx = px - b.cx, dz = pz - b.cz
+      if (Math.abs(dx) > maxR || Math.abs(dz) > maxR) continue
+      const lx = dx * b.fx + dz * b.fz
+      const lz = dx * -b.fz + dz * b.fx
+      const ex = lx - (lx < -b.hl ? -b.hl : lx > b.hl ? b.hl : lx), ez = lz - (lz < -b.hw ? -b.hw : lz > b.hw ? b.hw : lz)
+      if (ex * ex + ez * ez < r2) return true
+    }
+    return false
+  }
+
   const pedCarPush: [number, number] = [0, 0]
   const pedCarBoxPushOut = (px: number, py: number, pz: number, radius: number): boolean => {
-    const count = pedCarGrid.queryRadius(px, pz, radius + 65, carQueryScratch)
-    if (count === 0) {
+    if (!touchesCar(px, py, pz, radius)) {
       pedCarPush[0] = 0; pedCarPush[1] = 0
       return false
     }
+    // (Out of one box may be into the next: those further off come into it as well.)
+    const count = pedCarGrid.queryRadius(px, pz, radius + 65, carQueryScratch)
     let sx = px, sz = pz, hit = false
     const r2 = radius * radius
     for (let qi = 0; qi < count; qi++) {
@@ -174,7 +192,7 @@ export function createPedObstacles(o: StreetOptions, graph: StreetWorldGraph, ve
   }
 
   const pedCarMaxPen = (px: number, py: number, pz: number, radius: number): number => {
-    const count = pedCarGrid.queryRadius(px, pz, radius + 65, carQueryScratch)
+    const count = pedCarGrid.queryRadius(px, pz, radius, carQueryScratch)
     let maxP = 0
     for (let qi = 0; qi < count; qi++) {
       const p = pedCarBoxPen(pedCarBoxes[carQueryScratch[qi]], px, py, pz, radius)

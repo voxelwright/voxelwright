@@ -19,6 +19,7 @@ import { SF_SPECIALIST_SKINS } from '../../engine/page/sf-resident-roster.ts'
 import { ROBOTAXI_SERVICES } from '../../engine/page/robotaxi-services.ts'
 import { detectPedestrianGlitches } from '../../engine/page/recorder.ts'
 import { raycastFolkBones } from '../../engine/page/ragdoll-live.ts'
+import { countReads } from '../../engine/test/lib/reads.mjs'
 
 const failures = []
 const check = (ok, what) => {
@@ -275,6 +276,7 @@ console.log('2. Integrated street(): active traffic vs robotaxi vs parked, hill+
     return new Response('{}', { status: 404 })
   }
 
+  const loaded = countReads()
   let clockSec = 1000
   let feetPos = null
   const inputHandlers = []
@@ -351,9 +353,9 @@ console.log('2. Integrated street(): active traffic vs robotaxi vs parked, hill+
     })
 
     st.warmAt(420, 220)
-    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 10))
+    await loaded(80)
     st.frame(0.05, view)
-    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 10))
+    await loaded(80)
 
     // Spawn 1 civilian saloon near the sloped corner, 1 police patrol car, and 1 PayMo robotaxi explicitly on road 100/1/2.
     const civCar = st.spawnRacer({ at: [660, 100], heading: 0, road: '100/1/2', lane: 0, s: 560, model: 'saloon', speed: 65 })

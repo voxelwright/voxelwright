@@ -182,6 +182,7 @@ export class MarchState {
   lastGtaoRan!: boolean
   requestedShadeKey = ''
   lastGiRan!: boolean
+  lastGiCarried!: boolean
   lastLegacyGiRan!: boolean
   lastRestirRan!: boolean
   qualityTier!: QualityTier

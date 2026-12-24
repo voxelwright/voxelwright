@@ -1,5 +1,8 @@
 // Living vehicles/creatures setup, ground contact shades, 3D wheel vehicle feed,
 // ground height queries, and loose body count extracted from `engine/page/main.ts`.
+import { ON as BAY_ON, holds } from '../../../../../engine/page/bay.ts'
+import type { Edit } from '../../../../../engine/page/edits.ts'
+import { flightPilot } from '../flight/pilot.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import type { DrivingVfxPass } from '../../../../../engine/page/driving-vfx.ts'
 import type { FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
@@ -21,7 +24,6 @@ import type { Marcher } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
-import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type {
   Puffs,
   engineOut as engineOutFn,
@@ -64,6 +66,8 @@ export interface PlayerSirenInfo {
 
 export interface LivingWiringDeps {
   readonly query: URLSearchParams
+  readonly getInner: () => object
+  readonly lay: (edit: Edit) => number
   readonly core: Pick<Core, 'world_kind' | 'world_clear_way' | 'ground_at' | 'top_at' | 'world_under' | 'world_road_top'>
   readonly mover: { postMessage(ask: Ask): void }
   readonly far: Link | null
@@ -106,9 +110,8 @@ export interface LivingWiringDeps {
   readonly getPolice: () => PoliceFeature | null
   readonly getGarages: () => GaragesFeature | null
   readonly getRacing: () => RacingFeature | null
-  readonly getPillars: () => PillarsLoop | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
-  readonly living: (options: LivingOptions) => Living
+  readonly living: (options: LivingOptions & { rotorcraft?: ReturnType<typeof flightPilot> }) => Living
   readonly stunts: typeof stuntsFn
   readonly thing: typeof thingFn
   readonly refitLook: typeof refitLookFn
@@ -195,7 +198,6 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     getPolice,
     getGarages,
     getRacing,
-    getPillars,
     getEars,
     living,
     stunts,
@@ -233,7 +235,12 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
   }
 
   const carRadio = far ? createCarRadio(far, () => getEars()?.radio) : null
-  const alive = living({
+  const alive: Living = living({
+    rotorcraft: BAY_ON && !far && core.world_under ? flightPilot({
+      world_kind: core.world_kind,
+      world_under: core.world_under,
+      loaded: (x0, z0, x1, z1) => holds(deps.getInner(), x0, z0, x1, z1, 1),
+    }, deps.lay, making => alive.spawn(making), pose) : undefined,
     body: () => { const f = getMe().feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === getMe().id,
     onEnter: onEnterThing,
@@ -301,7 +308,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       if (on) {
         const me = getMe()
         walkAfterRide = me.on
-        if (walkAfterRide) me.walk(false)
+        if (walkAfterRide) me.walk(false, false, undefined, keepHeld)
         const r = alive.riding
         const stolen = r ? getStreetLife()?.carOf(r) : null
         if (r && stolen && !takenStreetCars.has(r)) {
@@ -352,7 +359,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       lift: (wheel) => roadTracks.lift(wheel),
       rubber: (wheel, at, slip) => tireRubber.lay(wheel, [at[0], groundUnder(at[0], at[1] + 6, at[2]), at[2]], slip),
       rubberLift: (wheel) => tireRubber.lift(wheel),
-      sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5); getPillars()?.onVehicleSkid([at[0] - 2, at[1], at[2] - 2], [at[0] + 2, at[1], at[2] + 2], [0, 1, 0], Math.min(1, 0.35 + strength * 0.5)) },
+      sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5) },
       // A hard crash (#37, #62): road dust, tight wreck cluster of painted body chips, dark bumper trim pieces, and glinting glass shards near the impact.
       crash: (at, strength, kind, glass, panel) => {
         racingMix.crash(strength)

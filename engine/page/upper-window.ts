@@ -14,6 +14,7 @@
 //     bit layout.
 import { rows as editRows, type Edit } from './edits.ts'
 import { palette } from './palette.ts'
+import { NIGHT_LIFT, NIGHT_LIFT_FALLOFF, NIGHT_LIFT_UP, NIGHT_LIFT_WALL } from './style.ts'
 
 /** Lowest GLASS colour index reserved for sealed upper-story parallax windows (242 = unlit, 243..247 = lit). */
 export const UPPER_WINDOW_CI_MIN = 242
@@ -294,6 +295,7 @@ fn upperRoomSeed(buildingId: u32, floorIdx: i32, bayIdx: i32) -> u32 {
  */
 export const UPPER_WINDOW_PARALLAX_WGSL = /* wgsl */ `
 const UPPER_PARALLAX_ENABLED: bool = ${UPPER_PARALLAX_ON ? 'true' : 'false'};
+const NIGHT_LIFT_HERE = vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')});
 const UPPER_WALL_0 = ${palRgbWgsl(WALL_PALETTES[0].wall)};
 const UPPER_WALL_1 = ${palRgbWgsl(WALL_PALETTES[1].wall)};
 const UPPER_WALL_2 = ${palRgbWgsl(WALL_PALETTES[2].wall)};
@@ -448,8 +450,10 @@ fn upperRoomParallax(
   let nightSq = nT2 * nT2 * dark;
   let skyFill = g.lightFill.rgb * (0.45 * (1.0 - 0.20 * nightSq)) + g.lightSun.rgb * g.lightSun.a * (0.14 * clamp(g.day, 0.0, 1.0));
   let nFill = vec3f(0.062, 0.074, 0.100) * dark * 0.85;
-  let nLift = vec3f(0.42, 0.66, 1.25) * (nightSq * mix(0.90, 1.40, clamp(surfNy, 0.0, 1.0)) / (1.0 + 40.0 * surfLum * surfLum));
-  let roomLight = select(vec3f(0.0), wgTint * wgPower * dark * (1.08 + 0.48 * smoothstep(0.05, 0.95, q.y)), litStyle > 0u);
+  let nLift = NIGHT_LIFT_HERE * (nightSq * mix(${NIGHT_LIFT_WALL.toFixed(2)}, ${NIGHT_LIFT_UP.toFixed(2)}, clamp(surfNy, 0.0, 1.0)) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * surfLum * surfLum));
+  // (A real room's lamp comes back off its pale walls with some of its colour gone, as the opened room shows, #2591.)
+  let roomTint = mix(wgTint, vec3f(dot(wgTint, vec3f(0.2126, 0.7152, 0.0722))), 0.25);
+  let roomLight = select(vec3f(0.0), roomTint * wgPower * dark * (1.08 + 0.48 * smoothstep(0.05, 0.95, q.y)), litStyle > 0u);
   let dayHint = select(vec3f(0.0), wgTint * (0.06 * wgPower * clamp(g.day, 0.0, 1.0)), litStyle > 0u);
   var col = surfAlb * (skyFill + nFill + nLift + roomLight + dayHint);
   if (litStyle > 0u && fixtureEmissive > 0.0) {
@@ -482,7 +486,7 @@ fn upperRoomParallax(
   if (blindCov > 0.0) {
     // Front face of blinds faces outward (shadowed from interior ceiling lamp behind them), using the exact same march.ts night ambient.
     let blindLum = dot(max(blindAlb, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
-    let blindLift = vec3f(0.42, 0.66, 1.25) * (nightSq * 0.90 / (1.0 + 40.0 * blindLum * blindLum));
+    let blindLift = NIGHT_LIFT_HERE * (nightSq * ${NIGHT_LIFT_WALL.toFixed(2)} / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * blindLum * blindLum));
     let blindWrap = select(vec3f(0.0), wgTint * wgPower * 0.06 * dark, litStyle > 0u);
     col = mix(col, blindAlb * (skyFill + nFill + blindLift + blindWrap), blindCov);
   }

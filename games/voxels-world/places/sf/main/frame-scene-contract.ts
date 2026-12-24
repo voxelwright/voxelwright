@@ -184,6 +184,8 @@ export interface ScenePassOut {
   volCloudsRan: boolean
   gtaoRan: boolean
   giRan: boolean
+  /** The light's volumes were an earlier frame's (`Marcher.giCarried`). */
+  giCarried: boolean
   restirRan: boolean
   contactShadowsActive: boolean
   windowed: boolean
@@ -258,6 +260,7 @@ export interface MutableMarchExtra {
   skipGtao: boolean
   froxelFogActive: boolean
   giActive: boolean
+  giCarry: boolean
   giReset: boolean
   giSvgfReset: boolean
   giForceFull: boolean

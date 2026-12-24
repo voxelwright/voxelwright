@@ -1001,6 +1001,75 @@ test('directional mips invalidate with their budgeted replacement, or immediatel
   assert.deepEqual(invalidated, [])
 })
 
+test('a frame writes the directional mips of one cascade, and each cascade has its turn (#2590)', () => {
+  // A cascade's write waits for the one under it, and takes as long for one sector as for four: five of them were 4.6 ms of a frame.
+  globalThis.GPUShaderStage = { COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 }
+  const device = {
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createShaderModule: () => ({}),
+    createComputePipeline: () => ({}), createBindGroup: () => ({}), createBuffer: d => d, queue: { writeBuffer() {} },
+  }
+  const mips = new GpuCascadeMips(device, 0, 1024), pool = {}
+  const level = () => ({ holds: () => true, slot: x => x % 64, state: new Uint8Array(64).fill(READY), top: new Uint32Array(64).fill(128), provisional: new Uint8Array(64) })
+  const levels = [level(), level(), level(), level(), level(), level()]
+  const writes = []
+  const frame = () => {
+    let made = []
+    mips.dispatch(levels, pool, 16, {
+      clearBuffer() {},
+      beginComputePass: ({ label }) => { const at = label.match(/write-L(\d)/); if (at) made.push(+at[1]); return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} } },
+    })
+    writes.push(made)
+    return made
+  }
+  for (let lv = 1; lv <= 5; lv++) for (let x = 0; x < 4; x++) mips.markSector(lv, x, 0, 0, 128)
+  for (let i = 0; i < 5; i++) frame()
+  assert.deepEqual(writes.slice(0, 5), [[1], [2], [3], [4], [5]])
+  while (mips.stats.pending) frame()
+  // The finest always has more to do, as on a drive into new streets: the coarsest still comes round.
+  mips.markSector(5, 9, 0, 0, 128)
+  writes.length = 0
+  for (let i = 0; i < 6; i++) { mips.markSector(1, 10 + i, 0, 0, 128); frame() }
+  assert.ok(writes.every((w) => w.length <= 1), JSON.stringify(writes))
+  assert.ok(writes.some((w) => w[0] === 5), `L5 had no turn in ${JSON.stringify(writes)}`)
+})
+
+test('directional mips made over a finer sector that still waits are made again after it, wherever the turn stands (#2590)', () => {
+  // Every sector's filter is the number of edits it knows of: its own finest sector's, or what the one under it held when it was written.
+  globalThis.GPUShaderStage = { COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 }
+  const jobs = []
+  const device = {
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createShaderModule: () => ({}),
+    createComputePipeline: () => ({}), createBindGroup: () => ({}), createBuffer: d => d,
+    queue: { writeBuffer(buffer, offset, data, start, count) { if (buffer.label === 'paged-cascade-mips-jobs') for (let i = 0; i < count; i += 16) jobs.push(data[i + 1]) } },
+  }
+  const mips = new GpuCascadeMips(device, 0, 1024), pool = {}
+  const level = () => ({ holds: () => true, slot: x => x % 64, state: new Uint8Array(64).fill(READY), top: new Uint32Array(64).fill(128), provisional: new Uint8Array(64) })
+  const levels = [level(), level(), level(), level(), level(), level()]
+  const knows = [0, 0, 0, 0, 0, 0]
+  const frame = () => {
+    let made = 0
+    mips.dispatch(levels, pool, 16, {
+      clearBuffer() {},
+      beginComputePass: ({ label }) => { const at = label.match(/write-L(\d)/); if (at) { made = +at[1]; knows[made] = made === 1 ? knows[0] : knows[made - 1] } return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} } },
+    })
+    return made
+  }
+  for (let turn = 0; turn < 5; turn++) {
+    // The queue stands at another cascade each time; then one edit marks a sector and all that hold it.
+    for (let lv = 1; lv <= 5; lv++) mips.markSector(lv, 40, 0, 0, 128)
+    for (let i = 0; i <= turn; i++) frame()
+    while (mips.stats.pending) frame()
+    mips.markSector(turn + 1, 40, 0, 0, 128); frame()
+    knows[0]++
+    mips.markAncestors(levels, 0, 0, 0, 0)
+    let n = 0
+    while (mips.stats.pending) { frame(); assert.ok(++n <= 25, 'the queue empties') }
+    assert.deepEqual(knows, Array(6).fill(knows[0]), `the queue at L${(turn + 1) % 5 + 1}: every cascade knows the edit`)
+  }
+})
+
 test('TS i32 brick-relative blast rule matches Rust authority bit-for-bit across mixed materials and coordinates', () => {
   const c = open()
   c.world_podium(1)

@@ -75,6 +75,8 @@ export interface Asks {
   readonly off: boolean
   /** The fastest the legs take it. */
   readonly top: number
+  /** How high the sea stands, for a body that swims in it (swim.ts). Left out for any other. */
+  readonly water?: number
 }
 
 const STEPS = 72, LANES = 9, MIDDLE = 4, DOWN = 44, ROWS = 96
@@ -84,6 +86,10 @@ const STEP_UP = 4, STANDS = 18
 const BACK = 16
 /** The heights of what each move goes over or onto (over the feet). */
 export const REACH = { hop: 7.5, vault: 13, mantle: 20.5, climb: 32 } as const
+/** Out of the sea (#2372): how high a top is counted from the waterline, for a swimmer's feet are 14 cells under it. `least`: the lowest
+ * taken by the hands, a ledge under water that a swimmer's legs do not reach; `deep`: how far under the feet may be, for a head that is
+ * out; `ahead`: how far off a face is looked for, and `near`: taken hold of; `kick`: how fast the body comes up (cells a second). */
+const SWIMMER = { least: -8, deep: 17, ahead: 14, near: 7, kick: 36 } as const
 /** The deepest thing gone over without a foot on it, and how much room its top needs over it. */
 const VAULT_DEEP = 9, TUCKED = 11
 /** Where the body hangs from its hands: how far its place is under them, and how far out from the face. */
@@ -99,6 +105,11 @@ const FOLLOWS_DOWN = 6
 const CHEST = { from: 11, to: 15 } as const, CHEST_ROWS = (1 << (CHEST.to - CHEST.from)) - 1
 /** How long the hands leave be what did not hold them, a move something stopped or one over in under half a second (seconds). */
 const BALKS = 0.6
+/** Space held on after a move asks for no other for this long: back on its feet it runs a few steps first. Held down along
+ *  parked cars it leapt, vaulted and rolled without a step between (#2590). Pressed again, the next one comes at once. */
+const RESTS = 0.5
+/** Moves of one step, which it goes on from in its stride. */
+const SMALL: ReadonlySet<string> = new Set(['vaultStep', 'mantleRun'])
 
 /** A slide: how fast one has to be going, what the drop to the ground adds, the most it comes to down a hill, what the ground takes of it
  * (cells a second, a second), when it is over, and how quickly it is steered (radians a second). */
@@ -204,10 +215,10 @@ export function readAhead(s: Section, reach = STEPS - 1): { edges: Edge[]; drop:
   return { edges: [], drop: null }
 }
 
-/** Every top the face at `step` has within a climber's reach, lowest first. */
-function edgesAt(s: Section, step: number, ground: number): Edge[] {
+/** Every top the face at `step` has within a climber's reach, from `least` over the ground, lowest first. */
+function edgesAt(s: Section, step: number, ground: number, least: number = STEP_UP): Edge[] {
   const edges: Edge[] = []
-  for (let h = ground + STEP_UP; h <= ground + REACH.climb; h++) {
+  for (let h = ground + least; h <= ground + REACH.climb; h++) {
     // (An edge may lie a little behind the first thing met, as a sill over a kerb, or stand out over it, as a ledge does.)
     let at = -1
     for (let i = -Math.min(5, step - 1); i < 4 && at < 0; i++) if (s.solid(MIDDLE, step + i, h - 1) && !s.solid(MIDDLE, step + i, h) && !s.solid(MIDDLE, step + i - 1, h - 1)) at = step + i
@@ -269,20 +280,27 @@ export function movesFor(edge: Edge, speed: number): TakeName[] {
   return rise <= REACH.climb ? ['wallClimb', 'mantleHigh'] : []
 }
 
+/** Which recording takes a swimmer onto an edge, best first. The waterline says whether it is in reach, and how far the feet are under it how the body gets up. */
+export function movesFromWater(edge: Edge, feetUnder: number): TakeName[] {
+  if (edge.rise > REACH.climb || edge.room < STANDS || (edge.depth < 4 && Number.isNaN(edge.beyond))) return []
+  const all = edge.rise + feetUnder
+  return all <= REACH.vault ? ['mantleRun', 'mantleHigh'] : all <= REACH.mantle ? ['mantleHigh', 'wallClimb'] : ['wallClimb', 'mantleHigh']
+}
+
 /** What is done down on the ground. */
 const LOW: ReadonlySet<string> = new Set(['dropRoll', 'landHeavy', 'slide'])
 interface Move { step(dt: number, asks: Asks): Posed | Ends }
 export const isEnd = (p: Posed | Ends): p is Ends => 'grounded' in p
 
-/** Goes along a recording over a real edge. */
-function overEdge(name: TakeName, take: Take, edge: Edge, asks: Asks): Move {
+/** Goes along a recording over a real edge. `sets`: from so far into it, where the body is brought to its place there first. */
+function overEdge(name: TakeName, take: Take, edge: Edge, asks: Asks, sets?: number): Move {
   const { into, at } = edge, right: [number, number] = [-into[1], into[0]]
   const dx = asks.feet[0] - at[0], dz = asks.feet[2] - at[2]
   const from: Vec3 = [dx * into[0] + dz * into[1], asks.feet[1] - at[1], dx * right[0] + dz * right[1]]
   // Set off as near to the edge as the body already is, and no later than leaves the hands time to get there.
   const last = Math.max(0, take.plant - 0.12)
-  let t = 0
-  while (t < last && wayAt(take, t)[0] < from[0]) t += 1 / 120
+  let t = sets ?? 0
+  if (sets === undefined) while (t < last && wayAt(take, t)[0] < from[0]) t += 1 / 120
   const began = t, first = wayAt(take, t), off = from.map((v, a) => v - first[a]) as Vec3
   const entry = Math.hypot(asks.speed[0], asks.speed[2])
   const own = Math.hypot(...[0, 2].map((a) => (wayAt(take, t + 0.05)[a] - wayAt(take, t)[a]) / 0.05))
@@ -325,6 +343,29 @@ function overEdge(name: TakeName, take: Take, edge: Edge, asks: Asks): Move {
         return { speed: [way[0] * pace, falls ? speed[1] : 0, way[1] * pace], grounded: !falls, yaw: yawOf(falls ? into : way), feet: falls ? undefined : [now[0], at[1] + floor, now[2]] }
       }
       return { feet: now, yaw: yaw0 + turn * smooth((t - began) / Math.max(0.05, (take.plant - began) * 0.8)), take: name, t, left: hold(false), right: hold(true), speed }
+    },
+  }
+}
+
+/** Up out of the sea onto an edge: a kick up the face to where the recording has a body that is as near to it, and on with that from there. */
+function outOfWater(name: TakeName, take: Take, edge: Edge, asks: Asks): Move {
+  const { into, at } = edge, from: Vec3 = [...asks.feet], dx = from[0] - at[0], dz = from[2] - at[2]
+  const f = dx * into[0] + dz * into[1], r = dz * into[0] - dx * into[1]
+  let sets = 0
+  while (sets < take.land * 0.6 && wayAt(take, sets)[0] < f) sets += 1 / 120
+  const w = wayAt(take, sets), to: Vec3 = [at[0] + into[0] * w[0] - into[1] * r, Math.max(from[1], at[1] + w[1]), at[2] + into[1] * w[0] + into[0] * r]
+  const on = overEdge(name, take, edge, { ...asks, feet: to, speed: [0, 0, 0], yaw: yawOf(into) }, sets), turn = wrap(yawOf(into) - asks.yaw)
+  const seconds = Math.max(0.2, Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]) / SWIMMER.kick)
+  let t = 0, was = from
+  return {
+    step(dt, asks) {
+      const left = seconds - t
+      t += dt
+      if (t >= seconds) return on.step(dt - Math.max(0, left), asks)
+      const k = smooth(t / seconds), feet = from.map((v, a) => v + (to[a] - v) * k) as Vec3, speed = (dt > 0 ? feet.map((v, a) => (v - was[a]) / dt) : [0, 0, 0]) as Vec3
+      was = feet
+      const first = on.step(0, asks) as Posed, held = (h: Hold | null) => h && { at: h.at, weight: h.weight * k }
+      return { ...first, feet, yaw: yawOf(into) - turn * (1 - k), left: held(first.left), right: held(first.right), speed }
     },
   }
 }
@@ -610,7 +651,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const [x, z] = ride.wayOut(p.speed[0], p.speed[2]), on = { yaw: p.yaw + ride.turn, speed: [x + ride.speed[0], p.speed[1] + ride.speed[1], z + ride.speed[2]] as Vec3 }
     return isEnd(p) ? { ...p, ...on, feet: p.feet && ride.out(p.feet) } : { ...p, ...on, feet: ride.out(p.feet), left: held(p.left), right: held(p.right) }
   }
-  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0, crouched = false, balked = 0, lasted = 0
+  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0, crouched = false, balked = 0, lasted = 0, rests = 0
   /** Where the move had the body last, as the move has it: the way on from there is looked along before it is gone. */
   let last: Vec3 | null = null
   /** Whether a body with its feet there has its chest in something. */
@@ -707,6 +748,27 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const [ix, iz] = edges[0].into
     return hold ? climb([...hold.at], hold.into, true) : climb([edges[0].at[0], asks.feet[1] + 25, edges[0].at[2]], [ix, iz], false)
   }
+  /** What a swimmer does about a quay, a float or a boat: up onto the lowest top there is to stand on, no higher over the water than a climber reaches. */
+  const fromWater = (asks: Asks, water: number): Move | null => {
+    const under = water - asks.feet[1], way: readonly [number, number] = asks.wish ?? [Math.sin(asks.yaw), -Math.cos(asks.yaw)]
+    if (!asks.jump || under > SWIMMER.deep || !section.look(columns, [asks.feet[0], water, asks.feet[2]], way[0], way[1])) return null
+    // (All the way up at each step: a pier stands on piles, with nothing at the waterline.)
+    for (let step = 1; step <= SWIMMER.ahead; step++) {
+      if (section.clear(MIDDLE, step, SWIMMER.least, REACH.climb)) continue
+      for (const edge of edgesAt(section, step, 0, SWIMMER.least)) {
+        if (edge.into[0] * way[0] + edge.into[1] * way[1] < 0.6 || !roomOver(section, edge, edge.up + 3, edge.up + STANDS, 4)) continue
+        const picked = pick(movesFromWater(edge, under))
+        if (!picked) continue
+        if (edge.ahead - 0.5 > SWIMMER.near) { waits = true; return null }
+        if (!fits(section, outOfWater(...picked, edge, asks), asks)) continue
+        doing = picked[0]
+        return about(edge.at, (asks) => outOfWater(...picked, edge, asks))
+      }
+      // Past what stops a swimmer there is nothing to take hold of.
+      if (!section.clear(MIDDLE, step, 0, 3)) return null
+    }
+    return null
+  }
   /**
    * What hangs out over the wall it is at, as a bay does over a shop front: its lower edge is caught from outside, not reached for up
    * through it, wherever under it the body stands. Undefined where nothing does, null where it is not yet near enough.
@@ -778,11 +840,11 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
       else ride = null
       const asks = overGround(now)
       airFor = asks.off ? airFor + dt : 0; balked = asks.pressed ? 0 : Math.max(0, balked - dt)
-      if (!move) lasted = 0
+      if (!move) { lasted = 0; rests = asks.pressed ? 0 : Math.max(0, rests - dt) }
       const drops = asks.crouch && !crouched, slide = o.takes().slide
       crouched = asks.crouch
       if (!move && drops && slide && !asks.off && Math.hypot(asks.speed[0], asks.speed[2]) >= SLIDE.from) move = about(now.feet, (asks) => slides(slide, asks, ground))
-      if (!move && balked === 0) move = asks.off ? fromAir(asks) : fromGround(asks) ?? (asks.jump && !waits ? bareWall(asks) : null)
+      if (!move && balked === 0) move = asks.water !== undefined ? fromWater(asks, asks.water) : asks.off ? fromAir(asks) : rests > 0 ? fromGround({ ...asks, jump: false }) : fromGround(asks) ?? (asks.jump && !waits ? bareWall(asks) : null)
       if (!move) { doing = null; return null }
       const asked = asOnIt(now)
       let out = move.step(dt, asked)
@@ -793,7 +855,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
       last = isEnd(out) || !to ? null : [...to]
       const said = inWorld(out)
       lasted += dt
-      if (isEnd(out)) { if (!out.grounded && lasted < 0.5) balked = BALKS; move = null; ride = null; doing = null; airFor = 0 } else doing = out.take
+      if (isEnd(out)) { if (!out.grounded && lasted < 0.5) balked = BALKS; if (!SMALL.has(doing ?? '')) rests = RESTS; move = null; ride = null; doing = null; airFor = 0 } else doing = out.take
       return said
     },
     drop() { move = null; ride = null; doing = null; waits = false; last = null },

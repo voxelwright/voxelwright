@@ -506,6 +506,8 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   }): Promise<Neighborhood | null> => import('../../../src/neighborhood.ts').then(({ createNeighborhood }) => createNeighborhood({
     device: next.device, format: next.format, pieces: next.pieces, land: core, march: next.march, world: next.world,
     hour: () => deps.getHour() ?? 11, rain: () => next.march.rain, clock: () => folkClock.now(), shocks,
+    // (A block of shops is 5 to 15 ms of work. Whole, it was the longest frame of every eight metres driven, #2590.)
+    sliceMs: 1,
     load: placesData,
     loadPayload: ensurePlacesPayload,
     placementFor: deps.storefrontPlacement,

@@ -20,7 +20,7 @@ import { CEILING, SET } from '../page/sound/dsp.ts'
 import { patch } from '../page/sound/patch.ts'
 import { cueOf, makeCeilingCurve } from '../page/sound/ai.ts'
 import { ENVIRONMENT_SFX, environmentSound } from '../page/sound/environment.ts'
-import { WORLD_PACK_SFX } from '../sound/packs/world-cues.mjs'
+import { WORLD_PACK_BEDS, WORLD_PACK_SFX } from '../sound/packs/world-cues.mjs'
 import { publishAudioImports } from '../sound/bank-write.mjs'
 import { findWorldHits, publishWorldBank, scanWorldHits, sustainWorldTone } from '../sound/packs/build-world.mjs'
 import { preflightRecordedOverlay } from '../sound/packs/overlay.mjs'
@@ -303,11 +303,11 @@ try {
     check(cachedRun.estimatedUsd === 0, 'resumable raw cache skips already-generated items ($0.00 on re-run)')
     const recordedDir = join(work, 'existing-recording')
     mkdirSync(recordedDir)
-    const existing = { ...gen.manifest, beds: { rain: { ...gen.manifest.beds.rain, source: 'nox', packTakes: ['0749e5b6'] } }, engines: { kept: {} } }
+    const existing = { ...gen.manifest, beds: { rain: { ...gen.manifest.beds.rain, source: 'nox', packTakes: ['0749e5b6'] } } }
     writeFileSync(join(recordedDir, 'manifest.json'), JSON.stringify(existing))
     const kept = await generateCatalog({ items: [BED_ITEMS[0]], outDir: recordedDir, rawDir, force: true })
-    check(kept.fetched === 0 && kept.processed === 0 && kept.manifest.beds.rain.source === 'nox' && kept.manifest.engines.kept,
-      'generator preserves a recorded bed and engine metadata even with an empty provider cache')
+    check(kept.fetched === 0 && kept.processed === 0 && kept.manifest.beds.rain.source === 'nox',
+      'generator preserves a recorded bed even with an empty provider cache')
 
     const raceDir = join(work, 'racing-imports')
     const overrides = join(work, 'new-imports')
@@ -446,6 +446,9 @@ try {
     pierList = [[200, 0, 0]]
     env.frame(at, 0.5, under, false, 1, 2)
     const day = { ...ambience }
+    crowdCount = 4
+    env.frame(at, 0.5, under, false, 1, 2)
+    const sparse = { ...ambience }
     crowdCount = 0
     env.frame(at, 0.5, under, false, 1, 2)
     const emptyHill = { ...ambience }
@@ -459,8 +462,10 @@ try {
     env.frame(at, 0.5, under, false, 1, 2)
     check(sounds.join(',') === 'world_step_wood,world_land_wood,world_land_wood,world_land_metal,world_pass,world_npc_laugh,world_pass_tram,world_pass_train,world_pass_truck,world_dog_bark,world_splash',
       'wood landings, transit/truck pass-bys, dog barks, and environment cues stay intact')
-    check(day.amb_park > 0 && day.amb_playground > 0 && emptyHill.amb_playground === 0 && day.amb_crowd > 0 && day.amb_boat > 0 && day.amb_night === 0 && night.amb_night > 0 && night.amb_park === 0 && night.amb_playground === 0 && Object.values(ambience).every((v) => v === 0),
-      'daytime park, playground, crowd, and pier boat crossfade cleanly and stay silent on empty hills and underwater')
+    check(WORLD_PACK_BEDS.amb_city_night.take.crc !== '1b641eb7',
+      'night city ambient bed uses a calm distant urban wash rather than nightlife walla/laughter')
+    check(day.amb_park > 0 && day.amb_playground > 0 && sparse.amb_crowd === 0 && emptyHill.amb_playground === 0 && day.amb_crowd > 0 && day.amb_boat > 0 && day.amb_night === 0 && night.amb_night > 0 && night.amb_park === 0 && night.amb_playground === 0 && Object.values(ambience).every((v) => v === 0),
+      'daytime park, playground, crowd, and pier boat crossfade cleanly and stay silent on sparse streets, empty hills, and underwater')
 
     const originalMatchMedia = globalThis.matchMedia
     globalThis.matchMedia = () => ({ matches: false })

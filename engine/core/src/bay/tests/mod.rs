@@ -6911,6 +6911,31 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
     assert_eq!(p.surface_with_kerbs(140, 100, Some(-0.4)).0 & 7, ROAD, "surveyed kerb must override restored sidewalk");
     // Narrow 5 m alley (z = 220..270) is preserved as ROAD.
     assert_eq!(p.surface_with_kerbs(80, 227, None).0 & 7, ROAD, "narrow alley must not be paved over");
+    // At Clay and Powell the wall stands 0.9 m behind its surveyed kerb. The strip the repair paved in front of it hid the
+    // road from the kerb, so the kerb was refused and 1.6 m of ragged paving stood out into the lane (#2591).
+    p.near = PatchIndex::build(1, |push| push(0, 0));
+    p.verts[1][2] |= 49 << 24; // the bays of that front, which are looked for further out than a plain wall
+    let kerb = |x: i32| {
+        let signed = 129.0 - x as f32 - 0.5;
+        KerbHit { d2: signed * signed, signed, cx: 129.0, cz: 100.5, open_end: false }
+    };
+    assert!(p.outline_idx(129, 100, true).is_some_and(|(_, wall)| wall.far < 12.0), "the wall is close enough to matter");
+    for x in [132, 138, 143] {
+        let edge = p.street_edge(kerb(x));
+        assert!(edge.is_some(), "a kerb 0.9 m from a wall, with baked road beyond it, must stand at x={x}");
+        assert_eq!(p.surface_with_kerbs(x, 100, edge).0 & 7, ROAD, "road beyond the kerb must stay road at x={x}");
+    }
+    assert_eq!(p.surface_with_kerbs(124, 100, p.street_edge(kerb(124))).0 & 7, PAVEMENT, "the walk behind the kerb stays");
+    // Paved further out than a kerb is looked for (1.8 m), the strip was left behind as an island in the lane.
+    let near_wall = [KerbEval {
+        ax: 122.0, az: 0.0, dx: 0.0, dz: 200.0, len2: 40000.0, nx: -1.0, nz: 0.0, anx: -1.0, anz: 0.0, bnx: -1.0, bnz: 0.0,
+        open_a: true, open_b: true,
+    }];
+    let edge = p.resolve_kerb_slice(&near_wall, 143, 100);
+    assert_eq!(p.surface_with_kerbs(143, 100, edge).0 & 7, ROAD, "2.1 m out from its kerb, baked road is still road");
+    // The road past the strip has that kerb too: rounded into the strip's own steps, it kept a row of lumps in the lane.
+    assert!(p.resolve_kerb_slice(&near_wall, 147, 100).is_some_and(|s| s < 0.0), "road beside the strip answers to its kerb");
+    assert!(p.resolve_kerb_slice(&near_wall, 160, 100).is_none(), "road clear of the strip is left as it was baked");
 }
 
 #[test]
@@ -7148,4 +7173,45 @@ fn uniform_earth_fast_path_respects_dem_interpolation_halo_and_deep_interior() {
     assert_eq!(crate::make_sector(2, 0, 2, 0), 1);
     assert_eq!(crate::sector_top8(0, 0, 0, 64), (513 << 16) | crate::kinds::kind(crate::kinds::EARTH, crate::kinds::OWN) as u32);
     reset();
+}
+
+/// Single reads keep the whole columns they work out (#2590): the drive camera's rays by a wall met the same columns at
+/// other cells every frame, and worked each one out anew. They answer as a column worked out there and then does, whatever
+/// was read before, and a column read again higher up is not worked out again.
+#[test]
+fn kept_columns_answer_as_fresh_ones() {
+    clear();
+    style(true);
+    STATE.with(|st| state_with_mut(&st.room, |r| *r = pack()));
+    assert_eq!(load(), 1);
+    // By the wall of the pack's house, in it, over the kerb and out on the road.
+    let places: Vec<[i32; 2]> = (180..204).step_by(3).flat_map(|z| (250..310).step_by(7).map(move |x| [x, z])).collect();
+    let fresh = |x: i32, y: i32, z: i32| STATE.with(|st| state_with_ref(&st.packs, |packs| kind_at(&column(packs, x, z, 1), x, y, z, 1)));
+    let heights: Vec<i32> = (120..240).collect();
+    let mut stands = 0;
+    // (High ones first, which may leave the kerb out, then low ones, then all in a mixed order.)
+    for pass in 0..3 {
+        for (n, y) in heights.iter().rev().enumerate() {
+            let y = match pass { 0 => *y, 1 => heights[n], _ => heights[(n * 37) % heights.len()] };
+            for &[x, z] in &places {
+                let k = kind_single(x, y, z);
+                assert_eq!(k, fresh(x, y, z), "pass {pass}: ({x}, {y}, {z})");
+                assert_eq!(solid_column_range(x, z, y, y + 2), (y..=y + 2).any(|y| fresh(x, y, z) != 0), "pass {pass}: from ({x}, {y}, {z}) up");
+                stands += i32::from(k != 0);
+            }
+        }
+    }
+    assert!(stands > 1000, "{stands} cells stood");
+    // Another generation of the packs: nothing kept is right any more, and each column is worked out once for all its cells.
+    bump_gen();
+    let before = crate::bodies::stats::column_builds();
+    for y in heights.iter().rev() {
+        for &[x, z] in &places {
+            kind_single(x, *y, z);
+        }
+    }
+    let built = crate::bodies::stats::column_builds().wrapping_sub(before) as usize;
+    assert!(built <= 2 * places.len(), "{built} columns worked out for {} places", places.len());
+    style(false);
+    clear();
 }

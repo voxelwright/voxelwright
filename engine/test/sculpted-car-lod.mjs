@@ -727,12 +727,11 @@ const fleet = allNames.map(id => {
     let releaseHi = () => {}
     resolveHiFetch = true
     const origFetch2 = globalThis.fetch
-    let hiReadyPromise = null
+    const hiReadyPromise = new Promise((r) => { releaseHi = r })
     globalThis.fetch = async (url) => {
       const u = String(url)
       fetchedUrls.push(u)
       if (u.endsWith('_hi.glb')) {
-        hiReadyPromise = new Promise((r) => { releaseHi = r })
         await hiReadyPromise
         return { ok: true, status: 200, arrayBuffer: async () => hiBuf.slice(0) }
       }

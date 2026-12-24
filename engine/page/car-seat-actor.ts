@@ -22,7 +22,7 @@ export interface SeatMoveOptions {
 }
 
 export interface SeatMove {
-  /** Seconds on. The pose to draw them in, or null once they sit (or stand outside), or it was broken off. */
+  /** Seconds on. The pose to draw them in, or null once they sit with the door shut (or stand outside), or it was broken off. */
   step(dt: number): CarEntryPose | null
   /** Breaks it off where it is. The door shuts by itself, if `step` is still called. */
   cancel(): void
@@ -53,7 +53,7 @@ function moving(ctrl: CarEntryController, options: SeatMoveOptions, done: () => 
       const told = ctrl.step({ dt: Math.min(left, longest), groundAt: options.groundAt })
       if (told.completed && was) done()
       was = ctrl.active
-      if (left <= longest) return ctrl.active ? ctrl.pose : null
+      if (left <= longest) return ctrl.pose ?? ctrl.settling
     }
   }
   if (options.since) run(Math.min(LATEST, options.since), LATE_STEP)
@@ -79,7 +79,7 @@ export function leaveCar(car: CarEntryTarget, options: SeatMoveOptions, out: () 
 }
 
 /** What a step says about the person who is drawn. */
-export const drawnEntering = (p: CarEntryPose): Pick<Person, 'at' | 'yaw' | 'frame' | 'stride' | 'walking' | 'running' | 'pace' | 'move' | 'moveName' | 'carEntry' | 'inCar' | 'cabinHeight' | 'cabinHalfW'> => ({
+export const drawnEntering = (p: CarEntryPose): Pick<Person, 'at' | 'yaw' | 'frame' | 'stride' | 'walking' | 'running' | 'pace' | 'move' | 'moveName' | 'carEntry' | 'inCar' | 'cabinHeight' | 'cabinHalfW' | 'cabinFloorOffset'> => ({
   at: p.at, yaw: p.yaw, frame: p.frame, stride: p.stride, walking: p.walking, running: p.running, pace: p.pace, move: p.move, moveName: p.moveName,
-  carEntry: p.carEntry, inCar: false, cabinHeight: p.cabinHeight, cabinHalfW: p.cabinHalfW,
+  carEntry: p.carEntry, inCar: false, cabinHeight: p.cabinHeight, cabinHalfW: p.cabinHalfW, cabinFloorOffset: p.cabinFloorOffset,
 })

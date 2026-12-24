@@ -65,7 +65,7 @@ recovers in-place from `device.lost` without reloading the page (`?gpuRecover=0`
 
 ## Light scale and colour
 
-- No physical units and no auto-exposure: `glow.ts` `DAY_EXPOSURE = 1.08`, `NIGHT_EXPOSURE = 0.70`. The scale of
+- No physical units and no auto-exposure: `glow.ts` `DAY_EXPOSURE = 1.0`, `NIGHT_EXPOSURE = 0.65`. The scale of
   light is spread over files: the march's direct sun `× 3.6` (`shadePbrAo`), the sky LUTs' `sunIlluminance` 20 and
   their own `skyExposure` (`DEFAULT_SKY_EXPOSURE = 1.12` and decoupled `visibleSkyGain`, `reflectedSkyGain`, `skyShGain`, `aerialGain`, `atmoHazeFloor` owned by `style.ts` and re-exported by `march.ts`, #1042), GI's sun `× (7.2 + 4.8 * day)` (under GI, `march.ts` `shadePbrAo` floors ambient at `nightFill + GI_FLOOR` instead of 34 % of outdoor ambient + `ROOM_LIGHT` and scales `envSpec` by `giOpenness`, #407), lamps `3.2` plus `10.5` at
   night, local lights tuned by eye in `lights.ts`.

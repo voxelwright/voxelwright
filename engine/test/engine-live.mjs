@@ -7,7 +7,7 @@
 // In Node, for each engine: its sound is on the harmonics of its own cycle at the revs asked for; its idle has the
 // body a real idle has and no hiss; a pop is heard; it is silent, and costs nothing, when told to be; and a block
 // takes well under its 2.7 ms. In Chrome: the car named gets its live engine, at the pitch the game asks for; a gear
-// change is its own; leaving the car silences it; and where the wasm will not load, the rendered loops play instead.
+// change is its own; leaving the car silences it; and where the wasm will not load, the shared engine beds play instead.
 // `--wav` writes a drive of each engine to listen to, peaking at -12 dBFS. The simulation itself (idle, limiter,
 // blow-off, how closely it keeps to the game's revs) is checked by `cargo test` in core/engine-sound.
 
@@ -15,17 +15,19 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { comb, db, rms, spectrum } from './ears.mjs'
 import { chrome, serve } from './kit.mjs'
-import { LiveEngine } from '../page/sound/dsp.ts'
-import { LIVE_ENGINES, liveEngineFor, pedalOf, revsOf } from '../page/sound/live-engine.ts'
+import { LiveEngine, Pace } from '../page/sound/dsp.ts'
+import { LIVE_ENGINES, liveEngineFor, ownEngine, pedalOf, revsOf } from '../page/sound/live-engine.ts'
+import { powertrainOf } from '../page/living/types.ts'
+import { fleetModels } from '../page/valet-models.ts'
 
 const args = process.argv.slice(2)
 const wavDir = args.includes('--wav') ? args[args.indexOf('--wav') + 1] : null
 const SR = 48000, BLOCK = 128
-/** As engine-loops.mjs: this much more on the cycle's harmonics than between them. */
+/** This much more on the cycle's harmonics than between them. */
 const COMB_DB = 6
 /**
  * An idle's 500 Hz to 2 kHz against the whole, dB. Recordings of real idles outside the car measure -4 to -11
- * (ears/engine-yardstick.py `refs`). Without the engine bay's noise ours was -24: all boom, no engine.
+ * (#715). Without the engine bay's noise ours was -24: all boom, no engine.
  */
 const IDLE_BODY_DB = -20
 /** And its 4 to 8 kHz: the recordings measure -25 to -34. More is hiss. */
@@ -42,9 +44,35 @@ for (const [, id, low, high] of readFileSync(new URL('../core/engine-sound/src/s
 
 const wasm = (await WebAssembly.instantiate(readFileSync(new URL('../page/engine-sound.wasm', import.meta.url)), {})).instance.exports
 if (wasm.kinds() !== LIVE_ENGINES.length) fail(`the wasm has ${wasm.kinds()} engines, the page names ${LIVE_ENGINES.length}`)
-if (liveEngineFor('Richter K3') !== 0) fail('the Richter K3 has no live engine')
-if (liveEngineFor('blue saloon') !== -1) fail('a car with no live engine was given one')
+// Every car in the Valet that burns fuel has an engine named for it, and there is no engine without such a car.
+const roster = Object.entries(fleetModels).filter(([id, name]) => {
+  const { powertrain } = JSON.parse(readFileSync(new URL(`../page/valet/${id}.json`, import.meta.url), 'utf8'))
+  return powertrainOf({ name, powertrain }) === 'combustion'
+}).map(([, name]) => name)
+const live = (car) => LIVE_ENGINES[liveEngineFor(car)].id
+for (const car of roster) {
+  const named = LIVE_ENGINES.filter((e) => e.match.test(car.toLowerCase())).map((e) => e.id)
+  if (named.length !== 1) fail(`the ${car} burns fuel and has ${named.length ? `${named.length} engines (${named})` : 'no engine of its own'}`)
+}
+for (const { id } of LIVE_ENGINES) if (!roster.some((car) => LIVE_ENGINES[ownEngine(car)]?.id === id)) fail(`${id}: no car in the Valet has this engine`)
+console.log(`${roster.length} of the Valet's ${Object.keys(fleetModels).length} vehicles burn fuel: ${roster.map((car) => `${car} ${live(car)}`).join(', ')}`)
+for (const made of ['flying bathtub', '']) if (live(made) !== 'inline_four') fail(`a made car "${made}" is ${live(made)}, want inline_four`)
 if (revsOf(0.15) !== 0 || revsOf(0.99) !== 1 || pedalOf(0.1) !== 0 || pedalOf(1) !== 1) fail('revsOf, pedalOf: game 0.15 to 0.99 is idle to redline, 0.1 is off the pedal and 1 flat out')
+
+// A device too slow for it is found out within three seconds, by a clock of whole milliseconds; a hitch is let pass.
+const givesUpAfter = (cost) => {
+  const pace = new Pace()
+  let now = 0
+  for (let i = 0; i < 10 * SR / BLOCK; i++) {
+    const from = i * BLOCK / SR * 1000, ms = cost(from / 1000)
+    now = Math.floor(from + ms) - Math.floor(from)
+    if (pace.slow(now, BLOCK, SR)) return from / 1000
+  }
+  return null
+}
+if (!(givesUpAfter(() => 2.2) < 3)) fail(`a block that takes 2.2 of its 2.67 ms gives up after ${givesUpAfter(() => 2.2)} s, want under 3`)
+if (givesUpAfter(() => 1) !== null) fail('a block that takes 1 of its 2.67 ms is called too slow')
+if (givesUpAfter((t) => t > 3 && t < 3.6 ? 8 : 0.3) !== null) fail('one hitch of 0.6 s is called too slow')
 
 /** `seconds` of engine `kind`; `game(t)` gives [revs, pedal, level] and may send events. */
 function play(kind, seconds, game) {
@@ -137,7 +165,7 @@ async function inChrome() {
     await page.mouse.click(100, 100)
     await page.evaluate(async () => {
       const { sound, SET } = await import('/page/sound/sound.ts')
-      const v = await sound({ aiMode: 'ai', simEngines: true, vehicleAcoustics: true })
+      const v = await sound({ aiMode: 'ai', vehicleAcoustics: true })
       await v.context.resume()
       await v.ai.ready
       await v.context.audioWorklet.addModule('/page/sound/tap.ts')
@@ -155,29 +183,34 @@ async function inChrome() {
     v.ai.engineCar(car)
     v.set(SET.engineKind, 0); v.set(SET.engineLoad, car ? 1 : 0); v.set(SET.engineRpm, rpm)
     const until = Date.now() + 8000
-    while (car && !v.ai.simEngine.live && Date.now() < until) await new Promise((ok) => setTimeout(ok, 50))
+    while (car && !v.ai.liveEngine.live && Date.now() < until) await new Promise((ok) => setTimeout(ok, 50))
     await new Promise((ok) => setTimeout(ok, 1200))
     parts.length = 0
     await new Promise((ok) => setTimeout(ok, 1000))
     const x = parts.flatMap((p) => Array.from(p.l))
-    return { x, sr: v.context.sampleRate, ...v.ai.simEngine, own: v.ai.engineEvent('shift') }
+    return { x, sr: v.context.sampleRate, ...v.ai.liveEngine, own: v.ai.engineEvent('shift') }
   }, [car, rpm])
   try {
     const page = await open(false)
-    const id = 'turbo_six', rpm = idle[id] + (redline[id] - idle[id]) * 0.6
-    const got = await listen(page, 'Richter K3', 0.15 + 0.84 * 0.6)
-    const x = Float32Array.from(got.x), on = comb(x, got.sr, rpm / 120), off = comb(x, got.sr, rpm / 120 * 1.06)
-    console.log(`  Richter K3 -> ${got.id}${got.live ? '' : ' (not live)'} at ${rpm.toFixed(0)} rpm: ${db(rms(x)).toFixed(1)} dB, comb ${on.toFixed(0)} dB (a semitone off ${off.toFixed(0)})`)
-    if (got.id !== id || !got.live) fail(`Richter K3: the page chose ${got.id} (live ${got.live}), want ${id} sounding`)
-    if (on < COMB_DB || off > on - COMB_DB) fail('Richter K3: the page\'s output is not on the harmonics of the engine at that rpm')
-    if (!got.own) fail('Richter K3: a gear change was not passed to its engine')
+    // One car after another, as a player swaps them: each starts its own engine in the same worklet.
+    for (const car of roster) {
+      const id = live(car), rpm = idle[id] + (redline[id] - idle[id]) * 0.6
+      const got = await listen(page, car, 0.15 + 0.84 * 0.6)
+      const x = Float32Array.from(got.x), on = comb(x, got.sr, rpm / 120), off = comb(x, got.sr, rpm / 120 * 1.06)
+      console.log(`  ${car} -> ${got.id}${got.live ? '' : ' (not live)'} at ${rpm.toFixed(0)} rpm: ${db(rms(x)).toFixed(1)} dB, comb ${on.toFixed(0)} dB (a semitone off ${off.toFixed(0)})`)
+      if (got.id !== id || !got.live) fail(`${car}: the page chose ${got.id} (live ${got.live}), want ${id} sounding`)
+      if (on < COMB_DB || off > on - COMB_DB) fail(`${car}: the page's output is not on the harmonics of the engine at that rpm`)
+      if (!got.own) fail(`${car}: a gear change was not passed to its engine`)
+    }
     const out = await listen(page, null, 0)
     if (out.id !== null || rms(Float32Array.from(out.x)) > 1e-3) fail(`out of the car the engine still sounds (${out.id}, rms ${rms(Float32Array.from(out.x))})`)
 
     const without = await open(true)
-    const loops = await listen(without, 'Richter K3', 0.6)
-    console.log(`  with no wasm: ${loops.id}${loops.live ? '' : ' (not live)'}, ${db(rms(Float32Array.from(loops.x))).toFixed(1)} dB`)
-    if (loops.id !== 'b58' || !loops.live || loops.own) fail(`with no wasm the Richter K3 plays ${loops.id} (live ${loops.live}), want its rendered loops`)
+    const beds = await listen(without, 'Richter K3', 0.6)
+    const level = db(rms(Float32Array.from(beds.x)))
+    console.log(`  with no wasm: the shared beds, ${level.toFixed(1)} dB`)
+    if (beds.id !== null || beds.live || beds.own) fail(`with no wasm the Richter K3 plays ${beds.id} (live ${beds.live}), want the shared engine beds`)
+    if (!(level > -50)) fail(`with no wasm the Richter K3 is silent (${level.toFixed(1)} dB), want the shared engine beds`)
   } finally {
     await browser.close().catch(() => {})
     app.stop()

@@ -25,9 +25,9 @@ The faces cover only the 155 surveyed squares and the landmarks. The land past t
 
 `node test/far-ground.mjs [--far <manifest.json>]` checks both, without a GPU.
 
-In the wedge, faces begin 100 m from the eye instead of 500 m, but only through a lens narrower than 50 degrees. That is where the first view's 25 degree lens makes each cell 3 to 7 pixels across, and the wedge's finer faces look better. The listing's `wedge` says where it is. Cut the first view (`landing.mjs`) with `--reach 100` so its first picture has that foreground.
+In the wedge, faces begin 100 m from the eye instead of 500 m, but only from the wedge's own eye and through a lens narrower than 50 degrees (`looksFromWedge`; by the lens alone a wide window or a raised gun had them so all over the wedge, #2590). That is where the first view's 25 degree lens makes each cell 3 to 7 pixels across, and the wedge's finer faces look better. The listing's `wedge` says where it is. Cut the first view (`landing.mjs`) with `--reach 100` so its first picture has that foreground.
 
-The wedge's colours were fitted under the photograph's light (`landing/ina/light.json`). The listing's `light` carries it, and `far.ts` uses it only inside the wedge through a narrow lens, which is all the photograph vouches for. Faces take the march's fog as cells do.
+The wedge's colours were fitted under the photograph's light (`landing/ina/light.json`). The listing's `light` carries it, and `far.ts` uses it only inside the wedge, from its eye and through a narrow lens, which is all the photograph vouches for. Faces take the march's fog as cells do.
 
 The Transamerica Pyramid uses the DataSF footprint and the lidar surface. Its regular daylight material follows the white quartz concrete and aluminium louvres documented by San Francisco. As the viewer approaches the photograph’s eye and lens in fair weather, its fitted face colours blend into the daylight finish. The aluminium spire has no office window bands. The same footprint selects the wall colour and sloping roof tint in the near square’s appearance pass. [SF landmark record](https://media.api.sf.gov/documents/r0246-26.pdf)
 
@@ -77,6 +77,7 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | Switch | Default | Meaning |
 | --- | --- | --- |
 | `?farreach=` | 500 | Metres from the eye where faces begin. 0 turns the far model off. |
+| `?farcull=0` | on (desktop) | Draws the asked sections whole, with no test of each face on the GPU (`far-cull.ts`) |
 | `?farnear=` | 100 | Metres from the eye where faces begin inside the wedge |
 | `?farlight=fill,gain` | the listing's `light` | The faces' light |
 | `?fardetail=` | 0.75 (High/Ultra; 1.5 Med, 2.0 Min) | How many pixels across a face must be to be drawn |

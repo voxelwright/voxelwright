@@ -73,6 +73,7 @@ import {
   overlapsLiveVehicle,
   pickCivilianPaint,
   raceLineNear,
+  standsOverKerb,
 } from './geometry.ts'
 import { type TrafficShared } from './traffic-state.ts'
 import { LANE_REACH, LANE_SMOOTH, smoothLanePose, type LanePose, type PathPiece } from './lane-path.ts'
@@ -212,10 +213,26 @@ export function createTrafficSpawn(tc: TrafficShared) {
 
   // ── Road clearance & routing ──
   const isSolidBuildingMat = (m: number) => m === 8 || m === 9 || m === 11 || m === 14
+  // Solid materials that physically stop a kinematic vehicle (includes concrete Jersey barriers=7, steel=12,
+  // wood=10, rock=2, and building mats 8/9/11/14; excludes air=0, water=5, asphalt=6, leaves=13).
+  const isSolidBarrierMat = (m: number) => m === 2 || m === 7 || m === 8 || m === 9 || m === 10 || m === 11 || m === 12 || m === 14
+  const isRoadBarrierMat = (m: number) => m === 2 || m === 7 || m === 10 || m === 12
+  const isBarrierAt = (x: number, baseY: number, z: number, includeBuildings = true): boolean => {
+    const ix = Math.floor(x), iz = Math.floor(z)
+    const y4 = Math.floor(baseY + 4), y7 = Math.floor(baseY + 7)
+    const pred = includeBuildings ? isSolidBarrierMat : isRoadBarrierMat
+    const m4 = tc.o.land.world_kind(ix, y4, iz) & 15
+    if (pred(m4) && (tc.o.land.world_kind(ix, y4 - 1, iz) & 15) !== 0) return true
+    const m7 = tc.o.land.world_kind(ix, y7, iz) & 15
+    return pred(m7) && (tc.o.land.world_kind(ix, y7 - 1, iz) & 15) !== 0
+  }
   const isLateralPathClearOfWalls = (
     r: Road, lane: number, fromS: number, dist: number, shift: number, halfW: number,
   ): boolean => {
     let cur = r, curLane = lane, curS = fromS, remaining = Math.max(20, dist)
+    const latLo = Math.min(0, shift) - halfW
+    const latHi = Math.max(0, shift) + halfW
+    const latSteps = Math.max(2, Math.ceil((latHi - latLo) / 4))
     for (let hop = 0; hop < 4 && remaining > 0; hop++) {
       const endS = Math.min(cur.len, curS + remaining)
       const segSpan = Math.max(0, endS - curS)
@@ -223,15 +240,19 @@ export function createTrafficSpawn(tc: TrafficShared) {
       for (let k = 0; k <= steps; k++) {
         const s = curS + (segSpan * k) / steps
         lanePoint(cur, curLane, s, tc.W)
+        const laneSy = specialSurfaceAt(cur, tc.W.x, tc.W.z)
+        const laneGy = laneSy > -1_000_000 ? laneSy : tc.o.land.ground_at(Math.round(tc.W.x), Math.round(tc.W.z))
         const cx = tc.W.x - tc.W.tz * shift, cz = tc.W.z + tc.W.tx * shift
         const sy = specialSurfaceAt(cur, cx, cz)
         const gy = sy > -1_000_000 ? sy : tc.o.land.ground_at(Math.round(cx), Math.round(cz))
         if (gy <= -25) return false
         if (sy <= -1_000_000 && tc.o.land.feet_at(Math.round(cx), Math.round(cz)) - gy > 30) return false
-        const wy = Math.floor(gy + 8)
-        for (const side of [0, -halfW, halfW]) {
-          const sx = cx - tc.W.tz * side, sz = cz + tc.W.tx * side
-          if (isSolidBuildingMat(tc.o.land.world_kind(Math.floor(sx), wy, Math.floor(sz)) & 15)) return false
+        const refY = sy > -1_000_000 ? sy : (laneGy > -25 ? Math.min(laneGy, gy) : gy)
+        // Sweep the full lateral corridor from the current lane across `shift` so median barriers in between are never jumped.
+        for (let li = 0; li <= latSteps; li++) {
+          const side = latLo + ((latHi - latLo) * li) / latSteps
+          const sx = tc.W.x - tc.W.tz * side, sz = tc.W.z + tc.W.tx * side
+          if (isBarrierAt(sx, refY, sz)) return false
         }
       }
       remaining -= segSpan
@@ -663,7 +684,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
     return Math.min(1, (s.mapped ? 0.8 : 0.6) * (hour < 7 || hour > 20 ? 1.15 : 1) * dens)
   }
   /** Whether a kerb's slot is on the pavement: a car stood in one across a shop's door, and nobody on foot got in past it (#1924). A mapped lot is laid in what it is laid in. */
-  const onPavement = (s: Slot) => !s.mapped && !!tc.o.land.top_at && tc.o.land.top_at(Math.round(s.x), Math.round(s.z)) === PAVEMENT_TOP
+  const paved = (x: number, z: number) => tc.o.land.top_at?.(x, z) === PAVEMENT_TOP
+  const onPavement = (s: Slot) => !s.mapped && paved(Math.round(s.x), Math.round(s.z))
   const park = (eye: readonly number[], hour: number) => {
     const cars = carModels()
     if (!cars.length) return
@@ -739,6 +761,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
             const paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))
             if (tc.parkLiveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, tc.parkLiveBoxes)) continue
             if (inLane(s.x, s.z, m.wide / 2) || carInTrack(s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); tc.inLanes++; continue }
+            // (Its middle is on the road. Where the pavement comes out into the place, a side of it may not be: it stood there on two wheels.)
+            if (!s.mapped && standsOverKerb(paved, s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); continue }
             spawnBudget--
             const c = tc.vehicles.alloc({
               id: tc.ids++, model: m, paint, kind: 'parked', seed: s.seed,
@@ -1185,7 +1209,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
   // ── Multi-service robotaxi charging depots ──
   return {
     releaseParkedSlot, stationFactorAt, maxStationFactor, carModels, mixOf,
-    isSolidBuildingMat, isLateralPathClearOfWalls, open, ensureProfile,
+    isSolidBuildingMat, isBarrierAt, isLateralPathClearOfWalls, open, ensureProfile,
     roadLookup, leadsToClosedTunnel, leadsToDeadEnd, isImmediateTunnelMouth,
     loadJunctions, raceWay, raceNode, marshalled, turning, raceMarshal,
     roadHeld, civilHeld, asphaltAt, choose, alongLine, exitOf, nextOf, settleAhead, place, pose,

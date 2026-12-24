@@ -30,6 +30,8 @@ import { clipLengthOf, lengthOf, moveOf, type Move } from './moves.ts'
 import type { Limbs } from './link.ts'
 import { CANOPY_SECONDS, FALLING, HUNG, RISE_SECONDS, type Doings } from './figure-told.ts'
 import { createJetpack, JET, lies as jetLies, type JetEvent, type Jetpack } from './jetpack.ts'
+import { stepSpring } from './spring.ts'
+import { createSwim, SEA, type Swim } from './swim.ts'
 import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
 import { heldPushes } from '../rules/shoves.mjs'
 import { createTraverse, isEnd, type Asks, type Columns, type Posed, type TakeName, type Takes } from './traverse.ts'
@@ -156,6 +158,9 @@ export const paceOf = (by: number): number => by < 0.5 ? PACES.walk * by / 0.5 :
 const UNARMED = 45
 /** How long it takes to wind up from a jog to a sprint, and to let it go again (seconds). */
 const WINDS_UP = 0.9, WINDS_DOWN = 0.35
+/** With a gun in hand the eye on a desk stands further to the right, so that the gun is beside the body and not behind it;
+ *  aiming, it comes in over that shoulder (cells, on top of `BEHIND.desk`, #2590). */
+const AIMS = { carries: 3, aside: 4.5, back: -20, over: -0.5 } as const
 /** What a sprint does to the eye behind it: how much wider it opens (degrees), how far it falls back (cells), and how far it leans into a bend (radians). */
 const RUSH = { wide: 8, back: 7, roll: 0.022 } as const
 /** On a wall or over a drop the eye stands off, so that what is above and below the body is in the picture (cells). */
@@ -240,6 +245,10 @@ export interface Me {
   sit(place: readonly [number, number, number], yaw: number): boolean
   /** Whether `emote` would start one now. The wheel opens by this, so it never offers what the body would refuse. */
   readonly canEmote: boolean
+  /** What it does in the sea, and how much breath it has (swim.ts, #2372). Its hands are not free there: `weapon` is null and `scoped` false. */
+  readonly swim: Swim
+  /** Told while it is under water with no breath left, twice a second: for how many seconds since it was told last, and where. */
+  onDrown: ((seconds: number, at: readonly [number, number, number]) => void) | null
   /** Whether a canopy is open over it (CANOPY). Set true to open one, as Space does: only where `canOpenCanopy`. */
   canopy: boolean
   /** What everyone else in a shared world is told of the body (figure-told.ts), whether or not it is drawn here. */
@@ -249,11 +258,13 @@ export interface Me {
   /** What its right hand carries (#246, held.ts): boxes on the hand, over whatever a rule's look carries. Undefined for an empty hand. */
   carry: Extra[] | undefined
   /** Equipped combat weapon visual state (weapon-pose.ts): mesh on handR, optional upper-body move, aim-facing strafe, and skinned weapon animation state. */
-  weapon: { model?: WeaponMesh; move?: Doing; strafe?: boolean; shoulder?: boolean; anim?: PersonWeaponAnim } | null
+  weapon: { model?: WeaponMesh; move?: Doing; strafe?: boolean; shoulder?: boolean; /** Aiming down it, held: the eye comes in over the shoulder. */ ads?: boolean; anim?: PersonWeaponAnim } | null
   /** Whether the player's own character figure was drawn in third-person on the last prepare. */
   readonly visible: boolean
   /** The figure's chest as it was last drawn (right, up, back, the upper spine: world cells), or null when it is not. */
   readonly chest: Float64Array | null
+  /** Whether something as big as the jetpack is worn on the back: whoever hangs it there says so, and the arms swing clear of it. */
+  packed: boolean
   /** World-space right-hand attachment frame (12 floats: right, up, back, handR origin) from the last figure build, or null when not visible. */
   readonly handR: Float64Array | null
   /** The figure as it is drawn (people.ts), whether or not it is in view. */
@@ -329,7 +340,8 @@ export function person(o: {
   // Whether the core last said the body is in the air, and whether its motor is the flying one: told again only when that changes.
   // (`aloft` is the core's word for one the air carries: one who flies, or hangs from a canopy. `off` is any body with no foot on anything.)
   let aloft = false, off = false, flyingMotor = '', canopy = false, opened = 0
-  const jet = createJetpack()
+  const jet = createJetpack(), swim = createSwim()
+  let onDrown: Me['onDrown'] = null
   let onJet: Me['onJet'] = null, lift: Me['lift'] = 'free'
   const flying = () => (can.fly > 0 || canopy || jet.on) && aloft
   /** Which motor the body has: told again only when it is another. */
@@ -343,6 +355,7 @@ export function person(o: {
     if (!on || !f || !off || canopy || tumble || can.fly > 0 || jet.on) return false
     // A drop is from where it stood: a jump's own height is none of it. Thrown higher than it can jump, it is from up there.
     const from = Math.max(leftY, peakY - AS_IT_IS.jump), y = f.at[1]
+    if (y < SEA) return false
     const clear = Math.ceil(Math.max(CANOPY.room, y - from + CANOPY.storey))
     for (let d = 1; d <= clear; d++) if (o.kind?.(Math.floor(f.at[0]), Math.floor(y - d), Math.floor(f.at[2]))) return false
     return true
@@ -355,7 +368,7 @@ export function person(o: {
   }
   /** How fast it is going down (cells a second, eased), and when it last left its feet or opened its canopy: for what its limbs do in the air. */
   let footfall = 0, fallSpeed = 0, airSeconds = 0, feetKnown = false
-  let sinking = 0, airborne = 0, hung = 0, jetOut = 0, seated = 0, stoodOff = 0, standOff = 0, shoulder = 0
+  let sinking = 0, airborne = 0, hung = 0, jetOut = 0, seated = 0, stoodOff = 0, standOff = 0, shoulder = 0, aimsIn = 0
   // Which way is up for the body as the core last said (the turn from its own upright to the world's), and the eye's, which follows it over a fifth of a second.
   let frame: Q = [0, 0, 0, 1], tilt: Q = [0, 0, 0, 1]
   const tilted = () => Math.abs(frame[3]) < 0.9999
@@ -421,6 +434,8 @@ export function person(o: {
   // The eye while a move has the body, and till it has caught up with it again: where it is and how fast it goes, for the body
   // stops at a wall and is thrown over it in a tenth of a second. How far it stands off for that, and how deep a landing has it.
   const eyeAt: [number, number, number] = [NaN, 0, 0], eyeGoes: [number, number, number] = [0, 0, 0], bodyWas: [number, number, number] = [0, 0, 0]
+  /** The spring being stepped: offset, speed (spring.ts). */
+  const sprung: [number, number] = [0, 0]
   let overCars = 0, climbOut = 0, slideOut = 0, rushes = 0, rushGoes = 0, dip = 0, dips = 0
   const lens = { wide: 0, roll: 0 }
   const GETUP_DURATION = RISE_SECONDS
@@ -445,6 +460,8 @@ export function person(o: {
   type Under = { n: number; move: Move; since: number; aim?: [number, number, number] }
   let limbs: Limbs = {}, doing: Under | null = null, before: Under | null = null, carry: Extra[] | undefined, phoneReading = false
   let weapon: Me['weapon'] = null, visible = false
+  /** What it has in its hands: nothing in the sea, whatever it is given to hold. */
+  const armed = (): Me['weapon'] => swim.wet ? null : weapon
   let carEntryPose: CarEntryPose | null = null
   let tumble: Tumble | null = null
   let weaponWas: Doing | undefined, weaponPutAwayAt = -1
@@ -552,6 +569,7 @@ export function person(o: {
         inCar: false,
         cabinHeight: carEntryPose.cabinHeight,
         cabinHalfW: carEntryPose.cabinHalfW,
+        cabinFloorOffset: carEntryPose.cabinFloorOffset,
         sheltered: shelteredAt(carEntryPose.at),
       })
       return [shown]
@@ -567,10 +585,11 @@ export function person(o: {
     let moveOut: Doing | undefined = air ? part(air, now) : doing ? part(doing, now) : undefined
     let wasOut: Doing | undefined = air ? undefined : before && doing ? part(before, now) : undefined
     if (!air && !ruleActive && !phoneReading && lying < 0.2) {
-      if (weapon?.move) {
-        moveOut = weapon.move
+      const arms = armed()
+      if (arms?.move) {
+        moveOut = arms.move
         wasOut = undefined
-        weaponWas = weapon.move
+        weaponWas = arms.move
         weaponPutAwayAt = -1
       } else if (weaponWas) {
         if (weaponPutAwayAt < 0) weaponPutAwayAt = now
@@ -589,11 +608,11 @@ export function person(o: {
     const getUpAge = gettingUpAt >= 0 ? now - gettingUpAt : -1
     const gettingUpOut = getUpAge >= 0 && getUpAge < GETUP_DURATION && lying < 0.85 ? { t: getUpAge, duration: GETUP_DURATION } : undefined
     // (Hands on a wall hold nothing else.)
-    const weaponAnimOut = !air && !ruleActive && !phoneReading && !posed && lying < 0.2 ? weapon?.anim : undefined
+    const weaponAnimOut = !air && !ruleActive && !phoneReading && !posed && lying < 0.2 ? armed()?.anim : undefined
     // The canopy is drawn by people.ts (`drawCanopy`): it fills from folded to whole over its first half second.
     // (Where the last frame put it, with the eye: an answer that came since is the next frame's.)
-    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off && !posed, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting || posed ? undefined : weapon?.model, climbing: posed ? { take: posed.take, t: posed.t, left: posed.left, right: posed.right } : undefined, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
-    shown.footMotion = off || posed || air || crouching || ruleActive || phoneReading || weapon?.strafe ? undefined : footMotion
+    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off && !posed, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting || posed ? undefined : armed()?.model, climbing: posed ? { take: posed.take, t: posed.t, left: posed.left, right: posed.right } : undefined, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined, cabinFloorOffset: undefined })
+    shown.footMotion = off || posed || air || crouching || ruleActive || phoneReading || armed()?.strafe ? undefined : footMotion
     shown.moveInput = hasMoveInput
     // By jetpack it lies along its way, turned about its middle and not its feet. (A moment after it is put out too: it comes upright.)
     if (!tilted() && (Math.abs(jet.lean) > 0.01 || Math.abs(jet.bank) > 0.01)) {
@@ -693,7 +712,7 @@ export function person(o: {
     inStep = unsaid()
   }
   /** Whether what moves the body now is only the core's to work out: it waits for it. */
-  const waits = () => flying() || canopy || jet.on || tilted()
+  const waits = () => flying() || canopy || jet.on || swim.wet || tilted()
   /** Takes the body over from the core, from where it is drawn and as fast as it was seen to go. */
   const takeOver = () => {
     if (!at) return
@@ -857,12 +876,12 @@ export function person(o: {
   const letGo = () => { if (posed) { climbs?.drop(); carried = { vel: [posed.speed[0], Math.min(0, posed.speed[1]), posed.speed[2]], grounded: false, reel: 0 }; put = null; posed = null; off = true } }
   /** How fast it can go with what it carries (cells a second): raised, no faster than that lets it; carried low, that much of a full run less. */
   /** Whether its speed comes and goes as legs bring it: behind the eye. In the head, or aiming, it goes at once as it is told. */
-  const legged = () => !(view === 'head' || scoped || tilted() || (weapon?.strafe && !phoneReading))
-  const paceArmed = (): number => (weaponSpeed === null ? can.pace : Math.min(can.pace, weapon?.strafe || scoped ? weaponSpeed : can.pace * weaponSpeed / UNARMED))
+  const legged = () => !(view === 'head' || scoped || tilted() || (armed()?.strafe && !phoneReading))
+  const paceArmed = (): number => (weaponSpeed === null || swim.wet ? can.pace : Math.min(can.pace, weapon?.strafe || scoped ? weaponSpeed : can.pace * weaponSpeed / UNARMED))
   /** What the player asks of the hands and feet, for traverse.ts. */
   const asksOf = (wish: Asks['wish'], jumps: boolean, isPressed: boolean): Asks => ({
     feet: posed ? posed.feet : shownFeet ?? feet()!.at, speed: posed ? posed.speed : carried ? carried.vel : feltAt, yaw: heading + Math.PI / 2, wish,
-    jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off, top: paceArmed(),
+    jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off, top: paceArmed(), ...(swim.wet ? { water: SEA } : {}),
   })
   /** Where a body asked for, and not heard of yet, will have its head (cells). */
   const headAsked: [number, number, number] = [0, 0, 0]
@@ -925,15 +944,18 @@ export function person(o: {
     if (f[1] < JET_LOOKS) least = Math.min(least ?? Infinity, f[1])
     return least
   }
+  let keepsHeld = false
   const walk = (to: boolean, streamingGround = false, from?: { readonly x: number; readonly y: number; readonly z: number }, keepHeld = false) => {
     if (to === on) return
     emote(null)
+    swim.leave('seat')
     on = to
     putOut()
     cameBy.fill(0)
     behindHead.cut()
     comingFrom = to && from ? [from.x * M, from.y * M, from.z * M] : null
     footMotion.measured = footMotion.requested = pendingFootTime = 0
+    keepsHeld = keepHeld
     leave?.()
     leave = null
     if (!on) {
@@ -961,7 +983,7 @@ export function person(o: {
     // (In the air Space opens a canopy, where there is room for one.)
     leave = o.input.push({
       name: 'afoot',
-      keepHeld,
+      get keepHeld() { return keepsHeld },
       key: (code) => {
         if (jet.on && actions.matches('jump', code)) return true
         // (What it is for is known in the frame: over something, up it, off the ground, or a canopy.)
@@ -978,7 +1000,7 @@ export function person(o: {
     get view() { return view },
     set view(v) { view = v },
     get scoped() { return scoped },
-    set scoped(v) { scoped = Boolean(v) },
+    set scoped(v) { scoped = Boolean(v) && !swim.wet },
     get feet() { return on ? feet() : null },
     get moveSpeed() { return on ? moveSpeed : 0 },
     get crouching() { return on && crouching },
@@ -1002,6 +1024,9 @@ export function person(o: {
     },
     get onJet() { return onJet },
     set onJet(fn) { onJet = fn },
+    swim,
+    get onDrown() { return onDrown },
+    set onDrown(fn) { onDrown = fn },
     get canopy() { return canopy },
     get canOpenCanopy() { return canOpen() },
     get doings() {
@@ -1014,9 +1039,11 @@ export function person(o: {
     set canopy(to) { if (to) open(); else canopy = false },
     get carry() { return carry },
     set carry(c) { carry = c; if (c) emote(null) },
-    get weapon() { return weapon },
+    get weapon() { return armed() },
     set weapon(w) { weapon = w },
     get visible() { return visible },
+    get packed() { return shown.packed === true },
+    set packed(v) { shown.packed = v },
     get chest() { return visible && shown.chest && shown.chest[3] ** 2 + shown.chest[4] ** 2 + shown.chest[5] ** 2 > 0.5 ? shown.chest : null },
     get handR() { return visible && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
     get limbs() { return limbs },
@@ -1081,7 +1108,7 @@ export function person(o: {
     get isDown() { return on && (tumble !== null || playClock.now() < downUntil || lying > 0.35) },
     get tumble() { return tumble },
     set tumble(p) {
-      if (p) { putOut(); letGo(); if (!tumble) emote(null); comingFrom = null; cameBy.fill(0); intoHead = false }
+      if (p) { putOut(); letGo(); swim.leave('carried'); if (!tumble) emote(null); comingFrom = null; cameBy.fill(0); intoHead = false }
       else if (on && tumble) { comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]; intoHead = view === 'head'; heading = tumble.yaw - Math.PI / 2; eyeY = NaN }
       tumble = p
     },
@@ -1092,7 +1119,7 @@ export function person(o: {
       if (p) { comingFrom = null; cameBy.fill(0); intoHead = false }
       else if (on && carEntryPose) { comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]; intoHead = view === 'head'; eyeY = NaN }
       carEntryPose = p
-      if (p) { putOut(); letGo(); emote(null) }
+      if (p) { putOut(); letGo(); swim.leave('seat'); emote(null) }
       // Leaving the Seat camera resets the view to the car's forward
       // direction. Carry the visible exterior heading into the walker.
       if (on && p && !p.frame) heading = p.yaw - Math.PI / 2
@@ -1194,7 +1221,9 @@ export function person(o: {
         if (canopy && !l.aloft && (aloft || (l.feet > 0 && playClock.now() - opened > 300))) canopy = false
         aloft = l.aloft; off = l.feet === 0
         // The suspension ray can regain contact before the body settles. Keep light jumps audible.
-        if (tumble) fallSpeed = airSeconds = 0
+        swim.felt(dt, feltAt[1], off && !aloft && !tumble && !carEntryPose)
+        // (What the sea has taken of a fall is no landing's.)
+        if (tumble || swim.wet) fallSpeed = airSeconds = 0
         if (feetKnown && wasOff && !off && can.fly === 0 && !jet.on && fallSpeed >= 12 && airSeconds >= 0.12 && o.onFoot) {
           const landing = feet(), felt = fallSpeed
           if (fallSpeed > 30) dips -= Math.min(120, fallSpeed) * 0.5
@@ -1217,7 +1246,7 @@ export function person(o: {
     frame(dt) {
       if (!on) return false
       const footY = feet()?.at[1]
-      if (footY !== undefined) { if (!off) leftY = peakY = footY; else if (footY > peakY) peakY = footY }
+      if (footY !== undefined) { if (!off || swim.wet) leftY = peakY = footY; else if (footY > peakY) peakY = footY }
       if ((view === 'head' && !intoHead) || scoped || tilted()) { comingFrom = null; cameBy.fill(0); intoHead = false }
       // The head turns as it always did.
       const [right, up] = o.input.turn()
@@ -1250,14 +1279,23 @@ export function person(o: {
       // On the ground it goes nowhere until it is up.
       lying += ((isDown ? 1 : 0) - lying) * Math.min(1, dt * (isDown ? 7 : 2.2))
       if (isDown) { go = 0; side = 0; jump = false; pressed = -Infinity; letGo(); putOut() }
+      // A shared world's local body can be exempt from slow motion.
+      const scale = o.own ? clock : getActiveSimClock().unpausedRate
+      // Its canopy goes under, and is of no more use to it.
+      if (canopy && footY !== undefined && footY < SEA - 3) canopy = false
+      // (Nor does the sea do anything to one that is dead already.)
+      if (o.dead?.()) swim.leave('death')
+      else if (at && !aloft && !jet.on && !canopy && !tumble && !carEntryPose && !tilted()) {
+        const drowns = swim.step(dt * scale, { feet: posed ? posed.feet : feet()!.at, off, climbs: posed !== null })
+        if (drowns) onDrown?.(drowns, feet()!.at)
+        if (swim.wet) scoped = false
+      } else if (swim.wet) swim.leave('carried')
       const jetForward = Math.max(-1, Math.min(1, (actions.held(o.input, 'moveForward') ? 1 : 0) - (actions.held(o.input, 'moveBack') ? 1 : 0) - stick[1]))
       const jetSide = Math.max(-1, Math.min(1, (actions.held(o.input, 'moveRight') ? 1 : 0) - (actions.held(o.input, 'moveLeft') ? 1 : 0) + stick[0]))
       const long = Math.hypot(go, side)
       hasMoveInput = long > 0.05
       if (emoting && (playClock.now() / 1000 >= emoting.ends || !free())) emote(null)
       footMotion.requested = Math.min(1, long) * can.pace
-      // A shared world's local body can be exempt from slow motion.
-      const scale = o.own ? clock : getActiveSimClock().unpausedRate
       if (motorScale !== scale || !footMotion.measured) {
         motorScale = footMotion.timeScale = scale
         pendingFootTime = 0
@@ -1301,7 +1339,8 @@ export function person(o: {
         jump = false
       } else if (id) {
         // One who flies rises with Space and sinks with C; a canopy only sinks (the air takes what is told to rise: a touch up as it opens).
-        const rise = canopy ? (aloft ? -1 : 0.05) : can.fly > 0 ? (actions.held(o.input, 'jump') ? 1 : 0) - (actions.held(o.input, 'crouch') ? 1 : 0) : 0
+        // In the sea it comes up with Space and dives with C.
+        const rise = swim.wet && !isDown && !aloft ? (actions.held(o.input, 'jump') ? 1 : 0) - (actions.held(o.input, 'crouch') || held('ControlLeft') ? 1 : 0) : canopy ? (aloft ? -1 : 0.05) : can.fly > 0 ? (actions.held(o.input, 'jump') ? 1 : 0) - (actions.held(o.input, 'crouch') ? 1 : 0) : 0
         // Round a door left open behind them, whichever way they face.
         const ways: [number, number] = [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))]
         const way = wayRound && at && long > 0.01 ? wayRound(at, ways) : ways, wants = Math.atan2(way[1], way[0])
@@ -1363,7 +1402,7 @@ export function person(o: {
         // Not for climbing: a canopy where there is room for one, else a jump, from the floor or a moment past its edge.
         if (open()) pressed = -Infinity
         else if (!off || ownTime - pressed > JUMP_KEPT) { jump = !off; pressed = -Infinity }
-        else if (playClock.now() / 1000 - airborne < COYOTE && feltAt[1] < 5) { shove([0, jumpSpeedOf(can) - feltAt[1], 0]); airborne = 0; pressed = -Infinity }
+        else if (playClock.now() / 1000 - airborne < COYOTE && feltAt[1] < 5 && !swim.wet) { shove([0, jumpSpeedOf(can) - feltAt[1], 0]); airborne = 0; pressed = -Infinity }
         if (jump && ask) ask.jump = true
       }
       let pushedOut = false
@@ -1493,15 +1532,19 @@ export function person(o: {
           let off = 0
           for (let a = 0; a < 3; a++) {
             const goes = (f.at[a] - bodyWas[a]) / dt
-            eyeGoes[a] += (goes - eyeGoes[a]) * (1 - Math.exp(-dt * 2 * FOLLOWS)) + (f.at[a] - eyeAt[a]) * FOLLOWS * FOLLOWS * dt
-            eyeAt[a] += eyeGoes[a] * dt
+            // (Its place and speed beside the body's, which goes evenly through the frame.)
+            sprung[0] = eyeAt[a] - bodyWas[a]; sprung[1] = eyeGoes[a] - goes
+            stepSpring(sprung, FOLLOWS * FOLLOWS, 2 * FOLLOWS, dt)
+            eyeAt[a] = f.at[a] + sprung[0]; eyeGoes[a] = goes + sprung[1]
             bodyWas[a] = f.at[a]
             off += Math.abs(f.at[a] - eyeAt[a]) + Math.abs(goes - eyeGoes[a]) * 0.02
           }
           if (off > 60 || (!posed && off < 0.15)) eyeAt[0] = NaN
         }
         const inHead = view === 'head' || scoped || tilted(), seen: readonly number[] = Number.isNaN(eyeAt[0]) || inHead ? f.at : eyeAt
-        dips -= (dip * SETTLES * SETTLES + dips * 1.5 * SETTLES) * dt; dip = Math.max(-5, dip + dips * dt)
+        sprung[0] = dip; sprung[1] = dips
+        stepSpring(sprung, SETTLES * SETTLES, 1.5 * SETTLES, dt)
+        dip = Math.max(-5, sprung[0]); dips = sprung[1]
         const want = seen[1] + eyesNow
         // (Not known, it is the height now: something else has had the body, perhaps some way down the hill.)
         if (Number.isNaN(eyeY)) eyeY = want
@@ -1518,14 +1561,20 @@ export function person(o: {
         seated += ((seat && emoting?.n === seat.n ? 1 : 0) - seated) * (1 - Math.exp(-dt * 2))
         climbOut += ((posed && !PASSING.has(posed.take) ? 1 : 0) - climbOut) * (1 - Math.exp(-dt * 4))
         slideOut += ((posed?.take === 'slide' ? 1 : 0) - slideOut) * (1 - Math.exp(-dt * 7))
-        rushGoes += ((wind * wind * (3 - 2 * wind) * Math.min(1, moveSpeed / 60) - rushes) * 14 - rushGoes * 7.5) * dt; rushes += rushGoes * dt
+        const blown = wind * wind * (3 - 2 * wind) * Math.min(1, moveSpeed / 60)
+        sprung[0] = rushes - blown; sprung[1] = rushGoes
+        stepSpring(sprung, 14, 7.5, dt)
+        rushes = blown + sprung[0]; rushGoes = sprung[1]
         const near = behind()
         // On a sideways phone the lower crosshair mark meets the head at level pitch.
         // Ease right on draw so the carry dot and both shoulder zooms share the same sightline.
-        if (near === BEHIND.touchWide) shoulder += ((weapon?.shoulder ? 10 : 0) - shoulder) * (1 - Math.exp(-dt / 0.035))
+        const gun = armed()
+        if (near === BEHIND.touchWide) shoulder += ((gun?.shoulder ? 10 : 0) - shoulder) * (1 - Math.exp(-dt / 0.035))
+        else if (near === BEHIND.desk) shoulder += ((gun?.shoulder ? gun.ads ? AIMS.aside : AIMS.carries : 0) - shoulder) * (1 - Math.exp(-dt / 0.07))
         else shoulder = 0
-        const back = inHead ? 0 : near.back + 30 * hung + SEATED.back * seated + STAND_OFF.back * stoodOff + JET_BACK * jetOut + JET_BOOST_BACK * jet.boosting + RUSH.back * rushes + CLIMBS.back * climbOut + SLIDES.back * slideOut
-        const over = inHead ? 0 : near.over + 12 * hung + SEATED.over * seated + STAND_OFF.over * stoodOff + JET_OVER * jetOut + CLIMBS.over * climbOut + SLIDES.over * slideOut
+        aimsIn += ((near === BEHIND.desk && gun?.shoulder && gun.ads ? 1 : 0) - aimsIn) * (1 - Math.exp(-dt / 0.07))
+        const back = inHead ? 0 : near.back + 30 * hung + SEATED.back * seated + STAND_OFF.back * stoodOff + JET_BACK * jetOut + JET_BOOST_BACK * jet.boosting + RUSH.back * rushes + CLIMBS.back * climbOut + SLIDES.back * slideOut + AIMS.back * aimsIn
+        const over = inHead ? 0 : near.over + 12 * hung + SEATED.over * seated + STAND_OFF.over * stoodOff + JET_OVER * jetOut + CLIMBS.over * climbOut + SLIDES.over * slideOut + AIMS.over * aimsIn
         lens.wide = scoped ? 0 : RUSH.wide * rushes; lens.roll += (RUSH.roll * lean * rushes - lens.roll) * (1 - Math.exp(-dt * 6))
         if (lens.wide < 0.01) lens.wide = 0
         if (Math.abs(lens.roll) < 1e-5) lens.roll = 0
@@ -1538,11 +1587,13 @@ export function person(o: {
         if (!inHead) eyeOffset[1] += overCars
         const far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
         // Not through a wall, and in for one without a jump (`footEye`).
-        const room = behindHead.room(head, eyeOffset, dt)
+        const room = behindHead.room(head, eyeOffset, dt, aimsIn > 0.3 ? look : undefined)
         backNow = inHead ? 0 : far * room
-        o.pose.x = (head[0] + eyeOffset[0] * room) / M
+        // (And a step aside of what is slim, level and square to that way.)
+        const round = inHead ? 0 : behindHead.aside / Math.max(1, Math.hypot(eyeOffset[0], eyeOffset[2]))
+        o.pose.x = (head[0] + eyeOffset[0] * room - eyeOffset[2] * round) / M
         o.pose.y = (head[1] + eyeOffset[1] * room) / M
-        o.pose.z = (head[2] + eyeOffset[2] * room) / M
+        o.pose.z = (head[2] + eyeOffset[2] * room + eyeOffset[0] * round) / M
         if (!inHead || intoHead) comeIn(head, dt)
         if (!comingFrom && !cameBy[0] && !cameBy[1] && !cameBy[2]) intoHead = false
       } else if (view === 'behind' && !scoped) {

@@ -2,7 +2,7 @@
 // the realm's record (sf/realm.json) in the page, a pinned release of the city's tiles beside it (sf/release.md), and
 // its kept living things. Any host of plain files serves it: no page server, no world's process, no helper.
 //
-//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--br-only releases/,bay/] [--place reflink,link,copy] [--fast [--reuse <an earlier build>]]
+//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--br-only releases/,bay/] [--place reflink,link,copy] [--fast [--reuse <an earlier build>]] [--names]
 //
 // `--place` says how the release's files and their Brotli copies may reach the output, first choice first
 // (sf/release-files.mjs, #2423): sharing blocks with ~/.village where the disk can, else hard-linked, else copied. Write

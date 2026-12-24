@@ -27,11 +27,14 @@ import {
 import {
   CLIP_BLEND_SECONDS,
   RAGDOLL_OUT_SECONDS,
+  cacheSupportSkin,
   chooseClipForPerson,
   chooseClipPlanForPerson,
   createAnimInstance,
   stepCharacterAnim,
 } from '../characters/character-anim.ts'
+import { listSculptedCarManifests } from '../../engine/page/sculpted-car-manifest.ts'
+import { sculptedDriverCabin } from '../../engine/page/sculpted-car-rig.ts'
 import { avatarParam, characterSurface, resolveCharacterUrl, shadowCascadeMask } from '../characters/characters.ts'
 import { mulMat4Into } from '../characters/character-ik.ts'
 import { ragdollRigFor } from '../characters/character-ragdoll.ts'
@@ -1151,6 +1154,102 @@ if (existsSync(shippedManifest)) {
   const of = (name) => { const at = CHAR_WGSL.search(new RegExp(`fn ${name}\\(`)); return CHAR_WGSL.slice(at, CHAR_WGSL.indexOf('\n}', at)) }
   for (const name of ['evalCharacter', 'fs_under', 'fs_aux']) assert.match(of(name), /if \(fadedOut\(in\)\) \{ discard; \}/, `${name} leaves out what is faded`)
   ok("a ghost's depth is left out where its colour is")
+}
+
+// ── Seated drivers stay strictly above every sculpted car's floorpan (upright & overturned) ──
+{
+  const skinRangeAlongCarUp = (asset, inst, seatAt, carUp) => {
+    const sv = asset.staticVertices, sj = asset.skinJoints, sw = asset.skinWeights
+    const J = inst.currJoints, M = inst.model
+    let minUp = Infinity, maxUp = -Infinity
+    for (let v = 0; v < asset.vertexCount; v++) {
+      const px = sv[v * CHR_STATIC_FLOATS], py = sv[v * CHR_STATIC_FLOATS + 1], pz = sv[v * CHR_STATIC_FLOATS + 2]
+      let lx = 0, ly = 0, lz = 0
+      for (let k = 0; k < 4; k++) {
+        const w = sw[v * 4 + k] / 65535
+        if (!w) continue
+        const jo = sj[v * 4 + k] * 16
+        lx += w * (J[jo] * px + J[jo + 4] * py + J[jo + 8] * pz + J[jo + 12])
+        ly += w * (J[jo + 1] * px + J[jo + 5] * py + J[jo + 9] * pz + J[jo + 13])
+        lz += w * (J[jo + 2] * px + J[jo + 6] * py + J[jo + 10] * pz + J[jo + 14])
+      }
+      const wx = M[0] * lx + M[4] * ly + M[8] * lz + M[12]
+      const wy = M[1] * lx + M[5] * ly + M[9] * lz + M[13]
+      const wz = M[2] * lx + M[6] * ly + M[10] * lz + M[14]
+      const h = (wx - seatAt[0]) * carUp[0] + (wy - seatAt[1]) * carUp[1] + (wz - seatAt[2]) * carUp[2]
+      if (h < minUp) minUp = h
+      if (h > maxUp) maxUp = h
+    }
+    return { minUp, maxUp }
+  }
+  const loadPack = (file) => {
+    const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, file))
+    return parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
+  }
+  const donor = loadPack('style-c.chr')
+  const playerOne = loadPack('player-one.chr')
+  const enclosedCars = listSculptedCarManifests().filter((m) => m.id !== 'scooter' && m.id !== 'paymo')
+  let worstFloorGap = Infinity
+  for (const m of enclosedCars) {
+    const size = [m.authoredLengthMeters * 10, 14, 20]
+    const cab = sculptedDriverCabin(size, { seat: [0, 0, 0], floorY: 0, ceilY: 0, halfW: 0 }, m)
+    const floorOffset = +(cab.floorY - cab.seat[1]).toFixed(2)
+    for (const [label, frame, carUp] of [['upright', [0, 0, 0, 1], [0, 1, 0]], ['overturned', [1, 0, 0, 0], [0, -1, 0]]]) {
+      const inst = createAnimInstance(playerOne)
+      const p = {
+        at: [cab.seat[0], cab.seat[1], cab.seat[2]],
+        yaw: Math.PI / 2,
+        frame,
+        seed: 1,
+        inCar: true,
+        cabinHeight: +(cab.ceilY - cab.floorY).toFixed(2),
+        cabinHalfW: cab.halfW,
+        cabinFloorOffset: floorOffset,
+        move: { move: NAMED.drive, t: 10 },
+        time: 1,
+      }
+      stepCharacterAnim(inst, p, [0, 0, 0], 1.0)
+      const { minUp, maxUp } = skinRangeAlongCarUp(playerOne, inst, cab.seat, carUp)
+      const floorGap = cab.seat[1] + minUp - cab.floorY
+      const roofGap = cab.ceilY - (cab.seat[1] + maxUp)
+      assert.ok(floorGap >= 0.25, `${m.id} (${label}): driver shoe pokes below floorpan (gap=${floorGap.toFixed(2)} cells)`)
+      assert.ok(roofGap >= 0.1, `${m.id} (${label}): driver head pokes above roof (gap=${roofGap.toFixed(2)} cells)`)
+      if (floorGap < worstFloorGap) worstFloorGap = floorGap
+    }
+  }
+  // Verify all 23 shipped packs (including borrowed Driving clips and disposed CPU vertex buffers) stay above steiner's low floorpan.
+  const steiner = enclosedCars.find((m) => m.id === 'steiner')
+  assert.ok(steiner, 'steiner manifest present')
+  const sCab = sculptedDriverCabin([steiner.authoredLengthMeters * 10, 14, 20], { seat: [0, 0, 0], floorY: 0, ceilY: 0, halfW: 0 }, steiner)
+  const sFloorOffset = +(sCab.floorY - sCab.seat[1]).toFixed(2)
+  const allPacks = readdirSync(SHIPPED_CHARACTERS_DIR).filter((f) => f.endsWith('.chr')).sort()
+  let worstCastGap = Infinity
+  for (const file of allPacks) {
+    const raw = loadPack(file)
+    const asset = raw.clipAliases.drive !== undefined ? raw : borrowClips(raw, [donor])
+    cacheSupportSkin(asset)
+    // Simulate post-GPU-upload CPU vertex disposal: fitCabinFeet must rely solely on cached support skin.
+    const slim = { ...asset, staticVertices: new Float32Array(), skinJoints: new Uint16Array(), skinWeights: new Uint16Array() }
+    const inst = createAnimInstance(slim)
+    const p = {
+      at: [sCab.seat[0], sCab.seat[1], sCab.seat[2]],
+      yaw: Math.PI / 2,
+      frame: [1, 0, 0, 0],
+      seed: 1,
+      inCar: true,
+      cabinHeight: +(sCab.ceilY - sCab.floorY).toFixed(2),
+      cabinHalfW: sCab.halfW,
+      cabinFloorOffset: sFloorOffset,
+      move: { move: NAMED.drive, t: 10 },
+      time: 1,
+    }
+    stepCharacterAnim(inst, p, [0, 0, 0], 1.0)
+    const { minUp } = skinRangeAlongCarUp(asset, inst, sCab.seat, [0, -1, 0])
+    const floorGap = sCab.seat[1] + minUp - sCab.floorY
+    assert.ok(floorGap >= 0.25, `${file} on overturned steiner: shoe below floorpan (gap=${floorGap.toFixed(2)} cells)`)
+    if (floorGap < worstCastGap) worstCastGap = floorGap
+  }
+  ok(`seated skinned drivers stay above every sculpted car floorpan upright & overturned (min gap +${worstFloorGap.toFixed(2)} cells across ${enclosedCars.length} vehicles; +${worstCastGap.toFixed(2)} across ${allPacks.length} packs after mesh disposal)`)
 }
 
 console.log(`character-skin: ${passed} checks passed`)

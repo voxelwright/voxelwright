@@ -359,9 +359,17 @@ impl Bodies {
                 // A boat's bow goes up a beach the same way (#2542).
                 let rides = self.list[i].live.as_ref().is_some_and(|live| live.climbs_steps());
                 if r[1] < 0.0 && rides && !self.ground.stops(at[0], at[1] + 1, at[2]) {
-                    let n = hill_under(at, &mut self.ground);
-                    found.push((r, [0.0; 3], n, ((cell[1] + 1) as f32 - p[1]) * n[1]));
-                    continue;
+                    // Only climb 1-2 cell steps/treads, not the top lip of a >= 3-cell sheer vertical barrier edge.
+                    let sheer_edge = [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(dx, dz)| {
+                        !self.ground.stops(at[0] + dx, at[1], at[2] + dz)
+                            && !self.ground.stops(at[0] + dx, at[1] - 1, at[2] + dz)
+                            && !self.ground.stops(at[0] + dx, at[1] - 2, at[2] + dz)
+                    });
+                    if !sheer_edge {
+                        let n = hill_under(at, &mut self.ground);
+                        found.push((r, [0.0; 3], n, ((cell[1] + 1) as f32 - p[1]) * n[1]));
+                        continue;
+                    }
                 }
                 // Sloped voxel terrain (hills and ramps): use the continuous surface normal rather than a 90° riser
                 // or a deeply-buried radial `unit(-r)` wedge pinch (#364).
@@ -467,6 +475,14 @@ impl Bodies {
                         }
                     }
                 }
+            }
+            // What it met of a street's front is that front, not each edge that stands out of it (#2590). One that goes
+            // nowhere slides along nothing.
+            let goes = v_pred[0] * v_pred[0] + v_pred[2] * v_pred[2] > 0.25;
+            if goes && self.list[i].live.as_ref().is_some_and(|live| live.rides()) && found.iter().any(|f| f.2[1].abs() <= 0.3) {
+                let eye = [pos[0], pos[1] + 4.0, pos[2]];
+                let front = Front::round(eye, found, origin, &mut self.ground);
+                front.slide(found, pos, scale(v_pred, h), scale(spin_cur, h), origin, &mut self.ground);
             }
             self.held_off(i, found);
             if torn.len() > torn_ends.last().copied().unwrap_or(0) {

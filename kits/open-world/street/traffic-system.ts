@@ -1,4 +1,5 @@
 // Data-Oriented Traffic, Parked, Depot, Rail, Wake/Crash & Entry Simulation System (#1497 Unit 2).
+import { createCarsBetween } from './between-steps.ts'
 import type { View } from '../../../engine/page/march.ts'
 import type { LocalLightSink } from '../../../engine/page/lights.ts'
 import type { Thing } from '../../../engine/page/living.ts'
@@ -318,7 +319,12 @@ export function createTrafficSystem(
     return { ...view, eye: [feet[0], feet[1], feet[2]] }
   }
 
-  const stepFrame = (simDt: number, view: View, lap: (name: string) => void, solverPending: boolean) => {
+  /** The traffic's steps and the frames between them: how long ago the last one was, seconds. */
+  const between = createCarsBetween(syncVehicle)
+  let sinceDrive = 0
+
+  /** One frame. `drives`: it is the traffic's turn to be stepped; in the others it goes on as it went (between-steps.ts). */
+  const stepFrame = (simDt: number, view: View, lap: (name: string) => void, solverPending: boolean, drives = true) => {
     const eye = view.eye
     tc.probes = tc.parkFilled ? 8 : 48
     if (tc.filled) tc.fillAsked = -Infinity
@@ -354,7 +360,13 @@ export function createTrafficSystem(
     }
     lap('spawn')
     // (Until the eye is down, who is out of reach is judged from the player it comes down to.)
-    tc.drive(simDt, tc.arriving ? from : view, o.clock())
+    sinceDrive += simDt
+    if (drives) {
+      between.before(traffic)
+      tc.drive(sinceDrive, tc.arriving ? from : view, o.clock())
+      between.after(traffic, sinceDrive)
+      sinceDrive = 0
+    } else between.goOn(traffic, sinceDrive)
     lap('drive')
     tc.depotStep(simDt, view)
     lap('depot')

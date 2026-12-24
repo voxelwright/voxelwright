@@ -3,7 +3,7 @@
 // ruler (`RULED`), so that this holds whatever the recordings are; kits/test/traversal-clips.mjs holds the recordings themselves.
 import assert from 'node:assert/strict'
 import { createDecks } from '../../engine/page/decks.ts'
-import { Section, movesFor, readAhead } from '../../engine/page/traverse.ts'
+import { Section, createTraverse, isEnd, movesFor, readAhead } from '../../engine/page/traverse.ts'
 import { RULED, course, onCar, outline } from './motion/course.mjs'
 
 const FAST = ['KeyW', 'ShiftLeft']
@@ -47,6 +47,18 @@ for (const own of [false, true]) {
     assert.ok(r.end.at[2] > 160 && Math.abs(r.end.at[1]) < 1.5, 'and runs on past it, on the floor')
     assert.ok(r.rows.every((s) => s.at[2] < 120 || s.at[2] > 123 || s.at[1] > -9.5), 'over it and not through it')
     assert.ok(smooth(r.rows) < 2.4, 'and is not thrown along by it')
+  }
+  {
+    // Space held along a row of things to get over was one leap after another, with no step between (#2590). Pressed again it goes at once.
+    const row = [[-60, 0, 120, 60, 10, 123], [-60, 0, 150, 60, 10, 153]]
+    const gap = (r) => { const took = r.rows.map((s) => !!s.take), off = took.findIndex((t, i) => !t && took[i - 1]); return took.slice(off).findIndex((t) => t) / 60 }
+    const holds = go({ blocks: row, keys: (s) => [...FAST, ...(s.at[2] > 100 ? ['Space'] : [])] })
+    say('two walls in a row, Space held', holds)
+    let was = false
+    const taps = go({ blocks: row, keys: (s) => { was = s.take ? false : !was; return [...FAST, ...(s.at[2] > 100 && s.at[2] < 150 && was ? ['Space'] : [])] } })
+    say('two walls in a row, Space pressed for each', taps)
+    assert.ok(gap(holds) < 0 || gap(holds) >= 0.45, `held on, the next move waits (${gap(holds).toFixed(2)} s)`)
+    assert.equal(taps.did.length, 2, 'pressed again, both are gone over')
   }
   {
     const r = go({ blocks: [[-60, 0, 90, 60, 17, 160]], keys: (s) => ['KeyW', ...(s.at[2] > 72 && s.at[2] < 100 ? ['Space'] : [])] })
@@ -293,4 +305,48 @@ for (const own of [false, true]) {
   assert.ok(last.at[2] > 141 && Math.abs(last.at[1]) < 1.5, 'they stand past it, on the road')
   assert.ok(longest <= 15, 'the eye has risen over it in a quarter of a second')
   assert.ok(leap < 1.6, 'and is not thrown there')
+}
+
+// Out of the sea (#2372) a height is counted from the waterline, and not from a swimmer's feet, which are 1.4 m under it. Here there
+// is no core: a sea at `WATER`, and `solid(ahead, up)` for what stands in it, `up` over the water.
+{
+  const WATER = 200, FEET = WATER - 14
+  /** Swims at what stands there for four seconds with Space held, and says what came of it. */
+  const climbs = (solid, { water = WATER, off = true, feet = FEET, wish = [0, -1], keys = {} } = {}) => {
+    const columns = (x, y0, z, dx, dz, steps, lanes, gap) => {
+      const out = new Uint32Array(steps * lanes * 3)
+      for (let lane = 0; lane < lanes; lane++) for (let i = 0; i < steps; i++) {
+        const ahead = Math.floor(-(z + dz * i + dx * (lane - (lanes - 1) / 2) * gap))
+        for (let n = 0; n < 96; n++) if (solid(ahead, y0 + n - WATER)) out[(lane * steps + i) * 3 + (n >> 5)] |= 1 << (n & 31)
+      }
+      return out
+    }
+    const t = createTraverse({ columns, takes: () => RULED, jump: () => 38 }), takes = new Set()
+    let at = [0, feet, 0], speed = [0, 0, 0], yaw = 0, jerk = 0
+    for (let i = 0; i < 240; i++) {
+      const said = t.step(1 / 60, { feet: at, speed, yaw, wish, jump: true, pressed: false, crouch: false, off, top: 70, ...(water === null ? {} : { water }), ...keys })
+      if (!said) return { up: at[1] - WATER, takes: [...takes], waits: t.waits, jerk }
+      if (said.feet) { jerk = Math.max(jerk, Math.hypot(...said.feet.map((v, a) => v - at[a]))); at = [...said.feet] }
+      if (isEnd(said)) return { up: at[1] - WATER, takes: [...takes], grounded: said.grounded, jerk }
+      takes.add(said.take); yaw = said.yaw; speed = said.speed
+    }
+    return { up: at[1] - WATER, takes: [...takes], jerk }
+  }
+  const quay = (top, from = 3) => (ahead, up) => ahead >= from && up < top
+  for (const top of [-4, 0, 2, 10, 20, 28, 32]) {
+    const c = climbs(quay(top))
+    assert.ok(c.grounded && Math.abs(c.up - top) < 0.01, `up onto a quay ${top} cells over the sea: ${JSON.stringify(c)}`)
+    assert.ok(c.jerk < 2.5, `and carried there, not thrown: ${c.jerk.toFixed(1)} cells in a frame at the most`)
+  }
+  for (const top of [33, 40, 60]) assert.deepEqual(climbs(quay(top)).takes, [], `no way up a wall of ${top} cells`)
+  assert.deepEqual(climbs(quay(28), { water: null, off: false }).takes.filter((t) => t === 'wallClimb'), [], 'from its feet the same quay is 42 cells, and out of reach')
+  assert.equal(climbs((ahead, up) => ahead >= 3 && up >= 22 && up < 28).grounded, true, 'a pier on piles, with only its deck to take hold of')
+  assert.deepEqual(climbs((ahead, up) => ahead >= -9 && up >= 22 && up < 28).takes, [], 'not up through the deck from under it')
+  assert.deepEqual(climbs((ahead, up) => ahead >= 3 && (up < 28 || up >= 40)).takes, [], 'nor to where there is no room to stand')
+  assert.deepEqual(climbs(quay(28), { feet: WATER - 24 }).takes, [], 'nor with the head under water')
+  assert.deepEqual(climbs(quay(28), { wish: [0, 1] }).takes, [], 'nor behind their back')
+  assert.deepEqual(climbs(quay(28), { keys: { jump: false } }).takes, [], 'nor without Space')
+  const far = climbs(quay(28, 12))
+  assert.ok(far.takes.length === 0 && far.waits, 'a little further off the press waits for it')
+  console.log('  out of the sea: up a quay of 28 cells, not a wall of 40')
 }

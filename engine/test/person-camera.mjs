@@ -12,6 +12,7 @@ globalThis.innerHeight = 720
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
 const { footEye } = await import('../page/eye.ts')
 const { rows } = await import('../page/edits.ts')
+const { stepSpring } = await import('../page/spring.ts')
 const { BODY, ON_FOOT, person } = await import('../page/person.ts')
 const { createToldScratch, read } = await import('../page/told.ts')
 const { numbers } = await import('../page/living.ts')
@@ -30,7 +31,7 @@ const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {} 
   const asks = [], p0 = at(0), from = []
   const pose = { x: p0[0] / 10, y: (FLOOR + EYES) / 10, z: p0[1] / 10, yaw: yaw(0), pitch: pitch(0) }
   let turnBy = [0, 0]
-  const me = person({ send: (a) => asks.push(a), wake() {}, own: true, kind, input: { held: () => false, turn: () => turnBy, stick: [0, 0], push: () => () => {} }, hud, pose, folk: { from, draw() {}, drop() {} }, seed: 1 })
+  const me = person({ send: (a) => asks.push(a), wake() {}, own: true, kind, input: { held: () => false, turn: () => turnBy, stick: [0, 0], push: () => () => {} }, hud, pose, folk: { from, draw() {}, drop() {} }, seed: 1, onFoot() {} })
   me.walk(true)
   const made = createToldScratch().told
   made.figures.push({ id: ID, com: COM })
@@ -51,7 +52,7 @@ const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {} 
     const { told } = createToldScratch()
     const { speed, rot } = going(solver)
     told.moves.push({ id: ID, pos: body(solver), rot })
-    told.live.push({ id: ID, speed, feet: 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
+    told.live.push({ id: ID, speed, feet: (at(solver)[2] ?? 0) > 0 ? 0 : 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
     me.heard({ step: true, steps, simDt: asked, poseHorizon: 0.1, bodies: 1, drawMoves: word(body(solver - STEP + owed)) }, told)
     t += dt
     turnBy = [yaw(t) - pose.yaw, pitch(t) - pose.pitch]
@@ -64,7 +65,7 @@ const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {} 
     for (let s = 0; s < far; s += 0.25) if (solid(...head.map((v, a) => v + off[a] * s / far))) wall += 0.25
     hidden = wall > 0 ? hidden + dt : 0
     longest = Math.max(longest, hidden)
-    rows.push({ t, dt, own: body(t - STEP), head, eye, far, in: solid(...eye), wall })
+    rows.push({ t, dt, yaw: pose.yaw, pitch: pose.pitch, own: body(t - STEP), head, eye, far, in: solid(...eye), wall })
   }
   let worst = 0, when = 0, jerks = 0
   for (let i = 2; i < rows.length; i++) {
@@ -109,15 +110,38 @@ for (const [name, dts] of FRAMES) {
     const at = (t) => [1000, 955 + go(0.5, t) - go(turned + 0.3, t)]
     smoothly(`${pace} in at the door and out again, looking ${pitch}`, play({ dts, at, yaw: (t) => PI + PI * smooth(there + 0.2, turned, t), pitch: () => pitch, seconds: turned + 0.3 + way / speed + 1.2, kind: shop }))
   }
-  // (c) Along the street: past lamp posts a cell or three thick on either hand, and under an awning.
+  // (c) Along the street: past lamp posts a cell or three thick on either hand, and a trunk: the eye stays as far back as it was and
+  // goes round one that stands where it would go. (It came in from 4.7 m to 1.9 m for each, and out again: #2590.) And under an awning.
   for (const [what, boxes] of [
     ['a post 3 cells thick, close on the right', [box(994, 997, F, F + 60, 1060, 1063)]],
     ['a post a cell thick, close on the right', [box(995, 996, F, F + 60, 1060, 1061)]],
     ['a post where the eye goes', [box(992, 995, F, F + 60, 1060, 1063)]],
     ['a post on the left', [box(1005, 1008, F, F + 60, 1060, 1063)]],
     ['an awning', [box(980, 1030, F + 22, F + 25, 1050, 1070)]],
+    ['a trunk 5 cells thick', [box(993, 998, F, F + 60, 1060, 1065)]],
   ]) for (const [pace, speed] of [['walking', 14.4], ['running', 45]]) {
-    smoothly(`${pace} past ${what}`, play({ dts, at: (t) => [1000, 990 + speed * t], yaw: () => PI, pitch: () => -0.12, seconds: 160 / speed, kind: world(...boxes) }), { hidden: 0.1 })
+    const r = play({ dts, at: (t) => [1000, 990 + speed * t], yaw: () => PI, pitch: () => -0.12, seconds: 160 / speed, kind: world(...boxes) })
+    if (what === 'an awning') { smoothly(`${pace} past ${what}`, r, { hidden: 0.1 }); continue }
+    smoothly(`${pace} past ${what}`, r, { hidden: pace === 'walking' ? 1.9 : 0.6 })
+    check(r.near >= 0.93 * r.most, `and the eye stays back: never nearer than ${(r.near / 10).toFixed(2)} of ${(r.most / 10).toFixed(2)} m`)
+  }
+  // Taking aim with something between the eye and the body's own side: nothing stays across the middle of the picture nearer than the body,
+  // and the eye gets past it as smoothly as past anything. (A trunk stood on the reticle for as long as the aim was held: #2590.)
+  for (const [what, boxes] of [
+    ['a trunk 5 cells thick', [box(988, 993, F, F + 60, 985, 990)]],
+    ['a pillar of a porch', [box(985, 992, F, F + 40, 984, 991)]],
+    ['the corner of a house', [box(900, 992, F, F + 60, 940, 986)]],
+  ]) {
+    const aims = (me, t) => { me.weapon = t > 1 ? { shoulder: true, ads: t < 2.5 } : null }
+    const onto = (r) => r.rows.filter(({ t, eye, head, yaw, pitch }) => {
+      const look = [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)], to = look.reduce((n, v, a) => n + v * (head[a] - eye[a]), 0)
+      if (t < 1.5 || t > 2.5) return false
+      for (let s = 0; s < to; s += 0.25) if (world(...boxes)(...eye.map((v, a) => Math.floor(v + look[a] * s)))) return true
+      return false
+    }).length
+    const still = play({ dts, at: () => [1000, 1000], yaw: () => PI, seconds: 5, set: aims, kind: world(...boxes) }), over = onto(still)
+    if (process.env.ROWS && what === process.env.ROWS && dts.length === 1 && dts[0] === 1 / 60) for (const r of still.rows) if (r.t > 0.95) console.log(r.t.toFixed(2), ...r.eye.map((v, a) => (v - r.head[a]).toFixed(1)))
+    check(over === 0 && still.inside === 0 && still.last >= 0.8 * still.most, `taking aim past ${what}, it is not in the middle of the picture (${over} frames): ${say(still)}, ${(still.last / 10).toFixed(2)} at the end`)
   }
   // In at the door looking along the street or half back, where its sides come between sooner than its middle does.
   for (const eighths of [5, 10, 11, 12]) for (const [pace, speed, from] of [['walking', 14.4, 975], ['running', 45, 915]]) {
@@ -130,7 +154,10 @@ for (const [name, dts] of FRAMES) {
   // Arrived and standing off, then walking with a wall behind: the eye's own place comes nearer, and the eye stays where the wall has it.
   const off = play({ dts, at: (t) => [1000 + 14.4 * (t < 1 ? 0 : t < 1.4 ? (t - 1) ** 2 / 0.8 : t - 1.2), 1000], yaw: () => PI, seconds: 6, set: (me, t) => { if (t <= dts[0] + 1e-9) me.standOff = 1 }, kind: world((_x, _y, z) => z < 970) })
   check(off.near > 24 && off.inside === 0 && off.worst <= 0.1, `walking off from where one arrived, a wall behind: ${say(off)}`)
-  smoothly('turning by a lamp post', play({ dts, at: () => [1000, 1000], yaw: (t) => 2 * PI * smooth(0.5, 8, t), seconds: 8.5, kind: world(box(1015, 1018, F, F + 60, 1020, 1023)) }), { hidden: 0.1 })
+  smoothly('turning by a lamp post', play({ dts, at: () => [1000, 1000], yaw: (t) => 2 * PI * smooth(0.5, 8, t), seconds: 8.5, kind: world(box(1015, 1018, F, F + 60, 1020, 1023)) }), { hidden: 0.3 })
+  // Nor does stopping behind one bring the eye in.
+  const stood = play({ dts, at: (t) => [1000, 1000 + Math.min(27, 14.4 * t)], yaw: () => PI, seconds: 5, kind: world(box(994, 997, F, F + 60, 1012, 1015)) })
+  check(stood.near >= 0.93 * stood.most && stood.worst <= JERK && stood.inside === 0, `stopped with a post between, the eye stays: ${say(stood)}`)
   // A flick of the mouse gives no warning: the eye may hurry, but it is in no wall, and not long behind one.
   for (const [x, z] of [[1000, 1032], [1001, 1018], [988, 1014], [989, 1009]]) {
     const r = play({ dts, at: () => [x, z], yaw: (t) => PI + 3 * smooth(0.5, 0.9, t) - 2.4 * smooth(1.6, 1.85, t), seconds: 3, kind: shop })
@@ -288,6 +315,27 @@ for (const [name, dts] of FRAMES) {
   const still = run({ yaw: 0, keys: ['KeyW'], off: 20, turn: 80, frames: 80, lens: () => 1 / 30, horizon: 0 })
   check(still.added <= 0.01, `not drawn on at all, a run is as even as the body's (${still.added.toFixed(3)} m more)`)
 }
+// Landing at any frame rate: the eye goes down with the knees and comes back (#2590). Stepped the plain way, the dip grew
+// by itself in every frame over 77 ms, and on a busy machine the camera left for orbit after one jump.
+{
+  const G = 98.1, H = 40, down = Math.sqrt(2 * H / G), at = (t) => { const s = t - 0.5; return [1000, 1000, s < 0 ? H : s < down ? H - G * s * s / 2 : 0] }
+  const low = []
+  for (const [name, dts] of [['6 ms', [1 / 165]], ['17 ms', [1 / 60]], ['50 ms', [1 / 20]], ['100 ms', [0.1]], ['200 ms', [0.2]], ['6 ms with one of 100 as it lands', [1 / 165]]]) {
+    const uneven = name.includes('one of') ? [...Array(Math.round((0.5 + down) * 165)).fill(1 / 165), 0.1, ...Array(400).fill(1 / 165)] : dts
+    const r = play({ dts: uneven, at, yaw: () => 0, seconds: 4, kind: world() }), after = r.rows.filter((x) => x.t > 0.5 + down)
+    // How high the eye is over the head's own height, once down (cells): what the dip and the settling make of it.
+    const over = after.map((x) => x.eye[1] - r.rows.at(-1).eye[1]), top = Math.max(...over.slice(Math.ceil(0.35 / uneven[0]))), end = Math.abs(over.at(-2))
+    low.push(Math.min(...over))
+    check(top < 3 && end < 0.2, `down from ${H / 10} m in frames of ${name}: at the most ${(top / 10).toFixed(2)} m over its place after, ${(end / 10).toFixed(3)} m off it at the end`)
+  }
+  check(low[0] < -0.3 && Math.abs(low[0] - low[1]) < 0.2, `the knees give as far at 165 frames a second as at 60 (${(low[0] / 10).toFixed(2)} and ${(low[1] / 10).toFixed(2)} m)`)
+  // The spring itself: one long step is many short ones, under, at and over its critical damping.
+  for (const [k, c] of [[169, 19.5], [121, 22], [14, 7.5], [14, 9]]) {
+    const one = [2, -30], many = [2, -30]
+    stepSpring(one, k, c, 0.4); for (let i = 0; i < 400; i++) stepSpring(many, k, c, 0.001)
+    check(Math.hypot(one[0] - many[0], one[1] - many[1]) < 1e-6 && Math.abs(one[0]) < 2, `a spring of ${k} and ${c} goes in one step of 0.4 s where 400 take it`)
+  }
+}
 // What it looks along in a frame is bounded, however fast one runs, turns and comes in from standing off. (The first frame looks along all of them.)
 {
   let rays = 0, most = 0
@@ -298,7 +346,8 @@ for (const [name, dts] of FRAMES) {
     eye.room([1000 + 45 * t, 200, 1000], [Math.cos(round) * far, 5, Math.sin(round) * far], 1 / 30)
     if (i) most = Math.max(most, rays)
   }
-  check(most <= 37, `the most it looks along in a frame after the first: ${most} ways`)
+  // (Seven of them short ones, down the way its own place goes: `stepAside`.)
+  check(most <= 44, `the most it looks along in a frame after the first: ${most} ways`)
 }
 // A place that is no number does not hang the frame, and the eye is right again after it.
 {

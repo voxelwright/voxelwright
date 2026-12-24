@@ -67,6 +67,25 @@ ok('dynamically registered features preserve canonical order and prevent double-
   assert.deepEqual(log, ['tick a', 'tick b', 'tick c'])
 })
 
+ok('Performance climbs over its lock on a desk and not on a phone, and a limit is not climbed over (#2590)', () => {
+  const drawnAt = (tier, limit) => {
+    pacingFeature.init({ tier, blur: () => {}, storage: null })
+    if (limit) pacingFeature.setLimit(limit)
+    let drawn = 0, last = 0
+    for (let i = 1; i <= 120 * 12; i++) {
+      const t = i * 1000 / 120
+      if (!pacingFeature.due(t)) continue
+      pacingFeature.worked(t, 2, 3, t - last); last = t
+      if (i > 120 * 10) drawn++
+    }
+    assert.equal(pacingFeature.limited, Boolean(limit))
+    return Math.round(drawn / 2)
+  }
+  assert.equal(drawnAt('desktop'), 120)
+  assert.equal(drawnAt('phone'), 60, 'a phone keeps its lock')
+  assert.equal(drawnAt('desktop', 60), 60, 'a limit is what was asked for')
+})
+
 ok('the frame rate locks drawing and sets the mode; motion blur is its own kept strength', () => {
   const blur = []
   const store = new Map()

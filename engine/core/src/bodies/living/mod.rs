@@ -895,6 +895,11 @@ fn fit_told(b: &mut Body, spec: super::ballast::MassSpec) -> bool {
     true
 }
 
+/// What a blast that empties a ball `r` cells round gives a car's side `far` cells off, times `r * r / (far + r)`: kg
+/// cells/s to a square cell. A rocket (12 cells) 2 m from a car's door gives it some 600 N s to the square metre, about
+/// what 4 kg of explosive does at 3 m, and a car of 1.5 t 2.5 m/s.
+const BLAST_ON_CARS: f32 = 17.0;
+
 impl Bodies {
     /// Every living thing that is awake is moved by its motor.
     pub(in crate::bodies) fn motors(&mut self, h: f32) {
@@ -977,7 +982,16 @@ impl Bodies {
                 continue;
             }
             b.rouse();
-            let push = (30.0 * r * r / (far + r) / (b.count as f32).cbrt()).min(160.0);
+            let push = if b.live.as_ref().is_some_and(|live| live.rides() && live.told.is_some()) {
+                // A car that was told its weight goes by it and by the side it turns to the blast (#2590: told by its count of cells, a
+                // rocket 2 m from one moved it 10 cm, a van of 3 t as far as a car).
+                let l = back(b.rot, unit(away));
+                let [x, y, z] = b.size.map(|s| s as f32);
+                let side = l[0].abs() * y * z + l[1].abs() * x * z + l[2].abs() * x * y;
+                (BLAST_ON_CARS * r * r / (far + r) * side * b.inv_mass).min(160.0)
+            } else {
+                (30.0 * r * r / (far + r) / (b.count as f32).cbrt()).min(160.0)
+            };
             b.vel = add(b.vel, scale(add(unit(away), [0.0, 0.35, 0.0]), push));
             b.spin = add(b.spin, scale(unit(cross([0.0, 1.0, 0.0], away)), (push * 0.05).min(4.0)));
             if let Some(live) = &mut b.live {

@@ -109,7 +109,7 @@ export function createSculptedCarRuntime(
   const hasVlodModels = slots.some((s) => s.vlodMode)
   const { pipes, warm, ghosts } = createCarPipelines(state, gpu, bindings, hasVlodModels)
   const residency = createResidency(state, gpu, opts, bindings)
-  const { loadModel, ensureHiLoaded, evictModel, tickStreams, destroyAllTiers } = residency
+  const { loadModel, readAhead, ensureHiLoaded, evictModel, tickStreams, destroyAllTiers } = residency
   const damage = createRigDamage(frame)
   const effects = createDamageEffects(detachedWheelTracker)
   const { planInstances } = createInstancePlanner(damageBridge)
@@ -123,6 +123,8 @@ export function createSculptedCarRuntime(
     ownedWheelIds.clear()
     effects.reset()
     damageBridge.beginFrame()
+    // The shadows are cast between this and `beginPrepare`, and must read the panel angles that prepare will draw (#2590).
+    if (!frameAdvancedSincePrepare) frame.number++
     frameAdvancedSincePrepare = true
     for (const slot of slots) {
       resetInstances(slot)
@@ -146,9 +148,11 @@ export function createSculptedCarRuntime(
   }
 
   function beginPrepare(input: HuskStreetInput, worldGroup: GPUBindGroup): void {
-    if (!frameAdvancedSincePrepare) damageBridge.beginFrame()
+    if (!frameAdvancedSincePrepare) {
+      damageBridge.beginFrame()
+      frame.number++
+    }
     frameAdvancedSincePrepare = false
-    frame.number++
     plates.beginFrame()
     effects.reset()
     frame.worldGroup = worldGroup
@@ -209,6 +213,7 @@ export function createSculptedCarRuntime(
   function unload(): void {
     if (state.unloaded) return
     state.unloaded = true
+    readAhead(null)
     ownedWheelIds.clear()
     effects.reset()
     detachedWheelTracker.clear()
@@ -248,6 +253,7 @@ export function createSculptedCarRuntime(
     repairVehicle,
     warm,
     loadModel,
+    readAhead,
     ensureHiLoaded,
     evictModel,
     resetFrame,

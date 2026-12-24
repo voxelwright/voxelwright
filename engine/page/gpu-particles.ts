@@ -1401,10 +1401,11 @@ export async function createGpuParticles(
     const spdLen = Math.hypot(carVel[0], carVel[2])
     const bx = spdLen > 1e-3 ? -carVel[0] / spdLen : 0
     const bz = spdLen > 1e-3 ? -carVel[2] / spdLen : 1
-    // Day: bright cool misty spray; Night: wet mist tinted with subtle red taillight & warm streetlight bounce.
-    const r = 0.72 + night * 0.24
-    const g = 0.78 - night * 0.26
-    const b = 0.86 - night * 0.34
+    // Day: bright cool misty spray. By night this is the light the mist sends back, not its colour: a dim grey under the
+    // lamps with a breath of the tail lamps' red. At its day strength it glowed pink over a dark road (#2591).
+    const r = 0.72 - night * 0.55
+    const g = 0.78 - night * 0.65
+    const b = 0.86 - night * 0.72
     let emitted = 0
     for (let k = 0; k < n; k++) {
       spraySeed = (spraySeed * 1664525 + 1013904223) >>> 0

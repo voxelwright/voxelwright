@@ -3,6 +3,7 @@
 // Runs in CI with zero `.cache` dependency using synthetic in-memory glTF 2.0 `.glb` payloads,
 // and additionally validates the cached Valor GLB and staged transit records when present on disk.
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { readSource } from './lib/page-source.mjs'
@@ -42,7 +43,9 @@ import {
   sculptedSteeringGripLocal,
   writeSculptedModelParams,
 } from '../page/sculpted-car-rig.ts'
+import { rearDoorEdges } from '../page/sculpted-car-measure.ts'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
+import { answerDecodeAsk } from '../page/sculpted-car-worker.ts'
 import { huskStreetModels } from '../page/husk-car.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
 import { seatsOf } from '../rules/car-seats.mjs'
@@ -521,6 +524,8 @@ function buildSyntheticCarGlb({
 {
   const genericFiles = [
     '../page/sculpted-car-decode.ts',
+    '../page/sculpted-car-measure.ts',
+    '../page/sculpted-car-worker.ts',
     '../page/sculpted-car-rig.ts',
     '../page/sculpted-car-shader.ts',
     '../page/sculpted-car-runtime.ts',
@@ -896,10 +901,61 @@ function buildSyntheticCarGlb({
     for (const url of everyUrl) assert.deepEqual(asks.get(url), url === failFirst ? ['low', 'street'] : ['low'], `${url} is asked for once, unless it failed`)
     await early.loadModel(shipped.id, [])
     for (const url of everyUrl) assert.equal(asks.get(url).at(-1), 'street', 'a second load fetches for itself')
+    // #2269: a car decoded while another uploads is loaded from that, not fetched again; one let go is.
+    const asked = () => everyUrl.reduce((n, url) => n + asks.get(url).length, 0)
+    let before = asked(), starts = 0
+    early.readAhead(shipped.id)
+    const held = await early.loadModel(shipped.id, [], () => { starts++ })
+    assert.equal(asked() - before, everyUrl.length, 'a car decoded ahead is fetched once')
+    assert.equal(starts, 1, 'its upload start is told once')
+    assert.ok(held.gpuBytes > 0 && early.hasFullPackReady(shipped.id, true), 'and it is whole on the GPU')
+    before = asked()
+    early.readAhead(shipped.id)
+    early.readAhead(null)
+    await early.loadModel(shipped.id, [])
+    assert.equal(asked() - before, everyUrl.length * 2, 'a car let go is fetched for its own load')
+    // A car dropped while it loads stops, and is not published after all.
+    early.evictModel(shipped.id)
+    await assert.rejects(early.loadModel(shipped.id, [], () => { early.evictModel(shipped.id) }), { name: 'AbortError' }, 'a load whose car was dropped')
+    assert.ok(!early.hasFullPackReady(shipped.id, true), 'and nothing of it is on the street')
+    const [older, newer] = await Promise.allSettled([early.loadModel(shipped.id, []), early.loadModel(shipped.id, [])])
+    assert.deepEqual([older.status, older.reason?.name, newer.status], ['rejected', 'AbortError', 'fulfilled'], 'of two loads of one car the newer lands')
     early.unload()
+    before = asked()
     await fetchCarsAhead([shipped.id], { query: new URLSearchParams('sculptedCar=0'), variant: 'desktop', shipped: [shipped] })
     await fetchCarsAhead([shipped.id], { query: null, variant: 'phone', shipped: [shipped] })
-    assert.ok(everyUrl.every(url => asks.get(url).length <= 3), 'a page that draws no such car fetches nothing for it')
+    assert.equal(asked(), before, 'a page that draws no such car fetches nothing for it')
+    // #2590: in play the decode worker asks for a car's files itself. Fetched on the page's thread, their 5 to 25 MB held frames up.
+    const inWorker = new AsyncLocalStorage(), askedBy = []
+    const pageLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+    globalThis.Worker = class {
+      postMessage(ask) {
+        void inWorker.run(true, () => answerDecodeAsk(ask)).then(({ answer }) => this.onmessage({ data: answer }))
+      }
+      terminate() {}
+    }
+    Object.defineProperty(globalThis, 'location', { value: { href: 'https://voxels.test/play/?start=clay' }, configurable: true })
+    globalThis.fetch = async (url, init) => {
+      askedBy.push([url, inWorker.getStore() ? 'worker' : 'page', init.cache])
+      const path = everyUrl.find(at => new URL(at, location.href).href === url)
+      return path === underAsset.url ? { ok: true, status: 200, arrayBuffer: async () => underGlbBytes.slice(0) } : syntheticFetch(path)
+    }
+    try {
+      const offThread = createHuskStreet(makeMockGpuDevice().device, [shipped.id], { shippedSculpts: [shippedWithUnder] })
+      await offThread.loadModel(shipped.id, [])
+      assert.ok(offThread.hasFullPackReady(shipped.id, true), 'a car whose files the worker fetched is whole on the GPU')
+      offThread.unload()
+      assert.deepEqual(askedBy.sort(), everyUrl.map(url => [new URL(url, location.href).href, 'worker', 'force-cache']).sort(),
+        'the worker asks for each file of a car once, by its whole address, and the page for none')
+      globalThis.fetch = async () => ({ ok: false, status: 503 })
+      const cutOff = createHuskStreet(makeMockGpuDevice().device, [shipped.id], { shippedSculpts: [shippedWithUnder] })
+      await assert.rejects(cutOff.loadModel(shipped.id, []), /failed to fetch .*HTTP 503/, 'a file no address gives is told as that')
+      cutOff.unload()
+    } finally {
+      delete globalThis.Worker
+      if (pageLocation) Object.defineProperty(globalThis, 'location', pageLocation)
+      else delete globalThis.location
+    }
     globalThis.fetch = syntheticFetch
 
     const mock = makeMockGpuDevice()
@@ -1013,11 +1069,11 @@ function buildSyntheticCarGlb({
     return geo
   }
   const bone = { present: true, pivot: [-0.2, 0.6, -0.8], openRadians: 1.1 }, i = SCULPTED_BONE.DOOR_RL
-  const front = sculptedDriverDoor(bone, VALOR_DUELIST_MANIFEST), rear = sculptedRearDoor(bone, i, panel(i, -0.2, -1.1), VALOR_DUELIST_MANIFEST)
+  const front = sculptedDriverDoor(bone, VALOR_DUELIST_MANIFEST), rear = sculptedRearDoor(bone, rearDoorEdges(panel(i, -0.2, -1.1)).left, VALOR_DUELIST_MANIFEST)
   assert.ok(Math.abs(rear.length - 0.9 * scale) < 1e-3, `a rear door is as long as its own panel (${rear.length})`)
   assert.ok(Math.abs((rear.length - rear.outer[0]) - (front.length - front.outer[0])) < 1e-6, 'its handle is as far from its free edge as the front one')
   assert.ok(rear.inner[0] > 0 && rear.inner[0] < rear.length, 'its rail is on the panel')
-  assert.equal(sculptedRearDoor(bone, i, panel(0, -0.2, -1.1), VALOR_DUELIST_MANIFEST), undefined, 'no panel, no door')
+  assert.equal(sculptedRearDoor(bone, rearDoorEdges(panel(0, -0.2, -1.1)).left, VALOR_DUELIST_MANIFEST), undefined, 'no panel, no door')
   const size = [48, 13, 20], cabin = { ...VALOR_DUELIST_MANIFEST.cabin, seatOffsetMeters: [-0.1, 0.2, -0.4], seatsMeters: [[-0.1, 0.5, -0.4], [-0.1, 0.5, 0.4], [-1, 0.55, -0.35], [-1, 0.55, 0.35]] }
   const places = sculptedSeatPlaces(size, { ...VALOR_DUELIST_MANIFEST, cabin })
   assert.ok(Math.abs(places.front[2] - (size[2] / 2 + 0.4 * scale)) < 1e-3 && places.rearLeft[0] < places.front[0] && places.rearRight[2] > size[2] / 2)

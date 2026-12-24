@@ -312,6 +312,8 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     albedo = walk.colour;
     n = walk.face;
     face = n;
+    // The surveyed line has settled which way this face looks, so no step of the stair under it is bevelled (#2591).
+    if (n.y < 0.5) { slope = true; }
   }
   if (((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let railsOnly = stuff == 7u;
@@ -682,7 +684,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     surfRough = weathered.a;
   }
   // A crown gives back little of a lamp's light (march/materials.ts LEAF_LAMP, #2504), whichever way the lamps are summed.
-  let lampAlbedo = select(albedo, albedo * ${wgslF32(LEAF_LAMP)}, stuff == 13u);
+  // A kerb's face takes the lamps of the walk over it (march-trace/gbuffer.ts), and stands steeper to them than that.
+  let kerbLip = stuff == 7u && roadMeta <= -5.0;
+  let lampAlbedo = select(albedo, albedo * ${wgslF32(LEAF_LAMP)}, stuff == 13u) * select(1.0, 0.7, kerbLip);
   // Single-site half-res bilateral solve shared by GI and ReSTIR-DI (#1597):
   // kills gtaoCache's 12-VGPR live range before shadePbrAo and avoids a second inlined computeHalfBilateral at night.
   ${useF16 ? 'var restirPreAdd = vec3<f16>(0.0h);' : 'var restirPreAdd = vec3f(0.0);'}
@@ -690,7 +694,8 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   let wantGi = USE_GI && giMix > 0.001;
   let wantRestir = NIGHT && USE_RESTIR && !bwSmooth && stuff != 5u && shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0;
   if (wantGi || wantRestir) {
-    let hb = computeHalfBilateral(px, n, linZPrimary, v0Center, gtaoCache);
+    // A kerb's face is level ground in the half-size surfaces, so it asks for them as that.
+    let hb = computeHalfBilateral(px, select(n, vec3f(0.0, 1.0, 0.0), kerbLip), linZPrimary, v0Center, gtaoCache);
     if (wantGi) {
       let giRaw = sampleHalfWithWeights(giTex, hb);
       var giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;
@@ -922,6 +927,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   }
   if (NIGHT && stuff != 5u) {
     let wetSurf = max(select(0.0, primaryWater.x, (stuff == 6u || stuff == 7u) && n.y > 0.5), trailWet);
+    // The film's gleam of a lamp is wetLightSheen. A lamp's own highlight stays the dry road's, as ReSTIR has it (it reads
+    // the material's roughness): with the film's roughness too, the film counted twice and a lamp blew out white (#2504).
+    let lampRough = mix(surfRough, max(surfRough, baseRoughRaw), min(wetSurf * 5.0, 1.0));
     let ptGain = select(1.0, wbKnobs.lighting1.x, USE_STUDIO_PODIUM && wbKnobs.fx1.y > 0.5);
     if (USE_RESTIR && !bwSmooth) {
       if (wantRestir) {
@@ -930,12 +938,12 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       }
     } else if (USE_CLUSTER_LIGHTS) {
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && hit.t < 4000.0) {
-        let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, lampAlbedo, surfRough, surfMet, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZPrimary) * ptGain;
+        let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, lampAlbedo, lampRough, surfMet, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZPrimary) * ptGain;
         ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
         ${probe ? 'probeDiffuse += localAdd;' : ''}
       }
     } else if (shadeExtra.anchorInfo.w < 0.5 && localLights.info.x > 0u && hit.t < 1600.0) {
-      let localAdd = evalLocalLights(select(p, at, bwSmooth), n, rd, lampAlbedo, surfRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t) * ptGain;
+      let localAdd = evalLocalLights(select(p, at, bwSmooth), n, rd, lampAlbedo, lampRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t) * ptGain;
       ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
       ${probe ? 'probeDiffuse += localAdd;' : ''}
     }

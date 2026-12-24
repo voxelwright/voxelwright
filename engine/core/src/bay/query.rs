@@ -1,6 +1,7 @@
 //! Generic spatial queries, column evaluation, navigation span extraction, and pack sampling (#1499).
 
 use super::*;
+use crate::subsurface::strata_kind;
 
 impl Pack {
     /// Evaluates a building's fitted parametric roof at 10 cm cell `(x, z)` when fitted (#1108).
@@ -336,7 +337,8 @@ impl Pack {
         }
     }
 
-    /// Whether a ROAD sample lies within `reach` samples of sample `here` (a square round it).
+    /// Whether the bake has a ROAD sample within `reach` samples of sample `here` (a square round it). Road that
+    /// `clean_sidewalks` paved in front of a wall still counts: it is there for want of a kerb, and must not refuse one (#2591).
     pub(super) fn road_within(&self, here: usize, reach: i32) -> bool {
         let tw = self.tw as usize;
         let (i, j) = ((here % tw) as i32, (here / tw) as i32);
@@ -344,7 +346,9 @@ impl Pack {
             let nj = j + dj;
             nj >= 0 && nj < self.tw && (-reach..=reach).any(|di| {
                 let ni = i + di;
-                ni >= 0 && ni < self.tw && self.class[nj as usize * tw + ni as usize] & 7 == ROAD
+                if ni < 0 || ni >= self.tw { return false; }
+                let k = nj as usize * tw + ni as usize;
+                self.class[k] & 7 == ROAD || self.is_restored_sidewalk(k)
             })
         })
     }
@@ -516,19 +520,44 @@ impl Pack {
             .then_some(hit.signed)
     }
 
+    /// Whether `clean_sidewalks` paved a sample within `reach` samples of sample `here`.
+    fn paved_within(&self, here: usize, reach: i32) -> bool {
+        let tw = self.tw as usize;
+        let (i, j) = ((here % tw) as i32, (here / tw) as i32);
+        !self.restored_sidewalk.is_empty()
+            && (0.max(j - reach)..=(j + reach).min(self.tw - 1))
+                .any(|nj| (0.max(i - reach)..=(i + reach).min(self.tw - 1)).any(|ni| self.is_restored_sidewalk(nj as usize * tw + ni as usize)))
+    }
+
+    /// The kerb of a sample that has none within `KERB_REACH`: road that bled past its kerb, or road on the right side
+    /// of one that `clean_sidewalks` paved further out than that. Left alone, the second is an island in the lane (#2591).
+    /// Straight across, no such kerb is further off than the repair paves; round a corner or an alley's mouth it is half as
+    /// far again. The road round that strip answers to the same kerb: smoothed into the strip, it kept a row of 10 cm lumps.
+    #[inline]
+    fn kerb_beyond(&self, x: i32, z: i32, find: impl FnOnce(f32) -> Option<KerbHit>) -> Option<f32> {
+        let k = self.cell(x, z)?;
+        let paved = self.is_restored_sidewalk(k);
+        if !paved && self.class[k] & 7 != ROAD {
+            return None;
+        }
+        let strip = SIDEWALK_WIDE * 1.5 + self.tstep as f32;
+        let hit = find(if paved { strip } else { KERB_BLEED_REACH })?;
+        let ours = if paved {
+            hit.signed < 0.0
+        } else if hit.signed < 0.0 {
+            hit.signed > -strip - 2.0 * self.tstep as f32 && self.paved_within(k, 2)
+        } else {
+            self.is_raster_bleed(x as f32 + 0.5, z as f32 + 0.5, hit)
+        };
+        ours.then_some(hit.signed)
+    }
+
     pub(super) fn resolve_kerb_slice(&self, kerbs: &[KerbEval], x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_REACH) {
             return self.street_edge(hit);
         }
-        if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
-            if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_BLEED_REACH) {
-                if self.is_raster_bleed(px, pz, hit) {
-                    return Some(hit.signed);
-                }
-            }
-        }
-        None
+        self.kerb_beyond(x, z, |reach| signed_distance_in_slice_reach(kerbs, px, pz, reach))
     }
 
     pub(super) fn resolve_kerb_global(&self, kb: &Kerbs, x: i32, z: i32) -> Option<f32> {
@@ -536,14 +565,7 @@ impl Pack {
         if let Some(hit) = kb.signed_distance_within(px, pz, KERB_REACH) {
             return self.street_edge(hit);
         }
-        if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
-            if let Some(hit) = kb.signed_distance_within(px, pz, KERB_BLEED_REACH) {
-                if self.is_raster_bleed(px, pz, hit) {
-                    return Some(hit.signed);
-                }
-            }
-        }
-        None
+        self.kerb_beyond(x, z, |reach| kb.signed_distance_within(px, pz, reach))
     }
 
     pub(super) fn surface_inner(&self, x: i32, z: i32, kerb_sdf: Option<f32>) -> (u8, u8, Option<f32>) {
@@ -1647,7 +1669,7 @@ pub(super) enum OwnedWhat {
 
 impl OwnedColumn {
     #[inline]
-    pub(super) fn as_column<'a>(&'a self, packs: &'a [Pack]) -> Column<'a> {
+    pub(super) fn as_column<'a>(&self, packs: &'a [Pack]) -> Column<'a> {
         let what = match self.what {
             OwnedWhat::Open => What::Open,
             OwnedWhat::In(pi, bi, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge) =>
@@ -1669,6 +1691,77 @@ impl OwnedColumn {
             bridges: self.bridges,
         }
     }
+
+    /// The column `c` that single reads worked out (`column_for_min_y`), held by its buildings' numbers. None if one is of no pack here.
+    fn of(packs: &[Pack], c: Column) -> Option<Self> {
+        let number = |b: &Building| packs.iter().enumerate().find_map(|(pi, p)| {
+            let all = p.buildings.as_ptr_range();
+            let at = std::ptr::from_ref(b);
+            all.contains(&at).then(|| (pi, (at.addr() - all.start.addr()) / std::mem::size_of::<Building>()))
+        });
+        let what = match c.what {
+            What::Open => OwnedWhat::Open,
+            What::In(b, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge) => {
+                let (pi, bi) = number(b)?;
+                OwnedWhat::In(pi, bi, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge)
+            }
+            What::By(b, probe, roof, stepped, tree) => {
+                let (pi, bi) = number(b)?;
+                OwnedWhat::By(pi, bi, probe, roof, stepped, tree)
+            }
+            What::Crown { foot, top, lower, trunk, tint, edge } => OwnedWhat::Crown { foot, top, lower, trunk, tint, edge },
+            What::Palm(palm) => OwnedWhat::Palm(palm),
+            What::Mass(roof, tint, wall) => OwnedWhat::Mass(roof, tint, wall),
+        };
+        // (What only the sector maker grades by, `curb` and `graded`, no single read asks for.)
+        Some(Self { g: c.g, road_top4: c.road_top4, ground: c.ground, kerb: c.kerb, curb: None, graded: None, what, fixtures: c.fixtures, heroes: c.heroes, hero_n: c.hero_n, bridges: c.bridges })
+    }
+}
+
+/// A column kept for single reads, as of one pack generation (`with_kept_column`).
+pub(super) struct KeptColumn {
+    x: i32,
+    z: i32,
+    epoch: u32,
+    /// Worked out without its kerb: good for reads that do not need one.
+    skipped_kerbs: bool,
+    column: OwnedColumn,
+}
+
+/// How many columns are kept (about 0.8 MB once any is asked for): the drive camera's rays and the traffic about it cross
+/// some hundreds beside walls and under trees each frame, most of them the last frame's.
+const KEPT_COLUMNS: usize = 2048;
+
+/// `column_for_min_y` for one cell or a few of a column, kept and used again (#2590). `cell_cache` knows the very cells it
+/// was asked for; a ray that comes by a little higher in the next frame met the same wall at other cells, and each of them
+/// worked out the whole column anew: its kerbs, its building's nearest wall, its roof and its fixtures.
+fn with_kept_column<R>(packs: &[Pack], x: i32, z: i32, y: Option<i32>, epoch: u32, read: impl FnOnce(&Column, bool) -> R) -> R {
+    let at = (x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize & (KEPT_COLUMNS - 1);
+    STATE.with(|st| {
+        let mut kept = st.kept_columns.borrow_mut();
+        if kept.is_empty() {
+            kept.resize_with(KEPT_COLUMNS, || None);
+        }
+        let slot = &mut kept[at];
+        let good = slot.as_ref().is_some_and(|k| {
+            k.epoch == epoch && k.x == x && k.z == z
+                // (The very terms `column_for_min_y` leaves the kerb out on.)
+                && (!k.skipped_kerbs || y.is_some_and(|y| y > k.column.g + 1 && pick(packs, x, z, 1).is_some_and(|p| p.stems.is_empty() || !p.has_stem_near(x, z, y))))
+        });
+        if !good {
+            let (c, skipped_kerbs) = column_for_min_y(packs, x, z, 1, y);
+            let read = read(&c, skipped_kerbs);
+            *slot = OwnedColumn::of(packs, c).map(|column| KeptColumn { x, z, epoch, skipped_kerbs, column });
+            return read;
+        }
+        let Some(k) = slot else { unreachable!() };
+        let mut c = k.column.as_column(packs);
+        // (Its fixtures are lent and given back, not copied.)
+        c.fixtures = std::mem::take(&mut k.column.fixtures);
+        let read = read(&c, k.skipped_kerbs);
+        k.column.fixtures = c.fixtures;
+        read
+    })
 }
 
 #[inline]
@@ -2000,26 +2093,27 @@ pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
 /// have already been checked, and caches the resulting column bounds when safe (#73, #1595).
 fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: usize) -> Kind {
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
-        let (c, skipped_kerbs) = column_for_min_y(packs, x, z, 1, Some(y));
-        if !skipped_kerbs && !in_tunnel && c.hero_n == 0 {
-            let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
-            let (base_ceil, col_top) = match c.what {
-                What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
-                What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
-                What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
-                What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
-                What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
-            };
-            let (ceil, air_above) = if c.bridges.is_empty() {
-                (base_ceil, col_top.max(max_fix))
-            } else {
-                (i32::MIN, col_top.max(max_fix).max(c.bridges.max_y(c.g)))
-            };
-            STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
-            }));
-        }
-        kind_at(&c, x, y, z, 1)
+        with_kept_column(packs, x, z, Some(y), epoch, |c, skipped_kerbs| {
+            if !skipped_kerbs && !in_tunnel && c.hero_n == 0 {
+                let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
+                let (base_ceil, col_top) = match c.what {
+                    What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
+                    What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
+                    What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
+                    What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
+                    What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
+                };
+                let (ceil, air_above) = if c.bridges.is_empty() {
+                    (base_ceil, col_top.max(max_fix))
+                } else {
+                    (i32::MIN, col_top.max(max_fix).max(c.bridges.max_y(c.g)))
+                };
+                STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
+                    cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
+                }));
+            }
+            kind_at(c, x, y, z, 1)
+        })
     }))
 }
 
@@ -2047,7 +2141,7 @@ pub(crate) fn kind_single_paged(x: i32, y: i32, z: i32) -> Kind {
             }
             if py < e.ceil {
                 return if py <= e.g {
-                    if py >= e.g - 6 { e.ground } else { kind(EARTH, OWN) }
+                    strata_kind(px, py, pz, e.g, e.ground, 1)
                 } else if py <= e.top {
                     e.ground
                 } else {
@@ -2141,7 +2235,7 @@ fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
         }
         if y < e.ceil {
             return if y <= e.g {
-                if y >= e.g - 6 { e.ground } else { kind(EARTH, OWN) }
+                strata_kind(x, y, z, e.g, e.ground, 1)
             } else if y <= e.top {
                 e.ground
             } else {
@@ -2189,7 +2283,7 @@ impl ColumnQuery<'_, '_> {
                 if py > e.air_above {
                     0
                 } else if py <= e.g {
-                    if py >= e.g - 6 { e.ground } else { kind(EARTH, OWN) }
+                    strata_kind(self.px, py, self.pz, e.g, e.ground, 1)
                 } else if py <= e.top {
                     e.ground
                 } else {
@@ -2200,7 +2294,7 @@ impl ColumnQuery<'_, '_> {
                 if c.hero_n == 0 {
                     return kind_outside_tunnels(c, self.px, py, self.pz, 1);
                 }
-                if let Some(ground) = ground_kind(c, py, 1) {
+                if let Some(ground) = ground_kind(c, self.px, py, self.pz, 1) {
                     return ground;
                 }
                 let slab = py & !63;
@@ -2241,7 +2335,7 @@ impl ColumnQuery<'_, '_> {
                 }
                 ColumnQueryInner::Full(c) if c.hero_n != 0 && self.oy == 0 => {
                     let py = y;
-                    if let Some(ground) = ground_kind(c, py, 1) {
+                    if let Some(ground) = ground_kind(c, self.px, py, self.pz, 1) {
                         return (ground != 0, None);
                     }
                     let slab = py & !63;
@@ -2414,32 +2508,33 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
         };
     }
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
-        let (c, skipped_kerbs) = column_for_min_y(packs, x, z, 1, Some(y_hi + 3));
-        if !in_tunnel && matches!(c.what, What::Open) && c.hero_n == 0 && c.bridges.is_empty() {
-            let ceil = c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX);
-            let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
-            let top = c.g + c.kerb;
-            let air_above = top.max(max_fix);
-            if !skipped_kerbs {
-                STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                    cache[idx] = SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil, air_above };
-                }));
+        with_kept_column(packs, x, z, Some(y_hi + 3), epoch, |c, skipped_kerbs| {
+            if !in_tunnel && matches!(c.what, What::Open) && c.hero_n == 0 && c.bridges.is_empty() {
+                let ceil = c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX);
+                let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
+                let top = c.g + c.kerb;
+                let air_above = top.max(max_fix);
+                if !skipped_kerbs {
+                    STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
+                        cache[idx] = SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil, air_above };
+                    }));
+                }
+                if y_head < ceil {
+                    return if y_hi + 11 <= top {
+                        3
+                    } else if y_hi + 7 <= top {
+                        2
+                    } else if y_hi + 3 <= top {
+                        1
+                    } else {
+                        0
+                    };
+                }
             }
-            if y_head < ceil {
-                return if y_hi + 11 <= top {
-                    3
-                } else if y_hi + 7 <= top {
-                    2
-                } else if y_hi + 3 <= top {
-                    1
-                } else {
-                    0
-                };
-            }
-        }
-        // Every cell from knee to head, as the heightfield probes a region (#401): a thin rail or deck between the old
-        // five sample heights is a barrier here too.
-        crate::nav::heightfield::probe_barrier_dense(|wy| crate::nav::heightfield::walked(kind_at(&c, x, wy, z, 1)) != 0, y_hi)
+            // Every cell from knee to head, as the heightfield probes a region (#401): a thin rail or deck between the old
+            // five sample heights is a barrier here too.
+            crate::nav::heightfield::probe_barrier_dense(|wy| crate::nav::heightfield::walked(kind_at(c, x, wy, z, 1)) != 0, y_hi)
+        })
     }))
 }
 
@@ -2530,61 +2625,62 @@ fn solid_column_check(x: i32, z: i32, y_min: i32, y_max: i32, trio: Option<[i32;
         }
     }
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
-        let (c, skipped_kerbs) = column_for_min_y(packs, x, z, 1, None);
-        if !skipped_kerbs && c.hero_n == 0 {
-            let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
-            let (base_ceil, col_top) = match c.what {
-                What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
-                What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
-                What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
-                What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
-                What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
-            };
-            let (ceil, air_above) = if c.bridges.is_empty() {
-                (base_ceil, col_top.max(max_fix))
-            } else {
-                (i32::MIN, col_top.max(max_fix).max(c.bridges.max_y(c.g)))
-            };
-            STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
-            }));
-        }
-        let hit_kind = match trio {
-            Some([y0, y1, y2]) => {
-                let k0 = kind_at(&c, x, y0, z, 1);
-                if k0 != 0 {
-                    Some((y0, k0))
+        with_kept_column(packs, x, z, None, epoch, |c, skipped_kerbs| {
+            if !skipped_kerbs && c.hero_n == 0 {
+                let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
+                let (base_ceil, col_top) = match c.what {
+                    What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
+                    What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
+                    What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
+                    What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
+                    What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
+                };
+                let (ceil, air_above) = if c.bridges.is_empty() {
+                    (base_ceil, col_top.max(max_fix))
                 } else {
-                    let k1 = kind_at(&c, x, y1, z, 1);
-                    if k1 != 0 {
-                        Some((y1, k1))
-                    } else {
-                        let k2 = kind_at(&c, x, y2, z, 1);
-                        (k2 != 0).then_some((y2, k2))
-                    }
-                }
-            }
-            None => (y_min..=y_max).find_map(|y| {
-                let k = kind_at(&c, x, y, z, 1);
-                (k != 0).then_some((y, k))
-            }),
-        };
-        if let Some((hy, hk)) = hit_kind {
-            if hy == y_min
-                && let Ok(y16) = i16::try_from(hy)
-            {
-                let mut h = x.wrapping_mul(73856093) ^ hy.wrapping_mul(19349663) ^ z.wrapping_mul(83492791);
-                h ^= h >> 15;
-                let set = (h as usize & (CELL_CACHE / CELL_WAYS - 1)) * CELL_WAYS;
-                STATE.with(|st| state_with_mut(&st.cell_cache, |cache| {
-                    let ways = &mut cache[set..set + CELL_WAYS];
-                    ways.copy_within(0..CELL_WAYS - 1, 1);
-                    ways[0] = CellEntry { x, z, epoch, y: y16, kind: hk };
+                    (i32::MIN, col_top.max(max_fix).max(c.bridges.max_y(c.g)))
+                };
+                STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
+                    cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
                 }));
             }
-            return true;
-        }
-        false
+            let hit_kind = match trio {
+                Some([y0, y1, y2]) => {
+                    let k0 = kind_at(c, x, y0, z, 1);
+                    if k0 != 0 {
+                        Some((y0, k0))
+                    } else {
+                        let k1 = kind_at(c, x, y1, z, 1);
+                        if k1 != 0 {
+                            Some((y1, k1))
+                        } else {
+                            let k2 = kind_at(c, x, y2, z, 1);
+                            (k2 != 0).then_some((y2, k2))
+                        }
+                    }
+                }
+                None => (y_min..=y_max).find_map(|y| {
+                    let k = kind_at(c, x, y, z, 1);
+                    (k != 0).then_some((y, k))
+                }),
+            };
+            if let Some((hy, hk)) = hit_kind {
+                if hy == y_min
+                    && let Ok(y16) = i16::try_from(hy)
+                {
+                    let mut h = x.wrapping_mul(73856093) ^ hy.wrapping_mul(19349663) ^ z.wrapping_mul(83492791);
+                    h ^= h >> 15;
+                    let set = (h as usize & (CELL_CACHE / CELL_WAYS - 1)) * CELL_WAYS;
+                    STATE.with(|st| state_with_mut(&st.cell_cache, |cache| {
+                        let ways = &mut cache[set..set + CELL_WAYS];
+                        ways.copy_within(0..CELL_WAYS - 1, 1);
+                        ways[0] = CellEntry { x, z, epoch, y: y16, kind: hk };
+                    }));
+                }
+                return true;
+            }
+            false
+        })
     }))
 }
 
@@ -2659,42 +2755,43 @@ pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
         });
     }
     let found = STATE.with(|st| state_with_ref(&st.packs, |packs| {
-        let c = column(packs, x, z, 1);
-        if !in_tunnel && c.hero_n == 0 && c.bridges.is_empty() {
-            let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
-            if matches!(c.what, What::Open) {
-                let top = c.g + c.kerb;
-                let ceil = c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX);
-                let air_above = top.max(max_fix);
-                STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                    cache[idx] = SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil, air_above };
-                }));
-                if y < ceil {
-                    return if y <= top { y + 1 } else if top > y - depth { top + 1 } else { i32::MIN };
+        with_kept_column(packs, x, z, None, epoch, |c, _| {
+            if !in_tunnel && c.hero_n == 0 && c.bridges.is_empty() {
+                let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
+                if matches!(c.what, What::Open) {
+                    let top = c.g + c.kerb;
+                    let ceil = c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX);
+                    let air_above = top.max(max_fix);
+                    STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
+                        cache[idx] = SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil, air_above };
+                    }));
+                    if y < ceil {
+                        return if y <= top { y + 1 } else if top > y - depth { top + 1 } else { i32::MIN };
+                    }
+                } else {
+                    let col_top = match c.what {
+                        What::By(_, _, roof, _, Some(t)) => t.top().max(roof + 4).max(c.g + c.kerb),
+                        What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (roof + 4).max(c.g + c.kerb),
+                        What::Crown { top, trunk, .. } => crown_top(top, trunk).max(c.g + c.kerb),
+                        What::Palm(PalmColumn { top, .. }) => top.max(c.g + c.kerb),
+                        What::Open => unreachable!(),
+                    };
+                    let air_above = col_top.max(max_fix);
+                    STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
+                        cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil: i32::MIN, air_above };
+                    }));
                 }
-            } else {
-                let col_top = match c.what {
-                    What::By(_, _, roof, _, Some(t)) => t.top().max(roof + 4).max(c.g + c.kerb),
-                    What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (roof + 4).max(c.g + c.kerb),
-                    What::Crown { top, trunk, .. } => crown_top(top, trunk).max(c.g + c.kerb),
-                    What::Palm(PalmColumn { top, .. }) => top.max(c.g + c.kerb),
-                    What::Open => unreachable!(),
-                };
-                let air_above = col_top.max(max_fix);
-                STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                    cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil: i32::MIN, air_above };
-                }));
             }
-        }
-        let end = y - depth;
-        let mut at = y;
-        while at > end {
-            if kind_at(&c, x, at, z, 1) != 0 {
-                return at + 1;
+            let end = y - depth;
+            let mut at = y;
+            while at > end {
+                if kind_at(c, x, at, z, 1) != 0 {
+                    return at + 1;
+                }
+                at -= 1;
             }
-            at -= 1;
-        }
-        i32::MIN
+            i32::MIN
+        })
     }));
     to_local(found)
 }
@@ -3014,7 +3111,7 @@ pub(super) fn tunnel_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Option
 
 /// The sector maker can exclude tunnels for its entire horizontal extent.
 pub(super) fn kind_outside_tunnels(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
-    if let Some(ground) = ground_kind(c, y, size) {
+    if let Some(ground) = ground_kind(c, x, y, z, size) {
         return ground;
     }
     // Streamed landmarks (`LND1`): check all overlapping packs; what a pack says wins, and where a pack owns its
@@ -3059,13 +3156,13 @@ pub(super) fn heroes_column(c: &Column, low_y: i32, k: i32, cells: std::ops::Ran
 }
 
 /// The ground's own cell, or None above it.
-pub(super) fn ground_kind(c: &Column, y: i32, size: i32) -> Option<Kind> {
+pub(super) fn ground_kind(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Option<Kind> {
     let mid = y + size / 2;
     if mid > c.g {
         return None;
     }
     if mid < c.g - 3 * size.max(2) {
-        return Some(kind(EARTH, OWN));
+        return Some(strata_kind(x, mid, z, c.g, c.ground, size));
     }
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
@@ -3074,7 +3171,7 @@ pub(super) fn ground_kind(c: &Column, y: i32, size: i32) -> Option<Kind> {
             }
         }
     }
-    Some(c.ground)
+    Some(strata_kind(x, mid, z, c.g, c.ground, size))
 }
 
 /// What stands over the ground where no landmark does.
@@ -3920,7 +4017,8 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
 /// True when every cell in unedited sector `(sx, sy, sz, lod)` lies strictly below the ground surface band
 /// (`g - 3 * max(2, cell)`), strictly inside a single loaded pack including the bilinear terrain interpolation
 /// halo (`±gstep`) with no tunnels or heroes reaching into it, so the entire sector is guaranteed to be
-/// uniform `kind(EARTH, OWN)` (#1654).
+/// held as one `kind(EARTH, OWN)` (#1654): no cell of it shows. What an edit bares there is `subsurface::deep_kind`
+/// (`Scratch::expose`, `paged/pristine.rs`).
 pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bool {
     let cell = 1i32 << lod;
     let size = (SIDE as i32) << lod;

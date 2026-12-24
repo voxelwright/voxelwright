@@ -117,7 +117,7 @@ export interface MoverBridgeDeps {
   readonly world: Pick<World, 'paged' | 'onFloor' | 'onPageRetire' | 'onPredictionRollback' | 'cancelPredictions' | 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount' | 'isSectorReady' | 'isPredictedOpening' | 'streamHint'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited' | 'applyEdit' | 'listing' | 'snapshotExclusions'>
-  readonly march: Pick<Marcher, 'rain' | 'pick' | 'dynamicSbv' | 'ensureDynamicSbv'>
+  readonly march: Pick<Marcher, 'rain' | 'pick' | 'dynamicSbv' | 'ensureDynamicSbv' | 'decalSystem' | 'ensureDecalSystem'>
   readonly staff: Pick<Wand, 'changed'>
   readonly falling: Pick<Pieces, 'add'>
   readonly smoke: Puffs

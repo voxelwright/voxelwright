@@ -289,6 +289,39 @@ const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, 
   }
 }
 
+// 7c2a. #2590: scraping along a row of shops, the car is under their awnings and so was the eye, 4.6 m back and low, with the
+// underside of one over half the picture. It goes out on the street's side, stays out from one awning to the next, and comes back after.
+{
+  const shops = (deep, low, end = -1e9) => (x, y, z) => x <= 990 || (z > end && x <= 990 + deep && y >= low && y <= low + 6 && ((z % 60) + 60) % 60 < 45)
+  const along = (stands, fps, speed = 100, seconds = 4) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, cam = createDriveCam({ pose, ground: () => 0, stands, lens: () => {} })
+    cam.sync(0, 0, true)
+    const eyes = []
+    let worst = 0, inside = 0, back = 0
+    for (let i = 0, z = 1000; i < seconds * fps; i++) {
+      z -= speed / fps
+      cam.frame(baseCtx({ dt: 1 / fps, at: [1000, 7.5, z], place: (l) => [1000 + l[0] - 9.5, 7.5 + l[1] - 6.5, z + l[2] - 22.5], vel: [0, 0, -speed], fwdSpeed: speed, horizSpeed: speed, topSpeed: 900 }))
+      const n = eyes.push([pose.x - 100, pose.y - 0.75, pose.z - z / 10])
+      if (stands(pose.x * 10, pose.y * 10, pose.z * 10)) inside++
+      if (n > 3) worst = Math.max(worst, Math.hypot(...[0, 1, 2].map((a) => eyes[n - 1][a] - 2 * eyes[n - 2][a] + eyes[n - 3][a])))
+      // (Out, it does not turn back in a gap between two awnings.)
+      if (n > fps * 1.5) back = Math.max(back, eyes[n - 2][0] - eyes[n - 1][0])
+    }
+    return { worst, inside, back, end: eyes.at(-1), far: Math.hypot(...eyes.at(-1)), least: Math.min(...eyes.map((e) => Math.hypot(...e))) }
+  }
+  const open = along((x) => x <= 990, 60)
+  for (const fps of [30, 60]) for (const [deep, low] of [[10, 22], [14, 22], [20, 22], [14, 26]]) {
+    const r = along(shops(deep, low), fps)
+    check(r.far > open.far - 0.6 && r.end[0] > 0.4 && r.end[0] < 1.8, `under awnings ${deep / 10} m deep and ${low / 10} m up at ${fps} fps the eye goes ${r.end[0].toFixed(1)} m out to the street and is ${r.far.toFixed(1)} m back (${open.far.toFixed(1)} m with none)`)
+    check(r.inside === 0 && r.least > 4.1 && r.worst < 0.08 && r.back < 0.002, `on its way it is never in one nor nearer than ${r.least.toFixed(1)} m, with no jerk (${r.worst.toFixed(3)} m a frame at the most), and stays out between them`)
+  }
+  const after = along(shops(14, 22, 800), 60, 100, 6)
+  check(Math.abs(after.end[0]) < 0.05 && after.worst < 0.08, `past the last shop it goes back behind the car (${after.end[0].toFixed(2)} m aside)`)
+  // Under a roof with no open side it stays where it was.
+  const roofed = along((x, y) => y >= 22, 60)
+  check(Math.abs(roofed.end[0]) < 0.01, `with no side open it stays behind the car (${roofed.end[0].toFixed(2)} m aside)`)
+}
+
 // 7c2b. #1924: driving through what the page still says stands (the car broke it, and the page has not heard), the eye stays
 // where it is. With no way back from anywhere on the car it fell 6.9 m into it, and sat there for half a second.
 {

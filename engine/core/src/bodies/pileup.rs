@@ -757,7 +757,7 @@ fn a_clipped_corner_slides_off_and_a_square_hit_does_not() {
 
 /// The page's own cars, with the weights and turning it tells them (`engine/page/living/motor.ts`, `CURB`): the red Toro,
 /// and what stands parked. Returns the car and half its length and width.
-fn page_car(bodies: &mut Bodies, name: &str, low: [i32; 3]) -> (u32, f32, f32) {
+pub(super) fn page_car(bodies: &mut Bodies, name: &str, low: [i32; 3]) -> (u32, f32, f32) {
     let (size, motor, feet, tail, mass): ([usize; 3], [f32; 11], [[f32; 6]; 4], [f32; 2], f32) = match name {
         "toro" => (
             [45, 12, 21],

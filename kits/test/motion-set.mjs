@@ -105,6 +105,28 @@ function faults(t, given) {
     const mean = v.reduce((a, b) => a + b, 0) / v.length
     worst.speed = mean
     if (Math.abs(mean - SPEED[gait][0]) > SPEED[gait][1]) out.push(`${gait} goes ${mean.toFixed(2)} m/s, not ${SPEED[gait][0]}`)
+    if (gait === 'jog' || gait === 'run' || gait === 'sprint') {
+      // Clothed running strides keep knees separated (no knock-kneed pinch) and elbows/hands clear of the jacket/backpack.
+      const I = rig.index
+      let kneeSum = 0, worstArmIn = 0
+      for (let f = 0; f < n; f++) {
+        const p = P[f], h = frames[f].root[2], rx = Math.cos(h), rz = -Math.sin(h)
+        const kL = p.pos[I.LeftLeg], kR = p.pos[I.RightLeg]
+        kneeSum += (kR[0] - kL[0]) * rx + (kR[2] - kL[2]) * rz
+        const c = [(p.pos[I.Spine1][0] + p.pos[I.Spine2][0]) / 2, (p.pos[I.Spine1][1] + p.pos[I.Spine2][1]) / 2, (p.pos[I.Spine1][2] + p.pos[I.Spine2][2]) / 2]
+        for (const [side, fore, hand] of [[-1, I.LeftForeArm, I.LeftHand], [1, I.RightForeArm, I.RightHand]]) {
+          for (const j of [fore, hand]) {
+            const pt = p.pos[j], dx = pt[0] - c[0], dy = pt[1] - c[1], dz = pt[2] - c[2]
+            if (dy < -0.45 || dy > 0.18) continue
+            const outX = side * (dx * rx + dz * rz), backZ = dx * Math.sin(h) + dz * Math.cos(h)
+            if (backZ > -0.16 && backZ < 0.22 && outX < 0.15) worstArmIn = Math.max(worstArmIn, 0.15 - outX)
+          }
+        }
+      }
+      const meanKneeCm = kneeSum / n * 100
+      if (meanKneeCm < 17.5) out.push(`${gait} knees too narrow (${meanKneeCm.toFixed(1)} cm avg < 17.5 cm)`)
+      if (worstArmIn > 0.001) out.push(`${gait} arm clips torso by ${(worstArmIn * 100).toFixed(1)} cm`)
+    }
   }
   return { out, worst }
 }

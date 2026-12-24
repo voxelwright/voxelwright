@@ -345,7 +345,7 @@ export async function wireTier2RacingAndShell(deps: {
     },
     features: racingFeatures, alive, me, march, pacing, controls, over, world, marine, device,
     sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, getInner,
-    getShadow: () => personShadow.shadow, getPillars: () => combatSpells.pillars, getEars: () => pipelines.ears,
+    getShadow: () => personShadow.shadow, getEars: () => pipelines.ears,
     getStreetLife: () => getStreetKept()?.streetLife ?? null, getPoliceFeat: () => getPlayFeat()?.police ?? null,
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), make, registerStudio,
   })
@@ -372,7 +372,7 @@ export async function wireTier2RacingAndShell(deps: {
     perf: {
       get tier() { return pacing.tier }, get mode() { return pacing.mode }, set mode(m: 'quality' | 'performance') { pacing.setMode(m) },
       get profile() { return pacing.profile }, get rate() { return pacing.rate }, set rate(fps: number) { graphics.graphics.resolution.set({ target: fps }) },
-      get lockedFps() { return pacing.lockedFps }, get refreshHz() { return pacing.refreshHz }, get interval() { return pacing.interval },
+      get lockedFps() { return pacing.lockedFps }, get climbedFps() { return pacing.climbedFps }, get refreshHz() { return pacing.refreshHz }, get interval() { return pacing.interval },
       get motionBlur() { return pacing.motionBlur }, set motionBlur(strength: number) { pacing.setMotionBlur(strength) },
     },
     rubber: { get stamped() { return tireRubber.stamped } },

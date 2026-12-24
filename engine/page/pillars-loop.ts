@@ -1,7 +1,6 @@
 // Wave 2C-3 live orchestration for all 11 pillars (#601):
 // Keeps `main.ts` surgical (preserving all `guide/bindings.json` doc-bound lines) while wiring:
 //   - 1A/1C: Stylised Look Themes, McGuire Motion Blur, Halo-Free DoF, Frame Interp & Cinema Photo Mode
-//   - 1B:    Real-time Voxel-Raytraced Acoustics (`createWasmAcoustics`)
 //   - 2A:    Creation Tools (`pickVis0` hover highlight, lazy `SdfSculpt` clay & bake, `scaleGun`, `materialPaint`)
 //   - 2B:    Multi-View Mirrors, CarPlay Dashcam/Backup Camera & Portals (`cameraFeeds` + `renderAuxView`)
 //   - 2C:    Orographic SF Fog Wakes, Deferred World Decals, Thermal Updrafts/Steam Bursts, Time Bubbles & 10s TimeClone
@@ -26,7 +25,6 @@ import {
   type DrainedPillarEvents,
   type PillarWasmCore,
 } from './contraptions.ts'
-import { DECAL_FACE_MASK_ALL, type TireSkidStamp, type WorldDecalInput } from './decals.ts'
 import type { Edit } from './edits.ts'
 import type { FroxelFogUpdateParams, FroxelOrographicParams } from './froxel-fog.ts'
 import type { GlowSource } from './glow.ts'
@@ -64,7 +62,6 @@ import {
 import type { Rewind, TimeBubbleMode, TimeCloneInput, TimeClonePose } from './rewind.ts'
 import { cameraFeeds, type CameraDescriptor, type CameraFeed, type Screen } from './screens.ts'
 import { bakeSdfToCellRuns, SdfSculpt, type ClayStroke, type GpuSdfSculpt } from './sdf-sculpt.ts'
-import { createWasmAcoustics, type AcousticProbe, type AcousticsCore } from './sound/acoustics.ts'
 import type { Patch } from './sound/patch.ts'
 import type { CityBulletin, Radio } from './sound/radio.ts'
 import type { Sound } from './sound/sound.ts'
@@ -130,7 +127,7 @@ export interface PillarsLoopDeps {
   readonly gpu: Gpu
   readonly world: World
   readonly march: Marcher
-  readonly core: PillarWasmCore & Partial<AcousticsCore> & Partial<RagdollWasmCore> & {
+  readonly core: PillarWasmCore & Partial<RagdollWasmCore> & {
     world_kind(x: number, y: number, z: number): number
     ground_at(x: number, z: number): number
   }
@@ -178,8 +175,6 @@ export interface PillarsLoopDeps {
 }
 
 export interface PillarsLoop {
-  /** Real-time voxel-raytraced acoustic probe (1B), or null when `core.wasm` lacks acoustics exports. */
-  readonly acoustics: AcousticProbe | null
   /** Options spread into `realmControls(...)` for Look Themes, Motion Blur, DoF, Frame Interp, Cinema Photo & Snapshots (1A/1C/6A). */
   readonly realmLookOptions: RealmLookOptions
   /** Live WASM contraption backend & controller (4A). */
@@ -244,14 +239,8 @@ export interface PillarsLoop {
   }
   /** Called once per frame AFTER the main command encoder is submitted so `renderAuxView` never aliases uniforms (2B). */
   afterSubmit(nowMs: number, view: View, flags: number, seconds: number): void
-  /** Notification hooks from blasts, bullets, rockets, lasers, vehicle skids, and resets (2C/3A/4A). */
-  onBlast(at: readonly [number, number, number], radius: number, normal?: V3): void
-  onBulletHit(pos: V3, normal: V3, material?: number | string, caliber?: number): void
-  onRocketHit(pos: V3, normal: V3, radius?: number): void
-  onLaserHit(from: V3, to: V3, normal: V3): void
-  onVehicleSkid(from: V3, to: V3, normal: V3, strength?: number): void
-  /** Lays tyre rubber that lasts lap after lap (decals.ts `addTireSkid`), making the decal system on first use. */
-  onTireSkid(stamp: TireSkidStamp): void
+  /** A blast's fog wake, updraft, flash and people ducking (2C/3A/4A). What it leaves on the world is world-marks.ts. */
+  onBlast(at: readonly [number, number, number], radius: number): void
   /** Restores `#snap=` or `#world=` from `location.hash` once initial world state is ready (6A). */
   restoreHashSnapshot(): Promise<boolean>
   /** Active snapshot portal dropped by the player, if any. */
@@ -329,18 +318,6 @@ export function bindPillarHotkeys(
   }
   host.addEventListener('keydown', onKeyDown, true)
   return () => { host.removeEventListener('keydown', onKeyDown, true) }
-}
-
-function hasAcousticsExports(core: Partial<AcousticsCore>): core is AcousticsCore {
-  return Boolean(
-    core.memory &&
-    typeof core.acoustics_room_ptr === 'function' &&
-    typeof core.acoustics_room_len === 'function' &&
-    typeof core.acoustics_probe_room === 'function' &&
-    typeof core.acoustics_path_ptr === 'function' &&
-    typeof core.acoustics_path_len === 'function' &&
-    typeof core.acoustics_probe_path === 'function',
-  )
 }
 
 function hasRagdollExports(core: Partial<RagdollWasmCore>): core is RagdollWasmCore {
@@ -566,11 +543,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     }
   }
 
-  // ── 1B: Real-Time Voxel-Raytraced Acoustics ─────────────────────────────
-  const acoustics: AcousticProbe | null = hasAcousticsExports(core)
-    ? createWasmAcoustics(core, { rays: phone ? 32 : 48, maxDist: 320 })
-    : null
-
   // ── 2A: Creation Tools (`pickVis0`, SDF Clay, Scale Gun, Material Paint) ─
   staff.pickVisibility = () => march.pickVis0(0.5, 0.5)
 
@@ -713,27 +685,10 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     })
   }
 
-  let decalsInitPromise: Promise<void> | null = null
-  const stampWorldDecal = (input: WorldDecalInput) => {
-    const cap = phone ? 64 : 256
-    if (march.decalSystem) {
-      march.decalSystem.add(input)
-      return
-    }
-    decalsInitPromise ??= march.ensureDecalSystem(cap).then(
-      () => {},
-      (e: unknown) => { console.warn('pillars: decal system init failed:', e); decalsInitPromise = null },
-    )
-    void decalsInitPromise.then(() => { march.decalSystem?.add(input) })
-  }
-
   let rewind: Rewind | null = null
   let lastVehicleWakeMs = -1e9
   let lastFireUpdraftMs = -1e9
   let lastCloneUiMs = -1e9
-  let lastLaserDecalMs = -1e9
-  let lastLaserHit: { pos: V3; normal: V3; atMs: number } | null = null
-  let lastSkidDecalMs = -1e9
 
   // Scratch pose & input objects for zero-GC TimeClone recording.
   const clonePosScratch: [number, number, number] = [0, 0, 0]
@@ -1227,11 +1182,9 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
 
   // ── Reset Cleanup ───────────────────────────────────────────────────────
   deps.onReset(() => {
-    march.decalSystem?.clear()
     march.voxelBvh?.clearAll()
     activeScaled.clear()
     blastFlashes.length = 0
-    lastLaserHit = null
     sdfSculpt?.truncate(0)
     const gSdfReset = deps.getGpuSdfSculpt?.() ?? null
     if (gSdfReset) {
@@ -1369,11 +1322,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
         track.scale = next.scale
         piece.cell = track.baseCell * next.scale
       }
-    }
-
-    // 2C: Deferred world decals eye-relative sync (only when active decals exist).
-    if (march.decalSystem && march.decalSystem.count > 0) {
-      march.decalSystem.sync(view.eye, march.rain, seconds)
     }
 
     // 2C: Froxel fog vehicle wake (only when froxel fog is active and driving).
@@ -1591,8 +1539,8 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     }
   }
 
-  const onBlast = (at: readonly [number, number, number], radius: number, normal?: V3) => {
-    // 2C: Fog wake cavity, blast scorch decal & thermal updraft.
+  const onBlast = (at: readonly [number, number, number], radius: number) => {
+    // 2C: Fog wake cavity & thermal updraft.
     march.pushFogWake({
       kind: 'explosion',
       position: [at[0], at[1], at[2]],
@@ -1601,17 +1549,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       swirlStrength: 1.25,
       expandRate: 30,
       ttl: 5.5,
-    })
-    stampWorldDecal({
-      kind: 'scorch',
-      position: [at[0], at[1], at[2]],
-      normal: normal ? [normal[0], normal[1], normal[2]] : [0, 1, 0],
-      halfWidth: Math.max(8, radius * 1.4),
-      depth: Math.max(6, radius * 0.8),
-      emissive: 1.4,
-      coolRate: 0.35,
-      ttl: 120,
-      faceMask: DECAL_FACE_MASK_ALL,
     })
     if (radius >= 8) {
       smoke.smokeGrid?.addUpdraft({
@@ -1643,191 +1580,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     }
   }
 
-  const onBulletHit = (pos: V3, normal: V3, material?: number | string, caliber = 1) => {
-    let mat = -1
-    if (typeof material === 'number') {
-      mat = material & 15
-    } else if (typeof material === 'string') {
-      switch (material) {
-        case 'water': mat = 5; break
-        case 'glass': mat = 11; break
-        case 'leaves': mat = 13; break
-        case 'steel': mat = 12; break
-        case 'wood': mat = 10; break
-        case 'brick': mat = 8; break
-        case 'plaster': mat = 9; break
-        case 'concrete': mat = 7; break
-        case 'asphalt': mat = 6; break
-        case 'rock': mat = 2; break
-        case 'lamp': mat = 15; break
-        case 'flesh':
-        case 'headshot':
-          return
-      }
-    }
-    // Water, foliage, and shattered glass do not keep static bullet-hole decals.
-    if (mat === 5 || mat === 11 || mat === 13) return
-    const cal = Number.isFinite(caliber) ? caliber : 1
-    const halfW = cal >= 2 ? 2.4 : cal === 0 ? 1.1 : 1.5
-    let kind: WorldDecalInput['kind'] = 'concreteSpall'
-    let halfH = halfW
-    let color: V3 = [0.052, 0.049, 0.045]
-    let opacity = 0.92
-    let emissive = 0.45
-    let coolRate = 0.55
-    let washResist = 0.62
-    if (mat === 12) {
-      kind = 'metalSlag'
-      color = [0.024, 0.028, 0.036]
-      opacity = 0.94
-      emissive = cal >= 2 ? 2.25 : cal === 0 ? 1.45 : 1.85
-      coolRate = 0.68
-      washResist = 0.84
-    } else if (mat === 10) {
-      kind = 'woodSplinter'
-      color = [0.048, 0.032, 0.018]
-      halfH = halfW * 0.62
-      opacity = 0.92
-      emissive = 0.14
-      coolRate = 1.6
-      washResist = 0.58
-    } else if (mat === 8 || mat === 9) {
-      kind = 'concreteSpall'
-      color = [0.072, 0.044, 0.036]
-      opacity = 0.90
-      emissive = 0.52
-      coolRate = 0.50
-      washResist = 0.55
-    }
-    stampWorldDecal({
-      kind,
-      position: [pos[0], pos[1], pos[2]],
-      normal: [normal[0], normal[1], normal[2]],
-      halfWidth: kind === 'woodSplinter' ? halfW * 1.45 : halfW,
-      halfHeight: halfH,
-      depth: 2.2,
-      color,
-      opacity,
-      emissive,
-      coolRate,
-      washResist,
-      ttl: 110,
-    })
-  }
-
-  const onRocketHit = (pos: V3, normal: V3, radius = 12) => {
-    const r = Math.max(9, radius * 1.35)
-    stampWorldDecal({
-      kind: 'scorch',
-      position: [pos[0], pos[1], pos[2]],
-      normal: [normal[0], normal[1], normal[2]],
-      halfWidth: r,
-      halfHeight: r,
-      depth: Math.max(5.5, radius * 0.65),
-      opacity: 0.95,
-      emissive: 2.0,
-      coolRate: 0.35,
-      ttl: 150,
-      faceMask: DECAL_FACE_MASK_ALL,
-    })
-  }
-
-  const onLaserHit = (from: V3, to: V3, normal: V3) => {
-    const now = performance.now()
-    if (now - lastLaserDecalMs < 110) return
-    lastLaserDecalMs = now
-    const nLen = Math.hypot(normal[0], normal[1], normal[2])
-    const n: V3 = nLen > 1e-4 ? [normal[0] / nLen, normal[1] / nLen, normal[2] / nLen] : [0, 1, 0]
-    const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2]
-    const len = Math.hypot(dx, dy, dz)
-    const alongN = Math.abs(dx * n[0] + dy * n[1] + dz * n[2])
-    // If `from -> to` is already a short surface-coplanar scar segment, stamp it directly;
-    // otherwise `from` is the off-surface beam origin, so stamp on the struck surface at `to`
-    // and connect continuous sweeping hits along the same plane (#862).
-    if (len > 0.5 && len <= 40 && alongN <= 2.5) {
-      const mid: V3 = [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5, (from[2] + to[2]) * 0.5]
-      stampWorldDecal({
-        kind: 'laserBurn',
-        position: mid,
-        normal: n,
-        tangent: [dx / len, dy / len, dz / len],
-        halfWidth: Math.max(2.6, len * 0.5 + 1.5),
-        halfHeight: 2.4,
-        depth: 4.5,
-        emissive: 2.4,
-        coolRate: 0.55,
-        ttl: 60,
-      })
-      lastLaserHit = { pos: [to[0], to[1], to[2]], normal: n, atMs: now }
-      return
-    }
-    const prev = lastLaserHit
-    if (prev && now - prev.atMs <= 350) {
-      const sx = to[0] - prev.pos[0], sy = to[1] - prev.pos[1], sz = to[2] - prev.pos[2]
-      const segLen = Math.hypot(sx, sy, sz)
-      const samePlane = prev.normal[0] * n[0] + prev.normal[1] * n[1] + prev.normal[2] * n[2] > 0.7
-      const segAlongN = Math.abs(sx * n[0] + sy * n[1] + sz * n[2])
-      if (samePlane && segLen > 0.5 && segLen <= 28 && segAlongN <= 2.5) {
-        const mid: V3 = [(prev.pos[0] + to[0]) * 0.5, (prev.pos[1] + to[1]) * 0.5, (prev.pos[2] + to[2]) * 0.5]
-        stampWorldDecal({
-          kind: 'laserBurn',
-          position: mid,
-          normal: n,
-          tangent: [sx / segLen, sy / segLen, sz / segLen],
-          halfWidth: Math.max(2.4, segLen * 0.5 + 1.4),
-          halfHeight: 2.2,
-          depth: 4.5,
-          emissive: 2.4,
-          coolRate: 0.55,
-          ttl: 60,
-        })
-        lastLaserHit = { pos: [to[0], to[1], to[2]], normal: n, atMs: now }
-        return
-      }
-    }
-    stampWorldDecal({
-      kind: 'laserBurn',
-      position: [to[0], to[1], to[2]],
-      normal: n,
-      halfWidth: 2.4,
-      halfHeight: 2.2,
-      depth: 4.5,
-      emissive: 2.4,
-      coolRate: 0.55,
-      ttl: 60,
-    })
-    lastLaserHit = { pos: [to[0], to[1], to[2]], normal: n, atMs: now }
-  }
-
-  const onVehicleSkid = (from: V3, to: V3, normal: V3, strength = 0.85) => {
-    const now = performance.now()
-    if (now - lastSkidDecalMs < 180) return
-    lastSkidDecalMs = now
-    const mid: V3 = [(from[0] + to[0]) * 0.5, (from[1] + to[1]) * 0.5, (from[2] + to[2]) * 0.5]
-    const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2]
-    const len = Math.hypot(dx, dy, dz)
-    stampWorldDecal({
-      kind: 'wallSkid',
-      position: mid,
-      normal,
-      tangent: len > 1e-3 ? [dx / len, dy / len, dz / len] : undefined,
-      halfWidth: Math.max(4, len * 0.5 + 2),
-      halfHeight: 2.6,
-      depth: 4.0,
-      opacity: Math.max(0.2, Math.min(1, strength)),
-      ttl: 90,
-    })
-  }
-
-  const onTireSkid = (stamp: TireSkidStamp) => {
-    if (march.decalSystem) { march.decalSystem.ring.addTireSkid(stamp); return }
-    decalsInitPromise ??= march.ensureDecalSystem(phone ? 64 : 256).then(
-      () => {},
-      (e: unknown) => { console.warn('pillars: decal system init failed:', e); decalsInitPromise = null },
-    )
-    void decalsInitPromise.then(() => { march.decalSystem?.ring.addTireSkid(stamp) })
-  }
-
   let lastCapturedFrame: BufferFrame | null = null
   const captureBuffers = async (): Promise<BufferCapture | null> => {
     try {
@@ -1841,7 +1593,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   }
 
   return {
-    acoustics,
     realmLookOptions,
     contraptionBackend,
     contraptions,
@@ -1886,11 +1637,6 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     beforeDraw,
     afterSubmit,
     onBlast,
-    onBulletHit,
-    onRocketHit,
-    onLaserHit,
-    onVehicleSkid,
-    onTireSkid,
     restoreHashSnapshot,
     get lastSnapshotPortal() { return lastSnapshotPortal },
     get uiVisible() { return uiVisible },

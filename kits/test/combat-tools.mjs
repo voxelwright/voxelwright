@@ -226,6 +226,10 @@ try {
     check(world.calls.ballisticsFire?.[0]?.[0] === 1 && audio.calls.bulletCrack?.length === 1, 'rifle: fires a 5.56 round (ballisticsFire caliber 1, bulletCrack)')
     check(r.ricochets === 1 && audio.calls.ricochet?.length === 1, `rifle: a grazing shot off steel ricochets (${r.ricochets})`)
     check(tools.drawList(eye, graze).count > 0, 'rifle: tracer drawn')
+    // The flash burns half a metre from the shooter's own arm: lit with a lamp's gloss it left a white spot on the sleeve (#2590).
+    const flash = []
+    tools.emitLights({ addPoint: (...l) => flash.push(l) })
+    check(flash.length === 1 && flash[0][3] > 1 && flash[0][8] <= 0.4, `rifle: the flash lights what is near without a glint (${flash.map((l) => `power ${l[3].toFixed(1)}, gloss ${l[8]}`)})`)
     for (let f = 0; f < 30; f++) tools.update(1 / 60, eye, graze)
     check(tools.state().rifle.tracers === 0, 'rifle: tracers fade within half a second')
 
@@ -350,6 +354,20 @@ try {
     const rifleOriginDistToChar = rifleCall ? Math.hypot(rifleCall[1][0] - feet[0], rifleCall[1][2] - feet[2]) : Infinity
     const rifleOriginDistToCam = rifleCall ? Math.hypot(rifleCall[1][0] - camEye[0], rifleCall[1][2] - camEye[2]) : 0
     check(rifleOriginDistToChar < 18 && rifleOriginDistToCam > 35, `3p rifle: shot fires from character muzzle (${rifleOriginDistToChar.toFixed(1)} cells from char, ${rifleOriginDistToCam.toFixed(1)} from cam)`)
+    // The figure is posed after the shot is worked out. The streak and the flash start at the barrel as it is in the picture, not as it was (#2590).
+    {
+      const was = activeHolder
+      activeHolder = { ...was, handPos: [was.handPos[0], was.handPos[1] + 6, was.handPos[2]] }
+      const before = rifleCall[1], list = tools.drawList(camEye, camDir)
+      let nearest = Infinity, stale = Infinity
+      for (let i = 0; i < list.count; i++) {
+        const at = [0, 1, 2].map((k) => camEye[k] + list.data[i * 16 + k])
+        nearest = Math.min(nearest, Math.hypot(at[0] - before[0], at[1] - before[1] - 6, at[2] - before[2]))
+        stale = Math.min(stale, Math.hypot(at[0] - before[0], at[1] - before[1], at[2] - before[2]))
+      }
+      check(nearest < 0.5 && stale > 2, `3p rifle: streak and flash start at the drawn barrel (${nearest.toFixed(2)} cells off it, ${stale.toFixed(1)} from where it was)`)
+      activeHolder = was
+    }
     const rifleAction = tools.action(0.05)
     check(rifleAction.lastFireTool === 'rifle' && rifleAction.lastFireAge < 0.1, '3p rifle: records fire recoil age for character animation')
 

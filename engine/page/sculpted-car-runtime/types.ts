@@ -10,7 +10,7 @@ import type {
   VehicleDamageBridgeStats,
 } from '../vehicle-damage-bridge.ts'
 import type { DetachedWheelTracker, WheelSparkSample } from '../vehicle-damage-wheels.ts'
-import type { SculptedPaneGeometry } from '../vehicle-damage-glass.ts'
+import type { SculptedPaneGeometry } from '../sculpted-car-measure.ts'
 import type { SculptedUnderstructureAnchors } from '../sculpted-car-decode.ts'
 import type { ShippedSculpts } from '../sculpted-car-release.ts'
 import type { SculptedHiStreamState } from '../sculpted-car-lod.ts'
@@ -92,7 +92,10 @@ export interface SculptedCarRuntime {
   wheelSparks(): readonly WheelSparkSample[]
   repairVehicle(carKey: number): void
   warm(format: GPUTextureFormat, warmShadows?: boolean, warmDither?: boolean): Promise<void>
-  loadModel(modelId: string): Promise<SculptedLoadAssetResult>
+  /** `onDecoded` runs as the upload starts. */
+  loadModel(modelId: string, onDecoded?: () => void): Promise<SculptedLoadAssetResult>
+  /** Fetches and decodes one car while another uploads; null lets it go (#2269). */
+  readAhead(modelId: string | null): void
   ensureHiLoaded(modelId: string): Promise<boolean>
   evictModel(modelId: string): boolean
   resetFrame(): void
@@ -152,4 +155,6 @@ export interface SculptedCarRuntimeOptions {
   readonly vlodEvictHoldSec?: number
   /** Maximum concurrent L0 cars (`0` on phones to stay on L1–L4 `_base.vlod` without downloading `_hi.glb`). */
   readonly maxL0?: number
+  /** True while the opaque loader hides the world: uploads are not spread over frames then (`sliced-upload.ts`). */
+  readonly unseen?: () => boolean
 }

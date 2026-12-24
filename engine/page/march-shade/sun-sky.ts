@@ -2,6 +2,7 @@
 import { localLightsEval } from '../lights.ts'
 import { NIGHT_SURFACE_WGSL } from '../march-shade-wgsl.ts'
 import { WET_LAMP_WGSL } from '../lamp-reflections.ts'
+import { STYLE_C } from '../style.ts'
 import type { World } from '../world.ts'
 import type { ShadeCodeDeps } from '../march-shade.ts'
 
@@ -353,7 +354,16 @@ fn sky(rd: vec3f, cloudWeight: f32) -> vec3f {
     let starAdd = vec3f(0.9, 0.93, 1.0) * smoothstep(0.9965, 1.0, star) * (1.0 - g.day) * smoothstep(0.02, 0.3, rd.y) * 0.9 * clamp(1.0 - (g.skyZenith.g - 0.012) * 40.0, 0.0, 1.0);
     ${useF16 ? 'col += vec3<f16>(starAdd);' : 'col += starAdd;'}
   }
-  if (g.air.y > 0.001 && cloudWeight > 0.001 && rd.y > 0.015) {
+  ${STYLE_C ? `// A storm by night is seen by the town under it: broad bellies of one steel blue, lighter where the deck is thin.
+  // The sky's own colour is shaped, so nothing here lights the street.
+  let storm = g.weather.x * clamp(1.0 - g.day / 0.35, 0.0, 1.0);
+  if (storm > 0.01 && rd.y > 0.0) {
+    let eye = shadeExtra.anchorInfo.xyz + g.eye;
+    let at = (eye.xz + rd.xz * ((9000.0 - eye.y) / (rd.y + 0.10))) / 9000.0 + vec2f(g.time * 0.006, g.time * 0.002);
+    let body = cloud(at + 0.35 * cloud(at * 0.6 + vec2f(4.1, 8.7)));
+    let shape = mix(1.0, mix(0.45, 2.1, smoothstep(0.30, 0.68, body)), storm * smoothstep(0.0, 0.12, rd.y));
+    ${useF16 ? 'col *= f16(shape);' : 'col *= shape;'}
+  } else` : ''} if (g.air.y > 0.001 && cloudWeight > 0.001 && rd.y > 0.015) {
     // The 2D cloud deck is fixed to the world, not the march's 64-cell corner (#407).
     let eye = shadeExtra.anchorInfo.xyz + g.eye;
     let far = (15000.0 - eye.y) / rd.y;

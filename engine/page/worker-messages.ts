@@ -16,6 +16,30 @@ export type Joint = { handle: number } & (
   | { op: 'hinge'; a: number; b: number; at: Vec; axis: Vec; cell: Vec }
   | { op: 'fixed'; a: number; b: number; onA: Vec; onB: Vec; force: number; torque: number; yields: number; bends: number })
 
+/** World-space anchors and cable length sent once to assemble a wrecking-ball rig (#2541). */
+export interface WreckerAssemble {
+  handle: number
+  chassis: number
+  boom: number
+  ball: number
+  hingePivot: Vec
+  boomTip: Vec
+  ballAnchor: Vec
+  ropeLen: number
+}
+
+/** Non-boardable living attachment spawn request (#2541): spawns via `living_spawn` without setting `Answer.spawned`,
+ *  keeping boom and ball bodies out of the normal living spawn/seat reply queue. */
+export interface AttachmentSpawn {
+  handle: number
+  cells: Int32Array
+  size: Vec
+  low: Vec
+  take?: boolean
+  motor?: Float32Array
+  mass?: MassSpec
+}
+
 /** Orders and edits are composable. The mover applies them before its primary. */
 interface Orders {
   /** Original crater sequence for a solo blast or a recheck after rehire. */
@@ -56,6 +80,10 @@ interface Orders {
   /** Sorted page group IDs followed by sorted solver serials. */ retireEdits?: Int32Array
   retireGroupCount?: number
   /** What a living thing is told to do until it is told again, or for a second. Alone, it gets no answer. */ drive?: { id: number; go: number; turn: number; rise: number; roll?: boolean; jump?: boolean; boost?: boolean; wetness?: number; surfaceGrip?: number }
+  /** Opt a lift flyer into rotor flight after motor setup, before applying any axes in this ask. */
+  enableRotorcraft?: number
+  /** Replace all held axes together (#2543). Each is in -1..1. Send four zeros to release. */
+  driveRotorcraft?: { id: number; collective: number; forward: number; lateral: number; yaw: number }
   /** A living thing that lives no more: a loose body from now on. Alone, it gets no answer. */ end?: number
   /** How someone's body is to go: the way it faces (its front at cos, 0, sin), forward and to its right from -1 to 1, up and down, a jump. Alone, it gets no answer. */ walk?: { id: number; heading: number; go: number; side: number; rise: number; jump: boolean }
   /** A rolling vehicle driven along a line by the solver itself (#712, core bodies/pilot.rs): `line` x, z pairs in the world's cells (none keeps the line it has), held `offset` cells right of it at `speed` cells a second; no line and a negative speed takes the pilot off; `follow` holds `gap` cells behind body `lead` (pilot.rs `Follow`, null stops). Alone, it gets no answer. */ pilot?: { id: number; line?: Float32Array; offset: number; speed: number; follow?: { lead: number; gap: number } | null }
@@ -75,6 +103,11 @@ interface Orders {
   /** A joint between two bodies (0: the world), known from here on by the page's own `handle` (so that a winch needs no answer). Alone, it gets no answer. */ joint?: Joint
   /** A rope's winch (by the page's handle): cells a second, in if positive. Alone, it gets no answer. */ winch?: { handle: number; speed: number }
   /** A joint let go (by the page's handle, #412): a grapple's oldest rope evicted, or its cables cleared. Alone, it gets no answer. */ removeJoint?: number
+  /** Assembles a wrecking-ball rig from three already-spawned living IDs and world anchors, mapping `handle` to the returned core joint IDs (#2541). Answered with `wreckerAssembled`. */ wreckerAssemble?: WreckerAssemble
+  /** Commands a wrecking-ball rig's turntable hinge slew in `-1..1` (by page `handle`, #2541); `0` releases the motor. Alone, it gets no answer. */ wreckerSlew?: { handle: number; command: number }
+  /** Stops a wrecking-ball rig (by page `handle`, #2541): releases the turntable hinge motor and zeroes chassis drive. Alone, it gets no answer. */ wreckerStop?: number
+  /** Dismantles a wrecking-ball rig (by page `handle`, #2541), removing its joints and optionally vanishing its bodies. Alone, it gets no answer. */ wreckerRemove?: { handle: number; removeBodies?: boolean }
+  /** Queries the current world-space rope anchor pair `[boomTip, ballAnchor]` (cells) for a wrecking-ball rig `handle` (#2541). Answered with `wreckerAnchors`. */ wreckerAnchors?: number
   /** A blow on a ragdoll's bone: its push (kg cells a second) and how much it cuts (0 none). Alone, it gets no answer. */ ragdollHit?: { id: number; bone: number; impulse: Vec; cut: number }
   /** Enables stumbling, blast cover and grabbing on a live ragdoll owned by this mover (#601, #859); getting up is asked for (`ragdollStandUp`). Alone, it gets no answer. */ ragdollEnableReflexes?: number
   /** Triggers a PD blast-cover survival pose on a live ragdoll owned by this mover (#601, #859). Alone, it gets no answer. */ ragdollBlastCover?: { id: number; blastPos: Vec; intensity: number }
@@ -93,7 +126,8 @@ interface Payload {
   tick: number
   release: Vec
   /** A ball thrown: from where, how fast (cells a second), its radius and kind. */ ball: { from: Vec; speed: Vec; radius: number; kind: number }
-  /** A living thing to make (#245): its cells (one kind each, laid out x, then z, then y), its size, where its low corner is, whether those cells are taken out of the world as it is born, its motor's numbers (living.ts `numbers`), and optional intact mass/ballast spec (`living_mass`, #1497). The answer says its id. */ spawn: { cells: Int32Array; size: Vec; low: Vec; take?: boolean; motor: Float32Array; mass?: MassSpec }
+  /** A living thing to make (#245): its cells (one kind each, laid out x, then z, then y), its size, where its low corner is, whether those cells are taken out of the world as it is born, its motor's numbers (living.ts `numbers`), and optional intact mass/ballast spec (`living_mass`, #1497). The answer says its id. */ spawn: { cells: Int32Array; size: Vec; low: Vec; take?: boolean; motor: Float32Array; mass?: MassSpec; rotorcraft?: boolean }
+  /** A non-boardable living attachment (boom or wrecking ball, #2541): spawns via `living_spawn` and answers with `attachment: { handle, id }` instead of `spawned`, so it never enters the normal living spawn/seat reply queue. */ spawnAttachment: AttachmentSpawn
   /** Someone's body to make (#264, person.ts): where its low corner is, its size, its motor's numbers. The answer says its id. */ figure: { low: Vec; size: Vec; motor: Float32Array }
   /** The Cleave (#226, cleave.ts): everything the flat sheet through `eye` crosses comes apart along it. The sheet faces `normal` (up, so that what is above it is what slides); the stroke is the wedge from the eye that starts along `e1` and turns `theta` radians towards `e2`, and what it was drawn across within `reach` cells is cut through whole (bodies.rs `cleave_targets`); what is above goes the way of `slide`. Answered as a blast is (`released`), with nothing if this core cannot cleave. */ cleave: { eye: Vec; normal: Vec; e1: Vec; e2: Vec; theta: number; reach: number; slide: Vec }
   /** A weapon's work in the world (#166, combat-tools.ts): answered as a blast is (`released`), with what it cut, melted or set alight. */ combat: Combat
@@ -123,6 +157,7 @@ export function actionOf(ask: Ask): Action {
   if (ask.combat !== undefined) return { kind: 'combat', value: ask.combat }
   if (ask.ball !== undefined) return { kind: 'ball', value: ask.ball }
   if (ask.spawn !== undefined) return { kind: 'spawn', value: ask.spawn }
+  if (ask.spawnAttachment !== undefined) return { kind: 'spawnAttachment', value: ask.spawnAttachment }
   if (ask.figure !== undefined) return { kind: 'figure', value: ask.figure }
   if (ask.ragdoll !== undefined) return { kind: 'ragdoll', value: ask.ragdoll }
   if (ask.bail !== undefined) return { kind: 'bail', value: ask.bail }
@@ -140,6 +175,9 @@ export type AskTypeHolds = [
   Holds<{ tick: 0; hang: number; ignite: Vec } extends Ask ? true : false>,
   Holds<{ blast: Vec; ball: Payload['ball'] } extends Ask ? false : true>,
   Holds<{ spawn: Payload['spawn']; tick: number } extends Ask ? false : true>,
+  Holds<{ spawnAttachment: Payload['spawnAttachment']; tick: number } extends Ask ? false : true>,
+  Holds<{ spawnAttachment: Payload['spawnAttachment']; spawn: Payload['spawn'] } extends Ask ? false : true>,
+  Holds<{ wreckerSlew: { handle: number; command: number }; tick: number } extends Ask ? true : false>,
   Holds<{ forget: true; repair: number } extends Ask ? false : true>,
   Holds<{ blast: number } extends Ask ? false : true>,
 ]

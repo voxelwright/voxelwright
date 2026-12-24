@@ -6,7 +6,7 @@
  "kind": "generated",
  "steps": 100,
  "guidance": [2, 2],
- "changes": ["fitted on the Style C rig, legs 0.865 as long", "played faster as the speed grows, for the shorter legs, and faster still while starting, stopping or turning", "loops closed over ten frames", "soles set on the ground and held while they carry"],
+ "changes": ["fitted on the Style C rig, legs 0.865 as long", "played faster as the speed grows, for the shorter legs, and faster still while starting, stopping or turning", "loops closed over ten frames", "narrow running strides opened gently before planting so clothed knees clear naturally", "soles set on the ground and held while they carry", "elbows, forearms and hands kept clear of the clothed jacket torso and backpack"],
  "takes": [
   {
    "name": "idle",

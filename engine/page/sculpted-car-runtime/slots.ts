@@ -114,6 +114,7 @@ export function createModelSlots(
       hiStream: createSculptedHiStreamTracker(),
       vlodMode: Boolean(assets.vlodBase),
       hiSeq: 0,
+      baseSeq: 0,
       hiError: null,
       hiPinned: false,
       allowEvict: true,

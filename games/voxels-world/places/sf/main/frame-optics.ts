@@ -22,6 +22,22 @@ export interface ResolvedBlitOptics {
   atmosphereOptics: AtmosphereOpticsInput | null
 }
 
+/** The frame a shutter's angle is a share of: 1/30 s, the pace the quality mode's 180 degrees were set at. */
+const SHUTTER_FRAME_MS = 1000 / 30
+/** How far a driven street may smear (px either way of a 1080-line picture's 48 px limit). */
+const DRIVEN_BLUR_PX = 28
+/**
+ * The blur of a street driven past: the shutter's time, not its share of a frame. The velocity buffer holds one frame's
+ * travel, so a quarter of it is 8 ms at 30 fps and 1.5 ms at 165: the faster the machine, the stiller 60 mph looked (#2591).
+ */
+export const drivenBlur = (strength: number, frameMs: number, kmh = 100): number => {
+  // Parked or creeping there is nothing to smear, and at 0 the passes are not run at all.
+  if (strength <= 0 || kmh < 12) return 0
+  // Town speed hardly smears and 100 km/h does in full: an even shutter made a parked car at 50 look like one at 100.
+  const pace = Math.max(0, Math.min(1, (kmh - 35) / 65))
+  return Math.min(6, strength * SHUTTER_FRAME_MS / Math.max(2, frameMs)) * (0.2 + 0.8 * pace * pace * (3 - 2 * pace))
+}
+
 /** Resolves per-frame look-composite options with motion-blur suppression and hero OBB mask into scratch. */
 export function resolveGlowLook(
   rawGlowLook: GlowLookInput | null,
@@ -33,9 +49,12 @@ export function resolveGlowLook(
   aspect: number,
   glowLookScratch: FrameScratch['glowLookScratch'],
   heroMaskScratch: FrameScratch['heroMaskScratch'],
+  frameMs = SHUTTER_FRAME_MS,
 ): GlowLookInput | null {
   const dvNow = ph?.alive.drivingVisuals ?? null
-  const suppressMotionBlur = lowTierNow || (!activeSpecNow.motionBlur && !getUserSetMotionBlur?.())
+  // On foot a quick look round smeared the street, the gun and the hands. Only a drive blurs, or a player who asked for it (#2591).
+  const asked = !!getUserSetMotionBlur?.()
+  const suppressMotionBlur = lowTierNow || (!asked && (!activeSpecNow.motionBlur || !dvNow))
   if (!rawGlowLook) return null
   if (!((suppressMotionBlur && (rawGlowLook.motionBlur ?? 0) > 0) || (dvNow && !ph?.alive.inside && (rawGlowLook.motionBlur ?? 0) > 0.001))) {
     return rawGlowLook
@@ -65,7 +84,8 @@ export function resolveGlowLook(
     heroMaskScratch.forward = dvNow!.forward
     heroMaskScratch.halfExtents = dvNow!.halfExtents
     heroMaskScratch.wheels = dvNow!.wheels
-    glowLookScratch.motionBlur = rawGlowLook.motionBlur
+    glowLookScratch.motionBlur = drivenBlur(rawGlowLook.motionBlur ?? 0, frameMs, ph!.alive.telemetry?.kmh ?? 0)
+    glowLookScratch.motionBlurMaxPx = Math.max(rawGlowLook.motionBlurMaxPx ?? 0, DRIVEN_BLUR_PX)
     glowLookScratch.view = v
     glowLookScratch.aspect = aspect
     glowLookScratch.heroMask = heroMaskScratch as HeroChassisMask

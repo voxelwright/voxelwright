@@ -157,7 +157,7 @@ export function draw(gs: GlowState, encoder: GPUCommandEncoder, from: GlowSource
     if (wantMotion && buffers?.velocity && effDepth && ls.tileMaxView && ls.neighborMaxView && ls.motionOutTex && ls.motionOutView) {
       const activeTileW = Math.max(1, Math.ceil(srcW / MOTION_TILE_K))
       const activeTileH = Math.max(1, Math.ceil(srcH / MOTION_TILE_K))
-      const mStrength = Math.max(0, Math.min(1, look?.motionBlur ?? 0))
+      const mStrength = Math.max(0, Math.min(6, look?.motionBlur ?? 0))
       const mMaxPx = Math.max(4, Math.min(48, look?.motionBlurMaxPx ?? 24))
       const workAlloc = workSrc.allocSize ?? workSrc.size
       packMotionUniforms(

@@ -155,18 +155,8 @@
     "logs/": "Folder in the owner's private cloud backup storage; not in the repository.",
     "NOTES.md": "Notes file under dev-blog/inbox/ in private cloud backup storage; not in the repository."
   },
-  "tools/engine-sim/README.md": {
-    "tools/engine-sim/build/engine-sim-render": "Build output of the cmake commands above it.",
-    "--out": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
-    "--points": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
-    "--seconds": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
-    "--warmup": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
-    "--load": "engine-sim-render is a C++ build output (render/render.cpp parses this flag); the docs checker reads only script options.",
-    "tools/engine-sim/build": "CMake's build folder, made by the commands above it; not in the repository."
-  },
   "guide/sound.md": {
-    "engine/page/engine-sound.wasm": "Cargo build output copied by engine/core/build.mjs (the live engine sound, #2503).",
-    "tools/engine-sim/build": "CMake's build folder, made by tools/engine-sim's build commands; not in the repository."
+    "engine/page/engine-sound.wasm": "Cargo build output copied by engine/core/build.mjs (the live engine sound, #2503)."
   },
   "guide/engine-page.md": {
     "pace-report.json": "Written by scripts/frame-pace.mjs into its --out folder.",

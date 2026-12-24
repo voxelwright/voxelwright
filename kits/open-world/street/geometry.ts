@@ -139,6 +139,7 @@ export function trafficDriverCabin(m: TrafficDriverModel): TrafficDriverCabin | 
     localYaw: Math.atan2(f[0], -f[2]),
     cabinHeight: +Math.max(8, cab.ceilY - cab.floorY).toFixed(2),
     cabinHalfW: cab.halfW,
+    cabinFloorOffset: +(cab.floorY - cab.seat[1]).toFixed(2),
     enclosed: cab.enclosed,
   }
 }
@@ -188,6 +189,12 @@ export function sweptPathNear(
   return near
 }
 
+/** Whether two boxes whose middles lie (`dx`, `dz`) apart cannot touch whichever way they are turned, by the sum of their half sides:
+ * most pairs in a street, and then nobody has to ask how far apart they are. */
+export function boxesApart(dx: number, dz: number, halves: number): boolean {
+  return dx * dx + dz * dz > (halves + 1) * (halves + 1)
+}
+
 /**
  * Returns `true` when stepping a vehicle from `prev` to `next` creates or deepens an oriented-box overlap
  * (`boxGap < -0.5` cells) with another vehicle `other` (#155).
@@ -197,7 +204,8 @@ export function stepDeepensOverlap(
   next: { x: number; z: number; heading: number; halfL: number; halfW: number },
   other: { x: number; z: number; heading: number; halfL: number; halfW: number },
 ): boolean {
-  if (Math.abs(next.x - other.x) > 220 || Math.abs(next.z - other.z) > 220) return false
+  const dx = next.x - other.x, dz = next.z - other.z
+  if (Math.abs(dx) > 220 || Math.abs(dz) > 220 || boxesApart(dx, dz, next.halfL + next.halfW + other.halfL + other.halfW)) return false
   const gapNext = boxGap(
     next.x, next.z, Math.cos(next.heading), Math.sin(next.heading), next.halfL, next.halfW,
     other.x, other.z, Math.cos(other.heading), Math.sin(other.heading), other.halfL, other.halfW,
@@ -604,6 +612,19 @@ export function alignParkedSlot(
   }
   if (bestOneWay && bestDot < -0.9) return { keep: true, yaw: Math.atan2(-fz, -fx) }
   return { keep: true, yaw }
+}
+
+/** From this far over the kerb on (cells) a parked car stands on the pavement; less is a tyre on the kerb's edge. `KERB_STEP`: how far apart the places under it are that are looked at. */
+const OVER_KERB = 4, KERB_STEP = 5
+/** Whether a car of this size, set down here, would reach `OVER_KERB` or more over a kerb with any part of it: `paved` says where pavement is. */
+export function standsOverKerb(paved: (x: number, z: number) => boolean, x: number, z: number, yaw: number, long: number, wide: number): boolean {
+  const hx = Math.cos(yaw), hz = Math.sin(yaw), side = wide / 2 - OVER_KERB, end = long / 2 - OVER_KERB
+  const rows = Math.ceil((2 * side) / KERB_STEP), looks = Math.ceil((2 * end) / KERB_STEP)
+  for (let i = 0; i <= rows; i++) for (let k = 0; k <= looks; k++) {
+    const o = side - (2 * side * i) / rows, a = -end + (2 * end * k) / looks
+    if (paved(Math.round(x + hx * a - hz * o), Math.round(z + hz * a + hx * o))) return true
+  }
+  return false
 }
 
 /** How far a place is from a line of x, z pairs (cells). */

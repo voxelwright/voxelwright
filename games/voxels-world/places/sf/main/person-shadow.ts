@@ -2,6 +2,8 @@
 // on-foot worker's life and recovery, and the fly key.
 import type { Act } from '../../../../../engine/page/act.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
+import type { CarEntryPose } from '../../../../../engine/page/car-entry.ts'
+import { drawnEntering } from '../../../../../engine/page/car-seat-actor.ts'
 import { BAY, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, withGroundAt } from '../../../../../engine/page/bay.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
 import { replayEdits } from '../../../../../engine/page/edits.ts'
@@ -70,6 +72,8 @@ export interface PersonShadowDeps {
   readonly carWay?: () => Act['c']
   /** Where they will stand beside the car they are getting out of (car-entry-runtime.ts `landsAt`). */
   readonly carLands?: () => readonly [number, number, number] | null | undefined
+  /** They drive, and are still settling into the seat with the door on its way shut (car-entry-runtime.ts). */
+  readonly settling?: () => CarEntryPose | null
   readonly jumpEye: (to: Partial<Pose>) => void
   readonly setFov: (fov: number) => void
   readonly setInTheWay: (fn: () => readonly (readonly [number, number, number])[]) => void
@@ -99,6 +103,9 @@ export interface PersonShadowController {
   readonly arrival: ArrivalState
   settle(told: unknown): Promise<void>
 }
+
+/** How long the hands take from the door and the lap to the wheel (seconds). */
+const HANDS_TO_WHEEL = 0.25
 
 /**
  * Sets up shared-world `presence` (`others`, `remoteActors`), the on-foot `shadow` worker
@@ -356,6 +363,8 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
   // Whoever rides from this page is seen in their seat (#367): from behind, the kart went up the street with nobody in it.
   // The page places its own rider each frame where the thing is, so they are not the tenth of a second behind that others see them.
   const seated: Person = { at: [0, 0, 0], yaw: 0, seed: seedOf(others?.name ?? 'me'), move: { move: named.drive, t: 10 }, own: true }
+  /** When they were last seen settling into the seat (seconds): the hands go to the wheel from there. */
+  let settledAt = -Infinity
   folk.from.push((_view, seconds) => {
     const alive = getAlive()
     const r = alive.rider
@@ -370,10 +379,20 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     seated.inCar = r.enclosed
     seated.cabinHeight = r.cabinHeight
     seated.cabinHalfW = r.cabinHalfW
+    seated.cabinFloorOffset = r.cabinFloorOffset
     seated.passenger = r.passenger
     seated.move = { move: r.enclosed ? named.drive : named.sit, t: 10 }
     seated.look = me.carry ? { ...(me.limbs.look ?? {}), carry: me.carry } : me.limbs.look
-    seated.carry = r.steeringGrip ? { left: r.steeringGrip.left, right: r.steeringGrip.right, weight: 1 } : undefined
+    const settling = deps.settling?.()
+    if (settling) {
+      settledAt = seconds
+      seated.carry = undefined
+      Object.assign(seated, drawnEntering(settling))
+      return [seated]
+    }
+    seated.carEntry = seated.moveName = seated.stride = seated.walking = seated.running = seated.pace = undefined
+    const u = Math.max(0, Math.min(1, (seconds - settledAt) / HANDS_TO_WHEEL))
+    seated.carry = r.steeringGrip ? { left: r.steeringGrip.left, right: r.steeringGrip.right, weight: u * u * (3 - 2 * u) } : undefined
     return [seated]
   })
   const onFlyKey = () => { if (!getResetInProgress()) me.fly(); return true }

@@ -14,13 +14,15 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { summarizeKeys } from './lib/key-to-screen.mjs'
 
 /** Why a run's timings say nothing of the game as it is played, whatever they read: null when they do. */
-export function provesNothing({ shots = false, heldOut = [], contended = [], driverMs = 0, driverMostMs = Infinity } = {}) {
+export function provesNothing({ shots = false, heldOut = [], contended = [], driverMs = 0, driverMostMs = Infinity, onRefresh = 1 } = {}) {
   if (shots) return 'pictures were taken during the run (--shots): reading them back held the page, so the timings prove nothing either way. Run it again without --shots for a verdict.'
   if (heldOut.length) return `parts of the game were left out (--off ${heldOut.join(',')}): what is smooth without them is not the game. Run it again without --off for a verdict.`
   if (contended.length) return `other checks drew on this GPU during the run (${contended.join('; ')}): the timings prove nothing either way. Run it again alone.`
   if (driverMs > driverMostMs) return `the check's own driver held the page's thread for ${driverMs} ms in one tick (over ${driverMostMs} ms): the timings include the check. Fix the driver (scenarios.mjs runHighSpeedDriveBeat).`
+  if (onRefresh < ON_REFRESH_LEAST) return `only ${r1(onRefresh * 100)}% of the frames began on a refresh of the display (${ON_REFRESH_LEAST * 100}% on a real one): the private display said when it had drawn, not when it showed (test/lib/screen165-present.c), and the gaps are its own.`
   return null
 }
 
@@ -352,6 +354,76 @@ export function judgePlayCompiles(pipelines) {
   return `${Math.max(started, late)} pipeline compile(s) in play after the loader (${pipelines.playCompilesPending ?? '?'} unfinished): ${[...labels].join(', ') || 'labels unavailable'}`
 }
 
+/**
+ * What a steady frame rate means on the owner's screen (play-gate `--profile owner`, #2272): a lock of one refresh a
+ * frame (165) or two (82), held.
+ *   onLockShare   the share of drawn frames that lasted exactly the lock's number of refreshes
+ *   freezeMs      no gap may be longer than this
+ *   secondShare   no two seconds in a row may draw under this share of the lock's rate
+ *   minFrames, minSeconds   less than this is not a session to judge
+ */
+export const SCREEN_BOUNDS = Object.freeze({ onLockShare: 0.97, freezeMs: 50, secondShare: 0.95, minFrames: 300, minSeconds: 5 })
+
+/** Of a display's own refreshes: a page's frames begin on one, so their gaps are whole refreshes, this share of them at least. */
+export const ON_REFRESH_LEAST = 0.9
+/** The share of drawn-frame gaps (ms) within a sixth of a refresh of a whole number of refreshes. */
+export const onRefreshShare = (gaps, refreshMs = 1000 / 164.9) => (gaps.length ? gaps.filter((g) => Math.abs(g - Math.round(g / refreshMs) * refreshMs) < refreshMs / 6).length / gaps.length : 1)
+
+/** Frames drawn in each whole second of the run, counted by when each gap ended. */
+function framesBySecond(gaps) {
+  const seconds = []
+  let t = 0
+  for (const g of gaps) {
+    t += g
+    const s = Math.floor(t / 1000)
+    while (seconds.length <= s) seconds.push(0)
+    seconds[s]++
+  }
+  // (The last second is not whole.)
+  return seconds.slice(0, Math.floor(t / 1000))
+}
+
+/**
+ * Judges a run's drawn-frame gaps (ms) on a display of `refreshMs`: `steady` is 165, 82 (the display's rate, or half
+ * of it, as the owner says them) or null. `locks` says of each what it read and why it did not hold;
+ * the one reported in `failures` is the lock the run came nearer to.
+ */
+export function judgeScreen({ gaps = [], refreshMs = 1000 / 164.9, bounds = SCREEN_BOUNDS } = {}) {
+  const hz = 1000 / refreshMs, total = gaps.reduce((a, b) => a + b, 0), sorted = [...gaps].sort((a, b) => a - b)
+  const pct = (p) => (sorted.length ? r1(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]) : null)
+  const facts = { frames: gaps.length, durationS: r1(total / 1000), refreshHz: r1(hz), fps: total > 0 ? r1(gaps.length * 1000 / total) : null, p50: pct(0.5), p95: pct(0.95), p99: pct(0.99), worstGapMs: pct(1) }
+  if (gaps.length < bounds.minFrames || total < bounds.minSeconds * 1000) {
+    return { ok: false, steady: null, locks: [], facts, failures: [{ rule: 'evidence', message: `only ${gaps.length} frames over ${facts.durationS} s: not a session to judge (needs ${bounds.minFrames} frames and ${bounds.minSeconds} s)` }] }
+  }
+  const seconds = framesBySecond(gaps)
+  const locks = [1, 2].map((refreshes) => {
+    const fps = hz / refreshes, name = Math.round(fps), why = []
+    const of = gaps.map((g) => Math.max(1, Math.round(g / refreshMs)))
+    const onLock = of.filter((n) => n === refreshes).length / gaps.length
+    const late = of.filter((n) => n > refreshes).length / gaps.length
+    if (onLock < bounds.onLockShare) why.push(`${r1(onLock * 100)}% of frames lasted ${refreshes} refresh${refreshes > 1 ? 'es' : ''}, under ${Math.round(bounds.onLockShare * 100)}% (${r1(late * 100)}% late)`)
+    if (facts.worstGapMs > bounds.freezeMs) why.push(`a ${facts.worstGapMs} ms gap, over ${bounds.freezeMs} ms`)
+    const slow = seconds.findIndex((n, i) => i > 0 && n < bounds.secondShare * fps && seconds[i - 1] < bounds.secondShare * fps)
+    if (slow >= 0) why.push(`seconds ${slow - 1} and ${slow} drew ${seconds[slow - 1]} and ${seconds[slow]} frames, both under ${r1(bounds.secondShare * fps)}`)
+    return { name, refreshes, onLock, late, why }
+  })
+  const held = locks.find((l) => !l.why.length) ?? null
+  const near = held ?? (locks[0].onLock > locks[1].onLock ? locks[0] : locks[1])
+  return { ok: Boolean(held), steady: held?.name ?? null, lateShare: near.late, lock: near.name, locks, facts, failures: held ? [] : [{ rule: 'steady', message: `not a steady ${near.name}: ${near.why.join('; ')}` }] }
+}
+
+/** `judgeScreen`'s verdict in words, with what the run's frames and the page said beside it. */
+export function sayScreen(v, { mainP50, mainP95, gpuP50, gpuP95, queuedP50, queuedP95, pageRefreshHz, pageLockFps, heldFps } = {}) {
+  const f = v.facts, n = (x) => x ?? '-'
+  return [
+    `owner's screen (${f.refreshHz} Hz): ${v.void ? 'VOID' : v.steady ? `steady ${v.steady}` : 'neither a steady 165 nor a steady 82'}`,
+    `  ${n(f.fps)} frames a second over ${f.durationS} s, ${f.frames} frames · late against ${n(v.lock)}: ${v.lateShare === undefined ? '-' : `${r1(v.lateShare * 100)}%`} · gap p50 ${n(f.p50)} · p95 ${n(f.p95)} · p99 ${n(f.p99)} · worst ${n(f.worstGapMs)} ms`,
+    `  main thread p50 ${n(mainP50)} · p95 ${n(mainP95)} ms · GPU p50 ${n(gpuP50)} · p95 ${n(gpuP95)} ms · frames queued p50 ${n(queuedP50)} · p95 ${n(queuedP95)}`,
+    `  the page measured ${n(pageRefreshHz)} Hz and locks to ${n(pageLockFps)} fps${heldFps ? `, its governor holding ${heldFps}` : ''}`,
+    ...v.failures.map((x) => `  FAIL ${x.rule}: ${x.message}`),
+  ].join('\n')
+}
+
 export function sayVerdict(verdict, label = 'play') {
   const f = verdict.facts
   const head = `${label}: ${verdict.void ? 'VOID' : verdict.ok ? 'smooth' : 'NOT SMOOTH'} · median ${f.fpsP50 ?? '-'} fps · slow frames ${f.fpsP95 ?? '-'} fps · ${f.stalls ?? '-'} stalls · worst ${f.worstGapMs ?? '-'} ms · target ${f.targetFps}${f.evenShare !== undefined ? ` · even ${r1(f.evenShare * 100)}%` : ''}${f.gpuMs !== undefined ? ` · gpu ${f.gpuMs} ms` : ''}`
@@ -601,6 +673,28 @@ if (isMain) {
     check(viaLoadDamaged.ok && viaLoadDamaged.facts.damaged === 3, 'damaged count forwarded on `load.damaged` reaches `judgeHuskLoad` while all cars stay on mesh')
     const uploadErr = judgeHuskLoad({ gaps: frames(300, 16.7), gapAt: at(frames(300, 16.7), 0), load: { startedAt: 3000, readyAt: null, error: 'rove: GPU validation failed' }, cars: 60, drawn: 0 })
     check(!uploadErr.ok && /rove: GPU validation failed/.test(uploadErr.failures[0]?.message ?? ''), 'upload error on `load.error` is surfaced directly instead of generic timeout')
+  }
+
+  // The owner's screen (#2272): a lock of one or two refreshes, held.
+  {
+    const P = 1000 / 164.9, run = (n, ms) => Array.from({ length: n }, () => ms)
+    const two = judgeScreen({ gaps: run(2000, 2 * P), refreshMs: P }), one = judgeScreen({ gaps: run(4000, P * 1.03), refreshMs: P })
+    check(two.steady === 82 && two.ok && one.steady === 165, 'two refreshes a frame is a steady 82, one a steady 165')
+    const three = judgeScreen({ gaps: run(1500, 3 * P), refreshMs: P })
+    check(three.steady === null && rules(three) === 'steady' && /2 refreshes/.test(three.failures[0].message) && three.lateShare === 1, 'the 55 fps lock (three refreshes) is neither')
+    const mixed = (every) => run(2000, 2 * P).map((g, i) => (i % every === 0 ? 3 * P : g))
+    check(judgeScreen({ gaps: mixed(50), refreshMs: P }).steady === 82 && judgeScreen({ gaps: mixed(25), refreshMs: P }).steady === null, '98% of frames on the lock is steady, 96% is not')
+    const hitch = [...run(1000, 2 * P), 60, ...run(1000, 2 * P)]
+    check(/60 ms gap/.test(judgeScreen({ gaps: hitch, refreshMs: P }).failures[0]?.message ?? ''), 'one 60 ms gap is not steady')
+    const dip = (n) => [...run(825, 2 * P), ...run(n, 3 * P), ...run(825 * 8, 2 * P)]
+    check(/both under/.test(judgeScreen({ gaps: dip(120), refreshMs: P }).failures[0]?.message ?? '') && judgeScreen({ gaps: dip(30), refreshMs: P }).steady === 82, 'two slow seconds in a row are not steady, however few the late frames')
+    check(rules(judgeScreen({ gaps: run(100, P), refreshMs: P })) === 'evidence', 'too few frames on the owner\'s screen are no pass')
+    // Sixty gaps of a run at 82 on the private display while it told Chrome when a frame was drawn, not when it was shown (#2590).
+    const drawnAt = [9.1, 14.5, 11.3, 12.9, 9, 12.2, 16.5, 13.7, 6.1, 12.2, 12.1, 15.3, 10.1, 13.2, 12.9, 14.6, 10.8, 10.2, 13.3, 14.1, 10.7, 12.3, 11.5, 14.8, 12.1, 9.8, 13.1, 13.5, 11.7, 10.1, 13.1, 14.8, 11.3, 11.9, 11.2, 13.7, 13.4, 8.7, 12.1, 11.6, 16.1, 10.2, 13.1, 12.2, 14.2, 8.5, 14.1, 10.5, 13.6, 14.3, 12.1, 8.6, 11.9, 15, 10.1, 12.1, 11.4, 16.2, 10.1, 9.6]
+    check(/on a refresh of the display/.test(provesNothing({ onRefresh: onRefreshShare(drawnAt, P) }) ?? '') && provesNothing({ onRefresh: onRefreshShare(mixed(3), P) }) === null, 'frames that did not begin on the display\'s refreshes prove nothing, late ones do')
+    check(/neither/.test(sayScreen(three)) && /steady 82/.test(sayScreen(two)) && /VOID/.test(sayScreen(voided(two, 'x'))), 'the screen verdict is said as it is')
+    const keys = summarizeKeys([{ type: 'keydown', at: 1000, frameAt: 1002, doneAt: 1015 }, { type: 'mousemove', at: 2000, frameAt: 2001, doneAt: 2005 }], 6, 2)
+    check(keys.key.p50 === 20 && keys.mouse.p50 === 7 && keys.n === 2, 'a press is timed to the refresh after its frame was finished')
   }
 
   // play-gate URL construction (#1873): always bypass Act 0 intro with intro=0 unless caller passes intro= in --query.

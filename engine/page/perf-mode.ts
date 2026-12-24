@@ -859,30 +859,59 @@ export interface RefreshMeter {
    */
   reset(moved?: boolean): void
 }
+/** A gap is on a period when it is within this of a whole number of it: 0.4 ms, or 6% of the period where that is more. */
+const ON_PERIOD_MS = 0.4, ON_PERIOD = 0.06
+/** Half the gaps on a period (one in eight is by chance) say it is the display's. */
+const SURE = 0.5
+/** What a period nobody said had changed must be beaten by, in that share, before another takes its place. */
+const SURER = 0.15
+/** The share of the gaps that are whole numbers of `period`: how much a window of them says for it. */
+export function shareOnPeriod(gaps: ArrayLike<number>, period: number): number {
+  const tol = Math.max(ON_PERIOD_MS, ON_PERIOD * period)
+  let on = 0
+  for (let i = 0; i < gaps.length; i++) if (Math.abs(gaps[i] - Math.max(1, Math.round(gaps[i] / period)) * period) <= tol) on++
+  return gaps.length ? on / gaps.length : 0
+}
 /**
  * Measures the refresh from every requestAnimationFrame timestamp (#704): `refreshPeriodOf` over the last 64 gaps,
- * every 16 gaps until known (or while a moved window is measured again), then every 32. An estimate is a whole multiple of the known period when the page is behind
+ * every 16 gaps until it is sure (or while a moved window is measured again), then every 32. An estimate is a whole multiple of the known period when the page is behind
  * (it drew no single refresh in the window) and is ignored; one within 3% refines it; anything else is a new display,
  * taken once two estimates in a row agree on it. After `reset` (the window may have moved) the period is kept, and the
  * first estimate is no different: a multiple of the old period is a new display too (120 Hz to 60 reads as 2x), and
  * only an estimate that two in a row agree on replaces it.
+ *
+ * A page whose graphics card is behind gets its callbacks at any time at all, and what a window of such gaps is read as
+ * is chance (#2590: 165 Hz was read as 158, 149 and 69 in one minute's play, and the lock went with it). So each
+ * estimate is weighed by the share of the gaps that are on it (`shareOnPeriod`): under half it refines nothing, and it
+ * replaces a period only where that one was never sure itself, or where the gaps are on the new one and off the old. (Where
+ * the window may have moved they need not be off the old: 60 Hz is on every second refresh of 120. Sure it must be there too.)
  */
 export function createRefreshMeter(): RefreshMeter {
   const WINDOW = 64
   const gaps = new Float64Array(WINDOW)
   let filled = 0, at = 0, since = 0, last = -Infinity
   let period = 1000 / 60, known = false, pending = 0
+  /** The best share of a window's gaps that was ever on the period. */
+  let sure = 0
   /** Set by `reset`: the window may be on another display, so a multiple of the period is not "a page that is behind". */
   let moved = false
+  const take = (p: number, share: number) => { period = p; sure = share; pending = 0; moved = false }
   const estimate = () => {
-    const p = refreshPeriodOf(filled < WINDOW ? gaps.subarray(0, filled) : gaps)
+    const seen = filled < WINDOW ? gaps.subarray(0, filled) : gaps
+    const p = refreshPeriodOf(seen)
     if (p === null || p > MAX_DISPLAY_PERIOD_MS) return
-    if (!known) { period = p; known = true; pending = 0; return }
+    const share = shareOnPeriod(seen, p)
+    if (!known) { take(p, share); known = true; return }
     const r = p / period
-    if (Math.abs(r - 1) < 0.03) { period += (p - period) * 0.25; pending = 0; moved = false; return }
+    if (Math.abs(r - 1) < 0.03) {
+      if (share >= SURE) period += (p - period) * (sure >= SURE ? 0.25 : 1)
+      sure = Math.max(sure, share); pending = 0; moved = false
+      return
+    }
     const k = Math.round(r)
     if (!moved && k >= 2 && Math.abs(r - k) < 0.08 * k) { pending = 0; return }
-    if (pending > 0 && Math.abs(p / pending - 1) < 0.03) { period = p; pending = 0; moved = false; return }
+    if (sure >= SURE ? share < SURE || (!moved && share < shareOnPeriod(seen, period) + SURER) : share <= sure) { pending = 0; return }
+    if (pending > 0 && Math.abs(p / pending - 1) < 0.03) { take(p, share); return }
     pending = p
   }
   return {
@@ -894,9 +923,9 @@ export function createRefreshMeter(): RefreshMeter {
       last = nowMs
       if (!(g >= GAP_MIN_MS && g <= METER_MAX_GAP_MS)) return
       gaps[at] = g; at = (at + 1) % WINDOW; if (filled < WINDOW) filled++
-      if (++since >= (known && !moved ? 32 : 16)) { since = 0; estimate() }
+      if (++since >= (known && !moved && sure >= SURE ? 32 : 16)) { since = 0; estimate() }
     },
-    reset(onAnother = false) { filled = 0; at = 0; since = 0; last = -Infinity; pending = 0; moved = onAnother && known; known = moved },
+    reset(onAnother = false) { filled = 0; at = 0; since = 0; last = -Infinity; pending = 0; moved = onAnother && known; known = moved; if (!known) sure = 0 },
   }
 }
 
@@ -953,6 +982,13 @@ export interface FramePacer {
    * more than the lock's own, lets go. `interval`, `vsyncs` and `lockedFps` stay the lock's own. A change restarts the schedule.
    */
   hold(refreshes: number): void
+  /**
+   * Draws a frame every `refreshes` refreshes where that is more frames than the lock gives (`createLockClimber`: 2 on
+   * 165 Hz is 82 under a lock of 55), unless `hold` holds drawing to fewer; 0, or no fewer than the lock's own, lets go.
+   */
+  climb(refreshes: number): void
+  /** Refreshes per drawn frame while `climb` draws more frames than the lock; 0 when it does not. */
+  readonly climbed: number
   /** True when a frame is due at `nowMs` (and counts it): call once per display refresh (`requestAnimationFrame`). */
   due(nowMs: number): boolean
   /** Forget the schedule (after the tab was hidden, or the mode changed). */
@@ -983,7 +1019,7 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
   const want = fps > 0 && Number.isFinite(fps) ? fps : 0
   let seen = NaN, vsyncs = 1, interval = 0
   // What `hold` asked for (0: nothing), and the frame drawing is paced at: the lock's, or the hold's where that is longer.
-  let asked = 0, pace = 0
+  let asked = 0, pace = 0, over = 0
   let next = -Infinity
   const fit = () => {
     const period = meter.periodMs
@@ -991,7 +1027,7 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
     seen = period
     vsyncs = want > 0 ? refreshesPerFrame(1000 / period, want, rounding, quality) : 1
     interval = want > 0 ? vsyncs * period : 0
-    pace = asked > vsyncs ? asked * period : interval
+    pace = asked > vsyncs ? asked * period : over > 0 && over < vsyncs ? (over > 1 ? over * period : 0) : interval
   }
   fit()
   return {
@@ -1010,6 +1046,15 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
       fit()
       if (pace !== was) next = -Infinity
     },
+    climb(refreshes: number) {
+      const n = refreshes >= 1 && Number.isFinite(refreshes) ? Math.round(refreshes) : 0
+      if (n === over) return
+      const was = pace
+      over = n; seen = NaN
+      fit()
+      if (pace !== was) next = -Infinity
+    },
+    get climbed() { return asked <= vsyncs && over > 0 && over < vsyncs ? over : 0 },
     due(nowMs: number): boolean {
       meter.sample(nowMs)
       fit()
@@ -1023,6 +1068,76 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
     },
     reset() { next = -Infinity },
     redetect() { meter.reset(true); next = -Infinity },
+  }
+}
+
+/** What the climber hears of a drawn frame. */
+export interface ClimbFrame {
+  readonly nowMs: number
+  /** The mode's own lock, refreshes a frame (`FramePacer.vsyncs`), and the refresh, ms. */
+  readonly base: number
+  readonly periodMs: number
+  /** What the frame cost the main thread and the graphics card, ms (the card's 0 while it is not known). */
+  readonly cpuMs: number
+  readonly gpuMs: number
+  /** Since the frame before, ms. */
+  readonly gapMs: number
+}
+export interface LockClimber {
+  /** Refreshes a frame to draw at: the mode's own lock, or fewer while the frames fit. 0 before it has heard any. */
+  readonly refreshes: number
+  frame(f: ClimbFrame): void
+  /** Back to the mode's lock, the costs heard so far forgotten (another mode, another display, a hidden tab). */
+  reset(): void
+}
+/** Frames heard before a climb, and how much of the shorter frame the 95th of 100 of them may take. */
+const CLIMB_FRAMES = 96, CLIMB_FIT = 0.88
+/** Of the last so many frames at the higher rate, this many late (a whole refresh or more) and it goes back. */
+const FALL_FRAMES = 64, FALL_LATE = 7
+/** How long after going back it tries again: first, and at the most, doubling each time; a rate held this long has earned the first again. */
+const RETRY_MS = 4000, RETRY_MOST_MS = 60000, EARNED_MS = 20000
+/**
+ * Climbs over the mode's lock where the frames fit (#2272, #2590). Performance's lock is the whole fraction of the
+ * refresh nearest 60: on a 165 Hz display that is 55, however little a frame costs. This hears what each frame takes
+ * the main thread and the graphics card, and once 95 of the last 100 would fit in one refresh fewer (3 to 2: 82; 2 to
+ * 1: 165) it draws at that. It is a trade of steadiness for rate, so it goes only a refresh at a time, only on
+ * evidence, and back as soon as frames come late; each time it has to go back it waits twice as long to try again, so a
+ * scene at the edge settles at the lower rate instead of going to and fro.
+ */
+export function createLockClimber(): LockClimber {
+  const costs = new Float64Array(CLIMB_FRAMES), sorted = new Float64Array(CLIMB_FRAMES)
+  const late = new Uint8Array(FALL_FRAMES)
+  let n = 0, base = 0, period = 0, heard = 0, at = 0
+  let lateAt = 0, lateCount = 0, since = 0, retry = RETRY_MS, notBefore = -Infinity
+  const forget = () => { heard = 0; at = 0; late.fill(0); lateAt = 0; lateCount = 0 }
+  return {
+    get refreshes() { return n },
+    frame(f: ClimbFrame) {
+      if (!(f.base >= 1) || !(f.periodMs > 0)) return
+      if (f.base !== base || Math.abs(f.periodMs / period - 1) > 0.05) { base = n = f.base; since = f.nowMs; retry = RETRY_MS; notBefore = -Infinity; forget() }
+      period = f.periodMs
+      if (n < base) {
+        const was = late[lateAt], is = f.gapMs > (n + 0.5) * period ? 1 : 0
+        late[lateAt] = is; lateAt = (lateAt + 1) % FALL_FRAMES; lateCount += is - was
+        if (lateCount >= FALL_LATE) {
+          n++
+          if (f.nowMs - since > EARNED_MS) retry = RETRY_MS
+          notBefore = f.nowMs + retry; retry = Math.min(RETRY_MOST_MS, retry * 2)
+          since = f.nowMs
+          forget()
+          return
+        }
+      }
+      const cost = Math.max(f.cpuMs, f.gpuMs)
+      if (!(cost > 0)) return
+      costs[at] = cost; at = (at + 1) % CLIMB_FRAMES; heard++
+      if (n <= 1 || heard < CLIMB_FRAMES || heard % 16 !== 0 || f.nowMs < notBefore) return
+      sorted.set(costs); sorted.sort()
+      if (sorted[Math.floor(CLIMB_FRAMES * 0.95)] > CLIMB_FIT * (n - 1) * period) return
+      n--; since = f.nowMs
+      forget()
+    },
+    reset() { n = 0; base = 0; period = 0; forget() },
   }
 }
 

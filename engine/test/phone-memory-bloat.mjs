@@ -25,6 +25,7 @@ import { pagedBudget, PHONE_DEFAULT_POOL_MIB, PHONE_MIN_POOL_MIB } from '../page
 import { defaultSculptedCarManifest } from '../page/sculpted-car-manifest.ts'
 import { createModelSlots } from '../page/sculpted-car-runtime/slots.ts'
 import { createTierStorage } from '../page/sculpted-car-runtime/upload.ts'
+import { measureSculpted } from '../page/sculpted-car-measure.ts'
 import { createVehicleDamageBridge } from '../page/vehicle-damage-bridge.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -207,7 +208,7 @@ await check('sculpted car textures compress 4x with ASTC 4x4 on Apple GPU and BC
     const bridge = createVehicleDamageBridge(mock.device)
     const { slots } = createModelSlots(mock.device, [manifest], new Map(), {}, bridge, () => ({}))
     const storage = createTierStorage(mock.device, gpu)
-    const mesh = storage.uploadTier(slots[0], decoded, 0, 0, 'test.glb', 0)
+    const mesh = await storage.uploadTier(slots[0], measureSculpted(decoded), 0, 0, 'test.glb', 0)
     const albedoTex = mock.textures.find((t) => t.label.endsWith('body-albedo'))
     assert.ok(albedoTex, `created body-albedo texture for features=${features.join(',')}`)
     assert.equal(albedoTex.format, expectedFmt)

@@ -1090,8 +1090,8 @@ fn driven_car_poses_follow_frame_time() {
             let elapsed = dt.min(FEW_STEPS * STEP - bodies.owed);
             bodies.advance(dt);
             assert!((bodies.last_pose_dt - elapsed).abs() < 1e-7);
-            let moves = records(&bodies.draw_moves, MOVES);
-            let car = moves.last().unwrap().as_chunks::<8>().0.iter().find(|m| m[0] == id).unwrap();
+            let moves = records(&bodies.draw_moves, DRAWN);
+            let car = moves.last().unwrap().as_chunks::<10>().0.iter().find(|m| m[0] == id).unwrap();
             let x = f32::from_bits(car[1]);
             let speed = the(&bodies, id).vel[0];
             assert!(speed > 100.0);
@@ -1137,7 +1137,7 @@ fn rigid_pose_history_tracks_placement_sleep_and_origin_without_changing_solver_
     let published = |bodies: &mut Bodies| {
         bodies.out.clear();
         bodies.flush();
-        living::tests::records(&bodies.draw_moves, MOVES).pop().unwrap()
+        living::tests::records(&bodies.draw_moves, DRAWN).pop().unwrap()[..8].to_vec()
     };
     assert_eq!(published(&mut bodies), bodies.origin.placed(&bodies.list[0]));
     bodies.advance(STEP * 1.5);

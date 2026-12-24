@@ -19,11 +19,14 @@ import { preparePedestrians } from './ped-prepare.ts'
 import { createCrowdSolver } from './ped-crowd.ts'
 import { createPedPoses } from './ped-poses.ts'
 import { createDriverPoses } from './ped-drivers.ts'
+import { createWalkersBetween } from './between-steps.ts'
 
 export type { PedSystemHooks } from './ped-frame.ts'
 export { carYieldFlinch } from './ped-poses.ts'
 export { pedCarBoxPen } from './ped-obstacles.ts'
 
+/** Longer after a step than this (seconds) the walkers are stepped whether it is their turn or not. */
+const STEP_AT_LEAST_S = 0.05
 const NOBODY_SETTLED: readonly { readonly at: readonly [number, number, number] }[] = []
 
 /** How much faster than others someone goes along their route until they are where they would have been: after watching
@@ -82,7 +85,8 @@ export function createPedSystem(
   const { crossing, nearPeds } = poses
   const { driverCabinOf, emitDriversAndEjected } = createDriverPoses(o, render, shown)
 
-  let lastSeconds = 0, lastFolkClock = 0, hasFolkStep = false, folkPass = 0
+  const between = createWalkersBetween()
+  let lastSeconds = 0, lastFolkClock = 0, hasFolkStep = false, folkPass = 0, warmedBetween = false
   let macroAt = -99, macroRing3 = 0
   let peopleMs = 0
 
@@ -98,9 +102,26 @@ export function createPedSystem(
 
   const hasWasmCrowd = (): boolean => !!(o.land.memory && o.land.crowd_step && o.land.crowd_agents_ptr)
 
+  /**
+   * The people of one frame. Drawn at over 72 frames a second not every one of them steps the walkers (`walkersStep`): in
+   * the others they go on as they went (between-steps.ts), and only the drivers are put on their seats afresh.
+   */
   const folk = (view: View, seconds: number = hasFolkStep ? lastSeconds : hooks.getSimTime()): readonly Person[] => {
     if (!hooks.isEnabled()) { shown.length = 0; return shown }
     hooks.begin()
+    const since = seconds - lastSeconds
+    if (!hasFolkStep || hooks.walkersStep() || !(since > 0 && since < STEP_AT_LEAST_S)) return step(view, seconds)
+    const t0 = performance.now()
+    warmNav(o.land, navWarm, view.eye[0], view.eye[2], since, DEVICE === 'phone' ? WARM_TILES_PHONE : WARM_TILES)
+    warmedBetween = true
+    const n = between.goOn(shown, since, o.taken)
+    for (let i = 0; i < n; i++) (shown[i] as { time?: number }).time = seconds
+    shown.length = emitDriversAndEjected(n, view.eye, seconds, hooks.getTraffic(), hooks.getLiving(), hooks.getEjectedDrivers())
+    peopleMs += (performance.now() - t0 - peopleMs) * 0.1
+    return shown
+  }
+
+  const step = (view: View, seconds: number): readonly Person[] => {
     const t0 = performance.now(), t = o.clock(), hour = o.hour(), rain = o.rain(), eye = view.eye, bodies = o.bodies()
     const settled = o.settled?.() ?? NOBODY_SETTLED
     const prevSeconds = lastSeconds
@@ -137,12 +158,15 @@ export function createPedSystem(
       let n = 0
       n = emitDriversAndEjected(n, eye, seconds, traffic, living, ejectedDrivers)
       shown.length = n
+      between.after(shown, 0, 0)
       peopleMs += (performance.now() - t0 - peopleMs) * 0.1
       return shown
     }
 
     flow.updateAwnings()
-    warmNav(o.land, navWarm, eye[0], eye[2], dt, DEVICE === 'phone' ? WARM_TILES_PHONE : WARM_TILES)
+    // (The frames between two steps have the time for it.)
+    if (warmedBetween) warmedBetween = false
+    else warmNav(o.land, navWarm, eye[0], eye[2], dt, DEVICE === 'phone' ? WARM_TILES_PHONE : WARM_TILES)
     const activeThreats = flow.syncPanicFlow(eye, t)
     const nowPerf = simTime
     const hp = hooks.getHornPulse()
@@ -240,6 +264,7 @@ export function createPedSystem(
     crowdStats.rainSheltered = frame.rainShelteredNow
 
     const { n, filmersNow, yellersNow } = poses.emit(frame, view, nearCars)
+    between.after(shown, n, dt)
     shown.length = emitDriversAndEjected(n, eye, seconds, traffic, living, ejectedDrivers)
     poses.finish(filmersNow, yellersNow)
     if (held.size > 600) for (const [seed, a] of held) if (seconds - a.at > 5) held.delete(seed)
@@ -250,7 +275,8 @@ export function createPedSystem(
   }
 
   const reset = () => {
-    lastSeconds = 0; lastFolkClock = 0; hasFolkStep = false
+    lastSeconds = 0; lastFolkClock = 0; hasFolkStep = false; warmedBetween = false
+    between.reset()
     poses.reset()
     watching.clear(); pedTable.clear(); held.clear()
     obstacles.reset(); pedGrid.clear()

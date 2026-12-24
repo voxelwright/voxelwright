@@ -1,6 +1,9 @@
 // Physical vehicle entry state machine (#1279):
 //   approach -> open -> [pull if occupied] -> enter -> [climb over to the wheel] -> driving -> [climb] -> exit -> close -> on foot
 //
+// The wheel is theirs when their hips are on the seat, not when the door is shut (#2590): from there `active` is false, the
+// car drives, and `settling` is the rest of it, drawn in the moving car.
+//
 // It goes by any door the car has (#2447): `CarWay` says which seat, and from which side. The right-hand side is the left
 // one as a mirror shows it: the same path, the same moments, the other hand and the other foot. Whoever takes the wheel
 // from the right gets in there and climbs over (`car-climb.ts`).
@@ -82,11 +85,13 @@ export const doorOpenRad = (door: { readonly length: number; readonly openRadian
   Math.min(door.openRadians ?? DOOR_OPEN_MAX_RAD, DOOR_OPEN_MAX_RAD, Math.max(1.1, DOOR_OPEN_MAX_RAD - (door.length - 11.5) * 0.07))
 /** Horizontal arrival tolerance to the driver-door anchor before starting `open` (cells). */
 export const DOOR_APPROACH_ARRIVE_CELLS = 2.8
-/** Approach run speed (cells/s; 3.6 m/s), easing down to walk speed near the door. */
-export const DOOR_APPROACH_RUN_SPEED = 36
-/** Approach walk speed during final deceleration into the doorway (cells/s; 1.6 m/s). */
-export const DOOR_APPROACH_WALK_SPEED = 16
-/** Distance from the door where the player eases from running to walking (cells). */
+/** Approach run speed (cells/s; 4.5 m/s): a run on foot, so nobody has to slow down for the car. */
+export const DOOR_APPROACH_RUN_SPEED = 45
+/** How fast they get up to it (cells/s, a second), as the motor on foot does. */
+const DOOR_APPROACH_QUICKENS = 250
+/** Speed as they reach for the handle (cells/s; 2.4 m/s): the last step is taken with the hand on its way (`swing`). */
+export const DOOR_APPROACH_WALK_SPEED = 24
+/** Distance from the door where the player eases from running to that (cells). */
 export const DOOR_APPROACH_SLOW_DIST = 11
 /** Exponential yaw turn rate during approach/alignment (1/s). */
 export const DOOR_APPROACH_TURN_RATE = 12
@@ -98,12 +103,23 @@ export const CAR_ENTRY_MAX_COMMITTED_SPEED = 55
 export const CAR_ENTRY_MAX_APPROACH_DIST = 95
 /** Hard timeout for `approach` so an obstructed vehicle can never soft-lock (seconds). */
 export const CAR_ENTRY_APPROACH_TIMEOUT_S = 4.5
-/** Phase durations (seconds) for the retimed clips from `style-c.chr` (`car_open`, `car_pull`, `car_enter`). */
-export const CAR_ENTRY_OPEN_DUR_S = 1.40
+/** Phase durations (seconds) for the whole takes from `style-c.chr`: `car_open` (1.37 s as recorded) and `car_enter` (1.77 s)
+ * play 1.5 times as fast, which still looks like a person (#2590). `car_pull` is shared with the driver who is pulled out. */
+export const CAR_ENTRY_OPEN_DUR_S = 0.92
 export const CAR_ENTRY_PULL_DUR_S = 1.79
-export const CAR_ENTRY_ENTER_DUR_S = 1.38
-/** How much faster somebody goes who has the other seat to climb over (all of it then takes 3 s), and who is in a hurry: a movement key, or the enter key again. */
-const CLIMBER_PACE = 1.28, HURRY_PACE = 2.5
+export const CAR_ENTRY_ENTER_DUR_S = 1.18
+/** Where in each take somebody who gets in begins: before it, the recorded person only stands, or shifts their weight. */
+export const CAR_ENTRY_OPEN_FROM = 0.06
+export const CAR_ENTRY_ENTER_FROM = 0.18
+/** How far through `enter` the hips are down on the seat: the car is theirs, and the door is on its way shut. */
+export const CAR_ENTRY_HANDOVER = 0.76
+/** The same of the climb from the other seat. */
+export const CLIMB_HANDOVER = 0.78
+/** How much faster somebody who climbs over goes from when they are down on the first seat, and how much faster than
+ * `CLIMB_SECONDS` the climb goes, on the way in and on the way out. */
+const CLIMBER_SETTLES = 1.7, CLIMBER_PACE = 1.6, CLIMBS_OUT_PACE = 1.28
+/** And whoever is in a hurry: a movement key, or the enter key again. */
+const HURRY_PACE = 1.3, HURRIES_OUT_PACE = 2.5
 /** Progress in `pull` when the seated driver joins the paired reach. */
 export const CAR_ENTRY_PULL_EJECT_FRAC = 0.21
 export const DRIVER_RISE_SECONDS = 1.06
@@ -210,6 +226,7 @@ export interface CarEntryAnchors {
   readonly hasDoor: boolean
   readonly cabinHeight: number
   readonly cabinHalfW: number
+  readonly cabinFloorOffset: number
 }
 
 export interface CarEntryTargetPose {
@@ -260,6 +277,7 @@ export interface CarEntryPose {
   readonly enclosed: boolean
   readonly cabinHeight?: number
   readonly cabinHalfW?: number
+  readonly cabinFloorOffset?: number
   readonly seatBlend: number
 }
 
@@ -274,6 +292,8 @@ export interface CarEntryStepInput {
   readonly moveMagnitude?: number
   /** True when a directional movement key was pressed fresh after entry started. */
   readonly freshMovePress?: boolean
+  /** The way asked for is straight on: they mean to drive off, and it never turns them back from the door. */
+  readonly onward?: boolean
   /** The enter key again: they hurry, from the door on. */
   readonly hurryPressed?: boolean
   /** Optional terrain height sampler `(x, z, refY) -> feetY` in world cells. */
@@ -407,6 +427,9 @@ function nlerpQuat(a: readonly number[], b: readonly number[], t: number): [numb
   return [x / l, y / l, z / l, w / l]
 }
 
+/** How far along a last step is (0 to 1) that began at `speed` times its own length and ends standing. */
+const comeToRest = (t: number, speed: number): number => t * t * (3 - 2 * t) + Math.min(3, speed) * t * (1 - t) ** 2
+
 /** How much of the way forward to the seat is gone as they pass the opening. */
 const SEAT_FORWARD_FIRST = 0.24
 
@@ -532,6 +555,7 @@ export function computeCarEntryAnchors(spec: CarEntryVehicleSpec, seat: CarSeat 
 
   const cabinHeight = spec.cabin ? +Math.max(8, spec.cabin.ceilY - spec.cabin.floorY).toFixed(2) : Math.max(9.5, sy * 0.72)
   const cabinHalfW = spec.cabin ? spec.cabin.halfW : Math.max(2.4, Math.min(4.2, wide * 0.22))
+  const cabinFloorOffset = spec.cabin ? +(spec.cabin.floorY - seatLocal[1]).toFixed(2) : 0
 
   return {
     seatLocal,
@@ -549,6 +573,7 @@ export function computeCarEntryAnchors(spec: CarEntryVehicleSpec, seat: CarSeat 
     hasDoor,
     cabinHeight,
     cabinHalfW,
+    cabinFloorOffset,
   }
 }
 
@@ -648,6 +673,8 @@ export function wayRoundDoor(
 
 export interface CarEntryController {
   readonly active: boolean
+  /** They have the car (`active` is over) and are still settling into the seat and pulling the door shut: how to draw them. `step` does it. */
+  readonly settling: CarEntryPose | null
   /** A door that was let go of is still swinging shut, whether or not anything is `active`: `step` does it. */
   readonly closing: boolean
   readonly phase: CarEntryPhase
@@ -670,7 +697,8 @@ export interface CarEntryController {
    * in the seat, who is pulled out there, and on what has only a driver's door.
    */
   sideFor(target: CarEntryTarget, feet: readonly [number, number, number]): CarSide
-  start(target: CarEntryTarget, startFeet: readonly [number, number, number], startYaw: number, way?: CarWay): boolean
+  /** `startSpeed`: how fast they come (cells a second). */
+  start(target: CarEntryTarget, startFeet: readonly [number, number, number], startYaw: number, way?: CarWay, startSpeed?: number): boolean
   /** Gets out of a seat. With no side given the driver goes by the one that is free, their own door first. */
   startExit(target: CarEntryTarget, groundAt: NonNullable<CarEntryStepInput['groundAt']>, way?: CarWay): boolean
   /**
@@ -704,6 +732,8 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
   let wakeWaitTime = 0
   let moveGraceCleared = false
   let hurried = false
+  /** The car is theirs, and the rest is only drawn. */
+  let handed = false
   let target: CarEntryTarget | null = null
   let anchors: CarEntryAnchors | null = null
   let doorAngle = 0
@@ -726,6 +756,8 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
   let curYaw = 0
   let arrivalYaw = 0
   const arrival: Point = [0, 0, 0]
+  /** How fast they go on their way to the door, and how fast they came up to it (cells a second). */
+  let curSpeed = 0, arrivalSpeed = 0
   let curStride = 0
   let curWalking = 0
   let curRunning = 0
@@ -784,6 +816,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
 
   const clearState = (abortReason: CarEntryAbortReason | null, keepClosingDoor: boolean): void => {
     releaseDriver()
+    const hadIt = handed
     const prevTarget = target
     const prevAngle = doorAngle
     if (prevTarget && anchors) {
@@ -806,6 +839,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     wakeRequested = false
     seated = undefined
     leavingCar = false
+    handed = false
     climbed = null
     curWalking = 0
     curRunning = 0
@@ -814,7 +848,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     grip = undefined
     steps = undefined
     climb = undefined
-    if (abortReason !== null) lastAbortReason = abortReason
+    if (abortReason !== null && !hadIt) lastAbortReason = abortReason
   }
 
   const worldBasis = (pose: CarEntryTargetPose, anc: CarEntryAnchors) => {
@@ -850,9 +884,10 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     return true
   }
 
-  const startPhase = (next: Exclude<CarEntryPhase, 'idle'>, duration: number): void => {
+  /** `from`: how much of it is left out at the start (0 to 1). */
+  const startPhase = (next: Exclude<CarEntryPhase, 'idle'>, duration: number, from = 0): void => {
     phase = next
-    phaseTime = 0
+    phaseTime = from * duration
     phaseDuration = duration
     wakeWaitTime = 0
   }
@@ -869,10 +904,10 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     if (anc.hasDoor) {
       arrivalYaw = curYaw
       arrival[0] = curAt[0]; arrival[2] = curAt[2]
-      startPhase('open', CAR_ENTRY_OPEN_DUR_S)
+      startPhase('open', CAR_ENTRY_OPEN_DUR_S, CAR_ENTRY_OPEN_FROM)
     } else {
       requestWake(t)
-      startPhase('enter', CAR_ENTRY_ENTER_DUR_S)
+      startPhase('enter', CAR_ENTRY_ENTER_DUR_S, CAR_ENTRY_ENTER_FROM)
     }
   }
 
@@ -894,6 +929,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
         enclosed: anc.enclosed,
         cabinHeight: anc.cabinHeight,
         cabinHalfW: anc.cabinHalfW,
+        cabinFloorOffset: anc.cabinFloorOffset,
         seatBlend: 0,
       }
     }
@@ -919,6 +955,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       enclosed: anc.enclosed,
       cabinHeight: anc.cabinHeight,
       cabinHalfW: anc.cabinHalfW,
+      cabinFloorOffset: anc.cabinFloorOffset,
       seatBlend,
     }
   }
@@ -954,9 +991,15 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     return !free(by) && free(other) ? other : by
   }
 
-  const start: CarEntryController['start'] = (nextTarget, startFeet, startYaw, way = {}) => {
+  /** Whoever has sat down is done: another way in or out begins from there, and the door shuts by itself. */
+  const idle = (): boolean => {
+    if (handed) clearState(null, true)
+    return phase === 'idle'
+  }
+
+  const start: CarEntryController['start'] = (nextTarget, startFeet, startYaw, way = {}, startSpeed = 0) => {
     // Re-pressing Enter while already entering is a strict no-op: never duplicate or reset mid-sequence.
-    if (phase !== 'idle') return false
+    if (!idle()) return false
     const sample = nextTarget.sample()
     if (!sample || !sample.alive) return false
     const wants = way.seat ?? 'driver'
@@ -1000,6 +1043,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     curAt[2] = startFeet[2]
     setSafeExterior(startFeet[0], startFeet[1], startFeet[2])
     curYaw = wrapAngle(startYaw)
+    arrivalSpeed = curSpeed = Number.isFinite(startSpeed) ? Math.max(0, Math.min(DOOR_APPROACH_RUN_SPEED, startSpeed)) : 0
     curStride = 0
     curWalking = 0
     curRunning = 0
@@ -1065,7 +1109,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
   }
 
   const startExit: CarEntryController['startExit'] = (next, groundAt, way = {}) => {
-    if (phase !== 'idle') return false
+    if (!idle()) return false
     const from = way.seat ?? 'driver', ways = waysOut(next.spec, from, way.side)
     if (from !== 'driver' && !seatsWithDoors(next.spec).includes(from)) return false
     let anc = computeCarEntryAnchors(next.spec, from, ways[0])
@@ -1100,6 +1144,13 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
   }
 
   const step: CarEntryController['step'] = (input) => {
+    const before = handed, told = advance(input)
+    // (Once it is theirs, nothing that becomes of the car or the body breaks off a way in.)
+    if (before) return { ...told, active: false, phase: 'idle', completed: false, aborted: null }
+    return handed ? { ...told, active: false, phase: 'idle', completed: true } : told
+  }
+
+  const advance: CarEntryController['step'] = (input) => {
     const dt = Number.isFinite(input.dt) && input.dt > 0 ? Math.min(0.1, input.dt) : 0
     stepClosingDoors(dt, input.walkerAt)
 
@@ -1118,6 +1169,14 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       return { active: false, phase: 'idle', completed: false, aborted: reason, doorOpenedNow: false, occupantEjectedNow: false }
     }
 
+    /** The door is shut and they sit: nothing is left to draw. */
+    const over = (): CarEntryStepResult => {
+      const first = !settledBefore
+      clearState(null, false)
+      return { active: false, phase: 'idle', completed: first, aborted: null, doorOpenedNow: false, occupantEjectedNow: false }
+    }
+    const settledBefore = handed
+
     // Universal interruption checks (every phase, including pull & enter: zero soft-locks!).
     if (input.playerDown) return abort('player_down', true)
     const sample = activeTarget.sample()
@@ -1128,14 +1187,14 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
 
     const leaving = leavingCar
     const maxSpeed = leaving ? EXIT_MAX_SPEED_CELLS_PER_S : phase === 'approach' ? CAR_ENTRY_MAX_TARGET_SPEED : CAR_ENTRY_MAX_COMMITTED_SPEED
-    if (sample.speed > maxSpeed) return abort('too_fast', true)
+    if (sample.speed > maxSpeed && !handed) return abort('too_fast', true)
 
     // Player cancellation & movement override during `approach` or `open`.
     const moveMag = input.moveMagnitude ?? 0
     if (moveMag < 0.15) moveGraceCleared = true
     if (phase === 'approach' || phase === 'open') {
       if (input.cancelPressed) return abort('cancel', true)
-      if (input.freshMovePress || ((moveGraceCleared || totalTime >= CAR_ENTRY_MOVE_GRACE_S) && moveMag > 0.25)) {
+      if (!input.onward && (input.freshMovePress || ((moveGraceCleared || totalTime >= CAR_ENTRY_MOVE_GRACE_S) && moveMag > 0.25))) {
         return abort('move_override', true)
       }
     }
@@ -1156,7 +1215,9 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     // Past turning back, somebody who pushes on goes faster and skips nothing. (Two people share the clock of a pull.)
     const pushes = input.freshMovePress || (moveGraceCleared && moveMag > 0.25)
     if (input.hurryPressed && phase !== 'approach' || pushes && (phase === 'enter' || phase === 'climb')) hurried = true
-    phaseTime += dt * (phase === 'approach' || phase === 'pull' ? 1 : hurried ? HURRY_PACE : climbs() ? CLIMBER_PACE : 1)
+    const pace = leaving ? hurried ? HURRIES_OUT_PACE : climbs() ? CLIMBS_OUT_PACE : 1
+      : (hurried && !handed ? HURRY_PACE : 1) * (phase === 'climb' ? CLIMBER_PACE : phase === 'enter' && climbs() && phaseTime > CAR_ENTRY_HANDOVER * phaseDuration ? CLIMBER_SETTLES : 1)
+    phaseTime += dt * (phase === 'approach' || phase === 'pull' ? 1 : pace)
 
     if (phase === 'approach') {
       const distToDoor = Math.hypot(doorWorld[0] - curAt[0], doorWorld[2] - curAt[2])
@@ -1168,6 +1229,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
         // Finish the last fraction of the step as the player reaches for the door.
         curWalking = 0
         curRunning = 0
+        arrivalSpeed = curPace
         curPace = 0
         beginCommittedEntry(activeTarget, anc)
         poseOut = buildPose(phase as Exclude<CarEntryPhase, 'idle'>, anc, undefined, 0)
@@ -1185,7 +1247,8 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       const toZ = (wp.isFinalDoor ? doorWorld[2] : wp.z) - curAt[2]
       const wpDist = Math.hypot(toX, toZ)
       const slowT = smoothstep(DOOR_APPROACH_ARRIVE_CELLS, DOOR_APPROACH_SLOW_DIST, distToDoor)
-      const targetSpeed = DOOR_APPROACH_WALK_SPEED + (DOOR_APPROACH_RUN_SPEED - DOOR_APPROACH_WALK_SPEED) * slowT
+      curSpeed = Math.min(curSpeed + DOOR_APPROACH_QUICKENS * dt, DOOR_APPROACH_RUN_SPEED)
+      const targetSpeed = Math.min(curSpeed, DOOR_APPROACH_WALK_SPEED + (DOOR_APPROACH_RUN_SPEED - DOOR_APPROACH_WALK_SPEED) * slowT)
       const stepDist = Math.min(wpDist, targetSpeed * dt)
       if (wpDist > 1e-4 && stepDist > 0) {
         const nextX = curAt[0] + (toX / wpDist) * stepDist
@@ -1216,6 +1279,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
         // Finish the last fraction of the step as the player reaches for the door.
         curWalking = 0
         curRunning = 0
+        arrivalSpeed = curPace
         curPace = 0
         beginCommittedEntry(activeTarget, anc)
       }
@@ -1274,8 +1338,8 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       return [x, groundY(x, z, doorY), z]
     }
     const swing = (fraction: number): boolean => {
-      const u = doorAngle / doorOpenRad(anc.door)
-      const weight = smoothstep(0.03, CAR_ENTRY_OPEN_DOOR_START, fraction) * (1 - smoothstep(CAR_ENTRY_OPEN_DOOR_END, 0.96, fraction))
+      const u = doorAngle / doorOpenRad(anc.door), begins = leaving ? 0 : CAR_ENTRY_OPEN_FROM
+      const weight = smoothstep(begins, CAR_ENTRY_OPEN_DOOR_START, fraction) * (1 - smoothstep(CAR_ENTRY_OPEN_DOOR_END, 0.96, fraction))
       const clear = smoothstep(0.69, 1, fraction)
       // Clear the inside edge of the glass as it swings behind the
       // paint. Keep the pivot behind the opening until the hand lets go.
@@ -1284,10 +1348,13 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       const reach = (4.75 - anc.door.outer[1]) * (1 - u) - 0.85 * u
       const x = tip[0] - basis.fx * back - basis.rx * reach
       const z = tip[2] - basis.fz * back - basis.rz * reach
-      const step = smoothstep(0, CAR_ENTRY_OPEN_DOOR_START, fraction)
-      const from = leaving ? doorWorld : arrival
-      const toX = from[0] + (x - from[0]) * step
-      const toZ = from[2] + (z - from[2]) * step
+      // The last of the way to the door is one with the reach for it: at the speed they came with, and down to none.
+      const reaches = CAR_ENTRY_OPEN_DOOR_START - begins
+      const step = smoothstep(begins, CAR_ENTRY_OPEN_DOOR_START, fraction)
+      const from = leaving ? doorWorld : arrival, left = Math.hypot(x - from[0], z - from[2])
+      const comes = leaving ? step : comeToRest(clamp01((fraction - begins) / reaches), arrivalSpeed * reaches * phaseDuration / Math.max(0.5, left))
+      const toX = from[0] + (x - from[0]) * comes
+      const toZ = from[2] + (z - from[2]) * comes
       const arc = 8 * clear * (1 - clear)
       const dstX = toX + (threshold[0] - toX) * clear - basis.fx * arc
       const dstZ = toZ + (threshold[2] - toZ) * clear - basis.fz * arc
@@ -1302,7 +1369,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       if (weight > 0) grip = { hand: near(), at: panelPoint(...anc.door.outer), weight }
       // Brace back on the right shoe. Clear the leading knee before the
       // free edge arrives, then step through on the left.
-      const plant = smoothstep(0, 0.13, fraction) * (1 - smoothstep(0.90, 1, fraction))
+      const plant = smoothstep(begins, begins + (leaving ? 0.13 : 0.17), fraction) * (1 - smoothstep(0.90, 1, fraction))
       const pivot = foot(threshold, -3.15, -Math.min(5.5, anc.door.length * 0.44))
       const brace = foot(doorWorld, -1.55, -1.2)
       steps = feet({
@@ -1311,7 +1378,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
           ? stride(foot(doorWorld, 1.75, -0.57), pivot, smoothstep(0.27, 0.48, fraction))
           : stride(pivot, foot(threshold, 1.5, -0.7), smoothstep(0.74, 0.97, fraction)),
         right: fraction < 0.33
-          ? stride(foot(doorWorld, -1.45, -0.15), brace, smoothstep(0.03, 0.26, fraction))
+          ? stride(foot(doorWorld, -1.45, -0.15), brace, smoothstep(begins, 0.26, fraction))
           : stride(brace, foot(threshold, -1.35, 0.1), smoothstep(0.49, 0.74, fraction)),
       })
       return true
@@ -1351,7 +1418,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
         if (seat === 'driver' && activeTarget.hasOccupant()) {
           startPhase('pull', CAR_ENTRY_PULL_DUR_S)
         } else {
-          startPhase('enter', CAR_ENTRY_ENTER_DUR_S)
+          startPhase('enter', CAR_ENTRY_ENTER_DUR_S, CAR_ENTRY_ENTER_FROM)
         }
       }
       poseOut = buildPose(phase as Exclude<CarEntryPhase, 'idle'>, anc, undefined, 0)
@@ -1428,6 +1495,21 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       return { active: true, phase, completed: false, aborted: null, doorOpenedNow: false, occupantEjectedNow }
     }
 
+    /** The wheel, or the seat, once their hips are on it. What is left of the way is `settling`. False: the car cannot be had. */
+    const takeSeat = (done: boolean): boolean => {
+      if (handed) return true
+      const result = (seated ?? activeTarget.completeMount)()
+      if (result === 'mounted') {
+        handed = true
+        // (Whoever takes the wheel is given a car with its doors shut. This one is still in a hand.)
+        activeTarget.setDoorAngle?.(doorAngle, anc.doorName)
+        return true
+      }
+      // `waiting`: they go on sitting down while the car wakes, and hold still at the end of it for a moment if they must.
+      if (done) wakeWaitTime += dt
+      return result !== 'failed' && wakeWaitTime <= CAR_ENTRY_WAKE_WAIT_S
+    }
+
     /** Sat between the two front seats, `u` of the way from the right one to the wheel. */
     const climbing = (u: number): CarEntryPose => {
       climbed = u
@@ -1451,14 +1533,9 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
         if (progress >= 1) startPhase('exit', EXIT_RISE_SECONDS)
         return { active: true, phase, completed: false, aborted: null, doorOpenedNow: false, occupantEjectedNow: false }
       }
+      if (progress >= CLIMB_HANDOVER && !takeSeat(progress >= 1)) return abort('wake_failed', false)
       if (progress >= 1) {
-        const result = (seated ?? activeTarget.completeMount)()
-        if (result === 'mounted') {
-          clearState(null, false)
-          return { active: false, phase: 'idle', completed: true, aborted: null, doorOpenedNow: false, occupantEjectedNow: false }
-        }
-        wakeWaitTime += dt
-        if (result === 'failed' || wakeWaitTime > CAR_ENTRY_WAKE_WAIT_S) return abort('wake_failed', false)
+        if (handed) return over()
         phaseTime = phaseDuration
       }
       poseOut = climbing(progress)
@@ -1505,27 +1582,16 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       return { active: true, phase, completed: false, aborted: null, doorOpenedNow, occupantEjectedNow: false }
     }
 
-    if (phaseTime >= phaseDuration) {
+    if (progress >= CAR_ENTRY_HANDOVER && !climbs() && !takeSeat(progress >= 1)) return abort('wake_failed', false)
+    if (progress >= 1) {
       doorAngle = 0
       activeTarget.setDoorAngle?.(0, anc.doorName)
-      if (phase === 'enter' && climbs()) {
+      if (climbs()) {
         startPhase('climb', CLIMB_SECONDS)
         poseOut = climbing(0)
         return { active: true, phase, completed: false, aborted: null, doorOpenedNow: false, occupantEjectedNow: false }
       }
-      const result = (seated ?? activeTarget.completeMount)()
-      if (result === 'mounted') {
-        clearState(null, false)
-        return { active: false, phase: 'idle', completed: true, aborted: null, doorOpenedNow: false, occupantEjectedNow: false }
-      }
-      if (result === 'failed') {
-        return abort('wake_failed', false)
-      }
-      // `waiting`: hold smoothly at the seated final frame briefly until the waking car lands.
-      wakeWaitTime += dt
-      if (wakeWaitTime > CAR_ENTRY_WAKE_WAIT_S) {
-        return abort('wake_failed', false)
-      }
+      if (handed) return over()
       phaseTime = phaseDuration
     }
 
@@ -1534,7 +1600,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
   }
 
   const cancel: CarEntryController['cancel'] = (reason = 'cancel') => {
-    if (phase === 'idle') return false
+    if (idle()) return false
     clearState(reason, true)
     return true
   }
@@ -1548,16 +1614,17 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
   }
 
   return {
-    get active() { return phase !== 'idle' },
-    get closing() { return closingDoors.length > 0 },
-    get phase() { return phase },
+    get active() { return phase !== 'idle' && !handed },
+    get settling() { return handed ? poseOut : null },
+    get closing() { return handed || closingDoors.length > 0 },
+    get phase() { return handed ? 'idle' : phase },
     get phaseTime() { return phaseTime },
     get phaseDuration() { return phaseDuration },
     get doorAngle() { return doorAngle },
     get targetId() { return target ? target.id : null },
     get lastAbortReason() { return lastAbortReason },
     get occupantEjected() { return occupantEjected },
-    get pose() { return poseOut },
+    get pose() { return handed ? null : poseOut },
     get safeExteriorAt() { return hasSafeExterior ? ([safeExterior[0], safeExterior[1], safeExterior[2]] as const) : null },
     get target() { return target },
     get anchors() { return anchors },

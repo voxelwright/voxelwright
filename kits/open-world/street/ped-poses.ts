@@ -244,6 +244,7 @@ export function createPedPoses(
       p.inCar = undefined
       p.cabinHeight = undefined
       p.cabinHalfW = undefined
+      p.cabinFloorOffset = undefined
       p.frame = undefined
       p.stride = ev.stride
       let walkingVal = frozen || pr.shockDown > 0.3 ? 0 : rtReact ? (actualSpeed > 2.0 ? 0.65 : 0) : ev.walking

@@ -1,15 +1,15 @@
 // The deferred sound of a place (#708, #1271): audio preferences, the lazy AudioContext and what it hears of the
-// world, the engine-sound setting and the radio tuners. No sound code is downloaded until `startSound()`.
+// world, and the radio tuners. No sound code is downloaded until `startSound()`.
 import { ON as BAY_ON, place } from '../../../../../engine/page/bay.ts'
 import { readPlaceAtmosphereExt } from '../../../../../engine/runtime/place-loader.ts'
 import type { Marcher } from '../../../../../engine/page/march.ts'
 import { createQuickRadioTuner, type QuickRadioTuner } from '../../../../../engine/page/radio-tuner.ts'
 import type { RadioPicker } from '../../../../../engine/page/radio-ui.ts'
-import type { EngineSound } from '../../../../../engine/page/realm-ui.ts'
 import { save } from '../../../../../engine/page/save.ts'
 import type { ProviderId } from '../../../../../engine/page/sound/radio.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from '../../../../../engine/page/sound/audio-prefs.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
+import { acousticsOf } from '../../../../../engine/page/sound/acoustics.ts'
 import type { PipelinesController, PipelinesDeps, SharedAudioOwner } from './pipelines.ts'
 
 export interface DeferredSoundContext {
@@ -38,13 +38,6 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
   void afterLoaderGone.then(() => { loaderGone = true })
 
   const vehicleAcoustics = query.get('acoustics') !== '0'
-  // Settings -> Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine.
-  // `?engines=sim` starts on Simulated for this visit; a choice made in Settings is kept.
-  const ENGINE_SOUNDS: readonly EngineSound[] = ['shared', 'sim']
-  const initialEngineSound: EngineSound = (() => {
-    if (query.get('engines') === 'sim') return 'sim'
-    try { return save.prefs.getItem('vw.engineSound') === 'sim' ? 'sim' : 'shared' } catch { return 'shared' }
-  })()
   const soundEnabled = query.get('sound') !== '0'
   const soundQuery = new URLSearchParams(query)
   if (podiumHost) soundQuery.set('radio_providers', 'fm')
@@ -69,19 +62,12 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
     silenceAudioFn: null,
   }
 
-  const setEngineSound = (m: EngineSound) => {
-    if (!ENGINE_SOUNDS.includes(m)) return
-    ctrl.engineSound = m
-    try { save.prefs.setItem('vw.engineSound', m) } catch { /* this visit only */ }
-    if (ctrl.soundVoice?.ai) ctrl.soundVoice.ai.simEngines = m === 'sim'
-  }
-
   const startSound = (): Promise<ReturnType<typeof rawHearingFn> | null> => {
     if (!soundEnabled) return Promise.resolve(null)
     if (audioOwner.soundPromise) return audioOwner.soundPromise
     audioOwner.soundPromise = Promise.all([import('../../../../../engine/page/sound/sound.ts'), import('../../../../../engine/page/sound/world.ts')])
       .then(async ([{ sound }, { hearing: rawHearing }]) => {
-        const voice = await sound({ vehicleAcoustics, simEngines: ctrl.engineSound === 'sim', audioPrefs })
+        const voice = await sound({ vehicleAcoustics, audioPrefs })
         voice.setVolume?.(audioPrefs)
         audioOwner.soundVoice = voice
         const silence = () => { voice.silence?.() }
@@ -110,9 +96,10 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
               return [p.x, 25, p.z] as const
             })
           : []
+        const acoustics = acousticsOf(core, deps.phone)
         const h = rawHearing(voice, {
-          // (Read live: on the arrival the sound starts behind the held loader, before the pillars that probe the room may be up.)
-          get acoustics() { return deps.getPillars()?.acoustics ?? null },
+          // The room the ears are in, off the world's own cells: the echo between the fronts, a tunnel's, a shop's (#2590).
+          acoustics,
           ground: core.ground_at,
           top: core.top_at,
           afoot: () => deps.getPlayHooks()?.me.on === true,
@@ -126,7 +113,7 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
             for (let i = 0; i < folk.length; i++) {
               const p = folk[i].at
               const dx = p[0] - at[0], dz = p[2] - at[2]
-              if (dx * dx + dz * dz <= 450 * 450) n++
+              if (dx * dx + dz * dz <= 220 * 220) n++
             }
             return n
           },
@@ -232,9 +219,6 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
   return {
     bind: (controller: PipelinesController) => { ctrl = controller },
     soundEnabled,
-    ENGINE_SOUNDS,
-    initialEngineSound,
-    setEngineSound,
     audio,
     audioOwner,
     startSound,

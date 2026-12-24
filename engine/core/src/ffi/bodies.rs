@@ -416,7 +416,7 @@ pub extern "C" fn bodies_last_pose_dt() -> f32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_pose_dt))
 }
 
-/// One render-only MOVES record, including its tag and payload length.
+/// One render-only DRAWN record, including its tag and payload length.
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_draw_moves() -> *const u32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().filter(|b| !b.draw_moves.is_empty()).map_or(std::ptr::null(), |b| b.draw_moves.as_ptr()))

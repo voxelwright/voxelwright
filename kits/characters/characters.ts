@@ -53,6 +53,7 @@ import { takesOf } from './character-takes.ts'
 import { motionWear } from './motion-wear.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
 import { getTextureCompressor } from '../../engine/page/tex-compress.ts'
+import { mipPicture, type MipPicture } from '../../engine/page/mip-pictures.ts'
 import { createComputePipelineAsync, createRenderPipeline, createRenderPipelineAsync } from '../../engine/page/pipeline-registry.ts'
 import { GI_PROBE_FACES, CHAR_SHADOW_WGSL, CHAR_GI_PROBE_WGSL, CHAR_COMPUTE_WGSL, CHAR_WGSL } from './characters-wgsl.ts'
 export { GI_PROBE_CONE_TAN, GI_PROBE_HEIGHT, GI_PROBE_FACES, CHAR_SHADOW_WGSL, CHAR_GI_PROBE_WGSL, CHAR_COMPUTE_WGSL, CHAR_WGSL } from './characters-wgsl.ts'
@@ -1514,55 +1515,7 @@ export function createCharacterRenderer(
     return shadowGroupCache.groups
   }
 
-  async function decodeMippedBitmaps(
-    bytes: Uint8Array<ArrayBuffer>,
-    mimeType: string,
-    maxSide: number,
-  ): Promise<{ width: number; height: number; bitmaps: ImageBitmap[] }> {
-    const raw = await createImageBitmap(new Blob([bytes], { type: mimeType || 'image/png' }), {
-      colorSpaceConversion: 'none',
-      premultiplyAlpha: 'none',
-    })
-    let full = raw
-    if (Number.isFinite(maxSide) && Math.max(raw.width, raw.height) > maxSide) {
-      const scale = maxSide / Math.max(raw.width, raw.height)
-      const w = Math.max(1, Math.round(raw.width * scale))
-      const h = Math.max(1, Math.round(raw.height * scale))
-      try {
-        full = await createImageBitmap(raw, {
-          resizeWidth: w,
-          resizeHeight: h,
-          resizeQuality: 'high',
-          colorSpaceConversion: 'none',
-          premultiplyAlpha: 'none',
-        })
-      } finally {
-        raw.close()
-      }
-    }
-    const bitmaps: ImageBitmap[] = [full]
-    try {
-      const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
-      for (let level = 1; level < mips; level++) {
-        const w = Math.max(1, full.width >> level)
-        const h = Math.max(1, full.height >> level)
-        const bmp = await createImageBitmap(full, {
-          resizeWidth: w,
-          resizeHeight: h,
-          resizeQuality: 'high',
-          colorSpaceConversion: 'none',
-          premultiplyAlpha: 'none',
-        })
-        bitmaps.push(bmp)
-      }
-      return { width: full.width, height: full.height, bitmaps }
-    } catch (e) {
-      for (const b of bitmaps) b.close()
-      throw e
-    }
-  }
-
-  function uploadMippedBitmaps(decoded: { width: number; height: number; bitmaps: ImageBitmap[] }, label: string, fmt: GPUTextureFormat): GPUTexture {
+  function uploadMippedBitmaps(decoded: MipPicture, label: string, fmt: GPUTextureFormat): GPUTexture {
     const srgb = fmt === 'rgba8unorm-srgb'
     const compressor = getTextureCompressor(device)
     const spec = compressor.choose(decoded.width, decoded.height, srgb, srgb ? 'albedo' : 'detail')
@@ -1737,7 +1690,7 @@ export function createCharacterRenderer(
         // its folds and gloss at half of it: fifteen maps would otherwise cost five times a painted pack's (#2498).
         // What is worn under something else shows a collar's worth of itself, and takes half of either.
         const side = texCap / (asset.materials.length > 1 && !spec.srgb ? 2 : 1) / (spec.under ? 2 : 1)
-        const dec = await decodeMippedBitmaps(img.bytes, img.mimeType, side)
+        const dec = await mipPicture({ bytes: img.bytes, mimeType: img.mimeType, maxSide: side })
         try {
           const tex = uploadMippedBitmaps(dec, `char-tex-${id}-${spec.imgIdx}`, spec.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm')
           createdTextures.push(tex)
@@ -2092,6 +2045,8 @@ export function createCharacterRenderer(
     return res.arrayBuffer()
   })
 
+  /** What a frame spends on clips somebody may want later (ms). */
+  const LEND_MS = 0.6
   function stepBorrow(): void {
     motion.step(playerAvatarId ? models.get(playerAvatarId) : undefined, models.get(SF_PLAYER_SKIN)?.asset)
     if (!residentRoster.length && !specialistRoster.size && models.size <= 1) {
@@ -2099,7 +2054,7 @@ export function createCharacterRenderer(
       const bones = playerAvatarId && playerAvatarId !== SF_PLAYER_SKIN && models.get(playerAvatarId)?.asset.bones
       if (!bones || bones.hips < 0 || bones.leftFoot < 0 || bones.rightFoot < 0) return
     }
-    lastError = stepLoans({ models, player: playerAvatarId, donorSlugs: donorSlugs(), loading, failed: failedDonors, load }) ?? lastError
+    lastError = stepLoans({ models, player: playerAvatarId, donorSlugs: donorSlugs(), loading, failed: failedDonors, load, sliceMs: LEND_MS }) ?? lastError
   }
 
   /**

@@ -120,3 +120,11 @@ test('composition roots keep live GPU clock, pipelines.nearLevels, and no eager 
     )
   }
 })
+
+// A hook nobody calls is how every mark on the world was gone from December to #2590: the game's own files ask for them.
+test('shots, rockets, blasts, tyres and a reset mark the world directly', () => {
+  for (const [file, calls] of [['combat-spells.ts', ['bullet', 'rocket', 'blast', 'laser', 'warm']], ['physics-bridge.ts', ['blast']], ['racing-boot.ts', ['rubber']], ['tier2.ts', ['clear']]]) {
+    const text = read(join(mainDir, file))
+    for (const c of calls) assert.ok(text.includes(`worldMarks(march).${c}(`), `${file} must call worldMarks(march).${c}(...)`)
+  }
+})

@@ -4,7 +4,7 @@ import type { HuskPlanned } from '../husk-car.ts'
 import type { VehicleDamageBridge } from '../vehicle-damage-bridge.ts'
 import type { PanelSpringState } from '../vehicle-damage-panels.ts'
 import type { DetachedWheelTracker } from '../vehicle-damage-wheels.ts'
-import type { SculptedPaneGeometry } from '../vehicle-damage-glass.ts'
+import type { SculptedPaneGeometry } from '../sculpted-car-measure.ts'
 import {
   SCULPTED_LOD_COUNT,
   type SculptedDecodedBatch,
@@ -105,6 +105,8 @@ export interface SculptedModelSlot {
   readonly hiStream: SculptedHiStreamTracker
   vlodMode: boolean
   hiSeq: number
+  /** The newest base load: an older one, or one evicted since, publishes nothing. */
+  baseSeq: number
   hiError: string | null
   hiPinned: boolean
   allowEvict: boolean

@@ -978,7 +978,6 @@ try {
     pacing: { governor: { pinned: false, pin: noop, unpin: noop } }, graphics, engineGraphics: {},
     windowEffectSetting: { modes: ['off'], get: () => 'off', set: noop }, getWindowEffect: () => 'off', setWindowEffect: noop,
     onSettingsOpenChanged: noop, shooterApi: { experimentalTools: false, setExperimentalTools: noop, combatHitmarkers: false, setCombatHitmarkers: noop },
-    engineSounds: ['off'], getEngineSound: () => 'off', setEngineSound: noop,
     audio: { get: () => ({ master: 1, sfx: 1, engine: 1, voice: 1, radio: 1, music: 1, muted: false }), set: () => ({}), subscribe: () => noop },
     soundEnabled: false, getSoundVoice: () => null, getEars: () => null, openRadioPicker: noop,
     podiumHost: false, agreed: () => false, grid: [16, 16, 16], nearMain: async () => true,
