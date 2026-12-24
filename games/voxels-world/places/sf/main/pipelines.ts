@@ -78,7 +78,7 @@ import {
 
 import { createDeferredSound } from './deferred-sound.ts'
 import { buildWithLatestOptions, createLazyPasses } from './lazy-passes.ts'
-import type { LazyTrace } from './lazy-owner.ts'
+import { createLazyOwner, type LazyTrace } from './lazy-owner.ts'
 import { createFirst5mPrewarm } from './pipeline-prewarm.ts'
 import { createSecondaryWarmup, type WarmupContext } from './pipeline-warmup.ts'
 
@@ -668,24 +668,23 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   const treeMeshWanted = !stageWorkbench && !getPodiumActive() && BAY_ON && query.get('treeMesh') === '1'
   let streetTreeWorker: Worker | null = null
-  let streetTreesOpening: Promise<void> | null = null
-  /** Surveyed SF street trees, palms, and stems (#2647), strictly opt-in behind `?treeMesh=1` until A9 look gate passes. */
-  const ensureStreetTrees = (): Promise<void> => {
-    if (destroyed || !treeMeshWanted || ctrl.streetTreeView) return Promise.resolve()
-    return (streetTreesOpening ??= (async () => {
-      try {
+  const streetTreesOwner = createLazyOwner<true, { readonly trees: StreetTrees; readonly view: StreetTreeView }>(
+    'streetTrees',
+    {
+      wanted: () => (treeMeshWanted ? true : null),
+      installed: () => (ctrl.streetTreeView ? true : null),
+      async create() {
         const [{ StreetTrees: StreetTreesCtor }, { createStreetTreeView }] = await Promise.all([
           import('../../../../../engine/page/street-trees.ts'),
           import('../../../../../engine/page/street-tree-view.ts'),
         ])
-        if (destroyed || isStopped()) return
         const treeTier = phone ? 'phone' : 'desktop'
         const view = await createStreetTreeView(device, gpu.sceneFormat, { tier: treeTier })
-        if (destroyed || isStopped()) {
-          view.destroy()
-          return
-        }
-        if (!ctrl.streetTrees) ctrl.streetTrees = new StreetTreesCtor(treeTier)
+        return { trees: new StreetTreesCtor(treeTier), view }
+      },
+      install({ trees, view }) {
+        ctrl.streetTrees = trees
+        ctrl.streetTreeView = view
         if (!streetTreeWorker && typeof Worker === 'function') {
           const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
           const tierQuery = tier ? `&tier=${tier}` : ''
@@ -693,13 +692,19 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           w.onerror = (e) => { e.preventDefault?.() }
           streetTreeWorker = w
         }
-        ctrl.streetTreeView = view
-      } catch (err) {
-        streetTreesOpening = null
-        console.warn('streetTreeView init failed:', err)
-      }
-    })())
-  }
+      },
+      dispose({ view }) {
+        view.destroy()
+      },
+      failed(err) {
+        console.warn('streetTreeView lazy init failed:', err)
+      },
+    },
+    () => destroyed,
+    deps.getLost,
+  )
+  /** Surveyed SF street trees, palms, and stems (#2647), strictly opt-in behind `?treeMesh=1` until A9 look gate passes. */
+  const ensureStreetTrees = streetTreesOwner.ensure
 
   const resetGi = () => {
     ctrl.giNeedsReset = true
