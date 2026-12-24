@@ -377,11 +377,13 @@ export function nightWeight(day: number): number {
 /**
  * Style C street lamps at full night, against today's power. Round 4: at 1.85 the pool on the crossing (Ally, Wave 6A) was
  * 66 against the unlit pale wall's 70 and a cool R/B 0.95, because the road's indigo lift under it outweighed the lamp.
+ * #2591: 3.8 burnt the pools out orange on Clay St. The fill around them is dimmer and less blue now, so 1.7 reads as a lamp.
  */
 export const STREET_LAMP_GAIN = 1.7
 /**
  * Style C street lamp colour at full night (sodium amber), in place of today's (1, 0.78, 0.48). Under the indigo night lift
  * today's colour left the lamp pool on the crossing a cool grey (R/B 0.98); the plates' lamp pools are warm (NR-01 1.21, NR-02 1.37).
+ * #2591: a paler amber than round 4's (1, 0.5, 0.15), which turned every lit wall and kerb the same orange.
  */
 export const STREET_LAMP_TINT = [1.0, 0.66, 0.36] as const
 /**
