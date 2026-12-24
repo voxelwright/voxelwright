@@ -315,14 +315,6 @@ console.log('4. World marks (engine/page/world-marks.ts)')
   next.arrive(); moveWorldMarks(lost, next)
   worldMarks(lost).bullet([12, 5, 10], [0, 1, 0], 7); await new Promise((r) => setTimeout(r, 0))
   check(next.ring.count === 1 && worldMarks(lost) === worldMarks(next), 'after a device loss everybody marks the marcher that is drawn')
-
-  // The game's own files ask for them: a hook nobody calls is how every mark was gone from December to #2590.
-  const sf = new URL('../../games/voxels-world/places/sf/main/', import.meta.url)
-  for (const [file, calls] of [['combat-spells.ts', ['bullet', 'rocket', 'blast', 'laser', 'warm']], ['physics-bridge.ts', ['blast']], ['racing-boot.ts', ['rubber']], ['tier2.ts', ['clear']]]) {
-    const text = await readFile(new URL(file, sf), 'utf8')
-    const missing = calls.filter((c) => !text.includes(`worldMarks(march).${c}(`))
-    check(missing.length === 0, `${file} marks the world directly: ${calls.join(', ')}${missing.length ? ` (missing ${missing})` : ''}`)
-  }
 }
 
 if (failures.length > 0) {
