@@ -959,6 +959,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       ads: readyAim,
       dt: dt * rate,
       hasSkinnedPlayer: hasSkinned,
+      reload: act?.reloading ? act.reloadProgress : undefined,
     })
     if (!curTool || !act) {
       weaponEquipTool = null
