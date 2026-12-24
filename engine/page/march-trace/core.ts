@@ -5,12 +5,64 @@ import { FOLIAGE_WARP_MAX_XZ, FOLIAGE_WARP_MAX_Y } from '../wind-field-wgsl.ts'
 import { DISPLAY_PANE } from '../storefront-layout.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 
+/** The tree veil's (tree-veil.ts, #2647) texel in 10 cm cells, and what is added to a cell's height so it fits a u16. */
+export const VEIL_TEXEL_CELLS = 10
+export const VEIL_Y_BIAS = 32768
+/** A kind is leaves a mesh may stand for: LEAVES (13) without bit 128, which is an awning's cloth. */
+export const VEIL_KIND_MASK = 143
+export const VEIL_KIND = 13
+
+/**
+ * Whether a mesh stands for leaves in a cell, from `treeVeilTex` and `tp.veil` (origin xz in texels, side, how far a look
+ * may pass leaves). For looks from the eye alone. The caller asks `t < f32(tp.veil.w)` first, which is false everywhere
+ * while no veil is up, so these are then never run. `cell` counts from the world's corner in cells of box `L`.
+ */
+const TREE_VEIL_WGSL = /* wgsl */ `
+// A 10 cm cell is ROAD_UNIT (a power of two) of the finest cells: the shift between them.
+const VEIL_FINE = countTrailingZeros(u32(ROAD_UNIT));
+// The foot and top (biased 10 cm cells) of the leaves veiled over a cell's middle; a top of -1 where there are none.
+fn veilSpan(cell: vec2i, L: u32) -> vec2i {
+  let mid = ((cell << vec2u(L)) + vec2i((1 << L) >> 1u)) >> vec2u(VEIL_FINE);
+  let texel = select(mid, mid - ${VEIL_TEXEL_CELLS - 1}, mid < vec2i(0)) / ${VEIL_TEXEL_CELLS};
+  let from0 = texel - tp.veil.xy;
+  var span = vec2i(0, -1);
+  if (all(from0 >= vec2i(0)) && all(from0 < vec2i(tp.veil.z))) {
+    let turn = texel % vec2i(tp.veil.z);
+    let held = vec2i(textureLoad(treeVeilTex, select(turn, turn + tp.veil.z, turn < vec2i(0)), 0).rg);
+    if (held.y != 0) { span = held; }
+  }
+  return span;
+}
+fn veiled(cell: vec3i, L: u32) -> bool {
+  let span = veilSpan(cell.xz, L);
+  let low = ((cell.y << L) >> VEIL_FINE) + ${VEIL_Y_BIAS};
+  return low <= span.y && low + max((1 << L) >> VEIL_FINE, 1) > span.x;
+}
+// How much of the 4 x 4 x 4 cells from \`low\` is veiled: 0 none, 1 some, 2 all. In the two finest boxes they lie over
+// two texels each way at most, so their corners tell; in coarser ones they may lie over more, and are never called all.
+fn veilBrick(low: vec3i, L: u32) -> u32 {
+  let size = max((1 << L) >> VEIL_FINE, 1);
+  let y0 = ((low.y << L) >> VEIL_FINE) + ${VEIL_Y_BIAS};
+  let y1 = (((low.y + 3) << L) >> VEIL_FINE) + ${VEIL_Y_BIAS};
+  var some = false;
+  var whole = L <= 1u;
+  for (var i = 0; i < 4; i++) {
+    let span = veilSpan(low.xz + vec2i(i & 1, i >> 1u) * 3, L);
+    some = some || (y0 <= span.y && y1 + size > span.x);
+    whole = whole && y1 <= span.y && y0 + size > span.x;
+  }
+  return select(u32(some), 2u, whole);
+}
+`
+
 /**
  * The one walk through the world's cells, `march()`, for Pass 1 (`cs_vis`) and the sun's maps. A sun line asks it by
  * `trace()` and is done. A look from the eye (vis.ts `tracePixel`) calls it once a leg, in one loop: what it meets may
  * be fine cells to look into, ground the far model draws, or glass to look through, and the next leg goes on from there.
  */
-export function marchTraceCoreWgsl(world: World, deps: TraceCodeDeps, withFarModel: boolean, withThrough: boolean, withWindFoliage = false): string {
+export function marchTraceCoreWgsl(world: World, deps: TraceCodeDeps, withFarModel: boolean, withThrough: boolean, withWindFoliage = false, veilLeaves = false): string {
+  // A line through everything (a sun map's) must meet the whole crown, whoever asks.
+  if (veilLeaves && withThrough) throw new Error('only a look from the eye may pass veiled leaves')
   const fine = fineCellWgsl(deps.TRIES)
   const windFoliageHelpers = withWindFoliage ? /* wgsl */ `
 var<private> hitFoliageMeta: f32 = 0.0;
@@ -182,7 +234,7 @@ fn traceFoliageBrick(
   return res;
 }
 ` : ''
-  return /* wgsl */ `${windFoliageHelpers}
+  return /* wgsl */ `${veilLeaves ? TREE_VEIL_WGSL : ''}${windFoliageHelpers}
 ${withFarModel ? `
 ${deps.HANDOVER}
 ${deps.EDITED('looks.edits')}
@@ -475,7 +527,9 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         let toward = vec3i(sign(rd));
         let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
         let enter = max(m.near.x, max(m.near.y, m.near.z));
-        ${withWindFoliage ? `let isFoliageBrick = USE_FOLIAGE_WARP && L == 0u && !through && !plain && (g.flags & 16u) == 0u && windU.foliageParams.x > 0.01 && t < windU.foliageParams.y && (info & 15u) == 13u && width <= 2.5;
+        ${withWindFoliage ? `let isFoliageBrick = USE_FOLIAGE_WARP && L == 0u && !through && !plain && (g.flags & 16u) == 0u && windU.foliageParams.x > 0.01 && t < windU.foliageParams.y && (info & 15u) == 13u && width <= 2.5${veilLeaves ? `
+          // Under the veil the plain walk below takes a brick cell by cell, and steps over one that is all leaves.
+          && !(t < f32(tp.veil.w) && veilBrick(kLeaf * 4 + reachOf(L).cells, L) != 0u)` : ''};
         if (isFoliageBrick) {
           let isUni = (info & UNIFORM) != 0u;
           var bEnter = max(enter, t);
@@ -531,7 +585,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             let lcc = vec3u(cell) & vec3u(3u);
             let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
             let full = has(leafLo, leafHi, lbit);
-            if (full && !through) { leaf = node; leafBit = lbit; kind = 0x10000u; break; }
+            if (full && !through${veilLeaves ? ` && !(t < f32(tp.veil.w) && veiled(cell + reachOf(L).cells, L) && (pagedKind(node, lbit) & ${VEIL_KIND_MASK}u) == ${VEIL_KIND}u)` : ''}) { leaf = node; leafBit = lbit; kind = 0x10000u; break; }
             if (side.x <= side.y && side.x <= side.z) {
               t = side.x; side.x += each.x; cell.x += toward.x; faces = 1u;
             } else if (side.y <= side.z) {
@@ -551,7 +605,18 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         }
       }
     }
-    if (kind != 0u && !through) {
+    ${veilLeaves ? `// A whole node of leaves (a brick's own cells were asked about above, where \`kind\` holds no material yet) that a
+    // mesh stands for is air, a brick at a time where the brick is all under the veil, else a cell at a time.
+    if (t < f32(tp.veil.w) && (kind & ${VEIL_KIND_MASK}u) == ${VEIL_KIND}u) {
+      let at = c + reachOf(L).cells;
+      if (veiled(at, L)) {
+        let whole = veilBrick(at & vec3i(-4), L) == 2u;
+        kind = 0u;
+        size = select(1, 4, whole);
+        low = select(c, c & vec3i(-4), whole);
+      }
+    }
+    ` : ''}if (kind != 0u && !through) {
       hit.t = t;
       hit.kind = kind & 0xffffu;
       hit.cell = cell;

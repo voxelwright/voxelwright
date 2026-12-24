@@ -54,6 +54,16 @@ export const NIGHT_SURFACE_WGSL = /* wgsl */ `
 // combines a narrow view-aligned wet-film mirror ribbon with a tight damp-asphalt sheen bed and soft-shoulder saturation
 // so twin headlights stay crisp and separated at 16 m without clipping into a merged white bar.
 // Strictly 0 on dry roads (wet == 0) and scales super-linearly from damp to soaked so daylight & dry roads stay untouched.
+// The frame it stretches in comes from the face (#2648): back is the mirrored look, side the level direction the ribbon is
+// narrow across. On the ground that draws it down the road toward the eye; on an upright face, down the wall.
+fn wetSheenBack(rd: vec3f, n: vec3f) -> vec3f {
+  let flat = n.xz * inverseSqrt(max(dot(n.xz, n.xz), 1e-6));
+  return reflect(rd, select(vec3f(0.0, 1.0, 0.0), vec3f(flat.x, 0.0, flat.y), abs(n.y) < 0.5));
+}
+fn wetSheenSide(rd: vec3f, n: vec3f) -> vec2f {
+  let flat = n.xz * inverseSqrt(max(dot(n.xz, n.xz), 1e-6));
+  return select(normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0)), vec2f(flat.y, -flat.x), abs(n.y) < 0.5);
+}
 fn wetLightSheen(back: vec3f, side: vec2f, L: vec3f, ndh: f32, wet: f32) -> f32 {
   let off = back - L;
   let across = dot(off.xz, side);

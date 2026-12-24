@@ -19,6 +19,7 @@ import { CLUSTER_GOBO_WGSL, DYNAMIC_SHADOW_WGSL, FOLIAGE_SHADE_WGSL, GROUND_TRAI
 import { BRICK_SURFACE_SHADE_WGSL, brickSurfaceBindings } from './brick-surface-wgsl.ts'
 import { DEFERRED_SURFACE_MATERIAL } from './deferred-surface-material.ts'
 import { SURFACE_CLASS_WGSL } from './material/surface-class.ts'
+import { WALL_RAIN_WGSL } from './material/wall-rain.ts'
 import { directionalMipLookupWgsl } from './paged-cascade-mips-wgsl.ts'
 import { FOLIAGE_META_PACK_WGSL } from './wind-field-wgsl.ts'
 import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
@@ -191,6 +192,7 @@ fn screenOf(at: vec3f) -> vec4f {
 ${treeCommonWgsl(world)}
 ${directionalMipLookupWgsl('pool')}\n${DEFERRED_SURFACE_MATERIAL}
 ${SURFACE_CLASS_WGSL}
+${WALL_RAIN_WGSL}
 // (#704) Shading asked up to 16 cells round a wall's and up to 38 round a step's, each from the top of the tree: 13
 // reads in six hops a cell, when all of them lie in one or two blocks of sixteen. \`solidNear\` keeps the walk as far
 // as the block (its sector's entry and its mid node) and asks again only when a cell is in another: \`solidAt\`'s
