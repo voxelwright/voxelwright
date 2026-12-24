@@ -63,6 +63,15 @@ seconds and kilograms.
   Hull pairs keep their face support during car-to-car knocks. `living_repair` rebuilds contact points, restores
   the hull from the surviving cells, and backs the car clear of any wall the restored face would penetrate.
 
+- **A car along a street's front (#2590).** `wall_face` reads 0.4 m round a point, so by itself every pilaster, door jamb and
+  house's end is a wall across the car's way. `Front` (`vehicle.rs`) looks out level from the car to what is near each touch,
+  lays one line through it, and turns the touches on what stands out of that line by up to 0.7 m (`FRONT_RELIEF`) to the way
+  out of the line; what stands out further keeps its own face. Along a wall higher than its middle a car scrapes at under 50
+  degrees and breaks nothing (`SCRAPE_SIN`; a lower one gives way from 30, `GLANCE_SIN`, or the car goes over it). A wheel whose
+  hub is in the wall stands on the road beside it (`BESIDE`). A blast shoves a car that was told its weight by that weight and
+  the side it turns to it (`BLAST_ON_CARS`). `bodies/tests/knocks.rs` holds all of it, `walls_table` there prints speeds by angle,
+  and `node engine/test/crash-lab.mjs` drives the launch cars into the real Clay St.
+
 - **Units.** A cell is 10 cm; times are seconds. `G = 98.0` cells/s² and `STEP = 1/120` s in
   `engine/core/src/bodies/`. A cell is a litre, and `weighs` in `engine/core/src/kinds.rs` is its mass against
   water, so masses are kilograms (a steel cell 7.8 kg). Inertia is kg·cell², impulses kg·cells/s.

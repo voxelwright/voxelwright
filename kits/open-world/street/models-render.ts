@@ -782,7 +782,7 @@ export function createModelsRender(
     const simTime = hooks.getSimTime()
     if (!exact && c.kind === 'parked' && vehicles.hasFlag(c, VF_HAS_GROUND) && c.settledAt !== undefined && simTime - c.settledAt < 0.5 && !graph.changedNear(c.x, c.z)) return
     const st = stanceOf(c.model)
-    const fx = Math.cos(c.heading), fz = Math.sin(c.heading)
+    const at = vehicles.face(c), fx = vehicles.faceX[at], fz = vehicles.faceZ[at]
     const cr = c.road ?? null
     const cAlt = c.road && c.s !== undefined
       ? (c.next && c.s > c.road.len - 40 ? c.next : c.prev && c.s < 40 ? c.prev : null)
@@ -916,8 +916,7 @@ export function createModelsRender(
     if (nearEnough(d, maxDraw, was) && (!isMoving || (nearEnough(dFlat, TRAFFIC_DRAWN, was) && hasGroundOk(c))) && (!thing || landing)) {
       const dx = c.x - view.eye[0], dy = c.y - view.eye[1], dz = c.z - view.eye[2]
       const ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
-      const side = Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead)
-      if (ahead > -c.model.long && side < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long) {
+      if (ahead > -c.model.long && Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead) < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long) {
         visible = true
       }
     }

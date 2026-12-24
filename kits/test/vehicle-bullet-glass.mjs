@@ -35,6 +35,7 @@ import { streetShotLander } from '../open-world/street/street-shot.ts'
 import { fillSculptedRig, SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS, sculptedVisiblePartRanges } from '../../engine/page/sculpted-car-rig.ts'
 import { SCULPTED_CAR_COLOR_WGSL } from '../../engine/page/sculpted-car-shader.ts'
 import * as glassDmg from '../../engine/page/vehicle-damage-glass.ts'
+import { extractSculptedPaneGeometry, measureSculpted } from '../../engine/page/sculpted-car-measure.ts'
 import { VEHICLE_DAMAGE_WGSL } from '../../engine/page/vehicle-damage-wgsl.ts'
 import { SCULPTED_PANEL_INDEX } from '../../engine/page/vehicle-damage-map.ts'
 
@@ -235,7 +236,7 @@ const decoded = await decodeSculptedGlb(buildSculptedSixPaneGlb(), {
   tierKind: 'hero',
   strictRig: false,
 })
-const paneGeom = glassDmg.extractSculptedPaneGeometry(decoded)
+const paneGeom = extractSculptedPaneGeometry(decoded)
 
 for (const paneSpec of glassDmg.SCULPTED_GLASS_PANES) {
   const expectedType = paneSpec.paneId === SCULPTED_PANE_ID.WINDSHIELD ? 'laminated' : 'tempered'
@@ -256,7 +257,7 @@ const decodedUnlabelled = await decodeSculptedGlb(buildSculptedSixPaneGlb({ omit
   tierKind: 'hero',
   strictRig: false,
 })
-const unlabelledGeom = glassDmg.extractSculptedPaneGeometry(decodedUnlabelled)
+const unlabelledGeom = extractSculptedPaneGeometry(decodedUnlabelled)
 assert.equal(unlabelledGeom.byPaneId[SCULPTED_PANE_ID.WINDSHIELD]?.glassType, 'laminated', 'unlabelled front pane derived as laminated')
 assert.equal(unlabelledGeom.byPaneId[SCULPTED_PANE_ID.WINDSHIELD]?.glassTypeSource, 'geometry', 'unlabelled front pane reports geometry source')
 for (const temperedId of [
@@ -367,7 +368,7 @@ await review('mixed package: unlabelled panes beside an authored windscreen are 
     tierKind: 'hero',
     strictRig: false,
   })
-  const mixedGeom = glassDmg.extractSculptedPaneGeometry(decodedMixed)
+  const mixedGeom = extractSculptedPaneGeometry(decodedMixed)
   assert.equal(mixedGeom.byPaneId[SCULPTED_PANE_ID.WINDSHIELD]?.glassTypeSource, 'pane-role', 'authored windscreen keeps its pane-role source')
   assert.equal(mixedGeom.byPaneId[SCULPTED_PANE_ID.BACKLIGHT]?.glassTypeSource, 'geometry', 'unlabelled Backlight beside it is inferred')
   const d = shootRearAt(mixedGeom, decodedMixed)
@@ -378,7 +379,7 @@ await review('labelled package: tagging leaves its draw ranges and bounds unchan
   const fresh = await decodeSculptedGlb(buildSculptedSixPaneGlb(), { materials: VALOR_DUELIST_MANIFEST.materials, tierKind: 'hero', strictRig: false })
   const before = JSON.stringify(fresh.batches.map((b) => b.partRanges))
   const idxBefore = Array.from(fresh.indices)
-  const geom = glassDmg.extractSculptedPaneGeometry(fresh)
+  const geom = extractSculptedPaneGeometry(fresh)
   assert.equal(JSON.stringify(fresh.batches.map((b) => b.partRanges)), before, 'labelled ranges untouched')
   assert.deepEqual(Array.from(fresh.indices), idxBefore, 'labelled indices untouched')
   assert.deepEqual(geom.byPaneId[SCULPTED_PANE_ID.BACKLIGHT].minMeters, paneGeom.byPaneId[SCULPTED_PANE_ID.BACKLIGHT].minMeters, 'labelled bounds unchanged')
@@ -705,7 +706,7 @@ await review('a rear-door pane shot through the hooks bursts shards and plays th
 
 // ── 2f. Steel in front of a pane stops the round (#2266 review 2, blocker 2) ──
 const skinned = await decodeSculptedGlb(buildSculptedSixPaneGlb({ doorSkins: true }), { materials: VALOR_DUELIST_MANIFEST.materials, tierKind: 'hero', strictRig: false })
-const skinnedGeom = glassDmg.extractSculptedPaneGeometry(skinned)
+const skinnedGeom = extractSculptedPaneGeometry(skinned)
 await review('a shot entering the lower left door does not break the opposite window', () => {
   const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
   const fr = skinnedGeom.byPaneId[SCULPTED_PANE_ID.DOOR_FR].centerMeters
@@ -744,7 +745,7 @@ await review('a VLOD base upload fills slot pane geometry and a windscreen hit l
   const device = {
     createBuffer: ({ size }) => stubBuffer(size),
     createTexture: () => ({ createView: () => ({}), destroy() {} }),
-    queue: { writeTexture() {} },
+    queue: { writeBuffer() {}, writeTexture() {}, submit() {}, onSubmittedWorkDone: async () => {} },
   }
   const l1 = await decodeSculptedGlb(buildSculptedSixPaneGlb(), { materials: VALOR_DUELIST_MANIFEST.materials, tierKind: 'traffic', strictRig: false })
   const vlod = {
@@ -760,7 +761,7 @@ await review('a VLOD base upload fills slot pane geometry and a windscreen hit l
     }],
   }
   const slot = { id: 'stub', manifest: VALOR_DUELIST_MANIFEST, tiers: [null, null, null, null, null], paneGeometry: null }
-  createTierStorage(device, { destroy() {} }).uploadVlodBase(slot, vlod, 0, 0, 'stub.vlod')
+  await createTierStorage(device, { destroy() {} }).uploadVlodBase(slot, measureSculpted(vlod), 0, 0, 'stub.vlod')
   const ws = slot.paneGeometry?.byPaneId[SCULPTED_PANE_ID.WINDSHIELD]
   assert.ok((ws?.trianglesMeters?.length ?? 0) >= 9, `slot carries the L1 windscreen triangles (got ${ws?.trianglesMeters?.length ?? 'no pane geometry'})`)
   const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter

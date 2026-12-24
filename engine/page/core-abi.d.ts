@@ -35,9 +35,13 @@ export interface CoreBrowserExports {
   acoustics_room_ptr(): number
   acoustics_room_len(): number
   acoustics_probe_room(lx: number, ly: number, lz: number, yaw: number, rays: number, max_dist: number): number
+  acoustics_room_begin(lx: number, ly: number, lz: number, yaw: number, rays: number, max_dist: number): void
+  acoustics_room_step(rays: number): number
   acoustics_path_ptr(): number
   acoustics_path_len(): number
   acoustics_probe_path(sx: number, sy: number, sz: number, lx: number, ly: number, lz: number, max_dist: number): number
+  acoustics_path_begin(sx: number, sy: number, sz: number, lx: number, ly: number, lz: number, max_dist: number): number
+  acoustics_path_step(openings: number): number
   // ffi/ai.rs
   eqs_results_ptr(): number
   // ffi/bodies.rs
@@ -619,6 +623,7 @@ export type ToldStreamTag =
   | 20 // EDIT_SKIP
   | 21 // WHEELS
   | 22 // SCRAPE
+  | 23 // DRAWN
 
 export interface ToldStreamLayout {
   readonly tag: ToldStreamTag

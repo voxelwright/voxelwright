@@ -97,6 +97,13 @@ export interface DeformState {
   shatteredPanes?: number
   /** Per-corner damage intensity [FL, FR, RL, RR] in 0..1 (relative to motor.front). */
   readonly cornerDamage: Float32Array
+  /** How far each body panel has come off its mounts, 0..1, in the core's panel order (front bumper, rear bumper, hood,
+   * tailgate, left door, right door). Made from the recorded blows alone (`loosenPanels`), so every page agrees on it;
+   * whether a panel has come right off is the core's to say (`detachedPanels`). Absent until a blow loosens one. */
+  panelLoose?: Float32Array
+  /** What `panelLoose` is made from: the wear of the blows that struck each panel (0..5) and of those at the far end of the
+   * car (6..11), uncapped sums, so the order of the blows does not matter. */
+  panelWear?: Float64Array
   scuff: number
   /** Persistent union of supplied survival boxes; do not modify externally. */
   readonly cabin: Float64Array
@@ -184,6 +191,36 @@ function setWheels(s: DeformState, wheels: readonly CrashWheel[]) {
   s.wheelCount = count
 }
 
+/** The most recorded blows loosen a panel they struck: it hangs, and only the core takes it off. */
+const LOOSE_MOST = 0.9
+/** The most they loosen one at the far end of the car: its latch springs, and no more. */
+const SHOCK_MOST = 0.75
+
+/**
+ * Loosens the panels one blow reaches (#2590). The core starts to wear a panel only near the speed that tears it off
+ * (`impact.rs`: 66 km/h for a sports car), so a car driven into a wall at 40-60 km/h kept every panel in line.
+ * `front`, `rear` and `side` say where on the car it struck (0..1), `lengthwise` how much of the push ran along the car.
+ * A push along the car also reaches the far end: its lid jumps the latch, which is all the chase camera sees of a
+ * frontal crash. Struck and shaken wear are summed apart and capped only when read, so the same blows in any order leave
+ * the same car on every page.
+ */
+function loosenPanels(s: DeformState, severity: number, front: number, rear: number, side: number, right: boolean, lengthwise: number): void {
+  const blow = clamp((severity - 0.15) / 0.85)
+  if (!(blow > 0) || !(front + rear + side > 0)) return
+  const loose = (s.panelLoose ??= new Float32Array(6)), wear = (s.panelWear ??= new Float64Array(12))
+  const near = (0.3 + 0.7 * lengthwise) * blow, far = lengthwise * blow
+  wear[0] += 0.72 * front * near
+  wear[1] += 0.72 * rear * near
+  wear[2] += 0.66 * front * near
+  wear[3] += 0.7 * rear * near
+  wear[right ? 5 : 4] += 0.7 * side * blow
+  wear[6] += 0.22 * rear * far
+  wear[7] += 0.22 * front * far
+  wear[8] += 0.3 * rear * far
+  wear[9] += 0.6 * front * far
+  for (let p = 0; p < 6; p++) loose[p] = Math.min(LOOSE_MOST, wear[p] + Math.min(SHOCK_MOST, wear[6 + p]))
+}
+
 export class VehicleDeformation {
   private readonly vehicles = new Map<number, DeformState>()
   get(id: number): DeformState | undefined { return this.vehicles.get(id) }
@@ -217,6 +254,8 @@ export class VehicleDeformation {
     if (s.bulletGlassHits) s.bulletGlassHits.length = 0
     s.shatteredPanes = 0
     s.cornerDamage.fill(0)
+    s.panelLoose?.fill(0)
+    s.panelWear?.fill(0)
     s.cabin.fill(0)
     shown.delete(s)
   }
@@ -298,6 +337,8 @@ export class VehicleDeformation {
     s.cornerDamage[1] = clamp(s.cornerDamage[1] + cornerHit * frontW * rightW)
     s.cornerDamage[2] = clamp(s.cornerDamage[2] + cornerHit * rearW * leftW)
     s.cornerDamage[3] = clamp(s.cornerDamage[3] + cornerHit * rearW * rightW)
+    const sideW = clamp((Math.abs(across) - 0.5) / 0.35) * (1 - Math.max(frontW, rearW))
+    loosenPanels(s, severity, frontW, rearW, sideW, across > 0, clamp(Math.abs(axis === 0 ? dx : dz) / Math.hypot(dx, dy, dz)))
     const glass = clamp((severity - 0.2) / 0.8) * clamp(py / size[1] * 2) * 0.55
     const zone = Math.abs(along) >= Math.abs(across) ? (along >= 0 ? 0 : 1) : (across >= 0 ? 3 : 2)
     if (zone === 0) {

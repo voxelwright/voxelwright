@@ -1,5 +1,4 @@
 import type { createHuskGpu, HuskLoaded } from '../husk-view.ts'
-import { extractSculptedPaneGeometry } from '../vehicle-damage-glass.ts'
 import { SCULPTED_LOD_COUNT } from '../sculpted-car-decode.ts'
 import { stepSculptedHiStream } from '../sculpted-car-lod.ts'
 import type { SculptedLoadAssetResult, SculptedCarRuntimeOptions } from './types.ts'
@@ -110,7 +109,7 @@ export function createResidency(
       }
       const prev = slot.tiers[0]
       slot.tiers[0] = uploaded
-      slot.paneGeometry = extractSculptedPaneGeometry(data.decoded)
+      slot.paneGeometry = data.decoded.measured.panes
       if (underMesh && underData && !slot.understructure) {
         slot.understructure = underMesh
         const parsedAnchors = underData.decoded.understructureAnchors
@@ -287,7 +286,7 @@ export function createResidency(
     slot.boundLightBuf = null
     slot.boundKnobBuf = null
 
-    slot.paneGeometry = extractSculptedPaneGeometry(nearData!.decoded)
+    slot.paneGeometry = nearData!.decoded.measured.panes
     slot.tiers[0] = primary
     slot.hiGpuBytes = primary.timing.geometryBytes + primary.timing.textureBytes + primary.timing.materialBytes
     slot.hiStream.state = 'resident'

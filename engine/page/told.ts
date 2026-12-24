@@ -98,12 +98,12 @@ export interface Struck { a: number; b: number; at: [number, number, number]; sp
 const STRUCK_SHORT = 10
 const EDIT = 1, DUST = 4, BURST = 9, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15, SKIN_CLIP = SKIN_CLIP_TAG, FELLED = 18, PLOUGH = 19, EDIT_SKIP = 20
 /** The records a server parts and joins for a reader that is behind (serve/newest.mjs). */
-export const BORN = 2, GONE = 3, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, STRUCK = 10, LIVE = 11, WHEELS = 21, SCRAPE = 22
+export const BORN = 2, GONE = 3, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, STRUCK = 10, LIVE = 11, WHEELS = 21, SCRAPE = 22, DRAWN = 23
 const SKIN_CLIP_HEADER = 17, SKIN_CLIP_MAX_DIM = 256, SKIN_CLIP_MAX_WORDS = SKIN_CLIP_HEADER + Math.ceil((SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM) / 32)
 
 /** The fewest words a record of each kind holds, and for kinds with repeated trailing items, each item's word stride. */
-const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [DISPLAY_CUT]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 15, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS, [SKIN_CLIP]: SKIN_CLIP_HEADER, [FELLED]: 8, [PLOUGH]: 5, [EDIT_SKIP]: 0, [WHEELS]: 0, [SCRAPE]: 0 }
-const STRIDE: Record<number, number> = { [EDIT]: 5, [EDIT_BOXES]: 7, [DISPLAY_CUT]: 7, [BORN]: 2, [FIRE]: 3, [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS, [PLOUGH]: 5, [WHEELS]: 14, [SCRAPE]: 7 }
+const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [DISPLAY_CUT]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 15, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS, [SKIN_CLIP]: SKIN_CLIP_HEADER, [FELLED]: 8, [PLOUGH]: 5, [EDIT_SKIP]: 0, [WHEELS]: 0, [SCRAPE]: 0, [DRAWN]: 0 }
+const STRIDE: Record<number, number> = { [EDIT]: 5, [EDIT_BOXES]: 7, [DISPLAY_CUT]: 7, [BORN]: 2, [FIRE]: 3, [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS, [PLOUGH]: 5, [WHEELS]: 14, [SCRAPE]: 7, [DRAWN]: 10 }
 /** Whether a record of `n` words at `at` lies inside the words and is the shape its kind says. Unknown kinds only need to fit. */
 export function fits(tag: number, n: number, at: number, length: number, words?: Uint32Array): boolean {
   if (!Number.isInteger(n) || at > length || n > length - at) return false
@@ -127,7 +127,7 @@ export function fits(tag: number, n: number, at: number, length: number, words?:
  * The records that say how things are now. A shared world's server sends them on and never logs them (world.mjs): whoever joins
  * later is told how things are then. What is logged is kept for good, and is told again to each who joins.
  */
-export const PASSING: ReadonlySet<number> = new Set([MOVES, FIRE, FLOW, STRUCK, LIVE, WHEELS, SCRAPE])
+export const PASSING: ReadonlySet<number> = new Set([MOVES, FIRE, FLOW, STRUCK, LIVE, WHEELS, SCRAPE, DRAWN])
 
 /** Reusable scratch holder for `readInto`, keeping per-frame `moves` decoding allocation-free (#330). */
 export interface ToldScratch {
@@ -184,12 +184,14 @@ export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch):
     else if (tag === PLOUGH) told.ploughed.push(i32.subarray(at, at + n))
     else if (tag === FELLED) told.felled.push({ id: words[at], what: words[at + 1], at: [i32[at + 2], i32[at + 3], i32[at + 4]], toward: [f[at + 5], f[at + 6]], how: words[at + 7] })
     else if (tag === FIGURE) told.figures.push({ id: words[at], size: [words[at + 1], words[at + 2], words[at + 3]], com: [f[at + 4], f[at + 5], f[at + 6]] })
-    else if (tag === MOVES) {
-      for (let k = at; k < at + n; k += 8) {
+    else if (tag === MOVES || tag === DRAWN) {
+      // The mover's places for the picture (`Answer.drawMoves`) come with what an f32 left out of x and z.
+      const fine = tag === DRAWN
+      for (let k = at; k < at + n; k += fine ? 10 : 8) {
         let entry = movePool[moveCount]
         if (!entry) movePool[moveCount] = entry = { id: 0, pos: [0, 0, 0], rot: [0, 0, 0, 1] }
         entry.id = words[k]
-        entry.pos[0] = f[k + 1]; entry.pos[1] = f[k + 2]; entry.pos[2] = f[k + 3]
+        entry.pos[0] = f[k + 1] + (fine ? f[k + 8] : 0); entry.pos[1] = f[k + 2]; entry.pos[2] = f[k + 3] + (fine ? f[k + 9] : 0)
         entry.rot[0] = f[k + 4]; entry.rot[1] = f[k + 5]; entry.rot[2] = f[k + 6]; entry.rot[3] = f[k + 7]
         told.moves[moveCount++] = entry
       }

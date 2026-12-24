@@ -263,6 +263,8 @@ export interface Me {
   readonly visible: boolean
   /** The figure's chest as it was last drawn (right, up, back, the upper spine: world cells), or null when it is not. */
   readonly chest: Float64Array | null
+  /** Whether something as big as the jetpack is worn on the back: whoever hangs it there says so, and the arms swing clear of it. */
+  packed: boolean
   /** World-space right-hand attachment frame (12 floats: right, up, back, handR origin) from the last figure build, or null when not visible. */
   readonly handR: Float64Array | null
   /** The figure as it is drawn (people.ts), whether or not it is in view. */
@@ -1040,6 +1042,8 @@ export function person(o: {
     get weapon() { return armed() },
     set weapon(w) { weapon = w },
     get visible() { return visible },
+    get packed() { return shown.packed === true },
+    set packed(v) { shown.packed = v },
     get chest() { return visible && shown.chest && shown.chest[3] ** 2 + shown.chest[4] ** 2 + shown.chest[5] ** 2 > 0.5 ? shown.chest : null },
     get handR() { return visible && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
     get limbs() { return limbs },
@@ -1583,11 +1587,13 @@ export function person(o: {
         if (!inHead) eyeOffset[1] += overCars
         const far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
         // Not through a wall, and in for one without a jump (`footEye`).
-        const room = behindHead.room(head, eyeOffset, dt)
+        const room = behindHead.room(head, eyeOffset, dt, aimsIn > 0.3 ? look : undefined)
         backNow = inHead ? 0 : far * room
-        o.pose.x = (head[0] + eyeOffset[0] * room) / M
+        // (And a step aside of what is slim, level and square to that way.)
+        const round = inHead ? 0 : behindHead.aside / Math.max(1, Math.hypot(eyeOffset[0], eyeOffset[2]))
+        o.pose.x = (head[0] + eyeOffset[0] * room - eyeOffset[2] * round) / M
         o.pose.y = (head[1] + eyeOffset[1] * room) / M
-        o.pose.z = (head[2] + eyeOffset[2] * room) / M
+        o.pose.z = (head[2] + eyeOffset[2] * room + eyeOffset[0] * round) / M
         if (!inHead || intoHead) comeIn(head, dt)
         if (!comingFrom && !cameBy[0] && !cameBy[1] && !cameBy[2]) intoHead = false
       } else if (view === 'behind' && !scoped) {

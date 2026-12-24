@@ -107,7 +107,8 @@ check(() => {
       assert.ok(h[4] > 0.65 && dot(back, along) > 0.25, tool + ' hangs down and forward')
       assert.ok(dot(right, sub(grip, p.at)) > 1.9, tool + ' clears the leg')
       assert.ok(Math.hypot(...sub(grip, world(inst, player.bones.rightHand))) < 1, tool + ' stays in the palm')
-      assert.ok(Math.hypot(...sub(grip, world(inst, tip))) < 0.83, tool + ' fingers wrap the grip')
+      // (The first finger is on the trigger, a cell ahead of the middle of the grip; how the palm lies is weapon-clearance.mjs's.)
+      assert.ok(Math.hypot(...sub(grip, world(inst, tip))) < 1.25, tool + ' fingers wrap the grip')
     }
   }
   ok('sidearms hang beside the leg with a closed grip while standing, walking and turning')
@@ -1153,7 +1154,8 @@ check(() => {
     assert.ok(r.sinkWorst >= flat.sinkWorst - 0.6, `${label}: an ankle sinks ${(flat.sinkWorst - r.sinkWorst).toFixed(2)} cells further into the slope than on the flat`)
     assert.ok(r.leanWorst < (25 * Math.PI) / 180, `${label}: the chest leans ${deg(r.leanWorst).toFixed(0)} deg`)
     assert.ok(r.handWorst < 8.5, `${label}: the hands part ${r.handWorst.toFixed(1)} cells (the rifle needs both)`)
-    assert.ok(r.aimWorst > 0.99, `${label}: the barrel runs from the grip to the other hand (dot ${r.aimWorst.toFixed(3)})`)
+    // (To its wrist, which is under the fore-end the hand holds and not on the barrel's own line: 14 degrees at the most.)
+    assert.ok(r.aimWorst > 0.97, `${label}: the barrel runs from the grip to the other hand (dot ${r.aimWorst.toFixed(3)})`)
   }
   ok(`#1176 armed runs up and down a ${GRADE * 100}% stepped slope keep one gait, no jump clip, ankles no deeper in the slope than on the flat, the chest within 25 deg, the rifle in both hands`)
 })
@@ -1674,6 +1676,28 @@ check(() => {
     assert.ok(waves(one), 'another donor\'s wave')
   }
   ok('#1968 the page lends the player\'s asking first, nothing to those gone, and again when a donor comes late')
+  { // #2590: a slot nobody waits for is filled a slice a frame, and comes to the same clips; a clip asked for between two slices is not lost.
+    const slices = (sliceMs, asked) => {
+      const { models, one, loading, failed, load } = page(), clips = one.asset.clips.length
+      let frames = 0, idle = 0
+      while (idle < 3 && frames < 20_000) {
+        const had = one.asset
+        if (asked && frames === 5) askClip(one.asks, one.asset, 'wave')
+        assert.equal(borrow.stepLoans({ models, player: one.id, donorSlugs: slugs, loading, failed, load, sliceMs }), null)
+        assert.ok(one.asset.clips.length <= had.clips.length + 1, 'one clip a frame at the most')
+        idle = one.asset === had && !one.loan && !one.borrowKeys.length ? idle + 1 : 0
+        frames++
+      }
+      return { asset: one.asset, frames, clips }
+    }
+    const whole = slices(undefined), thin = slices(0), asked = slices(0, true)
+    assert.ok(whole.asset.clips.length > whole.clips + 5 && thin.frames > whole.frames * 10, `${thin.asset.clips.length - thin.clips} clips in ${thin.frames} slices (whole: ${whole.frames} frames)`)
+    assert.deepEqual(thin.asset.clipAliases, whole.asset.clipAliases)
+    assert.deepEqual(thin.asset.clips.map((c) => [c.name, c.channels.length, c.channels[0].values.at(-1)]), whole.asset.clips.map((c) => [c.name, c.channels.length, c.channels[0].values.at(-1)]))
+    assert.ok(asked.asset.clipNameLookup.has('wave'), 'the clip asked for between two slices is there')
+    assert.deepEqual(Object.keys(asked.asset.clipAliases).sort(), Object.keys(whole.asset.clipAliases).sort(), 'and so are all the slots')
+    ok(`#2590 ${whole.asset.clips.length - whole.clips} clips are lent in ${thin.frames} slices as they are whole`)
+  }
 })
 
 if (failed.length) {

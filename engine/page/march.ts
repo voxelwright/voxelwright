@@ -149,6 +149,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.voxelizerFailed = false
   st.lastGtaoRan = false
   st.lastGiRan = false
+  st.lastGiCarried = false
   st.lastRestirRan = false
   st.lastReflRan = false
 
@@ -521,6 +522,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       }
     },
     get giRan() { return st.lastGiRan },
+    get giCarried() { return st.lastGiCarried },
     get legacyGiRan() { return st.lastLegacyGiRan },
     get restirRan() { return st.lastRestirRan },
     get restirLodAware() { return !st.isPhone && !st.fastShadeOn && st.restirLodEnabled },

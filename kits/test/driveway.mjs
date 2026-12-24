@@ -19,8 +19,11 @@ export function applyRuns(core, runs) {
 }
 
 // ── Shared Headless `street.ts` + Real `core.wasm` Driveway Harness ─────────
-/** `more`: further options of the street's own, given the core and the ground. `crowd`: false for a core that does not move crowds. */
-export async function runDrivewaySim({ cx = 700, cz = 4070, walks, wallRuns = [], makeCar, more, crowd = true }, fn) {
+/**
+ * `more`: further options of the street's own, given the core and the ground. `crowd`: false for a core that does not move
+ * crowds. `roads` and `models` (by id): for a street with traffic on it, which `street.frame` drives.
+ */
+export async function runDrivewaySim({ cx = 700, cz = 4070, walks, roads = [], models = {}, wallRuns = [], makeCar, more, crowd = true }, fn) {
   const core = await freshCore()
   const fy = core.feet_at(cx, cz)
   if (wallRuns.length) {
@@ -31,7 +34,7 @@ export async function runDrivewaySim({ cx = 700, cz = 4070, walks, wallRuns = []
   const origWorker = globalThis.Worker
   const origMatchMedia = globalThis.matchMedia
   const origDocument = globalThis.document
-  const sq = { walk: walks, roads: [], park: [], rail: [], heads: [] }
+  const sq = { walk: walks, roads, roadTags: {}, park: [], rail: [], heads: [] }
 
   globalThis.Worker = class { postMessage() {} terminate() {} }
   globalThis.matchMedia = () => ({ matches: false })
@@ -40,7 +43,9 @@ export async function runDrivewaySim({ cx = 700, cz = 4070, walks, wallRuns = []
     const s = String(url)
     if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '500.0_4250.0': { path: 'sq.json' } } }), { status: 200 })
     if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(sq), { status: 200 })
-    if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [] }), { status: 200 })
+    if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: Object.entries(models).map(([id, m]) => ({ id, kind: m.kind })) }), { status: 200 })
+    const model = models[s.match(/cars\/(\w+)\.json$/)?.[1]]
+    if (model) return new Response(JSON.stringify(model), { status: 200 })
     return new Response('{}', { status: 404 })
   }
 

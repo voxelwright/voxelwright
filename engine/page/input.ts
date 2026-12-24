@@ -268,14 +268,14 @@ const CTRL_HOTKEY_ALLOW_CODES = new Set([
  */
 export function shouldBlockCtrlHotkey(
   e: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'code'>,
-  hasSelection = false,
+  hasSelection: () => boolean = () => false,
 ): boolean {
   if (!e.ctrlKey || e.metaKey || e.altKey) return false
   if (CTRL_HOTKEY_ALLOW_CODES.has(e.code)) return false
   // Keep DevTools (Ctrl+Shift+I) available unless Studio already consumed it in Layer 0.
   if (e.shiftKey && e.code === 'KeyI') return false
   // Keep Ctrl+C working when the player actively highlighted selectable text (e.g. chat log).
-  if (!e.shiftKey && e.code === 'KeyC' && hasSelection) return false
+  if (!e.shiftKey && e.code === 'KeyC' && hasSelection()) return false
   return true
 }
 
@@ -711,8 +711,9 @@ export function input(
     // Prevent holding Ctrl during active gameplay (e.g. crouch/descend + WASD/R/F/Tab) from triggering browser hotkeys.
     if (isInActivePlay(e.target)) {
       if (e.code === 'ControlLeft' || e.code === 'ControlRight' || e.ctrlKey) lastCtrlAt = performance.now()
-      const hasSelection = typeof getSelection === 'function' && Boolean(getSelection()?.toString())
-      if (shouldBlockCtrlHotkey(e, hasSelection)) e.preventDefault()
+      // (Asked for Ctrl+C alone: to read the selected words the browser lays the whole page out first, 2 to 4 ms at every key
+      // pressed or repeated in play, #2590.)
+      if (shouldBlockCtrlHotkey(e, () => typeof getSelection === 'function' && Boolean(getSelection()?.toString()))) e.preventDefault()
     }
     // Enter or Space with a key, a link or a toggle in focus presses it: it does not open the Make bar, jump, or stay held (#383).
     // (A key that only has the focus because the mouse pressed it is let go of instead, in play, so Space jumps as it did.)

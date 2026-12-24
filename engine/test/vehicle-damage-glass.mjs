@@ -56,7 +56,6 @@ import {
   deriveSculptedWindshieldCornersMeters,
   emitGlassShatterShards,
   evaluateVehicleGlassDamage,
-  extractSculptedPaneGeometry,
   filterSculptedGlassRanges,
   isCeramicFritMaterial,
   paneLocalCenterCells,
@@ -69,6 +68,7 @@ import {
   VEHICLE_GLASS_SHARD_SPEC,
   VEHICLE_GLASS_SHATTER_THRESHOLD,
 } from '../page/vehicle-damage-glass.ts'
+import { extractSculptedPaneGeometry } from '../page/sculpted-car-measure.ts'
 import { SCULPTED_PANEL_INDEX } from '../page/vehicle-damage-map.ts'
 import {
   VEHICLE_DAMAGE_VERTEX_WGSL,
@@ -459,7 +459,7 @@ function evalGlassCrackModel({
 
   // Vehicle-agnostic hygiene & pipeline-registry-lint.
   const forbiddenVehicleTokens = ['valor', 'duelist', 'marconi', 'hoshi', 'toro', 'caliber', 'viper', 'camaro', 'mustang']
-  for (const rel of ['engine/page/vehicle-damage-glass.ts', 'engine/page/vehicle-damage-wgsl.ts']) {
+  for (const rel of ['engine/page/vehicle-damage-glass.ts', 'engine/page/sculpted-car-measure.ts', 'engine/page/vehicle-damage-wgsl.ts']) {
     const src = readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')
     const lower = src.toLowerCase()
     for (const tok of forbiddenVehicleTokens) {

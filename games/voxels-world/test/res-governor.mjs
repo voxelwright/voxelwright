@@ -32,7 +32,7 @@ if (process.argv.includes('--replay')) {
   let ms = 0, second = { frames: 0, late: 0 }
   feed.rows.forEach((r, i) => {
     if (r[at.sampleScale] > 0) g.sample(r[at.sampleScale], r[at.sampleScaledMs], r[at.sampleFixedMs], r[at.sampleFrameMs] > 0 ? r[at.sampleFrameMs] : undefined)
-    g.frame({ budgetMs: r[at.budgetMs], intervalMs: r[at.intervalMs], workCpuMs: r[at.workCpuMs], heldMs: r[at.heldMs], workMs: r[at.workMs], calm: r[at.calm] > 0, arriving: r[at.arriving] > 0, refreshMs: r[at.refreshMs], slowestMs: r[at.slowestMs] })
+    g.frame({ budgetMs: r[at.budgetMs], intervalMs: r[at.intervalMs], workCpuMs: r[at.workCpuMs], heldMs: r[at.heldMs], workMs: r[at.workMs], calm: r[at.calm] > 0, arriving: r[at.arriving] > 0, refreshMs: r[at.refreshMs], slowestMs: r[at.slowestMs], asked: r[at.asked] > 0 })
     if (first.was < 0 && r[at.lockMs] > 0) first.was = i
     if (first.now < 0 && g.lockMs > 0) first.now = i
     ms += r[at.intervalMs]; second.frames++; if (r[at.intervalMs] > r[at.budgetMs] * 1.25) second.late++
@@ -379,6 +379,9 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
     setBudgetTier('ultra')
     const deskUltraRange = scaleRangeFor('tsr', 'ultra', false, false)
     assert.equal(deskUltraRange.min, 0.85, `desktop ultra enforces crisp 0.85 min scale (got ${deskUltraRange.min})`)
+    assert.equal(deskUltraRange.fastMin, 0.7, `desktop ultra may go to 0.7 under a fast limit (got ${deskUltraRange.fastMin})`)
+    assert.equal(phoneUltraRange.fastMin, undefined, 'a phone has no lower floor for a fast limit')
+    assert.equal(scaleRangeFor('off', 'ultra', false, false).fastMin, undefined, 'nor a picture no upscaler rebuilds')
     setBudgetTier('desktop')
 
     const phoneSpec = qualitySpecFor('ultra', true)
@@ -411,7 +414,7 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
  * (a phone). `thread(i)` is the thread's own work, ms. A frame is shown on the first refresh after the GPU and the
  * thread are both done, so intervals are whole refreshes, as a display gives them. Readings come two frames late.
  */
-function play({ frames, gpu, kind = 'whole', seen = () => 1, thread = () => 3, refresh = B60, budget = B60, range = RANGE, config = {}, start, arriving = () => false, whole, interval, reads = () => true, clock, during, waits, slowest, pacer = true }) {
+function play({ frames, gpu, kind = 'whole', seen = () => 1, thread = () => 3, refresh = B60, budget = B60, range = RANGE, config = {}, start, arriving = () => false, whole, interval, reads = () => true, clock, during, waits, slowest, pacer = true, asked = false }) {
   // (`interval(i, cost, prevWork)`: the frame's interval where the display's rule below is not the case; `reads(i, cost)`:
   // whether a whole reading comes for that frame; `clock(cost)`: what a partial clock reads, `[march, fixed]`;
   // `during(i, g)`: called before each frame; `waits(i, cost)`: how long after its refresh the frame began, ms;
@@ -437,7 +440,7 @@ function play({ frames, gpu, kind = 'whole', seen = () => 1, thread = () => 3, r
     const lock = pacer ? g.lockMs ?? 0 : 0
     const gap = interval ? interval(i, cost, prevWork, lock) : Math.max(Math.ceil(Math.max(budget, lock) / refresh - 1e-9), Math.ceil(Math.max(cost.ms, prevWork) / refresh - 1e-9)) * refresh
     work += (now - work) * 0.05
-    g.frame({ budgetMs: budget, intervalMs: gap, workCpuMs: work, heldMs: prevWork + (waits ? waits(i, cost) : 0), workMs: prevWork, refreshMs: refresh, slowestMs: slowest, arriving: arriving(i) })
+    g.frame({ budgetMs: budget, intervalMs: gap, workCpuMs: work, heldMs: prevWork + (waits ? waits(i, cost) : 0), workMs: prevWork, refreshMs: refresh, slowestMs: slowest, arriving: arriving(i), asked })
     prevWork = now
     scales.push(g.scale); sheds.push(g.shed); costs.push(cost.ms); gaps.push(gap); paces.push(g.paceMs); locks.push(g.lockMs ?? 0)
   }
@@ -1291,6 +1294,49 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
   assert.equal(a.scales[2399], 1.0)
   assert.equal(a.sheds[2399], 0, `crisp-first heavy: cleanly recovers to shed=0 (got ${a.sheds[2399]})`)
   console.log(`res-governor #1598 heavy: shed all passes at 1.00x then clamped to ${Math.min(...a.scales)}, recovered 1.00x first then shed=0`)
+}
+
+// 32b (#2590). A fast frame (82 on a 165 Hz display) has a lower floor of its own (`fastMin`), and the resolution goes
+//     to it before a step is shed whose loss is plainly seen; those come back before the resolution does. The same
+//     range at 55 keeps its floor and the order above.
+{
+  const ULTRA = { min: 0.85, driveMin: 0.85, max: 1.0, quality: 0.85, fastMin: 0.7 }
+  const R165 = 1000 / 165, SEEN = QUALITY_STEPS.indexOf('restirOff')
+  // Clay St at the wheel (#2590): 4.2 ms and 11 ms by the pixels; a step saves a tenth of a millisecond until the lights go.
+  const drive = (i, s, shed) => ({ ms: 4.2 + (i < 1500 ? 11 : 5) * s * s - 0.1 * Math.min(shed, SEEN) - 0.8 * Math.max(0, shed - SEEN), scaled: (i < 1500 ? 11 : 5) * s * s })
+  const at = (refreshes, range = ULTRA, more = {}) => play({ frames: 3000, gpu: drive, range, start: 1.0, budget: refreshes * R165, refresh: R165, asked: true, config: { shedFirst: true }, ...more })
+  const fast = at(2), order = fast.scales.findIndex((s) => s < 0.85 - 1e-6)
+  assert.ok(order > 0 && fast.scales[order] >= 0.7 - 1e-6, `fast frame: the resolution goes under 0.85 and no lower than 0.7 (${Math.min(...fast.scales)})`)
+  assert.ok(Math.max(...fast.sheds.slice(0, 1500)) <= SEEN, `fast frame: no step that is plainly seen is shed while the resolution can go (${Math.max(...fast.sheds.slice(0, 1500))} of ${SEEN})`)
+  assert.equal(shareOf(fast.costs, 400, 1500, (c) => c > 2 * R165), 0, 'fast frame: and 82 holds')
+  assert.equal(fast.scales[2999], 1, `fast frame: the resolution is back when the load has gone (${fast.scales[2999]})`)
+  const slow = at(3), wide = at(2, { ...ULTRA, fastMin: undefined })
+  assert.ok(Math.min(...slow.scales) >= 0.85 - 1e-6, `at 55 the floor stays (${Math.min(...slow.scales)})`)
+  assert.ok(Math.max(...wide.sheds.slice(0, 1500)) > SEEN, `fast frame control: without the lower floor the lights go (${Math.max(...wide.sheds.slice(0, 1500))})`)
+  // A dearer view yet: at the floor the seen steps go too, and are the first to come back.
+  const dear = play({ frames: 3000, gpu: (i, s, shed) => { const d = drive(i, s, shed); return i < 1500 ? { ms: d.ms + 3, scaled: d.scaled } : d }, range: ULTRA, start: 1.0, budget: 2 * R165, refresh: R165, asked: true, config: { shedFirst: true } })
+  const seen = dear.sheds.findIndex((n) => n > SEEN), back = dear.sheds.findIndex((n, i) => i > 1500 && n <= SEEN), up = dear.scales.findIndex((s, i) => i > 1500 && s > 0.7 + 1e-6)
+  assert.ok(seen > 0 && dear.scales[seen] <= 0.7 + 1e-6, `fast frame: the seen steps go at the floor alone (scale ${dear.scales[seen]})`)
+  assert.ok(back > 0 && up >= back, `fast frame: and come back before the resolution (steps at ${back}, resolution at ${up})`)
+  // A limit taken off: the picture is brought up to the ordinary floor at once.
+  const g = createGovernor(ULTRA)
+  g.setRole('drive')
+  for (let i = 0; i < 600; i++) { g.sample(g.scale, 16 * g.scale ** 2, 5, 5 + 16 * g.scale ** 2); g.frame({ budgetMs: 2 * R165, intervalMs: 2 * R165, workCpuMs: 4, refreshMs: R165, asked: true }) }
+  assert.ok(g.scale < 0.85 && g.floor === 0.7, `fast frame: under the limit the scale is ${g.scale}`)
+  g.frame({ budgetMs: 3 * R165, intervalMs: 3 * R165, workCpuMs: 4, refreshMs: R165, asked: true })
+  assert.ok(g.scale >= 0.85 && g.floor === 0.85, `fast frame: the limit gone, the floor is back at once (${g.scale})`)
+  // Performance's own lock is as fast on some displays (72 on 144 Hz, 75 on 75 Hz), and nobody asked for it: its floor stays.
+  for (const [hz, n] of [[144, 2], [75, 1]]) {
+    const own = play({ frames: 1500, gpu: drive, range: ULTRA, start: 1.0, budget: n * 1000 / hz, refresh: 1000 / hz, config: { shedFirst: true } })
+    assert.ok(Math.min(...own.scales) >= 0.85 - 1e-6 && own.g.floor === 0.85, `Performance on ${hz} Hz keeps its floor (${Math.min(...own.scales)})`)
+  }
+  // A graphics card that says nothing of its frames: the same order, both ways, by the frames' intervals alone.
+  const blind = at(2, ULTRA, { frames: 9000, kind: 'none', gpu: (i, s, shed) => drive(i < 4500 ? 0 : 1500, s, shed) })
+  const first = blind.scales.findIndex((s) => s < 0.85 - 1e-6), worst = Math.max(...blind.sheds.slice(0, first + 1))
+  assert.ok(first > 0 && worst <= SEEN, `without a clock: the resolution goes under 0.85 before a step that is seen is shed (${worst} of ${SEEN} at frame ${first})`)
+  for (let i = 1; i < 9000; i++) if (blind.sheds[i] > SEEN && blind.sheds[i - 1] <= SEEN) assert.ok(blind.scales[i - 1] <= 0.7 + 1e-6, `without a clock: a seen step goes at the floor alone (frame ${i}, scale ${blind.scales[i - 1]})`)
+  assert.equal(blind.scales[8999], 1, `without a clock: the resolution is back when the load has gone (${blind.scales[8999]}, ${blind.sheds[8999]} steps shed)`)
+  console.log(`res-governor #2590 fast frame: ${Math.min(...fast.scales.slice(0, 1500))}x with ${Math.max(...fast.sheds.slice(0, 1500))} steps shed at 82 (${Math.min(...wide.scales.slice(0, 1500))}x with ${Math.max(...wide.sheds.slice(0, 1500))} without the lower floor); ${Math.min(...slow.scales)}x at 55`)
 }
 
 // 33. `stepMask` skips no-op steps (`med` tier `0b0011000` and `min` tier `0`).

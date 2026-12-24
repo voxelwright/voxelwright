@@ -17,11 +17,12 @@ import { fileURLToPath } from 'node:url'
 import { summarizeKeys } from './lib/key-to-screen.mjs'
 
 /** Why a run's timings say nothing of the game as it is played, whatever they read: null when they do. */
-export function provesNothing({ shots = false, heldOut = [], contended = [], driverMs = 0, driverMostMs = Infinity } = {}) {
+export function provesNothing({ shots = false, heldOut = [], contended = [], driverMs = 0, driverMostMs = Infinity, onRefresh = 1 } = {}) {
   if (shots) return 'pictures were taken during the run (--shots): reading them back held the page, so the timings prove nothing either way. Run it again without --shots for a verdict.'
   if (heldOut.length) return `parts of the game were left out (--off ${heldOut.join(',')}): what is smooth without them is not the game. Run it again without --off for a verdict.`
   if (contended.length) return `other checks drew on this GPU during the run (${contended.join('; ')}): the timings prove nothing either way. Run it again alone.`
   if (driverMs > driverMostMs) return `the check's own driver held the page's thread for ${driverMs} ms in one tick (over ${driverMostMs} ms): the timings include the check. Fix the driver (scenarios.mjs runHighSpeedDriveBeat).`
+  if (onRefresh < ON_REFRESH_LEAST) return `only ${r1(onRefresh * 100)}% of the frames began on a refresh of the display (${ON_REFRESH_LEAST * 100}% on a real one): the private display said when it had drawn, not when it showed (test/lib/screen165-present.c), and the gaps are its own.`
   return null
 }
 
@@ -363,6 +364,11 @@ export function judgePlayCompiles(pipelines) {
  */
 export const SCREEN_BOUNDS = Object.freeze({ onLockShare: 0.97, freezeMs: 50, secondShare: 0.95, minFrames: 300, minSeconds: 5 })
 
+/** Of a display's own refreshes: a page's frames begin on one, so their gaps are whole refreshes, this share of them at least. */
+export const ON_REFRESH_LEAST = 0.9
+/** The share of drawn-frame gaps (ms) within a sixth of a refresh of a whole number of refreshes. */
+export const onRefreshShare = (gaps, refreshMs = 1000 / 164.9) => (gaps.length ? gaps.filter((g) => Math.abs(g - Math.round(g / refreshMs) * refreshMs) < refreshMs / 6).length / gaps.length : 1)
+
 /** Frames drawn in each whole second of the run, counted by when each gap ended. */
 function framesBySecond(gaps) {
   const seconds = []
@@ -683,6 +689,9 @@ if (isMain) {
     const dip = (n) => [...run(825, 2 * P), ...run(n, 3 * P), ...run(825 * 8, 2 * P)]
     check(/both under/.test(judgeScreen({ gaps: dip(120), refreshMs: P }).failures[0]?.message ?? '') && judgeScreen({ gaps: dip(30), refreshMs: P }).steady === 82, 'two slow seconds in a row are not steady, however few the late frames')
     check(rules(judgeScreen({ gaps: run(100, P), refreshMs: P })) === 'evidence', 'too few frames on the owner\'s screen are no pass')
+    // Sixty gaps of a run at 82 on the private display while it told Chrome when a frame was drawn, not when it was shown (#2590).
+    const drawnAt = [9.1, 14.5, 11.3, 12.9, 9, 12.2, 16.5, 13.7, 6.1, 12.2, 12.1, 15.3, 10.1, 13.2, 12.9, 14.6, 10.8, 10.2, 13.3, 14.1, 10.7, 12.3, 11.5, 14.8, 12.1, 9.8, 13.1, 13.5, 11.7, 10.1, 13.1, 14.8, 11.3, 11.9, 11.2, 13.7, 13.4, 8.7, 12.1, 11.6, 16.1, 10.2, 13.1, 12.2, 14.2, 8.5, 14.1, 10.5, 13.6, 14.3, 12.1, 8.6, 11.9, 15, 10.1, 12.1, 11.4, 16.2, 10.1, 9.6]
+    check(/on a refresh of the display/.test(provesNothing({ onRefresh: onRefreshShare(drawnAt, P) }) ?? '') && provesNothing({ onRefresh: onRefreshShare(mixed(3), P) }) === null, 'frames that did not begin on the display\'s refreshes prove nothing, late ones do')
     check(/neither/.test(sayScreen(three)) && /steady 82/.test(sayScreen(two)) && /VOID/.test(sayScreen(voided(two, 'x'))), 'the screen verdict is said as it is')
     const keys = summarizeKeys([{ type: 'keydown', at: 1000, frameAt: 1002, doneAt: 1015 }, { type: 'mousemove', at: 2000, frameAt: 2001, doneAt: 2005 }], 6, 2)
     check(keys.key.p50 === 20 && keys.mouse.p50 === 7 && keys.n === 2, 'a press is timed to the refresh after its frame was finished')

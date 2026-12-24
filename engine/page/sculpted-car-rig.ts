@@ -19,7 +19,6 @@ import {
   SCULPTED_BONE_COUNT,
   SCULPTED_PANE_ID,
   SCULPTED_PART_ID,
-  SCULPTED_VERTEX_STRIDE,
   sculptedPaneZone,
   type SculptedPartRange,
   type SculptedRigBone,
@@ -886,7 +885,9 @@ export function fillSculptedRig(
       lampInputScratch.panelHealth = panelHealth
       lampInputScratch.detachedPanels = detachedPanels
       lampInputScratch.manifest = manifest
-      lampInputScratch.simTimeSec = damage?.kinematics?.simTimeSec ?? damage?.simTimeSec
+      // Steady: the lens's cracks and shards read it too, and they must not come and go. The light alone flickers, on the
+      // shader's own clock (`vehiclePbrLampHealth`) (#2590).
+      lampInputScratch.simTimeSec = undefined
       lampInputScratch.carSeed = car.key
       lampInputScratch.wrecked = wrecked
       if (computeLampDamageInto(lampDamageScratch, lampInputScratch)) {
@@ -976,20 +977,15 @@ export function sculptedDriverDoor(
 }
 
 /**
- * A rear door, which no car describes: its length is measured off the panel's own vertices (`geo`, metres), and the grip
- * is where the front door has its own, at the panel's free edge. The rail is one height along the side of the car.
+ * A rear door, which no car describes: its length is measured off the panel's own vertices (`back`, where they end, in
+ * metres: `rearDoorEdges`), and the grip is where the front door has its own, at the panel's free edge. The rail is one
+ * height along the side of the car.
  */
 export function sculptedRearDoor(
   bone: SculptedRigBone,
-  boneIndex: number,
-  geo: ArrayBuffer,
+  back: number,
   manifest: SculptedCarManifest,
 ): DriverDoor | undefined {
-  const at = new Float32Array(geo), bones = new Uint8Array(geo), words = SCULPTED_VERTEX_STRIDE / 4
-  let back = Infinity
-  for (let v = 0; v * SCULPTED_VERTEX_STRIDE < geo.byteLength; v++) {
-    if (bones[v * SCULPTED_VERTEX_STRIDE + 40] === boneIndex) back = Math.min(back, at[v * words])
-  }
   const front = sculptedDriverDoor(bone, manifest)
   const length = (bone.pivot[0] - back) * sculptedCarFit(manifest).cellsPerMeter
   if (!(length > 4 && length < 20)) return undefined

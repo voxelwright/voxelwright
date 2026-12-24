@@ -114,6 +114,7 @@ mod burning;
 mod clocks;
 pub(crate) mod streaming;
 mod grazes;
+mod knocks;
 mod fences;
 mod landings;
 mod underbody;

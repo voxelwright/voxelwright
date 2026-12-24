@@ -16,6 +16,7 @@ import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip 
 import { buildClipNameLookup, CHR_STATIC_FLOATS } from '../../engine/page/character-format.ts'
 import { moveName } from '../../engine/page/moves.ts'
 import { SF_PLAYER_SKIN } from '../../engine/page/sf-resident-roster.ts'
+import { finish, goOnFor } from '../../engine/page/slices.ts'
 import { forwardKinematics, limbRigFor, solveLeg } from './character-ik.ts'
 import { exactClipIndex, needsBriskWalk, sampleClipPose } from './character-anim.ts'
 import { decomposeSimilarity, faceBindForward } from './character-ragdoll.ts'
@@ -164,6 +165,11 @@ export function canBorrow(target: CharacterAsset, key: CanonicalClipKey): boolea
  * turn's axis is a pseudovector: its x stays and its y and z change sign. Taken from the binds, no joint is turned inside out.)
  */
 export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clipIdx: number, mirrored = false): CharacterClip | null {
+  return finish(retargetSteps(target, donor, clipIdx, mirrored))
+}
+
+/** The same, stopping after every frame of the clip: a clip is 1 to 4 ms of work (#2590). */
+export function* retargetSteps(target: CharacterAsset, donor: CharacterAsset, clipIdx: number, mirrored = false): Generator<void, CharacterClip | null, void> {
   const clip = donor.clips[clipIdx]
   const tn = target.nodes.length, dn = donor.nodes.length
   const donorByName = new Map<string, number>()
@@ -209,6 +215,7 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
   const legs = clipIdx === donor.clipAliases.walk || clipIdx === donor.clipAliases.stroll ? limbRigFor(target) : null
   const wm = legs ? new Float32Array(tn * 16) : null
   for (let f = 0; f < frames; f++) {
+    yield
     sampleClipPose(donor, clip, times[f], dT, dR, dS)
     forward(donor, dT, dR, dS, dwq, dwp, dws)
     tT.set(tb.t); tR.set(tb.r); tS.set(tb.s)
@@ -286,6 +293,15 @@ export function borrowClips(
   donors: readonly CharacterAsset[],
   keys: readonly CanonicalClipKey[] = BORROWED_CLIPS,
 ): CharacterAsset {
+  return finish(borrowSteps(target, donors, keys))
+}
+
+/** The same, a frame of a clip at a time. */
+export function* borrowSteps(
+  target: CharacterAsset,
+  donors: readonly CharacterAsset[],
+  keys: readonly CanonicalClipKey[] = BORROWED_CLIPS,
+): Generator<void, CharacterAsset, void> {
   const clips = [...target.clips]
   const aliases: Partial<Record<CanonicalClipKey, number>> = { ...target.clipAliases }
   const baked = new Map<string, number>()
@@ -294,7 +310,7 @@ export function borrowClips(
     if (aliases[key] !== undefined || !canBorrow(target, key)) continue
     const of = MIRRORED_CLIPS[key]
     if (of) {
-      const own = aliases[of], clip = own === undefined ? null : retargetClip(target, { ...target, clips }, own, true)
+      const own = aliases[of], clip = own === undefined ? null : yield* retargetSteps(target, { ...target, clips }, own, true)
       if (clip) { aliases[key] = clips.length; clips.push(clip); lent = true }
       continue
     }
@@ -307,7 +323,7 @@ export function borrowClips(
       let at = baked.get(tag)
       if (at === undefined) { const had = clips.findIndex((c) => c.name === tag); if (had >= 0) at = had }
       if (at === undefined) {
-        const clip = retargetClip(target, donor, idx)
+        const clip = yield* retargetSteps(target, donor, idx)
         if (!clip) continue
         at = clips.length
         clips.push(clip)
@@ -383,6 +399,8 @@ export interface Borrower {
   borrowFor: number
   borrowKeys: CanonicalClipKey[]
   needsActions: boolean
+  /** The slot being filled over several frames: from which asset and how many donors, and what is left to do. */
+  loan?: { readonly from: CharacterAsset; readonly donors: number; readonly key: CanonicalClipKey; readonly steps: Generator<void, CharacterAsset, void> } | null
 }
 
 /** A donor has come or gone or changed: every rig looks again, for the fixed slots and the names. */
@@ -400,13 +418,16 @@ export interface Loans {
   /** Donors that would not load; they are not asked for again. */
   readonly failed: Set<string>
   load(slug: string): Promise<unknown>
+  /** What a frame may spend on filling a slot (ms). Unset: as long as the clip takes. */
+  readonly sliceMs?: number
 }
 
 /**
- * One frame of lending: fetches the donors that are not here and bakes at most one clip (1 to 3 ms; a whole pack at once
- * is 7 to 17 ms, a visible hitch). Returns what went wrong, or null.
+ * One frame of lending: fetches the donors that are not here and bakes at most one clip (1 to 4 ms; a whole pack at once
+ * is 7 to 17 ms, a visible hitch): at once for someone who is to play it now, else for `sliceMs` of the frame (#2590).
+ * Returns what went wrong, or null.
  */
-export function stepLoans({ models, player, donorSlugs, loading, failed, load }: Loans): string | null {
+export function stepLoans({ models, player, donorSlugs, loading, failed, load, sliceMs = Infinity }: Loans): string | null {
   const donors: CharacterAsset[] = []
   for (const slug of donorSlugs) {
     const m = models.get(slug)
@@ -433,6 +454,14 @@ export function stepLoans({ models, player, donorSlugs, loading, failed, load }:
       if (asked.asset.clips !== had.clips) return error
     }
   }
+  // The slot begun is filled first, unless its rig or the donors have changed: then it is begun again.
+  for (const m of models.values()) {
+    const { loan } = m
+    if (!loan) continue
+    if (loan.from === m.asset && loan.donors === donors.length && m.borrowFor === donors.length) return goOnLending(m, sliceMs) ?? error
+    m.loan = null
+    if (m.borrowFor === donors.length) m.borrowKeys.unshift(loan.key)
+  }
   let next: Borrower | undefined
   for (const m of models.values()) {
     // As the player the default skin has every clip of its own but `sit`: without it the driver of a kart stood on
@@ -450,10 +479,19 @@ export function stepLoans({ models, player, donorSlugs, loading, failed, load }:
   }
   const key = next?.borrowKeys.shift()
   if (!next || key === undefined) return error
+  next.loan = { from: next.asset, donors: donors.length, key, steps: borrowSteps(next.asset, donors, [key]) }
+  return goOnLending(next, sliceMs) ?? error
+}
+
+/** A frame's worth of the slot `to` is being lent. */
+function goOnLending(to: Borrower, ms: number): string | null {
+  const loan = to.loan!
   try {
-    next.asset = borrowClips(next.asset, donors, [key])
+    const done = goOnFor(loan.steps, ms)
+    if (done) { to.asset = done.value; to.loan = null }
+    return null
   } catch (e) {
-    error = `lending ${key} to ${next.id}: ${e instanceof Error ? e.message : String(e)}`
+    to.loan = null
+    return `lending ${loan.key} to ${to.id}: ${e instanceof Error ? e.message : String(e)}`
   }
-  return error
 }

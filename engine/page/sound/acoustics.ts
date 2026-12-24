@@ -19,6 +19,8 @@ export type AcousticsCore = CoreSubset<
   | 'acoustics_room_ptr' | 'acoustics_room_len' | 'acoustics_probe_room'
   | 'acoustics_path_ptr' | 'acoustics_path_len' | 'acoustics_probe_path'
 >
+  /** The same in steps, over several frames; a core rolled back live may lack them. */
+  & Partial<CoreSubset<'acoustics_room_begin' | 'acoustics_room_step' | 'acoustics_path_begin' | 'acoustics_path_step'>>
 
 /** One spatialized early-reflection delay tap produced by the listener room probe. */
 export interface EarlyReflectionTap {
@@ -52,11 +54,28 @@ export interface PathAcoustics {
   apparentDir: readonly [number, number, number]
 }
 
+/** A search for the way from a sound to the ear that is made over several frames: `path` is what is known so far. */
+export interface PathSearch {
+  readonly path: PathAcoustics
+  readonly done: boolean
+  step(): void
+}
+
 /** Optional live voxel-acoustics provider passed to `sound()` or `hearing()`. */
 export interface AcousticProbe {
   probeRoom(eye: readonly [number, number, number], yaw: number, opts?: { rays?: number; maxDist?: number }): RoomAcoustics
   probePath(source: readonly [number, number, number], listener: readonly [number, number, number], maxDist?: number): PathAcoustics
+  /**
+   * The look `probeRoom` takes, cast over several frames: call what it gives once a frame until it answers. Beginning
+   * another drops this one.
+   */
+  lookRoom?(eye: readonly [number, number, number], yaw: number): () => RoomAcoustics | null
+  /** The search `probePath` makes, over several frames (kept-paths.ts). Beginning another drops this one. */
+  searchPath?(source: readonly [number, number, number], listener: readonly [number, number, number], maxDist?: number): PathSearch
 }
+
+/** Rays of a look at the room and openings of a search for a way that are tried in one frame: each about half a millisecond in a street of houses. */
+const RAYS_A_FRAME = 8, OPENINGS_A_FRAME = 8
 
 /** Base spatialization result returned by `Sound.hear()`. */
 export interface HearBase {
@@ -120,61 +139,72 @@ export function createWasmAcoustics(
     apparentDir: dir,
   }
 
-  return {
+  // `core.memory.buffer` is read strictly AFTER each Wasm call: memory may have grown.
+  const readRoom = () => {
+    const view = new Float32Array(core.memory.buffer, core.acoustics_room_ptr(), ROOM_FLOATS)
+    room.raw.set(view)
+    room.enclosure = view[0]
+    room.meanFreePath = view[1]
+    room.rt60 = view[2]
+    room.hfDamping = view[3]
+    room.wetGain = view[4]
+    room.erGain = view[5]
+    room.avgAbsorption = view[6]
+    room.slapEcho = view[7]
+    for (let k = 0; k < 4; k++) {
+      const base = 8 + k * 3
+      const t = room.taps[k] as EarlyReflectionTap
+      t.delay = view[base]
+      t.gain = view[base + 1]
+      t.pan = view[base + 2]
+    }
+    return room
+  }
+  const readPath = () => {
+    const view = new Float32Array(core.memory.buffer, core.acoustics_path_ptr(), PATH_FLOATS)
+    path.transmission = view[0]
+    path.occlusion = view[1]
+    path.diffraction = view[2]
+    path.cutoffHz = view[3]
+    path.directTransmission = view[4]
+    dir[0] = view[5]
+    dir[1] = view[6]
+    dir[2] = view[7]
+    return path
+  }
+
+  const probe: Required<AcousticProbe> = {
     probeRoom(eye, yaw, opts) {
       const rays = opts?.rays !== undefined ? Math.max(32, Math.min(64, Math.round(opts.rays))) : defaultRays
       const maxDist = opts?.maxDist !== undefined ? opts.maxDist : defaultMaxDist
       const n = core.acoustics_probe_room(eye[0], eye[1], eye[2], yaw, rays, maxDist)
-      if (n >= ROOM_FLOATS) {
-        const ptr = core.acoustics_room_ptr()
-        // Read `core.memory.buffer` strictly AFTER the Wasm call (memory may have grown).
-        const view = new Float32Array(core.memory.buffer, ptr, ROOM_FLOATS)
-        room.raw.set(view)
-        room.enclosure = view[0]
-        room.meanFreePath = view[1]
-        room.rt60 = view[2]
-        room.hfDamping = view[3]
-        room.wetGain = view[4]
-        room.erGain = view[5]
-        room.avgAbsorption = view[6]
-        room.slapEcho = view[7]
-        for (let k = 0; k < 4; k++) {
-          const base = 8 + k * 3
-          const t = room.taps[k] as EarlyReflectionTap
-          t.delay = view[base]
-          t.gain = view[base + 1]
-          t.pan = view[base + 2]
-        }
-      }
-      return room
+      return n >= ROOM_FLOATS ? readRoom() : room
     },
 
     probePath(source, listener, maxDist = 1200) {
-      const n = core.acoustics_probe_path(
-        source[0],
-        source[1],
-        source[2],
-        listener[0],
-        listener[1],
-        listener[2],
-        maxDist,
-      )
-      if (n >= PATH_FLOATS) {
-        const ptr = core.acoustics_path_ptr()
-        // Read `core.memory.buffer` strictly AFTER the Wasm call (memory may have grown).
-        const view = new Float32Array(core.memory.buffer, ptr, PATH_FLOATS)
-        path.transmission = view[0]
-        path.occlusion = view[1]
-        path.diffraction = view[2]
-        path.cutoffHz = view[3]
-        path.directTransmission = view[4]
-        dir[0] = view[5]
-        dir[1] = view[6]
-        dir[2] = view[7]
+      const n = core.acoustics_probe_path(source[0], source[1], source[2], listener[0], listener[1], listener[2], maxDist)
+      return n >= PATH_FLOATS ? readPath() : path
+    },
+
+    // A core rolled back live may be from before the steps: it answers whole, as it did.
+    lookRoom(eye, yaw) {
+      if (!core.acoustics_room_begin || !core.acoustics_room_step) { const whole = probe.probeRoom(eye, yaw); return () => whole }
+      core.acoustics_room_begin(eye[0], eye[1], eye[2], yaw, defaultRays, defaultMaxDist)
+      return () => (core.acoustics_room_step?.(RAYS_A_FRAME) ?? 1 ? readRoom() : null)
+    },
+
+    searchPath(source, listener, maxDist = 1200) {
+      if (!core.acoustics_path_begin || !core.acoustics_path_step) return { path: probe.probePath(source, listener, maxDist), done: true, step() {} }
+      let done = !!core.acoustics_path_begin(source[0], source[1], source[2], listener[0], listener[1], listener[2], maxDist)
+      readPath()
+      return {
+        path,
+        get done() { return done },
+        step() { if (!done) { done = !!(core.acoustics_path_step?.(OPENINGS_A_FRAME) ?? 1); readPath() } },
       }
-      return path
     },
   }
+  return probe
 }
 
 /** The probe of this core, or null where it was built without `acoustics.rs`. */

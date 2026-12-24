@@ -109,6 +109,8 @@ export interface MarcherDrawExtra {
   readonly giSvgfReset?: boolean
   /** Forces full clipmap voxelization + injection (no slice amortization) e.g. right after a blast/edit. */
   readonly giForceFull?: boolean
+  /** The bounce light's volumes stay as the last frame left them (turns.ts): neither voxelized nor lit again, unless this is a reset, a full refresh or a timed frame. */
+  readonly giCarry?: boolean
   /** Steady-state Z-slice amortization stride for clipmap updates (`1..8`, default `4`). */
   readonly giAmortizeStride?: number
   /** Active world flames `[x, y, z, ...]` (cells) injected into GI clipmap emissive cache. */
@@ -287,6 +289,8 @@ export interface Marcher {
   readonly gtaoRan: boolean
   /** Whether live Voxel-Native GI + SVGF (or Phase 6 SHaRC GI) ran on the most recent `draw()`. */
   readonly giRan: boolean
+  /** Whether it traced the cascades as an earlier frame left them (`giCarry`): their timestamps were not written. */
+  readonly giCarried: boolean
   /** Whether legacy Voxel-Native GI cascades (`extGi`) ran on the most recent `draw()` (false when Phase 6 SHaRC handled GI). */
   readonly legacyGiRan: boolean
   /** Whether live ReSTIR-DI shadowed local-light resampling ran on the most recent `draw()`. */
