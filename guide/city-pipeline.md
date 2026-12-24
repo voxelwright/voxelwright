@@ -144,6 +144,24 @@ Start with `missing` and `failures` in the generated **checks.json** file. For a
 
 `structure` measures the largest opening-free rectangle at least 4 m wide and 3 m tall on each large surveyed front. It compares fitted sills, cornices, bases and entrances against local grade. The survey includes walls outside the picture. Check the visibility and bounds in `rows.views` before attributing a finding to a particular view. `distance` compares signed changes in brightness at the same points on each wall after filtering both images to a common 20 cm grid. The near depth locates projecting bays in the distant picture. Each face gets one residual shift of up to one sample per axis, with the same reference sites throughout. A raw increase in distant edges can come from aliasing. The older counts and edge ratios under `checks` are diagnostics only.
 
+## Which buildings the photo lane may use
+
+`engine/bay/house_census.py` (#2580) lists the buildings that street photographs can teach building rules from, before any model looks at a photograph. It joins the pinned release's near tiles, the solved panoramas, the parcel and assessor records and the storefront categories, all already on this disk, and fetches nothing.
+
+```sh
+PY=~/.village/engine/bay/venv/bin/python
+$PY engine/bay/house_census.py --out ~/.village/ws4/census/pilot-manifest.json
+$PY -m unittest discover -s engine/bay -p 'test_house_*.py'
+```
+
+It writes the manifest, and a summary of counts beside it. Both name private camera records, so it refuses to write inside a git repository. The buildings fall into three splits that never share one:
+
+1. `clay_powell` comes first: every front on the four blocks that meet at Clay and Powell, both sides and the corners.
+2. `multi_neighbourhood_sample` takes up to 12 buildings from each other neighbourhood, spread over age and use, each with two cameras that see its main front from different places. The rules for unphotographed buildings are fitted on it.
+3. `noe_holdout` is one Noe Valley block, kept for judging. The sample stays 100 m clear of Noe Valley and shares no panorama with the block, and the program stops if either rule breaks.
+
+A counted camera stands within 25 m of a street wall and in front of it. Nothing checks for trees or trucks in between, so the count is not photo coverage. Photographs count as separate passes only when their sequences differ and an hour lies between them. The assessor's 1900 means an unknown year, and a parcel with several buildings is marked because its year and units may belong to another of them. Two outlines whose bounds make the same key are both rejected.
+
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.
