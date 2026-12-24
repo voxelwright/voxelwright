@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { assembleGameCss } from '../kit/tools/css.mjs'
+import { LENGTHS } from './lengths.mjs'
 
 /**
  * Rehashes a map of `filename -> jsText` chunks to a fixed point over the chunk import graph.
@@ -321,6 +322,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     write: false,
     entryNames: '[name]-[hash]',
     chunkNames: 'c-[name]-[hash]',
+    ...LENGTHS,
     plugins: [assetPlugin],
   })
   if (nodeImports.size) fail(`browser-reachable .mjs modules import Node at their top: ${[...nodeImports].join(', ')}`)
@@ -419,6 +421,7 @@ async function bundleLanding({ root, out, esbuild, assetPlugin, entries, entryFi
     // Named apart from the realm's chunks (`c-`): a chunk's name is hashed before the names it holds are, so the two
     // builds' chunks of one name can differ.
     chunkNames: 'l-[name]-[hash]',
+    ...LENGTHS,
     plugins: [assetPlugin],
   })
   const workers = await landingWorkers({ root, assetDir, esbuild, assetPlugin, entries, fail })
@@ -459,7 +462,7 @@ async function landingWorkers({ root, assetDir, esbuild, assetPlugin, entries, f
   for (const key of LANDING_WORKERS) {
     const built = await esbuild.build({
       absWorkingDir: root, entryPoints: [entries[key]], bundle: true, splitting: false, format: 'esm', minify: true, target: 'es2022', platform: 'browser',
-      write: false, outdir: join(assetDir, '.w'), plugins: [assetPlugin],
+      write: false, outdir: join(assetDir, '.w'), ...LENGTHS, plugins: [assetPlugin],
     })
     let text = built.outputFiles[0].text
     for (const [k, file] of Object.entries(made)) text = text.replaceAll(`__VW_ASSET_${k}__`, `./${file}`)
