@@ -22,6 +22,8 @@ export interface StreetPanels {
   data: Float32Array<ArrayBuffer>
   /** Sign ID to ornament flag word. The atlas decides when the name is ready. */
   fascias?: ReadonlyMap<string, number>
+  /** The core's list of street faces it was made from (`RUN`), from the same origin. */
+  runs?: Float32Array<ArrayBuffer>
 }
 
 /**
@@ -399,5 +401,5 @@ export function shopJoinery(
     panels[i] -= originX
     panels[i + 2] -= originZ
   }
-  return { originX, originZ, data: new Float32Array(panels), fascias }
+  return { originX, originZ, data: new Float32Array(panels), fascias, runs }
 }

@@ -766,12 +766,39 @@ for (const fps of [20, 30, 60]) {
     const road15Ndc = projectNdcY(pose, fov, downhillGround(100, 85), 85)
     const road30Ndc = projectNdcY(pose, fov, downhillGround(100, 70), 70)
     check(
-      pose.pitch < -0.32 && eyeAboveGround > 2.0 && road15Ndc > roofNdc + 0.04 && road30Ndc > road15Ndc,
+      pose.pitch < (w > h ? -0.22 : -0.32) && eyeAboveGround > 2.0 && road15Ndc > roofNdc + 0.04 && road30Ndc > road15Ndc,
       `downhill -15 deg (${label}) clears roofline & keeps road ahead visible (pitch=${pose.pitch.toFixed(3)}, eyeH=${eyeAboveGround.toFixed(2)} m, roof=${roofNdc.toFixed(3)}, r15=${road15Ndc.toFixed(3)}, r30=${road30Ndc.toFixed(3)})`,
     )
   }
   globalThis.innerWidth = 1280
   globalThis.innerHeight = 720
+}
+
+// 8b. #2504: down an ordinary SF hill a wide screen keeps the skyline: it looks down by less than the slope, from the
+// same eye, so the road ahead shows over the roof by as much as on the flat and the whole car stays in the picture.
+{
+  const down = (degrees, lookBack = false, mode = 'close') => {
+    const slope = degrees * Math.PI / 180, speed = 190
+    const ground = (_x, z) => (z - 100) * Math.tan(slope)
+    const { cam, pose, lens } = makeHarness(ground)
+    cam.setMode(mode)
+    for (let i = 0; i < 90; i++) cam.frame(baseCtx({
+      at: [1000, 7.5, 1000], rot: pitchQuat(-slope), lookBack,
+      vel: [0, -Math.sin(slope) * speed, -Math.cos(slope) * speed], fwdSpeed: Math.cos(slope) * speed, horizSpeed: Math.cos(slope) * speed,
+    }))
+    const fov = 58 + lens().fovAdd
+    const onCar = (up, back) => projectNdcY(pose, fov, 0.75 + up * Math.cos(slope) + back * Math.sin(slope), 100 + back * Math.cos(slope) - up * Math.sin(slope))
+    return { pitch: pose.pitch, sky: pose.pitch * 180 / Math.PI + fov / 2, over: projectNdcY(pose, fov, ground(100, 85), 85) - onCar(0.65, 1.1), bumper: onCar(-0.6, 2.25), eye: pose.y - ground(0, pose.z) }
+  }
+  for (const mode of ['close', 'far']) {
+    const flat = down(0, false, mode)
+    for (const degrees of [3, 5, 8, 10, 15, 20]) {
+      const r = down(degrees, false, mode)
+      const least = flat.sky - 0.3 * degrees - Math.max(0, 0.7 * degrees - 6.9) - 0.3
+      check(r.sky > least && r.over > flat.over - 0.03 && r.bumper > -0.9 && r.eye > 2.0,
+        `down ${degrees} deg (${mode}) sees ${r.sky.toFixed(1)} deg up (flat ${flat.sky.toFixed(1)}), road at 15 m ${r.over.toFixed(3)} over the roof (flat ${flat.over.toFixed(3)}), bumper at ${r.bumper.toFixed(2)}`)
+    }
+  }
 }
 
 // 9. Cresting a steep hill (car still level while road ahead drops -15 deg): terrain look-ahead reveals the road ahead

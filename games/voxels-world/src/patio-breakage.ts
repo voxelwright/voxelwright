@@ -79,6 +79,8 @@ const MASS: Record<Kind, number> = { table: 16, chair: 5, parasol: 8, cup: 0.3 }
 
 export interface PatioPart {
   readonly kind: Kind
+  /** Which of the set's seats this chair is. */
+  readonly seat?: number
   readonly born: Born
   readonly cell: number
   /** Its middle of mass from the set's own origin (the middle of its footprint, on the ground). */
@@ -114,9 +116,35 @@ const partsOf = new WeakMap<PropAsset, readonly PatioPart[]>()
 export function patioParts(patio: Patio): readonly PatioPart[] {
   const kept = partsOf.get(patio)
   if (kept) return kept
+  const { born: { com }, cell } = patio
+  const parts = groupsOf(patio).map(({ kind, seat, cells }) => partOf(kind, seat, cells, com, cell, patio))
+  partsOf.set(patio, parts)
+  return parts
+}
+
+const standsOf = new WeakMap<PropAsset, { readonly middle: PropAsset; readonly chairs: readonly PropAsset[] }>()
+/** The same set as it stands: its table with all that is on it, and each chair, which has ground of its own on a hill. All
+ *  are drawn from the set's own origin. */
+export function patioStands(patio: Patio) {
+  const kept = standsOf.get(patio)
+  if (kept) return kept
+  const { born, cell } = patio, [w, h, d] = born.size
+  const asset = (groups: readonly { cells: Map<number, number> }[]): PropAsset => {
+    const grid = new Uint16Array(w * h * d)
+    let filled = 0
+    for (const { cells } of groups) for (const [key, matter] of cells) { grid[(((key >> 10) & 1023) * d + (key >>> 20)) * w + (key & 1023)] = matter; filled++ }
+    return { born: { ...born, cells: filled, faces: facesOf(grid, [w, h, d]) }, cell }
+  }
+  const all = groupsOf(patio)
+  const stands = { middle: asset(all.filter(g => g.seat === undefined)), chairs: patio.seats.map((_, i) => asset(all.filter(g => g.seat === i))) }
+  standsOf.set(patio, stands)
+  return stands
+}
+
+function groupsOf(patio: Patio): { kind: Kind; seat?: number; cells: Map<number, number> }[] {
   const { born: { faces, com }, cell } = patio
   const cells = solidCells(faces)
-  const groups = new Map<string, { kind: Kind; cells: Map<number, number> }>()
+  const groups = new Map<string, { kind: Kind; seat?: number; cells: Map<number, number> }>()
   const groupOf = (x: number, y: number, z: number): [string, Kind] => {
     for (const [i, seat] of patio.seats.entries()) {
       if (Math.abs(x - seat) < patio.chair.halfWidth + 0.3 && Math.abs(z) < patio.chair.halfDepth + 0.3 && y < patio.chair.height + 0.3) return [`chair${i}`, 'chair']
@@ -128,15 +156,13 @@ export function patioParts(patio: Patio): readonly PatioPart[] {
   for (const [key, matter] of cells) {
     const [name, kind] = groupOf(((key & 1023) + 0.5 - com[0]) * cell, (((key >> 10) & 1023) + 0.5 - com[1]) * cell, ((key >>> 20) + 0.5 - com[2]) * cell)
     let group = groups.get(name)
-    if (!group) groups.set(name, group = { kind, cells: new Map() })
+    if (!group) groups.set(name, group = { kind, ...(kind === 'chair' ? { seat: Number(name.slice(5)) } : {}), cells: new Map() })
     group.cells.set(key, matter)
   }
-  const parts = [...groups.values()].map(({ kind, cells }) => partOf(kind, cells, com, cell, patio))
-  partsOf.set(patio, parts)
-  return parts
+  return [...groups.values()]
 }
 
-function partOf(kind: Kind, cells: Map<number, number>, com: readonly number[], cell: number, patio: Patio): PatioPart {
+function partOf(kind: Kind, seat: number | undefined, cells: Map<number, number>, com: readonly number[], cell: number, patio: Patio): PatioPart {
   const lo: V3 = [Infinity, Infinity, Infinity], hi: V3 = [-Infinity, -Infinity, -Infinity]
   const placeOf = (key: number): V3 => [key & 1023, (key >> 10) & 1023, key >>> 20]
   for (const key of cells.keys()) placeOf(key).forEach((v, a) => { lo[a] = Math.min(lo[a], v); hi[a] = Math.max(hi[a], v + 1) })
@@ -183,7 +209,7 @@ function partOf(kind: Kind, cells: Map<number, number>, com: readonly number[], 
     return min[0] > max[0] ? [] : [{ at: min.map((v, a) => (v + max[a]) / 2) as V3, half: min.map((v, a) => (max[a] - v) / 2) as V3 }]
   })
   return {
-    kind, cell, boxes, reach, inverseInertia,
+    kind, ...(seat === undefined ? {} : { seat }), cell, boxes, reach, inverseInertia,
     born: { id: 0, cells: all.length, size, com: middle, low: [0, 0, 0], faces: facesOf(grid, size) },
     at: [0, 1, 2].map(a => (lo[a] + middle[a] - com[a]) * cell) as V3,
     points: [...outer.values()].map(o => o.p),
@@ -233,7 +259,12 @@ interface Loose {
   readonly key: { readonly pos: V3 }
   told: boolean
 }
-interface Standing { readonly key: string; readonly patio: Patio; readonly at: V3; readonly yaw: number; readonly broke: () => void }
+interface Standing {
+  readonly key: string; readonly patio: Patio; readonly at: V3; readonly yaw: number; readonly broke: () => void
+  /** How much higher than the table each seat's chair stands. */
+  readonly rise?: readonly number[]
+}
+const riseOf = (s: Standing, part: PatioPart) => part.seat === undefined ? 0 : s.rise?.[part.seat] ?? 0
 interface Broken { readonly key: string; readonly x: number; readonly z: number }
 interface Car {
   readonly id: number; readonly mass: number; readonly boxes: readonly Box[]; readonly reach: number; readonly long: 0 | 2
@@ -305,7 +336,7 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
     const turn: Quat = [0, Math.sin(s.yaw / 2), 0, Math.cos(s.yaw / 2)]
     for (const part of patioParts(s.patio)) {
       rotate(turn, part.at[0], part.at[1], part.at[2], r)
-      const piece = o.pieces.add(part.born, true), pos: V3 = [s.at[0] + r[0], s.at[1] + r[1], s.at[2] + r[2]]
+      const piece = o.pieces.add(part.born, true), pos: V3 = [s.at[0] + r[0], s.at[1] + riseOf(s, part) + r[1], s.at[2] + r[2]]
       piece.cell = part.cell
       piece.pos = [...pos]
       piece.rot = [...turn]
@@ -545,7 +576,7 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
       if (!nears(s, car, 0)) continue
       for (const part of patioParts(s.patio)) for (const point of part.points) {
         rotate(turn, part.at[0] + point[0], part.at[1] + point[1], part.at[2] + point[2], r)
-        if (inBox(car.boxes, car.rot, s.at[0] + r[0] - car.pos[0], s.at[1] + r[1] - car.pos[1], s.at[2] + r[2] - car.pos[2], part.cell / 2, -car.vel[0], -car.vel[1], -car.vel[2], car)) return car.speed
+        if (inBox(car.boxes, car.rot, s.at[0] + r[0] - car.pos[0], s.at[1] + riseOf(s, part) + r[1] - car.pos[1], s.at[2] + r[2] - car.pos[2], part.cell / 2, -car.vel[0], -car.vel[1], -car.vel[2], car)) return car.speed
       }
     }
     return 0
