@@ -18,6 +18,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { bundlePage, createAssetPlugin } from '../sf/bundle.mjs'
+import { LENGTHS } from '../sf/lengths.mjs'
 import { assembleGameCss, GAME_CSS_FILES } from '../kit/tools/css.mjs'
 import { createStudioBridge } from '../studio/bridge.mjs'
 import { serve } from './kit.mjs'
@@ -463,4 +464,21 @@ test('serve.mjs streams /bay/*.bay tiles asynchronously and caches stripped TS',
     server.stop()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// The game's own bundle asks for thousands of lengths a frame, and V8's `Math.hypot` makes garbage of every number it is given (#2590).
+test('a bundle has no Math.hypot left in it, and its lengths are the same', async () => {
+  const esbuild = await import('esbuild')
+  const source = 'export const long = (...v) => Math.hypot(...v); export const two = (a, b) => Math.hypot(a, b); export const three = (a, b, c) => Math.hypot(a - 1, b, c)'
+  for (const minify of [true, false]) {
+    const built = await esbuild.build({ stdin: { contents: source }, bundle: true, minify, format: 'esm', target: 'es2022', write: false, ...LENGTHS })
+    const text = built.outputFiles[0].text
+    assert.ok(!/Math\s*\.\s*hypot|["']hypot["']/.test(text), text)
+    const { long, two, three } = await import(`data:text/javascript,${encodeURIComponent(text)}`)
+    const same = (a, b) => assert.ok(Object.is(a, b) || Math.abs(a - b) <= Math.abs(b) * 4e-16, `${a}, not ${b}`)
+    for (const v of [[], [-3], [3, 4], [1e-9, -2e-9, 7], [520436.4, 498.7, 668834.9, 0.25], [1, 2, 3, 4, 5, 6], [0, 0], [NaN, 1], [Infinity, 2]]) same(long(...v), Math.hypot(...v))
+    same(two(-0.3, 12.7), Math.hypot(-0.3, 12.7)); same(three(9, 2, 6), Math.hypot(8, 2, 6))
+  }
+  const bundler = readFileSync(join(engineRoot, 'sf/bundle.mjs'), 'utf8')
+  assert.equal(bundler.split('esbuild.build(').length - 1, bundler.split('...LENGTHS').length, 'every bundle but the sound worklet has them')
 })
