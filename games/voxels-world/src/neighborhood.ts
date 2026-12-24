@@ -7,7 +7,7 @@
 import type { Target } from '../../../engine/probe/gpu.ts'
 import { DEVICE } from '../../../engine/page/bay.ts'
 import { STYLE_C } from '../../../engine/page/style.ts'
-import { shopJoinery } from '../../../engine/page/shop-joinery.ts'
+import { roomOf, shopJoinery } from '../../../engine/page/shop-joinery.ts'
 import type { Marcher, OverlayTemporal, View } from '../../../engine/page/march.ts'
 import { NAMED } from '../../../engine/page/moves.ts'
 import { neighborhoodPropKit, SITTER_OUT, type PropAsset, type PropKit, type PropSolid } from '../../../engine/page/neighborhood-props.ts'
@@ -20,6 +20,8 @@ import { entranceCorridor, fittedStorefront, footprintsMeet, hasStoreInterior, s
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
 import { createPatioBreakage, type PatioBreakageOptions } from './patio-breakage.ts'
+import { doorway, setOut, shopFronts, type GoodsKind, type ShopFront } from './street-goods.ts'
+import { tradeOf } from '../../../engine/page/cabinet-signs.ts'
 import { BLADE_H, bladeAlong, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from '../../../engine/page/sign-slots.ts'
 
 const M = 10 // 10 world cells per metre
@@ -128,6 +130,8 @@ export interface Neighborhood {
   visibleSigns(): { id: string; title: string; kind: SignSpec['kind']; category: string }[]
   /** The parts of café tables that cars have knocked over and where they are, for checks (#2504). */
   looseProps(): ReturnType<ReturnType<typeof createPatioBreakage>['loose']>
+  /** What drawn shopfronts have set out near the eye (street-goods.ts), for checks: how many fronts, how many still wait, and each one's things. */
+  goods(): { fronts: number; due: number; out: { key: string; x: number; z: number; kinds: GoodsKind[]; pieces: number[][] }[] }
   /** Every pair of the placed signs that share a slot on a wall (sign-slots.ts `signConflicts`): none, when all is well. */
   signConflicts(): string[]
   inspect(): {
@@ -239,6 +243,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   const activePlazas = new Map<string, BuiltPlaza>()
   const propColliders = new Map<{ readonly pos: readonly number[] }, { cos: number; sin: number; solids: readonly (PropSolid & { across?: number })[] }>()
   /** The key in `breakage` of each table that stands whole. */
+  /** What the drawn shopfronts have set out (street-goods.ts, #2504), by the front; those near, and those still to look at, nearest last. */
+  const goodsOut = new Map<string, { x: number; z: number; ground: number; pieces: Piece[]; kinds: GoodsKind[]; areas: Footprint[] }>()
+  let fronts: ShopFront[] = [], frontsDue: ShopFront[] = []
   const patioKeys = new Map<Piece, string>()
   let steppedAt: number | undefined
   const propDoors = (shop: RawShop) => {
@@ -1161,6 +1168,80 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       p.destroy()
     }
   }
+  /** The directory's shop behind a drawn front, if it has one. */
+  const tenantOf = (f: ShopFront): RawShop | undefined => {
+    const gx = Math.floor(f.x / M / GRID_CELL), gz = Math.floor(f.z / M / GRID_CELL)
+    let best: RawShop | undefined, least = Infinity
+    for (let x = gx - 1; x <= gx + 1; x++) for (let z = gz - 1; z <= gz + 1; z++) for (const s of shopGrid.get(bucketKey(x, z)) ?? []) {
+      if (s.nx * f.nx + s.nz * f.nz < 0.95) continue
+      const dx = f.x - s.x * M, dz = f.z - s.z * M, along = Math.abs(dx * f.nz - dz * f.nx), out = Math.abs(dx * f.nx + dz * f.nz)
+      if (out < 25 && along < s.w * M / 2 && along + out < least) { least = along + out; best = s }
+    }
+    return best
+  }
+  const takeIn = (key: string) => {
+    for (const p of goodsOut.get(key)?.pieces ?? []) { propColliders.delete(p); p.destroy() }
+    goodsOut.delete(key)
+  }
+  /** Ways to keep free round a place (metres): the doors the directory, the rooms and the drawn fronts have there. */
+  const waysNear = (x: number, z: number): Footprint[] => {
+    const doors: RawShop[] = [], ways: Footprint[] = []
+    for (let gx = Math.floor((x - 50) / GRID_CELL); gx <= Math.floor((x + 50) / GRID_CELL); gx++) for (let gz = Math.floor((z - 50) / GRID_CELL); gz <= Math.floor((z + 50) / GRID_CELL); gz++) {
+      for (const s of shopGrid.get(bucketKey(gx, gz)) ?? []) if (Math.hypot(s.x - x, s.z - z) <= 50) doors.push(s)
+    }
+    for (const d of doors) ways.push(entranceCorridor(d.x, d.z, d.nx, d.nz, d.sw))
+    for (const fit of fittedDoors(doors)) ways.push(fittedCorridor(fit, 3.3))
+    for (const f of fronts) {
+      const way = Math.hypot(f.x / M - x, f.z / M - z) < 15 ? doorway(f) : null
+      if (way) ways.push({ ...way, x: way.x / M, z: way.z / M, halfWidth: way.halfWidth / M, halfDepth: way.halfDepth / M })
+    }
+    return ways
+  }
+  /** After the street's faces were listed again: which fronts are new, and what no longer has its place. */
+  const relist = (list: ShopFront[], eyeX: number, eyeZ: number) => {
+    fronts = list
+    for (const [key, g] of goodsOut) {
+      if (Math.hypot(g.x - eyeX, g.z - eyeZ) > 95 || groundCells(g.x, g.z) !== g.ground) { takeIn(key); continue }
+      // A named shop's own things go first: it may have been built later.
+      for (const b of activeShops.values()) if (b.propFootprints.some(p => g.areas.some(a => footprintsMeet(a, p)))) { takeIn(key); break }
+    }
+    frontsDue = fronts.filter(f => !goodsOut.has(f.key)).sort((a, b) => Math.hypot(b.x / M - eyeX, b.z / M - eyeZ) - Math.hypot(a.x / M - eyeX, a.z / M - eyeZ))
+  }
+  /** Sets out the goods of the nearest fronts that wait, for as long as a frame has to spare. */
+  const setOutDue = () => {
+    const until = performance.now() + 0.6
+    while (frontsDue.length) {
+      const f = frontsDue.pop()!, x = f.x / M, z = f.z / M, ground = groundCells(x + f.nx * 0.5, z + f.nz * 0.5)
+      if (ground !== null) {
+        const tenant = tenantOf(f), own = tenant && activeShops.get(shopKey(tenant))
+        const pieces: Piece[] = [], areas: Footprint[] = []
+        let kinds: GoodsKind[] = []
+        // One that has set out its own, or has nothing to sell, is left as it is.
+        if (tenant?.p !== 'none' && !own?.propFootprints.length) {
+          const ways = waysNear(x, z)
+          for (const b of activeShops.values()) if (Math.hypot(b.shop.x - x, b.shop.z - z) < 30) ways.push(...b.propFootprints)
+          for (const g of goodsOut.values()) if (Math.hypot(g.x - x, g.z - z) < 20) ways.push(...g.areas)
+          const metres = (a: Footprint): Footprint => ({ ...a, x: a.x / M, z: a.z / M, halfWidth: a.halfWidth / M, halfDepth: a.halfDepth / M })
+          const goods = setOut(f, roomOf(tenant && tradeOf(tenant.n, tenant.c), f.seed), {
+            land: o.land, keepClear: o.keepClear, board: getKit().aframe,
+            taken: a => { const area = metres(a); return ways.some(w => footprintsMeet(w, area)) },
+          })
+          for (const g of goods) {
+            const piece = o.pieces.add(g.asset.born, true), cos = Math.cos(g.yaw), sin = Math.sin(g.yaw)
+            piece.cell = g.asset.cell
+            piece.pos = [...g.pos]
+            piece.rot = yawQuat(g.yaw)
+            pieces.push(piece)
+            propColliders.set(piece, { cos, sin, solids: [g.solid] })
+            areas.push(metres({ x: g.pos[0], z: g.pos[2], cos, sin, halfWidth: g.solid.halfWidth, halfDepth: g.solid.halfDepth }))
+          }
+          kinds = goods.filter((g, i) => goods.findIndex(q => q.group === g.group) === i).map(g => g.kind)
+        }
+        goodsOut.set(f.key, { x: x + f.nx * 0.5, z: z + f.nz * 0.5, ground, pieces, kinds, areas })
+      }
+      if (performance.now() >= until) return
+    }
+  }
   const destroyPlaza = (b: BuiltPlaza) => {
     for (const p of b.pieces) p.destroy()
     for (const p of b.marketPieces) p.destroy()
@@ -1169,6 +1250,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   const clearAll = () => {
     for (const b of activeShops.values()) destroyShop(b)
     for (const b of activePlazas.values()) destroyPlaza(b)
+    for (const key of [...goodsOut.keys()]) takeIn(key)
+    fronts = frontsDue = []
     activeShops.clear()
     activePlazas.clear()
     breakage?.reset()
@@ -1357,6 +1440,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const panels = STYLE_C ? shopJoinery(streetMemory ? o.land : undefined, eyeXM * M, eyeZM * M, activeSignSpecs,
       streetMemory ? fittedDoors(nearShopsScratch.map(({ s }) => s)) : [], o.keepClear) : undefined
     signsPass.sync(activeSignSpecs, panels)
+    if (panels?.runs) relist(shopFronts(panels.runs, panels.originX, panels.originZ), eyeXM, eyeZM)
     lastStreetRevision = revision
     lastStreetMemory = streetMemory
   }
@@ -1555,6 +1639,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       let props = 0
       for (const b of activeShops.values()) props += b.pieces.length
       for (const b of activePlazas.values()) props += b.pieces.length + b.marketPieces.length
+      for (const g of goodsOut.values()) props += g.pieces.length
       return {
         totalShops: payload?.shops.length ?? 0,
         totalPlazas: payload?.plazas.length ?? 0,
@@ -1571,6 +1656,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (!ready) { loadOnce(); return }
       const x = heldAt?.x ?? view.eye[0] / M, z = heldAt?.z ?? view.eye[2] / M
       refreshAround(x, z)
+      if (frontsDue.length) setOutDue()
       if (breakage) {
         // By the world's clock, which stands still in a menu and runs slow in slow motion.
         const now = o.clock(), dt = Math.max(0, Math.min(0.1, now - (steppedAt ?? now)))
@@ -1633,6 +1719,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     entranceFitted(fit) {
       // Trigger before the shell is published, even when no sidewalk prop moved.
       if (STYLE_C) lastSyncX = -1e9
+      const way = fittedCorridor(fit, 3.3)
+      for (const [key, g] of goodsOut) if (g.areas.some(a => footprintsMeet(a, way))) takeIn(key)
       for (const [key, shop] of activeShops) {
         if (!(fit.sharedFront || fit.streetFront) || o.placementFor?.(storefrontId(shop.shop)) !== fit) {
           if (!shop.propFootprints.length) continue
@@ -1646,11 +1734,12 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
     },
     hold(at) { heldAt = at ? { x: at.x, z: at.z } : null; if (at) pending = true },
-    get built() { return ready && !pending },
+    get built() { return ready && !pending && !frontsDue.length },
     visibleSigns() {
       return activeSignSpecs.map((s) => ({ id: s.id, title: s.title, kind: s.kind, category: s.category }))
     },
     looseProps: () => breakage?.loose() ?? [],
+    goods: () => ({ fronts: fronts.length, due: frontsDue.length, out: [...goodsOut.entries()].filter(([, g]) => g.pieces.length).map(([key, g]) => ({ key, x: g.x, z: g.z, kinds: g.kinds, pieces: g.pieces.map(p => [...p.pos]) })) }),
     signConflicts() {
       return signConflicts(activeSignSpecs)
     },
