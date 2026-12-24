@@ -4,6 +4,7 @@
 //
 //   node test/cabinet-signs.mjs
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { buildPlaces } from '../sf/places.mjs'
 import { bladePlace, bladeSpec, plainWall, settleSlots, shopSeed } from '../page/sign-slots.ts'
 import { CABINET_FACE, CABINET_GLOW, CABINET_PAINT, CABINET_PARTS, cabinetHeights, cabinetParts, cabinetWidth, inChinatown, linearOf, tradeOf } from '../page/cabinet-signs.ts'
@@ -51,12 +52,16 @@ assert.ok(bladePlace(small, plainWall(small)), 'and it has one')
 }
 // The word goes by the name over the door where the directory's category contradicts it.
 for (const [name, filed, trade] of [
-  ['G & Y Bakery Cafe', 'corner_store', 'bakery'], ['Lun Ting Cafe', 'restaurant', 'coffee'], ['Geary Salon', 'bar', 'salon'], ['The Café', 'bar', 'coffee'],
+  ['G & Y Bakery Cafe', 'corner_store', 'bakery'], ['Lun Ting Cafe', 'restaurant', 'restaurant'], ['Sweetheart Cafe', 'ice_cream', 'ice_cream'], ['Corner Cafe', 'grocery', 'coffee'], ['Geary Salon', 'bar', 'salon'], ['The Café', 'bar', 'coffee'],
   ['Wa Li Bakery & Cafe', 'bakery', 'bakery'], ['Nova Bar & Restaurant', 'bar', 'bar'], ['Cafe & Market', 'corner_store', 'corner_store'],
   ['Osher Salon', 'cinema', 'cinema'], ['The Dog Barber', 'boutique', 'boutique'], ['Wycen Foods', 'grocery', 'grocery'],
 ]) assert.equal(tradeOf(name, filed), trade, name)
 const renamed = data.shops.filter((s) => tradeOf(s.n, s.c) !== s.c).length
-assert.ok(renamed > 100 && renamed < 250, `${renamed} shops go by their name`)
+assert.ok(renamed > 30 && renamed < 90, `${renamed} shops go by their name`)
+// The small line under the name says the same trade as the word and the window.
+const line = JSON.parse(readFileSync(new URL('../sf/brands.json', import.meta.url))).categories
+for (const s of data.shops) if (tradeOf(s.n, s.c) !== s.c) assert.equal(s.t, line[tradeOf(s.n, s.c)].label, s.n)
+assert.equal(data.shops.find((s) => s.n === 'G & Y Bakery Cafe').t, 'BAKERY')
 // Settled with no quarter at all, the same shops have a blade: no shop paid for a neighbour's tall sign with its own.
 const away = settleSlots(data.shops.map((s) => ({ ...s, x: s.x + 100_000, bl: s.bl ? 1 : 0 })))
 const before = away.filter((s) => bladePlace(s, plainWall(s))).length
