@@ -24,6 +24,7 @@ mod rooms;
 
 pub use record::Site;
 
+use crate::fittings::{self as registry, Fitting, PlacedFitting};
 use crate::tree::Kind;
 
 /// Quarter cells in a metre.
@@ -279,6 +280,8 @@ pub struct House {
     pub digs: Vec<Dig>,
     pub faces: Vec<Face>,
     pub lamps: Vec<Lamp>,
+    /// What hangs on its walls and is no cell: awnings and the names of shops, in its own frame (`crate::fittings`).
+    pub fittings: Vec<Fitting>,
     /// Those that are turned from its own frame by an odd eighth: the slanted sides of its bays.
     pub lattices: Vec<Lattice>,
     pub skins: Vec<Skin>,
@@ -360,6 +363,20 @@ impl House {
                 }
             }
         }
+    }
+
+    /// Its fittings as they hang in the world, with the house stood as `site` says.
+    pub fn hung(&self, site: &Site) -> impl Iterator<Item = PlacedFitting> {
+        let turn = f64::from(site.turn) * 1e-6;
+        let (s, c) = turn.sin_cos();
+        // (A fitting's own yaw runs against the site's turn, which is from east to south.)
+        let yaw = registry::radians_to_yaw16(-turn as f32);
+        self.fittings.iter().zip(0..).filter_map(move |(f, n)| {
+            let [a, y, o] = f.at.map(|v| f64::from(v) * 0.25);
+            let [x, z] = site.corner.map(|v| f64::from(v) * 0.1);
+            let at = registry::cells_to_pos32([x + a * c - o * s, f64::from(site.foot) + y, z + a * s + o * c])?;
+            Some(PlacedFitting::from_fitting(site.key, n, f, at, yaw))
+        })
     }
 
     /// Where a place in the landmark's metres is in the house's own frame.

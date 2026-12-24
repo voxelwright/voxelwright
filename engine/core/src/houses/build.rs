@@ -202,6 +202,14 @@ impl Builder {
         self.house.lamps.push(Lamp { at: [x, self.frame.at[1] + y, z], warm });
     }
 
+    /// Hangs a fitting on the wall at (a, y, o) of the present frame, the middle of its top line there: it looks to low `o`,
+    /// as the wall does. Whoever sees it has it the right way round in a mirrored house too.
+    pub fn fitting(&mut self, a: f32, y: f32, o: f32, fitting: Fitting) {
+        let [x, z] = self.frame.world(a, o);
+        // Its own `along` is to the right of who looks at it and its `out` is to them: the frame's `a` and `o` turned about.
+        self.house.fittings.push(Fitting { at: [x, self.frame.at[1] + y, z], turn: (12 - self.frame.turn) & 7, ..fitting });
+    }
+
     pub fn done(mut self, site: &Site, clears: [i16; 4]) -> House {
         self.house.lot = [site.width, site.depth];
         self.house.clears = clears;

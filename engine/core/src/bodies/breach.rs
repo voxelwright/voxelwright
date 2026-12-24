@@ -119,6 +119,7 @@ pub(super) struct Breach {
 impl Breach {
     /// A tree's stem that a car has broken, met at `middle` (`trunk.rs`): it has paid for it.
     pub(super) fn of_a_tree(car: usize, cells: Vec<([i32; 3], Kind)>, middle: V, face: Kind, vel: V) -> Breach {
+        let cells = cells.into_iter().map(|(at, kind)| (at, kind, false)).collect();
         Breach { car, boat: false, cells, energy: 0.0, weight: 0.0, middle, face, vel, tree: true }
     }
 }

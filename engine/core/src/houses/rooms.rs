@@ -624,7 +624,8 @@ fn grocer(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
             b.stand(palm, f32::from(d.mid + d.w / 2 - 14), f32::from(d.sill + 14), 52.0, 0, false);
         }
         if n == 0 {
-            lettering::text(b, "OPEN", kind(LAMP, colour(0, 3)), [d.mid - d.w / 5, d.sill + 62, 12], 2, 1, NEAREST);
+            // On the inside of the rail over the glass.
+            name_board(b, [d.mid - d.w / 5, shop_bar(plan), 10], [48, 14], [DARK, kind(LAMP, colour(0, 3)), p.iron], "OPEN", true, site.seed ^ 2);
         }
     }
     for (n, d) in displays(plan, site, LEFT).into_iter().enumerate() {

@@ -3,6 +3,7 @@
 
 use super::build::Builder;
 use super::*;
+use crate::fittings::{Proxy, Sort};
 use crate::kinds::*;
 
 /// A wall that carries: 20 cm. One between rooms: 12.5 cm, the least that holds water at any turn (see `Builder::wall`).
@@ -32,7 +33,9 @@ pub struct Paint {
     pub sash: Kind,
     pub shop: Kind,
     pub shop_light: Kind,
+    /// Brass, and gold leaf on wood.
     pub gold: Kind,
+    pub gilt: Kind,
     pub door: Kind,
     pub roof: Kind,
     pub iron: Kind,
@@ -267,8 +270,8 @@ pub fn shop_cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16, board: i1
     for (kind, y, e, levels) in bands {
         b.put(Solid::new(kind, a, [top + y[0], top + y[1]], [-e, INTO]).fine().seen(levels));
     }
-    // The one line of gold, under the name.
-    b.put(Solid::new(p.gold, a, [top - board - 9, top - board - 8], [-2, 0]).fine().seen(0b11));
+    // The one gilded line, under the name.
+    b.put(Solid::new(p.gilt, a, [top - board - 9, top - board - 8], [-2, 0]).fine().seen(0b11));
 }
 
 /// A shop window in the wall at o = 0, `w` wide between its posts: the bulkhead down to `foot`, the plate from `sill` to
@@ -295,7 +298,8 @@ pub fn shop_window(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, bar
             b.put(Solid::new(PANE, [-s + 4, s - 4], [from + 2, to - 2], [2, 6]).fine().seen(0b10));
             b.put(Solid::new(DARK, [-s + 4, s - 4], [from + 2, to - 2], [2, WALL + 24]).fine().seen(FAR));
         }
-        b.put(Solid::new(p.shop_light, [-s, s], [bar, bar + 4], [-2, 7]).fine());
+        // (As deep inside as holds a sign.)
+        b.put(Solid::new(p.shop_light, [-s, s], [bar, bar + 4], [-2, 16]).fine());
         let lights = (w - 4) / 13;
         let step = (w - 4) / lights;
         b.put(Solid::new(p.shop, [-s + 1 + step, -s + 2 + step], [bar + 4, head], [3, 6]).fine().seen(NEAREST).row(lights - 1, step, 0));
@@ -317,26 +321,48 @@ pub fn post(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, head: i16)
     })
 }
 
-/// A striped awning on the wall, `w` wide, hung at y = 0 and `out` deep.
-pub fn awning(b: &mut Builder, w: i16, out: i16, drop: i16, cloth: [Kind; 2], iron: Kind) -> u16 {
-    b.thing(format!("awning {w} {out} {drop} {cloth:?}"), |b| {
-        let s = w / 2;
-        let n = (w / 9).max(2);
-        let each = w / n;
-        for (levels, thick) in [(NEAREST, 1), (0b110, 4)] {
-            for (i, kind) in cloth.into_iter().enumerate() {
-                let x = -s + i as i16 * each;
-                let count = (n + 1 - i as i16) / 2;
-                b.put(Solid::new(kind, [x, x + each], [-drop - thick, -drop], [-out, 0]).form(SLOPE_O, drop, thick).fine().seen(levels).row(count, each * 2, 0));
-                // The valance, cut in scallops.
-                b.put(Solid::new(kind, [x, x + each], [-drop - 7, -drop], [-out, -out + thick]).fine().seen(levels).row(count, each * 2, 0));
-                b.put(Solid::new(kind, [x + 2, x + each - 2], [-drop - 9, -drop - 7], [-out, -out + thick]).fine().seen(levels & 1).row(count, each * 2, 0));
-            }
-        }
-        for x in [-s, s - 1] {
-            b.put(Solid::new(iron, [x, x + 1], [-drop - 1, -drop], [-out, 0]).fine().seen(NEAREST));
-        }
-    })
+/// How far an awning stands out and its hem hangs under its top line. Whole cells both, or its soffit is no cell thick.
+const OUT: i16 = 40;
+pub const DROP: i16 = 24;
+/// Cloth on a light frame.
+const AWNING_KG: u16 = 12;
+
+/// A striped awning at the middle of its top line, on the rail (`bar`) it is screwed to. Its cloth and its iron are a mesh
+/// (`crate::fittings`); all it has of cells is a level soffit a cell thick, just over the hem and a cell in from its sides
+/// and its front, where the cloth hides it. That keeps the sun and the rain off who stands under it.
+pub fn awning(b: &mut Builder, p: &Paint, w: i16, seed: u32) {
+    let w = (w + 2) / 4 * 4;
+    let (s, cloth, iron) = (w / 2, p.cloth, p.iron);
+    b.fitting(0.0, 0.0, 0.0, Fitting {
+        form: 1, proxy: Proxy::Enclosed, size: [w, DROP, OUT], kinds: [cloth[0], cloth[1], iron], anchor: [-w / 8, -1, w / 8, 0],
+        mass: AWNING_KG, ..hung(Sort::Awning, seed)
+    });
+    let soffit = b.thing(format!("soffit {w} {}", cloth[0]), |b| {
+        b.put(Solid::new(cloth[0], [4 - s, s - 4], [4 - DROP, 8 - DROP], [4 - OUT, 0]).seen(NEAREST));
+        // Of cells twice as wide one lies wholly in it only if it is as thick as they are.
+        b.put(Solid::new(cloth[0], [8 - s, s - 8], [4 - DROP, 12 - DROP], [12 - OUT, 0]).seen(NEAR & !NEAREST));
+    });
+    b.stand(soffit, 0.0, 0.0, 0.0, 0, false);
+}
+
+/// A board with a name on it, `h` high, its top line at (a, y, o) on the wall behind it.
+pub fn name_board(b: &mut Builder, [a, y, o]: [i16; 3], [w, h]: [i16; 2], [board, letters, rim]: [Kind; 3], name: &str, lit: bool, seed: u32) {
+    // What holds it is the wall behind it, or the rail it hangs from.
+    let anchor = if lit { [-w / 8, 0, w / 8, 1] } else { [-w / 8, -h / 4, w / 8, 0] };
+    b.fitting(f32::from(a), f32::from(y), f32::from(o), Fitting {
+        size: [w, h, 2], kinds: [board, letters, rim], text: Some(name.into()), anchor, lit,
+        // Inch boards, 12 kg to the square metre.
+        mass: (i32::from(w) * i32::from(h) * 12 / 1600).clamp(1, 200) as u16, ..hung(Sort::Fascia, seed)
+    });
+}
+
+/// How wide a board is for `name` in letters `h` high, five wide to seven high and as far apart as a stroke is thick.
+pub fn board_width(name: &str, h: i16) -> i16 {
+    (name.chars().count() as i16 * 6 * h / 7 + h) / 4 * 4
+}
+
+fn hung(sort: Sort, seed: u32) -> Fitting {
+    Fitting { sort, form: 0, proxy: Proxy::None, at: [0.0; 3], turn: 0, size: [0; 3], kinds: [0; 3], text: None, anchor: [0; 4], mass: 1, lit: false, seed }
 }
 
 /// A panelled street door `w` wide and `h` high in the wall at o = 0, with glass in its upper half and a light over it. Its

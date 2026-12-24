@@ -58,12 +58,13 @@ fn paint(site: &Site) -> Paint {
         shop,
         shop_light: kind(WOOD, material_colour(shop) + 3),
         gold: kind(STEEL, colour(3, 4)),
+        gilt: kind(WOOD, colour(3, 4)),
         door: kind(WOOD, colour(1, 5)),
         roof: kind(ROOFING, grey(9)),
         iron: kind(STEEL, grey(13)),
         room: [kind(PLASTER, colour(3, 1)), kind(PLASTER, colour(8, 1)), kind(PLASTER, colour(1, 1)), kind(PLASTER, colour(13, 1))],
         floor: kind(WOOD, colour(2, 8)),
-        cloth: [kind(PLASTER, colour(3, 0)), kind(PLASTER, colour(0, 3))],
+        cloth: [kind(PLASTER, colour(0, 5)), kind(PLASTER, colour(3, 0))],
     }
 }
 
@@ -343,7 +344,7 @@ pub fn displays(plan: &Plan, site: &Site, side: usize) -> [Display; 3] {
 fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     let line = plan.first() - CORBEL;
     let head = line - 40;
-    let bar = head - 26;
+    let bar = shop_bar(plan);
     let [s0, s1] = plan.stair;
     let from = if plan.corner { CUT + 10 } else { 12 };
     let module = (s0 - PARTITION - from) / 3;
@@ -355,16 +356,18 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         if i == 2 {
             b.stand(end, f32::from(d.at + module), 0.0, 0.0, 0, false);
         }
-        let cloth = [[kind(PLASTER, colour(0, 5)), kind(PLASTER, colour(3, 0))], [kind(PLASTER, colour(10, 5)), kind(PLASTER, colour(3, 0))]][usize::from(i == 1)];
-        if let Some(awning) = shade(b, p, &d, site, FRONT, bar, cloth) {
-            b.stand(awning, f32::from(d.mid), f32::from(bar + 10), -4.0, 0, false);
+        let mut cloth = *p;
+        if i == 1 {
+            cloth.cloth[0] = kind(PLASTER, colour(10, 5));
         }
+        b.at(f32::from(d.mid), 0.0, 0.0, 0, |b| shade(b, &cloth, &d, site, FRONT, bar));
     }
     let shop_end = from + 3 * module + 6;
     shop_cornice(b, p, [if plan.corner { CUT - 10 } else { 0 }, shop_end], line, 22);
     let name = if site.choice(9) < 0.5 { "CABLE HILL GROCERY" } else { "GOLDEN HILL MARKET" };
-    let board = line - 29;
-    lettering::text(b, name, p.gold, [(from + shop_end) / 2, board, -1], if shop_end > 330 { 2 } else { 1 }, 1, 0b11);
+    let board = line - 12;
+    let w = board_width(name, 16).min(shop_end - from - 8);
+    name_board(b, [(from + shop_end) / 2, board, -1], [w, 16], [p.shop, p.gold, p.shop_light], name, false, site.seed);
     if plan.corner {
         for (i, d) in displays(plan, site, LEFT).into_iter().enumerate() {
             let part = shop_window(b, p, d.w, d.foot, d.sill, bar, head);
@@ -374,15 +377,12 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
             if i == 2 {
                 b.at(0.0, 0.0, f32::from(d.at + module), 6, |b| b.stand(end, 0.0, 0.0, 0.0, 0, false));
             }
-            let cloth = [kind(PLASTER, colour(0, 5)), kind(PLASTER, colour(3, 0))];
-            if let Some(awning) = shade(b, p, &d, site, LEFT, bar, cloth) {
-                b.at(0.0, f32::from(bar + 10), f32::from(d.mid), 6, |b| b.stand(awning, 0.0, 0.0, -4.0, 0, false));
-            }
+            b.at(0.0, 0.0, f32::from(d.mid), 6, |b| shade(b, p, &d, site, LEFT, bar));
         }
         let end = from + 3 * module + 6;
         b.at(0.0, 0.0, 0.0, 6, |b| {
             shop_cornice(b, p, [-end, -(CUT - 10)], line, 22);
-            lettering::text(b, name, p.gold, [-(from + end) / 2, board, -1], 2, 1, 0b11);
+            name_board(b, [-(from + end) / 2, board, -1], [board_width(name, 16).min(end - from - 8), 16], [p.shop, p.gold, p.shop_light], name, false, site.seed);
             belt(b, p, [-plan.d, -end], line);
         });
         side_street(b, p, plan, site, end);
@@ -418,7 +418,7 @@ fn garage_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
             }
         }
         let vent = b.part("garage vent".into(), |b| {
-            b.put(Solid::new(p.iron, [-8, 8], [0, 7], [-1, 1]).fine().seen(0b11));
+            b.put(Solid::new(p.shade, [-8, 8], [0, 7], [-1, 1]).fine().seen(0b11));
             b.put(Solid::new(0, [-7, 7], [1, 2], [-1, 1]).fine().seen(NEAREST).row(3, 0, 2));
         });
         b.stand(vent, f32::from(g.a[0] + 8), f32::from(g.floor + 10), 0.0, 0, false);
@@ -431,12 +431,17 @@ fn garage_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     portal(b, p, at, y, 46, 94, line - plan.lobby >= 130);
 }
 
-/// An awning over a shop window, where one can walk under it: its edge hangs `drop + 9` under the bar it is fixed over.
-fn shade(b: &mut Builder, p: &Paint, d: &Display, site: &Site, side: usize, bar: i16, cloth: [Kind; 2]) -> Option<u16> {
-    // (Two out for one down: any other pitch of its cloth is a stair of odd steps.)
-    let drop = 20;
+/// The rail between a shop's plate glass and the small lights over it.
+pub fn shop_bar(plan: &Plan) -> i16 {
+    plan.first() - CORBEL - 68
+}
+
+/// An awning on the rail over a shop window's plate glass, where one can walk under it.
+fn shade(b: &mut Builder, p: &Paint, d: &Display, site: &Site, side: usize, bar: i16) {
     let [_, ground] = site.ground_between(side, f32::from(d.at - 3), f32::from(d.at + d.w + 15));
-    (f32::from(bar + 10 - drop - 9) - ground >= 74.0).then(|| awning(b, d.w + 6, 40, drop, cloth, p.iron))
+    if f32::from(bar + 4 - DROP) - ground >= 74.0 {
+        b.at(0.0, f32::from(bar + 4), 0.0, 0, |b| awning(b, p, d.w + 6, site.seed ^ d.at as u32));
+    }
 }
 
 /// A belt of trim over the street storey where there is no shop front under it.
@@ -471,13 +476,13 @@ fn portal(b: &mut Builder, p: &Paint, a: f32, y: f32, w: i16, h: i16, pediment: 
     let glass = kind(LAMP, colour(3, 1));
     for x in [-f32::from(w) * 0.5 - 22.0, f32::from(w) * 0.5 + 22.0] {
         let lantern = b.part("lantern".into(), |b| {
-            b.put(Solid::new(p.iron, [-1, 1], [6, 8], [-8, 0]).fine().seen(NEAREST));
-            b.put(Solid::new(glass, [-3, 3], [-4, 5], [-11, -5]).form(ROUND, 0, 0).fine().seen(0b11));
-            b.put(Solid::new(p.iron, [-4, 4], [5, 8], [-12, -4]).form(ROUND, 0, 20).fine().seen(NEAREST));
-            b.put(Solid::new(p.iron, [-3, 3], [-5, -4], [-11, -5]).form(ROUND, 0, 0).fine().seen(NEAREST));
+            // On a board on the wall, under a hood of the same wood.
+            b.put(Solid::new(p.shade, [-4, 4], [-7, 8], [-2, 0]).fine().seen(0b11));
+            b.put(Solid::new(glass, [-3, 3], [-5, 5], [-8, -2]).fine().seen(0b11));
+            b.put(Solid::new(p.shade, [-4, 4], [5, 7], [-9, -2]).fine().seen(NEAREST));
         });
         b.stand(lantern, a + x, y + 74.0, 0.0, 0, false);
-        b.lamp(a + x, y + 74.0, -12.0, 0.6);
+        b.lamp(a + x, y + 74.0, -10.0, 0.6);
     }
 }
 
@@ -499,7 +504,8 @@ fn low_shop(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, a: [i16; 2]) {
     let display = shop_window(b, p, glass[1] - glass[0], round4(low) - 12, sill, head - 18, head);
     b.stand(display, f32::from(glass[0] + glass[1]) * 0.5, 0.0, -1.0, 0, false);
     shop_cornice(b, p, [a[0] + 2, a[1]], mezzanine + 12, 25);
-    lettering::text(b, "LAUNDRY", p.gold, [(a[0] + a[1]) / 2, mezzanine - 20, -1], 3, 1, 0b11);
+    let w = board_width("LAUNDRY", 20).min(a[1] - a[0] - 8);
+    name_board(b, [(a[0] + a[1]) / 2, mezzanine, -1], [w, 20], [p.shop, p.gold, p.shop_light], "LAUNDRY", false, site.seed ^ 1);
     let n = ((a[1] - a[0]) / 90).max(1);
     for i in 0..n {
         let at = f32::from(a[0]) + f32::from(a[1] - a[0]) * (f32::from(i) + 0.5) / f32::from(n);
@@ -766,16 +772,16 @@ fn roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         let from = if s0 > 200 { 150 } else { 460 };
         b.stand(vent, f32::from(free[0]) + a * f32::from(free[1] - free[0]), f32::from(y), f32::from(from) + o * f32::from(plan.d - 70 - from), 0, false);
     }
-    // The tank: redwood staves, iron hoops, a cone of shingles.
+    // The tank: redwood staves in their hoops on a trestle of timber, a cone of shingles.
     let tank = b.part("tank".into(), |b| {
-        let staves = kind(WOOD, colour(1, 9));
+        let (staves, timber) = (kind(WOOD, colour(1, 9)), kind(WOOD, grey(11)));
         for (a, o) in [(-26, -26), (20, -26), (-26, 20), (20, 20)] {
-            b.put(Solid::new(p.iron, [a, a + 6], [0, 60], [o, o + 6]).fine().seen(0b111));
+            b.put(Solid::new(timber, [a, a + 6], [0, 60], [o, o + 6]).fine().seen(0b111));
         }
-        b.put(Solid::new(p.iron, [-34, 34], [58, 64], [-34, 34]).fine());
+        b.put(Solid::new(timber, [-34, 34], [58, 64], [-34, 34]).fine());
         b.put(Solid::new(staves, [-32, 32], [64, 130], [-32, 32]).form(ROUND, 0, 0).fine());
         for y in [70, 88, 106, 122] {
-            b.put(Solid::new(p.iron, [-33, 33], [y, y + 2], [-33, 33]).form(ROUND, 0, 0).fine().seen(0b11));
+            b.put(Solid::new(timber, [-33, 33], [y, y + 2], [-33, 33]).form(ROUND, 0, 0).fine().seen(0b11));
         }
         b.put(Solid::new(kind(ROOFING, colour(1, 9)), [-36, 36], [130, 160], [-36, 36]).form(ROUND, 0, 6).fine());
     });

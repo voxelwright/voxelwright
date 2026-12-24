@@ -1,5 +1,6 @@
 use super::record::{HOUSE_BYTES, KNOTS};
 use super::*;
+use crate::fittings::{Proxy, Sort};
 use std::collections::VecDeque;
 
 /// A record as it comes from the pack: the lot's width and depth in cm, the sides on a street, the trade, and the ground.
@@ -148,6 +149,115 @@ fn a_whole_column_and_a_single_read_are_the_same_house() {
         let row = (roll(4) % 64) as usize;
         assert_eq!(out[row], h.kind_at(at, (row as f32 + 0.5) * s, s), "{at:?} row {row} of {s}");
         out.fill(0);
+    }
+}
+
+/// Cloth, names and iron over the pavement are meshes (`crate::fittings`): of cells there is an awning's soffit, inside it.
+#[test]
+fn what_hangs_over_the_pavement_is_no_cell() {
+    let site = corner();
+    let h = make(&site);
+    let count = |sort| h.fittings.iter().filter(|f| f.sort == sort).count();
+    println!("{} awnings, {} boards", count(Sort::Awning), count(Sort::Fascia));
+    assert!(count(Sort::Awning) == 3 && count(Sort::Fascia) == 4);
+    let cloth: Vec<Kind> = h.fittings.iter().filter(|f| f.sort == Sort::Awning).flat_map(|f| [f.kinds[0], f.kinds[1]]).collect();
+    // How far along an awning, over its top line and out from the wall a place is.
+    let within = |f: &Fitting, [a, y, o]: [f32; 3]| {
+        let place = Place { part: 0, turn: (12 - f.turn) & 7, at: [f.at[0], 0.0, f.at[2]].map(|v| (v * PLACED) as i16), lo: [0; 3], hi: [0; 3] };
+        let (la, lo) = place.local(a, o);
+        [la.abs() - f32::from(f.size[0]) * 0.5, y - f.at[1], -lo - f32::from(f.size[2])]
+    };
+    let (mut soffit, mut out) = (0, [0; 64]);
+    for (from, n) in [([-44, -44], [764, 44]), ([-44, 0], [44, 840])] {
+        for o in (0..n[1]).step_by(2) {
+            for a in (0..n[0]).step_by(2) {
+                let (a, o) = ((from[0] + a) as f32 + 0.5, (from[1] + o) as f32 + 0.5);
+                for part in 0..5 {
+                    out.fill(0);
+                    h.column((a / Q + h.origin[0], o / Q + h.origin[1]), 0.0125 + part as f32 * 1.6, 0.025, 0..64, &mut out);
+                    for (i, k) in out.iter().enumerate().filter(|(_, k)| **k != 0) {
+                        let at = [a, (part * 64) as f32 + i as f32 + 0.5, o];
+                        assert_ne!(crate::kinds::material(*k), crate::kinds::STEEL, "iron at {at:?}");
+                        if cloth.contains(k) {
+                            soffit += 1;
+                            assert!(h.fittings.iter().filter(|f| f.proxy == Proxy::Enclosed).any(|f| {
+                                let [side, up, front] = within(f, at);
+                                let hem = up + f32::from(f.size[1]);
+                                side < -4.0 && front < -4.0 && hem > 4.0 && hem < 8.0
+                            }), "cloth at {at:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(soffit > 1000, "{soffit}");
+}
+
+/// A fitting falls when half of what is behind it is gone (`bodies::fittings`), so all of it has to be there to begin with.
+#[test]
+fn what_hangs_on_a_wall_has_the_wall_behind_it() {
+    for site in [corner(), corner().mirrored(), between()] {
+        let h = make(&site);
+        for f in &h.fittings {
+            let [a0, y0, a1, y1] = f.anchor.map(i32::from);
+            let place = Frame3 { at: f.at, turn: (12 - f.turn) & 7 };
+            let (mut held, mut all) = (0, 0);
+            for a in a0..a1 {
+                for y in y0..y1 {
+                    let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, 2.0]).map(|v| v / Q));
+                    let y = (f.at[1] * 0.25).floor() as i32 + y;
+                    all += 1;
+                    held += i32::from(h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0);
+                }
+            }
+            println!("{:?} {:?} at {:?}: {held} of {all}", f.sort, f.text, f.at);
+            assert!(all > 0 && held * 10 >= all * 9, "{:?} {:?} at {:?}: {held} of {all}", f.sort, f.text, f.at);
+        }
+    }
+}
+
+/// A name reads from left to right to who stands before it, and hangs where its house has it, in a mirrored one too.
+#[test]
+fn a_fitting_looks_to_its_street() {
+    for site in [corner(), corner().mirrored()] {
+        let h = make(&site);
+        for (f, p) in h.fittings.iter().zip(h.hung(&site)) {
+            assert!(!p.mirrored);
+            let yaw = f32::from(p.yaw16) * std::f32::consts::TAU / 65536.0;
+            // Where a step along it and a step out from the wall come to in the house's frame.
+            let step = |x: f32, z: f32| {
+                let (s, c) = yaw.sin_cos();
+                let [x, z] = [x * c + z * s, z * c - x * s];
+                let (c, s) = ((site.turn as f32 * 1e-6).cos(), (site.turn as f32 * 1e-6).sin());
+                [x * c + z * s, z * c - x * s]
+            };
+            let (along, out) = (step(1.0, 0.0), step(0.0, 1.0));
+            // On the front the street is to low o and `a` runs to the left of who looks at it; on a side street it is off the lot.
+            let front = f.at[2] < 20.0 && f.at[0] > 0.0 && f.at[0] < f32::from(site.width);
+            let want = if front { [[-1.0, 0.0], [0.0, -1.0]] } else if f.at[0] < 20.0 { [[0.0, 1.0], [-1.0, 0.0]] } else { [[0.0, -1.0], [1.0, 0.0]] };
+            for (got, want) in [(along, want[0]), (out, want[1])] {
+                assert!((got[0] - want[0]).hypot(got[1] - want[1]) < 0.01, "{:?} at {:?}: {got:?} for {want:?}", f.sort, f.at);
+            }
+            let [x, y, z] = registry::pos32_to_cells(p.pos32);
+            let (c, s) = ((f64::from(site.turn) * 1e-6).cos(), (f64::from(site.turn) * 1e-6).sin());
+            let [dx, dz] = [x - f64::from(site.corner[0]) * 0.1, z - f64::from(site.corner[1]) * 0.1];
+            let told = [dx * c + dz * s, y - f64::from(site.foot), dz * c - dx * s].map(|v| v as f32 * 4.0);
+            assert!((0..3).all(|i| (told[i] - f.at[i]).abs() < 0.1), "{told:?} for {:?}", f.at);
+        }
+    }
+}
+
+/// A place told along, up and back from a wall that stands at `at`, in the house's frame.
+struct Frame3 {
+    at: [f32; 3],
+    turn: u8,
+}
+
+impl Frame3 {
+    fn of(&self, [a, y, o]: [f32; 3]) -> [f32; 3] {
+        let [c, s] = EIGHTHS[usize::from(self.turn & 7)];
+        [self.at[0] + a * c - o * s, self.at[1] + y, self.at[2] + a * s + o * c]
     }
 }
 

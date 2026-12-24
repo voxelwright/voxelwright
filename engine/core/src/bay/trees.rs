@@ -716,6 +716,7 @@ mod tests {
             buildings: Vec::new(),
             verts: Vec::new(),
             edge_len: Vec::new(),
+            made: Default::default(),
             segments: Vec::new(),
             trunks,
             near: PatchIndex::default(),
@@ -899,6 +900,7 @@ mod tests {
         let owns_all = landmarks::OwnsCell { mode: landmarks::OWNS_ALL, a_dm: 0, b_dm: 0 }.pack();
         let owned_pack = landmarks::LandmarkPack {
             id: 9047,
+            house: None,
             flags: 0,
             reach: [-25.0, 25.0, 0.0, 25.0, -25.0, 25.0],
             night: [0.0; 12],

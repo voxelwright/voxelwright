@@ -1956,6 +1956,11 @@ pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
     let mut stood = Vec::with_capacity(sites.len());
     REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
+        for old in reg.packs.iter().filter(|(id, _)| **id >= HOUSES).filter_map(|(_, p)| p.house.as_ref()) {
+            for n in 0..old.fittings.len() as u32 {
+                crate::fittings::remove(crate::fittings::fitting_id(old.key, n));
+            }
+        }
         reg.packs.retain(|id, _| *id < HOUSES);
         for (id, site) in (HOUSES..).zip(sites) {
             let mut house = crate::houses::make(site);
@@ -1965,6 +1970,9 @@ pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
             let (c, s) = (turn.cos(), turn.sin());
             house.origin = [dx * c + dz * s, dz * c - dx * s];
             house.key = site.key;
+            for fitting in house.hung(site) {
+                crate::fittings::register(fitting);
+            }
             reg.packs.insert(id, LandmarkPack {
                 id, flags: 0, reach: house.reach(), night: [0.0; 12], volumes: Vec::new(), owns_grid: None, surface_grid: None,
                 tread_grid: None, mask_grid: None, decks: Vec::new(), shapes: None, house: Some(house),
