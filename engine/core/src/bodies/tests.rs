@@ -118,6 +118,7 @@ mod fences;
 mod landings;
 mod underbody;
 mod sinking;
+mod swimming;
 mod foliage;
 mod phase4b;
 mod phase4c;

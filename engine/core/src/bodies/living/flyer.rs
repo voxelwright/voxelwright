@@ -12,7 +12,7 @@ pub struct FlyerState {
     pub hover: f32,
     /// Maximum vertical climb/sink speed when commanded (cells/s); `0` for hover-only hulls.
     pub lift: f32,
-    /// Whether the flyer is airborne (engine carrying weight) rather than parked on the ground.
+    /// Whether the flyer is airborne, including an unpowered descent.
     pub aloft: bool,
     /// Explicitly enabled on a pure flyer. Motor retunes keep the running rotor.
     rotorcraft: Option<rotorcraft::Rotorcraft>,
@@ -50,7 +50,7 @@ impl FlyerState {
     /// Whether this flyer holds itself up in the air when idle (sleeping mid-air).
     #[inline]
     pub fn holds_itself_up(&self) -> bool {
-        self.can_fly() && self.aloft
+        self.can_fly() && self.aloft && !self.rotorcraft.as_ref().is_some_and(rotorcraft::Rotorcraft::damaged)
     }
 
     /// Triggers a single barrel roll if not already rolling.

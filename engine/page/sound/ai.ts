@@ -13,6 +13,7 @@
 import { BUDGET, DEVICE } from '../bay.ts'
 import { BUS, CEILING, SET } from './dsp.ts'
 import type { Patch } from './patch.ts'
+import { createLiveEngine, LIVE_ENGINES, liveEngineFor, type EngineEvent } from './live-engine.ts'
 import { createSimEngine, engineFor, type SimEngine, type SimEngineEntry } from './sim-engine.ts'
 
 export const CORE_WARMUP_CONCURRENCY = 2
@@ -183,6 +184,8 @@ export interface AiAudio {
   warmup(cues?: string[]): void
   /** The driven car by name (null when nobody drives): picks its simulated engine, which then replaces the shared engine beds. */
   engineCar(name: string | null): void
+  /** A gear change or an exhaust pop, for the simulated engine to sound itself. False when it cannot, and the caller plays its own. */
+  engineEvent(kind: EngineEvent): boolean
   /** The simulated engine chosen and whether it sounds yet. */
   readonly simEngine: { id: string | null; live: boolean }
   /** Each combustion car's own simulated engine (true) or the shared engine beds (false); the Settings panel's Engine sound. */
@@ -613,12 +616,25 @@ export function createAiAudio(
   }
 
   // The driven car's simulated engine; the car is told by name before or after the manifest arrives.
-  simEngine = createSimEngine(context, opts.vehicleInput ?? worldInput, () => manifest?.engines, loadBuffer)
+  // Two ways to simulate it: live in the audio thread (#2503) for the cars that have such an engine, else loops
+  // rendered ahead of time. `simEngine` is the one the car has.
+  const loopEngine = createSimEngine(context, opts.vehicleInput ?? worldInput, () => manifest?.engines, loadBuffer)
+  let liveBroken = false
+  const liveEngine = createLiveEngine(context, opts.vehicleInput ?? worldInput, (why) => {
+    console.warn('the live engine sound will not run here; playing the rendered loops', why)
+    liveBroken = true
+    chooseEngine()
+  })
+  simEngine = loopEngine
   let engineCarName: string | null = null
   let simEngines = !!opts.simEngines
   const chooseEngine = () => {
-    const id = simEngines && mode === 'ai' && manifest && engineCarName !== null ? engineFor(manifest.engines, engineCarName, manifest.engineFallback) : null
-    simEngine?.choose(id)
+    const name = simEngines && mode === 'ai' && manifest ? engineCarName : null
+    const kind = name !== null && !liveBroken ? liveEngineFor(name) : -1
+    liveEngine.choose(kind < 0 ? null : LIVE_ENGINES[kind].id)
+    loopEngine.choose(name === null || kind >= 0 ? null : engineFor(manifest?.engines, name, manifest?.engineFallback))
+    simEngine = kind < 0 ? loopEngine : liveEngine
+    lastSimLevel = -1
     updateSimEngine()
   }
   /** Loops are levelled by rpm and load when built; this sets them against the other beds. */
@@ -1093,7 +1109,8 @@ export function createAiAudio(
         return blend * (0.24 + 0.28 * rpm + 0.22 * load + 0.12 * boost) * 0.72
       }
       case 'turbo': {
-        if (engineKind !== 0) return 0
+        // A live engine's turbo whistles by itself.
+        if (engineKind !== 0 || liveEngine.live) return 0
         const rpm = clamp(setVals[SET.engineRpm], 0, 1)
         const boost = clamp(setVals[SET.turboBoost], 0, 1)
         return rpm > 0.05 && boost > 0.03 ? boost * (0.18 + 0.22 * rpm) : 0
@@ -1687,6 +1704,7 @@ export function createAiAudio(
       engineCarName = name
       chooseEngine()
     },
+    engineEvent: (kind) => liveEngine.event(kind),
     get simEngine() { return { id: simEngine?.id ?? null, live: !!simEngine?.live } },
     get simEngines() { return simEngines },
     set simEngines(on: boolean) {

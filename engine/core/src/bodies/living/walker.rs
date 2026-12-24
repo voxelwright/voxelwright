@@ -2,7 +2,7 @@
 use super::super::*;
 use super::flyer::{FlyerState, step_flight_lift, step_upright_attitude};
 use super::surface::{kick, qmul, ray, ray_hit, road_contact, surface_kind_at};
-use super::{DAMP, FRONTS, HOLD, Live, MAX_FEET, SAG, WADE};
+use super::{Archetype, DAMP, FRONTS, HOLD, Live, MAX_FEET, SAG, WADE};
 
 /// Seconds a living figure's torso and head may remain inside solid `stops` voxels before
 /// emergency unstick relocates it out of the solid (#1705). Long enough for `way_back`/`way_deep`
@@ -161,6 +161,120 @@ pub(super) fn find_clear_figure_low(ground: &mut Ground, low: [i32; 3], size: [u
     air_fallback
 }
 
+/// How much of a figure is out of the water when it floats, and when it stands as deep as it can: its head (cells).
+const HEAD: f32 = 3.0;
+/// How much deeper than it can stand the water must be before a figure swims (cells): it does not dither at the edge.
+const OUT_OF_DEPTH: f32 = 1.0;
+/// How fast a figure swims at a jog and at a sprint, and up or down (cells/s).
+const SWIM: f32 = 20.0;
+const SWIM_SPRINT: f32 = 32.0;
+const SWIM_RISE: f32 = 15.0;
+/// How fast one that is told nothing drifts up (cells/s).
+const DRIFT: f32 = 4.0;
+/// What share of a sprint a jog is (`PACES` in `engine/page/person.ts`).
+const JOG: f32 = 37.0 / 70.0;
+/// How soon a swimmer has the speed it wants (1/s), and how fast it closes on the surface and leaves the bed, for each
+/// cell to go (1/s). A quarter of the first: it stops there without passing it.
+const STROKE: f32 = 10.0;
+const SETTLE: f32 = STROKE * 0.25;
+/// The most a stroke gathers (cells/s²), and what the water takes for each cell/s, squared (1/cells): a plunge from a
+/// quay is over in a body's height or two.
+const STROKE_MOST: f32 = 60.0;
+const PLUNGE: f32 = 0.05;
+/// What water up to the neck carries of whoever wades, as a share of their weight. Their feet hold the rest.
+const WADE_LIFT: f32 = 0.7;
+/// What the water takes of a wader's speed (1/s), that deep.
+const WADE_DRAG: f32 = 1.5;
+
+/// How fast a figure swims that is told to go at this share of its sprint (cells/s).
+fn swim_pace(share: f32) -> f32 {
+    if share <= JOG { SWIM * share / JOG } else { SWIM + (SWIM_SPRINT - SWIM) * (share - JOG) / (1.0 - JOG) }
+}
+
+/// What the sea is to a figure that goes on legs. `float.rs` tells it where the sea is, and applies its `force`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SeaState {
+    /// The height of the sea its feet are in, told in the step before. `None`: it is in none.
+    pub(in crate::bodies) level: Option<f32>,
+    /// The velocity it swims for (cells/s). `None`: it does not swim.
+    stroke: Option<V>,
+    /// How deep the water is where it wades, as a share of the deepest it can stand in.
+    wade: f32,
+}
+
+impl SeaState {
+    /// Finds whether a figure swims, wades or neither. It swims where its feet do not reach the ground with its head out.
+    /// `go` is where it is told to go, level, as a share of its sprint.
+    fn step(&mut self, live: &Live, b: &Body, ground: &mut Ground, o: Origin, go: V, rise: f32) {
+        let was = self.stroke.take().is_some();
+        self.wade = 0.0;
+        let Some(sea) = self.level.take() else { return };
+        let low = b.pos[1] - b.com[1];
+        let under = sea - low;
+        if under <= 0.0 {
+            return;
+        }
+        // How far its body is over the ground where it can only just stand: the water has most of its weight, so its legs
+        // give less.
+        let sag = SAG * (1.0 - WADE_LIFT);
+        let stance = live.feet.iter().map(|f| f.reach * (1.0 - sag) - f.at[1]).fold(0.0, f32::max);
+        let afloat = b.size[1] as f32 - HEAD;
+        let stands = afloat + stance;
+        // The ground under its middle, no further down than matters, or the car under its feet.
+        let down = b.com[1].max(b.pos[1] - (sea - stands)) + 4.0;
+        let mut floor = ray(ground, o, b.pos, [0.0, -1.0, 0.0], down).map_or(f32::NEG_INFINITY, |far| b.pos[1] - far);
+        for foot in &live.feet {
+            if let Some(deck) = foot.deck {
+                floor = floor.max(b.pos[1] + turn(b.rot, sub(foot.at, b.com))[1] - deck.far);
+            }
+        }
+        let depth = sea - floor;
+        let deep = if was { depth > stands } else { depth > stands + OUT_OF_DEPTH && under > 0.5 * afloat };
+        if !deep {
+            self.wade = (depth / stands).clamp(0.0, 1.0);
+            return;
+        }
+        let up = if rise == 0.0 { DRIFT } else { SWIM_RISE * rise };
+        let share = dot(go, go).sqrt();
+        let level = scale(go, swim_pace(share).min(live.top) / share.max(1e-4));
+        // The bed where it will be by the time it has risen to it: a slope is swum up, not scraped along, and a ledge
+        // swum over. What is higher there than its middle is a wall, and lifts it nowhere.
+        let next = add(b.pos, scale(level, 1.0 / SETTLE + 0.5 * b.size[0] as f32 / dot(level, level).sqrt().max(1.0)));
+        if let Some(far) = ray(ground, o, next, [0.0, -1.0, 0.0], b.com[1] + 1.0).filter(|&far| share > 0.0 && far > 0.0) {
+            floor = floor.max(b.pos[1] - far);
+        }
+        // Up to where its head is out and no further; and no nearer the bed than a cell.
+        let up = up.min(SETTLE * (under - afloat)).max(SETTLE * (floor + 1.0 - low));
+        self.stroke = Some([level[0], up, level[2]]);
+    }
+
+    /// How much of the body that floats under water is in it (to 1), and the sea's hold on it at this speed.
+    pub(in crate::bodies) fn force(&self, b: &Body, sea: f32, vel: V) -> (f32, V) {
+        let wet = ((sea - b.pos[1] + b.com[1]) / (b.size[1] as f32 - HEAD)).clamp(0.0, 1.0);
+        let mass = 1.0 / b.inv_mass;
+        let Some(stroke) = self.stroke else {
+            let drag = scale(vel, -WADE_DRAG * wet);
+            return (wet, scale(add(drag, [0.0, G * WADE_LIFT, 0.0]), mass * wet));
+        };
+        // In water it weighs nothing: all that moves it is its stroke, and what the water takes of what is too fast.
+        let short = sub(stroke, vel);
+        let long = dot(short, short).sqrt();
+        let by = (STROKE * long).min(STROKE_MOST + PLUNGE * dot(vel, vel)) / long.max(1e-4);
+        (wet, scale(add(scale(short, by), [0.0, G, 0.0]), mass * wet))
+    }
+}
+
+impl Live {
+    /// What the sea is to it, if it is a figure on legs: not one that is only drawn, lies limp or flies.
+    pub(in crate::bodies) fn sea(&self) -> Option<&SeaState> {
+        let legs = self.figure && !self.ghost && self.steer == 0.0 && self.upright > 0.0 && !self.feet.is_empty();
+        match &self.archetype {
+            Archetype::Walker(wk) if legs && !self.aloft() => Some(&wk.sea),
+            _ => None,
+        }
+    }
+}
+
 /// State unique to grounded walkers and hoppers (people, creatures, frogs), plus optional flight capability.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WalkerState {
@@ -174,6 +288,8 @@ pub struct WalkerState {
     pub(super) buried: f32,
     /// Last known clear, grounded world-cell `low` corner for fast embedded recovery (#1705).
     pub(super) last_safe: Option<[i32; 3]>,
+    /// What the sea is to it (#2372).
+    pub(in crate::bodies) sea: SeaState,
     /// Optional flight/hover propulsion (e.g. a walking figure whose motor also has `lift > 0`).
     pub flight: Option<FlyerState>,
 }
@@ -183,6 +299,7 @@ impl WalkerState {
     pub(in crate::bodies) fn reset_on_place(&mut self) {
         self.buried = 0.0;
         self.last_safe = None;
+        self.sea = SeaState::default();
     }
 }
 
@@ -288,6 +405,8 @@ fn step_walker_inner(
             }
         }
     }
+    let aloft_now = wk.flight.as_ref().is_some_and(|fl| fl.aloft);
+    let mut in_sea = std::mem::take(&mut wk.sea);
     let stride = {
         let (ahead, right) = (
             [live.heading.cos(), 0.0, live.heading.sin()],
@@ -295,9 +414,21 @@ fn step_walker_inner(
         );
         let want = add(scale(ahead, go), scale(right, side));
         let long = dot(want, want).sqrt().max(1.0);
-        // Waded through a bush at half the pace with the whole body in it (`brush == 2`), a third slower knee deep.
-        scale(want, live.top / long / (1.0 + live.brush * WADE))
+        let go = scale(want, 1.0 / long);
+        if is_figure && legs && !buried_now && !aloft_now && frame.is_none() {
+            in_sea.step(live, b, ground, o, go, rise);
+        } else {
+            in_sea = SeaState::default();
+        }
+        // Waded through a bush at half the pace with the whole body in it (`brush == 2`), a third slower knee deep. Through
+        // the sea at its pace on land in the shallows, and at the pace it swims where it can only just stand.
+        let share = dot(go, go).sqrt();
+        let swum = (swim_pace(share) / (live.top * share).max(1e-4)).min(1.0);
+        let slowed = 1.0 - (1.0 - swum) * in_sea.wade * in_sea.wade;
+        scale(go, live.top * slowed / (1.0 + live.brush * WADE))
     };
+    wk.sea = in_sea;
+    let swims = in_sea.stroke.is_some();
     let mass = 1.0 / b.inv_mass;
     let up = [0.0, 1.0, 0.0];
     let front = turn(b.rot, FRONTS[live.front as usize]);
@@ -320,6 +451,12 @@ fn step_walker_inner(
         | u64::from(bay_on);
 
     for foot in &mut live.feet {
+        // Its legs hold it on nothing and drive it nowhere while it swims.
+        if swims {
+            foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
+            (foot.deck, foot.road, foot.surf) = (None, f32::NAN, 1.0);
+            continue;
+        }
         let local_r = sub(foot.at, b.com);
         let r = turn(b.rot, local_r);
         let start = add(b.pos, w(r));
@@ -442,7 +579,7 @@ fn step_walker_inner(
     }
 
     wk.reel = (wk.reel - h).max(0.0);
-    let touching = live.on > 0 || b.apart < 0.05;
+    let touching = !swims && (live.on > 0 || b.apart < 0.05);
     if let Some(fl) = wk.flight.as_mut() {
         if fl.can_fly() {
             if fl.hover > 0.0 || rise > 0.0 {
@@ -473,13 +610,13 @@ fn step_walker_inner(
         false
     };
 
-    if live.fall != 1.0 && !aloft {
+    if live.fall != 1.0 && !aloft && !swims {
         b.vel[1] += G * h * (1.0 - live.fall);
     }
 
     let ahead = [live.heading.cos(), 0.0, live.heading.sin()];
     // Told to go on against a wall, what can climb goes up it.
-    if legs && wk.climb > 0.0 && go > 0.0 && !aloft {
+    if legs && wk.climb > 0.0 && go > 0.0 && !aloft && !swims {
         let reach = b.radius.min(4.0) + 2.5;
         let low = add(b.pos, w(scale(down, b.com[1] + 2.0)));
         let wall = ray(ground, o, b.pos, w(ahead), reach).is_some()
@@ -522,7 +659,7 @@ fn step_walker_inner(
     }
 
     // In the air what goes on legs can still be steered a little.
-    if legs && live.on == 0 && !aloft && (go != 0.0 || side != 0.0) {
+    if legs && live.on == 0 && !aloft && !swims && (go != 0.0 || side != 0.0) {
         let more = [stride[0] - b.vel[0], 0.0, stride[2] - b.vel[2]];
         let (long, most) = (dot(more, more).sqrt(), live.power * 0.2 * h);
         b.vel = add(b.vel, scale(more, most.min(long) / long.max(1e-4)));

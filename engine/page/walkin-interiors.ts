@@ -4,12 +4,11 @@
 // and streams 5 cm sculpted furniture pieces, 3D interior signs, ceiling lights, and staff/shoppers as you approach!
 import type { Target } from '../probe/gpu.ts'
 import { actions } from './actions.ts'
-import { ShopStream, type ShopTier } from './shop-stream.ts'
-import { RUN, RUN_FLOATS } from './shop-joinery.ts'
+import { ShopStream } from './shop-stream.ts'
 import type { NeighborhoodLand } from './places-data.ts'
 import { DEVICE } from './bay.ts'
 import { hudZoom } from './hud-shell.ts'
-import { boxes as editBoxes, rows as editRows, ownershipMasks, reachOf, type Edit } from './edits.ts'
+import { boxes as editBoxes, rows as editRows, type Edit } from './edits.ts'
 import type { Hud, Project } from './hud.ts'
 import type { Input } from './input.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
@@ -32,7 +31,7 @@ import {
   type InteriorSignPlacement,
   type ShoppingAisleZone,
 } from './interior-modules.ts'
-import { interiorPlan, interiorSeed, isSupermarketCategory } from './interior-blueprint.ts'
+import { isSupermarketCategory } from './interior-blueprint.ts'
 import type {
   ActiveShoppingTask,
   IndoorMapState,
@@ -41,12 +40,11 @@ import type {
   StorePlaceMeta,
 } from './interior-blueprint.ts'
 
-import { BAY_DEPTH, stockWindow } from './shop-display.ts'
 import { FRONT_DEPTH, FRONT_LOW, FRONT_TOP, frontTrade, frontWidth, planFront, type FrontPlan, type Pane } from './shop-front.ts'
-import { DISPLAY_PANE, DOOR_HALF_WIDTH_CELLS, footprintsMeet, hasStoreInterior, sameFront, STREET_FRONTS, type StreetFronts } from './storefront-layout.ts'
+import { DISPLAY_PANE, DOOR_HALF_WIDTH_CELLS, hasStoreInterior, sameFront, STREET_FRONTS, type StreetFronts } from './storefront-layout.ts'
 
 const M = 10 // 10 world cells per metre
-const CONCRETE = 7, PLASTER = 9, WOOD = 10, GLASS = 11, LAMP = 15
+const CONCRETE = 7, PLASTER = 9, GLASS = 11, LAMP = 15
 const GLASS_CLR = k(GLASS, grey(10))
 const WARM_LAMP = k(LAMP, hue(3, 1))
 
@@ -95,10 +93,6 @@ export interface WalkInPlacement {
   /** A generated-town lot can already carry a voxel sign above its awning. */
   townFront?: boolean
   compact?: boolean
-  /** Only the commercial gap beside a home entrance is available. */
-  sharedFront?: boolean
-  /** Opening cut at the actual shop span when the original fit was behind a solid wall. */
-  streetFront?: boolean
   /** A front with no name in the directory: every cell of it, its panes and its lamps (shop-front.ts). There is no room behind. */
   front?: FrontPlan
   /** World-cell AABB `[x0, y0, z0, x1, y1, z1]` (high corner exclusive) of the carved shell. */
@@ -117,16 +111,14 @@ interface WalkInLand extends InteriorLand, Pick<NeighborhoodLand, 'memory' | 'ba
 }
 
 export interface WalkInManagerOptions {
-  /** #1443. Fit shallow displays independently of the walk-in room budget. */
+  /** #1443. Make real shopfronts of the painted ones that have a recipe (shop-front.ts). A shop with a name keeps its paint. */
+  shopWindows?: boolean
+  /** Lets go of fronts laid. False while the world still needs one of them. */
   retire?: (sequences: readonly number[]) => boolean
-  flushChanges?: () => void
   changes?: {
     readonly editCount: number
     editsSince(seq: number): readonly Edit[]
-    walkInCutSurvives?(bay: Edit, edits: readonly Edit[], isCut: (edit: Edit) => boolean): boolean
   }
-  themeFor?: (place: StorePlaceMeta) => InteriorBlueprint['theme']
-  shopWindows?: boolean
   device: GPUDevice
   format: GPUTextureFormat
   pieces: Pieces
@@ -137,8 +129,11 @@ export interface WalkInManagerOptions {
   terrainReady?: (place: StorePlaceMeta) => boolean
   /** The resident L0 voxel sectors covering `[x0, y0, z0, x1, y1, z1]` (exclusive max) are seeded before laying a streamed shell (#2120). */
   shellReady?: (box: readonly [number, number, number, number, number, number]) => boolean
-  /** Commits a world voxel edit cleanly across sector workers, physics mover, and main-thread core. */
-  lay: (edit: Edit, firstSequence?: number, covers?: number[]) => number | null
+  /**
+   * Commits a world voxel edit cleanly across sector workers, physics mover, and main-thread core. A `front` can be let
+   * go again (`retire`), and is laid round every hole ever made in it.
+   */
+  lay: (edit: Edit, firstSequence?: number, covers?: number[], front?: boolean) => number | null
   shellRetained: (editIndex: number) => boolean
   /** Lays an ordinary, lasting edit: what is left of a broken pane. */
   cut?: (edit: Edit) => void
@@ -166,8 +161,6 @@ export interface WalkInManager {
   isWalkInReady(placeId: string): boolean
   /** The fitted layout, including any custom staff, of a live shop. */
   blueprintFor(placeId: string): InteriorBlueprint | undefined
-  isDoorRejected(placeId: string): boolean
-  isResurveying(placeId: string): boolean
   placementFor(placeId: string): WalkInPlacement | undefined
   /** True when world cell `(cx, cz)` lies inside any carved walk-in shop footprint (suppresses outdoor grass blades indoors). */
   containsCellXZ(cx: number, cz: number): boolean
@@ -188,7 +181,7 @@ export interface WalkInManager {
   projectOverlay(project: Project): void
   /** Returns indoor store radar floorplan while standing inside a walk-in shop. */
   indoorMapState(): IndoorMapState | null
-  /** Emits display lights, room lights and target beacons for active stores. */
+  /** Emits the fronts' lamps, room lights and target beacons for active stores. */
   lights(sink: LocalLightSink): void
   prepareSigns(to: Target, view: View, sun: readonly [number, number, number], day: number, dull: number, temporal?: OverlayTemporal): boolean
   recordSigns(pass: GPURenderPassEncoder): void
@@ -278,7 +271,7 @@ function hasApproach(land: WalkInLand, x: number, z: number, nx: number, nz: num
  * maximal safe interior placement contained strictly inside the building's footprint, or `null` if no suitable
  * building exists (e.g. unloaded tile, tiny kiosk, or synthetic store with no building).
  */
-export function fitWalkInFootprint(place: StorePlaceMeta, land: WalkInLand, neighbors: readonly StorePlaceMeta[] = [], displayOnly = false): WalkInPlacement | null {
+export function fitWalkInFootprint(place: StorePlaceMeta, land: WalkInLand, neighbors: readonly StorePlaceMeta[] = []): WalkInPlacement | null {
   if (!land.world_kind) return null
   if (place.nx === undefined || place.nz === undefined) return null
   const nLen = Math.hypot(place.nx, place.nz)
@@ -306,15 +299,14 @@ export function fitWalkInFootprint(place: StorePlaceMeta, land: WalkInLand, neig
     for (const shift of [0, 0.6, -0.6, 1.8, -1.8, 3.6, -3.6]) {
       if (Math.abs(shift) > Math.max(0, halfFront)) continue
       const x = place.x - actualZ * shift, z = place.z + actualX * shift
-      const square = measureRoom(place, land, inLot, x, z, nx, nz, recess, displayOnly)
+      const square = measureRoom(place, land, inLot, x, z, nx, nz, recess)
       if (square) return square
       if (nx !== actualX || nz !== actualZ) {
-        const angled = measureRoom(place, land, inLot, x, z, actualX, actualZ, recess, displayOnly)
+        const angled = measureRoom(place, land, inLot, x, z, actualX, actualZ, recess)
         if (angled) return angled
       }
     }
   }
-  if (displayOnly) return null
   // Some mapped businesses occupy an open stall or a building too small for the fitted floor
   // plan. Give those a counter-service room on their own parcel, with a walkable approach.
   if (land.feet_at && land.top_at) {
@@ -352,7 +344,7 @@ function sidewalkFloor(land: WalkInLand, x: number, z: number, ground: number) {
   return floor >= ground && floor <= ground + 5 ? floor : ground
 }
 
-function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number, z: number) => boolean, frontX: number, frontZ: number, nx: number, nz: number, recessM: number, displayOnly: boolean): WalkInPlacement | null {
+function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number, z: number) => boolean, frontX: number, frontZ: number, nx: number, nz: number, recessM: number): WalkInPlacement | null {
   const tx = -nz
   const tz = nx
 
@@ -398,7 +390,7 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
   // actually fits instead of rejecting a perfectly usable shallower shop.
   let left = maxHalfWidth, right = maxHalfWidth
   let leftSpan = 0, widthM = 0, depthM = 0
-  for (let d = 0.5; d <= (displayOnly ? 1.5 : market ? 12 : 10); d += 0.5) {
+  for (let d = 0.5; d <= (market ? 12 : 10); d += 0.5) {
     if (!fits(0, d)) break
     const span = (sign: number, max: number) => {
       let s = 0
@@ -409,11 +401,7 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
     right = span(1, right)
     const width = left + right - 0.6, depth = d - 0.4
     if (left < 1.5 || right < 1.5 || width < 3.2) break
-    if (displayOnly && d === 1.5) {
-      leftSpan = left - 0.3
-      widthM = width
-      depthM = BAY_DEPTH / M
-    } else if (depth >= 3 && width * depth > widthM * depthM) {
+    if (depth >= 3 && width * depth > widthM * depthM) {
       leftSpan = left - 0.3
       widthM = width
       depthM = depth
@@ -434,129 +422,6 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
   const doorLocalX = leftSpan
 
   return placement(doorX, doorZ, nx, nz, floorYCells, widthM, depthM, heightM, doorLocalX, recessM)
-}
-
-/** A shop pin can be on the home door of a mixed wall. Prefer the
- * fitted commercial span. On older tiles, measure the remaining wall
- * next to the portal, leaving its casing and approach untouched. */
-function fitStreetFront(place: StorePlaceMeta, fit: WalkInPlacement, land: WalkInLand, neighbors: readonly StorePlaceMeta[]) {
-  if (!land.memory || !land.bay_street_faces_local || !land.bay_street_face_count || !land.feet_at) return fit
-  const x = Math.round(fit.doorX * M), z = Math.round(fit.doorZ * M)
-  const ptr = land.bay_street_faces_local(x, z)
-  const faces = new Float32Array(land.memory.buffer, ptr, land.bay_street_face_count() * RUN_FLOATS)
-  type Run = { x: number; z: number; nx: number; nz: number; u: number; half: number; floor: number; out: number }
-  const portals: Run[] = [], shops: Run[] = []
-  const left = -fit.doorLocalX * M, right = left + fit.widthM * M
-  for (let i = 0; i < faces.length; i += RUN_FLOATS) {
-    const form = faces[i + RUN.form]
-    if (form !== 0 && form !== 17 && form !== 25) continue
-    const nx = faces[i + RUN.nx], nz = faces[i + RUN.nz]
-    const dx = faces[i + RUN.x], dz = faces[i + RUN.z]
-    // Compact kiosks can face the cross street. Check the whole lot
-    // against portal casings before filtering for parallel street runs.
-    if (fit.compact && form !== 0) {
-      const depth = fit.depthM * M
-      const centre = (depth - ENTRY_CLEAR_CELLS) / 2
-      if (footprintsMeet({ x: -fit.nx * centre, z: -fit.nz * centre, cos: fit.nz, sin: fit.nx,
-        halfWidth: fit.widthM * M / 2, halfDepth: (depth + ENTRY_CLEAR_CELLS) / 2 },
-        { x: dx, z: dz, cos: nz, sin: nx, halfWidth: faces[i + RUN.width] / 2 + 5, halfDepth: 5 })) return null
-    }
-    if (nx * fit.nx + nz * fit.nz < 0.95) continue
-    const u = -dx * fit.nz + dz * fit.nx, half = faces[i + RUN.width] / 2
-    const out = dx * fit.nx + dz * fit.nz
-    if (Math.abs(out) > 42 || Math.abs(u) > 100 + half) continue
-    const run = { x: x + dx, z: z + dz, nx, nz, u, half, out, floor: faces[i + RUN.ground] }
-    if (form === 0) shops.push(run)
-    else portals.push(run)
-  }
-  const entries = portals.filter(e => Math.abs(e.out) <= 15)
-  const conflict = entries.some(e => e.u - e.half - 5 < right && e.u + e.half + 5 > left)
-  // A long recess can stop behind the street wall. A painted sash or
-  // a layer of untouched masonry would still hide all the physical stock.
-  const sealed = shops.find(s => {
-    const dx = place.x * M - s.x, dz = place.z * M - s.z
-    return s.out > ENTRY_CLEAR_CELLS + (fit.recessM ?? 0) * M &&
-      Math.abs(dx * s.nx + dz * s.nz) < 3 && Math.abs(-dx * s.nz + dz * s.nx) <= s.half + 1
-  })
-  if (!conflict && !sealed) return fit
-  // A relocated shop can sit higher on the kerb and lower under the
-  // roof. Reserve the same two roof cells as the original room probe.
-  const roof = (cx: number, cz: number, nx: number, nz: number, depth = BAY_DEPTH) => {
-    const wx = cx - nx * depth, wz = cz - nz * depth
-    const distance = Math.hypot(wx - place.x * M, wz - place.z * M)
-    if (neighbors.some(p => p.id !== place.id && Math.hypot(wx - p.x * M, wz - p.z * M) < distance + 2.5)) return -Infinity
-    return Math.min(land.feet_at!(Math.floor(cx - nx * 3), Math.floor(cz - nz * 3)),
-      land.feet_at!(Math.floor(wx), Math.floor(wz)))
-  }
-  const heightAt = (x: number, z: number, nx: number, nz: number, width: number, floor: number, depth = BAY_DEPTH) => {
-    let height = fit.heightM
-    for (const u of [-width / 2 + 0.5, 0, width / 2 - 0.5]) {
-      height = Math.min(height, (roof(x - nz * u, z + nx * u, nx, nz, depth) - floor - 2) / M)
-    }
-    return height
-  }
-  if (sealed && !conflict) {
-    const { x, z, nx, nz, half } = sealed
-    if (portals.some(e => Math.abs(e.out - sealed.out) <= 15 && Math.abs(e.u - sealed.u) < e.half + half + 1)) return null
-    const width = Math.floor(2 * half)
-    const floor = sidewalkFloor(land, x / M + nx * 0.9, z / M + nz * 0.9, sealed.floor)
-    const walkIn = hasStoreInterior(place.category)
-    if (width < (walkIn ? 29 : 15) || width > 130 || Math.abs(floor - fit.floorYCells) > 6) return fit
-    let height = heightAt(x, z, nx, nz, width, floor)
-    if (height < 2.9) return fit
-    if (!walkIn) return { ...placement(x / M, z / M, nx, nz, floor, width / M,
-      BAY_DEPTH / M, height, width / (2 * M)), streetFront: true }
-    const side = (place.z * M - z) * nx - (place.x * M - x) * nz
-    // Keep a full-width doorway next to a single display on a narrow
-    // wall. Probe the new footprint back into the same parcel.
-    const door = Math.sign(side || 1) * (width / 2 - DOOR_HALF_WIDTH_CELLS - 2)
-    const cx = (x - nz * door) / M, cz = (z + nx * door) / M
-    let depth = 0
-    for (let d = 5; d <= Math.round(fit.depthM * M); d += 5) {
-      const h = heightAt(x, z, nx, nz, width, floor, d)
-      if (h < 2.9) break
-      height = Math.min(height, h)
-      depth = d
-    }
-    if (depth < 30 || !hasApproach(land, cx, cz, nx, nz, floor)) return fit
-    return { ...placement(cx, cz, nx, nz, floor, width / M, depth / M, height, (width / 2 + door) / M),
-      streetFront: true }
-  }
-  const nearest = entries.sort((a, b) => Math.abs(a.u) - Math.abs(b.u))[0]
-  const reach = (place.widthM ?? fit.widthM) * M
-  const matched = shops.filter(s => Math.abs(s.out) <= 15 && Math.abs(s.u) - s.half < reach / 2 &&
-    entries.every(e => Math.abs(e.u - s.u) >= e.half + s.half + 4))
-    .sort((a, b) => Math.abs(a.u) - Math.abs(b.u))[0]
-  const gap = (x: number, z: number, nx: number, nz: number, width: number, grade: number) => {
-    const floor = sidewalkFloor(land, x / M + nx * 0.9, z / M + nz * 0.9, grade)
-    const height = heightAt(x, z, nx, nz, width, floor)
-    if (height < 2.9) return null
-    return { ...placement(x / M, z / M, nx, nz, floor, width / M, BAY_DEPTH / M,
-      height, width / (2 * M)), sharedFront: true }
-  }
-  if (matched) {
-    const { x, z, nx, nz, half, floor } = matched
-    const width = Math.floor(2 * half) - 2
-    if (width < 15) return null
-    return gap(x, z, nx, nz, width, floor)
-  }
-  let best = null
-  for (const sign of [-1, 1]) {
-    const { nx, nz } = nearest
-    let end = nearest.half + DOOR_HALF_WIDTH_CELLS + 1
-    const start = end
-    while (end - start < reach && end <= reach &&
-      entries.every(e => e === nearest || Math.abs(e.u - nearest.u - sign * end) > e.half + DOOR_HALF_WIDTH_CELLS) &&
-      roof(nearest.x - nz * sign * end, nearest.z + nx * sign * end, nx, nz) >= nearest.floor + 31) end++
-    const width = Math.floor(end - start) - 2
-    if (width < 15 || (best && width <= best.width)) continue
-    const mid = sign * (start + end) / 2
-    const cx = nearest.x - nz * mid, cz = nearest.z + nx * mid
-    const floor = land.ground_at(Math.round(cx + nx * 9), Math.round(cz + nz * 9))
-    best = { x: cx, z: cz, nx, nz, floor, width }
-  }
-  if (!best) return null
-  return gap(best.x, best.z, best.nx, best.nz, best.width, best.floor)
 }
 
 function placement(doorX: number, doorZ: number, nx: number, nz: number, floorYCells: number, widthM: number, depthM: number, heightM: number, doorLocalX: number, recessM = 0, fromM = -recessM - (ENTRY_CLEAR_CELLS + 2) / M): WalkInPlacement {
@@ -600,8 +465,8 @@ function placement(doorX: number, doorZ: number, nx: number, nz: number, floorYC
  * Adapts a synthesized interior blueprint to fit cleanly inside a real building's measured walk-in room dimensions
  * without any furniture, sign, or NPC clipping walls or obstructing the open storefront doorway.
  */
-export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement, display = false): InteriorBlueprint {
-  const frontClear = display ? BAY_DEPTH / M + 0.05 : 0.95
+export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement): InteriorBlueprint {
+  const frontClear = 0.95
   const sx = fit.widthM / Math.max(1, bp.room.widthM)
   const sz = fit.depthM / Math.max(1, bp.room.depthM)
   const kit = getInteriorModuleKit()
@@ -680,7 +545,7 @@ export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement
     npcs.some((o) => Math.hypot(cx - o.x, cz - o.z) < MIN_NPC_SEP)
   // The standing queue can seal the same corridor that was cleared for fixtures.
   const canStand = (cx: number, cz: number) =>
-    !((compactDeli || display) && blocksDoor(cx, cz, 0.28, 0.28)) && !hitsNpc(cx, cz)
+    !(compactDeli && blocksDoor(cx, cz, 0.28, 0.28)) && !hitsNpc(cx, cz)
   const clampNpcX = (cx: number) => Math.max(0.55, Math.min(fit.widthM - 0.55, cx))
   const clampNpcZ = (cz: number) => Math.max(1.6, Math.min(fit.depthM - 0.55, cz))
 
@@ -755,8 +620,8 @@ export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement
  * Uses compact `Edit::Boxes` for axis-aligned facades and sorted horizontal `Edit::Runs` for angled streets.
  * All at once: the page builds a shell a slice a frame with `startWalkInShell` (#958).
  */
-export function buildWalkInShellEdit(bp: InteriorBlueprint, fit: WalkInPlacement, display?: StorePlaceMeta): Edit {
-  const build = startWalkInShell(bp, fit, display)
+export function buildWalkInShellEdit(bp: InteriorBlueprint, fit: WalkInPlacement): Edit {
+  const build = startWalkInShell(bp, fit)
   return build.step(Infinity)!
 }
 
@@ -865,53 +730,19 @@ export function brokenPane(fit: WalkInPlacement, pane: Pane, land: Pick<WalkInLa
   return glass && air ? editRows(new Int32Array(left), box) : null
 }
 
-/** The stock and its lighting use exactly the same clearance. */
-function shopOpenings(fit: WalkInPlacement, display?: StorePlaceMeta) {
-  const width = Math.round(fit.widthM * M)
-  const windowOnly = display && (fit.sharedFront || !hasStoreInterior(display.category))
-  const center = Math.round(fit.doorLocalX * M)
-  const doorCX = windowOnly || fit.streetFront ? center : Math.max(12, Math.min(width - 13, center))
-  const d0 = windowOnly ? 0 : doorCX - DOOR_HALF_WIDTH_CELLS
-  const d1 = windowOnly ? 0 : doorCX + DOOR_HALF_WIDTH_CELLS + 1
-  const spans = windowOnly ? [[3, width - 3]] : fit.streetFront
-    ? [[1, d0 - 1], [d1 + 1, width - 1]] : [[4, d0 - 2], [d1 + 2, width - 4]]
-  return { windowOnly, doorCX, d0, d1, spans: spans.filter(([lo, hi]) => hi - lo >= 4),
-    doorH: Math.min(Math.round(fit.heightM * M) - 5, 23) }
-}
-
-// A compact shop can have space for a door and a display but no usable
-// span on either side of a centred door. Move only the door, keeping the
-// same measured lot, wall endpoints and width for both tiers.
-function fitDisplayOpening(fit: WalkInPlacement, place: StorePlaceMeta, land: WalkInLand) {
-  if (shopOpenings(fit, place).spans.length) return fit
-  if (fit.sharedFront || !hasStoreInterior(place.category)) return null
-  const edge = (DOOR_HALF_WIDTH_CELLS + 2) / M
-  const other = fit.widthM - edge
-  if (other <= edge) return null
-  const positions = fit.doorLocalX >= fit.widthM / 2 ? [other, edge] : [edge, other]
-  for (const doorLocalX of positions) {
-    const shift = doorLocalX - fit.doorLocalX
-    const doorX = fit.doorX - fit.nz * shift, doorZ = fit.doorZ + fit.nx * shift
-    const offset = { ...fit, doorX, doorZ, doorLocalX, streetFront: true }
-    if (shopOpenings(offset, place).spans.length && hasApproach(land, doorX, doorZ, fit.nx, fit.nz, fit.floorYCells)) return offset
-  }
-  return null
-}
-
 /**
  * Starts a shell. An axis-aligned room is a few dozen boxes and is done at once; an angled one walks its
  * box's columns once, then its layers, a cell at a time, so the page spreads it over frames (#958: built whole,
  * a 1.7 M-cell shell held the page's thread 11 to 23 ms as a car drove past).
  */
-export function startWalkInShell(
-  bp: Pick<InteriorBlueprint, 'theme'>, fit: WalkInPlacement, display?: StorePlaceMeta,
-  part: 'whole' | 'bay' | 'extension' = 'whole',
-): WalkInShellBuild {
-  const plan = fit.front
+export function startWalkInShell(bp: Pick<InteriorBlueprint, 'theme'>, fit: WalkInPlacement): WalkInShellBuild {
   const W = Math.round(fit.widthM * M)
   const H = Math.round(fit.heightM * M)
   const D = Math.round(fit.depthM * M)
-  const { windowOnly, doorCX, d0, d1, spans, doorH } = shopOpenings(fit, display)
+  const doorCX = Math.max(12, Math.min(W - 13, Math.round(fit.doorLocalX * M)))
+  const d0 = doorCX - DOOR_HALF_WIDTH_CELLS, d1 = doorCX + DOOR_HALF_WIDTH_CELLS + 1
+  const spans = [[4, d0 - 2], [d1 + 2, W - 4]].filter(([lo, hi]) => hi - lo >= 4)
+  const doorH = Math.min(H - 5, 23)
   const recess = Math.round((fit.recessM ?? 0) * M)
   const wainH = Math.min(11, Math.floor(H * 0.30))
   const { floor, wallKind, wainscotKind, floorKindA, floorKindB, ceilingKind, accentKind, trimKind } = bp.theme
@@ -926,58 +757,34 @@ export function startWalkInShell(
 
   // One frontage for both voxel writers. Clear the old Bay sash and reveals before laying the new glass.
   // The door is held fully open along the right jamb, with a flush sill and a clear 1.8 m central approach.
-  const frontOut = plan ? -FRONT_REACH : -ENTRY_CLEAR_CELLS - recess
-  const frontIn = plan ? D : display ? BAY_DEPTH : 10
-  // Unlit sash glass (248) transmits the real room even at night. On diagonal
-  // walls the marcher also joins the steps of this pane into one sheet.
-  const glazing = display ? DISPLAY_PANE : GLASS_CLR
-  const frontage: Fitting[] = plan ? plan.boxes : []
-  if (!plan && part !== 'extension') {
+  const frontOut = -ENTRY_CLEAR_CELLS - recess, frontIn = 10
+  const frontage: Fitting[] = [
+    [1, W - 1, 1, 7, 0, 1, wainscotKind],
+    [1, W - 1, 7, H - 1, 0, 1, accentKind],
+  ]
+  for (const [lo, hi] of spans) {
     frontage.push(
-      [1, W - 1, 1, 7, 0, 1, wainscotKind],
-      [1, W - 1, 7, H - 1, 0, 1, accentKind],
-    )
-    if (display) {
-      // Replace the old projecting sash across the jambs and lintel too.
-      const frame = k(WOOD, hue(10, 7)), bead = k(WOOD, hue(10, 5))
-      const top = Math.min(H - 1, doorH + 7)
-      // Only a doorway needs clearance down to the threshold. Under a
-      // display sill keep the pavement, which can rise across the span.
-      frontage.push([0, W, windowOnly ? 6 : 1, top, frontOut, 0, 0],
-        [0, W, 0, top, -1, 1, frame], [0, W, 0, 2, -2, 0, bead],
-        [0, W, 6, 7, -2, 0, bead], [0, W, doorH + 1, doorH + 2, -2, 0, bead])
-    }
-    const seed = display ? interiorSeed(display) : 0
-    for (const [lo, hi] of spans) {
-      frontage.push(
-        [lo, hi, 7, doorH + 1, frontOut, 0, 0],
-        [lo, hi, 7, doorH + 1, 0, 1, glazing],
-        [lo, hi, 6, 7, 0, 1, trimKind],
-      )
-      if (display) stockWindow(frontage, {
-        place: display, seed, lo, hi, depth: BAY_DEPTH, height: H - 1, doorLo: d0, doorHi: d1,
-      })
-    }
-    const leaf = 10
-    if (!windowOnly) frontage.push(
-      [d0, d1, 1, doorH + 1, frontOut, 2, 0],
-      [d0 - 1, d1 + 1, 0, 1, -3 - recess, 2, trimKind],
-      [d0 - 1, d0, 1, doorH + 2, -1, 1, trimKind],
-      [d1, d1 + 1, 1, doorH + 2, -1, 1, trimKind],
-      [d0 - 1, d1 + 1, doorH + 1, doorH + 2, -1, 1, trimKind],
-      [d1, d1 + 1, 1, doorH, 1, leaf, trimKind],
-      [d1, d1 + 1, 3, doorH - 1, 2, leaf - 1, glazing],
-      [d1, d1 + 1, 10, 11, 2, leaf - 1, trimKind],
+      [lo, hi, 7, doorH + 1, frontOut, 0, 0],
+      [lo, hi, 7, doorH + 1, 0, 1, GLASS_CLR],
+      [lo, hi, 6, 7, 0, 1, trimKind],
     )
   }
+  const leaf = 10
+  frontage.push(
+    [d0, d1, 1, doorH + 1, frontOut, 2, 0],
+    [d0 - 1, d1 + 1, 0, 1, -3 - recess, 2, trimKind],
+    [d0 - 1, d0, 1, doorH + 2, -1, 1, trimKind],
+    [d1, d1 + 1, 1, doorH + 2, -1, 1, trimKind],
+    [d0 - 1, d1 + 1, doorH + 1, doorH + 2, -1, 1, trimKind],
+    [d1, d1 + 1, 1, doorH, 1, leaf, trimKind],
+    [d1, d1 + 1, 3, doorH - 1, 2, leaf - 1, GLASS_CLR],
+    [d1, d1 + 1, 10, 11, 2, leaf - 1, trimKind],
+  )
 
   // Fast path: genuinely axis-aligned placements emit ultra-compact BoxRuns (tag 5, < 3 KB per shop!).
   // Near-axis facades are snapped earlier in `fitWalkInFootprint`, so an unsnapped tilted `fit` stays on
   // the rotated `Edit::Runs` path rather than carving a square shell mismatched to its contents (#397).
-  const axisAligned = squareFront(fit)
-  // Streamed edits use rows on both axes. The world can retire and
-  // merge rows around permanent damage. Boxes are permanent ownership masks.
-  if (axisAligned && !display) {
+  if (squareFront(fit)) {
     const sx = Math.abs(fit.nx) > 0.5 ? Math.sign(fit.nx) : 0
     const sz = Math.abs(fit.nz) > 0.5 ? Math.sign(fit.nz) : 0
     const baseDoorX = Math.round(fit.doorX * M)
@@ -1060,13 +867,61 @@ export function startWalkInShell(
   }
 
   // General path: angled street facades (e.g. Market St, Columbus Ave) rasterized into sorted horizontal X-runs (`Edit::Runs`).
-  // Clip before allocating column tables. Keep the full depth D in the
-  // material rules so the join cannot acquire an extra wall or floor seam.
-  const low = part === 'extension' ? BAY_DEPTH : frontOut
-  const high = plan ? D : part === 'bay' ? BAY_DEPTH : D
-  const bounds = plan || part === 'whole' ? fit.box : placement(fit.doorX, fit.doorZ, fit.nx, fit.nz,
-    fit.floorYCells, fit.widthM, high / M, fit.heightM, fit.doorLocalX, fit.recessM, (low - 2) / M).box
-  const [x0, y0, z0, x1, y1, z1] = bounds
+  const frontKinds = frontCells(frontage, W, 0, H - 1, frontOut, frontIn)
+  const lampX1 = Math.floor(W * 0.3), lampX2 = Math.floor(W * 0.7)
+  return sliceShell(fit, doorCX, W, frontOut, D, (lx, ly, lz) => {
+    // Sub-floor foundation
+    if (ly < 0) return lz >= -2 ? k(CONCRETE, grey(5)) : -1
+    if (ly >= H) return -1
+    if (lz < frontIn && ly < H - 1) {
+      const frontKind = frontKinds.at(lx, ly, lz)
+      if (frontKind >= 0) return frontKind
+    }
+    if (lz < 0) return -1
+    // Floor
+    if (ly === 0) return floorKindAt(lx, lz)
+    // Ceiling
+    if (ly === H - 1) {
+      const isLamp = (lx === lampX1 || lx === lampX1 + 1 || lx === lampX2 || lx === lampX2 + 1) && lz > 8 && lz < D - 8 && (lz % 18) < 6
+      return isLamp ? WARM_LAMP : ceilingKind
+    }
+    // Side & back interior walls
+    if (lx === 0 || lx === W - 1 || lz === D - 1) {
+      if (ly === wainH || ly === H - 4) return accentKind
+      return ly < wainH ? wainscotKind : wallKind
+    }
+    // Ceiling beams
+    if (ly === H - 2 && (lz % 26 === 0 || lz % 26 === 1)) return trimKind
+    // Open interior cavity air
+    return 0
+  }, frontKinds.release)
+}
+
+/** Starts a real shopfront (shop-front.ts), which goes down to a pavement that falls away and up over its board. */
+export function startFrontShell(fit: WalkInPlacement, plan: FrontPlan): WalkInShellBuild {
+  const W = Math.round(fit.widthM * M), D = Math.round(fit.depthM * M)
+  const kinds = frontCells(plan.boxes, W, FRONT_LOW, FRONT_TOP, -FRONT_REACH, D)
+  return sliceShell(fit, Math.round(fit.doorLocalX * M), W, -FRONT_REACH, D, kinds.at, kinds.release)
+}
+
+/** Boxes laid over each other in order, as a table of kinds; -1 where none of them reaches. */
+function frontCells(boxes: readonly Fitting[], W: number, low: number, high: number, near: number, far: number) {
+  const kinds = new Int32Array(W * (high - low) * (far - near)).fill(-1)
+  const index = (lx: number, ly: number, lz: number) => ((ly - low) * (far - near) + lz - near) * W + lx
+  for (const [lx0, lx1, ly0, ly1, lz0, lz1, kind] of boxes) {
+    for (let ly = ly0; ly < ly1; ly++) {
+      for (let lz = lz0; lz < lz1; lz++) kinds.fill(kind, index(lx0, ly, lz), index(lx1, ly, lz))
+    }
+  }
+  return { at: (lx: number, ly: number, lz: number) => kinds[index(lx, ly, lz)], release: () => releaseBuffer(kinds.buffer) }
+}
+
+/** Walks the world columns of `fit.box` that fall in `[0, W)` by `[low, high)` of the shell, and asks `cellKind` for each cell (-1: leave it). */
+function sliceShell(
+  fit: WalkInPlacement, doorCX: number, W: number, low: number, high: number,
+  cellKind: (lx: number, ly: number, lz: number) => number, done: () => void,
+): WalkInShellBuild {
+  const [x0, y0, z0, x1, y1, z1] = fit.box
   const spanX = x1 - x0
   const spanZ = z1 - z0
   // Local `(lxCell, lzCell)` once per XZ column so the Y loop is pure table lookup (filled a row of columns at a time by `step`).
@@ -1086,53 +941,6 @@ export function startWalkInShell(
   }
 
   const runs: number[] = []
-  const frontDepth = part === 'extension' ? 0 : frontIn - frontOut
-  // A front's own plan also goes down to a pavement that falls away, and up over its board.
-  const frontLow = plan ? FRONT_LOW : 0, frontHigh = plan ? FRONT_TOP : H - 1
-  const frontKinds = new Int32Array(W * (frontHigh - frontLow) * frontDepth).fill(-1)
-  const frontIndex = (lx: number, ly: number, lz: number) => ((ly - frontLow) * frontDepth + lz - frontOut) * W + lx
-  for (const [lx0, lx1, ly0, ly1, lz0, lz1, kind] of frontage) {
-    for (let ly = ly0; ly < ly1; ly++) {
-      for (let lz = lz0; lz < lz1; lz++) frontKinds.fill(kind, frontIndex(lx0, ly, lz), frontIndex(lx1, ly, lz))
-    }
-  }
-  const lampX1 = Math.floor(W * 0.3), lampX2 = Math.floor(W * 0.7)
-
-  // A light plaster reveal separates the stock from the dark wood
-  // below it. Only closed displays have a back here. Never lay a
-  // temporary wall across the join with the room.
-  const reveal = k(PLASTER, hue(3, 1))
-  const base = k(WOOD, hue(2, 6))
-  const cellKind = (lx: number, ly: number, lz: number): number => {
-    if (plan) return frontKinds[frontIndex(lx, ly, lz)]
-    // Sub-floor foundation
-    if (ly < 0) return (lx >= 0 && lx < W && lz >= -2 && lz < D) ? k(CONCRETE, grey(5)) : -1
-    if (ly >= H) return -1
-    if (lx < 0 || lx >= W || lz >= D) return -1
-    if (lz < frontIn && ly < H - 1) {
-      const frontKind = frontKinds[frontIndex(lx, ly, lz)]
-      if (frontKind >= 0) return frontKind
-    }
-    if (lz < 0) return -1
-    // Floor
-    if (ly === 0) return floorKindAt(lx, lz)
-    // Ceiling
-    if (ly === H - 1) {
-      const isLamp = (lx === lampX1 || lx === lampX1 + 1 || lx === lampX2 || lx === lampX2 + 1) && lz > 8 && lz < D - 8 && (lz % 18) < 6
-      return isLamp ? WARM_LAMP : ceilingKind
-    }
-    // Side & back interior walls
-    if (lx === 0 || lx === W - 1 || lz === D - 1) {
-      if (display && (lz < BAY_DEPTH || lz === D - 1)) return ly < 7 ? base : reveal
-      if (ly === wainH || ly === H - 4) return accentKind
-      return ly < wainH ? wainscotKind : wallKind
-    }
-    // Ceiling beams
-    if (ly === H - 2 && (lz % 26 === 0 || lz % 26 === 1)) return trimKind
-    // Open interior cavity air
-    return 0
-  }
-
   const layer = (wy: number) => {
     const ly = wy - fit.floorYCells
     for (let wz = z0; wz < z1; wz++) {
@@ -1173,9 +981,9 @@ export function startWalkInShell(
       if (mapZ < z1 || wy < y1) return null
       const runsArr = new Int32Array(runs)
       runs.length = 0
-      edit = editRows(runsArr, bounds)
+      edit = editRows(runsArr, fit.box)
       releaseBuffer(runsArr.buffer)
-      releaseBuffer(frontKinds.buffer)
+      done()
       releaseBuffer(colLx.buffer)
       releaseBuffer(colLz.buffer)
       return edit
@@ -1230,49 +1038,6 @@ export const shopPriority = (
   if (sticky) score -= 3
   if (isPriority) score -= 200
   return score
-}
-
-/** Test actual removing strokes, including mixed solver rows. The
- * enclosing edit box alone can span several shops on a diagonal. */
-export function breachesBay(fit: WalkInPlacement, edit: Edit) {
-  if (edit.walkInShell) return false
-  const [x0, y0, z0, x1, y1, z1] = edit.box, b = fit.box
-  const floor = fit.floorYCells, top = floor + fit.heightM * M
-  if (x0 >= b[3] || x1 <= b[0] || z0 >= b[5] || z1 <= b[2] || y0 >= top || y1 <= floor) return false
-  const { nx, nz } = fit, half = fit.widthM * M / 2
-  // Match mapRow: square fronts index from the snapped door cell.
-  // Test cell centres, so a neighbouring row sharing an edge cannot hit.
-  const square = squareFront(fit)
-  const along = half - (square ? shopOpenings(fit).doorCX + 0.5 : fit.doorLocalX * M)
-  const depth = (BAY_DEPTH - Number(square)) / 2
-  const x = square ? Math.round(fit.doorX * M) + 0.5 : fit.doorX * M
-  const z = square ? Math.round(fit.doorZ * M) + 0.5 : fit.doorZ * M
-  const bay = { x: x - nz * along - nx * depth, z: z + nx * along - nz * depth,
-    cos: nz, sin: nx, halfWidth: half, halfDepth: BAY_DEPTH / 2 }
-  for (const { words: w } of ownershipMasks(edit, true)) {
-    if (w[0] === 0) {
-      const [, x, y, z, radius] = w
-      const [u, v] = walkInWorldToLocal(fit, (x + 0.5) / M, (z + 0.5) / M)
-      if (Math.hypot(Math.max(0, -u, u - fit.widthM) * M, Math.max(0, floor - y, y - top),
-        Math.max(0, -v * M, v * M - BAY_DEPTH)) <= reachOf(radius, 0)) return true
-      continue
-    }
-    for (let i = 2; i < w.length; i += 7) {
-      if (w[i + 2] >= top || w[i + 3] <= floor || w[i] >= w[i + 1] || w[i + 4] >= w[i + 5]) continue
-      if (!footprintsMeet(bay, { x: (w[i] + w[i + 1]) / 2, z: (w[i + 4] + w[i + 5]) / 2,
-        cos: 1, sin: 0, halfWidth: (w[i + 1] - w[i] - 1) / 2, halfDepth: (w[i + 5] - w[i + 4] - 1) / 2 })) continue
-      if (square) return true
-      // Touching a rotated boundary does not imply a shared voxel.
-      // Test cell centres using the same half-open intervals as mapRow.
-      for (let z = Math.max(w[i + 4], b[2]); z < Math.min(w[i + 5], b[5]); z++) {
-        for (let x = Math.max(w[i], b[0]); x < Math.min(w[i + 1], b[3]); x++) {
-          const [u, v] = walkInWorldToLocal(fit, (x + 0.5) / M, (z + 0.5) / M)
-          if (u >= 0 && u * M < Math.round(fit.widthM * M) && v >= 0 && v * M < BAY_DEPTH) return true
-        }
-      }
-    }
-  }
-  return false
 }
 
 const MARKER_STYLE = /* css */ `
@@ -1339,12 +1104,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   let surveyMemory = opts.land.memory
   let retiring: number[] = []
   let lastChange = opts.changes?.editCount ?? 0
-  const breached = new Set<string>()
-  const maskNeeded = new Set<string>()
-  // Local lighting belongs to the same retained header, before and
-  // after the room opens. Cache the mounting cells with the active bay.
-  type Downlight = { at: [number, number, number]; mount: [number, number, number]; power?: number }
-  const downlights = new Map<string, Downlight[]>()
+  /** The lamps of the fronts standing: where each lights from, and the cell of its bulb. */
+  const frontLamps = new Map<string, { at: [number, number, number]; bulb: [number, number, number]; power: number }[]>()
   const fronts = opts.shopWindows ? opts.fronts ?? STREET_FRONTS : null
   /** The fronts of the street that may be made real, as places: known by where they stand, so a list made from another spot finds the same ones. */
   let frontPlaces: StorePlaceMeta[] = []
@@ -1371,7 +1132,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     // One standing stays in hand till it is let go, whether or not the list still reaches it.
     for (const p of known) if (stream.active.has(p.id) && !frontPlaces.includes(p)) frontPlaces.push(p)
   }
-  if (fronts) fronts.laid = f => frontPlaces.some(p => stream.active.has(p.id) && sameFront(p.front!, f) && liveTier(p.id, 'bay') !== null)
+  if (fronts) fronts.laid = f => frontPlaces.some(p => stream.active.has(p.id) && sameFront(p.front!, f) && standing(p.id))
   const mendPanes = () => {
     for (const [id, frames] of paneWatch) {
       const fit = measured.get(id)
@@ -1385,32 +1146,11 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       }
     }
   }
-  const mountLights = (place: StorePlaceMeta, fit: WalkInPlacement) => {
-    if (fit.front) {
-      downlights.set(place.id, fit.front.lamps.map(({ at: [x, y, z], power }) => {
-        // Just under the bulb: from inside its own cells it would light nothing.
-        const at = walkInLocalToWorld(fit, x / M, (y - 1.5) / M, z / M)
-        return { at, mount: walkInLocalToWorld(fit, (x - 0.5) / M, y / M, (z - 0.5) / M), power }
-      }))
-      return
-    }
-    const { spans, doorH, doorCX } = shopOpenings(fit, place)
-    const lamps: Downlight[] = []
-    for (const [lo, hi] of spans) {
-      const count = Math.min(3, Math.ceil((hi - lo) / 24))
-      for (let i = 0; i < count; i++) {
-        const x = (lo + (i + 0.5) * (hi - lo) / count) / M
-        const mount = walkInLocalToWorld(fit, x, (doorH + 1) / M, 0)
-        if (squareFront(fit)) {
-          // mapRow uses the rounded doorway and integral cell offsets.
-          const along = Math.floor(x * M) - doorCX
-          mount[0] = Math.round(fit.doorX * M) - fit.nz * along
-          mount[2] = Math.round(fit.doorZ * M) + fit.nx * along
-        }
-        lamps.push({ at: walkInLocalToWorld(fit, x, (doorH - 1) / M, 0.11), mount })
-      }
-    }
-    downlights.set(place.id, lamps)
+  const hangLamps = (id: string, fit: WalkInPlacement, plan: FrontPlan) => {
+    frontLamps.set(id, plan.lamps.map(({ at: [x, y, z], power }) => ({
+      // Just under the bulb: from inside its own cells it would light nothing.
+      at: walkInLocalToWorld(fit, x / M, (y - 1.5) / M, z / M), bulb: walkInLocalToWorld(fit, (x - 0.5) / M, y / M, (z - 0.5) / M), power,
+    })))
   }
   const moduleKit = getInteriorModuleKit()
   const hydrated = new Map<string, HydratedShop>()
@@ -1418,8 +1158,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const carvedMeta = new Map<string, { place: StorePlaceMeta; fit: WalkInPlacement; driverQueueCount: number; firstSequence: number; sequences: number[]; covers: number[] }>()
   const carvedFits: WalkInPlacement[] = []
   const unfitIds = new Set<string>()
-  const reservedDoors = new Set<string>()
-  const resurveying = new Set<string>()
   let nearbyPlaces: readonly StorePlaceMeta[] = []
 
   let signsPass: StorefrontSigns | null = null
@@ -1587,7 +1325,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   }
 
   const destroyShop = (shop: HydratedShop) => {
-    if (!opts.shopWindows) stream.unload(shop.place.id)
+    stream.unload(shop.place.id)
     for (const pc of shop.pieces) pc.destroy()
     shop.pieces.length = 0
     for (const b of shop.beacons.values()) b.piece.destroy()
@@ -1609,33 +1347,17 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     const known = measured.get(place.id)
     if (known) return known
     if (unfitIds.has(place.id) || (opts.terrainReady && !opts.terrainReady(place))) return null
-    let fit = place.front ? fitStreetFrontage(place, opts.land)
-      : fitWalkInFootprint(place, opts.land, nearbyPlaces, opts.shopWindows && !hasStoreInterior(place.category))
-    if (place.front) {
-      if (fit) measured.set(place.id, fit)
-      else unfitIds.add(place.id)
-      return fit
-    }
-    if (fit && opts.shopWindows && !fit.townFront) {
-      fit = fitStreetFront(place, fit, opts.land, nearbyPlaces)
-      // Failure here means the original doorway is a reserved entrance.
-      if (!fit) reservedDoors.add(place.id)
-    }
-    if (fit && opts.shopWindows) fit = fitDisplayOpening(fit, place, opts.land)
+    // The list also names shops nobody can enter. They have no room to share a wall with.
+    const fit = place.front ? fitStreetFrontage(place, opts.land) : fitWalkInFootprint(place, opts.land, nearbyPlaces.filter(p => hasStoreInterior(p.category)))
     if (fit) {
-      resurveying.delete(place.id)
       measured.set(place.id, fit)
-      opts.onPlacement?.(fit)
-    } else if (sampleLoadedGroundCells(opts.land, place.x, place.z) !== null) {
-      resurveying.delete(place.id)
-      unfitIds.add(place.id)
-    }
+      if (!place.front) opts.onPlacement?.(fit)
+    } else if (place.front || sampleLoadedGroundCells(opts.land, place.x, place.z) !== null) unfitIds.add(place.id)
     return fit
   }
   // One room at a time: build the shell and stage hidden furniture in separate slices, then open the room (#958).
   // A built shell is kept (`shells`, bounded), so a room whose cells the world let go is laid again, not rebuilt.
   interface ShellJob {
-    key: string
     place: StorePlaceMeta
     driverQueueCount: number
     fit: WalkInPlacement
@@ -1644,14 +1366,13 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   }
   interface ShopJob extends ShellJob {
     tier: 'room'
-    bayMask: Edit | null
     bp: InteriorBlueprint
     moduleAt: number
     furnitureReady: boolean
     furniture: { piece: Piece; cell: number }[]
     colliders: HydratedShop['colliders']
   }
-  type Job = ShopJob | ShellJob & { tier: 'bay'; theme: InteriorBlueprint['theme'] }
+  type Job = ShopJob | ShellJob & { tier: 'front'; plan: FrontPlan }
   let job: Job | null = null
   const cancelJob = () => {
     if (!job) return
@@ -1666,22 +1387,13 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     const entry = shells.get(id)
     return entry?.edit.words.length ? entry.edit : null
   }
-  const hasBreach = (id: string, fit: WalkInPlacement, edits: readonly Edit[], bay: Edit | null) => {
-    const isCut = (edit: Edit) => breachesBay(fit, edit)
-    if (!edits.some(isCut)) return false
-    // A covering row may outlive the bounded shell cache. Schedule
-    // the same sliced bay builder before treating this as a breach.
-    if (!bay?.words.length) {
-      maskNeeded.add(id)
-      scanAcc = SCAN_INTERVAL_S
-      return false
-    }
-    return opts.changes?.walkInCutSurvives?.(bay, edits, isCut) ?? true
-  }
   let shellBytes = 0
+  const dropShell = (id: string) => {
+    shellBytes -= shells.get(id)?.bytes ?? 0
+    shells.delete(id)
+  }
   const keepShell = (id: string, edit: Edit) => {
-    const had = shells.get(id)
-    if (had) { shellBytes -= had.bytes; shells.delete(id) }
+    dropShell(id)
     shells.set(id, { edit, bytes: edit.words.byteLength })
     shellBytes += edit.words.byteLength
     for (const [old, e] of shells) {
@@ -1697,17 +1409,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     return !cached || cached.sequences.some(seq => !opts.shellRetained(seq)) ||
       cached.covers.some(seq => !opts.shellRetained(seq))
   }
-  const liveTier = (id: string, tier: ShopTier): ShopTier | null => {
-    if (!opts.shopWindows) return tier
-    if (surveyMemory !== opts.land.memory || needsShell('bay:' + id)) return null
-    return tier === 'room' && !needsShell(id) ? 'room' : 'bay'
-  }
-  const retainedRoom = (id: string) => liveTier(id, 'room') === 'room'
-  const insideShop = () => currentInside && retainedRoom(currentInside.place.id) ? currentInside : null
-  // Close inspection exposes the back of the doorway. Open the cavity
-  // before an impact changes that view, keeping furniture off the drive.
-  const approaching = (distance: number, priority: boolean) =>
-    distance <= (lastPlayer.onFoot || priority ? 12 : lastPlayer.driving ? 0 : 6)
+  /** Whether every cell of a front is in the world still, and it was measured in this one. */
+  const standing = (id: string) => surveyMemory === opts.land.memory && !needsShell(id)
   const playerForward = (yaw: number): [number, number] => {
     const y = Number.isFinite(yaw) ? yaw : 0
     return [Math.sin(y), -Math.cos(y)]
@@ -1747,35 +1450,31 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     }
     return true
   }
-  const startJob = (place: StorePlaceMeta, driverQueueCount: number, keep?: ReadonlySet<string>, tier: ShopTier = 'room', checkShellReady = true): Job | null => {
+  const startJob = (place: StorePlaceMeta, driverQueueCount: number, keep?: ReadonlySet<string>, checkShellReady = true): Job | null => {
     const fit = measure(place)
-    if (!fit || (tier === 'room' && fit.sharedFront)) return null
-    const key = tier === 'bay' ? 'bay:' + place.id : place.id
-    const needsLay = needsShell(key)
-    if (checkShellReady && needsLay && opts.shellReady && !opts.shellReady(fit.box)) return null
-    const build = needsLay || (tier === 'bay' && maskNeeded.has(place.id))
-    const edit = build ? cachedShell(key) : null
-    const common = { place, key, driverQueueCount, fit, edit, build: null }
+    if (!fit) return null
+    const build = needsShell(place.id)
+    if (checkShellReady && build && opts.shellReady && !opts.shellReady(fit.box)) return null
+    const edit = build ? cachedShell(place.id) : null
+    const common = { place, driverQueueCount, fit, edit, build: null }
     let j: Job
-    if (tier === 'bay') {
-      j = { ...common, tier, theme: (place.front ? null : opts.themeFor?.(place)) ?? interiorPlan(place).theme }
-    } else {
+    if (fit.front) j = { ...common, tier: 'front', plan: fit.front }
+    else {
       if (!hydrated.has(place.id) && !evictFor(keep, true)) return null
-      const bp = fitBlueprintToWalkIn(opts.blueprintFor(place, driverQueueCount), fit, opts.shopWindows)
-      j = { ...common, tier, bp, bayMask: opts.shopWindows ? cachedShell('bay:' + place.id) : null, moduleAt: 0, furnitureReady: false, furniture: [], colliders: [] }
+      const bp = fitBlueprintToWalkIn(opts.blueprintFor(place, driverQueueCount), fit)
+      j = { ...common, tier: 'room', bp, moduleAt: 0, furnitureReady: false, furniture: [], colliders: [] }
     }
-    if (build && !edit) j.build = buildPart(j)
+    if (build && !edit) j.build = buildShell(j)
     return j
   }
-  const buildPart = (j: Job) => j.tier === 'bay'
-    ? startWalkInShell(j, j.fit, j.place, 'bay')
-    : opts.shopWindows ? startWalkInShell(j.bp, j.fit, j.place, 'extension') : startWalkInShell(j.bp, j.fit)
+  const buildShell = (j: Job) => j.tier === 'front' ? startFrontShell(j.fit, j.plan) : startWalkInShell(j.bp, j.fit)
   const layShell = (j: Job) => {
-    if (!j.edit || !needsShell(j.key)) return
-    const cached = carvedMeta.get(j.key)
+    const id = j.place.id, front = j.tier === 'front'
+    if (!j.edit || !needsShell(id)) return
+    const cached = carvedMeta.get(id)
     const covers: number[] = []
-    const editIndex = opts.lay(j.edit, cached?.firstSequence, covers)
-    if (editIndex === null && !cached && !opts.shopWindows) throw new Error('Initial shell must have a sequence')
+    const editIndex = opts.lay(j.edit, cached?.firstSequence, covers, front)
+    if (editIndex === null && !cached && !front) throw new Error('Initial shell must have a sequence')
     let bytes = 0
     const sequences = cached?.sequences.filter(seq => opts.shellRetained(seq)) ?? []
     if (editIndex !== null) {
@@ -1784,23 +1483,23 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       const published = opts.changes?.editsSince(editIndex - 1)[0]
       bytes = published?.walkInShell ? published.words.byteLength : j.edit.words.byteLength
     }
-    carvedMeta.set(j.key, { place: j.place, fit: j.fit, driverQueueCount: j.driverQueueCount,
-      firstSequence: opts.shopWindows ? 0 : cached?.firstSequence ?? editIndex ?? 0, sequences, covers })
-    // This very commit can evict an older front. Keep the new sequence
-    // for recovery and charge its bytes without announcing an upgrade.
-    if (liveTier(j.place.id, j.tier) === j.tier) stream.publish(j.place, j.tier, bytes)
+    carvedMeta.set(id, { place: j.place, fit: j.fit, driverQueueCount: j.driverQueueCount,
+      firstSequence: front ? 0 : cached?.firstSequence ?? editIndex ?? 0, sequences, covers })
+    // This very commit can push an older edit out of the world, and a front with it.
+    if (!front || standing(id)) stream.publish(j.place, j.tier, bytes)
     else stream.recordEdit(bytes)
-    if (!cached && !opts.shopWindows) carvedFits.push(j.fit)
+    if (!cached && !front) carvedFits.push(j.fit)
   }
   /** One shell or furniture slice, or publication of the complete room. */
   const pump = (cellBudget: number, keep?: ReadonlySet<string>): HydratedShop | null => {
     const j = job
     if (!j) return null
+    const id = j.place.id
     const paced = Number.isFinite(cellBudget)
     // A retained edit may be pruned even while its replacement furniture is staged.
-    if (needsShell(j.key) && !j.edit?.words.length) {
-      j.edit = cachedShell(j.key)
-      if (!j.edit) j.build ??= buildPart(j)
+    if (needsShell(id) && !j.edit?.words.length) {
+      j.edit = cachedShell(id)
+      if (!j.edit) j.build ??= buildShell(j)
     }
     if (j.build) {
       const before = j.build.cellsWalked
@@ -1809,101 +1508,44 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       if (!edit) return null
       j.build = null
       j.edit = edit
-      keepShell(j.key, edit)
+      keepShell(id, edit)
       if (paced) return null
     }
-    if (j.tier === 'bay') {
-      if (needsShell(j.key)) {
-        if (paced && opts.shellReady && !opts.shellReady(j.edit?.box ?? j.fit.box)) {
-          cancelJob()
-          return null
-        }
-        layShell(j)
-      }
-      else if (!stream.active.has(j.place.id)) stream.publish(j.place, j.tier, 0)
-      maskNeeded.delete(j.place.id)
-      breached.delete(j.place.id)
-      // A cut can predate this bay. Read after layShell has flushed any
-      // buffered repairs, even if later edits own every original row.
-      if (!j.fit.sharedFront && hasStoreInterior(j.place.category) && opts.changes &&
-        hasBreach(j.place.id, j.fit, opts.changes.editsSince(0), j.edit ?? cachedShell(j.key))) breached.add(j.place.id)
-      mountLights(j.place, j.fit)
-      // Glass can have been hit before this visit, or the wall behind the paint before there was a pane.
-      if (j.fit.front) {
-        for (const pane of j.fit.front.panes) paneCut.delete(pane)
-        paneWatch.set(j.place.id, PANE_FRAMES)
-      }
-      job = null
-      scanAcc = SCAN_INTERVAL_S
-      return null
-    }
-    if (opts.shopWindows) {
-      // A late eviction of the front takes precedence over an upgrade.
-      if (needsShell('bay:' + j.place.id)) {
-        cancelJob()
-        scanAcc = SCAN_INTERVAL_S
-        return null
-      }
-      const laid = needsShell(j.key)
-      // A breach can be repaired during rasterization. Flush pending
-      // fills and recheck just the upgrade about to publish, once.
-      const id = j.place.id
-      if (paced && laid && breached.has(id) && opts.changes &&
-        !approaching(distanceTo(j.place), id === lastPriorityId)) {
-        opts.flushChanges?.()
-        if (!hasBreach(id, j.fit, opts.changes.editsSince(0), j.bayMask)) {
-          breached.delete(id)
-          cancelJob()
-          scanAcc = SCAN_INTERVAL_S
-          return null
-        }
-      }
-      if (laid) {
-        if (paced && opts.shellReady && !opts.shellReady(j.edit?.box ?? j.fit.box)) {
-          cancelJob()
-          return null
-        }
-        layShell(j)
-      }
-      else if (stream.active.get(j.place.id)?.tier !== 'room') stream.publish(j.place, j.tier, 0)
-      if (!retainedRoom(id) || hydrated.has(j.place.id) || (paced && !lastPlayer.onFoot && j.place.id !== lastPriorityId)) {
-        cancelJob()
-        scanAcc = SCAN_INTERVAL_S
-        return null
-      }
-      if (laid && paced) return null
-    }
-    if (!j.furnitureReady) {
+    if (j.tier === 'room' && !j.furnitureReady) {
       j.furnitureReady = stageFurniture(j, paced)
       if (paced) return null
     }
-    if (!opts.shopWindows && paced && needsShell(j.key) && opts.shellReady && !opts.shellReady(j.edit?.box ?? j.fit.box)) {
+    if (paced && needsShell(id) && opts.shellReady && !opts.shellReady(j.edit?.box ?? j.fit.box)) {
       cancelJob()
+      return null
+    }
+    if (j.tier === 'front') {
+      if (needsShell(id)) layShell(j)
+      else if (!stream.active.has(id)) stream.publish(j.place, 'front', 0)
+      hangLamps(id, j.fit, j.plan)
+      // Glass can have been hit before this visit, or the wall behind the paint before there was a pane.
+      for (const pane of j.plan.panes) paneCut.delete(pane)
+      paneWatch.set(id, PANE_FRAMES)
+      job = null
+      scanAcc = SCAN_INTERVAL_S
       return null
     }
     if (!evictFor(keep, false)) {
       cancelJob()
       return null
     }
-    if (!opts.shopWindows) layShell(j)
+    layShell(j)
     job = null
     lastWork.furnished++
     return furnish(j)
   }
   const hydrateShop = (place: StorePlaceMeta, driverQueueCount = 2): HydratedShop | null => {
-    if (opts.shopWindows && !hasStoreInterior(place.category)) return null
-    if (job && job.place.id !== place.id) cancelJob()
-    if (opts.shopWindows && (!stream.active.has(place.id) || needsShell('bay:' + place.id) || job?.tier === 'bay')) {
-      if (job?.tier === 'room') cancelJob()
-      job ??= startJob(place, driverQueueCount, undefined, 'bay', false)
-      if (!job) return null
-      pump(Infinity)
-    }
+    if (!hasStoreInterior(place.category)) return null
     const existing = hydrated.get(place.id)
-    if (existing && retainedRoom(place.id)) return existing
-    job ??= startJob(place, driverQueueCount, undefined, 'room', false)
-    const shop = pump(Infinity) ?? existing
-    return shop && retainedRoom(place.id) ? shop : null
+    if (existing) return existing
+    if (job && job.place.id !== place.id) cancelJob()
+    job ??= startJob(place, driverQueueCount, undefined, false)
+    return pump(Infinity)
   }
   const stageFurniture = (j: ShopJob, paced: boolean): boolean => {
     const { fit, bp, furniture, colliders } = j
@@ -1988,9 +1630,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     for (const shop of hydrated.values()) destroyShop(shop)
     hydrated.clear()
     carvedMeta.clear()
-    breached.clear()
-    maskNeeded.clear()
-    downlights.clear()
+    frontLamps.clear()
     paneWatch.clear()
     frontPlaces = []
     frontsSeen = -1
@@ -1998,7 +1638,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     measured.clear()
     carvedFits.length = 0
     unfitIds.clear()
-    reservedDoors.clear()
     nearbyPlaces = []
     scanAcc = 0
     lastPlayer.onFoot = false
@@ -2021,21 +1660,30 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     queuedSigns = []
   }
 
-  // A successful Studio replacement changes memory identity, even when
-  // it reports the same street revision. Growing a memory does not.
+  // A core that Studio puts in place of this one has a memory of its own, even at the same street revision. The fronts
+  // were measured in the old one. Growing a memory does not make another.
   const syncSurvey = () => {
-    if (!opts.shopWindows || surveyMemory === opts.land.memory) return
+    if (surveyMemory === opts.land.memory) return
     surveyMemory = opts.land.memory
-    // A commit can lose a covering edit before publication. It still
-    // owns rows in the world even if the shop never became active.
-    for (const part of carvedMeta.values()) retiring.push(...part.sequences)
-    for (const id of stream.active.keys()) stream.unload(id)
-    for (const id of measured.keys()) resurveying.add(id)
-    for (const id of unfitIds) resurveying.add(id)
-    for (const id of reservedDoors) resurveying.add(id)
-    stream.scan()
-    clearShops()
+    if (job?.tier === 'front') cancelJob()
+    for (const p of frontPlaces) {
+      // A front can lose a covering edit before it is published. It still owns rows in the world.
+      retiring.push(...carvedMeta.get(p.id)?.sequences ?? [])
+      forgetFront(p.id)
+      carvedMeta.delete(p.id)
+      dropShell(p.id)
+      measured.delete(p.id)
+      unfitIds.delete(p.id)
+    }
+    frontPlaces = []
+    frontsSeen = -1
     scanAcc = SCAN_INTERVAL_S
+  }
+  const forgetFront = (id: string) => {
+    stream.unload(id)
+    stream.queued.delete(id)
+    frontLamps.delete(id)
+    paneWatch.delete(id)
   }
   const surveyReady = () => {
     syncSurvey()
@@ -2062,22 +1710,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     if (player.onFoot && !lastPlayer.onFoot) scanAcc = SCAN_INTERVAL_S
     lastPlayer = { x: player.x, y: player.y, z: player.z, yaw: player.yaw, onFoot: player.onFoot, driving: player.driving }
 
-    // A phone can retire either part between scans. Withdraw loose
-    // fixtures and interactions before they can outlive their floor.
-    if (opts.shopWindows) {
-      let removed = false
-      for (const [id, shop] of hydrated) {
-        if (retainedRoom(id)) continue
-        hydrated.delete(id)
-        destroyShop(shop)
-        removed = true
-      }
-      if (removed) {
-        syncAllSigns()
-        scanAcc = SCAN_INTERVAL_S
-      }
-    }
-
     // 1. Bob & spin active target beacons across hydrated walk-in stores
     for (const shop of hydrated.values()) {
       if (shop.beacons.size === 0) continue
@@ -2089,41 +1721,27 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       }
     }
 
-    // Consume actual world changes, not an input gesture. A neighbouring
-    // or upper-storey hit must not open every tenant in a rotated AABB.
     const changes = opts.changes
-    if (opts.shopWindows && changes && changes.editCount !== lastChange) {
+    if (changes && changes.editCount !== lastChange) {
       const since = changes.editsSince(lastChange)
       lastChange = changes.editCount
-      for (const [id, { place }] of stream.active) {
-        if (place.front) {
-          const b = measured.get(id)!.box
-          if (since.some(e => !e.walkInShell && e.box[0] < b[3] && e.box[3] > b[0] && e.box[1] < b[4] && e.box[4] > b[1] &&
-            e.box[2] < b[5] && e.box[5] > b[2])) paneWatch.set(id, PANE_FRAMES)
-          continue
-        }
-        if (!hasStoreInterior(place.category) || breached.has(id)) continue
-        const fit = measured.get(id)!
-        if (!fit.sharedFront && hasBreach(id, fit, since, cachedShell('bay:' + id))) {
-          breached.add(id)
-          scanAcc = SCAN_INTERVAL_S
-        }
+      for (const p of frontPlaces) {
+        const b = stream.active.has(p.id) && measured.get(p.id)?.box
+        if (b && since.some(e => !e.walkInShell && e.box[0] < b[3] && e.box[3] > b[0] && e.box[1] < b[4] && e.box[4] > b[1] &&
+          e.box[2] < b[5] && e.box[5] > b[2])) paneWatch.set(p.id, PANE_FRAMES)
       }
     }
     if (paneWatch.size) mendPanes()
     // Off foot, stop as soon as the shell is present, even between scans.
     lastPriorityId = priorityStore?.id ?? null
-    if (job?.tier === 'room' && !player.onFoot && job.place.id !== priorityStore?.id &&
-      (!opts.shopWindows || (!breached.has(job.place.id) && !approaching(distanceTo(job.place), false)) ||
-        !needsShell(job.place.id))) cancelJob()
+    if (job?.tier === 'room' && !player.onFoot && job.place.id !== priorityStore?.id) cancelJob()
 
     // 2. Throttled proximity streaming: choose the highest-priority visible street-level storefronts, evict distant ones.
     scanAcc += dt
     if (scanAcc >= SCAN_INTERVAL_S) {
       scanAcc = 0
       stream.scan()
-      // Keep the 5 cm furniture, sign atlas and staff off the driving path (#958).
-      // A visible Style C window can use just the shell and its 10 cm stock.
+      // Keep rooms, their 5 cm furniture, sign atlas and staff off the driving path (#958). A front is one shell and no more.
       const offFoot = !player.onFoot
       const [fwdX, fwdZ] = playerForward(player.yaw)
       const groundHere = sampleLoadedGroundCells(opts.land, player.x, player.z)
@@ -2139,27 +1757,20 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
           evictedAny = true
         }
       }
-      for (const [id, { place }] of stream.active) {
-        if (!hydrated.has(id) && distanceTo(place) > EVICT_RADIUS_M && !playerInsideFit(measured.get(id), player)) {
-          if (opts.shopWindows && opts.retire) {
-            const front = carvedMeta.get('bay:' + id), room = carvedMeta.get(id)
-            if (!opts.retire([...(front?.sequences ?? []), ...(room?.sequences ?? [])])) continue
-          }
-          stream.unload(id)
-          downlights.delete(id)
-          maskNeeded.delete(id)
-          breached.delete(id)
-        }
+      for (const p of frontPlaces) {
+        if (!stream.active.has(p.id) || distanceTo(p) <= EVICT_RADIUS_M || playerInsideFit(measured.get(p.id), player)) continue
+        if (opts.retire && !opts.retire(carvedMeta.get(p.id)?.sequences ?? [])) continue
+        forgetFront(p.id)
       }
       if (evictedAny) syncAllSigns()
 
-      const picks = new Map<string, { place: StorePlaceMeta; score: number; tier: ShopTier; q?: number }>()
+      const picks = new Map<string, { place: StorePlaceMeta; score: number; q?: number }>()
       if (!flyingHigh) {
         // Discover shifted doors even when nearer tenants already occupy the furniture
         // budget. Survey one additional frontage per scan, giving an active pickup first turn.
-        if (!opts.shopWindows && priorityStore && !measured.has(priorityStore.id) && !unfitIds.has(priorityStore.id)) measure(priorityStore)
-        else if (!offFoot && !opts.shopWindows) {
-          const unknown = candidates.filter(p => !measured.has(p.id) && !unfitIds.has(p.id) &&
+        if (priorityStore && !measured.has(priorityStore.id) && !unfitIds.has(priorityStore.id)) measure(priorityStore)
+        else if (!offFoot) {
+          const unknown = candidates.filter(p => hasStoreInterior(p.category) && !measured.has(p.id) && !unfitIds.has(p.id) &&
             Math.hypot(p.x - player.x, p.z - player.z) < STREAM_RADIUS_M + 24)
           unknown.sort((a, b) =>
             shopPriority(a.x, a.z, a.nx ?? 0, a.nz ?? 0, player.x, player.z, fwdX, fwdZ, false, false)
@@ -2178,62 +1789,52 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
           if (visible) stream.visible.add(place.id)
           if (unfitIds.has(place.id)) return
           const priority = place.id === priorityStore?.id
-          let tier: ShopTier = 'room'
-          if (opts.shopWindows) {
-            const approach = approaching(distance, priority)
-            const open = !f?.sharedFront && hasStoreInterior(place.category) && (approach || breached.has(place.id) || hydrated.has(place.id))
-            if (!visible && !open && !maskNeeded.has(place.id)) return
-            if (!stream.active.has(place.id) || needsShell('bay:' + place.id) || (!approach && maskNeeded.has(place.id))) tier = 'bay'
-            else if (!open || (offFoot && !priority && stream.active.get(place.id)?.tier === 'room' && !needsShell(place.id))) return
-          } else if (offFoot && !priority) return
+          if (place.front ? stream.active.has(place.id) && standing(place.id) || !visible : offFoot && !priority) return
           const score = shopPriority(
             doorX, doorZ, nx, nz, player.x, player.z, fwdX, fwdZ,
             hydrated.has(place.id) || job?.place.id === place.id, priority,
           )
           const prev = picks.get(place.id)
-          if (!prev || score < prev.score) picks.set(place.id, { place, score, q, tier })
+          if (!prev || score < prev.score) picks.set(place.id, { place, score, q })
         }
-        for (const p of candidates) consider(p, STREAM_RADIUS_M)
+        for (const p of candidates) if (hasStoreInterior(p.category)) consider(p, STREAM_RADIUS_M)
         readFronts(candidates)
-        let standing = 0
-        for (const p of frontPlaces) if (stream.active.has(p.id)) standing++
-        for (const p of frontPlaces) if (stream.active.has(p.id) || standing < MAX_FRONTS) consider(p, STREAM_RADIUS_M)
+        let made = 0
+        for (const p of frontPlaces) if (stream.active.has(p.id)) made++
+        for (const p of frontPlaces) if (stream.active.has(p.id) || made < MAX_FRONTS) consider(p, STREAM_RADIUS_M)
         if (priorityStore) consider(priorityStore, ORDER_STREAM_RADIUS_M)
-        if (!opts.shopWindows) {
-          for (const entry of carvedMeta.values()) consider(entry.place, STREAM_RADIUS_M, entry.driverQueueCount)
-        }
+        for (const { place, driverQueueCount } of carvedMeta.values()) if (!place.front) consider(place, STREAM_RADIUS_M, driverQueueCount)
         const nearest = [...picks.values()].sort((a, b) => a.score - b.score)
         const selected = new Set<string>()
         if (currentInside) selected.add(currentInside.place.id)
         for (const [id, shop] of hydrated) if (playerInsideFit(shop.fit, player)) selected.add(id)
-        for (const { place, tier } of nearest) {
-          if (tier === 'room' && selected.size >= MAX_HYDRATED && !selected.has(place.id)) continue
+        for (const { place } of nearest) {
+          const { id, front } = place
+          if (!front && selected.size >= MAX_HYDRATED && !selected.has(id)) continue
           // A shop awaiting terrain or resident L0 sectors cannot pre-empt one ready to build (#2120).
-          if (!measured.has(place.id) && opts.terrainReady && !opts.terrainReady(place)) continue
-          const fit = measured.get(place.id)
-          const key = tier === 'bay' ? 'bay:' + place.id : place.id
-          if (fit && needsShell(key) && opts.shellReady && !opts.shellReady(fit.box)) continue
-          if (tier === 'room') selected.add(place.id)
-          if (tier === 'bay' || !hydrated.has(place.id) || (opts.shopWindows && needsShell(place.id)))
-            stream.queued.set(place.id, { place, tier })
+          if (!measured.has(id) && opts.terrainReady && !opts.terrainReady(place)) continue
+          const fit = measured.get(id)
+          if (fit && needsShell(id) && opts.shellReady && !opts.shellReady(fit.box)) continue
+          if (!front) selected.add(id)
+          if (!hydrated.has(id)) stream.queued.set(id, { place, tier: front ? 'front' : 'room' })
         }
-        if (job && stream.queued.get(job.place.id)?.tier !== job.tier) cancelJob()
+        if (job && !stream.queued.has(job.place.id)) cancelJob()
         if (!job) {
           const keep = new Set<string>()
           if (currentInside) keep.add(currentInside.place.id)
           for (const [id, shop] of hydrated) if (playerInsideFit(shop.fit, player)) keep.add(id)
-          for (const { place, q, tier } of nearest) {
-            if (tier === 'room' && keep.size >= MAX_HYDRATED && !keep.has(place.id)) continue
+          for (const { place, q } of nearest) {
+            if (!place.front && keep.size >= MAX_HYDRATED && !keep.has(place.id)) continue
             if (!stream.queued.has(place.id)) {
               if (hydrated.has(place.id)) keep.add(place.id)
               continue
             }
             if (!job) {
-              const started = startJob(place, q ?? 2, keep, tier)
+              const started = startJob(place, q ?? 2, keep)
               if (started) {
                 job = started
-                if (tier === 'room') keep.add(place.id)
-              } else if (opts.shopWindows && unfitIds.has(place.id)) {
+                if (!place.front) keep.add(place.id)
+              } else if (place.front && unfitIds.has(place.id)) {
                 // One failed frontage probe is enough work for this frame.
                 scanAcc = SCAN_INTERVAL_S
                 break
@@ -2442,7 +2043,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   }
 
   const indoorMapState = (): IndoorMapState | null => {
-    const shop = insideShop()
+    const shop = currentInside
     if (!shop) return null
     const bp = shop.bp
     const fixtures: IndoorMapState['fixtures'] = []
@@ -2495,27 +2096,17 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   }
 
   const lights = (sink: LocalLightSink) => {
-    for (const [id, lamps] of downlights) {
-      if (!liveTier(id, 'bay')) continue
-      const { nx, nz } = measured.get(id)!
-      for (const { at, mount, power } of lamps) {
-        // The fixture faces into the shelf from just behind the pane.
-        // A broken pane leaves it on. Removing its header takes it out.
-        if (opts.land.world_kind && !opts.land.world_kind(Math.floor(mount[0]), Math.floor(mount[1]), Math.floor(mount[2]))) continue
-        if (power) {
-          sink.addPoint(at[0], at[1], at[2], 3.0 * power, 1.75 * power, 0.72 * power, 34, 11, 0.4, 84, LIGHT_EXTRA)
-          continue
-        }
-        sink.addSpot(at[0], at[1], at[2], -nx * 0.35, -0.937, -nz * 0.35,
-          3.2, 2.25, 1.28, 26, 15, 0.34, 0.81, 0, 0, 0.18, 78, LIGHT_EXTRA)
+    for (const [id, lamps] of frontLamps) {
+      if (!standing(id)) continue
+      for (const { at, bulb, power } of lamps) {
+        // A broken pane leaves it on. Taking out its bulb does not.
+        if (opts.land.world_kind && !opts.land.world_kind(Math.floor(bulb[0]), Math.floor(bulb[1]), Math.floor(bulb[2]))) continue
+        sink.addPoint(at[0], at[1], at[2], 3.0 * power, 1.75 * power, 0.72 * power, 34, 11, 0.4, 84, LIGHT_EXTRA)
       }
     }
     for (const shop of hydrated.values()) {
-      if (!retainedRoom(shop.place.id)) continue
       const { widthM, depthM, heightM } = shop.bp.room
       const [r, g, b] = shop.bp.theme.lightColor
-      const green = opts.shopWindows ? Math.min(g, r * 0.85) : g
-      const blue = opts.shopWindows ? Math.min(b, r * 0.65) : b
       const str = shop.bp.theme.lightIntensity
       const pts: [number, number][] = [
         [widthM * 0.30, depthM * 0.34],
@@ -2524,7 +2115,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       ]
       for (const [lx, lz] of pts) {
         const [wx, wy, wz] = walkInLocalToWorld(shop.fit, lx, heightM - 0.75, lz)
-        sink.addPoint(wx, wy, wz, r * str * 1.4, green * str * 1.4, blue * str * 1.4, 90, 36, 0.85, 92, LIGHT_EXTRA)
+        sink.addPoint(wx, wy, wz, r * str * 1.4, g * str * 1.4, b * str * 1.4, 90, 36, 0.85, 92, LIGHT_EXTRA)
       }
       for (const m of shop.bp.modules) {
         if (m.kind === 'pizza_oven') {
@@ -2543,7 +2134,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const folk = (_view: View, seconds: number): readonly Person[] => {
     folkBuf.length = 0
     for (const shop of hydrated.values()) {
-      if (!retainedRoom(shop.place.id)) continue
       for (const npc of shop.bp.npcs) {
         const phase = hash01(npc.seed, 1) * 10
         const p: Person = {
@@ -2594,7 +2184,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         }
       }
     }
-    if (!shop || !retainedRoom(shop.place.id)) return null
+    if (!shop) return null
     const dy = wyM - shop.fit.floorYCells / M
     if (dy < -0.8 || dy > shop.fit.heightM) return null
     let [lx, lz] = walkInWorldToLocal(shop.fit, wxM, wzM)
@@ -2652,27 +2242,20 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
 
   return {
     shopWindows: !!opts.shopWindows,
-    get currentPlace() { return insideShop()?.place ?? null },
-    get currentPlacement() { return insideShop()?.fit ?? null },
-    get currentBlueprint() { return insideShop()?.bp ?? null },
-    get inside() { return insideShop() !== null },
-    isWalkInReady(placeId) { return hydrated.has(placeId) && retainedRoom(placeId) },
-    isDoorRejected(placeId) { syncSurvey(); return reservedDoors.has(placeId) },
-    isResurveying(placeId) { syncSurvey(); return resurveying.has(placeId) },
+    get currentPlace() { return currentInside?.place ?? null },
+    get currentPlacement() { return currentInside?.fit ?? null },
+    get currentBlueprint() { return currentInside?.bp ?? null },
+    get inside() { return currentInside !== null },
+    isWalkInReady(placeId) { return hydrated.has(placeId) },
     placementFor(placeId) { syncSurvey(); return measured.get(placeId) },
     blueprintFor(placeId) { return hydrated.get(placeId)?.bp },
     containsCellXZ(cx, cz) {
-      if (opts.shopWindows) {
-        for (const [id, store] of stream.active) {
-          // The box first: this is asked for every texel of grass, and whether a shell still stands is the dearer question.
-          const fit = measured.get(id)
-          if (!fit || cx < fit.box[0] || cx >= fit.box[3] || cz < fit.box[2] || cz >= fit.box[5]) continue
-          const tier = liveTier(id, store.tier)
-          if (!tier) continue
-          const [x, z] = walkInWorldToLocal(fit, cx / M, cz / M)
-          if (x >= -0.3 && x <= fit.widthM + 0.3 && z >= -0.6 && z <= (tier === 'bay' ? BAY_DEPTH / M : fit.depthM) + 0.3) return true
-        }
-        return false
+      for (const { id } of frontPlaces) {
+        // The box first: this is asked for every texel of grass, and whether a shell still stands is the dearer question.
+        const fit = stream.active.has(id) && measured.get(id)
+        if (!fit || cx < fit.box[0] || cx >= fit.box[3] || cz < fit.box[2] || cz >= fit.box[5] || !standing(id)) continue
+        const [x, z] = walkInWorldToLocal(fit, cx / M, cz / M)
+        if (x >= -0.3 && x <= fit.widthM + 0.3 && z >= -0.6 && z <= fit.depthM + 0.3) return true
       }
       if (carvedFits.length === 0) return false
       const wxM = cx / M, wzM = cz / M
@@ -2716,10 +2299,9 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     folk,
     get builds() { return builds },
     work: () => lastWork,
-    shopStats: () => stream.snapshot(!!opts.shopWindows, distanceTo, liveTier),
+    shopStats: () => stream.snapshot(!!opts.shopWindows, distanceTo, (id, tier) => tier === 'room' || standing(id)),
     reset() {
       clearShops()
-      resurveying.clear()
       surveyMemory = opts.land.memory
       retiring = []
       stream = new ShopStream()

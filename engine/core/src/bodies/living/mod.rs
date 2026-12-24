@@ -1,16 +1,18 @@
 //! Living things (#245, #1497): bodies kept alive and driven each step by typed archetypes (`Vehicle`, `Walker`,
-//! `Flyer`, `WallClinger`) replacing the monolithic 67-field `Live` struct.
+//! `Flyer`, `Boat`, `WallClinger`) replacing the monolithic 67-field `Live` struct.
 //!
 //! - `vehicle.rs`: Rung-2 wheel-spin vehicle dynamics (per-wheel `omega` + inertia, slip ratio/angle,
 //!   combined-slip Brush/Pacejka tyre curves, load-sensitive `mu(Fz)`, drivetrain/differential/LSD,
 //!   ABS/TC assists, suspension/ARB, road plane, burnout/launch/boost, crash damage, and pilot).
 //! - `walker.rs`: Bipedal figures, walkers, frogs, counter-strafe leg braking, wall climb, and `WallClinger`
 //!   gravity-reorienting frames.
-//! - `flyer.rs`: Hovercraft, brooms, helicopters, boats, and shared upright/banking attitude control.
+//! - `boat.rs`: Motor boats that float, plane, carve and beach (#2542).
+//! - `flyer.rs`: Hovercraft, brooms, helicopters, and shared upright/banking attitude control.
 //! - `surface.rs`: Surface friction classes (asphalt, curb, offroad, water), surveyed road markings,
 //!   speed-dependent rain/hydroplaning, and foot ray casts.
 use super::*;
 
+pub mod boat;
 pub(in crate::bodies) mod decks;
 pub mod flyer;
 pub mod surface;
@@ -119,8 +121,10 @@ pub enum Archetype {
     Vehicle(Box<VehicleState>),
     /// Grounded walker or hopper (people, bipedal figures, frogs), with optional flight capability.
     Walker(WalkerState),
-    /// Pure flyer / hovercraft / boat / broom / helicopter.
+    /// Pure flyer / hovercraft / broom / helicopter.
     Flyer(FlyerState),
+    /// Motor boat, by `Bodies::set_boat` alone.
+    Boat(boat::BoatState),
     /// Gravity-reorienting walker with a custom down frame and optional wall-clinging.
     WallClinger(WallClingerState),
 }
@@ -205,7 +209,7 @@ pub struct Live {
     pub wrecked: bool,
     /// What it was last told of its mass. It outlives what kind of thing its motor makes of it, as its weight does.
     told: Option<Told>,
-    /// Typed per-archetype state (`Vehicle`, `Walker`, `Flyer`, `WallClinger`).
+    /// Typed per-archetype state (`Vehicle`, `Walker`, `Flyer`, `Boat`, `WallClinger`).
     pub archetype: Archetype,
 }
 
@@ -328,6 +332,7 @@ impl Live {
             Archetype::Walker(wk) => wk.flight.as_ref(),
             Archetype::WallClinger(wc) => wc.walker.flight.as_ref(),
             Archetype::Vehicle(v) => v.flight.as_ref(),
+            Archetype::Boat(_) => None,
         }
     }
 
@@ -339,6 +344,16 @@ impl Live {
             Archetype::Walker(wk) => wk.flight.as_mut(),
             Archetype::WallClinger(wc) => wc.walker.flight.as_mut(),
             Archetype::Vehicle(v) => v.flight.as_mut(),
+            Archetype::Boat(_) => None,
+        }
+    }
+
+    /// Borrows boat state if this living body is an `Archetype::Boat`.
+    #[inline]
+    pub fn boat(&self) -> Option<&boat::BoatState> {
+        match &self.archetype {
+            Archetype::Boat(boat) => Some(boat),
+            _ => None,
         }
     }
 
@@ -449,7 +464,7 @@ impl Live {
     /// The motor's numbers, as a page or a world process gives them: front, grip, power, top, steer, hover, lift,
     /// upright, turns, jump, tough, then for each foot x, y, z, reach, steers, drives, plus optional trailing
     /// explicit handling traits `(sport, heavy)` in `0..1` (#307 box 19).
-    /// Classifies `self.archetype` into `Vehicle`, `Walker`, `Flyer`, or `WallClinger` (#1497).
+    /// Classifies `self.archetype` into `Vehicle`, `Walker`, `Flyer`, or `WallClinger` (#1497). A `Boat` stays one.
     pub fn set(&mut self, n: &[f32]) -> bool {
         if n.len() < 11 || n.iter().any(|v| !v.is_finite()) {
             return false;
@@ -515,6 +530,12 @@ impl Live {
             && (wc.frame.is_some() || wc.base.is_some() || wc.cling)
         {
             wc.walker.flight = FlyerState::retune_opt(wc.walker.flight, hover, lift);
+            return true;
+        }
+
+        // A boat stays one (`set_boat`), and has no feet.
+        if self.boat().is_some() {
+            self.feet.clear();
             return true;
         }
 
@@ -590,6 +611,12 @@ impl Live {
         matches!(self.archetype, Archetype::Vehicle(_))
     }
 
+    /// What goes up over the top of a step or a slope it meets low down: a wheel over a riser, a boat's bow up a beach.
+    #[inline]
+    pub(in crate::bodies) fn climbs_steps(&self) -> bool {
+        self.rides() || self.boat().is_some()
+    }
+
     /// Which of its own ways is across it, if it drives: `FRONTS` is along x or along z.
     pub(in crate::bodies) fn across(&self) -> Option<usize> {
         self.rides().then_some(if self.front < 2 { 2 } else { 0 })
@@ -658,6 +685,7 @@ impl Live {
             Archetype::Vehicle(veh) => vehicle::step_vehicle(self, veh, b, ground, o, rain_intensity, h),
             Archetype::Walker(wk) => walker::step_walker(self, wk, b, ground, o, rain_intensity, h),
             Archetype::Flyer(fl) => flyer::step_flyer(self, fl, b, ground, o, h),
+            Archetype::Boat(_) => boat::step_boat(self, b, h),
             Archetype::WallClinger(wc) => walker::step_wall_clinger(self, wc, b, ground, o, rain_intensity, h),
         }
         self.archetype = arch;
@@ -2109,7 +2137,7 @@ impl Bodies {
         let cur_walker = match &live.archetype {
             Archetype::Walker(wk) => *wk,
             Archetype::WallClinger(wc) => wc.walker,
-            Archetype::Vehicle(_) | Archetype::Flyer(_) => return false,
+            Archetype::Vehicle(_) | Archetype::Flyer(_) | Archetype::Boat(_) => return false,
         };
         if base.is_some() || cling {
             live.archetype = Archetype::WallClinger(WallClingerState {
@@ -2769,6 +2797,9 @@ impl Bodies {
 
 #[cfg(test)]
 pub mod tests;
+
+#[cfg(test)]
+mod boat_tests;
 
 #[cfg(test)]
 mod handling_tests;

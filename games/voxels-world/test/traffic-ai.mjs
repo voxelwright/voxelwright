@@ -221,7 +221,7 @@ async function runHeadlessStreet(opts, fn) {
   globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
   globalThis.matchMedia = () => ({ matches: false })
   globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
-  globalThis.fetch = async (url) => {
+  const answer = async (url) => {
     const s = String(url)
     if (s.endsWith('life/index.json')) return Response.json({
       life: { [opts.squareName ?? '500.0_4250.0']: { path: 'sq.json' } },
@@ -232,6 +232,23 @@ async function runHeadlessStreet(opts, fn) {
     if (s.endsWith('cars/index.json')) return Response.json({ cars: Object.entries(cars).map(([id, car]) => ({ id, kind: car.kind })) })
     for (const [id, car] of Object.entries(cars)) if (s.endsWith(`cars/${id}.json`)) return Response.json(car)
     return new Response('{}', { status: 404 })
+  }
+  /** Files asked for and not read yet. */
+  let unread = 0
+  globalThis.fetch = async (url) => {
+    unread++
+    const got = await answer(url), read = got.json.bind(got)
+    if (!got.ok) unread--
+    else got.json = async () => { try { return await read() } finally { unread-- } }
+    return got
+  }
+  /** Lets the street read what it has asked for, however long that takes on a busy machine. */
+  const settled = async () => {
+    const late = performance.now() + 20_000
+    do {
+      await new Promise((r) => setTimeout(r, 30))
+      if (performance.now() > late) throw Error(`the street has not read ${unread} of its files after 20 s`)
+    } while (unread)
   }
 
   let clockSec = opts.startClock ?? 1000
@@ -283,9 +300,9 @@ async function runHeadlessStreet(opts, fn) {
     const view = { eye: opts.eye ?? [650, 80, 250], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     // Boot & let mocked async fetches resolve cleanly.
     st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
+    await settled()
     st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
+    await settled()
     st.frame(0.05, view)
 
     const ctx = {
