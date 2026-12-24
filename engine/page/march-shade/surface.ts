@@ -352,17 +352,41 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
         leanAlbedo = exposedCourse(leanAlbedo, -roadMeta, lCell, lq);
         leanRough = 0.94;
       }
-      let deferWet = result.flags.paged && shadeExtra.deferredParams0.z > 0.001;
-      asphRough = select(mix(leanRough, 0.32, result.wet), leanRough, deferWet);
-      albedo = select(leanAlbedo * (1.0 - 0.26 * result.wet), leanAlbedo, deferWet);
+      let deferWet = !FAST_SHADE && result.flags.paged && shadeExtra.deferredParams0.z > 0.001;
+      if (!deferWet && result.wet > 0.01) {
+        let markKeep = select(max(markProtected, markFinish.beads), 0.0, hit.out < 0.0);
+        let wDamp = fn_wet_damp(result.wet) * (1.0 - markKeep);
+        let wFilm = fn_wet_film(result.wet) * (1.0 - markKeep);
+        asphRough = fn_wet_roughness(leanRough, wDamp, wFilm, 0.0, 0.0);
+        albedo = fn_wet_albedo(leanAlbedo, 0.70, wDamp, 0.0, wFilm);
+      } else {
+        asphRough = leanRough;
+        albedo = leanAlbedo;
+      }
     }
+  } else if (wetTop && n.y > 0.5 && canWet(stuff, 3u) && result.wet > 0.01) {
+    let wDamp = fn_wet_damp(result.wet);
+    let wFilm = fn_wet_film(result.wet);
+    albedo = fn_wet_albedo(albedo, wetPorosity(stuff), wDamp, 0.0, wFilm);
+    asphRough = fn_wet_roughness(result.rough, wDamp, wFilm, 0.0, 0.0);
   }` : `if (stuff == 6u && n.y > 0.5) {
-    let deferWet = result.flags.paged && shadeExtra.deferredParams0.z > 0.001;
-    if (!deferWet) {
-      asphRough = mix(result.rough, 0.32, result.wet);
-      albedo *= 1.0 - 0.26 * result.wet;
+    let deferWet = !FAST_SHADE && result.flags.paged && shadeExtra.deferredParams0.z > 0.001;
+    if (!deferWet && result.wet > 0.01) {
+      let wDamp = fn_wet_damp(result.wet);
+      let wFilm = fn_wet_film(result.wet);
+      asphRough = fn_wet_roughness(result.rough, wDamp, wFilm, 0.0, 0.0);
+      albedo = fn_wet_albedo(albedo, 0.70, wDamp, 0.0, wFilm);
     }
+  } else if (wetTop && n.y > 0.5 && canWet(stuff, 3u) && result.wet > 0.01) {
+    let wDamp = fn_wet_damp(result.wet);
+    let wFilm = fn_wet_film(result.wet);
+    albedo = fn_wet_albedo(albedo, wetPorosity(stuff), wDamp, 0.0, wFilm);
+    asphRough = fn_wet_roughness(result.rough, wDamp, wFilm, 0.0, 0.0);
   }`}
+  if (wetTop && n.y > 0.5 && canWet(stuff, 3u) && result.wet > 0.01) {
+    let f0Wet = fn_wet_f0(0.04, fn_wet_film(result.wet), result.metallic);
+    result.f0 = mix(vec3f(f0Wet), albedo, result.metallic);
+  }
   var trailAo = 1.0;
   var trailRough = -1.0;
   var trailMirror = 0.0;

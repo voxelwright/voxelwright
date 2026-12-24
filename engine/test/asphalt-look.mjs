@@ -430,12 +430,25 @@ test('shade, reflection classification and tracing share one wet surface and GGX
       assert.match(refl.split(`fn ${fn}(`)[1].split('\n}')[0], call, `${fn} calls ${name}`)
     }
   }
-  assert.match(sky, /asphWetRough\(mix\(mix\(\w+, 0\.24, localWet\), 0\.045, puddle\), /)
+  assert.match(sky, /asphWetRough\(fn_wet_roughness\(baseRough, pe\.damp, pe\.film, pe\.dampMargin, puddle\), night\)/)
+  assert.match(sky, /export const WET_POOL_WGSL = SURFACE_WETNESS_WGSL/)
+  assert.match(sky, /res\.rippleN = fn_wet_normal\(outN, puddle, ripVec\);/)
   assert.doesNotMatch(shade + refl, /\b(?:asphWetRough|puddleCover|evalWetPuddle)\(/)
   for (const src of [shade, refl]) assert.equal(src.match(/\$\{RAIN_PUDDLE_WGSL\}/g)?.length, 1)
   assert.match(shade, /\$\{ASPHALT_WET_WGSL\}/, 'march-shade includes the helpers')
   assert.match(trace, /\$\{ASPHALT_WET_WGSL\}/, 'march-trace includes the helpers')
   assert.match(shade, /seen = asphWetSeen\(seen, /, 'the composite shapes what the wet road mirrors')
+  // Pool mirror floor stays grounded (~0.26 rather than 0.48) so pools don't read like opaque paint mirroring overhead walls (#2591/#2648).
+  assert.ok(ASPHALT.styleWetPoolFloor <= 0.30 && ASPHALT.styleWetPoolFloor >= 0.20, `grounded pool mirror floor (${ASPHALT.styleWetPoolFloor})`)
+  assert.ok(ASPHALT_WET_WGSL.includes(ASPHALT.styleWetPoolFloor.toFixed(4)), 'asphWetFace uses grounded pool mirror floor')
+  // Fake blue wet-paving tint is gone; wet paving cools naturally by reflecting the dusk sky.
+  const finishSrc = readFileSync(new URL('../page/march-shade/finish.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(finishSrc, /vec3f\(0\.58,\s*0\.66,\s*0\.80\)/, 'finish.ts must not apply fake blue wet-paving tint')
+  // Car reflections share the exact pool evaluation helper from sky.ts (no duplicate crPuddleCover copy).
+  const carReflSrc = readFileSync(new URL('../page/car-reflections.ts', import.meta.url), 'utf8')
+  assert.match(carReflSrc, /\bWET_POOL_WGSL\b/, 'car-reflections.ts includes shared WET_POOL_WGSL')
+  assert.match(carReflSrc, /\bwetPoolEval\(/, 'car-reflections.ts calls shared wetPoolEval')
+  assert.doesNotMatch(carReflSrc, /\bfn\s+crPuddleCover\b/, 'car-reflections.ts has no duplicate crPuddleCover')
 })
 
 test('the primary road samples rain before marks and keeps stone glints without trails', () => {

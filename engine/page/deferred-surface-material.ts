@@ -83,17 +83,6 @@ fn fn_deferred_grazing_curve(a_ndotv: f32, a_power: f32) -> f32 {
   return clamp(l_fresnel, 0.0, 1.0);
 }
 
-fn fn_wet_asphalt_albedo(a_base: vec3f, a_wetness: f32, a_grazing: f32, a_darken_strength: f32) -> vec3f {
-  let l_water: f32 = smoothstep(0.03, 0.88, a_wetness);
-  let l_absorb: f32 = clamp(a_darken_strength * (1.0 - a_grazing * 0.65), 0.0, 1.0);
-  return mix(a_base, a_base * (1.0 - l_absorb), l_water);
-}
-
-fn fn_wet_asphalt_roughness(a_base_rough: f32, a_wetness: f32, a_rough_floor: f32) -> f32 {
-  let l_water: f32 = smoothstep(0.03, 0.88, a_wetness);
-  return clamp(mix(a_base_rough, min(a_base_rough, a_rough_floor), l_water), 0.0, 1.0);
-}
-
 fn fn_glass_tint(a_base: vec3f, a_grazing: f32, a_strength: f32) -> vec3f {
   let l_sky_sheen: vec3f = vec3f(0.68, 0.8, 0.92);
   return mix(a_base, l_sky_sheen, a_grazing * a_strength * 0.38);
@@ -153,9 +142,15 @@ fn deferred_surface_eval(surf: DeferredSurfaceIn, p: DeferredSurfaceParams) -> D
   if (p.tier_wet_asphalt > 0.0 && surf.material_class > 5.5 && surf.material_class < 6.5 && surf.up_facing > 0.5 && surf.marking < 0.5) {
     let l_keep_unmarked: f32 = (1.0 - smoothstep(0.25, 0.5, surf.marking));
     let l_wet_eff: f32 = surf.wetness * p.tier_wet_asphalt * l_keep_unmarked;
+    let l_damp: f32 = smoothstep(0.02, 0.6, l_wet_eff);
+    let l_film: f32 = smoothstep(0.45, 0.95, l_wet_eff);
+    let l_por: f32 = clamp(p.wet_darken_strength * 2.05, 0.0, 0.75);
+    let l_p_eff: f32 = clamp(0.8 * l_por * l_damp, 0.0, 0.85);
+    let l_one: vec3f = vec3f(1.0, 1.0, 1.0);
+    out_albedo = out_albedo * (1.0 - l_p_eff) * (l_one + out_albedo * l_p_eff);
+    let l_r_damp: f32 = mix(out_roughness, min(out_roughness, max(0.3, out_roughness * 0.45)), l_damp);
+    out_roughness = clamp(mix(l_r_damp, min(l_r_damp, p.wet_roughness_floor), l_film), 0.0, 1.0);
     let l_grazing: f32 = fn_deferred_grazing_curve(surf.ndotv, 4.0);
-    out_albedo = fn_wet_asphalt_albedo(out_albedo, l_wet_eff, l_grazing, p.wet_darken_strength);
-    out_roughness = fn_wet_asphalt_roughness(out_roughness, l_wet_eff, p.wet_roughness_floor);
     out_sheen = clamp(l_grazing * l_wet_eff * 0.45, 0.0, 1.0);
   }
   // layer glass_optics

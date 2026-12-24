@@ -486,7 +486,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind);
       if (glassStock(hit.kind)) { mirror = 0.0; }
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
-      var wp = WetSample(0.0, 0.0, lp.rough, 0.0, n);
+      var wp = WetSample(0.0, 0.0, lp.rough, 0.0, n, 0.0, 0.0, 0.0, 0.0);
+      var wetFilmW = 0.0;
       // Style C night on wet streets. Zero by day or with the style off.
       var wetNight = 0.0;
       var effRough = lp.rough;
@@ -524,31 +525,47 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (!isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5) {
           if (USE_LAYERED_ASPHALT && !FAST_SHADE) {
             if (canWet(stuff, 3u)) {
-              wp = surfaceWet(p, n, packed, stuff, v1.yz, across, effRough, WET_PRIMARY, primaryWater.x);
+              let wetBaseRough = select(
+                select(m.rough, min(m.rough, 0.22), polished),
+                ${world.options.surveyedWalls ? 'mix(m.rough, markFinish.rough, markFinish.gloss)' : 'm.rough'},
+                stuff == 6u,
+              );
+              wp = surfaceWet(p, n, packed, stuff, v1.yz, across, wetBaseRough, WET_PRIMARY, primaryWater.x);
             }
             if (wp.localWet > 0.01) {
               n = wp.rippleN;
-              // The surveyed road has already absorbed its water in roadLayer.
-              ${world.options.surveyedWalls ? 'if (stuff != 6u) ' : ''}{ own *= asphWetAlbedo(packed, wp.localWet, wp.puddle); }
+              wetFilmW = wp.film;
+              // Base Lagarde porous darkening already ran in surfaceOf/roadLayer before lighting;
+              // apply only the extra damp-margin rim darkening around pools without double-darkening.
+              let marginMark = ${world.options.surveyedWalls ? 'select(0.0, max(markProtected, markFinish.beads), stuff == 6u && hit.out >= 0.0)' : '0.0'};
+              if (wp.dampMargin > 0.001 && wp.film > 0.001 && wp.porosity > 0.0 && marginMark < 0.5) {
+                let pBase = clamp(0.80 * wp.porosity * wp.damp, 0.0, 0.85);
+                let pFull = clamp(pBase + 0.05 * wp.porosity * wp.dampMargin * wp.film, 0.0, 0.85);
+                let rimAlb = clamp(lp.albedo, vec3f(0.0), vec3f(1.0));
+                let rimRatio = ((1.0 - pFull) * (vec3f(1.0) + rimAlb * pFull)) / max((1.0 - pBase) * (vec3f(1.0) + rimAlb * pBase), vec3f(0.05));
+                own *= mix(vec3f(1.0), rimRatio, 1.0 - marginMark);
+              }
               wetNight = wp.night;
               effRough = wp.rough;
               let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
               let grit = select(1.0, mix(asphGrit, 1.0, wp.puddle), stuff == 6u);
               mirror = max(mirror, wetMirror * grit);
               own *= mix(1.0, 0.45 + 0.55 * min(grit, 2.2), wetNight);
-              // A soaked slab is darker and cooler than the lamp over it, like the road beside it.
-              if (asphWetPaving(packed)) { own *= mix(vec3f(1.0), vec3f(0.58, 0.66, 0.80), wetNight); }
               ${world.options.surveyedWalls ? `if (stuff == 6u && markFinish.coating > 0.0) {
                 let film = coatingFilm(markFinish.coating, wp.localWet, wp.puddle);
                 own *= film.x;
                 mirror = min(1.0, mirror + film.y);
               }` : ''}
             }
-          } else {
+          } else if (canWet(stuff, 3u)) {
             let simpleWet = primaryWater.x;
             if (simpleWet > 0.01) {
-              effRough = mix(effRough, 0.20, simpleWet);
-              mirror = max(mirror, simpleWet * 0.28);
+              let sDamp = fn_wet_damp(simpleWet);
+              let sFilm = fn_wet_film(simpleWet);
+              let dryR = select(m.rough, min(m.rough, 0.22), polished);
+              effRough = fn_wet_roughness(dryR, sDamp, sFilm, 0.0, 0.0);
+              wetFilmW = sFilm;
+              mirror = max(mirror, sDamp * (0.12 + 0.16 * sFilm));
             }
           }
         }
@@ -566,9 +583,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             effRough = 0.06;
           }
         }
+        let wetF0Val = select(0.04, fn_wet_f0(0.04, wetFilmW, lp.metallic), !isWater && wetFilmW > 0.0);
         let omV = 1.0 - max(dot(-rd, n), 0.0);
         let omV2 = omV * omV;
-        let fresnel = 0.04 + 0.96 * (omV2 * omV2 * omV);
+        let fresnel = wetF0Val + (1.0 - wetF0Val) * (omV2 * omV2 * omV);
         mirror = clamp(mirror * asphWetFace(fresnel, wp.puddle, wetNight), 0.0, 1.0);
         if (waterDay > 0.001) {
           // Painterly coastal turquoise-to-azure depth/angle gradient (C-02/DR-03/W-01: calm turquoise water, zero mottling).
