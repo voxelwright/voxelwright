@@ -123,7 +123,7 @@ type Core = DisplayCore & CoreSubset<
   | 'enable_rotorcraft' | 'drive_rotorcraft' | 'rotorcraft_telemetry'
   | 'living_motor' | 'living_drive' | 'living_repair' | 'living_pilot'
   | 'living_follow' | 'living_end' | 'living_figure' | 'living_walk'
-  | 'living_vanish' | 'living_ways' | 'living_kick' | 'living_down'
+  | 'living_vanish' | 'living_ways' | 'living_kick' | 'living_blast' | 'living_down'
   | 'living_place' | 'bodies_cleave' | 'bodies_hang_tick' | 'bodies_set_pose'
   | 'bodies_capture_orbit' | 'bodies_capture_fling' | 'bodies_set_env'
   | 'bodies_carve_sphere' | 'bodies_carve_capsule' | 'bodies_carve_plane'
@@ -682,6 +682,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       tireTracked.add(ask.punctureTire.id)
     }
     if (ask.place) core.living_place(ask.place.id, ask.place.at[0], ask.place.at[1], ask.place.at[2], ask.place.rot[0], ask.place.rot[1], ask.place.rot[2], ask.place.rot[3])
+    if (ask.blasted) core.living_blast(ask.blasted.id, ask.blasted.at[0], ask.blasted.at[1], ask.blasted.at[2], ask.blasted.radius)
     // The Cleave's own orders (#226): like a living thing's they are answered by the next step. What hangs is moved on
     // by the wall's clock, and the step it comes with (`tick`, or one of no time if it comes alone) tells where it is
     // now, so that it is seen to lift and tip while the world's own time all but stands.

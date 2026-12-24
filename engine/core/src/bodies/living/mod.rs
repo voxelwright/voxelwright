@@ -153,6 +153,61 @@ pub enum Spared {
     Leaving,
 }
 
+/// Solver steps for which a blast told of by the page and the same blast in the world are known for one (`Felt`): 3 s.
+const ONE_BLAST: u64 = 360;
+
+/// A blast that pushed a living thing (#2590). A street car is made into a body because of a blast, and told of it (`Bodies::blasted`);
+/// the blast itself may come before that or after, and only the first of the two is to reach it.
+#[derive(Clone, Copy, Default)]
+struct Felt {
+    at: [i32; 3],
+    radius: i32,
+    /// Whether it was told of this one, or stood by when it went off.
+    told: bool,
+    until: u64,
+}
+
+impl Felt {
+    /// Whether this blast has come already, by the way named (`told`). It counts for once: a second one at the same place is another.
+    fn came(&mut self, at: [i32; 3], radius: i32, told: bool, now: u64) -> bool {
+        let same = now < self.until && self.told == told && self.at == at && self.radius == radius;
+        if same {
+            *self = Felt::default();
+        }
+        same
+    }
+}
+
+/// Pushes one living thing away from a blast, and marks it hurt where it stands close enough. False where the blast does not reach it.
+fn blow_away(b: &mut Body, centre: V, r: f32) -> bool {
+    let away = sub(b.pos, centre);
+    let far = dot(away, away).sqrt();
+    if b.live.as_ref().is_none_or(|live| live.ghost) || b.spared() || far > r * 3.0 + b.radius {
+        return false;
+    }
+    b.rouse();
+    let push = if b.live.as_ref().is_some_and(|live| live.rides() && live.told.is_some()) {
+        // A car that was told its weight goes by it and by the side it turns to the blast (#2590: told by its count of cells, a
+        // rocket 2 m from one moved it 10 cm, a van of 3 t as far as a car).
+        let l = back(b.rot, unit(away));
+        let [x, y, z] = b.size.map(|s| s as f32);
+        let side = l[0].abs() * y * z + l[1].abs() * x * z + l[2].abs() * x * y;
+        (BLAST_ON_CARS * r * r / (far + r) * side * b.inv_mass).min(160.0)
+    } else {
+        (30.0 * r * r / (far + r) / (b.count as f32).cbrt()).min(160.0)
+    };
+    b.vel = add(b.vel, scale(add(unit(away), [0.0, 0.35, 0.0]), push));
+    b.spin = add(b.spin, scale(unit(cross([0.0, 1.0, 0.0], away)), (push * 0.05).min(4.0)));
+    if let Some(live) = &mut b.live {
+        live.impact_cool = live.impact_cool.max(0.5);
+        if far < r + b.radius * 0.5 {
+            live.hurt = true;
+            live.blast = unit(sub(centre, b.pos));
+        }
+    }
+    true
+}
+
 /// Living body controller: shared motor/input/solver-bridge core + explicit typed `archetype`.
 pub struct Live {
     /// Which way is forward in its own cells: 0 to 3 for +x, -x, +z, -z.
@@ -191,6 +246,8 @@ pub struct Live {
     pub(in crate::bodies) hurt: bool,
     /// Which way the blast that hurt it stood from its middle, one cell long, in the world's axes; zero when none has (#2590).
     pub(in crate::bodies) blast: V,
+    /// The last blast that pushed it, so that none reaches it twice (`blasted`).
+    felt: Felt,
     pub(in crate::bodies) was: V,
     pub jolt: f32,
     pub(in crate::bodies) impact_cool: f32,
@@ -272,6 +329,7 @@ impl Live {
             quiet: 0.0,
             hurt: false,
             blast: [0.0; 3],
+            felt: Felt::default(),
             was: [0.0; 3],
             jolt: 0.0,
             impact_cool: 0.0,
@@ -974,35 +1032,14 @@ impl Bodies {
         self.stir(lo, hi);
     }
 
-    /// A blast's push on the living things near it.
+    /// A blast's push on the living things near it. One that was told of this blast already (`blasted`) is let be.
     pub(in crate::bodies) fn shove(&mut self, at: [i32; 3], radius: i32) {
-        let centre = self.origin.corner(at);
+        let (centre, now) = (self.origin.corner(at), self.solver_step);
         let r = radius as f32;
         for b in &mut self.list {
-            let away = sub(b.pos, centre);
-            let far = dot(away, away).sqrt();
-            if b.live.as_ref().is_none_or(|live| live.ghost) || b.spared() || far > r * 3.0 + b.radius {
-                continue;
-            }
-            b.rouse();
-            let push = if b.live.as_ref().is_some_and(|live| live.rides() && live.told.is_some()) {
-                // A car that was told its weight goes by it and by the side it turns to the blast (#2590: told by its count of cells, a
-                // rocket 2 m from one moved it 10 cm, a van of 3 t as far as a car).
-                let l = back(b.rot, unit(away));
-                let [x, y, z] = b.size.map(|s| s as f32);
-                let side = l[0].abs() * y * z + l[1].abs() * x * z + l[2].abs() * x * y;
-                (BLAST_ON_CARS * r * r / (far + r) * side * b.inv_mass).min(160.0)
-            } else {
-                (30.0 * r * r / (far + r) / (b.count as f32).cbrt()).min(160.0)
-            };
-            b.vel = add(b.vel, scale(add(unit(away), [0.0, 0.35, 0.0]), push));
-            b.spin = add(b.spin, scale(unit(cross([0.0, 1.0, 0.0], away)), (push * 0.05).min(4.0)));
-            if let Some(live) = &mut b.live {
-                live.impact_cool = live.impact_cool.max(0.5);
-                if far < r + b.radius * 0.5 {
-                    live.hurt = true;
-                    live.blast = unit(sub(centre, b.pos));
-                }
+            let told = b.live.as_mut().is_some_and(|live| live.felt.came(at, radius, true, now));
+            if !told && blow_away(b, centre, r) {
+                b.live.as_mut().unwrap().felt = Felt { at, radius, told: false, until: now + ONE_BLAST };
             }
         }
         if !self.joints.cables().is_empty() {
@@ -2085,6 +2122,19 @@ impl Bodies {
                 live.impact_cool = live.impact_cool.max(0.35);
             }
         }
+        true
+    }
+
+    /// Tells one living thing of a blast it was not alive for: a car of the street, made into a body because of that blast. It
+    /// is pushed and hurt by the rule that pushes and hurts what lives already (`shove`), from where it stands now, and once:
+    /// the page may have the body made before the blast itself gets here. Returns whether the blast reached it.
+    pub fn blasted(&mut self, id: u32, at: [i32; 3], radius: i32) -> bool {
+        let (centre, now) = (self.origin.corner(at), self.solver_step);
+        let Some(b) = self.living(id) else { return false };
+        if radius <= 0 || b.live.as_mut().unwrap().felt.came(at, radius, false, now) || !blow_away(b, centre, radius as f32) {
+            return false;
+        }
+        b.live.as_mut().unwrap().felt = Felt { at, radius, told: true, until: now + ONE_BLAST };
         true
     }
 
