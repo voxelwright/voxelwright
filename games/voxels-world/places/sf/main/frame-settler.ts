@@ -191,6 +191,8 @@ export interface GpuQueueFence {
   readonly queue: QueueSample
   readonly inFlight: number
   readonly waitMs: number | null
+  /** The graphics card's own time on the last frame it finished, ms: 0 until one has been. */
+  readonly busyMs: number
   readonly sunRoom: SunRoomStats
   sunMost(budget: number, moving: boolean, fastShade?: boolean, shadowFloor?: number): number
   blocked(): boolean
@@ -219,6 +221,7 @@ export function createGpuQueueFence(
   const starts = new Float64Array(maxInFlight || 64)
   let lastDone: number | null = null
   let queueWaitMs: number | null = null
+  let gpuBusyMs = 0
   const queue: QueueSample = { startMs: 0, endMs: null, depth: 0, gpuIntervalMs: null }
   const resetFence = () => {
     completed = submitted // Any outstanding callbacks now belong to a previous run.
@@ -249,6 +252,8 @@ export function createGpuQueueFence(
         // A later fence covers every earlier submission, even if its callback went missing.
         if (seq <= completed) return
         const end = performance.now()
+        // (From when it was handed over, or from when the frame before it was done if that was later: the card's own time on it.)
+        gpuBusyMs = end - (lastDone !== null && seq === completed + 1 ? Math.max(start, lastDone) : start)
         queue.gpuIntervalMs = lastDone !== null && seq === completed + 1 && end - lastDone < STALE_FENCE_MS
           ? end - lastDone : null
         completed = seq
@@ -289,6 +294,7 @@ export function createGpuQueueFence(
     queue,
     get inFlight() { return submitted - completed },
     get waitMs() { return queueWaitMs },
+    get busyMs() { return gpuBusyMs },
     sunRoom,
     sunMost,
     blocked,

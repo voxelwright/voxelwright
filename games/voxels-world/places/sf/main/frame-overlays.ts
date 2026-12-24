@@ -281,6 +281,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     drewPieces: false,
     lastCatenaryActive: false,
     froxelFogRan: false,
+    fogCarried: false,
     deferredFroxelSkyWeight: null,
   }
   const overlayGraph = createRenderGraph(device, { cullUnused: 'explicit', mergePasses: true })

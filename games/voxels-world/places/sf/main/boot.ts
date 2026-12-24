@@ -111,6 +111,11 @@ export function canvasBudgetFor(profile: QualityProfile, tier: BudgetTier, dynam
 
 /** Minimum dynamic resolution floor on desktop/tablet/iGPU/XR (#1598: Crisp Resolution First — never 0.5x blurry mush). */
 export const CRISP_DESKTOP_MIN_SCALE = 0.8
+/**
+ * The desktop floor of High and Ultra under a frame rate of 72 or more (`GovernorRange.fastMin`, #2590), with the
+ * temporal upscaler on. Only a limit the player chose asks for such a rate; Performance's own lock keeps its floor.
+ */
+export const FAST_DESKTOP_MIN_SCALE = 0.7
 /** Minimum dynamic resolution floor on phone `high`/`ultra` (~1.36–1.68M px on 3x DPR phones capped to 2x Retina, #1598). */
 export const CRISP_PHONE_MIN_SCALE = 0.9
 /** Minimum dynamic resolution floor on phone `med` (1.44M px backing canvas -> 1.30–1.44M px rendered + RCAS, #1598). */
@@ -122,7 +127,7 @@ export const CRISP_PHONE_MED_MIN_SCALE = 0.95
  * while letting an active upscaler preset act as a ceiling without ever dropping below the floor or disabling the governor.
  */
 export function scaleRangeFor(
-  _mode: UpscaleMode,
+  mode: UpscaleMode,
   tier: QualityTier,
   fastShade: boolean,
   phone = DEVICE === 'phone',
@@ -158,6 +163,7 @@ export function scaleRangeFor(
     max,
     quality,
     driveMin,
+    ...(mode === 'tsr' && !phone && !fastShade && (tier === 'high' || tier === 'ultra') ? { fastMin: Math.min(driveMin, FAST_DESKTOP_MIN_SCALE) } : {}),
     emergencyMin,
     ...(stepMask !== undefined ? { stepMask } : {}),
   }

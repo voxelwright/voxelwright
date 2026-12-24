@@ -10,6 +10,13 @@ import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from 
 type HalfGbuffer = Record<'normal' | 'depth' | 'velocity' | 'material' | 'albedo', RgTextureHandle>
 
 /**
+ * Whether a frame traces the bounce light's volumes as an earlier one left them (engine/page/turns.ts). Not that it is timed:
+ * the clock takes a frame that makes them (`Marcher.giCarried`), else every timed frame made them, turn or not.
+ */
+export const carriesLight = (extra: Pick<MarcherDrawExtra, 'giCarry' | 'giForceFull' | 'giReset' | 'giTiming'> | undefined, lit: boolean): boolean =>
+  Boolean(extra?.giCarry) && !extra?.giForceFull && !extra?.giReset && lit
+
+/**
  * The march's half-resolution lighting passes, added to the frame's render graph by `drawMarch` (#1603): the voxel
  * GI trace with its temporal and a-trous filters, and ReSTIR direct light from the clustered local lights. Both read
  * the half-res G-buffer that `drawMarch` writes first.
@@ -108,33 +115,37 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
       const giForceFull = Boolean(extra?.giForceFull || extra?.giReset)
       const giStride = giForceFull ? 1 : (extra?.giAmortizeStride ?? 8)
       const activeSkyline = extra?.giSkylineRadiance !== undefined ? extra.giSkylineRadiance : st.skylineFeed
-      const sources = st.voxelizer!.voxelize(enc, {
-        cameraPosCells: view.eye,
-        anchor,
-        dark: lightsNow(st),
-        day: st.day,
-        flames: extra?.giFlames,
-        emitters: extra?.giEmitters,
-        skylineRadiance: activeSkyline ?? undefined,
-        amortizeStride: giStride,
-        forceFull: giForceFull,
-        beginTimestamp: extra?.giTiming?.cascadeBegin,
-      })
-      st.extGi!.inject(
-        enc,
-        {
+      const carried = carriesLight(extra, st.extGi.lit)
+      st.lastGiCarried = carried
+      if (!carried) {
+        const sources = st.voxelizer!.voxelize(enc, {
           cameraPosCells: view.eye,
-          cascadeSources: sources,
-          sunDir: st.sunMaps.s,
-          sunIrradiance: st.giSunIrrBuf,
-          sky: st.giSkyObj,
-          bounceFeedback: 0.85,
+          anchor,
+          dark: lightsNow(st),
+          day: st.day,
+          flames: extra?.giFlames,
+          emitters: extra?.giEmitters,
+          skylineRadiance: activeSkyline ?? undefined,
           amortizeStride: giStride,
-          gatherRays: giForceFull ? 8 : 6,
-          reset: Boolean(extra?.giReset),
-        },
-        extra?.giTiming?.cascadeEnd ? { all: extra.giTiming.cascadeEnd } : undefined,
-      )
+          forceFull: giForceFull,
+          beginTimestamp: extra?.giTiming?.cascadeBegin,
+        })
+        st.extGi!.inject(
+          enc,
+          {
+            cameraPosCells: view.eye,
+            cascadeSources: sources,
+            sunDir: st.sunMaps.s,
+            sunIrradiance: st.giSunIrrBuf,
+            sky: st.giSkyObj,
+            bounceFeedback: 0.85,
+            amortizeStride: giStride,
+            gatherRays: giForceFull ? 8 : 6,
+            reset: Boolean(extra?.giReset),
+          },
+          extra?.giTiming?.cascadeEnd ? { all: extra.giTiming.cascadeEnd } : undefined,
+        )
+      }
       const giOut = st.extGi!.traceAndDenoise(
         enc,
         {

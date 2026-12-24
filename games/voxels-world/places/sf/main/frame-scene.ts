@@ -1,5 +1,6 @@
 // Primary world-marching, atmosphere, dynamic shadows, catenary wire shadows, GI/ReSTIR, rubble, and grass passes inside `frame()` (#140, #165, #407, #584, #704).
 import { overheadMasts, overheadWires, overheadWiresRevision } from '../../../../../engine/page/bay.ts'
+import { frameTurns } from '../../../../../engine/page/turns.ts'
 import { tieWires } from '../../../../../engine/page/wire-ties.ts'
 import type { WindFieldPass, WindVehicleInput } from '../../../../../engine/page/wind-field.ts'
 import { LAMP, POLE, STEEL_POLE } from '../../../../../engine/page/street-furniture.ts'
@@ -452,6 +453,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     skipGtao: false,
     froxelFogActive: false,
     giActive: false,
+    giCarry: false,
     giReset: false,
     giSvgfReset: false,
     giForceFull: false,
@@ -517,6 +519,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     volCloudsRan: false,
     gtaoRan: false,
     giRan: false,
+    giCarried: false,
     restirRan: false,
     contactShadowsActive: false,
     windowed: false,
@@ -614,6 +617,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       out.dynShadowRan = false
       out.volCloudsRan = false
       out.giRan = false
+      out.giCarried = false
       out.restirRan = false
 
       const seconds = (now - started) / 1000
@@ -1084,6 +1088,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.giReset = giDoReset
       marchExtraScratch.giSvgfReset = state.giSvgfReset
       marchExtraScratch.giForceFull = giDoForceFull
+      marchExtraScratch.giCarry = !frameTurns.light
       // Quality step `giHalfRate` (res-governor.ts): the cascades re-traced over 16 frames, not 8.
       marchExtraScratch.giAmortizeStride = shedding('giHalfRate') ? 16 : 8
       marchExtraScratch.giFlames = getFlames()
@@ -1139,6 +1144,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (drawPeople && folkRef?.hasSkinned) folkRef.characters?.recordGiProbe(encoder, (phase6Experimental ? march.legacyGiRan : giRan) ? giPass : null)
       const restirRan = march.restirRan
       out.giRan = giRan
+      out.giCarried = march.giCarried
       out.restirRan = restirRan
       state.lastGiActive = giRan
       state.lastRestirActive = restirRan

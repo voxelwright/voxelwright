@@ -2,6 +2,7 @@
 // TAA/TSR resolve, glow blit, readiness milestones (`seen`), `burst()`, and road marks loader
 // extracted from `engine/page/main.ts` (#73, #140, #165, #255, #330, #450, #704, #840).
 import { huskStreet, type HuskCarPose } from '../../../../../engine/page/husk-car.ts'
+import { frameTurns } from '../../../../../engine/page/turns.ts'
 import { readMappedTimestampBuffer, type Offscreen } from '../../../../../engine/probe/gpu.ts'
 import type { RoadProfiles } from '../../../../../engine/page/marks.ts'
 import { createSurveyScheduler } from '../../../../../engine/page/survey-scheduler.ts'
@@ -649,6 +650,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const gap = ticks.gap
         if (ticks.reset) pacing.resetClock()
         pacing.advance(gap, engineFrame)
+        frameTurns.next(gap)
         frameMs = frameClock.frameMs; screenMs = frameClock.screenMs; fastestMs = frameClock.fastestMs
         for (const each of watchers) each(gap)
         telemetry?.frame(ticks.drawDt, gap, now, rawPerfScratch)
@@ -692,6 +694,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         // (The last frame's own work goes beside it: only that says the thread had a hand in a late frame, since a
         // frame also begins long after its refresh when it is the GPU that is behind.)
         if (draw && !ticks.reset) steer(budget, ticks.gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
+        if (draw && !ticks.reset && !arriving && !bursting) pacing.worked(now, lastWorkMs, gpuFence.busyMs, ticks.gap)
         steerParts.end('governor')
         // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
         ph?.stepSpells(dt)
@@ -1020,7 +1023,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const glowLook = resolveGlowLook(rawGlowLook, ph, lowTierNow, activeSpecNow, getUserSetMotionBlur, v, sceneOut.aspect, glowLookScratch, heroMaskScratch, frameMs)
       const overlayAuxNeeded = Boolean(isLookCompositeActive(glowLook) || isDofActive(glowLook))
       let drewPieces = false
-      let froxelFogRan = false
+      let froxelFogRan = false, fogCarried = false
       let deferredFroxelSkyWeight: number | null = null
       if (!sceneOut.inSpace) {
         const overlayOut = getOverlayRenderer().draw(populateOverlayInput(
@@ -1031,6 +1034,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         drewPieces = overlayOut.drewPieces
         sceneRenderer.lastCatenaryActive = overlayOut.lastCatenaryActive
         froxelFogRan = overlayOut.froxelFogRan
+        fogCarried = overlayOut.fogCarried
         deferredFroxelSkyWeight = overlayOut.deferredFroxelSkyWeight
         drawParts.end('overlays')
       }
@@ -1202,9 +1206,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         sampled.dynShadowRan = sceneOut.dynShadowRan
         sampled.volCloudsRan = sceneOut.volCloudsRan
         sampled.froxelFogRan = froxelFogRan
+        sampled.fogCarried = fogCarried
         sampled.giRan = sceneOut.giRan
+        sampled.giCarried = sceneOut.giCarried
         // The pace phase comes between two of the clock's own (probe on only); they keep their order.
         if (timedPace) clock.paceTurn = false
+        // (Phases 1 and 2 time the light's volumes. A frame that carried them has nothing to time, and the phase goes on all the
+        // same: kept, it could meet such a frame every time and leave the others without their turn.)
         else { clock.phase = sceneOut.giRan ? ((clock.phase + 1) & 3) : 0; clock.paceTurn = paceOn() }
         void readMappedTimestampBuffer(gpuTimes.readbackOptions)
         overlayParts.end('gpuTimes')
