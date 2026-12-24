@@ -25,7 +25,7 @@ export interface Piece {
   ghost?: boolean
   /**
    * Its hero mesh is drawn in its place (a sleeping street car of a mesh model, street-mesh.ts, #584): left out of
-   * the colour, glass and probe passes, still a shadow caster and still lit by its own lamps.
+   * the colour, glass and probe passes, still a shadow caster. Its lamp cells light nothing: the mesh's own lamps do.
    */
   meshDrawn?: boolean
   /** True when this dynamic body is rendered directly by the Phase 4A/4C tile-binned GPU Dynamic SBV renderer (#1778). */

@@ -71,7 +71,8 @@ try {
   on = await frame(true)
   const { w: W, h: H } = on
 
-  const STEP = 10
+  // (A pick waits for the card, about 24 ms: at every tenth pixel they took minutes beside another check.)
+  const STEP = 14
   const samples = await p.evaluate(async ({ W, H, STEP }) => {
     const out = []
     for (let y = STEP; y < H - STEP; y += STEP) for (let x = Math.round(W * 0.25); x < W * 0.75; x += STEP) {
@@ -86,7 +87,7 @@ try {
   const groundOn = p90(ground.map((s) => lum(on, s))), groundOff = p90(ground.map((s) => lum(off, s)))
   console.log(`  ${leaves.length} leaf and ${ground.length} ground samples; p90 with the lamp off and on: crown ${crownOff.toFixed(1)} -> ${crownOn.toFixed(1)}, ground ${groundOff.toFixed(1)} -> ${groundOn.toFixed(1)}`)
 
-  check(leaves.length >= 60 && ground.length >= 200, `the frame shows ${leaves.length} leaf samples (at least 60) and ${ground.length} ground samples (at least 200)`)
+  check(leaves.length >= 30 && ground.length >= 200, `the frame shows ${leaves.length} leaf samples (at least 30) and ${ground.length} ground samples (at least 200)`)
   check(groundOn >= groundOff + 20, `the lamp lights the ground by ${(groundOn - groundOff).toFixed(1)} levels (at least 20): the lamp is really on`)
   check(crownOn <= CROWN_MAX * groundOn, `the lit crown is ${(crownOn / groundOn).toFixed(2)} of the lit ground (at most ${CROWN_MAX}): a tree does not outshine the street`)
   check(crownOn >= crownOff + LIFT_MIN, `the lamp lifts the crown by ${(crownOn - crownOff).toFixed(1)} levels (at least ${LIFT_MIN}): it still shows on the leaves`)
