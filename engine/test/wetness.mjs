@@ -22,6 +22,9 @@ import {
   wallRainCover,
   wetNormal,
 } from '../page/material/wetness.ts'
+import { WALL_RAIN, WALL_RAIN_WGSL, wallHeightFromDamp, wallPorosity, wallRunoffColumn } from '../page/material/wall-rain.ts'
+import { NIGHT_SURFACE_WGSL } from '../page/march-shade-wgsl.ts'
+import { surfaceWgsl } from '../page/march-shade/surface.ts'
 import { shadeCode } from '../page/march-shade.ts'
 import { reflCode } from '../page/march-trace/refl.ts'
 import { WET_POOL_WGSL } from '../page/march-trace/sky.ts'
@@ -627,6 +630,210 @@ test('Slice 4 wiring: fake wet-paving blue tint & legacy ad-hoc wetness override
   const surfWetBlock = skySrc.match(/fn\s+surfaceWet\([\s\S]*?\n\}/)?.[0]
   assert.ok(surfWetBlock, 'surfaceWet found in sky.ts')
   assert.equal((surfWetBlock.match(/\breturn\b/g) ?? []).length, 1, 'surfaceWet must be single-exit')
+})
+
+// ── Slice 9: rain on upright walls, kerb faces and hung cloth ─────────────────
+
+const saturate = (x) => Math.max(0, Math.min(1, x))
+const smooth = (a, b, x) => { const t = saturate((x - a) / (b - a)); return t * t * (3 - 2 * t) }
+const uncommented = (src) => src.replace(/\/\/[^\n]*/g, '')
+const pageSource = (path) => uncommented(readFileSync(new URL(`../page/${path}`, import.meta.url), 'utf8'))
+
+/** The text of one WGSL function's body. */
+function wgslBody(src, name) {
+  const at = src.indexOf(`fn ${name}(`)
+  assert.ok(at >= 0, `found fn ${name}`)
+  const open = src.indexOf('{', at)
+  let depth = 1, i = open + 1
+  for (; depth > 0 && i < src.length; i++) depth += src[i] === '{' ? 1 : src[i] === '}' ? -1 : 0
+  return src.slice(open + 1, i - 1)
+}
+
+/** Runs a scalar WGSL helper as JavaScript, so the mirror is held to the shader's own text. */
+function scalarWgsl(src, name, params) {
+  const js = wgslBody(uncommented(src), name)
+    .replace(/\blet\b/g, 'const')
+    .replace(/hash2i\(vec2i\(([^)]*)\)\)/g, 'hash2i($1)')
+    .replace(/\bi32\(/g, 'Math.trunc(')
+  const hash2i = (x, y) => {
+    let h = Math.imul(x, 73856093) ^ Math.imul(y, 83492791)
+    h = Math.imul(h ^ (h >>> 13), 0x5bd1e995)
+    return ((h ^ (h >>> 15)) >>> 8) / 16777216
+  }
+  const lib = {
+    hash2i, smoothstep: smooth, floor: Math.floor, abs: Math.abs, log: Math.log,
+    fract: (x) => x - Math.floor(x), select: (f, t, c) => (c ? t : f), mix: (x, y, t) => x + (y - x) * t,
+    clamp: (x, lo, hi) => Math.min(Math.max(x, lo), hi),
+  }
+  const run = new Function(...Object.keys(lib), ...params, js)
+  return (...args) => run(...Object.values(lib), ...args)
+}
+
+test('wall runoff: 3-cell columns whose fronts slide down slowly, seamless at the 2048 wraps, mirrored exactly from WGSL', () => {
+  const wgslColumn = scalarWgsl(WALL_RAIN_WGSL, 'wallRunoffColumn', ['along', 'height', 'time', 'sharp'])
+  const wgslHeight = scalarWgsl(WALL_RAIN_WGSL, 'wallHeightFromDamp', ['damp', 'inCell'])
+  for (const cells of [WALL_RAIN.pitchCells, WALL_RAIN.frontCells]) assert.equal(WALL_RAIN.wrapCells % cells, 0, `${cells} cells divide the wrap`)
+  for (const s of [WALL_RAIN.fastSeconds, WALL_RAIN.slowSeconds]) assert.equal(2048 % s, 0, `${s} s divide the wrap`)
+  assert.equal(2 * WALL_RAIN.edgeHalf, 3, 'a column is three cells wide at its foot')
+
+  let sum = 0, count = 0
+  for (let a = 0; a < 2048; a += 1.37) for (const h of [0.2, 9.7, 31.4, 55.1]) for (const t of [0, 3.3, 11.9]) {
+    const got = wallRunoffColumn(a, h, t)
+    assert.ok(got >= 0 && got <= 1)
+    assert.ok(Math.abs(got - wgslColumn(a, h, t, 1)) < 1e-9, 'CPU mirror = WGSL text')
+    assert.ok(Math.abs(got - wallRunoffColumn(a + 2048, h, t)) < 1e-9, 'no seam where the cells wrap')
+    assert.ok(Math.abs(got - wallRunoffColumn(a, h + 2048, t)) < 1e-9, 'no seam up the wall')
+    assert.ok(Math.abs(got - wallRunoffColumn(a, h, t + 2048)) < 1e-6, 'no seam in time')
+    sum += got; count++
+  }
+  assert.ok(Math.abs(sum / count - WALL_RAIN.mean) < 0.03, `far mean ${WALL_RAIN.mean} is the pattern's own (${(sum / count).toFixed(3)})`)
+  assert.equal(wallRunoffColumn(17, 5, 1, 0), WALL_RAIN.mean, 'an unresolved column is its mean')
+
+  // What stands at height h now stood higher before: the pattern moves down at 0.2 or 0.4 m/s.
+  let moved = 0
+  for (let a = 2; a < 400; a += 4) for (const h of [10, 40]) {
+    const now = wallRunoffColumn(a, h, 5)
+    const slow = wallRunoffColumn(a, h + WALL_RAIN.frontCells / WALL_RAIN.slowSeconds, 4)
+    const fast = wallRunoffColumn(a, h + WALL_RAIN.frontCells / WALL_RAIN.fastSeconds, 4)
+    assert.ok(Math.min(Math.abs(now - slow), Math.abs(now - fast)) < 1e-9, 'fronts slide down')
+    if (Math.abs(now - wallRunoffColumn(a, h, 4)) > 1e-4) moved++
+  }
+  assert.ok(moved > 60, `the water moves (${moved})`)
+
+  // Continuous along the wall, up it and in time (a front's edge is the steepest: 0.04 of 64 cells).
+  for (let x = 0; x < 128; x += 0.05) assert.ok(Math.abs(wallRunoffColumn(x + 0.05, 7, 2) - wallRunoffColumn(x, 7, 2)) < 0.17)
+  for (let y = 0; y < 128; y += 0.05) assert.ok(Math.abs(wallRunoffColumn(2, y + 0.05, 2) - wallRunoffColumn(2, y, 2)) < 0.03)
+
+  // Height over the ground comes back out of the baked damp, and no damp means no splash.
+  for (const h of [0, 1, 3, 6]) {
+    const damp = Math.exp(-WALL_RAIN.dampDecay * h)
+    assert.ok(Math.abs(wallHeightFromDamp(damp, 0) - h) < 1e-6)
+    assert.equal(wallHeightFromDamp(damp, 0.4), wgslHeight(damp, 0.4))
+  }
+  assert.equal(wallHeightFromDamp(0, 0.5), WETNESS.wallHeightClamp)
+  assert.ok(wallRainCover(1, wallHeightFromDamp(0, 0), 0, 0) < 1e-6)
+  assert.ok(readFileSync(new URL('../page/brick-surface.ts', import.meta.url), 'utf8').includes(`exp(-f32(dy - 1) * ${WALL_RAIN.dampDecay})`), 'the bake still decays at the rate read back')
+})
+
+test('wall porosity follows the surface classes, and every wall helper is single-exit with no binding, override or probe', () => {
+  const kind = (stuff, ci = 0) => stuff | (ci << 8)
+  assert.equal(wallPorosity(kind(8)), 0.85)
+  assert.equal(wallPorosity(kind(9)), 0.45)
+  assert.equal(wallPorosity(kind(9, 18)), 0.20)
+  assert.equal(wallPorosity(kind(9, 17)), 0.45)
+  assert.equal(wallPorosity(kind(10)), 0.55)
+  assert.equal(wallPorosity(kind(14)), 0.40)
+  assert.equal(wallPorosity(kind(2)), 0.40)
+  assert.equal(wallPorosity(kind(7)), 0.65)
+  assert.equal(wallPorosity(kind(12)), 0)
+  assert.equal(wallPorosity(kind(13) | 128), 0.75)
+  const code = uncommented(WALL_RAIN_WGSL)
+  const names = [...code.matchAll(/fn (\w+)\(/g)].map((m) => m[1])
+  assert.equal(names.length, 4)
+  for (const name of names) assert.equal(wgslBody(code, name).match(/\breturn\b/g)?.length, 1, `${name} has one exit`)
+  assert.doesNotMatch(code, /@group|@binding|\boverride\b|solidNear|kindNear/)
+  const takes = wgslBody(code, 'wallTakesRain')
+  for (const dry of [1, 3, 4, 5, 6, 11, 13, 15]) assert.ok(!takes.includes(`stuff == ${dry}u`), `material ${dry} is no wet wall`)
+})
+
+test('upright faces: wetted once, dry indoors and under roofs, and no reflection ray, probe or mirror is added', () => {
+  for (const surveyedWalls of [true, false]) {
+    const surface = uncommented(surfaceWgsl({ options: { surveyedWalls } }, true))
+    const from = surface.indexOf('var wallWet = 0.0;')
+    const block = surface.slice(from, surface.indexOf('var trailAo = 1.0;', from))
+    assert.ok(from > 0 && block.length > 400)
+    assert.match(block, /g\.weather\.x > 0\.01 && rainReach > 0\.001 && abs\(geomN\.y\) < 0\.5 && faced && !bwSmooth && \(cloth \|\| wallTakesRain\(stuff\)\)/)
+    assert.doesNotMatch(block, /shadeTrace|solidNear|kindNear|verticalSkyColumn|rainSkyVisibility|surfaceWet\(|texture(?:Load|Sample)/, 'no ray, sky column or neighbour probe')
+    for (const call of ['fn_wet_albedo', 'fn_wet_roughness', 'fn_wet_f0', 'fn_wall_rain_cover']) {
+      assert.equal(block.split(`${call}(`).length - 1, 1, `${call} runs once: no double darkening`)
+    }
+    if (surveyedWalls) {
+      assert.match(block, /let sheltered = onWall && wallIndoor\(roadMeta\);/, 'indoor plaster is dry')
+      assert.match(block, /wallShade\(roadMeta\)\.x/, 'a cornice keeps the weather off')
+    }
+    assert.match(block, /wallWet = select\(fn_wall_rain_cover\([^;]*\) \* rainReach \* fade, 0\.0, sheltered\);/)
+    assert.match(block, /select\(wallHeightFromDamp\(damp, qc\.y\), 0\.0, kerb\)/, 'a kerb is all splash band')
+  }
+  // Rain cover 0 leaves the wall's paint and finish untouched.
+  assert.equal(wallRainCover(0, 0, 1, 1), 0)
+  const dry = evalSurfaceWetness({ wetCover: 0, poolHeight: -1, poolEdge: 0, footprint: 0, porosity: 0.85, albedo: [0.4, 0.2, 0.1], roughness: 0.82, f0: 0.04, normal: [1, 0, 0], ripple: [0, 0, 0], metal: 0 })
+  assert.deepEqual([...dry.albedo], [0.4, 0.2, 0.1])
+  assert.equal(dry.roughness, 0.82)
+
+  const finish = pageSource('march-shade/finish.ts')
+  assert.match(finish, /rainReach = 1\.0 - g\.weather\.w;/)
+  assert.match(finish, /rainReach = g\.weather\.w;/, 'what stands behind a pane is on the other side of the wall')
+  assert.doesNotMatch(finish, /wallWet/, 'the mirror never hears of a wet wall')
+  assert.match(finish, /g\.weather\.y > 0\.01 && hit\.n\.y > 0\.5\)/, 'the wet mirror still asks for a level face')
+  const classify = wgslBody(pageSource('march-trace/refl.ts'), 'classifyPixel')
+  assert.doesNotMatch(classify, /wallWet|rainReach|wallTakesRain|fn_wall_rain_cover/)
+  assert.match(wgslBody(pageSource('march-trace/sky.ts'), 'canWet'), /return faceIdx == 3u && /, 'only a level face can be a wet mirror')
+})
+
+test('awning cloth is never a polished mirror, in the shade pass or in the reflection passes', () => {
+  // The kinds the 62% mirror takes, out of the line itself.
+  const mirrors = (line) => new Function('kind', `
+    const glassStock = () => false, stuff = kind & 15;
+    return ${line.replace(/\b(?:hit\.kind|packed)\b/g, 'kind').replace(/(\d)u\b/g, '$1').replaceAll('!=', '!==')}`)
+  const finishLines = [...pageSource('march-shade/finish.ts').matchAll(/let polished = ([^;]+);/g)].map((m) => m[1])
+  const reflLines = [...pageSource('march-trace/refl.ts').matchAll(/let polished = ([^;]+);/g)].map((m) => m[1])
+  assert.equal(finishLines.length, 1)
+  assert.equal(reflLines.length, 2, 'classifyPixel and cs_refl_trace')
+  for (const line of [...finishLines, ...reflLines]) {
+    const polished = mirrors(line)
+    assert.equal(polished(13 | 128), false, `cloth is matte: ${line}`)
+    assert.equal(polished(12 | 128), true, `polished metal still mirrors: ${line}`)
+    assert.equal(polished(14 | 128), true)
+    assert.equal(polished(12), false)
+  }
+})
+
+test('wetLightSheen frame: the road keeps its own exactly, a wall draws the streak down itself', () => {
+  const code = uncommented(NIGHT_SURFACE_WGSL)
+  // Up-facing: the expressions every caller wrote out before.
+  assert.match(wgslBody(code, 'wetSheenBack'), /return reflect\(rd, select\(vec3f\(0\.0, 1\.0, 0\.0\), vec3f\(flat\.x, 0\.0, flat\.y\), abs\(n\.y\) < 0\.5\)\);/)
+  assert.match(wgslBody(code, 'wetSheenSide'), /return select\(normalize\(vec2f\(-rd\.z, rd\.x\) \+ vec2f\(0\.00001, 0\.0\)\), vec2f\(flat\.y, -flat\.x\), abs\(n\.y\) < 0\.5\);/)
+  for (const path of ['march-shade/lights.ts', 'lights.ts']) {
+    const src = pageSource(path)
+    assert.match(src, /let back = wetSheenBack\(rd, n\);\s*let side = wetSheenSide\(rd, n\);/, `${path} takes the frame from the face`)
+    assert.doesNotMatch(src, /reflect\(rd, vec3f\(0\.0, 1\.0, 0\.0\)\)/)
+  }
+  assert.match(pageSource('march-shade/lit-primary.ts'), /let wetSurf = max\(max\([^;]+trailWet\), surface\.wallWet\);/, 'a wet wall reaches the lamps')
+
+  const dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0)
+  const unit = (a) => a.map((x) => x / Math.hypot(...a))
+  const reflect = (d, n) => d.map((x, i) => x - 2 * dot(d, n) * n[i])
+  const frame = (rd, n) => {
+    const len = 1 / Math.sqrt(Math.max(n[0] ** 2 + n[2] ** 2, 1e-6))
+    const flat = [n[0] * len, n[2] * len]
+    const wall = Math.abs(n[1]) < 0.5
+    return { back: reflect(rd, wall ? [flat[0], 0, flat[1]] : [0, 1, 0]), side: wall ? [flat[1], -flat[0]] : unit([-rd[2] + 0.00001, rd[0]]) }
+  }
+  // The shader's own lobe, with its two dots worked out here.
+  const lobe = new Function('across', 'offLen2', 'ndh', 'wet', 'mix', 'exp', 'max', wgslBody(code, 'wetLightSheen')
+    .replace('let off = back - L;', '').replace('let across = dot(off.xz, side);', '').replace('dot(off, off)', 'offLen2').replace(/\blet\b/g, 'const'))
+  const sheen = ({ back, side }, L, wet) => {
+    const off = back.map((x, i) => x - L[i])
+    return lobe(off[0] * side[0] + off[2] * side[1], dot(off, off), 0.9, wet, (a, b, t) => a + (b - a) * t, Math.exp, Math.max)
+  }
+
+  // A wall looked at squarely and one at a slant: a lamp off the mirrored look by the same angle, up the wall or along it.
+  for (const n of [[0, 0, 1], [1, 0, 0], unit([1, 0, 1]), unit([0.6, 0.2, -0.8])]) {
+    const flat = unit([n[0], 0, n[2]]), tangent = [flat[2], 0, -flat[0]]
+    const rd = unit(flat.map((x, i) => -x + 0.35 * tangent[i] + (i === 1 ? -0.1 : 0)))
+    const f = frame(rd, n)
+    assert.ok(Math.abs(Math.hypot(...f.side) - 1) < 1e-9 && Math.abs(f.side[0] * flat[0] + f.side[1] * flat[2]) < 1e-9, 'side runs level along the wall')
+    assert.ok(dot(f.back, flat) > 0, 'the mirrored look leaves the wall')
+    const at = (axis, by) => sheen(f, unit(f.back.map((x, i) => x + axis[i] * by)), 0.7)
+    const down = Math.min(at([0, 1, 0], 0.25), at([0, 1, 0], -0.25)), along = Math.max(at(tangent, 0.25), at(tangent, -0.25))
+    assert.ok(down > along * 8, `the streak runs down the wall (${down.toFixed(4)} vs ${along.toFixed(4)})`)
+    assert.equal(sheen(f, f.back, 0), 0, 'nothing on a dry wall')
+  }
+  // The road's streak still runs toward the eye.
+  const rd = unit([0.1, -0.3, 1]), road = frame(rd, [0, 1, 0])
+  const toward = sheen(road, unit([road.back[0], road.back[1] + 0.2, road.back[2]]), 0.9)
+  const across = sheen(road, unit([road.back[0] + 0.2, road.back[1], road.back[2]]), 0.9)
+  assert.ok(toward > across * 8)
 })
 
 test('Naga validates march-shade (surveyedWalls=true/false, FAST_SHADE/USE_LAYERED_ASPHALT), march-refl, and car-reflections WGSL', (t) => {
