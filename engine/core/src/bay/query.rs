@@ -3368,9 +3368,9 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
 
 pub(super) fn tree_cell(tree: &TreeWhat, c: &Column, x: i32, z: i32, mid: i32, size: i32) -> Kind {
     // Where the page draws the stem, its cells hold what is under it: the raised sidewalk, or air.
-    let wood = |colour: u8| {
+    let wood = |bark: Kind| {
         if !trees::omit_trunks(size) {
-            kind(WOOD, colour)
+            bark
         } else if size == 1 && mid <= c.g + c.kerb {
             c.ground
         } else {
@@ -3385,7 +3385,7 @@ pub(super) fn tree_cell(tree: &TreeWhat, c: &Column, x: i32, z: i32, mid: i32, s
             };
             let grounded_bush = trunk.is_none() && *foot == c.g + 1;
             if trunk.is_some_and(|[a, b]| mid >= a && mid <= b) {
-                wood(colour(2, 9))
+                wood(kind(WOOD, colour(2, 9)))
             } else if size == 1 && mid <= c.g + c.kerb {
                 c.ground
             } else if mid < *foot || mid > *top {
@@ -3426,7 +3426,7 @@ pub(super) fn tree_cell(tree: &TreeWhat, c: &Column, x: i32, z: i32, mid: i32, s
                 } else {
                     // Scars from shed leaf bases wrap the stem in broken bands.
                     let band = (mid - palm.base_g + (hash(x, z, 14) & 1) as i32) & 3;
-                    wood(if band == 0 { colour(2, 9) } else { colour(3, 9) })
+                    wood(kind(WOOD, if band == 0 { colour(2, 9) } else { colour(3, 9) }))
                 }
             } else if size == 1 && mid <= c.g + c.kerb {
                 c.ground
