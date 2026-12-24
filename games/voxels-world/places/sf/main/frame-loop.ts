@@ -1211,8 +1211,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         sampled.giCarried = sceneOut.giCarried
         // The pace phase comes between two of the clock's own (probe on only); they keep their order.
         if (timedPace) clock.paceTurn = false
-        // (Phases 1 and 2 time the light's volumes: on a frame that carried them there was nothing to time, and they are tried again.)
-        else { if (!(sceneOut.giCarried && (timedPhase === 1 || timedPhase === 2))) clock.phase = sceneOut.giRan ? ((clock.phase + 1) & 3) : 0; clock.paceTurn = paceOn() }
+        // (Phases 1 and 2 time the light's volumes. A frame that carried them has nothing to time, and the phase goes on all the
+        // same: kept, it could meet such a frame every time and leave the others without their turn.)
+        else { clock.phase = sceneOut.giRan ? ((clock.phase + 1) & 3) : 0; clock.paceTurn = paceOn() }
         void readMappedTimestampBuffer(gpuTimes.readbackOptions)
         overlayParts.end('gpuTimes')
       }

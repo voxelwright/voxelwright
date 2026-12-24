@@ -767,7 +767,7 @@ check('a frame that is timed carries the light like any other: the clock waits f
 })
 check('fog made for one view is not shown over a turned one (#2590)', () => {
   const held = createHeldView(), cells = [160, 90, 64], tanHalf = 0.6
-  const look = (yaw, at = 0, roll = 0) => ({ eye: [at, 17, 0], forward: [Math.sin(yaw), 0, -Math.cos(yaw)], right: [Math.cos(yaw) * Math.cos(roll), Math.sin(roll), Math.sin(yaw) * Math.cos(roll)], tanHalf })
+  const look = (yaw, on = 0, roll = 0, aside = 0) => ({ eye: [Math.sin(yaw) * on + Math.cos(yaw) * aside, 17, -Math.cos(yaw) * on + Math.sin(yaw) * aside], forward: [Math.sin(yaw), 0, -Math.cos(yaw)], right: [Math.cos(yaw) * Math.cos(roll), Math.sin(roll), Math.sin(yaw) * Math.cos(roll)], tanHalf })
   assert.equal(held.holds(look(0), 2.6, cells), false, 'none was made yet')
   held.keep(look(0.3))
   assert.equal(held.holds(look(0.3), 2.6, cells), true)
@@ -775,6 +775,8 @@ check('fog made for one view is not shown over a turned one (#2590)', () => {
   assert.equal(held.holds(look(0.32), 2.6, cells), false, 'a degree is not')
   assert.equal(held.holds(look(0.3, 0, 0.05), 2.6, cells), false, 'nor is a view that leans')
   assert.equal(held.holds(look(0.3, 5), 2.6, cells), true, 'half a metre on, at the wheel')
+  assert.equal(held.holds(look(0.3, 0, 0, 0.6), 2.6, cells), true, 'a sidestep')
+  assert.equal(held.holds(look(0.3, 0, 0, 5), 2.6, cells), false, 'half a metre to the side')
   assert.equal(held.holds(look(0.3, 400), 2.6, cells), false, 'a cut to another place')
   assert.equal(held.holds({ ...look(0.3), tanHalf: 0.5 }, 2.6, cells), false, 'another zoom')
 })

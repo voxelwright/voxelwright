@@ -55,6 +55,8 @@ export interface TurnedView {
 }
 /** Moved further than this between two frames (cells) the eye has been put somewhere else, and has not gone there. */
 const PUT = 10
+/** And moved this far to a side, what is near stands in other cells: 16 m/s across the view at 82 frames a second. */
+const ASIDE = 2
 export interface HeldView {
   /** The volume is made for this view. */
   keep(view: TurnedView): void
@@ -73,7 +75,10 @@ export function createHeldView(): HeldView {
     },
     holds(view, aspect, cells) {
       const half = tanHalf * Math.min(aspect / cells[0], 1 / cells[1])
-      return tanHalf > 0 && Math.abs(view.tanHalf - tanHalf) < half && off(view.forward, forward) < half && off(view.right, right) < half && off(view.eye, eye) < PUT
+      const x = view.eye[0] - eye[0], y = view.eye[1] - eye[1], z = view.eye[2] - eye[2]
+      const moved = Math.hypot(x, y, z), on = x * forward[0] + y * forward[1] + z * forward[2]
+      return tanHalf > 0 && Math.abs(view.tanHalf - tanHalf) < half && off(view.forward, forward) < half && off(view.right, right) < half
+        && moved < PUT && moved * moved - on * on < ASIDE * ASIDE
     },
   }
 }

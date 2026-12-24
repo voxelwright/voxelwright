@@ -1,7 +1,7 @@
 // The GPU's own times for a frame: the frame clock's readback, the cost of every pass where each is stamped
 // (gpu-frame-cost.ts), and the smoothed milliseconds the page, the governor and the telemetry read.
 import { createFrameCost, createGpuPassBreakdown, passesInOrder, type FrameCost, type GpuPassBreakdown } from '../../../../../engine/page/gpu-frame-cost.ts'
-import { paceClockWords } from '../../../../../engine/page/pace-probe.ts'
+import { PACE_CLOCK_PHASE, paceClockWords } from '../../../../../engine/page/pace-probe.ts'
 import type { SunRoomStats } from './local-ui.ts'
 
 import type { FrameLoopDeps, FrameTimestampClock } from './frame-loop-contract.ts'
@@ -54,7 +54,8 @@ export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone, onReadbac
   const onClockDone = () => { if (clock) clock.busy = false; onReadbackDone() }
   const onClockWords = (words: BigUint64Array) => {
     onReadbackSuccess?.()
-    if (sample.paceFrame) paceClockWords(sample.paceFrame, sample.phase, words)
+    // (Not the light's span of a frame that carried it: that would begin where another frame's did.)
+    if (sample.paceFrame && !(sample.giCarried && (sample.phase === 1 || sample.phase === PACE_CLOCK_PHASE))) paceClockWords(sample.paceFrame, sample.phase, words)
     const [a, b, c, d, e, f, g0, g1, t0, t1, cl0, cl1, ds0, ds1, vc0, vc1, ff0, ff1] = words
     // What a tile of the sun's maps took, from the first of this frame's beginning to the last one's end (a query
     // nothing wrote keeps what it last read: counted only where tiles were drawn). Held to what a tile can be, so
@@ -69,7 +70,7 @@ export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone, onReadbac
       if (sample.volCloudsRan) { if (vc1 > vc0) { const ms = Number(vc1 - vc0) / 1e6; volCloudsMs = volCloudsMs ? volCloudsMs + (ms - volCloudsMs) * 0.2 : ms } } else { volCloudsMs = 0 }
       if (sample.fogCarried) { /* as last measured */ } else if (sample.froxelFogRan) { if (ff1 > ff0) { const ms = Number(ff1 - ff0) / 1e6; froxelFogMs = froxelFogMs ? froxelFogMs + (ms - froxelFogMs) * 0.2 : ms } } else { froxelFogMs = 0 }
     } else if (sample.giCarried && sample.phase < 3) {
-      // (As last measured: the phase is asked for again, frame-loop.ts.)
+      // (As last measured: the phase's next turn may meet a frame that makes them.)
     } else if (sample.phase === 1) {
       if (sample.giRan) { if (g1 > g0) { const ms = Number(g1 - g0) / 1e6; sceneRenderer.giMs = sceneRenderer.giMs ? sceneRenderer.giMs + (ms - sceneRenderer.giMs) * 0.2 : ms } } else { sceneRenderer.giMs = 0 }
     } else if (sample.phase === 2) {
