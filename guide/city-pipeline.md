@@ -180,6 +180,35 @@ Solved cameras are often a metre or more out. A view with sky where the outline 
 
 `score_photo_vs_render` compares a photograph with a render of the same camera: edges, CIELAB colour, contrast and roofline. `rank_weaknesses` puts the worst fronts first. For a real photograph, pass the view's `slip_px` so that the camera's error is taken out before the edges are compared. The score is good for ranking many fronts. A single edge number is weak evidence, because two photographs of one wall overlap only slightly more than two of different buildings.
 
+### Asking a local model about the views
+
+`engine/bay/house_observe.py` (#2580) has a vision model on this machine fill in one form for each rectified crop: floors, ground floor, bays, roof edge, windows, wall material, trim, and the things fixed to the front. The words for those last ones are the core's own fitting kinds (`Sort` in `engine/core/src/fittings.rs`). Anything that is not exactly the form is refused: prose, an extra field, an unknown word, unsorted window columns, or a flat wall with two bays.
+
+```sh
+$PY engine/bay/house_observe.py --views-manifest ~/.village/ws4/views/clay_powell/views-manifest.json \
+  --out ~/.village/ws4/priors/observations/clay_powell --backend mock
+```
+
+A field is kept only where two views see it and agree, with window columns within 8% of the front's width. Otherwise it is left out, by itself, with a reason: `no_view`, `single_view`, `schema_invalid`, `doubtful_pose`, `occluded`, `unseen`, `height_mismatch` or `disagreed`. A `doubtful` view counts for nothing. `height_mismatch` is a floor count that does not fit under the measured eave.
+
+The model's first answer is frozen under the digests of the crop, the model, the prompt and the schema, so a rerun gives the same bytes and asks nothing twice. `--limit` caps how many buildings a run asks about, `--resume` goes on from there, and `--shard 0/4` takes a fixed quarter of the buildings.
+
+`--backend mock` invents answers to test the plumbing. `vllm` and `transformers` run Qwen3-VL-8B-Instruct. They need a Python environment that has the runtime as well as `numpy`, `shapely` and `pillow` (`transformers` also needs `xgrammar`), and weights already on disk: the program never downloads them. Neither has run on a GPU yet. Queue such a run through `engine/heavy.mjs`.
+
+### Rules for buildings without a photograph
+
+`engine/bay/house_priors.py` (#2580) gives every building a ground floor, bay, roof edge, window type, wall material and fittings from its records alone, each with the statement behind it.
+
+```sh
+$PY engine/bay/house_priors.py --manifest ~/.village/ws4/census/pilot-manifest.json --out ~/.village/ws4/priors/priors-pilot.json
+```
+
+A year that is missing or 1900 is replaced by the neighbourhood's usual period and marked uncertain. Records of a parcel with several buildings are not used, because they may describe another of them.
+
+With `--observations`, it also counts what the photographs show for buildings with similar records. A count replaces the prior only when at least five buildings stand behind it and 60% agree, with one dissenter added. The fit stops if a building of `noe_holdout` reaches it, or if the observations came from the mock.
+
+`--truth` takes hand labels of the held-out block and compares the learned rules with the priors on the same fronts. An abstention counts as a front that was not answered correctly. The learned rules go on only if they get ground floor, bay and windows all right on at least 10 percentage points more fronts than the priors, over 12 fronts or more.
+
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.

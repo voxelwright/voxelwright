@@ -693,6 +693,8 @@
     "engine/bay/ground_stage.py": "lines:^def |add_argument\\(|sf-street-widths",
     "engine/bay/house_census.py": "lines:^def census|^SPLITS|^HELD_OUT|^DEFAULTS|^    \"(radius_m|pass_gap_s|per_neighbourhood|holdout_margin_m)|add_argument\\(",
     "engine/bay/house_views.py": "lines:^def (score_photo_vs_render|rank_weaknesses|engine_query|check_isolated)|^EYE|^SLIP|^SKY_IN_WALL|^REASONS|^VIEWS|^    \"(min_visible|min_width_px|baseline_m|angle_deg|near_m|far_m|min_cos)|add_argument\\(",
+    "engine/bay/house_observe.py": "lines:^(SOCKETS|OBSERVATION_SCHEMA|AGREE|STOREY_M|REASONS|MODEL|MAX_TOKENS) =|^def (check_observation|parse_observation|fuse_observations|in_shard)|^class |add_argument\\(",
+    "engine/bay/house_priors.py": "lines:^(AXES|JOINT|FITTING|HOLDOUT|MIN_SUPPORT|MIN_SHARE|GAIN_PP|CONTEXTS)\\b|^def (features|predict_prior|refuse_holdout|fit_rule_predictor|predict_rules|evaluate_holdout|read_observations)|add_argument\\(",
     "engine/bay/street_surface.py": "lines:^[A-Z][A-Z, ]+ = |^class |^def |^    def ",
     "engine/bay/street_width.py": "lines:^[A-Z]+ = |^def |raw/city",
     "engine/sf/release.py": "lines:cli.add_argument|from panel_gate import check|panel-floors.json",
