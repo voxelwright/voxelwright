@@ -12,7 +12,7 @@ globalThis.location ??= { search: '', href: 'http://localhost/' }
 
 const { createSignLight, boardLight, BLADE_LIGHTS } = await import('../page/sign-light.ts')
 const { shopJoinery, neonPick, RUN_FLOATS } = await import('../page/shop-joinery.ts')
-const { createLocalLights } = await import('../page/lights.ts')
+const { createLocalLights, LIGHTS_BYTES, MAX_SIGN_FACES } = await import('../page/lights.ts')
 
 let n = 0
 const ok = (what, fn) => { fn(); n++; console.log(`ok - ${what}`) }
@@ -140,6 +140,46 @@ ok('only the pass that showed the signs takes them down', () => {
   assert.equal(light.count, 1)
   light.drop(street)
   assert.equal(light.count, 0)
+})
+
+ok('the wet road is handed the face of every sign that lights it, where it hangs and in its colour', () => {
+  const faces = (light, over = {}) => { const s = sink({ faces: [], addSignFace(...a) { this.faces.push(a) }, ...over }); light.lights(s); return s }
+  const seed = Array.from({ length: 200 }, (_, i) => 4 + 7 * i).find((s) => Math.trunc(neonPick(s) / 5) === 4)
+  const hung = createSignLight(), panels = front(seed); hung.show({}, [], panels)
+  const near = faces(hung, { eyeX: 521_000, eyeY: 130, eyeZ: 668_100 })
+  assert.equal(near.faces.length, 1)
+  const [x, y, z, ux, uz, wide, high, r, g, b, nx, nz] = near.faces[0]
+  assert.deepEqual([ux, uz, wide, high, nx, nz], [0, 1, 4.5, 9.5, 0, 0], 'a blade stands out from its wall, 90 cm by 190, and is seen from both sides')
+  assert.ok(Math.abs(x - 521_000) < 25 && y > 140 && y < 155 && z > 668_005 && z < 668_015, `where it hangs: ${[x, y, z]}`)
+  const [R, G, B] = BLADE_LIGHTS[4]
+  assert.ok(Math.abs(r / b - R / B) < 1e-6 && Math.abs(g / b - G / B) < 1e-6 && b > 1, `violet: ${[r, g, b]}`)
+  const wall = createSignLight(); wall.show({}, [board([0, 134, 0])])
+  assert.deepEqual(faces(wall).faces[0].slice(0, 7).concat(faces(wall).faces[0].slice(10)), [0, 134, 0, 1, 0, 30, 3, 0, 1], 'a board lies on its wall and looks out from it')
+  const many = createSignLight(); many.show({}, Array.from({ length: 60 }, (_, i) => board([i * 12 - 360, 134, 300])))
+  const all = faces(many); assert.ok(all.faces.length <= MAX_SIGN_FACES && all.faces.length === all.spots.length, 'as many as light the road, and no more than the road has room for')
+  assert.equal(faces(hung, { dark: 0 }).faces.length, 0, 'none by day')
+})
+
+ok('the faces reach the shader, on a wet street only, and are gone the frame after', () => {
+  const put = (wet, n) => {
+    const at = got.length, L = lights
+    L.beginFrame(view, 520_960, 0, 667_968, 'high', 1, wet)
+    for (let i = 0; i < n; i++) L.addSignFace(521_000, 148, 668_010, 0, 1, 4.5, 9.5, 1.5, 0.5, 2.4)
+    L.finishFrame()
+    return got.slice(at).filter((w) => w.offset === 0).at(-1)
+  }
+  const got = []
+  const device = new Proxy({}, { get: (_, k) => k === 'queue' ? { writeBuffer: (_b, offset, data, from = 0, size) => got.push({ offset, bytes: (ArrayBuffer.isView(data) ? data.buffer : data).slice(from, from + size) }) } : k === 'createBuffer' ? (d) => ({ ...d, destroy() {} }) : () => ({}) })
+  const lights = createLocalLights(device), view = { eye: [521_000, 130, 668_100], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }
+  const count = (w) => new Uint32Array(w.bytes)[6] >>> 8
+  const wet = put(1, 2)
+  assert.equal(count(wet), 2)
+  assert.ok(wet.bytes.byteLength <= LIGHTS_BYTES && LIGHTS_BYTES <= 16384, `one uniform of 16 KiB: ${LIGHTS_BYTES}`)
+  const f = new Float32Array(wet.bytes), i = f.findIndex((v, k) => v === 40 && f[k + 1] === 148 && f[k + 2] === 42)
+  assert.ok(i > 0, 'relative to the anchor'); assert.deepEqual([...f.slice(i + 3, i + 8)], [4.5, 0, 1, 9.5, 0])
+  assert.equal(count(put(1, 0)), 0, 'none left once the signs are gone')
+  assert.equal(put(0, 2) === undefined ? 0 : count(put(0, 2)), 0, 'a dry street mirrors nothing')
+  assert.equal(count(put(1, 60)), MAX_SIGN_FACES)
 })
 
 // (That the game's frame asks for them: games/voxels-world/test/sign-light-frame.mjs.)

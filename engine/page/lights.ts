@@ -75,7 +75,12 @@ const WASHED_FADE_MS = 300
 // direct light pools. The whole uniform still fits within 16 KiB.
 const LAMP_GRID = HEADER_FLOATS + CELLS_U32 + MAX_LOCAL_LIGHTS * LIGHT_FLOATS
 const BUCKETS = LAMP_GRID + 8 // origin, inverse cell size, tint and height bounds
-const HEADS = BUCKETS + GRID_DIM * GRID_DIM
+// The faces of the lit signs, for the wet road's mirror (lamp-reflections.ts `wetLitSigns`): drawn after the march, so its
+// trace never meets them. How many there are stands in `info.z`, from bit 8.
+const FACES = BUCKETS + GRID_DIM * GRID_DIM
+const FACE_FLOATS = 12
+export const MAX_SIGN_FACES = 24
+const HEADS = FACES + MAX_SIGN_FACES * FACE_FLOATS
 const MAX_HEADS = 512
 export const LIGHTS_BYTES = (HEADS + MAX_HEADS * 4) * 4
 
@@ -151,6 +156,14 @@ export interface LocalLightSink {
     priority: number, kind?: LightKind,
     /** A saturated light that means to light the street (a neon sign): keep its strength and reach. */
     keepHue?: boolean,
+  ): void
+  /**
+   * The face of a lit sign, for the wet road to mirror (#2504): its middle, the way it is wide (level, unit), its half width
+   * and half height (cells), its light as one sees it, and the way it looks (level; none for a blade, seen from both sides).
+   */
+  addSignFace?(
+    px: number, py: number, pz: number, ux: number, uz: number, halfWide: number, halfHigh: number,
+    cr: number, cg: number, cb: number, nx?: number, nz?: number,
   ): void
   /** Emits headlights (low/high, twin on High), taillights/brakes, reverse, hazards, and boost glow for one vehicle. */
   addVehicle(
@@ -265,10 +278,15 @@ struct LocalLight {
   // x: 1 / (dHalf * dHalf), y: beam focus (0 smooth, 1 shaped dual-lobe headlight), z: shadowable (1 yes), w: specular boost
   shape: vec4f,
 }
+struct SignFace {
+  at: vec4f, // xyz anchor-relative middle, w half width
+  way: vec4f, // xy the unit way it is wide (x, z), z half height, w the side it is seen from (0 both)
+  rgb: vec4f,
+}
 struct LocalLights {
   // xy: XZ origin of the 8x8 spatial grid (anchor-relative cells); z: 1 / gridCellSize; w: wet (0..1)
   grid: vec4f,
-  // x: active light count; y: quality (0=low, 1=medium, 2=high); z: flags (bit 0 = occlusion); w: mesh lens count
+  // x: active light count; y: quality (0=low, 1=medium, 2=high); z: flags (bit 0 = occlusion, from bit 8 the sign faces); w: mesh lens count
   info: vec4u,
   // 8x8 spatial grid of 64-bit masks (two cells packed per vec4u -> 32 vec4u)
   cells: array<vec4u, 32>,
@@ -276,6 +294,7 @@ struct LocalLights {
   lampGrid: vec4f, // origin XZ, inverse cell size, lowest lens Y
   lampTint: vec4f, // radiance RGB, highest lens Y
   lampBuckets: array<vec4u, 16>,
+  signFaces: array<SignFace, ${MAX_SIGN_FACES}>,
   lampHeads: array<vec4f, ${MAX_HEADS}>, // xyz anchor-relative, w previous head in bucket (1 based)
 }
 `
@@ -468,9 +487,11 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   const u32 = new Uint32Array(raw)
   let headCount = 0
   const lampInvCell = GRID_DIM / (2 * CLUSTER_REACH)
+  let faceCount = 0
   const writeLights = (words: number) => {
+    u32[6] = u32[6] & 1 | faceCount << 8
     u32[7] = headCount
-    device.queue.writeBuffer(buffer, 0, raw, 0, (headCount ? HEADS + headCount * 4 : words) * 4)
+    device.queue.writeBuffer(buffer, 0, raw, 0, (headCount ? HEADS + headCount * 4 : faceCount ? FACES + faceCount * FACE_FLOATS : words) * 4)
   }
 
   // Flat candidate storage reused every frame.
@@ -682,7 +703,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   }
 
   const clearUniform = () => {
-    if (activeCount === 0 && stats.total === 0 && !headCount && !u32[7]) return
+    if (activeCount === 0 && stats.total === 0 && !headCount && !u32[7] && !faceCount && !(u32[6] >>> 8)) return
     activeCount = 0
     stats.total = 0; stats.car = 0; stats.street = 0; stats.extra = 0
     u32[4] = 0
@@ -691,6 +712,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
 
   const clear = () => {
     headCount = 0
+    faceCount = 0
     emittedCount = 0
     clearUniform()
     clCandCount = 0
@@ -823,6 +845,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       washedAt = now
       othersLit = false
       headCount = 0
+      faceCount = 0
       // Brake, hazard, flame & high-energy lights remain visible in daylight (0.48x), full strength at dusk/night.
       frameDayScale = 0.48 + 0.52 * Math.min(1, dark * 1.4)
       stats.quality = quality
@@ -893,6 +916,14 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         // (The clusters keep no gloss of a light's own: a dull one's is what its focus, which it has none of, is under 0.)
         pushCluster(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus === 0 && spec < DULL ? spec - 1 : focus, shadow, score, kind)
       }
+    },
+    addSignFace(px, py, pz, ux, uz, halfWide, halfHigh, cr, cg, cb, nx = 0, nz = 0) {
+      // A dry street mirrors nothing.
+      if (frameWet <= 0.01 || faceCount >= MAX_SIGN_FACES) return
+      const at = FACES + faceCount++ * FACE_FLOATS
+      f32[at] = px - frameAncX; f32[at + 1] = py - frameAncY; f32[at + 2] = pz - frameAncZ; f32[at + 3] = halfWide
+      f32[at + 4] = ux; f32[at + 5] = uz; f32[at + 6] = halfHigh; f32[at + 7] = Math.sign(nz * ux - nx * uz)
+      f32[at + 8] = cr; f32[at + 9] = cg; f32[at + 10] = cb; f32[at + 11] = 0
     },
     addVehicle(
       bx, by, bz,
@@ -1297,7 +1328,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       f32[3] = frameWet
       u32[4] = n
       u32[5] = QUALITY_LEVEL[frameQuality]
-      u32[6] = frameQuality === 'high' ? 1 : 0
+      u32[6] = frameQuality === 'high' ? 1 : 0 // (and the sign faces, writeLights)
 
       // Clear 8x8 spatial tile 64-bit masks.
       u32.fill(0, HEADER_FLOATS, HEADER_FLOATS + CELLS_U32)
