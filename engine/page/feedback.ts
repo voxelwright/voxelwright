@@ -1215,6 +1215,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   let urgentAvailable = false
   let urgentNow = false
   let capabilitiesChecked = false
+  let capabilitiesInFlight = false
   syncThumbSummary()
 
   const syncUrgentBtn = () => {
@@ -1223,18 +1224,23 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     urgentBtn.setAttribute('aria-pressed', urgentAvailable && urgentNow ? 'true' : 'false')
   }
 
-  // Lazily check owner Cloudflare Access webhook capability on first F8 open (zero Worker requests on normal visits).
+  // Lazily check owner Cloudflare Access webhook capability on F8 open (zero Worker requests on normal visits).
+  // Retries on transient network failure instead of permanently hiding the toggle until reload.
   const checkCapabilitiesOnce = () => {
-    if (capabilitiesChecked) return
+    if (capabilitiesChecked || capabilitiesInFlight) return
     const ep = o.recorder.feedbackEndpoint
     if (!ep || typeof fetch !== 'function') {
       capabilitiesChecked = true
       return
     }
-    capabilitiesChecked = true
+    capabilitiesInFlight = true
     const capUrl = `${ep.replace(/\/+$/, '')}/capabilities`
     void fetch(capUrl, { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } })
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        if (!res.ok) return null
+        capabilitiesChecked = true
+        return res.json()
+      })
       .then((data: unknown) => {
         if (!data || typeof data !== 'object') return
         const rec = data as { owner?: unknown; urgentWebhook?: unknown }
@@ -1244,7 +1250,10 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
         }
       })
       .catch(() => {
-        // Non-fatal: public visitors or offline sessions simply keep the owner toggle hidden.
+        // Transient network error: leave capabilitiesChecked = false so a later F8 open retries.
+      })
+      .finally(() => {
+        capabilitiesInFlight = false
       })
   }
 
@@ -1596,20 +1605,25 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
 
     const effectiveCat = selectedCat || (pin ? 'spot' : '')
     const effectiveMsg = rawMsg || labelForCat(effectiveCat) || 'Pinned spot'
+    const wantUrgent = Boolean(urgentAvailable && urgentNow)
     const payload: FeedbackPayload = {
       ...frozen,
       feedback: {
         message: effectiveMsg.slice(0, 2000),
         ...(effectiveCat ? { category: effectiveCat } : {}),
         ...(pin ? { pin } : {}),
-        ...(urgentAvailable && urgentNow ? { urgent: true } : {}),
+        ...(wantUrgent ? { urgent: true } : {}),
       },
     }
     try {
       const res = await o.recorder.submitFeedback(payload)
       if (res.sent) {
         close({ discardDraft: true })
-        const urgentNote = res.urgent ? ' · Agent notified' : ''
+        const urgentNote = res.urgent
+          ? ' · Urgent triage requested'
+          : wantUrgent
+            ? ' · Saved (urgent skipped — sign in to Access again)'
+            : ''
         o.hud.notice(`Feedback saved${res.id ? ` (${res.id})` : ''}${urgentNote}`, 4500)
         return
       }

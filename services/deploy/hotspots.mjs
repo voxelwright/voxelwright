@@ -14,6 +14,12 @@ import { VALID_HOTSPOT_STATUSES } from './feedback-store.mjs'
 
 export const DEFAULT_FEEDBACK_D1_ID = '3b394a2f-5733-4822-bc01-3be5bfc7e57d'
 export const DEFAULT_ADMIN_API_URL = 'https://voxels.world/api/admin/hotspots'
+export const DEV_ADMIN_API_URL = 'https://dev.voxels.world/api/admin/hotspots'
+export const CF_D1_MAX_BUFFER_BYTES = 64 * 1024 * 1024
+
+export function adminApiUrlForTarget(target = 'prod') {
+  return target === 'dev' ? DEV_ADMIN_API_URL : DEFAULT_ADMIN_API_URL
+}
 
 const DEPLOY_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(DEPLOY_DIR, '../..')
@@ -150,7 +156,7 @@ export function runCfD1Query(dbId, sql, params = [], { exec = execFileSync } = {
   const out = exec(
     'npx',
     ['--prefix', DEPLOY_DIR, 'cf', '-q', 'd1', 'query', dbId, '--body', body],
-    { cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: CF_D1_MAX_BUFFER_BYTES, stdio: ['ignore', 'pipe', 'pipe'] },
   )
   return parseCfD1Json(out)[0].results ?? []
 }
@@ -269,13 +275,16 @@ async function main() {
     return
   }
 
+  const target = typeof flags.target === 'string' ? flags.target.trim().toLowerCase() : ''
   const dbId = String(
     flags.db ||
-    (typeof flags.target === 'string' ? feedbackDbFor(flags.target).id : '') ||
+    (target ? feedbackDbFor(target).id : '') ||
     process.env.FEEDBACK_D1_ID ||
     DEFAULT_FEEDBACK_D1_ID,
   )
-  const apiUrl = typeof flags.api === 'string' ? flags.api : null
+  const apiUrl = typeof flags.api === 'string'
+    ? flags.api
+    : (target && hasApiCredentials(process.env) ? adminApiUrlForTarget(target) : null)
 
   if (command === 'list') {
     const { hotspots } = await fetchHotspots({

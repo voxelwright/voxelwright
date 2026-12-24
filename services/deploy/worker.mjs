@@ -15,7 +15,7 @@
 // The site's security headers (#81) live here once: assemble.mjs writes them into dist-world/_headers for the static
 // assets, with the page's inline scripts' hashes in the CSP, and every answer below carries them too.
 import { hasUnsafePath, parseCookies, verifyAccessJwt } from './access.mjs'
-import { ingestFeedback, queryAdminHotspots, updateHotspotStatus } from './feedback-store.mjs'
+import { ingestFeedback, isUrgentWebhookConfigured, queryAdminHotspots, updateHotspotStatus } from './feedback-store.mjs'
 import { takesBrotli } from './encoding.mjs'
 import { orNotFoundPage } from './not-found.mjs'
 
@@ -138,7 +138,7 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
             ? await verifyAccessJwt(token, env, { fetchImpl: fetcher, nowSec: nowSec(), allowServiceToken: false })
             : { ok: false }
           const owner = Boolean(verified.ok && verified.kind === 'user')
-          const urgentWebhook = Boolean(owner && String(env?.TRIAGE_WEBHOOK_URL || '').trim())
+          const urgentWebhook = Boolean(owner && isUrgentWebhookConfigured(env))
           return jsonAnswer({ ok: true, owner, urgentWebhook }, 200, { 'X-Robots-Tag': 'noindex' })
         }
         if (url.pathname === '/api/feedback') {
@@ -149,13 +149,14 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
             return jsonAnswer({ error: 'Cross-origin feedback submission rejected' }, 403)
           }
           const token = request.headers.get('Cf-Access-Jwt-Assertion') || parseCookies(request.headers.get('Cookie')).CF_Authorization || ''
-          let ownerVerified = false
-          if (token) {
-            const verified = await verifyAccessJwt(token, env, { fetchImpl: fetcher, nowSec: nowSec(), allowServiceToken: false })
-            ownerVerified = Boolean(verified.ok && verified.kind === 'user')
-          }
+          const verifyOwner = token
+            ? async () => {
+              const verified = await verifyAccessJwt(token, env, { fetchImpl: fetcher, nowSec: nowSec(), allowServiceToken: false })
+              return Boolean(verified.ok && verified.kind === 'user')
+            }
+            : null
           const target = url.hostname === 'dev.voxels.world' ? 'dev' : 'prod'
-          const result = await ingestFeedback(request, env, { ctx, fetchImpl: fetcher, ownerVerified, target })
+          const result = await ingestFeedback(request, env, { ctx, fetchImpl: fetcher, verifyOwner, target })
           return jsonAnswer(result.body, result.status, result.headers)
         }
         if (url.pathname === '/api/admin/hotspots') {

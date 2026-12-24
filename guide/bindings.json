@@ -11,9 +11,9 @@
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS) ="
   },
   ".agents/skills/report-triage/SKILL.md": {
-    "scripts/report-triage.mjs": "lines:^export const (DEFAULT_ACTIVE_SINCE|BURST_WINDOW_MS)|^export function (detectPromptInjection|classifyPriorityAndAutoMerge|clusterActiveReports|runIngest)",
-    "services/deploy/feedback-store.mjs": "lines:^export const FEEDBACK_WEBHOOK_|^export async function (signWebhookPayload|dispatchUrgentWebhook)",
-    "services/deploy/worker.mjs": "lines:/api/feedback/capabilities|ownerVerified"
+    "scripts/report-triage.mjs": "lines:^export const (DEFAULT_ACTIVE_SINCE|BURST_WINDOW_MS|INGEST_PAGE_SIZE|MAX_TRACE_UNZIP_BYTES)|^export function (detectPromptInjection|classifyPriorityAndAutoMerge|clusterActiveReports|evaluateCanMerge|withStateLock|runIngest)",
+    "services/deploy/feedback-store.mjs": "lines:^export const (FEEDBACK_WEBHOOK_|CLAIM_WEBHOOK_WINDOW_SQL|RELEASE_WEBHOOK_WINDOW_SQL)|^export (async )?function (isUrgentWebhookConfigured|signWebhookPayload|dispatchUrgentWebhook)",
+    "services/deploy/worker.mjs": "lines:/api/feedback/capabilities|verifyOwner"
   },
   ".agents/skills/blender-troubleshooting/SKILL.md": {
     ".agents/skills/blender-troubleshooting/references/sheen.md": "lines:^# ",

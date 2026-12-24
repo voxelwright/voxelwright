@@ -787,7 +787,7 @@ function compactPreviousCrash(raw) {
   return Object.keys(out).length ? out : undefined
 }
 
-export function buildBoundedContextJson(meta, spatial, anomalies, { urgent = false } = {}) {
+export function buildBoundedContextJson(meta, spatial, anomalies, { urgent = false, ownerVerified = false } = {}) {
   const pick = meta?.pick && typeof meta.pick === 'object'
     ? {
       cell: Array.isArray(meta.pick.cell) ? meta.pick.cell.slice(0, 3) : undefined,
@@ -833,6 +833,7 @@ export function buildBoundedContextJson(meta, spatial, anomalies, { urgent = fal
     ...(client ? { client } : {}),
     ...(summary ? { summary } : {}),
     ...(previousCrash ? { previousCrash } : {}),
+    ...(ownerVerified ? { ownerVerified: true } : {}),
     ...(urgent ? { urgent: true } : {}),
   }
 
@@ -855,6 +856,23 @@ export function buildBoundedContextJson(meta, spatial, anomalies, { urgent = fal
 
 const WEBHOOK_ENCODER = new TextEncoder()
 
+// Atomic claim: succeeds only when no row exists or the previous window has elapsed (#2556).
+export const CLAIM_WEBHOOK_WINDOW_SQL = `INSERT INTO feedback_triage_webhook (target, last_sent_at, last_report_id, burst_count)
+  VALUES (?, ?, ?, 1)
+  ON CONFLICT(target) DO UPDATE SET
+    last_sent_at = excluded.last_sent_at,
+    last_report_id = excluded.last_report_id,
+    burst_count = 1
+  WHERE feedback_triage_webhook.last_sent_at <= ?
+  RETURNING last_sent_at`
+export const RELEASE_WEBHOOK_WINDOW_SQL = `DELETE FROM feedback_triage_webhook WHERE target = ? AND last_report_id = ?`
+export const BUMP_WEBHOOK_BURST_SQL = `UPDATE feedback_triage_webhook SET last_report_id = ?, burst_count = burst_count + 1 WHERE target = ? RETURNING burst_count`
+
+/** True only when both webhook URL and HMAC signing secret are configured (never sends unsigned webhooks). */
+export function isUrgentWebhookConfigured(env) {
+  return Boolean(String(env?.TRIAGE_WEBHOOK_URL || '').trim() && String(env?.TRIAGE_WEBHOOK_SECRET || '').trim())
+}
+
 /** Computes `sha256=<hex>` HMAC signature for an urgent triage webhook payload. */
 export async function signWebhookPayload(secret, rawBody) {
   const key = await crypto.subtle.importKey(
@@ -872,7 +890,8 @@ export async function signWebhookPayload(secret, rawBody) {
 
 /**
  * Dispatches a signed, untrusted-text-free urgent triage webhook for an owner-authenticated report.
- * Coalesces rapid play-session bursts via a D1 debounce window so bursts trigger one clean triage pass.
+ * Claims a per-target D1 debounce window atomically and releases the claim on delivery failure so the next
+ * urgent report can retry immediately instead of being dropped inside a stale window.
  */
 export async function dispatchUrgentWebhook({
   db,
@@ -885,40 +904,28 @@ export async function dispatchUrgentWebhook({
   createdAt,
   fetchImpl = fetch,
 }) {
-  const webhookUrl = String(env?.TRIAGE_WEBHOOK_URL || '').trim()
-  if (!webhookUrl) return { dispatched: false, reason: 'unconfigured' }
+  if (!isUrgentWebhookConfigured(env)) return { dispatched: false, reason: 'unconfigured' }
+  const webhookUrl = String(env.TRIAGE_WEBHOOK_URL).trim()
+  const secret = String(env.TRIAGE_WEBHOOK_SECRET).trim()
 
   const rawDebounce = Number(env?.TRIAGE_WEBHOOK_DEBOUNCE_MS)
   const debounceMs = Number.isFinite(rawDebounce) && rawDebounce >= 0 ? rawDebounce : FEEDBACK_WEBHOOK_DEBOUNCE_MS
   const nowMs = Date.parse(createdAt) || Date.now()
+  const cutoffIso = new Date(nowMs - debounceMs).toISOString()
   const safeTarget = target === 'dev' ? 'dev' : 'prod'
+  let claimedWindow = false
 
   if (db && debounceMs > 0) {
     try {
-      const existing = await withSchema(db, () =>
-        db.prepare('SELECT last_sent_at, burst_count FROM feedback_triage_webhook WHERE target = ?').bind(safeTarget).all(),
+      const claimed = await withSchema(db, () =>
+        db.prepare(CLAIM_WEBHOOK_WINDOW_SQL).bind(safeTarget, createdAt, reportId, cutoffIso).all(),
       )
-      const prev = existing?.results?.[0]
-      const prevMs = prev?.last_sent_at ? Date.parse(prev.last_sent_at) : NaN
-      if (Number.isFinite(prevMs) && nowMs - prevMs < debounceMs) {
-        const nextBurst = (Number(prev.burst_count) || 1) + 1
-        await db
-          .prepare('UPDATE feedback_triage_webhook SET last_report_id = ?, burst_count = ? WHERE target = ?')
-          .bind(reportId, nextBurst, safeTarget)
-          .run()
-        return { dispatched: false, debounced: true, burstCount: nextBurst }
+      if (!claimed?.results?.length) {
+        const bumped = await db.prepare(BUMP_WEBHOOK_BURST_SQL).bind(reportId, safeTarget).all()
+        const burstCount = Number(bumped?.results?.[0]?.burst_count) || 2
+        return { dispatched: false, debounced: true, burstCount }
       }
-      await db
-        .prepare(
-          `INSERT INTO feedback_triage_webhook (target, last_sent_at, last_report_id, burst_count)
-           VALUES (?, ?, ?, 1)
-           ON CONFLICT(target) DO UPDATE SET
-             last_sent_at = excluded.last_sent_at,
-             last_report_id = excluded.last_report_id,
-             burst_count = 1`,
-        )
-        .bind(safeTarget, createdAt, reportId)
-        .run()
+      claimedWindow = true
     } catch {
       // Never block urgent owner webhook dispatch on debounce bookkeeping errors.
     }
@@ -935,10 +942,9 @@ export async function dispatchUrgentWebhook({
     createdAt,
   })
 
-  const headers = { 'Content-Type': 'application/json' }
-  const secret = String(env?.TRIAGE_WEBHOOK_SECRET || '').trim()
-  if (secret) {
-    headers['X-Voxelwright-Signature'] = await signWebhookPayload(secret, payload)
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Voxelwright-Signature': await signWebhookPayload(secret, payload),
   }
 
   const ac = new AbortController()
@@ -950,8 +956,14 @@ export async function dispatchUrgentWebhook({
       body: payload,
       signal: ac.signal,
     })
+    if (!res.ok && claimedWindow && db) {
+      await db.prepare(RELEASE_WEBHOOK_WINDOW_SQL).bind(safeTarget, reportId).run().catch(() => {})
+    }
     return { dispatched: res.ok, status: res.status }
   } catch (err) {
+    if (claimedWindow && db) {
+      await db.prepare(RELEASE_WEBHOOK_WINDOW_SQL).bind(safeTarget, reportId).run().catch(() => {})
+    }
     return { dispatched: false, error: String(err?.message ?? err).slice(0, 120) }
   } finally {
     clearTimeout(timer)
@@ -960,12 +972,12 @@ export async function dispatchUrgentWebhook({
 
 /**
  * Handles `POST /api/feedback`:
- * Checks the address's rate before reading the body, validates the multipart/JSON payload, claims one report of the
- * day's budget, writes metadata + hotspot bump to D1 (and trace + screenshot to R2 when bound and in budget),
- * schedules async classification via `ctx.waitUntil` (Jev in budget, the heuristic past it), optionally dispatches
- * an owner-authenticated urgent triage webhook, and returns `202 Accepted` quickly.
+ * Checks the address's rate before reading the body or verifying any Access JWT, validates the multipart/JSON payload,
+ * claims one report of the day's budget, writes metadata + hotspot bump to D1 (and trace + screenshot to R2 when
+ * bound and in budget), schedules async classification via `ctx.waitUntil` (Jev in budget, the heuristic past it),
+ * optionally dispatches an owner-authenticated urgent triage webhook, and returns `202 Accepted` quickly.
  */
-export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch, ownerVerified = false, target = 'prod' } = {}) {
+export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch, ownerVerified = false, verifyOwner = null, target = 'prod' } = {}) {
   const db = env?.FEEDBACK_DB
   if (!db) {
     return { status: 503, body: { error: 'Feedback storage is not configured' } }
@@ -1006,9 +1018,18 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch, own
   const normalizedCategory = category || (hasPin ? 'spot' : 'other')
   const storedMessage = message || (normalizedCategory === 'spot' ? 'This spot looks wrong' : normalizedCategory === 'bug' ? 'Bug / glitch' : normalizedCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
   const urgentRequested = Boolean(meta?.feedback?.urgent === true || meta?.urgent === true)
-  const urgentAuthorized = Boolean(ownerVerified && urgentRequested && String(env?.TRIAGE_WEBHOOK_URL || '').trim())
+  // Verify Access JWT only after rate limiting and payload validation so unauthenticated floods never trigger signature/JWKS work.
+  let isOwner = Boolean(ownerVerified)
+  if (!isOwner && typeof verifyOwner === 'function') {
+    try {
+      isOwner = Boolean(await verifyOwner())
+    } catch {
+      isOwner = false
+    }
+  }
+  const urgentAuthorized = Boolean(isOwner && urgentRequested && isUrgentWebhookConfigured(env))
   const anomalies = selectPriorityAnomalies(meta?.anomalies, 12)
-  const contextJson = buildBoundedContextJson(meta, spatial, anomalies, { urgent: urgentAuthorized })
+  const contextJson = buildBoundedContextJson(meta, spatial, anomalies, { urgent: urgentAuthorized, ownerVerified: isOwner })
   let nth
   try {
     nth = await claimDailyReport(db, datePrefix)

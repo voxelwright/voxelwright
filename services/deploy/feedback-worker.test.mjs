@@ -48,22 +48,29 @@ function createFakeD1() {
     if (q.startsWith('DELETE FROM feedback_blobs')) return { success: true, results: [] }
     if (q.startsWith('SELECT COALESCE(SUM(LENGTH(bytes))')) return { success: true, results: [{ n: 0 }] }
     if (q.startsWith('INSERT OR REPLACE INTO feedback_blobs')) return { success: true, results: [] }
-    if (q.startsWith('SELECT last_sent_at, burst_count FROM feedback_triage_webhook')) {
-      const row = webhooks.get(params[0])
-      return { success: true, results: row ? [row] : [] }
-    }
-    if (q.startsWith('UPDATE feedback_triage_webhook SET last_report_id = ?')) {
-      const [last_report_id, burst_count, target] = params
-      const row = webhooks.get(target)
-      if (row) {
-        row.last_report_id = last_report_id
-        row.burst_count = burst_count
+    if (q.startsWith('INSERT INTO feedback_triage_webhook')) {
+      const [target, last_sent_at, last_report_id, cutoffIso] = params
+      const prev = webhooks.get(target)
+      if (!prev || prev.last_sent_at <= cutoffIso) {
+        webhooks.set(target, { target, last_sent_at, last_report_id, burst_count: 1 })
+        return { success: true, results: [{ last_sent_at }] }
       }
       return { success: true, results: [] }
     }
-    if (q.startsWith('INSERT INTO feedback_triage_webhook')) {
-      const [target, last_sent_at, last_report_id] = params
-      webhooks.set(target, { target, last_sent_at, last_report_id, burst_count: 1 })
+    if (q.startsWith('UPDATE feedback_triage_webhook SET last_report_id = ?, burst_count = burst_count + 1')) {
+      const [last_report_id, target] = params
+      const row = webhooks.get(target)
+      if (row) {
+        row.last_report_id = last_report_id
+        row.burst_count = (row.burst_count || 1) + 1
+        return { success: true, results: [{ burst_count: row.burst_count }] }
+      }
+      return { success: true, results: [] }
+    }
+    if (q.startsWith('DELETE FROM feedback_triage_webhook WHERE target = ? AND last_report_id = ?')) {
+      const [target, last_report_id] = params
+      const row = webhooks.get(target)
+      if (row && row.last_report_id === last_report_id) webhooks.delete(target)
       return { success: true, results: [] }
     }
     if (q.startsWith('INSERT INTO feedback_budget')) {
@@ -1166,10 +1173,18 @@ test('GET /api/feedback/capabilities gates urgentWebhook strictly to verified ow
   )
   assert.deepEqual(await noUrlRes.json(), { ok: true, owner: true, urgentWebhook: false })
 
-  // Owner JWT with webhook URL configured
-  const okRes = await worker.fetch(
+  // Owner JWT with webhook URL but missing signing secret fails closed (M6)
+  const noSecretRes = await worker.fetch(
     new Request('https://voxels.world/api/feedback/capabilities', { headers: { Cookie: `CF_Authorization=${ownerJwt}` } }),
     { ...baseEnv, TRIAGE_WEBHOOK_URL: 'https://t3.example/hook' },
+    {},
+  )
+  assert.deepEqual(await noSecretRes.json(), { ok: true, owner: true, urgentWebhook: false })
+
+  // Owner JWT with both webhook URL and HMAC secret configured
+  const okRes = await worker.fetch(
+    new Request('https://voxels.world/api/feedback/capabilities', { headers: { Cookie: `CF_Authorization=${ownerJwt}` } }),
+    { ...baseEnv, TRIAGE_WEBHOOK_URL: 'https://t3.example/hook', TRIAGE_WEBHOOK_SECRET: 'signing-secret' },
     {},
   )
   assert.deepEqual(await okRes.json(), { ok: true, owner: true, urgentWebhook: true })
@@ -1227,6 +1242,7 @@ test('POST /api/feedback ignores spoofed urgent from public users, signs owner u
   assert.equal(webhookCalls.length, 0, 'public visitor must never trigger triage webhook')
   const pubRow = db.reports.get(pubBody.id)
   assert.equal(JSON.parse(pubRow.context_json).urgent, undefined)
+  assert.equal(JSON.parse(pubRow.context_json).ownerVerified, undefined)
 
   // 2. Owner with Access cookie + urgent: true triggers signed webhook on dev.voxels.world without player text
   const ownerJwt = await signJwt({ iss: env.ACCESS_TEAM_DOMAIN, aud: [env.ACCESS_AUD], email: 'owner@example.com', exp: now + 600 })
@@ -1255,6 +1271,7 @@ test('POST /api/feedback ignores spoofed urgent from public users, signs owner u
   assert.equal(hookPayload.reportId, ownerBody1.id)
   assert.equal(webhookCalls[0].headers['X-Voxelwright-Signature'], await signWebhookPayload(secret, webhookCalls[0].body))
   assert.equal(JSON.parse(db.reports.get(ownerBody1.id).context_json).urgent, true)
+  assert.equal(JSON.parse(db.reports.get(ownerBody1.id).context_json).ownerVerified, true)
 
   // 3. Immediate second urgent report during the same burst is debounced at the edge
   const ownerRes2 = await worker.fetch(
@@ -1277,4 +1294,85 @@ test('POST /api/feedback ignores spoofed urgent from public users, signs owner u
   assert.equal(webhookCalls.length, 1, 'second report within debounce window must coalesce without a duplicate POST')
   assert.equal(db.webhooks.get('dev')?.burst_count, 2)
   assert.equal(db.webhooks.get('dev')?.last_report_id, ownerBody2.id)
+})
+
+test('failed urgent webhook releases D1 debounce window so the next report retries, and rate limiter blocks before JWT verification (#2556)', async () => {
+  clearJwksCache()
+  const db = createFakeD1()
+  const now = 1_796_630_000
+  const { jwks, signJwt } = await createAccessFixture()
+  let jwksFetches = 0
+  let webhookAttempts = 0
+
+  const env = {
+    ASSETS: { fetch: async () => new Response('ok') },
+    FEEDBACK_DB: db,
+    ACCESS_TEAM_DOMAIN: 'https://blue-surf-144a.cloudflareaccess.com',
+    ACCESS_AUD: 'aud-world-test',
+    OWNER_EMAIL: 'owner@example.com',
+    TRIAGE_WEBHOOK_URL: 'https://t3.example/webhooks/triage',
+    TRIAGE_WEBHOOK_SECRET: 'hmac-secret',
+    TRIAGE_WEBHOOK_DEBOUNCE_MS: '60000',
+  }
+
+  const worker = createWorldWorker({
+    nowSec: () => now,
+    fetchImpl: async (url) => {
+      const s = String(url)
+      if (s.endsWith('/cdn-cgi/access/certs')) {
+        jwksFetches++
+        return Response.json(jwks)
+      }
+      if (s === env.TRIAGE_WEBHOOK_URL) {
+        webhookAttempts++
+        return new Response('err', { status: webhookAttempts === 1 ? 502 : 202 })
+      }
+      throw new Error(`Unexpected fetch ${s}`)
+    },
+  })
+
+  // Rate-limited request must NOT trigger JWKS fetch / JWT verification (L3)
+  const ownerJwt = await signJwt({ iss: env.ACCESS_TEAM_DOMAIN, aud: [env.ACCESS_AUD], email: 'owner@example.com', exp: now + 600 })
+  const limitedRes = await worker.fetch(
+    new Request('https://voxels.world/api/feedback', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://voxels.world',
+        Cookie: `CF_Authorization=${ownerJwt}`,
+      },
+      body: JSON.stringify({ feedback: { message: 'spam', category: 'bug', urgent: true } }),
+    }),
+    { ...env, FEEDBACK_LIMITER: { async limit() { return { success: false } } } },
+    { waitUntil() {} },
+  )
+  assert.equal(limitedRes.status, 429)
+  assert.equal(jwksFetches, 0, 'rate-limited request must not verify JWT or fetch JWKS')
+
+  // First webhook attempt fails (502) -> debounce claim is released -> second immediate report retries and succeeds (M1)
+  const waitUntil = []
+  const ctx = { waitUntil(p) { waitUntil.push(p) } }
+  const postUrgent = () => worker.fetch(
+    new Request('https://voxels.world/api/feedback', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://voxels.world',
+        Cookie: `CF_Authorization=${ownerJwt}`,
+      },
+      body: JSON.stringify({ feedback: { message: 'crash retry test', category: 'bug', urgent: true } }),
+    }),
+    env,
+    ctx,
+  )
+
+  assert.equal((await postUrgent()).status, 202)
+  await Promise.all(waitUntil.splice(0))
+  assert.equal(webhookAttempts, 1)
+  assert.equal(db.webhooks.get('prod'), undefined, 'failed webhook must release its D1 debounce claim')
+
+  assert.equal((await postUrgent()).status, 202)
+  await Promise.all(waitUntil.splice(0))
+  assert.equal(webhookAttempts, 2, 'subsequent urgent report must retry immediately after a failed send')
+  assert.ok(db.webhooks.get('prod'), 'successful retry holds the debounce window')
 })

@@ -424,12 +424,17 @@ test('live feedbackUi builds hardware craft DOM, inherits all 7 Finish & Fitting
   }
 })
 
-test('owner-only Address now toggle stays hidden for visitors and attaches urgent=true when capabilities allow (#2556)', async () => {
+test('owner-only Address now toggle retries capabilities after error, surfaces honest urgent notices, and warns on downgrade (#2556)', async () => {
   const env = makeDomEnv()
   const fetchCalls = []
+  let failFirstCap = true
   let capResponse = { ok: true, owner: true, urgentWebhook: true }
   const fakeFetch = async (url) => {
     fetchCalls.push(String(url))
+    if (failFirstCap) {
+      failFirstCap = false
+      throw new Error('offline')
+    }
     return { ok: true, json: async () => capResponse }
   }
   const globals = {
@@ -457,6 +462,7 @@ test('owner-only Address now toggle stays hidden for visitors and attaches urgen
 
     const notices = []
     const submitted = []
+    let serverHonorsUrgent = true
     const trace = {
       sessionId: 's-urgent',
       keyframes: [{ pose: [52121.3, 29.6, 66337.3], mode: 'foot' }],
@@ -480,7 +486,7 @@ test('owner-only Address now toggle stays hidden for visitors and attaches urgen
       pickAt: async () => ({ geo: { tile: '0/208_265', latLon: [37.799, -122.408], street: 'Columbus Ave' } }),
       submitFeedback: async (payload) => {
         submitted.push(payload)
-        return { sent: true, id: 'fb-urgent-1', urgent: Boolean(payload.feedback.urgent) }
+        return { sent: true, id: `fb-urgent-${submitted.length}`, urgent: serverHonorsUrgent && Boolean(payload.feedback.urgent) }
       },
       report: async () => ({ sent: true, id: 'fb-urgent-1', payload: trace }),
     }
@@ -492,9 +498,17 @@ test('owner-only Address now toggle stays hidden for visitors and attaches urgen
     assert.equal(urgentBtn.hidden, true, 'hidden before open (zero requests before F8)')
     assert.equal(fetchCalls.length, 0, 'no capabilities request during boot')
 
+    // First open hits transient network error -> toggle stays hidden, next open retries (L2)
+    await ui.open('first try')
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(fetchCalls.length, 1)
+    assert.equal(urgentBtn.hidden, true)
+    ui.close()
+
+    // Second open retries capabilities -> succeeds -> toggle unhides
     await ui.open('crash repro')
     await new Promise((r) => setTimeout(r, 0))
-    assert.deepEqual(fetchCalls, ['/api/feedback/capabilities'])
+    assert.equal(fetchCalls.length, 2)
     assert.equal(urgentBtn.hidden, false, 'owner with webhook sees Address now toggle')
     assert.equal(urgentBtn.getAttribute('aria-pressed'), 'false')
 
@@ -504,12 +518,17 @@ test('owner-only Address now toggle stays hidden for visitors and attaches urgen
     await new Promise((r) => setTimeout(r, 10))
     assert.equal(submitted.length, 1)
     assert.equal(submitted[0].feedback.urgent, true)
-    assert.match(notices[0], /Agent notified/)
+    assert.match(notices[0], /Urgent triage requested/)
 
-    // Reopening resets urgent toggle to off so each burst report is intentional
-    await ui.open('next report')
-    assert.equal(fetchCalls.length, 1, 'capabilities cached for session')
+    // Reopening caches successful capabilities and resets urgent toggle; expired session warns clearly (L1)
+    serverHonorsUrgent = false
+    await ui.open('expired session report')
+    assert.equal(fetchCalls.length, 2, 'successful capabilities cached for session')
     assert.equal(urgentBtn.getAttribute('aria-pressed'), 'false')
+    urgentBtn.click()
+    panel.querySelector('button.go').click()
+    await new Promise((r) => setTimeout(r, 10))
+    assert.match(notices[1], /urgent skipped/i)
     ui.close()
   } finally {
     for (const [k, desc] of previous) {
