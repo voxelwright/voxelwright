@@ -1,4 +1,5 @@
 import { GARAGE_SITES } from '../garage-sites.ts'
+import { surfaceHeightAt } from './bridge-surface.ts'
 // 3D Minimap, Full-Screen Map, GPS Navigation, classicVisit & CarPlay wiring extracted from `engine/page/main.ts`.
 import { actions } from '../../../../../engine/page/actions.ts'
 import { ON as BAY_ON, STREAM, mapData, placesData, releasePlacesData, underfoot } from '../../../../../engine/page/bay.ts'
@@ -47,7 +48,7 @@ export interface MapNavDeps {
   readonly alive: Living
   readonly me: Me
   readonly pose: Pose
-  readonly core: Pick<Core, 'ground_at' | 'feet_at' | 'top_at' | 'paving_at'>
+  readonly core: Pick<Core, 'ground_at' | 'feet_at' | 'top_at' | 'paving_at' | 'bay_bridge_y'>
   readonly getInner: () => object
   readonly mover: { postMessage(ask: Ask): void }
   readonly getShadow: () => { postMessage(msg: unknown): void } | null
@@ -243,7 +244,10 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
       if (getResetGen() !== gen) return
       void nearMain(inner, gx, gz)
     }
-    const floor = Math.max(core.ground_at(gx, gz), core.feet_at(gx, gz)) / M
+    const baseFloor = Math.max(core.ground_at(gx, gz), core.feet_at(gx, gz))
+    const rawBridgeY = core.bay_bridge_y
+    const bridgeY = rawBridgeY ? (x: number, z: number, layer: number) => rawBridgeY.call(core, x, z, layer) : undefined
+    const floor = surfaceHeightAt(baseFloor, bridgeY, gx, gz) / M
     jumpEye({ x, y: Math.max(12, floor + 22), z, pitch: -0.22 })
     over.notice(`Arrived at ${name}`, 3000)
   }

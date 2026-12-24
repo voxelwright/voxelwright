@@ -669,3 +669,125 @@ test('sf-arrival.mjs aborts only the boards module, never its siblings (#1071)',
     assert.ok(!BOARDS_MODULE.test(at(path)), `keeps ${path}`)
   }
 })
+
+// ── #2603: entry.ts bridge-deck landing & optical dive elevation ──
+
+test('entry.ts findStreetSpot lands directly on narrow elevated bridge ramp instead of stepping off onto ground below (#2603)', async () => {
+  const { createEntry } = await import('../page/entry.ts')
+  const dom = makeDom({ reducedMotion: true })
+  try {
+    // 5 m wide 1-lane ramp (x in [1000..1050]) at y = 240 with concrete barriers at edges
+    // blocking `stand()`'s 8 m +/-0.4 rad side sightlines, over grass at y = 100.
+    const RAMP_Y = 240
+    const GROUND_Y = 100
+    const onRamp = (x, z) => x >= 1000 && x <= 1050 && z >= 1000 && z <= 3000
+    const onBarrier = (x, z) => onRamp(x, z) && (x <= 1008 || x >= 1042)
+    const feetAt = (x, z) => (onRamp(x, z) ? RAMP_Y : GROUND_Y)
+    const pose = { x: 0, y: 20, z: 0, yaw: 0, pitch: 0 }
+    const me = { on: false, walk(on) { me.on = on }, view: 'behind', standOff: 0, feet: null }
+    const entry = createEntry({
+      first: { engaged: true, engage() {}, back() {} },
+      input: { always() {}, push: () => () => {}, held: () => false },
+      canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720, addEventListener() {} },
+      pose,
+      view: () => ({ eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+      fov: () => 58,
+      setFov() {},
+      me,
+      feet: feetAt,
+      near: async () => true,
+      hold: async () => true,
+      focus() {},
+      whole: () => true,
+      shot() {},
+      hush() {},
+      watch: () => () => {},
+      ui: null,
+      home: () => ({ at: [0, 20, 0], yaw: 0, pitch: 0, fov: 25 }),
+      alight() {},
+      jumped() {},
+      map: null,
+      ensureMap: async () => false,
+      leaveFar() {},
+      ground: {
+        within: () => true,
+        feet: feetAt,
+        kind: (x, y, z) => {
+          if (onBarrier(x, z) && y >= RAMP_Y && y < RAMP_Y + 10) return 7
+          if (onRamp(x, z) && y >= RAMP_Y - 12 && y < RAMP_Y) return 6
+          return y < GROUND_Y ? 2 : 0
+        },
+      },
+      terrainAt: feetAt,
+      day: () => 1,
+    })
+
+    // Target centerline of narrow ramp (x = 102.5 m = 1025 cells, z = 200 m = 2000 cells)
+    await entry.visit(102.5, 200.0, 'Freeway Ramp')
+    assert.ok(Math.abs(pose.y - (RAMP_Y + 18.5) / 10) < 0.5, `narrow ramp must land on deck (~${((RAMP_Y + 18.5) / 10).toFixed(2)} m), got ${pose.y.toFixed(2)} m`)
+
+    // Target directly on the ramp's barrier (x = 104.5 m = 1045 cells): must snap inward onto ramp deck, not off to grass!
+    await entry.visit(104.5, 200.0, 'Freeway Ramp Edge')
+    assert.ok(Math.abs(pose.y - (RAMP_Y + 18.5) / 10) < 0.5, `barrier click must snap inward onto ramp deck (~${((RAMP_Y + 18.5) / 10).toFixed(2)} m), got ${pose.y.toFixed(2)} m`)
+  } finally {
+    dom.restore()
+  }
+})
+
+test('entry.ts optical dive camera honors elevated bridge terrainAt above 2D map raster before streamDone (#2603)', async () => {
+  const { createEntry } = await import('../page/entry.ts')
+  const dom = makeDom({ reducedMotion: false })
+  try {
+    const mapData = { x0: 0, z0: 0, spanX: 1000, spanZ: 1000, rw: 2, rh: 2, raster: new Uint8Array([0, 5, 0, 5, 0, 5, 0, 5]) }
+    const camAtBridge = { cx: 210, cz: 200, yaw: 0, tilt: 0.9, span: 300, extrude: 1 }
+    const probeDiveY = async (terrainCells) => {
+      let activeShot = null
+      let resolveNear
+      const pose = { x: 0, y: 20, z: 0, yaw: 0, pitch: 0 }
+      const me = { on: false, walk(on) { me.on = on }, view: 'behind', standOff: 0, feet: null }
+      const entry = createEntry({
+        first: { engaged: true, engage() {}, back() {} },
+        input: { always() {}, push: () => () => {}, held: () => false },
+        canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720, addEventListener() {} },
+        pose,
+        view: () => ({ eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+        fov: () => 58,
+        setFov() {},
+        me,
+        feet: () => terrainCells,
+        near: () => new Promise((r) => { resolveNear = r }),
+        hold: async () => true,
+        focus() {},
+        whole: () => true,
+        shot(s) { activeShot = s },
+        hush() {},
+        watch: () => () => {},
+        ui: null,
+        home: () => ({ at: [0, 20, 0], yaw: 0, pitch: 0, fov: 25 }),
+        alight() {},
+        jumped() {},
+        map: { ready: true, data: mapData, setDive() {} },
+        ensureMap: async () => true,
+        leaveFar() {},
+        ground: { within: () => true, feet: () => terrainCells, kind: (_x, y) => (y < terrainCells ? 6 : 0) },
+        terrainAt: () => terrainCells,
+        day: () => 1,
+      })
+      const p = entry.enter({ x: 210, z: 200, name: 'Bridge' }, camAtBridge)
+      await new Promise((r) => setTimeout(r, 15))
+      assert.ok(activeShot?.after, 'optical dive registered shot callback')
+      activeShot.after()
+      const y = pose.y
+      entry.cancelDive()
+      resolveNear?.(true)
+      await p
+      return y
+    }
+
+    const yWithBridge = await probeDiveY(240)
+    const yWithoutBridge = await probeDiveY(0)
+    assert.ok(yWithBridge - yWithoutBridge >= 20, `dive camera over 24 m bridge must target bridge height (delta ${(yWithBridge - yWithoutBridge).toFixed(1)} m)`)
+  } finally {
+    dom.restore()
+  }
+})

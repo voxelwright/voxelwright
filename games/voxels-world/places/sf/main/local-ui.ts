@@ -6,6 +6,7 @@ import { waitForHuskModelReady } from './tier2-husk-residency.ts'
 // (#255, #385, #450, #524, #526, #709, #711, #715).
 import { names as streets } from '../bay.ts'
 import { behind, behindNames, behindSettled, headway } from './behind-loader.ts'
+import { createBridgeSurface } from './bridge-surface.ts'
 import type { PlaceManifest, WeatherAdapter } from '../../../../../engine/runtime/place-manifest.ts'
 import type { CompatHarness } from './compat-global.ts'
 import type { EggsServiceHandle } from './services.ts'
@@ -793,6 +794,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     // (billboards are unused by `entry.ts`) or `realm-ui.ts`, so `voxels.world` drops straight onto the 3D map.
     const makeEntry = (first: First, tripsOnly: boolean) => Promise.all([import('../../../../../engine/page/entry.ts'), lists(), ensureMapSystem(), neighborhoodReady]).then(([{ createEntry }, within, readyMap]) => {
         let sharedWarmed = false
+        const surface = createBridgeSurface(core, within)
         return { within, ctrl: createEntry({
           first, tripsOnly,
           input: controls,
@@ -806,7 +808,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           jumped,
           fov: getFov,
           setFov,
-          feet: (x, z) => core.feet_at(x, z),
+          feet: surface.feet,
           // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
           // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
           near: (x, z) => {
@@ -838,12 +840,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             lifeWarm.at = [Math.round(xM * M), Math.round(zM * M)]
             warmLife()
           },
-          ground: {
-            within,
-            feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)),
-            kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
-          },
-          terrainAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
+          ground: surface.ground,
+          terrainAt: surface.terrainAt,
           hold: (x, z) => {
             mover.postMessage({ bay: [x, z] } as never)
             getShadow()?.postMessage({ bay: [x, z] } as never)

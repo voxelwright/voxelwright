@@ -120,3 +120,327 @@ test('composition roots keep live GPU clock, pipelines.nearLevels, and no eager 
     )
   }
 })
+
+// ── #2603: SF bridge-deck fast-travel surface wiring & regression checks ──
+
+function makeEntryDom() {
+  const appended = []
+  const makeEl = (tag = 'div') => {
+    const classes = new Set()
+    const attrs = new Map()
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      textContent: '',
+      innerHTML: '',
+      hidden: false,
+      width: 1,
+      height: 1,
+      style: {},
+      dataset: {},
+      classList: {
+        add(...cs) { for (const c of cs) classes.add(c) },
+        remove(...cs) { for (const c of cs) classes.delete(c) },
+        toggle(c, force) { if (force === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c) } else if (force) classes.add(c); else classes.delete(c) },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)) },
+      getAttribute: (k) => attrs.get(k) ?? null,
+      hasAttribute: (k) => attrs.has(k),
+      append(...nodes) { for (const n of nodes) appended.push(n) },
+      prepend(...nodes) { for (const n of nodes) appended.unshift(n) },
+      before() {},
+      remove() { const i = appended.indexOf(el); if (i >= 0) appended.splice(i, 1) },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector: () => makeEl('div'),
+      getContext: () => ({ drawImage() {} }),
+      blur() {},
+    }
+    return el
+  }
+  const saved = {
+    document: globalThis.document,
+    window: globalThis.window,
+    matchMedia: globalThis.matchMedia,
+    addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    innerWidth: globalThis.innerWidth,
+    innerHeight: globalThis.innerHeight,
+  }
+  const realTimeout = globalThis.setTimeout
+  Object.assign(globalThis, {
+    document: {
+      createElement: makeEl,
+      addEventListener() {},
+      removeEventListener() {},
+      getElementById: (id) => appended.find((n) => n.id === id) ?? null,
+      querySelector: () => null,
+      head: makeEl('head'),
+      body: makeEl('body'),
+      documentElement: makeEl('html'),
+      activeElement: null,
+    },
+    window: { setTimeout: realTimeout, clearTimeout: globalThis.clearTimeout, addEventListener() {}, removeEventListener() {} },
+    matchMedia: () => ({ matches: true }),
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame: (f) => realTimeout(f, 0),
+    innerWidth: 1280,
+    innerHeight: 720,
+  })
+  return () => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete globalThis[k]
+      else globalThis[k] = v
+    }
+  }
+}
+
+test('fast-travel to elevated bridge over land lands on bridge deck instead of ground beneath (#2603)', async () => {
+  const localUiSrc = read(join(mainDir, 'local-ui.ts'))
+  assert.match(localUiSrc, /\bcreateBridgeSurface\b/, 'local-ui.ts must wire createEntry through createBridgeSurface')
+  const { createBridgeSurface } = await import('../places/sf/main/bridge-surface.ts')
+  const { createEntry } = await import('../../../engine/page/entry.ts')
+
+  const restore = makeEntryDom()
+  try {
+    // Golden Gate Bridge south approach over Presidio grass (report fb-20261224-061035Z-ad1d7078):
+    // bridge runs north-south along x in [460550..460800] with deck at y = 580 and grass terrain at y = 466 below.
+    const BRIDGE_Y = 580
+    const GRASS_Y = 466
+    const onDeck = (x, z) => x >= 460550 && x <= 460800 && z >= 652000 && z <= 654500
+    const mockCore = {
+      ground_at: () => GRASS_Y - 1,
+      feet_at: () => GRASS_Y,
+      bay_bridge_y: (x, z, layer) => (onDeck(x, z) && layer >= 1 ? BRIDGE_Y : -2147483648),
+      world_kind: (x, y, z) => {
+        if (onDeck(x, z) && y >= BRIDGE_Y - 14 && y < BRIDGE_Y) return 6
+        return y < GRASS_Y ? 2 : 0
+      },
+    }
+    const surface = createBridgeSurface(mockCore, () => true)
+    const pose = { x: 52000, y: 50, z: 66000, yaw: 0, pitch: 0 }
+    const me = { on: false, walk(on) { me.on = on }, view: 'behind', standOff: 0, feet: null }
+    const entry = createEntry({
+      first: { engaged: true, engage() {}, back() {} },
+      input: { always() {}, push: () => () => {}, held: () => false },
+      canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720, addEventListener() {} },
+      pose,
+      view: () => ({ eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+      fov: () => 58,
+      setFov() {},
+      me,
+      feet: surface.feet,
+      near: async () => true,
+      hold: async () => true,
+      focus() {},
+      whole: () => true,
+      shot() {},
+      hush() {},
+      watch: () => () => {},
+      ui: null,
+      home: () => ({ at: [51646, 86, 66402], yaw: 2.1, pitch: 0, fov: 25 }),
+      alight() {},
+      jumped() {},
+      map: null,
+      ensureMap: async () => false,
+      leaveFar() {},
+      ground: surface.ground,
+      terrainAt: surface.terrainAt,
+      day: () => 1,
+    })
+
+    await entry.visit(46067.5, 65320.1, 'Golden Gate Bridge')
+    assert.equal(me.on, true, 'player is placed on foot')
+    assert.ok(Math.abs(pose.y - (BRIDGE_Y + 18.5) / 10) < 0.5, `expected bridge deck landing (~${((BRIDGE_Y + 18.5) / 10).toFixed(2)} m), got ${pose.y.toFixed(2)} m`)
+    assert.equal(surface.terrainAt(460675, 653201), BRIDGE_Y, 'dive camera terrainAt resolves elevated bridge deck height')
+
+    // Also exercise the primary 3D Map `visit(..., cam)` -> `runArrival` path with a ready map.
+    let activeShot = null
+    let spawnY = null
+    const mapPose = { x: 52000, y: 50, z: 66000, yaw: 0, pitch: 0 }
+    const mapMe = { on: false, walk(on) { mapMe.on = on; if (on) spawnY = mapPose.y }, view: 'behind', standOff: 0, feet: null }
+    const mapData = { x0: 45000, z0: 64000, spanX: 3000, spanZ: 3000, rw: 2, rh: 2, raster: new Uint8Array([0, 51, 0, 51, 0, 51, 0, 51]) }
+    const mapEntry = createEntry({
+      first: { engaged: true, engage() {}, back() {} },
+      input: { always() {}, push: () => () => {}, held: () => false },
+      canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720, addEventListener() {} },
+      pose: mapPose,
+      view: () => ({ eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+      fov: () => 58,
+      setFov() {},
+      me: mapMe,
+      feet: surface.feet,
+      near: async () => true,
+      hold: async () => true,
+      focus() {},
+      whole: () => true,
+      shot(s) { activeShot = s },
+      hush() {},
+      watch: () => () => {},
+      ui: null,
+      home: () => ({ at: [51646, 86, 66402], yaw: 2.1, pitch: 0, fov: 25 }),
+      alight() {},
+      jumped() {},
+      map: { ready: true, data: mapData, setDive() {} },
+      ensureMap: async () => true,
+      leaveFar() {},
+      ground: surface.ground,
+      terrainAt: surface.terrainAt,
+      day: () => 1,
+    })
+    const visitP = mapEntry.visit(46067.5, 65320.1, 'Golden Gate Bridge', { cx: 46067.5, cz: 65320.1, yaw: 0, tilt: 0.9, span: 400, extrude: 1 })
+    const t0 = performance.now()
+    while (!mapMe.on && performance.now() - t0 < 5000) {
+      activeShot?.after?.()
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    await visitP
+    assert.equal(mapMe.on, true, '3D Map runArrival path lands player on foot')
+    assert.ok(spawnY !== null && Math.abs(spawnY - (BRIDGE_Y + 18.5) / 10) < 0.5, `3D Map runArrival spawn must be on bridge deck (~${((BRIDGE_Y + 18.5) / 10).toFixed(2)} m), got ${spawnY}`)
+    assert.ok(mapPose.y > BRIDGE_Y / 10 && mapPose.y < BRIDGE_Y / 10 + 5, `3D Map runArrival final camera stays over bridge deck, got ${mapPose.y.toFixed(2)} m`)
+  } finally {
+    restore()
+  }
+})
+
+test('fast-travel to elevated bridge over water lands on upper deck and rejects unloaded deck or open water (#2603)', async () => {
+  const { createBridgeSurface } = await import('../places/sf/main/bridge-surface.ts')
+  const { footing } = await import('../../../engine/page/arrival.ts')
+  const { createEntry } = await import('../../../engine/page/entry.ts')
+
+  const restore = makeEntryDom()
+  try {
+    const UPPER_Y = 670
+    const LOWER_Y = 594
+    const onSpan = (x, z) => x >= 548000 && x <= 551000 && z >= 663800 && z <= 664200
+    let bridgeVoxelsLoaded = false
+    const mockCore = {
+      ground_at: () => -30,
+      feet_at: () => -29,
+      bay_bridge_y: (x, z, layer) => {
+        if (!onSpan(x, z)) return -2147483648
+        if (layer >= 2) return UPPER_Y
+        if (layer === 1) return LOWER_Y
+        return -2147483648
+      },
+      world_kind: (x, y, z) => {
+        if (bridgeVoxelsLoaded && onSpan(x, z)) {
+          if (y >= UPPER_Y - 10 && y < UPPER_Y) return 6
+          if (y >= LOWER_Y - 10 && y < LOWER_Y) return 6
+        }
+        return y <= 0 ? 5 : 0
+      },
+    }
+    const surface = createBridgeSurface(mockCore, () => false)
+
+    assert.equal(footing(surface.ground, 540000, 660000), null, 'open water without bridge has no footing')
+    assert.equal(footing(surface.ground, 549500, 664000), null, 'unloaded bridge deck has no footing until voxels arrive')
+
+    bridgeVoxelsLoaded = true
+    const pose = { x: 52000, y: 50, z: 66000, yaw: 0, pitch: 0 }
+    const me = { on: false, walk(on) { me.on = on }, view: 'behind', standOff: 0, feet: null }
+    const entry = createEntry({
+      first: { engaged: true, engage() {}, back() {} },
+      input: { always() {}, push: () => () => {}, held: () => false },
+      canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720, addEventListener() {} },
+      pose,
+      view: () => ({ eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+      fov: () => 58,
+      setFov() {},
+      me,
+      feet: surface.feet,
+      near: async () => true,
+      hold: async () => true,
+      focus() {},
+      whole: () => true,
+      shot() {},
+      hush() {},
+      watch: () => () => {},
+      ui: null,
+      home: () => ({ at: [51646, 86, 66402], yaw: 2.1, pitch: 0, fov: 25 }),
+      alight() {},
+      jumped() {},
+      map: null,
+      ensureMap: async () => false,
+      leaveFar() {},
+      ground: surface.ground,
+      terrainAt: surface.terrainAt,
+      day: () => 1,
+    })
+
+    await entry.visit(54950.0, 66400.0, 'Bay Bridge')
+    assert.equal(me.on, true, 'player is placed on foot on bridge over water')
+    assert.ok(Math.abs(pose.y - (UPPER_Y + 18.5) / 10) < 0.5, `expected upper bridge deck landing (~${((UPPER_Y + 18.5) / 10).toFixed(2)} m), got ${pose.y.toFixed(2)} m`)
+  } finally {
+    restore()
+  }
+})
+
+test('normal street arrival, street beside overpass, and classicVisit bridge floor remain accurate (#2603)', async () => {
+  const mapNavSrc = read(join(mainDir, 'map-nav.ts'))
+  assert.match(mapNavSrc, /\bsurfaceHeightAt\b/, 'map-nav.ts classicVisit must use surfaceHeightAt for elevated bridges')
+  const { createBridgeSurface, surfaceHeightAt } = await import('../places/sf/main/bridge-surface.ts')
+  const { createEntry } = await import('../../../engine/page/entry.ts')
+
+  const bridgeY = (x, z, layer) => (x === 460675 && z === 653201 && layer === 1 ? 580 : x === 549500 && z === 664000 && layer === 2 ? 670 : -2147483648)
+  assert.equal(surfaceHeightAt(466, bridgeY, 460675, 653201), 580, 'classicVisit bridge over land uses bridge deck')
+  assert.equal(surfaceHeightAt(-29, bridgeY, 549500, 664000), 670, 'classicVisit bridge over water uses bridge deck')
+  assert.equal(surfaceHeightAt(100, bridgeY, 521250, 663400), 100, 'classicVisit normal street unchanged')
+
+  const restore = makeEntryDom()
+  try {
+    const STREET_Y = 100
+    const VIADUCT_Y = 240
+    const onViaduct = (x, z) => x >= 2000 && x <= 2200 && z >= 0 && z <= 4000
+    const mockCore = {
+      ground_at: () => STREET_Y - 1,
+      feet_at: () => STREET_Y,
+      bay_bridge_y: (x, z, layer) => (onViaduct(x, z) && layer >= 1 ? VIADUCT_Y : -2147483648),
+      world_kind: (x, y, z) => {
+        if (onViaduct(x, z) && y >= VIADUCT_Y - 12 && y < VIADUCT_Y) return 6
+        return y < STREET_Y ? 7 : 0
+      },
+    }
+    const surface = createBridgeSurface(mockCore, () => true)
+    const pose = { x: 0, y: 20, z: 0, yaw: 0, pitch: 0 }
+    const me = { on: false, walk(on) { me.on = on }, view: 'behind', standOff: 0, feet: null }
+    const entry = createEntry({
+      first: { engaged: true, engage() {}, back() {} },
+      input: { always() {}, push: () => () => {}, held: () => false },
+      canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720, addEventListener() {} },
+      pose,
+      view: () => ({ eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+      fov: () => 58,
+      setFov() {},
+      me,
+      feet: surface.feet,
+      near: async () => true,
+      hold: async () => true,
+      focus() {},
+      whole: () => true,
+      shot() {},
+      hush() {},
+      watch: () => () => {},
+      ui: null,
+      home: () => ({ at: [0, 20, 0], yaw: 0, pitch: 0, fov: 25 }),
+      alight() {},
+      jumped() {},
+      map: null,
+      ensureMap: async () => false,
+      leaveFar() {},
+      ground: surface.ground,
+      terrainAt: surface.terrainAt,
+      day: () => 1,
+    })
+    await entry.visit(190.0, 200.0, 'Beside Viaduct')
+    assert.ok(Math.abs(pose.y - (STREET_Y + 18.5) / 10) < 0.5, `street beside viaduct must stay on ground (~${((STREET_Y + 18.5) / 10).toFixed(2)} m), got ${pose.y.toFixed(2)} m`)
+    await entry.visit(500.0, 200.0, 'Plain Street')
+    assert.ok(Math.abs(pose.y - (STREET_Y + 18.5) / 10) < 0.5, `plain street arrival stays unchanged (~${((STREET_Y + 18.5) / 10).toFixed(2)} m), got ${pose.y.toFixed(2)} m`)
+  } finally {
+    restore()
+  }
+})
