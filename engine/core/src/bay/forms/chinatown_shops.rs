@@ -12,7 +12,8 @@ struct ChinatownShops;
 /// A band of tiles that slopes down and out from the wall, `high` cells tall with its lower edge at `foot`, reaching
 /// `reach` at the edge. Within a few cells of either end of its run (`end` away) the edge sweeps up and out.
 pub(super) fn pent(w: &Wall, foot: i32, high: i32, reach: f32, end: f32) -> Option<Kind> {
-    if !w.clear() {
+    // A facet of an irregular wall is too short to carry one: it would break into pieces.
+    if !w.clear() || w.long() < 40.0 {
         return None;
     }
     let sweep = (8.0 - end).max(0.0);
@@ -33,7 +34,7 @@ pub(super) fn pent(w: &Wall, foot: i32, high: i32, reach: f32, end: f32) -> Opti
 
 /// An iron railing on a slab `out` cells deep, its floor at `floor` on the building's scale and `high` cells tall.
 pub(super) fn balcony(w: &Wall, floor: i32, out: f32, high: i32, end: f32) -> Option<Kind> {
-    if !w.clear() || end < 1.0 {
+    if !w.clear() || end < 1.0 || w.long() < 40.0 {
         return None;
     }
     let rise = w.up - floor;
