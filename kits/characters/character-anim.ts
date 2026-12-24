@@ -44,6 +44,7 @@ import type { DrawnBody } from '../../engine/page/ragdoll-bridge.ts'
 import type { Carried } from '../../engine/page/decks.ts'
 import type { DrawnJoints } from '../../engine/page/character-renderer.ts'
 import { climbOver } from './character-climb.ts'
+import { createWeaponHold, holdWeapon, placeHeld, type WeaponHold } from './weapon-hold.ts'
 import { RISES, type RiseTake } from './character-rise.ts'
 import {
   forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, qrot, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
@@ -361,6 +362,8 @@ export interface CharacterAnimInstance {
   readonly toesGo: Float64Array
   /** Whether the last full frame used the relaxed sidearm-carry hand frame (reused on root-only updates). */
   lastSidearmCarry: boolean
+  /** How the arms have hold of what is carried (weapon-hold.ts). */
+  readonly hold: WeaponHold
   /** Last sampled per-foot ground deltas and fitted target ankle heights (model cells) for LOD & post-inertialization floor checks. */
   lastFootSampleL: number
   lastFootSampleR: number
@@ -533,6 +536,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     toesAt: new Float64Array(6),
     toesGo: new Float64Array(6),
     lastSidearmCarry: false,
+    hold: createWeaponHold(),
     lastFootSampleL: 0,
     lastFootSampleR: 0,
     targetFootAnkleL: 0,
@@ -3540,7 +3544,7 @@ export function stepCharacterRootOnly(
   inst.wasInCar = Boolean(p.inCar)
 
   // Rebuild world-space weapon hand attachment from the held worldMats + updated model matrix (zero bone resampling).
-  updateRightHandAttachment(inst, p, anchor, inst.lastSidearmCarry, 1)
+  if (!placeHeld(inst, p, anchor)) updateRightHandAttachment(inst, p, anchor, inst.lastSidearmCarry, 1)
   updateChestAttachment(inst, p, anchor)
 
   return {
@@ -4094,6 +4098,12 @@ export function stepCharacterAnim(
     if ((p.canopy ?? 0) > 0) hangByHands(inst, p, anchor)
     if (p.carEntry?.steps || p.struck?.steps || p.struck?.catchAt) plantFeet(inst, p, anchor)
   }
+  // The `p.handR` frame as the clip has it, in `people.ts`/`weapon-pose.ts`'s convention, by the rig's own `asset.rightHandBasis`
+  // (from the finger and thumb bones, `character-format.ts`) and, for a rifle, from one palm to the other. Then the arms are
+  // fitted to the weapon.
+  updateRightHandAttachment(inst, p, anchor, Boolean(sidearmCarry), gripStep)
+  if (lodTier === 0 && !override?.clip && !ragOn && inst.activeState === 'locomotion') holdWeapon(inst, p, anchor, dt, snapImmediate || teleported)
+  else { inst.hold.on = false; inst.hold.taken = 0; inst.hold.freed = 0 }
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
   if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
     recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
@@ -4122,10 +4132,7 @@ export function stepCharacterAnim(
   inst.prevAnchor[1] = anchor[1]
   inst.prevAnchor[2] = anchor[2]
 
-  // Update world-space `p.handR` frame matching `people.ts`/`weapon-pose.ts` convention using the
-  // rig-agnostic `asset.rightHandBasis` (derived from finger/thumb bones in `character-format.ts`)
-  // and two-hand `handR -> handL` barrel alignment for rifles.
-  updateRightHandAttachment(inst, p, anchor, Boolean(sidearmCarry), gripStep)
+  placeHeld(inst, p, anchor)
   updateChestAttachment(inst, p, anchor)
   ;(p as { at: Person['at'] }).at = pageAt
 

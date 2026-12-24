@@ -352,6 +352,8 @@ export interface Person {
   handR?: Float64Array
   /** World-space chest frame, filled as `handR` is: right, up, back, and where the upper spine is. What is worn on the back hangs from it (#2451). */
   chest?: Float64Array
+  /** Whether a pack hangs from that chest: the arms are kept out of it then. */
+  packed?: boolean
   /** Built-in combat prop attached to the same frame used for the muzzle and combat effects. */
   weaponMesh?: WeaponMesh
   /** Optional skinned character avatar id (`characters.ts`): draws the rigged mesh in place of procedural voxel boxes. */
