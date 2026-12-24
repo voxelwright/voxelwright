@@ -66,6 +66,7 @@ pub mod simd;
 pub mod solver;
 #[cfg(feature = "offline-tools")]
 mod source_gate;
+pub mod subsurface;
 pub mod support;
 pub mod tree;
 pub mod water;

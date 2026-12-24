@@ -11,6 +11,7 @@ import type { Cleave } from '../../../../../engine/page/cleave.ts'
 import type { CombatTools, ToolName } from '../../../../../engine/page/combat-api.ts'
 import { crashFieldStatus, crashSettings, setCrashMode } from '../../../../../engine/page/crash-field.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
+import { drill, type DigCore } from '../../../../../engine/page/dig-tool.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
 import type { DynamicShadows } from '../../../../../engine/page/dynamic-shadows.ts'
 import { replayEdits } from '../../../../../engine/page/edits.ts'
@@ -533,6 +534,17 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     })
     return null
   }
+  // The core itself, not the page's narrowed view of it: `make` tells the mover and everyone else.
+  const drilling = drill(() => deps.getInner() as unknown as DigCore, make)
+  const dig = async () => {
+    if (getResetInProgress()) return null
+    const v = view(), hit = await march.pick(v)
+    if (!hit || getResetInProgress()) return null
+    const dug = drilling.dig(v.eye, v.forward, hit.t)
+    if (!dug) { over.notice('Nothing to dig here'); return null }
+    over.notice(dug.gave)
+    return { at: dug.at, ...hit }
+  }
   const tools: ToolEntry[] = [
     { name: '6.7 Pistol', use: fire },
     { name: 'Deagle .50', use: fire },
@@ -548,6 +560,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     { name: 'Cleave', use: () => { getCleave()?.tap(); return null } },
     { name: 'Torch', use: () => ignite(4) },
     { name: GOLDEN_RPG, use: fire },
+    { name: 'Drill', use: dig },
   ]
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and holding aim gives zoom the wheel. */
   const fighting: Mode = {
