@@ -15,10 +15,14 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const LIT = [0, 9, 0, 3], OUT = [6, 9, 0, 5], SHOP = [0, 3, 0, 2.5]
 const lamps = createLandmarkLamps()
 lamps.read({ hero_lamp: (_, i, which) => [LIT, OUT, SHOP][i]?.[which] ?? NaN }, [{ sort: 1, foot: [0, 0, 0], turn: 0 }])
+let through = 0
 /** What each of the three gives to an eye at a place, metres: its colour, or null. */
 const seen = (dark, x, y, z) => {
   const got = []
-  lamps.lights({ dark, eyeX: x * 10, eyeY: y * 10, eyeZ: z * 10, addPoint: (px, py, _z, r, g, b) => got.push([px, py, r, g, b]) })
+  lamps.lights({
+    dark, eyeX: x * 10, eyeY: y * 10, eyeZ: z * 10, addPoint: () => { through++ },
+    addSpot: (px, py, _z, _dx, _dy, _dz, r, g, b, _range, _half, cosOuter, _inner, _focus, shadow) => { if (cosOuter > -1.5 || !shadow) through++; got.push([px, py, r, g, b]) },
+  })
   return [LIT, OUT, SHOP].map((l) => got.find((g) => g[0] === l[0] * 10 && g[1] === l[1] * 10)?.slice(2) ?? null)
 }
 
@@ -38,6 +42,8 @@ for (let z = 1; z < 40; z += 0.1) {
   jump = Math.max(jump, Math.abs(a[0] - c[0]) / a[0])
 }
 check(jump < 0.05, `no lamp jumps as one comes nearer (${(jump * 100).toFixed(1)}% in 10 cm at most)`)
+
+check(through === 0, 'every one shines all round, and a wall stops it')
 
 console.log(failures.length ? `house-lamps: ${failures.length} FAILED` : 'house-lamps: ok')
 process.exit(failures.length ? 1 : 0)

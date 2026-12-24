@@ -41,7 +41,7 @@ export interface LandmarkLamps {
   readonly at: readonly number[]
   /** Reads those of the landmarks that stand, in place of what it had: a page that lost its GPU reads them again. */
   read(core: LampCore, stands: readonly LampStand[]): void
-  lights(sink: Pick<LocalLightSink, 'dark' | 'eyeX' | 'eyeY' | 'eyeZ' | 'addPoint'>): void
+  lights(sink: Pick<LocalLightSink, 'dark' | 'eyeX' | 'eyeY' | 'eyeZ' | 'addPoint' | 'addSpot'>): void
 }
 
 export function createLandmarkLamps(): LandmarkLamps {
@@ -77,7 +77,9 @@ export function createLandmarkLamps(): LandmarkLamps {
           const power = ROOM_POWER * (near * level * (1 - dark) + evening * dark)
           if (power <= 0) continue
           const [r, g, b] = COOL.map((c, k) => power * (c + (COSY[k] + (AMBER[k] - COSY[k]) * street - c) * warm))
-          sink.addPoint(at[i], at[i + 1], at[i + 2], r, g, b, ROOM_RANGE, ROOM_HALF, 0.5, 40, LIGHT_EXTRA)
+          // (A lamp all round, told as a spot because only those can say that a wall stops them: through it a room lit the
+          // tops of the mouldings outside, in dashes.)
+          sink.addSpot(at[i], at[i + 1], at[i + 2], 0, -1, 0, r, g, b, ROOM_RANGE, ROOM_HALF, -2, -1, 0, 1, 0.5, 40, LIGHT_EXTRA, true)
           continue
         }
         let power = night
