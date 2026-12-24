@@ -2,7 +2,7 @@
 import { STYLE_C } from '../style.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { DISPLAY_CUT_WGSL } from './common.ts'
-import { WALL_FINISH_WGSL } from '../wall-surface.ts'
+import { WALL_DETAIL_WGSL } from '../wall-surface.ts'
 import { RAIN_PUDDLE_WGSL } from '../march-trace.ts'
 import { ASPHALT_FINISH } from '../asphalt-look.ts'
 import { GTAO_WGSL } from '../march-shade-wgsl.ts'
@@ -288,7 +288,7 @@ ${deps.LIGHT}
 ${deps.GLASS}
 ${STYLE_C && SHOP_WINDOWS ? DISPLAY_CUT_WGSL : ''}
 ${deps.PAINT}
-${world.options.surveyedWalls ? WALL_FINISH_WGSL : ''}
+${world.options.surveyedWalls ? WALL_DETAIL_WGSL : ''}
 ${deps.AIR}
 ${deps.NOISE}
 ${RAIN_PUDDLE_WGSL}
