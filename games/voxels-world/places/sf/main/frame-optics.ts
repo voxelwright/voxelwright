@@ -51,7 +51,9 @@ export function resolveGlowLook(
   frameMs = SHUTTER_FRAME_MS,
 ): GlowLookInput | null {
   const dvNow = ph?.alive.drivingVisuals ?? null
-  const suppressMotionBlur = lowTierNow || (!activeSpecNow.motionBlur && !getUserSetMotionBlur?.())
+  // On foot a quick look round smeared the street, the gun and the hands. Only a drive blurs, or a player who asked for it (#2591).
+  const asked = !!getUserSetMotionBlur?.()
+  const suppressMotionBlur = lowTierNow || (!asked && (!activeSpecNow.motionBlur || !dvNow))
   if (!rawGlowLook) return null
   if (!((suppressMotionBlur && (rawGlowLook.motionBlur ?? 0) > 0) || (dvNow && !ph?.alive.inside && (rawGlowLook.motionBlur ?? 0) > 0.001))) {
     return rawGlowLook

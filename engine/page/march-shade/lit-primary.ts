@@ -312,6 +312,8 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     albedo = walk.colour;
     n = walk.face;
     face = n;
+    // The surveyed line has settled which way this face looks, so no step of the stair under it is bevelled (#2591).
+    if (n.y < 0.5) { slope = true; }
   }
   if (((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let railsOnly = stuff == 7u;
@@ -682,7 +684,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     surfRough = weathered.a;
   }
   // A crown gives back little of a lamp's light (march/materials.ts LEAF_LAMP, #2504), whichever way the lamps are summed.
-  let lampAlbedo = select(albedo, albedo * ${wgslF32(LEAF_LAMP)}, stuff == 13u);
+  let lampAlbedo = select(albedo, albedo * ${wgslF32(LEAF_LAMP)}, stuff == 13u) * select(1.0, 0.7, stuff == 7u && roadMeta <= -5.0);
   // Single-site half-res bilateral solve shared by GI and ReSTIR-DI (#1597):
   // kills gtaoCache's 12-VGPR live range before shadePbrAo and avoids a second inlined computeHalfBilateral at night.
   ${useF16 ? 'var restirPreAdd = vec3<f16>(0.0h);' : 'var restirPreAdd = vec3f(0.0);'}
@@ -690,7 +692,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   let wantGi = USE_GI && giMix > 0.001;
   let wantRestir = NIGHT && USE_RESTIR && !bwSmooth && stuff != 5u && shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0;
   if (wantGi || wantRestir) {
-    let hb = computeHalfBilateral(px, n, linZPrimary, v0Center, gtaoCache);
+    // A kerb's face is level ground in the half-size surfaces (march-trace/gbuffer.ts), so it asks for them as that.
+    let kerbLip = stuff == 7u && roadMeta <= -5.0;
+    let hb = computeHalfBilateral(px, select(n, vec3f(0.0, 1.0, 0.0), kerbLip), linZPrimary, v0Center, gtaoCache);
     if (wantGi) {
       let giRaw = sampleHalfWithWeights(giTex, hb);
       var giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;

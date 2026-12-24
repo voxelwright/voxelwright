@@ -337,7 +337,8 @@ impl Pack {
         }
     }
 
-    /// Whether a ROAD sample lies within `reach` samples of sample `here` (a square round it).
+    /// Whether the bake has a ROAD sample within `reach` samples of sample `here` (a square round it). Road that
+    /// `clean_sidewalks` paved in front of a wall still counts: it is there for want of a kerb, and must not refuse one (#2591).
     pub(super) fn road_within(&self, here: usize, reach: i32) -> bool {
         let tw = self.tw as usize;
         let (i, j) = ((here % tw) as i32, (here / tw) as i32);
@@ -345,7 +346,9 @@ impl Pack {
             let nj = j + dj;
             nj >= 0 && nj < self.tw && (-reach..=reach).any(|di| {
                 let ni = i + di;
-                ni >= 0 && ni < self.tw && self.class[nj as usize * tw + ni as usize] & 7 == ROAD
+                if ni < 0 || ni >= self.tw { return false; }
+                let k = nj as usize * tw + ni as usize;
+                self.class[k] & 7 == ROAD || self.is_restored_sidewalk(k)
             })
         })
     }
@@ -517,19 +520,27 @@ impl Pack {
             .then_some(hit.signed)
     }
 
+    /// The kerb of a sample that has none within `KERB_REACH`: road that bled past its kerb, or road on the right side
+    /// of one that `clean_sidewalks` paved further out than that. Left alone, the second is an island in the lane (#2591).
+    /// No kerb between such a sample and its wall is further off than the repair paves, measured from sample to sample.
+    #[inline]
+    fn kerb_beyond(&self, x: i32, z: i32, find: impl FnOnce(f32) -> Option<KerbHit>) -> Option<f32> {
+        let k = self.cell(x, z)?;
+        let paved = self.is_restored_sidewalk(k);
+        if !paved && self.class[k] & 7 != ROAD {
+            return None;
+        }
+        let hit = find(if paved { SIDEWALK_WIDE + self.tstep as f32 } else { KERB_BLEED_REACH })?;
+        let ours = if paved { hit.signed < 0.0 } else { self.is_raster_bleed(x as f32 + 0.5, z as f32 + 0.5, hit) };
+        ours.then_some(hit.signed)
+    }
+
     pub(super) fn resolve_kerb_slice(&self, kerbs: &[KerbEval], x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_REACH) {
             return self.street_edge(hit);
         }
-        if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
-            if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_BLEED_REACH) {
-                if self.is_raster_bleed(px, pz, hit) {
-                    return Some(hit.signed);
-                }
-            }
-        }
-        None
+        self.kerb_beyond(x, z, |reach| signed_distance_in_slice_reach(kerbs, px, pz, reach))
     }
 
     pub(super) fn resolve_kerb_global(&self, kb: &Kerbs, x: i32, z: i32) -> Option<f32> {
@@ -537,14 +548,7 @@ impl Pack {
         if let Some(hit) = kb.signed_distance_within(px, pz, KERB_REACH) {
             return self.street_edge(hit);
         }
-        if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
-            if let Some(hit) = kb.signed_distance_within(px, pz, KERB_BLEED_REACH) {
-                if self.is_raster_bleed(px, pz, hit) {
-                    return Some(hit.signed);
-                }
-            }
-        }
-        None
+        self.kerb_beyond(x, z, |reach| kb.signed_distance_within(px, pz, reach))
     }
 
     pub(super) fn surface_inner(&self, x: i32, z: i32, kerb_sdf: Option<f32>) -> (u8, u8, Option<f32>) {

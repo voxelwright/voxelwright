@@ -74,7 +74,9 @@ struct HalfGbufOut {
   var n = surfaceNormal(v0.w, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
   if (abs(n.y) < 0.5) {
-    if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u) {
+    // A kerb off the grid is a stair of faces two ways round, and lamps lit it as a comb. It is lit as the walk over it (#2591).
+    let kerbLip = stuff == 7u && v1.z <= -5.0;
+    if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || kerbLip) {
       n = vec3f(0.0, 1.0, 0.0);
     } else if (stuff == 7u && fpx.y > 0) {
       let above = textureLoad(vis0Tex, vec2i(fpx.x, fpx.y - 1), 0);
