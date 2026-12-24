@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { BUDGET, BUDGETS, HOLD, budgetTierFor, capCanvasSize, isIntegratedGpu, lookaheadOf, profileOf, setBudgetTier, streamCentre } from '../page/bay.ts'
 import { boxAway, prefetchAway } from '../page/far.ts'
-import { createFrameTurns, createHeldView } from '../page/turns.ts'
+import { createHeldView, createTurns } from '../page/turns.ts'
 import { carriesLight } from '../page/march/draw-lighting.ts'
 import { PACE, blend, clampLimit, createFixedStep, createFramePacer, createLockClimber, createRefreshMeter, LIMIT_ROUNDING, LOCK_ROUNDING, PERFORMANCE_OVER_QUALITY, limitRefreshes, parseLimit, readResolutionPrefs, refreshesPerFrame, createVelocityTracker, lookahead, parseMode, parseTier, perfProfile, readMode, readTier, shutterBlur, writeMode, writeTier } from '../page/perf-mode.ts'
 
@@ -782,16 +782,16 @@ check('fog made for one view is not shown over a turned one (#2590)', () => {
 })
 check('light and fog carried from frame to frame take turns over 72 frames a second, at least 40 times a second each, and are done every frame under that (#2590)', () => {
   for (const hz of [30, 55, 60, 72, 82.5, 120, 144, 165, 240]) {
-    const turns = createFrameTurns(), n = Math.round(hz * 4)
+    const turns = createTurns(), n = Math.round(hz * 4)
     let light = 0, fog = 0, both = 0
-    for (let i = 0; i < n; i++) { turns.next(1000 / hz); if (turns.light) light++; if (turns.fog) fog++; if (turns.light && turns.fog) both++ }
+    for (let i = 0; i < n; i++) { turns.next(1000 / hz); if (turns.first) light++; if (turns.second) fog++; if (turns.first && turns.second) both++ }
     if (hz <= 72) assert.equal(both, n, `${hz}: ${both} of ${n}`)
     else assert.ok(both === 0 && light / 4 >= 40 && fog / 4 >= 40 && light / 4 <= 77 && fog / 4 <= 77, `${hz}: light ${light / 4}, fog ${fog / 4} a second, ${both} together`)
   }
   // Uneven frames, a stall and a number that is none: neither is ever left for longer than three frames.
-  const turns = createFrameTurns()
+  const turns = createTurns()
   let l = 0, f = 0
-  for (const dt of [12, 13, 9, 30, 12, 100, 6, 6, 6, 6, 6, NaN, 12, 12, 0, 12, 12]) { turns.next(dt); l = turns.light ? 0 : l + 1; f = turns.fog ? 0 : f + 1; assert.ok(l <= 3 && f <= 3, `${dt}: ${l} ${f}`) }
+  for (const dt of [12, 13, 9, 30, 12, 100, 6, 6, 6, 6, 6, NaN, 12, 12, 0, 12, 12]) { turns.next(dt); l = turns.first ? 0 : l + 1; f = turns.second ? 0 : f + 1; assert.ok(l <= 3 && f <= 3, `${dt}: ${l} ${f}`) }
 })
 check('a frame-rate limit holds to the whole fraction of the refresh at or under it: 45 on 165 Hz, 100 on 144 Hz, 500 clamps to 360', () => {
   assert.equal(clampLimit(500), 360); assert.equal(clampLimit('500'), 360); assert.equal(clampLimit(5), 20); assert.equal(clampLimit('45.4'), 45)

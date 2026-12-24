@@ -592,6 +592,7 @@ let checks = [
   ['hitch-fixes-node', 'node', ['../kits/test/hitch-fixes-node.mjs'], false],
   ['street-road-ask', 'node', ['../kits/test/street-road-ask.mjs'], false],
   ['street-soa', 'node', ['../kits/test/street-soa.mjs'], false, here, { noCore: true }],
+  ['street-between-steps', 'node', ['../kits/test/street-between-steps.mjs']],
   ['feedback-anomalies', 'node', ['../kits/test/feedback-anomalies.mjs'], false],
   ['network-opt', 'node', ['test/network-opt.mjs'], false],
   ['page-anomaly-clusters-node', 'node', ['../kits/test/page-anomaly-clusters.mjs', '--node-only'], false],
