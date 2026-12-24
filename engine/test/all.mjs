@@ -563,6 +563,8 @@ let checks = [
   ['beam-pool', 'node', ['test/beam-pool.mjs'], true],
   ['crown-lamp', 'node', ['test/crown-lamp.mjs'], true],
   ['kerb-edge', 'node', ['test/kerb-edge.mjs'], true],
+  ['wet-lamp', 'node', ['test/wet-lamp.mjs'], true],
+  ['hidden-lamps', 'node', ['test/hidden-lamps.mjs'], false],
   ['webkit-gpu-lifecycle', 'node', ['test/webkit-gpu-lifecycle.mjs'], false],
   ['ios-webkit-trackc-perf', 'node', ['test/ios-webkit-trackc-perf.mjs'], false, here, { noCore: true }],
   ['pool-and-reach-bounds', 'node', ['../games/voxels-world/test/pool-and-reach-bounds.mjs'], false],
