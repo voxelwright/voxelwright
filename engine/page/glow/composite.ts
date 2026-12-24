@@ -414,7 +414,9 @@ export function draw(gs: GlowState, encoder: GPUCommandEncoder, from: GlowSource
     // Neutral deadband locks sunlit SF daylight strictly to 1.000x baseExposure (#1407); shifts down smoothly at night.
     gs.histF32[8] = -4.80 + (-2.65 - -4.80) * dayFactor
     gs.histF32[9] = -0.80 + (-0.07 - -0.80) * dayFactor
-    gs.histF32[10] = 0.45
+    // By day the eye opens a little further for a street that lies in the houses' shade (#2569). Not as far as the street would
+    // like: at 0.8 a third of the sunlit towers at its end burnt out (#2571).
+    gs.histF32[10] = 0.45 + 0.10 * dayFactor
     gs.histF32[11] = 0.35
     gs.histF32[12] = exposure
     gs.histF32[13] = alphaDark

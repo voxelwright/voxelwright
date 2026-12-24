@@ -4,7 +4,7 @@ import { SUN_AROUND, SUN_TILE, SUN_SIDE } from '../sun.ts'
 import { glassClassWgsl } from '../march-trace.ts'
 import { SPAN_STRUCT } from './span.ts'
 import { SPAN_LIT_STRUCT } from './span-light.ts'
-import { STYLE_C, NIGHT_GLOW, NIGHT_RAIN_GLOW, NIGHT_GLOW_PALE, CITY_GLOW, CITY_GLOW_FALL, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, NIGHT_LIFT_SHELTERED, NIGHT_LIFT_UP, NIGHT_LIFT_WALL } from '../style.ts'
+import { STYLE_C, DAY_PAINT_GREY, NIGHT_GLOW, NIGHT_RAIN_GLOW, NIGHT_GLOW_PALE, CITY_GLOW, CITY_GLOW_FALL, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, NIGHT_LIFT_PAINT, NIGHT_LIFT_PAINT_FALLOFF, NIGHT_LIFT_RED_LESS, NIGHT_LIFT_SHELTERED, NIGHT_LIFT_UP, NIGHT_LIFT_WALL, STORM_SKY_FALL, STORM_SKY_HIGH, STORM_SKY_LOW } from '../style.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { UPPER_WINDOW_SEED_WGSL, UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 
@@ -315,7 +315,12 @@ fn haze(rd: vec3f, dist: f32) -> f32 {
   if (abs(rise) > 0.01) { thick *= (1.0 - exp(-rise)) / rise; }
   return 1.0 - exp(-dist * 0.00003 * g.air.x * thick);
 }
-fn hazeColour(rd: vec3f) -> vec3f { return skyBaseRaw(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * (1.6 * g.skyGain.w); }
+${STYLE_C ? `// A storm at dusk is lit from under by the town: steel blue above, and paler and bluer down where it meets the roofs, with the
+// towers standing back in the same light. Only what the eye sees of the sky and the air: the street's fill is not this.
+fn stormSky(up: f32) -> vec3f {
+  return mix(vec3f(1.0), mix(vec3f(${STORM_SKY_HIGH.join(', ')}), vec3f(${STORM_SKY_LOW.join(', ')}), exp(-${STORM_SKY_FALL.toFixed(1)} * max(up, 0.0))), g.weather.x * clamp(1.0 - g.day / 0.35, 0.0, 1.0));
+}` : ''}
+fn hazeColour(rd: vec3f) -> vec3f { return skyBaseRaw(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * (1.6 * g.skyGain.w)${STYLE_C ? ' * stormSky(rd.y)' : ''}; }
 fn air(col: vec3f, rd: vec3f, dist: f32) -> vec3f { return mix(col, hazeColour(rd), haze(rd, dist)); }
 `
 
@@ -336,13 +341,25 @@ var<private> nightRed: f32 = 0.0;
 // was tuned on dark brick, which can take much more amber than bright lacquer.
 var<private> nightPaint: f32 = 0.0;
 var<private> nightLiftScale: f32 = 1.0;
+// How strong the colour of the paint is, 0 for stone, plaster and road.
+var<private> nightHue: f32 = 0.0;
 fn nightT2() -> f32 { let t = clamp(1.0 - g.day / 0.35, 0.0, 1.0); return t * t; }
-fn nightLift(open: f32, ny: f32) -> vec3f { return vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (nightLiftScale * nightT2() * mix(${NIGHT_LIFT_WALL.toFixed(2)}, ${NIGHT_LIFT_UP.toFixed(2)}, clamp(ny, 0.0, 1.0)) * mix(${NIGHT_LIFT_SHELTERED.toFixed(2)}, 1.0, open) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
+fn nightLift(open: f32, ny: f32) -> vec3f { let hue = nightHue * (1.0 - clamp(ny, 0.0, 1.0)); return mix(vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}), vec3f(${NIGHT_LIFT_PAINT.map((v) => v.toFixed(3)).join(', ')}), hue) * (nightLiftScale * nightT2() * (1.0 - ${NIGHT_LIFT_RED_LESS.toFixed(2)} * nightRed * hue) * mix(${NIGHT_LIFT_WALL.toFixed(2)}, ${NIGHT_LIFT_UP.toFixed(2)}, clamp(ny, 0.0, 1.0)) * mix(${NIGHT_LIFT_SHELTERED.toFixed(2)}, 1.0, open) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * mix(1.0, ${NIGHT_LIFT_PAINT_FALLOFF.toFixed(2)}, hue) * nightAlbedo * nightAlbedo)); }
 fn nightGlow(ny: f32) -> vec3f { let rain = clamp(g.weather.x, 0.0, 1.0); return vec3f(${NIGHT_GLOW.map((v) => v.toFixed(3)).join(', ')}) * (nightT2() * (nightGlowW.x * (1.0 + ${NIGHT_RAIN_GLOW.toFixed(2)} * rain * nightRed) + nightGlowW.y * rain * nightRed) * (1.0 - nightPaint * smoothstep(0.0,0.8,rain)) * (1.0 - clamp(ny, 0.0, 1.0)) * (1.0 - smoothstep(${NIGHT_GLOW_PALE.map((v) => v.toFixed(2)).join(', ')}, nightAlbedo)) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
 fn nightNoGiSky() -> f32 { return 1.0 - ${(1 - NIGHT_NO_GI_SKY).toFixed(2)} * nightT2(); }
 ` : ''}${STYLE_C ? `// The share of the day's sky and bounce light a face keeps (#2591). At 1 a wall in shade stood within a third of a stop
 // of the sunlit one across the street, so a noon street had no form; the sun is what draws it.
-const DAY_FILL = 0.62;
+const DAY_FILL = 0.80;
+// Ground open to the sky keeps more of it (#2569): a shaded street was an eleventh as bright as the sunlit one beside it,
+// where a real one is a fifth, and the road and the cars' shade were lost in near black. Not a floor indoors (\`open\`).
+const DAY_FILL_GROUND = 2.15;
+// By day the strongest paints are drawn a little greyer, as sun and dust leave them: at full strength a noon street of
+// blue, yellow and green houses looked like a toy's. Stone, plaster, brick and road have little hue and keep theirs.
+fn dayPaint(c: vec3f) -> vec3f {
+  let grey = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+  return mix(c, vec3f(grey), ${DAY_PAINT_GREY.toFixed(2)} * smoothstep(0.3, 0.9, 1.0 - min(c.r, min(c.g, c.b)) / max(max(c.r, max(c.g, c.b)), 1e-4)) * g.day);
+}
+fn dayFill(ny: f32, open: f32) -> f32 { return mix(1.0, mix(DAY_FILL, DAY_FILL_GROUND, smoothstep(0.35, 0.95, ny) * open), g.day); }
 // Style C's paint is so vivid that its noon bounce turned a white house pink from across the street: half its hue stays.
 fn dayBounce(c: vec3f) -> vec3f { return mix(c, vec3f(dot(c, vec3f(0.2126, 0.7152, 0.0722))), 0.5 * g.day); }
 ` : ''}const ROOM_LIGHT = 1.6;
@@ -389,9 +406,9 @@ fn ambientLight(n: vec3f, ndv: f32, sun: vec3f, direct: f32) -> AmbientLight {
   let nf = nightFill(ndv);
   let baseAmb = outAmb${STYLE_C ? ' * nightNoGiSky()' : ''} + room + nf;
   let ambIrrad = select(baseAmb, mix(baseAmb, max(${STYLE_C ? 'dayBounce(giOverride.rgb)' : 'giOverride.rgb'}, max(nf, vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
-  return AmbientLight(outAmb, ambIrrad${STYLE_C ? ' * mix(1.0, DAY_FILL, g.day) + nightLift(giOpenness(outAmb, ndv), n.y) + nightGlow(n.y)' : ''});
+  return AmbientLight(outAmb, ambIrrad${STYLE_C ? ' * dayFill(n.y, giOpenness(outAmb, ndv)) + nightLift(giOpenness(outAmb, ndv), n.y) + nightGlow(n.y)' : ''});
 }
-fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {${STYLE_C ? '\n  nightAlbedo = dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722)); nightRed = smoothstep(0.35, 0.6, (albedo.r - max(albedo.g, albedo.b)) / max(albedo.r, 1e-4)); nightPaint = 0.88 * nightRed * smoothstep(0.18, 0.43, albedo.r); ' : ''}
+fn shadePbrAo(${STYLE_C ? 'paint' : 'albedo'}: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {${STYLE_C ? '\n  let albedo = dayPaint(paint); nightAlbedo = dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722)); nightRed = smoothstep(0.35, 0.6, (albedo.r - max(albedo.g, albedo.b)) / max(albedo.r, 1e-4)); nightPaint = 0.88 * nightRed * smoothstep(0.18, 0.43, albedo.r); { let top = max(albedo.r, max(albedo.g, albedo.b)); nightHue = smoothstep(0.3, 0.7, (top - min(albedo.r, min(albedo.g, albedo.b))) / max(top, 1e-4)); } ' : ''}
   let r = clamp(rough, 0.045, 1.0);
   let v = -rd;
   let ndv = max(dot(n, v), 0.001);
@@ -442,7 +459,7 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let giRgbH = vec3<f16>(min(max(${STYLE_C ? 'dayBounce(giOverride.rgb)' : 'giOverride.rgb'}, vec3f(0.0)), vec3f(60000.0)));
   let giFloor = vec3<f16>(max(nf, vec3f(GI_FLOOR)));
   let giOpen = giOpenness(vec3f(outAmb), ndv);
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001)${STYLE_C ? ' * f16(mix(1.0, DAY_FILL, g.day)) + vec3<f16>(nightLift(giOpen, n.y) + nightGlow(n.y))' : ''};
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001)${STYLE_C ? ' * f16(dayFill(n.y, giOpen)) + vec3<f16>(nightLift(giOpen, n.y) + nightGlow(n.y))' : ''};
   let omNdv = 1.0 - ndv;
   let omNdv2 = omNdv * omNdv;
   let omNdv5 = omNdv2 * omNdv2 * omNdv;

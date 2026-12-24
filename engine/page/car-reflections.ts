@@ -367,9 +367,11 @@ fn crSurfTag(v0: vec4u, v1: vec4f, isGlass: bool) -> f32 {
 fn crPuddleCover(p: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
   let low = noise2(p.xz * 0.023 + u.patPuddle.xy);
   let mid = noise2(p.xz * 0.071 + u.patPuddle.zw);
-  let field = low * 0.68 + mid * 0.32 + retention;
+  let lip = noise2(p.xz * 0.37 + u.patRipple.zw);
+  let field = low * 0.68 + mid * 0.32 + (lip - 0.5) * 0.05 + retention;
   let bias = select(0.0, 0.12, stuff == 6u && (u.srcDims.w & 32u) != 0u);
-  let depth = smoothstep(0.52 - 0.16 * wet, 0.64 - 0.12 * wet, field - bias);
+  let edge = 0.56 - 0.12 * wet;
+  let depth = smoothstep(edge, edge + 0.022, field - bias);
   return depth * smoothstep(0.04, 0.26, wet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
 }
 
@@ -484,7 +486,7 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
           let om = 1.0 - max(dot(-rd, n), 0.0);
           let om2 = om * om;
           let fres = 0.04 + 0.96 * (om2 * om2 * om);
-          mirror = clamp(wetMirror * (0.25 + 0.75 * fres), 0.0, 0.96);
+          mirror = clamp(wetMirror * asphWetFace(fres, puddle, wetNight), 0.0, 0.96);
         }
         if (mirror > 0.03) {
           res = CrSurface(true, isWater, isGlass, wetOn && !isWater && !isGlass, mirror, effRough, wetNight, puddle, n, p, hitT);
@@ -1300,7 +1302,7 @@ fn evalComposite(fragXY: vec2f) -> CompResult {
     let sr = textureLoad(cmpStaticRefl, rCoord, 0);
     var staticSeen = select(vec3f(0.0), sr.rgb, sr.a >= 0.0);
     if (surf.wetNight > 0.0 && sr.a >= 0.0) {
-      staticSeen = asphWetSeen(staticSeen, nightSkyLum, surf.wetNight);
+      staticSeen = asphWetSeen(staticSeen, nightSkyLum, surf.wetNight, surf.puddle);
     }
     let estStatic = min(dstCol, max(staticSeen * surf.mirror, vec3f(0.0)));
     let ownApprox = max(dstCol - estStatic, vec3f(0.0));

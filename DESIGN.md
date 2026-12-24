@@ -183,8 +183,9 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
     and pins keyboard-open mobile sheets to `window.visualViewport.height` + `offsetTop`. Studio side
     cheeks on mobile stay strictly inside the webpage viewport between the iOS status bar and URL bar.
   - Mission, dispatch and stunt notices share one slim top-centre `slot:event` banner (`eventBannerView`,
-    `.vx-event-banner`), amber-Vermilion for missions and dispatch, green-teal for stunts, with a
-    progress or timer fill along its bottom. The speedometer reads `vw.speedUnit` (`mph` by default, or
+    `.vx-event-banner`), amber-Vermilion for missions and dispatch, with a progress or timer fill along
+    its bottom. A stunt's is quieter (#2591): plain words in the pane's own ink, only as wide as they are,
+    a hairline timer, no alarm colour and nothing struck through, and none at all for a lone small trick. The speedometer reads `vw.speedUnit` (`mph` by default, or
     `kmh`) and hides with `vw.showSpeedo`; saving either fires `HUD_PREFS_EVENT` so the HUD changes
     while Settings is open.
 

@@ -16,7 +16,7 @@
 // glowing ember tips, and backlit sun translucency.
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
-import { STYLE_C } from './style.ts'
+import { NIGHT_LIFT, NIGHT_LIFT_UP, STYLE_C } from './style.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES, WIND_SAMPLE_WGSL, windFieldBindings, type WindFieldPass } from './wind-field.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
@@ -293,7 +293,11 @@ fn sunLighting(albedo: vec3f, sunVis: f32, skyOpen: f32) -> vec3f {
   var skyCol = vec3f(0.22, 0.30, 0.44) * mix(0.06, 1.0, u.day);
   if (u.hasWorld > 0.5 && g.levels > 0u) {
     sunCol = g.lightSun.rgb * 2.2;
-    skyCol = g.lightFill.rgb * 0.85;
+    skyCol = g.lightFill.rgb * 0.85;${STYLE_C ? `
+    // The town's light at night, as the ground takes it: without it a tuft at the foot of a wall was a black hole in a lit
+    // pavement (#2591). Not lessened for pale paint, for no lamp is asked for here.
+    let night = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
+    skyCol += vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (${NIGHT_LIFT_UP.toFixed(2)} * night * night);` : ''}
   }
   return albedo * (sunCol * sunVis + skyCol * (0.38 + 0.62 * skyOpen));
 }

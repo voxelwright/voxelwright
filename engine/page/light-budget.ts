@@ -7,7 +7,7 @@
 //                     and how many the froxel fog takes (`froxelLights`)
 //   lights-cluster.ts how many lights one cluster keeps (`perCluster`; every reader of the lists loops that many)
 //   gi.ts, gi-world.ts the cascades' re-trace stride (`giStride`), gather rays and SVGF's a-trous passes
-//   main.ts           whether ReSTIR-DI runs (`restir`: off, the shading loops the capped cluster lists instead) and
+//   main.ts           whether ReSTIR-DI runs (`restir` and, by day, `lampsWantRestir`: off, the shading loops the capped cluster lists instead) and
 //                     whether GI runs (`gi`: off, the frame is lit as Graphics quality Medium lights it)
 // With no step shed the budget is `FULL_LIGHT_BUDGET` and every pass draws exactly what it drew before.
 // Strictly erasable TypeScript (Node strips the types): engine/test/light-budget.mjs imports it as it is.
@@ -102,6 +102,18 @@ let current: LightBudget = FULL_LIGHT_BUDGET
 /** The budget this frame draws with. */
 export const lightBudget = (): LightBudget => current
 export function setLightBudget(b: LightBudget): void { current = b }
+
+/**
+ * Whether the few lamps lit in full daylight are worth ReSTIR-DI (#2591). One parked car with its lamps on cost 0.5 ms a
+ * frame at noon for a light nobody sees beside the sun; without it the shading loops the cluster's lists, which are then
+ * all but empty. A tunnel or a hall (`roofed`), dusk and a street full of lamps keep it. `was` is last frame's answer:
+ * the way back on is wider than the way off, so a car passing by does not switch it to and fro.
+ */
+export function lampsWantRestir(count: number, day: number, direct: number, roofed: number, was: boolean): boolean {
+  if (count <= 0) return false
+  const sunny = Math.min(day, direct) >= (was ? 0.9 : 0.8) && roofed < 0.25
+  return !sunny || count > (was ? 24 : 40)
+}
 
 /** The largest stride a cascade is re-traced over (the flags carry it in 8 bits). */
 export const GI_MAX_STRIDE = 64

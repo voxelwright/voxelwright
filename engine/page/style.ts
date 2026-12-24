@@ -366,6 +366,9 @@ export const STYLE_C_WALL_LIFT = (0.93 / 0.8) ** 2.2
 export const styleCWallWgsl = (stuff: string, ci: string): string =>
   `select(1.0, 1.0 + ${(STYLE_C_WALL_LIFT - 1).toFixed(5)} * (1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0)), ${stuff} == 9u && ${ci} >= 16u && (${ci} - 16u) % 10u >= 2u && (${ci} - 16u) % 10u <= 3u)`
 
+/** How far the strongest paint goes to grey by day (#2591). */
+export const DAY_PAINT_GREY = 0.30
+
 /** Style C lit windows at full night (#1117): warm panes are deepened to amber and a little brighter; cool (blue-led) panes keep their own. */
 export const WINDOW_AMBER = [1.0, 0.7, 0.38] as const
 export const WINDOW_GAIN = 1.4
@@ -403,6 +406,10 @@ export const NIGHT_GLOW_TO_M = 10
 export const NIGHT_GLOW_EYE_M = 2
 export const NIGHT_GLOW_PALE = [0.3, 0.5] as const
 export const NIGHT_GLOW_FADE_M = [240, 360] as const
+/** What a storm's sky by night is multiplied by overhead and at the roofs (linear RGB), and how fast one turns into the other as the look rises. */
+export const STORM_SKY_HIGH = [0.85, 1.25, 1.4] as const
+export const STORM_SKY_LOW = [1.4, 2.4, 2.4] as const
+export const STORM_SKY_FALL = 5
 /**
  * Style C rain night on painted walls (#1117 round 5). On the Ally (Wave 6B-1) the rain night's tall red brick wall fell from
  * the lit shop fronts to one flat dark plane above the lamps (upper brick luma 25 against the floor of 32, red paint p90/p10
@@ -462,6 +469,14 @@ export const NIGHT_LIFT_SHELTERED = 0.3
 /** Its share on a face that looks up, and on a wall. */
 export const NIGHT_LIFT_UP = 0.7
 export const NIGHT_LIFT_WALL = 0.5
+/**
+ * The same light on a wall of strong colour (#2591): near white, and falling off by this share as fast. A painted house
+ * takes the street's light in its own colour; under the pale walls' rule an ochre one kept a sixth of it and went to mud.
+ */
+export const NIGHT_LIFT_PAINT = [0.98, 0.84, 0.76] as const
+export const NIGHT_LIFT_PAINT_FALLOFF = 0.12
+/** What red paint is spared of it: it has the lamps' amber and the rain's glow already. */
+export const NIGHT_LIFT_RED_LESS = 0.45
 /**
  * Style C night fill on a voxel car piece (#1117 round 4): its ambient is the sky fill alone (no GI and no night lift), so
  * dimming the fill for the walls would darken its flank. It takes this share of the march's night lift.

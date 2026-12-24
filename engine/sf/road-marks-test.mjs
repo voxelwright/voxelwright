@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { covering } from '../test/changed.mjs'
 import { deriveRoadData } from './road-surface-fetch.mjs'
-import { grid } from '../page/marks.ts'
+import { grid, MARKS } from '../page/marks.ts'
 import { ROAD_WORDS, roadFieldUpdater } from '../page/road-surface.ts'
 import { roadFinishInstaller } from '../page/wasm.ts'
 import {
@@ -253,8 +253,10 @@ test('the paint shader visits local segments, including across signed bin edges'
       for (const dz of [-20, 0, 20]) assert.ok(refs(x, z + dz).includes(i))
     }
   }
-  assert.deepEqual(refs(0, 0), [3])
-  assert.deepEqual(refs(-1, -1), [3])
+  // Only the paint that can reach it, then the wear and the repair, which the fast shade stops before (#2591).
+  assert.deepEqual(refs(0, 0), [3, 7, 8])
+  assert.deepEqual(refs(-1, -1), [3, 7, 8])
+  assert.match(MARKS, new RegExp(`if \\(FAST_SHADE && small && \\(kind == ${STYLE.laneWear}u \\|\\| kind == ${STYLE.repair}u\\)\\) \\{ break; \\}`))
 })
 
 test('a city file keeps a complete, bounded window as the camera crosses bins and teleports', () => {

@@ -182,7 +182,7 @@ try {
       TIME_BUBBLE_WGSL: TIME_BUBBLE_WGSL + '\n@group(0) @binding(0) var<uniform> timeBubbles: TimeBubbleUniforms;',
       HOVER_HIGHLIGHT_WGSL: VIS_SURF_TAG_WGSL + HOVER_HIGHLIGHT_WGSL,
       MARK_RAIN_WGSL,
-      ASPHALT_LOOK_WGSL,
+      ASPHALT_LOOK_WGSL: asphaltWetWgsl(true) + ASPHALT_LOOK_WGSL,
       CATENARY_WIRES_WGSL,
       CATENARY_WIRE_SHADOW_CASTER_WGSL,
       WIRE_SHADOW_WGSL: WIRE_SHADOW_WGSL + wireShadowBindings(0, 0),
@@ -203,7 +203,7 @@ try {
       CHAR_SHADOW: CHAR_SHADOW_WGSL,
       CHAR_GI_PROBE: CHAR_GI_PROBE_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
-      MARKS: ASPHALT_LOOK_WGSL + 'const FAST_SHADE = false;\nconst SHADE_CUT: u32 = 0u;\nconst ROAD_UNIT = 1.0;\nvar<private> tally: u32 = 0u;\n'
+      MARKS: asphaltWetWgsl(true) + ASPHALT_LOOK_WGSL + 'const FAST_SHADE = false;\nconst SHADE_CUT: u32 = 0u;\nconst ROAD_UNIT = 1.0;\nvar<private> tally: u32 = 0u;\n'
         + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'
         + 'struct MarkLooks { palette: array<vec4f, 64> }\n@group(0) @binding(1) var<uniform> looks: MarkLooks;\n' + MARKS,
     }
@@ -331,7 +331,7 @@ try {
         var<private> g: Frame;
         @group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
         @group(0) @binding(1) var<storage, read> probes: array<vec4f>;
-      ` + ASPHALT_LOOK_WGSL + MARKS + `
+      ` + asphaltWetWgsl(true) + ASPHALT_LOOK_WGSL + MARKS + `
         @compute @workgroup_size(64)
         fn main(@builtin(global_invocation_id) id: vec3u) {
           if (id.x * 2u < arrayLength(&probes)) {
@@ -1106,7 +1106,9 @@ try {
   check(same(street.moving, street.shade) && same(street.movingFascia, street.shadedFascia), 'Dynamic casters shade trim and fascia at the physical receiver')
   check(same(street.neon, street.clearNeon), 'World shadows leave neon emission intact')
   check(room.rgb.every((v, i) => Math.abs(v - side.rgb[i]) <= 8), 'Display pattern continues around the back corner')
-  check(street.aerial.rgb[0] > street.beforeAerial.rgb[0] + 20 && street.aerial.rgb[1] === street.beforeAerial.rgb[1], 'Trim picks up the replacement aerial volume')
+  // (A town's haze is greyer than the volume it is read from (`townAir`, #2591): a pure red one lifts green and blue too, alike and by less.)
+  const hazed = street.aerial.rgb.map((v, i) => v - street.beforeAerial.rgb[i])
+  check(hazed[0] > 20 && hazed[0] > 1.5 * hazed[1] && Math.abs(hazed[1] - hazed[2]) <= 2, `Trim picks up the replacement aerial volume (${hazed})`)
   check(fog.rgb.join() === '0,255,0', 'Ground fog covers fitted trim')
   check(street.aerial4.rgb[0] > street.aerial2.rgb[0] && street.aerial2.rgb[0] > street.aerial.rgb[0], 'Aerial perspective uses march distance in fine modes')
   check(street.redInFog.every((r,i) => Math.abs(r - trim.rgb[0] * Math.exp(-0.2 * (1 << i))) < 2), 'Fog attenuation uses march distance in all three modes')
