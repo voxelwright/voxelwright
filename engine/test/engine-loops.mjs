@@ -22,7 +22,6 @@ import { peaks, rms, db, comb } from './ears.mjs'
 import { chrome, serve } from './kit.mjs'
 import { engineFor, realRpm, throttleOf } from '../page/sound/sim-engine.ts'
 import { EngineLoops } from '../page/sound/dsp.ts'
-import { liveEngineFor } from '../page/sound/live-engine.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const args = process.argv.slice(2)
@@ -239,12 +238,14 @@ async function inChrome() {
   const browser = await chrome()
   try {
     const page = await (await browser.newContext()).newPage()
+    // These loops are what plays where the live engine will not run (engine-live.mjs), so it is kept from loading.
+    await page.route('**/engine-sound*.wasm', (r) => r.fulfill({ status: 404, body: '' }))
     page.on('pageerror', (e) => fail(`page error: ${e.message}`))
     await page.goto(`${app.url}/page/sound/lab.html`)
     await page.mouse.click(100, 100)
     await page.evaluate(async (url) => {
       const { sound, SET } = await import('/page/sound/sound.ts')
-      const v = await sound({ aiManifestUrl: url, aiMode: 'ai', simEngines: true })
+      const v = await sound({ aiManifestUrl: url, aiMode: 'ai' })
       await v.context.resume()
       await v.ai.ready
       await v.context.audioWorklet.addModule('/page/sound/tap.ts')
@@ -256,8 +257,6 @@ async function inChrome() {
     }, `http://127.0.0.1:${packServer.address().port}/manifest.json`)
     for (const [id, e] of engines) {
       const car = e.cars[0]
-      // Simulated live now; its loops play only where the wasm will not run (engine-live.mjs).
-      if (liveEngineFor(car) >= 0) { console.log(`  ${car} plays a live engine: see engine-live.mjs`); continue }
       // The game's rpm for a real rpm, as sim-engine.ts reads it back.
       const game = (rpm) => 0.15 + 0.84 * (rpm - e.idle) / (e.redline - e.idle)
       for (const rpm of [e.idle * 1.6, e.redline * 0.7].map(Math.round)) {

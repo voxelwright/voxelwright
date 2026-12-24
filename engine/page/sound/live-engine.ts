@@ -2,17 +2,37 @@
 // in every cylinder and the waves in every pipe in the audio thread (dsp.ts `LiveEngine`, the `village-live-engine`
 // worklet), so revs, lifts, pops and the limiter are the engine's own. This file picks the engine by the car's name,
 // loads the wasm the first time one is wanted, and tells the worklet the revs, the pedal and the level.
-// A car with no engine here plays its rendered loops (sim-engine.ts), and so does this one if the wasm will not run.
+// If the wasm will not run, cars play their rendered loops instead (sim-engine.ts).
 
 import type { SimEngine } from './sim-engine.ts'
 
-/** The engines, in the order of `ENGINES` in core/engine-sound/src/spec.rs. `match` is tested against the car's name, lower case. */
+/**
+ * The engines, in the order of `ENGINES` in core/engine-sound/src/spec.rs: one for every car in the Valet
+ * (valet-models.ts) that burns fuel, and none besides. `match` is tested against the car's name, lower case.
+ */
 export const LIVE_ENGINES = [
   { id: 'turbo_six', match: /richter/ },
+  { id: 'flat_v8', match: /coupe/ },
+  { id: 'turbo_boxer', match: /hoshi/ },
+  { id: 'inline_four', match: /rove/ },
+  { id: 'kart_single', match: /\bkart\b/ },
+  { id: 'muscle_v8', match: /interceptor/ },
+  { id: 'blown_v8', match: /duelist|hawk/ },
+  { id: 'turbo_v8', match: /adler/ },
+  { id: 'turbo_flat_six', match: /steiner/ },
+  { id: 'v12', match: /furia/ },
+  { id: 'bus_diesel', match: /\bbus\b/ },
 ] as const
+/** What a car a player makes plays, having no engine of its own. */
+const COMMON = LIVE_ENGINES.findIndex((e) => e.id === 'inline_four')
 
-/** Which live engine a car has (its place in `LIVE_ENGINES`), or -1. */
-export const liveEngineFor = (name: string): number => LIVE_ENGINES.findIndex((e) => e.match.test(name.toLowerCase()))
+/** The live engine named for a car: its place in `LIVE_ENGINES`, or -1. */
+export const ownEngine = (name: string): number => LIVE_ENGINES.findIndex((e) => e.match.test(name.toLowerCase()))
+/** Which live engine a combustion car plays. */
+export const liveEngineFor = (name: string): number => {
+  const own = ownEngine(name)
+  return own < 0 ? COMMON : own
+}
 
 /** The game's rpm (0.15 at idle, 0.99 at the redline) as 0 at idle to 1 at the redline. */
 export const revsOf = (rpm: number): number => Math.min(1, Math.max(0, (rpm - 0.15) / 0.84))

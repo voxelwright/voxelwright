@@ -225,7 +225,7 @@ check('every option key of every bank has a groove (one rule for all banks), lit
   assert.match(rest, /background:\s*var\(--esc-groove-dark\)/)
   assert.doesNotMatch(rest, /--esc-lit/)
   assert.match(one(/^#realm-sky\[data-vx-surface="hardware"\] \.vx-toggle-group > label:has\(input:checked\)::after$/), /var\(--esc-lit\)/)
-  for (const bank of ['modes', 'weather', 'themes', 'window-fx', 'setups', 'limits', 'upscale-modes', 'vision-bank', 'engine-sound', 'speed-units']) {
+  for (const bank of ['modes', 'weather', 'themes', 'window-fx', 'setups', 'limits', 'upscale-modes', 'vision-bank', 'speed-units']) {
     const src = bank === 'speed-units' ? readFileSync(join(here, 'page/settings-console.ts'), 'utf8') : rui
     assert.match(src, new RegExp(`class="vx-toggle-group ${bank}"`), `${bank} is a .vx-toggle-group bank`)
   }
@@ -725,9 +725,9 @@ check('first view, phone dock: every word on an option key fits it in a wide fal
     assert.ok(src, `cannot read ${name}`)
     return [...src.matchAll(/: (?:'([^']*)'|"([^"]*)")/g)].map((m) => m[1] ?? m[2])
   }
-  const labels = ['themeLabels', 'NAMES', 'MODE_NAMES', 'WINDOW_FX_NAMES', 'UPSCALE_NAMES', 'ENGINE_SOUND_NAMES', 'SETUP_NAMES'].flatMap(record)
+  const labels = ['themeLabels', 'NAMES', 'MODE_NAMES', 'WINDOW_FX_NAMES', 'UPSCALE_NAMES', 'SETUP_NAMES'].flatMap(record)
   labels.push(...[...sheet.matchAll(/shortLabel: '([^']+)' \}/g)].map((m) => m[1]))
-  for (const want of ['Retrowave', 'Overcast', 'SF now', 'Simulated', 'Deuteran']) assert.ok(labels.includes(want), `${want} is among the labels read`)
+  for (const want of ['Retrowave', 'Overcast', 'SF now', 'Deuteran']) assert.ok(labels.includes(want), `${want} is among the labels read`)
   // DejaVu Sans Bold's advances in em; a letter not listed counts as a wide one.
   const em = { a: 0.675, b: 0.716, c: 0.593, d: 0.716, e: 0.678, f: 0.435, g: 0.716, h: 0.712, i: 0.343, k: 0.665, l: 0.343, m: 1.042, n: 0.712, o: 0.687, p: 0.716, r: 0.493, s: 0.595, t: 0.478, u: 0.712, v: 0.652, w: 0.924, x: 0.645, y: 0.652, '-': 0.415, B: 0.762, C: 0.734, D: 0.83, F: 0.683, G: 0.821, N: 0.837, O: 0.85, R: 0.77, S: 0.72 }
   const wide = []

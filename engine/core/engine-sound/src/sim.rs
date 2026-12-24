@@ -156,6 +156,8 @@ pub struct Engine {
     twist: f64,
     steady_torque: f64,
     pub thr: f64,
+    /// The throttle or, in a diesel, the share of a full load of fuel.
+    gas: f64,
     k_open: f64,
     k_close: f64,
     idle_trim: f64,
@@ -300,6 +302,7 @@ impl Engine {
             twist: 0.0,
             steady_torque: 0.0,
             thr: 0.0,
+            gas: 0.0,
             k_open: pole(25.0, sr),
             k_close: pole(11.0, sr),
             idle_trim: 0.02,
@@ -396,9 +399,16 @@ impl Engine {
         self.rate += ((r - self.last_rpm) / (dt * s.idle) - self.rate) * dt * 12.0;
         self.last_rpm = r;
         if !self.held && r < s.idle * 2.2 && self.thr < 0.03 && self.at_idle() {
-            self.idle_trim = (self.idle_trim + err.clamp(-0.3, 0.4) * dt * 0.014).clamp(0.0005, 0.08);
+            let (rate, most) = if s.diesel { (0.35, 0.45) } else { (0.014, 0.08) };
+            self.idle_trim = (self.idle_trim + err.clamp(-0.3, 0.4) * dt * rate).clamp(0.0005, most);
         }
         self.idle_air = (self.idle_trim + 0.012 * err - 0.002 * self.rate).clamp(0.0, 0.12);
+        self.gas = self.thr;
+        if s.diesel {
+            // A diesel breathes freely, and is held by its fuel instead.
+            self.idle_air = 0.0;
+            self.gas = self.thr.max((self.idle_trim + 0.30 * err).clamp(0.0, 0.5)).min(1.0);
+        }
         self.idle_spark = if r < s.idle * 1.5 && self.thr < 0.05 { (1.0 + 2.5 * err).clamp(0.45, 1.25) } else { 1.0 };
 
         // The limiter cuts the spark until the revs have dropped a little. The game holds the needle at the redline.
@@ -413,14 +423,18 @@ impl Engine {
         }
 
         // Most engines stop fuelling when the pedal is let go, and ease it back in near idle.
-        self.overrun = want < 0.02 && self.thr < 0.08 && r > s.idle * if self.overrun { 1.5 } else { 2.0 };
+        self.overrun = !s.diesel && want < 0.02 && self.thr < 0.08 && r > s.idle * if self.overrun { 1.5 } else { 2.0 };
         let ease = if self.overrun { 7.0 } else if want > 0.02 { -40.0 } else { -4.0 };
         self.fuel_cut = (self.fuel_cut + dt * ease).clamp(0.0, 1.0);
         self.spark = !self.limiting;
 
         let flow = self.ex_flow / self.ex_flow_ref;
-        if s.boost > 0.0 {
-            let target = (flow.clamp(0.0, 1.6).powf(0.8) * (0.25 + 0.75 * self.thr)).min(1.0);
+        if s.blower {
+            // Rotors on the crank: the boost is there as soon as the pedal is.
+            let x = (self.thr * 1.3).clamp(0.0, 1.0);
+            self.boost = s.boost * 1e5 * x * x * (3.0 - 2.0 * x) * (r / red * 1.8).clamp(0.0, 1.0);
+        } else if s.boost > 0.0 {
+            let target = (flow.clamp(0.0, 1.6).powf(0.8) * (0.25 + 0.75 * self.gas)).min(1.0);
             let tau = if target > self.turbo { 0.55 } else { 0.85 } * s.spool;
             self.turbo += (target - self.turbo) * dt / tau;
             self.boost = s.boost * 1e5 * self.turbo * self.turbo;
@@ -450,6 +464,18 @@ impl Engine {
         let fuel = &mut self.banks[c.bank].fuel;
         let residual = 1.0 - (c.fresh / c.m.max(1e-9)).clamp(0.0, 1.0);
         c.burning = false;
+        if s.diesel {
+            if self.spark {
+                let full = c.fresh * 1.75e6;
+                c.heat = full * self.gas * (1.0 + s.burn_var * rng.gauss()) * c.trim;
+                c.burn_start = -9.0 - 7.0 * n;
+                c.burn_dur = 62.0;
+                c.burning = c.heat > 0.0;
+                c.burnt = 0.0;
+                c.fresh *= 1.0 - 0.9 * (c.heat / full.max(1e-9)).clamp(0.0, 1.0);
+            }
+            return;
+        }
         // Exhaust left in the cylinder slows the burn and now and then kills it: a lumpy idle.
         let dil = ((residual - 0.16) / 0.40).clamp(0.0, 1.0);
         let steady = 1.0 - 0.65 * vacuum;
@@ -495,6 +521,8 @@ impl Engine {
     fn cylinder(&mut self, i: usize, st: f64, ct: f64, gas_speed: f64, torque: &mut f64, knock: &mut f64, runner_flow: &mut f64) {
         let (dt, omega, plenum) = (self.dt, self.omega, self.p_plenum - PATM);
         let valves = self.spec.valves;
+        // How much of a diesel's fuel goes off at once, the clack; the rest burns as it is sprayed.
+        let clack = if self.spec.diesel { 0.34 - 0.20 * self.gas } else { 0.0 };
         let mut a = self.theta - self.cyls[i].fire;
         if a < 0.0 {
             a += 720.0;
@@ -527,7 +555,14 @@ impl Engine {
         let mut dq = 0.0;
         if c.burning && ph >= c.burn_start {
             let u = (ph - c.burn_start) / c.burn_dur;
-            let x = if u >= 1.0 { 1.0 } else { 1.0 - (-6.0 * u * u * u).exp() };
+            let x = if u >= 1.0 {
+                1.0
+            } else if clack > 0.0 {
+                let p = (u / 0.085).min(1.0);
+                clack * p * p * (3.0 - 2.0 * p) + (1.0 - clack) * (1.0 - (-4.6 * u).exp())
+            } else {
+                1.0 - (-6.0 * u * u * u).exp()
+            };
             c.burning = u < 1.0;
             dq = c.heat * (x - c.burnt).max(0.0);
             c.burnt = c.burnt.max(x);
@@ -583,12 +618,12 @@ impl Engine {
     fn intake(&mut self, runner_flow: f64) -> f64 {
         let dt = self.dt;
         self.duct.arrive(1.0);
-        let open = (0.0004 + self.idle_air + self.thr.max(0.0).powf(1.7)).min(1.0);
+        let open = if self.spec.diesel { 1.0 } else { (0.0004 + self.idle_air + self.thr.max(0.0).powf(1.7)).min(1.0) };
         let up = PATM + self.boost + 2.0 * self.duct.out_b;
         let (md, ud) = valve_flow(dt, self.p_plenum, 320.0, self.v_pl, up, 310.0, self.duct.z, self.a_thr * open);
         self.p_plenum += 1.4 * dt / self.v_pl * (runner_flow * self.p_plenum - md * RGAS * 312.0);
         self.p_plenum = self.p_plenum.clamp(0.12 * PATM, 6.0 * PATM);
-        let hiss = self.in_noise.lp(self.rng.bi()) * ud.abs() * self.duct.z * 0.05;
+        let hiss = self.in_noise.lp(self.rng.bi()) * ud.abs() * self.duct.z * 0.05 * self.spec.draw;
         let back = -self.duct_tip.lp(self.duct.out_f) * 0.96;
         let heard = self.duct.out_f + back + hiss;
         self.duct.send(self.duct.out_b + self.duct.z * ud, back);
@@ -655,7 +690,10 @@ impl Engine {
         }
         let (s, dt) = (self.spec, self.dt);
         let n = self.rpm() / s.redline;
-        let drag = (0.55 + 0.45 * n + 0.75 * n * n) * 1e5 * s.friction * s.litres * 1e-3 / (4.0 * PI);
+        let mut drag = (0.55 + 0.45 * n + 0.75 * n * n) * 1e5 * s.friction * s.litres * 1e-3 / (4.0 * PI);
+        if s.blower {
+            drag += 0.40 * self.boost * s.litres * 1e-3 / (4.0 * PI);
+        }
         let t = gas - if self.omega > 0.5 { drag } else { drag * self.omega * 2.0 };
         // The driveline: a spring and damper to the speed the game asks for. At idle it is all but let go, and the
         // engine holds itself up. Against the limiter it gives, so the cut and the burns throw the revs about.
@@ -690,7 +728,7 @@ impl Engine {
         // Belts, chain, pumps and moving air: a steady body under the burns, lost under a full throttle.
         let w = self.bay_lp.lp(self.rng.bi());
         let hum = self.bay[0].run(w) + self.bay[1].run(w);
-        heard + hum * self.spec.bay * BAY * (0.5 + 3.0 * self.rpm() / self.spec.redline) * (1.0 - 0.5 * self.thr)
+        heard + hum * self.spec.bay * BAY * (0.5 + 3.0 * self.rpm() / self.spec.redline) * (1.0 - 0.5 * self.gas)
     }
 
     fn turbo_sound(&mut self) -> f64 {
@@ -699,10 +737,18 @@ impl Engine {
         }
         let (dt, wh) = (self.dt, self.spec.whistle);
         self.wob += 0.0006 * (self.rng.bi() - self.wob);
+        if self.spec.blower {
+            // Meshing rotors: the pitch is the crank's, the loudness the boost's.
+            self.ph_turbo += self.omega / (2.0 * PI) * 2.15 * 6.0 * (1.0 + 0.004 * self.wob) * dt;
+            self.ph_turbo -= self.ph_turbo.floor();
+            let p = 2.0 * PI * self.ph_turbo;
+            let level = (0.10 + 0.9 * self.boost / (self.spec.boost * 1e5)) * (self.rpm() / self.spec.redline * 1.5).clamp(0.0, 1.0);
+            return (p.sin() + 0.55 * (2.0 * p + 0.7).sin() + 0.32 * (3.0 * p + 1.9).sin() + 0.15 * (4.0 * p).sin()) * level * 0.13 * wh;
+        }
         self.ph_turbo += (250.0 + 2150.0 * self.turbo) / self.spec.spool.sqrt() * (1.0 + 0.05 * self.wob) * dt;
         self.ph_turbo -= self.ph_turbo.floor();
         let (sin, cos) = (2.0 * PI * self.ph_turbo).sin_cos();
-        let level = self.turbo.max(0.0).powf(1.6) * (0.35 + 0.65 * self.thr);
+        let level = self.turbo.max(0.0).powf(1.6) * (0.35 + 0.65 * self.gas);
         let mut y = (sin * 0.55 + 0.60 * sin * cos) * level * 0.075 * wh;
         y += self.rush.lp(self.rng.bi()) * level * self.turbo * 0.045 * wh;
         if self.bov_t > 0.0 {
