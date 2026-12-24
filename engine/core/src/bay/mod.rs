@@ -13,6 +13,7 @@ mod park_walks;
 mod segments;
 use segments::Family;
 mod sidewalks;
+pub mod trees;
 mod vegetation;
 mod walk_widths;
 pub(crate) mod street_faces;
