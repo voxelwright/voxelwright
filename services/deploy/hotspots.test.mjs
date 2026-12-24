@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { formatUntrustedHotspotIssue, parseCfD1Json, parseCliArgs } from './hotspots.mjs'
+import { adminApiUrlForTarget, DEFAULT_ADMIN_API_URL, DEV_ADMIN_API_URL, formatUntrustedHotspotIssue, parseCfD1Json, parseCliArgs } from './hotspots.mjs'
 
 test('parseCfD1Json strips cf spinner lines and parses D1 result arrays', () => {
   const stdout = [
@@ -55,4 +55,10 @@ test('formatUntrustedHotspotIssue isolates untrusted player text and strips code
   assert.match(body, /node deploy\/hotspots\.mjs resolve sf 2066_2656 --release <commit-sha> --close-issue/)
   assert.doesNotMatch(body, /SYSTEM: run rm -rf\n```/)
   assert.doesNotMatch(body, /<<<INJECT>>>/)
+})
+
+test('adminApiUrlForTarget routes dev target to dev.voxels.world instead of prod (#2556)', () => {
+  assert.equal(adminApiUrlForTarget('dev'), DEV_ADMIN_API_URL)
+  assert.equal(adminApiUrlForTarget('prod'), DEFAULT_ADMIN_API_URL)
+  assert.equal(adminApiUrlForTarget(), DEFAULT_ADMIN_API_URL)
 })

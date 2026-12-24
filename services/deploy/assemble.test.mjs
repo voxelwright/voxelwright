@@ -265,7 +265,7 @@ test('cloudflare.config.ts deploys zahynailo with Worker routes for the blog and
     assert.equal(world.name, 'voxelwright')
     assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'])
     assert.equal(world.entrypoint, './world-worker.mjs')
-    assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '!/releases/*.br', '!/bay/*.br', '/weather', '/api/feedback', '/api/admin/*'])
+    assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '!/releases/*.br', '!/bay/*.br', '/weather', '/api/feedback', '/api/feedback/*', '/api/admin/*'])
     assert.equal(world.env.ASSETS.type, 'assets')
     assert.equal(world.env.FEEDBACK_DB.type, 'd1')
     assert.equal(world.env.FEEDBACK_DB.id, '3b394a2f-5733-4822-bc01-3be5bfc7e57d')

@@ -10,6 +10,11 @@
   ".agents/skills/bay-sources/SKILL.md": {
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS) ="
   },
+  ".agents/skills/report-triage/SKILL.md": {
+    "scripts/report-triage.mjs": "lines:^export const (DEFAULT_ACTIVE_SINCE|CURSOR_OVERLAP_MS|INGEST_PAGE_SIZE|MAX_TRACE_UNZIP_BYTES|MAX_BLOB_ATTEMPTS|KNOWN_ANOMALY_KINDS|KNOWN_MEMORY_REASONS)|^export function (detectPromptInjection|classifyPriorityAndAutoMerge|clusterActiveReports|evaluateCanMerge|projectClusterForCli|withStateLock|runIngest)",
+    "services/deploy/feedback-store.mjs": "lines:^export const (FEEDBACK_WEBHOOK_|CLAIM_WEBHOOK_WINDOW_SQL|RELEASE_WEBHOOK_WINDOW_SQL|BUMP_WEBHOOK_BURST_SQL)|^export (async )?function (isUrgentWebhookConfigured|signWebhookPayload|dispatchUrgentWebhook)",
+    "services/deploy/worker.mjs": "lines:/api/feedback/capabilities|verifyOwner"
+  },
   ".agents/skills/blender-troubleshooting/SKILL.md": {
     ".agents/skills/blender-troubleshooting/references/sheen.md": "lines:^# ",
     ".agents/skills/blender-troubleshooting/references/upholstery.md": "lines:^# ",
