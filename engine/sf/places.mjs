@@ -9,6 +9,7 @@
 //
 //   node engine/sf/places.mjs [--out dist-sf/bay/places.json]
 import { settleSlots } from '../page/sign-slots.ts'
+import { tradeOf } from '../page/cabinet-signs.ts'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -130,6 +131,9 @@ export function compileBrandRules(config) {
   }))
   const categories = config?.categories ?? {}
 
+  // The small line under a name is its trade's, as its window and its Chinese word are: no "CORNER MARKET" under a bakery's name.
+  const lineOf = (short, cat, catDef) => (categories[tradeOf(short, cat)] ?? catDef).label ?? ''
+
   function resolve(poi) {
     const rawName = String(poi.n ?? poi.name ?? '').trim()
     const rawBrand = String(poi.b ?? poi.brand ?? '').trim()
@@ -154,10 +158,11 @@ export function compileBrandRules(config) {
         const cat = ov.category ?? rawCat
         const catDef = categories[cat] ?? categories.boutique ?? {}
         const name = ov.name ?? ov.parody ?? rawName
+        const short = ov.short ?? shortLabel(name)
         return {
           name,
-          short: ov.short ?? shortLabel(name),
-          tagline: ov.tagline ?? catDef.label ?? '',
+          short,
+          tagline: ov.tagline ?? lineOf(short, cat, catDef),
           category: cat,
           brandId: ov.id ?? null,
           parodyOf: name !== rawName ? rawName : null,
@@ -184,10 +189,11 @@ export function compileBrandRules(config) {
         if (!hit) continue
         const cat = br.category ?? rawCat
         const catDef = categories[cat] ?? categories.boutique ?? {}
+        const short = br.short ?? shortLabel(br.parody)
         return {
           name: br.parody,
-          short: br.short ?? shortLabel(br.parody),
-          tagline: br.tagline ?? catDef.label ?? '',
+          short,
+          tagline: br.tagline ?? lineOf(short, cat, catDef),
           category: cat,
           brandId: br.id,
           parodyOf: rawName,
@@ -208,10 +214,11 @@ export function compileBrandRules(config) {
     // 3. Independent local neighborhood business (authentic name + category craft palette)
     const catDef = categories[rawCat] ?? categories.boutique ?? {}
     const displayName = policy.keepIndependentNames ? rawName : (catDef.label ?? 'LOCAL SHOP')
+    const short = shortLabel(displayName)
     return {
       name: displayName,
-      short: shortLabel(displayName),
-      tagline: catDef.label ?? '',
+      short,
+      tagline: lineOf(short, rawCat, catDef),
       category: rawCat,
       brandId: null,
       parodyOf: null,
