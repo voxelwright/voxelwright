@@ -541,7 +541,7 @@ export interface HuskStreetPass {
   /** Active opted-in sculpted-car model ids managed by this pass (#2162). */
   readonly sculptedModels?: readonly string[]
   /** Measured decoded glass pane geometry & windshield aperture corners for a loaded sculpted model (#2186, #2189). */
-  paneGeometryFor?(name: string): import('./vehicle-damage-glass.ts').SculptedPaneGeometry | null
+  paneGeometryFor?(name: string): import('./sculpted-car-measure.ts').SculptedPaneGeometry | null
   /** Authored/loaded mechanical under-structure radiator & engine-bay anchors (meters) for a sculpted model (#2188, #2189). */
   understructureAnchorsFor?(name: string): { readonly radiatorAnchor: V3 | null; readonly engineBaySteamAnchor: V3 | null } | null
   /** Active asphalt scrape spark samples collected from buckled/detached sculpted car wheels this frame (#2187, #2189). */
