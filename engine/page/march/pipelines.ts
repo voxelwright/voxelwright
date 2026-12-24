@@ -698,12 +698,15 @@ export function createLayouts(st: MarchState): void {
       { binding: 7, visibility: C, sampler: { type: 'filtering' } },
     ],
   })
+  // The columns whose leaves a look from the eye passes (tree-veil.ts, #2647): the 1 x 1 of nothing until a view has trees up.
+  const TREE_VEIL: GPUBindGroupLayoutEntry = { binding: 10, visibility: C, texture: { sampleType: 'uint' } }
   st.visLayout1 = st.device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: C, buffer: {} },
       { binding: 1, visibility: C, texture: { sampleType: 'unfilterable-float' } },
       { binding: 2, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
       { binding: 3, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32float' } },
+      TREE_VEIL,
     ],
   })
   st.visLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.visLayout0, st.visLayout1] })
@@ -715,6 +718,7 @@ export function createLayouts(st: MarchState): void {
       { binding: 1, visibility: C, texture: { sampleType: 'unfilterable-float' } },
       { binding: 2, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
       { binding: 3, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32float' } },
+      TREE_VEIL,
       { binding: 4, visibility: C, texture: { sampleType: 'uint' } },
       { binding: 5, visibility: C, texture: { sampleType: 'unfilterable-float' } },
       { binding: 6, visibility: C, buffer: { type: 'storage' } },
@@ -730,6 +734,7 @@ export function createLayouts(st: MarchState): void {
       { binding: 1, visibility: C, texture: { sampleType: 'unfilterable-float' } },
       { binding: 2, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
       { binding: 3, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32float' } },
+      TREE_VEIL,
       { binding: 8, visibility: C, buffer: { type: 'read-only-storage' } },
       { binding: 9, visibility: C, buffer: { type: 'read-only-storage' } },
     ],
