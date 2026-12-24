@@ -53,6 +53,7 @@ let checks = [
   ['sketchfab-fetch', 'node', ['--test', 'test/sketchfab-fetch.mjs'], false, here, { noCore: true }],
   ['main-structure', 'node', ['--test', '../games/voxels-world/test/main-structure.mjs'], false, here, { noCore: true }],
   ['film-lens', 'node', ['--test', '../games/voxels-world/test/film-lens.mjs'], false, here, { noCore: true }],
+  ['fittings-mesh', 'node', ['--test', 'test/fittings-mesh.mjs'], false, here, { noCore: true }],
   ['lazy-passes', 'node', ['--test', '../games/voxels-world/test/lazy-passes.mjs'], false, here, { noCore: true }],
   ['hw-ui-owner', 'node', ['--test', '../games/voxels-world/test/hw-ui-owner.mjs'], false, here, { noCore: true }],
   ['highway-grades-options', 'node', ['--test', 'test/highway-grades-options.mjs'], false, here, { noCore: true }],
