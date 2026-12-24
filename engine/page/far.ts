@@ -1232,9 +1232,11 @@ const NARROW = Math.tan((50 * Math.PI) / 360)
  * Whether a view is the front page's own long look from the wedge's apex, whose faces begin a hundred metres off. By its
  * lens alone a window wider than 16:9, whose lens is kept low to hold its sides (fov.ts), had the baked city from a
  * hundred metres on wherever one played, every face of it drawn twice, and so had anyone who aimed (#2590).
+ * `page`: the front page itself (`cutAlone`), whose eye flies hundreds of metres to a sign while its cells stay round the
+ * apex: there the lens alone says it, or the roofs between the two reaches would be drawn by neither.
  */
-export const looksFromWedge = (wedge: { at: readonly number[] }, x: number, z: number, tanHalf: number): boolean =>
-  tanHalf < NARROW && Math.hypot(x - wedge.at[0], z - wedge.at[1]) < LANDED
+export const looksFromWedge = (wedge: { at: readonly number[] }, x: number, z: number, tanHalf: number, page = false): boolean =>
+  tanHalf < NARROW && (page || Math.hypot(x - wedge.at[0], z - wedge.at[1]) < LANDED)
 /** Inner CPU culling reach in cells matching the shader's full `ditherReach` cross-fade band (#1657). */
 export const farCutReach = (rawCutReach: number): number => Math.max(0, rawCutReach - farHandoverHalfBand(rawCutReach))
 
@@ -2005,7 +2007,7 @@ export async function far(
       const { head, faces, wire: wireBytes } = await fetcher.read({ priority: finer ? 'low' : 'auto', url: new URL(rec.path, releaseBaseUrl).href, hash: rec.sha256, packHash: inPack && packs?.hashes ? packs.hashes[inPack.packUrl.slice(inPack.packUrl.lastIndexOf('/') + 1)] : undefined, pack: inPack?.packUrl ?? null, member: inPack?.relPath ?? null, size: rec.bytes ?? -1 })
       if (epoch !== releaseEpoch) {
         releaseBuffer(faces.buffer)
-        if (t.held[band] === 'coming') t.held[band] = null
+        // (`releaseHeld` has emptied its place: what is 'coming' there now is a later load's.)
         stats.coming = Math.max(0, stats.coming - 1)
         return
       }
@@ -2048,7 +2050,11 @@ export async function far(
           t.fails[band] = 0
           if (failedGround.has(t.key) && t.fails.every((f) => f === 0)) failedGround.delete(t.key)
           stats.fetchedBytes += wireBytes
-        }, run)
+        }, run, () => epoch !== releaseEpoch)
+        if (epoch !== releaseEpoch) {
+          stats.coming = Math.max(0, stats.coming - 1)
+          return
+        }
       } finally {
         releaseBuffer(faces.buffer)
       }
@@ -2172,7 +2178,9 @@ export async function far(
         t.full = false
       }
       draws.reset()
-      cull?.screenGone()
+      // (Every band is let go, and an upload still under way stops at its next slice: the pages go too.)
+      cull?.release()
+      pages?.destroy()
       own?.texture.destroy()
       own = null
       maskTex?.texture.destroy()
@@ -2555,7 +2563,7 @@ export async function far(
     stats.held = held; stats.heldBytes = heldBytes
     // The faces' light was read off a clear afternoon: it is theirs as far as the day is clear (the march's own overcast).
     const fair = Math.max(0, Math.min(1, activeMarch.day)) * (1 - Math.max(activeMarch.rain, activeMarch.cloud, 0.2 * activeMarch.fog))
-    const w = listing.wedge && looksFromWedge(listing.wedge, ex, ez, view.tanHalf) ? listing.wedge : null
+    const w = listing.wedge && looksFromWedge(listing.wedge, ex, ez, view.tanHalf, self.cutAlone) ? listing.wedge : null
     const near = Math.min(reach, 10 * Math.max(self.near, onCut || exact ? landing?.reach ?? self.reach : 0))
     const wedge = w ? [w.at[0], w.at[1], w.far * 10, near, (w.from * Math.PI) / 180, (w.to * Math.PI) / 180] : null
     const photoFit = w && cutTan.y < NARROW ? fair * Math.max(0, 1 - Math.hypot(ex - w.at[0], ez - w.at[1]) / LANDED)

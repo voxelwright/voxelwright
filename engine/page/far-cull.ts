@@ -9,8 +9,8 @@
 // halves. What passes is written as a list, and each list is one indirect draw that reads its faces from the page. The
 // tests only leave out what the raster and the depth test would have: the picture is the same.
 //
-// The lists keep the page's own order (nearer sections are not first, but the same is always first): where two faces lie
-// at one depth the same one wins each frame.
+// A list keeps its order within a page, and the pages follow one another: where two faces lie at one depth the same one
+// wins each frame. (Between two pages it may be the other of the two than in the frame drawn whole.)
 import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 /** The bytes of a face (far.ts). */
@@ -288,6 +288,8 @@ export interface FarCull {
   readonly stats: { asked: number; chunks: number; jobs: number; /** Why the last frame was refused, or empty. */ refused: string }
   readonly args: GPUBuffer
   screenGone(): void
+  /** Lets go of everything made for the pages and the picture; the next test makes it anew. */
+  release(): void
   destroy(): void
 }
 
@@ -347,8 +349,14 @@ export async function createFarCull(device: GPUDevice, pages: FacePages, uniform
     const halves = levels.slice(1).map((view, i) => device.createBindGroup({ layout: halfLayout, entries: [{ binding: 0, resource: levels[i] }, { binding: 1, resource: view }] }))
     return pyramid = { texture, all: texture.createView(), levels, halves, w, h }
   }
+  const release = () => {
+    screenGone()
+    for (const b of [shown, marks, sums]) b?.destroy()
+    shown = marks = sums = null; room = chunkRoom = 0
+    pageBinds.length = 0; pageNo.clear(); boundSections = null; last = null
+  }
   return {
-    layout, stats, args, screenGone,
+    layout, stats, args, screenGone, release,
     test(encoder, depth, size, alloc, lists, sections, stride, nearest) {
       last = null
       while (pageBinds.length < pages.pages.length) {
@@ -424,9 +432,8 @@ export async function createFarCull(device: GPUDevice, pages: FacePages, uniform
       }
     },
     destroy() {
-      screenGone()
-      for (const b of [draws, jobsAt, listsAt, args, shown, marks, sums]) b?.destroy()
-      last = null
+      release()
+      for (const b of [draws, jobsAt, listsAt, args]) b.destroy()
     },
   }
 }

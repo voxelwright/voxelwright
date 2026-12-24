@@ -20,7 +20,9 @@ import { cappedVerticalFovDeg } from '../page/fov.ts'
 {
   const wedge = { at: [516467, 664023] }, clay = [519928, 668927]
   const lens = (fov, aspect) => Math.tan((cappedVerticalFovDeg(fov, aspect) * Math.PI) / 360)
-  assert.ok(looksFromWedge(wedge, 516466.6, 664022.6, Math.tan((25 * Math.PI) / 360)), 'the front page is its own view')
+  const photo = Math.tan((25 * Math.PI) / 360)
+  assert.ok(looksFromWedge(wedge, 516466.6, 664022.6, photo), "the front page is its own view")
+  assert.ok(looksFromWedge(wedge, 516467 + 7010, 664023, photo, true), 'and stays so as it flies 701 m to a sign, over cells that stay behind')
   for (const [w, h] of [[1920, 1080], [3384, 1233], [3440, 1440], [5120, 1440]]) for (const zoom of [1, 1.2, 1.5, 2.2]) {
     assert.ok(!looksFromWedge(wedge, ...clay, lens(58, w / h) / zoom), `${w} x ${h}, ${zoom} times zoomed, on Clay St: the city is cells to its usual reach`)
   }
@@ -87,6 +89,19 @@ if (has('gpu')) {
       check(r.how.join() === 'off,on' && r.drawn > 1000 && r.off <= Math.ceil(r.drawn / 1e6), `turn ${i}, ${name}: ${r.drawn} pixels of far city, ${r.off} not the same (${r.how})`)
     }
   }
+  // The city let go, as for the Studio, with uploads under way, and come back to: the pages are made anew and the picture is the same.
+  const faults = await page.evaluate(async () => {
+    const said = []
+    __device().addEventListener('uncapturederror', (e) => said.push(e.error.message.slice(0, 200)))
+    engine.far.releaseHeld()
+    await new Promise((r) => setTimeout(r, 300))
+    engine.far.releaseHeld()
+    return said
+  })
+  await page.waitForTimeout(1000)
+  await page.waitForFunction(() => engine.far.whole && engine.far.stats.cull === 'on' && engine.far.stats.faces > 1000 && !engine.far.stats.coming, null, { timeout: 60_000 })
+  const back = await page.evaluate(() => __bothWays([]))
+  check(!faults.length && back.how.join() === 'off,on' && back.drawn > 1000 && back.off <= Math.ceil(back.drawn / 1e6), `let go and come back to: ${back.drawn} pixels of far city, ${back.off} not the same ${faults.join('; ')}`)
   await site.close?.()
   await finish('far-cull')
 } else console.log('far-cull: ok')
@@ -97,6 +112,7 @@ function watchFar() {
   let device = null, wall = null
   GPUAdapter.prototype.requestDevice = async function (d) { const v = await ask.call(this, d); device ??= v; return v }
   GPUTexture.prototype.createView = function (d) { const v = look.call(this, d); formats.set(v, d?.format ?? this.format); return v }
+  globalThis.__device = () => device
   globalThis.__bothWays = (walls) => new Promise((done, fail) => {
     const far = engine.far, draw = far.draw
     far.draw = function (encoder, to, view, velocity) {
