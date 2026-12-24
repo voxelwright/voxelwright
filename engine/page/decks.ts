@@ -46,6 +46,14 @@ export function outlineKept(of: object, size: readonly [number, number, number],
   return rows
 }
 
+const halves = new WeakMap<Float32Array, number>()
+/** The furthest any side of an outline is from its middle. */
+function halfOf(rows: Float32Array): number {
+  let half = halves.get(rows)
+  if (half === undefined) { half = 0; for (const v of rows) half = Math.max(half, Math.abs(v)); halves.set(rows, half) }
+  return half
+}
+
 /** Adds to `out`, from its `n`th on, the vehicles that live near a place: those that are driven, were struck or left standing. */
 export function livingDecks(alive: Pick<Living, 'things' | 'riding' | 'where' | 'placeLocal'>, x: number, z: number, reach: number, out: Deck[], n: number): number {
   for (const t of alive.things) {
@@ -177,6 +185,9 @@ export interface Decks {
   under(x: number, y: number, z: number, up: number, down: number): Deck | null
   /** The one a place is on or in, a cell and a half round it counted. */
   at(x: number, y: number, z: number): Deck | null
+  /** Whether a car stops somebody whose feet are at a place and who goes along `(dx, dz)` (a unit way over the ground): what is
+   * before them and as near as they are thick, and stands higher than they step up. */
+  stops(x: number, y: number, z: number, dx: number, dz: number): boolean
   /** One of an earlier look, as it is now. */
   again(of: object): Deck | null
   /** How much higher an eye `off` from a head has to be to see somebody over the cars between (cells): none for what it
@@ -192,6 +203,9 @@ export interface Decks {
 const MOST = 32, ROWS_MOST = 96
 /** The eye over the cars: how far down a body it is to see, how clear of a roof it looks, and the most it rises for one (cells). */
 const EYE_OVER = { chest: 6, clear: 1.5, most: 12 } as const
+/** What stops somebody: what comes so near their middle (cells), higher over their feet than they step up and lower than their head. */
+const STOPS = { round: 3.5, step: 4, head: 17 } as const
+const BAND: [number, number, number, number] = [0, 0, 0, 0], OUT: [number, number] = [0, 0]
 const SLACK = [[0, 0], [1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5]] as const
 export function createDecks(): Decks {
   const found: Deck[] = []
@@ -203,7 +217,7 @@ export function createDecks(): Decks {
       count = near ? near(at[0], at[2], reach, found) : 0
       // The nearest of them, by their sides and not their middles: a bus stood on is nearer than a car beside it.
       if (count > MOST || found.some((d, i) => i < count && d.rows.length > ROWS_MOST * 4)) {
-        const off = (d: Deck) => { let half = 0; for (const v of d.rows) half = Math.max(half, Math.abs(v)); return Math.hypot(d.at[0] - at[0], d.at[2] - at[2]) - half }
+        const off = (d: Deck) => Math.hypot(d.at[0] - at[0], d.at[2] - at[2]) - halfOf(d.rows)
         const best = found.slice(0, count).filter((d) => d.rows.length <= ROWS_MOST * 4).map((d) => [off(d), d] as const).sort((a, b) => a[0] - b[0]).slice(0, MOST)
         const rest = found.filter((d) => !best.some((b) => b[1] === d))
         found.length = 0; found.push(...best.map((b) => b[1]), ...rest); count = best.length
@@ -233,6 +247,19 @@ export function createDecks(): Decks {
       }
       return null
     },
+    stops(x, y, z, dx, dz) {
+      for (let i = 0; i < count; i++) {
+        const d = found[i], half = halfOf(d.rows) * 1.42 + STOPS.round
+        if (Math.abs(d.at[0] - x) > half || Math.abs(d.at[2] - z) > half) continue
+        into(d.rot, x - d.at[0], y - d.at[1], z - d.at[2], FROM)
+        const band = bandOf(d.rows, FROM[1] + STOPS.step, FROM[1] + STOPS.head, BAND)
+        if (!band || !outOfBand(band, FROM[0], FROM[2], STOPS.round, OUT)) continue
+        // (Only what is before them: a car beside them they run along.)
+        into(d.rot, dx, 0, dz, UP)
+        if (OUT[0] * UP[0] + OUT[1] * UP[2] < -0.3) return true
+      }
+      return false
+    },
     again: (of) => { for (let i = 0; i < count; i++) if (found[i].of === of) return found[i]; return null },
     hides(head, off, on) {
       const n = Math.ceil(Math.hypot(off[0], off[2]) / 3)
@@ -256,8 +283,7 @@ export function createDecks(): Decks {
       const n = steps * lanes * 3, far = Math.hypot(steps, lanes / 2) * gap
       let out: Uint32Array | null = null
       for (const d of list()) {
-        let half = 0
-        for (const v of d.rows) half = Math.max(half, Math.abs(v))
+        const half = halfOf(d.rows)
         if (Math.hypot(d.at[0] - x, d.at[2] - z) > far + half * 1.42) continue
         if (d.at[1] > y0 + 96 || d.at[1] + d.rows.length / 4 + half < y0) continue
         if (!out) { if (kept.length < n) kept = new Uint32Array(n); out = kept.subarray(0, n); out.set(cells.subarray(0, n)) }
