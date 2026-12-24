@@ -66,6 +66,8 @@ const LEAN_ROLL = 15
 const YAW_SLOW = 30
 /** A vehicle this long does not enter a crossing it cannot leave. Cars do: held back, they starve the short blocks behind them. */
 const LONG_VEHICLE = 80
+/** Cells past a crossing without lights at which a car is clear of it, tail and all, and the next may go. */
+const CLEAR_OF = 80
 /** Seconds in one place, longer than a whole light cycle, after which a car nobody sees goes back to the street's pool. */
 const STOOD_S = 75
 /** Seconds that a circle of cars waits for itself before one of them does something about it: twice this is still under the 12 s a person calls stuck. */
@@ -239,6 +241,19 @@ export function createTrafficDrive(tc: TrafficShared) {
     while (k < list.length && reach < LANE_REACH) reach += list[k++].road.len
     list.length = k
     c.passed = list
+  }
+  /**
+   * Lets go of the crossings that a car is `CLEAR_OF` cells past. The road out of one is often a crosswalk's few metres and ends
+   * before that, so it is measured over all the pieces driven since: a crossing held by somebody long gone kept every other
+   * way into it standing for 25 s (#2602).
+   */
+  const letGoBehind = (c: Car) => {
+    let past = c.s!
+    for (let k = -1, r = c.prev; r; past += r.len, r = c.passed?.[++k]?.road) {
+      if (past <= CLEAR_OF || r.b === c.road!.b) continue
+      const h = tc.holds.get(r.b)
+      if (h?.delete(c) && !h.size) tc.holds.delete(r.b)
+    }
   }
   /** The road a car may back onto from the start of its own. A bus keeps to its line, and a car with a plan to the road it is on. */
   const backOnto = (c: Car, r: Road, i = c.route?.i): Road | undefined => {
@@ -1517,7 +1532,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         c.next = tc.nextOf(c, c.road)
       }
       tc.settleAhead(c)
-      if (c.prev && c.s! > 80) { const h = tc.holds.get(c.prev.b); if (h?.delete(c) && !h.size) tc.holds.delete(c.prev.b) }
+      letGoBehind(c)
       const d = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
       c.stood = c.v < 2 ? (c.stood ?? 0) + dt : 0
       c.standoff = c.v < 2 && actsFor(c) === c ? (c.standoff ?? 0) + dt : 0
