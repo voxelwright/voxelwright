@@ -16,6 +16,7 @@ export const DEFAULT_FEEDBACK_D1_ID = '3b394a2f-5733-4822-bc01-3be5bfc7e57d'
 export const DEFAULT_ADMIN_API_URL = 'https://voxels.world/api/admin/hotspots'
 export const DEV_ADMIN_API_URL = 'https://dev.voxels.world/api/admin/hotspots'
 export const CF_D1_MAX_BUFFER_BYTES = 64 * 1024 * 1024
+export const CF_D1_TIMEOUT_MS = 60_000
 
 export function adminApiUrlForTarget(target = 'prod') {
   return target === 'dev' ? DEV_ADMIN_API_URL : DEFAULT_ADMIN_API_URL
@@ -156,7 +157,7 @@ export function runCfD1Query(dbId, sql, params = [], { exec = execFileSync } = {
   const out = exec(
     'npx',
     ['--prefix', DEPLOY_DIR, 'cf', '-q', 'd1', 'query', dbId, '--body', body],
-    { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: CF_D1_MAX_BUFFER_BYTES, stdio: ['ignore', 'pipe', 'pipe'] },
+    { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: CF_D1_MAX_BUFFER_BYTES, timeout: CF_D1_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] },
   )
   return parseCfD1Json(out)[0].results ?? []
 }

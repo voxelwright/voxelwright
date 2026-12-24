@@ -51,12 +51,12 @@ export const DEFAULT_STATE_DIR = resolve(
 )
 // Default cutoff separating recent reports with D1 blobs (Dec 22-23+) from older Dec 7-10 backlog (#2556).
 export const DEFAULT_ACTIVE_SINCE = '2026-12-22T00:00:00.000Z'
-export const BURST_WINDOW_MS = 10 * 60 * 1000
 export const CURSOR_OVERLAP_MS = 15 * 60 * 1000
 export const INGEST_PAGE_SIZE = 50
 export const MAX_TRACE_UNZIP_BYTES = 32 * 1024 * 1024
 export const MAX_BLOB_ATTEMPTS = 3
 export const STATE_LOCK_STALE_MS = 30 * 60 * 1000
+export const GH_EXEC_TIMEOUT_MS = 60_000
 const MAX_RESOLVED_HISTORY = 5000
 
 export const TARGET_DBS = Object.freeze({
@@ -114,6 +114,7 @@ export const KNOWN_ANOMALY_KINDS = new Set([
 ])
 export const KNOWN_SEVERITIES = new Set(['low', 'medium', 'high', 'critical'])
 export const KNOWN_GRAPHICS = new Set(['min', 'low', 'med', 'medium', 'high', 'ultra'])
+export const KNOWN_MEMORY_REASONS = new Set(['growth', 'sustained_growth', 'spike', 'oom', 'budget', 'limit', 'high'])
 const TILE_RE = /^\d+\/\d+_\d+$/
 
 const CRASH_ANOMALY_KINDS = new Set([
@@ -401,12 +402,13 @@ function classifySingleReport(r) {
       hasPerf = true
       signals.push('anomaly:pool_exhausted')
     } else if (kind === 'memory_pressure' && sev === 'high') {
-      const reason = String(a.detail?.reason || '').toLowerCase()
-      if (isPerfReport || reason === 'sustained_growth' || reason === 'oom') {
+      const rawReason = String(a.detail?.reason || '').trim().toLowerCase()
+      const safeReason = KNOWN_MEMORY_REASONS.has(rawReason) ? rawReason : 'high'
+      if (isPerfReport || safeReason === 'sustained_growth' || safeReason === 'oom') {
         hasPerf = true
-        signals.push(`anomaly:memory_pressure:${reason || 'high'}`)
+        signals.push(`anomaly:memory_pressure:${safeReason}`)
       }
-    } else if (kind === 'low_frame_rate' && isPerfReport) {
+    } else if (kind === 'low_frame_rate' && (r.category === 'perf' || (isPerfReport && sev === 'high'))) {
       hasPerf = true
       signals.push('anomaly:low_frame_rate')
     } else if (kind === 'frame_stall' && isPerfReport) {
@@ -570,7 +572,8 @@ export function clusterActiveReports(reports, existingStateClusters = {}) {
   for (const r of sorted) {
     let sig = specificFaultSignature(r)
     if (!sig) {
-      sig = `cell:${r.target}:${r.city_id}:${r.grid_cell}:${r.category}:${r.pipeline_system}`
+      // Omit mutable pipeline_system from cluster key so async Jev classification refreshes never re-key/duplicate a cluster (#2556).
+      sig = `cell:${r.target}:${r.city_id}:${r.grid_cell}:${r.category}`
     }
 
     let group = bySignature.get(sig)
@@ -627,8 +630,8 @@ export function clusterActiveReports(reports, existingStateClusters = {}) {
 
     const latest = groupReports[groupReports.length - 1]
     const first = groupReports[0]
-    const prevClosedAt = prev?.resolvedAt || prev?.mergedAt || prev?.updatedAt || ''
-    const reopened = Boolean(prev && (prev.status === 'resolved' || prev.status === 'ignored') && latest.created_at > prevClosedAt)
+    // Resolved/ignored report IDs are removed from activeReports, so ANY active report under a closed cluster reopens it.
+    const reopened = Boolean(prev && (prev.status === 'resolved' || prev.status === 'ignored') && groupReports.length > 0)
     const reproducedLocally = reopened ? false : Boolean(prev?.reproducedLocally)
     const confirmedDefectClass = reopened ? null : (prev?.confirmedDefectClass ?? null)
     const priorityOverride = reopened ? null : (prev?.priorityOverride ?? null)
@@ -709,27 +712,48 @@ function isPidAlive(pid) {
   }
 }
 
+function procStartTicks(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    const rp = stat.lastIndexOf(')')
+    if (rp < 0) return null
+    const fields = stat.slice(rp + 2).trim().split(/\s+/)
+    return fields[19] || null // field 22 (starttime) relative to field 3 after ") "
+  } catch {
+    return null
+  }
+}
+
+function isSameLiveProcess(pid, expectedStartTicks) {
+  if (!isPidAlive(pid)) return false
+  if (!expectedStartTicks) return true
+  const live = procStartTicks(pid)
+  return !live || live === expectedStartTicks
+}
+
 /**
- * Acquires an exclusive state lockfile with live-PID checking and token-verified release
- * so long-running ingests can never have their lock stolen by another process (N10).
+ * Acquires an exclusive state lockfile with live-PID + process-start-time checking,
+ * strict non-null fd assertion, and token-verified release.
  */
 export function withStateLock(stateDir, fn) {
   mkdirSync(stateDir, { recursive: true })
   const lockPath = join(stateDir, 'state.lock')
   const token = `${process.pid}-${randomBytes(6).toString('hex')}`
+  const startTicks = procStartTicks(process.pid)
   let fd = null
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       fd = openSync(lockPath, 'wx')
-      writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: new Date().toISOString() }) + '\n')
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, startTicks, token, createdAt: new Date().toISOString() }) + '\n')
       break
     } catch (err) {
       if (err?.code !== 'EEXIST') throw err
       let canSteal = false
       try {
         const meta = JSON.parse(readFileSync(lockPath, 'utf8'))
-        if (Number.isInteger(meta?.pid) && !isPidAlive(meta.pid)) {
+        if (Number.isInteger(meta?.pid) && !isSameLiveProcess(meta.pid, meta.startTicks)) {
           canSteal = true
         }
       } catch {
@@ -747,12 +771,13 @@ export function withStateLock(stateDir, fn) {
       throw new Error(`State lock busy at ${lockPath}; another live report-triage process holds the lock.`)
     }
   }
+  if (fd === null) {
+    throw new Error(`Failed to acquire state lock at ${lockPath} after stale-lock cleanup.`)
+  }
   try {
     return fn()
   } finally {
-    if (fd !== null) {
-      try { closeSync(fd) } catch { /* ignore */ }
-    }
+    try { closeSync(fd) } catch { /* ignore */ }
     try {
       const current = JSON.parse(readFileSync(lockPath, 'utf8'))
       if (current?.token === token) unlinkSync(lockPath)
@@ -770,6 +795,7 @@ function emptyState() {
     cursors: { prod: null, dev: null },
     activeReports: {},
     resolvedReportIds: { prod: [], dev: [] },
+    cellLatestReportAt: {},
     clusters: {},
   }
 }
@@ -800,6 +826,7 @@ export function loadState(stateDir = DEFAULT_STATE_DIR) {
       prod: Array.isArray(parsed.resolvedReportIds?.prod) ? parsed.resolvedReportIds.prod : [],
       dev: Array.isArray(parsed.resolvedReportIds?.dev) ? parsed.resolvedReportIds.dev : [],
     },
+    cellLatestReportAt: parsed.cellLatestReportAt && typeof parsed.cellLatestReportAt === 'object' ? parsed.cellLatestReportAt : {},
     clusters: parsed.clusters && typeof parsed.clusters === 'object' ? parsed.clusters : {},
   }
 }
@@ -1087,6 +1114,10 @@ function resolveD1HotspotsIfNoOtherOpenCluster(state, cluster, release, { exec =
     if (stillActiveElsewhere) continue
     const db = TARGET_DBS[h.target]
     if (db) {
+      const cellKey = `${h.target}:${h.city_id}:${h.grid_cell}`
+      const maxAt = state.cellLatestReportAt?.[cellKey] && state.cellLatestReportAt[cellKey] > (cluster.latestAt || '')
+        ? state.cellLatestReportAt[cellKey]
+        : (cluster.latestAt || null)
       patchD1HotspotStatus(
         db.id,
         {
@@ -1094,7 +1125,7 @@ function resolveD1HotspotsIfNoOtherOpenCluster(state, cluster, release, { exec =
           grid_cell: h.grid_cell,
           status: 'resolved',
           resolved_release: release,
-          maxReportAt: cluster.latestAt || null,
+          maxReportAt: maxAt,
         },
         { exec },
       )
@@ -1122,6 +1153,7 @@ export function reconcileTrackedClusters(state, { exec = execFileSync } = {}) {
         const out = exec('gh', ['pr', 'view', String(c.prNumber), '--json', 'state,mergedAt,mergeCommit'], {
           cwd: REPO_ROOT,
           encoding: 'utf8',
+          timeout: GH_EXEC_TIMEOUT_MS,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
         const pr = JSON.parse(out)
@@ -1134,6 +1166,7 @@ export function reconcileTrackedClusters(state, { exec = execFileSync } = {}) {
         const out = exec('gh', ['issue', 'view', String(c.githubIssue), '--json', 'state,closedAt'], {
           cwd: REPO_ROOT,
           encoding: 'utf8',
+          timeout: GH_EXEC_TIMEOUT_MS,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
         const issue = JSON.parse(out)
@@ -1186,24 +1219,24 @@ export function reconcileTrackedClusters(state, { exec = execFileSync } = {}) {
 const FULL_SHA_RE = /^[0-9a-f]{40}$/i
 const GREEN_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED'])
 
-/** Fetches live GitHub PR metadata for `can-merge` verification (N4). */
+/** Fetches live GitHub PR metadata for `can-merge` verification (N4 + Finding 5). */
 export function fetchPrVerification(prNumber, { exec = execFileSync } = {}) {
   const out = exec(
     'gh',
-    ['pr', 'view', String(prNumber), '--json', 'state,headRefOid,statusCheckRollup'],
-    { cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    ['pr', 'view', String(prNumber), '--json', 'state,isDraft,baseRefName,headRefOid,statusCheckRollup'],
+    { cwd: REPO_ROOT, encoding: 'utf8', timeout: GH_EXEC_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] },
   )
   return JSON.parse(out)
 }
 
 /**
- * Fail-closed gate verifying every condition required before auto-merging a cluster fix PR (N1, N4):
+ * Fail-closed gate verifying every condition required before auto-merging a cluster fix PR:
  * - Cluster must be `status === 'pr_open'` with a bound `prNumber`.
  * - Priority must be `P0` or `P1`, and explicitly confirmed defect class must be `crash` / `perf` / `softlock`.
  * - Explicit local reproduction (`reproducedLocally === true` + non-empty `reproCmd`) required for ALL clusters.
  * - Zero prompt-injection warnings.
- * - Live GitHub PR (`prInfo`) must be `OPEN`, its 40-char `headRefOid` must equal both `headSha` and `reviewedSha`,
- *   and every CI check in `statusCheckRollup` must be completed & green.
+ * - Live GitHub PR (`prInfo`) must be `OPEN`, non-draft, targeting `main`, with 40-char `headRefOid === headSha === reviewedSha`,
+ *   with required `check` job completed as `SUCCESS`, at least one `SUCCESS` check overall, and zero pending/failed checks.
  */
 export function evaluateCanMerge(cluster, { headSha = '', reviewedSha = '', reviewerVerdict = '', prInfo = null } = {}) {
   const reasons = []
@@ -1229,6 +1262,8 @@ export function evaluateCanMerge(cluster, { headSha = '', reviewedSha = '', revi
     reasons.push('missing-live-github-pr-check')
   } else {
     if (prInfo.state !== 'OPEN') reasons.push(`pr-not-open(${prInfo.state || 'unknown'})`)
+    if (prInfo.isDraft === true) reasons.push('pr-is-draft')
+    if (prInfo.baseRefName !== 'main') reasons.push(`pr-base-not-main(${prInfo.baseRefName || 'unknown'})`)
     const liveSha = String(prInfo.headRefOid || '')
     if (!FULL_SHA_RE.test(liveSha) || liveSha.toLowerCase() !== String(headSha).toLowerCase()) {
       reasons.push('pr-head-sha-mismatch')
@@ -1237,24 +1272,93 @@ export function evaluateCanMerge(cluster, { headSha = '', reviewedSha = '', revi
     if (!rollup.length) {
       reasons.push('no-ci-checks-reported')
     } else {
+      let successCount = 0
+      let requiredCheckPassed = false
       for (const chk of rollup) {
+        const name = String(chk?.name || chk?.context || '').trim()
         const status = String(chk?.status || '').toUpperCase()
         const state = String(chk?.state || '').toUpperCase()
         const conclusion = String(chk?.conclusion || '').toUpperCase()
-        // CheckRun uses status=COMPLETED + conclusion; StatusContext uses state=SUCCESS.
         const isCheckRun = Boolean(status)
-        const ok = isCheckRun
-          ? status === 'COMPLETED' && GREEN_CONCLUSIONS.has(conclusion)
-          : GREEN_CONCLUSIONS.has(state)
-        if (!ok) {
-          reasons.push(`ci-check-not-green(${chk?.name || chk?.context || 'check'})`)
+        const outcome = isCheckRun ? (status === 'COMPLETED' ? conclusion : status) : state
+        if (!GREEN_CONCLUSIONS.has(outcome)) {
+          reasons.push(`ci-check-not-green(${name || 'check'}:${outcome || 'pending'})`)
           break
         }
+        if (outcome === 'SUCCESS') {
+          successCount++
+          if (name === 'check' || name === 'check/check') requiredCheckPassed = true
+        }
       }
+      if (successCount === 0) reasons.push('no-ci-check-succeeded')
+      if (!requiredCheckPassed) reasons.push('required-check-not-succeeded')
     }
   }
 
   return { allowed: reasons.length === 0, reasons }
+}
+
+/** Returns an allowlisted, untrusted-text-free CLI JSON projection for one cluster (Finding 2). */
+export function projectClusterForCli(c) {
+  const artifacts = (c.reports || []).map((r) => ({
+    reportId: r.id,
+    target: r.target,
+    screenshotPath: r.blobs?.screenshotPath ?? null,
+    traceSummaryPath: r.blobs?.traceSummaryPath ?? null,
+    tracePath: r.blobs?.tracePath ?? null,
+    blobErrors: r.blobs?.blobErrors ?? [],
+  }))
+  return {
+    clusterId: c.clusterId,
+    signature: c.signature,
+    status: c.status,
+    priority: c.priority,
+    priorityOverride: c.priorityOverride ?? null,
+    defectClass: c.defectClass,
+    confirmedDefectClass: c.confirmedDefectClass ?? null,
+    ownerVerified: Boolean(c.ownerVerified),
+    urgent: Boolean(c.urgent),
+    reproducedLocally: Boolean(c.reproducedLocally),
+    reproCmd: c.reproCmd ?? null,
+    autoMergeEligible: Boolean(c.autoMergeEligible),
+    needsReproForAutoMerge: Boolean(c.needsReproForAutoMerge),
+    telemetrySignals: c.telemetrySignals ?? [],
+    targets: c.targets ?? [],
+    reportCount: Number(c.reportCount || 0),
+    reportIds: c.reportIds ?? [],
+    hotspots: c.hotspots ?? [],
+    pipelineSystems: c.pipelineSystems ?? [],
+    buckets: c.buckets ?? [],
+    categories: c.categories ?? [],
+    commits: c.commits ?? [],
+    releases: c.releases ?? [],
+    anomalyKinds: c.anomalyKinds ?? {},
+    injectionWarnings: c.injectionWarnings ?? [],
+    githubIssue: c.githubIssue ?? null,
+    prNumber: c.prNumber ?? null,
+    prUrl: c.prUrl ?? null,
+    branch: c.branch ?? null,
+    fixedCommit: c.fixedCommit ?? null,
+    firstAt: c.firstAt ?? null,
+    latestAt: c.latestAt ?? null,
+    sampleCityId: c.sampleCityId ?? null,
+    sampleGridCell: c.sampleGridCell ?? null,
+    sampleTile: c.sampleTile ?? null,
+    artifacts,
+  }
+}
+
+function projectStaleHotspotForCli(h) {
+  return {
+    target: h.target,
+    city_id: h.city_id,
+    grid_cell: h.grid_cell,
+    report_count: Number(h.report_count || 0),
+    max_severity: allowlistSeverity(h.max_severity),
+    pipeline_system: String(h.pipeline_system || 'other'),
+    last_report_at: h.last_report_at ?? null,
+    github_issue_number: h.github_issue_number ?? null,
+  }
 }
 
 /** Builds a prompt-injection-hardened engineering dossier for one cluster (human/triage use only). */
@@ -1412,6 +1516,10 @@ export function runIngest({
 
         let newOpenCount = 0
         for (const r of fetched) {
+          const cellKey = `${target}:${r.city_id}:${r.grid_cell}`
+          if (!state.cellLatestReportAt[cellKey] || r.created_at > state.cellLatestReportAt[cellKey]) {
+            state.cellLatestReportAt[cellKey] = r.created_at
+          }
           if (resolvedSet.has(r.id)) continue
           const key = `${target}:${r.id}`
           const existing = state.activeReports[key]
@@ -1465,8 +1573,8 @@ export function runIngest({
       }
     }
 
-    // 2. Build preliminary clusters so reconcileTrackedClusters sees any newly-fetched post-merge recurrences (N3).
-    const preList = Object.values(state.activeReports).filter((r) => targets.includes(r.target))
+    // 2. Build preliminary clusters across ALL active reports (never stripping other targets on single-target runs).
+    const preList = Object.values(state.activeReports)
     const preClustered = clusterActiveReports(preList, state.clusters)
     for (const c of preClustered.clusters) {
       if (state.clusters[c.clusterId]) {
@@ -1479,8 +1587,8 @@ export function runIngest({
     // 3. Reconcile merged PRs / closed issues (splitting pre-merge vs post-merge recurrences cleanly).
     const reconciled = reconcile ? reconcileTrackedClusters(state, { exec }) : []
 
-    // 4. Rebuild final clusters from all remaining active reports.
-    const activeReportList = Object.values(state.activeReports).filter((r) => targets.includes(r.target))
+    // 4. Rebuild final clusters from ALL remaining active reports.
+    const activeReportList = Object.values(state.activeReports)
     const { clusters: clustered, playSessionBursts } = clusterActiveReports(activeReportList, state.clusters)
     const actionableClusters = []
     const now = new Date().toISOString()
@@ -1489,8 +1597,8 @@ export function runIngest({
       const prev = state.clusters[c.clusterId]
       const prevCount = prev?.reportCount ?? 0
       const prevStatus = prev?.status ?? 'new'
-      const prevClosedAt = prev?.resolvedAt || prev?.mergedAt || prev?.updatedAt || ''
-      const reopened = Boolean(prev && (prevStatus === 'resolved' || prevStatus === 'ignored') && c.latestAt > prevClosedAt)
+      // Resolved/ignored reports are removed from activeReports, so ANY remaining active report in a closed cluster reopens it (Finding 3).
+      const reopened = Boolean(prev && (prevStatus === 'resolved' || prevStatus === 'ignored') && c.reportCount > 0)
 
       let status = prevStatus
       if (reopened || !prev) {
@@ -1533,7 +1641,7 @@ export function runIngest({
         prod: staleBacklog.filter((h) => h.target === 'prod').length,
         dev: staleBacklog.filter((h) => h.target === 'dev').length,
       },
-      staleBacklogSample: staleBacklog.slice(0, 15),
+      staleBacklogSample: staleBacklog.slice(0, 15).map(projectStaleHotspotForCli),
     }
   })
 }
@@ -1588,7 +1696,12 @@ async function main() {
       stateDir,
     })
     if (flags.json) {
-      console.log(JSON.stringify(out, null, 2))
+      const safeOut = {
+        ...out,
+        actionableClusters: out.actionableClusters.map(projectClusterForCli),
+      }
+      console.log(JSON.stringify(safeOut, null, 2))
+      if (out.targetErrors && Object.keys(out.targetErrors).length > 0) process.exit(1)
       return
     }
     console.log(
@@ -1608,9 +1721,10 @@ async function main() {
         c.injectionWarnings?.length ? 'INJECTION_FLAGGED' : null,
       ].filter(Boolean).join(', ')
       console.log(
-        `  [${c.priority}] ${c.clusterId} (${c.targets.join('+')}, x${c.reportCount}, ${c.status}) ${c.pipelineSystems.join('/')} · ${c.sampleStreet || c.sampleGridCell} [${flagsStr}]`,
+        `  [${c.priority}] ${c.clusterId} (${c.targets.join('+')}, x${c.reportCount}, ${c.status}) ${c.pipelineSystems.join('/')} · ${c.sampleGridCell} [${flagsStr}]`,
       )
     }
+    if (out.targetErrors && Object.keys(out.targetErrors).length > 0) process.exit(1)
     return
   }
 
@@ -1618,7 +1732,7 @@ async function main() {
     const state = loadState(stateDir)
     const cluster = findClusterOrThrow(state, positionals[0])
     if (flags.json) {
-      console.log(JSON.stringify({ cluster, brief: formatHardenedClusterBrief(cluster) }, null, 2))
+      console.log(JSON.stringify({ cluster: projectClusterForCli(cluster), brief: formatHardenedClusterBrief(cluster) }, null, 2))
       return
     }
     console.log(formatHardenedClusterBrief(cluster))
@@ -1679,8 +1793,17 @@ async function main() {
           ghArgs.push('--label', lbl)
         }
       }
-      const issueUrl = execFileSync('gh', ghArgs, { cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+      const issueUrl = execFileSync('gh', ghArgs, { cwd: REPO_ROOT, encoding: 'utf8', timeout: GH_EXEC_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
       const issueNumber = parseIssueNumber(issueUrl)
+      // Persist issue link BEFORE patching D1 so a transient D1 failure can never lose the issue number and cause duplicates (Finding 8).
+      cluster.githubIssue = issueNumber
+      cluster.status = 'issue_opened'
+      if (PRIORITY_RANK[priority] < PRIORITY_RANK[cluster.priority]) {
+        cluster.priorityOverride = priority
+      }
+      cluster.priority = priority
+      cluster.updatedAt = new Date().toISOString()
+      saveState(state, stateDir)
       for (const h of cluster.hotspots || []) {
         const db = TARGET_DBS[h.target]
         if (db) {
@@ -1692,14 +1815,6 @@ async function main() {
           })
         }
       }
-      cluster.githubIssue = issueNumber
-      cluster.status = 'issue_opened'
-      if (PRIORITY_RANK[priority] < PRIORITY_RANK[cluster.priority]) {
-        cluster.priorityOverride = priority
-      }
-      cluster.priority = priority
-      cluster.updatedAt = new Date().toISOString()
-      saveState(state, stateDir)
       console.log(`Promoted cluster ${cluster.clusterId} -> ${issueUrl}${issueNumber ? ` (#${issueNumber})` : ''}`)
     })
     return
@@ -1768,7 +1883,11 @@ async function main() {
     withStateLock(stateDir, () => {
       const state = loadState(stateDir)
       const cluster = findClusterOrThrow(state, positionals[0])
-      const targetStatus = flags.status === 'ignored' ? 'ignored' : 'resolved'
+      const rawStatus = flags.status === undefined ? 'resolved' : String(flags.status).trim().toLowerCase()
+      if (rawStatus !== 'resolved' && rawStatus !== 'ignored') {
+        throw new Error(`Invalid --status "${flags.status}" for resolve (expected "resolved" or "ignored")`)
+      }
+      const targetStatus = rawStatus
       const release = typeof flags.release === 'string' ? flags.release.trim() : null
       const now = new Date().toISOString()
 
@@ -1792,6 +1911,7 @@ async function main() {
         execFileSync('gh', ['issue', 'close', String(cluster.githubIssue), '--comment', comment], {
           cwd: REPO_ROOT,
           encoding: 'utf8',
+          timeout: GH_EXEC_TIMEOUT_MS,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
       }
@@ -1827,7 +1947,7 @@ async function main() {
       return
     }
     if (flags.json) {
-      console.log(JSON.stringify({ staleBefore: staleIso, count: stale.length, moreRemain: truncated, hotspots: stale }, null, 2))
+      console.log(JSON.stringify({ staleBefore: staleIso, count: stale.length, moreRemain: truncated, hotspots: stale.map(projectStaleHotspotForCli) }, null, 2))
       return
     }
     console.log(`Stale open hotspots before ${staleIso.slice(0, 10)}: ${stale.length}${truncated ? ' (page cap reached; more remain)' : ''}`)
@@ -1846,7 +1966,13 @@ async function main() {
     const state = loadState(stateDir)
     const all = Object.values(state.clusters)
     if (flags.json) {
-      console.log(JSON.stringify(state, null, 2))
+      console.log(JSON.stringify({
+        version: state.version,
+        updatedAt: state.updatedAt,
+        activeSince: state.activeSince,
+        cursors: state.cursors,
+        clusters: all.map(projectClusterForCli),
+      }, null, 2))
       return
     }
     console.log(`Report triage state (${stateDir}): ${all.length} tracked cluster(s), updated ${state.updatedAt || 'never'}`)
