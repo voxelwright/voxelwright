@@ -1017,8 +1017,12 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       realmUiRef = realmUi
       deps.onRealmControlsReady?.(realmUi)
       if (alive.seatEnabled !== realmUi.experimentalDriverCam) realmUi.syncExperimentalDriverCam(alive.seatEnabled)
-      first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
-      if (joined || directLL || deliveryAsked || introAsked || entryCtrl?.state === 'going' || entryCtrl?.state === 'in') realmUi.fold(true)
+      // Where nobody was brought down (the first view, a key pressed) the console opens as they engage. One who lands from
+      // the map keeps it folded: opened there, entry.ts folded it away again in the same frame, and laying it out for
+      // nothing was most of the longest frame of the arrival (#2504).
+      const landing = () => entryCtrl?.state === 'going' || entryCtrl?.state === 'in'
+      first?.during(() => { realmUi.fold(true); return () => { if (!joined && !landing()) realmUi.rest() } })
+      if (joined || directLL || deliveryAsked || introAsked || landing()) realmUi.fold(true)
       entryCtrl?.syncUi()
       const played = playHud({
         ui: realmUi,
