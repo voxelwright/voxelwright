@@ -41,7 +41,7 @@ import type {
 } from './interior-blueprint.ts'
 
 import { DEEP_DEPTH, deepTrade, FRONT_DEPTH, FRONT_LOW, FRONT_TOP, frontTrade, frontWidth, planFront, type FrontPlan, type Pane } from './shop-front.ts'
-import { DISPLAY_PANE, DOOR_HALF_WIDTH_CELLS, hasStoreInterior, sameFront, STREET_FRONTS, type StreetFronts } from './storefront-layout.ts'
+import { DISPLAY_PANE, DOOR_HALF_WIDTH_CELLS, type Footprint, footprintsMeet, hasStoreInterior, sameFront, STREET_FRONTS, type StreetFront, type StreetFronts } from './storefront-layout.ts'
 
 const M = 10 // 10 world cells per metre
 const CONCRETE = 7, PLASTER = 9, GLASS = 11, LAMP = 15
@@ -658,8 +658,29 @@ function shellColumns(fit: WalkInPlacement, doorCX: number): (wx: number, wz: nu
   }
 }
 
-/** Where a painted front of the street can be made real, or null: the house has to stand over the whole of it. */
-export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand, clear: (fit: WalkInPlacement) => boolean = () => false): WalkInPlacement | null {
+const roomBehind = (x: number, z: number, nx: number, nz: number, widthM: number, depthM: number): Footprint => {
+  const n = Math.hypot(nx, nz), sin = -nx / n, cos = -nz / n
+  return { x: x + sin * depthM / 2, z: z + cos * depthM / 2, cos, sin, halfWidth: widthM / 2, halfDepth: depthM / 2 }
+}
+/** How deep a shop of the directory may turn out to be, and how far to its side (`fitWalkInFootprint`), metres. */
+const NAMED_DEPTH_M = 10, NAMED_ASIDE_M = 1
+
+/**
+ * Whether a front may be a hall (shop-front.ts): it keeps off every other real front and every room of a named shop.
+ * Asked of where they stand and not of what is built, so a street comes out the same whichever way one drives it. Of two
+ * halls that would meet, round a corner or back to back, the one with the lower place is it.
+ */
+export function hallHasRoom(front: StreetFront, fronts: readonly StreetFront[], named: readonly StorePlaceMeta[]): boolean {
+  const box = (f: StreetFront, cells: number) => roomBehind(f.x / M, f.z / M, f.nx, f.nz, frontWidth(f) / M - 0.2, cells / M)
+  const own = box(front, DEEP_DEPTH), before = (a: StreetFront, b: StreetFront) => a.x - b.x || a.z - b.z
+  return fronts.every(f => !frontTrade(f) || sameFront(f, front)
+      || !footprintsMeet(own, box(f, deepTrade(f) && before(f, front) < 0 ? DEEP_DEPTH : FRONT_DEPTH)))
+    && named.every(p => !hasStoreInterior(p.category) || !p.nx && !p.nz
+      || !footprintsMeet(own, roomBehind(p.x, p.z, p.nx ?? 0, p.nz ?? 0, (p.widthM ?? 6) + 2 * NAMED_ASIDE_M, NAMED_DEPTH_M)))
+}
+
+/** Where a painted front of the street can be made real, or null: the house has to stand over the whole of it. `clear`: whether a hall has room there. */
+export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand, clear: () => boolean = () => false): WalkInPlacement | null {
   const f = place.front
   if (!f || !frontTrade(f) || !land.feet_at) return null
   const W = frontWidth(f)
@@ -681,11 +702,7 @@ export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand, clear
     const [x0, , z0, x1, , z1] = fit.box
     return { ...fit, front, box: [x0, f.ground + FRONT_LOW, z0, x1, f.ground + FRONT_TOP, z1] }
   }
-  if (deepTrade(f) && under([FRONT_DEPTH + 12, DEEP_DEPTH - 14, DEEP_DEPTH + 1])) {
-    const fit = fitted(true)
-    if (clear(fit)) return fit
-  }
-  return fitted(false)
+  return fitted(deepTrade(f) && under([28, 40, 52, DEEP_DEPTH + 1]) && clear())
 }
 
 /** The world's cells of one pane: `[x0, x1, z]` for each run of columns, and its heights. */
@@ -1356,7 +1373,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     if (known) return known
     if (unfitIds.has(place.id) || (opts.terrainReady && !opts.terrainReady(place))) return null
     // The list also names shops nobody can enter. They have no room to share a wall with.
-    const fit = place.front ? fitStreetFrontage(place, opts.land) : fitWalkInFootprint(place, opts.land, nearbyPlaces.filter(p => hasStoreInterior(p.category)))
+    const fit = place.front ? fitStreetFrontage(place, opts.land, () => DEVICE !== 'phone' && hallHasRoom(place.front!, fronts?.list ?? [], nearbyPlaces)) : fitWalkInFootprint(place, opts.land, nearbyPlaces.filter(p => hasStoreInterior(p.category)))
     if (fit) {
       measured.set(place.id, fit)
       if (!place.front) opts.onPlacement?.(fit)

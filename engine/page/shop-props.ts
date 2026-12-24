@@ -107,26 +107,27 @@ function hall(boxes: Fitting[], { lo, hi, width, depth, seed, floor = 0 }: Front
     for (let x = x0, i = 0; x < x1; i++) x += product(boxes, x, y, z, x1 - x, tall, hash01(seed + at * 13, i))
   }
   // Shelves over the whole back wall.
-  const units = Math.max(2, Math.round((width - 2) / 15)), back = depth - 3
+  const units = Math.max(2, Math.round((width - 6) / 15)), back = depth - 3, end = (i: number) => 3 + Math.round(i * (width - 6) / units)
   for (let row = 0; row < 5; row++) {
     const y = g + 2 + row * 5
     if (y > 26) break
-    boxes.push([1, width - 1, y, y + 1, back, depth, board])
-    if (y < 23) for (let i = 0; i < units; i++) fill(2 + Math.round(i * (width - 4) / units), Math.round((i + 1) * (width - 4) / units), y + 1, back + 1, 4, 200 + row * 7 + i)
+    boxes.push([3, width - 3, y, y + 1, back, depth, board])
+    if (y < 23) for (let i = 0; i < units; i++) fill(end(i) + 1, end(i + 1) - 1, y + 1, back + 1, 4, 200 + row * 7 + i)
   }
   for (let i = 0; i <= units; i++) {
-    const x = Math.min(width - 3, Math.max(1, Math.round(i * (width - 2) / units)))
+    const x = Math.min(width - 5, Math.max(3, end(i) - 1))
     boxes.push([x, x + 2, g, 24, back + 2, depth, upright])
   }
   // The rows across, from the window wall to a way through on the door's side.
   for (const [i, z] of [21, 32, 43].entries()) {
     const x0 = lo + 4, x1 = hi - 3, high = 10 + i * 2
-    boxes.push([x0, x1, g, g + high, z + 1, z + 2, i & 1 ? upright : board])
+    boxes.push([x0, x1, g, g + 1, z, z + 2, i & 1 ? upright : board])
     for (let y = g + 1, row = 0; y + 4 <= g + high + 4; y += 5, row++) {
-      boxes.push([x0, x1, y, y + 1, z, z + 1, oak])
+      boxes.push([x0, x1, y, y + 1, z, z + 2, oak])
       fill(x0 + 1, x1 - 1, y + 1, z, 4, 40 + i * 9 + row)
     }
-    for (const x of [x0, x1 - 1]) boxes.push([x, x + 1, g, g + high + 1, z, z + 2, upright])
+    // (No board behind the goods: nobody sees it, and it would cost a car as much as all that stands on the shelves.)
+    for (const x of [x0, (x0 + x1) >> 1, x1 - 1]) boxes.push([x, x + 1, g, g + high + 1, z, z + 2, upright])
   }
   // The counter, its till and a jar of sweets.
   boxes.push([3, 13, g, g + 9, 16, 18, board], [3, 13, g + 9, g + 10, 15, 18, oak], [3, 13, g + 2, g + 7, 15, 16, upright],

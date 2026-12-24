@@ -97,11 +97,14 @@ export function planFront(f: StreetFront, pave: readonly number[], deep = false)
   const alcove = [3, 15], from = 17, to = W - 3
   let floor = 0
   if (deep) for (let x = from; x < to; x++) floor = Math.max(FRONT_LOW + 2, Math.min(floor, high(x)))
-  box(0, W, FRONT_LOW, floor + 1, 0, end, iron)
-  box(0, W, floor + 1, HEAD + OVER, 0, end, wall)
-  box(1, W - 1, floor + 1, HEAD, 1, D - 1, 0)
-  box(0, W, floor, floor + 1, 1, D, plank)
-  box(0, W, HEAD, HEAD + 1, 1, D, wall)
+  // (A hall leaves the house the two walls it stands on: hollow to one cell of them, a car that hit the pier at the
+  // shop's end brought down the bay window over it.)
+  const own = deep ? 2 : 0, within = own + 1
+  box(own, W - own, FRONT_LOW, floor + 1, 0, end, iron)
+  box(own, W - own, floor + 1, HEAD + OVER, 0, end, wall)
+  box(within, W - within, floor + 1, HEAD, 1, D - 1, 0)
+  box(own, W - own, floor, floor + 1, 1, D, plank)
+  box(own, W - own, HEAD, HEAD + 1, 1, D, wall)
 
   // What the house had standing out from its own wall goes, down to the pavement.
   for (let x = 0; x < W; x++) box(x, x + 1, high(x) + 1, f.canopy ? 26 : HEAD + 1, f.canopy ? -3 : -13, 0, 0)
@@ -165,7 +168,7 @@ export function planFront(f: StreetFront, pave: readonly number[], deep = false)
   const goods: Fitting[] = []
   stockFront(goods, trade, { lo: a1 + 1, hi: W - 1, width: W, depth: D - 1, seed: hashStr(`front/${f.seed}`), floor, deep })
   for (const [x0, x1, y0, y1, z0, z1, kind] of goods) {
-    if (x0 < 1 || x1 > W - 1 || y0 < floor + 1 || y1 > HEAD || z0 < 1 || z1 > D - 1 || (x0 < a1 + 1 && z0 <= DOOR_AT)) throw new RangeError('Goods outside the shop')
+    if (x0 < within || x1 > W - within || y0 < floor + 1 || y1 > HEAD || z0 < 1 || z1 > D - 1 || (x0 < a1 + 1 && z0 <= DOOR_AT)) throw new RangeError('Goods outside the shop')
     box(x0, x1, y0, y1, z0, z1, kind)
   }
 
@@ -181,12 +184,20 @@ export function planFront(f: StreetFront, pave: readonly number[], deep = false)
     box(x - 1, x + 1, y, y + 1, 2, 4, amber)
     lamp(x, y + 0.5, 3, 0.8)
     // Its twin over the shelves throws the warm pool on the wall behind.
-    for (const z of deep ? [16, 34, 50] : [13]) {
-      box(x, x + 1, 27, HEAD, z, z + 2, iron)
-      box(x - 1, x + 1, 26, 27, z, z + 2, iron)
-      box(x - 1, x + 1, 25, 26, z, z + 2, amber)
-      lamp(x, 25.5, z + 1, 2)
+    if (!deep) {
+      box(x, x + 1, 27, HEAD, 13, 15, iron)
+      box(x - 1, x + 1, 26, 27, 13, 15, iron)
+      box(x - 1, x + 1, 25, 26, 13, 15, amber)
+      lamp(x, 25.5, 14, 2)
     }
+  }
+  // A hall has one long lamp over each way between its shelves: few lights, for a street may have a dozen shops.
+  if (deep) for (const z of [15, 34, 50]) {
+    const x = Math.round((from + to) / 2)
+    for (const x1 of [x - 6, x + 5]) box(x1, x1 + 1, 28, HEAD, z, z + 2, iron)
+    box(x - 7, x + 7, 27, 28, z, z + 2, iron)
+    box(x - 6, x + 6, 26, 27, z, z + 1, amber)
+    lamp(x, 26.5, z + 1, 2.4)
   }
   const mid = (a0 + a1) / 2
   box(mid - 1, mid + 1, HEAD - 2, HEAD - 1, 3, 5, amber)
