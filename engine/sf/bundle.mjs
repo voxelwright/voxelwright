@@ -280,7 +280,9 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     'sign-words': 'page/sign-words.ts',
     'bay-cook': 'page/bay-cook.ts',
     'brotli-worker': 'page/brotli-worker.ts',
-    'sculpted-car-decode': 'page/sculpted-car-decode.ts',
+    'sculpted-car-worker': 'page/sculpted-car-worker.ts',
+    'mip-pictures-worker': 'page/mip-pictures-worker.ts',
+    'stored-bytes-worker': 'page/stored-bytes-worker.ts',
     'music-worker': 'page/sound/music/worker.ts',
     kit: 'kit/src/index.js',
     'fonts-index': 'kit/src/core/fonts/index.js',
@@ -444,7 +446,7 @@ async function bundleLanding({ root, out, esbuild, assetPlugin, entries, entryFi
 }
 
 /** The workers the landing's view starts. */
-const LANDING_WORKERS = ['brotli-worker', 'far-unpack', 'bay-cook', 'paged-worker', 'worker']
+const LANDING_WORKERS = ['brotli-worker', 'stored-bytes-worker', 'far-unpack', 'bay-cook', 'paged-worker', 'worker']
 
 /**
  * The landing's workers, each one file. The realm's are split so that a dozen of them share their code; the view starts

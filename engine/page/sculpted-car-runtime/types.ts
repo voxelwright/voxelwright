@@ -10,7 +10,7 @@ import type {
   VehicleDamageBridgeStats,
 } from '../vehicle-damage-bridge.ts'
 import type { DetachedWheelTracker, WheelSparkSample } from '../vehicle-damage-wheels.ts'
-import type { SculptedPaneGeometry } from '../vehicle-damage-glass.ts'
+import type { SculptedPaneGeometry } from '../sculpted-car-measure.ts'
 import type { SculptedUnderstructureAnchors } from '../sculpted-car-decode.ts'
 import type { ShippedSculpts } from '../sculpted-car-release.ts'
 import type { SculptedHiStreamState } from '../sculpted-car-lod.ts'

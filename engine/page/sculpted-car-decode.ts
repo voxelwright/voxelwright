@@ -1,5 +1,5 @@
 // Vehicle-agnostic glTF 2.0 binary (.glb) PBR decoder for sculpted cars (#2162).
-// Runs directly in Node (tests/tooling) or inside a dedicated browser Web Worker.
+// Runs directly in Node (tests/tooling) or inside a dedicated browser Web Worker (`sculpted-car-worker.ts`).
 // Zero vehicle-specific names, regexes, or coordinates belong here: all per-vehicle
 // rules are supplied via glTF `extras` or the caller's `SculptedCarManifest` subset.
 import {
@@ -2100,44 +2100,5 @@ export async function decodeSculptedVlod(
     materials: table.materials,
     images,
     tiers: plated,
-  }
-}
-
-export interface SculptedDecodeWorkerAsk {
-  readonly kind?: 'glb' | 'vlod'
-  readonly bytes: ArrayBuffer
-  readonly options?: SculptedCarDecodeOptions & SculptedVlodDecodeOptions
-}
-
-// Dedicated browser worker entrypoint (never executes in Node or on the page's main thread).
-if (typeof self !== 'undefined' && typeof document === 'undefined' && typeof (globalThis as { process?: unknown }).process === 'undefined') {
-  const workerSelf = self as unknown as {
-    onmessage: ((ev: MessageEvent<SculptedDecodeWorkerAsk>) => void) | null
-    postMessage(message: unknown, transfer?: Transferable[]): void
-  }
-  workerSelf.onmessage = async ({ data }) => {
-    try {
-      if (data.kind === 'vlod') {
-        const decoded = await decodeSculptedVlod(data.bytes, data.options)
-        const transfers: Transferable[] = [
-          decoded.mats.buffer,
-          ...decoded.tiers.flatMap((t) => [t.geo, t.indices.buffer]),
-          ...decoded.images.flatMap((im) => im.levels.map((lv) => lv.buffer)),
-        ]
-        workerSelf.postMessage(decoded, transfers)
-      } else {
-        const decoded = await decodeSculptedGlb(data.bytes, data.options)
-        const transfers: Transferable[] = [
-          decoded.geo,
-          decoded.indices.buffer,
-          decoded.mats.buffer,
-          ...decoded.images.flatMap((im) => im.levels.map((lv) => lv.buffer)),
-        ]
-        workerSelf.postMessage(decoded, transfers)
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? `${err.message} ${err.stack ?? ''}` : String(err)
-      workerSelf.postMessage({ error: msg })
-    }
   }
 }

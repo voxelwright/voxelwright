@@ -9,7 +9,7 @@ import {
 } from '../sculpted-car-decode.ts'
 import { sculptedCarFit, type SculptedCarManifest, type Vec3 } from '../sculpted-car-manifest.ts'
 import { sculptedDriverDoor, sculptedRearDoor, SCULPTED_BONE } from '../sculpted-car-rig.ts'
-import { extractSculptedPaneGeometry, tagInferredGlassPanes } from '../vehicle-damage-glass.ts'
+import type { Measured, SculptedRearEdges } from '../sculpted-car-measure.ts'
 import { compressedMipChainBytes, getTextureCompressor } from '../tex-compress.ts'
 import type { RuntimeBatch, TierTiming, SculptedTierMesh, SculptedModelSlot } from './model.ts'
 import { createSlicedUpload, createUploadPace, type UploadPaceOptions } from '../sliced-upload.ts'
@@ -122,14 +122,14 @@ export function createTierStorage(
     slot.baseRig = null
   }
 
-  const rearDoors = (rig: readonly SculptedRigBone[], geo: ArrayBuffer, manifest: SculptedModelSlot['manifest']): Pick<HuskLoaded, 'rearLeftDoor' | 'rearRightDoor'> => {
-    const of = (i: number) => rig[i]?.present ? sculptedRearDoor(rig[i], i, geo, manifest) : undefined
-    return { rearLeftDoor: of(SCULPTED_BONE.DOOR_RL), rearRightDoor: of(SCULPTED_BONE.DOOR_RR) }
+  const rearDoors = (rig: readonly SculptedRigBone[], edges: SculptedRearEdges, manifest: SculptedModelSlot['manifest']): Pick<HuskLoaded, 'rearLeftDoor' | 'rearRightDoor'> => {
+    const of = (i: number, edge: number) => rig[i]?.present ? sculptedRearDoor(rig[i], edge, manifest) : undefined
+    return { rearLeftDoor: of(SCULPTED_BONE.DOOR_RL, edges.left), rearRightDoor: of(SCULPTED_BONE.DOOR_RR, edges.right) }
   }
 
   async function uploadTier(
     slot: SculptedModelSlot,
-    decoded: SculptedCarDecoded,
+    decoded: Measured<SculptedCarDecoded>,
     fetchMs: number,
     decodeMs: number,
     url: string,
@@ -137,8 +137,6 @@ export function createTierStorage(
     wanted?: () => boolean,
   ): Promise<SculptedTierMesh> {
     const stageStart = performance.now()
-    // Unlabelled window glass gets per-pane draw ranges before the index buffer leaves the CPU (#2266).
-    tagInferredGlassPanes(decoded)
     const { info, images, geo, indices, rig, batches, shadowCount } = decoded
     const mats = renderMaterials(slot.manifest, decoded)
     const tierTag = tierIdx === 0 ? '' : tierIdx === 1 ? 'traffic-' : `lod${tierIdx}-`
@@ -170,7 +168,7 @@ export function createTierStorage(
       textures,
       driverDoor: rig[1]?.present ? sculptedDriverDoor(rig[1], slot.manifest) : undefined,
       passengerDoor: rig[2]?.present ? sculptedDriverDoor(rig[2], slot.manifest) : undefined,
-      ...rearDoors(rig, geo, slot.manifest),
+      ...rearDoors(rig, decoded.measured.rearEdges, slot.manifest),
       paintRefLum: 1,
       levelRanges: [],
       draws: [],
@@ -213,7 +211,7 @@ export function createTierStorage(
 
   async function uploadVlodBase(
     slot: SculptedModelSlot,
-    decoded: SculptedVlodDecoded,
+    decoded: Measured<SculptedVlodDecoded>,
     fetchMs: number,
     decodeMs: number,
     url: string,
@@ -225,7 +223,7 @@ export function createTierStorage(
   async function writeVlodBase(
     writer: ReturnType<typeof createSlicedUpload>,
     slot: SculptedModelSlot,
-    decoded: SculptedVlodDecoded,
+    decoded: Measured<SculptedVlodDecoded>,
     fetchMs: number,
     decodeMs: number,
     url: string,
@@ -263,17 +261,10 @@ export function createTierStorage(
     let primary: SculptedTierMesh | null = null
     const levelSummaries: { level: number; triangles: number; draws: [] }[] = []
     const built: [number, SculptedTierMesh][] = []
-    let panes: SculptedModelSlot['paneGeometry'] = null
-
-    // (Measured once, off the nearest level: the far ones may have lost the panel's edge.)
-    const nearest = decoded.tiers.find((td) => td.level === 1) ?? decoded.tiers[0]
-    const rear = nearest ? rearDoors(decoded.rig, nearest.geo, slot.manifest) : {}
+    const rear = rearDoors(decoded.rig, decoded.measured.rearEdges, slot.manifest)
     for (const td of decoded.tiers) {
       const ownsShared = td.level === 1
       const vbo = await writer.buffer(`${prefix}l${td.level}-vertex`, td.geo, GPUBufferUsage.VERTEX)
-      tagInferredGlassPanes(td)
-      // The street boots on the base package alone: bullets hit the L1 panes' own triangles until L0 streams in (#2266).
-      if (td.level === 1) panes = extractSculptedPaneGeometry(td)
       const ibo = await writer.buffer(`${prefix}l${td.level}-index`, td.indices, GPUBufferUsage.INDEX)
       totalGeomBytes += vbo.size + ibo.size
       const model: HuskLoaded = {
@@ -344,7 +335,7 @@ export function createTierStorage(
     writer.stillWanted()
     // Only now, after the last slice: a slot with some tiers and no rig or levels would be drawn half-made.
     for (const [level, mesh] of built) slot.tiers[level] = mesh
-    slot.paneGeometry = panes
+    slot.paneGeometry = decoded.measured.panes
     primary.model.levels = levelSummaries
     slot.baseRig = decoded.rig
     slot.baseGpuBytes = totalGeomBytes + textureBytes + matBuf.size

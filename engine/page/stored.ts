@@ -60,6 +60,15 @@ export async function fetchStored(url: string | URL, init?: RequestInit, hash?: 
   return fetchWire(url, init)
 }
 
+/** A release file by its address, with its content hash where it has one. */
+export interface StoredFile { readonly url: string; readonly priority?: RequestPriority; readonly hash?: string }
+
+/** All of a release file's bytes. Null where the host does not have it. */
+export async function readStoredFile({ url, priority, hash }: StoredFile): Promise<ArrayBuffer | null> {
+  const answer = await fetchStored(url, { priority }, hash)
+  return answer.ok ? answer.arrayBuffer() : null
+}
+
 // The key authenticates the decoded bytes. A damaged copy always falls through to a fresh request.
 export async function readStored(hash: string): Promise<ArrayBuffer | null> {
   const data = await tileStore.read(hash, 'wire')
