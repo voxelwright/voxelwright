@@ -428,6 +428,39 @@ export const NIGHT_RAIN_SPILL = 2.8
 export const nightGlowAtWgsl = (p: string, cellsPerM: number, spill = '0.0'): string =>
   `vec2f(1.0 - smoothstep(${NIGHT_GLOW_FROM_M.toFixed(1)}, ${NIGHT_GLOW_TO_M.toFixed(1)}, (${p}.y - g.eye.y) / ${cellsPerM.toFixed(1)} + ${NIGHT_GLOW_EYE_M.toFixed(1)}), ${NIGHT_RAIN_FLOOR.toFixed(2)} + ${NIGHT_RAIN_SPILL.toFixed(2)} * (${spill})) * (1.0 - smoothstep(${(NIGHT_GLOW_FADE_M[0] * cellsPerM).toFixed(1)}, ${(NIGHT_GLOW_FADE_M[1] * cellsPerM).toFixed(1)}, length(${p} - g.eye)))`
 /**
+ * Style C night lift (#1117): ambient added after the GI mix, at full night only (the same weight as colours(): 1 at day 0,
+ * 0 from day 0.35). Where GI is on, the ambient is max(GI, floor), so the sky fill alone left the road between the lamps near
+ * black. It falls off as the paint gets lighter (1 / (1 + NIGHT_LIFT_FALLOFF x albedo luminance squared)): dark paint (the
+ * road, a dark car) keeps most of it and pale walls almost none, so an even lift cannot turn white walls to daylight. A surface that never sets nightAlbedo (the street's mesh car) takes the whole lift.
+ * It is indigo, not grey (green holds the luminance the street floors read, blue carries the tint): an even grey lift made a
+ * clear night read as overcast dusk, with pale walls brighter than the lamp pools.
+ * Round 3: the lift also follows how open the face is to the sky and the street (`giOpenness`, 1 where GI is off), down to
+ * NIGHT_LIFT_SHELTERED of it under an awning, in a bay or a sealed room. An even lift lit the red corner building as
+ * brightly under its awning as on its upper floors, so its bays read flat.
+ * Round 4 (Ally, Wave 6A): the lift is cobalt (less red: on pale paint the red in it read lavender) and follows the face:
+ * NIGHT_LIFT_UP on faces that look up (the road between the lamps keeps its floor while the fill is dimmed), NIGHT_LIFT_WALL
+ * on walls, so the facades' light comes from the street glow (style.ts NIGHT_GLOW, `nightGlowW` set by the march for its
+ * own cells; 0, none, for every other surface) rather than one even wash.
+ * Without the GI (gi=0, the Medium preset) the open sky's fill reached every wall unoccluded: walls 79 and lavender 0.36 on
+ * the Ally. At full night the no-GI ambient keeps NIGHT_NO_GI_SKY of the sky fill, about what the GI gathers on a street; the
+ * cut is in the ambient the GI fades back to, so there is no step where the GI's range ends.
+ * Round 5 (Ally, Wave 6B-1): in rain the glow is stronger on the lower storeys and reaches every storey with a floor and the
+ * lit rooms' spill (`nightGlowW.y`, style.ts NIGHT_RAIN_*), all by the rain amount, so the clear night keeps round 4's values,
+ * and only on red-dominant paint (`nightRed`: brick, red paint; none on concrete, stone or steel), because the amber on a grey
+ * wall under the cobalt lift sums to the near-white the rain night's neutral and lavender checks fail.
+ * Without ?style=c the shader text is unchanged.
+ * Round 6 (#2591): the lift is near neutral and half as strong on a wall. As cobalt it painted every white casing blue and
+ * lit whole streets as evenly as day; the lamps are what draws a wall now.
+ */
+export const NIGHT_LIFT = [0.50, 0.62, 0.86] as const
+/** How fast the lift falls off as the paint gets lighter. */
+export const NIGHT_LIFT_FALLOFF = 40
+/** Its share under an awning, in a bay or in a sealed room. */
+export const NIGHT_LIFT_SHELTERED = 0.3
+/** Its share on a face that looks up, and on a wall. */
+export const NIGHT_LIFT_UP = 0.7
+export const NIGHT_LIFT_WALL = 0.5
+/**
  * Style C night fill on a voxel car piece (#1117 round 4): its ambient is the sky fill alone (no GI and no night lift), so
  * dimming the fill for the walls would darken its flank. It takes this share of the march's night lift.
  */
