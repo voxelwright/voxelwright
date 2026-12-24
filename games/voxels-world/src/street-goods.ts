@@ -3,6 +3,7 @@
 // `roomOf`), and where follows the pavement as it lies in the world, measured from the wall to the asphalt.
 //
 // Lengths are world cells (10 cm). `u` runs along the wall, `out` away from it.
+import { finish } from '../../../engine/page/slices.ts'
 import { faces as facesOf } from '../../../engine/page/fine.ts'
 import { type NeighborhoodLand, pavementAt } from '../../../engine/page/places-data.ts'
 import type { PropAsset, PropSolid } from '../../../engine/page/neighborhood-props.ts'
@@ -231,15 +232,22 @@ function kerbAt(f: ShopFront, u: number, land: GoodsPlace['land']): number | nul
 /** Whether the kerb runs on straight for `STRAIGHT` each way. By a corner it turns, and there are the crossing's ramp and
  *  the red paint beside it, where nothing is left. */
 export const STRAIGHT = 90
-function straightKerb(f: ShopFront, u: number, edge: number, land: GoodsPlace['land']): boolean {
+function* straightKerb(f: ShopFront, u: number, edge: number, land: GoodsPlace['land']): Generator<void, boolean, void> {
   for (let by = 15; by <= STRAIGHT; by += 15) for (const way of [-1, 1]) {
+    yield
     const there = kerbAt(f, u + by * way, land)
     if (there === null || Math.abs(there - edge) > 2 + by * 0.12) return false
   }
   return true
 }
 
+/** What a front sets out and where, all at once: `setOutSteps` run to its end. */
 export function setOut(f: ShopFront, room: number, o: GoodsPlace): Goods[] {
+  return finish(setOutSteps(f, room, o))
+}
+
+/** The same, stopping at every place looked at: a front whose kerb is far takes up to 6 ms, and a frame has one to spare (#2590). */
+export function* setOutSteps(f: ShopFront, room: number, o: GoodsPlace): Generator<void, Goods[], void> {
   const { land } = o, seed = hashStr(f.key), kit = goodsKit(), out: Goods[] = [], mine: Footprint[] = [], half = f.width / 2
   const yaw = Math.atan2(f.nx, f.nz)
   const area = (u: number, away: number, halfWidth: number, halfDepth: number): Footprint =>
@@ -284,6 +292,7 @@ export function setOut(f: ShopFront, room: number, o: GoodsPlace): Goods[] {
       const most = 2 + Math.floor(hash01(seed, 74) * 3), first = Math.floor(hash01(seed, 75) * kit.crates.length)
       if (kerb - 7.5 < LANE) continue
       for (const u of along(1)) {
+        yield
         const n = out.filter(g => g.group === group).length
         if (n >= most) break
         put('crates', kit.crates[(first + n) % kit.crates.length], u, 5, 0, group)
@@ -292,17 +301,21 @@ export function setOut(f: ShopFront, room: number, o: GoodsPlace): Goods[] {
       // Out from the wall, where it is read from either way, as far as the pavement allows.
       const away = Math.min(7.5, kerb - LANE - 3.6)
       if (away < 3.8) continue
-      for (const u of along(3)) if (put('board', room === 3 ? o.board : lettered(o.board), u, away, 0.18, group)) break
+      for (const u of along(3)) {
+        yield
+        if (put('board', room === 3 ? o.board : lettered(o.board), u, away, 0.18, group)) break
+      }
     } else {
       // Left at the kerb where people still pass between them and the shop's goods, else against the wall.
       const inner = mine.length ? 7.5 : 1, turn = (hash01(seed, 76) - 0.5) * 0.3
       const first = Math.floor(hash01(seed, 77) * kit.boxes.length), most = hash01(seed, 78) < 0.5 ? 2 : 1
       for (const byKerb of [true, false]) for (const u of along(2)) {
+        yield
         const n = out.filter(g => g.group === group).length
         if (n >= most || (n && !byKerb)) break
         const edge = kerbAt(f, u, land)
         if (edge === null || (byKerb ? edge - 8.5 - inner : edge - 8) < LANE) continue
-        if (byKerb && !straightKerb(f, u, edge, land)) continue
+        if (byKerb && !(yield* straightKerb(f, u, edge, land))) continue
         put('boxes', kit.boxes[(first + n) % kit.boxes.length], u, byKerb ? edge - 5.5 : 4.5, turn * (n ? -1 : 1), group)
       }
     }

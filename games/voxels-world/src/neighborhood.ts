@@ -7,7 +7,8 @@
 import type { Target } from '../../../engine/probe/gpu.ts'
 import { DEVICE } from '../../../engine/page/bay.ts'
 import { STYLE_C } from '../../../engine/page/style.ts'
-import { roomOf, shopJoinery } from '../../../engine/page/shop-joinery.ts'
+import { roomOf, shopJoinerySteps } from '../../../engine/page/shop-joinery.ts'
+import { goOnFor } from '../../../engine/page/slices.ts'
 import type { Marcher, OverlayTemporal, View } from '../../../engine/page/march.ts'
 import { NAMED } from '../../../engine/page/moves.ts'
 import { neighborhoodPropKit, SITTER_OUT, type PropAsset, type PropKit, type PropSolid } from '../../../engine/page/neighborhood-props.ts'
@@ -21,7 +22,7 @@ import { entranceCorridor, footprintsMeet, storefrontId, type Footprint } from '
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
 import { createPropBreakage, patioParts, patioStands, wholePart, type PropBreakageOptions, type PropPart } from './prop-breakage.ts'
-import { doorway, goodsParts, keyOf, lettered, setOut, shopFronts, steelPlanter, type GoodsKind, type ShopFront } from './street-goods.ts'
+import { doorway, goodsParts, keyOf, lettered, setOutSteps, shopFronts, steelPlanter, type GoodsKind, type ShopFront } from './street-goods.ts'
 import { tradeOf } from '../../../engine/page/cabinet-signs.ts'
 import { BLADE_H, bladeAlong, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from '../../../engine/page/sign-slots.ts'
 
@@ -47,6 +48,11 @@ export interface NeighborhoodOptions {
   hour: () => number
   rain: () => number
   clock: () => number
+  /**
+   * How much of a frame (ms) putting up shops, their joinery and their goods may take: what is left goes on in the next
+   * one (#2590). Unset, each frame does all there is to do.
+   */
+  sliceMs?: number
   shocks: readonly Shock[]
   load: () => Promise<ArrayBuffer | null>
   /** Optional shared parsed payload loader (avoids double JSON.parse when map search also consumes places.json). */
@@ -333,6 +339,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   let pending = true, heldAt: { x: number; z: number } | null = null
   let shopRevalidateCursor = 0
   const REVALIDATE_SHOPS_PER_REFRESH = 8
+  /** What a frame puts up while the world arrives and is not shown yet (ms), where a frame of play has less (`sliceMs`). */
+  const ARRIVING_MS = 3
   let lastShockCount = 0
 
   const bucketKey = (gx: number, gz: number) => `${gx},${gz}`
@@ -493,7 +501,20 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   /** Build signs, sidewalk props, and patrons for one storefront. */
-  const buildShop = (s: RawShop, doors: readonly RawShop[], fitted: readonly WalkInPlacement[]): BuiltShop | null => {
+  function* buildShop(s: RawShop, doors: readonly RawShop[], fitted: readonly WalkInPlacement[], instead?: BuiltShop): Generator<void, BuiltShop | null, void> {
+    const pieces: Piece[] = []
+    let whole = false
+    try {
+      const built = yield* measureAndBuild(s, doors, fitted, pieces, instead)
+      whole = built !== null
+      return built
+    } finally {
+      // Given up half way (the street is cleared): what it had put up goes.
+      if (!whole) for (const p of pieces) { noLongerStands(p); propColliders.delete(p); p.destroy() }
+    }
+  }
+  /** `buildShop`'s own: it stops where the wall has been read at one height, and between things set out. `instead` goes as the first of its own comes. */
+  function* measureAndBuild(s: RawShop, doors: readonly RawShop[], fitted: readonly WalkInPlacement[], pieces: Piece[], instead?: BuiltShop): Generator<void, BuiltShop | null, void> {
     const ownFit = o.placementFor?.(storefrontId(s))
     const sig = shopSig(s)
     if (sig === null) return null
@@ -502,7 +523,6 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const kkit = getKit()
     const st: SignStyle = styles[s.s] ?? { bg: '#24303c', ink: '#f8f2e4', accent: '#e09c48', trim: '#141b22', font: 'clean', glow: false }
     const seed = shopSeed(s)
-    const pieces: Piece[] = []
     const signs: SignSpec[] = []
     const crowd: CrowdSpot[] = []
 
@@ -543,11 +563,13 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     // Measure base wall surface above awning band (4.5..5.1 m) and scan ground-floor retail awning band (2.3..4.2 m).
     let upperWallOut = 0.15
     for (let dy = 4.4; dy <= Math.min(bldgH - 0.5, 5.2); dy += 0.3) {
+      yield
       upperWallOut = Math.max(upperWallOut, extentAcross(groundM + dy))
     }
     let awningTopM = 0
     let awningOutM = 0
     for (let dy = 2.3; dy <= Math.min(bldgH - 0.5, 4.2); dy += 0.2) {
+      yield
       const ext = extentAcross(groundM + dy)
       if (ext > upperWallOut + 0.22) {
         awningTopM = groundM + dy
@@ -574,6 +596,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
     // Guarantee zero voxel clipping across the entire width and top/mid/bottom of the sign panel!
     for (const dy of [-signH * 0.42, 0, signH * 0.42]) {
+      yield
       const ext = extentAcross(signCenterY + dy)
       if (ext > 0) outOffsetM = Math.max(outOffsetM, ext + 0.18)
     }
@@ -599,7 +622,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const kind = o.land.world_kind(Math.round(x * M), Math.round(y * M), Math.round(z * M)) & 15
       return kind !== 0 && kind !== 13 && kind !== 5
     }
+    yield
     const blade = bladePlace(s, measure, solid)
+    yield
+    // (The old one's things and the new one's never stand at once, and nothing is missing for a frame: from here a shop that is built again is built in one go.)
+    if (instead && activeShops.get(shopKey(s)) === instead) destroyShop(instead)
     if (blade) {
       const bxWall = s.x + rx * blade.along
       const bzWall = s.z + rz * blade.along
@@ -676,6 +703,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         const maxTables = sw >= 2.8 && s.w >= 5.2 ? 2 : 1
         let tables = 0
         for (const u of sides(1.27 + halfWidth, halfWidth)) {
+          if (!instead) yield
           // The table stands on the ground under its foot, and each chair on its own: on a hill they differ by 10 cm.
           const atX = s.x + s.nx * out + rx * u, atZ = s.z + s.nz * out + rz * u
           const foot = standLevel(atX, atZ, 0.2, 0.2, faceYaw)
@@ -739,7 +767,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const solids = asset === kkit.groceryCrates ? [kkit.groceryCrates.solid] : undefined
       const turn = asset === board ? 0.18 : 0
       const first = hash01(seed, 7) < 0.5 && !browsing ? -1 : 1
-      const putDisplay = () => {
+      const putDisplay = function* (): Generator<void, Piece | null, void> {
         // A tight frontage can fit a produce stand turned end-on beside the door.
         for (const yaw of solids ? [0, Math.PI / 2] : [turn]) {
           const cos = Math.cos(yaw), sin = Math.sin(yaw)
@@ -749,6 +777,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           for (const u of sides(1.27 + halfWidth, halfWidth, first)) {
             for (const distance of solids ? [out, Math.min(sw - halfDepth - 0.35, out + 0.35)] : [out]) {
               if (distance < halfDepth + 0.1) continue
+              if (!instead) yield
               const piece = place(asset, u, distance, yaw, solids)
               if (piece) return piece
             }
@@ -756,7 +785,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         }
         return null
       }
-      let display = putDisplay()
+      let display = yield* putDisplay()
       const patrons: CrowdSpot[] = []
       // A board or a stand of produce goes over as one piece (#2504), a brick planter stands fast; the other displays only stand.
       if (display && asset === kkit.planter) standsRooted(display, asset, pieces)
@@ -765,6 +794,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         () => { for (const p of patrons) p.stoodAt = o.clock() })) display = null
       // The catalogue width can include a setback or the far side of a
       // bend. Find the actual asphalt edge and leave the inner 1.6 m free.
+      if (!instead) yield
       const fixture = hash01(seed, 33)
       if (sw >= 3 && s.w >= 5 && fixture < 0.42) {
         const garden = propType === 'cafe' || propType === 'patio' || propType === 'florist'
@@ -1259,6 +1289,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       p.destroy()
     }
   }
+  /** Whether the doors round a shop are the ones it was built for. */
+  const sameFits = (b: BuiltShop, doors: readonly RawShop[]) => {
+    const now = fittedDoors(doors)
+    return now.length === b.fittedDoors.length && now.every((fit, i) => fit === b.fittedDoors[i])
+  }
   /** The directory's shop behind a drawn front, if it has one. */
   const tenantOf = (f: ShopFront): RawShop | undefined => {
     const gx = Math.floor(f.x / M / GRID_CELL), gz = Math.floor(f.z / M / GRID_CELL)
@@ -1302,10 +1337,12 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
     frontsDue = fronts.filter(f => !goodsOut.has(keyOf(f, goodsOut))).sort((a, b) => Math.hypot(b.x / M - eyeX, b.z / M - eyeZ) - Math.hypot(a.x / M - eyeX, a.z / M - eyeZ))
   }
-  /** Sets out the goods of the nearest fronts that wait, for as long as a frame has to spare. */
-  const setOutDue = () => {
-    const until = performance.now() + 0.6
+  /** What the front now setting out keeps clear of: a door fitted while it looks for its places is added to it. */
+  let waysTaken: Footprint[] | null = null
+  /** Sets out the goods of the nearest fronts that wait. */
+  function* setOutDue(): Generator<void, void, void> {
     while (frontsDue.length) {
+      yield
       const f = frontsDue.pop()!, x = f.x / M, z = f.z / M, ground = groundCells(x + f.nx * 0.5, z + f.nz * 0.5)
       if (ground !== null) {
         const tenant = tenantOf(f), own = tenant && activeShops.get(shopKey(tenant))
@@ -1316,11 +1353,13 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           const ways = waysNear(x, z)
           for (const b of activeShops.values()) if (Math.hypot(b.shop.x - x, b.shop.z - z) < 30) ways.push(...b.propFootprints)
           for (const g of goodsOut.values()) if (Math.hypot(g.x - x, g.z - z) < 20) ways.push(...g.areas)
+          waysTaken = ways
           const metres = (a: Footprint): Footprint => ({ ...a, x: a.x / M, z: a.z / M, halfWidth: a.halfWidth / M, halfDepth: a.halfDepth / M })
-          const goods = setOut(f, roomOf(tenant && tradeOf(tenant.n, tenant.c), f.seed), {
+          const goods = yield* setOutSteps(f, roomOf(tenant && tradeOf(tenant.n, tenant.c), f.seed), {
             land: o.land, keepClear: o.keepClear, board: getKit().aframe,
             taken: a => { const area = metres(a); return ways.some(w => footprintsMeet(w, area)) },
           })
+          waysTaken = null
           for (const g of goods) {
             const piece = o.pieces.add(g.asset.born, true), cos = Math.cos(g.yaw), sin = Math.sin(g.yaw)
             piece.cell = g.asset.cell
@@ -1336,7 +1375,6 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         }
         goodsOut.set(f.key, { x: x + f.nx * 0.5, z: z + f.nz * 0.5, ground, pieces, kinds, areas })
       }
-      if (performance.now() >= until) return
     }
   }
   const destroyPlaza = (b: BuiltPlaza) => {
@@ -1345,6 +1383,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   const clearAll = () => {
+    building?.return()
+    building = null
     for (const b of activeShops.values()) destroyShop(b)
     for (const b of activePlazas.values()) destroyPlaza(b)
     for (const key of [...goodsOut.keys()]) takeIn(key)
@@ -1363,10 +1403,19 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   const wantedShopsScratch = new Set<string>()
   const nearShopsScratch: { s: RawShop; d: number }[] = []
   const signCandidatesScratch: { spec: SignSpec; prio: number }[] = []
-  let deferredJoinery = false
+  /** What is being put up, a slice a frame (`sliceMs`): the shops round the eye with their joinery, or the goods before them. */
+  let building: Generator<void, void, void> | null = null
+  /** Goes on with it for so long. `true` once there is nothing left of it. */
+  const goOn = (forMs: number): boolean => {
+    if (!building) return true
+    if (!goOnFor(building, forMs)) return false
+    building = null
+    return true
+  }
 
-  const refreshAround = (eyeXM: number, eyeZM: number) => {
-    if (!enabled || !ready) return
+  /** What has to be put up or taken down now that the eye is here, or null where nothing has. */
+  const refreshAround = (eyeXM: number, eyeZM: number): Generator<void, void, void> | null => {
+    if (!enabled || !ready) return null
     const hr = o.hour()
     const marketOpen = hr >= 7.0 && hr <= 18.5
     const now = performance.now()
@@ -1378,15 +1427,16 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     // failures. Drop fitted geometry until they share the page's build again.
     const streetMemory = STYLE_C && !o.world?.coreReverted && !o.world?.corePending ? o.land.memory : undefined
     const replaced = streetMemory !== lastStreetMemory
-    if (!replaced && !shocked && !deferredJoinery && moved < 8.0 && marketOpen === lastMarketOn && now - lastRefreshMs < 450) return
+    if (!replaced && !shocked && moved < 8.0 && marketOpen === lastMarketOn && now - lastRefreshMs < 450) return null
     lastShockCount = o.shocks.length
     lastRefreshMs = now
-    const budgetDeadline = now + 2.5
-    let dirty = replaced || moved >= 8.0 || deferredJoinery
     if (moved >= 8.0) {
       lastSyncX = eyeXM
       lastSyncZ = eyeZM
     }
+    return refresh(eyeXM, eyeZM, marketOpen, shocked, streetMemory, replaced || moved >= 8.0)
+  }
+  function* refresh(eyeXM: number, eyeZM: number, marketOpen: boolean, shocked: boolean, streetMemory: WebAssembly.Memory | undefined, dirty: boolean): Generator<void, void, void> {
 
     // If market stalls toggled open/closed, rebuild active plazas once.
     if (marketOpen !== lastMarketOn) {
@@ -1397,10 +1447,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
 
     // 1. Stream nearby Plazas & automatically re-seat if L0 tiles refine ground elevation!
-    // Budget plaza/shop builds by both count and wall-clock time (<= 2.5 ms/frame) so dense retail districts never stall a frame (#255, #1599).
+    // A few at a time, then the signs and joinery of those: the nearest have theirs before the furthest are built (#255, #1599).
     let buildBudget = 4
     let morePending = false
-    let builtThisFrame = false
     wantedPlazasScratch.clear()
     const pgx0 = Math.floor((eyeXM - PLAZA_KEEP_RADIUS) / GRID_CELL), pgx1 = Math.floor((eyeXM + PLAZA_KEEP_RADIUS) / GRID_CELL)
     const pgz0 = Math.floor((eyeZM - PLAZA_KEEP_RADIUS) / GRID_CELL), pgz1 = Math.floor((eyeZM + PLAZA_KEEP_RADIUS) / GRID_CELL)
@@ -1414,11 +1463,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           const curSig = plazaSig(p)
           if (curSig === null) continue
           if (!existing || existing.sig !== curSig) {
-            if (buildBudget <= 0 || (builtThisFrame && performance.now() >= budgetDeadline)) { morePending = true; continue }
+            if (buildBudget <= 0) { morePending = true; continue }
+            yield
             if (existing) destroyPlaza(existing)
             const built = buildPlaza(p, marketOpen)
             buildBudget -= 2
-            builtThisFrame = true
             if (built) {
               activePlazas.set(p.id, built)
               dirty = true
@@ -1458,13 +1507,15 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       wantedShopsScratch.add(k)
       const existing = activeShops.get(k)
       if (!existing) {
-        if (buildBudget <= 0 || (builtThisFrame && performance.now() >= budgetDeadline)) { morePending = true; continue }
+        if (buildBudget <= 0) { morePending = true; continue }
+        yield
         const curSig = shopSig(s)
         if (curSig === null) continue
         const doors = propDoors(s)
-        const built = buildShop(s, doors, fittedDoors(doors))
+        const built = yield* buildShop(s, doors, fittedDoors(doors))
         buildBudget--
-        builtThisFrame = true
+        // (A door fitted meanwhile may open on what it has set out: it is built again.)
+        if (built && !sameFits(built, doors)) { destroyShop(built); morePending = true; continue }
         if (built) {
           activeShops.set(k, built)
           dirty = true
@@ -1476,16 +1527,14 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const offset = (i - revalidateStart + topLen) % topLen
       if (!shocked && offset >= REVALIDATE_SHOPS_PER_REFRESH) continue
       revalidated++
+      yield
       const curSig = shopSig(s)
       if (curSig === null) continue
       const doors = propDoors(s), fitted = fittedDoors(doors)
-      if (existing.sig === curSig && existing.ownFit === o.placementFor?.(storefrontId(s)) &&
-        fitted.length === existing.fittedDoors.length && fitted.every((fit, idx) => fit === existing.fittedDoors[idx])) continue
-      if (buildBudget <= 0 || (builtThisFrame && performance.now() >= budgetDeadline)) { morePending = true; continue }
-      destroyShop(existing)
-      const built = buildShop(s, doors, fitted)
+      if (existing.sig === curSig && existing.ownFit === o.placementFor?.(storefrontId(s)) && sameFits(existing, doors)) continue
+      if (buildBudget <= 0) { morePending = true; continue }
+      const built = yield* buildShop(s, doors, fitted, existing)
       buildBudget--
-      builtThisFrame = true
       if (built) {
         activeShops.set(k, built)
         dirty = true
@@ -1504,19 +1553,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
     const revision = streetMemory ? o.land.bay_street_revision?.() : undefined
     const needSync = dirty || revision !== lastStreetRevision
-    // Defer shopJoinery + signsPass.sync by 1 frame when plaza/shop builds already consumed >= 2.0 ms this frame,
-    // so building storefronts and fitting joinery never stack into a single-frame spike (#1599).
-    if (needSync && builtThisFrame && !deferredJoinery && performance.now() - now >= 2.0) {
-      deferredJoinery = true
-      morePending = true
-      lastRefreshMs = now - 440
-      pending = true
-      return
-    }
-    if (morePending) lastRefreshMs = now - 390
+    if (morePending) lastRefreshMs = performance.now() - 390
     pending = morePending
     if (!needSync) return
-    deferredJoinery = false
 
     // 3. Fit only the prioritized signs the atlas can actually draw.
     signCandidatesScratch.length = 0
@@ -1532,11 +1571,15 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
     }
     signCandidatesScratch.sort((a, b) => a.prio - b.prio)
-    activeSignSpecs = signCandidatesScratch.slice(0, signsPass.capacity).map((c) => c.spec)
+    const specs = signCandidatesScratch.slice(0, signsPass.capacity).map((c) => c.spec)
+    yield
     // Retained signs still need the eye's local origin while the walls reload.
-    const panels = STYLE_C ? shopJoinery(streetMemory ? o.land : undefined, eyeXM * M, eyeZM * M, activeSignSpecs,
+    const panels = STYLE_C ? yield* shopJoinerySteps(streetMemory ? o.land : undefined, eyeXM * M, eyeZM * M, specs,
       streetMemory ? fittedDoors(nearShopsScratch.map(({ s }) => s)) : [], o.keepClear) : undefined
+    yield
+    activeSignSpecs = specs
     signsPass.sync(activeSignSpecs, panels)
+    yield
     if (panels?.runs) relist(shopFronts(panels.runs, panels.originX, panels.originZ), eyeXM, eyeZM)
     lastStreetRevision = revision
     lastStreetMemory = streetMemory
@@ -1778,8 +1821,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (!enabled) return
       if (!ready) { loadOnce(); return }
       const x = heldAt?.x ?? view.eye[0] / M, z = heldAt?.z ?? view.eye[2] / M
-      refreshAround(x, z)
-      if (frontsDue.length) setOutDue()
+      const until = performance.now() + (o.sliceMs ?? Infinity)
+      // (While the world arrives nobody plays: what has to stand before it is shown is put up sooner.)
+      const left = () => heldAt ? Math.max(ARRIVING_MS, until - performance.now()) : until - performance.now()
+      building ??= refreshAround(x, z)
+      if (goOn(left()) && frontsDue.length) { building = setOutDue(); goOn(Math.max(0, left())) }
       if (breakage) {
         // By the world's clock, which stands still in a menu and runs slow in slow motion.
         const now = o.clock(), dt = Math.max(0, Math.min(0.1, now - (steppedAt ?? now)))
@@ -1818,8 +1864,10 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     },
     spots(xM, zM, radiusM) {
       // The squares and shops round there are built now, not when the eye next moves.
+      goOn(Infinity)
       lastSyncX = -1e9
-      refreshAround(xM, zM)
+      building = refreshAround(xM, zM)
+      goOn(Infinity)
       const out: { x: number; y: number; z: number; yaw: number; kind: 'bench' | 'patio' | 'shop'; name?: string }[] = []
       const within = (x: number, z: number) => Math.hypot(x / M - xM, z / M - zM) <= radiusM
       for (const b of activePlazas.values()) for (const sp of b.crowd) if (sp.role === 'sit' && within(sp.x, sp.z)) out.push({ x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw, kind: 'bench', name: b.plaza.label })
@@ -1843,6 +1891,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       // Trigger before the shell is published, even when no sidewalk prop moved.
       if (STYLE_C) lastSyncX = -1e9
       const way = fittedCorridor(fit, 3.3)
+      waysTaken?.push(way)
       for (const [key, g] of goodsOut) if (g.areas.some(a => footprintsMeet(a, way))) takeIn(key)
       for (const [key, shop] of activeShops) {
         if (!shop.propFootprints.length) continue
@@ -1855,7 +1904,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
     },
     hold(at) { heldAt = at ? { x: at.x, z: at.z } : null; if (at) pending = true },
-    get built() { return ready && !pending && !frontsDue.length },
+    get built() { return ready && !pending && !building && !frontsDue.length },
     visibleSigns() {
       return activeSignSpecs.map((s) => ({ id: s.id, title: s.title, kind: s.kind, category: s.category }))
     },

@@ -2,6 +2,7 @@
 // They share the sign pass's depth, previous camera, instance buffer and fade.
 import { SHOP_WINDOWS, STREET_FRONTS, entranceCorridor, footprintsMeet, type Footprint, type StreetFront } from './storefront-layout.ts'
 import { palette } from './palette.ts'
+import { finish } from './slices.ts'
 import { tradeOf } from './cabinet-signs.ts'
 import { hashStr, signFits } from './sign-slots.ts'
 import type { SignSpec } from './storefront-signs.ts'
@@ -59,11 +60,20 @@ function endDepth(
   return Math.max(END_BACK, back - 0.4)
 }
 
-export function shopJoinery(
+/** The joinery of the streets round the eye, all at once: `shopJoinerySteps` run to its end. */
+export function shopJoinery(...of: Parameters<typeof shopJoinerySteps>): StreetPanels {
+  return finish(shopJoinerySteps(...of))
+}
+
+/**
+ * The same, stopping after every front and every sign: a block of shops takes 4 to 7 ms, and a frame has one to spare
+ * (#2590). `signs` is written as it goes, so it is the caller's own list until the last step gives the panels.
+ */
+export function* shopJoinerySteps(
   land: NeighborhoodLand | undefined, eyeX: number, eyeZ: number, signs: SignSpec[], doors: readonly WalkInPlacement[],
   keepClear?: (x: number, z: number) => boolean, tenantTrim = SHOP_WINDOWS,
   fronts = STREET_FRONTS,
-): StreetPanels {
+): Generator<void, StreetPanels, void> {
   const originX = Math.trunc(eyeX), originZ = Math.trunc(eyeZ)
   if (!land?.bay_street_faces_local || !land.bay_street_face_count || !land.memory) return { originX, originZ, data: new Float32Array() }
   const ptr = land.bay_street_faces_local(originX, originZ)
@@ -91,6 +101,7 @@ export function shopJoinery(
   const fascias = new Map<string, number>()
   const unnamed: StreetFront[] = []
   for (const i of order) {
+    yield
     if (panels.length > (MAX_PANELS - 40) * 20) break
     const x = originX + runs[i + RUN.x], y = runs[i + RUN.ground], z = originZ + runs[i + RUN.z], width = runs[i + RUN.width]
     const nx = runs[i + RUN.nx], nz = runs[i + RUN.nz], seed = runs[i + RUN.seed], canopy = runs[i + RUN.canopy]
@@ -388,6 +399,7 @@ export function shopJoinery(
   // entry or sash. Stay within its own allotted width and leave clearance
   // for the projecting trim above the opening.
   if (tenantTrim) for (let index = signs.length - 1; index >= 0; index--) {
+    yield
     const sign = signs[index]
     if (sign.kind !== 'fascia' || fascias.has(sign.id)) continue
     const [nx, , nz] = sign.normal, [x, y, z] = sign.at
@@ -422,6 +434,7 @@ export function shopJoinery(
     if (best) signs[index] = best
     else signs.splice(index, 1)
   }
+  yield
   if (tenantTrim) fronts.publish(unnamed)
   for (let i = 0; i < panels.length; i += 20) {
     panels[i] -= originX
