@@ -108,33 +108,36 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
       const giForceFull = Boolean(extra?.giForceFull || extra?.giReset)
       const giStride = giForceFull ? 1 : (extra?.giAmortizeStride ?? 8)
       const activeSkyline = extra?.giSkylineRadiance !== undefined ? extra.giSkylineRadiance : st.skylineFeed
-      const sources = st.voxelizer!.voxelize(enc, {
-        cameraPosCells: view.eye,
-        anchor,
-        dark: lightsNow(st),
-        day: st.day,
-        flames: extra?.giFlames,
-        emitters: extra?.giEmitters,
-        skylineRadiance: activeSkyline ?? undefined,
-        amortizeStride: giStride,
-        forceFull: giForceFull,
-        beginTimestamp: extra?.giTiming?.cascadeBegin,
-      })
-      st.extGi!.inject(
-        enc,
-        {
+      const carried = Boolean(extra?.giCarry) && !giForceFull && !extra?.giTiming?.cascadeBegin && !extra?.giTiming?.cascadeEnd && st.extGi.lit
+      if (!carried) {
+        const sources = st.voxelizer!.voxelize(enc, {
           cameraPosCells: view.eye,
-          cascadeSources: sources,
-          sunDir: st.sunMaps.s,
-          sunIrradiance: st.giSunIrrBuf,
-          sky: st.giSkyObj,
-          bounceFeedback: 0.85,
+          anchor,
+          dark: lightsNow(st),
+          day: st.day,
+          flames: extra?.giFlames,
+          emitters: extra?.giEmitters,
+          skylineRadiance: activeSkyline ?? undefined,
           amortizeStride: giStride,
-          gatherRays: giForceFull ? 8 : 6,
-          reset: Boolean(extra?.giReset),
-        },
-        extra?.giTiming?.cascadeEnd ? { all: extra.giTiming.cascadeEnd } : undefined,
-      )
+          forceFull: giForceFull,
+          beginTimestamp: extra?.giTiming?.cascadeBegin,
+        })
+        st.extGi!.inject(
+          enc,
+          {
+            cameraPosCells: view.eye,
+            cascadeSources: sources,
+            sunDir: st.sunMaps.s,
+            sunIrradiance: st.giSunIrrBuf,
+            sky: st.giSkyObj,
+            bounceFeedback: 0.85,
+            amortizeStride: giStride,
+            gatherRays: giForceFull ? 8 : 6,
+            reset: Boolean(extra?.giReset),
+          },
+          extra?.giTiming?.cascadeEnd ? { all: extra.giTiming.cascadeEnd } : undefined,
+        )
+      }
       const giOut = st.extGi!.traceAndDenoise(
         enc,
         {

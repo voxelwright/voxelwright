@@ -293,6 +293,8 @@ export interface VoxelGIStats {
 export interface VoxelGIPass {
   /** Runs Pass 1 (`cs_inject_radiance`) and Pass 2 (`cs_mip_radiance`) on all 3 cascades. */
   inject(encoder: GPUCommandEncoder, input: VoxelGIInjectInput, timing?: VoxelGIInjectTiming): void
+  /** Whether the cascades hold light: a frame may trace them as an earlier `inject` left them (turns.ts). */
+  readonly lit: boolean
   /** Runs Pass 3 (`cs_trace_gi`) and Pass 4 (`cs_svgf_temporal` + `cs_svgf_atrous`), returning `giView`. */
   traceAndDenoise(encoder: GPUCommandEncoder, input: VoxelGITraceInput, timing?: VoxelGITraceTiming): GPUTextureView
   /**
@@ -1117,6 +1119,8 @@ export async function createVoxelGI(
       })()
       return demandReading
     },
+
+    get lit() { return casValid },
 
     inject(encoder, input, timing) {
       if (destroyed) throw new Error('VoxelGIPass was destroyed')

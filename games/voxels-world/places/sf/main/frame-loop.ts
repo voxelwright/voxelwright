@@ -2,6 +2,7 @@
 // TAA/TSR resolve, glow blit, readiness milestones (`seen`), `burst()`, and road marks loader
 // extracted from `engine/page/main.ts` (#73, #140, #165, #255, #330, #450, #704, #840).
 import { huskStreet, type HuskCarPose } from '../../../../../engine/page/husk-car.ts'
+import { frameTurns } from '../../../../../engine/page/turns.ts'
 import { readMappedTimestampBuffer, type Offscreen } from '../../../../../engine/probe/gpu.ts'
 import type { RoadProfiles } from '../../../../../engine/page/marks.ts'
 import { createSurveyScheduler } from '../../../../../engine/page/survey-scheduler.ts'
@@ -649,6 +650,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const gap = ticks.gap
         if (ticks.reset) pacing.resetClock()
         pacing.advance(gap, engineFrame)
+        frameTurns.next(gap)
         frameMs = frameClock.frameMs; screenMs = frameClock.screenMs; fastestMs = frameClock.fastestMs
         for (const each of watchers) each(gap)
         telemetry?.frame(ticks.drawDt, gap, now, rawPerfScratch)

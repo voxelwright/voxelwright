@@ -1,5 +1,6 @@
 // Primary world-marching, atmosphere, dynamic shadows, catenary wire shadows, GI/ReSTIR, rubble, and grass passes inside `frame()` (#140, #165, #407, #584, #704).
 import { overheadMasts, overheadWires, overheadWiresRevision } from '../../../../../engine/page/bay.ts'
+import { frameTurns } from '../../../../../engine/page/turns.ts'
 import { tieWires } from '../../../../../engine/page/wire-ties.ts'
 import type { WindFieldPass, WindVehicleInput } from '../../../../../engine/page/wind-field.ts'
 import { LAMP, POLE, STEEL_POLE } from '../../../../../engine/page/street-furniture.ts'
@@ -1084,6 +1085,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.giReset = giDoReset
       marchExtraScratch.giSvgfReset = state.giSvgfReset
       marchExtraScratch.giForceFull = giDoForceFull
+      marchExtraScratch.giCarry = !frameTurns.light
       // Quality step `giHalfRate` (res-governor.ts): the cascades re-traced over 16 frames, not 8.
       marchExtraScratch.giAmortizeStride = shedding('giHalfRate') ? 16 : 8
       marchExtraScratch.giFlames = getFlames()

@@ -1,6 +1,7 @@
 // One frame's 3D froxel volumetric fog: the volume's weather, light and Style C terms, its half-rate refresh, and
 // whether the composite is recorded with the post-overlay passes or deferred past TSR.
 import type { FroxelFogApplyParams, FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams } from '../../../../../engine/page/froxel-fog.ts'
+import { frameTurns } from '../../../../../engine/page/turns.ts'
 import { MOON_DIRECT_SHARE, type View } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import { FROXEL_NIGHT_GROUND, FROXEL_NIGHT_SKY, STYLE_C, fogBank, fogBankDayAmount, fogBankWarmAmount, getSkyControls, nightWeight } from '../../../../../engine/page/style.ts'
@@ -206,7 +207,8 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         // Quality step `fogHalfRate` (res-governor.ts): the volume is refreshed every other frame and composited every
         // frame; its temporal blend carries the frame between (a reset always refreshes).
         const froxelFogNeedsReset = getFroxelFogNeedsReset()
-        const fogRefresh = froxelFogNeedsReset || taaReset || !shedding('fogHalfRate') || fogCarried >= 1
+        // Drawn faster than 72 times a second, it takes turns with the bounce light (engine/page/turns.ts).
+        const fogRefresh = froxelFogNeedsReset || taaReset || (frameTurns.fog && (!shedding('fogHalfRate') || fogCarried >= 1))
         if (!fogRefresh) { fogCarried++; fogCarriedDt += dt }
         if (fogRefresh) {
           froxelUpdateParamsScratch.view = v; froxelUpdateParamsScratch.aspect = aspect
