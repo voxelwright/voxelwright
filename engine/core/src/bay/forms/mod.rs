@@ -106,6 +106,13 @@ impl Form {
     pub(super) fn of(n: u32) -> Option<Self> {
         FORMS.get(n as usize).copied()
     }
+
+    /// Whether it is built of brick or concrete, whatever its front is faced with; the others are wood frames.
+    pub(super) fn is_masonry(self) -> bool {
+        use Form::*;
+        matches!(self, ApartmentHouse | ResidentialHotel | CommercialRow | TerracottaOffice | CurtainWall | BrickWarehouse | ConcreteLoft
+            | ChinatownAssociation | ChinatownShops | IndustrialShed | Supermarket | BigBox | BankHall | CarShowroom | GarageBuilding | Church | School)
+    }
 }
 
 /// The front a form draws, or none where it has no file yet and keeps the ordinary one in its scheme's colours.

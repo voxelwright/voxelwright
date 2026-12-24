@@ -4,7 +4,9 @@
 // the Broadway Tunnel's are (#2356).
 //
 // A building made whole from rules (#2580) has a lamp in every room. Those light a room, not a street, so they reach a few
-// metres; by night a third of them are out, until somebody is in there.
+// metres. Its rules say which are out of an evening; those come on for somebody who is on that floor, close by. Seen from a
+// dark street a lit room is as bright and as amber as the city's other windows (style.ts WINDOW_AMBER, WINDOW_GAIN); from
+// within it is a room with a lamp on.
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 
 interface LampCore {
@@ -21,17 +23,21 @@ const REACH = 1600
 const DAY_NEAR = 260, DAY_FAR = 420
 const POWER = 1.9, DAY_POWER = 2.2
 const WARM = [1, 0.74, 0.44] as const
-/** A room's lamp: how far it goes, where it is half, its strength, how much of that more by night, when it is seen from a
- *  dark street, and how near somebody has to be for it to be lit by day or when it is one of those out by night, cells. */
+/** A room's lamp: how far it goes, where it is half, its strength, how much of that more by night, and how near somebody has
+ *  to be for it to be lit by day, cells. */
 const ROOM_RANGE = 62, ROOM_HALF = 21, ROOM_POWER = 1.5, ROOM_NIGHT = 1.35, ROOM_NEAR = 130, ROOM_FAR = 260, ROOM_REACH = 900
-/** The colour of a shop's strip light, and what a warm one is from it. */
-const COOL = [1, 0.93, 0.8] as const, COSY = [1, 0.72, 0.42] as const
+/** The same in a home by night, seen from the street, and how near one that is out has to have somebody, and how much over
+ *  or under them it may hang, for it to come on, cells. */
+const STREET_NIGHT = 3, HERE_NEAR = 60, HERE_FAR = 85, HERE_HIGH = 28
+/** The colour of a shop's strip light, and what a warm one is from it: within the room, and a home's from the street. */
+const COOL = [1, 0.93, 0.8] as const, COSY = [1, 0.72, 0.42] as const, AMBER = [1, 0.6, 0.27] as const
 
 /** A landmark: its foot's middle in world cells, and how its `u` is turned from east to south. */
 export interface LampStand { readonly sort: number; readonly foot: readonly [number, number, number]; readonly turn: number }
 
 export interface LandmarkLamps {
-  /** Where each hangs, world cells, and whether under a roof (2 and up to 1 more: in a room, and how warm): `[x, y, z, roofed, ...]`. */
+  /** Where each hangs, world cells, and whether under a roof (2 and up to 1 more: in a room, and how warm, and
+   *  2 more yet: out of an evening): `[x, y, z, roofed, ...]`. */
   readonly at: readonly number[]
   /** Reads those of the landmarks that stand, in place of what it had: a page that lost its GPU reads them again. */
   read(core: LampCore, stands: readonly LampStand[]): void
@@ -59,13 +65,18 @@ export function createLandmarkLamps(): LandmarkLamps {
         const dx = at[i] - sink.eyeX, dz = at[i + 2] - sink.eyeZ
         if (Math.abs(dx) > REACH || Math.abs(dz) > REACH) continue
         if (at[i + 3] >= 2) {
-          const off = Math.hypot(dx, at[i + 1] - sink.eyeY, dz)
+          const high = at[i + 1] - sink.eyeY, off = Math.hypot(dx, high, dz)
           if (off > ROOM_REACH) continue
-          const warm = at[i + 3] - 2, near = Math.min(1, Math.max(0, (ROOM_FAR - off) / (ROOM_FAR - ROOM_NEAR)))
-          const out = warm > 0.5 && (i / 4 * 7) % 3 === 0
-          const power = ROOM_POWER * Math.max(near, out ? 0 : ROOM_NIGHT * night / POWER)
+          const out = at[i + 3] >= 4, warm = at[i + 3] - (out ? 4 : 2), dark = night / POWER
+          const within = (near: number, far: number) => Math.min(1, Math.max(0, (far - off) / (far - near)))
+          const near = within(ROOM_NEAR, ROOM_FAR), level = Math.min(1, Math.max(0, (HERE_HIGH + 12 - Math.abs(high)) / 12))
+          // How much a home's window is one of the street's: not to somebody on that floor.
+          const street = warm > 0.5 ? dark * (1 - near * level) : 0
+          const evening = out ? level * within(HERE_NEAR, HERE_FAR) : ROOM_NIGHT + (STREET_NIGHT - ROOM_NIGHT) * street
+          // (By day the rooms over the street are lit by it: only those on somebody's own floor need theirs.)
+          const power = ROOM_POWER * (near * level * (1 - dark) + evening * dark)
           if (power <= 0) continue
-          const [r, g, b] = COOL.map((c, k) => power * (c + (COSY[k] - c) * warm))
+          const [r, g, b] = COOL.map((c, k) => power * (c + (COSY[k] + (AMBER[k] - COSY[k]) * street - c) * warm))
           sink.addPoint(at[i], at[i + 1], at[i + 2], r, g, b, ROOM_RANGE, ROOM_HALF, 0.5, 40, LIGHT_EXTRA)
           continue
         }

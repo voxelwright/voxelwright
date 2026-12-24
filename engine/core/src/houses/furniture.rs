@@ -149,12 +149,17 @@ pub fn bookcase(b: &mut Builder, w: i16, h: i16, seed: i16) -> u16 {
 }
 
 /// A lamp on a pole; `b.lamp` is for who stands it.
+/// A lamp's shade or bulb: it glows, or is a pale one in a room where the lamps are out of an evening.
+fn bulb(b: &Builder) -> Kind {
+    kind(if b.out { PLASTER } else { LAMP }, colour(3, 1))
+}
+
 pub fn floor_lamp(b: &mut Builder) -> u16 {
-    b.thing("floor lamp".into(), |b| {
+    b.thing(format!("floor lamp {}", b.out), |b| {
         let brass = kind(STEEL, colour(3, 5));
         b.put(Solid::new(brass, [-5, 5], [0, 1], [3, 13]).form(ROUND, 0, 0).fine().seen(IN));
         put(b, brass, [0, 1], [1, 56], [8, 9]);
-        b.put(Solid::new(kind(LAMP, colour(3, 1)), [-7, 7], [50, 62], [1, 15]).form(ROUND, 0, 70).fine().seen(IN));
+        b.put(Solid::new(bulb(b), [-7, 7], [50, 62], [1, 15]).form(ROUND, 0, 70).fine().seen(IN));
     })
 }
 
@@ -212,12 +217,12 @@ pub fn bed(b: &mut Builder, w: i16, of: [Kind; 3]) -> u16 {
 
 /// A small chest by the bed with a lamp on it.
 pub fn nightstand(b: &mut Builder) -> u16 {
-    b.thing("nightstand".into(), |b| {
+    b.thing(format!("nightstand {}", b.out), |b| {
         put(b, wood(0), [-8, 8], [2, 20], [0, 14]);
         detail(b, 0, [-6, 6], [12, 13], [13, 14]);
         detail(b, kind(STEEL, colour(3, 5)), [-1, 1], [15, 16], [14, 15]);
         b.put(Solid::new(kind(PLASTER, colour(13, 2)), [-3, 3], [20, 27], [4, 10]).form(ROUND, 0, 60).fine().seen(NEAREST));
-        b.put(Solid::new(kind(LAMP, colour(3, 1)), [-5, 5], [27, 35], [2, 12]).form(ROUND, 0, 70).fine().seen(IN));
+        b.put(Solid::new(bulb(b), [-5, 5], [27, 35], [2, 12]).form(ROUND, 0, 70).fine().seen(IN));
     })
 }
 
@@ -358,11 +363,11 @@ pub fn picture(b: &mut Builder, w: i16, h: i16, n: u8) -> u16 {
 
 /// A lamp hung from the ceiling at y = 0.
 pub fn pendant(b: &mut Builder, drop: i16, w: i16, shade: Kind) -> u16 {
-    b.thing(format!("pendant {drop} {w} {shade}"), |b| {
+    b.thing(format!("pendant {drop} {w} {shade} {}", b.out), |b| {
         let s = w / 2;
         detail(b, kind(STEEL, grey(13)), [0, 1], [-drop, 0], [0, 1]);
         b.put(Solid::new(shade, [-s, s], [-drop - s, -drop], [-s, s]).form(ROUND, 0, 30).fine().seen(IN));
-        b.put(Solid::new(kind(LAMP, colour(3, 1)), [-s + 1, s - 1], [-drop - s - 1, -drop - s + 1], [-s + 1, s - 1]).form(ROUND, 0, 0).fine().seen(IN));
+        b.put(Solid::new(bulb(b), [-s + 1, s - 1], [-drop - s - 1, -drop - s + 1], [-s + 1, s - 1]).form(ROUND, 0, 0).fine().seen(IN));
     })
 }
 

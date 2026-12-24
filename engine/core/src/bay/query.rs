@@ -3281,6 +3281,8 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 let overridden = STATE.with(|st| st.rules.borrow().apply_wall_override(cell, x, mid, z, *roof, b.low, b.high));
                 if overridden != cell {
                     overridden
+                } else if party_walls::is(b, p, size) {
+                    party_walls::cell(b, p, mid - b.base, *wall_top - b.base, size)
                 } else if p.far < 5.0 && p.long >= 235.0 && is_style_c() {
                     frontage::paint(b, p)
                 } else {

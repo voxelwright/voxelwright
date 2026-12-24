@@ -80,6 +80,12 @@ impl Room {
     }
 }
 
+/// Who is where in a flat of an evening: whether the lamps of a room are on that has them on in `share` evenings of a hundred.
+/// Some evenings nobody is in.
+fn at_home(t: &dyn Fn(u32) -> u8, room: u32, share: u32) -> bool {
+    t(2000) >= 40 && u32::from(t(2001 + room)) * 100 < share * 256
+}
+
 /// The nearest place to `want` for a wall 5 thick that no window or bay of a front looks into.
 fn clear_of(open: &Rhythm, want: i16, [lo, hi]: [i16; 2]) -> i16 {
     let free = |x: &i16| open.windows.iter().all(|m| (x + 2 - m).abs() > 30) && open.bays.iter().all(|m| (x + 2 - m).abs() > 62);
@@ -321,6 +327,8 @@ fn living(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, seat: Side) {
     let (a, o) = r.mid();
     let (rug, sofa, low, chair) = (rug(b, 84, 60, of), sofa(b, 76, of), low_table(b, 40, of), sofa(b, 36, [of[2], of[1], of[0]]));
     // The sofa against the wall that has no window, the rest before it.
+    // (Whoever is in leaves that one on; the one overhead is for company.)
+    b.out = !at_home(t, 0, 100);
     let lamp = floor_lamp(b);
     let (books, palm) = (bookcase(b, 44, 78, i16::from(t(1) % 5)), plant(b, 11, 52, i32::from(t(2) % 4)));
     match seat {
@@ -347,7 +355,9 @@ fn living(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, seat: Side) {
     }
     let print = picture(b, 40, 26, t(3));
     r.set(b, seat, o + 6, 0, print);
+    b.out = !at_home(t, 0, 60);
     r.light(b, (a, o), of[1]);
+    b.out = false;
 }
 
 fn dining(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8) {
@@ -366,16 +376,21 @@ fn dining(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8) {
     let (side, print) = (bookcase(b, 40, 40, 3 + i16::from(t(11) % 3)), picture(b, 34, 24, t(12)));
     r.set(b, Side::Back, a - 40, 0, side);
     r.set(b, Side::Back, a + 30, 0, print);
+    b.out = !at_home(t, 1, 55);
     r.light(b, (a, o), of[2]);
+    b.out = false;
 }
 
 fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32) {
     let of = cloths(t(key));
     let (a, o) = r.mid();
-    let (bed, stand, robe) = (bed(b, 62, of), nightstand(b), wardrobe(b, 44, t(key + 1)));
+    let (bed, robe) = (bed(b, 62, of), wardrobe(b, 44, t(key + 1)));
     let along = if matches!(head, Side::Left | Side::Right) { o } else { a };
     r.set(b, head, along, 0, bed);
     for (n, off) in [-42, 42].into_iter().enumerate() {
+        // (Often the one lamp by the bed is all that is on.)
+        b.out = n > 0 || !at_home(t, key, 60);
+        let stand = nightstand(b);
         r.set(b, head, along + off, 0, stand);
         if n == 0 {
             let (la, lo) = match head {
@@ -394,7 +409,9 @@ fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32
     r.set(b, other, at, 0, robe);
     let print = picture(b, 36, 22, t(key + 2));
     r.set(b, head, along, 0, print);
+    b.out = !at_home(t, key, 30);
     r.light(b, (a, o), of[1]);
+    b.out = false;
 }
 
 /// The big flat at a corner: living and dining room and two bedrooms along the side street, another room to the front, and
@@ -438,6 +455,7 @@ fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i1
         b.stand(seat, f32::from(study.a[1] - 40), f32::from(y), f32::from(study.mid().1 - 30), 6, false);
         study.set(b, Side::Right, study.mid().1 + 60, 0, books);
         study.set(b, Side::Left, study.mid().1, 0, books);
+        b.out = !at_home(t, 2, 50);
         study.light(b, study.mid(), cloths(t(28))[1]);
     }
     let kitchen_room = room([in0, s0], [e1 + PARTITION, k1]);
@@ -447,21 +465,26 @@ fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i1
     b.stand(table, f32::from(ka), f32::from(y), f32::from(ko), 0, false);
     b.stand(stool, f32::from(ka), f32::from(y), f32::from(ko + 27), 4, false);
     b.stand(stool, f32::from(ka), f32::from(y), f32::from(ko - 27), 0, false);
+    b.out = !at_home(t, 3, 70);
     kitchen_room.light(b, kitchen_room.mid(), kind(PLASTER, colour(3, 0)));
     let bath = room([in0, s0], [k1 + PARTITION, k2]);
     let fittings = bathroom(b, kind(PLASTER, colour(12, t(32) % 3)));
     bath.set(b, Side::Right, bath.mid().1, 0, fittings);
+    b.out = !at_home(t, 4, 35);
     bath.light(b, bath.mid(), kind(PLASTER, WHITE));
     let store = room([in0, s0], [k2 + PARTITION, back]);
     let (robe, boxes, books) = (wardrobe(b, 62, t(33)), cartons(b, i16::from(t(34) % 3)), bookcase(b, 60, 70, 4));
     store.set(b, Side::Right, store.o[0] + 60, 0, robe);
     store.set(b, Side::Back, store.mid().0, 2, boxes);
     store.set(b, Side::Right, store.o[1] - 60, 0, books);
+    b.out = true;
     store.light(b, store.mid(), kind(PLASTER, WHITE));
     // The passage.
+    b.out = !at_home(t, 5, 60);
     let passage = room([x1, x2], [e0 + PARTITION, back]);
     passage.light(b, (passage.mid().0, ENTRY), kind(PLASTER, WHITE));
     passage.light(b, (passage.mid().0, y3), kind(PLASTER, WHITE));
+    b.out = false;
     let (print, table) = (picture(b, 26, 20, t(35)), hall_table(b));
     passage.set(b, Side::Back, passage.mid().0, 0, table);
     passage.set(b, Side::Right, (k2 + back) / 2 + 30, 0, print);
@@ -493,6 +516,7 @@ fn through_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i
     } else {
         bath.set(b, Side::Right, bath.mid().1, 0, fittings);
     }
+    b.out = !at_home(t, 4, 35);
     bath.light(b, bath.mid(), kind(PLASTER, WHITE));
     let kitchen_room = room([x + PARTITION, right], [from, rear]);
     if kitchen_room.wide() >= 124 {
@@ -502,6 +526,7 @@ fn through_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i
         let units = kitchen(b, (kitchen_room.deep() - 6).min(124), t(37));
         kitchen_room.set(b, Side::Right, kitchen_room.mid().1, 0, units);
     }
+    b.out = !at_home(t, 3, 70);
     kitchen_room.light(b, kitchen_room.mid(), kind(PLASTER, colour(3, 0)));
     let main = room([s0, right], [rear + PARTITION, back]);
     bedroom(b, main, t, Side::Back, 40);
@@ -521,11 +546,14 @@ fn through_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i
         if rear - from > 160 {
             store.set(b, Side::Left, store.mid().1, 0, robe);
         }
+        b.out = true;
         store.light(b, store.mid(), kind(PLASTER, WHITE));
     }
+    b.out = !at_home(t, 5, 60);
     let passage = room([e0, x], [l + PARTITION, rear]);
     passage.light(b, (passage.mid().0, ENTRY), kind(PLASTER, WHITE));
     passage.light(b, (passage.mid().0, rear - 40), kind(PLASTER, WHITE));
+    b.out = false;
 }
 
 /// How a flat is parted from the street back: where the bath ends, the light court, where the kitchen begins and where it
@@ -695,7 +723,7 @@ fn grocer(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
             for j in 0..3 {
                 let (a, o) = (hall.a[0] + hall.wide() * (2 * i + 1) / (2 * across), hall.o[0] + hall.deep() * (2 * j + 1) / 6);
                 b.stand(lamp, f32::from(a), f32::from(ceiling), f32::from(o), 0, false);
-                b.lamp(f32::from(a), f32::from(hall.y + 90), f32::from(o), 1.0);
+                b.lamp(f32::from(a), f32::from(hall.y + 90), f32::from(o), 0.5);
             }
         }
     }
@@ -771,11 +799,14 @@ fn studio(b: &mut Builder, p: &Paint, plan: &Plan, t: &dyn Fn(u32) -> u8) {
     let bath = Room { o: [r.o[1] + PARTITION, 430], ..r };
     let fittings = bathroom(b, kind(PLASTER, colour(1, 1)));
     bath.set(b, Side::Right, bath.mid().1, 0, fittings);
+    b.out = !at_home(t, 4, 35);
     bath.light(b, bath.mid(), kind(PLASTER, WHITE));
     let store = Room { o: [430 + PARTITION, plan.d - WALL], ..r };
     let (bed, robe, boxes) = (bed(b, 62, cloths(t(21))), wardrobe(b, 62, 2), cartons(b, 2));
     store.set(b, Side::Right, store.o[0] + 100, 0, bed);
     store.set(b, Side::Left, store.o[0] + 120, 0, robe);
     store.set(b, Side::Back, store.mid().0, 2, boxes);
+    b.out = !at_home(t, 6, 40);
     store.light(b, (store.mid().0, store.o[0] + 100), cloths(t(21))[1]);
+    b.out = false;
 }

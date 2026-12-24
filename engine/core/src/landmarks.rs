@@ -1902,7 +1902,7 @@ pub fn mark(id: u32, i: usize) -> Option<[f32; 7]> {
 }
 
 /// `LandmarkShapes::lamp` of a loaded pack; of a whole building, the lamps of its rooms, the last number 2 and up to 1 more
-/// for how warm.
+/// for how warm, and 2 more than that for one that is out of an evening.
 pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
     REGISTRY.with(|r| {
         let registry = r.borrow();
@@ -1910,7 +1910,7 @@ pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
         if let Some(house) = &pack.house {
             let lamp = house.lamps.get(i)?;
             let [a, y, o] = lamp.at.map(|v| v / crate::houses::Q);
-            return Some([a + house.origin[0], y, o + house.origin[1], 2.0 + lamp.warm]);
+            return Some([a + house.origin[0], y, o + house.origin[1], if lamp.out { 4.0 } else { 2.0 } + lamp.warm]);
         }
         pack.shapes.as_ref().and_then(|s| s.lamp(i))
     })
@@ -1970,6 +1970,7 @@ pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
             let (c, s) = (turn.cos(), turn.sin());
             house.origin = [dx * c + dz * s, dz * c - dx * s];
             house.key = site.key;
+            house.street_lines = site.street_lines();
             for fitting in house.hung(site) {
                 crate::fittings::register(fitting);
             }
@@ -1986,6 +1987,11 @@ pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
 /// Whether a whole building stands in the world instead of the surveyed outline of these bounds (`bay::architecture::key`).
 pub(crate) fn built_over(key: u64) -> bool {
     REGISTRY.with(|r| r.borrow().packs.values().any(|p| p.house.as_ref().is_some_and(|h| h.key == key)))
+}
+
+/// The lines that every whole building's lot has along its streets (`houses::Site::street_lines`).
+pub(crate) fn street_lines() -> Vec<crate::houses::record::StreetLine> {
+    REGISTRY.with(|r| r.borrow().packs.values().filter_map(|p| p.house.as_ref()).flat_map(|h| h.street_lines.iter().copied()).collect())
 }
 
 /// How wide and deep a whole building's lot is, cells.

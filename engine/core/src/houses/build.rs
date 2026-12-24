@@ -59,11 +59,13 @@ pub struct Builder {
     /// The part being told, while one is, and whether it is light built.
     telling: bool,
     light: bool,
+    /// Whether the lamps hung now are out of an evening.
+    pub out: bool,
 }
 
 impl Default for Builder {
     fn default() -> Self {
-        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0, mirrored: false }, known: HashMap::new(), telling: false, light: false }
+        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0, mirrored: false }, known: HashMap::new(), telling: false, light: false, out: false }
     }
 }
 
@@ -199,7 +201,7 @@ impl Builder {
 
     pub fn lamp(&mut self, a: f32, y: f32, o: f32, warm: f32) {
         let [x, z] = self.frame.world(a, o);
-        self.house.lamps.push(Lamp { at: [x, self.frame.at[1] + y, z], warm });
+        self.house.lamps.push(Lamp { at: [x, self.frame.at[1] + y, z], warm, out: self.out });
     }
 
     /// Hangs a fitting on the wall at (a, y, o) of the present frame, the middle of its top line there: it looks to low `o`,

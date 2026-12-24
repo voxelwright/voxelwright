@@ -9,6 +9,7 @@
 //! by edges of no length, which every reader already passes over.
 
 use super::*;
+use crate::houses::record::StreetLine;
 
 /// How far apart the planes of one front may lie: a deep bay with its cornice.
 const BAND: f32 = 16.0;
@@ -177,7 +178,75 @@ fn straighten(ring: &mut [[i32; 3]]) -> bool {
     }
 }
 
+/// How far over its lot line a neighbour of a whole building may stand to be drawn back to it, how near the end of that
+/// building's line it has to begin, and how far along the street it goes on, cells.
+const OVER: f32 = 20.0;
+const BESIDE: f32 = 20.0;
+const ON: f32 = 600.0;
+
+/// Draws a neighbour's street walls back to the line of a lot beside it. Returns whether any moved.
+fn draw_back(verts: &mut [[i32; 3]], line: &StreetLine) -> bool {
+    let at = |v: &[i32; 3]| {
+        let d = sub([v[0] as f32, v[1] as f32], line.from);
+        (dot(d, line.way), dot(d, line.inward))
+    };
+    let beside = |v: &[i32; 3]| {
+        let (t, off) = at(v);
+        (-OVER..BESIDE).contains(&off) && (t.abs() < BESIDE || (t - line.long).abs() < BESIDE)
+    };
+    if !verts.iter().any(beside) {
+        return false;
+    }
+    let (mut start, mut moved) = (0, false);
+    for end in 0..verts.len() {
+        if verts[end][2] & 4 == 0 && end + 1 < verts.len() {
+            continue;
+        }
+        let ring = &mut verts[start..=end];
+        start = end + 1;
+        let n = ring.len();
+        for i in 0..n {
+            let (t, off) = at(&ring[i]);
+            // (A corner is of the wall that begins there, and of the one that ends there.)
+            let street = [i, (i + n - 1) % n].iter().any(|&k| ring[k][2] & 3 == 3);
+            if street && (-OVER..-1.0).contains(&off) && (-ON..line.long + ON).contains(&t) {
+                ring[i][0] = (ring[i][0] as f32 - line.inward[0] * off).round() as i32;
+                ring[i][1] = (ring[i][1] as f32 - line.inward[1] * off).round() as i32;
+                moved = true;
+            }
+        }
+    }
+    moved
+}
+
 impl Pack {
+    /// The survey traced buildings with their cornices and bays, a metre and more over their lots. Beside a building that
+    /// stands on its true lot that shows as a blank wall over the pavement: its neighbours go back to the same line.
+    pub(super) fn line_up(&mut self, lines: &[StreetLine]) {
+        if lines.is_empty() {
+            return;
+        }
+        for i in 0..self.buildings.len() {
+            let b = &self.buildings[i];
+            if b.special != 0 || !b.stands() {
+                continue;
+            }
+            let own = b.first..b.first + b.count;
+            let was = self.verts[own.clone()].to_vec();
+            if lines.iter().fold(false, |moved, line| draw_back(&mut self.verts[own.clone()], line) || moved) {
+                self.reshape(i, &was);
+            }
+        }
+    }
+
+    /// The lengths of a building's walls and the ground beside them, after its corners moved from `was`.
+    fn reshape(&mut self, i: usize, was: &[[i32; 3]]) {
+        let own = self.buildings[i].first..self.buildings[i].first + self.buildings[i].count;
+        let lengths: Vec<f32> = wall_lengths(&self.verts[own.clone()]).collect();
+        self.edge_len[own].copy_from_slice(&lengths);
+        self.settle(i, was);
+    }
+
     /// Straightens the street fronts of building `i` and settles the cells each front gained or gave up.
     pub(super) fn straighten_fronts(&mut self, i: usize) {
         let b = &self.buildings[i];
@@ -198,9 +267,7 @@ impl Pack {
         if !moved {
             return;
         }
-        let lengths: Vec<f32> = wall_lengths(&self.verts[own.clone()]).collect();
-        self.edge_len[own.clone()].copy_from_slice(&lengths);
-        self.settle(i, &was);
+        self.reshape(i, &was);
     }
 
     /// The half-metre cells under a front that moved: roof and wall where the building grew, the pavement in front of it

@@ -371,3 +371,31 @@ fn a_corner_on_the_right_is_the_left_one_in_a_mirror() {
     println!("{same} of {told} the same");
     assert!(told > 5000 && f64::from(same) > f64::from(told) * 0.98, "{same} of {told}");
 }
+
+/// Of an evening some of a block's windows are lit and some are not, and it is people who are in or out: not every third lamp.
+#[test]
+fn of_an_evening_some_are_in_and_some_are_not() {
+    let (mut lit, mut all, mut dark_flats, mut flats) = (0, 0, 0, 0);
+    for seed in 0..24 {
+        let mut at = corner();
+        at.seed = 40 + seed * 977;
+        let h = make(&at);
+        // The rooms over the shop whose windows look to either street, by floor.
+        let first = 308.0;
+        let mut floors = std::collections::BTreeMap::<i32, Vec<bool>>::new();
+        for l in h.lamps.iter().filter(|l| l.at[1] > first && l.at[2] > 0.0 && (l.at[0] < 240.0 || l.at[2] < 220.0)) {
+            floors.entry(((l.at[1] - first) / 120.0) as i32).or_default().push(!l.out);
+        }
+        assert_eq!(floors.len(), 3);
+        for on in floors.values() {
+            flats += 1;
+            dark_flats += usize::from(on.iter().filter(|&&l| l).count() <= 2);
+            all += on.len();
+            lit += on.iter().filter(|&&l| l).count();
+        }
+        assert!(h.lamps.iter().filter(|l| l.at[1] < first && l.at[2] > 0.0 && l.warm == 0.5).all(|l| !l.out), "the shop is open");
+    }
+    println!("{lit} of {all} lamps on, {dark_flats} of {flats} floors dark");
+    assert!((0.35..0.75).contains(&(lit as f32 / all as f32)), "{lit} of {all}");
+    assert!(dark_flats * 20 > flats && dark_flats * 3 < flats, "{dark_flats} of {flats} floors dark");
+}

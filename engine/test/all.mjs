@@ -683,6 +683,7 @@ let checks = [
   ['form-joinery', 'node', ['test/form-joinery.mjs'], false],
   // On Chrome's software adapter: it takes no GPU turn.
   ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
+  ['house-lamps', 'node', ['test/house-lamps.mjs'], false, here, { noCore: true }],
   ['shop-front', 'node', ['test/shop-front.mjs'], false],
   ['pickup-banner', 'node', ['test/pickup-banner.mjs'], false],
   ['crowd-wiring', 'node', ['../kits/test/crowd-wiring.mjs'], false],

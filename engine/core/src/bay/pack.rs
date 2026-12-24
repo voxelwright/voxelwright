@@ -954,6 +954,14 @@ pub fn load() -> i32 {
         let rules = st.rules.borrow();
         pack.apply_cleared_lots(&rules.cleared_lots);
         pack.apply_no_shops(&rules);
+        // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580),
+        // and those beside it on the same line. (Fronts are made straight after that, so on that line.)
+        for b in &mut pack.buildings {
+            if landmarks::built_over(architecture::key(b.low, b.high)) {
+                b.eave_med = i32::from(NONE);
+            }
+        }
+        pack.line_up(&landmarks::street_lines());
         pack.apply_architecture(&st.architecture.borrow());
     });
     // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
@@ -974,12 +982,6 @@ pub fn load() -> i32 {
             });
         }
     });
-    // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580).
-    for b in &mut pack.buildings {
-        if landmarks::built_over(architecture::key(b.low, b.high)) {
-            b.eave_med = i32::from(NONE);
-        }
-    }
     // A landmark drawn by hand rarely fills the surveyed outline to the cell. City Hall left a skin of generated shops
     // and windows standing in front of its own stone (#2318). In San Francisco a landmark covers 95% or more of what it
     // replaces and 72% or less of anything else.

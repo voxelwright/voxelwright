@@ -12,6 +12,7 @@ mod forms;
 mod frontage;
 pub mod furniture;
 mod park_walks;
+mod party_walls;
 mod segments;
 use architecture::{Arch, Architecture};
 use segments::Family;

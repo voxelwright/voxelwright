@@ -232,11 +232,13 @@ pub struct Lattice {
     pub y: [i16; 2],
 }
 
-/// A lamp of a room or over a door: where it hangs, and how warm it is, 0 (white) to 1.
+/// A lamp of a room or over a door: where it hangs, how warm it is, 0 (white) to 1, over a half in a home; and whether it is
+/// out of an evening, because nobody is in that room.
 #[derive(Clone, Copy, Debug)]
 pub struct Lamp {
     pub at: [f32; 3],
     pub warm: f32,
+    pub out: bool,
 }
 
 /// How a wall's paint or brick has worn: some of a kind's cells are another, `chance` in 256 each.
@@ -272,6 +274,8 @@ pub struct House {
     hi: [i32; 3],
     /// The surveyed outline it stands in for (`Site::key`).
     pub key: u64,
+    /// Its lot's lines along its streets, which its neighbours keep to as well.
+    pub street_lines: Vec<record::StreetLine>,
     /// Where `(a, o) = (0, 0)` is in its landmark's metres.
     pub origin: [f32; 2],
     /// The lot, and how far out over the street the house has cleared what was surveyed there.
