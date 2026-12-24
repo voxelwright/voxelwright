@@ -260,9 +260,6 @@ fn shell(b: &mut Builder, p: &Paint, plan: &Plan) {
     for h in &steps {
         b.put(Solid::new(p.base, h.a, [foot, h.y - 4], h.o).seen(NEAR));
         b.put(Solid::new(h.floor, h.a, [h.y - 4, h.y], h.o).seen(NEAR));
-        if h.floor == p.floor {
-            boards(b, h.a, h.y, h.o);
-        }
     }
     // The walls, brick outside and plaster within, on a base of concrete.
     let plaster = p.room[0];
@@ -286,15 +283,8 @@ fn shell(b: &mut Builder, p: &Paint, plan: &Plan) {
         b.put(Solid::new(kind(PLASTER, WHITE), [WALL, w - WALL], [y - SLAB, y - SLAB + 4], [WALL, d - WALL]).seen(NEAR));
         if last {
             b.put(Solid::new(p.roof, [WALL, w - WALL], [y - 4, y], [WALL, d - WALL]));
-        } else {
-            boards(b, [WALL, w - WALL], y, [WALL, d - WALL]);
         }
     }
-}
-
-/// Every other board of a wooden floor, 10 cm wide and a little redder, so that one sees it is laid.
-fn boards(b: &mut Builder, a: [i16; 2], y: i16, o: [i16; 2]) {
-    b.put(Solid::new(kind(WOOD, colour(1, 8)), [a[0], a[0] + 4], [y - 1, y], o).fine().seen(NEAREST).row((a[1] - a[0] - 4) / 8 + 1, 8, 0));
 }
 
 fn p_garage() -> Kind {

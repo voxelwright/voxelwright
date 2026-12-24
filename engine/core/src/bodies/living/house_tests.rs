@@ -142,3 +142,36 @@ fn a_blast_opens_a_wall_a_floor_and_a_shelf_and_they_stay_open() {
         assert_eq!(count(&mut come_back(&bodies)), after, "{what} is as open for who comes back");
     }
 }
+
+/// What a building costs the page is what its sectors hold. Each has room for so many cells in quarters and no more: one
+/// that asks for more is drawn without any.
+#[test]
+fn a_whole_building_keeps_within_what_a_sector_holds() {
+    use crate::scratch::{FINE_BLOCKS, Scratch};
+    let (_street, site) = corner_shop(FRONT);
+    let side = crate::tree::SIDE as i32;
+    let reach = f32::from(site.width.max(site.depth)) / 4.0;
+    let mut s = Scratch::new();
+    for lod in 0..3 {
+        let cell = side << lod;
+        let (from, to) = ([FRONT.corner[0] - reach as i32 - 20, 0, FRONT.corner[1] - reach as i32 - 20], [FRONT.corner[0] + reach as i32 + 20, FOOT + 330, FRONT.corner[1] + reach as i32 + 20]);
+        let (mut most, mut all, mut sectors, mut slowest) = (0, 0, 0, std::time::Duration::ZERO);
+        for sy in from[1].div_euclid(cell)..=to[1].div_euclid(cell) {
+            for sz in from[2].div_euclid(cell)..=to[2].div_euclid(cell) {
+                for sx in from[0].div_euclid(cell)..=to[0].div_euclid(cell) {
+                    s.start(sx, sy, sz, lod);
+                    s.finer = true;
+                    let t = std::time::Instant::now();
+                    crate::bay::make(&mut s);
+                    slowest = slowest.max(t.elapsed());
+                    assert_eq!(s.refused, 0, "level {lod}: sector {sx},{sy},{sz} asks for more quarter cells than it has room for");
+                    let n = s.fine_of.len();
+                    (most, all, sectors) = (most.max(n), all + n, sectors + usize::from(n > 0));
+                }
+            }
+        }
+        println!("level {lod}: {all} cells in quarters in {sectors} sectors, at most {most} in one of {FINE_BLOCKS}; the slowest sector {slowest:?}");
+        // An eighth of a sector stays free: what a car and a gun do to it, and what the street has there, take of it too.
+        assert!(most <= FINE_BLOCKS * 7 / 8, "level {lod}: {most} cells in quarters in one sector");
+    }
+}

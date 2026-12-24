@@ -91,10 +91,8 @@ fn clear_of(open: &Rhythm, want: i16, [lo, hi]: [i16; 2]) -> i16 {
 fn partition(b: &mut Builder, p: &Paint, tone: usize, way: Way, at: i16, span: [i16; 2], y: [i16; 2], doors: &[(i16, i16)], wide: Option<i16>) {
     let within = |b: &mut Builder| {
         b.wall(p.room[tone % 4], span, y, [0, PARTITION], NEAR, ROOMS);
-        // A skirting and a cove: where a wall meets the floor and the ceiling it is cut fine.
-        for (from, to) in [(y[0], y[0] + 6), (y[1] - 3, y[1])] {
-            b.put(Solid::new(kind(PLASTER, WHITE), span, [from, to], [-1, PARTITION + 1]).fine().seen(NEAR));
-        }
+        // A skirting, within one cell. (No cove at the ceiling: it asked for as many quarter cells as this and nobody looks up.)
+        b.put(Solid::new(kind(PLASTER, WHITE), span, [y[0], y[0] + 4], [-1, PARTITION + 1]).fine().seen(NEAR));
         for &(mid, floor) in doors {
             let door = room_door(b, p, way == Way::Back, false);
             b.stand(door, f32::from(mid), f32::from(floor), 0.0, 0, false);
@@ -681,12 +679,13 @@ fn grocer(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     low.set(b, Side::Back, split + 10 + doors * 15, 0, cold);
     let wine = shelves(b, 80, 80, p.shop, 9);
     high.set(b, Side::Back, 56, 0, wine);
-    // Pressed tin over it all, and lamps.
+    // Pressed tin over it all, and lamps. (The tin is the ceiling's own cells: as a sheet of its own under them it took as many
+    // quarter cells as six flats' windows.)
     let tin = kind(STEEL, colour(3, 0));
-    b.put(Solid::new(tin, [WALL, wall], [ceiling - 2, ceiling], [WALL, back]).fine().seen(NEAR));
-    b.put(Solid::new(tin, [WALL, WALL + 2], [ceiling - 4, ceiling - 2], [WALL, back]).fine().seen(NEAREST).row((wall - WALL) / 24, 24, 0));
+    b.put(Solid::new(tin, [WALL, wall], [ceiling, ceiling + 4], [WALL, back]).seen(NEAR));
+    b.put(Solid::new(tin, [WALL + 24, WALL + 26], [ceiling - 2, ceiling], [WALL, back]).fine().seen(NEAREST).row((wall - WALL) / 48, 48, 0));
     b.at(0.0, 0.0, f32::from(WALL), 2, |b| {
-        b.put(Solid::new(tin, [0, 2], [ceiling - 4, ceiling - 2], [-wall, -WALL]).fine().seen(NEAREST).row((back - WALL) / 24, 24, 0));
+        b.put(Solid::new(tin, [24, 26], [ceiling - 2, ceiling], [-wall, -WALL]).fine().seen(NEAREST).row((back - WALL) / 48, 48, 0));
     });
     let enamel = kind(PLASTER, WHITE);
     for (hall, across) in [(high, 1), (low, 2)] {

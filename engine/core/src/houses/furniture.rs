@@ -1,5 +1,9 @@
 //! What stands in the rooms of a flat. Each is told once and stood wherever a plan wants it: its back is at o = 0, its middle
 //! at a = 0, and it comes out into the room to high `o`.
+//!
+//! A cell of one kind costs nothing in quarter cells, and floors stand on the cells' own joints. So whatever is broad and level
+//! has its top and its underside at a multiple of 4, and only its edges are told fine; and what stands with its back to a wall
+//! is whole cells there, for nobody sees where the two meet (`stood`).
 
 use super::build::Builder;
 use super::fittings::PANE;
@@ -38,25 +42,32 @@ fn detail(b: &mut Builder, kind: Kind, a: [i16; 2], y: [i16; 2], o: [i16; 2]) {
     b.put(Solid::new(kind, a, y, o).fine().seen(NEAREST));
 }
 
+/// The bulk of a thing whose back is at a wall.
+pub fn stood(b: &mut Builder, kind: Kind, a: [i16; 2], y: [i16; 2], o: [i16; 2]) {
+    let deep = (o[0] + 4).min(o[1]);
+    b.put(Solid::new(kind, a, y, [o[0], deep]).seen(IN));
+    put(b, kind, a, y, [deep, o[1]]);
+}
+
 pub fn sofa(b: &mut Builder, w: i16, of: [Kind; 3]) -> u16 {
     b.thing(format!("sofa {w} {of:?}"), |b| {
         let s = w / 2;
-        put(b, of[0], [-s, s], [3, 14], [1, 33]);
-        put(b, of[0], [-s, s], [14, 32], [1, 9]);
+        put(b, of[0], [-s, s], [4, 12], [1, 33]);
+        put(b, of[0], [-s, s], [12, 32], [1, 9]);
         for x in [-s, s - 7] {
-            put(b, of[0], [x, x + 7], [3, 23], [1, 34]);
+            put(b, of[0], [x, x + 7], [4, 23], [1, 34]);
         }
         let n = (w - 14) / 22;
         let each = (w - 14) / n.max(1);
-        b.put(Solid::new(of[0], [-s + 7, -s + 6 + each], [14, 18], [9, 34]).fine().seen(NEAREST).row(n, each, 0));
-        b.put(Solid::new(of[0], [-s + 7, -s + 6 + each], [18, 34], [8, 13]).fine().seen(NEAREST).row(n, each, 0));
+        b.put(Solid::new(of[0], [-s + 7, -s + 6 + each], [12, 16], [9, 34]).fine().seen(NEAREST).row(n, each, 0));
+        b.put(Solid::new(of[0], [-s + 7, -s + 6 + each], [16, 34], [8, 13]).fine().seen(NEAREST).row(n, each, 0));
         // Two cushions and a throw over an arm.
-        detail(b, of[1], [-s + 9, -s + 21], [18, 28], [13, 18]);
-        detail(b, of[2], [s - 20, s - 9], [18, 27], [13, 17]);
+        detail(b, of[1], [-s + 9, -s + 21], [16, 26], [13, 18]);
+        detail(b, of[2], [s - 20, s - 9], [16, 25], [13, 17]);
         detail(b, of[1], [s - 8, s + 1], [12, 24], [12, 24]);
         for x in [-s + 2, s - 4] {
             for o in [3, 30] {
-                detail(b, wood(0), [x, x + 2], [0, 3], [o, o + 2]);
+                detail(b, wood(0), [x, x + 2], [0, 4], [o, o + 2]);
             }
         }
     })
@@ -80,18 +91,23 @@ pub fn low_table(b: &mut Builder, w: i16, of: [Kind; 3]) -> u16 {
     })
 }
 
-/// A rug, its near edge at o = 0.
+/// A rug, its near edge at o = 0. It lies in the floor's own cells, with its borders cut fine.
 pub fn rug(b: &mut Builder, w: i16, d: i16, of: [Kind; 3]) -> u16 {
-    b.thing(format!("rug {w} {d} {of:?}"), |b| {
+    b.part(format!("rug {w} {d} {of:?}"), |b| {
         let s = w / 2;
-        put(b, of[2], [-s, s], [0, 1], [0, d]);
-        detail(b, of[1], [-s + 3, s - 3], [0, 1], [3, d - 3]);
-        detail(b, of[0], [-s + 6, s - 6], [0, 1], [6, d - 6]);
-        let n = (w - 24) / 12;
-        b.put(Solid::new(of[1], [-s + 14, -s + 18], [0, 1], [d / 2 - 2, d / 2 + 2]).fine().seen(NEAREST).row(n, 12, 0));
-        for x in [-s - 1, s] {
-            detail(b, of[1], [x, x + 1], [0, 1], [1, d - 1]);
+        for (i, kind) in [of[2], of[0]].into_iter().enumerate() {
+            let e = i as i16 * 5;
+            let (x, o) = ([-s + e, s - e], [e, d - e]);
+            b.put(Solid::new(kind, x, [-4, 0], o).seen(IN));
+            for edge in [[x[0], x[0] + 1], [x[1] - 1, x[1]]] {
+                detail(b, kind, edge, [-4, 0], o);
+            }
+            for edge in [[o[0], o[0] + 1], [o[1] - 1, o[1]]] {
+                detail(b, kind, x, [-4, 0], edge);
+            }
         }
+        let n = (w - 24) / 16;
+        b.put(Solid::new(of[1], [-s + 14, -s + 18], [-1, 0], [d / 2 - 2, d / 2 + 2]).fine().seen(NEAREST).row(n, 16, 0));
     })
 }
 
@@ -120,14 +136,15 @@ fn books(b: &mut Builder, a: [i16; 2], y: i16, o: [i16; 2], seed: i16) {
 pub fn bookcase(b: &mut Builder, w: i16, h: i16, seed: i16) -> u16 {
     b.thing(format!("bookcase {w} {h} {seed}"), |b| {
         let (s, of) = (w / 2, wood(seed as u8));
-        put(b, of, [-s, s], [0, h], [0, 11]);
+        stood(b, of, [-s, s], [0, h], [0, 11]);
         let shelves = (h - 6) / 14;
         for i in 0..shelves {
             let y = 4 + i * 14;
-            put(b, 0, [-s + 2, s - 2], [y, y + 12], [2, 11]);
-            books(b, [-s + 2, s - 2 - (seed + i) % 3 * 5], y, [3, 9], seed + i);
+            // (No deeper than the books: behind them it is one with its back.)
+            put(b, 0, [-s + 2, s - 2], [y, y + 12], [6, 11]);
+            books(b, [-s + 2, s - 2 - (seed + i) % 3 * 5], y, [6, 10], seed + i);
         }
-        detail(b, of, [-s - 1, s + 1], [h, h + 2], [0, 12]);
+        detail(b, of, [-s - 1, s + 1], [h, h + 2], [4, 12]);
     })
 }
 
@@ -159,7 +176,7 @@ pub fn chair(b: &mut Builder, of: Kind) -> u16 {
 pub fn table(b: &mut Builder, w: i16, d: i16, of: [Kind; 3]) -> u16 {
     b.thing(format!("table {w} {d} {of:?}"), |b| {
         let (s, t) = (w / 2, d / 2);
-        put(b, wood(0), [-s, s], [27, 30], [-t, t]);
+        put(b, wood(0), [-s, s], [28, 30], [-t, t]);
         for x in [-s + 1, s - 4] {
             for o in [-t + 1, t - 4] {
                 put(b, wood(0), [x, x + 3], [0, 27], [o, o + 3]);
@@ -181,15 +198,15 @@ pub fn bed(b: &mut Builder, w: i16, of: [Kind; 3]) -> u16 {
     b.thing(format!("bed {w} {of:?}"), |b| {
         let s = w / 2;
         put(b, wood(0), [-s - 1, s + 1], [0, 40], [0, 3]);
-        put(b, wood(0), [-s, s], [5, 10], [3, 84]);
+        put(b, wood(0), [-s, s], [4, 8], [3, 84]);
         put(b, wood(0), [-s - 1, s + 1], [0, 22], [82, 85]);
-        put(b, kind(PLASTER, WHITE), [-s + 1, s - 1], [10, 19], [3, 81]);
-        put(b, of[0], [-s, s], [12, 21], [26, 82]);
-        detail(b, of[1], [-s, s], [20, 22], [26, 34]);
-        detail(b, of[2], [-s - 1, s + 1], [13, 22], [62, 78]);
+        put(b, kind(PLASTER, WHITE), [-s + 1, s - 1], [8, 20], [3, 81]);
+        put(b, of[0], [-s, s], [8, 20], [26, 82]);
+        detail(b, of[1], [-s, s], [19, 21], [26, 32]);
+        put(b, of[2], [-s - 1, s + 1], [8, 20], [62, 78]);
         let each = if w > 44 { s } else { w };
-        b.put(Solid::new(kind(PLASTER, WHITE), [-s + 3, -s + each - 2], [19, 24], [5, 18]).fine().seen(NEAREST).row(w / each, each, 0));
-        b.put(Solid::new(of[1], [-s + 5, -s + each - 4], [21, 27], [11, 17]).fine().seen(NEAREST).row(w / each, each, 0));
+        b.put(Solid::new(kind(PLASTER, WHITE), [-s + 3, -s + each - 2], [20, 25], [5, 18]).fine().seen(NEAREST).row(w / each, each, 0));
+        b.put(Solid::new(of[1], [-s + 5, -s + each - 4], [21, 28], [11, 17]).fine().seen(NEAREST).row(w / each, each, 0));
     })
 }
 
@@ -207,8 +224,8 @@ pub fn nightstand(b: &mut Builder) -> u16 {
 pub fn wardrobe(b: &mut Builder, w: i16, tone: u8) -> u16 {
     b.thing(format!("wardrobe {w} {tone}"), |b| {
         let (s, of) = (w / 2, wood(tone));
-        put(b, of, [-s, s], [0, 84], [0, 24]);
-        detail(b, of, [-s - 1, s + 1], [82, 86], [0, 26]);
+        stood(b, of, [-s, s], [0, 84], [0, 24]);
+        detail(b, of, [-s - 1, s + 1], [82, 86], [4, 26]);
         let n = w / 20;
         let each = w / n;
         b.put(Solid::new(0, [-s + 1, -s + each - 1], [16, 80], [23, 24]).fine().seen(NEAREST).row(n, each, 0));
@@ -249,9 +266,10 @@ pub fn kitchen(b: &mut Builder, w: i16, seed: u8) -> u16 {
         let (steel, white) = (kind(STEEL, grey(4)), kind(PLASTER, WHITE));
         let s = w / 2;
         let end = s - 28;
-        put(b, front, [-s, end], [4, 34], [0, 23]);
-        put(b, kind(STEEL, grey(12)), [-s, end], [0, 4], [0, 20]);
-        put(b, kind(WOOD, colour(1, 5)), [-s, end], [34, 36], [0, 25]);
+        stood(b, front, [-s, end], [4, 34], [0, 23]);
+        stood(b, kind(STEEL, grey(12)), [-s, end], [0, 4], [0, 20]);
+        stood(b, kind(WOOD, colour(1, 5)), [-s, end], [32, 36], [0, 21]);
+        put(b, kind(WOOD, colour(1, 5)), [-s, end], [34, 36], [21, 25]);
         // Tiles behind, in courses.
         detail(b, white, [-s, end], [36, 56], [0, 1]);
         let n = (end + s) / 20;
@@ -268,7 +286,7 @@ pub fn kitchen(b: &mut Builder, w: i16, seed: u8) -> u16 {
         detail(b, steel, [sink + 8, sink + 9], [43, 44], [3, 11]);
         // The cooker, its rings and a pan.
         let cook = end - each - 4;
-        put(b, kind(STEEL, grey(1)), [cook, cook + 22], [2, 36], [0, 25]);
+        stood(b, kind(STEEL, grey(1)), [cook, cook + 22], [0, 36], [0, 25]);
         detail(b, kind(GLASS, grey(13)), [cook + 3, cook + 19], [10, 24], [25, 26]);
         detail(b, steel, [cook + 3, cook + 19], [26, 27], [25, 27]);
         b.put(Solid::new(kind(STEEL, grey(13)), [cook + 3, cook + 9], [36, 37], [4, 10]).form(ROUND, 0, 0).fine().seen(NEAREST).row(2, 10, 0));
@@ -279,7 +297,7 @@ pub fn kitchen(b: &mut Builder, w: i16, seed: u8) -> u16 {
         // Cupboards over it, a hood over the cooker.
         for (from, to) in [(-s, cook - 1), (cook + 23, end)] {
             if to - from >= 12 {
-                put(b, front, [from, to], [56, 80], [0, 13]);
+                stood(b, front, [from, to], [56, 80], [0, 13]);
                 let n = ((to - from) / 18).max(1);
                 b.put(Solid::new(0, [from, from + 1], [57, 79], [12, 13]).fine().seen(NEAREST).row(n, (to - from) / n, 0));
             }
@@ -287,7 +305,7 @@ pub fn kitchen(b: &mut Builder, w: i16, seed: u8) -> u16 {
         put(b, steel, [cook, cook + 22], [58, 62], [0, 18]);
         put(b, steel, [cook + 7, cook + 15], [62, 84], [0, 10]);
         // The fridge, with notes on its door.
-        put(b, kind(STEEL, grey(1)), [end + 1, s], [1, 72], [1, 27]);
+        stood(b, kind(STEEL, grey(1)), [end + 1, s], [0, 72], [1, 27]);
         detail(b, 0, [end + 1, s], [48, 49], [26, 27]);
         detail(b, steel, [end + 3, end + 4], [30, 46], [27, 28]);
         detail(b, steel, [end + 3, end + 4], [51, 62], [27, 28]);

@@ -3,6 +3,7 @@
 //! shelf however long it is.
 
 use super::build::Builder;
+use super::furniture::stood;
 use super::*;
 use crate::kinds::*;
 
@@ -61,19 +62,20 @@ fn stock(b: &mut Builder, a: [i16; 2], y: i16, o: [i16; 2], high: i16, seed: i32
 pub fn shelves(b: &mut Builder, w: i16, h: i16, frame: Kind, seed: i32) -> u16 {
     b.thing(format!("shelves {w} {h} {frame} {seed}"), |b| {
         let s = w / 2;
-        put(b, frame, [-s, s], [0, h], [0, 2]);
-        put(b, frame, [-s, s], [0, 5], [0, 16]);
+        // (Its back is as deep as a shelf is empty behind the goods: what is not seen is one solid.)
+        stood(b, frame, [-s, s], [0, h], [0, 6]);
+        put(b, frame, [-s, s], [0, 5], [4, 16]);
         for x in [-s, s - 1] {
-            put(b, frame, [x, x + 1], [0, h], [0, 14]);
+            put(b, frame, [x, x + 1], [0, h], [4, 14]);
         }
         let n = (h - 5) / 15;
         for i in 0..n {
             let y = 5 + i * 15;
-            put(b, frame, [-s, s], [y - 1, y], [0, 15]);
+            put(b, frame, [-s, s], [y - 1, y], [6, 15]);
             detail(b, kind(PLASTER, WHITE), [-s, s], [y - 2, y], [15, 16]);
-            stock(b, [-s + 2, s - 1], y, [2, 14], 13, seed * 11 + i32::from(i));
+            stock(b, [-s + 2, s - 1], y, [5, 14], 13, seed * 11 + i32::from(i));
         }
-        put(b, frame, [-s, s], [h - 1, h], [0, 15]);
+        put(b, frame, [-s, s], [h - 1, h], [4, 15]);
     })
 }
 
@@ -81,7 +83,8 @@ pub fn shelves(b: &mut Builder, w: i16, h: i16, frame: Kind, seed: i32) -> u16 {
 pub fn gondola(b: &mut Builder, w: i16, frame: Kind, seed: i32) -> u16 {
     b.thing(format!("gondola {w} {frame} {seed}"), |b| {
         let (s, h) = (w / 2, 58);
-        put(b, frame, [-s, s], [0, h], [-1, 1]);
+        put(b, frame, [-s, s], [0, h - 8], [-5, 5]);
+        put(b, frame, [-s, s], [h - 8, h], [-1, 1]);
         put(b, frame, [-s, s], [0, 5], [-14, 14]);
         for i in 0..4 {
             let y = 5 + i * 13;
@@ -90,7 +93,7 @@ pub fn gondola(b: &mut Builder, w: i16, frame: Kind, seed: i32) -> u16 {
             for o in [-deep - 1, deep] {
                 detail(b, kind(PLASTER, colour(3, 4)), [-s, s], [y - 2, y], [o, o + 1]);
             }
-            stock(b, [-s + 1, s - 1], y, [1, deep], 11, seed * 13 + i32::from(i));
+            stock(b, [-s + 1, s - 1], y, [4, deep], 11, seed * 13 + i32::from(i));
             // (The other side's goods face the other way: told from the middle out.)
             mirrored(b, [-s + 1, s - 1], y, deep, 11, seed * 17 + i32::from(i));
         }
@@ -106,7 +109,7 @@ fn mirrored(b: &mut Builder, a: [i16; 2], y: i16, deep: i16, high: i16, seed: i3
         let long = (9 + (roll(1) % 12) as i16).min(a[1] - x);
         let (w, h) = (3 + (roll(2) % 4) as i16, high - 1 - (roll(3) % 5) as i16);
         let (body, label) = (kind(PLASTER, hues[(roll(4) % 8) as usize]), kind(PLASTER, hues[(roll(5) % 8) as usize]));
-        b.put(Solid::new(body, [x, x + w], [y, y + h], [-deep + 1, -1]).fine().seen(IN).row((long / (w + 1)).max(1), w + 1, 0));
+        b.put(Solid::new(body, [x, x + w], [y, y + h], [-deep + 1, -5]).fine().seen(IN).row((long / (w + 1)).max(1), w + 1, 0));
         b.put(Solid::new(label, [x, x + w], [y + h / 3, y + h * 2 / 3], [-deep + 1, -deep + 2]).fine().seen(NEAREST).row((long / (w + 1)).max(1), w + 1, 0));
         x += long + 1;
         i += 1;
@@ -199,13 +202,13 @@ pub fn cold_case(b: &mut Builder, doors: i16, seed: i32) -> u16 {
         let w = doors * 30;
         let s = w / 2;
         let steel = kind(STEEL, grey(11));
-        put(b, steel, [-s, s], [0, 88], [0, 28]);
-        put(b, 0, [-s + 2, s - 2], [8, 78], [3, 28]);
-        detail(b, kind(PLASTER, WHITE), [-s + 2, s - 2], [8, 78], [2, 3]);
+        stood(b, steel, [-s, s], [0, 88], [0, 28]);
+        put(b, 0, [-s + 2, s - 2], [8, 78], [10, 28]);
+        detail(b, kind(PLASTER, WHITE), [-s + 2, s - 2], [8, 78], [9, 10]);
         for i in 0..4 {
             let y = 9 + i * 17;
-            put(b, kind(STEEL, grey(4)), [-s + 2, s - 2], [y - 1, y], [3, 24]);
-            stock(b, [-s + 3, s - 2], y, [4, 22], 14, seed * 19 + i32::from(i));
+            put(b, kind(STEEL, grey(4)), [-s + 2, s - 2], [y - 1, y], [10, 24]);
+            stock(b, [-s + 3, s - 2], y, [10, 22], 14, seed * 19 + i32::from(i));
         }
         // The posts, and a light down each.
         b.put(Solid::new(steel, [-s, -s + 2], [8, 78], [24, 28]).fine().seen(IN).row(doors, 30, 0));
