@@ -441,6 +441,12 @@
     "engine/ears/compare.py": "file",
     "engine/test/judged.mjs": "lines:^run\\(|^const hard|^const fresh|^check\\(|--accept"
   },
+  "engine/factory/people/README.md": {
+    "engine/factory/people/make.mjs": "lines:^//   (--|node)|^const (worn|only|queued)",
+    "engine/factory/people/assemble.py": "lines:^SLOTS|^OPEN|^def (tucked|unseen)",
+    "engine/factory/people/mesh.py": "lines:^def (person|skin|turned_to)",
+    "engine/page/character-format.ts": "lines:^export const (SLOTS|SURFACES)"
+  },
   "engine/factory/sculpt/README.md": {
     "engine/factory/sculpt/inspect.mjs": "lines:^const modules|^export async function|watch:|[.]sculpt-checks"
   },
@@ -859,6 +865,7 @@
     "kits/characters/character-borrow.ts": "file",
     "kits/characters/characters.ts": "file",
     "kits/characters/characters-wgsl.ts": "file",
+    "kits/characters/character-limbs.ts": "file",
     "kits/characters/character-graph.ts": "file",
     "kits/characters/character-anim.ts": "file",
     "kits/test/character-graph.mjs": "file",

@@ -946,7 +946,7 @@ export async function film(page, seconds, act = async () => {}) {
 }
 
 /** Captures a PNG screenshot, compositing any presented WebGPU canvas beneath HTML HUD so headless Vulkan frames are non-blank. */
-export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
+export async function shotBuffer(page, { clip, requireCanvas = false, within = requireCanvas ? 60_000 : 5_000 } = {}) {
   // Headless Vulkan can omit the swap chain from a browser screenshot. Chrome paints
   // an ordinary image/2D copy from the same canvas in the right stacking order, including on mobile.
   // Live WebGPU canvases (`body > canvas`) are blitted right after their render turn;
@@ -956,14 +956,18 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
   const holdId = await page.evaluate(() => globalThis.engine?.recorder?.beginHold?.('shotBuffer') ?? null).catch(() => null)
   let frame = null
   try {
-    frame = await page.evaluateHandle(async (requireCanvas) => {
+    frame = await page.evaluateHandle(async ([requireCanvas, within]) => {
       const world = document.querySelector('body > canvas') ?? document.querySelector('canvas')
       if (!world || !world.width || !world.height) return null
       // Wait for an actually rendered frame (not a skipped rest rAF) and run in its microtask right after queue.submit().
       // When mirrorPage() is active (headless NVIDIA Vulkan), wait until a freshly submitted frame has completed
       // its GPU->2D readback into the mirror canvas so screenshots never capture stale pre-toggle frames.
       if (typeof globalThis.__vwMirrorFlush === 'function') {
-        await globalThis.__vwMirrorFlush()
+        // Five seconds is not a frame on a machine with other work on its card, and what then stands in the copy is an
+        // older picture: a check that reads the canvas waits for the frame it asked for (#2498).
+        const came = await globalThis.__vwMirrorFlush(within)
+        // (An engine at rest draws no frame, and what it drew last is the picture.)
+        if (requireCanvas && !came && !globalThis.engine?.resting) throw new Error(`shotBuffer: the page drew no new frame in ${within / 1000} s, and the last one is not the picture asked for`)
         await new Promise((done) => requestAnimationFrame(done))
       } else {
         await new Promise((done) => {
@@ -1043,7 +1047,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
         pictures.push({ picture, canvas, prevVis })
       }
       return pictures
-    }, requireCanvas)
+    }, [requireCanvas, within])
     const png = await page.screenshot(clip ? { clip } : undefined)
     if (requireCanvas) {
       await page.evaluate(async (bytes) => {

@@ -48,6 +48,7 @@ import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from '../../engine/page/bay.ts'
 import { eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
 import { mulMat4Into } from './character-ik.ts'
+import { limbFormOf, writeLimbs, type LimbForm } from './character-limbs.ts'
 import { takesOf } from './character-takes.ts'
 import { motionWear } from './motion-wear.ts'
 import { releaseBuffer } from '../../engine/page/wasm.ts'
@@ -494,6 +495,8 @@ interface GpuCharacterModel {
   lodTriangleCount: number
   /** A pack's own lighter levels, nearest first (#2498): drawn at tiers 1 and 2 and into the sun's shadow. Empty on packs without. */
   readonly levels: readonly MeshLevel[]
+  /** The pack says what each vertex is made of (#2498), so its surfaces answer for the sun themselves (`selfLit`): the body as rods. */
+  readonly limbs: LimbForm | null
   /** How the pack's extra finger joints follow the shared rig's (#2498). */
   readonly followers: FollowerRig | null
   /** Baked ambient occlusion (x, 255 if absent) and material masks, `unorm8x4` per vertex. */
@@ -517,7 +520,7 @@ interface QueuedDraw {
 }
 
 const NO_TAKES = {}
-import type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement, CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
+import { SELF_LIT_FLOATS, type CharacterModelInfo, type CharacterRendererStats, type CharacterPlacement, type CharacterRenderer as Renderer } from '../../engine/page/character-renderer.ts'
 export type { CharacterModelInfo, CharacterRendererStats, CharacterPlacement }
 export interface CharacterRenderer extends Renderer {
   animOf(seed: number): Readonly<CharacterAnimInstance> | undefined
@@ -951,6 +954,8 @@ interface CharGpuState {
   shadowSel: readonly [GPUBuffer, GPUBuffer]
   shadowBgl: GPUBindGroupLayout
   shadowPipeline: GPURenderPipeline
+  /** The same for cut-out materials (hair cards, lace): it reads the picture's coverage, so it casts strands and not cards (#2498). */
+  shadowCutPipeline: GPURenderPipeline
   instanceBuf: GPUBuffer
   currJointsBuf: GPUBuffer
   prevJointsBuf: GPUBuffer
@@ -959,6 +964,27 @@ interface CharGpuState {
   pipelines: Map<string, GPURenderPipeline>
   /** One ambient cube (`GI_PROBE_FACES` x `vec4f`) per instance slot, written by `cs_probe`, read by the colour pass. */
   giProbeBuf: GPUBuffer
+}
+
+/** What a material casts in the sun: its whole form, the shape cut out by its picture (hair cards, lace), or nothing (see-through). */
+export function shadowOf(alphaMode: CharacterMaterial['alphaMode'] | undefined): 'whole' | 'cut' | 'none' {
+  return alphaMode === 'OPAQUE' ? 'whole' : alphaMode === 'MASK' ? 'cut' : 'none'
+}
+
+/** The pictures a pack's materials use, each once, and whether only parts worn under another use it. */
+export function neededImages(asset: Pick<CharacterAsset, 'materials' | 'images' | 'slots'>): Map<string, { imgIdx: number; srgb: boolean; under: boolean }> {
+  const needed = new Map<string, { imgIdx: number; srgb: boolean; under: boolean }>()
+  const underneath = new Set(asset.slots?.filter((s) => s.slot === 'under').map((s) => s.materialIndex))
+  for (const s of asset.slots ?? []) if (s.slot !== 'under') underneath.delete(s.materialIndex)
+  asset.materials.forEach((m, mi) => {
+    for (const [imgIdx, srgb] of [[m.baseColorImage, true], [m.normalImage, false], [m.metallicRoughnessImage, false]] as const) {
+      if (!asset.images[imgIdx]?.bytes.byteLength) continue
+      // A picture two parts share is as large as the one on top needs it, whichever comes first.
+      const key = `${srgb ? 's' : 'l'}:${imgIdx}`
+      needed.set(key, { imgIdx, srgb, under: underneath.has(mi) && (needed.get(key)?.under ?? true) })
+    }
+  })
+  return needed
 }
 
 /** A pack drawn from one of its own lighter levels: that level is the whole mesh, and vertices it does not use are gone (#2498). */
@@ -983,6 +1009,7 @@ export function lighterMesh(asset: CharacterAsset, level = 0): CharacterAsset {
   }
   return {
     ...asset, indices, primitives: from.primitives, triangleCount: from.triangleCount, levels, vertexCount: n,
+    ...(asset.slots ? { slots: asset.slots.map((s) => ({ ...s, spans: s.spans.slice(level + 1) })) } : {}),
     staticVertices: pick(asset.staticVertices, CHR_STATIC_FLOATS, new Float32Array(n * CHR_STATIC_FLOATS)),
     skinJoints: pick(asset.skinJoints, 4, new Uint16Array(n * 4)),
     skinWeights: pick(asset.skinWeights, 4, new Uint16Array(n * 4)),
@@ -1188,14 +1215,20 @@ export function createCharacterRenderer(
       })
       const shadowModule = await shader(device, 'character-shadows', CHAR_SHADOW_WGSL)
       // Depth-only, both faces (open cloth, hair cards), with the same raster bias as the dynamic map's box casters.
-      const shadowPipeline = await createRenderPipelineAsync(device, {
-        label: 'char-shadow-caster',
-        layout: device.createPipelineLayout({ label: 'char-shadow-layout', bindGroupLayouts: [bgl0, shadowBgl] }),
+      const shadowCaster = (cut: boolean) => createRenderPipelineAsync(device, {
+        label: cut ? 'char-shadow-cut' : 'char-shadow-caster',
+        layout: device.createPipelineLayout({ label: `char-shadow-layout${cut ? '-cut' : ''}`, bindGroupLayouts: cut ? [bgl0, shadowBgl, bgl2] : [bgl0, shadowBgl] }),
         vertex: {
           module: shadowModule,
-          entryPoint: 'vs_shadow',
+          entryPoint: cut ? 'vs_shadow_cut' : 'vs_shadow',
           buffers: [
-            { arrayStride: CHR_STATIC_FLOATS * 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] },
+            {
+              arrayStride: CHR_STATIC_FLOATS * 4,
+              attributes: [
+                { shaderLocation: 0, offset: 0, format: 'float32x3' },
+                ...(cut ? [{ shaderLocation: 3, offset: 40, format: 'float32x2' as const }] : []),
+              ],
+            },
             {
               arrayStride: 16,
               attributes: [
@@ -1205,9 +1238,11 @@ export function createCharacterRenderer(
             },
           ],
         },
+        ...(cut ? { fragment: { module: shadowModule, entryPoint: 'fs_shadow_cut', targets: [] } } : {}),
         primitive: { topology: 'triangle-list', cullMode: 'none' },
         depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 1, depthBiasSlopeScale: 1.5 },
       }, { warmPhase: 'first5m' })
+      const [shadowPipeline, shadowCutPipeline] = await Promise.all([shadowCaster(false), shadowCaster(true)])
       const shadowSel = [0, 1].map((c) => device.createBuffer({
         label: `char-shadow-sel-${c}`,
         size: 16,
@@ -1275,7 +1310,7 @@ export function createCharacterRenderer(
         bgl0, bgl1, bgl2, layout, module, sampler,
         skinTable: skinLut(device), whiteTex, whiteView: whiteTex.createView(),
         flatNormalTex, flatNormalView: flatNormalTex.createView(),
-        frameUniform, shadowSel, shadowBgl, shadowPipeline, instanceBuf, currJointsBuf, prevJointsBuf, giProbeBuf,
+        frameUniform, shadowSel, shadowBgl, shadowPipeline, shadowCutPipeline, instanceBuf, currJointsBuf, prevJointsBuf, giProbeBuf,
         jointCapacity: INIT_JOINT_CAPACITY,
         group0,
         pipelines: charPipelinesFor(device),
@@ -1659,6 +1694,7 @@ export function createCharacterRenderer(
     // A phone's nearest body is the pack's second level: 25,000 triangles of the new player's 90,000 (#2498).
     if (Number.isFinite(texCap)) asset = lighterMesh(asset)
     const hasAo = Boolean(asset.ao)
+    const limbs = asset.materialIds ? limbFormOf(asset) : null
 
     // Interleave skin joints (u16x4) + skin weights (unorm16x4) into one 16-byte/vert GPU buffer
     const skinInterleaved = new Uint16Array(asset.vertexCount * 8)
@@ -1676,18 +1712,7 @@ export function createCharacterRenderer(
 
     // Collect unique texture slots; decode, upload (ASTC/BC7), and immediately close each image's
     // ImageBitmap mip chain one at a time so ImageIO never holds all decoded materials simultaneously (#1613).
-    const neededImageSlots = new Map<string, { imgIdx: number; srgb: boolean }>()
-    for (let mi = 0; mi < asset.materials.length; mi++) {
-      const m = asset.materials[mi]
-      const queueImg = (imgIdx: number, srgb: boolean) => {
-        if (imgIdx < 0 || imgIdx >= asset.images.length) return
-        if (!asset.images[imgIdx].bytes.byteLength) return
-        neededImageSlots.set(`${srgb ? 's' : 'l'}:${imgIdx}`, { imgIdx, srgb })
-      }
-      queueImg(m.baseColorImage, true)
-      queueImg(m.normalImage, false)
-      queueImg(m.metallicRoughnessImage, false)
-    }
+    const neededImageSlots = neededImages(asset)
 
     const createdBuffers: GPUBuffer[] = []
     const createdTextures: GPUTexture[] = []
@@ -1710,7 +1735,8 @@ export function createCharacterRenderer(
         const img = asset.images[spec.imgIdx]
         // Where textures are capped (phones), a body in several sets of them keeps its colours at the cap and takes
         // its folds and gloss at half of it: fifteen maps would otherwise cost five times a painted pack's (#2498).
-        const side = asset.materials.length > 1 && !spec.srgb ? texCap / 2 : texCap
+        // What is worn under something else shows a collar's worth of itself, and takes half of either.
+        const side = texCap / (asset.materials.length > 1 && !spec.srgb ? 2 : 1) / (spec.under ? 2 : 1)
         const dec = await decodeMippedBitmaps(img.bytes, img.mimeType, side)
         try {
           const tex = uploadMippedBitmaps(dec, `char-tex-${id}-${spec.imgIdx}`, spec.srgb ? 'rgba8unorm-srgb' : 'rgba8unorm')
@@ -1851,6 +1877,7 @@ export function createCharacterRenderer(
       lodPrimitives: null,
       lodTriangleCount: slimAsset.triangleCount,
       levels,
+      limbs,
       followers,
       aoBuf,
       textures,
@@ -2568,6 +2595,7 @@ export function createCharacterRenderer(
     recordShadow(pass, cascade) {
       if (!gpu || !shadowCasterCount || !shadowGroupCache) return
       const bit = cascade === 0 ? 1 : 2
+      let cut = false
       pass.setPipeline(gpu.shadowPipeline)
       pass.setBindGroup(0, gpu.group0)
       pass.setBindGroup(1, shadowGroupCache.groups[cascade])
@@ -2586,14 +2614,42 @@ export function createCharacterRenderer(
         }
         for (let pi = 0; pi < mesh.primitives.length; pi++) {
           const prim = mesh.primitives[pi]
-          // The depth-only pass has no alpha test, so a cut-out or see-through primitive (lace) would cast its whole
-          // quad; it casts nothing instead. Hair (#2498) does cast: its cards lie on the head, and without them a
-          // shadow is bald. Their cut ends are finer than the map's texels.
-          const mat = m.asset.materials[prim.materialIndex] ?? m.asset.materials[0]
-          if (mat?.alphaMode !== 'OPAQUE' && !(m.asset.materialIds && mat?.name === 'hair')) continue
+          const casts = shadowOf((m.asset.materials[prim.materialIndex] ?? m.asset.materials[0])?.alphaMode)
+          if (casts === 'none') continue
+          if (cut !== (casts === 'cut')) {
+            cut = casts === 'cut'
+            pass.setPipeline(cut ? gpu.shadowCutPipeline : gpu.shadowPipeline)
+          }
+          if (cut) pass.setBindGroup(2, (m.materials[prim.materialIndex] ?? m.materials[0]).group)
           pass.drawIndexed(prim.indexCount, 1, prim.firstIndex, 0, q.slot)
         }
       }
+    },
+    selfLit(eye, out) {
+      const room = Math.floor(out.length / SELF_LIT_FLOATS)
+      const shift = [anchorScratch[0] - eye[0], anchorScratch[1] - eye[1], anchorScratch[2] - eye[2]]
+      let n = 0
+      for (let i = 0; i < queued.length; i++) {
+        const q = queued[i], form = q.model.limbs
+        // Someone in a car is behind its doors, whose contacts are the car's.
+        if (!form || q.lod >= 2 || q.far < 0) continue
+        const inst = animInstances.get(q.seed)
+        if (!inst || inst.asset.nodes !== q.model.asset.nodes) continue
+        const io = q.slot * INSTANCE_FLOATS
+        const d = Math.hypot(instanceData[io + 12] + shift[0], instanceData[io + 13] + shift[1], instanceData[io + 14] + shift[2])
+        // Kept nearest first: whoever is further than all of a full list is left out.
+        let at = n
+        while (at > 0) {
+          const o = (at - 1) * SELF_LIT_FLOATS
+          if (Math.hypot(out[o], out[o + 1], out[o + 2]) <= d) break
+          if (at < room) out.copyWithin(o + SELF_LIT_FLOATS, o, o + SELF_LIT_FLOATS)
+          at--
+        }
+        if (at >= room) continue
+        writeLimbs(form, inst.worldMats, instanceData, io, shift, out, at * SELF_LIT_FLOATS)
+        if (n < room) n++
+      }
+      return n
     },
     setDynamicShadowLive(live) {
       if (!gpu || !queued.length) return

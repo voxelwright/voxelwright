@@ -14,6 +14,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { arg, shotBuffer, start, still } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.mjs'
 
 /** eb16f00d, before (#255): by night the body mid-block averaged 0.0048 and 0.0049 (linear luminance, two runs), the
  * street round it 0.0095, the body by day 0.031. After, with a person's own night light (people.ts): 0.0094 to 0.0096,
@@ -26,7 +27,7 @@ if (out) mkdirSync(out, { recursive: true })
 const { city, check, finish } = await start()
 
 try {
-  const page = await city('people=0&fire=0&sound=0&music=0&traffic=0&scale=1', { size: [1280, 720], dpr: 1 })
+  const page = await city('people=0&fire=0&sound=0&music=0&traffic=0&scale=1', { size: [1280, 720], dpr: 1, beforeGoto: (p) => mirrorPage(p.context()) })
   await still(page)
   await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over, #where, #realm, #first, #drive-hud { display: none !important }' }).catch(() => {})
   // A street cell of the town where the nine lamps of a block (city.rs; march-shade.ts) add least: their pool on the

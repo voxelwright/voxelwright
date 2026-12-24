@@ -189,7 +189,7 @@ The Get Up Supine clip of the donor character pack (`engine/sf/characters/style-
 <!-- sketchfab-weapons:start -->
 ## The player's body: MakeHuman base mesh and skin (CC0)
 
-The player character `engine/sf/characters/player-one.chr` starts from the [MakeHuman](http://www.makehumancommunity.org/) base mesh and its shape targets, through [MPFB 2.0.18](https://github.com/makehumancommunity/mpfb2), and its skin starts from the "young lightskinned male" texture of the MakeHuman system assets. Both are released under [CC0](https://creativecommons.org/publicdomain/zero/1.0/): no credit is asked, and it is given gladly. Changed: the body fitted to the game's rig, the face and the skin reworked. The clothes, shoes, hair, eyes and all their textures are our own. The motion is the donor pack's, credited above.
+The player character `engine/sf/characters/player-one.chr` starts from the [MakeHuman](http://www.makehumancommunity.org/) base mesh and its shape targets, through [MPFB 2.0.18](https://github.com/makehumancommunity/mpfb2), and the skin of its hands from the "young lightskinned male" texture of the MakeHuman system assets. Both are released under [CC0](https://creativecommons.org/publicdomain/zero/1.0/): no credit is asked, and it is given gladly. Changed: the body fitted to the game's rig, the head laid on a new face, the hands' skin toned to it. The face, its skin, hair, clothes and shoes and all their textures are our own, made from generated pictures of a person who does not exist (`engine/factory/people/`). The pictures became shapes with [Pixal3D](https://github.com/TencentARC/Pixal3D) (MIT) on our own card. The motion is the donor pack's, credited above.
 
 ## 3D weapon models (Sketchfab)
 
