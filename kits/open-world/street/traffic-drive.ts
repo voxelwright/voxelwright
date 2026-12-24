@@ -69,10 +69,15 @@ const YAW_SLOW = 30
 const LONG_VEHICLE = 80
 /** Cells past a crossing without lights at which a car is clear of it, tail and all, and the next may go. */
 const CLEAR_OF = 80
+/** Cells nearer to a crossing without lights than a stop line would be that a car still keeps its turn, and the road it has to have before that. */
+const MOUTH_GAP = 16, MOUTH_ROOM = 90
 /** Seconds in one place, longer than a whole light cycle, after which a car nobody sees goes back to the street's pool. */
 const STOOD_S = 75
 /** Seconds that a circle of cars waits for itself before one of them does something about it: twice this is still under the 12 s a person calls stuck. */
 const STANDOFF_S = 4
+/** Seconds for which two that wait for each other may then close up, before one of them backs up, and the speed (cells/s) that ends the wait:
+ * two that wedge each other side by side creep on by a cell now and then, and never got apart. */
+const PART_S = 4, WAIT_OVER_V = 10
 /** Cells between the places looked at along a car's way, how far it looks ahead, how far one backs up, and the most cars of a file that do so together. */
 const BACK_STEP = 4, WAY_AHEAD = 100, BACK_MOST = 70, FILE_MOST = 6
 /** Someone who stands in the road is honked at, and this long (s) after that gone round, at this pace, with this much room (cells).
@@ -81,6 +86,9 @@ const BACK_STEP = 4, WAY_AHEAD = 100, BACK_MOST = 70, FILE_MOST = 6
  * `ROUND_BODY_STEEP` it cannot steer.
  * Who comes back into the lane after an overtake looks `BODY_ON` cells on for somebody. */
 const ROUND_BODY_S = 1.5, ROUND_BODY_LONG = 10, BODY_ON = 70, ROUND_BODY_V = 28, ROUND_BODY_ROOM = 9, ROUND_BODY_SIDE = 40, ROUND_BODY_SWEEP = 0.33, ROUND_BODY_STEEP = 0.5
+/** The most cells aside that a car goes for each it drives, below this speed (cells/s) while it swings out round somebody, and the seconds
+ * after which one that stands too near for that looks again whether it can back up. */
+const STEER_MOST = 0.55, SWING_V = 20, SWING_AGAIN_S = 1
 /** Cells a second that a car backs up, and the room it leaves behind it to another body, and to a person or a hole. */
 export const BACK_SPEED = 14
 const BACK_CLEAR = 2, BACK_CLEAR_FEET = 8
@@ -213,6 +221,16 @@ export function createTrafficDrive(tc: TrafficShared) {
     }
     return undefined
   }
+  /** Whom a standing car waits for at a crossing that others hold: one who stands there because of `c` itself, else one who stands. */
+  const heldBy = (c: Car, h: ReadonlyMap<Car, { ax: number; az: number; straight: boolean }>, ax: number, az: number, straight: boolean): Car | undefined => {
+    let stands: Car | undefined
+    for (const [k, o] of h) {
+      if (k.v >= 2 || k === c || (straight && o.straight && Math.abs(o.ax * ax + o.az * az) > 0.8)) continue
+      if (tc.standsFor(k, c)) return k
+      stands ??= k
+    }
+    return stands
+  }
   const racerWaits = (c: Car): boolean => {
     for (let o = c.waitsOn, k = 0; o && o !== c && k < 64; o = o.waitsOn, k++) if (o.racer !== undefined) return true
     return false
@@ -298,6 +316,19 @@ export function createTrafficDrive(tc: TrafficShared) {
     const seen = look()
     Object.assign(c, was); if (route) Object.assign(c.route!, route)
     return seen
+  }
+  /** Has a car that just took another lane start over from where it is drawn. Where the lanes bend they do not lie side by side as they do on
+   * the straight, and it would jump, along its lane or aside. It is to be `on` cells further on than it was drawn last. */
+  const startFromDrawn = (c: Car, r: Road, hx: number, hz: number, on: number) => {
+    const { x, z, heading } = c
+    let ahead = 0, right = 0, turned = 0
+    const look = () => { tc.place(c); ahead = (c.x - x) * hx + (c.z - z) * hz - on; right = (c.z - z) * hx - (c.x - x) * hz; turned = c.heading - heading }
+    for (let n = 0; n < 4; n++) {
+      imagine(c, look)
+      if (Math.abs(ahead) < 0.2 && Math.abs(right) < 0.2) break
+      c.s = Math.max(0, Math.min(r.len - 0.01, c.s! - ahead)); c.laneShift = c.laneShift! - right
+    }
+    c.steerYaw = (c.steerYaw ?? 0) - Math.atan2(Math.sin(turned), Math.cos(turned))
   }
   type Box = { x: number; z: number; hx: number; hz: number; halfL: number; halfW: number }
   const boxOf = (c: Car): Box => ({ x: c.x, z: c.z, hx: Math.cos(c.heading), hz: Math.sin(c.heading), halfL: c.model.long / 2, halfW: c.model.wide / 2 })
@@ -446,19 +477,37 @@ export function createTrafficDrive(tc: TrafficShared) {
    * up as far as that goes. No car ever passes through another.
    */
   const endStandoff = (c: Car, now: number) => {
-    if (!c.parting || c.parting.until < now - 10) { c.parting = { car: c.waitsOn!, until: now + STANDOFF_S }; return }
+    if (!c.parting || c.parting.until < now - 10) { c.parting = { car: c.waitsOn!, until: now + PART_S }; c.standoff = STANDOFF_S - PART_S; return }
     const ring = [c]
     for (let o = c.waitsOn; o && o !== c && ring.length < 16; o = o.waitsOn) ring.push(o)
     let best: { cars: Car[]; by: number; past: Car } | undefined, last: { cars: Car[]; by: number } | undefined
-    for (let i = 0; i < ring.length; i++) {
-      const o = ring[i], waits = ring[(i + ring.length - 1) % ring.length]
+    const tryOut = (o: Car, waits: Car) => {
       const out = mayBack(o) ? outOfTheWay(o, waits) : 0, file = out ? fileBehind(o, out + 6) : undefined
       if (file && (!best || file.cars.length < best.cars.length || (file.cars.length === best.cars.length && out < best.by))) best = { cars: file.cars, by: out, past: waits }
-      const any = best ? undefined : fileBehind(o, BACK_MOST + 6) ?? fileBehind(o, 15)
+    }
+    for (let i = 0; i < ring.length; i++) tryOut(ring[i], ring[(i + ring.length - 1) % ring.length])
+    // Wedged where they stand: then one of those who stand around them and wait for them makes room for another of those.
+    if (!best) for (const w of tc.traffic) {
+      const o = w.waitsOn
+      if (o && w.v < 2 && w.road && !ring.includes(o) && Math.hypot(o.x - c.x, o.z - c.z) < 200 && tc.standsFor(o, c)) tryOut(o, w)
+    }
+    if (!best) for (const o of ring) {
+      const any = fileBehind(o, BACK_MOST + 6) ?? fileBehind(o, 15)
       if (any && (!last || any.room - 6 > last.by)) last = { cars: any.cars, by: Math.min(BACK_MOST, any.room - 6) }
     }
-    // Once it is out of the way, the other drives by close to it, and does not take it for a car ahead.
-    if (best) best.cars[0].parting = { car: best.past, until: now + best.by / BACK_SPEED + GIVES_WAY_S }
+    if (best) {
+      const o = best.cars[0], others: Car[] = []
+      // It gets out of the way of everybody who stands there for it, not only of the one it waits in a circle with.
+      for (const w of tc.traffic) if (w !== best.past && w.v < 2 && w.waitsOn === o && w.road && !best.cars.includes(w)) {
+        const out = outOfTheWay(o, w), file = out > best.by ? fileBehind(o, out + 6) : undefined
+        if (file) { best.cars = file.cars; best.by = out }
+        if (out && out <= best.by) others.push(w)
+      }
+      // Once it is out of the way, they drive by close to it, and do not take it for a car ahead.
+      const until = now + best.by / BACK_SPEED + GIVES_WAY_S
+      o.parting = { car: best.past, until }
+      for (const w of others) w.parting = { car: o, until }
+    }
     const move = best ?? last
     // Its turn at the crossing goes to the others with it.
     for (const o of move?.cars ?? []) { o.backing = move!.by; tc.letGo(o) }
@@ -508,6 +557,24 @@ export function createTrafficDrive(tc: TrafficShared) {
       if (back > 0) c.backing = Math.min(BACK_MOST, back)
       return
     }
+  }
+  /** A car's next step aside, from `from` to `to`: no faster than `rate`, and all its moves aside together no further than its wheels carry
+   * it at `v` cells/s, whatever way it had on. `moved` is what the others took of that. */
+  const steerAside = (from: number, to: number, dt: number, rate: number, was: number, acc: number, v: number, moved: number): { value: number; vel: number } => {
+    const step = stepLateralShift(from, to, dt, rate, was, acc), most = v * STEER_MOST, by = (step.value - from) / Math.max(dt, 1e-6)
+    const may = Math.max(-most - moved, Math.min(most - moved, by))
+    return may === by ? step : { value: from + may * dt, vel: may }
+  }
+  /** Lets a car that wants to swing out from too near behind somebody back up first, with the cars close behind it, as far as it needs to
+   * get by their side in one sweep. `aside`: how far it still means to go. */
+  const makeRoomToSwing = (c: Car, hx: number, hz: number, ob: TrafficObstacle, gap: number, aside: number) => {
+    const across = Math.abs((ob.x - c.x) * hz - (ob.z - c.z) * hx), wide = Math.abs(ob.hx * hz - ob.hz * hx) * ob.long + Math.abs(ob.hx * hx + ob.hz * hz) * ob.wide
+    const need = Math.min(aside, c.model.wide / 2 + wide + 3 - across) / ROUND_BODY_SWEEP + 5 - gap
+    if (need < BACK_STEP) return
+    const file = fileBehind(c, Math.min(BACK_MOST, need) + BACK_CLEAR) ?? fileBehind(c, BACK_STEP * 3)
+    if (!file) return
+    const by = Math.min(BACK_MOST, need, file.room - BACK_CLEAR)
+    for (const o of file.cars) { o.backing = by; tc.letGo(o) }
   }
   /** Whether somebody on foot (a player) is where a car would come back into its lane, `shift` cells to its right: beside it or not far on. */
   const bodyBeside = (c: Car, hx: number, hz: number, shift: number): boolean => bodyStands.some((b) => {
@@ -901,7 +968,7 @@ export function createTrafficDrive(tc: TrafficShared) {
     return false
   }
 
-  const drive = (dt: number, view: View, t: number) => {
+  const drive = (dt: number, view: View, t: number) => { ;(globalThis as any).__tc = tc; (globalThis as any).__dbg = { mayBack, outOfTheWay, roomBehind, fileBehind, actsFor, stepBack, nearTo, imagine, runsInto } // DEBUG
     if (dt <= 0) return
     const simTime = tc.simTimeNow()
     for (let k = tc.nearMissCues.length - 1; k >= 0; k--) {
@@ -979,7 +1046,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       const profile = tc.ensureProfile(c)
       const rf = rainDrivingFactors(profile, rainNow)
       const pedYieldBuf = crosswalkYieldBuffer(profile, c.v, rainNow)
-      let gap = Infinity, lead = 0, why = '', leadCar: Car | undefined, leadAlive = false, hitCrater = false, body: (typeof tc.obstacles)[number] | undefined
+      let gap = Infinity, lead = 0, why = '', ahead: TrafficObstacle | undefined, leadCar: Car | undefined, holder: Car | undefined, leadAlive = false, hitCrater = false, body: (typeof tc.obstacles)[number] | undefined
       tc.meCarScratch.x = c.x; tc.meCarScratch.y = c.y; tc.meCarScratch.z = c.z; tc.meCarScratch.hx = hx; tc.meCarScratch.hz = hz
       tc.meCarScratch.halfL = c.model.long / 2; tc.meCarScratch.halfW = c.model.wide / 2; tc.meCarScratch.v = c.v; tc.meCarScratch.id = c.id; tc.meCarScratch.offLane = tc.isOffLane(c)
 
@@ -987,6 +1054,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       if (LEAD.ob) {
         const ob = LEAD.ob
         body = ob.stood !== undefined ? ob : undefined
+        ahead = ob
         gap = LEAD.gap
         lead = ob.v * (ob.hx * hx + ob.hz * hz)
         why = ob.car ? 'car' : ob.isPedestrian ? 'person' : ob.isCrater ? 'crater' : 'vehicle'
@@ -1040,7 +1108,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       let leftTurnCheck: { ax: number; az: number; jx: number; jz: number } | null = null
       const line = (at: number, because: string) => { if (left - at < gap) { gap = left - at; lead = 0; why = because } held = true }
 
-      if (!isEmergencyActive && mergeAhead(c, left, simTime) < gap) { gap = MERGE.room; lead = MERGE.lead; why = 'car'; leadCar = MERGE.by; leadAlive = hitCrater = false }
+      if (!isEmergencyActive && mergeAhead(c, left, simTime) < gap) { gap = MERGE.room; lead = MERGE.lead; why = 'car'; leadCar = MERGE.by; ahead = undefined; leadAlive = hitCrater = false }
 
       // Most signals stand at the end of a piece of road shorter than its own crossing is wide: the stop line is then on a
       // piece before it. It lies clear of the lanes that cross, so a car at it is in nobody's way.
@@ -1071,7 +1139,7 @@ export function createTrafficDrive(tc: TrafficShared) {
             const inside = toNode < stopAt - 1
             if (!inside && (light === 'red' || (light === 'amber' && toNode - stopAt > (c.v * c.v) / (2 * effBrakeStop)))) {
               line(stopAt - (toNode - left), 'lights')
-            } else if (across && tc.yieldLeft && left > turnAt - 5.5 && (c.held ?? 0) < 90 && tc.oncoming(c, r, ax, az, j.x, j.z)) {
+            } else if (across && tc.yieldLeft && left > turnAt - 5.5 && (c.held ?? 0) < 90 && (holder = tc.oncoming(c, r, ax, az, j.x, j.z))) {
               line(turnAt, 'oncoming')
             } else if (!inside && c.model.long > LONG_VEHICLE && toNode < stopAt + 70) {
               if (boxedIn(c, last, hops, j)) line(stopAt - (toNode - left), 'no room')
@@ -1095,7 +1163,9 @@ export function createTrafficDrive(tc: TrafficShared) {
             let h = tc.holds.get(r.b)
             if (!h) tc.holds.set(r.b, h = new Map())
             if (h.has(c)) {
-              if (c.v < 2 && left > 40) {
+              // It keeps its turn as far back as where it stands clear of the lanes that cross: given back there, both sides took it and met inside.
+              const mouth = c.model.long > LONG_VEHICLE ? 30 : Math.max(30, Math.min(mouthOf(r, c.lane!) + c.model.long / 2 + LINE_CLEAR - MOUTH_GAP, r.len - MOUTH_ROOM))
+              if (c.v < 2 && left > mouth + 10) {
                 c.holdStall = (c.holdStall ?? 0) + dt
                 if (c.holdStall > 2) { tc.letGo(c); c.holdStall = 0 }
               } else {
@@ -1118,7 +1188,7 @@ export function createTrafficDrive(tc: TrafficShared) {
                 }
               }
               if ((clear && !yielding) || inside || (c.held ?? 0) > 25) { h.set(c, { ax, az, straight }); c.holdStall = 0 }
-              else line(30, 'its turn')
+              else { line(30, 'its turn'); if (c.v < 2) holder = heldBy(c, h, ax, az, straight) }
             }
           }
         }
@@ -1145,7 +1215,7 @@ export function createTrafficDrive(tc: TrafficShared) {
           break
         }
       }
-      if (c.next && left > 14 && left < 240 && (c.next.blocked || tc.activeCongested.has(c.next.key))) {
+      if (c.next && left > Math.min(LANE_REACH, r.len / 2) && left < 240 && (c.next.blocked || tc.activeCongested.has(c.next.key))) {
         const detour = planLocalDetour(tc.detourGraph, r, tc.activeCongested, { kind: c.model.kind, cache: tc.detourCache, blockedSignature: tc.activeBlockedSig })
         if (detour) {
           const alt = roads.get(detour.nextKey)
@@ -1320,7 +1390,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         const ds = Math.min(c.backing!, BACK_SPEED * dt), near = nearTo(c, 24).filter((e) => !e.by?.backing)
         const clear = imagine(c, () => { if (!stepBack(c, ds)) return false; tc.place(c); return !runsInto(c, near) })
         c.v = 0; c.backing = clear && stepBack(c, ds) ? c.backing! - ds : 0
-        if (c.backing! < 0.01) { c.backing = 0; c.givesWay = c.overtake?.aroundBody ? 0 : simTime + GIVES_WAY_S }
+        if (c.backing! < 0.01) { c.backing = 0; c.givesWay = c.overtake || Math.abs(c.laneShift ?? 0) > 3 ? 0 : simTime + GIVES_WAY_S }
       } else if (givesWay) c.v = 0
       c.s! += c.v * dt
       if (leftTurnCheck && r.len - c.s! < turnAt - 5) {
@@ -1347,7 +1417,9 @@ export function createTrafficDrive(tc: TrafficShared) {
 
       const prevStuck = c.stuck ?? 0
       const leadYielding = !!(leadCar && (isQueued(leadCar.lifecycle) || vehicleRtStuckOf(leadCar.lifecycle) || leadCar.wait === 'person' || leadCar.wait === 'blast'))
-      c.waitsOn = why === 'car' ? leadCar : why ? undefined : c.sweptCar
+      // (Who drives by in front of two that stand in each other's way does not part them: they wait for each other all the same.)
+      const still = why === 'car' && leadCar!.v >= 2 && c.v < 2 && c.waitsOn && c.waitsOn.v < 2 && c.waitsOn.road && !tc.standsAside(c.waitsOn)
+      if (!still) c.waitsOn = why === 'car' ? leadCar : why === 'its turn' || why === 'oncoming' ? holder : why ? undefined : c.sweptCar
       const queued = held || backs || givesWay || why === 'bus stop' || why === 'lights' || why === 'stop sign' || why === 'oncoming' || why === 'its turn' || why === 'fast car' || (why === 'car' && leadYielding)
       tc.setDrivingFlags(c, c.v < 2 && queued)
       c.held = held && c.v < 2 ? (c.held ?? 0) + dt : 0
@@ -1456,8 +1528,8 @@ export function createTrafficDrive(tc: TrafficShared) {
               halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
               lateralShift: deltaOff, margin: 4.5,
             }, localObs) && tc.isLateralPathClearOfWalls(r, c.lane!, c.s!, Math.max(55, c.model.long + 24), deltaOff, Math.max(9, c.model.wide * 0.45))) {
-              c.lane = alt; c.fromLane = fromLane + delta
-              c.laneShift = (c.laneShift ?? 0) - deltaOff
+              c.lane = alt; c.fromLane = fromLane + delta; c.laneShift = (c.laneShift ?? 0) - deltaOff
+              startFromDrawn(c, r, hx, hz, c.v * dt)
               c.blockedAheadTime = 0
               c.stuck = 0
               c.waitReason = undefined
@@ -1514,13 +1586,18 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
 
       const ackermannRate = Math.min(18, Math.max(0, c.v) * 0.40)
-      const closeBypassActive = !rtStuck && !held && (why === 'car' || why === 'vehicle' || why === 'crater' || c.overtake?.aroundBody) && gap <= 6 && c.v < 6
-      const steepRate = c.overtake?.aroundBody ? Math.min(18, Math.max(0, c.v) * (ROUND_BODY_STEEP + 0.1)) : ackermannRate
-      const bypassRate = closeBypassActive ? Math.max(steepRate, 6.0) : steepRate
+      // Close behind who it goes round, it steers as hard as it can. From too near it backs up for that first.
+      const swings = c.overtake ? Math.abs((c.overtakeShift ?? 0) - c.overtake.shiftTarget) : Math.abs(c.laneShift ?? 0)
+      const swingsOut = !rtStuck && !held && !backs && swings > 1 && (why === 'car' || why === 'vehicle' || why === 'crater')
+      if (swingsOut && c.v < 2 && lead < 2 && ahead && !c.overtake?.aroundBody && simTime >= (c.swingAt ?? 0)) {
+        c.swingAt = simTime + SWING_AGAIN_S
+        makeRoomToSwing(c, hx, hz, ahead, gap, swings)
+      }
+      const bypassRate = c.overtake?.aroundBody || (swingsOut && c.v < SWING_V) ? Math.min(18, c.v * STEER_MOST) : ackermannRate
       let latVel = 0
       if (c.laneShift) {
         const laneRate = Math.abs(c.laneShift) > 1 ? bypassRate : ackermannRate
-        const lsStep = stepLateralShift(c.laneShift, 0, dt, laneRate, c.laneShiftVel ?? 0, 26)
+        const lsStep = steerAside(c.laneShift, 0, dt, laneRate, c.laneShiftVel ?? 0, 26, c.v, latVel)
         c.laneShift = lsStep.value
         c.laneShiftVel = lsStep.vel
         latVel += lsStep.vel
@@ -1556,7 +1633,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         const otOut = c.overtake !== undefined && Math.abs((c.overtakeShift ?? 0) - c.overtake.shiftTarget) > 1
         // (It backs up straight, and swings out once it drives on.)
         const otRate = backs ? 0 : otOut ? bypassRate : ackermannRate
-        const otStep = stepLateralShift(c.overtakeShift ?? 0, c.overtake ? c.overtake.shiftTarget : 0, dt, otRate, c.overtakeShiftVel ?? 0, 26)
+        const otStep = steerAside(c.overtakeShift ?? 0, c.overtake ? c.overtake.shiftTarget : 0, dt, otRate, c.overtakeShiftVel ?? 0, 26, c.v, latVel)
         c.overtakeShift = otStep.value
         c.overtakeShiftVel = otStep.vel
         latVel += otStep.vel
@@ -1565,7 +1642,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
       if (c.sirenYieldShift || safeSirenTarget) {
         const syRate = Math.min(syYielding ? 18 : 12, Math.max(0, c.v) * 0.45)
-        const syStep = stepLateralShift(c.sirenYieldShift ?? 0, safeSirenTarget, dt, syRate, c.sirenYieldVel ?? 0, 24)
+        const syStep = steerAside(c.sirenYieldShift ?? 0, safeSirenTarget, dt, syRate, c.sirenYieldVel ?? 0, 24, c.v, latVel)
         c.sirenYieldShift = syStep.value
         c.sirenYieldVel = syStep.vel
         latVel += syStep.vel
@@ -1574,7 +1651,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
       c.latVel = latVel
       const closeSteerScale = gap < 7 ? Math.min(1, Math.max(0, gap - 1.5) / 5.5) : 1
-      const targetSteerYaw = (c.v > 1.5 || closeBypassActive) && Math.abs(latVel) > 0.05
+      const targetSteerYaw = c.v > 1.5 && Math.abs(latVel) > 0.05
         ? Math.max(-0.28, Math.min(0.28, Math.atan2(latVel, Math.max(c.v, 18)) * closeSteerScale))
         : 0
       const curSteerYaw = c.steerYaw ?? 0
@@ -1651,7 +1728,8 @@ export function createTrafficDrive(tc: TrafficShared) {
       letGoBehind(c)
       const d = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
       c.stood = c.v < 2 ? (c.stood ?? 0) + dt : 0
-      c.standoff = c.v < 2 && actsFor(c) === c ? (c.standoff ?? 0) + dt : 0
+      // (Which of two that stand it is nearer to may change from step to step: the clock runs back then, it does not start anew.)
+      c.standoff = c.v >= WAIT_OVER_V ? 0 : actsFor(c) === c ? (c.standoff ?? 0) + dt : Math.max(0, (c.standoff ?? 0) - dt / 2)
       const standoff = c.standoff > STANDOFF_S
       if ((c.stood > STOOD_S && c.racer === undefined && !c.macro && tc.unseen(c.x, c.z, view)) || (standoff && (tc.unseen(c.x, c.z, view) || racerWaits(c)))) {
         tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
@@ -1726,7 +1804,8 @@ export function createTrafficDrive(tc: TrafficShared) {
           const sweptVehicleStall = !rtStuck && c.wait === 'vehicle' && c.stuck > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
           if (c.stuck > 10 && tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
           if (sweptVehicleStall) { tc.retireOrRemove(c, i, view, d); continue }
-        } else {
+        } else if (c.v >= 2) {
+          // (Two that scrape along each other are stopped at every other step: until one drives off, they wait for each other.)
           c.sweptCar = undefined
         }
       } else if (c.v >= 2) {

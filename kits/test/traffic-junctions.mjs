@@ -175,7 +175,8 @@ const redWatch = () => {
 const inCrossing = (c) => apart(c) < 170 && LANES.some((l) => crosses(c, l) && gapOf(c, l) < -2)
 
 console.log('1. Six minutes at Third and Mission, seen from the corner')
-for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
+// (The dice are three on which the bus comes: on 8 of the first 18 its place on the road is taken when it is due, before #2590 and after.)
+for (const seed of (process.env.SEEDS ?? '1,3,4').split(',').map(Number)) {
   await corner(seed, async ({ st, step, cars, now }) => {
     const lights = redWatch()
     const still = new Map(), inWay = new Map(), caught = new Set(), ended = new Set(), deep = new Map()
@@ -216,8 +217,8 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
 console.log('1b. A knot in the crossing comes undone')
 // Cars from three sides meet in the middle, as they did on the way to the garage. It stood for five minutes before whoever
 // backs up got clear of the other's way.
-// (The seed is one of few with which it still forms: the first cars wait for the map since #2504, and come in another order.)
-await corner(9, async ({ step, cars }) => {
+// (The seed is one with which it forms, before #2590 and after: on most the first cars come in an order that does not wedge them.)
+await corner(10, async ({ step, cars }) => {
   const still = new Map(), was = new Map(), back = new Map(), came = new Set()
   let longest = 0, touch = Infinity
   for (let tick = 0; tick < 7200; tick++) {
@@ -339,7 +340,8 @@ console.log('6. The way the bus will take')
   check(!turning.waits.has('no room') && turning.on.has(turns.roads[4]) && turning.stops >= 2, `a bus that turns does not wait for a wreck on the road straight on (${turning.stops} stops)`)
   const under = await busRide(170, { things: wrecks(100) })
   check(!under.waits.has('no room') && under.stops >= 2, `nor one that goes straight on for a wreck on a deck ten metres over it (${under.stops} stops)`)
-  const held = await busRide(150, {}, (st) => st.holdGrid({ slots: [{ road: key(MAIN, J, SE), s: 10 }], ahead: 0, against: false }))
+  // (Dice 3: on every fourth or so no bus comes at all, before #2590 and after.)
+  const held = await busRide(150, { seed: 3 }, (st) => st.holdGrid({ slots: [{ road: key(MAIN, J, SE), s: 10 }], ahead: 0, against: false }))
   check(held.on.has(key(MARKET, NW, J)) && ![...held.on].some((k) => k.startsWith(`${MAIN}/`)) && !held.waits.has('end') && held.on.size > 3, `where a race holds its road it drives another way (${[...held.on].map((k) => k.split('/').slice(1).join('-')).join(', ')})`)
 }
 
