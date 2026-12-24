@@ -28,6 +28,7 @@ import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
 import type { Space } from '../../../../../engine/page/space.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
+import type { CellBox } from '../../../../../engine/page/grass.ts'
 import type { VolumetricClouds, VolumetricCloudsParams } from '../../../../../engine/page/volumetric-clouds.ts'
 import type { Flowing, ShallowWaterWakes } from '../../../../../engine/page/water.ts'
 import type { ShownLight } from '../../../../../engine/page/main/atmosphere.ts'
@@ -213,6 +214,8 @@ export interface SceneRenderer {
   restirNeedsReset: boolean
   restirFrame: number
   grassNeedsRefresh: boolean
+  /** Boxes of cells laid since the grass was last updated; `touchGrass` (grass-touched.ts) adds to it. */
+  grassTouched: CellBox[]
   lastWireRev: number
   lastWireX: number
   lastWireZ: number

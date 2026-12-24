@@ -816,7 +816,16 @@ export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand): Walk
 }
 
 /** The world's cells of one pane: `[x0, x1, z]` for each run of columns, and its heights. */
-function paneCells(fit: WalkInPlacement, pane: Pane): { rows: number[]; y0: number; y1: number; box: Edit['box'] } {
+function paneCells(fit: WalkInPlacement, pane: Pane): PaneCells {
+  let cells = paneCellsOf.get(pane)
+  if (!cells) paneCellsOf.set(pane, cells = findPaneCells(fit, pane))
+  return cells
+}
+type PaneCells = { rows: number[]; y0: number; y1: number; box: Edit['box'] }
+/** A pane stays where it is, and is looked at for many frames after a hit near it. */
+const paneCellsOf = new WeakMap<Pane, PaneCells>()
+
+function findPaneCells(fit: WalkInPlacement, pane: Pane): PaneCells {
   const [px0, px1, py0, py1, pz0, pz1] = pane
   const column = shellColumns(fit, Math.round(fit.doorLocalX * M))
   const rows: number[] = []
@@ -2655,10 +2664,11 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     containsCellXZ(cx, cz) {
       if (opts.shopWindows) {
         for (const [id, store] of stream.active) {
+          // The box first: this is asked for every texel of grass, and whether a shell still stands is the dearer question.
+          const fit = measured.get(id)
+          if (!fit || cx < fit.box[0] || cx >= fit.box[3] || cz < fit.box[2] || cz >= fit.box[5]) continue
           const tier = liveTier(id, store.tier)
           if (!tier) continue
-          const fit = measured.get(id)!
-          if (cx < fit.box[0] || cx >= fit.box[3] || cz < fit.box[2] || cz >= fit.box[5]) continue
           const [x, z] = walkInWorldToLocal(fit, cx / M, cz / M)
           if (x >= -0.3 && x <= fit.widthM + 0.3 && z >= -0.6 && z <= (tier === 'bay' ? BAY_DEPTH / M : fit.depthM) + 0.3) return true
         }
