@@ -162,6 +162,24 @@ It writes the manifest, and a summary of counts beside it. Both name private cam
 
 A counted camera stands within 25 m of a street wall and in front of it. Nothing checks for trees or trucks in between, so the count is not photo coverage. Photographs count as separate passes only when their sequences differ and an hour lies between them. The assessor's 1900 means an unknown year, and a parcel with several buildings is marked because its year and units may belong to another of them. Two outlines whose bounds make the same key are both rejected.
 
+### Cutting the views
+
+`engine/bay/house_views.py` (#2580) turns the census's cameras into pictures of each front. It also runs on what is already on this disk, on the CPU.
+
+```sh
+$PY engine/bay/house_views.py --split clay_powell --out ~/.village/ws4/views/clay_powell
+```
+
+A front keeps up to two views from different places: 4 m or 15° apart. A second view from another drive is preferred and marked `evaluation`, since two photographs of one drive cannot check each other. Every view of `noe_holdout` is `evaluation`. The program stops if a split shares a building with another or uses a photograph of the held-out block.
+
+Each view has a rectified crop on the front's own plane, a perspective context picture, a mask for each, and the context picture's camera as `?at=&look=&fov=`. A render at that address and the recorded picture size covers the same pixels. A camera's x and z are solved, but its height is not recorded, so it is taken as 2.5 m above the ground.
+
+A view must show 55% of the wall and 160 panorama pixels across it (`--min-visible`, `--min-width-px`). The width counts source pixels, not the crop's size. A front without a view has a reason: `no_pose`, `out_of_range`, `too_oblique`, `missing_image`, `occluded`, `overexposed` or `low_res`. Only other buildings, sky, leaves, and blown-out or black pixels are masked. Parked cars, poles, people and tree trunks stay in the mask.
+
+Solved cameras are often a metre or more out. A view with sky where the outline has wall is marked `doubtful`: check it by eye before measuring anything from it.
+
+`score_photo_vs_render` compares a photograph with a render of the same camera: edges, CIELAB colour, contrast and roofline. `rank_weaknesses` puts the worst fronts first. For a real photograph, pass the view's `slip_px` so that the camera's error is taken out before the edges are compared. The score is good for ranking many fronts. A single edge number is weak evidence, because two photographs of one wall overlap only slightly more than two of different buildings.
+
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.
