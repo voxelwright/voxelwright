@@ -100,7 +100,7 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
       land: { ground_at: () => 40, feet_at: () => 41, world_kind: (x, y) => (y < 41 ? 6 : 0), top_at: () => 6 },
       hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], cuts: [], bodies: () => (stands && body ? [body] : []), feet: () => body,
       pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
-      alive: { things: stands?.car ? [{ id: 9001, alive: true, size: [46, 11, 20], motor: { front: 0 }, strobes: null, where: { at: [X0 + from - stands.car, 45, STREET_Z], front: [1, 0, 0] } }] : [], riding: null, where: (t) => t.where, spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {} },
+      alive: { things: stands?.car ? [{ id: 9001, alive: true, size: [46, 11, 20], motor: { front: 0 }, strobes: null, where: { at: [X0 + from - stands.car, 45, STREET_Z + (stands.carOff ?? 0)], front: [1, 0, 0] } }] : [], riding: null, where: (t) => t.where, spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {} },
       hud: { cue: () => ({ remove() {} }), notice() {} }, input: { held: () => false, always: () => () => {}, push: () => () => {} },
     })
     const cars = () => st.snapshot(view.eye[0], view.eye[2], 3400).filter((c) => c.kind === 'traffic')
@@ -206,6 +206,13 @@ for (const [off, say] of [[0, 'in the middle of the lane'], [7, 'to the right of
   check(o.wentRound >= 3 && !o.vanished, `the cars that stop for who stands ${say} go round (${o.wentRound} in 90 s) and none is taken away (${o.vanished})`)
   check(o.nearest >= 5, `and nobody comes nearer to them than half a metre (${(o.nearest / 10).toFixed(1)} m)`)
   check(o.deep === 0, `and no car goes into another (${o.deep})`)
+}
+for (const seed of [1, 2, 3]) {
+  // As a visit begins: they stand past a crossing with a light, their own car at the kerb before them, for two minutes. Who came out
+  // of the turn judged the way round by where its nose pointed, and one that got stuck on the way kept the street shut behind it.
+  const o = await ride({ seed, oneWay: true, light: 2, seconds: 120, from: 2200, stands: { off: 0, car: -53, carOff: 18 } }), say = `seed ${seed}, past a crossing with their own car before them:`
+  check(o.gap <= 25 && o.passedBy >= 10, `${say} the street does not stay shut (${o.passedBy} by in 120 s, none for ${o.gap.toFixed(0)} s at the longest)`)
+  check(o.nearest >= 5 && o.deep === 0, `${say} and nobody is run into (${(o.nearest / 10).toFixed(1)} m, ${o.deep})`)
 }
 for (const [off, car] of [[0, 110], [0, 130], [-8, 110], [8, 120]]) {
   // Who had come round the car swung back into the lane, and into them: that look back was for cars alone.
