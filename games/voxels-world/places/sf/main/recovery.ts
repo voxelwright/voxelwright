@@ -226,6 +226,8 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
   touch.textContent = 'Unstuck'
   prompt.append(label, touch)
   document.body.append(prompt)
+  /** Put a part away or show it. Asked every frame, so it writes only a change: each write of `hidden` has the browser look its rules over. */
+  const put = (part: HTMLElement, away: boolean) => { if (part.hidden !== away) part.hidden = away }
 
   let state: RecoveryState = 'idle'
   let job: Job | null = null
@@ -304,7 +306,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     fading: {
       enter() {
         const move = job!
-        prompt.hidden = true
+        put(prompt, true)
         move.releaseInput = controls.push({ name: 'recovery', solid: true, every: true, neutralMovement: true, key: () => true, use: () => true, move: () => true })
         scrim.classList.add('covered')
         step(move, async () => {
@@ -641,7 +643,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     clearSense()
     hideBanner()
     scrim.classList.remove('covered')
-    prompt.hidden = true
+    put(prompt, true)
   }
 
   touch.addEventListener('click', unstuck)
@@ -715,13 +717,13 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
         if (splashed) o.onWaterEntry?.(here.at, splashed)
       }
       if (dt <= 0 || !canRecover()) {
-        prompt.hidden = true
+        put(prompt, true)
         clearSense()
         return
       }
       const feet = me.feet
       const at = here?.at ?? feet?.at
-      if (!at) { prompt.hidden = true; sense.stuck = false; jam.reset(); return }
+      if (!at) { put(prompt, true); sense.stuck = false; jam.reset(); return }
       const x = Math.round(at[0]), y = Math.round(at[1]), z = Math.round(at[2])
       const overturned = !!here && tipped(here.rot) && (car?.state?.touches ?? 0) > 0
       const wet = waterAt(x, y, z, car ? WATERLINE.car : WATERLINE.foot) === 'bay'
@@ -730,7 +732,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
       sense.submerged = wet ? sense.submerged + dt : 0
       if (sense.submerged > sense.under && state !== 'cooldown') { begin('shore'); return }
       if (!o.promptAllowed()) {
-        prompt.hidden = true
+        put(prompt, true)
         sense.stuck = sense.embedded = false
         sense.sampled = 0
         jam.reset()
@@ -757,8 +759,8 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
         overturned ? (keyboard ? `Hold ${actions.glyph('moveLeft', 'keyboard')} or ${actions.glyph('moveRight', 'keyboard')} to flip` :
           device === 'pad' ? 'Hold the left stick sideways to flip' : 'Steer left or right to flip') : ''
       if (label.textContent !== text) label.textContent = text
-      touch.hidden = !sense.stuck || device !== 'touch'
-      prompt.hidden = !text && touch.hidden
+      put(touch, !sense.stuck || device !== 'touch')
+      put(prompt, !text && touch.hidden)
     },
   }
 }
