@@ -588,12 +588,16 @@ impl Bodies {
             let hull_a = a.live.as_ref().and_then(|live| live.hull.as_ref());
             let hull_b = b.live.as_ref().and_then(|live| live.hull.as_ref());
             let mut skip_cells = false;
+            let edge = (a.id.min(b.id), a.id.max(b.id));
+            let met = self.recent_contacts.get(&edge).copied();
+            // Whether two vehicles may meet by a round corner of each, and then whether they did.
+            let mut round = met.is_none_or(|m| !m.end_on);
             if let (Some(ha), Some(hb)) = (hull_a, hull_b) {
                 self.paired += (a.points.len() + b.points.len()) as u32;
-                if let Some((n, deep)) = hull::meet(a, ha, b, hb, found) {
+                if let Some((n, deep)) = hull::meet(a, ha, b, hb, &mut round, found) {
                     self.parted.push((i, j, n, deep));
                 } else {
-                    let _ = hull::meet_speculative(a, ha, b, hb, h, found);
+                    let _ = hull::meet_speculative(a, ha, b, hb, h, &mut round, found);
                 }
                 skip_cells = true;
             } else if let Some(ha) = hull_a {
@@ -705,9 +709,8 @@ impl Bodies {
             }
             if !found.is_empty() {
                 let any_real = found.iter().any(|f| f.3 >= 0.0);
-                let (id_a, id_b) = (self.list[i].id, self.list[j].id);
-                let edge = if id_a < id_b { (id_a, id_b) } else { (id_b, id_a) };
-                self.recent_contacts.insert(edge, CONTACT_TTL);
+                let end_on = met.map_or(!round, |m| m.end_on);
+                self.recent_contacts.insert(edge, Meeting { left: CONTACT_TTL, end_on });
                 // A lump on a body that does not live holds neither of the two up: each has touched something, for
                 // whether it is at rest (`apart`, and `footing` below), only by the world and by what is not such a
                 // pair. Lumps met none of these before #335. With every lump about a storey counted as its footing, a

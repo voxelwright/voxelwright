@@ -198,6 +198,9 @@ function buildTestSquare({ r2Lanes = 2, signalNode = 0, walk = [] } = {}) {
   return { walk, roads, park: [], rail: [], heads: [] }
 }
 
+/** Looks down the walled road from its west end: a street the player looks along gets its cars whatever the dice say (#2504). */
+const ALONG_WALLS = [500, 80, 16.5]
+
 async function runHeadlessStreet(opts, fn) {
   const origFetch = globalThis.fetch
   const origWorker = globalThis.Worker
@@ -797,6 +800,7 @@ console.log('7. Delayed blast rubble & lateral roadside wall guards prevent vehi
   }
   await runHeadlessStreet({
     square: buildTestSquare({ r2Lanes: 1 }),
+    eye: ALONG_WALLS,
     alive: stalledAlive,
     land: {
       ground_at: () => 40,
@@ -991,6 +995,7 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
   }
   await runHeadlessStreet({
     square: buildTestSquare({ r2Lanes: 1 }),
+    eye: ALONG_WALLS,
     alive: walledAlive,
     land: {
       ground_at: () => 40,

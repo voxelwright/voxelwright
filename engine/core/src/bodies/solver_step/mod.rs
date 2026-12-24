@@ -491,9 +491,9 @@ impl Bodies {
                 b.prev_pose = Some((b.pos, b.rot));
             }
         }
-        self.recent_contacts.retain(|_, ttl| {
-            *ttl = ttl.saturating_sub(1);
-            *ttl > 0
+        self.recent_contacts.retain(|_, met| {
+            met.left = met.left.saturating_sub(1);
+            met.left > 0
         });
         // What lives is moved by its motor; then what pulls and what touches. A wheel or a foot feeling for the ground
         // may be the first to ask for a sector.

@@ -32,6 +32,8 @@ import {
   CAR_DRAWN,
   FILL_WAIT_MS,
   LANDING_OVER,
+  LANDING_SIDE,
+  ROUTE_KEYS,
   carName,
   cellKeyOf,
   type BusPiece,
@@ -312,7 +314,7 @@ export function createTrafficSystem(
   /** Where the first cars are put about: the player's body when the eye is still on its way down to it, else the eye. */
   const landingView = (view: View): View => {
     const feet = o.feet(), eye = view.eye
-    if (!feet || eye[1] - feet[1] < LANDING_OVER || Math.hypot(feet[0] - eye[0], feet[2] - eye[2]) > TRAFFIC_RETIRE) return view
+    if (!feet || eye[1] - feet[1] < LANDING_OVER || Math.hypot(feet[0] - eye[0], feet[2] - eye[2]) > LANDING_SIDE) return view
     return { ...view, eye: [feet[0], feet[1], feet[2]] }
   }
 
@@ -326,25 +328,33 @@ export function createTrafficSystem(
       for (const c of traffic) if (!keptSet.has(c)) freeVehicle(c)
       for (const c of depotCars) freeVehicle(c)
       traffic.length = 0; depotCars.length = 0; traffic.push(...kept)
-      tc.forgetTrams(); holds.clear(); tc.filled = tc.parkFilled = false; tc.parkAt = -Infinity; tc.spawnAt = -Infinity; world.wantedAt = -Infinity
+      tc.forgetTrams(); holds.clear(); tc.filled = tc.parkFilled = tc.arriving = tc.busesIn = tc.carsIn = false; tc.parkAt = -Infinity; tc.spawnAt = -Infinity; world.wantedAt = -Infinity
     }
     tc.lastEye = [eye[0], eye[1], eye[2]]
     tc.lastView = view
     tc.park(eye, o.hour())
     lap('park')
     // The first cars may stand in view, the later ones may not: they wait for the streets about the player, not for the first of them.
-    if (!tc.filled && roads.size && ready.size && tc.fillAsked === -Infinity) tc.fillAsked = performance.now()
-    const known = tc.filled || world.settledAbout(eye[0], eye[2], TRAFFIC_DRIVEN) || performance.now() - tc.fillAsked > FILL_WAIT_MS
+    // Somebody who comes down from over the city gets them while the eye is still too high for one to be drawn, about their body.
+    const from = tc.filled && !tc.arriving ? view : landingView(view), landing = from !== view
+    if (tc.filled && !landing) tc.arriving = false
+    if (!tc.filled && roads.size && ready.size && tc.fillAsked === -Infinity && (landing || !aloft(eye))) tc.fillAsked = performance.now()
+    const known = tc.filled || world.settledAbout(from.eye[0], from.eye[2], TRAFFIC_DRIVEN) || performance.now() - tc.fillAsked > FILL_WAIT_MS
+    const routesLaid = tc.world.layRoutes(ROUTE_KEYS)
     if (roads.size && ready.size) tc.parkFilled = true
-    if (roads.size && ready.size && known && (tc.filled ? simDt > 0 : !aloft(eye))) {
-      if (!tc.filled) tc.probes = 400
-      const from = tc.filled ? view : landingView(view)
-      tc.spawn(from, !tc.filled, from !== view)
-      tc.busSpawn(from, !tc.filled, o.clock())
-      tc.filled = true
+    if (roads.size && ready.size && known && (tc.filled ? simDt > 0 && !landing : landing || !aloft(eye))) {
+      if (tc.filled) { tc.spawn(view, false); if (routesLaid) tc.busSpawn(view, false, o.clock()) } else {
+        tc.probes = 400
+        if (landing) tc.arriving = true
+        // The buses first, if their lines are laid: they are drawn from further up. The cars come over some frames, and wait for no bus.
+        if (!tc.busesIn && routesLaid) { tc.busSpawn(from, true, o.clock()); tc.busesIn = true }
+        tc.carsIn ||= tc.spawn(from, true, landing)
+        tc.filled = tc.carsIn && tc.busesIn
+      }
     }
     lap('spawn')
-    tc.drive(simDt, view, o.clock())
+    // (Until the eye is down, who is out of reach is judged from the player it comes down to.)
+    tc.drive(simDt, tc.arriving ? from : view, o.clock())
     lap('drive')
     tc.depotStep(simDt, view)
     lap('depot')
@@ -433,7 +443,7 @@ export function createTrafficSystem(
     tc.vehicleGridDirty = true
     tc.dropCue()
     o.onEmergencySiren?.(null); o.onWaymoNear?.(null)
-    tc.rng = 0x2545f491; tc.filled = tc.parkFilled = false; tc.parkAt = -Infinity; tc.spawnAt = -Infinity; world.wantedAt = -Infinity
+    tc.rng = 0x2545f491; tc.filled = tc.parkFilled = tc.arriving = tc.busesIn = tc.carsIn = false; tc.parkAt = -Infinity; tc.spawnAt = -Infinity; world.wantedAt = -Infinity
   }
 
   // ── Public Street methods backed by TrafficSystem ──
@@ -1180,6 +1190,7 @@ export function createTrafficSystem(
         reactive: { sentAway: tc.sentAwayStat, raceWrecks: tc.raceWrecksStat, raceWreckShoves: tc.raceWreckShoves, raceWrecksCleared: tc.raceWrecksCleared, broke: tc.brokeStat, crashes: tc.crashCountStat, nearMisses: tc.nearMissCountStat, hornResponses: tc.hornResponsesStat, crashLiving: tc.activeCrashLiving() },
         faces: [...models.faces.entries()].map(([k, v]) => `${k}:${v === 'asked' ? 'asked' : 'made'}`),
         asking: models.asking,
+        busRoadsLaid: world.busRoutes.count.lookups,
       }
     },
   }

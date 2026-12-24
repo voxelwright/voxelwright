@@ -24,6 +24,7 @@ import { feelTyres, resetTyres } from "../../../engine/page/living/tyres.ts"
 import { feelScrape, hearScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
 import { clearEye, fitCabin, landed, rollingOn } from "../../../engine/page/living/cabin.ts"
 import { isSculptedThing, type LivingShared } from "./state.ts"
+import { createSteam } from "./steam.ts"
 
 /** A police car by its model, which has no other paint. A summoned car names its mesh in `husk`, a street car in `modelId`. */
 const marked = (car: Thing): boolean => (car.husk?.id ?? car.modelId) === MARKED_PATROL
@@ -88,6 +89,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
   const sculptedEngineAnchorScratch = createUnderstructureEffectAnchorsScratch()
   const sculptedPoseOffScratch: [number, number, number] = [0, 0, 0]
   let cockpitWindshieldActive = false
+  const steamLeft = createSteam()
   const __methods: Pick<Living, "lights" | "frame"> = {
     lights(sink) {
       const emitFor = (car: Thing, head: number, brake: number, rev: number, boost: number, isPlayer: boolean) => {
@@ -193,6 +195,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             if (heat > level) { level = heat; source = piece }
           }
           if (level < 0.25 || !source) continue
+          const engineDt = (ls.reducedMotion.matches ? dt * 0.4 : dt) * steamLeft(thing, level, ls.lampClock)
           const f = FRONTS[thing.motor.front], half = (thing.motor.front < 2 ? thing.size[0] : thing.size[2]) * 0.5
           const lat = [-f[2], 0, f[0]]
           const halfW = (thing.motor.front < 2 ? thing.size[2] : thing.size[0]) * 0.5
@@ -207,7 +210,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             thing.size[1] * ventY,
             thing.size[2] / 2 + f[2] * half * ventFrac + lat[2] * latOff,
           ])
-          if (at && Math.hypot(at[0] - ls.o.pose.x * ls.M, at[1] - ls.o.pose.y * ls.M, at[2] - ls.o.pose.z * ls.M) < ENGINE_SEEN) ls.o.fx.engine(at, level, ls.reducedMotion.matches ? dt * 0.4 : dt, source)
+          if (at && Math.hypot(at[0] - ls.o.pose.x * ls.M, at[1] - ls.o.pose.y * ls.M, at[2] - ls.o.pose.z * ls.M) < ENGINE_SEEN) ls.o.fx.engine(at, level, engineDt, source)
         }
         // Sculpted vehicles with `looks: []` emit radiator steam -> smoke -> engine-bay fire from under-structure anchors (#2188, #2189).
         const hsEngine = huskStreet()
@@ -218,6 +221,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           if (!deform || !body) continue
           const quickLevel = engineLevel(deform.hoodDamage, ls.chassisOf(thing), deform.health)
           if (quickLevel < 0.25) continue
+          const engineDt = (ls.reducedMotion.matches ? dt * 0.4 : dt) * steamLeft(thing, quickLevel, ls.lampClock)
           const modelId = thing.husk?.id ?? thing.modelId
           const manifest = modelId ? getSculptedCarManifest(modelId) : null
           const anchors = modelId ? (hsEngine?.understructureAnchorsFor?.(modelId) ?? null) : null
@@ -249,7 +253,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
               ? sculptedEngineAnchorScratch.radiatorWorld
               : sculptedEngineAnchorScratch.primaryEmitWorld
           if (Math.hypot(at[0] - ls.o.pose.x * ls.M, at[1] - ls.o.pose.y * ls.M, at[2] - ls.o.pose.z * ls.M) < ENGINE_SEEN) {
-            ls.o.fx.engine(at, sculptedEngineAnchorScratch.level, ls.reducedMotion.matches ? dt * 0.4 : dt, undefined, sculptedEngineAnchorScratch.outDir)
+            ls.o.fx.engine(at, sculptedEngineAnchorScratch.level, engineDt, undefined, sculptedEngineAnchorScratch.outDir)
           }
         }
         // Stationary / tumbling charred wreck hulks emit Stage-3 fire & thick soot that gradually settle to dark smoke.
