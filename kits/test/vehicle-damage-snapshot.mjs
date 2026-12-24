@@ -41,6 +41,8 @@ import {
   freshDamageSnapshot,
   heroControlsOf,
   huskControlsOf,
+  keepImpact,
+  MAX_DURABLE_IMPACTS,
   packPhysicalDamage,
   panelPartMask,
   unpackPhysicalDamage,
@@ -454,6 +456,15 @@ const waitFor = async (fn, ms = 8000, every = 50) => {
   client.made.heard({ by: 'the world', thing: { id: 'hero-1', controls: { ...controls, damage: bumpedSnap } } }, true)
   assert.equal(readyThing.appliedDamageRev, bumpedRev, `client reconciled newer damage rev=${bumpedRev}`)
   assert.equal(client.alive.damage(readyThing).impactCount, beforeRevBump, 'reconcileDamage did not wipe live impacts past 48 cap')
+
+  // What a record keeps for who joins later are the hardest blows, not the first (#2590).
+  {
+    const kept = [], scrape = (k) => ({ at: [k, 0, 0], speed: 26 + (k % 7), push: 500 }), wreck = { at: [40, 4, 9], speed: 260, push: 60000 }
+    for (let k = 0; k < MAX_DURABLE_IMPACTS; k++) assert.ok(keepImpact(kept, scrape(k)))
+    assert.ok(keepImpact(kept, wreck) && kept.length === MAX_DURABLE_IMPACTS && kept.includes(wreck), 'a crash after 48 scrapes is kept')
+    assert.equal(kept.filter((m) => m.speed === 26).length, 6, 'in the place of the mildest')
+    assert.ok(!keepImpact(kept, { at: [0, 0, 0], speed: 20, push: 100 }) && kept.length === MAX_DURABLE_IMPACTS, 'and one milder than all of them is not')
+  }
 
   // Verify CWE-409 streaming inflate bound in mechanicalOwnership: valid payload passes, oversized bomb rejects cleanly.
   const validBits = deflateRawSync(new Uint8Array(2 * 2 * 1)).toString('base64')

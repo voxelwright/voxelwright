@@ -53,6 +53,18 @@ export const LIVING_DAMAGE_LANES = {
 export const MAX_DURABLE_IMPACTS = 48
 export const MAX_DURABLE_PLANES = 8
 export const MAX_DURABLE_CUTS = 16
+/** Adds a blow to those a car's record keeps for who comes later. Once there are `MAX_DURABLE_IMPACTS`, it takes the place of
+ *  the mildest if it is harder: the first 48 scrapes were kept, and a car wrecked after them stood there as good as whole (#2590). */
+export function keepImpact<T extends { readonly speed: number; readonly push: number }>(impacts: T[], hit: T): boolean {
+  if (impacts.length < MAX_DURABLE_IMPACTS) { impacts.push(hit); return true }
+  let least = impactSeverity(hit.speed, hit.push), at = -1
+  for (let i = 0; i < impacts.length; i++) {
+    const hard = impactSeverity(impacts[i].speed, impacts[i].push)
+    if (hard < least) { least = hard; at = i }
+  }
+  if (at >= 0) impacts[at] = hit
+  return at >= 0
+}
 /** Impacts below this closing speed (cells/s) never dent a vehicle (matches `living.ts` `DENTS_FROM`). */
 export const VEHICLE_DENT_SPEED = 18
 
