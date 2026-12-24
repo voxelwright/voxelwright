@@ -26,7 +26,7 @@ import {
 } from '../../../engine/page/traffic-ai.ts'
 import { boxGap, pickCivilianPaint, street, trafficObstacleGap } from '../../../kits/open-world/street/index.ts'
 import { setHuskStreet } from '../../../engine/page/husk-car.ts'
-import { countReads } from '../../../engine/test/lib/reads.mjs'
+import { countReads, mapIn } from '../../../engine/test/lib/reads.mjs'
 import { PAVEMENT_TOP } from '../../../kits/open-world/street/types.ts'
 
 const failures = []
@@ -289,6 +289,7 @@ async function runHeadlessStreet(opts, fn) {
     st.frame(0.05, view)
     await loaded()
     st.frame(0.05, view)
+    await mapIn(st, view)
 
     const ctx = {
       st,
