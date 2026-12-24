@@ -12,6 +12,8 @@ export const AWNING_DIRS: readonly (readonly [number, number])[] = [
 export function createPedFlow(o: StreetOptions, graph: StreetWorldGraph, getCrashShocks: () => readonly Shock[]) {
   const awningCache = new Map<number, { x: number; z: number; y: number } | null>()
   let lastFlowSig = '', lastFlowRefresh = -99, flowSpansActive = 0, lastAwningShockLen = 0
+  /** What the ground round is still to be read for, one tile a step: read all at once it held the frame of a crash up for 13 ms (#2590). */
+  let unread: ActiveThreat[] = [], late = false
   const hasWasmFlow = (): boolean => !!(o.land.memory && o.land.nav_flow_clear && o.land.nav_flow_add_threat && o.land.nav_flow_build && o.land.nav_flow_sample && o.land.nav_flow_vec_ptr)
 
   const hasAwningAt = (cx: number, cz: number, baseY: number): number | null => {
@@ -76,20 +78,23 @@ export function createPedFlow(o: StreetOptions, graph: StreetWorldGraph, getCras
       if (lastFlowSig) {
         lastFlowSig = ''
         flowSpansActive = 0
+        unread = []; late = false
         o.land.nav_flow_clear?.()
       }
       return active
     }
     const sig = active.map((a) => `${Math.round(a.x / 8)},${Math.round(a.z / 8)},${Math.round(a.radius / 8)}`).join('|')
     const wantRefresh = sig !== lastFlowSig || (t - lastFlowRefresh >= 1.0 && flowSpansActive === 0)
-    if (hasWasmFlow() && wantRefresh) {
+    if (!hasWasmFlow()) return active
+    if (wantRefresh) unread = o.land.nav_bake_area ? active.slice() : []
+    for (let read = false; unread.length && !read;) if (o.land.nav_bake_area!(unread[0].x, unread[0].z, 2, 1) > 0) read = late = true; else unread.shift()
+    // (The ways out are laid over what is read by now, and once more when the rest of it is.)
+    if (wantRefresh || (late && !unread.length)) {
+      late = false
       lastFlowSig = sig
       lastFlowRefresh = t
       o.land.nav_flow_clear!()
-      for (const th of active) {
-        o.land.nav_bake_area?.(th.x, th.z, 2, 12)
-        o.land.nav_flow_add_threat!(th.x, th.y, th.z, th.radius)
-      }
+      for (const th of active) o.land.nav_flow_add_threat!(th.x, th.y, th.z, th.radius)
       flowSpansActive = o.land.nav_flow_build!()
     }
     return active
@@ -119,7 +124,7 @@ export function createPedFlow(o: StreetOptions, graph: StreetWorldGraph, getCras
 
   function reset() {
     awningCache.clear()
-    lastFlowSig = ''; lastFlowRefresh = -99; flowSpansActive = 0
+    lastFlowSig = ''; lastFlowRefresh = -99; flowSpansActive = 0; unread = []; late = false
     lastAwningShockLen = o.shocks.filter((s) => s.kind !== 'gunshot').length
   }
 

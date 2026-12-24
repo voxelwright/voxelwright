@@ -5,11 +5,16 @@
 // cost as much a frame as at 55 and took what the shorter frame had. Each is brought up to date at least `EVERY_MS` apart, and
 // where there is a choice not in the same frame as the other, so that no frame pays for both. The street's traffic and its
 // walkers take turns the same way (kits/open-world/street/between-steps.ts). At 72 frames a second and
-// under that is every frame, as before. The fog's volume lies along the view, so a frame that turns the view makes it anew too.
+// under that is every frame, as before. Frames that come late at a quicker pace go on taking turns: one that paid for both was
+// late in its turn, and so was the next, for as long as a crash gave them more to do. The fog's volume lies along the view, so a frame that turns the view makes it anew too.
 // Import-free. Strictly erasable TypeScript (Node strips the types).
 
 /** The least time between two refreshes of one volume, ms: a frame of 60 or 72 a second always has its turn. */
 export const EVERY_MS = 13
+/** Long frames for this long are the pace, and fewer than that between short ones came late, ms. */
+const LATE_MS = 500
+/** Nothing waits longer than this for the other's turn, ms. */
+const WAITS_MS = 50
 
 export interface Turns {
   /** Whether it is the first one's turn in this frame, and whether the second's. */
@@ -21,29 +26,68 @@ export interface Turns {
 
 /** For two pieces of work: over 72 frames a second no frame does both. */
 export function createTurns(): Turns {
-  let first = true, second = true, sinceFirst = 0, sinceSecond = 0
+  let first = true, second = true, sinceFirst = 0, sinceSecond = 0, short = 0, late = 0, quick = false
   return {
     get first() { return first },
     get second() { return second },
     next(dtMs: number) {
       const dt = dtMs > 0 && Number.isFinite(dtMs) ? dtMs : EVERY_MS
       sinceFirst += dt; sinceSecond += dt
+      if (dt < EVERY_MS) { late = 0; if (++short > 1) quick = true } else { short = 0; late += dt; if (late > LATE_MS) quick = false }
       first = sinceFirst >= EVERY_MS
-      // (Its turn has come and the first one's too: the next frame, unless that is long after.)
-      second = dt >= EVERY_MS || (sinceSecond >= EVERY_MS && !(first && sinceSecond < 2 * EVERY_MS))
+      second = sinceSecond >= EVERY_MS
+      // (The turn of both has come: it goes to the one that waits longer.)
+      if (first && second && (quick || dt < EVERY_MS)) {
+        first = sinceFirst >= sinceSecond || sinceFirst > WAITS_MS
+        second = sinceSecond > sinceFirst || sinceSecond > WAITS_MS
+      }
       if (first) sinceFirst = 0
       if (second) sinceSecond = 0
     },
   }
 }
 
-const drawn = createTurns()
+/** A frame that takes more of its time than this has none over. */
+const FULL = 0.8
+/** Work that may wait waits for this many frames in a row. */
+const WAITS_FRAMES = 2
+export interface Spare {
+  /** This frame has no time over for work that may as well be done in the next: a slice of a shop, or of a clip that is lent (slices.ts). */
+  readonly none: boolean
+  /** A frame begins `dtMs` after the last one, which had the page's thread for `spentMs`. */
+  next(dtMs: number, spentMs: number): void
+}
+/** Told by the frame before: a crash gives a run of frames more to do, and what may wait made some of them late. */
+export function createSpare(): Spare {
+  let none = false, waited = 0, pace = 0
+  return {
+    get none() { return none },
+    next(dtMs: number, spentMs: number) {
+      // (The pace is what the short frames keep: a late one is not a slower pace.)
+      if (dtMs > 0 && Number.isFinite(dtMs)) pace = pace ? pace + (dtMs - pace) * (dtMs < pace ? 0.3 : 0.02) : dtMs
+      none = spentMs > FULL * pace && waited < WAITS_FRAMES
+      waited = none ? waited + 1 : 0
+    },
+  }
+}
+
+const drawn = createTurns(), spare = createSpare()
+let began = 0, spent = 0
+const ended = (): void => { spent = performance.now() - began }
 /** The page's own: the frame loop says when a drawn frame begins, and the scene and the fog ask whether they bring their volumes up to date. */
 export const frameTurns = {
   /** Whether this frame brings the bounce light's volumes up to date, and whether the fog's. */
   get light(): boolean { return drawn.first },
   get fog(): boolean { return drawn.second },
-  next: drawn.next,
+  /** Whether this frame has no time over (`Spare`). */
+  get full(): boolean { return spare.none },
+  next(dtMs: number): void {
+    drawn.next(dtMs)
+    spare.next(dtMs, spent)
+    began = performance.now()
+    // (It is run as soon as the page's thread is let go of: at the end of this frame.)
+    queueMicrotask(ended)
+  },
 }
 
 /** A view as the page draws it: where the eye is (cells), its own axes and how wide it looks. */

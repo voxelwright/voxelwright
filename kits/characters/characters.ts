@@ -37,6 +37,7 @@ import { ghostPhase, IN_CAR } from '../../engine/page/ghost-look.ts'
 import { isTownEye, type Person } from '../../engine/page/people.ts'
 import type { DynamicShadows } from '../../engine/page/dynamic-shadows.ts'
 import { type VoxelGIPass } from '../../engine/page/gi.ts'
+import { frameTurns } from '../../engine/page/turns.ts'
 import { NAMED } from '../../engine/page/moves.ts'
 import { learnEmotes, type Emote } from '../../engine/page/emotes.ts'
 import { learnClips } from '../../engine/page/moves.ts'
@@ -2054,6 +2055,7 @@ export function createCharacterRenderer(
       const bones = playerAvatarId && playerAvatarId !== SF_PLAYER_SKIN && models.get(playerAvatarId)?.asset.bones
       if (!bones || bones.hips < 0 || bones.leftFoot < 0 || bones.rightFoot < 0) return
     }
+    if (frameTurns.full) return
     lastError = stepLoans({ models, player: playerAvatarId, donorSlugs: donorSlugs(), loading, failed: failedDonors, load, sliceMs: LEND_MS }) ?? lastError
   }
 
