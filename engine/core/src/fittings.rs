@@ -8,7 +8,7 @@
 
 use crate::hash::{self, FastMap};
 use crate::tree::Kind;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 /// Number of `i32` words per packed fitting record emitted by `fittings(x, z, size)` (#2647).
 pub const FITTING_STRIDE: usize = 16;
@@ -344,6 +344,106 @@ impl PlacedFitting {
     }
 }
 
+/// Local x along the wall, z out. Quantise the deterministic rotation once,
+/// then transform cell centres entirely in integers, including at city scale.
+pub(crate) struct Wall {
+    at: [i32; 3],
+    along: [i64; 2],
+    out: [i64; 2],
+}
+
+impl Wall {
+    const UNIT: i64 = 65536;
+
+    pub(crate) fn cell(&self, along2: i32, y: i32, out2: i32) -> [i32; 3] {
+        let coord = |axis: usize| {
+            let d = self.along[axis] * i64::from(along2) + self.out[axis] * i64::from(out2);
+            let pos = i64::from(self.at[axis * 2]) * (Self::UNIT / i64::from(POS_SCALE));
+            (pos + d / 2).div_euclid(Self::UNIT) as i32
+        };
+        [coord(0), self.at[1].div_euclid(POS_SCALE) + y, coord(1)]
+    }
+
+    pub(crate) fn toward(&self) -> [f32; 2] {
+        self.out.map(|v| v as f32 / Self::UNIT as f32)
+    }
+}
+
+impl PlacedFitting {
+    /// Conservative horizontal reach from the fixing line in cells.
+    pub(crate) fn reach(&self) -> i32 {
+        i32::from(self.size[0].max(0)) / 8 + i32::from(self.size[2].max(0)) / 4 + 3
+    }
+
+    pub(crate) fn wall(&self) -> Wall {
+        let (s, c) = crate::math::fast_sin_cos(f32::from(self.yaw16) * (core::f32::consts::TAU / YAW_TURN as f32));
+        let [s, c] = [s, c].map(|v| (v * Wall::UNIT as f32).round() as i64);
+        Wall {
+            at: self.pos32,
+            along: if self.mirrored { [-c, s] } else { [c, -s] },
+            out: [s, c],
+        }
+    }
+
+    /// Cells occupied by the standing proxy. Solver-only emitters and removal
+    /// must use the same footprint. A thin sign has only a moving shape.
+    pub fn proxy_cells(&self) -> Vec<[i32; 3]> {
+        if self.proxy == Proxy::None { Vec::new() } else { self.body_cells() }
+    }
+
+    pub(crate) fn body_cells(&self) -> Vec<[i32; 3]> {
+        let wall = self.wall();
+        let [w, h, d] = self.size.map(|q| ((i32::from(q) + 3) / 4).max(1));
+        let mut cells = Vec::new();
+        // Bound both enumeration and the rotated dense body grid for malformed records.
+        if (w + d + 2) as i64 * i64::from(w + d + 2) * i64::from(h) > 2_000_000 {
+            return cells;
+        }
+        let mut put = |a, y, o| cells.push(wall.cell(2 * a + 1 - w, y, 2 * o + 1));
+        match self.sort {
+            Sort::Awning => {
+                // The one-cell soffit is inset at both sides and the front, above the hem.
+                for x in 1..w - 1 {
+                    for z in 0..d - 1 { put(x, 1 - h, z); }
+                }
+            }
+            Sort::FireEscape | Sort::Railing => {
+                let deck = if self.sort == Sort::FireEscape { -10.min(h) } else { -h };
+                for x in 0..w {
+                    put(x, -1, d - 1);
+                    for z in 0..d { put(x, deck, z); }
+                    if x % 4 == 0 || x == w - 1 {
+                        for y in deck..0 { put(x, y, d - 1); }
+                    }
+                }
+                if self.sort == Sort::FireEscape {
+                    for x in [0, w - 1] {
+                        for z in 0..d { put(x, -1, z); }
+                    }
+                    for step in 1..h {
+                        for z in d / 4..d - d / 4 { put(step * w / h, deck - step, z); }
+                    }
+                }
+            }
+            Sort::Bracket => {
+                for z in 0..d { put(0, -1, z); }
+                for y in -h..0 { put(0, y, 0); }
+            }
+            Sort::Fascia | Sort::Blade => {
+                for x in 0..w {
+                    for y in -h..0 {
+                        for z in 0..d { put(x, y, z); }
+                    }
+                }
+            }
+            Sort::Plant => {}
+        }
+        cells.sort_unstable_by_key(|&[x, y, z]| (y, z, x));
+        cells.dedup();
+        cells
+    }
+}
+
 /// Deterministic, non-zero fitting identifier from a building key and per-building ordinal.
 /// Stable across reloads and identical across native and Wasm builds.
 #[inline]
@@ -459,6 +559,9 @@ fn clamp_utf8(s: &str, max_bytes: usize) -> &str {
 /// In-memory fitting registry and reusable FFI query scratch buffers.
 #[derive(Default)]
 pub struct FittingsStore {
+    revision: u64,
+    /// Indices by X and maximum horizontal reach, built once for moving vehicles.
+    by_x: OnceCell<(Vec<usize>, i32)>,
     entries: Vec<PlacedFitting>,
     by_id: FastMap<u32, usize>,
     told: Vec<i32>,
@@ -471,15 +574,23 @@ impl FittingsStore {
     }
 
     /// Registers or replaces a fitting by its deterministic `id`. Returns `id`.
-    pub fn register(&mut self, fitting: PlacedFitting) -> u32 {
+    pub fn register(&mut self, mut fitting: PlacedFitting) -> u32 {
         let id = fitting.id;
         if let Some(&idx) = self.by_id.get(&id) {
+            // Generating an adjacent sector can emit the same record again.
+            if self.entries[idx].fallen {
+                fitting.fallen = true;
+                fitting.lit = false;
+            }
+            if self.entries[idx] == fitting { return id; }
             self.entries[idx] = fitting;
         } else {
             let idx = self.entries.len();
             self.entries.push(fitting);
             self.by_id.insert(id, idx);
         }
+        self.by_x.take();
+        self.revision = self.revision.wrapping_add(1);
         id
     }
 
@@ -489,6 +600,7 @@ impl FittingsStore {
             return false;
         };
         let last = self.entries.len() - 1;
+        self.by_x.take();
         self.entries.swap_remove(idx);
         if idx < last {
             let moved_id = self.entries[idx].id;
@@ -515,6 +627,7 @@ impl FittingsStore {
 
     /// Clears all registered fittings and query scratch buffers.
     pub fn clear(&mut self) {
+        self.by_x.take();
         self.entries.clear();
         self.by_id.clear();
         self.told.clear();
@@ -611,6 +724,45 @@ thread_local! {
     static STORE: RefCell<FittingsStore> = RefCell::new(FittingsStore::new());
 }
 
+/// An edit may predate a newly streamed fitting. Revisit it even if the ground hasn't changed.
+pub(crate) fn revision() -> Option<u64> {
+    STORE.with_borrow(|s| (!s.is_empty()).then_some(s.revision))
+}
+
+/// Keep ground queries outside the store borrow. Generating a sector can itself register fittings.
+pub(crate) fn standing(span: Option<[i32; 2]>, mut near: impl FnMut(&PlacedFitting) -> bool) -> Vec<PlacedFitting> {
+    let mut found = STORE.with_borrow(|s| {
+        let mut found = Vec::new();
+        let mut visit = |f: &PlacedFitting| {
+            if !f.fallen && f.sort != Sort::Plant && near(f) { found.push(f.clone()); }
+        };
+        if let Some([lo, hi]) = span {
+            let (indices, reach) = s.by_x.get_or_init(|| {
+                let mut indices: Vec<_> = (0..s.len()).collect();
+                indices.sort_unstable_by_key(|&i| s.entries[i].pos32[0]);
+                (indices, s.entries.iter().map(PlacedFitting::reach).max().unwrap_or(0))
+            });
+            let start = |x| indices.partition_point(|&i| s.entries[i].pos32[0].div_euclid(POS_SCALE) < x);
+            for &i in &indices[start(lo.saturating_sub(*reach))..start(hi.saturating_add(*reach))] {
+                visit(&s.entries[i]);
+            }
+        } else {
+            s.entries.iter().for_each(visit);
+        }
+        found
+    });
+    found.sort_unstable_by_key(|f| f.id);
+    found
+}
+
+pub(crate) fn mark_fallen(id: u32) -> bool {
+    STORE.with_borrow_mut(|s| {
+        let Some(&idx) = s.by_id.get(&id) else { return false };
+        s.entries[idx].lit = false;
+        !std::mem::replace(&mut s.entries[idx].fallen, true)
+    })
+}
+
 /// Registers (or replaces by ID) a placed fitting in the thread-local registry.
 pub fn register(fitting: PlacedFitting) -> u32 {
     STORE.with_borrow_mut(|s| s.register(fitting))
@@ -629,7 +781,29 @@ pub fn clear() {
 /// Queries the thread-local registry over `[x, x + size) × [z, z + size)` cells and packs
 /// results for `fittings_told()` / `fittings_text()`. Returns the fitting count.
 pub fn tell(x: i32, z: i32, size: i32) -> usize {
-    STORE.with_borrow_mut(|s| s.tell(x, z, size))
+    let n = STORE.with_borrow_mut(|s| s.tell(x, z, size));
+    if n == 0 { return 0; }
+    // Drawing cores replay confirmed edits without advancing bodies. Reflect
+    // anchor loss in the query only: the solver must still emit BORN/FELLED.
+    crate::ffi::instance((), |i| {
+        let Some(b) = &mut i.bodies else { return };
+        if b.ground.edit_gen == 0 { return; }
+        let edited = STORE.with_borrow(|s| {
+            s.told.chunks_exact(FITTING_STRIDE).enumerate().filter_map(|(i, w)| {
+                let f = s.get(w[0] as u32)?;
+                (!f.fallen && f.sort != Sort::Plant && f.anchor_edited(&b.ground)).then(|| (i, f.clone()))
+            }).collect::<Vec<_>>()
+        });
+        for (index, f) in edited {
+            if f.unsupported(&mut b.ground) {
+                STORE.with_borrow_mut(|s| {
+                    let flags = &mut s.told[index * FITTING_STRIDE + 1];
+                    *flags = (*flags & !(i32::from(FLAG_LIT) << 24)) | (i32::from(FLAG_FALLEN) << 24);
+                });
+            }
+        }
+    });
+    n
 }
 
 /// Pointer to packed `i32` fitting records (`FITTING_STRIDE = 16` words each).
