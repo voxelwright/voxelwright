@@ -379,6 +379,9 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
     setBudgetTier('ultra')
     const deskUltraRange = scaleRangeFor('tsr', 'ultra', false, false)
     assert.equal(deskUltraRange.min, 0.85, `desktop ultra enforces crisp 0.85 min scale (got ${deskUltraRange.min})`)
+    assert.equal(deskUltraRange.fastMin, 0.7, `desktop ultra may go to 0.7 under a fast limit (got ${deskUltraRange.fastMin})`)
+    assert.equal(phoneUltraRange.fastMin, undefined, 'a phone has no lower floor for a fast limit')
+    assert.equal(scaleRangeFor('off', 'ultra', false, false).fastMin, undefined, 'nor a picture no upscaler rebuilds')
     setBudgetTier('desktop')
 
     const phoneSpec = qualitySpecFor('ultra', true)
@@ -1291,6 +1294,38 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
   assert.equal(a.scales[2399], 1.0)
   assert.equal(a.sheds[2399], 0, `crisp-first heavy: cleanly recovers to shed=0 (got ${a.sheds[2399]})`)
   console.log(`res-governor #1598 heavy: shed all passes at 1.00x then clamped to ${Math.min(...a.scales)}, recovered 1.00x first then shed=0`)
+}
+
+// 32b (#2590). A fast frame (82 on a 165 Hz display) has a lower floor of its own (`fastMin`), and the resolution goes
+//     to it before a step is shed whose loss is plainly seen; those come back before the resolution does. The same
+//     range at 55 keeps its floor and the order above.
+{
+  const ULTRA = { min: 0.85, driveMin: 0.85, max: 1.0, quality: 0.85, fastMin: 0.7 }
+  const R165 = 1000 / 165, SEEN = QUALITY_STEPS.indexOf('restirOff')
+  // Clay St at the wheel (#2590): 4.2 ms and 11 ms by the pixels; a step saves a tenth of a millisecond until the lights go.
+  const drive = (i, s, shed) => ({ ms: 4.2 + (i < 1500 ? 11 : 5) * s * s - 0.1 * Math.min(shed, SEEN) - 0.8 * Math.max(0, shed - SEEN), scaled: (i < 1500 ? 11 : 5) * s * s })
+  const at = (refreshes, range = ULTRA) => play({ frames: 3000, gpu: drive, range, start: 1.0, budget: refreshes * R165, refresh: R165, config: { shedFirst: true } })
+  const fast = at(2), order = fast.scales.findIndex((s) => s < 0.85 - 1e-6)
+  assert.ok(order > 0 && fast.scales[order] >= 0.7 - 1e-6, `fast frame: the resolution goes under 0.85 and no lower than 0.7 (${Math.min(...fast.scales)})`)
+  assert.ok(Math.max(...fast.sheds.slice(0, 1500)) <= SEEN, `fast frame: no step that is plainly seen is shed while the resolution can go (${Math.max(...fast.sheds.slice(0, 1500))} of ${SEEN})`)
+  assert.equal(shareOf(fast.costs, 400, 1500, (c) => c > 2 * R165), 0, 'fast frame: and 82 holds')
+  assert.equal(fast.scales[2999], 1, `fast frame: the resolution is back when the load has gone (${fast.scales[2999]})`)
+  const slow = at(3), wide = at(2, { ...ULTRA, fastMin: undefined })
+  assert.ok(Math.min(...slow.scales) >= 0.85 - 1e-6, `at 55 the floor stays (${Math.min(...slow.scales)})`)
+  assert.ok(Math.max(...wide.sheds.slice(0, 1500)) > SEEN, `fast frame control: without the lower floor the lights go (${Math.max(...wide.sheds.slice(0, 1500))})`)
+  // A dearer view yet: at the floor the seen steps go too, and are the first to come back.
+  const dear = play({ frames: 3000, gpu: (i, s, shed) => { const d = drive(i, s, shed); return i < 1500 ? { ms: d.ms + 3, scaled: d.scaled } : d }, range: ULTRA, start: 1.0, budget: 2 * R165, refresh: R165, config: { shedFirst: true } })
+  const seen = dear.sheds.findIndex((n) => n > SEEN), back = dear.sheds.findIndex((n, i) => i > 1500 && n <= SEEN), up = dear.scales.findIndex((s, i) => i > 1500 && s > 0.7 + 1e-6)
+  assert.ok(seen > 0 && dear.scales[seen] <= 0.7 + 1e-6, `fast frame: the seen steps go at the floor alone (scale ${dear.scales[seen]})`)
+  assert.ok(back > 0 && up >= back, `fast frame: and come back before the resolution (steps at ${back}, resolution at ${up})`)
+  // A limit taken off: the picture is brought up to the ordinary floor at once.
+  const g = createGovernor(ULTRA)
+  g.setRole('drive')
+  for (let i = 0; i < 600; i++) { g.sample(g.scale, 16 * g.scale ** 2, 5, 5 + 16 * g.scale ** 2); g.frame({ budgetMs: 2 * R165, intervalMs: 2 * R165, workCpuMs: 4, refreshMs: R165 }) }
+  assert.ok(g.scale < 0.85 && g.floor === 0.7, `fast frame: under the limit the scale is ${g.scale}`)
+  g.frame({ budgetMs: 3 * R165, intervalMs: 3 * R165, workCpuMs: 4, refreshMs: R165 })
+  assert.ok(g.scale >= 0.85 && g.floor === 0.85, `fast frame: the limit gone, the floor is back at once (${g.scale})`)
+  console.log(`res-governor #2590 fast frame: ${Math.min(...fast.scales.slice(0, 1500))}x with ${Math.max(...fast.sheds.slice(0, 1500))} steps shed at 82 (${Math.min(...wide.scales.slice(0, 1500))}x with ${Math.max(...wide.sheds.slice(0, 1500))} without the lower floor); ${Math.min(...slow.scales)}x at 55`)
 }
 
 // 33. `stepMask` skips no-op steps (`med` tier `0b0011000` and `min` tier `0`).

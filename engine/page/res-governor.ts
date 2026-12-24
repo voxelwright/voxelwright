@@ -116,6 +116,8 @@ export const QUALITY_STEPS = [
   'coarseDetail',
 ] as const
 export type QualityStep = (typeof QUALITY_STEPS)[number]
+/** The first step whose loss is plainly seen (the lights' and the bounced light's own): where a fast frame has a lower floor, the resolution goes to it before these do. */
+const FIRST_SEEN = QUALITY_STEPS.indexOf('restirOff')
 
 export type PinReason = 'manual-scale' | 'saved-scale' | 'query-scale' | 'dynamic-off' | 'podium' | 'external'
 
@@ -126,6 +128,11 @@ export interface GovernorRange {
    * Performance's (`drive`) floor when it is below `min` (#704). Unset: `min`.
    */
   readonly driveMin?: number
+  /**
+   * The floor (`drive`) while the frame asked for is `FAST_FRAME_MS` or shorter (72 fps and up, #2590): what such a rate
+   * costs in pixels. Never above the ordinary floor. Unset: the ordinary floor holds at every rate.
+   */
+  readonly fastMin?: number
   /**
    * Emergency lower scale bound unlocked only in `drive` role after every active quality step is shed and GPU time
    * remains severely over budget (`emergencyRatio` / `emergencyFloorMs` for `emergencyDwellMs`) (#1704). Unset: crisp floor is hard.
@@ -454,6 +461,8 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
  * this share of a refresh: 25 ms from 120 Hz is 4.1 refreshes of 165 Hz and takes 4 (24.2 ms), not 5.
  */
 export const REFRESH_SLACK = 0.15
+/** A frame this short or shorter is a fast one, for which the range may have a lower floor (`GovernorRange.fastMin`): 72 fps. */
+export const FAST_FRAME_MS = 14
 
 export function createGovernor(range: GovernorRange, config: Partial<GovernorConfig> = {}): Governor {
   const c: GovernorConfig = { ...GOVERNOR_DEFAULTS, ...config }
@@ -464,7 +473,12 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   let pinnedReason: PinReason | null = null
   let emergencyActive = false, emergencyRunMs = 0, emergencyCalmMs = 0, emergencyRetryMs = c.emergencyProbeMs, sinceEmergencyExitMs = 1e9
   const ceiling = () => (wantRole === 'guard' ? Math.min(r.max, r.quality) : r.max)
-  const crispFloor = () => (wantRole === 'drive' ? Math.min(r.min, r.driveMin ?? r.min) : r.min)
+  // Whether the frame asked for is a fast one (`FAST_FRAME_MS`): the mode's own frame, not the lock given in its place.
+  let fast = false
+  const ownFloor = () => (wantRole === 'drive' ? Math.min(r.min, r.driveMin ?? r.min) : r.min)
+  const crispFloor = () => (fast && wantRole === 'drive' && r.fastMin !== undefined && Number.isFinite(r.fastMin) ? Math.min(ownFloor(), Math.max(0.25, r.fastMin)) : ownFloor())
+  /** Whether the resolution goes before the steps that are plainly seen do, and comes back after them (`FIRST_SEEN`). */
+  const pixelsFirst = () => crispFloor() < ownFloor() - 1e-6
   const emergencyFloor = () => (r.emergencyMin !== undefined && Number.isFinite(r.emergencyMin) ? Math.min(crispFloor(), Math.max(0.25, r.emergencyMin)) : crispFloor())
   const hasEmergencyEscape = () => wantRole === 'drive' && emergencyFloor() < crispFloor() - 1e-6
   const floor = () => (emergencyActive && wantRole === 'drive' ? emergencyFloor() : crispFloor())
@@ -975,7 +989,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     if (c.shedFirst) {
       // Crisp Resolution First (#1598): shed active optional render passes FIRST before scaling resolution down,
       // and when GPU headroom returns, restore resolution back to ceiling FIRST before restoring shed passes.
-      if (hasMoreSteps(shed) && (panic || overAim)) {
+      const pixelsNow = pixelsFirst() && scale > floor() + 1e-6 && nextShed(shed) > FIRST_SEEN
+      if (hasMoreSteps(shed) && (panic || overAim) && !pixelsNow) {
         raiseRun = 0
         restoreRun = 0
         const urgent = panic || costAt(scale) > aim(budget) * c.panicRatio
@@ -997,7 +1012,8 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       }
       shedRun = 0
       const canFinishCeiling = scale < ceiling() - 1e-6 && w >= ceiling() - 1e-6 && costAt(ceiling()) <= aim(budget)
-      const wantsScaleRaise = scale < ceiling() - 1e-6 && (w > scale + c.deadband || canFinishCeiling)
+      const seenFirst = pixelsFirst() && activeShedIndex(shed) >= FIRST_SEEN
+      const wantsScaleRaise = !seenFirst && scale < ceiling() - 1e-6 && (w > scale + c.deadband || canFinishCeiling)
       if (panic) {
         panic = false
         changed = setScale(bound(Math.min(w, scale))) || changed
@@ -1017,7 +1033,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
 
       // Restore shed passes in reverse order once resolution is at ceiling (or cannot fit even one more quantum step)
       // and GPU headroom covers the estimated cost of restoring the pass.
-      const hasResolutionRoom = scale < ceiling() - 1e-6 && w > scale + c.quantum * 0.5
+      const hasResolutionRoom = !seenFirst && scale < ceiling() - 1e-6 && w > scale + c.quantum * 0.5
       if (hasShedSteps(shed) && measureIn === 0 && !wantsScaleRaise && !hasResolutionRoom && !overAim) {
         const idx = activeShedIndex(shed)
         const curCost = costAt(scale)
@@ -1347,6 +1363,11 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       }
     }
     lastRefresh = refresh; lastBudget = f.budgetMs
+    if (fast !== f.budgetMs <= FAST_FRAME_MS) {
+      // (The floor under a longer frame is the higher one: the picture is brought up to it at once.)
+      fast = !fast
+      scale = clamp(scale, floor(), ceiling())
+    }
     // Whole cost: readings that stop (a GPU whose frames the frame clock times every one of) leave a model that
     // says what the last one said for good. It is let go, and intervals steer until a reading comes. A lock is kept
     // (nothing says the floor got quicker): its visits ask the floor, on intervals until the readings are back.
