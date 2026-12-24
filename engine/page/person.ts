@@ -34,6 +34,7 @@ import { stepSpring } from './spring.ts'
 import { createSwim, SEA, type Swim } from './swim.ts'
 import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
 import { heldPushes } from '../rules/shoves.mjs'
+import { createStepRound } from './step-round.ts'
 import { createTraverse, isEnd, type Asks, type Columns, type Posed, type TakeName, type Takes } from './traverse.ts'
 
 function groundSpeed(previous: number, measured: number, dt: number): number {
@@ -54,6 +55,8 @@ const SETTLE = 10, SETTLE_MOST = 8
 const SPEED_OVER = 1 / 120 - 1e-6
 /** How fast feet change the body's speed along the ground (cells a second, a second): the motor's grip on dry ground. */
 const FOOTING = 1.5 * 98
+/** A leg takes a step of so many cells (`LEG`), up or down. What they go round at a run stands higher: a cell at one of these heights over the ground there. */
+const STRIDE = 3, ROUND_HIGH = [3.5, 7, 12] as const
 /** A push of this much or more (cells a second) makes the core's walker reel (`Bodies::kick`): speed handed back is told in lesser ones. */
 const REELS = 15, REELING = 0.35
 /** How far down a fall looks for ground (cells): over the tallest tower there is. Nothing at all that far down is land not yet known. */
@@ -412,7 +415,7 @@ export function person(o: {
   let backNow = 0
   const stands = standsBy(o.kind, o.clearWay), behindHead = footEye(stands)
   // Which way it faces (the core's heading: its front at cos, 0, sin), a jump still to ask, and its walk for the drawing.
-  let heading = 0, sentHeading: number | null = null, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
+  let heading = 0, sentHeading: number | null = null, sentGo = 0, sentSide = 0, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
   let crouching = false, crouchBlend = 0, weaponSpeed: number | null = null
   let downUntil = 0, lying = 0, wasDown = false, out = false
   let gettingUpAt = -1, struckAt = -1, struckForce = 0, struckSeq = 0, hasMoveInput = false
@@ -662,6 +665,16 @@ export function person(o: {
     for (let c = top; c > top - DEEPEST; c--) if (stands(p[0], c, p[2])) return true
     return false
   }
+  /** What a run meets, to go round it: what is no cell of the world, and cells that no leg steps over. */
+  const stepRound = createStepRound((x, z, dx, dz, up) => {
+    const foot = at![1] - com[1] - LEG + up, push = footPushOut?.(x, foot, z, 3.5, pushed)
+    // (Only what is before them: a thing beside them they run along.)
+    // (And a car is climbed over or got into: they are led round it only once it has stopped them.)
+    if (push && push[0] * dx + push[2] * dz < -0.3) return decks.at(x + dx * 3, foot + 3, z + dz * 3) ? NaN : Infinity
+    for (let across = -SIDE; across <= SIDE; across++) for (const high of ROUND_HIGH) if (stands(x - dz * across, foot + high, z + dx * across)) return Infinity
+    for (let step = STRIDE; step >= -STRIDE; step--) if (stands(x, foot + step - 0.5, z)) return up + step
+    return -Infinity
+  })
   /** Walks the body on by `dt` of its own time with no word from the core: to the speed it is asked for, stopped by what stands, by cars and people, up and down kerbs, and falling. */
   const walkOn = (dt: number, way: NonNullable<Ask['walk']>) => {
     if (!at || !carried || dt <= 0) return
@@ -1341,9 +1354,11 @@ export function person(o: {
         // One who flies rises with Space and sinks with C; a canopy only sinks (the air takes what is told to rise: a touch up as it opens).
         // In the sea it comes up with Space and dives with C.
         const rise = swim.wet && !isDown && !aloft ? (actions.held(o.input, 'jump') ? 1 : 0) - (actions.held(o.input, 'crouch') || held('ControlLeft') ? 1 : 0) : canopy ? (aloft ? -1 : 0.05) : can.fly > 0 ? (actions.held(o.input, 'jump') ? 1 : 0) - (actions.held(o.input, 'crouch') ? 1 : 0) : 0
-        // Round a door left open behind them, whichever way they face.
+        // Round something small in the way at a run (not by one who jumps: that is to go over it), and round a door left open behind them, whichever way they face.
         const ways: [number, number] = [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))]
-        const way = wayRound && at && long > 0.01 ? wayRound(at, ways) : ways, wants = Math.atan2(way[1], way[0])
+        const leaps = pressed > -Infinity || actions.held(o.input, 'jump')
+        const past = at && long > 0.01 && !leaps && !off && !canopy && !aloft && can.fly === 0 && !swim.wet && !posed && !tilted() ? stepRound(at, ways, Math.min(1, long) * can.pace, dt * scale, (feltAt[0] - rode[0]) * ways[0] + (feltAt[2] - rode[2]) * ways[1]) : ways
+        const way = wayRound && at && long > 0.01 ? wayRound(at, past) : past, wants = Math.atan2(way[1], way[0])
         // Running, it comes round to a new way as fast as its feet can push it there; turned back on itself it stops and goes.
         const fast = Math.hypot(feltAt[0] - rode[0], feltAt[2] - rode[2])
         // (Carried round a bend it turns with what carries it.)
@@ -1416,7 +1431,10 @@ export function person(o: {
         prevFootX = curFeet.at[0]; prevFootZ = curFeet.at[2]; hasPrevFoot = true
       }
       if (ask && curFeet && footPushOut && !posed && !flying() && !tilted()) {
-        const hit = footPushOut(curFeet.at[0], curFeet.at[1], curFeet.at[2], 3.5, footPushScratch)
+        let hit = footPushOut(curFeet.at[0], curFeet.at[1], curFeet.at[2], 3.5, footPushScratch)
+        // (What they run at is felt as far off as they need to stop: at a sprint they were 0.9 m into the side of a car, #2590.)
+        const nears = !hit && !off && pressed === -Infinity && !actions.held(o.input, 'jump')
+        if (nears) { const vx = feltAt[0] - rode[0], vz = feltAt[2] - rode[2], stops = Math.hypot(vx, vz) / (2 * FOOTING); hit = footPushOut(curFeet.at[0] + vx * stops, curFeet.at[1], curFeet.at[2] + vz * stops, 3.5, footPushScratch) }
         if (hit) {
           const sepX = hit[0], sepZ = hit[2], sepLen = Math.hypot(sepX, sepZ)
           if (sepLen > 1e-4) {
@@ -1431,7 +1449,7 @@ export function person(o: {
               ask.go = Math.max(-1, Math.min(1, wx * ch + wz * sh))
               ask.side = Math.max(-1, Math.min(1, -wx * sh + wz * ch))
             }
-            if (sepLen > 0.5) {
+            if (sepLen > 0.5 && !nears) {
               const pen = sepLen - 0.5
               const velOut = estFootVx * nx + estFootVz * nz
               // Heavily damped contact separation (`<= 12` cells/s total, `dv <= 8` cells/s): keeps leg friction
@@ -1476,16 +1494,19 @@ export function person(o: {
         dh -= Math.round(dh / (Math.PI * 2)) * Math.PI * 2
         headingChanged = sentHeading === null || Math.abs(dh) > 1e-3
       }
-      const moving = jet.on || carried !== null || long > 0.01 || headingChanged || pushedOut || (ask?.jump ?? false) || (ask?.rise ?? 0) !== 0
+      // (Let go of the keys, the legs still slow down over some tenths of a second. Told of that every quarter of one, the body
+      // ran on for as long, and then stopped in jerks.)
+      const slowing = ask !== null && (Math.abs(ask.go - sentGo) > 1e-3 || Math.abs(ask.side - sentSide) > 1e-3)
+      const moving = jet.on || carried !== null || long > 0.01 || headingChanged || slowing || pushedOut || (ask?.jump ?? false) || (ask?.rise ?? 0) !== 0
       if (ask && o.own) {
         // Its own core: asked for a step each frame while anything of it moves, and not again before it has answered.
         // A jump asked while the last step is still out waits for the next: taken as sent, it was lost.
         // The step is all the time since the last one asked (up to a tenth of a second), not this frame's alone (#367):
         // a frame that came while a step was out gave its time to nobody, and the body walked slower than its pace.
         owed = Math.min(owed + dt, 0.1)
-        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; if (headingChanged) o.wake(); askedTime = outSince = ownTime; askedFor(ask); o.send({ walk: ask, tick: owed * clock, ...(decks.some ? { cars: decks.words() } : {}) }); jump = false } owed = 0 }
+        if (!waiting) { if (moving || awake || since < 1) { waiting = true; sentHeading = ask.heading; sentGo = ask.go; sentSide = ask.side; if (headingChanged) o.wake(); askedTime = outSince = ownTime; askedFor(ask); o.send({ walk: ask, tick: owed * clock, ...(decks.some ? { cars: decks.words() } : {}) }); jump = false } owed = 0 }
         if (moving) since = 0
-      } else if (ask && (moving || since > 0.25)) { sentHeading = ask.heading; askedFor(ask); o.send({ walk: ask }); if (ask.jump) sent.jump = true; if (moving) o.wake(); since = 0; jump = false }
+      } else if (ask && (moving || since > 0.25)) { sentHeading = ask.heading; sentGo = ask.go; sentSide = ask.side; askedFor(ask); o.send({ walk: ask }); if (ask.jump) sent.jump = true; if (moving) o.wake(); since = 0; jump = false }
       if (at) {
         const f = feet()!, was = shown.at, by = drawOn(dt)
         for (let a = 0; a < 3; a++) f.at[a] += by[a]

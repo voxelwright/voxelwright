@@ -1263,6 +1263,40 @@ test('the loader waits for one march variant of the light it opens in, and that 
   assert.ok([...st.shadePipelines.pending()].length >= 4)
 })
 
+test('a night that begins after the shaders were asked for by day still has its lamps when the loader goes (#2591)', async () => {
+  const gate = Promise.withResolvers(), device = makeMockDevice({ asyncGate: (desc) => (desc.label.startsWith('march ') ? gate.promise : null) })
+  const st = nightShadeSession({ device, day: 1, visPipelines: new PipelineVariants(), drawnShadePipelines: new Set(), secondaryWarmStarted: true, deferMirrors: false, maps: true, coldShadeToken: 0, coldShadeDraws: 0 })
+  initPipelineRegistry(device, { mode: 'play', maxConcurrentCompiles: 64, maxHeavyCompiles: 64, upgrades: true })
+  const boot = shadeVariant(st, { mirrors: true, useGtao: true, useSplitRefl: true })
+  st.initMirrors = { ...boot, key: shadeKeyOf(boot), pipeline: { label: 'boot march' } }
+  st.shadePipelines.set(st.initMirrors.key, st.initMirrors)
+  warmActiveShadeVariants(st)
+  assert.equal([...st.shadePipelines.pending()].length, 0, 'by day nothing is waited for')
+  // The sky comes on (a start with its own hour, a world joined at night) and a hidden frame asks for the whole night.
+  st.day = 0
+  st.localLights.count = 48
+  const full = shadeVariant(st, { mirrors: true, night: true, occ: true, useCluster: true, useGtao: true, useSplitRefl: true, useGi: true, useRestir: true })
+  assert.equal(selectShade(st, full, false, false, false, false).pipeline.label, 'boot march')
+  assert.equal([...st.shadePipelines.pending()].length, 1, 'the lamps are waited for, bounce and ReSTIR are not')
+  gate.resolve()
+  await Promise.all(st.shadePipelines.pending())
+  const lamps = shadeVariant(st, { mirrors: true, night: true, occ: true, useCluster: true, useGtao: true, useSplitRefl: true })
+  assert.ok(st.shadePipelines.has(shadeKeyOf(lamps)), 'and they are there when the wait ends')
+})
+
+test('the march is lit for the opening the address or the realm asks for, before its shaders are asked for (#2591)', async () => {
+  const { lightOpening } = await import('../page/main/atmosphere.ts')
+  const opened = (address, own) => {
+    const march = { rain: 0, light(sun, day) { this.day = day } }
+    lightOpening(march, new URLSearchParams(address), own)
+    return march
+  }
+  assert.ok(opened('hour=18.4&rain=0.7').day < 0.01 && opened('hour=18.4&rain=0.7').rain === 0.7, 'a wet dusk')
+  assert.equal(opened('').day, 1, 'no hour: the day it always was')
+  assert.ok(opened('', { hour: 22, rain: 1 }).day === 0 && opened('', { hour: 22, rain: 1 }).rain === 1, "the realm's own night")
+  assert.equal(opened('hour=12', { hour: 22 }).day, 1, 'the address wins')
+})
+
 test('night fallback warmup respects disabled features and tier changes (#2017)', async () => {
   for (const change of [{ giOn: false }, { fastShadeOn: true }, { splitReflOn: false },
     { mirrorsEnabled: false }, { clusterExpected: false }]) {

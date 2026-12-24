@@ -10,7 +10,7 @@ import { patrolPulseMask } from '../../../../../engine/page/hero-constants.ts'
 import { HERO_ALL_PARTS } from '../../../../../engine/page/hero-limits.mjs'
 import { huskStreet, type HuskStreetPass } from '../../../../../engine/page/husk-car.ts'
 import { furniture, furnitureView } from '../../../../../engine/page/street-furniture.ts'
-import { lightBudgetFor, setLightBudget } from '../../../../../engine/page/light-budget.ts'
+import { lampsWantRestir, lightBudgetFor, setLightBudget } from '../../../../../engine/page/light-budget.ts'
 import {
   COUNT,
   DEFAULT_SKY_EXPOSURE,
@@ -767,7 +767,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       updateLocalLights(v, lampPhases)
       const restirOverride = getRestirOverride()
       const restirWanted = restirOverride ?? (giWanted && activeSpec.restir)
-      const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && lit.restir && !off.has('restir') && !isDebugOrPlain)
+      const restirActive = Boolean(!podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && (restirOverride || lampsWantRestir(march.localLights.clusterCount, march.day, march.direct, march.roofed, state.lastRestirActive)) && lit.restir && !off.has('restir') && !isDebugOrPlain)
       if (!restirActive) state.restirNeedsReset = true
       if (clusterActive && (march.localLights.clusterCount > 0 || state.clusterHadLights)) {
         march.localLights.dispatchCluster(

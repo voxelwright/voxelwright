@@ -62,6 +62,7 @@ import type { GpuSmokeGrid } from '../../../../../engine/page/smoke-grid.ts'
 import type { GpuSdfSculpt } from '../../../../../engine/page/sdf-sculpt.ts'
 import type { Wheels } from '../../../../../engine/page/wheels.ts'
 import { SIDE, type World } from '../../../../../engine/page/world.ts'
+import { lightOpening } from '../../../../../engine/page/main/atmosphere.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 import { fetchStored } from '../../../../../engine/page/stored.ts'
 import { carsPackFetch } from '../../../../../engine/page/pack.ts'
@@ -487,6 +488,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     detailedRain: effects.roadSurface === 'full',
   }).then((m) => {
     marchRef = m
+    lightOpening(m, query)
     loading.step('engine')
     return m
   })
@@ -600,7 +602,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     eagerAll ? Promise.all([marchPromise, import('../../../../../engine/page/crumbs.ts')]).then(([m, { crumbs }]) => crumbs(device, gpu.sceneFormat, { ...deferPass, localLights: m.localLights.buffer })) : Promise.resolve<Crumbs | null>(null),
     eagerAll ? import('../../../../../engine/page/puffs.ts').then(({ puffs }) => puffs(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Puffs | null>(null),
     eagerAll ? import('../../../../../engine/page/water.ts').then(({ flowing }) => flowing(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Flowing | null>(null),
-    eagerAll ? import('../../../../../engine/page/under.ts').then(({ under }) => under(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Under | null>(null),
+    eagerAll ? Promise.all([marchPromise, import('../../../../../engine/page/under.ts')]).then(([m, { under }]) => under(device, gpu.sceneFormat, { ...deferPass, world: () => ({ globals: m.globals, sunMap: m.sun.all }) })) : Promise.resolve<Under | null>(null),
     eagerAll ? import('../../../../../engine/page/tracks.ts').then(({ tracks }) => tracks(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Tracks | null>(null),
     releasedPromise,
     eagerCluster && clusterLightsEnabled

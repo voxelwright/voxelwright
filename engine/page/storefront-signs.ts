@@ -16,6 +16,7 @@ import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings, SKY_IRRADIANCE_WGSL, SURFAC
 import { AIR, FOG, GLOBALS, LIGHT, NOISE, SHADOWS, sunlitText, type Marcher, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { CABINET_PARTS, CABINET_SHADING, cabinetParts, type Cabinet } from './cabinet-signs.ts'
 import { signLight } from './sign-light.ts'
+import { shopLight } from './shop-light.ts'
 import { signPainter, type SignPainter } from './sign-paint.ts'
 import { GLOBALS_BYTES, SHADE_EXTRA_BYTES } from './march/config.ts'
 import { createRenderPipelineAsync, warmupBuffer, warmupPass, warmupTexture, type WarmDraw } from './pipeline-registry.ts'
@@ -657,6 +658,7 @@ export async function createStorefrontSigns(
     },
     clear() {
       signLight.drop(self)
+      shopLight.drop(self)
       slotOf.clear()
       slotOwner.fill(null)
       for (let i = 0; i < maxSigns; i++) freeSlot(i)
@@ -686,6 +688,7 @@ export async function createStorefrontSigns(
       originZ = joinery?.originZ ?? 0
       panelCount = (joinery?.data.length ?? 0) / FLOATS_PER_INST
       panels = joinery
+      if (march) shopLight.show(self, panels)
       const capped = specs.length > maxSigns ? specs.slice(0, maxSigns) : specs
       wanted.clear()
       for (let i = 0; i < capped.length; i++) wanted.add(capped[i].id)

@@ -880,10 +880,21 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   const bootSunRender = !bootSunCompute && !st.podiumBoot
   const initUseSplitRefl = defaultSplitRefl(st, true)
 
+  // A night opening waits for the variant with the lamps (`shadeCanWait`), as slow to make as the boot one: made beside it, not
+  // after it (#2591). Nothing here waits for it.
+  const lampsAhead = st.eagerNight && !st.oneForm && st.bootMirrorsOnly && !st.isPhone && !st.fastShadeOn && opensOnStandIns(st.device)
+  let lamps: { key: string; made: Promise<CompiledShade> } | null = null
+
   // Start each pipeline concurrently with `getCompilationInfo()` (`withShader`) inside one Promise.all so
   // critical passes never stall on a serial IPC round-trip before Dawn/Metal begins compiling.
   const __marcher1 = await Promise.all([
     withShader(st.device, 'march-shade', shadeCode(st.world, shadeDepsFor(st, st.canF16), st.canF16, false, st.canGroundTrails), async (mod) => {
+      if (lampsAhead) {
+        const s = shadeVariant(st, { mirrors: true, night: true, occ: !!st.giOn, useCluster: st.hasCompute, useGtao: initUseGtao, useSplitRefl: initUseSplitRefl })
+        lamps = { key: shadeKeyOf(s), made: shadingAs(st, mod, s) }
+        // (Its failure is told by the variant's entry below.)
+        lamps.made.catch(() => {})
+      }
       const [[mirrorsPipe, plainPipe], under] = await Promise.all([
         shading(st, mod, !st.bootMirrors, initUseGtao, initUseSplitRefl, st.bootMirrorsOnly, st.oneForm && st.eagerNight),
         dive ? shadingAs(st, mod, shadeVariant(st, { mirrors: false, isUnder: true })).catch(diveFailed) : null,
@@ -940,6 +951,8 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   st.initGtao = __marcher1[9]
   st.initVoxelizer = __marcher1[10]
   installShadePair(st, shadeInit.mirrorsPipe, shadeInit.plainPipe)
+  const ahead = lamps as { key: string; made: Promise<CompiledShade> } | null
+  if (ahead) st.shadePipelines.warm(ahead.key, 'march-shade', () => ahead.made)
   const plainKey = visKeyOf(st, false, false, false)
   const mirrorsKey = visKeyOf(st, true, st.oneForm, false)
   if (visInit.plain) st.visPipelines.set(plainKey, visInit.plain)

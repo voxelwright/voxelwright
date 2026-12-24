@@ -10,6 +10,7 @@ import { STYLE_C } from '../../../engine/page/style.ts'
 import { roomOf, shopJoinerySteps } from '../../../engine/page/shop-joinery.ts'
 import { workOnHouses } from '../../../engine/page/house-joinery.ts'
 import { goOnFor } from '../../../engine/page/slices.ts'
+import { frameTurns } from '../../../engine/page/turns.ts'
 import type { Marcher, OverlayTemporal, View } from '../../../engine/page/march.ts'
 import { NAMED } from '../../../engine/page/moves.ts'
 import { neighborhoodPropKit, SITTER_OUT, type PropAsset, type PropKit, type PropSolid } from '../../../engine/page/neighborhood-props.ts'
@@ -1837,7 +1838,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       // (While the world arrives nobody plays: what has to stand before it is shown is put up sooner.)
       const left = () => heldAt ? Math.max(ARRIVING_MS, until - performance.now()) : until - performance.now()
       building ??= refreshAround(x, z)
-      if (goOn(left()) && frontsDue.length) { building = setOutDue(); goOn(Math.max(0, left())) }
+      if ((heldAt || !frameTurns.full) && goOn(left()) && frontsDue.length) { building = setOutDue(); goOn(Math.max(0, left())) }
       workOnHouses(o.land)
       if (breakage) {
         // By the world's clock, which stands still in a menu and runs slow in slow motion.

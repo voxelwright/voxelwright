@@ -134,6 +134,9 @@ const unrotate = (q: readonly number[], x: number, y: number, z: number, out: V3
   return out
 }
 
+const length = (v: V3): number => Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+const length4 = (q: Quat): number => Math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
+const within = (a: V3, b: V3, far: number): boolean => { const x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2]; return x * x + y * y + z * z < far * far }
 const partsOf = new WeakMap<PropAsset, readonly PropPart[]>()
 
 /**
@@ -548,7 +551,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
     push(b, rx, ry, rz, n, j)
     if (into) push(into, sx, sy, sz, n, -j)
     for (let a = 0; a < 3; a++) slideWay[a] = -(v[a] + n[a] * closing)
-    const slides = Math.hypot(...slideWay)
+    const slides = length(slideWay)
     if (slides > 1e-3) {
       for (let a = 0; a < 3; a++) slideWay[a] /= slides
       const f = Math.min(rub * j, slides / (yielding(b, rx, ry, rz, slideWay) + (into ? yielding(into, sx, sy, sz, slideWay) : 0)))
@@ -558,6 +561,8 @@ export function createPropBreakage(o: PropBreakageOptions) {
     return j
   }
 
+  /** What a loose part is near in this step. */
+  const close: Car[] = [], around: Loose[] = []
   const stepLoose = (b: Loose, cars: readonly Car[], h: number) => {
     const pad = b.part.cell / 2
     if (b.asleep) {
@@ -582,10 +587,11 @@ export function createPropBreakage(o: PropBreakageOptions) {
     let sunk = 0, deepest = 0, leaning = 0, held = false, room = 0, against: Loose | null = null as Loose | null
     const out: V3 = [0, 0, 0], apart: V3 = [0, 0, 0], { points, reach } = b.part
     // (It is moved only after the last round: what lies round it, and the ground under each point, hold for all three.)
-    const close = cars.filter(car => Math.hypot(car.pos[0] - b.pos[0], car.pos[1] - b.pos[1], car.pos[2] - b.pos[2]) < car.reach * 1.8 + reach)
-    const around = loose.filter(near => near !== b && Math.hypot(near.pos[0] - b.pos[0], near.pos[1] - b.pos[1], near.pos[2] - b.pos[2]) < near.part.reach + reach + 1
+    close.length = around.length = 0
+    for (const car of cars) if (within(car.pos, b.pos, car.reach * 1.8 + reach)) close.push(car)
+    for (const near of loose) if (near !== b && within(near.pos, b.pos, near.part.reach + reach + 1)
       // (The canopy is a cone, and its box is not: a cup would lie on air.)
-      && !((b.part.kind === 'cup' && near.part.kind === 'parasol') || (near.part.kind === 'cup' && b.part.kind === 'parasol')))
+      && !((b.part.kind === 'cup' && near.part.kind === 'parasol') || (near.part.kind === 'cup' && b.part.kind === 'parasol'))) around.push(near)
     for (let round = 0; round < 3; round++) for (let i = 0; i < points.length; i++) {
       rotate(b.rot, points[i][0], points[i][1], points[i][2], r)
       const rx = r[0], ry = r[1], rz = r[2]
@@ -614,7 +620,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
         const n: V3 = [...touch.n]
         const j = meet(b, rx, ry, rz, n, 0.3, spec.heavy ? 0 : 0.2, null, 0, 0, 0)
         for (let a = 0; a < 3; a++) car.lost[a] -= n[a] * j / car.mass
-        if (touch.depth > deepest) { deepest = touch.depth; room = car.speed < SLOWEST ? 0 : Math.hypot(...other) * h * 1.5; for (let a = 0; a < 3; a++) out[a] = n[a] }
+        if (touch.depth > deepest) { deepest = touch.depth; room = car.speed < SLOWEST ? 0 : length(other) * h * 1.5; for (let a = 0; a < 3; a++) out[a] = n[a] }
         if (car.speed >= SLOWEST) b.still = b.awake = b.onAt = 0
         else { held = true; b.on = car.id; b.onAt = b.awake }
       }
@@ -637,7 +643,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
 
     // A cup caught between a bumper and the kerb would else leave like a bullet.
     b.vel[1] = Math.min(b.vel[1], spec.rise ?? MOST_RISE)
-    const whirl = Math.hypot(...b.spin), most = spec.spin ?? MOST_SPIN
+    const whirl = length(b.spin), most = spec.spin ?? MOST_SPIN
     if (whirl > most) for (let a = 0; a < 3; a++) b.spin[a] *= most / whirl
     // A wall holds it back: the way it goes, as far on as it reaches at its middle.
     const flat = Math.hypot(b.vel[0], b.vel[2])
@@ -674,14 +680,14 @@ export function createPropBreakage(o: PropBreakageOptions) {
     b.rot[1] = y + k * (sy * w + sz * x - sx * z)
     b.rot[2] = z + k * (sz * w + sx * y - sy * x)
     b.rot[3] = w - k * (sx * x + sy * y + sz * z)
-    const len = Math.hypot(...b.rot)
+    const len = length4(b.rot)
     for (let a = 0; a < 4; a++) b.rot[a] /= len
 
-    if (held && Math.hypot(...b.vel) < 20 && Math.hypot(...b.spin) < 4) { const settles = Math.exp(-5 * h); for (let a = 0; a < 3; a++) { b.vel[a] *= settles; b.spin[a] *= settles } }
-    const calm = held && leaning < TANGLED && Math.hypot(...b.vel) < 3 && Math.hypot(...b.spin) < (spec.small ? 4 : 0.8)
+    if (held && length(b.vel) < 20 && length(b.spin) < 4) { const settles = Math.exp(-5 * h); for (let a = 0; a < 3; a++) { b.vel[a] *= settles; b.spin[a] *= settles } }
+    const calm = held && leaning < TANGLED && length(b.vel) < 3 && length(b.spin) < (spec.small ? 4 : 0.8)
     b.still = calm ? b.still + h : 0
-    if (Math.hypot(...b.vel) > 6 || Math.hypot(...b.spin) > 2) shaken(b)
-    if (b.still > 0.35 || (held && b.awake > 5 && Math.hypot(...b.vel) < 12)) {
+    if (length(b.vel) > 6 || length(b.spin) > 2) shaken(b)
+    if (b.still > 0.35 || (held && b.awake > 5 && length(b.vel) < 12)) {
       b.asleep = true
       b.vel.fill(0)
       b.spin.fill(0)

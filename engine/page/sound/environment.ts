@@ -166,12 +166,13 @@ export function environmentSound(voice: Sound, scene: Scene) {
       const [walk, land] = surface(scene, event)
       if (event.kind === 'step') {
         side = -side
+        // (Their own steps lie over the street and well under a gun: a run's were 13 dB over the one and 2 under the other, #2590.)
         const step = event.speed >= RUNS_FROM ? RUNNING.get(walk) ?? walk : walk
-        const how: Play = { force: Math.min(0.83, 0.35 + event.speed / 140), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 }
+        const how: Play = { force: Math.min(0.42, 0.27 + event.speed / 480), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 }
         // (One not loaded yet is asked for by being played.)
         if (!play(step, how) && step !== walk) play(walk, how)
       } else {
-        play(land, { force: Math.min(0.95, 0.35 + event.speed / LANDING_GAIN_SPEED_CELLS_PER_SECOND) })
+        play(land, { force: Math.min(0.62, 0.27 + event.speed / LANDING_GAIN_SPEED_CELLS_PER_SECOND) })
         const cue = cueOf(extra.landingVoice)
         if (event.speed > GRUNT_SPEED_CELLS_PER_SECOND && cue && voice.ai?.hasSample(cue)) play(extra.landingVoice, { force: 0.65 })
       }

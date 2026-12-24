@@ -300,6 +300,7 @@ export function createLivingSkin(ls: LivingShared) {
     thing.shatteredGlass = 0
     thing.shatteredPaneMask = 0
     thing.tireState = undefined
+    thing.coreHurt = undefined
     thing.durableDamage = undefined
     if (isSculptedThing(thing)) huskStreet()?.repairSculptedVehicle?.(thing.id)
     if (thing.state) {

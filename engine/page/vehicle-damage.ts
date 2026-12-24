@@ -53,6 +53,18 @@ export const LIVING_DAMAGE_LANES = {
 export const MAX_DURABLE_IMPACTS = 48
 export const MAX_DURABLE_PLANES = 8
 export const MAX_DURABLE_CUTS = 16
+/** Adds a blow to those a car's record keeps for who comes later. Once there are `MAX_DURABLE_IMPACTS`, it takes the place of
+ *  the mildest if it is harder: the first 48 scrapes were kept, and a car wrecked after them stood there as good as whole (#2590). */
+export function keepImpact<T extends { readonly speed: number; readonly push: number }>(impacts: T[], hit: T): boolean {
+  if (impacts.length < MAX_DURABLE_IMPACTS) { impacts.push(hit); return true }
+  let least = impactSeverity(hit.speed, hit.push), at = -1
+  for (let i = 0; i < impacts.length; i++) {
+    const hard = impactSeverity(impacts[i].speed, impacts[i].push)
+    if (hard < least) { least = hard; at = i }
+  }
+  if (at >= 0) impacts[at] = hit
+  return at >= 0
+}
 /** Impacts below this closing speed (cells/s) never dent a vehicle (matches `living.ts` `DENTS_FROM`). */
 export const VEHICLE_DENT_SPEED = 18
 
@@ -92,6 +104,10 @@ export interface PhysicalVehicleDamage {
   /** 4-bit mask of shredded tires riding on bare forged rims (`1 << footIdx`, #2168). */
   readonly tire_shredded: number
 }
+
+/** What the core alone knows of a struck car in a world of one's own: how whole each panel and wheel is, and how far each side
+ *  of the hull is pushed in. (A shared world's server tells it in the car's damage record.) */
+export type CoreHurt = Pick<PhysicalVehicleDamage, 'wheel_health' | 'panel_health' | 'hull_crush'>
 
 /** A shot names one tempered pane or gives the windscreen hit in pane-local fine cells. */
 export type BulletGlassEvent = number | readonly [u: number, v: number] | 'repair'

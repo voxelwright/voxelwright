@@ -71,6 +71,14 @@ seconds and kilograms.
   hub is in the wall stands on the road beside it (`BESIDE`). A blast shoves a car that was told its weight by that weight and
   the side it turns to it (`BLAST_ON_CARS`). `bodies/tests/knocks.rs` holds all of it, `walls_table` there prints speeds by angle,
   and `node engine/test/crash-lab.mjs` drives the launch cars into the real Clay St.
+- **A car against a tree (#2590).** `meet_trunks` (`trunk.rs`) runs before a step's contacts, beside `knock_down`: it looks for a
+  stem with the sides of the car's box, since one of three cells goes between a car's points. A stem takes a wooden pole's 160 kJ
+  by the cube of its thickness, and counts no thicker than a 25th of its tree's height: a 4 m sapling goes at 20 km/h, a 9 m
+  tree at 65, a 12 m one stops a car of 1.4 t up to 100. What breaks is paid for by what the car weighs and its crown is tipped aside; what
+  does not stands, is not emptied by the crash, and holds the car off as a post does.
+- **A nose held by a wall (#2590).** Thrust presses a nose flat on a wall harder than the front tyres can push it aside, so
+  `steer_off` (`living/vehicle/steering.rs`) turns the car for a driver who holds the throttle and steers. It is help, not a
+  tyre: only for a player's or a plain driver's hands, under 16 km/h along the wall, and over once the car goes along it.
 
 - **Units.** A cell is 10 cm; times are seconds. `G = 98.0` cells/s² and `STEP = 1/120` s in
   `engine/core/src/bodies/`. A cell is a litre, and `weighs` in `engine/core/src/kinds.rs` is its mass against

@@ -15,10 +15,14 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, shotBuffer, start, still } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.mjs'
 
 const out = resolve(arg('out', join(tmpdir(), 'engine-autotile')))
 await mkdir(out, { recursive: true })
 const { city, check, failures, finish } = await start()
+// Headless Vulkan can capture only the HUD over a black world. Read back both pages
+// from the GPU before comparing them. The extra copies preclude timing this run.
+const viewOptions = { size: [1280, 720], dpr: 1, beforeGoto: mirrorPage }
 const BRICK = 8, PLASTER = 9, CONCRETE = 7, GLASS = 11, GRASS = 3
 // GI and ReSTIR off: their history is not carried through a shader rebuild, so with them on the A/B would measure them too.
 const QUERY = 'fire=0&sound=0&music=0&people=0&living=0&scale=1&taa=0&hour=11&gi=0&restir=0'
@@ -84,7 +88,7 @@ async function shot(page, name) {
   await page.waitForTimeout(400)
   await still(page, { sun: true })
   await page.waitForTimeout(700)
-  const png = await shotBuffer(page)
+  const png = await shotBuffer(page, { requireCanvas: true })
   await writeFile(join(out, `${name}.png`), png)
   return png.toString('base64')
 }
@@ -120,16 +124,8 @@ const onScreen = (page, cell) => page.evaluate((c) => {
   return [0.5 + dot(d, v.right) / (z * v.tanHalf * (innerWidth / innerHeight)) / 2, 0.5 - dot(d, v.up) / (z * v.tanHalf) / 2]
 }, cell)
 
-/** The page's own GPU time a frame (ms), the median of three seconds' worth, at the camera as it stands. */
-const gpuTime = (page) => page.evaluate(async () => {
-  const seen = []
-  for (let i = 0; i < 30; i++) { await new Promise((r) => setTimeout(r, 100)); seen.push(globalThis.engine.gpuMs) }
-  seen.sort((a, b) => a - b)
-  return seen[15]
-})
-
 try {
-  const page = await city(`${QUERY}&autotile=1`, { size: [1280, 720], dpr: 1 })
+  const page = await city(`${QUERY}&autotile=1`, viewOptions)
   await still(page)
   await page.evaluate(() => { const off = globalThis.engine.off; off.add('puffs'); off.add('crumbs') })
   const spot = await build(page)
@@ -140,7 +136,6 @@ try {
 
   await look(page, spot, 34)
   const nearOn = await shot(page, 'near-autotile-1')
-  const msOn = await gpuTime(page)
   await look(page, spot, 100)
   const midOn = await shot(page, 'mid-autotile-1')
   await look(page, spot, 100, 0.3)
@@ -159,8 +154,6 @@ try {
   check(rebuilt.compiled > 0, `the shaders are rebuilt without the trims (${rebuilt.compiled} in ${Math.round(rebuilt.ms)} ms)`)
   await look(page, spot, 34)
   const nearOff = await shot(page, 'near-autotile-0')
-  const msOff = await gpuTime(page)
-  console.log(`  GPU a frame, near (median): ${msOn.toFixed(2)} ms with the trims, ${msOff.toFixed(2)} ms without (one session, a shared GPU: a ratio, not a budget)`)
   await look(page, spot, 100)
   const midOff = await shot(page, 'mid-autotile-0')
   await look(page, spot, 100, 0.3)
@@ -196,6 +189,7 @@ try {
   const midScene = await sceneBox()
   const shimmerOn = (await differ(page, midOn, midOnAside, [midScene])).bands[0], shimmerOff = (await differ(page, midOff, midOffAside, [midScene])).bands[0]
   const midChange = (await differ(page, midOn, midOff, [midScene])).bands[0]
+  check(shimmerOff > 0, 'moving the camera changes the captured wall even with the trims disabled')
   console.log(`  mid (10 m): trims change the scene by ${midChange.toFixed(2)}; a third of a cell aside changes it by ${shimmerOn.toFixed(2)} with them, ${shimmerOff.toFixed(2)} without`)
   check(shimmerOn < shimmerOff * 1.25 + 0.3, `at 10 m the trims add no shimmer: a third of a cell aside changes the scene by ${shimmerOn.toFixed(2)} with them, ${shimmerOff.toFixed(2)} without`)
   const [foot, top, mid, sceneNear] = near.bands
@@ -209,7 +203,7 @@ try {
   await page.context().close()
 
   // The address's switch: the same scene in a page asked for no trims draws as the shader without them did.
-  const plain = await city(`${QUERY}&autotile=0`, { size: [1280, 720], dpr: 1 })
+  const plain = await city(`${QUERY}&autotile=0`, viewOptions)
   await still(plain)
   await plain.evaluate(() => { const off = globalThis.engine.off; off.add('puffs'); off.add('crumbs') })
   await build(plain, spot)

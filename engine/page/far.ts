@@ -206,6 +206,10 @@ const FAR_STOREY_TALL = 0.55
  * its storeys did not read (#1101); at these the bands differ by about a third and the face is a little lighter. */
 const FAR_WALL_FLOOR = '0.24'
 const FAR_GLASS_STEP = '0.72'
+/** Above this luminance (linear) a far wall's paint is held back by day under Style C, to a third of what it is over. The
+ * bake's white is 0.8 and more: in full sun it left the tone map at white with its windows and its shaded side alike, and
+ * a skyline drew as flat paper (#2571). Painted concrete is 0.5 to 0.6. */
+const FAR_WALL_WHITE = '0.40'
 /**
  * Style C's guessed walls far off (#1103), as the near draws them. A house nothing is known of takes a wall colour by
  * rule twice: near from bay/bake.py (`[3, 3, 4, 2, 4, 3, 16, 14, 9, 22, 1, 5][seed % 12]`, a grey for one in five) and
@@ -275,6 +279,8 @@ fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f 
   // The floor scales the colour, so dark brick stays brick.
   var face = (wall + vec3f(0.01)) * (sqrt(y * y + ${FAR_WALL_FLOOR} * ${FAR_WALL_FLOOR}) / (y + 0.01));
   var paneRgb = max(glass, vec3f(0.15, 0.18, 0.22));
+  let lit = dot(face, vec3f(0.2126, 0.7152, 0.0722));
+  face *= min(1.0, (${FAR_WALL_WHITE} + (lit - ${FAR_WALL_WHITE}) * 0.33) / max(lit, 0.001));
   if (up > 0.5) { face = wall * (min(y, 0.07 + (y - 0.07) * 0.2) / max(y, 0.001)); }
   // A wall's glass stays a step darker than the wall it is set in, so its storeys read as bands (#1101): a dark tower's
   // wall lifted to the floor and its glass to the mid blue-grey came out the same grey.
@@ -290,7 +296,7 @@ fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f 
 }
 fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32) -> vec3f {
   let leafW = farLeafWeight(wall, style);
-  let builtFill = skyLit * (1.1 * farDay() * f32(abs(up) < 0.5));
+  let builtFill = skyLit * (0.45 * farDay() * f32(abs(up) < 0.5));
   let skyLum = dot(skyLit, vec3f(0.2126, 0.7152, 0.0722));
   let hillFill = mix(skyLit, vec3f(skyLum * 0.84, skyLum * 1.10, skyLum * 0.50), 0.72) * (0.28 * farDay());
   return mix(builtFill, hillFill, leafW);

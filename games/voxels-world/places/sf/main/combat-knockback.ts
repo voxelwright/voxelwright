@@ -120,6 +120,11 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
     }
   }
 
+  /** Somebody slid into them slowly: they stumble, and it is no crime. */
+  const stumbleBy = (p: Person, impulse: V3) => {
+    if (!limp.has(p.seed) && !blockIfShielded() && ensureLimpSlot(p.seed)) knockPerson(p, impulse, BONE.ThighL)
+  }
+
   /** People within `radius` of a place go limp, thrown out from it (`power`: their speed, cells a second); with `cut`, a blade's. */
   const knock = (at: readonly number[], radius: number, power: number, cutEnergy = 0) => {
     if (!localRagdolls || blockIfShielded()) return
@@ -185,7 +190,7 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
     return hit ? applyFolkShot(hit, dir, weapon, opts) : null
   }
 
-  const sweep = createRagdollSweep(getRagdolls, folkSeen, limp, knockByVehicle)
+  const sweep = createRagdollSweep(getRagdolls, folkSeen, limp, knockByVehicle, stumbleBy)
   const sweepRagdolls = (player: number) => { if (localRagdolls) sweep(player) }
 
   return { sweepRagdolls, localRagdolls, knockByVehicle, knock, applyFolkShot, shootFolk }

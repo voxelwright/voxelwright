@@ -18,6 +18,7 @@ import type { Street } from '../../../../../engine/page/street-api.ts'
 import { nightWeight } from '../../../../../engine/page/style.ts'
 import { SIDE } from '../../../../../engine/page/world.ts'
 import { signLight } from '../../../../../engine/page/sign-light.ts'
+import { shopLight } from '../../../../../engine/page/shop-light.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 
 const DEFAULT_SPACE_Y = 6_000
@@ -91,7 +92,7 @@ export type { PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
 export interface LocalLightsDeps {
   readonly core: Pick<Core, 'world_kind'>
   readonly pose: Pick<Pose, 'x' | 'y' | 'z'>
-  readonly march: Pick<Marcher, 'localLights' | 'lights' | 'rain' | 'day' | 'span'>
+  readonly march: Pick<Marcher, 'localLights' | 'lights' | 'rain' | 'roofed' | 'day' | 'span'>
   readonly off: ReadonlySet<string>
   readonly started: number
   readonly features: { lights(sink: LocalLightSink): void }
@@ -257,7 +258,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     // inside the clustered lights loop on Apple TBDR (#1797).
     const allowLocalOcclude = activeFeatures.gi && (getActiveSpec ? getActiveSpec().gi : true)
     const lightQuality = activeFeatures.fastShade ? 'low' : allowLocalOcclude ? 'high' : 'medium'
-    march.localLights.beginFrame(v, ancX, ancY, ancZ, lightQuality, march.lights, march.rain)
+    march.localLights.beginFrame(v, ancX, ancY, ancZ, lightQuality, march.lights, march.rain, march.roofed)
     const podiumActive = getPodiumActive()
     const ph = getPlayHooks()
     ph?.alive.lights(march.localLights)
@@ -311,6 +312,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
       march.localLights.addStreetLamps(lamps, undefined, nightWeight(march.day), mesh)
     }
     if (BAY_ON && !podiumActive) signLight.lights(march.localLights)
+    if (BAY_ON && !podiumActive) shopLight.lights(march.localLights)
     if (march.span && !podiumActive) spanLamps(march.span, march.localLights)
     if (BAY_ON && !podiumActive) landmarkLamps.lights(march.localLights)
     getPillars()?.syncLocalLights()

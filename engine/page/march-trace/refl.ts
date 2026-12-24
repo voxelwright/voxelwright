@@ -674,8 +674,8 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     let polished = (packed & 128u) != 0u && !glassStock(packed);
     let isGlass = windowGlass(packed);
     let maybeWater = rawStuff == 5u && faceIdx == 3u;
-    let canWetRaw = rawStuff == 6u || rawStuff == 7u || rawStuff == 2u || rawStuff == 8u || rawStuff == 9u || rawStuff == 10u || rawStuff == 12u || rawStuff == 14u || rawStuff == 5u;
-    let maybeWet = shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && faceIdx == 3u && canWetRaw && v1.x < 3200.0;
+    // A raw water top already enters through maybeWater. A seawall becomes paving below.
+    let maybeWet = shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && canWet(rawStuff, faceIdx) && v1.x < 3200.0;
     let maybeSpec = polished || (rawStuff == 12u && v1.x < 2400.0);
     // Reject matte non-reflective pixels before computing reflRayAt (avoids normalize/rsqrt on ~85% of dry SF pixels, #1597).
     if (isGlass || maybeWater || maybeWet || maybeSpec) {
@@ -690,28 +690,19 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
         let seawallWater = rawStuff == 5u && (faceIdx != 3u || !waterFace(packed, p.y - g.sea));
         let stuff = select(rawStuff, 7u, seawallWater);
         let isWater = stuff == 5u && faceIdx == 3u && waterFace(packed, p.y - g.sea);
-        let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
-        let isWetTop = shadeExtra.skyReflect.w >= 0.0 && !isWater && g.weather.y > 0.01 && faceIdx == 3u && canWet && across >= 1.2 && v1.x < 3200.0;
+        let isWetTop = shadeExtra.skyReflect.w >= 0.0 && !isWater && g.weather.y > 0.01 && canWet(stuff, faceIdx) && across >= 1.2 && v1.x < 3200.0;
         let isRoughSpec = !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
         if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
           res = ReflClass(true, true, false, false, false, 0.06);
-        } else if (isWetTop) {
-          let localWet = surfaceWater(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level, packed, checkRainSky).x;
-          if (localWet > 0.01) {
-            let puddle = puddleCover(p, stuff, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)), localWet);
-            let m = looks.material[stuff];
-            let baseR = select(m.rough, min(m.rough, 0.22), polished);
-            let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetStreet(packed, stuff, localWet, g.day));
-            res = ReflClass(true, false, false, true, isRoughSpec, effR);
-          } else if (isRoughSpec) {
-            let m = looks.material[stuff];
-            let baseR = select(m.rough, min(m.rough, 0.22), polished);
-            res = ReflClass(true, false, false, false, true, baseR);
-          }
-        } else if (isRoughSpec) {
+        } else if (isWetTop || isRoughSpec) {
           let m = looks.material[stuff];
           let baseR = select(m.rough, min(m.rough, 0.22), polished);
-          res = ReflClass(true, false, false, false, true, baseR);
+          if (isRoughSpec) { res = ReflClass(true, false, false, false, true, baseR); }
+          if (isWetTop) {
+            let mode = select(WET_DENOISE, WET_CLASSIFY, checkRainSky);
+            let wp = surfaceWet(p, vec3f(0.0, 1.0, 0.0), packed, stuff, v1.yz, across, baseR, mode, 0.0);
+            if (wp.localWet > 0.01) { res = ReflClass(true, false, false, true, isRoughSpec, wp.rough); }
+          }
         }
       }
     }
@@ -831,14 +822,11 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
         + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - vec2f(0.5)) * 0.5;
       n = stillWater(packed, normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0)));
     }
-  } else if (g.weather.y > 0.01 && faceIdx == 3u) {
-    let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
-    let wp = evalWetPuddle(rainPoint, n, packed, stuff, surfaceWater(rainPoint, level, packed, true).x, wide, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
-    if (wp.localWet > 0.01) {
-      n = wp.rippleN;
-      wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
-      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
-    }
+  } else if (g.weather.y > 0.01 && canWet(stuff, faceIdx)) {
+    let wp = surfaceWet(p, n, packed, stuff, v1.yz, wide, effRough, WET_TRACE, 0.0);
+    n = wp.rippleN;
+    wetNight = wp.night;
+    effRough = wp.rough;
   }
 
   var back = ggxSampleDir(rd, n, effRough, hpx, rp.state.x);
@@ -894,8 +882,10 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   }
   if (NIGHT && wetNight > 0.0 && shadeExtra.anchorInfo.w < 0.5) {
     let lamp = wetLampHeads(startR, safe, hitR.t, effRough, g.pixel, v1.x);
-    seen += lamp.rgb;
+    let signs = wetLitSigns(startR, safe, hitR.t, effRough, g.pixel);
+    seen += lamp.rgb + signs.rgb;
     if (lamp.w >= 0.0) { outReflT = min(outReflT, lamp.w); }
+    if (signs.w >= 0.0) { outReflT = min(outReflT, signs.w); }
   }
   textureStore(reflRawOut, vec2i(hpx), vec4f(min(max(seen, vec3f(0.0)), vec3f(60000.0)), outReflT));
 }

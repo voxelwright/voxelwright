@@ -29,9 +29,9 @@ import {
   detachedPanelsPartMask,
   freshDamageSnapshot,
   MAX_DURABLE_CUTS,
-  MAX_DURABLE_IMPACTS,
   MAX_DURABLE_PLANES,
   isBulletGlassEvent,
+  keepImpact,
   nextBulletGlass,
   packPhysicalDamage,
   panelPartMask,
@@ -793,11 +793,7 @@ function heed(words) {
       if (!a || !a.body) continue
       const d = ensureDamage(a)
       const local = worldHitToVehicleLocal(hit.at, a.pose ?? a.born, a.bornLow ?? a.origLow, a.origLow, a.bornCom)
-      let changed = false
-      if (d.impacts.length < MAX_DURABLE_IMPACTS) {
-        d.impacts.push({ at: local, speed: round3(hit.speed), push: round3(hit.push) })
-        changed = true
-      }
+      let changed = keepImpact(d.impacts, { at: local, speed: round3(hit.speed), push: round3(hit.push) })
       const g0 = d.glassCrack[0], g1 = d.glassCrack[1], g2 = d.glassCrack[2], g3 = d.glassCrack[3]
       // Normalize glass height & zone in the exterior's rest frame so server glassCrack matches `crash-field.ts` (#1151).
       const rb = a.controls.hero?.restBox
@@ -1004,9 +1000,7 @@ const shoot = shooting({
   carved: (rows, at) => { const words = [1, rows.length, ...rows.flat()]; put(core, words); witness(words, 'loose'); told(core.bodies_release(...at, 0), false, 'loose', rows) },
   dent: (ref, a, hit) => {
     const d = ensureDamage(a)
-    if (d.impacts.length >= MAX_DURABLE_IMPACTS) return
-    d.impacts.push({ at: worldHitToVehicleLocal(hit.at, a.pose ?? a.born, a.bornLow ?? a.origLow, a.origLow, a.bornCom), speed: round3(hit.speed), push: round3(hit.push) })
-    commitDamage(ref, a)
+    if (keepImpact(d.impacts, { at: worldHitToVehicleLocal(hit.at, a.pose ?? a.born, a.bornLow ?? a.origLow, a.origLow, a.bornCom), speed: round3(hit.speed), push: round3(hit.push) })) commitDamage(ref, a)
   },
   pane: (ref, a, hit) => {
     if (hit === 'repair' || !isBulletGlassEvent(hit)) return false

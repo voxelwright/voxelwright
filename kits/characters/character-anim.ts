@@ -44,7 +44,7 @@ import type { DrawnBody } from '../../engine/page/ragdoll-bridge.ts'
 import type { Carried } from '../../engine/page/decks.ts'
 import type { DrawnJoints } from '../../engine/page/character-renderer.ts'
 import { climbOver } from './character-climb.ts'
-import { createWeaponHold, holdWeapon, placeHeld, type WeaponHold } from './weapon-hold.ts'
+import { createWeaponHold, dropHold, holdWeapon, placeHeld, type WeaponHold } from './weapon-hold.ts'
 import { RISES, type RiseTake } from './character-rise.ts'
 import {
   forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, qrot, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
@@ -2803,6 +2803,9 @@ function hangByHands(inst: CharacterAnimInstance, p: Person, anchor: readonly nu
 }
 
 
+/** Where the arms are fitted to what is held. (In the air and coming down too: let go of for a jump, a rifle turned half round in a frame.) */
+const HELD_IN: ReadonlySet<string> = new Set(['locomotion', 'airborne', 'landing'])
+
 function armed(p: Person): boolean {
   return Boolean(p.weaponAnim?.tool)
 }
@@ -3666,6 +3669,7 @@ export function stepCharacterAnim(
     const isGaitPair = !match && isGaitClip(asset, inst.activeClip) && isGaitClip(asset, want.clip)
     const stride = !override?.clip && want.drivenTime === undefined && !tokenChanged && isGaitPair
       ? gaitPhase(asset, inst.activeClip, inst.activeTime) : -1
+    const lowers = !matched && !climbs && plan.state === 'locomotion' && inst.upperClip >= 0 && inst.upperClip === inst.activeClip && Boolean(plan.upper?.lowCarry)
     const midBlend = (inst.prevClip >= 0 && inst.blendElapsed < inst.blendDuration) || inst.inertializer.active || inst.inertializer.pending
     const decision = resolveTransitionDecision({
       snapImmediate,
@@ -3676,7 +3680,9 @@ export function stepCharacterAnim(
       midBlend,
       leftCarMotion,
       climbs,
-      planDuration: matched && !climbs ? wasMatched ? MATCH_BLEND : MATCH_ENTERS : match ? STEP_BLEND : plan.blendDuration,
+      // (Standing in a weapon's own clip the chest is turned to the aim: it comes back from it as from any clip, not in the
+      // two frames that end a walk. Every shot from the hip ended in a snap of 88 degrees.)
+      planDuration: lowers ? CLIP_BLEND_SECONDS : matched && !climbs ? wasMatched ? MATCH_BLEND : MATCH_ENTERS : match ? STEP_BLEND : plan.blendDuration,
     })
 
     if (decision.mode === 'immediate') {
@@ -4113,8 +4119,8 @@ export function stepCharacterAnim(
   // (from the finger and thumb bones, `character-format.ts`) and, for a rifle, from one palm to the other. Then the arms are
   // fitted to the weapon.
   updateRightHandAttachment(inst, p, anchor, Boolean(sidearmCarry), gripStep)
-  if (lodTier === 0 && !override?.clip && !ragOn && inst.activeState === 'locomotion') holdWeapon(inst, p, anchor, dt, snapImmediate || teleported)
-  else { inst.hold.on = false; inst.hold.taken = 0; inst.hold.freed = 0 }
+  if (lodTier === 0 && !override?.clip && !ragOn && HELD_IN.has(inst.activeState)) holdWeapon(inst, p, anchor, dt, snapImmediate || teleported)
+  else dropHold(inst.hold)
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
   if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
     recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))

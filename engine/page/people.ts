@@ -81,6 +81,8 @@ export interface PersonWeaponAnim {
   readonly ads: boolean
   readonly fireAge: number
   readonly fireSeq?: number
+  /** How far a reload has come, 0 to 1, while there is one (weapon-hold.ts draws it). */
+  readonly reload?: number
   readonly transition?: {
     readonly kind: WeaponTransitionKind
     readonly t: number
@@ -135,8 +137,10 @@ export function createWeaponAnimTracker() {
       readonly ads: boolean
       readonly dt: number
       readonly hasSkinnedPlayer: boolean
+      /** How far the reload has come, 0 to 1, or undefined when there is none. */
+      readonly reload?: number
     }): WeaponAnimTrackerStep {
-      const { tool, fireAge, ads, dt, hasSkinnedPlayer } = args
+      const { tool, fireAge, ads, dt, hasSkinnedPlayer, reload } = args
       const toolChanged = tool !== prevTool
       if (toolChanged) {
         startTransition(prevTool, tool)
@@ -187,6 +191,7 @@ export function createWeaponAnimTracker() {
           ads,
           fireAge,
           fireSeq,
+          ...(reload === undefined ? {} : { reload }),
           transition: transition ? { ...transition } : null,
         },
         holsterCarryTool: null,
@@ -1126,11 +1131,12 @@ const smooth = (v: number) => { const c = Math.max(0, Math.min(1, v)); return c 
 /** What `smooth` was given, from what it gave (0 to 1). */
 const unsmooth = (v: number) => 0.5 - Math.sin(Math.asin(1 - 2 * Math.max(0, Math.min(1, v))) / 3)
 /** How fast legs bring a body behind the eye up to a run with `far` still to go to the speed asked for, and to a lesser one or a stand
- * with `far` over (cells a second, a second): as a runner's own feet do in the recordings, the last of it slower than the first.
+ * with `far` over (cells a second, a second): the last of it slower than the first, as a runner's own feet do in the recordings, but
+ * a third quicker than they do, for a body the keys move. A run is stopped in 0.3 s and a sprint in half a second.
  * Turned back on itself it plants a foot (`COMES_BACK`). The motion set's search foresees the body by the same. Aiming, or in the
  * head, it has all of its grip (`FOOTING`, person.ts). */
-export const setsOff = (far: number): number => Math.min(125, 40 + far * 4)
-export const pullsUp = (far: number): number => 70 + far * 0.75
+export const setsOff = (far: number): number => Math.min(150, 50 + far * 5)
+export const pullsUp = (far: number): number => 100 + far
 export const COMES_BACK = 118
 /** How hard it can turn as it runs (cells a second, a second): what makes a sprint swing wide where a jog turns on the spot. */
 export const CORNERS = 215

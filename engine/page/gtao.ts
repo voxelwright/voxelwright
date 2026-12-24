@@ -12,6 +12,8 @@
 //           rgba16float target (.r = AO, .g = linear depth edge key, .ba = view normal XY).
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
 import { SELF_LIT_FLOATS, SELF_LIT_LIMBS } from './character-renderer.ts'
+import { GLOBALS_BYTES, MAX_LEVELS } from './march/config.ts'
+import { GLOBALS, SUN_PROUD } from './march/wgsl-lib.ts'
 import { VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
@@ -336,6 +338,7 @@ ${visInput ? '' : 'override HAS_NORMAL: bool = false;'}
 @group(0) @binding(1) var depthPyr: texture_2d<f32>;
 @group(0) @binding(2) var ${visInput ? 'vis0Tex: texture_2d<u32>' : 'normalTex: texture_2d<f32>'};
 @group(0) @binding(3) var outRawAo: texture_storage_2d<rgba16float, write>;
+${visInput ? '@group(0) @binding(4) var vis1Tex: texture_2d<f32>;' : ''}
 
 const PI: f32 = 3.14159265359;
 const HALF_PI: f32 = 1.57079632679;
@@ -387,12 +390,12 @@ fn spatioTemporalNoise(pix: vec2u, frameIndex: u32) -> vec2f {
   return fract(vec2f(0.5) + idx * vec2f(0.75487766624669276, 0.56984029099805322));
 }
 
-fn reconstructNormal(cPx: vec2i, zC: f32, pC: vec3f, viewVec: vec3f, ndcScale: vec2f, ndcBias: vec2f) -> vec3f {
+fn reconstructNormal(cPx: vec2i, stride: i32, zC: f32, pC: vec3f, viewVec: vec3f, ndcScale: vec2f, ndcBias: vec2f) -> vec3f {
   let lim = vec2i(u.renderSize) - vec2i(1);
-  let lPx = vec2i(max(cPx.x - 1, 0), cPx.y);
-  let rPx = vec2i(min(cPx.x + 1, lim.x), cPx.y);
-  let tPx = vec2i(cPx.x, max(cPx.y - 1, 0));
-  let bPx = vec2i(cPx.x, min(cPx.y + 1, lim.y));
+  let lPx = vec2i(max(cPx.x - stride, 0), cPx.y);
+  let rPx = vec2i(min(cPx.x + stride, lim.x), cPx.y);
+  let tPx = vec2i(cPx.x, max(cPx.y - stride, 0));
+  let bPx = vec2i(cPx.x, min(cPx.y + stride, lim.y));
 
   let zL = loadDepthMip0(lPx);
   let zR = loadDepthMip0(rPx);
@@ -447,41 +450,51 @@ fn gtaoMain(@builtin(global_invocation_id) gid: vec3u) {
   let viewVec = normalize(-pC);
 
   var viewN: vec3f;
+  var riserBias = 0.0;
 ${visInput ? /* wgsl */ `
   let cPx = clamp(fullPx, vec2i(0), renderLim);
   let v0 = textureLoad(vis0Tex, cPx, 0);
-  var rawN = unpackFace((v0.w >> 20u) & 7u);
-  if (dot(rawN, rawN) < 0.5) {
-    let jitUV = (vec2f(cPx) + vec2f(0.5) + vec2f(u.camRight.w, u.camUp.w)) * u.invRenderSize;
-    let uv = jitUV * 2.0 - 1.0;
-    rawN = -normalize(
-      u.camForward.xyz
-      + u.camRight.xyz * (uv.x * u.tanHalf.x)
-      - u.camUp.xyz * (uv.y * u.tanHalf.y)
-    );
-  }
   let stuff = v0.w & 15u;
   let onWall = (v0.w & 0x20000000u) != 0u;
-  if (abs(rawN.y) < 0.5 && !onWall) {
-    if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u) {
-      rawN = vec3f(0.0, 1.0, 0.0);
-    } else if (stuff == 7u && cPx.y > 0) {
-      let above = textureLoad(vis0Tex, vec2i(cPx.x, cPx.y - 1), 0);
-      if (((above.w >> 20u) & 7u) == 3u && above.y == v0.y) {
-        rawN = vec3f(0.0, 1.0, 0.0);
-      }
-    }
+  let face = (v0.w >> 20u) & 7u;
+  var roadMeta = 0.0;
+  if (stuff == 6u || stuff == 7u || stuff == 9u) {
+    roadMeta = textureLoad(vis1Tex, cPx, 0).z;
   }
-  viewN = vec3f(
-    dot(rawN, u.camRight.xyz),
-    dot(rawN, u.camUp.xyz),
-    -dot(rawN, u.camForward.xyz),
-  );
-  let nLenSq = dot(viewN, viewN);
-  viewN = select(viewVec, viewN * inverseSqrt(max(nLenSq, 1e-12)), nLenSq > 1e-8);
-  if (dot(viewN, viewVec) < 0.0) { viewN = -viewN; }
-  // A stepped wall's depth is its plane (wall-surface.ts), and its cells' faces are not.
-  if (onWall) { viewN = reconstructNormal(cPx, zC, viewPosFast(vec2f(cPx) + vec2f(0.5), zC, ndcScale, ndcBias), viewVec, ndcScale, ndcBias); }
+  let cell = f32(1u << ((v0.w >> 16u) & 15u));
+  let stride = i32(clamp(round(cell / (-ndcScale.y * zC)), 1.0, 8.0));
+  var tread = stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || (stuff == 7u && face == 3u);
+  if (stuff == 7u && face != 3u && !onWall) {
+    // A sidewalk riser has more sidewalk on both sides of the step.
+    // Keep the vertical face where a kerb meets asphalt.
+    let above = textureLoad(vis0Tex, vec2i(cPx.x, max(cPx.y - stride, 0)), 0);
+    let below = textureLoad(vis0Tex, vec2i(cPx.x, min(cPx.y + stride, renderLim.y)), 0);
+    tread = (above.w & 15u) == 7u && (below.w & 15u) == 7u && above.y != below.y;
+  }
+
+  if (onWall) {
+    // A stepped wall's depth is its plane (wall-surface.ts), and its cells' faces are not.
+    viewN = reconstructNormal(cPx, 1, zC, pC, viewVec, ndcScale, ndcBias);
+  } else if (face == 0u) {
+    let jitter = vec2f(u.camRight.w, u.camUp.w);
+    viewN = normalize(-viewPosFast(centerPx + jitter, 1.0, ndcScale, ndcBias));
+  } else if (tread && face != 4u && !refinedRoad(v0.w, roadMeta)) {
+    // Span a projected cell on stepped hills. Reject vertical risers and
+    // silhouettes rather than borrowing a wall normal for the ground.
+    let up = vec3f(u.camRight.y, u.camUp.y, -u.camForward.y);
+    let slope = reconstructNormal(cPx, stride, zC, pC, viewVec, ndcScale, ndcBias);
+    let uphillPlane = dot(slope, up) > 0.707; // within 45 degrees of world up
+    viewN = select(up, slope, uphillPlane);
+    // Back off the step toward the eye so taps on the same vertical
+    // riser cannot occlude the uphill plane. Leave flat contacts alone.
+    if (face != 3u && uphillPlane) { riserBias = 0.5 * cell; }
+  } else {
+    // Refined roads store +Y in vis0 and the actual grade in vis1. Keep
+    // upward normals upward even at grazing incidence above eye height (#2606).
+    let rawN = surfaceNormal(v0.w, roadMeta);
+    viewN = vec3f(dot(rawN, u.camRight.xyz), dot(rawN, u.camUp.xyz), -dot(rawN, u.camForward.xyz));
+    if (rawN.y <= 0.0 && dot(viewN, viewVec) < 0.0) { viewN = -viewN; }
+  }
 ` : /* wgsl */ `
   if (HAS_NORMAL) {
     var rawN = textureLoad(normalTex, clamp(fullPx, vec2i(0), renderLim), 0).xyz;
@@ -501,7 +514,7 @@ ${visInput ? /* wgsl */ `
     viewN = select(viewVec, viewN * inverseSqrt(max(nLenSq, 1e-12)), nLenSq > 1e-8);
     if (dot(viewN, viewVec) < 0.0) { viewN = -viewN; }
   } else {
-    viewN = reconstructNormal(fullPx, zC, pC, viewVec, ndcScale, ndcBias);
+    viewN = reconstructNormal(fullPx, 1, zC, pC, viewVec, ndcScale, ndcBias);
   }
 `}
 
@@ -523,7 +536,7 @@ ${visInput ? /* wgsl */ `
   let invFalloffSpan = 1.0 / max(effectRadius - falloffStart, 1e-4);
 
   // Tiny normal bias eliminates depth quantization self-occlusion on flat planes at all angles.
-  let pOrigin = pC + viewN * (zC * 0.002 + 0.012);
+  let pOrigin = pC + viewVec * riserBias + viewN * (zC * 0.002 + 0.012);
 
   let noise = spatioTemporalNoise(gid.xy, u.params1.x);
   let sliceCount = max(u.params1.w, 1u);
@@ -844,6 +857,7 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: visInput ? 'uint' : 'unfilterable-float' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      ...(visInput ? [{ binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' as const } }] : []),
     ],
   })
 
@@ -924,10 +938,8 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
   let histViews!: [GPUTextureView, GPUTextureView]
   let prefilter4BindGroup!: GPUBindGroup
   let prefilterCache = new WeakMap<GPUTextureView, GPUBindGroup>()
-  let horizonCache = new WeakMap<GPUTextureView, { raw: GPUTextureView; bg: GPUBindGroup }>()
+  let horizonCache = new WeakMap<GPUTextureView, { vis1: GPUTextureView | undefined; raw: GPUTextureView; bg: GPUBindGroup }>()
   let denoiseCache = new WeakMap<GPUTextureView, { raw: GPUTextureView; pair: [GPUBindGroup, GPUBindGroup] }>()
-  let defaultHorizonRaw!: GPUTextureView
-  let defaultHorizonBg!: GPUBindGroup
 
   let lastRenderW = 0
   let lastRenderH = 0
@@ -1032,18 +1044,6 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       ],
     })
 
-    defaultHorizonRaw = rawView
-    defaultHorizonBg = device.createBindGroup({
-      label: 'gtao-horizon-default-bg',
-      layout: horizonLayout,
-      entries: [
-        { binding: 0, resource: { buffer: uniformBuffer } },
-        { binding: 1, resource: depthPyrAllView },
-        { binding: 2, resource: dummyNormalView },
-        { binding: 3, resource: rawView },
-      ],
-    })
-
     prefilterCache = new WeakMap()
     horizonCache = new WeakMap()
     denoiseCache = new WeakMap()
@@ -1076,25 +1076,9 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
     return bg
   }
 
-  function getHorizonBindGroup(normalView: GPUTextureView | undefined, activeRaw: GPUTextureView): GPUBindGroup {
-    if (!normalView) {
-      if (defaultHorizonRaw !== activeRaw) {
-        defaultHorizonRaw = activeRaw
-        defaultHorizonBg = device.createBindGroup({
-          label: 'gtao-horizon-default-bg',
-          layout: horizonLayout,
-          entries: [
-            { binding: 0, resource: { buffer: uniformBuffer } },
-            { binding: 1, resource: depthPyrAllView },
-            { binding: 2, resource: dummyNormalView },
-            { binding: 3, resource: activeRaw },
-          ],
-        })
-      }
-      return defaultHorizonBg
-    }
+  function getHorizonBindGroup(normalView: GPUTextureView, vis1: GPUTextureView | undefined, activeRaw: GPUTextureView): GPUBindGroup {
     const cached = horizonCache.get(normalView)
-    if (cached && cached.raw === activeRaw) return cached.bg
+    if (cached && cached.vis1 === vis1 && cached.raw === activeRaw) return cached.bg
     const bg = device.createBindGroup({
       label: 'gtao-horizon-bg',
       layout: horizonLayout,
@@ -1103,9 +1087,10 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
         { binding: 1, resource: depthPyrAllView },
         { binding: 2, resource: normalView },
         { binding: 3, resource: activeRaw },
+        ...(vis1 ? [{ binding: 4, resource: vis1 }] : []),
       ],
     })
-    horizonCache.set(normalView, { raw: activeRaw, bg })
+    horizonCache.set(normalView, { vis1, raw: activeRaw, bg })
     return bg
   }
 
@@ -1242,7 +1227,7 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       {
         const p = encoder.beginComputePass({ label: 'gtao-horizon', timestampWrites: ts?.gtao })
         p.setPipeline(visInput || normalSource ? horizonWithNormalPipeline : horizonNoNormalPipeline!)
-        p.setBindGroup(0, getHorizonBindGroup(normalSource, activeRaw))
+        p.setBindGroup(0, getHorizonBindGroup(normalSource ?? dummyNormalView, visInput ? depthSource : undefined, activeRaw))
         p.dispatchWorkgroups(ceilDiv(aoW, 8), ceilDiv(aoH, 8))
         p.end()
       }
@@ -1316,9 +1301,14 @@ const CONTACT_BODIES_AT = 32, CONTACT_UNIFORM_FLOATS = CONTACT_BODIES_AT + CONTA
  * Screen-space micro contact shadows over unified reversed-Z `depth32float` scene depth (#1557).
  * Short 6-step raymarch toward the sun in view space so curbs, tires, character shoes, debris,
  * and props receive crisp contact darkening where shadow maps peter-pan.
- * Multiplicative hardware blend (`dst * src`) leaves open sunlit surfaces bit-for-bit untouched (`1.0`).
+ * Gated on direct sun visibility via the shared `Globals` + `sunMap` cascade (#2648) so indoor
+ * rooms under a roof and pixels already inside cast building shadows stay untouched (`factor = 1.0`).
+ * Multiplicative hardware blend (`dst * src`) leaves open sunlit and shadowed surfaces bit-for-bit untouched (`1.0`).
  */
 export const CONTACT_SHADOW_WGSL = /* wgsl */ `
+${GLOBALS}
+${SUN_PROUD}
+
 struct ContactU {
   // xy: active renderSize, zw: invRenderSize
   size: vec4f,
@@ -1350,6 +1340,8 @@ struct LitBody {
 @group(0) @binding(0) var<uniform> cu: ContactU;
 @group(0) @binding(1) var sceneDepth: texture_depth_2d;
 @group(0) @binding(2) var vis1Tex: texture_2d<f32>;
+@group(0) @binding(3) var<uniform> g: Globals;
+@group(0) @binding(4) var sunMap: texture_2d_array<f32>;
 
 struct VsOut { @builtin(position) pos: vec4f }
 
@@ -1406,6 +1398,61 @@ fn csOwnLight(p: vec3f) -> f32 {
   return own;
 }
 
+/**
+ * Runtime-dimensioned direct sun visibility lookup against the march's sunMap cascade (#2648).
+ * Matches wgsl-lib.ts sunlitText(false) without baking module-load SUN_SIDE, so 512 and 1024
+ * sun maps always wrap correctly and standalone callers without bound sun maps default to 1.0.
+ */
+fn csSunVisibility(p: vec3f, n: vec3f) -> f32 {
+  var vis = 1.0;
+  let sunSide = i32(textureDimensions(sunMap).x);
+  if (g.levels > 0u && g.sunMaps != 0u && sunSide >= 128) {
+    let wrap = vec2i(sunSide - 1);
+    let tilesSide = u32(sunSide >> 6);
+    let aroundLimit = f32(((sunSide >> 6) >> 1) - 1) * 64.0 - 2.0;
+    let levels = min(min(g.levels, ${MAX_LEVELS}u), textureNumLayers(sunMap));
+    let baseScale = max(g.level[0].scale, 1e-4);
+    let pU = dot(p, g.sunU);
+    let pV = dot(p, g.sunV);
+    let pS = dot(p, g.sun) + g.sunFar;
+    let nU = dot(n, g.sunU);
+    let nV = dot(n, g.sunV);
+    let nS = dot(n, g.sun);
+    let eU = dot(g.eye, g.sunU);
+    let eV = dot(g.eye, g.sunV);
+    for (var L = 0u; L < levels; L++) {
+      let scale = g.level[L].scale;
+      if (scale <= 0.0) { continue; }
+      let proud = sunProud(n, scale / baseScale);
+      let off = select(0.6, 0.0, proud > 0.0);
+      let uv = vec2f(pU * scale + off * nU, pV * scale + off * nV);
+      let eye = vec2f(eU * scale, eV * scale);
+      if (any(abs(uv - eye) > vec2f(aroundLimit))) { continue; }
+      let sl = g.sunLevel[L];
+      let at = (vec2i(floor(uv + sl.base)) + sunSide) & wrap;
+      let tile = u32(at.x >> 6) + tilesSide * u32(at.y >> 6);
+      let word = select(sl.drawn0, sl.drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
+      if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
+      let d = pS + select(0.6 * nS + 0.35, proud / max(nS, 0.05), proud > 0.0) / scale;
+      let slope = select(vec2f(0.0), vec2f(nU, nV) / (-max(nS, 0.05) * scale), proud > 0.0);
+      let between = uv + sl.base - 0.5;
+      let low = vec2i(floor(between)) + sunSide;
+      let f = fract(between);
+      let d00 = d - dot(slope, f);
+      let d10 = d00 + slope.x;
+      let d01 = d00 + slope.y;
+      let d11 = d10 + slope.y;
+      let s00 = step(textureLoad(sunMap, low & wrap, L, 0).r, d00);
+      let s10 = step(textureLoad(sunMap, (low + vec2i(1, 0)) & wrap, L, 0).r, d10);
+      let s01 = step(textureLoad(sunMap, (low + vec2i(0, 1)) & wrap, L, 0).r, d01);
+      let s11 = step(textureLoad(sunMap, (low + vec2i(1, 1)) & wrap, L, 0).r, d11);
+      vis = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+      break;
+    }
+  }
+  return vis;
+}
+
 @fragment fn fs_contact_shadow(in: VsOut) -> @location(0) vec4f {
   var factor = 1.0;
   let px = vec2i(floor(in.pos.xy));
@@ -1434,52 +1481,58 @@ fn csOwnLight(p: vec3f) -> f32 {
       let sunV = cu.sunView.xyz;
       let ndl = dot(nV, sunV);
       if (ndl > 0.08) {
-        let useVisFilter = cu.camForward.w > 0.5;
-        let visZC = select(0.0, csVisLinearDepth(px, maxPx), useVisFilter);
-        let selfIsOverlay = !useVisFilter || (visZC >= cu.proj.w * 0.99) || (zC < visZC - 0.18);
+        let pJit = csViewPos(vec2f(cPx) + vec2f(0.5) + vec2f(cu.camRight.w, cu.camUp.w), zC, ndcScale, ndcBias);
+        let pOffsetW = cu.camRight.xyz * pJit.x + cu.camUp.xyz * pJit.y - cu.camForward.xyz * pJit.z;
+        let nW = normalize(cu.camRight.xyz * nV.x + cu.camUp.xyz * nV.y - cu.camForward.xyz * nV.z);
+        let sunVis = csSunVisibility(g.eye + pOffsetW, nW);
+        if (sunVis > 0.001) {
+          let useVisFilter = cu.camForward.w > 0.5;
+          let visZC = select(0.0, csVisLinearDepth(px, maxPx), useVisFilter);
+          let selfIsOverlay = !useVisFilter || (visZC >= cu.proj.w * 0.99) || (zC < visZC - 0.18);
 
-        let rayLen = clamp(cu.params.x + zC * 0.007, cu.params.x, cu.params.x * 1.9);
-        let thickness = clamp(cu.params.y + zC * 0.004, cu.params.y, cu.params.y * 1.9);
-        // Slope- and pixel-footprint-aware bias prevents false comb/stipple self-occlusion on diagonal curb faces & slopes.
-        let minBias = max(0.11, max(zC * 0.0024, pxSize * 1.15)) / max(ndl, 0.30);
-        let pOrigin = pC + nV * max(0.09, pxSize * 0.95);
-        let ign = fract(52.9829189 * fract(dot(vec2f(px), vec2f(0.06711056, 0.00583715))));
-        let invTan = vec2f(1.0 / max(cu.proj.x, 1e-4), 1.0 / max(cu.proj.y, 1e-4));
+          let rayLen = clamp(cu.params.x + zC * 0.007, cu.params.x, cu.params.x * 1.9);
+          let thickness = clamp(cu.params.y + zC * 0.004, cu.params.y, cu.params.y * 1.9);
+          // Slope- and pixel-footprint-aware bias prevents false comb/stipple self-occlusion on diagonal curb faces & slopes.
+          let minBias = max(0.11, max(zC * 0.0024, pxSize * 1.15)) / max(ndl, 0.30);
+          let pOrigin = pC + nV * max(0.09, pxSize * 0.95);
+          let ign = fract(52.9829189 * fract(dot(vec2f(px), vec2f(0.06711056, 0.00583715))));
+          let invTan = vec2f(1.0 / max(cu.proj.x, 1e-4), 1.0 / max(cu.proj.y, 1e-4));
 
-        var occ = 0.0;
-        for (var k = 0; k < 6; k++) {
-          let s = (f32(k) + 0.35 + 0.55 * ign) * (1.0 / 6.0);
-          let q = pOrigin + sunV * (rayLen * s);
-          let qz = -q.z;
-          if (qz <= cu.proj.z) { break; }
-          let ndc = (q.xy / qz) * invTan;
-          let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-          if (suv.x < 0.0 || suv.x >= 1.0 || suv.y < 0.0 || suv.y >= 1.0) { break; }
-          let spx = clamp(vec2i(floor(suv * cu.size.xy)), vec2i(0), maxPx);
-          if (all(spx == px)) { continue; }
-          let zS = csLinearDepth(spx, maxPx);
-          let delta = qz - zS;
-          if (delta > minBias && delta < thickness) {
-            var accept = true;
-            if (!selfIsOverlay) {
-              let visZS = csVisLinearDepth(spx, maxPx);
-              accept = (visZS >= cu.proj.w * 0.99) || (zS < visZS - 0.18);
-            }
-            if (accept) {
-              let hitW = smoothstep(minBias, minBias * 2.2, delta)
-                * (1.0 - smoothstep(thickness * 0.55, thickness, delta))
-                * (1.0 - smoothstep(0.72, 1.0, s));
-              occ = max(occ, hitW);
+          var occ = 0.0;
+          for (var k = 0; k < 6; k++) {
+            let s = (f32(k) + 0.35 + 0.55 * ign) * (1.0 / 6.0);
+            let q = pOrigin + sunV * (rayLen * s);
+            let qz = -q.z;
+            if (qz <= cu.proj.z) { break; }
+            let ndc = (q.xy / qz) * invTan;
+            let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+            if (suv.x < 0.0 || suv.x >= 1.0 || suv.y < 0.0 || suv.y >= 1.0) { break; }
+            let spx = clamp(vec2i(floor(suv * cu.size.xy)), vec2i(0), maxPx);
+            if (all(spx == px)) { continue; }
+            let zS = csLinearDepth(spx, maxPx);
+            let delta = qz - zS;
+            if (delta > minBias && delta < thickness) {
+              var accept = true;
+              if (!selfIsOverlay) {
+                let visZS = csVisLinearDepth(spx, maxPx);
+                accept = (visZS >= cu.proj.w * 0.99) || (zS < visZS - 0.18);
+              }
+              if (accept) {
+                let hitW = smoothstep(minBias, minBias * 2.2, delta)
+                  * (1.0 - smoothstep(thickness * 0.55, thickness, delta))
+                  * (1.0 - smoothstep(0.72, 1.0, s));
+                occ = max(occ, hitW);
+              }
             }
           }
+          let distFade = 1.0 - smoothstep(maxD * 0.68, maxD, zC);
+          let uvC = (vec2f(px) + vec2f(0.5)) * cu.size.zw;
+          let edgeD = min(min(uvC.x, 1.0 - uvC.x), min(uvC.y, 1.0 - uvC.y));
+          let edgeFade = smoothstep(0.0, 0.04, edgeD);
+          let facingFade = smoothstep(0.08, 0.24, ndl);
+          if (occ > 0.0) { occ *= 1.0 - csOwnLight(pC); }
+          factor = mix(1.0, clamp(cu.params.w, 0.0, 1.0), occ * strength * sunVis * distFade * edgeFade * facingFade);
         }
-        let distFade = 1.0 - smoothstep(maxD * 0.68, maxD, zC);
-        let uvC = (vec2f(px) + vec2f(0.5)) * cu.size.zw;
-        let edgeD = min(min(uvC.x, 1.0 - uvC.x), min(uvC.y, 1.0 - uvC.y));
-        let edgeFade = smoothstep(0.0, 0.04, edgeD);
-        let facingFade = smoothstep(0.08, 0.24, ndl);
-        if (occ > 0.0) { occ *= 1.0 - csOwnLight(pC); }
-        factor = mix(1.0, clamp(cu.params.w, 0.0, 1.0), occ * strength * distFade * edgeFade * facingFade);
       }
     }
   }
@@ -1491,6 +1544,10 @@ export interface ContactShadowPrepare {
   readonly depth: GPUTextureView
   /** Optional Pass-1 `vis1` texture view; when set, skips pure world-on-world hits already shadowed in `march-shade.ts`. */
   readonly vis1?: GPUTextureView | null
+  /** Optional march `Globals` uniform buffer paired with `sunMap` to gate contact shadows on direct sunlight (#2648). */
+  readonly globals?: GPUBuffer | null
+  /** Optional march `sunMap` (`texture_2d_array<f32>`) paired with `globals` to suppress contact shadows indoors and in cast shadow (#2648). */
+  readonly sunMap?: GPUTextureView | null
   readonly renderSize: readonly [number, number]
   readonly projParams: GtaoProjParams
   /** Unit sun direction in world space (toward sun). */
@@ -1531,6 +1588,8 @@ export function createContactShadowPass(device: GPUDevice, format: GPUTextureFor
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: CONTACT_UNIFORM_FLOATS * 4 } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: GLOBALS_BYTES } },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
     ],
   })
   const pl = device.createPipelineLayout({ label: 'contact-shadow-pl', bindGroupLayouts: [bgl] })
@@ -1548,12 +1607,28 @@ export function createContactShadowPass(device: GPUDevice, format: GPUTextureFor
   })
   device.queue.writeTexture({ texture: dummyVisTex }, new Float32Array([-1, -1, 0, 1]), { bytesPerRow: 16 }, [1, 1])
   const dummyVisView = dummyVisTex.createView()
+  const dummyGlobals = device.createBuffer({
+    label: 'contact-shadow-dummy-globals',
+    size: GLOBALS_BYTES,
+    usage: GPUBufferUsage.UNIFORM,
+  })
+  const dummySunTex = device.createTexture({
+    label: 'contact-shadow-dummy-sun',
+    size: [1, 1, 1],
+    format: 'r32float',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  })
+  device.queue.writeTexture({ texture: dummySunTex }, new Float32Array([-1e30]), { bytesPerRow: 4 }, [1, 1, 1])
+  const dummySunView = dummySunTex.createView({ dimension: '2d-array', baseArrayLayer: 0, arrayLayerCount: 1 })
 
   let pipe: GPURenderPipeline | null = null
   let warmPromise: Promise<void> | null = null
   let dead = false
   let activeBg: GPUBindGroup | null = null
-  const bgCache = new WeakMap<GPUTextureView, WeakMap<GPUTextureView, GPUBindGroup>>()
+  const bgCache = new WeakMap<
+    GPUTextureView,
+    WeakMap<GPUTextureView, WeakMap<GPUBuffer, WeakMap<GPUTextureView, GPUBindGroup>>>
+  >()
 
   const warm = (): Promise<void> => {
     if (pipe) return Promise.resolve()
@@ -1630,9 +1705,16 @@ export function createContactShadowPass(device: GPUDevice, format: GPUTextureFor
       device.queue.writeBuffer(ubo, 0, uScratch, 0, CONTACT_BODIES_AT + count * SELF_LIT_FLOATS)
 
       const visView = opts.vis1 ?? dummyVisView
+      const hasSun = Boolean(opts.globals && opts.sunMap)
+      const globalsBuf = hasSun ? opts.globals! : dummyGlobals
+      const sunMapView = hasSun ? opts.sunMap! : dummySunView
       let byVis = bgCache.get(opts.depth)
       if (!byVis) { byVis = new WeakMap(); bgCache.set(opts.depth, byVis) }
-      let bg = byVis.get(visView)
+      let byGlobals = byVis.get(visView)
+      if (!byGlobals) { byGlobals = new WeakMap(); byVis.set(visView, byGlobals) }
+      let bySun = byGlobals.get(globalsBuf)
+      if (!bySun) { bySun = new WeakMap(); byGlobals.set(globalsBuf, bySun) }
+      let bg = bySun.get(sunMapView)
       if (!bg) {
         bg = device.createBindGroup({
           label: 'contact-shadow-bg',
@@ -1641,9 +1723,11 @@ export function createContactShadowPass(device: GPUDevice, format: GPUTextureFor
             { binding: 0, resource: { buffer: ubo } },
             { binding: 1, resource: opts.depth },
             { binding: 2, resource: visView },
+            { binding: 3, resource: { buffer: globalsBuf } },
+            { binding: 4, resource: sunMapView },
           ],
         })
-        byVis.set(visView, bg)
+        bySun.set(sunMapView, bg)
       }
       activeBg = bg
       return true
@@ -1660,6 +1744,8 @@ export function createContactShadowPass(device: GPUDevice, format: GPUTextureFor
       activeBg = null
       ubo.destroy()
       dummyVisTex.destroy()
+      dummyGlobals.destroy()
+      dummySunTex.destroy()
     },
   }
 }

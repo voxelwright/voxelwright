@@ -486,7 +486,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind);
       if (glassStock(hit.kind)) { mirror = 0.0; }
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
-      var wp = WetPuddle(0.0, 0.0, n);
+      var wp = WetSample(0.0, 0.0, lp.rough, 0.0, n);
       // Style C night on wet streets. Zero by day or with the style off.
       var wetNight = 0.0;
       var effRough = lp.rough;
@@ -523,17 +523,21 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         }
         if (!isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5) {
           if (USE_LAYERED_ASPHALT && !FAST_SHADE) {
-            let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
-            let filmWet = primaryWater.x;
-            wp = evalWetPuddle(rainPoint, n, packed, stuff, filmWet, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
+            if (canWet(stuff, 3u)) {
+              wp = surfaceWet(p, n, packed, stuff, v1.yz, across, effRough, WET_PRIMARY, primaryWater.x);
+            }
             if (wp.localWet > 0.01) {
               n = wp.rippleN;
               // The surveyed road has already absorbed its water in roadLayer.
               ${world.options.surveyedWalls ? 'if (stuff != 6u) ' : ''}{ own *= asphWetAlbedo(packed, wp.localWet, wp.puddle); }
-              wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
-              effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
+              wetNight = wp.night;
+              effRough = wp.rough;
               let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
-              mirror = max(mirror, wetMirror);
+              let grit = select(1.0, mix(asphGrit, 1.0, wp.puddle), stuff == 6u);
+              mirror = max(mirror, wetMirror * grit);
+              own *= mix(1.0, 0.45 + 0.55 * min(grit, 2.2), wetNight);
+              // A soaked slab is darker and cooler than the lamp over it, like the road beside it.
+              if (asphWetPaving(packed)) { own *= mix(vec3f(1.0), vec3f(0.58, 0.66, 0.80), wetNight); }
               ${world.options.surveyedWalls ? `if (stuff == 6u && markFinish.coating > 0.0) {
                 let film = coatingFilm(markFinish.coating, wp.localWet, wp.puddle);
                 own *= film.x;
@@ -565,7 +569,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         let omV = 1.0 - max(dot(-rd, n), 0.0);
         let omV2 = omV * omV;
         let fresnel = 0.04 + 0.96 * (omV2 * omV2 * omV);
-        mirror = clamp(mirror * (0.25 + 0.75 * fresnel), 0.0, 1.0);
+        mirror = clamp(mirror * asphWetFace(fresnel, wp.puddle, wetNight), 0.0, 1.0);
         if (waterDay > 0.001) {
           // Painterly coastal turquoise-to-azure depth/angle gradient (C-02/DR-03/W-01: calm turquoise water, zero mottling).
           let ndvFlat = clamp(-rd.y, 0.0, 1.0);
@@ -649,8 +653,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           }
           if (NIGHT && wetNight > 0.0 && shadeExtra.anchorInfo.w < 0.5) {
             let lamp = wetLampHeads(startR, safeDir, farHit.t, effRough, g.pixel, hit.t);
-            seen += lamp.rgb;
-            reflT = lamp.w;
+            let signs = wetLitSigns(startR, safeDir, farHit.t, effRough, g.pixel);
+            seen += lamp.rgb + signs.rgb;
+            reflT = select(max(lamp.w, signs.w), min(lamp.w, signs.w), lamp.w >= 0.0 && signs.w >= 0.0);
           }
         }
         // The lit bridge, drawn out down the bay (span-light.ts). Near, the trace has met its cells: the brighter of the two.
@@ -674,7 +679,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             let lumWet = vec3f(0.2126, 0.7152, 0.0722);
             var wetSkyLum = dot(seen, lumWet);
             if (reflT >= 0.0) { wetSkyLum = dot(sky(safe, reflectCloud), lumWet); }
-            seen = asphWetSeen(seen, wetSkyLum, wetNight);
+            seen = asphWetSeen(seen, wetSkyLum, wetNight, wp.puddle);
             add = own * asphWetOwn(mirror, wp.puddle, wetNight) + seen * waveMod * mirror;
           } else {
             add = mix(own, seen * waveMod, mirror);

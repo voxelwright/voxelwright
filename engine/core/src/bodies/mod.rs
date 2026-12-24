@@ -59,6 +59,7 @@ mod release;
 mod settle;
 mod solver_step;
 mod systems;
+mod trunk;
 pub use systems::wrecker::{WreckerRig, WreckerSpec};
 mod vehicle;
 pub use domino::{
@@ -1970,6 +1971,10 @@ pub struct Bodies {
     cable_snaps: Vec<crate::joints::CableSnapEvent>,
     /// Where cells were taken out since the last step, for what of the street's furniture they were part of (knock.rs).
     pub(crate) cut_boxes: Vec<([i32; 3], [i32; 3])>,
+    /// The tree each car has come to, by the car's id (`meet_trunks`): worked out again as it moves.
+    stems: Vec<(u32, trunk::Trunk)>,
+    /// What is about to come down over the stems that cars broke.
+    crowns: Vec<trunk::Crown>,
     /// Where cells that were taken out are back, as a phone let go of the edit that had taken them (knock.rs).
     pub(crate) given_back: Vec<([i32; 3], [i32; 3])>,
     /// Live electrical wire bindings mapping `(chain_id, node_idx, water_wire_id)` for snapped energized cables (#601).
@@ -2363,7 +2368,7 @@ impl Bodies {
             stress_creaks: Vec::new(),
             pancake_events: Vec::new(),
             cable_snaps: Vec::new(),
-            cut_boxes: Vec::new(), given_back: Vec::new(),
+            cut_boxes: Vec::new(), stems: Vec::new(), crowns: Vec::new(), given_back: Vec::new(),
             cable_live_wires: Vec::new(),
             ragdolls: Vec::new(),
             next_ragdoll: 1,

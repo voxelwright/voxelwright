@@ -142,6 +142,20 @@ export function sunOf(h: number | null): SunState {
   return sunlight([ca * 0.8 + sa * -0.27, sa * 0.9, ca * 0.6 + sa * 0.36])
 }
 
+/** The hour the page opens at: the address's, else the realm's own, else none (the sun where it always stood). */
+const openingHour = (query: Pick<URLSearchParams, 'get' | 'has'>, own: { hour?: number | null } | undefined): number | null => (query.has('hour') ? Number(query.get('hour')) : own?.hour ?? null)
+
+/**
+ * Lights the march for the opening before anything else is made. Which shaders the loader waits for goes by the light they are
+ * asked in (`shadeCanWait`), and they are asked for before there is an atmosphere: asked by day for a night opening, the lamps
+ * came half a minute after the street did (#2591).
+ */
+export function lightOpening(march: Pick<Marcher, 'light' | 'rain'>, query: Pick<URLSearchParams, 'get' | 'has'>, own: { hour?: number | null; rain?: number } | undefined = LOCAL?.look): void {
+  const { sun, rawSun, day, low } = sunOf(openingHour(query, own))
+  march.light(sun, day, low, directOf(rawSun[1]))
+  march.rain = Number(query.get('rain') ?? own?.rain ?? 0)
+}
+
 /**
  * Owns time-of-day sun/moon lighting, San Francisco real-sky transitions, local-realm air/look defaults,
  * egg mood easing, and night landmark beacon loading.
@@ -329,8 +343,8 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     }
     if (local.air.sun && !query.has('hour') && local.look?.hour === undefined) ownLight()
   }
-  if (query.has('hour')) setHour(Number(query.get('hour')))
-  else if (local?.look?.hour !== undefined) setHour(local.look.hour)
+  const opening = openingHour(query, local?.look)
+  if (opening !== null) setHour(opening)
   else if (stageWorkbench) setHour(12.5)
 
   // `?rain=1` or the R key: rain.

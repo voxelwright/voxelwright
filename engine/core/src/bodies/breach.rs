@@ -74,7 +74,7 @@ const STEPS_AHEAD: f32 = 6.0;
 /// And how far back from where it was met is looked (cells).
 const BEHIND: f32 = 4.0;
 const FURTHEST: f32 = 20.0;
-/// Wood that stands so far over the car's roof (cells) is a trunk or a pole, which has rules of its own. (Not for a boat:
+/// Wood that stands so far over the car's roof (cells) is a trunk or a pole, which has rules of its own (`trunk.rs`, `knock.rs`). (Not for a boat:
 /// what stands in the water is a pile, as tall as it may be.)
 const TRUNK: i32 = 20;
 /// How far under the car's floor a fence's foot is cleared, so that no stub is left as a kerb (cells).
@@ -112,6 +112,15 @@ pub(super) struct Breach {
     face: Kind,
     /// How the car, and they with it, goes on.
     vel: V,
+    /// Whether it is a tree's stem (`trunk.rs`), whose crown comes down.
+    tree: bool,
+}
+
+impl Breach {
+    /// A tree's stem that a car has broken, met at `middle` (`trunk.rs`): it has paid for it.
+    pub(super) fn of_a_tree(car: usize, cells: Vec<([i32; 3], Kind)>, middle: V, face: Kind, vel: V) -> Breach {
+        Breach { car, boat: false, cells, energy: 0.0, weight: 0.0, middle, face, vel, tree: true }
+    }
 }
 
 impl Bodies {
@@ -147,6 +156,10 @@ impl Bodies {
         let mut gaps: Vec<Breach> = Vec::new();
         for (i, p, n, _, ahead) in meets {
             let Some(at) = self.touched(i, p, n, ahead) else { continue };
+            // A tree has had its turn (`meet_trunks`).
+            if self.list[i].live.as_ref().is_some_and(|l| l.breaks_through()) && self.trunk(at).is_some() {
+                continue;
+            }
             let Some(mut gap) = self.breach(i, at, n, h) else { continue };
             let out = scale(n, -1.0);
             // The car is pushed where the middle of it is, at its own height: what it breaks does not pitch it.
@@ -310,7 +323,7 @@ impl Bodies {
             face = next;
         }
         let face = self.ground.kind(face[0], face[1], face[2]);
-        let mut found = Breach { car, boat, cells: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3] };
+        let mut found = Breach { car, boat, cells: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3], tree: false };
         for across in u0..u1 {
             // What was cut in the row over this one: under the car's floor only the foot of that goes, and no kerb.
             let mut over: Vec<[i32; 2]> = Vec::new();
@@ -413,7 +426,7 @@ impl Bodies {
             let at = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2);
             let topped = gap.cells.iter().any(|&(c, ..)| c[1] == hi[1] && self.ground.solid(c[0], c[1] + 1, c[2]));
             // What a pile held up comes down whole: with every piece of the budget spent on the pile, it went as dust.
-            let most = if gap.boat && topped { CRASH_LUMPS.saturating_sub(1) } else { CRASH_LUMPS };
+            let most = if (gap.boat || gap.tree) && topped { CRASH_LUMPS.saturating_sub(1) } else { CRASH_LUMPS };
             // A board is not as thick as its cell: it weighs what the car paid to move. So what is of another share is
             // another piece, or a piece of brick and plaster would weigh as all brick does.
             let share = |kind: Kind, is_light: bool| if is_light { light(material(kind)).weighs } else { thin(material(kind)).map_or(1.0, |gives| gives.weighs) };
@@ -435,6 +448,12 @@ impl Bodies {
                     let aside = scale([gap.vel[2], 0.0, -gap.vel[0]], ASIDE * (across / HALF_CAR).clamp(-1.0, 1.0) / speed);
                     b.vel = add(add(gap.vel, aside), [0.0, UP, 0.0]);
                 }
+            }
+            if gap.tree {
+                let foot = [at[0], hi[1], at[2]];
+                let (top, crown) = self.tree_over(foot).unwrap_or((foot[1] + 128, i32::MAX));
+                self.release_tree(foot, 2, top, crown, before, CRASH_LUMPS);
+                continue;
             }
             // What the whole of it held up, and not only what was over the place the car met: the top of a wide pane hung there.
             let left = CRASH_LUMPS.saturating_sub((self.next - before) as usize);

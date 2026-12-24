@@ -266,8 +266,10 @@ check('the combo is a slot:event banner in the stunt tone, with its words, score
   const built = counts.childList
   s.frame(0.016)
   assert.equal(s.nearMiss({ kmh: 112 }), true)
+  assert.equal(banner.dataset.state, undefined, 'one small trick is counted and not announced (#2591)')
+  for (let trick = 0; trick < 3; trick++) { for (let i = 0; i < 30; i++) s.frame(0.016); assert.equal(s.nearMiss({ kmh: 112 }), true) }
   assert.equal(banner.dataset.state, 'active')
-  assert.match(banner.querySelector('.st-label').textContent, /NEAR MISS/i)
+  assert.match(banner.querySelector('.st-label').textContent, /^[A-Z][a-z ]+$/, 'a trick is said, not shouted')
   assert.match(banner.querySelector('.st-score').textContent, /^[\d,]+$/)
   assert.match(banner.querySelector('.st-bar i').style.transform, /^scaleX\(/)
   assert.equal(counts.childList, built, 'showing a combo changed a child list')
@@ -283,21 +285,26 @@ check('a mission\'s notice is the chamfered strip on the player\'s page too, not
   // (html.plain is the player's page: main/camera.ts. A rule behind :not(.plain) alone never reaches a player.)
   assert.match(fine, /(^|\n)\s*html #notices p,\s*\n\s*html:not\(\.plain\) #notices p \{/)
 })
-check('the combo is the same strip: the same glass and chamfer, with a green-teal timer along its bottom', () => {
+check('the combo is the same strip: the same glass and chamfer, as wide as its words, with a hairline timer', () => {
   const notice = ruleOf('html:not(.plain) #notices p'), combo = ruleOf('html [data-panel="stunts"]')
   for (const prop of ['background', 'backdrop-filter', 'clip-path']) {
     const value = (body) => new RegExp(`(?:^|[;{\\s])${prop}:\\s*([^;]+);`).exec(body)?.[1].trim()
     assert.ok(value(notice), `the notice has no ${prop}`)
     assert.equal(value(combo), value(notice), prop)
   }
-  assert.match(ruleOf('html [data-panel="stunts"] .st-bar > i'), /--vx-stunt-green.*--vx-nav-teal/)
+  assert.match(combo, /width:\s*max-content/)
+  assert.match(combo, /text-transform:\s*none/)
+  assert.match(ruleOf('html [data-panel="stunts"] .st-bar > i'), /--vx-hw-ink-dim/)
+  // A run that is lost is said in the strip's own quiet ink: no alarm colour, no points struck through (#2591).
+  assert.match(ruleOf('html [data-panel="stunts"][data-state="busted"] :is(.st-label, .st-score)'), /--vx-hw-ink-dim/)
+  assert.doesNotMatch(html, /data-panel="stunts"\][^}]*line-through/)
 })
 check('the multiplier is bright at every tier: a tier\'s dark ink goes with its chip', () => {
   // (The touch tier rules set dark text for a bright chip and outrank the strip's colour: the desk rule that takes the
   // chip away has to set the ink too, or ×2 to ×4 are dark on smoked glass.)
   const body = ruleOf('html [data-panel="stunts"] .st-mult[data-tier]')
   assert.match(body, /background:\s*none/)
-  assert.match(body, /(?:^|;)\s*color:\s*var\(--vx-hw-stunt-ink/)
+  assert.match(body, /(?:^|;)\s*color:\s*var\(--vx-hw-ink,/)
 })
 check('opal with Reduced Transparency: the solid notices are light enough for opal\'s dark inks (4.5:1)', () => {
   const body = ruleOf('html[data-vx-solid="1"][data-vx-finish="opal"] #notices p')
