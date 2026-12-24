@@ -36,6 +36,7 @@ export const RULES = [
   [/^games\/voxels-world\/places\/sf\/intro\//, 'intro chase', ['types', 'intro-route', 'intro-hud-rules', 'intro-director', 'intro-chase', 'intro-pacing', 'intro-set-pieces', 'intro-sound', 'act-zero', 'mack']],
   [/^games\/voxels-world\/places\/sf\/features\/intro\.ts$/, 'the opening chase in the page', ['types', 'intro-hud-rules', 'intro-director', 'intro-chase', 'intro-pacing', 'intro-set-pieces', 'intro-sound', 'act-zero', 'mack', 'build-server-regressions', 'city', 'place-boot', 'main-structure', 'lazy-passes', 'racing-keys', ...REALM]],
   [/^games\/voxels-world\/places\/sf\/almanac\.ts$/, 'SF sky and time', ['types', 'almanac', 'place-boot']],
+  [/^games\/voxels-world\/places\/sf\/flight\/(?:craft|pads)\.ts$/, 'SF helicopter and helipads', ['types', 'flight-pads']],
   [/^games\/voxels-world\/places\/sf\/(?:delivery|north-beach)/, 'SF delivery', ['types', 'north-beach', 'stunts-delivery-regressions', 'sf-north-beach']],
   [/^(?:engine\/page|games\/voxels-world\/places\/sf)\/(garages|garage-sites|garage-ui|paint|features\/garages)\.ts$/, 'the garages and the paint a car wears (#711): the bays, the work, its card, the respray', (m) => ['types', 'city', 'garages', 'save', ...[PART[m[1].replace('features/', '')]].flat()]],
   [/^games\/voxels-world\/places\/sf\/(?:features\/)?(?:heist|heist-ui|showroom)\.ts$/, 'the Marconi heist (#2359): the job, its showroom, the page feature and the thread', ['types', 'city', 'heist', 'auto-stores', 'garages']],
