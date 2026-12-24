@@ -1620,7 +1620,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
       if (res.sent) {
         close({ discardDraft: true })
         const urgentNote = res.urgent
-          ? ' · Urgent triage requested'
+          ? ' · Urgent triage queued (bursts coalesce)'
           : wantUrgent
             ? ' · Saved (urgent skipped — sign in to Access again)'
             : ''

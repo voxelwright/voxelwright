@@ -518,7 +518,7 @@ test('owner-only Address now toggle retries capabilities after error, surfaces h
     await new Promise((r) => setTimeout(r, 10))
     assert.equal(submitted.length, 1)
     assert.equal(submitted[0].feedback.urgent, true)
-    assert.match(notices[0], /Urgent triage requested/)
+    assert.match(notices[0], /Urgent triage queued/)
 
     // Reopening caches successful capabilities and resets urgent toggle; expired session warns clearly (L1)
     serverHonorsUrgent = false

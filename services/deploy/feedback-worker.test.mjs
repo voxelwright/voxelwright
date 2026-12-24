@@ -57,11 +57,10 @@ function createFakeD1() {
       }
       return { success: true, results: [] }
     }
-    if (q.startsWith('UPDATE feedback_triage_webhook SET last_report_id = ?, burst_count = burst_count + 1')) {
-      const [last_report_id, target] = params
+    if (q.startsWith('UPDATE feedback_triage_webhook SET burst_count = burst_count + 1')) {
+      const [target] = params
       const row = webhooks.get(target)
       if (row) {
-        row.last_report_id = last_report_id
         row.burst_count = (row.burst_count || 1) + 1
         return { success: true, results: [{ burst_count: row.burst_count }] }
       }
@@ -1293,7 +1292,7 @@ test('POST /api/feedback ignores spoofed urgent from public users, signs owner u
   await Promise.all(waitUntil.splice(0))
   assert.equal(webhookCalls.length, 1, 'second report within debounce window must coalesce without a duplicate POST')
   assert.equal(db.webhooks.get('dev')?.burst_count, 2)
-  assert.equal(db.webhooks.get('dev')?.last_report_id, ownerBody2.id)
+  assert.equal(db.webhooks.get('dev')?.last_report_id, ownerBody1.id, 'burst bump must preserve leader last_report_id for failure release (N6)')
 })
 
 test('failed urgent webhook releases D1 debounce window so the next report retries, and rate limiter blocks before JWT verification (#2556)', async () => {
@@ -1349,10 +1348,29 @@ test('failed urgent webhook releases D1 debounce window so the next report retri
   assert.equal(limitedRes.status, 429)
   assert.equal(jwksFetches, 0, 'rate-limited request must not verify JWT or fetch JWKS')
 
-  // First webhook attempt fails (502) -> debounce claim is released -> second immediate report retries and succeeds (M1)
+  // N6: Leader A in flight, B debounced during burst, then A fails (502) -> leader still releases claim so C retries immediately!
+  let releaseFirstHook
+  const firstHookGate = new Promise((r) => { releaseFirstHook = r })
+  const burstWorker = createWorldWorker({
+    nowSec: () => now,
+    fetchImpl: async (url) => {
+      const s = String(url)
+      if (s.endsWith('/cdn-cgi/access/certs')) return Response.json(jwks)
+      if (s === env.TRIAGE_WEBHOOK_URL) {
+        webhookAttempts++
+        if (webhookAttempts === 1) {
+          await firstHookGate
+          return new Response('err', { status: 502 })
+        }
+        return new Response('ok', { status: 202 })
+      }
+      throw new Error(`Unexpected fetch ${s}`)
+    },
+  })
+
   const waitUntil = []
   const ctx = { waitUntil(p) { waitUntil.push(p) } }
-  const postUrgent = () => worker.fetch(
+  const postUrgent = () => burstWorker.fetch(
     new Request('https://voxels.world/api/feedback', {
       method: 'POST',
       headers: {
@@ -1366,13 +1384,19 @@ test('failed urgent webhook releases D1 debounce window so the next report retri
     ctx,
   )
 
+  // A starts webhook in flight
   assert.equal((await postUrgent()).status, 202)
+  // B arrives during the same burst and is debounced (must NOT clobber A's last_report_id)
+  assert.equal((await postUrgent()).status, 202)
+  // Now A finishes with 502 -> must still release the debounce row
+  releaseFirstHook()
   await Promise.all(waitUntil.splice(0))
   assert.equal(webhookAttempts, 1)
-  assert.equal(db.webhooks.get('prod'), undefined, 'failed webhook must release its D1 debounce claim')
+  assert.equal(db.webhooks.get('prod'), undefined, 'failed leader must still release D1 debounce claim even after a debounced burst report (N6)')
 
+  // C arrives immediately and succeeds
   assert.equal((await postUrgent()).status, 202)
   await Promise.all(waitUntil.splice(0))
-  assert.equal(webhookAttempts, 2, 'subsequent urgent report must retry immediately after a failed send')
+  assert.equal(webhookAttempts, 2, 'subsequent urgent report must retry immediately after a failed burst leader')
   assert.ok(db.webhooks.get('prod'), 'successful retry holds the debounce window')
 })

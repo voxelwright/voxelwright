@@ -845,13 +845,19 @@ export function buildBoundedContextJson(meta, spatial, anomalies, { urgent = fal
     // The anomalies are what triage reads: the earlier crash's summary goes before they do.
     () => ({ ...core, previousCrash: undefined, anomalies: selectPriorityAnomalies(recent, 6).map((a) => compactAnomaly(a, { includeDetail: false, allowNested: false })).filter(Boolean) }),
     () => ({ ...core, anomalies: [] }),
-    () => ({ version: core.version, release: core.release, build: core.build, ...(commit ? { commit } : {}) }),
+    () => ({ version: core.version, release: core.release, build: core.build, ...(commit ? { commit } : {}), ...(ownerVerified ? { ownerVerified: true } : {}), ...(urgent ? { urgent: true } : {}) }),
   ]
   for (const buildCandidate of candidates) {
     const raw = JSON.stringify(buildCandidate())
     if (encoder.encode(raw).byteLength <= FEEDBACK_CONTEXT_MAX_BYTES) return raw
   }
-  return JSON.stringify({ version: core.version, release: core.release, build: core.build })
+  return JSON.stringify({
+    version: core.version,
+    release: core.release,
+    build: core.build,
+    ...(ownerVerified ? { ownerVerified: true } : {}),
+    ...(urgent ? { urgent: true } : {}),
+  })
 }
 
 const WEBHOOK_ENCODER = new TextEncoder()
@@ -866,7 +872,8 @@ export const CLAIM_WEBHOOK_WINDOW_SQL = `INSERT INTO feedback_triage_webhook (ta
   WHERE feedback_triage_webhook.last_sent_at <= ?
   RETURNING last_sent_at`
 export const RELEASE_WEBHOOK_WINDOW_SQL = `DELETE FROM feedback_triage_webhook WHERE target = ? AND last_report_id = ?`
-export const BUMP_WEBHOOK_BURST_SQL = `UPDATE feedback_triage_webhook SET last_report_id = ?, burst_count = burst_count + 1 WHERE target = ? RETURNING burst_count`
+// Do NOT overwrite last_report_id during a burst bump so an in-flight leader that fails can still release its claim (#2556).
+export const BUMP_WEBHOOK_BURST_SQL = `UPDATE feedback_triage_webhook SET burst_count = burst_count + 1 WHERE target = ? RETURNING burst_count`
 
 /** True only when both webhook URL and HMAC signing secret are configured (never sends unsigned webhooks). */
 export function isUrgentWebhookConfigured(env) {
@@ -921,7 +928,7 @@ export async function dispatchUrgentWebhook({
         db.prepare(CLAIM_WEBHOOK_WINDOW_SQL).bind(safeTarget, createdAt, reportId, cutoffIso).all(),
       )
       if (!claimed?.results?.length) {
-        const bumped = await db.prepare(BUMP_WEBHOOK_BURST_SQL).bind(reportId, safeTarget).all()
+        const bumped = await db.prepare(BUMP_WEBHOOK_BURST_SQL).bind(safeTarget).all()
         const burstCount = Number(bumped?.results?.[0]?.burst_count) || 2
         return { dispatched: false, debounced: true, burstCount }
       }
