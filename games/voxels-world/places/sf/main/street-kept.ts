@@ -514,6 +514,12 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     carStruck: (id, change) => { const thing = alive.things.find((t) => t.id === id); if (thing?.alive) alive.kick(thing, change) },
     propBroke: (at, speed, kind) => {
       const force = Math.min(1, speed / 220)
+      if (kind === 'brick') {
+        debris.burst(at, 5, Math.round(12 + force * 30), [0.36, 0.13, 0.09], 0.4, 4, 0.16 + force * 0.2)
+        debris.leaves(at, Math.round(8 + force * 24), { radius: 7, speed: 14 + force * 50, lasts: 4 })
+        deps.getEars()?.carCrash(at, 0.35 + force * 0.45, Math.min(31, speed))
+        return
+      }
       if (kind === 'planter') {
         // Leaves off its shrubs, and earth over its rim.
         debris.leaves(at, Math.round(12 + force * 40), { radius: 7, speed: 14 + force * 50, lasts: 4 })

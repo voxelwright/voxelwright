@@ -20,7 +20,7 @@ import { entranceCorridor, fittedStorefront, footprintsMeet, hasStoreInterior, s
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
 import { createPropBreakage, patioParts, patioStands, wholePart, type PropBreakageOptions, type PropPart } from './prop-breakage.ts'
-import { doorway, goodsParts, keyOf, lettered, setOut, shopFronts, type GoodsKind, type ShopFront } from './street-goods.ts'
+import { doorway, goodsParts, keyOf, lettered, setOut, shopFronts, steelPlanter, type GoodsKind, type ShopFront } from './street-goods.ts'
 import { tradeOf } from '../../../engine/page/cabinet-signs.ts'
 import { BLADE_H, bladeAlong, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from '../../../engine/page/sign-slots.ts'
 
@@ -268,6 +268,24 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     propKeys.set(piece, key)
     breakage.stand({ key, parts, at: [piece.pos[0], piece.pos[1], piece.pos[2]], yaw, broke: () => { away(); then?.() } })
     return true
+  }
+  /** Hands something built into the pavement to `breakage`, which has it drawn anew as cars take cells out of it. */
+  const standsRooted = (piece: Piece, asset: PropAsset, among: Piece[]) => {
+    if (!breakage) return
+    const key = `${Math.round(piece.pos[0])},${Math.round(piece.pos[2])}`, yaw = yawOf(piece)
+    let now = piece
+    propKeys.set(piece, key)
+    breakage.stand({ key, parts: [], at: [piece.pos[0], piece.pos[1], piece.pos[2]], yaw, broke: () => {}, rooted: { asset, left: born => {
+      const next = o.pieces.add(born, true)
+      next.cell = now.cell
+      next.pos = now.pos
+      next.rot = now.rot
+      propKeys.delete(now)
+      propKeys.set(next, key)
+      among[among.indexOf(now)] = next
+      now.destroy()
+      now = next
+    } } })
   }
   const propDoors = (shop: RawShop) => {
     if (!shop.p || shop.p === 'none' || shop.sw < 1.6) return []
@@ -731,8 +749,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
       let display = putDisplay()
       const patrons: CrowdSpot[] = []
-      // A board, a stand of produce or a planter goes over as one piece (#2504); the other displays only stand.
-      const kind = asset === board ? 'board' : asset === kkit.groceryCrates ? 'stand' : asset === kkit.planter ? 'planter' : null
+      // A board or a stand of produce goes over as one piece (#2504), a brick planter stands fast; the other displays only stand.
+      if (display && asset === kkit.planter) standsRooted(display, asset, pieces)
+      const kind = asset === board ? 'board' : asset === kkit.groceryCrates ? 'stand' : null
       if (display && kind && !standsUntilStruck(display, [wholePart(asset, kind)], yawOf(display), pieces,
         () => { for (const p of patrons) p.stoodAt = o.clock() })) display = null
       // The catalogue width can include a setback or the far side of a
@@ -740,7 +759,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const fixture = hash01(seed, 33)
       if (sw >= 3 && s.w >= 5 && fixture < 0.42) {
         const garden = propType === 'cafe' || propType === 'patio' || propType === 'florist'
-        const item = garden ? kkit.planter : fixture < 0.12 ? kkit.postBox : kkit.basket
+        const item = garden ? steelPlanter(kkit.planter) : fixture < 0.12 ? kkit.postBox : kkit.basket
         const [w, h, d] = item.born.size
         const solid = { halfWidth: w * item.cell / 2, halfDepth: d * item.cell / 2, height: h * item.cell }
         const firstSide = hash01(seed, 34) < 0.5 ? -1 : 1
@@ -767,7 +786,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           if ([-1.5, 0, 1.5].some(a => (surface(offset, a) & 0xff1f) !== 0x0607 || (surface(edge + 0.4, a) & 15) !== 6)) continue
           if ([-span, span].some(a => Math.abs((groundCells(px + s.nx * offset + rx * a, pz + s.nz * offset + rz * a) ?? -100) - y) > 1)) continue
           const put = place(item, side, offset, Math.PI, [solid])
-          if (put && item === kkit.planter) standsUntilStruck(put, [wholePart(item, 'planter')], yawOf(put), pieces)
+          if (put && garden) standsUntilStruck(put, [wholePart(item, 'planter')], yawOf(put), pieces)
           if (put) break
         }
       }
@@ -1180,11 +1199,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const vOff = 2.4 + t * Math.min(spanV - 4.0, 20.0)
       const [px, pz] = toWorld(uOff, vOff)
       if (!clearFor(px, pz, 0.85, true, true)) continue
-      const pl = spawnProp(kkit.planter, px, pz, faceStreetYaw + (i % 2 === 0 ? Math.PI * 0.5 : -Math.PI * 0.5), 0)
+      const loose = steelPlanter(kkit.planter), pl = spawnProp(loose, px, pz, faceStreetYaw + (i % 2 === 0 ? Math.PI * 0.5 : -Math.PI * 0.5), 0)
       if (pl) {
         pieces.push(pl)
         placed.push([px, pz, 0.90])
-        standsUntilStruck(pl, [wholePart(kkit.planter, 'planter')], yawOf(pl), pieces)
+        standsUntilStruck(pl, [wholePart(loose, 'planter')], yawOf(pl), pieces)
       }
     }
 
