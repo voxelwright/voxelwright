@@ -5,7 +5,8 @@
 // The page check (test/sf-arrival.mjs) runs it in San Francisco.
 //
 //   node test/homecoming.mjs
-import { CAR_FAR, DISSOLVE, FIRST_PLACE, SCENIC, SEAT_REACH, SETTLE_MS, SHOP_REACH, STARTS, SWOOP_CLEAR, bezier3, clearEye, drops, goal, headingOf, homecoming, pick, startAsked, swoopBend } from '../page/homecoming.ts'
+import { CAR_FAR, DISSOLVE, FIRST_PLACE, SCENIC, SEAT_REACH, SETTLE_MS, SHOP_REACH, STARTS, SWOOP_CLEAR, TO_TABLE, bezier3, clearEye, drops, goal, headingOf, homecoming, pick, startAsked, swoopBend } from '../page/homecoming.ts'
+import { SITTER_OUT } from '../page/neighborhood-props.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -88,6 +89,21 @@ console.log('pick')
   check(pick(at, [bench, shop], (x) => (x === 1100 ? null : 50))?.kind === 'shop', 'a seat with no room for a body is passed over')
   check(pick(at, [bench], () => 61)?.y === 61, "the body's height is where its feet stand there")
   check(pick(at, [{ ...bench, yaw: NaN }], free) === null, 'a spot that is not numbers is not taken')
+  // Two tables in a row along Stockton St, as a first visit found them: the nearest chair had the other table's parasol
+  // right before the eye behind it (#2504).
+  check(TO_TABLE === SITTER_OUT.cafe, `a sitter is ${TO_TABLE} cells from the table`)
+  for (const yaw of [0, 0.7, 2.98, -1.9]) {
+    const table = (along, name) => [1, -1].map((dir) => {
+      const face = yaw + (dir < 0 ? Math.PI : 0), x = at.x + Math.sin(yaw) * along, z = at.z - Math.cos(yaw) * along
+      return { x: x - Math.sin(face) * TO_TABLE, y: 40, z: z + Math.cos(face) * TO_TABLE, yaw: face, kind: 'patio', name: `${name}${dir > 0 ? ' on' : ' back'}` }
+    })
+    const near = table(10, 'near'), row = [...near, ...table(-30, 'behind')]
+    check(pick(at, near, free)?.name === 'near on', `facing ${yaw}: a table by itself, its nearest chair`)
+    check(pick(at, row, free)?.name === 'near back', `facing ${yaw}: not the chair with the next table's parasol behind it, but the one across`)
+    check(pick(at, [...row, ...table(50, 'ahead')], free)?.name === 'behind on', `facing ${yaw}: of three in a row, a chair at the end, with the others before it`)
+    const far = { x: at.x - Math.sin(yaw) * 200, y: 40, z: at.z + Math.cos(yaw) * 200, yaw: yaw + Math.PI / 2, kind: 'patio', name: 'far' }
+    check(pick(at, [...near, far], free)?.name === 'near on', `facing ${yaw}: a table further off than the eye is in nobody's way`)
+  }
 }
 
 console.log('heading')
