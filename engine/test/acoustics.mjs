@@ -13,6 +13,7 @@ import {
   applyRoomAcoustics,
   createWasmAcoustics,
 } from '../page/sound/acoustics.ts'
+import { EASE_S, KEPT_S, createKeptPaths } from '../page/sound/kept-paths.ts'
 import { vehicleProbe } from '../page/sound/vehicle-probe.ts'
 import { compile } from '../page/sound/patch.ts'
 import { HIT, WORLD } from '../page/sound/kinds.ts'
@@ -273,6 +274,32 @@ console.log('AudioWorklet Synth (dsp.ts) early reflections, RT60 shift, HF dampi
   late = probe
   later.frame(listener, 1, 1 / 60)
   check(before === null && attachedProbe === probe && later.room !== null && sets.has(SET.roomTime), 'a probe that comes after hearing() is given to the voice and its room is heard')
+}
+
+console.log('Sounds that go on: the way to the ear is kept between askings (#2590)')
+{
+  // A siren drives past at 25 m/s while a hum creeps along: two seconds at 60 frames a second.
+  const kept = createKeptPaths()
+  const way = (transmission) => ({ transmission, occlusion: 1 - transmission, diffraction: 0, cutoffHz: 20000 * transmission, directTransmission: transmission, apparentDir: [0, 0, -1] })
+  let asked = 0, most = 0, behind = 0, jumpiest = 0, was = null
+  for (let i = 0; i < 120; i++) {
+    const t = i / 60, before = asked
+    kept.frame(t)
+    // The siren goes behind a house after one second.
+    const h = kept.path('siren', [i * 4.2, 10, 0], t, () => { asked++; return way(t < 1 ? 1 : 0.2) })
+    kept.path('hum', [i * 0.3, 10, 40], t, () => { asked++; return way(0.6) })
+    if (i > 1) most = Math.max(most, asked - before)
+    if (was !== null) jumpiest = Math.max(jumpiest, Math.abs(h.transmission - was))
+    was = h.transmission
+    if (t >= 1 + KEPT_S * 2 + EASE_S * 3) behind = Math.max(behind, Math.abs(h.transmission - 0.2))
+  }
+  check(asked <= 2 * (2 / KEPT_S + 2) && most === 1, `two sounds that move every frame ask ${asked} times in 120 frames (240 before), at most ${most} in a frame`)
+  check(behind < 0.05 && jumpiest < 0.25, `going behind a house is heard within ${(KEPT_S * 2 + EASE_S * 3).toFixed(2)} s, without a step (off by ${behind.toFixed(3)}, largest change a frame ${jumpiest.toFixed(3)})`)
+  let again = 0
+  kept.path('siren', [4000, 10, 0], 2, () => { again++; return way(1) })
+  check(again === 1, 'a sound that is suddenly somewhere else is asked about at once')
+  kept.frame(9)
+  check(kept.size === 0, 'sounds nobody places any more are forgotten')
 }
 
 console.log('Safety, sample-rate independence (44.1 / 48 kHz), CEILING & timing')

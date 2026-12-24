@@ -337,17 +337,17 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   /** Each frame: every sound that follows is put where its maker is shown, the nearest few sounded. */
   const followed = (eye: readonly [number, number, number], dt: number) => {
     if (simPaused || !following.size) return
-    const now = voice.context.currentTime, placed: { f: Follow; at: readonly [number, number, number] }[] = []
-    for (const f of following.values()) {
+    const now = voice.context.currentTime, placed: { key: string; f: Follow; at: readonly [number, number, number] }[] = []
+    for (const [key, f] of following) {
       const w = scene.who?.(f.on) ?? null
       const at = w === 'here' ? eye : w
-      f.gain = at ? voice.hear(at, f.reach).gain : 0
-      if (at && f.gain >= 0.004) placed.push({ f, at }); else quiet(f)
+      f.gain = at ? voice.hear(at, f.reach, `follows ${key}`).gain : 0
+      if (at && f.gain >= 0.004) placed.push({ key, f, at }); else quiet(f)
     }
     placed.sort((a, b) => b.f.gain - a.f.gain)
     const named = voice.told?.named
     for (let i = 0; i < placed.length; i++) {
-      const { f, at } = placed[i]
+      const { key, f, at } = placed[i]
       if (i >= NEAREST) { quiet(f); continue }
       // Pitch and loudness go to what the rule last said over a third of a second: a rule speaks twice a second, and a motor does not step.
       const k = 1 - Math.exp(-dt / 0.3)
@@ -369,7 +369,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       }
       const bend = f.hzNow > 0 && Math.abs(f.hzNow / f.sent - 1) > 0.0005
       // The audio thread is told only when where it is heard from, or how loud it is, has changed.
-      const h = voice.hear(at, f.reach), level = Math.min(2, (f.forceNow / f.began) ** 1.2), put = `${h.gain.toFixed(3)} ${h.pan.toFixed(3)} ${Math.round(h.lp / 50)} ${level.toFixed(3)}`
+      const h = voice.hear(at, f.reach, `follows ${key}`), level = Math.min(2, (f.forceNow / f.began) ** 1.2), put = `${h.gain.toFixed(3)} ${h.pan.toFixed(3)} ${Math.round(h.lp / 50)} ${level.toFixed(3)}`
       for (const id of f.ids) { if (put !== f.put) voice.place(id, at, f.reach, level); if (bend) voice.glide(id, f.hzNow) }
       f.put = put
       if (bend) f.sent = f.hzNow
@@ -600,7 +600,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         return
       }
       const bed = info.yelp ? 'police_yelp' : 'police_wail'
-      const h = voice.hear(info.at, 26)
+      const h = voice.hear(info.at, 26, 'siren')
       const bedLevel = Math.min(1, h.gain * (0.28 + info.intensity * 0.72))
       voice.set(SET.policeSirenYelp, info.yelp ? 1 : 0)
       voice.set(SET.policeSirenPan, h.pan)
@@ -630,7 +630,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         voice.set(SET.waymoAvas, 0)
         return
       }
-      const h = voice.hear(info.at, 12)
+      const h = voice.hear(info.at, 12, 'robotaxi')
       // Audible when gliding at low-to-moderate city speed or hovering/stuttering while stuck.
       const motion = info.stuck ? 0.52 : Math.min(1, 0.28 + info.speed / 55) * Math.max(0.25, 1 - Math.max(0, info.speed - 95) / 140)
       const level = Math.min(1, h.gain * motion * 1.35)
@@ -846,7 +846,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         const dx = flames[i] - eye[0], dy = flames[i + 1] - eye[1], dz = flames[i + 2] - eye[2], d = Math.hypot(dx, dy, dz) / M, w = 1 / (1 + (d / 6) ** 2)
         fire += w; fx += dx * w; fz += dz * w; near = Math.min(near, d)
       }
-      const where = fire > 0 ? voice.hear([eye[0] + fx / fire, eye[1], eye[2] + fz / fire]) : null
+      const where = fire > 0 ? voice.hear([eye[0] + fx / fire, eye[1], eye[2] + fz / fire], 4, 'fire') : null
       voice.set(SET.fire, Math.min(1, Math.sqrt(fire / 12)))
       if (where) { voice.set(SET.firePan, where.pan); voice.set(SET.fireLp, 600 + 19400 * Math.exp(-near / 60)) }
       // The sea: looked for a few times a second, eight ways round and three distances out.

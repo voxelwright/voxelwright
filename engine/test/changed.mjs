@@ -33,6 +33,7 @@ export const RULES = [
   [/^games\/voxels-world\/src\/(?:neighborhood|prop-breakage|street-goods)/, 'neighborhoods', ['types', 'neighborhood', 'prop-breakage', 'goods-breakage', 'planter-breakage', 'street-goods', 'map-search', 'sf-neighborhood']],
   [/^(?:games\/voxels-world\/places\/sf\/intro\/(?:radio|score|clip-bus|clips)\.ts|games\/voxels-world\/sound\/intro-.*|engine\/page\/sound\/ai\/intro\/.*)$/, "the opening's voices and score (#1972)", ['types', 'intro-sound', 'act-zero', 'mack', 'north-beach', 'bay-bridge-intro-stalls']],
   [/^engine\/page\/sound\/scene-music\.ts$/, "whose music plays: a scene's score or the car's radio", ['types', 'intro-sound', 'radio']],
+  [/^engine\/page\/sound\/(?:kept-paths|acoustics)\.ts$/, 'how sound reaches the ear through walls', ['types', 'acoustics', 'sound', 'sounded', 'follows']],
   [/^games\/voxels-world\/places\/sf\/intro\//, 'intro chase', ['types', 'intro-route', 'intro-hud-rules', 'intro-director', 'intro-chase', 'intro-pacing', 'intro-set-pieces', 'intro-sound', 'act-zero', 'mack']],
   [/^games\/voxels-world\/places\/sf\/features\/intro\.ts$/, 'the opening chase in the page', ['types', 'intro-hud-rules', 'intro-director', 'intro-chase', 'intro-pacing', 'intro-set-pieces', 'intro-sound', 'act-zero', 'mack', 'build-server-regressions', 'city', 'place-boot', 'main-structure', 'lazy-passes', 'racing-keys', ...REALM]],
   [/^games\/voxels-world\/places\/sf\/almanac\.ts$/, 'SF sky and time', ['types', 'almanac', 'place-boot']],

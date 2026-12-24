@@ -66,6 +66,9 @@ const MAX_ER_DELAY_S: f32 = 0.24;
 const MIN_ER_DELAY_S: f32 = 0.004;
 /// Coordinate clamp before `floor() as i32` to avoid `i32` overflow/saturation UB on extreme floats.
 const COORD_LIMIT: f32 = 10_000_000.0;
+/// What a detour's leg from the source may meet, and the whole detour: more, and it is a wall and no opening.
+const SOURCE_LEG_ABSORPTION: f32 = 0.30;
+const DETOUR_ABSORPTION: f32 = 0.35;
 /// Cumulative absorption cap for straight-line transmission (`exp(-6.0) ~= 0.00248`).
 const MAX_PATH_ABSORPTION: f32 = 6.0;
 /// Hard DDA step ceiling per ray to guarantee bounded Wasm execution time.
@@ -877,12 +880,14 @@ fn dda_axis_seg(origin: f32, delta: f32, cell: i32) -> (i32, f32, f32) {
     }
 }
 
-/// Traces exact 3D Amanatides-Woo DDA absorption along segment `a -> b` (cells).
+/// Traces exact 3D Amanatides-Woo DDA absorption along segment `a -> b` (cells), as far as `cap`:
+/// past it the caller has no use for the segment, and most of a city's detours meet a wall early.
 fn trace_segment_absorption<W: VoxelQuery>(
     world: &mut W,
     a: [f32; 3],
     b: [f32; 3],
     dist: f32,
+    cap: f32,
 ) -> SegmentTrace {
     let mut ix = a[0].floor() as i32;
     let mut iy = a[1].floor() as i32;
@@ -955,8 +960,8 @@ fn trace_segment_absorption<W: VoxelQuery>(
                 last_hit_t = t_exit;
                 absorption += att * seg_len;
                 hf_absorption += TRANSMISSION_HF_LOSS[mat] * seg_len;
-                if absorption >= MAX_PATH_ABSORPTION {
-                    absorption = MAX_PATH_ABSORPTION;
+                if absorption >= cap {
+                    absorption = absorption.min(MAX_PATH_ABSORPTION);
                     break;
                 }
             }
@@ -1024,7 +1029,7 @@ pub fn probe_path_with<W: VoxelQuery>(
     }
 
     // 1. Direct straight-line wall transmission (`source -> listener`).
-    let direct = trace_segment_absorption(world, s, l, dist);
+    let direct = trace_segment_absorption(world, s, l, dist, MAX_PATH_ABSORPTION);
     let direct_trans = if direct.hit_any {
         (-direct.absorption).exp().clamp(0.0, 1.0)
     } else {
@@ -1101,15 +1106,29 @@ pub fn probe_path_with<W: VoxelQuery>(
                 continue;
             }
 
-            let seg_sw = trace_segment_absorption(world, s, w, d_sw);
             // A true doorway/window/breach diffraction path must pass through open air (or light
-            // glass/foliage), never punch through another solid masonry wall or sealed roof.
-            if seg_sw.absorption >= 0.30 {
+            // glass/foliage), never punch through another solid masonry wall or sealed roof. The
+            // shorter leg is asked first: it is the cheaper way to learn that there is no path.
+            let near_ear = d_wl < d_sw;
+            let first = if near_ear {
+                trace_segment_absorption(world, w, l, d_wl, DETOUR_ABSORPTION)
+            } else {
+                trace_segment_absorption(world, s, w, d_sw, SOURCE_LEG_ABSORPTION)
+            };
+            if first.absorption >= if near_ear { DETOUR_ABSORPTION } else { SOURCE_LEG_ABSORPTION } {
                 continue;
             }
-            let seg_wl = trace_segment_absorption(world, w, l, d_wl);
+            let second = if near_ear {
+                trace_segment_absorption(world, s, w, d_sw, SOURCE_LEG_ABSORPTION)
+            } else {
+                trace_segment_absorption(world, w, l, d_wl, DETOUR_ABSORPTION)
+            };
+            let (seg_sw, seg_wl) = if near_ear { (second, first) } else { (first, second) };
+            if seg_sw.absorption >= SOURCE_LEG_ABSORPTION {
+                continue;
+            }
             let total_abs = seg_sw.absorption + seg_wl.absorption;
-            if total_abs >= 0.35 {
+            if total_abs >= DETOUR_ABSORPTION {
                 continue;
             }
 
