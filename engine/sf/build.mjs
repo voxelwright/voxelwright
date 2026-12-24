@@ -45,6 +45,7 @@ import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, reviewedLots, rulesFile } from './place-rules.mjs'
+import { cityArchitecture } from './architecture.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
@@ -495,7 +496,9 @@ for (const { entry, bytes } of own) writeFileSync(join(out, 'bay', entry.file), 
 realm.bay.far = own.map((o) => o.entry)
 const tunnelsPack = tunnelsBin()
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
-const rulesPack = placeRulesBin(manifest.levels[0].tiles)
+// The city's architecture (#2580) rides behind the rules, so every core of a page and its server has the same.
+const architecture = process.argv.includes('--architecture') ? cityArchitecture() : Buffer.alloc(0)
+const rulesPack = Buffer.concat([placeRulesBin(manifest.levels[0].tiles), architecture])
 // Keep the original length for older cores. The new shell and server
 // request an immutable pack, even on a previously visited deployment.
 pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
@@ -503,7 +506,7 @@ writeFileSync(join(out, 'bay', rulesFile(pointer)), rulesPack)
 writeFileSync(join(out, 'bay/rules.bin'), placeRulesBin())
 const cleared = reviewedLots(manifest.levels[0].tiles)
 console.log(`  Mission Bay open lots: ${cleared.length} applied, ${3 - cleared.length} withdrawn after tile changes`)
-console.log(`  streamed place packs: landmarks ${landmarksPack.length}B, tunnels ${tunnelsPack.length}B, rules ${rulesPack.length}B`)
+console.log(`  streamed place packs: landmarks ${landmarksPack.length}B, tunnels ${tunnelsPack.length}B, rules ${rulesPack.length}B (${architecture.length}B of architecture)`)
 const wiresBytes = reusedWires ? readFileSync(reusedWires) : (await wiresAside).bytes
 writeFileSync(join(out, 'bay/wires.bin'), wiresBytes)
 console.log(`  catenary wires: ${wiresSaid(wiresBytes)}${reusedWires ? ' (reused)' : ''}`)

@@ -882,7 +882,8 @@ impl Pack {
         // the wall tangent (-uz, ux). Street rails mitre compatible returns.
         let past_end = probe.house.family != Family::Legacy
             && probe.along.min(probe.long - probe.along) < 0.5 * (ux.abs() + uz.abs());
-        Some((roof, past_end || self.stepped_eave(&self.buildings[bi], probe.on, [ux, uz], roof)))
+        let stepped = past_end || self.stepped_eave(&self.buildings[bi], probe.on, [ux, uz], roof);
+        Some((roof + forms::parapet_at(&self.buildings[bi], probe), stepped))
     }
 
     // Avoid floating cornices when a gable or upper storey rises behind
@@ -1811,6 +1812,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
                     let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
                     (roof.max(g + 22), wall_top, pitched, tint, false)
                 };
+            let (roof, wall_top) = forms::raise(b, &probe, roof, wall_top, pitched, size);
             let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
             if !is_fitted && probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
                 let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
@@ -1960,7 +1962,8 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
             let edge_eave = if probe.looks & 128 != 0 { (probe.looks >> 8) as i16 as i32 } else { b.eave_med };
             let roof_h = p.eval_fitted_roof(bi, x, z, probe.far, 1)
                 .map_or_else(|| p.roof_raster(b, x, z), |ev| ev.roof);
-            if y > g + 26 && y > b.eave_med + 16 && y > edge_eave + 8 && y > roof_h + 8 {
+            let rise = forms::front(b.arch.form).map_or(0, |f| f.tallest_parapet());
+            if y > g + 26 && y > b.eave_med + 16 + rise && y > edge_eave + 8 + rise && y > roof_h + 8 + rise {
                 Some(false)
             } else {
                 None
@@ -2912,6 +2915,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
                 };
             // Exposed stepped-back upper walls (e.g. a genuine upper storey >= 2.4 m tall rising behind a lower wing,
             // backed by a plateau >= 1.5 m deep so 1 m lidar spikes never sprout sliced half-windows) sit past `probe.far >= 3*size`.
+            let (roof, wall_top) = forms::raise(b, &probe, roof, wall_top, pitched, size);
             let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
             if !is_fitted && probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
                 let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
@@ -3111,6 +3115,8 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
             } else if mid > *roof - size || on_roof_slope {
                 if material(b.wall) == GLASS {
                     kind(GLASS, colour(14, 7))
+                } else if mid <= *roof && p.far < 3.0 * size as f32 && forms::parapet_at(b, p) > 0 {
+                    b.arch.scheme.trim
                 } else if living_roof_foliage(*tint) {
                     kind(GRASS, grass_tint(*tint))
                 } else {
@@ -3187,7 +3193,7 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                         };
                         if p.far <= hood_out {
                             if street_y == spec.portal_h && p.far <= 1.5 {
-                                let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
+                                let pal = b.palette();
                                 return pal.accent;
                             }
                             return b.trim;
@@ -3243,6 +3249,13 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                         return kind(STEEL, grey(13));
                     }
                 }
+            }
+            if let Some(form) = forms::of(b, p) {
+                // Nothing hangs over a road below the height of a truck.
+                if *stepped || (on_road && street_y < SKYBRIDGE_CLEAR) {
+                    return foliage();
+                }
+                return form.relief(&forms::Wall::new(form, b, p, up, top, street_y, p.far, size)).unwrap_or_else(foliage);
             }
             // Multi-step classical roofline cornice & eave trim (preserving all #60 stepped/pitched/short guards).
             if let Some(k) = cornice_at(b, p, up, top, *stepped, size) {

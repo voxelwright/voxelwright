@@ -647,7 +647,9 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
             glass: mitre(sign > 0.0),
             ..face
         };
-        if long <= 480.0 && mid.house.family.belted() {
+        // A form draws its own belts, stonework, coping, bays and sashes in cells.
+        let form = super::forms::of(b, &mid);
+        if form.is_none() && long <= 480.0 && mid.house.family.belted() {
             let uphill = [a, c]
                 .into_iter()
                 .map(|v| pack.ground(v[0], v[1]))
@@ -671,7 +673,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
         let count = (long / b.module as f32).floor().max(1.0) as i32;
         let centre =
             |idx: i32| long * 0.5 + (idx as f32 - (count - 1) as f32 * 0.5) * b.module as f32;
-        if b.home && b.ground_floor == 0 && long >= 36.0 && a[2] & 3 == 3 {
+        if form.is_none() && b.home && b.ground_floor == 0 && long >= 36.0 && a[2] & 3 == 3 {
             let grades = [pack.ground(a[0], a[1]), pack.ground(c[0], c[1])];
             let g = grades[0].min(grades[1]);
             let high = grades[0].max(grades[1]);
@@ -745,7 +747,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
         }
         // Plain coping uses the same mitred lip as a stringcourse. Keep a
         // clear edge around short facets without adding Victorian brackets.
-        if !mid.house.family.bracketed()
+        if form.is_none() && !mid.house.family.bracketed()
             && a[2] & 131 == 131 && long <= 480.0
             && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
         {
@@ -757,7 +759,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
         if long < 10.0 || a[2] & 3 != 3 {
             continue;
         }
-        if mid.house.family.bracketed()
+        if form.is_none() && mid.house.family.bracketed()
             && a[2] & 128 != 0 && long <= 480.0
             && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
         {
@@ -829,6 +831,10 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 .shop
                 .map_or(b.storey.max(p.house.bay_base), |s| s.bay_base);
             let mut clad = false;
+            // A form's windows are where it puts them, and its sashes are cells.
+            if form.is_some() {
+                continue;
+            }
             for floor in 0..=top / b.storey {
                 let bottom = floor * b.storey;
                 let up = bottom + b.storey - 6;

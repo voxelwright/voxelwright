@@ -34,7 +34,7 @@ fn style_c_roofs_vary_by_building_and_style_off_is_unchanged() {
 /// #1101: the outer 40 cm of a re-toned deck is the lip; inside it the deck, and style off or a dark tint has none.
 #[test]
 fn style_c_roof_lip_runs_round_the_deck() {
-    let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, guessed_wall: false, eave_med: 100, low: [0, 0], high: [200, 200] };
+    let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 100, low: [0, 0], high: [200, 200] };
     style(false);
     assert_eq!(style_c_deck(183, &b, 0.5, 1), 183);
     style(true);
@@ -76,7 +76,7 @@ fn style_c_foliage_saturates_and_style_off_is_unchanged() {
 /// off are left.
 #[test]
 fn style_c_cap_takes_the_paper_white_top_course_only() {
-    let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, guessed_wall: false, eave_med: 100, low: [0, 0], high: [200, 200] };
+    let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 100, low: [0, 0], high: [200, 200] };
     let white = kind(PLASTER, WHITE);
     style(false);
     assert_eq!(style_c_cap(white, &b, 0, 1), white);

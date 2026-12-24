@@ -93,6 +93,8 @@ pub(super) struct BayState {
     pub(super) bridges_loaded: Cell<bool>,
     pub(super) tunnels: RefCell<Tunnels>,
     pub(super) rules: RefCell<PlaceRules>,
+    /// What each listed building is (`ARC1`, architecture.rs). Empty for a place without one.
+    pub(super) architecture: RefCell<Architecture>,
     pub(super) sector_cols: RefCell<SectorColCache>,
     pub(super) solid_cache: RefCell<Box<[SolidEntry; 2048]>>,
     pub(super) footing_cache: RefCell<Box<[FootingEntry; 1024]>>,
@@ -121,6 +123,7 @@ impl BayState {
             bridges_loaded: Cell::new(false),
             tunnels: RefCell::new(Tunnels::default()),
             rules: RefCell::new(PlaceRules::default()),
+            architecture: RefCell::new(Architecture::default()),
             sector_cols: RefCell::new(SectorColCache::default()),
             solid_cache: RefCell::new(Box::new([SolidEntry::EMPTY; 2048])),
             footing_cache: RefCell::new(Box::new([FootingEntry::EMPTY; 1024])),
@@ -162,6 +165,7 @@ impl BayState {
         self.clear();
         self.heroes.borrow_mut().clear();
         *self.rules.borrow_mut() = PlaceRules::default();
+        *self.architecture.borrow_mut() = Architecture::default();
         crate::landmarks::clear();
         self.room.borrow_mut().clear();
         self.cooked.borrow_mut().clear();
@@ -233,11 +237,17 @@ pub fn tunnels_count() -> usize {
 /// Returns total wall overrides loaded, or `-1` on invalid bytes.
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
-    let Some(parsed) = PlaceRules::decode_wrl1(&bytes) else {
+    // The architecture of a city's buildings follows the rules in the same file, so no core can hold one without the other.
+    let Some((parsed, rest)) = PlaceRules::decode_wrl1_prefix(&bytes) else {
         return -1;
     };
+    let city = if rest.is_empty() { Some(Architecture::default()) } else { Architecture::decode(rest) };
+    let Some(city) = city else { return -1 };
     let n = parsed.wall_overrides.len() as i32;
-    STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
+    STATE.with(|st| {
+        state_with_mut(&st.rules, |held| *held = parsed);
+        state_with_mut(&st.architecture, |held| *held = city);
+    });
     bump_gen();
     n
 }

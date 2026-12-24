@@ -1170,7 +1170,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, grey(2)), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
-        has_surveyed_bays: true, guessed_wall: false, eave_med: 180, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: true, guessed_wall: false, arch: Default::default(), eave_med: 180, low: [0, 0], high: [100, 100],
     };
     let p_pane = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 5.0, round: 23.0, long: 14.0, looks: 3, side: 1, on: [5.0, 0.0] };
     assert_eq!(material(front(&b, &p_pane, 48, 96, 48, 1.5, 1, false)), GLASS);
@@ -1194,7 +1194,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     let sunset = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(6, 7)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 34, module: 30, home: true, special: 0, ground_floor: 0, seed: 2, base: 585,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 643, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 643, low: [0, 0], high: [100, 100],
     };
     let p_sun = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 22.0, round: 22.0, long: 48.0, looks: 3, side: 1, on: [22.0, 0.0] };
     let glass_cells = (34..58).filter(|&up| material(front(&sunset, &p_sun, up, 58, up, 1.5, 1, false)) == GLASS).count();
@@ -4037,7 +4037,7 @@ fn procedural_window_panes_keep_coherent_night_lighting_across_every_cell_of_eac
         ground_floor: 0,
         seed: 210,
         base: 394,
-        has_surveyed_bays: false, guessed_wall: false,
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(),
         eave_med: 590,
         low: [0, 0],
         high: [230, 230],
@@ -5154,7 +5154,7 @@ fn style_c_bay_has_three_glazed_faces_and_a_continuous_sill() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100],
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 196, low: [0, 0], high: [108, 100],
     };
     let at = |u: f32, d: f32, y| {
         let p = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: d, along: 18.0 + u, round: 18.0 + u, long: 108.0, looks: 3 | (1 << 24), side: 1, on: [0.0, 0.0] };
@@ -5575,7 +5575,7 @@ fn style_c_escape_grating_stays_attached_on_diagonal_walls() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100],
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 196, low: [0, 0], high: [108, 100],
     };
     let probe = |along: f32, far| Probe {
         shop: None, escape_min: 0, house: Default::default(), inside: false, far, along, round: along, long: 108.0,
@@ -5614,7 +5614,7 @@ fn style_c_cornice_has_a_continuous_cap_and_room_for_the_fire_escape() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100],
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 196, low: [0, 0], high: [108, 100],
     };
     let probe = |along: f32, far| Probe {
         shop: None, escape_min: 0, house: Default::default(), inside: false, far, along, round: along, long: 108.0,
@@ -5639,7 +5639,7 @@ fn victorian_bay_window_relief_has_corbel_sill_header_mullions_and_dark_backing(
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 2)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 196, low: [0, 0], high: [100, 100],
     };
     let top = 96; // 3 storeys
     // Center of bay 0 (bay 0 active for even seed 2; bay 1 alternates flat) on a 60-cell (6 m) street front.
@@ -5685,7 +5685,7 @@ fn surveyed_bay_windows_get_3d_hood_sill_pilasters_without_double_bay_box() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(10, 8)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 3, base: 100,
-        has_surveyed_bays: true, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: true, guessed_wall: false, arch: Default::default(), eave_med: 196, low: [0, 0], high: [100, 100],
     };
     let top = 96;
     // 1.6 m surveyed bay facet (`p.long = 16.0`), Floor 1 (`up = 32..64`).
@@ -5781,7 +5781,7 @@ fn recessed_entry_stoop_carves_alcove_and_steps_without_sidewalk_or_road_intrusi
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(11, 2)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 28, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [80, 60], high: [200, 140],
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 196, low: [80, 60], high: [200, 140],
     };
     let p_road = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: 1.0, along: 19.2, round: 19.2, long: 80.0, looks: front_looks, side: 0, on: [80.0, 120.8] };
     let c_road = Column {
@@ -5805,7 +5805,7 @@ fn stepped_roofline_cornice_moulding_preserves_pitched_and_stepped_guards() {
     let mut b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 5, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 196, low: [0, 0], high: [100, 100],
     };
     let top = 96;
     let looks_flat_cornice = 3 | 128 | ((196 & 0xffff) << 8) | (2 << 24);
@@ -5854,7 +5854,7 @@ fn critic_defect_regressions_dark_stoops_hillside_windows_and_clean_bays() {
     let b26 = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 31, module: 35, home: true, special: 0, ground_floor: 0, seed: 178, base: 528,
-        has_surveyed_bays: true, guessed_wall: false, eave_med: 684, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: true, guessed_wall: false, arch: Default::default(), eave_med: 684, low: [0, 0], high: [100, 100],
     };
     let p_narrow = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 3.0, along: 13.85, round: 13.85, long: 27.7, looks: 3 | (10 << 24), side: 11, on: [13.85, 0.0] };
     let spec = stoop_spec(&b26, &p_narrow, 156).expect("narrow residential front gets stoop");
@@ -5898,7 +5898,7 @@ fn critic_defect_regressions_dark_stoops_hillside_windows_and_clean_bays() {
     let b_hill = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 2)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 31, module: 33, home: true, special: 0, ground_floor: 0, seed: 213, base: 540,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 665, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 665, low: [0, 0], high: [100, 100],
     };
     let p_hill = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 16.5, round: 16.5, long: 69.9, looks: 3, side: 18, on: [16.5, 0.0] };
     // Floor 1 window spans fy = 8..26; when ground climbed to base + 42, at up = 50 (fy = 19, over_ground = 8),
@@ -6096,7 +6096,7 @@ fn dipping_unsurveyed_roof_does_not_slice_partial_top_windows() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 7, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 196, low: [0, 0], high: [100, 100],
     };
     // Unsurveyed dipping roof (`looks & 128 == 0`) dipping to `top = 82` (only 18 cells into Floor 2 = 64..96 -> max_fy = 14 < foot+8=16):
     // must NOT force-shift the sill down to carve a half-sliced partial window right under the dipping roof.
@@ -6310,7 +6310,7 @@ fn residential_cornices_have_dentils_and_windows_have_3d_interiors() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(14, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 34, module: 32, home: true, special: 0, ground_floor: 0, seed: 42, base: 500,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 600, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 600, low: [0, 0], high: [100, 100],
     };
     // Corniced street front produces alternating dentil teeth & contrasting frieze accent instead of a flat slab.
     let flat_eave = 128 | ((600i16 as u16 as i32) << 8);
@@ -6814,7 +6814,7 @@ fn sloped_street_awnings_align_to_floor_belts_and_clear_windows() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, grey(12)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 30, module: 30, home: true, special: 0, ground_floor: 0, seed: 7, base: 287,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 373, low: [0, 0], high: [200, 100],
+        has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 373, low: [0, 0], high: [200, 100],
     };
     let p_by = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: 4.0, along: 25.0, round: 25.0, long: 160.0, looks: 3 | (16 << 24), side: 0, on: [25.0, 100.0] };
     let p_in = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 25.0, round: 25.0, long: 160.0, looks: 3 | (16 << 24), side: 0, on: [25.0, 100.0] };
@@ -6878,12 +6878,12 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
         Building {
             first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
             storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 1, base: 100,
-            has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [40, 40], high: [120, 160],
+            has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 200, low: [40, 40], high: [120, 160],
         },
         Building {
             first: 4, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
             storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 2, base: 100,
-            has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [40, 170], high: [120, 220],
+            has_surveyed_bays: false, guessed_wall: false, arch: Default::default(), eave_med: 200, low: [40, 170], high: [120, 220],
         },
     ];
     let mut p = Pack {

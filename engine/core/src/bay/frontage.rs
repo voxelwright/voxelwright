@@ -4,7 +4,7 @@
 
 use super::segments::{self, Family, Use};
 use super::{Building, Pack, Probe, window_glass};
-use crate::arch::{self, VictorianPalette};
+use crate::arch;
 use crate::kinds::*;
 use crate::tree::Kind;
 
@@ -155,7 +155,7 @@ impl Shop {
         (3.0 * size as f32).max(4.0)
     }
 
-    const HEIGHT: i32 = 36;
+    pub(super) const HEIGHT: i32 = 36;
 
     fn grade_at(pack: &Pack, b: &Building, (a, c): ([i32; 3], [i32; 3]), section: f32, count: f32) -> i32 {
         let t = (section + 0.5) / count;
@@ -517,7 +517,7 @@ pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i3
     let fy = up.rem_euclid(b.storey);
     let floor = up.div_euclid(b.storey);
     let head = (b.storey - 5).min(top - 5 - floor * b.storey);
-    let pal = VictorianPalette::from_building(b.wall, b.trim, b.seed);
+    let pal = b.palette();
     let depth = reach - p.far;
     let base = p.shop.map_or(b.storey.max(p.house.bay_base), |shop| shop.bay_base);
     let first = up - base;
@@ -567,10 +567,15 @@ pub(super) struct House {
     pub(super) steps: Option<i32>,
     pub(super) garage: Option<i32>,
     pub(super) bay_base: i32,
+    /// The highest pavement along this part of a listed building's wall (forms/mod.rs), above its base.
+    pub(super) high: i32,
 }
 
 pub(super) fn house(pack: &Pack, b: &Building, p: &Probe) -> House {
     let mut house = House::default();
+    if b.arch.listed && p.looks & 3 == 3 && p.long >= 8.0 {
+        level(pack, b, p, &mut house);
+    }
     if !b.home || b.special != 0 || b.ground_floor != 0 || p.looks & 3 != 3 || p.long < 8.0 || b.storey > 60 {
         return house;
     }
@@ -625,6 +630,35 @@ pub(super) fn house(pack: &Pack, b: &Building, p: &Probe) -> House {
     }
     house.steps = Some(grade);
     house
+}
+
+/// A listed building on a hill: its door and its garage each stand on one level, and so does all that hangs over a lot.
+fn level(pack: &Pack, b: &Building, p: &Probe, house: &mut House) {
+    let (a, c) = wall_edge(pack, b, p);
+    let ground = |u: f32| {
+        let t = (u / p.long).clamp(0.0, 1.0);
+        let axis = |i: usize| a[i] + ((c[i] - a[i]) as f32 * t).round() as i32;
+        pack.ground(axis(0), axis(1)) - b.base
+    };
+    // One building keeps one level. Only a wall as long as several lots steps down a hill.
+    let lots = (p.long / 240.0).round().max(1.0);
+    let wide = p.long / lots;
+    let lot = (p.along / wide).floor().clamp(0.0, lots - 1.0) * wide;
+    house.high = ground(lot).max(ground(lot + wide));
+    let detail = p.looks >> 24;
+    if detail & 8 != 0 {
+        let (u, half) = super::stoop_spec(b, p, b.eave_med - b.base).map_or((paired_entry(p.long), ENTRY_HALF), |s| (s.center, s.half_w + 3.5));
+        if (p.along - u).abs() <= half {
+            house.threshold = Some(ground(u));
+            return;
+        }
+    }
+    if detail & 4 != 0 {
+        let (u, half) = garage_span(p.long);
+        if (p.along - u).abs() <= half {
+            house.threshold = Some(ground(u));
+        }
+    }
 }
 
 /// Stone steps, wood cheeks and a square newel with a limestone cap.

@@ -72,8 +72,9 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                     let uphill = p.ground(a[0], a[1]).max(p.ground(c[0], c[1]));
                     let shop = p.segments_for(i, 1).iter().filter(|s| s.display.is_some()).map(|s| s.grade + 42).max();
                     let clear = (uphill + if b.ground_floor == 1 { 42 } else { 24 }).max(shop.unwrap_or(i32::MIN));
-                    let first = if street && family.belted() { ((clear - b.base + storey - 1).div_euclid(storey)).clamp(1, 255) } else { 255 };
-                    let cornice = street && family.bracketed() && long >= 10.0 && a[2] & 131 == 131;
+                    let drawn = super::forms::drawn(b);
+                    let first = if street && !drawn && family.belted() { ((clear - b.base + storey - 1).div_euclid(storey)).clamp(1, 255) } else { 255 };
+                    let cornice = street && !drawn && family.bracketed() && long >= 10.0 && a[2] & 131 == 131;
                     let main_upper_host = long >= b.module as f32;
                     planes.push(Plane {
                         x: mid[0] - corner[0] as f32, z: mid[1] - corner[1] as f32, half: long * 0.5, n,

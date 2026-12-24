@@ -710,6 +710,8 @@ pub(super) struct Building {
     pub(super) has_surveyed_bays: bool,
     /// Only the bake's guessed plaster may vary between groups of storefronts.
     pub(super) guessed_wall: bool,
+    /// What it is, where the city says so (architecture.rs). Set on ingest, never cooked into a tile.
+    pub(super) arch: Arch,
     /// Median eave in cells, or NONE when the survey shows a cleared lot.
     pub(super) eave_med: i32,
     pub(super) low: [i32; 2],
@@ -942,6 +944,7 @@ pub fn load() -> i32 {
         let rules = st.rules.borrow();
         pack.apply_cleared_lots(&rules.cleared_lots);
         pack.apply_no_shops(&rules);
+        pack.apply_architecture(&st.architecture.borrow());
     });
     // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
     // Keep its row in the spatial index for kerb projections, but suppress its
@@ -1471,6 +1474,7 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
             home: flags & 1 != 0,
             has_surveyed_bays: flags & 2 != 0,
             guessed_wall: flags & 256 != 0,
+            arch: Arch::default(),
             special: (flags >> 2) & 3,
             ground_floor: (flags >> 4) & 7,
             seed: u32_at(c, 28),
@@ -1875,6 +1879,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             base: r[5],
             has_surveyed_bays,
             guessed_wall: guessed,
+            arch: Arch::default(),
             eave_med: r[5] + 2 * ((style & 255).max(20) as i32 * if style >> 19 & 1 == 1 { 3 } else { 1 }),
             low: [own.iter().map(|v| v[0]).min()?, own.iter().map(|v| v[1]).min()?],
             high: [own.iter().map(|v| v[0]).max()?, own.iter().map(|v| v[1]).max()?],

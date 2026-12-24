@@ -310,6 +310,11 @@ impl PlaceRules {
 
     /// Decodes a `WRL1` binary rules pack with strict bounds checks (never panics).
     pub fn decode_wrl1(bytes: &[u8]) -> Option<Self> {
+        Self::decode_wrl1_prefix(bytes).and_then(|(rules, rest)| rest.is_empty().then_some(rules))
+    }
+
+    /// Reads the rules at the start of `bytes` and returns what follows them.
+    pub fn decode_wrl1_prefix(bytes: &[u8]) -> Option<(Self, &[u8])> {
         if bytes.len() < 56 {
             return None;
         }
@@ -361,9 +366,7 @@ impl PlaceRules {
             cursor += 1;
         }
         let expected_end = cursor.checked_add(ov_n.checked_mul(44)?)?;
-        if bytes.len() != expected_end + (lot_n + shop_n) * 16 {
-            return None;
-        }
+        let rest = bytes.get(expected_end + (lot_n + shop_n) * 16..)?;
         let mut wall_overrides = Vec::with_capacity(ov_n);
         for _ in 0..ov_n {
             let min_x = rd_i32(cursor)?;
@@ -414,7 +417,7 @@ impl PlaceRules {
             no_shops.push(n);
             cursor += 16;
         }
-        Some(Self {
+        let rules = Self {
             cleared_lots,
             no_shops,
             roof_pairs,
@@ -427,7 +430,8 @@ impl PlaceRules {
             guess_hue_mask,
             guess_tone_mask,
             wall_overrides,
-        })
+        };
+        Some((rules, rest))
     }
 
     /// Helper for building a `Kind` override preserving material.

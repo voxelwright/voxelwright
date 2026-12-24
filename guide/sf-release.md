@@ -279,6 +279,26 @@ Published packs allow two optional trailers after the trunks, in the following o
 | | `u16`, `u16` | Width and height in texels |
 | | width × height bytes | Palette indices, row-major from the bottom. 0 leaves the procedural wall. |
 
+### Architecture
+
+A build made with `--architecture` puts one more section behind the place rules in `bay/rules-<sha256>.bin` (#2580). It says what kind of building stands on every outline, so each neighbourhood has its own architecture. The tiles are not baked again: a core gives each building its form and colours when it reads a tile. A build without the switch looks as it did.
+
+`ARC1` is little-endian. After the magic come three words: how many colour schemes, how many buildings, and 0. A scheme is eight 16-bit kinds: body, base, trim, accent, sash, door, roof and 0. Then comes one 64-bit key for each building, ascending: the west and north bounds of its outline plus 2<sup>20</sup> (21 bits each), then its width and depth (11 bits each), all in cells. One 32-bit word for each building follows, in the same order:
+
+| Bits | What |
+| --- | --- |
+| 0–5 | The form, by its place in `engine/sf/architecture/forms.json` |
+| 6–15 | The colour scheme, by its place in `schemes.json` |
+| 16–20 | What the street storey is for, by its place in `programmes` in `forms.json` |
+| 21–22 | How weathered it is |
+| 23–26 | A variant, so that neighbours of one form differ |
+
+A core takes the section whole or not at all. A building whose bounds are not listed keeps its ordinary front. A coarse tile has no outlines, so each of its samples takes the body colour of the nearest listed one.
+
+`engine/bay/architecture.py` makes the records from a built city, the parcels' use and year, and the neighbourhood outlines. Which types stand where is data, in `engine/sf/architecture/streets.json`. A wall whose real colour was measured takes the scheme nearest to it.
+
+To add or change a building type, edit its file in `engine/core/src/bay/forms/`. `node engine/sf/facade-bench.mjs --form Italianate` draws a street of it on the processor in a few seconds, and with `--dist` and `--at` it draws a real street. `node engine/test/facade-forms.mjs` holds every form to the same rules, on the flat and on a hill: a shop's front keeps its shape, nothing floats or hangs low over the pavement, every storey has windows, and what is drawn is what is solid.
+
 ### Local frontage trial
 
 A private level-0 tile can opt into the experiment by appending `SFF1` after any fixtures and paint. The cook copies this tail to the end of `BAYC` and fits it again on load. Cleared lots keep their edge numbers but receive no shop or entrance. Omitting the trailer keeps the published layout and the existing generator. Never repin a published release for this comparison.

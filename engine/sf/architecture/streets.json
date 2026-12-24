@@ -1,0 +1,137 @@
+{
+ "about": "Which building types stand where (#2580), read by engine/bay/architecture.py. `types`: how many storeys and how many cells of street front each type takes. `mixes`: for each use, the types by the last year they were built, with weights. `neighbourhoods`: what a neighbourhood changes in those weights, by type, and how many of its houses are painted in strong colours.",
+ "types": {
+  "Italianate": {"storeys": [2, 4], "front": [40, 400]},
+  "Stick": {"storeys": [2, 4], "front": [40, 400]},
+  "QueenAnne": {"storeys": [2, 4], "front": [45, 400]},
+  "EdwardianFlats": {"storeys": [2, 5], "front": [45, 600]},
+  "EdwardianShops": {"storeys": [2, 5], "front": [45, 900]},
+  "WorkersCottage": {"storeys": [1, 2], "front": [30, 160]},
+  "StuccoRow": {"storeys": [1, 3], "front": [40, 260]},
+  "MarinaHouse": {"storeys": [2, 4], "front": [50, 400]},
+  "MarinaApartments": {"storeys": [3, 6], "front": [90, 1200]},
+  "MissionRevival": {"storeys": [1, 4], "front": [50, 900]},
+  "ApartmentHouse": {"storeys": [3, 18], "front": [60, 1500]},
+  "ResidentialHotel": {"storeys": [3, 12], "front": [60, 1500]},
+  "CommercialRow": {"storeys": [1, 4], "front": [40, 2000]},
+  "TerracottaOffice": {"storeys": [3, 40], "front": [60, 2000]},
+  "CurtainWall": {"storeys": [5, 90], "front": [80, 2000]},
+  "BrickWarehouse": {"storeys": [1, 8], "front": [80, 2000]},
+  "ConcreteLoft": {"storeys": [2, 9], "front": [100, 2000]},
+  "MidcenturyApartments": {"storeys": [2, 12], "front": [60, 1500]},
+  "MidcenturyHouse": {"storeys": [1, 4], "front": [40, 400]},
+  "ModernInfill": {"storeys": [1, 9], "front": [40, 900]},
+  "TerracedBlock": {"storeys": [4, 24], "front": [150, 2000]},
+  "ChinatownAssociation": {"storeys": [3, 6], "front": [60, 400]},
+  "ChinatownShops": {"storeys": [1, 6], "front": [50, 900]},
+  "IndustrialShed": {"storeys": [1, 3], "front": [70, 2000]},
+  "Supermarket": {"storeys": [1, 3], "front": [180, 2000]},
+  "BigBox": {"storeys": [1, 4], "front": [350, 2000]},
+  "BankHall": {"storeys": [1, 4], "front": [70, 700]},
+  "CarShowroom": {"storeys": [1, 5], "front": [150, 1500]},
+  "GarageBuilding": {"storeys": [1, 5], "front": [70, 1500]},
+  "Church": {"storeys": [1, 8], "front": [70, 900]},
+  "School": {"storeys": [2, 6], "front": [200, 2000]}
+ },
+ "mixes": {
+  "house": [
+   [1885, {"Italianate": 4, "WorkersCottage": 5, "Stick": 1}],
+   [1899, {"QueenAnne": 5, "Stick": 4, "Italianate": 1, "WorkersCottage": 2}],
+   [1919, {"EdwardianFlats": 5, "QueenAnne": 2, "WorkersCottage": 2}],
+   [1941, {"StuccoRow": 6, "MarinaHouse": 2, "MissionRevival": 2}],
+   [1955, {"StuccoRow": 5, "MidcenturyHouse": 4}],
+   [1994, {"MidcenturyHouse": 6, "ModernInfill": 1}],
+   [9999, {"ModernInfill": 1}]
+  ],
+  "flats": [
+   [1885, {"Italianate": 6, "Stick": 1, "WorkersCottage": 1}],
+   [1899, {"Stick": 4, "QueenAnne": 4, "Italianate": 2}],
+   [1919, {"EdwardianFlats": 8, "QueenAnne": 1, "WorkersCottage": 1}],
+   [1941, {"MarinaHouse": 4, "MarinaApartments": 2, "MissionRevival": 2, "StuccoRow": 2}],
+   [1989, {"MidcenturyApartments": 5, "MidcenturyHouse": 2}],
+   [9999, {"ModernInfill": 1}]
+  ],
+  "apartments": [
+   [1899, {"Italianate": 3, "Stick": 3, "QueenAnne": 1}],
+   [1914, {"EdwardianFlats": 5, "ApartmentHouse": 4}],
+   [1941, {"ApartmentHouse": 6, "MarinaApartments": 3, "MissionRevival": 1}],
+   [1989, {"MidcenturyApartments": 1}],
+   [9999, {"TerracedBlock": 5, "ModernInfill": 4}]
+  ],
+  "hotel": [
+   [1941, {"ResidentialHotel": 1}],
+   [1989, {"MidcenturyApartments": 2, "CurtainWall": 3}],
+   [9999, {"CurtainWall": 2, "TerracedBlock": 2}]
+  ],
+  "mixed": [
+   [1899, {"Italianate": 5, "Stick": 4, "QueenAnne": 1}],
+   [1919, {"EdwardianShops": 8, "ResidentialHotel": 1}],
+   [1941, {"MarinaApartments": 3, "ApartmentHouse": 2, "MissionRevival": 2, "EdwardianShops": 2}],
+   [1989, {"MidcenturyApartments": 1}],
+   [9999, {"TerracedBlock": 3, "ModernInfill": 4}]
+  ],
+  "shops": [
+   [1899, {"Italianate": 3, "CommercialRow": 3}],
+   [1959, {"CommercialRow": 8, "MissionRevival": 1}],
+   [1989, {"CommercialRow": 3, "ModernInfill": 1}],
+   [9999, {"ModernInfill": 1}]
+  ],
+  "office": [
+   [1941, {"TerracottaOffice": 6, "CommercialRow": 3}],
+   [1989, {"CurtainWall": 6, "CommercialRow": 2}],
+   [9999, {"CurtainWall": 6, "ModernInfill": 3}]
+  ],
+  "industry": [
+   [1914, {"BrickWarehouse": 6, "IndustrialShed": 2}],
+   [1945, {"ConcreteLoft": 4, "IndustrialShed": 4, "BrickWarehouse": 2, "GarageBuilding": 2}],
+   [1989, {"IndustrialShed": 6, "ConcreteLoft": 1}],
+   [9999, {"IndustrialShed": 2, "ModernInfill": 2}]
+  ],
+  "civic": [
+   [1941, {"School": 4, "MissionRevival": 2, "TerracottaOffice": 1}],
+   [1989, {"School": 2, "ConcreteLoft": 1, "MidcenturyApartments": 1}],
+   [9999, {"ModernInfill": 2, "CurtainWall": 1}]
+  ]
+ },
+ "neighbourhoods": {
+  "default": {"years": [1900, 1925, 1950], "bold": 0.35},
+  "Mission": {"years": [1885, 1900, 1908], "bold": 0.6, "types": {"Italianate": 1.8, "WorkersCottage": 1.8, "Stick": 1.3, "MissionRevival": 1.6}},
+  "Bernal Heights": {"years": [1890, 1908, 1930], "bold": 0.55, "types": {"WorkersCottage": 3, "Italianate": 0.8}},
+  "Haight Ashbury": {"years": [1890, 1895, 1905], "bold": 0.75, "types": {"QueenAnne": 3, "Stick": 0.8}},
+  "Hayes Valley": {"years": [1885, 1895, 1908], "bold": 0.6, "types": {"Italianate": 1.6, "Stick": 1.6}},
+  "Western Addition": {"years": [1885, 1895, 1965], "bold": 0.45, "types": {"Italianate": 1.5, "Stick": 1.8, "QueenAnne": 1.2}},
+  "Lone Mountain/USF": {"years": [1905, 1915, 1925], "bold": 0.35},
+  "Castro/Upper Market": {"years": [1885, 1895, 1905], "bold": 0.6, "types": {"Stick": 1.5, "Italianate": 1.4, "QueenAnne": 1.3}},
+  "Noe Valley": {"years": [1890, 1900, 1910], "bold": 0.45, "types": {"Stick": 1.4, "WorkersCottage": 1.5, "QueenAnne": 1.2}},
+  "Pacific Heights": {"years": [1890, 1905, 1920], "bold": 0.25, "types": {"Italianate": 1.2, "QueenAnne": 1.6, "Stick": 1.3, "ApartmentHouse": 1.4}},
+  "Presidio Heights": {"years": [1905, 1915, 1925], "bold": 0.15, "types": {"EdwardianFlats": 1.2, "MissionRevival": 1.2}},
+  "Marina": {"years": [1924, 1928, 1933], "bold": 0.3, "types": {"WorkersCottage": 0.2, "MarinaHouse": 5, "MarinaApartments": 3, "StuccoRow": 0.2, "MissionRevival": 1.5}},
+  "Inner Richmond": {"years": [1908, 1915, 1925], "bold": 0.3, "types": {"EdwardianFlats": 1.6, "MarinaHouse": 1.5}},
+  "Outer Richmond": {"years": [1915, 1925, 1940], "bold": 0.3, "types": {"MarinaHouse": 1.4, "StuccoRow": 1.3}},
+  "Seacliff": {"years": [1920, 1925, 1930], "bold": 0.15, "types": {"WorkersCottage": 0, "QueenAnne": 0.3, "MissionRevival": 4, "StuccoRow": 0.2}},
+  "Inner Sunset": {"years": [1908, 1920, 1930], "bold": 0.35, "types": {"EdwardianFlats": 1.3, "MarinaHouse": 1.3}},
+  "Sunset/Parkside": {"years": [1930, 1938, 1948], "bold": 0.45, "types": {"StuccoRow": 5, "WorkersCottage": 0.3, "MarinaHouse": 0.4, "MissionRevival": 1.2}},
+  "West of Twin Peaks": {"years": [1922, 1928, 1945], "bold": 0.2, "types": {"WorkersCottage": 0.3, "MissionRevival": 2.5, "StuccoRow": 1}},
+  "Lakeshore": {"years": [1945, 1952, 1960], "bold": 0.2},
+  "Oceanview/Merced/Ingleside": {"years": [1915, 1928, 1945], "bold": 0.45, "types": {"StuccoRow": 2, "WorkersCottage": 1.6}},
+  "Excelsior": {"years": [1915, 1930, 1950], "bold": 0.6, "types": {"StuccoRow": 2.4, "WorkersCottage": 1.6}},
+  "Outer Mission": {"years": [1920, 1935, 1950], "bold": 0.5, "types": {"StuccoRow": 2.6}},
+  "Portola": {"years": [1920, 1935, 1950], "bold": 0.5, "types": {"StuccoRow": 2, "WorkersCottage": 1.6}},
+  "Visitacion Valley": {"years": [1925, 1945, 1955], "bold": 0.45, "types": {"StuccoRow": 2}},
+  "Bayview Hunters Point": {"years": [1910, 1940, 1955], "bold": 0.55, "types": {"IndustrialShed": 2, "WorkersCottage": 1.6}},
+  "Glen Park": {"years": [1908, 1925, 1955], "bold": 0.35, "types": {"WorkersCottage": 1.8}},
+  "Twin Peaks": {"years": [1950, 1960, 1970], "bold": 0.15, "types": {"MidcenturyHouse": 2}},
+  "North Beach": {"years": [1907, 1909, 1915], "bold": 0.35, "types": {"EdwardianFlats": 1.8, "EdwardianShops": 1.8, "Italianate": 0.4, "Stick": 0.3}},
+  "Chinatown": {"years": [1907, 1909, 1915], "bold": 0.6, "types": {"ChinatownShops": 14, "ChinatownAssociation": 5, "EdwardianFlats": 0.5, "EdwardianShops": 0.6}},
+  "Russian Hill": {"years": [1907, 1912, 1925], "bold": 0.25, "types": {"EdwardianFlats": 1.6, "ApartmentHouse": 1.3, "MarinaApartments": 1.3}},
+  "Nob Hill": {"years": [1908, 1912, 1922], "bold": 0.2, "types": {"ApartmentHouse": 3, "ResidentialHotel": 1.4}},
+  "Tenderloin": {"years": [1908, 1914, 1924], "bold": 0.2, "types": {"ApartmentHouse": 2.5, "ResidentialHotel": 5, "EdwardianShops": 0.5}},
+  "Financial District/South Beach": {"years": [1908, 1925, 1975], "bold": 0.1, "types": {"TerracottaOffice": 3, "CurtainWall": 2, "BrickWarehouse": 1.5}},
+  "South of Market": {"years": [1908, 1925, 1995], "bold": 0.3, "types": {"BrickWarehouse": 2, "ConcreteLoft": 2.4, "ResidentialHotel": 2, "Italianate": 0.6}},
+  "Mission Bay": {"years": [2005, 2010, 2016], "bold": 0.3, "types": {"TerracedBlock": 6, "CurtainWall": 1.5}},
+  "Potrero Hill": {"years": [1900, 1912, 1950], "bold": 0.45, "types": {"WorkersCottage": 1.8, "BrickWarehouse": 1.6, "ConcreteLoft": 1.4}},
+  "Japantown": {"years": [1905, 1920, 1968], "bold": 0.25, "types": {"MidcenturyApartments": 1.5}},
+  "Treasure Island": {"years": [1940, 1965, 2018], "bold": 0.15}
+ },
+ "bold": ["navy-gold", "oxblood-cream", "dusty-rose", "salmon-white", "ochre-brown", "mustard", "lilac-plum", "periwinkle", "teal-cream", "seafoam", "forest-buff", "terracotta-sand", "powder-blue", "slate-blue-white", "stucco-shell-pink", "stucco-peach", "stucco-pistachio", "stucco-sky", "stucco-mint", "stucco-lemon", "stucco-rose", "stucco-ochre"]
+}

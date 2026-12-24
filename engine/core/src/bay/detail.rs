@@ -200,6 +200,7 @@ pub(super) fn is_upper_parallax_eligible(
         && floor >= 1
         && p.long >= b.module as f32
         && over_ground >= b.storey.max(UPPER_WINDOW_MIN_OVER_GROUND)
+        && !forms::drawn(b)
         && p.shop.is_none_or(|shop| up > shop.belt + 4)
 }
 
@@ -367,7 +368,7 @@ pub(super) fn stoop_alcove(b: &Building, p: &Probe, wall_h_over_ground: i32, ove
         }
         return Some(kind(PLASTER, grey(13)));
     }
-    let door_k = if is_style_c() { kind(WOOD, colour([1, 9, 14, 0][b.seed as usize % 4], 3)) } else { victorian_door_kind(b.seed) };
+    let door_k = if is_style_c() && !b.arch.listed { kind(WOOD, colour([1, 9, 14, 0][b.seed as usize % 4], 3)) } else { b.door() };
     if size == 1 && deep < spec.depth + 0.8 {
         // Subtle panelled door stile/rail relief.
         let panel_x = (dx - 1.5).abs() < 0.8;
@@ -395,6 +396,7 @@ pub(super) struct WindowBay {
     pub(super) door: u8,
     pub(super) window_side: u32,
     pub(super) has_opening: bool,
+    pub(super) curve: forms::Curve,
 }
 
 /// Half the width of the slimmest window Style C cuts, on a narrow surveyed facet. The fitted joinery
@@ -403,6 +405,9 @@ pub(super) const SLIMMEST_SASH: f32 = 2.0;
 
 #[inline]
 pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32) -> Option<WindowBay> {
+    if let Some(form) = forms::of(b, p) {
+        return forms::layout(form, &forms::Wall::new(form, b, p, up, top, over_ground, 0.0, 1));
+    }
     let (storey, module) = (b.storey, b.module as f32);
     if p.looks & 1 == 0 || (p.long < module && p.looks & 2 == 0) {
         return None;
@@ -537,7 +542,7 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
     } else {
         14
     } && !(door == 0 && floor > 0 && p.looks & 128 == 0 && (eff_head - eff_foot < 12 || (p.looks & 2 == 0 && eff_head < head - 4)));
-    Some(WindowBay { floor, fy, bay, mu, half, bay_half_cap, eff_foot, eff_head, door, window_side, has_opening })
+    Some(WindowBay { floor, fy, bay, mu, half, bay_half_cap, eff_foot, eff_head, door, window_side, has_opening, curve: forms::Curve::Flat })
 }
 
 /// Multi-step roofline cornice and eave trim in `What::By` (#834), preserving all #60 guards against
@@ -564,7 +569,7 @@ pub(super) fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bo
     }
     if detail & 2 != 0 && flat_eave && p.long >= min_len && top >= 44 {
         if (b.home || p.shop.is_some()) && b.special == 0 {
-            let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
+            let pal = b.palette();
             return arch::ornate_cornice(up - top, p.along, p.far, pal, b.seed, size);
         }
         let dy = up - top;
@@ -660,7 +665,7 @@ pub(super) fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, stree
     if base_out <= 0.1 {
         return None;
     }
-    let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
+    let pal = b.palette();
     let fy = up.rem_euclid(b.storey);
     let floor = up.div_euclid(b.storey);
     // Stepped corbel support at the foot of the lowest bay storey so the bay never floats flat off the wall.
@@ -775,7 +780,7 @@ pub(super) fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, str
             }
         }
     }
-    let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
+    let pal = b.palette();
     // Classic SF water-table / belt stringcourse with heritage frieze band dividing Floor 0 from upper storeys.
     if p.shop.is_none() && wb.fy == 0 && wb.floor == 1 && up < top - 5 && p.far < 1.8 {
         return Some(pal.trim);
@@ -838,7 +843,7 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
             if (18..21).contains(&dy) && dx % 7.0 > 0.9 && dx % 7.0 < 6.1 {
                 return window_glass(b.seed, p.side, 0, -2, false);
             }
-            return if dy % 5 == 1 { kind(WOOD, grey(10)) } else { victorian_door_kind(b.seed) };
+            return if dy % 5 == 1 { kind(WOOD, grey(10)) } else { b.door() };
         }
         if dy < 28 { return b.wall; }
     }
@@ -863,7 +868,7 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
                 if deep < 1.1 && size == 1 {
                     return 0;
                 }
-                return if over_ground > entry_top - 6 { window_glass(b.seed, p.side, 0, -1, false) } else { victorian_door_kind(b.seed) };
+                return if over_ground > entry_top - 6 { window_glass(b.seed, p.side, 0, -1, false) } else { b.door() };
             }
             return b.wall;
         }
@@ -892,10 +897,19 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
         }
     }
     // The cornice: the wall's last cells are trim (slim 1-cell verge on pitched gables so gable slopes stay clean).
-    if size <= 2 && up >= top - if pitched { 1 } else { 3 } {
+    if size <= 2 && up >= top - if pitched { 1 } else { 3 } && forms::of(b, p).is_none() {
         return b.trim;
     }
-    let Some(wb) = bay_window_layout(b, p, up, top, over_ground) else {
+    let wb = bay_window_layout(b, p, up, top, over_ground);
+    let form = forms::of(b, p);
+    if let Some(form) = form {
+        let open = wb.is_some_and(|o| o.has_opening && o.mu.abs() < o.half && (o.eff_foot..o.eff_head).contains(&o.fy)
+            && o.curve.holds(o.mu, o.half, o.eff_head - 1 - o.fy));
+        if !open {
+            return form.skin(&forms::Wall::new(form, b, p, up, top, over_ground, deep, size)).unwrap_or(b.wall);
+        }
+    }
+    let Some(wb) = wb else {
         return b.wall;
     };
     let chance = hash(wb.bay, wb.window_side as i32, b.seed);
@@ -908,13 +922,13 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
         }
     }
     let pal = if b.home && b.special == 0 {
-        Some(arch::VictorianPalette::from_building(b.wall, b.trim, b.seed))
+        Some(b.palette())
     } else {
         None
     };
     // Floor belt, sill, header lintel, framed spandrel apron, and flush jamb casing on the outer wall skin.
     // Preserved at size <= 2 (20 cm) so residential houses retain crisp architectural trim from 50-100 m away.
-    if size <= 2 && deep < size as f32 {
+    if size <= 2 && deep < size as f32 && form.is_none() {
         if wb.fy == 0 && wb.floor > 0 && (crafted || !b.home || (wb.floor == 1 && p.looks & 2 != 0 && p.long >= 8.0))
             && p.shop.is_none_or(|shop| up > shop.belt + 5)
         {
@@ -966,7 +980,7 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
     } else {
         dark
     };
-    let sash_kind = b.trim;
+    let sash_kind = if form.is_some() { b.arch.scheme.sash } else { b.trim };
     match wb.door {
         4 => if deep < 2.0 * size as f32 { 0 } else { dark },
         3 => if deep < 1.0 { 0 } else { glass },
@@ -975,6 +989,9 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
         // A window sits a cell back in its wall, with 3D curtains/shutters or dark interior behind it.
         _ if size > 1 => if deep < size as f32 { glass } else { room_backing },
         _ => if deep < 1.0 { 0 } else if deep < 2.0 {
+            if let Some(form) = form {
+                return if form.bar(&forms::Wall::new(form, b, p, up, top, over_ground, deep, size), &wb) { sash_kind } else { glass };
+            }
             if wb.floor > 0 && p.looks & 2 != 0
                 && let Some(pane) = p.house.family.glazing(&wb, glass, sash_kind) {
                 return pane;
