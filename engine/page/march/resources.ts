@@ -5,6 +5,7 @@ import { HALF_DEPTH_FLOAT_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SHADE_EXTR
 import type { TargetAux } from './types.ts'
 import { GLOBALS, SUNLIT } from './wgsl-lib.ts'
 import { treeCommonWgsl, SKY_COLUMN } from '../march-trace.ts'
+import { TRACE_PARAMS_BYTES } from '../march-trace/common.ts'
 import { ROAD_BASIS } from '../road-surface.ts'
 import { createRoadRunoff } from '../road-runoff.ts'
 import { noteLazyFailure } from '../build-skew.ts'
@@ -367,6 +368,29 @@ function growHalfGbufColour(st: MarchState, w: number, h: number) {
   rebuildShadeBind1(st)
 }
 
+function makeVisBind1(st: MarchState): void {
+  st.visBind1 = st.device.createBindGroup({
+    layout: st.visLayout1,
+    entries: [
+      { binding: 0, resource: { buffer: st.traceParams } },
+      { binding: 1, resource: st.beamView },
+      { binding: 2, resource: st.vis0View },
+      { binding: 3, resource: st.vis1View },
+      { binding: 10, resource: st.treeVeilView },
+    ],
+  })
+}
+
+/** Puts the veil's texture (null: the 1 x 1 of nothing) where the visibility passes read it. False if it was not there yet, and so is not in passes already recorded. */
+export function bindTreeVeil(st: MarchState, view: GPUTextureView | null): boolean {
+  const next = view ?? st.treeVeilFallbackView
+  if (st.treeVeilView === next) return true
+  st.treeVeilView = next
+  if (st.visBind1) makeVisBind1(st)
+  st.visCoarseBind1 = st.visFlatBind1 = st.visEdgeBind1 = null
+  return false
+}
+
 export function ensureVisTextures(st: MarchState, w: number, h: number) {
   const needW = Math.max(1, w), needH = Math.max(1, h)
   if (needW <= st.visAllocW && needH <= st.visAllocH && st.beamTex && st.vis0Tex && st.vis1Tex) return
@@ -388,15 +412,7 @@ export function ensureVisTextures(st: MarchState, w: number, h: number) {
     layout: st.beamLayout1,
     entries: [{ binding: 0, resource: { buffer: st.traceParams } }, { binding: 1, resource: st.beamView }],
   })
-  st.visBind1 = st.device.createBindGroup({
-    layout: st.visLayout1,
-    entries: [
-      { binding: 0, resource: { buffer: st.traceParams } },
-      { binding: 1, resource: st.beamView },
-      { binding: 2, resource: st.vis0View },
-      { binding: 3, resource: st.vis1View },
-    ],
-  })
+  makeVisBind1(st)
   st.halfGbufBind1 = st.device.createBindGroup({
     layout: st.halfGbufLayout1,
     entries: [
@@ -460,6 +476,7 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
         { binding: 1, resource: st.beamView },
         { binding: 2, resource: st.vis0CoarseView! },
         { binding: 3, resource: st.vis1CoarseView! },
+        { binding: 10, resource: st.treeVeilView },
       ],
     })
   }
@@ -471,6 +488,7 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
         { binding: 1, resource: st.beamView },
         { binding: 2, resource: st.vis0View },
         { binding: 3, resource: st.vis1View },
+        { binding: 10, resource: st.treeVeilView },
         { binding: 4, resource: st.vis0CoarseView! },
         { binding: 5, resource: st.vis1CoarseView! },
         { binding: 6, resource: { buffer: st.edgeArgsBuf } },
@@ -486,6 +504,7 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
         { binding: 1, resource: st.beamView },
         { binding: 2, resource: st.vis0View },
         { binding: 3, resource: st.vis1View },
+        { binding: 10, resource: st.treeVeilView },
         { binding: 8, resource: { buffer: st.edgeArgsBuf } },
         { binding: 9, resource: { buffer: st.edgeListBuf } },
       ],
@@ -864,14 +883,17 @@ export function ensureReflTextures(st: MarchState, w: number, h: number, activeR
 }
 
 export function createFrameBuffers(st: MarchState): void {
-  st.traceParams = st.device.createBuffer({ label: 'march-trace-params', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  st.traceParams = st.device.createBuffer({ label: 'march-trace-params', size: TRACE_PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   st.shadeExtra = st.device.createBuffer({ label: 'march-shade-extra', size: SHADE_EXTRA_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  st.traceParamsRaw = new ArrayBuffer(64)
+  st.traceParamsRaw = new ArrayBuffer(TRACE_PARAMS_BYTES)
   st.traceParamsU32 = new Uint32Array(st.traceParamsRaw)
   st.traceParamsF32 = new Float32Array(st.traceParamsRaw)
   st.shadeExtraRaw = new ArrayBuffer(SHADE_EXTRA_BYTES)
   st.shadeExtraBuf = new Float32Array(st.shadeExtraRaw)
   st.shadeExtraU32 = new Uint32Array(st.shadeExtraRaw)
+
+  st.treeVeilFallbackTex = st.device.createTexture({ label: 'march-tree-veil-fallback', size: [1, 1], format: 'rg16uint', usage: GPUTextureUsage.TEXTURE_BINDING })
+  st.treeVeilFallbackView = st.treeVeilView = st.treeVeilFallbackTex.createView()
 
   st.visAllocW = 0
   st.visAllocH = 0

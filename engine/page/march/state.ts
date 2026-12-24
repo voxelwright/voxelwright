@@ -385,6 +385,10 @@ export class MarchState {
   windFallbackUniform!: GPUBuffer
   windFallbackTex!: GPUTexture
   windFallbackView!: GPUTextureView
+  treeVeilFallbackTex!: GPUTexture
+  treeVeilFallbackView!: GPUTextureView
+  /** What the visibility passes read veiled columns from (tree-veil.ts). */
+  treeVeilView!: GPUTextureView
   windFallbackSamp!: GPUSampler
   extDynShadows!: DynamicShadows | null
   dynShadowSourceFor!: DynamicShadows | null | undefined
