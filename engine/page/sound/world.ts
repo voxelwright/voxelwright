@@ -483,6 +483,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         patch = map[kind]
       }
       if (!patch) return
+      // A car whose engine is simulated live changes gear and pops in its own exhaust (#2503).
+      if (powertrain === 'combustion' && (kind === 'shift' || kind === 'pop') && voice.ai?.engineEvent(kind)) return
       voice.play(patch, { force: f, size: sz, gain: kind === 'wiper' ? 0.55 : 0.75, room: 0.12, bus: probeVehicle && kind === 'pop' ? BUS.vehicle : BUS.impact })
       if (kind === 'thump' && force > 0.55) radio.duck(force * 0.45, 0.2)
     },

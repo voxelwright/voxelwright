@@ -139,3 +139,20 @@ export function spectrogram(file, x, sr, { width = 1200, height = 420, size = 20
   for (const hz of [100, 1000, 10000]) { const y = Math.round((height - 1) * (1 - (Math.log(hz) - lo) / (hi - lo))); for (let c = 0; c < 10; c++) { const o = (y * width + c) * 3; rgb[o] = rgb[o + 1] = rgb[o + 2] = 255 } }
   png(file, width, height, rgb)
 }
+
+/**
+ * How much more of the sound sits on the harmonics of the engine's cycle (every `f0` Hz, rpm/120 for a
+ * four-stroke) than halfway between them, 40 Hz to 1.5 kHz, in dB. A loop rendered or played at another
+ * rpm puts its harmonics between the comb's teeth. The firing frequency itself is no test: a single at
+ * idle fires at 13 Hz and is heard by its harmonics, and an unequal-header boxer leads on half orders.
+ * `cyclic` repeats `x` (a loop window) to fill the transform.
+ */
+export function comb(x, sr, f0, cyclic = false) {
+  const size = cyclic ? 65536 : 1 << Math.min(16, Math.floor(Math.log2(x.length)))
+  const y = cyclic ? Float32Array.from({ length: size }, (_, i) => x[i % x.length]) : x
+  const p = spectrum(y, 0, size), bin = sr / size
+  const at = (hz) => { const b = Math.round(hz / bin); return Math.max(p[b - 1], p[b], p[b + 1]) }
+  let on = 0, off = 0
+  for (let k = Math.ceil(40 / f0); k * f0 < 1500; k++) { on += at(k * f0); off += at((k + 0.5) * f0) }
+  return db(Math.sqrt(on / Math.max(off, 1e-30)))
+}
