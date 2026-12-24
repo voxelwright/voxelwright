@@ -69,7 +69,7 @@ test('MARKS WGSL supports railsOnly mode for concrete transitway rails', () => {
 })
 
 test('Min shades supported grass, pavement and road steps as ground on hills', () => {
-  const shader = litPrimaryWgsl({ options: { surveyedWalls: true } }, false, false, false)
+  const shader = litPrimaryWgsl({ options: { surveyedWalls: true } }, false, false)
   // A road-only fast path hides the divider on a slope or leaves bright stripes on both verges.
   const riser = shader.match(/if \(([^{}]*ground && faced && shadows[^{}]*)\) \{\s*let c = hit.cell/)
   assert.ok(riser, 'missing ground riser correction')
