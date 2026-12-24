@@ -20,6 +20,8 @@ import { readFileSync } from 'node:fs'
 import { about, APART } from '../../engine/about.mjs'
 import { countReads } from '../../engine/test/lib/reads.mjs'
 import { street } from '../open-world/street/index.ts'
+import { FLOW_SLICE } from '../open-world/street/ped-flow.ts'
+import { UPKEEP_CELLS, WARM_TILES } from '../../engine/page/nav-warm.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -509,19 +511,40 @@ console.log('4. street.ts WASM panic flow fields & divergent blast roles (flee/s
   })
 }
 
-// The ground round a crash is read a tile a step: all at once, it held the frame of the crash up for 13 ms (#2590).
+// The ground round a crash is read, and the ways out of it laid, a slice a step (#2590): all at once the first held the frame of the crash
+// up for 13 ms, then a tile a step up to 10 ms of each, and the second 3 to 5 ms of the frame of every shot fired in the street.
 {
-  const plain = await freshCore(), cx = 700, cz = 4070, at = [cx + 420, plain.feet_at(cx + 420, cz), cz], shocks = [], reads = []
-  let now = 0, laid = 0
-  const core = { ...plain, nav_bake_area: (...a) => { const n = plain.nav_bake_area(...a); now += n; return n }, nav_flow_build: () => { laid++; return plain.nav_flow_build() } }
+  const plain = await freshCore(), cx = 700, cz = 4070, at = [cx + 420, plain.feet_at(cx + 420, cz), cz], shocks = [], steps = []
+  let now = null
+  const core = {
+    ...plain,
+    nav_bake_area: () => { now.whole++; return 0 }, nav_flow_build: () => { now.whole++; return 0 },
+    nav_fill: (x, z, r, cells) => { const any = plain.nav_fill(x, z, r, cells); if (any) now.cells += cells; return any },
+    nav_flow_anew: () => { now.begun++; plain.nav_flow_anew() },
+    nav_flow_step: (n) => { now.edges += n; const got = plain.nav_flow_step(n); if (got >= 0) now.laid++; return got },
+  }
+  const step = (folk) => { now = { whole: 0, cells: 0, begun: 0, edges: 0, laid: 0 }; folk(0.016); steps.push(now) }
+  let walkersHadOne = 0
   await runStreetWasm(core, { cx, cz, shocks }, async ({ stepFolk, getClock }) => {
-    stepFolk(0.05)
+    step(stepFolk)
     shocks.push({ at, radius: 14, t: getClock() })
-    for (let i = 0; i < 40; i++) { now = 0; stepFolk(0.05); reads.push(now) }
+    for (let i = 0; i < 400; i++) step(stepFolk)
+    // Shots a third of a second apart, he runs on over ground the page has read round his feet (`warmNav`): the field is laid anew for each,
+    // never at once, and the one before serves meanwhile.
+    while (plain.nav_bake_area(cx + 130, cz, WARM_TILES, 64) > 0) { /* on */ }
+    for (let k = 0; k < 12; k++) {
+      shocks.push({ at: [cx + k * 24, plain.feet_at(cx + k * 24, cz), cz], radius: 20, t: getClock(), kind: 'gunshot' })
+      for (let i = 0; i < 20; i++) { step(stepFolk); if (k) walkersHadOne += plain.nav_flow_sample(cx + 130, plain.feet_at(cx + 130, cz), cz) }
+    }
+    for (let i = 0; i < 400; i++) step(stepFolk)
   })
-  const all = reads.reduce((a, b) => a + b, 0)
-  check(all >= 9 && Math.max(...reads) === 1 && reads.at(-1) === 0, `the ${all} tiles round a blast 42 m off are read one a step, ${Math.max(...reads)} at most`)
-  check(laid === 2 && plain.nav_bake_area(at[0], at[2], 2, 25) === 0 && plain.nav_flow_sample(at[0] + 20, at[1], at[2]) === 1, `the ways out are laid ${laid} times: at once, and when the rest of the ground is read`)
+  const sum = (k) => steps.reduce((n, s) => n + s[k], 0), most = (f) => Math.max(...steps.map(f))
+  check(sum('whole') === 0 && most((s) => s.cells) === UPKEEP_CELLS && most((s) => (s.cells > 0) + (s.edges > 0)) === 1 && most((s) => s.edges) === FLOW_SLICE,
+    `round a blast 42 m off and 12 shots, no step reads the ground whole or lays the ways out at once (${most((s) => s.cells)} cells, ${most((s) => s.edges)} edges at most, never both)`)
+  const first = steps.findIndex((s) => s.laid), laid = sum('laid')
+  check(first > 0 && first < 40 && laid >= 6 && laid <= 30, `the ways out are there ${first} steps after the blast, and laid ${laid} times in all`)
+  check(steps.slice(-50).every((s) => !s.edges && !s.cells) && plain.nav_bake_area(at[0], at[2], 2, 25) === 0 && plain.nav_flow_sample(at[0] + 20, at[1], at[2]) === 1, 'and once all of it is read and laid, nothing more is')
+  check(walkersHadOne === 220, `while the shots come the walkers among them always have a way to go by (${walkersHadOne} of 220 steps)`)
 }
 
 // ── 5. `street.ts` Geometric Rain-Awning Shelter Seeking (`rain > 0.3`) ──────

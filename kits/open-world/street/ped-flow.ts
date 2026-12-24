@@ -1,4 +1,6 @@
 import type { Shock } from '../../../engine/page/residents.ts'
+import { DEVICE } from '../../../engine/page/bay.ts'
+import { UPKEEP_CELLS } from '../../../engine/page/nav-warm.ts'
 import { wasmView } from '../../../engine/page/wasm.ts'
 import type { ActiveThreat, StreetOptions } from './types.ts'
 import type { StreetWorldGraph } from './world-graph.ts'
@@ -8,13 +10,25 @@ export const AWNING_DIRS: readonly (readonly [number, number])[] = [
   [0.707, 0.707], [-0.707, 0.707], [0.707, -0.707], [-0.707, -0.707],
 ]
 
+/** Tiles read round a threat, each way; and how far from the eye a threat may be for it (cells: a phone keeps only the ground nearer than that). */
+const FILL_TILES = 2, FILL_WITHIN = DEVICE === 'phone' ? 380 : 900
+/** Spans and edges of the field worked out in a step (`nav_flow_step`): about 0.4 ms, some twenty steps for the field round a shot. */
+export const FLOW_SLICE = 50_000
+
 /** Shelter probes and the navigation flow field shared by fleeing pedestrians. */
 export function createPedFlow(o: StreetOptions, graph: StreetWorldGraph, getCrashShocks: () => readonly Shock[]) {
   const awningCache = new Map<number, { x: number; z: number; y: number } | null>()
   let lastFlowSig = '', lastFlowRefresh = -99, flowSpansActive = 0, lastAwningShockLen = 0
-  /** What the ground round is still to be read for, one tile a step: read all at once it held the frame of a crash up for 13 ms (#2590). */
+  /**
+   * What the ground round is still to be read for, a slice a step: read all at once it held the frame of a crash up for 13 ms, and a
+   * tile at a time each of the next frames for up to 10 (#2590). `late`: some has been read since the field was laid.
+   */
   let unread: ActiveThreat[] = [], late = false
-  const hasWasmFlow = (): boolean => !!(o.land.memory && o.land.nav_flow_clear && o.land.nav_flow_add_threat && o.land.nav_flow_build && o.land.nav_flow_sample && o.land.nav_flow_vec_ptr)
+  /** The field is to be laid anew (`due`), or is being laid, a slice a step (`laying`); until it is whole the one before serves. */
+  let due = false, laying = false
+  /** Whose step it is while both wait: a man who fires on and on has a field to lay every step, and the ground ahead of him would stay unread. */
+  let readNext = false
+  const hasWasmFlow = (): boolean => !!(o.land.memory && o.land.nav_flow_clear && o.land.nav_flow_add_threat && o.land.nav_flow_anew && o.land.nav_flow_step && o.land.nav_flow_sample && o.land.nav_flow_vec_ptr)
 
   const hasAwningAt = (cx: number, cz: number, baseY: number): number | null => {
     const ix = Math.round(cx), iz = Math.round(cz), fy = graph.feetAt(ix, iz)
@@ -78,24 +92,37 @@ export function createPedFlow(o: StreetOptions, graph: StreetWorldGraph, getCras
       if (lastFlowSig) {
         lastFlowSig = ''
         flowSpansActive = 0
-        unread = []; late = false
+        unread = []; late = due = laying = false
         o.land.nav_flow_clear?.()
       }
       return active
     }
     const sig = active.map((a) => `${Math.round(a.x / 8)},${Math.round(a.z / 8)},${Math.round(a.radius / 8)}`).join('|')
-    const wantRefresh = sig !== lastFlowSig || (t - lastFlowRefresh >= 1.0 && flowSpansActive === 0)
+    const wantRefresh = sig !== lastFlowSig || (t - lastFlowRefresh >= 1.0 && flowSpansActive === 0 && !laying)
     if (!hasWasmFlow()) return active
-    if (wantRefresh) unread = o.land.nav_bake_area ? active.slice() : []
-    for (let read = false; unread.length && !read;) if (o.land.nav_bake_area!(unread[0].x, unread[0].z, 2, 1) > 0) read = late = true; else unread.shift()
-    // (The ways out are laid over what is read by now, and once more when the rest of it is.)
-    if (wantRefresh || (late && !unread.length)) {
-      late = false
+    if (wantRefresh) {
       lastFlowSig = sig
       lastFlowRefresh = t
-      o.land.nav_flow_clear!()
+      due = true
+      unread = o.land.nav_fill ? active.filter((th) => Math.hypot(th.x - eye[0], th.z - eye[2]) <= FILL_WITHIN) : []
+    }
+    // (One of the two a step: the ground is read, or the field laid; by turns while both wait.)
+    readNext = !readNext || !(laying || due)
+    while (unread.length && readNext) {
+      if (o.land.nav_fill!(unread[0].x, unread[0].z, FILL_TILES, UPKEEP_CELLS)) { late = true; return active }
+      unread.shift()
+    }
+    // (The ways out are laid over what is read by now, and once more when the rest of it is.)
+    if (late && !unread.length) { late = false; due = true }
+    if (due && !laying) {
+      due = false
+      laying = true
+      o.land.nav_flow_anew!()
       for (const th of active) o.land.nav_flow_add_threat!(th.x, th.y, th.z, th.radius)
-      flowSpansActive = o.land.nav_flow_build!()
+    }
+    if (laying) {
+      const spans = o.land.nav_flow_step!(FLOW_SLICE)
+      if (spans >= 0) { laying = false; flowSpansActive = spans }
     }
     return active
   }
@@ -124,7 +151,7 @@ export function createPedFlow(o: StreetOptions, graph: StreetWorldGraph, getCras
 
   function reset() {
     awningCache.clear()
-    lastFlowSig = ''; lastFlowRefresh = -99; flowSpansActive = 0; unread = []; late = false
+    lastFlowSig = ''; lastFlowRefresh = -99; flowSpansActive = 0; unread = []; late = due = laying = false
     lastAwningShockLen = o.shocks.filter((s) => s.kind !== 'gunshot').length
   }
 
