@@ -11,6 +11,8 @@ import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-regi
 
 /** How far past its outline a thing keeps the sky off the ground (cells): a car's side, 1.4 m high, hides a fifth of it 1 m off. */
 const REACH = 16
+/** How much nearer than it lies the shade is tested against the ground: 4 % is 3 cells at the chase eye's 7 m. */
+const NEARER = 1.04
 
 // Written when the pass is first warmed: the sun maps' size is chosen after boot (sun.ts), as for the wheels.
 const code = () => /* wgsl */ `
@@ -27,7 +29,8 @@ const FAR = 100000.0;
 // (cells), how dark the middle is, and half the thing's width along its own x and z and its height (cells).
 @vertex fn vs(@location(0) at: vec3f, @location(1) local: vec2f, @location(2) dark: f32, @location(3) body: vec3f) -> Out {
   let d = dot(at, u.forward);
-  let clip = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, NEAR, d);
+  // Tested a little nearer than it lies: a road swells between the corners, and where it met the quad the shade broke into specks.
+  let clip = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, NEAR * ${NEARER}, d);
   var out: Out;
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.local = local;

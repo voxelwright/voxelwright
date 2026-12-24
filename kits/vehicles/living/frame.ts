@@ -85,6 +85,19 @@ export function wetTireSmokeLevel(
   return wet && !drifting ? 0 : raw
 }
 
+const thrown: [number, number, number] = [0, 0, 0]
+/**
+ * Where a tyre throws its smoke (#2573), in the units `fx.smoke` takes. The car's own air drags it along, so a fast slide leaves
+ * a trail behind the car and not a puff behind the eye; a wheel that spins on the spot throws it back and out from the car's side.
+ */
+export function tyreThrow(vel: readonly number[], front: readonly number[], right: readonly number[], side: number, spin: number, speed: number, up: number): readonly [number, number, number] {
+  const back = spin * Math.max(0, 1 - speed / 110) * 120, out = (18 + 34 * spin) * Math.sign(side)
+  thrown[0] = vel[0] * 0.9 - front[0] * back + right[0] * out
+  thrown[1] = up
+  thrown[2] = vel[2] * 0.9 - front[2] * back + right[2] * out
+  return thrown
+}
+
 export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "frame"> {
   const sculptedEngineAnchorScratch = createUnderstructureEffectAnchorsScratch()
   const sculptedPoseOffScratch: [number, number, number] = [0, 0, 0]
@@ -729,7 +742,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             // The chase eye rises over the cloud a slide lays (#333): derive from effective emitted slip so suppressed wet non-drift braking does not lift the camera (#2096).
             const effectiveSlip = wet && !drifting ? 0 : wheelSlip
             if (!f.steers && effectiveSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, effectiveSlip)
-            if (emitSmoke && puffLevel > 0.13) ls.o.fx.smoke(p, [-ls.velSm[0] * 0.16, 4.2 + puffLevel * 9, -ls.velSm[2] * 0.16], puffLevel, smokeCol)
+            if (emitSmoke && puffLevel > 0.13) ls.o.fx.smoke(p, tyreThrow(ls.velSm, ls.dvFwd, ls.dvRight, (f.at[0] - cx) * lr[0] + (f.at[2] - cz) * lr[2], braking || (handbraking && !burnout) ? 0 : puffLevel, horizSpeed, 4.2 + puffLevel * 9), puffLevel, smokeCol)
             // Volumetric 3D froxel drift-smoke haze lit from inside by red taillights & streetlights (#1567).
             if (emitSmoke && drifting && wheelSlip > 0.22 && footIdx === firstRear) {
               ls.o.fx.driftWake?.(p, [-ls.velSm[0] * 0.16, 4.0, -ls.velSm[2] * 0.16], Math.min(1, wheelSlip))

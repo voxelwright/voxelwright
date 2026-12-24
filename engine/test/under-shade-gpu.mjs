@@ -2,6 +2,7 @@
 // the shade under it ended at its sills, and a metre out the road was as bright as the open road.
 // The pass itself (page/under.ts) over a white floor, seen from above, with the sun map all shade and then all sun:
 //   - in shade the road is clearly darker beside the car, darkest against it and nearly black under it, and open again 2 m out;
+//   - a road that swells between the corners it is laid at does not break it into specks;
 //   - in full sun the road beside it is left to the sun's own shadow of the car, so nothing is darkened twice.
 //
 //   node test/under-shade-gpu.mjs   (needs a GPU turn; about 10 s)
@@ -33,13 +34,13 @@ try {
     const colour = device.createTexture({ size: [SIDE, SIDE], format: 'rgba8unorm', usage }), depth = device.createTexture({ size: [SIDE, SIDE], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
     const copy = device.createBuffer({ size: SIDE * SIDE * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     const out = {}
-    for (const [name, blocker] of [['shade', 1e9], ['sun', 0]]) {
+    for (const [name, blocker, floor] of [['shade', 1e9, 0], ['sun', 0, 0], ['swell', 1e9, 1.6]]) {
       device.queue.writeTexture({ texture: map }, new Float32Array(SUN_SIDE * SUN_SIDE).fill(blocker), { bytesPerRow: SUN_SIDE * 4 }, [SUN_SIDE, SUN_SIDE, 1])
       const to = { color: colour.createView(), depth: depth.createView(), size: [SIDE, SIDE] }
       const view = { eye: [0, 2 * REACH + 1, 0], right: [1, 0, 0], up: [0, 0, 1], forward: [0, -1, 0], tanHalf: 0.5 }
       const ready = pass.prepare(to, view, [{ at: [0, 7, 0], yaw: 0, half: [23, 10], high: 14, lift: 0 }], () => 0, 1, sun, undefined, 1, 1, true)
       const encoder = device.createCommandEncoder()
-      const p = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, clearValue: [1, 1, 1, 1], loadOp: 'clear', storeOp: 'store' }], depthStencilAttachment: { view: to.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } })
+      const p = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, clearValue: [1, 1, 1, 1], loadOp: 'clear', storeOp: 'store' }], depthStencilAttachment: { view: to.depth, depthClearValue: floor ? 1 / (2 * REACH + 1 - floor) : 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } })
       if (ready) pass.record(p)
       p.end()
       encoder.copyTextureToBuffer({ texture: colour }, { buffer: copy, bytesPerRow: SIDE * 4 }, [SIDE, SIDE])
@@ -54,9 +55,11 @@ try {
   })
   const say = (o) => `under ${o.under}, at its side ${o.side}, 0.5 m ${o.half}, 1 m ${o.metre}, 2 m ${o.open}`
   check(!seen.error, `the pass draws without a validation error${seen.error ? `: ${seen.error}` : ''}`)
-  const { shade, sun } = seen
+  const { shade, sun, swell } = seen
   check(shade.under <= 0.12 && shade.side <= 0.65 && shade.metre >= 0.6 && shade.metre <= 0.88 && shade.side < shade.half && shade.half < shade.metre && shade.open >= 0.95,
     `in a shaded street the road darkens towards the car, by an eighth or more a metre out, and is open 2 m out (${say(shade)})`)
+  check(Math.abs(swell.side - shade.side) < 0.02 && Math.abs(swell.metre - shade.metre) < 0.02,
+    `a road that swells 16 cm between the corners it is laid at keeps the whole shade (${say(swell)})`)
   check(sun.under <= 0.12 && sun.metre >= 0.93, `in the sun only the road under it is kept dark (${say(sun)})`)
 } catch (e) {
   check(false, `under-shade-gpu: ${e.message}`)
