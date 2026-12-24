@@ -59,6 +59,7 @@ mod release;
 mod settle;
 mod solver_step;
 mod systems;
+pub use systems::wrecker::{WreckerRig, WreckerSpec};
 mod vehicle;
 pub use domino::{
     BREAKAWAY_DEFAULT_DIP, BREAKAWAY_MAX_DIP, BREAKAWAY_MIN_DIP, BreakawaySupport,

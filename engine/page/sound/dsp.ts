@@ -1312,6 +1312,50 @@ export class EngineLoops {
   }
 }
 
+/** What core/engine-sound's wasm offers (engine/core/engine-sound/src/lib.rs). */
+export interface EngineWasm {
+  memory: WebAssembly.Memory
+  kinds(): number
+  start(kind: number, rate: number, seed: number): number
+  drive(revs: number, pedal: number, level: number): void
+  shift(): void
+  pop(): void
+  render(frames: number): number
+  rpm(): number
+}
+/** `BLOCK` in lib.rs: the most frames one `render` makes. */
+const ENGINE_BLOCK = 128
+
+/** The driven car's engine, simulated as it plays (#2503). */
+export class LiveEngine {
+  readonly wasm: EngineWasm
+  readonly sr: number
+  private heard = new Float32Array(0)
+  private at = 0
+
+  constructor(wasm: EngineWasm, sampleRate: number) { this.wasm = wasm; this.sr = sampleRate }
+
+  /** Starts engine `kind`, idling. False when there is none. */
+  start(kind: number, seed = 1): boolean {
+    this.at = this.wasm.start(kind, this.sr, seed)
+    this.heard = new Float32Array(0)
+    return this.at !== 0
+  }
+
+  /** Writes the next `frames` into `l` and `r`; leaves them alone when the engine is silent. */
+  render(l: Float32Array, r: Float32Array, frames: number): void {
+    if (!this.at) return
+    for (let done = 0; done < frames; done += ENGINE_BLOCK) {
+      const n = Math.min(ENGINE_BLOCK, frames - done)
+      if (!this.wasm.render(n)) return
+      // Memory that has grown leaves the old view empty.
+      if (!this.heard.length) this.heard = new Float32Array(this.wasm.memory.buffer, this.at, ENGINE_BLOCK * 2)
+      const h = this.heard
+      for (let i = 0; i < n; i++) { l[done + i] = h[i]; r[done + i] = h[ENGINE_BLOCK + i] }
+    }
+  }
+}
+
 // ── In the page: the audio thread's end of it ─────────────────────────────
 // Messages in: {define: [id, compiled]}, {notes: Float64Array}, {set: [which, value, ...]}, {hush: bus}, {release: id}, {glide: [id, hz, level]}, {place: [id, left, right, dull, room, level]}. Once a second
 // it says what it has done and what a block cost it.
@@ -1383,4 +1427,44 @@ if (typeof AudioWorkletProcessor !== 'undefined') {
     }
   }
   registerProcessor('village-engine', Engine)
+
+  // Messages in: {wasm: ArrayBuffer} once, {start: kind}, {want: [revs 0..1, pedal 0..1, level]}, {event: 'shift' | 'pop'}.
+  // Out: {ready: kind}, or {failed: why}, after which it is silent for good.
+  class Live extends AudioWorkletProcessor {
+    engine: LiveEngine | null = null
+    loading: Promise<void> = Promise.resolve()
+    failed = false
+    constructor() {
+      super()
+      this.port.onmessage = (e: MessageEvent) => {
+        const m = e.data
+        if (m.wasm) this.loading = WebAssembly.instantiate(m.wasm as ArrayBuffer, {}).then((w) => { this.engine = new LiveEngine(w.instance.exports as unknown as EngineWasm, sampleRate) })
+        if (m.start !== undefined) {
+          this.loading.then(() => {
+            if (!this.engine?.start(m.start, 1 + Math.floor(Math.random() * 1e9))) throw new Error(`no engine ${m.start}`)
+            this.port.postMessage({ ready: m.start })
+          }).catch((why) => this.fail(why))
+        }
+        if (this.failed || !this.engine) return
+        try {
+          if (m.want) this.engine.wasm.drive(m.want[0], m.want[1], m.want[2])
+          if (m.event === 'shift') this.engine.wasm.shift()
+          if (m.event === 'pop') this.engine.wasm.pop()
+        } catch (why) { this.fail(why) }
+      }
+    }
+    fail(why: unknown) {
+      if (this.failed) return
+      this.failed = true
+      this.port.postMessage({ failed: String(why) })
+    }
+    process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+      const out = outputs[0]
+      if (this.engine && !this.failed && out[0]) {
+        try { this.engine.render(out[0], out[1] ?? out[0], out[0].length) } catch (why) { this.fail(why) }
+      }
+      return !this.failed
+    }
+  }
+  registerProcessor('village-live-engine', Live)
 }

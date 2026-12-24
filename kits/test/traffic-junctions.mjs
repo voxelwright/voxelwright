@@ -27,6 +27,7 @@ import { stepDeepensOverlap } from '../open-world/street/geometry.ts'
 import { ROBOTAXI_SERVICES } from '../../engine/page/robotaxi.ts'
 import { buildStationGeometry } from '../../engine/page/robotaxi-services.ts'
 import { CYCLE, buildSignalAxes, chance, idSeed, lightFor } from '../../engine/sf-walks.mjs'
+import { countReads } from '../../engine/test/lib/reads.mjs'
 
 const failures = []
 const check = (ok, what) => {
@@ -109,6 +110,9 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = 
     if (late && name === 'life/transit.json') await late
     return name ? new Response(JSON.stringify(files[name])) : new Response('{}', { status: 404 })
   }
+  let held = !!late
+  late?.then(() => { held = false })
+  const loaded = countReads((url) => held && url.endsWith('life/transit.json'))
   let clock = from
   const view = { eye: at, forward: [-0.7, 0, 0.7], right: [0.7, 0, 0.7], up: [0, 1, 0], tanHalf: 0.9 }
   try {
@@ -123,13 +127,13 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = 
     const step = (dt = 0.05) => { clock += dt; st.frame(dt, view) }
     // Every file is in before the first car is: which cars come, and where, is then the seed's alone.
     const eye = view.eye; view.eye = [eye[0], 90, eye[2] + 4000]
-    for (let i = 0; i < 40; i++) { step(1e-4); await new Promise((r) => setTimeout(r, 2)) }
+    for (let i = 0; i < 40; i++) { step(1e-4); await loaded(2) }
     view.eye = eye
-    for (let i = 0; i < 10; i++) { step(1e-4); await new Promise((r) => setTimeout(r, 2)) }
+    for (let i = 0; i < 10; i++) { step(1e-4); await loaded(2) }
     for (const c of st.snapshot(CX, CZ, 9000)) st.remove(c.id)
     st.rng = seed
     state = seed
-    return await fn({ st, view, step, now: () => clock, cars: () => st.snapshot(CX, CZ, 4000).filter((c) => c.kind === 'traffic') })
+    return await fn({ st, view, step, loaded, now: () => clock, cars: () => st.snapshot(CX, CZ, 4000).filter((c) => c.kind === 'traffic') })
   } finally {
     globalThis.fetch = kept.fetch; globalThis.Worker = kept.Worker; globalThis.matchMedia = kept.matchMedia; globalThis.document = kept.document; Math.random = kept.random
   }
@@ -692,7 +696,7 @@ console.log('8. A race, and the tram lines')
   const stands = async (trams, wait) => {
     let open = () => {}
     const late = wait ? new Promise((r) => { open = r }) : null, at = []
-    await corner(2, async ({ st, step, cars }) => {
+    await corner(2, async ({ st, step, loaded, cars }) => {
       st.raceTraffic({ density: 0, line: null })
       const send = (lane) => {
         for (let go = 0; go < 4; go++) {
@@ -710,7 +714,7 @@ console.log('8. A race, and the tram lines')
       }
       for (const lane of [0, 1, 2, 3]) send(lane)
       open()
-      for (let i = 0; i < 20; i++) { step(1e-4); await new Promise((r) => setTimeout(r, 1)) }
+      for (let i = 0; i < 20; i++) { step(1e-4); await loaded(1) }
       for (const lane of [0, 1, 2, 3]) at.push(send(lane))
     }, { trams, late, bus: null })
     return at

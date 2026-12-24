@@ -18,6 +18,7 @@ import { createWalkGraph } from '../../engine/sf-walks.mjs'
 import { street } from '../open-world/street/index.ts'
 import { advanceWatchTime } from '../open-world/street/ped-system.ts'
 import { detectPedestrianGlitches } from '../../engine/page/recorder.ts'
+import { countReads } from '../../engine/test/lib/reads.mjs'
 
 const failures = []
 const check = (ok, what) => {
@@ -57,6 +58,7 @@ async function runStreet(land, { cx = 700, cz = 4070, walks, shocks = [], bodies
     if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [] }), { status: 200 })
     return new Response('{}', { status: 404 })
   }
+  const loaded = countReads()
 
   let clockSec = 1000
   const noopPieces = { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} }
@@ -95,7 +97,7 @@ async function runStreet(land, { cx = 700, cz = 4070, walks, shocks = [], bodies
     const fy = land.feet_at(cx, cz)
     const view = { eye: [cx, (fy > -25 ? fy : 50) + 16, cz], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     st.warmAt(cx, cz)
-    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 10))
+    await loaded(80)
     let simSec = 0
     const step = (dt = 1 / 60) => {
       simSec += dt

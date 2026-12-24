@@ -408,8 +408,34 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
 [data-panel="feedback"] .fb-row .vx-craft-key > .vx-craft-led {
   display: none;
 }
+[data-panel="feedback"] .fb-row .fb-urgent {
+  margin-right: auto;
+}
+[data-panel="feedback"] .fb-row .fb-urgent[hidden] {
+  display: none;
+}
+[data-panel="feedback"] .fb-row .fb-urgent > .vx-craft-cap {
+  align-items: center;
+  min-width: 96px;
+}
+[data-panel="feedback"] .fb-row .fb-urgent > .vx-craft-led {
+  display: block;
+  position: absolute;
+  z-index: 1;
+  inset: auto 14% 2px;
+  block-size: 3px;
+}
+[data-panel="feedback"] .fb-row .fb-urgent[aria-pressed="true"] {
+  box-shadow:
+    inset 0 2px 4px #000d,
+    0 0 12px var(--_led-glow),
+    0 1px color-mix(in srgb, var(--vx-craft-light, var(--_verm)) 25%, var(--vx-craft-bevel, rgb(255 255 255 / 0.14)));
+}
 [data-panel="feedback"] .fb-row .fb-dl {
   margin-right: auto;
+}
+[data-panel="feedback"] .fb-row .fb-dl:not([hidden]) ~ .fb-urgent {
+  margin-right: 0;
 }
 [data-panel="feedback"] .fb-key-kbd {
   font: 500 9.5px/1 var(--vx-font, -apple-system, system-ui, sans-serif);
@@ -796,6 +822,7 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
   [data-panel="feedback"][data-vx-kbd="1"] .fb-meta,
   [data-panel="feedback"][data-vx-kbd="1"] .fb-shot-cap,
   [data-panel="feedback"][data-vx-kbd="1"] .fb-thumb-info,
+  [data-panel="feedback"][data-vx-kbd="1"] .fb-urgent,
   [data-panel="feedback"][data-vx-kbd="1"] .fb-cancel { display: none; }
 
   /* Row 1: Report what looks off + ● 30s CAPTURED · slim dark PBT SPOT WRONG / BUG / FEATURE switches · × */
@@ -1136,6 +1163,17 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   dlLed.setAttribute('aria-hidden', 'true')
   dlBtn.append(dlCap, dlLed)
 
+  const urgentBtn = el('button', 'vx-craft-key fb-urgent')
+  urgentBtn.type = 'button'
+  urgentBtn.hidden = true
+  urgentBtn.setAttribute('aria-pressed', 'false')
+  urgentBtn.title = 'Trigger the immediate triage webhook for this report (owner only)'
+  const urgentCap = el('span', 'vx-craft-cap')
+  urgentCap.append(el('span', 'vx-craft-legend', 'Address now'))
+  const urgentLed = el('span', 'vx-craft-led')
+  urgentLed.setAttribute('aria-hidden', 'true')
+  urgentBtn.append(urgentCap, urgentLed)
+
   const cancelBtn = el('button', 'vx-craft-key fb-cancel')
   cancelBtn.type = 'button'
   const escKbd = el('span', 'fb-key-kbd fb-esc', 'Esc')
@@ -1158,7 +1196,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   sendLed.setAttribute('aria-hidden', 'true')
   sendBtn.append(sendCap, sendLed)
 
-  actionRow.append(dlBtn, cancelBtn, sendBtn)
+  actionRow.append(dlBtn, urgentBtn, cancelBtn, sendBtn)
 
   plate.append(head, groove1, shotWrap, catsRow, rowBreak, textIn, metaLine, statusLine, groove2, actionRow)
   card.append(plate)
@@ -1174,7 +1212,56 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   // Keep typed text & selected category across backdrop clicks / Escape / Cancel (#384); clear only on send or download.
   let draftText = ''
   let draftCat = ''
+  let urgentAvailable = false
+  let urgentNow = false
+  let capabilitiesChecked = false
+  let capabilitiesInFlight = false
   syncThumbSummary()
+
+  const syncUrgentBtn = () => {
+    urgentBtn.hidden = !urgentAvailable
+    urgentBtn.classList.toggle('on', urgentAvailable && urgentNow)
+    urgentBtn.setAttribute('aria-pressed', urgentAvailable && urgentNow ? 'true' : 'false')
+  }
+
+  // Lazily check owner Cloudflare Access webhook capability on F8 open (zero Worker requests on normal visits).
+  // Retries on transient network failure instead of permanently hiding the toggle until reload.
+  const checkCapabilitiesOnce = () => {
+    if (capabilitiesChecked || capabilitiesInFlight) return
+    const ep = o.recorder.feedbackEndpoint
+    if (!ep || typeof fetch !== 'function') {
+      capabilitiesChecked = true
+      return
+    }
+    capabilitiesInFlight = true
+    const capUrl = `${ep.replace(/\/+$/, '')}/capabilities`
+    void fetch(capUrl, { method: 'GET', credentials: 'same-origin', headers: { Accept: 'application/json' } })
+      .then((res) => {
+        if (!res.ok) return null
+        capabilitiesChecked = true
+        return res.json()
+      })
+      .then((data: unknown) => {
+        if (!data || typeof data !== 'object') return
+        const rec = data as { owner?: unknown; urgentWebhook?: unknown }
+        if (rec.owner === true && rec.urgentWebhook === true) {
+          urgentAvailable = true
+          syncUrgentBtn()
+        }
+      })
+      .catch(() => {
+        // Transient network error: leave capabilitiesChecked = false so a later F8 open retries.
+      })
+      .finally(() => {
+        capabilitiesInFlight = false
+      })
+  }
+
+  urgentBtn.addEventListener('click', () => {
+    if (!urgentAvailable) return
+    urgentNow = !urgentNow
+    syncUrgentBtn()
+  })
 
   const syncCatButtons = () => {
     for (const [k, btn] of catButtons) {
@@ -1189,6 +1276,8 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     draftText = ''
     draftCat = ''
     selectedCat = ''
+    urgentNow = false
+    syncUrgentBtn()
     syncCatButtons()
     textIn.value = ''
   }
@@ -1403,6 +1492,8 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     leave?.()
     leave = o.input.push({ name: 'feedback', solid: true, text: true })
     show()
+    checkCapabilitiesOnce()
+    syncUrgentBtn()
     statusLine.hidden = true
     dlBtn.hidden = true
     if (prefill) {
@@ -1445,6 +1536,8 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     leave?.()
     leave = o.input.push({ name: 'feedback', solid: true, text: true })
     show()
+    checkCapabilitiesOnce()
+    syncUrgentBtn()
     statusLine.hidden = true
     dlBtn.hidden = true
     if (prefill) {
@@ -1512,19 +1605,26 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
 
     const effectiveCat = selectedCat || (pin ? 'spot' : '')
     const effectiveMsg = rawMsg || labelForCat(effectiveCat) || 'Pinned spot'
+    const wantUrgent = Boolean(urgentAvailable && urgentNow)
     const payload: FeedbackPayload = {
       ...frozen,
       feedback: {
         message: effectiveMsg.slice(0, 2000),
         ...(effectiveCat ? { category: effectiveCat } : {}),
         ...(pin ? { pin } : {}),
+        ...(wantUrgent ? { urgent: true } : {}),
       },
     }
     try {
       const res = await o.recorder.submitFeedback(payload)
       if (res.sent) {
         close({ discardDraft: true })
-        o.hud.notice(`Feedback saved${res.id ? ` (${res.id})` : ''}`, 4500)
+        const urgentNote = res.urgent
+          ? ' · Urgent triage queued (bursts coalesce)'
+          : wantUrgent
+            ? ' · Saved (urgent skipped — sign in to Access again)'
+            : ''
+        o.hud.notice(`Feedback saved${res.id ? ` (${res.id})` : ''}${urgentNote}`, 4500)
         return
       }
       const msg = o.recorder.feedbackEndpoint === null
@@ -1570,7 +1670,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
       return
     }
     if (e.key === 'Enter' && e.target === textIn && e.shiftKey) return
-    if (e.key === 'Enter' && !e.isComposing && e.target !== cancelBtn && e.target !== dlBtn && e.target !== closeBtn) {
+    if (e.key === 'Enter' && !e.isComposing && e.target !== cancelBtn && e.target !== dlBtn && e.target !== closeBtn && e.target !== urgentBtn) {
       if ((e.metaKey || e.ctrlKey) || e.target === textIn || pin || selectedCat) {
         e.preventDefault()
         void doSend()

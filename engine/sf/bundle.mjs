@@ -217,6 +217,10 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   const brotliBytes = readFileSync(join(root, 'page/brotli.wasm'))
   const brotliAsset = `brotli-${createHash('sha256').update(brotliBytes).digest('hex').slice(0, 8)}.wasm`
   put(`assets/${brotliAsset}`, brotliBytes)
+  // The driven car's engine, simulated in the audio thread (#2503): downloaded when a car that has one is driven.
+  const engineSoundBytes = readFileSync(join(root, 'page/engine-sound.wasm'))
+  const engineSoundAsset = `engine-sound-${createHash('sha256').update(engineSoundBytes).digest('hex').slice(0, 8)}.wasm`
+  put(`assets/${engineSoundAsset}`, engineSoundBytes)
 
   const sheetHash = createHash('sha256').update(sheet).digest('hex').slice(0, 8)
   const sheetAsset = `voxelmorphism-${sheetHash}.css`
@@ -289,6 +293,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   const tokenForPath = {
     'page/core.wasm': `./${coreAsset}`,
     'page/brotli.wasm': `./${brotliAsset}`,
+    'page/engine-sound.wasm': `./${engineSoundAsset}`,
     'kit/voxelmorphism.css': `../kit/${sheetAsset}`,
     'page/sound/dsp.ts': `./${dspAsset}`,
     'page/sound/ai/manifest.json': '../page/sound/ai/manifest.json',

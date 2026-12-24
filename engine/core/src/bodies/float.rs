@@ -1,5 +1,6 @@
 //! Hulls displace the sea even where a stride over solid cells would miss the whole shell: a car's, which fills and goes
-//! down, and a boat's (`living/boat.rs`), which takes its lift, drag and push at the same samples.
+//! down, and a boat's (`living/boat.rs`), which takes its lift, drag and push at the same samples. A figure on legs
+//! wades and swims in it (`living/walker.rs`).
 use super::*;
 use crate::water::{BuoyancyResult, Water};
 use crate::world_source::{StreamedPackSource, VoxelWorldSource};
@@ -8,6 +9,12 @@ use crate::world_source::{StreamedPackSource, VoxelWorldSource};
 pub(super) const SAMPLES: f32 = 54.0;
 
 pub(super) fn step(water: &Water, origin: Origin, sea: Option<f32>, b: &mut Body, h: f32) -> BuoyancyResult {
+    // Its legs ask for the ground in the step to come, and are told of the sea here.
+    let figure = b.live.as_ref().is_some_and(|live| live.sea().is_some());
+    let level = if figure { sea_at(origin, sea, b) } else { None };
+    if let Some(wk) = b.live.as_mut().and_then(|live| live.walker_mut()) {
+        wk.sea.level = level;
+    }
     let (buoy, fill) = sample(water, origin, sea, b, b.vel, b.spin, true);
     if fill > 0.0 {
         let car = b.live.as_mut().unwrap().vehicle_mut().unwrap();
@@ -20,24 +27,27 @@ pub(super) fn at_rest(water: &Water, origin: Origin, sea: Option<f32>, b: &Body)
     sample(water, origin, sea, b, [0.0; 3], [0.0; 3], false).0
 }
 
+/// The height of the sea a body reaches down into. None in a road tunnel: water above one stays wet.
+fn sea_at(origin: Origin, sea: Option<f32>, b: &Body) -> Option<f32> {
+    let sea = sea.filter(|&sea| b.aabb().min[1] < sea)?;
+    let [x, _, z] = origin.cell(b.pos);
+    let road = StreamedPackSource.tunnel_y(x, z) as f32;
+    // Same 55-cell bore clearance as shore recovery.
+    (!(road..road + 55.0).contains(&b.pos[1])).then_some(sea)
+}
+
 /// Forces and cabin fill per second. Only a solver step (`driven`) advances the fill or turns a propeller.
 fn sample(water: &Water, origin: Origin, sea: Option<f32>, b: &Body, vel: V, spin: V, driven: bool) -> (BuoyancyResult, f32) {
     let mut plane = sea;
-    if let Some(sea) = sea
-        && let Some(live) = &b.live
-        && (live.boat().is_some() || live.vehicle().is_some() && live.hull_bounds().is_some())
+    if let Some(live) = &b.live
+        && (live.boat().is_some() || live.vehicle().is_some() && live.hull_bounds().is_some() || live.sea().is_some())
     {
         // Shallow water still works inside tunnels and above the sea.
         plane = None;
-        if b.aabb().min[1] < sea {
-            let [x, _, z] = origin.cell(b.pos);
-            let road = StreamedPackSource.tunnel_y(x, z) as f32;
-            // Same 55-cell bore clearance as shore recovery. Water above a tunnel stays wet.
-            if !(road..road + 55.0).contains(&b.pos[1]) {
-                let (buoy, fill) = afloat(b, live, sea, vel, spin, driven);
-                if buoy.submerged_ratio > 0.0 {
-                    return (buoy, fill);
-                }
+        if let Some(sea) = sea_at(origin, sea, b) {
+            let (buoy, fill) = afloat(b, live, sea, vel, spin, driven);
+            if buoy.submerged_ratio > 0.0 {
+                return (buoy, fill);
             }
         }
     }
@@ -47,6 +57,11 @@ fn sample(water: &Water, origin: Origin, sea: Option<f32>, b: &Body, vel: V, spi
 fn afloat(b: &Body, live: &living::Live, sea: f32, vel: V, spin: V, driven: bool) -> (BuoyancyResult, f32) {
     if let Some(boat) = live.boat() {
         return (living::boat::forces(b, live, boat, sea, vel, spin, driven), 0.0);
+    }
+    if let Some(figure) = live.sea() {
+        let (wet, force) = figure.force(b, sea, vel);
+        let submerged_cells = if wet > 0.0 { ((wet * b.count as f32).round() as usize).max(1) } else { 0 };
+        return (BuoyancyResult { force, submerged_ratio: wet, submerged_cells, ..Default::default() }, 0.0);
     }
     let (Some(car), Some((lo, hi))) = (live.vehicle(), live.hull_bounds()) else { return Default::default() };
     let front = living::FRONTS[live.front as usize];

@@ -43,6 +43,7 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
       put('kit/src/core/audio/LICENSE', 'MIT')
       put('page/core.wasm', `core-${tag}`)
       put('page/brotli.wasm', 'brotli-v1')
+      put('page/engine-sound.wasm', 'engine-sound-v1')
       put('page/sound/dsp.ts', 'export const dsp = 1;\n')
       return { root, out }
     }

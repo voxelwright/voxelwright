@@ -922,6 +922,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   }
   if (NIGHT && stuff != 5u) {
     let wetSurf = max(select(0.0, primaryWater.x, (stuff == 6u || stuff == 7u) && n.y > 0.5), trailWet);
+    // The film's gleam of a lamp is wetLightSheen. A lamp's own highlight stays the dry road's, as ReSTIR has it (it reads
+    // the material's roughness): with the film's roughness too, the film counted twice and a lamp blew out white (#2504).
+    let lampRough = mix(surfRough, max(surfRough, baseRoughRaw), min(wetSurf * 5.0, 1.0));
     let ptGain = select(1.0, wbKnobs.lighting1.x, USE_STUDIO_PODIUM && wbKnobs.fx1.y > 0.5);
     if (USE_RESTIR && !bwSmooth) {
       if (wantRestir) {
@@ -930,12 +933,12 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
       }
     } else if (USE_CLUSTER_LIGHTS) {
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && hit.t < 4000.0) {
-        let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, lampAlbedo, surfRough, surfMet, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZPrimary) * ptGain;
+        let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, lampAlbedo, lampRough, surfMet, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZPrimary) * ptGain;
         ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
         ${probe ? 'probeDiffuse += localAdd;' : ''}
       }
     } else if (shadeExtra.anchorInfo.w < 0.5 && localLights.info.x > 0u && hit.t < 1600.0) {
-      let localAdd = evalLocalLights(select(p, at, bwSmooth), n, rd, lampAlbedo, surfRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t) * ptGain;
+      let localAdd = evalLocalLights(select(p, at, bwSmooth), n, rd, lampAlbedo, lampRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t) * ptGain;
       ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
       ${probe ? 'probeDiffuse += localAdd;' : ''}
     }

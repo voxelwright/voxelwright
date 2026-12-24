@@ -1,0 +1,25 @@
+# The driven car's engine, simulated live in the page's audio thread (#2503): page/engine-sound.wasm, played by
+# page/sound/live-engine.ts. Its own crate, so the core stays its size and only a car that sounds downloads it.
+# Built by ../build.mjs. The gas and pipe model is ported from Firing Order (Meenic, MIT): see LICENSE.
+[package]
+name = "village-engine-sound"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.test]
+opt-level = 3
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
