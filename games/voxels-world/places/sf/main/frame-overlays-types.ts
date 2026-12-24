@@ -129,6 +129,8 @@ export interface OverlayDrawResult {
   drewPieces: boolean
   lastCatenaryActive: boolean
   froxelFogRan: boolean
+  /** The fog shown was made by an earlier frame (its passes wrote no timestamps). */
+  fogCarried: boolean
   deferredFroxelSkyWeight: number | null
 }
 

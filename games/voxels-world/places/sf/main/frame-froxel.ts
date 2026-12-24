@@ -1,7 +1,7 @@
 // One frame's 3D froxel volumetric fog: the volume's weather, light and Style C terms, its half-rate refresh, and
 // whether the composite is recorded with the post-overlay passes or deferred past TSR.
 import type { FroxelFogApplyParams, FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams } from '../../../../../engine/page/froxel-fog.ts'
-import { frameTurns } from '../../../../../engine/page/turns.ts'
+import { createHeldView, frameTurns } from '../../../../../engine/page/turns.ts'
 import { MOON_DIRECT_SHARE, type View } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import { FROXEL_NIGHT_GROUND, FROXEL_NIGHT_SKY, STYLE_C, fogBank, fogBankDayAmount, fogBankWarmAmount, getSkyControls, nightWeight } from '../../../../../engine/page/style.ts'
@@ -68,6 +68,8 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
   const { sceneFormat, canvas, phone, march, farModel, getVolClouds, getFroxelFogNeedsReset, setFroxelFogNeedsReset, getClock, shedding } = deps
   let fogCarried = 0
   let fogCarriedDt = 0
+  // The volume lies along the view it was made for: over a turned one its fog would go round with the screen.
+  const fogView = createHeldView()
 
   const fSunColScratch: [number, number, number] = [0, 0, 0]
   const fAmbSkyScratch: [number, number, number] = [0, 0, 0]
@@ -133,7 +135,7 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         activeProbe,
       } = frameInput
       const clock = getClock()
-      let froxelFogRan = false
+      let froxelFogRan = false, carried = false
       let deferredFroxelSkyWeight: number | null = null
       // Merge adjacent colour-only depth-reading passes (puffs, combat-tools, froxel-fog) into ONE render pass (#1182):
       // hoist `march.updateFroxelFog` + `froxelFog.prepareApply` compute work before opening the shared pass.
@@ -208,7 +210,7 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         // frame; its temporal blend carries the frame between (a reset always refreshes).
         const froxelFogNeedsReset = getFroxelFogNeedsReset()
         // Drawn faster than 72 times a second, it takes turns with the bounce light (engine/page/turns.ts).
-        const fogRefresh = froxelFogNeedsReset || taaReset || (frameTurns.fog && (!shedding('fogHalfRate') || fogCarried >= 1))
+        const fogRefresh = froxelFogNeedsReset || taaReset || (frameTurns.fog ? !shedding('fogHalfRate') || fogCarried >= 1 : !fogView.holds(v, aspect, froxelFog.dims))
         if (!fogRefresh) { fogCarried++; fogCarriedDt += dt }
         if (fogRefresh) {
           froxelUpdateParamsScratch.view = v; froxelUpdateParamsScratch.aspect = aspect
@@ -252,6 +254,7 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
             froxelUpdateParamsScratch as Omit<FroxelFogUpdateParams, 'orographic'> & { orographic?: FroxelOrographicParams },
           )
           setFroxelFogNeedsReset(false)
+          fogView.keep(v)
           fogCarried = 0
           fogCarriedDt = 0
         }
@@ -280,8 +283,10 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         }
         // (Timed only when refreshed: a carried frame writes no froxel stamps.)
         froxelFogRan = fogRefresh
+        carried = !fogRefresh
       }
       result.froxelFogRan = froxelFogRan
+      result.fogCarried = carried
       result.deferredFroxelSkyWeight = deferredFroxelSkyWeight
       return drawFroxel
     },

@@ -48,6 +48,8 @@ export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone, onReadbac
   const sample = {
     phase: 0, scale: 1, paceFrame: 0, sunDrew: 0, windowed: false, gtaoRan: false, taaRan: false, clusterRan: false,
     dynShadowRan: false, volCloudsRan: false, froxelFogRan: false, giRan: false,
+    /** The volume shown was an earlier frame's: no stamps of it were written, and what it was measured at stays. */
+    fogCarried: false, giCarried: false,
   }
   const onClockDone = () => { if (clock) clock.busy = false; onReadbackDone() }
   const onClockWords = (words: BigUint64Array) => {
@@ -65,7 +67,9 @@ export function createGpuTimes({ deps, clock, sunRoom, onReadbackDone, onReadbac
       if (sample.clusterRan) { if (cl1 > cl0) { const ms = Number(cl1 - cl0) / 1e6; clusterLightsMs = clusterLightsMs ? clusterLightsMs + (ms - clusterLightsMs) * 0.2 : ms } } else { clusterLightsMs = 0 }
       if (sample.dynShadowRan) { if (ds1 > ds0) { const ms = Number(ds1 - ds0) / 1e6; dynShadowsMs = dynShadowsMs ? dynShadowsMs + (ms - dynShadowsMs) * 0.2 : ms } } else { dynShadowsMs = 0 }
       if (sample.volCloudsRan) { if (vc1 > vc0) { const ms = Number(vc1 - vc0) / 1e6; volCloudsMs = volCloudsMs ? volCloudsMs + (ms - volCloudsMs) * 0.2 : ms } } else { volCloudsMs = 0 }
-      if (sample.froxelFogRan) { if (ff1 > ff0) { const ms = Number(ff1 - ff0) / 1e6; froxelFogMs = froxelFogMs ? froxelFogMs + (ms - froxelFogMs) * 0.2 : ms } } else { froxelFogMs = 0 }
+      if (sample.fogCarried) { /* as last measured */ } else if (sample.froxelFogRan) { if (ff1 > ff0) { const ms = Number(ff1 - ff0) / 1e6; froxelFogMs = froxelFogMs ? froxelFogMs + (ms - froxelFogMs) * 0.2 : ms } } else { froxelFogMs = 0 }
+    } else if (sample.giCarried && sample.phase < 3) {
+      // (As last measured: the phase is asked for again, frame-loop.ts.)
     } else if (sample.phase === 1) {
       if (sample.giRan) { if (g1 > g0) { const ms = Number(g1 - g0) / 1e6; sceneRenderer.giMs = sceneRenderer.giMs ? sceneRenderer.giMs + (ms - sceneRenderer.giMs) * 0.2 : ms } } else { sceneRenderer.giMs = 0 }
     } else if (sample.phase === 2) {

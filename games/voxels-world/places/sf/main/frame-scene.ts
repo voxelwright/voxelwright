@@ -519,6 +519,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     volCloudsRan: false,
     gtaoRan: false,
     giRan: false,
+    giCarried: false,
     restirRan: false,
     contactShadowsActive: false,
     windowed: false,
@@ -616,6 +617,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       out.dynShadowRan = false
       out.volCloudsRan = false
       out.giRan = false
+      out.giCarried = false
       out.restirRan = false
 
       const seconds = (now - started) / 1000
@@ -1086,7 +1088,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.giReset = giDoReset
       marchExtraScratch.giSvgfReset = state.giSvgfReset
       marchExtraScratch.giForceFull = giDoForceFull
-      marchExtraScratch.giCarry = !frameTurns.light
+      // (The pace probe times one pass a frame and reads it whole.)
+      marchExtraScratch.giCarry = !frameTurns.light && !timedPace
       // Quality step `giHalfRate` (res-governor.ts): the cascades re-traced over 16 frames, not 8.
       marchExtraScratch.giAmortizeStride = shedding('giHalfRate') ? 16 : 8
       marchExtraScratch.giFlames = getFlames()
@@ -1142,6 +1145,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (drawPeople && folkRef?.hasSkinned) folkRef.characters?.recordGiProbe(encoder, (phase6Experimental ? march.legacyGiRan : giRan) ? giPass : null)
       const restirRan = march.restirRan
       out.giRan = giRan
+      out.giCarried = march.giCarried
       out.restirRan = restirRan
       state.lastGiActive = giRan
       state.lastRestirActive = restirRan

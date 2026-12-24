@@ -883,7 +883,8 @@ export function shareOnPeriod(gaps: ArrayLike<number>, period: number): number {
  * A page whose graphics card is behind gets its callbacks at any time at all, and what a window of such gaps is read as
  * is chance (#2590: 165 Hz was read as 158, 149 and 69 in one minute's play, and the lock went with it). So each
  * estimate is weighed by the share of the gaps that are on it (`shareOnPeriod`): under half it refines nothing, and it
- * replaces a period only where that one was never sure itself, or where the gaps are on the new one and off the old.
+ * replaces a period only where that one was never sure itself, or where the gaps are on the new one and off the old. (Where
+ * the window may have moved they need not be off the old: 60 Hz is on every second refresh of 120. Sure it must be there too.)
  */
 export function createRefreshMeter(): RefreshMeter {
   const WINDOW = 64
@@ -909,7 +910,7 @@ export function createRefreshMeter(): RefreshMeter {
     }
     const k = Math.round(r)
     if (!moved && k >= 2 && Math.abs(r - k) < 0.08 * k) { pending = 0; return }
-    if (!moved && (sure >= SURE ? share < SURE || share < shareOnPeriod(seen, period) + SURER : share <= sure)) { pending = 0; return }
+    if (sure >= SURE ? share < SURE || (!moved && share < shareOnPeriod(seen, period) + SURER) : share <= sure) { pending = 0; return }
     if (pending > 0 && Math.abs(p / pending - 1) < 0.03) { take(p, share); return }
     pending = p
   }

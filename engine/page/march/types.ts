@@ -289,6 +289,8 @@ export interface Marcher {
   readonly gtaoRan: boolean
   /** Whether live Voxel-Native GI + SVGF (or Phase 6 SHaRC GI) ran on the most recent `draw()`. */
   readonly giRan: boolean
+  /** Whether it traced the cascades as an earlier frame left them (`giCarry`): their timestamps were not written. */
+  readonly giCarried: boolean
   /** Whether legacy Voxel-Native GI cascades (`extGi`) ran on the most recent `draw()` (false when Phase 6 SHaRC handled GI). */
   readonly legacyGiRan: boolean
   /** Whether live ReSTIR-DI shadowed local-light resampling ran on the most recent `draw()`. */

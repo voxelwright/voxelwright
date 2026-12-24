@@ -4,7 +4,7 @@
 // is a matter of how fast light and fog move, not of how often the picture is drawn. Drawn at 82 or 165 frames a second they
 // cost as much a frame as at 55 and took what the shorter frame had. Each is brought up to date at least `EVERY_MS` apart, and
 // where there is a choice not in the same frame as the other, so that no frame pays for both. At 72 frames a second and
-// under that is every frame, as before.
+// under that is every frame, as before. The fog's volume lies along the view, so a frame that turns the view makes it anew too.
 // Import-free. Strictly erasable TypeScript (Node strips the types).
 
 /** The least time between two refreshes of one volume, ms: a frame of 60 or 72 a second always has its turn. */
@@ -37,3 +37,35 @@ export function createFrameTurns(): FrameTurns {
 
 /** The page's own: the frame loop says when a drawn frame begins, the scene and the fog ask. */
 export const frameTurns: FrameTurns = createFrameTurns()
+
+/** A view as the page draws it: where the eye is (cells), its own axes and how wide it looks. */
+export interface TurnedView {
+  readonly eye: ArrayLike<number>
+  readonly forward: ArrayLike<number>
+  readonly right: ArrayLike<number>
+  readonly tanHalf: number
+}
+/** Moved further than this between two frames (cells) the eye has been put somewhere else, and has not gone there. */
+const PUT = 10
+export interface HeldView {
+  /** The volume is made for this view. */
+  keep(view: TurnedView): void
+  /** Whether it may still be shown over this one: turned by less than half of one of its cells. */
+  holds(view: TurnedView, aspect: number, cells: readonly number[]): boolean
+}
+/** For a volume of `cells` across and down that lies along the view, as the fog's does. */
+export function createHeldView(): HeldView {
+  const eye = new Float64Array(3), forward = new Float64Array(3), right = new Float64Array(3)
+  let tanHalf = 0
+  const off = (a: ArrayLike<number>, b: ArrayLike<number>) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+  return {
+    keep(view) {
+      for (let i = 0; i < 3; i++) { eye[i] = view.eye[i]; forward[i] = view.forward[i]; right[i] = view.right[i] }
+      tanHalf = view.tanHalf
+    },
+    holds(view, aspect, cells) {
+      const half = tanHalf * Math.min(aspect / cells[0], 1 / cells[1])
+      return tanHalf > 0 && Math.abs(view.tanHalf - tanHalf) < half && off(view.forward, forward) < half && off(view.right, right) < half && off(view.eye, eye) < PUT
+    },
+  }
+}

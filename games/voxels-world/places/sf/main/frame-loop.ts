@@ -1023,7 +1023,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const glowLook = resolveGlowLook(rawGlowLook, ph, lowTierNow, activeSpecNow, getUserSetMotionBlur, v, sceneOut.aspect, glowLookScratch, heroMaskScratch, frameMs)
       const overlayAuxNeeded = Boolean(isLookCompositeActive(glowLook) || isDofActive(glowLook))
       let drewPieces = false
-      let froxelFogRan = false
+      let froxelFogRan = false, fogCarried = false
       let deferredFroxelSkyWeight: number | null = null
       if (!sceneOut.inSpace) {
         const overlayOut = getOverlayRenderer().draw(populateOverlayInput(
@@ -1034,6 +1034,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         drewPieces = overlayOut.drewPieces
         sceneRenderer.lastCatenaryActive = overlayOut.lastCatenaryActive
         froxelFogRan = overlayOut.froxelFogRan
+        fogCarried = overlayOut.fogCarried
         deferredFroxelSkyWeight = overlayOut.deferredFroxelSkyWeight
         drawParts.end('overlays')
       }
@@ -1205,10 +1206,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         sampled.dynShadowRan = sceneOut.dynShadowRan
         sampled.volCloudsRan = sceneOut.volCloudsRan
         sampled.froxelFogRan = froxelFogRan
+        sampled.fogCarried = fogCarried
         sampled.giRan = sceneOut.giRan
+        sampled.giCarried = sceneOut.giCarried
         // The pace phase comes between two of the clock's own (probe on only); they keep their order.
         if (timedPace) clock.paceTurn = false
-        else { clock.phase = sceneOut.giRan ? ((clock.phase + 1) & 3) : 0; clock.paceTurn = paceOn() }
+        // (Phases 1 and 2 time the light's volumes: on a frame that carried them there was nothing to time, and they are tried again.)
+        else { if (!(sceneOut.giCarried && (timedPhase === 1 || timedPhase === 2))) clock.phase = sceneOut.giRan ? ((clock.phase + 1) & 3) : 0; clock.paceTurn = paceOn() }
         void readMappedTimestampBuffer(gpuTimes.readbackOptions)
         overlayParts.end('gpuTimes')
       }

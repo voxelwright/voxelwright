@@ -435,7 +435,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     + (getLastDynShadowActive() ? getDynShadowsMs() : 0)
     + (getLastVolCloudsActive() ? getVolCloudsMs() : 0)
 
-  const governorFrameInput = { budgetMs: 0, intervalMs: 0, workCpuMs: 0, calm: false, heldMs: 0, workMs: 0, arriving: false, refreshMs: 0, slowestMs: 0 }
+  const governorFrameInput = { budgetMs: 0, intervalMs: 0, workCpuMs: 0, calm: false, heldMs: 0, workMs: 0, arriving: false, refreshMs: 0, slowestMs: 0, asked: false }
   const steer = (budget: number, gap: number, calm = false, heldMs = 0, arriving = false, workMs = heldMs) => {
     const governor = pacing.governor, prevShed = governor.shed, was = scale
     governorFrameInput.budgetMs = budget
@@ -447,6 +447,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     governorFrameInput.arriving = arriving
     governorFrameInput.refreshMs = pacing.refreshKnown ? pacing.refreshMs : 0
     governorFrameInput.slowestMs = pacing.slowestMs
+    governorFrameInput.asked = pacing.limited
     const changed = governor.frame(governorFrameInput)
     pacing.feed.frame(governorFrameInput, governor.scale, governor.shed, governor.lockMs)
     scale = governor.scale

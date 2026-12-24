@@ -22,8 +22,8 @@
 //     or the scale pinned (`?scale=`) the governor is off and holds nothing: drawing is at the mode's rate as it comes;
 //   - the climb over the lock (#2272, #2590): Performance draws more often than its lock where the frames fit (82, then
 //     165, over 55 on 165 Hz: perf-mode.ts `createLockClimber`), told each frame's cost with `worked`. The governor's
-//     budget stays the mode's own `interval`, so a climb never costs resolution; under the governor's lock, in Quality
-//     and under a limit there is none (`?climb=0` turns it off). `climbedFps` says what it draws at;
+//     budget stays the mode's own `interval`, so a climb never costs resolution; under the governor's lock, in Quality,
+//     on a phone and under a limit there is none (`?climb=0` turns it off). `climbedFps` says what it draws at;
 //   - the mode: a rate at or under the tier's Quality rate (30 on a desk or phone) is `quality`, anything faster is
 //     `performance`, and the mode's profile (`perfProfile`) gives the shutter: 180 degrees at 30, 90 above;
 //   - the fixed sim step: `createFixedStep` at the tier's sim rate (60/120/240 Hz) writes the frame's `steps`,
@@ -81,6 +81,8 @@ export interface PacingFeature extends Feature<'pacing', PacingInit>, EnginePerf
   readonly interval: number
   /** Frames a second the governor's lock holds drawing to on this display (30 under a 60 it cannot hold), 0 when it holds nothing. */
   readonly heldFps: number
+  /** Whether the rate is a frame limit the player set, and not a mode's lock. */
+  readonly limited: boolean
   /** Frames a second the climb draws at over the mode's lock (82 or 165 over 55 on 165 Hz), 0 when it does not. */
   readonly climbedFps: number
   /** What a drawn frame cost: the main thread's work and the graphics card's (0 while not known), ms, and the time since the frame before. */
@@ -181,8 +183,8 @@ let governor: Governor = createGovernor(DEFAULT_RANGE)
 const feed = createGovernorFeed()
 const climber = createLockClimber()
 const workedFrame = { nowMs: 0, base: 1, periodMs: 0, cpuMs: 0, gpuMs: 0, gapMs: 0 }
-/** Only Performance's own lock is climbed over: Quality's and a limit are what was asked for. */
-const climbs = () => opts?.climb !== false && mode === 'performance' && !limited && rate > 0 && !keepDrivingRole && meter.known
+/** Only Performance's own lock is climbed over: Quality's and a limit are what was asked for. Not on a phone: more frames there are heat and battery. */
+const climbs = () => opts?.climb !== false && tier !== 'phone' && mode === 'performance' && !limited && rate > 0 && !keepDrivingRole && meter.known
 
 const store = (): Store | null | undefined => (opts?.storage === undefined ? save.prefs : opts.storage)
 
@@ -235,6 +237,7 @@ export const pacingFeature: PacingFeature = {
   get refreshKnown() { return meter.known },
   get lockedFps() { return pacer.lockedFps },
   get heldFps() { return pacer.held > 0 ? Math.round(10 * pacer.refreshHz / pacer.held) / 10 : 0 },
+  get limited() { return limited },
   get climbedFps() { return pacer.climbed > 0 ? Math.round(10 * pacer.refreshHz / pacer.climbed) / 10 : 0 },
   worked(nowMs: number, cpuMs: number, gpuMs: number, gapMs: number) {
     if (!climbs() || pacer.held > 0) { climber.reset(); return }

@@ -6,7 +6,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { BUDGET, BUDGETS, HOLD, budgetTierFor, capCanvasSize, isIntegratedGpu, lookaheadOf, profileOf, setBudgetTier, streamCentre } from '../page/bay.ts'
 import { boxAway, prefetchAway } from '../page/far.ts'
-import { createFrameTurns } from '../page/turns.ts'
+import { createFrameTurns, createHeldView } from '../page/turns.ts'
+import { carriesLight } from '../page/march/draw-lighting.ts'
 import { PACE, blend, clampLimit, createFixedStep, createFramePacer, createLockClimber, createRefreshMeter, LIMIT_ROUNDING, LOCK_ROUNDING, PERFORMANCE_OVER_QUALITY, limitRefreshes, parseLimit, readResolutionPrefs, refreshesPerFrame, createVelocityTracker, lookahead, parseMode, parseTier, perfProfile, readMode, readTier, shutterBlur, writeMode, writeTier } from '../page/perf-mode.ts'
 
 let n = 0
@@ -742,6 +743,40 @@ check('a page whose graphics card is behind gets its callbacks at any time at al
   for (let i = 0; i < 64; i++) { t += [14.5, 14.4, 14.6][i % 3]; late.sample(t) }
   for (let i = 0; i < 165; i++) { t += 1000 / 165; late.sample(t) }
   assert.ok(Math.abs(late.hz - 165) < 1, `${late.hz} Hz`)
+})
+check('a window that may have moved keeps the refresh it measured until the new one is sure (#2590)', () => {
+  // Full screen on the same 165 Hz display, while the graphics card is behind: gaps of any length, none of them the display's.
+  const p = modePacer('performance')
+  let { t } = feed(p, 165, 4)
+  p.redetect()
+  for (let round = 0; round < 40; round++) for (let i = 0; i < 16; i++) {
+    t += 7 + 0.8 * i; p.due(t)
+    assert.ok(Math.abs(p.refreshHz - 165) < 4, `round ${round}: ${p.refreshHz} Hz`)
+  }
+  // On another display for good it is followed, a whole multiple too.
+  feed(p, 82.5, 4, t)
+  assert.ok(Math.abs(p.refreshHz - 82.5) < 1, `${p.refreshHz} Hz`)
+})
+check('a frame that is timed carries the light like any other: the clock waits for one that makes it (#2590)', () => {
+  const giTiming = { cascadeBegin: {}, cascadeEnd: {} }
+  assert.equal(carriesLight({ giCarry: true, giTiming }, true), true)
+  assert.equal(carriesLight({ giCarry: true }, false), false, 'nothing to carry yet')
+  assert.equal(carriesLight({ giCarry: true, giReset: true }, true), false)
+  assert.equal(carriesLight({ giCarry: true, giForceFull: true }, true), false)
+  assert.equal(carriesLight({ giCarry: false }, true), false)
+})
+check('fog made for one view is not shown over a turned one (#2590)', () => {
+  const held = createHeldView(), cells = [160, 90, 64], tanHalf = 0.6
+  const look = (yaw, at = 0, roll = 0) => ({ eye: [at, 17, 0], forward: [Math.sin(yaw), 0, -Math.cos(yaw)], right: [Math.cos(yaw) * Math.cos(roll), Math.sin(roll), Math.sin(yaw) * Math.cos(roll)], tanHalf })
+  assert.equal(held.holds(look(0), 2.6, cells), false, 'none was made yet')
+  held.keep(look(0.3))
+  assert.equal(held.holds(look(0.3), 2.6, cells), true)
+  assert.equal(held.holds(look(0.302), 2.6, cells), true, 'a tenth of a degree is under half a cell')
+  assert.equal(held.holds(look(0.32), 2.6, cells), false, 'a degree is not')
+  assert.equal(held.holds(look(0.3, 0, 0.05), 2.6, cells), false, 'nor is a view that leans')
+  assert.equal(held.holds(look(0.3, 5), 2.6, cells), true, 'half a metre on, at the wheel')
+  assert.equal(held.holds(look(0.3, 400), 2.6, cells), false, 'a cut to another place')
+  assert.equal(held.holds({ ...look(0.3), tanHalf: 0.5 }, 2.6, cells), false, 'another zoom')
 })
 check('light and fog carried from frame to frame take turns over 72 frames a second, at least 40 times a second each, and are done every frame under that (#2590)', () => {
   for (const hz of [30, 55, 60, 72, 82.5, 120, 144, 165, 240]) {
