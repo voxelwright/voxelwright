@@ -1088,8 +1088,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.giReset = giDoReset
       marchExtraScratch.giSvgfReset = state.giSvgfReset
       marchExtraScratch.giForceFull = giDoForceFull
-      // (The pace probe times one pass a frame and reads it whole.)
-      marchExtraScratch.giCarry = !frameTurns.light && !timedPace
+      marchExtraScratch.giCarry = !frameTurns.light
       // Quality step `giHalfRate` (res-governor.ts): the cascades re-traced over 16 frames, not 8.
       marchExtraScratch.giAmortizeStride = shedding('giHalfRate') ? 16 : 8
       marchExtraScratch.giFlames = getFlames()
