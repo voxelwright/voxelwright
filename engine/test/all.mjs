@@ -385,6 +385,7 @@ let checks = [
   ['character-canopy', 'node', ['../kits/test/character-canopy.mjs'], false, here, { noCore: true }],
   ['car-entry-clips', 'node', ['../kits/test/car-entry-clips.mjs'], false, here, { noCore: true }],
   ['car-entry', 'node', ['../games/voxels-world/test/car-entry.mjs'], false, here, { noCore: true }],
+  ['car-entry-pace', 'node', ['../games/voxels-world/test/car-entry-pace.mjs'], false, here, { noCore: true }],
   ['car-ways-in', 'node', ['../games/voxels-world/test/car-ways-in.mjs'], false, here, { noCore: true }],
   ['ragdoll-pedestrian', 'node', ['../kits/test/ragdoll-pedestrian.mjs'], false, here, { noCore: true }],
   ['car-bailout', 'node', ['../games/voxels-world/test/car-bailout.mjs'], false, here, { noCore: true }],

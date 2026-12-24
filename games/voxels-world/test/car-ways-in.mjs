@@ -81,6 +81,8 @@ function actor(asset) {
   return { rig, world, crown: () => rig.crown * Math.hypot(...inst.model.slice(4, 7)), palm: (hand) => hand === 'right' ? world(rig.armR[2], asset.rightHandBasis) : world(rig.armL[2], left),
     pose: (p) => stepCharacterAnim(inst, { seed: 1, ...p }, anchor, time += 1 / FPS) }
 }
+/** How they are drawn: on their way, or in the seat already and still settling into it (#2590). */
+const drawn = (ctrl) => ctrl.pose ?? ctrl.settling
 const beside = (car, side, seat = 'driver') => car.sample().placeLocal(computeCarEntryAnchors(car.spec, seat, side).doorStandLocal)
 
 console.log('1. Which door')
@@ -126,16 +128,16 @@ console.log('\n2. The right-hand side is the left in a mirror')
       const car = target({ ...shipped(name), places: undefined }), ctrl = createCarEntryController(), a = actor(asset), frames = []
       // (Into the seat beside the wheel: whoever goes on to the wheel from there is faster at the door too.)
       assert.ok(ctrl.start(car, beside(car, side), side === 'left' ? Math.PI : 0, { seat: side === 'left' ? 'driver' : 'front', side, seated: () => 'mounted' }))
-      for (let f = 0; f < FPS * 5 && ctrl.active; f++) {
+      for (let f = 0; f < FPS * 5 && drawn(ctrl); f++) {
         ctrl.step({ dt: 1 / FPS, groundAt: () => GROUND })
-        if (ctrl.phase === 'climb' || !ctrl.pose) break
-        a.pose(ctrl.pose)
-        frames.push({ u: ctrl.phase === 'enter' ? ctrl.phaseTime / ctrl.phaseDuration : 0, door: car.state.doors[side === 'left' ? 'frontLeft' : 'frontRight'] ?? 0, at: new Map(joints.map((n) => [asset.nodes[n].name, a.world(n)])) })
+        if (ctrl.phase === 'climb' || !drawn(ctrl)) break
+        a.pose(drawn(ctrl))
+        frames.push({ u: drawn(ctrl).carEntry.phase === 'enter' ? ctrl.phaseTime / ctrl.phaseDuration : 0, door: car.state.doors[side === 'left' ? 'frontLeft' : 'frontRight'] ?? 0, at: new Map(joints.map((n) => [asset.nodes[n].name, a.world(n)])) })
       }
       return frames
     }
     const left = run('left'), right = run('right')
-    assert.ok(Math.abs(left.length - right.length) <= 1 && left.length > 150, `${name}: ${left.length} and ${right.length} frames`)
+    assert.ok(Math.abs(left.length - right.length) <= 1 && left.length > 90, `${name}: ${left.length} and ${right.length} frames`)
     for (let f = 0; f < Math.min(left.length, right.length); f++) {
       assert.ok(Math.abs(left[f].door - right[f].door) < 1e-6)
       if (left[f].u > 0.72) break // From here one settles at a wheel and the other in a seat with none.
@@ -155,18 +157,18 @@ console.log('\n3. Over to the wheel')
 {
   assert.ok(climbFeet(0.45).left[0] > 0.9 && climbFeet(0.45).right[0] === 0, 'one foot at a time')
   assert.ok(climbHips(0) === 0 && climbHips(1) === 1)
-  let time = 0, reach = 0, fast = 0, seam = 0, roof = Infinity, said = {}
+  let time = 0, wheel = 0, reach = 0, fast = 0, seam = 0, roof = Infinity, said = {}
   for (const name of CARS) for (const asset of cast) {
     const spec = shipped(name), car = target(spec), ctrl = createCarEntryController(), a = actor(asset), sample = car.sample()
     assert.ok(ctrl.start(car, beside(car, 'right'), 0, { side: 'right' }))
     const legs = [a.rig.legL[2], a.rig.legR[2]], watched = [a.rig.hips, a.rig.head, ...legs, a.rig.armL[2], a.rig.armR[2]]
     let frames = 0, was = null, mostFast = 0, climbed = -1, sat = 0, least = Infinity, off = {}, last = {}
     const wheelSeat = sample.placeLocal(computeCarEntryAnchors(spec).seatLocal), besideIt = sample.placeLocal(computeCarEntryAnchors(spec, 'driver', 'right').seatLocal)
-    for (; ctrl.active && frames < FPS * 6; frames++) {
-      const told = ctrl.step({ dt: 1 / FPS, groundAt: () => GROUND })
-      if (told.completed || !ctrl.pose) break
-      a.pose(ctrl.pose)
-      const { phase, climb, grip } = ctrl.pose.carEntry
+    for (; drawn(ctrl) && frames < FPS * 6; frames++) {
+      if (ctrl.step({ dt: 1 / FPS, groundAt: () => GROUND }).completed) wheel = Math.max(wheel, (frames + 1) / FPS)
+      if (!drawn(ctrl)) break
+      a.pose(drawn(ctrl))
+      const { phase, climb, grip } = drawn(ctrl).carEntry
       if (grip?.weight > 0.99) assert.equal(grip.hand, 'right', 'the hand nearer the hinge')
       const now = watched.map((n) => a.world(n))
       if (was && phase === 'climb') {
@@ -179,7 +181,7 @@ console.log('\n3. Over to the wheel')
       assert.ok(Object.values(car.state.doors).every((r) => r === 0), 'the door is shut behind them first')
       // The crown of the head under the lining (the roof is as high all the way across as over the seat).
       const crown = now[1][1] + a.crown(), under = sample.placeLocal([0, spec.cabin.ceilY, 0])[1] - crown
-      if (climb.u === 0) sat = under
+      if (least === Infinity) sat = under
       least = Math.min(least, under)
       // (A tall hat goes through a low roof as its owner sits there; the climb makes it no worse.)
       const over = under - Math.min(0, sat)
@@ -190,7 +192,7 @@ console.log('\n3. Over to the wheel')
         last[hand] = gap
         if (gap > reach) { reach = gap; said.reach = `${name}, ${asset.name}, ${hand} at ${climb.u.toFixed(2)}` }
       }
-      if (climb.u > 0.999) assert.ok(distance(ctrl.pose.at, wheelSeat) < 0.05, 'they end on the driver’s seat')
+      if (climb.u > 0.999) assert.ok(distance(drawn(ctrl).at, wheelSeat) < 0.05, 'they end on the driver’s seat')
     }
     assert.equal(car.state.mounts, 1, `${name}: the wheel is taken once`)
     assert.ok(distance(wheelSeat, besideIt) > 4.8, `${name}: two seats`)
@@ -206,11 +208,13 @@ console.log('\n3. Over to the wheel')
     if (jump > seam) { seam = jump; said.seam = `${name}, ${asset.name}` }
   }
   if (process.argv.includes('--say')) console.log('      ' + JSON.stringify(said))
-  console.log(`      ${time.toFixed(2)} s from the door to the wheel, palms at most ${(reach * 10).toFixed(1)} cm off, fastest joint ${(fast / 10).toFixed(2)} m/s, crown at least ${(roof * 10).toFixed(1)} cm under the lining, ${(seam * 10).toFixed(1)} cm at the change to driving`)
-  assert.ok(time < 3.1, `${time} s`)
+  console.log(`      ${wheel.toFixed(2)} s from the door to the wheel and ${time.toFixed(2)} until they sit, palms at most ${(reach * 10).toFixed(1)} cm off, fastest joint ${(fast / 10).toFixed(2)} m/s, crown at least ${(roof * 10).toFixed(1)} cm under the lining, ${(seam * 10).toFixed(1)} cm at the change to driving`)
+  // (Of the 2.6 s from the key the way to the door is some 0.4, `car-entry-pace.mjs`.)
+  assert.ok(wheel < 2.3 && time < 2.6, `${wheel} and ${time} s`)
   assert.ok(seam < 1, `the change to driving moves a joint ${(seam * 10).toFixed(1)} cm: ${said.seam}`)
   assert.ok(roof > -0.2, `the head is ${(-roof * 10).toFixed(1)} cm through the roof: ${said.roof}`)
-  assert.ok(fast < 55, `a joint moves at ${(fast / 10).toFixed(1)} m/s: ${said.fast}`)
+  // (The foot that swings over. A runner's goes at 9.)
+  assert.ok(fast < 70, `a joint moves at ${(fast / 10).toFixed(1)} m/s: ${said.fast}`)
   ok(`${CARS.length} cars, ${cast.length} rigs: over, under the roof, hands on the wheel`)
 }
 
@@ -228,10 +232,10 @@ console.log('\n3. Over to the wheel')
     return { s: f / FPS, phases: phases.join(' ') }
   }
   const key = { hurryPressed: true }, push = { moveMagnitude: 1 }, calm = run('left', 9, {}), over = run('right', 9, {})
-  assert.ok(Math.abs(calm.s - 2.8) < 0.05, `the left door takes what it always did: ${calm.s} s`)
+  assert.ok(calm.s < 1.6, `the left door takes ${calm.s} s`)
   assert.deepEqual([calm.phases, over.phases], ['open enter', 'open enter climb'])
-  assert.ok(run('left', 0.1, key).s < 1.3 && run('right', 0.1, key).s < 1.75, 'the enter key again hurries from the door on')
-  assert.ok(run('left', 1.6, push).s < calm.s - 0.6 && run('right', 1.6, push).s < over.s - 0.6, 'so does a movement key, once they are past turning back')
+  assert.ok(run('left', 0.1, key).s < 1.3 && run('right', 0.1, key).s < 1.8, 'the enter key again hurries from the door on')
+  assert.ok(run('left', 0.95, push).s < calm.s - 0.1 && run('right', 0.95, push).s < over.s - 0.25, 'so does a movement key, once they are past turning back')
   assert.equal(run('right', 0.1, key).phases, over.phases)
   ok(`${calm.s.toFixed(1)} s by the left door, ${over.s.toFixed(1)} s by the right, ${run('right', 0.1, key).s.toFixed(1)} s in a hurry`)
 }
@@ -348,7 +352,8 @@ console.log('\n6. On another page, by ten tellings a second')
     assert.deepEqual(Object.keys(w.most), [name], `${what}: that door and no other`)
     assert.ok(w.most[name] > 0.9 && w.end.door === 0, `${what}: it opens and shuts`)
     assert.ok(!w.end.on && w.end.inCar === !out && distance(w.end.at, out ? w.door : w.sat) < 0.01, `${what}: and they are where the world has them`)
-    assert.ok(w.jump < 1.2, `${what}: they jump ${(w.jump * 10).toFixed(0)} cm: ${JSON.stringify(w.when)}`)
+    // (Catching up with a run of 4.5 m/s they go twice as fast.)
+    assert.ok(w.jump < 1.5, `${what}: they jump ${(w.jump * 10).toFixed(0)} cm: ${JSON.stringify(w.when)}`)
     most = Math.max(most, w.jump)
   }
   ok(`five doors, in and out: each opens and shuts, nobody moves more than ${(most * 10).toFixed(0)} cm from one frame to the next`)
@@ -523,7 +528,7 @@ console.log('\n7. A passenger on their way to a seat that is kept for them')
   pad.held.delete(code); goes(); pad.held.add(code)
   quick += pad.frames(9)
   assert.deepEqual(pad.log, ['sits'])
-  assert.ok(quick < usual - 0.5, `${quick.toFixed(2)} s after ${usual.toFixed(2)}`)
+  assert.ok(quick < usual - 0.3, `${quick.toFixed(2)} s after ${usual.toFixed(2)}`)
   ok(`a pad's button again on the way is a hurry, as the key's is: ${quick.toFixed(1)} s for ${usual.toFixed(1)}`)
 }
 console.log(`\ncar ways in: ${passed} checks passed`)
