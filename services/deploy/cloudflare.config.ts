@@ -42,7 +42,7 @@ function buildWorldWorker({ dev, feedbackR2 }) {
         // /api/feedback & /api/admin/* community pin-reporting and Access-gated hotspot triage.
         // Their stored `.br` copies are static assets (free, #1113): engine/page/stored.ts decodes them where the browser can.
         // A `!` rule wins over the others, and `*` matches across folders (workers-shared rules-engine.ts).
-        runWorkerFirst: ["/releases/*", "/bay/*", "!/releases/*.br", "!/bay/*.br", "/weather", "/api/feedback", "/api/admin/*"],
+        runWorkerFirst: ["/releases/*", "/bay/*", "!/releases/*.br", "!/bay/*.br", "/weather", "/api/feedback", "/api/feedback/*", "/api/admin/*"],
       },
       entrypoint: "./world-worker.mjs",
       env: {
