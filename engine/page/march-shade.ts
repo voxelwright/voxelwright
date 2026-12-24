@@ -273,7 +273,7 @@ ${HOVER_HIGHLIGHT_WGSL}
     + shadeTrackCWgsl()
     + shadeSunSkyWgsl(world, deps, useF16)
     + shadeLightsWgsl(world, deps, useF16)
-    + litPrimaryWgsl(world, useF16, probe, canGroundTrails)
-    + surfaceWgsl(world)
+    + litPrimaryWgsl(world, useF16, probe)
+    + surfaceWgsl(world, canGroundTrails)
     + shadeFinishWgsl(world, probe)
 }

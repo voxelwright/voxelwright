@@ -216,8 +216,9 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
 console.log('1b. A knot in the crossing comes undone')
 // Cars from three sides meet in the middle, as they did on the way to the garage. It stood for five minutes before whoever
 // backs up got clear of the other's way.
-// (The seed is one of few with which it still forms: the first cars wait for the map since #2504, and come in another order.)
-await corner(9, async ({ step, cars }) => {
+// (The seed is one with which it forms, before cars steered out instead of sliding aside (#2590) and after: on many the first cars come in an
+// order that does not wedge them.)
+await corner(8, async ({ step, cars }) => {
   const still = new Map(), was = new Map(), back = new Map(), came = new Set()
   let longest = 0, touch = Infinity
   for (let tick = 0; tick < 7200; tick++) {
@@ -320,7 +321,8 @@ console.log('5. The street before the light is cut into pieces')
     if (key(r[0], r[1], r[2]) !== key(EAST, NE, J)) return [r]
     return [[EAST, NE, MID, 1, 42, [EAST, J], 0, 527905, 675926, mx, mz], [EAST, MID, J, 1, 42, r[5], 2, mx, mz, CX, CZ]]
   })
-  for (const [what, cut] of [['whole', ROADS], ['cut', roads]]) await corner(1, async ({ step, cars, now }) => {
+  // (Dice 3: on one of the first eight only two cars come from there in time, before #2590 as after it.)
+  for (const [what, cut] of [['whole', ROADS], ['cut', roads]]) await corner(3, async ({ step, cars, now }) => {
     const watch = redWatch(), east = new Set()
     for (let t = 0; t < 240; t += 0.25) {
       for (let k = 0; k < 5; k++) step()

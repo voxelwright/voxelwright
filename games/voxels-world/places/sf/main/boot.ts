@@ -670,7 +670,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   }
   const setGpu = (next: Gpu) => { activeGpu = next }
   // (Left by a link and opened again, each visit stayed in the tab's memory and on the card.)
-  goneWhenLeft({ window, locks: navigator.locks, letGo: () => activeGpu.device.destroy(), reload: () => location.reload() })
+  goneWhenLeft({ window, scope: globalThis, locks: navigator.locks, letGo: () => activeGpu.device.destroy(), reload: () => location.reload() })
   context.configure({ device, format: gpu.format, alphaMode: 'opaque' })
 
   const { core, getInner, swapInner } = createCoreHandle(innerInit)
