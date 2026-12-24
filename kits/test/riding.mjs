@@ -16,9 +16,19 @@ import { living } from '../vehicles/living/controller.ts'
 import * as wheels from '../../engine/page/wheels.ts'
 import { serve } from '../../engine/test/kit.mjs'
 
+/** `making` with a 2.5 cm look of its own cells. The preset car has had none since its sculpted one was retired (#2239);
+ * a made thing may still wear one, and the carving, the crash and the repair below are those of a car that does. */
+function withFine(making) {
+  const [w, h, d] = making.size, per = 4, size = [w * per, h * per, d * per], cells = new Uint16Array(size[0] * size[1] * size[2])
+  for (let y = 0; y < size[1]; y++) for (let z = 0; z < size[2]; z++) for (let x = 0; x < size[0]; x++) {
+    cells[x + size[0] * (z + size[2] * y)] = making.cells[Math.floor(x / per) + w * (Math.floor(z / per) + d * Math.floor(y / per))]
+  }
+  return { ...making, fine: [{ size, per, low: [0, 0, 0], cells }] }
+}
+
 /** A 4-wheel AWD test car with rear axle at x=9.2 and front axle at x=35.0 (built from living.ts `car`). */
 function makeAwdCar(low) {
-  const base = live.car(low)
+  const base = withFine(live.car(low))
   const [, , bd] = base.size
   const foot = (x, z, front) => ({ at: [x, 3.1, z], reach: 5.8, steers: front, drives: true })
   return {
@@ -552,7 +562,7 @@ console.log('10. real shared server refuses a second page on an occupied two-sea
 console.log('11. Repair reaches the mover and clears the paint on acknowledgement')
 {
   const h = harness()
-  const making = live.car(low())
+  const making = withFine(live.car(low()))
   const com = making.size.map(v => v / 2), at = low().map((v, a) => v + com[a])
   const thing = await h.spawn(making, com, at)
   h.alive.hit(thing, [at[0] + 16, at[1], at[2]], [1, 0, 0], 105, 8000)

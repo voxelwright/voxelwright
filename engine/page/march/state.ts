@@ -6,6 +6,7 @@ import type { World } from '../world.ts'
 import type { TraceCodeDeps, ReflCodeDeps } from '../march-trace.ts'
 import type { EnvProbeSize, EnvProbe } from '../env-probe.ts'
 import type { Span } from './span.ts'
+import type { LampFold } from './lamp-fold.ts'
 import type { SunMaps } from '../sun.ts'
 import type { ComputeSunUpdater } from '../sun-compute.ts'
 import type { GtaoPass } from '../gtao.ts'
@@ -66,6 +67,7 @@ export class MarchState {
   sparseVisInit!: boolean
   splitReflOn!: boolean
   csSurfaceHalfGbuf!: boolean
+  restirFoldDenoise!: boolean
   brickSurfaceEnabled!: boolean
   groundTrailsEnabled!: boolean
   foliageShadeEnabled!: boolean
@@ -318,6 +320,7 @@ export class MarchState {
   reflTraceBind1!: GPUBindGroup | null
   reflDenoiseBind1!: [GPUBindGroup, GPUBindGroup] | null
   reflPing!: number
+  lampFold!: LampFold
   prevReflW!: number
   prevReflH!: number
   prevFullW!: number

@@ -79,8 +79,17 @@ try {
   // What is asked for at home names no realm.
   await page.evaluate(() => globalThis.engine.ask({ wish: 'a bench' }))
   // The step, taken while riding a living thing.
+  // Beside it first: since #2454 the world gives a seat only to someone within reach of the car (rules/car-seats.mjs `canBoard`).
+  const beside = await page.evaluate(() => {
+    const e = globalThis.engine, at = e.alive.where(e.alive.things[0]).at, was = [e.pose.x * 10, e.pose.y * 10, e.pose.z * 10]
+    e.me.walk(false); e.pose.x = at[0] / 10; e.pose.z = (at[2] + 25) / 10; e.pose.y = at[1] / 10 + 1.65; e.me.walk(true)
+    return { off: Math.round(Math.hypot(was[0] - at[0], was[2] - at[2])), up: Math.round(was[1] - at[1]) }
+  })
+  await page.waitForTimeout(1500)
   await page.evaluate(() => globalThis.engine.alive.mount(globalThis.engine.alive.things[0]))
-  check((await seen()).riding && atHome.living === 1, 'at home a car lives, and the page gets on it')
+  // The world's answer is waited for: a refusal sets the page down again.
+  await page.waitForTimeout(1000)
+  check((await seen()).riding && atHome.living === 1, `at home a car lives, and the page gets on it (it stood ${beside.off} cells from it, ${beside.up} above its middle)`)
   const there = await page.evaluate(() => globalThis.engine.realms.step('dawn'))
   await still(page, { limit: 90_000 })
   await page.waitForTimeout(1200)

@@ -383,12 +383,15 @@ console.log('4. street.ts recycles traffic car permanently blocked by swept livi
     let recycledUnseen = false
     let maxVehicleStuck = 0
     let stuckAnomalies = 0
-    for (let i = 0; i < 600; i++) {
+    // Up to 60 s for a car to drive round to the stretch, then 30 s of blocking it: it was found after 25 s, and the run ended on it.
+    for (let i = 0, held = 0; i < 1200 && held < 600; i++) {
+      if (targetId) held++
       clockSec += 0.05
       st.frame(0.05, view)
       const snaps = st.snapshot(650, 250, 1200).filter((c) => c.kind === 'traffic')
       if (!targetId) {
-        const cand = snaps.find((c) => c.road === '100/1/2' && c.x > 580 && c.x < 780)
+        // 640 on: turned round, the car is then over the 60 cells behind the eye that still count as seen.
+        const cand = snaps.find((c) => c.road === '100/1/2' && c.x > 640 && c.x < 780)
         if (cand) {
           const tip = cand.x + cand.long / 2
           check(!st.snapshot(tip, cand.z, 4).some((c) => c.id === cand.id) &&
@@ -447,7 +450,7 @@ console.log('5. puffs.ts volumetric spherical front-hemisphere soft-particle dep
     createTexture: () => ({ createView: () => ({}), destroy() {} }),
     createSampler: () => ({}),
     createBindGroup: () => ({}),
-    queue: { writeBuffer() {} },
+    queue: { writeBuffer() {}, writeTexture() {} },
   }
   globalThis.GPUBufferUsage = { UNIFORM: 64, COPY_DST: 8, VERTEX: 32, STORAGE: 128 }
   globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 }
