@@ -445,7 +445,7 @@ async function bundleLanding({ root, out, esbuild, assetPlugin, entries, entryFi
 }
 
 /** The workers the landing's view starts. */
-const LANDING_WORKERS = ['brotli-worker', 'far-unpack', 'bay-cook', 'paged-worker', 'worker']
+const LANDING_WORKERS = ['brotli-worker', 'stored-bytes-worker', 'far-unpack', 'bay-cook', 'paged-worker', 'worker']
 
 /**
  * The landing's workers, each one file. The realm's are split so that a dozen of them share their code; the view starts

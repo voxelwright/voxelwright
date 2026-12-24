@@ -10,13 +10,13 @@ globalThis.location = new URL(origin)
 globalThis.document = { getElementById: () => null }
 const { createIdleWorker } = await import('../page/idle-worker.ts')
 const { makeMipPicture, mipPicture } = await import('../page/mip-pictures.ts')
-const { readStoredBytes } = await import('../page/stored-bytes.ts')
+const { readStoredFile } = await import('../page/stored.ts')
 const { readPackedBytes } = await import('../page/pack.ts')
 
 const inWorker = new AsyncLocalStorage(), side = () => inWorker.getStore() ? 'worker' : 'page'
 const works = {
   'mip-pictures': async (ask) => makeMipPicture(ask),
-  'stored-bytes': async (ask) => ({ bytes: await readStoredBytes(ask) }),
+  'stored-bytes': async (ask) => ({ bytes: await readStoredFile(ask) }),
 }
 const started = [], stopped = [], sent = []
 let deaf = false
