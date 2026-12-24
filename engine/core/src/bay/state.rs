@@ -158,6 +158,7 @@ impl BayState {
         super::boundary::clear_partial_cols();
         self.kept_columns.borrow_mut().clear();
         self.on.set(false);
+        crate::fittings::sync_city(Vec::new());
         self.bump_gen();
     }
 
@@ -172,6 +173,7 @@ impl BayState {
         self.reuse_packs.set(false);
         self.lean_recycle.set(false);
         super::furniture::reset();
+        crate::fittings::set_drawn(false);
         self.landmarks.set(true);
         self.style_c.set(true);
         self.fit_roofs.set(true);
@@ -256,6 +258,7 @@ pub fn landmarks(on: bool) {
 pub fn style(on: bool) {
     STATE.with(|s| s.style_c.set(on));
     bump_gen();
+    super::frontage::sync_fittings();
 }
 
 /// Whether Style C is active.
