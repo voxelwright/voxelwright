@@ -123,6 +123,8 @@ export interface Link {
   onecho: ((echo: Echo, live: boolean) => void) | null
   /** Which body a living thing is now (#245), by its thing's id; body 0 when it lives no more. Said as it changes and to each page as it joins. */
   onliving: ((living: { thing: string; body: number }) => void) | null
+  /** What a car was whose wreck lies about, told to a page that joins after it broke (#2590). */
+  onwreck?: (wreck: unknown) => void
   /** A blow on this page's own person (#264, rules/blows.mjs): the speed it gives them (cells a second), or how long they are put on the ground (seconds). */
   onblow: ((blow: { by: string; push?: [number, number, number]; down?: number; hit?: {
     damage: Exclude<PlayerDamage, { kind: 'police' }>
@@ -405,7 +407,7 @@ export function link(base = '/world', via: Via | null = null): Link {
       else if ('core' in m && !plugged) pendingCore = m
       plugged?.(m)
     }
-    else if (kind === LIVING) { const l = data as { thing: string; body: number }; if (l.body) alive.add(l.thing); else alive.delete(l.thing); self.onliving?.(l) }
+    else if (kind === LIVING) { const l = data as { thing: string; body: number; wreck?: unknown }; if (l.wreck) self.onwreck?.(l.wreck); else { if (l.body) alive.add(l.thing); else alive.delete(l.thing); self.onliving?.(l) } }
     else if (kind === HERE) {
       const who = data as Someone
       if (who.by === self.me) {

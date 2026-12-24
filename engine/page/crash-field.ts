@@ -105,6 +105,8 @@ export interface DeformState {
    * car (6..11), uncapped sums, so the order of the blows does not matter. */
   panelWear?: Float64Array
   scuff: number
+  /** How burnt out it is, 0 to 1: a wreck is sooted all over, glass, rubber and trim too (#2590). Absent on a car that lives. */
+  burnt?: number
   /** Persistent union of supplied survival boxes; do not modify externally. */
   readonly cabin: Float64Array
   /** Every accepted blow in order (#584 crash field), CRASH_IMPACT_FLOATS each: local fine point, inward direction,

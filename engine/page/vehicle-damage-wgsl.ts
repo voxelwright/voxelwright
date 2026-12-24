@@ -562,6 +562,38 @@ fn vehicleDamageLampCrack(in: SculptedV, lampDamage: vec4f, fw: f32, pane: Vehic
   return outMod;
 }
 
+// A car that burnt out (#2590): soot over paint, chrome, rubber, trim and what is left of the cabin alike. crashFlags.w
+// is 1 plus how burnt it is on such a car and at most 1 on any other. Fire leaves it uneven: ash lies pale on what faces
+// up, bare steel rusts orange where the paint burnt off, and low down on the sills some of the soot is thin.
+fn vehicleDamageChar(in: SculptedV, surf: SculptedSurface, fw: f32) -> SculptedSurface {
+  var outSurf = surf;
+  let burnt = clamp(sculptedCrashMeta[in.car].crashFlags.w - 1.0, 0.0, 1.0);
+  if (burnt > 0.001) {
+    let p = in.rest * 0.12;
+    let near = 1.0 - smoothstep(0.25, 0.85, max(fw, 0.0));
+    let broad = deformNoise(p * 0.42 + vec3f(3.1, 7.7, 1.9));
+    let patchy = deformNoise(p * 1.5 + vec3f(8.3, 0.7, 4.4));
+    let grit = mix(0.5, deformNoise(p * 7.0), near);
+    let sheet = select(0.0, 1.0, surf.metal > 0.35 || surf.coat > 0.2 || surf.rough > 0.85);
+    let soot = mix(vec3f(0.011, 0.010, 0.0095), vec3f(0.036, 0.033, 0.031), grit * 0.6 + patchy * 0.4);
+    let own = min(surf.base.rgb, vec3f(0.35)) * 0.16;
+    var rgb = mix(soot + own * smoothstep(0.35, 0.8, patchy), soot, smoothstep(0.2, 0.65, broad));
+    let rust = smoothstep(0.56, 0.80, broad * 0.6 + patchy * 0.4) * (0.45 + 0.55 * grit) * sheet;
+    rgb = mix(rgb, mix(vec3f(0.058, 0.026, 0.013), vec3f(0.150, 0.062, 0.024), grit), rust * 0.75);
+    let ash = smoothstep(0.45, 0.95, surf.n.y) * smoothstep(0.42, 0.78, patchy * 0.7 + grit * 0.3);
+    rgb = mix(rgb, vec3f(0.155, 0.148, 0.140), ash * 0.42);
+    outSurf.base = vec4f(mix(surf.base.rgb, rgb, burnt), surf.base.a);
+    outSurf.rough = mix(surf.rough, clamp(0.80 + 0.16 * grit, 0.045, 0.98), burnt);
+    outSurf.metal = surf.metal * (1.0 - burnt);
+    outSurf.coat = surf.coat * (1.0 - burnt);
+    outSurf.spec = mix(surf.spec, 0.03, burnt);
+    outSurf.f0 = mix(vec3f(outSurf.spec), outSurf.base.rgb, outSurf.metal);
+    outSurf.pile = surf.pile * (1.0 - burnt);
+    outSurf.emissive = surf.emissive * (1.0 - burnt);
+  }
+  return outSurf;
+}
+
 // The housing behind the lens: an empty dark bucket where a shard is gone, frosted along the cracks, its light with it.
 fn vehicleDamageLampWear(in: SculptedV, surf: SculptedSurface, crack: VehicleGlassCrackMod) -> SculptedSurface {
   var outSurf = surf;

@@ -189,6 +189,8 @@ pub struct Live {
     pub(in crate::bodies) through_until: u64,
     pub(in crate::bodies) quiet: f32,
     pub(in crate::bodies) hurt: bool,
+    /// Which way the blast that hurt it stood from its middle, one cell long, in the world's axes; zero when none has (#2590).
+    pub(in crate::bodies) blast: V,
     pub(in crate::bodies) was: V,
     pub jolt: f32,
     pub(in crate::bodies) impact_cool: f32,
@@ -269,6 +271,7 @@ impl Live {
             through_until: 0,
             quiet: 0.0,
             hurt: false,
+            blast: [0.0; 3],
             was: [0.0; 3],
             jolt: 0.0,
             impact_cool: 0.0,
@@ -998,6 +1001,7 @@ impl Bodies {
                 live.impact_cool = live.impact_cool.max(0.5);
                 if far < r + b.radius * 0.5 {
                     live.hurt = true;
+                    live.blast = unit(sub(centre, b.pos));
                 }
             }
         }
