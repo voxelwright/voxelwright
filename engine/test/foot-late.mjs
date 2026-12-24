@@ -195,7 +195,7 @@ for (const jumpAt of [0.93, 0.95, 0.965, 0.98, 0.995, 1.04, 4.86, 4.9, 4.92, 4.9
     const rowsOf = []
     for (let y = 0; y < high; y++) for (let z = STREET.z - 15; z < STREET.z + 15; z++) rowsOf.push(STREET.x - 20, STREET.x + 60, base + y, z, 8 | (30 << 8))
     const o = { ...quiet, up: high, wall: [1, rowsOf.length / 5, ...rowsOf], seconds: 4, keys: (t) => t > 0.5 ? ['KeyW', 'ShiftLeft'] : [] }
-    const { rows } = await run({ ...o, jumpAt: 1.6 }), stood = between(rows, 0.4, 0.5)[0].at[1], end = rows.at(-1).at[1]
+    const { rows } = await run({ ...o, jumpAt: 1.5 }), stood = between(rows, 0.4, 0.5)[0].at[1], end = rows.at(-1).at[1]
     assert.ok(stood - end > high - 12, `it went off the block (${stood.toFixed(1)} to ${end.toFixed(1)})`)
     assert.equal(rows.some((r) => r.offered), storey, `jumped off a block of ${high / 10} m`)
   }

@@ -114,7 +114,12 @@ const EVERY = table ? 3 : 6
 /** What one weapon does over one gait: the worst of each thing measured, and when. */
 function measure(tool, what) {
   const w = things[tool], worst = {}, note = (key, much, t, where, frame) => { if (!(much <= (worst[key]?.much ?? -Infinity))) worst[key] = { much, t, where, frame } }
+  let was = null
   play(tool, what, (s) => {
+    // How far it turns from one frame to the next, carried: every frame, or a snap falls between two that are looked at.
+    const now = s.up || s.hidden ? null : [-s.p.handR[3], -s.p.handR[4], -s.p.handR[5]]
+    if (now && was) note('at a jump', Math.acos(Math.min(1, dot(now, was))) * 180 / Math.PI, s.t, '', null)
+    was = now
     if (s.frame % EVERY || s.hidden) return
     const h = s.p.handR, inst = s.inst, chest = s.p.chest
     // (Told from the hips, so that nothing is lost to 32 bits at a place far from the world's corner.)
@@ -199,6 +204,8 @@ if (pictures) {
 const MOST = { body: 1.5, 'far arm': 2, 'arm in body': 2, 'arm in pack': 1.5, 'right off': 2, 'left off': 2, 'right sunk': 2, 'left sunk': 2 }
 /** Carried (degrees): from straight ahead, over level, under it. Aimed: off what is aimed at, once it is up. */
 const POINTS = { 'not ahead': 80, up: 20, down: 75 }, AIMS = 2
+/** How far it may turn from one frame to the next while it is carried, in degrees: past that it is seen to snap. */
+const JUMP = 16
 /** What is known to be worse, and why: nothing else may be. */
 const KNOWN = { 'rocket|aim, up and down|arm in body': [3.5, 'the head leans into the sight as the other arm goes up across the face'] }
 let checked = 0
@@ -209,6 +216,7 @@ for (const r of rows) {
   // (A hilt with no blade lit points at nothing, and a lit one is held on guard.)
   if (r.tool === 'saber') continue
   if (r['off aim'] && r.what !== 'raise, lower') hold('off aim', r['off aim'].much, AIMS)
+  if (r['at a jump'] && r.what !== 'raise, lower') hold('at a jump', r['at a jump'].much, JUMP)
   if (!r['off aim']) { for (const [key, most] of Object.entries(POINTS)) hold(key, r[key].much, most); hold('at itself', cm(r['at itself']?.much ?? 0), 0) }
 }
 for (const w of wrong) console.log('  FAIL  ' + w)
