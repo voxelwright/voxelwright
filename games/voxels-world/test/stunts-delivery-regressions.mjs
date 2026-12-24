@@ -659,6 +659,8 @@ console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 ite
     motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
     looks: [{ size: [44, 15, 18], per: 1, low: [0, 0, 0], palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18) }],
     variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }],
+    // (Only a car that ships a sculpted package is drawn, and so put on the road, since #2239.)
+    sculpted: { base: 'x' },
   }
   const sq = {
     walk: [],

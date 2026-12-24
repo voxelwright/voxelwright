@@ -281,7 +281,7 @@ console.log('4. street.ts recycles traffic car permanently blocked by swept livi
       body: { palette: [0, 12], runs },
       motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
       looks: [{ size: [44, 15, 18], per: 1, low: [0, 0, 0], palette: [0, 12], runs }],
-      variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }],
+      variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }], sculpted: { base: 'x' },
     }
   }
   const saloon = makeCar('saloon')

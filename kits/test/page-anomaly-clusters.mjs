@@ -493,7 +493,7 @@ if (isMain && !browserOnly) {
       motor: { front: 0, grip: 1.1, power: 100, top: 420, steer: 0.5, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 300, feet: [] },
       body: { palette: [0, 12], runs: '' },
       looks: [{ per: 1, low: [0, 0, 0], size: [44, 14, 20], runs: '', palette: [0, 12] }],
-      variants: [{ name: 'red', body: [0, 12], looks: [[0, 12]] }],
+      variants: [{ name: 'red', body: [0, 12], looks: [[0, 12]] }], sculpted: { base: 'x' },
     }
     globalThis.fetch = async (url) => {
       const s = String(url)
@@ -674,7 +674,7 @@ if (isMain && !browserOnly) {
       motor: { front: 0, grip: 1.1, power: 100, top: 420, steer: 0.5, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 300, feet: [] },
       body: { palette: [0, 12], runs: '' },
       looks: [{ per: 1, low: [0, 0, 0], size: [44, 14, 20], runs: '', palette: [0, 12] }],
-      variants: [{ name: 'red', body: [0, 12], looks: [[0, 12]] }],
+      variants: [{ name: 'red', body: [0, 12], looks: [[0, 12]] }], sculpted: { base: 'x' },
     }
     globalThis.fetch = async (url) => {
       const s = String(url)

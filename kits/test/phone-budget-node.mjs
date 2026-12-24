@@ -428,7 +428,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
     motor: { front: 0, grip: 1, power: 1, top: 300, steer: 0.6, hover: 0, lift: 0, upright: 1, turns: 1, jump: 0, tough: 100, feet: [] },
     controls: 'drive',
     looks: [{ size: [16, 16, 16], per: 4, low: [0, 0, 0], palette: [0, 12], runs: oneCellRuns }],
-    variants: [{ name: 'blue', body: [0, 12], looks: [[0, 12]] }],
+    variants: [{ name: 'blue', body: [0, 12], looks: [[0, 12]] }], sculpted: { base: 'x' },
   }
   const sqA = { walk: [], roads: [[9001, 1, 2, 1, 0x30, [], 0, 5200, 5400, 5800, 5400]], park: [ax1, az1, 0, 1, ax2, az2, 0, 1], rail: [], heads: [] }
   const sqB = { walk: [], roads: [], park: [bx1, bz1, 0, 1], rail: [], heads: [] }

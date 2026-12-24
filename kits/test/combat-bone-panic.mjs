@@ -415,7 +415,7 @@ console.log('4. Crowd & traffic panic on gunfire (no craters, no car toss, no bl
     body: { palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18) },
     motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
     looks: [{ size: [44, 15, 18], per: 1, low: [0, 0, 0], palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18) }],
-    variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }],
+    variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }], sculpted: { base: 'x' },
   }
   const walk = []
   for (let k = 0; k < 6; k++) {
