@@ -851,17 +851,7 @@ impl Bodies {
         if !self.water.gained_in_aabb(lo, hi, d, epoch) {
             return false;
         }
-        let buoy = self.water.compute_buoyancy(
-            self.origin.told(b.pos),
-            b.rot,
-            b.com,
-            b.size,
-            &b.cells,
-            [0.0; 3],
-            [0.0; 3],
-            self.sea_level,
-            b.enclosed_air(),
-        );
+        let buoy = float::at_rest(&self.water, self.origin, self.sea_level, b);
         if buoy.submerged_cells == 0 {
             return false;
         }
@@ -1656,17 +1646,7 @@ impl Bodies {
                             let (lo, hi) = (self.origin.told(r.min), self.origin.told(r.max));
                             if self.sea_level.is_some_and(|sea| lo[1] < sea) || self.water.wet_in_aabb(lo, hi) {
                                 let b = &self.list[m];
-                                let buoy = self.water.compute_buoyancy(
-                                    self.origin.told(b.pos),
-                                    b.rot,
-                                    b.com,
-                                    b.size,
-                                    &b.cells,
-                                    [0.0; 3],
-                                    [0.0; 3],
-                                    self.sea_level,
-                                    b.enclosed_air(),
-                                );
+                                let buoy = float::at_rest(&self.water, self.origin, self.sea_level, b);
                                 if buoy.submerged_cells > 0 {
                                     w_settled = true;
                                     w_lift = buoy.force[1];

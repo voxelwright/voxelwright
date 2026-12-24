@@ -146,17 +146,7 @@ impl Bodies {
             // inside the unified island TGS-Soft/XPBD loop below so stacks and joints see sub-stepped gravity (#1496).
             if water_active && b.inv_mass > 0.0 {
                 let wpos = origin.told(b.pos);
-                let buoy = self.water.compute_buoyancy(
-                    wpos,
-                    b.rot,
-                    b.com,
-                    b.size,
-                    &b.cells,
-                    b.vel,
-                    b.spin,
-                    self.sea_level,
-                    b.enclosed_air(),
-                );
+                let buoy = float::step(&self.water, origin, self.sea_level, b, h);
                 if buoy.submerged_cells > 0 {
                     b.vel = add(b.vel, scale(buoy.force, b.inv_mass * h));
                     let other_torque = sub(buoy.torque, buoy.rot_drag_torque);

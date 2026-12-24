@@ -76,8 +76,8 @@ const NOSE_LIFT = 0.36, SCREEN_LIFT = 1, FLAT_LIFT = 0.12
 const TALL = 21
 
 interface Box { readonly at: V3; readonly half: V3; /** How much its two ends lean back, as a car's do. */ readonly lift?: number }
-/** `stand`: a shop's display, all of one piece. */
-export type PartKind = 'table' | 'chair' | 'parasol' | 'cup' | 'crate' | 'fruit' | 'box' | 'board' | 'stand'
+/** `stand`: a shop's display, all of one piece. `planter`: a steel box of earth with its shrubs. */
+export type PartKind = 'table' | 'chair' | 'parasol' | 'cup' | 'crate' | 'fruit' | 'box' | 'board' | 'stand' | 'planter' | 'brick'
 interface Spec {
   readonly mass: number
   /** How much the air holds it back (a second). */
@@ -89,12 +89,18 @@ interface Spec {
   /** The fastest it rises and turns, where that is less than `MOST_RISE` and `MOST_SPIN`: what is heavy is shoved and tips. */
   readonly rise?: number
   readonly spin?: number
+  /** No car lifts it or gets it on its bonnet: it is pushed off level, all of it to the side its middle is on. */
+  readonly heavy?: true
 }
 const UP: V3 = [0, 1, 0]
 const SPEC: Record<PartKind, Spec> = {
   table: { mass: 16 }, chair: { mass: 5 }, parasol: { mass: 8, drag: 0.5, open: true }, cup: { mass: 0.3, open: true, small: true },
   crate: { mass: 2 }, fruit: { mass: 0.25, open: true, small: true }, box: { mass: 6 }, board: { mass: 9 },
   stand: { mass: 60, rise: 25, spin: 6 },
+  // (Full of wet earth it would be three times that and stop a car dead.)
+  planter: { mass: 240, rise: 14, spin: 3, heavy: true },
+  // (Never a part: what a whole one weighs that is built into the pavement, of which a car takes a share.)
+  brick: { mass: 420 },
 }
 
 export interface PropPart {
@@ -160,6 +166,13 @@ export function patioStands(patio: Patio) {
   const stands = { middle: asset(all.filter(g => g.seat === undefined)), chairs: patio.seats.map((_, i) => asset(all.filter(g => g.seat === i))) }
   standsOf.set(patio, stands)
   return stands
+}
+
+/** The same thing with only these cells of it, drawn from the same middle. */
+function bornOf(born: Born, cells: ReadonlyMap<number, number>): Born {
+  const [w, h, d] = born.size, grid = new Uint16Array(w * h * d)
+  for (const [key, matter] of cells) grid[((key >> 10 & 1023) * d + (key >>> 20)) * w + (key & 1023)] = matter
+  return { ...born, cells: cells.size, faces: facesOf(grid, [w, h, d]) }
 }
 
 const wholes = new WeakMap<PropAsset, PropPart>()
@@ -248,6 +261,9 @@ function partOf(kind: PartKind, mass: number, seat: number | undefined, cells: M
   }
 }
 
+/** From a cell's key to those of its six neighbours. */
+const STEPS = [-1, 1, -(1 << 10), 1 << 10, -(1 << 20), 1 << 20]
+
 /**
  * The cells whose outside these faces are, each `x | y << 10 | z << 20` with its matter. A side that shows no face has a
  * solid cell behind it, so those that show none at all (the tabletop under the pole) are found from their neighbours.
@@ -262,10 +278,9 @@ function solidCells(faces: Uint32Array): Map<number, number> {
       shown.set(key, (shown.get(key) ?? 0) | 1 << (axis * 2 + ((f >> 10) & 1)))
     }
   }
-  const steps = [-1, 1, -(1 << 10), 1 << 10, -(1 << 20), 1 << 20]
   // (A map visits what is added to it while it is gone through.)
   for (const [key, matter] of cells) for (let side = 0; side < 6; side++) {
-    if (!((shown.get(key) ?? 0) & 1 << side) && !cells.has(key + steps[side])) cells.set(key + steps[side], matter)
+    if (!((shown.get(key) ?? 0) & 1 << side) && !cells.has(key + STEPS[side])) cells.set(key + STEPS[side], matter)
   }
   return cells
 }
@@ -295,7 +310,10 @@ interface Standing {
   readonly key: string; readonly parts: readonly PropPart[]; readonly at: V3; readonly yaw: number; readonly broke: () => void
   /** Of a café table: how much higher than it each seat's chair stands. */
   readonly rise?: readonly number[]
+  /** Built into the ground: it stands fast and loses only the cells a car goes through, and those they held up. It has no `parts`. */
+  readonly rooted?: Rooted
 }
+interface Rooted { readonly asset: PropAsset; /** What is left of it, to be drawn in its place. */ readonly left: (born: Born) => void }
 const riseOf = (s: Standing, part: PropPart) => part.seat === undefined ? 0 : s.rise?.[part.seat] ?? 0
 interface Broken { readonly key: string; readonly x: number; readonly z: number }
 interface Car {
@@ -323,10 +341,12 @@ function carBoxes(size: readonly number[], com: readonly number[], long: 0 | 2):
 export function createPropBreakage(o: PropBreakageOptions) {
   const standing = new Map<string, Standing>()
   const broken = new Map<string, Broken>()
+  /** What cars have left of each rooted thing (its cells, as in `solidCells`), kept as long as `broken`. */
+  const hurt = new Map<string, { readonly x: number; readonly z: number; readonly cells: Map<number, number>; at: number }>()
   const loose: Loose[] = []
   const before = new Map<number, { pos: V3; rot: Quat; seen: number; /** Speed it lost and has not been told of yet. */ lost: V3; /** Where it was in the last moments, newest last. */ way: { pos: V3; rot: Quat; dt: number }[] }>()
   const most = o.most ?? 60
-  let frame = 0
+  let frame = 0, clock = 0
   const r: V3 = [0, 0, 0], p: V3 = [0, 0, 0], q: V3 = [0, 0, 0], v: V3 = [0, 0, 0], u: V3 = [0, 0, 0], arm: V3 = [0, 0, 0]
   const touch: Touch = { depth: 0, n: [0, 0, 0] }
 
@@ -358,6 +378,37 @@ export function createPropBreakage(o: PropBreakageOptions) {
     const [b] = loose.splice(at, 1)
     if (b.told) o.lies(b.key, null)
     b.piece.destroy()
+  }
+
+  /** Takes out of a rooted thing the cells that a car is in, and what then hangs. A blow costs the car their share of its mass. */
+  const carve = (s: Standing, { asset, left }: Rooted, cars: readonly Car[], clock: number) => {
+    const { born, cell } = asset, whole = born.cells
+    let own = hurt.get(s.key)
+    const cells = own?.cells ?? solidCells(born.faces), turn: Quat = [0, Math.sin(s.yaw / 2), 0, Math.cos(s.yaw / 2)]
+    for (const car of cars) {
+      if (!nears(s, car, 0)) continue
+      const before = cells.size
+      for (const key of cells.keys()) {
+        if ((key >> 10 & 1023) === 0) continue // (Its foot is in the ground.)
+        rotate(turn, ((key & 1023) + 0.5 - born.com[0]) * cell, ((key >> 10 & 1023) + 0.5 - born.com[1]) * cell, ((key >>> 20) + 0.5 - born.com[2]) * cell, r)
+        unrotate(car.rot, s.at[0] + r[0] - car.pos[0], s.at[1] + r[1] - car.pos[1], s.at[2] + r[2] - car.pos[2], q)
+        if (car.boxes.some(({ at, half }) => Math.abs(q[0] - at[0]) < half[0] && Math.abs(q[1] - at[1]) < half[1] && Math.abs(q[2] - at[2]) < half[2])) cells.delete(key)
+      }
+      if (cells.size === before) continue
+      const held = new Map<number, number>()
+      for (const [key, matter] of cells) if ((key >> 10 & 1023) === 0) held.set(key, matter)
+      // (A map visits what is added to it while it is gone through.)
+      for (const key of held.keys()) for (const step of STEPS) { const matter = cells.get(key + step); if (matter !== undefined && !held.has(key + step)) held.set(key + step, matter) }
+      cells.clear()
+      for (const [key, matter] of held) cells.set(key, matter)
+      const share = SPEC.brick.mass * (before - cells.size) / whole / car.mass
+      for (const a of [0, 2]) car.lost[a] -= car.vel[a] * share
+      // One blow is told of once, not in every frame of it.
+      if (!own || clock - own.at > 0.5) o.broke?.([s.at[0], s.at[1] + 4, s.at[2]], car.speed, 'brick')
+      if (!own) hurt.set(s.key, own = { x: s.at[0], z: s.at[2], cells, at: clock })
+      own.at = clock
+      left(bornOf(born, cells))
+    }
   }
 
   const breakSet = (s: Standing, speed: number) => {
@@ -456,6 +507,18 @@ export function createPropBreakage(o: PropBreakageOptions) {
     return false
   }
 
+  /** For a point (from the car's middle) of something heavy that is in a car: the way out into `touch`, level, by the side its middle is on. */
+  const shoved = (car: Car, b: Loose, x: number, y: number, z: number) => {
+    const { at, half } = car.boxes[0]
+    unrotate(car.rot, b.pos[0] - car.pos[0], b.pos[1] - car.pos[1], b.pos[2] - car.pos[2], u)
+    unrotate(car.rot, x, y, z, q)
+    const dx = u[0] - at[0], dz = u[2] - at[2], a = Math.abs(dx) - half[0] > Math.abs(dz) - half[2] ? 0 : 2, sign = (a ? dz : dx) < 0 ? -1 : 1
+    rotate(car.rot, a ? 0 : sign, 0, a ? sign : 0, touch.n)
+    const level = Math.hypot(touch.n[0], touch.n[2]) || 1
+    touch.n[0] /= level; touch.n[1] = 0; touch.n[2] /= level
+    touch.depth = Math.max(0, half[a] + b.part.cell / 2 - sign * (q[a] - at[a]))
+  }
+
   const speedAt = (vel: V3, spin: V3, rx: number, ry: number, rz: number, out: V3) => {
     out[0] = vel[0] + spin[1] * rz - spin[2] * ry
     out[1] = vel[1] + spin[2] * rx - spin[0] * rz
@@ -534,7 +597,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
         // (A wall's foot, not a kerb: what stands that much higher is no floor to be lifted onto.)
         if (floor - p[1] < 6) {
           other[0] = other[1] = other[2] = 0
-          meet(b, rx, ry, rz, UP, 0.65, 0.25, null, 0, 0, 0)
+          meet(b, rx, ry, rz, UP, spec.heavy ? 1.2 : 0.65, spec.heavy ? 0 : 0.25, null, 0, 0, 0)
           sunk = Math.max(sunk, floor - p[1] + pad)
           held = true
         }
@@ -547,7 +610,9 @@ export function createPropBreakage(o: PropBreakageOptions) {
         // (Out of one that stands it goes the nearest way: what lies on it is not to be passed through it.)
         const goes = car.speed < SLOWEST ? 0 : 1
         if (!inBox(car.boxes, car.rot, cx, cy, cz, pad, (v[0] - other[0]) * goes, (v[1] - other[1]) * goes, (v[2] - other[2]) * goes, car)) continue
-        const n: V3 = [...touch.n], j = meet(b, rx, ry, rz, n, 0.3, 0.2, null, 0, 0, 0)
+        if (spec.heavy) shoved(car, b, cx, cy, cz)
+        const n: V3 = [...touch.n]
+        const j = meet(b, rx, ry, rz, n, 0.3, spec.heavy ? 0 : 0.2, null, 0, 0, 0)
         for (let a = 0; a < 3; a++) car.lost[a] -= n[a] * j / car.mass
         if (touch.depth > deepest) { deepest = touch.depth; room = car.speed < SLOWEST ? 0 : Math.hypot(...other) * h * 1.5; for (let a = 0; a < 3; a++) out[a] = n[a] }
         if (car.speed >= SLOWEST) b.still = b.awake = b.onAt = 0
@@ -642,7 +707,11 @@ export function createPropBreakage(o: PropBreakageOptions) {
     /** Whether the set at this place was broken and is still remembered so: it is not put out again. */
     isBroken: (key: string) => broken.has(key),
     /** A whole set stands here, until `clear` or a car. `broke` takes away what is drawn and solid of it. */
-    stand(set: Standing) { standing.set(set.key, set) },
+    stand(set: Standing) {
+      standing.set(set.key, set)
+      const own = set.rooted && hurt.get(set.key)
+      if (own) set.rooted!.left(bornOf(set.rooted!.asset.born, own.cells))
+    },
     clear(key: string) { standing.delete(key) },
     /** Moves everything on by `dt`, for someone who looks from (x, z). */
     step(dt: number, x: number, z: number) {
@@ -652,6 +721,8 @@ export function createPropBreakage(o: PropBreakageOptions) {
         broken.delete(key)
         for (let i = loose.length - 1; i >= 0; i--) if (loose[i].set === set) drop(i)
       }
+      for (const [key, own] of hurt) if (Math.hypot(own.x - x, own.z - z) > FORGET) hurt.delete(key)
+      clock += dt
       const cars: Car[] = []
       if (standing.size || loose.length) for (const at of o.cars()) {
         const car = carNow(at, dt)
@@ -667,6 +738,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
       for (let i = 1; i <= steps; i++) {
         for (const car of cars) carTo(car, i / steps)
         for (const set of inReach) {
+          if (set.rooted) { if (i % 2 === 0 || i === steps) carve(set, set.rooted, cars, clock); continue }
           const speed = standing.has(set.key) ? strikes(set, cars) : 0
           if (speed) breakSet(set, speed)
         }
@@ -683,9 +755,11 @@ export function createPropBreakage(o: PropBreakageOptions) {
         const lost = Math.hypot(car.lost[0], car.lost[2])
         if (car.speed < SLOWEST) { car.lost.fill(0); continue } // (A chair does not shift a parked car.)
         if (lost < 0.3) continue
-        const k = Math.min(1, MOST_LOST / lost)
+        // What is heavy costs more than may be told at once: the rest follows, but never so much that the car goes back.
+        const against = -(car.lost[0] * car.vel[0] + car.lost[2] * car.vel[2]) / car.speed, owed = against > car.speed ? car.speed / against : 1
+        const k = Math.min(owed, MOST_LOST / lost)
         o.struck?.(car.id, [car.lost[0] * k, 0, car.lost[2] * k])
-        car.lost.fill(0)
+        for (let a = 0; a < 3; a++) car.lost[a] *= owed - k
       }
     },
     /** Every loose part, for checks. */
@@ -694,6 +768,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
       while (loose.length) drop(loose.length - 1)
       standing.clear()
       broken.clear()
+      hurt.clear()
       before.clear()
     },
   }

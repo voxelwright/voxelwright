@@ -33,8 +33,9 @@ export interface Goods {
   readonly group: number
 }
 
-const WOOD = 10, PLASTER = 9, ROOFING = 14
+const WOOD = 10, PLASTER = 9, ROOFING = 14, BRICK = 8, STEEL = 12
 const k = (material: number, colour: number) => material | colour << 8
+const RUST = k(STEEL, 32)
 const hue = (h: number, tone: number) => 16 + h * 10 + tone
 const SLAT = k(WOOD, hue(3, 4)), POST = k(WOOD, hue(2, 5)), DARK = k(WOOD, hue(2, 7))
 const CARD = [k(PLASTER, hue(2, 8)), k(PLASTER, hue(3, 8)), k(PLASTER, hue(2, 7))], TAPE = k(PLASTER, hue(3, 0)), LABEL = k(PLASTER, 1)
@@ -122,6 +123,16 @@ const OPEN = [
   '##..##....##........##........##...###',
   '######....##........######....##....##',
 ]
+const steels = new WeakMap<PropAsset, PropAsset>()
+/** The kit's brick planter as a box of weathered steel, for those that stand loose: a car tips one over (prop-breakage.ts). */
+export function steelPlanter(brick: PropAsset): PropAsset {
+  let steel = steels.get(brick)
+  if (!steel) {
+    const faces = brick.born.faces.map((f, i) => i & 1 && (f >>> 16 & 255) === BRICK ? ((f & 0xffff) | RUST << 16) >>> 0 : f)
+    steels.set(brick, steel = { ...brick, born: { ...brick.born, faces } })
+  }
+  return steel
+}
 const boardsOf = new WeakMap<PropAsset, PropAsset>()
 /** The kit's café board with OPEN chalked where its cup is (its chalk pixels 26 to 35 up, two cells each), for shops that pour none. */
 export function lettered(cafe: PropAsset): PropAsset {
