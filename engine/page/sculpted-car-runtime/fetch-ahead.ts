@@ -1,10 +1,11 @@
 import type { ResolvedSculptedTierAsset } from '../sculpted-car-manifest.ts'
 import { streetCarAssets, type StreetCarAssetOptions } from '../sculpted-car-release.ts'
+import { bytesOf, type CarFileAddress } from './car-file.ts'
 
 /**
  * Car files asked for before the street can use them (#2385). A first visit knows its opening's cars at once, but
  * their loads run one after the other, and only when the street's pipelines are made: the network stood idle until then.
- * The bytes wait here for `fetchAsset`, which takes them once and falls back to its own fetch for anything missing.
+ * The bytes wait here for `takeAhead`, which gives them once. The decode worker fetches anything missing itself.
  */
 interface Ahead { started: Promise<ArrayBuffer | null> | null }
 const ahead = new Map<string, Ahead>()
@@ -16,12 +17,6 @@ const HOLD_MS = 180_000
 
 /** A file named by its hash may come from the browser's cache; any other must be fresh. */
 const cacheFor = (asset: ResolvedSculptedTierAsset): RequestCache => asset.sha256 ? 'force-cache' : 'no-store'
-
-async function bytesOf(url: string, init: RequestInit): Promise<ArrayBuffer> {
-  const response = await fetch(url, init)
-  if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${url}`)
-  return response.arrayBuffer()
-}
 
 /** Starts fetching every file the street will ask for to load these cars, in the order given. */
 export async function fetchCarsAhead(ids: readonly string[], opts: StreetCarAssetOptions, signal?: AbortSignal): Promise<void> {
@@ -54,21 +49,19 @@ export async function fetchCarsAhead(ids: readonly string[], opts: StreetCarAsse
   if (typeof timer === 'object') (timer as { unref?: () => void } | null)?.unref?.()
 }
 
-/** One car file's bytes: those fetched ahead, else from the first address that answers. */
-export async function fetchAsset(asset: ResolvedSculptedTierAsset): Promise<{ bytes: ArrayBuffer; url: string } | { error: string }> {
-  let last: unknown = null
-  for (const url of asset.urls) {
+/** A car file's bytes if they were fetched ahead, given once. A fetch still under way is waited for; a failed one gives null. */
+export async function takeAhead(asset: ResolvedSculptedTierAsset): Promise<{ bytes: ArrayBuffer; at: number } | null> {
+  for (const [at, url] of asset.urls.entries()) {
     const early = asset.sha256 ? ahead.get(url)?.started : undefined
     ahead.delete(url)
-    if (early) {
-      const held = await early
-      if (held) return { bytes: held, url }
-    }
-    try {
-      return { bytes: await bytesOf(url, { cache: cacheFor(asset) }), url }
-    } catch (err) {
-      last = err
-    }
+    const bytes = early ? await early : null
+    if (bytes) return { bytes, at }
   }
-  return { error: last instanceof Error ? last.message : String(last ?? 'no asset URLs') }
+  return null
 }
+
+/** Where the decode worker finds a car file. Its own address is not the page's, so it is given whole ones. */
+export const addressOf = (asset: ResolvedSculptedTierAsset): CarFileAddress => ({
+  urls: typeof location === 'undefined' ? asset.urls : asset.urls.map((url) => new URL(url, location.href).href),
+  cache: cacheFor(asset),
+})
