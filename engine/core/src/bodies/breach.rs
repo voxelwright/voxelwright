@@ -43,7 +43,8 @@ const FOOT: i32 = 3;
 const HEADROOM: i32 = 2;
 /// And beside it: the middles of the cells so far past its sides go too, or it would rub through a hole of its own size.
 const BESIDE: f32 = 1.0;
-/// How much open room there has to be behind it (cells).
+/// How much open room there has to be behind it (cells). What is thick and further off is a crash of its own, when the
+/// car gets there: a shop's window gives way though the shop has a back wall.
 const ROOM: f32 = 8.0;
 /// How far ahead of the car's nose is emptied (cells), and in steps of its travel: a fence met at a slant is not asked of
 /// in every step. No further than `FURTHEST` for that, however fast it goes.
@@ -233,6 +234,10 @@ impl Bodies {
             }
         }
         let wide = [wide[0] - BESIDE, wide[1] + BESIDE];
+        // How much its floor climbs to its side: on a street that falls away across it the car leans as the street does,
+        // and from its lower corner the pavement under the other wheels was a wall it could not go through.
+        let up = turn(b.rot, [0.0, 1.0, 0.0]);
+        let lean = if up[1] > 0.5 { -dot(up, side) / up[1] } else { 0.0 };
         // From where it was met: what the car has beside it or behind that is met when it is met.
         let met = dot([at[0] as f32 + 0.5 - pos[0], 0.0, at[2] as f32 + 0.5 - pos[2]], dir) - BEHIND;
         let empties = nose + AHEAD + (fast * h * STEPS_AHEAD).min(FURTHEST);
@@ -248,6 +253,7 @@ impl Bodies {
         };
         let ((a0, a1), (u0, u1)) = (span(0), span(1));
         let (floor, roof) = (high[0].floor() as i32, high[1].ceil() as i32 + HEADROOM);
+        let floor_at = |s: f32| (high[0] + lean * (s.clamp(wide[0], wide[1]) - if lean > 0.0 { wide[0] } else { wide[1] })).floor() as i32;
         // How far ahead of the car's middle a cell is, and how far to its side.
         let off = |c: [i32; 3]| {
             let r = [c[0] as f32 + 0.5 - pos[0], 0.0, c[2] as f32 + 0.5 - pos[2]];
@@ -264,6 +270,8 @@ impl Bodies {
             face = next;
         }
         let face = self.ground.kind(face[0], face[1], face[2]);
+        // How far off the nearest is that does not give, and what does, each with how far off it is.
+        let (mut blocked, mut thins) = (f32::MAX, Vec::new());
         let mut found = Breach { car, cells: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3] };
         for across in u0..u1 {
             // What was cut in the row over this one: under the car's floor only the foot of that goes, and no kerb.
@@ -283,7 +291,8 @@ impl Bodies {
                     if along < done || !(met..sees).contains(&f) || s < wide[0] || s > wide[1] {
                         continue;
                     }
-                    if y < floor && !held.iter().any(|h| (h[0]..h[1]).contains(&along)) || !self.stands(cell(along)) {
+                    let below = y < floor_at(s);
+                    if below && !held.iter().any(|h| (h[0]..h[1]).contains(&along)) || !self.stands(cell(along)) {
                         continue;
                     }
                     // All of what stands here, one cell behind the other, as far as anything thin goes: it goes whole or not
@@ -303,23 +312,33 @@ impl Bodies {
                         live |= charged(kind);
                     }
                     let gives = to - from <= most;
-                    if y < floor && !gives {
+                    if below && !gives {
                         // Under the car, the road or a floor.
                         continue;
                     }
-                    if !gives || live {
+                    if live {
                         return None;
+                    }
+                    let near = off(cell(from)).0.min(off(cell(to - 1)).0);
+                    if !gives {
+                        blocked = blocked.min(near);
+                        continue;
                     }
                     if y == roof - 1 && row.iter().any(|&(c, kind)| material(kind) == WOOD && (1..=TRUNK).all(|up| material(self.ground.kind(c[0], y + up, c[2])) == WOOD)) {
                         return None;
                     }
-                    if off(cell(from)).0.min(off(cell(to - 1)).0) < empties {
-                        found.cells.extend(row);
+                    if near < empties {
+                        thins.push((near, row));
                         over.push([from, to]);
                     }
                 }
             }
         }
+        if blocked < off(at).0 + ROOM {
+            return None;
+        }
+        // (What stands against something thick, or beside it, is left for the crash into that.)
+        found.cells.extend(thins.into_iter().filter(|t| t.0 < blocked - ROOM).flat_map(|t| t.1));
         if found.cells.is_empty() {
             return None;
         }

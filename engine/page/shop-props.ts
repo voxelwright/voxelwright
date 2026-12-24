@@ -6,7 +6,7 @@ const WOOD = 10
 
 export type FrontTrade = 'grocer' | 'books'
 /** Where goods may stand in a front (shop-front.ts): `lo..hi` behind the panes, and the whole `width` along the back. */
-export interface FrontSlot { lo: number; hi: number; width: number; depth: number; seed: number }
+export interface FrontSlot { lo: number; hi: number; width: number; depth: number; seed: number; floor?: number; deep?: boolean }
 
 // Goods in a front are all wood or glass by material (see shop-front.ts), whatever they are painted.
 const ink = (h: number, tone: number) => k(WOOD, hue(h, tone))
@@ -85,7 +85,70 @@ function books(boxes: Fitting[], slot: FrontSlot) {
   }
 }
 
+/** One thing on a shelf, one cell through: tins, cartons, bottles, jars and bags, each with a label, a lid or a second tone. Returns its width. */
+function product(boxes: Fitting[], x: number, y: number, z: number, room: number, tall: number, pick: number): number {
+  const kind = Math.floor(pick * 5), n = Math.floor(pick * 997), tone = TINS[n % TINS.length], second = TINS[(n + 1 + (n >> 3) % 4) % TINS.length]
+  const put = (x0: number, x1: number, y0: number, y1: number, c: number) => boxes.push([x + x0, x + Math.min(x1, room), y + y0, y + Math.min(y1, tall), z, z + 1, c])
+  if (kind === 0) { put(0, 2, 0, 3, tone); put(0, 2, 1, 2, paper); return 3 }
+  if (kind === 1) { put(0, 3, 0, 4, tone); put(0, 3, 0, 1, second); put(1, 2, 2, 3, paper); return 4 }
+  if (kind === 2) { put(0, 1, 0, 3, tone); put(0, 1, 1, 2, paper); put(0, 1, 3, 4, upright); return 2 }
+  if (kind === 3) { put(0, 2, 0, 2, tone); put(0, 2, 2, 3, oak); return 3 }
+  put(0, 2, 0, 3, tone); put(0, 1, 3, 4, second); put(1, 2, 1, 2, second); return 3
+}
+
+/**
+ * The grocer's hall: fruit in the window, three low rows of shelves across the shop, each a little higher than the one
+ * before it, a counter by the door and shelves round the walls. Each row is two cells through and stands clear of the
+ * next, so a car goes through one after the other (shop-front.ts `planFront`).
+ */
+function hall(boxes: Fitting[], { lo, hi, width, depth, seed, floor = 0 }: FrontSlot) {
+  const g = floor + 1
+  const fill = (x0: number, x1: number, y: number, z: number, tall: number, at: number) => {
+    for (let x = x0, i = 0; x < x1; i++) x += product(boxes, x, y, z, x1 - x, tall, hash01(seed + at * 13, i))
+  }
+  // Shelves over the whole back wall.
+  const units = Math.max(2, Math.round((width - 2) / 15)), back = depth - 3
+  for (let row = 0; row < 5; row++) {
+    const y = g + 2 + row * 5
+    if (y > 26) break
+    boxes.push([1, width - 1, y, y + 1, back, depth, board])
+    if (y < 23) for (let i = 0; i < units; i++) fill(2 + Math.round(i * (width - 4) / units), Math.round((i + 1) * (width - 4) / units), y + 1, back + 1, 4, 200 + row * 7 + i)
+  }
+  for (let i = 0; i <= units; i++) {
+    const x = Math.min(width - 3, Math.max(1, Math.round(i * (width - 2) / units)))
+    boxes.push([x, x + 2, g, 24, back + 2, depth, upright])
+  }
+  // The rows across, from the window wall to a way through on the door's side.
+  for (const [i, z] of [21, 32, 43].entries()) {
+    const x0 = lo + 4, x1 = hi - 3, high = 10 + i * 2
+    boxes.push([x0, x1, g, g + high, z + 1, z + 2, i & 1 ? upright : board])
+    for (let y = g + 1, row = 0; y + 4 <= g + high + 4; y += 5, row++) {
+      boxes.push([x0, x1, y, y + 1, z, z + 1, oak])
+      fill(x0 + 1, x1 - 1, y + 1, z, 4, 40 + i * 9 + row)
+    }
+    for (const x of [x0, x1 - 1]) boxes.push([x, x + 1, g, g + high + 1, z, z + 2, upright])
+  }
+  // The counter, its till and a jar of sweets.
+  boxes.push([3, 13, g, g + 9, 16, 18, board], [3, 13, g + 9, g + 10, 15, 18, oak], [3, 13, g + 2, g + 7, 15, 16, upright],
+    [8, 11, g + 10, g + 12, 16, 18, ink(3, 9)], [8, 11, g + 12, g + 13, 17, 18, paper], [4, 6, g + 10, g + 13, 16, 17, TINS[seed % TINS.length]])
+  // Fruit in the window in two tiers of crates on trestles, each with its price.
+  const span = hi - lo - 2, crates = Math.max(2, Math.floor(span / 9))
+  for (let i = 0; i < crates; i++) {
+    const x0 = lo + 1 + Math.round(i * span / crates), x1 = lo + Math.round((i + 1) * span / crates)
+    for (const [tier, z, y] of [[0, 3, 7], [1, 6, 11]]) {
+      const [a, b] = FRUIT[(seed + i * 2 + tier * 3) % FRUIT.length]
+      for (const x of [x0, x1 - 1]) boxes.push([x, x + 1, g, y - 1, z, z + 2, upright])
+      boxes.push([x0, x1, y - 1, y + 1, z, z + 2, board], [x0 + 1, x1 - 1, y, y + 1, z, z + 1, oak])
+      for (let x = x0 + 1, n = 0; x < x1 - 1; x++, n++) {
+        const off = Math.abs(x + 0.5 - (x0 + x1) / 2)
+        boxes.push([x, x + 1, y + 1, y + (off < 2.1 ? 3 : 2), z, z + 1, n & 1 ? a : b], [x, x + 1, y + 1, y + (off < 1.1 ? 4 : off < 3 ? 3 : 2), z + 1, z + 2, n & 1 ? b : a])
+      }
+      boxes.push([x0 + 2, x0 + 4, y - 1, y + 1, z, z + 1, paper])
+    }
+  }
+}
+
 export function stockFront(boxes: Fitting[], trade: FrontTrade, slot: FrontSlot) {
-  if (trade === 'grocer') grocer(boxes, slot)
+  if (trade === 'grocer') (slot.deep ? hall : grocer)(boxes, slot)
   else books(boxes, slot)
 }

@@ -40,7 +40,7 @@ import type {
   StorePlaceMeta,
 } from './interior-blueprint.ts'
 
-import { FRONT_DEPTH, FRONT_LOW, FRONT_TOP, frontTrade, frontWidth, planFront, type FrontPlan, type Pane } from './shop-front.ts'
+import { DEEP_DEPTH, deepTrade, FRONT_DEPTH, FRONT_LOW, FRONT_TOP, frontTrade, frontWidth, planFront, type FrontPlan, type Pane } from './shop-front.ts'
 import { DISPLAY_PANE, DOOR_HALF_WIDTH_CELLS, hasStoreInterior, sameFront, STREET_FRONTS, type StreetFronts } from './storefront-layout.ts'
 
 const M = 10 // 10 world cells per metre
@@ -659,7 +659,7 @@ function shellColumns(fit: WalkInPlacement, doorCX: number): (wx: number, wz: nu
 }
 
 /** Where a painted front of the street can be made real, or null: the house has to stand over the whole of it. */
-export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand): WalkInPlacement | null {
+export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand, clear: (fit: WalkInPlacement) => boolean = () => false): WalkInPlacement | null {
   const f = place.front
   if (!f || !frontTrade(f) || !land.feet_at) return null
   const W = frontWidth(f)
@@ -672,12 +672,20 @@ export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand): Walk
   }
   // Steeper than that and there is no front to stand at, only a wall going into the hill.
   if (Math.min(...pave) < FRONT_LOW + 3 || Math.max(...pave) > 5) return null
-  for (const u of [-W / 2 + 1, -W / 4, 0, W / 4, W / 2 - 1]) for (const depth of [3, FRONT_DEPTH / 2, FRONT_DEPTH + 1]) {
-    if (land.feet_at(...at(u, -depth)) - 1 < f.ground + FRONT_TOP + 1) return null
+  const under = (depths: readonly number[]) => [-W / 2 + 1, -W / 4, 0, W / 4, W / 2 - 1].every(u =>
+    depths.every(depth => land.feet_at!(...at(u, -depth)) - 1 >= f.ground + FRONT_TOP + 1))
+  if (!under([3, FRONT_DEPTH / 2, FRONT_DEPTH + 1])) return null
+  const fitted = (deep: boolean): WalkInPlacement => {
+    const front = planFront(f, pave, deep)
+    const fit = placement(f.x / M, f.z / M, f.nx, f.nz, f.ground, W / M, front.depth / M, FRONT_TOP / M, W / (2 * M), 0, -(FRONT_REACH + 2) / M)
+    const [x0, , z0, x1, , z1] = fit.box
+    return { ...fit, front, box: [x0, f.ground + FRONT_LOW, z0, x1, f.ground + FRONT_TOP, z1] }
   }
-  const fit = placement(f.x / M, f.z / M, f.nx, f.nz, f.ground, W / M, FRONT_DEPTH / M, FRONT_TOP / M, W / (2 * M), 0, -(FRONT_REACH + 2) / M)
-  const [x0, , z0, x1, , z1] = fit.box
-  return { ...fit, front: planFront(f, pave), box: [x0, f.ground + FRONT_LOW, z0, x1, f.ground + FRONT_TOP, z1] }
+  if (deepTrade(f) && under([FRONT_DEPTH + 12, DEEP_DEPTH - 14, DEEP_DEPTH + 1])) {
+    const fit = fitted(true)
+    if (clear(fit)) return fit
+  }
+  return fitted(false)
 }
 
 /** The world's cells of one pane: `[x0, x1, z]` for each run of columns, and its heights. */
