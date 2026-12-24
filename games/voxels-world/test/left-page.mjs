@@ -1,10 +1,10 @@
 // A page that is left is not kept with all it holds (#2590): it holds a lock for as long as it is there, and a page that is
 // kept all the same gives the card back and is loaded anew.
 //
-//   node test/left-page.mjs
+//   node games/voxels-world/test/left-page.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { goneWhenLeft } from '../page/left-page.ts'
+import { goneWhenLeft } from '../../../engine/page/left-page.ts'
 
 let n = 0
 const ok = (what) => { n++; console.log(`  ok   ${what}`) }
@@ -38,6 +38,6 @@ ok('undone, it holds nothing and hears nothing')
 for (const none of [undefined, { request() { throw new Error('SecurityError') } }, { request: () => Promise.reject(new Error('InvalidStateError')) }]) { const p = open(none); p.say('pageshow', true); assert.deepEqual(p.did, ['reload']); p.undo() }
 ok('without locks the rest stands')
 
-assert.match(readFileSync(new URL('../../games/voxels-world/places/sf/main/boot.ts', import.meta.url), 'utf8'), /goneWhenLeft\(\{/)
+assert.match(readFileSync(new URL('../places/sf/main/boot.ts', import.meta.url), 'utf8'), /goneWhenLeft\(\{/)
 ok('the city is opened with it')
 console.log(`left-page: ${n} ok`)

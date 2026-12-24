@@ -314,7 +314,7 @@ let checks = [
   ['enter-vehicle', 'node', ['test/enter-vehicle.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['pwa', 'node', ['test/pwa.mjs'], false],
-  ['left-page', 'node', ['test/left-page.mjs'], false, here, { noCore: true }],
+  ['left-page', 'node', ['../games/voxels-world/test/left-page.mjs'], false, here, { noCore: true }],
   ['build-skew', 'node', ['test/build-skew.mjs'], false],
   ['drive-cam', 'node', ['../kits/test/drive-cam.mjs'], false],
   ['getting-out', 'node', ['../kits/test/getting-out.mjs'], false],
