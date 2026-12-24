@@ -509,14 +509,22 @@ impl Reader<'_> {
                 let cased = shown(-o.half - 0.7, middle) && shown(o.half + 0.7, middle);
                 let glass = window_glass(b.seed, side, o.floor, o.bay, false);
                 let panes = self.panes(&o, &s.probe, s.top, bottom, s.ground, centre);
-                let depth = if cased { -0.3 } else { 0.35 };
+                // In front of whatever corners of cells reach past the edge of the opening. The page draws the window as
+                // far behind this as it belongs, with the reveal round it, in the paint of the casing or of the wall.
+                let depth = if cased { 1.45 } else { 0.35 };
+                let around = if cased {
+                    self.cell(f, centre - o.half - 0.7, 0, middle)
+                } else {
+                    let p = Probe { along: centre - o.half - 1.5, far: 1.5, ..s.probe };
+                    e.form.skin(&Wall::new(e.form, b, &p, middle, s.top, middle - s.ground, 1.5, 1)).filter(|&k| k != 0).unwrap_or(b.wall)
+                };
                 let seed = (b.seed % 4096 + o.bay as u32 * 3 + o.floor as u32 * 7 + side * 31) as f32;
                 out.push(self.piece(f, centre, depth, WINDOW, sill as f32, 2.0 * (o.half + COVER), (head - sill) as f32,
-                    seed, f32::from(b.arch.scheme.sash) + if cased { 65536.0 } else { 0.0 } + 131_072.0 * o.curve as u8 as f32, f32::from(glass >> 8) + 256.0 * panes));
+                    seed, sash(b, cased, o.curve, around), f32::from(glass >> 8) + 256.0 * panes + 65536.0 * f32::from(around >> 8)));
                 if o.curve != Curve::Flat {
                     // The surround may go all the way round, or stand over the head alone.
                     let crowned = cased || shown(0.0, head);
-                    let k = if cased { self.cell(f, centre - o.half - 0.7, 0, middle) } else if crowned { self.cell(f, centre, 0, head) } else { b.wall };
+                    let k = if cased { around } else if crowned { self.cell(f, centre, 0, head) } else { b.wall };
                     let wide = o.half + if crowned { 1.6 } else { 0.8 };
                     let rise = if o.curve == Curve::Round { o.half } else { (o.half * 0.35).max(2.0) };
                     let over = if crowned { 1.9 } else { 0.8 };
@@ -610,6 +618,12 @@ impl Fill {
         }
         true
     }
+}
+
+/// What a window's record says of its look besides the glass: the paint of its sash, whether a casing stands round it, how
+/// its head curves, and the material of what is `around` it, whose colour goes with the glass.
+fn sash(b: &Building, cased: bool, curve: Curve, around: Kind) -> f32 {
+    f32::from(b.arch.scheme.sash) + if cased { 65536.0 } else { 0.0 } + 131_072.0 * f32::from(curve as u8) + 524_288.0 * f32::from(material(around))
 }
 
 /// A bay's window is read as glass with the bars and the frame of its sash before it. Counts those to the glass, so that a
@@ -742,8 +756,9 @@ impl Sheet<'_> {
                 // It goes on behind the posts it is set between, and into the corner where there is none.
                 let past = |c: i32| if self.get(c, (r0 + r1) as i32 / 2).front >= front { COVER } else { 0.0 };
                 let (s0, s1) = (s0 - past(c0 as i32 - 1), s1 + past(c1 as i32));
+                let around = [c0 as i32 - 1, c1 as i32].map(|c| self.get(c, (r0 + r1) as i32 / 2).kind).into_iter().find(|&k| k != 0).unwrap_or(r.e.b.wall);
                 out.push(r.piece(f, (s0 + s1) * 0.5, depth, WINDOW, y0, s1 - s0, y1 - y0, seed,
-                    f32::from(r.e.b.arch.scheme.sash) + 65536.0, f32::from(me.kind >> 8) + 256.0 * (columns + 16.0 * lines)));
+                    sash(r.e.b, false, Curve::Flat, around), f32::from(me.kind >> 8) + 256.0 * (columns + 16.0 * lines) + 65536.0 * f32::from(around >> 8)));
             }
             return;
         }
@@ -752,7 +767,8 @@ impl Sheet<'_> {
             return;
         }
         let (low, high) = (r0 as i32, r1 as i32);
-        let open = |c: i32| (low..high).all(|r| self.hidden(self.get(c, r), me) < f32::from(me.front));
+        let bare = |c: i32, r: i32| self.hidden(self.get(c, r), me) < f32::from(me.front);
+        let open = |c: i32| (low..high).any(|r| bare(c, r));
         let gap = |from: i32, by: i32| (1..=2).any(|k| self.get(from + by * k, low).kind == me.kind);
         let slim = s1 - s0 < SLIM;
         let grow = |end: usize, exposed: bool, close: bool| {
@@ -807,10 +823,23 @@ impl Sheet<'_> {
             if !exposed {
                 continue;
             }
-            let nd = (low..high).map(|r| self.hidden(self.get(col, r), me)).fold(f32::MAX, f32::min);
-            let inner = if nd > 0.0 { nd + COVER } else { 0.0 };
-            if depth - inner > 0.7 {
-                out.push(r.piece(f, s, (inner + depth) * 0.5, END, y0 - 0.06, depth - inner, y1 - y0 + 0.12, kind, faces, 0.0));
+            // One for each stretch of it that nothing stands against.
+            let mut from = low;
+            while from < high {
+                if !bare(col, from) {
+                    from += 1;
+                    continue;
+                }
+                let mut to = from + 1;
+                while to < high && bare(col, to) {
+                    to += 1;
+                }
+                let nd = (from..to).map(|r| self.hidden(self.get(col, r), me)).fold(f32::MAX, f32::min);
+                let inner = if nd > 0.0 { nd + COVER } else { 0.0 };
+                if depth - inner > 0.7 {
+                    out.push(r.piece(f, s, (inner + depth) * 0.5, END, self.low as f32 + from as f32 - 0.06, depth - inner, (to - from) as f32 + 0.12, kind, faces, 0.0));
+                }
+                from = to;
             }
         }
     }

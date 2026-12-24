@@ -25,6 +25,14 @@ pub(super) fn toned(k: Kind, tone: u8) -> Kind {
     kind(material(k), 16 + (c - 16) / 10 * 10 + tone % 10)
 }
 
+/// The paint of a large plain piece, like the panel under a window: `k`, or a deeper tone of the body where `k` is as good
+/// as black. A black line sharpens a front, and a black square reads as a hole in it.
+pub(super) fn quiet(k: Kind, body: Kind) -> Kind {
+    let c = (k >> 8) as u8;
+    let black = if c < 16 { c > 9 } else { (c - 16) % 10 == 9 };
+    if black { toned(body, 6) } else { k }
+}
+
 /// Wrought iron: railings, grilles, lamps.
 pub(super) const IRON: Kind = kind(STEEL, grey(13));
 
@@ -220,7 +228,7 @@ impl Glazed {
         }
         if !glazed || fy < sill || fy >= head {
             let inset = fy >= 2 && fy < sill - 2 && x < self.span() - 1.5 && depth < 1.0;
-            return Some(if inset { self.panel } else { w.s.body });
+            return Some(if inset { quiet(self.panel, w.s.body) } else { w.s.body });
         }
         // Which window of the run, and where in it.
         let span = self.span();

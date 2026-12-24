@@ -47,14 +47,20 @@ fn a_corner_keeps_both_of_its_streets() {
 }
 
 #[test]
-fn a_round_corner_and_a_deep_court_stay_as_they_are() {
+fn a_round_corner_stays_round_and_a_deep_court_as_it_is() {
     // A quarter circle of 5 m, in sides of about 1.3 m, between two short walls; then a court 4 m deep.
     let mut round = vec![[0, 0, STREET]];
     round.extend((0..=6).map(|i| { let a = i as f32 * std::f32::consts::FRAC_PI_2 / 6.0; [60 + (50.0 * a.sin()).round() as i32, (50.0 - 50.0 * a.cos()).round() as i32, STREET] }));
     round.extend([[110, 120, 1], [0, 120, 1 | 4]]);
-    let was = round.clone();
     straighten(&mut round);
-    assert!(long_edges(&round).len() >= 7, "the turn is still round: {was:?} -> {round:?}");
+    // Its sides may become fewer, each wide enough for a window, but they go round the same circle.
+    let sides: Vec<Point> = (0..round.len()).map(|i| edge(&round, i)).filter(|e| e.2 >= 1.0).map(|e| e.1).collect();
+    assert!((5..=9).contains(&sides.len()), "{round:?}");
+    assert!(sides.windows(2).take(sides.len() - 3).all(|s| dot(s[0], s[1]) > 0.7), "no sharp corner on the turn: {round:?}");
+    for v in round.iter().filter(|v| v[0] > 60 && v[1] < 50) {
+        let off = ((v[0] - 60) as f32).hypot((v[1] - 50) as f32) - 50.0;
+        assert!(off.abs() <= 3.0, "{v:?} is {off} cells off the circle");
+    }
     let court = vec![[0, 0, STREET], [40, 0, STREET], [40, 40, STREET], [70, 40, STREET], [70, 0, STREET], [110, 0, 1], [110, 120, 1], [0, 120, 1 | 4]];
     let mut same = court.clone();
     assert!(!straighten(&mut same));

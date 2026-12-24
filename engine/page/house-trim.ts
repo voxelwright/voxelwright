@@ -67,7 +67,9 @@ fn houseTrim(i: Out, mat: f32, sun: vec3f, sky: vec3f) -> vec3f {
     let across = at.x / 2.2 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
     let joint = max(houseCourse(row, 0.07, px / 0.75), houseCourse(across, 0.025, px / 2.2));
     tone = 1.0 + 0.22 * (shopHash(floor(across) + 7.0 * floor(row)) - 0.5) * clamp(1.4 - px, 0.0, 1.0);
-    return mix(paint * tone, vec3f(0.50, 0.48, 0.44), joint * 0.55) * light * houseLean(uv, size, mat);
+    // (Dark bricks are laid in dark mortar.)
+    let mortar = vec3f(0.50, 0.48, 0.44) * min(1.0, 0.1 + 6.0 * dot(paint, vec3f(0.33)));
+    return mix(paint * tone, mortar, joint * 0.55) * light * houseLean(uv, size, mat);
   } else if (size.y > 10.0 && size.x > 5.0 && stuff == 9u && kind >> 8u >= 16u && ((kind >> 8u) - 16u) % 10u >= 2u) {
     // The town's painted timber: lapped boards, as the wall behind has.
     let row = at.y / 1.4;
@@ -86,25 +88,46 @@ fn houseLean(uv: vec2f, size: vec2f, mat: f32) -> f32 {
   let bevel = select(1.0, 0.86 + 0.14 * smoothstep(0.0, 0.45, edge), size.x > 2.5 && mat != ${HOUSE_END}.0);
   return bevel * (0.95 + 0.05 * uv.y);
 }
-fn houseWindow(i: Out, at: vec2f, size: vec2f, paint: vec3f, sun: vec3f, sky: vec3f, light: vec3f, px: f32) -> vec3f {
-  let word = u32(i.uvRect.w);
-  let look = u32(i.fade.y);
-  let cased = (look & 1u) == 1u;
-  let curve = look >> 1u;
-  let columns = f32((word >> 8u) & 15u);
-  let rows = f32((word >> 12u) & 15u);
+// How far inside its opening a place of a window is, cells: less than nothing is in the wall round it.
+fn houseHole(at: vec2f, size: vec2f, curve: u32) -> f32 {
   let half = 0.5 * size.x;
   let x = at.x - half;
-  // Under an arch the frame follows it.
   var top = size.y - at.y;
   if (curve > 0u) {
     let rise = select(max((half - 0.6) * 0.35, 2.0), half - 0.6, curve == 2u);
     let head = houseArch(x, half - 0.6, select(-rise, rise, curve == 2u)) - (at.y - (size.y - rise));
-    if (head < -0.7) { discard; }
     top = min(top, head * select(0.85, 0.62, abs(x) > 0.6 * half));
   }
+  return min(half - 0.45 - abs(x), min(top, at.y + 0.35));
+}
+fn houseWindow(i: Out, over: vec2f, size: vec2f, paint: vec3f, sun: vec3f, sky: vec3f, light: vec3f, px: f32) -> vec3f {
+  let word = u32(i.uvRect.w);
+  let look = u32(i.fade.y);
+  let cased = (look & 1u) == 1u;
+  let curve = (look >> 1u) & 3u;
+  let columns = f32((word >> 8u) & 15u);
+  let rows = f32((word >> 12u) & 15u);
+  let half = 0.5 * size.x;
+  let ndc = i.curClip.xy / i.curClip.w;
+  let ray = normalize(u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y));
+  // The window is set back in the wall: the panel is the mouth of its opening, and the eye looks past the reveal.
+  let slant = vec2f(dot(ray, vec3f(i.norm.z, 0.0, -i.norm.x)), ray.y) / max(-dot(ray, i.norm), 0.06);
+  let mouth = houseHole(over, size, curve);
+  if (mouth < -0.8) { discard; }
+  let around = vec3f(f32((look >> 3u) & 127u), f32((look >> 10u) & 127u), f32((look >> 17u) & 127u)) / 127.0;
+  let at = over + slant * select(0.9, 1.75, cased);
+  let inner = houseHole(at, size, curve);
+  if (inner < 0.0 || mouth < 0.0) {
+    let t = clamp(mouth / max(mouth - inner, 0.01), 0.0, 1.0);
+    // Its head is dark, its sill sees the sky, and its sides are between.
+    let past = vec2f(abs(at.x - half) - half + 0.45, select(-0.35 - at.y, at.y - size.y, slant.y > 0.0));
+    let ends = select(0.98, select(0.50, 0.60, curve > 0u), slant.y > 0.0);
+    let face = select(ends, 0.74, past.x > past.y && past.x > 0.0);
+    return around * around * light * face * (1.0 - 0.28 * t);
+  }
+  let x = at.x - half;
   let stile = select(1.15, 1.30, cased);
-  let edge = min(half - abs(x), min(top, at.y + 0.35));
+  let edge = inner + 0.15;
   let frame = 1.0 - clamp((edge - stile) / max(px, 0.05) + 0.5, 0.0, 1.0);
   // Panes: the upright bars, and across them the meeting rail or the rows of a steel sash.
   let clear = vec2f(size.x - 2.0 * stile, size.y - stile - 0.8);
@@ -117,8 +140,6 @@ fn houseWindow(i: Out, at: vec2f, size: vec2f, paint: vec3f, sun: vec3f, sky: ve
   let round = 0.80 + 0.26 * smoothstep(0.0, 0.6, abs(edge - 0.6 * stile)) * step(0.0, x);
   let sash = paint * light * select(round, 0.92, bars > frame);
   if (wood >= 0.999) { return sash; }
-  let ndc = i.curClip.xy / i.curClip.w;
-  let ray = normalize(u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y));
   var pane = i;
   pane.uvRect = vec4f(size.x, i.uvRect.y, size.y, f32(word & 255u));
   let bare = min(min(edge - stile, bar.x - slim), bar.y - slim);

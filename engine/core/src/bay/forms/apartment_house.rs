@@ -45,9 +45,9 @@ pub(super) fn joint(w: &Wall, course: i32, block: f32) -> bool {
     w.up.rem_euclid(course) == 0 || along.rem_euclid(block) < 1.0
 }
 
-/// A stone wall cut in joints, or plain where a shop's piers carry it.
+/// A stone wall cut in joints, or plain where a shop's piers carry it. Bricks have joints of their own.
 pub(super) fn base(w: &Wall, course: i32, block: f32) -> Option<Kind> {
-    if w.p.shop.is_none() && w.far < 1.0 && joint(w, course, block) {
+    if w.p.shop.is_none() && material(w.s.base) != BRICK && w.far < 1.0 && joint(w, course, block) {
         return Some(0);
     }
     Some(w.s.base)

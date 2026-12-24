@@ -180,7 +180,7 @@ impl Front for Church {
     }
 
     fn tallest_parapet(&self) -> i32 {
-        25
+        26
     }
 }
 

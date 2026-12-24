@@ -31,6 +31,11 @@ export function packPaint(kind: number): number {
 
 /** How far off the pieces are that go in first, cells. */
 const NEAR = 300
+/** A kind's colour in 21 bits, seven to a channel, over the three bits of a window's look. */
+const windowLook = (look: number, kind: number) => {
+  const word = packPaint(kind), part = (n: number) => Math.round((word >> n & 255) / 255 * 127)
+  return look + 8 * (part(0) + 128 * part(8) + 16384 * part(16))
+}
 /** What of a frame goes to working out walls, ms, and how many places the core reads between looks at the clock. On
  *  arrival a whole street waits: then more of each frame goes to it, for the second that takes. */
 const WORK_MS = 0.5, ARRIVAL_MS = 3, ARRIVAL_WALLS = 24, WORK_PLACES = 1500
@@ -81,11 +86,12 @@ export function housePanels(runs: Float32Array, out: Float32Array, at: number): 
     out[at + 12] = level ? 0 : end ? nz * canopy : nx
     out[at + 13] = level ? canopy : 0
     out[at + 14] = level ? 0 : end ? -nx * canopy : nz
-    out[at + 15] = form === HOUSE_WINDOW ? Math.floor(canopy / 65536) : form === HOUSE_ARCH ? canopy : 0
+    // (A window: whether it is cased, how its head curves, and the paint of the reveal it is set in.)
+    out[at + 15] = form === HOUSE_WINDOW ? windowLook(Math.floor(canopy / 65536) & 7, Math.floor(canopy / 524288) | Math.floor(extra / 65536) << 8) : form === HOUSE_ARCH ? canopy : 0
     out[at + 16] = half * 2
     out[at + 17] = seed
     out[at + 18] = height
-    out[at + 19] = extra
+    out[at + 19] = form === HOUSE_WINDOW ? extra % 65536 : extra
     at += 20
   }
   return at

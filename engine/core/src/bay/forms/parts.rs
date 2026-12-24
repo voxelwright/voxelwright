@@ -126,7 +126,7 @@ impl Bay {
         // It is carried on a stepped moulding, and a shelf of cells under a shelf holds.
         if rise < 3 {
             let step = reach * (rise + 1) as f32 / 4.0 + 1.0;
-            return (w.far < step.min(reach)).then_some(if rise == 1 { w.s.accent } else { self.belt });
+            return (w.far < step.min(reach)).then_some(if rise == 1 { super::stucco_row::quiet(w.s.accent, w.s.body) } else { self.belt });
         }
         let depth = reach - w.far;
         let fy = w.fy();
@@ -156,7 +156,7 @@ impl Bay {
         if !glazed || fy < sill || fy >= head {
             // A panel sunk in a frame of the body's colour under each window.
             let inset = fy >= 2 && fy < sill - 2 && (x - self.face).abs() > 2.4 && x < self.half - 2.4;
-            return Some(if inset && depth < 1.0 { self.panel } else { w.s.body });
+            return Some(if inset && depth < 1.0 { super::stucco_row::quiet(self.panel, w.s.body) } else { w.s.body });
         }
         if w.size == 1 && depth < 0.9 {
             return Some(0);
