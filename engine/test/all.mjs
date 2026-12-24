@@ -53,6 +53,7 @@ let checks = [
   ['sketchfab-fetch', 'node', ['--test', 'test/sketchfab-fetch.mjs'], false, here, { noCore: true }],
   ['main-structure', 'node', ['--test', '../games/voxels-world/test/main-structure.mjs'], false, here, { noCore: true }],
   ['film-lens', 'node', ['--test', '../games/voxels-world/test/film-lens.mjs'], false, here, { noCore: true }],
+  ['fittings-mesh', 'node', ['--test', 'test/fittings-mesh.mjs'], false, here, { noCore: true }],
   ['lazy-passes', 'node', ['--test', '../games/voxels-world/test/lazy-passes.mjs'], false, here, { noCore: true }],
   ['hw-ui-owner', 'node', ['--test', '../games/voxels-world/test/hw-ui-owner.mjs'], false, here, { noCore: true }],
   ['highway-grades-options', 'node', ['--test', 'test/highway-grades-options.mjs'], false, here, { noCore: true }],
@@ -143,7 +144,9 @@ let checks = [
   ['landing-home', 'node', ['../games/voxels-world/test/landing-home.mjs'], false],
   // The city's files hard-linked into the realm's build (#2423): no write to the output reaches an original.
   ['sf-release-files', 'node', ['test/sf-release-files.mjs'], false, here, { noCore: true }],
-  // The light the street's lit signs throw on the road (#2504).
+  // The light the street's lit shops and signs throw on the pavement and road (#2504, #2648).
+  ['shop-light', 'node', ['test/shop-light.mjs'], false, here, { noCore: true }],
+  ['shop-light-frame', 'node', ['../games/voxels-world/test/shop-light-frame.mjs'], false, here, { noCore: true }],
   ['sign-light', 'node', ['test/sign-light.mjs'], false, here, { noCore: true }],
   ['sign-light-frame', 'node', ['../games/voxels-world/test/sign-light-frame.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
