@@ -1031,8 +1031,10 @@ fn cs_car_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     outReflT = ssrT;
   } else if (proxy.hit) {
     let distFade = 1.0 - smoothstep(maxDist * 0.72, maxDist, proxy.t);
-    outCol = proxy.col * 0.82;
-    outConf = proxy.alpha * 0.76 * distFade;
+    // The box knows the paint and not what lights it: under a blue night sky a red car's far side lay in the road as purple.
+    let duller = 0.45 * surf.wetNight;
+    outCol = mix(proxy.col, vec3f(dot(proxy.col, vec3f(0.2126, 0.7152, 0.0722))), duller) * 0.82;
+    outConf = proxy.alpha * (0.76 - 0.36 * surf.wetNight) * distFade;
     outReflT = proxy.t;
   }
 

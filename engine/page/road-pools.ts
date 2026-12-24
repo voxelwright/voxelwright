@@ -52,9 +52,9 @@ fn poolLean(p: vec3f, n: vec3f, wide: f32, puddle: f32, wet: f32, rain: f32) -> 
       let down = way * select(-1.0, 1.0, dot(n.xz, way) > 0.0);
       let away = p - ${at.eye};
       // (Gone where a wave is under a pixel or two, seen as flat as it is.)
-      let shown = smoothstep(0.25, 0.90, wide * abs(dot(away, n)) / max(length(away), 1.0));
-      let wave = noise2(vec2f(1.5 * dot(q, down) - 2.2 * ${at.time}, 0.30 * dot(q, vec2f(-down.y, down.x))));
-      lean += down * ((wave - 0.5) * 0.16 * moved * shown * smoothstep(0.03, 0.12, steep));
+      let shown = smoothstep(0.35, 1.2, wide * abs(dot(away, n)) / max(length(away), 1.0));
+      let wave = noise2(vec2f(2.4 * dot(q, down) - 3.0 * ${at.time}, 0.30 * dot(q, vec2f(-down.y, down.x))));
+      lean += down * ((wave - 0.5) * 0.13 * moved * shown * smoothstep(0.03, 0.12, steep));
     }
   }
   if (rain > 0.01 && puddle > 0.04 && wet > 0.08 && wide > 0.65) {

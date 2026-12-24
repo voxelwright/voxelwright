@@ -89,11 +89,11 @@ export const ASPHALT = {
    */
   styleWetSky: 0.6,
   /** The same in a pool: it is a sheet of water, and shows the storm's blue. */
-  styleWetPoolSky: 0.95,
+  styleWetPoolSky: 0.91,
   styleWetLit: 1.0,
   styleWetLitFrom: 1.5,
-  styleWetLitTo: 3.5,
-  styleWetWall: 0.4,
+  styleWetLitTo: 5.5,
+  styleWetWall: 0.5,
   styleWetLightFrom: 8,
   styleWetLightTo: 22,
   styleWetSat: 1.5,

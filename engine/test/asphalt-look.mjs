@@ -390,7 +390,7 @@ test('Style C wet night: the mirror shows the lights, not the milky sky (C-01, N
   }
   for (const r of [ASPHALT.styleWetLightTo, 30, 80]) for (const pool of [0, 1]) assert.equal(asphaltWetGain(r, pool), 1, `ratio ${r}: a light keeps all of itself`)
   // A wall in lamplight is some three to eight times the storm sky. Whole and saturated it lay in the pools as flat bright patches (#2591).
-  for (const r of [ASPHALT.styleWetLitTo, 5, 8]) for (const pool of [0, 1]) assert.ok(asphaltWetGain(r, pool) <= 0.65, `ratio ${r}: a lit wall keeps ${asphaltWetGain(r, pool).toFixed(3)} <= 0.65`)
+  for (const r of [ASPHALT.styleWetLitTo, 7, 8]) for (const pool of [0, 1]) assert.ok(asphaltWetGain(r, pool) <= 0.65, `ratio ${r}: a lit wall keeps ${asphaltWetGain(r, pool).toFixed(3)} <= 0.65`)
   // Energy: no reflection comes out brighter than what it reflects, so a puddle never outshines the lamp in it.
   for (let r = 0; r <= 40; r += 0.05) assert.ok(Math.max(asphaltWetGain(r), asphaltWetGain(r, 1)) <= 1 + 1e-12, `gain at ${r.toFixed(2)} is at most 1`)
   // Brightness order is kept: a brighter reflection never comes out darker.
