@@ -293,7 +293,8 @@ function elbowWay(shape: Shape, S: Vec, W: Vec, l1: number, l2: number, pole: Ve
     for (let step = 0.1; step > 0.02; step /= 2) for (const side of [-1, 1]) { const c = cost(best + side * step); if (c < least) { least = c; best += side * step; break } }
   }
   crowded = least
-  turned[k] += (best - turned[k]) * ease
+  // (Out of the way twice as fast as back: at the first step of a sprint the elbow was late, and in the ribs.)
+  turned[k] += (best - turned[k]) * (Math.abs(best) > Math.abs(turned[k]) ? 1 - (1 - ease) ** 2 : ease)
   return at(turned[k])
 }
 /** How far the last arm looked at has to be in something, at best (`elbowWay`). */
@@ -335,8 +336,10 @@ export interface WeaponHold {
   resting: boolean
   /** How far each elbow is turned out of the way, left and right (radians), and how much of the fore-end the left hand has come back along. */
   readonly elbows: [number, number, number]
+  /** How far a gun in one fist is tipped up to be clear of a bent knee, 0 to 1. */
+  tip: number
 }
-export const createWeaponHold = (): WeaponHold => ({ taken: 0, raised: 0, freed: 0, frame: new Float64Array(12), on: false, way: [0, 0, -1], rests: [0, 0, 0], resting: false, elbows: [0, 0, 0] })
+export const createWeaponHold = (): WeaponHold => ({ taken: 0, raised: 0, freed: 0, frame: new Float64Array(12), on: false, way: [0, 0, -1], rests: [0, 0, 0], resting: false, elbows: [0, 0, 0], tip: 0 })
 
 /** A frame that points along `f` with its sights up. */
 function pointing(f: Vec): V3[] {
@@ -463,10 +466,15 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     axes = blendAxes(clip, aimedAxes, raised)
     const pitch = Math.asin(Math.max(-1, Math.min(1, hold.way[1]))) * raised, mid = mix(shoulder, bone(inst, rig.armL[0]), 0.5), d = sub(held, mid), c = Math.cos(pitch), t = Math.sin(pitch)
     const turned: V3 = add(mid, [d[0], d[1] * c - d[2] * t, d[2] * c + d[1] * t])
-    // Over a bent knee the barrel comes up until it is clear of it.
-    const inKnee = (k: number): number => { const a = tipped(k), o = sub(turned, wristFrom(a, FIST)); return Math.max(...spec.ends.slice(0, 2).map((q) => deepIn(shape, place(a, o, q), 0.2))) }
-    const level = axes, tipped = (k: number): V3[] => { const w = add([0, 0, 0], level[1], -1); return pointing(unit([w[0], w[1] + k * Math.max(0, -w[1]), w[2]])) }
-    if (raised < 1 && inKnee(0) > 0.02) { let k = 0.1; while (k < 1 && inKnee(k) > 0.02) k += 0.1; let a = k - 0.1; for (let i = 0; i < 5; i++) { const m = (a + k) / 2; if (inKnee(m) > 0.02) a = m; else k = m } axes = blendAxes(tipped(k), aimedAxes, raised) }
+    // Over a bent knee the barrel comes up until it is clear of it, felt for all along the barrel and a little before it is
+    // there, and goes down again over a third of a second: with the knee gone by it fell from level to straight down in a frame.
+    const [tip0, tip1] = spec.ends, tips = [0, 0.25, 0.5, 0.75, 1].map((f) => mix(tip0, tip1, f))
+    const inKnee = (k: number): number => { const a = tipped(k), o = sub(turned, wristFrom(a, FIST)); return Math.max(...tips.map((q) => deepIn(shape, place(a, o, q), 0.5))) }
+    const level = axes, tipped = (k: number): V3[] => { const w = add([0, 0, 0], level[1], -1), low = Math.asin(Math.max(0, Math.min(1, -w[1]))), flat = Math.max(1e-6, Math.hypot(w[0], w[2])), c = Math.cos(low * (1 - k)) / flat; return low > 0 ? pointing([w[0] * c, -Math.sin(low * (1 - k)), w[2] * c]) : level }
+    let tip = 0
+    if (raised < 1 && inKnee(0) > 0.02) { tip = 0.1; while (tip < 1 && inKnee(tip) > 0.02) tip += 0.1; let a = tip - 0.1; for (let i = 0; i < 5; i++) { const m = (a + tip) / 2; if (inKnee(m) > 0.02) a = m; else tip = m } }
+    hold.tip = snap || raised >= 1 ? tip : Math.max(Math.min(tip, hold.tip + dt * 7), hold.tip - dt * 3)
+    if (hold.tip > 0) axes = blendAxes(tipped(Math.min(1, hold.tip)), aimedAxes, raised)
     at = sub(turned, wristFrom(axes, FIST))
     const e = add(elbow, sub(turned, wrist), 0.5)
     const by = pushed(shape, [...forearm(e, turned), [add(turned, way(axes, FIST.along), 0.9), 0.32, 1], ...spec.ends.map((q) => [place(axes, at, q), 0.36, 1] as const)], 'arm', 1)
