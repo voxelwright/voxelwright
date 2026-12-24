@@ -1,5 +1,6 @@
-// A café table a car drives into (#2504): the drawn set comes apart into its table, chairs, parasol and cups, each a
-// small rigid body that the car's box throws, the pavement stops and the walls hold back.
+// What stands on the pavement and a car drives into (#2504): a café table comes apart into its table, chairs, parasol and
+// cups, a delivery into its boxes, a stack of crates into crates and fruit, and a board or a planter goes over whole. Each
+// part is a small rigid body that the car's box throws, the pavement stops and the walls hold back.
 //
 // Who owns what. The solver owns the cars: this reads where they are and gives back the speed a blow cost one (`struck`),
 // which the solver applies. The furniture has no cells in the world, so what happens to it is this page's own. The whole
@@ -16,7 +17,7 @@ type Quat = [number, number, number, number]
 type Patio = PropKit['cafePatios'][number]
 
 /** A car as it is drawn now: its middle of mass, its turn, and its box of cells with that middle in it. */
-export interface PatioCar {
+export interface PropCar {
   readonly id: number
   readonly pos: readonly number[]
   readonly rot: readonly number[]
@@ -29,12 +30,12 @@ export interface PatioCar {
   readonly ground: number
 }
 
-export interface PatioBreakageOptions {
+export interface PropBreakageOptions {
   readonly pieces: Pick<Pieces, 'add'>
   readonly ground: (x: number, z: number) => number | null
   /** Whether a cell of the world stops furniture (a wall, not leaves). */
   readonly wall: (x: number, y: number, z: number) => boolean
-  readonly cars: () => readonly PatioCar[]
+  readonly cars: () => readonly PropCar[]
   /** The speed a car lost to what it struck (cells a second), at most `MOST_LOST` a frame. */
   readonly struck?: (car: number, change: V3) => void
   /** A set was hit: where, and how fast the car came (cells a second). */
@@ -73,12 +74,30 @@ const NOSE_LIFT = 0.36, SCREEN_LIFT = 1, FLAT_LIFT = 0.12
 const TALL = 21
 
 interface Box { readonly at: V3; readonly half: V3; /** How much its two ends lean back, as a car's do. */ readonly lift?: number }
-type Kind = 'table' | 'chair' | 'parasol' | 'cup'
+/** `stand`: a shop's display, all of one piece. */
+export type PartKind = 'table' | 'chair' | 'parasol' | 'cup' | 'crate' | 'fruit' | 'box' | 'board' | 'stand' | 'planter'
+interface Spec {
+  readonly mass: number
+  /** How much the air holds it back (a second). */
+  readonly drag?: number
+  /** People walk over or through it. */
+  readonly open?: true
+  /** Small and round: it may still turn a little when it counts as at rest. */
+  readonly small?: true
+  /** The fastest it rises and turns, where that is less than `MOST_RISE` and `MOST_SPIN`: what is heavy is shoved and tips. */
+  readonly rise?: number
+  readonly spin?: number
+}
 const UP: V3 = [0, 1, 0]
-const MASS: Record<Kind, number> = { table: 16, chair: 5, parasol: 8, cup: 0.3 }
+const SPEC: Record<PartKind, Spec> = {
+  table: { mass: 16 }, chair: { mass: 5 }, parasol: { mass: 8, drag: 0.5, open: true }, cup: { mass: 0.3, open: true, small: true },
+  crate: { mass: 2 }, fruit: { mass: 0.25, open: true, small: true }, box: { mass: 6 }, board: { mass: 9 },
+  stand: { mass: 60, rise: 25, spin: 6 }, planter: { mass: 220, rise: 10, spin: 2.5 },
+}
 
-export interface PatioPart {
-  readonly kind: Kind
+export interface PropPart {
+  readonly kind: PartKind
+  readonly mass: number
   /** Which of the set's seats this chair is. */
   readonly seat?: number
   readonly born: Born
@@ -107,17 +126,17 @@ const unrotate = (q: readonly number[], x: number, y: number, z: number, out: V3
   return out
 }
 
-const partsOf = new WeakMap<PropAsset, readonly PatioPart[]>()
+const partsOf = new WeakMap<PropAsset, readonly PropPart[]>()
 
 /**
  * The parts of a set, taken from its drawn faces by where the asset says its table, pole and chairs are. The asset is one
  * mesh; whatever its look becomes, its parts stay the same shape as what stood there.
  */
-export function patioParts(patio: Patio): readonly PatioPart[] {
+export function patioParts(patio: Patio): readonly PropPart[] {
   const kept = partsOf.get(patio)
   if (kept) return kept
   const { born: { com }, cell } = patio
-  const parts = groupsOf(patio).map(({ kind, seat, cells }) => partOf(kind, seat, cells, com, cell, patio))
+  const parts = groupsOf(patio).map(({ kind, seat, cells }) => partOf(kind, SPEC[kind].mass, seat, cells, com, cell, patio))
   partsOf.set(patio, parts)
   return parts
 }
@@ -141,11 +160,19 @@ export function patioStands(patio: Patio) {
   return stands
 }
 
-function groupsOf(patio: Patio): { kind: Kind; seat?: number; cells: Map<number, number> }[] {
+const wholes = new WeakMap<PropAsset, PropPart>()
+/** A thing that stays in one piece, as one part. `at`: where its origin is from that of what it stands in. */
+export function wholePart(asset: PropAsset, kind: PartKind, mass = SPEC[kind].mass, at: V3 = [0, 0, 0]): PropPart {
+  let part = wholes.get(asset)
+  if (!part) wholes.set(asset, part = partOf(kind, mass, undefined, solidCells(asset.born.faces), asset.born.com, asset.cell))
+  return { ...part, at: [part.at[0] + at[0], part.at[1] + at[1], part.at[2] + at[2]] }
+}
+
+function groupsOf(patio: Patio): { kind: PartKind; seat?: number; cells: Map<number, number> }[] {
   const { born: { faces, com }, cell } = patio
   const cells = solidCells(faces)
-  const groups = new Map<string, { kind: Kind; seat?: number; cells: Map<number, number> }>()
-  const groupOf = (x: number, y: number, z: number): [string, Kind] => {
+  const groups = new Map<string, { kind: PartKind; seat?: number; cells: Map<number, number> }>()
+  const groupOf = (x: number, y: number, z: number): [string, PartKind] => {
     for (const [i, seat] of patio.seats.entries()) {
       if (Math.abs(x - seat) < patio.chair.halfWidth + 0.3 && Math.abs(z) < patio.chair.halfDepth + 0.3 && y < patio.chair.height + 0.3) return [`chair${i}`, 'chair']
     }
@@ -162,7 +189,7 @@ function groupsOf(patio: Patio): { kind: Kind; seat?: number; cells: Map<number,
   return [...groups.values()]
 }
 
-function partOf(kind: Kind, seat: number | undefined, cells: Map<number, number>, com: readonly number[], cell: number, patio: Patio): PatioPart {
+function partOf(kind: PartKind, mass: number, seat: number | undefined, cells: Map<number, number>, com: readonly number[], cell: number, patio?: Patio): PropPart {
   const lo: V3 = [Infinity, Infinity, Infinity], hi: V3 = [-Infinity, -Infinity, -Infinity]
   const placeOf = (key: number): V3 => [key & 1023, (key >> 10) & 1023, key >>> 20]
   for (const key of cells.keys()) placeOf(key).forEach((v, a) => { lo[a] = Math.min(lo[a], v); hi[a] = Math.max(hi[a], v + 1) })
@@ -194,11 +221,11 @@ function partOf(kind: Kind, seat: number | undefined, cells: Map<number, number>
   }
   const inverseInertia = [0, 1, 2].map(a => {
     const sum = spread[(a + 1) % 3] + spread[(a + 2) % 3]
-    return 1 / (MASS[kind] * (sum / own.length + cell * cell))
+    return 1 / (mass * (sum / own.length + cell * cell))
   }) as V3
 
   // What other parts meet: a tabletop and not the air under it, a canopy and its pole.
-  const splitAt = kind === 'table' ? patio.table.height - 1 : kind === 'parasol' ? (patio.table.height + patio.pole.height) / 2 : -Infinity
+  const splitAt = patio && kind === 'table' ? patio.table.height - 1 : patio && kind === 'parasol' ? (patio.table.height + patio.pole.height) / 2 : -Infinity
   const boxes = [true, false].flatMap((upper): Box[] => {
     const min: V3 = [Infinity, Infinity, Infinity], max: V3 = [-Infinity, -Infinity, -Infinity]
     for (const p of own) {
@@ -209,7 +236,7 @@ function partOf(kind: Kind, seat: number | undefined, cells: Map<number, number>
     return min[0] > max[0] ? [] : [{ at: min.map((v, a) => (v + max[a]) / 2) as V3, half: min.map((v, a) => (max[a] - v) / 2) as V3 }]
   })
   return {
-    kind, ...(seat === undefined ? {} : { seat }), cell, boxes, reach, inverseInertia,
+    kind, mass, ...(seat === undefined ? {} : { seat }), cell, boxes, reach, inverseInertia,
     born: { id: 0, cells: all.length, size, com: middle, low: [0, 0, 0], faces: facesOf(grid, size) },
     at: [0, 1, 2].map(a => (lo[a] + middle[a] - com[a]) * cell) as V3,
     points: [...outer.values()].map(o => o.p),
@@ -239,7 +266,7 @@ function solidCells(faces: Uint32Array): Map<number, number> {
 }
 
 interface Loose {
-  readonly part: PatioPart
+  readonly part: PropPart
   readonly piece: Piece
   readonly set: Broken
   readonly pos: V3
@@ -260,11 +287,11 @@ interface Loose {
   told: boolean
 }
 interface Standing {
-  readonly key: string; readonly patio: Patio; readonly at: V3; readonly yaw: number; readonly broke: () => void
-  /** How much higher than the table each seat's chair stands. */
+  readonly key: string; readonly parts: readonly PropPart[]; readonly at: V3; readonly yaw: number; readonly broke: () => void
+  /** Of a café table: how much higher than it each seat's chair stands. */
   readonly rise?: readonly number[]
 }
-const riseOf = (s: Standing, part: PatioPart) => part.seat === undefined ? 0 : s.rise?.[part.seat] ?? 0
+const riseOf = (s: Standing, part: PropPart) => part.seat === undefined ? 0 : s.rise?.[part.seat] ?? 0
 interface Broken { readonly key: string; readonly x: number; readonly z: number }
 interface Car {
   readonly id: number; readonly mass: number; readonly boxes: readonly Box[]; readonly reach: number; readonly long: 0 | 2
@@ -288,7 +315,7 @@ function carBoxes(size: readonly number[], com: readonly number[], long: 0 | 2):
   return h > TALL ? [box(floor, h, 1, 0.96, FLAT_LIFT)] : [box(floor, h * 0.6, 1, 0.96, NOSE_LIFT), box(h * 0.6, h, 0.55, 0.84, SCREEN_LIFT)]
 }
 
-export function createPatioBreakage(o: PatioBreakageOptions) {
+export function createPropBreakage(o: PropBreakageOptions) {
   const standing = new Map<string, Standing>()
   const broken = new Map<string, Broken>()
   const loose: Loose[] = []
@@ -299,7 +326,7 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
   const touch: Touch = { depth: 0, n: [0, 0, 0] }
 
   const tellLies = (b: Loose) => {
-    if (b.told || (b.part.kind !== 'table' && b.part.kind !== 'chair')) return
+    if (b.told || SPEC[b.part.kind].open) return
     const min: V3 = [Infinity, Infinity, Infinity], max: V3 = [-Infinity, -Infinity, -Infinity], pad = b.part.cell / 2
     for (const point of b.part.points) {
       rotate(b.rot, point[0], point[1], point[2], r)
@@ -334,7 +361,7 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
     const set: Broken = { key: s.key, x: s.at[0], z: s.at[2] }
     broken.set(s.key, set)
     const turn: Quat = [0, Math.sin(s.yaw / 2), 0, Math.cos(s.yaw / 2)]
-    for (const part of patioParts(s.patio)) {
+    for (const part of s.parts) {
       rotate(turn, part.at[0], part.at[1], part.at[2], r)
       const piece = o.pieces.add(part.born, true), pos: V3 = [s.at[0] + r[0], s.at[1] + riseOf(s, part) + r[1], s.at[2] + r[2]]
       piece.cell = part.cell
@@ -355,7 +382,7 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
    * threw tables behind it. Its places say only what the solver does not tell: the side it slides to, its climb and its
    * turning, over the last tenth of a second.
    */
-  const carNow = (at: PatioCar, dt: number): Car | null => {
+  const carNow = (at: PropCar, dt: number): Car | null => {
     const was = before.get(at.id), pos: V3 = [at.pos[0], at.pos[1], at.pos[2]], rot: Quat = [at.rot[0], at.rot[1], at.rot[2], at.rot[3]]
     const lost: V3 = was?.lost ?? [0, 0, 0], here = { pos, rot, dt }
     const anew = () => { before.set(at.id, { pos, rot, seen: frame, lost, way: [here] }); return null }
@@ -433,10 +460,10 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
   const yielding = (b: Loose, rx: number, ry: number, rz: number, n: V3): number => {
     unrotate(b.rot, ry * n[2] - rz * n[1], rz * n[0] - rx * n[2], rx * n[1] - ry * n[0], arm)
     const i = b.part.inverseInertia
-    return 1 / MASS[b.part.kind] + arm[0] ** 2 * i[0] + arm[1] ** 2 * i[1] + arm[2] ** 2 * i[2]
+    return 1 / b.part.mass + arm[0] ** 2 * i[0] + arm[1] ** 2 * i[1] + arm[2] ** 2 * i[2]
   }
   const push = (b: Loose, rx: number, ry: number, rz: number, n: V3, j: number) => {
-    const i = b.part.inverseInertia, k = j / MASS[b.part.kind]
+    const i = b.part.inverseInertia, k = j / b.part.mass
     unrotate(b.rot, ry * n[2] - rz * n[1], rz * n[0] - rx * n[2], rx * n[1] - ry * n[0], arm)
     rotate(b.rot, arm[0] * i[0] * j, arm[1] * i[1] * j, arm[2] * i[2] * j, arm)
     for (let a = 0; a < 3; a++) { b.vel[a] += n[a] * k; b.spin[a] += arm[a] }
@@ -478,7 +505,7 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
     }
     b.awake += h
     b.vel[1] -= GRAVITY * h
-    const air = Math.exp(-(b.part.kind === 'parasol' ? 0.5 : 0.1) * h), turns = Math.exp(-0.9 * h)
+    const spec = SPEC[b.part.kind], air = Math.exp(-(spec.drag ?? 0.1) * h), turns = Math.exp(-0.9 * h)
     for (let a = 0; a < 3; a++) { b.vel[a] *= air; b.spin[a] *= turns }
 
     b.floor = o.ground(b.pos[0], b.pos[2]) ?? b.floor
@@ -527,7 +554,7 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
         if (!inBox(near.part.boxes, near.rot, cx, cy, cz, pad, 0, 0, 0, null)) continue
         const n: V3 = [...touch.n]
         const closing = -((v[0] - other[0]) * n[0] + (v[1] - other[1]) * n[1] + (v[2] - other[2]) * n[2])
-        if (near.asleep && closing * MASS[b.part.kind] > 6 * MASS[near.part.kind]) rouse(near)
+        if (near.asleep && closing * b.part.mass > 6 * near.part.mass) rouse(near)
         meet(b, rx, ry, rz, n, 0.35, 0.1, near.asleep ? null : near, cx, cy, cz)
         if (touch.depth > leaning) { leaning = touch.depth; for (let a = 0; a < 3; a++) apart[a] = n[a] }
         held = true
@@ -535,9 +562,9 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
     }
 
     // A cup caught between a bumper and the kerb would else leave like a bullet.
-    b.vel[1] = Math.min(b.vel[1], MOST_RISE)
-    const whirl = Math.hypot(...b.spin)
-    if (whirl > MOST_SPIN) for (let a = 0; a < 3; a++) b.spin[a] *= MOST_SPIN / whirl
+    b.vel[1] = Math.min(b.vel[1], spec.rise ?? MOST_RISE)
+    const whirl = Math.hypot(...b.spin), most = spec.spin ?? MOST_SPIN
+    if (whirl > most) for (let a = 0; a < 3; a++) b.spin[a] *= most / whirl
     // A wall holds it back: the way it goes, as far on as it reaches at its middle.
     const flat = Math.hypot(b.vel[0], b.vel[2])
     if (flat > 1) {
@@ -558,7 +585,7 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
     for (let a = 0; a < 4; a++) b.rot[a] /= len
 
     if (held && Math.hypot(...b.vel) < 12 && Math.hypot(...b.spin) < 2.5) { const settles = Math.exp(-5 * h); for (let a = 0; a < 3; a++) { b.vel[a] *= settles; b.spin[a] *= settles } }
-    const calm = held && Math.hypot(...b.vel) < 3 && Math.hypot(...b.spin) < (b.part.kind === 'cup' ? 4 : 0.8)
+    const calm = held && Math.hypot(...b.vel) < 3 && Math.hypot(...b.spin) < (spec.small ? 4 : 0.8)
     b.still = calm ? b.still + h : 0
     if (Math.hypot(...b.vel) > 6 || Math.hypot(...b.spin) > 2) shaken(b)
     if (b.still > 0.35 || (held && b.awake > 5 && Math.hypot(...b.vel) < 12)) {
@@ -574,7 +601,7 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
     const turn: Quat = [0, Math.sin(s.yaw / 2), 0, Math.cos(s.yaw / 2)]
     for (const car of cars) {
       if (!nears(s, car, 0)) continue
-      for (const part of patioParts(s.patio)) for (const point of part.points) {
+      for (const part of s.parts) for (const point of part.points) {
         rotate(turn, part.at[0] + point[0], part.at[1] + point[1], part.at[2] + point[2], r)
         if (inBox(car.boxes, car.rot, s.at[0] + r[0] - car.pos[0], s.at[1] + riseOf(s, part) + r[1] - car.pos[1], s.at[2] + r[2] - car.pos[2], part.cell / 2, -car.vel[0], -car.vel[1], -car.vel[2], car)) return car.speed
       }
@@ -643,4 +670,4 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
     },
   }
 }
-export type PatioBreakage = ReturnType<typeof createPatioBreakage>
+export type PropBreakage = ReturnType<typeof createPropBreakage>

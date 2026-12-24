@@ -630,7 +630,7 @@ let checks = [
   ['smooth-cars', 'node', ['test/smooth-cars.mjs'], true],
   ['street', 'node', ['test/street.mjs'], true, here, { maxMs: 4500_000, timeoutSec: 4200 }],
   ['neighborhood', 'node', ['../games/voxels-world/test/neighborhood.mjs'], false],
-  ['patio-breakage', 'node', ['../games/voxels-world/test/patio-breakage.mjs'], false],
+  ['prop-breakage', 'node', ['../games/voxels-world/test/prop-breakage.mjs'], false],
   ['street-goods', 'node', ['../games/voxels-world/test/street-goods.mjs'], false],
   ['specialist-npcs', 'node', ['../games/voxels-world/test/specialist-npcs.mjs'], false, here, { noCore: true }],
   ['cabinet-signs', 'node', ['test/cabinet-signs.mjs'], false],

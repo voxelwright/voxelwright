@@ -1,11 +1,11 @@
 // A car through a café table (#2504): it was driven through and nothing happened. Runs the neighborhood itself with a
 // car that is only a pose, as the page hands them over, and looks at what stands, what lies and what still blocks the way.
 //
-//   node games/voxels-world/test/patio-breakage.mjs
+//   node games/voxels-world/test/prop-breakage.mjs
 import assert from 'node:assert/strict'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
-import { patioParts, patioStands } from '../src/patio-breakage.ts'
+import { patioParts, patioStands } from '../src/prop-breakage.ts'
 
 const kit = neighborhoodPropKit()
 const device = (() => {
@@ -46,7 +46,7 @@ async function street({ slope = 0, wall = false, ahead = Infinity, mass = 1500 }
     device, format: 'rgba16float', hour: () => 12, rain: () => 0, clock: () => time, shocks,
     pieces: { add(born) { const piece = { born, pos: [0, 0, 0], rot: [0, 0, 0, 1], destroy() { assert.ok(live.delete(piece), 'a piece is destroyed once') } }; live.add(piece); return piece } },
     land: { ground_at: (x) => groundAt(x) - 1, top_at: () => 7, world_kind: (x, y, z) => y >= GROUND && ((wall && z < cafe.z * 10) || x >= s.at[0] + ahead) ? 8 : 0 },
-    cars: () => cars, carStruck: (id, change) => struck.push(change), patioBroke: (at, speed) => broke.push(speed),
+    cars: () => cars, carStruck: (id, change) => struck.push(change), propBroke: (at, speed) => broke.push(speed),
     loadPayload: async () => ({ shops: [cafe], plazas: [] }),
   })
   const view = { eye: [cafe.x * 10, GROUND + 17, cafe.z * 10 + 60] }

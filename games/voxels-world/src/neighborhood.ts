@@ -19,7 +19,7 @@ import { SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../../engine/page
 import { entranceCorridor, fittedStorefront, footprintsMeet, hasStoreInterior, storefrontId, type Footprint } from '../../../engine/page/storefront-layout.ts'
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
-import { createPatioBreakage, patioStands, type PatioBreakageOptions } from './patio-breakage.ts'
+import { createPropBreakage, patioStands, type PropBreakageOptions } from './prop-breakage.ts'
 import { doorway, keyOf, setOut, shopFronts, type GoodsKind, type ShopFront } from './street-goods.ts'
 import { tradeOf } from '../../../engine/page/cabinet-signs.ts'
 import { BLADE_H, bladeAlong, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from '../../../engine/page/sign-slots.ts'
@@ -54,11 +54,11 @@ export interface NeighborhoodOptions {
   placementFor?: (placeId: string) => WalkInPlacement | undefined
   /** Actual player feet in world cells, so a seat stays reserved until the player has stood and moved clear. */
   playerFeet?: () => readonly [number, number, number] | null
-  /** The solver's cars near the eye, which a café table comes apart under (patio-breakage.ts, #2504). None: tables only stand. */
-  cars?: PatioBreakageOptions['cars']
+  /** The solver's cars near the eye, which a café table comes apart under (prop-breakage.ts, #2504). None: tables only stand. */
+  cars?: PropBreakageOptions['cars']
   /** What striking a table did to a car, for the solver, and where and how hard it was struck, for sound and chips. */
-  carStruck?: PatioBreakageOptions['struck']
-  patioBroke?: PatioBreakageOptions['broke']
+  carStruck?: PropBreakageOptions['struck']
+  propBroke?: PropBreakageOptions['broke']
 }
 
 export interface Neighborhood {
@@ -129,7 +129,7 @@ export interface Neighborhood {
   readonly built: boolean
   visibleSigns(): { id: string; title: string; kind: SignSpec['kind']; category: string }[]
   /** The parts of café tables that cars have knocked over and where they are, for checks (#2504). */
-  looseProps(): ReturnType<ReturnType<typeof createPatioBreakage>['loose']>
+  looseProps(): ReturnType<ReturnType<typeof createPropBreakage>['loose']>
   /** What drawn shopfronts have set out near the eye (street-goods.ts), for checks: how many fronts, how many still wait, and each one's things. */
   goods(): { fronts: number; due: number; out: { key: string; x: number; z: number; kinds: GoodsKind[]; pieces: number[][] }[] }
   /** Every pair of the placed signs that share a slot on a wall (sign-slots.ts `signConflicts`): none, when all is well. */
@@ -356,11 +356,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     return low
   }
 
-  const breakage = o.cars ? createPatioBreakage({
+  const breakage = o.cars ? createPropBreakage({
     pieces: o.pieces,
     ground: (x, z) => standAt(x / M, z / M),
     wall: (x, y, z) => { const kind = o.land.world_kind(x, y, z) & 15; return kind !== 0 && kind !== 13 },
-    cars: o.cars, struck: o.carStruck, broke: o.patioBroke, most: DEVICE === 'phone' ? 18 : 90,
+    cars: o.cars, struck: o.carStruck, broke: o.propBroke, most: DEVICE === 'phone' ? 18 : 90,
     lies: (key, solid) => { if (solid) propColliders.set(key, { cos: 1, sin: 0, solids: [solid] }); else propColliders.delete(key) },
   }) : null
 
