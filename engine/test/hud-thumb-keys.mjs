@@ -95,7 +95,7 @@ const SCREENS = [
   { name: '390 x 844', width: 390, height: 844, safe: { top: 47, right: 0, bottom: 34, left: 0 } },
   { name: '844 x 390 on its side', width: 844, height: 390, safe: { top: 0, right: 47, bottom: 21, left: 47 } },
 ]
-const SELECTOR = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)'
+const SELECTOR = '#realm .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive)'
 
 const server = await serve()
 const browser = await chromium.launch({ headless: true })
@@ -158,7 +158,7 @@ try {
         const small = keys.filter((k) => Math.min(k.right - k.left, k.bottom - k.top) < 44)
         check(small.length === 0, `${state.name}: each shown key is 44 px or more (${small.map((k) => k.name).join(', ') || 'all'})`)
         const names = keys.map((k) => k.name)
-        const expect = state.shooter ? ['.shoot', '.reload', '.aim', '.up', '.toolkey'] : ['.use', '.up', '.toolkey']
+        const expect = state.shooter ? ['.shoot', '.reload', '.aim', '.cover', '.up', '.toolkey'] : ['.use', '.up', '.toolkey']
         check(expect.every((n) => names.includes(n)), `${state.name}: expected thumb keys shown (${names.join(' ')})`)
         check(names.includes('.walks') === Boolean(state.walk || state.jet), `${state.name}: ${state.jet ? 'the jetpack\'s key is shown (#2451)' : state.walk ? 'Walk is shown aloft (#1333)' : 'no Fly key (#1333)'}`)
         if (state.down === true) check(names.includes('.down'), `${state.name}: Down is shown where the body is off its feet`)

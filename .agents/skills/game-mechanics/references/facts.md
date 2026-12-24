@@ -109,7 +109,7 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 | Combat tools | `combat-tools.ts`; `fight`, `carveCells`, `igniteCell` and `knock` in `main.ts` return when `far` (a warm one-time notice explains local-only weapons when picked/used in a shared world) | the rocket's crater only (see Authority) | no | `combat?.clear()` + `combat?.select(null)` |
 | Player health | `player-health.ts`; one lethal hit queues `main/recovery.ts` with the body's position | Shared contacts are confirmed by the world; health and recovery run on the struck page | Regeneration and recovery wait while paused | Health and pending recovery reset |
 | Tennis | `sports-court.ts`, `core/src/sports.rs`; off unless `FINE === 1`; the court ignores world cells (`useWorld` false) | no | no; `stepFight` passes `dt * worldRate` | `combat?.clear()` clears trails/racket |
-| Wand and spells | `wand.ts`, `spells.ts`; `KeyQ`, not while mounted | edits, blasts and fire: yes; the aim and the fireball's flight: no | no | `magic.clear()` empties in-flight fireballs |
+| Wand and spells | `wand.ts`, `spells.ts`; the wheel's Experimental page, not while mounted | edits, blasts and fire: yes; the aim and the fireball's flight: no | no | `magic.clear()` empties in-flight fireballs |
 | The Cleave | `cleave.ts`; `cleft` in `main.ts` returns when `far` | no; stepped by frame `dt` in `stepSpells`, not scaled by `world.clock` | `cleave?.clear()` |
 | Build tools | `build-tools.ts`: a library no page module imports (#226) | n/a | n/a | n/a |
 | Easter eggs | `eggs*.ts`, loaded when `LOCAL` | no | yes: `page.watch` runs with the raw gap | `page.onReset` calls `undo(true)` |

@@ -656,7 +656,8 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
       return {
         state: 'climb',
         base: { clip, loop: false, rate: 1, drivenTime: takeTime(asset, c.take, c.t), centred: TAKES[c.take]?.keepsLow ? 'along' : true },
-        upper: null,
+        // (Behind cover the hands hold what they held: only there does the page say what that is.)
+        upper: person.weaponAnim ? resolveWeaponLayerClip(asset, person.weaponAnim, !!(person.own || person.avatar)) : null,
         blendDuration: CLIMB_BLEND_SECONDS,
         transitionMode: 'inertialize',
       }

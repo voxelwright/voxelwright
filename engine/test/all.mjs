@@ -319,6 +319,8 @@ let checks = [
   // Over, up and across what stands in a body's way, on the built core (#2498).
   ['traverse', 'node', ['../kits/test/traverse.mjs'], false],
   ['traverse-streets', 'node', ['../kits/test/traverse-streets.mjs'], false],
+  // Taking cover, along it, out to aim and over it, on the built core (#2568).
+  ['cover', 'node', ['../kits/test/cover.mjs'], false],
   ['jetpack', 'node', ['test/jetpack.mjs'], false],
   ['jetpack-find', 'node', ['../games/voxels-world/test/jetpack-find.mjs'], false],
   ['person-camera', 'node', ['test/person-camera.mjs'], false],

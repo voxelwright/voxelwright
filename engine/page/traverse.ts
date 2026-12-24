@@ -9,6 +9,7 @@
 //
 // Lengths are cells, times seconds. A move is told in its edge's own frame: `f` into the wall, `u` up from the edge's
 // top, `r` to the right. The body's place is where its feet would be if it stood (its hips less how high they stand).
+import { COVER, COVER_TAKES, findCover, inCover } from './cover.ts'
 import { Ride, speedOf, type Deck, type Decks } from './decks.ts'
 
 export type Vec3 = [number, number, number]
@@ -19,9 +20,10 @@ export type TakeName =
   | 'vaultSpeed' | 'vaultKong' | 'vaultStep' | 'mantleRun' | 'mantleHigh' | 'wallClimb'
   | 'ledgeHang' | 'ledgeClimb' | 'ledgeHop' | 'shimmyL' | 'shimmyR' | 'wallUp'
   | 'dropRoll' | 'landHeavy' | 'leap' | 'slide' | 'hoodSlide'
+  | 'coverStand' | 'coverSideL' | 'coverSideR' | 'coverLow' | 'coverLowL' | 'coverLowR' | 'coverOut'
 
 /** How a take is told to the others in a world (act.ts): by its place here. New ones go at the end. */
-export const TOLD_TAKES: readonly TakeName[] = ['vaultSpeed', 'vaultKong', 'vaultStep', 'mantleRun', 'mantleHigh', 'wallClimb', 'ledgeHang', 'ledgeClimb', 'ledgeHop', 'shimmyL', 'shimmyR', 'wallUp', 'dropRoll', 'landHeavy', 'leap', 'slide', 'hoodSlide']
+export const TOLD_TAKES: readonly TakeName[] = ['vaultSpeed', 'vaultKong', 'vaultStep', 'mantleRun', 'mantleHigh', 'wallClimb', 'ledgeHang', 'ledgeClimb', 'ledgeHop', 'shimmyL', 'shimmyR', 'wallUp', 'dropRoll', 'landHeavy', 'leap', 'slide', 'hoodSlide', 'coverStand', 'coverSideL', 'coverSideR', 'coverLow', 'coverLowL', 'coverLowR', 'coverOut']
 
 /** One hand's hold in a recording: which, from when to when, and where over the edge (`f`, `r`). */
 export interface Grip { readonly right: boolean; readonly from: number; readonly to: number; readonly f: number; readonly r: number }
@@ -58,6 +60,10 @@ export interface Posed {
   readonly left: Hold | null
   readonly right: Hold | null
   readonly speed: Vec3
+  /** Out past an end of its cover: which shoulder the eye is to look over (1 the right one). */
+  readonly side?: -1 | 0 | 1
+  /** Behind its cover, or not yet out past it: a shot from here would go into that. */
+  readonly covered?: boolean
 }
 /** How a move lets the body go: how fast, whether its feet are on something, which way it then faces, and where its feet are (left out: where they were). */
 export interface Ends { readonly speed: Vec3; readonly grounded: boolean; readonly yaw: number; readonly feet?: Vec3 }
@@ -75,6 +81,10 @@ export interface Asks {
   readonly off: boolean
   /** The fastest the legs take it. */
   readonly top: number
+  /** Cover was pressed; a weapon is raised or goes off; and which way the eye looks (as `yaw`). */
+  readonly cover: boolean
+  readonly aims: boolean
+  readonly look: number
 }
 
 const STEPS = 72, LANES = 9, MIDDLE = 4, DOWN = 44, ROWS = 96
@@ -271,7 +281,8 @@ export function movesFor(edge: Edge, speed: number): TakeName[] {
 
 /** What is done down on the ground. */
 const LOW: ReadonlySet<string> = new Set(['dropRoll', 'landHeavy', 'slide'])
-interface Move { step(dt: number, asks: Asks): Posed | Ends }
+/** `into`: one in cover, the way into what it is behind. */
+export interface Move { step(dt: number, asks: Asks): Posed | Ends; readonly into?: [number, number] }
 export const isEnd = (p: Posed | Ends): p is Ends => 'grounded' in p
 
 /** Goes along a recording over a real edge. */
@@ -385,7 +396,7 @@ export function landing(s: Section, drop: Drop, speed: number, jump: number, pul
 }
 
 /** The ground under a body that keeps to it: how high it is at a place (NaN where there is none), and whether something is in the way there. */
-interface Ground { floorAt(x: number, y: number, z: number): number; shut(at: Readonly<Vec3>, way: readonly [number, number], high: number): boolean }
+export interface Ground { floorAt(x: number, y: number, z: number): number; shut(at: Readonly<Vec3>, way: readonly [number, number], high: number): boolean }
 /** Along the ground on a recording that keeps to it: a roll, a slide. */
 function along(name: TakeName, take: Take, asks: Asks, ground: Ground, out: number): Move {
   const way: [number, number] = [Math.sin(asks.yaw), -Math.cos(asks.yaw)], entry = Math.hypot(asks.speed[0], asks.speed[2])
@@ -572,6 +583,8 @@ export interface Traverse {
   readonly rides: Ride | null
   /** Whether a held Space waits for something ahead: nothing else is to be made of the press. */
   readonly waits: boolean
+  /** Cover was asked for in this step, and there was none. */
+  readonly bare: boolean
   /** A frame. What the body does, how it was let go, or null where its legs still have it. */
   step(dt: number, asks: Asks): Posed | Ends | null
   /** Lets go of whatever it is doing: struck, or somebody else has the body. */
@@ -580,7 +593,7 @@ export interface Traverse {
   lands(asks: Asks, impact: number): boolean
 }
 /** `push`: how far cars and people put a body at a place aside, or null for not at all. `decks`: the cars round the body, looked for by whoever asks for a step. */
-export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: () => number; /** What falls gain here (cells a second, a second): 98, unless a rule says otherwise. */ pull?: () => number; decks?: Decks; push?: (at: Readonly<Vec3>) => readonly number[] | null | undefined }): Traverse {
+export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: () => number; /** What falls gain here (cells a second, a second): 98, unless a rule says otherwise. */ pull?: () => number; decks?: Decks; push?: (at: Readonly<Vec3>) => readonly number[] | null | undefined; /** Whether one sees through what stands at a place: it is no cover. */ clear?: (x: number, y: number, z: number) => boolean }): Traverse {
   const section = new Section()
   // The car the move is about, if it is about one: the move knows nothing of its going, and all it asks and says is put right here.
   let ride: Ride | null = null
@@ -593,7 +606,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
   /** What was asked for in this step, as the world has it. */
   let told!: Asks
   /** The same as a move about a car has it. */
-  const asOnIt = (asks: Asks): Asks => ride ? { ...asks, feet: ride.in(asks.feet), speed: lessOf(asks.speed, ride.speed, ride), yaw: asks.yaw - ride.turn, wish: asks.wish && ride.wayIn(asks.wish[0], asks.wish[1]) } : asks
+  const asOnIt = (asks: Asks): Asks => ride ? { ...asks, feet: ride.in(asks.feet), speed: lessOf(asks.speed, ride.speed, ride), yaw: asks.yaw - ride.turn, look: asks.look - ride.turn, wish: asks.wish && ride.wayIn(asks.wish[0], asks.wish[1]) } : asks
   const lessOf = (v: Readonly<Vec3>, by: Readonly<Vec3>, r: Ride): Vec3 => { const [x, z] = r.wayIn(v[0] - by[0], v[2] - by[2]); return [x, v[1] - by[1], z] }
   /** Begins a move about a place: one on a car goes with it. */
   const about = (at: Readonly<Vec3>, make: (asks: Asks) => Move | null): Move | null => {
@@ -610,7 +623,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const [x, z] = ride.wayOut(p.speed[0], p.speed[2]), on = { yaw: p.yaw + ride.turn, speed: [x + ride.speed[0], p.speed[1] + ride.speed[1], z + ride.speed[2]] as Vec3 }
     return isEnd(p) ? { ...p, ...on, feet: p.feet && ride.out(p.feet) } : { ...p, ...on, feet: ride.out(p.feet), left: held(p.left), right: held(p.right) }
   }
-  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0, crouched = false, balked = 0, lasted = 0
+  let move: Move | null = null, doing: TakeName | null = null, waits = false, bare = false, airFor = 0, crouched = false, balked = 0, lasted = 0
   /** Where the move had the body last, as the move has it: the way on from there is looked along before it is gone. */
   let last: Vec3 | null = null
   /** Whether a body with its feet there has its chest in something. */
@@ -767,13 +780,33 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     if (picked && fits(section, overEdge(picked[0], picked[1], edge, asks), asks)) { doing = picked[0]; return about(at, (asks) => overEdge(picked[0], picked[1], edge, asks)) }
     return best.h >= 10 ? climb(at, into, true) : null
   }
+  /** Behind the nearest thing that hides one: a car goes with it, as long as it stands. */
+  const takeCover = (asks: Asks): Move | null => {
+    const spot = findCover(columns, asks.feet, asks.wish ? yawOf(asks.wish) : asks.yaw, o.clear)
+    if (!spot) return null
+    const [x, y, z] = spot.at, [ix, iz] = spot.into, car = o.decks?.some ? o.decks.at(x + ix, y + 4, z + iz) : null
+    if (car && Math.hypot(...speedOf(car, x, z, [0, 0, 0])) > COVER.drives) return null
+    return about([x + ix, y + 4, z + iz], (asks) => inCover(columns, o.takes, spot, asks, ground))
+  }
+  /** Space in cover: over it or up it, by the moves there are for that, or null for none. */
+  const overCover = (now: Asks): Move | null => {
+    const kept = [move, ride, doing] as const, [ix, iz] = kept[0]!.into!, into: [number, number] = ride ? ride.wayOut(ix, iz) : [ix, iz]
+    move = null; ride = null
+    told = { ...now, yaw: yawOf(into), wish: into, jump: true, crouch: false }
+    const next = fromGround(told) ?? (waits ? null : bareWall(told))
+    if (next) { last = null; return next }
+    ;[move, ride, doing] = kept
+    told = now; waits = false
+    return null
+  }
   return {
     get doing() { return move ? doing : null },
     get rides() { return move ? ride : null },
     get waits() { return waits },
+    get bare() { return bare },
     step(dt, now) {
       told = now
-      waits = false
+      waits = bare = false
       if (ride && move) ride.goes(o.decks!.again(ride.of))
       else ride = null
       const asks = overGround(now)
@@ -782,9 +815,13 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
       const drops = asks.crouch && !crouched, slide = o.takes().slide
       crouched = asks.crouch
       if (!move && drops && slide && !asks.off && Math.hypot(asks.speed[0], asks.speed[2]) >= SLIDE.from) move = about(now.feet, (asks) => slides(slide, asks, ground))
+      const hid = move && COVER_TAKES.has(doing ?? '')
+      if (hid && ride && Math.hypot(...ride.speed) > COVER.drives) { const { feet, yaw } = now; move = null; ride = null; doing = null; last = null; return { speed: [0, 0, 0], grounded: true, yaw, feet: [...feet] } }
+      if (hid && asks.pressed) move = overCover(now) ?? move
+      if (!move && asks.cover && !asks.off) { move = takeCover(asks); bare = !move }
       if (!move && balked === 0) move = asks.off ? fromAir(asks) : fromGround(asks) ?? (asks.jump && !waits ? bareWall(asks) : null)
       if (!move) { doing = null; return null }
-      const asked = asOnIt(now)
+      const asked = asOnIt(told)
       let out = move.step(dt, asked)
       // Through a wall it does not go, whatever the move had in mind: it stops where it last was, and falls from there.
       // (A roll and a slide are lower than that, and look for themselves.)

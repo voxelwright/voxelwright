@@ -249,7 +249,11 @@
         "Hood Slide",
         "Ledge Shimmy Left",
         "Ledge Shimmy Right",
-        "Running Leap"
+        "Running Leap",
+        "Cover Lean",
+        "Cover Side Left",
+        "Cover Low",
+        "Cover Low Left"
       ],
       "clipAliases": {
         "crouchWalk": 38,
@@ -313,6 +317,10 @@
         "leap": 69,
         "slide": 65,
         "hoodSlide": 66,
+        "coverStand": 70,
+        "coverSideL": 71,
+        "coverLow": 72,
+        "coverLowL": 73,
         "getUpSupine": 50,
         "getUpProne": 21,
         "carOpen": 28,
@@ -321,8 +329,8 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 11192984,
-      "updatedAt": "2026-12-23T23:33:34.445Z"
+      "bytes": 11376268,
+      "updatedAt": "2026-12-24T06:12:34.949Z"
     },
     {
       "name": "resident-01-tech-founder",
@@ -817,7 +825,11 @@
         "Hood Slide",
         "Ledge Shimmy Left",
         "Ledge Shimmy Right",
-        "Running Leap"
+        "Running Leap",
+        "Cover Lean",
+        "Cover Side Left",
+        "Cover Low",
+        "Cover Low Left"
       ],
       "clipAliases": {
         "crouchWalk": 38,
@@ -881,6 +893,10 @@
         "leap": 69,
         "slide": 65,
         "hoodSlide": 66,
+        "coverStand": 70,
+        "coverSideL": 71,
+        "coverLow": 72,
+        "coverLowL": 73,
         "getUpSupine": 50,
         "getUpProne": 21,
         "carOpen": 28,
@@ -889,9 +905,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 5835396,
+      "bytes": 6065812,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-23T18:24:52.626Z"
+      "updatedAt": "2026-12-24T06:12:22.142Z"
     }
   ]
 }

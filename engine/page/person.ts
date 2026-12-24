@@ -32,6 +32,8 @@ import { CANOPY_SECONDS, FALLING, HUNG, RISE_SECONDS, type Doings } from './figu
 import { createJetpack, JET, lies as jetLies, type JetEvent, type Jetpack } from './jetpack.ts'
 import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
 import { heldPushes } from '../rules/shoves.mjs'
+import { MAT } from './ray-hit.ts'
+import { COVER, COVER_LOW, COVER_TAKES } from './cover.ts'
 import { createTraverse, isEnd, type Asks, type Columns, type Posed, type TakeName, type Takes } from './traverse.ts'
 
 function groundSpeed(previous: number, measured: number, dt: number): number {
@@ -147,7 +149,7 @@ const NO_TAKES: Takes = {}
 const REST: Move = { keys: [{ t: 0 }], hold: true }
 
 /** How high the eyes are over the feet, and crouch eye drop (cells). */
-const EYES = 16.5, CROUCH_DROP = 5.2
+const EYES = 16.5, CROUCH_DROP = 5.2, SEEN_AT = 15
 /** What share of its sprint each pace is (#2498): a jog of 3.8 m/s unless told otherwise, a walk of 1.5, a crouch of 1.4. */
 export const PACES = { jog: 37 / 70, walk: 15 / 70, crouch: 13.5 / 70 } as const
 /** What share of a sprint a stick pushed `by` (0 to 1) asks for: half way a walk, nine tenths a jog. */
@@ -201,7 +203,7 @@ export interface Me {
   readonly feet: { at: [number, number, number]; yaw: number; speed: number; /** The turn from its own upright to the world's, when its down is not the world's. */ frame?: [number, number, number, number] } | null
   /** Responsive horizontal speed on foot (cells/s) for shooter spread and counter-strafe accuracy feedback (#863). */
   readonly moveSpeed: number
-  /** Whether crouch (`KeyC` / `ControlLeft`) is currently held on foot (#863). */
+  /** Whether it is crouching on foot: `KeyC` / `ControlLeft` held (#863), or down behind low cover (#2568). */
   readonly crouching: boolean
   /** Optional weapon mobility cap on foot (cells/s; null uses full `can.pace`). */
   weaponSpeed: number | null
@@ -287,8 +289,14 @@ export interface Me {
   treads: () => number
   /** Whose voice the figure it has goes with, or null where that is not known: then an effort is not heard. */
   voice: 'man' | null
-  /** What it is climbing or going over, by the name of the recording, or null. */
+  /** Whether a weapon is up or goes off: out of cover for as long as it is (cover.ts, #2568). Set by whoever has the weapon. */
+  raises: boolean
+  /** What it is climbing, going over or behind, by the name of the recording, or null. */
   readonly climbing: TakeName | null
+  /** Behind its cover, or not yet out past it to aim. */
+  readonly covered: boolean
+  /** Its eyes over its feet as others see them (cells): lower as it crouches, lower still behind low cover. */
+  readonly eyes: number
   /** How fast time goes for this body: 1, or the world's clock when a rule has slowed it and has not spared this person. */
   clock: number
   /** True while holding and looking at the in-game smartphone on foot (people.ts `reading`). */
@@ -413,9 +421,9 @@ export function person(o: {
   /** The top of a car under a shoe, for one who stands on it (`Person.footGround`). */
   const topUnder = (x: number, z: number, y = 0): number => { const on = decks.under(x, y, z, 4, 4); return on ? on.at[1] + topOf(on, x, z) : y }
   let decksNear: Me['decks'] = null
-  const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), pull: () => 98 * Math.max(can.fall, 0.05), decks, push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch) }) : null
+  const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), pull: () => 98 * Math.max(can.fall, 0.05), decks, push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch), clear: (x, y, z) => ((o.kind?.(Math.floor(x), Math.floor(y), Math.floor(z)) ?? 0) & 15) === MAT.GLASS }) : null
   // Space as it was pressed, kept until it is known what it is for; how wound up to a sprint the legs are; which way they go.
-  let pressed = -Infinity, wind = 0, course = NaN, latched = false, lean = 0
+  let pressed = -Infinity, asksCover = false, raises = false, flips = 0, wind = 0, course = NaN, latched = false, lean = 0
   /** What the legs are told to go at, along the world's x and z: it comes to what is asked for as legs do (`setsOff`). */
   const legs: [number, number] = [0, 0]
   // The eye while a move has the body, and till it has caught up with it again: where it is and how fast it goes, for the body
@@ -588,12 +596,13 @@ export function person(o: {
     const struckOut = struckAge >= 0 && struckAge < STRUCK_DURATION ? { t: struckAge, way: [struckWay[0], struckWay[1], struckWay[2]] as const, force: struckForce, seq: struckSeq } : undefined
     const getUpAge = gettingUpAt >= 0 ? now - gettingUpAt : -1
     const gettingUpOut = getUpAge >= 0 && getUpAge < GETUP_DURATION && lying < 0.85 ? { t: getUpAge, duration: GETUP_DURATION } : undefined
-    // (Hands on a wall hold nothing else.)
-    const weaponAnimOut = !air && !ruleActive && !phoneReading && !posed && lying < 0.2 ? weapon?.anim : undefined
+    // (Hands on a wall hold nothing else. In cover they hold what they held, and coming to it or aiming past it the body is as it always is.)
+    const hides = inCover(), climbs = posed && posed.take !== 'coverOut' ? posed : null
+    const weaponAnimOut = !air && !ruleActive && !phoneReading && (!posed || hides) && lying < 0.2 ? weapon?.anim : undefined
     // The canopy is drawn by people.ts (`drawCanopy`): it fills from folded to whole over its first half second.
     // (Where the last frame put it, with the eye: an answer that came since is the next frame's.)
-    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off && !posed, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting || posed ? undefined : weapon?.model, climbing: posed ? { take: posed.take, t: posed.t, left: posed.left, right: posed.right } : undefined, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
-    shown.footMotion = off || posed || air || crouching || ruleActive || phoneReading || weapon?.strafe ? undefined : footMotion
+    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off && !posed, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting || (posed && !hides) ? undefined : weapon?.model, climbing: climbs ? { take: climbs.take, t: climbs.t, left: climbs.left, right: climbs.right } : undefined, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
+    shown.footMotion = off || climbs || air || crouching || ruleActive || phoneReading || weapon?.strafe ? undefined : footMotion
     shown.moveInput = hasMoveInput
     // By jetpack it lies along its way, turned about its middle and not its feet. (A moment after it is put out too: it comes upright.)
     if (!tilted() && (Math.abs(jet.lean) > 0.01 || Math.abs(jet.bank) > 0.01)) {
@@ -852,8 +861,9 @@ export function person(o: {
     if (!posed) sayNothing()
     for (let a = 0; a < 3; a++) at![a] = by.feet[a] + (a === 1 ? com[1] + LEG : 0)
     carried = { vel: [...by.speed], grounded: false, reel: 0 }
-    put = null; posed = by; off = false; fallSpeed = 0; airSeconds = 0; sinking = 0; heading = by.yaw - Math.PI / 2
+    put = null; posed = by; if (inCover()) crouching = COVER_LOW.has(by.take); off = false; fallSpeed = 0; airSeconds = 0; sinking = 0; heading = by.yaw - Math.PI / 2
   }
+  const inCover = (): boolean => posed !== null && COVER_TAKES.has(posed.take)
   const letGo = () => { if (posed) { climbs?.drop(); carried = { vel: [posed.speed[0], Math.min(0, posed.speed[1]), posed.speed[2]], grounded: false, reel: 0 }; put = null; posed = null; off = true } }
   /** How fast it can go with what it carries (cells a second): raised, no faster than that lets it; carried low, that much of a full run less. */
   /** Whether its speed comes and goes as legs bring it: behind the eye. In the head, or aiming, it goes at once as it is told. */
@@ -863,6 +873,7 @@ export function person(o: {
   const asksOf = (wish: Asks['wish'], jumps: boolean, isPressed: boolean): Asks => ({
     feet: posed ? posed.feet : shownFeet ?? feet()!.at, speed: posed ? posed.speed : carried ? carried.vel : feltAt, yaw: heading + Math.PI / 2, wish,
     jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off, top: paceArmed(),
+    cover: asksCover, aims: raises, look: o.pose.yaw,
   })
   /** Where a body asked for, and not heard of yet, will have its head (cells). */
   const headAsked: [number, number, number] = [0, 0, 0]
@@ -940,7 +951,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; tumble = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; climbs?.drop(); posed = null; pressed = -Infinity; wind = 0; course = NaN; lean = 0; eyeAt[0] = NaN; overCars = climbOut = 0; rushes = 0; rushGoes = 0; dip = 0; dips = 0; o.pose.lens = undefined; struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; tumble = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; climbs?.drop(); posed = null; pressed = -Infinity; asksCover = false; flips = 0; wind = 0; course = NaN; lean = 0; eyeAt[0] = NaN; overCars = climbOut = 0; rushes = 0; rushGoes = 0; dip = 0; dips = 0; o.pose.lens = undefined; struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -966,6 +977,7 @@ export function person(o: {
         if (jet.on && actions.matches('jump', code)) return true
         // (What it is for is known in the frame: over something, up it, off the ground, or a canopy.)
         if (actions.matches('jump', code)) { pressed = ownTime; return true }
+        if (actions.matches('cover', code)) { asksCover = true; return true }
         if (actions.matches('cameraView', code)) { view = view === 'behind' ? 'head' : 'behind'; return true }
         return false
       },
@@ -1008,7 +1020,7 @@ export function person(o: {
       const now = playClock.now() / 1000, body = on && !tumble && !carEntryPose
       return {
         crouching: body && crouching, aloft: body && off, falling: body && off && !canopy && !jet.on && sinking > 60 && can.fly === 0, canopy: body && canopy,
-        out, down: on && (lying > 0.5 || (!!tumble && 'limbs' in tumble)), rising: (on && !!tumble && 'on' in tumble) || body && gettingUpAt >= 0 && now - gettingUpAt < GETUP_DURATION, vaulting: body && posed !== null, ...(body && posed ? { climbing: posed } : {}), phone: body && phoneReading,
+        out, down: on && (lying > 0.5 || (!!tumble && 'limbs' in tumble)), rising: (on && !!tumble && 'on' in tumble) || body && gettingUpAt >= 0 && now - gettingUpAt < GETUP_DURATION, vaulting: body && posed !== null && !inCover(), ...(body && posed && posed.take !== 'coverOut' ? { climbing: posed } : {}), phone: body && phoneReading,
       }
     },
     set canopy(to) { if (to) open(); else canopy = false },
@@ -1114,6 +1126,10 @@ export function person(o: {
     get treads() { return treads },
     set treads(t) { treads = t },
     get climbing() { return posed?.take ?? null },
+    get covered() { return posed?.covered === true },
+    get eyes() { return SEEN_AT - (posed && COVER_LOW.has(posed.take) ? SEEN_AT - (posed.take === 'coverLow' ? COVER.eyes.still : COVER.eyes.along) : CROUCH_DROP) * crouchBlend },
+    get raises() { return raises },
+    set raises(v) { raises = v },
     get clock() { return clock },
     set clock(rate) { clock = rate },
     get phoneReading() { return phoneReading },
@@ -1345,7 +1361,10 @@ export function person(o: {
         const wish: Asks['wish'] = long > 0.01 ? [Math.cos(course), Math.sin(course)] : null
         const looked: Asks['wish'] = long > 0.01 && Number.isNaN(course) ? [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))] : wish
         climbing = climbs.step(dt * scale, asksOf(looked, isPressed || actions.held(o.input, 'jump'), pressed > -Infinity))
+        if (climbs.bare) o.hud.notice?.('Nothing to take cover behind here', 1800)
       } else if (posed) letGo()
+      else if (asksCover && carry && id) o.hud.notice?.('Put down what you carry to take cover', 1800)
+      asksCover = false
       if (climbing && ask && at) {
         const on = isEnd(climbing) ? null : climbing
         if (on) { taken(on); course = NaN }
@@ -1355,7 +1374,7 @@ export function person(o: {
           if (climbing.feet) for (let a = 0; a < 3; a++) at[a] = climbing.feet[a] + (a === 1 ? com[1] + LEG : 0)
           const from = posed?.take
           put = null; posed = null; off = !climbing.grounded; airborne = playClock.now() / 1000; heading = climbing.yaw - Math.PI / 2; course = heading
-          if (off) { leftY = peakY = at[1] - com[1] - LEG } else if (!GROUNDED.has(from)) o.onFoot?.({ kind: 'land', at: [at[0], at[1] - com[1] - LEG, at[2]], speed: 20 })
+          if (off) { leftY = peakY = at[1] - com[1] - LEG } else if (!GROUNDED.has(from) && !COVER_TAKES.has(from ?? '')) o.onFoot?.({ kind: 'land', at: [at[0], at[1] - com[1] - LEG, at[2]], speed: 20 })
         }
         ask = { id, heading, go: posed ? 0 : Math.min(1, long), side: 0, rise: 0, jump: false }
         pressed = -Infinity; jump = false
@@ -1468,7 +1487,7 @@ export function person(o: {
         trod = down; footfall = halfStride
         moveSounds?.(posed, dt)
         if (steps) {
-          if (feetKnown && !posed && !off && !isDown && !jet.on && step < STEP_MOST && moveSpeed > 3) {
+          if (feetKnown && (!posed || inCover()) && !off && !isDown && !jet.on && step < STEP_MOST && moveSpeed > 3) {
             o.onFoot?.({ kind: 'step', at: f.at, speed: moveSpeed })
           }
         }
@@ -1516,7 +1535,7 @@ export function person(o: {
         if (walking > 0.5) standOff = 0
         stoodOff += (standOff - stoodOff) * (1 - Math.exp(-dt * 2))
         seated += ((seat && emoting?.n === seat.n ? 1 : 0) - seated) * (1 - Math.exp(-dt * 2))
-        climbOut += ((posed && !PASSING.has(posed.take) ? 1 : 0) - climbOut) * (1 - Math.exp(-dt * 4))
+        climbOut += ((posed && !PASSING.has(posed.take) && !inCover() ? 1 : 0) - climbOut) * (1 - Math.exp(-dt * 4))
         slideOut += ((posed?.take === 'slide' ? 1 : 0) - slideOut) * (1 - Math.exp(-dt * 7))
         rushGoes += ((wind * wind * (3 - 2 * wind) * Math.min(1, moveSpeed / 60) - rushes) * 14 - rushGoes * 7.5) * dt; rushes += rushGoes * dt
         const near = behind()
@@ -1530,7 +1549,9 @@ export function person(o: {
         if (lens.wide < 0.01) lens.wide = 0
         if (Math.abs(lens.roll) < 1e-5) lens.roll = 0
         o.pose.lens = lens
-        const aside = inHead ? 0 : near.aside + shoulder + STAND_OFF.aside * stoodOff
+        // (Past the left end of its cover, over the left shoulder: over the other the wall was half the picture.)
+        flips += ((posed?.side === -1 ? 1 : 0) - flips) * (1 - Math.exp(-dt * 7))
+        const aside = inHead ? 0 : near.aside * (1 - 2 * flips) + shoulder + STAND_OFF.aside * stoodOff
         const eyeOffset = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside]
         // Over a car that would hide the body, once it is off it or past it.
         const hides = inHead || !decks.some ? 0 : decks.hides(head, eyeOffset, deck)

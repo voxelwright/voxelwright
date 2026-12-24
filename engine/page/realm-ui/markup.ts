@@ -413,6 +413,7 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
         <button class="vx-button shoot" type="button" data-vx-kind="main" aria-label="Shoot" hidden>Shoot</button>
         <button class="vx-button reload" type="button" aria-label="Reload" hidden>Reload</button>
         <button class="vx-button aim" type="button" aria-label="Aim" aria-pressed="false" hidden>Aim</button>
+        <button class="vx-button cover" type="button" aria-label="Take cover" aria-pressed="false" hidden>Cover</button>
       </div>
     </div>`
 

@@ -1,5 +1,5 @@
 import { RADIO_WAVE } from "../radio-tuner.ts"
-import { AIM_SVG, CHUTE_SVG, DOWN_SVG, DRIVE_ICONS, FLY_SVG, GEAR_SVG, JUMP_SVG, RELOAD_SVG, SHOOT_SVG, WALK_SVG, type Box, type Kit } from "./weapons.ts"
+import { AIM_SVG, CHUTE_SVG, COVER_SVG, DOWN_SVG, DRIVE_ICONS, FLY_SVG, GEAR_SVG, JUMP_SVG, RELOAD_SVG, SHOOT_SVG, WALK_SVG, type Box, type Kit } from "./weapons.ts"
 import { meets, type hudPlacement } from "./layout.ts"
 import type { HudOptions } from "./context.ts"
 
@@ -82,7 +82,7 @@ export function touchKeys(root: HTMLElement, coarse: MediaQueryList) {
   // Each touch key gets its octagonal lens as its first child (the CSS above paints it), the gear its picture and Radio
   // its waveform. By touch these keys are not taken up by the voxel kit: the lens is their face. (drive-touch.ts builds
   // its keys with their lens; a key that loses it, as when its picture is put in, gets it back on the next pass.)
-  const LENS_KEYS = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), #realm .fold, [data-panel="phone-trigger"] .vx-button, [data-panel="radio-trigger"]:not(.podium-radio) .vx-button, [data-panel="emote-trigger"] .vx-button, html.driving [data-panel="living"] .vx-button'
+  const LENS_KEYS = '#realm .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive), #realm .fold, [data-panel="phone-trigger"] .vx-button, [data-panel="radio-trigger"]:not(.podium-radio) .vx-button, [data-panel="emote-trigger"] .vx-button, html.driving [data-panel="living"] .vx-button'
   // (The kit's wrapLabel, where it does take a key up, moves its lens and gear into .vx-label: they are looked for among
   // all descendants, or each pass puts another beside the one inside.)
   const lensUp = () => {
@@ -152,6 +152,7 @@ export function touchKeys(root: HTMLElement, coarse: MediaQueryList) {
       const shootEl = root.querySelector<HTMLElement>('.act .shoot')
       const reloadEl = root.querySelector<HTMLElement>('.act .reload')
       const aimEl = root.querySelector<HTMLElement>('.act .aim')
+      const coverEl = root.querySelector<HTMLElement>('.act .cover')
       const upEl = root.querySelector<HTMLElement>('.act .up')
       const walksEl = root.querySelector<HTMLElement>('.act .walks')
       const downEl = root.querySelector<HTMLElement>('.act .down')
@@ -159,10 +160,11 @@ export function touchKeys(root: HTMLElement, coarse: MediaQueryList) {
       decorateAction(shootEl, SHOOT_SVG, 'Shoot')
       decorateAction(reloadEl, RELOAD_SVG, 'Reload')
       decorateAction(aimEl, AIM_SVG, 'Aim')
+      decorateAction(coverEl, COVER_SVG, 'Cover')
       decorateAction(upEl, JUMP_SVG + CHUTE_SVG, 'Jump')
       decorateAction(walksEl, FLY_SVG + WALK_SVG, 'Fly')
       decorateAction(downEl, DOWN_SVG, 'Down')
-      if (useEl && shootEl && reloadEl && aimEl && upEl && walksEl && downEl) {
+      if (useEl && shootEl && reloadEl && aimEl && coverEl && upEl && walksEl && downEl) {
         touchDecorated = true
         lensDirty = true
       }

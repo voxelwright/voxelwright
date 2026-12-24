@@ -608,8 +608,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 @media (pointer: coarse) {
   #realm[data-hud] .act { position: absolute; inset: 0; display: block; pointer-events: none !important; }
   #realm[data-hud] .act .fly { display: contents; }
-  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .drive) { top: auto; }
-  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) {
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .drive) { top: auto; }
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive) {
     position: absolute;
     right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
     bottom: calc(env(safe-area-inset-bottom, 0px) + 14px + var(--y) - var(--h) / 2);
@@ -628,7 +628,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     -webkit-touch-callout: none;
     transition: opacity 0.28s ease-out, bottom 0.2s cubic-bezier(0.23, 1, 0.32, 1);
   }
-  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) .vx-label {
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive) .vx-label {
     display: inline-flex;
     flex-direction: column;
     align-items: center;
@@ -637,7 +637,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
   /* (By touch the kit no longer adopts these keys, so there is no .vx-label: the key itself stacks its picture over its
      word, as ref 50 has them.) */
-  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive) { flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
   #realm[data-hud] .act .hud-lbl { font: 600 9.5px/1 var(--hud-font); letter-spacing: 0.02em; opacity: 0.9; }
   /* The thumb arc (#1333, owner's ref 50): Shoot (Use, unarmed) where the thumb rests, the weapon key in the corner under
      it, Jump over the weapon, Aim over Shoot, Reload beside it, and the conditional get-in lens beside Reload. Each key
@@ -648,6 +648,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .toolkey { --w: 48px; --h: 48px; --x: 24px; --y: 24px; padding: 0; }
   #realm[data-hud] .act .up { --w: 48px; --h: 48px; --x: 24px; --y: 104px; }
   #realm[data-hud] .act .aim { --w: 48px; --h: 48px; --x: 82px; --y: 140px; }
+  /* Take cover (#2568): beside Aim, over where the get-in lens comes. */
+  #realm[data-hud] .act .cover { --w: 48px; --h: 48px; --x: 138px; --y: 166px; }
   /* Clear the centre during a sustained fall. Keep the thumb controls available. */
   html.freefall #aim { visibility: hidden; }
   #realm[data-hud] .act .reload { --w: 48px; --h: 48px; --x: 150px; --y: 40px; }
@@ -658,11 +660,11 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 
   #realm[data-hud] .act .drive[hidden],
   #realm[data-hud] .act .down[hidden],
-  #realm[data-hud] .act :is(.shoot, .reload, .aim)[hidden] { display: none; }
+  #realm[data-hud] .act :is(.shoot, .reload, .aim, .cover)[hidden] { display: none; }
   html.shooter-hud #realm[data-hud] .act .use { display: none; }
-  html:not(.shooter-hud) #realm[data-hud] .act :is(.shoot, .reload, .aim) { display: none; }
+  html:not(.shooter-hud) #realm[data-hud] .act :is(.shoot, .reload, .aim, .cover) { display: none; }
   /* Unarmed the arc is lean: no Aim, no Reload (and no weapon strip at the top). */
-  html.holstered #realm[data-hud] .act :is(.aim, .reload) { display: none; }
+  html.holstered #realm[data-hud] .act :is(.aim, .reload, .cover) { display: none; }
   /* Make, Car and Fly are not thumb keys (#1333). A body already aloft keeps what brings it down: Down, and Walk
      (.walks while it says Walk, .flying). Who has the jetpack (.jet, #2451) keeps it there on foot too: it lights it. */
   #realm[data-hud] .act .walks:not(.flying, .jet) { display: none; }
@@ -682,22 +684,23 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html.shooter-hud #realm[data-hud] .act .shoot .ic-shoot { inline-size: 23px; block-size: 23px; }
   html.shooter-hud #realm[data-hud] .act .shoot .hud-lbl { font-size: 9.5px; opacity: 0.96; }
   html.shooter-hud #realm[data-hud] .act .aim .hud-lbl { font-size: 9px; }
-  html.shooter-hud #realm[data-hud] .act .aim[aria-pressed="true"] { color: var(--vx-hw-cyan, #6ef7e6); }
+  html.shooter-hud #realm[data-hud] .act .cover .hud-lbl { font-size: 9px; }
+  html.shooter-hud #realm[data-hud] .act :is(.aim, .cover)[aria-pressed="true"] { color: var(--vx-hw-cyan, #6ef7e6); }
   html.shooter-hud #realm[data-hud] .act .reload .hud-lbl { font-size: 8.5px; }
   html.shooter-hud #realm[data-hud] .act .reload.reloading { color: var(--vx-hw-amber, #ffbe66); }
   html.shooter-hud #realm[data-hud] .act .reload.empty:not(.reloading) { color: #ff8e80; }
 
   #realm[data-hud].open .act .toolkey { display: none; }
   #realm[data-hud].choosing .act .toolkey { opacity: 0; }
-  #realm[data-hud].choosing .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .drive) { visibility: hidden; }
+  #realm[data-hud].choosing .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .drive) { visibility: hidden; }
   #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { display: none; }
 
   /* Contextual auto-dimming when idle so the city shines through. */
   /* (quiet: each key rests at the least that keeps its words 4.5:1 over a white street, game-hud rule 24. At 0.22 Jump and
      Use could not be read over the crosswalk, #255. The slate keys rest at 0.74, Use's cobalt at 0.93.) */
-  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey, .reload, .aim) { opacity: 0.74; }
+  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey, .reload, .aim, .cover) { opacity: 0.74; }
   #realm[data-hud="quiet"].rest .act :is(.use, .shoot, .drive) { opacity: 0.93; }
-  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { opacity: 0.93; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
   html[data-hud="wheel"].away #ask:not(.open),
   html[data-hud="wheel"].away:not(.riding) [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
@@ -762,7 +765,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   @media (orientation: portrait) { html[data-hud]:not([data-hud="wheel"]) [data-panel="wand"] { top: calc(env(safe-area-inset-top, 0px) + 180px); } }
 
   /* Sky drawer open: gameplay chrome steps aside cleanly. */
-  html[data-hud].drawer :is([data-panel="wand-take"], #where, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)) { visibility: hidden; }
+  html[data-hud].drawer :is([data-panel="wand-take"], #where, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive)) { visibility: hidden; }
   html:not(.first)[data-hud] #where {
     bottom: auto !important;
     top: calc(env(safe-area-inset-top, 0px) + 107px) !important;
@@ -922,12 +925,12 @@ html .hud-lens { display: none; }
   /* The key: a clear box the size of its hit area, its words and picture over the lens. */
   /* (The lens's defaults weigh nothing, so a key's own chamfer and accent below win: inside :is() the #realm selector
      made them outweigh Gas, Brake and Boost, which all bloomed white.) */
-  :where(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
+  :where(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
     --lens-c: 12px;
     --lens-accent: transparent;
     --lens-accent-on: rgb(255 255 255 / 0.2);
   }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
     background: transparent;
     box-shadow: none;
     border: 0;
@@ -936,9 +939,9 @@ html .hud-lens { display: none; }
     color: #f2f6f9;
     text-shadow: 0 1px 2px rgb(0 0 0 / 0.72);
   }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button)::before { content: none; }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > .vx-canvas { display: none !important; }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > :not(.hud-lens, .ph-trig-badge, .rt-trig-dot) { position: relative; z-index: 1; }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button)::before { content: none; }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > .vx-canvas { display: none !important; }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > :not(.hud-lens, .ph-trig-badge, .rt-trig-dot) { position: relative; z-index: 1; }
   html[data-hud] #realm .fold[data-vx-icon="gear"]::after { content: none; }
   html[data-hud] .ph-trig-badge { z-index: 2; pointer-events: none; background: #e63116; color: white; }
   html[data-hud] .hud-lens {
@@ -974,13 +977,13 @@ html .hud-lens { display: none; }
   html[data-hud][data-vx-solid="1"] .hud-lens { --g: var(--lens-solid); backdrop-filter: none; -webkit-backdrop-filter: none; }
   @media (prefers-reduced-transparency: reduce) { html[data-hud] .hud-lens { --g: var(--lens-solid); backdrop-filter: none; -webkit-backdrop-filter: none; } }
   /* Pressed: the rim brightens, the lens sinks to 0.96, its accent blooms inside it. */
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) {
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) {
     --lens-accent: var(--lens-accent-on);
   }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > * {
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > * {
     transform: scale(0.96);
   }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > .hud-lens {
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > .hud-lens {
     --r: color-mix(in srgb, var(--lens-rim), #fff 40%);
     --rl: color-mix(in srgb, var(--lens-rim-lo), #fff 30%);
   }
@@ -988,9 +991,9 @@ html .hud-lens { display: none; }
 
   /* (Resting keys dim their lens and words, not the key: an opacity under 1 on the key would cut the lens off from the
      street behind it, and its frosting with it.) */
-  #realm[data-hud]:is([data-hud="wheel"], [data-hud="quiet"]).rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { opacity: 1; }
-  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) > * { opacity: 0.93; }
-  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey, .reload, .aim) > * { opacity: 0.74; }
+  #realm[data-hud]:is([data-hud="wheel"], [data-hud="quiet"]).rest .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive) { opacity: 1; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive) > * { opacity: 0.93; }
+  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey, .reload, .aim, .cover) > * { opacity: 0.74; }
   #realm[data-hud="quiet"].rest .act :is(.use, .shoot, .drive) > * { opacity: 0.93; }
 
   /* The thumb arc's chamfers by size, and Shoot, the one primary: Vermilion glass with its glow. */

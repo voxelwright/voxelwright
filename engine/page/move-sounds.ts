@@ -31,6 +31,8 @@ export function createMoveSounds(say: (event: FootSound) => void, takes: () => T
       rolled = false; scrape = 0
       if (HARD.has(take) && breath === 0) { breath = BREATH; tell('effort') }
       if (take === 'leap' || take.startsWith('vault')) tell('scuff')
+      // Its back against what it takes cover behind.
+      if (before?.take === 'coverOut' && (take === 'coverStand' || take === 'coverLow')) tell('cloth')
     }
     const caught = ([['left', posed.left], ['right', posed.right]] as const).filter(([hand, hold]) => on(hold) && (!on(before?.[hand]) || Math.hypot(...hold!.at.map((v, a) => v - before![hand]!.at[a])) > 2))
     if (caught.length) tell('grab', caught[0][1]!.at)

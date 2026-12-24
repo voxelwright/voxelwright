@@ -867,7 +867,7 @@ const BLOCKER_SELECTORS = [
   '#minimap',
   '#where',
   '#ask-row',
-  '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)',
+  '#realm .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive)',
   '#realm .held',
   '[data-panel="summon"] button',
   '[data-panel="phone-trigger"]',

@@ -192,7 +192,7 @@ const SCREENS = [
 ]
 const ARMED = { weaponName: 'Rifle', active: true, spreadRad: 0.002, moveSpeed: 0, accurateThreshold: 15.5, accurate: true, recoilPitchDeg: 0, recoilYawDeg: 0, mag: 28, magSize: 30, reserve: 90, reloading: false, hasScope: false, zoomStage: 0, zoomFactor: 1, ads: false, fovDeg: 70 }
 
-const ARC = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)'
+const ARC = '#realm .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive)'
 const TOP = '#realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig'
 const PODS = '#realm .held, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="ammo-vitals"], #where'
 const DRIVE = '#garage-goal, [data-panel="free-roam"] :is(.vx-event-banner, .vx-hw-key), [data-panel="north-beach"] :is(.vx-event-banner, .vx-hw-key), [data-panel="stunts"], [data-panel="living"] .vx-button, [data-panel="living"] .dt-wheel, #realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"] :is(.dh-dial, .dh-drift, .dh-cam, .dh-note), #where'

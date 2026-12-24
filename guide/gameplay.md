@@ -32,6 +32,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Crouch | Hold C or Left Ctrl (tightens firearm accuracy and speeds recoil recovery) | - | B / Circle |
 | Slide | C or Left Ctrl at a sprint, held for as long as it carries you | - | B / Circle at a sprint |
 | Go over, onto or up what is ahead of you; jump where nothing is | Space, held to keep climbing | Jump key | A / Cross |
+| Take cover behind what is near, and leave it | Q, within 3 m of it | Cover key, with a weapon out | RB |
 | On a wall: up, down and along; let go; push off behind you | W, S, A and D; C or Left Ctrl; S with Space | Stick | Left stick; B / Circle; back with A / Cross |
 | Open the canopy in the air | Space | Jump key (Chute on a drop of a storey or more) | A / Cross |
 | Light the jetpack or put it out, once you have found it | B | Jetpack key, and the Walk key while aloft | D-pad down |
@@ -51,7 +52,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Holster the tool in hand, or draw it again | Tap Tab | - | - |
 | Open the emote wheel, on foot | Hold J, point and let go; a tap leaves it open for a click or 1 to 8 | Emotes key in the top row: slide to one, or tap and tap | - |
 | Pick a weapon by number | 1 to 8, open wheel or not (again for the second page's weapon in that bay), or a click on its bay | A tap on its bay | - |
-| Use the tool | Click or hold for automatic fire | Use or Shoot | RT or RB; X / Square (when unarmed) |
+| Use the tool | Click or hold for automatic fire | Use or Shoot | RT; X / Square (when unarmed) |
 | Aim | Hold the right mouse button for a closer shoulder view or to look through a dedicated scope | Tap Aim for the closer view, or cycle the scope | Hold LT / L2 |
 | Zoom while aiming | Scroll up to move closer and down to step back | Tap Aim again | D-pad up / down |
 | Reload firearm | R | Reload key | X / Square (firearm equipped) |
@@ -59,7 +60,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Draw a Cleave | Click to take the point out, then press, drag and let go; right click or Esc puts it away | Use key three times: point, begin, let go | - |
 | Stop time, wind it back | T (when nothing is held): tap to stop, hold to wind back, tap again to let go | - | D-pad left |
 | Set what is ahead alight | ; | - | - |
-| Take the wand | Q | Wand on the wheel (Experimental) | - |
+| Take the wand | The wheel's second page (Experimental on) | Wand on the wheel (Experimental) | The wheel's second page (Experimental on) |
 
 The emote wheel (`engine/page/play-hud/emote-wheel.ts`) is the weapon wheel's hardware with the player's emotes in its bays. It lists what the loaded animation pack holds (`engine/page/emotes.ts`), so it grows with the pack; today that is Wave and the clips grafted since, which `engine/sf/characters/clip-sources.json` records. With more than eight, a bay holds several, gone through with Q / E or the mouse wheel. Choosing one puts away what is in hand, and everyone else in a shared world sees it. An emote starts only while standing. A wave goes on until the player does something else; dying, a knockdown, walking, jumping, crouching, drawing a weapon, taking something up, opening the phone or getting into a car ends it at once. Alone in a world, time slows while this wheel is open too.
 
@@ -190,6 +191,13 @@ Push the stick lightly to stroll, then farther to walk or run. Try reversing mid
 On a wall you go from ledge to ledge, and Space throws you 2.3 m up to one that a hand does not reach. Window sills, cornices, bays and garage lintels all hold. From under a balcony or an awning up to 3.3 m high you catch its lip and pull yourself up onto it. Bare wall holds you for 11 s (`WALL`), and a ledge rests your hands three times as fast as a wall tires them. C lets go. S with Space pushes off, turned round, to whatever stands opposite.
 
 C at a sprint is a slide. Hold it down a steep street and it goes on for as long as the hill carries you, up to 12.5 m/s. Come down from a height at a run and you roll on. A roll takes the whole blow of a drop of up to 6.7 m, and part of it higher up; from 24 m a fall kills either way ([health](#health-and-recovery)).
+
+**Cover (#2568).** Q puts your back to the nearest thing within 3 m that hides you (`COVER` in `engine/page/cover.ts`). Behind a wall as tall as you are, you stand; behind something 0.8 to 1.6 m high, such as a planter, a low wall or a parked car, you go down. A pole, a kerb, a railing or a shop's window hides nobody, and Q then says that there is nothing near.
+
+- A and D go along it as far as it hides you. Going away from it, or Q again, lets go of it.
+- Aim or fire and you come out: up over something no higher than 1.3 m, or a step past the nearer end of something taller, on the side you look to. Let go and you are back behind it. A trigger pulled from behind cover waits a moment for you to be out, so you do not shoot the wall in front of you.
+- Space goes over low cover, as it does without it.
+- It is only as good as what stands there. Shot away, dug out or driven off, it no longer hides you and lets you go. Police look for where your head really is, so down behind a wall they neither see you nor hit you, and up over it they do.
 
 **Cars, trams and cable cars** are things to climb too (`engine/page/decks.ts`), parked or going. Vault onto a bonnet, run over the roof and off the boot. Catch a cable car as it pulls away, stand on its roof and walk about on it: it carries you round its corners, and a leap from it goes as far as its speed adds. Run into a car on foot and it stops you. When one stands between you and the eye, the eye rises over it.
 
@@ -562,7 +570,7 @@ The road graph, places and landmarks come from `map.bin` (format `MAP1`), which 
 | X / Square | Use the tool (or R reload when firearm equipped) | Car radio (Q), or roll hover |
 | Y / Triangle | F (enter car) | F (get out) |
 | LB | Tool wheel (press again to pick) | Look back |
-| RB | Use the tool | Next camera |
+| RB | Take cover, or leave it | Next camera |
 | L3 | Run | Horn |
 | R3 | V (camera) | V (camera) |
 | D-pad up | Zoom in while aiming, otherwise Phone | Phone |
@@ -656,7 +664,7 @@ Realm settings offer Natural, Spider-Verse, Ghibli, Noir, Blueprint, Retro 16-Bi
 
 ## The wand
 
-Q, or the Wand on the tool wheel, takes the wand (`engine/page/wand.ts`). It aims at the middle of the picture in one of three ways, picked with 1, 2 or 3:
+The Wand on the tool wheel's second page (**Experimental** on) takes the wand (`engine/page/wand.ts`). It aims at the middle of the picture in one of three ways, picked with 1, 2 or 3:
 
 - **Point**: a ring on whatever is there. The wheel picks the spell a click casts.
 - **Area**: a box on the ground, 40 cm to 25.6 m a side. The wheel sizes it, with Shift for height only and Alt for depth only.

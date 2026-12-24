@@ -11,7 +11,7 @@ import {
 
 export const HUD_CONTROL_SELECTOR = [
   '#aim', '#hud', '#tools', '#card', '#where', '#minimap', '#ask-row', '#alpha-notice',
-  '#realm .cue.on', '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)', '#realm .held',
+  '#realm .cue.on', '#realm .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey)', '#realm .held',
   '#realm .fold', '#realm .sky', '#realm .egg-line',
   '[data-panel="summon"] button', '[data-panel="wand-take"] button',
   '[data-panel="living"] button', '[data-panel="drive-hud"]', '[data-panel="stunts"]',

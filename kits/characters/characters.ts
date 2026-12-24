@@ -2267,7 +2267,7 @@ export function createCharacterRenderer(
       const model = models.get(id)
       if (!model) return decline('loading')
       model.lastUsedFrame = frameNo
-      if ((p.weaponAnim || p.carEntry?.side === 'right') && !model.needsActions) { model.needsActions = true; model.borrowFor = 0 }
+      if ((p.weaponAnim || p.carEntry?.side === 'right' || p.climbing?.take.startsWith('cover')) && !model.needsActions) { model.needsActions = true; model.borrowFor = 0 }
       if (p.moveName) askClip(model.asks, model.asset, p.moveName)
       if (p.ragdollPose?.limbs?.length && !ragdollRigFor(model.asset)) return decline('ragdoll-rig')
       if (!p.own) {

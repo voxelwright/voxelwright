@@ -26,6 +26,7 @@ const {
 const { PlayerHealth, PLAYER_MAX_HEALTH, HEALTH_REGEN_DELAY_S } = await import('../../../kits/combat/player-health.ts')
 const testBody = () => new PlayerHealth(() => {}, () => false)
 
+const { COVER } = await import('../../../engine/page/cover.ts')
 const { derivePoliceHud, drawPoliceMapLayer } = await import('../src/police-ui.ts')
 const { RACE_MAP_COLORS } = await import('../../../engine/page/racing/race-minimap.ts')
 const { policeFeature } = await import('../places/sf/features/police.ts')
@@ -47,7 +48,7 @@ function makeHarness({ los = true, spawnAtOffset = [220, 0] } = {}) {
 
   const adapter = {
     groundAt: () => 100,
-    hasLos: () => losOpen,
+    hasLos: (from, to) => typeof losOpen === 'function' ? losOpen(from, to) : losOpen,
     spawnCruiser(nearX, nearZ, headingRad) {
       const id = nextId++
       const c = { id, x: spawnAtOffset ? spawnAtOffset[0] : nearX, y: 100, z: spawnAtOffset ? spawnAtOffset[1] : nearZ, heading: headingRad, speed: 120, siren: true }
@@ -193,6 +194,22 @@ ok('disembarked officers engage in LOS shootouts, never shoot through walls, and
   assert.equal(hitOk, true)
   assert.equal(firstOfficer.state, 'down')
   assert.equal(h.sys.officersDown, 1)
+})
+
+ok('down behind low cover nobody sees or shoots the player; up over it to aim, they do (#2568)', () => {
+  const h = makeHarness({ spawnAtOffset: [220, 0] })
+  // A wall 1 m high, 30 cm off the player on the side the police come from.
+  h.setLos((from, to) => { const at = (3 - from[0]) / (to[0] - from[0]); return from[1] + (to[1] - from[1]) * at > 110 })
+  h.player.eyes = COVER.eyes.still
+  h.sys.setWantedLevel(3, [0, 100, 0])
+  h.stepSec(12)
+  assert.ok(h.sys.cruisers.length > 0)
+  assert.ok(h.sys.cruisers.every((c) => !c.seesPlayer) && h.sys.officers.every((o) => !o.seesPlayer), 'none sees it')
+  assert.equal(h.body.health, PLAYER_MAX_HEALTH, 'and none hits it')
+  h.sys.setWantedLevel(3, [0, 100, 0])
+  h.player.eyes = undefined
+  h.stepSec(3)
+  assert.ok([...h.sys.cruisers, ...h.sys.officers].some((u) => u.seesPlayer), 'standing up it is seen')
 })
 
 ok('vehicle armor reduces gunfire damage and a lethal officer shot clears the pursuit', () => {

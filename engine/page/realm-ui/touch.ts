@@ -72,6 +72,7 @@ export function bindTouch(
   bindUseButton($<HTMLButtonElement>('.shoot'), page.controls)
   bindTap($('.reload'), () => page.controls.tap?.(actions.codeOf('reload')))
   bindTap($('.aim'), () => page.controls.secondary?.())
+  bindTap($('.cover'), () => page.controls.tap?.(actions.codeOf('cover')))
 
   let stickFx = NaN, stickFy = NaN, stickDx = NaN, stickDy = NaN, stickOn: boolean | null = null
   return function syncStick() {

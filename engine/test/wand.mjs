@@ -101,8 +101,11 @@ try {
   await page.waitForTimeout(400)
   const grown = await page.evaluate(() => [...globalThis.engine.wand.area])
   check(grown[0] > 40 && grown[1] > 60 && await speed() === before, `the wheel makes the area bigger and the eye no faster (${grown})`)
+  // (Q takes cover, #2568: the wand is put down by its button or the tool wheel.)
   await page.keyboard.press('KeyQ')
-  check(await page.evaluate(() => !globalThis.engine.wand.held && getComputedStyle(document.querySelector('#tools')).display !== 'none'), 'Q puts it away and the tools are back')
+  check(await page.evaluate(() => globalThis.engine.wand.held), 'Q leaves the wand as it is')
+  await page.evaluate(() => { globalThis.engine.wand.held = false })
+  check(await page.evaluate(() => !globalThis.engine.wand.held && getComputedStyle(document.querySelector('#tools')).display !== 'none'), 'put away, the tools are back')
   await page.keyboard.press('Digit3')
   check(await page.evaluate(() => globalThis.engine.tool) !== tool || tool === 'Big charge', 'put away, 3 picks a tool again')
 

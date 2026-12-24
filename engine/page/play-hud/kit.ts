@@ -1,4 +1,3 @@
-import { actions } from "../actions.ts"
 import { DRIVE_ICONS, type Kit } from "./weapons.ts"
 import type { touchKeys } from "./touch.ts"
 import type { HudOptions } from "./context.ts"
@@ -38,15 +37,7 @@ export function hudKit(o: Pick<HudOptions, 'ui'>, coarse: MediaQueryList) {
     if (!wandKey) {
       wandKey = el
       el.classList.add('vx-button')
-      el.querySelector('i')?.replaceWith(Object.assign(document.createElement('kbd'), { className: 'vx-kbd', textContent: actions.glyph('wand', 'keyboard') }))
       adoptOne(el)
-    }
-    // (Live collections, not queries: this runs every frame, and the kit may build the key's cap again.)
-    const kbd = el.getElementsByClassName('vx-kbd')[0] as HTMLElement | undefined
-    const wandGlyph = actions.glyph('wand', 'keyboard')
-    if (kbd) {
-      const lbl = (kbd.getElementsByClassName('vx-label')[0] as HTMLElement | undefined) ?? kbd
-      if (lbl.textContent !== wandGlyph) { lbl.textContent = wandGlyph; o.ui.kit?.refresh?.(kbd) }
     }
     const on = String(el.classList.contains('on'))
     if (el.getAttribute('aria-pressed') !== on) el.setAttribute('aria-pressed', on)

@@ -535,6 +535,31 @@ console.log('7. Live core.wasm counter-strafe stop timing & ballistics_fire cali
   )
 }
 
+console.log('A shot from cover waits for the body to be out (#2568)')
+{
+  const eye = [0, 20, 0], ahead = [0, 0, -1]
+  const tools = await createCombatTools(null, 'rgba16float', { raycast: (o, d, max) => ({ pos: o.map((v, a) => v + d[a] * max), normal: [0, 0, 1], dist: max, bodyId: 0 }), shockwaveBlast: () => 1 })
+  const move = (covered) => tools.setMovement({ speed: 0, airborne: false, crouching: false, covered })
+  const run = (n) => { for (let i = 0; i < n; i++) tools.update(1 / 60, eye, ahead) }
+  for (const gun of ['deagle', 'ak47', 'rocket']) {
+    tools.select(gun); move(false); run(30)
+    const shots = () => gun === 'rocket' ? tools.state().rocket.fired : tools.telemetry().mag
+    const full = shots()
+    move(true)
+    tools.primary(eye, ahead, true); tools.primary(eye, ahead, false)
+    run(6)
+    check(shots() === full && tools.raised, `${gun}: pulled behind cover it is raised and nothing is fired yet`)
+    move(false); run(2)
+    check(Math.abs(shots() - full) === 1, `${gun}: out, that one shot goes (${full} to ${shots()})`)
+    run(60)
+    check(Math.abs(shots() - full) === 1 && !tools.raised, `${gun}: and no other; the weapon comes down`)
+    move(true)
+    tools.primary(eye, ahead, true); tools.primary(eye, ahead, false)
+    run(70); move(false); run(10)
+    check(Math.abs(shots() - full) === 1, `${gun}: a pull that never got out is forgotten`)
+  }
+}
+
 if (failures.length) {
   console.error(`\n${failures.length} weapon-roster-recoil check(s) failed`)
   process.exit(1)

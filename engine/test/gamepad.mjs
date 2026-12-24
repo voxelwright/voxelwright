@@ -294,6 +294,16 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
   gp.poll(1 / 60)
   check(keysFired.includes('KeyR') && usesFired === 0, 'on-foot X edge-triggers KeyR reload when firearm is equipped')
 
+  // RB takes cover and lets go of it (#2568); RT alone uses what is in hand.
+  currentPads = [makePad({ buttons: {} }).pad]
+  gp.poll(1 / 60)
+  keysFired.length = 0
+  usesFired = 0
+  currentPads = [makePad({ buttons: { 5: true } }).pad]
+  gp.poll(1 / 60)
+  gp.poll(1 / 60)
+  check(keysFired.filter((k) => k === 'KeyQ').length === 1 && usesFired === 0, `on-foot RB takes cover, once, and uses nothing (${keysFired.join(', ')}, use=${usesFired})`)
+
   // Y (button 3) fires KeyE (interact) when !mounted && !isNearVehicle(), and KeyF (vehicle) when mounted || isNearVehicle().
   currentPads = [makePad({ buttons: {} }).pad]
   gp.poll(1 / 60)

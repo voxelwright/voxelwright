@@ -1215,6 +1215,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       speed: me.on ? me.moveSpeed : 0,
       airborne: me.on && me.aloft,
       crouching: me.on && me.crouching,
+      covered: me.on && me.covered,
     })
 
     const downed = (me.figure?.down ?? 0) > 0.1
@@ -1243,6 +1244,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (Math.abs(fallbackKickPitchDeg) < 1e-3) fallbackKickPitchDeg = 0
     if (Math.abs(fallbackKickYawDeg) < 1e-3) fallbackKickYawDeg = 0
 
+    // Out of its cover for as long as a weapon is up (#2568).
+    me.raises = active && !downed && Boolean(combat?.raised)
     const playedHud = getPlayedHud()
     if (!active) {
       me.scoped = false

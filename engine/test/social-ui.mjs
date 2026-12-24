@@ -124,7 +124,7 @@ function createMockDom() {
         const hit = doc.getElementById(sel.slice(1))
         return hit ? [hit] : []
       }
-      if (sel === '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)') {
+      if (sel === '#realm .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey, .drive)') {
         const act = doc.body.query((e) => e.id === 'realm')?.query((e) => e.className.split(/\s+/).includes('act'))
         return act ? act.queryAll((e) => e.className.split(/\s+/).some((c) => ['use', 'shoot', 'reload', 'aim', 'up', 'down', 'walks', 'toolkey', 'drive'].includes(c))) : []
       }

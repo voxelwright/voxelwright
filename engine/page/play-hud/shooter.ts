@@ -137,7 +137,7 @@ export function shooterHud(
     })
 
   const actKey = (name: string) => kept(() => root.querySelector<HTMLElement>(`.act .${name}`))
-  const useKey = actKey('use'), shootKey = actKey('shoot'), reloadKey = actKey('reload'), aimKey = actKey('aim')
+  const useKey = actKey('use'), shootKey = actKey('shoot'), reloadKey = actKey('reload'), aimKey = actKey('aim'), coverKey = actKey('cover')
 
   const syncShooterUi = (t: ShooterTelemetry | null) => {
     shooterTelemetry = t
@@ -160,7 +160,7 @@ export function shooterHud(
     html.classList.toggle('scoped', scoped)
     html.classList.toggle('unarmed', !armed)
 
-    const useBtn = useKey(), shootBtn = shootKey(), reloadBtn = reloadKey(), aimBtn = aimKey()
+    const useBtn = useKey(), shootBtn = shootKey(), reloadBtn = reloadKey(), aimBtn = aimKey(), coverBtn = coverKey()
     if (useBtn) setHidden(useBtn, active)
     if (shootBtn) setHidden(shootBtn, !active)
     if (reloadBtn) {
@@ -182,6 +182,13 @@ export function shooterHud(
         aimBtn.textContent = aimText
       }
       setAttr(aimBtn, 'aria-label', hasScope ? (scoped ? `Scope zoom ${zf.toFixed(1)}×` : 'Cycle scope zoom') : (ads ? 'Exit aim zoom' : 'Aim closer'))
+    }
+
+    if (coverBtn) {
+      const behind = Boolean(o.me.climbing?.startsWith('cover'))
+      setHidden(coverBtn, !active)
+      setAttr(coverBtn, 'aria-pressed', String(behind))
+      setAttr(coverBtn, 'aria-label', behind ? 'Leave cover' : 'Take cover')
     }
 
     if (reloadArcEl) {

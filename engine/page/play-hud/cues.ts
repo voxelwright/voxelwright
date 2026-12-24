@@ -114,7 +114,7 @@ export function actionCues(
     const w = rawW * cueZoom, h = rawH * cueZoom
     const { lift, bleed } = solidOf(cueReadShown)
     const keys: Box[] = []
-    for (const el of root.querySelectorAll<HTMLElement>('.act .use, .act .shoot, .act .reload, .act .aim, .act .up, .act .down, .act .walks, .act .toolkey, .held, [data-panel="ammo-vitals"]')) {
+    for (const el of root.querySelectorAll<HTMLElement>('.act .use, .act .shoot, .act .reload, .act .aim, .act .cover, .act .up, .act .down, .act .walks, .act .toolkey, .held, [data-panel="ammo-vitals"]')) {
       if (!el.offsetParent) continue
       const r = el.getBoundingClientRect(), k = solidOf(el)
       keys.push({ left: r.left - k.lift - k.bleed, top: r.top - k.lift - k.bleed, right: r.right + k.bleed, bottom: r.bottom + k.bleed })

@@ -90,6 +90,12 @@ export type CanonicalClipKey =
   | 'leap'
   | 'slide'
   | 'hoodSlide'
+  | 'coverStand'
+  | 'coverSideL'
+  | 'coverSideR'
+  | 'coverLow'
+  | 'coverLowL'
+  | 'coverLowR'
   | 'getUpProne'
   | 'getUpSupine'
   | 'carOpen'
@@ -630,6 +636,13 @@ const CLIP_PATTERNS: readonly (readonly [CanonicalClipKey, readonly RegExp[]])[]
   ['leap', [/^running leap$/i]],
   ['slide', [/^slide$/i]],
   ['hoodSlide', [/^hood slide$/i]],
+  // Taking cover (#2568), its back to it: still, and along it to its own left or right.
+  ['coverStand', [/^cover lean$/i]],
+  ['coverSideL', [/^cover side left$/i]],
+  ['coverSideR', [/^cover side right$/i]],
+  ['coverLow', [/^cover low$/i]],
+  ['coverLowL', [/^cover low left$/i]],
+  ['coverLowR', [/^cover low right$/i]],
   ['getUpSupine', [/get.*up.*supine/i]],
   ['getUpProne', [/get.*up.*prone/i, /get[- ]?up/i, /stand.*up/i]],
   // Physical car entry sequence (#1279)

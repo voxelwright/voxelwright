@@ -826,8 +826,12 @@ export async function createCombatTools(
   }
   for (const fid of FIREARM_IDS) firearmStateOf(fid)
 
-  const movement = { speed: 0, airborne: false, crouching: false }
+  const movement = { speed: 0, airborne: false, crouching: false, covered: false }
   let triggerHeld = false
+  /** When a trigger was last pulled behind cover: the shot goes once the body is out past it, not into the wall before it (#2568). */
+  let waitsSince = -Infinity
+  /** (Seconds. Stepping out takes a third of this.) */
+  const waits = () => now - waitsSince < 0.9
   // The physical hold owns zoom input even when a reload temporarily lowers the view.
   let aimHeld = false
   let closeShoulder = false
@@ -1189,6 +1193,7 @@ export async function createCombatTools(
 
     if (!directCall) {
       if (st.reloading || st.boltTimer > 0 || st.cooldown > 0) return false
+      if (movement.covered && st.mag > 0) { waitsSince = now; return false }
       if (st.mag <= 0) {
         if (now - st.lastDryFireAt >= 0.2) {
           st.lastDryFireAt = now
@@ -1232,6 +1237,7 @@ export async function createCombatTools(
     st.mag = Math.max(0, st.mag - 1)
     lastFireTool = activeKind
     lastFireAt = now
+    waitsSince = -Infinity
 
     // Sight picks a direction. Only the barrel ray can confirm a hit. If a wall intersects the
     // barrel, start the round on the near side so it cannot skip the cover or hit its far side.
@@ -1451,11 +1457,17 @@ export async function createCombatTools(
         }
       }
     }
+    if (waits() && !movement.covered) {
+      if (activeFid) fireFirearm(activeFid, eye, aim)
+      else if (tool === 'rocket') fireRocket(eye, aim)
+    }
   }
 
   const fireRocket = (from: Vec3, dir: Vec3) => {
     if (now - lastRocketAt < ROCKET_COOLDOWN) return
+    if (movement.covered) { waitsSince = now; return }
     lastRocketAt = now
+    waitsSince = -Infinity
     const d = unit(dir)
     const h = holder()
     const muzzle = muzzleOf(from, d, 'rocket', h)
@@ -2089,6 +2101,7 @@ export async function createCombatTools(
       }
       triggerHeld = false
       semiFired = false
+      waitsSince = -Infinity
       if (tool === 'laser') stopLaser()
       if (tool === 'saber' && next !== 'saber') {
         if (saberIgnited) ignite(false)
@@ -2150,7 +2163,7 @@ export async function createCombatTools(
       // Span one recoil and recovery, including the gaps between automatic shots.
       // A dry click or a held semi-auto trigger cannot prolong the pose.
       const st = activeFirearm()
-      return !st?.reloading && (aimHeld || closeShoulder || !!st?.zoomStage || laserHeld ||
+      return !st?.reloading && (aimHeld || waits() || closeShoulder || !!st?.zoomStage || laserHeld ||
         (tool !== null && lastFireTool === tool && now - lastFireAt < 0.45))
     },
     secondary(at, dir) {
@@ -2171,6 +2184,7 @@ export async function createCombatTools(
       if (typeof sample.speed === 'number' && Number.isFinite(sample.speed)) movement.speed = Math.max(0, sample.speed)
       if (typeof sample.airborne === 'boolean') movement.airborne = sample.airborne
       if (typeof sample.crouching === 'boolean') movement.crouching = sample.crouching
+      if (typeof sample.covered === 'boolean') movement.covered = sample.covered
     },
     telemetry: () => telemetryOf(tool),
     reel,
@@ -2243,6 +2257,7 @@ export async function createCombatTools(
       lastBladeDir = null
       triggerHeld = false
       semiFired = false
+      waitsSince = -Infinity
       for (const fid of FIREARM_IDS) firearms.set(fid, makeFirearmRuntime(WEAPONS[fid]))
     },
     state,

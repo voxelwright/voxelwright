@@ -16,6 +16,8 @@ export interface MovementSample {
   readonly airborne: boolean
   /** Whether crouch is held on foot. */
   readonly crouching: boolean
+  /** Whether the body is still behind its cover: a trigger pulled then waits for it to be out. */
+  readonly covered?: boolean
 }
 
 export interface WeaponTelemetry extends ShooterTelemetry {

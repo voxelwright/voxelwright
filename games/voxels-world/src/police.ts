@@ -169,6 +169,8 @@ export interface PlayerContext {
   speed: number
   /** True while driving a vehicle. */
   driving: boolean
+  /** Its eyes over the ground it stands on (cells); left out, those of a body standing up. */
+  eyes?: number
   /** Stable identifier for the current vehicle (e.g. `thingId:paint`), or null on foot. */
   vehicleKey: string | null
   /** True when inside a walk-in interior shop out of street view. */
@@ -717,7 +719,7 @@ export class PoliceSystem {
     const offSightRange = sightRange * 0.85
     const playerEye = this.playerEyeScratch
     playerEye[0] = player.x
-    playerEye[1] = player.y + (player.driving ? 11 : 15)
+    playerEye[1] = player.y + (player.driving ? 11 : player.eyes ?? 15)
     playerEye[2] = player.z
 
     let inRangeCount = 0

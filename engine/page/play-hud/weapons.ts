@@ -49,8 +49,8 @@ export function handleWheelKey(
   if (ops.isPad && (code === 'ArrowRight' || code === 'ArrowLeft')) { ops.ensureMarked(); ops.cycle(code === 'ArrowRight' ? 1 : -1); return true }
   if (code === 'ArrowRight' || code === 'ArrowDown') { ops.step(1); return true }
   if (code === 'ArrowLeft' || code === 'ArrowUp') { ops.step(-1); return true }
-  // interact / wand turn the page, or go through an emote bay's emotes.
-  if (actions.matches('interact', code) || actions.matches('wand', code)) { ops.cycle(actions.matches('interact', code) ? 1 : -1); return true }
+  // interact / cover (the keys to either side of forward) turn the page, or go through an emote bay's emotes.
+  if (actions.matches('interact', code) || actions.matches('cover', code)) { ops.cycle(actions.matches('interact', code) ? 1 : -1); return true }
   // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
   if (code === TOOL_WHEEL) { ops.close(true); return true }
   if (actions.matches('jump', code)) { e.preventDefault(); return true }
@@ -147,6 +147,8 @@ export const DOWN_SVG = '<svg class="hud-ic" viewBox="0 0 20 20" width="16" heig
 export const SHOOT_SVG = '<svg class="hud-ic ic-shoot" viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4.5c2.2 0 4.5 2.3 4.5 4.5l-6.8 6.8-4.5-4.5z" fill="currentColor" fill-opacity="0.22"/><path d="M14.5 4.5c2.2 0 4.5 2.3 4.5 4.5l-6.8 6.8-4.5-4.5z"/><path d="M6.2 12.8l4.5 4.5-2.2 2.2-4.5-4.5z" fill="currentColor"/><path d="M17.5 3.5l3-1M20 7.5l2.5-.5M16 1l.5-0.5" opacity="0.72"/></svg>'
 export const RELOAD_SVG = '<svg class="hud-ic ic-reload" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 7.5A6 6 0 1 0 16 12"/><path d="M16 4v3.8h-3.8"/><path d="M10 7.5v5" stroke-width="2.1"/></svg>'
 export const AIM_SVG = '<svg class="hud-ic ic-aim" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="5.5"/><path d="M10 2v3M10 15v3M2 10h3M15 10h3"/><circle cx="10" cy="10" r="1.2" fill="currentColor" stroke="none"/></svg>'
+/** A wall, and one down behind it. */
+export const COVER_SVG = '<svg class="hud-ic ic-cover" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 6.5h4.5v10.5h-4.5zM12.5 11.7h4.5"/><circle cx="7.6" cy="6.6" r="1.7"/><path d="M8.6 10l.4 3.6-3.6 1M5.4 14.6V17M9 13.6L9.6 17"/></svg>'
 export const GEAR_SVG = '<svg class="hud-ic ic-gear" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8l1.6 2.4 2.8-.8.6 2.9 2.8.9-.9 2.8 2.3 1.9-2.3 1.9.9 2.8-2.8.9-.6 2.9-2.8-.8L12 21.2l-1.6-2.4-2.8.8-.6-2.9-2.8-.9.9-2.8L2.8 12l2.3-1.9-.9-2.8 2.8-.9.6-2.9 2.8.8z"/></svg>'
 export const DRIVE_ICONS: Record<string, string> = {
   ...PEDAL_ICONS,

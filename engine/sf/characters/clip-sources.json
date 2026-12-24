@@ -696,6 +696,86 @@
       "date": "2026-12-23",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
       "keyframesSha256": "900be2dfee2471176a7761b5f6c148fbde687dabcf0227dcc468d53a41feb168"
+    },
+    {
+      "clip": "Cover Lean",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person stands still with their back leaning against a wall, turning their head to look to the side.",
+      "seed": 11,
+      "sample": 18,
+      "changes": [
+        "cut to 0.40-3.93 s of the take",
+        "planted shoes held still",
+        "turned square to the wall, its drift to and from it taken out",
+        "the last 0.3 s blended so that it comes round"
+      ],
+      "seconds": 3.53,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "ba291a93c1bdd580c91be39156b1295529e74cc976dbda18080f189b56965caf"
+    },
+    {
+      "clip": "Cover Side Left",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person sidesteps slowly to the left with knees slightly bent, facing forward the whole time.",
+      "seed": 11,
+      "sample": 26,
+      "changes": [
+        "cut to 0.47-1.80 s of the take",
+        "planted shoes held still",
+        "turned square to the wall, its drift to and from it taken out",
+        "the last 0.3 s blended so that it comes round"
+      ],
+      "seconds": 1.33,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "dfc2920fbc58375ab9a117179e33904914205d08f463cc51166f0ba2daafc759"
+    },
+    {
+      "clip": "Cover Low",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person squats down with their back against a wall and stays still, looking over their shoulder.",
+      "seed": 11,
+      "sample": 14,
+      "changes": [
+        "cut to 0.40-3.93 s of the take",
+        "planted shoes held still",
+        "turned square to the wall, its drift to and from it taken out",
+        "the last 0.3 s blended so that it comes round"
+      ],
+      "seconds": 3.53,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "adc0b014362209ae0947babc103f2fb1a8d6025cc4f6c0d88a3821c03d2f3148"
+    },
+    {
+      "clip": "Cover Low Left",
+      "pack": "style-c.chr",
+      "kind": "generated",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person squats low and shuffles to the left with small side steps, keeping their back upright.",
+      "seed": 23,
+      "sample": 33,
+      "changes": [
+        "cut to 2.73-3.90 s of the take",
+        "planted shoes held still",
+        "turned square to the wall, its drift to and from it taken out",
+        "the last 0.3 s blended so that it comes round"
+      ],
+      "seconds": 1.17,
+      "date": "2026-12-23",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "0f5ee5740d7aa8296627455093af194ebc9b786c24bd9f4d0a464df62cbb08ec"
     }
   ]
 }

@@ -39,6 +39,7 @@ const ALIASES = {
   pistolSwap: 17, pistolDraw: 13, rifleDraw: 14, pistolHolster: 15, rifleHolster: 16, hitArmed: 12, hitUnarmed: 44,
   hit: 12, vaultLow: 20, getUpProne: 21, getUpSupine: 50, carOpen: 28, carPull: 29, carEnter: 30, aim: 8,
   wallClimb: 53, mantleHigh: 54, ledgeClimb: 55, ledgeHop: 56, vaultStep: 57, ledgeHang: 58, wallUp: 59, vaultSpeed: 60, mantleRun: 61, vaultKong: 62, dropRoll: 63, landHeavy: 64, slide: 65, hoodSlide: 66, shimmyL: 67, shimmyR: 68, leap: 69,
+  coverStand: 70, coverSideL: 71, coverLow: 72, coverLowL: 73,
 }
 assert.deepEqual(pack.clips.slice(0, EARLIER.length).map((c) => [c.name, +c.duration.toFixed(3)]), EARLIER)
 assert.deepEqual(pack.clipAliases, ALIASES)
@@ -444,6 +445,18 @@ const travels = (on, up) => (asset, clip) => {
   return `the hips get ${way[0].toFixed(2)} m on and ${way[1].toFixed(2)} m up`
 }
 
+/** In cover (#2568): the hips stay `high` over the floor all through, the body faces away from the wall and the hips get `along` to the left, all in m. */
+const inCover = (high, along) => (asset, clip) => {
+  const J = track(asset, clip), n = J.Hips.length, left = J.Hips[0][0] - J.Hips[n - 1][0]
+  const hips = J.Hips.map((p) => p[1]), low = Math.min(...hips), top = Math.max(...hips)
+  assert.ok(low >= high[0] && top <= high[1], `${clip.name}: the hips are ${low.toFixed(2)} to ${top.toFixed(2)} m up, not ${high}`)
+  assert.ok(left >= along[0] && left <= along[1], `${clip.name}: the hips get ${left.toFixed(2)} m to the left, not ${along}`)
+  // The right shoulder is toward +X of the left one as long as the back is to the wall behind.
+  const turned = Math.max(...J.LeftArm.map((p, i) => { const s = sub(J.RightArm[i], p); return Math.abs(Math.atan2(s[2], s[0])) })) * 180 / Math.PI
+  assert.ok(turned <= 40, `${clip.name}: the shoulders turn ${turned.toFixed(0)} degrees off the wall`)
+  return `hips ${low.toFixed(2)} to ${top.toFixed(2)} m up, ${left.toFixed(2)} m to the left, shoulders within ${turned.toFixed(0)} degrees of the wall`
+}
+
 const GRAFTED = [
   { name: 'Hop For Joy', index: 32, seconds: [2.9, 3.1], does: hopForJoy },
   { name: 'Big Wave', index: 33, seconds: [3.4, 3.6], does: bigWave },
@@ -483,6 +496,10 @@ const GRAFTED = [
   { name: 'Ledge Shimmy Left', index: 67, seconds: [0.95, 1.05], does: travels([-0.05, 0.05], [-0.02, 0.02]), airborne: true },
   { name: 'Ledge Shimmy Right', index: 68, seconds: [0.95, 1.05], does: travels([-0.05, 0.05], [-0.02, 0.02]), airborne: true },
   { name: 'Running Leap', index: 69, seconds: [1.4, 1.6], does: travels([8, 11], [-0.15, 0.15]), airborne: true },
+  { name: 'Cover Lean', index: 70, seconds: [3.4, 3.6], does: inCover([0.8, 1.05], [-0.03, 0.03]) },
+  { name: 'Cover Side Left', index: 71, seconds: [1.25, 1.4], does: inCover([0.75, 1.05], [0.9, 1.1]) },
+  { name: 'Cover Low', index: 72, seconds: [3.4, 3.6], does: inCover([0.2, 0.6], [-0.03, 0.03]) },
+  { name: 'Cover Low Left', index: 73, seconds: [1.1, 1.25], does: inCover([0.2, 0.7], [0.8, 1]) },
 ]
 
 /** What a record must say, by where its motion came from. */

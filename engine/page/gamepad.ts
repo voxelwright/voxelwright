@@ -560,7 +560,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
 
       const fireKey = (code: string) => options.key?.(code)
       const fireUse = () => options.use?.()
-      releaseTriggers(mounted || text || !pressedNow(6), mounted || text || (!pressedNow(7) && !pressedNow(5)))
+      releaseTriggers(mounted || text || !pressedNow(6), mounted || text || !pressedNow(7))
 
       const eA = edge(0)
       const eB = edge(1)
@@ -606,10 +606,12 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
         // Reload equipped firearm (X/Square -> reload) or primary tool use
         if (eX) {
           if (options.hasFirearm?.()) fireKey(actions.codeOf('reload'))
-          else if (!eRT && !eRB) fireUse()
+          else if (!eRT) fireUse()
         }
-        // Tool use (RT/R2 or RB/R1)
-        if ((eRT || eRB) && !firing) {
+        // Take cover, or let go of it (RB/R1 -> cover)
+        if (eRB) fireKey(actions.codeOf('cover'))
+        // Tool use (RT/R2)
+        if (eRT && !firing) {
           firing = options.primary?.(true) ?? false
           if (!firing) fireUse()
         }

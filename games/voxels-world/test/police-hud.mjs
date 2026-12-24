@@ -195,7 +195,7 @@ try {
           '#minimap',
           '#where',
           '#realm .fold',
-          '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)',
+          '#realm .act :is(.use, .shoot, .reload, .aim, .cover, .up, .down, .walks, .toolkey)',
           '#ask-row',
           '[data-panel="phone-trigger"] .ph-trig',
           '[data-panel="radio-trigger"] .rt-trig',

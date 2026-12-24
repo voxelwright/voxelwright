@@ -43,9 +43,13 @@ function marksOf(clip: CanonicalClipKey, c: TraversalClip): TakeMarks {
   }
 }
 
+/** A body behind its cover: on the ground, round and round, its hands on nothing. */
+const behind = (clip: CanonicalClipKey): TakeMarks => ({ clip, plant: 0, land: 0, depth: 0, past: false, grips: [], loop: true, keepsLow: true })
+
 export const TAKES: Partial<Record<TakeName, TakeMarks>> = {
   // `Vault Low Cover`: left hand down at 0.33 s, right from 1.1 s, over something 0.85 m high and 0.8 m deep, down at 1.4 s.
   vaultStep: { clip: 'vaultLow', plant: 0.33, land: 1.4, depth: 7, past: true, to: 1.6, grips: [{ right: false, from: 0.33, to: 1.13 }, { right: true, from: 1.13, to: 1.6 }] },
+  coverStand: behind('coverStand'), coverSideL: behind('coverSideL'), coverSideR: behind('coverSideR'), coverLow: behind('coverLow'), coverLowL: behind('coverLowL'), coverLowR: behind('coverLowR'),
   ...Object.fromEntries(Object.entries(TRAVERSAL_CLIPS).map(([key, c]) => [key, marksOf(key as CanonicalClipKey, c)])),
 }
 

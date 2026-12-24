@@ -536,8 +536,7 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
     told.className = 'says'; row.className = 'row'
     // On a phone there is no wheel: a touch on the line turns to the next thing a cast may be.
     told.addEventListener('click', () => { self.power = power + 1 })
-    const q = document.createElement('i'); q.textContent = actions.glyph('wand', 'keyboard')
-    take.append(q, 'Wand'); take.setAttribute('aria-label', 'Take the wand in hand, or put it away')
+    take.append('Wand'); take.setAttribute('aria-label', 'Take the wand in hand, or put it away')
     take.addEventListener('click', () => { self.held = !held; take.blur() })
     const button = (label: string, key: string, act: () => void) => { const b = document.createElement('button'); if (key) { const k = document.createElement('i'); k.textContent = key; b.append(k) } b.append(label); b.addEventListener('click', () => { act(); b.blur() }); row.append(b); return b }
     const modes = MODES.map((m, i) => button(m === 'point' ? 'Point' : m === 'area' ? 'Area' : 'Thing', String(i + 1), () => { self.mode = m }))
@@ -557,7 +556,6 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
         gap.hidden = mode === 'point'
       },
       tell() { const text = `${powers[power] ? `${powers[power].name} · ` : ''}${says()}`; if (text !== last) told.textContent = last = text },
-      syncKey() { q.textContent = actions.glyph('wand', 'keyboard') },
       destroy() {
         document.body.classList.remove('wand')
         told.remove()
@@ -594,22 +592,9 @@ export async function wand(device: GPUDevice, format: GPUTextureFormat, march: M
       return true
     },
   }
-  const onWandKey = (e: KeyboardEvent) => { if (e.metaKey || e.ctrlKey || e.altKey || keys.live('mounted')) return false; self.held = !held; return true }
-  let boundWandCode = actions.codeOf('wand')
-  let unbindWand: (() => void) | void = keys.always(boundWandCode, onWandKey)
-  const unbindActions = actions.onChange(() => {
-    panel.syncKey()
-    const next = actions.codeOf('wand')
-    if (next === boundWandCode) return
-    unbindWand?.()
-    boundWandCode = next
-    unbindWand = keys.always(boundWandCode, onWandKey)
-  })
   self.destroy = () => {
     held = false
     if (leave) { leave(); leave = null }
-    unbindWand?.(); unbindWand = undefined
-    unbindActions?.()
     panel.destroy()
     forget()
     bound = null

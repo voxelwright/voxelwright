@@ -26,6 +26,8 @@ export const ACTION_CLIPS: readonly CanonicalClipKey[] = [
   'pistolAim1h', 'pistolFire1h', 'pistolAim2h', 'pistolFire67', 'pistolFireDeagle',
   'rifleAim', 'rifleFire', 'awpFire', 'rifleHold', 'pistolHold2h',
   'pistolDraw', 'rifleDraw', 'pistolHolster', 'rifleHolster', 'pistolSwap', 'pistolToRifle', 'rifleToPistol',
+  // Behind cover (#2568). A side made from the other's comes after it.
+  'coverStand', 'coverSideL', 'coverSideR', 'coverLow', 'coverLowL', 'coverLowR',
 ]
 
 /** The clip slots a street character may borrow, in the order they are looked for among the donors. */
@@ -39,8 +41,8 @@ export const BORROWED_CLIPS: readonly CanonicalClipKey[] = [
   'dropRoll', 'landHeavy', 'leap', 'slide', 'hoodSlide', ...ACTION_CLIPS,
 ]
 
-/** The takes for a car's right-hand doors: the left one's as a mirror shows them, made from the rig's own clip (#2447). */
-export const MIRRORED_CLIPS: Readonly<Partial<Record<CanonicalClipKey, CanonicalClipKey>>> = { carOpenRight: 'carOpen', carEnterRight: 'carEnter' }
+/** The takes for a car's right-hand doors (#2447) and for going along cover to the right (#2568): the left one's as a mirror shows them, made from the rig's own clip. */
+export const MIRRORED_CLIPS: Readonly<Partial<Record<CanonicalClipKey, CanonicalClipKey>>> = { carOpenRight: 'carOpen', carEnterRight: 'carEnter', coverSideR: 'coverSideL', coverLowR: 'coverLowL' }
 
 const BAKE_FPS = 30
 

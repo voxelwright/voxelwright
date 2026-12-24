@@ -9,7 +9,7 @@
 export const OWN: Readonly<Record<string, string>> = {
   KeyW: 'forward', KeyS: 'back', KeyA: 'left', KeyD: 'right',
   KeyC: 'crouch / fly down (on foot); cycle camera (driving)',
-  KeyQ: 'the wand in hand; open radio while driving',
+  KeyQ: 'taking cover; open radio while driving',
   KeyX: 'what the wand shares; in a race, its special ability; look back (driving)',
   KeyG: 'pick up and put down', KeyT: 'throw what is held; with nothing held, stop time and hold to wind it back',
   KeyB: 'the jetpack, lit or out, on foot (once it is found)', KeyK: 'quick menu', KeyP: 'the portal (shared worlds); phone in solo SF',

@@ -861,7 +861,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           if (f) {
             return {
               x: f.at[0], y: f.at[1], z: f.at[2],
-              yaw: f.yaw, speed: me.moveSpeed, driving: false, vehicleKey: null, indoors,
+              yaw: f.yaw, speed: me.moveSpeed, driving: false, eyes: me.eyes, vehicleKey: null, indoors,
             }
           }
           return {

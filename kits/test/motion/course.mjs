@@ -31,10 +31,13 @@ const both = (from, to) => [{ right: false, from, to, f: 1.5, r: -2 }, { right: 
 const over = take([[0, -20, -9.5], [0.35, -5, -6], [0.55, 4, 1], [0.8, 16, -9.5], [1, 28, -9.5]], { plant: 0.35, land: 0.8, past: true, grips: both(0.35, 0.55) })
 const onto = (rise, seconds) => take([[0, -14, -rise], [0.3, -4, -rise + 3], [seconds * 0.7, -2, -2], [seconds, 5, 0]], { plant: 0.3, land: seconds, depth: 20, floor: -rise, grips: both(0.3, seconds * 0.8) })
 const flat = (length, seconds, land) => take([[0, 0, 0], [seconds, length, 0]], { plant: 0.05, land, floor: 0 })
+/** One that goes aside: so far in one round of it. */
+const aside = (r, seconds) => { const t = take([[0, 0, 0], [seconds, 0, 0]], { plant: 0, land: seconds, floor: 0 }), n = t.way.length / 3 - 1; for (let i = 0; i <= n; i++) t.way[i * 3 + 2] = r * i / n; return t }
 /** Every move, drawn with a ruler: for what the body does whatever the recordings are. */
 export const RULED = {
   vaultSpeed: over, vaultKong: over, vaultStep: over, hoodSlide: over, mantleRun: onto(10, 0.8), mantleHigh: onto(17, 1.2), wallClimb: onto(25, 1.6), ledgeClimb: onto(20.5, 1.1),
   ledgeHang: flat(0, 2, 2), ledgeHop: flat(0, 0.8, 0.8), shimmyL: flat(0, 1, 1), shimmyR: flat(0, 1, 1), wallUp: flat(0, 1, 1), leap: flat(50, 1, 0.9), dropRoll: flat(40, 1, 0.9), landHeavy: flat(4, 1, 0.9), slide: { ...flat(60, 1.9, 1.7), low: [0.7, 1.35] },
+  ...Object.fromEntries(['coverStand', 'coverSideL', 'coverSideR', 'coverLow', 'coverLowL', 'coverLowR'].map((name) => [name, aside(/[LR]$/.test(name) ? 6 : 0, 2)])),
 }
 
 /** What one of the fleet is round, as a street tells it (decks.ts). */
@@ -70,12 +73,14 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
 
   /** What was heard of the body: steps, landings, hands and shoes on things (`FootSound`), each with its time. */
   const heard = []
+  /** The notices it was given. */
+  const told = []
   const from = [], keys = new Set(), stick = [0, 0]
   let pushed = null, asks = [], ticks = [], t = 0
   const pose = { x: sx / 10, y: FLOOR / 10 + 1.7, z: sz / 10, yaw, pitch: 0 }
   const me = person({
     send(msg) { if (msg.walk) ticks.push(msg); else asks.push(msg) },
-    onFoot(event) { heard.push({ ...event, t }) }, wake() {}, own, kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), seed: 1, hud: {}, folk: { from },
+    onFoot(event) { heard.push({ ...event, t }) }, wake() {}, own, kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)), seed: 1, hud: { notice: (text) => { told.push(text) } }, folk: { from },
     columns: (...q) => { const at = core.world_columns(...q); return at ? new Uint32Array(core.memory.buffer, at, q[5] * q[6] * 3) : null },
     pose,
     input: { push: (l) => { pushed = l; return () => {} }, turn: () => [0, 0], held: (code) => keys.has(code), stick, thumb: null },
@@ -155,5 +160,5 @@ export function course({ fps = 60, blocks = [], floor = 700, own = false, asset 
     const pose = stepCharacterAnim(inst, p, anchor, t)
     return { t, p, hidden: !seen, pose, joints: drawnJointsOf(inst), inst, anchor, at: [p.at[0] - sx, p.at[1] - FLOOR, sz - p.at[2]], yaw: p.yaw, take: me.climbing, core }
   }
-  return { me, step, put, core, asset, inst, pose, heard }
+  return { me, step, put, core, asset, inst, pose, heard, told }
 }

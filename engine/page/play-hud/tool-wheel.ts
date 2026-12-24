@@ -28,8 +28,8 @@ export function toolWheel(
     const nextPos = pos < 0 ? 0 : (((pos + step) % avail.length) + avail.length) % avail.length
     o.pickTool(avail[nextPos])
   }
-  // What the wheel chooses from: the tools, and the wand after them (with the wheel it is a tool as they are: Q still
-  // takes it up and puts it away). Held, it is what is chosen; any other choice puts it away.
+  // What the wheel chooses from: the tools, and the wand after them (with the wheel it is a tool as they are, on the
+  // Experimental page). Held, it is what is chosen; any other choice puts it away.
   const WAND = o.wand && mode === 'wheel' ? o.tools.length : -1
   const choices = WAND < 0 ? [...o.tools] : [...o.tools, 'Wand']
   const current = () => (WAND >= 0 && o.wand!.held ? WAND : o.tool())
