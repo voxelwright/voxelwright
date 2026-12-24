@@ -269,6 +269,53 @@ pub extern "C" fn tree_words() -> *const u32 {
     INSTANCE.with_borrow(|i| i.tree.as_ptr())
 }
 
+thread_local! {
+    /// The last `world_dig_sphere`: its rows as `Runs` words (x0, x1, y, z, kind) and what it gives.
+    static DIG: std::cell::RefCell<(Vec<i32>, [u32; subsurface::RESOURCES])> = const { std::cell::RefCell::new((Vec::new(), [0; subsurface::RESOURCES])) };
+}
+
+/// The top of the bedrock in this world's cells: ground at this height or lower is never emptied (#2540).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_bedrock_y() -> i32 {
+    subsurface::local_bedrock_y()
+}
+
+/// What digging a ball out of the ground here would empty, edits and all: nothing is changed, the page sends the rows
+/// as an edit. Returns how many rows there are, 0 where there is nothing to dig. They are at `dig_runs_words`, five
+/// words each, and the cells taken of each `ResourceKind` at `dig_yield_words`, six words.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_dig_sphere(cx: i32, cy: i32, cz: i32, r: i32) -> usize {
+    let dig = INSTANCE.with_borrow_mut(|i| {
+        let ground = &mut moving(i).ground;
+        let bay = bay::on();
+        let plain = kinds::kind(kinds::EARTH, kinds::OWN);
+        let kind_at = |x: i32, y: i32, z: i32| {
+            let k = ground.kind_no_alloc(x, y, z);
+            // The solver tells the made-up town's deep ground as plain earth.
+            if bay || podium::on() || k != plain { k } else { subsurface::strata_kind(x, y, z, city::ground(x, z), plain, 1) }
+        };
+        let deep = |[sx, sy, sz]: [i32; 3]| bay && !podium::on() && bay::is_uniform_earth_sector(sx, sy, sz, 0);
+        let lift = world_source::origin().origin_cells[1];
+        subsurface::carve_dig_sphere([cx, cy, cz], r, lift, kind_at, city::ground, deep)
+    });
+    DIG.with_borrow_mut(|(words, yields)| {
+        words.clear();
+        words.extend(dig.runs.iter().flat_map(|r| [r.x0, r.x1, r.y, r.z, i32::from(r.kind)]));
+        *yields = dig.yields;
+    });
+    dig.runs.len()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dig_runs_words() -> *const i32 {
+    DIG.with_borrow(|d| d.0.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dig_yield_words() -> *const u32 {
+    DIG.with_borrow(|d| d.1.as_ptr())
+}
+
 /// The sectors of a column of sectors worth making: writes the first and last to the address returned. Below is earth, above is air.
 #[unsafe(no_mangle)]
 pub extern "C" fn sector_span(sx: i32, sz: i32, lod: u32) -> *const i32 {

@@ -291,6 +291,7 @@ let checks = [
   ['garages', 'node', ['../games/voxels-world/test/garages.mjs'], false, here, { noCore: true }],
   ['flight-pads', 'node', ['../games/voxels-world/test/flight-pads.mjs'], false, here, { noCore: true }],
   ['flight-pilot', 'node', ['../games/voxels-world/test/flight-pilot.mjs'], false, here, { noCore: true }],
+  ['roadwork-rig', 'node', ['../games/voxels-world/test/roadwork-rig.mjs'], false, here, { noCore: true }],
   ['saved-seat', 'node', ['../games/voxels-world/test/saved-seat.mjs'], false, here, { noCore: true }],
   ['auto-stores', 'node', ['../games/voxels-world/test/auto-stores.mjs'], false, here, { noCore: true }],
   ['auto-stores-card', 'node', ['../games/voxels-world/test/auto-stores-card.mjs'], false, here, { noCore: true, ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
@@ -318,6 +319,7 @@ let checks = [
   ['person-pace', 'node', ['test/person-pace.mjs'], false],
   // Over, up and across what stands in a body's way, on the built core (#2498).
   ['traverse', 'node', ['../kits/test/traverse.mjs'], false],
+  ['swim', 'node', ['../games/voxels-world/test/swim.mjs'], false],
   ['traverse-streets', 'node', ['../kits/test/traverse-streets.mjs'], false],
   ['jetpack', 'node', ['test/jetpack.mjs'], false],
   ['jetpack-find', 'node', ['../games/voxels-world/test/jetpack-find.mjs'], false],

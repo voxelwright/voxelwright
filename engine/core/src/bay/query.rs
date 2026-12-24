@@ -1,6 +1,7 @@
 //! Generic spatial queries, column evaluation, navigation span extraction, and pack sampling (#1499).
 
 use super::*;
+use crate::subsurface::strata_kind;
 
 impl Pack {
     /// Evaluates a building's fitted parametric roof at 10 cm cell `(x, z)` when fitted (#1108).
@@ -2027,7 +2028,7 @@ pub(crate) fn kind_single_paged(x: i32, y: i32, z: i32) -> Kind {
             }
             if py < e.ceil {
                 return if py <= e.g {
-                    if py >= e.g - 6 { e.ground } else { kind(EARTH, OWN) }
+                    strata_kind(px, py, pz, e.g, e.ground, 1)
                 } else if py <= e.top {
                     e.ground
                 } else {
@@ -2121,7 +2122,7 @@ fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
         }
         if y < e.ceil {
             return if y <= e.g {
-                if y >= e.g - 6 { e.ground } else { kind(EARTH, OWN) }
+                strata_kind(x, y, z, e.g, e.ground, 1)
             } else if y <= e.top {
                 e.ground
             } else {
@@ -2169,7 +2170,7 @@ impl ColumnQuery<'_, '_> {
                 if py > e.air_above {
                     0
                 } else if py <= e.g {
-                    if py >= e.g - 6 { e.ground } else { kind(EARTH, OWN) }
+                    strata_kind(self.px, py, self.pz, e.g, e.ground, 1)
                 } else if py <= e.top {
                     e.ground
                 } else {
@@ -2180,7 +2181,7 @@ impl ColumnQuery<'_, '_> {
                 if c.hero_n == 0 {
                     return kind_outside_tunnels(c, self.px, py, self.pz, 1);
                 }
-                if let Some(ground) = ground_kind(c, py, 1) {
+                if let Some(ground) = ground_kind(c, self.px, py, self.pz, 1) {
                     return ground;
                 }
                 let slab = py & !63;
@@ -2221,7 +2222,7 @@ impl ColumnQuery<'_, '_> {
                 }
                 ColumnQueryInner::Full(c) if c.hero_n != 0 && self.oy == 0 => {
                     let py = y;
-                    if let Some(ground) = ground_kind(c, py, 1) {
+                    if let Some(ground) = ground_kind(c, self.px, py, self.pz, 1) {
                         return (ground != 0, None);
                     }
                     let slab = py & !63;
@@ -2993,7 +2994,7 @@ pub(super) fn tunnel_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Option
 
 /// The sector maker can exclude tunnels for its entire horizontal extent.
 pub(super) fn kind_outside_tunnels(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
-    if let Some(ground) = ground_kind(c, y, size) {
+    if let Some(ground) = ground_kind(c, x, y, z, size) {
         return ground;
     }
     // Streamed landmarks (`LND1`): check all overlapping packs; what a pack says wins, and where a pack owns its
@@ -3038,13 +3039,13 @@ pub(super) fn heroes_column(c: &Column, low_y: i32, k: i32, cells: std::ops::Ran
 }
 
 /// The ground's own cell, or None above it.
-pub(super) fn ground_kind(c: &Column, y: i32, size: i32) -> Option<Kind> {
+pub(super) fn ground_kind(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Option<Kind> {
     let mid = y + size / 2;
     if mid > c.g {
         return None;
     }
     if mid < c.g - 3 * size.max(2) {
-        return Some(kind(EARTH, OWN));
+        return Some(strata_kind(x, mid, z, c.g, c.ground, size));
     }
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
@@ -3053,7 +3054,7 @@ pub(super) fn ground_kind(c: &Column, y: i32, size: i32) -> Option<Kind> {
             }
         }
     }
-    Some(c.ground)
+    Some(strata_kind(x, mid, z, c.g, c.ground, size))
 }
 
 /// What stands over the ground where no landmark does.
@@ -3890,7 +3891,8 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
 /// True when every cell in unedited sector `(sx, sy, sz, lod)` lies strictly below the ground surface band
 /// (`g - 3 * max(2, cell)`), strictly inside a single loaded pack including the bilinear terrain interpolation
 /// halo (`±gstep`) with no tunnels or heroes reaching into it, so the entire sector is guaranteed to be
-/// uniform `kind(EARTH, OWN)` (#1654).
+/// held as one `kind(EARTH, OWN)` (#1654): no cell of it shows. What an edit bares there is `subsurface::deep_kind`
+/// (`Scratch::expose`, `paged/pristine.rs`).
 pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bool {
     let cell = 1i32 << lod;
     let size = (SIDE as i32) << lod;

@@ -30,6 +30,11 @@ const RUDDER: f32 = 0.0025;
 /// The most any of the rates above grows with (cells/s): twice a fast boat. Past it a step of 1/120 s would overshoot.
 const FASTEST: f32 = 400.0;
 
+/// How close together its bow and its stern feel for what stands in the water (cells), so that no pile slips in between
+/// two places, and at how many heights.
+const FEELS: f32 = 2.0;
+const ROWS: usize = 3;
+
 /// What a boat is made to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoatTune {
@@ -66,6 +71,8 @@ impl BoatTune {
 #[derive(Clone, Copy, Debug)]
 pub struct BoatState {
     pub tune: BoatTune,
+    /// The last of the places its bow and stern feel at (`feel_bows`). A hull that was cut has its places worked out anew.
+    felt: Option<V>,
 }
 
 impl Bodies {
@@ -78,9 +85,37 @@ impl Bodies {
         if live.figure || live.ghost || !live.feet.is_empty() {
             return false;
         }
-        live.archetype = Archetype::Boat(BoatState { tune });
+        let felt = live.boat().and_then(|boat| boat.felt);
+        live.archetype = Archetype::Boat(BoatState { tune, felt });
         b.rouse();
         true
+    }
+
+    /// Every boat meets things all across its bow and its stern. A body's own places are spread over all of it, some 5
+    /// cells apart, and a pile 3 cells thick went in between them.
+    pub(in crate::bodies) fn feel_bows(&mut self) {
+        for b in &mut self.list {
+            let Some(live) = b.live.as_mut() else { continue };
+            let along = if FRONTS[live.front as usize][0] != 0.0 { 0 } else { 2 };
+            let Archetype::Boat(boat) = &mut live.archetype else { continue };
+            if boat.felt.is_some() && boat.felt == b.points.last().copied() {
+                continue;
+            }
+            let size = b.size.map(|v| v as f32);
+            let across = 2 - along;
+            let steps = (size[across] / FEELS).ceil().max(1.0) as usize;
+            for end in [0.0, size[along]] {
+                for row in 1..=ROWS {
+                    for k in 0..=steps {
+                        let mut p = [0.0, size[1] * row as f32 / (ROWS + 1) as f32, 0.0];
+                        p[along] = end;
+                        p[across] = size[across] * k as f32 / steps as f32;
+                        b.points.push(sub(p, b.com));
+                    }
+                }
+            }
+            boat.felt = b.points.last().copied();
+        }
     }
 }
 

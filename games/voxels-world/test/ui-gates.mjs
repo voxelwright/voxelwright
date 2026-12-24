@@ -16,7 +16,7 @@ import { FINISHES, hexToHsl, hslToHex, normalizeHex, paintPickerCss, paintPicker
 import { GARAGE_STYLE } from '../places/sf/garage-ui.ts'
 import { PODIUM_STYLE } from '../../../engine/page/podium-ui.ts'
 import { handleWheelKey } from '../../../engine/page/play-hud.ts'
-import { ARSENAL, EARNED, EXPERIMENTAL, EXPERIMENTAL_TOOLS, FISTS_BAY, GOLDEN_RPG, NONE, offered, wheelPages } from '../../../engine/page/weapon-roster.ts'
+import { ARSENAL, DIGGING, EARNED, EXPERIMENTAL, EXPERIMENTAL_TOOLS, FISTS_BAY, GOLDEN_RPG, NONE, offered, wheelPages } from '../../../engine/page/weapon-roster.ts'
 import { WHEEL_TIME_SCALE, wheelTimeScale } from '../../../engine/page/radial.ts'
 import { generalStreet, gpsHeaderView, nextTurn, TURN_CALL_M, turnDistance } from '../../../engine/page/hud-shell.ts'
 import { here } from '../../../engine/test/kit.mjs'
@@ -949,12 +949,12 @@ check('top-centre slot:event banner contract: two tones, progress or draining ti
 // ── 7. UI v1 on-foot HUD and weapon wheel (#1329, #1330) ──
 console.log('\n7. UI v1 on-foot HUD (#1329) and the eight-slot weapon wheel (#1330)')
 
-const ROSTER = ['6.7 Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP', 'Lightsaber', 'Rocket', 'Laser', 'Charge', 'Big charge', 'Fireball', 'Cleave', 'Torch', GOLDEN_RPG]
+const ROSTER = ['6.7 Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP', 'Lightsaber', 'Rocket', 'Laser', 'Charge', 'Big charge', 'Fireball', 'Cleave', 'Torch', GOLDEN_RPG, 'Drill']
 check('every tool the realm lists has a bay of its own, and the arsenal\'s are all real (#2407)', () => {
   const source = read('../games/voxels-world/places/sf/main/tools-api.ts')
   const tools = [...source.slice(source.indexOf('const tools: ToolEntry[] = [')).split('\n  ]')[0].matchAll(/\{ name: (?:'([^']+)'|GOLDEN_RPG)/g)].map((m) => m[1] ?? GOLDEN_RPG)
   assert.deepEqual(tools, ROSTER)
-  assert.deepEqual(tools.filter((t) => !ARSENAL.includes(t) && !EXPERIMENTAL.includes(t) && !EARNED.has(t)), [])
+  assert.deepEqual(tools.filter((t) => !ARSENAL.includes(t) && !EXPERIMENTAL.includes(t) && !DIGGING.includes(t) && !EARNED.has(t)), [])
   assert.deepEqual(ARSENAL.filter((t) => t !== 'Fists' && !tools.includes(t)), [])
 })
 const wheelNames = (pages, tools) => pages.map((p) => p.map((t) => (t === NONE ? '' : t === -1 ? 'Fists' : tools[t])))
@@ -964,11 +964,11 @@ check('the wheel opens on the finished arsenal, one weapon to a bay, and nothing
   assert.equal(pages[0][FISTS_BAY], -1, 'fists are the holster, tool -1')
   assert.equal(ARSENAL.some((n) => EXPERIMENTAL_TOOLS.has(n)), false)
 })
-check('with Experimental on, a second page holds the rest, every tool in one bay, and the arsenal does not move (#2407)', () => {
+check('with Experimental on, a second page holds the rest and the drill has a third, every tool in one bay, and the arsenal does not move (#2407)', () => {
   const all = [...ROSTER.filter((n) => !EARNED.has(n)), 'Wand'], pages = wheelPages(all, () => true)
-  assert.deepEqual(wheelNames(pages, all), [[...ARSENAL], [...EXPERIMENTAL]])
+  assert.deepEqual(wheelNames(pages, all), [[...ARSENAL], [...EXPERIMENTAL], ['Drill', '', '', '', 'Fists', '', '', '']])
   assert.deepEqual(pages.flat().filter((t) => t >= 0).sort((a, b) => a - b), all.map((_, i) => i), 'every tool sits in exactly one bay')
-  assert.deepEqual([...EXPERIMENTAL_TOOLS].filter((n) => !EXPERIMENTAL.includes(n)), [])
+  assert.deepEqual([...EXPERIMENTAL_TOOLS].filter((n) => !EXPERIMENTAL.includes(n) && !DIGGING.includes(n)), [])
 })
 check('a tool no page names still gets a bay, and one not allowed leaves its bay empty (#2407)', () => {
   const pages = wheelPages([...ROSTER, 'Something new'], (n) => offered(n, false, () => false))
