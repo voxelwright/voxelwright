@@ -1,7 +1,11 @@
 // The shade pass WGSL, split from march-shade.ts (#1603). `shadeCode` joins the chunks back into one module.
 /** Track C inputs read at full resolution (#1603): GTAO, the half-res GI/ReSTIR targets and split reflections, each upsampled with depth- and normal-aware bilateral weights. Every caller sits behind an `override` (USE_GTAO, USE_GI, USE_RESTIR, SPLIT_REFL). */
 export function shadeTrackCWgsl(): string {
-  return /* wgsl */ `fn pow6(x: f32) -> f32 {
+  return /* wgsl */ `// S3 (#2646): the half-size weights are solved once, before the AO, and GTAO is read with them wherever GI or ReSTIR
+// wants them too. False is GTAO with weights of its own (scripts/frame-ledger.mjs --paired wgsl:SHARED_UPSAMPLE=false).
+const SHARED_UPSAMPLE: bool = true;
+
+fn pow6(x: f32) -> f32 {
   let x2 = x * x;
   return x2 * x2 * x2;
 }
@@ -115,6 +119,23 @@ fn computeHalfBilateral(px: vec2i, n: vec3f, linearZ: f32, v0Center: vec4u, gtao
   return HalfBilateral(b0, b1, outW);
 }
 
+// Whether GTAO's texels are the very ones the half-size surfaces have (both texel k at full-size pixel 2k). The sizes
+// are compared, not gtaoInfo.z alone: AO of any other size keeps sampleGtaoWithPlanes and its own coordinates.
+fn gtaoOnHalfGrid() -> bool {
+  return shadeExtra.gtaoInfo.z > 0.5 && all(vec2i(shadeExtra.gtaoInfo.xy) == vec2i(shadeExtra.moonshotInfo.xy));
+}
+
+// GTAO with weights already solved: four loads, no exponentials. Only where gtaoOnHalfGrid.
+fn sampleGtaoShared(hb: HalfBilateral) -> f32 {
+  let four = vec4f(
+    textureLoad(gtaoTex, hb.b0, 0).r,
+    textureLoad(gtaoTex, vec2i(hb.b1.x, hb.b0.y), 0).r,
+    textureLoad(gtaoTex, vec2i(hb.b0.x, hb.b1.y), 0).r,
+    textureLoad(gtaoTex, hb.b1, 0).r,
+  );
+  return clamp(dot(four, hb.w), 0.0, 1.0);
+}
+
 fn sampleHalfWithWeights(tex: texture_2d<f32>, hb: HalfBilateral) -> vec4f {
   let v00 = textureLoad(tex, hb.b0, 0);
   let v10 = textureLoad(tex, vec2i(hb.b1.x, hb.b0.y), 0);
@@ -151,6 +172,7 @@ fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32, 
 }
 
 // 4-tap depth + visSurfTag voxel plane-ID bilateral upsample from compacted half-res reflTex (#601).
+// It never takes a HalfBilateral: its taps sit on the frame's Bayer subpixel, so its texels and fractions are its own.
 fn reflBayerOff(phase: u32) -> vec2i {
   let k = phase & 3u;
   if (k == 0u) { return vec2i(0, 0); }
