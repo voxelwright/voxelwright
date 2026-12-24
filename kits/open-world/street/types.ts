@@ -202,6 +202,8 @@ export const AHEAD_QUEUE = 3
 export const AHEAD_QUEUE_S = 5
 /** How long the first cars wait for the map's squares about the player (ms): past it they come with what is there. */
 export const FILL_WAIT_MS = 4000
+/** An eye this far over the player's feet is still coming down to them: where it looks says nothing of their street. */
+export const LANDING_OVER = 100
 export const CYCLE = 60
 export const GREEN = 26
 export const AMBER = 3

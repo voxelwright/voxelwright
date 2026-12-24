@@ -9,7 +9,9 @@
 //   4. the count of cars stays what it was, and no body goes into another;
 //   5. there is room to steer between them: a car is put no nearer than 24 m to the next in its lane, one way only on a one-way
 //      street, and the first cars leave the 30 m before the player clear;
-//   6. a one-way street that leads away from the player does not run empty: those who drive it come by them from behind.
+//   6. a one-way street that leads away from the player does not run empty: those who drive it come by them from behind;
+//   7. all of it holds for a player who comes down from over the city, as a visit begins: the eye swings in from high up, looking
+//      across their street until it is down, and the first cars came while it was still up there, on no street of theirs.
 //
 //   node kits/test/traffic-ahead.mjs
 import { boxGap, street } from '../open-world/street/index.ts'
@@ -65,7 +67,7 @@ const model = (id, long, wide = 19) => {
 const MODELS = { saloon: model('saloon', 47), suv: model('suv', 49) }
 const STREET_Z = Z0 - 1000
 
-async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = [1, 0, 0], from = 2 * BLOCK }) {
+async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = [1, 0, 0], from = 2 * BLOCK, dive = false }) {
   const kept = { fetch: globalThis.fetch, Worker: globalThis.Worker, matchMedia: globalThis.matchMedia, document: globalThis.document, random: Math.random }
   let state = seed
   Math.random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
@@ -86,12 +88,13 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
     return name ? new Response(JSON.stringify(files[name])) : new Response('{}', { status: 404 })
   }
   let clock = 1000 + seed * 17
+  let body = null
   const view = { eye: [X0 + from, 60, STREET_Z + 10], forward: look, right: [-look[2], 0, look[0]], up: [0, 1, 0], tanHalf: 0.55 }
   try {
     const st = street({
       life: new URL('http://local/life/'), cars: new URL('http://local/cars/'),
       land: { ground_at: () => 40, feet_at: () => 41, world_kind: (x, y) => (y < 41 ? 6 : 0), top_at: () => 6 },
-      hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], cuts: [], bodies: () => [], feet: () => null,
+      hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], cuts: [], bodies: () => [], feet: () => body,
       pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
       alive: { things: [], riding: null, where: (t) => t.where, spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {} },
       hud: { cue: () => ({ remove() {} }), notice() {} }, input: { held: () => false, always: () => () => {}, push: () => () => {} },
@@ -100,9 +103,23 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
     const cars = () => st.snapshot(view.eye[0], view.eye[2], 3400).filter((c) => c.kind === 'traffic')
     const wait = async (n) => { for (let i = 0; i < n; i++) { step(0.016); await new Promise((r) => setTimeout(r, 4)) } }
     // The first square is in and drawn for a while before the one with the player's street is.
+    const down = view.eye
+    // As a visit begins (engine/page/entry.ts): over the city, down to 285 m over the player, then a swing of 1.2 s into them that
+    // turns to their look only at its end. The body is set down as the swing begins.
+    const eyeAt = (x, y, z, turn) => {
+      view.eye = [x, y, z]
+      view.forward = [look[0] * Math.cos(turn) - look[2] * Math.sin(turn), 0, look[2] * Math.cos(turn) + look[0] * Math.sin(turn)]
+      view.right = [-view.forward[2], 0, view.forward[0]]
+    }
+    if (dive) eyeAt(down[0] - 4000, 49000, down[2] - 3500, 0.9)
     await wait(40)
     letLast()
     await wait(60)
+    if (dive) {
+      for (let k = 1; k <= 60; k++) { const u = k / 60; eyeAt(down[0] - 4000 + 3700 * u, 49000 + (2900 - 49000) * u, down[2] - 3500 + 3300 * u, 0.9); step(0.016) }
+      body = [down[0], 41, down[2]]
+      for (let k = 1; k <= 72; k++) { const u = k / 72, e = 1 - (1 - u) ** 2; eyeAt(down[0] - 300 * (1 - e), 2900 + (60 - 2900) * e, down[2] - 200 * (1 - e), 0.9 * (1 - Math.max(0, (u - 0.72) / 0.28))); step(0.016) }
+    }
     const onStreet = (c) => Math.abs(c.z - STREET_Z) < 60 && Math.abs(Math.cos(c.heading)) > 0.9
     const aheadOf = (c) => (c.x - view.eye[0]) * Math.sign(look[0] || 1)
     const count = () => cars().filter((c) => onStreet(c) && aheadOf(c) > 0 && aheadOf(c) < CAR_DRAWN)
@@ -142,12 +159,14 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
   }
 }
 
+// (One way, half of the eight are still behind the player on arrival, to come by them: three ahead are enough to see and to pass.)
 // Eight cars at the most are kept over the 315 m before a driving player (`AHEAD_MOST`): about four of them within the 160 m drawn.
-for (const [name, opts] of [['on foot, a two-way street', { speed: 0 }], ['on foot, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40 }], ['at 15 m/s, a two-way street', { speed: 150 }], ['at 15 m/s, a one-way street', { speed: 150, oneWay: true, least: 3 }]]) {
+for (const [name, opts] of [['on foot, a two-way street', { speed: 0 }], ['on foot, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40 }], ['at 15 m/s, a two-way street', { speed: 150 }], ['at 15 m/s, a one-way street', { speed: 150, oneWay: true, least: 3 }], ['down from over the city, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40, dive: true }], ['down from over the city, a two-way street', { speed: 0, dive: true }]]) {
   console.log(name)
+  // (The first cars are drawn from the street's own numbers, the same each time: a seed moves the player too.)
   for (const seed of [1, 2, 3]) {
-    const o = await ride({ seed, ...opts }), say = `seed ${seed}:`
-    check(o.arrived >= 4, `${say} the player arrives on a street with cars on it (${o.arrived})`)
+    const o = await ride({ seed, from: 2 * BLOCK + (seed - 1) * 270, ...opts }), say = `seed ${seed}:`
+    check(o.arrived >= (opts.oneWay ? 3 : 4), `${say} the player arrives on a street with cars on it (${o.arrived})`)
     check(o.mean >= (opts.least ?? 4) && o.least >= 1, `${say} it stays so (${o.mean.toFixed(1)} on the mean, ${o.least} at the least)`)
     check(o.movingMean >= o.mean * 0.5, `${say} most of them move (${o.movingMean.toFixed(1)})`)
     check(o.popped === 0, `${say} none comes into being in view (${o.popped})`)
