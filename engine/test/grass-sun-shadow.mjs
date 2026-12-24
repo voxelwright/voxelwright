@@ -6,6 +6,7 @@
 //      still darkens the left half of the lawn instead of falling outside the sun-map window and turning sunlit.
 //   3. Mid-tile offset at x mod 512 = 158 (12.8 m between anchors, still inside level 0's reach): a sunlit lawn
 //      with shadow 12.8 m east stays bright instead of sampling the shadow 12.8 m away.
+//   4. At night (#2591) the lawn takes the town's light, as the ground does: a tuft on a lit pavement was a black hole.
 //
 //   node engine/test/grass-sun-shadow.mjs
 import { start } from './kit.mjs'
@@ -74,6 +75,7 @@ try {
 
     const gBlock = new ArrayBuffer(GLOBALS_BYTES)
     const gf = new Float32Array(gBlock), gu = new Uint32Array(gBlock)
+    let day = 1
     const uploadGlobals = (view) => {
       gf.fill(0)
       const anchorX = Math.floor(view.eye[0] / 64) * 64
@@ -85,7 +87,7 @@ try {
       gf.set(view.forward, 12)
       gu[15] = 1 // g.levels = 1
       gf.set([0, 1, 0], 16) // overhead sun
-      gf[26] = 1 // day
+      gf[26] = day
       gf.set([1, 0, 0], 28) // sunU = +x
       gf[31] = 1000 // sunFar
       gf.set([0, 0, 1], 32) // sunV = +z
@@ -96,8 +98,8 @@ try {
       gf.set([anchorX, anchorZ], sunAt)
       for (let i = 0; i < 8; i++) gu[sunAt + 4 + i] = 0xffffffff
       const lightAt = 36 + MAX_LEVELS * 32
-      gf.set([1.4, 1.3, 1.1, 1], lightAt) // lightSun
-      gf.set([0.12, 0.16, 0.24, 1], lightAt + 4) // lightFill
+      gf.set([1.4 * day, 1.3 * day, 1.1 * day, 1], lightAt) // lightSun
+      gf.set([0.12, 0.16, 0.24, 1].map((v, i) => (i < 3 ? v * Math.max(day, 0.05) : v)), lightAt + 4) // lightFill
       device.queue.writeBuffer(globalsBuf, 0, gBlock)
     }
 
@@ -157,8 +159,11 @@ try {
     const midClean = await measure(158, () => false)
     const midSunlit = await measure(158, (wx) => wx >= 240 && wx <= 350)
 
+    day = 0
+    const night = await measure(158, () => false)
+
     colorTex.destroy(); depthTex.destroy(); sunTex.destroy(); globalsBuf.destroy(); readBuf.destroy()
-    return { refEdge, farEdge, midClean, midSunlit }
+    return { refEdge, farEdge, midClean, midSunlit, night }
   })
 
   const refRatio = r.refEdge.right / Math.max(r.refEdge.left, 1e-6)
@@ -176,6 +181,10 @@ try {
   check(
     r.midSunlit.midN > 200 && midRatio > 0.95,
     `12.8 m offset (x mod 512 = 158): sunlit center lawn stays bright despite shadow 12.8 m east (${r.midSunlit.mid.toFixed(4)} vs unshadowed ${r.midClean.mid.toFixed(4)}, ratio ${midRatio.toFixed(2)}x)`,
+  )
+  check(
+    r.night.midN > 200 && r.night.mid >= 0.02 && r.night.mid <= 0.12,
+    `a lawn at night takes the town's light (${r.night.mid.toFixed(4)}, 0.02 to 0.12)`,
   )
 } catch (err) {
   check(false, `the check could not run: ${err.message}`)

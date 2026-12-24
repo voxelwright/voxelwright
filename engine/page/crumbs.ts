@@ -420,8 +420,8 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
     }
   }
   // A bit that flies past the lens would fill a hand's breadth of the picture as a flat sheet (#2591): it dwindles over the
-  // last two metres before the eye. (Sparks and embers are light, and small: they stay.)
-  let near = select(smoothstep(4.0, 22.0, length(at.xyz - u.eye)), 1.0, isEmissive);
+  // last four metres before the eye. (Sparks and embers are light, and small: they stay.)
+  let near = select(smoothstep(6.0, 40.0, length(at.xyz - u.eye)), 1.0, isEmissive);
   let world = at.xyz + p * (at.w * near) - u.eye;
   let d = dot(world, u.forward);
   let clip = vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, NEAR, d);

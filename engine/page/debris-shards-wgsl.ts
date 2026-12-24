@@ -513,8 +513,8 @@ fn vs_shard(
   let fadeDur = max(fadeTenths, 0.8);
   let rem = max(life - age, 0.0);
   let fade = clamp(rem / fadeDur, 0.0, 1.0);
-  // (A shard that flies past the lens dwindles over the last two metres, as crumbs.ts's bits do, instead of a pale sheet across the picture.)
-  let scale = baseScale * (0.35 + 0.65 * fade) * smoothstep(4.0, 22.0, length(s.posAge.xyz - u.eyeDt.xyz));
+  // (A shard that flies past the lens dwindles over the last four metres, as crumbs.ts's bits do, instead of a pale sheet across the picture.)
+  let scale = baseScale * (0.35 + 0.65 * fade) * smoothstep(6.0, 40.0, length(s.posAge.xyz - u.eyeDt.xyz));
 
   let mv = shardMeshes[meshId * 60u + vid];
   let localP = shardQuatRotate(s.quat, mv.pos.xyz * scale);
@@ -561,7 +561,8 @@ fn vs_shard(
 
   // Per-shard diffuse + L2 sky SH irradiance + crisp HDR sun glints on glossy/glass/metal facets.
   let skyIrr = evalShardSkySh(nW);
-  let diffTint = albedo * (1.0 - metallic * 0.85);
+  // Clear glass has almost no colour of its own: what is seen of it is the glint and the sky on it. Lit as paint it was white card.
+  let diffTint = albedo * ((1.0 - metallic * 0.85) * select(1.0, 0.25, translucent));
   let sunRad = u.sunLightCol.rgb * (0.15 + 0.85 * day);
   let directDiff = diffTint * sunRad * (ndl * shadow * 0.34);
   let ambient = diffTint * skyIrr * (0.42 + 0.25 * (nW.y * 0.5 + 0.5));
@@ -577,7 +578,7 @@ fn vs_shard(
 
   out.litColor = directDiff + ambient + sunGlint + skyRefl + emitCol;
 
-  let alpha = fade * select(1.0, 0.72, translucent);
+  let alpha = fade * select(1.0, 0.55, translucent);
   // Continuous TAA reactive weight: high for fast/spinning/glinting shards, low for quiet resting rubble.
   let spd = length(s.velLife.xyz);
   let speedNorm = clamp(spd / 45.0, 0.0, 1.0);

@@ -625,11 +625,11 @@ export async function createDebrisShards(
             : mClass === 15 ? SHARD_MESH_EMBER
             : SHARD_MESH_CONCRETE
         }
-        scaleBase = meshId === SHARD_MESH_GLASS ? 0.65 : meshId === SHARD_MESH_WOOD ? 0.95 : 0.85
+        scaleBase = meshId === SHARD_MESH_WOOD ? 0.95 : 0.85
       } else if (baseFromKind && mat === 'mixed' && u3 >= 0.25) {
         attr = baseFromKind.attr
         meshId = opts.meshId ?? baseFromKind.meshId
-        scaleBase = meshId === SHARD_MESH_GLASS ? 0.68 : 0.88
+        scaleBase = 0.88
       } else {
         let pick = mat
         if (mat === 'mixed') {
@@ -643,7 +643,6 @@ export async function createDebrisShards(
         const shade = 0.82 + 0.30 * u0
         if (pick === 'glass') {
           meshId = opts.meshId ?? SHARD_MESH_GLASS
-          scaleBase = 0.66
           attr = packShardSurfaceAttr(0.72 * shade, 0.86 * shade, 0.94 * shade, 11, 0.06, 0.14, 0.0, true, true)
         } else if (pick === 'metal') {
           meshId = opts.meshId ?? SHARD_MESH_STEEL
@@ -670,7 +669,8 @@ export async function createDebrisShards(
 
       const spd = baseSpeed * (0.42 + 1.05 * u2)
       const life = minLife + (maxLife - minLife) * u1
-      const scale = (scaleBase + 0.65 * u2) * sizeMul
+      // Glass breaks small: 3 to 11 cm across. As large as a brick's pieces, a car's window came apart in pale plates (#2591).
+      const scale = (meshId === SHARD_MESH_GLASS ? 0.16 + 0.4 * u2 * u2 : scaleBase + 0.65 * u2) * sizeMul
       const ox = (u0 - 0.5) * 26.0
       const oy = (u1 - 0.5) * 26.0
       const oz = (u2 - 0.5) * 26.0

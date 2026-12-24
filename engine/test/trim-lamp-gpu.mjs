@@ -1,7 +1,7 @@
 // A black panel under a lamp (#2591). The player's car stands on a wet street with a car behind it: its black tail panel lay
 // in one wide highlight from side to side and read as grey plastic with a torn black edge.
 // The lamps' own shading (page/lights.ts) over a plate the size of that panel, lit by a head lamp behind the camera:
-//   - satin black stays black over most of its width, with a soft glow at most where the lamp mirrors (a third of the light a red panel has, before, over all of it);
+//   - satin black stays black over its whole width, even where the lamp mirrors: a sheen at most;
 //   - glossy black keeps its glint, bright and small; red and white paint are lit as paint.
 //
 //   node test/trim-lamp-gpu.mjs   (needs a GPU turn; about 8 s)
@@ -54,7 +54,7 @@ ${localLightsEval()}
   })
   const say = (o) => `middle ${o.mid}, nine tenths under ${o.most}, brightest ${o.top}`
   check(!seen.error && seen.count === 1, `the lamp lights the panel without a validation error${seen.error ? `: ${seen.error}` : ''}`)
-  check(seen.satin.mid <= 0.03 && seen.satin.most <= 0.11, `satin black stays black under a lamp behind it (${say(seen.satin)})`)
+  check(seen.satin.mid <= 0.03 && seen.satin.most <= 0.06 && seen.satin.top <= 0.08, `satin black stays black under a lamp behind it (${say(seen.satin)})`)
   check(seen.gloss.top >= 0.25 && seen.gloss.mid <= 0.03, `glossy black keeps a small bright glint (${say(seen.gloss)})`)
   check(seen.red.mid >= 0.03 && seen.white.mid >= 0.12, `paint is lit as paint (red: ${say(seen.red)}; white: ${say(seen.white)})`)
 } catch (e) {

@@ -334,37 +334,35 @@ fn surfaceSkySH(n: vec3f) -> vec4f {
 // Opaque walls and their fitted detail must use the same aerial exposure,
 // distance and low-sun glare curve before the separate volumetric composite.
 export const SURFACE_AIR_WGSL = /* wgsl */ `
-// How far the air's table is asked, in km, for a face \`dist\` cells off. The table is a clean day's air: at the end of a
-// street, half a kilometre off, it took a twentieth of a wall's own contrast and a city stood as crisp as a model of one
-// (#2591). Over a town the air is thicker near the ground: two and a half times at first, and within a tenth of the
-// table's own past 12 km, so the hills across the bay stay.
-fn cityAirKm(dist: f32) -> f32 {
+// The air between the eye and a face \`dist\` cells off: rgb its light, a what is left of the face's own.
+// The table holds a clean day's air, and a street of houses stood as crisp at its end as at its start, like a model of one
+// (#2591). A town's air is thicker near the ground: a face half a kilometre off asks for two and a half, one at a kilometre
+// for four, and far out the extra ends, so the hills over the bay stay. What a town adds is haze, which scatters all colours
+// alike, so its light is greyer than the table's, or the end of a street turned sky blue.
+fn cityAirKm(km: f32) -> f32 { return km + 4.5 * (1.0 - exp(-1.2 * km)) * exp(-0.04 * km); }
+fn townAir(uv: vec2f, dist: f32) -> vec4f {
   let km = dist * 0.0001;
-  return km * (1.0 + 1.6 * exp(-0.25 * km));
+  let ap = sampleAerialPerspective(uv, cityAirKm(km));
+  var light = mix(ap.rgb, vec3f(dot(ap.rgb, vec3f(0.2126, 0.7152, 0.0722))), 0.65 * exp(-0.15 * km)) * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
+  light = light / (vec3f(1.0) + light * (0.45 + 1.35 * g.low));
+  return vec4f(light, clamp(ap.a, 0.0, 1.0));
 }
 fn surfaceAir(col: vec3f, airColour: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> vec3f {
   let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
   if (apBlend >= 0.999) {
-    let ap = sampleAerialPerspective(uv, cityAirKm(dist));
-    var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
-    apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
-    return col * clamp(ap.a, 0.0, 1.0) + apScatter;
+    let ap = townAir(uv, dist);
+    return col * ap.a + ap.rgb;
   }
   let hazed = mix(col, airColour, haze(rd, dist));
   if (apBlend <= 0.001) { return hazed; }
-  let ap = sampleAerialPerspective(uv, cityAirKm(dist));
-  var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
-  apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
-  let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
-  return mix(hazed, phys, apBlend);
+  let ap = townAir(uv, dist);
+  return mix(hazed, col * ap.a + ap.rgb, apBlend);
 }
 fn surfaceAirLazy(col: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> vec3f {
   let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
   if (apBlend >= 0.999) {
-    let ap = sampleAerialPerspective(uv, cityAirKm(dist));
-    var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
-    apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
-    return col * clamp(ap.a, 0.0, 1.0) + apScatter;
+    let ap = townAir(uv, dist);
+    return col * ap.a + ap.rgb;
   }
   return surfaceAir(col, hazeColour(rd), rd, dist, uv);
 }

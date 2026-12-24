@@ -388,11 +388,12 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
   }
   // A lacquered panel is a mirror to a lamp: on a flat plate the whole lobe lands at once and a car behind turned the
   // player's black tail panel white (#2591). Coated surfaces keep the glint and lose the flood.
-  ${opts.withWet ? 'if (clearcoat > 0.05) { specSum = specSum * 0.3 / (1.0 + 0.6 * max(specSum.r, max(specSum.g, specSum.b))); }' : `// Black trim is wide-lobed: the flood lay over the whole plate, grey beside its glossier black edge. It keeps what is
-  // as strong as a glint and gives up the rest by the square.
+  ${opts.withWet ? 'if (clearcoat > 0.05) { specSum = specSum * 0.3 / (1.0 + 0.6 * max(specSum.r, max(specSum.g, specSum.b))); }' : `// Black trim shows nothing but that flood, and went grey beside its glossier black edge. It gives up what is weaker than a
+  // glint by the square, and what is left is a glint on gloss black but on satin, whose lobe is as wide as the plate, a sheen.
   let glare = max(specSum.r, max(specSum.g, specSum.b));
   let trim = 1.0 - smoothstep(0.02, 0.15, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)));
-  specSum *= mix(select(1.0, 0.3 / (1.0 + 0.6 * glare), clearcoat > 0.05), 0.45 * glare / (9.0 + glare * glare), trim);`}
+  let satin = smoothstep(0.10, 0.22, rough) * (1.0 - smoothstep(0.70, 0.95, clearcoat));
+  specSum *= mix(select(1.0, 0.3 / (1.0 + 0.6 * glare), clearcoat > 0.05), mix(0.45, 0.05, satin) * glare / (9.0 + glare * glare), trim);`}
   return ll_compressLocalLightHdr(diffSum, specSum);
 }
 `

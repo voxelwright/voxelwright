@@ -484,6 +484,26 @@ A tile of a sun map is 4,096 rays that each go through everything up-sun of them
 - A texel whose tile is not drawn yet is read from the next coarser map that is. On an upright wall two or more levels coarser, the lookup (`sunProud` in `march/wgsl-lib.ts`) shades only what stands further off the wall's own plane than a coarse cell can: a reconstruction's coarse cells are filled when any part of them is, so they stand out past the fine wall and shaded it in streaks (#1867). Ledges and awnings thinner than that coarse cell cast nothing on their wall until the finer tile is drawn. `node engine/test/sun-walls.mjs` holds both, one level of map at a time.
 - `engine.sunRoom` reports the measured tile time and the last frame's count. `?suntiles=8` (or setting `engine.sunRoom.fixed`) draws a fixed number a frame, to measure what the share is worth.
 
+## A street in play
+
+What keeps a street from looking like a model of one, and which file owns each part (#2591). Each row has a check that fails without it.
+
+| What you see | Where | Check |
+|---|---|---|
+| Brick and block have courses, a lit edge and their own tone; the plaster between is quiet | `wall-surface.ts` | `test/style-c-walls.mjs` |
+| A wet road is grit between pools with a clean edge, and only the pools mirror well | `asphalt-look.ts` (`asphGrit`, `asphWetGain`; the shared part is `ASPHALT_WET_WGSL`, which every world compiles) | `test/asphalt-look.mjs` |
+| A neon blade lights the wall it hangs from. A fifth of that light has no colour, or a red wall would show nothing of a green tube | `sign-light.ts` (`HALO`) | `test/sign-light.mjs` |
+| A lit sign shows in the wet road as itself, blurred as wide as the road blurs a lamp | `lamp-reflections.ts` | `test/wet-sign.mjs` |
+| By day the shaded street is dark, not black, and the strongest paints are a little greyer | `march/wgsl-lib.ts` (`dayFill`, `dayPaint`) | `test/day-street.mjs` |
+| The end of a street sits back in the air. The air's table is asked for a longer way than the real one near the ground, and that haze is greyer than the sky | `march-shade-wgsl.ts` (`townAir`) | `test/city-air.mjs` |
+| Distant white towers keep their windows | `far.ts` (`FAR_WALL_WHITE`) | `test/day-street.mjs` |
+| The road is darker beside and under a car in shade. In the sun the car's own shadow does it | `under.ts` | `test/under-shade-gpu.mjs` |
+| Black trim stays black under a lamp and keeps only glints. Silver paint turns from light to dark with the panel | `lights.ts` (`trim`), `vehicle-pbr-paint.ts` (`paintSilver`) | `test/trim-lamp-gpu.mjs`, `test/vehicle-pbr-paint.mjs` |
+| Tyre smoke is thrown back and out from the wheel that spins, some of it thick and most of it thin | `puffs.ts` (`tireSmoke`), `kits/vehicles/living/tyre-throw.ts` | `test/tyre-smoke-gpu.mjs` |
+| Bits and glass that fly past the lens dwindle over the last two metres | `crumbs.ts`, `debris-shards-wgsl.ts` | `test/bits-near-gpu.mjs` |
+
+`test/day-street.mjs` reads real frames of Mission St at 12:30, 15:00 and 17:24, and needs a built city (`--dist`).
+
 ## Where a moving thing is drawn
 
 The mover (`engine/page/mover.ts`) is asked once a frame to move bodies on by the time the last frame took, and its answer is what the next frame draws. A body is therefore drawn where it was a frame ago. With every frame on time nobody can tell. A frame that comes late shows the body at half speed and then double speed, and an answer that arrives after the next frame has begun shows it standing still for a frame and then jumping: 0.9 m at 200 km/h, and the eye that rides a car jumps with it. In San Francisco the mover's steps are slower than in the town, so driving fast there showed the car standing or jumping in 2 to 5% of frames (#73).
@@ -1011,7 +1031,7 @@ Read `engine.graphics.resolution` for `pinned`, `pinnedReason` and the effective
 | `giFarLean` | The medium and coarse cascades re-traced 4 times less often again, with 4 gather rays (6 near) and 2 à-trous passes (3). |
 | `sunTilesHalfShare` | The sun's shadow tiles get half their share of a moving frame. |
 | `lightsBudget` | 48 clustered lights (512; further capped to 20 on `min`/`fastShade` via `LEAN.fastShadeClusterLights`, #941), up to 64 a cluster (matching `MAX_LIGHTS_PER_CLUSTER` so clusters never truncate the 48 staged lights at cell edges) and 8 in the fog (64), ranked by `lightImportance`: the staged score (priority over distance), times 0.55 or 0.25 for a light whose reach falls off the side of the view or behind it, and times 1.5 for one over the road ahead (in front and within about 25 m of the line of the look). The kept lights are staged in four importance bands (`orderByBands`), so nearby road lights stay ahead in the list. Within a band they stay in the order they were added, so a light keeps its index from frame to frame, as ReSTIR's history needs. |
-| `restirOff` | ReSTIR-DI off: the shading loops each cluster's capped lights itself. |
+| `restirOff` | ReSTIR-DI off: the shading loops each cluster's capped lights itself. In full daylight it is off without the step while 40 lights or fewer are lit (`lampsWantRestir`): one parked car's lamps cost 0.5 ms at noon for light nobody sees. |
 | `giOff` | Disable voxel GI and light the frame as on Med. |
 | `gtaoOff` | Skip the GTAO compute passes and bind the 1.0 fallback AO view without switching shade pipelines (#2114). |
 | `rcasOff` | Skip RCAS sharpening while preserving the chosen strength for recovery. Native remodulation still runs if required. |
