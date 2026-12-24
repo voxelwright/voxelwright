@@ -276,7 +276,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     let now = piece
     propKeys.set(piece, key)
     breakage.stand({ key, parts: [], at: [piece.pos[0], piece.pos[1], piece.pos[2]], yaw, broke: () => {}, rooted: { asset, left: born => {
-      const next = o.pieces.add(born, true)
+      const next = o.pieces.add(born) // (Not shared: no other is broken just so.)
       next.cell = now.cell
       next.pos = now.pos
       next.rot = now.rot
