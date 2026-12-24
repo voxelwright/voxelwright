@@ -5,6 +5,7 @@
 //
 //   node test/grass-refresh.mjs
 import { PATCH_TEXELS, REBUILD_ROWS, createGrass } from '../page/grass.ts'
+import { MOST_TOUCHED, touchGrass } from '../page/grass-touched.ts'
 
 // Object.assign, not `globalThis.X = …`: an assignment in a checked script would retype the page's WebGPU globals.
 const any = new Proxy({}, { get: () => 1 })
@@ -64,6 +65,27 @@ grass.scorch([3200, 100, 3200], 40, 1)
 const lit = grass.stats.scorchedTexels
 frames(grass, eye, 10)
 check(lit > 0 && grass.stats.scorchedTexels === lit, `a fire laid during a refresh survives its later rows (${grass.stats.scorchedTexels} of ${lit} texels)`)
+
+// A shopfront or a room laid beside the road (#1443): only the grass under it can have changed. It used to refresh the whole
+// patch, and driving down Clay with the fronts on it hardly stopped; and it put out every fire within 32 m.
+const state = { grassNeedsRefresh: false, grassTouched: [] }
+const shop = [3330, 90, 3330, 3392, 130, 3365]
+let laid = false
+const withShop = (x, z) => { const g = ground(x, z); return laid && x >= shop[0] && x < shop[3] && z >= shop[2] && z < shop[5] ? { ...g, kind: 0 } : g }
+frames(grass, eye, 10, { forceRefresh: true })
+grass.scorch([3200, 100, 3200], 40, 1)
+const before = grass.stats.grassTexels, alight = grass.stats.scorchedTexels
+laid = true
+touchGrass(state, shop)
+calls = 0
+grass.update(eye, withShop, { dt: 1 / 60, forceRefresh: state.grassNeedsRefresh, touched: state.grassTouched })
+const asked = calls, under = (62 / 5) * (35 / 5)
+check(asked > 0 && asked <= 200, `a shopfront laid asks about the texels over it alone (${asked}; a whole refresh is ${ALL})`)
+check(Math.abs(before - grass.stats.grassTexels - under) <= 15, `and the grass under it is gone (${before - grass.stats.grassTexels} texels; it covers about ${Math.round(under)})`)
+check(alight > 0 && grass.stats.scorchedTexels === alight, `and a fire further along the street stays (${grass.stats.scorchedTexels} of ${alight} texels)`)
+check(frames(grass, eye, 3).every((n) => n === 0), 'and nothing is asked after it')
+for (let i = 0; i <= MOST_TOUCHED; i++) touchGrass(state, shop)
+check(state.grassNeedsRefresh && state.grassTouched.length === 0, 'with no grass drawn the list does not grow: past its limit it is one whole refresh')
 
 // A jump over the whole patch (a teleport): no frame asks about more than the budget, the old place's grass is gone at once, and the new place fills in.
 const far = [3200 + 5000, 200, 3200]

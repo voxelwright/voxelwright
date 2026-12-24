@@ -3,7 +3,7 @@ import { overheadMasts, overheadWires, overheadWiresRevision } from '../../../..
 import { tieWires } from '../../../../../engine/page/wire-ties.ts'
 import type { WindFieldPass, WindVehicleInput } from '../../../../../engine/page/wind-field.ts'
 import { LAMP, POLE, STEEL_POLE } from '../../../../../engine/page/street-furniture.ts'
-import type { Grass } from '../../../../../engine/page/grass.ts'
+import type { CellBox, Grass } from '../../../../../engine/page/grass.ts'
 import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM, type GroundTrails } from '../../../../../engine/page/ground-trails.ts'
 import { patrolPulseMask } from '../../../../../engine/page/hero-constants.ts'
 import { HERO_ALL_PARTS } from '../../../../../engine/page/hero-limits.mjs'
@@ -463,10 +463,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     restirFrame: 0,
     restirDt: 0,
   }
-  const grassUpdateScratch: { dt: number; pushPos: readonly [number, number, number] | null; forceRefresh: boolean } = {
+  const grassUpdateScratch: { dt: number; pushPos: readonly [number, number, number] | null; forceRefresh: boolean; touched: readonly CellBox[] } = {
     dt: 0,
     pushPos: null,
     forceRefresh: false,
+    touched: [],
   }
   const heaven = skyFrame(shown)
   const skyInputScratch: SkyInput = {
@@ -546,6 +547,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     restirNeedsReset: true,
     restirFrame: 0,
     grassNeedsRefresh: false,
+    grassTouched: [],
     lastWireRev: -1,
     lastWireX: NaN,
     lastWireZ: NaN,
@@ -1177,8 +1179,10 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         grassUpdateScratch.dt = dt * worldRate
         grassUpdateScratch.pushPos = ph.me.feet?.at ?? null
         grassUpdateScratch.forceRefresh = state.grassNeedsRefresh
+        grassUpdateScratch.touched = state.grassTouched
         grass.update(v.eye, ph.groundSample, grassUpdateScratch)
         state.grassNeedsRefresh = false
+        state.grassTouched.length = 0
         grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
       }
       if (!off.has('carplay')) carplay.unit?.frame(now, seconds, v.eye)
