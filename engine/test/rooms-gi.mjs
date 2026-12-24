@@ -13,6 +13,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { arg, here, realmShot, shotBuffer, start, still } from './kit.mjs'
 import { lookFrom } from './rows.mjs'
+import { mirrorPage } from './lib/mirror.mjs'
 
 const out = arg('out', join(here, 'test/out/rooms-gi'))
 const tag = arg('tag', 'new')
@@ -51,9 +52,9 @@ const look = async (page, pose, name, box = FLOOR) => {
 }
 
 try {
-  const page = await city('fire=0&gi=1', { size: [1280, 720], dpr: 1 })
+  const page = await city('fire=0&gi=1', { size: [1280, 720], dpr: 1, beforeGoto: mirrorPage })
   // The engine facade mounts before the lighting controls arrive in the second stage of boot.
-  await page.waitForFunction(() => globalThis.engine?.gi, null, { timeout: 90000 })
+  await page.waitForFunction(() => { const e = globalThis.engine; return e?.gi && e.sunRoom && e.march }, null, { timeout: 90000 })
   await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over, #realm, #boards { display: none }' })
   // Draw up to 16 sun tiles per frame so each camera move settles within the test budget.
   await page.evaluate((on) => { const e = globalThis.engine; e.sunRoom.fixed = 16; e.hour = 13; e.rain = 0; e.march.fog = 0; e.scale = 1; e.gi.enabled = on; e.resting = false }, giOn)
