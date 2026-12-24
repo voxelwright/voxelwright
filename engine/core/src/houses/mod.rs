@@ -274,8 +274,8 @@ pub struct House {
     hi: [i32; 3],
     /// The surveyed outline it stands in for (`Site::key`).
     pub key: u64,
-    /// Its lot's lines along its streets, which its neighbours keep to as well.
-    pub street_lines: Vec<record::StreetLine>,
+    /// Its lot's four sides, which its neighbours keep to as well.
+    pub lot_lines: Option<[record::LotLine; 4]>,
     /// Where `(a, o) = (0, 0)` is in its landmark's metres.
     pub origin: [f32; 2],
     /// The lot, and how far out over the street the house has cleared what was surveyed there.

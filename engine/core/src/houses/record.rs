@@ -21,13 +21,15 @@ pub const LEFT: usize = 1;
 pub const RIGHT: usize = 2;
 pub const BACK: usize = 3;
 
-/// One side of a lot along a street: `long` from `from` along `way`, the lot on its `inward` side.
+/// One side of a lot: `long` from `from` along `way`, the lot on its `inward` side.
 #[derive(Clone, Copy, Debug)]
-pub struct StreetLine {
+pub struct LotLine {
     pub from: [f32; 2],
     pub way: [f32; 2],
     pub inward: [f32; 2],
     pub long: f32,
+    /// Whether it lies on a street, or against a neighbour.
+    pub street: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,16 +71,19 @@ impl Site {
         Self { streets, ground, ..self.clone() }
     }
 
-    /// The lines its lot has along its streets, in cells of the world.
-    pub fn street_lines(&self) -> Vec<StreetLine> {
+    /// The four sides of its lot in cells of the world, numbered as `FRONT` and the others are.
+    pub fn lot_lines(&self) -> [LotLine; 4] {
         let (s, c) = (self.turn as f32 * 1e-6).sin_cos();
         let (along, back) = ([c, s], [-s, c]);
-        let from = self.corner.map(|v| v as f32 * 0.1);
         let [wide, deep] = [self.width, self.depth].map(|v| f32::from(v) * 0.25);
-        let beyond = [from[0] + along[0] * wide, from[1] + along[1] * wide];
-        [(FRONT, StreetLine { from, way: along, inward: back, long: wide }), (LEFT, StreetLine { from, way: back, inward: along, long: deep }),
-            (RIGHT, StreetLine { from: beyond, way: back, inward: along.map(|v| -v), long: deep })]
-            .into_iter().filter(|(side, _)| self.on_street(*side)).map(|(_, line)| line).collect()
+        let at = |a: f32, o: f32| [0, 1].map(|i| self.corner[i] as f32 * 0.1 + along[i] * a + back[i] * o);
+        let line = |side: usize, from: [f32; 2], way: [f32; 2], inward: [f32; 2], long: f32| LotLine { from, way, inward, long, street: self.on_street(side) };
+        [
+            line(FRONT, at(0.0, 0.0), along, back, wide),
+            line(LEFT, at(0.0, 0.0), back, along, deep),
+            line(RIGHT, at(wide, 0.0), back, along.map(|v| -v), deep),
+            line(BACK, at(0.0, deep), along, back.map(|v| -v), wide),
+        ]
     }
 
     pub fn on_street(&self, side: usize) -> bool {

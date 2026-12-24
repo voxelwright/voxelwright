@@ -497,8 +497,9 @@ for (const { entry, bytes } of own) writeFileSync(join(out, 'bay', entry.file), 
 realm.bay.far = own.map((o) => o.entry)
 const tunnelsPack = tunnelsBin()
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
-// The city's architecture (#2580) rides behind the rules, so every core of a page and its server has the same.
-const architecture = process.argv.includes('--architecture') ? Buffer.concat([cityArchitecture(), cityHouses()]) : Buffer.alloc(0)
+// The city's architecture (#2580) rides behind the rules, so every core of a page and its server has the same. A build
+// with `--no-houses` leaves the buildings made whole out of it, to measure what those cost.
+const architecture = process.argv.includes('--architecture') ? Buffer.concat([cityArchitecture(), process.argv.includes('--no-houses') ? Buffer.alloc(0) : cityHouses()]) : Buffer.alloc(0)
 const rulesPack = Buffer.concat([placeRulesBin(manifest.levels[0].tiles), architecture])
 // Keep the original length for older cores. The new shell and server
 // request an immutable pack, even on a previously visited deployment.

@@ -9,7 +9,7 @@
 //! by edges of no length, which every reader already passes over.
 
 use super::*;
-use crate::houses::record::StreetLine;
+use crate::houses::record::LotLine;
 
 /// How far apart the planes of one front may lie: a deep bay with its cornice.
 const BAND: f32 = 16.0;
@@ -178,14 +178,19 @@ fn straighten(ring: &mut [[i32; 3]]) -> bool {
     }
 }
 
-/// How far over its lot line a neighbour of a whole building may stand to be drawn back to it, how near the end of that
-/// building's line it has to begin, and how far along the street it goes on, cells.
+/// How far over a lot's street line a survey may have the walls beside it, how near the lot those begin, and how far
+/// along the street they go, in cells.
 const OVER: f32 = 20.0;
 const BESIDE: f32 = 20.0;
 const ON: f32 = 600.0;
+/// A neighbour's side is the lot's own side though the survey has it this far off, or this far into the lot. Any further
+/// off is a light well.
+const SLOT: f32 = 12.0;
+const LAP: f32 = 25.0;
 
-/// Draws a neighbour's street walls back to the line of a lot beside it. Returns whether any moved.
-fn draw_back(verts: &mut [[i32; 3]], line: &StreetLine) -> bool {
+/// Moves a neighbour's walls to one line of a lot beside it: back to a street's, or up to the side they share. Returns
+/// whether any moved.
+fn draw_back(verts: &mut [[i32; 3]], line: &LotLine) -> bool {
     let at = |v: &[i32; 3]| {
         let d = sub([v[0] as f32, v[1] as f32], line.from);
         (dot(d, line.way), dot(d, line.inward))
@@ -194,7 +199,7 @@ fn draw_back(verts: &mut [[i32; 3]], line: &StreetLine) -> bool {
         let (t, off) = at(v);
         (-OVER..BESIDE).contains(&off) && (t.abs() < BESIDE || (t - line.long).abs() < BESIDE)
     };
-    if !verts.iter().any(beside) {
+    if line.street && !verts.iter().any(beside) {
         return false;
     }
     let (mut start, mut moved) = (0, false);
@@ -205,11 +210,18 @@ fn draw_back(verts: &mut [[i32; 3]], line: &StreetLine) -> bool {
         let ring = &mut verts[start..=end];
         start = end + 1;
         let n = ring.len();
+        let over = |v: &[i32; 3]| { let (t, off) = at(v); (-OVER..-1.0).contains(&off) && (-ON..line.long + ON).contains(&t) };
+        // (A corner is of the wall that begins there, and of the one that ends there. Where one of them is over the street,
+        // a blank return beside it goes too: left alone it would stand there by itself.)
+        let street = (0..n).any(|i| over(&ring[i]) && [i, (i + n - 1) % n].iter().any(|&k| ring[k][2] & 3 == 3));
         for i in 0..n {
             let (t, off) = at(&ring[i]);
-            // (A corner is of the wall that begins there, and of the one that ends there.)
-            let street = [i, (i + n - 1) % n].iter().any(|&k| ring[k][2] & 3 == 3);
-            if street && (-OVER..-1.0).contains(&off) && (-ON..line.long + ON).contains(&t) {
+            let moves = if line.street {
+                street && over(&ring[i])
+            } else {
+                off.abs() > 1.0 && (-SLOT..LAP).contains(&off) && (-BESIDE..line.long + BESIDE).contains(&t)
+            };
+            if moves {
                 ring[i][0] = (ring[i][0] as f32 - line.inward[0] * off).round() as i32;
                 ring[i][1] = (ring[i][1] as f32 - line.inward[1] * off).round() as i32;
                 moved = true;
@@ -220,10 +232,11 @@ fn draw_back(verts: &mut [[i32; 3]], line: &StreetLine) -> bool {
 }
 
 impl Pack {
-    /// The survey traced buildings with their cornices and bays, a metre and more over their lots. Beside a building that
-    /// stands on its true lot that shows as a blank wall over the pavement: its neighbours go back to the same line.
-    pub(super) fn line_up(&mut self, lines: &[StreetLine]) {
-        if lines.is_empty() {
+    /// The survey traced buildings with their cornices and bays, a metre and more over their lots, and the wall between two
+    /// of them to a metre. Beside a building that stands on its true lot that shows as a blank wall over the pavement and as
+    /// a slot between the two: its neighbours go back to the same line and up to the same side.
+    pub(super) fn line_up(&mut self, lots: &[[LotLine; 4]]) {
+        if lots.is_empty() {
             return;
         }
         for i in 0..self.buildings.len() {
@@ -233,10 +246,31 @@ impl Pack {
             }
             let own = b.first..b.first + b.count;
             let was = self.verts[own.clone()].to_vec();
-            if lines.iter().fold(false, |moved, line| draw_back(&mut self.verts[own.clone()], line) || moved) {
+            if lots.iter().flatten().fold(false, |moved, line| draw_back(&mut self.verts[own.clone()], line) || moved) {
+                // (Its bounds are its name to the rest of the city, so it stays in them.)
+                let (low, high) = (b.low, b.high);
+                for v in &mut self.verts[own] {
+                    (v[0], v[1]) = (v[0].clamp(low[0], high[0]), v[1].clamp(low[1], high[1]));
+                }
                 self.reshape(i, &was);
             }
         }
+    }
+
+    /// Takes away what the survey has of building `i`, that a whole one stands in for: the half-metre cells of it that are
+    /// neither on a whole building's lot nor another's. One of them left behind is a post as high as its roof.
+    pub(super) fn clear_outline(&mut self, i: usize, lots: &[[LotLine; 4]]) {
+        // (A cell on the lot's edge has a part outside it.)
+        let on_lot = |x: i32, z: i32| lots.iter().any(|lot| lot.iter().all(|l| dot(sub([x as f32 + 0.5, z as f32 + 0.5], l.from), l.inward) > 4.0));
+        let gone = &self.buildings[i];
+        let was = self.verts[gone.first..gone.first + gone.count].to_vec();
+        let near: Vec<&Building> = self.buildings.iter()
+            .filter(|b| b.stands() && (0..2).all(|a| b.low[a] < gone.high[a] + 8 && b.high[a] > gone.low[a] - 8))
+            .collect();
+        let left = self.cells_about(i).into_iter()
+            .filter(|&(_, [x, z])| within(&was, x, z) && !on_lot(x, z) && !near.iter().any(|b| self.point_inside(b, x, z)))
+            .map(|(cell, _)| cell).collect();
+        self.uncover(left, &was);
     }
 
     /// The lengths of a building's walls and the ground beside them, after its corners moved from `was`.
@@ -270,46 +304,67 @@ impl Pack {
         self.reshape(i, &was);
     }
 
-    /// The half-metre cells under a front that moved: roof and wall where the building grew, the pavement in front of it
-    /// where the building drew back.
-    fn settle(&mut self, i: usize, was: &[[i32; 3]]) {
-        let (step, tw) = (self.tstep, self.tw);
+    /// The half-metre cells about building `i`, each with its middle.
+    fn cells_about(&self, i: usize) -> Vec<([i32; 2], [i32; 2])> {
+        let (step, tw, b) = (self.tstep, self.tw, &self.buildings[i]);
         if step <= 0 || self.class.is_empty() {
-            return;
+            return Vec::new();
         }
+        let span = |a: usize, o: i32| [b.low[a] - 8, b.high[a] + 8].map(|v| (v - o).div_euclid(step).clamp(0, tw - 1));
+        let ([k0, k1], [j0, j1]) = (span(0, self.tx0), span(1, self.tz0));
+        (j0..=j1).flat_map(|j| (k0..=k1).map(move |k| [k, j]))
+            .map(|[k, j]| ([k, j], [self.tx0 + k * step + step / 2, self.tz0 + j * step + step / 2])).collect()
+    }
+
+    /// The half-metre cells under a wall that moved: roof where the building grew, as high as its roof beside them, and the
+    /// ground in front of it where the building drew back.
+    fn settle(&mut self, i: usize, was: &[[i32; 3]]) {
         let b = &self.buildings[i];
         let now = &self.verts[b.first..b.first + b.count];
-        let cell = |v: i32, o: i32| (v - o).div_euclid(step).clamp(0, tw - 1);
-        let middle = |k: i32, j: i32| [self.tx0 + k * step + step / 2, self.tz0 + j * step + step / 2];
-        let at = |k: i32, j: i32| (j * tw + k) as usize;
+        let eave = b.eave_med.clamp(-32767, 32767) as i16;
+        let cells = self.cells_about(i);
+        let (Some(&([k0, j0], _)), Some(&([k1, _], _))) = (cells.first(), cells.last()) else { return };
+        let row = k1 - k0 + 1;
+        let stood: Vec<bool> = cells.iter().map(|&(_, [x, z])| within(was, x, z)).collect();
         let (mut grown, mut left) = (Vec::new(), Vec::new());
-        for j in cell(b.low[1] - 8, self.tz0)..=cell(b.high[1] + 8, self.tz0) {
-            for k in cell(b.low[0] - 8, self.tx0)..=cell(b.high[0] + 8, self.tx0) {
-                let [x, z] = middle(k, j);
-                match (within(was, x, z), within(now, x, z)) {
-                    (false, true) => grown.push(at(k, j)),
-                    (true, false) => left.push((k, j)),
-                    _ => {}
+        for (&([k, j], [x, z]), &stood_here) in cells.iter().zip(&stood) {
+            match (stood_here, within(now, x, z)) {
+                (false, true) => {
+                    let mut beside: Vec<i16> = (-4..=4).flat_map(|dj| (-4..=4).map(move |dk| [k + dk, j + dj]))
+                        .filter(|&[k, j]| (k0..=k1).contains(&k) && stood.get(((j - j0) * row + k - k0) as usize) == Some(&true))
+                        .map(|[k, j]| self.top[(j * self.tw + k) as usize]).filter(|&top| top != NONE).collect();
+                    beside.sort_unstable();
+                    grown.push(((j * self.tw + k) as usize, beside.get(beside.len() / 2).copied().unwrap_or(eave)));
                 }
+                (true, false) => left.push([k, j]),
+                _ => {}
             }
         }
-        let eave = b.eave_med.clamp(-32767, 32767) as i16;
-        // The nearest ground that no building stood on, over the wall that moved.
-        let ground: Vec<(usize, usize)> = left.iter().filter_map(|&(k, j)| {
-            (1..=6i32).flat_map(|r| (-r..=r).flat_map(move |a| [[a, -r], [a, r], [-r, a], [r, a]]).map(move |d| (d[0] * d[0] + d[1] * d[1], d)))
-                .filter(|&(_, d)| (0..tw).contains(&(k + d[0])) && (0..tw).contains(&(j + d[1])))
-                .filter(|&(_, d)| self.class[at(k + d[0], j + d[1])] & BUILT == 0 && { let [x, z] = middle(k + d[0], j + d[1]); !within(was, x, z) })
-                .min_by_key(|e| e.0)
-                .map(|(_, d)| (at(k, j), at(k + d[0], j + d[1])))
+        self.uncover(left, was);
+        for (to, roof) in grown {
+            self.class[to] |= BUILT;
+            self.top[to] = roof;
+        }
+    }
+
+    /// Lays on cells that a building of the outline `was` stood on the nearest ground that no building does.
+    fn uncover(&mut self, left: Vec<[i32; 2]>, was: &[[i32; 3]]) {
+        let tw = self.tw;
+        let at = |[k, j]: [i32; 2]| (j * tw + k) as usize;
+        let middle = |[k, j]: [i32; 2]| [self.tx0 + k * self.tstep + self.tstep / 2, self.tz0 + j * self.tstep + self.tstep / 2];
+        let ground: Vec<(usize, Option<usize>)> = left.iter().map(|&[k, j]| {
+            let from = (1..=6i32).flat_map(|r| (-r..=r).flat_map(move |a| [[a, -r], [a, r], [-r, a], [r, a]])).map(|d| (d[0] * d[0] + d[1] * d[1], [k + d[0], j + d[1]]))
+                .filter(|(_, c)| c.iter().all(|v| (0..tw).contains(v)))
+                .filter(|&(_, c)| self.class[at(c)] & BUILT == 0 && { let [x, z] = middle(c); !within(was, x, z) })
+                .min_by_key(|e| e.0);
+            (at([k, j]), from.map(|(_, c)| at(c)))
         }).collect();
         for (to, from) in ground {
-            self.class[to] = self.class[from];
-            self.tint[to] = self.tint[from];
-            self.top[to] = self.top[from];
-        }
-        for to in grown {
-            self.class[to] |= BUILT;
-            self.top[to] = eave;
+            if let Some(from) = from {
+                (self.class[to], self.tint[to], self.top[to]) = (self.class[from], self.tint[from], self.top[from]);
+            } else {
+                (self.class[to], self.top[to]) = (YARD, NONE);
+            }
         }
     }
 }

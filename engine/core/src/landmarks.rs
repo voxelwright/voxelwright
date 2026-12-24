@@ -1970,7 +1970,7 @@ pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
             let (c, s) = (turn.cos(), turn.sin());
             house.origin = [dx * c + dz * s, dz * c - dx * s];
             house.key = site.key;
-            house.street_lines = site.street_lines();
+            house.lot_lines = Some(site.lot_lines());
             for fitting in house.hung(site) {
                 crate::fittings::register(fitting);
             }
@@ -1989,9 +1989,9 @@ pub(crate) fn built_over(key: u64) -> bool {
     REGISTRY.with(|r| r.borrow().packs.values().any(|p| p.house.as_ref().is_some_and(|h| h.key == key)))
 }
 
-/// The lines that every whole building's lot has along its streets (`houses::Site::street_lines`).
-pub(crate) fn street_lines() -> Vec<crate::houses::record::StreetLine> {
-    REGISTRY.with(|r| r.borrow().packs.values().filter_map(|p| p.house.as_ref()).flat_map(|h| h.street_lines.iter().copied()).collect())
+/// The four sides of every whole building's lot (`houses::Site::lot_lines`).
+pub(crate) fn lot_lines() -> Vec<[crate::houses::record::LotLine; 4]> {
+    REGISTRY.with(|r| r.borrow().packs.values().filter_map(|p| p.house.as_ref()?.lot_lines).collect())
 }
 
 /// How wide and deep a whole building's lot is, cells.

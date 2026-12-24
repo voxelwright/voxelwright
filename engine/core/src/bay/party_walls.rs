@@ -15,9 +15,9 @@ pub(super) fn cell(b: &Building, p: &Probe, up: i32, top: i32, size: i32) -> Kin
     let own = style_c_key(b);
     let roll = |i: i32, j: i32, salt: u32| hash(i, j, own ^ salt);
     let along = p.along as i32;
-    // What ran down from under the strip, in streaks of a few boards or bricks.
-    let run = roll(along >> 2, 0, 0x71) & 63;
-    if top - up < (run as i32 - 24).max(3) * size.max(1) {
+    // What ran down from under the strip: a hand's breadth nearly everywhere, and in one place of three a streak.
+    let run = (roll(along >> 1, 0, 0x71) & 63) as i32;
+    if top - up < if run < 44 { 3 + run % 3 } else { run - 38 } * size.max(1) {
         return kind(made, tone[1]);
     }
     // Repairs: about one place in ten, each of a size of its own.

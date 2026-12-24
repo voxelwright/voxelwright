@@ -956,12 +956,18 @@ pub fn load() -> i32 {
         pack.apply_no_shops(&rules);
         // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580),
         // and those beside it on the same line. (Fronts are made straight after that, so on that line.)
-        for b in &mut pack.buildings {
+        let mut gone = Vec::new();
+        for (i, b) in pack.buildings.iter_mut().enumerate() {
             if landmarks::built_over(architecture::key(b.low, b.high)) {
                 b.eave_med = i32::from(NONE);
+                gone.push(i);
             }
         }
-        pack.line_up(&landmarks::street_lines());
+        let lots = landmarks::lot_lines();
+        pack.line_up(&lots);
+        for i in gone {
+            pack.clear_outline(i, &lots);
+        }
         pack.apply_architecture(&st.architecture.borrow());
     });
     // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
