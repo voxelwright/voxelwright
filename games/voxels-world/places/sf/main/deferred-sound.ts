@@ -111,7 +111,7 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
             for (let i = 0; i < folk.length; i++) {
               const p = folk[i].at
               const dx = p[0] - at[0], dz = p[2] - at[2]
-              if (dx * dx + dz * dz <= 450 * 450) n++
+              if (dx * dx + dz * dz <= 220 * 220) n++
             }
             return n
           },
