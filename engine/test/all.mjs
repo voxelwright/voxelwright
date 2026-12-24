@@ -67,6 +67,7 @@ let checks = [
   ['race-tuner', 'node', ['test/race-tuner.mjs'], false, here, { noCore: true }],
   ['racing-core', 'node', ['test/racing-core.mjs'], false, here, { noCore: true }],
   ['lane-grid', 'node', ['../kits/test/lane-grid.mjs'], false, here, { noCore: true }],
+  ['solo-hurts', 'node', ['../kits/test/solo-hurts.mjs'], false],
   ['under-shade', 'node', ['test/under-shade.mjs'], false, here, { noCore: true }],
   ['audit-course', 'node', ['test/audit-course.mjs'], false, here, { noCore: true }],
   ['intro-route', 'node', ['../games/voxels-world/test/intro-route.mjs'], false, here],
