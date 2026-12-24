@@ -182,15 +182,40 @@ fn puddleCover(p: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
   return depth * smoothstep(0.04, 0.26, wet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
 }
 
-struct WetPuddle { localWet: f32, puddle: f32, rippleN: vec3f }
+fn canWet(stuff: u32, faceIdx: u32) -> bool {
+  return faceIdx == 3u && (stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u
+    || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u);
+}
 
-// Evaluates physically dry rain shadows, world-locked puddles, and animated concentric raindrop ripples on faceIdx == 3.
-fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, localWet: f32, wide: f32, retention: f32) -> WetPuddle {
-  var res = WetPuddle(0.0, 0.0, n);
-  let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
-  if (g.weather.y > 0.01 && n.y > 0.5 && canWet) {
-    if (localWet > 0.01) {
-      let puddle = puddleCover(p, stuff, retention, localWet);
+struct WetSample { localWet: f32, puddle: f32, rough: f32, night: f32, rippleN: vec3f }
+
+// Primary lighting already needed the film for the binder and lamps. Reuse it after the
+// final material normal and roughness are known, without another sky column.
+const WET_PRIMARY = 0u;
+const WET_TRACE = 1u;
+const WET_CLASSIFY = 2u;
+const WET_DENOISE = 3u;
+
+// Call after canWet. The road pair is vis1.yz (retention offset and surface metadata).
+fn surfaceWet(point: vec3f, n: vec3f, packed: u32, stuff: u32, road: vec2f, wide: f32,
+              baseRough: f32, mode: u32, primaryFilm: f32) -> WetSample {
+  let level = (packed >> 16u) & 15u;
+  let at = roadRayPoint(point, packed, road.y, ROAD_UNIT);
+  var localWet = primaryFilm;
+  if (mode != WET_PRIMARY) { localWet = surfaceWater(at, level, packed, mode == WET_TRACE).x; }
+
+  // Classification and denoising use open-street roughness, without ripple normals.
+  // Only the worklist tests whether enough rain reaches the surface to trace a ray.
+  let classifying = mode == WET_CLASSIFY || mode == WET_DENOISE;
+  var res = WetSample(0.0, 0.0, baseRough, 0.0, n);
+  if (localWet > 0.01 && (classifying || n.y > 0.5) && (mode != WET_CLASSIFY || rainWets(at, level, packed, localWet))) {
+    let p = select(at, point, classifying);
+    let retention = select(0.0, 1.0 + road.x, refinedRoad(packed, road.y));
+    let puddle = puddleCover(p, stuff, retention, localWet);
+    let night = asphWetStreet(packed, stuff, localWet, g.day);
+    let rough = asphWetRough(mix(mix(baseRough, 0.24, localWet), 0.045, puddle), night);
+    res = WetSample(localWet, puddle, rough, night, n);
+    if (!classifying) {
       var outN = n;
       let microWet = (vec2f(noise2(p.xz * 0.23 + shadeExtra.patWet.xy), noise2(p.zx * 0.29 + shadeExtra.patWet.zw)) - vec2f(0.5))
         * (0.024 * localWet * (1.0 - puddle * 0.85));
@@ -224,7 +249,7 @@ fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, localWet: f32, wid
         let ripGrad = (off0 / max(dist0, 1e-4)) * wave0 + (off1 / max(dist1, 1e-4)) * wave1 * 0.75;
         outN = vec3f(outN.x + ripGrad.x * 0.068 * ripFade, outN.y, outN.z + ripGrad.y * 0.068 * ripFade);
       }
-      res = WetPuddle(localWet, puddle, normalize(outN));
+      res.rippleN = normalize(outN);
     }
   }
   return res;
