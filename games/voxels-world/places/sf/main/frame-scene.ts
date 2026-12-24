@@ -1172,7 +1172,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       }
       if (waterRef && !podiumActive && !off.has('water')) waterRef.draw(encoder, to, v, airSeconds)
       // Far model emits static camera-reprojected velocity directly; portal, rubble, and sky-eggs write their own (2, 2) markers (#1181).
-      if (rubble && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v, undefined, sceneVelocity) }
+      if (rubble && !off.has('avbd') && rubble.count > 0) { rubble.stand(ph?.me.feet?.at ?? null); rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v, undefined, sceneVelocity) }
       // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
       // Skipped on `min` (`fastShade`) and phones (`#1594`) to save 400K blade vertices + a full target load/store pass.
       if (grass && ph && !phone && !activeFeatures.fastShade && !podiumActive && !off.has('grass')) {
