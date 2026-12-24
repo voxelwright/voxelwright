@@ -86,7 +86,7 @@ export interface PlayFeaturesDeps {
   readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'hero_line' | 'bay_bridge_y' | 'bay_street_faces_local' | 'bay_street_face_count'>
   readonly getInner: () => object
   readonly getMoverWorker: () => Worker | null
-  readonly world: Pick<World, 'done' | 'paged' | 'isBoxReady' | 'editCount' | 'submittedEditCount' | 'editsSince' | 'walkInCutSurvives' | 'retireWalkIns' | 'hasLiveEdit' | 'recoverWalkIn'>
+  readonly world: Pick<World, 'done' | 'paged' | 'isBoxReady' | 'editCount' | 'submittedEditCount' | 'editsSince' | 'retireWalkIns' | 'hasLiveEdit' | 'recoverWalkIn'>
   readonly mover: { readonly shopWindows: boolean; postMessage(ask: Ask): void }
   readonly getShadow: () => { postMessage(ask: unknown): void } | null
   readonly prepareLanding: (x: number, z: number, radius: number) => Promise<(() => void) | null>
@@ -209,10 +209,10 @@ export interface PlayFeaturesController {
 
 /** Settled rubble may still be buffered on desktop. Publish it before
  * reading the log, so recovery leaves every newly owned cell alone. */
-export function recoverShop({ put, world, mover }: Pick<PlayFeaturesDeps, 'put' | 'world' | 'mover'>,
-  edit: Edit, first?: number, covers?: number[]) {
+export function recoverShop({ put, world }: Pick<PlayFeaturesDeps, 'put' | 'world'>,
+  edit: Edit, first?: number, covers?: number[], front = false) {
   put()
-  return first === undefined && !mover.shopWindows ? edit : world.recoverWalkIn(edit, first ?? 0, covers, mover.shopWindows)
+  return first === undefined && !front ? edit : world.recoverWalkIn(edit, first ?? 0, covers, front)
 }
 
 // Keep the live handle. The street query borrows a pointer into the
@@ -369,7 +369,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     heistAllowed ? Promise.all([import('../features/heist.ts'), import('../../../../../engine/page/money.ts')]).catch((e: unknown) => { console.warn('the Marconi heist did not load:', e); return null }) : Promise.resolve(null),
     BAY_ON && !stageWorkbench ? import('../features/saved-seat.ts').then(async m => ({ feature: m.savedSeatFeature, at: await m.savedSeatAt() })) : Promise.resolve(null),
     BAY_ON && !stageWorkbench ? import('../features/jetpack-find.ts').then(async m => ({ feature: m.jetpackFindFeature, place: await m.jetpackCaseAt((sort, u, which) => core.hero_line(sort, u, which)) })).catch((e: unknown) => { console.warn('the jetpack\'s case did not load:', e); return null }) : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint, storefrontTheme }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod, adBoardsMod, heistMods, savedSeat, jetpackFind]) => {
+  ]).then(([{ createSocial }, { createPhone }, { storefrontBlueprint }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, streetPlay, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod, pursuitBreakersMod, adBoardsMod, heistMods, savedSeat, jetpackFind]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -417,9 +417,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     walkInSys = !far ? createWalkInManager({
       shopWindows: mover.shopWindows,
       changes: activeWorld(),
-      flushChanges: put,
       retire: seqs => activeWorld().retireWalkIns(seqs),
-      themeFor: storefrontTheme,
       device,
       format: sceneFormat,
       pieces: falling,
@@ -431,9 +429,10 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         const w = activeWorld()
         return !w.paged || w.isBoxReady(0, box)
       },
-      lay: (edit, first, covers) => {
-        const room = recoverShop(deps, edit, first, covers)
-        return room && commitCells({ ...room, walkInShell: true })
+      lay: (edit, first, covers, front) => {
+        const shell = recoverShop(deps, edit, first, covers, front)
+        // Only a front is ever let go again (`retire`). A room is in no group, so it stays as it does without the switch.
+        return shell && commitCells({ ...shell, walkInShell: true, ...(front ? {} : { walkInGroup: 0 }) })
       },
       shellRetained: laidStill,
       cut: layCells,
