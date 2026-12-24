@@ -453,6 +453,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     skipGtao: false,
     froxelFogActive: false,
     giActive: false,
+    giCarry: false,
     giReset: false,
     giSvgfReset: false,
     giForceFull: false,

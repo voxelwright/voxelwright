@@ -258,6 +258,7 @@ export interface MutableMarchExtra {
   skipGtao: boolean
   froxelFogActive: boolean
   giActive: boolean
+  giCarry: boolean
   giReset: boolean
   giSvgfReset: boolean
   giForceFull: boolean
