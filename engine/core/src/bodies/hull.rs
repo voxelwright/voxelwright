@@ -40,6 +40,9 @@ const CORNER_SHARE: f32 = 0.75;
 /// other faster than so many cells a second, are not a corner's catch but a hit nearly head on: met end to end.
 const HEAD_ON: f32 = 0.45;
 const HEAD_ON_FROM: f32 = 20.0;
+/// How much of the way back a corner's catch pushes, of what the line between the two round corners has (#2504). By all
+/// of it a car that caught a standing pickup by 20 cm left it 30 degrees aside, over the kerb and into a tree.
+const SLIDE: f32 = 0.2;
 
 pub(super) type CrushPlanes = ([Option<f32>; 3], [Option<f32>; 3]);
 
@@ -336,7 +339,8 @@ impl Boxed {
 }
 
 /// Two vehicles met corner to corner, seen from above (#2504): the way the first is pushed off the second, how far
-/// apart the two round corners are along it (under 0, how far they are into each other), and where between them.
+/// apart the two round corners are on the line between them (under 0, how far they are into each other), where between
+/// them, and that line's way. The push is that way turned towards the side of the one it comes at (`SLIDE`).
 ///
 /// By their boxes alone a car whose corner caught a parked one's by 10 cm met it square, end to end: at 55 mph it was
 /// left with 29, as a head-on hit leaves it, and was thrown 66 degrees round. A real corner is round and slides off.
@@ -346,7 +350,7 @@ impl Boxed {
 /// to end as they were, and so is a corner into a flat side. A metre's catch met by round corners threw the car round 50
 /// degrees where end to end it turned 4 to 31, and left it no faster. Nothing either for two that lean, or one over the
 /// other.
-fn corners(a: &Boxed, b: &Boxed, v: V) -> Option<(V, f32, V)> {
+fn corners(a: &Boxed, b: &Boxed, v: V) -> Option<(V, f32, V, V)> {
     let up = [0.0, 1.0, 0.0];
     let d = sub(a.mid, b.mid);
     let (tall_a, tall_b) = (a.reach(up), b.reach(up));
@@ -388,7 +392,18 @@ fn corners(a: &Boxed, b: &Boxed, v: V) -> Option<(V, f32, V)> {
     let sep = far - ra - rb;
     let high = ((a.mid[1] - tall_a).max(b.mid[1] - tall_b) + (a.mid[1] + tall_a).min(b.mid[1] + tall_b)) * 0.5;
     let at = add(pb, scale(n, rb + sep * 0.5));
-    Some((n, sep, [at[0], high, at[2]]))
+    let mut push = n;
+    if go > HEAD_ON_FROM && dot(n, v) < 0.0 {
+        let way = [v[0] / go, 0.0, v[2] / go];
+        let back = dot(n, way);
+        let side = sub(n, scale(way, back));
+        let wide = dot(side, side).sqrt();
+        if wide > 1e-3 {
+            let back = back * SLIDE;
+            push = add(scale(way, back), scale(side, (1.0 - back * back).sqrt() / wide));
+        }
+    }
+    Some((push, sep, [at[0], high, at[2]], n))
 }
 
 /// The way to push the first of two boxes to part them, and how far they are into each other along it. Nothing if
@@ -478,7 +493,7 @@ pub(super) fn meet(
     let (n, over) = part(&box_a, &box_b, false, sub(a.vel, b.vel))?;
     let corner = if *round { corners(&box_a, &box_b, sub(a.vel, b.vel)) } else { None };
     *round = corner.is_some();
-    if let Some((n, sep, at)) = corner {
+    if let Some((n, sep, at, _)) = corner {
         // Not yet touching, for all that their boxes are: `meet_speculative` sees them come.
         if sep > 0.0 {
             return None;
@@ -564,7 +579,7 @@ pub(super) fn meet_speculative(
     // Corners that do not come together in the step are a way the two stay apart, so nothing else of them meets in it.
     let (mut soon, mut moved) = (0.0f32, Boxed { ..ba });
     let mut tries = 0;
-    while let Some((n, sep, at)) = if *round { corners(&moved, &bb, v_rel) } else { None } {
+    while let Some((push, sep, at, n)) = if *round { corners(&moved, &bb, v_rel) } else { None } {
         let closing = -dot(v_rel, n);
         tries += 1;
         if tries > 6 || closing <= 1e-3 || soon + sep.max(0.0) / closing > h {
@@ -572,7 +587,7 @@ pub(super) fn meet_speculative(
         }
         soon += sep.max(0.0) / closing;
         if sep < 0.05 {
-            found.push((sub(at, scale(v_rel, soon)), sub(at, sub(b.pos, a.pos)), n, -closing * soon));
+            found.push((sub(at, scale(v_rel, soon)), sub(at, sub(b.pos, a.pos)), push, dot(v_rel, push) * soon));
             return Some((soon / h).clamp(0.0, 1.0));
         }
         moved.mid = add(ba.mid, scale(v_rel, soon));

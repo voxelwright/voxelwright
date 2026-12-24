@@ -755,6 +755,100 @@ fn a_clipped_corner_slides_off_and_a_square_hit_does_not() {
     }
 }
 
+/// The page's own cars, with the weights and turning it tells them (`engine/page/living/motor.ts`, `CURB`): the red Toro,
+/// and what stands parked. Returns the car and half its length and width.
+fn page_car(bodies: &mut Bodies, name: &str, low: [i32; 3]) -> (u32, f32, f32) {
+    let (size, motor, feet, tail, mass): ([usize; 3], [f32; 11], [[f32; 6]; 4], [f32; 2], f32) = match name {
+        "toro" => (
+            [45, 12, 21],
+            [0.0, 1.66, 190.0, 675.0, 0.56, 0.0, 0.0, 0.0, 0.0, 0.0, 380.0],
+            [[34.15, 3.11, 2.45, 5.1833, 1.0, 0.0], [34.15, 3.11, 18.55, 5.1833, 1.0, 0.0], [7.65, 3.29, 2.15, 5.4833, 0.0, 1.0], [7.65, 3.29, 18.85, 5.4833, 0.0, 1.0]],
+            [1.0, 0.05],
+            1590.0,
+        ),
+        "pickup" => (
+            [57, 19, 24],
+            [0.0, 1.25, 150.0, 500.0, 0.48, 0.0, 0.0, 0.0, 0.0, 0.0, 620.0],
+            [[46.893, 3.612, 3.634, 6.02, 1.0, 0.0], [46.893, 3.612, 20.366, 6.02, 1.0, 0.0], [11.568, 3.612, 3.634, 6.02, 0.0, 1.0], [11.568, 3.612, 20.366, 6.02, 0.0, 1.0]],
+            [0.3, 0.7],
+            3050.0,
+        ),
+        _ => (
+            [46, 14, 20],
+            [0.0, 1.52, 160.0, 580.0, 0.62, 0.0, 0.0, 0.0, 0.0, 0.0, 400.0],
+            [[34.8, 3.43, 2.085, 5.7167, 1.0, 0.0], [34.8, 3.43, 17.915, 5.7167, 1.0, 0.0], [10.3, 3.61, 2.1, 6.0167, 0.0, 1.0], [10.3, 3.61, 17.9, 6.0167, 0.0, 1.0]],
+            [0.95, 0.0],
+            1540.0,
+        ),
+    };
+    let mut cells = shell(size, kind(STEEL, OWN));
+    cells[..2 * size[0] * size[2]].fill(0);
+    let id = bodies.spawn(cells, size, low, false);
+    let numbers: Vec<f32> = motor.into_iter().chain(feet.into_iter().flatten()).chain(tail).collect();
+    assert!(bodies.motor(id, &numbers));
+    let mut spec = super::ballast::MassSpec { mass: Some(mass), ..Default::default() };
+    if name == "toro" {
+        (spec.front, spec.moments) = (Some(0.40), Some([0.0, 3800.0, 0.0]));
+    }
+    assert!(bodies.set_mass_spec(id, spec));
+    (id, size[0] as f32 * 0.5, size[2] as f32 * 0.5)
+}
+
+/// The red Toro on a wet street clips a parked car by 20 cm, straight on at 55 mph with the throttle held, and its driver
+/// steers back a quarter of a second late (#2504). It is still in its lane and still going a second later, off a pickup
+/// of twice its weight too, and the blow gave the two of them nothing. By the line between the round corners alone the
+/// pickup turned it 82 degrees and put it 6.2 m aside; end to end, as it was, it kept a fifth of its speed.
+#[test]
+fn a_small_clip_of_a_heavy_parked_car_leaves_the_toro_in_its_lane() {
+    for other in ["parked", "pickup"] {
+        for side in [1.0f32, -1.0] {
+            let mut bodies = Bodies::new();
+            let low = plain(&mut bodies);
+            bodies.set_env(Some(0.0), 1.0);
+            let (one, l1, w1) = page_car(&mut bodies, "toro", low);
+            let (two, l2, w2) = page_car(&mut bodies, other, [low[0] + 200, low[1], low[2] + 60]);
+            settle(&mut bodies, &[one, two]);
+            let (p, q) = (spot(&bodies, one), spot(&bodies, two));
+            assert!(bodies.place(one, p, [0.0, 0.0, 0.0, 1.0]));
+            assert!(bodies.place(two, [p[0] + 100.0 + l1 + l2, q[1], p[2] + side * (w1 + w2 - 2.0)], [0.0, 0.0, 0.0, 1.0]));
+            speed(&mut bodies, one, [246.0, 0.0, 0.0]);
+            let going = |bodies: &Bodies| -> f32 {
+                [one, two].iter().map(|&id| the(bodies, id)).map(|b| 0.5 * dot(b.vel, b.vel) / b.inv_mass + 0.5 * b.spin[1] * b.spin[1] / b.inv_inertia[1][1]).sum()
+            };
+            let (mut hit, mut was, mut before, mut most, mut lane) = (None, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for k in 0..240 {
+                let b = the(&bodies, one);
+                let front = turn(b.rot, [1.0, 0.0, 0.0]);
+                if hit.is_none() {
+                    (before, lane) = (b.vel[0].hypot(b.vel[2]), b.pos[2]);
+                }
+                let (yaw, aside, fast) = (front[2].atan2(front[0]), b.pos[2] - lane, b.vel[0].hypot(b.vel[2]));
+                let lead = yaw + 0.25 * 60.0 * (yaw - was) + (aside * 0.006).clamp(-0.2, 0.2);
+                was = yaw;
+                let since = hit.map_or(0, |h| k - h);
+                most = most.max(yaw.to_degrees().abs());
+                if since == 60 {
+                    eprintln!("{other} on side {side}: turned {most:.0}, {:.2} of its speed and {aside:.1} cells aside a second later", fast / before);
+                    assert!(most < 20.0, "{other} on side {side}: turned {most:.0} degrees");
+                    assert!(aside.abs() < 25.0, "{other} on side {side}: {aside:.1} cells aside a second later");
+                    assert!(fast > 0.8 * before, "{other} on side {side}: {:.2} of its speed a second later", fast / before);
+                    break;
+                }
+                let steer = if since > 15 && lead.abs() > 0.06 { -lead.signum() } else { 0.0 };
+                bodies.drive(one, 1.0, steer, 0.0, false, false);
+                bodies.out.clear();
+                let had = going(&bodies);
+                bodies.advance(1.0 / 60.0);
+                if hit.is_none() && living::tests::records(&bodies.out, STRUCK).iter().any(|s| s[0] == one || s[1] == one) {
+                    hit = Some(k);
+                    assert!(going(&bodies) < had, "{other} on side {side}: the blow gave the two of them speed");
+                }
+            }
+            assert!(hit.is_some(), "{other} on side {side}: the two never met");
+        }
+    }
+}
+
 /// Two cars that first met end to end meet so until they have been apart, and the next hit is a new one (#2504).
 #[test]
 fn a_hit_that_began_end_on_stays_so_until_the_two_are_apart() {
