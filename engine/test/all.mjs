@@ -593,6 +593,7 @@ let checks = [
   ['kerb-edge', 'node', ['test/kerb-edge.mjs'], true],
   ['wet-lamp', 'node', ['test/wet-lamp.mjs'], true],
   ['wet-sign', 'node', ['test/wet-sign.mjs'], true],
+  ['wetness', 'node', ['--test', 'test/wetness.mjs'], false, here, { noCore: true }],
   ['under-shade-gpu', 'node', ['test/under-shade-gpu.mjs'], true],
   ['bits-near-gpu', 'node', ['test/bits-near-gpu.mjs'], true],
   ['trim-lamp-gpu', 'node', ['test/trim-lamp-gpu.mjs'], true],

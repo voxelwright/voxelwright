@@ -170,6 +170,7 @@ export const RULES = [
   [/^engine\/shader\/(effect\.ts|examples\/blur\.(vxshader|json))$/, 'two-pass image preview', ['types', 'render-graph', 'shader-effect']],
   [/^engine\/shader\/preview\.ts$/, 'shared preview cache', ['types', 'shader-effect']],
   [/^engine\/shader\/material\.ts$/, 'offline shader material history', ['types', 'shader-compiler', 'shader-studio', 'shader-material']],
+  [/^engine\/(?:shader\/surface\/wetness\.vxshader|page\/material\/wetness\.ts)$/, 'unified Lagarde porosity wetness shader and CPU mirror (#2648)', ['types', 'wetness', 'shader-compiler']],
   [/^engine\/shader\/surface\//, 'Phase 5 Pass 2 deferred surface .vxshader layers (#1767)', ['types', 'shader-compiler', 'phase5-surfaces-gpu', 'brickmap-paged', 'wgsl-dawn-check']],
   [/^engine\/shader\//, 'the bespoke shader language compiler, examples, and regression corpus (#1527)', ['types', 'shader-compiler', 'shader-studio', 'shader-material', 'shader-authoring', 'shader-gpu-parity', 'shader-fragment', 'shader-trials', 'shader-effect']],
   [/^engine\/page\/(paged-(bricks|runtime|worker|schedule|effects)|world(-dispatch|-ingest)?)\.ts$/, 'the paged world worker: bounded turns, watchdog and recovery (#1658/#1924)', ['types', 'brickmap-bmd2', 'paged-turns', 'paged-watchdog']],
