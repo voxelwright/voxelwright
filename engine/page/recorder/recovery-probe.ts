@@ -613,6 +613,8 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
 
     onDeviceLost(info) {
       const reason = String(info?.reason || 'unknown').slice(0, 80)
+      // (A page that is left gives its device back itself, `left-page.ts`: no loss, and the exit stays a clean one.)
+      if (pageClosed && reason === 'destroyed') return
       const message = String(info?.message || '').slice(0, 300)
       deviceLostInfo = { reason, ...(message ? { message } : {}) }
       dropTabLock()
