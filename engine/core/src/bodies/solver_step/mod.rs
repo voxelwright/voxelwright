@@ -500,6 +500,7 @@ impl Bodies {
         let _asking = stats::asking(stats::Asker::Contacts);
         self.motors(h);
         self.knock_down(h);
+        self.meet_trunks(h);
         self.step_breakaway_supports(h);
         self.touches.clear();
         self.parted.clear();

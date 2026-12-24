@@ -191,6 +191,9 @@ pub struct VehicleState {
     /// It goes through a fence or a pane it has the energy for (#2017), or stops at it as it did before (the Race Tuner's
     /// `breakThrough`).
     pub(crate) breaks: bool,
+    /// The way out of the wall its nose is held by, level, and for how much longer that counts (seconds) (`steer_off`).
+    pub(crate) nosed: V,
+    pub(crate) nosed_for: f32,
     /// Explicit handling traits (`0..1`), decoupled from `top` and `wheelbase` (#307 box 19).
     pub sport: f32,
     pub heavy: f32,
@@ -341,6 +344,8 @@ impl VehicleState {
             drift_way: 0.0,
             slides: true,
             breaks: true,
+            nosed: [0.0; 3],
+            nosed_for: 0.0,
             sport,
             heavy,
             wheelbase,

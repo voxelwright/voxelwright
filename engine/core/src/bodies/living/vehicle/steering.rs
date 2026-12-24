@@ -10,6 +10,48 @@ const SLIDE_CATCH: f32 = 1.3;
 const SLIDE_RACK: f32 = 1.1;
 pub(super) const SLIDE_CUT: f32 = 2.2;
 
+/// How far over the wheel is held, and how much throttle given, for a driver to be steering off a wall, and how fast such a
+/// car may go along it (cells a second): faster, its tyres turn it.
+const OFF_WHEEL: f32 = 0.3;
+const OFF_GO: f32 = 0.2;
+const OFF_SPEED: f32 = 45.0;
+/// How fast it is brought round at full lock (radians a second), and how soon it gets to that (a second squared).
+const OFF_SPIN: f32 = 2.2;
+const OFF_GATHERS: f32 = 26.0;
+/// How long after its nose last pressed on a wall it is still at it (seconds).
+const NOSED: f32 = 0.35;
+
+impl VehicleState {
+    /// Its nose was pressed on a wall in this step: `n` is the way out of that, level.
+    pub(crate) fn nose_on(&mut self, n: V) {
+        (self.nosed, self.nosed_for) = (n, NOSED);
+    }
+}
+
+/// Brings the nose round for a driver who holds the throttle and steers with it against a wall (#2590). A car met a wall at
+/// 60 degrees with one corner and swung square to it; its nose then lay flat on the wall, and the thrust that pressed it
+/// there held it straighter than the front tyres could push it aside. It stood there until it was put in reverse. This is
+/// help and no tyre: it gives up what presses on the wall for turning, and is over once the car goes along it.
+pub(super) fn steer_off(live: &Live, veh: &mut VehicleState, b: &mut Body, step: &Step) {
+    veh.nosed_for = (veh.nosed_for - step.h).max(0.0);
+    let by_hand = step.told && !step.flies && !step.stalled && veh.pilot_steer.is_none() && live.upright == 0.0;
+    let (n, go, wheel) = (veh.nosed, step.go, step.turning);
+    if veh.nosed_for <= 0.0 || !by_hand || live.on < 2 || go < OFF_GO || wheel.abs() < OFF_WHEEL || step.handbrake > 0.0 {
+        return;
+    }
+    let along = b.vel[0] * n[2] - b.vel[2] * n[0];
+    // Its nose has come round, or it goes already.
+    if dot(step.flat, n) > -0.25 || along.abs() > OFF_SPEED {
+        return;
+    }
+    let into = dot(b.vel, n).min(0.0);
+    b.vel = sub(b.vel, scale(n, into));
+    let (want, most) = (-wheel * OFF_SPIN, OFF_GATHERS * step.h);
+    if (want - b.spin[1]) * want > 0.0 {
+        b.spin[1] += (want - b.spin[1]).clamp(-most, most);
+    }
+}
+
 /// Runs the autonomous lane pilot for a rolling vehicle if attached (#712).
 pub(super) fn fly_pilot(live: &mut Live, veh: &mut VehicleState, b: &Body, o: Origin, h: f32) {
     veh.pilot_steer = None;
