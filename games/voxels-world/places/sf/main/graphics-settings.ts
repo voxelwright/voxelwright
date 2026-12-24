@@ -1210,7 +1210,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         limit: choice.limit,
         target: pacing.rate,
         fixed,
-        lockedFps: pacing.lockedFps,
+        lockedFps: pacing.climbedFps || pacing.lockedFps,
         refreshHz: pacing.refreshHz,
       }),
       set: resolve,

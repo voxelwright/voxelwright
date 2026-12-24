@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { BUDGET, BUDGETS, HOLD, budgetTierFor, capCanvasSize, isIntegratedGpu, lookaheadOf, profileOf, setBudgetTier, streamCentre } from '../page/bay.ts'
 import { boxAway, prefetchAway } from '../page/far.ts'
-import { PACE, blend, clampLimit, createFixedStep, createFramePacer, createRefreshMeter, LIMIT_ROUNDING, LOCK_ROUNDING, PERFORMANCE_OVER_QUALITY, limitRefreshes, parseLimit, readResolutionPrefs, refreshesPerFrame, createVelocityTracker, lookahead, parseMode, parseTier, perfProfile, readMode, readTier, shutterBlur, writeMode, writeTier } from '../page/perf-mode.ts'
+import { PACE, blend, clampLimit, createFixedStep, createFramePacer, createLockClimber, createRefreshMeter, LIMIT_ROUNDING, LOCK_ROUNDING, PERFORMANCE_OVER_QUALITY, limitRefreshes, parseLimit, readResolutionPrefs, refreshesPerFrame, createVelocityTracker, lookahead, parseMode, parseTier, perfProfile, readMode, readTier, shutterBlur, writeMode, writeTier } from '../page/perf-mode.ts'
 
 let n = 0
 const check = (what, fn) => { fn(); n++; console.log(`  ok   ${what}`) }
@@ -420,6 +420,67 @@ check('the refresh meter shared by a new rate keeps what it measured (features/p
   const b = createFramePacer(60, LOCK_ROUNDING.performance, meter)
   assert.ok(Math.abs(b.period - 1000 / 144) < 0.05)
   assert.equal(b.lockedFps, 72)
+})
+/**
+ * A page on a display at `hz` under Performance's lock and the climber, `cost(t, ms since the last frame)` = [thread, card] ms a frame.
+ * A frame that costs more than its slot is on time only at the refresh after it is done: the next is that much later.
+ */
+const climbOn = (hz, seconds, cost, climber = createLockClimber()) => {
+  const p = createFramePacer(60, LOCK_ROUNDING.performance), ms = 1000 / hz, drawn = []
+  let busyTo = 0, last = 0
+  for (let i = 0; i < hz * seconds; i++) {
+    const t = i * ms
+    if (t < busyTo - 1e-6) { p.period; continue } // the page is still at the last frame: this refresh is not offered
+    p.climb(climber.refreshes)
+    if (!p.due(t)) continue
+    const [cpu, gpu] = cost(t)
+    if (last) climber.frame({ nowMs: t, base: p.vsyncs, periodMs: p.period, cpuMs: cpu, gpuMs: gpu, gapMs: t - last })
+    drawn.push([t, p.climbed || p.vsyncs]); last = t
+    busyTo = t + Math.max(cpu, gpu)
+  }
+  const rate = (from, to) => drawn.filter(([t]) => t >= from * 1000 && t < to * 1000).length / (to - from)
+  // (Past the first moments, while the refresh itself is being measured.)
+  const changes = drawn.filter(([t, n], i) => t > 300 && n !== drawn[i - 1][1]).map(([t, n]) => [Math.round(t / 100) / 10, n])
+  return { rate, changes, drawn }
+}
+check('Performance climbs over its lock where the frames fit: 55 to 82 to 165 on 165 Hz, 60 to 120 on 120 Hz, a refresh at a time (#2272, #2590)', () => {
+  const light = climbOn(165, 20, () => [3, 4])
+  assert.deepEqual(light.changes.map(([, n]) => n), [2, 1], `it went ${JSON.stringify(light.changes)}`)
+  assert.ok(light.changes[1][0] < 6, `there by ${light.changes[1][0]} s`)
+  assert.ok(Math.abs(light.rate(10, 20) - 165) < 1, `${light.rate(10, 20)} a second`)
+  const mid = climbOn(165, 20, () => [6, 9.5])
+  assert.deepEqual(mid.changes.map(([, n]) => n), [2])
+  assert.ok(Math.abs(mid.rate(10, 20) - 82.5) < 0.6, `${mid.rate(10, 20)} a second`)
+  const gaps = mid.drawn.filter(([t]) => t > 10000).map(([t], i, a) => i ? Math.round((t - a[i - 1][0]) / (1000 / 165)) : 2)
+  assert.ok(gaps.every((g) => g === 2), 'every frame two refreshes long')
+  assert.ok(Math.abs(climbOn(120, 20, () => [3, 5]).rate(10, 20) - 120) < 1)
+  assert.deepEqual(climbOn(60, 10, () => [3, 5]).changes, [], '60 is every refresh of 60 Hz already')
+})
+check('a scene that does not fit stays at the lock, whichever of the thread and the card is the slow one', () => {
+  for (const c of [[6, 11.5], [11.5, 6]]) {
+    const r = climbOn(165, 20, () => c)
+    assert.deepEqual(r.changes, []); assert.ok(Math.abs(r.rate(2, 20) - 55) < 0.5)
+  }
+  // Nine frames in ten that fit are not enough: the tenth would be late.
+  let i = 0
+  assert.deepEqual(climbOn(165, 20, () => [6, ++i % 10 ? 8 : 14]).changes, [])
+})
+check('a climb that turns out late goes back at once, and tries again less and less often: no going to and fro at the edge', () => {
+  // What it hears (8 ms) is not what it gets once the card is asked for more: one frame in four takes 14.
+  let i = 0, fast = false
+  const c = createLockClimber(), r = climbOn(165, 90, () => { fast = c.refreshes === 2; return [5, fast && ++i % 4 === 0 ? 14 : 8] }, c)
+  const ups = r.changes.filter(([, n]) => n === 2).map(([t]) => t), downs = r.changes.filter(([, n]) => n === 3).map(([t]) => t)
+  assert.ok(downs[0] - ups[0] < 0.6, `back after ${(downs[0] - ups[0]).toFixed(2)} s`)
+  assert.ok(ups.length <= 5, `${ups.length} tries in 90 s: ${ups}`)
+  for (let k = 2; k < ups.length; k++) assert.ok(ups[k] - ups[k - 1] > 1.6 * (ups[k - 1] - ups[k - 2]) - 1.5, `tries at ${ups}`)
+})
+check('the governor\'s lock is over the climb: held to fewer frames, the pacer does not climb', () => {
+  const p = createFramePacer(60, LOCK_ROUNDING.performance)
+  for (let i = 0; i < 165; i++) p.due(i * (1000 / 165))
+  p.climb(2); assert.equal(p.climbed, 2); assert.equal(p.vsyncs, 3); assert.ok(Math.abs(p.interval - 3000 / 165) < 0.05, 'the mode\'s own frame stays the budget')
+  p.hold(4); assert.equal(p.climbed, 0); assert.equal(p.held, 4)
+  p.hold(0); assert.equal(p.climbed, 2)
+  p.climb(3); assert.equal(p.climbed, 0, 'no fewer refreshes than the lock is no climb')
 })
 check('30 fps lock on a 60 Hz display (jittered): exactly 30 frames a second, 33.3 ms apart', () => {
   const t = run(30, 60, 10)

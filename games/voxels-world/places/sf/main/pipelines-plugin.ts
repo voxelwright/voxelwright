@@ -162,6 +162,7 @@ export function buildRenderPipelinesPlugin(): EnginePlugin<GameServices> {
       const p = await openGpuPipelinesFor(ctx)
       const pacing = env.features.start('pacing', {
         tier: shell.budgetTier,
+        climb: env.query.get('climb') !== '0',
         scaleRange: shell.scaleRangeFor(shell.upscaleMode),
         blur: (strength, maxPx) => gpuSvc.pipelines!.march.setMotionBlur(strength, maxPx),
         reducedMotion: () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches,

@@ -692,6 +692,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         // (The last frame's own work goes beside it: only that says the thread had a hand in a late frame, since a
         // frame also begins long after its refresh when it is the GPU that is behind.)
         if (draw && !ticks.reset) steer(budget, ticks.gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
+        if (draw && !ticks.reset && !arriving && !bursting) pacing.worked(now, lastWorkMs, gpuFence.busyMs, ticks.gap)
         steerParts.end('governor')
         // The spells first (#226), by the wall's clock: how fast the world goes this frame, and what they do to the eye.
         ph?.stepSpells(dt)

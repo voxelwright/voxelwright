@@ -953,6 +953,13 @@ export interface FramePacer {
    * more than the lock's own, lets go. `interval`, `vsyncs` and `lockedFps` stay the lock's own. A change restarts the schedule.
    */
   hold(refreshes: number): void
+  /**
+   * Draws a frame every `refreshes` refreshes where that is more frames than the lock gives (`createLockClimber`: 2 on
+   * 165 Hz is 82 under a lock of 55), unless `hold` holds drawing to fewer; 0, or no fewer than the lock's own, lets go.
+   */
+  climb(refreshes: number): void
+  /** Refreshes per drawn frame while `climb` draws more frames than the lock; 0 when it does not. */
+  readonly climbed: number
   /** True when a frame is due at `nowMs` (and counts it): call once per display refresh (`requestAnimationFrame`). */
   due(nowMs: number): boolean
   /** Forget the schedule (after the tab was hidden, or the mode changed). */
@@ -983,7 +990,7 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
   const want = fps > 0 && Number.isFinite(fps) ? fps : 0
   let seen = NaN, vsyncs = 1, interval = 0
   // What `hold` asked for (0: nothing), and the frame drawing is paced at: the lock's, or the hold's where that is longer.
-  let asked = 0, pace = 0
+  let asked = 0, pace = 0, over = 0
   let next = -Infinity
   const fit = () => {
     const period = meter.periodMs
@@ -991,7 +998,7 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
     seen = period
     vsyncs = want > 0 ? refreshesPerFrame(1000 / period, want, rounding, quality) : 1
     interval = want > 0 ? vsyncs * period : 0
-    pace = asked > vsyncs ? asked * period : interval
+    pace = asked > vsyncs ? asked * period : over > 0 && over < vsyncs ? (over > 1 ? over * period : 0) : interval
   }
   fit()
   return {
@@ -1010,6 +1017,15 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
       fit()
       if (pace !== was) next = -Infinity
     },
+    climb(refreshes: number) {
+      const n = refreshes >= 1 && Number.isFinite(refreshes) ? Math.round(refreshes) : 0
+      if (n === over) return
+      const was = pace
+      over = n; seen = NaN
+      fit()
+      if (pace !== was) next = -Infinity
+    },
+    get climbed() { return asked <= vsyncs && over > 0 && over < vsyncs ? over : 0 },
     due(nowMs: number): boolean {
       meter.sample(nowMs)
       fit()
@@ -1023,6 +1039,76 @@ export function createFramePacer(fps: number, rounding: number | 'nearest' = LOC
     },
     reset() { next = -Infinity },
     redetect() { meter.reset(true); next = -Infinity },
+  }
+}
+
+/** What the climber hears of a drawn frame. */
+export interface ClimbFrame {
+  readonly nowMs: number
+  /** The mode's own lock, refreshes a frame (`FramePacer.vsyncs`), and the refresh, ms. */
+  readonly base: number
+  readonly periodMs: number
+  /** What the frame cost the main thread and the graphics card, ms (the card's 0 while it is not known). */
+  readonly cpuMs: number
+  readonly gpuMs: number
+  /** Since the frame before, ms. */
+  readonly gapMs: number
+}
+export interface LockClimber {
+  /** Refreshes a frame to draw at: the mode's own lock, or fewer while the frames fit. 0 before it has heard any. */
+  readonly refreshes: number
+  frame(f: ClimbFrame): void
+  /** Back to the mode's lock, the costs heard so far forgotten (another mode, another display, a hidden tab). */
+  reset(): void
+}
+/** Frames heard before a climb, and how much of the shorter frame the 95th of 100 of them may take. */
+const CLIMB_FRAMES = 96, CLIMB_FIT = 0.88
+/** Of the last so many frames at the higher rate, this many late (a whole refresh or more) and it goes back. */
+const FALL_FRAMES = 64, FALL_LATE = 7
+/** How long after going back it tries again: first, and at the most, doubling each time; a rate held this long has earned the first again. */
+const RETRY_MS = 4000, RETRY_MOST_MS = 60000, EARNED_MS = 20000
+/**
+ * Climbs over the mode's lock where the frames fit (#2272, #2590). Performance's lock is the whole fraction of the
+ * refresh nearest 60: on a 165 Hz display that is 55, however little a frame costs. This hears what each frame takes
+ * the main thread and the graphics card, and once 95 of the last 100 would fit in one refresh fewer (3 to 2: 82; 2 to
+ * 1: 165) it draws at that. It is a trade of steadiness for rate, so it goes only a refresh at a time, only on
+ * evidence, and back as soon as frames come late; each time it has to go back it waits twice as long to try again, so a
+ * scene at the edge settles at the lower rate instead of going to and fro.
+ */
+export function createLockClimber(): LockClimber {
+  const costs = new Float64Array(CLIMB_FRAMES), sorted = new Float64Array(CLIMB_FRAMES)
+  const late = new Uint8Array(FALL_FRAMES)
+  let n = 0, base = 0, period = 0, heard = 0, at = 0
+  let lateAt = 0, lateCount = 0, since = 0, retry = RETRY_MS, notBefore = -Infinity
+  const forget = () => { heard = 0; at = 0; late.fill(0); lateAt = 0; lateCount = 0 }
+  return {
+    get refreshes() { return n },
+    frame(f: ClimbFrame) {
+      if (!(f.base >= 1) || !(f.periodMs > 0)) return
+      if (f.base !== base || Math.abs(f.periodMs / period - 1) > 0.05) { base = n = f.base; since = f.nowMs; retry = RETRY_MS; notBefore = -Infinity; forget() }
+      period = f.periodMs
+      if (n < base) {
+        const was = late[lateAt], is = f.gapMs > (n + 0.5) * period ? 1 : 0
+        late[lateAt] = is; lateAt = (lateAt + 1) % FALL_FRAMES; lateCount += is - was
+        if (lateCount >= FALL_LATE) {
+          n++
+          if (f.nowMs - since > EARNED_MS) retry = RETRY_MS
+          notBefore = f.nowMs + retry; retry = Math.min(RETRY_MOST_MS, retry * 2)
+          since = f.nowMs
+          forget()
+          return
+        }
+      }
+      const cost = Math.max(f.cpuMs, f.gpuMs)
+      if (!(cost > 0)) return
+      costs[at] = cost; at = (at + 1) % CLIMB_FRAMES; heard++
+      if (n <= 1 || heard < CLIMB_FRAMES || heard % 16 !== 0 || f.nowMs < notBefore) return
+      sorted.set(costs); sorted.sort()
+      if (sorted[Math.floor(CLIMB_FRAMES * 0.95)] > CLIMB_FIT * (n - 1) * period) return
+      n--; since = f.nowMs
+      forget()
+    },
+    reset() { n = 0; base = 0; period = 0; forget() },
   }
 }
 
