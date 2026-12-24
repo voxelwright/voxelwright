@@ -11,7 +11,7 @@
      --hud-inset is 0 otherwise (hud-shell.ts). A margin on each piece, never on a root: marks on the world and the
      crosshair are placed in screen coordinates and must not move. A new piece anchored to a side joins its list. */
   html :is(#minimap, #where, #lobby-tag, #card, .police-hud .ph-health, [data-panel="wand-take"], .vw-enter-hint) { margin-left: var(--hud-inset, 0px); }
-  html :is(#realm .fold, #realm .held, #realm [data-panel="ammo-vitals"], .police-hud .ph-wanted, [data-panel="drive-hud"], [data-panel="phone"], [data-panel="phone-trigger"], [data-panel="phone-toast"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="offers"]) { margin-right: var(--hud-inset, 0px); }
+  html :is(#realm .fold, #realm .held, #realm [data-panel="ammo-vitals"], .police-hud .ph-wanted, [data-panel="drive-hud"], [data-panel="phone"], [data-panel="phone-trigger"], [data-panel="phone-toast"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="noclip-toggle"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="offers"]) { margin-right: var(--hud-inset, 0px); }
 }
 /* ── Voxelmorphism 2.0 "slim" look: anodized gunmetal alloy, Carbon PBT, warm terracotta & mint-cyan Tide glow (#812) ── */
 html[data-hud] :is(#realm, #over, #lobby-tag, #first) {
@@ -91,9 +91,9 @@ html[data-hud] #first .corner { gap: 10px; }
 
 /* In play, Credits moves into the Settings panel's keys and Mapillary attribution sits cleanly inside #minimap. */
 html:not(.first)[data-hud] #first .corner { display: none !important; }
-/* The emote wheel has a key on the screen by touch only; at a desk it is held on the keyboard (#1968). */
-@media not (pointer: coarse) { [data-panel="emote-trigger"] { display: none !important; } }
-html.first [data-panel="emote-trigger"] { display: none !important; }
+/* The emote wheel and mobile noclip toggle have keys on the screen by touch only (#1968). */
+@media not (pointer: coarse) { [data-panel="emote-trigger"], [data-panel="noclip-toggle"] { display: none !important; } }
+html.first :is([data-panel="emote-trigger"], [data-panel="noclip-toggle"]) { display: none !important; }
 /* While the Settings panel or radial pie wheel is open, hide overlapping corner chrome cleanly. */
 html:not(.first)[data-hud]:has(#realm.open) :is(#ask:not(.open), #realm .held, #entry-title),
 html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !important; }
@@ -922,12 +922,12 @@ html .hud-lens { display: none; }
   /* The key: a clear box the size of its hit area, its words and picture over the lens. */
   /* (The lens's defaults weigh nothing, so a key's own chamfer and accent below win: inside :is() the #realm selector
      made them outweigh Gas, Brake and Boost, which all bloomed white.) */
-  :where(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
+  :where(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="noclip-toggle"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
     --lens-c: 12px;
     --lens-accent: transparent;
     --lens-accent-on: rgb(255 255 255 / 0.2);
   }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="noclip-toggle"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
     background: transparent;
     box-shadow: none;
     border: 0;
@@ -936,9 +936,9 @@ html .hud-lens { display: none; }
     color: #f2f6f9;
     text-shadow: 0 1px 2px rgb(0 0 0 / 0.72);
   }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button)::before { content: none; }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > .vx-canvas { display: none !important; }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > :not(.hud-lens, .ph-trig-badge, .rt-trig-dot) { position: relative; z-index: 1; }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="noclip-toggle"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button)::before { content: none; }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="noclip-toggle"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > .vx-canvas { display: none !important; }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="noclip-toggle"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > :not(.hud-lens, .ph-trig-badge, .rt-trig-dot) { position: relative; z-index: 1; }
   html[data-hud] #realm .fold[data-vx-icon="gear"]::after { content: none; }
   html[data-hud] .ph-trig-badge { z-index: 2; pointer-events: none; background: #e63116; color: white; }
   html[data-hud] .hud-lens {
@@ -974,13 +974,13 @@ html .hud-lens { display: none; }
   html[data-hud][data-vx-solid="1"] .hud-lens { --g: var(--lens-solid); backdrop-filter: none; -webkit-backdrop-filter: none; }
   @media (prefers-reduced-transparency: reduce) { html[data-hud] .hud-lens { --g: var(--lens-solid); backdrop-filter: none; -webkit-backdrop-filter: none; } }
   /* Pressed: the rim brightens, the lens sinks to 0.96, its accent blooms inside it. */
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) {
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="noclip-toggle"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) {
     --lens-accent: var(--lens-accent-on);
   }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > * {
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="noclip-toggle"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > * {
     transform: scale(0.96);
   }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > .hud-lens {
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="emote-trigger"], [data-panel="noclip-toggle"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > .hud-lens {
     --r: color-mix(in srgb, var(--lens-rim), #fff 40%);
     --rl: color-mix(in srgb, var(--lens-rim-lo), #fff 30%);
   }
@@ -1011,6 +1011,13 @@ html .hud-lens { display: none; }
   html[data-hud]:not(.first) [data-panel="emote-trigger"]:not([hidden]) { position: fixed; top: var(--m-top); right: calc(var(--m-right) + 156px); z-index: 8; }
   html[data-hud] [data-panel="emote-trigger"] .em-trig { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; touch-action: none; }
   html:is(.riding, .map-open, .drawer, .choosing, .phone-open) [data-panel="emote-trigger"], html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden])) [data-panel="emote-trigger"] { display: none !important; }
+  /* Mobile noclip toggle (noclip.ts): pinned in the .walks right-thumb slot after typing `noclip` until `noclip off`. */
+  html[data-hud]:not(.first) [data-panel="noclip-toggle"]:not([hidden]) { position: fixed; right: calc(env(safe-area-inset-right, 0px) + 15px); bottom: calc(env(safe-area-inset-bottom, 0px) + 205px); z-index: 8; pointer-events: auto; }
+  html[data-hud] [data-panel="noclip-toggle"] .nc-trig { position: relative; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; width: 46px; height: 46px; min-width: 46px; min-height: 46px; padding: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; --lens-accent-on: rgb(75 232 255 / 0.42); }
+  html[data-hud] [data-panel="noclip-toggle"] .nc-trig .hud-lbl { font: 600 9px/1 var(--hud-font); letter-spacing: 0.02em; opacity: 0.92; }
+  html[data-hud] [data-panel="noclip-toggle"] .nc-trig[aria-pressed="true"] { color: var(--vx-hw-cyan, #6ef7e6); }
+  html[data-hud].noclip-pin #realm .act .walks { display: none !important; }
+  html:is(.riding, .racing, .map-open, .drawer, .choosing, .phone-open, .auto-store-open) [data-panel="noclip-toggle"], html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidden])) [data-panel="noclip-toggle"] { display: none !important; }
   /* Radio is the waveform (|||): its bars move while music plays and rest dim while it is off. Driving, the rail has it. */
   html[data-hud]:not(.first) [data-panel="radio-trigger"] .rt-trig :is(.rt-trig-ic, .rt-trig-lbl, .rt-trig-kbd, .rt-trig-dot) { display: none; }
   html[data-hud].driving [data-panel="radio-trigger"]:not(.podium-radio) { display: none !important; }
