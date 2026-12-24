@@ -41,6 +41,24 @@ export const roomOf = (category: string | undefined, seed: number) =>
 /** A wordless neon blade's tube (by fives, sign-light.ts `BLADE_LIGHTS`) and its picture. */
 export const neonPick = (seed: number) => (hashStr(`n${seed}`) >>> 7) % 25
 
+/** How far out the joinery's end returns stand, and how far back one goes where no wall stands beside it, cells. */
+const END_FRONT = 3.1, END_BACK = -11.1
+/** How far back a shopfront's end has to go to meet its own wall or its neighbour's at every height, cells out from the wall's plane. */
+function endDepth(
+  land: NeighborhoodLand, wallX: (u: number, out: number) => number, wallZ: (u: number, out: number) => number,
+  ground: number, side: number, h: number,
+): number {
+  const solid = (u: number, out: number, v: number) => land.world_kind(Math.floor(wallX(side * u, out)), ground + v, Math.floor(wallZ(side * u, out)))
+  // Two cells deep, so a rail or a pipe in front of a recess does not count as its wall.
+  const stands = (u: number, out: number, v: number) => solid(u, out, v) && solid(u, out - 1, v)
+  let back = -1
+  for (const v of [6, 19, 33]) {
+    // Most fronts have their own wall at the plane: two reads a height. Only a height that needs more goes further back.
+    while (back > END_BACK && !stands(h - 1.2, back, v) && !stands(h + 1.2, back, v)) back--
+  }
+  return Math.max(END_BACK, back - 0.4)
+}
+
 export function shopJoinery(
   land: NeighborhoodLand | undefined, eyeX: number, eyeZ: number, signs: SignSpec[], doors: readonly WalkInPlacement[],
   keepClear?: (x: number, z: number) => boolean, tenantTrim = SHOP_WINDOWS,
@@ -291,9 +309,12 @@ export function shopJoinery(
     quad(3, 0, cap, 3.6, h, 0.51)
     if (!walkIn) for (const side of [-1, 1]) {
       quad(4, side * (h - 1.1), 14, 2.7, 1.1, 18)
-      // Return the two ends into shallow surveyed recesses.
-      panels.push(wallX(side * h, -4), y + (cap - 4) / 2, wallZ(side * h, -4), -5, nx * 7.1, 0, nz * 7.1, 1,
-        0, (cap + 4) / 2, 0, 0, side * rx, 0, side * rz, 830, width, runs[i + RUN.glass], canopy, 0)
+      // Return the two ends to the wall: the shop's own or its neighbour's, whichever stands further out. One that
+      // went back a full metre everywhere was a blank slab four metres high beside every recess (#2504).
+      const back = endDepth(land, wallX, wallZ, y, side, h)
+      const half = (END_FRONT - back) / 2
+      panels.push(wallX(side * h, END_FRONT - half), y + (cap - 4) / 2, wallZ(side * h, END_FRONT - half), -5, nx * half, 0, nz * half, 1,
+        0, (cap + 4) / 2, 0, 0, side * rx, 0, side * rz, 830, width, runs[i + RUN.glass], canopy, half * 2)
     }
     // Short double-sided enamel blade mounted above the awning. Leave room
     // for existing directory blades, and vary from block to block.

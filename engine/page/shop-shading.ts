@@ -351,7 +351,19 @@ fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
     let capital = uv.y > 0.85 || uv.y < 0.31;
     return paint * light * select(0.46 + rim * 2.2, 1.6, capital || (rim > 0.11 && rim < 0.20));
   }
-  if (mat == 5.0) { return paint * light * 0.63; }
+  if (mat == 5.0) {
+    // A shopfront's end gives its depth in cells: framed panels, one over the other. A bracket or a tray gives none.
+    let deep = i.uvRect.w;
+    if (deep <= 0.0) { return paint * light * 0.63; }
+    let v = uv.y * 41.5;
+    let low = select(select(0.0, 11.5, v > 11.5), 34.5, v > 34.5);
+    let high = select(select(11.5, 34.5, v > 11.5), 41.5, v > 34.5);
+    let field = min(rim * deep, min(v - low, high - v)) - 0.9;
+    if (field < 0.0) { return paint * light * 0.80; }
+    // The moulding: in shadow under its rail, catching the sky at its foot.
+    if (field < 0.35) { return paint * light * select(0.34, 1.25, v - low < 1.4); }
+    return paint * light * 0.60;
+  }
   let x = uv.x * w;
   let y = uv.y * 36.0 - 4.0;
   let flip = seed % 2.0 == 0.0;
