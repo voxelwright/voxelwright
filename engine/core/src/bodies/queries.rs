@@ -1162,11 +1162,17 @@ impl Ground {
     /// and the caller must fall back to full-sector evaluation.
     #[inline]
     pub(super) fn eval_edits_at(&self, cx: i32, cy: i32, cz: i32, key: [i32; 3], respect_fine: bool) -> Option<(Option<(usize, Kind)>, bool)> {
+        self.eval_edits_before(cx, cy, cz, key, usize::MAX, respect_fine)
+    }
+
+    /// As `eval_edits_at`, of the sector's first `before` edits only.
+    #[inline]
+    pub(super) fn eval_edits_before(&self, cx: i32, cy: i32, cz: i32, key: [i32; 3], before: usize, respect_fine: bool) -> Option<(Option<(usize, Kind)>, bool)> {
         let Some(indices) = self.sector_edits.get(&key) else {
             return Some((None, false));
         };
         let mut saw_blast = false;
-        for (pos, &idx) in indices.iter().enumerate().rev() {
+        for (pos, &idx) in indices.iter().enumerate().take(before).rev() {
             let i = idx as usize;
             let (lo, hi) = self.boxes[i];
             if cx < lo[0] || cx >= hi[0] || cy < lo[1] || cy >= hi[1] || cz < lo[2] || cz >= hi[2] {

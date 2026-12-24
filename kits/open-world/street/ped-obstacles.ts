@@ -1,7 +1,7 @@
 import { RING2_RADIUS } from '../../../engine/sf-walks.mjs'
 import { goesItsOwnWay, ROLL_YIELD_MAX_SPEED, rollingCarOf, vehicleBoxCenter, type RollingCar } from '../../../engine/page/vehicle-pedestrian.ts'
 import { PED_RVO_RADIUS, SETTLED_APART, type Car, type PedCarBox, type StreetOptions } from './types.ts'
-import { followed } from './geometry.ts'
+import { followed, wayOut } from './geometry.ts'
 import { SpatialHashGrid } from './spatial-grid.ts'
 import { isEvicted, vehicleThingOf, type VehicleTable } from './vehicles.ts'
 import type { StreetWorldGraph } from './world-graph.ts'
@@ -250,6 +250,24 @@ export function createPedObstacles(o: StreetOptions, graph: StreetWorldGraph, ve
     return Math.abs(y1 - prevY) <= 12
   }
 
+  /** One step, `most` cells long, for somebody who stands in what fell on them (a shop's stand that a car threw over): by the
+   *  nearest way out of it. Null for whoever stands in nothing, or cannot get out. */
+  const stepOutOfProp = (x: number, y: number, z: number, most: number): [number, number, number] | null => {
+    const push = o.pushOutProps?.(x, y, z, PED_RVO_RADIUS - 0.6, propPush)
+    if (!push) return null
+    const to = wayOut(x, z, push[0], push[2], 45, (px, pz) => {
+      const ix = Math.round(px), iz = Math.round(pz), ng = o.land.ground_at(ix, iz)
+      if (!Number.isFinite(ng) || ng <= -25) return 'shut'
+      const nfy = graph.surfaceFoot(o.land.feet_at(ix, iz), ng)
+      if (nfy <= -25 || Math.abs(nfy - y) > 10 || pedVoxelBlocked(px, nfy, pz, 1.3)) return 'shut'
+      return o.pushOutProps!(px, nfy, pz, PED_RVO_RADIUS - 0.6, propPush) || pedCarBoxPushOut(px, nfy, pz, PED_RVO_RADIUS - 0.35) ? 'in' : 'clear'
+    })
+    if (!to) return null
+    const far = Math.hypot(to[0] - x, to[1] - z), part = Math.min(1, most / far)
+    const nx = x + (to[0] - x) * part, nz = z + (to[1] - z) * part, ix = Math.round(nx), iz = Math.round(nz)
+    return [nx, graph.surfaceFoot(o.land.feet_at(ix, iz), o.land.ground_at(ix, iz)), nz]
+  }
+
   const isPedDepenetrationClear = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): boolean => {
     const carR = PED_RVO_RADIUS - 0.35
     const origMax = pedCarMaxPen(x0, y0, z0, carR)
@@ -286,7 +304,7 @@ export function createPedObstacles(o: StreetOptions, graph: StreetWorldGraph, ve
 
   return {
     indexCars, rollingNear, reset, pedCarGrid, pedCarBoxes, propPush, carAt, probeYieldClearance, seesCar,
-    pedCarPush, pedCarBoxPushOut, pedCarMaxPen, isPedSpotClear, isPedStepClear, isPedDepenetrationClear,
+    pedCarPush, pedCarBoxPushOut, pedCarMaxPen, isPedSpotClear, isPedStepClear, isPedDepenetrationClear, stepOutOfProp,
   }
 }
 

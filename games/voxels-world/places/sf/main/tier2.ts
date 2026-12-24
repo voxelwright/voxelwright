@@ -1,6 +1,7 @@
 // Tier 2 post-picture composition root (#840): loaded dynamically after initial world frame / paint
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
+import { touchGrass } from '../../../../../engine/page/grass-touched.ts'
 import type { PlayerHealth, PlayerDeath } from '../../../../../engine/page/damage-events.ts'
 import type { EngineContext } from '../../../../../engine/runtime/create-engine.ts'
 import { behind, STALL_MS } from './behind-loader.ts'
@@ -1082,7 +1083,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     stunts: stuntHud.engine, prepareLanding, getMoverWorker: () => moverBridge.moverWorker,
     query, device, sceneFormat: gpu.sceneFormat, core, getInner, world, getWorld: () => gpuSvc.world!, mover,
     getShadow: () => personShadow.shadow, getHeard: () => moverBridge.heard, put, change,
-    setGrassNeedsRefresh: (r) => { if (gpuSvc.sceneRenderer) gpuSvc.sceneRenderer.grassNeedsRefresh = r }, nearMain, over, controls, far, others,
+    touchGrass: (box) => { if (gpuSvc.sceneRenderer) touchGrass(gpuSvc.sceneRenderer, box) }, nearMain, over, controls, far, others,
     me, alive, pose, view: () => camera.view(), remoteActors, first,
     getMapSys: () => mapNav.mapSys, ensureMap: mapNav.ensureMap, getPlayedHud: () => localUi?.playedHud ?? null,
     setVehiclePreview: graphics.setVehiclePreview,

@@ -93,7 +93,7 @@ export interface PlayFeaturesDeps {
   readonly getHeard: () => number
   readonly put: () => void
   readonly change: (edit: Edit, farToo?: boolean) => void
-  readonly setGrassNeedsRefresh: (refresh: boolean) => void
+  readonly touchGrass: (box: Edit['box']) => void
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly over: Hud
   readonly controls: Input
@@ -318,7 +318,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     deps.getTelemetry()?.noteUnreplayableEdit('lay')
     change(edit, false)
     mover.postMessage(moverEdit(edit, deps.getHeard()) satisfies Ask)
-    deps.setGrassNeedsRefresh(true)
+    deps.touchGrass(edit.box)
     return activeWorld().submittedEditCount
   }
   const layCells = (edit: Edit) => {

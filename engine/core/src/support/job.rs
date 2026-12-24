@@ -156,6 +156,8 @@ pub struct SupportJob {
     crush_tag: u32,
     /// A rehire can recover missing stock cuts, never release rubble again.
     pub(crate) display_only: bool,
+    /// Asks what the house would let go had no shop been opened up in it (`Ground::close_walk_ins`, #2504).
+    pub(crate) closed: bool,
 }
 
 impl SupportJob {
@@ -275,6 +277,7 @@ impl SupportJob {
             phone: false,
             crush_tag: 0,
             display_only: false,
+            closed: false,
         }
     }
 
@@ -414,8 +417,9 @@ impl SupportJob {
         edits_gen_at: u64,
         max_dims: [usize; 3],
         crush_tag: u32,
+        closed: bool,
     ) -> bool {
-        if self.display_only || !self.is_unstarted() || self.crush_tag != crush_tag || size[0] == 0 || size[1] == 0 || size[2] == 0 {
+        if self.display_only || self.closed != closed || !self.is_unstarted() || self.crush_tag != crush_tag || size[0] == 0 || size[1] == 0 || size[2] == 0 {
             return false;
         }
         let a0 = self.region.low;
@@ -455,6 +459,7 @@ impl SupportJob {
         *self = Self::new_deferred(u0, usize_box, merged_shove, merged_max, edits_gen_at);
         self.phone = was_phone;
         self.crush_tag = was_tag;
+        self.closed = closed;
         true
     }
 

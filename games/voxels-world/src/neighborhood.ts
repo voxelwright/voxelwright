@@ -11,7 +11,8 @@ import { roomOf, shopJoinery } from '../../../engine/page/shop-joinery.ts'
 import type { Marcher, OverlayTemporal, View } from '../../../engine/page/march.ts'
 import { NAMED } from '../../../engine/page/moves.ts'
 import { neighborhoodPropKit, SITTER_OUT, type PropAsset, type PropKit, type PropSolid } from '../../../engine/page/neighborhood-props.ts'
-import type { Person } from '../../../engine/page/people.ts'
+import { STRIDE, type Person } from '../../../engine/page/people.ts'
+import { wayOut } from '../../../kits/open-world/street/geometry.ts'
 import type { Me } from '../../../engine/page/person.ts'
 import type { Piece, Pieces } from '../../../engine/page/pieces.ts'
 import { chance, type Shock } from '../../../engine/page/residents.ts'
@@ -26,6 +27,8 @@ import { BLADE_H, bladeAlong, bladePlace, bladeSpec, fasciaSize, fasciaSpec, has
 
 const M = 10 // 10 world cells per metre
 const GRID_CELL = 100 // 100 m spatial index bucket
+/** Somebody steps out of what was knocked over to them at this pace (cells/s), until they have this much room (cells). */
+const ASIDE_SPEED = 13, ASIDE_ROOM = 3
 const SHOP_RADIUS = 115 // m: storefront signs & sidewalk props
 const SHOP_KEEP_RADIUS = 133 // m: hysteresis exit radius so signs/props don't flicker at the boundary
 const PLAZA_RADIUS = 195 // m: town squares, pavilions, benches, market stalls & gathering crowds
@@ -198,6 +201,8 @@ interface CrowdSpot {
   dayOnly?: boolean
   /** When the chair went from under them (`clock`): they are on their feet and startled. */
   stoodAt?: number
+  /** Where they stand while something that was knocked over lies in their place, where they go to, for which `fallenAt`, and how far they have walked. */
+  aside?: { x: number; z: number; to: readonly [number, number]; since: number; seconds: number; gone: number }
 }
 
 interface BuiltPlaza {
@@ -242,7 +247,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   const plazaGrid = new Map<string, RawPlaza[]>()
   const activeShops = new Map<string, BuiltShop>()
   const activePlazas = new Map<string, BuiltPlaza>()
-  const propColliders = new Map<{ readonly pos: readonly number[] }, { cos: number; sin: number; solids: readonly (PropSolid & { across?: number })[] }>()
+  type Colliders = Map<{ readonly pos: readonly number[] }, { cos: number; sin: number; solids: readonly (PropSolid & { across?: number })[] }>
+  const propColliders: Colliders = new Map()
+  /** Those of them that a car knocked over and that have come to lie, and how often that has changed. */
+  const fallen: Colliders = new Map()
+  let fallenAt = 0
   /** What the drawn shopfronts have set out (street-goods.ts, #2504), by the front; those near, and those still to look at, nearest last. */
   const goodsOut = new Map<string, { x: number; z: number; ground: number; pieces: Piece[]; kinds: GoodsKind[]; areas: Footprint[] }>()
   let fronts: ShopFront[] = [], frontsDue: ShopFront[] = []
@@ -400,7 +409,10 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     ground: (x, z) => standAt(x / M, z / M),
     wall: (x, y, z) => { const kind = o.land.world_kind(x, y, z) & 15; return kind !== 0 && kind !== 13 },
     cars: o.cars, struck: o.carStruck, broke: o.propBroke, most: DEVICE === 'phone' ? 18 : 90,
-    lies: (key, solid) => { if (solid) propColliders.set(key, { cos: 1, sin: 0, solids: [solid] }); else propColliders.delete(key) },
+    lies: (key, solid) => {
+      fallenAt++
+      for (const among of [propColliders, fallen]) if (solid) among.set(key, { cos: 1, sin: 0, solids: [solid] }); else among.delete(key)
+    },
   }) : null
 
   /** True if solid building facade (non-air, non-foliage, non-water) exists behind `(xM, yM, zM)` along `-normal`. */
@@ -794,7 +806,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         const bx = display.pos[0] / M + s.nx * 0.85, bz = display.pos[2] / M + s.nz * 0.85
         const g = standAt(bx, bz)
         const patron = { x: bx, z: bz, cos: 1, sin: 0, halfWidth: 0.30, halfDepth: 0.30 }
-        if (g !== null && !corridors.some(c => footprintsMeet(patron, c)) && !isRoadOrBlocked(bx, bz, false)) {
+        if (g !== null && !corridors.some(c => footprintsMeet(patron, c)) && !isRoadOrBlocked(bx, bz)) {
           patrons.push({ x: bx * M, y: g, z: bz * M, yaw: Math.atan2(-s.nx, s.nz), seed: (seed + 313) >>> 0, role: 'browse', threshold: 0.35 })
           crowd.push(...patrons)
         }
@@ -1565,6 +1577,29 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const nowClk = o.clock()
     const eyeX = view.eye[0], eyeZ = view.eye[2]
 
+    const push: [number, number, number] = [0, 0, 0]
+    /** Whoever stands where something was knocked over to steps out of it, and back to their place once it is gone. */
+    const stepAside = (sp: CrowdSpot, y: number) => {
+      const a = (sp.aside ??= { x: sp.x, z: sp.z, to: [sp.x, sp.z], since: -1, seconds, gone: 0 })
+      const most = ASIDE_SPEED * Math.max(0, Math.min(0.1, seconds - a.seconds))
+      a.seconds = seconds
+      if (a.since !== fallenAt) {
+        a.since = fallenAt
+        const inFallen = (x: number, z: number) => pushOut(x, y, z, ASIDE_ROOM, push, false, fallen) !== null
+        if (!inFallen(sp.x, sp.z)) a.to = [sp.x, sp.z]
+        else if (inFallen(a.to[0], a.to[1])) {
+          const way = pushOut(a.x, y, a.z, ASIDE_ROOM, push, false, fallen) ?? [1, 0, 0]
+          a.to = wayOut(a.x, a.z, way[0], way[2], 45, (x, z) => {
+            const g = standAt(x / M, z / M)
+            if (g === null || Math.abs(g - y) > 6 || isRoadOrBlocked(x / M, z / M, true, true)) return 'shut'
+            return pushOut(x, y, z, ASIDE_ROOM, push) ? 'in' : 'clear'
+          }) ?? [a.x, a.z]
+        }
+      }
+      const dx = a.to[0] - a.x, dz = a.to[1] - a.z, far = Math.hypot(dx, dz), part = far > most ? most / far : 1
+      a.x += dx * part; a.z += dz * part; a.gone += far * part
+      return { x: a.x, z: a.z, walks: far > 0.01 && most > 0, gone: a.gone }
+    }
     const emitSpot = (sp: CrowdSpot) => {
       if (sp.vacant || reserved(sp.x, sp.z)) return
       if (sp.dayOnly && !isDay) return
@@ -1600,10 +1635,13 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
       const phase = hash01(sp.seed, 1) * 12
       const glance = Math.sin(seconds * 0.55 + phase) * 0.32
+      const aside = sp.role !== 'sit' && (fallen.size || sp.aside) ? stepAside(sp, yNow) : null
+      if (aside && !fallen.size && aside.x === sp.x && aside.z === sp.z) sp.aside = undefined
       const person: Person = {
-        at: [sp.x, yNow, sp.z],
+        at: aside ? [aside.x, standAt(aside.x / M, aside.z / M) ?? yNow, aside.z] : [sp.x, yNow, sp.z],
         yaw: sp.yaw,
         seed: sp.seed,
+        ...(aside?.walks ? { stride: aside.gone / STRIDE, walking: 1, pace: ASIDE_SPEED } : {}),
         ...(sp.sfSpecialist ? { sfSpecialist: sp.sfSpecialist } : { sfResident: true }),
         time: seconds + phase,
         glance,
@@ -1630,9 +1668,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     return folkList
   }
 
-  const pushOut = (x: number, y: number, z: number, radius: number, out: [number, number, number], player = false) => {
+  const pushOut = (x: number, y: number, z: number, radius: number, out: [number, number, number], player = false, among: Colliders = propColliders) => {
     let px = x, pz = z
-    for (const [piece, { cos, sin, solids }] of propColliders) {
+    for (const [piece, { cos, sin, solids }] of among) {
       const [x0, cy, z0] = piece.pos
       const startX = px, startZ = pz
       let hitPiece = false

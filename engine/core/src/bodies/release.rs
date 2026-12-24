@@ -602,6 +602,7 @@ impl Bodies {
         let t2 = std::time::Instant::now();
         #[cfg(test)]
         if std::env::var("TIMES").is_ok() { eprintln!("    release in {size:?}: gathered in {:.0} ms, asked in {:.0} ms, {} pieces", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, pieces.len()) }
+        let (pieces, dust) = self.keep_houses_round_shop(pieces, dust, low, size, Some((at, radius)), max_bodies, crush_tag);
         let made = self.take_release(pieces, dust, Some((at, radius)), max_bodies, ReleaseSource::Support(crush_tag));
         #[cfg(test)]
         {
@@ -687,7 +688,7 @@ impl Bodies {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("support job: gather");
         let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Support);
-        let sbox = job.sector_box();
+        let (sbox, closed) = (job.sector_box(), job.closed);
         let mut last_col: Option<(i32, i32, (i32, i32))> = None;
         let mut total_cold = 0usize;
         let mut did_cold = false;
@@ -698,6 +699,9 @@ impl Bodies {
             ground.edit_gen,
             |sx, sy, sz, regather, region| {
                 let c = ground.region_sector(sx, sy, sz, &mut last_col, sbox, avoid_evict, regather, region);
+                if closed {
+                    ground.close_walk_ins([sx, sy, sz], region);
+                }
                 if c {
                     total_cold += 1;
                 }
@@ -720,6 +724,9 @@ impl Bodies {
                         ground.edit_gen,
                         |sx, sy, sz, regather, region| {
                             let c = ground.region_sector(sx, sy, sz, &mut last_col, sbox, avoid_evict, regather, region);
+                if closed {
+                    ground.close_walk_ins([sx, sy, sz], region);
+                }
                             if c {
                                 total_cold += 1;
                             }
@@ -743,12 +750,13 @@ impl Bodies {
 
     /// Pieces found loose in the box at `low` when the world stood at `edits_gen_at`, as they are now: what an edit
     /// emptied since is no longer theirs, and what changed kind is told as it is.
-    pub(super) fn recheck_loose(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, edits_gen_at: u64, low: [i32; 3], size: [usize; 3]) -> (Vec<support::Loose>, Vec<Run>) {
-        if self.ground.edit_gen == edits_gen_at {
+    /// `all` asks after every cell: not all that a `closed` job finds loose is there.
+    pub(super) fn recheck_loose(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, edits_gen_at: u64, low: [i32; 3], size: [usize; 3], all: bool) -> (Vec<support::Loose>, Vec<Run>) {
+        if self.ground.edit_gen == edits_gen_at && !all {
             return (pieces, dust);
         }
         let (jlow, jhi) = (low, [0, 1, 2].map(|a| low[a] + size[a] as i32));
-        let all_fills = edits_gen_at < self.ground.dropped_mutation_gen;
+        let all_fills = all || edits_gen_at < self.ground.dropped_mutation_gen;
         let mut clear_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
         let mut fill_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
         if !all_fills {
@@ -807,6 +815,48 @@ impl Bodies {
         }
     }
 
+    /// A shop's room is opened up in a house that the rule for what stands was never asked about, and most fail it: any
+    /// hit near one, a hand's breadth of brick from an upstairs wall too, let go of the storeys over it (#2504). So what
+    /// is loose of the houses round a shop, the one next door that leans on it too, is asked about once more, by a job of
+    /// its own, as if the room were closed: it comes down when it would without a shop. What is the room's own, or
+    /// rubble, is let go here.
+    #[allow(clippy::too_many_arguments)]
+    fn keep_houses_round_shop(
+        &mut self,
+        mut pieces: Vec<support::Loose>,
+        mut dust: Vec<Run>,
+        low: [i32; 3],
+        size: [usize; 3],
+        shove: Option<([i32; 3], i32)>,
+        max_bodies: usize,
+        crush_tag: u32,
+    ) -> (Vec<support::Loose>, Vec<Run>) {
+        if pieces.is_empty() && dust.is_empty() || !self.ground.overlaps_walk_in(low, [0, 1, 2].map(|a| low[a] + size[a] as i32)) {
+            return (pieces, dust);
+        }
+        let found = pieces.len() + dust.len();
+        pieces.retain(|p| !self.ground.of_house(&p.runs));
+        dust.retain(|r| !self.ground.of_house(std::slice::from_ref(r)));
+        if pieces.len() + dust.len() < found {
+            self.ask_support(low, size, shove, max_bodies, crush_tag, true);
+        }
+        (pieces, dust)
+    }
+
+    /// Queues a support job, or widens one that waits. `closed` as in `SupportJob`.
+    fn ask_support(&mut self, low: [i32; 3], size: [usize; 3], shove: Option<([i32; 3], i32)>, max_bodies: usize, crush_tag: u32, closed: bool) {
+        let asked_at = self.ground.edit_gen;
+        let merged = if self.tier == Tier::Phone { [64, 96, 64] } else { crate::SETTLE_MERGED };
+        if self.support_jobs.iter_mut().any(|j| j.try_merge_unstarted(low, size, shove, max_bodies, asked_at, merged, crush_tag, closed)) {
+            return;
+        }
+        let mut job = support::SupportJob::new_deferred(low, size, shove, max_bodies, asked_at);
+        job.set_phone(self.tier == Tier::Phone);
+        job.set_crush_tag(crush_tag);
+        job.closed = closed;
+        self.support_jobs.push(job);
+    }
+
     /// Revalidates a completed [`support::SupportJob`] against live `Ground` mutations (including
     /// middle-inserted `after = Some(k)` edits, `world_regrow`/`forget_columns`, and `forget_all`,
     /// dropping cleared cells while preserving solid cells with their current live kind, #259, #332)
@@ -815,7 +865,7 @@ impl Bodies {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("support job: recheck");
         let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Support);
-        let display_only = job.display_only;
+        let (display_only, closed) = (job.display_only, job.closed);
         let shove = job.shove();
         let max_bodies = job.max_bodies();
         let edits_gen_at = job.edits_gen_at();
@@ -834,7 +884,12 @@ impl Bodies {
         let t_rev = std::time::Instant::now();
         #[cfg(test)]
         let fills_before_rev = self.ground.fills;
-        let (pieces, dust) = self.recheck_loose(pieces, dust, edits_gen_at, jlow, jsize);
+        let (pieces, dust) = self.recheck_loose(pieces, dust, edits_gen_at, jlow, jsize, closed);
+        let (pieces, dust) = if closed || display_only {
+            (pieces, dust)
+        } else {
+            self.keep_houses_round_shop(pieces, dust, jlow, jsize, shove, max_bodies, crush_tag)
+        };
         #[cfg(test)]
         let rev_ms = t_rev.elapsed().as_secs_f64() * 1e3;
         #[cfg(test)]
@@ -847,6 +902,10 @@ impl Bodies {
                 self.recover_display_cuts(&pieces, &dust);
             } else {
                 self.take_release(pieces, dust, shove, max_bodies, ReleaseSource::Support(crush_tag));
+                if closed {
+                    // What of the shop hung on it was not asked about.
+                    self.ask_support(jlow, jsize, None, max_bodies, crush_tag, false);
+                }
             }
         }
         self.prune_crush_groups();
@@ -959,7 +1018,7 @@ impl Bodies {
             crate::SETTLE_MERGED
         };
         if self.support_jobs.iter_mut().any(|j| {
-            j.try_merge_unstarted(low, size, Some((at, radius)), max_bodies, edits_gen_at, max_merged, crush_tag)
+            j.try_merge_unstarted(low, size, Some((at, radius)), max_bodies, edits_gen_at, max_merged, crush_tag, false)
         }) {
             return 0;
         }
@@ -1072,6 +1131,7 @@ impl Bodies {
         fresh.set_phone(self.tier == Tier::Phone);
         fresh.set_crush_tag(job.crush_tag());
         fresh.display_only = job.display_only;
+        fresh.closed = job.closed;
         *job = fresh;
         true
     }
@@ -1148,7 +1208,7 @@ impl Bodies {
         let mut hit_materials = 0u16;
         if in_shop {
             self.ground.blast_stream(at, radius, Some(self.ground.edits.len()), None, false,
-                |_| {}, |_, kind, _| hit_materials |= 1u16 << material(kind));
+                |_| {}, |_, kind, _| if !crate::kinds::rubble(kind) { hit_materials |= 1u16 << material(kind) });
         } else {
             self.ground.push(crater, false, None);
         }
