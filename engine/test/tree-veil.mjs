@@ -370,6 +370,13 @@ test('only the look from the eye reads the veil: sun, beam, podium and reflectio
       assert.equal(fns.get(helper).body.match(/\breturn\b/g).length, 1, `${name}: ${helper} has one way out`)
     }
   }
+  // The veil's text is the same for every world: the size of a cell comes from the constant the march already has.
+  const veilText = (wgsl) => ['veilSpan', 'veiled', 'veilBrick'].map((f) => functionsOf(wgsl).get(f).body).join()
+  assert.equal(new Set(modules.vis.map(([, wgsl]) => veilText(wgsl))).size, 1)
+  for (const [i, [name, w]] of WORLDS.entries()) {
+    assert.ok(modules.vis[2 * i][1].includes(`const ROAD_UNIT = ${1 << w.options.fine}.0;`), name)
+    assert.match(modules.vis[2 * i][1], /const VEIL_FINE = countTrailingZeros\(u32\(ROAD_UNIT\)\);/, name)
+  }
   assert.equal(13 & 143, 13)
   assert.notEqual(CLOTH & 143, 13, 'an awning is never veiled')
   for (const [name, wgsl] of [...modules.podium, ...modules.sun, ...modules.beam, ...modules.refl]) {

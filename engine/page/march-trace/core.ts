@@ -17,10 +17,12 @@ export const VEIL_KIND = 13
  * may pass leaves). For looks from the eye alone. The caller asks `t < f32(tp.veil.w)` first, which is false everywhere
  * while no veil is up, so these are then never run. `cell` counts from the world's corner in cells of box `L`.
  */
-const treeVeilWgsl = (fine: number): string => /* wgsl */ `
+const TREE_VEIL_WGSL = /* wgsl */ `
+// A 10 cm cell is ROAD_UNIT (a power of two) of the finest cells: the shift between them.
+const VEIL_FINE = countTrailingZeros(u32(ROAD_UNIT));
 // The foot and top (biased 10 cm cells) of the leaves veiled over a cell's middle; a top of -1 where there are none.
 fn veilSpan(cell: vec2i, L: u32) -> vec2i {
-  let mid = ((cell << vec2u(L)) + vec2i((1 << L) >> 1u)) >> vec2u(${fine}u);
+  let mid = ((cell << vec2u(L)) + vec2i((1 << L) >> 1u)) >> vec2u(VEIL_FINE);
   let texel = select(mid, mid - ${VEIL_TEXEL_CELLS - 1}, mid < vec2i(0)) / ${VEIL_TEXEL_CELLS};
   let from0 = texel - tp.veil.xy;
   var span = vec2i(0, -1);
@@ -33,15 +35,15 @@ fn veilSpan(cell: vec2i, L: u32) -> vec2i {
 }
 fn veiled(cell: vec3i, L: u32) -> bool {
   let span = veilSpan(cell.xz, L);
-  let low = ((cell.y << L) >> ${fine}u) + ${VEIL_Y_BIAS};
-  return low <= span.y && low + max((1 << L) >> ${fine}u, 1) > span.x;
+  let low = ((cell.y << L) >> VEIL_FINE) + ${VEIL_Y_BIAS};
+  return low <= span.y && low + max((1 << L) >> VEIL_FINE, 1) > span.x;
 }
 // How much of the 4 x 4 x 4 cells from \`low\` is veiled: 0 none, 1 some, 2 all. In the two finest boxes they lie over
 // two texels each way at most, so their corners tell; in coarser ones they may lie over more, and are never called all.
 fn veilBrick(low: vec3i, L: u32) -> u32 {
-  let size = max((1 << L) >> ${fine}u, 1);
-  let y0 = ((low.y << L) >> ${fine}u) + ${VEIL_Y_BIAS};
-  let y1 = (((low.y + 3) << L) >> ${fine}u) + ${VEIL_Y_BIAS};
+  let size = max((1 << L) >> VEIL_FINE, 1);
+  let y0 = ((low.y << L) >> VEIL_FINE) + ${VEIL_Y_BIAS};
+  let y1 = (((low.y + 3) << L) >> VEIL_FINE) + ${VEIL_Y_BIAS};
   var some = false;
   var whole = L <= 1u;
   for (var i = 0; i < 4; i++) {
@@ -232,7 +234,7 @@ fn traceFoliageBrick(
   return res;
 }
 ` : ''
-  return /* wgsl */ `${veilLeaves ? treeVeilWgsl(world.options.fine ?? 0) : ''}${windFoliageHelpers}
+  return /* wgsl */ `${veilLeaves ? TREE_VEIL_WGSL : ''}${windFoliageHelpers}
 ${withFarModel ? `
 ${deps.HANDOVER}
 ${deps.EDITED('looks.edits')}
