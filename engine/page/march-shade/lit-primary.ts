@@ -12,7 +12,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   return /* wgsl */ `fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u, roadMeta: f32) -> PrimaryLit {
   let rawStuff = hit.kind & 15u;
   let p = ro + rd * hit.t;
-  let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || !waterFace(hit.kind, p.y - g.sea));
+  let seawallWater = HAS_CLEAR && rawStuff == 5u && (abs(hit.n.y) < 0.5 || !waterFace(hit.kind, p.y - g.sea));
   let stuff = select(rawStuff, 7u, seawallWater);
   let paintKind = select(hit.kind, 7u, seawallWater);
   var at = p;
@@ -26,7 +26,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   var face = n;
   // Drawn on the wall's own plane (wall-surface.ts): nothing below may read a step's face, terrace or bevel into it.
   let onWall = ${world.options.surveyedWalls ? 'refinedWall(v0Center.w, roadMeta)' : 'false'};
-  let ground = !onWall && (rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u);
+  let ground = HAS_TREADS && !onWall && (rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u);
   var slope = onWall;
   if (onWall) { at = p + n * (0.95 * lvInvScale); }
   var kerbFace = false;
@@ -36,7 +36,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   // paint ends partway up hills and grass and pavement break into stripes.
   if ((SHADE_CUT & 2u) == 0u && ground && faced && shadows == 1u && abs(n.y) < 0.5) {
     let c = hit.cell - lvCells;
-    let kerb = ${world.options.surveyedWalls ? 'stuff == 7u && ((kindNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level) & 15u) == 6u || (kindNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) & 15u) == 6u)' : 'false'};
+    let kerb = ${world.options.surveyedWalls ? 'HAS_ROAD && stuff == 7u && ((kindNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level) & 15u) == 6u || (kindNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) & 15u) == 6u)' : 'false'};
     // (In far cells the ground before a step is three cells deep at least: a hill of one in three. A tower that
     // draws in as it rises is a ledge a cell or two deep every few storeys: lit as ground, each was a bright line
     // across a wall in shade, #255.)
@@ -52,7 +52,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       tread = hit.level <= 2u;
     }
     ${world.options.surveyedWalls ? `kerbFace = !slope && kerb && hit.level <= 1u;
-    if (!FAST_SHADE && !slope && stuff == 7u && hit.level <= 1u && (kerb || (hit.kind & 64u) != 0u)) {
+    if (HAS_ROAD && !FAST_SHADE && !slope && stuff == 7u && hit.level <= 1u && (kerb || (hit.kind & 64u) != 0u)) {
       // Smooth curved/diagonal kerb normal from the road/sidewalk ground band two cells below, immune to street slope (#1114).
       var kOut = vec2f(0.0);
       var kRoad = false;
@@ -103,7 +103,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       }
     }
   }` : ''}
-  ${world.options.surveyedWalls ? `if (!FAST_SHADE && (SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && (stuff == 8u || stuff == 9u || (stuff == 7u && !slope)) && hit.level <= 2u) {
+  ${world.options.surveyedWalls ? `if (!FAST_SHADE && (SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && ((HAS_MASONRY && (stuff == 8u || stuff == 9u)) || (HAS_ROAD && stuff == 7u && !slope)) && hit.level <= 2u) {
     let c = hit.cell - lvCells;
     var inward = 0u;
     var outside = 0u;
@@ -129,7 +129,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   // Whatever a building is made of: a tower that draws in as it rises has a row of roofing at every ledge.
   // By day only: it is the sun that tells the faces apart. Not at a level's very edge, past which a cell reads as air.
   var stepped = false;
-  ${world.options.surveyedWalls && STEP_WALLS ? `if (!FAST_SHADE && (SHADE_CUT & 2u) == 0u && !slope && hit.level > 2u && g.sun.y > 0.0 && (hit.kind & 64u) == 0u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u) && (!faced || abs(hit.n.y) < 0.5)) {
+  ${world.options.surveyedWalls && STEP_WALLS ? `if (HAS_OPAQUE && !FAST_SHADE && (SHADE_CUT & 2u) == 0u && !slope && hit.level > 2u && g.sun.y > 0.0 && (hit.kind & 64u) == 0u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u) && (!faced || abs(hit.n.y) < 0.5)) {
     let c = hit.cell - lvCells;
     if (all(c >= vec3i(1)) && all(c < vec3i(g.level[hit.level].boxSize) - vec3i(1))) {
       var met = vec3i(hit.n);
@@ -237,7 +237,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   }
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
   var gtaoCache = GtaoSample(1.0, vec4f(1.0), vec2i(0), vec2i(0), vec2f(0.0), false);
-  let kerbLip = stuff == 7u && roadMeta <= -5.0;
+  let kerbLip = HAS_ROAD && stuff == 7u && roadMeta <= -5.0;
   let giMix = select(0.0, indirectWeight(hit.t, kerbFace), USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001);
   let wantGi = USE_GI && giMix > 0.001;
   let wantRestir = NIGHT && USE_RESTIR && !bwSmooth && stuff != 5u && shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0;
@@ -332,7 +332,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       && (stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u);
     let dsWet = select(0.0, surface.wet, !FAST_SHADE && stuff == 6u && n.y > 0.5${world.options.surveyedWalls ? ' && !(USE_LAYERED_ASPHALT && !FAST_SHADE)' : ''});
     let roadMark = ${world.options.surveyedWalls ? 'select(0.0, max(markProtected, markFinish.beads), !FAST_SHADE && stuff == 6u && hit.out >= 0.0)' : '0.0'};
-    let needWetAsph = !FAST_SHADE && dp0.z > 0.0 && stuff == 6u && n.y > 0.5 && dsWet > 0.03 && roadMark < 0.5;
+    let needWetAsph = HAS_ROAD && !FAST_SHADE && dp0.z > 0.0 && stuff == 6u && n.y > 0.5 && dsWet > 0.03 && roadMark < 0.5;
     let needGlass = dp0.w > 0.0 && (flags.translucent || stuff == 11u);
     let needWeather = !FAST_SHADE && dp0.y > 0.0 && !flags.translucent && USE_BRICK_SURFACE && brickPacked.x != 0u;
     let needRecess = !FAST_SHADE && dp1.x > 0.0 && dirRecess > 0.01;
@@ -346,13 +346,13 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
         gA = hash3i(wCell & vec3i(2047), 11u);
         gB = hash3i((wCell >> vec3u(1u)) & vec3i(2047), 23u);
         let wallFace = abs(geomN.y) < 0.5;
-        if (wallFace && stuff == 8u) {
+        if (HAS_MASONRY && wallFace && stuff == 8u) {
           let fa = select(qc.x, qc.z, abs(geomN.x) > 0.5);
           let fu = qc.y;
           let alongI = select(wCell.x, wCell.z, abs(geomN.x) > 0.5);
           let starts = ((alongI + (wCell.y & 1)) & 1) == 0;
           mortarM = max(step(fu, 0.16), select(0.0, step(fa, 0.11), starts));
-        } else if (wallFace && stuff == 9u) {
+        } else if (HAS_MASONRY && wallFace && stuff == 9u) {
           mortarM = select(0.0, 1.0, (wCell.y & 1) != 0 && qc.y > 0.80);
         }
       }
@@ -478,7 +478,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   // Cell-thickness backlit subsurface scattering glow on foliage canopies and thin fabric awnings (#601).
   if (!FAST_SHADE && g.day > 0.05 && g.sun.y > 0.04) {
     let cLocal = hit.cell - lvCells;
-    if (stuff == 13u && hit.level <= 2u) {
+    if (HAS_SOFT && stuff == 13u && hit.level <= 2u) {
       let thick = cellThickness(cLocal, g.sun, hit.level, 13u, 5);
       if (thick > 0.0) {
         let exitP = p + g.sun * ((thick + 0.6) * lvInvScale);
@@ -505,7 +505,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
           ${useF16 ? 'col += vec3<f16>(min(max(deepAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += max(deepAdd, vec3f(0.0));'}
         }
       }
-    } else if (stuff == 9u && hit.level <= 1u && dot(geomN, g.sun) < 0.15 && geomN.y < 0.5) {
+    } else if (HAS_MASONRY && stuff == 9u && hit.level <= 1u && dot(geomN, g.sun) < 0.15 && geomN.y < 0.5) {
       let openBelow = geomN.y < -0.5 || !solidNear(cLocal - vec3i(0, 1, 0), hit.level);
       let thinOverhead = !solidNear(cLocal + vec3i(0, 2, 0), hit.level);
       if (openBelow && thinOverhead) {
@@ -529,7 +529,8 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   let portalOn = g.portal.z > g.portal.x && g.air.z > 0.0;
   if ((SHADE_CUT & 16u) == 0u && NIGHT && (g.weather.z > 0.0 || portalOn)) {
     let dark = g.weather.z;
-    let letters = lettered(p, n, stuff == 15u && ci == 6u);
+    var letters = Lettered(vec3f(0.0), false, false);
+    if (HAS_NIGHT_FRONT) { letters = lettered(p, n, stuff == 15u && ci == 6u); }
     let board = letters.board;
     var nightAdd = vec3f(0.0);
     if (sign && !letters.own && !authoredEmi) { nightAdd += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }
@@ -546,7 +547,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (windowGlass(hit.kind) && lot && !(USE_UPPER_WINDOW && UPPER_PARALLAX_ENABLED && isSealedUpperWindow(hit.kind))) {
+    if (HAS_CLEAR && windowGlass(hit.kind) && lot && !(USE_UPPER_WINDOW && UPPER_PARALLAX_ENABLED && isSealedUpperWindow(hit.kind))) {
       let wg = windowGlow(ci, fine);
       let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
       let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= ${UPPER_WINDOW_CI_MIN}u);
@@ -560,7 +561,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
         nightAdd += wg.tint * wg.power * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * vGrad * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
       }
     }${world.options.surveyedWalls ? `
-    if (faced && abs(n.y) < 0.5 && !slope && !board && hit.level >= 2u && (stuff == 7u || stuff == 8u || stuff == 9u || (stuff == 10u && ${BARE_WOOD.map((paint) => `ci != ${paint}u`).join(' && ')})) && !spanBare(p)) {
+    if (HAS_NIGHT_FRONT && faced && abs(n.y) < 0.5 && !slope && !board && hit.level >= 2u && (stuff == 7u || stuff == 8u || stuff == 9u || (stuff == 10u && ${BARE_WOOD.map((paint) => `ci != ${paint}u`).join(' && ')})) && !spanBare(p)) {
       let s = f32(1u << hit.level);
       let q = (vec3f(fine) + qc * s) * 0.1;
       let fx = select(q.x, q.z, abs(n.x) > abs(n.z)) / 1.6;
@@ -609,7 +610,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       nightAdd += vec3f(1.0, 0.72, 0.4) * streak * rgh * wet * dark * 2.6;
     }
     nightAdd += lampAlbedo * vec3f(1.0, 0.78, 0.48) * min(poolL * poolL, 1.2) * dark * (0.12 + 0.88 * max(n.y, 0.0)) * 1.5;`}
-    if (stuff == 13u) {
+    if (HAS_SOFT && stuff == 13u) {
       // The lamps' stand-in comes in where the frame's own lamps end, so a crown neither jumps nor is lit twice.
       let lampEnd = select(580.0, 4000.0, USE_RESTIR || USE_CLUSTER_LIGHTS);
       nightAdd += leafNight(albedo, n, p, smoothstep(lampEnd * 0.6, lampEnd, hit.t)) * clamp(dark * 3.0, 0.0, 1.0) * 0.6;
@@ -737,7 +738,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   }
   if (!neonVWallHit) {
     // One call site for both the ReSTIR and the clustered paths (both keep the cluster lists current).
-    if (USE_CLUSTER_LIGHTS && retro > 0.004 && shadeExtra.anchorInfo.w < 0.5 && hit.t < 4000.0) {
+    if ((HAS_ROAD || HAS_MASONRY) && USE_CLUSTER_LIGHTS && retro > 0.004 && shadeExtra.anchorInfo.w < 0.5 && hit.t < 4000.0) {
       let retroAdd = retroLocalLights(select(p, at, bwSmooth), n, rd, albedo, retro, screenUv, linZPrimary);
       ${useF16 ? 'col += vec3<f16>(min(max(retroAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += retroAdd;'}
     }

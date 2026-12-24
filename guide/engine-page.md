@@ -925,7 +925,7 @@ The cameras are stations on a rail: the chase camera of a recorded race (`script
 
 The GPU is shared between lanes. The runner takes a GPU turn, then waits up to `--quiet-within` seconds for every turn (`kit.quiet`) and holds them for all but the race. A number measured beside another holder is marked `C` in the tables with who it was. On a box busy with other lanes, where no quiet is to be had, `--shared` takes one ordinary turn and holds no other, and `--only paired --paired giOff,restirOff --pairs 6` measures a switch against the page as it is, interleaved A B A B in one page: both arms see the same contention, so the median of the paired savings holds, and the table gives their range and each arm's median.
 
-**On a busy machine, measure a difference, not a time.** Holding every turn stalls the other lanes, and with builds running a quiet GPU is not to be had anyway. `--shared` takes one ordinary turn, holds nobody off, and gives up after two minutes without one (exit 75). `--paired <part>[,<part>...]` then draws one view with a part as shipped (A) and switched (B) in turn, A B A B, `--pairs` times (5), one burst of `--paired-burst` frames (30) each at each of `--march-scales`, and reports each arm's median, the median of the paired differences B - A and their range. Both arms see the same contention, so the difference holds where neither time does. A part is named as in `march`; for a shipped cut's switch turned off (`wgsl:NEAR_PROBES=false`), B - A is what the cut saves.
+**On a busy machine, measure a difference, not a time.** Holding every turn stalls the other lanes, and with builds running a quiet GPU is not to be had anyway. `--shared` takes one ordinary turn, holds nobody off, and gives up after two minutes without one (exit 75). `--paired <part>[,<part>...]` then draws one view with a part as shipped (A) and switched (B) in turn, A B A B, `--pairs` times (5), one burst of `--paired-burst` frames (30) each at each of `--march-scales`, and reports each arm's median, the median of the paired differences B - A and their range. Both arms see the same contention, so the difference holds where neither time does. A part is named as in `march`; for a shipped cut's switch turned off (`wgsl:NEAR_PROBES=false`), B - A is what the cut saves. `wgsl:` swaps a `const` or an `override` line, and `&` joins several into one part.
 
 ```sh
 ENGINE_TURNS=4 node scripts/frame-ledger.mjs --dist DIR --shared --paired wgsl:NEAR_PROBES=false,wgsl:OCTANT_SKIP=false
@@ -1050,6 +1050,27 @@ Timed together on a shared GPU turn (A B A B, five pairs), all four off cost 4.7
 **The shading classes.** Tiled class shading would draw each 16 x 16 pixel tile once for every class of surface in it, with a shader that holds only that class's code. It pays only where most tiles hold one or two. `march-shade/shade-class.ts` gives a pixel its class from the packed surface word alone (`shadeClassOf`, in WGSL and TypeScript): `sky` (a miss), `ground` (asphalt, concrete), `wall` (brick, plaster, steel, roofing, lamps and signs), `soft` (earth, rock, grass, sand, wood, leaves) and `clear` (water, glass, and any pixel seen through a pane). A material has one class whatever is built of it, so a concrete front is ground and a wooden door is soft.
 
 `const CLASS_VIEW: bool = false;` in `march-shade.ts` is the class picture. Swapped to `true` through `march.reshade`, it paints each pixel its class as a flat colour (blue, green, red, yellow and cyan, in the order above) and shades nothing. As shipped it is compiled out. `node engine/test/shade-class-census.mjs --dist <SF build>` opens Clay St from Powell on Ultra at 3384 x 1289 and render scale 1, by day, at dusk and on a rainy night. It reads the class picture of a real frame, holds every pixel to the TypeScript rule, and prints how many classes the tiles hold. Tiles of nothing but sky are left out. If more than 45% of the rest hold three classes or more at any of the three, it says `DROP A` and the idea is dropped; otherwise it says `GO`. Both exit 0, and exit 1 means nothing was decided. The table's last column counts upright concrete and joinery as wall instead, to show how much the choice of classes matters. `--cpu` checks the rule, the count and the shader without a GPU.
+
+**A class's own shader.** The shade module can also be compiled as the code of one class. `override CLASS: u32 = 0u;` is the monolith, which is what every pipeline is today. A pipeline made with `shadeClassConstants(c)` drops the pixels of the other classes right after the visibility loads and compiles out the parts its class doesn't need. Each part has a gate, such as `HAS_ROAD` or `HAS_NIGHT_FRONT`, worked out from `CLASS` by the table `SHADE_CLASS_GATES` in `shade-class.ts`. Nothing draws with a class yet.
+
+| Class | Compiled out |
+|---|---|
+| 1 `sky` | Everything after the sky's early return: surfaces, shadows, GI, lamps, reflections, the night's windows |
+| 2 `ground` | Panes, water and glass; brick, plaster, stone and board cladding; hillsides and leaves; lit letters and lit fronts by night |
+| 3 `wall` | Panes, water and glass; asphalt, pavement, kerbs and painted marks; steps in the ground; hillsides, leaves and boards; trails; puddles |
+| 4 `soft` | Panes, water and glass; asphalt, pavement, kerbs and painted marks; brick, plaster and stone cladding; trails; lit letters and lit fronts by night |
+| 5 `clear` | Asphalt, pavement, kerbs and painted marks; steps in the ground; wall cladding; hillsides and leaves; trails |
+
+Some of those parts are still reached by a few of the class's own pixels. Sand takes footprints, a concrete tower has lit windows, a flat roof holds puddles, and anything can stand behind a pane. The table lists them as `reached`, and `const CLASS_EXACT: bool = false;` swapped to `true` puts them back. Without it a class is cheaper than it could ever ship, and it draws those pixels wrong. A decision to build on classes needs the exact figure.
+
+`const SHADE_ONLY: u32 = 0u;` keeps one class's pixels whichever code draws them, so the two can be timed on the same pixels. What class `c`'s own code saves is B - A of the first part less B - A of the second:
+
+```sh
+ENGINE_TURNS=4 node scripts/frame-ledger.mjs --dist DIR --overlay --shared --size 3384x1289 --march-scales 1 \
+  --paired 'wgsl:SHADE_ONLY=3,wgsl:SHADE_ONLY=3&CLASS=3&CLASS_EXACT=true'
+```
+
+`npm --prefix engine run check -- --only shade-class-gates` reads the built shader without a GPU. It checks what each class holds and that the monolith drops no pixel, and has naga compile every class.
 
 ## The stream probe
 

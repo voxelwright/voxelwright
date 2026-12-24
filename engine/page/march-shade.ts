@@ -31,7 +31,7 @@ import { shadeLightsWgsl } from './march-shade/lights.ts'
 import { litPrimaryWgsl } from './march-shade/lit-primary.ts'
 import { surfaceWgsl } from './march-shade/surface.ts'
 import { shadeFinishWgsl } from './march-shade/finish.ts'
-import { SHADE_CLASS_WGSL } from './march-shade/shade-class.ts'
+import { SHADE_CLASS_GATES_WGSL, SHADE_CLASS_WGSL } from './march-shade/shade-class.ts'
 import { NEAR_PROBES, LAZY_MIRROR_SKY, SUN_VOGEL_8_WGSL, KRING_WGSL, RING_WGSL, BESIDE4_WGSL, AROUND13_WGSL } from './march-shade/common.ts'
 export { STYLE_C_HILL, NEAR_PROBES, LAZY_MIRROR_SKY, DISPLAY_CUT_WGSL } from './march-shade/common.ts'
 
@@ -173,6 +173,14 @@ const SHADE_CUT: u32 = 0u;
 // Debug only (#2646, test/shade-class-census.mjs): every pixel the flat colour of its shading class, and nothing shaded.
 // Swapped through \`march.reshade\` like SHADE_CUT.
 const CLASS_VIEW: bool = false;
+// The class of pixel this pipeline draws (#2646, shade-class.ts): 0 is the monolith, which draws them all. Any other
+// drops the pixels of the other classes and compiles out the code they need (the HAS_ gates).
+override CLASS: u32 = 0u;
+// Debug only (scripts/frame-ledger.mjs): the one class of pixel drawn, whichever code draws it. With CLASS 0 that is the
+// monolith's code and with CLASS the same number the class's own, on the same pixels.
+const SHADE_ONLY: u32 = 0u;
+// A class also keeps the parts its own pixels reach only here and there (shade-class.ts \`reached\`).
+const CLASS_EXACT: bool = false;
 override FAST_SHADE: bool = false;
 
 const INDOORS = 0.45;
@@ -273,6 +281,7 @@ ${AROUND13_WGSL}
 ${VIS_PACK_WGSL}
 ${VIS_SURF_TAG_WGSL}
 ${SHADE_CLASS_WGSL}
+${SHADE_CLASS_GATES_WGSL}
 ${HOVER_HIGHLIGHT_WGSL}
 
 // Lean octree ray-march used ONLY by shadow fallback (sunMap miss / K mode) and MIRRORS reflection rays.

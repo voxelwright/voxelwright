@@ -877,6 +877,9 @@ export function createLayouts(st: MarchState): void {
   })
   // @group(3): Dynamic-object directional shadows (0..2) + physically based Sky LUTs (3..7; skySh as uniform) + water caustics uniforms (8) + analytic catenary wire shadows (9..11) + volumetric clouds texture/sampler (12..13; params inlined in ShadeExtra) + brickmap-v2 smooth/bent normals, crevice AO & weathering cache (14, #1560) + rolling toroidal ground trails (15..16, #1559).
   // Totals across groups 0..3: 16 sampled textures, 8 read-only storage buffers, 11 uniform buffers (12 with probe=true) — all within WebGPU core minimums.
+  // All of them are the fragment stage's, which has none left. Both limits are per stage, and the vertex stage binds nothing
+  // here: 0 of its 8 storage buffers. So the tile list a class pipeline's vertices read (#2646, S7a) fits as one read-only
+  // storage binding with VERTEX visibility alone. Such a pipeline is this layout with `shadeClassConstants` (shade-class.ts).
   st.canGroundTrails = true
   st.shadeLayout3 = st.device.createBindGroupLayout({
     label: 'march-shade-atmo-shadow-bgl',

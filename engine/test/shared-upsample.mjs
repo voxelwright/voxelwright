@@ -54,7 +54,7 @@ const raw = shade(), built = plain(raw), lit = body(built, 'litPrimary')
 
 test('the switch is one const line, on as shipped, that the frame ledger can turn off', () => {
   const ledger = readFileSync(new URL('../../scripts/frame-ledger.mjs', import.meta.url), 'utf8')
-  assert.ok(ledger.includes('new RegExp(`const ${name}: (\\\\w+) = [^;]+;`)'), 'the ledger still swaps a const line this way')
+  assert.ok(ledger.includes('new RegExp(`(const|override) ${name}: (\\\\w+) = [^;]+;`)'), 'the ledger still swaps a const line this way')
   assert.equal(count(raw, 'const SHARED_UPSAMPLE: bool = true;'), 1)
   assert.equal(swap(raw, 'SHARED_UPSAMPLE', 'false'), raw.replace('const SHARED_UPSAMPLE: bool = true;', 'const SHARED_UPSAMPLE: bool = false;'))
   assert.doesNotMatch(raw, /override SHARED_UPSAMPLE/, 'an override would be another pipeline key')

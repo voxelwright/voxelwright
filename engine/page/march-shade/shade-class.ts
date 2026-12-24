@@ -1,6 +1,7 @@
 // Which of five shading classes a primary pixel is (WS1 §3.1, #2646): `sky`, `ground`, `wall`, `soft` or `clear`. The rule
 // reads the packed surface word (`vis0.w`) and nothing else: no texture load, no walk down the tree. The class picture
-// (`CLASS_VIEW` in march-shade.ts) uses it today, and tiled class shading would build its lists with the same function.
+// (`CLASS_VIEW` in march-shade.ts) and the class pipelines' filter (`CLASS`, below) use it, and tiled class shading would build
+// its lists with the same function.
 // The TypeScript half gives the same answers and is what test/shade-class-census.mjs checks the GPU against.
 
 /** 0 is kept for the shader that draws every class (the monolith): no pixel is ever of it. */
@@ -63,3 +64,48 @@ fn shadeClassOf(packed: u32, hitT: f32, hasPane: bool) -> u32 {
   return select(select(CLASS_SKY, solid, hit), CLASS_CLEAR, hasPane);
 }
 `
+
+/**
+ * The parts of the shade that only some classes need (WS1 slice S6). Each is an `override` worked out from `CLASS`, so a
+ * class pipeline compiles the others out, and all of them are true in the monolith.
+ *
+ * `keeps` is the split the plan asks for. `reached` lists the classes left out of it whose own pixels can still get to the
+ * part: a sandy path takes footprints, a concrete tower has lit windows, and anything at all may stand behind a pane. A
+ * class pipeline without them is cheaper than an honest one and draws those pixels wrong. `CLASS_EXACT` puts them back.
+ * A class in neither list can't reach the part.
+ */
+export const SHADE_CLASS_GATES = {
+  /** Asphalt, pavements and kerbs: their fits, painted marks, coating and wet film. */
+  HAS_ROAD: { keeps: [CLASS_GROUND], reached: [CLASS_CLEAR] },
+  /** The steps ground climbs in, lit as a slope. */
+  HAS_TREADS: { keeps: [CLASS_GROUND, CLASS_SOFT], reached: [CLASS_CLEAR] },
+  /** Brick, plaster and stone cladding, and light through an awning. */
+  HAS_MASONRY: { keeps: [CLASS_WALL], reached: [CLASS_CLEAR] },
+  /** Hillsides, lawns, leaves and boards. */
+  HAS_SOFT: { keeps: [CLASS_SOFT], reached: [CLASS_CLEAR] },
+  /** A surveyed wall's cladding of any material, and the steps of a far one. */
+  HAS_OPAQUE: { keeps: [CLASS_GROUND, CLASS_WALL, CLASS_SOFT], reached: [CLASS_CLEAR] },
+  /** Water, glass, and the pane a pixel is seen through. */
+  HAS_CLEAR: { keeps: [CLASS_CLEAR], reached: [] },
+  /** Tyre marks and footprints. */
+  HAS_TRAILS: { keeps: [CLASS_GROUND], reached: [CLASS_WALL, CLASS_SOFT, CLASS_CLEAR] },
+  /** Puddles, their ripples and the mirror of a wet floor. */
+  HAS_PUDDLES: { keeps: [CLASS_GROUND, CLASS_SOFT, CLASS_CLEAR], reached: [CLASS_WALL] },
+  /** Lit letters and what they light, and the windows of far fronts by night. */
+  HAS_NIGHT_FRONT: { keeps: [CLASS_WALL, CLASS_CLEAR], reached: [CLASS_GROUND, CLASS_SOFT] },
+} as const satisfies Record<string, { keeps: readonly number[]; reached: readonly number[] }>
+
+const isAnyOf = (classes: readonly number[]) => classes.map((c) => `CLASS == CLASS_${SHADE_CLASS_NAMES[c]!.toUpperCase()}`).join(' || ')
+
+/** Needs SHADE_CLASS_WGSL and the `CLASS` and `CLASS_EXACT` lines of march-shade.ts. */
+export const SHADE_CLASS_GATES_WGSL = Object.entries(SHADE_CLASS_GATES).map(([name, { keeps, reached }]) =>
+  `override ${name}: bool = ${isAnyOf([CLASS_ALL, ...keeps])}${reached.length ? ` || (CLASS_EXACT && (${isAnyOf(reached)}))` : ''};`).join('\n')
+
+/**
+ * What a class pipeline adds to the shade's `constants`: every class is made from the one shader module. Nothing for the
+ * monolith, whose pipelines are described as they were before there were classes.
+ */
+export function shadeClassConstants(cls: number): Record<string, number> {
+  if (!SHADE_CLASS_NAMES[cls]) throw new RangeError(`${cls} is no shading class`)
+  return cls === CLASS_ALL ? {} : { CLASS: cls }
+}
