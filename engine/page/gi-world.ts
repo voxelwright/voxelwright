@@ -192,6 +192,121 @@ export function planGiSlabShift(
   }
 }
 
+/** Result of voxelizing one Cascade 0 `4x4x4` L=1 leaf (`0.8 m` voxel) on CPU, mirroring `cs_voxelize_world`. */
+export interface Cascade0LeafSample {
+  readonly opacity: number
+  readonly emissive: readonly [number, number, number]
+  readonly solidN: number
+  readonly glassN: number
+}
+
+function voxHash3iCpu(x: number, y: number, z: number, seed: number): number {
+  let h = (Math.imul(x >>> 0, 73856093) ^ Math.imul(y >>> 0, 19349663) ^ Math.imul(z >>> 0, 83492791) ^ Math.imul(seed >>> 0, 2654435761)) >>> 0
+  h = Math.imul((h ^ (h >>> 15)) >>> 0, 0x2c1b3c6d) >>> 0
+  h = Math.imul((h ^ (h >>> 12)) >>> 0, 0x297a2d39) >>> 0
+  return (((h ^ (h >>> 15)) >>> 8) >>> 0) / 16777216
+}
+
+function voxWindowGlowCpu(ci: number, fx: number, fy: number, fz: number): readonly [number, readonly [number, number, number]] {
+  const wci = ci >= UPPER_WINDOW_CI_MIN && ci < 248 ? ci + 6 : ci
+  if (wci >= 248) {
+    if (wci === 248) return [0.0, [0.0, 0.0, 0.0]]
+    if (wci === 249) return [0.45, [1.0, 0.64, 0.30]]
+    if (wci === 250) return [0.68, [1.0, 0.68, 0.36]]
+    if (wci === 251) return [0.90, [1.0, 0.74, 0.42]]
+    if (wci === 252) return [0.78, [1.0, 0.82, 0.56]]
+    if (wci === 253) return [0.72, [0.64, 0.80, 1.0]]
+    if (wci === 254) return [0.84, [1.0, 0.76, 0.46]]
+    return [1.00, [1.0, 0.84, 0.58]]
+  }
+  const w = voxHash3iCpu(fx >> 4, Math.trunc(fy / 30), fz >> 4, 23)
+  const t = Math.max(0, Math.min(1, (w - 0.7) / 0.02))
+  const lit = t * t * (3 - 2 * t) * (0.35 + 0.65 * (w * 17 - Math.floor(w * 17)))
+  const win = Math.max(lit, ci === 146 ? 0.8 : 0.0)
+  const frac = win * 91 - Math.floor(win * 91)
+  return [win, frac >= 0.93 ? [0.62, 0.78, 1.0] : [1.0, 0.66, 0.34]]
+}
+
+/**
+ * Pure CPU mirror of `cs_voxelize_world`'s Cascade 0 `4x4x4` L=1 leaf sampling rule (#2648).
+ * `leaf` holds 64 packed voxel kinds indexed by `ix + 4 * iz + 16 * iy`. Solid occupancy uses the
+ * `2x2x2` odd sub-grid (`solidN >= 3`), while lit window emission scans all four 20 cm depth slices
+ * along X and Z (`4x2x4 = 32` samples) and adds area-weighted radiance regardless of `solidN`.
+ */
+export function voxelizeCascade0Leaf(
+  leaf: ArrayLike<number>,
+  opts: {
+    readonly dark: number
+    readonly voxel?: readonly [number, number, number]
+    readonly stock?: boolean
+  },
+): Cascade0LeafSample {
+  const dark = opts.dark
+  const [wx, wy, wz] = opts.voxel ?? [0, 0, 0]
+  const stock = opts.stock ?? (STYLE_C && SHOP_WINDOWS)
+  let solidN = 0
+  let emR = 0, emG = 0, emB = 0
+  let glassN = 0
+  let gR = 0, gG = 0, gB = 0
+
+  for (let sy = 0; sy < 2; sy++) {
+    const iy = sy * 2 + 1
+    for (let iz = 0; iz < 4; iz++) {
+      for (let ix = 0; ix < 4; ix++) {
+        const isOdd = (ix & 1) !== 0 && (iz & 1) !== 0
+        if (dark <= 0.08 && !isOdd) continue
+        const sk = leaf[ix + 4 * iz + 16 * iy] >>> 0
+        const st = sk & 15
+        if (st === 0) continue
+        const sci = (sk >>> 8) & 255
+        if (st === 11) {
+          const isGlassStock = stock && (sk & 128) !== 0 && sci >= 16 && sci < 248
+          if (dark > 0.08 && !isGlassStock) {
+            const [power, tint] = voxWindowGlowCpu(sci, wx * 8 + ix * 2, wy * 8 + iy * 2, wz * 8 + iz * 2)
+            if (power > 0.05) {
+              const scale = power * dark * 1.35
+              glassN += 1
+              gR += tint[0] * scale
+              gG += tint[1] * scale
+              gB += tint[2] * scale
+            }
+          }
+        } else if (isOdd) {
+          solidN += 1
+          if (st === 15 && sci === 46 && dark > 0.02) {
+            const gain = 4.2 * dark
+            emR += 1.0 * gain
+            emG += 0.85 * gain
+            emB += 0.60 * gain
+          }
+        }
+      }
+    }
+  }
+
+  const gDenom = Math.max(glassN, 8)
+  const glassR = glassN > 0 ? gR / gDenom : 0
+  const glassG = glassN > 0 ? gG / gDenom : 0
+  const glassB = glassN > 0 ? gB / gDenom : 0
+  if (solidN >= 3) {
+    return {
+      opacity: 1.0,
+      emissive: [emR / solidN + glassR, emG / solidN + glassG, emB / solidN + glassB],
+      solidN,
+      glassN,
+    }
+  }
+  if (glassN > 0) {
+    return {
+      opacity: 0.9,
+      emissive: [glassR, glassG, glassB],
+      solidN,
+      glassN,
+    }
+  }
+  return { opacity: 0.0, emissive: [0, 0, 0], solidN, glassN }
+}
+
 /** Matches `gi.ts`'s `snapAnchor()` identically so source voxel `(0,0,0)` aligns 1:1 with `gi.ts` `curOrigin`. */
 function snapAnchor(camCoord: number, voxelCells: number, dim: number): number {
   const half = dim * 0.5
@@ -327,6 +442,67 @@ fn isCascade0Air(wVox: vec3i) -> bool {
   return false;
 }
 
+// Single-exit lookup of the 4x4x4 L=1 leaf covering Cascade 0 voxel w (cBase = w*4 - lv1.cells,
+// aligned to 4 because lv1.cells is sector-aligned to 64). Walking the 64-tree once per Cascade 0
+// voxel keeps full 4-slice facade depth scanning within budget (#2648).
+struct Leaf1 {
+  // 0u = empty air, 1u = uniform kind, 2u = mixed 4x4x4 leaf
+  mode: u32,
+  uniformKind: u32,
+  leaf: u32,
+  lo: u32,
+  hi: u32,
+}
+fn resolveLeaf1(cBase: vec3i) -> Leaf1 {
+  var res = Leaf1(0u, 0u, 0u, 0u, 0u);
+  let entry = sectorOf(cBase, 1u);
+  if (entry != 0u) {
+    if ((entry & UNIFORM) != 0u) {
+      let k = entry & 0xffffu;
+      res.mode = select(0u, 1u, k != 0u);
+      res.uniformKind = k;
+    } else {
+      let rootLo = pool[entry];
+      let rootHi = pool[entry + 1u];
+      let cm = vec3u(cBase >> vec3u(4u)) & vec3u(3u);
+      let rbit = cm.x + 4u * cm.z + 16u * cm.y;
+      if (has(rootLo, rootHi, rbit)) {
+        let mid = entry + (pool[entry + 2u] & 0xfffffu) + 4u * before(rootLo, rootHi, rbit);
+        let mInfo = pool[mid + 3u];
+        if ((mInfo & UNIFORM) != 0u) {
+          let k = mInfo & 0xffffu;
+          res.mode = select(0u, 1u, k != 0u);
+          res.uniformKind = k;
+        } else {
+          let cl = vec3u(cBase >> vec3u(2u)) & vec3u(3u);
+          let midLo = pool[mid];
+          let midHi = pool[mid + 1u];
+          let mbit = cl.x + 4u * cl.z + 16u * cl.y;
+          if (has(midLo, midHi, mbit)) {
+            let leaf = leafNode(entry + (pool[mid + 2u] & 0xfffffu), before(midLo, midHi, mbit));
+            let lInfo = pool[leaf + 3u];
+            if ((lInfo & UNIFORM) != 0u) {
+              let k = lInfo & 0xffffu;
+              res.mode = select(0u, 1u, k != 0u);
+              res.uniformKind = k;
+            } else {
+              let lo = pool[leaf];
+              let hi = pool[leaf + 1u];
+              if ((lo | hi) != 0u) {
+                res.mode = 2u;
+                res.leaf = leaf;
+                res.lo = lo;
+                res.hi = hi;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return res;
+}
+
 // Amortization picks complete Z slices. Keep each workgroup on one slice.
 @compute @workgroup_size(8, 8, 1)
 fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
@@ -377,9 +553,11 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
   var emissive = vec3f(0.0);
   var sunHint = -1.0;
 
-  // For Cascade 0 (80 cm = 8 fine cells), sample a 2x2x2 sub-grid at L=1 (20 cm) when inside L1's box
-  // so thin 10 cm trim / protruding bay-window lips do not dilate into full 80 cm solid blocks,
-  // while real building walls, floors, and roofs (>= 20-30 cm) stay 100% solid with zero light leak.
+  // For Cascade 0 (80 cm = 8 fine cells), resolve the 4x4x4 L=1 (20 cm) leaf once.
+  // Solid occupancy keeps the 2x2x2 odd-corner rule (solidN >= 3) so thin 10 cm trim / bay-window lips
+  // do not dilate into full 80 cm solid blocks while real walls stay 100% opaque. At dusk/night
+  // (dark > 0.08), scan all four 20 cm depth slices along X and Z (4x2x4 = 32 cells) via the leaf's
+  // bitmask and inject area-weighted lit-glass radiance regardless of opaque solid sample count (#2648).
   var handledSub = false;
   var hasLoX = false;
   var hasHiX = false;
@@ -390,36 +568,80 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
   if (casVoxel == 8 && vp.emitterInfo.z >= 1u) {
     let lv1 = g.level[1u];
     let cBase1 = (w * 4) - lv1.cells;
-    if (all(cBase1 >= vec3i(0)) && all(cBase1 + vec3i(3) < vec3i(lv1.boxSize))) {
+    if (all(cBase1 >= vec3i(0)) && all(cBase1 + vec3i(3) < vec3i(lv1.boxSize)) && all((cBase1 & vec3i(3)) == vec3i(0))) {
       handledSub = true;
       var solidN = 0u;
       var albSum = vec3f(0.0);
       var emSum = vec3f(0.0);
-      var glassWin = 0.0;
-      var glassWarm = vec3f(0.0);
-      for (var sz = 0; sz < 2; sz++) {
+      var glassN = 0u;
+      var glassEmSum = vec3f(0.0);
+      let leaf1 = resolveLeaf1(cBase1);
+      if (leaf1.mode == 1u) {
+        let sk = leaf1.uniformKind;
+        let st = sk & 15u;
+        let sci = (sk >> 8u) & 255u;
+        if (st == 11u) {
+          if (dark > 0.08 && windowGlass(sk)) {
+            let vwg = voxWindowGlow(sci, (w * 8) + vec3i(4));
+            if (vwg.power > 0.05) {
+              glassN = 32u;
+              glassEmSum = vwg.tint * (vwg.power * dark * 1.35 * 32.0);
+            }
+          }
+        } else if (st != 0u) {
+          hasLoX = true; hasHiX = true;
+          hasLoY = true; hasHiY = true;
+          hasLoZ = true; hasHiZ = true;
+          solidN = 8u;
+          let sm = looks.material[st];
+          let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u);
+          if (st == 15u) {
+            albSum = sAlb * 8.0;
+            if (sci != 46u) {
+              let neonGain = max(dark * 3.1, 0.22);
+              let sat = max(sAlb + (sAlb - vec3f(dot(sAlb, vec3f(0.333)))) * 3.2, vec3f(0.0));
+              emSum = sat * (neonGain * 8.0);
+            } else if (dark > 0.02) {
+              emSum = vec3f(1.0, 0.85, 0.60) * (4.2 * dark * 8.0);
+            }
+          } else if (st == 5u) {
+            albSum = vec3f(0.06, 0.16, 0.24) * 8.0;
+          } else {
+            albSum = sAlb * 8.0;
+          }
+        }
+      } else if (leaf1.mode == 2u) {
         for (var sy = 0; sy < 2; sy++) {
-          for (var sx = 0; sx < 2; sx++) {
-            let subC = cBase1 + vec3i(sx * 2 + 1, sy * 2 + 1, sz * 2 + 1);
-            let sk = kindAt(subC, 1u);
+          let iy = sy * 2 + 1;
+          var sliceMask = (select(leaf1.lo, leaf1.hi, sy == 1) >> 16u) & 0xffffu;
+          if (dark <= 0.08) {
+            sliceMask &= 0xa0a0u;
+          }
+          for (var m = sliceMask; m != 0u; m &= m - 1u) {
+            let sub = countTrailingZeros(m);
+            let ix = i32(sub & 3u);
+            let iz = i32(sub >> 2u);
+            let isOdd = ((ix & 1) != 0) && ((iz & 1) != 0);
+            let bit = sub + 16u + select(0u, 32u, sy == 1);
+            let sk = pagedKind(leaf1.leaf, bit);
             let st = sk & 15u;
             if (st == 0u) { continue; }
             let sci = (sk >> 8u) & 255u;
-            let sm = looks.material[st];
-            let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u && !(st == 11u && sci >= ${UPPER_WINDOW_CI_MIN}u));
             if (st == 11u) {
               if (dark > 0.08 && windowGlass(sk)) {
-                let sfine = (w * 8) + vec3i(sx * 4 + 2, sy * 4 + 2, sz * 4 + 2);
+                let sfine = (w * 8) + vec3i(ix * 2, iy * 2, iz * 2);
                 let vwg = voxWindowGlow(sci, sfine);
                 if (vwg.power > 0.05) {
-                  glassWin = max(glassWin, vwg.power);
-                  glassWarm = vwg.tint;
+                  glassN += 1u;
+                  glassEmSum += vwg.tint * (vwg.power * dark * 1.35);
                 }
               }
-            } else {
-              if (sx == 0) { hasLoX = true; } else { hasHiX = true; }
+            } else if (isOdd) {
+              let sm = looks.material[st];
+              let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u);
+              if (ix == 1) { hasLoX = true; } else { hasHiX = true; }
               if (sy == 0) { hasLoY = true; } else { hasHiY = true; }
-              if (sz == 0) { hasLoZ = true; } else { hasHiZ = true; }
+              if (iz == 1) { hasLoZ = true; } else { hasHiZ = true; }
               if (st == 15u) {
                 solidN += 1u;
                 albSum += sAlb;
@@ -441,14 +663,15 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
           }
         }
       }
+      let glassEm = select(vec3f(0.0), glassEmSum / max(f32(glassN), 8.0), glassN > 0u);
       if (solidN >= 3u) {
         opacity = 1.0;
         albedo = albSum / f32(solidN);
-        emissive = emSum / f32(solidN);
+        emissive = emSum / f32(solidN) + glassEm;
         usedL = 1u;
-      } else if (glassWin > 0.05) {
+      } else if (glassN > 0u) {
         opacity = 0.9;
-        emissive = glassWarm * (glassWin * dark * 1.35);
+        emissive = glassEm;
         usedL = 1u;
       }
     }
