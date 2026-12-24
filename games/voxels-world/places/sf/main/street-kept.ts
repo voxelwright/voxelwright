@@ -42,7 +42,7 @@ import { streetSculptIds } from '../../../../../engine/page/sculpted-car-release
 import { isSculptedCarId } from '../../../../../engine/page/vehicle-damage-map.ts'
 import type { CarKind } from '../../../../../engine/page/save.ts'
 import type { Signs } from '../../../../../engine/page/signs.ts'
-import type { PatioCar } from '../../../src/patio-breakage.ts'
+import type { PropCar } from '../../../src/prop-breakage.ts'
 import type { Patch } from '../../../../../engine/page/sound/patch.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
@@ -223,9 +223,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     // across a character's stance width without snapping onto overhead awnings or dropping under bridges/interiors.
     folk.footGround = (x, z, refY) => footGroundAt(core, x, z, refY)
   }
-  /** The solver's vehicles a café table near the eye may meet (#2504, src/patio-breakage.ts). */
-  const patioCars: PatioCar[] = []
-  const carsAtPatios = (): readonly PatioCar[] => {
+  /** The solver's vehicles a café table near the eye may meet (#2504, src/prop-breakage.ts). */
+  const patioCars: PropCar[] = []
+  const carsAtProps = (): readonly PropCar[] => {
     patioCars.length = 0
     for (const thing of alive.things) {
       if (!thing.alive || (thing.controls ?? 'drive') !== 'drive') continue
@@ -510,9 +510,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     loadPayload: ensurePlacesPayload,
     placementFor: deps.storefrontPlacement,
     playerFeet: () => me.feet?.at ?? null,
-    cars: carsAtPatios,
+    cars: carsAtProps,
     carStruck: (id, change) => { const thing = alive.things.find((t) => t.id === id); if (thing?.alive) alive.kick(thing, change) },
-    patioBroke: (at, speed) => {
+    propBroke: (at, speed) => {
       const force = Math.min(1, speed / 220)
       debris.burst(at, 5, Math.round(5 + force * 16), [0.34, 0.2, 0.1], 0.32, 4, 0.12 + force * 0.2, 'splinter')
       deps.getEars()?.carCrash(at, 0.15 + force * 0.3, Math.min(31, speed))

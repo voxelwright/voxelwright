@@ -19,8 +19,8 @@ import { SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../../engine/page
 import { entranceCorridor, fittedStorefront, footprintsMeet, hasStoreInterior, storefrontId, type Footprint } from '../../../engine/page/storefront-layout.ts'
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
-import { createPatioBreakage, patioStands, type PatioBreakageOptions } from './patio-breakage.ts'
-import { doorway, keyOf, lettered, setOut, shopFronts, type GoodsKind, type ShopFront } from './street-goods.ts'
+import { createPropBreakage, patioParts, patioStands, wholePart, type PropBreakageOptions, type PropPart } from './prop-breakage.ts'
+import { doorway, goodsParts, keyOf, lettered, setOut, shopFronts, type GoodsKind, type ShopFront } from './street-goods.ts'
 import { tradeOf } from '../../../engine/page/cabinet-signs.ts'
 import { BLADE_H, bladeAlong, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from '../../../engine/page/sign-slots.ts'
 
@@ -54,11 +54,11 @@ export interface NeighborhoodOptions {
   placementFor?: (placeId: string) => WalkInPlacement | undefined
   /** Actual player feet in world cells, so a seat stays reserved until the player has stood and moved clear. */
   playerFeet?: () => readonly [number, number, number] | null
-  /** The solver's cars near the eye, which a café table comes apart under (patio-breakage.ts, #2504). None: tables only stand. */
-  cars?: PatioBreakageOptions['cars']
+  /** The solver's cars near the eye, which a café table comes apart under (prop-breakage.ts, #2504). None: tables only stand. */
+  cars?: PropBreakageOptions['cars']
   /** What striking a table did to a car, for the solver, and where and how hard it was struck, for sound and chips. */
-  carStruck?: PatioBreakageOptions['struck']
-  patioBroke?: PatioBreakageOptions['broke']
+  carStruck?: PropBreakageOptions['struck']
+  propBroke?: PropBreakageOptions['broke']
 }
 
 export interface Neighborhood {
@@ -129,7 +129,7 @@ export interface Neighborhood {
   readonly built: boolean
   visibleSigns(): { id: string; title: string; kind: SignSpec['kind']; category: string }[]
   /** The parts of café tables that cars have knocked over and where they are, for checks (#2504). */
-  looseProps(): ReturnType<ReturnType<typeof createPatioBreakage>['loose']>
+  looseProps(): ReturnType<ReturnType<typeof createPropBreakage>['loose']>
   /** What drawn shopfronts have set out near the eye (street-goods.ts), for checks: how many fronts, how many still wait, and each one's things. */
   goods(): { fronts: number; due: number; out: { key: string; x: number; z: number; kinds: GoodsKind[]; pieces: number[][] }[] }
   /** Every pair of the placed signs that share a slot on a wall (sign-slots.ts `signConflicts`): none, when all is well. */
@@ -245,9 +245,24 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   /** What the drawn shopfronts have set out (street-goods.ts, #2504), by the front; those near, and those still to look at, nearest last. */
   const goodsOut = new Map<string, { x: number; z: number; ground: number; pieces: Piece[]; kinds: GoodsKind[]; areas: Footprint[] }>()
   let fronts: ShopFront[] = [], frontsDue: ShopFront[] = []
-  /** The key in `breakage` of each table that stands whole. */
-  const patioKeys = new Map<Piece, string>()
+  /** The key in `breakage` of each thing that stands whole and a car knocks over. */
+  const propKeys = new Map<Piece, string>()
   let steppedAt: number | undefined
+  /** Hands something in one place to `breakage`, which takes it away when a car comes. False if one did already. */
+  const standsUntilStruck = (piece: Piece, parts: readonly PropPart[], yaw: number, among: Piece[], then?: () => void): boolean => {
+    if (!breakage) return true
+    const key = `${Math.round(piece.pos[0])},${Math.round(piece.pos[2])}`
+    const away = () => {
+      propKeys.delete(piece)
+      propColliders.delete(piece)
+      among.splice(among.indexOf(piece), 1)
+      piece.destroy()
+    }
+    if (breakage.isBroken(key)) { away(); return false }
+    propKeys.set(piece, key)
+    breakage.stand({ key, parts, at: [piece.pos[0], piece.pos[1], piece.pos[2]], yaw, broke: () => { away(); then?.() } })
+    return true
+  }
   const propDoors = (shop: RawShop) => {
     if (!shop.p || shop.p === 'none' || shop.sw < 1.6) return []
     const doors: RawShop[] = []
@@ -356,11 +371,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     return low
   }
 
-  const breakage = o.cars ? createPatioBreakage({
+  const breakage = o.cars ? createPropBreakage({
     pieces: o.pieces,
     ground: (x, z) => standAt(x / M, z / M),
     wall: (x, y, z) => { const kind = o.land.world_kind(x, y, z) & 15; return kind !== 0 && kind !== 13 },
-    cars: o.cars, struck: o.carStruck, broke: o.patioBroke, most: DEVICE === 'phone' ? 18 : 90,
+    cars: o.cars, struck: o.carStruck, broke: o.propBroke, most: DEVICE === 'phone' ? 18 : 90,
     lies: (key, solid) => { if (solid) propColliders.set(key, { cos: 1, sin: 0, solids: [solid] }); else propColliders.delete(key) },
   }) : null
 
@@ -662,7 +677,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           }
           crowd.push(...seated)
           const clearTable = () => {
-            patioKeys.delete(piece)
+            propKeys.delete(piece)
             for (const stood of [piece, ...chairs]) {
               propColliders.delete(stood)
               pieces.splice(pieces.indexOf(stood), 1)
@@ -673,9 +688,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           // Knocked over before the shop was built again: its place stays taken, and its parts lie where they fell.
           if (breakage?.isBroken(key)) clearTable()
           else if (breakage) {
-            patioKeys.set(piece, key)
+            propKeys.set(piece, key)
             breakage.stand({
-              key, patio, at: [piece.pos[0], piece.pos[1], piece.pos[2]], yaw: faceYaw,
+              key, parts: patioParts(patio), at: [piece.pos[0], piece.pos[1], piece.pos[2]], yaw: faceYaw,
               rise: chairs.map(c => c.pos[1] - piece.pos[1]),
               broke: () => { clearTable(); for (const sitter of seated) sitter.stoodAt = o.clock() },
             })
@@ -708,7 +723,12 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         }
         return null
       }
-      const display = putDisplay()
+      let display = putDisplay()
+      const patrons: CrowdSpot[] = []
+      // A board or a stand of produce goes over as one piece (#2504); the other displays only stand.
+      const kind = asset === board ? 'board' : asset === kkit.groceryCrates ? 'stand' : null
+      if (display && kind && !standsUntilStruck(display, [wholePart(asset, kind)], 2 * Math.atan2(display.rot[1], display.rot[3]), pieces,
+        () => { for (const p of patrons) p.stoodAt = o.clock() })) display = null
       // The catalogue width can include a setback or the far side of a
       // bend. Find the actual asphalt edge and leave the inner 1.6 m free.
       const fixture = hash01(seed, 33)
@@ -748,7 +768,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         const g = standAt(bx, bz)
         const patron = { x: bx, z: bz, cos: 1, sin: 0, halfWidth: 0.30, halfDepth: 0.30 }
         if (g !== null && !corridors.some(c => footprintsMeet(patron, c)) && !isRoadOrBlocked(bx, bz, false)) {
-          crowd.push({ x: bx * M, y: g, z: bz * M, yaw: Math.atan2(-s.nx, s.nz), seed: (seed + 313) >>> 0, role: 'browse', threshold: 0.35 })
+          patrons.push({ x: bx * M, y: g, z: bz * M, yaw: Math.atan2(-s.nx, s.nz), seed: (seed + 313) >>> 0, role: 'browse', threshold: 0.35 })
+          crowd.push(...patrons)
         }
       }
 
@@ -1199,8 +1220,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
   const destroyShop = (b: BuiltShop) => {
     for (const p of b.pieces) {
-      const key = patioKeys.get(p)
-      if (key !== undefined) { breakage?.clear(key); patioKeys.delete(p) }
+      const key = propKeys.get(p)
+      if (key !== undefined) { breakage?.clear(key); propKeys.delete(p) }
       propColliders.delete(p)
       p.destroy()
     }
@@ -1217,7 +1238,12 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     return best
   }
   const takeIn = (key: string) => {
-    for (const p of goodsOut.get(key)?.pieces ?? []) { propColliders.delete(p); p.destroy() }
+    for (const p of goodsOut.get(key)?.pieces ?? []) {
+      const stood = propKeys.get(p)
+      if (stood !== undefined) { breakage?.clear(stood); propKeys.delete(p) }
+      propColliders.delete(p)
+      p.destroy()
+    }
     goodsOut.delete(key)
   }
   /** Ways to keep free round a place (metres): the doors the directory, the rooms and the drawn fronts have there. */
@@ -1270,6 +1296,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
             piece.rot = yawQuat(g.yaw)
             pieces.push(piece)
             propColliders.set(piece, { cos, sin, solids: [g.solid] })
+            // (Knocked over, its place stays taken.)
+            standsUntilStruck(piece, goodsParts(g), g.yaw, pieces)
             areas.push(metres({ x: g.pos[0], z: g.pos[2], cos, sin, halfWidth: g.solid.halfWidth, halfDepth: g.solid.halfDepth }))
           }
           kinds = goods.filter((g, i) => goods.findIndex(q => q.group === g.group) === i).map(g => g.kind)
