@@ -345,7 +345,7 @@ export async function wireTier2RacingAndShell(deps: {
     },
     features: racingFeatures, alive, me, march, pacing, controls, over, world, marine, device,
     sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, getInner,
-    getShadow: () => personShadow.shadow, getPillars: () => combatSpells.pillars, getEars: () => pipelines.ears,
+    getShadow: () => personShadow.shadow, getEars: () => pipelines.ears,
     getStreetLife: () => getStreetKept()?.streetLife ?? null, getPoliceFeat: () => getPlayFeat()?.police ?? null,
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), make, registerStudio,
   })

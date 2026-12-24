@@ -61,6 +61,7 @@ export const RULES = [
   [/^engine\/(page\/wall-surface\.ts|core\/src\/bay\/wall_planes\.rs|test\/style-c-finish\.mjs)$/, 'the smooth walls drawn over the voxels, and the shade under their trim (#1440)', ['types', 'style-c-finish', 'style-c-walls', ...REALM]],
   [/^engine\/test\/style-c-walls\.mjs$/, "Style C's wall colours near and far (its frame checks read a capture: --png)", ['style-c-walls']],
   [/^engine\/(?:page|test)\/far-cull\.(?:ts|mjs)$/, "the far city's faces tested on the GPU (#2590; its picture check needs a build: far-cull --gpu --dist)", ['types', 'far-cull', 'far-draws', 'far-upload', 'pipeline-chokepoint']],
+  [/^engine\/(page\/(decals|world-marks)\.ts|test\/(decal-boxes|bullet-carve-decals)\.mjs)$/, 'what shots, blasts and tyres leave on the world (#2590)', ['types', 'decal-boxes', 'bullet-carve-decals', 'night-racing-shade', 'pipeline-chokepoint', 'combat-v4-optics', 'feature-registry']],
   [/^engine\/test\/far-bay-horizon\.mjs$/, 'the Bay horizon geometry (its SF frame check needs a build; run it with --gpu)', ['far-bay-horizon']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],

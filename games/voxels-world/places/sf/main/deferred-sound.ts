@@ -9,6 +9,7 @@ import { save } from '../../../../../engine/page/save.ts'
 import type { ProviderId } from '../../../../../engine/page/sound/radio.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from '../../../../../engine/page/sound/audio-prefs.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
+import { acousticsOf } from '../../../../../engine/page/sound/acoustics.ts'
 import type { PipelinesController, PipelinesDeps, SharedAudioOwner } from './pipelines.ts'
 
 export interface DeferredSoundContext {
@@ -95,9 +96,10 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
               return [p.x, 25, p.z] as const
             })
           : []
+        const acoustics = acousticsOf(core, deps.phone)
         const h = rawHearing(voice, {
-          // (Read live: on the arrival the sound starts behind the held loader, before the pillars that probe the room may be up.)
-          get acoustics() { return deps.getPillars()?.acoustics ?? null },
+          // The room the ears are in, off the world's own cells: the echo between the fronts, a tunnel's, a shop's (#2590).
+          acoustics,
           ground: core.ground_at,
           top: core.top_at,
           afoot: () => deps.getPlayHooks()?.me.on === true,

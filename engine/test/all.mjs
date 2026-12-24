@@ -724,6 +724,7 @@ let checks = [
   ['weapon-roster-recoil', 'node', ['../kits/test/weapon-roster-recoil.mjs'], false],
   ['weapon-names', 'node', ['--test', '../games/voxels-world/test/weapon-names.mjs'], false, here, { noCore: true }],
   ['bullet-carve-decals', 'node', ['test/bullet-carve-decals.mjs'], false],
+  ['decal-boxes', 'node', ['test/decal-boxes.mjs'], true, here, { noCore: true }],
   ['ray-hit-entities', 'node', ['../kits/test/ray-hit-entities.mjs'], false, here, { noCore: true }],
   ['reset-weapons-regressions', 'node', ['test/reset-weapons-regressions.mjs'], true],
   ['bay-wasm-camera', 'node', ['../games/voxels-world/test/bay-wasm-camera.mjs'], false, here, { noCore: true }],

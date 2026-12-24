@@ -2,10 +2,10 @@
 //   1. Real `core.wasm` dynamic-body bullet carving: shooting a woken vehicle/frame shatters its
 //      GLASS window & LAMP without carving adjacent STEEL, emits MAT_GLASS DUST + carved BORN,
 //      and chips dynamic WOOD props while kicking them with bounded velocity.
-//   2. `pillars-loop.ts` persistent bullet-impact, rocket-scorch, blast, and laser-burn decals
-//      via `stampWorldDecal` (`DecalRingBuffer`), including verifying `onLaserHit` stamps on the
-//      wall surface (never mid-air) and connects sweeping hits into continuous burn trenches.
-//   3. Static voxel bullet chip emits material-scaled DUST (`amount >= 2`, preserving #861
+//   2. `pillars-loop.ts`: a blast carves the fog and leaves the marks to world-marks.ts.
+//   3. `world-marks.ts` (#2590): bullet, rocket, blast, laser and tyre marks (`DecalRingBuffer`), a laser's on the wall
+//      and never in mid-air, and the game's own files calling each one.
+//   5. Static voxel bullet chip emits material-scaled DUST (`amount >= 2`, preserving #861
 //      single-cell glass-break sound trigger `amount >= 1`).
 //
 // Run: node engine/test/bullet-carve-decals.mjs
@@ -14,6 +14,7 @@ import { readFile } from 'node:fs/promises'
 import { DECAL_FACE_MASK_ALL, DecalRingBuffer } from '../page/decals.ts'
 import { rows } from '../page/edits.ts'
 import { createPillarsLoop } from '../page/pillars-loop.ts'
+import { createWorldMarks, worldMarks } from '../page/world-marks.ts'
 import { read } from '../page/told.ts'
 
 const failures = []
@@ -124,8 +125,8 @@ console.log('2. Static voxel bullet chip emits material-scaled DUST')
   check(Boolean(glassChip) && glassChip.amount >= 2, `static GLASS VoxelChip emitted scaled MAT_GLASS DUST (amount=${glassChip?.amount ?? 0})`)
 }
 
-// ── 3. pillars-loop.ts bullet, rocket, blast & laser decals ─────────────────
-console.log('3. pillars-loop.ts bullet-impact, rocket-scorch, blast & surface-aligned laser decals')
+// ── 3. pillars-loop.ts: a blast's fog, and no marks of its own ─────────────
+console.log('3. pillars-loop.ts blast')
 {
   // Minimal DOM stub for headless Node execution of `createPillarsUi` inside `createPillarsLoop`.
   const makeEl = (tag) => {
@@ -250,67 +251,66 @@ console.log('3. pillars-loop.ts bullet-impact, rocket-scorch, blast & surface-al
     onReset(fn) { resetHook = fn },
   })
 
-  // Bullet hits: concrete (5.56) + steel (.50 cal) + wood stamped; glass/water/flesh skipped.
-  loop.onBulletHit([100, 20, 50], [0, 0, -1], 7, 1)
-  loop.onBulletHit([105, 20, 50], [0, 0, -1], 12, 2)
-  loop.onBulletHit([108, 20, 50], [0, 0, -1], 10, 1)
-  loop.onBulletHit([110, 20, 50], [0, 0, -1], 11, 1)
-  loop.onBulletHit([115, 20, 50], [0, 0, -1], 5, 1)
-  loop.onBulletHit([120, 20, 50], [0, 0, -1], 'flesh', 1)
-  check(added.length === 3 && ring.count === 3, `onBulletHit stamped 3 material-aware decals (concreteSpall + metalSlag + woodSplinter) and skipped glass/water/flesh (got ${added.length})`)
-  check(
-    added[0].kind === 'concreteSpall' && added[1].kind === 'metalSlag' && added[2].kind === 'woodSplinter' && added[1].halfWidth > added[0].halfWidth,
-    `material-aware impact kinds stamped cleanly (.50 cal metalSlag ${added[1].halfWidth} > 5.56 concreteSpall ${added[0].halfWidth})`,
-  )
-  check((added[1].emissive ?? 0) > (added[0].emissive ?? 0), `STEEL metalSlag decal has hotter molten emissive (${added[1].emissive}) than CONCRETE spall (${added[0].emissive})`)
-
-  // Rocket hit on a vertical wall stamps wall-aligned scorch decal with DECAL_FACE_MASK_ALL.
-  loop.onRocketHit([140, 25, 50], [0, 0, -1], 12)
-  const rocketDecal = added[added.length - 1]
-  check(
-    rocketDecal.kind === 'scorch'
-      && rocketDecal.normal[2] === -1
-      && rocketDecal.faceMask === DECAL_FACE_MASK_ALL
-      && rocketDecal.halfWidth >= 15
-      && (rocketDecal.emissive ?? 0) >= 1.5,
-    `onRocketHit stamps wall-aligned scorch decal (n=${JSON.stringify(rocketDecal.normal)}, w=${rocketDecal.halfWidth}, emit=${rocketDecal.emissive})`,
-  )
-
-  // Laser hit from muzzle 100 cells off-surface stamps RIGHT ON the wall surface (z = 50), never mid-air (z = 100).
-  loop.onLaserHit([200, 20, 150], [200, 20, 50], [0, 0, 1])
-  const laserFirst = added[added.length - 1]
-  check(
-    laserFirst.kind === 'laserBurn' && Math.abs(laserFirst.position[2] - 50) < 0.01,
-    `muzzle-to-wall onLaserHit lands on the wall surface (z=${laserFirst.position[2]}, expected 50)`,
-  )
-
-  // Sweeping laser along the same wall after cooldown connects previous hit to new hit into a burn trench.
-  await new Promise((r) => setTimeout(r, 125))
-  loop.onLaserHit([200, 20, 150], [206, 20, 50], [0, 0, 1])
-  const laserSweep = added[added.length - 1]
-  check(
-    laserSweep.kind === 'laserBurn'
-      && Math.abs(laserSweep.position[0] - 203) < 0.01
-      && Math.abs(laserSweep.position[2] - 50) < 0.01
-      && laserSweep.halfWidth >= 4.0,
-    `sweeping onLaserHit connects surface trench centered at x=${laserSweep.position[0]}, z=${laserSweep.position[2]}, halfW=${laserSweep.halfWidth}`,
-  )
-
-  // Blast scorch decal includes DECAL_FACE_MASK_ALL so vertical walls near blasts receive soot.
+  // A blast's wake is this module's; the soot under it is the marks' (below), stamped once and not by both.
   loop.onBlast([300, 10, 50], 14)
-  const blastDecal = added[added.length - 1]
-  check(
-    blastDecal.kind === 'scorch' && blastDecal.faceMask === DECAL_FACE_MASK_ALL && fogWakes.length === 1,
-    `onBlast stamps DECAL_FACE_MASK_ALL scorch + explosion fog wake`,
-  )
-
-  // Reset hook clears decals cleanly.
+  check(fogWakes.length === 1 && added.length === 0, `onBlast carves the fog and stamps no mark of its own (wakes ${fogWakes.length}, marks ${added.length})`)
   assert.equal(typeof resetHook, 'function')
   resetHook()
-  check(ring.count === 0, 'reset hook clears all stamped combat decals')
   loop.dispose()
   } finally {
     globalThis.document = prevDoc
+  }
+}
+
+// ── 4. World marks: what the game calls for a round, a rocket, a blast, a laser and a tyre ──
+console.log('4. World marks (engine/page/world-marks.ts)')
+{
+  const ring = new DecalRingBuffer(64), added = []
+  const decals = { ring, get count() { return ring.count }, add(input) { added.push(input); return ring.add(input) }, clear() { ring.clear(); added.length = 0 } }
+  let made = null, asked = 0, t = 1000
+  const march = { get decalSystem() { return made }, async ensureDecalSystem() { asked++; await null; return (made = decals) } }
+  const marks = createWorldMarks(march, () => t)
+  const last = () => added[added.length - 1]
+
+  // The first marks come before there is a decal system: one is made, and none of them is lost.
+  marks.bullet([100, 20, 50], [0, 0, -1], 7, 1)
+  marks.bullet([105, 20, 50], [0, 0, -1], 12, 2)
+  marks.bullet([108, 20, 50], [0, 0, -1], 'wood', 1)
+  await new Promise((r) => setTimeout(r, 0))
+  check(asked === 1 && added.map((d) => d.kind).join() === 'concreteSpall,metalSlag,woodSplinter', `the first rounds make one decal system and all three marks land (${asked}: ${added.map((d) => d.kind)})`)
+  check(added[1].halfWidth > added[0].halfWidth && added[1].emissive > added[0].emissive, `a .50 in steel is wider and hotter than a 5.56 in concrete (${added[1].halfWidth} > ${added[0].halfWidth})`)
+  for (const m of [11, 5, 13, 'glass', 'water', 'leaves', 'flesh', 'headshot']) marks.bullet([110, 20, 50], [0, 0, -1], m, 1)
+  check(added.length === 3, `glass, water, leaves and people keep no hole (${added.length} marks)`)
+
+  marks.rocket([140, 25, 50], [0, 0, -1], 12)
+  check(last().kind === 'scorch' && last().normal[2] === -1 && last().faceMask === DECAL_FACE_MASK_ALL && last().halfWidth >= 15, `a rocket's soot is on the wall it hit (n=${last().normal}, w=${last().halfWidth})`)
+  marks.blast([300, 10, 50], 14)
+  check(last().kind === 'scorch' && last().normal[1] === 1 && last().halfWidth >= 14, `a blast's soot is under it (n=${last().normal}, w=${last().halfWidth})`)
+
+  // From a muzzle 100 cells off the wall the burn is on the wall (z = 50), never in mid-air (z = 100).
+  marks.laser([200, 20, 150], [200, 20, 50], [0, 0, 1])
+  check(last().kind === 'laserBurn' && Math.abs(last().position[2] - 50) < 0.01, `a laser burns the wall and not the air (z=${last().position[2]})`)
+  t += 50
+  marks.laser([200, 20, 150], [203, 20, 50], [0, 0, 1])
+  check(added.length === 6, 'a laser held on a wall stamps a piece every 110 ms, not every frame')
+  t += 75
+  marks.laser([200, 20, 150], [206, 20, 50], [0, 0, 1])
+  check(Math.abs(last().position[0] - 203) < 0.01 && last().halfWidth >= 4 && last().tangent[0] === 1, `a sweep along one wall is one trench (x=${last().position[0]}, half ${last().halfWidth})`)
+
+  const before = ring.count
+  marks.rubber({ from: [10, 0, 10], to: [22, 0, 10], slip: 0.5, strength: 0.6 })
+  marks.rubber({ from: [10, 0, 10], to: [22, 0, 10], slip: 0.5, strength: 0.6 })
+  check(ring.count === before + 1, 'rubber laid twice on one line is one mark')
+  marks.clear()
+  check(ring.count === 0, 'a reset takes every mark away')
+  check(worldMarks(march) === worldMarks(march), 'everybody who asks for a marcher\'s marks gets the same ones')
+
+  // The game's own files ask for them: a hook nobody calls is how every mark was gone from December to #2590.
+  const sf = new URL('../../games/voxels-world/places/sf/main/', import.meta.url)
+  for (const [file, calls] of [['combat-spells.ts', ['bullet', 'rocket', 'blast', 'laser', 'warm']], ['physics-bridge.ts', ['blast']], ['racing-boot.ts', ['rubber']], ['tier2.ts', ['clear']]]) {
+    const text = await readFile(new URL(file, sf), 'utf8')
+    const missing = calls.filter((c) => !text.includes(`worldMarks(march).${c}(`))
+    check(missing.length === 0, `${file} marks the world directly: ${calls.join(', ')}${missing.length ? ` (missing ${missing})` : ''}`)
   }
 }
 
