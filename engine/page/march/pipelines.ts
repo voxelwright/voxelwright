@@ -4,7 +4,7 @@ import { type EnvProbeSize, createEnvProbe, ENV_PROBE_PARAMS_BYTES, type EnvProb
 import { type ShadeCodeDeps, shadeCode } from '../march-shade.ts'
 import { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText } from './wgsl-lib.ts'
 import { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, materials } from './materials.ts'
-import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, VIS_NORMAL_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, PANES_FORMAT, TERRACE_SUN_ON, BEAM_ON, GLOBALS_BYTES, EDITS_AT, SUN_COMPUTE_ON } from './config.ts'
+import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, VIS_NORMAL_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, HALF_DEPTH_FLOAT_FORMAT, CS_SURFACE_GBUF_OFF, PANES_FORMAT, TERRACE_SUN_ON, BEAM_ON, GLOBALS_BYTES, EDITS_AT, SUN_COMPUTE_ON } from './config.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from '../sun.ts'
 import { shader, DEPTH, withShader } from '../../probe/gpu.ts'
 import { sunCode, beamCode, visCode, visPodiumCode, halfGbufCode, reflCode } from '../march-trace.ts'
@@ -39,6 +39,8 @@ export async function buildModules(st: MarchState, change?: (wgsl: string) => st
     readonly visPodium?: boolean
     readonly halfGbuf?: boolean
     readonly refl?: boolean
+    /** The reflection module for `cs_refl_classify` alone: the half G-buffer's, with split reflections off. */
+    readonly surface?: boolean
   }) {
   const all = include?.all ?? true
   const shadeSrc = shadeCode(st.world, shadeDepsFor(st, st.canF16), st.canF16, false, st.canGroundTrails)
@@ -50,7 +52,7 @@ export async function buildModules(st: MarchState, change?: (wgsl: string) => st
     st.hasCompute ? shader(st.device, 'march-vis', traced(visCode(st.world, st.traceDeps, st.behind))) : Promise.resolve(null),
     st.hasCompute && (all || include?.visPodium) ? shader(st.device, 'march-vis-podium', visPodiumCode(st.traceDeps)) : Promise.resolve(null),
     st.hasCompute && !st.behind && (all || include?.halfGbuf) ? shader(st.device, 'march-half-gbuf', halfGbufCode(st.traceDeps)) : Promise.resolve(null),
-    st.hasCompute && !st.behind && st.splitReflOn && (all || include?.refl) ? shader(st.device, 'march-refl', reflCode(st.world, st.reflDeps, st.canF16)) : Promise.resolve(null),
+    st.hasCompute && !st.behind && ((st.splitReflOn && (all || include?.refl)) || (all ? surfaceAsked(st) && wantsHalfGbuf(st) : include?.surface)) ? shader(st.device, 'march-refl', reflCode(st.world, st.reflDeps, st.canF16)) : Promise.resolve(null),
   ])
   return { shadeMod, sunMod, beamMod, visMod, visPodiumMod, halfGbufMod, reflMod }
 }
@@ -369,7 +371,52 @@ export function ensureVisPodium(st: MarchState) {
     ).finally(() => { st.visPodiumLoading = null })
 }
 
+/**
+ * Whether the half G-buffer is `cs_refl_classify`'s to write (#2646), not the `march-half-gbuf` render pass's. Phase 6 GI
+ * binds its depth as a depth texture, which only the render pass draws.
+ */
+export function surfaceAsked(st: MarchState): boolean {
+  return st.csSurfaceHalfGbuf && !st.extPhase6Gi?.isActive && !st.self?.ablate?.has(CS_SURFACE_GBUF_OFF)
+}
+
+/** Whether GI or ReSTIR is on or expected: the only readers of the half G-buffer. */
+export function wantsHalfGbuf(st: MarchState): boolean {
+  return Boolean(st.giOn || st.restirExpected || st.eagerGi || st.eagerRestir || st.extGi || st.extRestir || st.extPhase6Gi?.isActive)
+}
+
+/** What can write this frame's half G-buffer: the pass asked for, or the other while that one compiles. Null: neither yet. */
+export function halfGbufMaker(st: MarchState): 'surface' | 'raster' | null {
+  const surface = st.reflClassifyPipe ? 'surface' : null
+  const raster = st.halfGbufPipeline ? 'raster' : null
+  if (st.extPhase6Gi?.isActive) return raster
+  return surfaceAsked(st) ? surface ?? raster : raster ?? surface
+}
+
+/** Compiles whichever pass writes the half G-buffer, and only that one. */
 export function ensureHalfGbuf(st: MarchState) {
+  if (surfaceAsked(st)) void ensureSurface(st)
+  else ensureRasterHalfGbuf(st)
+}
+
+/** Compiles `cs_refl_classify`, shared by the half G-buffer and split reflections. Settles when it is made or has failed. */
+export function ensureSurface(st: MarchState): Promise<void> {
+  if (!st.hasCompute || st.behind || st.reflClassifyPipe) return Promise.resolve()
+  if (st.surfaceLoading) return st.surfaceLoading
+  const gen = st.reshadeGen
+  const loading = ensureReflMod(st)
+    .then((mod) => (mod && gen === st.reshadeGen ? makeReflClassifyPipeline(st, mod) : null))
+    .then(
+      (pipe) => { if (pipe && gen === st.reshadeGen && !st.reflClassifyPipe) st.reflClassifyPipe = pipe },
+      (error: unknown) => { console.error('The march-refl-classify pipeline could not be compiled', error) },
+    ).then(() => {
+      // GI and ReSTIR do not go dark over it: the render pass writes the same targets.
+      if (!st.reflClassifyPipe && gen === st.reshadeGen && !st.marchDestroyed && wantsHalfGbuf(st)) ensureRasterHalfGbuf(st)
+    }).finally(() => { st.surfaceLoading = null })
+  st.surfaceLoading = loading
+  return loading
+}
+
+function ensureRasterHalfGbuf(st: MarchState) {
   if (!st.hasCompute || st.behind || st.halfGbufPipeline || st.halfGbufLoading) return
   st.halfGbufLoading = shader(st.device, 'march-half-gbuf', halfGbufCode(st.traceDeps))
     .then((mod) => makeHalfGbufPipeline(st, mod))
@@ -406,8 +453,8 @@ export function ensureReflPipelines(st: MarchState) {
       if (probe && probe !== st.envProbe) probe.destroy()
       return
     }
-    const [cls, trDay, den, envDay] = await Promise.all([
-      st.reflClassifyPipe ? Promise.resolve(st.reflClassifyPipe) : makeReflClassifyPipeline(st, mod),
+    const [, trDay, den, envDay] = await Promise.all([
+      ensureSurface(st),
       st.reflTraceDayPipe ? Promise.resolve(st.reflTraceDayPipe) : makeReflTracePipeline(st, mod, false),
       st.reflDenoisePipe ? Promise.resolve(st.reflDenoisePipe) : makeReflDenoisePipeline(st, mod),
       st.envProbeDayPipe ? Promise.resolve(st.envProbeDayPipe) : makeEnvProbePipeline(st, mod, false),
@@ -416,7 +463,6 @@ export function ensureReflPipelines(st: MarchState) {
       if (probe && probe !== st.envProbe) probe.destroy()
       return
     }
-    st.reflClassifyPipe = cls
     st.reflTraceDayPipe = trDay
     st.reflDenoisePipe = den
     st.envProbeDayPipe = envDay
@@ -755,10 +801,11 @@ export function createLayouts(st: MarchState): void {
       { binding: 3, visibility: C, texture: { sampleType: 'unfilterable-float' } },
       { binding: 4, visibility: C, buffer: { type: 'storage' } },
       { binding: 5, visibility: C, buffer: { type: 'storage' } },
-      { binding: 6, visibility: C, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      // Four storage textures, the baseline a stage may bind: `reflRawOut` is cleared by the march instead (#2646).
       { binding: 17, visibility: C, storageTexture: { access: 'write-only', format: VIS_NORMAL_FORMAT } },
       { binding: 18, visibility: C, storageTexture: { access: 'write-only', format: HALF_VEL_FORMAT } },
       { binding: 19, visibility: C, storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d-array' } },
+      { binding: 20, visibility: C, storageTexture: { access: 'write-only', format: HALF_DEPTH_FLOAT_FORMAT } },
     ],
   })
   st.reflTraceLayout1 = st.device.createBindGroupLayout({
@@ -877,7 +924,10 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   const bootSparseVis = st.sparseVisInit && !st.deferNonCritical
   const bootSplitRefl = st.hasCompute && !st.behind && st.splitReflOn && !st.deferNonCritical
   const bootBeam = st.hasCompute && BEAM_ON && !st.podiumBoot && !st.deferNonCritical
-  const bootHalfGbuf = st.hasCompute && !st.behind && (!st.deferNonCritical || st.eagerGi || st.eagerRestir)
+  // One of the two is made at boot. `cs_refl_classify` is split reflections' too, so with those it adds no pipeline.
+  const bootGbuf = st.hasCompute && !st.behind && (!st.deferNonCritical || st.eagerGi || st.eagerRestir)
+  const bootHalfGbuf = bootGbuf && !surfaceAsked(st)
+  const bootSurface = bootGbuf && surfaceAsked(st) && wantsHalfGbuf(st)
   const bootPodium = st.hasCompute && st.podiumBoot
   const bootSunCompute = st.hasCompute && SUN_COMPUTE_ON && !st.podiumBoot
   const bootSunRender = !bootSunCompute && !st.podiumBoot
@@ -924,8 +974,9 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
         })
       : Promise.resolve({ mod: null, plain: null, mirrors: null, under: null, coarsePlain: null, flatPlain: null, edgePlain: null, coarseMirrors: null, flatMirrors: null, edgeMirrors: null }),
     bootHalfGbuf ? withShader(st.device, 'march-half-gbuf', halfGbufCode(st.traceDeps), (mod) => makeHalfGbufPipeline(st, mod)) : Promise.resolve<GPURenderPipeline | null>(null),
-    bootSplitRefl
+    bootSplitRefl || bootSurface
       ? withShader(st.device, 'march-refl', reflCode(st.world, st.reflDeps, st.canF16), async (mod) => {
+          if (!bootSplitRefl) return { mod, cls: await makeReflClassifyPipeline(st, mod), trDay: null, trNight: null, den: null, envDay: null, envNight: null }
           const [cls, trDay, trNight, den, envDay, envNight] = await Promise.all([
             makeReflClassifyPipeline(st, mod),
             makeReflTracePipeline(st, mod, false),

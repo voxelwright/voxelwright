@@ -27,8 +27,11 @@ export interface ReflCodeDeps {
 /**
  * Generates Pass 1.6 — Compacted Material-Split Reflection Indirect Worklist + 2x2 Bayer Temporal Rough GGX Denoiser (#601).
  * Three compute entry points sharing one module and explicit bind group layouts (zero extra VRAM when gated off on phones):
- *   1. `cs_refl_classify`: scans half-res 2x2 tiles in Bayer phase order, skips matte/sky/dry-overhang tiles, and
- *      atomically compacts reflective/mirror/rough-GGX/wet-puddle tiles into `reflListRW` + `reflArgsRW`.
+ *   1. `cs_refl_classify` (the plan's `cs_surface`, #2646): scans half-res 2x2 tiles in Bayer phase order, skips
+ *      matte/sky/dry-overhang tiles, and atomically compacts reflective/mirror/rough-GGX/wet-puddle tiles into
+ *      `reflListRW` + `reflArgsRW`. From the same `vis0`/`vis1` read it writes the half-res G-buffer for GI and ReSTIR.
+ *      `rp.state.w` asks for either job alone. Its four storage textures are the WebGPU baseline, so the "no
+ *      reflection" value of `reflRawOut` is a clear the march records before the trace, not a fifth target here.
  *   2. `cs_refl_trace`: `dispatchWorkgroupsIndirect(reflArgsBuf, 0)` tracing only compacted reflective tiles with
  *      exact mirror or R2-rotated GGX lobe rays and shading via `litReflect` + Hillaire `skyBasePhys`.
  *   3. `cs_refl_denoise`: 3x3 `visSurfTag` plane-ID bilateral filter + virtual reflection path (`hit.t + reflT`)
@@ -75,7 +78,7 @@ struct ShadeExtra {
 struct ReflParams {
   // x=fullW, y=fullH, z=reflW, w=reflH
   dims: vec4u,
-  // x=frameIdx, y=temporalValid, z=shadowsFlag, w=flags (bit 0: write half-res G-buffer colour targets, #2646 R1a)
+  // x=frameIdx, y=temporalValid, z=shadowsFlag, w=flags (SURFACE_HALF_GBUF, SURFACE_REFL)
   state: vec4u,
   // xy=prevReflDims, zw=prevFullDims
   prevDims: vec4f,
@@ -119,6 +122,7 @@ ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(17) var halfGeomOut: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(18) var halfVelOut: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(19) var halfMatAlbedoOut: texture_storage_2d_array<rgba8unorm, write>;
+@group(1) @binding(20) var halfDepthOut: texture_storage_2d<r32float, write>;
 ${WET_LAMP_WGSL}
 ${localLightsEval({ withOcclusion: false, withWet: false })}
 
@@ -665,21 +669,27 @@ fn bayerSubOffset(idx: u32) -> vec2u {
 }
 
 const HALF_GBUF_NEAR = 1.0;
+// rp.state.w bits: which of its two jobs cs_refl_classify does this frame.
+const SURFACE_HALF_GBUF = 1u;
+const SURFACE_REFL = 2u;
 
 struct HalfGbufEncoded {
   geom: vec4f,
   velocity: vec4f,
   material: vec4f,
   albedo: vec4f,
+  // Reversed-Z: 0 on sky.
+  depth: f32,
 }
 
-// Single-exit half-res G-buffer encoder matching fs_half_gbuf in march-trace/gbuffer.ts (#2646 R1a).
+// Single-exit half-res G-buffer encoder matching fs_half_gbuf in march-trace/gbuffer.ts (#2646).
 fn encodeHalfGbuf(fpx: vec2u, v0: vec4u, v1: vec4f) -> HalfGbufEncoded {
   var res = HalfGbufEncoded(
     vec4f(0.0),
     vec4f(0.0),
     vec4f(0.9, 0.0, 0.0, 0.0),
     vec4f(1.0, 1.0, 1.0, 0.0),
+    0.0,
   );
   if (v1.x >= 0.0) {
     let jitUV = (vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy) / g.res;
@@ -731,6 +741,7 @@ fn encodeHalfGbuf(fpx: vec2u, v0: vec4u, v1: vec4f) -> HalfGbufEncoded {
       vec4f(vel, 0.0, 0.0),
       vec4f(surfRough, surfMet, wetSurf, surfTagNorm),
       vec4f(baseAlb, lodCodeNorm),
+      clamp(HALF_GBUF_NEAR / linZ, 0.0, 1.0),
     );
   }
   return res;
@@ -785,7 +796,8 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
   return res;
 }
 
-// Stage 1: Half-res 2x2 Bayer reflection classifier + workgroup atomic compaction into indirect worklist.
+// Stage 1: Half-res 2x2 Bayer reflection classifier + workgroup atomic compaction into indirect worklist, and the
+// half-res G-buffer from subpixel 0. With SURFACE_REFL off nothing is picked, so the worklist is left alone.
 @compute @workgroup_size(8, 8, 1)
 fn cs_refl_classify(
   @builtin(global_invocation_id) gid: vec3u,
@@ -806,27 +818,26 @@ fn cs_refl_classify(
     var haveSub0 = false;
     var sub0V0 = vec4u(0u);
     var sub0V1 = vec4f(-1.0, 0.0, 0.0, 0.0);
-    for (var s = 0u; s < 4u; s++) {
-      let sub = (bayerStart + s) & 3u;
-      let fpx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
-      let v0 = textureLoad(vis0Tex, vec2i(fpx), 0);
-      let v1 = textureLoad(vis1Tex, vec2i(fpx), 0);
-      if (sub == 0u) {
-        haveSub0 = true;
-        sub0V0 = v0;
-        sub0V1 = v1;
-      }
-      let cls = classifyPixel(fpx, v0, v1, true);
-      if (cls.hitRefl) {
-        picked = true;
-        pickedSub = sub;
-        break;
+    if ((rp.state.w & SURFACE_REFL) != 0u) {
+      for (var s = 0u; s < 4u; s++) {
+        let sub = (bayerStart + s) & 3u;
+        let fpx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
+        let v0 = textureLoad(vis0Tex, vec2i(fpx), 0);
+        let v1 = textureLoad(vis1Tex, vec2i(fpx), 0);
+        if (sub == 0u) {
+          haveSub0 = true;
+          sub0V0 = v0;
+          sub0V1 = v1;
+        }
+        let cls = classifyPixel(fpx, v0, v1, true);
+        if (cls.hitRefl) {
+          picked = true;
+          pickedSub = sub;
+          break;
+        }
       }
     }
-    if (!picked) {
-      textureStore(reflRawOut, vec2i(hpx), vec4f(0.0, 0.0, 0.0, -1.0));
-    }
-    if ((rp.state.w & 1u) != 0u) {
+    if ((rp.state.w & SURFACE_HALF_GBUF) != 0u) {
       let fpx0 = min(hpx * 2u, maxFull);
       if (!haveSub0) {
         sub0V0 = textureLoad(vis0Tex, vec2i(fpx0), 0);
@@ -837,6 +848,7 @@ fn cs_refl_classify(
       textureStore(halfVelOut, vec2i(hpx), hg.velocity);
       textureStore(halfMatAlbedoOut, vec2i(hpx), 0, hg.material);
       textureStore(halfMatAlbedoOut, vec2i(hpx), 1, hg.albedo);
+      textureStore(halfDepthOut, vec2i(hpx), vec4f(hg.depth, 0.0, 0.0, 0.0));
     }
   }
 
