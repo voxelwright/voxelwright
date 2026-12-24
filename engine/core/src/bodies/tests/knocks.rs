@@ -48,12 +48,13 @@ impl Wall {
 
 /// How a car is driven into a wall `deg` degrees off its way at `kmh`: with the driver's foot at `go`, and from half a
 /// second after the blow at `then`. The wall is drawn at `deg` over the grid, or `grid`: along it, with the car turned.
-/// `past` moves the wall along itself (cells).
+/// `past` moves the wall along itself (cells). `turn` is how far the wheel is held over from a fifth of a second after the
+/// blow, below nought away from the wall.
 #[derive(Clone, Copy)]
-struct Drive { wall: Wall, deg: f32, kmh: f32, go: f32, then: f32, grid: bool, past: i32 }
+struct Drive { wall: Wall, deg: f32, kmh: f32, go: f32, then: f32, grid: bool, past: i32, turn: f32 }
 
 /// A car of the fleet, kept as a player's is, driven into a wall so.
-fn into_wall(Drive { wall, deg, kmh, go, then, grid, past }: Drive) -> Hit {
+fn into_wall(Drive { wall, deg, kmh, go, then, grid, past, turn: steer }: Drive) -> Hit {
     let mut bodies = Bodies::new();
     let low = living::tests::level(&mut bodies);
     let id = living::tests::fleet(&mut bodies, "turbo", [low[0], low[1], 4065]);
@@ -93,7 +94,7 @@ fn into_wall(Drive { wall, deg, kmh, go, then, grid, past }: Drive) -> Hit {
     let mut struck = None;
     for frame in 0..60 * 5 {
         let before = way(&bodies);
-        bodies.drive(id, if struck.is_some_and(|when| frame > when + 30) { then } else { go }, 0.0, 0.0, false, false);
+        bodies.drive(id, if struck.is_some_and(|when| frame > when + 30) { then } else { go }, if struck.is_some_and(|when| frame > when + 12) { steer } else { 0.0 }, 0.0, false, false);
         bodies.out.clear();
         bodies.advance(1.0 / 60.0);
         let b = living::tests::the(&bodies, id);
@@ -128,7 +129,7 @@ const PLACES: [i32; 8] = [0, 27, 54, 81, 110, 137, 164, 191];
 #[test]
 fn a_car_that_glances_off_a_row_of_houses_scrapes_on() {
     let cases: Vec<Drive> = [true, false].into_iter().flat_map(|grid| [(10.0f32, 60.0f32), (30.0, 30.0), (30.0, 60.0), (30.0, 90.0), (45.0, 60.0)].into_iter()
-        .flat_map(move |(deg, kmh)| PLACES.map(|past| Drive { wall: Wall::Houses, deg, kmh, go: 0.7, then: 0.7, grid, past }))).collect();
+        .flat_map(move |(deg, kmh)| PLACES.map(|past| Drive { wall: Wall::Houses, deg, kmh, go: 0.7, then: 0.7, grid, past, turn: 0.0 }))).collect();
     let hits: Vec<(Drive, Hit)> = std::thread::scope(|on| cases.chunks(cases.len().div_ceil(4)).map(|c| on.spawn(move || c.iter().map(|&d| (d, into_wall(d))).collect::<Vec<_>>())).collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect());
     let mut wrong = String::new();
     for of in hits.chunks(PLACES.len()) {
@@ -155,7 +156,7 @@ fn a_car_that_glances_off_a_row_of_houses_scrapes_on() {
 fn a_car_that_scrapes_along_a_flat_wall_is_not_rolled_over_by_it() {
     for grid in [true, false] {
         for (deg, kmh) in [(30.0f32, 60.0f32), (45.0, 60.0), (45.0, 90.0)] {
-            let hit = into_wall(Drive { wall: Wall::Flat, deg, kmh, go: 0.7, then: 0.7, grid, past: 0 });
+            let hit = into_wall(Drive { wall: Wall::Flat, deg, kmh, go: 0.7, then: 0.7, grid, past: 0, turn: 0.0 });
             // A car leans some 5 degrees in the hardest bend, and goes over from 45 to 50.
             assert!(hit.tipped < 20.0, "{deg} degrees, {kmh} km/h, on the grid {grid}: tipped {:.0} degrees", hit.tipped);
             assert!(hit.two.along > hit.met.along * 0.9, "{deg} degrees, {kmh} km/h, on the grid {grid}: {:.0} cells/s along the wall, {:.0} two seconds on with the foot down", hit.met.along, hit.two.along);
@@ -169,7 +170,7 @@ fn a_car_that_scrapes_along_a_flat_wall_is_not_rolled_over_by_it() {
 fn a_car_that_hits_a_wall_square_stops_and_can_back_off() {
     for (deg, kmh) in [(90.0f32, 30.0f32), (90.0, 60.0), (90.0, 90.0), (60.0, 30.0), (60.0, 60.0)] {
         for (wall, grid) in [(Wall::Flat, true), (Wall::Flat, false), (Wall::Houses, false)] {
-            let hit = into_wall(Drive { wall, deg, kmh, go: 0.7, then: -1.0, grid, past: 0 });
+            let hit = into_wall(Drive { wall, deg, kmh, go: 0.7, then: -1.0, grid, past: 0, turn: 0.0 });
             let what = format!("{wall:?} at {deg} degrees and {kmh} km/h, on the grid {grid}");
             assert!(hit.back < hit.met.into * 0.25, "{what}: thrown back at {:.0} cells/s of {:.0}", hit.back, hit.met.into);
             if deg == 90.0 { assert!(hit.half.along.hypot(hit.half.into) < hit.met.into * 0.25, "{what}: {:?} half a second on", hit.half); }
@@ -187,7 +188,7 @@ fn walls_table() {
         .flat_map(|(wall, grid)| [10.0f32, 30.0, 45.0, 60.0, 90.0].into_iter().flat_map(move |deg| [30.0f32, 60.0, 90.0].map(|kmh| (wall, grid, deg, kmh)))).collect();
     let lines: Vec<String> = std::thread::scope(|on| cases.chunks(15).map(|cases| on.spawn(move || cases.iter().map(|&(wall, grid, deg, kmh)| {
         let many: &[i32] = if wall == Wall::Flat { &[0] } else { &PLACES };
-        let hits: Vec<(Hit, Hit)> = many.iter().map(|&past| [0.0, 0.7].map(|go| into_wall(Drive { wall, deg, kmh, go, then: go, grid, past }))).map(|[a, b]| (a, b)).collect();
+        let hits: Vec<(Hit, Hit)> = many.iter().map(|&past| [0.0, 0.7].map(|go| into_wall(Drive { wall, deg, kmh, go, then: go, grid, past, turn: 0.0 }))).map(|[a, b]| (a, b)).collect();
         let span = |of: &dyn Fn(&(Hit, Hit)) -> f32| { let mut v: Vec<f32> = hits.iter().map(of).collect(); v.sort_by(f32::total_cmp); if v.len() == 1 { format!("{:.0}", v[0]) } else { format!("{:.0}/{:.0}/{:.0}", v[0], v[v.len() / 2], v[v.len() - 1]) } };
         format!("{wall:?} {} {deg:.0} deg {kmh:.0} km/h: along {} into {} | coasting, 0.5 s on: along {} nose {} back off it {} | throttle, 0.5 s: along {} nose {} 2 s: along {} nose {} | tip {} deep {} broke {}",
             if grid { "on" } else { "off" }, span(&|h| h.0.met.along), span(&|h| h.0.met.into), span(&|h| h.0.half.along), span(&|h| h.0.half.off), span(&|h| h.0.back),
@@ -313,4 +314,125 @@ fn a_blast_shoves_a_car_by_its_weight() {
         let (fast, high, went, whole) = rocket_by(name, 2.0);
         assert!(!whole && (10.0..100.0).contains(&went) && high < 20.0, "at the door of a {name}: {fast:.0} cells/s, {high:.1} up, {went:.1} on, whole {whole}");
     }
+}
+
+/// What became of a car that drove at a street tree: its speed along its way as it came to it, half a second and two
+/// seconds after (cells a second), how far past the tree it got then (cells), how far it was tipped, and whether the stem
+/// still stands.
+#[derive(Debug)]
+struct Treed { met: f32, half: f32, two: f32, past: f32, tipped: f32, stands: bool }
+
+/// A tree as a tile of the city makes it: a round stem `wide` cells across under a crown, `high` over the street.
+fn tree(at: [i32; 2], wide: i32, high: i32) -> Vec<Run> {
+    let (stem, crown) = (kind(WOOD, OWN), kind(LEAVES, OWN));
+    let r = wide as f32 * 0.5;
+    let round = (high as f32 * 0.4).max(14.0) as i32;
+    let mut runs = Vec::new();
+    for y in 0..high {
+        for dz in -round..=round {
+            for dx in -round..=round {
+                let far = (dx * dx + dz * dz) as f32;
+                let mid = (high + (high / 2).max(18)) / 2;
+                let ball = far + ((y - mid) * (y - mid)) as f32 * (round * round) as f32 / ((high - mid) * (high - mid)) as f32;
+                let leaves = ball <= (round * round) as f32 && ball >= ((round - 5) * (round - 5)) as f32;
+                let what = if far <= r * r && y < high - high / 8 { stem } else if leaves { crown } else { continue };
+                runs.push(Run { x0: at[0] + dx, x1: at[0] + dx + 1, y: 2400 + y, z: at[1] + dz, kind: what });
+            }
+        }
+    }
+    runs
+}
+
+/// A car of 1.4 t with its foot down driven at such a tree at `kmh`, its middle `aside` cells off the stem's, `deg` over
+/// the grid; from half a second after it came to it with its foot at `then`.
+fn into_tree(wide: i32, high: i32, kmh: f32, (aside, deg): (f32, f32), then: f32) -> Treed {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::fleet(&mut bodies, "turbo", [low[0], low[1], 4065]);
+    assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1400.0), ..Default::default() }));
+    living::tests::run(&mut bodies, 0.5, id, [0.0; 3]);
+    assert!(bodies.keep(id, true) && bodies.breaks(id, true));
+    let at = living::tests::spot(&bodies, id);
+    let (s, c) = deg.to_radians().sin_cos();
+    let half = -deg.to_radians() * 0.5;
+    assert!(bodies.place(id, at, [0.0, half.sin(), 0.0, half.cos()]));
+    let reach = 60.0;
+    let on = [at[0] + c * reach - s * aside, at[2] + s * reach + c * aside];
+    let foot = on.map(|v| v.floor() as i32);
+    bodies.ground.push(Edit::Runs(tree(foot, wide, high)), false, None);
+    let speed = kmh / 0.36;
+    bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [c * speed, 0.0, s * speed];
+    let along = |bodies: &Bodies| { let b = living::tests::the(bodies, id); b.vel[0] * c + b.vel[2] * s };
+    let mut told = Treed { met: 0.0, half: 0.0, two: 0.0, past: 0.0, tipped: 0.0, stands: true };
+    let nose = living::tests::the(&bodies, id).size[0] as f32 * 0.5;
+    let mut met = None;
+    for frame in 0..60 * 6 {
+        let before = along(&bodies);
+        bodies.drive(id, if met.is_some_and(|when| frame > when + 30) { then } else { 0.7 }, 0.0, 0.0, false, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        let now = living::tests::spot(&bodies, id);
+        told.past = (now[0] - on[0]) * c + (now[2] - on[1]) * s;
+        if met.is_none() && told.past > -nose - 3.0 - before / 60.0 {
+            (met, told.met) = (Some(frame), before);
+        }
+        let Some(when) = met else { continue };
+        told.tipped = told.tipped.max(living::tests::tipped(living::tests::the(&bodies, id)));
+        if frame == when + 30 { told.half = along(&bodies); }
+        if frame == when + 120 { told.two = along(&bodies); break; }
+    }
+    told.stands = bodies.ground.kind(foot[0], 2408, foot[1]) != 0;
+    told
+}
+
+/// Where a car meets a tree: its middle so far off the stem's (cells), and so many degrees over the grid.
+const MEETS: [(f32, f32); 6] = [(0.0, 0.0), (4.0, 0.0), (8.0, 0.0), (-8.0, 0.0), (0.0, 20.0), (7.0, 40.0)];
+
+/// A sapling 4 to 5.5 m high breaks before a car at 60 km/h as its thin trunk would, wherever on its front the car meets
+/// it: it costs a few km/h, its crown goes over to the side and the car drives on. (It took all of the speed at any speed,
+/// and the car stood under it with the foot down. Three cells wide, it also went between the car's points, #2590.)
+#[test]
+fn a_young_street_tree_breaks_and_the_car_drives_on() {
+    let mut wrong = String::new();
+    for high in [39, 56] {
+        for kmh in [60.0f32, 90.0] {
+            for at in MEETS {
+                let t = into_tree(3, high, kmh, at, 0.7);
+                if t.half < t.met * 0.9 || t.two < t.met || t.tipped > 25.0 || t.stands {
+                    wrong += &format!("\n  {high} cells high at {kmh} km/h, {at:?}: {t:?}");
+                }
+            }
+        }
+    }
+    let [thin, thick] = [39, 56].map(|high| into_tree(3, high, 60.0, MEETS[0], 0.7).half);
+    assert!(wrong.is_empty() && thick < thin - 10.0, "a taller one costs more: {thick:.0} cells/s left of it, {thin:.0} of the low one; and trees that did not break:{wrong}");
+}
+
+/// A tree 12 m high stops a car at 60 km/h, and one of 5.5 m a car at walking pace. It stands there unhurt, nothing of it
+/// comes down on the car, and the car can back off.
+#[test]
+fn a_big_tree_stops_a_car_and_stands() {
+    for (wide, high, kmh) in [(5, 121, 60.0f32), (5, 121, 90.0), (5, 90, 30.0), (3, 56, 15.0)] {
+        for at in MEETS {
+            let t = into_tree(wide, high, kmh, at, -1.0);
+            // (At 90 km/h a corner of it goes by the stem.)
+            assert!(t.stands && t.half < t.met * 0.25 && (t.two < -25.0 || kmh > 60.0), "{wide} wide, {high} high at {kmh} km/h, {at:?}: {t:?}");
+        }
+    }
+}
+
+/// A driver who holds the throttle and steers away comes off a wall met at 60 degrees, or square: the car stopped with its
+/// nose flat on it, and nothing but reverse got it off (#2590). With the wheel straight it stands there as it did.
+#[test]
+fn a_driver_who_steers_away_comes_off_a_wall() {
+    for (wall, deg, kmh) in [(Wall::Flat, 60.0f32, 30.0f32), (Wall::Flat, 60.0, 60.0), (Wall::Houses, 60.0, 60.0), (Wall::Flat, 70.0, 60.0), (Wall::Flat, 90.0, 60.0)] {
+        for grid in [true, false] {
+            let hit = into_wall(Drive { wall, deg, kmh, go: 0.7, then: 0.7, grid, past: 0, turn: -1.0 });
+            let what = format!("{wall:?} at {deg} degrees and {kmh} km/h, on the grid {grid}: {hit:?}");
+            assert!(hit.half.along.hypot(hit.half.into) < hit.met.into * 0.7, "it is still stopped by it: {what}");
+            assert!(hit.two.along.hypot(hit.two.into) > 30.0 && hit.two.along > 0.0 && hit.two.into < 5.0 && hit.tipped < 20.0, "{what}");
+        }
+    }
+    let held = into_wall(Drive { wall: Wall::Flat, deg: 90.0, kmh: 60.0, go: 0.7, then: 0.7, grid: true, past: 0, turn: 0.0 });
+    assert!(held.two.along.hypot(held.two.into) < 5.0, "with the wheel straight: {held:?}");
 }

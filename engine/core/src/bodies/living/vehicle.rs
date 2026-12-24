@@ -395,4 +395,5 @@ pub(super) fn step_vehicle(
 
     chassis::stabilize(live, veh, b, step, steering, surf, drive.yaw_budget);
     chassis::upright_and_flight(live, veh, b, ground, o, step);
+    steering::steer_off(live, veh, b, step);
 }

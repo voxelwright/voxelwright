@@ -26,7 +26,7 @@ fn takes(what: u32) -> Option<(f32, f32)> {
 }
 
 /// One joule in the solver's units (kg·cell²/s², a cell 0.1 m).
-const JOULE: f32 = 100.0;
+pub(super) const JOULE: f32 = 100.0;
 /// What a vehicle on the road weighs for the box it fills (kg a cell of 10 cm): a saloon 1.4 t, a bus 11 t.
 const ON_THE_ROAD: f32 = 0.125;
 /// The slowest a car knocks at all (cells a second).
@@ -54,12 +54,12 @@ const BY_BLAST: u32 = 2;
 const CUT: u32 = 4;
 
 /// A car's box against a post, and what came of it.
-struct Knock {
+pub(super) struct Knock {
     car: usize,
     /// The way out of the car's face, level, and where on it the post is (the world's, as bodies are counted).
-    out: V,
-    on: V,
-    closing: f32,
+    pub out: V,
+    pub on: V,
+    pub closing: f32,
 }
 
 /// What a car weighs as a car: what its maker told, or no more than one of its size does.
@@ -218,13 +218,7 @@ impl Bodies {
                 }
                 let Some((energy, weight)) = takes(f.what) else { continue };
                 let Some(k) = self.knocks(i, &f, h) else { continue };
-                // How heavy the car is to a push there: all of it through its middle, less at a corner, which turns it.
-                let b = &self.list[i];
-                let arm = sub(k.on, b.pos);
-                let lever = cross(arm, k.out);
-                let all = 1.0 / (b.inv_mass + dot(lever, b.turn_resist(lever)));
-                // A car's cells are solid steel: a coupe of them is 15 t, and took a lamp down at walking pace.
-                let heavy = all * (road_weight(b) * b.inv_mass).min(1.0);
+                let (all, heavy, lever) = self.weight_at(&k);
                 if 0.5 * heavy * k.closing * k.closing < energy * JOULE {
                     continue;
                 }
@@ -287,8 +281,18 @@ impl Bodies {
         }
     }
 
+    /// How heavy a car is to a push where a post meets it: all of it through its middle, less at a corner, which turns it.
+    /// As the solver has it, as a car of its size is, and what turns it by such a push.
+    pub(super) fn weight_at(&self, k: &Knock) -> (f32, f32, V) {
+        let b = &self.list[k.car];
+        let lever = cross(sub(k.on, b.pos), k.out);
+        let all = 1.0 / (b.inv_mass + dot(lever, b.turn_resist(lever)));
+        // A car's cells are solid steel: a coupe of them is 15 t, and took a lamp down at walking pace.
+        (all, all * (road_weight(b) * b.inv_mass).min(1.0), lever)
+    }
+
     /// Whether a car's box has come to a thing's post, and how fast it closes on it.
-    fn knocks(&self, car: usize, f: &Whole, h: f32) -> Option<Knock> {
+    pub(super) fn knocks(&self, car: usize, f: &Whole, h: f32) -> Option<Knock> {
         let b = &self.list[car];
         let (lo, hi) = match b.live.as_ref().and_then(|l| l.hull.as_deref()) {
             Some(h) => h.bounds(),

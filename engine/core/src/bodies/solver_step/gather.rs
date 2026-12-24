@@ -485,6 +485,7 @@ impl Bodies {
                 front.slide(found, pos, scale(v_pred, h), scale(spin_cur, h), origin, &mut self.ground);
             }
             self.held_off(i, found);
+            self.off_a_trunk(i, found);
             if torn.len() > torn_ends.last().copied().unwrap_or(0) {
                 torn_ends.push(torn.len());
             }
