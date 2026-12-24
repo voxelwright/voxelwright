@@ -840,8 +840,8 @@ fn main() {
     `Test 6A white-furnace multiscattering GGX sweep r=[0.045..1.0] (#1492): [${t6.wf.map((v) => v.toFixed(3)).join(', ')}] (range ${wfMin.toFixed(3)}..${wfMax.toFixed(3)} in [0.90, 1.05])`,
   )
   check(
-    t6.compDiffPeak > 0.85 && t6.compDiffPeak < 1.20 && t6.compSpecRed[0] > 2.5 && Math.abs(specHueRatio - 20.0) < 1e-3,
-    `Test 6B separated local-light HDR ceiling (#1492): diffuse bound=${t6.compDiffPeak.toFixed(3)} (< 1.20), crimson spec=(${t6.compSpecRed.map((v) => v.toFixed(3)).join(',')}) [R=${t6.compSpecRed[0].toFixed(2)} > 1.69 bloom threshold, R/G=${specHueRatio.toFixed(2)}]`,
+    t6.compDiffPeak > 1.60 && t6.compDiffPeak < 1.75 && t6.compSpecRed[0] > 2.5 && Math.abs(specHueRatio - 20.0) < 1e-3,
+    `Test 6B separated local-light HDR ceiling (#1492, #2648): diffuse 8.0 -> ${t6.compDiffPeak.toFixed(3)} (in (1.60, 1.75)), crimson spec=(${t6.compSpecRed.map((v) => v.toFixed(3)).join(',')}) [R=${t6.compSpecRed[0].toFixed(2)} > 1.69 bloom threshold, R/G=${specHueRatio.toFixed(2)}]`,
   )
 } catch (e) {
   failures.push(String(e))

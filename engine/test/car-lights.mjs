@@ -274,8 +274,8 @@ function runCpuChecks() {
     const compDryHead = evalComp({ r: 0, g: 0, b: 0 }, { r: 1.50, g: 1.40, b: 1.25 })
     const crimsonRatio = compCrimson.r / Math.max(compCrimson.g, 1e-6)
     check(
-      compDiff.r > 0.85 && compDiff.r < 1.20 && compCrimson.r > 2.5 && Math.abs(crimsonRatio - 20.0) < 1e-3 && compDryHead.r >= 1.49 && compWhite.r <= 3.05,
-      `compressLocalLightHdr preserves dry low-sat (1.50 -> ${compDryHead.r.toFixed(2)}) & crimson (R=${compCrimson.r.toFixed(2)}>2.5, R/G=${crimsonRatio.toFixed(2)}) while capping white glare (R=${compWhite.r.toFixed(2)} <= 3.05)`,
+      compDiff.r > 1.60 && compDiff.r < 1.75 && compCrimson.r > 2.5 && Math.abs(crimsonRatio - 20.0) < 1e-3 && compDryHead.r >= 1.49 && compWhite.r <= 3.05,
+      `compressLocalLightHdr holds strong diffuse (8.0 -> ${compDiff.r.toFixed(2)} in (1.60, 1.75), #2648), preserves dry low-sat (1.50 -> ${compDryHead.r.toFixed(2)}) & crimson (R=${compCrimson.r.toFixed(2)}>2.5, R/G=${crimsonRatio.toFixed(2)}) while capping white glare (R=${compWhite.r.toFixed(2)} <= 3.05)`,
     )
   }
 
