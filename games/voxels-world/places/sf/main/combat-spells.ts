@@ -1219,6 +1219,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
     const downed = (me.figure?.down ?? 0) > 0.1
     if (!active || downed || deps.isPlayerDead?.() || isResetInProgress()) combat?.setAim(false)
+    if (me.swim.wet) combat?.primary([0, 0, 0], [0, 0, 1], false) // a trigger held as they fell into the sea is let go of (#2372)
     const ext = combat?.telemetry() ?? null
     const st = combat?.state() ?? null
     const rifleShots = st?.rifle.shots ?? 0

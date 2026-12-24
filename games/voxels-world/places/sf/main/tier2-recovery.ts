@@ -242,6 +242,8 @@ export function wireTier2Recovery(deps: {
       onMoved: (move) => worldUi.telemetry?.event('recovery_move', { ...move }),
     })
     const controller = recovery
+    // Under water with no breath left (swim.ts). At nothing left it is a death like any other: the hospital, or lying there first among others.
+    me.onDrown = (seconds, [x, , z]) => { if (playerHealth.damage({ kind: 'drowning', seconds }, { x, z })) combatSpells.onPlayerDamage({ x, z }, 0.65) }
     if (far) knocked = knockedOut({
       me, controls, live: () => far.live, well: () => playerHealth.health > 0,
       leave: () => { if (alive.riding) alive.mount(null) },

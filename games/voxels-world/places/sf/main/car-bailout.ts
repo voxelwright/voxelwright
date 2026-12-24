@@ -2,7 +2,7 @@
 // player from the car's own body at its own velocity (`Ragdoll::bailing`), and they tumble over the real ground. Once
 // they are slow the ragdoll is let go and the recorded rise takes over from where they lie (`character-rise.ts`).
 // `car-entry-runtime.ts` draws them and holds the camera while it lasts.
-import { computeCarEntryAnchors, rotateQuat, doorOpenRad, CAR_ENTRY_MAX_TILT_COS, type CarEntryTarget } from '../../../../../engine/page/car-entry.ts'
+import { computeCarEntryAnchors, rotateQuat, doorOpenRad, sideOfSeat, CAR_ENTRY_MAX_TILT_COS, type CarEntryTarget, type CarSeat } from '../../../../../engine/page/car-entry.ts'
 import type { Thing } from '../../../../../engine/page/living.ts'
 import type { PlayerDamage } from '../../../../../engine/page/damage-events.ts'
 import type { RagdollLiveController, RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
@@ -11,6 +11,7 @@ import { RAGDOLL_MODE, type RagdollRenderPose } from '../../../../../engine/page
 import type { Bail } from '../../../../../engine/page/worker-messages.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
 import { placeRise, riseAt, riseFrame, riseSeconds, RISES, RISE_WALKS, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
+import { SEA } from '../../../../../engine/page/swim.ts'
 import { ROOM } from './folk-rise.ts'
 
 type Vec = [number, number, number]
@@ -45,6 +46,38 @@ const LOOKS_AHEAD = Math.max(RISES.prone.seconds, RISES.supine.seconds) * RISE_W
 const WAITS_MOST = 12
 /** A street car this near to where they would come out of the door (cells) stands against it. */
 const AGAINST_DOOR = 1.5
+
+/** A body afloat has its feet this far under the sea (`AFLOAT` in the core's walker.rs), and one beside a sunk car its middle level with the car's (cells). */
+const FEET_AFLOAT = 14, FEET_UNDER_MIDDLE = 7
+
+/**
+ * Where the feet of someone who leaves a car in the sea go (#2372): into the water by their own door, by the other one, past
+ * the tail or the nose, or over whatever is uppermost. It asks for no ground and no level car, only for no wall there, and it
+ * measures from the car as it lies, so that on its side or its nose they still come out clear of it. Null where all is walled.
+ */
+export function waterBeside(target: CarEntryTarget, seat: CarSeat, ground: CarBailoutDeps['ground'], clear: (at: Vec) => boolean): Vec | null {
+  const sample = target.sample()
+  if (!sample?.alive) return null
+  const { size } = target.spec, anc = computeCarEntryAnchors(target.spec, seat, sideOfSeat(seat)), mid = sample.center
+  const axes = ([[1, 0, 0], [0, 1, 0], [0, 0, 1]] as Vec[]).map((axis) => rotateQuat(sample.rot, axis))
+  /** From the car's middle to its furthest corner along a way. */
+  const reach = (way: Vec) => axes.reduce((far, axis, k) => far + Math.abs(axis[0] * way[0] + axis[1] * way[1] + axis[2] * way[2]) * size[k] / 2, 0)
+  const front = rotateQuat(sample.rot, anc.frontLocal), right = rotateQuat(sample.rot, anc.rightLocal)
+  // One of the two may point straight up or down, never both.
+  const [rx, rz] = Math.hypot(right[0], right[2]) > 0.3 ? [right[0], right[2]] : [-front[2], front[0]], flat = Math.hypot(rx, rz)
+  const out: Vec = [rx / flat * -anc.mirror, 0, rz / flat * -anc.mirror]
+  const ahead: Vec = [out[2] * -anc.mirror, 0, out[0] * anc.mirror]
+  const sill = sample.placeLocal(anc.seatLocal), along = (sill[0] - mid[0]) * ahead[0] + (sill[2] - mid[2]) * ahead[2]
+  const back = (way: Vec): Vec => [-way[0], 0, -way[2]]
+  for (const [way, by] of [[out, along], [back(out), along], [back(ahead), 0], [ahead, 0]] as const) {
+    const off = reach(way) + OFF_FLANK, x = mid[0] + way[0] * off + ahead[0] * by, z = mid[2] + way[2] * off + ahead[2] * by
+    const low = Math.min(SEA - FEET_AFLOAT, mid[1] - FEET_UNDER_MIDDLE), floor = ground(x, low + FEET_AFLOAT, z)
+    const at: Vec = [x, Math.max(low, floor), z]
+    if (floor <= low + FEET_AFLOAT && clear(at)) return at
+  }
+  const over: Vec = [mid[0], mid[1] + reach([0, 1, 0]) + 1, mid[2]]
+  return clear(over) ? over : null
+}
 
 export interface CarBailoutDeps {
   readonly ragdolls: () => Pick<RagdollLiveController, 'adopt' | 'expect' | 'forget' | 'poseFor'> | null

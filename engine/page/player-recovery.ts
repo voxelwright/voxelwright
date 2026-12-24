@@ -30,6 +30,24 @@ export const LEVEL_BAND = 18
 export const WATERLINE = { car: 5, foot: -3 }
 /** Seabed deeper than 0.4 m, so a car sitting in a shallow puddle on the shore or a ford never counts as submerged. */
 export const SEABED_DEPTH = -4
+/** Nobody can dig lower (`BEDROCK_Y` in engine/core/src/subsurface.rs, #2540). A bed under it is the Bay's own; over it, water at the bottom may be somebody's shaft. */
+export const BEDROCK_Y = -12
+/** A swimmer further than 500 m from any shore is over two and a half minutes from land at a sprint. They are fetched back (#2372). */
+export const FAR_OUT = 5000
+
+/** Whether a place (cells) is in a column of the Bay: over a deep bed, and not in the bore of a road tunnel under it. */
+export function inBay(core: { ground_at(x: number, z: number): number; bay_tunnel_y?(x: number, z: number): number }, x: number, y: number, z: number, bed = SEABED_DEPTH): boolean {
+  const ix = Math.round(x), iz = Math.round(z), tunnel = core.bay_tunnel_y?.(ix, iz) ?? -Infinity
+  return !(y >= tunnel && y < tunnel + 55) && core.ground_at(ix, iz) < bed
+}
+
+/** The highest point of a turned box (cells): `at` is its middle of mass, `com` where that is in the box. */
+export function topOf(at: readonly number[], rot: readonly number[], size: readonly number[], com: readonly number[] = size.map((v) => v / 2)): number {
+  const [x, y, z, w] = rot
+  // How much of each of the box's own axes points up.
+  const up = [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)]
+  return up.reduce((top, u, k) => top + Math.max(-u * com[k], u * (size[k] - com[k])), at[1])
+}
 /** A jam is over once the player has moved more than 0.7 m from where it began: a car rocking against a wall stays under it, a driver backing out clears it. */
 export const JAM_TRAVEL = 7
 

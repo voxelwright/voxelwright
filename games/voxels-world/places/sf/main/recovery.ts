@@ -9,7 +9,7 @@ import type { MapData } from '../../../../../engine/page/nav-data.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { PlayerDeath } from '../../../../../engine/page/damage-events.ts'
 import {
-  facilityNear, footingAt, headingSearch, landingGround, landingSearch, LEVEL_BAND, nearestLandingSearch, ON_FOOT_LANDING, openLandingSearch, SEABED_DEPTH, shoreNear, stuckDetector, tipped, waterEntry, WATERLINE,
+  BEDROCK_Y, facilityNear, FAR_OUT, footingAt, headingSearch, inBay, landingGround, landingSearch, LEVEL_BAND, nearestLandingSearch, ON_FOOT_LANDING, openLandingSearch, shoreNear, stuckDetector, tipped, topOf, waterEntry, WATERLINE,
   type Column, type Footprint, type Landing, type OpenLanding, type RecoveryGround, type Search, type WaterPlace,
 } from '../../../../../engine/page/player-recovery.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
@@ -74,10 +74,12 @@ const MAP_ASK_MS = 2500
 const MAP_GIVE_UP_MS = 12_000
 /** How long the screen stays black before a landing search starts. */
 const FADE_MS = 160
-/** The player has been under water this long (seconds) when the shore move begins. */
-const UNDER_FOR = 0.2
-/** After a car's splash the move waits this long instead, so the spray has risen before the screen goes black (#2362). */
-const SPLASH_FOR = 0.6
+/**
+ * The Bay is somewhere to swim (#2372), so the shore move only fetches who cannot get out by themselves: a driver still
+ * seated this long (seconds) after the whole car went under, or a swimmer this long past `FAR_OUT`. Going in at speed,
+ * a car is under for a second or so and comes up again.
+ */
+const LOST_FOR = 5
 /** A death keeps its WASTED banner up this long in total, counted from the fatal hit. */
 const WASTED_HOLD_MS = 2800
 /** The player stays held a moment after the move so the first frame there is already settled. */
@@ -122,6 +124,8 @@ interface Choice { land: Landing; destination: string; keepCar: boolean; level?:
 interface Job {
   reason: RecoveryReason
   from: Column
+  /** Asked for from the Bay, where the nearest clear ground is a shore, however far. */
+  ashore: boolean
   car: Thing | null
   seated: ReturnType<Living['where']> | null
   at: ReadonlyArray<number> | undefined
@@ -252,13 +256,14 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
   let wastedAt = 0
   const mapAsk = { loading: false, nextAt: 0 }
   /** What each frame learns about the player. One reset clears it all; `lastDry` outlives a move and only a reset forgets it. */
-  const sense = { submerged: 0, under: UNDER_FOR, sampled: 0, embedded: false, stuck: false, lastDry: null as Column | null }
+  const sense = { lost: 0, sampled: 0, embedded: false, stuck: false, lastDry: null as Column | null }
+  /** No shore comes within `FAR_OUT` nor falls behind it before a swimmer has gone `holds` cells from here: the map is read again only then. */
+  let offShore: { x: number; z: number; far: boolean; holds: number } | null = null
   const jam = stuckDetector()
   const entry = waterEntry()
   const clearSense = () => {
-    sense.submerged = sense.sampled = 0
+    sense.lost = sense.sampled = 0
     sense.stuck = sense.embedded = false
-    sense.under = UNDER_FOR
     jam.reset()
   }
 
@@ -270,7 +275,25 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     if (!BAY_ON || y >= line) return 'above'
     const tunnel = core.bay_tunnel_y?.(x, z) ?? -Infinity
     if ((y >= tunnel && y < tunnel + 55) || !loaded(x, z, 0)) return 'covered'
-    return core.ground_at(x, z) < SEABED_DEPTH ? 'bay' : 'shallow'
+    return inBay(core, x, y, z) ? 'bay' : 'shallow'
+  }
+  /** Asks for the map now and then until it comes. */
+  const askMap = (now: number) => {
+    if (mapAsk.loading || now < mapAsk.nextAt) return
+    mapAsk.loading = true
+    void o.ensureMap().catch(() => false).finally(() => {
+      mapAsk.loading = false
+      mapAsk.nextAt = performance.now() + MAP_ASK_MS
+    })
+  }
+  /** Whether a swimmer is further out than anyone should have to swim back. Without the map nobody knows. */
+  const farOut = (x: number, z: number) => {
+    if (offShore && Math.hypot(x - offShore.x, z - offShore.z) < offShore.holds) return offShore.far
+    const map = o.map()
+    if (!map) { askMap(performance.now()); return false }
+    const shore = shoreNear(map, { x, z }), off = shore ? Math.hypot(shore.x - x, shore.z - z) : 0
+    offShore = { x, z, far: off > FAR_OUT, holds: Math.max(10, Math.abs(off - FAR_OUT)) }
+    return offShore.far
   }
   const available = () => o.available() && !o.racing()
   /** Where the Bay is on, the map names every destination, so an arrest or death waits for it. Elsewhere it goes on without one. */
@@ -428,6 +451,8 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     const feet = me.feet
     const at = seated?.at ?? feet?.at
     const from = origin ?? { x: at?.[0] ?? pose.x * M, z: at?.[2] ?? pose.z * M }
+    const ashore = reason === 'shore' || (reason === 'unstuck' && !!at &&
+      waterAt(Math.round(at[0]), Math.round(at[1]), Math.round(at[2]), seated ? WATERLINE.car : WATERLINE.foot) === 'bay')
     const car = (reason === 'unstuck' || reason === 'shore') && drive(initialRide) && seated ? initialRide : null
     const yaw = seated ? Math.atan2(seated.front[0], -seated.front[2]) : feet?.yaw ?? pose.yaw
     const comX = seated?.com?.[0] ?? (car?.size[0] ?? 0) / 2
@@ -481,7 +506,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     })
     const ground = groundFor(car)
     job = {
-      reason, from, car, seated, at, yaw, wheelsFor, body, ground, footGround: car ? groundFor(null) : ground,
+      reason, from, ashore, car, seated, at, yaw, wheelsFor, body, ground, footGround: car ? groundFor(null) : ground,
       choice: null, confirmed: null, attempt: 0, deferred: null, releaseInput: null, releaseGround: null,
     }
     go('fading')
@@ -513,7 +538,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     return null
   }
   const search = async (move: Job): Promise<Choice | null> => {
-    const { reason, from, car, seated, at, body, ground } = move
+    const { reason, from, ashore, car, seated, at, body, ground } = move
     let destination = '', land: Landing | null = null, keepCar = !!car, level: number | undefined
     if (isOutcome(reason)) {
       const map = o.map()
@@ -528,7 +553,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
       }
     } else {
       const min = reason === 'unstuck' ? Math.max(10, body.radius) : 0
-      if (reason === 'unstuck' && at) {
+      if (reason === 'unstuck' && at && !ashore) {
         const floor = Math.round(at[1] - (seated?.com?.[1] ?? 0))
         const gx = Math.round(from.x), gz = Math.round(from.z)
         const tunnel = core.bay_tunnel_y?.(gx, gz) ?? -Infinity
@@ -539,11 +564,11 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
       }
       land ??= await searchThere(move, from, { min })
       // A narrow bank may fit a person even when the car cannot land there.
-      if (current(move) && !land && reason === 'shore' && car) {
+      if (current(move) && !land && ashore && car) {
         land = await searchThere(move, from, { onFoot: true })
         if (land) keepCar = false
       }
-      if (current(move) && !land && reason === 'shore') {
+      if (current(move) && !land && ashore) {
         if (!o.map()) await Promise.race([o.ensureMap(), wait(1800)])
         const map = o.map(), shore = map ? shoreNear(map, from) : null
         if (current(move) && shore) {
@@ -557,7 +582,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
       }
     }
     if (move.deferred) return null
-    if (reason !== 'unstuck') {
+    if (reason !== 'unstuck' || ashore) {
       if (current(move) && !land && sense.lastDry) land = await searchThere(move, sense.lastDry)
       if (current(move) && !land) land = await searchThere(move, o.home)
     }
@@ -599,7 +624,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     try { o.onMoved?.(recoveryMove(reason, at, [x, y, z], Boolean(moving))) } catch (error) { console.warn('Player recovery telemetry failed:', error) }
     sense.lastDry = { x, z }
     o.hud.notice(destination ? (reason === 'busted' ? `Released at ${destination}.` : `Recovered at ${destination}.`)
-      : reason === 'shore' ? 'Back on dry ground.'
+      : move.ashore ? 'Back on dry ground.'
       : isOutcome(reason) && mapGaveUp ? 'The city map did not load. Moved to clear ground.' : 'Moved to clear ground.', 3200)
   }
 
@@ -696,22 +721,15 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
         }
         // Keep play available while the shared map loader retries. Fade only once it knows the destination.
         if (state === 'idle') go('waitingForMap')
-        if (!mapAsk.loading && now >= mapAsk.nextAt) {
-          mapAsk.loading = true
-          void o.ensureMap().catch(() => false).finally(() => {
-            mapAsk.loading = false
-            mapAsk.nextAt = performance.now() + MAP_ASK_MS
-          })
-        }
+        askMap(now)
         // The limit starts once a request is in flight, an earlier one included, so a pause or the loader's rest before it costs nothing.
         if (mapAsk.loading) waitingSince ??= now
       }
       const car = dt > 0 && drive(alive.riding) ? alive.riding : null
       const here = car ? alive.where(car) : null
-      let splashed = 0
       if (car && here) {
         const [x, y, z] = here.at
-        splashed = entry.tick(dt, car.id, x, y, z, waterAt(Math.round(x), Math.round(y), Math.round(z), WATERLINE.car))
+        const splashed = entry.tick(dt, car.id, x, y, z, waterAt(Math.round(x), Math.round(y), Math.round(z), WATERLINE.car))
         if (splashed) o.onWaterEntry?.(here.at, splashed)
       }
       if (dt <= 0 || !canRecover()) {
@@ -725,10 +743,11 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
       const x = Math.round(at[0]), y = Math.round(at[1]), z = Math.round(at[2])
       const overturned = !!here && tipped(here.rot) && (car?.state?.touches ?? 0) > 0
       const wet = waterAt(x, y, z, car ? WATERLINE.car : WATERLINE.foot) === 'bay'
-      if (splashed) sense.under = SPLASH_FOR
-      else if (!wet) sense.under = UNDER_FOR
-      sense.submerged = wet ? sense.submerged + dt : 0
-      if (sense.submerged > sense.under && state !== 'cooldown') { begin('shore'); return }
+      // Swimming is play, and so is a car afloat, whose door still opens (car-entry-runtime.ts). One out of breath dies of it (`onDrown`).
+      const lost = wet && inBay(core, x, y, z, core.world_bedrock_y?.() ?? BEDROCK_Y) &&
+        (car && here ? topOf(here.at, here.rot, car.size, here.com) < 0 : farOut(x, z))
+      sense.lost = lost ? sense.lost + dt : 0
+      if (sense.lost > LOST_FOR && state !== 'cooldown') { begin('shore'); return }
       if (!o.promptAllowed()) {
         prompt.hidden = true
         sense.stuck = sense.embedded = false

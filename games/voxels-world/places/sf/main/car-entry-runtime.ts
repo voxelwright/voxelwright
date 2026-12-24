@@ -23,7 +23,9 @@ import type { PlayerHealth } from '../../../../../engine/page/damage-events.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import { RISE_WALKS, roomToStand } from '../../../../../kits/characters/character-rise.ts'
-import { createCarBailout, type CarBailoutDeps } from './car-bailout.ts'
+import { SEA } from '../../../../../engine/page/swim.ts'
+import { WATERLINE } from '../../../../../engine/page/player-recovery.ts'
+import { createCarBailout, waterBeside, type CarBailoutDeps } from './car-bailout.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
 
 const EYES_CELLS = 16.5
@@ -56,6 +58,8 @@ export interface CarEntryRuntimeDeps {
   readonly kind: (x: number, y: number, z: number) => number
   readonly clearWay?: (hx: number, hy: number, hz: number, ox: number, oy: number, oz: number) => number
   readonly groundUnder: (x: number, y: number, z: number) => number
+  /** Whether a place (cells) is in a column of the Bay deep enough to sink in, whatever its height. Without it no car is ever in the sea. */
+  readonly inSea?: (x: number, y: number, z: number) => boolean
   readonly onDoorOpenSound?: (powertrain?: string) => void
   /** What a jump out of a moving car needs; without it nobody jumps. */
   readonly bailout?: Omit<CarBailoutDeps, 'ground' | 'clear' | 'carAt'>
@@ -235,7 +239,8 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const me = getMe()
     const alive = getAlive()
     if (!me.on || !me.feet || alive.riding || ctrl.active) return null
-    if (playerHealth.health <= 0 || me.isDown) return null
+    // (Nobody gets into a car out of the sea: the key that let them out of a sinking one, pressed twice, put them back in it.)
+    if (playerHealth.health <= 0 || me.isDown || me.swim?.wet) return null
     return { me, feet: me.feet }
   }
 
@@ -287,7 +292,14 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
 
   const groundAt = (x: number, z: number, refY: number): number => groundUnder(x, refY + 10, z)
 
+  /** A car afloat or under (#2372). Its door opens at once, whatever it is doing: nothing here can be braked for, stood on or landed on. */
+  const adrift = (thing: Thing): boolean => {
+    const at = getAlive().where(thing)?.at
+    return Boolean(at && at[1] < WATERLINE.car && deps.inSea?.(at[0], at[1], at[2]))
+  }
+
   const exitWaits = (thing: Thing, now: boolean): 'brake' | 'coast' | false => {
+    if (adrift(thing)) { bail?.stop(); return false }
     if (getAlive().riding !== thing || !cabinOf(thing)?.enclosed || playerHealth.health <= 0) { bail?.stop(); return false }
     const target = wrapLivingThing(thing), speed = target.sample()?.speed ?? Infinity
     if (bail && !bail.leaving(thing) && (now || speed > EXIT_STOP_SPEED) && bail.start(thing, target)) { jumpsNow = false; onDoorOpenSound?.(target.powertrain) }
@@ -321,6 +333,26 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     return true
   }
 
+  /** Out of a car in the sea and into the water beside it. False where it is walled in all round: the plain dismount has it then. */
+  const swimOut = (thing: Thing, seat: CarSeat, letGo: () => void): boolean => {
+    const target = wrapLivingThing(thing), at = waterBeside(target, seat, groundUnder, clear)
+    if (!at) return false
+    bail?.stop()
+    onDoorOpenSound?.(target.powertrain)
+    const eye = { x: pose.x, y: pose.y, z: pose.z, yaw: pose.yaw }, me = getMe()
+    pose.x = at[0] / M
+    pose.y = (at[1] + EYES_CELLS) / M
+    pose.z = at[2] / M
+    pose.tilt = undefined
+    letGo()
+    // The eye goes over to behind them from where it was, as it does after the sequence on land: the walker takes it from
+    // where the pose is as `carEntryPose` ends.
+    Object.assign(pose, eye)
+    me.carEntryPose = { at, yaw: eye.yaw, walking: 0, running: 0, pace: 0, stride: 0, enclosed: false, seatBlend: 0 }
+    me.carEntryPose = null
+    return true
+  }
+
   /** Ends a jump wherever it has got to: true if the player was out of the car. */
   const endJump = (): boolean => {
     const out = Boolean(bail?.tumbling)
@@ -348,6 +380,8 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     }
     const [x, y, z] = fallenAt = at.pelvisPos
     me.standAt([x, Math.max(groundUnder(x, y + 4, z), y - 12), z])
+    // Jumped off a quay: from the moment the sea has them they swim. On the bed they would lie and get up as on a road.
+    if (y < SEA - 2 && deps.inSea?.(x, y, z)) { endJump(); return false }
     tumbleCamera(fallenAt, dt, 0)
     return true
   }
@@ -383,13 +417,16 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   }
 
   const exitLiving = (thing: Thing): boolean => {
-    const alive = getAlive()
-    if (alive.riding !== thing || !cabinOf(thing)?.enclosed || playerHealth.health <= 0) return false
+    const alive = getAlive(), letGo = () => alive.mount(null, { keepEyePosition: true, keepHeld: true })
+    if (alive.riding !== thing || playerHealth.health <= 0) return false
+    if (adrift(thing)) return swimOut(thing, 'driver', letGo)
+    if (!cabinOf(thing)?.enclosed) return false
     if (bail?.leaving(thing)) return jumpOut(thing)
-    return stepOut(thing, besideWheel(thing) ? { side: 'left' } : {}, () => alive.mount(null, { keepEyePosition: true, keepHeld: true }))
+    return stepOut(thing, besideWheel(thing) ? { side: 'left' } : {}, letGo)
   }
 
-  const leaveSeat: CarEntryRuntime['leaveSeat'] = (thing, seat, letGo) => playerHealth.health > 0 && stepOut(thing, { seat }, letGo)
+  const leaveSeat: CarEntryRuntime['leaveSeat'] = (thing, seat, letGo) =>
+    playerHealth.health > 0 && (adrift(thing) ? swimOut(thing, seat, letGo) : stepOut(thing, { seat }, letGo))
 
   const stepOut = (thing: Thing, way: CarWay, letGo: () => void): boolean => {
     if (!ctrl.startExit(wrapLivingThing(thing), groundAt, way)) return false

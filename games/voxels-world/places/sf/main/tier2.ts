@@ -27,6 +27,7 @@ import { carDoorsTold } from '../../../../../engine/page/car-told.ts'
 import { friendsFire } from './friends-fire.ts'
 import { createCombatAndSpells, type CombatSpellsController } from './combat-spells.ts'
 import { createLivingWiring } from './living-wiring.ts'
+import { inBay } from '../../../../../engine/page/player-recovery.ts'
 import { createCarEntryRuntime, type CarEntryRuntime } from './car-entry-runtime.ts'
 import { createLocalRealmUi, type LocalRealmUiController } from './local-ui.ts'
 import { createMapNav } from './map-nav.ts'
@@ -594,7 +595,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       const fn = core.world_clear_way
       return fn ? fn(hx, hy, hz, ox, oy, oz) : -1
     },
-    groundUnder,
+    groundUnder, inSea: (x, y, z) => BAY_ON && inBay(core, x, y, z),
     onDoorOpenSound: (pt) => {
       const p = pt === 'electric' || pt === 'scooter' ? pt : 'combustion'
       pipelines.ears?.carEvent('door', 0.55, p)

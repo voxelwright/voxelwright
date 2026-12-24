@@ -517,6 +517,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   }
   /** A weapon used once (a tap, a check): pressed and let go. */
   const fire = () => {
+    if (me.swim.wet) return null // the weapon is put away in the sea (#2372)
     const combat = getCombat()
     noteLocalWeapon(combat?.tool ?? null)
     const v = view(), aim = baseAimForward()
@@ -567,7 +568,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     name: 'fighting',
     // Drawing or holstering mid-walk keeps W down (#1330). The trigger and zoom are let go by pickTool.
     keepHeld: true,
-    pointerDown: () => { const combat = getCombat(); noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, baseAimForward(), true); return true },
+    pointerDown: () => { if (me.swim.wet) return true; const combat = getCombat(); noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, baseAimForward(), true); return true },
     pointerUp: () => { const v = view(); getCombat()?.primary(v.eye, baseAimForward(), false); return true },
     rightDown: () => getCombat()?.setAim(true) ?? false,
     rightUp: () => getCombat()?.setAim(false),
