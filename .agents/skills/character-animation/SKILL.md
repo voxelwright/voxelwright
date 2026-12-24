@@ -136,7 +136,8 @@ node kits/test/character-dress.mjs
 - The GLB stands in the rig's rest pose with the rig's joints by name. Any joint more than 1 mm off is refused. Skeleton, inverse binds, size and clips are copied from the rig pack.
 - Joints the rig lacks come after its own. One whose GLB node has `extras: { follows: "mixamorigLeftHandIndex1", gain: 1 }` takes that joint's turn after every pose (`engine/page/character-followers.ts`), so clips, grips and falls still know only the 34. Give it rest axes like its source's: length along Y, the bend about X.
 - A material's last word names its surface (`jacket:nylon`, from `SURFACES` in `character-format.ts`). It is stored per vertex and reaches the shader as `in.surface.y * 255`. Materials that share their images become one draw.
-- Two lighter levels (25,000 and 8,000 triangles) share the vertices. Hair cards are dropped whole. Tiers 1 and 2 draw them, and the shadow map draws the first.
+- A GLB primitive with `extras: { slot, part }` fills a slot (`SLOTS`: head, body, hair, under, top, bottom, shoes). The pack keeps each part's own run of triangles in every level (`CharacterAsset.slots`), so one garment can take another's place. `engine/factory/people/README.md` makes those parts from pictures: another colourway, another jacket, another person.
+- Two lighter levels (25,000 and 8,000 triangles) share the vertices, and every part keeps its share in both. Hair cards are dropped whole. Tiers 1 and 2 draw them, and the shadow map draws the first.
 - Normals and tangents are kept as the normal maps were made for them: never recompute them.
 
 ## Add a clip to the donor pack

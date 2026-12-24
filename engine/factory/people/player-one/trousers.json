@@ -1,0 +1,19 @@
+{
+ "dir": "~/.village/engine/player-2498/refs/scan",
+ "views": {
+  "front": {
+   "file": "trousers-front.png",
+   "marks": [70, 974],
+   "mid": 512
+  },
+  "side": {
+   "file": "trousers-side.png",
+   "marks": [71, 973]
+  },
+  "back": {
+   "file": "trousers-back.png",
+   "marks": [70, 974],
+   "mid": 512
+  }
+ }
+}

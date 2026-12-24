@@ -17,11 +17,11 @@ export async function mirrorPage(context) {
         if (worldPainted >= waiters[i].want) {
           const w = waiters.splice(i, 1)[0]
           clearTimeout(w.timer)
-          w.resolve()
+          w.resolve(true)
         }
       }
     }
-    /** Resolves once the main WebGPU canvas has completed a readback + blit for a frame submitted after this call. */
+    /** Resolves once the main WebGPU canvas has completed a readback + blit for a frame submitted after this call: true, or false if none came in time. */
     globalThis.__vwMirrorFlush = (timeoutMs = 5000) => {
       const want = seq + 1
       return new Promise((resolve) => {
@@ -29,7 +29,7 @@ export async function mirrorPage(context) {
         w.timer = setTimeout(() => {
           const idx = waiters.indexOf(w)
           if (idx >= 0) waiters.splice(idx, 1)
-          resolve()
+          resolve(false)
         }, timeoutMs)
         waiters.push(w)
       })

@@ -15,6 +15,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { shotBuffer, start, still } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.mjs'
 import { decodePng } from './sf-towers.mjs'
 
 const arg = (name, fallback) => {
@@ -66,7 +67,7 @@ const boxLuma = (img, at) => {
 const NIGHT_ALBEDO_RATIO = 4
 const NIGHT_RIM = 0.03
 try {
-  const page = await city(`quality=ultra&fire=0&rest=0${extra ? `&${extra}` : ''}`)
+  const page = await city(`quality=ultra&fire=0&rest=0${extra ? `&${extra}` : ''}`, { beforeGoto: (p) => mirrorPage(p.context()) })
   await still(page)
   await page.waitForFunction(() => !!globalThis.engine.avatar)
   await page.evaluate(async (pack) => {
@@ -114,7 +115,7 @@ try {
     await page.evaluate(async () => {
       for (let i = 0; i < 12; i++) await new Promise(requestAnimationFrame)
     })
-    const png = await shotBuffer(page)
+    const png = await shotBuffer(page, { requireCanvas: true })
     writeFileSync(join(out, `${L.name}.png`), png)
     // Screen points of interest, in fractions of the frame.
     const spots = await page.evaluate(() => {
