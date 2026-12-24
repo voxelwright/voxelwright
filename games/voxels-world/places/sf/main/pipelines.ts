@@ -62,6 +62,7 @@ import type { GpuSmokeGrid } from '../../../../../engine/page/smoke-grid.ts'
 import type { GpuSdfSculpt } from '../../../../../engine/page/sdf-sculpt.ts'
 import type { Wheels } from '../../../../../engine/page/wheels.ts'
 import { SIDE, type World } from '../../../../../engine/page/world.ts'
+import { lightOpening } from '../../../../../engine/page/main/atmosphere.ts'
 import { M, type Core, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 import { fetchStored } from '../../../../../engine/page/stored.ts'
 import { carsPackFetch } from '../../../../../engine/page/pack.ts'
@@ -487,6 +488,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     detailedRain: effects.roadSurface === 'full',
   }).then((m) => {
     marchRef = m
+    lightOpening(m, query)
     loading.step('engine')
     return m
   })

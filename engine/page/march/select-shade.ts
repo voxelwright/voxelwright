@@ -87,8 +87,13 @@ export function selectShade(st: MarchState, request: ShadeVariant, compute: bool
       const intermediate = request.mirrors && (st.gtaoGrowing || st.reflLoading) && !request.night && !request.foggy
         && ((st.gtaoWanted && !request.useGtao) || (st.splitReflOn && !request.useSplitRefl))
       if (!intermediate && !waitingForSplit) {
-        // A hidden frame behind the loader asks too. What it draws meanwhile must be lit by the same sky to stand in.
-        warmVariant(st, request, shadeCanWait(st, request) && selected.foggy === request.foggy && (selected.night === request.night || st.day > 0.5))
+        // A hidden frame behind the loader asks too. What it draws meanwhile must be lit by the same sky to stand in: by night
+        // with the lamps, so the loader waits for the variant that has them, and no longer for the rest (#2591).
+        const lit = selected.night === request.night || st.day > 0.5
+        const lamps = { ...request, foggy: false, useGi: false, useRestir: false }
+        const lampsFirst = !lit && shadeCanWait(st, request) && !shadeCanWait(st, lamps)
+        if (lampsFirst) warmVariant(st, lamps)
+        warmVariant(st, request, shadeCanWait(st, request) && selected.foggy === request.foggy && (lit || lampsFirst))
         if (request.mirrors && request.foggy) warmVariant(st, { ...request, foggy: false })
       }
     }
