@@ -81,10 +81,11 @@ export const ASPHALT = {
   styleWetMirror: 0.34,
   /**
    * Style C wet night: a reflection no brighter than the open sky in its direction (the overcast sky itself, haze, dark
-   * facades) keeps `styleWetSky` of itself, so the road stays deep and dark; one brighter than the sky by
-   * `styleWetLitFrom`..`styleWetLitTo` times (neon, lamps, lit windows, lights) keeps `styleWetLit` (all of itself: a
-   * mirror never returns more than reaches it) at `styleWetSat` of its saturation (luminance kept). The gain rises with
-   * brightness, so brightness order is kept.
+   * facades) keeps `styleWetSky` of itself, so the road stays deep and dark. One brighter than the sky by
+   * `styleWetLitFrom`..`styleWetLitTo` times is a wall in lamplight and keeps `styleWetWall`: whole and saturated, a painted
+   * wall lay in the pools as flat bright patches (#2591). From `styleWetLightFrom` to `styleWetLightTo` times it is a light
+   * itself (neon, a lamp, a lit shop) and keeps `styleWetLit` (all of itself: a mirror never returns more than reaches it) at
+   * `styleWetSat` of its saturation (luminance kept). Brightness order is kept.
    */
   styleWetSky: 0.6,
   /** The same in a pool: it is a sheet of water, and shows the storm's blue. */
@@ -92,6 +93,9 @@ export const ASPHALT = {
   styleWetLit: 1.0,
   styleWetLitFrom: 1.5,
   styleWetLitTo: 3.5,
+  styleWetWall: 0.6,
+  styleWetLightFrom: 8,
+  styleWetLightTo: 22,
   styleWetSat: 1.5,
   /**
    * Style C wet night: between puddles, the share of the road's own light a mirror does not cover at full mirror. On a
@@ -390,9 +394,9 @@ export function asphaltWetNight(styleC: boolean, stuff: number, localWet: number
 
 /** CPU mirror of `asphWetGain`: what a wet-night reflection `ratio` times as bright as the open sky is multiplied by. */
 export function asphaltWetGain(ratio: number, puddle = 0): number {
-  const lit = jsSmoothstep(ASPHALT.styleWetLitFrom, ASPHALT.styleWetLitTo, ratio)
   const sky = ASPHALT.styleWetSky + (ASPHALT.styleWetPoolSky - ASPHALT.styleWetSky) * puddle
-  return sky + (ASPHALT.styleWetLit - sky) * lit
+  const wall = sky + (ASPHALT.styleWetWall - sky) * jsSmoothstep(ASPHALT.styleWetLitFrom, ASPHALT.styleWetLitTo, ratio)
+  return wall + (ASPHALT.styleWetLit - wall) * jsSmoothstep(ASPHALT.styleWetLightFrom, ASPHALT.styleWetLightTo, ratio)
 }
 
 /**
@@ -417,7 +421,7 @@ const asphWetStyleC: bool = ${styleC ? 'true' : 'false'};
 var<private> asphGrit: f32 = 1.0;
 
 // A pool of a depth (0 to 1) over the stones here: the tall ones stand out of its rim, so it ends in broken water and not in a line.
-fn asphPool(depth: f32) -> f32 {
+fn asphWetPool(depth: f32) -> f32 {
   let stone = 0.72 * clamp((asphGrit - 0.70) / 1.05, 0.0, 1.0);
   return smoothstep(stone - 0.06, stone + 0.26, depth) * smoothstep(0.0, 0.16, depth);
 }
@@ -458,14 +462,15 @@ fn asphWetMirrorLift(localWet: f32, puddle: f32, wn: f32) -> f32 {
 
 // What a reflection as bright as ratio times the open sky is multiplied by (asphaltWetGain's mirror).
 fn asphWetGain(ratio: f32, puddle: f32) -> f32 {
-  return mix(mix(${f(ASPHALT.styleWetSky)}, ${f(ASPHALT.styleWetPoolSky)}, puddle), ${f(ASPHALT.styleWetLit)}, smoothstep(${f(ASPHALT.styleWetLitFrom)}, ${f(ASPHALT.styleWetLitTo)}, ratio));
+  let wall = mix(mix(${f(ASPHALT.styleWetSky)}, ${f(ASPHALT.styleWetPoolSky)}, puddle), ${f(ASPHALT.styleWetWall)}, smoothstep(${f(ASPHALT.styleWetLitFrom)}, ${f(ASPHALT.styleWetLitTo)}, ratio));
+  return mix(wall, ${f(ASPHALT.styleWetLit)}, smoothstep(${f(ASPHALT.styleWetLightFrom)}, ${f(ASPHALT.styleWetLightTo)}, ratio));
 }
 
-// The reflection the wet road shows: no brighter than the sky, dimmed; a light, kept whole and saturated.
+// The reflection the wet road shows: the sky and lit walls dimmed; a light, kept whole and saturated.
 fn asphWetSeen(seen: vec3f, skyLum: f32, wn: f32, puddle: f32) -> vec3f {
   let l = dot(seen, vec3f(0.2126, 0.7152, 0.0722));
   let ratio = l / max(skyLum, 1e-4);
-  let lit = smoothstep(${f(ASPHALT.styleWetLitFrom)}, ${f(ASPHALT.styleWetLitTo)}, ratio);
+  let lit = smoothstep(${f(ASPHALT.styleWetLightFrom)}, ${f(ASPHALT.styleWetLightTo)}, ratio);
   let vivid = max(mix(vec3f(l), seen, mix(1.0, ${f(ASPHALT.styleWetSat)}, lit)), vec3f(0.0));
   return mix(seen, vivid * asphWetGain(ratio, puddle), wn);
 }

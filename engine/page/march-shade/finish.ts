@@ -531,7 +531,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
               // The surveyed road has already absorbed its water in roadLayer.
               ${world.options.surveyedWalls ? 'if (stuff != 6u) ' : ''}{ own *= asphWetAlbedo(packed, wp.localWet, wp.puddle); }
               wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
-              if (stuff == 6u) { wp.puddle = asphPool(wp.puddle); }
+              if (stuff == 6u) { wp.puddle = asphWetPool(wp.puddle); }
               let flags = asphWetPaving(packed);
               ${world.options.surveyedWalls ? 'if (flags) { wp.puddle = clamp(0.6 * wp.puddle + smoothstep(0.02, 0.34, walkWater) * wetNight, 0.0, 1.0); }' : ''}
               let thin = select(1.0, wp.film, stuff == 6u);

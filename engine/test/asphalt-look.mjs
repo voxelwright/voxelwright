@@ -365,14 +365,14 @@ test('Style C wet night: the WGSL runs as its CPU mirror, and is off with the st
   assert.equal(asphaltWetNight(true, 7, 1, 0), 0, 'pavement: nothing changes')
   assert.equal(asphaltWetNight(true, 6, 1, 0), 1, 'soaked asphalt at night: all of it')
   const gain = wgslWet('asphWetGain', true)
-  for (const pool of [0, 0.5, 1]) for (let r = 0; r <= 6; r += 0.05) assert.ok(Math.abs(gain(r, pool) - asphaltWetGain(r, pool)) < 1e-9, `gain at ${r.toFixed(2)}, pool ${pool}`)
+  for (const pool of [0, 0.5, 1]) for (let r = 0; r <= 30; r += 0.05) assert.ok(Math.abs(gain(r, pool) - asphaltWetGain(r, pool)) < 1e-9, `gain at ${r.toFixed(2)}, pool ${pool}`)
   const rough = wgslWet('asphWetRough', true), lift = wgslWet('asphWetMirrorLift', true), own = wgslWet('asphWetOwn', true)
   for (const r of [0.045, 0.24, 0.84]) assert.equal(rough(r, 0), r, 'wn 0: roughness unchanged')
   for (const m of [0, 0.3, 1]) for (const p of [0, 0.5, 1]) assert.equal(own(m, p, 0), 1 - m, 'wn 0: the default mix(own, seen, m) share')
   for (const m of [0, 0.3, 0.9]) assert.equal(own(m, 1, 1), 1 - m, 'a puddle covers the road as before')
   assert.ok(own(0.4, 0, 1) > 1 - 0.4 && own(0.4, 0, 1) <= 1, 'between puddles the lamp sheens keep more, never more than all')
   assert.equal(lift(1, 0.3, 0), 0, 'wn 0: no mirror lift')
-  for (const v of [ASPHALT.styleWetSky, ASPHALT.styleWetLit, ASPHALT.styleWetLitFrom, ASPHALT.styleWetLitTo, ASPHALT.styleWetSat, ASPHALT.styleWetRough, ASPHALT.styleWetMirror, ASPHALT.styleWetOwnKeep, ASPHALT.styleWetNightFrom, ASPHALT.styleWetNightTo]) {
+  for (const v of [ASPHALT.styleWetSky, ASPHALT.styleWetLit, ASPHALT.styleWetLitFrom, ASPHALT.styleWetLitTo, ASPHALT.styleWetWall, ASPHALT.styleWetLightFrom, ASPHALT.styleWetLightTo, ASPHALT.styleWetSat, ASPHALT.styleWetRough, ASPHALT.styleWetMirror, ASPHALT.styleWetOwnKeep, ASPHALT.styleWetNightFrom, ASPHALT.styleWetNightTo]) {
     assert.ok(ASPHALT_WET_WGSL.includes(v.toFixed(4)), `${v} is written into the shader`)
   }
 })
@@ -380,7 +380,7 @@ test('Style C wet night: the WGSL runs as its CPU mirror, and is off with the st
 test('Style C wet night: the mirror shows the lights, not the milky sky (C-01, NR-03)', () => {
   // A reflection as bright as the open overcast sky (or haze, or dimmer) is what lifted the soaked road to a flat
   // grey-brown: it keeps under two thirds (a third until #2591, when the storm sky itself became dark and blue), and all but
-  // the whole of it in a pool, which is a sheet of water. One clearly brighter (a lamp, a neon sign, a lit window) keeps all of itself.
+  // the whole of it in a pool, which is a sheet of water. A light (a lamp, a neon sign, a lit shop) keeps all of itself.
   // A sky miss is its own reference (ratio 1); the split pass's whitened reflected sky can still be ~1.3x the visible
   // sky where a traced hit compares against it, so the lit band starts clear of that.
   assert.ok(ASPHALT.styleWetLitFrom >= 1.45, 'the lit band starts clear of the reflected/visible sky mismatch')
@@ -388,12 +388,16 @@ test('Style C wet night: the mirror shows the lights, not the milky sky (C-01, N
     assert.ok(asphaltWetGain(r) <= 0.65, `ratio ${r}: the sky's share ${asphaltWetGain(r).toFixed(3)} <= 0.65`)
     assert.ok(asphaltWetGain(r, 1) >= 0.9 && asphaltWetGain(r, 1) <= 1, `ratio ${r}: a pool shows the sky ${asphaltWetGain(r, 1).toFixed(3)}`)
   }
-  for (const r of [ASPHALT.styleWetLitTo, 5, 20]) assert.equal(asphaltWetGain(r), 1, `ratio ${r}: a light keeps all of itself`)
+  for (const r of [ASPHALT.styleWetLightTo, 30, 80]) for (const pool of [0, 1]) assert.equal(asphaltWetGain(r, pool), 1, `ratio ${r}: a light keeps all of itself`)
+  // A wall in lamplight is some three to eight times the storm sky. Whole and saturated it lay in the pools as flat bright patches (#2591).
+  for (const r of [ASPHALT.styleWetLitTo, 5, 8]) for (const pool of [0, 1]) assert.ok(asphaltWetGain(r, pool) <= 0.65, `ratio ${r}: a lit wall keeps ${asphaltWetGain(r, pool).toFixed(3)} <= 0.65`)
   // Energy: no reflection comes out brighter than what it reflects, so a puddle never outshines the lamp in it.
   for (let r = 0; r <= 40; r += 0.05) assert.ok(Math.max(asphaltWetGain(r), asphaltWetGain(r, 1)) <= 1 + 1e-12, `gain at ${r.toFixed(2)} is at most 1`)
   // Brightness order is kept: a brighter reflection never comes out darker.
-  let last = -1
-  for (let r = 0; r <= 8; r += 0.01) { const out = r * asphaltWetGain(r); assert.ok(out >= last - 1e-12, `monotone at ${r.toFixed(2)}`); last = out }
+  for (const pool of [0, 0.5, 1]) {
+    let last = -1
+    for (let r = 0; r <= 40; r += 0.01) { const out = r * asphaltWetGain(r, pool); assert.ok(out >= last - 1e-12, `monotone at ${r.toFixed(2)}, pool ${pool}`); last = out }
+  }
   // The mirror is sharper and stronger than the previous wet road's (0.24 roughness and 0.24 mirror between puddles).
   assert.ok(ASPHALT.styleWetRough <= 0.2, 'sharper than the default wet road, with grit in it')
   assert.ok(ASPHALT.styleWetMirror > 0.24 && ASPHALT.styleWetMirror <= 0.6, 'between puddles: stronger, still not a puddle')
