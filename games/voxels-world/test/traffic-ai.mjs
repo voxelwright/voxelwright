@@ -26,6 +26,7 @@ import {
 } from '../../../engine/page/traffic-ai.ts'
 import { boxGap, pickCivilianPaint, street, trafficObstacleGap } from '../../../kits/open-world/street/index.ts'
 import { setHuskStreet } from '../../../engine/page/husk-car.ts'
+import { countReads } from '../../../engine/test/lib/reads.mjs'
 import { PAVEMENT_TOP } from '../../../kits/open-world/street/types.ts'
 
 const failures = []
@@ -221,7 +222,7 @@ async function runHeadlessStreet(opts, fn) {
   globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
   globalThis.matchMedia = () => ({ matches: false })
   globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
-  const answer = async (url) => {
+  globalThis.fetch = async (url) => {
     const s = String(url)
     if (s.endsWith('life/index.json')) return Response.json({
       life: { [opts.squareName ?? '500.0_4250.0']: { path: 'sq.json' } },
@@ -233,23 +234,7 @@ async function runHeadlessStreet(opts, fn) {
     for (const [id, car] of Object.entries(cars)) if (s.endsWith(`cars/${id}.json`)) return Response.json(car)
     return new Response('{}', { status: 404 })
   }
-  /** Files asked for and not read yet. */
-  let unread = 0
-  globalThis.fetch = async (url) => {
-    unread++
-    const got = await answer(url), read = got.json.bind(got)
-    if (!got.ok) unread--
-    else got.json = async () => { try { return await read() } finally { unread-- } }
-    return got
-  }
-  /** Lets the street read what it has asked for, however long that takes on a busy machine. */
-  const settled = async () => {
-    const late = performance.now() + 20_000
-    do {
-      await new Promise((r) => setTimeout(r, 30))
-      if (performance.now() > late) throw Error(`the street has not read ${unread} of its files after 20 s`)
-    } while (unread)
-  }
+  const loaded = countReads()
 
   let clockSec = opts.startClock ?? 1000
   let rainVal = opts.rain ?? 0
@@ -300,9 +285,9 @@ async function runHeadlessStreet(opts, fn) {
     const view = { eye: opts.eye ?? [650, 80, 250], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     // Boot & let mocked async fetches resolve cleanly.
     st.frame(0.05, view)
-    await settled()
+    await loaded()
     st.frame(0.05, view)
-    await settled()
+    await loaded()
     st.frame(0.05, view)
 
     const ctx = {
@@ -911,6 +896,7 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
       if (s.endsWith('cars/suv.json')) return new Response(JSON.stringify(suv), { status: 200 })
       return new Response('{}', { status: 404 })
     }
+    const loaded = countReads()
     let clockSec = 100
     const noopPieces = {
       add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }),
@@ -932,7 +918,7 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
       })
       if (seed) st.rng = seed
       const view = { eye: [521770, 300, 663537], forward: [0.95, 0, -0.3], right: [0.3, 0, 0.95], up: [0, 1, 0], tanHalf: 0.9 }
-      for (let i = 0; i < 4; i++) { st.frame(0.05, view); await new Promise((r) => setTimeout(r, 20)) }
+      for (let i = 0; i < 4; i++) { st.frame(0.05, view); await loaded(20) }
       const step = (dt = 0.05) => { clockSec += dt; st.frame(dt, view) }
       await fn({ st, step })
     } finally {

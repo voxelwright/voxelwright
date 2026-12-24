@@ -39,6 +39,7 @@ import {
   vehicleHandleIndex,
 } from '../open-world/street/index.ts'
 import { ACTIVITY_PRESETS, PLACE_MANIFEST_SCHEMA_VERSION, parsePlaceManifest } from '../../engine/runtime/place-manifest.ts'
+import { countReads } from '../../engine/test/lib/reads.mjs'
 
 const failures = []
 const check = (ok, what) => {
@@ -418,6 +419,8 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
     return new Response('', { status: 404 })
   }
 
+  const loaded = countReads()
+
   const runPlaceSim = async (manifest) => {
     let clockS = 1000
     const land = { ground_at: () => 42, feet_at: () => 42, world_kind: () => 0, top_at: () => 6 }
@@ -447,7 +450,7 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
       clockS += 0.05
       st.frame(0.05, view)
       st.folk(view, clockS)
-      if (f < 10) await new Promise((r) => setTimeout(r, 4))
+      if (f < 10) await loaded(4)
     }
     return { st, view, eye }
   }
@@ -531,7 +534,7 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
     for (let f = 0; f < 15; f++) {
       clockS += 0.05
       st.frame(0.05, view)
-      if (f < 8) await new Promise((r) => setTimeout(r, 4))
+      if (f < 8) await loaded(4)
     }
 
     // 5a. Rejected Living.spawn() during drive(id) keeps racer in traffic & ID lookup for retry
