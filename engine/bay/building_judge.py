@@ -421,19 +421,6 @@ def checkpoint(study, pose_file, out):
     print(out / "checkpoint.json")
 
 
-def check_switched_displays(report):
-    if "shopWindows=1" not in report["query"].split("&"):
-        return
-    rows = report["rows"]
-    visible = [r["file"] for v in rows["views"].values() for r in v["regions"]
-               if not r["face"]["form"] and r["display"] >= .25]
-    report["switchedDisplays"] = visible
-    for name in ("union", "union-rain"):
-        left, right = rows["slots"][name]
-        if left == right or left not in visible or right not in visible:
-            report["missing"].append(f"Need visible switched glazing in both {name} displays")
-
-
 def report_run(out, dist, pointer, refs, rows, data, missing):
     checks = geometry(data["lots"], data["shops"]) | pixels(out, data["palette"])
     state = json.loads((out / "columbus.json").read_text())
@@ -445,7 +432,6 @@ def report_run(out, dist, pointer, refs, rows, data, missing):
         report["missing"].append(f"Missing {len(missing)} panel photographs")
     if not refs:
         report["missing"].append("Missing three owner references")
-    check_switched_displays(report)
     if (pointer != json.loads((dist / "sf/current.json").read_text()) or
             sha256((dist / "sf" / pointer["manifest"]).read_bytes()).hexdigest() != pointer["release"]):
         raise ValueError("SF publication changed during capture")

@@ -11,8 +11,9 @@ import { fileURLToPath } from 'node:url'
 import { rows } from '../page/edits.ts'
 import { FRONT_DEPTH, FRONT_LOW, FRONT_TOP, frontTrade, frontWidth, planFront } from '../page/shop-front.ts'
 import { roomOf, RUN_FLOATS, shopJoinery } from '../page/shop-joinery.ts'
-import { hasStoreInterior, StreetFronts } from '../page/storefront-layout.ts'
-import { createWalkInManager, fitStreetFrontage, startWalkInShell, STREAM_RADIUS_M, walkInWorldToLocal } from '../page/walkin-interiors.ts'
+import { hasStoreInterior, rawShopToMeta, StreetFronts } from '../page/storefront-layout.ts'
+import { synthesizeInteriorBlueprint } from '../page/interior-blueprint.ts'
+import { createWalkInManager, fitStreetFrontage, STREAM_RADIUS_M, walkInWorldToLocal } from '../page/walkin-interiors.ts'
 import { writeCoreEdits } from '../page/wasm.ts'
 
 const here = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -95,18 +96,18 @@ function madeStreet(f) {
 }
 const hud = { panel: () => ({ hidden: true, append() {} }), notice() {}, cue: () => ({ remove() {} }) }
 /** The walk-in manager as the page makes it, over `land`; `live` says which edits still stand. */
-function managerOver(land, fronts, live = new Set(), late = 0) {
+function managerOver(land, fronts, live = new Set(), late = 0, on = true) {
   const log = [], waiting = []
   let clock = 0
   // The page's world takes an edit some frames after it is given (paged-runtime.ts): `late` frames here.
   const land1 = () => { while (waiting.length && waiting[0].at <= clock) land.write(waiting.shift().edit) }
   const put = edit => { log.push(edit); if (late) waiting.push({ at: clock + late, edit }); else land.write(edit); return log.length }
   const placed = []
-  const manager = createWalkInManager({ shopWindows: true, fronts, device: {}, format: 'rgba16float', pieces: {}, hud, input: { push: () => () => {} }, land,
+  const manager = createWalkInManager({ shopWindows: on, fronts, device: {}, format: 'rgba16float', pieces: { add: () => ({ destroy() {} }) }, hud, input: { push: () => () => {} }, land,
     changes: { get editCount() { return log.length }, editsSince: n => log.slice(n) },
     lay: edit => { const n = put({ ...edit, walkInShell: true }); live.add(n); return n }, shellRetained: n => live.has(n),
     retire: seqs => { for (const n of seqs) live.delete(n); return true },
-    cut: put, onPlacement: fit => placed.push(fit), blueprintFor: () => { throw Error('a front has no room') } })
+    cut: put, onPlacement: fit => placed.push(fit), blueprintFor: p => { assert.ok(!p.front, 'a front has no room'); return synthesizeInteriorBlueprint(p) } })
   if (late) { const frame = manager.frame; manager.frame = (...a) => { clock++; land1(); return frame.apply(manager, a) } }
   return { manager, log, live, placed, put }
 }
@@ -128,7 +129,7 @@ const panels = (land, fronts, on = true) => materials(shopJoinery(land, front.x,
 
   const { manager, log, live, placed, put } = managerOver(land, fronts)
   drive(manager, 12)
-  assert.equal(manager.shopStats().bays, 1, 'the front is made as one comes near')
+  assert.equal(manager.shopStats().fronts, 1, 'the front is made as one comes near')
   assert.equal(log.length, 1)
   const laid = panels(land, fronts)
   assert.ok(!laid[1] && !laid[4] && !laid[5], 'no painted window, pier or end where the real one stands')
@@ -214,7 +215,7 @@ const panels = (land, fronts, on = true) => materials(shopJoinery(land, front.x,
 
   // Away until it is let go, the paint does not come back over the hole. Back again, only that pane is out.
   drive(manager, 90, 120, [], look)
-  assert.equal(manager.shopStats().bays, 0)
+  assert.equal(manager.shopStats().fronts, 0)
   assert.equal(live.size, 0)
   const away = panels(land, fronts)
   assert.ok(!away[1] && away[2] === 1, 'far off, a damaged front keeps its board and shows its wall')
@@ -255,11 +256,11 @@ if (!existsSync(join(root, 'current.json'))) console.log('shop-front: no city ti
 else {
   const { release } = JSON.parse(readFileSync(join(root, 'current.json')))
   const module = await WebAssembly.compile(readFileSync(process.env.CORE ?? join(here, 'page/core.wasm')))
-  const city = async () => {
+  const city = async (east = 208) => {
     const { exports: c } = await WebAssembly.instantiate(module)
     c.bay_begin()
     c.bay_style(1)
-    for (let x = 205; x <= 208; x++) for (let z = 262; z <= 267; z++) {
+    for (let x = 205; x <= east; x++) for (let z = 262; z <= 267; z++) {
       const tile = readFileSync(join(root, 'releases', release, 'tiles/0', `${x}_${z}.bay`)), at = c.bay_room(tile.length)
       new Uint8Array(c.memory.buffer, at, tile.length).set(tile)
       assert.ok(c.bay_load())
@@ -326,6 +327,47 @@ else {
     console.log(`shop-front: ${frontTrade(f)} at ${(f.x / 10).toFixed(1)}: one hit takes ${painted.shop} cells of the painted shop and ${painted.over} upstairs; of the real one a pane of ${pane.shop} and ${pane.over} upstairs, the next ${after.shop} of the goods and ${after.over} upstairs (${log.length - edits} edits)`)
     assert.equal(pane.over + after.over, 0, 'nothing upstairs falls for a pane or for a tin')
     assert.ok(pane.shop > 100 && pane.shop < 260 && after.shop > 0 && after.shop < 80)
+  }
+
+  // Down five blocks of Clay by car, then back on foot, with every shop the directory names along the way: only the
+  // fronts of the recipe are made of cells for whoever drives, and what somebody on foot opens is the room that
+  // opens without the switch, to the cell.
+  const places = join(root, '../bay/places.json')
+  if (existsSync(places)) {
+    const payload = JSON.parse(readFileSync(places)), all = payload.shops.map(s => rawShopToMeta(s, payload))
+    const start = [51995, 66890.5], along = [0.9834, -0.1815], length = 500
+    const travel = async on => {
+      const c = await city(212), made = new Map()
+      const land = Object.assign(Object.create(c), { write: edit => writeCoreEdits(c, edit.words, -1, undefined, !!edit.walkInShell) })
+      for (const name of ['memory', 'world_kind', 'feet_at', 'ground_at', 'top_at', 'bay_street_faces_local', 'bay_street_face_count', 'world_trim_edited']) Object.defineProperty(land, name, { value: c[name] })
+      const fronts = new StreetFronts(), { manager, log, placed } = managerOver(land, fronts, new Set(), 0, on)
+      const pass = (from, to, step, onFoot) => {
+        for (let m = from; step > 0 ? m <= to : m >= to; m += step) {
+          const x = start[0] + along[0] * m, z = start[1] + along[1] * m
+          if (m % 20 === 0) shopJoinery(land, x * 10, z * 10, [], [], undefined, true, fronts)
+          const near = all.filter(p => (on || hasStoreInterior(p.category)) && Math.hypot(p.x - x, p.z - z) < 110)
+          const yaw = Math.atan2(along[0] * step, -along[1] * step)
+          for (let i = 0; i < 24; i++) {
+            const before = log.length
+            manager.frame(1 / 60, { x, z, y: c.ground_at(Math.round(x * 10), Math.round(z * 10)) / 10 + 1.7, yaw, onFoot, driving: !onFoot }, near)
+            for (const event of manager.shopStats().events) if (event.editBytes) made.set(event.id, log[before])
+          }
+        }
+      }
+      pass(0, length, 4, false)
+      const driven = [...made.keys()]
+      pass(length, 0, -4, true)
+      return { made, driven, log, placed }
+    }
+    const [off, on] = [await travel(false), await travel(true)]
+    const named = on.driven.filter(id => !id.startsWith('front:'))
+    assert.deepEqual(named, [], `${named.length} shops with no recipe were made of cells for a car on Clay`)
+    assert.ok(on.driven.length >= 2 && !off.driven.length, 'the recipe\'s own fronts are made, and none without the switch')
+    const rooms = [...on.made].filter(([id]) => !id.startsWith('front:'))
+    assert.deepEqual(rooms.map(([id]) => id).sort(), [...off.made.keys()].sort(), 'the same doors open on foot with the switch as without')
+    assert.ok(rooms.length >= 3, `${rooms.length} rooms opened on foot`)
+    for (const [id, edit] of rooms) assert.deepEqual(edit.words, off.made.get(id).words, `${id} is another room with the switch on`)
+    console.log(`shop-front: ${length} m of Clay: ${on.driven.length} fronts of the recipe by car, and ${rooms.length} named shops the same on foot with the switch as without`)
   }
 }
 console.log('shop-front: ok')

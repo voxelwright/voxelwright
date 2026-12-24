@@ -78,7 +78,8 @@ export function createShopScan(opts: DeliveryEngineOptions) {
   let scannedPlaces: PlacesPayload | null = null
   let shopGrid: ShopSpatialGrid | null = null
   let walkInCandidates: StorePlaceMeta[] = []
-  // Window-only businesses must never become delivery or entry targets.
+  // Every shop with a name, for whoever makes real shopfronts of the walls that have none (#1443). Those nobody can
+  // enter must never become delivery or entry targets.
   const frontages: StorePlaceMeta[] = []
 
   const scan = (p: DeliveryPlayer) => {
@@ -93,9 +94,9 @@ export function createShopScan(opts: DeliveryEngineOptions) {
         shopGrid = payload?.shops.length ? buildShopSpatialGrid(payload) : null
       }
       if (shopGrid) {
-        const wantWindows = !!opts.walkIn?.shopWindows
-        shopGrid.query(p.x, p.z, 110, wantWindows, walkInCandidates, wantWindows ? frontages : null)
-        if (!wantWindows) frontages.length = 0
+        const wantAll = !!opts.walkIn?.shopWindows
+        shopGrid.query(p.x, p.z, 110, wantAll, walkInCandidates, wantAll ? frontages : null)
+        if (!wantAll) frontages.length = 0
       } else {
         walkInCandidates.length = 0
         frontages.length = 0
