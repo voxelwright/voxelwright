@@ -1052,9 +1052,11 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
     }
     ls.refreshCard()
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
+    ls.keepHeld = !!ls.riding && (opts?.keepHeld ?? false)
     ls.leave?.()
     reach(null)
     ls.leave = scheme ? o.input.push({ name: 'mounted', solid: true, get keepHeld() { return ls.keepHeld }, key: (code, e) => { if (ls.seatName !== 'driver' && ls.company.key(code, !!e?.repeat)) return true; if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!ls.inside); if (isDrive) { showCamToast(); ls.refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && (actions.matches('radio', code) || actions.matches('radioNextTrack', code) || actions.matches('radioPrevTrack', code))) { if (o.audio?.radioKey?.(code, e)) return true; if (!e?.repeat) { if (actions.matches('radio', code)) o.audio?.radio?.('open'); else if (actions.matches('radioNextTrack', code)) o.audio?.radio?.('next'); else o.audio?.radio?.('prev') } return true } if (isDrive && flip.offered && actions.matches('vehicle', code)) return true; if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) ls.repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; if (e?.repeat && actions.matches('vehicle', code)) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) ls.once = line.once; return !!line } }) : null
+    ls.keepHeld = false
     ls.once = undefined
     showButtons(scheme || null)
   }
