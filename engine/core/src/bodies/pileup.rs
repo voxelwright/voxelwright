@@ -756,10 +756,10 @@ fn a_clipped_corner_slides_off_and_a_square_hit_does_not() {
 }
 
 /// The page's own cars, with the weights and turning it tells them (`engine/page/living/motor.ts`, `CURB`): the red Toro,
-/// and what stands parked. Returns the car and half its length and width.
+/// the same with a nose as a drawn car has it (`raked`: its bumper 0.8 m ahead of its bonnet's top), and what stands parked. Returns the car and half its length and width.
 pub(super) fn page_car(bodies: &mut Bodies, name: &str, low: [i32; 3]) -> (u32, f32, f32) {
     let (size, motor, feet, tail, mass): ([usize; 3], [f32; 11], [[f32; 6]; 4], [f32; 2], f32) = match name {
-        "toro" => (
+        "toro" | "raked" => (
             [45, 12, 21],
             [0.0, 1.66, 190.0, 675.0, 0.56, 0.0, 0.0, 0.0, 0.0, 0.0, 380.0],
             [[34.15, 3.11, 2.45, 5.1833, 1.0, 0.0], [34.15, 3.11, 18.55, 5.1833, 1.0, 0.0], [7.65, 3.29, 2.15, 5.4833, 0.0, 1.0], [7.65, 3.29, 18.85, 5.4833, 0.0, 1.0]],
@@ -782,12 +782,20 @@ pub(super) fn page_car(bodies: &mut Bodies, name: &str, low: [i32; 3]) -> (u32, 
         ),
     };
     let mut cells = shell(size, kind(STEEL, OWN));
+    if name == "raked" {
+        let ends = |y: usize| size[0] - y.saturating_sub(4).min(8);
+        for (at, cell) in cells.iter_mut().enumerate() {
+            let (x, z, y) = (at % size[0], at / size[0] % size[2], at / size[0] / size[2]);
+            let skin = x == 0 || z == 0 || z == size[2] - 1 || y == size[1] - 1 || x + 1 == ends(y) || x >= ends(y + 1);
+            *cell = if x < ends(y) && skin { kind(STEEL, OWN) } else { 0 };
+        }
+    }
     cells[..2 * size[0] * size[2]].fill(0);
     let id = bodies.spawn(cells, size, low, false);
     let numbers: Vec<f32> = motor.into_iter().chain(feet.into_iter().flatten()).chain(tail).collect();
     assert!(bodies.motor(id, &numbers));
     let mut spec = super::ballast::MassSpec { mass: Some(mass), ..Default::default() };
-    if name == "toro" {
+    if name == "toro" || name == "raked" {
         (spec.front, spec.moments) = (Some(0.40), Some([0.0, 3800.0, 0.0]));
     }
     assert!(bodies.set_mass_spec(id, spec));
