@@ -378,7 +378,7 @@ await check('march resource releasers destroy splitRefl, restirPacked, and halfG
   for (const tex of allTex) assert.equal(tex.destroyed, true, `${tex.label} destroyed`)
 })
 
-await check('phone pagedBudget defaults to 80 MiB (saving 64 MiB combined) while preserving 112 MiB cap', () => {
+await check('phone pagedBudget defaults to 64 MiB on min/med and 80 MiB on high/ultra while preserving 112 MiB cap', () => {
   const limits = {
     maxBufferSize: 256 * 1024 * 1024,
     maxStorageBufferBindingSize: 256 * 1024 * 1024,
@@ -387,7 +387,8 @@ await check('phone pagedBudget defaults to 80 MiB (saving 64 MiB combined) while
   assert.equal(PHONE_DEFAULT_POOL_MIB, 80)
   assert.equal(PHONE_MIN_POOL_MIB, 64)
   assert.equal(pagedBudget(limits, 'high', true), 80)
-  assert.equal(pagedBudget(limits, 'med', true), 80)
+  assert.equal(pagedBudget(limits, 'med', true), 64)
+  assert.equal(pagedBudget(limits, 'min', true), 64)
   assert.equal(pagedBudget(limits, 'min', true, PHONE_MIN_POOL_MIB), 64)
   assert.equal(pagedBudget(limits, 'high', true, 2048), 112)
 })

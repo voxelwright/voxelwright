@@ -649,7 +649,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const husk = huskActive; let drawHusk = false
       const wantSceneColorCopy = Boolean(
         husk && !podiumActive && !off.has('husk') && to.texture
-        && isVehicleGlassRefractionEnabled(qualityTier, off),
+        && isVehicleGlassRefractionEnabled(qualityTier, off, phone),
       )
       const sceneColorSnap = sceneColorCopy.prepare(to.size[0], to.size[1], to.format, wantSceneColorCopy, to.allocSize)
       if (husk && !podiumActive && !off.has('husk')) {
@@ -977,6 +977,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     renderGraph: overlayGraph,
     renderGraphStats: () => ({ ...overlayFrameStats }),
     carReflectionsStats: () => postFx.carReflectionsStats(),
+    releaseScreenTargets() {
+      sceneColorCopy.releaseTargets()
+      postFx.releaseScreenTargets()
+      hizPyramid.releaseTargets()
+      overlayGraph.releaseAll()
+    },
     destroy() {
       sceneColorCopy.destroy()
       postFx.destroy()

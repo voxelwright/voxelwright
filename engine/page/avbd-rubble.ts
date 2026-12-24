@@ -29,6 +29,8 @@ import { GLOBALS, GLOBALS_BYTES, LIGHT, SUNLIT, type Marcher, type View } from '
 import { warmupBuffer, warmupGroup, warmupPass, warmupTexture, type WarmDraw, createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export const MAX_RUBBLE_BODIES = 4096
+/** Phone rubble body cap (4 slabs × 256 = 1,024 bodies), saving ~4.7 MB GPU buffers while reusing shared pipelines (#2641). */
+export const PHONE_MAX_RUBBLE_BODIES = 1024
 /** Boxes a burst may throw: one slab of the 16. */
 export const RUBBLE_SLAB = 256
 const SLABS = MAX_RUBBLE_BODIES / RUBBLE_SLAB
@@ -1409,10 +1411,13 @@ export async function createAvbdRubble(
   format: GPUTextureFormat,
   march?: Marcher,
   ground?: RubbleFloorSource,
+  options?: { readonly maxBodies?: number },
 ): Promise<AvbdRubble> {
   const { compLayout0, compLayout1, rendLayout0, sunLayout, predictPipe, clearPipe, insertPipe, neighPipe, solvePipe, finalizePipe, renderPipe, renderVelPipe } = await avbdPipelinesFor(device, format)
 
-  const bodyBytes = MAX_RUBBLE_BODIES * AVBD_BODY_BYTES
+  const activeSlabs = Math.max(1, Math.min(SLABS, Math.floor((options?.maxBodies ?? MAX_RUBBLE_BODIES) / RUBBLE_SLAB)))
+  const maxBodies = activeSlabs * RUBBLE_SLAB
+  const bodyBytes = maxBodies * AVBD_BODY_BYTES
   const bodiesA = device.createBuffer({
     label: 'avbd-bodies-A',
     size: bodyBytes,
@@ -1425,12 +1430,12 @@ export async function createAvbdRubble(
   })
   const bucketCounts = device.createBuffer({ label: 'avbd-bp-counts', size: HASH_BUCKETS * 4, usage: GPUBufferUsage.STORAGE })
   const bucketItems = device.createBuffer({ label: 'avbd-bp-items', size: HASH_BUCKETS * HASH_BUCKET_CAP * 4, usage: GPUBufferUsage.STORAGE })
-  const candIds = device.createBuffer({ label: 'avbd-cand-ids', size: MAX_RUBBLE_BODIES * MAX_CANDIDATES * 4, usage: GPUBufferUsage.STORAGE })
-  const candKeys = device.createBuffer({ label: 'avbd-cand-keys', size: MAX_RUBBLE_BODIES * MAX_CANDIDATES * 4, usage: GPUBufferUsage.STORAGE })
-  const neighbors = device.createBuffer({ label: 'avbd-neighbors', size: MAX_RUBBLE_BODIES * MAX_NEIGHBORS * 4, usage: GPUBufferUsage.STORAGE })
+  const candIds = device.createBuffer({ label: 'avbd-cand-ids', size: maxBodies * MAX_CANDIDATES * 4, usage: GPUBufferUsage.STORAGE })
+  const candKeys = device.createBuffer({ label: 'avbd-cand-keys', size: maxBodies * MAX_CANDIDATES * 4, usage: GPUBufferUsage.STORAGE })
+  const neighbors = device.createBuffer({ label: 'avbd-neighbors', size: maxBodies * MAX_NEIGHBORS * 4, usage: GPUBufferUsage.STORAGE })
   const neighborCounts = device.createBuffer({
     label: 'avbd-neighbor-counts',
-    size: MAX_RUBBLE_BODIES * 4,
+    size: maxBodies * 4,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
   })
 
@@ -1453,7 +1458,7 @@ export async function createAvbdRubble(
   // Each slab's floor: a layer of heights (cells), its corner and spacing told in the step's uniforms.
   const floors = device.createTexture({
     label: 'avbd-floors',
-    size: [TILE_N, TILE_N, SLABS],
+    size: [TILE_N, TILE_N, activeSlabs],
     format: 'r32float',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   })
@@ -1534,11 +1539,11 @@ export async function createAvbdRubble(
   let defaultGroundY = 0
   // When each slab was thrown, by the rubble's own clock (seconds stepped), and -Infinity while it is free. Its boxes
   // are gone by LIFE (predictPass), so the slab is free again then, and nothing past the last slab in use is stepped.
-  const slabBorn = new Float64Array(SLABS).fill(-Infinity)
-  const slabX0 = new Float32Array(SLABS)
-  const slabZ0 = new Float32Array(SLABS)
-  const slabFrom = new Float32Array(SLABS)
-  const slabGround = new Float32Array(SLABS)
+  const slabBorn = new Float64Array(activeSlabs).fill(-Infinity)
+  const slabX0 = new Float32Array(activeSlabs)
+  const slabZ0 = new Float32Array(activeSlabs)
+  const slabFrom = new Float32Array(activeSlabs)
+  const slabGround = new Float32Array(activeSlabs)
   let slabDirty = 0
   let clock = 0
   let owed = 0
@@ -1546,7 +1551,7 @@ export async function createAvbdRubble(
   const live = (k: number) => clock - slabBorn[k] <= LIFE + 0.5
   const settleHighWater = () => {
     let top = 0
-    for (let k = 0; k < SLABS; k++) if (live(k)) top = k + 1
+    for (let k = 0; k < activeSlabs; k++) if (live(k)) top = k + 1
     highWater = top * RUBBLE_SLAB
   }
   const fillTile = ground && typeof ground === 'object' ? ground.fillTile : null
@@ -1580,7 +1585,7 @@ export async function createAvbdRubble(
   let sunDir: [number, number, number] = [0.52, 0.62, 0.59]
   let dayLevel = 1
 
-  const uploadScratch = new Float32Array(new ArrayBuffer(MAX_RUBBLE_BODIES * AVBD_BODY_BYTES))
+  const uploadScratch = new Float32Array(new ArrayBuffer(RUBBLE_SLAB * AVBD_BODY_BYTES))
 
   const draw = (pass: GPURenderPassEncoder, view: View, sunBindGroup?: GPUBindGroup, aspect?: number, writeVelocity = false) => {
     if (highWater === 0) return
@@ -1612,7 +1617,7 @@ export async function createAvbdRubble(
     get count() { return highWater },
     get stats(): AvbdRubbleStats {
       return {
-        capacity: MAX_RUBBLE_BODIES,
+        capacity: maxBodies,
         active: highWater,
         steps: stepCount,
         groundY: defaultGroundY,
@@ -1637,11 +1642,11 @@ export async function createAvbdRubble(
     },
     floors() {
       const out: Floor[] = []
-      for (let k = 0; k < SLABS; k++) if (live(k)) out.push({ x: slabX0[k], z: slabZ0[k], from: slabFrom[k] })
+      for (let k = 0; k < activeSlabs; k++) if (live(k)) out.push({ x: slabX0[k], z: slabZ0[k], from: slabFrom[k] })
       return out
     },
     applyFloor({ x, z, from, heights }) {
-      for (let k = 0; k < SLABS; k++) {
+      for (let k = 0; k < activeSlabs; k++) {
         if (!live(k) || x !== slabX0[k] || z !== slabZ0[k] || from !== slabFrom[k]) continue
         slabDirty &= ~(1 << k)
         fillSlabTile(k, heights)
@@ -1650,7 +1655,7 @@ export async function createAvbdRubble(
     refresh(box) {
       if (highWater === 0 || (!fillTile && !sampleGround)) return
       const span = TILE_N * TILE_STEP
-      for (let k = 0; k < SLABS; k++) {
+      for (let k = 0; k < activeSlabs; k++) {
         if (!live(k)) continue
         const x0 = slabX0[k], z0 = slabZ0[k]
         if (box[3] > x0 && box[0] < x0 + span && box[5] > z0 && box[2] < z0 + span) {
@@ -1664,7 +1669,7 @@ export async function createAvbdRubble(
       defaultGroundY = groundY
       // The first free slab, or the oldest.
       let slab = -1, oldest = 0
-      for (let k = 0; k < SLABS; k++) {
+      for (let k = 0; k < activeSlabs; k++) {
         if (!live(k)) { slab = k; break }
         if (slabBorn[k] < slabBorn[oldest]) oldest = k
       }
@@ -1780,7 +1785,7 @@ export async function createAvbdRubble(
     step(encoder, dt) {
       if (highWater === 0) return
       if (slabDirty !== 0) {
-        for (let k = 0; k < SLABS; k++) if ((slabDirty & (1 << k)) !== 0 && live(k)) fillSlabTile(k)
+        for (let k = 0; k < activeSlabs; k++) if ((slabDirty & (1 << k)) !== 0 && live(k)) fillSlabTile(k)
         slabDirty = 0
       }
       // Time stopped stops it; slowed, it is stepped once 1/240 s is owed, by what is owed (#332).

@@ -1026,7 +1026,13 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   const openRubblePass = () => (query.get('avbd') === '0' || off.has('avbd') || typeof device.createComputePipelineAsync !== 'function'
     ? Promise.resolve()
-    : import('../../../../../engine/page/avbd-rubble.ts').then(({ createAvbdRubble }) => createAvbdRubble(device, gpu.sceneFormat, march, core.rubble_tile ? { fillTile: (x0, z0, step, n, fromY, out) => { const ptr = core.rubble_tile!(x0, z0, step, n, fromY, 96, 64); out.set(wasmView(Float32Array, core.memory, ptr, n * n)) } } : groundUnder)).then((made) => {
+    : import('../../../../../engine/page/avbd-rubble.ts').then(({ createAvbdRubble, PHONE_MAX_RUBBLE_BODIES }) => createAvbdRubble(
+        device,
+        gpu.sceneFormat,
+        march,
+        core.rubble_tile ? { fillTile: (x0, z0, step, n, fromY, out) => { const ptr = core.rubble_tile!(x0, z0, step, n, fromY, 96, 64); out.set(wasmView(Float32Array, core.memory, ptr, n * n)) } } : groundUnder,
+        phone ? { maxBodies: PHONE_MAX_RUBBLE_BODIES } : undefined,
+      )).then((made) => {
         rubble = made
         const s = getShown()
         made.light(s.sun, s.day)

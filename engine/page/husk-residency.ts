@@ -5,8 +5,8 @@
 // The planner and the cast are pure, so a check can drive them without a GPU (engine/test/husk-residency.mjs).
 import type { HuskVariant } from './husk-car.ts'
 
-/** Most full packs on the GPU at once: about 490 MB on a desktop and 92 MB on a phone. */
-export const HUSK_RESIDENT_CAP: Readonly<Record<HuskVariant, number>> = Object.freeze({ desktop: 8, phone: 4 })
+/** Most full packs on the GPU at once: about 490 MB on a desktop and 69 MB on a phone (street cast 2 + driven/priority car, #2641). */
+export const HUSK_RESIDENT_CAP: Readonly<Record<HuskVariant, number>> = Object.freeze({ desktop: 8, phone: 3 })
 /** Ordinary car models that street traffic draws from at one time. The rest of the cap is left for the car being driven, robotaxis and transit. */
 export const STREET_CAST: Readonly<Record<HuskVariant, number>> = Object.freeze({ desktop: 5, phone: 2 })
 /** One model of the street cast changes this often, so a long drive meets the whole fleet. */

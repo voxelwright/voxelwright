@@ -512,9 +512,16 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       if (gen !== drainGen) return
       drainingTargets = false
     }
+    const afterQueue = () => {
+      if (gen !== drainGen) return
+      // Wait one animation frame after GPU work completes so WebKit/Metal's compositor turns a frame and
+      // reclaims the previous orientation's destroyed IOSurfaces before allocating the rotated targets (#2641).
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finish)
+      else finish()
+    }
     // Keep allocation blocked until submitted GPU work actually completes (or device-loss recovery calls `clearDrain`),
     // so a stalled GPU never holds both orientations' targets simultaneously (#1733).
-    void q.onSubmittedWorkDone().then(finish, finish)
+    void q.onSubmittedWorkDone().then(afterQueue, afterQueue)
   }
 
   const fitOrDrain = (allowDrain: boolean): Offscreen | null => {

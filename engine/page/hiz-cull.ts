@@ -470,6 +470,8 @@ export interface HiZPyramid {
   readonly dummyView: GPUTextureView
   /** True after `destroy()`. */
   readonly destroyed: boolean
+  /** Releases the viewport-sized Hi-Z pyramid texture before orientation refit or background trim while keeping SPD pipelines warm (#2641). */
+  releaseTargets(): void
   /** Releases all GPU textures and buffers owned by this pyramid. */
   destroy(): void
 }
@@ -788,6 +790,30 @@ export function createHiZPyramid(
       lastDispatches = dispatches
       builtOnce = true
       return snapshot
+    },
+    releaseTargets() {
+      if (dead) return
+      builtOnce = false
+      if (hizTex) {
+        const prev = hizTex
+        hizTex = null
+        try { prev.destroy() } catch { /* ignore */ }
+      }
+      fullView = null
+      mipViews = []
+      tailStages = []
+      baseGroups = new WeakMap()
+      curW = 0
+      curH = 0
+      curMips = 0
+      lastSrcW = 0
+      lastSrcH = 0
+      version++
+      snapshot.view = dummyView
+      snapshot.width = 1
+      snapshot.height = 1
+      snapshot.maxMip = 0
+      snapshot.version = version
     },
     destroy() {
       if (dead) return
