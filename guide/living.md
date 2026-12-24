@@ -212,6 +212,7 @@ node ../kits/test/traffic-ahead.mjs                 # the street ahead: cars on 
 node ../kits/test/traffic-crossing.mjs              # a player who comes fast: crossing and turning cars wait, a parked one holds up nobody
 node ../kits/test/traffic-turning.mjs               # every car at 60 Hz: no jump in heading or turning rate, turns about on an arc
 node ../kits/test/traffic-junctions.mjs             # Third and Mission for six minutes: stop lines, clearing, buses, standoffs, no overlap
+node ../kits/test/traffic-standstill.mjs            # Clay St on its real map, three dice: hardly a car stands over 12 s without a light, stop sign, person or bus to point at
 node test/living.mjs          # a living car driven in Chrome
 node test/person.mjs          # a person's own body, alone and in a shared world
 node test/moves.mjs           # moves and looks sent by a rule

@@ -663,6 +663,7 @@ let checks = [
   ['traffic-drivers', 'node', ['../kits/test/traffic-drivers.mjs'], false],
   ['drawn-cars', 'node', ['../kits/test/drawn-cars.mjs'], false],
   ['traffic-dead-end', 'node', ['../kits/test/traffic-dead-end.mjs'], false],
+  ['traffic-standstill', 'node', ['../kits/test/traffic-standstill.mjs'], false],
   ['traffic-turning', 'node', ['../kits/test/traffic-turning.mjs'], false],
   ['traffic-ahead', 'node', ['../kits/test/traffic-ahead.mjs'], false],
   ['traffic-barrier', 'node', ['../kits/test/traffic-barrier.mjs'], false],
