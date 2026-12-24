@@ -555,12 +555,12 @@ pub(super) fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bo
     let min_len = if b.has_surveyed_bays && eave_level { 7.0 } else { 18.0 };
     if p.house.family != Family::Legacy {
         if !flat_eave || p.long < min_len || top < 44 { return None; }
-        return p.house.family.coping(b, p, top - up);
+        return p.house.family.coping(b, p, top - up, size);
     }
     if is_style_c() && flat_eave && p.long >= min_len && top >= 50 && b.special == 0
         && (b.home || p.shop.is_some()) && b.storey <= 60
     {
-        return frontage::cornice(b, p, top - up);
+        return frontage::cornice(b, p, top - up, size);
     }
     if detail & 2 != 0 && flat_eave && p.long >= min_len && top >= 44 {
         if (b.home || p.shop.is_some()) && b.special == 0 {

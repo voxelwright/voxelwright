@@ -90,7 +90,7 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
     'fine_faces', 'fine_faces_smooth', 'fine_coarser',
     'living_spawn', 'living_drive', 'living_puncture_tire', 'living_puncture_tire_at', 'nav_find_path', 'acoustics_probe_room',
     'bodies_step_stats', 'bodies_sector_builds',
-    'fittings', 'fittings_told', 'fittings_text', 'fittings_text_len',
+    'fittings', 'fittings_drawn', 'fittings_told', 'fittings_text', 'fittings_text_len',
     'bay_trees', 'bay_trees_told',
   ]) {
     eq(`required browser export ${required} is unconditional (CoreBrowserExports)`, browserSet.has(required), true)
@@ -450,6 +450,9 @@ for (const [type, fields] of [
 eq('fittings empty query returns 0', core.fittings(552000, 665000, 64), 0)
 eq('fittings_text_len empty query returns 0', core.fittings_text_len(), 0)
 eq('fittings negative size returns 0', core.fittings(0, 0, -100), 0)
+core.fittings_drawn(1)
+core.fittings_drawn(0)
+eq('fittings_drawn toggle leaves empty query intact', core.fittings(552000, 665000, 64), 0)
 eq('bay_trees empty query returns 0', core.bay_trees(552000, 665000, 64), 0)
 eq('bay_trees zero size returns 0', core.bay_trees(552000, 665000, 0), 0)
 eq('bay_trees negative size returns 0', core.bay_trees(0, 0, -100), 0)

@@ -971,7 +971,7 @@ pub fn load() -> i32 {
         }
     }
     STATE.with(|st| state_with_ref(&st.kerbs, |k| walk_widths::apply(&mut pack, k)));
-    let held = STATE.with(|st| state_with_mut(&st.packs, |p| {
+    let (held, is_fine) = STATE.with(|st| state_with_mut(&st.packs, |p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         if let Some(at) = p.iter().position(|q| (q.gx0, q.gz0, q.gstep) == (pack.gx0, pack.gz0, pack.gstep)) {
             recycle_pack(p.remove(at));
@@ -980,16 +980,20 @@ pub fn load() -> i32 {
         let wide = (pack.gw - 1) * pack.gstep;
         STATE.with(|st| st.came.set(Some(([pack.gx0, pack.gz0], [pack.gx0 + wide, pack.gz0 + wide], pack.gstep))));
         let is_fine = pack.tstep > 0 && pack.tstep <= 10 && !pack.class.is_empty();
+        let has_fine_buildings = pack.gstep <= 10 && !pack.buildings.is_empty();
         p.push(pack);
         // The finest first: where two packs cover a place, the one that knows it best answers.
         p.sort_by_key(|p| p.gstep);
         if is_fine {
             refresh_adjacent_skybridges(p, added_key);
         }
-        p.len() as i32
+        (p.len() as i32, has_fine_buildings)
     }));
     STATE.with(|st| st.on.set(true));
     bump_gen();
+    if is_fine {
+        frontage::sync_fittings();
+    }
     held
 }
 
@@ -1132,6 +1136,9 @@ pub fn drop(x0: i32, z0: i32, gstep: i32) -> i32 {
         p.len() as i32
     }));
     bump_gen();
+    if gstep <= 10 {
+        frontage::sync_fittings();
+    }
     held
 }
 

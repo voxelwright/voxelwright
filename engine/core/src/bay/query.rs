@@ -3267,10 +3267,10 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                     let dx = (p.along - spec.center).abs();
                     let street_y = p.house.steps.map_or(mid - entry_y, |grade| up - grade);
                     if p.house.steps.is_some() {
-                        if let Some(k) = frontage::stair(b, p, dx, street_y) { return k; }
+                        if let Some(k) = frontage::stair(b, p, dx, street_y, size) { return k; }
                     }
                     let dy = street_y - spec.portal_h;
-                    if is_style_c() && (-3..0).contains(&dy) && dx >= spec.half_w - 0.5
+                    if is_style_c() && !frontage::omit_ironwork(size) && (-3..0).contains(&dy) && dx >= spec.half_w - 0.5
                         && dx <= spec.half_w + 2.2 && p.far <= (5 + dy) as f32
                     {
                         return b.trim;
@@ -3325,7 +3325,7 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                     }
                 }
             }
-            if detail & 32 != 0 && up >= b.storey - 2 && up < top - 5 {
+            if detail & 32 != 0 && up >= b.storey - 2 && up < top - 5 && !frontage::omit_ironwork(size) {
                 if is_style_c() {
                     if !on_road && street_y >= 23 {
                         if let Some(iron) = frontage::fire_escape(b, p, up, top, size) {
