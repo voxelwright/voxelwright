@@ -3,6 +3,7 @@
 import { FURNITURE_ON } from '../../../../../engine/page/bay.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import { HERO_SOOT } from '../../../../../engine/page/hero-constants.ts'
+import { fallenFittings } from '../../../../../engine/page/fitting-wire.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import type { Went } from '../../../../../engine/page/main/types.ts'
@@ -46,7 +47,7 @@ export function auditInvisibleHits(
   }
   if (FURNITURE_ON) {
     for (const f of told.felled) {
-      if (!furniture.isTileUploaded(f.at[0], f.at[2], tileSize)) {
+      if (!fallenFittings.owns(f) && !furniture.isTileUploaded(f.at[0], f.at[2], tileSize)) {
         count++
         const tx = Math.floor(f.at[0] / tileSize), tz = Math.floor(f.at[2] / tileSize)
         telemetry?.recordInvisibleHit(f.at, { kind: 'pole', tile: `${tx}_${tz}` })
