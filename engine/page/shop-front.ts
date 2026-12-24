@@ -45,7 +45,7 @@ function paintOf(r: number, g: number, b: number): number {
 }
 // shop-shading.ts `paint` and `canvas`, by the same seeds. The paints are chosen by hand, as the paint, its light and
 // its dark: the nearest to a navy by measure is a teal.
-const PAINT = [[132, 135, 14], [32, 35, 22], [162, 165, 14], [42, 45, 22], [45, 44, 42], [142, 145, 14]]
+const PAINT = [[132, 135, 131], [32, 35, 22], [162, 165, 161], [42, 45, 22], [45, 44, 42], [142, 145, 141]]
 
 /** One sheet of glass, in the front's own cells: `x0..x1`, `y0..y1`, `z0..z1`. It breaks as one. */
 export type Pane = readonly [number, number, number, number, number, number]
@@ -158,16 +158,21 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
     box(x0, x1, y0, y1, z0, z1, kind)
   }
 
-  // A shaded pendant just behind each pane, so the light falls on the face of the goods, and a round one in the recess.
+  // A shaded pendant just behind each pane, so the light falls on the face of the goods, and a bare one in the recess.
   const lamps: { at: [number, number, number]; power: number }[] = []
   const lamp = (x: number, y: number, z: number, power: number) => lamps.push({ at: [flip ? W - x : x, y, z], power })
   for (let i = 0; i < count; i++) {
     const x = Math.round((edges[i] + edges[i + 1] - 2) / 2)
     box(x, x + 1, 23, HEAD, 2, 4, iron)
-    box(x - 1, x + 1, 22, 23, 2, 4, dark)
-    box(x - 2, x + 2, 21, 22, 1, 5, dark)
+    box(x - 1, x + 1, 22, 23, 2, 4, iron)
+    box(x - 2, x + 2, 21, 22, 1, 5, iron)
     box(x - 1, x + 1, 20, 21, 2, 4, amber)
     lamp(x, 20, 3, 0.8)
+    // Its twin over the shelves throws the warm pool on the wall behind.
+    box(x, x + 1, 27, HEAD, 13, 15, iron)
+    box(x - 1, x + 1, 26, 27, 13, 15, iron)
+    box(x - 1, x + 1, 25, 26, 13, 15, amber)
+    lamp(x, 25, 14, 1.1)
   }
   const mid = (a0 + a1) / 2
   box(mid - 1, mid + 1, HEAD - 2, HEAD - 1, 3, 5, amber)
