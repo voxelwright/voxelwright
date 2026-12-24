@@ -1,6 +1,6 @@
 // Fine street-facing planes for the fitted shop bays returned by the Bay core.
 // They share the sign pass's depth, previous camera, instance buffer and fade.
-import { SHOP_WINDOWS, entranceCorridor, footprintsMeet, type Footprint } from './storefront-layout.ts'
+import { SHOP_WINDOWS, STREET_FRONTS, entranceCorridor, footprintsMeet, type Footprint, type StreetFront } from './storefront-layout.ts'
 import { palette } from './palette.ts'
 import { tradeOf } from './cabinet-signs.ts'
 import { hashStr, signFits } from './sign-slots.ts'
@@ -62,6 +62,7 @@ function endDepth(
 export function shopJoinery(
   land: NeighborhoodLand | undefined, eyeX: number, eyeZ: number, signs: SignSpec[], doors: readonly WalkInPlacement[],
   keepClear?: (x: number, z: number) => boolean, tenantTrim = SHOP_WINDOWS,
+  fronts = STREET_FRONTS,
 ): StreetPanels {
   const originX = Math.trunc(eyeX), originZ = Math.trunc(eyeZ)
   if (!land?.bay_street_faces_local || !land.bay_street_face_count || !land.memory) return { originX, originZ, data: new Float32Array() }
@@ -88,6 +89,7 @@ export function shopJoinery(
   order.sort((a, b) => distance(a) - distance(b))
   const panels: number[] = []
   const fascias = new Map<string, number>()
+  const unnamed: StreetFront[] = []
   for (const i of order) {
     if (panels.length > (MAX_PANELS - 40) * 20) break
     const x = originX + runs[i + RUN.x], y = runs[i + RUN.ground], z = originZ + runs[i + RUN.z], width = runs[i + RUN.width]
@@ -107,7 +109,26 @@ export function shopJoinery(
       walkIn = true
       floor = Math.max(floor, opening.floor)
     }
-    if (edited & 1) {
+    // #1443. Where the shop itself stands in cells there is no paint before it, and what hangs on it (the board, the
+    // cloth) goes only where the cells it hangs from are hit. The core's own answer is for a square box round the
+    // whole front: on a turned street that takes in half the shop next door, whose paint has to stay too.
+    const front: StreetFront = { x, z, ground: y, width, nx, nz, seed, canopy: canopy > 0, canvas: runs[i + RUN.glass], room: 0 }
+    const real = !form && tenantTrim && !walkIn && fronts.laid(front)
+    const hit = (low: number, high: number, back: number, out: number) => {
+      const pieces = Math.max(1, Math.ceil(width / 6)), half = width / pieces / 2
+      for (let n = 0; n < pieces; n++) {
+        const u = (n + 0.5) * width / pieces - h, mid = (back + out) / 2
+        const dx = Math.abs(rx) * half + Math.abs(nx) * (out - back) / 2, dz = Math.abs(rz) * half + Math.abs(nz) * (out - back) / 2
+        if (land.world_trim_edited!(Math.floor(wallX(u, mid) - dx), Math.floor(y + low), Math.floor(wallZ(u, mid) - dz),
+          Math.floor(wallX(u, mid) + dx), Math.floor(y + high), Math.floor(wallZ(u, mid) + dz))) return true
+      }
+      return false
+    }
+    const damaged = !form && tenantTrim && !walkIn && (edited & 1) && land.world_trim_edited
+    const bare = damaged ? !real && hit(-4, 30, -2, 2) : false
+    const boardGone = damaged ? hit(31, 37, -1, 3) : false
+    const clothGone = damaged ? boardGone || hit(26, 32, 1, 12) : false
+    if ((edited & 1) && !damaged) {
       // An open shop has only the canopy and fascia here. Damage to the
       // glazing below cannot take those with it. The blade checks its own piers.
       if (!walkIn || !land.world_trim_edited) continue
@@ -270,6 +291,7 @@ export function shopJoinery(
       if (score < cost) { slot = j; cost = score }
     }
     let reserved: string | undefined
+    if (!walkIn && !(flags & 4) && slot < 0) unnamed.push({ ...front, room: roomOf(undefined, seed) })
     const room = roomOf(slot < 0 ? undefined : tradeOf(signs[slot].title, signs[slot].category), seed)
     let fabric = runs[i + RUN.glass]
     if (slot >= 0 && (!tenantTrim || h >= 10.3)) {
@@ -302,12 +324,14 @@ export function shopJoinery(
     }
     // A located door and its two lights already occupy the voxel wall.
     // Keep the fascia and canopy, but never draw a second door at one end.
-    if (!walkIn && !(flags & 4)) quad(1, 0, 14, 1.3, h, 18)
+    if (!walkIn && !real && !bare && !(flags & 4)) quad(1, 0, 14, 1.3, h, 18)
     const cap = 37.5
-    if (reserved !== undefined) fascias.set(reserved, panels.length + 19)
-    quad(2, 0, (31 + cap) / 2, 3.1, h, (cap - 31) / 2)
-    quad(3, 0, cap, 3.6, h, 0.51)
-    if (!walkIn) for (const side of [-1, 1]) {
+    if (!boardGone) {
+      if (reserved !== undefined) fascias.set(reserved, panels.length + 19)
+      quad(2, 0, (31 + cap) / 2, 3.1, h, (cap - 31) / 2)
+      quad(3, 0, cap, 3.6, h, 0.51)
+    }
+    if (!walkIn && !real && !bare) for (const side of [-1, 1]) {
       quad(4, side * (h - 1.1), 14, 2.7, 1.1, 18)
       // Return the two ends to the wall: the shop's own or its neighbour's, whichever stands further out. One that
       // went back a full metre everywhere was a blank slab four metres high beside every recess (#2504).
@@ -347,7 +371,7 @@ export function shopJoinery(
         }
       }
     }
-    if (canopy && floor <= y + 1) {
+    if (canopy && floor <= y + 1 && !clothGone) {
       // A continuous canvas lining closes the canopy from below. End
       // returns stop at the lining, above the scalloped hem.
       quad(22, 0, 26.48, 7.2, h, 0, 6.55)
@@ -397,6 +421,7 @@ export function shopJoinery(
     if (best) signs[index] = best
     else signs.splice(index, 1)
   }
+  if (tenantTrim) fronts.publish(unnamed)
   for (let i = 0; i < panels.length; i += 20) {
     panels[i] -= originX
     panels[i + 2] -= originZ

@@ -42,7 +42,8 @@ import type {
 } from './interior-blueprint.ts'
 
 import { BAY_DEPTH, stockWindow } from './shop-display.ts'
-import { DISPLAY_PANE, DOOR_HALF_WIDTH_CELLS, footprintsMeet, hasStoreInterior } from './storefront-layout.ts'
+import { FRONT_DEPTH, FRONT_LOW, FRONT_TOP, frontTrade, frontWidth, planFront, type FrontPlan, type Pane } from './shop-front.ts'
+import { DISPLAY_PANE, DOOR_HALF_WIDTH_CELLS, footprintsMeet, hasStoreInterior, sameFront, STREET_FRONTS, type StreetFronts } from './storefront-layout.ts'
 
 const M = 10 // 10 world cells per metre
 const CONCRETE = 7, PLASTER = 9, WOOD = 10, GLASS = 11, LAMP = 15
@@ -59,6 +60,12 @@ export const ORDER_STREAM_RADIUS_M = DEVICE === 'phone' ? 28 : 52
 export const EVICT_RADIUS_M = DEVICE === 'phone' ? 38 : 56
 export const MAX_HYDRATED = DEVICE === 'phone' ? 4 : 8
 export const SCAN_INTERVAL_S = 0.2
+/** Fronts with no name in the directory (#1443, shop-front.ts) made of cells at one time. */
+export const MAX_FRONTS = DEVICE === 'phone' ? 3 : 12
+/** How far out from its wall a front's cells reach, its awning over the pavement. */
+const FRONT_REACH = 13
+/** Frames a front's panes are looked at after an edit reaches them: the cells follow the edit, not always in its frame. */
+const PANE_FRAMES = 30
 const MAX_INTERIOR_SIGNS = 64
 // Cells of an angled shell walked a frame (#958): about 0.8 ms on an M1 Pro, inside the 1.5 ms a frame a room may take.
 export const SHELL_CELLS_PER_FRAME = 120_000
@@ -92,6 +99,8 @@ export interface WalkInPlacement {
   sharedFront?: boolean
   /** Opening cut at the actual shop span when the original fit was behind a solid wall. */
   streetFront?: boolean
+  /** A front with no name in the directory: every cell of it, its panes and its lamps (shop-front.ts). There is no room behind. */
+  front?: FrontPlan
   /** World-cell AABB `[x0, y0, z0, x1, y1, z1]` (high corner exclusive) of the carved shell. */
   box: readonly [number, number, number, number, number, number]
 }
@@ -131,6 +140,10 @@ export interface WalkInManagerOptions {
   /** Commits a world voxel edit cleanly across sector workers, physics mover, and main-thread core. */
   lay: (edit: Edit, firstSequence?: number, covers?: number[]) => number | null
   shellRetained: (editIndex: number) => boolean
+  /** Lays an ordinary, lasting edit: what is left of a broken pane. */
+  cut?: (edit: Edit) => void
+  /** The street's painted fronts, to make real ones of. */
+  fronts?: StreetFronts
   /** Synthesizes or retrieves the blueprint for a store. */
   blueprintFor: (place: StorePlaceMeta, driverQueueCount?: number) => InteriorBlueprint
   /** Optional legacy horizontal push-out callback; prefer wiring `pushOutFoot` into `me.footPushOut` (#1132). */
@@ -761,6 +774,86 @@ function squareFront(fit: WalkInPlacement) {
     || (Math.abs(fit.nz) > 1 - 1e-6 && Math.abs(fit.nx) < 1e-6)
 }
 
+/** A world column to the shell's own whole cells `[lx, lz]`, packed as `lz * 4096 + lx` with both 1024 up. One rule for all that writes or reads a shell. */
+function shellColumns(fit: WalkInPlacement, doorCX: number): (wx: number, wz: number) => number {
+  const { doorX, doorZ, doorLocalX, nx, nz } = fit
+  const square = squareFront(fit), cx = Math.round(doorX * M), cz = Math.round(doorZ * M)
+  return (wx, wz) => {
+    let lx: number, lz: number
+    if (square) {
+      lx = doorCX - (wx - cx) * nz + (wz - cz) * nx
+      lz = -(wx - cx) * nx - (wz - cz) * nz
+    } else {
+      // `walkInWorldToLocal`, inline (the same sums in the same order, so the same cells).
+      const dx = (wx + 0.5) / M - doorX, dz = (wz + 0.5) / M - doorZ
+      lx = Math.floor((doorLocalX + dx * (-nz) + dz * nx) * M)
+      lz = Math.floor((dx * (-nx) + dz * (-nz)) * M)
+    }
+    return (lz + 1024) * 4096 + lx + 1024
+  }
+}
+
+/** Where a painted front of the street can be made real, or null: the house has to stand over the whole of it. */
+export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand): WalkInPlacement | null {
+  const f = place.front
+  if (!f || !frontTrade(f) || !land.feet_at) return null
+  const W = frontWidth(f)
+  const at = (u: number, out: number): [number, number] => [Math.floor(f.x - f.nz * u + f.nx * out), Math.floor(f.z + f.nx * u + f.nz * out)]
+  const pave: number[] = []
+  for (let x = 0; x < W; x++) {
+    const [cx, cz] = at(x + 0.5 - W / 2, 5)
+    if (sampleLoadedGroundCells(land, cx / M, cz / M) === null) return null
+    pave.push(sidewalkFloor(land, cx / M, cz / M, land.ground_at(cx, cz)) - f.ground)
+  }
+  // Steeper than that and there is no front to stand at, only a wall going into the hill.
+  if (Math.min(...pave) < FRONT_LOW + 3 || Math.max(...pave) > 5) return null
+  for (const u of [-W / 2 + 1, -W / 4, 0, W / 4, W / 2 - 1]) for (const depth of [3, FRONT_DEPTH / 2, FRONT_DEPTH + 1]) {
+    if (land.feet_at(...at(u, -depth)) - 1 < f.ground + FRONT_TOP + 1) return null
+  }
+  const fit = placement(f.x / M, f.z / M, f.nx, f.nz, f.ground, W / M, FRONT_DEPTH / M, FRONT_TOP / M, W / (2 * M), 0, -(FRONT_REACH + 2) / M)
+  const [x0, , z0, x1, , z1] = fit.box
+  return { ...fit, front: planFront(f, pave), box: [x0, f.ground + FRONT_LOW, z0, x1, f.ground + FRONT_TOP, z1] }
+}
+
+/** The world's cells of one pane: `[x0, x1, z]` for each run of columns, and its heights. */
+function paneCells(fit: WalkInPlacement, pane: Pane): { rows: number[]; y0: number; y1: number; box: Edit['box'] } {
+  const [px0, px1, py0, py1, pz0, pz1] = pane
+  const column = shellColumns(fit, Math.round(fit.doorLocalX * M))
+  const rows: number[] = []
+  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
+  for (let wz = fit.box[2]; wz < fit.box[5]; wz++) {
+    let start = -1
+    for (let wx = fit.box[0]; wx <= fit.box[3]; wx++) {
+      const at = column(wx, wz), lx = at % 4096 - 1024, lz = Math.floor(at / 4096) - 1024
+      const mine = wx < fit.box[3] && lx >= px0 && lx < px1 && lz >= pz0 && lz < pz1
+      if (mine && start < 0) start = wx
+      if (mine || start < 0) continue
+      rows.push(start, wx, wz)
+      x0 = Math.min(x0, start); x1 = Math.max(x1, wx); z0 = Math.min(z0, wz); z1 = Math.max(z1, wz + 1)
+      start = -1
+    }
+  }
+  const y = fit.floorYCells
+  return { rows, y0: y + py0, y1: y + py1, box: [x0, y + py0, z0, x1, y + py1, z1] }
+}
+
+/** What clears the rest of a pane that has a hole in it, or null for one that is whole or gone (#1443: glass breaks a pane at a time). */
+export function brokenPane(fit: WalkInPlacement, pane: Pane, land: Pick<WalkInLand, 'world_kind'>): Edit | null {
+  const { rows, y0, y1, box } = paneCells(fit, pane)
+  let glass = 0, air = 0
+  const left: number[] = []
+  for (let y = y0; y < y1; y++) for (let i = 0; i < rows.length; i += 3) for (let x = rows[i]; x < rows[i + 1]; x++) {
+    const kind = land.world_kind!(x, y, rows[i + 2]) & 15
+    if (!kind) air++
+    if (kind !== GLASS) continue
+    glass++
+    const last = left.length - 5
+    if (last >= 0 && left[last + 1] === x && left[last + 2] === y && left[last + 3] === rows[i + 2]) left[last + 1]++
+    else left.push(x, x + 1, y, rows[i + 2], 0)
+  }
+  return glass && air ? editRows(new Int32Array(left), box) : null
+}
+
 /** The stock and its lighting use exactly the same clearance. */
 function shopOpenings(fit: WalkInPlacement, display?: StorePlaceMeta) {
   const width = Math.round(fit.widthM * M)
@@ -803,6 +896,7 @@ export function startWalkInShell(
   bp: Pick<InteriorBlueprint, 'theme'>, fit: WalkInPlacement, display?: StorePlaceMeta,
   part: 'whole' | 'bay' | 'extension' = 'whole',
 ): WalkInShellBuild {
+  const plan = fit.front
   const W = Math.round(fit.widthM * M)
   const H = Math.round(fit.heightM * M)
   const D = Math.round(fit.depthM * M)
@@ -821,13 +915,13 @@ export function startWalkInShell(
 
   // One frontage for both voxel writers. Clear the old Bay sash and reveals before laying the new glass.
   // The door is held fully open along the right jamb, with a flush sill and a clear 1.8 m central approach.
-  const frontOut = -ENTRY_CLEAR_CELLS - recess
-  const frontIn = display ? BAY_DEPTH : 10
+  const frontOut = plan ? -FRONT_REACH : -ENTRY_CLEAR_CELLS - recess
+  const frontIn = plan ? D : display ? BAY_DEPTH : 10
   // Unlit sash glass (248) transmits the real room even at night. On diagonal
   // walls the marcher also joins the steps of this pane into one sheet.
   const glazing = display ? DISPLAY_PANE : GLASS_CLR
-  const frontage: Fitting[] = []
-  if (part !== 'extension') {
+  const frontage: Fitting[] = plan ? plan.boxes : []
+  if (!plan && part !== 'extension') {
     frontage.push(
       [1, W - 1, 1, 7, 0, 1, wainscotKind],
       [1, W - 1, 7, H - 1, 0, 1, accentKind],
@@ -958,8 +1052,8 @@ export function startWalkInShell(
   // Clip before allocating column tables. Keep the full depth D in the
   // material rules so the join cannot acquire an extra wall or floor seam.
   const low = part === 'extension' ? BAY_DEPTH : frontOut
-  const high = part === 'bay' ? BAY_DEPTH : D
-  const bounds = part === 'whole' ? fit.box : placement(fit.doorX, fit.doorZ, fit.nx, fit.nz,
+  const high = plan ? D : part === 'bay' ? BAY_DEPTH : D
+  const bounds = plan || part === 'whole' ? fit.box : placement(fit.doorX, fit.doorZ, fit.nx, fit.nz,
     fit.floorYCells, fit.widthM, high / M, fit.heightM, fit.doorLocalX, fit.recessM, (low - 2) / M).box
   const [x0, y0, z0, x1, y1, z1] = bounds
   const spanX = x1 - x0
@@ -968,21 +1062,11 @@ export function startWalkInShell(
   const colLx = new Int16Array(spanX * spanZ)
   const colLz = new Int16Array(spanX * spanZ)
   colLx.fill(-32000)
-  const { doorX, doorZ, doorLocalX, nx, nz } = fit
+  const column = shellColumns(fit, doorCX)
   const mapRow = (wz: number) => {
-    const wzM = (wz + 0.5) / M
     const rowOff = (wz - z0) * spanX
-    const dz = wzM - doorZ
     for (let wx = x0; wx < x1; wx++) {
-      const wxM = (wx + 0.5) / M
-      // `walkInWorldToLocal`, inline (the same sums in the same order, so the same cells).
-      const dx = wxM - doorX
-      const lx = axisAligned
-        ? doorCX - (wx - Math.round(doorX * M)) * nz + (wz - Math.round(doorZ * M)) * nx
-        : Math.floor((doorLocalX + dx * (-nz) + dz * nx) * M)
-      const lz = axisAligned
-        ? -(wx - Math.round(doorX * M)) * nx - (wz - Math.round(doorZ * M)) * nz
-        : Math.floor((dx * (-nx) + dz * (-nz)) * M)
+      const at = column(wx, wz), lx = at % 4096 - 1024, lz = Math.floor(at / 4096) - 1024
       if (lx >= 0 && lx < W && lz >= low && lz < high) {
         colLx[rowOff + (wx - x0)] = lx
         colLz[rowOff + (wx - x0)] = lz
@@ -992,8 +1076,10 @@ export function startWalkInShell(
 
   const runs: number[] = []
   const frontDepth = part === 'extension' ? 0 : frontIn - frontOut
-  const frontKinds = new Int32Array(W * (H - 1) * frontDepth).fill(-1)
-  const frontIndex = (lx: number, ly: number, lz: number) => (ly * frontDepth + lz - frontOut) * W + lx
+  // A front's own plan also goes down to a pavement that falls away, and up over its board.
+  const frontLow = plan ? FRONT_LOW : 0, frontHigh = plan ? FRONT_TOP : H - 1
+  const frontKinds = new Int32Array(W * (frontHigh - frontLow) * frontDepth).fill(-1)
+  const frontIndex = (lx: number, ly: number, lz: number) => ((ly - frontLow) * frontDepth + lz - frontOut) * W + lx
   for (const [lx0, lx1, ly0, ly1, lz0, lz1, kind] of frontage) {
     for (let ly = ly0; ly < ly1; ly++) {
       for (let lz = lz0; lz < lz1; lz++) frontKinds.fill(kind, frontIndex(lx0, ly, lz), frontIndex(lx1, ly, lz))
@@ -1007,6 +1093,7 @@ export function startWalkInShell(
   const reveal = k(PLASTER, hue(3, 1))
   const base = k(WOOD, hue(2, 6))
   const cellKind = (lx: number, ly: number, lz: number): number => {
+    if (plan) return frontKinds[frontIndex(lx, ly, lz)]
     // Sub-floor foundation
     if (ly < 0) return (lx >= 0 && lx < W && lz >= -2 && lz < D) ? k(CONCRETE, grey(5)) : -1
     if (ly >= H) return -1
@@ -1245,9 +1332,53 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const maskNeeded = new Set<string>()
   // Local lighting belongs to the same retained header, before and
   // after the room opens. Cache the mounting cells with the active bay.
-  type Downlight = { at: [number, number, number]; mount: [number, number, number] }
+  type Downlight = { at: [number, number, number]; mount: [number, number, number]; power?: number }
   const downlights = new Map<string, Downlight[]>()
+  const fronts = opts.shopWindows ? opts.fronts ?? STREET_FRONTS : null
+  /** The fronts of the street that may be made real, as places: known by where they stand, so a list made from another spot finds the same ones. */
+  let frontPlaces: StorePlaceMeta[] = []
+  let frontsSeen = -1
+  /** Fronts whose panes an edit reached, and for how many frames more they are looked at. */
+  const paneWatch = new Map<string, number>()
+  const readFronts = (named: readonly StorePlaceMeta[]) => {
+    if (!fronts || fronts.revision === frontsSeen) return
+    frontsSeen = fronts.revision
+    const known = frontPlaces
+    frontPlaces = []
+    for (const f of fronts.list) {
+      if (!frontTrade(f)) continue
+      const old = known.find(p => sameFront(p.front!, f))
+      // A shop of the directory has its own wall, also when its sign found no room.
+      if (!old && named.some(p => {
+        const dx = p.x * M - f.x, dz = p.z * M - f.z
+        return Math.abs(dx * f.nx + dz * f.nz) < 40 && Math.abs(dz * f.nx - dx * f.nz) < f.width / 2 + (p.widthM ?? 6) * M / 2
+      })) continue
+      frontPlaces.push(old ?? { id: `front:${(f.x / M).toFixed(1)},${(f.z / M).toFixed(1)}`, name: '', category: 'front', front: f,
+        x: f.x / M, z: f.z / M, nx: f.nx, nz: f.nz, widthM: f.width / M })
+    }
+    // One standing stays in hand till it is let go, whether or not the list still reaches it.
+    for (const p of known) if (stream.active.has(p.id) && !frontPlaces.includes(p)) frontPlaces.push(p)
+  }
+  if (fronts) fronts.laid = f => frontPlaces.some(p => stream.active.has(p.id) && sameFront(p.front!, f) && liveTier(p.id, 'bay') !== null)
+  const mendPanes = () => {
+    for (const [id, frames] of paneWatch) {
+      const fit = measured.get(id)
+      if (!fit?.front || frames <= 0 || !stream.active.has(id)) { paneWatch.delete(id); continue }
+      paneWatch.set(id, frames - 1)
+      for (const pane of fit.front.panes) {
+        const rest = brokenPane(fit, pane, opts.land)
+        if (rest) opts.cut?.(rest)
+      }
+    }
+  }
   const mountLights = (place: StorePlaceMeta, fit: WalkInPlacement) => {
+    if (fit.front) {
+      downlights.set(place.id, fit.front.lamps.map(({ at: [x, y, z], power }) => {
+        const at = walkInLocalToWorld(fit, x / M, y / M, z / M)
+        return { at, mount: walkInLocalToWorld(fit, (x - 0.5) / M, (y - 0.5) / M, (z - 0.5) / M), power }
+      }))
+      return
+    }
     const { spans, doorH, doorCX } = shopOpenings(fit, place)
     const lamps: Downlight[] = []
     for (const [lo, hi] of spans) {
@@ -1463,7 +1594,13 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     const known = measured.get(place.id)
     if (known) return known
     if (unfitIds.has(place.id) || (opts.terrainReady && !opts.terrainReady(place))) return null
-    let fit = fitWalkInFootprint(place, opts.land, nearbyPlaces, opts.shopWindows && !hasStoreInterior(place.category))
+    let fit = place.front ? fitStreetFrontage(place, opts.land)
+      : fitWalkInFootprint(place, opts.land, nearbyPlaces, opts.shopWindows && !hasStoreInterior(place.category))
+    if (place.front) {
+      if (fit) measured.set(place.id, fit)
+      else unfitIds.add(place.id)
+      return fit
+    }
     if (fit && opts.shopWindows && !fit.townFront) {
       fit = fitStreetFront(place, fit, opts.land, nearbyPlaces)
       // Failure here means the original doorway is a reserved entrance.
@@ -1606,7 +1743,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     const common = { place, key, driverQueueCount, fit, edit, build: null }
     let j: Job
     if (tier === 'bay') {
-      j = { ...common, tier, theme: opts.themeFor?.(place) ?? interiorPlan(place).theme }
+      j = { ...common, tier, theme: (place.front ? null : opts.themeFor?.(place)) ?? interiorPlan(place).theme }
     } else {
       if (!hydrated.has(place.id) && !evictFor(keep, true)) return null
       const bp = fitBlueprintToWalkIn(opts.blueprintFor(place, driverQueueCount), fit, opts.shopWindows)
@@ -1676,6 +1813,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       if (!j.fit.sharedFront && hasStoreInterior(j.place.category) && opts.changes &&
         hasBreach(j.place.id, j.fit, opts.changes.editsSince(0), j.edit ?? cachedShell(j.key))) breached.add(j.place.id)
       mountLights(j.place, j.fit)
+      // Glass can have been hit before this visit, or the wall behind the paint before there was a pane.
+      if (j.fit.front) paneWatch.set(j.place.id, PANE_FRAMES)
       job = null
       scanAcc = SCAN_INTERVAL_S
       return null
@@ -1834,6 +1973,9 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     breached.clear()
     maskNeeded.clear()
     downlights.clear()
+    paneWatch.clear()
+    frontPlaces = []
+    frontsSeen = -1
     lastChange = opts.changes?.editCount ?? 0
     measured.clear()
     carvedFits.length = 0
@@ -1936,6 +2078,12 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       const since = changes.editsSince(lastChange)
       lastChange = changes.editCount
       for (const [id, { place }] of stream.active) {
+        if (place.front) {
+          const b = measured.get(id)!.box
+          if (since.some(e => !e.walkInShell && e.box[0] < b[3] && e.box[3] > b[0] && e.box[1] < b[4] && e.box[4] > b[1] &&
+            e.box[2] < b[5] && e.box[5] > b[2])) paneWatch.set(id, PANE_FRAMES)
+          continue
+        }
         if (!hasStoreInterior(place.category) || breached.has(id)) continue
         const fit = measured.get(id)!
         if (!fit.sharedFront && hasBreach(id, fit, since, cachedShell('bay:' + id))) {
@@ -1944,6 +2092,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         }
       }
     }
+    if (paneWatch.size) mendPanes()
     // Off foot, stop as soon as the shell is present, even between scans.
     lastPriorityId = priorityStore?.id ?? null
     if (job?.tier === 'room' && !player.onFoot && job.place.id !== priorityStore?.id &&
@@ -2027,6 +2176,10 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
           if (!prev || score < prev.score) picks.set(place.id, { place, score, q, tier })
         }
         for (const p of candidates) consider(p, STREAM_RADIUS_M)
+        readFronts(candidates)
+        let standing = 0
+        for (const p of frontPlaces) if (stream.active.has(p.id)) standing++
+        for (const p of frontPlaces) if (stream.active.has(p.id) || standing < MAX_FRONTS) consider(p, STREAM_RADIUS_M)
         if (priorityStore) consider(priorityStore, ORDER_STREAM_RADIUS_M)
         if (!opts.shopWindows) {
           for (const entry of carvedMeta.values()) consider(entry.place, STREAM_RADIUS_M, entry.driverQueueCount)
@@ -2327,10 +2480,14 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     for (const [id, lamps] of downlights) {
       if (!liveTier(id, 'bay')) continue
       const { nx, nz } = measured.get(id)!
-      for (const { at, mount } of lamps) {
+      for (const { at, mount, power } of lamps) {
         // The fixture faces into the shelf from just behind the pane.
         // A broken pane leaves it on. Removing its header takes it out.
         if (opts.land.world_kind && !opts.land.world_kind(Math.floor(mount[0]), Math.floor(mount[1]), Math.floor(mount[2]))) continue
+        if (power) {
+          sink.addPoint(at[0], at[1], at[2], 3.0 * power, 1.75 * power, 0.72 * power, 34, 11, 0.4, 84, LIGHT_EXTRA)
+          continue
+        }
         sink.addSpot(at[0], at[1], at[2], -nx * 0.35, -0.937, -nz * 0.35,
           3.2, 2.25, 1.28, 26, 15, 0.34, 0.81, 0, 0, 0.18, 78, LIGHT_EXTRA)
       }

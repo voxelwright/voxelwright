@@ -1,4 +1,5 @@
 // Deterministic shop layouts shared by the building baker and street-level walk-ins.
+import type { StreetFront } from './storefront-layout.ts'
 import { isCoffeeVenueCategory, isRetailVenueCategory } from './sf-resident-roster.ts'
 import { hash01, hashStr } from './sign-slots.ts'
 import type { SignStyle } from './storefront-signs.ts'
@@ -34,6 +35,8 @@ export interface StorePlaceMeta {
   lot?: { floorYCells: number; depthM: number }
   address?: string
   style?: SignStyle
+  /** A shop with no name in the directory: only its front is made (shop-front.ts), and nobody goes in, delivers or calls there. */
+  front?: StreetFront
 }
 
 export interface InteriorLand {
