@@ -277,42 +277,6 @@ export function recoverWalkInOp(
   return recovered.words[1] === 0 ? null : recovered
 }
 
-/** Work backwards, subtracting each newer ownership mask just once. */
-export function walkInCutSurvivesOp(
-  host: WorldEditHost,
-  bay: Edit,
-  edits: readonly Edit[],
-  isCut: (edit: Edit) => boolean,
-): boolean {
-  const [x0, y0, z0, x1, y1, z1] = bay.box
-  const solidCells = ({ words: w }: Edit) => {
-    let count = 0
-    for (let i = 2; i < w.length; i += 5) if (w[i + 4]) count += w[i + 1] - w[i]
-    return count
-  }
-  let remaining = bay
-  let lastCut: Int32Array | undefined
-  const newer: Edit[] = []
-  for (let i = edits.length - 1; i >= 0; i--) {
-    const e = edits[i], b = e.box
-    if (e.walkInShell || b[0] >= x1 || b[3] <= x0 || b[1] >= y1 || b[4] <= y0 || b[2] >= z1 || b[5] <= z0) continue
-    if (isCut(e)) {
-      const previous = lastCut
-      if (!previous || previous.length !== e.words.length || e.words.some((word, j) => word !== previous[j])) {
-        if (newer.length) {
-          remaining = host.options.merge([remaining, ...newer], 0, x0, x1, z0, z1)
-          newer.length = 0
-        }
-        const damaged = host.options.merge([remaining, ...ownershipMasks(e, true)], 0, x0, x1, z0, z1)
-        if (solidCells(damaged) < solidCells(remaining)) return true
-        lastCut = e.words
-      }
-    }
-    for (const mask of ownershipMasks(e, !!e.transient)) newer.push(mask)
-  }
-  return false
-}
-
 /** Only protect repairs newer than the edit position that produced this answer. */
 export function uncoveredDisplayCutOp(
   host: WorldEditHost,

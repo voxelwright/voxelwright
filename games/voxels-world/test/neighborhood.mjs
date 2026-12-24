@@ -27,6 +27,11 @@ import { donors, player, roster } from '../../../kits/test/motion/cast.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
+// The neighborhood stops building when a frame's few milliseconds are up and goes on in the next frame. The clock stands
+// still in here, so that what one frame builds is the same on a slow machine as on a fast one.
+const still = performance.now()
+performance.now = () => still
+
 // 1. Unit checks on brand parody matcher & configurability
 {
   const cfg = JSON.parse(readFileSync(DEFAULT_BRANDS, 'utf8'))
@@ -343,23 +348,7 @@ const device = (() => {
   assert.ok(neighborhood.built, 'built again once the shop is back')
   assert.equal(neighborhood.pushOutFoot((fitted.doorX + nx) * 10, cy + 1, (fitted.doorZ + nz) * 10, 3.5, scratch), null, 'an already-streamed produce stand moves clear of a newly fitted, shifted doorway')
   assert.ok(crate, 'room exists on the opposite side of the doorway')
-  fitted = { ...fitted, sharedFront: true, doorX: shop.x + 5, doorZ: shop.z - 2, nx: 0, nz: 1 }
-  neighborhood.entranceFitted(fitted)
-  frameAt(shop.x, shop.z)
-  const arrival = neighborhood.spots(shop.x, shop.z, 15).find(s => s.kind === 'shop')
-  assert.ok(arrival && arrival.x === fitted.doorX * 10 && arrival.z > fitted.doorZ * 10 && arrival.yaw === 0,
-    'the arrival point faces the fitted shop instead of the residential entrance')
-  shop.p = 'none'
-  fitted = { ...fitted, sharedFront: false, streetFront: true, widthM: 4, doorLocalX: 2.9 }
-  neighborhood.entranceFitted(fitted)
-  frameAt(shop.x, shop.z)
-  const doorstep = neighborhood.spots(shop.x, shop.z, 15).find(s => s.kind === 'shop')
-  assert.equal(doorstep?.x, fitted.doorX * 10, 'arrival must face the offset doorway, clear of the pane')
   fitted = undefined
-  frameAt(shop.x + 9, shop.z)
-  const restored = neighborhood.spots(shop.x, shop.z, 15).find(s => s.kind === 'shop')
-  assert.ok(restored && restored.x !== doorstep.x && restored.yaw === Math.atan2(-nx, nz),
-    'a shop without props kept the old fitted arrival after the survey cleared')
   shop.p = 'grocery'
   shop.w = 4.1
   neighborhood.reset()

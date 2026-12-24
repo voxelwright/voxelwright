@@ -161,7 +161,7 @@ export function createPickup(session: DeliverySession, route: Route) {
   }
 
   const updateInterior = (dt: number, p: DeliveryPlayer, places: StorePlaceMeta[]) => {
-    if (!opts.walkIn) return false
+    if (!opts.walkIn) return
     // The nearest waiting pickup: an earlier order out of the streamer's reach must not hide a closer one.
     let priorityOrd: DeliveryOrder | undefined
     let priorityM = 56
@@ -170,7 +170,7 @@ export function createPickup(session: DeliverySession, route: Route) {
       if (o.status !== 'in_transit' && d <= priorityM) { priorityOrd = o; priorityM = d }
     }
     opts.walkIn.frame(dt, p, places, priorityOrd?.store ?? null)
-    const changed = route.updateDoors(opts.walkIn)
+    route.updateDoors(opts.walkIn)
     const inPlace = opts.walkIn.currentPlace
     if (inPlace) {
       const match = orderForStore(inPlace)
@@ -184,7 +184,6 @@ export function createPickup(session: DeliverySession, route: Route) {
     } else if (walkInSyncedOrderId) {
       walkInSyncedOrderId = ''
     }
-    return changed
   }
 
   return { collectOrder, collectShoppingItem, updateDelay, updateInterior }

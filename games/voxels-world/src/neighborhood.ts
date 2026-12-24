@@ -17,7 +17,7 @@ import type { Me } from '../../../engine/page/person.ts'
 import type { Piece, Pieces } from '../../../engine/page/pieces.ts'
 import { chance, type Shock } from '../../../engine/page/residents.ts'
 import { SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../../engine/page/sf-resident-roster.ts'
-import { entranceCorridor, fittedStorefront, footprintsMeet, hasStoreInterior, storefrontId, type Footprint } from '../../../engine/page/storefront-layout.ts'
+import { entranceCorridor, footprintsMeet, storefrontId, type Footprint } from '../../../engine/page/storefront-layout.ts'
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
 import { createPropBreakage, patioParts, patioStands, wholePart, type PropBreakageOptions, type PropPart } from './prop-breakage.ts'
@@ -220,7 +220,6 @@ interface BuiltShop {
   fittedDoors: readonly WalkInPlacement[]
   propFootprints: readonly Footprint[]
   shop: RawShop
-  frontage: RawShop
   pieces: Piece[]
   signs: SignSpec[]
   crowd: CrowdSpot[]
@@ -428,8 +427,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   /** Lightweight terrain/L0 + backing-wall signature so shops immediately re-seat on L0 arrival or drop orphaned signs when blasted. */
-  const shopSig = (shop: RawShop): number | null => {
-    const s = fittedStorefront(shop, o.placementFor?.(storefrontId(shop)))
+  const shopSig = (s: RawShop): number | null => {
     const gWall = groundCells(s.x, s.z)
     if (gWall === null) return null
     const fx = Math.round((s.x + s.nx * 0.9) * M), fz = Math.round((s.z + s.nz * 0.9) * M)
@@ -495,16 +493,15 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   /** Build signs, sidewalk props, and patrons for one storefront. */
-  const buildShop = (shop: RawShop, doors: readonly RawShop[], fitted: readonly WalkInPlacement[]): BuiltShop | null => {
-    const ownFit = o.placementFor?.(storefrontId(shop))
-    const s = fittedStorefront(shop, ownFit)
-    const sig = shopSig(shop)
+  const buildShop = (s: RawShop, doors: readonly RawShop[], fitted: readonly WalkInPlacement[]): BuiltShop | null => {
+    const ownFit = o.placementFor?.(storefrontId(s))
+    const sig = shopSig(s)
     if (sig === null) return null
     const gWall = groundCells(s.x, s.z)
     if (gWall === null) return null
     const kkit = getKit()
     const st: SignStyle = styles[s.s] ?? { bg: '#24303c', ink: '#f8f2e4', accent: '#e09c48', trim: '#141b22', font: 'clean', glow: false }
-    const seed = shopSeed(shop)
+    const seed = shopSeed(s)
     const pieces: Piece[] = []
     const signs: SignSpec[] = []
     const crowd: CrowdSpot[] = []
@@ -628,7 +625,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     // Catalogued fronts of neighbours run into each other, so what they have set out already keeps its place (#2364).
     const theirs: Footprint[] = []
     for (const b of activeShops.values()) {
-      if (b.shop === shop) continue
+      if (b.shop === s) continue
       for (const p of b.propFootprints) if (Math.hypot(p.x - s.x, p.z - s.z) < s.w + 12) theirs.push(p)
     }
     const taken = (area: Footprint) => occupied.some(p => footprintsMeet(area, p)) || theirs.some(p => footprintsMeet(area, p))
@@ -814,10 +811,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
     }
 
-    // Arrive opposite the door. Window-only tenants keep the centre of the display.
-    const frontage = ownFit?.streetFront && !ownFit.sharedFront && hasStoreInterior(s.c)
-      ? { ...s, x: ownFit.doorX, z: ownFit.doorZ } : s
-    return { shop, frontage, ownFit, pieces, signs, crowd, sig, groundM, signYM: signCenterY, outOffsetM, clearedAwning, fittedDoors: fitted, propFootprints: occupied }
+    return { shop: s, ownFit, pieces, signs, crowd, sig, groundM, signYM: signCenterY, outOffsetM, clearedAwning, fittedDoors: fitted, propFootprints: occupied }
   }
 
   /** Build civic architecture, real OSM benches/bookcases/fountains, market stalls & gathering crowd for one plaza/square. */
@@ -1832,7 +1826,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       for (const b of activeShops.values()) {
         for (const sp of b.crowd) if (sp.role === 'sit' && within(sp.x, sp.z)) out.push({ x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw, kind: 'patio', name: b.shop.n })
         // At its door, a step out on the pavement, looking in.
-        const s = b.frontage, out1 = Math.min(Math.max(0.8, s.sw - 0.6), b.outOffsetM + 1.2), x = (s.x + s.nx * out1) * M, z = (s.z + s.nz * out1) * M
+        const s = b.shop, out1 = Math.min(Math.max(0.8, s.sw - 0.6), b.outOffsetM + 1.2), x = (s.x + s.nx * out1) * M, z = (s.z + s.nz * out1) * M
         if (within(x, z)) out.push({ x, y: b.groundM * M, z, yaw: Math.atan2(-s.nx, s.nz), kind: 'shop', name: s.n })
       }
       return out
@@ -1851,11 +1845,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const way = fittedCorridor(fit, 3.3)
       for (const [key, g] of goodsOut) if (g.areas.some(a => footprintsMeet(a, way))) takeIn(key)
       for (const [key, shop] of activeShops) {
-        if (!(fit.sharedFront || fit.streetFront) || o.placementFor?.(storefrontId(shop.shop)) !== fit) {
-          if (!shop.propFootprints.length) continue
-          const clear = fittedCorridor(fit, shop.shop.sw)
-          if (!shop.propFootprints.some(prop => footprintsMeet(prop, clear))) continue
-        }
+        if (!shop.propFootprints.length) continue
+        const clear = fittedCorridor(fit, shop.shop.sw)
+        if (!shop.propFootprints.some(prop => footprintsMeet(prop, clear))) continue
         destroyShop(shop)
         activeShops.delete(key)
         lastSyncX = -1e9
