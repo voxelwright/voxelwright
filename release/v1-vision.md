@@ -363,7 +363,7 @@ Keep these **out** of Milestone `Public Release 1`:
 - **Style C Phase 3–4 Decorative Set Pieces** (rooftop turntable garage `W-05`, container yard `NR-05`, Chinatown lantern strings, racing curbs everywhere).
 - **Articulated car sub-parts** (working pop-up headlights for the Toro Furia Classic, active spoilers, opening doors/hoods).
 - **Systemic car gameplay modes & field engineering (`#1142`)** (whittle-down & keep driving modes like Half-Car Derby, moving-vehicle plasma breaching, direct 10 cm voxel welding/modding onto car chassis, and AI-invented systemic car rules).
-- **Swimming** (replaced by fade-to-black shore recovery in v1).
+- **Swimming** (fade-to-black shore recovery is being replaced by sinking cars and advanced surface/underwater swimming mechanics, `#2372`).
 - **Expanded Economy / Jobs** (addressed via free Test Drive in Auto Stores for v1).
 
 ---
@@ -371,6 +371,13 @@ Keep these **out** of Milestone `Public Release 1`:
 ## Decision Log
 
 - **2026-12-23 (Owner, #2504, #1443 — Shops you can crash through):** "Storefronts can be actual deep interiors you would drive through during an accident since we are building with Voxels anyway." The owner agreed to the plan for it: the 2 m fronts land first. Then the rooms get 6 to 10 m deep where the building allows, with aisles, shelves and counters that break, and on corner shops a way through from one street to the other. Glass, thin mullions, the low wall under the window and the stock give way to a car without stopping it dead. Structural piers and the floors above keep standing. One shop on Clay St is proven first.
+- **2026-12-23 (Owner, #2540–#2545, #2372 — Voxel-native gameplay expansion):** Greenlit a new wave of gameplay pillars built directly on the destructible 10 cm voxel world:
+  - **Destructible asphalt, craters & underground resource digging (#2540):** Make roads and earth fully destructible down to a safe floor, leaving real craters and enabling addictive underground digging for layered resources and buried San Francisco finds.
+  - **Roadwork crews & stealable wrecking ball (#2541, #2473):** Add active roadwork sites with a stealable heavy wrecking-ball machine whose swinging physics ball crushes buildings, obstacles, and enemies.
+  - **Advanced swimming & motor boats (#2372, #2542):** Expand sinking-car escapes into full surface and underwater swimming (breath, diving, climbing onto piers/seawalls/boats) alongside drivable motor boats on the Bay that carve wakes and smash wooden pier pilings.
+  - **Helicopters (#2543):** Add flyable helicopters for rooftop landings, vertical pursuits, rotor downwash, and voxel rotor-clip crashes.
+  - **Voxel-power racing (#2544):** Asymmetric multiplayer racing classes using the voxel city directly — a Drill-diver class that transforms to bore persistent underground tunnels (balanced for multiplayer) and a Demolisher class that smashes straight through buildings and deep storefronts for permanent shortcuts.
+  - **Tactical voxel warfare (#2545):** Combined-arms multiplayer warfare modes built around digging trenches/flank tunnels and collapsing voxel buildings for combat advantage.
 - **2026-12-23 (Owner, #2504 — DoorSmash offers):** The pizza run offer that came up seconds into a free drive is off, not only for the first minute, unless the player has signed up for DoorSmash. It holds for any DoorSmash job the game would bring up by itself. The app stays open to anyone who looks for it.
 - **2026-12-23 (Owner, #2504, #1740 — Pavements):** The SF data is imperfect, but it is more than enough to generate realistic pavements by algorithm, with no artifacts at all. City games are built without real data too. So the data feeds the generation, and a coherent street wins over copying a noisy source. The plan for it is on #1740.
 - **2026-12-23 (Owner, #2504, #1443 — Real shop fronts):** Fake fronts are holding the street back. Shop fronts must be real voxels, beautiful, varied and destructible. This repeats the December 12 decision (#1443), which the painted rooms now drawn behind ordinary shop windows do not meet. The plan, not yet judged by the owner: first one reusable bay behind a switch, working from end to end on two different shops in the first block of Clay St. No citywide rollout before that evidence.

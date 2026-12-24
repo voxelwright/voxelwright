@@ -18,6 +18,9 @@ import { SpatialHashGrid } from './spatial-grid.ts'
 import type { PedFrame, PedPrep } from './ped-frame.ts'
 import { pedCarBoxPen } from './ped-obstacles.ts'
 
+/** How fast somebody steps out of a thing that fell on them (cells/s). */
+const STEP_OUT = 14
+
 /** How far round somebody down in the road others walk (cells). */
 const LIES_RADIUS = 6
 
@@ -99,7 +102,7 @@ export function createCrowdSolver() {
     const { o, graph, pedTable, seconds, eye, bodies, settled, dt, activeThreats, separateFromBodies,
       wasmRvo, rvoDt, preps, rvoIndices, cap } = frame
     const { pedCarGrid, pedCarBoxes, propPush, pedCarPush, pedCarBoxPushOut, pedCarMaxPen,
-      isPedStepClear, isPedDepenetrationClear } = frame.obstacles
+      isPedStepClear, isPedDepenetrationClear, stepOutOfProp } = frame.obstacles
     // Batched WASM ORCA/RVO2 step across all Ring 1 & Ring 2 pedestrians + static obstacle agents.
     let rvoStepMs = 0
     const rvoPedCount = rvoIndices.length
@@ -245,8 +248,12 @@ export function createCrowdSolver() {
           const originCarPen = pedCarMaxPen(prevX, curY, prevZ, PED_RVO_RADIUS - 0.35)
           if (!unloadedDest) {
             const stepOk = isPedStepClear(prevX, curY, prevZ, tx, nfy, tz, true)
+            // (Every step of somebody who is inside a thing begins inside it: they would never get out by a clear one.)
+            const out = stepOk || originCarPen > 0 ? null : stepOutOfProp(prevX, curY, prevZ, STEP_OUT * rvoDt)
             if (stepOk) {
               accepted = true
+            } else if (out) {
+              acceptX = out[0]; acceptFy = out[1]; acceptZ = out[2]; acceptNg = o.land.ground_at(Math.round(out[0]), Math.round(out[2])); accepted = true
             } else if (originCarPen > 0) {
               const tryDepen = (cx: number, cz: number): boolean => {
                 if (Math.hypot(cx - prevX, cz - prevZ) < 1e-3) return false
