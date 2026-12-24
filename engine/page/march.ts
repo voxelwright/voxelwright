@@ -26,7 +26,7 @@ import { DEPTH } from '../probe/gpu.ts'
 import { createPickTarget, once, pickedHit, probeShade, capturePhoto, saveMainState, restoreMainState, captureBuffers } from './march/capture.ts'
 import { restirOcclusionWgsl } from './march-trace.ts'
 import { warmSdfClay, createMarchDecalSystem } from './march/overlays.ts'
-import { updateFroxelFog, setExternalPasses, reshade, destroyMarcher, setEnvProbeSize, warmSecondarySteps, warmSecondary, updateEnvProbe } from './march/lifecycle.ts'
+import { updateFroxelFog, setExternalPasses, reshade, destroyMarcher, setTreeVeil, setEnvProbeSize, warmSecondarySteps, warmSecondary, updateEnvProbe } from './march/lifecycle.ts'
 import { SIDEWALK_WORDS } from './sidewalks.ts'
 import { ROAD_WORDS } from './road-surface.ts'
 import { grid as marksGrid } from './marks.ts'
@@ -1013,6 +1013,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       if (!active || !st.localLights.clustered) return 0
       return st.localLights.clustered.addSkylineVideoLights(active.radiance, active.placement, active.gain)
     },
+    setTreeVeil(veil) { return setTreeVeil(st, veil) },
     get waterCausticsEnabled() { return st.waterCausticsEnabled },
     setWaterCaustics(opts) {
       if (opts === null || opts === false) {

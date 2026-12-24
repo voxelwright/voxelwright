@@ -642,7 +642,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     }
   }
   if (NIGHT && stuff != 5u) {
-    let wetSurf = max(select(0.0, surface.wet, (stuff == 6u || stuff == 7u) && n.y > 0.5), trailWet);
+    let wetSurf = max(max(select(0.0, surface.wet, (stuff == 6u || stuff == 7u) && n.y > 0.5), trailWet), surface.wallWet);
     // The film's gleam of a lamp is wetLightSheen. A lamp's own highlight stays the dry road's, as ReSTIR has it (it reads
     // the material's roughness): with the film's roughness too, the film counted twice and a lamp blew out white (#2504).
     let lampRough = mix(surfRough, max(surfRough, baseRoughRaw), min(wetSurf * 5.0, 1.0));

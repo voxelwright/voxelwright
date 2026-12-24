@@ -1,7 +1,41 @@
 import { STREET_TRIM } from './street-trim.ts'
+import { SURFACE_WETNESS_WGSL } from './material/wetness.ts'
+import { SURFACE_CLASSES } from './material/surface-class.ts'
+
+const { canvas: CANVAS, painted: PAINTED } = SURFACE_CLASSES
+
+/**
+ * Rain on an awning or a shopfront (#2648). `shopRain` is the rain falling, set by the street's pass (0 where a pass has
+ * no weather); `shopFilm` is what it leaves on the face for that pass to shine: x water film, y roughness, z F0.
+ */
+export const SHOP_RAIN_WGSL = /* wgsl */ `
+var<private> shopRain: f32 = 0.0;
+var<private> shopFilm: vec3f = vec3f(0.0, 1.0, 0.04);
+// Rain falls on what looks up (n.y > 0.1), sheets off the lip onto the valance and cheeks, and spatters joinery near the
+// ground. An underside stays dry. height is cells over the pavement.
+fn shopRainCover(rain: f32, ny: f32, awning: bool, height: f32) -> f32 {
+  let upright = fn_wall_rain_cover(rain, height, select(0.0, 0.8, awning), 1.0);
+  return mix(upright, clamp(rain, 0.0, 1.0), smoothstep(0.1, 0.3, ny)) * (1.0 - smoothstep(0.1, 0.3, -ny));
+}
+fn shopWetPaint(dry: vec3f, porosity: f32, cover: f32) -> vec3f {
+  return fn_wet_albedo(dry, porosity, fn_wet_damp(cover), 0.0, fn_wet_film(cover));
+}
+fn shopWetFilm(rough: f32, cover: f32) -> vec3f {
+  let film = fn_wet_film(cover);
+  return vec3f(film, fn_wet_roughness(rough, fn_wet_damp(cover), film, 0.0, 0.0), fn_wet_f0(0.04, film, 0.0));
+}
+// The sky and lamps a wet face gives back to an eye along rd. Nothing is traced for it.
+fn shopSheen(sky: vec3f, ndv: f32, film: vec3f) -> vec3f {
+  let om = 1.0 - clamp(ndv, 0.0, 1.0);
+  let fresnel = film.z + (1.0 - film.z) * om * om * om * om * om;
+  return sky * (film.x * fresnel * (1.0 - film.y));
+}
+`
 // Style C joinery. The local ray in the glass crosses the display, counter
 // and room at different depths so each moves correctly as the viewer passes.
 export const SHOP_SHADING = /* wgsl */ `
+${SURFACE_WETNESS_WGSL}
+${SHOP_RAIN_WGSL}
 fn shopHash(x: f32) -> f32 {
   let a = fract(x * 0.1031);
   let b = a * (a + 33.33);
@@ -294,9 +328,15 @@ fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
   let day = u.day;
   let night = 1.0 - day;
   let light = sky + sun * 0.59;
-  let paint = array<vec3f,6>(vec3f(0.027,0.16,0.118), vec3f(0.36,0.105,0.049), vec3f(0.045,0.115,0.21),
+  let awning = mat >= 6.0 && mat <= 8.0;
+  // The bays (0 and 1) stand on the pavement; the rest of the joinery is over the splash.
+  let cover = select(shopRainCover(shopRain, i.norm.y, awning, select(80.0, max(i.uv.y * 36.0 - 4.0, 0.0), mat < 2.0)), 0.0, mat == 22.0);
+  let dryPaint = array<vec3f,6>(vec3f(0.027,0.16,0.118), vec3f(0.36,0.105,0.049), vec3f(0.045,0.115,0.21),
     vec3f(0.16,0.072,0.042), vec3f(0.44,0.33,0.19), vec3f(0.035,0.17,0.155))[pattern];
-  let cream = vec3f(1.06,0.87,0.61);
+  let dryCream = vec3f(1.06,0.87,0.61);
+  let paint = shopWetPaint(dryPaint, ${PAINTED.porosity.toFixed(2)}, cover);
+  let cream = shopWetPaint(dryCream, ${PAINTED.porosity.toFixed(2)}, cover);
+  // Gilt takes a film and no darkening. Glass and neon keep their own light.
   let gold = vec3f(1.1,0.61,0.18);
   let uv = i.uv;
   let rim = min(uv.x,1.0 - uv.x);
@@ -308,7 +348,7 @@ fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
     let s = uv.x * bands;
     let fold = abs(fract(s) - 0.5);
     let striped = pattern != 1u && pattern != 4u;
-    var fabric = select(canvas, cream, striped && floor(s) % 2.0 > 0.5);
+    var fabric = select(canvas, dryCream, striped && floor(s) % 2.0 > 0.5);
     var factor = 1.0 - 0.24 * smoothstep(0.32,0.5,fold);
     if (mat == 22.0) {
       let batten = select(1.0,0.60,rim*w < 0.72 || uv.y < 0.04 || uv.y > 0.96);
@@ -321,13 +361,15 @@ fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
       // A straight piped hem for plain canvas, a scallop for stripes.
       let bottom = select(0.035,fold * fold * 0.64,striped);
       if (uv.y < bottom) { discard; }
-      if (uv.y - bottom < 0.075 || uv.y > 0.96) { fabric = cream * 0.78; }
+      if (uv.y - bottom < 0.075 || uv.y > 0.96) { fabric = dryCream * 0.78; }
       factor *= 0.89 + 0.18 * uv.y;
     } else {
       factor *= select(0.38, 1.22 - uv.y * 0.32, i.uFront > 0.5);
     }
-    return fabric * factor * (light + night * vec3f(0.19,0.105,0.045));
+    shopFilm = shopWetFilm(${CANVAS.baseRough.toFixed(2)}, cover);
+    return shopWetPaint(fabric, ${CANVAS.porosity.toFixed(2)}, cover) * factor * (light + night * vec3f(0.19,0.105,0.045));
   }
+  if (mat >= 2.0) { shopFilm = shopWetFilm(${PAINTED.baseRough.toFixed(2)}, cover); }
   if (mat == 2.0) {
     let rail = min(uv.y,1.0 - uv.y);
     if (rail < 0.054) { return gold * light; }

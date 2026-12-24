@@ -45,8 +45,10 @@ import {
 import {
   INSTANCE_WORDS,
   TREE_BUDGETS,
+  TREE_STRIDE,
   type StreetTrees,
 } from './street-trees.ts'
+import { createTreeVeil, treeVeilColumns } from './tree-veil.ts'
 
 export type StreetTreeTier = keyof typeof TREE_BUDGETS
 
@@ -61,6 +63,9 @@ const LOD_DISTANCES: Record<StreetTreeTier, readonly [number, number]> = {
   desktop: [700, 1500],
   phone: [450, 450],
 }
+
+/** The last cells of a tier's reach, over which a tree dissolves. Its leaf cells are still drawn under it there. */
+export const TREE_FADE = 220
 
 const UNIFORM_FLOATS = 40 // 160 bytes (6 vec4f + mat4x4f)
 const UNIFORM_BYTES = UNIFORM_FLOATS * 4
@@ -153,7 +158,7 @@ export function buildStreetTreeTemplates(): PackedTemplates {
 /** Shared marcher atmosphere & lighting resources bound at `@group(1)`. */
 export type StreetTreeWorld = Pick<
   Marcher,
-  'globals' | 'shadeExtra' | 'skySh' | 'aerialView' | 'sun' | 'localLights' | 'fineScale'
+  'globals' | 'shadeExtra' | 'skySh' | 'aerialView' | 'sun' | 'localLights' | 'fineScale' | 'setTreeVeil'
 >
 
 export interface StreetTreeViewStats {
@@ -166,6 +171,8 @@ export interface StreetTreeViewStats {
   readonly instanceBytes: number
   readonly uniformBytes: number
   readonly totalBufferBytes: number
+  /** The veil's texture (tree-veil.ts), beside the buffers. */
+  readonly veilBytes: number
 }
 
 export interface StreetTreeView {
@@ -418,9 +425,9 @@ fn evalTreeColor(in: TreeOut) -> vec4f {
   let rd = normalize(ray);
   let worldDist = length(ray) * max(in.curClip.w, 0.0);
   let dist = worldDist * u.fineScale;
-  let fadeStart = max(u.reach - 220.0, 1.0);
+  let fadeStart = max(u.reach - ${TREE_FADE}.0, 1.0);
   if (worldDist > fadeStart) {
-    let fadeFrac = clamp((u.reach - worldDist) / 220.0, 0.0, 1.0);
+    let fadeFrac = clamp((u.reach - worldDist) / ${TREE_FADE}.0, 0.0, 1.0);
     if (fadeFrac <= 0.001 || treeBayer4x4(in.pos.xy) > fadeFrac) { discard; }
   }
 
@@ -665,6 +672,11 @@ export async function createStreetTreeView(
     ],
   })
 
+  const veil = createTreeVeil(device, { tier, reach: budget.reach - TREE_FADE })
+  // What each tile's veil was made of: its records, and which of them were in the instances uploaded.
+  const stamped = new Map<string, { words: Int32Array; slots: Int32Array; drawn: Uint8Array }>()
+  let veiledWorld: StreetTreeWorld | null = null
+
   let boundWorld: {
     globals: GPUBuffer
     shadeExtra: GPUBuffer
@@ -754,6 +766,50 @@ export async function createStreetTreeView(
     instanceBytes,
     uniformBytes,
     totalBufferBytes,
+    veilBytes: veil.bytes,
+  }
+
+  /** Which of a tile's records are in the pack being uploaded. A slot kept from an earlier pack may hold another's. */
+  const drawnOf = (trees: StreetTrees, words: Int32Array, slots: Int32Array, count: number): Uint8Array => {
+    const drawn = new Uint8Array(words.length / TREE_STRIDE), u = trees.uints
+    for (let r = 0; r < drawn.length; r++) {
+      const slot = r < slots.length ? slots[r] : -1
+      if (slot < 0 || slot >= count) continue
+      const j = slot * INSTANCE_WORDS, i = r * TREE_STRIDE
+      if (u[j + 8] === words[i] >>> 0 && u[j + 9] === words[i + 1] >>> 0 && u[j + 10] === words[i + 9] >>> 0) drawn[r] = 1
+    }
+    return drawn
+  }
+  const stamp = (key: string, words: Int32Array, slots: Int32Array, drawn: Uint8Array) => {
+    const columns = treeVeilColumns(words, drawn)
+    if (columns) veil.stampTile(key, columns)
+    else veil.clearTile(key)
+    stamped.set(key, { words, slots, drawn })
+  }
+  /** Before the upload: lifts the veil from every crown this pack leaves out. */
+  const unveilDropped = (trees: StreetTrees, count: number) => {
+    for (const [key, tile] of stamped) {
+      const now = drawnOf(trees, tile.words, tile.slots, count)
+      let kept = 0, lost = 0
+      for (let r = 0; r < now.length; r++) {
+        if (!tile.drawn[r]) now[r] = 0
+        else if (now[r]) kept++
+        else lost++
+      }
+      if (kept === 0) {
+        veil.clearTile(key)
+        stamped.delete(key)
+      } else if (lost > 0) stamp(key, tile.words, tile.slots, now)
+    }
+    veil.upload(device.queue)
+  }
+  /** After it: veils the crowns `markUploaded` says are drawn. */
+  const veilUploaded = (trees: StreetTrees, count: number) => {
+    for (const [key, tile] of trees.readyTiles) {
+      const was = stamped.get(key), drawn = drawnOf(trees, tile.words, tile.slots, count)
+      if (was && was.words === tile.words && was.slots === tile.slots && was.drawn.every((d, r) => d === drawn[r])) continue
+      stamp(key, tile.words, tile.slots, drawn)
+    }
   }
 
   const uploadInstances = (trees: StreetTrees, revision: number): void => {
@@ -816,6 +872,7 @@ export async function createStreetTreeView(
       staging[dst + 11] = u[src + 11]
     }
 
+    unveilDropped(trees, count)
     if (count > 0) {
       device.queue.writeBuffer(instanceBuffer, 0, staging, 0, count * INSTANCE_WORDS)
       instanceUploads++
@@ -826,17 +883,29 @@ export async function createStreetTreeView(
     activeDrawCount = drawIdx
     activeVertices = verts
     trees.markUploaded(revision)
+    veilUploaded(trees, count)
   }
 
   return {
     stats,
     prepare(to, view, trees, world, seconds, temporal) {
       if (destroyed) return false
+      veil.setOrigin(view.eye[0], view.eye[2])
       const revision = trees.pack()
       if (revision !== uploadedRevision) {
         uploadInstances(trees, revision)
       }
       if (uploadedCount <= 0 || activeDrawCount <= 0) {
+        preparedWorldGroup = null
+        return false
+      }
+      if (veiledWorld !== world) {
+        veiledWorld?.setTreeVeil(null)
+        veiledWorld = world
+      }
+      // The march was recorded before this and is submitted with it. If it cannot pass the leaves this time, it draws
+      // the voxel crowns, and the meshes wait a frame.
+      if (!world.setTreeVeil(veil)) {
         preparedWorldGroup = null
         return false
       }
@@ -942,6 +1011,10 @@ export async function createStreetTreeView(
       activeVertices = 0
       preparedWorldGroup = null
       boundWorld = null
+      veiledWorld?.setTreeVeil(null)
+      veiledWorld = null
+      stamped.clear()
+      veil.destroy()
       meshBuffer.destroy()
       instanceBuffer.destroy()
       uniformBuffer.destroy()

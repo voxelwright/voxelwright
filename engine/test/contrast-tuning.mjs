@@ -1,5 +1,5 @@
 // CPU only. The night and day contrast of #2648 (Slice 8), read from the shaders as built: how dark shade may go, how much
-// hue it keeps, and how far a lamp's pool is held back. The small WGSL bodies are run, not matched, where they can be.
+// hue it keeps, how far a lamp's pool is held back, and how much a matte face mirrors (Slice 10). The small WGSL bodies are run, not matched, where they can be.
 // It cannot say how a street looks: test/clay-tone.mjs judges a captured frame.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -91,6 +91,66 @@ test('four times the light reads about 1.8 times as bright, on a wall, its trim 
     near(roll(4) / roll(1), 1.8, `${name}: 4 times the light`, 0.02)
     assert.ok(roll(1e6) < 2.001, `${name}: its ceiling`)
   }
+})
+
+/** The split sum itself: how much of an even sky a GGX surface mirrors, as the scale and bias of f0, summed over 1,024 directions. */
+const ggxShare = (rough, ndv) => {
+  const a = rough * rough, k = a * a, v = [Math.sqrt(1 - ndv * ndv), 0, ndv], many = 1024
+  let scale = 0, bias = 0
+  for (let i = 0; i < many; i++) {
+    let bits = i, radical = 0
+    for (let half = 0.5; bits; bits >>>= 1, half /= 2) if (bits & 1) radical += half
+    const cos = Math.sqrt((1 - radical) / (1 + (k - 1) * radical)), sin = Math.sqrt(1 - cos * cos), phi = (2 * Math.PI * i) / many
+    const vh = Math.max(v[0] * sin * Math.cos(phi) + v[2] * cos, 0), ndl = 2 * vh * cos - v[2]
+    if (ndl <= 0) continue
+    const seen = 2 * ndl * ndv / (ndl * Math.sqrt(ndv * ndv * (1 - k) + k) + ndv * Math.sqrt(ndl * ndl * (1 - k) + k))
+    const g = seen * vh / (cos * ndv), fresnel = (1 - vh) ** 5
+    scale += (1 - fresnel) * g / many
+    bias += fresnel * g / many
+  }
+  return [scale, bias]
+}
+
+test('a matte face mirrors its surroundings by the GGX split sum, one rule for both precisions', () => {
+  const split = both.map(({ code }) => fn(code, 'envSplit'))
+  assert.equal(split[0], split[1], 'one fit')
+  const four = String.raw`vec4f\(([-\d.]+), ([-\d.]+), ([-\d.]+), ([-\d.]+)\)`
+  const nums = split[0].match(new RegExp(String.raw`let r = rough \* ${four} \+ ${four}; let a = min\(r\.x \* r\.x, exp2\(([-\d.]+) \* ndv\)\) \* r\.x \+ r\.y; return vec2f\(([-\d.]+) \* a \+ r\.z, ([-\d.]+) \* a \+ r\.w\);`))?.slice(1).map(Number)
+  assert.ok(nums, split[0])
+  const fit = (rough, ndv) => {
+    const r = [0, 1, 2, 3].map((i) => rough * nums[i] + nums[i + 4]), a = Math.min(r[0] * r[0], 2 ** (nums[8] * ndv)) * r[0] + r[1]
+    return [nums[9] * a + r[2], nums[10] * a + r[3]]
+  }
+  for (const rough of [0.3, 0.45, 0.6, 0.75, 0.9, 1]) for (const ndv of [0.4, 0.7, 1]) {
+    const [scale, bias] = fit(rough, ndv), [s, b] = ggxShare(rough, ndv), of = (0.04 * scale + bias) / (0.04 * s + b)
+    // (The fit is loosest on the roughest faces seen at a slant. The old weight gave 0.35 of the true share at best, and none here.)
+    assert.ok(of > 0.6 && of < 1.3, `a dielectric at roughness ${rough}, N.V ${ndv}: ${of.toFixed(2)} of the true share`)
+  }
+
+  // Both copies in one spelling: the f16 one without its casts.
+  const bare = (wgsl) => {
+    let s = wgsl.replaceAll('vec3<f16>', 'vec3f').replace(/(\d)h\b/g, '$1').replace(/\bf16\(/g, '(').replace(/\bmet\b/g, 'metallic')
+    for (let was = ''; was !== s;) { was = s; s = s.replace(/(^|[^\w])\(([\w.]+)\)/g, '$1$2') }
+    return s
+  }
+  const lines = both.map(({ name, code }) => {
+    const body = fn(code, 'shadePbrAo')
+    assert.doesNotMatch(body, /omR \* omR|envWeight/, `${name}: the old (1 - r)^3 weight is gone`)
+    assert.equal((body.match(/\breturn\b/g) ?? []).length, 1, `${name}: single exit`)
+    const got = bare(body)
+    return [/let split = [^;]*;/, /let matteEnv = [^;]*;/, /let metalEnv = [^;]*;/, /let fEnv = [^;]*;/, /let kDEnv = [^;]*;/, /\* fEnv \* [^;]*;/, /\+ envSpec \* [^;]*;/]
+      .map((at) => got.match(at)?.[0] ?? assert.fail(`${name}: ${at}`))
+  })
+  assert.deepEqual(lines[1], lines[0], 'f16 and f32 agree')
+  assert.deepEqual(lines[0], [
+    'let split = envSplit(r, ndv);',
+    'let matteEnv = max(f0 * split.x + vec3f(split.y), vec3f(0.0));',
+    'let metalEnv = (f0 + (max(vec3f(omR), f0) - f0) * omNdv5) * (0.35 + 0.65 * omR);',
+    'let fEnv = mix(matteEnv, metalEnv, metallic);',
+    'let kDEnv = (vec3f(1.0) - fEnv) * (1.0 - metallic);',
+    '* fEnv * (skyLit * giOpen);',
+    '+ envSpec * specAo;',
+  ])
 })
 
 const NAGA = [process.env.NAGA, join(homedir(), '.cargo/bin/naga')].find((p) => p && existsSync(p))

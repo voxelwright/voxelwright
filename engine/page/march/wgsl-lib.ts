@@ -409,6 +409,13 @@ fn ambientLight(n: vec3f, ndv: f32, sun: vec3f, direct: f32) -> AmbientLight {
   let ambIrrad = select(baseAmb, mix(baseAmb, max(${STYLE_C ? 'dayBounce(giOverride.rgb)' : 'giOverride.rgb'}, max(nf, vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
   return AmbientLight(outAmb, ambIrrad${STYLE_C ? ' * dayFill(n.y, giOpenness(outAmb, ndv)) + nightLift(giOpenness(outAmb, ndv), n.y) + nightGlow(n.y)' : ''});
 }
+// How much of the surroundings a surface mirrors, by roughness and view angle: Karis's fit of the GGX split sum, as the
+// scale (x) and bias (y) of f0. The bias goes to -0.0024 on the roughest faces, so a caller with f0 near 0 clamps.
+fn envSplit(rough: f32, ndv: f32) -> vec2f {
+  let r = rough * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
+  let a = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
+  return vec2f(-1.04 * a + r.z, 1.04 * a + r.w);
+}
 fn shadePbrAo(${STYLE_C ? 'paint' : 'albedo'}: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {${STYLE_C ? '\n  let albedo = dayPaint(paint); nightAlbedo = dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722)); nightRed = smoothstep(0.35, 0.6, (albedo.r - max(albedo.g, albedo.b)) / max(albedo.r, 1e-4)); nightPaint = 0.88 * nightRed * smoothstep(0.18, 0.43, albedo.r); { let top = max(albedo.r, max(albedo.g, albedo.b)); nightHue = smoothstep(0.3, 0.7, (top - min(albedo.r, min(albedo.g, albedo.b))) / max(top, 1e-4)); } ' : ''}
   let r = clamp(rough, 0.045, 1.0);
   let v = -rd;
@@ -465,15 +472,18 @@ fn shadePbrAo(${STYLE_C ? 'paint' : 'albedo'}: vec3f, n: vec3f, rd: vec3f, sun: 
   let omNdv2 = omNdv * omNdv;
   let omNdv5 = omNdv2 * omNdv2 * omNdv;
   let omR = 1.0 - r;
-  let envWeight = mix(omR * omR * omR, 0.35 + 0.65 * omR, metallic) * skyLit;
   let refl = reflect(rd, n);
   let envSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
   let envUp = smoothstep(-0.65, 0.65, refl.y);
-  let fEnv = f0 + (max(vec3<f16>(f16(1.0 - r)), f0) - f0) * f16(omNdv5);
-  let kDEnv = (vec3<f16>(1.0h) - fEnv * f16(mix(1.0 - r, 1.0, metallic))) * (1.0h - met);
+  // Matte faces mirror by the split sum, metals by their own weight. What a face mirrors it does not scatter.
+  let split = envSplit(r, ndv);
+  let matteEnv = max(f0 * f16(split.x) + vec3<f16>(f16(split.y)), vec3<f16>(0.0h));
+  let metalEnv = (f0 + (max(vec3<f16>(f16(omR)), f0) - f0) * f16(omNdv5)) * f16(0.35 + 0.65 * omR);
+  let fEnv = mix(matteEnv, metalEnv, met);
+  let kDEnv = (vec3<f16>(1.0h) - fEnv) * (1.0h - met);
   let envGround = fillCol * 0.55h + vec3<f16>(0.14h, 0.145h, 0.155h) * f16(g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
   let envSkyH = vec3<f16>(min(max(envSky, vec3f(0.0)), vec3f(60000.0)));
-  let envSpec = mix(envGround, mix(fillCol, envSkyH, f16(1.0 - r * 0.75)), f16(envUp)) * fEnv * f16(envWeight * giOpen);
+  let envSpec = mix(envGround, mix(fillCol, envSkyH, f16(1.0 - r * 0.75)), f16(envUp)) * fEnv * f16(skyLit * giOpen);
   let ambientLit = alb * kDEnv * ambIrrad * vec3<f16>(min(max(ambientAo, vec3f(0.0)), vec3f(60000.0))) + envSpec * f16(specAo);
   return vec3f(directLit + ambientLit + alb * f16(glow * 3.2));` : `let f0 = mix(vec3f(0.04), albedo, metallic);
   var directLit = vec3f(0.0);
@@ -507,14 +517,16 @@ fn shadePbrAo(${STYLE_C ? 'paint' : 'albedo'}: vec3f, n: vec3f, rd: vec3f, sun: 
   let omNdv2 = omNdv * omNdv;
   let omNdv5 = omNdv2 * omNdv2 * omNdv;
   let omR = 1.0 - r;
-  let envWeight = mix(omR * omR * omR, 0.35 + 0.65 * omR, metallic) * skyLit;
   let refl = reflect(rd, n);
   let envSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
   let envUp = smoothstep(-0.65, 0.65, refl.y);
-  let fEnv = f0 + (max(vec3f(1.0 - r), f0) - f0) * omNdv5;
-  let kDEnv = (vec3f(1.0) - fEnv * mix(1.0 - r, 1.0, metallic)) * (1.0 - metallic);
+  let split = envSplit(r, ndv);
+  let matteEnv = max(f0 * split.x + vec3f(split.y), vec3f(0.0));
+  let metalEnv = (f0 + (max(vec3f(omR), f0) - f0) * omNdv5) * (0.35 + 0.65 * omR);
+  let fEnv = mix(matteEnv, metalEnv, metallic);
+  let kDEnv = (vec3f(1.0) - fEnv) * (1.0 - metallic);
   let envGround = g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95);
-  let envSpec = mix(envGround, mix(g.lightFill.rgb, envSky, 1.0 - r * 0.75), envUp) * fEnv * envWeight * giOpen;
+  let envSpec = mix(envGround, mix(g.lightFill.rgb, envSky, 1.0 - r * 0.75), envUp) * fEnv * (skyLit * giOpen);
   let ambientLit = albedo * kDEnv * ambIrrad * ambientAo + envSpec * specAo;
   return directLit + ambientLit + albedo * glow * 3.2;`}
 }

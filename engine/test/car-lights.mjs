@@ -16,6 +16,10 @@ import { plain } from '../player/serve.mjs'
 const failures = [], errors = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
+/** The lamps among `emitters` (`vehicleEmitters()`) that belong to one of `cars`: a lamp's `base` is where its own car stands. World cells. */
+const lampsOf = (emitters, cars, within = 10) =>
+  emitters.filter((l) => cars.some((c) => Math.hypot(l.base[0] - c.x, l.base[2] - c.z) < within))
+
 /** Pure-JS CPU verification of addVehicle brake/taillight wet-road radiance, low-beam scatter, and exhaustTips boost anchor. */
 function runCpuChecks() {
   console.log('\n0. CPU addVehicle checks (taillight wet-road bounce, low-beam pool, exhaustTips boost anchor):')
@@ -355,6 +359,14 @@ function runCpuChecks() {
     ? Math.hypot(legacyBoost[0].px - legacyExpected[0], legacyBoost[0].py - legacyExpected[1], legacyBoost[0].pz - legacyExpected[2])
     : Infinity
   check(legacyBoost.length === 1 && legacyErr < 1e-4, `exhaustTips: null preserves legacy center-bumper fallback (err=${legacyErr.toFixed(5)})`)
+
+  // (e) What section 7 asks of a street: a parked car's lamps are told from those of a car passing in the next lane.
+  lights.recordVehicleEmitters = true
+  emitOnce({ dark: 1.0, wet: 0, head: 1.0, brake: 1.0, boost: 0, bx: 100, bz: 0 })
+  const recorded = lights.vehicleEmitters()
+  lights.recordVehicleEmitters = false
+  check(lampsOf(recorded, [{ x: 100, z: 0 }]).filter((l) => l.role === 'tail').length === 2, 'a car with its lamps on is caught by its own place, both taillights')
+  check(lampsOf(recorded, [{ x: 100, z: 25 }, { x: 150, z: 0 }]).length === 0, 'and its lamps are not put on the car parked beside it or behind it')
 }
 
 runCpuChecks()
@@ -400,6 +412,19 @@ const saveShot = async (page, name) => {
   return buf
 }
 
+/** Every lamp the street's cars emit in one drawn frame, and the cars within `r` cells of (`x`, `z`). */
+const carLamps = (page, x, z, r) => page.evaluate(async ([cx, cz, reach]) => {
+  const e = globalThis.engine, lights = e.march.localLights
+  const frames = async (n) => { for (let i = 0; i < n; i++) await new Promise((next) => requestAnimationFrame(next)) }
+  lights.recordVehicleEmitters = true
+  try {
+    await frames(3)
+    return { emitters: lights.vehicleEmitters(), cars: e.street.cars(cx, cz, reach) }
+  } finally {
+    lights.recordVehicleEmitters = false
+  }
+}, [x, z, r])
+
 /** Reads mean RGB and red-excess from a rectangular region of the canvas screenshot (0..1 fractions). */
 const sampleRegion = async (page, rect = { x: 0, y: 0, w: 1, h: 1 }, preCaptured = null) => {
   const buf = preCaptured ?? await shotBuffer(page, { requireCanvas: true })
@@ -434,8 +459,9 @@ try {
   })
   page.on('requestfailed', (r) => console.warn('REQFAIL:', r.url(), r.failure()?.errorText))
 
-  // (Without the shop signs' own light, #2504: they count as extra lights too, and only the cars' are asked about here.)
-  await page.goto(`${site.url}/sf/index.html?hour=22&rest=0&signlight=0`)
+  // (Without the light of the shop signs, #2504, and of the shop windows, #2648: they count as extra lights too, a window's
+  // is as warm as a taillight's to a mean of red, and only the cars' are asked about here.)
+  await page.goto(`${site.url}/sf/index.html?hour=22&rest=0&signlight=0&shoplight=0`)
   try {
     await page.waitForFunction(() => globalThis.engine?.seen?.near > 0 && globalThis.engine.explore && globalThis.engine.map, null, { timeout: 180_000 })
   } catch (err) {
@@ -553,6 +579,11 @@ try {
   check(rearOn.lum > rearOff.lum + 0.015, `rear lights & headlights illuminate street, player & queued cars (${rearOn.lum.toFixed(3)} > ${rearOff.lum.toFixed(3)})`)
   check(rearOn.redExcess > rearOff.redExcess + 0.008, `red taillight/brake splash lifts red channel on road, player & following car (${rearOn.redExcess.toFixed(4)} > ${rearOff.redExcess.toFixed(4)})`)
 
+  // The same record that finds none on the parked cars of section 7 does find them here.
+  const queueLamps = await carLamps(page, stuck.x, stuck.z, 400)
+  const queueTails = lampsOf(queueLamps.emitters, queueLamps.cars.filter((c) => c.kind !== 'parked')).filter((l) => l.role === 'tail')
+  check(queueTails.length > 0, `the stopped traffic's own taillights are on record (${queueTails.length})`)
+
   // ── 2b. Car-to-car view: along the road lane looking forward past the queued follower & PayMo (no sideways offset into buildings!) ──
   await page.evaluate((st) => {
     const e = globalThis.engine
@@ -667,19 +698,19 @@ try {
   })
   await settle(page)
   await page.waitForTimeout(800)
-  const parkedCheck = await page.evaluate(() => {
-    const e = globalThis.engine
-    const cars = e.street.cars(525343, 658209, 400)
-    const parked = cars.filter((c) => c.kind === 'parked')
-    return { parkedCount: parked.length, localLights: { ...e.localLights } }
-  })
-  console.log('  parkedCheck:', parkedCheck)
+  const parkedLamps = await carLamps(page, 525343, 658209, 400)
+  const parked = parkedLamps.cars.filter((c) => c.kind === 'parked')
+  const parkedLit = lampsOf(parkedLamps.emitters, parked)
+  const parkedStats = await page.evaluate(() => ({ ...globalThis.engine.localLights }))
+  console.log('  parked cars:', parked.length, 'car lamps in the street:', parkedLamps.emitters.length, 'localLights:', parkedStats)
   const parkedBuf = await saveShot(page, '07-parked-cars-off.png')
-  const parkedSample = await sampleRegion(page, { x: 0.05, y: 0.35, w: 0.9, h: 0.55 }, parkedBuf)
+  // The road and the far kerb with its parked cars. The near kerb is left out: its lit shop windows are themselves warm.
+  const parkedSample = await sampleRegion(page, { x: 0.45, y: 0.45, w: 0.5, h: 0.42 }, parkedBuf)
   console.log(`  parked curb redExcess=${parkedSample.redExcess.toFixed(4)} lum=${parkedSample.lum.toFixed(4)}`)
-  check(parkedCheck.parkedCount >= 4, `parked cars present on Sansome St (${parkedCheck.parkedCount})`)
-  check(parkedCheck.localLights.extra <= 6, `parked cars do not flood localLights.extra with generic LAMP spotlights (${parkedCheck.localLights.extra})`)
-  check(parkedSample.redExcess < 0.04, `parked cars do not cast red taillight glow onto street/buildings (redExcess=${parkedSample.redExcess.toFixed(4)})`)
+  check(parked.length >= 4, `parked cars present on Sansome St (${parked.length})`)
+  check(parkedLit.length === 0, `no parked car emits a headlight, taillight or any other lamp (${parkedLit.length}${parkedLit.length ? `: ${[...new Set(parkedLit.map((l) => l.role))].join(', ')}` : ''})`)
+  check(parkedStats.extra <= 6, `parked cars do not flood localLights.extra with generic LAMP spotlights (${parkedStats.extra})`)
+  check(parkedSample.redExcess < 0.04, `parked cars do not cast red taillight glow onto the road and kerb (redExcess=${parkedSample.redExcess.toFixed(4)})`)
 
   check(errors.length === 0, errors.length ? `console/page errors: ${errors.join('; ')}` : 'zero console or page errors')
 } catch (e) {
