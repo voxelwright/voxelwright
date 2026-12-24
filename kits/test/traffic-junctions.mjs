@@ -216,9 +216,10 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
 console.log('1b. A knot in the crossing comes undone')
 // Cars from three sides meet in the middle, as they did on the way to the garage. It stood for five minutes before whoever
 // backs up got clear of the other's way.
-// (The seed is one with which it forms, before cars steered out instead of sliding aside (#2590) and after: on many the first cars come in an
-// order that does not wedge them.)
-await corner(8, async ({ step, cars }) => {
+// Over fixed seeds: with many of them the first cars come in an order that does not wedge them, so the knot must form
+// with some, and with every one nobody may stand two minutes or go into another.
+let knots = 0
+for (const seed of [8, 9, 10, 11, 12, 13]) await corner(seed, async ({ step, cars }) => {
   const still = new Map(), was = new Map(), back = new Map(), came = new Set()
   let longest = 0, touch = Infinity
   for (let tick = 0; tick < 7200; tick++) {
@@ -233,9 +234,10 @@ await corner(8, async ({ step, cars }) => {
     for (let a = 0; a < near.length; a++) for (let b = a + 1; b < near.length; b++) touch = Math.min(touch, gapOf(near[a], near[b]))
   }
   const backed = [...back.values()].filter((d) => d > 10).length
-  check(backed > 0 && came.size > 30, `it does form: ${backed} of ${came.size} cars have to back up`)
-  check(longest < 120 && touch > -3, `nobody stands there for two minutes (longest ${longest.toFixed(0)} s), and no body goes into another (never nearer than ${touch.toFixed(1)})`)
+  if (backed > 0 && came.size > 30) knots++
+  check(longest < 120 && touch > -3, `seed ${seed}: of ${came.size} cars (${backed} had to back up) nobody stands there for two minutes (longest ${longest.toFixed(0)} s), and no body goes into another (never nearer than ${touch.toFixed(1)})`)
 })
+check(knots > 0, `the knot does form (with ${knots} of the 6 seeds)`)
 
 // Two wrecks side by side, close behind the crossing, on the only way out of the bus's road.
 const wrecks = (up = 0) => {

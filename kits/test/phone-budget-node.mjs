@@ -1059,6 +1059,8 @@ console.log('\n8. #544 Gap #2: street.ts heavyCap prevents self-eviction loop an
       { size: [8, 8, 8], per: 2, low: [0, 0, 0], palette: [0, 12], runs: oneCellRuns },
     ],
     variants,
+    // Only sculpted models spawn on the street since #2239 (#2536 gave the other scenarios theirs).
+    sculpted: { base: 'x' },
   }
   const ex0 = 500_000 + 2000
   const ez0 = 500_000 + 2000
