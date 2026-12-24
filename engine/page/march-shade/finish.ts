@@ -538,7 +538,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
               effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight) + 0.14 * wetNight * (1.0 - thin);
               let wetMirror = (wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight) * select(1.0, 2.6, flags)) * mix(0.60, 1.0, thin);
               let grit = select(1.0, mix(asphGrit, 1.0, wp.puddle), stuff == 6u);
-              mirror = max(mirror, wetMirror * grit * select(1.0, markSheen, stuff == 6u)${world.options.surveyedWalls ? ' * select(1.0, 1.0 - 0.8 * walkCut, flags)' : ''});
+              mirror = max(mirror, wetMirror * grit${world.options.surveyedWalls ? ' * select(1.0, markSheen, stuff == 6u) * select(1.0, 1.0 - 0.8 * walkCut, flags)' : ''});
               // Where a lamp lies on the film each wet stone flashes and the binder between them is black; where none does the road is calm.
               let flash = smoothstep(0.03, 0.30, dot(own, vec3f(0.2126, 0.7152, 0.0722)));
               own *= mix(1.0, (0.45 + 0.55 * pow(min(grit, 1.75), 1.0 + 1.2 * flash)) * mix(0.85, 1.0, thin), wetNight);
