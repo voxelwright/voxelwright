@@ -278,10 +278,11 @@ export function environmentSound(voice: Sound, scene: Scene) {
         const d = Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2])
         boat = Math.max(boat, unit(1 - d / PIER_RADIUS_CELLS))
       }
-      const busy = scene.crowd ? unit((scene.crowd(eye) - 2) / 14) * outdoors * (1 - rain * 0.75) : 0
-      // Playground chatter only carries in inhabited city parks/neighborhoods, never empty forested hills.
+      // Crowd chatter only carries when a real group is nearby (never on sparse/empty streets), and hushes at night.
       const crowdCount = scene.crowd ? scene.crowd(eye) : 0
-      const inhabited = unit((built * 1.4 + Math.min(1, crowdCount / 4) - 0.15) / 0.45)
+      const busy = unit((crowdCount - 6) / 14) * outdoors * (1 - rain * 0.75) * (1 - night * 0.65)
+      // Playground chatter only carries in populated daytime parks, never empty streets or forested hills.
+      const inhabited = unit((crowdCount - 2) / 5) * unit((built * 1.4 + Math.min(1, crowdCount / 4) - 0.15) / 0.45)
       const playChatter = unit((grown - 0.15) / 0.85) * inhabited * (1 - night) * (1 - rain * 0.85)
       levels.amb_city = built * (1 - night)
       levels.amb_city_night = built * night
