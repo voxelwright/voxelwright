@@ -6,7 +6,7 @@
 // Wavelet SVGF denoiser.
 //
 // Pipeline:
-//   1. `cs_inject_radiance` (@workgroup_size(4, 4, 4)):
+//   1. `cs_inject_radiance` (@workgroup_size(8, 8, 1)):
 //      Injects direct sunlit surface radiance (explicit sun visibility or voxel shadow DDA),
 //      HDR emissives, and energy-conserving previous-frame multi-bounce indirect radiance
 //      (feedback <= 0.65, clamped) into each toroidal clipmap cascade.
@@ -246,9 +246,9 @@ export interface VoxelGIDemandStats {
  * Chrome's Metal backend; time `mip` on those frames.
  */
 export interface VoxelGIInjectTiming {
-  /** Timestamp writes spanning Pass 1 (`cs_inject_radiance`) across all 3 cascades. */
+  /** Timestamp writes spanning Pass 1 (`cs_inject_radiance`) across the active cascades. */
   inject?: GPUComputePassTimestampWrites
-  /** Timestamp writes spanning Pass 2 (`cs_mip_radiance`) across all 3 cascades. */
+  /** Timestamp writes spanning Pass 2 (`cs_mip_radiance`) across the active cascades. */
   mip?: GPUComputePassTimestampWrites
   /** Timestamp writes spanning both Pass 1 + Pass 2 end-to-end. */
   all?: GPUComputePassTimestampWrites
@@ -291,7 +291,7 @@ export interface VoxelGIStats {
 }
 
 export interface VoxelGIPass {
-  /** Runs Pass 1 (`cs_inject_radiance`) and Pass 2 (`cs_mip_radiance`) on all 3 cascades. */
+  /** Runs Pass 1 (`cs_inject_radiance`) and Pass 2 (`cs_mip_radiance`) on the cascades due this call. */
   inject(encoder: GPUCommandEncoder, input: VoxelGIInjectInput, timing?: VoxelGIInjectTiming): void
   /** Whether the cascades hold light: a frame may trace them as an earlier `inject` left them (turns.ts). */
   readonly lit: boolean
@@ -333,7 +333,7 @@ export interface VoxelGIPass {
 
 // ── Uniform sizes & helpers ──────────────────────────────────────────────────
 
-const INJECT_UBO_BYTES = 224
+const INJECT_UBO_BYTES = 240
 const MIP_UBO_BYTES = 32
 const TRACE_UBO_BYTES = 256
 const TEMPORAL_UBO_BYTES = 144
@@ -628,11 +628,20 @@ export async function createVoxelGI(
   )
 
   const voxelsPerCascade = dimX * dimY * dimZ
-  const faceBufBytes = GI_CASCADE_COUNT * voxelsPerCascade * FACE_WORDS_PER_VOXEL * 4
+  const faceCascadeBytes = voxelsPerCascade * FACE_WORDS_PER_VOXEL * 4
+  const faceBufBytes = GI_CASCADE_COUNT * faceCascadeBytes
+  const faceUsage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
   const facesBuf: [GPUBuffer, GPUBuffer] = [
-    device.createBuffer({ label: 'gi-faces-0', size: faceBufBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
-    device.createBuffer({ label: 'gi-faces-1', size: faceBufBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+    device.createBuffer({ label: 'gi-faces-0', size: faceBufBytes, usage: faceUsage }),
+    device.createBuffer({ label: 'gi-faces-1', size: faceBufBytes, usage: faceUsage }),
   ]
+
+  // All consumers bind one ping-pong set. On the first skipped turn after a write, mirror
+  // that cascade once so both sets agree until its next injection, including the cone mips.
+  const copyMips = casTex.map(set => set.map(texture => [0, 1, 2].map(mipLevel => ({ texture, mipLevel }))))
+  const copySizes = [0, 1, 2].map(m => [dimX >> m, dimY >> m, dimZ >> m] as const)
+  const deferredZ = new Uint32Array(GI_CASCADE_COUNT * 2)
+  const lastStride = new Uint8Array(GI_CASCADE_COUNT)
 
   // ── Uniform Buffers (separate per-pass buffers to avoid queue.writeBuffer clobber) ──
 
@@ -1166,12 +1175,37 @@ export async function createVoxelGI(
         ],
       ]
 
+      // Count actual injections, since the frame pacer can carry the entire GI pass. The
+      // demand worklist has its own slice selection and requires all three grid passes.
+      const off = (globalThis as { engine?: { off?: ReadonlySet<string> } }).engine?.off
+      const stagger = !doReset && !demandOn && !off?.has('giCascadeStride')
+      let active = 0
+      let mirror = 0
+      let lastActive = 0
       // Write separate uniform buffer for each cascade before encoding compute passes.
       for (let c = 0; c < GI_CASCADE_COUNT; c++) {
+        const stride = giStride(input.amortizeStride, c, budget)
+        const due = c === 0 || (c === 1 ? injectCalls % 2 === 1 : injectCalls % 4 === 0)
+        const prev = curOrigins[c], next = nextOrigins[c]
+        const shifted = prev[0] !== next[0] || prev[1] !== next[1] || prev[2] !== next[2]
+        const zBase = c * 2
+        // The voxelizer still runs each turn. Remember its exact world-Z residues, even
+        // across governor changes. All live strides divide 64. Other strides, full edits
+        // (stride 1), budget transitions and newly exposed slabs run immediately.
+        if (stagger && !due && !shifted && stride === lastStride[c] && stride > 1 && 64 % stride === 0) {
+          if (!(deferredZ[zBase] | deferredZ[zBase + 1])) mirror |= 1 << c
+          for (let z = -injectCalls & (stride - 1); z < 64; z += stride) {
+            deferredZ[zBase + (z >> 5)] |= 1 << (z & 31)
+          }
+          continue
+        }
+        lastStride[c] = stride
+        active |= 1 << c
+        lastActive = c
         const src = sources[c]
         const prevValidBit = doReset ? 0 : 1
         const forceFullBit = doReset ? 2 : 0
-        const flags = prevValidBit | forceFullBit | (demandOn ? 4 : 0) | ((giStride(input.amortizeStride, c, budget) & 0xff) << 8)
+        const flags = prevValidBit | forceFullBit | (demandOn ? 4 : 0) | (stride << 8)
 
         injectU32[0] = c
         injectU32[1] = dimX
@@ -1236,6 +1270,9 @@ export async function createVoxelGI(
         injectF32[53] = cascadeVoxelCells[1]
         injectF32[54] = cascadeVoxelCells[2]
         injectF32[55] = sunGlow
+        injectU32[56] = deferredZ[zBase]
+        injectU32[57] = deferredZ[zBase + 1]
+        deferredZ[zBase] = deferredZ[zBase + 1] = 0
 
         device.queue.writeBuffer(injectUbos[c], 0, injectRaw)
       }
@@ -1304,7 +1341,7 @@ export async function createVoxelGI(
         }
       }
 
-      // Pass 1: cs_inject_radiance across all 3 cascades.
+      // Pass 1: cs_inject_radiance for the cascades due this call.
       const gx0 = (dimX + 3) >> 2
       const gy0 = (dimY + 3) >> 2
       const gz0 = (dimZ + 3) >> 2
@@ -1324,9 +1361,17 @@ export async function createVoxelGI(
         : undefined
 
       for (let c = 0; c < GI_CASCADE_COUNT; c++) {
+        if (mirror & (1 << c)) {
+          for (let m = 0; m < GI_MIP_COUNT; m++) {
+            encoder.copyTextureToTexture(copyMips[readSet][c][m], copyMips[writeSet][c][m], copySizes[m])
+          }
+          const offset = c * faceCascadeBytes
+          encoder.copyBufferToBuffer(facesBuf[readSet], offset, facesBuf[writeSet], offset, faceCascadeBytes)
+        }
+        if (!(active & (1 << c))) continue
         let ts: GPUComputePassTimestampWrites | undefined
         if (c === 0 && injectStartTs) ts = injectStartTs
-        if (c === GI_CASCADE_COUNT - 1 && injectEndTs && !demandOn) {
+        if (c === lastActive && injectEndTs) {
           ts = ts ? { ...ts, endOfPassWriteIndex: injectEndTs.endOfPassWriteIndex } : injectEndTs
         }
         const pass = encoder.beginComputePass(ts ? { label: `gi-inject-c${c}`, timestampWrites: ts } : { label: `gi-inject-c${c}` })
@@ -1384,7 +1429,7 @@ export async function createVoxelGI(
       }
       lastInjectDemand = demandOn
 
-      // Pass 2: cs_mip_radiance (mip 0->1 and mip 1->2 for all 3 cascades).
+      // Pass 2: cs_mip_radiance (mip 0->1 and mip 1->2 for updated cascades).
       const mipStartTs = timing?.mip?.beginningOfPassWriteIndex !== undefined
         ? { querySet: timing.mip.querySet, beginningOfPassWriteIndex: timing.mip.beginningOfPassWriteIndex }
         : undefined
@@ -1395,9 +1440,10 @@ export async function createVoxelGI(
           : undefined
 
       for (let c = 0; c < GI_CASCADE_COUNT; c++) {
+        if (!(active & (1 << c))) continue
         for (let m = 0; m < GI_MIP_COUNT - 1; m++) {
           const isFirstMip = c === 0 && m === 0
-          const isLastMip = c === GI_CASCADE_COUNT - 1 && m === GI_MIP_COUNT - 2
+          const isLastMip = c === lastActive && m === GI_MIP_COUNT - 2
           let ts: GPUComputePassTimestampWrites | undefined
           if (isFirstMip && mipStartTs) ts = mipStartTs
           if (isLastMip && mipEndTs) {
