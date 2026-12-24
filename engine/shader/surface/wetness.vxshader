@@ -1,0 +1,109 @@
+// Unified Lagarde physically-based porosity wetness model (#2648, Slice 3).
+// Shared across roads, paving, kerbs, masonry walls, roofs, and awnings.
+// Standalone module: no callers wired yet (callers plug in during Slice 4).
+
+shader surface_wetness {
+  input surface {
+    wet_cover: unit
+    pool_height: float
+    porosity: unit
+    albedo: color
+    roughness: unit
+    f0: unit
+    normal: vec3
+    pool_edge: float
+    footprint: float
+    ripple: vec3
+    metal: unit
+  }
+
+  output {
+    albedo: color
+    roughness: unit
+    f0: unit
+    normal: vec3
+    damp: unit
+    film: unit
+    pool: unit
+    damp_margin: unit
+  }
+
+  fn safe_normalize_up(v: vec3) -> vec3 {
+    let len_sq: float = dot(v, v)
+    let safe_v: vec3 = if len_sq > 1e-10 then v else vec3(0.0, 1.0, 0.0)
+    return normalize(safe_v)
+  }
+
+  fn wet_damp(w: unit) -> unit {
+    return smoothstep(0.02, 0.60, w)
+  }
+
+  fn wet_film(w: unit) -> unit {
+    return smoothstep(0.45, 0.95, w)
+  }
+
+  fn wet_pool(h: float, e: float, fp: float, film_w: unit) -> unit {
+    let k: float = max(0.022, fp)
+    return smoothstep(e - k, e + k, h) * film_w
+  }
+
+  fn wet_damp_margin(h: float, e: float, fp: float, damp_w: unit) -> unit {
+    let k: float = max(0.022, fp)
+    let margin_w: float = max(0.10, k)
+    return smoothstep(e - margin_w, e + k, h) * damp_w
+  }
+
+  fn wet_albedo(base: color, por: unit, damp_w: unit, margin_w: unit, film_w: unit) -> color {
+    let p_eff: unit = clamp(0.80 * por * damp_w + 0.05 * por * margin_w * film_w, 0.0, 0.85)
+    let one: color = color(1.0, 1.0, 1.0)
+    return base * invert(p_eff) * (one + base * p_eff)
+  }
+
+  fn wet_roughness(base_rough: unit, damp_w: unit, film_w: unit, margin_w: unit, pool_w: unit) -> unit {
+    let damp_blend: unit = saturate(damp_w * (0.4 + 0.6 * film_w))
+    let damp_target: unit = min(base_rough, max(0.30, base_rough * 0.45))
+    let r_damp: unit = mix(base_rough, damp_target, damp_blend)
+    let margin_target: unit = min(r_damp, max(0.24, r_damp * 0.78))
+    let r_margin: unit = mix(r_damp, margin_target, margin_w)
+    return saturate(mix(r_margin, 0.045, pool_w))
+  }
+
+  fn wet_f0(base_f0: unit, film_w: unit, metal_w: unit) -> unit {
+    return mix(base_f0, 0.02, film_w * invert(metal_w))
+  }
+
+  fn wet_normal(n: vec3, pool_w: unit, rip: vec3) -> vec3 {
+    let n_unit: vec3 = safe_normalize_up(n)
+    let up: vec3 = vec3(0.0, 1.0, 0.0)
+    let blended: vec3 = mix(n_unit, up, 0.9 * pool_w) + rip * pool_w
+    return safe_normalize_up(blended)
+  }
+
+  // Upright/wall rain wetness: splash band near ground (4-cell decay), runoff streaks, sky openness.
+  // 0.77880078 = exp(-1 / 4), matching exp(-height_cells / 4.0) to float32 precision.
+  fn wall_rain_cover(rain: unit, height_cells: float, runoff: unit, openness: unit) -> unit {
+    let rain_w: unit = saturate(rain)
+    let h_pos: float = clamp(height_cells, 0.0, 80.0)
+    let splash: float = 0.85 * pow(0.77880078, h_pos)
+    let streak: float = 0.70 * saturate(runoff)
+    let sky: float = 0.25 * saturate(openness)
+    return saturate(rain_w * max(splash, max(streak, sky)))
+  }
+
+  layer lagarde_wetness {
+    let w: unit = saturate(wet_cover)
+    let por: unit = saturate(porosity)
+    let base_rough: unit = saturate(roughness)
+    let base_f0: unit = saturate(f0)
+    let metal_w: unit = saturate(metal)
+
+    damp = wet_damp(w)
+    film = wet_film(w)
+    pool = wet_pool(pool_height, pool_edge, footprint, film)
+    damp_margin = wet_damp_margin(pool_height, pool_edge, footprint, damp)
+    albedo = wet_albedo(albedo, por, damp, damp_margin, film)
+    roughness = wet_roughness(base_rough, damp, film, damp_margin, pool)
+    f0 = wet_f0(base_f0, film, metal_w)
+    normal = wet_normal(normal, pool, ripple)
+  }
+}
