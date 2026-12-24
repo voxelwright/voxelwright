@@ -633,7 +633,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     c = mix(c, vec4f(col * fill, 0.0), inside);
     skin = mix(skin, vec3f(0.22, 0.28, 0.0), inside);
     rut *= 1.0 - inside;
-    tar = max(tar, markBoth(hand, 0.0, 0.38 + 0.23 * blot, cutWide));
+    tar = max(tar, markBoth(hand, 0.0, 0.26 + 0.17 * blot, cutWide) * (1.0 - 0.45 * mended));
   }
   let barePolish = skin.y;
   markSheen = mix(mix((1.0 - 0.35 * age) * (1.0 + 0.9 * clamp(rut, 0.0, 1.0)), 1.35, repaired), 2.0, tar);

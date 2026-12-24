@@ -16,6 +16,7 @@
 // Strictly erasable TypeScript (Node stripTypeScriptTypes): no enums, namespaces, or parameter properties.
 import { NEAR, shader } from '../probe/gpu.ts'
 import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
+import { roadPoolsWgsl } from './road-pools.ts'
 import { WATER_FACE_WGSL } from './march-shade-wgsl.ts'
 import { VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace/common.ts'
 import { NOISE } from './march/wgsl-lib.ts'
@@ -326,6 +327,7 @@ ${VIS_PACK_WGSL}
 ${VIS_SURF_TAG_WGSL}
 ${ASPHALT_WET_WGSL}
 ${WATER_FACE_WGSL}
+${roadPoolsWgsl({ puddle: 'u.patPuddle', wet: 'u.patWet', ripple: 'u.patRipple', time: 'u.sunColorTime.w', eye: 'u.eyeTanHalf.xyz' })}
 
 @group(0) @binding(0) var<uniform> u: CarReflParams;
 
@@ -364,17 +366,6 @@ fn crSurfTag(v0: vec4u, v1: vec4f, isGlass: bool) -> f32 {
   return f32(max(visSurfTag(v0, true), 1u));
 }
 
-fn crPuddleCover(p: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
-  let low = noise2(p.xz * 0.023 + u.patPuddle.xy);
-  let mid = noise2(p.xz * 0.071 + u.patPuddle.zw);
-  let lip = noise2(p.xz * 0.37 + u.patRipple.zw);
-  let field = low * 0.68 + mid * 0.32 + (lip - 0.5) * 0.05 + retention;
-  let bias = select(0.0, 0.12, stuff == 6u && (u.srcDims.w & 32u) != 0u);
-  let edge = 0.56 - 0.12 * wet;
-  let depth = smoothstep(edge, edge + 0.022, field - bias);
-  return depth * smoothstep(0.04, 0.26, wet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
-}
-
 struct CrSurface {
   valid: bool,
   isWater: bool,
@@ -387,11 +378,13 @@ struct CrSurface {
   normal: vec3f,
   pos: vec3f,
   hitT: f32,
+  // How much of a smooth image the road's stones leave here (1 where nothing breaks it).
+  grit: f32,
 }
 
 // Single-exit reflective-surface evaluator matching march-shade/finish.ts wetness, puddles, ripples, front panes, and Fresnel.
 fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> CrSurface {
-  var res = CrSurface(false, false, false, false, 0.0, 0.9, 0.0, 0.0, vec3f(0.0, 1.0, 0.0), vec3f(0.0), -1.0);
+  var res = CrSurface(false, false, false, false, 0.0, 0.9, 0.0, 0.0, vec3f(0.0, 1.0, 0.0), vec3f(0.0), -1.0, 1.0);
   let packed = v0.w;
   // Transparent front storefront glass pane (bit 24 of v0.w, v1.y = paneT, v1.z = packed pane meta; march-shade/finish.ts).
   let hasPane = ((packed >> 24u) & 1u) != 0u && (u.srcDims.w & 8u) != 0u && v1.y > 0.0 && v1.y < u.gridInfo.w + 400.0;
@@ -408,7 +401,7 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
       let om = 1.0 - max(dot(-rd, n), 0.0);
       let om2 = om * om;
       let mirror = clamp(0.10 + 0.72 * (om2 * om2 * om), 0.0, 0.85);
-      res = CrSurface(true, false, true, false, mirror, 0.045, 0.0, 0.0, n, u.eyeTanHalf.xyz + rd * paneT, paneT);
+      res = CrSurface(true, false, true, false, mirror, 0.045, 0.0, 0.0, n, u.eyeTanHalf.xyz + rd * paneT, paneT, 1.0);
       return res;
     }
   }
@@ -435,6 +428,7 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
         var effRough = 0.24;
         var wetNight = 0.0;
         var puddle = 0.0;
+        var grit = 1.0;
         if (isGlass) {
           let om = 1.0 - max(dot(-rd, n), 0.0);
           let om2 = om * om;
@@ -458,28 +452,15 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
         } else {
           let localWet = u.weatherDay.y;
           let ret = select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z));
-          puddle = crPuddleCover(p, rawStuff, ret, localWet);
-          // Micro-wet + gentle raindrop ripple normal matching evalWetPuddle.
-          let microWet = (vec2f(noise2(p.xz * 0.23 + u.patWet.xy), noise2(p.zx * 0.29 + u.patWet.zw)) - vec2f(0.5))
-            * (0.018 * localWet * (1.0 - puddle * 0.85));
-          var outN = vec3f(n.x + microWet.x, n.y, n.z + microWet.y);
-          if (u.weatherDay.x > 0.01 && puddle > 0.04 && hitT < 500.0) {
-            let ripFade = (1.0 - smoothstep(250.0, 500.0, hitT)) * puddle * min(u.weatherDay.x, localWet);
-            let r0 = p.xz * 0.25 + u.patRipple.xy;
-            let ci0 = vec2i(floor(r0)) & vec2i(2047);
-            let cf0 = fract(r0);
-            let h0a = hash2i(ci0);
-            let h0b = hash2i((ci0 + vec2i(137, 293)) & vec2i(2047));
-            let h0c = hash2i((ci0 + vec2i(521, 71)) & vec2i(2047));
-            let age0 = fract(u.sunColorTime.w * 1.15 + h0a);
-            let off0 = cf0 - vec2f(0.32 + 0.36 * h0b, 0.32 + 0.36 * h0c);
-            let dist0 = length(off0);
-            let wave0 = sin((dist0 - age0 * 0.42) * 38.0) * exp(-abs(dist0 - age0 * 0.42) * 14.0)
-              * (1.0 - age0) * smoothstep(0.0, 0.08, age0) * (1.0 - smoothstep(0.14, 0.32, dist0));
-            let ripGrad = (off0 / max(dist0, 1e-4)) * wave0;
-            outN = vec3f(outN.x + ripGrad.x * 0.048 * ripFade, outN.y, outN.z + ripGrad.y * 0.048 * ripFade);
-          }
-          n = normalize(outN);
+          // The street's own pools and waves (road-pools.ts), so a car lies in the water that is drawn there.
+          puddle = poolCover(poolStand(p, n, ret, localWet, rawStuff == 6u && (u.srcDims.w & 32u) != 0u, 0.0), rawStuff, localWet);
+          let wide = f32(u.dims.y) / (2.0 * u.eyeTanHalf.w * max(hitT, 1.0));
+          let lean = poolLean(p, n, wide, puddle, localWet, u.weatherDay.x);
+          var stones = vec4f(puddle, 1.0, 0.0, 0.0);
+          if (rawStuff == 6u) { stones = poolStones(p, wide, puddle); }
+          puddle = stones.x;
+          grit = stones.y;
+          n = normalize(vec3f(n.x + lean.x + stones.z, n.y, n.z + lean.y + stones.w));
           wetNight = asphWetStreet(packed, rawStuff, localWet, u.weatherDay.w);
           effRough = asphWetRough(mix(mix(0.84, 0.24, localWet), 0.045, puddle), wetNight);
           let wetMirror = localWet * (0.24 + 0.72 * puddle) + asphWetMirrorLift(localWet, puddle, wetNight);
@@ -489,7 +470,7 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
           mirror = clamp(wetMirror * asphWetFace(fres, puddle, wetNight), 0.0, 0.96);
         }
         if (mirror > 0.03) {
-          res = CrSurface(true, isWater, isGlass, wetOn && !isWater && !isGlass, mirror, effRough, wetNight, puddle, n, p, hitT);
+          res = CrSurface(true, isWater, isGlass, wetOn && !isWater && !isGlass, mirror, effRough, wetNight, puddle, n, p, hitT, grit);
         }
       }
     }
@@ -1291,7 +1272,7 @@ fn evalComposite(fragXY: vec2f) -> CompResult {
   }
   let contactBoost = select(0.0, 1.0 - smoothstep(4.0, 55.0, reflT), reflT >= 0.0);
   let filmLift = select(0.0, (1.0 - surf.puddle) * u.weatherDay.y * (0.14 + 0.24 * contactBoost), surf.isWetTop);
-  let carMirror = clamp(surf.mirror + filmLift, 0.0, 0.96);
+  let carMirror = clamp((surf.mirror + filmLift) * surf.grit, 0.0, 0.96);
   let reflContrib = min(seen * carMirror, vec3f(24.0));
   let reactVal = clamp(conf * carMirror * 1.15, 0.0, 0.90);
 

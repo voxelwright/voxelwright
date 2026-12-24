@@ -93,7 +93,7 @@ export const ASPHALT = {
   styleWetLit: 1.0,
   styleWetLitFrom: 1.5,
   styleWetLitTo: 3.5,
-  styleWetWall: 0.6,
+  styleWetWall: 0.4,
   styleWetLightFrom: 8,
   styleWetLightTo: 22,
   styleWetSat: 1.5,
@@ -477,7 +477,7 @@ fn asphWetSeen(seen: vec3f, skyLum: f32, wn: f32, puddle: f32) -> vec3f {
 
 // How a wet face takes to a mirror as the eye drops: a pool shows itself from higher up than a film of rain does.
 fn asphWetFace(fresnel: f32, puddle: f32, wn: f32) -> f32 {
-  return mix(0.25 + 0.75 * fresnel, 0.48 + 0.52 * fresnel, puddle * wn);
+  return mix(0.25 + 0.75 * fresnel, 0.26 + 0.74 * fresnel, puddle * wn);
 }
 
 // The share of the road's own light left under a mirror of weight m (1 - m by default); puddles cover it as before.
