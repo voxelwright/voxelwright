@@ -10,6 +10,7 @@ globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST
 globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
 
 const { createTierStorage } = await import('../page/sculpted-car-runtime/upload.ts')
+const { measureSculpted } = await import('../page/sculpted-car-measure.ts')
 globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
 const { createSlicedUpload } = await import('../page/sliced-upload.ts')
 const { VALOR_DUELIST_MANIFEST } = await import('../page/sculpted-car-manifest.ts')
@@ -101,7 +102,7 @@ await check('a high tier is spread over frames, none over the budget', async () 
   const f = fakeDevice(), budget = 4 * MB
   const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: budget, nextFrame: f.nextFrame })
   const decoded = heavyTier()
-  const tier = await store.uploadTier(slot(), decoded, 0, 0, 'mem://hi', 0)
+  const tier = await store.uploadTier(slot(), measureSculpted(decoded), 0, 0, 'mem://hi', 0)
   const total = f.frames.reduce((a, b) => a + b, 0)
   assert.ok(total > 30 * MB, `the fixture writes a real tier's size (${(total / MB).toFixed(1)} MB)`)
   const worst = Math.max(...f.frames)
@@ -125,11 +126,11 @@ await check('behind the opaque loader a tier goes up at once, and is spread from
   const f = fakeDevice(), budget = 4 * MB
   let loader = true
   const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: budget, nextFrame: f.nextFrame, unseen: () => loader })
-  await store.uploadTier(slot(), heavyTier(), 0, 0, 'mem://hi', 0)
+  await store.uploadTier(slot(), measureSculpted(heavyTier()), 0, 0, 'mem://hi', 0)
   assert.equal(f.frames.length, 1, `no frame waited for (${f.frames.length} frames)`)
   loader = false
   const before = f.frames.length
-  await store.uploadTier(slot(), heavyTier(), 0, 0, 'mem://hi', 0)
+  await store.uploadTier(slot(), measureSculpted(heavyTier()), 0, 0, 'mem://hi', 0)
   const after = f.frames.slice(before)
   assert.ok(after.length >= 7 && Math.max(...after) <= budget, `spread again (${after.length} frames, worst ${(Math.max(...after) / MB).toFixed(1)} MB)`)
 })
@@ -138,7 +139,7 @@ await check('textures the device compresses are spread the same way, every row o
   const f = fakeDevice(['texture-compression-bc']), budget = 4 * MB
   const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: budget, nextFrame: f.nextFrame })
   const decoded = heavyTier()
-  const tier = await store.uploadTier(slot(), decoded, 0, 0, 'mem://hi', 0)
+  const tier = await store.uploadTier(slot(), measureSculpted(decoded), 0, 0, 'mem://hi', 0)
   assert.ok(f.frames.reduce((a, b) => a + b, 0) > 30 * MB, 'the page still sends the raw bytes')
   const worst = Math.max(...f.frames)
   assert.ok(worst <= budget, `no frame writes over ${budget / MB} MB (worst ${(worst / MB).toFixed(1)} MB in ${f.frames.length} frames)`)
@@ -155,7 +156,7 @@ await check('textures the device compresses are spread the same way, every row o
 await check('two cars loading at once share one budget a frame', async () => {
   const f = fakeDevice(), budget = 4 * MB
   const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: budget, nextFrame: f.nextFrame })
-  await Promise.all([store.uploadTier(slot(), heavyTier(), 0, 0, 'mem://a', 0), store.uploadTier({ ...slot(), id: 'other_car' }, heavyTier(), 0, 0, 'mem://b', 0)])
+  await Promise.all([store.uploadTier(slot(), measureSculpted(heavyTier()), 0, 0, 'mem://a', 0), store.uploadTier({ ...slot(), id: 'other_car' }, measureSculpted(heavyTier()), 0, 0, 'mem://b', 0)])
   const worst = Math.max(...f.frames)
   assert.ok(worst <= budget, `no frame writes over ${budget / MB} MB between both (worst ${(worst / MB).toFixed(1)} MB)`)
 })
@@ -173,7 +174,7 @@ await check('a VLOD1 base (L1-L4) is spread over frames and its tiers appear onl
     rig: [],
     info: { sha256: '', name: 'test', bytes: 0, materials: 1, textures: 1, geometryMs: 0, decodeMs: 0 },
   }
-  const { primary } = await store.uploadVlodBase(s, decoded, 0, 0, 'mem://base')
+  const { primary } = await store.uploadVlodBase(s, measureSculpted(decoded), 0, 0, 'mem://base')
   assert.ok(Math.max(...f.frames) <= budget, `no frame over budget (worst ${(Math.max(...f.frames) / MB).toFixed(1)} MB)`)
   assert.ok(f.frames.length > 5, 'the base took several frames')
   assert.ok(seen.every((n) => n === 0), `no tier is on the slot while others are still being written (${seen.join(',')})`)
@@ -198,7 +199,7 @@ await check('a load that fails or is dropped midway stops and leaves nothing on 
     let wanted = true
     const store = createTierStorage(f.device, { destroy() {} }, { budgetBytes: 4 * MB, nextFrame: async () => { if (how === 'is dropped' && f.frames.length === 5) wanted = false; await f.nextFrame() } })
     if (how === 'fails') { const write = f.device.queue.writeTexture; f.device.queue.writeTexture = (...a) => { if (a[0].texture.label.endsWith('decal')) throw new Error('no room'); write(...a) } }
-    await assert.rejects(store.uploadTier(slot(), heavyTier(), 0, 0, 'mem://hi', 0, () => wanted), how === 'fails' ? /no room/ : { name: 'AbortError' })
+    await assert.rejects(store.uploadTier(slot(), measureSculpted(heavyTier()), 0, 0, 'mem://hi', 0, () => wanted), how === 'fails' ? /no room/ : { name: 'AbortError' })
     await new Promise((r) => setTimeout(r, 5))
     const made = [...f.buffers, ...f.textures].filter((r) => /^sculpted-/.test(r.label))
     assert.ok(made.length >= 2 && made.every((r) => r.gone), `${how}: ${made.filter((r) => !r.gone).map((r) => r.label)} left`)

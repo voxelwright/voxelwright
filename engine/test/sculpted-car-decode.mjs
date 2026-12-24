@@ -23,7 +23,6 @@ import {
   VALOR_DUELIST_MANIFEST,
 } from '../page/sculpted-car-manifest.ts'
 import {
-  answerDecodeAsk,
   decodeSculptedGlb,
   decodeSculptedVlod,
   SCULPTED_BONE,
@@ -44,7 +43,9 @@ import {
   sculptedSteeringGripLocal,
   writeSculptedModelParams,
 } from '../page/sculpted-car-rig.ts'
+import { rearDoorEdges } from '../page/sculpted-car-measure.ts'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
+import { answerDecodeAsk } from '../page/sculpted-car-worker.ts'
 import { huskStreetModels } from '../page/husk-car.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
 import { seatsOf } from '../rules/car-seats.mjs'
@@ -523,6 +524,8 @@ function buildSyntheticCarGlb({
 {
   const genericFiles = [
     '../page/sculpted-car-decode.ts',
+    '../page/sculpted-car-measure.ts',
+    '../page/sculpted-car-worker.ts',
     '../page/sculpted-car-rig.ts',
     '../page/sculpted-car-shader.ts',
     '../page/sculpted-car-runtime.ts',
@@ -1066,11 +1069,11 @@ function buildSyntheticCarGlb({
     return geo
   }
   const bone = { present: true, pivot: [-0.2, 0.6, -0.8], openRadians: 1.1 }, i = SCULPTED_BONE.DOOR_RL
-  const front = sculptedDriverDoor(bone, VALOR_DUELIST_MANIFEST), rear = sculptedRearDoor(bone, i, panel(i, -0.2, -1.1), VALOR_DUELIST_MANIFEST)
+  const front = sculptedDriverDoor(bone, VALOR_DUELIST_MANIFEST), rear = sculptedRearDoor(bone, rearDoorEdges(panel(i, -0.2, -1.1)).left, VALOR_DUELIST_MANIFEST)
   assert.ok(Math.abs(rear.length - 0.9 * scale) < 1e-3, `a rear door is as long as its own panel (${rear.length})`)
   assert.ok(Math.abs((rear.length - rear.outer[0]) - (front.length - front.outer[0])) < 1e-6, 'its handle is as far from its free edge as the front one')
   assert.ok(rear.inner[0] > 0 && rear.inner[0] < rear.length, 'its rail is on the panel')
-  assert.equal(sculptedRearDoor(bone, i, panel(0, -0.2, -1.1), VALOR_DUELIST_MANIFEST), undefined, 'no panel, no door')
+  assert.equal(sculptedRearDoor(bone, rearDoorEdges(panel(0, -0.2, -1.1)).left, VALOR_DUELIST_MANIFEST), undefined, 'no panel, no door')
   const size = [48, 13, 20], cabin = { ...VALOR_DUELIST_MANIFEST.cabin, seatOffsetMeters: [-0.1, 0.2, -0.4], seatsMeters: [[-0.1, 0.5, -0.4], [-0.1, 0.5, 0.4], [-1, 0.55, -0.35], [-1, 0.55, 0.35]] }
   const places = sculptedSeatPlaces(size, { ...VALOR_DUELIST_MANIFEST, cabin })
   assert.ok(Math.abs(places.front[2] - (size[2] / 2 + 0.4 * scale)) < 1e-3 && places.rearLeft[0] < places.front[0] && places.rearRight[2] > size[2] / 2)

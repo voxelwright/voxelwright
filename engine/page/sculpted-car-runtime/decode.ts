@@ -1,16 +1,10 @@
-import {
-  answerDecodeAsk,
-  type SculptedCarDecodeOptions,
-  type SculptedCarDecoded,
-  type SculptedDecodeAnswer,
-  type SculptedDecodeAsk,
-  type SculptedTierKind,
-  type SculptedVlodDecoded,
-} from '../sculpted-car-decode.ts'
+import type { SculptedCarDecodeOptions, SculptedCarDecoded, SculptedTierKind, SculptedVlodDecoded } from '../sculpted-car-decode.ts'
+import type { Measured } from '../sculpted-car-measure.ts'
+import { answerDecodeAsk, type SculptedDecodeAnswer, type SculptedDecodeAsk } from '../sculpted-car-worker.ts'
 import type { ResolvedSculptedTierAsset, SculptedCarManifest } from '../sculpted-car-manifest.ts'
 import { addressOf, takeAhead } from './fetch-ahead.ts'
 
-type DecodedOf<Kind extends SculptedDecodeAsk['kind']> = Kind extends 'vlod' ? SculptedVlodDecoded : SculptedCarDecoded
+type DecodedOf<Kind extends SculptedDecodeAsk['kind']> = Measured<Kind extends 'vlod' ? SculptedVlodDecoded : SculptedCarDecoded>
 
 /** Has a worker decode a car file, and fetch it first if it is not here yet. Without workers (Node) it all runs here. */
 async function decodeOffThread<Kind extends SculptedDecodeAsk['kind']>(
@@ -19,7 +13,7 @@ async function decodeOffThread<Kind extends SculptedDecodeAsk['kind']>(
   // The answer holds what the ask's kind decodes to.
   type Answer = SculptedDecodeAnswer<DecodedOf<Kind>>
   if (typeof Worker === 'undefined') return (await answerDecodeAsk(ask)).answer as Answer
-  const worker = new Worker(new URL('../sculpted-car-decode.ts', import.meta.url), {
+  const worker = new Worker(new URL('../sculpted-car-worker.ts', import.meta.url), {
     type: 'module',
     name: `sculpted-car-${ask.kind}`,
   })
@@ -61,7 +55,7 @@ async function decodeAsset<Kind extends SculptedDecodeAsk['kind']>(
 export async function fetchAndDecodeVlod(
   asset: ResolvedSculptedTierAsset,
   manifest: SculptedCarManifest,
-): Promise<{ decoded: SculptedVlodDecoded; fetchMs: number; decodeMs: number; url: string }> {
+): Promise<{ decoded: Measured<SculptedVlodDecoded>; fetchMs: number; decodeMs: number; url: string }> {
   const got = await decodeAsset(asset, {
     kind: 'vlod',
     options: {
@@ -80,7 +74,7 @@ export async function fetchAndDecodeTier(
   tierKind: SculptedTierKind,
   optional: boolean,
   understructure = false,
-): Promise<{ decoded: SculptedCarDecoded; fetchMs: number; decodeMs: number; url: string } | null> {
+): Promise<{ decoded: Measured<SculptedCarDecoded>; fetchMs: number; decodeMs: number; url: string } | null> {
   const got = await decodeAsset(tier, {
     kind: 'glb',
     options: {

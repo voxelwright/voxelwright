@@ -324,6 +324,15 @@ try {
       !fireKey('Escape', { ctrlKey: true }) &&
       !fireKey('KeyS', { ctrlKey: false })
 
+    // Reading the selected words lays the page out: an ordinary key never does it (#2590).
+    const readWords = Selection.prototype.toString
+    let wordsRead = 0
+    Selection.prototype.toString = function () { wordsRead++; return readWords.call(this) }
+    for (const code of ['KeyW', 'Space', 'KeyF']) fireKey(code, { ctrlKey: false })
+    fireKey('KeyS', { ctrlKey: true })
+    const keysReadNoWords = wordsRead === 0
+    Selection.prototype.toString = readWords
+
     // Highlighted text keeps Ctrl+C working.
     const span = document.body.appendChild(document.createElement('span'))
     span.textContent = 'copyable chat'
@@ -374,13 +383,14 @@ try {
 
     fireUp('ControlLeft')
     return {
-      blocked, shiftBlocked, preserved, copyAllowed,
+      blocked, shiftBlocked, preserved, copyAllowed, keysReadNoWords,
       unloadBlockedWithCtrl, ctrlClearedAfterUnload, unloadFreeWithoutCtrl,
       textUnblocked, stillUnblocked, modalUnblocked, inputUnblocked,
       ctxBlockedInPlay, ctxAllowedInStill,
     }
   })
   check(ctrlChecks.blocked && ctrlChecks.shiftBlocked, `holding Ctrl in active play blocks browser hotkeys while keeping movement keys held (${JSON.stringify(ctrlChecks)})`)
+  check(ctrlChecks.keysReadNoWords, 'a key of play does not have the page laid out to read selected words')
   check(ctrlChecks.preserved && ctrlChecks.copyAllowed, 'browser zoom, DevTools (Ctrl+Shift+I), F5/F12, Escape, and Ctrl+C on selected text stay allowed')
   check(ctrlChecks.unloadBlockedWithCtrl && ctrlChecks.ctrlClearedAfterUnload && ctrlChecks.unloadFreeWithoutCtrl, 'beforeunload guards Ctrl+W while Ctrl is held in play, clears Ctrl after prompt, and never blocks normal closes')
   check(ctrlChecks.textUnblocked && ctrlChecks.stillUnblocked && ctrlChecks.modalUnblocked && ctrlChecks.inputUnblocked, 'Ctrl hotkeys and beforeunload stay unblocked in text modes, inputs, modals, and still views')

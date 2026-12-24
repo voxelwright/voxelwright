@@ -45,9 +45,9 @@ import {
 import {
   emitGlassShatterShards,
   evaluateVehicleGlassDamage,
-  extractSculptedPaneGeometry,
   syncCockpitWindshieldDamage,
 } from '../page/vehicle-damage-glass.ts'
+import { extractSculptedPaneGeometry } from '../page/sculpted-car-measure.ts'
 import {
   computeSculptedHiddenMask,
   glbMetersToCrashFineCell,
@@ -418,6 +418,7 @@ function makeMockGpu() {
 {
   const checkedModules = [
     'engine/page/sculpted-car-decode.ts',
+    'engine/page/sculpted-car-measure.ts',
     'engine/page/sculpted-car-rig.ts',
     'engine/page/sculpted-car-runtime.ts',
     'engine/page/vehicle-damage-wgsl.ts',
