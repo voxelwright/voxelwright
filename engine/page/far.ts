@@ -716,7 +716,7 @@ fn shadeFar(in: Out) -> vec4f {
       }
     }
     // A tree's crown in a city at night is not black (march.ts LEAF_NIGHT).
-    if (b.whole == 2u) { col += leafNight(rgb, in.n, at) * dark; }
+    if (b.whole == 2u) { col += leafNight(rgb, in.n, at, 1.0) * dark; }
     // A landmark's own light (heroes.rs night, march.ts LANDMARK_LIGHT): its crown, its spire. Its lamps are the city's
     // too: what the windows show, the crown's screen shows, and its own light as much as that leaves on.
     let own = landmarkLight(at, wide);

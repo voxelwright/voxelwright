@@ -6,6 +6,7 @@
 //   node test/people.mjs
 import { readFileSync } from 'node:fs'
 import { shotBuffer, start, still } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.mjs'
 import { residents } from '../page/residents.ts'
 
 /** What a frame may spend on working out and packing everyone in sight, ms on this thread (measured: 0.5 for 120 people). */
@@ -117,7 +118,7 @@ try {
     check(worst.every((far) => far < 0.3), `a foot that is flat on the ground slides under 3 cm while it is down, at a walk, a jog and a run, tall and short (${worst.map((v) => (v * 10).toFixed(1)).join(', ')} cm)`)
   }
 
-  const page = await city('scale=0.5&fire=0')
+  const page = await city('scale=0.5&fire=0', { beforeGoto: (p) => mirrorPage(p.context()) })
   await still(page)
   await page.evaluate(() => {
     const e = globalThis.engine

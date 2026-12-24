@@ -179,6 +179,11 @@ console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
     && /postFx\.record\(frameInput, resultScratch\)/.test(src),
     'the post-overlay stage merges puffs, combat-tools, and froxel-fog into one post-overlays-color pass (#1182, #1495)',
   )
+  // A renderer that prepared nobody still holds the people of the last frame that drew some, and would name them.
+  check(
+    /bodyCount = frameInput\.drawPeople \?[^\n]*selfLit/.test(fxSrc),
+    'the contact shadows leave a body alone only in a frame that draws people (#2498)',
+  )
   check(
     fxSrc.indexOf('smoke.prepare(') > 0 && fxSrc.indexOf('smoke.prepare(') < fxSrc.indexOf('froxel.prepare('),
     "smoke's solid flames write depth before froxel fog looks for depth edges (#1182)",

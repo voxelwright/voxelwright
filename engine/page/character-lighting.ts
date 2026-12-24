@@ -101,44 +101,4 @@ fn cornea(bind: vec3f, n: vec3f, h: vec3f, view: vec3f, visibility: f32, footpri
   return vec3f(mask, mask * smoothstep(-0.025, 0.052, p.y),
     mask * (glint * 0.64 + sun * visibility * 1.9));
 }
-
-// What a pack that names its surfaces (#2498) is made of: the numbers are \`SURFACES\` in character-format.ts.
-fn madeOf(surface: vec4f) -> u32 { return select(0u, u32(surface.y * 255.0 + 0.5), surface.w < 0.5); }
-fn isSkin(made: u32) -> bool { return made == 1u; }
-fn isEye(made: u32) -> bool { return made == 2u || made == 12u; }
-fn isHair(made: u32) -> bool { return made == 3u || made == 13u; }
-/** x: how much of a fibre's sheen it has, y: how much darker water makes it, z: its roughness when wet. */
-fn weaveOf(made: u32) -> vec3f {
-  switch made {
-    case 4u: { return vec3f(0.16, 0.14, 0.24); }  // nylon: water stands on it
-    case 5u, 11u: { return vec3f(0.42, 0.42, 0.52); }  // jersey, laces
-    case 6u: { return vec3f(0.62, 0.38, 0.55); }  // ribbed knit
-    case 7u: { return vec3f(0.55, 0.36, 0.48); }  // cargo twill
-    case 8u, 10u: { return vec3f(0.0, 0.10, 0.22); }  // rubber, leather
-    case 1u: { return vec3f(0.0, 0.05, 0.30); }  // skin
-    case 3u: { return vec3f(0.0, 0.35, 0.40); }  // hair
-    default: { return vec3f(0.0, 0.0, 0.2); }
-  }
-}
-// Light that goes round once more inside a crease keeps the colour of what it is in (Jimenez 2016).
-fn creaseTint(open: f32, albedo: vec3f) -> vec3f {
-  let a = 2.0404 * albedo - 0.3324;
-  let b = -4.7951 * albedo + 0.6417;
-  let c = 2.7552 * albedo + 0.6903;
-  return max(vec3f(open), ((open * a + b) * open + c) * open);
-}
-// A fold's own shadow, which no shadow map is fine enough for: the open cone over it against the sun (Chan 2018).
-fn foldShadow(open: f32, nl: f32) -> f32 { return saturate(nl + 2.0 * open * open - 1.0); }
-// The two bright bands on a head of hair: the first off the scales, white and nearer the tip, the second through the
-// strand and back, in its own colour and nearer the root. \`along\` runs from root to tip.
-fn strandLight(along: vec3f, n: vec3f, h: vec3f, shift: f32) -> vec2f {
-  let one = dot(normalize(along + n * (shift - 0.10)), h);
-  let two = dot(normalize(along + n * (shift + 0.16)), h);
-  return vec2f(pow(max(1.0 - one * one, 0.0), 60.0), pow(max(1.0 - two * two, 0.0), 10.0));
-}
-/** A cut-out's cover, to compare with a dither: as wide as one pixel whatever the size, and no thinner far away. */
-fn cutCover(alpha: f32, cutoff: f32, perPixel: f32, texels: f32) -> f32 {
-  let a = alpha * (1.0 + 0.25 * max(0.0, log2(max(texels, 1e-4))));
-  return saturate((a - cutoff) / max(perPixel, 1e-4) + 0.5);
-}
 `

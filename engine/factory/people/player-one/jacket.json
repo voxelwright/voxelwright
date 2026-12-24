@@ -1,0 +1,19 @@
+{
+ "dir": "~/.village/engine/player-2498/refs/scan",
+ "views": {
+  "front": {
+   "file": "jacket-front.png",
+   "marks": [235, 784],
+   "mid": 512
+  },
+  "side": {
+   "file": "jacket-side.png",
+   "marks": [235, 787]
+  },
+  "back": {
+   "file": "jacket-back.png",
+   "marks": [235, 784],
+   "mid": 512
+  }
+ }
+}
