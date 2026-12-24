@@ -1077,20 +1077,13 @@ impl Ground {
         })
     }
 
-    /// Whether any of a loose piece is the house's own and stands over, under or in a shop's room: neither the room's
-    /// nor rubble.
-    pub(super) fn of_house_over_shop(&self, runs: &[Run]) -> bool {
-        let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
-        for r in runs {
-            low = [low[0].min(r.x0), i32::MIN, low[2].min(r.z)];
-            high = [high[0].max(r.x1), i32::MAX, high[2].max(r.z + 1)];
-        }
-        self.overlaps_walk_in(low, high)
-            && runs.iter().any(|r| !crate::kinds::rubble(r.kind) && self.walk_in_kind([r.x0, r.y, r.z]).is_none())
+    /// Whether any of a loose piece is a house's own: neither a shop's room nor rubble.
+    pub(super) fn of_house(&self, runs: &[Run]) -> bool {
+        runs.iter().any(|r| !crate::kinds::rubble(r.kind) && self.walk_in_kind([r.x0, r.y, r.z]).is_none())
     }
 
-    /// Puts back into `region`, where one sector of it is air, what the house would have there had no shop been opened
-    /// up in it: every other edit since is in it, so what a blast took is gone from both (#2504).
+    /// Makes one sector of `region` what it would be had no shop been opened up there: every other edit is in it, so
+    /// what a blast took is gone (#2504). None of the shop is, for its posts and its awning take load too.
     pub(super) fn close_walk_ins(&mut self, key: [i32; 3], region: &mut Region) {
         let Some(indices) = self.sector_edits.get(&key) else { return };
         if !indices.iter().any(|&i| self.edit_is_walk_in(i as usize)) {
@@ -1099,7 +1092,7 @@ impl Ground {
         let (edits, roles) = (&self.edits, &self.edit_roles);
         let others = indices.iter().filter(|&&i| !matches!(roles[i as usize], EditRole::WalkIn { .. }));
         fill_of(&mut self.scratch, key[0], key[1], key[2], 0, others.map(|&i| &edits[i as usize]));
-        region.fill_air(&self.scratch.cells, key);
+        region.take_cells(Some(&self.scratch.cells), 0, key[0], key[1], key[2]);
     }
 
     pub(crate) fn push_transient(&mut self, edit: Edit, after: Option<usize>, group: u32) {

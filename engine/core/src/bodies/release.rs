@@ -602,7 +602,7 @@ impl Bodies {
         let t2 = std::time::Instant::now();
         #[cfg(test)]
         if std::env::var("TIMES").is_ok() { eprintln!("    release in {size:?}: gathered in {:.0} ms, asked in {:.0} ms, {} pieces", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, pieces.len()) }
-        let (pieces, dust) = self.keep_house_over_shop(pieces, dust, low, size, Some((at, radius)), max_bodies, crush_tag);
+        let (pieces, dust) = self.keep_houses_round_shop(pieces, dust, low, size, Some((at, radius)), max_bodies, crush_tag);
         let made = self.take_release(pieces, dust, Some((at, radius)), max_bodies, ReleaseSource::Support(crush_tag));
         #[cfg(test)]
         {
@@ -817,10 +817,11 @@ impl Bodies {
 
     /// A shop's room is opened up in a house that the rule for what stands was never asked about, and most fail it: any
     /// hit near one, a hand's breadth of brick from an upstairs wall too, let go of the storeys over it (#2504). So what
-    /// is loose of the house over a shop is asked about once more, by a job of its own, as if the room were closed: it
-    /// comes down when the house would without a shop. What is the room's own, or rubble, is let go here.
+    /// is loose of the houses round a shop, the one next door that leans on it too, is asked about once more, by a job of
+    /// its own, as if the room were closed: it comes down when it would without a shop. What is the room's own, or
+    /// rubble, is let go here.
     #[allow(clippy::too_many_arguments)]
-    fn keep_house_over_shop(
+    fn keep_houses_round_shop(
         &mut self,
         mut pieces: Vec<support::Loose>,
         mut dust: Vec<Run>,
@@ -834,20 +835,26 @@ impl Bodies {
             return (pieces, dust);
         }
         let found = pieces.len() + dust.len();
-        pieces.retain(|p| !self.ground.of_house_over_shop(&p.runs));
-        dust.retain(|r| !self.ground.of_house_over_shop(std::slice::from_ref(r)));
+        pieces.retain(|p| !self.ground.of_house(&p.runs));
+        dust.retain(|r| !self.ground.of_house(std::slice::from_ref(r)));
         if pieces.len() + dust.len() < found {
-            let asked_at = self.ground.edit_gen;
-            let merged = if self.tier == Tier::Phone { [64, 96, 64] } else { crate::SETTLE_MERGED };
-            if !self.support_jobs.iter_mut().any(|j| j.try_merge_unstarted(low, size, shove, max_bodies, asked_at, merged, crush_tag, true)) {
-                let mut job = support::SupportJob::new_deferred(low, size, shove, max_bodies, asked_at);
-                job.set_phone(self.tier == Tier::Phone);
-                job.set_crush_tag(crush_tag);
-                job.closed = true;
-                self.support_jobs.push(job);
-            }
+            self.ask_support(low, size, shove, max_bodies, crush_tag, true);
         }
         (pieces, dust)
+    }
+
+    /// Queues a support job, or widens one that waits. `closed` as in `SupportJob`.
+    fn ask_support(&mut self, low: [i32; 3], size: [usize; 3], shove: Option<([i32; 3], i32)>, max_bodies: usize, crush_tag: u32, closed: bool) {
+        let asked_at = self.ground.edit_gen;
+        let merged = if self.tier == Tier::Phone { [64, 96, 64] } else { crate::SETTLE_MERGED };
+        if self.support_jobs.iter_mut().any(|j| j.try_merge_unstarted(low, size, shove, max_bodies, asked_at, merged, crush_tag, closed)) {
+            return;
+        }
+        let mut job = support::SupportJob::new_deferred(low, size, shove, max_bodies, asked_at);
+        job.set_phone(self.tier == Tier::Phone);
+        job.set_crush_tag(crush_tag);
+        job.closed = closed;
+        self.support_jobs.push(job);
     }
 
     /// Revalidates a completed [`support::SupportJob`] against live `Ground` mutations (including
@@ -881,7 +888,7 @@ impl Bodies {
         let (pieces, dust) = if closed || display_only {
             (pieces, dust)
         } else {
-            self.keep_house_over_shop(pieces, dust, jlow, jsize, shove, max_bodies, crush_tag)
+            self.keep_houses_round_shop(pieces, dust, jlow, jsize, shove, max_bodies, crush_tag)
         };
         #[cfg(test)]
         let rev_ms = t_rev.elapsed().as_secs_f64() * 1e3;
@@ -895,6 +902,10 @@ impl Bodies {
                 self.recover_display_cuts(&pieces, &dust);
             } else {
                 self.take_release(pieces, dust, shove, max_bodies, ReleaseSource::Support(crush_tag));
+                if closed {
+                    // What of the shop hung on it was not asked about.
+                    self.ask_support(jlow, jsize, None, max_bodies, crush_tag, false);
+                }
             }
         }
         self.prune_crush_groups();

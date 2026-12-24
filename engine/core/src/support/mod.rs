@@ -131,23 +131,6 @@ impl Region {
             }
         }
     }
-
-    /// Takes from a sector's cells what falls where the box has air.
-    pub(crate) fn fill_air(&mut self, cells: &[Kind], sector: [i32; 3]) {
-        let low = [0, 1, 2].map(|a| self.low[a] - sector[a] * SIDE as i32);
-        let from = low.map(|l| l.max(0));
-        let to = [0, 1, 2].map(|a| (low[a] + self.size[a] as i32).min(SIDE as i32));
-        for y in from[1]..to[1] {
-            for z in from[2]..to[2] {
-                for x in from[0]..to[0] {
-                    let dst = self.at((x - low[0]) as usize, (y - low[1]) as usize, (z - low[2]) as usize);
-                    if self.cells[dst] == 0 {
-                        self.cells[dst] = cells[at(x as usize, y as usize, z as usize)];
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// A piece that fell: the rows of cells it was (in the world's finest cells), how far it dropped, and when.
