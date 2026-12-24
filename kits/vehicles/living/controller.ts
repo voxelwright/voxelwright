@@ -1244,7 +1244,7 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
         frame: [...at.rot] as [number, number, number, number],
         enclosed: cabin?.enclosed ?? false,
         ...(passenger ? { passenger } : {}),
-        ...(cabin?.enclosed ? { cabinHeight: +(cabin.ceilY - cabin.floorY).toFixed(2), cabinHalfW: cabin.halfW } : {}),
+        ...(cabin?.enclosed ? { cabinHeight: +(cabin.ceilY - cabin.floorY).toFixed(2), cabinHalfW: cabin.halfW, cabinFloorOffset: +(cabin.floorY - localSeat[1]).toFixed(2) } : {}),
         ...(steeringGrip ? { steeringGrip } : {}),
       }
     },

@@ -210,6 +210,7 @@ export interface CarEntryAnchors {
   readonly hasDoor: boolean
   readonly cabinHeight: number
   readonly cabinHalfW: number
+  readonly cabinFloorOffset: number
 }
 
 export interface CarEntryTargetPose {
@@ -260,6 +261,7 @@ export interface CarEntryPose {
   readonly enclosed: boolean
   readonly cabinHeight?: number
   readonly cabinHalfW?: number
+  readonly cabinFloorOffset?: number
   readonly seatBlend: number
 }
 
@@ -532,6 +534,7 @@ export function computeCarEntryAnchors(spec: CarEntryVehicleSpec, seat: CarSeat 
 
   const cabinHeight = spec.cabin ? +Math.max(8, spec.cabin.ceilY - spec.cabin.floorY).toFixed(2) : Math.max(9.5, sy * 0.72)
   const cabinHalfW = spec.cabin ? spec.cabin.halfW : Math.max(2.4, Math.min(4.2, wide * 0.22))
+  const cabinFloorOffset = spec.cabin ? +(spec.cabin.floorY - seatLocal[1]).toFixed(2) : 0
 
   return {
     seatLocal,
@@ -549,6 +552,7 @@ export function computeCarEntryAnchors(spec: CarEntryVehicleSpec, seat: CarSeat 
     hasDoor,
     cabinHeight,
     cabinHalfW,
+    cabinFloorOffset,
   }
 }
 
@@ -894,6 +898,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
         enclosed: anc.enclosed,
         cabinHeight: anc.cabinHeight,
         cabinHalfW: anc.cabinHalfW,
+        cabinFloorOffset: anc.cabinFloorOffset,
         seatBlend: 0,
       }
     }
@@ -919,6 +924,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       enclosed: anc.enclosed,
       cabinHeight: anc.cabinHeight,
       cabinHalfW: anc.cabinHalfW,
+      cabinFloorOffset: anc.cabinFloorOffset,
       seatBlend,
     }
   }

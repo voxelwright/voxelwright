@@ -101,7 +101,7 @@ export function carDoorsTold(targetOf: (thing: string) => CarEntryTarget | null,
         Object.assign(person, show); w.dressed = true
         return true
       }
-      if (w.dressed) { w.dressed = false; person.at = at; person.carEntry = undefined; person.cabinHeight = undefined; person.cabinHalfW = undefined }
+      if (w.dressed) { w.dressed = false; person.at = at; person.carEntry = undefined; person.cabinHeight = undefined; person.cabinHalfW = undefined; person.cabinFloorOffset = undefined }
       if (!w.held || w.held >= HELD) {
         w.riding = riding; w.held = 0
         w.foot[0] = at[0]; w.foot[1] = at[1]; w.foot[2] = at[2]; w.yaw = person.yaw

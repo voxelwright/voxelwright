@@ -207,6 +207,7 @@ export interface TrafficDriverCabin {
   readonly localYaw: number
   readonly cabinHeight: number
   readonly cabinHalfW: number
+  readonly cabinFloorOffset?: number
   readonly enclosed: boolean
 }
 

@@ -370,6 +370,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     seated.inCar = r.enclosed
     seated.cabinHeight = r.cabinHeight
     seated.cabinHalfW = r.cabinHalfW
+    seated.cabinFloorOffset = r.cabinFloorOffset
     seated.passenger = r.passenger
     seated.move = { move: r.enclosed ? named.drive : named.sit, t: 10 }
     seated.look = me.carry ? { ...(me.limbs.look ?? {}), carry: me.carry } : me.limbs.look
