@@ -1752,7 +1752,7 @@ mod tests {
         let ha = car.live.as_ref().unwrap().hull.as_ref().unwrap();
         let hb = probe.live.as_ref().unwrap().hull.as_ref().unwrap();
         let mut touches = Vec::new();
-        let overlap = hull::meet(car, ha, probe, hb, &mut touches);
+        let overlap = hull::meet(car, ha, probe, hb, &mut true, &mut touches);
         assert!(overlap.is_none(), "shrunk vehicle hull must not collide in the carved-away nose zone");
     }
 

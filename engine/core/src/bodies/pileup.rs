@@ -644,3 +644,150 @@ fn what_dense_vehicles_and_debris_cost() {
         sp[6] / 480.0,
     );
 }
+
+/// How one car comes out of a hit on another at 55 mph (#2504): how much of its speed along the road it has left a
+/// quarter of a second after, how far it is turned at most in the second and a half after (degrees), and how much of
+/// its forward speed the hardest blow told took. `off` is how far the other's middle is off its line, `ahead` how far
+/// on it stands, `degrees` how far the first is turned towards it, and `wet` how wet the road is.
+fn hit_at_55(ahead: i32, off: f32, degrees: f32, other: f32, wet: f32) -> (f32, f32, f32) {
+    hit_listed(ahead, off, degrees, other, wet, false)
+}
+
+/// The same, with the car that is hit the older of the two if `other_first`, and so the first of the pair.
+fn hit_listed(ahead: i32, off: f32, degrees: f32, other: f32, wet: f32, other_first: bool) -> (f32, f32, f32) {
+    const GOES: f32 = 246.0;
+    let mut bodies = Bodies::new();
+    let low = plain(&mut bodies);
+    bodies.set_env(Some(0.0), wet);
+    let places = [low, [low[0] + ahead, low[1], low[2] + 60]];
+    let mut ids = vec![suv(&mut bodies, places[other_first as usize]), suv(&mut bodies, places[!other_first as usize])];
+    if other_first {
+        ids.swap(0, 1);
+    }
+    let stands = settle(&mut bodies, &ids);
+    let (one, two) = (spot(&bodies, ids[0]), spot(&bodies, ids[1]));
+    assert!(bodies.place(ids[1], [two[0], two[1], one[2] + off], [0.0, 0.0, 0.0, 1.0]));
+    let a = degrees.to_radians();
+    assert!(bodies.place(ids[0], one, [0.0, -(a * 0.5).sin(), 0.0, (a * 0.5).cos()]));
+    speed(&mut bodies, ids[0], [GOES * a.cos(), 0.0, GOES * a.sin()]);
+    speed(&mut bodies, ids[1], [other, 0.0, 0.0]);
+    let (mut struck, mut left, mut turned, mut felt) = (None, 0.0, 0.0f32, 0.0f32);
+    for k in 0..240 {
+        bodies.drive(ids[0], 1.0, 0.0, 0.0, false, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        for s in living::tests::records(&bodies.out, STRUCK).iter().filter(|s| ids.contains(&s[0]) && ids.contains(&s[1])) {
+            struck.get_or_insert(k);
+            felt = felt.max(f32::from_bits(s[5]));
+        }
+        let b = the(&bodies, ids[0]);
+        let front = turn(b.rot, [1.0, 0.0, 0.0]);
+        let Some(when) = struck else { continue };
+        if k <= when + 90 {
+            turned = turned.max((front[2].atan2(front[0]).to_degrees() - degrees).abs());
+        }
+        if k == when + 15 {
+            left = (b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]).sqrt() / GOES;
+        }
+        assert!((b.pos[1] - stands).abs() < 4.0, "{off} off its line, {degrees} degrees: it is thrown {:.1} cells up", b.pos[1] - stands);
+    }
+    assert!(struck.is_some(), "{off} off its line, {degrees} degrees: the two never met");
+    let deep = into(the(&bodies, ids[0]), the(&bodies, ids[1]));
+    assert!(deep < 1.0, "{off} off its line, {degrees} degrees: they end {deep:.1} cells into each other");
+    (left, turned, felt)
+}
+
+/// A car whose corner clips another's slides off it and drives on, and one that hits it square is stopped by it as
+/// hard as ever (#2504). Met as two boxes, end to end, a corner caught by 10 cm cost what a square hit does: 55 mph
+/// fell to 29 where square it fell to 27, and the car was thrown 66 degrees round. Two cars are 22 cells wide, so
+/// 21 off is caught by 10 cm and 20 by 20 cm.
+#[test]
+fn a_clipped_corner_slides_off_and_a_square_hit_does_not() {
+    for side in [1.0f32, -1.0] {
+        for off in [21.0f32, 20.0] {
+            let (left, turned, felt) = hit_at_55(120, off * side, 0.0, 0.0, 0.0);
+            eprintln!("clipped by {} cells on side {side}: {left:.2} left, turned {turned:.0}, felt {felt:.0}", 22.0 - off);
+            assert!(left > 0.75, "clipped by {} cells it has {left:.2} of its speed left", 22.0 - off);
+            assert!(turned < 30.0, "clipped by {} cells it is turned {turned:.0} degrees", 22.0 - off);
+        }
+        // Into the flank of one standing beside its lane.
+        for (off, degrees) in [(41.0f32, 8.0f32), (57.0, 15.0)] {
+            let (left, turned, felt) = hit_at_55(120, off * side, degrees * side, 0.0, 0.0);
+            eprintln!("into its flank at {degrees} degrees on side {side}: {left:.2} left, turned {turned:.0}, felt {felt:.0}");
+            assert!(left > 0.75 && turned < 45.0, "into its flank at {degrees} degrees: {left:.2} of its speed left, turned {turned:.0}");
+        }
+    }
+    // Caught by half a metre it is slowed, not stopped, and still points down the road, on a wet one too. With corners
+    // of 45 cm it was left with half its speed and thrown round.
+    for wet in [0.0f32, 1.0] {
+        for side in [1.0f32, -1.0] {
+            let (left, turned, felt) = hit_at_55(120, 17.0 * side, 0.0, 0.0, wet);
+            eprintln!("clipped by 5 cells on side {side}, wet {wet}: {left:.2} left, turned {turned:.0}, felt {felt:.0}");
+            assert!(left > 0.6 && turned < 45.0, "clipped by 5 cells, wet {wet}: {left:.2} left, turned {turned:.0}");
+        }
+    }
+    // Caught by 40 cm in moving traffic it is slowed, and still pointing down the road.
+    let (left, turned, felt) = hit_at_55(120, 18.0, 0.0, 110.0, 0.0);
+    eprintln!("clipped by 4 cells in traffic: {left:.2} left, turned {turned:.0}, felt {felt:.0}");
+    assert!(left > 0.7 && turned < 20.0, "clipped by 4 cells in traffic: {left:.2} of its speed left, turned {turned:.0}");
+    // A metre's catch turns it no more than it did: met by round corners it was thrown round 46 to 54 degrees.
+    for wet in [0.0f32, 1.0] {
+        let (left, turned, felt) = hit_at_55(120, 38.0, 15.0, 0.0, wet);
+        eprintln!("caught by a metre at 15 degrees, wet {wet}: {left:.2} left, turned {turned:.0}, felt {felt:.0}");
+        assert!(turned < 35.0, "caught by a metre at 15 degrees, wet {wet}: turned {turned:.0}");
+    }
+    // Straight on, by 80 cm to 1.2 m: within 5 degrees of the 61, 53 and 41 it was turned before the corners were round,
+    // whichever of the two is listed first. With round corners taking over once the first blow had slowed it: 76, 68, 49.
+    for (off, was) in [(14.0f32, 61.0f32), (12.0, 53.0), (10.0, 41.0)] {
+        for other_first in [false, true] {
+            let (left, turned, felt) = hit_listed(120, off, 0.0, 0.0, 0.0, other_first);
+            eprintln!("caught by {} cells, the other first {other_first}: {left:.2} left, turned {turned:.0}, felt {felt:.0}", 22.0 - off);
+            assert!(turned < was + 5.0, "caught by {} cells: turned {turned:.0}, {was} before", 22.0 - off);
+            assert!(left > 0.49, "caught by {} cells: {left:.2} of its speed left", 22.0 - off);
+        }
+    }
+    // Square, and half its width off: what it did before the corners were round.
+    for (what, off, most) in [("square", 0.0f32, 0.56), ("half off", 11.0, 0.56)] {
+        let (left, turned, felt) = hit_at_55(120, off, 0.0, 0.0, 0.0);
+        eprintln!("{what}: {left:.2} left, turned {turned:.0}, felt {felt:.0}");
+        assert!(left < most && left > 0.4, "{what}: {left:.2} of its speed left");
+        assert!(felt > 230.0, "{what}: the blow told took {felt:.0} cells a second of the 246 it closed at");
+    }
+}
+
+/// Two cars that first met end to end meet so until they have been apart, and the next hit is a new one (#2504).
+#[test]
+fn a_hit_that_began_end_on_stays_so_until_the_two_are_apart() {
+    for other_first in [false, true] {
+        let mut bodies = Bodies::new();
+        let low = plain(&mut bodies);
+        let places = [low, [low[0] + 120, low[1], low[2] + 60]];
+        let mut ids = vec![suv(&mut bodies, places[other_first as usize]), suv(&mut bodies, places[!other_first as usize])];
+        if other_first {
+            ids.swap(0, 1);
+        }
+        settle(&mut bodies, &ids);
+        let edge = (ids[0].min(ids[1]), ids[0].max(ids[1]));
+        let (one, two) = (spot(&bodies, ids[0]), spot(&bodies, ids[1]));
+        // By a metre, then well apart, then by the other corner and 20 cm.
+        for (off, end_on) in [(12.0f32, true), (-20.0, false)] {
+            assert!(bodies.place(ids[1], [two[0], two[1], one[2] + off], [0.0, 0.0, 0.0, 1.0]));
+            assert!(bodies.place(ids[0], one, [0.0, 0.0, 0.0, 1.0]));
+            for _ in 0..CONTACT_TTL {
+                bodies.advance(STEP);
+            }
+            assert!(!bodies.recent_contacts.contains_key(&edge), "{off} off: they are apart, and still counted as one hit");
+            speed(&mut bodies, ids[0], [246.0, 0.0, 0.0]);
+            let mut touched = 0;
+            for _ in 0..240 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+                if let Some(met) = bodies.recent_contacts.get(&edge) {
+                    touched += 1;
+                    assert_eq!(met.end_on, end_on, "{off} off, {touched} steps into the hit");
+                }
+            }
+            assert!(touched > 0, "{off} off: the two never met");
+        }
+    }
+}

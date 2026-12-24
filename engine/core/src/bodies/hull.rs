@@ -31,6 +31,15 @@ const GRADE: f32 = 0.5;
 /// fall from one look to the next and still be road (cells): a riser of the road and a kerb on it, each one cell.
 const TREAD: f32 = 2.0;
 const KERB: f32 = 2.0;
+/// How round a vehicle's corners are seen from above (cells), and the most of its half width that may be (#2504). The
+/// drawn cars are nearly as round: their paint goes 1 to 9 cm past it, one wide wedge's tail 17 cm, and a square bus or
+/// cable car 11 to 24 cm. With 45 cm two cars that caught by half a metre still met nearly end on.
+const CORNER: f32 = 7.0;
+const CORNER_SHARE: f32 = 0.75;
+/// Two corners that pass this near each other's middle, as a share of the two radii, across the way one comes at the
+/// other faster than so many cells a second, are not a corner's catch but a hit nearly head on: met end to end.
+const HEAD_ON: f32 = 0.45;
+const HEAD_ON_FROM: f32 = 20.0;
 
 pub(super) type CrushPlanes = ([Option<f32>; 3], [Option<f32>; 3]);
 
@@ -326,6 +335,62 @@ impl Boxed {
     }
 }
 
+/// Two vehicles met corner to corner, seen from above (#2504): the way the first is pushed off the second, how far
+/// apart the two round corners are along it (under 0, how far they are into each other), and where between them.
+///
+/// By their boxes alone a car whose corner caught a parked one's by 10 cm met it square, end to end: at 55 mph it was
+/// left with 29, as a head-on hit leaves it, and was thrown 66 degrees round. A real corner is round and slides off.
+///
+/// Nothing unless it is a corner of each that is nearest the other, and they come at each other (`v`, the first's speed
+/// past the second) well off head on (`HEAD_ON`): two cars side by side that overlap by more than about 75 cm are met end
+/// to end as they were, and so is a corner into a flat side. A metre's catch met by round corners threw the car round 50
+/// degrees where end to end it turned 4 to 31, and left it no faster. Nothing either for two that lean, or one over the
+/// other.
+fn corners(a: &Boxed, b: &Boxed, v: V) -> Option<(V, f32, V)> {
+    let up = [0.0, 1.0, 0.0];
+    let d = sub(a.mid, b.mid);
+    let (tall_a, tall_b) = (a.reach(up), b.reach(up));
+    if a.ways[1][1] < 0.9 || b.ways[1][1] < 0.9 || tall_a + tall_b - d[1].abs() <= OVER * 2.0 * tall_a.min(tall_b) {
+        return None;
+    }
+    let round = |x: &Boxed| CORNER.min(CORNER_SHARE * x.half[0].min(x.half[2]));
+    let (ra, rb) = (round(a), round(b));
+    let flat = |v: V| unit([v[0], 0.0, v[2]]);
+    // The corner of `x` (its middle of rounding) nearest `to`, and whether `to` is off both the end and the side there.
+    let nearest = |x: &Boxed, r: f32, to: V| -> (V, bool) {
+        let from = sub(to, x.mid);
+        [0, 2].into_iter().fold((x.mid, true), |(at, off), k| {
+            let way = flat(x.ways[k]);
+            let (along, half) = (dot(from, way), x.half[k] - r);
+            (add(at, scale(way, half.copysign(along))), off && along.abs() > half)
+        })
+    };
+    // Each one's corner nearest the other's: from the middles, then once more from the corner found.
+    let (mut pa, mut pb) = (nearest(a, ra, b.mid).0, nearest(b, rb, a.mid).0);
+    for _ in 0..2 {
+        pa = nearest(a, ra, pb).0;
+        pb = nearest(b, rb, pa).0;
+    }
+    if !nearest(a, ra, pb).1 || !nearest(b, rb, pa).1 {
+        return None;
+    }
+    let gap = [pa[0] - pb[0], 0.0, pa[2] - pb[2]];
+    let far = dot(gap, gap).sqrt();
+    if far < 1e-3 {
+        return None;
+    }
+    let go = (v[0] * v[0] + v[2] * v[2]).sqrt();
+    let aside = (gap[0] * v[2] - gap[2] * v[0]).abs();
+    if go > HEAD_ON_FROM && dot(gap, v) < 0.0 && aside < HEAD_ON * (ra + rb) * go {
+        return None;
+    }
+    let n = scale(gap, 1.0 / far);
+    let sep = far - ra - rb;
+    let high = ((a.mid[1] - tall_a).max(b.mid[1] - tall_b) + (a.mid[1] + tall_a).min(b.mid[1] + tall_b)) * 0.5;
+    let at = add(pb, scale(n, rb + sep * 0.5));
+    Some((n, sep, [at[0], high, at[2]]))
+}
+
 /// The way to push the first of two boxes to part them, and how far they are into each other along it. Nothing if
 /// they are apart. Of the ways the two face, up and down only when they share little of their height (`OVER`), and
 /// never when `flat`:
@@ -395,10 +460,32 @@ fn ahead(a: &Boxed, b: &Boxed, vel: V) -> Option<(V, f32)> {
 
 /// Where two vehicles touch: the points of each that are inside the other's hull, every one pushed the pair's one
 /// way, as `(ra, rb, n, depth)` with the first pushed along `n`. Returns that way and how far to ease them apart.
-pub(super) fn meet(a: &Body, ha: &Hull, b: &Body, hb: &Hull, found: &mut Vec<(V, V, V, f32)>) -> Option<(V, f32)> {
+///
+/// `round` says whether they may touch by a round corner of each (`corners`), and after it whether they did. A pair
+/// that first met end to end may not until it has been apart (`Meeting`): slowed by that blow its corners were round
+/// again, the two went on into each other's boxes untouched, and what had held them straight was gone.
+pub(super) fn meet(
+    a: &Body,
+    ha: &Hull,
+    b: &Body,
+    hb: &Hull,
+    round: &mut bool,
+    found: &mut Vec<(V, V, V, f32)>,
+) -> Option<(V, f32)> {
     // Each point is worked out from its own body's middle, and from the other's by the one difference between the
     // two middles: never by way of a place counted from the origin (#321).
-    let (n, over) = part(&Boxed::of(a, ha, a.pos), &Boxed::of(b, hb, a.pos), false, sub(a.vel, b.vel))?;
+    let (box_a, box_b) = (Boxed::of(a, ha, a.pos), Boxed::of(b, hb, a.pos));
+    let (n, over) = part(&box_a, &box_b, false, sub(a.vel, b.vel))?;
+    let corner = if *round { corners(&box_a, &box_b, sub(a.vel, b.vel)) } else { None };
+    *round = corner.is_some();
+    if let Some((n, sep, at)) = corner {
+        // Not yet touching, for all that their boxes are: `meet_speculative` sees them come.
+        if sep > 0.0 {
+            return None;
+        }
+        found.push((at, sub(at, sub(b.pos, a.pos)), n, 0.0));
+        return Some((n, -sep));
+    }
     let mut deepest = 0.0f32;
     for (one, mine, other, theirs, flip) in [(a, ha, b, hb, false), (b, hb, a, ha, true)] {
         // The one whose point it is leaves the other along `out`.
@@ -458,13 +545,14 @@ pub(super) fn meet(a: &Body, ha: &Hull, b: &Body, hb: &Hull, found: &mut Vec<(V,
 /// Swept speculative contact for two non-overlapping vehicle hulls approaching fast enough to
 /// collide within `h` (#1496). Uses exact 6-axis separating-interval TOI (`[t_enter, t_exit]`) so
 /// fast vehicles approaching head-on or T-boning emit a speculative contact `(ra, rb, n, -sep)`
-/// before penetrating. Returns `Some(toi)` when a speculative contact was emitted.
+/// before penetrating. Returns `Some(toi)` when a speculative contact was emitted. `round` as for `meet`.
 pub(super) fn meet_speculative(
     a: &Body,
     ha: &Hull,
     b: &Body,
     hb: &Hull,
     h: f32,
+    round: &mut bool,
     found: &mut Vec<(V, V, V, f32)>,
 ) -> Option<f32> {
     let v_rel = sub(a.vel, b.vel);
@@ -472,6 +560,24 @@ pub(super) fn meet_speculative(
         return None;
     }
     let (ba, bb) = (Boxed::of(a, ha, a.pos), Boxed::of(b, hb, a.pos));
+    // Corner to corner, where the two are when they touch: looked for again from each place found, as the way changes.
+    // Corners that do not come together in the step are a way the two stay apart, so nothing else of them meets in it.
+    let (mut soon, mut moved) = (0.0f32, Boxed { ..ba });
+    let mut tries = 0;
+    while let Some((n, sep, at)) = if *round { corners(&moved, &bb, v_rel) } else { None } {
+        let closing = -dot(v_rel, n);
+        tries += 1;
+        if tries > 6 || closing <= 1e-3 || soon + sep.max(0.0) / closing > h {
+            return None;
+        }
+        soon += sep.max(0.0) / closing;
+        if sep < 0.05 {
+            found.push((sub(at, scale(v_rel, soon)), sub(at, sub(b.pos, a.pos)), n, -closing * soon));
+            return Some((soon / h).clamp(0.0, 1.0));
+        }
+        moved.mid = add(ba.mid, scale(v_rel, soon));
+    }
+    *round = false;
     let d = sub(ba.mid, bb.mid);
     let mut t_enter = 0.0f32;
     let mut t_exit = h;
@@ -1007,7 +1113,7 @@ mod tests {
         let ha = a.live.as_ref().unwrap().hull.as_ref().unwrap();
         let hb = b.live.as_ref().unwrap().hull.as_ref().unwrap();
         let mut found = Vec::new();
-        let res = meet(a, ha, b, hb, &mut found);
+        let res = meet(a, ha, b, hb, &mut true, &mut found);
         assert!(res.is_some() && !found.is_empty(), "overlapping crushed/T-boned hulls must never return empty contacts");
     }
 
