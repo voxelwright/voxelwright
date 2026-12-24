@@ -104,7 +104,7 @@ export interface VoxelGISky {
 
 /** This frame's scene depth, from which `inject()` finds the cascade voxels worth gather rays. */
 export interface VoxelGIDepthSource {
-  /** Scene depth (reversed-Z `depth32float`, 1 = near, 0 = sky/infinity; active `renderSize` sub-rect). */
+  /** Scene depth (reversed-Z `depth32float` or `r32float`, 1 = near, 0 = sky/infinity; active `renderSize` sub-rect). */
   depth: GPUTextureView
   /** Active rendered pixels `[width, height]` inside `depth`. */
   renderSize: readonly [number, number]
@@ -145,7 +145,7 @@ export interface VoxelGIInjectInput {
 }
 
 export interface VoxelGITraceInput {
-  /** Current frame depth (reversed-Z `depth32float`, 1 = near, 0 = sky/infinity; active `renderSize` sub-rect). */
+  /** Current frame depth (reversed-Z `depth32float` or `r32float`, 1 = near, 0 = sky/infinity; active `renderSize` sub-rect). */
   depth: GPUTextureView
   /** Current frame world-space normal texture (active `renderSize` sub-rect). */
   normal: GPUTextureView
@@ -437,7 +437,7 @@ export async function createVoxelGI(
   const markLayout = device.createBindGroupLayout({
     label: 'gi-demand-mark-layout',
     entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
     ],
@@ -481,7 +481,7 @@ export async function createVoxelGI(
   const traceLayout = device.createBindGroupLayout({
     label: 'gi-trace-layout',
     entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
       { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
@@ -497,7 +497,7 @@ export async function createVoxelGI(
     label: 'gi-svgf-temporal-layout',
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
