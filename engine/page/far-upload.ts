@@ -20,6 +20,7 @@ export interface FaceDevice {
 /**
  * Writes `faces` into a new vertex buffer, `FAR_CHUNK_BYTES` a call, each call in its own `slot`; `done` is called
  * with the buffer from inside the last slot, once every byte is in. A failed slice destroys the buffer and throws.
+ * `into`: a run of a page of many tiles' faces to write instead of a buffer of its own (far-cull.ts), given back on a failure.
  */
 export async function uploadFaces(
   device: FaceDevice,
@@ -27,21 +28,24 @@ export async function uploadFaces(
   faces: Uint8Array<ArrayBuffer>,
   slot: FaceSlot,
   done: (buffer: GPUBuffer) => void,
+  into: { readonly buffer: GPUBuffer; readonly first: number; give(): void } | null = null,
 ): Promise<void> {
   const total = faces.byteLength
-  const buffer = await slot(0, () => device.createBuffer({ label, size: Math.max(20, total), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }))
+  const from = into ? into.first * 20 : 0
+  const buffer = into ? into.buffer : await slot(0, () => device.createBuffer({ label, size: Math.max(20, total), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }))
   try {
     if (total === 0) await slot(0, () => done(buffer))
     for (let at = 0; at < total; at += FAR_CHUNK_BYTES) {
       const length = Math.min(FAR_CHUNK_BYTES, total - at)
       const last = at + length >= total
       await slot(length, () => {
-        device.queue.writeBuffer(buffer, at, faces, at, length)
+        device.queue.writeBuffer(buffer, from + at, faces, at, length)
         if (last) done(buffer)
       })
     }
   } catch (e) {
-    buffer.destroy()
+    if (into) into.give()
+    else buffer.destroy()
     throw e
   }
 }
