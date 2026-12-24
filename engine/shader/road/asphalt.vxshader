@@ -1,8 +1,8 @@
 // Keep diffuse absorption separate from the traced sky and lights.
+// Unified Lagarde porosity wetness (asphalt porosity 0.70, #2648).
 shader asphalt {
   import road_chip from "./relief.vxshader"
   import road_glint from "./relief.vxshader"
-  import grazing_curve from "./curves.vxshader"
 
   input surface {
     albedo: color
@@ -24,10 +24,14 @@ shader asphalt {
     glint = road_glint(height, fleck, low_sun) * invert(wetness) * invert(marking)
   }
   layer pores when (wetness > 0 && marking == 0) {
-    let water = smoothstep(0.03, 0.9, wetness)
-    let loss = (0.34 + 0.12 * rut) * invert(grazing_curve(ndotv, 4.0))
-    albedo = mix(albedo, albedo * invert(saturate(loss)), water)
-    roughness = mix(roughness, min(roughness, 0.32), water)
-    albedo = mix(albedo, albedo * film, oil * water)
+    let damp: unit = smoothstep(0.02, 0.60, wetness)
+    let film_w: unit = smoothstep(0.45, 0.95, wetness)
+    let p_eff: unit = clamp(0.80 * 0.70 * damp + 0.05 * 0.70 * rut * film_w, 0.0, 0.85)
+    let one: color = color(1.0, 1.0, 1.0)
+    albedo = albedo * invert(p_eff) * (one + albedo * p_eff)
+    let damp_blend: unit = saturate(damp * (0.4 + 0.6 * film_w))
+    let damp_target: unit = min(roughness, max(0.30, roughness * 0.45))
+    roughness = mix(roughness, damp_target, damp_blend)
+    albedo = mix(albedo, albedo * film, oil * damp)
   }
 }

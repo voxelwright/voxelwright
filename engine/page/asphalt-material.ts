@@ -40,11 +40,6 @@ fn fn_road_glint(a_height: f32, a_fleck: f32, a_grazing: f32) -> f32 {
   return clamp((fn_road_peak(a_height) * 0.36 + smoothstep(0.86, 1.0, a_fleck) * 0.28) * a_grazing, 0.0, 1.0);
 }
 
-fn fn_road_grazing_curve(a_ndotv: f32, a_power: f32) -> f32 {
-  let l_fresnel: f32 = pow(clamp(1.0 - a_ndotv, 0.0, 1.0), a_power);
-  return clamp(l_fresnel, 0.0, 1.0);
-}
-
 fn asphalt_eval(surf: AsphaltIn, p: AsphaltParams) -> AsphaltOut {
   var out_albedo: vec3f = surf.albedo;
   var out_roughness: f32 = surf.roughness;
@@ -57,11 +52,15 @@ fn asphalt_eval(surf: AsphaltIn, p: AsphaltParams) -> AsphaltOut {
   }
   // layer pores
   if (surf.wetness > 0.0 && surf.marking == 0.0) {
-    let l_water: f32 = smoothstep(0.03, 0.9, surf.wetness);
-    let l_loss: f32 = (0.34 + 0.12 * surf.rut) * (1.0 - fn_road_grazing_curve(surf.ndotv, 4.0));
-    out_albedo = mix(out_albedo, out_albedo * (1.0 - clamp(l_loss, 0.0, 1.0)), l_water);
-    out_roughness = mix(out_roughness, min(out_roughness, 0.32), l_water);
-    out_albedo = mix(out_albedo, out_albedo * surf.film, surf.oil * l_water);
+    let l_damp: f32 = smoothstep(0.02, 0.6, surf.wetness);
+    let l_film_w: f32 = smoothstep(0.45, 0.95, surf.wetness);
+    let l_p_eff: f32 = clamp(0.8 * 0.7 * l_damp + 0.05 * 0.7 * surf.rut * l_film_w, 0.0, 0.85);
+    let l_one: vec3f = vec3f(1.0, 1.0, 1.0);
+    out_albedo = out_albedo * (1.0 - l_p_eff) * (l_one + out_albedo * l_p_eff);
+    let l_damp_blend: f32 = clamp(l_damp * (0.4 + 0.6 * l_film_w), 0.0, 1.0);
+    let l_damp_target: f32 = min(out_roughness, max(0.3, out_roughness * 0.45));
+    out_roughness = mix(out_roughness, l_damp_target, l_damp_blend);
+    out_albedo = mix(out_albedo, out_albedo * surf.film, surf.oil * l_damp);
   }
   return AsphaltOut(out_albedo, out_roughness, out_chip, out_glint);
 }

@@ -18,6 +18,7 @@ import { NEAR, shader } from '../probe/gpu.ts'
 import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { WATER_FACE_WGSL } from './march-shade-wgsl.ts'
 import { VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace/common.ts'
+import { WET_POOL_WGSL } from './march-trace/sky.ts'
 import { NOISE } from './march/wgsl-lib.ts'
 import type { View } from './march.ts'
 import type { CarReflectionQuality } from './perf-mode.ts'
@@ -325,6 +326,7 @@ ${NOISE}
 ${VIS_PACK_WGSL}
 ${VIS_SURF_TAG_WGSL}
 ${ASPHALT_WET_WGSL}
+${WET_POOL_WGSL}
 ${WATER_FACE_WGSL}
 
 @group(0) @binding(0) var<uniform> u: CarReflParams;
@@ -362,17 +364,6 @@ fn crSurfTag(v0: vec4u, v1: vec4f, isGlass: bool) -> f32 {
     return f32(192u + ((u32(v1.z) >> 12u) & 7u));
   }
   return f32(max(visSurfTag(v0, true), 1u));
-}
-
-fn crPuddleCover(p: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
-  let low = noise2(p.xz * 0.023 + u.patPuddle.xy);
-  let mid = noise2(p.xz * 0.071 + u.patPuddle.zw);
-  let lip = noise2(p.xz * 0.37 + u.patRipple.zw);
-  let field = low * 0.68 + mid * 0.32 + (lip - 0.5) * 0.05 + retention;
-  let bias = select(0.0, 0.12, stuff == 6u && (u.srcDims.w & 32u) != 0u);
-  let edge = 0.56 - 0.12 * wet;
-  let depth = smoothstep(edge, edge + 0.022, field - bias);
-  return depth * smoothstep(0.04, 0.26, wet) * select(0.58, 1.0, stuff == 6u || stuff == 7u);
 }
 
 struct CrSurface {
@@ -447,24 +438,33 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
           mirror = clamp(0.28 + 0.58 * fres, 0.22, 0.82);
           effRough = 0.06;
         } else if (u.ambientSky.w < 0.0) {
-          // Simple/fastShade wetness mode (Min preset): smooth uniform wet-road reflection without puddle noise or ripples.
+          // Simple/fastShade wetness mode (Min preset): unified Lagarde damp/film roughness & F0 without puddle noise or ripples.
           let localWet = u.weatherDay.y;
+          let sDamp = fn_wet_damp(localWet);
+          let sFilm = fn_wet_film(localWet);
           wetNight = asphWetStreet(packed, rawStuff, localWet, u.weatherDay.w);
-          effRough = mix(0.22, 0.12, wetNight);
+          effRough = asphWetRough(fn_wet_roughness(0.84, sDamp, sFilm, 0.0, 0.0), wetNight);
           let om = 1.0 - max(dot(-rd, n), 0.0);
           let om2 = om * om;
-          let fres = 0.04 + 0.96 * (om2 * om2 * om);
-          mirror = clamp(localWet * mix(0.32, 0.46, wetNight) * (0.30 + 0.70 * fres), 0.0, 0.75);
+          let f0Wet = fn_wet_f0(0.04, sFilm, select(0.0, 1.0, rawStuff == 12u));
+          let fres = f0Wet + (1.0 - f0Wet) * (om2 * om2 * om);
+          mirror = clamp(sDamp * mix(0.28, 0.42, wetNight) * (0.26 + 0.74 * fres), 0.0, 0.75);
         } else {
           let localWet = u.weatherDay.y;
           let ret = select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z));
-          puddle = crPuddleCover(p, rawStuff, ret, localWet);
-          // Micro-wet + gentle raindrop ripple normal matching evalWetPuddle.
+          let level = (packed >> 16u) & 15u;
+          let scale = 1.0 / f32(1u << min(level, 10u));
+          let pixel = (2.0 * u.eyeTanHalf.w) / max(f32(u.dims.y), 1.0);
+          let wide = 1.0 / (scale * max(hitT, 1.0) * pixel);
+          let pe = wetPoolEval(p, rawStuff, ret, localWet, wide, u.patPuddle, u.patRipple.zw, (u.srcDims.w & 32u) != 0u);
+          puddle = pe.pool;
+          // Micro-wet + gentle raindrop ripple normal matching sky.ts surfaceWet.
           let microWet = (vec2f(noise2(p.xz * 0.23 + u.patWet.xy), noise2(p.zx * 0.29 + u.patWet.zw)) - vec2f(0.5))
-            * (0.018 * localWet * (1.0 - puddle * 0.85));
-          var outN = vec3f(n.x + microWet.x, n.y, n.z + microWet.y);
+            * (0.018 * pe.damp * (1.0 - puddle * 0.85));
+          let outN = vec3f(n.x + microWet.x, n.y, n.z + microWet.y);
+          var ripVec = vec3f(0.0);
           if (u.weatherDay.x > 0.01 && puddle > 0.04 && hitT < 500.0) {
-            let ripFade = (1.0 - smoothstep(250.0, 500.0, hitT)) * puddle * min(u.weatherDay.x, localWet);
+            let ripFade = (1.0 - smoothstep(250.0, 500.0, hitT)) * min(u.weatherDay.x, localWet);
             let r0 = p.xz * 0.25 + u.patRipple.xy;
             let ci0 = vec2i(floor(r0)) & vec2i(2047);
             let cf0 = fract(r0);
@@ -477,15 +477,16 @@ fn crEvalSurface(fpx: vec2u, v0: vec4u, v1: vec4f, sceneZ: f32, rd: vec3f) -> Cr
             let wave0 = sin((dist0 - age0 * 0.42) * 38.0) * exp(-abs(dist0 - age0 * 0.42) * 14.0)
               * (1.0 - age0) * smoothstep(0.0, 0.08, age0) * (1.0 - smoothstep(0.14, 0.32, dist0));
             let ripGrad = (off0 / max(dist0, 1e-4)) * wave0;
-            outN = vec3f(outN.x + ripGrad.x * 0.048 * ripFade, outN.y, outN.z + ripGrad.y * 0.048 * ripFade);
+            ripVec = vec3f(ripGrad.x * 0.048 * ripFade, 0.0, ripGrad.y * 0.048 * ripFade);
           }
-          n = normalize(outN);
+          n = fn_wet_normal(outN, puddle, ripVec);
           wetNight = asphWetStreet(packed, rawStuff, localWet, u.weatherDay.w);
-          effRough = asphWetRough(mix(mix(0.84, 0.24, localWet), 0.045, puddle), wetNight);
+          effRough = asphWetRough(fn_wet_roughness(0.84, pe.damp, pe.film, pe.dampMargin, puddle), wetNight);
           let wetMirror = localWet * (0.24 + 0.72 * puddle) + asphWetMirrorLift(localWet, puddle, wetNight);
           let om = 1.0 - max(dot(-rd, n), 0.0);
           let om2 = om * om;
-          let fres = 0.04 + 0.96 * (om2 * om2 * om);
+          let f0Wet = fn_wet_f0(0.04, pe.film, select(0.0, 1.0, rawStuff == 12u));
+          let fres = f0Wet + (1.0 - f0Wet) * (om2 * om2 * om);
           mirror = clamp(wetMirror * asphWetFace(fres, puddle, wetNight), 0.0, 0.96);
         }
         if (mirror > 0.03) {
@@ -1333,6 +1334,14 @@ struct CompReactOut {
   return CompReactOut(r.color, r.reactive);
 }
 `
+
+/** Compiled WGSL sources exported for offline Naga validation without creating GPU pipelines. */
+export const CAR_REFL_SHADERS = Object.freeze({
+  prep: CAR_REFL_PREP_WGSL,
+  trace: CAR_REFL_TRACE_WGSL,
+  filter: CAR_REFL_FILTER_WGSL,
+  composite: CAR_REFL_COMPOSITE_WGSL,
+})
 
 export interface CarReflectionsInput {
   readonly encoder: GPUCommandEncoder

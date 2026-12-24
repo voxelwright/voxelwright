@@ -2,7 +2,10 @@
 // Pure Node (CPU-only, no GPU required). Run with: node --test engine/test/wetness.mjs
 
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   compileShader,
@@ -19,6 +22,15 @@ import {
   wallRainCover,
   wetNormal,
 } from '../page/material/wetness.ts'
+import { shadeCode } from '../page/march-shade.ts'
+import { reflCode } from '../page/march-trace/refl.ts'
+import { WET_POOL_WGSL } from '../page/march-trace/sky.ts'
+import { CAR_REFL_SHADERS } from '../page/car-reflections.ts'
+import { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText } from '../page/march/wgsl-lib.ts'
+import { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT } from '../page/march/materials.ts'
+import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH } from '../page/march/config.ts'
+import { SUN_AROUND, SUN_SIDE, SUN_TILE } from '../page/sun.ts'
+import { WATER_CAUSTICS_WGSL, waterCausticsBinding } from '../page/water.ts'
 
 const WETNESS_SHADER_URL = new URL('../shader/surface/wetness.vxshader', import.meta.url)
 const WETNESS_SOURCE = readFileSync(WETNESS_SHADER_URL, 'utf8')
@@ -562,4 +574,125 @@ test('CPU TypeScript mirror matches compiled .vxshader IR (WGSL f32 semantics) w
     }
   }
   assert.ok(wallMaxErr < 1e-6, `wallRainCover CPU vs .vxshader IR max error ${wallMaxErr} exceeded 1e-6`)
+})
+
+// ── Slice 4 wiring & Naga WGSL validation (#2648) ────────────────────────────
+
+const NAGA_PATH = [process.env.NAGA, join(homedir(), '.cargo/bin/naga')].find((p) => p && existsSync(p))
+  ?? (spawnSync('naga', ['--version'], { encoding: 'utf8' }).status === 0 ? 'naga' : null)
+
+function validateWithNaga(dir, name, wgsl) {
+  const file = join(dir, `${name}.wgsl`)
+  writeFileSync(file, wgsl)
+  const r = spawnSync(NAGA_PATH, [file], { encoding: 'utf8' })
+  assert.equal(
+    r.status,
+    0,
+    `naga rejected ${name}.wgsl:\n${r.stderr || r.stdout}`,
+  )
+}
+
+test('Slice 4 wiring: fake wet-paving blue tint & legacy ad-hoc wetness overrides removed; WET_POOL_WGSL is single-exit', () => {
+  const finishSrc = readFileSync(new URL('../page/march-shade/finish.ts', import.meta.url), 'utf8')
+  const surfaceSrc = readFileSync(new URL('../page/march-shade/surface.ts', import.meta.url), 'utf8')
+  const skySrc = readFileSync(new URL('../page/march-trace/sky.ts', import.meta.url), 'utf8')
+  const carReflSrc = readFileSync(new URL('../page/car-reflections.ts', import.meta.url), 'utf8')
+
+  // No fake blue wet-paving tint anywhere in finish.ts.
+  assert.doesNotMatch(finishSrc, /vec3f\(0\.58,\s*0\.66,\s*0\.80\)/, 'fake wet-paving blue tint must be deleted')
+  assert.doesNotMatch(finishSrc, /\basphWetAlbedo\(/, 'finish.ts must not call legacy asphWetAlbedo')
+  assert.match(finishSrc, /\bfn_wet_f0\(/, 'finish.ts uses Lagarde dielectric/metal fn_wet_f0')
+
+  // No ad-hoc lean fallback (1 - 0.26 * wet) in surface.ts; uses Lagarde helpers.
+  assert.doesNotMatch(surfaceSrc, /1\.0\s*-\s*0\.26\s*\*\s*result\.wet/, 'surface.ts must not use legacy 0.26 lean wet fallback')
+  assert.match(surfaceSrc, /\bfn_wet_albedo\(/, 'surface.ts applies Lagarde fn_wet_albedo')
+  assert.match(surfaceSrc, /\bfn_wet_roughness\(/, 'surface.ts applies Lagarde fn_wet_roughness')
+  assert.match(surfaceSrc, /\bwetPorosity\(/, 'surface.ts maps material classes via wetPorosity')
+
+  // Car reflections share WET_POOL_WGSL and wetPoolEval with sky.ts (no duplicate crPuddleCover).
+  assert.match(carReflSrc, /\bWET_POOL_WGSL\b/)
+  assert.match(carReflSrc, /\bwetPoolEval\(/)
+  assert.match(carReflSrc, /\bfn_wet_roughness\(/)
+  assert.match(carReflSrc, /\bfn_wet_f0\(/)
+  assert.match(carReflSrc, /\bfn_wet_normal\(/)
+  assert.doesNotMatch(carReflSrc, /\bfn\s+crPuddleCover\b/)
+
+  // Every helper in WET_POOL_WGSL (including SURFACE_WETNESS_WGSL) and surfaceWet is strictly single-exit (Metal AGX rule).
+  const poolFns = [...WET_POOL_WGSL.matchAll(/fn\s+(\w+)\([\s\S]*?\n\}/g)]
+  assert.ok(poolFns.length >= 14, `expected >= 14 helpers in WET_POOL_WGSL, got ${poolFns.length}`)
+  for (const m of poolFns) {
+    const returns = m[0].match(/\breturn\b/g) ?? []
+    assert.equal(returns.length, 1, `WET_POOL_WGSL helper ${m[1]} must be single-exit`)
+  }
+  const surfWetBlock = skySrc.match(/fn\s+surfaceWet\([\s\S]*?\n\}/)?.[0]
+  assert.ok(surfWetBlock, 'surfaceWet found in sky.ts')
+  assert.equal((surfWetBlock.match(/\breturn\b/g) ?? []).length, 1, 'surfaceWet must be single-exit')
+})
+
+test('Naga validates march-shade (surveyedWalls=true/false, FAST_SHADE/USE_LAYERED_ASPHALT), march-refl, and car-reflections WGSL', (t) => {
+  if (!NAGA_PATH) {
+    t.skip('naga binary not installed')
+    return
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'vw-wetness-naga-'))
+  try {
+    const makeShadeDeps = (useF16) => ({
+      GLOBALS,
+      SCREEN,
+      LIGHT: lightWgsl(useF16),
+      GLASS,
+      PAINT: PAINT + AUTOTILE,
+      AIR,
+      NOISE,
+      NIGHT_WALL,
+      LANDMARK_LIGHT,
+      LEAF_NIGHT,
+      FOG,
+      sunlitText,
+      PANE_LIGHT,
+      LIT_LETTERS,
+      EDITS,
+      TRIES,
+      THROUGH,
+      SUN_AROUND,
+      SUN_SIDE,
+      SUN_TILE,
+      WATER_CAUSTICS_WGSL,
+      WATER_CAUSTICS_BINDING: waterCausticsBinding(3, 8),
+    })
+    const makeReflDeps = () => ({
+      GLOBALS,
+      LIGHT: lightWgsl(false),
+      GLASS,
+      AIR,
+      NOISE,
+      LANDMARK_LIGHT,
+      sunlitText,
+      PANE_LIGHT,
+      LIT_LETTERS,
+      EDITS,
+      TRIES,
+    })
+
+    for (const surveyedWalls of [true, false]) {
+      const world = { stride: 512, options: { grid: [8, 4, 8], fine: 0, bricks: false, fineSun: false, surveyedWalls } }
+      const baseShade = shadeCode(world, makeShadeDeps(false), false, false, true)
+      for (const fastShade of [false, true]) {
+        for (const layeredAsphalt of [true, false]) {
+          const specialized = baseShade
+            .replace('override FAST_SHADE: bool = false;', `const FAST_SHADE: bool = ${fastShade};`)
+            .replace('override USE_LAYERED_ASPHALT: bool = true;', `const USE_LAYERED_ASPHALT: bool = ${layeredAsphalt};`)
+          validateWithNaga(dir, `march-shade-sw${Number(surveyedWalls)}-fs${Number(fastShade)}-la${Number(layeredAsphalt)}`, specialized)
+        }
+      }
+      const reflWgsl = reflCode(world, makeReflDeps(), false)
+      validateWithNaga(dir, `march-refl-sw${Number(surveyedWalls)}`, reflWgsl)
+    }
+
+    for (const [stage, wgsl] of Object.entries(CAR_REFL_SHADERS)) {
+      validateWithNaga(dir, `car-refl-${stage}`, wgsl)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
