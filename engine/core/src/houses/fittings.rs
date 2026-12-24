@@ -1,0 +1,366 @@
+//! What a builder of about 1908 had from the mill and the foundry: windows, doors, bays, cornices, shop fronts, stairs.
+//! Each stands in a frame whose `o = 0` is the wall's face and whose low `o` is the street.
+
+use super::build::Builder;
+use super::*;
+use crate::kinds::*;
+
+/// A wall that carries: 20 cm. One between rooms: 12.5 cm, the least that holds water at any turn (see `Builder::wall`).
+pub const WALL: i16 = 8;
+pub const PARTITION: i16 = 5;
+/// A floor, its joists and the ceiling under it.
+pub const SLAB: i16 = 12;
+
+/// Clear plate glass with a room behind it (`display.rs`' own kind).
+pub const PANE: Kind = kind(GLASS, 248) | 128;
+/// What a window is from afar, where the room behind it is not drawn.
+pub const DARK: Kind = kind(PLASTER, grey(13));
+
+/// The colours a house is painted in.
+#[derive(Clone, Copy, Debug)]
+pub struct Paint {
+    pub body: Kind,
+    pub base: Kind,
+    pub trim: Kind,
+    pub shade: Kind,
+    pub accent: Kind,
+    pub sash: Kind,
+    pub shop: Kind,
+    pub shop_light: Kind,
+    pub gold: Kind,
+    pub door: Kind,
+    pub roof: Kind,
+    pub iron: Kind,
+    pub room: [Kind; 4],
+    pub floor: Kind,
+    pub cloth: [Kind; 2],
+}
+
+const MID: u8 = 0b110;
+
+/// A sash window `w` wide and `h` high in its casing, its sill at y = 0. `dress` hangs what is seen in it.
+pub fn window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: u8) -> u16 {
+    let p = *p;
+    b.part(format!("window {w} {h} {dress} {} {}", p.trim, p.sash), |b| {
+        let s = w / 2;
+        let half = h / 2;
+        b.put(Solid::new(0, [-s, s], [0, h], [-6, WALL + 1]).fine());
+        // The casing: two boards, a frieze and its cap, a sill on ears, an apron.
+        for x in [-s - 5, s] {
+            b.put(Solid::new(p.trim, [x, x + 5], [0, h], [-2, 2]).fine().seen(ALL));
+            b.put(Solid::new(p.trim, [x + 1, x + 4], [2, h - 1], [-3, -2]).fine().seen(NEAREST));
+            b.put(Solid::new(p.trim, [x + 1, x + 4], [-10, -4], [-4, 0]).fine().seen(NEAREST));
+        }
+        b.put(Solid::new(p.trim, [-s - 6, s + 6], [h, h + 7], [-3, 2]).fine());
+        b.put(Solid::new(p.shade, [-s - 3, s + 3], [h + 2, h + 5], [-4, -3]).fine().seen(NEAREST));
+        b.put(Solid::new(p.trim, [-s - 8, s + 8], [h + 7, h + 10], [-6, 1]).fine());
+        b.put(Solid::new(p.trim, [-s - 7, s + 7], [-4, 0], [-6, 4]).fine());
+        b.put(Solid::new(p.trim, [-s - 4, s + 4], [-9, -4], [-2, 0]).fine().seen(NEAREST));
+        // The frame, then the upper sash before the lower one.
+        for x in [-s, s - 2] {
+            b.put(Solid::new(p.trim, [x, x + 2], [0, h], [0, WALL]).fine().seen(NEAREST));
+        }
+        b.put(Solid::new(p.trim, [-s, s], [h - 2, h], [0, WALL]).fine().seen(NEAREST));
+        b.put(Solid::new(p.trim, [-s - 1, s + 1], [0, 1], [2, WALL + 3]).fine().seen(NEAREST));
+        for (from, to, o) in [(half, h - 2, 2), (1, half + 2, 4)] {
+            b.put(Solid::new(p.sash, [-s + 2, s - 2], [from, to], [o, o + 2]).fine().seen(NEAREST));
+            b.put(Solid::new(0, [-s + 5, s - 5], [from + 3, to - 3], [o, o + 2]).fine().seen(NEAREST));
+            b.put(Solid::new(PANE, [-s + 5, s - 5], [from + 3, to - 3], [o + 1, o + 2]).fine().seen(NEAREST));
+        }
+        // From further off: a sash of one depth, two of its cells thick.
+        b.put(Solid::new(p.sash, [-s, s], [0, h], [2, 6]).fine().seen(MID));
+        for (from, to) in [(half + 2, h - 5), (5, half - 2)] {
+            b.put(Solid::new(0, [-s + 4, s - 4], [from, to], [2, 6]).fine().seen(0b10));
+            b.put(Solid::new(PANE, [-s + 4, s - 4], [from, to], [3, 6]).fine().seen(0b10));
+            b.put(Solid::new(DARK, [-s + 4, s - 4], [from, to], [2, 6]).fine().seen(0b100));
+        }
+        b.put(Solid::new(DARK, [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
+        dressing(b, &p, s, h, dress);
+    })
+}
+
+/// What hangs and stands in a window.
+fn dressing(b: &mut Builder, p: &Paint, s: i16, h: i16, dress: u8) {
+    let cloth = p.cloth[usize::from(dress & 1)];
+    match dress >> 1 & 3 {
+        // A blind, drawn part of the way, with its cord.
+        0 => {
+            let low = h - 12 - i16::from(dress >> 3 & 3) * 9;
+            b.put(Solid::new(p.cloth[0], [-s + 2, s - 2], [low, h - 2], [WALL, WALL + 1]).fine().seen(NEAREST));
+            b.put(Solid::new(p.shade, [-s + 2, s - 2], [low - 1, low], [WALL - 1, WALL + 1]).fine().seen(NEAREST));
+        }
+        // Curtains to each side, in folds.
+        1 | 2 => {
+            for (x, step) in [(-s - 2, 3), (s - 10, 3)] {
+                b.put(Solid::new(cloth, [x, x + 12], [2, h + 4], [WALL + 2, WALL + 3]).fine().seen(NEAREST));
+                b.put(Solid::new(cloth, [x, x + 1], [2, h + 4], [WALL + 1, WALL + 4]).fine().seen(NEAREST).row(4, step, 0));
+            }
+            b.put(Solid::new(p.sash, [-s - 4, s + 4], [h + 4, h + 6], [WALL + 2, WALL + 4]).fine().seen(NEAREST));
+        }
+        _ => {}
+    }
+    if dress & 1 != 0 {
+        // A plant on the sill inside.
+        let green = kind(LEAVES, colour(7, 5));
+        b.put(Solid::new(kind(BRICK, colour(1, 5)), [-4, 4], [1, 8], [WALL, WALL + 8]).form(ROUND, 0, 0).fine().seen(NEAREST));
+        for (x, y, z, r) in [(-7, 8, 0, 6), (1, 9, 2, 7), (-3, 14, 1, 6)] {
+            b.put(Solid::new(green, [x, x + r], [y, y + r], [WALL + z, WALL + z + r]).form(ROUND, 0, 60).fine().seen(NEAREST));
+        }
+    }
+}
+
+/// A raised and fielded panel, its middle at a = 0 and its foot at y = 0.
+pub fn panel(b: &mut Builder, frame: Kind, field: Kind, w: i16, h: i16) -> u16 {
+    b.part(format!("panel {frame} {field} {w} {h}"), |b| {
+        let s = w / 2;
+        b.put(Solid::new(frame, [-s, s], [0, h], [-2, 1]).fine().seen(0b11));
+        b.put(Solid::new(field, [-s + 3, s - 3], [3, h - 3], [-1, 1]).fine().seen(0b11));
+        b.put(Solid::new(0, [-s + 3, s - 3], [3, h - 3], [-2, -1]).fine().seen(0b11));
+        if w > 16 && h > 14 {
+            b.put(Solid::new(field, [-s + 5, s - 5], [5, h - 5], [-2, -1]).fine().seen(NEAREST));
+        }
+    })
+}
+
+/// One slanted bay window on the wall at o = 0, through some floors: `w` wide at the wall, `out` deep. `floors` are the
+/// heights of its floors, the last the height its walls end at.
+pub struct Bay {
+    pub w: i16,
+    pub out: i16,
+}
+
+impl Bay {
+    /// The box of a band round it, `e` further out than its walls.
+    fn band(&self, kind: Kind, y: [i16; 2], e: i16) -> Solid {
+        let wide = self.w / 2 + (f32::from(e) * std::f32::consts::SQRT_2).round() as i16;
+        Solid::new(kind, [-wide, wide], y, [-self.out - e, 4]).form(CANT, self.out + e, 0)
+    }
+
+    fn cheek(&self) -> i16 {
+        (f32::from(self.out) * std::f32::consts::SQRT_2) as i16
+    }
+
+    pub fn build(&self, b: &mut Builder, p: &Paint, floors: &[i16], sill: i16, high: i16, dress: impl Fn(usize, usize) -> u8) {
+        let (s, flat) = (self.w / 2, self.w / 2 - self.out);
+        let [Some(&first), Some(&last)] = [floors.first(), floors.last()] else { return };
+        // Seen from afar it is solid.
+        b.put(self.band(p.trim, [first - SLAB, last], 0).seen(FAR));
+        // The corbel it stands on, drawn in to the wall in a curve.
+        for (i, e) in [-4, -10, -18, -27].into_iter().enumerate() {
+            let y = first - SLAB - 4 * (i as i16 + 1);
+            b.put(self.band(if i == 0 { p.trim } else { p.shade }, [y, y + 4], e).fine().seen(0b111));
+        }
+        for (n, pair) in floors.windows(2).enumerate() {
+            let [low, top] = [pair[0], pair[1]];
+            let ceiling = top - SLAB;
+            b.put(self.band(p.trim, [low - SLAB, low], 0).seen(NEAR));
+            // The room runs out into it.
+            b.cut([-s + 10, s - 10], [low, ceiling], [-2, WALL + 1]);
+            b.wall(p.trim, [-flat, flat], [low, ceiling], [-self.out, -self.out + WALL], NEAR, 3);
+            let mid = f32::from(s + flat) * 0.5;
+            let half = self.cheek() / 2;
+            for (a, turn) in [(-mid, 7), (mid, 1)] {
+                b.at(a, 0.0, -f32::from(self.out) * 0.5, turn, |b| b.wall(p.trim, [-half, half], [low, ceiling], [0, WALL], NEAR, 3));
+            }
+            let (wide, narrow) = ((flat * 2 - 14).min(40), (self.cheek() - 22).min(30));
+            let front = window(b, p, wide, high, dress(n, 0));
+            b.stand(front, 0.0, f32::from(low + sill), -f32::from(self.out), 0, false);
+            let apron = panel(b, p.trim, p.accent, wide, sill - 13);
+            b.stand(apron, 0.0, f32::from(low + 3), -f32::from(self.out), 0, false);
+            for (i, (a, turn)) in [(-mid, 7), (mid, 1)].into_iter().enumerate() {
+                let side = window(b, p, narrow, high, dress(n, 1 + i));
+                b.stand(side, a, f32::from(low + sill), -f32::from(self.out) * 0.5, turn, false);
+                let apron = panel(b, p.trim, p.accent, narrow, sill - 13);
+                b.stand(apron, a, f32::from(low + 3), -f32::from(self.out) * 0.5, turn, false);
+            }
+            // The belt at each floor: a fascia, and a moulding over it.
+            b.put(self.band(p.trim, [low - 8, low + 1], 2).fine());
+            b.put(self.band(p.trim, [low - 1, low + 2], 5).fine().seen(0b111));
+            b.put(self.band(p.shade, [low - 5, low - 3], 3).fine().seen(NEAREST));
+        }
+    }
+
+    /// The main cornice, carried round it: see `cornice`.
+    pub fn cornice(&self, b: &mut Builder, p: &Paint, top: i16) {
+        for (kind, y, e, levels) in profile(p) {
+            b.put(self.band(kind, [top + y[0], top + y[1]], e).fine().seen(levels));
+        }
+        let flat = self.w / 2 - self.out;
+        let bracket = bracket(b, p);
+        for a in [-flat + 4, 0, flat - 4] {
+            b.stand(bracket, f32::from(a), f32::from(top), -f32::from(self.out), 0, false);
+        }
+        let mid = f32::from(self.w / 2 + flat) * 0.5;
+        for (a, turn) in [(-mid, 7), (mid, 1)] {
+            b.stand(bracket, a, f32::from(top), -f32::from(self.out) * 0.5, turn, false);
+        }
+    }
+}
+
+/// The main cornice's bands, from its foot up: kind, heights from its top, how far out, and in which cell sizes.
+pub fn profile(p: &Paint) -> [(Kind, [i16; 2], i16, u8); 8] {
+    [
+        (p.trim, [-46, -42], 4, ALL),
+        (p.trim, [-42, -20], 1, ALL),
+        (p.accent, [-39, -24], 2, 0b11),
+        (p.trim, [-20, -17], 5, 0b11),
+        (p.shade, [-17, -15], 8, 0b11),
+        (p.trim, [-15, -8], 20, ALL),
+        (p.trim, [-8, -4], 23, 0b111),
+        (p.trim, [-4, 0], 26, ALL),
+    ]
+}
+
+/// A scroll bracket under the main cornice, hung from the top at y = 0.
+pub fn bracket(b: &mut Builder, p: &Paint) -> u16 {
+    let p = *p;
+    b.part(format!("bracket {}", p.trim), |b| {
+        b.put(Solid::new(p.trim, [-3, 3], [-22, -15], [-18, 0]).fine().seen(0b111));
+        b.put(Solid::new(p.trim, [-3, 3], [-30, -22], [-11, 0]).fine().seen(0b111));
+        b.put(Solid::new(p.trim, [-3, 3], [-38, -30], [-6, 0]).fine().seen(0b11));
+        b.put(Solid::new(p.shade, [-1, 1], [-36, -17], [-19, 0]).fine().seen(NEAREST));
+        b.put(Solid::new(p.trim, [-4, 4], [-17, -15], [-19, 0]).fine().seen(NEAREST));
+    })
+}
+
+/// The main cornice along the wall at o = 0 from `a[0]` to `a[1]`, its top at `top`.
+pub fn cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
+    for (kind, y, e, levels) in profile(p) {
+        b.put(Solid::new(kind, a, [top + y[0], top + y[1]], [-e, 4]).fine().seen(levels));
+    }
+    // Dentils, then a bracket every 60 cm.
+    let long = a[1] - a[0];
+    b.put(Solid::new(p.trim, [a[0], a[0] + 4], [top - 20, top - 15], [-8, 0]).fine().seen(NEAREST).row(long / 8, 8, 0));
+    let bracket = bracket(b, p);
+    let n = (long / 30).max(1);
+    for i in 0..n {
+        b.stand(bracket, f32::from(a[0]) + (f32::from(i) + 0.5) * f32::from(long) / f32::from(n), f32::from(top), 0.0, 0, false);
+    }
+}
+
+/// The cornice over a shop front: lower, with a board for its name.
+pub fn shop_cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16, board: i16) {
+    let bands = [
+        (p.shop_light, [-board - 14, -board - 10], 4, ALL),
+        (p.shop, [-board - 10, -10], 1, ALL),
+        (p.shop_light, [-10, -7], 6, 0b11),
+        (p.shop_light, [-7, -2], 12, ALL),
+        (p.shop_light, [-2, 0], 15, 0b111),
+    ];
+    for (kind, y, e, levels) in bands {
+        b.put(Solid::new(kind, a, [top + y[0], top + y[1]], [-e, 4]).fine().seen(levels));
+    }
+    b.put(Solid::new(p.shop_light, [a[0], a[0] + 3], [top - 11, top - 7], [-9, 0]).fine().seen(NEAREST).row((a[1] - a[0]) / 7, 7, 0));
+}
+
+/// A shop window in the wall at o = 0, `w` wide between its posts: the bulkhead down to `foot`, the plate from `sill` to
+/// `bar`, and small lights over that up to `head`.
+pub fn shop_window(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, bar: i16, head: i16) -> u16 {
+    let p = *p;
+    b.part(format!("shop window {w} {foot} {sill} {bar} {head}"), |b| {
+        let s = w / 2;
+        b.put(Solid::new(p.shop, [-s, s], [foot, sill], [0, WALL]).fine());
+        b.put(Solid::new(0, [-s, s], [sill, head], [-8, WALL + 1]).fine());
+        // Panels in the bulkhead.
+        let n = (w / 30).max(1);
+        let each = w / n;
+        let low = (sill - 26).max(foot + 2);
+        b.put(Solid::new(p.shop_light, [-s + 3, -s + each - 3], [low, sill - 5], [-2, 0]).fine().seen(0b11).row(n, each, 0));
+        b.put(Solid::new(p.shop, [-s + 6, -s + each - 6], [low + 3, sill - 8], [-2, 0]).fine().seen(0b11).row(n, each, 0));
+        b.put(Solid::new(p.shop_light, [-s, s], [sill - 3, sill], [-5, WALL]).fine());
+        // The plate in its bronze bead.
+        for (from, to) in [(sill, bar), (bar + 4, head)] {
+            b.put(Solid::new(p.shop, [-s, s], [from, to], [2, 6]).fine().seen(NEAREST));
+            b.put(Solid::new(0, [-s + 2, s - 2], [from + 2, to - 2], [2, 6]).fine().seen(NEAREST));
+            b.put(Solid::new(PANE, [-s + 2, s - 2], [from + 2, to - 2], [4, 5]).fine().seen(NEAREST));
+            b.put(Solid::new(p.shop, [-s, s], [from, to], [2, 6]).fine().seen(0b10));
+            b.put(Solid::new(PANE, [-s + 4, s - 4], [from + 2, to - 2], [2, 6]).fine().seen(0b10));
+            b.put(Solid::new(DARK, [-s + 4, s - 4], [from + 2, to - 2], [2, WALL + 24]).fine().seen(FAR));
+        }
+        b.put(Solid::new(p.shop_light, [-s, s], [bar, bar + 4], [-2, 7]).fine());
+        let lights = (w - 4) / 13;
+        let step = (w - 4) / lights;
+        b.put(Solid::new(p.shop, [-s + 1 + step, -s + 2 + step], [bar + 4, head], [3, 6]).fine().seen(NEAREST).row(lights - 1, step, 0));
+        let mid = (bar + 4 + head) / 2;
+        b.put(Solid::new(p.shop, [-s + 2, s - 2], [mid, mid + 1], [3, 6]).fine().seen(NEAREST));
+    })
+}
+
+/// The post between two shop windows, from `foot` to `head`.
+pub fn post(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, head: i16) -> u16 {
+    let p = *p;
+    b.part(format!("post {w} {foot} {sill} {head}"), |b| {
+        let s = w / 2;
+        b.put(Solid::new(p.shop, [-s, s], [foot, head], [-3, WALL]).fine());
+        b.put(Solid::new(p.shop_light, [-s - 1, s + 1], [sill - 6, sill + 1], [-5, 0]).fine().seen(0b11));
+        b.put(Solid::new(p.shop_light, [-s - 1, s + 1], [head - 9, head], [-6, 0]).fine());
+        b.put(Solid::new(p.shop_light, [-s - 1, s + 1], [head - 14, head - 12], [-5, 0]).fine().seen(NEAREST));
+        b.put(Solid::new(p.shop_light, [-s + 2, -s + 3], [sill + 5, head - 17], [-4, -3]).fine().seen(NEAREST).row((w - 4) / 3 + 1, 3, 0));
+        b.put(Solid::new(p.gold, [-2, 2], [head - 7, head - 3], [-7, -6]).fine().seen(NEAREST));
+    })
+}
+
+/// A striped awning on the wall, `w` wide, hung at y = 0 and `out` deep.
+pub fn awning(b: &mut Builder, w: i16, out: i16, drop: i16, cloth: [Kind; 2], iron: Kind) -> u16 {
+    b.part(format!("awning {w} {out} {drop} {cloth:?}"), |b| {
+        let s = w / 2;
+        let n = (w / 9).max(2);
+        let each = w / n;
+        for (levels, thick) in [(NEAREST, 1), (0b110, 4)] {
+            for (i, kind) in cloth.into_iter().enumerate() {
+                let x = -s + i as i16 * each;
+                let count = (n + 1 - i as i16) / 2;
+                b.put(Solid::new(kind, [x, x + each], [-drop - thick, -drop], [-out, 0]).form(SLOPE_O, drop, thick).fine().seen(levels).row(count, each * 2, 0));
+                // The valance, cut in scallops.
+                b.put(Solid::new(kind, [x, x + each], [-drop - 7, -drop], [-out, -out + thick]).fine().seen(levels).row(count, each * 2, 0));
+                b.put(Solid::new(kind, [x + 2, x + each - 2], [-drop - 9, -drop - 7], [-out, -out + thick]).fine().seen(levels & 1).row(count, each * 2, 0));
+            }
+        }
+        for x in [-s, s - 1] {
+            b.put(Solid::new(iron, [x, x + 1], [-drop - 1, -drop], [-out, 0]).fine().seen(NEAREST));
+        }
+    })
+}
+
+/// A panelled door `w` wide and `h` high in the wall at o = 0, with glass in its upper half and a light over it.
+pub fn street_door(b: &mut Builder, p: &Paint, w: i16, h: i16, leaves: i16) -> u16 {
+    let p = *p;
+    b.part(format!("street door {w} {h} {leaves} {}", p.door), |b| {
+        let s = w / 2;
+        b.put(Solid::new(0, [-s, s], [0, h + 18], [-6, WALL + 1]).fine());
+        for x in [-s, s - 3] {
+            b.put(Solid::new(p.shop, [x, x + 3], [0, h + 18], [0, WALL]).fine());
+        }
+        b.put(Solid::new(p.shop, [-s, s], [h, h + 3], [0, WALL]).fine());
+        b.put(Solid::new(p.shop, [-s, s], [h + 15, h + 18], [0, WALL]).fine());
+        b.put(Solid::new(PANE, [-s + 3, s - 3], [h + 3, h + 15], [3, 5]).fine().seen(NEAR));
+        b.put(Solid::new(DARK, [-s + 3, s - 3], [0, h + 15], [3, WALL + 24]).fine().seen(FAR));
+        let leaf = (w - 6) / leaves;
+        for i in 0..leaves {
+            let x = -s + 3 + i * leaf;
+            b.put(Solid::new(p.door, [x, x + leaf], [0, h], [3, 6]).fine());
+            b.put(Solid::new(0, [x + 5, x + leaf - 5], [32, h - 6], [3, 6]).fine().seen(NEAR));
+            b.put(Solid::new(PANE, [x + 5, x + leaf - 5], [32, h - 6], [4, 5]).fine().seen(NEAREST));
+            b.put(Solid::new(PANE, [x + 5, x + leaf - 5], [32, h - 6], [3, 6]).fine().seen(0b10));
+            b.put(Solid::new(p.shop_light, [x + 5, x + leaf - 5], [6, 24], [2, 3]).fine().seen(NEAREST));
+            b.put(Solid::new(p.door, [x + 7, x + leaf - 7], [8, 22], [2, 3]).fine().seen(NEAREST));
+            // A brass kick plate and a pull.
+            b.put(Solid::new(p.gold, [x + 2, x + leaf - 2], [1, 5], [2, 3]).fine().seen(NEAREST));
+            let pull = if leaves > 1 && i == 0 { x + leaf - 4 } else { x + 2 };
+            b.put(Solid::new(p.gold, [pull, pull + 2], [36, 50], [1, 2]).fine().seen(NEAREST));
+            b.put(Solid::new(p.gold, [pull, pull + 2], [36, 38], [1, 3]).fine().seen(NEAREST).row(2, 1, 12));
+        }
+    })
+}
+
+/// A flight of `n` steps climbing with `o`, `w` wide, from (0, 0, 0): each `rise` high and `run` deep.
+pub fn flight(b: &mut Builder, tread: Kind, riser: Kind, w: i16, n: i16, rise: i16, run: i16) -> u16 {
+    b.part(format!("flight {tread} {w} {n} {rise} {run}"), |b| {
+        // Told step by step: a row only runs along `a`.
+        for i in 0..n {
+            let (y, o) = (i * rise, i * run);
+            b.put(Solid::new(riser, [0, w], [(y - 16).max(0), y + rise - 1], [o, o + run]).fine().seen(NEAR));
+            b.put(Solid::new(tread, [0, w], [y + rise - 1, y + rise], [o - 1, o + run]).fine().seen(NEAR));
+        }
+    })
+}

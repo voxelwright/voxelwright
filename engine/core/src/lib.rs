@@ -49,6 +49,7 @@ pub mod fine;
 pub mod fire;
 pub mod fold;
 pub mod hash;
+pub mod houses;
 pub mod joints;
 pub mod kinds;
 pub mod land;
@@ -1507,7 +1508,7 @@ mod tests {
             tread_grid: None,
             mask_grid: None,
             decks: Vec::new(),
-            shapes: None,
+            shapes: None, house: None,
         };
         assert_eq!(landmarks::load(&pack.encode_lnd1()), 1);
         // Non-positive dimensions or step must return 0 cleanly.

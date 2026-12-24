@@ -29,6 +29,7 @@ struct Plane {
     trim: i32,
     /// Low 23 bits of building seed for deterministic `(buildingId, floor, bay)` upper-window parallax (#1562).
     seed: u32,
+    /// Bit 9: no whole wall, so no seeded windows. Bit 10: a wall that looks into a room (#2580).
     /// `module (0..255) | (flip_tangent << 8)` so `cs_vis` matches `bay_window_layout` bay indexing exactly (#1562).
     mod_flip: i32,
 }
@@ -102,6 +103,21 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
             }
         }
         });
+        // The walls of the buildings made whole from rules, inside and out.
+        for h in s.heroes.borrow().iter().filter(|h| h.sort >= crate::landmarks::HOUSES) {
+            if x + REACH < h.low[0] || z + REACH < h.low[1] || x - REACH > h.high[0] || z - REACH > h.high[1] { continue; }
+            let turned = |[u, w]: [f32; 2]| [u * h.along[0] - w * h.along[1], u * h.along[1] + w * h.along[0]];
+            crate::landmarks::house_faces(h.sort, |from, to, n, y, indoors| {
+                let [a, c] = [from, to].map(turned);
+                planes.push(Plane {
+                    x: (h.at[0] - corner[0]) as f32 + (a[0] + c[0]) * 5.0, z: (h.at[2] - corner[1]) as f32 + (a[1] + c[1]) * 5.0,
+                    half: (c[0] - a[0]).hypot(c[1] - a[1]) * 5.0, n: turned(n),
+                    base: h.at[1] + (y[0] * 10.0) as i32, eave: h.at[1] + (y[1] * 10.0) as i32,
+                    // (No belt and no cornice of the page's own: they are the house's.)
+                    trim: 255 | 255 << 8, seed: 0, mod_flip: 30 | 1 << 9 | i32::from(indoors) << 10,
+                });
+            });
+        }
     });
     planes
 }

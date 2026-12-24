@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::brick_attr::{ATTR_MODE_DIRECT, ATTR_MODE_PALETTE4, ATTR_MODE_PALETTE16, ATTR_MODE_UNIFORM};
+use crate::houses::House;
 use crate::landmark_shapes::{LandmarkShapes, Plan, ground_under};
 use crate::tree::Kind;
 
@@ -847,7 +848,12 @@ pub struct LandmarkPack {
     /// What it is made of, asked before its volumes. A pack with shapes has its roadway's surface exactly on its deck, so
     /// `deck_top_m` may smooth their steps under a wheel.
     pub shapes: Option<LandmarkShapes>,
+    /// A whole building made from rules (`houses`, #2580). It is all there is of its pack, and never one of a file.
+    pub house: Option<House>,
 }
+
+/// The ids whole buildings take: past every landmark's.
+pub const HOUSES: u32 = 0x4853_0000;
 
 impl LandmarkPack {
     pub fn heap_bytes(&self) -> usize {
@@ -858,6 +864,7 @@ impl LandmarkPack {
             + self.mask_grid.as_ref().map_or(0, Grid2D::heap_bytes)
             + self.decks.iter().map(DeckStrip::heap_bytes).sum::<usize>()
             + self.shapes.as_ref().map_or(0, LandmarkShapes::heap_bytes)
+            + self.house.as_ref().map_or(0, House::heap_bytes)
     }
 
     #[inline]
@@ -875,6 +882,10 @@ impl LandmarkPack {
 
     #[inline]
     pub fn owns_world(&self, u: f32, up: f32, over_g: f32, w: f32) -> bool {
+        if let Some(house) = &self.house {
+            // (Past its lot it clears only what stood over the pavement and its kerb.)
+            return house.clears(u, w) && (over_g > 0.2 || over_g >= 0.0 && house.in_lot(u, w));
+        }
         if self.flags & FLAG_OWNS_OVER_GROUND != 0 {
             if over_g < 0.0 {
                 return false;
@@ -903,12 +914,18 @@ impl LandmarkPack {
 
     #[inline]
     pub fn tread_at(&self, u: f32, w: f32) -> Option<f32> {
+        if let Some(house) = &self.house {
+            return house.dug(u, w);
+        }
         let cm = self.tread_grid.as_ref()?.sample_metres(u, w)?;
         (cm != i16::MIN).then(|| f32::from(cm) * 0.01)
     }
 
     #[inline]
     pub fn mask_at(&self, u: f32, w: f32) -> u8 {
+        if self.house.as_ref().is_some_and(|h| h.clears(u, w)) {
+            return MASK_ERASE_TREE_STEM | MASK_ERASE_TREE_RETURN;
+        }
         self.mask_grid.as_ref().and_then(|g| g.sample_metres(u, w)).unwrap_or(0)
     }
 
@@ -971,6 +988,9 @@ impl LandmarkPack {
     /// `axis` is which way `u` runs in the world's grid (`landmark_shapes::Plan`).
     #[inline]
     pub fn kind_at_world(&self, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
+        if let Some(house) = &self.house {
+            return house.kind_at((u, w), up, s_m);
+        }
         if let Some(shapes) = &self.shapes {
             let k = shapes.kind_at(&Plan { u, w, axis, ground: Some(ground_under(up, over_g)) }, up, s_m);
             if k != 0 {
@@ -998,6 +1018,19 @@ impl LandmarkPack {
     /// The volumes are picked once and a brick is found once for the cells in it; `layers` keeps where each layer of
     /// bricks is from column to column.
     fn column_at_world(&self, layers: &mut [Layers; 2], (u, w): (f32, f32), axis: [f32; 2], s_m: f32, at: impl Fn(usize) -> (f32, f32), cells: std::ops::Range<usize>, made: &mut [Kind; 64]) -> u64 {
+        if let Some(house) = &self.house {
+            let mut own = [0; 64];
+            house.column((u, w), at(0).0, s_m, cells.clone(), &mut own);
+            let mut owned = 0u64;
+            for i in cells {
+                if made[i] == 0 {
+                    made[i] = own[i];
+                    let (up, over_g) = at(i);
+                    owned |= u64::from(own[i] == 0 && self.owns_world(u, up, over_g, w)) << i;
+                }
+            }
+            return owned;
+        }
         let step_dm = ((s_m * 10.0).round() as u16).max(1);
         let [og_layers, foot_layers] = layers;
         let mut over = self.volume_for_step_mode(step_dm, true).map(|v| BrickColumn::new(v, og_layers, u, w));
@@ -1567,6 +1600,7 @@ fn decode_lnd1_at_filtered(bytes: &[u8], cursor: &mut usize, min_step_dm: u16) -
         mask_grid,
         decks,
         shapes,
+        house: None,
     })
 }
 
@@ -1877,18 +1911,82 @@ pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
 pub fn quartered_within(id: u32, (u, w): (f32, f32), axis: [f32; 2], reach: f32, rows: [f32; 2], s_m: f32, out: &mut Vec<u16>) {
     out.clear();
     REGISTRY.with(|r| {
-        if let Some(shapes) = r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()) {
+        let registry = r.borrow();
+        let Some(pack) = registry.packs.get(&id) else { return };
+        if let Some(house) = &pack.house {
+            // (It looks its own parts up by where they stand: all it is asked is whether there are any.)
+            if house.fine_within((u, w), reach, rows, s_m) {
+                out.push(0);
+            }
+        } else if let Some(shapes) = &pack.shapes {
             shapes.quartered_within(&Plan { u, w, axis, ground: None }, reach, rows, s_m, out);
         }
     });
 }
 
 /// `LandmarkShapes::quarters` of a loaded pack: what its shapes make of the quarter cells of a column `s_m` wide, `up` and
-/// `over_g` its lowest cell's lower side over the foot and over the ground. Empty where the pack has no shapes there.
-pub fn quarters(id: u32, some: &[u16], (u, w): (f32, f32), axis: [f32; 2], s_m: f32, (up, over_g): (f32, f32), near: &mut Vec<u16>, out: &mut [[Kind; 256]; 16]) -> std::ops::Range<usize> {
+/// `over_g` its lowest cell's lower side over the foot and over the ground, and a bit for each whole cell to take from it.
+/// None where the pack has no shapes there.
+pub fn quarters(id: u32, some: &[u16], (u, w): (f32, f32), axis: [f32; 2], s_m: f32, (up, over_g): (f32, f32), near: &mut Vec<u16>, out: &mut [[Kind; 256]; 16]) -> u64 {
     REGISTRY.with(|r| {
-        r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).map_or(0..0, |s| s.quarters(some, &Plan { u, w, axis, ground: Some(ground_under(up, over_g)) }, up, s_m, near, out))
+        let registry = r.borrow();
+        let Some(pack) = registry.packs.get(&id) else { return 0 };
+        if let Some(house) = &pack.house {
+            return house.quarters((u, w), axis, up, s_m, near, out);
+        }
+        let held = pack.shapes.as_ref().map_or(0..0, |s| s.quarters(some, &Plan { u, w, axis, ground: Some(ground_under(up, over_g)) }, up, s_m, near, out));
+        let (from, to) = (held.start / 4, held.end.div_ceil(4).min(64));
+        if from < to { (u64::MAX >> (64 - (to - from))) << from } else { 0 }
     })
+}
+
+/// Stands whole buildings in the world in the place of those it had: each a pack of its own. Answers where each one's
+/// frame is: its id, the cell its corner is in, its foot, and how its front is turned, millionths of a radian.
+pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
+    let mut stood = Vec::with_capacity(sites.len());
+    REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.packs.retain(|id, _| *id < HOUSES);
+        for (id, site) in (HOUSES..).zip(sites) {
+            let mut house = crate::houses::make(site);
+            let cell = site.corner.map(|v| v.div_euclid(10));
+            let [dx, dz] = [0, 1].map(|i| site.corner[i].rem_euclid(10) as f32 * 0.01);
+            let turn = site.turn as f32 * 1e-6;
+            let (c, s) = (turn.cos(), turn.sin());
+            house.origin = [dx * c + dz * s, dz * c - dx * s];
+            house.key = site.key;
+            reg.packs.insert(id, LandmarkPack {
+                id, flags: 0, reach: house.reach(), night: [0.0; 12], volumes: Vec::new(), owns_grid: None, surface_grid: None,
+                tread_grid: None, mask_grid: None, decks: Vec::new(), shapes: None, house: Some(house),
+            });
+            stood.push((id, cell, site.foot, site.turn));
+        }
+    });
+    stood
+}
+
+/// Whether a whole building stands in the world instead of the surveyed outline of these bounds (`bay::architecture::key`).
+pub(crate) fn built_over(key: u64) -> bool {
+    REGISTRY.with(|r| r.borrow().packs.values().any(|p| p.house.as_ref().is_some_and(|h| h.key == key)))
+}
+
+/// Whether the place is pavement now that a whole building stands on its own lot, and not where the survey had it.
+pub fn paves(id: u32, u: f32, w: f32) -> bool {
+    id >= HOUSES && REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).is_some_and(|h| h.clears(u, w) && !h.in_lot(u, w)))
+}
+
+/// Tells each face of a whole building's walls: from and to in plan, which way it faces and its heights, all metres in the
+/// landmark's own frame, and whether it looks into a room.
+pub fn house_faces(id: u32, mut tell: impl FnMut([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool)) {
+    const M: f32 = 1.0 / crate::houses::Q;
+    REGISTRY.with(|r| {
+        if let Some(house) = r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()) {
+            let [u, w] = house.origin;
+            for f in &house.faces {
+                tell([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors);
+            }
+        }
+    });
 }
 
 pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
@@ -2079,6 +2177,7 @@ pub(crate) fn a_bridge(id: u32) -> LandmarkPack {
             knots: [3.65, 5.0, 6.35].map(|y_m| DeckKnot { center_w: 0.0, half_w: 10.0, y_m, slope_w: 0.01 }).to_vec(),
         }],
         shapes: LandmarkShapes::new(vec![line], vec![Frame { height: OVER_GUIDE, follows: true, ..Frame::FOOT }], shapes),
+        house: None,
     }
 }
 
@@ -2111,6 +2210,7 @@ mod tests {
             flags: FLAG_HAS_NIGHT,
             reach: [-10.0, 0.0, -10.0, 10.0, 40.0, 10.0],
             night: [1.0; 12],
+            house: None,
             volumes: vec![vol],
             owns_grid: Some(Grid2D {
                 u0_dm: -100,
@@ -2215,7 +2315,7 @@ mod tests {
                 cells[0] = kind(BRICK, step as u8);
                 LandmarkVolume::from_bricks(step, [([0; 3], cells)])
             }).into(),
-            owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None,
+            owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None, house: None,
         };
         let decoded = LandmarkPack::decode_lnd1(&pack.encode_lnd1()).unwrap();
         for step in [1, 2, 4, 8, REALM_MOST] {
@@ -2245,7 +2345,7 @@ mod tests {
                     data: vec![owns(OWNS_NONE, 0, 0), owns(OWNS_ALL, 0, 0), owns(OWNS_ABOVE, 6, 0), owns(OWNS_OUTSIDE_GAP, 2, 12)],
                 }),
                 surface_grid: None, tread_grid: None, mask_grid: None,
-                decks: vec![DeckStrip { layer: -1, layer0_u_max: 0., u0: -1., du: 4., knots: vec![DeckKnot { center_w: 0.5, half_w: 1., y_m: 3.1, slope_w: 0.1 }; 2] }], shapes: None,
+                decks: vec![DeckStrip { layer: -1, layer0_u_max: 0., u0: -1., du: 4., knots: vec![DeckKnot { center_w: 0.5, half_w: 1., y_m: 3.1, slope_w: 0.1 }; 2] }], shapes: None, house: None,
             };
             for size in [1, 2, 4, 8, 16] {
                 let (s_m, mut layers, mut solid) = (size as f32 * 0.1, Default::default(), 0);
@@ -2281,7 +2381,7 @@ mod tests {
         let pack = LandmarkPack {
             id: 1, flags: FLAG_OWNS_ALL, reach: [0.; 6], night: [0.; 12],
             volumes: vec![LandmarkVolume::from_bricks(1, bricks), LandmarkVolume::from_bricks(8, [])],
-            owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: decks.map(strip).to_vec(), shapes: None,
+            owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: decks.map(strip).to_vec(), shapes: None, house: None,
         };
         for size in [8, 16] {
             let s_m = size as f32 * 0.1;
@@ -2316,6 +2416,7 @@ mod tests {
             mask_grid: None,
             decks: Vec::new(),
             shapes: None,
+            house: None,
         }.encode_lnd1();
         // Swap the two encoded 24-byte bricks inside the LND1 wire buffer to corrupt sort order.
         let brick0 = 32 + 24 + 48 + 12;
@@ -2341,6 +2442,7 @@ mod tests {
             mask_grid: None,
             decks: Vec::new(),
             shapes: None,
+            house: None,
         };
         let dec = LandmarkPack::decode_lnd1(&good.encode_lnd1()).expect("valid pack");
         assert_eq!(dec.kind_at_world(0.1, 0.1, 0.1, 0.1, 0.4, [1.0, 0.0]), kind(GLASS, grey(2)));
@@ -2442,6 +2544,7 @@ mod tests {
             mask_grid: None,
             decks: Vec::new(),
             shapes: None,
+            house: None,
         };
         assert_eq!(wrap(compact).encode_lnd1(), wrap(wide).encode_lnd1());
     }
@@ -2471,6 +2574,7 @@ mod tests {
                 knots: vec![DeckKnot { center_w: 0.0, half_w: 5.0, y_m: 12.0, slope_w: 0.0 }; 2],
             }],
             shapes: None,
+            house: None,
         };
         let wire = pack.encode_lnd1();
         clear();

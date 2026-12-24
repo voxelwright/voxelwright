@@ -137,7 +137,7 @@ fn a_landmark_stands_in_one_place_at_every_level() {
     landmarks(true);
     let made = LandmarkPack {
         id: 10001, flags: 0, reach: [0., 0., 0., 4.8, 4.8, 4.8], night: [0.; 12], volumes: [1, 2, 4, 8].map(volume).into(),
-        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None,
+        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None, house: None,
     };
     assert_eq!(l::load(&made.encode_lnd1()), 1);
     assert_eq!(hero(10001, AT[0], AT[2], AT[1], 0), 1);
@@ -187,7 +187,7 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
         night: [0.; 12],
         volumes: vec![LandmarkVolume::from_bricks(1, [([0; 3], [kind(PLASTER, WHITE); 64])])],
         owns_grid: Some(Grid2D { u0_dm: 0, w0_dm: 0, step_dm: 1, nu: 200, nw: 200, data: vec![1; 40000] }),
-        surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None,
+        surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None, house: None,
     };
     for bytes in [&raw, &cooked] {
         for offset in [None, Some(1), Some(0)] {
@@ -749,7 +749,7 @@ fn conservatory_replaces_the_whole_surveyed_crown_of_a_matched_trunk() {
         tread_grid: None,
         mask_grid: None,
         decks: Vec::new(),
-        shapes: None,
+        shapes: None, house: None,
     };
     assert_eq!(landmarks::load(&lnd.encode_lnd1()), 1);
     hero(9001, 624, 153, 200, 0);
@@ -3505,7 +3505,7 @@ fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
             du: 20.0,
             knots,
         }],
-        shapes: None,
+        shapes: None, house: None,
     };
     assert_eq!(landmarks::load(&bridge_pack.encode_lnd1()), 1);
     assert_eq!(hero(9002, 10000, 10000, 0, 0), 1);
@@ -3584,6 +3584,7 @@ fn a_hanger_is_its_two_ropes_and_no_post_between_them() {
         id: 9006, flags: 0, reach: [-5.0, -20.0, -5.0, 130.0, 40.0, 5.0], night: [0.0; 12], volumes: vec![], owns_grid: None, surface_grid: None,
         tread_grid: None, mask_grid: None, decks: vec![],
         shapes: LandmarkShapes::new(vec![], vec![Frame::FOOT], vec![rope(-0.2, 0.04, [1, 1]), rope(0.2, 0.04, [1, 1]), rope(0.0, 0.1, [2, 8])]),
+        house: None,
     };
     assert_eq!(landmarks::load(&made.encode_lnd1()), 1);
     let mut s = Scratch::new();
@@ -6404,7 +6405,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         tread_grid: None,
         mask_grid: None,
         decks: Vec::new(),
-        shapes: None,
+        shapes: None, house: None,
     };
     assert_eq!(landmarks::load(&owned_pack.encode_lnd1()), 1);
     let _ = hero(9003, 100, 50, 100, 0);

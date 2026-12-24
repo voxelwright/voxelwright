@@ -245,8 +245,15 @@ pub fn load_rules() -> i32 {
     let Some((parsed, rest)) = PlaceRules::decode_wrl1_prefix(&bytes) else {
         return -1;
     };
-    let city = if rest.is_empty() { Some(Architecture::default()) } else { Architecture::decode(rest) };
-    let Some(city) = city else { return -1 };
+    // After it, the buildings made whole from rules: read before any tile, for a tile's own building gives way to one.
+    let (city, houses) = rest.split_at(Architecture::bytes(rest));
+    let city = if city.is_empty() { Some(Architecture::default()) } else { Architecture::decode(city) };
+    let sites = if houses.is_empty() { Some(Vec::new()) } else { crate::houses::record::decode(houses) };
+    let (Some(city), Some(sites)) = (city, sites) else { return -1 };
+    STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));
+    for (id, [x, z], foot, turn) in crate::landmarks::raise(&sites) {
+        super::hero(id, x, z, foot, turn);
+    }
     let n = parsed.wall_overrides.len() as i32;
     STATE.with(|st| {
         state_with_mut(&st.rules, |held| *held = parsed);

@@ -46,6 +46,7 @@ import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, reviewedLots, rulesFile } from './place-rules.mjs'
 import { cityArchitecture } from './architecture.mjs'
+import { cityHouses } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
@@ -497,7 +498,7 @@ realm.bay.far = own.map((o) => o.entry)
 const tunnelsPack = tunnelsBin()
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
 // The city's architecture (#2580) rides behind the rules, so every core of a page and its server has the same.
-const architecture = process.argv.includes('--architecture') ? cityArchitecture() : Buffer.alloc(0)
+const architecture = process.argv.includes('--architecture') ? Buffer.concat([cityArchitecture(), cityHouses()]) : Buffer.alloc(0)
 const rulesPack = Buffer.concat([placeRulesBin(manifest.levels[0].tiles), architecture])
 // Keep the original length for older cores. The new shell and server
 // request an immutable pack, even on a previously visited deployment.

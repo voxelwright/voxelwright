@@ -115,6 +115,16 @@ impl Architecture {
         bytes.starts_with(MAGIC)
     }
 
+    /// How many of `bytes` the section takes from their start: none where they do not start with one, and all of them where it
+    /// says it is longer than they are.
+    pub fn bytes(bytes: &[u8]) -> usize {
+        let word = |at: usize| bytes.get(at..at + 4).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes) as usize;
+        if !Self::starts(bytes) {
+            return 0;
+        }
+        word(8).saturating_mul(12).saturating_add(word(4).saturating_mul(16)).saturating_add(16).min(bytes.len())
+    }
+
     /// Reads the whole of `bytes`, or nothing: a pack cut short must not style half a city.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let word = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));

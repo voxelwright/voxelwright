@@ -735,7 +735,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                         });
                         let Some((_, some)) = quarter_some.get(which).filter(|(_, some)| !some.is_empty()) else { continue };
                         let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, &mut quarters);
-                        for cy in (held.start / 4).max(cy_start as usize)..held.end.div_ceil(4).min(cy_end.max(0) as usize) {
+                        for cy in (cy_start.max(0) as usize..cy_end.max(0) as usize).filter(|cy| held >> cy & 1 != 0) {
                             let i = at(cx as usize, cy, cz as usize);
                             // The ground's cells stay the ground's, and what is no landmark's stays its own.
                             if s.cells[i] != hero_made[cy] || ground_kind(&c, x, low_y + ((cy as i32) << k), z, size).is_some() {
@@ -1458,7 +1458,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                         let Some((_, some)) = quarter_some.get(which).filter(|(_, some)| !some.is_empty()) else { continue };
                                         let qbuf = quarters.get_or_insert_with(|| Box::new([[0; 256]; 16]));
                                         let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, qbuf);
-                                        for cy in (held.start / 4).max(cy_start as usize)..held.end.div_ceil(4).min(cy_end.max(0) as usize) {
+                                        for cy in (cy_start.max(0) as usize..cy_end.max(0) as usize).filter(|cy| held >> cy & 1 != 0) {
                                             let i = at(cx, cy, cz);
                                             if s.cells[i] != hero_made[cy] || ground_kind(&c, x, low_y + ((cy as i32) << k), z, size).is_some() {
                                                 continue;

@@ -966,6 +966,12 @@ pub fn load() -> i32 {
             });
         }
     });
+    // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580).
+    for b in &mut pack.buildings {
+        if landmarks::built_over(architecture::key(b.low, b.high)) {
+            b.eave_med = i32::from(NONE);
+        }
+    }
     // A landmark drawn by hand rarely fills the surveyed outline to the cell. City Hall left a skin of generated shops
     // and windows standing in front of its own stone (#2318). In San Francisco a landmark covers 95% or more of what it
     // replaces and 72% or less of anything else.

@@ -18,6 +18,7 @@ import { parseArgs } from 'node:util'
 import { deflateSync } from 'node:zlib'
 import { palette } from '../page/palette.ts'
 import { cityArchitecture } from './architecture.mjs'
+import { cityHouses } from './houses.mjs'
 import { openCore, madeUpStreet, realStreet, world, FRONT } from './facade-street.mjs'
 
 const root = new URL('.', import.meta.url).pathname
@@ -34,7 +35,7 @@ const started = performance.now()
 function view() {
   const at = opt.at?.split(',').map(Number)
   if (opt.dist) {
-    const { x, z, feet } = realStreet(core, { dist: opt.dist, at, pack: opt.plain ? null : opt.pack ? readFileSync(opt.pack) : cityArchitecture() })
+    const { x, z, feet } = realStreet(core, { dist: opt.dist, at, pack: opt.plain ? null : opt.pack ? readFileSync(opt.pack) : Buffer.concat([cityArchitecture(), cityHouses()]) })
     return { eye: [x, z], yaw: Number(opt.yaw ?? 0), ground: feet }
   }
   const lots = madeUpStreet(core, {
