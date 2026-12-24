@@ -15,6 +15,11 @@ const HEAD: usize = 4;
 const SLOTS: usize = 64;
 pub const CAPACITY: usize = 81920;
 const REACH: i32 = BIN * SIDE / 2;
+/// Words a grid of a whole building's quarter cells takes (`houses::Lattice`): they lie before the planes, how many there
+/// are after them, so that word is the one before the first plane.
+pub const GRID: usize = 12;
+/// A field holds no more grids than this: the nearest houses'.
+const GRIDS: usize = 256;
 
 /// One wall. `x` and `z` are its middle from the field's corner, `n` faces out.
 #[derive(Clone, Copy, Debug)]
@@ -141,10 +146,44 @@ fn bins(p: &Plane, mut visit: impl FnMut(usize)) {
     }
 }
 
-fn pack(x: i32, z: i32, planes: &[Plane], out: &mut Vec<f32>) {
+/// The grids of the whole buildings in reach, the nearest house first and each house's own grid before its slanted ones:
+/// origin from the field's corner (cells), its way along (x, z), its box along and across (quarter cells) and in height
+/// (cells of the world), and for a house's own how many slanted ones come after it.
+fn grids(x: i32, z: i32) -> Vec<[f32; GRID]> {
+    let mut houses: Vec<(i64, Vec<[f32; GRID]>)> = Vec::new();
+    STATE.with(|s| {
+        for h in s.heroes.borrow().iter().filter(|h| h.sort >= crate::landmarks::HOUSES) {
+            if x + REACH < h.low[0] || z + REACH < h.low[1] || x - REACH > h.high[0] || z - REACH > h.high[1] { continue; }
+            let mut of = Vec::new();
+            crate::landmarks::house_grids(h.sort, |g| {
+                let (c, s) = (h.along[0], h.along[1]);
+                let (sin, cos) = (f32::from(g.turn) * std::f32::consts::FRAC_PI_4).sin_cos();
+                of.push([
+                    (h.at[0] - x + REACH) as f32 + (g.at[0] * c - g.at[1] * s) * 10.0, (h.at[2] - z + REACH) as f32 + (g.at[0] * s + g.at[1] * c) * 10.0,
+                    c * cos - s * sin, s * cos + c * sin,
+                    f32::from(g.a[0]), f32::from(g.a[1]), f32::from(g.o[0]), f32::from(g.o[1]),
+                    h.at[1] as f32 + f32::from(g.y[0]) * 0.25, h.at[1] as f32 + f32::from(g.y[1]) * 0.25, 0.0, 0.0,
+                ]);
+            });
+            let n = of.len();
+            if let Some(own) = of.first_mut() { own[10] = (n - 1) as f32; }
+            let off = |i: usize, at: i32| i64::from((h.low[i] - at).max(at - h.high[i]).max(0));
+            houses.push((off(0, x).pow(2) + off(1, z).pow(2), of));
+        }
+    });
+    houses.sort_by_key(|(off, _)| *off);
+    let mut out = Vec::new();
+    for (_, of) in houses {
+        if out.len() + of.len() > GRIDS { break; }
+        out.extend(of);
+    }
+    out
+}
+
+fn pack(x: i32, z: i32, planes: &[Plane], grids: &[[f32; GRID]], out: &mut Vec<f32>) {
     let cells = (SIDE * SIDE) as usize;
     let mut lists: Vec<Vec<u32>> = vec![Vec::new(); cells];
-    let mut words = HEAD + cells;
+    let mut words = HEAD + cells + grids.len() * GRID + 1;
     let mut kept = Vec::with_capacity(planes.len());
     // Nearest first, so a full field loses its far walls (they keep their steps).
     let mut order: Vec<usize> = (0..planes.len()).collect();
@@ -172,6 +211,8 @@ fn pack(x: i32, z: i32, planes: &[Plane], out: &mut Vec<f32>) {
         at += list.len();
     }
     out.extend(lists.iter().flatten().map(|&i| i as f32));
+    out.extend(grids.iter().flatten());
+    out.push(grids.len() as f32);
     for p in &kept {
         out.extend([p.x, p.z, p.half, p.n[0], p.n[1], p.base as f32, p.eave as f32, p.trim as f32, p.seed as f32, p.mod_flip as f32]);
     }
@@ -182,8 +223,8 @@ fn pack(x: i32, z: i32, planes: &[Plane], out: &mut Vec<f32>) {
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_wall_field(x: i32, z: i32) -> *const f32 {
     FIELD.with_borrow_mut(|out| {
-        let planes = if is_style_c() { gather(x, z) } else { Vec::new() };
-        pack(x, z, &planes, out);
+        let (planes, grids) = if is_style_c() { (gather(x, z), grids(x, z)) } else { (Vec::new(), Vec::new()) };
+        pack(x, z, &planes, &grids, out);
         out.as_ptr()
     })
 }
@@ -212,7 +253,7 @@ mod tests {
         for degrees in [0.0, 12.0, 45.0, 81.0, 170.0, 260.0] {
             let p = wall(640.3, 611.7, 97.0, degrees);
             let mut field = Vec::new();
-            pack(5000, 6000, &[p], &mut field);
+            pack(5000, 6000, &[p], &[], &mut field);
             assert_eq!(field[..3], [4360.0, 5360.0, SIDE as f32]);
             for step in -96..=96 {
                 for depth in [-1.5f32, 0.0, 1.5] {
@@ -229,7 +270,9 @@ mod tests {
     fn a_crowded_field_keeps_the_near_walls_and_its_size() {
         let planes: Vec<_> = (0..30_000).map(|i| wall(20.0 + (i % 250) as f32 * 5.0, 20.0 + (i / 250) as f32 * 10.0, 9.0, i as f32)).collect();
         let mut field = Vec::new();
-        pack(0, 0, &planes, &mut field);
+        pack(0, 0, &planes, &[[1.5; GRID]; 14], &mut field);
+        assert_eq!(field[field[3] as usize - 1], 14.0);
+        assert_eq!(field[field[3] as usize - 2], 1.5);
         assert!(field.len() <= CAPACITY, "{} words", field.len());
         assert!(!at(&field, 640.0, 640.0).is_empty(), "the walls at the eye were dropped");
         let codes = &field[HEAD..HEAD + (SIDE * SIDE) as usize];

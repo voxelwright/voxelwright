@@ -109,7 +109,11 @@ impl Builder {
     pub fn stand(&mut self, part: u16, a: f32, y: f32, o: f32, turn: u8, mirrored: bool) {
         let told = self.house.parts[usize::from(part)];
         let [x, z] = self.frame.world(a, o);
-        let frame = Frame { at: [x, self.frame.at[1] + y, z], turn: (self.frame.turn + turn) & 7 };
+        let mut frame = Frame { at: [x, self.frame.at[1] + y, z], turn: (self.frame.turn + turn) & 7 };
+        // On the house's own grid, whole quarter cells: what the page draws its faces on (`Lattice`).
+        if frame.turn & 1 == 0 {
+            frame.at = frame.at.map(f32::round);
+        }
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for solid in &self.house.solids[told.first as usize..(told.first + told.count) as usize] {
             let (from, to) = solid.reach();
@@ -155,6 +159,12 @@ impl Builder {
         Face { from, to, n: [-s * out, c * out], y: [f32::from(y[0]) + self.frame.at[1], f32::from(y[1]) + self.frame.at[1]], indoors: out > 0.0 }
     }
 
+    /// The present frame has a grid of its own: over `a`, `o` and the heights `y`, all of which are its own.
+    pub fn lattice(&mut self, a: [i16; 2], o: [i16; 2], y: [i16; 2]) {
+        let foot = self.frame.at[1] as i16;
+        self.house.lattices.push(Lattice { at: [self.frame.at[0], self.frame.at[2]], turn: self.frame.turn, a, o, y: y.map(|v| v + foot) });
+    }
+
     pub fn lamp(&mut self, a: f32, y: f32, o: f32, warm: f32) {
         let [x, z] = self.frame.world(a, o);
         self.house.lamps.push(Lamp { at: [x, self.frame.at[1] + y, z], warm });
@@ -163,6 +173,15 @@ impl Builder {
     pub fn done(mut self, site: &Site, clears: [i16; 4]) -> House {
         self.house.lot = [site.width, site.depth];
         self.house.clears = clears;
+        // A partition that stands on each floor in one place is one face to the page.
+        let mut faces: Vec<Face> = Vec::with_capacity(self.house.faces.len());
+        for f in self.house.faces.drain(..) {
+            match faces.iter_mut().find(|k| k.from == f.from && k.to == f.to && k.n == f.n && k.indoors == f.indoors) {
+                Some(k) => k.y = [k.y[0].min(f.y[0]), k.y[1].max(f.y[1])],
+                None => faces.push(f),
+            }
+        }
+        self.house.faces = faces;
         self.house.settle();
         self.house
     }

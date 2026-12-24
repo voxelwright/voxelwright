@@ -256,6 +256,8 @@ fn wallFinish(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
   // Weather on a scale of metres, the same on every step of the wall.
   let worn = (soft(vec2f(u, y) / 31.0, 3u) - 0.5) * 0.075 + (soft(vec2f(u / 7.0, y / 43.0), 5u) - 0.5) * 0.045;
   var v = 1.0 + worn;
+  // A moulding, a sash or a shelf cut in quarter cells (house-surface.ts): no bricks and no boards are laid over it.
+  if ((kind & 64u) != 0u) { return base * max(v, 0.2); }
   if (stuff == 8u) {
     let row = y / 0.75;
     let across = u / 2.2 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));

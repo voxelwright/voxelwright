@@ -145,6 +145,10 @@ impl Bay {
         let [Some(&first), Some(&last)] = [floors.first(), floors.last()] else { return };
         // Seen from afar it is solid.
         b.put(self.band(p.trim, [first - SLAB, last], 0).seen(FAR));
+        let half = self.cheek() / 2;
+        for (a, turn) in [(-1.0, 7), (1.0, 1)] {
+            b.at(a * f32::from(s + flat) * 0.5, 0.0, -f32::from(self.out) * 0.5, turn, |b| b.lattice([-half, half], [-28, WALL + 2], [first - SLAB - 18, last + 30]));
+        }
         // The corbel it stands on, drawn in to the wall in a curve.
         for (i, e) in [-4, -10, -18, -27].into_iter().enumerate() {
             let y = first - SLAB - 4 * (i as i16 + 1);

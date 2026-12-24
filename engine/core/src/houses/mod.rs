@@ -200,7 +200,20 @@ pub struct Face {
     pub indoors: bool,
 }
 
-/// A lamp: where, how far it reaches in cells, and its colour's kind.
+/// Where a house's quarter cells lie in rows of their own: the grid they were told in, and the box it holds for. The page
+/// draws their upright faces on it (`page/house-surface.ts`), for in the world's grid each is a flight of 2.5 cm steps.
+#[derive(Clone, Copy, Debug)]
+pub struct Lattice {
+    pub at: [f32; 2],
+    /// Eighths of a turn from the house's own frame.
+    pub turn: u8,
+    /// How far along its two ways it holds, and between which heights.
+    pub a: [i16; 2],
+    pub o: [i16; 2],
+    pub y: [i16; 2],
+}
+
+/// A lamp of a room or over a door: where it hangs, and how warm it is, 0 (white) to 1.
 #[derive(Clone, Copy, Debug)]
 pub struct Lamp {
     pub at: [f32; 3],
@@ -248,6 +261,8 @@ pub struct House {
     pub digs: Vec<Dig>,
     pub faces: Vec<Face>,
     pub lamps: Vec<Lamp>,
+    /// Those that are turned from its own frame by an odd eighth: the slanted sides of its bays.
+    pub lattices: Vec<Lattice>,
     pub skins: Vec<Skin>,
 }
 
@@ -493,6 +508,15 @@ impl House {
         [lo[0] as f32 / Q + u, lo[1] as f32 / Q, lo[2] as f32 / Q + w, hi[0] as f32 / Q + u, hi[1] as f32 / Q, hi[2] as f32 / Q + w]
     }
 
+    /// The grids its quarter cells lie in: each one's origin (its landmark's metres), eighths of a turn and box, quarter
+    /// cells. The first is the house's own and holds all of it.
+    pub fn grids(&self) -> impl Iterator<Item = Lattice> + '_ {
+        let [u, w] = self.origin;
+        let all = [0, 1, 2].map(|i| [self.lo[i] as i16, self.hi[i] as i16]);
+        let own = Lattice { at: [0.0; 2], turn: 0, a: all[0], o: all[2], y: all[1] };
+        std::iter::once(own).chain(self.lattices.iter().copied()).map(move |l| Lattice { at: [l.at[0] / Q + u, l.at[1] / Q + w], ..l })
+    }
+
     pub fn heap_bytes(&self) -> usize {
         self.solids.capacity() * size_of::<Solid>()
             + self.parts.capacity() * size_of::<Part>()
@@ -502,6 +526,7 @@ impl House {
             + self.digs.capacity() * size_of::<Dig>()
             + self.faces.capacity() * size_of::<Face>()
             + self.lamps.capacity() * size_of::<Lamp>()
+            + self.lattices.capacity() * size_of::<Lattice>()
             + self.skins.capacity() * size_of::<Skin>()
     }
 

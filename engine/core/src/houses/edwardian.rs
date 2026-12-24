@@ -518,11 +518,14 @@ fn turret(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     // Which of its sides show, and how much of the two that run into the fronts.
     let sides: [(u8, [i16; 2]); 5] = [(0, [-32, 32]), (7, [-32, 32]), (6, [-32, 32]), (1, [-32, 26]), (5, [-26, 32])];
     b.put(ring(p.trim, [first - SLAB, top + 6], 0).seen(FAR));
+    for (turn, x) in sides.into_iter().filter(|(turn, _)| turn & 1 != 0) {
+        b.at(c, 0.0, c, turn, |b| b.lattice(x, [-ap - 28, -ap + WALL + 2], [first - SLAB - 10, top + 6]));
+    }
     b.cut([0, mid + 40], [first, plan.roof() - SLAB], [0, mid + 40]);
     for n in 0..floors.len() - 1 {
         let (low, ceiling) = (floors[n], floors[n + 1] - SLAB);
         b.put(ring(p.floor, [low - SLAB, low], 0).seen(NEAR));
-        b.put(ring(p.trim, [low - SLAB, low - SLAB + 4], 0).seen(NEAR));
+        b.put(ring(kind(PLASTER, WHITE), [low - SLAB, low - SLAB + 4], 0).seen(NEAR));
         b.put(ring(0, [low, ceiling], -WALL).seen(NEAR));
         for (i, (turn, x)) in sides.into_iter().enumerate() {
             b.at(c, 0.0, c, turn, |b| {
@@ -542,6 +545,8 @@ fn turret(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         b.put(ring(p.trim, [y - 8, y + 1], 2).form(OCT, 0, WALL + 2).fine());
         b.put(ring(p.trim, [y - 1, y + 2], 5).form(OCT, 0, WALL + 5).fine().seen(0b111));
         b.put(ring(p.shade, [y - 5, y - 3], 3).form(OCT, 0, WALL + 3).fine().seen(NEAREST));
+        // (Only outside: indoors the floor runs on.)
+        b.put(Solid::new(0, [WALL, mid + ap + 8], [y, y + 2], [WALL, mid + ap + 8]).fine().seen(NEAR));
     }
     // Under it, a shallow bowl of mouldings.
     for (i, e) in [-2, -5, -9].into_iter().enumerate() {

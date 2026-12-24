@@ -685,6 +685,14 @@ pub extern "C" fn hero_lamp(sort: u32, i: usize, which: usize) -> f32 {
     landmarks::lamp(sort, i).and_then(|l| l.get(which).copied()).unwrap_or(f32::NAN)
 }
 
+/// One number of the `i`th building that is made whole from rules (`houses`): 0 its landmark's number, 1 to 3 its foot in
+/// the world (x, y, z: cells), 4 how its `u` is turned from east to south. NaN past the last.
+#[unsafe(no_mangle)]
+pub extern "C" fn whole_house(i: usize, which: usize) -> f64 {
+    let sort = landmarks::HOUSES + i as u32;
+    crate::bay::stand(sort).and_then(|s| [f64::from(sort), s[0], s[1], s[2], s[3]].get(which).copied()).unwrap_or(f64::NAN)
+}
+
 /// Whether a streamed landmark pack owns `(u, w)` in its local frame, metres (`landmarks::owns`): 1, or 0.
 #[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]

@@ -1901,9 +1901,19 @@ pub fn mark(id: u32, i: usize) -> Option<[f32; 7]> {
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.mark(i)))
 }
 
-/// `LandmarkShapes::lamp` of a loaded pack.
+/// `LandmarkShapes::lamp` of a loaded pack; of a whole building, the lamps of its rooms, the last number 2 and up to 1 more
+/// for how warm.
 pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
-    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.lamp(i)))
+    REGISTRY.with(|r| {
+        let registry = r.borrow();
+        let pack = registry.packs.get(&id)?;
+        if let Some(house) = &pack.house {
+            let lamp = house.lamps.get(i)?;
+            let [a, y, o] = lamp.at.map(|v| v / crate::houses::Q);
+            return Some([a + house.origin[0], y, o + house.origin[1], 2.0 + lamp.warm]);
+        }
+        pack.shapes.as_ref().and_then(|s| s.lamp(i))
+    })
 }
 
 /// `LandmarkShapes::quartered_within` of a loaded pack: which of its shapes `quarters` has to be asked about within `reach`
@@ -1985,6 +1995,15 @@ pub fn house_faces(id: u32, mut tell: impl FnMut([f32; 2], [f32; 2], [f32; 2], [
             for f in &house.faces {
                 tell([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors);
             }
+        }
+    });
+}
+
+/// `House::grids` of a whole building.
+pub fn house_grids(id: u32, mut tell: impl FnMut(crate::houses::Lattice)) {
+    REGISTRY.with(|r| {
+        if let Some(house) = r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()) {
+            house.grids().for_each(&mut tell);
         }
     });
 }
