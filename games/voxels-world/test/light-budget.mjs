@@ -282,8 +282,8 @@ const noonView = { eye: [0, 100, 0], forward: [0, 0, -1], right: [1, 0, 0], up: 
 let clock = 1000
 performance.now = () => clock
 /** The lights a frame counts, uniform and clustered: cars 17 m to 170 m ahead with `lamps` (head, brake, reverse, hazard, boost), and what `more` adds. */
-const counted = (dark, quality, lamps, more) => {
-  daylight.beginFrame(noonView, 0, 64, 0, quality, dark, 0)
+const counted = (dark, quality, lamps, more, roofed) => {
+  daylight.beginFrame(noonView, 0, 64, 0, quality, dark, 0, roofed)
   for (const z of [-170, -600, -1700]) daylight.addVehicle(0, 100, z, 0, 0, -1, 1, 0, 0, 0, 1, 0, 22, 9, 15, ...lamps, z === -170)
   more?.(daylight)
   daylight.finishFrame()
@@ -308,7 +308,8 @@ await ok('#1880: a light that shows by day still counts, and the lamps of the ca
     assert.ok(settled(0, quality, [0, 1, 0, 0, 0], fire) > alone, 'a fire, and cars braking by it')
     assert.equal(settled(0, quality, [0, 1, 0, 0, 0]), 0, 'the fire out, the cars still braking')
     assert.ok(counted(0, quality, [0, 0, 0, 0, 0], signal) >= 2, 'a spot by day')
-    assert.ok(counted(0, quality, [1, 0, 0, 0, 0]) > 0, 'head lamps by day')
+    assert.equal(settled(0, quality, [1, 1, 0, 0, 0]), 0, 'head lamps under an open sky by day (#2591)')
+    assert.ok(settled(0, quality, [1, 0, 0, 0, 0], undefined, 1) > 0, 'head lamps by day under a roof')
     assert.ok(counted(0, quality, [0, 0, 0, 0, 1]) > 0, 'a boost by day')
   }
 })

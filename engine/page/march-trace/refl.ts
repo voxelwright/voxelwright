@@ -696,8 +696,10 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
         if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
           res = ReflClass(true, true, false, false, false, 0.06);
         } else if (isWetTop) {
-          let localWet = surfaceWater(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level, packed, checkRainSky).x;
-          if (localWet > 0.01) {
+          // (Only the classifier asks about the sky, and only whether it reflects: its roughness is the open street's.)
+          let at = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
+          let localWet = surfaceWater(at, level, packed, false).x;
+          if (localWet > 0.01 && (!checkRainSky || rainWets(at, level, packed, localWet))) {
             let puddle = puddleCover(p, stuff, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)), localWet);
             let m = looks.material[stuff];
             let baseR = select(m.rough, min(m.rough, 0.22), polished);

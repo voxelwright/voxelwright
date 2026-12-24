@@ -233,7 +233,10 @@ fn asphSheen(c: vec2i, fr: vec2f, foot: f32) -> f32 {
   let part = floor(fr * 4.0);
   let c4 = c * 4 + vec2i(part);
   let fr4 = fr * 4.0 - part;
-  let n = mix(asphNoise(c4, fr4, k0, 91u), asphNoise(c4, fr4, k0 + 1u, 91u), fract(k));
+  // (The next lattice is asked for only where it shows: over the last third of each step.)
+  var n = asphNoise(c4, fr4, k0, 91u);
+  let next = smoothstep(0.65, 1.0, fract(k));
+  if (next > 0.0) { n = mix(n, asphNoise(c4, fr4, k0 + 1u, 91u), next); }
   return mix(0.42 + 1.30 * smoothstep(0.26, 0.76, n), 1.0, 0.6 * smoothstep(3.0, 6.0, k));
 }
 

@@ -1281,26 +1281,26 @@ fn softBloomAlbedo(c: vec3f, threshold: f32, knee: f32) -> vec3f {
     let exposed = min(raw * exposure, vec3f(20.0));
 
     // Without the surface's albedo a lamp cannot be told from a wall: then the matte threshold holds for all.
+    let peak = max(exposed.r, max(exposed.g, exposed.b));
     var rawBloom = softBloomAlbedo(exposed, select(matteThreshold, threshold, preserve), select(matteKnee, knee, preserve));
-    if (preserve) {
+    // Most of a picture is too dark to bloom whatever it is made of (the paint's own colour is taken as 0.25 or more).
+    if (preserve && peak > min(0.25 * (matteThreshold - matteKnee), threshold - knee)) {
       let normUv = clamp(suv / max(u.uvMax, vec2f(1e-5)), vec2f(0.0), vec2f(0.9995));
       let apx = clamp(vec2i(floor(normUv * auxSize)), vec2i(0), auxMax);
       let aux = textureLoad(surfAuxTex, apx, 0);
+      let alb = clamp(aux.rgb, vec3f(0.25), vec3f(1.0));
+      // Extract excess light from demodulated irradiance and re-tint with surface albedo.
+      let matte = softBloomAlbedo(exposed / alb, matteThreshold, matteKnee) * alb;
       var isMatte = aux.a < 0.35;
-      if (hasVis && isMatte) {
+      if (hasVis && isMatte && max(peak - threshold + knee, matte.r + matte.g + matte.b) > 0.0) {
         let dMarch = textureLoad(vis1Tex, apx, 0).w;
         let dScene = select(dMarch, textureLoad(depthTex, apx, 0), hasDepth);
         isMatte = lookIsMarched(dScene, dMarch, hasDepth);
       }
       if (isMatte) {
-        let alb = clamp(aux.rgb, vec3f(0.25), vec3f(1.0));
-        let irrad = exposed / alb;
-        // Extract excess light from demodulated irradiance and re-tint with surface albedo.
-        let excess = softBloomAlbedo(irrad, matteThreshold, matteKnee);
-        rawBloom = excess * alb;
+        rawBloom = matte;
       } else {
         // Hue-preserving chromatic bloom for bright emissives/lamps.
-        let peak = max(exposed.r, max(exposed.g, exposed.b));
         let chroma = exposed / max(peak, 1e-5);
         let bPeak = max(rawBloom.r, max(rawBloom.g, rawBloom.b));
         rawBloom = mix(rawBloom, chroma * bPeak, 0.55);

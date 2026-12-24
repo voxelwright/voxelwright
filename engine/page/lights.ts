@@ -221,6 +221,8 @@ export interface LocalLights extends LocalLightSink {
     quality: LightQuality,
     dark: number,
     wet: number,
+    /** How much of the sky the eye's roof keeps off (0 to 1). By day, under an open sky, a car's headlamps are washed out like its tail. */
+    roofed?: number,
   ): void
   /** Prioritizes collected lights into the preset budget, builds the 8x8 XZ tile bitmask, and uploads to the GPU. */
   finishFrame(): void
@@ -571,11 +573,14 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   // with all three lit move 0.7% of the picture by over 16 of 255): the lens glows, the street is the sun's. They used
   // to be counted all the same, and one car braking 170 m off put the whole screen on the night shader (#1880: 7.8 ms on
   // an integrated GPU). So by day they light nothing on their own. Once there is dusk, or anything that lights the
-  // street by day too (a tunnel, a fire, a blast's flash, a strobe, head lamps), they fade in over WASHED_FADE_MS, and
+  // street by day too (a tunnel, a fire, a blast's flash, a strobe), they fade in over WASHED_FADE_MS, and
   // fade out again after it: a switch would be seen on the road behind the player's own car.
+  // Head lamps are the same under an open sky (#2591): a car parked with its lamps on cost 0.6 ms a frame at noon for a pool
+  // nobody sees. Under a roof they count.
   let washedUp = 0
   let washedAt = NaN
   let othersLit = false
+  let headsWashed = false
 
   // Optional 512-light GPU compute 3D frustum-clustered backend (lazily initialized via initClustered()).
   // Staged into a priority-scored candidate pool and top-K selected in finishFrame() so nearby/in-view lights
@@ -873,7 +878,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       try { buffer.destroy() } catch { /* ignore */ }
     },
     clear,
-    beginFrame(view, anchorX, anchorY, anchorZ, quality, dark, wet) {
+    beginFrame(view, anchorX, anchorY, anchorZ, quality, dark, wet, roofed = 0) {
       candCount = 0
       emittedCount = 0
       carCandCount = 0
@@ -888,6 +893,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       frameTier = TIER[quality]
       frameDark = dark
       frameWet = wet
+      headsWashed = dark <= 0 && roofed < 0.25
       const now = performance.now(), washedTo = dark > 0 || othersLit ? 1 : 0, step = (now - washedAt) / WASHED_FADE_MS
       washedUp = step >= 0 ? Math.max(washedUp - step, Math.min(washedUp + step, washedTo)) : washedTo
       washedAt = now
@@ -1064,7 +1070,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat,
               sx * invS, sy * invS, sz * invS,
               cr * lit, cg * lit, cb * lit, range, dHalf, cosOuter, cosInner,
-              focus, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD | sideBit(side),
+              focus, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD | sideBit(side), headsWashed,
             )
           }
         } else {
@@ -1083,7 +1089,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               inUniform, inCluster,
               bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat, dx, dy, dz,
               cr * beamScale, cg * beamScale, cb * beamScale, range, dHalf, cosOuter, cosInner,
-              focus, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD,
+              focus, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD, headsWashed,
             )
           }
         }
