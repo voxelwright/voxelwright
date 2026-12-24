@@ -90,7 +90,7 @@ const HANGS: Vec = [0.12, 0.3, -0.95]
  */
 const RELOADS = {
   long: { way: [-0.55, 0.28, -0.79], roll: 0.5, from: [-0.9, -0.3, 1.35] },
-  fist: { way: [0.42, 0.28, -0.86], roll: 0.55, from: [-1.25, -1, 2.9] },
+  fist: { way: [0.42, 0.28, -0.86], roll: 0.55, from: [-0.8, -0.2, 3] },
   stocked: { way: [0.2, 0.28, -0.94], roll: 1.2, from: [-0.1, -0.9, 3.4] },
   over: { way: [-0.12, -0.36, -0.92], roll: 0, from: [-0.2, 1.45, 0.7] },
 } as const
@@ -567,7 +567,7 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     if (hold.leaves > 0) { const w = smooth(hold.leaves) * (1 - raised); turned = mix(turned, add(shoulder, hold.hung), w); axes = blendAxes(axes, pointing(hold.hungWay), w) }
     if (hold.leaves <= 0 || hold.leaves === 1) for (let k = 0; k < 3; k++) { hold.hung[k] = turned[k] - shoulder[k]; hold.hungWay[k] = -axes[1][k] }
     if (stowed > 0) { turned = add(mix(turned, add(shoulder, fromBody(STOWED.from)), stowed), fromBody([0.4, 0, 0]), Math.sin(Math.PI * stowed)); axes = blendAxes(axes, pointing(unit(STOWED.way)), stowed) }
-    if (tipped > 0) { turned = add(mix(turned, add(shoulder, fromStance(reload.from)), tipped), fromBody([0.2, 0, 0.5]), Math.sin(Math.PI * tipped)); axes = blendAxes(axes, rolled(pointing(unit(reload.way)), reload.roll), tipped) }
+    if (tipped > 0) { turned = add(mix(turned, add(shoulder, fromStance(reload.from)), tipped), fromBody([0.6, 0, 0.7]), Math.sin(Math.PI * tipped)); axes = blendAxes(axes, rolled(pointing(unit(reload.way)), reload.roll), tipped) }
     // Over a bent knee the barrel comes up until it is clear of it, felt for all along the barrel and a little before it is
     // there, and goes down again over a third of a second: with the knee gone by it fell from level to straight down in a frame.
     const [tip0, tip1] = spec.ends, tips = [0, 0.25, 0.5, 0.75, 1].map((f) => mix(tip0, tip1, f))
