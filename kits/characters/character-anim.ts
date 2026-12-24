@@ -52,6 +52,7 @@ import {
 import { createMatcher, motionOf, POSE_SIZE, type Matcher } from './motion-match.ts'
 import { Contact } from './motion-set.ts'
 import { NAMED } from '../../engine/page/moves.ts'
+import { recoilFeelOf, recoilKick } from '../../engine/page/recoil-feel.ts'
 import { chance } from '../../engine/page/residents.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from '../../engine/page/sf-resident-roster.ts'
 import { isPistolAnimTool, stabilizeWeaponHandFrame, weaponAnimFamilyOf, type Person } from '../../engine/page/people.ts'
@@ -1696,7 +1697,9 @@ function adjustPose(
   const headYaw = Math.max(-0.9, Math.min(0.9, look + glance))
   const runLandRem = grounded && inst.activeState === 'locomotion' ? (inst.loco.runLandingRem ?? 0) : 0
   const runLandingDip = runLandRem > 0 ? -0.75 * Math.sin(Math.PI * Math.max(0, Math.min(1, 1 - runLandRem / LANDING_RUN_BEAT))) : 0
-  if (!shifting && !headYaw && !warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround && !runLandingDip) return
+  const feel = p.weaponAnim && !p.weaponAnim.transition ? recoilFeelOf(p.weaponAnim.tool) : undefined
+  const thrown = feel ? recoilKick(p.weaponAnim!.fireAge, feel.peak) : 0
+  if (!shifting && !headYaw && !warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround && !runLandingDip && thrown <= 0.01) return
 
   const wm = inst.worldMats
   const n = rig.spine.length
@@ -1754,6 +1757,14 @@ function adjustPose(
       const side = Math.sign(wm[arm[0] * 16 + 12] - wm[chest * 16 + 12]) || 1
       rotateNodeModelAxis(asset, wm, inst.localR, arm[0], 0, 0, side, REEL_ARMS_OUT * reel)
     }
+  }
+
+  // 3b. A shot throws both arms up from the shoulder and the chest back, over the clip (recoil-feel.ts, #2590).
+  if (thrown > 0.01) {
+    for (const b of rig.spine) rotateNodeModelAxis(asset, wm, inst.localR, b, 1, 0, 0, feel!.chest * thrown / n)
+    forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+    for (const arm of [rig.armL, rig.armR]) if (arm) rotateNodeModelAxis(asset, wm, inst.localR, arm[0], 1, 0, 0, feel!.arms * thrown)
+    forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
   }
 
   // 4. Per-foot grounding & slope IK (#1176, #1078): each foot is placed on its ground (sampled per shoe footprint

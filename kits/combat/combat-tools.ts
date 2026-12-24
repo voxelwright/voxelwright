@@ -677,6 +677,11 @@ const MOST_PRIMS = 8192
 const FLASH_SIZE = 3.2
 /** Minimum interval (s) between full-amplitude muzzle bounce flashes to keep large-area luminance changes below 3 Hz (WCAG 2.3.1). */
 export const MUZZLE_FLASH_MIN_INTERVAL_SEC = 0.34
+/**
+ * How much of its light a face throws back as a glint. The flash is a burning cloud half a metre from the shooter's own
+ * arm and is lit as a point: at a street lamp's gloss it burnt a white spot into their sleeve (#2590).
+ */
+const MUZZLE_LIGHT_GLOSS = 0.3
 /** Single-shot muzzle-flash bounce light duration in seconds (~2 frames at 60 Hz; frame-rate independent, #1566). */
 export const MUZZLE_BOUNCE_DURATION_SEC = 0.036
 /** Continuous flat-plateau auto-fire muzzle glow hold + smooth fade time (s) eliminating > 3 Hz flashing during rapid bursts. */
@@ -1955,7 +1960,7 @@ export async function createCombatTools(
         ml.color[0] * k, ml.color[1] * k, ml.color[2] * k,
         ml.range,
         ml.range * 0.24,
-        1.15,
+        MUZZLE_LIGHT_GLOSS,
         160,
         LIGHT_EXTRA,
       )
