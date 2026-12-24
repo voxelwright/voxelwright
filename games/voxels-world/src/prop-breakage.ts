@@ -59,6 +59,8 @@ const AWHILE = 0.1, MOST_KEPT = 24
 const EASE = 12
 /** So deep in something that stands (cells) a part may stay: eased out to its very face, it never comes to rest. */
 const SLOP = 0.4
+/** Deeper than this (cells) in another part, nothing comes to rest. */
+const TANGLED = 1
 /** Further than this in one frame (cells), against the way it was going, a car did not drive: a crash set it back. */
 const SET_BACK = 3
 /** A set is put out again once whoever looks is this far off (cells): further than a shop keeps its props. */
@@ -224,16 +226,19 @@ function partOf(kind: PartKind, mass: number, seat: number | undefined, cells: M
     return 1 / (mass * (sum / own.length + cell * cell))
   }) as V3
 
-  // What other parts meet: a tabletop and not the air under it, a canopy and its pole.
-  const splitAt = patio && kind === 'table' ? patio.table.height - 1 : patio && kind === 'parasol' ? (patio.table.height + patio.pole.height) / 2 : -Infinity
-  const boxes = [true, false].flatMap((upper): Box[] => {
-    const min: V3 = [Infinity, Infinity, Infinity], max: V3 = [-Infinity, -Infinity, -Infinity]
-    for (const p of own) {
-      const y = p[1] + (middle[1] + lo[1] - com[1]) * cell
-      if ((y > splitAt) !== upper) continue
-      for (let a = 0; a < 3; a++) { min[a] = Math.min(min[a], p[a] - cell / 2); max[a] = Math.max(max[a], p[a] + cell / 2) }
-    }
-    return min[0] > max[0] ? [] : [{ at: min.map((v, a) => (v + max[a]) / 2) as V3, half: min.map((v, a) => (max[a] - v) / 2) as V3 }]
+  // What other parts meet: a tabletop and not the air under it, a canopy and its pole, a board's two legs and where they join.
+  const splitAt = patio && kind === 'table' ? patio.table.height - 1 : patio && kind === 'parasol' ? (patio.table.height + patio.pole.height) / 2
+    : kind === 'board' ? h * cell * 0.6 : -Infinity
+  const extents = new Map<number, [V3, V3]>()
+  for (const p of own) {
+    const upper = p[1] + (middle[1] + lo[1] - com[1]) * cell > splitAt, side = upper ? 0 : kind === 'board' && p[2] < 0 ? 1 : 2
+    let e = extents.get(side)
+    if (!e) extents.set(side, e = [[Infinity, Infinity, Infinity], [-Infinity, -Infinity, -Infinity]])
+    for (let a = 0; a < 3; a++) { e[0][a] = Math.min(e[0][a], p[a] - cell / 2); e[1][a] = Math.max(e[1][a], p[a] + cell / 2) }
+  }
+  const boxes = [...extents.keys()].sort().map((side): Box => {
+    const [min, max] = extents.get(side)!
+    return { at: min.map((v, a) => (v + max[a]) / 2) as V3, half: min.map((v, a) => (max[a] - v) / 2) as V3 }
   })
   return {
     kind, mass, ...(seat === undefined ? {} : { seat }), cell, boxes, reach, inverseInertia,
@@ -468,6 +473,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
     rotate(b.rot, arm[0] * i[0] * j, arm[1] * i[1] * j, arm[2] * i[2] * j, arm)
     for (let a = 0; a < 3; a++) { b.vel[a] += n[a] * k; b.spin[a] += arm[a] }
   }
+  const floors: (number | null)[] = []
   const slideWay: V3 = [0, 0, 0], other: V3 = [0, 0, 0]
   /** One touch of `b` at `r` with something that goes `other` there: stops it going in, and rubs. Returns the push. */
   const meet = (b: Loose, rx: number, ry: number, rz: number, n: V3, rub: number, bounce: number, into: Loose | null, sx: number, sy: number, sz: number): number => {
@@ -510,14 +516,20 @@ export function createPropBreakage(o: PropBreakageOptions) {
 
     b.floor = o.ground(b.pos[0], b.pos[2]) ?? b.floor
     if (b.awake - b.onAt > 0.3) b.on = 0
-    let sunk = 0, deepest = 0, leaning = 0, held = false, room = 0
-    const out: V3 = [0, 0, 0], apart: V3 = [0, 0, 0]
-    for (let round = 0; round < 3; round++) for (const point of b.part.points) {
-      rotate(b.rot, point[0], point[1], point[2], r)
+    let sunk = 0, deepest = 0, leaning = 0, held = false, room = 0, against: Loose | null = null as Loose | null
+    const out: V3 = [0, 0, 0], apart: V3 = [0, 0, 0], { points, reach } = b.part
+    // (It is moved only after the last round: what lies round it, and the ground under each point, hold for all three.)
+    const close = cars.filter(car => Math.hypot(car.pos[0] - b.pos[0], car.pos[1] - b.pos[1], car.pos[2] - b.pos[2]) < car.reach * 1.8 + reach)
+    const around = loose.filter(near => near !== b && Math.hypot(near.pos[0] - b.pos[0], near.pos[1] - b.pos[1], near.pos[2] - b.pos[2]) < near.part.reach + reach + 1
+      // (The canopy is a cone, and its box is not: a cup would lie on air.)
+      && !((b.part.kind === 'cup' && near.part.kind === 'parasol') || (near.part.kind === 'cup' && b.part.kind === 'parasol')))
+    for (let round = 0; round < 3; round++) for (let i = 0; i < points.length; i++) {
+      rotate(b.rot, points[i][0], points[i][1], points[i][2], r)
       const rx = r[0], ry = r[1], rz = r[2]
       p[0] = b.pos[0] + rx; p[1] = b.pos[1] + ry; p[2] = b.pos[2] + rz
       // The ground is asked for only where a point may be near it.
-      const floor = p[1] < b.floor + 5 ? o.ground(p[0], p[2]) : null
+      if (!round) floors[i] = p[1] < b.floor + 5 ? o.ground(p[0], p[2]) : null
+      const floor = floors[i]
       if (floor !== null && p[1] - pad < floor) {
         // (A wall's foot, not a kerb: what stands that much higher is no floor to be lifted onto.)
         if (floor - p[1] < 6) {
@@ -527,7 +539,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
           held = true
         }
       }
-      for (const car of cars) {
+      for (const car of close) {
         const cx = p[0] - car.pos[0], cy = p[1] - car.pos[1], cz = p[2] - car.pos[2]
         if (Math.abs(cx) + Math.abs(cy) + Math.abs(cz) > car.reach * 1.8) continue
         speedAt(car.vel, car.spin, cx, cy, cz, other)
@@ -542,10 +554,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
         else { held = true; b.on = car.id; b.onAt = b.awake }
       }
       if (round) continue
-      for (const near of loose) {
-        if (near === b) continue
-        // (The canopy is a cone, and its box is not: a cup would lie on air.)
-        if ((b.part.kind === 'cup' && near.part.kind === 'parasol') || (near.part.kind === 'cup' && b.part.kind === 'parasol')) continue
+      for (const near of around) {
         const cx = p[0] - near.pos[0], cy = p[1] - near.pos[1], cz = p[2] - near.pos[2]
         if (cx * cx + cy * cy + cz * cz > (near.part.reach + 1) ** 2) continue
         speedAt(near.vel, near.spin, cx, cy, cz, other)
@@ -556,7 +565,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
         const closing = -((v[0] - other[0]) * n[0] + (v[1] - other[1]) * n[1] + (v[2] - other[2]) * n[2])
         if (near.asleep && closing * b.part.mass > 6 * near.part.mass) rouse(near)
         meet(b, rx, ry, rz, n, 0.35, 0.1, near.asleep ? null : near, cx, cy, cz)
-        if (touch.depth > leaning) { leaning = touch.depth; for (let a = 0; a < 3; a++) apart[a] = n[a] }
+        if (touch.depth > leaning) { leaning = touch.depth; against = near; for (let a = 0; a < 3; a++) apart[a] = n[a] }
         held = true
       }
     }
@@ -574,14 +583,25 @@ export function createPropBreakage(o: PropBreakageOptions) {
     // Out of what it is in, once for its deepest touch and no faster than what pushes it goes: lifted by every touch, or
     // all at once, it gains height from nothing, and what lay on a stopped car was juggled there for seconds.
     const clears = room ? Math.min(deepest * 0.6, room + EASE * h) : Math.min(Math.max(0, deepest - SLOP) * 0.2, EASE * h), leans = Math.min(Math.max(0, leaning - SLOP) * 0.2, EASE * h)
+    // Two that are through one another are pointed to and fro by their touches. They go straight apart over the ground.
+    if (against && leaning > TANGLED) {
+      const dx = b.pos[0] - against.pos[0], dz = b.pos[2] - against.pos[2], far = Math.hypot(dx, dz), first = loose.indexOf(b) < loose.indexOf(against) ? 1 : -1
+      apart[0] = far > 0.1 ? dx / far : first; apart[1] = 0; apart[2] = far > 0.1 ? dz / far : 0
+    }
+    let slips = 0
     for (let a = 0; a < 3; a++) {
       const by = b.vel[a] * h + out[a] * clears + apart[a] * leans
-      // (Squeezed between a car and a shop front, it is not let into the front either.)
+      // Squeezed between a car and a shop front, it is not let into the front: it slips out along it.
       if (a !== 1 && Math.abs(by) > 1e-4) {
         for (let i = 0; i < 3; i++) p[i] = b.pos[i] + (i === a ? by + Math.sign(by) : 0)
-        if (o.wall(Math.floor(p[0]), Math.floor(b.pos[1] + 0.5), Math.floor(p[2]))) continue
+        if (o.wall(Math.floor(p[0]), Math.floor(b.pos[1] + 0.5), Math.floor(p[2]))) { if (against && leaning > TANGLED) slips = a === 0 ? 2 : 1; continue }
       }
       b.pos[a] += by
+    }
+    if (slips) {
+      const a = slips === 1 ? 0 : 2, by = (Math.sign(apart[a]) || (loose.indexOf(b) % 2 ? 1 : -1)) * leans
+      for (let i = 0; i < 3; i++) p[i] = b.pos[i] + (i === a ? by + Math.sign(by) : 0)
+      if (!o.wall(Math.floor(p[0]), Math.floor(b.pos[1] + 0.5), Math.floor(p[2]))) b.pos[a] += by
     }
     b.pos[1] += Math.min(sunk * 0.6, EASE * 4 * h)
     const [x, y, z, w] = b.rot, [sx, sy, sz] = b.spin, k = h / 2
@@ -592,8 +612,8 @@ export function createPropBreakage(o: PropBreakageOptions) {
     const len = Math.hypot(...b.rot)
     for (let a = 0; a < 4; a++) b.rot[a] /= len
 
-    if (held && Math.hypot(...b.vel) < 12 && Math.hypot(...b.spin) < 2.5) { const settles = Math.exp(-5 * h); for (let a = 0; a < 3; a++) { b.vel[a] *= settles; b.spin[a] *= settles } }
-    const calm = held && Math.hypot(...b.vel) < 3 && Math.hypot(...b.spin) < (spec.small ? 4 : 0.8)
+    if (held && Math.hypot(...b.vel) < 20 && Math.hypot(...b.spin) < 4) { const settles = Math.exp(-5 * h); for (let a = 0; a < 3; a++) { b.vel[a] *= settles; b.spin[a] *= settles } }
+    const calm = held && leaning < TANGLED && Math.hypot(...b.vel) < 3 && Math.hypot(...b.spin) < (spec.small ? 4 : 0.8)
     b.still = calm ? b.still + h : 0
     if (Math.hypot(...b.vel) > 6 || Math.hypot(...b.spin) > 2) shaken(b)
     if (b.still > 0.35 || (held && b.awake > 5 && Math.hypot(...b.vel) < 12)) {
