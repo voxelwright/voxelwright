@@ -346,6 +346,8 @@ export interface CoreBrowserExports {
   bay_furniture_drawn(on: number): void
   bay_furniture(x: number, z: number, size: number): number
   bay_furniture_told(): number
+  bay_trees(x: number, z: number, size: number): number
+  bay_trees_told(): number
   fittings(x: number, z: number, size: number): number
   fittings_told(): number
   fittings_text(): number
