@@ -23,6 +23,8 @@ export class PipelineVariants<T> {
   // Retry on demand. A broken optional specialization must not queue a compile every frame.
   warm(key: string, label: string, compile: () => Promise<T | null>, upgrade = false) {
     const prev = this.entries.get(key)
+    // Asked for again by a frame that has nothing fit to stand in for it: from now on it is waited for.
+    if (prev?.state === 'warming' && !upgrade) prev.upgrade = false
     if (prev && (prev.state !== 'failed' || performance.now() < prev.retryAt)) return
     const pending = compile().then(
       value => {
@@ -37,7 +39,7 @@ export class PipelineVariants<T> {
         console.error(`Could not compile ${label} variant ${key}`, error)
       },
     )
-    const entry = { state: 'warming', pending, upgrade } as const
+    const entry: Entry<T> = { state: 'warming', pending, upgrade }
     this.entries.set(key, entry)
   }
 }
