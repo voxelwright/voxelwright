@@ -152,6 +152,9 @@ export interface CoreBrowserExports {
   living_breaks(id: number, on: number): number
   living_spare(id: number, how: number): number
   living_drive(id: number, go: number, turn: number, rise: number, roll: number, jump: number): number
+  enable_rotorcraft(id: number): number
+  drive_rotorcraft(id: number, collective: number, forward: number, lateral: number, yaw: number): number
+  rotorcraft_telemetry(id: number): number
   living_drive_aux(id: number, boost: number, wetness: number, surface_grip: number): number
   living_repair(id: number): number
   living_puncture_tire(id: number, wheel_idx: number): number
