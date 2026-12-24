@@ -658,6 +658,7 @@ let checks = [
   ['ped-yield-car', 'node', ['../kits/test/ped-yield-car.mjs'], false],
   ['npc-avoid-physics', 'node', ['../kits/test/npc-avoid-physics.mjs'], false],
   ['traffic-ai', 'node', ['../games/voxels-world/test/traffic-ai.mjs'], false],
+  ['parked-kerb', 'node', ['../kits/test/parked-kerb.mjs'], false, here, { noCore: true }],
   ['traffic-impact', 'node', ['../games/voxels-world/test/traffic-impact.mjs'], false],
   ['traffic-drivers', 'node', ['../kits/test/traffic-drivers.mjs'], false],
   ['drawn-cars', 'node', ['../kits/test/drawn-cars.mjs'], false],
