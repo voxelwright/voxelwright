@@ -173,7 +173,7 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   // A shared world's server logs a record for good, or sends it on and forgets it. What goes on must not be logged: WHEELS
   // was, for every car driven (#2017). A new kind of record is put in one of the two here.
   const LOGGED = ['EDIT', 'BORN', 'GONE', 'DUST', 'BROKE', 'BURST', 'FIGURE', 'TOOK', 'POSE', 'EDIT_BOXES', 'SKIN_CLIP', 'DISPLAY_CUT', 'FELLED', 'PLOUGH', 'EDIT_SKIP']
-  const passing = ['MOVES', 'FIRE', 'FLOW', 'STRUCK', 'LIVE', 'WHEELS', 'SCRAPE']
+  const passing = ['MOVES', 'FIRE', 'FLOW', 'STRUCK', 'LIVE', 'WHEELS', 'SCRAPE', 'DRAWN']
   eq('every kind of record is logged or passing', tags.map(([name]) => name).filter((n) => LOGGED.includes(n) === passing.includes(n)).join(), '')
   eq('PASSING is what the server does not log', tags.filter(([, n]) => PASSING.has(n)).map(([name]) => name).sort().join(), [...passing].sort().join())
   const page = { POSE: POSE_TAG, SKIN_CLIP: SKIN_CLIP_TAG, DISPLAY_CUT }
@@ -195,7 +195,7 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   }
   const pageLeast = Object.fromEntries([...leastLine.matchAll(/\[(\w+)\]:\s*([^,}]+)/g)].map((m) => [m[1], resolveVal(m[2])]))
   const pageStride = Object.fromEntries([...strideLine.matchAll(/\[(\w+)\]:\s*([^,}]+)/g)].map((m) => [m[1], resolveVal(m[2])]))
-  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'BORN', 'GONE', 'DUST', 'MOVES', 'BROKE', 'FIRE', 'FLOW', 'BURST', 'STRUCK', 'LIVE', 'FIGURE', 'POSE', 'SKIN_CLIP', 'FELLED', 'WHEELS', 'SCRAPE']) {
+  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'BORN', 'GONE', 'DUST', 'MOVES', 'BROKE', 'FIRE', 'FLOW', 'BURST', 'STRUCK', 'LIVE', 'FIGURE', 'POSE', 'SKIN_CLIP', 'FELLED', 'WHEELS', 'SCRAPE', 'DRAWN']) {
     const st = T(name)
     eq(`stream ${name} tag matches page/told.ts`, st.tag, page[name])
     eq(`stream ${name} least words matches page/told.ts LEAST`, st.least, pageLeast[name])

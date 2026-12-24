@@ -301,6 +301,15 @@ impl Origin {
         let (p, q) = (self.words(pos), rot.map(f32::to_bits));
         [id, p[0], p[1], p[2], q[0], q[1], q[2], q[3]]
     }
+
+    /// The same for the picture, with what the words left out of x and z. Half a million cells from the world's corner
+    /// an `f32` goes in steps of 3 to 6 mm, and a car drawn on from two places that coarse shook by a centimetre.
+    fn drawn_words(self, id: u32, pos: V, rot: Q) -> [u32; 10] {
+        let w = self.pose_words(id, pos, rot);
+        let (world, told) = (self.world(pos), self.told(pos));
+        let left = |a: usize| ((world[a] - told[a] as f64) as f32).to_bits();
+        [w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], left(0), left(2)]
+    }
 }
 
 /// Re-exported fast deterministic hasher and map from [`crate::hash`] (#1499).
@@ -1384,6 +1393,7 @@ pub const PLOUGH: u32 = 19; // loose cells driven through, before their EDIT: [b
 pub const EDIT_SKIP: u32 = 20; // 0-word marker emitted in stream order when batched SBV rubble absorbs an owned Ground serial (#1778)
 pub const WHEELS: u32 = 21; // for each rolling vehicle awake that someone has driven: id, how many wheels | on the ground << 8, then three words for each of four wheels (vehicle.rs `WheelDyn::told`)
 pub const SCRAPE: u32 = 22; // for each car someone drives whose body rubs along something: id, where (3 floats), how fast it slides there, how much speed the rubbing takes (cells/s²), what kind it rubs on (vehicle.rs `Rub`)
+pub const DRAWN: u32 = 23; // for the picture alone (`Bodies::draw_moves`), for each body: id, place (3 floats), turn (4 floats) as in MOVES, then what an `f32` left out of the place's x and z (2 floats)
 pub const SKIN_CUT_MASK_ONLY: u32 = 0;
 pub const SKIN_CUT_SPHERE: u32 = 1;
 pub const SKIN_CUT_PLANE: u32 = 2;
@@ -1847,7 +1857,7 @@ pub struct Bodies {
     pub list: Vec<Body>,
     next: u32,
     pub out: Vec<u32>,
-    /// Render-only MOVES record. Gameplay reads the whole-step poses in out.
+    /// Render-only DRAWN record. Gameplay reads the whole-step poses in out.
     pub draw_moves: Vec<u32>,
     touches: Vec<Touch>,
     /// The pairs of vehicles that touch this step, each eased apart as one (hull.rs): the two, the way the first is

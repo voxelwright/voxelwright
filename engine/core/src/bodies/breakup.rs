@@ -475,7 +475,7 @@ impl Bodies {
         let start = self.out.len();
         self.out.extend([MOVES, 0]);
         self.draw_moves.clear();
-        self.draw_moves.extend([MOVES, 0]);
+        self.draw_moves.extend([DRAWN, 0]);
         let alpha = (self.owed / STEP).clamp(0.0, 1.0);
         for b in &self.list {
             // A ghost is where whoever it stands for is: nobody need be told.
@@ -484,11 +484,10 @@ impl Bodies {
             }
             let (pos, rot) = b.draw_pose(alpha);
             self.out.extend(self.origin.placed(b));
-            self.draw_moves.extend(self.origin.pose_words(b.id, pos, rot));
+            self.draw_moves.extend(self.origin.drawn_words(b.id, pos, rot));
         }
-        let n = (self.draw_moves.len() - 2) as u32;
-        self.out[start + 1] = n;
-        self.draw_moves[1] = n;
+        self.out[start + 1] = (self.out.len() - start - 2) as u32;
+        self.draw_moves[1] = (self.draw_moves.len() - 2) as u32;
         self.tell_live();
         if !self.ragdolls.is_empty() {
             let alpha = (1.0 + self.ragdoll_owed / crate::ragdoll::RAGDOLL_STEP).clamp(0.0, 1.0);
