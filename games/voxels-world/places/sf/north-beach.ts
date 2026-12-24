@@ -35,6 +35,7 @@ export interface NorthBeachWorld {
 
 interface Orders {
   available(): boolean
+  signedUp(): boolean
   arrived(): void
   pickup(shop: StorePlaceMeta, greeting: string): DeliveryOrder | null
   deliver(id: string): DeliveryReceipt | null
@@ -382,7 +383,8 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
           cooldown = 90
         }
       }
-      if (!invited && drove > 9 && !history.deliveries) invited = banner.invite()
+      // A job is offered only to someone who has signed up for DoorSmash (owner, #2504).
+      if (!invited && drove > 9 && !history.deliveries && orders.signedUp()) invited = banner.invite()
       near = local
       return
     }

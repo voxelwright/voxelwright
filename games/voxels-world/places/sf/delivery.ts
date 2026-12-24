@@ -82,6 +82,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       likes: 0,
     }
     lastShiftSummary = null
+    if (!session.profile.signedUp) {
+      session.profile.signedUp = true
+      saveProfile(session.profile)
+    }
     dispatch.startShift()
     sfx('tap')
     opts.hud.notice('DoorSmash shift started — now receiving offers!', 3000)
@@ -157,6 +161,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const northBeach = opts.northBeach ? createNorthBeach(opts, opts.northBeach, {
     available: () => !session.shift.active && !session.activeOrders.length,
+    signedUp: () => session.profile.signedUp,
     arrived: impacts.arrived,
     pickup(shop, greeting) {
       vehicles.syncMountedVehicle()

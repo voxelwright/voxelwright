@@ -140,6 +140,11 @@ console.log('1. Delivery onCrashEvent: ridden filter and cells/s scale (#411 ite
 {
   const scooter = makeScooter(7)
   const { ctrl } = makeDeliveryHarness({ riding: scooter })
+  assert.equal(ctrl.profile.signedUp, false, 'nobody is signed up for DoorSmash before their first shift (#2504)')
+  ctrl.startShift()
+  assert.equal(ctrl.profile.signedUp, true)
+  ctrl.endShift()
+  assert.equal(makeDeliveryHarness({}).ctrl.profile.signedUp, true, 'signing up outlasts the shift and the page')
   ctrl.startShift()
   const ord = ctrl.generateOffer({ pizza: true })
   assert.ok(ctrl.acceptOffer(ord.id))
