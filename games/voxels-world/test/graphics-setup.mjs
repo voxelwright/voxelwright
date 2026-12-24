@@ -462,6 +462,10 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(scaleRangeFor('off', 'min', true, false).min, CRISP_DESKTOP_MIN_SCALE)
   assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, CRISP_DESKTOP_MIN_SCALE)
   setBudgetTier('desktop')
+  // The desktop tiers with the lights to lose give up pixels, to the crisp floor, before them (#2590); phones and the lean tiers do not.
+  for (const [tier, phone, want] of [['ultra', false, true], ['high', false, true], ['med', false, undefined], ['min', false, undefined], ['ultra', true, undefined]]) {
+    assert.equal(scaleRangeFor('tsr', tier, tier === 'min', phone).pixelsFirst, want, `${tier}${phone ? ' on a phone' : ''}: pixels before lights`)
+  }
   assert.equal(scaleRangeFor('tsr', 'high', false, false).driveMin, CRISP_DESKTOP_MIN_SCALE)
   assert.equal(scaleRangeFor('tsr', 'high', false, false, 1.0).driveMin, CRISP_DESKTOP_MIN_SCALE)
   assert.equal(scaleRangeFor('tsr', 'high', false, false, 0.67).max, 0.67)
