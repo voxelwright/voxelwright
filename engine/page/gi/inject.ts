@@ -33,6 +33,8 @@ struct InjectParams {
   prevCascadeOrigins: array<vec4i, 3>,
   // x: vox0, y: vox1, z: vox2, w: sunGlow
   cascadeVoxelsGlow: vec4f,
+  // World Z modulo 64, one bit per slice voxelized since our last turn.
+  deferredZ: vec2u,
 }
 
 @group(0) @binding(0) var srcAlbedoTex: texture_3d<f32>;
@@ -358,7 +360,9 @@ fn cs_inject_radiance(@builtin(global_invocation_id) gid: vec3u) {
   // Incremental amortization: existing slabs not selected this frame preserve previous radiance.
   if (!forceFull && !isNewSlab && amortizeStride > 1u) {
     let sliceIdx = u32(bitcast<u32>(w.z) + frameIdx) % amortizeStride;
-    if (sliceIdx != 0u) {
+    let z = bitcast<u32>(w.z) & 63u;
+    let deferred = (params.deferredZ[z >> 5u] & (1u << (z & 31u))) != 0u;
+    if (sliceIdx != 0u && !deferred) {
       let prevIso = loadCascadeMip(cascadeIdx, vec3i(tc), 0);
       textureStore(cascadeOut, vec3i(tc), prevIso);
       // Air has no face data to carry, just as in injectCell.

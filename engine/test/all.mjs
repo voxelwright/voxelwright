@@ -104,6 +104,7 @@ let checks = [
   ['stream-r5', 'node', ['test/stream-r5.mjs'], false, here, { noCore: true }],
   ['graphics-setup', 'node', ['../games/voxels-world/test/graphics-setup.mjs'], false, here, { noCore: true }],
   ['quality-tier-matrix', 'node', ['../games/voxels-world/test/quality-tier-matrix.mjs'], false, here, { noCore: true }],
+  ['gi-cascade-stride', 'node', ['--test', 'test/gi-cascade-stride.mjs'], false, here, { noCore: true }],
   ['light-budget', 'node', ['../games/voxels-world/test/light-budget.mjs'], false, here, { noCore: true }],
   ['frame-pace', 'node', ['test/frame-pace.mjs'], false, here, { noCore: true }],
   ['pipeline-chokepoint', 'node', ['test/pipeline-chokepoint.mjs'], false, here, { noCore: true }],
