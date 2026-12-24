@@ -66,10 +66,12 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
     if (gl !== lastGear) { gear.data = gl; lastGear = gl }
     const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
     if (lit !== lastBars) {
-      // (Only the bars that change are written: on a desk the bars are not shown, and each write restyles.)
+      // (Only the bars that change are written, and by an attribute of their own: a class called `on` is asked for inside
+      // html:has(#entry-title.on), so a bar that lit made the browser restyle every panel, some 90 times a minute, 2 ms
+      // each, and on a desk the bars are not even shown, #2590.)
       for (let i = 0; i < 12; i++) {
         const want = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
-        if (bars[i].className !== want) bars[i].className = want
+        if ((bars[i].dataset.rev ?? '') !== want) bars[i].dataset.rev = want
       }
       lastBars = lit
     }
