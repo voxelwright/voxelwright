@@ -719,7 +719,12 @@ export interface GrassUpdateOptions {
   pushStrength?: number
   /** Force full 128x128 patch resample (e.g. after terrain crater edit). */
   forceRefresh?: boolean
+  /** Boxes of cells laid since the last update (a room, a shopfront): only the texels over them are asked for again, and marks stay. */
+  touched?: readonly CellBox[]
 }
+
+/** `[x0, y0, z0, x1, y1, z1]`, high corner exclusive. */
+export type CellBox = readonly [number, number, number, number, number, number]
 
 export interface GrassStats {
   patchOriginTx: number
@@ -1035,6 +1040,16 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
     return sampled
   }
 
+  /** Asks again for the texels over what was laid, and one round them: a room's edge is asked at the nearest cell. */
+  const resampleBox = (box: CellBox, sampleGround: SampleGround) => {
+    const tx0 = Math.max(originTx, Math.floor(box[0] / CELLS_PER_TEXEL) - 1), tx1 = Math.min(originTx + PATCH_TEXELS - 1, Math.floor(box[3] / CELLS_PER_TEXEL) + 1)
+    const tz0 = Math.max(originTz, Math.floor(box[2] / CELLS_PER_TEXEL) - 1), tz1 = Math.min(originTz + PATCH_TEXELS - 1, Math.floor(box[5] / CELLS_PER_TEXEL) + 1)
+    if (tx0 > tx1 || tz0 > tz1) return
+    for (let tz = tz0; tz <= tz1; tz++) for (let tx = tx0; tx <= tx1; tx++) sampleTexel(tx, tz, sampleGround, true)
+    heightDirty = true
+    maskDirty = true
+  }
+
   const uploadPatch = () => {
     if (heightDirty) {
       device.queue.writeTexture(
@@ -1176,6 +1191,8 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
           heightDirty = true
           maskDirty = true
           updateCount++
+        } else if (options?.touched) {
+          for (const box of options.touched) resampleBox(box, sampleGround)
         }
         if (rebuildNext < PATCH_TEXELS) stepRebuild(sampleGround)
       }
