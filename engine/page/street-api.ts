@@ -457,6 +457,14 @@ export interface BusPiece {
 
 export type VehicleCategory = 'parked' | 'traffic' | 'cable' | 'tram'
 
+/** Where a car's last step put it (cells, radians) and how fast that went (a second). */
+export interface CarStep {
+  x: number; y: number; z: number; heading: number; pitch: number; roll: number
+  vx: number; vy: number; vz: number; vHeading: number; vPitch: number; vRoll: number
+  /** Where it is shown between two steps. */
+  shownX: number; shownZ: number; between: boolean
+}
+
 /**
  * Cold/structured vehicle record paired 1:1 with a generational SoA slot in `VehicleTable`.
  * All 18 legacy boolean flags are replaced by `lifecycle: VehicleLifecycle`,
@@ -482,7 +490,7 @@ export interface Car {
   roll?: number
   v: number
   /** Where its last step put it, for the frames between two of them (kits/open-world/street/between-steps.ts). */
-  step?: import('../../kits/open-world/street/between-steps.ts').CarStep
+  step?: CarStep
 
   // Audio/pass-by tracking
   passDistance?: number
