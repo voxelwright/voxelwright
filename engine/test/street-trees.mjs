@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
+import { PagedRuntime } from '../page/paged-runtime.ts'
 import { collapseMeshByMask, lobeMesh, palmMesh, VERTEX_WORDS } from '../page/street-tree-mesh.ts'
-import { StreetTrees, treeWire, TREE_BUDGETS, TREE_STRIDE, TREE_TILE, INSTANCE_WORDS } from '../page/street-trees.ts'
+import { StreetTrees, treeWire, TREE_BUDGETS, TREE_STRIDE, TREE_TILE, TRUNK_BOX_FLOATS, TRUNK_SHADOWS, INSTANCE_WORDS } from '../page/street-trees.ts'
 
 const intact = 0xffffffff, fullId = 0xfee10bad
 const record = (id, x, z, part = 2, form = 0, index = 0) => [
@@ -406,3 +408,105 @@ for (const tier of ['desktop', 'phone']) {
     t.diagnostic(`peak ${JSON.stringify(peak)}, final ${JSON.stringify(end)}`)
   })
 }
+
+// A trunk or palm stem as bay/trees.rs shapes it: `r` thick, `high` tall, its tip `lean` off its foot along `yaw`.
+const stem = (id, x, z, { r = 2.5, high = 60, lean = 0, yaw = 0, form = 0 } = {}) => [
+  id, 1 | form << 8, x * 32, 100 * 32, z * 32, r * 32, high * 32, lean * 32, yaw * 65536, 7, 0, 160 << 16 | 100,
+]
+/** Every tile near the camera, holding what `trees` puts in it. */
+function planted(tier, trees, x = 250, z = 250) {
+  const store = new StreetTrees(tier)
+  store.update(x, z)
+  for (let ask; (ask = store.nextRequest());) {
+    accept(store, ask, words(...trees.filter(t => Math.floor(t[2] / 32 / TREE_TILE) * TREE_TILE === ask.x && Math.floor(t[4] / 32 / TREE_TILE) * TREE_TILE === ask.z)))
+  }
+  store.pack()
+  return store
+}
+/** The boxes written, nearest first: where a turned box has its foot and tip, and its half width. */
+function trunkBoxes(store, x, z, max) {
+  const out = new Float32Array(200 * TRUNK_BOX_FLOATS).fill(NaN), n = store.writeTrunkShadowBoxes(x, z, out, max)
+  assert.ok(out.subarray(n * TRUNK_BOX_FLOATS).every(Number.isNaN), 'nothing past the last box')
+  return Array.from({ length: n }, (_, k) => {
+    const [cx, cy, cz, hx, hy, hz, qx, qy, qz, qw] = out.subarray(k * TRUNK_BOX_FLOATS)
+    assert.ok(Math.abs(Math.hypot(qx, qy, qz, qw) - 1) < 1e-5 && hx > 0 && hy > 0 && hx === hz, 'a box of some size, turned by a unit')
+    // Its upright axis, turned.
+    const up = [2 * (qx * qy - qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz + qx * qw)]
+    return { foot: [cx, cy, cz].map((c, i) => c - up[i] * hy), tip: [cx, cy, cz].map((c, i) => c + up[i] * hy), half: hx }
+  }).sort((a, b) => Math.hypot(a.foot[0] - x, a.foot[2] - z) - Math.hypot(b.foot[0] - x, b.foot[2] - z))
+}
+const close = (a, b) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 0.01, `${a} is not ${b}`))
+
+test('a trunk casts a box as tall and thick as its stem, and a leaning palm one from its foot to its tip', () => {
+  const store = planted('desktop', [
+    stem(1, 260, 250), record(1, 260, 250),
+    stem(2, 300, 250, { r: 1.5, high: 120, lean: 4, yaw: 0.25, form: 5 }), record(2, 300, 254, 3, 5),
+    record(3, 320, 250), // rooted in a road: leaves and no stem
+    hedge(4, 330, 250),
+  ])
+  const [tree, palm, ...rest] = trunkBoxes(store, 250, 250)
+  assert.equal(rest.length, 0)
+  close([...tree.foot, ...tree.tip, tree.half], [260, 100, 250, 260, 160, 250, 2.5])
+  close([...palm.foot, ...palm.tip, palm.half], [300, 100, 250, 300, 220, 254, 1.5])
+})
+
+test('trunks cast within 110 m, the nearest 128 on desktop and none on phone, and not once felled', () => {
+  const row = Array.from({ length: 400 }, (_, i) => stem(i + 1, 250 + 4 * i, 250))
+  const store = planted('desktop', shuffled(row, 5))
+  assert.deepEqual([TRUNK_SHADOWS.desktop, TRUNK_SHADOWS.phone, TRUNK_SHADOWS.reach], [128, 0, 1100])
+  const xs = max => trunkBoxes(store, 250, 250, max).map(b => Math.round(b.foot[0]))
+  const nearest = n => Array.from({ length: n }, (_, i) => 250 + 4 * i)
+  assert.deepEqual(xs(), nearest(128))
+  assert.deepEqual(xs(500), nearest(128), 'whatever is asked for')
+  assert.deepEqual(xs(10), nearest(10))
+  assert.deepEqual(xs(0), [])
+  assert.equal(store.writeTrunkShadowBoxes(250, 250, new Float32Array(3 * TRUNK_BOX_FLOATS + 9)), 3, 'no more than there is room for')
+  store.hideTree(2)
+  assert.deepEqual(xs(3), [250, 258, 262])
+  store.restoreTree(2)
+  assert.deepEqual(xs(3), [250, 254, 258])
+  const edge = planted('desktop', [stem(1, 1350, 250), stem(2, 1351, 250), stem(3, 250, -850), stem(4, 250, -851)])
+  assert.deepEqual(trunkBoxes(edge, 250, 250).map(b => Math.round(b.foot[0] + b.foot[2])).sort((a, b) => a - b), [-600, 1600])
+  assert.deepEqual(trunkBoxes(planted('phone', row), 250, 250, 128), [])
+  assert.deepEqual(trunkBoxes(new StreetTrees('desktop'), 250, 250), [], 'before a tile has come')
+
+  let room = 5
+  const taken = []
+  assert.equal(store.castTrunkShadows({ addBoxCasterRaw: (...box) => room-- > 0 && !!taken.push(box) }, 250, 250), 5, 'stops when the map is full')
+  assert.ok(taken.length === 5 && taken.every(box => box.length === 10 && box.every(Number.isFinite)))
+})
+
+test('only the cores that make the picture leave trunks out, and only when the page draws them', async t => {
+  const drawn = [], memory = new WebAssembly.Memory({ initial: 1 })
+  t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array()))
+  t.mock.method(WebAssembly, 'instantiateStreaming', async () => ({ instance: { exports: { memory, bay_style() {}, tree_trunks_drawn: on => drawn.push(on) } } }))
+  const previous = [globalThis.self, globalThis.location]
+  t.after(() => { [globalThis.self, globalThis.location] = previous })
+  globalThis.self = { addEventListener() {}, postMessage() {} }
+  for (const [search, told] of [['', []], ['?treeMesh=0', []], ['?treeMesh=1', [1]]]) {
+    globalThis.location = { search, href: `http://test/${search}` }
+    await import(`../page/worker.ts?trunks${search.slice(1)}`)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.deepEqual(drawn, told, search)
+  }
+  // The core that makes edited sectors of the picture again is told as the makers are.
+  drawn.length = 0
+  const paged = { memory, paged_open: () => 1, paged_levels() {}, fine_cells() {}, bay_furniture_drawn() {}, tree_trunks_drawn: on => drawn.push(on) }
+  const open = { levels: 1, words: 1024, furniture: false, podium: false, fine: false }
+  new PagedRuntime(paged, open, async () => true)
+  assert.deepEqual(drawn, [])
+  new PagedRuntime(paged, { ...open, treeMesh: true }, async () => true)
+  assert.deepEqual(drawn, [1])
+  // Nobody else may: the mover's core and the main thread's answer what is solid.
+  const calls = []
+  for (const root of ['../page/', '../../games/', '../../kits/', '../rules/']) {
+    for (const file of readdirSync(new URL(root, import.meta.url), { recursive: true })) {
+      if (!/\.(ts|mjs)$/.test(file) || /(^|\/)(node_modules|test|dist[^/]*)\/|\.d\.ts$/.test(file)) continue
+      if (/tree_trunks_drawn\??\.?\(/.test(readFileSync(new URL(file, new URL(root, import.meta.url)), 'utf8'))) calls.push(file)
+    }
+  }
+  assert.deepEqual(calls.sort(), ['paged-runtime.ts', 'worker.ts'])
+  const world = readFileSync(new URL('../page/world.ts', import.meta.url), 'utf8')
+  assert.match(world, /const treeMeshQuery = BAY_ON && TREE_MESH_ON \? '&treeMesh=1' : ''\n[^\n]*worker\.ts[^\n]*\$\{treeMeshQuery\}/, 'each maker hired is told')
+  assert.match(world, /treeMesh: BAY_ON && TREE_MESH_ON,/, 'and the paged core')
+})

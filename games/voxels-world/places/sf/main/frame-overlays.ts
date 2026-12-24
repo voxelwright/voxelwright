@@ -1,6 +1,6 @@
 // Per-frame overlay, hero/street mesh, Studio Podium planar reflection, shared TBDR overlay pass,
 // 3D froxel volumetric fog, and plugin draw orchestration extracted from `engine/page/main.ts` (#165, #584, #630).
-import { FITTINGS_ON } from '../../../../../engine/page/bay.ts'
+import { FITTINGS_ON, TREE_MESH_ON } from '../../../../../engine/page/bay.ts'
 import type { SignSpec } from '../../../../../engine/page/storefront-signs.ts'
 import type { Neighborhood } from '../../../src/neighborhood.ts'
 import { huskStreet } from '../../../../../engine/page/husk-car.ts'
@@ -247,7 +247,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     depthStencilAttachment: reflDepthAttach,
   }
 
-  const treeMeshOn = query.get('treeMesh') === '1'
   /** Whose sign pass letters the fittings' boards now, and with what. */
   let letteredBy: Neighborhood | null = null, lettered = NO_SIGNS
   const overlayPass = createOverlayPass()
@@ -821,7 +820,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const drawFurniture = Boolean(furnishing && !podiumActive && !off.has('furniture') && furnishing.prepare(to, v, { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }, { lit: march.lights, tint: streetLampTint(nightWeight(march.day)) }, farModel.depth, overlayTemporal))
       const sparkling = sparksView(), drawSparks = Boolean(sparkling && drawFurniture && !off.has('sparks') && sparkling.prepare(to, v, march.day, overlayTemporal))
       // Surveyed SF street trees, palms, and stems (#2647), strictly gated behind `?treeMesh=1` until A9 look gate passes.
-      const streetTrees = treeMeshOn && !podiumActive && !off.has('trees') ? (getStreetTrees?.() ?? null) : null
+      const streetTrees = TREE_MESH_ON && !podiumActive && !off.has('trees') ? (getStreetTrees?.() ?? null) : null
       const streetTreeView = streetTrees ? (getStreetTreeView?.() ?? null) : null
       let drawStreetTrees = false
       if (streetTrees && streetTreeView) {

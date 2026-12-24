@@ -176,7 +176,15 @@ Each view has a rectified crop on the front's own plane, a perspective context p
 
 A view must show 55% of the wall and 160 panorama pixels across it (`--min-visible`, `--min-width-px`). The width counts source pixels, not the crop's size. A front without a view has a reason: `no_pose`, `out_of_range`, `too_oblique`, `missing_image`, `occluded`, `overexposed` or `low_res`. Only other buildings, sky, leaves, and blown-out or black pixels are masked. Parked cars, poles, people and tree trunks stay in the mask.
 
-Solved cameras are often a metre or more out. A view with sky where the outline has wall is marked `doubtful`: check it by eye before measuring anything from it.
+Solved cameras are often two metres out along the street. On a 7.5 m lot that puts a wide strip of the next house into the crop. The program finds each camera's error first: it lays the ends of all the fronts round the camera on the upright seams in the photograph, together with the photographs taken within 60 seconds and 80 m of it, since one drive shares one error. The crop, the masks and the recorded camera all use the corrected place. `moved_m` is the correction in metres east and south, and `moved_margin` is how clearly it beat the other places. The masks also leave out half a metre at either end, and a cut corner that faces away from the camera.
+
+A view is marked `doubtful` when its crop is not known to be all one building, and `doubts` says why. Check such a view by eye before measuring anything from it. A doubtful view is taken only where no other camera serves.
+
+- `sky_in_wall`: there is sky where the outline has wall.
+- `ends_not_seen`: the photograph has no seam where the front should end. A tree in the way does this too.
+- `neighbour_strip`: a stronger seam inside the front cuts off a strip that looks different almost all the way up.
+
+These rules miss some. Two neighbours of one colour cannot be told apart, and an outline that is itself wrong can still line up with something. Of 24 unmarked crops drawn at random from the other neighbourhoods, three still showed the street or a second building and three showed no usable wall. Look at the crops before trusting a new neighbourhood.
 
 `score_photo_vs_render` compares a photograph with a render of the same camera: edges, CIELAB colour, contrast and roofline. `rank_weaknesses` puts the worst fronts first. For a real photograph, pass the view's `slip_px` so that the camera's error is taken out before the edges are compared. The score is good for ranking many fronts. A single edge number is weak evidence, because two photographs of one wall overlap only slightly more than two of different buildings.
 

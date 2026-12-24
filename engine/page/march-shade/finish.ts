@@ -244,7 +244,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   let v1 = textureLoad(vis1Tex, px, 0);
   let packed = v0.w;
   let hitValid = ((packed >> 23u) & 1u) != 0u;
-  let hasPane = MIRRORS && (((packed >> 24u) & 1u) != 0u) && v1.y >= 0.0;
+  let hasPane = HAS_CLEAR && MIRRORS && (((packed >> 24u) & 1u) != 0u) && v1.y >= 0.0;
   work = u32(max(v1.w, 0.0));
   if ((SHADE_CUT & 28672u) != 0u) { work = 0u; }
 
@@ -266,6 +266,16 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let d = depthOf(hit.t, rd);
     return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(f32(v & 255u), f32((v >> 8u) & 255u), f32((v >> 16u) & 255u), f32(v >> 24u)) / 255.0, vec2f(0.0), vec4f(0.0), vec4f(0.0), d)'};
   }
+
+  ${probe ? '' : `if (CLASS != CLASS_ALL || SHADE_ONLY != CLASS_ALL) {
+    // Another class's pixel. The pane is asked for again, as a class without HAS_CLEAR has no hasPane.
+    let paneMet = MIRRORS && ((packed >> 24u) & 1u) != 0u && v1.y >= 0.0;
+    if (shadeClassOf(packed, hit.t, paneMet) != select(CLASS, SHADE_ONLY, SHADE_ONLY != CLASS_ALL)) {
+      // (A discarded pixel may run on as a helper of its neighbours: the return ends its work.)
+      discard;
+      return Drawn(vec4f(0.0), vec2f(0.0), vec4f(0.0), vec4f(0.0), 0.0);
+    }
+  }`}
 
   // drawMarch selects this specialization only for submerged views. A
   // second, uniform test would keep the entire surface path alive too.
@@ -312,7 +322,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     return Drawn(vec4f(shown, 1.0), vec2f(0.0), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(0.0, depthOf(max(hit.t, 0.0), rd), hitValid));
   }`}
   // Fast pure-sky early exit (zero material/lighting/reflection work; folds volumetric clouds inline behind USE_VOL_CLOUDS, #1182).
-  if (!hasPane && hit.t < 0.0) {
+  if (CLASS == CLASS_SKY || (CLASS == CLASS_ALL && !hasPane && hit.t < 0.0)) {
     var col = sky(rd, select(1.0, 0.0, shadeExtra.atmoInfo.y > 0.5));
     if (FOGGY) { col = inFog(col, rd, 1e7); }
     if (USE_VOL_CLOUDS && shadeExtra.atmoInfo.y > 0.5) {
@@ -466,17 +476,17 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
 
   // Primary opaque surface (or surface behind the first transparent glass pane).
   if (shadeBehind) {
-    if (hit.t < 0.0) {
+    if (HAS_CLEAR && hit.t < 0.0) {
       col += keep * sky(rd, select(1.0, 0.35, shadeExtra.atmoInfo.y > 0.5));
       visT = -1.0;
     } else {
       let p = g.eye + rd * hit.t;
       let rawStuff = hit.kind & 15u;
-      let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || !waterFace(hit.kind, p.y - g.sea));
+      let seawallWater = HAS_CLEAR && rawStuff == 5u && (abs(hit.n.y) < 0.5 || !waterFace(hit.kind, p.y - g.sea));
       let stuff = select(rawStuff, 7u, seawallWater);
       // Polished coloured glass is dense stock. Trace already stops on it,
       // so shade its pigment and specular instead of transmitting a second sky.
-      let glass = windowGlass(hit.kind) && MIRRORS;
+      let glass = HAS_CLEAR && windowGlass(hit.kind) && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
       let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
@@ -491,7 +501,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       // (Polished leaves are cloth, and cloth is matte: no mirror, #2648.)
       let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind) && stuff != 13u;
       if (glassStock(hit.kind)) { mirror = 0.0; }
-      let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
+      let isWater = HAS_CLEAR && !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
       var wp = WetSample(0.0, 0.0, lp.rough, 0.0, n, 0.0, 0.0, 0.0, 0.0);
       var wetFilmW = 0.0;
       // Style C night on wet streets. Zero by day or with the style off.
@@ -528,7 +538,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (polished) { mirror = max(mirror, 0.62); }
           if (lp.trailMirror > 0.001) { mirror = max(mirror, lp.trailMirror); }
         }
-        if (!isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5) {
+        if (HAS_PUDDLES && !isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5) {
           if (USE_LAYERED_ASPHALT && !FAST_SHADE) {
             if (canWet(stuff, 3u)) {
               let wetBaseRough = select(
@@ -557,7 +567,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
               let grit = select(1.0, mix(asphGrit, 1.0, wp.puddle), stuff == 6u);
               mirror = max(mirror, wetMirror * grit);
               own *= mix(1.0, 0.45 + 0.55 * min(grit, 2.2), wetNight);
-              ${world.options.surveyedWalls ? `if (stuff == 6u && markFinish.coating > 0.0) {
+              ${world.options.surveyedWalls ? `if (HAS_ROAD && stuff == 6u && markFinish.coating > 0.0) {
                 let film = coatingFilm(markFinish.coating, wp.localWet, wp.puddle);
                 own *= film.x;
                 mirror = min(1.0, mirror + film.y);
@@ -865,7 +875,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   textureStore(probeWorldTex, vec2i(6, pRow), vec4f(1.0, f32(hit.kind), 0.0, 0.0));
   return vec4f(0.0);` : `let depth = depthOf(visT, rd);
   let velT = select(visT, reflVirtT, useReflVel);
-  let isSwayLeaf = USE_FOLIAGE_SHADE && !useReflVel && isFoliageMeta(packed, v1.z);
+  let isSwayLeaf = HAS_SOFT && USE_FOLIAGE_SHADE && !useReflVel && isFoliageMeta(packed, v1.z);
   let swayDelta = select(vec2f(0.0), unpackFoliageDeltaXZ(v1.z), isSwayLeaf);
   let vel = motionVectorSway(rd, velT, jitUV, swayDelta);
   if (isSwayLeaf) { reactive = max(reactive, clamp(length(swayDelta) * 1.25, 0.0, 0.22)); }

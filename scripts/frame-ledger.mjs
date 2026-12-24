@@ -619,7 +619,7 @@ try {
   /** The shading pipeline's key as the view is first drawn: a swap is done when that one draws again. */
   let baseKey = null
   // What a part swaps in the shaders' text: `cut:<name>` a SHADE_CUT group, `wgsl:<NAME>=<value>[&...]` a switch's
-  // const line in the shading or the trace (a cut of ours turned off: what it "saves" left out is, negated, what it buys).
+  // const or override line in the shading or the trace (a cut of ours turned off: what it "saves" left out is, negated, what it buys).
   const constsOf = (part) => (part?.startsWith('cut:') ? { SHADE_CUT: `${CUTS[part.slice(4)] ?? Number(part.slice(4))}u` } : part?.startsWith('wgsl:') ? Object.fromEntries(part.slice(5).split('&').map((kv) => kv.split('='))) : {})
   let shaderNow = '{}'
   const setShader = async (consts) => {
@@ -628,9 +628,9 @@ try {
     if (want === shaderNow) return true
     await page.evaluate(async (consts) => {
       const met = new Set()
-      const swap = (w) => { for (const [name, value] of Object.entries(consts)) w = w.replace(new RegExp(`const ${name}: (\\w+) = [^;]+;`), (_, type) => { met.add(name); return `const ${name}: ${type} = ${value};` }); return w }
+      const swap = (w) => { for (const [name, value] of Object.entries(consts)) w = w.replace(new RegExp(`(const|override) ${name}: (\\w+) = [^;]+;`), (_, how, type) => { met.add(name); return `${how} ${name}: ${type} = ${value};` }); return w }
       await globalThis.engine.march.reshade(swap, swap)
-      for (const name of Object.keys(consts)) if (!met.has(name)) throw new Error(`no \`const ${name}\` line in the march's shaders`)
+      for (const name of Object.keys(consts)) if (!met.has(name)) throw new Error(`no \`const ${name}\` or \`override ${name}\` line in the march's shaders`)
     }, consts)
     shaderNow = want
     let same = 0

@@ -19,7 +19,7 @@ use crate::hash::{FastSet, hash, hash3};
 use crate::kinds::{LEAVES, OWN, WOOD, colour, kind, material};
 use crate::landmarks;
 use crate::tree::Kind;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// Number of `i32` words per packed tree-part record emitted by `bay_trees(x, z, size)` (#2647).
 pub const TREE_STRIDE: usize = 12;
@@ -35,6 +35,10 @@ pub const MAX_QUERY_SIZE: i32 = 8_192;
 
 /// Maximum packed tree-part records returned by a single `bay_trees(x, z, size)` query.
 pub const MAX_QUERY_RECORDS: usize = 32_768;
+
+/// Largest cell size (40 cm, 205 m on desktop) at which a drawn core leaves tree wood out once the page draws
+/// stems as meshes. Coarser cells stand past the meshes' reach and keep their trunks.
+const TRUNK_MESH_MAX_SIZE: i32 = 4;
 
 /// Flag bits packed into bits 24..31 of wire word 1 (`meta`).
 pub const FLAG_SURVEY_CLIPPED: u8 = 1 << 0;
@@ -762,6 +766,30 @@ fn collect_hedges(packs: &[Pack], x: i32, z: i32, size: i32, out: &mut Vec<TreeW
 thread_local! {
     static NEAR: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
     static ERASED: RefCell<FastSet<u32>> = RefCell::new(FastSet::default());
+    /// Whether the page draws this core's tree trunks and palm stems as meshes (`?treeMesh`, #2647 Slice A6).
+    /// Only cores that make the drawn world turn it on. The solver's core never does, so what is solid stays
+    /// solid (Contract S).
+    static TRUNKS_DRAWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Tells this core whether the page draws trunks and palm stems as meshes. A change bumps the pack generation,
+/// so cached columns and sectors are made again.
+pub fn set_trunks_drawn(on: bool) {
+    if TRUNKS_DRAWN.replace(on) != on {
+        super::bump_public_gen();
+    }
+}
+
+/// Whether the page draws this core's trunks and palm stems as meshes.
+#[inline]
+pub fn trunks_drawn() -> bool {
+    TRUNKS_DRAWN.get()
+}
+
+/// Whether cells of `size` leave tree wood out, because a mesh stands there (Contract S).
+#[inline]
+pub(super) fn omit_trunks(size: i32) -> bool {
+    size <= TRUNK_MESH_MAX_SIZE && trunks_drawn()
 }
 
 /// Marks a tree ID as felled/erased so subsequent `bay_trees` queries omit it.

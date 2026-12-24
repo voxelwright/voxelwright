@@ -75,7 +75,7 @@ use repair::*;
 use state::*;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 #[path = "tests/header_limits.rs"]
 mod header_limits;

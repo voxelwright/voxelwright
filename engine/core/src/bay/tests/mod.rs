@@ -4430,7 +4430,7 @@ fn diagonal_awning_shelf_and_sheer_setback_never_smear_into_striped_ramp() {
     clear();
 }
 
-fn palm_test_pack(trunks: &[[i32; 4]], road_x_below: i32) -> Vec<u8> {
+pub(crate) fn palm_test_pack(trunks: &[[i32; 4]], road_x_below: i32) -> Vec<u8> {
     let (gw, tw) = (41i32, 80i32); // 400 x 400 cells (40 m x 40 m)
     let g = 100i16;
     let mut b = Vec::new();
@@ -4468,6 +4468,85 @@ fn palm_test_pack(trunks: &[[i32; 4]], road_x_below: i32) -> Vec<u8> {
         for w in tr { b.extend(w.to_le_bytes()); }
     }
     b
+}
+
+/// A core whose page draws the stems (`tree_trunks_drawn`, #2647) leaves a street tree's trunk and limbs and a palm's
+/// stem out of its cells of 40 cm and finer, and nothing else: what is under a stem on the raised sidewalk is
+/// sidewalk, and every leaf stays. Coarser cells keep the wood, and with the switch off every cell is as it was.
+#[test]
+fn drawn_trunks_leave_out_the_wood_of_fine_cells_and_nothing_else() {
+    clear();
+    assert!(!trees::trunks_drawn(), "a core keeps its trunks until it is told otherwise");
+    let g = 100i32;
+    let trees = [
+        [162, 162, 190, 2 | (25 << 8) | TRUNK_SPECIES_KNOWN],
+        [280, 160, g + 140, 2 | (18 << 8) | TRUNK_PALM | TRUNK_SPECIES_KNOWN],
+        [160, 300, g + 160, 1 | (14 << 8) | TRUNK_PALM | TRUNK_SPECIES_KNOWN | TRUNK_PALM_FAN],
+    ];
+    let packs = [read(&palm_test_pack(&trees, 80)).unwrap()];
+    // Each cell from under the ground to over the crowns round one tree, at its middle, with its column's kerb.
+    let cells = |tree: [i32; 4], size: i32| {
+        let from = |v: i32| (v - 44).div_euclid(size) * size;
+        let mut out = Vec::new();
+        for z in (from(tree[1])..tree[1] + 44).step_by(size as usize) {
+            for x in (from(tree[0])..tree[0] + 44).step_by(size as usize) {
+                let (cx, cz) = (x + size / 2, z + size / 2);
+                let col = column(&packs, cx, cz, size);
+                for y in ((g - 8)..g + 200).step_by(size as usize) {
+                    out.push((kind_at(&col, cx, y, cz, size), (size == 1 && y <= col.g + col.kerb).then_some(col.ground)));
+                }
+            }
+        }
+        out
+    };
+    for tree in trees {
+        for size in [1, 2, 4, 8] {
+            let before = cells(tree, size);
+            trees::set_trunks_drawn(true);
+            let drawn = cells(tree, size);
+            trees::set_trunks_drawn(false);
+            assert!(cells(tree, size) == before, "{tree:?} at {size}: off again, every cell is as it was");
+            let wood = before.iter().filter(|c| material(c.0) == WOOD).count();
+            assert!(wood > 0 && before.iter().any(|c| material(c.0) == LEAVES), "{tree:?} at {size}: {wood} cells of wood");
+            if size == 1 {
+                assert!(before.iter().any(|c| material(c.0) == WOOD && c.1.is_some()), "{tree:?}: no stem comes up through its sidewalk");
+            }
+            for (&(was, under), &(is, _)) in before.iter().zip(&drawn) {
+                let want = if size <= 4 && material(was) == WOOD { under.unwrap_or(0) } else { was };
+                assert_eq!(is, want, "{tree:?} at {size}: was {was:#x}");
+            }
+        }
+    }
+    clear();
+}
+
+/// The sectors a core makes follow the switch, whatever it made and cached before it.
+#[test]
+fn drawn_trunks_reach_the_sectors_and_a_change_makes_them_again() {
+    clear();
+    let tree = [162, 162, 190, 2 | (25 << 8) | TRUNK_SPECIES_KNOWN];
+    STATE.with(|st| state_with_mut(&st.room, |b| *b = palm_test_pack(&[tree], 0)));
+    assert_eq!(load(), 1);
+    let wood = |lod: u32| {
+        let mut s = Scratch::new();
+        let mut n = 0;
+        for sy in 0..=3 >> lod {
+            check_streamed_sector(&mut s, 2 >> lod, sy, 2 >> lod, lod);
+            n += s.cells.iter().filter(|&&k| material(k) == WOOD).count();
+        }
+        n
+    };
+    let before: Vec<usize> = (0..4).map(wood).collect();
+    assert!(before.iter().all(|&n| n > 0), "{before:?}");
+    let packs = pack_gen();
+    trees::set_trunks_drawn(false);
+    assert_eq!(pack_gen(), packs, "nothing changed");
+    trees::set_trunks_drawn(true);
+    assert_ne!(pack_gen(), packs);
+    assert_eq!((0..4).map(wood).collect::<Vec<_>>(), [0, 0, 0, before[3]]);
+    trees::set_trunks_drawn(false);
+    assert_eq!((0..4).map(wood).collect::<Vec<_>>(), before);
+    reset();
 }
 
 /// Whether a cell gives way (`yields_single`, #1447) is what the cell is, whether the column cache is warm or cold:

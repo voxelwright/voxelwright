@@ -48,7 +48,7 @@ export interface Turn {
   budget: number
   road?: Map<number, number>
   eyeY?: number
-  open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean }
+  open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean; treeMesh?: boolean }
 }
 
 export interface Result {
@@ -108,6 +108,9 @@ export class PagedRuntime {
     core.fine_cells(options.fine ? 1 : 0)
     if (options.podium) core.world_podium(1)
     core.bay_furniture_drawn(options.furniture ? 1 : 0)
+    // This core makes the picture's edited sectors again: without this a blast beside a tree would bring its trunk's
+    // cells back round the mesh (#2647).
+    if (options.treeMesh) core.tree_trunks_drawn(1)
     this.effects = new PagedEffects(core)
   }
 

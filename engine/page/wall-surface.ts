@@ -241,7 +241,7 @@ const finish = (albedo: string, mat: string) =>
   `result = wallDetailResult(${albedo}, SURFACE_${mat}, tone, bed, seam, seen, ${mat === 'BRICK'});`
 
 /** Cladding at its real size in the wall's own plane, filtered to the pixel. `p` is in 10 cm cells, y over the sea.
- * Needs SURFACE_CLASS_WGSL. Tilt is in (wall tangent, up) order. Joint coverage already includes the visibility fade. */
+ * Needs SURFACE_CLASS_WGSL and the shade's class gates (march-shade/shade-class.ts). Tilt is in (wall tangent, up) order. Joint coverage already includes the visibility fade. */
 export const WALL_DETAIL_WGSL = /* wgsl */ `
 fn wallLight(c: vec3f) -> vec3f {
   return mix(c, vec3f(dot(c, vec3f(0.2126, 0.7152, 0.0722))), ${WALL_LIGHT_WHITEN.toFixed(2)} * clamp(g.day, 0.0, 1.0));
@@ -281,7 +281,7 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
   let runs = soft(vec2f(u / 5.0, y / 47.0), 5u);
   let worn = broad * 0.20 - smoothstep(0.52, 0.86, runs) * 0.17;
   var v = 1.0 + worn;
-  if (stuff == 8u) {
+  if (HAS_MASONRY && stuff == 8u) {
     let row = y / 0.75;
     let across = u / 2.2 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
     let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 2.2, px.y / 0.75));
@@ -291,7 +291,7 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
     let seam = wallJoint(across, 0.05, px.x / 2.2);
     let joint = max(bed.x, seam.x);
     ${finish('mix(base * v, vec3f(0.50, 0.48, 0.44), joint * 0.62)', 'BRICK')}
-  } else if (stuff == 14u) {
+  } else if (HAS_MASONRY && stuff == 14u) {
     let row = y / 1.7;
     let jitter = wallGrain(0.0, floor(row), 8u);
     let across = u / 1.5 + jitter * 2.0;
@@ -302,7 +302,7 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
     let seam = wallJoint(across, 0.05, px.x / 1.5);
     v -= bed.x * 0.34 + seam.x * 0.18;
     ${finish('base * max(v, 0.2)', 'STONE')}
-  } else if (stuff == 10u) {
+  } else if (HAS_SOFT && stuff == 10u) {
     let across = u / 1.4;
     let tone = wallGrain(floor(across), 0.0, 5u);
     let seen = 1.0 - smoothstep(0.35, 1.0, px.x / 1.4);
@@ -310,7 +310,7 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
     let bed = vec3f(0.0);
     let seam = wallJoint(across, 0.07, px.x / 1.4);
     ${finish('base * max(v - seam.x * 0.3, 0.2)', 'WOOD')}
-  } else if (stuff == 7u) {
+  } else if (HAS_ROAD && stuff == 7u) {
     let row = y / 6.0;
     let across = u / 12.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
     let tone = wallGrain(floor(across), floor(row), 9u);
@@ -319,7 +319,7 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
     let bed = wallJoint(row, 0.03, px.y / 6.0);
     let seam = wallJoint(across, 0.016, px.x / 12.0);
     ${finish('base * max(v - max(bed.x, seam.x) * 0.22, 0.2)', 'CONCRETE')}
-  } else if (ci >= 16u && (ci - 16u) % 10u >= 2u) {
+  } else if (HAS_MASONRY && ci >= 16u && (ci - 16u) % 10u >= 2u) {
     // Sun takes the colour out of paint before it takes the paint.
     let paint = mix(base, vec3f(dot(base, vec3f(0.2126, 0.7152, 0.0722))) * vec3f(1.06, 1.0, 0.92), 0.10 + 0.26 * smoothstep(0.0, 0.34, broad));
     let hue = (ci - 16u) / 10u;
@@ -347,7 +347,7 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
       v -= bed.x * 0.38 + seam.x * 0.25 * seen;
       ${finish('paint * max(v, 0.2)', 'PAINTED')}
     }
-  } else {
+  } else if (HAS_MASONRY) {
     // The pale tone is stucco, scored into courses of stone as the city's plasterers did it.
     let row = y / 4.0;
     let across = u / 9.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));

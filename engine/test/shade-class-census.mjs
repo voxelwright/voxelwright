@@ -136,13 +136,14 @@ async function cpuTests() {
       assert.equal(wgsl.split(line).length, 2, 'one const line, off')
       const block = /\n  if \(CLASS_VIEW\) \{\n    return Drawn\([^\n]+\);\n  \}/g
       assert.equal(wgsl.match(block)?.length ?? 0, options.probe ? 0 : 1)
-      // All of it taken out, nothing of it is left in what is drawn.
+      // All of it taken out, nothing of it is left in what is drawn. (The class pipelines' own gates are shade-class-gates.mjs's.)
       const rest = wgsl.replace(line, '').replace(SHADE_CLASS_WGSL, '').replace(block, '')
-      assert.doesNotMatch(rest, /\bCLASS_|shadeClassOf|SHADE_CLASS/)
+      assert.doesNotMatch(rest, /\bCLASS_VIEW\b|SHADE_CLASS_COLOUR/)
     }
     // Ahead of the sky's early way out, or the sky would keep its own colour.
     const fs = shade().split('@fragment fn fs(')[1]
-    assert.ok(fs.indexOf('if (CLASS_VIEW)') < fs.indexOf('if (!hasPane && hit.t < 0.0)'))
+    const sky = fs.indexOf('if (CLASS == CLASS_SKY || (CLASS == CLASS_ALL && !hasPane && hit.t < 0.0))')
+    assert.ok(sky > 0 && fs.indexOf('if (CLASS_VIEW)') < sky)
   })
 
   test('naga accepts the shade with the picture off and on', () => {

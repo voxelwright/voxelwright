@@ -45,6 +45,8 @@ export const CATENARY_WIRES_ON = query.get('catenary') !== '0'
 export const FURNITURE_ON = query.get('furniture') !== '0'
 /** Awnings, shop signs and ironwork as shapes and not cells (`?fittings=1`, #2647). Off until they have passed a look. */
 export const FITTINGS_ON = query.get('fittings') === '1'
+/** Street trees, palms and hedges as meshes and not cells (`?treeMesh=1`, #2647). Off until they have passed a look. */
+export const TREE_MESH_ON = query.get('treeMesh') === '1'
 
 /**
  * The ground of the world this page is a view of (`?shared=1`, `?realm=`): written into the page by the server that

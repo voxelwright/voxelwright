@@ -175,7 +175,7 @@ export class BrickPages {
   private readonly levels: readonly Level[]
 
   constructor(module: WebAssembly.Module, words: number, levels: readonly Level[],
-    options: { furniture: boolean; podium: boolean; fine: boolean; device?: GPUDevice }) {
+    options: { furniture: boolean; podium: boolean; fine: boolean; treeMesh?: boolean; device?: GPUDevice }) {
     this.levels = levels
     this.scratchWords = predictScratchWords(words)
     this.scratchBase = (words - this.scratchWords) & ~3
@@ -198,7 +198,7 @@ export class BrickPages {
     if (canCompute && mipSlots > 0) {
       this.cascadeMips = new GpuCascadeMips(options.device!, this.mipBase, mipSlots, { async: asyncCompute })
     }
-    this.opening = { words: this.mipBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, module: options.podium ? module : undefined }
+    this.opening = { words: this.mipBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, treeMesh: options.treeMesh, module: options.podium ? module : undefined }
     this.held = levels.map(l => new Uint8Array(l.state.length))
     const worker = new Worker(new URL(`./paged-worker.ts${options.podium ? '' : BAY}`, import.meta.url), { type: 'module' })
     this.worker = options.podium ? worker : share(worker, false, { url: null, module })

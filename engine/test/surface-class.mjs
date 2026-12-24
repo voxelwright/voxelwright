@@ -182,7 +182,7 @@ test('triplanar noise stays off surveyed walls, and mortar off quarter cells', (
   assert.match(noise, /&& !onWall &&/)
   assert.match(surface, /archTriplanarDetail\([^;]*, archSharp, quarterCell\);/)
   assert.match(surface, /let quarterCell = \(hit\.kind & 64u\) != 0u;/)
-  assert.match(surface, /if \(quarterCell \|\| wallIndoor\(roadMeta\)\) \{ albedo = plain; if \(!quarterCell\) \{ classRough = SURFACE_STUCCO\.baseRough; \} \} else \{/)
+  assert.match(surface, /if \(!HAS_OPAQUE \|\| quarterCell \|\| wallIndoor\(roadMeta\)\) \{ albedo = plain; if \(!quarterCell\) \{ classRough = SURFACE_STUCCO\.baseRough; \} \} else \{/)
   for (const surveyed of [true, false]) assert.match(body(plain(shade(world(surveyed))), 'surfaceOf'), /paint\(paintKind, [^;]*hit\.level == 0u && faced && !quarterTrim\), qc,/)
 })
 

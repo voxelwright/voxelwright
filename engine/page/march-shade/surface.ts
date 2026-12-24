@@ -90,7 +90,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   ${world.options.surveyedWalls ? `if (onWall && !FAST_SHADE) {
     let tint = (paintKind >> 8u) & 255u;
     let plain = select(select(m.colour, looks.palette[tint].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, tint != 0u), pagedSurf.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, pagedSurf.valid);
-    if (quarterCell || wallIndoor(roadMeta)) {
+    if (!HAS_OPAQUE || quarterCell || wallIndoor(roadMeta)) {
       // Trim cut in quarter cells, and a wall that looks into a room: plain paint, with no cladding or weather.
       albedo = plain;
       if (!quarterCell) { classRough = SURFACE_STUCCO.baseRough; }
@@ -104,7 +104,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
       cavity = surfaceCavity(cladding.joint);
       rainPorosity = cladding.porosity;
     }
-  } else if (stuff == 6u && n.y > 0.5 && (paintKind & 16u) == 0u && !FAST_SHADE) {
+  } else if (HAS_ROAD && stuff == 6u && n.y > 0.5 && (paintKind & 16u) == 0u && !FAST_SHADE) {
     // The old colour varied by whole block and re-seeded whenever the road
     // climbed a cell. Keep the material tint and get wear from continuous XZ.
     let tint = (paintKind >> 8u) & 255u;
@@ -130,7 +130,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   // by max: by day from 3.2 km (Angel Island at ~6 km, unchanged), and at every hour from ${STYLE_C_HILL.midFrom / 10} m to
   // ${STYLE_C_HILL.midTo / 10} m (the Marin ridge behind the north approach in fog-dawn read as alternating dark-teal
   // and olive rectangles). Nothing nearer than ${STYLE_C_HILL.midFrom / 10} m is touched: street and park trees keep their own shading.
-  let hillDetail = !FAST_SHADE && shadeExtra.skyReflect.z > 0.001;
+  let hillDetail = HAS_SOFT && !FAST_SHADE && shadeExtra.skyReflect.z > 0.001;
   var farHillW = 0.0;
   var hillFold = 0.5;
   var hillFoldN = vec3f(0.0, 1.0, 0.0);
@@ -219,7 +219,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   bwEmit = bw.emit;
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
-  if ((paintKind & 0xff1fu) == 0x0607u && !bw.skipMarks && n.y > -0.1 &&
+  if (HAS_ROAD && (paintKind & 0xff1fu) == 0x0607u && !bw.skipMarks && n.y > -0.1 &&
       (refinedRoad(v0Center.w, roadMeta) || roadMeta <= -5.0 || kerbFace || hit.level == 1u)) {
     let walk = sidewalkLook(albedo, ro, rd, hit.t, n, roadMeta, FAST_SHADE);
     albedo = walk.colour;
@@ -228,7 +228,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     // The surveyed line has settled which way this face looks, so no step of the stair under it is bevelled (#2591).
     if (n.y < 0.5) { slope = true; }
   }
-  if (((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
+  if (HAS_ROAD && ((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let railsOnly = stuff == 7u;
     let markings = marked(albedo, ro, rd, hit.t, railsOnly);
     albedo = markings.rgb;
@@ -345,7 +345,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   // Soft dappled leaf cluster normals & gentle wind shimmer (#1561): dissolves the 10 cm cube look of voxel canopies
   // while combining cleanly with Pass 1 ray-warped cluster normals packed into roadMeta.
   var leafDapple = 0.5;
-  if (USE_FOLIAGE_SHADE && stuff == 13u && !cloth && hit.level <= 1u && farHillW < 0.5 && (g.flags & 32u) == 0u) {
+  if (HAS_SOFT && USE_FOLIAGE_SHADE && stuff == 13u && !cloth && hit.level <= 1u && farHillW < 0.5 && (g.flags & 32u) == 0u) {
     let hasWarp = isFoliageMeta(v0Center.w, roadMeta);
     let warpN = select(n, unpackFoliageNormal(roadMeta), hasWarp);
     if (!FAST_SHADE) {
@@ -363,7 +363,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   }
   // Wind-rippled normal perturbation on thin overhead storefront awnings (#1561): gated strictly to downward-facing
   // awning undersides within 22 m so vertical plaster walls pay zero extra tree lookups.
-  if (USE_FOLIAGE_SHADE && !FAST_SHADE && stuff == 9u && hit.level == 0u && hit.t < 220.0 && geomN.y < -0.5 && (g.flags & 32u) == 0u && !onWall && shadeExtra.windInfo.z > 0.2) {
+  if (HAS_MASONRY && USE_FOLIAGE_SHADE && !FAST_SHADE && stuff == 9u && hit.level == 0u && hit.t < 220.0 && geomN.y < -0.5 && (g.flags & 32u) == 0u && !onWall && shadeExtra.windInfo.z > 0.2) {
     let cAwn = hit.cell - lvCells;
     if (!solidNear(cAwn + vec3i(0, 2, 0), 0u)) {
       n = evalAwningWindNormal(hit.cell, qc, n, rd, hit.t, shadeExtra.windInfo, shadeExtra.windState);
@@ -371,7 +371,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   }
   var asphRough = -1.0;
   var stoneGlint = 0.0;
-  ${world.options.surveyedWalls ? `if (stuff == 6u && !bwSmooth && n.y > 0.5) {
+  ${world.options.surveyedWalls ? `if (HAS_ROAD && stuff == 6u && !bwSmooth && n.y > 0.5) {
     if (USE_LAYERED_ASPHALT && !FAST_SHADE) {
       let skin = finishRoad(albedo, result.rough, n, p, rd, hit, roadMeta, primaryWater, ${world.options.roadMaterial ?
         'roadFinish(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, dot(n, -rd))' : '1.0'});
@@ -408,7 +408,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     let wFilm = fn_wet_film(result.wet);
     albedo = fn_wet_albedo(albedo, wetPorosity(stuff), wDamp, 0.0, wFilm);
     asphRough = fn_wet_roughness(result.rough, wDamp, wFilm, 0.0, 0.0);
-  }` : `if (stuff == 6u && n.y > 0.5) {
+  }` : `if (HAS_ROAD && stuff == 6u && n.y > 0.5) {
     let deferWet = !FAST_SHADE && result.flags.paged && shadeExtra.deferredParams0.z > 0.001;
     if (!deferWet && result.wet > 0.01) {
       let wDamp = fn_wet_damp(result.wet);
@@ -463,7 +463,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   var trailMirror = 0.0;
   var trailSparkle = stoneGlint;
   var trailWet = 0.0;
-  ${canGroundTrails ? `if (USE_GROUND_TRAILS && !FAST_SHADE && !onWall && !bwSmooth && n.y > 0.5 && farHillW < 0.5) {
+  ${canGroundTrails ? `if (HAS_TRAILS && USE_GROUND_TRAILS && !FAST_SHADE && !onWall && !bwSmooth && n.y > 0.5 && farHillW < 0.5) {
     let ciTrail = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
     let rSeed = select(select(select(result.rough, min(result.rough, bwRough), bwRough > 0.0), min(result.rough, 0.22), (hit.kind & 128u) != 0u && !cloth), asphRough, asphRough >= 0.0);
     let gt = evalGroundTrail(p, n, rd, albedo, rSeed, stuff, ciTrail, hit.t);
