@@ -23,6 +23,10 @@ export interface PatioCar {
   readonly size: readonly number[]
   readonly com: readonly number[]
   readonly mass: number
+  /** The way its front points along the ground, and what the solver says of its speed (cells a second): along that, and over the ground with its slide. */
+  readonly front: readonly number[]
+  readonly along: number
+  readonly ground: number
 }
 
 export interface PatioBreakageOptions {
@@ -48,6 +52,14 @@ const GRAVITY = 98.1
 const MOST_LOST = 4.5
 /** Further than this between two frames (cells a second), a car was put somewhere and did not drive there. */
 const PLACED = 1500
+/** A car's climb and turning are taken over this long (seconds), from no more than so many frames. */
+const AWHILE = 0.1, MOST_KEPT = 24
+/** How fast a part is eased out of what it is in when that stands still (cells a second). */
+const EASE = 12
+/** So deep in something that stands (cells) a part may stay: eased out to its very face, it never comes to rest. */
+const SLOP = 0.4
+/** Further than this in one frame (cells), against the way it was going, a car did not drive: a crash set it back. */
+const SET_BACK = 3
 /** A set is put out again once whoever looks is this far off (cells): further than a shop keeps its props. */
 const FORGET = 1600
 /** The fastest a part rises (cells a second: 4 m high) and turns (radians a second). */
@@ -249,7 +261,7 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
   const standing = new Map<string, Standing>()
   const broken = new Map<string, Broken>()
   const loose: Loose[] = []
-  const before = new Map<number, { pos: V3; rot: Quat; seen: number; /** Speed it lost and has not been told of yet. */ lost: V3 }>()
+  const before = new Map<number, { pos: V3; rot: Quat; seen: number; /** Speed it lost and has not been told of yet. */ lost: V3; /** Where it was in the last moments, newest last. */ way: { pos: V3; rot: Quat; dt: number }[] }>()
   const most = o.most ?? 60
   let frame = 0
   const r: V3 = [0, 0, 0], p: V3 = [0, 0, 0], q: V3 = [0, 0, 0], v: V3 = [0, 0, 0], u: V3 = [0, 0, 0], arm: V3 = [0, 0, 0]
@@ -305,20 +317,40 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
     o.broke?.([s.at[0], s.at[1] + 7, s.at[2]], speed)
   }
 
-  /** How a car moved since the last frame, or null for one that stands, was just made or was put somewhere. */
+  /**
+   * How a car moves, or null for one that was just made or was put somewhere. How fast it goes is the solver's word.
+   * How far it was drawn on since the last frame is not that: the solver's steps and the frames do not agree (a car at a
+   * steady 58 km/h goes a frame's way at anything from 14 to 151), and a crash can set it back a metre in one, which
+   * threw tables behind it. Its places say only what the solver does not tell: the side it slides to, its climb and its
+   * turning, over the last tenth of a second.
+   */
   const carNow = (at: PatioCar, dt: number): Car | null => {
     const was = before.get(at.id), pos: V3 = [at.pos[0], at.pos[1], at.pos[2]], rot: Quat = [at.rot[0], at.rot[1], at.rot[2], at.rot[3]]
-    const lost: V3 = was?.lost ?? [0, 0, 0]
-    before.set(at.id, { pos, rot, seen: frame, lost })
-    if (!was || was.seen !== frame - 1 || dt <= 0) return null
-    const vel: V3 = [(pos[0] - was.pos[0]) / dt, (pos[1] - was.pos[1]) / dt, (pos[2] - was.pos[2]) / dt], speed = Math.hypot(...vel)
-    if (!(speed < PLACED)) return null
-    const a = rot, b = was.rot, side = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < 0 ? -2 / dt : 2 / dt
-    const spin: V3 = [
-      side * (-a[3] * b[0] + a[0] * b[3] - a[1] * b[2] + a[2] * b[1]),
-      side * (-a[3] * b[1] + a[1] * b[3] - a[2] * b[0] + a[0] * b[2]),
-      side * (-a[3] * b[2] + a[2] * b[3] - a[0] * b[1] + a[1] * b[0]),
-    ]
+    const lost: V3 = was?.lost ?? [0, 0, 0], here = { pos, rot, dt }
+    const anew = () => { before.set(at.id, { pos, rot, seen: frame, lost, way: [here] }); return null }
+    if (!was || was.seen !== frame - 1) return anew()
+    if (dt <= 0) { Object.assign(was, { pos, rot, seen: frame }); Object.assign(was.way[was.way.length - 1], { pos, rot }); return null }
+    const step: V3 = [pos[0] - was.pos[0], pos[1] - was.pos[1], pos[2] - was.pos[2]], far = Math.hypot(...step)
+    if (!(far / dt < PLACED)) return anew()
+    const [fx, , fz] = at.front, { way } = was, vel: V3 = [fx * at.along, 0, fz * at.along], spin: V3 = [0, 0, 0]
+    before.set(at.id, { pos, rot, seen: frame, lost, way })
+    // Set back: against the way the solver has it going, further than it could have gone.
+    if (far > SET_BACK && (step[0] * fx + step[2] * fz) * at.along < 0) way.length = 0
+    else {
+      let i = way.length - 1, t = dt
+      while (i > 0 && t < AWHILE) t += way[i--].dt
+      const from = way[i], side = (pos[2] - from.pos[2]) * fx - (pos[0] - from.pos[0]) * fz
+      const slides = Math.sign(side) * Math.sqrt(Math.max(0, at.ground ** 2 - at.along ** 2))
+      vel[0] -= fz * slides; vel[2] += fx * slides
+      vel[1] = (pos[1] - from.pos[1]) / t
+      const a = rot, b = from.rot, k = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < 0 ? -2 / t : 2 / t
+      spin[0] = k * (-a[3] * b[0] + a[0] * b[3] - a[1] * b[2] + a[2] * b[1])
+      spin[1] = k * (-a[3] * b[1] + a[1] * b[3] - a[2] * b[0] + a[0] * b[2])
+      spin[2] = k * (-a[3] * b[2] + a[2] * b[3] - a[0] * b[1] + a[1] * b[0])
+    }
+    way.push(here)
+    if (way.length > MOST_KEPT) way.shift()
+    const speed = Math.hypot(...vel)
     const long = at.size[0] >= at.size[2] ? 0 : 2
     return {
       id: at.id, mass: at.mass, boxes: carBoxes(at.size, at.com, long), reach: Math.hypot(at.size[0], at.size[1], at.size[2]) * 0.6, long,
@@ -420,8 +452,8 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
 
     b.floor = o.ground(b.pos[0], b.pos[2]) ?? b.floor
     if (b.awake - b.onAt > 0.3) b.on = 0
-    let sunk = 0, deepest = 0, held = false
-    const out: V3 = [0, 0, 0]
+    let sunk = 0, deepest = 0, leaning = 0, held = false, room = 0
+    const out: V3 = [0, 0, 0], apart: V3 = [0, 0, 0]
     for (let round = 0; round < 3; round++) for (const point of b.part.points) {
       rotate(b.rot, point[0], point[1], point[2], r)
       const rx = r[0], ry = r[1], rz = r[2]
@@ -442,10 +474,12 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
         if (Math.abs(cx) + Math.abs(cy) + Math.abs(cz) > car.reach * 1.8) continue
         speedAt(car.vel, car.spin, cx, cy, cz, other)
         speedAt(b.vel, b.spin, rx, ry, rz, v)
-        if (!inBox(car.boxes, car.rot, cx, cy, cz, pad, v[0] - other[0], v[1] - other[1], v[2] - other[2], car)) continue
+        // (Out of one that stands it goes the nearest way: what lies on it is not to be passed through it.)
+        const goes = car.speed < SLOWEST ? 0 : 1
+        if (!inBox(car.boxes, car.rot, cx, cy, cz, pad, (v[0] - other[0]) * goes, (v[1] - other[1]) * goes, (v[2] - other[2]) * goes, car)) continue
         const n: V3 = [...touch.n], j = meet(b, rx, ry, rz, n, 0.3, 0.2, null, 0, 0, 0)
         for (let a = 0; a < 3; a++) car.lost[a] -= n[a] * j / car.mass
-        if (touch.depth > deepest) { deepest = touch.depth; for (let a = 0; a < 3; a++) out[a] = n[a] * touch.depth }
+        if (touch.depth > deepest) { deepest = touch.depth; room = car.speed < SLOWEST ? 0 : Math.hypot(...other) * h * 1.5; for (let a = 0; a < 3; a++) out[a] = n[a] }
         if (car.speed >= SLOWEST) b.still = 0
         else { held = true; b.on = car.id; b.onAt = b.awake }
       }
@@ -458,13 +492,13 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
         if (cx * cx + cy * cy + cz * cz > (near.part.reach + 1) ** 2) continue
         speedAt(near.vel, near.spin, cx, cy, cz, other)
         speedAt(b.vel, b.spin, rx, ry, rz, v)
-        if (!inBox(near.part.boxes, near.rot, cx, cy, cz, pad, v[0] - other[0], v[1] - other[1], v[2] - other[2], null)) continue
+        // (The nearest way out, whichever way it moves: a car that pushes both along packs them into one another otherwise.)
+        if (!inBox(near.part.boxes, near.rot, cx, cy, cz, pad, 0, 0, 0, null)) continue
         const n: V3 = [...touch.n]
         const closing = -((v[0] - other[0]) * n[0] + (v[1] - other[1]) * n[1] + (v[2] - other[2]) * n[2])
         if (near.asleep && closing * MASS[b.part.kind] > 6 * MASS[near.part.kind]) rouse(near)
         meet(b, rx, ry, rz, n, 0.35, 0.1, near.asleep ? null : near, cx, cy, cz)
-        const ease = Math.min(touch.depth, 0.6) * 0.2
-        for (let a = 0; a < 3; a++) b.pos[a] += n[a] * ease
+        if (touch.depth > leaning) { leaning = touch.depth; for (let a = 0; a < 3; a++) apart[a] = n[a] }
         held = true
       }
     }
@@ -479,8 +513,11 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
       const ahead = Math.min(b.part.reach, 3) + flat * h, wx = b.pos[0] + b.vel[0] / flat * ahead, wz = b.pos[2] + b.vel[2] / flat * ahead
       if (o.wall(Math.floor(wx), Math.floor(b.pos[1] + 0.5), Math.floor(wz))) { b.vel[0] *= -0.2; b.vel[2] *= -0.2; out[0] = out[2] = 0 }
     }
-    for (let a = 0; a < 3; a++) b.pos[a] += b.vel[a] * h + out[a] * 0.6
-    b.pos[1] += sunk * 0.6
+    // Out of what it is in, once for its deepest touch and no faster than what pushes it goes: lifted by every touch, or
+    // all at once, it gains height from nothing, and what lay on a stopped car was juggled there for seconds.
+    const clears = room ? Math.min(deepest * 0.6, room + EASE * h) : Math.min(Math.max(0, deepest - SLOP) * 0.2, EASE * h), leans = Math.min(Math.max(0, leaning - SLOP) * 0.2, EASE * h)
+    for (let a = 0; a < 3; a++) b.pos[a] += b.vel[a] * h + out[a] * clears + apart[a] * leans
+    b.pos[1] += Math.min(sunk * 0.6, EASE * 4 * h)
     const [x, y, z, w] = b.rot, [sx, sy, sz] = b.spin, k = h / 2
     b.rot[0] = x + k * (sx * w + sy * z - sz * y)
     b.rot[1] = y + k * (sy * w + sz * x - sx * z)
@@ -489,10 +526,11 @@ export function createPatioBreakage(o: PatioBreakageOptions) {
     const len = Math.hypot(...b.rot)
     for (let a = 0; a < 4; a++) b.rot[a] /= len
 
-    const calm = held && Math.hypot(...b.vel) < 3 && Math.hypot(...b.spin) < 0.8
+    if (held && Math.hypot(...b.vel) < 12 && Math.hypot(...b.spin) < 2.5) { const settles = Math.exp(-5 * h); for (let a = 0; a < 3; a++) { b.vel[a] *= settles; b.spin[a] *= settles } }
+    const calm = held && Math.hypot(...b.vel) < 3 && Math.hypot(...b.spin) < (b.part.kind === 'cup' ? 4 : 0.8)
     b.still = calm ? b.still + h : 0
     if (Math.hypot(...b.vel) > 6 || Math.hypot(...b.spin) > 2) shaken(b)
-    if (b.still > 0.35 || (held && b.awake > 10 && Math.hypot(...b.vel) < 12)) {
+    if (b.still > 0.35 || (held && b.awake > 5 && Math.hypot(...b.vel) < 12)) {
       b.asleep = true
       b.vel.fill(0)
       b.spin.fill(0)
