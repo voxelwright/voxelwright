@@ -859,30 +859,58 @@ export interface RefreshMeter {
    */
   reset(moved?: boolean): void
 }
+/** A gap is on a period when it is within this of a whole number of it: 0.4 ms, or 6% of the period where that is more. */
+const ON_PERIOD_MS = 0.4, ON_PERIOD = 0.06
+/** Half the gaps on a period (one in eight is by chance) say it is the display's. */
+const SURE = 0.5
+/** What a period nobody said had changed must be beaten by, in that share, before another takes its place. */
+const SURER = 0.15
+/** The share of the gaps that are whole numbers of `period`: how much a window of them says for it. */
+export function shareOnPeriod(gaps: ArrayLike<number>, period: number): number {
+  const tol = Math.max(ON_PERIOD_MS, ON_PERIOD * period)
+  let on = 0
+  for (let i = 0; i < gaps.length; i++) if (Math.abs(gaps[i] - Math.max(1, Math.round(gaps[i] / period)) * period) <= tol) on++
+  return gaps.length ? on / gaps.length : 0
+}
 /**
  * Measures the refresh from every requestAnimationFrame timestamp (#704): `refreshPeriodOf` over the last 64 gaps,
- * every 16 gaps until known (or while a moved window is measured again), then every 32. An estimate is a whole multiple of the known period when the page is behind
+ * every 16 gaps until it is sure (or while a moved window is measured again), then every 32. An estimate is a whole multiple of the known period when the page is behind
  * (it drew no single refresh in the window) and is ignored; one within 3% refines it; anything else is a new display,
  * taken once two estimates in a row agree on it. After `reset` (the window may have moved) the period is kept, and the
  * first estimate is no different: a multiple of the old period is a new display too (120 Hz to 60 reads as 2x), and
  * only an estimate that two in a row agree on replaces it.
+ *
+ * A page whose graphics card is behind gets its callbacks at any time at all, and what a window of such gaps is read as
+ * is chance (#2590: 165 Hz was read as 158, 149 and 69 in one minute's play, and the lock went with it). So each
+ * estimate is weighed by the share of the gaps that are on it (`shareOnPeriod`): under half it refines nothing, and it
+ * replaces a period only where that one was never sure itself, or where the gaps are on the new one and off the old.
  */
 export function createRefreshMeter(): RefreshMeter {
   const WINDOW = 64
   const gaps = new Float64Array(WINDOW)
   let filled = 0, at = 0, since = 0, last = -Infinity
   let period = 1000 / 60, known = false, pending = 0
+  /** The best share of a window's gaps that was ever on the period. */
+  let sure = 0
   /** Set by `reset`: the window may be on another display, so a multiple of the period is not "a page that is behind". */
   let moved = false
+  const take = (p: number, share: number) => { period = p; sure = share; pending = 0; moved = false }
   const estimate = () => {
-    const p = refreshPeriodOf(filled < WINDOW ? gaps.subarray(0, filled) : gaps)
+    const seen = filled < WINDOW ? gaps.subarray(0, filled) : gaps
+    const p = refreshPeriodOf(seen)
     if (p === null || p > MAX_DISPLAY_PERIOD_MS) return
-    if (!known) { period = p; known = true; pending = 0; return }
+    const share = shareOnPeriod(seen, p)
+    if (!known) { take(p, share); known = true; return }
     const r = p / period
-    if (Math.abs(r - 1) < 0.03) { period += (p - period) * 0.25; pending = 0; moved = false; return }
+    if (Math.abs(r - 1) < 0.03) {
+      if (share >= SURE) period += (p - period) * (sure >= SURE ? 0.25 : 1)
+      sure = Math.max(sure, share); pending = 0; moved = false
+      return
+    }
     const k = Math.round(r)
     if (!moved && k >= 2 && Math.abs(r - k) < 0.08 * k) { pending = 0; return }
-    if (pending > 0 && Math.abs(p / pending - 1) < 0.03) { period = p; pending = 0; moved = false; return }
+    if (!moved && (sure >= SURE ? share < SURE || share < shareOnPeriod(seen, period) + SURER : share <= sure)) { pending = 0; return }
+    if (pending > 0 && Math.abs(p / pending - 1) < 0.03) { take(p, share); return }
     pending = p
   }
   return {
@@ -894,9 +922,9 @@ export function createRefreshMeter(): RefreshMeter {
       last = nowMs
       if (!(g >= GAP_MIN_MS && g <= METER_MAX_GAP_MS)) return
       gaps[at] = g; at = (at + 1) % WINDOW; if (filled < WINDOW) filled++
-      if (++since >= (known && !moved ? 32 : 16)) { since = 0; estimate() }
+      if (++since >= (known && !moved && sure >= SURE ? 32 : 16)) { since = 0; estimate() }
     },
-    reset(onAnother = false) { filled = 0; at = 0; since = 0; last = -Infinity; pending = 0; moved = onAnother && known; known = moved },
+    reset(onAnother = false) { filled = 0; at = 0; since = 0; last = -Infinity; pending = 0; moved = onAnother && known; known = moved; if (!known) sure = 0 },
   }
 }
 

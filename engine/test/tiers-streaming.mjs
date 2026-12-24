@@ -719,6 +719,29 @@ check('a variable-refresh display (ProMotion, VRR) whose rAF arrives at a steady
     assert.ok(Math.abs(p.refreshHz - 120) < 1.2 && Math.abs(p.lockedFps - want) < 0.4, `${mode}: ${p.refreshHz} Hz locked ${p.lockedFps}`)
   }
 })
+check('a page whose graphics card is behind gets its callbacks at any time at all: the refresh it measured, and the lock, stay (#2590)', () => {
+  // Clay St on Ultra at 165 Hz, as recorded: two callbacks in five on a refresh, the others 3 to 25 ms apart as they fall.
+  let bad = 0
+  for (let seed = 1; seed <= 20; seed++) {
+    let x = seed * 7919, t = 0
+    const chance = () => (x = (x * 1103515245 + 12345) % 2147483648) / 2147483648
+    const p = modePacer('performance')
+    for (let i = 0; i < 165 * 2; i++) { t += 1000 / 165; p.due(t) }
+    for (let i = 0; i < 6000; i++) {
+      const behind = i % 1200 > 300
+      t += chance() < (behind ? 0.25 : 0.7) ? 1000 / 165 * (chance() < 0.8 ? 1 : 2) : 3 + 22 * chance() ** 1.5
+      p.due(t)
+      if (Math.abs(p.refreshHz - 165) > 4 || Math.abs(p.lockedFps - 55) > 1.4) { bad++; break }
+    }
+  }
+  assert.equal(bad, 0, `${bad} of 20 minutes lost the refresh`)
+  // And one that was first seen in such a stretch is put right by the first good one.
+  const late = createRefreshMeter()
+  let t = 0
+  for (let i = 0; i < 64; i++) { t += [14.5, 14.4, 14.6][i % 3]; late.sample(t) }
+  for (let i = 0; i < 165; i++) { t += 1000 / 165; late.sample(t) }
+  assert.ok(Math.abs(late.hz - 165) < 1, `${late.hz} Hz`)
+})
 check('a frame-rate limit holds to the whole fraction of the refresh at or under it: 45 on 165 Hz, 100 on 144 Hz, 500 clamps to 360', () => {
   assert.equal(clampLimit(500), 360); assert.equal(clampLimit('500'), 360); assert.equal(clampLimit(5), 20); assert.equal(clampLimit('45.4'), 45)
   assert.equal(clampLimit(''), null); assert.equal(clampLimit('abc'), null); assert.equal(clampLimit(NaN), null); assert.equal(clampLimit(null), null)
