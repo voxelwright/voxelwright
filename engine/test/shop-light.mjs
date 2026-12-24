@@ -370,50 +370,11 @@ await ok('zero NaN/Inf under hostile inputs and deterministic output across repe
   }
 })
 
-await ok('storefront-signs.ts and sf/main/local-lights.ts are wired cleanly end-to-end', async () => {
+// (That the game's frame asks for them: games/voxels-world/test/shop-light-frame.mjs.)
+await ok('storefront-signs.ts publishes panels to shopLight and drops them on clear()', () => {
   const signsPass = readFileSync(new URL('../page/storefront-signs.ts', import.meta.url), 'utf8')
   assert.match(signsPass, /if \(march\) shopLight\.show\(self, panels\)/, 'storefront-signs.ts publishes panels to shopLight')
   assert.match(signsPass, /shopLight\.drop\(self\)/, 'storefront-signs.ts drops shopLight on clear()')
-
-  const { createLocalLights: createSfLocalLights } = await import('../../games/voxels-world/places/sf/main/local-lights.ts')
-  const runFrame = ({ dark = 1, podium = false, fastShade = false } = {}) => {
-    const spots = []
-    const localSink = {
-      dark: 0, quality: 'high', eyeX: 0, eyeY: 0, eyeZ: 0, fwdX: 0, fwdY: 0, fwdZ: 1, clustered: null,
-      beginFrame(v, _x, _y, _z, quality, lights) {
-        this.quality = quality; this.dark = lights
-        ;[this.eyeX, this.eyeY, this.eyeZ] = v.eye
-        ;[this.fwdX, this.fwdY, this.fwdZ] = v.forward
-      },
-      addSpot: (...a) => spots.push(a),
-      addPoint() {},
-      addStreetLamps() {},
-      finishFrame() {},
-      clear() {},
-    }
-    const none = () => null
-    createSfLocalLights({
-      core: { world_kind: () => 0 }, pose: { x: 0, y: 20, z: 0 }, off: new Set(), started: 0, features: { lights() {} },
-      march: { lights: dark, rain: 1, day: 1 - dark, localLights: localSink },
-      getActiveFeatures: () => ({ fastShade, gi: !fastShade }), getActiveSpec: () => ({ gi: !fastShade }),
-      getPodiumActive: () => podium, getClusterLightsEnabled: () => false,
-      getPlayHooks: none, getStreetLife: none, getFalling: none, getSmoke: none, getPillars: none,
-    }).updateLocalLights({ eye: [0, 20, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }, 0)
-    return spots.length
-  }
-
-  const without = runFrame()
-  const owner = {}
-  shopLight.show(owner, [pane([0, 17, 120])])
-  try {
-    assert.equal(runFrame({ dark: 1 }), without + 1, 'lit shopfront adds 1 spot at night via sf/main/local-lights.ts')
-    assert.equal(runFrame({ dark: 0 }), without, '0 shopfront spots by day')
-    assert.equal(runFrame({ dark: 1, fastShade: true }), without, '0 shopfront spots on fastShade/min')
-    assert.equal(runFrame({ dark: 1, podium: true }), without, '0 shopfront spots in podium showroom')
-  } finally {
-    shopLight.drop(owner)
-  }
-  assert.equal(runFrame({ dark: 1 }), without, '0 spots once dropped')
 })
 
 console.log(`shop-light: ${n} passed`)
