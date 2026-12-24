@@ -255,7 +255,7 @@ fn living_damage_json(s: &mut String) {
 /// and key word offsets across Rust and `page/told.ts` / `page/ragdoll-bridge.ts` / `page/water.ts`.
 fn streams_json(s: &mut String) {
     use crate::bodies::{
-        BORN, BROKE, BURST, DISPLAY_CUT, DUST, EDIT, EDIT_BOXES, FELLED, FIGURE, FIRE, FLOW, GONE,
+        BORN, BROKE, BURST, DISPLAY_CUT, DRAWN, DUST, EDIT, EDIT_BOXES, FELLED, FIGURE, FIRE, FLOW, GONE,
         LIVE, MOVES, POSE, SCRAPE, SCRAPE_WORDS, SKIN_CLIP, STRUCK, WHEELS, WHEELS_WORDS,
     };
     use crate::ragdoll::POSE_WIRE_BYTES;
@@ -289,7 +289,8 @@ fn streams_json(s: &mut String) {
             "\"SKIN_CLIP\":{{\"tag\":{},\"least\":17,\"stride\":0,\"offsets\":{{\"child_id\":0,\"parent_id\":1,\"off\":2,\"size\":5,\"cut_kind\":8,\"params\":9,\"mask\":17}}}},",
             "\"FELLED\":{{\"tag\":{},\"least\":8,\"stride\":0,\"offsets\":{{\"id\":0,\"what\":1,\"at\":2,\"toward\":5,\"how\":7}}}},",
             "\"WHEELS\":{{\"tag\":{},\"least\":0,\"stride\":{},\"offsets\":{{\"id\":0,\"feet\":1,\"wheels\":2}}}},",
-            "\"SCRAPE\":{{\"tag\":{},\"least\":0,\"stride\":{},\"offsets\":{{\"id\":0,\"at\":1,\"slid\":4,\"drag\":5,\"kind\":6}}}}"
+            "\"SCRAPE\":{{\"tag\":{},\"least\":0,\"stride\":{},\"offsets\":{{\"id\":0,\"at\":1,\"slid\":4,\"drag\":5,\"kind\":6}}}},",
+            "\"DRAWN\":{{\"tag\":{},\"least\":0,\"stride\":10,\"offsets\":{{\"id\":0,\"pos\":1,\"rot\":4,\"left\":8}}}}"
         ),
         EDIT,
         EDIT_BOXES,
@@ -316,6 +317,7 @@ fn streams_json(s: &mut String) {
         WHEELS_WORDS,
         SCRAPE,
         SCRAPE_WORDS,
+        DRAWN,
     );
 }
 

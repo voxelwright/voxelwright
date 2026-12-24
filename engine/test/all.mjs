@@ -318,6 +318,7 @@ let checks = [
   ['drive-cam', 'node', ['../kits/test/drive-cam.mjs'], false],
   ['getting-out', 'node', ['../kits/test/getting-out.mjs'], false],
   ['person-pace', 'node', ['test/person-pace.mjs'], false],
+  ['even-car', 'node', ['test/even-car.mjs'], false],
   // Over, up and across what stands in a body's way, on the built core (#2498).
   ['traverse', 'node', ['../kits/test/traverse.mjs'], false],
   ['swim', 'node', ['../games/voxels-world/test/swim.mjs'], false],
