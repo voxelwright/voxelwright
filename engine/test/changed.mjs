@@ -256,6 +256,7 @@ export const OUTSIDE_RUNNERS = {
   'landing-front.mjs': { kind: 'sf-closer', reason: 'zahynailo.dev at / end to end: the live city against its still at three shapes, its links, requests, a chosen sky, a lost device, the plain fallbacks, the map-first realm (#708, #2288; needs a site build with the landing laid over it)' },
   'landing-weight.mjs': { kind: 'sf-closer', reason: 'first-view cost measurement: wire, heap, wasm and GPU memory of the realm (#708; needs a built folder)' },
   'load-metrics.mjs': { kind: 'sf-closer', reason: 'page and game loading metrics harness: Web Vitals, engine boot stages, wire bytes, duplicates, and warm repeat (needs a built SF folder)' },
+  'crash-lab.mjs': { kind: 'sf-closer', reason: 'prints how much speed the launch cars keep along the walls of the real Clay St (#2590; needs a built SF folder); core/src/bodies/tests/knocks.rs is its check' },
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
   'far-handover.mjs': { kind: 'sf-closer', reason: 'the far handover from 110 m up is a cross-fade TAA blends, not a checker or a line, and costs under a frame (#1657; built SF, GPU, a few minutes)' },
   'march-cuts.mjs': { kind: 'sf-closer', reason: "the march's per-pixel cuts change what a frame costs and not what it shows: the same picture and fewer steps with each switched off through march.reshade (#704; needs a built SF folder of this checkout, GPU, a minute)" },
