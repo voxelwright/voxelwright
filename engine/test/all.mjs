@@ -461,6 +461,7 @@ let checks = [
   ['cs-surface-gbuf', 'node', ['--test', 'test/cs-surface-gbuf.mjs'], false, here, { noCore: true }],
   ['shared-upsample', 'node', ['--test', 'test/shared-upsample.mjs'], false, here, { noCore: true }],
   ['half-depth-float', 'node', ['--test', 'test/half-depth-float.mjs'], false, here, { noCore: true }],
+  ['restir-denoise-fold', 'node', ['--test', 'test/restir-denoise-fold.mjs'], false, here, { noCore: true }],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
   ['env-probe-calibration', 'node', ['test/env-probe-calibration.mjs'], false, here, { noCore: true }],
   ['workbench-tooling', 'node', ['test/workbench-tooling.mjs'], false],

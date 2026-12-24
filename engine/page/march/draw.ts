@@ -8,12 +8,14 @@ import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
 import { selectShade } from './select-shade.ts'
 import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf } from './pipelines.ts'
 import { DEFAULT_SKY_EXPOSURE, getSkyControls, nightWeight } from '../style.ts'
-import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, restirPackedLayers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
 import { lightBudget } from '../light-budget.ts'
 import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
 import { warmMarchNeon, warmSdfClay } from './overlays.ts'
-import { addGiPasses, addRestirPasses, type HalfGbuffer } from './draw-lighting.ts'
+import { addGiPasses, addLampDenoisePass, addRestirPasses, type HalfGbuffer, type RawLamps } from './draw-lighting.ts'
+import { bindLampFold, ensureLampFold, lampFoldAsked, lampFoldReady } from './lamp-fold.ts'
+import { LAMP_SPEC_ALPHA_GAIN } from '../lamp-fold.ts'
 
 export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target, rawView: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, only?: readonly [number, number, number, number], starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra) {
   const view = marchView(st, rawView)
@@ -131,6 +133,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
     && w >= 16 && h >= 16,
   )
+
+  if (wantRestir && st.splitReflOn && lampFoldAsked(st)) ensureLampFold(st)
 
   // Select active vis + shade pipelines with non-blocking async warming so FAR_MODEL / MIRRORS / NIGHT / LOCAL_OCCLUDE / CLUSTER / GI / RESTIR
   // transitions never stall the main thread with synchronous Metal compilation.
@@ -598,7 +602,11 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     const runGiPass = Boolean(runHalfGbuf && runGi && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive))
     const runRestirPass = Boolean(runHalfGbuf && runRestir && st.extRestir && st.localLights.clustered)
     const runGtaoLive = Boolean(runGtao && st.gtaoPass?.ready && st.vis0View && st.vis1View && !frozen?.has('gtao'))
-    const giAtrousCount = Math.max(0, Math.min(3, lightBudget().giAtrous, 3))
+    // ReSTIR's light goes through the GI's and the reflections' denoisers instead of its own (#2646, slice R3a).
+    const runFold = runRestirPass && runSplitRefl && lampFoldReady(st)
+    const foldHistory = st.lampFold.live && !extra?.restirReset
+    if (!runFold && !isReadback) st.lampFold.live = false
+    const giAtrousCount = Math.max(runFold ? 2 : 0, Math.min(3, lightBudget().giAtrous, 3))
     const halfPoolW = Math.max(1, (st.visAllocW + 1) >> 1)
     const halfPoolH = Math.max(1, (st.visAllocH + 1) >> 1)
 
@@ -722,6 +730,28 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       pass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
       pass.end()
     }
+    // Pass 1.6 stage 3, with ReSTIR's raw specular beside the reflections where `lamps` is given.
+    const recordReflDenoise = (enc: GPUCommandEncoder, lamps: GPUBindGroup | null) => {
+      const readIdx = st.reflPing
+      const writeIdx = readIdx === 0 ? 1 : 0
+      const denPass = enc.beginComputePass({ label: 'march-refl-denoise' })
+      denPass.setPipeline(lamps ? st.lampFold.pipe! : st.reflDenoisePipe!)
+      denPass.setBindGroup(0, st.reflWorldBind0!)
+      denPass.setBindGroup(1, lamps ?? st.reflDenoiseBind1![readIdx])
+      denPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
+      denPass.end()
+
+      st.reflPing = writeIdx
+      st.prevReflW = halfW
+      st.prevReflH = halfH
+      st.prevFullW = w
+      st.prevFullH = h
+      st.lastReflTiles = halfW * halfH
+      st.reflNeedsReset = false
+      st.lastReflRan = true
+      st.reflDispatches++
+    }
+    let reflRaw: RgTextureHandle | null = null
     // `half`: the G-buffer its first stage writes too. Null where the render pass drew it or nothing reads one.
     const addReflPass = (half: HalfGbuffer | null) => {
       const reflRawH = st.marchGraph.createTransient({
@@ -730,6 +760,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         format: 'rgba16float',
         usage: RG_TRANSIENT_RGBA16F_USAGE,
       })
+      reflRaw = reflRawH
       shadeInputs.push(st.marchGraph.addPass({
         name: 'march-refl',
         kind: 'custom',
@@ -753,28 +784,27 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           trPass.dispatchWorkgroupsIndirect(st.reflArgsBuf!, 0)
           trPass.end()
 
-          const readIdx = st.reflPing
-          const writeIdx = readIdx === 0 ? 1 : 0
-          const denPass = enc.beginComputePass({ label: 'march-refl-denoise' })
-          denPass.setPipeline(st.reflDenoisePipe!)
-          denPass.setBindGroup(0, st.reflWorldBind0!)
-          denPass.setBindGroup(1, st.reflDenoiseBind1![readIdx])
-          denPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
-          denPass.end()
-
-          st.reflPing = writeIdx
-          st.prevReflW = halfW
-          st.prevReflH = halfH
-          st.prevFullW = w
-          st.prevFullH = h
-          st.lastReflTiles = halfW * halfH
-          st.reflNeedsReset = false
-          st.lastReflRan = true
-          st.reflDispatches++
+          // Folded, the denoise waits for ReSTIR's raw light: `addFoldedReflDenoise`.
+          if (!runFold) recordReflDenoise(enc, null)
+        },
+      }))
+    }
+    const addFoldedReflDenoise = (half: HalfGbuffer, reflRawH: RgTextureHandle, lamps: RawLamps) => {
+      shadeInputs.push(st.marchGraph.addPass({
+        name: 'march-refl-denoise',
+        kind: 'custom',
+        reads: [...vis, reflRawH, lamps.specular, half.normal, half.material],
+        sideEffect: true, // Both histories, the reflection view, and the specular layer the shade reads.
+        execute({ encoder: enc, resolveView }) {
+          const alpha = Math.min(1, lamps.alpha * LAMP_SPEC_ALPHA_GAIN)
+          const output = restirPackedLayers(st, halfW, halfH).specular
+          recordReflDenoise(enc, bindLampFold(st, resolveView(lamps.specular), resolveView(half.normal), output, alpha, foldHistory && reflTemporalValid === 1))
+          st.lampFold.live = true
         },
       }))
     }
     let half: HalfGbuffer | null = null
+    let lamps: RawLamps | null = null
     if (runHalfGbuf) {
       halfGeomH = st.marchGraph.createTransient({
         label: 'march-half-geom',
@@ -827,12 +857,18 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         },
       })
 
-      if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH, jx, jy)
+      // Folded, ReSTIR goes first: the GI's filters take its raw diffuse light, and the reflections' its raw specular.
+      if (runFold) {
+        lamps = addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount, true)
+        if (!runGiPass) addLampDenoisePass(st, half, shadeInputs, lamps, foldHistory, view, w, h, halfW, halfH)
+      }
+      if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH, jx, jy, lamps, foldHistory)
 
-      if (runRestirPass) addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount)
+      if (runRestirPass && !runFold) addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount)
     }
 
     if (runSplitRefl && halfBy !== 'surface') addReflPass(null)
+    if (half && lamps && reflRaw !== null) addFoldedReflDenoise(half, reflRaw, lamps)
 
     // Keep halfGeom (and giAtrous1 when 2-pass) live through march-shade so nothing aliases over them.
     if (halfGeomH !== null) shadeReads.push(halfGeomH)
