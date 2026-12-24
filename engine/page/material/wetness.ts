@@ -60,7 +60,9 @@ export const WETNESS = {
   waterF0: 0.02,
   poolNormalFlatten: 0.90,
   wallSplashMax: 0.85,
-  wallSplashDecayCells: 4.0,
+  /** Splash keeps the foot of a wall soaked this high, and is gone at the top (cells). */
+  wallSplashFullCells: 5.0,
+  wallSplashTopCells: 8.0,
   wallRunoffScale: 0.70,
   wallOpennessScale: 0.25,
   wallHeightClamp: 80.0,
@@ -153,7 +155,7 @@ fn fn_wet_normal(a_n: vec3f, a_pool_w: f32, a_rip: vec3f) -> vec3f {
 fn fn_wall_rain_cover(a_rain: f32, a_height_cells: f32, a_runoff: f32, a_openness: f32) -> f32 {
   let l_rain_w: f32 = clamp(a_rain, 0.0, 1.0);
   let l_h_pos: f32 = clamp(a_height_cells, 0.0, 80.0);
-  let l_splash: f32 = 0.85 * pow(0.77880078, l_h_pos);
+  let l_splash: f32 = 0.85 * (1.0 - smoothstep(5.0, 8.0, l_h_pos));
   let l_streak: f32 = 0.7 * clamp(a_runoff, 0.0, 1.0);
   let l_sky: f32 = 0.25 * clamp(a_openness, 0.0, 1.0);
   return clamp(l_rain_w * max(l_splash, max(l_streak, l_sky)), 0.0, 1.0);
@@ -314,13 +316,13 @@ export function wetNormal(normal: Vec3Tuple, pool: number, ripple: Vec3Tuple): V
 
 /**
  * Upright/wall rain wetness cover:
- *   rain * max(0.85 * exp(-heightCells / 4.0), max(0.70 * runoff, 0.25 * openness))
+ *   rain * max(0.85 * (1 - smoothstep(5, 8, heightCells)), max(0.70 * runoff, 0.25 * openness))
  * Clamped to [0, 1] with zero NaN/Inf on negative or non-finite inputs.
  */
 export function wallRainCover(rain: number, heightCells: number, runoff: number, openness: number): number {
   const rainW = saturate(rain)
   const hPos = clamp(heightCells, 0, WETNESS.wallHeightClamp)
-  const splash = WETNESS.wallSplashMax * Math.exp(-hPos / WETNESS.wallSplashDecayCells)
+  const splash = WETNESS.wallSplashMax * (1 - smoothstep(WETNESS.wallSplashFullCells, WETNESS.wallSplashTopCells, hPos))
   const streak = WETNESS.wallRunoffScale * saturate(runoff)
   const sky = WETNESS.wallOpennessScale * saturate(openness)
   return saturate(rainW * Math.max(splash, Math.max(streak, sky)))

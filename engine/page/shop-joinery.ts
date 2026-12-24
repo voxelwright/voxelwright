@@ -6,7 +6,8 @@ import { finish } from './slices.ts'
 import { tradeOf } from './cabinet-signs.ts'
 import { hashStr, signFits } from './sign-slots.ts'
 import type { SignSpec } from './storefront-signs.ts'
-import type { NeighborhoodLand } from './places-data.ts'
+import { pavementAt, type NeighborhoodLand } from './places-data.ts'
+import { packPavement } from './street-trim.ts'
 import type { WalkInPlacement } from './walkin-interiors.ts'
 
 const paint = palette()
@@ -160,6 +161,8 @@ export function* shopJoinerySteps(
       const apron = form === 11 ? Math.max(8.3, canopy) : 1.45
       if (walkIn && y - apron < floor + 24) continue
       const glass = runs[i + RUN.glass]
+      // Pavement over this face's base, just out from the wall.
+      const kerbside = (u: number) => pavementAt(land, Math.floor(wallX(u, 3)), Math.floor(wallZ(u, 3))) - y
       const face = (mat: number, u: number, low: number, high: number, depth: number, half: number, slope = 0) => {
         panels.push(wallX(u, depth), y + (low + high) / 2, wallZ(u, depth), -mat, rx * half, 0, rz * half, 1,
           nx * slope, (high - low) / 2, nz * slope, 0)
@@ -171,6 +174,8 @@ export function* shopJoinerySteps(
           panels.push(height, paint[ci], paint[ci+1], paint[ci+2])
         } else if (mat === 16) {
           panels.push(2 * half, seed, high - low, glass)
+        } else if (mat === 24) {
+          panels.push(width, seed, height, packPavement(kerbside(u - half + 1), kerbside(u + half - 1)))
         } else {
           panels.push(width, seed, height, glass)
         }

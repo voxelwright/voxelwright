@@ -10,29 +10,47 @@ import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync, inflateSync } from 'node:zlib'
 
 /**
- * Normalized [0..1] UV rects (x0, y0, x1, y1) for the Clay & Powell start-view camera framing.
+ * Normalized [0..1] UV rects (x0, y0, x1, y1), placed by eye on full-size 1920x1080 captures.
  * Coordinates scale resolution-independently across 1280x720, 1920x1080, and 3384x1289; callers
  * measuring alternate camera framing may pass partial or full box overrides to `measureClayFrame`
- * or `--boxes <file.json>`.
+ * or `--boxes <file.json>`. The two sets belong to two camera poses and cannot be swapped.
  */
+
+/** Dusk, at the Clay & Powell start view. */
 export const CLAY_TONE_BOXES = Object.freeze({
   // Wet sidewalk slab within ~2 m of the lit ground-floor shop window on the right (clear of curb & HUD).
   shopPavement: Object.freeze({ x0: 0.74, y0: 0.75, x1: 0.82, y1: 0.805 }),
   // Left concrete sidewalk away from lit shop windows.
   awayPavement: Object.freeze({ x0: 0.02, y0: 0.655, x1: 0.11, y1: 0.695 }),
-  // Lit upper slope of the foreground storefront awning on the right.
+  // Lit upper slope of the navy and cream striped awning on the right.
   awningLip: Object.freeze({ x0: 0.66, y0: 0.34, x1: 0.79, y1: 0.38 }),
-  // Shadowed recess directly beneath the storefront awning overhang (clear of interior bulbs).
-  awningUnder: Object.freeze({ x0: 0.815, y0: 0.440, x1: 0.880, y1: 0.456 }),
-  // Left masonry plinth foot meeting the sidewalk.
-  wallFoot: Object.freeze({ x0: 0.04, y0: 0.615, x1: 0.11, y1: 0.640 }),
-  // Same left masonry plinth ~1 m higher (matching material albedo so ratio isolates lighting/AO).
-  wallMid: Object.freeze({ x0: 0.04, y0: 0.560, x1: 0.11, y1: 0.585 }),
-  // Open asphalt roadway left of the player car (clear of car body and minimap HUD).
-  dayRoad: Object.freeze({ x0: 0.24, y0: 0.82, x1: 0.38, y1: 0.94 }),
-  // Upper street-facing facade wall (unclipped daylight sanity box).
-  dayWall: Object.freeze({ x0: 0.70, y0: 0.15, x1: 0.80, y1: 0.21 }),
+  // The window head in that awning's shade, straight under its side cheek and clear of the lit transom over it and the
+  // pendant lamp under it. The eye is above the hem here, so the cloth's own underside is not in the picture. The head
+  // is dark wood, so the ratio also carries the difference between the two materials.
+  awningUnder: Object.freeze({ x0: 0.8365, y0: 0.4602, x1: 0.8771, y1: 0.4704 }),
+  // Left stone plinth right of the walker, 0.1-0.6 m over the sidewalk seam.
+  wallFoot: Object.freeze({ x0: 0.1833, y0: 0.5759, x1: 0.2042, y1: 0.6028 }),
+  // The same columns of the same plinth, 1.2-1.8 m up and under its cap.
+  wallMid: Object.freeze({ x0: 0.1833, y0: 0.5093, x1: 0.2042, y1: 0.5417 }),
 })
+
+/** Day, at the mid-block Clay St view: the capture tool shoots `day` from the `mid` pose, not from the start. */
+export const CLAY_TONE_DAY_MID_BOXES = Object.freeze({
+  // Open asphalt between the two parked cars (clear of both bodies and their shadows).
+  dayRoad: Object.freeze({ x0: 0.3125, y0: 0.6852, x1: 0.3750, y1: 0.7870 }),
+  // Sunlit olive brick on the left, between the cornice and the upper windows.
+  dayWall: Object.freeze({ x0: 0.1250, y0: 0.3148, x1: 0.1693, y1: 0.3519 }),
+  // Sunlit slope of the red and cream striped awning on the right.
+  awningLip: Object.freeze({ x0: 0.9563, y0: 0.3241, x1: 0.9958, y1: 0.3426 }),
+  // The shaded panel straight under that awning's valance.
+  awningUnder: Object.freeze({ x0: 0.8865, y0: 0.4019, x1: 0.9292, y1: 0.4296 }),
+  // Left stone plinth between the walkers and the corner, 0.1-0.6 m over the sidewalk seam.
+  wallFoot: Object.freeze({ x0: 0.2833, y0: 0.5389, x1: 0.3104, y1: 0.5583 }),
+  // The same columns of the same plinth, 1.1-1.6 m up and under its cap.
+  wallMid: Object.freeze({ x0: 0.2833, y0: 0.4926, x1: 0.3104, y1: 0.5148 }),
+})
+
+const defaultBoxes = (mode) => (mode === 'day' ? CLAY_TONE_DAY_MID_BOXES : CLAY_TONE_BOXES)
 
 /** Fixed reference bounds from WS3 §4 (sRGB 0..255 Rec. 709 luma and linear channel ratios). */
 export const CLAY_TONE_BOUNDS = Object.freeze({
@@ -282,13 +300,13 @@ export function measureBox(rgba, w, h, rect) {
 
 /**
  * Measures all boxes required for `mode` (`'dusk'` or `'day'`) and derived awning/wall contrast ratios.
- * Optional `boxOverrides` merges onto `CLAY_TONE_BOXES` so alternate camera framings stay supported.
+ * Optional `boxOverrides` merges onto the mode's own boxes (`CLAY_TONE_BOXES` or `CLAY_TONE_DAY_MID_BOXES`) so alternate camera framings stay supported.
  */
 export function measureClayFrame(rgba, w, h, mode = 'dusk', boxOverrides = null) {
   if (mode !== 'dusk' && mode !== 'day') {
     throw new Error(`measureClayFrame: expected mode 'dusk' or 'day', got ${JSON.stringify(mode)}`)
   }
-  const rectMap = boxOverrides ? { ...CLAY_TONE_BOXES, ...boxOverrides } : CLAY_TONE_BOXES
+  const rectMap = { ...defaultBoxes(mode), ...boxOverrides }
   const keys = mode === 'dusk' ? DUSK_BOX_KEYS : DAY_BOX_KEYS
   const boxes = {}
   for (const key of keys) {
@@ -572,6 +590,7 @@ function runSelfTest() {
   })
 
   ok('6. day-mode bounds pass healthy street and fail crushed road, blown road, and clipped wall', () => {
+    const dayFrame = (fills) => makeSyntheticFrame(320, 180, fills, undefined, CLAY_TONE_DAY_MID_BOXES)
     const goodDay = {
       dayRoad: [96, 94, 90],
       dayWall: [165, 148, 122],
@@ -580,23 +599,23 @@ function runSelfTest() {
       wallMid: [120, 120, 118],
       wallFoot: [78, 78, 76],
     }
-    const passVerdict = judgeClayTone(measureClayFrame(makeSyntheticFrame(320, 180, goodDay), 320, 180, 'day'), 'day')
+    const passVerdict = judgeClayTone(measureClayFrame(dayFrame(goodDay), 320, 180, 'day'), 'day')
     assert.equal(passVerdict.ok, true)
 
     const crushed = judgeClayTone(
-      measureClayFrame(makeSyntheticFrame(320, 180, { ...goodDay, dayRoad: [20, 20, 22] }), 320, 180, 'day'),
+      measureClayFrame(dayFrame({ ...goodDay, dayRoad: [20, 20, 22] }), 320, 180, 'day'),
       'day',
     )
     assert.deepEqual(crushed.failures.map((f) => f.id), ['dayRoad.luma'])
 
     const blown = judgeClayTone(
-      measureClayFrame(makeSyntheticFrame(320, 180, { ...goodDay, dayRoad: [170, 170, 168] }), 320, 180, 'day'),
+      measureClayFrame(dayFrame({ ...goodDay, dayRoad: [170, 170, 168] }), 320, 180, 'day'),
       'day',
     )
     assert.deepEqual(blown.failures.map((f) => f.id), ['dayRoad.luma'])
 
     const clipped = judgeClayTone(
-      measureClayFrame(makeSyntheticFrame(320, 180, { ...goodDay, dayWall: [242, 240, 238] }), 320, 180, 'day'),
+      measureClayFrame(dayFrame({ ...goodDay, dayWall: [242, 240, 238] }), 320, 180, 'day'),
       'day',
     )
     assert.deepEqual(clipped.failures.map((f) => f.id), ['dayWall.luma'])
@@ -632,6 +651,20 @@ function runSelfTest() {
     const blackVerdict = judgeClayTone(measureClayFrame(pitchBlack, 160, 90, 'dusk'), 'dusk')
     assert.equal(blackVerdict.ok, false)
     assert.equal(blackVerdict.failures.length, 5, 'all 5 dusk checks fail on a pitch-black frame (never 0/0 pass)')
+  })
+
+  ok('9. each camera pose keeps its own boxes: a day frame is never read through the dusk set', () => {
+    assert.deepEqual(Object.keys(CLAY_TONE_BOXES), [...DUSK_BOX_KEYS])
+    assert.deepEqual([...Object.keys(CLAY_TONE_DAY_MID_BOXES)].sort(), [...DAY_BOX_KEYS].sort())
+    const blank = new Uint8Array(1920 * 1080 * 4)
+    for (const [mode, boxes] of [['dusk', CLAY_TONE_BOXES], ['day', CLAY_TONE_DAY_MID_BOXES]]) {
+      const measured = measureClayFrame(blank, 1920, 1080, mode).boxes
+      for (const [key, box] of Object.entries(boxes)) assert.deepEqual(measured[key].rect, { ...box }, `${mode} ${key}`)
+      // Foot and mid compare one stone under one light only where they share their columns, with a gap between them.
+      assert.equal(boxes.wallFoot.x0, boxes.wallMid.x0, mode)
+      assert.equal(boxes.wallFoot.x1, boxes.wallMid.x1, mode)
+      assert.ok(boxes.wallMid.y1 < boxes.wallFoot.y0, mode)
+    }
   })
 
   console.log(`clay-tone: ${passed} passed`)
