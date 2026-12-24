@@ -481,6 +481,8 @@ export interface Car {
   pitch: number
   roll?: number
   v: number
+  /** Where its last step put it, for the frames between two of them (kits/open-world/street/between-steps.ts). */
+  step?: import('../../kits/open-world/street/between-steps.ts').CarStep
 
   // Audio/pass-by tracking
   passDistance?: number
