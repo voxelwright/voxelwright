@@ -32,7 +32,7 @@ export interface Goods {
   readonly group: number
 }
 
-const WOOD = 10, PLASTER = 9
+const WOOD = 10, PLASTER = 9, ROOFING = 14
 const k = (material: number, colour: number) => material | colour << 8
 const hue = (h: number, tone: number) => 16 + h * 10 + tone
 const SLAT = k(WOOD, hue(3, 4)), POST = k(WOOD, hue(2, 5)), DARK = k(WOOD, hue(2, 7))
@@ -80,6 +80,35 @@ function boxes(...stack: [number, number, number, number, number][]): PropAsset 
     }
     return 0
   })
+}
+/** The four letters of OPEN, three chalk pixels wide and five high, the top row first. */
+const OPEN = [['###', '#.#', '#.#', '#.#', '###'], ['###', '#.#', '###', '#..', '#..'], ['###', '#..', '##.', '#..', '###'], ['#.#', '###', '###', '#.#', '#.#']]
+const boardsOf = new WeakMap<PropAsset, PropAsset>()
+/** The kit's café board with OPEN chalked where its cup is (its chalk pixels 26 to 35 up, two cells each), for shops that pour none. */
+export function lettered(cafe: PropAsset): PropAsset {
+  const kept = boardsOf.get(cafe)
+  if (kept) return kept
+  const { born, cell } = cafe, [w, , d] = born.size, CHALK = k(PLASTER, 2), SLATE = k(ROOFING, 14), faces: number[] = []
+  for (let i = 0; i < born.faces.length; i += 2) {
+    const at = born.faces[i], f = born.faces[i + 1], x0 = at & 1023, y = (at >> 10) & 1023, z = at >>> 20, up = y >> 1, along = (f >> 8) & 3
+    // (A face is a row of cells along x, or along z for one that looks along x.)
+    if (up < 26 || up > 35) { faces.push(at, f); continue }
+    const inkAt = (x: number, matter: number) => {
+      if (matter !== SLATE && (matter & 255) !== PLASTER) return matter
+      const across = (z * 2 > d ? x : w - 1 - x) >> 1, letter = OPEN[(across - 4) >> 2]
+      return letter?.[4 - ((up - 26) >> 1)]?.[(across - 4) & 3] === '#' ? CHALK : SLATE
+    }
+    const n = f & 255, inks = Array.from({ length: n }, (_, j) => inkAt(along === 0 ? x0 : x0 + j, f >>> 16))
+    for (let j = 0; j < n;) {
+      let run = 1
+      while (j + run < n && inks[j + run] === inks[j]) run++
+      faces.push(at + j * (along === 0 ? 1 << 20 : 1), ((inks[j] << 16) | (f & 0xff00) | run) >>> 0)
+      j += run
+    }
+  }
+  const board = { born: { ...born, faces: new Uint32Array(faces) }, cell }
+  boardsOf.set(cafe, board)
+  return board
 }
 let kept: { crates: PropAsset[]; boxes: PropAsset[] } | null = null
 export const goodsKit = () => kept ??= {
@@ -135,6 +164,7 @@ export interface GoodsPlace {
   /** Whether something has this ground already: a door's way, a seat, what another shop set out. */
   readonly taken: (area: Footprint) => boolean
   readonly keepClear?: (xM: number, zM: number) => boolean
+  /** The board of a café or a bakery (room 3); the others get it `lettered`. */
   readonly board: PropAsset
 }
 
@@ -212,7 +242,7 @@ export function setOut(f: ShopFront, room: number, o: GoodsPlace): Goods[] {
       // Out from the wall, where it is read from either way, as far as the pavement allows.
       const away = Math.min(7.5, kerb - LANE - 3.6)
       if (away < 3.8) continue
-      for (const u of along(3)) if (put('board', o.board, u, away, 0.18, group)) break
+      for (const u of along(3)) if (put('board', room === 3 ? o.board : lettered(o.board), u, away, 0.18, group)) break
     } else {
       // Left at the kerb where people still pass between them and the shop's goods, else against the wall.
       const inner = mine.length ? 7.5 : 1, turn = (hash01(seed, 76) - 0.5) * 0.3

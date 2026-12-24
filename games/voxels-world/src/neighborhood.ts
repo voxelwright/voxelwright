@@ -20,7 +20,7 @@ import { entranceCorridor, fittedStorefront, footprintsMeet, hasStoreInterior, s
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
 import { createPatioBreakage, patioStands, type PatioBreakageOptions } from './patio-breakage.ts'
-import { doorway, keyOf, setOut, shopFronts, type GoodsKind, type ShopFront } from './street-goods.ts'
+import { doorway, keyOf, lettered, setOut, shopFronts, type GoodsKind, type ShopFront } from './street-goods.ts'
 import { tradeOf } from '../../../engine/page/cabinet-signs.ts'
 import { BLADE_H, bladeAlong, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from '../../../engine/page/sign-slots.ts'
 
@@ -683,12 +683,13 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           if (++tables >= maxTables) break
         }
       }
+      const board = roomOf(tradeOf(s.n, s.c), 0) === 3 ? kkit.aframe : lettered(kkit.aframe)
       const asset = propType === 'florist' ? kkit.floristStand : propType === 'books' ? kkit.bookCart
-        : propType === 'grocery' ? kkit.groceryCrates : propType === 'planter' ? kkit.planter : kkit.aframe
+        : propType === 'grocery' ? kkit.groceryCrates : propType === 'planter' ? kkit.planter : board
       const browsing = propType === 'florist' || propType === 'books' || propType === 'grocery'
       const out = Math.min(sw - (browsing ? 0.65 : 0.55), propBaseOut + 0.55)
       const solids = asset === kkit.groceryCrates ? [kkit.groceryCrates.solid] : undefined
-      const turn = asset === kkit.aframe ? 0.18 : 0
+      const turn = asset === board ? 0.18 : 0
       const first = hash01(seed, 7) < 0.5 && !browsing ? -1 : 1
       const putDisplay = () => {
         // A tight frontage can fit a produce stand turned end-on beside the door.

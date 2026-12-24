@@ -124,6 +124,10 @@ const SHOULDER = 5.5
 /** How far (radians) the chase eyes swing up their back arc, pitching down to keep the car framed, while the rear tyres
  * smoke hard (#333): the cloud a slide leaves lies on the road behind the car, where a chase eye rides. */
 const SMOKE_RISE = 0.3
+/** Going down a hill the chase eye climbs its arc with the slope but looks down by less than it (#2504): by this share
+ * less, and at most so many radians. Looking down by all of it, a 10 degree street cut the skyline off 14 degrees up.
+ * The eye itself is where it was, so the roof hides no more of the road ahead; the car stands lower in the picture. */
+const SKYLINE = 0.7, SKYLINE_MOST = 0.12
 /** How fast the rise comes and goes, as a critically damped spring's rate (1/s): in, about 95 % in 0.4 s (0.7 s with
  * reduced motion), from rest and back to rest; out, over about as long as a tyre puff lives (up to 2.25 s), so the eye
  * does not sink back into a cloud still standing. */
@@ -226,7 +230,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let placed = false
   // Smooth mode-switch blended parameters (metres & radians).
   let blendReady = false
-  let curFwdOff = -6.45, curUpOff = 1.70, curPitch = -0.105, curDownPitch = 0, curFovBias = 0, curMountMix = 0
+  let curFwdOff = -6.45, curUpOff = 1.70, curPitch = -0.105, curDownPitch = 0, curFovBias = 0, curMountMix = 0, curSkyline = 0
   // Where on the car a mounted eye (hood, bumper) sits, as `localPoint` fractions (forward, up), and its glide from
   // one to the other (#333): out past the nose and then down to the bumper, up and then back to the hood, never
   // through the bonnet as a straight line from one to the other went.
@@ -999,6 +1003,9 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // Over smoke on a downhill the eye is already up its arc: only what the hill leaves is added, not both.
       const smokeRise = mode === 'close' || mode === 'far' || mode === 'seat' ? Math.max(0, SMOKE_RISE * camSmoke - Math.max(0, -camHill)) : 0
       const targetDownPitch = mode === 'hood' || mode === 'bumper' ? 0 : Math.max(0, -camHill) + smokeRise
+      // (An upright phone sees 40 degrees up as it is, and its thumbs lie over the bottom of the picture.)
+      // (And in the air it looks for where the car comes down.)
+      const targetSkyline = tallScreen || (mode !== 'close' && mode !== 'far') ? 0 : Math.min(SKYLINE_MOST, SKYLINE * Math.max(0, -camHill)) * (1 - lookBackBlend) * (1 - airBlend)
       if (mode === 'far') {
         targetFwdOff = -(farBack + camPull + airBack)
         targetUpOff = farHigh - airDrop
@@ -1033,6 +1040,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       curUpOff += (targetUpOff - curUpOff) * blendK
       curPitch += (targetBasePitch - curPitch) * blendK
       curDownPitch += (targetDownPitch - curDownPitch) * blendK
+      curSkyline += (targetSkyline - curSkyline) * blendK
       curFovBias += (targetFovBias - curFovBias) * blendK
       curMountMix += (targetMountMix - curMountMix) * blendK
       if (Math.abs(targetMountMix - curMountMix) < 1e-3) curMountMix = targetMountMix
@@ -1067,7 +1075,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // (Thrown forward, a mounted eye looks down and, to its right, leans right.)
       const nod = curMountMix * JOLT_NOD, nodPitch = -(joltOff[0] * Math.sin(finalYaw) - joltOff[2] * Math.cos(finalYaw)) * nod + joltOff[1] * nod
       const nodRoll = -(joltOff[0] * Math.cos(finalYaw) + joltOff[2] * Math.sin(finalYaw)) * nod
-      let finalPitch = clamp(curPitch + orbitPitchClamped * (1 - lookBackBlend) + shakePitch + nodPitch, -1.2, 0.85)
+      let finalPitch = clamp(curPitch + curSkyline + orbitPitchClamped * (1 - lookBackBlend) + shakePitch + nodPitch, -1.2, 0.85)
 
       // Signed lateral/rotational drift motion blur from camera yaw swing + slide angle (gated by km/h speed; zero under reduced-motion).
       const yawRate = prevFinalYaw !== null && dt > 1e-4 ? wrap(finalYaw - prevFinalYaw) / dt : 0
@@ -1088,8 +1096,10 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // Compute chase camera position (when behind the car): direct eye height above car center on flat/uphill
       // roads (no base-pitch compounding), pivoting up along the back arc for user orbitPitch and downhill slopes.
       // (Without the nod, which is a mounted eye's: on the way to the bonnet it moved the one behind the car as well.)
-      const cp = Math.cos(finalPitch - nodPitch)
-      const look = [Math.sin(finalYaw) * cp, Math.sin(finalPitch - nodPitch), -Math.cos(finalYaw) * cp] as const
+      // (Nor the skyline's lift, which turns the eye and does not move it.)
+      const eyePitch = finalPitch - nodPitch - curSkyline
+      const cp = Math.cos(eyePitch)
+      const look = [Math.sin(finalYaw) * cp, Math.sin(eyePitch), -Math.cos(finalYaw) * cp] as const
       const sideX = Math.cos(finalYaw), sideZ = Math.sin(finalYaw)
       const backM = Math.max(0.1, -curFwdOff)
       // Smooth roof-clearance arc while transitioning between chase and hood/bumper so the lens glides over the roof.
