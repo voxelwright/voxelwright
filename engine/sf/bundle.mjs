@@ -311,7 +311,8 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     bundle: true,
     splitting: true,
     format: 'esm',
-    minify: true,
+    // (`--names`: functions keep their names, for reading a CPU profile. Some 15% more bytes.)
+    ...(process.argv.includes('--names') ? { minifyWhitespace: true, minifySyntax: true } : { minify: true }),
     target: 'es2022',
     platform: 'browser',
     metafile: true,
