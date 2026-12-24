@@ -29,6 +29,7 @@ jobs:
       core: ${{ steps.filter.outputs.core }}
       landmarks: ${{ steps.filter.outputs.landmarks }}
       together: ${{ steps.filter.outputs.together }}
+      streets: ${{ steps.filter.outputs.streets }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,7 +41,7 @@ jobs:
           set -euo pipefail
           emit() { printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"; }
           if [ "${{ github.event_name }}" != "pull_request" ] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            for k in deploy site docs_site core landmarks together; do emit "$k" true; done
+            for k in deploy site docs_site core landmarks together streets; do emit "$k" true; done
             exit 0
           fi
           CHANGED=$(git diff --name-only HEAD^1 HEAD)
@@ -54,6 +55,7 @@ jobs:
           emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
           emit landmarks "$(match '^(engine/core/(Cargo|src/(landmarks|landmark_shapes|kinds|arch|bay/boundary|bay/query|tree|paged))|engine/sf/(landmark-baker/|landmarks|heroes\.json$|bake-landmarks|far/)|engine/page/(far-own|far-faces|palette|span-fog|weather|march/span(-light)?)\.ts$|engine/test/(landmark-pack|far-own|span-deck|span-light|span-fog)\.mjs$|\.github/workflows/check\.yml$)')"
           emit together "$(match '^(engine/(core/|rules/|serve/|serve\.mjs$|world\.mjs$|door\.mjs$|(mends|put-back|spared|cell-boxes)\.mjs$|page/(link|passive|summon|living/parked|act|fired|presence|person|person-track|body-track|car-told|car-entry|car-seat-actor)\.ts$|test/(all|kit|lib/drive-lab|passive|shared-valet|valet-hill|shoves|honest-place|car-seats|blows-swap|world-fold|world-file|server-mends|fold-mends|blast-reach|wire-compat)\.mjs$|package(-lock)?\.json$)|games/voxels-world/(places/sf/main/(friends-hit|knocked-out|car-entry-runtime)\.ts$|test/(player-hits|driver-hits|knocked-out|car-ways-in)\.mjs$)|\.github/workflows/check\.yml$)')"
+          emit streets "$(match '^(kits/|games/voxels-world/|engine/(core/|page/|rules/|runtime/|test/(all|kit)\.mjs$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
 
   # Required status check: always runs the active root static gates (plus docs-site when guide/ or check scripts change).
   check:
@@ -325,6 +327,27 @@ jobs:
       - run: npm --prefix engine run check -- --only shared-valet,valet-hill,shoves,honest-place,car-seats,blows-swap,world-fold,world-file,server-mends,fold-mends,blast-reach,wire-compat
       # A player hit by another, on foot, at the wheel and in a car's door, and knocked out (40 s).
       - run: npm --prefix engine run check -- --only player-hits,driver-hits,knocked-out,car-ways-in
+
+  # The city's traffic, its people and its shop goods, run in plain node: no page, no GPU, no city data. Seven of the
+  # street's checks had been red on main and nothing had said so (#2536).
+  streets:
+    needs: changes
+    if: needs.changes.outputs.streets == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 25
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - run: npm --prefix engine ci --ignore-scripts
+      - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
+      - run: node engine/core/build.mjs --fast
+      - run: npm --prefix engine run check -- --only crowd-wiring,ped-stuck-sunk,ped-yield-car,combat-bone-panic,neighborhood,specialist-npcs,street-goods,prop-breakage,street-furniture,stunts-delivery-regressions,traffic-ai,traffic-impact,traffic-drivers,drawn-cars,traffic-dead-end,traffic-turning,traffic-ahead,traffic-crossing,traffic-junctions,street-macro,street-soa,street-road-ask,street-car-detail,cable-overlap
 
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:

@@ -1,5 +1,7 @@
 use super::*;
 
+pub mod wrecker;
+
 /// How far back towards the car the way someone jumps is looked along (cells): past the widest gap to its flank.
 const BAIL_PATH: f32 = 12.0;
 /// What they clear on the way out (cells): a kerb, not a rail.
