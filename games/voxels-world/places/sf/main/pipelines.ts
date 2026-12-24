@@ -1,7 +1,7 @@
 // Critical Frame-1 GPU pipeline creation, lazy secondary pass loaders, staggered warmup, and deferred sound (#83, #708, #840).
 import type { Gpu } from '../../../../../engine/probe/gpu.ts'
 import { behind } from './behind-loader.ts'
-import { BAY, BUDGET, CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON, TIER, TIER_CODE, place, share, type Source } from '../../../../../engine/page/bay.ts'
+import { BAY, BUDGET, CATENARY_WIRES_ON, FITTINGS_ON, FURNITURE_ON, ON as BAY_ON, TIER, TIER_CODE, place, share, type Source } from '../../../../../engine/page/bay.ts'
 import { furniture, furnitureView, openFurniture, setFurnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import type { AmbientAir } from '../../../../../engine/page/ambient-air.ts'
@@ -52,6 +52,8 @@ import type { Space } from '../../../../../engine/page/space.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import type { StreetTrees } from '../../../../../engine/page/street-trees.ts'
 import type { StreetTreeView } from '../../../../../engine/page/street-tree-view.ts'
+import type { Fittings } from '../../../../../engine/page/fittings.ts'
+import type { FittingsView } from '../../../../../engine/page/fittings-view.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
 import type { Tracks } from '../../../../../engine/page/tracks.ts'
@@ -242,7 +244,10 @@ export interface PipelinesController {
   clothBanners: ClothBanners | null
   streetTrees: StreetTrees | null
   streetTreeView: StreetTreeView | null
-  readonly streetTreeWorker: Worker | null
+  fittings: Fittings | null
+  fittingsView: FittingsView | null
+  /** The maker that lists surveyed tiles, for the trees and the fittings alike. */
+  readonly tileWorker: Worker | null
   ambientAir: AmbientAir | null
   drivingVfx: DrivingVfxPass | null
   racingRibbon: RacingRibbonPass | null
@@ -338,6 +343,7 @@ export interface PipelinesController {
 
   ensureFurniture(): Promise<void>
   ensureStreetTrees(): Promise<void>
+  ensureFittings(): Promise<void>
   ensurePlanet(): void
   ensureSkyEggs(): void
   ensureCatenaryWires(): void
@@ -667,7 +673,15 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   void ensureFurniture()
 
   const treeMeshWanted = !stageWorkbench && !getPodiumActive() && BAY_ON && query.get('treeMesh') === '1'
-  let streetTreeWorker: Worker | null = null
+  /** One maker of its own lists the tiles of whichever of these are on, away from the sectors' queues. */
+  let tileWorker: Worker | null = null
+  const hireTileWorker = () => {
+    if (tileWorker || typeof Worker !== 'function') return
+    const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
+    const tierQuery = tier ? `&tier=${tier}` : ''
+    tileWorker = share(new Worker(new URL(`../../../../../engine/page/worker.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }), false)
+    tileWorker.onerror = (e) => { e.preventDefault?.() }
+  }
   const streetTreesOwner = createLazyOwner<true, { readonly trees: StreetTrees; readonly view: StreetTreeView }>(
     'streetTrees',
     {
@@ -685,13 +699,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       install({ trees, view }) {
         ctrl.streetTrees = trees
         ctrl.streetTreeView = view
-        if (!streetTreeWorker && typeof Worker === 'function') {
-          const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
-          const tierQuery = tier ? `&tier=${tier}` : ''
-          const w = share(new Worker(new URL(`../../../../../engine/page/worker.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }), false)
-          w.onerror = (e) => { e.preventDefault?.() }
-          streetTreeWorker = w
-        }
+        hireTileWorker()
       },
       dispose({ view }) {
         view.destroy()
@@ -705,6 +713,38 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   )
   /** Surveyed SF street trees, palms, and stems (#2647), strictly opt-in behind `?treeMesh=1` until A9 look gate passes. */
   const ensureStreetTrees = streetTreesOwner.ensure
+
+  const fittingsWanted = !stageWorkbench && !getPodiumActive() && BAY_ON && FITTINGS_ON
+  const fittingsOwner = createLazyOwner<true, { readonly fittings: Fittings; readonly view: FittingsView }>(
+    'fittings',
+    {
+      wanted: () => (fittingsWanted ? true : null),
+      installed: () => (ctrl.fittingsView ? true : null),
+      async create() {
+        const [store, { createFittingsView }] = await Promise.all([
+          import('../../../../../engine/page/fittings.ts'),
+          import('../../../../../engine/page/fittings-view.ts'),
+        ])
+        const tier = phone ? 'phone' : 'desktop'
+        return { view: await createFittingsView(device, gpu.sceneFormat, { tier }), fittings: new store.Fittings(tier) }
+      },
+      install({ fittings, view }) {
+        ctrl.fittings = fittings
+        ctrl.fittingsView = view
+        hireTileWorker()
+      },
+      dispose({ view }) {
+        view.destroy()
+      },
+      failed(err) {
+        console.warn('fittings lazy init failed:', err)
+      },
+    },
+    () => destroyed,
+    deps.getLost,
+  )
+  /** Awnings, shop signs and ironwork as shapes (#2647), behind `?fittings=1` until they have passed a look. */
+  const ensureFittings = fittingsOwner.ensure
 
   const resetGi = () => {
     ctrl.giNeedsReset = true
@@ -782,9 +822,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   const warmupContext: WarmupContext = {
     deps, march, blit, farModel, isStopped,
-    wanted: { ...wanted, treeMeshWanted },
+    wanted: { ...wanted, treeMeshWanted, fittingsWanted },
     ensure: {
-      ensureFurniture, ensureStreetTrees, ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners,
+      ensureFurniture, ensureStreetTrees, ensureFittings, ensurePlanet, ensureSkyEggs, ensureCatenaryWires, ensureGroundTrails, ensureBrickSurface, ensureWindField, ensureClothBanners,
       ensureAmbientAir, ensureDrivingVfx, ensureRoosterParticles, ensureShallowWaterWakes, ensureDebrisParticles, ensureGpuSmokeGrid, ensureSkyLut, ensureClusterLights,
       ensureTaa, ensureDynShadows, ensureGiPass, ensureFroxelFog, ensureVolClouds, ensureRestirPass,
     },
@@ -840,7 +880,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     clothBanners: null,
     streetTrees: null,
     streetTreeView: null,
-    get streetTreeWorker() { return streetTreeWorker },
+    fittings: null,
+    fittingsView: null,
+    get tileWorker() { return tileWorker },
     // A forced air pass can stay resident through a change to fast shading. Hide it from post FX.
     get ambientAir() { return deps.getActiveFeatures().fastShade ? null : air },
     set ambientAir(pass) { air = pass },
@@ -941,6 +983,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
     ensureFurniture,
     ensureStreetTrees,
+    ensureFittings,
     ensurePlanet,
     ensureSkyEggs,
     ensureCatenaryWires,
@@ -1108,7 +1151,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.clothBanners?.destroy()); ctrl.clothBanners = null
       safe(() => ctrl.streetTreeView?.destroy()); ctrl.streetTreeView = null
       ctrl.streetTrees = null
-      if (streetTreeWorker) { safe(() => streetTreeWorker!.terminate()); streetTreeWorker = null }
+      safe(() => ctrl.fittingsView?.destroy()); ctrl.fittingsView = null
+      ctrl.fittings = null
+      if (tileWorker) { safe(() => tileWorker!.terminate()); tileWorker = null }
       safe(() => air?.destroy()); air = null
       safe(() => ctrl.drivingVfx?.destroy()); ctrl.drivingVfx = null
       safe(() => ctrl.racingRibbon?.destroy()); ctrl.racingRibbon = null

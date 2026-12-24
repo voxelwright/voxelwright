@@ -97,6 +97,8 @@ export interface Neighborhood {
     faced?: GPUTextureView | null,
     temporal?: OverlayTemporal,
   ): boolean
+  /** Letters boards that others draw, such as the architectural fittings', with the street's own signs (`StorefrontSigns.lend`). */
+  lendSigns(specs: readonly SignSpec[]): void
   /** Records the prepared storefront & plaza signage into an active `(to.color, to.depth)` render pass. */
   recordSigns(pass: GPURenderPassEncoder): void
   /** Single-draw-call instanced storefront & plaza signage pass. */
@@ -1845,6 +1847,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (!enabled || !ready) return false
       return signsPass.prepare(to, view, sun, day, dull, faced, temporal)
     },
+    lendSigns(specs) { signsPass.lend(specs) },
     recordSigns(pass) {
       if (!enabled || !ready) return
       signsPass.record(pass)
