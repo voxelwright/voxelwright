@@ -6,23 +6,31 @@
 
 import type { SimEngine } from './sim-engine.ts'
 
-/** The engines, in the order of `ENGINES` in core/engine-sound/src/spec.rs. `match` is tested against the car's name, lower case. */
+/**
+ * The engines, in the order of `ENGINES` in core/engine-sound/src/spec.rs: one for every car in the Valet
+ * (valet-models.ts) that burns fuel, and none besides. `match` is tested against the car's name, lower case.
+ */
 export const LIVE_ENGINES = [
   { id: 'turbo_six', match: /richter/ },
   { id: 'flat_v8', match: /coupe/ },
-  { id: 'turbo_boxer', match: /apex|courier rs|rally/ },
-  { id: 'inline_four', match: /saloon|hatch|sedan/ },
-  { id: 'van_v6', match: /van/ },
-  { id: 'truck_v8', match: /truck|lorry/ },
-  { id: 'kart_single', match: /kart/ },
-  { id: 'moped_single', match: /moped|fogrunner/ },
+  { id: 'turbo_boxer', match: /hoshi/ },
+  { id: 'inline_four', match: /rove/ },
+  { id: 'kart_single', match: /\bkart\b/ },
+  { id: 'muscle_v8', match: /interceptor/ },
+  { id: 'blown_v8', match: /duelist|hawk/ },
+  { id: 'turbo_v8', match: /adler/ },
+  { id: 'turbo_flat_six', match: /steiner/ },
+  { id: 'v12', match: /furia/ },
+  { id: 'bus_diesel', match: /\bbus\b/ },
 ] as const
-/** What a car with no engine of its own plays, as a car a player makes. */
+/** What a car a player makes plays, having no engine of its own. */
 const COMMON = LIVE_ENGINES.findIndex((e) => e.id === 'inline_four')
 
-/** Which live engine a combustion car has: its place in `LIVE_ENGINES`. */
+/** The live engine named for a car: its place in `LIVE_ENGINES`, or -1. */
+export const ownEngine = (name: string): number => LIVE_ENGINES.findIndex((e) => e.match.test(name.toLowerCase()))
+/** Which live engine a combustion car plays. */
 export const liveEngineFor = (name: string): number => {
-  const own = LIVE_ENGINES.findIndex((e) => e.match.test(name.toLowerCase()))
+  const own = ownEngine(name)
   return own < 0 ? COMMON : own
 }
 

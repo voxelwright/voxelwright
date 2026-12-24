@@ -16,7 +16,9 @@ import { join } from 'node:path'
 import { comb, db, rms, spectrum } from './ears.mjs'
 import { chrome, serve } from './kit.mjs'
 import { LiveEngine } from '../page/sound/dsp.ts'
-import { LIVE_ENGINES, liveEngineFor, pedalOf, revsOf } from '../page/sound/live-engine.ts'
+import { LIVE_ENGINES, liveEngineFor, ownEngine, pedalOf, revsOf } from '../page/sound/live-engine.ts'
+import { powertrainOf } from '../page/living/types.ts'
+import { fleetModels } from '../page/valet-models.ts'
 
 const args = process.argv.slice(2)
 const wavDir = args.includes('--wav') ? args[args.indexOf('--wav') + 1] : null
@@ -42,11 +44,18 @@ for (const [, id, low, high] of readFileSync(new URL('../core/engine-sound/src/s
 
 const wasm = (await WebAssembly.instantiate(readFileSync(new URL('../page/engine-sound.wasm', import.meta.url)), {})).instance.exports
 if (wasm.kinds() !== LIVE_ENGINES.length) fail(`the wasm has ${wasm.kinds()} engines, the page names ${LIVE_ENGINES.length}`)
-// A car's live engine is of the kind its rendered loops are, so the fallback is the same car.
-const { profiles } = JSON.parse(readFileSync(new URL('../../tools/engine-sim/engines/voxelwright/profiles.json', import.meta.url), 'utf8'))
-const LOOPS = { turbo_six: 'b58', flat_v8: 'gt_v8', turbo_boxer: 'rally_boxer', inline_four: 'city_i4', van_v6: 'van_v6', truck_v8: 'truck_v8', kart_single: 'kart_single', moped_single: 'moped_single' }
+// Every car in the Valet that burns fuel has an engine named for it, and there is no engine without such a car.
+const roster = Object.entries(fleetModels).filter(([id, name]) => {
+  const { powertrain } = JSON.parse(readFileSync(new URL(`../page/valet/${id}.json`, import.meta.url), 'utf8'))
+  return powertrainOf({ name, powertrain }) === 'combustion'
+}).map(([, name]) => name)
 const live = (car) => LIVE_ENGINES[liveEngineFor(car)].id
-for (const p of profiles) for (const car of p.cars) if (LOOPS[live(car)] !== p.id) fail(`${car} is ${live(car)} live, and ${p.id} in loops`)
+for (const car of roster) {
+  const named = LIVE_ENGINES.filter((e) => e.match.test(car.toLowerCase())).map((e) => e.id)
+  if (named.length !== 1) fail(`the ${car} burns fuel and has ${named.length ? `${named.length} engines (${named})` : 'no engine of its own'}`)
+}
+for (const { id } of LIVE_ENGINES) if (!roster.some((car) => LIVE_ENGINES[ownEngine(car)]?.id === id)) fail(`${id}: no car in the Valet has this engine`)
+console.log(`${roster.length} of the Valet's ${Object.keys(fleetModels).length} vehicles burn fuel: ${roster.map((car) => `${car} ${live(car)}`).join(', ')}`)
 for (const made of ['flying bathtub', '']) if (live(made) !== 'inline_four') fail(`a made car "${made}" is ${live(made)}, want inline_four`)
 if (revsOf(0.15) !== 0 || revsOf(0.99) !== 1 || pedalOf(0.1) !== 0 || pedalOf(1) !== 1) fail('revsOf, pedalOf: game 0.15 to 0.99 is idle to redline, 0.1 is off the pedal and 1 flat out')
 
@@ -169,7 +178,7 @@ async function inChrome() {
   try {
     const page = await open(false)
     // One car after another, as a player swaps them: each starts its own engine in the same worklet.
-    for (const car of profiles.map((p) => p.cars[0])) {
+    for (const car of roster) {
       const id = live(car), rpm = idle[id] + (redline[id] - idle[id]) * 0.6
       const got = await listen(page, car, 0.15 + 0.84 * 0.6)
       const x = Float32Array.from(got.x), on = comb(x, got.sr, rpm / 120), off = comb(x, got.sr, rpm / 120 * 1.06)

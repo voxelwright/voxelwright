@@ -332,7 +332,7 @@ What people say has no voice unless the address asks for one. In a shared world,
 
 With **Settings → Engine sound → Simulated** (or `?engines=sim`), every combustion car plays its own engine, simulated. The choice can be switched while driving, to hear the two side by side, and it is kept in the browser (`vw.engineSound`). It stays Shared by default until the owner completes a listening pass on the rebuilt engines (#715). All eight combustion engines now run on the simulator's multi-source physical tailpipe model, soft driveline load, and free-idling governor (below). [engine-sim](https://github.com/ange-yaghi/engine-sim) by Ange Yaghi (MIT), kept and changed in [tools/engine-sim](https://github.com/voxelwright/voxelwright/tree/main/tools/engine-sim), simulates the crank, pistons, valves and gas of an engine design and makes its sound from the exhaust, intake, block and mechanical bay. Every combustion car's engine is now simulated live as you drive ([below](#a-live-engine)). The loops described here play only where the live engine cannot run: [engine-loops.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/engine-loops.mjs) renders each engine ahead of time and the page plays the loops.
 
-| Car | Engine |
+| Car the loops were made for | Engine |
 | --- | --- |
 | Richter K3 | 3.0 L inline-six turbo |
 | sports coupe | 4.5 L flat-plane V8 |
@@ -343,7 +343,7 @@ With **Settings → Engine sound → Simulated** (or `?engines=sim`), every comb
 | kart | 206 cc single (a racing kart's four-stroke) |
 | FogRunner 150 moped | 150 cc single |
 
-Which car plays which engine is [profiles.json](https://github.com/voxelwright/voxelwright/blob/main/tools/engine-sim/engines/voxelwright/profiles.json): its `match` is tested against the car's name. Electric cars and scooters keep their own beds.
+Several of these cars have since left the game. Which car plays which loop is [profiles.json](https://github.com/voxelwright/voxelwright/blob/main/tools/engine-sim/engines/voxelwright/profiles.json): its `match` is tested against the car's name. Electric cars and scooters keep their own beds.
 
 **How a set is made.** For each engine, `engine-loops.mjs` runs engine-sim on a soft driveline load at a ladder of rpm from idle to redline, each rung at most 28% above the last, once with the throttle open (on load) and once closed (off load: the car coasting, the engine turned by the wheels), plus a 4 s free-idling loop on its own governor at idle. From each render it cuts a loop of a whole number of engine cycles (two turns of the crank), about 1.2 s (4 s for free idle), on the crank marks the renderer writes, and folds its last 30 ms over its first so it comes round without a click. Each loop is set to a designed loudness, from -27 dB at idle to -17 dB at redline on load, and off load 4 dB under that at idle (the game idles on the off-load set) and 8 dB under at redline, and the loops are laid end to end, each twice, in one 128 kbps mono MP3 per engine (about 0.6–0.9 MB). The manifest's `engines` entry says where each loop's window starts. The window starts half a loop in, so if a browser's decoder shifts the file by a few milliseconds the window still holds the same periodic sound.
 
@@ -363,15 +363,31 @@ node engine/test/engine-loops.mjs --only b58
 
 ### A live engine
 
-All eight combustion engines are simulated while you drive (#2503). A loop can only repeat what was rendered, so a lift, a gear change or the limiter was a crossfade between steady sounds. A live engine does them itself.
+Every car in the Valet that burns fuel is simulated while you drive (#2503). A loop can only repeat what was rendered, so a lift, a gear change or the limiter was a crossfade between steady sounds. A live engine does them itself.
 
-**The simulation** is [engine/core/engine-sound](https://github.com/voxelwright/voxelwright/blob/main/engine/core/engine-sound/src/sim.rs), a small Rust crate ported from the sound part of [Firing Order](https://github.com/Meenic/firing-order) by Meenic (MIT). It works out the gas in each cylinder and the pressure waves in the intake and exhaust pipes, with a turbo and its blow-off, pops off the throttle, a limiter and an idle governor. It adds the noise of the engine bay, which the original leaves thin at idle. [spec.rs](https://github.com/voxelwright/voxelwright/blob/main/engine/core/engine-sound/src/spec.rs) describes each engine: its cylinders, firing order, pipes, idle and redline. It runs at twice the speaker's rate and costs about 0.15 to 0.2 ms of each 2.7 ms audio block on the desktop.
+| Car | Engine |
+| --- | --- |
+| Richter K3 | 3.0 L turbo straight six |
+| Sports coupe | 4.5 L flat-plane V8 |
+| Hoshi WRT | 2.5 L turbo flat four, unequal headers |
+| Kensho Rove, and any car a player makes | 2.0 L four |
+| Racing kart | 206 cc single |
+| Caliber Interceptor | 6.2 L cross-plane V8 |
+| Valor Duelist, Caliber Hawk | 6.2 L supercharged cross-plane V8 |
+| Adler V8 GT | 4.0 L twin-turbo cross-plane V8 |
+| Steiner 990 Turbo | 3.7 L twin-turbo flat six |
+| Toro Furia Classic, Toro Furia 6.0 | 6.0 L V12 |
+| City Bus | 8.9 L turbo diesel six |
 
-**The game stays in charge of the revs.** Its rpm, pedal and gears are unchanged. The simulated crank is pulled to the game's rpm through a springy driveline, almost free at idle and loose at the limiter, so it follows within 3% of the redline and still shakes, flares and bounces by itself. Gear changes and exhaust pops reach it as events, and it makes their sounds in place of the samples. The `turbo` bed is silent while it plays, since it has a turbo of its own.
+The Valet's other nine vehicles are electric and keep their own sounds. A car added to the Valet that burns fuel needs a name in `LIVE_ENGINES`, or `engine-live.mjs` fails.
 
-**In the page**, [live-engine.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/live-engine.ts) picks the engine by the car's name (`LIVE_ENGINES`, in the order of `ENGINES` in `spec.rs`; a car with none of its own plays the 2.0 L four) and loads `engine/page/engine-sound.wasm` (68 KB) the first time one is wanted. The `village-live-engine` worklet in [dsp.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/dsp.ts) runs it in the audio thread. If the wasm does not load or fails, the car plays its rendered loops for the rest of the visit.
+**The simulation** is [engine/core/engine-sound](https://github.com/voxelwright/voxelwright/blob/main/engine/core/engine-sound/src/sim.rs), a small Rust crate ported from the sound part of [Firing Order](https://github.com/Meenic/firing-order) by Meenic (MIT). It works out the gas in each cylinder and the pressure waves in the intake and exhaust pipes, with a turbo and its blow-off or a supercharger, a diesel's clatter, pops off the throttle, a limiter and an idle governor. It adds the noise of the engine bay, which the original leaves thin at idle. [spec.rs](https://github.com/voxelwright/voxelwright/blob/main/engine/core/engine-sound/src/spec.rs) describes each engine: its cylinders, firing order, pipes, idle and redline. It runs at twice the speaker's rate and costs about 0.15 to 0.2 ms of each 2.7 ms audio block on the desktop.
 
-**Checked by** `cargo test` in `engine/core/engine-sound` (it idles by itself, keeps to the game's revs, bounces off the limiter, costs nothing when silent) and `node engine/test/engine-live.mjs`: the sound is on the harmonics of its own cycle at the rpm asked for, the idle has at least -20 dB of itself between 500 Hz and 2 kHz and no hiss, a pop is heard, leaving the car silences it, a block stays under 1.2 ms on average, and a page that cannot load the wasm plays the loops. `--wav <dir>` writes a drive to listen to, peaking at -12 dBFS.
+**The game stays in charge of the revs.** Its rpm, pedal and gears are unchanged. The simulated crank is pulled to the game's rpm through a springy driveline, almost free at idle and loose at the limiter, so it follows within 5% of the redline and still shakes, flares and bounces by itself. Gear changes and exhaust pops reach it as events, and it makes their sounds in place of the samples. The `turbo` bed is silent while it plays, since it has a turbo of its own.
+
+**In the page**, [live-engine.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/live-engine.ts) picks the engine by the car's name (`LIVE_ENGINES`, in the order of `ENGINES` in `spec.rs`; a car with none of its own plays the 2.0 L four) and loads `engine/page/engine-sound.wasm` (71 KB) the first time one is wanted. The `village-live-engine` worklet in [dsp.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/dsp.ts) runs it in the audio thread. If the wasm does not load or fails, the car plays its rendered loops for the rest of the visit.
+
+**Checked by** `cargo test` in `engine/core/engine-sound` (it idles by itself, keeps to the game's revs, bounces off the limiter, costs nothing when silent) and `node engine/test/engine-live.mjs`: the sound is on the harmonics of its own cycle at the rpm asked for, the idle has at least -20 dB of itself between 500 Hz and 2 kHz and no hiss, a pop is heard, every fuel-burning car in the Valet has one engine and no engine is without a car, leaving the car silences it, a block stays under 1.2 ms on average, and a page that cannot load the wasm plays the loops. `--wav <dir>` writes a drive to listen to, peaking at -12 dBFS.
 
 ## AI audio (Google AI Lyria 3 music + fal.ai ElevenLabs SFX v3)
 
