@@ -291,6 +291,14 @@ export interface CoreBrowserExports {
   beams_fire(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, power: number, dt: number): number
   bodies_said(): number
   living_down(id: number, dx: number, dy: number, dz: number, cling: number): number
+  assemble_wrecker(chassis: number, boom: number, ball: number, hinge_x: number, hinge_y: number, hinge_z: number, tip_x: number, tip_y: number, tip_z: number, ball_x: number, ball_y: number, ball_z: number, rope_len: number): number
+  wrecker_last_hinge(): number
+  wrecker_last_rope(): number
+  wrecker_slew(hinge_id: number, command: number): number
+  wrecker_stop(chassis: number, boom: number, ball: number, hinge: number, rope: number): number
+  wrecker_remove(chassis: number, boom: number, ball: number, hinge: number, rope: number, remove_bodies: number): number
+  wrecker_rope_anchors_world(rope_id: number): number
+  wrecker_rope_anchors_ptr(): number
   // ffi/world.rs
   edits_room(words: number): number
   merge_rows(lod: number, x0: number, x1: number, z0: number, z1: number): number
