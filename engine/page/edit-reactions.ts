@@ -1,5 +1,6 @@
 // Pure edit reactions shared by the stock renderer and the paged world
 // worker. No WebGPU or DOM dependencies cross into the worker.
+import { DISPLAY_LAMP } from './storefront-layout.ts'
 import { palette } from './palette.ts'
 import type { Edit } from './edits.ts'
 
@@ -54,7 +55,7 @@ export function lampTracker(placedLamps: PlacedLamp[]) {
       let sx = 0, sy = 0, sz = 0, area = 0, lastCi = 0
       for (let i = 0, o = 2; i < count && o + 4 < w.length; i++, o += 5) {
         const kind = w[o + 4]
-        if ((kind & 15) !== 15) continue
+        if ((kind & 15) !== 15 || kind === DISPLAY_LAMP) continue
         const len = Math.max(1, w[o + 1] - w[o])
         sx += (w[o] + w[o + 1]) * 0.5 * scale * len
         sy += w[o + 2] * scale * len
