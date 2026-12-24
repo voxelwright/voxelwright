@@ -21,6 +21,7 @@ import { SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../../engine/page
 import { entranceCorridor, footprintsMeet, storefrontId, type Footprint } from '../../../engine/page/storefront-layout.ts'
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
+import { ColliderGrid, type Collider } from './collider-grid.ts'
 import { createPropBreakage, patioParts, patioStands, wholePart, type PropBreakageOptions, type PropPart } from './prop-breakage.ts'
 import { doorway, goodsParts, keyOf, lettered, setOutSteps, shopFronts, steelPlanter, type GoodsKind, type ShopFront } from './street-goods.ts'
 import { tradeOf } from '../../../engine/page/cabinet-signs.ts'
@@ -117,6 +118,8 @@ export interface Neighborhood {
   /** Horizontal separation from streamed storefront furniture, in world cells. */
   pushOutFoot: NonNullable<Me['footPushOut']>
   pushOutPlayer: NonNullable<Me['footPushOut']>
+  /** How many pieces of furniture those two have looked at so far (for tests: it must not grow with the city). */
+  readonly pushOutLooked: number
   /** Query loaded storefronts & plazas near (xM, zM) in world metres (for inspection & tests). */
   near(xM: number, zM: number, radiusM?: number): {
     shops: { name: string; category: string; brandId: string | null; parody: boolean; distM: number; x: number; z: number }[]
@@ -252,10 +255,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   const plazaGrid = new Map<string, RawPlaza[]>()
   const activeShops = new Map<string, BuiltShop>()
   const activePlazas = new Map<string, BuiltPlaza>()
-  type Colliders = Map<{ readonly pos: readonly number[] }, { cos: number; sin: number; solids: readonly (PropSolid & { across?: number })[] }>
-  const propColliders: Colliders = new Map()
+  const propColliders = new ColliderGrid()
   /** Those of them that a car knocked over and that have come to lie, and how often that has changed. */
-  const fallen: Colliders = new Map()
+  const fallen = new ColliderGrid()
   let fallenAt = 0
   /** What the drawn shopfronts have set out (street-goods.ts, #2504), by the front; those near, and those still to look at, nearest last. */
   const goodsOut = new Map<string, { x: number; z: number; ground: number; pieces: Piece[]; kinds: GoodsKind[]; areas: Footprint[] }>()
@@ -1705,10 +1707,12 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     return folkList
   }
 
-  const pushOut = (x: number, y: number, z: number, radius: number, out: [number, number, number], player = false, among: Colliders = propColliders) => {
-    let px = x, pz = z
-    for (const [piece, { cos, sin, solids }] of among) {
-      const [x0, cy, z0] = piece.pos
+  const nearColliders: Collider[] = []
+  const pushOut = (x: number, y: number, z: number, radius: number, out: [number, number, number], player = false, among = propColliders) => {
+    let px = x, pz = z, count = among.near(px, pz, radius, -1, nearColliders)
+    for (let at = 0; at < count; at++) {
+      const { piece, cos, sin, solids, turn } = nearColliders[at]!
+      const x0 = piece.pos[0]!, cy = piece.pos[1]!, z0 = piece.pos[2]!
       const startX = px, startZ = pz
       let hitPiece = false
       for (const { halfWidth, halfDepth, height, across } of solids) {
@@ -1781,6 +1785,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           pz = startZ + sz * cos - sx * sin
         }
       }
+      // Pushed, it is somewhere else: the things that come after this one are looked for from there.
+      if (px !== startX || pz !== startZ) { count = among.near(px, pz, radius, turn, nearColliders); at = -1 }
     }
     if (px === x && pz === z) return null
     out[0] = px - x
@@ -1793,6 +1799,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     settled: () => folkList,
     pushOutFoot: pushOut,
     pushOutPlayer: (x, y, z, radius, out) => pushOut(x, y, z, radius, out, true),
+    get pushOutLooked() { return propColliders.looked },
     get enabled() { return enabled },
     set enabled(on: boolean) {
       if (enabled === on) return

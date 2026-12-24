@@ -390,7 +390,10 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   let fw = max(length(dpdx(in.rest)), length(dpdy(in.rest)));
   // Glass damage is evaluated once per fragment and shared by the normal tilt and the glass shade (#2266).
   // Each helper returns its zero mod at once on undamaged or non-window surfaces (crack < eps, dash.w < 0.5).
-  let crackMod = vehicleDamageGlassCrack(in, m, sculptedPose[in.car].glassCrack, fw);
+  var crackMod = vehicleDamageGlassCrack(in, m, sculptedPose[in.car].glassCrack, fw);
+  if (SCULPTED_CRASH_DEFORM) {
+    crackMod = vehicleDamageLampCrack(in, sculptedPose[in.car].lampDamage, fw, crackMod);
+  }
   let bulletHoleMod = vehicleDamageGlassBulletHole(in, m, sculptedPose[in.car].dash, fw);
   let n0 = sculptedNormal(in, front, m, fw, crackMod, bulletHoleMod);
   let dx = dpdx(n0);
@@ -435,6 +438,7 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   surf = vehiclePbrWheelSurface(in, m, surf, fw, motion, rotorHeat, tireDamage);
   if (!glass && SCULPTED_CRASH_DEFORM) {
     surf = vehicleDamagePaintWear(in, m, surf, fw);
+    surf = vehicleDamageLampWear(in, surf, crackMod);
   }
   surf = vehiclePbrWeatherSurface(in, m, surf, fw, motion);
 

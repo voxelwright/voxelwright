@@ -1065,6 +1065,40 @@ function assertPartRangesValid(decoded, label) {
     const dmgShadowIdx = drawCalls.reduce((s, d) => s + d.indexCount, 0)
     assert.ok(dmgShadowIdx < intactShadowIdx, 'shadow pass skips detached exterior partRanges cleanly')
 
+    // One car, one bonnet (#2590): in a frame that casts its shadow and cross-fades it between two levels, all three show the
+    // sprung bonnet at one angle, and the angle moves on once a frame.
+    {
+      const uploads = {}, write = device.queue.writeBuffer
+      device.queue.writeBuffer = (buf, _to, data, from = 0, size) => {
+        const which = /^sculpted-(shadow-)?poses-valor_duelist$/.exec(buf.label)
+        if (which) uploads[which[1] ? 'shadow' : 'drawn'] = new Float32Array(data.slice(from, from + size))
+      }
+      const sprung = { ...baseCar, key: 31, hide: [{ deform: { panelLoose: Float32Array.of(0, 0, 0.6, 0, 0, 0), impactCount: 0 } }] }
+      const planned = { car: sprung, level: 0, d2: 20, px: 400, visible: true }
+      const lift = (pose, k) => { const b = k * SCULPTED_POSE_WORDS + SCULPTED_BONE.PANEL_HOOD * 16; return Math.atan2(pose[b + 1], pose[b]) }
+      const wheel = { steer: 0, roll: 0, susp: 0, heat: 0, detached: false }
+      // From standing to 90 km/h at once: the air takes the bonnet, and its spring needs many frames to follow.
+      const wheels = (kmh) => new Map([[31, { steer: 0, surface: { speedKmh: kmh, heat: 0, grime: 0 }, wheels: [wheel, wheel, wheel, wheel] }]])
+      const seen = []
+      for (let f = 0; f < 8; f++) {
+        const now = { ...streetInput, wheels: wheels(f < 2 ? 0 : 90), simTimeSec: 3 + f / 60, dtSec: 1 / 60 }
+        runtime.resetFrame()
+        runtime.beginCastShadows()
+        runtime.castShadow('valor_duelist', planned, 1, [0, 0, 0])
+        runtime.finishCast([0, 0, 0])
+        runtime.beginPrepare(now, {})
+        runtime.prepareModel('valor_duelist', [], now, [0, 0, 0], undefined, [{ planned, tier: 0, mode: -1, cut: 0.6 }, { planned, tier: 1, mode: 1, cut: 0.6 }])
+        // The shadows know a speed one frame late, and the first frames settle the spring: judged from the jump on.
+        if (f > 2) seen.push([lift(uploads.drawn, 0), lift(uploads.drawn, 1), lift(uploads.shadow, 0)])
+      }
+      device.queue.writeBuffer = write
+      for (const [near, far, shadow] of seen) {
+        assert.ok(near > 0.05, `the sprung bonnet is up: ${near.toFixed(3)} rad`)
+        assert.ok(Math.abs(near - far) < 1e-4 && Math.abs(near - shadow) < 1e-4, `both levels and the shadow show the bonnet at one angle: ${near.toFixed(4)}, ${far.toFixed(4)}, shadow ${shadow.toFixed(4)} rad`)
+      }
+      assert.equal(new Set(seen.map(([near]) => near)).size, seen.length, 'and it moves on every frame')
+    }
+
     runtime.unload()
 
     // Verify fixed L0..L4 tier slots & resilient optional coarse decode:

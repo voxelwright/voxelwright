@@ -11,6 +11,7 @@ import { mixer, OPEN_HZ, type Mixer } from './mixer.ts'
 import { compile, type Patch } from './patch.ts'
 import { createAiAudio, cueOf, makeCeilingCurve, type AiAudio } from './ai.ts'
 import { applyPathToHear, type AcousticProbe, type RoomAcoustics } from './acoustics.ts'
+import { createKeptPaths } from './kept-paths.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './audio-prefs.ts'
 
 export { ACOUSTIC, DUCK, SET, BUS, TIER }
@@ -85,8 +86,8 @@ export interface Sound {
   setWorldHushFloor(value: number): void
   /** Plays a patch inside the head, on `BUS.head`: as it is, whatever the world's bus is hushed or dulled to. */
   head(patch: Patch, how?: Play): boolean
-  /** A place as the ears have it: how loud (0 to 1), which side (-1 to 1), how dull (Hz), how late (s). */
-  hear(at: readonly [number, number, number], reach?: number): { gain: number; pan: number; lp: number; late: number; far: number }
+  /** A place as the ears have it: how loud (0 to 1), which side (-1 to 1), how dull (Hz), how late (s). A sound that goes on and is placed every frame gives its name (`goesOn`): its way through the walls is then kept between askings (kept-paths.ts). */
+  hear(at: readonly [number, number, number], reach?: number, goesOn?: string): { gain: number; pan: number; lp: number; late: number; far: number }
   /** Stops what is held on a bus. */
   hush(bus: number): void
   /** A patch that will not be played again gives its place in the synthesiser back (what a stranger sends is endless; the places are not). */
@@ -308,7 +309,8 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   }
 
   const clearPathCache = () => { lastPathX = NaN }
-  const hear = (at: readonly [number, number, number], reach = 4) => {
+  const kept = createKeptPaths()
+  const hear = (at: readonly [number, number, number], reach = 4, goesOn = '') => {
     const dx = (at[0] - ear.at[0]) / M, dy = (at[1] - ear.at[1]) / M, dz = (at[2] - ear.at[2]) / M, far = Math.hypot(dx, dy, dz), flat = Math.hypot(dx, dz) || 1
     // Half as loud at its reach, and so on outward; nothing at all past sixty times that, faded so that nothing switches off.
     const most = reach * 60, gain = far >= most ? 0 : (reach / (reach + far)) * Math.min(1, (most - far) / (most * 0.2))
@@ -317,9 +319,11 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     // Air and the ground between take the top off what is far: half of it by 60 m, nearly all by half a kilometre.
     const base = { gain, pan: side, lp: (400 + 19600 * Math.exp(-far / 90)) * (front < 0 ? 0.75 + 0.25 * (1 + front) : 1), late: far / SPEED, far }
     if (probe && base.gain >= 0.002 && far > 0.35) {
+      const through = probe
+      if (goesOn) return applyPathToHear(base, kept.path(goesOn, at, performance.now() / 1000, () => through.searchPath?.(at, ear.at, Math.min(most * M, 1200)) ?? { path: through.probePath(at, ear.at, Math.min(most * M, 1200)), done: true, step() {} }), ear.right)
       const qx = Math.floor(at[0]), qy = Math.floor(at[1]), qz = Math.floor(at[2])
       if (qx !== lastPathX || qy !== lastPathY || qz !== lastPathZ) {
-        const p = probe.probePath(at, ear.at, Math.min(most * M, 1200))
+        const p = through.probePath(at, ear.at, Math.min(most * M, 1200))
         lastPathX = qx; lastPathY = qy; lastPathZ = qz
         lastPathTrans = p.transmission; lastPathOccl = p.occlusion; lastPathDiff = p.diffraction; lastPathCut = p.cutoffHz
         lastPathDir[0] = p.apparentDir[0]; lastPathDir[1] = p.apparentDir[1]; lastPathDir[2] = p.apparentDir[2]
@@ -425,7 +429,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     },
     glide(id, hz, level = -1) { if (id) node.port.postMessage({ glide: [id, hz, level] }) },
     place(id, at, reach, level = -1) {
-      const h = hear(at, reach)
+      const h = hear(at, reach, id ? `held ${id}` : '')
       if (id) node.port.postMessage({ place: [id, h.gain * Math.sqrt(0.5 * (1 - h.pan)) * 1.25, h.gain * Math.sqrt(0.5 * (1 + h.pan)) * 1.25, h.lp, Math.min(0.5, 0.08 + h.far / 120), level] })
       return h.gain
     },
@@ -434,12 +438,14 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       ear.right = [Math.cos(yaw), Math.sin(yaw)]
       ear.ahead = [Math.sin(yaw), -Math.cos(yaw)]
       clearPathCache()
+      kept.frame(performance.now() / 1000)
       mixStep()
       flush()
     },
     setAcoustics(next) {
       probe = next
       clearPathCache()
+      kept.clear()
     },
     vehicleAcoustics: vehicle ? sendVehicle : undefined,
     acoustics(room) {

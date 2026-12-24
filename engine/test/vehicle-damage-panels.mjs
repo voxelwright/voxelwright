@@ -901,6 +901,17 @@ function boneMat(pose, boneIdx) {
     assert.ok(Math.abs(rtPose[LO + 0] - 0.5) < 1e-6, `B1: runtime default fill (seed=${seed}) keeps steady 0.5 without frozen t=0 flicker (got ${rtPose[LO + 0]})`)
     assert.equal(rtPose[LO + 1], 0, `B1: undamaged headR stays 0 (seed=${seed})`)
   }
+  // #2590: a parked car's broken lens must not mend and break again. The pose carries one steady severity whatever the time
+  // (the lens's cracks and shards are drawn from it); only the light flickers, on the shader's own clock.
+  {
+    const parked = makeTestCar({ key: 1, hide: [{ deform: { cornerDamage: new Float32Array([0.45, 0, 0, 0]), impactCount: 0 } }] })
+    for (const simTimeSec of [0, 0.3, 1.7, 40.2]) {
+      const pose = new Float32Array(SCULPTED_POSE_WORDS)
+      fillSculptedRig(pose, 0, parked, [0, 0, 0], runtimeRig, VALOR_DUELIST_MANIFEST, undefined, 0, null, undefined, 'hero', { simTimeSec, kinematics: { simTimeSec, dtSec: 1 / 60 } })
+      const got = pose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET]
+      assert.ok(Math.abs(got - 0.45) < 1e-6, `the lens is broken by the same 0.45 at ${simTimeSec} s (got ${got.toFixed(4)})`)
+    }
+  }
   const rtHeavyCar = makeTestCar({
     key: 9,
     hide: [{ deform: { cornerDamage: new Float32Array([0.78, 0, 0, 0]), impactCount: 0 } }],

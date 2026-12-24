@@ -231,9 +231,15 @@ impl Bodies {
                 let vehicle = body.live.as_ref().is_some_and(|live| live.rides());
                 if vehicle && (self.since_crush < 0.32 || t.closing >= -35.0) { continue; }
                 // A vehicle that glances off a wall scrapes it (`GLANCE_SIN`, #704): masonry and steel are not broken so.
-                let glances = vehicle && body.live.as_ref().is_some_and(|live| {
+                // One that stands higher than its middle turns it at a steeper angle too (`SCRAPE_SIN`).
+                let glances = vehicle && t.b == NONE && body.live.as_ref().is_some_and(|live| {
                     let met = add(live.was, cross(body.spin, t.ra));
-                    -t.closing < GLANCE_SIN * dot(met, met).sqrt()
+                    let fast = dot(met, met).sqrt();
+                    -t.closing < GLANCE_SIN * fast || -t.closing < SCRAPE_SIN * fast && {
+                        let in_it = sub(add(body.pos, t.ra), scale(t.n, (-t.depth).max(0.0) + 0.5));
+                        let c = origin.cell([in_it[0], body.pos[1] + 4.0, in_it[2]]);
+                        self.ground.stops(c[0], c[1], c[2])
+                    }
                 });
                 if t.b != NONE || body.is_sbv_tracked() || body.count < 60 || body.lump && body.broken > 0 || body.live.as_ref().is_some_and(|live| t.closing >= -15.0 || live.figure) { continue; }
                 // A car breaks a wall by all that it pushes that face of it with, and where the middle of that is. By its
@@ -261,7 +267,7 @@ impl Bodies {
                 let first = live.and_then(|(on, n, deep)| on.into_iter().find_map(|p| self.met_first(p, n, deep))).unwrap_or(at);
                 let at = live.and_then(|(on, n, _)| on.into_iter().find_map(|p| self.met(p, n))).unwrap_or(at);
                 let hit_k = self.ground.kind(first[0], first[1], first[2]);
-                let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL);
+                let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL | crate::kinds::PLASTER);
                 // A fallen lamp's mast breaks a window, never the pavement it lands on.
                 let glances = glances || self.list.iter().any(|b| b.id == id && b.felled.is_some());
                 // What had not the energy to take a lamp or a pole down leaves it standing, and what is round its foot: a
