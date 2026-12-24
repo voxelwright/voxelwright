@@ -222,7 +222,7 @@ check('setSkyControls / resetSkyControls mutate safely and reject non-finite or 
   assert.equal(next.visibleSkyGain, 0.5)
   assert.equal(next.atmoHazeFloor, 0.3)
   assert.equal(next.skyShGain, 1.0)
-  assert.equal(next.aerialGain, 1.0)
+  assert.equal(next.aerialGain, styleMod.STYLE_C_SKY_CONTROLS.aerialGain)
   assert.equal(next.reflectedSkyGain, styleMod.STYLE_C_SKY_CONTROLS.reflectedSkyGain)
   const restored = styleMod.resetSkyControls()
   assert.deepEqual(restored, styleMod.STYLE_C_SKY_CONTROLS)
