@@ -16,6 +16,9 @@ const bailoutAmount = (speed: number): number => Math.min(BAILOUT_MAX_HP, Math.m
 // A fall in cells/s: harmless below the first (a storey), deadly from the second. A roll takes a drop of two storeys, and no more of a deadly one.
 const FALL_FROM = 80, FALL_ROLLED = 115, FALL_KILLS = 220
 
+/** What no air costs, in health a second: a healthy player has ten seconds from their last breath. */
+const DROWNING_RATE = 10
+
 function damageAmount(hit: PlayerDamage): number {
   switch (hit.kind) {
     case 'police': return hit.amount
@@ -37,6 +40,7 @@ function damageAmount(hit: PlayerDamage): number {
     case 'explosion':
       if (!(hit.radius > 0 && hit.distance >= 0)) return 0
       return 10 * hit.radius * (1 - hit.distance / blastReach(hit.radius))
+    case 'drowning': return hit.seconds * DROWNING_RATE
   }
 }
 
