@@ -6933,6 +6933,9 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
     }];
     let edge = p.resolve_kerb_slice(&near_wall, 143, 100);
     assert_eq!(p.surface_with_kerbs(143, 100, edge).0 & 7, ROAD, "2.1 m out from its kerb, baked road is still road");
+    // The road past the strip has that kerb too: rounded into the strip's own steps, it kept a row of lumps in the lane.
+    assert!(p.resolve_kerb_slice(&near_wall, 147, 100).is_some_and(|s| s < 0.0), "road beside the strip answers to its kerb");
+    assert!(p.resolve_kerb_slice(&near_wall, 160, 100).is_none(), "road clear of the strip is left as it was baked");
 }
 
 #[test]

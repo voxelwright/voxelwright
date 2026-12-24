@@ -520,9 +520,19 @@ impl Pack {
             .then_some(hit.signed)
     }
 
+    /// Whether `clean_sidewalks` paved a sample within `reach` samples of sample `here`.
+    fn paved_within(&self, here: usize, reach: i32) -> bool {
+        let tw = self.tw as usize;
+        let (i, j) = ((here % tw) as i32, (here / tw) as i32);
+        !self.restored_sidewalk.is_empty()
+            && (0.max(j - reach)..=(j + reach).min(self.tw - 1))
+                .any(|nj| (0.max(i - reach)..=(i + reach).min(self.tw - 1)).any(|ni| self.is_restored_sidewalk(nj as usize * tw + ni as usize)))
+    }
+
     /// The kerb of a sample that has none within `KERB_REACH`: road that bled past its kerb, or road on the right side
     /// of one that `clean_sidewalks` paved further out than that. Left alone, the second is an island in the lane (#2591).
-    /// No kerb between such a sample and its wall is further off than the repair paves, measured from sample to sample.
+    /// Straight across, no such kerb is further off than the repair paves; round a corner or an alley's mouth it is half as
+    /// far again. The road round that strip answers to the same kerb: smoothed into the strip, it kept a row of 10 cm lumps.
     #[inline]
     fn kerb_beyond(&self, x: i32, z: i32, find: impl FnOnce(f32) -> Option<KerbHit>) -> Option<f32> {
         let k = self.cell(x, z)?;
@@ -530,8 +540,15 @@ impl Pack {
         if !paved && self.class[k] & 7 != ROAD {
             return None;
         }
-        let hit = find(if paved { SIDEWALK_WIDE + self.tstep as f32 } else { KERB_BLEED_REACH })?;
-        let ours = if paved { hit.signed < 0.0 } else { self.is_raster_bleed(x as f32 + 0.5, z as f32 + 0.5, hit) };
+        let strip = SIDEWALK_WIDE * 1.5 + self.tstep as f32;
+        let hit = find(if paved { strip } else { KERB_BLEED_REACH })?;
+        let ours = if paved {
+            hit.signed < 0.0
+        } else if hit.signed < 0.0 {
+            hit.signed > -strip - 2.0 * self.tstep as f32 && self.paved_within(k, 2)
+        } else {
+            self.is_raster_bleed(x as f32 + 0.5, z as f32 + 0.5, hit)
+        };
         ours.then_some(hit.signed)
     }
 
