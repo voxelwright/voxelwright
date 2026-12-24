@@ -319,6 +319,26 @@ fn giltBadge(p: vec2f, seed: f32) -> bool {
 }
 
 ${STREET_TRIM}
+// Where a blast reached a front and left the wall behind it standing (joinery-damage.ts): soot over what was there, with
+// the wood split pale in places, and behind a pane that is out the room, dark, with teeth of glass left in the frame.
+fn burst(i: Out, whole: vec3f, light: vec3f) -> vec3f {
+  if (i.both < 1.5) { return whole; }
+  let mat = -i.glow;
+  let tall = select(select(6.5, 36.0, mat == 1.0 || mat == 4.0 || mat == 5.0), max(1.0, i.uvRect.z), mat >= 10.0 && mat != 26.0);
+  let at = i.uv * vec2f(max(i.uvRect.x, 1.0), tall);
+  let chip = floor(at / vec2f(0.9, 2.3) + vec2f(0.0, shopHash(floor(at.x / 0.9) + 3.0)));
+  let n = shopHash(chip.x * 7.13 + chip.y * 131.7 + 11.0);
+  let char = vec3f(0.030, 0.026, 0.024) * light;
+  if (mat == 1.0) {
+    let tooth = fract(at / 4.6);
+    let which = shopHash(floor(at.x / 4.6) * 3.7 + floor(at.y / 4.6) * 57.3 + 2.0);
+    let glass = which > 0.74 && tooth.y < 1.3 * abs(tooth.x - 0.3 - 0.4 * which);
+    return select(char * 0.4 + whole * 0.34, mix(whole, light * vec3f(0.34, 0.42, 0.44), 0.5), glass && at.y > 11.0);
+  }
+  if (n > 0.88) { return vec3f(0.33, 0.21, 0.115) * light; }
+  return mix(char, whole, 0.10 + 0.26 * n);
+}
+
 fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
   let mat = -i.glow;
   if (mat >= 10.0 && mat != 22.0) { return streetTrim(i,mat,sun,sky); }

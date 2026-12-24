@@ -40,6 +40,7 @@ import { isSculptedThing, sculptedPoseDamageFields, sculptedPoseMasks, type Brok
 import { createLivingSkin } from "./skin.ts"
 import { createLivingDamage } from "./damage.ts"
 import { createLivingHeard } from "./heard.ts"
+import { createSculptedWrecks } from "./sculpted-wreck.ts"
 import { createLivingFrame } from "./frame.ts"
 import { createDrivePace } from "./drive-pace.ts"
 import { createLivingFlip } from "./flip.ts"
@@ -141,7 +142,7 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
     where: () => null,
     EMPTY_GLASS, EMPTY_FINE_CELLS, glassCache, filledCache, facesCache, stripped, carvedSurfaces,
     dents, looks, origBorns, origSkins, heroGeneration: 0,
-    heroStatus, chunkSkins, smolderingWrecks, lampClock: 0, rimSparkAcc: 0,
+    heroStatus, chunkSkins, smolderingWrecks, wrecks: undefined as unknown as LivingShared["wrecks"], lampClock: 0, rimSparkAcc: 0,
     carvedBodies, lampsOf, pendingSelfClips, PENDING_IMPACTS, pendingDents, arrivalsWorn,
     panes, windowsOwed, frameCount: 0, windowBrokeAt: -1, fetched,
     seatEnabled: Boolean(o.seat), inside: false, upright, head, outside: "close",
@@ -609,6 +610,7 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
         if (at && body) { w.piece.pos = at; w.piece.rot = body.rot; w.piece.cell = 1 / w.per } else w.piece.cell = 0
       }
     }
+    ls.wrecks.follow()
     for (const [id, chunk] of chunkSkins) {
       const body = o.piece(id)
       if (!body) {
@@ -796,12 +798,14 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
       else if (ctrl && thing.durableDamage) ls.repairLook(thing)
     })
     o.world.onlostride = (ref) => ls.company.lost(ref)
+    o.world.onwreck = (wreck) => ls.wrecks.tell(wreck)
     o.world.onliving = ({ thing: ref, body }) => {
       const was = things.findIndex((t) => t.ref === ref)
       if (was >= 0) {
         const old = things[was]
         old.alive = false
         things.splice(was, 1)
+        if (!body) ls.wrecks.expect(old)
         ls.unwear(old)
         if (ls.riding === old) {
           mount(null)
@@ -1105,6 +1109,7 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
   ls.mount = mount; ls.setSeat = setSeat; ls.moveOver = moveOver
   ls.company = createLivingSeats(ls)
 
+  ls.wrecks = createSculptedWrecks(ls)
   const heardApi = createLivingHeard(ls)
   const frameApi = createLivingFrame(ls)
   Object.assign(ls, heardApi, frameApi)
@@ -1329,6 +1334,7 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
       o.send({ spawn: { cells: making.cells, size: making.size, low: making.low, take: making.take, motor: numbers(making.motor), ...(aircraft(making) ? { rotorcraft: true } : {}), ...(making.motor.mass ? { mass: making.motor.mass } : {}) } })
     }),
     drive: tell,
+    blasted(thing, at, radius) { if (o.world) return; o.send({ blasted: { id: thing.id, at: [at[0], at[1], at[2]], radius } }); o.wake() },
     kick(thing, speed) { if (o.world) return; o.send({ kick: { id: thing.id, speed: [speed[0], speed[1], speed[2]] } }); o.wake() },
     pilot(thing, line, offset, speed, follow) {
       if (o.world || !thing.alive) return false

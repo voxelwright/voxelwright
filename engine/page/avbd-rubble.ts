@@ -38,6 +38,9 @@ const TILE_STEP = 4
 /** Seconds a box lies before it sinks into the ground, and before it is gone (asleep or not). */
 const SINK_AT = 38
 const LIFE = 50
+/** How far to each side of their middle somebody on foot reaches, and how tall they stand, cells. */
+export const PERSON_WIDE = 2.5
+export const PERSON_TALL = 17
 /** Stride in f32s per AvbdBody struct (10 x vec4f = 40 floats = 160 bytes). */
 export const AVBD_BODY_FLOATS = 40
 export const AVBD_BODY_BYTES = AVBD_BODY_FLOATS * 4
@@ -87,6 +90,8 @@ struct StepParams {
   bodyCount: u32,
   betaGround: f32,
   betaBox: f32,
+  // Whoever stands among it: xyz = their feet (cells), w = 1 when there is somebody.
+  person: vec4f,
   // Per slab: xy = its floor tile's corner (x, z cells), z = samples a cell.
   tiles: array<vec4f, ${SLABS}>,
 }
@@ -126,6 +131,11 @@ const SLEEP_AT = 0.35;
 const SINK_AT = ${SINK_AT.toFixed(1)};
 const LIFE = ${LIFE.toFixed(1)};
 const SINK = 1.0;
+// The box the core gives somebody on foot, as a capsule (cells), and the furthest one step moves a box off them.
+const PERSON_WIDE = ${PERSON_WIDE.toFixed(1)};
+const PERSON_TALL = ${PERSON_TALL.toFixed(1)};
+const PERSON_PUSH = 3.0;
+const PERSON_SHOVE = 40.0;
 
 fn texelFloor(layer: i32, p: vec2i) -> f32 {
   let c = clamp(p, vec2i(0), vec2i(TILE_LAST));
@@ -347,6 +357,8 @@ fn predictPass(@builtin(global_invocation_id) gid: vec3u) {
   body.prevPos = vec4f(body.pos.xyz, body.prevPos.w);
   body.prevQuat = q0;
 
+  // One that lies where somebody walks is woken, to be pushed out of their way.
+  if (body.spin.w > SLEEP_AT && age < SINK_AT && dot(personPush(id, body.pos.xyz, quatMat(q0), body.halfExt.xyz), vec3f(1.0)) != 0.0) { body.spin.w = 0.0; }
   let sleeping = body.spin.w > SLEEP_AT;
   var inertP = body.pos.xyz;
   var inertQ = q0;
@@ -859,6 +871,31 @@ fn avbdSolvePass(@builtin(global_invocation_id) gid: vec3u) {
   bodiesOut[id] = body;
 }
 
+// How far a box has to move to be off the person who stands there: out of an upright capsule, and always some way to
+// the side, so that what lands on a head slides off it and does not lie there.
+fn personPush(id: u32, pos: vec3f, R: mat3x3f, h: vec3f) -> vec3f {
+  if (sp.person.w < 0.5) { return vec3f(0.0); }
+  let foot = sp.person.xyz + vec3f(0.0, PERSON_WIDE, 0.0);
+  let tall = PERSON_TALL - 2.0 * PERSON_WIDE;
+  if (length(pos - foot - vec3f(0.0, clamp(pos.y - foot.y, 0.0, tall), 0.0)) > PERSON_WIDE + length(h)) { return vec3f(0.0); }
+  var on = foot + vec3f(0.0, clamp(pos.y - foot.y, 0.0, tall), 0.0);
+  let near = clampIntoBox(on, pos, R, h);
+  on.y = foot.y + clamp(near.y - foot.y, 0.0, tall);
+  let off = clampIntoBox(on, pos, R, h) - on;
+  let far = length(off);
+  if (far >= PERSON_WIDE) { return vec3f(0.0); }
+  // Out along the ground from the middle of the body; one that came down on that very spot, by its number.
+  var side = pos.xz - on.xz;
+  let long = length(side);
+  let turn = f32(id) * 2.399963;
+  side = select(vec2f(cos(turn), sin(turn)), side / max(long, 1e-4), long > 0.3);
+  var way = vec3f(side.x, 0.0, side.y);
+  var deep = PERSON_WIDE - far;
+  if (far > 1e-3) { way = normalize(vec3f(off.x / far + way.x * 0.7, max(off.y / far, 0.0), off.z / far + way.z * 0.7)); }
+  else { deep = PERSON_WIDE + dot(abs(transpose(R) * way), h) - long; }
+  return way * min(deep, PERSON_PUSH);
+}
+
 // ── Pass E: Finalize Velocities, Ground Clamp & Sleep Stabilization ────────
 @compute @workgroup_size(64)
 fn finalizePass(@builtin(global_invocation_id) gid: vec3u) {
@@ -877,6 +914,9 @@ fn finalizePass(@builtin(global_invocation_id) gid: vec3u) {
   var wallHit = false;
   var wallN = vec2f(0.0);
   let hf = body.halfExt.xyz;
+  // Off the person first: a wall and the ground have the last word.
+  let aside = personPush(id, body.pos.xyz, R, hf);
+  body.pos += vec4f(aside, 0.0);
   for (var ci = 0u; ci < 8u; ci++) {
     let local = vec3f(select(-hf.x, hf.x, (ci & 1u) != 0u), select(-hf.y, hf.y, (ci & 2u) != 0u), select(-hf.z, hf.z, (ci & 4u) != 0u));
     let c = body.pos.xyz + R * local;
@@ -911,6 +951,10 @@ fn finalizePass(@builtin(global_invocation_id) gid: vec3u) {
   if (speed > most) {
     vel *= most / speed;
   }
+  // Pushed off a person it slides away at no more than a shove, or at the speed it came with.
+  let flat = length(vel.xz);
+  let shove = max(length(vPred.xz), PERSON_SHOVE);
+  if (dot(aside, aside) > 0.0 && flat > shove) { vel = vec3f(vel.x * shove / flat, vel.y, vel.z * shove / flat); }
   var spin = deltaTheta(body.prevQuat, body.quat) * sp.invDt;
 
   if (wallHit) {
@@ -1222,6 +1266,9 @@ export interface AvbdRubble {
   /** Steps GPU compute AVBD solver (`dt` seconds of the world's time) with ZERO CPU readback. Time stopped (`dt` 0)
    *  stops it; slowed, it steps once 1/240 s is owed. */
   step(encoder: GPUCommandEncoder, dt: number): void
+  /** Where somebody on foot stands (their feet, cells), or nobody: from the next step on boxes are pushed off them. The
+   *  rubble is in no other solver, so their own body in the core never meets it (#2590). */
+  stand(feet: readonly number[] | null): void
   /** Records zero-copy instanced rubble boxes into an active `(to.color, to.depth)` render pass. */
   draw(pass: GPURenderPassEncoder, view: View, sunBindGroup?: GPUBindGroup, aspect?: number, writeVelocity?: boolean): void
   /** Convenience helper: opens a load/store render pass on `(to.color, to.depth)` (plus optional `velocity`) and draws rubble. */
@@ -1434,7 +1481,7 @@ export async function createAvbdRubble(
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
   })
 
-  const STEP_BYTES = 32 + SLABS * 16
+  const STEP_BYTES = 48 + SLABS * 16
   const stepUniformBuf = device.createBuffer({ label: 'avbd-step-u', size: STEP_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const stepBufAb = new ArrayBuffer(STEP_BYTES)
   const stepF32 = new Float32Array(stepBufAb)
@@ -1572,7 +1619,7 @@ export async function createAvbdRubble(
       else if (h < minFloor) minFloor = h
     }
     device.queue.writeTexture({ texture: floors, origin: [0, 0, slab] }, tileHeights, { bytesPerRow: TILE_N * 4, rowsPerImage: TILE_N }, [TILE_N, TILE_N, 1])
-    stepF32.set([x0, z0, 1 / TILE_STEP, minFloor - 200], 8 + slab * 4)
+    stepF32.set([x0, z0, 1 / TILE_STEP, minFloor - 200], 12 + slab * 4)
   }
   let stepCount = 0
   let burstSeq = 1
@@ -1776,6 +1823,10 @@ export async function createAvbdRubble(
       }
       settleHighWater()
       return n
+    },
+    stand(feet) {
+      if (feet) stepF32.set([feet[0], feet[1], feet[2], 1], 8)
+      else stepF32[11] = 0
     },
     step(encoder, dt) {
       if (highWater === 0) return

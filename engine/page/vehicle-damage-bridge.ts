@@ -39,7 +39,8 @@ export const SCULPTED_CRASH_META_LAYOUT = Object.freeze({
   ORIGIN_SCALE_OFFSET: 0,
   /** `vec4f(crashDims.x, crashDims.y, crashDims.z, crashTexel)` — 3D texture dims in texels & texel pitch in fine cells. */
   DIMS_TEXEL_OFFSET: 4,
-  /** `vec4f(hasDamage, detail, prevDiffers, scuff)` — active flag, desktop detail flag, TAA prev-grid flag, scuff scalar. */
+  /** `vec4f(hasDamage, detail, prevDiffers, scuff)` — active flag, desktop detail flag, TAA prev-grid flag, scuff scalar;
+   * a burnt-out wreck, scuffed all over, says 1 plus how burnt it is there (#2590). */
   FLAGS_OFFSET: 8,
   /** `vec4f(prevDims.x, prevDims.y, prevDims.z, prevTexel)` — previous-frame `prevCrashGrid` dims & texel pitch. */
   PREV_DIMS_TEXEL_OFFSET: 12,
@@ -92,6 +93,8 @@ export interface SculptedCrashBinding extends SculptedCrashPrevSnapshot {
   readonly per: number
   /** Clamped scuff scalar `[0, 1]` from `DeformState.scuff`. */
   readonly scuff: number
+  /** How burnt out it is `[0, 1]`, from `DeformState.burnt`; left out on a car that lives (#2590). */
+  readonly burnt?: number
   /** Desktop wrinkle/scratch detail flag (`crashSettings().detail`). */
   readonly detail: boolean
   /** CPU grid mirror registered via `showCrashGrid`. */
@@ -243,7 +246,7 @@ export function writeIntactCrashMeta(out: Float32Array, offset: number): void {
 export function writeSculptedCrashMeta(
   out: Float32Array,
   offset: number,
-  binding: Pick<SculptedCrashBinding, 'dims' | 'texel' | 'detail' | 'scuff' | 'prevDims' | 'prevTexel' | 'prevDiffers'>,
+  binding: Pick<SculptedCrashBinding, 'dims' | 'texel' | 'detail' | 'scuff' | 'burnt' | 'prevDims' | 'prevTexel' | 'prevDiffers'>,
   transform: SculptedCrashTransform | null,
   prevDiffersOverride?: boolean,
 ): boolean {
@@ -273,7 +276,7 @@ export function writeSculptedCrashMeta(
   out[offset + L.FLAGS_OFFSET + 0] = 1
   out[offset + L.FLAGS_OFFSET + 1] = binding.detail ? 1 : 0
   out[offset + L.FLAGS_OFFSET + 2] = prevDiffers ? 1 : 0
-  out[offset + L.FLAGS_OFFSET + 3] = clamp01(binding.scuff)
+  out[offset + L.FLAGS_OFFSET + 3] = binding.burnt ? 1 + clamp01(binding.burnt) : clamp01(binding.scuff)
 
   const prevDims = prevDiffers ? binding.prevDims : binding.dims
   const prevTexel = prevDiffers ? binding.prevTexel : binding.texel
@@ -381,6 +384,7 @@ export function createVehicleDamageBridge(
       repairEpoch: entry.repairEpoch,
       per: state.per > 0 && Number.isFinite(state.per) ? state.per : FINE_LOOK_PER,
       scuff: clamp01(state.scuff),
+      ...(state.burnt ? { burnt: clamp01(state.burnt) } : {}),
       detail: crashSettings().detail,
       cpu: entry.cpu,
     }

@@ -369,6 +369,13 @@ pub extern "C" fn living_kick(id: u32, vx: f32, vy: f32, vz: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).kick(id, [vx, vy, vz]) as u32)
 }
 
+/// Tells one living thing of a blast it was not alive for, a ball at (x, y, z): it is pushed and hurt as those that lived were, and
+/// once, however soon the blast itself comes (`Bodies::blasted`). Returns 1 if the blast reached it.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_blast(id: u32, x: i32, y: i32, z: i32, radius: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).blasted(id, [x, y, z], radius) as u32)
+}
+
 /// Marks a loose body as one that passes: come to rest it is gone and leaves no cells (a shot, not litter). Its
 /// pieces pass too. Returns 1 if there is such a body.
 #[unsafe(no_mangle)]

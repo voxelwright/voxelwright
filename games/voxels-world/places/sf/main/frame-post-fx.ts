@@ -9,7 +9,7 @@ import type { ShardSunLighting, VoxelCollisionWorld } from '../../../../../engin
 import { SUN_AROUND, SUN_SIDE, SUN_TILE } from '../../../../../engine/page/sun.ts'
 import { SELF_LIT_FLOATS } from '../../../../../engine/page/character-renderer.ts'
 import { CONTACT_BODIES, createContactShadowPass } from '../../../../../engine/page/gtao.ts'
-import { createCarReflections, type CarReflBody, type CarReflectionsInput, type CarReflectionsStats } from '../../../../../engine/page/car-reflections.ts'
+import { CAR_REFL_CULL, createCarReflections, type CarReflBody, type CarReflectionsInput, type CarReflectionsStats } from '../../../../../engine/page/car-reflections.ts'
 import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { isReducedMotion } from '../../../../../engine/page/hud-shell.ts'
 import { MIRRORS, type View } from '../../../../../engine/page/march.ts'
@@ -149,6 +149,7 @@ export function createPostOverlayFx(
     ndcJitter: NDC_ZERO,
     cameraCut: false,
     writeReactive: false,
+    cull: true,
   }
   const contactQuery = query.get('contact')
   const contactProjScratch = {
@@ -405,6 +406,7 @@ export function createPostOverlayFx(
           carReflInputScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO
           carReflInputScratch.cameraCut = cameraCut || taaReset
           carReflInputScratch.writeReactive = reactiveView !== null
+          carReflInputScratch.cull = !off.has(CAR_REFL_CULL)
           drawCarRefl = carReflections.prepare(carReflInputScratch)
         } else {
           carReflections.markInactive(carReflQuality)

@@ -88,6 +88,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
         })
       }
+      if (isSculpted && ls.wrecks.size) ls.wrecks.poses(id, out)
       return out
     },
     huskNeeds(eye, out) {
@@ -101,8 +102,9 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         const d = t === ls.riding ? NEED_RIDDEN : !at ? NEED_SUMMONED : dist <= 500 ? dist * 0.05 : dist
         if (d < (out.get(id) ?? Infinity)) out.set(id, d)
       }
+      if (ls.wrecks.size) ls.wrecks.needs(eye, out)
     },
-    chunks: () => [...ls.chunkSkins.entries()].map(([id, c]) => {
+    chunks: () => ls.wrecks.chunks([...ls.chunkSkins.entries()].map(([id, c]) => {
       const orig = c.cutKind === 4 ? ls.origSkins.get(c.parentId) : undefined
       const ob = orig ? (ls.origBorns.get(c.parentId) ?? orig.thingLow) : undefined
       return {
@@ -131,7 +133,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           },
         } : {}),
       }
-    }),
+    })),
     forget() {
       ls.carvedBodies.clear()
       ls.pendingSelfClips.clear()
@@ -140,6 +142,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       for (const [id, orig] of ls.origSkins) ls.releaseHero(id, orig)
       ls.origSkins.clear()
       ls.origBorns.clear()
+      ls.wrecks.clear()
       ls.smolderingWrecks.clear()
       ls.lampClock = 0
       ls.rimSparkAcc = 0
@@ -290,6 +293,8 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           if (list.length < 32) { list.push(clip); ls.pendingSelfClips.set(clip.parentId, list) }
         }
         const orig = ls.origSkins.get(clip.parentId)
+        // (A sculpted car with a coarse mesh look has one of these too, and no mesh of its own to cut: its wreck goes there first.)
+        if (ls.wrecks.hear(clip, brokeSet, Boolean(orig))) continue
         if (!orig || !ls.o.look) {
           if (clip.childId === clip.parentId && ls.o.look) bufferSelfClip()
           continue
@@ -650,6 +655,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         ls.carvedBodies.delete(id)
         ls.pendingSelfClips.delete(id)
         ls.smolderingWrecks.delete(id)
+        ls.wrecks.drop(id)
         const brokenChunk = ls.chunkSkins.get(id)
         if (brokenChunk) {
           brokenChunk.piece.destroy()

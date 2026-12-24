@@ -329,7 +329,7 @@ function told(n, released, how = 'loose', also = [], of = undefined) {
   if (mends) for (const r of log) if (r[0] === 1 || r[0] === 15 || r[0] === 17) mends.record(r, how)
   if (also.length) log.unshift(rowsRecord(also))
   parentPort.postMessage({ log: join(log), state: join(state), counts, t: steppedAt, ...(of ? { of } : {}) })
-  if (alive.size) heed(words)
+  if (alive.size || wrecks.size) heed(words)
   blow.heed(words, Date.now())
   for (const [at, radius] of bursts) shock(at, radius, null, harm.whose(at))
 }
@@ -343,6 +343,8 @@ function told(n, released, how = 'loose', also = [], of = undefined) {
 const valeted = (id) => (id.startsWith('valet-') ? id : undefined)
 /** The living things, by their thing's id: the core's body, the controls, where it is, and whether it was awake when last told. */
 const alive = new Map()
+/** Which bodies are left of each car that broke, by the body it was: its record is gone, and a page that joins is told by this what they were (#2590). */
+const wrecks = new Map()
 /** True while `rise()` is replaying durable cuts so `heed()` updates `bornLow`/`bornCom` without re-appending cuts. */
 let restoringDamage = false
 /** Clones a durable damage snapshot into mutable server-side state. */
@@ -684,6 +686,9 @@ function heed(words) {
   /** Hardest STRUCK impact per living driving vehicle in this tick (matches `living.ts`). */
   let hardestStruck = null
   let moved = false
+  /** What was cut off each body in this answer, and what of the wrecks is no more. */
+  let cutOff = null
+  const over = wrecks.size ? new Set() : null
   const bodies = new Map([...alive].map(([id, a]) => [a.body, id]))
   for (let i = 0; i < words.length;) {
     const tag = words[i], n = words[i + 1], at = i + 2
@@ -735,6 +740,10 @@ function heed(words) {
       const childId = words[at], parentId = words[at + 1], cutKind = words[at + 8]
       // (Cut: not a panel that came off in a crash, nor a wreck's hulk.)
       if (cutKind < 4 && bodies.has(parentId)) harm.harmed(bodies.get(parentId))
+      if (childId !== parentId) {
+        if (wrecks.has(parentId)) wrecks.get(parentId).add(childId)
+        else if (bodies.has(parentId)) { cutOff ??= new Map(); cutOff.set(parentId, [...(cutOff.get(parentId) ?? []), childId]) }
+      }
       if (childId === parentId) {
         const id = bodies.get(childId), a = id ? alive.get(id) : undefined
         if (a && a.controls.scheme === 'drive') {
@@ -768,13 +777,20 @@ function heed(words) {
           }
         }
       }
-    } else if (tag === 6) { broke.add(words[at]); if (bodies.has(words[at])) harm.harmed(bodies.get(words[at])) }
+    } else if (tag === 3) over?.add(words[at])
+    else if (tag === 6) { over?.add(words[at]); broke.add(words[at]); if (bodies.has(words[at])) harm.harmed(bodies.get(words[at])) }
     i = at + n
   }
   for (const [id, a] of [...alive]) {
     if (broke.has(a.body)) {
       const crashAt = a.pose?.at ?? a.born?.at ?? null
       alive.delete(id)
+      const left = cutOff?.get(a.body), c = a.controls
+      if (left && c.scheme === 'drive' && c.husk) {
+        wrecks.set(a.body, new Set(left))
+        const { scheme, motor, husk } = c
+        parentPort.postMessage({ wreck: { body: a.body, low: a.origLow, size: a.size, panels: a.damage?.detached_panels ?? 0, wheels: a.damage?.detached_wheels ?? 0, controls: { scheme, motor, husk } } })
+      }
       driven.broke(id)
       if (crashAt) emitWorldStimulus('crash', crashAt, { radius: 550, meta: { thing: id, name: a.name || id } })
       removeMadeThingFromCity(id)
@@ -785,6 +801,10 @@ function heed(words) {
       if (a.awake && !awake.has(a.body) && a.pose) a.rested = true
       a.awake = awake.has(a.body)
     }
+  }
+  if (over?.size) for (const [body, left] of wrecks) {
+    for (const id of over) left.delete(id)
+    if (!left.size) { wrecks.delete(body); parentPort.postMessage({ wreck: { body, over: true } }) }
   }
   const impactChanged = new Set()
   if (hardestStruck) {
@@ -1924,6 +1944,7 @@ const hits = hitting({
 const harm = harms({ core: () => core, folk, alive, driver: (id) => driven.driver(id), ghostOf: (by) => blow.ghostOf(by), tell, ruled: (id) => driven.ruled(id), home: (by) => places.excused(by, performance.now()) })
 const blow = blows({ harm, core: () => core, clock: simNow, folk, tell, post: (m) => { if (m.blow) hits.struck(m.blow.by, Date.now()); parentPort.postMessage(m) }, told: (n) => { told(n, false); nudged = true }, happen: (event, e) => ruled.happen(event, e), hear: (rule, event, e) => ruled.happen(event, e, rule), thing: (bodyId) => { for (const [id, a] of alive) if (a.body === bodyId) return id }, bodyOf: (id) => alive.get(id)?.body,
   blast: (at, radius, spark) => {
+    rouse(at, radius)
     const torn = witness([0, ...at, radius, 0], 'loose')
     const n = core.bodies_blast(at[0], at[1], at[2], radius, -1, spark ? 1 : 0)
     const blastEcho = { by: 'the world', blast: at, radius, spark }
@@ -2407,6 +2428,7 @@ function handle(said) {
   if (ask.unrule) { emitEcho(); return drop(ask.unrule) }
   if (ask.realm) { emitEcho(); return }
   if (ask.blast) {
+    rouse(ask.blast, ask.radius)
     const torn = witness([0, ...ask.blast, ask.radius, 0], 'loose')
     harm.did(ask.by, ask.blast, ask.radius)
     const n = harm.sparingFrom(ask.by, ask.blast, ask.radius, () => core.bodies_blast(ask.blast[0], ask.blast[1], ask.blast[2], ask.radius, -1, ask.spark ? 1 : 0))
@@ -2680,6 +2702,15 @@ if (GROUND) setInterval(() => {
   for (const p of folk.values()) if (p.rule) p.asleep = !nearSomeone(p.at)
   if (now - forgotten > UNHELD_EVERY) { forgotten = now; forget(core, UNHELD_AFTER) }
 }, 1000)
+/** Wakes what sleeps where a blast is about to go off (#2590), so that it is struck as what is awake is: without a body it stood through a rocket untouched. Nobody near, it sleeps again. Only where the ground under it is held, as for any blast. */
+function rouse(at, radius) {
+  if (!GROUND) return
+  for (const [id, a] of alive) {
+    const stands = a.body ? null : (a.pose ?? a.born)?.at
+    if (!stands || Math.hypot(at[0] - stands[0], at[1] - stands[1], at[2] - stands[2]) > radius * 3 + 60) continue
+    if (holds(core, ...around(stands[0], stands[2], THING_REACH), 1)) rise(id, a, false)
+  }
+}
 /** A living thing nobody is near sleeps (#526): where it is (and any physical damage, #1151) is written into its record, and its body leaves the core until someone comes near (`rise`). */
 function sleep(id, a) {
   const pose = a.pose ?? a.born, at = pose.at.map((v) => Math.round(v * 100) / 100), rot = pose.rot.map((v) => Math.round(v * 10000) / 10000), was = a.controls.rest

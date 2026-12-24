@@ -180,6 +180,25 @@ Solved cameras are often a metre or more out. A view with sky where the outline 
 
 `score_photo_vs_render` compares a photograph with a render of the same camera: edges, CIELAB colour, contrast and roofline. `rank_weaknesses` puts the worst fronts first. For a real photograph, pass the view's `slip_px` so that the camera's error is taken out before the edges are compared. The score is good for ranking many fronts. A single edge number is weak evidence, because two photographs of one wall overlap only slightly more than two of different buildings.
 
+### Judging the game against the photographs
+
+`engine/bay/house_render_judge.mjs` (#2580) draws the game from each photograph's own camera and lists the fronts that look least like theirs. Start with the dry run. It needs no GPU, checks that every camera looks at its wall, and writes each exact camera to **render-plan.json**.
+
+```sh
+J=engine/bay/house_render_judge.mjs
+V=~/.village/ws4/views/clay_powell/views-manifest.json
+O=~/.village/ws4/judge/clay_powell
+node $J --manifest $V --out $O --dry-run
+node $J --manifest $V --out $O --dist DIST
+node $J --manifest $V --out $O --score-only
+```
+
+The second command draws on the GPU: queue it through `engine/heavy.mjs` as a `gpu` job. It opens one headless browser, waits at each view until the city and its light have settled, and saves `renders/<view>.png` at the size of the photograph's context picture. `DIST` must be a build of the release the views were cut from, or the run stops before the browser starts. The page's code and core come from `--code`, this checkout's `engine/` by default, so build the core there first. The hour is 13 without rain (`--hour`, `--rain`). `--building ID` and `--limit N` draw fewer buildings. A frame from any other place, direction, lens, size or hour is refused.
+
+The third command scores the renders again without a browser. The render is unrolled onto the wall and compared with the rectified crop, and that score decides the order. The score against the context picture is recorded beside it. **scorecard.md** lists the worst kinds of fault and the worst buildings first, and **scorecard.json** has every number. Doubtful views have their own list and never move a building's place; `--skip-doubtful` leaves them out altogether. A view without a usable render is listed with the reason.
+
+The numbers only rank fronts. No render has set the limits yet, so look at the worst pairs side by side before changing a building rule. Everything the program writes shows real houses, so it refuses a folder inside a git repository.
+
 ### Asking a local model about the views
 
 `engine/bay/house_observe.py` (#2580) has a vision model on this machine fill in one form for each rectified crop: floors, ground floor, bays, roof edge, windows, wall material, trim, and the things fixed to the front. The words for those last ones are the core's own fitting kinds (`Sort` in `engine/core/src/fittings.rs`). Anything that is not exactly the form is refused: prose, an extra field, an unknown word, unsorted window columns, or a flat wall with two bays.
