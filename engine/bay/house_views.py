@@ -17,6 +17,11 @@ has them scored by the `score` command here.
     $PY engine/bay/house_views.py --split clay_powell --out ~/.village/ws4/views/clay_powell
     $PY engine/bay/house_views.py score --views-manifest <views-manifest.json> --renders <folder of <view>.png> --out <scores.json>
 
+A solved camera is often two metres off along the street, which on a narrow lot puts a wide strip of the next house into the
+picture. `camera_slips` finds the error from the photographs themselves, by laying the ends of all the fronts round the
+camera on the upright seams it sees, and the views are cut from the corrected place. A view whose own two ends still do not
+show is `doubtful`, as is one with sky or a strip of something else inside the outline (`doubts` says which).
+
 A camera's x and z are solved. Its height is not in the records on this disk: it is taken as EYE above the ground under
 it, as the paint survey does. The crops and `views-manifest.json` are private photographs of real houses. They stay out
 of git: the program refuses to write inside a repository.
@@ -65,6 +70,23 @@ SLIP = 2.0  # metres a solved camera may be off along the wall: how far a scorer
 # part into 0.02 and under, and 0.05 and over, and most of the second kind are those whose drawn outline misses its building
 # (a pale wall under a pale sky is the exception).
 SKY_IN_WALL = 0.05
+# How a camera's error is found, and when a view's sides are believed. Tried on the 17 Noe Valley and 27 Clay and Powell views,
+# 23 of them with the error along the wall measured by eye: 14 of 14 come within 0.5 m in Noe Valley, where it was 2.2 m, and
+# 6 of 9 within 0.7 m at Clay and Powell. The ends of the other three do not show, or have sky, and they are doubtful.
+REACH = 5.0  # metres a solved camera may be off each way
+STEP = 0.2  # metres between the places tried
+DRIVE_S, DRIVE_M = 60.0, 80.0  # photographs this near in time and place share one error
+SEAM_PX = 8  # columns a metre in the picture the seams are looked for in
+SEAM_FULL = 12.0  # CIELAB step across a seam above which more says nothing
+SEEN_END = 0.8  # standard deviations over the picture's median at which a seam stands at an end
+FAINT_END = 0.65  # and at which one does if the other end is clear and the drive's error is settled. A strip got by at 0.6
+SETTLED = 0.08  # how far the best place must beat every other for that
+# A strip along an end is another house if a seam at least this strong, and stronger by this much than the end's own, cuts
+# it off, and it differs from the wall beside it over this share of the height. The end rules were set on these views and on
+# 40 of the other neighbourhoods', by eye.
+STRIPS = ((1.5, 0.0, 0.75), (1.5, 0.8, 0.6))
+WIDEST_STRIP = 5.0  # metres
+MARGIN = 0.5  # metres left out of the mask at either end: what is left of the error, and the party wall itself
 # Why a camera cannot be used, in the order the tests are made. A front, or a building, that has no view is given the
 # reason of the camera that came furthest.
 REASONS = ("no_pose", "out_of_range", "too_oblique", "missing_image", "occluded", "overexposed", "low_res")
@@ -192,7 +214,8 @@ def front_plane(walls, eave, base, ground):
     steps = np.linspace(0, width, max(2, math.ceil(width)) + 1)
     levels = [ground(*((origin + right * u + normal) * 10)) for u in steps]
     foot = np.array([base if g is None else g for g in levels], float) / 10
-    return {"origin": tuple(origin.tolist()), "right": tuple(right.tolist()), "normal": tuple(normal.tolist()), "width": width,
+    faces = np.column_stack((np.sort(np.stack((w[held, 0:2], w[held, 2:4]), 1) / 10 @ right - along.min(), 1), middle[held], w[held, 4:6]))
+    return {"faces": faces, "origin": tuple(origin.tolist()), "right": tuple(right.tolist()), "normal": tuple(normal.tolist()), "width": width,
             "foot_u": steps, "foot_y": foot, "low": float(foot.min()), "high": eave / 10}
 
 
@@ -295,7 +318,152 @@ def wall_masks(front, eye, layout, occluders):
     """(where the picture has wall, where the camera sees that wall past the other buildings), height x width."""
     u, y = layout["u"], layout["y"][:, None]
     wall = (y <= front["high"]) & (y >= np.interp(u, front["foot_u"], front["foot_y"])[None, :])
-    return wall, wall & (y > horizon(front, eye, u, occluders)[None, :])
+    return wall, wall & (y > horizon(front, eye, u, occluders)[None, :]) & ~turned_away(front, eye, u)[None, :]
+
+
+def turned_away(front, eye, u):
+    """The columns at either end where the only wall looks away from the camera, as the cut corner of a corner house does.
+
+    The picture shows what stands behind it there: the street, or the next house.
+    """
+    f = front["faces"]
+    towards = ((np.array([eye[0], eye[2]]) - f[:, 2:4]) * f[:, 4:6]).sum(1) > 0
+    shown = ((u[:, None] >= f[:, 0] - 0.05) & (u[:, None] <= f[:, 1] + 0.05) & towards).any(1)
+    return ~(np.logical_or.accumulate(shown) & np.logical_or.accumulate(shown[::-1])[::-1])
+
+
+# ── Where the camera really stood. Houses in a row are told apart by upright seams from the pavement to the eave: another
+# colour, another roof. A window's side is an upright edge too, but not over the whole height.
+def wall_strip(front, eye, photo, beyond):
+    """The photograph on the front's plane with `beyond` metres more at each side, from above the eave to a metre over the foot:
+    (picture, u, y)."""
+    u = np.arange(-beyond + 0.5 / SEAM_PX, front["width"] + beyond, 1 / SEAM_PX)
+    y = np.arange(front["high"] + HEADROOM, front["low"] + 1, -1 / SEAM_PX)
+    return sample_panorama(*photo, front_point(front, u[None, :], y[:, None]) - eye), u, y
+
+
+def bands(picture):
+    """The CIELAB colour of each column in level bands of three rows."""
+    colour = lab(linear(picture))
+    n = max(1, len(colour) // 3)
+    return colour[: 3 * n].reshape(n, -1, colour.shape[1], 3).mean(1)
+
+
+def seams(levels):
+    """How strongly each column parts what is left of it from what is right of it over the whole height, in standard
+    deviations over the picture's median."""
+    half, wide = 3, levels.shape[1]
+    total = np.cumsum(np.pad(levels, ((0, 0), (1, 0), (0, 0))), 1)
+    i, out = np.arange(half, wide - half), np.zeros(wide)
+    step = np.linalg.norm(2 * total[:, i] - total[:, i - half] - total[:, i + half], axis=-1) / half
+    out[i] = np.minimum(step, SEAM_FULL).mean(0) / SEAM_FULL
+    return (out - np.median(out)) / (out.std() + 1e-6)
+
+
+def places():
+    """Every error tried, as (metres east, metres south) of where the camera really stood from where it was solved."""
+    way = np.linspace(-REACH, REACH, round(2 * REACH / STEP) + 1)
+    return np.meshgrid(way, way)
+
+
+def slip_evidence(fronts, eye, photo):
+    """What one photograph says for each of `places`: (ends that lie on a seam, ends, walls that would stand in the sky, columns).
+
+    A wall end drawn from the wrong place lies beside its seam. One front has many edges that would do, but the ends of
+    all the fronts round the camera, on both sides of the street, only fall into place together.
+    """
+    east, south = places()
+    on_seam, in_sky, ends, columns = np.zeros(east.shape), np.zeros(east.shape), 0, 0
+    for front, measured in fronts:
+        away, cos, _ = stands(front, (eye[0], eye[2]))
+        if front["width"] < 3 or front["high"] - front["low"] < 3 or not DEFAULTS["near_m"] <= away <= DEFAULTS["far_m"] or cos < 0.4:
+            continue
+        picture, u, y = wall_strip(front, eye, photo, REACH + 2)
+        found = seams(bands(picture[y < front["high"]]))
+        top = y[0] - skyline(picture) / SEAM_PX
+        (rx, rz), (nx, nz) = front["right"], front["normal"]
+        rel = np.array([eye[0], eye[2]]) - front["origin"]
+        across, out = float(rel @ front["right"]), float(rel @ front["normal"])
+        nearer = out / np.maximum(out + east * nx + south * nz, 1.0)
+        drawn = lambda e: across + (e - across - east * rx - south * rz) * nearer  # where the solved camera draws the wall at e
+        clear = lambda e: abs(e - across) <= 1.7 * out + 3
+        for e in filter(clear, (0, front["width"])):
+            on_seam += np.max([np.interp(drawn(e) + d, u, found, 0, 0) for d in (-0.25, -0.125, 0, 0.125, 0.25)], 0).clip(0, 3)
+            ends += 1
+        for e in filter(clear, (np.arange(6) + 0.5) / 6 * front["width"] if measured else ()):
+            in_sky += ((eye[1] + (front["high"] - eye[1]) * nearer - np.interp(drawn(e), u, top) - 0.7) / 2).clip(0, 1)
+            columns += 1
+    return on_seam, ends, in_sky, columns
+
+
+def settle(own, others=()):
+    """The error that fits a photograph (counted twice) and the others of its drive best: ((east, south), margin).
+
+    The margin is by how much it beats every place more than 1.2 m from it. Without any evidence nothing is moved.
+    """
+    on_seam, ends, in_sky, columns = (2 * a + sum(o[k] for o in others) for k, a in enumerate(own))
+    if not ends:
+        return (0.0, 0.0), 0.0
+    east, south = places()
+    fit = np.pad(on_seam / ends - in_sky / max(columns, 1), 1, mode="edge")
+    fit = sum(fit[1 + a : fit.shape[0] - 1 + a, 1 + b : fit.shape[1] - 1 + b] for a in (-1, 0, 1) for b in (-1, 0, 1)) / 9
+    fit -= 0.15 * (east**2 + south**2) / REACH**2  # a small error is likelier than a large one
+    best = int(fit.argmax())
+    e, s = float(east.flat[best]), float(south.flat[best])
+    return (round(e, 2), round(s, 2)), round(float(fit.max() - fit[np.hypot(east - e, south - s) > 1.2].max()), 3)
+
+
+def camera_slips(poses, city, photos):
+    """{photograph: (error, margin)} for the census poses given, each settled together with the others of its drive."""
+    told = {}
+    for pose in sorted({p["id"]: p for p in poses}.values(), key=lambda p: p["id"]):
+        if (photo := photos(pose["square"], pose["id"])) is None:
+            continue
+        meta = photos.meta(pose["square"], pose["id"])
+        eye = camera_place(pose, meta, city, 0)
+        fronts = []
+        for o in city.around([eye[0] * 10, eye[2] * 10] * 2).values():
+            walls, eave = hc.street_walls(o["verts"]), eave_level(o)
+            top = o["base"] + 3 * max(20, o["style"] & 255) if eave is None else eave
+            fronts += [(front_plane([walls[i] for i in f["walls"]], top, o["base"], city.ground), eave is not None) for f in hc.fronts_of(walls)]
+        told[pose["id"]] = eye, meta and meta.get("captured_at"), slip_evidence(fronts, eye, photo)
+    near = lambda a, b: a[1] and b[1] and abs(a[1] - b[1]) <= DRIVE_S * 1000 and math.hypot(a[0][0] - b[0][0], a[0][2] - b[0][2]) <= DRIVE_M
+    return {i: settle(a[2], [b[2] for j, b in told.items() if j != i and near(a, b)]) for i, a in told.items()}
+
+
+def camera_place(pose, meta, city, base, slip=(0.0, 0.0)):
+    """A census pose's camera in metres, moved by its `slip`. `base` is the level in cells where the ground is not known."""
+    x, z = (hc.to_cells([meta["computed_geometry"]["coordinates"]])[0] / 10).tolist() if meta else (pose["x_m"], pose["z_m"])
+    x, z = x + slip[0], z + slip[1]
+    level = city.ground(x * 10, z * 10)
+    return tuple(round(v, 2) for v in (x, (base if level is None else level) / 10 + EYE, z))
+
+
+def sideways(front, eye, photo, margin):
+    """Whether the front's own two ends are where the photograph has them: {left, right, strip, doubt}.
+
+    `left` and `right` are the seams within half a metre of the ends. Both must show, one of them faintly if the drive's
+    `margin` is clear.
+    `strip` is the widest strip, in metres, that a stronger seam cuts off inside an end and that differs from the wall next
+    to it nearly all the way up: another house.
+    """
+    picture, u, y = wall_strip(front, eye, photo, 5.0)
+    levels, wide = bands(picture[y < front["high"]]), front["width"]
+    found, strip = seams(levels), 0.0
+    at = lambda e, reach: max(np.interp(e + d, u, found) for d in np.arange(-reach, reach + 0.01, 0.125))
+    ends = at(0, 0.5), at(wide, 0.5)
+    for end, inward in zip(ends, (u, wide - u)):
+        for cut in np.arange(0.75, min(WIDEST_STRIP, 0.4 * wide), 0.125):
+            seam = at(cut if inward is u else wide - cut, 0.125)
+            if not (shares := [share for least, more, share in STRIPS if seam >= least and seam > end + more]):
+                continue
+            own, next_to = ((inward > a) & (inward < b) for a, b in ((0.15, cut - 0.1), (cut + 0.1, cut + 2.1)))
+            apart_by = np.linalg.norm(np.median(levels[:, own], 1) - np.median(levels[:, next_to], 1), axis=-1)
+            if (apart_by > SEAM_FULL).mean() >= min(shares):
+                strip = max(strip, float(cut))
+    shown = max(ends) >= SEEN_END and min(ends) >= (FAINT_END if margin >= SETTLED else SEEN_END)
+    return {"left": round(float(ends[0]), 2), "right": round(float(ends[1]), 2), "strip_m": round(strip, 2),
+            "doubt": "neighbour_strip" if strip else None if shown else "ends_not_seen"}
 
 
 def try_camera(front, eye, load, occluders, config):
@@ -326,6 +494,7 @@ def try_camera(front, eye, load, occluders, config):
     row["px_per_m"] = round(layout["px_per_m"], 2)
     if row["width_px"] < config["min_width_px"]:
         return {**row, "reason": "low_res"}, None
+    mask &= (layout["u"] >= MARGIN) & (layout["u"] <= front["width"] - MARGIN)
     row["score"] = round(row["visible"] * cos**2 / (1 + (away / 25) ** 2), 4)  # the weights of facade_evidence.choose
     return {**row, "reason": None}, {"rectified": picture, "mask": mask, "layout": layout, "photo": photo}
 
@@ -344,22 +513,24 @@ def separate(a, b):
 def choose_views(rows, config, held_out=False):
     """Up to VIEWS usable rows, each with its `role`. The best is first; the second is diverse, from another drive if one is.
 
-    `doubtful` marks a view whose photograph has sky where the outline has wall: its crop is not all this building.
+    `doubtful` marks a view whose crop is not known to be all this building: `doubts` has `sky_in_wall` for sky where the
+    outline has wall, and what `sideways` said of its ends. Such a view is taken only where no other camera serves.
 
     A second view of another drive is kept for `evaluation`, since only that one is an independent check. One of the same
     drive has the same light and the same errors, so both are for `fit`. Every view of the held-out block is evaluation.
     """
-    left = sorted((r for r in rows if r["reason"] is None), key=lambda r: (-r["score"], r["id"]))
+    doubts = lambda r: ["sky_in_wall"] * (r["lost"]["sky"] >= SKY_IN_WALL) + [r["sideways"]["doubt"]] * bool(r["sideways"]["doubt"])
+    left = sorted((r for r in rows if r["reason"] is None), key=lambda r: (bool(doubts(r)), -r["score"], r["id"]))
     chosen = left[:1]
     while left and len(chosen) < VIEWS:
         others = [r for r in left if all(apart(r, c, config) for c in chosen)]
         if not others:
             break
-        chosen.append(min(others, key=lambda r: (not all(separate(r, c) for c in chosen), -r["score"], r["id"])))
+        chosen.append(min(others, key=lambda r: (bool(doubts(r)), not all(separate(r, c) for c in chosen), -r["score"], r["id"])))
     out = []
     for i, r in enumerate(chosen):
         fresh = i > 0 and all(separate(r, c) for c in chosen[:i])
-        out.append({**r, "doubtful": r["lost"]["sky"] >= SKY_IN_WALL, "independent_pass": fresh, "role": "evaluation" if held_out or fresh else "fit"})
+        out.append({**r, "doubtful": bool(doubts(r)), "doubts": doubts(r), "independent_pass": fresh, "role": "evaluation" if held_out or fresh else "fit"})
     return out
 
 
@@ -686,8 +857,9 @@ def furthest(rows):
     return max((r["reason"] for r in rows), key=REASONS.index, default="no_pose")
 
 
-def view_building(building, city, photos, config, held_out, save):
-    """One building's row for the manifest. `save(name, picture)` keeps a picture and returns where."""
+def view_building(building, city, photos, config, held_out, save, slips=None):
+    """One building's row for the manifest. `save(name, picture)` keeps a picture and returns where. `slips` are the
+    cameras' errors as `camera_slips` gives them; a camera without one stays where it was solved."""
     near = city.around(building["bounds"])
     own = near.get(building["id"])
     if own is None or own["ring"] != building["ring"]:
@@ -706,10 +878,12 @@ def view_building(building, city, photos, config, held_out, save):
         rows, kept = [], {}
         for pose in told["poses"]:
             meta = photos.meta(pose["square"], pose["id"])
-            x, z = (hc.to_cells([meta["computed_geometry"]["coordinates"]])[0] / 10).tolist() if meta else (pose["x_m"], pose["z_m"])
-            level = city.ground(x * 10, z * 10)
-            eye = tuple(round(v, 2) for v in (x, (own["base"] if level is None else level) / 10 + EYE, z))
+            slip, margin = (slips or {}).get(pose["id"], ((0.0, 0.0), 0.0))
+            eye = camera_place(pose, meta, city, own["base"], slip)
             row, pictures = try_camera(front, eye, lambda: photos(pose["square"], pose["id"]), between, config)
+            row["moved_m"], row["moved_margin"] = list(slip), margin
+            if pictures:
+                row["sideways"] = sideways(front, eye, pictures["photo"], margin)
             rows.append({"id": pose["id"], "square": pose["square"], "pass": pose["pass"], "captured_at": meta and meta.get("captured_at"), "eye": eye, **row})
             kept[pose["id"]] = pictures
         views = []
@@ -758,6 +932,7 @@ def counts(buildings):
         "views": len(views),
         "views_by_role": dict(sorted(Counter(v["role"] for v in views).items())),
         "doubtful_views": sum(v["doubtful"] for v in views),
+        "views_by_doubt": dict(sorted(Counter(d for v in views for d in v["doubts"]).items())),
         "independent_pass_views": sum(v["independent_pass"] for v in views),
         "photographs_used": len({v["id"] for v in views}),
     }
@@ -804,7 +979,8 @@ def main():
         written.add(path.name)
         return f"crops/{path.name}"
 
-    rows = [view_building(b, city, photos, config, args.split == "noe_holdout", save) for b in buildings]
+    slips = camera_slips([p for b in buildings for f in b["fronts"] for p in f["poses"]], city, photos)
+    rows = [view_building(b, city, photos, config, args.split == "noe_holdout", save, slips) for b in buildings]
     found = counts(rows)
     value = {"version": 1, "split": args.split, "release": city.release, "config": config, "credit": CREDIT, "eye_above_ground_m": EYE, "counts": found, "buildings": rows}
     part = manifest.with_suffix(".part")
