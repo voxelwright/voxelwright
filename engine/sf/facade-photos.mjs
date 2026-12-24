@@ -6,7 +6,7 @@
 //
 // places.json: [{ "name": "mission", "at": [x, z], "yaw": 192, "pitch": 6, "eye": 1.7, "fov": 62, "hour": 15 }], in metres of the
 // world and degrees (0 north, 90 east), the cameras of facade-bench.mjs. A place's own hour wins over --hour, and `up`, a
-// height of the world in metres, over `eye`, one over the ground: for the rooms of a house. Each line it prints says
+// height of the world in metres, over `eye`, one over the ground: for the rooms of a house. `rain` is 0 to 1. Each line it prints says
 // how many megabytes the world's trees are there.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -41,11 +41,11 @@ try {
   await page.addStyleTag({ content: 'body > *:not(canvas) { visibility: hidden !important }' })
   for (const p of places) {
     const at = { x: p.at[0], z: p.at[1], yaw: p.yaw * rad, pitch: (p.pitch ?? 6) * rad }, hour = Number(p.hour ?? opt.hour)
-    const stand = () => page.evaluate(({ at, up, eye, fov, hour }) => {
+    const stand = () => page.evaluate(({ at, up, eye, fov, hour, rain }) => {
       const e = globalThis.engine
-      e.hour = hour; e.rain = 0; e.fog = 0; e.fov = fov
+      e.hour = hour; e.rain = rain; e.fog = 0; e.fov = fov
       Object.assign(e.pose, at, { y: up ?? (e.ground(at.x, at.z) || 0) + eye })
-    }, { at, up: p.up, eye: p.eye ?? 1.7, fov: p.fov ?? 62, hour })
+    }, { at, up: p.up, eye: p.eye ?? 1.7, fov: p.fov ?? 62, hour, rain: p.rain ?? 0 })
     await stand()
     // The ground under the camera is only known once its place is in: stand again when the world has settled.
     for (let i = 0; i < 2; i++) {

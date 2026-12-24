@@ -277,12 +277,30 @@ fn it_stands_on_its_lot() {
             }
         }
         for at in [(t * w, -0.5), (-0.5, t * d)] {
-            // (But for the cut-off corner's step.)
-            if at.0 < 1.6 && at.1 < 1.6 { continue; }
             out.fill(0);
             let ground = if at.1 < 0.0 { corner().ground(0, at.0 * Q) } else { corner().ground(1, at.1 * Q) } / Q;
             h.column(at, ground + 0.05, 0.1, 0..18, &mut out);
             assert!(out[..18].iter().all(|k| *k == 0), "in the way at {at:?}: {out:?}");
+        }
+    }
+}
+
+/// Boards, glass and stone from the pavement to the belt under the flats: brick there is a hole in the shop's front.
+#[test]
+fn a_shop_front_shows_no_brick() {
+    let (site, h) = (corner(), make(&corner()));
+    let plan = edwardian::Plan::of(&site);
+    let end = f32::from(plan.stair[0]) / Q - 0.5;
+    let top = f32::from(plan.first()) / Q - 0.9;
+    for side in [0, 1] {
+        for i in 1..(end * 20.0) as i32 {
+            let t = i as f32 / 20.0;
+            let foot = site.ground(side, t * Q) / Q;
+            for j in 1..((top - foot) * 40.0) as i32 {
+                let y = foot + (j as f32 + 0.5) / 40.0;
+                let seen = (-20..8).map(|o| (o as f32 + 0.5) / 40.0).map(|o| h.kind_at(if side == 0 { (t, o) } else { (o, t) }, y, 0.025)).find(|k| *k != 0);
+                assert!(seen.is_none_or(|k| k & 15 != u16::from(crate::kinds::BRICK)), "brick on side {side}, {t:.2} m along and {:.2} m up", y - foot);
+            }
         }
     }
 }

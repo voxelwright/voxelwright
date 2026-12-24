@@ -348,6 +348,9 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     let [s0, s1] = plan.stair;
     let from = if plan.corner { CUT + 10 } else { 12 };
     let module = (s0 - PARTITION - from) / 3;
+    // Painted boards from the small lights up to the cornice: no brick shows in a shop front.
+    let boards = |b: &mut Builder, a: [i16; 2]| b.put(Solid::new(p.shop, a, [head, line - 20], [-1, INTO]).fine());
+    boards(b, [if plan.corner { CUT - 10 } else { 0 }, from + 3 * module + 6]);
     for (i, d) in displays(plan, site, FRONT).into_iter().enumerate() {
         let part = shop_window(b, p, d.w, d.foot, d.sill, bar, head);
         b.stand(part, f32::from(d.mid), 0.0, 0.0, 0, false);
@@ -381,6 +384,7 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         }
         let end = from + 3 * module + 6;
         b.at(0.0, 0.0, 0.0, 6, |b| {
+            boards(b, [-end, -(CUT - 10)]);
             shop_cornice(b, p, [-end, -(CUT - 10)], line, 22);
             name_board(b, [-(from + end) / 2, board, -1], [board_width(name, 16).min(end - from - 8), 16], [p.shop, p.gold, p.shop_light], name, [false, true], site.seed);
             belt(b, p, [-plan.d, -end], line);
@@ -565,12 +569,22 @@ fn garage_door(b: &mut Builder, p: &Paint, w: i16, h: i16) -> u16 {
     })
 }
 
-/// The cut-off corner: a double door across it, a column under the bay's floor, and a tiled step.
+/// The cut-off corner: a double door across it, a column under the bay's floor, and a tiled way in.
 fn corner_door(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, head: i16) {
     let first = plan.first();
     let ground = round4(site.ground(FRONT, 0.0).min(site.ground(LEFT, 0.0)));
     let y = plan.shop;
     let mid = f32::from(CUT) * 0.5;
+    // Granite under the way in, where the pavement falls away from it, and tiles from the lot's corner to inside the door.
+    let (granite, light, dark) = (kind(ROCK, grey(8)), kind(CONCRETE, colour(3, 0)), kind(CONCRETE, colour(10, 6)));
+    for [a, o] in [[[0, CUT], [0, 4]], [[0, 4], [0, CUT]]] {
+        b.put(Solid::new(granite, a, [ground - 12, y], o));
+    }
+    b.put(Solid::new(light, [2, CUT], [y - 4, y], [2, CUT]).fine().seen(0b11));
+    // A dark border in the tiles.
+    for [a, o] in [[[6, CUT - 8], [6, 8]], [[6, 8], [6, CUT - 8]]] {
+        b.put(Solid::new(dark, a, [y - 1, y], o).fine().seen(NEAREST));
+    }
     b.at(mid, 0.0, mid, 7, |b| {
         // The corner is air up to the bay's floor.
         b.cut([-64, 64], [y, first - SLAB], [-70, 0]);
@@ -584,12 +598,9 @@ fn corner_door(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, head: i16) 
             b.stand(post, f32::from(x), 0.0, 0.0, 0, false);
         }
         b.put(Solid::new(p.shop_light, [-half, half], [head, head + 4], [-6, 2]).fine());
-        // Tiles laid in a pattern, dark on light.
-        let (light, dark) = (kind(CONCRETE, colour(3, 0)), kind(CONCRETE, colour(10, 6)));
-        b.put(Solid::new(light, [-half, half], [y - 4, y], [-46, 0]).fine().seen(0b11));
         b.put(Solid::new(dark, [-half, half], [y - 1, y], [-3, 0]).fine().seen(NEAREST));
-        b.put(Solid::new(dark, [-28, -24], [y - 1, y], [-12, -8]).fine().seen(NEAREST).row(8, 8, 0));
-        lettering::floor(b, "1909", dark, [0, y, -22], 2);
+        // The year, between the sill and the column.
+        lettering::floor(b, "1909", dark, [0, y, -7], 1);
     });
     let c = 12.0;
     let column = b.part(format!("column {ground} {y} {first}"), |b| {
