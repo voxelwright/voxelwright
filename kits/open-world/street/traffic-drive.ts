@@ -650,36 +650,17 @@ export function createTrafficDrive(tc: TrafficShared) {
     return null
   }
 
-  const drive = (dt: number, view: View, t: number) => {
-    if (dt <= 0) return
-    const simTime = tc.simTimeNow()
-    for (let k = tc.nearMissCues.length - 1; k >= 0; k--) {
-      if (simTime - tc.nearMissCues[k].at > 2.4) tc.nearMissCues.splice(k, 1)
-    }
-    const rainNow = tc.o.rain()
-    tc.obstacles.length = 0
-    tc.aiObstacles.length = 0
-    tc.emitters.length = 0
-    tc.pedPts.length = 0
-    tc.stalledPerRoad.clear()
-    tc.activeCongested.clear()
-    tc.stuckRobotaxis.length = 0
-    tc.obstacleGrid.clear()
-    tc.aiObstacleGrid.clear()
-    tc.trafficGrid.clear()
-    tc.maxTrafficSpeed = 0
-    tc.liveVehicleGrid.clear()
-    tc.pedNearMissGrid.clear()
-    tc.liveEntries.length = 0
-    for (const k of blockedRoads) tc.activeCongested.add(k)
-
-    const pushLiveEntry = (x: number, y: number, z: number, heading: number, hx: number, hz: number, halfL: number, halfW: number, v: number, car?: Car) => {
-      const idx = tc.liveEntries.length
-      tc.liveEntries.push({ x, y, z, heading, hx, hz, halfL, halfW, v, car })
-      const r = Math.max(halfL, halfW) + 32
-      tc.liveVehicleGrid.insertCircle(idx, x, z, r)
-    }
-
+  /** Who comes fast enough for a car to wait for at a crossing, of those `gather` saw. */
+  const fast: TrafficObstacle[] = []
+  const pushLiveEntry = (x: number, y: number, z: number, heading: number, hx: number, hz: number, halfL: number, halfW: number, v: number, car?: Car) => {
+    const idx = tc.liveEntries.length
+    tc.liveEntries.push({ x, y, z, heading, hx, hz, halfL, halfW, v, car })
+    const r = Math.max(halfL, halfW) + 32
+    tc.liveVehicleGrid.insertCircle(idx, x, z, r)
+  }
+  /** Writes down everybody and everything in the street for this step: what a car may have to stop for, drive round or come up against. Gives
+   * the people that a car may pass too close. */
+  const gather = (simTime: number, rainNow: number): [number, number][] => {
     for (let ti = 0; ti < tc.traffic.length; ti++) {
       const c = tc.traffic[ti]
       const at = tc.vehicles.face(c), ch = tc.vehicles.faceX[at], sh = tc.vehicles.faceZ[at]
@@ -752,7 +733,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       pushLiveEntry(c.x, c.y, c.z, c.heading, ch, sh, hl, hw, c.v, c)
     }
     tc.aliveBoxes.length = 0
-    const fast: TrafficObstacle[] = []
+    fast.length = 0
     for (const th of tc.o.alive.things) {
       const w = tc.o.alive.where(th)
       if (w) {
@@ -794,6 +775,156 @@ export function createTrafficDrive(tc: TrafficShared) {
     for (let k = 0; k < nearMissPeds.length; k++) {
       tc.pedNearMissGrid.insertPoint(k, nearMissPeds[k][0], nearMissPeds[k][1])
     }
+    return nearMissPeds
+  }
+  /** Whether something solid stands close before a car, by the street's own surface or in it: rubble, a wall it broke, a barrier. */
+  const runsUpAgainst = (c: Car, onSurface: boolean, hx: number, hz: number, simTime: number): boolean => {
+    c.dmgAt = simTime
+    c.dmgX = c.x
+    c.dmgZ = c.z
+    let dmgHit = false
+    const d1 = c.model.long * 0.5 + 4
+    const d2 = c.model.long * 0.5 + 14
+    const hw = Math.max(0, c.model.wide * 0.5 - 1)
+    const rx = -hz, rz = hx
+    for (let di = 0; di < 2 && !dmgHit; di++) {
+      const dProbe = di === 0 ? d1 : d2
+      const px = c.x + hx * dProbe, pz = c.z + hz * dProbe
+      if (onSurface) {
+        const pg = tc.o.land.ground_at(Math.round(px), Math.round(pz))
+        const wy = Math.floor(Math.max(c.y, pg > -25 ? pg : c.y) + 8)
+        if (tc.isSolidBuildingMat(tc.o.land.world_kind(Math.floor(px), wy, Math.floor(pz)) & 15)) {
+          dmgHit = true
+          if (!tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) tc.craters.push({ x: px, z: pz, r: 24 })
+          break
+        }
+      }
+      if (tc.isBarrierAt(px, c.y, pz, false)) {
+        dmgHit = true
+        if (onSurface && !tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) {
+          tc.craters.push({ x: px, z: pz, r: 24 })
+        }
+        break
+      }
+      // Check front corners at close range for road barriers (concrete/steel/wood) without tripping on cross-street corner walls.
+      if (di === 0 && (tc.isBarrierAt(px - rx * hw, c.y, pz - rz * hw, false) || tc.isBarrierAt(px + rx * hw, c.y, pz + rz * hw, false))) {
+        dmgHit = true
+        break
+      }
+    }
+    return dmgHit
+  }
+  /** A car before a road that is shut for good turns round, or takes a way out near it, or goes when nobody sees. Whether that is all it does this step. */
+  const leaveBlocked = (c: Car, i: number, r: Road, view: View): boolean => {
+    if (c.macro && tc.streetMacro) tc.streetMacro.detoured(c.macro)
+    const back = roads.get(`${r.way}/${r.b}/${r.a}`)
+    if (back) {
+      const ns = Math.max(0, back.len - c.s!)
+      let backClearOfCraters = !back.blocked
+      if (!backClearOfCraters) {
+        backClearOfCraters = true
+        for (let ds = ns + 15; ds <= back.len; ds += 25) {
+          lanePoint(back, 0, ds, tc.Q)
+          if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 14)) { backClearOfCraters = false; break }
+        }
+      }
+      if (backClearOfCraters) {
+        lanePoint(back, 0, ns, tc.Q)
+        if (!tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) {
+          tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
+          tc.startUTurn(c, back, 0, ns, view)
+          return true
+        }
+      } else if (tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); return true }
+    } else {
+      // One-way street completely sealed by rubble with no reverse edge: first look for a nearby open
+      // cross-street or parallel escape road so visible pursuing police cruisers and traffic can cut
+      // around the roadblock instead of stalling indefinitely (#1774).
+      let escaped = false
+      const allowEscape = c.racer === undefined || (c.emergency === 'police' && !tc.racing)
+      if (allowEscape && ((c.stuck ?? 0) > 2.5 || (c.blockedAheadTime ?? 0) > 2.5)) {
+        let bestCand: typeof r | null = null
+        let bestS = 0
+        let bestDist = Infinity
+        const baseY = Number.isFinite(c.y) ? c.y : tc.o.land.ground_at(Math.round(c.x), Math.round(c.z))
+        const near = roadsNearPoint(c.x, c.z, 180)
+        for (let ni = 0; ni < near.length; ni++) {
+          const cand = near[ni]
+          if (cand === r || cand.blocked || cand.layer !== r.layer || !tc.open(cand)) continue
+          const sharesNode = cand.a === r.a || cand.b === r.a || cand.a === r.b || cand.b === r.b
+          const candS = Math.min(Math.max(8, cand.len * 0.25), Math.max(0, cand.len - 12))
+          lanePoint(cand, 0, candS, tc.Q)
+          const dist = Math.hypot(tc.Q.x - c.x, tc.Q.z - c.z)
+          if (dist >= bestDist || dist > (sharesNode ? 180 : 120)) continue
+          if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 18)) continue
+          // Verify straight-line U-turn chord stays clear of intervening craters, buildings, and rubble mounds.
+          let chordBlocked = false
+          for (let step = 1; step <= 4; step++) {
+            const frac = step * 0.2
+            const sx = c.x + (tc.Q.x - c.x) * frac
+            const sz = c.z + (tc.Q.z - c.z) * frac
+            if (tc.craters.some((h) => Math.hypot(sx - h.x, sz - h.z) < h.r + 14)) {
+              chordBlocked = true
+              break
+            }
+            const sy = tc.o.land.ground_at(Math.round(sx), Math.round(sz))
+            if (sy > baseY + 6) {
+              chordBlocked = true
+              break
+            }
+          }
+          if (chordBlocked) continue
+          if (tc.o.land.ground_at(Math.round(tc.Q.x), Math.round(tc.Q.z)) > baseY + 8) continue
+          if (tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) continue
+          bestCand = cand
+          bestS = candS
+          bestDist = dist
+        }
+        if (bestCand) {
+          tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
+          tc.startUTurn(c, bestCand, 0, bestS, view)
+          escaped = true
+        }
+      }
+      if (escaped) return true
+      if (tc.unseen(c.x, c.z, view)) {
+        tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); return true
+      }
+      if ((c.stuck ?? 0) > 3.5 && allowEscape) {
+        const dBlk = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
+        if (c.emergency === 'police' && !tc.racing) c.racer = undefined
+        tc.aiStats.deadlocksResolved++
+        tc.retireOrRemove(c, i, view, dBlk)
+        return true
+      }
+    }
+    return false
+  }
+
+  const drive = (dt: number, view: View, t: number) => {
+    if (dt <= 0) return
+    const simTime = tc.simTimeNow()
+    for (let k = tc.nearMissCues.length - 1; k >= 0; k--) {
+      if (simTime - tc.nearMissCues[k].at > 2.4) tc.nearMissCues.splice(k, 1)
+    }
+    const rainNow = tc.o.rain()
+    tc.obstacles.length = 0
+    tc.aiObstacles.length = 0
+    tc.emitters.length = 0
+    tc.pedPts.length = 0
+    tc.stalledPerRoad.clear()
+    tc.activeCongested.clear()
+    tc.stuckRobotaxis.length = 0
+    tc.obstacleGrid.clear()
+    tc.aiObstacleGrid.clear()
+    tc.trafficGrid.clear()
+    tc.maxTrafficSpeed = 0
+    tc.liveVehicleGrid.clear()
+    tc.pedNearMissGrid.clear()
+    tc.liveEntries.length = 0
+    for (const k of blockedRoads) tc.activeCongested.add(k)
+
+    const nearMissPeds = gather(simTime, rainNow)
 
     tc.racers.length = 0
     if (tc.racing?.line) {
@@ -867,40 +998,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         const onSurface = !r.bridge && !(r.layer > 0) && !r.excavatedTunnel
         const needCheck = c.dmgAt === undefined || simTime - c.dmgAt >= 0.12 || Math.hypot(c.x - (c.dmgX ?? 0), c.z - (c.dmgZ ?? 0)) >= 10
         if (needCheck) {
-          c.dmgAt = simTime
-          c.dmgX = c.x
-          c.dmgZ = c.z
-          let dmgHit = false
-          const d1 = c.model.long * 0.5 + 4
-          const d2 = c.model.long * 0.5 + 14
-          const hw = Math.max(0, c.model.wide * 0.5 - 1)
-          const rx = -hz, rz = hx
-          for (let di = 0; di < 2 && !dmgHit; di++) {
-            const dProbe = di === 0 ? d1 : d2
-            const px = c.x + hx * dProbe, pz = c.z + hz * dProbe
-            if (onSurface) {
-              const pg = tc.o.land.ground_at(Math.round(px), Math.round(pz))
-              const wy = Math.floor(Math.max(c.y, pg > -25 ? pg : c.y) + 8)
-              if (tc.isSolidBuildingMat(tc.o.land.world_kind(Math.floor(px), wy, Math.floor(pz)) & 15)) {
-                dmgHit = true
-                if (!tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) tc.craters.push({ x: px, z: pz, r: 24 })
-                break
-              }
-            }
-            if (tc.isBarrierAt(px, c.y, pz, false)) {
-              dmgHit = true
-              if (onSurface && !tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) {
-                tc.craters.push({ x: px, z: pz, r: 24 })
-              }
-              break
-            }
-            // Check front corners at close range for road barriers (concrete/steel/wood) without tripping on cross-street corner walls.
-            if (di === 0 && (tc.isBarrierAt(px - rx * hw, c.y, pz - rz * hw, false) || tc.isBarrierAt(px + rx * hw, c.y, pz + rz * hw, false))) {
-              dmgHit = true
-              break
-            }
-          }
-          tc.vehicles.setFlag(c, VF_DMG_HIT, dmgHit)
+          tc.vehicles.setFlag(c, VF_DMG_HIT, runsUpAgainst(c, onSurface, hx, hz, simTime))
         }
         if (tc.vehicles.hasFlag(c, VF_DMG_HIT)) {
           gap = 0; lead = 0; why = 'blast'; hitCrater = true
@@ -1493,90 +1591,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         tc.aiStats.deadlocksResolved++
       }
 
-      if (r.blocked && ((c.stuck ?? 0) > 2.0 || (c.blockedAheadTime ?? 0) > 2.0)) {
-        if (c.macro && tc.streetMacro) tc.streetMacro.detoured(c.macro)
-        const back = roads.get(`${r.way}/${r.b}/${r.a}`)
-        if (back) {
-          const ns = Math.max(0, back.len - c.s!)
-          let backClearOfCraters = !back.blocked
-          if (!backClearOfCraters) {
-            backClearOfCraters = true
-            for (let ds = ns + 15; ds <= back.len; ds += 25) {
-              lanePoint(back, 0, ds, tc.Q)
-              if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 14)) { backClearOfCraters = false; break }
-            }
-          }
-          if (backClearOfCraters) {
-            lanePoint(back, 0, ns, tc.Q)
-            if (!tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) {
-              tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
-              tc.startUTurn(c, back, 0, ns, view)
-              continue
-            }
-          } else if (tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
-        } else {
-          // One-way street completely sealed by rubble with no reverse edge: first look for a nearby open
-          // cross-street or parallel escape road so visible pursuing police cruisers and traffic can cut
-          // around the roadblock instead of stalling indefinitely (#1774).
-          let escaped = false
-          const allowEscape = c.racer === undefined || (c.emergency === 'police' && !tc.racing)
-          if (allowEscape && ((c.stuck ?? 0) > 2.5 || (c.blockedAheadTime ?? 0) > 2.5)) {
-            let bestCand: typeof r | null = null
-            let bestS = 0
-            let bestDist = Infinity
-            const baseY = Number.isFinite(c.y) ? c.y : tc.o.land.ground_at(Math.round(c.x), Math.round(c.z))
-            const near = roadsNearPoint(c.x, c.z, 180)
-            for (let ni = 0; ni < near.length; ni++) {
-              const cand = near[ni]
-              if (cand === r || cand.blocked || cand.layer !== r.layer || !tc.open(cand)) continue
-              const sharesNode = cand.a === r.a || cand.b === r.a || cand.a === r.b || cand.b === r.b
-              const candS = Math.min(Math.max(8, cand.len * 0.25), Math.max(0, cand.len - 12))
-              lanePoint(cand, 0, candS, tc.Q)
-              const dist = Math.hypot(tc.Q.x - c.x, tc.Q.z - c.z)
-              if (dist >= bestDist || dist > (sharesNode ? 180 : 120)) continue
-              if (tc.craters.some((h) => Math.hypot(tc.Q.x - h.x, tc.Q.z - h.z) < h.r + 18)) continue
-              // Verify straight-line U-turn chord stays clear of intervening craters, buildings, and rubble mounds.
-              let chordBlocked = false
-              for (let step = 1; step <= 4; step++) {
-                const frac = step * 0.2
-                const sx = c.x + (tc.Q.x - c.x) * frac
-                const sz = c.z + (tc.Q.z - c.z) * frac
-                if (tc.craters.some((h) => Math.hypot(sx - h.x, sz - h.z) < h.r + 14)) {
-                  chordBlocked = true
-                  break
-                }
-                const sy = tc.o.land.ground_at(Math.round(sx), Math.round(sz))
-                if (sy > baseY + 6) {
-                  chordBlocked = true
-                  break
-                }
-              }
-              if (chordBlocked) continue
-              if (tc.o.land.ground_at(Math.round(tc.Q.x), Math.round(tc.Q.z)) > baseY + 8) continue
-              if (tc.taken(tc.Q.x, tc.Q.z, tc.Q.tx, tc.Q.tz, c.model.long / 2 + 8, c.model.wide / 2 + 2, 2)) continue
-              bestCand = cand
-              bestS = candS
-              bestDist = dist
-            }
-            if (bestCand) {
-              tc.aiStats.detours++; tc.aiStats.deadlocksResolved++
-              tc.startUTurn(c, bestCand, 0, bestS, view)
-              escaped = true
-            }
-          }
-          if (escaped) continue
-          if (tc.unseen(c.x, c.z, view)) {
-            tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
-          }
-          if ((c.stuck ?? 0) > 3.5 && allowEscape) {
-            const dBlk = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
-            if (c.emergency === 'police' && !tc.racing) c.racer = undefined
-            tc.aiStats.deadlocksResolved++
-            tc.retireOrRemove(c, i, view, dBlk)
-            continue
-          }
-        }
-      }
+      if (r.blocked && ((c.stuck ?? 0) > 2.0 || (c.blockedAheadTime ?? 0) > 2.0) && leaveBlocked(c, i, r, view)) continue
 
       const endLeft = c.road!.len - c.s!
       const dNow = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])

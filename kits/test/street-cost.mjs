@@ -136,7 +136,7 @@ async function play(seed, how) {
 }
 
 const out = []
-for (const seed of SEEDS) for (const how of ['on foot', 'driving']) {
+for (const seed of SEEDS) for (const how of arg('only', 'on foot,driving').split(',')) {
   const r = await play(seed, how)
   out.push(r)
   if (!process.argv.includes('--json')) console.log(`seed ${seed}, ${how}: ${r.ms.toFixed(3)} ms a step (cars ${r.street.toFixed(3)}, walkers ${r.folk.toFixed(3)}); ${r.cars} cars, ${r.people} people, ${r.props} things on the pavement; ${r.hash}`)

@@ -220,6 +220,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
   const isBarrierAt = (x: number, baseY: number, z: number, includeBuildings = true): boolean => {
     const ix = Math.floor(x), iz = Math.floor(z)
     const y4 = Math.floor(baseY + 4), y7 = Math.floor(baseY + 7)
+    // One question for the whole height first (15 cells up from `y4`): nearly always there is nothing at all in a car's way.
+    if (tc.o.land.world_ped_blocked && tc.o.land.world_ped_blocked(ix, y4 - 3, iz, 0) === 0) return false
     const pred = includeBuildings ? isSolidBarrierMat : isRoadBarrierMat
     const m4 = tc.o.land.world_kind(ix, y4, iz) & 15
     if (pred(m4) && (tc.o.land.world_kind(ix, y4 - 1, iz) & 15) !== 0) return true
