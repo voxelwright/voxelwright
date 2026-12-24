@@ -33,7 +33,7 @@ A thing lives once its record's `controls` has a motor. The motor is numbers, so
 
 | Field of `controls` | What it says |
 | --- | --- |
-| `scheme` | How it is driven: `drive`, `fly`, `hover` or `ride` (`SCHEMES` in `living.ts`) |
+| `scheme` | How it is driven: `drive`, `fly`, `hover`, `ride` or `boat` (`SCHEMES` in `living.ts`) |
 | `motor` | Its feet, power, top speed, grip, steering, lift and how hard a hit it takes (`Motor`), optional explicit handling traits (`sport`, `heavy` in `0..1`, decoupled from `top` and wheelbase), and optionally how its drawn wheels look (`wheels`, a `WheelLook`: spokes, paired or swept spokes, spoke width, rim, caliper and hub cap colours, rim size) |
 | `seats`, `size` | Where riders sit, in its own cells from its low corner |
 | `eye` | Where the driver's eye is when it looks from the seat |

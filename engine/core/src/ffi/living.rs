@@ -136,6 +136,35 @@ pub extern "C" fn rotorcraft_telemetry(id: u32) -> *const f32 {
     })
 }
 
+/// What `Bodies::set_boat` starts from: its type has no name outside `bodies`, so it is taken from the call.
+fn stock<T: Default>(_: fn(&mut bodies::Bodies, u32, T) -> bool) -> T {
+    T::default()
+}
+
+/// Makes a living thing without feet a motor boat, or tunes one that is (#2542, `bodies/living/boat.rs`): draught
+/// (cells), thrust (cells/s²), top speed (cells/s) and how far full rudder turns the leg (radians). NaN is a stock
+/// boat's number, not the one it had. From then on `living_drive`'s go is its throttle and reverse, and its turn the
+/// rudder, right if positive. Returns 0, and changes nothing, for what is not there, has feet or is a rotorcraft, and
+/// for an infinite number.
+#[unsafe(no_mangle)]
+pub extern "C" fn set_boat(id: u32, draught: f32, thrust: f32, top: f32, rudder: f32) -> u32 {
+    let mut tune = stock(bodies::Bodies::set_boat);
+    for (own, told) in [
+        (&mut tune.draught, draught),
+        (&mut tune.thrust, thrust),
+        (&mut tune.top, top),
+        (&mut tune.rudder, rudder),
+    ] {
+        if !told.is_nan() {
+            *own = told;
+        }
+    }
+    INSTANCE.with_borrow_mut(|i| {
+        let b = moving(i);
+        (b.rotorcraft_telemetry(id).is_none() && b.set_boat(id, tune)) as u32
+    })
+}
+
 /// Extra driving state for a living vehicle (#28): nitrous boost (`> 0.5`), rain wetness (`0..1`), and optional
 /// explicit surface grip override (`<= 0` uses `city::top`). Keeps `living_drive`'s ABI unchanged. Returns 1 if found.
 #[unsafe(no_mangle)]

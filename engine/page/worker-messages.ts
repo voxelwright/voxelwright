@@ -1,4 +1,4 @@
-import type { MassSpec } from './living/types.ts'
+import type { BoatTune, MassSpec } from './living/types.ts'
 
 type Vec = [number, number, number]
 
@@ -84,6 +84,7 @@ interface Orders {
   enableRotorcraft?: number
   /** Replace all held axes together (#2543). Each is in -1..1. Send four zeros to release. */
   driveRotorcraft?: { id: number; collective: number; forward: number; lateral: number; yaw: number }
+  /** Makes a footless living thing a motor boat, or tunes one (#2542), after any motor in this ask. `drive` then gives its throttle and reverse (`go`) and rudder (`turn`, right if positive). The answer to the ask it comes with says whether the core took it (`boat`). Alone, it gets no answer, unless nothing was moving. */ setBoat?: { id: number } & BoatTune
   /** A living thing that lives no more: a loose body from now on. Alone, it gets no answer. */ end?: number
   /** How someone's body is to go: the way it faces (its front at cos, 0, sin), forward and to its right from -1 to 1, up and down, a jump. Alone, it gets no answer. */ walk?: { id: number; heading: number; go: number; side: number; rise: number; jump: boolean }
   /** A rolling vehicle driven along a line by the solver itself (#712, core bodies/pilot.rs): `line` x, z pairs in the world's cells (none keeps the line it has), held `offset` cells right of it at `speed` cells a second; no line and a negative speed takes the pilot off; `follow` holds `gap` cells behind body `lead` (pilot.rs `Follow`, null stops). Alone, it gets no answer. */ pilot?: { id: number; line?: Float32Array; offset: number; speed: number; follow?: { lead: number; gap: number } | null }
@@ -126,7 +127,7 @@ interface Payload {
   tick: number
   release: Vec
   /** A ball thrown: from where, how fast (cells a second), its radius and kind. */ ball: { from: Vec; speed: Vec; radius: number; kind: number }
-  /** A living thing to make (#245): its cells (one kind each, laid out x, then z, then y), its size, where its low corner is, whether those cells are taken out of the world as it is born, its motor's numbers (living.ts `numbers`), and optional intact mass/ballast spec (`living_mass`, #1497). The answer says its id. */ spawn: { cells: Int32Array; size: Vec; low: Vec; take?: boolean; motor: Float32Array; mass?: MassSpec; rotorcraft?: boolean }
+  /** A living thing to make (#245): its cells (one kind each, laid out x, then z, then y), its size, where its low corner is, whether those cells are taken out of the world as it is born, its motor's numbers (living.ts `numbers`), and optional intact mass/ballast spec (`living_mass`, #1497). The answer says its id. */ spawn: { cells: Int32Array; size: Vec; low: Vec; take?: boolean; motor: Float32Array; mass?: MassSpec; rotorcraft?: boolean; /** Born a motor boat (#2542); the answer's `boat` says whether it is one. */ boat?: BoatTune }
   /** A non-boardable living attachment (boom or wrecking ball, #2541): spawns via `living_spawn` and answers with `attachment: { handle, id }` instead of `spawned`, so it never enters the normal living spawn/seat reply queue. */ spawnAttachment: AttachmentSpawn
   /** Someone's body to make (#264, person.ts): where its low corner is, its size, its motor's numbers. The answer says its id. */ figure: { low: Vec; size: Vec; motor: Float32Array }
   /** The Cleave (#226, cleave.ts): everything the flat sheet through `eye` crosses comes apart along it. The sheet faces `normal` (up, so that what is above it is what slides); the stroke is the wedge from the eye that starts along `e1` and turns `theta` radians towards `e2`, and what it was drawn across within `reach` cells is cut through whole (bodies.rs `cleave_targets`); what is above goes the way of `slide`. Answered as a blast is (`released`), with nothing if this core cannot cleave. */ cleave: { eye: Vec; normal: Vec; e1: Vec; e2: Vec; theta: number; reach: number; slide: Vec }

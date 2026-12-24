@@ -45,6 +45,17 @@ export interface MassSpec {
   /** Intact principal moments of inertia `[ix, iy, iz]` in kg·m² (`<= 0` leaves that axis cell-computed). */
   moments?: [number, number, number]
 }
+/** What a motor boat is made to do (#2542, core bodies/living/boat.rs). What is left out is a stock 6 m runabout's. */
+export interface BoatTune {
+  /** How deep its bottom lies at rest (cells). */
+  draught?: number
+  /** What its propeller gathers at full throttle (cells/s²). */
+  thrust?: number
+  /** About how fast it goes at full throttle, on the plane (cells/s). */
+  top?: number
+  /** How far its leg turns at full rudder (radians). */
+  rudder?: number
+}
 export interface Motor { front: number; grip: number; power: number; top: number; steer: number; hover: number; lift: number; upright: number; turns: number; jump: number; tough: number; feet: Foot[]; /** Optional explicit handling traits (`0..1`), decoupled from `top` and wheelbase (#307). */ sport?: number; heavy?: number; /** Optional intact mass / ballast spec wired to `living_mass` (#1497). */ mass?: MassSpec; wheels?: WheelLook }
 /**
  * How a thing's drawn wheels look (page/wheels.ts), where its own were carved out of its look to turn: how many spokes,
@@ -86,11 +97,13 @@ const GO: Binding = { keys: ['KeyW', 'KeyS'], shown: 'W S', does: 'forward and b
 const TURN: Binding = { keys: ['KeyD', 'KeyA'], shown: 'A D', does: 'left and right', turn: 1 }
 const DRIFT: Binding = { keys: ['Space'], shown: 'Space', does: 'drift', rise: 1 }
 const RISE: Binding = { keys: ['Space', 'KeyC'], shown: 'Space C', does: 'up and down', rise: 1 }
-export const SCHEMES: Record<'drive' | 'fly' | 'hover' | 'ride', Scheme> = {
+export const SCHEMES: Record<'drive' | 'fly' | 'hover' | 'ride' | 'boat', Scheme> = {
   drive: { name: 'drive', verb: 'drive', lines: [{ ...GO, does: 'drive and reverse' }, { ...TURN, does: 'steer' }, DRIFT, LEAVE] },
   fly: { name: 'fly', verb: 'fly', lines: [GO, { ...TURN, does: 'turn' }, RISE, LEAVE] },
   hover: { name: 'hover', verb: 'ride', lines: [GO, { ...TURN, does: 'turn' }, RISE, { keys: ['KeyQ'], shown: 'Q', does: 'roll over', once: 'roll' }, LEAVE] },
   ride: { name: 'ride', verb: 'ride', lines: [GO, { ...TURN, does: 'turn' }, { keys: ['Space'], shown: 'Space', does: 'jump', once: 'jump' }, LEAVE] },
+  /** A motor boat (#2542): got into directly, from a pier or from the water, as everything but `drive` is. */
+  boat: { name: 'boat', verb: 'drive', lines: [{ ...GO, does: 'throttle and reverse' }, { ...TURN, does: 'rudder' }, LEAVE] },
 }
 const SCHEME_ACTION_MAP: Readonly<Record<string, ActionId>> = {
   KeyW: 'moveForward',

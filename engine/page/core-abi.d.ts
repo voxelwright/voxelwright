@@ -155,6 +155,7 @@ export interface CoreBrowserExports {
   enable_rotorcraft(id: number): number
   drive_rotorcraft(id: number, collective: number, forward: number, lateral: number, yaw: number): number
   rotorcraft_telemetry(id: number): number
+  set_boat(id: number, draught: number, thrust: number, top: number, rudder: number): number
   living_drive_aux(id: number, boost: number, wetness: number, surface_grip: number): number
   living_repair(id: number): number
   living_puncture_tire(id: number, wheel_idx: number): number

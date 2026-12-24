@@ -4,6 +4,7 @@
 // words (told.ts reads them). Everything is done in the order asked.
 import { dropped, ground, holds, levels, owning, near, need, open, setBudgetTier, setTaken, unpin } from './bay.ts'
 import { tellMass, tellMotor } from './living/motor.ts'
+import type { BoatTune } from './living/types.ts'
 import { SLEEPERS_A_LOOK, sleepWatch } from './sleep-watch.ts'
 import { stepBudget } from './step-budget.ts'
 import { readStepWork, spin, type StepLaps, type StepStages } from './step-stats.ts'
@@ -105,6 +106,8 @@ export interface Answer extends DisplayOutcome {
   /** All enabled aircraft on a step. Blade phase is radians, clearance is cells below the skid plane
    * or null when no surface is found within 1024 cells. An empty list clears the last removed aircraft. */
   rotorcraft?: { id: number; rpm: number; phase: number; damaged: boolean; clearance: number | null; grounded: boolean }[]
+  /** Whether the core made or tuned the boat a `setBoat`, or a `spawn` with a `boat`, asked for (#2542). */
+  boat?: { id: number; ok: boolean }
   /** Reply to a non-boardable `spawnAttachment` ask (#2541): never sets `spawned`, so boom/ball attachments never enter the living spawn/seat reply queue. */
   attachment?: { handle: number; id: number }
   /** Reply to `wreckerAssemble` (#2541): `ok` indicates whether the core accepted all three bodies and created both joints. */
@@ -120,7 +123,7 @@ type Core = DisplayCore & CoreSubset<
   | 'bodies_words' | 'bodies_count' | 'bodies_tried' | 'bodies_ignite'
   | 'world_edit' | 'world_forget' | 'bodies_release' | 'bodies_throw'
   | 'bodies_burning' | 'bodies_flowing' | 'living_spawn' | 'living_last'
-  | 'enable_rotorcraft' | 'drive_rotorcraft' | 'rotorcraft_telemetry'
+  | 'enable_rotorcraft' | 'drive_rotorcraft' | 'rotorcraft_telemetry' | 'set_boat'
   | 'living_motor' | 'living_drive' | 'living_repair' | 'living_pilot'
   | 'living_follow' | 'living_end' | 'living_figure' | 'living_walk'
   | 'living_vanish' | 'living_ways' | 'living_kick' | 'living_down'
@@ -178,6 +181,12 @@ function readRotorcraft(core: Core): Answer['rotorcraft'] {
     snapshot.push({ id, rpm: v[0], phase: v[1], damaged: v[2] !== 0, clearance: v[3] < 0 ? null : v[3], grounded: v[4] !== 0 })
   }
   return snapshot
+}
+/** Makes a footless living thing a motor boat, or tunes one (#2542). */
+function setBoat(core: Core, id: number, { draught, thrust, top, rudder }: BoatTune): NonNullable<Answer['boat']> {
+  // To the core NaN is a number left out: one the page worked out wrong is refused here instead.
+  const usable = validU32Id(id) && [draught, thrust, top, rudder].every((v) => v === undefined || Number.isFinite(v))
+  return { id, ok: usable && core.set_boat(id, draught ?? NaN, thrust ?? NaN, top ?? NaN, rudder ?? NaN) === 1 }
 }
 const readWreckerAnchors = (core: Core, handle: number): { handle: number; anchors: readonly [[number, number, number], [number, number, number]] | null } => {
   const rig = wreckers.get(handle)
@@ -666,6 +675,9 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       const { id, collective, forward, lateral, yaw } = ask.driveRotorcraft
       if (validU32Id(id)) core.drive_rotorcraft(id, collective, forward, lateral, yaw)
     }
+    // (sampled first: a boat told anew where nothing moves is something to step)
+    const boatWasIdle = ask.setBoat !== undefined && core.bodies_count() === 0
+    let boat = ask.setBoat && setBoat(core, ask.setBoat.id, ask.setBoat)
     if (ask.pilot) {
       const line = ask.pilot.line
       if (line?.length) wasmView(Float32Array, core.memory, core.edits_room(line.length), line.length).set(line)
@@ -759,7 +771,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       }
     }
     // Sample idle state BEFORE mutating/detaching so the first regionDetach or structuralBrickCheck wakes the page!
-    const rested = wreckerWasIdle || ((ask.edit || ask.retireEdits || ask.regionDetach || ask.structuralBrickCheck) && core.bodies_count() === 0)
+    const rested = wreckerWasIdle || boatWasIdle || ((ask.edit || ask.retireEdits || ask.regionDetach || ask.structuralBrickCheck) && core.bodies_count() === 0)
     let queuedDetach = false
     let regionHandle: number | undefined
     let breakawayId: number | undefined
@@ -802,7 +814,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
         ? collectPagedSbv(core)
         : undefined
       if (busy > 0 || pagedSbv?.rubbleStampWords) {
-        reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: busy || core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...pagedSbv })
+        reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: busy || core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(boat ? { boat } : {}), ...pagedSbv })
       } else {
         const took = spent()
         if (took.ms >= SILENT_SLOW_MS && !(silent && silent.ms >= took.ms)) silent = { ...took, keys: Object.keys(ask).filter((k) => ask[k as keyof Ask] !== undefined && !ASK_HOW.has(k)) }
@@ -835,8 +847,9 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
         const fitted = tellMotor(core, spawned, motor)
         if (fitted && action.value.rotorcraft === true) enableRotorcraft(core, spawned)
         tellMass(core, spawned, mass)
+        if (action.value.boat) boat = fitted ? setBoat(core, spawned, action.value.boat) : { id: spawned, ok: false }
       }
-      reply({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, spawned })
+      reply({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, spawned, ...(boat ? { boat } : {}) })
       return
     }
     if (action.kind === 'spawnAttachment') {
@@ -978,7 +991,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       const work = counted && core.bodies_step_stats ? readStepWork(core.memory, core.bodies_step_stats()) : undefined
       stages = { ...laps, ...(work ? { work } : {}), sectorBuilds: ((core.bodies_sector_builds?.() ?? 0) - buildsFrom) >>> 0, grownBytes: core.memory.buffer.byteLength - memoryFrom, ...spin() }
     }
-    reply({ words, ...(ploughed ? { ploughed } : {}), ms, bodies, tried, released, repaired, ...(tires ? { tires } : {}), ...(rotorcraft ? { rotorcraft } : {}), ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, ...(droppedSeconds ? { droppedSeconds } : {}), simDt, steps, drawMoves, poseHorizon } : {}), burning, flowing, wasmBytes, hanging, ...looked, ...(ask.cleave ? { cleft: true as const, cleftCells } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(wreckerAssembled !== undefined ? { wreckerAssembled } : {}), ...(wreckerAnchors !== undefined ? { wreckerAnchors } : {}), ...paged })
+    reply({ words, ...(ploughed ? { ploughed } : {}), ms, bodies, tried, released, repaired, ...(tires ? { tires } : {}), ...(rotorcraft ? { rotorcraft } : {}), ...(boat ? { boat } : {}), ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, ...(droppedSeconds ? { droppedSeconds } : {}), simDt, steps, drawMoves, poseHorizon } : {}), burning, flowing, wasmBytes, hanging, ...looked, ...(ask.cleave ? { cleft: true as const, cleftCells } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(wreckerAssembled !== undefined ? { wreckerAssembled } : {}), ...(wreckerAnchors !== undefined ? { wreckerAnchors } : {}), ...paged })
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined
