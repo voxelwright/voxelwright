@@ -760,7 +760,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     Object.defineProperty(engineObj, 'engineSound', {
       configurable: true,
       enumerable: true,
-      get: () => getSoundVoice()?.ai?.simEngine ?? null,
+      get: () => getSoundVoice()?.ai?.liveEngine ?? null,
     })
 
     // The landing's easter eggs (#450, eggs.ts): on the city's windows, its sky and the banner its plane tows

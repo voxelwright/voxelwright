@@ -7,7 +7,7 @@
 // In Node, for each engine: its sound is on the harmonics of its own cycle at the revs asked for; its idle has the
 // body a real idle has and no hiss; a pop is heard; it is silent, and costs nothing, when told to be; and a block
 // takes well under its 2.7 ms. In Chrome: the car named gets its live engine, at the pitch the game asks for; a gear
-// change is its own; leaving the car silences it; and where the wasm will not load, the rendered loops play instead.
+// change is its own; leaving the car silences it; and where the wasm will not load, the shared engine beds play instead.
 // `--wav` writes a drive of each engine to listen to, peaking at -12 dBFS. The simulation itself (idle, limiter,
 // blow-off, how closely it keeps to the game's revs) is checked by `cargo test` in core/engine-sound.
 
@@ -23,11 +23,11 @@ import { fleetModels } from '../page/valet-models.ts'
 const args = process.argv.slice(2)
 const wavDir = args.includes('--wav') ? args[args.indexOf('--wav') + 1] : null
 const SR = 48000, BLOCK = 128
-/** As engine-loops.mjs: this much more on the cycle's harmonics than between them. */
+/** This much more on the cycle's harmonics than between them. */
 const COMB_DB = 6
 /**
  * An idle's 500 Hz to 2 kHz against the whole, dB. Recordings of real idles outside the car measure -4 to -11
- * (ears/engine-yardstick.py `refs`). Without the engine bay's noise ours was -24: all boom, no engine.
+ * (#715). Without the engine bay's noise ours was -24: all boom, no engine.
  */
 const IDLE_BODY_DB = -20
 /** And its 4 to 8 kHz: the recordings measure -25 to -34. More is hiss. */
@@ -183,12 +183,12 @@ async function inChrome() {
     v.ai.engineCar(car)
     v.set(SET.engineKind, 0); v.set(SET.engineLoad, car ? 1 : 0); v.set(SET.engineRpm, rpm)
     const until = Date.now() + 8000
-    while (car && !v.ai.simEngine.live && Date.now() < until) await new Promise((ok) => setTimeout(ok, 50))
+    while (car && !v.ai.liveEngine.live && Date.now() < until) await new Promise((ok) => setTimeout(ok, 50))
     await new Promise((ok) => setTimeout(ok, 1200))
     parts.length = 0
     await new Promise((ok) => setTimeout(ok, 1000))
     const x = parts.flatMap((p) => Array.from(p.l))
-    return { x, sr: v.context.sampleRate, ...v.ai.simEngine, own: v.ai.engineEvent('shift') }
+    return { x, sr: v.context.sampleRate, ...v.ai.liveEngine, own: v.ai.engineEvent('shift') }
   }, [car, rpm])
   try {
     const page = await open(false)
@@ -206,9 +206,11 @@ async function inChrome() {
     if (out.id !== null || rms(Float32Array.from(out.x)) > 1e-3) fail(`out of the car the engine still sounds (${out.id}, rms ${rms(Float32Array.from(out.x))})`)
 
     const without = await open(true)
-    const loops = await listen(without, 'Richter K3', 0.6)
-    console.log(`  with no wasm: ${loops.id}${loops.live ? '' : ' (not live)'}, ${db(rms(Float32Array.from(loops.x))).toFixed(1)} dB`)
-    if (loops.id !== 'b58' || !loops.live || loops.own) fail(`with no wasm the Richter K3 plays ${loops.id} (live ${loops.live}), want its rendered loops`)
+    const beds = await listen(without, 'Richter K3', 0.6)
+    const level = db(rms(Float32Array.from(beds.x)))
+    console.log(`  with no wasm: the shared beds, ${level.toFixed(1)} dB`)
+    if (beds.id !== null || beds.live || beds.own) fail(`with no wasm the Richter K3 plays ${beds.id} (live ${beds.live}), want the shared engine beds`)
+    if (!(level > -50)) fail(`with no wasm the Richter K3 is silent (${level.toFixed(1)} dB), want the shared engine beds`)
   } finally {
     await browser.close().catch(() => {})
     app.stop()

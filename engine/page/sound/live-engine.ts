@@ -2,9 +2,7 @@
 // in every cylinder and the waves in every pipe in the audio thread (dsp.ts `LiveEngine`, the `village-live-engine`
 // worklet), so revs, lifts, pops and the limiter are the engine's own. This file picks the engine by the car's name,
 // loads the wasm the first time one is wanted, and tells the worklet the revs, the pedal and the level.
-// If the wasm will not run, cars play their rendered loops instead (sim-engine.ts).
-
-import type { SimEngine } from './sim-engine.ts'
+// Until an engine is running, and where the wasm will not run, cars play the shared `engine` beds (ai.ts).
 
 /**
  * The engines, in the order of `ENGINES` in core/engine-sound/src/spec.rs: one for every car in the Valet
@@ -38,13 +36,21 @@ export const liveEngineFor = (name: string): number => {
 export const revsOf = (rpm: number): number => Math.min(1, Math.max(0, (rpm - 0.15) / 0.84))
 /** The game's load (0.1 off the pedal, 0.48 just on it, 1 flat out) as the pedal, 0 to 1. */
 export const pedalOf = (load: number): number => Math.min(1, Math.max(0, (load - 0.12) / 0.88))
-/** Brings full throttle to the level of the rendered loops, which the other beds are mixed against. */
+/** Brings full throttle to the level the other beds are mixed against. */
 const LEVEL = 0.8
 
 /** Something that happens once: a gear going in, or a pop the player also sees as flame. */
 export type EngineEvent = 'shift' | 'pop'
 
-export interface LiveEngineSound extends SimEngine {
+export interface LiveEngineSound {
+  /** The engine being played (or loading), or null. */
+  readonly id: string | null
+  /** True once the chosen engine runs in the audio thread: the shared engine beds should then stay silent. */
+  readonly live: boolean
+  /** Chooses the engine (null stops it). Loading is lazy; `live` turns true when it can sound. */
+  choose(id: string | null): void
+  /** Sets where the engine is: game rpm 0..1 (0 is off), load 0..1, and overall level. */
+  update(rpm: number, load: number, level: number): void
   /** Passes an event to the engine; false when it is not sounding, and the caller plays its own sound. */
   event(kind: EngineEvent): boolean
 }
@@ -102,7 +108,6 @@ export function createLiveEngine(
   return {
     get id() { return id },
     get live() { return live },
-    buffer: null,
     choose(next) {
       if (next === id) return
       const kind = LIVE_ENGINES.findIndex((e) => e.id === next)
