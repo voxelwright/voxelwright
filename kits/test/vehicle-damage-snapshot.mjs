@@ -24,6 +24,7 @@ import { deflateRawSync } from 'node:zlib'
 import { here, serve } from '../../engine/test/kit.mjs'
 import { living } from '../vehicles/living/controller.ts'
 import { car, controlsOf } from '../../engine/page/living.ts'
+import { turned } from '../../engine/page/living/types.ts'
 import { setHuskStreet } from '../../engine/page/husk-car.ts'
 import { SCULPTED_PANE_ID } from '../../engine/page/sculpted-car-decode.ts'
 import { defaultSculptedCarManifest } from '../../engine/page/sculpted-car-manifest.ts'
@@ -41,6 +42,8 @@ import {
   freshDamageSnapshot,
   heroControlsOf,
   huskControlsOf,
+  keepImpact,
+  MAX_DURABLE_IMPACTS,
   packPhysicalDamage,
   panelPartMask,
   unpackPhysicalDamage,
@@ -455,6 +458,15 @@ const waitFor = async (fn, ms = 8000, every = 50) => {
   assert.equal(readyThing.appliedDamageRev, bumpedRev, `client reconciled newer damage rev=${bumpedRev}`)
   assert.equal(client.alive.damage(readyThing).impactCount, beforeRevBump, 'reconcileDamage did not wipe live impacts past 48 cap')
 
+  // What a record keeps for who joins later are the hardest blows, not the first (#2590).
+  {
+    const kept = [], scrape = (k) => ({ at: [k, 0, 0], speed: 26 + (k % 7), push: 500 }), wreck = { at: [40, 4, 9], speed: 260, push: 60000 }
+    for (let k = 0; k < MAX_DURABLE_IMPACTS; k++) assert.ok(keepImpact(kept, scrape(k)))
+    assert.ok(keepImpact(kept, wreck) && kept.length === MAX_DURABLE_IMPACTS && kept.includes(wreck), 'a crash after 48 scrapes is kept')
+    assert.equal(kept.filter((m) => m.speed === 26).length, 6, 'in the place of the mildest')
+    assert.ok(!keepImpact(kept, { at: [0, 0, 0], speed: 20, push: 100 }) && kept.length === MAX_DURABLE_IMPACTS, 'and one milder than all of them is not')
+  }
+
   // Verify CWE-409 streaming inflate bound in mechanicalOwnership: valid payload passes, oversized bomb rejects cleanly.
   const validBits = deflateRawSync(new Uint8Array(2 * 2 * 1)).toString('base64')
   const okMech = await mechanicalOwnership({ encoding: 'deflate-z-bitset', low: [0, 0, 0], size: [2, 2, 8], bits: validBits }, [4, 4, 8])
@@ -649,9 +661,10 @@ try {
   setHuskStreet({ sculptedModels: [SAMPLE_HUSK.id] })
   const observer = await waitFor(() => clientSlow.alive.things.find((t) => t.ref === spawned.ref))
   assert.ok(observer)
+  // Aimed in the car's own space: the street slopes here, and a shot at a fixed height misses the pane.
   const shoot = (dx, dz, normal) => {
-    const { at } = clientA.alive.where(spawned)
-    return clientA.alive.hitGlass(spawned, [at[0] + dx, at[1] + 5, at[2] + dz], normal)
+    const { at, rot } = clientA.alive.where(spawned)
+    return clientA.alive.hitGlass(spawned, turned(rot, [dx, 5, dz]).map((n, i) => n + at[i]), turned(rot, normal))
   }
   const sideBit = 1 << SCULPTED_PANE_ID.DOOR_FL
   assert.equal(shoot(3, -8, [0, 0, -1])?.paneId, SCULPTED_PANE_ID.DOOR_FL)
