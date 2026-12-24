@@ -2,6 +2,7 @@
 // They share the sign pass's depth, previous camera, instance buffer and fade.
 import { SHOP_WINDOWS, STREET_FRONTS, entranceCorridor, footprintsMeet, type Footprint, type StreetFront } from './storefront-layout.ts'
 import { palette } from './palette.ts'
+import { HOUSE_WINDOW, housePanels, isHousePiece } from './house-joinery.ts'
 import { tradeOf } from './cabinet-signs.ts'
 import { hashStr, signFits } from './sign-slots.ts'
 import type { SignSpec } from './storefront-signs.ts'
@@ -81,9 +82,13 @@ export function shopJoinery(
   })
   const windows: number[] = []
   const order: number[] = []
+  let housePieces = 0
   for (let i = 0; i < runs.length; i += RUN_FLOATS) {
-    order.push(i)
-    if (runs[i + RUN.form] === 10 || runs[i + RUN.form] === 11) windows.push(i)
+    const form = runs[i + RUN.form]
+    if (form === 10 || form === 11 || form === HOUSE_WINDOW) windows.push(i)
+    // The fronts that architectural forms draw have pieces of their own, made below (house-joinery.ts).
+    if (isHousePiece(form)) housePieces++
+    else order.push(i)
   }
   const distance = (i: number) => (originX + runs[i] - eyeX) ** 2 + (originZ + runs[i + 2] - eyeZ) ** 2
   order.sort((a, b) => distance(a) - distance(b))
@@ -395,7 +400,7 @@ export function shopJoinery(
     const blocked: [number, number][] = []
     for (let i = 0; i < runs.length; i += RUN_FLOATS) {
       const form = runs[i + RUN.form]
-      if (form !== 10 && form !== 11 && form !== 17) continue
+      if (form !== 10 && form !== 11 && form !== 17 && form !== HOUSE_WINDOW) continue
       if (nx * runs[i + RUN.nx] + nz * runs[i + RUN.nz] < 0.95) continue
       const base = runs[i + RUN.ground]
       if (y + sign.hv[1] < base - 1.5 || y - sign.hv[1] > base + runs[i + RUN.height] + (form === 17 ? 7 : 2)) continue
@@ -427,5 +432,9 @@ export function shopJoinery(
     panels[i] -= originX
     panels[i + 2] -= originZ
   }
-  return { originX, originZ, data: new Float32Array(panels), fascias, runs }
+  if (!housePieces) return { originX, originZ, data: new Float32Array(panels), fascias, runs }
+  // Theirs come after the shops', whose places in the list the fascias remember.
+  const data = new Float32Array(panels.length + housePieces * 20)
+  data.set(panels)
+  return { originX, originZ, data: data.subarray(0, housePanels(runs, data, panels.length)), fascias, runs }
 }

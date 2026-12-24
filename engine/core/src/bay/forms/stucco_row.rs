@@ -171,6 +171,12 @@ impl Glazed {
         }
     }
 
+    /// Where its flat faces stand, for the page.
+    pub(super) fn planes(&self, mu: f32) -> Option<joinery::Projection> {
+        let turn = if self.plan == Plan::Round { self.half * 0.8 / self.windows.max(1) as f32 } else { self.half - self.out };
+        joinery::Projection::new(self.plan, mu, self.half, turn, self.out, self.from)
+    }
+
     /// The span its windows share, either side of its middle.
     fn span(&self) -> f32 {
         match self.plan {
@@ -388,6 +394,15 @@ impl Design {
 }
 
 impl Front for StuccoRow {
+    fn bay(&self, w: &Wall) -> Option<joinery::Projection> {
+        let d = Design::of(w.b, w.along(), w.long());
+        let turret = d.turret(w).filter(|t| d.side.abs() < t.half);
+        match turret {
+            Some(t) => t.planes(d.side),
+            None => d.bay(w).then(|| d.picture(w)).and_then(|p| p.planes(d.pic)),
+        }
+    }
+
     fn opening(&self, w: &Wall) -> Option<Opening> {
         let d = Design::of(w.b, w.along(), w.long());
         let index = d.lot.index * 8;

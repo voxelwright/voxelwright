@@ -110,6 +110,12 @@ impl Bay {
         }
     }
 
+    /// Where its flat faces stand, for the page.
+    pub(in crate::bay) fn planes(&self, mu: f32) -> Option<joinery::Projection> {
+        let turn = if self.plan == Plan::Round { self.half * 0.42 } else { self.face };
+        joinery::Projection::new(self.plan, mu, self.half, turn, self.out, self.from)
+    }
+
     /// The bay's own cells: its foot, belts, posts, panels and windows. `index` tells its windows from their neighbours'.
     pub(in crate::bay) fn at(&self, w: &Wall, mu: f32, index: i32) -> Option<Kind> {
         let reach = self.reach(mu);

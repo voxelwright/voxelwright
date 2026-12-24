@@ -59,6 +59,11 @@ impl Design {
 }
 
 impl Front for MarinaApartments {
+    fn bay(&self, w: &Wall) -> Option<joinery::Projection> {
+        let d = Design::of(w.b, w.along(), w.long());
+        d.glazed(w)?.planes(d.bay)
+    }
+
     fn opening(&self, w: &Wall) -> Option<Opening> {
         let d = Design::of(w.b, w.along(), w.long());
         let index = d.lot.index * 8;

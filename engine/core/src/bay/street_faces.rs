@@ -1,5 +1,6 @@
 //! Nearby joinery is drawn on the actual wall planes. A row of surveyed bays can
 //! have a dozen short returns at the parapet but just one shop at street level.
+use super::forms::joinery::{self, Edge, Place};
 use super::segments::{Family, Use};
 use super::{Building, Pack, STATE, is_style_c, landmark_near, landmark_on_wall, pick};
 use std::cell::RefCell;
@@ -44,6 +45,8 @@ impl StreetFace {
                 (if self.canopy < 0.0 { 4.25 } else { lip },
                  if self.canopy > 0.0 { 4.25 } else { lip }, 0.0, self.height + 2.3)
             }
+            f if f >= joinery::WINDOW as i32 => return self.bounds(x, z, 4.0, (self.ground - 1.0).floor() as i32,
+                (self.ground + if f == joinery::LEVEL as i32 { 1.0 } else { self.height }).floor() as i32),
             _ => (0.0, 0.0, 0.0, self.height),
         };
         let mut face = *self;
@@ -346,7 +349,15 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_street_revision() -> u64 {
     let edits = crate::INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.edit_gen));
-    (u64::from(super::pack_gen()) << 32) | (edits & 0xffff_ffff)
+    let packs = super::pack_gen().wrapping_add(joinery::ready());
+    (u64::from(packs) << 32) | (edits & 0xffff_ffff)
+}
+
+/// Works out the smooth pieces of some more of the walls that the last call of `bay_street_faces_local` had none for, the
+/// nearest first (forms/joinery.rs). `places` is how much to read, some 80 ns each. Returns how many walls are left.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_street_work(places: i32) -> u32 {
+    STATE.with(|s| joinery::work(s.packs.borrow().iter(), s.pack_gen.get(), places))
 }
 
 /// Borrowed through the next call. X/Z are relative to the integer query
@@ -355,6 +366,7 @@ pub extern "C" fn bay_street_revision() -> u64 {
 pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
     RUNS.with_borrow_mut(|out| {
         out.clear();
+        joinery::begin(STATE.with(|s| s.packs.borrow().iter().find(|p| p.holds(x, z)).map_or(0, |p| p.ground(x, z))));
         if is_style_c() {
             STATE.with(|s| {
                 let packs = s.packs.borrow();
@@ -401,6 +413,7 @@ pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
                 }
             });
         }
+        joinery::end(super::pack_gen());
         crate::INSTANCE.with_borrow(|i| {
             if let Some(bodies) = &i.bodies {
                 for row in out.iter_mut() {
@@ -749,11 +762,15 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
         // clear edge around short facets without adding Victorian brackets.
         if form.is_none() && !mid.house.family.bracketed()
             && a[2] & 131 == 131 && long <= 480.0
-            && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
+            && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, &mid, [-nx, -nz], eave), 1).is_some()
         {
             out.push(StreetFace {
                 form: 19.0, ground: (eave - 1) as f32, height: 2.0, ..rail
             });
+        }
+        if let Some(form) = form {
+            let at = Place { side: edge, from: a, along: [dx, dz], out: [nx, nz], long, turn: [mitre(true), mitre(false)] };
+            Edge { pack, b, form, at }.draw(eye, out);
         }
         // The belt wraps the returns even when they are too short for glazing.
         if long < 10.0 || a[2] & 3 != 3 {
@@ -761,7 +778,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
         }
         if form.is_none() && mid.house.family.bracketed()
             && a[2] & 128 != 0 && long <= 480.0
-            && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
+            && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, &mid, [-nx, -nz], eave), 1).is_some()
         {
             out.push(StreetFace {
                 form: 13.0,

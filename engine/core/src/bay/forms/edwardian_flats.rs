@@ -103,6 +103,11 @@ pub(super) fn casing(w: &Wall, o: &WindowBay, key: bool, k: Kind) -> Option<Kind
 }
 
 impl Front for Edwardian {
+    fn bay(&self, w: &Wall) -> Option<joinery::Projection> {
+        let (bay, mu, ..) = Self::bay(self, w, w.lot(76.0))?;
+        bay.planes(mu)
+    }
+
     fn opening(&self, w: &Wall) -> Option<Opening> {
         let lot = w.lot(76.0);
         let near = self.bay(w, lot);

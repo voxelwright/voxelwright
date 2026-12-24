@@ -862,33 +862,50 @@ impl Pack {
         spans
     }
 
+    /// The top of a street wall as surveyed, at the place on it that a probe found, with `inward` a unit step into the
+    /// building. A parapet comes on top of it.
+    pub(super) fn wall_top(&self, bi: usize, probe: &Probe, inward: [f32; 2]) -> Option<i32> {
+        if self.in_skybridge(bi, probe.on[0], probe.on[1], 4.0) { return None; }
+        let near = || self.top((probe.on[0] + inward[0] * 4.0) as i32, (probe.on[1] + inward[1] * 4.0) as i32);
+        if probe.looks & 128 != 0 {
+            Some((probe.looks >> 8) as i16 as i32)
+        } else if probe.looks >> 24 & 2 != 0 {
+            self.eave_near(probe.on, inward).or_else(near)
+        } else {
+            near()
+        }
+    }
+
+    /// Whether a column is road, by the survey's land cover.
+    pub(super) fn carriageway(&self, x: i32, z: i32) -> bool {
+        self.surface_inner(x, z, None).0 & 7 == ROAD
+    }
+
     /// Sample just inside the street edge. Both sector generation and
     /// individual queries use the same wall and stepped-roof decision.
     pub(super) fn projection_roof(&self, bi: usize, probe: &Probe, x: i32, z: i32) -> Option<(i32, bool)> {
-        if self.in_skybridge(bi, probe.on[0], probe.on[1], 4.0) { return None; }
         let far = probe.far.max(0.01);
         let ux = (probe.on[0] - (x as f32 + 0.5)) / far;
         let uz = (probe.on[1] - (z as f32 + 0.5)) / far;
-        let near = || self.top((probe.on[0] + ux * 4.0) as i32, (probe.on[1] + uz * 4.0) as i32);
-        let roof = if probe.looks & 128 != 0 {
-            (probe.looks >> 8) as i16 as i32
-        } else if probe.looks >> 24 & 2 != 0 {
-            self.eave_near(probe.on, [ux, uz]).or_else(near)?
-        } else {
-            near()?
-        };
+        let roof = self.wall_top(bi, probe, [ux, uz])?;
         // A cell projecting past a vertex can catch a sliver of clear roof
         // between steps and leave a detached cap. Project the half-cell onto
         // the wall tangent (-uz, ux). Street rails mitre compatible returns.
         let past_end = probe.house.family != Family::Legacy
             && probe.along.min(probe.long - probe.along) < 0.5 * (ux.abs() + uz.abs());
-        let stepped = past_end || self.stepped_eave(&self.buildings[bi], probe.on, [ux, uz], roof);
+        let stepped = past_end || self.stepped_eave(&self.buildings[bi], probe, [ux, uz], roof);
         Some((roof + forms::parapet_at(&self.buildings[bi], probe), stepped))
     }
 
     // Avoid floating cornices when a gable or upper storey rises behind
     // the street eave. Probe 1.6 m and 3.6 m behind the wall (#60).
-    pub(super) fn stepped_eave(&self, b: &Building, on: [f32; 2], inward: [f32; 2], roof: i32) -> bool {
+    pub(super) fn stepped_eave(&self, b: &Building, probe: &Probe, inward: [f32; 2], roof: i32) -> bool {
+        // What a form lays on a wall hangs from that wall, at the one height surveyed for it. A stair head or a
+        // lift house behind used to strip a front of its cornice and its window casings over its own width (#2580).
+        if probe.looks & 128 != 0 && forms::of(b, probe).is_some() {
+            return false;
+        }
+        let on = probe.on;
         roof - b.base < 44 || [16.0, 36.0].into_iter().any(|d| {
             self.top((on[0] + inward[0] * d) as i32, (on[1] + inward[1] * d) as i32)
                 .is_some_and(|h| h > roof + 8)

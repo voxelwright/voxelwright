@@ -14,6 +14,7 @@ export interface CoreBrowserExports {
   bay_sidewalks(x: number, z: number): number
   // bay/street_faces.rs
   bay_street_revision(): bigint
+  bay_street_work(places: number): number
   bay_street_faces_local(x: number, z: number): number
   bay_street_blade_edited(index: number, pier: number, x: number, z: number): number
   bay_street_face_count(): number

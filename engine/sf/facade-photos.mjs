@@ -33,7 +33,7 @@ try {
   const page = await context.newPage()
   page.on('pageerror', (e) => { failed++; console.log('page error:', e.message.slice(0, 300)) })
   const first = places[0]
-  await page.goto(`${site.url}/sf/index.html?${new URLSearchParams({ at: `${first.at[0]},120,${first.at[1]}`, look: `${first.yaw},0`, first: '0', arrival: '0', intro: '0', hour: String(first.hour ?? opt.hour), rain: '0' })}`)
+  await page.goto(`${site.url}/sf/index.html?${new URLSearchParams({ at: `${first.at[0]},120,${first.at[1]}`, look: `${first.yaw},0`, first: '0', arrival: '0', intro: '0', street: '0', people: '0', hour: String(first.hour ?? opt.hour), rain: '0' })}`)
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || globalThis.engine?.seen?.whole > 0, null, { timeout: 240_000 })
   await page.evaluate(() => globalThis.engine.first?.engage())
   await page.addStyleTag({ content: 'body > *:not(canvas) { visibility: hidden !important }' })

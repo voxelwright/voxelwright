@@ -17,6 +17,7 @@ use super::*;
 
 #[allow(dead_code, reason = "shared pieces that the forms still to be drawn use")]
 pub(super) mod parts;
+pub(super) mod joinery;
 mod italianate;
 mod stick;
 mod queen_anne;
@@ -167,6 +168,11 @@ pub(super) trait Front: Sync {
     /// middle, with a mullion for about every 1.1 m of width.
     fn bar(&self, _w: &Wall, o: &WindowBay) -> bool {
         parts::sash(o)
+    }
+
+    /// The bay whose width this place is in, if this wall has bays. `joinery.rs` draws them close by as flat faces.
+    fn bay(&self, _w: &Wall) -> Option<joinery::Projection> {
+        None
     }
 
     /// How many cells under the roof line the cornice and its frieze take. The storeys share the rest.

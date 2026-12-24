@@ -104,6 +104,11 @@ impl QueenAnne {
 }
 
 impl Front for QueenAnne {
+    fn bay(&self, w: &Wall) -> Option<joinery::Projection> {
+        let (bay, mu) = Self::bay(w, w.lot(76.0))?;
+        bay.planes(mu)
+    }
+
     fn opening(&self, w: &Wall) -> Option<Opening> {
         let lot = w.lot(76.0);
         let bay = Self::bay(w, lot);

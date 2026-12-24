@@ -8,6 +8,7 @@ import type { Target } from '../../../engine/probe/gpu.ts'
 import { DEVICE } from '../../../engine/page/bay.ts'
 import { STYLE_C } from '../../../engine/page/style.ts'
 import { roomOf, shopJoinery } from '../../../engine/page/shop-joinery.ts'
+import { workOnHouses } from '../../../engine/page/house-joinery.ts'
 import type { Marcher, OverlayTemporal, View } from '../../../engine/page/march.ts'
 import { NAMED } from '../../../engine/page/moves.ts'
 import { neighborhoodPropKit, SITTER_OUT, type PropAsset, type PropKit, type PropSolid } from '../../../engine/page/neighborhood-props.ts'
@@ -1780,6 +1781,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const x = heldAt?.x ?? view.eye[0] / M, z = heldAt?.z ?? view.eye[2] / M
       refreshAround(x, z)
       if (frontsDue.length) setOutDue()
+      workOnHouses(o.land)
       if (breakage) {
         // By the world's clock, which stands still in a menu and runs slow in slow motion.
         const now = o.clock(), dt = Math.max(0, Math.min(0.1, now - (steppedAt ?? now)))

@@ -1,7 +1,12 @@
 // Close detail along the real wall and the angled cheeks of projecting bays.
 // The march supplies the wall's sun visibility and draws the voxel backing.
+import { HOUSE_WINDOW } from './house-joinery.ts'
+import { HOUSE_TRIM } from './house-trim.ts'
+
 export const STREET_TRIM = /* wgsl */ `
+${HOUSE_TRIM}
 fn streetTrim(i: Out, mat: f32, sun: vec3f, sky: vec3f) -> vec3f {
+  if (mat >= ${HOUSE_WINDOW}.0) { return houseTrim(i, mat, sun, sky); }
   let uv = i.uv;
   let w = i.uvRect.x;
   let seed = i.uvRect.y;

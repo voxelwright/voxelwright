@@ -45,7 +45,7 @@ export type Core = DisplayCore & CoreSubset<
   | 'merge_rows' | 'merged_words' | 'fine_cells' | 'fine_refused' | 'make_sector',
   | 'paged_room' | 'paged_confirm' | 'paged_predict_blast' | 'paged_predict_ack' | 'paged_predict_rollback'
   | 'world_trim_edited' | 'bay_street_faces_local' | 'bay_street_face_count'
-  | 'bay_street_blade_edited' | 'bay_street_revision' | 'bay_road_epoch'
+  | 'bay_street_blade_edited' | 'bay_street_revision' | 'bay_street_work' | 'bay_road_epoch'
   | 'bay_wall_field' | 'bay_wall_field_words' | 'bay_road_field' | 'bay_road_field_words'
   | 'bay_upper_window_at' | 'bay_upper_window_ptr'
   | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_road_finish' | 'bay_marks_room'

@@ -97,6 +97,11 @@ impl ApartmentHouse {
 }
 
 impl Front for ApartmentHouse {
+    fn bay(&self, w: &Wall) -> Option<joinery::Projection> {
+        let c = Self::column(w)?;
+        Self::bay(w, c)?.planes(c.mu)
+    }
+
     fn opening(&self, w: &Wall) -> Option<Opening> {
         let c = Self::column(w)?;
         let index = c.i * 4;

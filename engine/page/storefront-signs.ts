@@ -7,6 +7,7 @@
 import { WALLS_ON } from './wall-surface.ts'
 import { STYLE_C } from './style.ts'
 import { MAX_PANELS, type StreetPanels } from './shop-joinery.ts'
+import { MAX_HOUSE_PANELS } from './house-joinery.ts'
 import { SHOP_SHADING } from './shop-shading.ts'
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
@@ -467,7 +468,7 @@ export async function createStorefrontSigns(
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
   const uniforms = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   // A cabinet is drawn as several sides where another sign is one.
-  const capacity = maxSigns * CABINET_PARTS + (STYLE_C ? MAX_PANELS : 0)
+  const capacity = maxSigns * CABINET_PARTS + (STYLE_C ? MAX_PANELS + MAX_HOUSE_PANELS : 0)
   const instances = device.createBuffer({
     size: capacity * FLOATS_PER_INST * 4,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
