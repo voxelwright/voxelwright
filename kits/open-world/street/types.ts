@@ -178,6 +178,32 @@ export const HOLD_SEEN = 4000
 export const LINE_LAYER = 120
 export const TRAFFIC_DRAWN = DEVICE === 'phone' ? 1500 : DRAWN
 export const TRAFFIC_RETIRE = DEVICE === 'phone' ? 1750 : DRIVEN * 1.25
+/** Cells of one lane to each car on the player's street at the busiest hour: 32 m, room to steer through. */
+export const AHEAD_APART = 320
+/** The share of that by the road's class: service, residential, tertiary, secondary, primary, motorway. */
+export const AHEAD_SHARE = [0.25, 0.6, 1, 1, 1, 0.5] as const
+/** The least between two cars put on that street, along it: in one lane, and in lanes side by side (so two never make a wall). */
+export const AHEAD_LANE_GAP = 240
+export const AHEAD_SIDE_GAP = 110
+/** The most cars it is kept at each way, whatever its lanes: they come out of the same count as the rest. */
+export const AHEAD_MOST = 8
+/** A car may join it in plain sight only from where cars are not drawn yet (`CAR_DRAWN`), and short of where they are let go. */
+export const AHEAD_FROM = CAR_DRAWN + 100
+export const AHEAD_TO = TRAFFIC_RETIRE - 100
+/** Behind the player, out of view, those that will pass them join between these. */
+export const BEHIND_FROM = 800
+export const BEHIND_TO = 1500
+/** A player this fast (cells/s) is not caught up with from behind: who drives their way then joins ahead too. */
+export const AHEAD_FAST = 60
+/** The first cars leave this much of the street before the player clear, for a car to be taken out into it. */
+export const AHEAD_CLEAR = 300
+/** A street where this many cars stand (for longer than `AHEAD_QUEUE_S`) is sent no more until they are through. */
+export const AHEAD_QUEUE = 3
+export const AHEAD_QUEUE_S = 5
+/** How long the first cars wait for the map's squares about the player (ms): past it they come with what is there. */
+export const FILL_WAIT_MS = 4000
+/** An eye this far over the player's feet is still coming down to them: where it looks says nothing of their street. */
+export const LANDING_OVER = 100
 export const CYCLE = 60
 export const GREEN = 26
 export const AMBER = 3
