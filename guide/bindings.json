@@ -691,6 +691,7 @@
     "engine/bay/earth.py": "lines:^def metre_ground|^north = a [*]|^south = c [*]|^return [(]north",
     "engine/bay/tiles.py": "lines:^level [0-9]|^x, z, size = p\\['interior'\\]|^np.copyto\\(|^def rise\\(|^return earth\\.metre_ground|^top\\[2\\*j\\+v|^trunks.add\\(\\(sx, sz",
     "engine/bay/ground_stage.py": "lines:^def |add_argument\\(|sf-street-widths",
+    "engine/bay/house_census.py": "lines:^def census|^SPLITS|^HELD_OUT|^DEFAULTS|^    \"(radius_m|pass_gap_s|per_neighbourhood|holdout_margin_m)|add_argument\\(",
     "engine/bay/street_surface.py": "lines:^[A-Z][A-Z, ]+ = |^class |^def |^    def ",
     "engine/bay/street_width.py": "lines:^[A-Z]+ = |^def |raw/city",
     "engine/sf/release.py": "lines:cli.add_argument|from panel_gate import check|panel-floors.json",
