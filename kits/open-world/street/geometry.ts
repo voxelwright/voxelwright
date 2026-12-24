@@ -211,6 +211,10 @@ export function stepDeepensOverlap(
   return gapNext < gapPrev - 1e-4
 }
 
+/** From this fast on (cells/s) somebody who comes across is reckoned with ahead, over this many seconds, with this much room to either
+ * side (cells). A car that starts over a crossing gathers speed up to `CROSS_PACE`. `TURN_WIDE`: how wide the street is that one turns
+ * across, at `TURN_PACE`. */
+const CROSS_FAST = 60, CROSS_LOOK = 4, CROSS_ROOM = 8, CROSS_PACE = 70, TURN_WIDE = 60, TURN_PACE = 40
 /**
  * Bumper-to-obstacle following/crossing gap (cells) for a traffic vehicle relative to one obstacle,
  * or `Infinity` when clear.
@@ -240,6 +244,50 @@ export function trafficObstacleGap(
   const g = ahead - c.halfL - (Math.abs(dot) * ob.long + Math.abs(ob.hx * c.hz - ob.hz * c.hx) * ob.wide)
   if (Math.abs(dot) < 0.35 && ob.id !== undefined && c.v < 2 && ob.v < 2 && c.id < ob.id && g > -2) return Infinity
   return g
+}
+
+/** Seconds a car takes over `far` cells from `v` on, when it gathers speed up to `pace`. */
+function timeOver(far: number, v: number, gather: number, pace = CROSS_PACE): number {
+  const top = Math.max(v, pace), upTo = (top - v) / gather, driven = ((top + v) / 2) * upTo
+  return far <= driven ? (Math.sqrt(v * v + 2 * gather * far) - v) / gather : upTo + (far - driven) / top
+}
+
+/** Whether `ob` comes down the street so fast that a car which turns across it, `left` cells before the middle of the crossing, would
+ * still be in its lane. */
+export function comesAgainst(
+  c: { x: number; y?: number; z: number; hx: number; hz: number; halfL: number; v: number },
+  ob: { x: number; y?: number; z: number; hx: number; hz: number; long: number; v: number },
+  left: number, gather: number,
+): boolean {
+  if (ob.v < CROSS_FAST || (c.y !== undefined && ob.y !== undefined && Math.abs(c.y - ob.y) > 25)) return false
+  if (c.hx * ob.hx + c.hz * ob.hz > -0.8) return false
+  const dx = ob.x - c.x, dz = ob.z - c.z, off = dx * c.hx + dz * c.hz - left
+  if (Math.abs(dx * c.hz - dz * c.hx) > TURN_WIDE || off + ob.long < -TURN_WIDE) return false
+  const comes = (off - ob.long - TURN_WIDE / 2) / ob.v
+  return comes < CROSS_LOOK && comes < timeOver(left + TURN_WIDE / 2 + c.halfL, c.v, gather, TURN_PACE) + 0.5
+}
+
+/**
+ * How far a car that comes to another's way has to stop short of it (cells from its bumper), or `Infinity` where it may go: `ob` comes
+ * fast across, and both would be there at once. Nobody waits for one who is `CROSS_LOOK` s off or more, who will be past by then, whom
+ * it will be past itself, or for whom it could only stop in the way.
+ */
+export function crossingGap(
+  c: { x: number; y?: number; z: number; hx: number; hz: number; halfL: number; halfW: number; v: number },
+  ob: { x: number; y?: number; z: number; hx: number; hz: number; long: number; wide: number; v: number },
+  brake: number, gather: number,
+): number {
+  if (ob.v < CROSS_FAST || (c.y !== undefined && ob.y !== undefined && Math.abs(c.y - ob.y) > 25)) return Infinity
+  const dot = c.hx * ob.hx + c.hz * ob.hz, sin = c.hx * ob.hz - c.hz * ob.hx
+  if (dot > 0.75 || dot < -0.5) return Infinity
+  // Where the two ways cross: `mine` cells before the car, `theirs` before the other.
+  const dx = ob.x - c.x, dz = ob.z - c.z, mine = (dx * ob.hz - dz * ob.hx) / sin, theirs = (dx * c.hz - dz * c.hx) / sin
+  const across = Math.abs(sin), lean = Math.abs(dot)
+  const myHalf = (ob.wide + CROSS_ROOM + c.halfW * lean) / across + c.halfL, theirHalf = (c.halfW + CROSS_ROOM + ob.wide * lean) / across + ob.long
+  // (Who has crept up closer than the room it likes to leave still waits, as long as it is not in the way yet.)
+  const near = mine - myHalf, bare = near + (CROSS_ROOM - 2) / across, comes = (theirs - theirHalf) / ob.v, gone = (theirs + theirHalf) / ob.v
+  if (bare <= 0 || gone <= 0 || comes > CROSS_LOOK || (c.v * c.v) / (2 * brake) > bare) return Infinity
+  return timeOver(mine + myHalf, c.v, gather) + 0.5 < comes || timeOver(bare, c.v, gather) > gone + 0.3 ? Infinity : Math.max(near, 0.5)
 }
 
 /**

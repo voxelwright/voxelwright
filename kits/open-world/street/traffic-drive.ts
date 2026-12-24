@@ -47,6 +47,8 @@ import {
 import {
   along,
   boxGap,
+  comesAgainst,
+  crossingGap,
   offLine,
   stepDeepensOverlap,
   trafficObstacleGap,
@@ -617,13 +619,17 @@ export function createTrafficDrive(tc: TrafficShared) {
       pushLiveEntry(c.x, c.y, c.z, c.heading, ch, sh, hl, hw, c.v, c)
     }
     tc.aliveBoxes.length = 0
+    const fast: TrafficObstacle[] = []
     for (const th of tc.o.alive.things) {
       const w = tc.o.alive.where(th)
       if (w) {
         const hl = Math.max(th.size[0], th.size[2]) / 2, hw = Math.min(th.size[0], th.size[2]) / 2
         const v = th.state ? Math.abs(th.state.speed ?? 0) : 0
         const hdg = Math.atan2(w.front[2], w.front[0])
-        pushObstacle({ x: w.at[0], y: w.at[1], z: w.at[2], long: hl, wide: hw, v, hx: w.front[0], hz: w.front[2], alive: true, stalled: v < 2.5 })
+        const ob: TrafficObstacle = { x: w.at[0], y: w.at[1], z: w.at[2], long: hl, wide: hw, v, hx: w.front[0], hz: w.front[2], alive: true, stalled: v < 2.5 }
+        pushObstacle(ob)
+        const flat = Math.hypot(ob.hx, ob.hz)
+        if (v > 0 && flat > 0.5) { const way = (th.state?.speed ?? 0) < 0 ? -1 / flat : 1 / flat; fast.push({ ...ob, hx: ob.hx * way, hz: ob.hz * way }) }
         tc.pushAiObstacle({ x: w.at[0], y: w.at[1], z: w.at[2], halfL: hl, halfW: hw, v, hx: w.front[0], hz: w.front[2], stalled: v < 2.5 })
         tc.aliveBoxes.push({ x: w.at[0], y: w.at[1], z: w.at[2], heading: hdg, halfL: hl, halfW: hw })
         pushLiveEntry(w.at[0], w.at[1], w.at[2], hdg, w.front[0], w.front[2], hl, hw, v)
@@ -885,6 +891,13 @@ export function createTrafficDrive(tc: TrafficShared) {
           }
         }
       }
+      // Somebody who comes fast across its way, or down the street it turns across: it waits for them, if it can still stop.
+      if (fast.length && !isEmergencyActive) for (const ob of fast) {
+        if (Math.abs(ob.x - c.x) > 1500 || Math.abs(ob.z - c.z) > 1500) continue
+        const g = crossingGap(tc.meCarScratch, ob, BRAKE * 2, GATHER)
+        if (g < gap) line(left - g, 'fast car')
+        else if (across && left > turnAt - 5.5 && (c.v * c.v) / (BRAKE * 4) <= Math.max(left - turnAt, 1) && comesAgainst(tc.meCarScratch, ob, left, GATHER)) line(turnAt, 'fast car')
+      }
       if (c.route && !(tc.racing?.line && tc.raceWay(r) === 1)) {
         const R = c.route
         for (const [ri, at] of R.piece.stops) {
@@ -1103,7 +1116,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       const prevStuck = c.stuck ?? 0
       const leadYielding = !!(leadCar && (isQueued(leadCar.lifecycle) || vehicleRtStuckOf(leadCar.lifecycle) || leadCar.wait === 'person' || leadCar.wait === 'blast'))
       c.waitsOn = why === 'car' ? leadCar : why ? undefined : c.sweptCar
-      const queued = held || backs || givesWay || why === 'bus stop' || why === 'lights' || why === 'stop sign' || why === 'oncoming' || why === 'its turn' || (why === 'car' && leadYielding)
+      const queued = held || backs || givesWay || why === 'bus stop' || why === 'lights' || why === 'stop sign' || why === 'oncoming' || why === 'its turn' || why === 'fast car' || (why === 'car' && leadYielding)
       tc.setDrivingFlags(c, c.v < 2 && queued)
       c.held = held && c.v < 2 ? (c.held ?? 0) + dt : 0
       const movingLat = Math.abs(c.laneShiftVel ?? 0) > 1.0 || Math.abs(c.overtakeShiftVel ?? 0) > 1.0

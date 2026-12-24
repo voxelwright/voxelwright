@@ -436,6 +436,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         return room && commitCells({ ...room, walkInShell: true })
       },
       shellRetained: laidStill,
+      cut: layCells,
       onPlacement: deps.onStorefrontPlacement,
       blueprintFor: storefrontBlueprint,
       onSfx: (k) => { void import('../../../../../engine/page/delivery-sound.ts').then((m) => m.playDeliverySfx(deps.getEars()?.voice, k)) },
