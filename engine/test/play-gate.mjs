@@ -337,7 +337,7 @@ async function main() {
   if (route && stand) { console.error('--route is a drive: it cannot be a --stand or --destruction run'); process.exit(1) }
 
   const owner = profileName === 'owner'
-  if (owner && screen165Missing()) { console.error(`VOID: --profile owner judges play on a 165 Hz display, and ${screen165Missing()}. Nothing was judged.`); process.exit(2) }
+  if (owner && screen165Missing()) { console.error(`VOID: --profile owner judges play on a 165 Hz display: ${screen165Missing()}. Nothing was judged.`); process.exit(2) }
 
   const url = arg('url', '')
   let site

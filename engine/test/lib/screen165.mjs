@@ -14,7 +14,6 @@ import { fileURLToPath } from 'node:url'
 export const SCREEN = Object.freeze({ width: 3384, height: 1289, hz: 164.9, periodMs: 6.064281 })
 
 const found = (name) => (process.env.PATH ?? '').split(':').map((d) => join(d, name)).find((p) => existsSync(p)) ?? null
-const sockets = () => readdirSync(process.env.XDG_RUNTIME_DIR).filter((n) => /^wayland-\d+$/.test(n))
 
 /** The GPU to draw on: the NVIDIA card's render node where there is one, else the first. */
 function renderNode() {
@@ -29,7 +28,7 @@ function renderNode() {
 export function screen165Missing() {
   if (process.platform !== 'linux') return `a private 165 Hz display needs Linux (this is ${process.platform})`
   if (!process.env.XDG_RUNTIME_DIR) return 'XDG_RUNTIME_DIR is not set, so a private display has nowhere to put its socket'
-  for (const name of ['sway', 'gcc', 'setpriv', 'env']) if (!found(name)) return `\`${name}\` is not installed, and the private 165 Hz display needs it`
+  for (const name of ['sway', 'gcc', 'setpriv', 'env']) if (!found(name)) return `\`${name}\` is not installed`
   if (!renderNode()) return 'no GPU render node under /dev/dri'
   return null
 }
@@ -77,7 +76,6 @@ export async function startScreen165() {
       // sway says its own socket's name itself, so no other compositor that starts meanwhile is mistaken for it.
       `exec printf %s "$WAYLAND_DISPLAY" > ${said}`, '',
     ].join('\n'))
-    const before = new Set(sockets())
     const node = renderNode()
     const env = { ...process.env, DISPLAY: '', WAYLAND_DISPLAY: '', SWAYSOCK: join(dir, 'ipc'), HYPRLAND_INSTANCE_SIGNATURE: '' }
     const out = openSync(log, 'w')
@@ -91,7 +89,8 @@ export async function startScreen165() {
       await new Promise((r) => setTimeout(r, 200))
       if (existsSync(said)) socket = readFileSync(said, 'utf8').trim()
     }
-    if (!socket || before.has(socket)) throw new Error(`the private display did not start (socket "${socket}"): ${readFileSync(log, 'utf8').split('\n').slice(-6).join(' | ')}`)
+    // Never the desktop someone is working on.
+    if (!socket || socket === 'wayland-1' || socket === process.env.WAYLAND_DISPLAY) throw new Error(`the private display did not start (socket "${socket}"): ${readFileSync(log, 'utf8').split('\n').slice(-6).join(' | ')}`)
     return {
       socket, stop,
       env: { ...env, WAYLAND_DISPLAY: socket, XDG_SESSION_TYPE: 'wayland' },
