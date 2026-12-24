@@ -522,6 +522,18 @@ What keeps a street from looking like a model of one, and which file owns each p
 
 `test/day-street.mjs` reads real frames of Mission St at 12:30, 15:00 and 17:24, and needs a built city (`--dist`).
 
+### Street-tree tiles
+
+`StreetTrees` in `engine/page/street-trees.ts` prepares surveyed trees for a future mesh pass (#2647). The picture still uses voxel trees. Call `update(x, z)` in world cells and `request(worker, receive)` on an idle sector maker. Each request has its own reply port. The maker in `engine/page/worker.ts` loads the survey and transfers a tight copy of the 12-word records from `bay_trees`. An empty reply completes the tile. Missing surveys retry and an older core without the exports keeps the voxel fallback.
+
+The page queries 500-cell tiles nearest first and admits whole trees by their first record. Desktop reaches 260 m with at most 1,280 trees and 8,192 drawn parts. Phone reaches 120 m with at most 320 trees and 1,536 parts. Tiles straddling the boundary can bring the resident record and tree counts to twice those limits. Eviction drops their edits and hidden flags. Replay the authoritative erased leaf cells and felled IDs after accepting a tile.
+
+- `pack()` returns the upload revision. Upload the first `count * 48` bytes of the shared float and unsigned integer views. The three four-word groups contain position relative to `anchorX` and `anchorZ` plus yaw in turns, extents plus a live clump mask, then tree ID, metadata, seed and material kinds. Stem Z extent is lean. Mesh groups give the first instance and count.
+- After upload call `markUploaded(revision)`. For the veil use only records with nonnegative slots in `readyTiles`. Their original words retain the signed vertical bounds. Changes invalidate readiness and stale uploads cannot restore it.
+- `editLeaf(x, y, z)` samples the centre cell and six face neighbours of each labelled clump in the near mesh from `engine/page/street-tree-mesh.ts`. Four erased cells clear its bit. Pass `false` as the fourth argument to restore a cell. `hideTree(id)` and `restoreTree(id)` affect all parts of one resident tree.
+
+`engine/test/street-trees.mjs` (`npm --prefix engine run check -- --only street-trees`) covers the worker transfer, precision, tier limits, damage replay and 2 km out-and-back check.
+
 ## Where a moving thing is drawn
 
 The mover (`engine/page/mover.ts`) is asked once a frame to move bodies on by the time the last frame took, and its answer is what the next frame draws. A body is therefore drawn where it was a frame ago. With every frame on time nobody can tell. A frame that comes late shows the body at half speed and then double speed, and an answer that arrives after the next frame has begun shows it standing still for a frame and then jumping: 0.9 m at 200 km/h, and the eye that rides a car jumps with it. In San Francisco the mover's steps are slower than in the town, so driving fast there showed the car standing or jumping in 2 to 5% of frames (#73).
