@@ -299,6 +299,18 @@ A core takes the section whole or not at all. A building whose bounds are not li
 
 To add or change a building type, edit its file in `engine/core/src/bay/forms/`. `node engine/sf/facade-bench.mjs --form Italianate` draws a street of it on the processor in a few seconds, and with `--dist` and `--at` it draws a real street. `node engine/test/facade-forms.mjs` holds every form to the same rules, on the flat and on a hill: a shop's front keeps its shape, nothing floats or hangs low over the pavement, every storey has windows, and what is drawn is what is solid.
 
+#### Whole buildings
+
+`HSE1` comes after `ARC1` and lists the buildings that are made whole, with rooms, stairs, a back and a roof (#2580). A record is 112 bytes: which outline it stands in for, its lot, its style and trade, a seed, and how the pavement climbs along each side. `engine/core/src/houses/record.rs` has the layout. The records are written by hand in `engine/sf/architecture/whole.json`, and `node engine/sf/houses.mjs measure <built city>` fills in the pavement heights.
+
+The style is a set of rules, so two lots of one style get two buildings that are plainly by the same builder. The core makes a building when it reads the rules pack, in about a millisecond, and holds 100 to 260 KB for it. Its rooms are open in the two finest cell sizes and solid from there on. A test holds each 6.4 m sector to 16,384 cells drawn in quarters.
+
+- **It breaks like the rest of the city.** Blasts, bullets and cars take cells out of it and the damage stays. Whether a car gets in depends on its speed and weight, the opening, and how high the floor is over the pavement.
+- **Trim goes with its wall.** A moulding or a sash is thinner than a cell, so nothing that breaks a wall hits it. Quarter cells more than two cells from a cell that is still there are dropped once a sector has been edited (`Scratch::drop_thin`).
+- **Awnings and names are meshes.** The building hangs `Fitting` records on its walls and keeps a level soffit inside each awning. An awning falls when half of the rail behind it is gone.
+
+`cargo run --release --example house` in `engine/core/` draws a building on the processor from a records file. `node engine/sf/facade-photos.mjs --dist <built city> --places <file> --query "<page options>"` photographs one in the game.
+
 ### Local frontage trial
 
 A private level-0 tile can opt into the experiment by appending `SFF1` after any fixtures and paint. The cook copies this tail to the end of `BAYC` and fits it again on load. Cleared lots keep their edge numbers but receive no shop or entrance. Omitting the trailer keeps the published layout and the existing generator. Never repin a published release for this comparison.
