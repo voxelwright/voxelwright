@@ -157,7 +157,7 @@ impl Front for Stick {
         let rise = -1 - down;
         if rise > 0 {
             let g = Self::gable(w.b, lot, mu);
-            if rise > g || bay.is_none() {
+            if rise > g {
                 return None;
             }
             let front = bay.map_or(0.0, |(b, _)| b.out);
