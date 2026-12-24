@@ -45,6 +45,7 @@ import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, reviewedLots, rulesFile } from './place-rules.mjs'
+import { encodeHouses, readHouses } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
@@ -495,7 +496,10 @@ for (const { entry, bytes } of own) writeFileSync(join(out, 'bay', entry.file), 
 realm.bay.far = own.map((o) => o.entry)
 const tunnelsPack = tunnelsBin()
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
-const rulesPack = placeRulesBin(manifest.levels[0].tiles)
+// `--houses <records>` stands buildings made whole from rules (#2580) in the places of outlines, for a trial: they ride behind
+// the rules, so every core of a page and its server has the same. No release has any yet.
+const housesAt = process.argv.indexOf('--houses')
+const rulesPack = Buffer.concat([placeRulesBin(manifest.levels[0].tiles), housesAt < 0 ? Buffer.alloc(0) : encodeHouses(readHouses(process.argv[housesAt + 1]))])
 // Keep the original length for older cores. The new shell and server
 // request an immutable pack, even on a previously visited deployment.
 pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')

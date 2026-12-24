@@ -992,6 +992,7 @@ impl Bodies {
         self.wake_in_cells(low, top, 2);
         let first = self.next;
         let mut region = self.ground.region(low, size);
+        region.sectors(|x, y, z, region| region.leave_fittings([x, y, z]));
         let (pieces, dust) = support::release(&mut region, None);
         if self.tier == Tier::Phone {
             crate::support::trim_phone_scratch();

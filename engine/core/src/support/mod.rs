@@ -71,6 +71,30 @@ impl Region {
         (i % self.size[0], i / layer, (i % layer) / self.size[0])
     }
 
+    /// Whether the join by which `h` holds `i` lets go of `load` cells, a join being as many cells as `face`. A building made
+    /// from a plan has rooms, and each cell's weight goes one way only: what comes together at a door's jamb or a bay's foot
+    /// is many times what a loose wall's join carries, though a house stands. Its frame was made for that (`FRAMED`). The
+    /// region's cells are blocks `by` cells wide.
+    #[inline]
+    pub(super) fn tears(&self, i: usize, h: usize, how: u8, load: u32, face: u32, by: usize) -> bool {
+        let under = material(self.cells[h]);
+        let can = if how == RESTS { bears(under) } else { join_carries(material(self.cells[i]), under) };
+        load > can.saturating_mul(face) && (load > can.max(carries(WOOD)).saturating_mul(FRAMED).saturating_mul(face) || !self.framed(i, by))
+    }
+
+    /// Whether `cost` is further from what stands than cell `i` can be held at. In a building made from a plan all is hung
+    /// on its timber or stands on it, and holds as far as that (`FRAME_REACH`): plaster in the middle of a ceiling too.
+    #[inline]
+    pub(super) fn past_reach(&self, i: usize, cost: usize, by: usize) -> bool {
+        cost > spans(material(self.cells[i])) as usize && (cost > FRAME_REACH || !self.framed(i, by))
+    }
+
+    #[cold]
+    fn framed(&self, i: usize, by: usize) -> bool {
+        let (x, _, z) = self.place(i);
+        crate::bay::in_house(self.low[0] + (x * by + by / 2) as i32, self.low[2] + (z * by + by / 2) as i32)
+    }
+
     /// The world as it stands in this box: the city's rules, then the edits, a sector at a time.
     pub fn gather(low: [i32; 3], size: [usize; 3], edits: &[Edit], s: &mut Scratch) -> Self {
         Region::gather_with(low, size, s, |s, sx, sy, sz| fill(s, sx, sy, sz, 0, edits))
@@ -99,6 +123,28 @@ impl Region {
             for sx in low[0].div_euclid(side)..=(high[0] - 1).div_euclid(side) {
                 for sy in low[1].div_euclid(side)..=(high[1] - 1).div_euclid(side) {
                     each(sx, sy, sz, self);
+                }
+            }
+        }
+    }
+
+    /// Leaves out of a sector what a standing awning or fire escape has of cells there: the wall it is screwed to holds it
+    /// (`bodies::fittings`), not the pane it comes to lie against, and it holds up nothing.
+    pub(crate) fn leave_fittings(&mut self, sector: [i32; 3]) {
+        use crate::fittings::{POS_SCALE, Proxy, revision, standing};
+        if revision().is_none() {
+            return;
+        }
+        let lo = sector.map(|v| v * SIDE as i32);
+        let near = |v: i32, i: usize, reach: i32| (lo[i] - reach..lo[i] + SIDE as i32 + reach).contains(&v.div_euclid(POS_SCALE));
+        for f in standing(Some([lo[0], lo[0] + SIDE as i32]), |f| f.proxy != Proxy::None && near(f.pos32[2], 2, f.reach()) && near(f.pos32[1], 1, i32::from(f.size[1]) / 4 + 12)) {
+            for c in f.proxy_cells() {
+                let at = [0, 1, 2].map(|i| c[i] - self.low[i]);
+                if (0..3).all(|i| c[i].div_euclid(SIDE as i32) == sector[i] && at[i] >= 0 && (at[i] as usize) < self.size[i]) {
+                    let i = self.at(at[0] as usize, at[1] as usize, at[2] as usize);
+                    if f.kinds.contains(&self.cells[i]) {
+                        self.cells[i] = 0;
+                    }
                 }
             }
         }
@@ -165,6 +211,12 @@ const HANGS: u8 = 7;
 /// shed load, and asked three times a few window panes fell in an untouched street. So a join that tears lets go
 /// of all it carried, as before; what is built must be built so that its first paths carry it.
 const AGAIN: usize = 0;
+
+/// How many times more a join in a whole building made from a plan (`houses`, #2580) carries and bears than one of its
+/// material anywhere else, or than one of timber if that is weaker: a pane stands in a sash. Of a corner house of three storeys over a shop, untouched, one cell in five was loose without this: any hit let whole storeys go.
+const FRAMED: u32 = 16;
+/// How far sideways its floors and all on them hold, cells: to the middle of a flat, past partitions that stand on a floor.
+const FRAME_REACH: usize = 72;
 
 /// Reusable scratch buffers for support analysis (`loose`, `topple`, `adrift`, `taken_from`) so blasts do not
 /// allocate and page-fault ~80 MB of transient arrays on every detonation (#139).

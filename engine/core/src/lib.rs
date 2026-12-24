@@ -50,6 +50,7 @@ pub mod fire;
 pub mod fittings;
 pub mod fold;
 pub mod hash;
+pub mod houses;
 pub mod joints;
 pub mod kinds;
 pub mod land;
@@ -347,6 +348,7 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
     if defer_bay_fine {
         bay::apply_fine(s, any_edit.then_some(&boundary));
     } else {
+        s.drop_thin();
         s.prune_stale_fine();
     }
     s.release_coarse_scratch();
@@ -676,6 +678,7 @@ fn fill_encoded(
     if defer_bay_fine {
         bay::apply_fine(s, any_edit.then_some(&boundary));
     } else {
+        s.drop_thin();
         s.prune_stale_fine();
     }
     s.release_coarse_scratch();
@@ -1508,7 +1511,7 @@ mod tests {
             tread_grid: None,
             mask_grid: None,
             decks: Vec::new(),
-            shapes: None,
+            shapes: None, house: None,
         };
         assert_eq!(landmarks::load(&pack.encode_lnd1()), 1);
         // Non-positive dimensions or step must return 0 cleanly.

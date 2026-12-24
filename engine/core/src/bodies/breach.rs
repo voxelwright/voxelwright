@@ -35,6 +35,18 @@ fn thin(material: u8) -> Option<Thin> {
     Some(Thin { takes, weighs, deep })
 }
 
+/// The same for a cell of a shop's goods, a room's furniture or a window's joinery (`bay::light_built`): tins on a shelf, a
+/// hollow counter. There is as much of it as there is, and a car goes as far into it as its speed takes it.
+fn light(material: u8) -> Thin {
+    let (takes, weighs) = match material {
+        GLASS | crate::kinds::LAMP | LEAVES => (10.0, 0.1),
+        WOOD => (60.0, 0.3),
+        crate::kinds::STEEL => (60.0, 0.05),
+        _ => (30.0, 0.15),
+    };
+    Thin { takes, weighs, deep: u32::MAX }
+}
+
 /// The same for a boat, which no masonry gives way to, however thin.
 fn thin_to(boat: bool, material: u8) -> Option<Thin> {
     if boat && !matches!(material, WOOD | GLASS) { None } else { thin(material) }
@@ -89,8 +101,8 @@ pub(super) struct Breach {
     car: usize,
     /// Whether that is a boat.
     boat: bool,
-    /// The cells.
-    cells: Vec<([i32; 3], Kind)>,
+    /// The cells, and whether each is light built.
+    cells: Vec<([i32; 3], Kind, bool)>,
     /// What they take (the solver's units) and what they weigh.
     energy: f32,
     weight: f32,
@@ -107,6 +119,7 @@ pub(super) struct Breach {
 impl Breach {
     /// A tree's stem that a car has broken, met at `middle` (`trunk.rs`): it has paid for it.
     pub(super) fn of_a_tree(car: usize, cells: Vec<([i32; 3], Kind)>, middle: V, face: Kind, vel: V) -> Breach {
+        let cells = cells.into_iter().map(|(at, kind)| (at, kind, false)).collect();
         Breach { car, boat: false, cells, energy: 0.0, weight: 0.0, middle, face, vel, tree: true }
     }
 }
@@ -244,13 +257,25 @@ impl Bodies {
         self.ground.stops(c[0], c[1], c[2]) && !rubble(self.ground.kind(c[0], c[1], c[2]))
     }
 
+    /// Whether what stands in a cell is light built, and still what the building has there. No boat is asked.
+    fn light_built(&mut self, boat: bool, c: [i32; 3]) -> bool {
+        !boat && match crate::bay::light_built(c[0], c[1], c[2]) {
+            0 => false,
+            kind => material(kind) == material(self.ground.kind(c[0], c[1], c[2])),
+        }
+    }
+
     /// What stands in this car's way round the cell it met, if all of it is thin and of what breaks. `n`: the way the face
     /// it met looks, level.
     fn breach(&mut self, car: usize, at: [i32; 3], n: V, h: f32) -> Option<Breach> {
         let b = &self.list[car];
         let live = b.live.as_ref()?;
         let boat = live.boat().is_some();
-        thin_to(boat, material(self.ground.kind(at[0], at[1], at[2])))?;
+        if thin_to(boat, material(self.ground.kind(at[0], at[1], at[2]))).is_none() && !self.light_built(boat, at) {
+            return None;
+        }
+        let b = &self.list[car];
+        let live = b.live.as_ref()?;
         // (A boat has no hull of a car's kind: its cells fill their box.)
         let (lo, hi) = if boat { (scale(b.com, -1.0), sub(b.size.map(|v| v as f32), b.com)) } else { live.hull.as_deref()?.bounds() };
         let fast = crate::math::fast_hypot(b.vel[0], b.vel[2]);
@@ -321,19 +346,31 @@ impl Bodies {
                     if y < floor && !held.iter().any(|h| (h[0]..h[1]).contains(&along)) || !self.stands(cell(along)) {
                         continue;
                     }
+                    if self.light_built(boat, cell(along)) {
+                        let c = cell(along);
+                        let kind = self.ground.kind(c[0], c[1], c[2]);
+                        if charged(kind) {
+                            return None;
+                        }
+                        if f < empties {
+                            found.cells.push((c, kind, true));
+                            over.push([along, along + 1]);
+                        }
+                        continue;
+                    }
                     // All of what stands here, one cell behind the other, as far as anything thin goes: it goes whole or not
                     // at all, and which way round it is built is the same.
                     let (mut from, mut to) = (along, along + 1);
-                    while along - from <= FOOT && self.stands(cell(from - 1)) {
+                    while along - from <= FOOT && self.stands(cell(from - 1)) && !self.light_built(boat, cell(from - 1)) {
                         from -= 1;
                     }
-                    while to - along <= FOOT && self.stands(cell(to)) {
+                    while to - along <= FOOT && self.stands(cell(to)) && !self.light_built(boat, cell(to)) {
                         to += 1;
                     }
                     done = to;
                     let (mut most, mut live) = (FOOT, false);
-                    let row: Vec<([i32; 3], Kind)> = (from..to).map(|k| { let c = cell(k); (c, self.ground.kind(c[0], c[1], c[2])) }).collect();
-                    for &(_, kind) in &row {
+                    let row: Vec<([i32; 3], Kind, bool)> = (from..to).map(|k| { let c = cell(k); (c, self.ground.kind(c[0], c[1], c[2]), false) }).collect();
+                    for &(_, kind, _) in &row {
                         most = most.min(thin_to(boat, material(kind)).map_or(0, |g| g.deep as i32));
                         live |= charged(kind);
                     }
@@ -345,7 +382,7 @@ impl Bodies {
                     if !gives || live {
                         return None;
                     }
-                    if !boat && y == roof - 1 && row.iter().any(|&(c, kind)| material(kind) == WOOD && (1..=TRUNK).all(|up| material(self.ground.kind(c[0], y + up, c[2])) == WOOD)) {
+                    if !boat && y == roof - 1 && row.iter().any(|&(c, kind, _)| material(kind) == WOOD && (1..=TRUNK).all(|up| material(self.ground.kind(c[0], y + up, c[2])) == WOOD)) {
                         return None;
                     }
                     if off(cell(from)).0.min(off(cell(to - 1)).0) < empties {
@@ -359,8 +396,8 @@ impl Bodies {
             return None;
         }
         let mut middle = [0.0f32; 3];
-        for &(c, kind) in &found.cells {
-            let Some(gives) = thin(material(kind)) else { continue };
+        for &(c, kind, is_light) in &found.cells {
+            let Some(gives) = (if is_light { Some(light(material(kind))) } else { thin(material(kind)) }) else { continue };
             let weight = gives.weighs * crate::kinds::weighs(material(kind));
             found.energy += gives.takes * JOULE + weight * TOSS;
             found.weight += weight;
@@ -376,11 +413,11 @@ impl Bodies {
     pub(super) fn open_breaches(&mut self, gaps: Vec<Breach>) {
         for mut gap in gaps {
             // (Two cars may have broken the same, or a crash emptied some of it since.)
-            gap.cells.retain(|&(c, _)| self.ground.stops(c[0], c[1], c[2]));
+            gap.cells.retain(|&(c, ..)| self.ground.stops(c[0], c[1], c[2]));
             if gap.cells.is_empty() {
                 continue;
             }
-            let mut runs: Vec<Run> = gap.cells.iter().map(|&(c, _)| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect();
+            let mut runs: Vec<Run> = gap.cells.iter().map(|&(c, ..)| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect();
             runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
             runs.dedup_by(|b, a| a.y == b.y && a.z == b.z && a.x1 == b.x0 && { a.x1 = b.x1; true });
             self.change(runs);
@@ -388,18 +425,18 @@ impl Bodies {
             let (lo, hi) = bounds(gap.cells.iter().map(|c| c.0));
             let (before, speed) = (self.next, dot(gap.vel, gap.vel).sqrt().max(1.0));
             let at = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2);
-            let topped = gap.cells.iter().any(|&(c, _)| c[1] == hi[1] && self.ground.solid(c[0], c[1] + 1, c[2]));
+            let topped = gap.cells.iter().any(|&(c, ..)| c[1] == hi[1] && self.ground.solid(c[0], c[1] + 1, c[2]));
             // What a pile held up comes down whole: with every piece of the budget spent on the pile, it went as dust.
             let most = if (gap.boat || gap.tree) && topped { CRASH_LUMPS.saturating_sub(1) } else { CRASH_LUMPS };
             // A board is not as thick as its cell: it weighs what the car paid to move. So what is of another share is
             // another piece, or a piece of brick and plaster would weigh as all brick does.
-            let share = |kind: Kind| thin(material(kind)).map_or(1.0, |gives| gives.weighs);
-            let mut shares: Vec<f32> = gap.cells.iter().filter(|(_, kind)| material(*kind) != GLASS).map(|&(_, kind)| share(kind)).collect();
+            let share = |kind: Kind, is_light: bool| if is_light { light(material(kind)).weighs } else { thin(material(kind)).map_or(1.0, |gives| gives.weighs) };
+            let mut shares: Vec<f32> = gap.cells.iter().filter(|(_, kind, _)| material(*kind) != GLASS).map(|&(_, kind, is_light)| share(kind, is_light)).collect();
             shares.sort_unstable_by(f32::total_cmp);
             shares.dedup();
             for weighs in shares {
                 let mut lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>> = Map::default();
-                for &(c, kind) in gap.cells.iter().filter(|(_, kind)| material(*kind) != GLASS && share(*kind) == weighs) {
+                for &(c, kind, _) in gap.cells.iter().filter(|(_, kind, is_light)| material(*kind) != GLASS && share(*kind, *is_light) == weighs) {
                     lumps.entry([c[0].div_euclid(7), c[1].div_euclid(6), c[2].div_euclid(7)]).or_default().push((c, kind));
                 }
                 let first = self.next;

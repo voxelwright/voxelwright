@@ -76,6 +76,57 @@ fn pack() -> Vec<u8> {
     b
 }
 
+/// A whole building stands on its true lot, which is less than the survey had (#2580): what is left over is open ground again,
+/// not a post as high as the old roof.
+#[test]
+fn nothing_is_left_of_an_outline_beside_the_lot_of_the_whole_building_in_its_place() {
+    let mut site = crate::houses::Site::level([2300, 2000], 0, 0);
+    (site.width, site.depth) = (680, 800);
+    reset();
+    STATE.with(|st| state_with_mut(&st.room, |b| *b = pack()));
+    assert_eq!(load(), 1);
+    let clear = |lots: &[[crate::houses::record::LotLine; 4]]| STATE.with(|st| state_with_mut(&st.packs, |packs| {
+        let pack = &mut packs[0];
+        pack.buildings[0].eave_med = i32::from(NONE);
+        for (i, class) in pack.class.iter_mut().enumerate() {
+            if (40..80).contains(&(i % 128)) && (40..80).contains(&(i / 128)) { *class |= BUILT; }
+        }
+        if !lots.is_empty() { pack.clear_outline(0, lots); }
+    }));
+    let standing = || (195..240).flat_map(|x| (190..410).step_by(3).map(move |z| [x, z])).filter(|&[x, z]| x < 230 && kind_single(x, 230, z) != 0).count();
+    clear(&[]);
+    bump_gen();
+    assert!(standing() > 1000, "the survey's own cells stand without this");
+    clear(&[site.lot_lines()]);
+    bump_gen();
+    assert_eq!(standing(), 0);
+    assert_ne!(kind_single(300, 230, 300), 0, "the lot itself is the whole building's to answer for");
+    reset();
+}
+
+/// And a neighbour that comes up to the lot's side is there as high as its roof beside that, not as high as it is elsewhere.
+#[test]
+fn a_neighbours_roof_goes_on_to_the_side_of_the_lot() {
+    let mut site = crate::houses::Site::level([4080, 2000], 0, 0);
+    (site.width, site.depth, site.streets) = (400, 800, 1);
+    reset();
+    STATE.with(|st| state_with_mut(&st.room, |b| *b = pack()));
+    assert_eq!(load(), 1);
+    STATE.with(|st| state_with_mut(&st.packs, |packs| {
+        let pack = &mut packs[0];
+        for j in 40..80 { for i in 70..80 { pack.top[j * 128 + i] = 230; } }
+        // (Its bounds are wider than its side here, as those of a building set askew are.)
+        pack.buildings[0].high[0] = 420;
+        pack.line_up(&[site.lot_lines()]);
+        for z in [215, 300, 385] {
+            assert_eq!((pack.top(398, z), pack.top(404, z)), (Some(230), Some(230)));
+            assert!(pack.point_inside(&pack.buildings[0], 406, z), "it has come up to the lot");
+        }
+        assert_eq!(pack.top(300, 300), Some(260));
+    }));
+    reset();
+}
+
 /// What stands ahead of a body (#2498) is read a column at a time, and remembered: it says what asking each cell says, on a
 /// wall nobody has touched, looked at again from a little higher, and once somebody has cut a hole in it.
 #[test]
@@ -137,7 +188,7 @@ fn a_landmark_stands_in_one_place_at_every_level() {
     landmarks(true);
     let made = LandmarkPack {
         id: 10001, flags: 0, reach: [0., 0., 0., 4.8, 4.8, 4.8], night: [0.; 12], volumes: [1, 2, 4, 8].map(volume).into(),
-        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None,
+        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None, house: None,
     };
     assert_eq!(l::load(&made.encode_lnd1()), 1);
     assert_eq!(hero(10001, AT[0], AT[2], AT[1], 0), 1);
@@ -187,7 +238,7 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
         night: [0.; 12],
         volumes: vec![LandmarkVolume::from_bricks(1, [([0; 3], [kind(PLASTER, WHITE); 64])])],
         owns_grid: Some(Grid2D { u0_dm: 0, w0_dm: 0, step_dm: 1, nu: 200, nw: 200, data: vec![1; 40000] }),
-        surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None,
+        surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], shapes: None, house: None,
     };
     for bytes in [&raw, &cooked] {
         for offset in [None, Some(1), Some(0)] {
@@ -749,7 +800,7 @@ fn conservatory_replaces_the_whole_surveyed_crown_of_a_matched_trunk() {
         tread_grid: None,
         mask_grid: None,
         decks: Vec::new(),
-        shapes: None,
+        shapes: None, house: None,
     };
     assert_eq!(landmarks::load(&lnd.encode_lnd1()), 1);
     hero(9001, 624, 153, 200, 0);
@@ -3505,7 +3556,7 @@ fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
             du: 20.0,
             knots,
         }],
-        shapes: None,
+        shapes: None, house: None,
     };
     assert_eq!(landmarks::load(&bridge_pack.encode_lnd1()), 1);
     assert_eq!(hero(9002, 10000, 10000, 0, 0), 1);
@@ -3584,6 +3635,7 @@ fn a_hanger_is_its_two_ropes_and_no_post_between_them() {
         id: 9006, flags: 0, reach: [-5.0, -20.0, -5.0, 130.0, 40.0, 5.0], night: [0.0; 12], volumes: vec![], owns_grid: None, surface_grid: None,
         tread_grid: None, mask_grid: None, decks: vec![],
         shapes: LandmarkShapes::new(vec![], vec![Frame::FOOT], vec![rope(-0.2, 0.04, [1, 1]), rope(0.2, 0.04, [1, 1]), rope(0.0, 0.1, [2, 8])]),
+        house: None,
     };
     assert_eq!(landmarks::load(&made.encode_lnd1()), 1);
     let mut s = Scratch::new();
@@ -6483,7 +6535,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         tread_grid: None,
         mask_grid: None,
         decks: Vec::new(),
-        shapes: None,
+        shapes: None, house: None,
     };
     assert_eq!(landmarks::load(&owned_pack.encode_lnd1()), 1);
     let _ = hero(9003, 100, 50, 100, 0);

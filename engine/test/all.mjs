@@ -699,6 +699,9 @@ let checks = [
   ['storefront-slots', 'node', ['test/storefront-slots.mjs'], false],
   ['shop-props', 'node', ['test/shop-props.mjs'], false],
   ['shopfront-ends', 'node', ['test/shopfront-ends.mjs'], false],
+  // On Chrome's software adapter: it takes no GPU turn.
+  ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
+  ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
   ['shop-front', 'node', ['test/shop-front.mjs'], false],
   ['shop-front-blast', 'node', ['test/shop-front-blast.mjs'], false],
   ['pickup-banner', 'node', ['test/pickup-banner.mjs'], false],

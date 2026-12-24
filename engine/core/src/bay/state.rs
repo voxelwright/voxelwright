@@ -240,9 +240,18 @@ pub fn tunnels_count() -> usize {
 /// Returns total wall overrides loaded, or `-1` on invalid bytes.
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
-    let Some(parsed) = PlaceRules::decode_wrl1(&bytes) else {
+    // The buildings made whole from rules follow the place's rules in the same file, so no core can hold one without the
+    // other. They are read before any tile, for a tile's own building gives way to one.
+    let Some((parsed, rest)) = PlaceRules::decode_wrl1_prefix(&bytes) else {
         return -1;
     };
+    let Some(sites) = (if rest.is_empty() { Some(Vec::new()) } else { crate::houses::record::decode(rest) }) else {
+        return -1;
+    };
+    STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));
+    for (id, [x, z], foot, turn) in crate::landmarks::raise(&sites) {
+        super::hero(id, x, z, foot, turn);
+    }
     let n = parsed.wall_overrides.len() as i32;
     STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
     bump_gen();
