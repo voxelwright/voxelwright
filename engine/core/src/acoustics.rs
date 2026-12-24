@@ -423,6 +423,9 @@ struct AcousticsState {
     room_out: [f32; ROOM_FLOATS],
     path_out: [f32; PATH_FLOATS],
     hits: [RayHit; MAX_RAYS],
+    /// The look at the room and the way to the ear that are being found over several frames, if any.
+    room_job: Option<RoomJob>,
+    path_job: Option<PathJob>,
 }
 
 impl AcousticsState {
@@ -440,6 +443,8 @@ impl AcousticsState {
                 dz: 0.0,
                 normal_axis: 0,
             }; MAX_RAYS],
+            room_job: None,
+            path_job: None,
         }
     }
 }
@@ -558,6 +563,58 @@ fn trace_room_ray<W: VoxelQuery>(
     }
 }
 
+/// One look at the room round the listener, cast a few rays at a time (`cast`) and then read (`read_room`).
+#[derive(Clone, Copy)]
+struct RoomJob {
+    origin: [f32; 3],
+    yaw: f32,
+    table: &'static [RayDir],
+    max_dist: f32,
+    max_steps: i32,
+    done: usize,
+}
+
+impl RoomJob {
+    /// `None` where the listener is nowhere (a coordinate that is no number).
+    fn new(origin: [f32; 3], yaw: f32, ray_count: u32, max_dist_cells: f32) -> Option<Self> {
+        if !finite3(origin) || !yaw.is_finite() {
+            return None;
+        }
+        let max_dist = if max_dist_cells.is_finite() {
+            max_dist_cells.clamp(40.0, 640.0)
+        } else {
+            DEFAULT_ROOM_RANGE
+        };
+        Some(Self {
+            origin: [clamp_coord(origin[0]), clamp_coord(origin[1]), clamp_coord(origin[2])],
+            yaw,
+            table: if ray_count <= 32 {
+                &FIB_32
+            } else if ray_count <= 48 {
+                &FIB_48
+            } else {
+                &FIB_64
+            },
+            max_dist,
+            // Exact step bound along a unit ray of length `max_dist`: at most `sqrt(3) * max_dist + 4`.
+            max_steps: ((max_dist * 1.75) as i32 + 4).clamp(16, MAX_DDA_STEPS),
+            done: 0,
+        })
+    }
+
+    /// Casts up to `rays` more; true when all are cast.
+    fn cast<W: VoxelQuery>(&mut self, world: &mut W, hits: &mut [RayHit; MAX_RAYS], rays: usize) -> bool {
+        let [ox, oy, oz] = self.origin;
+        let (sx0, sy0, sz0) = (ox.floor() as i32, oy.floor() as i32, oz.floor() as i32);
+        let to = self.table.len().min(self.done.saturating_add(rays));
+        for i in self.done..to {
+            hits[i] = trace_room_ray(world, ox, oy, oz, sx0, sy0, sz0, &self.table[i], self.max_dist, self.max_steps);
+        }
+        self.done = to;
+        to == self.table.len()
+    }
+}
+
 /// Evaluates the listener's acoustic room signature by casting 32, 48, or 64 deterministic rays.
 ///
 /// Works with any [`VoxelQuery`] (live `Ground` or synthetic test worlds) with zero heap
@@ -569,47 +626,52 @@ pub fn probe_room_with<W: VoxelQuery>(
     ray_count: u32,
     max_dist_cells: f32,
 ) -> RoomSignature {
-    if !finite3(origin) || !yaw.is_finite() {
+    let Some(mut job) = RoomJob::new(origin, yaw, ray_count, max_dist_cells) else {
         return RoomSignature::open_air();
+    };
+    ACOUSTICS.with_borrow_mut(|state| job.cast(world, &mut state.hits, MAX_RAYS));
+    read_room(&job)
+}
+
+/// Begins a look at the room that is cast over several frames with [`room_step_with`]. A look under way is dropped.
+pub fn room_begin(origin: [f32; 3], yaw: f32, ray_count: u32, max_dist_cells: f32) {
+    let job = RoomJob::new(origin, yaw, ray_count, max_dist_cells);
+    ACOUSTICS.with_borrow_mut(|state| state.room_job = job);
+}
+
+/// Casts up to `rays` more of the look under way. True when it is finished and written out as `probe_room_with` writes
+/// it, ray for ray the same; false while there is more to cast, or when none is under way.
+pub fn room_step_with<W: VoxelQuery>(world: &mut W, rays: u32) -> bool {
+    let finished = ACOUSTICS.with_borrow_mut(|state| {
+        let mut job = state.room_job.take()?;
+        if job.cast(world, &mut state.hits, rays.max(1) as usize) {
+            Some(job)
+        } else {
+            state.room_job = Some(job);
+            None
+        }
+    });
+    if let Some(job) = &finished {
+        read_room(job);
     }
-    let ox = clamp_coord(origin[0]);
-    let oy = clamp_coord(origin[1]);
-    let oz = clamp_coord(origin[2]);
-    let sx0 = ox.floor() as i32;
-    let sy0 = oy.floor() as i32;
-    let sz0 = oz.floor() as i32;
+    finished.is_some()
+}
 
-    let max_dist = if max_dist_cells.is_finite() {
-        max_dist_cells.clamp(40.0, 640.0)
-    } else {
-        DEFAULT_ROOM_RANGE
-    };
-    // Exact step bound along a unit ray of length `max_dist`: at most `sqrt(3) * max_dist + 4`.
-    let max_steps = ((max_dist * 1.75) as i32 + 4).clamp(16, MAX_DDA_STEPS);
-
-    let table: &[RayDir] = if ray_count <= 32 {
-        &FIB_32
-    } else if ray_count <= 48 {
-        &FIB_48
-    } else {
-        &FIB_64
-    };
-    let n = table.len();
+/// Reads the room from the rays that were cast and writes it out.
+fn read_room(job: &RoomJob) -> RoomSignature {
+    let n = job.table.len();
+    let max_dist = job.max_dist;
 
     // Camera yaw convention (`game-math` / `sound.ts`): yaw 0 faces north (-z), + turns clockwise.
-    let sin_y = yaw.sin();
-    let cos_y = yaw.cos();
+    let sin_y = job.yaw.sin();
+    let cos_y = job.yaw.cos();
     let right_x = cos_y;
     let right_z = sin_y;
     let ahead_x = sin_y;
     let ahead_z = -cos_y;
 
     ACOUSTICS.with_borrow_mut(|state| {
-        let hits = &mut state.hits;
-        for i in 0..n {
-            hits[i] = trace_room_ray(world, ox, oy, oz, sx0, sy0, sz0, &table[i], max_dist, max_steps);
-        }
-
+        let hits = &state.hits;
         let mut sky_total = 0u32;
         let mut sky_hits = 0u32;
         let mut wall_total = 0u32;
@@ -978,6 +1040,277 @@ fn trace_segment_absorption<W: VoxelQuery>(
     }
 }
 
+/// One search for the way from a source to the listener: the straight line first (`new`), then the openings beside
+/// the wall it meets, a few at a time (`look`).
+#[derive(Clone, Copy)]
+struct PathJob {
+    s: [f32; 3],
+    l: [f32; 3],
+    dist: f32,
+    /// Direction from the listener toward the source.
+    dir_ls: [f32; 3],
+    direct_trans: f32,
+    direct_lp: f32,
+    wall_mid: [f32; 3],
+    /// The blocking wall face's own plane, so the rings sweep squarely along the wall at any angle.
+    u: [f32; 3],
+    v: [f32; 3],
+    best_diff_trans: f32,
+    best_diff_lp: f32,
+    best_portal: [f32; 3],
+    open_hits: u32,
+    /// How many of the openings (`DIFFRACT_RADII` rings of `DIFFRACT_RING`) were looked at.
+    looked: usize,
+}
+
+/// A search's beginning: over already, or with openings to look at.
+enum PathStart {
+    Known(PathSignature),
+    Search(PathJob),
+}
+
+impl PathJob {
+    fn new<W: VoxelQuery>(world: &mut W, source: [f32; 3], listener: [f32; 3], max_dist_cells: f32) -> PathStart {
+        if !finite3(source) || !finite3(listener) {
+            return PathStart::Known(PathSignature::default());
+        }
+
+        let s = [clamp_coord(source[0]), clamp_coord(source[1]), clamp_coord(source[2])];
+        let l = [clamp_coord(listener[0]), clamp_coord(listener[1]), clamp_coord(listener[2])];
+
+        let dx = s[0] - l[0];
+        let dy = s[1] - l[1];
+        let dz = s[2] - l[2];
+        let dist_sq = dx * dx + dy * dy + dz * dz;
+        if !dist_sq.is_finite() || dist_sq < 1e-4 {
+            return PathStart::Known(PathSignature::clear([0.0, 0.0, -1.0]));
+        }
+
+        let dist = dist_sq.sqrt();
+        let inv_dist = 1.0 / dist;
+        let dir_ls = [dx * inv_dist, dy * inv_dist, dz * inv_dist];
+
+        let limit = if max_dist_cells.is_finite() && max_dist_cells > 0.0 {
+            max_dist_cells.clamp(20.0, 2400.0)
+        } else {
+            1200.0
+        };
+        if dist > limit {
+            return PathStart::Known(PathSignature {
+                transmission: 0.0,
+                occlusion: 1.0,
+                diffraction: 0.0,
+                cutoff_hz: 240.0,
+                direct_transmission: 0.0,
+                apparent_dir: dir_ls,
+            });
+        }
+
+        // 1. Direct straight-line wall transmission (`source -> listener`).
+        let direct = trace_segment_absorption(world, s, l, dist, MAX_PATH_ABSORPTION);
+        let direct_trans = if direct.hit_any {
+            (-direct.absorption).exp().clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let direct_lp = if direct.hit_any {
+            // Exponential octave rolloff: 40 cm concrete -> ~670 Hz, 40 cm glass -> ~4.8 kHz, clear -> 20 kHz.
+            (240.0 + 19_760.0 * (-direct.hf_absorption * 1.65).exp()).clamp(240.0, 20_000.0)
+        } else {
+            20_000.0
+        };
+
+        // Fast path: clear or nearly clear direct LOS needs no diffraction search.
+        if direct_trans >= 0.94 {
+            return PathStart::Known(PathSignature {
+                transmission: direct_trans,
+                occlusion: (1.0 - direct_trans).clamp(0.0, 1.0),
+                diffraction: 0.0,
+                cutoff_hz: direct_lp,
+                direct_transmission: direct_trans,
+                apparent_dir: dir_ls,
+            });
+        }
+
+        // 2. Occluded direct path: probe concentric rings on the blocking wall plane to find real
+        //    carved holes, windows, or doorways for diffracted sound propagation.
+        let t_wall = (0.5 * (direct.first_hit_t + direct.last_hit_t)).clamp(0.08, 0.92);
+        let wall_mid = [
+            s[0] + (l[0] - s[0]) * t_wall,
+            s[1] + (l[1] - s[1]) * t_wall,
+            s[2] + (l[2] - s[2]) * t_wall,
+        ];
+        let (u, v) = match direct.first_hit_axis {
+            0 => ([0.0f32, 0.0, 1.0], [0.0f32, 1.0, 0.0]),
+            1 => ([1.0f32, 0.0, 0.0], [0.0f32, 0.0, 1.0]),
+            _ => ([1.0f32, 0.0, 0.0], [0.0f32, 1.0, 0.0]),
+        };
+        PathStart::Search(Self {
+            s,
+            l,
+            dist,
+            dir_ls,
+            direct_trans,
+            direct_lp,
+            wall_mid,
+            u,
+            v,
+            best_diff_trans: 0.0,
+            best_diff_lp: 240.0,
+            best_portal: wall_mid,
+            open_hits: 0,
+            looked: 0,
+        })
+    }
+
+    /// Looks at up to `openings` more; true when there are no more to look at.
+    fn look<W: VoxelQuery>(&mut self, world: &mut W, openings: usize) -> bool {
+        let all = DIFFRACT_RADII.len() * DIFFRACT_RING.len();
+        let to = all.min(self.looked.saturating_add(openings));
+        while self.looked < to {
+            let radius = DIFFRACT_RADII[self.looked / DIFFRACT_RING.len()];
+            // Don't search wildly wider than the source-listener distance.
+            if radius > self.dist * 1.15 + 24.0 {
+                self.looked = all;
+                break;
+            }
+            let around = DIFFRACT_RING[self.looked % DIFFRACT_RING.len()];
+            self.looked += 1;
+            self.opening(world, radius, around);
+        }
+        self.looked == all
+    }
+
+    /// One place beside the wall: keeps it if sound comes through it better than through those before.
+    fn opening<W: VoxelQuery>(&mut self, world: &mut W, radius: f32, [ca, sa]: [f32; 2]) {
+        let (s, l) = (self.s, self.l);
+        let wx = self.wall_mid[0] + (self.u[0] * ca + self.v[0] * sa) * radius;
+        let wy = self.wall_mid[1] + (self.u[1] * ca + self.v[1] * sa) * radius;
+        let wz = self.wall_mid[2] + (self.u[2] * ca + self.v[2] * sa) * radius;
+
+        // O(1) air pre-filter: skip solid wall probes immediately without casting DDA rays.
+        let wix = wx.floor() as i32;
+        let wiy = wy.floor() as i32;
+        let wiz = wz.floor() as i32;
+        if world.is_solid_fast(wix, wiy, wiz) {
+            let k = world.voxel_kind(wix, wiy, wiz);
+            if (k & 15) != 0 {
+                return;
+            }
+        }
+
+        let w = [wx, wy, wz];
+        let d_sw = ((w[0] - s[0]).powi(2) + (w[1] - s[1]).powi(2) + (w[2] - s[2]).powi(2)).sqrt();
+        let d_wl = ((l[0] - w[0]).powi(2) + (l[1] - w[1]).powi(2) + (l[2] - w[2]).powi(2)).sqrt();
+        if d_sw < 0.5 || d_wl < 0.5 {
+            return;
+        }
+
+        // A true doorway/window/breach diffraction path must pass through open air (or light
+        // glass/foliage), never punch through another solid masonry wall or sealed roof. The
+        // shorter leg is asked first: it is the cheaper way to learn that there is no path.
+        let near_ear = d_wl < d_sw;
+        let first = if near_ear {
+            trace_segment_absorption(world, w, l, d_wl, DETOUR_ABSORPTION)
+        } else {
+            trace_segment_absorption(world, s, w, d_sw, SOURCE_LEG_ABSORPTION)
+        };
+        if first.absorption >= if near_ear { DETOUR_ABSORPTION } else { SOURCE_LEG_ABSORPTION } {
+            return;
+        }
+        let second = if near_ear {
+            trace_segment_absorption(world, s, w, d_sw, SOURCE_LEG_ABSORPTION)
+        } else {
+            trace_segment_absorption(world, w, l, d_wl, DETOUR_ABSORPTION)
+        };
+        let (seg_sw, seg_wl) = if near_ear { (second, first) } else { (first, second) };
+        if seg_sw.absorption >= SOURCE_LEG_ABSORPTION {
+            return;
+        }
+        let total_abs = seg_sw.absorption + seg_wl.absorption;
+        if total_abs >= DETOUR_ABSORPTION {
+            return;
+        }
+
+        self.open_hits += 1;
+
+        // Physical knife-edge diffraction loss: detour length + bend angle around the opening.
+        let total_path = d_sw + d_wl;
+        let detour_m = (total_path - self.dist).max(0.0) * METERS_PER_CELL;
+        let dist_ratio = (self.dist / total_path).clamp(0.15, 1.0);
+        let sw_dir = [(w[0] - s[0]) / d_sw, (w[1] - s[1]) / d_sw, (w[2] - s[2]) / d_sw];
+        let wl_dir = [(l[0] - w[0]) / d_wl, (l[1] - w[1]) / d_wl, (l[2] - w[2]) / d_wl];
+        let cos_turn = (sw_dir[0] * wl_dir[0] + sw_dir[1] * wl_dir[1] + sw_dir[2] * wl_dir[2]).clamp(-1.0, 1.0);
+        let bend_factor = 0.42 + 0.58 * cos_turn.max(0.0);
+
+        let path_trans = ((-total_abs).exp()
+            * dist_ratio
+            * bend_factor
+            * (-detour_m * 0.14).exp())
+        .clamp(0.0, 0.96);
+
+        // Diffraction filters high frequencies proportional to bend/detour (wide hole near line = bright).
+        let hf_loss = seg_sw.hf_absorption + seg_wl.hf_absorption + detour_m * 0.28 + (1.0 - cos_turn.max(0.0)) * 1.1;
+        let path_lp = (320.0 + 19_680.0 * (-hf_loss * 0.75).exp()).clamp(320.0, 19_500.0);
+
+        if path_trans > self.best_diff_trans {
+            self.best_diff_trans = path_trans;
+            self.best_diff_lp = path_lp;
+            self.best_portal = w;
+        }
+    }
+
+    /// What is known so far, of the straight line and the openings looked at.
+    fn read(&self) -> PathSignature {
+        // Multiple open probes mean a larger breach/wide doorway, letting slightly more energy flood in.
+        let aperture_boost = if self.open_hits > 1 {
+            1.0 + ((self.open_hits - 1).min(8) as f32) * 0.025
+        } else {
+            1.0
+        };
+        let diff_trans = (self.best_diff_trans * aperture_boost).clamp(0.0, 0.98);
+
+        // Combine direct wall transmission and diffracted breach path monotonically without exceeding 1.0.
+        let transmission = (self.direct_trans + diff_trans * (1.0 - self.direct_trans)).clamp(0.0, 1.0);
+        let occlusion = (1.0 - transmission).clamp(0.0, 1.0);
+        let diffraction = (diff_trans - self.direct_trans).max(0.0).clamp(0.0, 1.0);
+
+        // Energy-weighted cutoff frequency and apparent arrival direction (bends toward the breach/doorway).
+        let w_dir = self.direct_trans + 1e-4;
+        let w_diff = diff_trans * (1.0 - self.direct_trans);
+        let cutoff_hz = ((self.direct_lp * w_dir + self.best_diff_lp * w_diff) / (w_dir + w_diff)).clamp(240.0, 20_000.0);
+
+        let apparent_dir = if diffraction > 0.08 {
+            let px = self.best_portal[0] - self.l[0];
+            let py = self.best_portal[1] - self.l[1];
+            let pz = self.best_portal[2] - self.l[2];
+            let plen = (px * px + py * py + pz * pz).sqrt();
+            if plen > 1e-4 {
+                let pdir = [px / plen, py / plen, pz / plen];
+                let blend = (w_diff / (w_dir + w_diff)).clamp(0.0, 1.0);
+                let bx = self.dir_ls[0] * (1.0 - blend) + pdir[0] * blend;
+                let by = self.dir_ls[1] * (1.0 - blend) + pdir[1] * blend;
+                let bz = self.dir_ls[2] * (1.0 - blend) + pdir[2] * blend;
+                let blen = (bx * bx + by * by + bz * bz).sqrt().max(1e-6);
+                [bx / blen, by / blen, bz / blen]
+            } else {
+                self.dir_ls
+            }
+        } else {
+            self.dir_ls
+        };
+
+        PathSignature {
+            transmission,
+            occlusion,
+            diffraction,
+            cutoff_hz,
+            direct_transmission: self.direct_trans,
+            apparent_dir,
+        }
+    }
+}
+
 /// Evaluates source-to-listener acoustic occlusion, material-weighted wall transmission, and
 /// doorway/window/breach diffraction through real carved holes in the voxel grid.
 pub fn probe_path_with<W: VoxelQuery>(
@@ -986,229 +1319,48 @@ pub fn probe_path_with<W: VoxelQuery>(
     listener: [f32; 3],
     max_dist_cells: f32,
 ) -> PathSignature {
-    if !finite3(source) || !finite3(listener) {
-        let sig = PathSignature::default();
-        ACOUSTICS.with_borrow_mut(|s| sig.write_to(&mut s.path_out));
-        return sig;
-    }
-
-    let s = [clamp_coord(source[0]), clamp_coord(source[1]), clamp_coord(source[2])];
-    let l = [clamp_coord(listener[0]), clamp_coord(listener[1]), clamp_coord(listener[2])];
-
-    let dx = s[0] - l[0];
-    let dy = s[1] - l[1];
-    let dz = s[2] - l[2];
-    let dist_sq = dx * dx + dy * dy + dz * dz;
-    if !dist_sq.is_finite() || dist_sq < 1e-4 {
-        let sig = PathSignature::clear([0.0, 0.0, -1.0]);
-        ACOUSTICS.with_borrow_mut(|st| sig.write_to(&mut st.path_out));
-        return sig;
-    }
-
-    let dist = dist_sq.sqrt();
-    let inv_dist = 1.0 / dist;
-    // Direction from listener toward source.
-    let dir_ls = [dx * inv_dist, dy * inv_dist, dz * inv_dist];
-
-    let limit = if max_dist_cells.is_finite() && max_dist_cells > 0.0 {
-        max_dist_cells.clamp(20.0, 2400.0)
-    } else {
-        1200.0
-    };
-    if dist > limit {
-        let sig = PathSignature {
-            transmission: 0.0,
-            occlusion: 1.0,
-            diffraction: 0.0,
-            cutoff_hz: 240.0,
-            direct_transmission: 0.0,
-            apparent_dir: dir_ls,
-        };
-        ACOUSTICS.with_borrow_mut(|st| sig.write_to(&mut st.path_out));
-        return sig;
-    }
-
-    // 1. Direct straight-line wall transmission (`source -> listener`).
-    let direct = trace_segment_absorption(world, s, l, dist, MAX_PATH_ABSORPTION);
-    let direct_trans = if direct.hit_any {
-        (-direct.absorption).exp().clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    let direct_lp = if direct.hit_any {
-        // Exponential octave rolloff: 40 cm concrete -> ~670 Hz, 40 cm glass -> ~4.8 kHz, clear -> 20 kHz.
-        (240.0 + 19_760.0 * (-direct.hf_absorption * 1.65).exp()).clamp(240.0, 20_000.0)
-    } else {
-        20_000.0
-    };
-
-    // Fast path: clear or nearly clear direct LOS needs no diffraction search.
-    if direct_trans >= 0.94 {
-        let sig = PathSignature {
-            transmission: direct_trans,
-            occlusion: (1.0 - direct_trans).clamp(0.0, 1.0),
-            diffraction: 0.0,
-            cutoff_hz: direct_lp,
-            direct_transmission: direct_trans,
-            apparent_dir: dir_ls,
-        };
-        ACOUSTICS.with_borrow_mut(|st| sig.write_to(&mut st.path_out));
-        return sig;
-    }
-
-    // 2. Occluded direct path: probe concentric rings on the blocking wall plane to find real
-    //    carved holes, windows, or doorways for diffracted sound propagation.
-    let t_wall = (0.5 * (direct.first_hit_t + direct.last_hit_t)).clamp(0.08, 0.92);
-    let wall_mid = [
-        s[0] + (l[0] - s[0]) * t_wall,
-        s[1] + (l[1] - s[1]) * t_wall,
-        s[2] + (l[2] - s[2]) * t_wall,
-    ];
-
-    // Align tangent basis `(u, v)` directly to the blocking wall face plane so concentric rings
-    // sweep squarely along the wall to locate carved holes, windows, and doorways at any angle.
-    let (u, v) = match direct.first_hit_axis {
-        0 => ([0.0f32, 0.0, 1.0], [0.0f32, 1.0, 0.0]),
-        1 => ([1.0f32, 0.0, 0.0], [0.0f32, 0.0, 1.0]),
-        _ => ([1.0f32, 0.0, 0.0], [0.0f32, 1.0, 0.0]),
-    };
-
-    let mut best_diff_trans = 0.0f32;
-    let mut best_diff_lp = 240.0f32;
-    let mut best_portal = wall_mid;
-    let mut open_hits = 0u32;
-
-    for &radius in &DIFFRACT_RADII {
-        // Don't search wildly wider than the source-listener distance.
-        if radius > dist * 1.15 + 24.0 {
-            break;
+    let sig = match PathJob::new(world, source, listener, max_dist_cells) {
+        PathStart::Known(sig) => sig,
+        PathStart::Search(mut job) => {
+            job.look(world, usize::MAX);
+            job.read()
         }
-        for &[ca, sa] in &DIFFRACT_RING {
-            let wx = wall_mid[0] + (u[0] * ca + v[0] * sa) * radius;
-            let wy = wall_mid[1] + (u[1] * ca + v[1] * sa) * radius;
-            let wz = wall_mid[2] + (u[2] * ca + v[2] * sa) * radius;
-
-            // O(1) air pre-filter: skip solid wall probes immediately without casting DDA rays.
-            let wix = wx.floor() as i32;
-            let wiy = wy.floor() as i32;
-            let wiz = wz.floor() as i32;
-            if world.is_solid_fast(wix, wiy, wiz) {
-                let k = world.voxel_kind(wix, wiy, wiz);
-                if (k & 15) != 0 {
-                    continue;
-                }
-            }
-
-            let w = [wx, wy, wz];
-            let d_sw = ((w[0] - s[0]).powi(2) + (w[1] - s[1]).powi(2) + (w[2] - s[2]).powi(2)).sqrt();
-            let d_wl = ((l[0] - w[0]).powi(2) + (l[1] - w[1]).powi(2) + (l[2] - w[2]).powi(2)).sqrt();
-            if d_sw < 0.5 || d_wl < 0.5 {
-                continue;
-            }
-
-            // A true doorway/window/breach diffraction path must pass through open air (or light
-            // glass/foliage), never punch through another solid masonry wall or sealed roof. The
-            // shorter leg is asked first: it is the cheaper way to learn that there is no path.
-            let near_ear = d_wl < d_sw;
-            let first = if near_ear {
-                trace_segment_absorption(world, w, l, d_wl, DETOUR_ABSORPTION)
-            } else {
-                trace_segment_absorption(world, s, w, d_sw, SOURCE_LEG_ABSORPTION)
-            };
-            if first.absorption >= if near_ear { DETOUR_ABSORPTION } else { SOURCE_LEG_ABSORPTION } {
-                continue;
-            }
-            let second = if near_ear {
-                trace_segment_absorption(world, s, w, d_sw, SOURCE_LEG_ABSORPTION)
-            } else {
-                trace_segment_absorption(world, w, l, d_wl, DETOUR_ABSORPTION)
-            };
-            let (seg_sw, seg_wl) = if near_ear { (second, first) } else { (first, second) };
-            if seg_sw.absorption >= SOURCE_LEG_ABSORPTION {
-                continue;
-            }
-            let total_abs = seg_sw.absorption + seg_wl.absorption;
-            if total_abs >= DETOUR_ABSORPTION {
-                continue;
-            }
-
-            open_hits += 1;
-
-            // Physical knife-edge diffraction loss: detour length + bend angle around the opening.
-            let total_path = d_sw + d_wl;
-            let detour_m = (total_path - dist).max(0.0) * METERS_PER_CELL;
-            let dist_ratio = (dist / total_path).clamp(0.15, 1.0);
-            let sw_dir = [(w[0] - s[0]) / d_sw, (w[1] - s[1]) / d_sw, (w[2] - s[2]) / d_sw];
-            let wl_dir = [(l[0] - w[0]) / d_wl, (l[1] - w[1]) / d_wl, (l[2] - w[2]) / d_wl];
-            let cos_turn = (sw_dir[0] * wl_dir[0] + sw_dir[1] * wl_dir[1] + sw_dir[2] * wl_dir[2]).clamp(-1.0, 1.0);
-            let bend_factor = 0.42 + 0.58 * cos_turn.max(0.0);
-
-            let path_trans = ((-total_abs).exp()
-                * dist_ratio
-                * bend_factor
-                * (-detour_m * 0.14).exp())
-            .clamp(0.0, 0.96);
-
-            // Diffraction filters high frequencies proportional to bend/detour (wide hole near line = bright).
-            let hf_loss = seg_sw.hf_absorption + seg_wl.hf_absorption + detour_m * 0.28 + (1.0 - cos_turn.max(0.0)) * 1.1;
-            let path_lp = (320.0 + 19_680.0 * (-hf_loss * 0.75).exp()).clamp(320.0, 19_500.0);
-
-            if path_trans > best_diff_trans {
-                best_diff_trans = path_trans;
-                best_diff_lp = path_lp;
-                best_portal = w;
-            }
-        }
-    }
-
-    // Multiple open probes mean a larger breach/wide doorway, letting slightly more energy flood in.
-    let aperture_boost = if open_hits > 1 {
-        1.0 + ((open_hits - 1).min(8) as f32) * 0.025
-    } else {
-        1.0
-    };
-    let diff_trans = (best_diff_trans * aperture_boost).clamp(0.0, 0.98);
-
-    // Combine direct wall transmission and diffracted breach path monotonically without exceeding 1.0.
-    let transmission = (direct_trans + diff_trans * (1.0 - direct_trans)).clamp(0.0, 1.0);
-    let occlusion = (1.0 - transmission).clamp(0.0, 1.0);
-    let diffraction = (diff_trans - direct_trans).max(0.0).clamp(0.0, 1.0);
-
-    // Energy-weighted cutoff frequency and apparent arrival direction (bends toward the breach/doorway).
-    let w_dir = direct_trans + 1e-4;
-    let w_diff = diff_trans * (1.0 - direct_trans);
-    let cutoff_hz = ((direct_lp * w_dir + best_diff_lp * w_diff) / (w_dir + w_diff)).clamp(240.0, 20_000.0);
-
-    let apparent_dir = if diffraction > 0.08 {
-        let px = best_portal[0] - l[0];
-        let py = best_portal[1] - l[1];
-        let pz = best_portal[2] - l[2];
-        let plen = (px * px + py * py + pz * pz).sqrt();
-        if plen > 1e-4 {
-            let pdir = [px / plen, py / plen, pz / plen];
-            let blend = (w_diff / (w_dir + w_diff)).clamp(0.0, 1.0);
-            let bx = dir_ls[0] * (1.0 - blend) + pdir[0] * blend;
-            let by = dir_ls[1] * (1.0 - blend) + pdir[1] * blend;
-            let bz = dir_ls[2] * (1.0 - blend) + pdir[2] * blend;
-            let blen = (bx * bx + by * by + bz * bz).sqrt().max(1e-6);
-            [bx / blen, by / blen, bz / blen]
-        } else {
-            dir_ls
-        }
-    } else {
-        dir_ls
-    };
-
-    let sig = PathSignature {
-        transmission,
-        occlusion,
-        diffraction,
-        cutoff_hz,
-        direct_transmission: direct_trans,
-        apparent_dir,
     };
     ACOUSTICS.with_borrow_mut(|st| sig.write_to(&mut st.path_out));
     sig
+}
+
+/// Begins a search whose openings are looked at over several frames with [`path_step_with`]. The straight line is
+/// written out at once. True when that is all there is to know. A search under way is dropped.
+pub fn path_begin_with<W: VoxelQuery>(
+    world: &mut W,
+    source: [f32; 3],
+    listener: [f32; 3],
+    max_dist_cells: f32,
+) -> bool {
+    let (sig, job) = match PathJob::new(world, source, listener, max_dist_cells) {
+        PathStart::Known(sig) => (sig, None),
+        PathStart::Search(job) => (job.read(), Some(job)),
+    };
+    ACOUSTICS.with_borrow_mut(|st| {
+        sig.write_to(&mut st.path_out);
+        st.path_job = job;
+    });
+    job.is_none()
+}
+
+/// Looks at up to `openings` more of the search under way and writes out what is known. True when it is finished
+/// (what `probe_path_with` would have answered) or none is under way.
+pub fn path_step_with<W: VoxelQuery>(world: &mut W, openings: u32) -> bool {
+    let Some(mut job) = ACOUSTICS.with_borrow_mut(|st| st.path_job.take()) else {
+        return true;
+    };
+    let done = job.look(world, openings.max(1) as usize);
+    ACOUSTICS.with_borrow_mut(|st| {
+        job.read().write_to(&mut st.path_out);
+        st.path_job = if done { None } else { Some(job) };
+    });
+    done
 }
 
 /// Pointer to the reusable 20-float room acoustics output buffer.

@@ -153,7 +153,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const sirenSlots: Record<'player' | 'police' | 'street', SirenInfo | null> = { player: null, police: null, street: null }
   const eye = [0, 0, 0] as [number, number, number]
   let yaw = 0, last = [0, 0, 0], shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
-  let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
+  let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN, roomLook: (() => RoomAcoustics | null) | null = null
   const roomEye = [NaN, NaN, NaN]
   // (`scene.acoustics` may come after the hearing does: the voice is given it when it does, `step` below.)
   let voiceProbe: AcousticProbe | null = scene.acoustics ?? null
@@ -825,8 +825,12 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         if (roomDirty || !Number.isFinite(movedSq) || (moved && sinceRoom >= 0.2) || sinceRoom >= 0.5) {
           roomLooked = clock; roomDirty = false
           roomEye[0] = eye[0]; roomEye[1] = eye[1]; roomEye[2] = eye[2]; roomYaw = yaw
-          roomState = scene.acoustics.probeRoom(eye, yaw)
-          applyRoomAcoustics(voice.set, roomState, { under, cabin })
+          // The first room is wanted at once; after it, a look is cast over the next frames (acoustics.ts `lookRoom`).
+          if (roomState && scene.acoustics.lookRoom) roomLook = scene.acoustics.lookRoom(eye, yaw)
+          else { roomState = scene.acoustics.probeRoom(eye, yaw); applyRoomAcoustics(voice.set, roomState, { under, cabin }) }
+        } else if (roomLook) {
+          const seen = roomLook()
+          if (seen) { roomLook = null; roomState = seen; applyRoomAcoustics(voice.set, seen, { under, cabin }) }
         }
       }
       // The racing mix: fast and in a tunnel are read from what is so here (the speed of the driven car, and the room the

@@ -320,7 +320,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     const base = { gain, pan: side, lp: (400 + 19600 * Math.exp(-far / 90)) * (front < 0 ? 0.75 + 0.25 * (1 + front) : 1), late: far / SPEED, far }
     if (probe && base.gain >= 0.002 && far > 0.35) {
       const through = probe
-      if (goesOn) return applyPathToHear(base, kept.path(goesOn, at, performance.now() / 1000, () => through.probePath(at, ear.at, Math.min(most * M, 1200))), ear.right)
+      if (goesOn) return applyPathToHear(base, kept.path(goesOn, at, performance.now() / 1000, () => through.searchPath?.(at, ear.at, Math.min(most * M, 1200)) ?? { path: through.probePath(at, ear.at, Math.min(most * M, 1200)), done: true, step() {} }), ear.right)
       const qx = Math.floor(at[0]), qy = Math.floor(at[1]), qz = Math.floor(at[2])
       if (qx !== lastPathX || qy !== lastPathY || qz !== lastPathZ) {
         const p = through.probePath(at, ear.at, Math.min(most * M, 1200))
