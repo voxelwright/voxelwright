@@ -11,7 +11,9 @@
 //      street, and the first cars leave the 30 m before the player clear;
 //   6. a one-way street that leads away from the player does not run empty: those who drive it come by them from behind;
 //   7. all of it holds for a player who comes down from over the city, as a visit begins: the eye swings in from high up, looking
-//      across their street until it is down, and the first cars came while it was still up there, on no street of theirs.
+//      across their street until it is down, and the first cars came while it was still up there, on no street of theirs;
+//   8. somebody who stands in the road is gone round, and nobody is run into;
+//   9. a one-way street keeps its traffic while the light behind the player is red for it: cars turn into it from the street across.
 //
 //   node kits/test/traffic-ahead.mjs
 import { boxGap, street } from '../open-world/street/index.ts'
@@ -29,7 +31,7 @@ const X0 = 517000, Z0 = 665000, BLOCK = 1000, COLS = 10
 // The player's street runs east at z = 664000, in the square north of the line z = 665000. The streets south of it are the first in.
 const node = (col, row) => 1000 + row * 100 + col
 const at = (col, row) => [X0 + col * BLOCK, Z0 - 1000 + row * BLOCK]
-function squares(oneWay) {
+function squares(oneWay, lanes = 2, light = -1) {
   const roads = [[], []], ROWS = 5
   const flags = (oneway, cls) => cls * 16 + (oneway ? 1 : 0)
   const wayOf = (horizontal, k) => (horizontal ? 500 + k : 700 + k)
@@ -40,13 +42,15 @@ function squares(oneWay) {
       const c = col + dc, r = row + dr
       if (c < 0 || r < 0 || c > COLS || r >= ROWS || (c === fromCol && r === fromRow)) continue
       if (!open(dc !== 0, row, dc < 0)) continue
+      // (Nobody turns off at the light: this is about who comes.)
+      if (col === light && row === 0 && fromRow === 0 && dr) continue
       out.push(wayOf(dc !== 0, dc !== 0 ? row : col), node(c, r))
     }
     return out
   }
   const add = (way, a, b, horizontal, k) => {
     const one = horizontal && k === 0 && oneWay
-    roads[Math.min(a[1], b[1]) === 0 ? 1 : 0].push([way, node(...a), node(...b), one ? 2 : 1, flags(one, 2), nexts(b[0], b[1], way, a[0], a[1]), 0, ...at(...a), ...at(...b)])
+    roads[Math.min(a[1], b[1]) === 0 ? 1 : 0].push([way, node(...a), node(...b), one ? lanes : 1, flags(one, 2), nexts(b[0], b[1], way, a[0], a[1]), b[1] === 0 && b[0] === light ? 2 : 0, ...at(...a), ...at(...b)])
   }
   for (let row = 0; row < ROWS; row++) for (let col = 0; col < COLS; col++) {
     add(wayOf(true, row), [col, row], [col + 1, row], true, row)
@@ -67,14 +71,14 @@ const model = (id, long, wide = 19) => {
 const MODELS = { saloon: model('saloon', 47), suv: model('suv', 49) }
 const STREET_Z = Z0 - 1000
 
-async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = [1, 0, 0], from = 2 * BLOCK, dive = false }) {
+async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = [1, 0, 0], from = 2 * BLOCK, dive = false, stands = null, light = -1 }) {
   const kept = { fetch: globalThis.fetch, Worker: globalThis.Worker, matchMedia: globalThis.matchMedia, document: globalThis.document, random: Math.random }
   let state = seed
   Math.random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
   globalThis.Worker = class { postMessage() {} terminate() {} addEventListener() {} removeEventListener() {} }
   globalThis.matchMedia = () => ({ matches: false })
   globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
-  const [first, last] = squares(oneWay)
+  const [first, last] = squares(oneWay, stands || light >= 0 ? 1 : 2, light)
   const files = {
     'life/index.json': { life: { [FIRST]: { path: 'first.json' }, [LAST]: { path: 'last.json' } } },
     'life/first.json': first, 'life/last.json': last,
@@ -88,19 +92,19 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
     return name ? new Response(JSON.stringify(files[name])) : new Response('{}', { status: 404 })
   }
   let clock = 1000 + seed * 17
-  let body = null
+  let body = stands ? [X0 + from, 41, STREET_Z + stands.off] : null
   const view = { eye: [X0 + from, 60, STREET_Z + 10], forward: look, right: [-look[2], 0, look[0]], up: [0, 1, 0], tanHalf: 0.55 }
   try {
     const st = street({
       life: new URL('http://local/life/'), cars: new URL('http://local/cars/'),
       land: { ground_at: () => 40, feet_at: () => 41, world_kind: (x, y) => (y < 41 ? 6 : 0), top_at: () => 6 },
-      hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], cuts: [], bodies: () => [], feet: () => body,
+      hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], cuts: [], bodies: () => (stands && body ? [body] : []), feet: () => body,
       pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
-      alive: { things: [], riding: null, where: (t) => t.where, spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {} },
+      alive: { things: stands?.car ? [{ id: 9001, alive: true, size: [46, 11, 20], motor: { front: 0 }, strobes: null, where: { at: [X0 + from - stands.car, 45, STREET_Z + (stands.carOff ?? 0)], front: [1, 0, 0] } }] : [], riding: null, where: (t) => t.where, spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {} },
       hud: { cue: () => ({ remove() {} }), notice() {} }, input: { held: () => false, always: () => () => {}, push: () => () => {} },
     })
-    const step = (dt) => { clock += dt; st.frame(dt, view) }
     const cars = () => st.snapshot(view.eye[0], view.eye[2], 3400).filter((c) => c.kind === 'traffic')
+    const step = (dt) => { clock += dt; st.frame(dt, view) }
     const wait = async (n) => { for (let i = 0; i < n; i++) { step(0.016); await new Promise((r) => setTimeout(r, 4)) } }
     // The first square is in and drawn for a while before the one with the player's street is.
     const down = view.eye
@@ -124,11 +128,23 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
     const aheadOf = (c) => (c.x - view.eye[0]) * Math.sign(look[0] || 1)
     const count = () => cars().filter((c) => onStreet(c) && aheadOf(c) > 0 && aheadOf(c) < CAR_DRAWN)
     const behind = new Set(), arrived = count(), known = new Set(cars().map((c) => c.id))
-    const out = { arrived: arrived.length, before: cars().filter((c) => onStreet(c) && Math.abs(c.z - view.eye[2]) < 60 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < AHEAD_CLEAR - 130).length, passedBy: 0, seen: 0, moving: 0, samples: 0, least: Infinity, popped: 0, joined: 0, closeJoin: 0, wrongWay: 0, deep: 0, most: cars().length }
+    const out = { arrived: arrived.length, before: cars().filter((c) => onStreet(c) && Math.abs(c.z - view.eye[2]) < 60 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < AHEAD_CLEAR - 130).length, passedBy: 0, seen: 0, moving: 0, samples: 0, none: 0, popped: 0, joined: 0, closeJoin: 0, wrongWay: 0, deep: 0, most: cars().length, first: cars().length }
+    out.nearest = Infinity; out.wentRound = 0; out.vanished = 0; out.gap = 0
+    let still = 0
+    const waits = new Set()
     for (let tick = 0; tick < seconds * 20; tick++) {
+      if (stands?.walks) body = [X0 + from, 41, STREET_Z + 12 * Math.sin(tick * 0.05 * 1.2)]
       view.eye = [view.eye[0] + speed * 0.05, 60, view.eye[2]]
       step(0.05)
       const all = cars()
+      if (stands) for (const c of all) {
+        const dx = body[0] - c.x, dz = body[2] - c.z, hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+        const on = -(dx * hx + dz * hz)
+        if (c.v < 2 && hx > 0.9 && on < 0 && on > -130 && Math.abs(dz) < 20) waits.add(c.id)
+        if (on > 60 && waits.delete(c.id)) out.wentRound++
+        out.nearest = Math.min(out.nearest, Math.hypot(Math.max(0, Math.abs(dx * hx + dz * hz) - c.long / 2), Math.max(0, Math.abs(dz * hx - dx * hz) - c.wide / 2)))
+      }
+      for (const id of waits) if (!all.some((c) => c.id === id)) { waits.delete(id); out.vanished++ }
       for (const c of all) {
         if (onStreet(c) && aheadOf(c) < -100) behind.add(c.id)
         else if (onStreet(c) && aheadOf(c) > 100 && behind.delete(c.id)) out.passedBy++
@@ -150,9 +166,11 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
         if (boxGap(p.x, p.z, Math.cos(p.heading), Math.sin(p.heading), p.long / 2, p.wide / 2, q.x, q.z, Math.cos(q.heading), Math.sin(q.heading), q.long / 2, q.wide / 2) < -3) out.deep++
       }
       const now = count()
-      out.samples++; out.seen += now.length; out.moving += now.filter((c) => c.v > 5).length; out.least = Math.min(out.least, now.length)
+      out.samples++; out.seen += now.length; out.moving += now.filter((c) => c.v > 5).length; out.none += now.length ? 0 : 1
+      // (Nobody is sent to a street where three stand: it is not empty then.)
+      still = now.some((c) => c.v > 5 && aheadOf(c) < 650) || now.filter((c) => c.v < 2).length >= 3 ? 0 : still + 0.5; out.gap = Math.max(out.gap, still)
     }
-    out.mean = out.seen / out.samples; out.movingMean = out.moving / out.samples
+    out.mean = out.seen / out.samples; out.movingMean = out.moving / out.samples; out.empty = out.none / out.samples
     return out
   } finally {
     globalThis.fetch = kept.fetch; globalThis.Worker = kept.Worker; globalThis.matchMedia = kept.matchMedia; globalThis.document = kept.document; Math.random = kept.random
@@ -167,7 +185,7 @@ for (const [name, opts] of [['on foot, a two-way street', { speed: 0 }], ['on fo
   for (const seed of [1, 2, 3]) {
     const o = await ride({ seed, from: 2 * BLOCK + (seed - 1) * 270, ...opts }), say = `seed ${seed}:`
     check(o.arrived >= (opts.oneWay ? 3 : 4), `${say} the player arrives on a street with cars on it (${o.arrived})`)
-    check(o.mean >= (opts.least ?? 4) && o.least >= 1, `${say} it stays so (${o.mean.toFixed(1)} on the mean, ${o.least} at the least)`)
+    check(o.mean >= (opts.least ?? 4) && o.empty <= 0.1, `${say} it stays so (${o.mean.toFixed(1)} on the mean, none for ${Math.round(o.empty * 100)}% of the time)`)
     check(o.movingMean >= o.mean * 0.5, `${say} most of them move (${o.movingMean.toFixed(1)})`)
     check(o.popped === 0, `${say} none comes into being in view (${o.popped})`)
     check(o.most <= 73, `${say} the count of cars stays what it was (${o.most} at the most)`)
@@ -178,6 +196,42 @@ for (const [name, opts] of [['on foot, a two-way street', { speed: 0 }], ['on fo
     if (opts.oneWay && !opts.speed) check(o.passedBy >= 2, `${say} cars come by from behind and drive on (${o.passedBy})`)
     if (opts.oneWay) check(o.wrongWay === 0, `${say} nobody drives a one-way street the wrong way (${o.wrongWay})`)
   }
+}
+
+// Somebody who stood in the road was honked at and waited for with the whole street behind them (a player does, where a visit
+// begins), until the car at the front was taken away unseen. They are gone round where there is room, and never touched; who walks about in the road is waited for.
+console.log('somebody in the one lane of a one-way street')
+for (const [off, say] of [[0, 'in the middle of the lane'], [7, 'to the right of its middle'], [-6, 'to the left of it']]) {
+  const o = await ride({ oneWay: true, seconds: 90, from: 2300, stands: { off } })
+  check(o.wentRound >= 3 && !o.vanished, `the cars that stop for who stands ${say} go round (${o.wentRound} in 90 s) and none is taken away (${o.vanished})`)
+  check(o.nearest >= 5, `and nobody comes nearer to them than half a metre (${(o.nearest / 10).toFixed(1)} m)`)
+  check(o.deep === 0, `and no car goes into another (${o.deep})`)
+}
+for (const seed of [1, 2, 3]) {
+  // As a visit begins: they stand past a crossing with a light, their own car at the kerb before them, for two minutes. Who came out
+  // of the turn judged the way round by where its nose pointed, and one that got stuck on the way kept the street shut behind it.
+  const o = await ride({ seed, oneWay: true, light: 2, seconds: 120, from: 2200, stands: { off: 0, car: -53, carOff: 18 } }), say = `seed ${seed}, past a crossing with their own car before them:`
+  check(o.gap <= 25 && o.passedBy >= 10, `${say} the street does not stay shut (${o.passedBy} by in 120 s, none for ${o.gap.toFixed(0)} s at the longest)`)
+  check(o.nearest >= 5 && o.deep === 0, `${say} and nobody is run into (${(o.nearest / 10).toFixed(1)} m, ${o.deep})`)
+}
+for (const [off, car] of [[0, 110], [0, 130], [-8, 110], [8, 120]]) {
+  // Who had come round the car swung back into the lane, and into them: that look back was for cars alone.
+  const o = await ride({ oneWay: true, seconds: 60, from: 2500, stands: { off, car } })
+  check(o.nearest >= 5 && o.passedBy >= 1, `who stands ${car / 10} m before their own car in the lane (${off / 10} m off its middle) is not run into (${(o.nearest / 10).toFixed(1)} m, ${o.passedBy} by)`)
+}
+{
+  const o = await ride({ oneWay: true, seconds: 40, from: 2300, stands: { off: 0, walks: true } })
+  check(o.nearest >= 5, `who walks to and fro across it is not run into (${(o.nearest / 10).toFixed(1)} m)`)
+}
+
+// A street gets its traffic by the crossing behind the player. Its light is red for more than half of every minute, and the street ran
+// empty for as long, with the cars for it in the queue: those who come through on the other street's green turn into it.
+console.log('a one-way street behind a light')
+for (const seed of [1, 2, 3, 4, 5, 6]) {
+  const o = await ride({ seed, oneWay: true, seconds: 120, from: 2250 + seed * 40, light: 2 }), say = `seed ${seed}:`
+  check(o.gap <= 15, `${say} somebody drives down it again within 15 s (${o.gap.toFixed(0)} s at the longest)`)
+  check(o.popped === 0 && o.deep === 0, `${say} none comes into being in view (${o.popped}), and none goes into another (${o.deep})`)
+  check(o.most <= o.first, `${say} those that turn in take the place of others (${o.first} cars on arrival, ${o.most} at the most)`)
 }
 
 if (failures.length) { console.error(`\ntraffic-ahead: ${failures.length} failed`); process.exit(1) }

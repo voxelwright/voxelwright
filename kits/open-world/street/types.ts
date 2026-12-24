@@ -200,6 +200,13 @@ export const AHEAD_CLEAR = 300
 /** A street where this many cars stand (for longer than `AHEAD_QUEUE_S`) is sent no more until they are through. */
 export const AHEAD_QUEUE = 3
 export const AHEAD_QUEUE_S = 5
+/** A one-way street that leads away is sent cars by the crossing behind the player while fewer than this many are past it
+ * and no further than `TURN_IN_REACH` before the player, or about to turn in there. */
+export const TURN_IN = 4
+export const TURN_IN_REACH = 800
+/** How far up the side street from that crossing they start. */
+export const TURN_IN_FROM = 300
+export const TURN_IN_TO = 900
 /** How long the first cars wait for the map's squares about the player (ms): past it they come with what is there. */
 export const FILL_WAIT_MS = 4000
 /** An eye this far over the player's feet is still coming down to them: where it looks says nothing of their street. */
