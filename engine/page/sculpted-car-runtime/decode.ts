@@ -1,82 +1,77 @@
 import {
-  decodeSculptedGlb,
-  decodeSculptedVlod,
+  answerDecodeAsk,
   type SculptedCarDecodeOptions,
   type SculptedCarDecoded,
+  type SculptedDecodeAnswer,
+  type SculptedDecodeAsk,
   type SculptedTierKind,
-  type SculptedVlodDecodeOptions,
   type SculptedVlodDecoded,
 } from '../sculpted-car-decode.ts'
 import type { ResolvedSculptedTierAsset, SculptedCarManifest } from '../sculpted-car-manifest.ts'
-import { fetchAsset } from './fetch-ahead.ts'
+import { addressOf, takeAhead } from './fetch-ahead.ts'
 
-/** Decodes a sculpted GLB off the main thread in `sculpted-car-decode.ts` (falls back to sync in Node). */
+type DecodedOf<Kind extends SculptedDecodeAsk['kind']> = Kind extends 'vlod' ? SculptedVlodDecoded : SculptedCarDecoded
+
+/** Has a worker decode a car file, and fetch it first if it is not here yet. Without workers (Node) it all runs here. */
+async function decodeOffThread<Kind extends SculptedDecodeAsk['kind']>(
+  ask: SculptedDecodeAsk & { readonly kind: Kind },
+): Promise<SculptedDecodeAnswer<DecodedOf<Kind>>> {
+  // The answer holds what the ask's kind decodes to.
+  type Answer = SculptedDecodeAnswer<DecodedOf<Kind>>
+  if (typeof Worker === 'undefined') return (await answerDecodeAsk(ask)).answer as Answer
+  const worker = new Worker(new URL('../sculpted-car-decode.ts', import.meta.url), {
+    type: 'module',
+    name: `sculpted-car-${ask.kind}`,
+  })
+  return new Promise<Answer>((resolve, reject) => {
+    worker.onmessage = (ev: MessageEvent<Answer>) => resolve(ev.data)
+    worker.onerror = (ev: ErrorEvent) => reject(new Error(`SculptedCar ${ask.kind} decode worker error: ${ev.message}`))
+    worker.postMessage(ask, ask.file instanceof ArrayBuffer ? [ask.file] : [])
+  }).finally(() => worker.terminate())
+}
+
+/** Decodes a sculpted GLB that is already here off the main thread. */
 export async function decodeSculptedGlbOffThread(
   bytes: ArrayBuffer,
   options: SculptedCarDecodeOptions,
 ): Promise<SculptedCarDecoded> {
-  return decodeBytesOffThread(bytes, options)
+  const answer = await decodeOffThread({ kind: 'glb', file: bytes, options })
+  if ('failed' in answer) throw new Error(answer.error)
+  return answer.decoded
 }
 
-async function decodeBytesOffThread(
-  bytes: ArrayBuffer,
-  options: SculptedCarDecodeOptions,
-): Promise<SculptedCarDecoded> {
-  if (typeof Worker === 'undefined') {
-    return decodeSculptedGlb(bytes, options)
+/** One of a car's files, decoded: from the bytes fetched ahead of play, else from the network by the worker. */
+async function decodeAsset<Kind extends SculptedDecodeAsk['kind']>(
+  asset: ResolvedSculptedTierAsset,
+  ask: { readonly kind: Kind; readonly options: SculptedDecodeAsk['options'] },
+) {
+  const asked = performance.now()
+  const early = await takeAhead(asset)
+  const waitedMs = performance.now() - asked
+  const answer = await decodeOffThread({ ...ask, file: early?.bytes ?? addressOf(asset) })
+  if ('failed' in answer) return answer
+  return {
+    decoded: answer.decoded,
+    fetchMs: waitedMs + answer.fetchMs,
+    decodeMs: answer.decodeMs,
+    url: asset.urls[early?.at ?? answer.at] ?? '',
   }
-  const worker = new Worker(new URL('../sculpted-car-decode.ts', import.meta.url), {
-    type: 'module',
-    name: 'sculpted-car-decode',
-  })
-  return new Promise<SculptedCarDecoded>((resolve, reject) => {
-    worker.onmessage = (ev: MessageEvent<SculptedCarDecoded | { error: string }>) => {
-      const payload = ev.data
-      if ('error' in payload) reject(new Error(payload.error))
-      else resolve(payload)
-    }
-    worker.onerror = (ev: ErrorEvent) => reject(new Error(`SculptedCar decode worker error: ${ev.message}`))
-    worker.postMessage({ kind: 'glb', bytes, options }, [bytes])
-  }).finally(() => worker.terminate())
-}
-
-async function decodeVlodOffThread(
-  bytes: ArrayBuffer,
-  options: SculptedVlodDecodeOptions,
-): Promise<SculptedVlodDecoded> {
-  if (typeof Worker === 'undefined') {
-    return decodeSculptedVlod(bytes, options)
-  }
-  const worker = new Worker(new URL('../sculpted-car-decode.ts', import.meta.url), {
-    type: 'module',
-    name: 'sculpted-car-vlod-decode',
-  })
-  return new Promise<SculptedVlodDecoded>((resolve, reject) => {
-    worker.onmessage = (ev: MessageEvent<SculptedVlodDecoded | { error: string }>) => {
-      const payload = ev.data
-      if ('error' in payload) reject(new Error(payload.error))
-      else resolve(payload)
-    }
-    worker.onerror = (ev: ErrorEvent) => reject(new Error(`SculptedCar VLOD1 decode worker error: ${ev.message}`))
-    worker.postMessage({ kind: 'vlod', bytes, options }, [bytes])
-  }).finally(() => worker.terminate())
 }
 
 export async function fetchAndDecodeVlod(
   asset: ResolvedSculptedTierAsset,
   manifest: SculptedCarManifest,
 ): Promise<{ decoded: SculptedVlodDecoded; fetchMs: number; decodeMs: number; url: string }> {
-  const fetchStart = performance.now()
-  const got = await fetchAsset(asset)
-  if ('error' in got) throw new Error(`SculptedCar "${manifest.id}": failed to fetch VLOD1 base (${got.error})`)
-  const fetchMs = performance.now() - fetchStart
-  const decodeStart = performance.now()
-  const decoded = await decodeVlodOffThread(got.bytes, {
-    expectedSha256: asset.sha256,
-    defaultDoorOpenDegrees: manifest.door.defaultOpenDegrees,
-    plates: manifest.plates,
+  const got = await decodeAsset(asset, {
+    kind: 'vlod',
+    options: {
+      expectedSha256: asset.sha256,
+      defaultDoorOpenDegrees: manifest.door.defaultOpenDegrees,
+      plates: manifest.plates,
+    },
   })
-  return { decoded, fetchMs, decodeMs: performance.now() - decodeStart, url: got.url }
+  if (!('failed' in got)) return got
+  throw new Error(got.failed === 'fetch' ? `SculptedCar "${manifest.id}": failed to fetch VLOD1 base (${got.error})` : got.error)
 }
 
 export async function fetchAndDecodeTier(
@@ -86,35 +81,23 @@ export async function fetchAndDecodeTier(
   optional: boolean,
   understructure = false,
 ): Promise<{ decoded: SculptedCarDecoded; fetchMs: number; decodeMs: number; url: string } | null> {
-  const fetchStart = performance.now()
-  const got = await fetchAsset(tier)
-  if ('error' in got) {
-    if (optional) return null
-    throw new Error(`SculptedCar "${manifest.id}": failed to fetch GLB (${got.error})`)
+  const got = await decodeAsset(tier, {
+    kind: 'glb',
+    options: {
+      expectedSha256: tier.sha256,
+      materials: manifest.materials,
+      rig: manifest.rig,
+      display: manifest.display,
+      defaultDoorOpenDegrees: manifest.door.defaultOpenDegrees,
+      tierKind,
+      expectedWheelbaseMeters: understructure ? undefined : manifest.wheelbaseMeters,
+      ...(understructure ? { understructure: true, strictRig: false } : { plates: manifest.plates }),
+    },
+  })
+  if (!('failed' in got)) return got
+  if (!optional) throw new Error(got.failed === 'fetch' ? `SculptedCar "${manifest.id}": failed to fetch GLB (${got.error})` : got.error)
+  if (got.failed === 'decode') {
+    console.warn(`[SculptedCar] "${manifest.id}": optional ${understructure ? 'under-structure' : tierKind} tier failed to decode (${got.error}); skipping tier`)
   }
-  const fetchMs = performance.now() - fetchStart
-  const decodeStart = performance.now()
-  const decodeOptions: SculptedCarDecodeOptions = {
-    expectedSha256: tier.sha256,
-    materials: manifest.materials,
-    rig: manifest.rig,
-    display: manifest.display,
-    defaultDoorOpenDegrees: manifest.door.defaultOpenDegrees,
-    tierKind,
-    expectedWheelbaseMeters: understructure ? undefined : manifest.wheelbaseMeters,
-    ...(understructure ? { understructure: true, strictRig: false } : { plates: manifest.plates }),
-  }
-  let decoded: SculptedCarDecoded
-  try {
-    decoded = await decodeBytesOffThread(got.bytes, decodeOptions)
-  } catch (err) {
-    if (optional) {
-      const detail = err instanceof Error ? err.message : String(err)
-      console.warn(`[SculptedCar] "${manifest.id}": optional ${understructure ? 'under-structure' : tierKind} tier failed to decode (${detail}); skipping tier`)
-      return null
-    }
-    throw err
-  }
-  const decodeMs = performance.now() - decodeStart
-  return { decoded, fetchMs, decodeMs, url: got.url }
+  return null
 }

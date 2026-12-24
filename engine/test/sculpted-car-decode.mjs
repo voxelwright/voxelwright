@@ -3,6 +3,7 @@
 // Runs in CI with zero `.cache` dependency using synthetic in-memory glTF 2.0 `.glb` payloads,
 // and additionally validates the cached Valor GLB and staged transit records when present on disk.
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { readSource } from './lib/page-source.mjs'
@@ -22,6 +23,7 @@ import {
   VALOR_DUELIST_MANIFEST,
 } from '../page/sculpted-car-manifest.ts'
 import {
+  answerDecodeAsk,
   decodeSculptedGlb,
   decodeSculptedVlod,
   SCULPTED_BONE,
@@ -920,6 +922,37 @@ function buildSyntheticCarGlb({
     await fetchCarsAhead([shipped.id], { query: new URLSearchParams('sculptedCar=0'), variant: 'desktop', shipped: [shipped] })
     await fetchCarsAhead([shipped.id], { query: null, variant: 'phone', shipped: [shipped] })
     assert.equal(asked(), before, 'a page that draws no such car fetches nothing for it')
+    // #2590: in play the decode worker asks for a car's files itself. Fetched on the page's thread, their 5 to 25 MB held frames up.
+    const inWorker = new AsyncLocalStorage(), askedBy = []
+    const pageLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+    globalThis.Worker = class {
+      postMessage(ask) {
+        void inWorker.run(true, () => answerDecodeAsk(ask)).then(({ answer }) => this.onmessage({ data: answer }))
+      }
+      terminate() {}
+    }
+    Object.defineProperty(globalThis, 'location', { value: { href: 'https://voxels.test/play/?start=clay' }, configurable: true })
+    globalThis.fetch = async (url, init) => {
+      askedBy.push([url, inWorker.getStore() ? 'worker' : 'page', init.cache])
+      const path = everyUrl.find(at => new URL(at, location.href).href === url)
+      return path === underAsset.url ? { ok: true, status: 200, arrayBuffer: async () => underGlbBytes.slice(0) } : syntheticFetch(path)
+    }
+    try {
+      const offThread = createHuskStreet(makeMockGpuDevice().device, [shipped.id], { shippedSculpts: [shippedWithUnder] })
+      await offThread.loadModel(shipped.id, [])
+      assert.ok(offThread.hasFullPackReady(shipped.id, true), 'a car whose files the worker fetched is whole on the GPU')
+      offThread.unload()
+      assert.deepEqual(askedBy.sort(), everyUrl.map(url => [new URL(url, location.href).href, 'worker', 'force-cache']).sort(),
+        'the worker asks for each file of a car once, by its whole address, and the page for none')
+      globalThis.fetch = async () => ({ ok: false, status: 503 })
+      const cutOff = createHuskStreet(makeMockGpuDevice().device, [shipped.id], { shippedSculpts: [shippedWithUnder] })
+      await assert.rejects(cutOff.loadModel(shipped.id, []), /failed to fetch .*HTTP 503/, 'a file no address gives is told as that')
+      cutOff.unload()
+    } finally {
+      delete globalThis.Worker
+      if (pageLocation) Object.defineProperty(globalThis, 'location', pageLocation)
+      else delete globalThis.location
+    }
     globalThis.fetch = syntheticFetch
 
     const mock = makeMockGpuDevice()
