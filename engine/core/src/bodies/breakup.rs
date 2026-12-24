@@ -117,19 +117,36 @@ impl Bodies {
         // Detect street/park trees (leaves at impact, or wood trunk at/adjacent to impact with a canopy up to 32 m
         // above — real SF palms at 488 Folsom reach 29 m with canopies starting >22 m up, #930) so a severed trunk
         // uses a canopy-sized upward support box and does not leave its crown hovering in mid-air.
-        let mut tree_top = at[1] + 128;
-        let mut crown_bot = i32::MAX;
-        let has_wood_near = hit_mat == WOOD || (-2..=2).any(|dx| (-2..=2).any(|dz| {
+        let tree = self.tree_over(at).or_else(|| (hit_mat == LEAVES).then_some((at[1] + 128, i32::MAX)));
+        // Falling intact structures still need the wider support query and solid rubble to topple correctly.
+        // Vehicles and already loose fragments use a bounded, cheap impact path; for trees reserve at least 1
+        // body slot for the newly severed upper trunk + canopy so burst() cannot starve release_box.
+        let budget = if fragments { CRASH_LUMPS } else { usize::MAX };
+        let burst_budget = if fragments && tree.is_some() { budget.saturating_sub(1) } else { budget };
+        let before = self.next;
+        if self.burst(at, radius, burst_budget) {
+            if let Some((top, crown)) = tree {
+                self.release_tree(at, radius, top, crown, before, budget);
+                return;
+            }
+            let size = match radius { 0..=3 if fragments => [20, 32, 20], 4..=5 if fragments => [28, 48, 28], _ => [48, 96, 48] };
+            let remaining = if fragments { budget.saturating_sub((self.next - before) as usize) } else { budget };
+            self.release_box_below_tagged(at, radius, size, 48.min(size[1] as i32 / 2), remaining, 0);
+        }
+    }
+
+    /// The tree over a cell its stem is at or beside: how high it goes, and where its leaves begin (world cells).
+    pub(super) fn tree_over(&mut self, at: [i32; 3]) -> Option<(i32, i32)> {
+        let has_wood_near = (-2..=2).any(|dx| (-2..=2).any(|dz| {
             (0..=6).any(|dy| material(self.ground.kind(at[0] + dx, at[1] + dy, at[2] + dz)) == WOOD)
         }));
-        let is_tree = hit_mat == LEAVES || (has_wood_near && {
-            let mut has_canopy = false;
+        let (mut tree_top, mut crown_bot) = (at[1] + 128, i32::MAX);
+        if has_wood_near {
             let mut y = at[1] + 6;
             while y <= at[1] + 320 {
                 for (dx, dz) in [(0, 0), (6, 0), (-6, 0), (0, 6), (0, -6), (14, 0), (-14, 0), (0, 14), (0, -14)] {
                     let m = material(self.ground.kind(at[0] + dx, y, at[2] + dz));
                     if m == LEAVES {
-                        has_canopy = true;
                         crown_bot = crown_bot.min(y);
                         tree_top = tree_top.max(y);
                     } else if m == WOOD && (dx == 0 && dz == 0) {
@@ -138,49 +155,38 @@ impl Bodies {
                 }
                 y += 6;
             }
-            has_canopy
-        });
-        // Falling intact structures still need the wider support query and solid rubble to topple correctly.
-        // Vehicles and already loose fragments use a bounded, cheap impact path; for trees reserve at least 1
-        // body slot for the newly severed upper trunk + canopy so burst() cannot starve release_box.
-        let budget = if fragments { CRASH_LUMPS } else { usize::MAX };
-        let burst_budget = if fragments && is_tree { budget.saturating_sub(1) } else { budget };
-        let before = self.next;
-        if self.burst(at, radius, burst_budget) {
-            let size = if is_tree {
-                let tall = (tree_top - at[1] + 36).clamp(160, 360) as usize;
-                [80, tall, 80]
-            } else {
-                match radius { 0..=3 if fragments => [20, 32, 20], 4..=5 if fragments => [28, 48, 28], _ => [48, 96, 48] }
-            };
-            let below = if is_tree { 14 } else { 48.min(size[1] as i32 / 2) };
-            let remaining = if fragments { budget.saturating_sub((self.next - before) as usize) } else { budget };
-            let canopy_pass = is_tree && self.tier == Tier::Phone && size[1] > 96;
-            let crush_tag = if canopy_pass {
-                let tag = self.next_crush_tag;
-                self.next_crush_tag = self.next_crush_tag.wrapping_add(1).max(1);
-                let burst_made: Vec<u32> = (before..self.next).collect();
-                self.crush_groups.push((tag, remaining, burst_made));
-                tag
-            } else {
-                0
-            };
-            self.release_box_below_tagged(at, radius, size, below, remaining, crush_tag);
-            if canopy_pass {
-                // On Phone, the volume-capped trunk box crops horizontal width when tall (e.g. 35x312x35); queue
-                // a wide 64x96x64 pass at canopy height once the narrow pass has dropped the trunk (#930).
-                let cbot = if crown_bot < i32::MAX { (crown_bot - 12).max(at[1] + 40) } else { at[1] + 64 };
-                let mut y = cbot;
-                while y <= tree_top {
-                    self.release_box_below_tagged([at[0], y, at[2]], 0, [64, 96, 64], 8, remaining, crush_tag);
-                    y += 80;
-                }
-                self.prune_crush_groups();
-            }
-            if is_tree {
-                self.ask_far(at, radius.max(4));
-            }
         }
+        (crown_bot < i32::MAX).then_some((tree_top, crown_bot))
+    }
+
+    /// Lets down a tree whose stem was cut at `at`, `radius` round it. `before` is the first body its pieces were given,
+    /// of `budget` in all.
+    pub(super) fn release_tree(&mut self, at: [i32; 3], radius: i32, tree_top: i32, crown_bot: i32, before: u32, budget: usize) {
+        let size = [80, (tree_top - at[1] + 36).clamp(160, 360) as usize, 80];
+        let remaining = budget.saturating_sub((self.next - before) as usize);
+        let canopy_pass = self.tier == Tier::Phone && size[1] > 96;
+        let crush_tag = if canopy_pass {
+            let tag = self.next_crush_tag;
+            self.next_crush_tag = self.next_crush_tag.wrapping_add(1).max(1);
+            let burst_made: Vec<u32> = (before..self.next).collect();
+            self.crush_groups.push((tag, remaining, burst_made));
+            tag
+        } else {
+            0
+        };
+        self.release_box_below_tagged(at, radius, size, 14, remaining, crush_tag);
+        if canopy_pass {
+            // On Phone, the volume-capped trunk box crops horizontal width when tall (e.g. 35x312x35); queue
+            // a wide 64x96x64 pass at canopy height once the narrow pass has dropped the trunk (#930).
+            let cbot = if crown_bot < i32::MAX { (crown_bot - 12).max(at[1] + 40) } else { at[1] + 64 };
+            let mut y = cbot;
+            while y <= tree_top {
+                self.release_box_below_tagged([at[0], y, at[2]], 0, [64, 96, 64], 8, remaining, crush_tag);
+                y += 80;
+            }
+            self.prune_crush_groups();
+        }
+        self.ask_far(at, radius.max(4));
     }
 
     /// A blast of the solver's own making. It does not go into the world as a blast: what it empties goes in as rows

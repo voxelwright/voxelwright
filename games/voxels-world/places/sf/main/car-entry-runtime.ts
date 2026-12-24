@@ -7,16 +7,18 @@ import {
   createCarEntryController,
   rotateQuat,
   type CarEntryAbortReason,
+  type CarEntryAnchors,
   type CarEntryController,
   type CarEntryPose,
   type CarEntryTarget,
+  type CarEntryTargetPose,
   type CarSeat,
   type CarWay,
 } from '../../../../../engine/page/car-entry.ts'
 import type { Act } from '../../../../../engine/page/act.ts'
 import { cabinOf, swingDoor, waysIn } from '../../../../../engine/page/car-doors.ts'
 import { carWayTold } from '../../../../../engine/page/car-told.ts'
-import { clearWay, roomAfter, standsBy } from '../../../../../engine/page/eye.ts'
+import { clearPast, clearWay, roomAfter, standsBy } from '../../../../../engine/page/eye.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import { powertrainOf, type Living, type Thing } from '../../../../../engine/page/living.ts'
 import { behindAt, type Me } from '../../../../../engine/page/person.ts'
@@ -47,6 +49,16 @@ const EXIT_BRAKING = 125
 
 /** How fast the eye comes in from the view before the sequence (a second): most of the way within a third of one. */
 const EYE_COMES_IN = 7
+
+/** How far off a wall along the pavement the eye stays while they are at the door (cells). What is drawn of a shop front, its
+ * frames, sills and awning, stands up to 7 out from the wall (shop-joinery.ts) and is no cell: from nearer the picture was
+ * the back of it. And the least it may be out from the door, however near the wall. */
+const FRONT_CLEAR = 8, FRONT_LEAST = 3
+/** Where that wall is looked for: so high over the pavement, so far on and back along the car, and so far out (cells). It is
+ * met at `FRONT_WIDE` of those places at the least: a lamp post or a tree is not a wall. */
+const FRONT_HIGH = [4, 12, 22], FRONT_ALONG = [-40, -32, -24, -16, -8, 0, 8, 16, 24], FRONT_FAR = 60, FRONT_WIDE = 3
+/** The view of the door from the car's tail: how far round to the side (radians) on the left and on the right, and at least. */
+const QUARTER_LEFT = 0.89, QUARTER_RIGHT = 0.4, QUARTER_LEAST = 0.12
 
 export interface CarEntryRuntimeDeps {
   readonly getMe: () => Me
@@ -140,6 +152,25 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   let eyeBefore: readonly [number, number, number] | null = null
   const eyeBy: [number, number, number] = [0, 0, 0]
 
+  /** The row of houses beside the door: the way out to it, from the door, how far the eye may go that way, and how much
+   * further out than that it still is from before. */
+  let front: { readonly from: readonly number[]; readonly out: readonly [number, number]; readonly most: number; over: number } | null = null
+
+  const findFront = (sample: CarEntryTargetPose, anchors: CarEntryAnchors): void => {
+    const from = sample.placeLocal(anchors.doorStandLocal)
+    if (front && Math.hypot(front.from[0] - from[0], front.from[2] - from[2]) < 3) return
+    const into = rotateQuat(sample.rot, anchors.inLocal), along = rotateQuat(sample.rot, anchors.frontLocal), flat = -Math.hypot(into[0], into[2]) || -1
+    const out: [number, number] = [into[0] / flat, into[2] / flat], way = [out[0] * FRONT_FAR, 0, out[1] * FRONT_FAR]
+    const met = FRONT_ALONG.map((on) => Math.min(...FRONT_HIGH.map((high) => {
+      const free = clearWay(stands, [from[0] + along[0] * on, from[1] + along[1] * on + high, from[2] + along[2] * on], way)
+      return free < 1 ? free * FRONT_FAR + 3 : Infinity
+    }))).sort((a, b) => a - b)
+    const most = Math.max(FRONT_LEAST, met[FRONT_WIDE - 1] - FRONT_CLEAR)
+    front = { from, out, most, over: Math.max(0, front ? front.over : (pose.x * M - from[0]) * out[0] + (pose.z * M - from[2]) * out[1] - most) || 0 }
+  }
+  /** How far out from the door a place is, towards the houses (cells). */
+  const outwards = (x: number, z: number): number => front ? (x - front.from[0]) * front.out[0] + (z - front.from[2]) * front.out[1] : 0
+
   const releaseMode = (): void => {
     modeLeave?.()
     modeLeave = null
@@ -159,6 +190,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     eyeBefore = from
     camRoom = 1
     hasCamFocus = false
+    front = null
     userPitched = false
     userOrbited = false
     chaseBlend = 0
@@ -441,8 +473,9 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     }
   }
 
-  /** Puts the eye at `offset` from `focus`, come in from the view before and never through a wall. */
-  const placeEye = (focus: readonly number[], offset: number[], dt: number): void => {
+  /** Puts the eye at `offset` from `focus`, come in from the view before and never through a wall, nor (as far as `street`
+   * goes, 0 to 1) in among the fronts of the shops. */
+  const placeEye = (focus: readonly number[], offset: number[], dt: number, street = 0): void => {
     if (eyeBefore) {
       for (let i = 0; i < 3; i++) eyeBy[i] = eyeBefore[i] - focus[i] - offset[i]
       eyeBefore = null
@@ -450,7 +483,14 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     }
     const left = Math.exp(-EYE_COMES_IN * dt)
     for (let i = 0; i < 3; i++) offset[i] += eyeBy[i] *= left
-    camRoom = roomAfter(camRoom, clearWay(stands, focus, offset), 1, dt)
+    let free = clearPast(stands, focus, offset)
+    if (front && street > 0) {
+      front.over *= left
+      const at = outwards(focus[0], focus[2]), goes = offset[0] * front.out[0] + offset[2] * front.out[1]
+      const room = Math.max(FRONT_LEAST, front.most + front.over - at)
+      if (goes > room) free = Math.min(free, 1 - (1 - room / goes) * street)
+    }
+    camRoom = roomAfter(camRoom, free, 1, dt)
     pose.x = (focus[0] + offset[0] * camRoom) / M
     pose.y = (focus[1] + offset[1] * camRoom) / M
     pose.z = (focus[2] + offset[2] * camRoom) / M
@@ -471,10 +511,15 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const u = Math.min(1, ctrl.phaseTime / 0.55)
     const ease = u * u * (3 - 2 * u)
     const close = anchors?.hasDoor && p.carEntry ? (1 - seatBlend) * (ctrl.phase === 'open' ? ease : 1) : 0
+    // At the door: from the handle in their hand until the seat, and from the seat until they turn to walk.
+    let street = 0
+    if (sample && anchors?.hasDoor && ctrl.phase !== 'approach') { findFront(sample, anchors); street = ctrl.walkerAt ? 1 : 1 - seatBlend }
     if (!userOrbited && close && sample && anchors && ctrl.phase !== 'enter') {
       const f = rotateQuat(sample.rot, anchors.frontLocal)
-      // (On the kerb side from nearer the car's tail: further out there are shop windows, which an eye goes through.)
-      const rearQuarter = Math.atan2(f[0], -f[2]) + (anchors.mirror > 0 ? 0.89 : -0.4)
+      // On the kerb side from nearer the car's tail, and the nearer the houses are: past what is drawn of a shop's front an eye goes through its window.
+      const most = front ? (front.most - outwards(camFocusX, camFocusZ)) / (ENTRY_CAM_BACK - 17) : 1
+      const quarter = Math.max(QUARTER_LEAST, Math.min(anchors.mirror > 0 ? QUARTER_LEFT : QUARTER_RIGHT, Math.asin(Math.max(0, Math.min(1, most)))))
+      const rearQuarter = Math.atan2(f[0], -f[2]) + anchors.mirror * quarter
       const delta = wrap(rearQuarter - pose.yaw)
       const limit = 2.5 * dt
       pose.yaw += Math.max(-limit, Math.min(limit, delta * (1 - Math.exp(-5 * dt)))) * close
@@ -550,9 +595,11 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const focus = [camFocusX, camFocusY, camFocusZ]
     if (ctrl.phase === 'close') {
       // Finish the camera move before the earliest point the player can walk.
-      towardsWalking(focus, offset, p.at, ctrl.phaseTime / (ctrl.phaseDuration * 0.6))
+      const u = ctrl.phaseTime / (ctrl.phaseDuration * 0.6)
+      towardsWalking(focus, offset, p.at, u)
+      street = Math.max(0, 1 - u)
     }
-    placeEye(focus, offset, dt)
+    placeEye(focus, offset, dt, street)
   }
 
   /** What they sat down in, and that it was in this very frame, which has moved them on already. */
