@@ -684,7 +684,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
     surfRough = weathered.a;
   }
   // A crown gives back little of a lamp's light (march/materials.ts LEAF_LAMP, #2504), whichever way the lamps are summed.
-  let lampAlbedo = select(albedo, albedo * ${wgslF32(LEAF_LAMP)}, stuff == 13u) * select(1.0, 0.7, stuff == 7u && roadMeta <= -5.0);
+  // A kerb's face takes the lamps of the walk over it (march-trace/gbuffer.ts), and stands steeper to them than that.
+  let kerbLip = stuff == 7u && roadMeta <= -5.0;
+  let lampAlbedo = select(albedo, albedo * ${wgslF32(LEAF_LAMP)}, stuff == 13u) * select(1.0, 0.7, kerbLip);
   // Single-site half-res bilateral solve shared by GI and ReSTIR-DI (#1597):
   // kills gtaoCache's 12-VGPR live range before shadePbrAo and avoids a second inlined computeHalfBilateral at night.
   ${useF16 ? 'var restirPreAdd = vec3<f16>(0.0h);' : 'var restirPreAdd = vec3f(0.0);'}
@@ -692,8 +694,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   let wantGi = USE_GI && giMix > 0.001;
   let wantRestir = NIGHT && USE_RESTIR && !bwSmooth && stuff != 5u && shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0;
   if (wantGi || wantRestir) {
-    // A kerb's face is level ground in the half-size surfaces (march-trace/gbuffer.ts), so it asks for them as that.
-    let kerbLip = stuff == 7u && roadMeta <= -5.0;
+    // A kerb's face is level ground in the half-size surfaces, so it asks for them as that.
     let hb = computeHalfBilateral(px, select(n, vec3f(0.0, 1.0, 0.0), kerbLip), linZPrimary, v0Center, gtaoCache);
     if (wantGi) {
       let giRaw = sampleHalfWithWeights(giTex, hb);

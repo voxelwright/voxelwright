@@ -79,7 +79,7 @@ export function leaveCar(car: CarEntryTarget, options: SeatMoveOptions, out: () 
 }
 
 /** What a step says about the person who is drawn. */
-export const drawnEntering = (p: CarEntryPose): Pick<Person, 'at' | 'yaw' | 'frame' | 'stride' | 'walking' | 'running' | 'pace' | 'move' | 'moveName' | 'carEntry' | 'inCar' | 'cabinHeight' | 'cabinHalfW'> => ({
+export const drawnEntering = (p: CarEntryPose): Pick<Person, 'at' | 'yaw' | 'frame' | 'stride' | 'walking' | 'running' | 'pace' | 'move' | 'moveName' | 'carEntry' | 'inCar' | 'cabinHeight' | 'cabinHalfW' | 'cabinFloorOffset'> => ({
   at: p.at, yaw: p.yaw, frame: p.frame, stride: p.stride, walking: p.walking, running: p.running, pace: p.pace, move: p.move, moveName: p.moveName,
-  carEntry: p.carEntry, inCar: false, cabinHeight: p.cabinHeight, cabinHalfW: p.cabinHalfW,
+  carEntry: p.carEntry, inCar: false, cabinHeight: p.cabinHeight, cabinHalfW: p.cabinHalfW, cabinFloorOffset: p.cabinFloorOffset,
 })

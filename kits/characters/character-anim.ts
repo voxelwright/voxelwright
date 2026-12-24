@@ -1073,6 +1073,29 @@ function wrapTime(t: number, duration: number, loop: boolean, maxTime = Infinity
   return m < 0 ? m + cap : m
 }
 
+const SEAT_FIT = { blend: 0, scale: 1, yLift: 0 }
+
+/** Computes the cabin-fit root scale and vertical drop shared by `writeCharacterModelMatrix` and `fitCabinFeet`. */
+function computeCarSeatFit(p: Person, bounds: CharacterAsset['bounds'], heightScale: number): void {
+  const blend = p.inCar || p.carEntry?.phase === 'climb'
+    ? 1
+    : (p.carEntry?.phase === 'enter' ? Math.max(0, Math.min(1, p.carEntry.seatBlend ?? 0)) : 0)
+  SEAT_FIT.blend = blend
+  if (blend > 0) {
+    const cabinH = p.cabinHeight ?? 10.2
+    const cabinHalfW = p.cabinHalfW ?? 3.4
+    const hScale = Math.max(0.62, Math.min(0.95, (cabinH - 0.8) / Math.max(8, bounds.heightCells * 0.68)))
+    const wScale = Math.max(0.65, Math.min(1, (cabinHalfW - 0.25) / Math.max(2.2, bounds.radiusCells * 0.72)))
+    const carScale = Math.min(hScale, wScale)
+    const carLift = -bounds.seatHipYCells * carScale * 0.42
+    SEAT_FIT.scale = heightScale + (carScale - heightScale) * blend
+    SEAT_FIT.yLift = carLift * blend
+  } else {
+    SEAT_FIT.scale = heightScale
+    SEAT_FIT.yLift = 0
+  }
+}
+
 /**
  * Builds the column-major 4x4 model matrix placing a canonical character (feet at 0, facing -Z, world cells)
  * at `Person`'s exact pose relative to `anchor`, matching `people.ts`'s `ROOT` frame.
@@ -1116,19 +1139,9 @@ export function writeCharacterModelMatrix(
 
   // Scaled about the feet: a crowd's own heights (`crowdVariety`), except in a car (or sliding into the seat
   // during `car_enter`, #1279), where the body is fitted to the cabin.
-  let scale = heightScale
-  let yLift = 0
-  const seatBlend = p.inCar || p.carEntry?.phase === 'climb' ? 1 : (p.carEntry?.phase === 'enter' ? Math.max(0, Math.min(1, p.carEntry.seatBlend ?? 0)) : 0)
-  if (seatBlend > 0) {
-    const cabinH = p.cabinHeight ?? 10.2
-    const cabinHalfW = p.cabinHalfW ?? 3.4
-    const hScale = Math.max(0.62, Math.min(0.95, (cabinH - 0.8) / Math.max(8, bounds.heightCells * 0.68)))
-    const wScale = Math.max(0.65, Math.min(1, (cabinHalfW - 0.25) / Math.max(2.2, bounds.radiusCells * 0.72)))
-    const carScale = Math.min(hScale, wScale)
-    const carLift = -bounds.seatHipYCells * carScale * 0.42
-    scale = heightScale + (carScale - heightScale) * seatBlend
-    yLift = carLift * seatBlend
-  }
+  computeCarSeatFit(p, bounds, heightScale)
+  const scale = SEAT_FIT.scale
+  const yLift = SEAT_FIT.yLift
 
   out[0] = r00 * scale; out[1] = r10 * scale; out[2] = r20 * scale; out[3] = 0
   out[4] = r01 * scale; out[5] = r11 * scale; out[6] = r21 * scale; out[7] = 0
@@ -3376,6 +3389,78 @@ function enforceFootFloor(inst: CharacterAnimInstance, p: Person): void {
   if (lifted) forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
 }
 
+/** Clearance above `cabin.floorY` (world cells) so seated shoes rest on the footwell carpet and stay clear of the underbody tray. */
+const CABIN_FLOOR_MARGIN = 0.45
+/** Natural pedal/footrest dorsiflexion angle (rad, toes up above ankle). */
+const CABIN_FOOT_PITCH = 0.28
+/** Maximum ankle dorsiflexion correction (rad) applied to keep toes off the floorpan. */
+const CABIN_FOOT_PITCH_MAX = 0.9
+/** Maximum forward ankle slide ahead of the hip joint (model cells) so shoes stay behind the firewall and front seatbacks. */
+const CABIN_FOOT_MAX_FWD = 6.6
+
+/**
+ * Keeps a seated occupant's shoes above the vehicle cabin floorpan so feet rest naturally in the footwell
+ * instead of poking through the underbody when viewed from below or overturned.
+ */
+function fitCabinFeet(inst: CharacterAnimInstance, p: Person): void {
+  if (p.carEntry?.steps) return
+  const { asset, worldMats: wm, localT, localR, localS } = inst
+  computeCarSeatFit(p, asset.bounds, inst.variety.heightScale || 1)
+  if (SEAT_FIT.blend <= 0) return
+  const weight = SEAT_FIT.blend >= 1 ? 1 : smoothstep01((SEAT_FIT.blend - 0.35) / 0.65)
+  if (weight <= 0) return
+  const rig = limbRigFor(asset)
+  if (!rig.legL && !rig.legR) return
+  const floorRel = (p.cabinFloorOffset ?? 0) + CABIN_FLOOR_MARGIN
+  const floorModelY = (floorRel - SEAT_FIT.yLift) / Math.max(0.1, SEAT_FIT.scale)
+
+  sampleSkinFloor(inst, true)
+  const legs = [rig.legL, rig.legR] as const
+  const toes = [rig.toeL, rig.toeR] as const
+  if ((low[3] >= floorModelY || !legs[0]) && (low[4] >= floorModelY || !legs[1])) return
+
+  // Dorsiflex any low foot (toes up toward the pedals/footrest), recovering ~1 cell cleanly before lifting the leg.
+  let tilted = false
+  for (let k = 0; k < 2; k++) {
+    const leg = legs[k], toe = toes[k]
+    if (!leg || toe < 0 || !(low[3 + k] < floorModelY)) continue
+    const ao = leg[2] * 16, to = toe * 16
+    const dy = wm[to + 13] - wm[ao + 13], dz = wm[to + 14] - wm[ao + 14]
+    const pitch = Math.atan2(dy, Math.max(0.2, -dz))
+    if (pitch < CABIN_FOOT_PITCH) {
+      const dPitch = Math.min(CABIN_FOOT_PITCH_MAX, CABIN_FOOT_PITCH - pitch) * weight
+      rotateNodeModelAxis(asset, wm, localR, leg[2], 1, 0, 0, dPitch)
+      tilted = true
+    }
+  }
+  if (tilted) {
+    forwardKinematics(asset, localT, localR, localS, wm)
+    sampleSkinFloor(inst, true)
+  }
+
+  // Lift any remaining floor penetration via 2-bone leg IK, sliding the ankle forward into the footwell
+  // along -Z to preserve the clip's knee bend rather than hiking the knee into the steering column.
+  let lifted = false
+  for (let k = 0; k < 2; k++) {
+    const leg = legs[k]
+    if (!leg) continue
+    const pen = floorModelY - low[3 + k]
+    if (!(pen > 1e-3)) continue
+    const ho = leg[0] * 16, ao = leg[2] * 16
+    const hx = wm[ho + 12], hy = wm[ho + 13], hz = wm[ho + 14]
+    const ax = wm[ao + 12], ay = wm[ao + 13], az = wm[ao + 14]
+    const d0 = Math.hypot(ax - hx, ay - hy, az - hz)
+    const targetY = ay + pen
+    const remSq = d0 * d0 - (ax - hx) * (ax - hx) - (targetY - hy) * (targetY - hy)
+    const wantZ = remSq > 0 ? hz - Math.sqrt(remSq) : az
+    const targetZ = Math.min(az, Math.max(hz - CABIN_FOOT_MAX_FWD, wantZ))
+    quatFromMat(wm, ao, FOOT_Q, 0)
+    fitLeg(inst, leg, ax, targetY, targetZ, weight, FOOT_Q)
+    lifted = true
+  }
+  if (lifted) forwardKinematics(asset, localT, localR, localS, wm)
+}
+
 /**
  * Returns true if the character moved past `TELEPORT_CELLS` since `inst.lastAt`, so LOD scheduling forces a full
  * pose evaluation instead of letting a hold frame swallow the teleport reset.
@@ -3984,6 +4069,7 @@ export function stepCharacterAnim(
     if (p.gettingUp?.on && want.restsAtEnd) groundLanding(inst, inst.activeTime / asset.clips[inst.activeClip].duration, RISES[p.gettingUp.on], p.gettingUp.t, p.gettingUp.lie)
     const grip = p.carEntry?.grip, climb = p.carEntry?.climb
     if (want.centred === 'along') overGround(inst)
+    if (p.inCar || p.carEntry?.phase === 'climb' || p.carEntry?.phase === 'enter') fitCabinFeet(inst, p)
     if (p.climbing) {
       const m = inst.model, { left, right } = p.climbing
       for (const hand of [left, right]) if (hand) reachForGrip(inst, hand === right, hand.at[0] - anchor[0] - m[12], hand.at[1] - anchor[1] - m[13], hand.at[2] - anchor[2] - m[14], hand.weight, false, undefined, true)

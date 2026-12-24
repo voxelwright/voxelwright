@@ -346,6 +346,8 @@ export interface Person {
   cabinHeight?: number
   /** Available lateral clearance from seat center to the nearest door/glass wall (10 cm cells) when `inCar` is true. */
   cabinHalfW?: number
+  /** Signed height of the cabin floorpan relative to `at` along the vehicle's local up axis (10 cm cells) when `inCar` is true. Defaults to 0 (`at` on the floorpan). */
+  cabinFloorOffset?: number
   /** World-space right-hand attachment frame (12 floats: right[0..2], up[3..5], back[6..8], handR origin[9..11]), populated by `figure()`. */
   handR?: Float64Array
   /** World-space chest frame, filled as `handR` is: right, up, back, and where the upper spine is. What is worn on the back hangs from it (#2451). */
