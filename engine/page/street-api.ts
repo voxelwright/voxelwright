@@ -541,6 +541,8 @@ export interface Car {
   plan?: { from: string; to: string }[]
   /** Cells left to back up, and until when it then gives way. */
   backing?: number
+  /** When a car that means to swing out round somebody, but stands too near, looks again whether it can back up for that. */
+  swingAt?: number
   givesWay?: number
   stopped?: number
   held?: number

@@ -11,6 +11,7 @@
 //      and 0 OBB overlaps, even while directly visible to the camera (`!unseen`).
 //   3. Dead-end road WITHOUT a reverse road (e.g. adjacent square unloaded or one-way stub) in rain (0.85):
 //      regular cars clear cleanly before the 12 s `vehicle_stuck` threshold, even while visible.
+//   1c. On a loop full of cars none jumps, along its lane or aside, or drives into another (#2590), over twenty dice.
 //
 //   node kits/test/traffic-dead-end.mjs
 import { boxGap, street } from '../open-world/street/index.ts'
@@ -281,6 +282,45 @@ await runVallejoStreet({ square: buildVallejoLoopSquare(), rain: 0 }, async ({ s
   check(took && least < 3 && after > 30, `a startled car brakes and drives on (from ${car?.v} to ${least} and back to ${after} cells/s)`)
   check(st.startle(-1) === false, 'nothing to startle is told as such')
 })
+
+// ── 1c. No car jumps, along its lane or aside, or drives into another (#2590) ──
+// The loop feeds more cars into one small crossing than it can take: they queue, change lanes close to a bend, back up and squeeze by. One
+// that changed lanes in a bend was drawn up to 45 cells further on at once. How often two lines of them hold each other is told, not judged.
+console.log('1c. No car jumps on a loop full of cars (20 dice, 150 s each)')
+{
+  const DICE = 20, SECONDS = 150, LOCKED_S = 60, DT = 0.05
+  /** How deep two bodies may lie in each other (cells, as in 2). */
+  const DEEP = -2
+  let locked = 0, sum = 0, worst = 0, deepest = Infinity, furthest = 0, moves = 0
+  for (let seed = 1; seed <= DICE; seed++) await runVallejoStreet({ square: buildVallejoLoopSquare(), rain: 0.85 }, async ({ st, step }) => {
+    for (const c of st.snapshot(517400, 664180, 9000)) st.remove(c.id)
+    st.rng = seed
+    const since = new Map(), prev = new Map()
+    let longest = 0
+    for (let tick = 0; tick < SECONDS / DT; tick++) {
+      step(DT)
+      const t = tick * DT, all = st.snapshot(517400, 664180, 2500).filter((a) => a.kind === 'traffic'), seen = new Set(all.map((c) => c.id))
+      for (const c of all) {
+        const was = since.get(c.id), last = prev.get(c.id)
+        if (!was || Math.hypot(c.x - was.x, c.z - was.z) > 2) since.set(c.id, { x: c.x, z: c.z, t })
+        else longest = Math.max(longest, t - was.t)
+        // (How much further it went than its own speed, or the speed it backs up at, takes it.)
+        if (last) { moves++; furthest = Math.max(furthest, Math.hypot(c.x - last.x, c.z - last.z) - Math.max(c.v, last.v, 14) * DT) }
+        prev.set(c.id, { x: c.x, z: c.z, v: c.v })
+      }
+      for (const id of since.keys()) if (!seen.has(id)) { since.delete(id); prev.delete(id) }
+      for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+        const a = all[i], b = all[j]
+        if (Math.hypot(a.x - b.x, a.z - b.z) > 60) continue
+        deepest = Math.min(deepest, boxGap(a.x, a.z, Math.cos(a.heading), Math.sin(a.heading), a.long / 2, a.wide / 2, b.x, b.z, Math.cos(b.heading), Math.sin(b.heading), b.long / 2, b.wide / 2))
+      }
+    }
+    if (longest > LOCKED_S) locked++
+    sum += longest; worst = Math.max(worst, longest)
+  })
+  console.log(`       on ${locked} of ${DICE} dice a car stands over ${LOCKED_S} s; the longest is ${(sum / DICE).toFixed(0)} s on average, ${worst.toFixed(0)} s at the most`)
+  check(moves > 10000 && deepest > DEEP && furthest < 2, `no car drives into another (${deepest.toFixed(1)} cells, more than ${DEEP}) or jumps (${furthest.toFixed(1)} cells further in a step than it drives, under 2)`)
+}
 
 // ── 2. Direct road-end recovery on Vallejo St (`1381807756/13457884159/13830747310`) in rain & dry ──
 console.log('2. Direct dead-end recovery on Vallejo St (rain=0.85 and rain=0, reverse road open)')
