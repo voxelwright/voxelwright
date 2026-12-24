@@ -45,6 +45,7 @@ export interface FeedbackMetaShape {
     message: string
     category?: string
     pin?: [number, number] | null
+    urgent?: boolean
   }
   pick?: {
     distanceM?: number

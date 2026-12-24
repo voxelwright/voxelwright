@@ -132,7 +132,8 @@ jobs:
           printf 'VOXELWRIGHT_RECORDED_SOUND=%s\n' "$overlay/bank" >> "$GITHUB_ENV"
 
       # The wasm depends only on engine/core and the compiler, so an unchanged core skips Rust entirely. The page's Brotli
-      # decoder (engine/core/brotli, #1113) is built by the same step and kept with it.
+      # decoder (engine/core/brotli, #1113) and engine sound (engine/core/engine-sound, #2503) are built by the same step
+      # and kept with it.
       - name: cache core.wasm
         id: core-wasm
         if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
@@ -142,7 +143,8 @@ jobs:
             engine/page/core.wasm
             engine/page/core.browser.wasm
             engine/page/brotli.wasm
-          key: core-wasm-v3-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
+            engine/page/engine-sound.wasm
+          key: core-wasm-v4-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
       # Generated Brotli copies (release packs and bay/ files) not carried by the data bundle; content-hashed so
       # restore-keys reuses unchanged packs on misses. The data bundle itself is fetched from Releases in parallel below.
       - name: cache sf brotli
@@ -296,7 +298,8 @@ jobs:
             engine/page/core.wasm
             engine/page/core.browser.wasm
             engine/page/brotli.wasm
-          key: core-wasm-v3-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
+            engine/page/engine-sound.wasm
+          key: core-wasm-v4-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
           fail-on-cache-miss: true
       - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libarchive-tools # bsdtar
       - run: node scripts/packages.mjs --only server --platforms linux-x64 --built-core

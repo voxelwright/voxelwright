@@ -559,6 +559,7 @@ export interface FeedbackPayload extends SessionTrace {
     message: string
     category?: string
     pin?: [number, number] | null
+    urgent?: boolean
   }
   screenshot?: string | null
 }
@@ -777,7 +778,7 @@ export interface Recorder {
   /** Captures a full FeedbackPayload (canvas screenshot + pick + frozen 30 s black-box trace) and optionally POSTs it to `/api/feedback`. */
   report(message: string, options?: { category?: string; pin?: readonly [number, number] | null; screenshot?: boolean; submit?: boolean; endpoint?: string }): Promise<{ payload: FeedbackPayload; sent: boolean; queued?: boolean; queueId?: string; id?: string; error?: string }>
   /** Submits an already-captured FeedbackPayload through the recorder's configured endpoint and logs the `feedback` event (#394). */
-  submitFeedback(payload: FeedbackPayload, endpoint?: string): Promise<{ sent: boolean; queued?: boolean; queueId?: string; id?: string; error?: string }>
+  submitFeedback(payload: FeedbackPayload, endpoint?: string): Promise<{ sent: boolean; queued?: boolean; queueId?: string; id?: string; urgent?: boolean; error?: string }>
   /** Flushes any offline-queued feedback reports to the server. */
   flushFeedbackQueue(): Promise<{ sent: number; remaining: number }>
   /** Returns how many feedback reports are currently queued offline in IndexedDB. */
@@ -1071,15 +1072,15 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     return true
   }
 
-  const sendQueuedRecord = async (rec: QueuedFeedbackRecord): Promise<{ sent: boolean; permanent?: boolean; id?: string; error?: string }> => {
+  const sendQueuedRecord = async (rec: QueuedFeedbackRecord): Promise<{ sent: boolean; permanent?: boolean; id?: string; urgent?: boolean; error?: string }> => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return { sent: false, error: 'offline' }
     }
     try {
-      const res = await fetch(rec.endpoint, { method: 'POST', body: buildFeedbackFormData(rec) })
+      const res = await fetch(rec.endpoint, { method: 'POST', credentials: 'same-origin', body: buildFeedbackFormData(rec) })
       if (res.ok) {
-        const body = await res.json().catch(() => ({})) as { id?: string }
-        return { sent: true, id: body.id }
+        const body = await res.json().catch(() => ({})) as { id?: string; urgent?: boolean }
+        return { sent: true, id: body.id, ...(body.urgent === true ? { urgent: true } : {}) }
       }
       const permanent = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429
       return { sent: false, permanent, error: `server answered ${res.status}` }
@@ -2182,7 +2183,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const res = await sendQueuedRecord(record)
       if (res.sent) {
         if (fbQueue) void self.flushFeedbackQueue()
-        return { sent: true, id: res.id }
+        return { sent: true, id: res.id, ...(res.urgent ? { urgent: true } : {}) }
       }
       if (!res.permanent && fbQueue) {
         const queued = await fbQueue.enqueue(record)

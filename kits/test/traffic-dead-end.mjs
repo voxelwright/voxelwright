@@ -15,6 +15,7 @@
 //   node kits/test/traffic-dead-end.mjs
 import { boxGap, street } from '../open-world/street/index.ts'
 import * as trafficAi from '../../engine/page/traffic-ai.ts'
+import { countReads } from '../../engine/test/lib/reads.mjs'
 
 const DEAD_END_ROAD = '1381807756/13457884159/13830747310'
 const REVERSE_ROAD = '1381807756/13830747310/13457884159'
@@ -157,6 +158,8 @@ async function runVallejoStreet({ square, rain = 0.85 }, fn) {
     return new Response('{}', { status: 404 })
   }
 
+  const loaded = countReads()
+
   let clockSec = 1000
   const noopPieces = {
     add: () => ({
@@ -206,9 +209,9 @@ async function runVallejoStreet({ square, rain = 0.85 }, fn) {
       tanHalf: 0.9,
     }
     st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
+    await loaded()
     st.frame(0.05, view)
-    await new Promise((r) => setTimeout(r, 30))
+    await loaded()
     st.frame(0.05, view)
 
     const step = (dt = 0.05) => {

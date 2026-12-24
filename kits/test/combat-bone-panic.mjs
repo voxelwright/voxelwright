@@ -27,6 +27,7 @@ import {
 import { residents } from '../../engine/page/residents.ts'
 import { street } from '../open-world/street/index.ts'
 import { read } from '../../engine/page/told.ts'
+import { countReads } from '../../engine/test/lib/reads.mjs'
 
 const failures = []
 const check = (cond, msg) => {
@@ -450,6 +451,7 @@ console.log('4. Crowd & traffic panic on gunfire (no craters, no car toss, no bl
     if (s.endsWith('cars/saloon.json')) return new Response(JSON.stringify(saloon), { status: 200 })
     return new Response('{}', { status: 404 })
   }
+  const loaded = countReads()
 
   let clockSec = 1000
   const shocks = []
@@ -487,9 +489,9 @@ console.log('4. Crowd & traffic panic on gunfire (no craters, no car toss, no bl
     const view = { eye: [cx, fy + 16, cz], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     st.warmAt(cx, cz)
     st.frame(0.05, view)
-    for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 10))
+    await loaded(120)
     st.frame(0.05, view)
-    for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 10))
+    await loaded(60)
 
     // Spawn a cruising car on the adjacent road (~76 cells from shooter) so we can measure traffic braking reaction.
     const cruiser = st.spawnEmergency({ roadKey: '8100/10/11', s: 200, siren: false })

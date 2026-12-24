@@ -697,8 +697,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
   }
 }
 
-// Signature shops share a layout and palette across branches. Keep distant windows
-// on the same palette without constructing the furniture or the staff.
+// Signature shops share a layout and palette across branches.
 const signatureShops: Record<string, StorePlaceMeta> = {
   'whole-foods': {
     id: 'sig:whole-foods', name: 'Whole Moods Market', category: 'supermarket', brandId: 'whole-foods', x: 0, z: 0, widthM: 15, heightM: 12,
@@ -713,10 +712,6 @@ const signatureShops: Record<string, StorePlaceMeta> = {
 function signatureShop(place: StorePlaceMeta) {
   const brand = place.brandId?.toLowerCase()
   return brand && Object.hasOwn(signatureShops, brand) ? signatureShops[brand] : undefined
-}
-
-export function storefrontTheme(place: StorePlaceMeta) {
-  return interiorPlan(signatureShop(place) ?? place).theme
 }
 
 export function storefrontBlueprint(place: StorePlaceMeta, driverQueueCount = 2): InteriorBlueprint {

@@ -111,7 +111,6 @@ let checks = [
   ['play-route', 'node', ['test/play-route.mjs'], false, here, { noCore: true }],
   ['cold-boot', 'node', ['--test', 'test/cold-boot.test.mjs'], false, here, { noCore: true }],
   ['scenario-setup-stall', 'node', ['--test', 'test/scenario-setup-stall.mjs'], false, here, { noCore: true }],
-  ['shop-drive', 'node', ['--test', 'test/shop-drive.test.mjs'], false, here, { noCore: true }],
   ['play-trace', 'node', ['test/play-trace.mjs'], false, here, { noCore: true }],
   ['play-census', 'node', ['test/play-census.mjs'], false, here, { noCore: true }],
   // Action Slice 1 (#1924): the telemetry analyzer on made-up traces, and the played session it judges.
@@ -685,6 +684,7 @@ let checks = [
   ['race-mix', 'node', ['ears/race-mix.mjs'], false],
   ['ai-audio', 'node', ['test/ai-audio.mjs'], true],
   ['engine-loops', 'node', ['test/engine-loops.mjs'], false],
+  ['engine-live', 'node', ['test/engine-live.mjs'], false],
   ['audio-workbench', 'node', ['test/audio-workbench.mjs'], true],
   ['smoke-grid', 'node', ['test/smoke-grid.mjs'], false],
   ['volumetric-bitmasks', 'node', ['test/volumetric-bitmasks.mjs'], true],
