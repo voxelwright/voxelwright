@@ -45,7 +45,17 @@ import { createDrivePace } from "./drive-pace.ts"
 import { createLivingFlip } from "./flip.ts"
 import { createLivingSeats, LAGS } from "./seats.ts"
 
-export function living(o: LivingOptions): Living {
+/** A place can opt one local flyer preset into four-axis flight. */
+interface Rotorcraft {
+  modelId: string
+  exit(thing: Thing, place: NonNullable<Living['placeLocal']>): [number, number, number] | null
+  frame(dt: number): void
+  forget(): void
+}
+
+export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
+  const rotor = o.world ? undefined : o.rotorcraft
+  const aircraft = (thing: Making | null) => !!rotor && thing?.controls === 'fly' && thing.modelId === rotor.modelId
   const M = 10
   /** An eye this near a car (metres) when its driver gets in was already looking at it, and hands over to the drive camera. */
   const EYE_AT_CAR = 12
@@ -241,6 +251,7 @@ export function living(o: LivingOptions): Living {
   const coarse = matchMedia('(pointer: coarse)')
   // (A car's own keys, its steering, pedals, drift and boost, are drive-touch.ts's; these are a hovering thing's and the horn.)
   const held = { rise: 0, horn: false, flip: false }
+  let yawLeft = false, yawRight = false, yaw = 0, suspended = false, blurred = false
   /** Sets a thing still at a place, turned so (`Living.place`); the flip-back roll (flip.ts) calls it each frame. */
   const placeThing: Living['place'] = (thing, at, rot) => {
     if (o.world) return
@@ -372,6 +383,7 @@ export function living(o: LivingOptions): Living {
   }
   const showButtons = (scheme: Scheme | null) => {
     held.rise = 0; held.horn = false; held.flip = false
+    yawLeft = yawRight = false
     document.documentElement.classList.toggle('riding', !!scheme)
     document.documentElement.classList.toggle('driving', scheme?.name === 'drive')
     const passenger = !!scheme && ls.seatName !== 'driver'
@@ -448,7 +460,11 @@ export function living(o: LivingOptions): Living {
     ls.seat.setAttribute('aria-label', 'Look from the seat')
     ls.seat.setAttribute('aria-pressed', String(ls.inside))
     ls.seat.hidden = !offered()
-    buttons.replaceChildren(...rises, ...onces, ls.seat, ...leaves)
+    const pedals = !passenger && aircraft(ls.riding) ? [
+      button('yaw-left', 'Yaw left', () => { yawLeft = true }, () => { yawLeft = false }),
+      button('yaw-right', 'Yaw right', () => { yawRight = true }, () => { yawRight = false }),
+    ] : []
+    buttons.replaceChildren(...rises, ...pedals, ...onces, ls.seat, ...leaves)
   }
   // Beside a thing, F gets on it: a mode that is there only while one can be got into, and takes that one key. What
   // says so on screen (the thumb key by touch, the line at a desk) is hud-enter.ts's.
@@ -709,8 +725,39 @@ export function living(o: LivingOptions): Living {
     showCamToast()
     ls.refreshCard?.()
   }
+  const fly = (thing: Thing, collective: number, forward: number, lateral: number, yaw: number) => {
+    o.send({ driveRotorcraft: { id: thing.id, collective, forward, lateral, yaw } })
+    o.wake()
+  }
+  const suspend = () => {
+    ls.once = undefined
+    if (!suspended && ls.riding && aircraft(ls.riding) && ls.seatName === 'driver') {
+      suspended = true
+      held.rise = yaw = 0
+      yawLeft = yawRight = false
+      buttons.replaceChildren()
+      fly(ls.riding, 0, 0, 0, 0)
+    }
+  }
+  if (rotor) {
+    addEventListener('blur', () => { blurred = true; if (aircraft(ls.riding)) suspend() })
+    addEventListener('focus', () => { blurred = false })
+  }
+  const pilotFrame = (dt: number) => {
+    rotor?.frame(dt)
+    if (!aircraft(ls.riding) || ls.seatName !== 'driver') return
+    if (blurred || o.input.movementBlocked || !o.input.live('mounted')) { suspend(); return }
+    if (suspended) showButtons(ls.schemeNow)
+    const next = Number(yawRight || o.input.held('KeyL')) - Number(yawLeft || o.input.held('KeyJ'))
+    // The fly scheme already samples cyclic and collective. Include pedal changes and
+    // yaw-only keepalives in the same frame.ts dispatch, even with all three at rest.
+    if (suspended || next !== yaw || (next && ls.since + dt > 0.25)) ls.saidTurn = NaN
+    suspended = false
+    yaw = next
+  }
   const tell = (thing: Thing, go: number, turn: number, rise: number, once?: 'roll' | 'jump', boost?: boolean, wetness?: number) => {
     if (o.world) { if (thing.ref) o.world.drive(thing.ref, go, turn, rise, once, boost, wetness); return }
+    if (aircraft(thing)) return
     o.send({ drive: { id: thing.id, go, turn, rise, roll: once === 'roll', jump: once === 'jump', ...(boost !== undefined ? { boost } : {}), ...(wetness !== undefined ? { wetness } : {}) } })
     o.wake()
   }
@@ -870,11 +917,23 @@ export function living(o: LivingOptions): Living {
     // (Only an eye behind the car glides on from there: from the bonnet or the seat, the way to behind the body goes through it.
     // Asked now: `view` below leaves the seat.)
     const leftFrom = ls.riding && (ls.riding.controls ?? 'drive') === 'drive' && !glidesFrom(cam.mode) ? undefined : eyeWas
+    const pilot = ls.riding && aircraft(ls.riding) ? ls.riding : null
+    const stepping = pilot?.alive && !thing && !suppress && !opts?.keepEyePosition
+    const step = stepping ? rotor!.exit(pilot, placeOf) : null
+    if (stepping && !step) {
+      o.hud.notice('Land with room to step out beside the skids.', 2500)
+      return
+    }
+    if (pilot && ls.seatName === 'driver' && (pilot !== thing || (opts?.seat && opts.seat !== 'driver'))) {
+      fly(pilot, 0, 0, 0, 0)
+    }
+    yaw = 0
+    suspended = false
     if (!suppress && ls.riding && ls.riding !== thing) {
       // Set down beside it, a little above the ground.
-      if (ls.seatName === 'driver') tell(ls.riding, 0, 0, 0)
+      if (!pilot && ls.seatName === 'driver') tell(ls.riding, 0, 0, 0)
       const at = where(ls.riding)
-      if (at && !opts?.keepEyePosition) { const off = offAt(ls.riding, at, ls.seatName); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
+      if (at && !opts?.keepEyePosition) { const off = step ?? offAt(ls.riding, at, ls.seatName); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
     }
     const was = ls.riding
     if (was && was !== thing) {
@@ -958,6 +1017,7 @@ export function living(o: LivingOptions): Living {
     const at = ls.riding && where(ls.riding)
     const scheme = ls.riding && SCHEMES[ls.riding.controls ?? 'drive']
     const isDrive = scheme?.name === 'drive'
+    const pilotCard = aircraft(ls.riding)
     if (ls.riding && at) {
       // The eye goes behind it, looking the way it faces and a little down (low & heroic for cars).
       ls.facing = Math.atan2(at.front[0], -at.front[2])
@@ -987,8 +1047,8 @@ export function living(o: LivingOptions): Living {
         o.hud.card(coarse.matches ? null : { title: ls.riding.name, note: ls.riding.facts, rows: [...(isDrive ? [[g('cameraDrive'), `camera · ${cam.label}`] as const] : []), ...seatRow, [g('lookBack'), 'look back'], ...(ls.company.wheelFree(ls.riding) ? [[g('vehicleAction'), 'take the wheel'] as const] : []), [g('vehicle'), 'get out']] })
         return
       }
-      const extraRows: readonly (readonly [string, string])[] = isDrive ? [[g('sprint'), 'boost'], [g('cameraDrive'), `camera · ${cam.label}`], ...seatRow, [g('lookBack'), 'look back'], [g('headlights'), 'lights'], [g('horn'), 'horn'], [g('radio'), 'radio'], [g('vehicleAction'), 'repair']] : seatRow
-      o.hud.card(ls.riding && scheme && !coarse.matches ? { title: ls.riding.name, note: ls.riding.facts, rows: [...scheme.lines.filter((l) => l.once !== 'leave').map((line) => [schemeShown(line), line.does] as const), ...extraRows, ...scheme.lines.filter((l) => l.once === 'leave').map((line) => [schemeShown(line), line.does] as const)] } : null)
+      const extraRows: readonly (readonly [string, string])[] = isDrive ? [[g('sprint'), 'boost'], [g('cameraDrive'), `camera · ${cam.label}`], ...seatRow, [g('lookBack'), 'look back'], [g('headlights'), 'lights'], [g('horn'), 'horn'], [g('radio'), 'radio'], [g('vehicleAction'), 'repair']] : pilotCard ? [['J L', 'yaw left and right'], ...seatRow] : seatRow
+      o.hud.card(ls.riding && scheme && !coarse.matches ? { title: ls.riding.name, note: ls.riding.facts, rows: [...scheme.lines.filter((l) => l.once !== 'leave').map((line) => [schemeShown(line), pilotCard && line.turn ? 'slide left and right' : line.does] as const), ...extraRows, ...scheme.lines.filter((l) => l.once === 'leave').map((line) => [schemeShown(line), line.does] as const)] } : null)
     }
     ls.refreshCard()
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
@@ -1003,7 +1063,10 @@ export function living(o: LivingOptions): Living {
   const moveOver = (seat: Seat) => {
     const thing = ls.riding
     if (!thing || ls.seatName === seat) return
-    if (ls.seatName === 'driver') tell(thing, 0, 0, 0)
+    if (ls.seatName === 'driver') {
+      if (aircraft(thing)) fly(thing, 0, 0, 0, 0)
+      else tell(thing, 0, 0, 0)
+    }
     ls.seatName = seat
     ls.saidGo = NaN; ls.saidTurn = NaN; ls.saidRise = NaN; ls.saidBoost = -1
     ls.once = undefined
@@ -1032,7 +1095,11 @@ export function living(o: LivingOptions): Living {
   ls.setLamps = setLamps; ls.headlightLevel = headlightLevel; ls.cycleLights = cycleLights
   ls.follow = follow; ls.fetchKinds = fetchKinds; ls.keep = keep
   ls.offered = offered; ls.eyeOf = eyeOf; ls.view = view; ls.nextView = nextView
-  ls.tell = tell; ls.tellPaced = tellPaced; ls.tellWrecked = tellWrecked; ls.rows = rows; ls.offAt = offAt
+  ls.tell = (thing, go, turn, rise, once, boost, wetness) => {
+    if (!aircraft(thing)) return tell(thing, go, turn, rise, once, boost, wetness)
+    if (thing === ls.riding && ls.seatName === 'driver' && !suspended) fly(thing, rise, go, turn, yaw)
+  }
+  ls.tellPaced = tellPaced; ls.tellWrecked = tellWrecked; ls.rows = rows; ls.offAt = offAt
   ls.mount = mount; ls.setSeat = setSeat; ls.moveOver = moveOver
   ls.company = createLivingSeats(ls)
 
@@ -1257,7 +1324,7 @@ export function living(o: LivingOptions): Living {
         return
       }
       waiting.push({ making, done })
-      o.send({ spawn: { cells: making.cells, size: making.size, low: making.low, take: making.take, motor: numbers(making.motor), ...(making.motor.mass ? { mass: making.motor.mass } : {}) } })
+      o.send({ spawn: { cells: making.cells, size: making.size, low: making.low, take: making.take, motor: numbers(making.motor), ...(aircraft(making) ? { rotorcraft: true } : {}), ...(making.motor.mass ? { mass: making.motor.mass } : {}) } })
     }),
     drive: tell,
     kick(thing, speed) { if (o.world) return; o.send({ kick: { id: thing.id, speed: [speed[0], speed[1], speed[2]] } }); o.wake() },
@@ -1287,7 +1354,7 @@ export function living(o: LivingOptions): Living {
     arrivals: { worn: arrivalsWorn, kits: kitStats, get occupancy() { return null } },
     vanish(thing, opts) {
       if (o.world || !things.includes(thing)) return
-      if (ls.riding === thing) mount(null, opts)
+      if (ls.riding === thing) mount(null, aircraft(thing) ? { ...opts, keepEyePosition: true } : opts)
       if (ls.left === thing) ls.left = null
       o.send({ vanish: thing.id })
       thing.alive = false
@@ -1304,8 +1371,18 @@ export function living(o: LivingOptions): Living {
     place: placeThing,
     ...heardApi,
     ...frameApi,
-    forget() { flip.reset(); heardApi.forget() },
-    frame(dt) { flip.frame(dt); return frameApi.frame(dt) },
+    forget() {
+      if (aircraft(ls.riding)) mount(null, { keepEyePosition: true })
+      rotor?.forget()
+      flip.reset()
+      heardApi.forget()
+    },
+    frame(dt) {
+      if (rotor) pilotFrame(dt)
+      flip.frame(dt)
+      // A refused exit still owns the view this frame.
+      return frameApi.frame(dt) || aircraft(ls.riding)
+    },
   }
 }
 
