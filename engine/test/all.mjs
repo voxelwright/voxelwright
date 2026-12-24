@@ -290,6 +290,7 @@ let checks = [
   ['behind-loader', 'node', ['../games/voxels-world/test/behind-loader.mjs'], false, here, { noCore: true }],
   ['garages', 'node', ['../games/voxels-world/test/garages.mjs'], false, here, { noCore: true }],
   ['flight-pads', 'node', ['../games/voxels-world/test/flight-pads.mjs'], false, here, { noCore: true }],
+  ['flight-pilot', 'node', ['../games/voxels-world/test/flight-pilot.mjs'], false, here, { noCore: true }],
   ['roadwork-rig', 'node', ['../games/voxels-world/test/roadwork-rig.mjs'], false, here, { noCore: true }],
   ['saved-seat', 'node', ['../games/voxels-world/test/saved-seat.mjs'], false, here, { noCore: true }],
   ['auto-stores', 'node', ['../games/voxels-world/test/auto-stores.mjs'], false, here, { noCore: true }],

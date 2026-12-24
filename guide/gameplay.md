@@ -117,6 +117,8 @@ The page itself does not zoom while you play: a pinch, a double tap or a trackpa
 
 Press F6 to cancel a [Quick Race](/racing) while it loads or to leave a race in progress. During a race, R, X and the finish card’s keys control the race. The race holds the car through the countdown and controls its boost.
 
+In solo San Francisco, look for the **Kestrel** on the marked pad at Marina Green. Walk up to the cabin, face it and press **F**. Use **W/S** to tilt forward or back, **A/D** to slide left or right, **Space/C** to climb or descend and **J/L** to turn the nose left or right. On touch, use the move stick with **Up**, **Down**, **Yaw left** and **Yaw right**. The rooftop pad on Fremont between Mission and Market is clear for landing. Press **F** or tap **Get off** when there’s solid ground and headroom beside a skid.
+
 Riding something other than a car (a flying or hovering thing, or one that jumps) uses the schemes in `SCHEMES` in `engine/page/living.ts`: W and S, A and D, then Space and C to rise and sink, Q to roll over (hover) or Space to jump (ride). The wand ignores Q while `mounted` is live (`engine/page/wand.ts`), so on a hover vehicle Q rolls it over (and the touch key **Roll over** works too). The ray marcher draws mirrors, shadows and glass; [the engine](/engine#glass) explains how.
 
 ## Opening the city

@@ -498,6 +498,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
 
   // 5. Living entities, stunts, shade ellipses, car wheel telemetry.
   livingWiring = createLivingWiring({
+    getInner, lay: (edit) => playFeat?.layCells(edit) ?? 0,
     query, core, mover, far, controls, over, pose, march,
     getMe: () => personShadow.me,
     moving, went, wheelsOff: moverBridge.wheelsOff, lookFaces, smoothing, smoothen,
