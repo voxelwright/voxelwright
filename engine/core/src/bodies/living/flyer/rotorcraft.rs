@@ -1,8 +1,9 @@
-//! Powered rotor flight. The body solver owns gravity, contacts and pose integration.
+//! Rotor flight. The body solver owns gravity, contacts and pose integration.
 use super::*;
 use crate::bodies::living::Archetype;
 use crate::math::clamp_len3;
 
+mod failure;
 mod landing;
 mod sweep;
 
@@ -60,6 +61,10 @@ impl Bodies {
 }
 
 impl Rotorcraft {
+    pub(super) fn damaged(&self) -> bool {
+        self.strike.is_some()
+    }
+
     pub(super) fn step(
         &mut self,
         b: &mut Body,
@@ -72,32 +77,40 @@ impl Rotorcraft {
         h: f32,
     ) {
         let up = turn(b.rot, [0.0, 1.0, 0.0]);
-        self.landing.step(b, ground, o, up[1], live.rise, aloft, h);
+        let takeoff = if self.damaged() { 0.0 } else { live.rise };
+        self.landing.step(b, ground, o, up[1], takeoff, aloft, h);
         self.sweep(b, ground, o, *aloft, h);
         if !*aloft {
             self.thrust = 0.0;
             return;
         }
+        // Check after the sweep so even this step cannot apply powered trim on a strike.
+        let authority = if self.damaged() {
+            self.autorotate(-dot(b.vel, up), live.rise, h)
+        } else {
+            // Trim vertical speed through the rotor alone. A bank needs more thrust for the same climb.
+            let climb = live.rise * lift;
+            let requested = ((G + 3.0 * (climb - b.vel[1])) / up[1].max(0.5)).clamp(0.0, 1.8 * G);
+            self.thrust += (requested - self.thrust) * (12.0 * h);
+            1.0
+        };
+
         // Cap the whole stick at a 30° cone, including diagonal input. At trim, tan(tilt) = acceleration / G.
         let right = [-flat[2], 0.0, flat[0]];
         let cyclic = clamp_len3(add(scale(flat, live.go), scale(right, live.side)), 1.0);
         let accel = live.power.min(G / 3.0_f32.sqrt());
-        let target = unit(add([0.0, 1.0, 0.0], scale(cyclic, accel / G)));
+        let target = unit(add([0.0, 1.0, 0.0], scale(cyclic, authority * accel / G)));
 
         // Damped tilt servo (8 rad/s natural frequency). World yaw is independent of cyclic:
         // positive heading from +X towards +Z is negative spin about Y.
         let mut angular = sub(scale(cross(up, target), 64.0), scale(b.spin, 16.0));
-        angular[1] = 8.0 * (-live.turn * live.turns.min(2.0) - b.spin[1]);
-        b.spin = add(b.spin, scale(clamp_len3(angular, 16.0), h));
+        angular[1] = 8.0 * (-live.turn * live.turns.min(2.0) * authority - b.spin[1]);
+        b.spin = add(b.spin, scale(clamp_len3(angular, 16.0), authority * h));
 
-        // Trim vertical speed through the rotor alone, with finite thrust and response time.
-        // A bank needs more thrust for the same vertical component.
-        let climb = live.rise * lift;
-        let requested = ((G + 3.0 * (climb - b.vel[1])) / up[1].max(0.5)).clamp(0.0, 1.8 * G);
-        self.thrust += (requested - self.thrust) * (12.0 * h);
         let mut acceleration = scale(up, self.thrust);
-        // Air resistance balances full cyclic at top speed. Releasing the stick adds hover damping.
-        let drag = accel / live.top.max(1.0) + 2.0 * (1.0 - dot(cyclic, cyclic)).max(0.0);
+        // Air resistance balances full cyclic at top speed. Only powered flight damps hover drift.
+        let hover = if self.damaged() { 0.0 } else { 2.0 * (1.0 - dot(cyclic, cyclic)).max(0.0) };
+        let drag = accel / live.top.max(1.0) + hover;
         acceleration[0] -= drag * b.vel[0];
         acceleration[2] -= drag * b.vel[2];
         b.vel = add(b.vel, scale(acceleration, h));
