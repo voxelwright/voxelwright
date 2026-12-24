@@ -45,9 +45,7 @@ function paintOf(r: number, g: number, b: number): number {
 }
 // shop-shading.ts `paint` and `canvas`, by the same seeds. The paints are chosen by hand, as the paint, its light and
 // its dark: the nearest to a navy by measure is a teal.
-const PAINT = [[131, 135, 132], [31, 35, 32], [161, 165, 162], [35, 34, 32], [48, 47, 35], [141, 145, 142]]
-const CLOTH = [[0.78, 0.032, 0.062], [0.024, 0.31, 0.25], [0.75, 0.145, 0.038], [0.075, 0.195, 0.46], [0.54, 0.026, 0.064], [0.035, 0.30, 0.16]]
-const tint = ([r, g, b]: number[], by: number) => paintOf(r * by, g * by, b * by)
+const PAINT = [[132, 135, 14], [32, 35, 22], [162, 165, 14], [42, 45, 22], [45, 44, 42], [142, 145, 14]]
 
 /** One sheet of glass, in the front's own cells: `x0..x1`, `y0..y1`, `z0..z1`. It breaks as one. */
 export type Pane = readonly [number, number, number, number, number, number]
@@ -81,15 +79,17 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
     panes.push(flip ? [W - x1, W - x0, y0, y1, z0, z1] : [x0, x1, y0, y1, z0, z1])
   }
   const [paint, light, dark] = PAINT[f.seed % 6].map(i => k(WOOD, i))
-  const cream = paintOf(0.72, 0.58, 0.4), brass = k(STEEL, hue(3, 4)), iron = k(WOOD, grey(12)), amber = k(LAMP, hue(3, 0))
-  const plank = k(WOOD, hue(2, 9)), wall = f.seed % 4 === 2 ? k(WOOD, hue(11, 8)) : k(WOOD, hue(2, 8))
+  const cream = paintOf(0.72, 0.58, 0.4), brass = k(STEEL, hue(3, 4)), iron = k(WOOD, grey(12))
+  // A dark amber: the city's shader lights a lamp cell by how strong its colour is, and hue(3, 0) as a street lamp.
+  const amber = k(LAMP, hue(2, 7)), stone = k(WOOD, hue(2, 8))
+  const plank = k(WOOD, hue(2, 9)), wall = k(WOOD, hue(2, 6))
 
   // The room behind: floor, walls and ceiling round air.
   box(0, W, FRONT_LOW, 1, 0, FRONT_DEPTH, iron)
   box(0, W, 1, HEAD + OVER, 0, FRONT_DEPTH, wall)
   box(1, W - 1, 1, HEAD, 1, D - 1, 0)
   box(0, W, 0, 1, 1, D, plank)
-  box(0, W, HEAD, HEAD + 1, 1, D, cream)
+  box(0, W, HEAD, HEAD + 1, 1, D, wall)
 
   // What the house had standing out from its own wall goes, down to the pavement.
   for (let x = 0; x < W; x++) box(x, x + 1, high(x) + 1, f.canopy ? 26 : HEAD + 1, f.canopy ? -3 : -13, 0, 0)
@@ -109,13 +109,13 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
     box(lo + 1, hi - 1, SILL - 2, SILL - 1, 0, 1, light)
     if (i) stand(lo - 2, lo, 0, HEAD + 1, -1, paint)
   }
-  box(from, to, SILL, SILL + 1, -2, 1, cream)
+  box(from, to, SILL, SILL + 1, -2, 1, stone)
   box(from, to, BAR, BAR + 1, -1, 1, light)
   for (const [x0, x1] of [[0, 3], [W - 3, W]]) {
     stand(x0, x1, 0, HEAD + 1, -2, paint)
     stand(x0 + 1, x1 - 1, 5, 27, -2, light)
     stand(x0, x1, 0, Math.max(SILL, high(x0) + 6), -3, dark)
-    box(x0, x1, 27, 29, -3, 0, cream)
+    box(x0, x1, 27, 29, -3, 0, light)
   }
 
   // The recess: a tiled floor level with the pavement before it, panelled on one hand, glazed on the other.
@@ -126,12 +126,12 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
   for (let x = a0; x < a1; x += 3) for (let z = 0; z < DOOR_AT; z += 2) {
     box(x, Math.min(a1, x + 3), step, step + 1, z, z + 2, (x / 3 + z / 2) & 1 ? cream : dark)
   }
-  box(a0, a1, HEAD - 1, HEAD, 1, DOOR_AT, cream)
+  box(a0, a1, HEAD - 1, HEAD, 1, DOOR_AT, stone)
   box(a0 - 1, a0, step + 1, HEAD, 1, DOOR_AT, light)
   box(a0 - 1, a0, step + 3, 12, 2, DOOR_AT - 1, paint)
   box(a0 - 1, a0, 14, HEAD - 2, 2, DOOR_AT - 1, paint)
   box(a1, a1 + 1, FRONT_LOW, HEAD, 1, DOOR_AT + 1, paint)
-  box(a1, a1 + 1, SILL, SILL + 1, 1, DOOR_AT, cream)
+  box(a1, a1 + 1, SILL, SILL + 1, 1, DOOR_AT, stone)
   glass(a1, a1 + 1, SILL + 1, BAR, 1, DOOR_AT)
   glass(a1, a1 + 1, BAR + 1, HEAD - 1, 1, DOOR_AT)
   stand(a1, from, 0, HEAD + 1, -1, paint)
@@ -147,17 +147,9 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
   // (One cell out and no more: the painted board hangs three out, and on a turned wall a cell stands further out than its middle.)
   box(0, W, HEAD + 1, FRONT_TOP, -1, 0, paint)
 
-  // Where no cloth is drawn, a real one: two cells thick, falling a cell in three, its hem cut to the stripes.
-  if (!f.canopy) {
-    const cloth = CLOTH[f.canvas % 6], bolt = paintOf(cloth[0], cloth[1], cloth[2])
-    const other = f.canvas % 6 === 1 || f.canvas % 6 === 4 ? tint(cloth, 0.75) : cream
-    const bands = 2 * Math.round(W / 8) + 1
-    for (let i = 0; i < bands; i++) {
-      const x0 = Math.round(i * W / bands), x1 = Math.round((i + 1) * W / bands), kind = i & 1 ? other : bolt
-      for (let z = 1; z <= -FRONT_OUT; z++) box(x0, x1, HEAD - 2 - Math.floor(z / 4), HEAD - Math.floor(z / 4), -z, 1 - z, kind)
-      box(x0, x1, i & 1 ? 25 : 26, 28, FRONT_OUT, FRONT_OUT + 1, kind)
-    }
-  }
+  // The frame its cloth (shop-joinery.ts) is drawn over. Where the house has an awning of its own that is the frame.
+  // It stays inside the cloth, between the lining and the slope, and a hit on it takes the cloth away.
+  if (!f.canopy) box(0, W, 27, 29, FRONT_OUT, 0, dark)
 
   const goods: Fitting[] = []
   stockFront(goods, trade, { lo: a1 + 1, hi: W - 1, width: W, depth: D - 1, seed: hashStr(`front/${f.seed}`) })
@@ -174,11 +166,11 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
     box(x, x + 1, 23, HEAD, 2, 4, iron)
     box(x - 1, x + 1, 22, 23, 2, 4, dark)
     box(x - 2, x + 2, 21, 22, 1, 5, dark)
-    box(x - 1, x + 1, 19, 21, 2, 4, amber)
-    lamp(x, 20, 3, 1)
+    box(x - 1, x + 1, 20, 21, 2, 4, amber)
+    lamp(x, 20, 3, 0.8)
   }
   const mid = (a0 + a1) / 2
-  box(mid - 1, mid + 1, HEAD - 3, HEAD - 1, 3, 5, amber)
-  lamp(mid, HEAD - 2, 4, 0.6)
+  box(mid - 1, mid + 1, HEAD - 2, HEAD - 1, 3, 5, amber)
+  lamp(mid, HEAD - 2, 4, 0.5)
   return { width: W, boxes, panes, lamps }
 }

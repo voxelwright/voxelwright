@@ -115,7 +115,7 @@ export function shopJoinery(
     const front: StreetFront = { x, z, ground: y, width, nx, nz, seed, canopy: canopy > 0, canvas: runs[i + RUN.glass], room: 0 }
     const real = !form && tenantTrim && !walkIn && fronts.laid(front)
     const hit = (low: number, high: number, back: number, out: number) => {
-      const pieces = Math.max(1, Math.ceil(width / 6)), half = width / pieces / 2
+      const pieces = Math.max(1, Math.ceil(width / 3)), half = width / pieces / 2
       for (let n = 0; n < pieces; n++) {
         const u = (n + 0.5) * width / pieces - h, mid = (back + out) / 2
         const dx = Math.abs(rx) * half + Math.abs(nx) * (out - back) / 2, dz = Math.abs(rz) * half + Math.abs(nz) * (out - back) / 2
@@ -127,7 +127,8 @@ export function shopJoinery(
     const damaged = !form && tenantTrim && !walkIn && (edited & 1) && land.world_trim_edited
     const bare = damaged ? !real && hit(-4, 30, -2, 2) : false
     const boardGone = damaged ? hit(31, 37, -1, 3) : false
-    const clothGone = damaged ? boardGone || hit(26, 32, 1, 12) : false
+    // From three cells out: these boxes are square to the map, and on a turned wall a nearer one takes in the panes behind.
+    const clothGone = damaged ? boardGone || hit(26, 32, 3, 12) : false
     if ((edited & 1) && !damaged) {
       // An open shop has only the canopy and fascia here. Damage to the
       // glazing below cannot take those with it. The blade checks its own piers.
@@ -371,7 +372,7 @@ export function shopJoinery(
         }
       }
     }
-    if (canopy && floor <= y + 1 && !clothGone) {
+    if ((canopy || real) && floor <= y + 1 && !clothGone) {
       // A continuous canvas lining closes the canopy from below. End
       // returns stop at the lining, above the scalloped hem.
       quad(22, 0, 26.48, 7.2, h, 0, 6.55)

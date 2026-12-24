@@ -250,7 +250,7 @@ export interface FrontSlot { lo: number; hi: number; width: number; depth: numbe
 
 // Goods in a front are all wood or glass by material (see shop-front.ts), whatever they are painted.
 const ink = (h: number, tone: number) => k(WOOD, hue(h, tone))
-const paper = ink(3, 0), board = ink(1, 9), upright = ink(2, 6)
+const paper = ink(3, 0), board = ink(2, 8), upright = ink(2, 9)
 /** Fruit in two tones: oranges, apples, greens, lemons, aubergines. */
 const FRUIT = [[ink(2, 4), ink(2, 3)], [ink(0, 3), ink(0, 5)], [ink(7, 5), ink(6, 3)], [ink(3, 4), ink(3, 3)], [ink(19, 5), ink(18, 5)]]
 const TINS = [ink(0, 3), ink(12, 5), ink(3, 3), ink(0, 5), ink(11, 5), ink(2, 3)]

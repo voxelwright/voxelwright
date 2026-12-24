@@ -39,6 +39,9 @@ for (const room of [2, 5]) for (const width of [37.2, 44, 49.6, 58, 64.9]) for (
   }
   // Nothing written into the pavement before the wall.
   for (const [key, kind] of cells) { const [x, y, z] = key.split(',').map(Number); if (kind && z < 0) assert.ok(y > pave[x], `${what}: a post cuts into the pavement at ${key}`) }
+  // Small amber bulbs. hue(3, 0) is the colour the shader lights as a street lamp: a white square at any hour.
+  const bulbs = [...cells.values()].filter(kind => (kind & 15) === 15)
+  assert.ok(bulbs.length <= plan.lamps.length * 4 && !bulbs.some(kind => kind >>> 8 === 46), `${what}: ${bulbs.length} cells of lamp`)
   assert.ok(plan.panes.length >= 6 && plan.lamps.length >= 2, `${what}: ${plan.panes.length} panes`)
   // The recess is open from the street to the door, on the side the painted door is (street-goods.ts keeps it clear).
   const at = odd ? W - 9 : 9, foot = pave[at] + 8
@@ -65,7 +68,7 @@ function madeStreet(f) {
   // The house's own shop window is in the wall's face, as the core makes it, with an open door beside it.
   const own = (x, y, z) => y > f.ground + 6 && y < f.ground + 26 && deep(x, z) <= 1.2 ? (x & 7 ? 255 << 8 | GLASS : 0) : 9
   const base = (x, y, z) => y <= f.ground ? 7 : deep(x, z) > 0 && y < f.ground + 90 ? own(x, y, z) : 0
-  const touched = []
+  const touched = [], runs = []
   return {
     memory, over, edits,
     ground_at: () => f.ground, top_at: () => 7, feet_at: (x, z) => deep(x, z) > 0 ? f.ground + 90 : f.ground + 1,
@@ -76,10 +79,14 @@ function madeStreet(f) {
       new Float32Array(memory.buffer, 0, RUN_FLOATS).set([f.x - ox, f.ground, f.z - oz, f.width, f.nx, f.nz, f.seed, f.canopy ? 1 : 0, hit ? 1 : 0, 0, 39, f.canvas])
       return 0
     },
-    world_trim_edited: (x, y, z, u, v, w) => +touched.some(b => b[0] <= u && b[3] > x && b[1] <= v && b[4] > y && b[2] <= w && b[5] > z),
+    // To the cell, as the core's is.
+    world_trim_edited: (x, y, z, u, v, w) => +runs.some(r => r[0] <= u && r[1] > x && r[2] >= y && r[2] <= v && r[3] >= z && r[3] <= w),
     write(edit) {
       for (let i = 2, w = edit.words; i < w.length; i += 5) for (let x = w[i]; x < w[i + 1]; x++) over.set(`${x},${w[i + 2]},${w[i + 3]}`, w[i + 4])
-      if (!edit.walkInShell) touched.push(edit.box)
+      if (!edit.walkInShell) {
+        touched.push(edit.box)
+        for (let i = 2, w = edit.words; i < w.length; i += 5) runs.push([w[i], w[i + 1], w[i + 2], w[i + 3]])
+      }
       edits.push(edit)
       return edits.length
     },
@@ -125,6 +132,7 @@ const panels = (land, fronts, on = true) => materials(shopJoinery(land, front.x,
   const laid = panels(land, fronts)
   assert.ok(!laid[1] && !laid[4] && !laid[5], 'no painted window, pier or end where the real one stands')
   assert.ok(laid[2] === 1 && laid[3] === 1, 'its board stays')
+  assert.ok(!off[6] && laid[6] === 1 && laid[7] === 1, 'a front has its cloth, on a house with no awning too')
   // Nobody is sent there.
   const id = manager.shopStats().active[0].id
   assert.ok(!placed.length && !manager.isWalkInReady(id) && manager.currentPlace === null && manager.blueprintFor(id) === undefined)
@@ -149,6 +157,14 @@ const panels = (land, fronts, on = true) => materials(shopJoinery(land, front.x,
     if (y - front.ground >= 31) assert.ok((x + 0.5 - front.x) * front.nx + (z + 0.5 - front.z) * front.nz + corner < 3.1, `the front pokes through its painted board at ${key}`)
   }
 
+  // The frame the cloth is drawn over stays inside it: over the lining, under the slope, behind the hem (quads 22, 6, 7).
+  for (const key of shell.keys()) {
+    const [x, y, z] = key.split(',').map(Number), v = y - front.ground
+    const out = (x + 0.5 - front.x) * front.nx + (z + 0.5 - front.z) * front.nz
+    if (out < 4 || v < 20) continue
+    assert.ok(v >= 26.48 && out + corner < 13.8 && v + 1 < 32.35 - (out + corner - 2.6) * 3 / 11.2, `the frame shows through the cloth at ${key}`)
+  }
+
   // One hole in one pane: the rest of that pane follows, and nothing else.
   const fit = fitStreetFrontage({ id, name: '', category: 'front', front, x: 0, z: 0 }, land)
   const before = new Map(land.over)
@@ -169,6 +185,20 @@ const panels = (land, fronts, on = true) => materials(shopJoinery(land, front.x,
   assert.equal(log.length, 3, 'one edit clears it, once')
   const hit = panels(land, fronts)
   assert.ok(hit[2] === 1 && hit[3] === 1 && !hit[1], 'a broken pane leaves the board and brings no paint back')
+  assert.equal(hit[6], 1, 'a broken pane leaves the cloth')
+  // The sheet over the bar stands right behind the cloth.
+  const high = fit.front.panes.find(p => p[2] > 20 && p[4] === 0)
+  const [top] = [...land.over].find(([key, kind]) => { const [x, y, z] = key.split(',').map(Number), [lx, lz] = local(x, z); return (kind & 15) === GLASS && lz === 0 && y === front.ground + high[2] + 2 && lx === high[0] + 5 })
+  const [tx, ty, tz] = top.split(',').map(Number)
+  put(rows([tx, tx + 1, ty, tz, 0], [tx, ty, tz, tx + 1, ty + 1, tz + 1]))
+  drive(manager, 12, 5)
+  assert.equal(panels(land, fronts)[6], 1, 'nor does the pane behind it')
+  // One cell of its frame gone takes the cloth, and the cloth alone.
+  const [beam] = [...land.over].find(([key, kind]) => { const [x, y, z] = key.split(',').map(Number), [, lz] = local(x, z); return kind && y === front.ground + 27 && lz === -8 })
+  const [fx, fy, fz] = beam.split(',').map(Number)
+  put(rows([fx, fx + 1, fy, fz, 0], [fx, fy, fz, fx + 1, fy + 1, fz + 1]))
+  const torn = panels(land, fronts)
+  assert.ok(!torn[6] && !torn[7] && torn[2] === 1, 'a hit on the awning takes the cloth and leaves the board')
 
   // Away until it is let go, the paint does not come back over the hole. Back again, only that pane is out.
   drive(manager, 90, 120, [], look)
@@ -226,7 +256,8 @@ else {
   }
   const EYE = [519970, 668909]
   const listed = c => { const fronts = new StreetFronts(); shopJoinery(c, ...EYE, [], [], undefined, true, fronts); return fronts.list }
-  const near = f => Math.hypot(f.x - EYE[0], f.z - EYE[1])
+  // Between the two on Clay itself: round the corner on Powell the game puts named shops on the same kind of wall.
+  const near = f => Math.hypot(f.x - 520105, f.z - 668941)
   const count = (c, f) => {
     // The whole house front, so that what falls upstairs is counted too.
     const cells = new Map(), r = 70
