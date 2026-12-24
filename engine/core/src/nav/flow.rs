@@ -30,11 +30,9 @@ pub struct Threat {
     pub radius: f32,
 }
 
-/// Built panic flow field ready for O(1) per-agent sampling, with reusable flat CSR scratch buffers
-/// so repeated builds during explosions allocate zero nested `Vec`s.
+/// An escape field as it is sampled: the window of tiles it covers and one vector a span.
 #[derive(Default)]
-pub struct FlowField {
-    threats: Vec<Threat>,
+struct Field {
     /// Tile bounding box of the built flow field (`[tx0..tx0+grid_w, tz0..tz0+grid_h)`).
     tx0: i32,
     tz0: i32,
@@ -44,9 +42,53 @@ pub struct FlowField {
     tile_entries: Vec<(u32, u32)>,
     /// Unit escape vector `[dx, dz]` per dense span index (`[0.0, 0.0]` outside danger / safe).
     vectors: Vec<[f32; 2]>,
+}
+
+impl Field {
+    fn clear(&mut self) {
+        self.grid_w = 0;
+        self.grid_h = 0;
+        self.tile_entries.clear();
+        self.vectors.clear();
+    }
+}
+
+/// How far a field has been worked out (`FlowField::step`).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Stage {
+    /// Nothing is being worked out.
+    #[default]
+    Rest,
+    /// The threats have been told; the window is to be laid.
+    Open,
+    /// Reading the spans and edges of the window's tiles, from this one on.
+    Gather(usize),
+    /// Turning the edges round.
+    Links,
+    /// The way out spreads inwards from what is safe, or from a pocket's corner (so many pockets before).
+    Flood(u32),
+    /// A pocket no way out has reached gets its furthest corner as one.
+    Pocket(u32),
+    /// Adding up which way each span goes down, from this edge on.
+    Slope(usize),
+    Seal,
+}
+
+/// Built panic flow field ready for O(1) per-agent sampling, with reusable flat CSR scratch buffers
+/// so repeated builds during explosions allocate zero nested `Vec`s.
+///
+/// It is worked out whole (`build`) or a slice at a time (`anew`, `add_threat`, `step`): the field round a shot in the street
+/// has some 30,000 spans and took 3 to 5 ms of the frame the shot was fired in (#2590). Until a sliced one is whole, the one before serves.
+#[derive(Default)]
+pub struct FlowField {
+    threats: Vec<Threat>,
+    /// What is sampled, and what is being worked out.
+    now: Field,
+    next: Field,
+    stage: Stage,
     /// Reusable output slot for WASM C-ABI `nav_flow_sample` / `nav_flow_vec_ptr`.
     pub last_vec: [f32; 2],
-    // Reusable flat scratch buffers for `build_budgeted` (zero per-call nested heap allocations).
+    // Reusable flat scratch buffers (zero per-call nested heap allocations).
     wx_arr: Vec<f32>,
     wy_arr: Vec<f32>,
     wz_arr: Vec<f32>,
@@ -72,11 +114,15 @@ impl FlowField {
 
     pub fn clear(&mut self) {
         self.threats.clear();
-        self.grid_w = 0;
-        self.grid_h = 0;
-        self.tile_entries.clear();
-        self.vectors.clear();
+        self.now.clear();
+        self.stage = Stage::Rest;
         self.last_vec = [0.0, 0.0];
+    }
+
+    /// Forgets the threats and begins another field (`add_threat`, then `step` until it is whole). The one there is serves until then.
+    pub fn anew(&mut self) {
+        self.threats.clear();
+        self.stage = Stage::Open;
     }
 
     pub fn add_threat(&mut self, x: f32, y: f32, z: f32, radius: f32) {
@@ -102,48 +148,9 @@ impl FlowField {
         src: &mut S,
         max_bake: usize,
     ) -> usize {
-        self.tile_entries.clear();
-        self.vectors.clear();
-        self.grid_w = 0;
-        self.grid_h = 0;
-        if self.threats.is_empty() {
-            return 0;
-        }
-
-        // Compute tile bounding box covering every threat + 1-tile safe frontier margin.
-        let mut min_tx = i32::MAX;
-        let mut max_tx = i32::MIN;
-        let mut min_tz = i32::MAX;
-        let mut max_tz = i32::MIN;
-        for t in &self.threats {
-            let r = t.radius + TILE_CELLS as f32;
-            min_tx = min_tx.min(world_to_tile((t.x - r).floor() as i32));
-            max_tx = max_tx.max(world_to_tile((t.x + r).ceil() as i32));
-            min_tz = min_tz.min(world_to_tile((t.z - r).floor() as i32));
-            max_tz = max_tz.max(world_to_tile((t.z + r).ceil() as i32));
-        }
-        // Clamp span around the newest threat if threats are scattered very far apart.
-        if let Some(newest) = self.threats.last() {
-            if max_tx.saturating_sub(min_tx) >= MAX_FLOW_TILES_SIDE {
-                let mid = world_to_tile(newest.x.floor() as i32);
-                min_tx = mid - MAX_FLOW_TILES_SIDE / 2;
-                max_tx = min_tx + MAX_FLOW_TILES_SIDE - 1;
-            }
-            if max_tz.saturating_sub(min_tz) >= MAX_FLOW_TILES_SIDE {
-                let mid = world_to_tile(newest.z.floor() as i32);
-                min_tz = mid - MAX_FLOW_TILES_SIDE / 2;
-                max_tz = min_tz + MAX_FLOW_TILES_SIDE - 1;
-            }
-        }
-
-        let gw = (max_tx - min_tx + 1) as usize;
-        let gh = (max_tz - min_tz + 1) as usize;
-        self.tx0 = min_tx;
-        self.tz0 = min_tz;
-        self.grid_w = gw;
-        self.grid_h = gh;
-        self.tile_entries.clear();
-        self.tile_entries.resize(gw * gh, (u32::MAX, 0));
+        self.now.clear();
+        self.stage = Stage::Rest;
+        let Some([min_tx, max_tx, min_tz, max_tz]) = self.window() else { return 0 };
 
         // Bake up to `max_bake` missing tiles in the threat window, nearest-to-threat first.
         if max_bake == usize::MAX {
@@ -176,24 +183,125 @@ impl FlowField {
             }
         }
 
+        self.stage = Stage::Open;
+        self.step(cache, i64::MAX).unwrap_or(0)
+    }
+
+    /// The tiles the field covers, `[min_tx, max_tx, min_tz, max_tz]`; `None` without a threat.
+    fn window(&self) -> Option<[i32; 4]> {
+        if self.threats.is_empty() {
+            return None;
+        }
+        // Compute tile bounding box covering every threat + 1-tile safe frontier margin.
+        let mut min_tx = i32::MAX;
+        let mut max_tx = i32::MIN;
+        let mut min_tz = i32::MAX;
+        let mut max_tz = i32::MIN;
+        for t in &self.threats {
+            let r = t.radius + TILE_CELLS as f32;
+            min_tx = min_tx.min(world_to_tile((t.x - r).floor() as i32));
+            max_tx = max_tx.max(world_to_tile((t.x + r).ceil() as i32));
+            min_tz = min_tz.min(world_to_tile((t.z - r).floor() as i32));
+            max_tz = max_tz.max(world_to_tile((t.z + r).ceil() as i32));
+        }
+        // Clamp span around the newest threat if threats are scattered very far apart.
+        if let Some(newest) = self.threats.last() {
+            if max_tx.saturating_sub(min_tx) >= MAX_FLOW_TILES_SIDE {
+                let mid = world_to_tile(newest.x.floor() as i32);
+                min_tx = mid - MAX_FLOW_TILES_SIDE / 2;
+                max_tx = min_tx + MAX_FLOW_TILES_SIDE - 1;
+            }
+            if max_tz.saturating_sub(min_tz) >= MAX_FLOW_TILES_SIDE {
+                let mid = world_to_tile(newest.z.floor() as i32);
+                min_tz = mid - MAX_FLOW_TILES_SIDE / 2;
+                max_tz = min_tz + MAX_FLOW_TILES_SIDE - 1;
+            }
+        }
+
+        Some([min_tx, max_tx, min_tz, max_tz])
+    }
+
+    /// Goes on with the field being worked out, for about `budget` units (a span read, an edge followed: some 10 ns each).
+    /// Once it is whole it takes the place of the one before: the spans it gives a way out, or `None` while there is more to do.
+    /// In slices or at once, over the same tiles, it is the same field to the bit.
+    pub fn step(&mut self, cache: &TileCache, budget: i64) -> Option<usize> {
+        let mut left = budget;
+        loop {
+            match self.stage {
+                Stage::Rest => return Some(0),
+                Stage::Open => {
+                    left -= self.open(cache);
+                    if self.stage == Stage::Rest {
+                        self.now.clear();
+                        return Some(0);
+                    }
+                }
+                Stage::Gather(tile) => {
+                    left -= self.gather(cache, tile);
+                    self.stage = if tile + 1 < self.next.tile_entries.len() { Stage::Gather(tile + 1) } else { Stage::Links };
+                }
+                Stage::Links => {
+                    left -= self.link();
+                    self.stage = Stage::Flood(0);
+                }
+                Stage::Flood(pockets) => {
+                    if run_reverse_dijkstra(&self.rev_offsets, &self.rev_edges, &self.danger, &mut self.escape, &mut self.heap, &mut left) {
+                        self.stage = Stage::Pocket(pockets);
+                    }
+                }
+                Stage::Pocket(pockets) => {
+                    left -= (self.spans() / 4) as i64;
+                    self.stage = if pockets < 16 && self.pocket() { Stage::Flood(pockets + 1) } else { Stage::Slope(0) };
+                }
+                Stage::Slope(from) => {
+                    let to = self.slope(from, left.max(1));
+                    left -= (to - from) as i64;
+                    self.stage = if to < self.raw_edges.len() { Stage::Slope(to) } else { Stage::Seal };
+                }
+                Stage::Seal => {
+                    let active = self.seal();
+                    std::mem::swap(&mut self.now, &mut self.next);
+                    self.stage = Stage::Rest;
+                    return Some(active);
+                }
+            }
+            if left <= 0 {
+                return None;
+            }
+        }
+    }
+
+    /// Lays the window over the tiles there are and makes room for their spans. Leaves the stage at rest where there is nothing to read.
+    fn open(&mut self, cache: &TileCache) -> i64 {
+        self.stage = Stage::Rest;
+        self.next.clear();
+        let Some([min_tx, max_tx, min_tz, max_tz]) = self.window() else { return 1 };
+        let gw = (max_tx - min_tx + 1) as usize;
+        let gh = (max_tz - min_tz + 1) as usize;
+        self.next.tx0 = min_tx;
+        self.next.tz0 = min_tz;
+        self.next.grid_w = gw;
+        self.next.grid_h = gh;
+        self.next.tile_entries.resize(gw * gh, (u32::MAX, 0));
+
         // Assign dense span IDs across all cached tiles in the threat window.
         let mut total_spans = 0usize;
         for tz in min_tz..=max_tz {
             for tx in min_tx..=max_tx {
                 if let Some(tile) = cache.get((tx, tz)) {
                     let gidx = (tz - min_tz) as usize * gw + (tx - min_tx) as usize;
-                    self.tile_entries[gidx] = (total_spans as u32, tile.generation);
+                    self.next.tile_entries[gidx] = (total_spans as u32, tile.generation);
                     total_spans += tile.spans.len();
                 }
             }
         }
         if total_spans == 0 {
-            return 0;
+            return 1;
         }
 
         // Reuse flat metadata & edge scratch buffers (zero nested Vec allocations).
         self.wx_arr.clear();
-        self.wx_arr.resize(total_spans, 0.0);
+        self.wx_arr.resize(total_spans, f32::NAN);
         self.wy_arr.clear();
         self.wy_arr.resize(total_spans, 0.0);
         self.wz_arr.clear();
@@ -205,85 +313,102 @@ impl FlowField {
         self.raw_edges.clear();
         self.rev_cursor.clear();
         self.rev_cursor.resize(total_spans, 0);
+        self.stage = Stage::Gather(0);
+        (total_spans / 4) as i64
+    }
 
-        for tz in min_tz..=max_tz {
-            for tx in min_tx..=max_tx {
-                let gidx = (tz - min_tz) as usize * gw + (tx - min_tx) as usize;
-                let (base, _) = self.tile_entries[gidx];
-                if base == u32::MAX {
-                    continue;
-                }
-                let Some(tile) = cache.get((tx, tz)) else { continue };
-                for sidx in 0..tile.spans.len() {
-                    let u = base as usize + sidx;
-                    let (wx, wy, wz) = tile.span_world(sidx as u16);
-                    let (fx, fy, fz) = (wx as f32, wy as f32, wz as f32);
-                    self.wx_arr[u] = fx;
-                    self.wy_arr[u] = fy;
-                    self.wz_arr[u] = fz;
+    /// Reads one tile of the window: where its spans are, how near danger, and the steps between them and over its borders.
+    /// One baked anew since the window was laid is left out (its spans are others now), and so are the steps into it.
+    fn gather(&mut self, cache: &TileCache, gidx: usize) -> i64 {
+        let gw = self.next.grid_w;
+        let (min_tx, min_tz) = (self.next.tx0, self.next.tz0);
+        let (max_tx, max_tz) = (min_tx + gw as i32 - 1, min_tz + self.next.grid_h as i32 - 1);
+        let (tx, tz) = (min_tx + (gidx % gw) as i32, min_tz + (gidx / gw) as i32);
+        let (base, tile_gen) = self.next.tile_entries[gidx];
+        if base == u32::MAX {
+            return 1;
+        }
+        let tile = match cache.get((tx, tz)) {
+            Some(tile) if tile.generation == tile_gen => tile,
+            _ => {
+                self.next.tile_entries[gidx] = (u32::MAX, 0);
+                return 1;
+            }
+        };
+        let edges = self.raw_edges.len();
+        for sidx in 0..tile.spans.len() {
+            let u = base as usize + sidx;
+            let (wx, wy, wz) = tile.span_world(sidx as u16);
+            let (fx, fy, fz) = (wx as f32, wy as f32, wz as f32);
+            self.wx_arr[u] = fx;
+            self.wy_arr[u] = fy;
+            self.wz_arr[u] = fz;
 
-                    // Evaluate danger and safe-exit status across all threats.
-                    let mut safe_all = true;
-                    let mut pen = 0.0f32;
-                    for t in &self.threats {
-                        let dx = fx - t.x;
-                        let dz = fz - t.z;
-                        let dy = (fy - t.y) * 0.5;
-                        let d2 = dx * dx + dy * dy + dz * dz;
-                        if d2 < t.radius * t.radius {
-                            safe_all = false;
-                            let frac = 1.0 - (d2.sqrt() / t.radius);
-                            // Strong quadratic threat core penalty keeps paths routing around blasts.
-                            pen += frac * frac * 64.0;
-                        }
-                    }
-                    self.is_safe[u] = safe_all as u8;
-                    self.danger[u] = pen;
-
-                    let uy = tile.spans[sidx].y;
-                    // Intra-tile transitions (Walk, Vault, Drop — never Climb for panic crowds).
-                    for e in tile.span_edges(sidx as u16) {
-                        if !matches!(e.move_kind, MOVE_WALK | MOVE_VAULT | MOVE_DROP) {
-                            continue;
-                        }
-                        let v = base + e.to_span as u32;
-                        let step = edge_step_cost(uy, &tile.spans[e.to_span as usize], e.move_kind);
-                        self.raw_edges.push((u as u32, v, step));
-                        self.rev_cursor[v as usize] += 1;
-                    }
-                }
-                // Cross-tile border transitions once per (tile, dir) in O(border_links) instead of O(spans * border_links).
-                for dir in 0..4usize {
-                    if tile.border_links[dir].is_empty() {
-                        continue;
-                    }
-                    let (ox, oz) = DIR_OFFSETS[dir];
-                    let ntx = tx + ox;
-                    let ntz = tz + oz;
-                    if ntx < min_tx || ntx > max_tx || ntz < min_tz || ntz > max_tz {
-                        continue;
-                    }
-                    let ngidx = (ntz - min_tz) as usize * gw + (ntx - min_tx) as usize;
-                    let (nbase, _) = self.tile_entries[ngidx];
-                    if nbase == u32::MAX {
-                        continue;
-                    }
-                    let Some(ntile) = cache.get((ntx, ntz)) else { continue };
-                    for &(fs, ts, mk) in &tile.border_links[dir] {
-                        if !matches!(mk, MOVE_WALK | MOVE_VAULT | MOVE_DROP) {
-                            continue;
-                        }
-                        let u = base + fs as u32;
-                        let v = nbase + ts as u32;
-                        let uy = tile.spans[fs as usize].y;
-                        let step = edge_step_cost(uy, &ntile.spans[ts as usize], mk);
-                        self.raw_edges.push((u, v, step));
-                        self.rev_cursor[v as usize] += 1;
-                    }
+            // Evaluate danger and safe-exit status across all threats.
+            let mut safe_all = true;
+            let mut pen = 0.0f32;
+            for t in &self.threats {
+                let dx = fx - t.x;
+                let dz = fz - t.z;
+                let dy = (fy - t.y) * 0.5;
+                let d2 = dx * dx + dy * dy + dz * dz;
+                if d2 < t.radius * t.radius {
+                    safe_all = false;
+                    let frac = 1.0 - (d2.sqrt() / t.radius);
+                    // Strong quadratic threat core penalty keeps paths routing around blasts.
+                    pen += frac * frac * 64.0;
                 }
             }
-        }
+            self.is_safe[u] = safe_all as u8;
+            self.danger[u] = pen;
 
+            let uy = tile.spans[sidx].y;
+            // Intra-tile transitions (Walk, Vault, Drop — never Climb for panic crowds).
+            for e in tile.span_edges(sidx as u16) {
+                if !matches!(e.move_kind, MOVE_WALK | MOVE_VAULT | MOVE_DROP) {
+                    continue;
+                }
+                let v = base + e.to_span as u32;
+                let step = edge_step_cost(uy, &tile.spans[e.to_span as usize], e.move_kind);
+                self.raw_edges.push((u as u32, v, step));
+                self.rev_cursor[v as usize] += 1;
+            }
+        }
+        // Cross-tile border transitions once per (tile, dir) in O(border_links) instead of O(spans * border_links).
+        for dir in 0..4usize {
+            if tile.border_links[dir].is_empty() {
+                continue;
+            }
+            let (ox, oz) = DIR_OFFSETS[dir];
+            let ntx = tx + ox;
+            let ntz = tz + oz;
+            if ntx < min_tx || ntx > max_tx || ntz < min_tz || ntz > max_tz {
+                continue;
+            }
+            let ngidx = (ntz - min_tz) as usize * gw + (ntx - min_tx) as usize;
+            let (nbase, ngen) = self.next.tile_entries[ngidx];
+            if nbase == u32::MAX {
+                continue;
+            }
+            let Some(ntile) = cache.get((ntx, ntz)).filter(|t| t.generation == ngen) else { continue };
+            for &(fs, ts, mk) in &tile.border_links[dir] {
+                if !matches!(mk, MOVE_WALK | MOVE_VAULT | MOVE_DROP) {
+                    continue;
+                }
+                let u = base + fs as u32;
+                let v = nbase + ts as u32;
+                let uy = tile.spans[fs as usize].y;
+                let step = edge_step_cost(uy, &ntile.spans[ts as usize], mk);
+                self.raw_edges.push((u, v, step));
+                self.rev_cursor[v as usize] += 1;
+            }
+        }
+        (tile.spans.len() * 2 + self.raw_edges.len() - edges) as i64
+    }
+
+    /// Turns the edges round and starts the flood from every span that is safe.
+    fn link(&mut self) -> i64 {
+        let total_spans = self.spans();
         // Build flat CSR reverse adjacency in O(V + E).
         self.rev_offsets.clear();
         self.rev_offsets.reserve(total_spans + 1);
@@ -312,46 +437,58 @@ impl FlowField {
                 self.heap.push(Reverse((0, u as u32)));
             }
         }
+        (total_spans + self.raw_edges.len()) as i64
+    }
 
-        run_reverse_dijkstra(&self.rev_offsets, &self.rev_edges, &self.danger, &mut self.escape, &mut self.heap);
+    /// How many spans the window has.
+    #[inline]
+    fn spans(&self) -> usize {
+        self.is_safe.len()
+    }
 
-        // Fallback for enclosed rooms / pockets or large threat radii exceeding the cached tile window:
-        // seed the furthest connected unreached span from the nearest threat (skipping isolated 1-span specks).
-        for _ in 0..16 {
-            let mut best_u: Option<(usize, f32)> = None;
-            for u in 0..total_spans {
-                if self.escape[u].is_finite() || self.rev_offsets[u] == self.rev_offsets[u + 1] {
-                    continue;
-                }
-                let mut min_d2 = f32::INFINITY;
-                for t in &self.threats {
-                    let dx = self.wx_arr[u] - t.x;
-                    let dz = self.wz_arr[u] - t.z;
-                    min_d2 = min_d2.min(dx * dx + dz * dz);
-                }
-                if best_u.is_none_or(|(_, bd2)| min_d2 > bd2) {
-                    best_u = Some((u, min_d2));
-                }
+    /// Enclosed rooms and pockets, or threats wider than the cached tiles: the furthest connected span no way out has reached yet,
+    /// from the nearest threat, is taken for one (isolated 1-span specks are skipped). False where there is none left.
+    fn pocket(&mut self) -> bool {
+        let total_spans = self.spans();
+        let mut best_u: Option<(usize, f32)> = None;
+        for u in 0..total_spans {
+            // (One without a place was in a tile left out, `gather`.)
+            if self.escape[u].is_finite() || self.rev_offsets[u] == self.rev_offsets[u + 1] || self.wx_arr[u].is_nan() {
+                continue;
             }
-            let Some((seed, _)) = best_u else { break };
-            self.escape[seed] = 0.0;
-            self.heap.push(Reverse((0, seed as u32)));
-            run_reverse_dijkstra(&self.rev_offsets, &self.rev_edges, &self.danger, &mut self.escape, &mut self.heap);
+            let mut min_d2 = f32::INFINITY;
+            for t in &self.threats {
+                let dx = self.wx_arr[u] - t.x;
+                let dz = self.wz_arr[u] - t.z;
+                min_d2 = min_d2.min(dx * dx + dz * dz);
+            }
+            if best_u.is_none_or(|(_, bd2)| min_d2 > bd2) {
+                best_u = Some((u, min_d2));
+            }
         }
+        let Some((seed, _)) = best_u else { return false };
+        self.escape[seed] = 0.0;
+        self.heap.push(Reverse((0, seed as u32)));
+        true
+    }
 
-        // Compute smooth unit escape vector `[dx, dz]` per span from steepest downhill descent in one flat edge pass.
-        self.sum_x.clear();
-        self.sum_x.resize(total_spans, 0.0);
-        self.sum_z.clear();
-        self.sum_z.resize(total_spans, 0.0);
-        self.best_drop.clear();
-        self.best_drop.resize(total_spans, 0.0);
-        self.best_dx.clear();
-        self.best_dx.resize(total_spans, 0.0);
-        self.best_dz.clear();
-        self.best_dz.resize(total_spans, 0.0);
-
-        for &(u, v, _) in &self.raw_edges {
+    /// Adds up the way down from each span over the edges from `from` on, `most` of them; where it stopped.
+    fn slope(&mut self, from: usize, most: i64) -> usize {
+        if from == 0 {
+            let total_spans = self.spans();
+            self.sum_x.clear();
+            self.sum_x.resize(total_spans, 0.0);
+            self.sum_z.clear();
+            self.sum_z.resize(total_spans, 0.0);
+            self.best_drop.clear();
+            self.best_drop.resize(total_spans, 0.0);
+            self.best_dx.clear();
+            self.best_dx.resize(total_spans, 0.0);
+            self.best_dz.clear();
+            self.best_dz.resize(total_spans, 0.0);
+        }
+        let to = self.raw_edges.len().min(from.saturating_add(usize::try_from(most).unwrap_or(usize::MAX)));
+        for &(u, v, _) in &self.raw_edges[from..to] {
             let ui = u as usize;
             if self.is_safe[ui] != 0 {
                 continue;
@@ -379,9 +516,14 @@ impl FlowField {
                 self.best_dz[ui] = uz;
             }
         }
+        to
+    }
 
-        self.vectors.clear();
-        self.vectors.resize(total_spans, [0.0, 0.0]);
+    /// The unit vector of each span, into the field about to be served. Returns how many have one.
+    fn seal(&mut self) -> usize {
+        let total_spans = self.spans();
+        self.next.vectors.clear();
+        self.next.vectors.resize(total_spans, [0.0, 0.0]);
         let mut active = 0usize;
         for u in 0..total_spans {
             if self.is_safe[u] != 0 || !self.escape[u].is_finite() {
@@ -391,10 +533,10 @@ impl FlowField {
             let sz = self.sum_z[u];
             let slen = (sx * sx + sz * sz).sqrt();
             if slen > 1e-4 {
-                self.vectors[u] = [sx / slen, sz / slen];
+                self.next.vectors[u] = [sx / slen, sz / slen];
                 active += 1;
             } else if self.best_drop[u] > 0.0 {
-                self.vectors[u] = [self.best_dx[u], self.best_dz[u]];
+                self.next.vectors[u] = [self.best_dx[u], self.best_dz[u]];
                 active += 1;
             }
         }
@@ -405,7 +547,7 @@ impl FlowField {
     /// Samples the unit escape vector `[dx, dz]` at world fine-cell position `(x, y, z)` in O(1).
     /// Returns `Some([dx, dz])` if the position lies inside an active escape field, or `None` if safe/outside.
     pub fn sample(&self, cache: &TileCache, x: f32, y: f32, z: f32) -> Option<[f32; 2]> {
-        if self.grid_w == 0 || self.grid_h == 0 || !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        if self.now.grid_w == 0 || self.now.grid_h == 0 || !x.is_finite() || !y.is_finite() || !z.is_finite() {
             return None;
         }
         let ix = x.floor() as i32;
@@ -413,15 +555,15 @@ impl FlowField {
         let iz = z.floor() as i32;
         let tx = world_to_tile(ix);
         let tz = world_to_tile(iz);
-        if tx < self.tx0
-            || tx >= self.tx0 + self.grid_w as i32
-            || tz < self.tz0
-            || tz >= self.tz0 + self.grid_h as i32
+        if tx < self.now.tx0
+            || tx >= self.now.tx0 + self.now.grid_w as i32
+            || tz < self.now.tz0
+            || tz >= self.now.tz0 + self.now.grid_h as i32
         {
             return None;
         }
-        let gidx = (tz - self.tz0) as usize * self.grid_w + (tx - self.tx0) as usize;
-        let (base, tile_gen) = self.tile_entries[gidx];
+        let gidx = (tz - self.now.tz0) as usize * self.now.grid_w + (tx - self.now.tx0) as usize;
+        let (base, tile_gen) = self.now.tile_entries[gidx];
         if base == u32::MAX {
             return None;
         }
@@ -435,7 +577,7 @@ impl FlowField {
         if let Some(sp) = tile.nearest_span_in_col(cx, cz, iy, 24) {
             if let Some(v) = (base as usize)
                 .checked_add(sp as usize)
-                .and_then(|idx| self.vectors.get(idx))
+                .and_then(|idx| self.now.vectors.get(idx))
                 .copied()
             {
                 if v[0] != 0.0 || v[1] != 0.0 {
@@ -450,15 +592,15 @@ impl FlowField {
             let nz = iz + oz * NAV_STEP;
             let ntx = world_to_tile(nx);
             let ntz = world_to_tile(nz);
-            if ntx < self.tx0
-                || ntx >= self.tx0 + self.grid_w as i32
-                || ntz < self.tz0
-                || ntz >= self.tz0 + self.grid_h as i32
+            if ntx < self.now.tx0
+                || ntx >= self.now.tx0 + self.now.grid_w as i32
+                || ntz < self.now.tz0
+                || ntz >= self.now.tz0 + self.now.grid_h as i32
             {
                 continue;
             }
-            let ngidx = (ntz - self.tz0) as usize * self.grid_w + (ntx - self.tx0) as usize;
-            let (nbase, ngen) = self.tile_entries[ngidx];
+            let ngidx = (ntz - self.now.tz0) as usize * self.now.grid_w + (ntx - self.now.tx0) as usize;
+            let (nbase, ngen) = self.now.tile_entries[ngidx];
             if nbase == u32::MAX {
                 continue;
             }
@@ -475,7 +617,7 @@ impl FlowField {
                 }
                 let Some(v) = (nbase as usize)
                     .checked_add(start as usize + i)
-                    .and_then(|idx| self.vectors.get(idx))
+                    .and_then(|idx| self.now.vectors.get(idx))
                     .copied()
                 else {
                     continue;
@@ -495,13 +637,15 @@ impl FlowField {
     }
 }
 
+/// Spreads the way out from what is on the heap. True once it has been everywhere, false where `left` ran out first.
 fn run_reverse_dijkstra(
     rev_offsets: &[u32],
     rev_edges: &[(u32, f32)],
     danger: &[f32],
     escape: &mut [f32],
     heap: &mut BinaryHeap<Reverse<(u32, u32)>>,
-) {
+    left: &mut i64,
+) -> bool {
     while let Some(Reverse((bits, v))) = heap.pop() {
         let dv = f32::from_bits(bits);
         let vi = v as usize;
@@ -510,6 +654,7 @@ fn run_reverse_dijkstra(
         }
         let start = rev_offsets[vi] as usize;
         let end = rev_offsets[vi + 1] as usize;
+        *left -= 2 + (end - start) as i64;
         for &(u, step) in &rev_edges[start..end] {
             let ui = u as usize;
             let nu = dv + step + danger[ui];
@@ -518,5 +663,9 @@ fn run_reverse_dijkstra(
                 heap.push(Reverse((nu.to_bits(), u)));
             }
         }
+        if *left <= 0 {
+            return heap.is_empty();
+        }
     }
+    true
 }

@@ -2235,6 +2235,8 @@ const PIVOT_DROP = 0.3, PIVOT_SINK = 20
 /** The least a shoe keeps to its own side of the hips, how far round the other ankle one that steps goes (model cells), and
  * how far ahead the first is looked (seconds). */
 const PIVOT_SIDE = 0.45, PIVOT_ROUND = 0.7, PIVOT_LEAD = 0.04
+/** The nearest one ankle comes to passing the other across the hips (model cells). */
+const PIVOT_APART = 0.1
 /** The fastest a shoe skids to its own side (model cells a second). */
 const PIVOT_SKIDS = 100
 /** How near the road the recorded shoe comes down on it, and how far over it that shoe has left (model cells). */
@@ -2354,6 +2356,14 @@ function turnStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numbe
       PIVOT_LIFT * Math.sin(Math.PI * shoe.leaving) * (1 - smoothstep01(l.lift * (1 - weight) / PIVOT_LIFT))
     // The hips come up as the weight comes off a leaving shoe, not at once.
     want = Math.max(want, weight * Math.min(PIVOT_DROP, l.sink(l.dx, l.dy, l.dz)))
+  }
+  // Neither ankle passes the other across the hips: a shoe the road does not hold, whose recording crosses, goes round.
+  const [a, b] = legs, hipX = wm[b.h] - wm[a.h], hipZ = wm[b.h+2] - wm[a.h+2], hips = Math.max(1e-5, Math.hypot(hipX, hipZ))
+  const short = PIVOT_APART - ((b.ankle[0] + b.dx - a.ankle[0] - a.dx) * hipX + (b.ankle[2] + b.dz - a.ankle[2] - a.dz) * hipZ) / hips
+  if (short > 0) {
+    const free = !a.stands || a.shoe.leaving > 0 ? a : b, by = (free === a ? -short : short) / hips
+    free.dx += by * hipX
+    free.dz += by * hipZ
   }
   inst.pivotDrop += Math.max(-PIVOT_SINK * 0.6 * dt, Math.min(PIVOT_SINK * dt, want - inst.pivotDrop))
   if (inst.pivotDrop > 0.001) {
