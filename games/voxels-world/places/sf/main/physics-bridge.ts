@@ -25,6 +25,7 @@ import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-pr
 import { furniture, type Near } from '../../../../../engine/page/street-furniture.ts'
 import { releaseBuffer, retireCoreEdits, supportsDisplayCuts, writeWorldEdit } from '../../../../../engine/page/wasm.ts'
 import type { Flowing } from '../../../../../engine/page/water.ts'
+import { worldMarks } from '../../../../../engine/page/world-marks.ts'
 import { M, type Went } from '../../../../../engine/page/main/types.ts'
 import {
   makeWent,
@@ -1123,6 +1124,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
             })
           } else smoke.blast(at, radius)
           shocks.push({ at, radius, t: folkClock.now() })
+          worldMarks(march).blast(at, radius)
           pillars?.onBlast(at, radius)
           if (!far) deps.onBlast(at, radius)
           fell.bursts++

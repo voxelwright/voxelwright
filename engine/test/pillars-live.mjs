@@ -49,7 +49,6 @@ const bootState = await p.evaluate(() => {
     hasCaptureBuffers: typeof e?.captureBuffers === 'function',
     lookTheme: e?.march?.lookTheme ?? null,
     faults: e?.gpu?.faults?.length ?? -1,
-    hasAcoustics: Boolean(e?.pillars?.acoustics),
     hasContraptions: Boolean(e?.pillars?.contraptions),
   }
 })

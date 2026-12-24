@@ -58,6 +58,7 @@ import { EXPERIMENTAL_TOOLS } from '../../../../../engine/page/weapon-roster.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../engine/page/pace-probe.ts'
 import { FINE, M } from '../../../../../engine/page/main/types.ts'
 import { sharedSky } from '../../../../../engine/page/shared-sky.ts'
+import { worldMarks } from '../../../../../engine/page/world-marks.ts'
 import { cellDrawnAt } from '../../../../../engine/page/world.ts'
 import { sparedPassenger, wirePassive } from './passive-mode.ts'
 
@@ -520,7 +521,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     ensureDebrisParticles: () => pipelines.ensureDebrisParticles(),
     getFroxelFog: () => pipelines.froxelFog,
     getPolice: () => playFeat?.police ?? null, getGarages: () => playFeat?.garages ?? null,
-    getRacing: () => racingBoot?.racing ?? null, getPillars: () => combatSpells?.pillars ?? null, getEars: () => pipelines.ears,
+    getRacing: () => racingBoot?.racing ?? null, getEars: () => pipelines.ears,
     getIntro: () => worldUi.intro,
     living, stunts, thing, refitLook, drawsWheels, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
     onEnterThing: (t) => carEntry?.startForLiving(t) ?? false,
@@ -1158,6 +1159,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     carEntry?.reset()
     stuntHud.reset()
     localUi?.carSummon.clear()
+    worldMarks(march).clear()
     cs.pillarsResetHook?.()
     worldUi.telemetry?.edit({ op: 'reset' })
   })

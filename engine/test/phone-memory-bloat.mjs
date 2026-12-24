@@ -207,7 +207,7 @@ await check('sculpted car textures compress 4x with ASTC 4x4 on Apple GPU and BC
     const bridge = createVehicleDamageBridge(mock.device)
     const { slots } = createModelSlots(mock.device, [manifest], new Map(), {}, bridge, () => ({}))
     const storage = createTierStorage(mock.device, gpu)
-    const mesh = storage.uploadTier(slots[0], decoded, 0, 0, 'test.glb', 0)
+    const mesh = await storage.uploadTier(slots[0], decoded, 0, 0, 'test.glb', 0)
     const albedoTex = mock.textures.find((t) => t.label.endsWith('body-albedo'))
     assert.ok(albedoTex, `created body-albedo texture for features=${features.join(',')}`)
     assert.equal(albedoTex.format, expectedFmt)

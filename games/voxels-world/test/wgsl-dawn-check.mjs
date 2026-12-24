@@ -730,6 +730,7 @@ try {
     const { createNeighborhood } = await import('/games/voxels-world/src/neighborhood.ts')
     const { createSkyShFallback, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, VELOCITY_FORMAT } = await import('/page/march.ts')
     const { SunMaps, setSunSide } = await import('/page/sun.ts')
+    const { LIGHTS_BYTES } = await import('/page/lights.ts')
     const { device } = await openGpu()
     try {
       device.pushErrorScope('validation')
@@ -745,7 +746,7 @@ try {
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
       const dyn = { uniform: uniform(176), view: casters.createView({ dimension: '2d-array' }),
         sampler: device.createSampler({ compare: 'less-equal' }) }
-      const march = { dynShadowSource: () => dyn, globals: uniform(GLOBALS_BYTES), shadeExtra: uniform(1024), skySh: createSkyShFallback(device), aerialView: sky.createView(), direct: 0, fineScale: 1, sun }
+      const march = { dynShadowSource: () => dyn, globals: uniform(GLOBALS_BYTES), shadeExtra: uniform(1024), skySh: createSkyShFallback(device), localLights: { buffer: uniform(LIGHTS_BYTES) }, aerialView: sky.createView(), direct: 0, fineScale: 1, sun }
       const signs = await createStorefrontSigns(device, 'rgba8unorm', { rows: 1, slotW: 32, slotH: 16, painter: {}, march })
       const size = [1, 1]
       const target = format => device.createTexture({ size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })

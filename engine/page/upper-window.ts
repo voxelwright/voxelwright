@@ -451,7 +451,9 @@ fn upperRoomParallax(
   let skyFill = g.lightFill.rgb * (0.45 * (1.0 - 0.20 * nightSq)) + g.lightSun.rgb * g.lightSun.a * (0.14 * clamp(g.day, 0.0, 1.0));
   let nFill = vec3f(0.062, 0.074, 0.100) * dark * 0.85;
   let nLift = NIGHT_LIFT_HERE * (nightSq * mix(${NIGHT_LIFT_WALL.toFixed(2)}, ${NIGHT_LIFT_UP.toFixed(2)}, clamp(surfNy, 0.0, 1.0)) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * surfLum * surfLum));
-  let roomLight = select(vec3f(0.0), wgTint * wgPower * dark * (1.08 + 0.48 * smoothstep(0.05, 0.95, q.y)), litStyle > 0u);
+  // (A real room's lamp comes back off its pale walls with some of its colour gone, as the opened room shows, #2591.)
+  let roomTint = mix(wgTint, vec3f(dot(wgTint, vec3f(0.2126, 0.7152, 0.0722))), 0.25);
+  let roomLight = select(vec3f(0.0), roomTint * wgPower * dark * (1.08 + 0.48 * smoothstep(0.05, 0.95, q.y)), litStyle > 0u);
   let dayHint = select(vec3f(0.0), wgTint * (0.06 * wgPower * clamp(g.day, 0.0, 1.0)), litStyle > 0u);
   var col = surfAlb * (skyFill + nFill + nLift + roomLight + dayHint);
   if (litStyle > 0u && fixtureEmissive > 0.0) {
