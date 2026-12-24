@@ -105,6 +105,11 @@ const FOLLOWS_DOWN = 6
 const CHEST = { from: 11, to: 15 } as const, CHEST_ROWS = (1 << (CHEST.to - CHEST.from)) - 1
 /** How long the hands leave be what did not hold them, a move something stopped or one over in under half a second (seconds). */
 const BALKS = 0.6
+/** Space held on after a move asks for no other for this long: back on its feet it runs a few steps first. Held down along
+ *  parked cars it leapt, vaulted and rolled without a step between (#2590). Pressed again, the next one comes at once. */
+const RESTS = 0.5
+/** Moves of one step, which it goes on from in its stride. */
+const SMALL: ReadonlySet<string> = new Set(['vaultStep', 'mantleRun'])
 
 /** A slide: how fast one has to be going, what the drop to the ground adds, the most it comes to down a hill, what the ground takes of it
  * (cells a second, a second), when it is over, and how quickly it is steered (radians a second). */
@@ -646,7 +651,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
     const [x, z] = ride.wayOut(p.speed[0], p.speed[2]), on = { yaw: p.yaw + ride.turn, speed: [x + ride.speed[0], p.speed[1] + ride.speed[1], z + ride.speed[2]] as Vec3 }
     return isEnd(p) ? { ...p, ...on, feet: p.feet && ride.out(p.feet) } : { ...p, ...on, feet: ride.out(p.feet), left: held(p.left), right: held(p.right) }
   }
-  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0, crouched = false, balked = 0, lasted = 0
+  let move: Move | null = null, doing: TakeName | null = null, waits = false, airFor = 0, crouched = false, balked = 0, lasted = 0, rests = 0
   /** Where the move had the body last, as the move has it: the way on from there is looked along before it is gone. */
   let last: Vec3 | null = null
   /** Whether a body with its feet there has its chest in something. */
@@ -835,11 +840,11 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
       else ride = null
       const asks = overGround(now)
       airFor = asks.off ? airFor + dt : 0; balked = asks.pressed ? 0 : Math.max(0, balked - dt)
-      if (!move) lasted = 0
+      if (!move) { lasted = 0; rests = asks.pressed ? 0 : Math.max(0, rests - dt) }
       const drops = asks.crouch && !crouched, slide = o.takes().slide
       crouched = asks.crouch
       if (!move && drops && slide && !asks.off && Math.hypot(asks.speed[0], asks.speed[2]) >= SLIDE.from) move = about(now.feet, (asks) => slides(slide, asks, ground))
-      if (!move && balked === 0) move = asks.water !== undefined ? fromWater(asks, asks.water) : asks.off ? fromAir(asks) : fromGround(asks) ?? (asks.jump && !waits ? bareWall(asks) : null)
+      if (!move && balked === 0) move = asks.water !== undefined ? fromWater(asks, asks.water) : asks.off ? fromAir(asks) : rests > 0 ? fromGround({ ...asks, jump: false }) : fromGround(asks) ?? (asks.jump && !waits ? bareWall(asks) : null)
       if (!move) { doing = null; return null }
       const asked = asOnIt(now)
       let out = move.step(dt, asked)
@@ -850,7 +855,7 @@ export function createTraverse(o: { columns: Columns; takes: () => Takes; jump: 
       last = isEnd(out) || !to ? null : [...to]
       const said = inWorld(out)
       lasted += dt
-      if (isEnd(out)) { if (!out.grounded && lasted < 0.5) balked = BALKS; move = null; ride = null; doing = null; airFor = 0 } else doing = out.take
+      if (isEnd(out)) { if (!out.grounded && lasted < 0.5) balked = BALKS; if (!SMALL.has(doing ?? '')) rests = RESTS; move = null; ride = null; doing = null; airFor = 0 } else doing = out.take
       return said
     },
     drop() { move = null; ride = null; doing = null; waits = false; last = null },

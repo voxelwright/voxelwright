@@ -84,6 +84,8 @@ const MAX_FREE_TURN = 14
 const RISE_TURN = 7, RISE_TURN_SECONDS = 0.45
 /** Faster when a weapon is out and the body follows the aim. */
 const TURN_RATE_ARMED = 28
+/** How fast it comes round to an aim that is behind it (a second): most of a half turn in a tenth of one. */
+const TURN_RATE_AIM = 24
 /** Backwards locomotion (armed, moving against the way the body faces): enter beyond 105 degrees, leave inside 75. */
 const BACK_ENTER = (105 * Math.PI) / 180
 const BACK_EXIT = (75 * Math.PI) / 180
@@ -299,6 +301,8 @@ export interface CharacterAnimInstance {
   /** How long the last step of the turn was (seconds). */
   pivotStep: number
   pivotWay: number
+  /** What is left of the turn to the aim that it began with (radians), or NaN when it is not aiming. */
+  aimLeft: number
   turnShoes: [TurnShoe, TurnShoe]
   /** The way the body faced when it was asked to set off, NaN while nobody asks it to go. */
   setOff: number
@@ -492,6 +496,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     pivotDrop: 0,
     pivotStep: 0,
     pivotWay: 0,
+    aimLeft: NaN,
     turnShoes: [turnShoe(NaN, NaN), turnShoe(NaN, NaN)],
     setOff: NaN,
     grade: 0,
@@ -2829,14 +2834,26 @@ function leftToTurn(inst: CharacterAnimInstance, yaw: number): number {
 function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, dt: number, snap: boolean, recorded = NaN): void {
   inst.sinceRise = p.gettingUp?.on ? 0 : inst.sinceRise + dt
   if (!p.gettingUp?.on) inst.letDown.since = Infinity
-  if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || p.climbing || isAimingFacing(p)) {
+  if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || p.climbing) {
     inst.facing = target
+    inst.aimLeft = isAimingFacing(p) ? 0 : NaN
     inst.hasFacing = true
     inst.lookAhead = 0
     inst.glanceYaw = 0
     inst.pivotWay = 0
     return
   }
+  if (isAimingFacing(p)) {
+    // Told to aim behind itself it comes round in a few frames, not in none (#2590). Once round it is where the aim is,
+    // to the frame: only the turn it began with is eased, never what the mouse does after.
+    if (Number.isNaN(inst.aimLeft)) inst.aimLeft = wrapAngle(inst.facing - target)
+    inst.aimLeft *= Math.exp(-dt * TURN_RATE_AIM)
+    if (Math.abs(inst.aimLeft) < 0.004) inst.aimLeft = 0
+    inst.facing = wrapAngle(target + inst.aimLeft)
+    inst.lookAhead = inst.glanceYaw = inst.pivotWay = 0
+    return
+  }
+  inst.aimLeft = NaN
   const free = !armed(p) || followsTravel(p)
   const rawGlance = p.glance !== undefined && Number.isFinite(p.glance) ? Math.max(-0.85, Math.min(0.85, p.glance)) : 0
   inst.glanceYaw += (rawGlance - inst.glanceYaw) * (1 - Math.exp(-dt * 14))

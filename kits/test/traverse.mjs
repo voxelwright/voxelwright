@@ -49,6 +49,18 @@ for (const own of [false, true]) {
     assert.ok(smooth(r.rows) < 2.4, 'and is not thrown along by it')
   }
   {
+    // Space held along a row of things to get over was one leap after another, with no step between (#2590). Pressed again it goes at once.
+    const row = [[-60, 0, 120, 60, 10, 123], [-60, 0, 150, 60, 10, 153]]
+    const gap = (r) => { const took = r.rows.map((s) => !!s.take), off = took.findIndex((t, i) => !t && took[i - 1]); return took.slice(off).findIndex((t) => t) / 60 }
+    const holds = go({ blocks: row, keys: (s) => [...FAST, ...(s.at[2] > 100 ? ['Space'] : [])] })
+    say('two walls in a row, Space held', holds)
+    let was = false
+    const taps = go({ blocks: row, keys: (s) => { was = s.take ? false : !was; return [...FAST, ...(s.at[2] > 100 && s.at[2] < 150 && was ? ['Space'] : [])] } })
+    say('two walls in a row, Space pressed for each', taps)
+    assert.ok(gap(holds) < 0 || gap(holds) >= 0.45, `held on, the next move waits (${gap(holds).toFixed(2)} s)`)
+    assert.equal(taps.did.length, 2, 'pressed again, both are gone over')
+  }
+  {
     const r = go({ blocks: [[-60, 0, 90, 60, 17, 160]], keys: (s) => ['KeyW', ...(s.at[2] > 72 && s.at[2] < 100 ? ['Space'] : [])] })
     say('a block 1.7 m high', r)
     assert.equal(r.did[0], 'mantleHigh')

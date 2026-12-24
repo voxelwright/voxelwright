@@ -926,10 +926,15 @@ check(() => {
   step({ yaw: Math.PI / 2, walking: 1, pace: 14, weaponAnim: gun(false) })
   step({ yaw: Math.PI / 2, weaponAnim: gun(false) })
   assert.ok(inst.snapElapsed < inst.snapDuration, 'the second change blends from a snapshot')
-  step({ yaw: Math.PI / 2, weaponAnim: gun(true) })
+  // (It comes round to the aim in a few frames, #2590: the drawn body with it, and nothing of the blend on top.)
+  for (let i = 0; i < 12; i++) {
+    step({ yaw: Math.PI / 2, weaponAnim: gun(true) })
+    const off = Math.abs(wrap(drawnYaw(inst) - inst.facing))
+    assert.ok(off < 1e-3, `aiming in the middle of a blend, the body is drawn the way it faces (${deg(off).toFixed(1)} deg off)`)
+  }
   const left = Math.abs(wrap(drawnYaw(inst) - Math.PI / 2))
-  assert.ok(left < 1e-3, `aiming in the middle of a blend, the body faces the aim at once (${deg(left).toFixed(1)} deg left)`)
-  ok('#1083 aiming in the middle of a clip blend turns the drawn body at once')
+  assert.ok(left < 0.02, `and faces the aim within a fifth of a second (${deg(left).toFixed(1)} deg left)`)
+  ok('#1083 aiming in the middle of a clip blend turns the drawn body with the aim')
 })
 check(() => {
   // A bare three-joint limb, for the two solves the shipped rigs do not reach.
