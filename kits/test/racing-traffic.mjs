@@ -56,9 +56,11 @@ const serve = async (url) => {
   if (s.endsWith('life/index.json')) return new Response(JSON.stringify(lifeIndex), { status: 200 })
   const m = s.match(/life\/(\d[\d._]*\.json)$/)
   if (m) { const sq = JSON.parse(readFileSync(join(lifeDir, m[1]), 'utf8')); sq.walk = []; sq.park = []; sq.heads = []; return new Response(JSON.stringify(sq), { status: 200 }) }
-  if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'coupe', kind: 'car' }, { id: 'saloon', kind: 'car' }, { id: 'suv', kind: 'car' }] }), { status: 200 })
+  if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'coupe', kind: 'car' }, { id: 'saloon', kind: 'car' }, { id: 'suv', kind: 'car' }, { id: 'paymo', kind: 'robotaxi' }] }), { status: 200 })
   if (s.endsWith('cars/coupe.json')) return new Response(JSON.stringify({ ...model('car', 'sports coupe'), variants: COUPE_COLOURS.map((n) => ({ name: n, body: [0, 12], looks: [[0, 12]] })) }), { status: 200 })
   if (s.endsWith('cars/saloon.json') || s.endsWith('cars/suv.json')) return new Response(JSON.stringify(model('car', 'grey car')), { status: 200 })
+  // A robotaxi drives only from a sculpted package of its own (#2239): without one the street has none to freeze.
+  if (s.endsWith('cars/paymo.json')) return new Response(JSON.stringify(model('car', 'taxi van')), { status: 200 })
   return new Response('{}', { status: 404 })
 }
 globalThis.fetch = serve
