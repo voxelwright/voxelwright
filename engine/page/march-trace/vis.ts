@@ -4,7 +4,7 @@ import { type TraceCodeDeps, TRACE_PARAMS_WGSL, treeCommonWgsl, VIS_PACK_WGSL } 
 import { windFieldBindings, WIND_SAMPLE_WGSL, FOLIAGE_META_PACK_WGSL } from '../wind-field-wgsl.ts'
 import { marchTraceCoreWgsl, SASH_GAP_WGSL } from './core.ts'
 import { STYLE_C } from '../style.ts'
-import { ROAD_SURFACE } from '../road-surface.ts'
+import { ROAD_SURFACE, roadCutWgsl } from '../road-surface.ts'
 import { WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
 import { SPAN_LINE, SPAN_DECK } from '../march/span.ts'
 
@@ -393,7 +393,7 @@ fn visWVal(t: f32, rd: vec3f) -> f32 {
   return clamp(1.0 / max(depthT * dot(rd, g.forward), 1.0), 0.0, 1.0);
 }
 
-${world.options.surveyedWalls ? ROAD_SURFACE + WALL_SURFACE + UPPER_WINDOW_WALL_PLANE_WGSL + SPAN_LINE + SPAN_DECK + `
+${world.options.surveyedWalls ? roadCutWgsl(Boolean(world.options.bricks)) + ROAD_SURFACE + WALL_SURFACE + UPPER_WINDOW_WALL_PLANE_WGSL + SPAN_LINE + SPAN_DECK + `
 // The flat fill (cs_vis_flat) goes by how far off a cell's own flat top is, so what it goes by keeps a bridge's steps as
 // they are met (and a step is no wall to smooth).
 var<private> deckAsMet: bool = false;

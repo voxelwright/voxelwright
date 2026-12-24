@@ -31,7 +31,7 @@ try {
       { HOVER_HIGHLIGHT_WGSL },
       { GTAO_WGSL },
       { VIS_SURF_TAG_WGSL, VIS_PACK_WGSL },
-      { ROAD_SURFACE, ROAD_WORDS, ROAD_SIDE, ROAD_BUFFER_WORDS, FINISH_SIDE },
+      { ROAD_SURFACE, roadCutWgsl, ROAD_WORDS, ROAD_SIDE, ROAD_BUFFER_WORDS, FINISH_SIDE },
       { MARK_RAIN_WGSL, MARKS, grid, STYLES: S },
       { ASPHALT_LOOK_WGSL, asphaltWetWgsl },
       { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
@@ -509,7 +509,7 @@ try {
           return select(0u, 6u, c.y == 21 && c.z == -199990);
         }
         @group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
-      ` + ROAD_SURFACE + MARKS + `
+      ` + roadCutWgsl(false) + ROAD_SURFACE + MARKS + `
         @compute @workgroup_size(8)
         fn main(@builtin(local_invocation_index) lane: u32) {
           let x = select(9.25 + f32(lane) * 0.25, 5.5, lane == 7u);

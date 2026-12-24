@@ -116,7 +116,47 @@ fn roadGrade(i: i32, f: vec2f) -> vec3f {
 }
 `
 
+/**
+ * Which side of a cut kerb a point is on, from the 1.25 cm (or 2.5 cm) cells in its column. 0 where no kerb is cut at this height
+ * (a whole cell, or a graded slab, which is the same all over a layer), 1 the road's side, 2 the pavement's.
+ */
+export const roadCutWgsl = (bricks: boolean) => /* wgsl */ `
+fn roadCut(column: vec2i, f: vec2f, y: f32) -> u32 {
+  ${bricks ? `let c = vec3i(column.x, i32(floor(y)), column.y) * i32(ROAD_UNIT) - g.level[0].cells;
+  let word = fineWord(sectorOf(c, 0u), c);
+  if (word == 0u) { return 0u; }
+  let at = leafFineBlock(word);
+  let q = vec3f(f.x, fract(y), f.y);
+  // A cut that is alike in twos each way is written 4 cells a side.
+  if ((word >> 31u) == 0u) {
+    let s = min(vec3u(q * 4.0), vec3u(3u));
+    let slice = (pool[at + (s.y >> 1u)] >> (16u * (s.y & 1u))) & 0xffffu;
+    if (slice == 0u || slice == 0xffffu) { return 0u; }
+    return 1u + ((slice >> (s.x + 4u * s.z)) & 1u);
+  }
+  let s = min(vec3u(q * 8.0), vec3u(7u));
+  let layer = vec2u(pool[at + 2u * s.y], pool[at + 2u * s.y + 1u]);
+  if (all(layer == vec2u(0u)) || all(layer == vec2u(0xffffffffu))) { return 0u; }
+  return 1u + ((layer[s.z >> 2u] >> (s.x + 8u * (s.z & 3u))) & 1u);` : 'return 0u;'}
+}
+`
+
 export const ROAD_SURFACE = ROAD_BASIS + /* wgsl */ `
+// A negative tag, in bands of eight. Keep the signed projection (at most
+// three cells) and the depth below the lip in 1/64ths of the rise for the
+// shaded gutter line.
+fn roadLip(error: f32, shift: f32) -> f32 {
+  return -8.0 * (1.0 + round(64.0 * clamp(error, 0.0, 1.0))) + shift;
+}
+// Whether a ray met this cell through the side it turns to the road. Where a
+// kerb's line runs along that side nothing is cut, and only the column before
+// it tells a kerb from a hole. Where that road is dug out, it is a hole.
+fn roadBeside(cell: vec3i, before: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> bool {
+  if (all(before == cell.xz)) { return false; }
+  let kind = roadKind(vec3i(before.x, roadOriginal(before, grid, a, b, c), before.y) * i32(ROAD_UNIT));
+  if ((kind & 15u) == 6u || (kind & 79u) == 71u) { return true; }
+  return (roadKind(vec3i(before.x, cell.y, before.y) * i32(ROAD_UNIT)) & 79u) == 71u;
+}
 // Returns t, a pair of slopes and a local bias for pooling. Pack 2 x 11 bits into an exactly representable
 // positive float in the otherwise unused pane slot of an opaque hit. A negative
 // value tags exposed asphalt below the survey so paint never lines a pothole.
@@ -143,7 +183,12 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       let walk = (kind & 15u) == 7u;
       let rise = select(0, 1, walk);
       let original = roadOriginal(cell.xz, grid, a, b, c) + rise;
-      if (cell.y < original) {
+      // The core cuts a surveyed kerb at 1.25 cm. Its face can start a layer
+      // under the pavement's own cell, where only a cut kerb is finer.
+      let cut = walk && (kind & 64u) != 0u;
+      let before = anchor + vec2i(floor(p.xz - rd.xz * 0.02));
+      let foot = walk && cell.y == original - 1 && (cut || roadBeside(cell, before, grid, a, b, c));
+      if (cell.y < original && !foot) {
         return vec3f(t, select(0.0, select(f32(cell.y - original), -1.0, walk), cell.y >= original - 7), 0.0);
       }
       // Only after checking the live column, use the filtered metre
@@ -162,26 +207,35 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       let course = cell.y == original || (cell.y == original + 1 && (kind & 64u) != 0u);
       let toward = dot(slope, rd.xz) - rd.y;
       let distance = error / max(toward, 0.035);
+      if (toward > 0.035 && (foot || (walk && error > 1.0 && error < 1.5 && (cut || roadBeside(cell, before, grid, a, b, c))))) {
+        return vec3f(t, roadLip(error, -clamp(distance, -3.0, 3.0)), 0.0);
+      }
       if (course && abs(h - f32(original + 1)) <= 1.0 && abs(error - detail.x) <= 1.0 && toward > 0.035 && dot(slope,slope) < 0.26) {
         let fade = (1.0 - smoothstep(360.0, 480.0, t / ROAD_UNIT)) * smoothstep(0.035, 0.09, toward);
-        let corrected = max(0.0, t - ROAD_UNIT * fade * clamp(distance, -3.0, 3.0));
+        var corrected = max(0.0, t - ROAD_UNIT * fade * clamp(distance, -3.0, 3.0));
         // A grazing ray can hit an intact lip then shift into a hole. Check
         // the corrected column in the live tree before writing depth or paint.
-        let columnXZ = anchor + vec2i(floor((g.eye.xz + rd.xz * corrected) / ROAD_UNIT));
-        if (any(columnXZ != cell.xz)) {
+        let atXZ = (g.eye.xz + rd.xz * corrected) / ROAD_UNIT;
+        let columnXZ = anchor + vec2i(floor(atXZ));
+        // Half way up the kerb the cut itself says which side this is. A
+        // whole 10 cm column cannot: it left a tooth at every grid step.
+        let side = roadCut(columnXZ, fract(atXZ), surface.x + 0.5);
+        if (walk && side == 1u) { return vec3f(t, roadLip(error, (corrected - t) / ROAD_UNIT), 0.0); }
+        if (!walk && side == 2u) { corrected = t; }
+        if (side == 0u && any(columnXZ != cell.xz)) {
           let y = roadOriginal(columnXZ, grid, a, b, c) + rise;
           let live = roadKind(vec3i(columnXZ.x, y, columnXZ.y) * i32(ROAD_UNIT));
           if (walk && (live & 0xff1fu) != 0x0607u) {
             // A hit on the curb face projects over the carriageway. Its
             // grade still locates the lip, but the rise must stay vertical.
             let below = roadKind(vec3i(columnXZ.x, y - 1, columnXZ.y) * i32(ROAD_UNIT));
-            // A negative tag, in bands of eight. Keep the signed
-            // projection (at most three cells) and the depth below the
-            // lip in 1/64ths of the rise for the shaded gutter line.
-            let band = 1.0 + round(64.0 * clamp(error, 0.0, 1.0));
-            return vec3f(t, select(-1.0, -8.0 * band + (corrected - t) / ROAD_UNIT, (below & 15u) == 6u), 0.0);
+            return vec3f(t, select(-1.0, roadLip(error, (corrected - t) / ROAD_UNIT), (below & 15u) == 6u), 0.0);
           }
-          if (!walk && (live & 15u) != 6u) { return vec3f(t, -1.0, 0.0); }
+          if (!walk && (live & 15u) != 6u) {
+            // Asphalt that would slide under the pavement stays where it is.
+            if ((live & 0xff1fu) != 0x0607u) { return vec3f(t, -1.0, 0.0); }
+            corrected = t;
+          }
         }
         let grad = vec2u(round(clamp(slope * fade * 1800.0 + 1024.0, vec2f(0.0), vec2f(2047.0))));
         let grade2 = dot(grade,grade);
