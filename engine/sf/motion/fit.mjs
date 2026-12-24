@@ -168,8 +168,12 @@ export function fit(raw, { rate = 1, pin = true } = {}) {
     return { rot, pos }
   }
   let posed = world.map(chain)
+  widenStance(F, world, posed, chain)
+  posed = world.map(chain)
   const contacts = world.map(w => [...w.down])
   if (pin) plant(F, world, posed, contacts, chain)
+  posed = world.map(chain)
+  clearArms(F, world, posed)
   posed = world.map(chain)
   // The root: under the hips, both smoothed over a stride.
   const face = unwrap(posed.map(p => { const a = sub(p.pos[I.RightUpLeg], p.pos[I.LeftUpLeg]); return Math.atan2(-a[2], a[0]) }))
@@ -183,6 +187,120 @@ export function fit(raw, { rate = 1, pin = true } = {}) {
 }
 
 const near = y => Math.exp(-Math.max(0, y) / 0.004)
+
+function aboutAxis(u, a) {
+  const [x, y, z] = unit(u), c = Math.cos(a), s = Math.sin(a), t = 1 - c
+  return [
+    t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+    t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+    t * x * z - s * y, t * y * z + s * x, t * z * z + c,
+  ]
+}
+
+// SOMA is a slender bare body whose running takes adduct knees and ankles toward the midline.
+// Gently open overly narrow strides before foot planting so clothed thighs clear each other naturally.
+function widenStance(F, world, posed, chain) {
+  const { rig, legs } = F, I = rig.index, n = world.length
+  const face = smooth(unwrap(posed.map(p => { const a = sub(p.pos[I.RightUpLeg], p.pos[I.LeftUpLeg]); return Math.atan2(-a[2], a[0]) })), 6)
+  const MIN_KNEE = 0.106, MIN_FOOT = 0.094, MAX_ANGLE = 0.115
+  const angles = [new Array(n).fill(0), new Array(n).fill(0)]
+  for (let f = 0; f < n; f++) {
+    const p = posed[f], h = face[f], right = [Math.cos(h), 0, -Math.sin(h)]
+    // Sharp banking turns need the inside leg under the body so 2-bone planting stays out of full-extension flips.
+    const a = Math.max(0, f - 5), b = Math.min(n - 1, f + 5)
+    const turnRate = b > a ? Math.abs(face[b] - face[a]) * FPS / (b - a) : 0
+    const straight = Math.max(0, 1 - turnRate / 0.65)
+    const mid = scale(add(p.pos[I.LeftUpLeg], p.pos[I.RightUpLeg]), 0.5)
+    for (let s = 0; s < 2; s++) {
+      const leg = legs[s], side = s ? 1 : -1
+      const reach = len(sub(p.pos[leg.foot], p.pos[leg.up])) / (leg.thigh + leg.calf)
+      const bent = Math.max(0, Math.min(1, (0.98 - reach) / 0.05))
+      const kneeOut = side * dot(sub(p.pos[leg.shin], mid), right)
+      const footOut = side * dot(sub(p.pos[leg.foot], mid), right)
+      const needK = Math.max(0, MIN_KNEE - kneeOut) / leg.thigh
+      const needF = Math.max(0, MIN_FOOT - footOut) / (leg.thigh + leg.calf)
+      angles[s][f] = Math.min(MAX_ANGLE, Math.max(needK, needF)) * straight * bent
+    }
+  }
+  const eased = angles.map(a => smooth(a, 6))
+  for (let f = 0; f < n; f++) {
+    const h = face[f], fwd = [-Math.sin(h), 0, -Math.cos(h)], w = world[f]
+    for (let s = 0; s < 2; s++) {
+      const a = eased[s][f]
+      if (a < 1e-4) continue
+      const leg = legs[s], side = s ? 1 : -1
+      const R = aboutAxis(fwd, -side * a)
+      w.rot[leg.up] = mul(R, w.rot[leg.up])
+      w.rot[leg.shin] = mul(R, w.rot[leg.shin])
+      // Keep soles level with the pavement rather than rolling onto the outer tread.
+      const Rf = aboutAxis(fwd, -side * a * 0.2)
+      w.rot[leg.foot] = mul(Rf, w.rot[leg.foot])
+      w.rot[leg.toe] = mul(Rf, w.rot[leg.toe])
+    }
+  }
+}
+
+// Keep elbows, forearms and hands clear of the clothed jacket torso and backpack.
+function clearArms(F, world, posed) {
+  const { rig } = F, I = rig.index, n = world.length
+  const arms = ['Left', 'Right'].map((s, k) => ({ side: k ? 1 : -1, arm: I[s + 'Arm'], fore: I[s + 'ForeArm'], hand: I[s + 'Hand'] }))
+  const RX = 0.265, RF = 0.245, RB = 0.31
+  const abd = [new Array(n).fill(0), new Array(n).fill(0)]
+  const yaw = [new Array(n).fill(0), new Array(n).fill(0)]
+  const frames = new Array(n)
+  for (let f = 0; f < n; f++) {
+    const p = posed[f]
+    const c = scale(add(p.pos[I.Spine1], p.pos[I.Spine2]), 0.5)
+    const up = unit(sub(p.pos[I.Neck], p.pos[I.Spine1]))
+    const rawR = sub(p.pos[I.RightArm], p.pos[I.LeftArm])
+    const right = unit(sub(rawR, scale(up, dot(rawR, up))))
+    const back = cross(right, up), fwd = scale(back, -1)
+    frames[f] = { up, fwd }
+    for (let s = 0; s < 2; s++) {
+      const { side, arm, fore, hand } = arms[s]
+      const sh = p.pos[arm], el = p.pos[fore], ha = p.pos[hand]
+      let bestAbd = 0, bestYaw = 0
+      for (const u of [0, 0.25, 0.5, 0.75, 1]) {
+        const pt = [el[0] + (ha[0] - el[0]) * u, el[1] + (ha[1] - el[1]) * u, el[2] + (ha[2] - el[2]) * u]
+        const d = sub(pt, c)
+        const x = side * dot(d, right), y = dot(d, up), z = dot(d, back)
+        if (y < -0.54 || y > 0.24) continue
+        const rz = z >= 0 ? RB : RF
+        if (Math.abs(z) >= rz) continue
+        const xWant = RX * Math.sqrt(Math.max(0, 1 - (z / rz) ** 2))
+        const dx = xWant - x
+        if (dx <= 0) continue
+        const r = sub(pt, sh)
+        const jy = Math.max(0.12, -dot(r, up))
+        const rzz = dot(r, back)
+        // Prefer shoulder abduction (moves elbow, forearm and hand outward together); add forward yaw only for front chest crossings.
+        if (z < -0.05 && rzz < -0.08) {
+          const jz = -rzz, denom = jy * jy + jz * jz + 0.03
+          bestAbd = Math.max(bestAbd, dx * jy / denom)
+          bestYaw = Math.max(bestYaw, dx * jz / denom)
+        } else {
+          bestAbd = Math.max(bestAbd, dx / Math.max(0.16, jy))
+        }
+      }
+      abd[s][f] = Math.min(0.45, bestAbd)
+      yaw[s][f] = Math.min(0.42, bestYaw)
+    }
+  }
+  const abdSmooth = abd.map(a => smooth(a, 2.5))
+  const yawSmooth = yaw.map(a => smooth(a, 2.5))
+  for (let f = 0; f < n; f++) {
+    const { up, fwd } = frames[f], w = world[f]
+    for (let s = 0; s < 2; s++) {
+      const a = abdSmooth[s][f], y = yawSmooth[s][f]
+      if (Math.abs(a) < 1e-4 && Math.abs(y) < 1e-4) continue
+      const { side, arm, fore, hand } = arms[s]
+      const R = mul(aboutAxis(up, -side * y), aboutAxis(fwd, -side * a))
+      w.rot[arm] = mul(R, w.rot[arm])
+      w.rot[fore] = mul(R, w.rot[fore])
+      w.rot[hand] = mul(R, w.rot[hand])
+    }
+  }
+}
 
 function plant(F, world, posed, contacts, chain) {
   const { rig, legs, tread } = F, n = world.length
