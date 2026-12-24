@@ -129,7 +129,7 @@ fn streetColour(in: Out, sun: vec3f) -> vec3f {
   var fill = ambientLight(n, ndv, u.sun, u.direct).irrad;
   nightGlowW = vec2f(0.0);
   let dusk = nightT2();
-  if (dusk > 0.0) { fill = fill * (1.0 - 0.45 * dusk) + (0.72 * min(1.0, dusk * 4.0)) * localIrradiance(at, n, 0.95); }
+  if (dusk > 0.0) { fill = fill * (1.0 - 0.45 * dusk) + (0.72 * min(1.0, dusk * 4.0)) * in.lamp; }
   // Thin canvas also transmits diffuse light from its other side.
   if (in.glow <= -6.0 && in.glow >= -8.0) {
     skyShIrr = surfaceSkySH(-n);
@@ -169,7 +169,7 @@ struct Out {
   @location(7) curClip: vec4f,
   @location(8) prevClip: vec4f,
   @location(9) @interpolate(flat) fade: vec3f,
-  ${atmosphere ? '@location(10) receiver: vec3f,' : ''}
+  ${atmosphere ? '@location(10) receiver: vec3f,\n  @location(11) lamp: vec3f,' : ''}
 }
 
 const NEAR = 1.0;
@@ -221,6 +221,8 @@ const FAR = 100000.0;
   out.both = huBoth.w;
   out.glow = atGlow.w;
   out.norm = select(-n, n, front > 0.5);
+  // The lamps are metres off and a face is flat, so its corners say enough: at every pixel they cost the pass 0.3 ms (#2591).
+  ${atmosphere ? 'out.lamp = vec3f(0.0);\n  if (nightT2() > 0.0) { out.lamp = localIrradiance(g.eye + out.receiver, out.norm, 0.95); }' : ''}
   out.uFront = uFront;
   // fade = (bornSec, maxDistCells, centerDistCells) for smooth dissolve-in and outer distance fade.
   out.fade = vec3f(hvPad.w, normPad.w, length(relCenter));
@@ -349,7 +351,7 @@ async function buildSignPipelines(device: GPUDevice, format: GPUTextureFormat, h
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
       ...(hasMarch ? [
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+        { binding: 4, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '3d' as const } },
         { binding: 7, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
@@ -358,7 +360,7 @@ async function buildSignPipelines(device: GPUDevice, format: GPUTextureFormat, h
         { binding: 10, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
         { binding: 11, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' as const, sampleType: 'depth' as const } },
         { binding: 12, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' as const } },
-        { binding: 13, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+        { binding: 13, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       ] : []),
     ],
   })
