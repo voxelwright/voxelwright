@@ -26,6 +26,7 @@ import type { RestirDIPass } from '../../../../../engine/page/restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../../../../../engine/page/shader-probe.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
 import type { Space } from '../../../../../engine/page/space.ts'
+import type { StreetTrees } from '../../../../../engine/page/street-trees.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
 import type { CellBox } from '../../../../../engine/page/grass.ts'
@@ -105,6 +106,7 @@ export interface SceneRendererDeps {
   readonly getRestirOverride: () => boolean | null
   readonly getRestirPass: () => RestirDIPass | null
   readonly getCatenaryWires: () => CatenaryWires | null
+  readonly getStreetTrees?: () => StreetTrees | null
   readonly getCatenaryEnabled: () => boolean
   readonly getCatenaryShadowsEnabled: () => boolean
   readonly getLampPhaseOverride: () => number | null
