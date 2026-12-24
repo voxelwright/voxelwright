@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
-import { patioParts } from '../src/patio-breakage.ts'
+import { patioParts, patioStands } from '../src/patio-breakage.ts'
 
 const kit = neighborhoodPropKit()
 const device = (() => {
@@ -34,7 +34,8 @@ for (const patio of kit.cafePatios) {
 pass('a set comes apart into a table, two chairs, a parasol and two cups, cell for cell')
 
 const SIZE = [19, 14, 46], COM = [9.5, 5, 23], GROUND = 180
-/** A café on a wall that faces +z, its street running along x. `slope`: how much the ground rises a cell along x. */
+/** A café on a wall that faces +z, its street running along x. `slope`: how much the ground rises a cell along x.
+ *  (`groundAt` is the ground people see, a cell over the top solid one.) */
 const cafe = { n: 'Bistro', c: 'coffee', x: 52321.2, z: 66419.2, nx: 0, nz: 1, w: 10, sw: 6, h: 8, p: 'patio', s: 0, bl: 0 }
 async function street({ slope = 0, wall = false, ahead = Infinity, mass = 1500 } = {}) {
   const live = new Set(), cars = [], struck = [], broke = [], s = { at: [NaN] }
@@ -44,7 +45,7 @@ async function street({ slope = 0, wall = false, ahead = Infinity, mass = 1500 }
   const scene = await createNeighborhood({
     device, format: 'rgba16float', hour: () => 12, rain: () => 0, clock: () => time, shocks,
     pieces: { add(born) { const piece = { born, pos: [0, 0, 0], rot: [0, 0, 0, 1], destroy() { assert.ok(live.delete(piece), 'a piece is destroyed once') } }; live.add(piece); return piece } },
-    land: { ground_at: groundAt, top_at: () => 7, world_kind: (x, y, z) => y >= GROUND && ((wall && z < cafe.z * 10) || x >= s.at[0] + ahead) ? 8 : 0 },
+    land: { ground_at: (x) => groundAt(x) - 1, top_at: () => 7, world_kind: (x, y, z) => y >= GROUND && ((wall && z < cafe.z * 10) || x >= s.at[0] + ahead) ? 8 : 0 },
     cars: () => cars, carStruck: (id, change) => struck.push(change), patioBroke: (at, speed) => broke.push(speed),
     loadPayload: async () => ({ shops: [cafe], plazas: [] }),
   })
@@ -52,7 +53,7 @@ async function street({ slope = 0, wall = false, ahead = Infinity, mass = 1500 }
   scene.frame(view)
   await Promise.resolve()
   for (let i = 0; i < 20 && !scene.built; i++) { time += 1 / 60; scene.frame(view) }
-  const tables = () => [...live].filter(p => kit.cafePatios.some(a => a.born === p.born))
+  const tables = () => [...live].filter(p => kit.cafePatios.some(a => patioStands(a).middle.born === p.born))
   const [table] = tables()
   assert.ok(table, 'the café sets out a table')
   Object.assign(s, {
@@ -112,13 +113,14 @@ for (const kmh of [15, 50, 110]) for (const dt of [1 / 144, 1 / 60, 1 / 30]) {
   const s = await street(), speed = kmh / 0.36, whole = s.live.size, table = s.tables()[0]
   assert.ok(blocked(s, s.at[0], s.at[2]))
   assert.equal(s.scene.spots(cafe.x, cafe.z, 15).filter(p => p.kind === 'patio').length, 2 * s.tables().length)
+  // (A table with what is on it, and two chairs.)
   const tables = s.tables().length, seen = s.drive(speed, { dt })
   assert.ok(!s.live.has(table), `${kmh} km/h at ${Math.round(1 / dt)} fps: the whole set is still drawn after the car drove through it`)
   assert.ok(s.broke[0] > speed * 0.9 && s.broke[0] < speed * 1.1)
   s.rest(3)
   s.cars.length = 0 // It drives off, and what lay on it falls.
   const parts = s.rest()
-  assert.equal(s.live.size, whole - (tables - s.tables().length) + parts.length, 'only the parts are drawn in its place')
+  assert.equal(s.live.size, whole - 3 * (tables - s.tables().length) + parts.length, 'only the parts are drawn in its place')
   assert.deepEqual(hanging(parts), [], 'nothing hangs in the air')
   for (const { kind, at, rot, asleep } of parts) {
     const moved = Math.hypot(at[0] - s.at[0], at[2] - s.at[2])

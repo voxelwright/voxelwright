@@ -16,6 +16,7 @@ import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT
 import { bladeAlong } from '../../../engine/page/sign-slots.ts'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
+import { patioStands } from '../src/patio-breakage.ts'
 import { footprintsMeet, storefrontId } from '../../../engine/page/storefront-layout.ts'
 import { CHR_STATIC_FLOATS } from '../../../engine/page/character-format.ts'
 import { NAMED } from '../../../engine/page/moves.ts'
@@ -281,7 +282,7 @@ const device = (() => {
       if (born === kit.groceryCrates.born) crate = piece
       return piece
     } },
-    land: { ground_at: () => ground, top_at: () => 7, world_kind: () => 0 },
+    land: { ground_at: () => ground - 1, top_at: () => 7, world_kind: () => 0 },
     keepClear: (x, z) => blocked === 'both' || (blocked === 'right' && (x - shop.x) * nz - (z - shop.z) * nx > 0),
     hour: () => 12, shocks,
     placementFor: id => id === storefrontId(shop) ? fitted : undefined,
@@ -431,7 +432,7 @@ const device = (() => {
   neighborhood.frame(view)
   await Promise.resolve()
   neighborhood.frame(view)
-  const tables = [...live].filter(p => p.born === patio.born)
+  const tables = [...live].filter(p => p.born === patioStands(patio).middle.born)
   assert.equal(tables.length, 1, 'a patio fits on the free side only')
   assert.ok(tables[0].pos[0] < cafe.x * 10, 'the patio uses the frontage away from the neighboring entrance')
   for (const [prop, height] of [[patio.chair, [8, 9.5]], [patio.table, [7, 7.8]]]) {
@@ -486,7 +487,7 @@ const device = (() => {
 }
 
 // Flat ground, with every piece kept: where the furniture stands and who sits on it (#2364).
-const furnish = async (shops, plazas, at, keepClear) => {
+const furnish = async (shops, plazas, at, keepClear, land = { ground_at: () => 180, top_at: () => 7, world_kind: () => 0 }) => {
   const live = new Set()
   const scene = await createNeighborhood({
     device, format: 'rgba16float', hour: () => 12, rain: () => 0, clock: () => 0, shocks: [],
@@ -495,7 +496,7 @@ const furnish = async (shops, plazas, at, keepClear) => {
       live.add(piece)
       return piece
     } },
-    land: { ground_at: () => 180, top_at: () => 7, world_kind: () => 0 }, keepClear,
+    land, keepClear,
     loadPayload: async () => ({ shops, plazas }),
   })
   const view = { eye: [at.x * 10, 197, at.z * 10] }
@@ -505,7 +506,7 @@ const furnish = async (shops, plazas, at, keepClear) => {
   assert.ok(scene.built, 'the whole fixture streams in')
   return { scene, live, folk: scene.folk(view, 1), spots: scene.spots(at.x, at.z, 200) }
 }
-const isPatio = piece => kit.cafePatios.some(a => a.born === piece.born)
+const isPatio = piece => kit.cafePatios.some(a => a.born === piece.born || patioStands(a).middle.born === piece.born)
 const areaOf = piece => {
   const yaw = 2 * Math.atan2(piece.rot[1], piece.rot[3]), [w, , d] = piece.born.size
   return { x: piece.pos[0] / 10, z: piece.pos[2] / 10, cos: Math.cos(yaw), sin: Math.sin(yaw), halfWidth: w * piece.cell / 20, halfDepth: d * piece.cell / 20 }
@@ -625,7 +626,9 @@ for (const gap of [5, 6.8, 9, 12]) {
 
   const worn = new Set(), judged = { cafe: 0, plaza: 0 }
   const seated = ({ live, folk, spots }) => {
+    // (A café set is judged whole: its table and its chairs are drawn from one origin, and here the ground is flat.)
     const furniture = [...live].filter(p => isPatio(p) || p.born === kit.bench.born || p.born === kit.picnicTable.born)
+      .map(p => isPatio(p) ? { ...p, born: kit.cafePatios.find(a => patioStands(a).middle.born === p.born).born } : p)
     const by = at => furniture.map(p => ({ p, d: Math.hypot(p.pos[0] - at[0], p.pos[2] - at[2]) })).sort((a, b) => a.d - b.d)[0].p
     const sitters = folk.filter(p => p.move?.move === NAMED.sit)
     for (const p of sitters) {
@@ -679,6 +682,58 @@ for (const [width, blocked, expected] of [[3.8, false, true], [2.1, false, false
     assert.equal(scene.pushOutFoot(x - 12 * shop.nx, y + 1, z - 12 * shop.nz, 3.5, [0, 0, 0]), null, 'pass behind the box')
   }
   scene.reset()
+}
+
+// What stands on the street stands on the ground people see (#2504). As on San Francisco's pavements that lies up to two
+// cells over the top solid cell `ground_at` gives, and on a hill it falls under one set of table and chairs.
+{
+  const mounted = new Set([kit.bladeBracket.born, kit.festoon.born])
+  /** The undersides of a piece's lowest cells, each at a place and a height in the world. */
+  const feetOf = piece => {
+    const { faces, com } = piece.born, c = piece.cell, under = []
+    let low = Infinity
+    for (let i = 0; i < faces.length; i += 2) {
+      const at = faces[i], f = faces[i + 1], y = (at >> 10) & 1023
+      if (((f >> 8) & 3) !== 1 || (f >> 10) & 1 || y > low) continue
+      if (y < low) { low = y; under.length = 0 }
+      for (let n = 0; n < (f & 255); n++) under.push([(at & 1023) + n + 0.5, (at >>> 20) + 0.5])
+    }
+    const yaw = 2 * Math.atan2(piece.rot[1], piece.rot[3]), cos = Math.cos(yaw), sin = Math.sin(yaw)
+    return under.map(([x, z]) => { const u = (x - com[0]) * c, v = (z - com[2]) * c; return [piece.pos[0] + u * cos + v * sin, piece.pos[1] + (low - com[1]) * c, piece.pos[2] - u * sin + v * cos] })
+  }
+  const base = { x: 52321.2, z: 66419.2, nx: 0, nz: 1, w: 14, sw: 5.8, h: 8, s: 0, bl: 0 }
+  const plaza = built.data.plazas.reduce((a, b) => a.a > b.a ? a : b)
+  const sets = new Set(kit.cafePatios.flatMap(a => [patioStands(a).middle.born, ...patioStands(a).chairs.map(c => c.born)]))
+  let stood = 0, deepest = 0, ofSets = 0
+  for (const [along, across] of [[0, 0], [0.05, 0.02], [0.1, 0], [0.16, 0.02], [-0.16, -0.02]]) {
+    const seen = (x, z) => 200 + (x - base.x * 10) * along + (z - base.z * 10) * across
+    const land = { ground_at: (x, z) => Math.floor(seen(x, z)) - 2, surface4_at: (x, z) => Math.round(seen(x, z) * 4), top_at: () => 7, world_kind: () => 0 }
+    const where = `on a ${(Math.hypot(along, across) * 100).toFixed(0)}% slope`
+    const kinds = ['patio', 'florist', 'books', 'grocery', 'planter', 'aframe']
+    for (const p of [...kinds, null]) {
+      // (A square is levelled where it lies: only a street's own furniture is asked of the steep ones.)
+      if (!p && Math.abs(along) > 0.05) continue
+      const at = p ? base : { ...plaza }, on = p ? land : { ...land, ground_at: (x, z) => land.ground_at(x - plaza.x * 10 + base.x * 10, z - plaza.z * 10 + base.z * 10), surface4_at: (x, z) => land.surface4_at(x - plaza.x * 10 + base.x * 10, z - plaza.z * 10 + base.z * 10) }
+      const { live, spots } = await furnish(p ? [{ ...base, n: 'Corner', c: p === 'patio' ? 'coffee' : 'shop', p }] : [], p ? [] : [plaza], at, undefined, on)
+      const things = [...live].filter(q => !mounted.has(q.born) && Math.max(q.born.size[0], q.born.size[2]) * q.cell <= 30)
+      assert.ok(things.length, `${p ?? 'a square'} ${where} has something out`)
+      for (const thing of things) {
+        const gaps = feetOf(thing).map(([x, y, z]) => y - on.surface4_at(Math.floor(x), Math.floor(z)) / 4), high = Math.max(...gaps), deep = -Math.min(...gaps)
+        const lift = p ? 0 : 0.5 // a deck's boards under a bench
+        assert.ok(high <= 0.4 + lift, `${p ?? 'a square'} ${where}: a foot hangs ${(high * 10).toFixed(0)} cm over the pavement`)
+        assert.ok(high >= -0.4, `${p ?? 'a square'} ${where}: it stands ${(-high * 10).toFixed(0)} cm in the pavement`)
+        if (sets.has(thing.born)) assert.ok(deep <= 1, `a café ${where}: a leg goes ${(deep * 10).toFixed(0)} cm into the pavement`)
+        stood++; deepest = Math.max(deepest, deep)
+        if (sets.has(thing.born)) ofSets++
+      }
+      for (const s of spots.filter(s => s.kind === 'patio')) {
+        const gap = s.y - on.surface4_at(Math.floor(s.x), Math.floor(s.z)) / 4
+        assert.ok(Math.abs(gap) < 0.8, `whoever sits ${where} has the pavement ${(gap * 10).toFixed(0)} cm under their feet`)
+      }
+    }
+  }
+  assert.ok(ofSets >= 15, 'a table and its chairs on every one of the slopes')
+  console.log(`PASS on the pavement that is seen: ${stood} things on flat and steep streets, an uphill side at most ${(deepest * 10).toFixed(0)} cm in it`)
 }
 
 console.log(`PASS neighborhood: ${built.summary} (${assets.length} voxel prop kits verified)`)
