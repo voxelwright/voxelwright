@@ -150,6 +150,15 @@ pub const MASONRY_POUR_THRESHOLD: usize = 250;
 /// Number of 120 Hz substeps a recent body-body contact stays linked in the island graph (0.125 s), preventing
 /// momentary contact micro-chatter from splitting a resting stack into separate sleeping islands.
 const CONTACT_TTL: u8 = 15;
+/// Two bodies that touch, or did `CONTACT_TTL` steps ago or less.
+#[derive(Clone, Copy)]
+struct Meeting {
+    /// Steps left until they count as apart.
+    left: u8,
+    /// Two vehicles whose first touch was not by a round corner of each (`hull::corners`, #2504): until they are apart
+    /// they meet as whole boxes.
+    end_on: bool,
+}
 /// The most steps one call takes: when the solver cannot keep up, things move slower, they do not pile up work.
 const STEPS: f32 = 3.0;
 /// With no more bodies awake than `MANY`, a call takes at most five steps (~41.7 ms catch-up) so a brief stall
@@ -1914,7 +1923,7 @@ pub struct Bodies {
     query_buf: Vec<usize>,
     /// Union-Find simulation island solver and persistent contact-graph memory for island solving & sleeping.
     islands: IslandSolver,
-    recent_contacts: Map<(u32, u32), u8>,
+    recent_contacts: Map<(u32, u32), Meeting>,
     id_to_idx: Map<u32, usize>,
     /// Who is held, as `settle` last found it (kept between steps for its room).
     held_buf: Vec<bool>,

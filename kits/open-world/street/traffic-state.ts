@@ -172,7 +172,8 @@ export interface TrafficShared {
   stuckHonksStat: number; lastStuckHorn: number; lastPedHorn: number
   raceWrecksStat: number; raceWreckShoves: number; raceWrecksCleared: number
   crashCountStat: number; nearMissCountStat: number; hornResponsesStat: number; sentAwayStat: number; brokeStat: number
-  filled: boolean; fillAsked: number; parkFilled: boolean; lastEye: number[] | null
+  /** The first cars are all there. `arriving`: they come while an eye comes down to the player, and none may appear before it. */
+  filled: boolean; arriving: boolean; busesIn: boolean; carsIn: boolean; fillAsked: number; parkFilled: boolean; lastEye: number[] | null
   lastView: View | null
   probes: number
 
@@ -297,7 +298,7 @@ export interface TrafficShared {
   reachable: (feet: readonly number[] | null) => void
   passKind: (car: Car, kmh: number) => "car" | "truck" | "tram" | "train"
   passBy: (car: Car, eye: readonly number[], listen: boolean) => void
-  spawn: (view: View, any: boolean, landing?: boolean) => void
+  spawn: (view: View, any: boolean, landing?: boolean) => boolean
   standsAside: (c: Car) => boolean
   laneInto: (c: Car, to: Road, lane: number) => number
   oncoming: (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => boolean
@@ -503,7 +504,7 @@ export function createTrafficShared(
     busStops: 0, busLooked: -Infinity, stuckHonksStat: 0, lastStuckHorn: -99, lastPedHorn: -99,
     raceWrecksStat: 0, raceWreckShoves: 0, raceWrecksCleared: 0,
     crashCountStat: 0, nearMissCountStat: 0, hornResponsesStat: 0, sentAwayStat: 0, brokeStat: 0,
-    filled: false, fillAsked: -Infinity, parkFilled: false, lastEye: null, lastView: null, probes: 0,
+    filled: false, arriving: false, busesIn: false, carsIn: false, fillAsked: -Infinity, parkFilled: false, lastEye: null, lastView: null, probes: 0,
     nearMissCb: o.onNearMiss, prevRideId: 0,
     hornWas: false, lastHornPulse: -99, lastTrafficHorn: -99, nearMissAt,
     wakeLag: 0.05, wakeLags, heard: o.shocks.length, cutsHeard: o.cuts?.length ?? 0,
@@ -534,7 +535,7 @@ export function createTrafficShared(
     taken: () => false, parkedFill: () => 0, park: () => {}, drivenCar: () => undefined,
     wakeReady: () => false, buildFineParts: () => [], wake: async () => false,
     sleep: () => {}, landed: () => {}, reachable: () => {}, passKind: () => "car",
-    passBy: () => {}, spawn: () => {}, standsAside: () => false, laneInto: (_c, _to, lane) => lane, oncoming: () => false, busSpawn: () => {},
+    passBy: () => {}, spawn: () => true, standsAside: () => false, laneInto: (_c, _to, lane) => lane, oncoming: () => false, busSpawn: () => {},
     onRobotaxiModelReady: () => {}, smoothWaypoints: () => ({ pts: [], cum: [] }), sampleDepotPath: () => ({ x: 0, z: 0, heading: 0 }),
     exitPathFor: () => ({ pts: [], cum: [] }), enterPathFor: () => ({ pts: [], cum: [] }), attachToCityRoad: () => false,
     spawnDepotRobotaxi: () => { throw new Error('uninitialized') }, hideDepot: () => {}, hideStations: () => {},

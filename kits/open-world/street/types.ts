@@ -200,10 +200,24 @@ export const AHEAD_CLEAR = 300
 /** A street where this many cars stand (for longer than `AHEAD_QUEUE_S`) is sent no more until they are through. */
 export const AHEAD_QUEUE = 3
 export const AHEAD_QUEUE_S = 5
+/** A one-way street that leads away is sent cars by the crossing behind the player while fewer than this many are past it
+ * and no further than `TURN_IN_REACH` before the player, or about to turn in there. */
+export const TURN_IN = 4
+export const TURN_IN_REACH = 800
+/** How far up the side street from that crossing they start. */
+export const TURN_IN_FROM = 300
+export const TURN_IN_TO = 900
 /** How long the first cars wait for the map's squares about the player (ms): past it they come with what is there. */
 export const FILL_WAIT_MS = 4000
+/** The first cars are made at most this many a frame, and this many places tried: all sixty at once held a frame up for 4 to 14 ms. */
+export const FILL_CARS = 8
+export const FILL_TRIES = 40
+/** The bus lines are laid over the roads that are in at most this many of their roads a frame: all of the city's took 10 to 23 ms at once. */
+export const ROUTE_KEYS = 2500
 /** An eye this far over the player's feet is still coming down to them: where it looks says nothing of their street. */
 export const LANDING_OVER = 100
+/** And no further to the side of them than this: a body further off was left elsewhere. The last swing starts 350 m to the side. */
+export const LANDING_SIDE = 4500
 export const CYCLE = 60
 export const GREEN = 26
 export const AMBER = 3

@@ -569,7 +569,7 @@ export interface Car {
   laneShiftVel?: number
   overtakeShift?: number
   overtakeShiftVel?: number
-  overtake?: { shiftTarget: number; clearS: number; roadKey: string; aroundId?: number; startedAt?: number }
+  overtake?: { shiftTarget: number; clearS: number; roadKey: string; aroundId?: number; startedAt?: number; /** Round a person who stands in the road. */ aroundBody?: boolean }
   overtakeFailedAt?: number
   sirenYieldShift?: number
   sirenYieldVel?: number
@@ -659,6 +659,8 @@ export interface PedCarBox {
 }
 
 export interface TrafficObstacle {
+  /** For a player's body on foot: how long it has stood there (s). */
+  stood?: number
   x: number
   y?: number
   z: number

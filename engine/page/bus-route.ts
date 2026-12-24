@@ -37,6 +37,18 @@ export function createRouteSpans<P extends { readonly keys: readonly string[] },
       laid.set(p, l = { here, end: s0 })
       return l
     },
+    /** Lays the pieces that are not laid, in order, at most `keys` of their roads in one call (one piece at the least); true when all are. */
+    lay(pieces: readonly P[], keys: number): boolean {
+      if (laid.size >= pieces.length) return true
+      let done = 0
+      for (const p of pieces) {
+        if (laid.has(p)) continue
+        if (done && done + p.keys.length > keys) return false
+        done += p.keys.length
+        this.of(p)
+      }
+      return true
+    },
     /** A road was loaded, replaced or dropped: the pieces that name it are laid again when next asked. */
     changed(key: string) {
       const list = piecesOf.get(key)
