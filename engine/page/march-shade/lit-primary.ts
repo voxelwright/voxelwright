@@ -237,6 +237,16 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   }
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
   var gtaoCache = GtaoSample(1.0, vec4f(1.0), vec2i(0), vec2i(0), vec2f(0.0), false);
+  let kerbLip = stuff == 7u && roadMeta <= -5.0;
+  let giMix = select(0.0, indirectWeight(hit.t, kerbFace), USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001);
+  let wantGi = USE_GI && giMix > 0.001;
+  let wantRestir = NIGHT && USE_RESTIR && !bwSmooth && stuff != 5u && shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0;
+  // A kerb's face is level ground in the half-size surfaces, so it asks for them as that.
+  let halfN = select(n, vec3f(0.0, 1.0, 0.0), kerbLip);
+  // Solved before the AO, so GTAO's own weights and planes need not be made, nor kept alive as far as the bounce (#2646).
+  let halfEarly = SHARED_UPSAMPLE && (wantGi || wantRestir);
+  var hb = HalfBilateral(vec2i(0), vec2i(0), vec4f(0.0));
+  if (halfEarly) { hb = computeHalfBilateral(px, halfN, linZPrimary, v0Center, gtaoCache); }
   var directOpen = 1.0;
   var ambientAo = vec3f(1.0);
   var specAo = 1.0;
@@ -246,8 +256,12 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
         var ao = bwAo;
         if (!bwSmooth) {
-          gtaoCache = sampleGtaoWithPlanes(px, linZPrimary, v0Center);
-          ao = gtaoCache.ao;
+          if (halfEarly && gtaoOnHalfGrid()) {
+            ao = sampleGtaoShared(hb);
+          } else {
+            gtaoCache = sampleGtaoWithPlanes(px, linZPrimary, v0Center);
+            ao = gtaoCache.ao;
+          }
         }
         if (kerbFace && !bwSmooth) { ao = kerbVisibility(ao, abs(dot(rd, n))); }
         // Compose incremental brickmap crevice AO via soft-min so 10 cm voxel corners stay crisp
@@ -401,17 +415,11 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   let lampCavity = surfaceLampCavity(surface.cavity);
   // A crown gives back little of a lamp's light (march/materials.ts LEAF_LAMP, #2504), whichever way the lamps are summed.
   // A kerb's face takes the lamps of the walk over it (march-trace/gbuffer.ts), and stands steeper to them than that.
-  let kerbLip = stuff == 7u && roadMeta <= -5.0;
   let lampAlbedo = select(albedo, albedo * ${wgslF32(LEAF_LAMP)}, stuff == 13u) * select(1.0, 0.7, kerbLip);
-  // Single-site half-res bilateral solve shared by GI and ReSTIR-DI (#1597):
-  // kills gtaoCache's 12-VGPR live range before shadePbrAo and avoids a second inlined computeHalfBilateral at night.
+  // GI and ReSTIR-DI read with one set of weights (#1597): GTAO's too where its grid is theirs (SHARED_UPSAMPLE, solved above).
   ${useF16 ? 'var restirPreAdd = vec3<f16>(0.0h);' : 'var restirPreAdd = vec3f(0.0);'}
-  let giMix = select(0.0, indirectWeight(hit.t, kerbFace), USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001);
-  let wantGi = USE_GI && giMix > 0.001;
-  let wantRestir = NIGHT && USE_RESTIR && !bwSmooth && stuff != 5u && shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0;
   if (wantGi || wantRestir) {
-    // A kerb's face is level ground in the half-size surfaces, so it asks for them as that.
-    let hb = computeHalfBilateral(px, select(n, vec3f(0.0, 1.0, 0.0), kerbLip), linZPrimary, v0Center, gtaoCache);
+    if (!SHARED_UPSAMPLE) { hb = computeHalfBilateral(px, halfN, linZPrimary, v0Center, gtaoCache); }
     if (wantGi) {
       let giRaw = sampleHalfWithWeights(giTex, hb);
       var giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;

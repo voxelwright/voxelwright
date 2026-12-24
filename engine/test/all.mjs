@@ -459,6 +459,7 @@ let checks = [
   ['road-marks', 'node', ['--test', 'sf/road-marks-test.mjs'], false, here, { noCore: true }],
   ['kerbs', 'node', ['--test', 'test/kerbs.mjs'], false, here, { noCore: true }],
   ['cs-surface-gbuf', 'node', ['--test', 'test/cs-surface-gbuf.mjs'], false, here, { noCore: true }],
+  ['shared-upsample', 'node', ['--test', 'test/shared-upsample.mjs'], false, here, { noCore: true }],
   ['half-depth-float', 'node', ['--test', 'test/half-depth-float.mjs'], false, here, { noCore: true }],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
   ['env-probe-calibration', 'node', ['test/env-probe-calibration.mjs'], false, here, { noCore: true }],
