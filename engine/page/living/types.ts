@@ -522,7 +522,7 @@ export interface Living {
   frame(dt: number): boolean
   /** Gets on a thing, or off (null). */
   /** `byPlayer`: the player asked for this (F, Triangle or the wheel), so a seat they get is a first entry (#1277). */
-  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean; byPlayer?: boolean; /** Which seat (#2447): the driver's when none is said. */ seat?: Seat; /** The world has given the seat already: it is not asked again. */ granted?: boolean; /** Keys held at the wheel stay held on foot. */ keepHeld?: boolean }): void
+  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean; byPlayer?: boolean; /** Which seat (#2447): the driver's when none is said. */ seat?: Seat; /** The world has given the seat already: it is not asked again. */ granted?: boolean; /** Keys held at the wheel stay held on foot, and the other way round. */ keepHeld?: boolean }): void
   /** Which seat this page's person is in, or null on foot; and what they drive: `riding`, unless they are a passenger (#2447). */
   readonly seat: Seat | null
   readonly driving: Thing | null

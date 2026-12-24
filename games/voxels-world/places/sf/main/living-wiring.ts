@@ -308,7 +308,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       if (on) {
         const me = getMe()
         walkAfterRide = me.on
-        if (walkAfterRide) me.walk(false)
+        if (walkAfterRide) me.walk(false, false, undefined, keepHeld)
         const r = alive.riding
         const stolen = r ? getStreetLife()?.carOf(r) : null
         if (r && stolen && !takenStreetCars.has(r)) {
