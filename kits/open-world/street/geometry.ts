@@ -219,9 +219,6 @@ export function stepDeepensOverlap(
   return gapNext < gapPrev - 1e-4
 }
 
-/** Below this speed (cells/s) the first of two cars that stand across each other's way drives on past the other's corner. Taken from
- * below 2 only, it stopped for the other again as soon as it rolled, and crept by for a minute. */
-const CREEP_PAST = 10
 /** From this fast on (cells/s) somebody who comes across is reckoned with ahead, over this many seconds, with this much room to either
  * side (cells). A car that starts over a crossing gathers speed up to `CROSS_PACE`. `TURN_WIDE`: how wide the street is that one turns
  * across, at `TURN_PACE`. */
@@ -246,14 +243,14 @@ export function trafficObstacleGap(
   if (ob.long > 3 && dot < -0.25) {
     const near = sweptPathNear(c.x, c.z, c.hx, c.hz, c.halfW + 1, ob)
     if (near <= 0 || near > 300) return Infinity
-    if (dot >= -0.82 && ob.id !== undefined && c.v < CREEP_PAST && ob.v < 2 && c.id < ob.id && near > c.halfL - 4) return Infinity
+    if (dot >= -0.82 && ob.id !== undefined && c.v < 2 && ob.v < 2 && c.id < ob.id && near > c.halfL - 4) return Infinity
     return near - c.halfL
   }
   const ahead = dx * c.hx + dz * c.hz, across = Math.abs(dx * c.hz - dz * c.hx)
   const ext = Math.abs(ob.hx * c.hz - ob.hz * c.hx) * ob.long + Math.abs(dot) * ob.wide
   if (ahead <= 0 || ahead > 400 || across > c.halfW + ext * 0.9 + 2) return Infinity
   const g = ahead - c.halfL - (Math.abs(dot) * ob.long + Math.abs(ob.hx * c.hz - ob.hz * c.hx) * ob.wide)
-  if (Math.abs(dot) < 0.35 && ob.id !== undefined && c.v < CREEP_PAST && ob.v < 2 && c.id < ob.id && g > -2) return Infinity
+  if (Math.abs(dot) < 0.35 && ob.id !== undefined && c.v < 2 && ob.v < 2 && c.id < ob.id && g > -2) return Infinity
   return g
 }
 
