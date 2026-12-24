@@ -4,6 +4,7 @@ use crate::bodies::living::Archetype;
 use crate::math::clamp_len3;
 
 mod landing;
+mod sweep;
 
 #[cfg(test)]
 mod tests;
@@ -13,11 +14,18 @@ pub(super) struct Rotorcraft {
     /// Current rotor thrust per unit mass along body up (cells/s²).
     thrust: f32,
     landing: landing::Landing,
+    hub: sweep::Hub,
+    /// Blade angle in body space, in radians.
+    phase: f32,
+    rpm: f32,
+    /// The first stopping world cell struck. Damage persists across retunes.
+    strike: Option<[i32; 3]>,
 }
 
 impl Bodies {
     /// Opt a footless lift aircraft into rotor flight after fitting its motor.
     pub fn enable_rotorcraft(&mut self, id: u32) -> bool {
+        let o = self.origin;
         let Some(b) = self.living(id) else { return false };
         let live = b.live.as_ref().unwrap();
         let Archetype::Flyer(fl) = &live.archetype else { return false };
@@ -26,8 +34,9 @@ impl Bodies {
         }
         if fl.rotorcraft.is_none() {
             let landing = landing::Landing::new(b, live.front);
+            let hub = sweep::Hub::new(b, o);
             let live = b.live.as_mut().unwrap();
-            live.flight_mut().unwrap().rotorcraft = Some(Rotorcraft { landing, ..Default::default() });
+            live.flight_mut().unwrap().rotorcraft = Some(Rotorcraft { landing, hub, ..Default::default() });
             live.heard = HOLD;
         }
         true
@@ -64,6 +73,7 @@ impl Rotorcraft {
     ) {
         let up = turn(b.rot, [0.0, 1.0, 0.0]);
         self.landing.step(b, ground, o, up[1], live.rise, aloft, h);
+        self.sweep(b, ground, o, *aloft, h);
         if !*aloft {
             self.thrust = 0.0;
             return;
