@@ -270,19 +270,28 @@ fn asphNoise1(coord: i32, fr: f32, lane: i32, k: u32, seed: u32) -> f32 {
 fn asphSeam(along: i32, frAlong: f32, across: i32, frAcross: f32, segLo: f32, seed: u32) -> vec2f {
   let lane = (across >> 6u) & 31;
   let local = f32(across & 63) + frAcross;
-  let n1 = asphNoise1(along, frAlong, lane, 5u, seed);
-  let n2 = asphNoise1(along, frAlong, lane, 3u, seed + 1u);
-  let n3 = asphNoise1(along, frAlong, lane, 1u, seed + 2u);
-  let center = 32.0 + (n1 - 0.5) * 14.0 + (n2 - 0.5) * 2.8 + (n3 - 0.5) * 0.7;
-  let signedD = local - center;
-  let d = abs(signedD);
-  let w = 0.10 + 0.04 * asphNoise1(along, frAlong, lane, 2u, seed + 3u);
-  let line = 1.0 - smoothstep(w * 0.50, w, d);
-  let seg = smoothstep(segLo, segLo + 0.12, asphNoise1(along, frAlong, lane, 3u, seed + 4u));
-  let patchM = smoothstep(0.42, 0.66, asphNoise1(along, frAlong, lane, 6u, seed + 5u));
-  let mask = line * seg * patchM;
-  let lip = select(-1.0, 1.0, signedD >= 0.0) * mask * (1.0 - line);
-  return vec2f(mask, lip);
+  var res = vec2f(0.0);
+  // The seam's own noise is asked for only where it can lie: near enough its lane's middle, within reach of its broad bend.
+  if (abs(local - 32.0) < 8.9) {
+    let n1 = asphNoise1(along, frAlong, lane, 5u, seed);
+    let broad = 32.0 + (n1 - 0.5) * 14.0;
+    if (abs(local - broad) < 1.9) {
+      let n2 = asphNoise1(along, frAlong, lane, 3u, seed + 1u);
+      let n3 = asphNoise1(along, frAlong, lane, 1u, seed + 2u);
+      let center = broad + (n2 - 0.5) * 2.8 + (n3 - 0.5) * 0.7;
+      let signedD = local - center;
+      let d = abs(signedD);
+      if (d < 0.14) {
+        let w = 0.10 + 0.04 * asphNoise1(along, frAlong, lane, 2u, seed + 3u);
+        let line = 1.0 - smoothstep(w * 0.50, w, d);
+        let seg = smoothstep(segLo, segLo + 0.12, asphNoise1(along, frAlong, lane, 3u, seed + 4u));
+        let patchM = smoothstep(0.42, 0.66, asphNoise1(along, frAlong, lane, 6u, seed + 5u));
+        let mask = line * seg * patchM;
+        res = vec2f(mask, select(-1.0, 1.0, signedD >= 0.0) * mask * (1.0 - line));
+      }
+    }
+  }
+  return res;
 }
 
 // Style C's value step (asphaltStyleScale's mirror): bare asphalt near the measured grey keeps its mean at styleValue of
