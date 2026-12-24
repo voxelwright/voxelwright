@@ -298,7 +298,7 @@ fn cs_step_crumbs(
           }
 
           // Spin shards, splinters, and fluttering shed leaves while airborne.
-          if (!collided && !isSpark && pt.colour.a != -1.0) {
+          if (!collided && !isSpark && pt.kind != 0u) {
             let dir = select(-1.0, 1.0, pt.colour.a >= 0.0);
             let spinRate = select(6.0 + 0.14 * abs(pt.vel.y), 4.2 + 0.06 * length(pt.vel), isLeaf);
             pt.colour.a += dir * dt * spinRate;
@@ -399,7 +399,15 @@ fn buildVertex(v: u32, pt: Particle) -> Out {
   } else {
     // Paint has a positive spin angle. Matte splinters count down from -2. Block debris uses -1.
     shard = select(step(0.0, colour.a), -1.0, isLeaf);
-    if (colour.a != -1.0) {
+    if (pt.kind == 0u) {
+      let a = (-1.0 - colour.a) * 6.2831853;
+      let ca = cos(a); let sa = sin(a);
+      let cb = cos(a * 3.0); let sb = sin(a * 3.0) * 0.5; let cb2 = sqrt(1.0 - sb * sb) * sign(cb + 1e-5);
+      p = vec3f(p.x, p.y * cb2 - p.z * sb, p.y * sb + p.z * cb2);
+      p = vec3f(p.x * ca - p.z * sa, p.y, p.x * sa + p.z * ca);
+      n = vec3f(n.x, n.y * cb2 - n.z * sb, n.y * sb + n.z * cb2);
+      n = vec3f(n.x * ca - n.z * sa, n.y, n.x * sa + n.z * ca);
+    } else {
       let shapeScale = select(select(vec3f(1.90, 0.23, 0.43), vec3f(1.45, 0.24, 0.95), shard > 0.5), vec3f(1.65, 0.12, 0.90), isLeaf);
       p *= shapeScale;
       let a = select(select(-2.0 - colour.a, colour.a, shard > 0.5), colour.a, isLeaf);
@@ -1076,7 +1084,15 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
         // Metallic sheet-metal / automotive trim chips: fine dark/metallic shrapnel flakes instead of giant 8 cm square confetti!
         this.burst(at, 1.1, Math.min(12, Math.max(2, Math.round(amount * 0.35))), colour, 0.18, 0.85, 0.45, 'splinter')
       } else {
-        this.burst(at, 2, Math.min(72, amount * 3), colour, 0.8)
+        // A broken wall is mostly what was behind the paint: plaster, mortar and dark core, in grit and flakes with few
+        // whole cells among them (#2591: one size and one clean colour read as toy cubes).
+        const n = Math.min(72, amount * 3), own = colour[0] * 0.21 + colour[1] * 0.72 + colour[2] * 0.07
+        const pale = 0.16 + own * 0.3, dark = 0.035 + own * 0.1
+        this.burst(at, 1.6, n * 0.2, colour, 0.62)
+        this.burst(at, 1.8, n * 0.3, colour, 0.26)
+        this.burst(at, 2, n * 0.45, [pale, pale * 0.94, pale * 0.84], 0.34)
+        this.burst(at, 2, n * 0.35, [dark, dark * 0.9, dark * 0.8], 0.42)
+        this.burst(at, 1.6, n * 0.3, [pale, pale * 0.95, pale * 0.87], 0.3, 2.5, 0.8, 'splinter')
       }
     },
     burst(at, radius, count, colour, size, lasts = 2.5, fast = 1, shard = false) {
@@ -1090,8 +1106,9 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
         do { dx = Math.random() * 2 - 1; dy = Math.random() * 2 - 1; dz = Math.random() * 2 - 1 } while (dx * dx + dy * dy + dz * dz > 1)
         const speed = (25 + Math.random() * 60) * fast
         const l = lasts * (0.65 + Math.random() * 0.7)
-        const edge = size * (0.6 + Math.random() * 0.8)
-        let spinVal = shard ? Math.random() * 2 * Math.PI : -1
+        const edge = size * (shard ? 0.6 + Math.random() * 0.8 : 0.45 + Math.random() ** 2 * 1.15)
+        // (A block's turn sits between -2 and -1: it lies as it was thrown instead of square to the city's grid.)
+        let spinVal = shard ? Math.random() * 2 * Math.PI : -1 - Math.random() * 0.98
         if (shard === 'splinter') spinVal = -2 - spinVal
         const shade = 0.75 + Math.random() * 0.4
         emitParticle(

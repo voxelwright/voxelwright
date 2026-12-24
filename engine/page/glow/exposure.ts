@@ -8,7 +8,7 @@ import { createComputePipelineAsync } from '../pipeline-registry.ts'
 export const ADAPT = query?.get('adapt') !== '0'
 
 /** Base scene exposure before display mapping: keeps midday asphalt/shadows deep while holding sunlit whites & clouds crisp. */
-export const DAY_EXPOSURE = 1.08
+export const DAY_EXPOSURE = 1.0
 
 export const NIGHT_EXPOSURE = 0.65
 

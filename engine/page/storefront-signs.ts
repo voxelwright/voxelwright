@@ -5,7 +5,8 @@
 // Hardware depth-tested against the unified reversed-Z depth32float buffer (containing both marched and far depth), realistically
 // shaded by sun & sky in daylight, and warmly self-illuminated at dusk/night.
 import { WALLS_ON } from './wall-surface.ts'
-import { STYLE_C } from './style.ts'
+import { nightGlowAtWgsl, STYLE_C } from './style.ts'
+import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsDiffuse } from './lights.ts'
 import { MAX_PANELS, type StreetPanels } from './shop-joinery.ts'
 import { SHOP_SHADING } from './shop-shading.ts'
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
@@ -96,6 +97,9 @@ ${SHADE_EXTRA_WGSL}
 @group(0) @binding(8) var sunMap: texture_2d_array<f32>;
 @group(0) @binding(9) var<uniform> skySh: array<vec4f, 9>;
 ${LIGHT}
+${LOCAL_LIGHTS_STRUCT}
+@group(0) @binding(13) var<uniform> localLights: LocalLights;
+${localLightsDiffuse()}
 ${SKY_IRRADIANCE_WGSL}
 ${SURFACE_SKY_SH_WGSL}
 ${DYNAMIC_SHADOW_WGSL}
@@ -119,7 +123,13 @@ fn streetColour(in: Out, sun: vec3f) -> vec3f {
   // displays and neon handle their own emission in shopFinish.
   nightAlbedo = select(0.65, dot(in.uvRect.yzw, vec3f(0.2126,0.7152,0.0722)), in.glow == -26.0);
   let ndv = abs(dot(n, rd));
+  // The wall behind takes the lower storeys' glow and only the sky the street lets in; its trim stands in the same light.
+  let at = g.eye + in.receiver;
+  nightGlowW = ${nightGlowAtWgsl('at', 10)};
   var fill = ambientLight(n, ndv, u.sun, u.direct).irrad;
+  nightGlowW = vec2f(0.0);
+  let dusk = nightT2();
+  if (dusk > 0.0) { fill = fill * (1.0 - 0.45 * dusk) + (0.72 * min(1.0, dusk * 4.0)) * in.lamp; }
   // Thin canvas also transmits diffuse light from its other side.
   if (in.glow <= -6.0 && in.glow >= -8.0) {
     skyShIrr = surfaceSkySH(-n);
@@ -159,7 +169,7 @@ struct Out {
   @location(7) curClip: vec4f,
   @location(8) prevClip: vec4f,
   @location(9) @interpolate(flat) fade: vec3f,
-  ${atmosphere ? '@location(10) receiver: vec3f,' : ''}
+  ${atmosphere ? '@location(10) receiver: vec3f,\n  @location(11) lamp: vec3f,' : ''}
 }
 
 const NEAR = 1.0;
@@ -211,6 +221,8 @@ const FAR = 100000.0;
   out.both = huBoth.w;
   out.glow = atGlow.w;
   out.norm = select(-n, n, front > 0.5);
+  // The lamps are metres off and a face is flat, so its corners say enough: at every pixel they cost the pass 0.3 ms (#2591).
+  ${atmosphere ? 'out.lamp = vec3f(0.0);\n  if (nightT2() > 0.0) { out.lamp = localIrradiance(g.eye + out.receiver, out.norm, 0.95); }' : ''}
   out.uFront = uFront;
   // fade = (bornSec, maxDistCells, centerDistCells) for smooth dissolve-in and outer distance fade.
   out.fade = vec3f(hvPad.w, normPad.w, length(relCenter));
@@ -339,7 +351,7 @@ async function buildSignPipelines(device: GPUDevice, format: GPUTextureFormat, h
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
       ...(hasMarch ? [
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+        { binding: 4, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '3d' as const } },
         { binding: 7, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
@@ -348,6 +360,7 @@ async function buildSignPipelines(device: GPUDevice, format: GPUTextureFormat, h
         { binding: 10, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
         { binding: 11, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' as const, sampleType: 'depth' as const } },
         { binding: 12, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' as const } },
+        { binding: 13, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       ] : []),
     ],
   })
@@ -437,6 +450,7 @@ export async function prepareStorefrontWarmDraw(device: GPUDevice, format: GPUTe
         { binding: 9, resource: zero }, { binding: 10, resource: zero },
         { binding: 11, resource: shadow.createView({ dimension: '2d-array' }) },
         { binding: 12, resource: device.createSampler({ compare: 'greater' }) },
+        { binding: 13, resource: { buffer: warmupBuffer(ctx, LIGHTS_BYTES, GPUBufferUsage.UNIFORM) } },
       )
       draw(lit)
     }
@@ -446,7 +460,7 @@ export async function prepareStorefrontWarmDraw(device: GPUDevice, format: GPUTe
 export async function createStorefrontSigns(
   device: GPUDevice,
   format: GPUTextureFormat,
-  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter; march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'skySh' | 'aerialView' | 'direct' | 'fineScale' | 'sun' | 'dynShadowSource'> },
+  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter; march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'skySh' | 'aerialView' | 'direct' | 'fineScale' | 'sun' | 'dynShadowSource' | 'localLights'> },
 ): Promise<StorefrontSigns> {
   const slotW = options?.slotW ?? BUDGET.signSlot[0]
   const slotH = options?.slotH ?? BUDGET.signSlot[1]
@@ -495,6 +509,7 @@ export async function createStorefrontSigns(
               { binding: 10, resource: { buffer: dyn.uniform } },
               { binding: 11, resource: dyn.view },
               { binding: 12, resource: dyn.sampler },
+              { binding: 13, resource: { buffer: march.localLights.buffer } },
             ] : []),
           ],
         }),

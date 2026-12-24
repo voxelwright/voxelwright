@@ -273,7 +273,7 @@ fn sashRoom(i: Out, ray: vec3f, at: vec2f, size: vec2f, border: f32, sun: vec3f,
   let above = haze * mix(clear, vec3f(2.5, 2.5, 2.45), puff * 0.7);
   let cosine = clamp(-dot(ray, i.norm), 0.0, 1.0);
   let grazing = pow(1.0 - cosine, 5.0);
-  let mirror = mix(0.17, 0.80, grazing) * (1.0 - 0.75 * night);
+  let mirror = mix(0.17, 0.80, grazing) * (1.0 - select(0.0, 0.75, lit) * night);
   // Old glass is never flat: each pane leans its own way.
   let sheen = 1.0 + 0.16 * (shopHash(seed + step(0.48, uv.y) * 5.0) - 0.5);
   var glass = mix(room, mix(opposite, above, open) * sheen, mirror);

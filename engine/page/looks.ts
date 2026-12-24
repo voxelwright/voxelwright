@@ -311,7 +311,7 @@ export interface GlowLookInput {
   readonly aspect?: number
   /** Wrapped world anchor phase `[x, y, z]` (mod 2048) so 3D grain/halftone never jumps across 64-cell shifts. */
   readonly worldAnchor?: readonly [number, number, number]
-  /** McGuire velocity-tile motion blur strength `0..1` (`0` disables; forced to `0` on `reducedMotion` or `cameraCut`). */
+  /** McGuire velocity-tile motion blur: frames of travel the shutter is open for, `0..6` (`0` disables; forced to `0` on `reducedMotion` or `cameraCut`). */
   readonly motionBlur?: number
   /** Max motion blur radius in pixels (default `24`, clamped `[4, 48]`). */
   readonly motionBlurMaxPx?: number
@@ -1360,7 +1360,7 @@ struct MotionU {
 @group(0) @binding(5) var srcColorTex: texture_2d<f32>;
 @group(0) @binding(6) var outStorage: texture_storage_2d<rgba16float, write>;
 
-var<workgroup> sharedTileVel: array<vec2f, 256>;
+var<workgroup> sharedTileVel: array<vec2f, 64>;
 
 fn loadLinearZ(srcPx: vec2i) -> f32 {
   let srcSize = max(mu.sizes.xy, vec2f(1.0));
@@ -1391,10 +1391,16 @@ fn reconstructCamPos(srcPx: vec2i, linearZ: f32) -> vec3f {
   return ray * linearZ;
 }
 
+// Whether a depth can be the hero car's at all: most of a street is not, and pays one compare here.
+fn nearHero(linearZ: f32) -> bool {
+  let reach = mu.heroRight.w + mu.heroUp.w + mu.heroFwd.w + mu.heroCenterCam.w;
+  return mu.camFwd.w > 0.5 && linearZ > 0.5 && abs(linearZ - dot(mu.heroCenterCam.xyz, mu.camFwd.xyz)) < reach;
+}
+
 // Single-exit OBB + 4-wheel exclusion check keeping the tracked hero car chassis crisp while wheels & world streak (#1567).
 fn isHeroChassis(srcPx: vec2i, linearZ: f32) -> bool {
   var masked = false;
-  if (mu.camFwd.w > 0.5 && linearZ > 0.5 && linearZ < 600.0) {
+  if (nearHero(linearZ)) {
     let pCam = reconstructCamPos(srcPx, linearZ);
     let d = pCam - mu.heroCenterCam.xyz;
     let margin = mu.heroCenterCam.w;
@@ -1409,7 +1415,7 @@ fn isHeroChassis(srcPx: vec2i, linearZ: f32) -> bool {
 
 fn isHeroWheelPx(srcPx: vec2i, linearZ: f32) -> bool {
   var hit = false;
-  if (mu.camFwd.w > 0.5 && linearZ > 0.5 && linearZ < 600.0) {
+  if (nearHero(linearZ)) {
     hit = isHeroWheel(reconstructCamPos(srcPx, linearZ));
   }
   return hit;
@@ -1435,15 +1441,16 @@ fn loadVelPx(srcPx: vec2i) -> vec2f {
   return vPx;
 }
 
-// Stage 1 (McGuire TileMax): exact 16x16 workgroup reduction finding the dominant velocity per tile.
-@compute @workgroup_size(16, 16)
+// Stage 1 (McGuire TileMax): the dominant velocity of a 16x16 tile, read at every second pixel both ways. Nothing that
+// smears is one pixel wide, and stage 2 widens each tile by its neighbours anyway.
+@compute @workgroup_size(8, 8)
 fn cs_tile_max(
   @builtin(global_invocation_id) gid: vec3u,
   @builtin(workgroup_id) wid: vec3u,
   @builtin(local_invocation_index) lid: u32,
 ) {
   let srcMax = vec2i(mu.sizes.xy) - vec2i(1, 1);
-  let px = vec2i(gid.xy);
+  let px = vec2i(gid.xy) * 2 + vec2i(i32(gid.y & 1u), 0);
   var v = vec2f(0.0);
   if (px.x <= srcMax.x && px.y <= srcMax.y) {
     let z = loadLinearZ(px);
@@ -1459,7 +1466,7 @@ fn cs_tile_max(
   sharedTileVel[lid] = v;
   workgroupBarrier();
 
-  var stride = 128u;
+  var stride = 32u;
   loop {
     if (stride == 0u) { break; }
     if (lid < stride) {
@@ -1563,18 +1570,24 @@ fn cs_motion_blur(@builtin(global_invocation_id) gid: vec3u) {
 
   // Center sample weight (McGuire 2012): large weight when static so static pixels stay sharp unless covered by foreground mover.
   let wCenter = 1.0 / max(speedX, 0.5);
-  var sum = cX * wCenter;
-  var wSum = wCenter;
+  // Each sample is weighed down by its own brightness, so one chrome glint does not outvote the paint around it.
+  let calmX = wCenter / (1.0 + max(cX.r, max(cX.g, cX.b)));
+  var sum = cX * calmX;
+  var wSum = calmX;
 
-  let jitter = (igNoise(vec2f(px) + mu.extra.y) - 0.5) * 0.45;
-  const HALF_TAPS = 5;
-  let invHalf = 1.0 / f32(HALF_TAPS);
+  // Taps stand under two pixels apart at any length, or a glint is drawn as a row of dots along its own streak (#2591).
+  // That close they need only a slight shift from pixel to pixel: a whole step's worth drew a hatch on every hard edge.
+  // A pixel moving with its tile needs one direction; only an edge between two movers spends every other tap on its own.
+  let halfTaps = clamp(i32(ceil(max(vnLen, speedX) * 0.3)), 3, 9);
+  let jitter = (igNoise(vec2f(px)) - 0.5) * 0.3;
+  let invHalf = 1.0 / f32(halfTaps);
+  let ownWay = speedX > 0.75 && dot(vn, vX) < 0.85 * vnLen * speedX;
 
-  for (var i = -HALF_TAPS; i <= HALF_TAPS; i++) {
+  for (var i = -halfTaps; i <= halfTaps; i++) {
     if (i == 0) { continue; }
     let t = (f32(i) + jitter) * invHalf;
     // Sample along dominant tile velocity vn (or center velocity vX on alternating taps; wheels strictly self-blur along vX).
-    let dirVec = select(vn, vX, xIsWheel || ((abs(i) & 1) == 1 && speedX > 0.75));
+    let dirVec = select(vn, vX, xIsWheel || (ownWay && (i & 1) != 0));
     let yF = vec2f(px) + dirVec * (t * 0.5);
     let yPx = clamp(vec2i(round(yF)), vec2i(0), srcMax);
     let dist = length(vec2f(yPx - px));
@@ -1596,16 +1609,18 @@ fn cs_motion_blur(@builtin(global_invocation_id) gid: vec3u) {
     let f = softDepthCompare(zY, zX, softExtent);
     let b = softDepthCompare(zX, zY, softExtent);
 
-    let aY = cone(dist, speedY);
-    let aX = cone(dist, speedX);
-    let cyl = cylinder(dist, speedY) * cylinder(dist, speedX) * 2.0;
+    // The streak reaches half a frame's exposure either way, and so does what each pixel may give to it.
+    let aY = cone(dist, speedY * 0.5);
+    let aX = cone(dist, speedX * 0.5);
+    let cyl = cylinder(dist, speedY * 0.5) * cylinder(dist, speedX * 0.5) * 2.0;
 
     // Strictly zero weight if both X and Y are static, or if Y is moving behind static foreground X.
     let w = f * aY + b * aX + cyl;
     if (w > 1e-4) {
       let cY = lookCleanRgb(textureLoad(srcColorTex, yPx, 0).rgb);
-      sum += cY * w;
-      wSum += w;
+      let calm = w / (1.0 + max(cY.r, max(cY.g, cY.b)));
+      sum += cY * calm;
+      wSum += calm;
     }
   }
 
