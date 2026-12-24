@@ -6911,6 +6911,31 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
     assert_eq!(p.surface_with_kerbs(140, 100, Some(-0.4)).0 & 7, ROAD, "surveyed kerb must override restored sidewalk");
     // Narrow 5 m alley (z = 220..270) is preserved as ROAD.
     assert_eq!(p.surface_with_kerbs(80, 227, None).0 & 7, ROAD, "narrow alley must not be paved over");
+    // At Clay and Powell the wall stands 0.9 m behind its surveyed kerb. The strip the repair paved in front of it hid the
+    // road from the kerb, so the kerb was refused and 1.6 m of ragged paving stood out into the lane (#2591).
+    p.near = PatchIndex::build(1, |push| push(0, 0));
+    p.verts[1][2] |= 49 << 24; // the bays of that front, which are looked for further out than a plain wall
+    let kerb = |x: i32| {
+        let signed = 129.0 - x as f32 - 0.5;
+        KerbHit { d2: signed * signed, signed, cx: 129.0, cz: 100.5, open_end: false }
+    };
+    assert!(p.outline_idx(129, 100, true).is_some_and(|(_, wall)| wall.far < 12.0), "the wall is close enough to matter");
+    for x in [132, 138, 143] {
+        let edge = p.street_edge(kerb(x));
+        assert!(edge.is_some(), "a kerb 0.9 m from a wall, with baked road beyond it, must stand at x={x}");
+        assert_eq!(p.surface_with_kerbs(x, 100, edge).0 & 7, ROAD, "road beyond the kerb must stay road at x={x}");
+    }
+    assert_eq!(p.surface_with_kerbs(124, 100, p.street_edge(kerb(124))).0 & 7, PAVEMENT, "the walk behind the kerb stays");
+    // Paved further out than a kerb is looked for (1.8 m), the strip was left behind as an island in the lane.
+    let near_wall = [KerbEval {
+        ax: 122.0, az: 0.0, dx: 0.0, dz: 200.0, len2: 40000.0, nx: -1.0, nz: 0.0, anx: -1.0, anz: 0.0, bnx: -1.0, bnz: 0.0,
+        open_a: true, open_b: true,
+    }];
+    let edge = p.resolve_kerb_slice(&near_wall, 143, 100);
+    assert_eq!(p.surface_with_kerbs(143, 100, edge).0 & 7, ROAD, "2.1 m out from its kerb, baked road is still road");
+    // The road past the strip has that kerb too: rounded into the strip's own steps, it kept a row of lumps in the lane.
+    assert!(p.resolve_kerb_slice(&near_wall, 147, 100).is_some_and(|s| s < 0.0), "road beside the strip answers to its kerb");
+    assert!(p.resolve_kerb_slice(&near_wall, 160, 100).is_none(), "road clear of the strip is left as it was baked");
 }
 
 #[test]

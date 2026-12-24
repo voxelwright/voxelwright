@@ -513,7 +513,8 @@ export function initPwa(opts: {
   if (standalone) void requestPersistentStorage()
 
   const theme = createThemeColorSync()
-  const play = playControls(standalone, standalone && navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches)
+  const mobile = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+  const play = playControls(standalone, mobile)
   const wakeLock = createWakeLock()
   const install = createInstallPrompt({
     onIosHint: () => opts.notice?.('Tap Share, then “Add to Home Screen” for fullscreen & offline San Francisco', 7000),

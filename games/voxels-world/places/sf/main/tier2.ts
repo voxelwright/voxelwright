@@ -50,7 +50,8 @@ import { wireTier2BootGate } from './tier2-boot-gate.ts'
 import { bootTier2HuskStreet, isHuskBootCovered } from './tier2-husk-residency.ts'
 import { loadTier2DeferredModules, rebindTier2Gpu, wireTier2RacingAndShell, wireTier2Recovery, type RetainedFolkProviders } from './tier2-recovery.ts'
 import { createToolsAndApi } from './tools-api.ts'
-import { liftOf } from '../jetpack-kept.ts'
+import { jetpackFound, liftOf } from '../jetpack-kept.ts'
+import { bindNoclipCommand } from '../noclip.ts'
 import { jetpackFeature } from '../features/jetpack.ts'
 import { isReducedMotion } from '../../../../../engine/page/hud-shell.ts'
 import { EXPERIMENTAL_TOOLS } from '../../../../../engine/page/weapon-roster.ts'
@@ -498,6 +499,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
 
   // 5. Living entities, stunts, shade ellipses, car wheel telemetry.
   livingWiring = createLivingWiring({
+    getInner, lay: (edit) => playFeat?.layCells(edit) ?? 0,
     query, core, mover, far, controls, over, pose, march,
     getMe: () => personShadow.me,
     moving, went, wheelsOff: moverBridge.wheelsOff, lookFaces, smoothing, smoothen,
@@ -571,6 +573,14 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   const { others, remoteActors, me, arrival, settle } = personShadow
   // (The generated town has no bridge to find a jetpack on: there the eye flies free, as it always has.)
   me.lift = BAY_ON ? liftOf(query) : 'free'
+  bindNoclipCommand({
+    hud: over,
+    me,
+    alive,
+    baseLift: () => (BAY_ON ? (query.get('jetpack') === '1' || jetpackFound() ? 'jet' : null) : 'free'),
+    disabled: () => worldUi.resetInProgress,
+    watch: (fn) => frameLoop.watchers.add(fn),
+  })
   features.registerAndStart(jetpackFeature, {
     me, setFlightLens: camera.setFlightLens, still: isReducedMotion, ears: () => pipelines.ears,
     // (Asked for each time: a lost GPU makes them anew.)

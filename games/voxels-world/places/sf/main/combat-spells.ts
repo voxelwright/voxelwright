@@ -990,7 +990,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (hasSkinned && tracked.swapCarryTool && weaponMeshes) {
       model = weaponMeshes[tracked.swapCarryTool as ToolName] ?? model
     }
-    me.weapon = { ...poseOut, model: finished(model) ?? model, shoulder: lastShooterTelemetry.active, anim: tracked.anim ?? undefined }
+    me.weapon = { ...poseOut, model: finished(model) ?? model, shoulder: lastShooterTelemetry.active, ads: lastShooterTelemetry.ads, anim: tracked.anim ?? undefined }
   }
 
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
@@ -1291,7 +1291,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     const zoomStage = ext?.zoomStage ?? 0
     const zoomFactor = hasScope ? scopeZoomFactor(zoomStage) : (combat?.shoulderZoom ?? 1)
     const ads = zoomFactor > 1
-    optics.followAdsBokeh(ads && !me.scoped ? 0.82 : 0, dt, reduce)
+    // (Down the gun's own sights. From behind the shoulder it is the one aiming who went out of focus, #2590.)
+    optics.followAdsBokeh(ads && !me.scoped && me.view === 'head' ? 0.82 : 0, dt, reduce)
     const raised = !downed && !ext?.reloading && (me.view === 'head' || Boolean(combat?.raised))
     me.scoped = Boolean(hasScope && zoomStage > 0 && me.on && !alive.riding && !me.feet?.frame)
     let zoomBlend = getShooterZoomBlend()

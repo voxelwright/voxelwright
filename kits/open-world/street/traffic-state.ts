@@ -259,6 +259,7 @@ export interface TrafficShared {
   carModels: () => Model[]
   mixOf: (r: Road, cars: Model[]) => Model
   isSolidBuildingMat: (m: number) => boolean
+  isBarrierAt: (x: number, baseY: number, z: number, includeBuildings?: boolean) => boolean
   isLateralPathClearOfWalls: (r: Road, lane: number, fromS: number, dist: number, shift: number, halfW: number) => boolean
   open: (r: Road) => boolean
   ensureProfile: (c: Car) => DriverProfile
@@ -522,7 +523,7 @@ export function createTrafficShared(
     cableLive, rail, cue: null, beside: null, outline, movers, TOUCH,
     // Placeholders populated by submodules below
     releaseParkedSlot: () => {}, stationFactorAt: () => 0, maxStationFactor: () => 0,
-    carModels: () => [], mixOf: (_r, cars) => cars[0], isSolidBuildingMat: () => false,
+    carModels: () => [], mixOf: (_r, cars) => cars[0], isSolidBuildingMat: () => false, isBarrierAt: () => false,
     isLateralPathClearOfWalls: () => true, open: () => true,
     ensureProfile: () => { throw new Error("uninitialized") },
     roadLookup: () => undefined, leadsToClosedTunnel: () => false,

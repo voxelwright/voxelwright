@@ -139,6 +139,7 @@ export function trafficDriverCabin(m: TrafficDriverModel): TrafficDriverCabin | 
     localYaw: Math.atan2(f[0], -f[2]),
     cabinHeight: +Math.max(8, cab.ceilY - cab.floorY).toFixed(2),
     cabinHalfW: cab.halfW,
+    cabinFloorOffset: +(cab.floorY - cab.seat[1]).toFixed(2),
     enclosed: cab.enclosed,
   }
 }

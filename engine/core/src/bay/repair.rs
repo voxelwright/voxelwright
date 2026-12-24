@@ -1343,6 +1343,9 @@ pub(super) fn level_street_mounds(p: &mut Pack) {
     });
 }
 
+/// How far from a wall `clean_sidewalks` paves along wide streets (>= 11.5 m road span): 2.5 m.
+pub(super) const SIDEWALK_WIDE: f32 = 25.0;
+
 /// Restore sidewalks (`PAVEMENT`) along street-facing building fronts where `bake.py` flood-filled `ROAD`
 /// up to the building wall for lack of a surveyed curb on a wide street (e.g. west side of 7th St at 30 7th St).
 /// Preserves narrow alleys (< 9 m across) and lets surveyed `kerbs.bin` boundaries win via `restored_sidewalk`.
@@ -1350,7 +1353,6 @@ pub(super) fn clean_sidewalks(p: &mut Pack) {
     if p.tstep <= 0 || p.tstep > 10 || p.tw < 5 || p.buildings.is_empty() || p.class.is_empty() {
         return;
     }
-    const SIDEWALK_WIDE: f32 = 25.0; // 2.5 m along wide streets (>= 11.5 m road span)
     const SIDEWALK_MED: f32 = 20.0;  // 2.0 m along medium streets (9.0..11.5 m road span)
     const PAD: i32 = 28;
     let tw = p.tw;

@@ -1804,7 +1804,7 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
     for (let f = 0; f < 260; f++) {
       const res = ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
       const p = ctrl.pose ?? { at: sample.placeLocal(anchors.seatLocal), yaw: anchors.localYaw, frame: sample.rot,
-        cabinHeight: anchors.cabinHeight, cabinHalfW: anchors.cabinHalfW, inCar: true }
+        cabinHeight: anchors.cabinHeight, cabinHalfW: anchors.cabinHalfW, cabinFloorOffset: anchors.cabinFloorOffset, inCar: true }
       stepCharacterAnim(inst, { ...p, seed: 1 }, [0, 0, 0], f / 60)
       const joints = Array.from(asset.jointNodes, world)
       if (res.doorOpenedNow) {

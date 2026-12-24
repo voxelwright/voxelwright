@@ -92,7 +92,8 @@ export const WORLD_PACK_BEDS = {
   amb_night: { ...bed('Night'), level: -28 },
   amb_water: { ...bed('Waterfall_Calm'), level: -28 },
   amb_city: { take: sonniss('af1d44fd'), start: 20, duration: 12, level: -27 },
-  amb_city_night: { take: sonniss('1b641eb7'), start: 30, duration: 12, level: -29 },
+  // Quiet distant night city wash (voice- and laughter-free; crowd chatter belongs solely to amb_crowd when people are nearby).
+  amb_city_night: { take: sonniss('af1d44fd'), start: 87, duration: 16, filter: 'lowpass=f=1100,highpass=f=40', level: -31 },
   amb_crowd: { take: sonniss('af94fcbd'), start: 46, duration: 12, level: -28 },
   amb_playground: { take: sonniss('157214aa'), start: 15, duration: 12, level: -28 },
   // The jetpack: its burners, its fans, and the air going by. Each a steady stretch of its take.
