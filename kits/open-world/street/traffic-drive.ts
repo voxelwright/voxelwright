@@ -526,6 +526,20 @@ export function createTrafficDrive(tc: TrafficShared) {
     return true
   }
 
+  /** Whether a car's box stands in something solid, by its corners and the middles of its sides and its nose. */
+  const obbHitsBarrier = (box: { x: number; z: number; heading: number; halfL: number; halfW: number }, baseY: number, checkBuildings: boolean): boolean => {
+    const fx = Math.cos(box.heading), fz = Math.sin(box.heading)
+    const rx = -fz, rz = fx
+    const hl = Math.max(1, box.halfL - 0.5), hw = Math.max(1, box.halfW - 0.5)
+    return tc.isBarrierAt(box.x + fx * hl - rx * hw, baseY, box.z + fz * hl - rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x + fx * hl + rx * hw, baseY, box.z + fz * hl + rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x + fx * hl, baseY, box.z + fz * hl, checkBuildings)
+      || tc.isBarrierAt(box.x - rx * hw, baseY, box.z - rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x + rx * hw, baseY, box.z + rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x - fx * hl - rx * hw, baseY, box.z - fz * hl - rz * hw, checkBuildings)
+      || tc.isBarrierAt(box.x - fx * hl + rx * hw, baseY, box.z - fz * hl + rz * hw, checkBuildings)
+  }
+
   const drive = (dt: number, view: View, t: number) => {
     if (dt <= 0) return
     const simTime = tc.simTimeNow()
@@ -1569,23 +1583,11 @@ export function createTrafficDrive(tc: TrafficShared) {
           || (c.overtakeShift ?? 0) !== prevPose.overtakeShift
           || (c.sirenYieldShift ?? 0) !== prevPose.sirenYieldShift
         const checkBuildings = latChanged || Math.abs(c.laneShift ?? 0) > 1 || Math.abs(c.overtakeShift ?? 0) > 1 || Math.abs(c.sirenYieldShift ?? 0) > 1
-        const obbHitsBarrier = (box: { x: number; z: number; heading: number; halfL: number; halfW: number }, baseY: number): boolean => {
-          const fx = Math.cos(box.heading), fz = Math.sin(box.heading)
-          const rx = -fz, rz = fx
-          const hl = Math.max(1, box.halfL - 0.5), hw = Math.max(1, box.halfW - 0.5)
-          return tc.isBarrierAt(box.x + fx * hl - rx * hw, baseY, box.z + fz * hl - rz * hw, checkBuildings)
-            || tc.isBarrierAt(box.x + fx * hl + rx * hw, baseY, box.z + fz * hl + rz * hw, checkBuildings)
-            || tc.isBarrierAt(box.x + fx * hl, baseY, box.z + fz * hl, checkBuildings)
-            || tc.isBarrierAt(box.x - rx * hw, baseY, box.z - rz * hw, checkBuildings)
-            || tc.isBarrierAt(box.x + rx * hw, baseY, box.z + rz * hw, checkBuildings)
-            || tc.isBarrierAt(box.x - fx * hl - rx * hw, baseY, box.z - fz * hl - rz * hw, checkBuildings)
-            || tc.isBarrierAt(box.x - fx * hl + rx * hw, baseY, box.z - fz * hl + rz * hw, checkBuildings)
-        }
         const pBox = { x: prevPose.x, z: prevPose.z, heading: prevPose.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
-        const prevInBarrier = obbHitsBarrier(pBox, prevPose.y)
         const findSweptBlocker = () => {
           const nBox = { x: c.x, z: c.z, heading: c.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
-          if (!prevInBarrier && obbHitsBarrier(nBox, c.y)) {
+          // (Where it was is asked only once it runs into something: nearly always it does not.)
+          if (obbHitsBarrier(nBox, c.y, checkBuildings) && !obbHitsBarrier(pBox, prevPose.y, checkBuildings)) {
             return { wait: 'blast' as const, car: undefined }
           }
           const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, c.model.long + 160, tc.lvIdxScratch)
