@@ -4,6 +4,7 @@
 
 use crate::hash::hash3;
 use crate::kinds::{crumbles, gives, material};
+use crate::subsurface;
 use crate::tree::{CELLS, Kind, SIDE, at};
 
 /// A row of cells of one kind along x, in the finest cells: from `x0` up to but not `x1`, at `y` and `z`. Kind 0 empties them.
@@ -141,6 +142,8 @@ pub(crate) struct BlastBounds {
     pub min_r2: [i64; 16],
     pub max_r2: [i64; 16],
     pub min_pos: [bool; 16],
+    /// Ground at or under this height stands whatever the blast (`subsurface::BEDROCK_Y`).
+    bedrock: i64,
 }
 
 impl BlastBounds {
@@ -172,13 +175,14 @@ impl BlastBounds {
             min_r2,
             max_r2,
             min_pos,
+            bedrock: subsurface::local_bedrock_y().into(),
         }
     }
 
     #[inline]
     pub(crate) fn hits(&self, wx: i64, wy: i64, wz: i64, d2: i64, kind: Kind) -> bool {
         let m = material(kind) as usize;
-        if d2 > self.max_r2[m] {
+        if d2 > self.max_r2[m] || (wy <= self.bedrock && subsurface::natural(m as u8)) {
             return false;
         }
         if self.min_pos[m] && d2 <= self.min_r2[m] {
@@ -202,7 +206,8 @@ pub const fn blast_max_reach_i32(r: i32) -> i32 {
 
 /// Single deterministic voxel blast test in brick-relative `i32` arithmetic (#1765).
 ///
-/// Mirrors the WGSL GPU prediction compute shader bit-for-bit with zero `f32`/`i64` intermediates:
+/// Mirrors the WGSL GPU prediction compute shader bit-for-bit with zero `f32`/`i64` intermediates, but that ground in
+/// the bedrock (`subsurface::BEDROCK_Y`) is never hit, which the shader's short-lived picture does not know (#2540):
 /// - `brick_origin`: world-space L0 cell origin of the `4³` brick (each coordinate a multiple of 4).
 /// - `local`: voxel offset inside the brick (`0..=3` each axis).
 /// - `mat`: 4-bit physical material class (`0..=15`, resolved per voxel from `Kind` or `SurfaceAttr`).
@@ -245,7 +250,7 @@ pub fn blast_hits_i32(
         return false;
     }
     let out = (r * factor) >> 7;
-    out > 0 && d2 <= out * out
+    out > 0 && d2 <= out * out && !(subsurface::natural(m) && brick_origin[1] + local[1] <= subsurface::local_bedrock_y())
 }
 
 /// Evaluates [`blast_hits_i32`] for a single world-space L0 cell `pos` and material `mat`.
@@ -317,6 +322,9 @@ pub fn blast_brick_mask_i32(
 #[inline]
 pub(crate) fn blown(at: [i64; 3], kind: Kind, centre: [i64; 3], r: i64, seed: u32) -> bool {
     let m = material(kind);
+    if subsurface::natural(m) && at[1] <= subsurface::local_bedrock_y().into() {
+        return false;
+    }
     let lump = (hash3((at[0] >> 1) as i32, (at[1] >> 1) as i32, (at[2] >> 1) as i32, seed) & 15) as i64 - 8;
     let out = r * (gives(m) as i64 * 8 + crumbles(m) as i64 * lump) / 128;
     out > 0 && apart(at[0] - centre[0], at[1] - centre[1], at[2] - centre[2]) <= out.saturating_mul(out)
@@ -333,6 +341,20 @@ fn root(v: i64) -> i64 {
         w += 1;
     }
     w
+}
+
+/// Sets a line of cells at height `y` (the finest cells') as an edit does: ground in the bedrock is not emptied.
+#[inline]
+fn put(cells: &mut [Kind], kind: Kind, y: i64) {
+    if kind != 0 || y > subsurface::local_bedrock_y().into() {
+        cells.fill(kind);
+        return;
+    }
+    for c in cells {
+        if !subsurface::held(*c) {
+            *c = 0;
+        }
+    }
 }
 
 /// A kind as a shape or an edit may give it to a cell: without the mark of finer cells, which is the scratch's own.
@@ -649,6 +671,9 @@ impl Scratch {
         }
         let bb = BlastBounds::new(centre, r, seed);
         let c = bb.centre;
+        // Past what a blast takes of the ground that gives most (20/16 of its radius), and a cell of wall.
+        let bare = r as i64 * 5 / 4 + 2;
+        self.expose(c.map(|v| v - bare), c.map(|v| v + bare + 1));
         let reach = bb.max_reach;
         let (x0, x1) = self.span(0, c[0] - reach, c[0] + reach + 1, Meet::Touch);
         let (y0, y1) = self.span(1, c[1] - reach, c[1] + reach + 1, Meet::Touch);
@@ -1033,6 +1058,16 @@ impl Scratch {
     pub(crate) fn run_slice(&mut self, rows: &[Run]) {
         let side = SIDE as i64;
         let low = self.low.map(i64::from);
+        let mut cuts = [[i64::MAX; 3], [i64::MIN; 3]];
+        for r in rows.iter().filter(|r| r.kind == 0 && r.x0 < r.x1) {
+            let (from, to) = ([r.x0, r.y, r.z].map(i64::from), [r.x1 - 1, r.y, r.z].map(i64::from));
+            if (0..3).all(|a| to[a] >= low[a] && from[a] < low[a] + side) {
+                cuts = [std::array::from_fn(|a| cuts[0][a].min(from[a])), std::array::from_fn(|a| cuts[1][a].max(to[a]))];
+            }
+        }
+        if cuts[0][0] <= cuts[1][0] {
+            self.expose(cuts[0].map(|v| v - 1), cuts[1].map(|v| v + 2));
+        }
         for r in rows {
             let (y, z) = (r.y as i64 - low[1], r.z as i64 - low[2]);
             if y < 0 || y >= side || z < 0 || z >= side {
@@ -1040,7 +1075,34 @@ impl Scratch {
             }
             let (x0, x1) = ((r.x0 as i64 - low[0]).clamp(0, side) as usize, (r.x1 as i64 - low[0]).clamp(0, side) as usize);
             if x0 < x1 {
-                self.cells[at(x0, y as usize, z as usize)..at(x1, y as usize, z as usize)].fill(plain(r.kind));
+                put(&mut self.cells[at(x0, y as usize, z as usize)..at(x1, y as usize, z as usize)], plain(r.kind), r.y as i64);
+            }
+        }
+    }
+
+    /// Before an edit cuts a sector that was held as plain earth, for no cell of it showed (#1654): puts in the beds
+    /// that are there, in the whole bricks the box `lo..hi` reaches. Every copy of the world cuts, and shows, the same.
+    fn expose(&mut self, lo: [i64; 3], hi: [i64; 3]) {
+        if self.lod != 0 || !crate::bay::on() || crate::podium::on() {
+            return;
+        }
+        let low = self.low.map(i64::from);
+        let from: [usize; 3] = std::array::from_fn(|a| (lo[a] - low[a]).clamp(0, SIDE as i64) as usize & !3);
+        let to: [usize; 3] = std::array::from_fn(|a| ((hi[a] - low[a]).clamp(0, SIDE as i64) as usize).next_multiple_of(4));
+        let sector = self.low.map(|v| v >> 6);
+        if (0..3).any(|a| from[a] >= to[a]) || !crate::bay::is_uniform_earth_sector(sector[0], sector[1], sector[2], 0) {
+            return;
+        }
+        let earth = crate::kinds::kind(crate::kinds::EARTH, crate::kinds::OWN);
+        let [ox, oy, oz] = crate::world_source::origin().origin_cells;
+        for y in from[1]..to[1] {
+            for z in from[2]..to[2] {
+                for x in from[0]..to[0] {
+                    let cell = &mut self.cells[at(x, y, z)];
+                    if *cell == earth {
+                        *cell = subsurface::deep_kind(self.low[0] + ox + x as i32, self.low[1] + oy + y as i32, self.low[2] + oz + z as i32);
+                    }
+                }
             }
         }
     }
@@ -1152,7 +1214,7 @@ impl Scratch {
                     };
                 }
                 if empty {
-                    self.cells[i] = 0;
+                    put(&mut self.cells[i..=i], 0, ((low[1] + y as i64) << k) + (1i64 << (k - 1)));
                 } else if (low[1] + y as i64) << k > ground.1 {
                     standing[i / 64] |= 1 << (i % 64);
                 }
@@ -1280,7 +1342,7 @@ impl Scratch {
             let y = cy as i64 - below;
             if (0..side).contains(&y) {
                 let start = at(x0, y as usize, z);
-                cells[start..start + x1 - x0].fill(kind);
+                put(&mut cells[start..start + x1 - x0], kind, ((low[1] + y) << k) + ((1i64 << k) >> 1));
             }
             if EDGES { replaced(x0, x1, y, z, kind); }
         };
@@ -1293,6 +1355,9 @@ impl Scratch {
                 let x0 = (b.x0 as i64 - low[0]).clamp(0, side) as usize;
                 let x1 = (b.x1 as i64 - low[0]).clamp(0, side) as usize;
                 if x0 >= x1 || y0 >= y1 || z0 >= z1 { continue; }
+                if b.kind == 0 {
+                    self.expose([b.x0, b.y0, b.z0].map(|v| v as i64 - 1), [b.x1, b.y1, b.z1].map(|v| v as i64 + 1));
+                }
                 for cy in y0..y1 {
                     for z in z0..z1 {
                         write(&mut self.cells, x0, x1, cy, z, plain(b.kind));
@@ -1736,7 +1801,7 @@ impl Laid {
             };
             for old in line.drain(..) {
                 let (x0, x1) = ((old.x0 as i64).max(c[0] - reach), (old.x1 as i64).min(c[0] + reach + 1));
-                if old.kind == 0 || x0 >= x1 {
+                if old.kind == 0 || x0 >= x1 || (subsurface::natural(material(old.kind)) && y <= subsurface::local_bedrock_y()) {
                     put(old);
                     continue;
                 }

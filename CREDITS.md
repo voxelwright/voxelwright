@@ -25,12 +25,12 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 - Licence: BSD 2-Clause, Copyright (c) 2014, Vladimir Agafonkin. The formulas are rewritten, not copied.
 - Where: `kits/open-world/astronomy.ts` (where the sun and moon stand over San Francisco, and how much of the moon is lit), and the sun in the head of every blog page (`site/generator/pages.mjs` `SF_NIGHT`).
 
-## Engine sounds: engine-sim by Ange Yaghi (MIT)
+## Live engine sound: Firing Order by Meenic (MIT)
 
-- Source: engine-sim, Ange Yaghi (AngeTheGreat), https://github.com/ange-yaghi/engine-sim at 85f7c3b, with his csv-io, simple-2d-constraint-solver and piranha.
-- Licence: MIT, Copyright 2022 AngeTheGreat. Full text in `tools/engine-sim/LICENSE`.
-- Where: `tools/engine-sim/` (the simulator, kept and changed by us), and the engine loops it renders for every combustion car (`engine/page/sound/ai/engines/`, played by `engine/page/sound/sim-engine.ts`).
-- Changes: a headless Linux build and offline renderer, fixes, and engines of our own for the cars; listed in `tools/engine-sim/README.md`.
+- Source: Firing Order, Meenic, https://github.com/Meenic/firing-order at 1db35e4.
+- Licence: MIT, Copyright 2026 Meenic. Full text in `engine/core/engine-sound/LICENSE`.
+- Where: `engine/core/engine-sound/` (its sound simulation, rewritten in Rust), built into `engine/page/engine-sound.wasm`.
+- Changes: only the sound part; the crank follows the game's revs; fixed levels for each engine; engine bay noise at idle.
 
 ## California license plates
 
@@ -61,7 +61,7 @@ The billboards in the game's San Francisco are real ones that two galleries list
 | `site/static/fonts/source-serif-4` | source-serif-4 | [Copyright 2014 The Source Serif 4 Project Authors](https://github.com/adobe-fonts/source-serif) | OFL-1.1 | Yes |
 | `engine/kit/fonts/vox-*`, `engine/kit/src/core/fonts`, packaged kit fonts and CSS | Vox typefaces and embedded Block and Sign | Pavlo Zahynailo | OFL-1.1 with reserved names | Yes, also distributed with embedded fonts |
 | `engine/kit/src/core/audio` | Press and release excerpts | [Mechvibes, Hải Nguyễn](https://github.com/hainguyents13/mechvibes/tree/16afce45bd7cf12be399e2d1a8d20f221067f534/soundpacks/keyboard/cherrymx-brown-pbt) | MIT | Yes, adjacent LICENSE |
-| `tools/engine-sim`, `engine/page/sound/ai/engines/*.mp3` | Engine simulator and the engine loops rendered with it | [engine-sim, Ange Yaghi](https://github.com/ange-yaghi/engine-sim) | MIT | Yes, `tools/engine-sim/LICENSE` |
+| `engine/core/engine-sound`, `engine/page/engine-sound.wasm` | Live engine sound, rewritten in Rust | [Firing Order, Meenic](https://github.com/Meenic/firing-order) | MIT | Yes, `engine/core/engine-sound/LICENSE` |
 | `site/static/landing/ina.webp`, `ina.faces.gz` | Landing render and geometry | Frank Schulenburg, Wikimedia Commons (above) | CC BY-SA 4.0 | Link in root credits |
 | `kits/open-world/astronomy.ts`, `site/generator/pages.mjs` | Rewritten astronomical formulas | Vladimir Agafonkin, SunCalc (above) | BSD-2-Clause | Full text in root NOTICE |
 | `services/site/lib/model-note.mjs` | The OpenAI, Claude and Google Gemini logos, on quotes from their models | Traced by [Simple Icons](https://github.com/simple-icons/simple-icons); each logo is its owner's trademark, used to name the model that is quoted | CC0-1.0 (the tracings) | No notice required |

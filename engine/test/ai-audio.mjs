@@ -303,11 +303,11 @@ try {
     check(cachedRun.estimatedUsd === 0, 'resumable raw cache skips already-generated items ($0.00 on re-run)')
     const recordedDir = join(work, 'existing-recording')
     mkdirSync(recordedDir)
-    const existing = { ...gen.manifest, beds: { rain: { ...gen.manifest.beds.rain, source: 'nox', packTakes: ['0749e5b6'] } }, engines: { kept: {} } }
+    const existing = { ...gen.manifest, beds: { rain: { ...gen.manifest.beds.rain, source: 'nox', packTakes: ['0749e5b6'] } } }
     writeFileSync(join(recordedDir, 'manifest.json'), JSON.stringify(existing))
     const kept = await generateCatalog({ items: [BED_ITEMS[0]], outDir: recordedDir, rawDir, force: true })
-    check(kept.fetched === 0 && kept.processed === 0 && kept.manifest.beds.rain.source === 'nox' && kept.manifest.engines.kept,
-      'generator preserves a recorded bed and engine metadata even with an empty provider cache')
+    check(kept.fetched === 0 && kept.processed === 0 && kept.manifest.beds.rain.source === 'nox',
+      'generator preserves a recorded bed even with an empty provider cache')
 
     const raceDir = join(work, 'racing-imports')
     const overrides = join(work, 'new-imports')

@@ -9,9 +9,17 @@ import { DEFAULT_FEEDBACK_D1_ID, parseCliArgs, runCfD1Query } from './hotspots.m
 
 const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
 
-/** The rows of `feedback_blobs` for one report, with `bytes` as hex (a D1 JSON answer cannot carry a BLOB). */
-export function fetchBlobRows(dbId, reportId, exec) {
+/** The rows of `feedback_blobs` for one report (optionally filtered by kind), with `bytes` as hex. */
+export function fetchBlobRows(dbId, reportId, exec, kind = null) {
   const opts = exec ? { exec } : {}
+  if (kind) {
+    return runCfD1Query(
+      dbId,
+      'SELECT kind, content_type, content_encoding, hex(bytes) AS hex FROM feedback_blobs WHERE report_id = ? AND kind = ?',
+      [reportId, kind],
+      opts,
+    )
+  }
   return runCfD1Query(
     dbId,
     'SELECT kind, content_type, content_encoding, hex(bytes) AS hex FROM feedback_blobs WHERE report_id = ?',

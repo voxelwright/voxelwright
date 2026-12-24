@@ -58,6 +58,8 @@ pub(super) struct Kept {
     data: KeptData,
     bytes: usize,
     used: u64,
+    /// Held as plain earth for no cell of it shows (#1654). An edit there needs the beds that are (#2540).
+    unseen: bool,
 }
 
 #[inline]
@@ -235,7 +237,7 @@ impl Pristine {
 
 impl Kept {
     fn uniform(k: Kind) -> Self {
-        Self { data: KeptData::Uniform(k), bytes: size_of::<Self>(), used: 0 }
+        Self { data: KeptData::Uniform(k), bytes: size_of::<Self>(), used: 0, unseen: false }
     }
 
     fn empty_sparse() -> Self {
@@ -250,6 +252,7 @@ impl Kept {
             },
             bytes: size_of::<Self>() + size_of::<[u16; 4096]>(),
             used: 0,
+            unseen: false,
         }
     }
 
@@ -287,7 +290,7 @@ impl Kept {
             + mixed.len() * size_of::<(u16, [Kind; 64])>()
             + fine_bytes;
         let coarse_ok = if coarse_exact { [!0; 4] } else { [0; 4] };
-        Self { data: KeptData::Bricks { done_xz: [!0; 4], coarse_ok, slot, whole, mixed, fine }, bytes, used: 0 }
+        Self { data: KeptData::Bricks { done_xz: [!0; 4], coarse_ok, slot, whole, mixed, fine }, bytes, used: 0, unseen: false }
     }
 
     fn missing(&self, need_xz: [u64; 4]) -> [u64; 4] {
@@ -341,7 +344,7 @@ impl Kept {
     #[inline]
     pub(super) fn coarse_brick_cells(&self, id: usize) -> Option<[Kind; 64]> {
         match &self.data {
-            KeptData::Uniform(k) => (*k & FINE == 0).then_some([*k; 64]),
+            KeptData::Uniform(k) => (*k & FINE == 0 && !self.unseen).then_some([*k; 64]),
             KeptData::Bricks { coarse_ok, slot, whole, mixed, .. } => {
                 let [bx, _, bz] = brick_xyz(id);
                 let col = bz * 16 + bx;
@@ -363,7 +366,7 @@ impl Kept {
     #[inline]
     pub(super) fn coarse_cell(&self, id: usize, lane: usize) -> Option<Kind> {
         match &self.data {
-            KeptData::Uniform(k) => (*k & FINE == 0).then_some(*k),
+            KeptData::Uniform(k) => (*k & FINE == 0 && !self.unseen).then_some(*k),
             KeptData::Bricks { coarse_ok, slot, whole, mixed, .. } => {
                 let [bx, _, bz] = brick_xyz(id);
                 let col = bz * 16 + bx;
@@ -465,14 +468,17 @@ impl Kept {
     }
 }
 
-fn uniform_shortcut(key: Key) -> Option<Kind> {
+/// A sector known whole without making it, and whether it is only held so, for nothing of it shows. `edited`: what is
+/// asked for is about to be cut or drawn, so earth no longer stands for the beds. Only the finest cells have beds.
+fn uniform_shortcut(key: Key, edited: bool) -> Option<(Kind, bool)> {
     if crate::bay::on() && !crate::podium::on() {
-        if crate::bay::is_uniform_earth_sector(key.x, key.y, key.z, key.level) {
-            return Some(crate::kinds::kind(crate::kinds::EARTH, crate::kinds::OWN));
+        let beds = key.level == 0;
+        if !(edited && beds) && crate::bay::is_uniform_earth_sector(key.x, key.y, key.z, key.level) {
+            return Some((crate::kinds::kind(crate::kinds::EARTH, crate::kinds::OWN), beds));
         }
         let (_, hi_sec) = crate::city::span(key.x, key.z, key.level);
         if key.y > hi_sec {
-            return Some(0);
+            return Some((0, false));
         }
     }
     None
@@ -496,10 +502,21 @@ fn expand_cols_mask(cols: [u64; 4]) -> [u64; 64] {
 
 /// Ensures the requested brick columns `need_xz` (bit `bz * 16 + bx`) of `(key, s.finer && s.fine_detail)` are
 /// cached — building only the missing columns in Bay mode instead of all 4,096 — then runs `f` (#2443).
+/// Only edits, and the coarser copies made from them, ask by columns: a deep sector is given with its beds (#2540).
 pub(super) fn with_sector_columns<R>(
     s: &mut Scratch,
     key: Key,
     need_xz: [u64; 4],
+    f: impl FnOnce(&Kept, &mut Scratch) -> R,
+) -> R {
+    with_columns(s, key, need_xz, true, f)
+}
+
+fn with_columns<R>(
+    s: &mut Scratch,
+    key: Key,
+    need_xz: [u64; 4],
+    edited: bool,
     f: impl FnOnce(&Kept, &mut Scratch) -> R,
 ) -> R {
     let id = (key, s.finer && s.fine_detail);
@@ -507,11 +524,14 @@ pub(super) fn with_sector_columns<R>(
         p.renew();
         p.clock += 1;
         let clock = p.clock;
+        if edited && p.sectors.get(&id).is_some_and(|k| k.unseen) {
+            p.bytes -= p.sectors.remove(&id).map_or(0, |k| k.bytes);
+        }
         if let Some(kept) = p.sectors.get_mut(&id) {
             kept.used = clock;
             kept.missing(need_xz)
-        } else if let Some(k) = uniform_shortcut(key) {
-            let mut kept = Kept::uniform(k);
+        } else if let Some((k, unseen)) = uniform_shortcut(key, edited) {
+            let mut kept = Kept { unseen, ..Kept::uniform(k) };
             kept.used = clock;
             p.bytes += kept.bytes;
             p.sectors.insert(id, kept);
@@ -628,7 +648,7 @@ pub(super) fn kept() -> (usize, usize, usize) {
 
 /// `crate::fill` without edits, from memory where the same sector was asked for before.
 pub(super) fn fill(s: &mut Scratch, key: Key) {
-    with_sector_columns(s, key, [!0; 4], |kept, s| kept.load(s, key));
+    with_columns(s, key, [!0; 4], false, |kept, s| kept.load(s, key));
 }
 
 /// The cached heights for the rubble floor at `x0`, `z0`, `base_y`, together with the shared survey column cache.

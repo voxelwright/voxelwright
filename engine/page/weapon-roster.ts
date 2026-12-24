@@ -14,8 +14,10 @@ export const FISTS_BAY = 4
 export const ARSENAL = ['AK47', 'AWP', 'Deagle .50', '6.7 Pistol', FISTS, 'Laser', 'Mac-10', 'Rocket'] as const
 /** The second page: blades and spells right, what builds and blows up left. */
 export const EXPERIMENTAL = ['Lightsaber', 'Cleave', 'Fireball', 'Torch', FISTS, 'Charge', 'Wand', 'Big charge'] as const
+/** What digs (#2540). The second page is full, so these stand on a page after it, in the first bays free. */
+export const DIGGING = ['Drill'] as const
 /** The tools that are offered only with the Experimental switch on. */
-export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(EXPERIMENTAL.filter((name) => name !== FISTS))
+export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set([...EXPERIMENTAL.filter((name) => name !== FISTS), ...DIGGING])
 
 /** The Rocket plated in gold, for whoever has taken down every AI billboard of the city (#2450). */
 export const GOLDEN_RPG = 'Golden RPG'
@@ -30,6 +32,7 @@ export const WEAPON_CLASS: Readonly<Record<string, string>> = {
   AK47: 'Assault rifle', AWP: 'Sniper rifle', 'Deagle .50': 'Hand cannon', '6.7 Pistol': 'Pistol', [FISTS]: 'Holster',
   'Mac-10': 'Submachine gun', Rocket: 'Launcher', [GOLDEN_RPG]: 'Launcher', Laser: 'Heat beam',
   Lightsaber: 'Blade', Cleave: 'Blade', Fireball: 'Spell', Torch: 'Fire', Wand: 'Build', Charge: 'Explosive', 'Big charge': 'Explosive',
+  Drill: 'Dig',
 }
 
 /** A bay with nothing in it. */

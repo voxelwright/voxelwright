@@ -614,7 +614,6 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
             }
 
             let half = size / 2;
-            let ground_band = 3 * size.max(2);
             let plain_walls = k == 0 && STATE.with(|st| st.rules.borrow().wall_overrides.is_empty());
             let sector_tunnel = STATE.with(|st| st.tunnels.borrow().sector_near(x_min, z_min, x_max, z_max));
             let mut hero_layers = Vec::new();
@@ -654,10 +653,9 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                     let min_mid = low_y + half;
                     if min_mid <= top {
                         cy_start = (((top - min_mid) >> k) + 1).clamp(from, to);
-                        let earth_cut = oc.g - ground_band;
+                        let mut beds = crate::subsurface::Beds::new(x, z, oc.g, oc.ground, size);
                         for cy in from..cy_start {
-                            let mid = min_mid + (cy << k);
-                            let v = if mid < earth_cut { kind(EARTH, OWN) } else { oc.ground };
+                            let v = beds.at(min_mid + (cy << k));
                             if v != 0 {
                                 s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
                             }
@@ -713,7 +711,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                 for cy in cy_start..cy_end {
                     let y = low_y + (cy << k);
                     let tunnel = if sector_tunnel { tunnel_at(&c, x, y, z, size) } else { None };
-                    let v = tunnel.or_else(|| ground_kind(&c, y, size)).unwrap_or_else(|| {
+                    let v = tunnel.or_else(|| ground_kind(&c, x, y, z, size)).unwrap_or_else(|| {
                         let made = hero_made[cy as usize];
                         if made != 0 || hero_air >> cy & 1 != 0 { made } else { kind_past_heroes(&c, x, y, z, size) }
                     });
@@ -740,7 +738,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                         for cy in (held.start / 4).max(cy_start as usize)..held.end.div_ceil(4).min(cy_end.max(0) as usize) {
                             let i = at(cx as usize, cy, cz as usize);
                             // The ground's cells stay the ground's, and what is no landmark's stays its own.
-                            if s.cells[i] != hero_made[cy] || ground_kind(&c, low_y + ((cy as i32) << k), size).is_some() {
+                            if s.cells[i] != hero_made[cy] || ground_kind(&c, x, low_y + ((cy as i32) << k), z, size).is_some() {
                                 continue;
                             }
                             quarter_cell(&quarters, cy, s.cells[i], |sx, sy, sz, kind| {
@@ -1301,7 +1299,6 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
     let skip_cables = fine_cables || k > 0;
     let landmark_quarters = s.finer && s.fine_detail && size <= landmarks::REALM_MOST;
     let plain_walls = k == 0 && STATE.with(|st| st.rules.borrow().wall_overrides.is_empty());
-    let ground_band = 3 * size.max(2);
     let mut cables = Vec::new();
     let mut tunnel_road = Vec::new();
     let mut tunnel_curbs = Vec::new();
@@ -1369,10 +1366,9 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                         let min_mid = low_y + half;
                         if min_mid <= top {
                             cy_start = (((top - min_mid) >> k) + 1).clamp(0, side);
-                            let earth_cut = oc.g - ground_band;
+                            let mut beds = crate::subsurface::Beds::new(x, z, oc.g, oc.ground, size);
                             for cy in 0..cy_start {
-                                let mid = min_mid + (cy << k);
-                                let v = if mid < earth_cut { kind(EARTH, OWN) } else { oc.ground };
+                                let v = beds.at(min_mid + (cy << k));
                                 if v != 0 {
                                     s.cells[at(cx, cy as usize, cz)] = v;
                                 }
@@ -1433,7 +1429,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                 for cy in cy_start..cy_end {
                                     let y = low_y + (cy << k);
                                     let tunnel = if sector_tunnel { tunnel_at(&c, x, y, z, size) } else { None };
-                                    let v = tunnel.or_else(|| ground_kind(&c, y, size)).unwrap_or_else(|| {
+                                    let v = tunnel.or_else(|| ground_kind(&c, x, y, z, size)).unwrap_or_else(|| {
                                         let made = hero_made[cy as usize];
                                         if made != 0 || hero_air >> cy & 1 != 0 { made } else { kind_past_heroes(&c, x, y, z, size) }
                                     });
@@ -1464,7 +1460,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                         let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, qbuf);
                                         for cy in (held.start / 4).max(cy_start as usize)..held.end.div_ceil(4).min(cy_end.max(0) as usize) {
                                             let i = at(cx, cy, cz);
-                                            if s.cells[i] != hero_made[cy] || ground_kind(&c, low_y + ((cy as i32) << k), size).is_some() {
+                                            if s.cells[i] != hero_made[cy] || ground_kind(&c, x, low_y + ((cy as i32) << k), z, size).is_some() {
                                                 continue;
                                             }
                                             quarter_cell(qbuf, cy, s.cells[i], |sx, sy, sz, kind| {

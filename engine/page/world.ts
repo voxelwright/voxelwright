@@ -76,7 +76,6 @@ import {
   recoverWalkInOp,
   retireWalkInsOp,
   uncoveredDisplayCutOp,
-  walkInCutSurvivesOp,
   type WorldEditHost,
 } from './world-edits.ts'
 import {
@@ -1012,10 +1011,6 @@ export class World {
   /** Rebuild a shell around surviving edits. */
   recoverWalkIn(shell: Edit, firstSequence: number, covers?: number[], keepLiveCuts = false): Edit | null {
     return recoverWalkInOp(this.host, shell, firstSequence, covers, keepLiveCuts)
-  }
-  /** Work backwards, subtracting each newer ownership mask just once. */
-  walkInCutSurvives(bay: Edit, edits: readonly Edit[], isCut: (edit: Edit) => boolean): boolean {
-    return walkInCutSurvivesOp(this.host, bay, edits, isCut)
   }
   /** Only protect repairs newer than the edit position that produced this answer. */
   uncoveredDisplayCut(cut: Edit, through: number | undefined): Edit | null {

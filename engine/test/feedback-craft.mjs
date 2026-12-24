@@ -423,3 +423,117 @@ test('live feedbackUi builds hardware craft DOM, inherits all 7 Finish & Fitting
     }
   }
 })
+
+test('owner-only Address now toggle retries capabilities after error, surfaces honest urgent notices, and warns on downgrade (#2556)', async () => {
+  const env = makeDomEnv()
+  const fetchCalls = []
+  let failFirstCap = true
+  let capResponse = { ok: true, owner: true, urgentWebhook: true }
+  const fakeFetch = async (url) => {
+    fetchCalls.push(String(url))
+    if (failFirstCap) {
+      failFirstCap = false
+      throw new Error('offline')
+    }
+    return { ok: true, json: async () => capResponse }
+  }
+  const globals = {
+    window: env.win,
+    document: env.doc,
+    HTMLElement: env.El,
+    localStorage: env.localStorage,
+    matchMedia: env.matchMedia,
+    fetch: fakeFetch,
+    addEventListener: env.addWinListener,
+    removeEventListener: env.removeWinListener,
+    get innerWidth() { return env.state.innerWidth },
+    get innerHeight() { return env.state.innerHeight },
+  }
+  const previous = new Map(Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]))
+  for (const [k, desc] of Object.entries(Object.getOwnPropertyDescriptors(globals))) {
+    Object.defineProperty(globalThis, k, { ...desc, configurable: true })
+  }
+
+  try {
+    const { feedbackUi } = await import('../page/feedback.ts')
+    const over = env.doc.createElement('div')
+    over.id = 'over'
+    env.doc.body.append(over)
+
+    const notices = []
+    const submitted = []
+    let serverHonorsUrgent = true
+    const trace = {
+      sessionId: 's-urgent',
+      keyframes: [{ pose: [52121.3, 29.6, 66337.3], mode: 'foot' }],
+      anomalies: [],
+    }
+    const hud = {
+      panel: (name) => {
+        const d = env.doc.createElement('div')
+        d.dataset.panel = name
+        over.append(d)
+        return d
+      },
+      notice: (msg) => notices.push(msg),
+      line: { take: () => {} },
+    }
+    const input = { device: 'keys', push: () => () => {}, always: () => () => {} }
+    const recorder = {
+      feedbackEndpoint: '/api/feedback',
+      snapshotSync: () => trace,
+      captureCanvas: async () => 'data:image/png;base64,iVBORw0KGgo=',
+      pickAt: async () => ({ geo: { tile: '0/208_265', latLon: [37.799, -122.408], street: 'Columbus Ave' } }),
+      submitFeedback: async (payload) => {
+        submitted.push(payload)
+        return { sent: true, id: `fb-urgent-${submitted.length}`, urgent: serverHonorsUrgent && Boolean(payload.feedback.urgent) }
+      },
+      report: async () => ({ sent: true, id: 'fb-urgent-1', payload: trace }),
+    }
+
+    const ui = feedbackUi({ hud, input, recorder })
+    const panel = env.doc.querySelector('[data-panel="feedback"]')
+    const urgentBtn = panel.querySelector('.fb-urgent')
+    assert.ok(urgentBtn, 'urgent toggle exists')
+    assert.equal(urgentBtn.hidden, true, 'hidden before open (zero requests before F8)')
+    assert.equal(fetchCalls.length, 0, 'no capabilities request during boot')
+
+    // First open hits transient network error -> toggle stays hidden, next open retries (L2)
+    await ui.open('first try')
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(fetchCalls.length, 1)
+    assert.equal(urgentBtn.hidden, true)
+    ui.close()
+
+    // Second open retries capabilities -> succeeds -> toggle unhides
+    await ui.open('crash repro')
+    await new Promise((r) => setTimeout(r, 0))
+    assert.equal(fetchCalls.length, 2)
+    assert.equal(urgentBtn.hidden, false, 'owner with webhook sees Address now toggle')
+    assert.equal(urgentBtn.getAttribute('aria-pressed'), 'false')
+
+    urgentBtn.click()
+    assert.equal(urgentBtn.getAttribute('aria-pressed'), 'true')
+    panel.querySelector('button.go').click()
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(submitted.length, 1)
+    assert.equal(submitted[0].feedback.urgent, true)
+    assert.match(notices[0], /Urgent triage queued/)
+
+    // Reopening caches successful capabilities and resets urgent toggle; expired session warns clearly (L1)
+    serverHonorsUrgent = false
+    await ui.open('expired session report')
+    assert.equal(fetchCalls.length, 2, 'successful capabilities cached for session')
+    assert.equal(urgentBtn.getAttribute('aria-pressed'), 'false')
+    urgentBtn.click()
+    panel.querySelector('button.go').click()
+    await new Promise((r) => setTimeout(r, 10))
+    assert.match(notices[1], /urgent skipped/i)
+    ui.close()
+  } finally {
+    for (const [k, desc] of previous) {
+      if (desc) Object.defineProperty(globalThis, k, desc)
+      else delete globalThis[k]
+    }
+  }
+})

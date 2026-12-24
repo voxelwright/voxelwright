@@ -12,7 +12,8 @@ M1 Pro. Primary sources: the Rust reference's `extern "C"` and `no_mangle` rules
 WebAssembly JS API, and the probes below.
 
 The page's Brotli decoder is a separate crate beside it (`engine/core/brotli`, one dependency), built by the same
-`core/build.mjs` into `page/brotli.wasm`.
+`core/build.mjs` into `page/brotli.wasm`. So is the live engine sound (`engine/core/engine-sound`, no dependencies),
+into `page/engine-sound.wasm`.
 
 ## Toolchain
 

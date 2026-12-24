@@ -1,7 +1,7 @@
-// Master, effects, music and engine sound, including the console’s own switch clicks.
+// Master, effects and music, including the console’s own switch clicks.
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from "../sound/audio-prefs.ts"
 import { sound as kitSound, volume as soundVolume } from "../../kit/src/core/sound.js"
-import { syncSliderVisual, type EngineSound, type RealmPage } from "./options.ts"
+import { syncSliderVisual, type RealmPage } from "./options.ts"
 import type { RealmDom } from "./markup.ts"
 
 export function initialAudio(page: Pick<RealmPage, 'audio'>) {
@@ -18,10 +18,9 @@ export function initialAudio(page: Pick<RealmPage, 'audio'>) {
 }
 
 export function bindAudio(
-  { root, $ }: RealmDom, page: Pick<RealmPage, 'engineSound'>, { audioApi, initAudio }: ReturnType<typeof initialAudio>,
+  { root, $ }: RealmDom, { audioApi, initAudio }: ReturnType<typeof initialAudio>,
   plainOnly: boolean, clickSfx: () => boolean,
 ) {
-  const engineSounds = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-engine-sound]')]
   const audioMuteIn = $<HTMLInputElement>('input.audio-mute')
   const audioMasterIn = $<HTMLInputElement>('input.audio-master')
   const audioMasterOut = $<HTMLOutputElement>('output.audio-master-out')
@@ -56,12 +55,6 @@ export function bindAudio(
   audioMasterIn.addEventListener('input', () => syncAudioControls(audioApi.set({ master: Number(audioMasterIn.value) / 100 })))
   audioSfxIn.addEventListener('input', () => syncAudioControls(audioApi.set({ sfx: Number(audioSfxIn.value) / 100 })))
   audioMusicIn.addEventListener('input', () => syncAudioControls(audioApi.set({ music: Number(audioMusicIn.value) / 100 })))
-  for (const es of engineSounds) es.addEventListener('change', () => { if (es.checked) page.engineSound?.set(es.value as EngineSound) })
 
-  let shownEngineSound = ''
-  function syncEngineSound() {
-    const es = page.engineSound?.get() ?? ''
-    if (es !== shownEngineSound) { shownEngineSound = es; for (const el of engineSounds) el.checked = el.value === es }
-  }
-  return { syncKitSound, syncEngineSound }
+  return { syncKitSound }
 }

@@ -128,20 +128,21 @@ if (kept && existsSync(kept)) {
   }
 }
 
-// The page's Brotli decoder (#1113) and FAR1 delta codec (#1626) share page/brotli.wasm.
-// Its own crate under core/, so the same key keeps it, CI's core.wasm cache (keyed by
-// engine/core/**) covers it, and the core stays its size. 3 s to build; always the release profile.
-{
-  const crate = join(core, 'brotli'), wasm = join(engine, 'page', 'brotli.wasm')
-  const keptBrotli = k && join(cache, `${k}.brotli.wasm`)
-  if (keptBrotli && existsSync(keptBrotli)) {
-    place(keptBrotli, wasm)
-    console.log(`core: kept brotli build ${k.slice(0, 12)}`)
+// The page's small modules, each its own crate under core/, so the core stays its size and a page that needs none
+// downloads none: the Brotli decoder (#1113) with the FAR1 delta codec (#1626), and the driven car's engine sound
+// (#2503). The same key keeps them, and CI's core.wasm cache (keyed by engine/core/**) covers them. A few seconds to
+// build; always the release profile.
+for (const [folder, lib, name] of [['brotli', 'village_brotli', 'brotli'], ['engine-sound', 'village_engine_sound', 'engine-sound']]) {
+  const crate = join(core, folder), wasm = join(engine, 'page', `${name}.wasm`)
+  const keptSmall = k && join(cache, `${k}.${name}.wasm`)
+  if (keptSmall && existsSync(keptSmall)) {
+    place(keptSmall, wasm)
+    console.log(`core: kept ${name} build ${k.slice(0, 12)}`)
   } else {
     execFileSync('cargo', ['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '--target-dir', join(crate, 'target'), ...remap()], { cwd: crate, stdio: 'inherit' })
-    const source = join(crate, 'target', 'wasm32-unknown-unknown', 'release', 'village_brotli.wasm')
+    const source = join(crate, 'target', 'wasm32-unknown-unknown', 'release', `${lib}.wasm`)
     place(source, wasm)
-    if (keptBrotli) { mkdirSync(cache, { recursive: true }); place(source, keptBrotli) }
-    console.log(`core: brotli.wasm ${(statSync(wasm).size / 1024).toFixed(1)} KB`)
+    if (keptSmall) { mkdirSync(cache, { recursive: true }); place(source, keptSmall) }
+    console.log(`core: ${name}.wasm ${(statSync(wasm).size / 1024).toFixed(1)} KB`)
   }
 }

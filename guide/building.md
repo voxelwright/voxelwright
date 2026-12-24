@@ -99,6 +99,7 @@ npm run check -- --profile=fast             # only the root's static checks, abo
 node scripts/worktree-link.mjs              # share the main SF build and link read-only packages
 node scripts/check-remote.mjs --host=<box>  # run the heavy GPU checks on a desktop GPU box over ssh (--dry-run prints the plan)
 node scripts/pipeline-registry-lint.mjs     # static <1 s CI lint enforcing central pipeline-registry.ts, warmPhase, and deterministic WGSL (#1610)
+node scripts/report-triage.mjs ingest       # ingest active prod+dev F8 reports + D1 blobs, cluster bursts, and track triage state (#2556)
 npm --prefix engine run pre-push:shaders    # fast (~10-15 s) local GPU pre-push check (3-camera GPU pass diff vs engine/perf-baseline.json + First-5-Min smoke burst asserting latePipelineCompiles === 0); wired into .githooks/pre-push (which also checks vw-review-receipt.json when VW_REQUIRE_REVIEW=1 / VW_REQUIRE_DUAL_REVIEW=1 or the worktree sentinel is present)
 ```
 

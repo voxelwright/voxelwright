@@ -18,6 +18,7 @@
 import { readFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { about, APART } from '../../engine/about.mjs'
+import { countReads } from '../../engine/test/lib/reads.mjs'
 import { street } from '../open-world/street/index.ts'
 
 const failures = []
@@ -331,6 +332,8 @@ async function runStreetWasm(core, { cx = 700, cz = 4070, rain = 0, shocks = [],
     return new Response('{}', { status: 404 })
   }
 
+  const loaded = countReads()
+
   let clockSec = 1000
   let rainVal = rain
   const noopPieces = { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} }
@@ -365,7 +368,7 @@ async function runStreetWasm(core, { cx = 700, cz = 4070, rain = 0, shocks = [],
     }
     st.warmAt(cx, cz)
     // Allow async mock fetch microtasks to settle so walk graph is loaded.
-    for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 10))
+    await loaded(120)
     const stepFolk = (dt = 0.05) => {
       clockSec += dt
       return st.folk(view, clockSec)
@@ -640,6 +643,7 @@ console.log('7. Local-origin SF RVO, SoA view ordering, fleeing-in-lane car brak
     if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [] }), { status: 200 })
     return new Response('{}', { status: 404 })
   }
+  const loaded = countReads()
   try {
     const parkedLiving = { id: 1, size: [44, 15, 18], state: { speed: 0 } }
     let tSf = 1000
@@ -664,7 +668,7 @@ console.log('7. Local-origin SF RVO, SoA view ordering, fleeing-in-lane car brak
     })
     const view = { eye: [sfX, 57, sfZ], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     st.warmAt(sfX, sfZ)
-    for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 10))
+    await loaded(120)
     let list = []
     for (let f = 0; f < 5; f++) { tSf += 0.05; list = st.folk(view, tSf) }
     const allInSf = list.length >= 10 && list.every((p) => Math.abs(p.at[0] - sfX) < 1400 && Math.abs(p.at[2] - sfZ) < 1400)
@@ -786,6 +790,7 @@ console.log('7. Local-origin SF RVO, SoA view ordering, fleeing-in-lane car brak
       if (s.endsWith('cars/saloon.json')) return new Response(JSON.stringify(saloon), { status: 200 })
       return new Response('{}', { status: 404 })
     }
+    const loaded = countReads()
     try {
       const flatLand = {
         memory: coreLane.memory,
@@ -813,9 +818,9 @@ console.log('7. Local-origin SF RVO, SoA view ordering, fleeing-in-lane car brak
       })
       const view = { eye: [cx, 60, cz], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
       st.frame(0.05, view)
-      await new Promise((r) => setTimeout(r, 30))
+      await loaded()
       st.frame(0.05, view)
-      await new Promise((r) => setTimeout(r, 30))
+      await loaded()
       st.folk(view, clk)
       // Detonate blast south of the sidewalk (`z = cz + 55`) so fleeing walkers sprint north into the road lane (`z ≈ cz`).
       shocks.push({ at: [cx, 41, cz + 55], radius: 30, t: clk })

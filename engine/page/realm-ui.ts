@@ -2,6 +2,6 @@
 export {
   realmLookOptions, realmPostFx, realmCaptureActions,
   SETUP_NAMES, SETUP_TITLES, limitKeyOf, limitOfKey, realmGraphicsMarkup,
-  type RealmLookOptions, type RealmPage, type EngineSound,
+  type RealmLookOptions, type RealmPage,
 } from "./realm-ui/options.ts"
 export { realmControls } from "./realm-ui/controls.ts"

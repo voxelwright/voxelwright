@@ -46,7 +46,10 @@ async function stands(out = []) {
     hud: { cue: () => ({ remove() {} }), notice() {} }, input: { held: () => false, always: () => () => {}, push: () => () => {} },
   })
   const step = () => { clock += 0.05; st.frame(0.05, view) }
-  for (let i = 0; i < 80; i++) { step(); await new Promise((r) => setTimeout(r, 3)) }
+  // (The street reads its files and takes the map in by the clock: a busy machine needs longer.)
+  for (const late = performance.now() + 20_000; !(st.ready && st.debug.heldSquares.length) && performance.now() < late; ) { st.frame(0, view); await new Promise((r) => setTimeout(r, 5)) }
+  await new Promise((r) => setTimeout(r, 50))
+  for (let i = 0, was = -1, same = 0; i < 600 && same < 20; i++) { step(); const now = st.debug.parked; same = now === was && now ? same + 1 : 0; was = now; await new Promise((r) => setTimeout(r, 1)) }
   const parked = new Map(st.snapshot(X0 + 1600, Z, 2600).filter((c) => c.kind === 'parked').map((c) => [`${c.x}/${c.z}`, c]))
   const first = asked
   asked = 0

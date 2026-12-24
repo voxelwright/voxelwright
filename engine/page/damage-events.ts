@@ -15,6 +15,8 @@ export type PlayerDamage =
   /** A blow in a jump out of a moving car: the change of speed (cells a second), and the hardest one already paid for. */
   | { kind: 'bailout'; speed: number; had: number }
   | { kind: 'explosion'; radius: number; distance: number }
+  /** Under water with no breath left (swim.ts), for so many seconds since it last hurt. */
+  | { kind: 'drowning'; seconds: number }
 
 export interface PlayerDeath {
   readonly cause: PlayerDamage['kind']

@@ -79,7 +79,7 @@ import type { Puffs } from '../../../../../engine/page/puffs.ts'
 import type { initPwa } from '../../../../../engine/page/pwa.ts'
 import { createRadioWaveMarkup, syncRadioOctagonState, type QuickRadioTuner } from '../../../../../engine/page/radio-tuner.ts'
 import type { RagdollLiveController } from '../../../../../engine/page/ragdoll-live.ts'
-import type { EngineSound, realmControls as realmControlsFn } from '../../../../../engine/page/realm-ui.ts'
+import type { realmControls as realmControlsFn } from '../../../../../engine/page/realm-ui.ts'
 import type { Pose, Realms } from '../../../../../engine/page/realms.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type {
@@ -166,9 +166,6 @@ export interface LocalRealmUiDeps {
   readonly onSettingsOpenChanged: (open: boolean) => void
   readonly recovery?: { available(): boolean; unstuck(): boolean }
   readonly shooterApi: ShooterApi
-  readonly engineSounds: readonly EngineSound[]
-  readonly getEngineSound: () => EngineSound
-  readonly setEngineSound: (mode: EngineSound) => void
   readonly audio: {
     get(): AudioPrefs
     set(patch: AudioPrefsPatch): AudioPrefs
@@ -411,7 +408,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     query, canvas, laid, device, core, getInner, world, march, farModel, far, joined,
     over, controls, own, pwa, pacing, graphics, engineGraphics,
     windowEffectSetting, getWindowEffect, setWindowEffect, onSettingsOpenChanged,
-    shooterApi, engineSounds, getEngineSound, setEngineSound, soundEnabled,
+    shooterApi, soundEnabled,
     getSoundVoice, getEars, openRadioPicker, quickTuner,
     podiumHost, agreed, grid, nearMain, first, firstEye, firstStill,
     arrivalAsked, boardsWanted, boardsPromise, directLL, deliveryAsked,
@@ -763,15 +760,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     Object.defineProperty(engineObj, 'engineSound', {
       configurable: true,
       enumerable: true,
-      get: () => {
-        const ai = getSoundVoice()?.ai
-        return {
-          setting: getEngineSound(),
-          playing: ai ? (ai.simEngines ? 'sim' : 'shared') : null,
-          simEngine: ai?.simEngine ?? null,
-        }
-      },
-      set: (m: EngineSound) => { setEngineSound(m) },
+      get: () => getSoundVoice()?.ai?.liveEngine ?? null,
     })
 
     // The landing's easter eggs (#450, eggs.ts): on the city's windows, its sky and the banner its plane tows
@@ -886,7 +875,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
 
     // Load realm-ui.ts and play-hud.ts eagerly for playable SF so the Boot P0 gate (#1611) finishes mounting
     // them behind the opaque loading cover.
-    const engineSoundSetting = { modes: engineSounds, get: () => getEngineSound(), set: (m: EngineSound) => setEngineSound(m) }
     // The Place kept on this device (#1623): offered where the page reads a release; a paused download or a newer
     // release carries on by itself on an unmetered desktop or the installed app (offline.ts `trickle`).
     const offlinePointer = releasePointer()
@@ -912,7 +900,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         watch: (each) => void watchers.add(each),
         graphics,
         windowEffect: windowEffectSetting,
-        engineSound: engineSoundSetting,
         // (As main/tier2.ts dresses the player: `?avatar=` names a body for this visit, and there is none to pick then.)
         character: Boolean((LOCAL ? LOCAL.playerAvatar : WORLD?.release) && !query.get('avatar')),
         audio: deps.audio,

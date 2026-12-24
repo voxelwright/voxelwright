@@ -204,9 +204,9 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const cargoChanged = impacts.step(stepDt, mount.ridingNow, mount.mountedThisFrame)
     northBeach?.frame(stepDt)
     markers.updateMarkers(p)
-    const interiorChanged = updateInterior(dt, p, places)
+    updateInterior(dt, p, places)
     cues.updateCues(p, mount.ridingNow)
-    if (ordersChanged || mount.changed || cargoChanged || interiorChanged) emit()
+    if (ordersChanged || mount.changed || cargoChanged) emit()
   }
 
   const lights = (sink: LocalLightSink, seconds: number) => {

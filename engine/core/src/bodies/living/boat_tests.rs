@@ -2,7 +2,7 @@
 use super::boat::BoatTune;
 use super::tests::{car, level, the};
 use super::*;
-use crate::kinds::{OWN, SAND, WOOD, kind};
+use crate::kinds::{BRICK, CONCRETE, OWN, ROCK, SAND, STEEL, WOOD, kind};
 
 const BED: i32 = 2400;
 const SEA: i32 = BED + 30;
@@ -232,4 +232,121 @@ fn only_what_is_made_a_boat_is_one_and_a_retune_keeps_it() {
     assert!(!world.set_boat(wheels, BoatTune::default()), "a car is no boat");
     assert!(!world.set_boat(id, BoatTune { draught: f32::NAN, ..Default::default() }));
     assert!(!world.set_boat(u32::MAX, BoatTune::default()));
+}
+
+/// A post three cells square in the boat's way (its bow is from z 4055 to 4077), from the bed to so far over the sea.
+fn pile(x: i32, z: i32, over: i32) -> Vec<Run> {
+    (BED..SEA + over).flat_map(|y| (z..z + 3).map(move |z| Run { x0: x, x1: x + 3, y, z, kind: kind(WOOD, OWN) })).collect()
+}
+
+/// A boat brought to about this speed by its own propeller, and where its bow is then along x.
+fn under_way(speed: f32) -> (Bodies, u32, i32) {
+    let (mut world, id) = boat();
+    at_rest(&mut world, id);
+    for _ in 0..(12.0 / STEP) as usize {
+        if lies(&world, id).ahead >= speed {
+            break;
+        }
+        drive(&mut world, id, STEP, 1.0, 0.0, |_, _| {});
+    }
+    let ahead = lies(&world, id).ahead;
+    assert!((speed..speed + 2.0).contains(&ahead), "gathered {ahead} of {speed}");
+    let bow = nose(&world, id);
+    (world, id, bow.ceil() as i32)
+}
+
+fn nose(world: &Bodies, id: u32) -> f32 {
+    world.origin.told(the(world, id).aabb().max)[0]
+}
+
+fn standing(world: &mut Bodies, runs: &[Run]) -> usize {
+    runs.iter().map(|r| (r.x0..r.x1).filter(|&x| world.ground.solid(x, r.y, r.z)).count()).sum()
+}
+
+#[test]
+fn at_speed_it_goes_through_a_wooden_pile() {
+    // One that carries a landing 2 m over the sea, one a pier at 2.8 m, and a tall mooring post: met with the middle of
+    // the bow and to either side of it.
+    for (over, z) in [(20, 4065), (28, 4065), (45, 4065), (28, 4060), (28, 4071)] {
+        let run = |with: bool| {
+            let (mut world, id, bow) = under_way(150.0);
+            let (x, first) = (bow + 30, world.next);
+            let post = pile(x, z, over);
+            // What it carries: a platform that nothing else holds.
+            let deck: Vec<Run> = (0..2).flat_map(|y| (z - 4..z + 7).map(move |z| Run { x0: x - 4, x1: x + 7, y: SEA + over + y, z, kind: kind(WOOD, OWN) })).collect();
+            if with {
+                world.ground.push(Edit::Runs(post.iter().chain(&deck).cloned().collect()), false, None);
+            }
+            let (mut worst, mut slowest) = (0.0_f32, f32::MAX);
+            drive(&mut world, id, 1.0, 1.0, 0.0, |_, l| {
+                worst = worst.max(l.bow.abs()).max(l.roll.abs());
+                slowest = slowest.min(l.ahead);
+            });
+            let past = nose(&world, id) - x as f32;
+            (world, id, first, post, deck, worst, slowest, past)
+        };
+        let (_, _, _, _, _, _, free, free_past) = run(false);
+        let (mut world, id, first, post, deck, worst, slowest, past) = run(true);
+        eprintln!("{over} over the sea at z {z}: slowed to {slowest} (free {free}), {past} cells past it (free {free_past}), tilts {worst}°");
+        assert!(past > 60.0, "went {past} cells past it");
+        assert!((5.0..60.0).contains(&(free - slowest)), "it lost {} cells/s", free - slowest);
+        assert!(worst < 20.0, "tilted {worst}°");
+        let in_way: Vec<Run> = post.iter().filter(|r| (SEA - 2..SEA + 8).contains(&r.y)).cloned().collect();
+        assert_eq!(standing(&mut world, &in_way), 0, "nothing stands where it went");
+
+        // What stood on it comes down, and what broke out of it floats.
+        drive(&mut world, id, 3.0, 1.0, 0.0, |_, _| {});
+        let above: Vec<Run> = post.iter().filter(|r| r.y >= SEA + 8).chain(&deck).cloned().collect();
+        assert_eq!(standing(&mut world, &above), 0, "what it held up still hangs");
+        let pieces: Vec<(usize, f32)> = world.list.iter().filter(|b| b.id >= first && b.live.is_none()).map(|b| (b.count, b.pos[1] - SEA as f32)).collect();
+        eprintln!("pieces (cells, over the sea): {pieces:?}");
+        assert!(pieces.len() >= 3, "it threw {} pieces", pieces.len());
+        assert!(pieces.iter().all(|p| p.1.abs() < 8.0), "not all float: {pieces:?}");
+        assert!(pieces.iter().any(|p| p.0 >= 242), "the platform did not come down whole: {pieces:?}");
+    }
+}
+
+#[test]
+fn slowly_it_bumps_a_pile_and_stops() {
+    for (speed, z) in [(14.0, 4065), (20.0, 4065), (30.0, 4065), (20.0, 4057), (20.0, 4060), (20.0, 4072)] {
+        let (mut world, id, bow) = under_way(speed);
+        let post = pile(bow + 3, z, 14);
+        world.ground.push(Edit::Runs(post.clone()), false, None);
+        let all = standing(&mut world, &post);
+        let (mut slowest, mut past) = (f32::MAX, f32::MIN);
+        for _ in 0..360 {
+            drive(&mut world, id, STEP, 0.0, 0.0, |_, l| slowest = slowest.min(l.ahead));
+            past = past.max(nose(&world, id) - (bow + 3) as f32);
+        }
+        let stands = standing(&mut world, &post);
+        eprintln!("at {speed}, z {z}: slowed to {slowest}, bow {past} cells past the face, {stands} of {all} cells stand");
+        assert!(slowest < 3.0, "still makes {slowest}");
+        assert!(past < 2.0, "went {past} cells past it");
+        assert_eq!(stands, all, "the pile stands whole");
+    }
+}
+
+#[test]
+fn a_sea_wall_stops_it_at_any_speed() {
+    for stuff in [ROCK, CONCRETE, BRICK, STEEL] {
+        for (speed, thick) in [(20.0, 1), (60.0, 1), (150.0, 1), (20.0, 10), (60.0, 10), (150.0, 10), (300.0, 10), (400.0, 10)] {
+            let (mut world, id, bow) = under_way(f32::min(speed, 170.0));
+            // Told tough, to see the wall's part: at these speeds the wall breaks a boat up.
+            let b = world.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.live.as_mut().unwrap().tough = 2000.0;
+            b.vel[0] = speed;
+            let x = bow + 10;
+            let wall: Vec<Run> = (BED..SEA + 28).flat_map(|y| (3950..4180).map(move |z| Run { x0: x, x1: x + thick, y, z, kind: kind(stuff, OWN) })).collect();
+            world.ground.push(Edit::Runs(wall.clone()), false, None);
+            let mut most = f32::MIN;
+            for _ in 0..240 {
+                drive(&mut world, id, STEP, 1.0, 0.0, |_, _| {});
+                most = most.max(nose(&world, id) - x as f32);
+            }
+            let holes = wall.iter().filter(|r| (r.x0..r.x1).all(|x| !world.ground.solid(x, r.y, r.z))).count();
+            eprintln!("stuff {stuff}, {thick} thick, at {speed}: bow {most} cells past its face, {holes} cells open right through");
+            assert!((-1.0..3.0).contains(&most), "stuff {stuff} at {speed}: went {most} cells into it");
+            assert!(thick == 1 || holes == 0, "stuff {stuff} at {speed}: {holes} cells open right through");
+        }
+    }
 }

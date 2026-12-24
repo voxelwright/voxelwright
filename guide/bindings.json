@@ -10,6 +10,11 @@
   ".agents/skills/bay-sources/SKILL.md": {
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS) ="
   },
+  ".agents/skills/report-triage/SKILL.md": {
+    "scripts/report-triage.mjs": "lines:^export const (DEFAULT_ACTIVE_SINCE|CURSOR_OVERLAP_MS|INGEST_PAGE_SIZE|MAX_TRACE_UNZIP_BYTES|MAX_BLOB_ATTEMPTS|KNOWN_ANOMALY_KINDS|KNOWN_MEMORY_REASONS)|^export function (detectPromptInjection|classifyPriorityAndAutoMerge|clusterActiveReports|evaluateCanMerge|projectClusterForCli|withStateLock|runIngest)",
+    "services/deploy/feedback-store.mjs": "lines:^export const (FEEDBACK_WEBHOOK_|CLAIM_WEBHOOK_WINDOW_SQL|RELEASE_WEBHOOK_WINDOW_SQL|BUMP_WEBHOOK_BURST_SQL)|^export (async )?function (isUrgentWebhookConfigured|signWebhookPayload|dispatchUrgentWebhook)",
+    "services/deploy/worker.mjs": "lines:/api/feedback/capabilities|verifyOwner"
+  },
   ".agents/skills/blender-troubleshooting/SKILL.md": {
     ".agents/skills/blender-troubleshooting/references/sheen.md": "lines:^# ",
     ".agents/skills/blender-troubleshooting/references/upholstery.md": "lines:^# ",
@@ -828,13 +833,10 @@
   },
   "guide/engine-page.md": {
     "kits/characters/avatar-ctrl.ts": "lines:useDefault|afterNearPaint|defaultPlayerAvatar",
-    "games/voxels-world/test/shop-windows.mjs": "file",
     "engine/page/shop-stream.ts": "file",
-    "engine/page/shop-display.ts": "file",
     "engine/page/style.ts": "lines:^export type VisualStyle|^export function readVisualStyle|[.]get[(]'style'[)]|^export const STYLE(_C)?:",
     "engine/page/bay-cook.ts": "lines:style = STYLE_C|core[.]bay_style",
     "engine/page/portal.ts": "lines:entered|stepping|gate === g|self[.]close[(]|left[.]set|realms[.]step|mine === asked",
-    "engine/test/shop-drive.mjs": "file",
     "engine/test/sign-words.mjs": "lines:ornament|fascias|flag|paint failure|failed paint|signed|sync[(]|[.]prepare",
     "engine/page/realms.ts": "lines:walkInShell|[Ss]hells|[Ss]napshot|edits\\[i\\]|JSON[.]stringify|previous =|entered|destination|o[.]far[.](go|ready)|arrived = true|o[.]came",
     "engine/test/tile-sharing.mjs": "lines:await bay\\.memory\\(|marks this core does not read|rejected survey|cancel-tiles|discard|assert[.]equal[(]await (pending|current)|tile-build|BAYC|BAY1|[.]need[(]|cooks|reads, cooks|postMessage|await read[(]|worker[.]terminate|bay_drop|dropped[(]live",
@@ -883,7 +885,7 @@
     "engine/test/shop-props.mjs": "file",
     "games/voxels-world/places/sf/main/local-ui.ts": "lines:replayEdits|pendingDisplayHits|mover[.]postMessage.*forget|bumpMoverAge",
     "games/voxels-world/places/sf/main/stage-boot.ts": "lines:alive[.]forget|mover[.]postMessage.*forget|clearStage|world[.]swap",
-    "engine/page/world.ts": "lines:supportHits|displayLive|editsFromSnapshot|walkInCutSurvives|solidCells|lastCut|newer[.]|remaining = this[.]options[.]merge|uploadBytes|editBytes|onRetireWalkIns|walkInGroup|reserved[.]|remaining = this[.]maxEditsBytes|^if [(]e[.]words[.]byteLength <= remaining|^remaining -= e[.]words|covers[?]|covers[.]push|^const wide = radius|^const (side|below) = wide|y [+] 176|ownershipMasks|rowMask|pendingDisplayHits|uncoveredDisplayCut|^if [(]b\\[0\\] < x1|recoverWalkIn|^return b\\[0\\] < x1|recovered[.]words|e[.]transient|surfaceReach|columnEdits|seamRange|pad === 1|lastFineSeq|if \\(follow|holdsFiner|history \\?|if \\((below|above)\\)|y0 - 2 [*] pad|this[.]touch\\(edit, false, at\\)|heights.*pad|^const MISSING|^class Pool|^class Level|label: '(trees|boxes)'|^private hire\\(|maxWorkerWasmBytes|coreReverted|corePending|previousCore|writeBuffer\\(this.topBuffer|sameCore|this[.]coreModule|other[.]coreModule|invalidateCoreSectors|level[.]previousCore|old[.]includes|state >= READY|^if .level[.]state.*READY|^trade[(]|world[.]moved|rejectedCore|bootCore|workerBuild|sectorBuild|peer[.]lose|coreFails|dropPendingTakes|this[.]hire|this[.]rehires|firstCoreAsk|staleCore|msg[.]failed|holdColumn|lose[(][)]",
+    "engine/page/world.ts": "lines:supportHits|displayLive|editsFromSnapshot|lastCut|newer[.]|remaining = this[.]options[.]merge|uploadBytes|editBytes|onRetireWalkIns|walkInGroup|reserved[.]|remaining = this[.]maxEditsBytes|^if [(]e[.]words[.]byteLength <= remaining|^remaining -= e[.]words|covers[?]|covers[.]push|^const wide = radius|^const (side|below) = wide|y [+] 176|ownershipMasks|rowMask|pendingDisplayHits|uncoveredDisplayCut|^if [(]b\\[0\\] < x1|recoverWalkIn|^return b\\[0\\] < x1|recovered[.]words|e[.]transient|surfaceReach|columnEdits|seamRange|pad === 1|lastFineSeq|if \\(follow|holdsFiner|history \\?|if \\((below|above)\\)|y0 - 2 [*] pad|this[.]touch\\(edit, false, at\\)|heights.*pad|^const MISSING|^class Pool|^class Level|label: '(trees|boxes)'|^private hire\\(|maxWorkerWasmBytes|coreReverted|corePending|previousCore|writeBuffer\\(this.topBuffer|sameCore|this[.]coreModule|other[.]coreModule|invalidateCoreSectors|level[.]previousCore|old[.]includes|state >= READY|^if .level[.]state.*READY|^trade[(]|world[.]moved|rejectedCore|bootCore|workerBuild|sectorBuild|peer[.]lose|coreFails|dropPendingTakes|this[.]hire|this[.]rehires|firstCoreAsk|staleCore|msg[.]failed|holdColumn|lose[(][)]",
     "engine/page/gi-world.ts": "lines:glassClassWgsl|windowGlass",
     "engine/page/march.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
     "engine/page/march/capture.ts": "lines:glassClassWgsl|displayPane|sunlitText|^fn sunlit[(]|var L = level|SUN_AROUND [*] SUN_TILE|g[.]sunLevel|^let tile = u32[(]at[.]x|sl[.]drawn0|word >> [(]tile|^return -1[.]0;|fineScale|nightPaint|nightRed =|^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = |let SUN_LIGHT|const overcast =|0[.]8 [*] overcast|skySh|ambientLight|shBuffer|createSkyShFallback|march-skysh-fallback",
@@ -1547,10 +1549,8 @@
     "engine/page/sound/music/conductor.ts": "lines:^cut\\(mood|^const \\[lo, hi\\] = steady",
     "engine/test/radio.mjs": "lines:^b?check\\(",
     "engine/test/ai-audio.mjs": "lines:^const check =",
-    "engine/page/sound/sim-engine.ts": "lines:^export const realRpm|^export const throttleOf|village-engine|postMessage",
-    "engine/sound/engine-loops.mjs": "lines:^export const (STEP|LOOP_SECONDS|IDLE_LOOP_SECONDS)|^const FOLD_SECONDS|^export function targetDb|-b:a",
-    "engine/test/engine-loops.mjs": "lines:seam > 3|wrap > -12|off > on - 3|^const (COMB_DB|RIPPLE_DB|RIPPLE_IDLE_DB|IDLE_ALIKE) =",
-    "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle"
+    "engine/page/sound/live-engine.ts": "lines:^export (const|function)|match: /",
+    "engine/test/engine-live.mjs": "lines:^const (COMB_DB|IDLE_BODY_DB|IDLE_HISS_DB|COST_MS) ="
   },
   "guide/studio.md": {
     "services/deploy/studio-navigation.mjs": "lines:^const studioPages|pushState|popstate",
@@ -1691,12 +1691,6 @@
   "tools/animation-colab/README.md": {
     "tools/animation-colab/generate_motion.mjs": "options",
     "tools/animation-colab/hymotion_colab.py": "file"
-  },
-  "tools/engine-sim/README.md": {
-    "tools/engine-sim/CMakeLists.txt": "lines:^add_executable|find_package",
-    "tools/engine-sim/render/render.cpp": "lines:^//   engine-sim-render|^//       \\[--|v_theta = -units::rpm",
-    "tools/engine-sim/include/engine.h": "lines:double (tailpipe|silencerLoss|flowNoise) =",
-    "engine/sound/engine-loops.mjs": "lines:^//   node engine/sound/engine-loops.mjs"
   },
   "tools/sculpted-cars/README.md": {
     "engine/factory/sculpt/render-prompts.mjs": "lines:formatSharedHelpersBlock|--shared-dir",
