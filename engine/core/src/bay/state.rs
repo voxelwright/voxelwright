@@ -97,6 +97,8 @@ pub(super) struct BayState {
     pub(super) solid_cache: RefCell<Box<[SolidEntry; 2048]>>,
     pub(super) footing_cache: RefCell<Box<[FootingEntry; 1024]>>,
     pub(super) cell_cache: RefCell<Box<[CellEntry; CELL_CACHE]>>,
+    /// Whole columns that single reads worked out (`with_kept_column`), by place; empty until the first is asked for.
+    pub(super) kept_columns: RefCell<Vec<Option<KeptColumn>>>,
 }
 
 impl BayState {
@@ -125,6 +127,7 @@ impl BayState {
             solid_cache: RefCell::new(Box::new([SolidEntry::EMPTY; 2048])),
             footing_cache: RefCell::new(Box::new([FootingEntry::EMPTY; 1024])),
             cell_cache: RefCell::new(Box::new([CellEntry::EMPTY; CELL_CACHE])),
+            kept_columns: RefCell::new(Vec::new()),
         }
     }
 
@@ -153,6 +156,7 @@ impl BayState {
             sc.epoch = 0;
         }
         super::boundary::clear_partial_cols();
+        self.kept_columns.borrow_mut().clear();
         self.on.set(false);
         self.bump_gen();
     }
@@ -375,7 +379,8 @@ pub fn extra_mem_bytes() -> usize {
                 + sc.piers.capacity() * std::mem::size_of::<BridgePier>()
         };
         let caches = 2048 * std::mem::size_of::<SolidEntry>() + 1024 * std::mem::size_of::<FootingEntry>()
-            + CELL_CACHE * std::mem::size_of::<CellEntry>();
+            + CELL_CACHE * std::mem::size_of::<CellEntry>()
+            + s.kept_columns.borrow().capacity() * std::mem::size_of::<Option<KeptColumn>>();
         let spare: usize = s.spare_packs.borrow().iter().map(Pack::heap_bytes).sum();
         let tunnels = s.tunnels.borrow().heap_bytes();
         room + cooked + heroes + marks + kerbs + sector_cols + caches + spare + tunnels + landmarks::heap_bytes()
