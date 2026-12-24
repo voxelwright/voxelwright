@@ -75,11 +75,53 @@ pub(super) fn way_deep(p: V, cell: [i32; 3], r: V, mut solid: impl FnMut([i32; 3
 const WALL_READ: i32 = 4;
 /// How far behind a wall's face a point may be and still be pushed out across it (cells): what a step at 200 km/h
 /// puts a corner into a wall it meets at 25 degrees. Deeper, it is the riser's business (`way_back`).
-const WALL_DEEP: f32 = 3.0;
+const WALL_DEEP: f32 = 4.0;
 /// The grid's own way out of a wall (`way_back`) is kept while it is within 45 degrees of the face read round it
 /// (cosine): an axis-drawn wall's, a post's, a block's face near its end (whose read leans up to 35 degrees towards the
 /// end). A riser of a wall drawn 10 degrees off the grid is 80 degrees off its face, and is replaced.
+/// On a diagonal barrier/wall whose face steps in a staircase (both treads and risers), the true face normal is used
+/// whenever it differs from the grid axis by more than ~10 degrees (`ANGLED_WALL_COS`), so cars moving parallel to a
+/// grid axis cannot slide 3-5 cells into a 25-45 degree barrier with zero normal impulse.
 const RISER_COS: f32 = 0.707;
+const ANGLED_WALL_COS: f32 = 0.985;
+
+/// True when the wall face whose grid-axis exit is `axis` (unit ±X or ±Z) has a diagonal staircase step within
+/// `WALL_READ` cells along its tangent (solid protruding into the open side on one end, open recessed on the other).
+/// False on axis-aligned walls and box corners (where open cells lie strictly on one side of the plane).
+fn is_staircase_face(ground: &mut Ground, at: [i32; 3], axis: V) -> bool {
+    let (ax, az) = (axis[0].round() as i32, axis[2].round() as i32);
+    if (ax == 0) == (az == 0) {
+        return false;
+    }
+    // Find the surface boundary cell along `axis` (first open cell in 1..=3).
+    let mut step = 0i32;
+    for k in 1..=3 {
+        if !ground.stops(at[0] + ax * k, at[1], at[2] + az * k) {
+            step = k;
+            break;
+        }
+    }
+    if step == 0 {
+        return false;
+    }
+    let bx = at[0] + ax * (step - 1);
+    let bz = at[2] + az * (step - 1);
+    let (tx, tz) = (-az, ax);
+    let mut protrudes = false;
+    let mut recesses = false;
+    for s in -WALL_READ..=WALL_READ {
+        if s == 0 {
+            continue;
+        }
+        if ground.stops(bx + ax + tx * s, at[1], bz + az + tz * s) {
+            protrudes = true;
+        }
+        if !ground.stops(bx + tx * s, at[1], bz + tz * s) {
+            recesses = true;
+        }
+    }
+    protrudes && recesses
+}
 
 /// For a rolling vehicle's point `p` in solid cell `cell` of a wall it does not ride up (a kerb's face, a tunnel's
 /// walkway, a building): the wall's own face, read from the cells round it at the point's height, and how far the
@@ -97,21 +139,26 @@ pub(super) fn ride_wall_contact(p: V, cell: [i32; 3], r: V, origin: Origin, grou
     }
     // The face is read at the point's height or, for a point skimming the road at a wall's foot (its own cell the
     // road's top, all solid round it), one cell up, where the road ends and the wall begins.
+    let mut solid = |c: [i32; 3]| { let c = origin.out(c); ground.stops(c[0], c[1], c[2]) };
+    let Some((axis, _)) = way_back(p, cell, r, &mut solid).or_else(|| way_deep(p, cell, r, &mut solid)) else {
+        return None;
+    };
     for up in 0..2 {
         let y = at[1] + up;
-        if let Some(n) = wall_face(ground, [at[0], y, at[2]]) {
+        let face_at = [at[0], y, at[2]];
+        let staircase = is_staircase_face(ground, face_at, axis);
+        let n_opt = wall_face(ground, face_at).or_else(|| staircase.then(|| wall_face_near(ground, face_at, axis)).flatten());
+        if let Some(n) = n_opt {
             // Never out through a face that looks the way the point itself sticks out (as `way_back`): a nose half
             // through a wall is held by its tail's side of it, not pushed on through.
             let reach = dot(r, r).sqrt();
             if reach > 0.0 && dot(n, r) > reach * 0.35 {
                 return None;
             }
-            // The grid's own way out, kept unless it is a riser's (`RISER_COS`), or the point is buried past it.
-            let mut solid = |c: [i32; 3]| { let c = origin.out(c); ground.stops(c[0], c[1], c[2]) };
-            match way_back(p, cell, r, &mut solid).or_else(|| way_deep(p, cell, r, &mut solid)) {
-                Some((axis, _)) if dot(axis, n) >= RISER_COS => return None,
-                None => return None,
-                Some(_) => {}
+            // The grid's own way out, kept unless it is a riser's (`RISER_COS`) or a diagonal staircase face whose
+            // grid-aligned normal omits the cross-axis component (`ANGLED_WALL_COS`), or the point is buried past it.
+            if dot(axis, n) >= RISER_COS && (dot(axis, n) >= ANGLED_WALL_COS || !staircase) {
+                return None;
             }
             // How far behind the face: walked out along it in quarter cells, at the height it was read at, to the
             // first open cell.
@@ -148,6 +195,36 @@ fn wall_face(ground: &mut Ground, at: [i32; 3]) -> Option<V> {
     }
     // Half of the 48-cell window open sums to about 42 across a straight face; a quarter of that is still one face (a
     // building's outer corner), less is a post, a slot or a wall open on both sides.
+    let g = ((gx * gx + gz * gz) as f32).sqrt();
+    (open >= 4 && g >= 10.0).then(|| [gx as f32 / g, 0.0, gz as f32 / g])
+}
+
+/// Fallback for thin diagonal barriers (4-6 cells wide, e.g. concrete Jersey barriers) where open air on the far side
+/// lies within `WALL_READ` and cancels `wall_face`. Keeps only open cells on the `axis` entry half-space (symmetric
+/// about `axis`, so axis-aligned faces stay unbiased).
+fn wall_face_near(ground: &mut Ground, at: [i32; 3], axis: V) -> Option<V> {
+    let (ax, az) = (axis[0].round() as i32, axis[2].round() as i32);
+    if (ax == 0) == (az == 0) {
+        return None;
+    }
+    // Leave 1-cell-thick fences and panes to `way_back` / `breach.rs`; this fallback is for solid multi-cell barriers.
+    if !ground.stops(at[0] - ax, at[1], at[2] - az) {
+        return None;
+    }
+    let (mut gx, mut gz, mut open) = (0i32, 0i32, 0u32);
+    for dz in -WALL_READ..=WALL_READ {
+        for dx in -WALL_READ..=WALL_READ {
+            let d2 = dx * dx + dz * dz;
+            if d2 > WALL_READ * WALL_READ || d2 == 0 || dx * ax + dz * az < 0 {
+                continue;
+            }
+            if !ground.stops(at[0] + dx, at[1], at[2] + dz) {
+                gx += dx;
+                gz += dz;
+                open += 1;
+            }
+        }
+    }
     let g = ((gx * gx + gz * gz) as f32).sqrt();
     (open >= 4 && g >= 10.0).then(|| [gx as f32 / g, 0.0, gz as f32 / g])
 }
@@ -247,27 +324,34 @@ pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, rides: bool, origin
             None
         }
     };
-    // Walk up to 3 cells along each horizontal direction while the surface stays continuous (<= 2 cells/step).
-    // If a sheer drop-off (entering a vertical barrier/retaining wall from the side) lies closer horizontally
-    // than the top surface, bail out so `way_back` returns the vertical wall normal.
+    // Walk up to 3 cells along each horizontal direction while the surface stays continuous (<= 2 cells/step),
+    // extending up to `k_top` (capped at 6) to detect sheer barrier drop-offs on narrow concrete barriers.
+    // If a sheer drop-off (entering a vertical barrier/retaining wall from the side) lies at least as close
+    // horizontally as the top surface (or within 3 cells for an upper-body point), bail out so `ride_wall_contact` /
+    // `way_back` returns the vertical wall normal instead of lifting the vehicle over the barrier.
+    let max_walk = k_top.clamp(3, 6);
     let mut walk = |dx: i32, dz: i32| -> Option<(i32, i32)> {
         let (mut y, mut span) = (y0, 0i32);
-        for s in 1..=3 {
+        let mut slope_y = y0;
+        for s in 1..=max_walk {
             let (nx, nz) = (at[0] + dx * s, at[2] + dz * s);
             match col_near(ground, nx, y, nz) {
                 Some(ny) => {
                     y = ny;
-                    span = s;
+                    if s <= 3 {
+                        slope_y = ny;
+                        span = s;
+                    }
                 }
                 None => {
-                    if s < k_top && !ground.stops(nx, at[1], nz) {
+                    if !ground.stops(nx, at[1], nz) && (s <= k_top || (r[1] >= 0.0 && s <= 3)) {
                         return None;
                     }
                     break;
                 }
             }
         }
-        Some((y, span))
+        Some((slope_y, span))
     };
     let (hx_neg, sx_neg) = walk(-1, 0)?;
     let (hx_pos, sx_pos) = walk(1, 0)?;
@@ -424,15 +508,20 @@ pub(super) fn sweep_world_point(
         if rides && a != 1 && ground.stops(at[0], at[1] - 1, at[2]) {
             let mut smooth = None;
             for up in 0..2 {
-                if let Some(wn) = wall_face(ground, [at[0], at[1] + up, at[2]]) {
-                    smooth = Some(wn);
+                let y = at[1] + up;
+                let face_at = [at[0], y, at[2]];
+                let staircase = is_staircase_face(ground, face_at, n);
+                if let Some(wn) = wall_face(ground, face_at).or_else(|| staircase.then(|| wall_face_near(ground, face_at, n)).flatten()) {
+                    smooth = Some((wn, staircase));
                     break;
                 }
             }
-            if let Some(wn) = smooth {
+            if let Some((wn, staircase)) = smooth {
                 let reach = dot(r, r).sqrt();
                 let closing_w = -dot(disp, wn);
-                if dot(wn, n) < RISER_COS {
+                let use_smooth = dot(wn, n) < RISER_COS
+                    || (dot(wn, n) < ANGLED_WALL_COS && staircase);
+                if use_smooth {
                     if closing_w <= 1e-4 || (reach > 0.0 && dot(wn, r) > reach * 0.35) {
                         return None;
                     }

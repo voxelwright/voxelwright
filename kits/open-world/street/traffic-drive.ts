@@ -747,7 +747,8 @@ export function createTrafficDrive(tc: TrafficShared) {
           hitCrater = !!ob.isCrater
         }
       }
-      if (!r.bridge && !(r.layer > 0) && !r.excavatedTunnel) {
+      {
+        const onSurface = !r.bridge && !(r.layer > 0) && !r.excavatedTunnel
         const needCheck = c.dmgAt === undefined || simTime - c.dmgAt >= 0.12 || Math.hypot(c.x - (c.dmgX ?? 0), c.z - (c.dmgZ ?? 0)) >= 10
         if (needCheck) {
           c.dmgAt = simTime
@@ -756,21 +757,38 @@ export function createTrafficDrive(tc: TrafficShared) {
           let dmgHit = false
           const d1 = c.model.long * 0.5 + 4
           const d2 = c.model.long * 0.5 + 14
-          for (let di = 0; di < 2; di++) {
+          const hw = Math.max(0, c.model.wide * 0.5 - 1)
+          const rx = -hz, rz = hx
+          for (let di = 0; di < 2 && !dmgHit; di++) {
             const dProbe = di === 0 ? d1 : d2
             const px = c.x + hx * dProbe, pz = c.z + hz * dProbe
-            const pg = tc.o.land.ground_at(Math.round(px), Math.round(pz))
-            const wy = Math.floor(Math.max(c.y, pg > -25 ? pg : c.y) + 8)
-            if (tc.isSolidBuildingMat(tc.o.land.world_kind(Math.floor(px), wy, Math.floor(pz)) & 15)) {
+            if (onSurface) {
+              const pg = tc.o.land.ground_at(Math.round(px), Math.round(pz))
+              const wy = Math.floor(Math.max(c.y, pg > -25 ? pg : c.y) + 8)
+              if (tc.isSolidBuildingMat(tc.o.land.world_kind(Math.floor(px), wy, Math.floor(pz)) & 15)) {
+                dmgHit = true
+                if (!tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) tc.craters.push({ x: px, z: pz, r: 24 })
+                break
+              }
+            }
+            if (tc.isBarrierAt(px, c.y, pz, false)) {
               dmgHit = true
-              if (!tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) tc.craters.push({ x: px, z: pz, r: 24 })
+              if (onSurface && !tc.craters.some((h) => Math.hypot(h.x - px, h.z - pz) < 24)) {
+                tc.craters.push({ x: px, z: pz, r: 24 })
+              }
+              break
+            }
+            // Check front corners at close range for road barriers (concrete/steel/wood) without tripping on cross-street corner walls.
+            if (di === 0 && (tc.isBarrierAt(px - rx * hw, c.y, pz - rz * hw, false) || tc.isBarrierAt(px + rx * hw, c.y, pz + rz * hw, false))) {
+              dmgHit = true
               break
             }
           }
           tc.vehicles.setFlag(c, VF_DMG_HIT, dmgHit)
         }
         if (tc.vehicles.hasFlag(c, VF_DMG_HIT)) {
-          gap = 0; lead = 0; why = 'blast'; hitCrater = true; r.blocked = true; blockedRoads.add(r.key)
+          gap = 0; lead = 0; why = 'blast'; hitCrater = true
+          if (onSurface) { r.blocked = true; blockedRoads.add(r.key) }
         }
       }
 
@@ -1223,7 +1241,7 @@ export function createTrafficDrive(tc: TrafficShared) {
               id: c.id, x: c.x, y: c.y, z: c.z, hx, hz,
               halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
               lateralShift: deltaOff, margin: 4.5,
-            }, localObs)) {
+            }, localObs) && tc.isLateralPathClearOfWalls(r, c.lane!, c.s!, Math.max(55, c.model.long + 24), deltaOff, Math.max(9, c.model.wide * 0.45))) {
               c.lane = alt; c.fromLane = fromLane + delta
               c.laneShift = (c.laneShift ?? 0) - deltaOff
               c.blockedAheadTime = 0
@@ -1530,11 +1548,31 @@ export function createTrafficDrive(tc: TrafficShared) {
         if (ds > 0.05) c.bendRate = Math.abs(Math.atan2(Math.sin(turned), Math.cos(turned))) / ds
       }
 
-      // Corner-sweep & lateral-shift OBB guard (spatially queried via liveVehicleGrid)
+      // Corner-sweep & lateral-shift OBB guard (spatially queried via liveVehicleGrid + solid world barriers)
       if (movedPose) {
+        const latChanged = (c.laneShift ?? 0) !== prevPose.laneShift
+          || (c.overtakeShift ?? 0) !== prevPose.overtakeShift
+          || (c.sirenYieldShift ?? 0) !== prevPose.sirenYieldShift
+        const checkBuildings = latChanged || Math.abs(c.laneShift ?? 0) > 1 || Math.abs(c.overtakeShift ?? 0) > 1 || Math.abs(c.sirenYieldShift ?? 0) > 1
+        const obbHitsBarrier = (box: { x: number; z: number; heading: number; halfL: number; halfW: number }, baseY: number): boolean => {
+          const fx = Math.cos(box.heading), fz = Math.sin(box.heading)
+          const rx = -fz, rz = fx
+          const hl = Math.max(1, box.halfL - 0.5), hw = Math.max(1, box.halfW - 0.5)
+          return tc.isBarrierAt(box.x + fx * hl - rx * hw, baseY, box.z + fz * hl - rz * hw, checkBuildings)
+            || tc.isBarrierAt(box.x + fx * hl + rx * hw, baseY, box.z + fz * hl + rz * hw, checkBuildings)
+            || tc.isBarrierAt(box.x + fx * hl, baseY, box.z + fz * hl, checkBuildings)
+            || tc.isBarrierAt(box.x - rx * hw, baseY, box.z - rz * hw, checkBuildings)
+            || tc.isBarrierAt(box.x + rx * hw, baseY, box.z + rz * hw, checkBuildings)
+            || tc.isBarrierAt(box.x - fx * hl - rx * hw, baseY, box.z - fz * hl - rz * hw, checkBuildings)
+            || tc.isBarrierAt(box.x - fx * hl + rx * hw, baseY, box.z - fz * hl + rz * hw, checkBuildings)
+        }
         const pBox = { x: prevPose.x, z: prevPose.z, heading: prevPose.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
+        const prevInBarrier = obbHitsBarrier(pBox, prevPose.y)
         const findSweptBlocker = () => {
           const nBox = { x: c.x, z: c.z, heading: c.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
+          if (!prevInBarrier && obbHitsBarrier(nBox, c.y)) {
+            return { wait: 'blast' as const, car: undefined }
+          }
           const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, c.model.long + 160, tc.lvIdxScratch)
           for (let j = 0; j < nLv; j++) {
             const le = tc.liveEntries[tc.lvIdxScratch[j]]
@@ -1553,10 +1591,8 @@ export function createTrafficDrive(tc: TrafficShared) {
           return null
         }
         let swept = findSweptBlocker()
-        const latChanged = (c.laneShift ?? 0) !== prevPose.laneShift
-          || (c.overtakeShift ?? 0) !== prevPose.overtakeShift
-          || (c.sirenYieldShift ?? 0) !== prevPose.sirenYieldShift
         if (swept && latChanged) {
+          const hitBarrier = swept.wait === 'blast'
           c.laneShift = prevPose.laneShift
           c.overtakeShift = prevPose.overtakeShift
           c.sirenYieldShift = prevPose.sirenYieldShift
@@ -1565,6 +1601,7 @@ export function createTrafficDrive(tc: TrafficShared) {
           c.sirenYieldVel = prevPose.sirenYieldVel
           c.steerYaw = prevPose.steerYaw
           c.latVel = 0
+          if (hitBarrier && c.overtake) c.overtake = undefined
           tc.pose(c)
           swept = findSweptBlocker()
         }
