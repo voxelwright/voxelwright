@@ -197,7 +197,7 @@ fn waterStand(p: vec3f, n: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
   let grade = dot(n.xz, n.xz) / max(n.y * n.y, 0.01);
   let shed = 0.24 * grade / (0.0036 + grade);
   let rag = noise2(p.xz * 0.23 + shadeExtra.patWet.xy) - 0.5;
-  let field = select(noise + retention, 0.36 + 0.80 * (noise - 0.5) + 0.30 * rag + 1.3 * (retention + shed) + 0.22 * roadGutter - 0.35 * shed, road);
+  let field = select(noise + retention, 0.36 + 0.80 * (noise - 0.5) + 0.30 * rag + 1.3 * (retention + shed) + 0.14 * roadGutter - 0.35 * shed, road);
   return field - (0.52 - 0.16 * wet);
 }
 // The trace and its roughness classifier must agree on where water stands.

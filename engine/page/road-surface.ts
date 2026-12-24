@@ -233,7 +233,8 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
           }
           if (!walk && (live & 15u) != 6u) {
             // Asphalt that would slide under the pavement stays where it is.
-            if ((live & 0xff1fu) != 0x0607u) { return vec3f(t, -1.0, 0.0); }
+            // Under a flag lies its bed, which is no kind of paving: only a column with no flag over it is a hole.
+            if ((live & 0xff1fu) != 0x0607u && (roadKind(vec3i(columnXZ.x, y + 1, columnXZ.y) * i32(ROAD_UNIT)) & 0xff1fu) != 0x0607u) { return vec3f(t, -1.0, 0.0); }
             corrected = t;
           }
         }

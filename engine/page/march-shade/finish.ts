@@ -521,7 +521,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (polished) { mirror = max(mirror, 0.62); }
           if (lp.trailMirror > 0.001) { mirror = max(mirror, lp.trailMirror); }
         }
-        if (!isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5) {
+        if (!isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5 && (n.y > 0.5 || !asphWetPaving(packed))) {
           if (USE_LAYERED_ASPHALT && !FAST_SHADE) {
             let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
             let filmWet = primaryWater.x;
