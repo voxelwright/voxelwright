@@ -512,8 +512,15 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     playerFeet: () => me.feet?.at ?? null,
     cars: carsAtProps,
     carStruck: (id, change) => { const thing = alive.things.find((t) => t.id === id); if (thing?.alive) alive.kick(thing, change) },
-    propBroke: (at, speed) => {
+    propBroke: (at, speed, kind) => {
       const force = Math.min(1, speed / 220)
+      if (kind === 'planter') {
+        // Leaves off its shrubs, and earth over its rim.
+        debris.leaves(at, Math.round(12 + force * 40), { radius: 7, speed: 14 + force * 50, lasts: 4 })
+        debris.burst(at, 4, Math.round(6 + force * 16), [0.13, 0.08, 0.05], 0.3, 3, 0.14 + force * 0.12)
+        deps.getEars()?.carCrash(at, 0.3 + force * 0.4, Math.min(31, speed))
+        return
+      }
       debris.burst(at, 5, Math.round(5 + force * 16), [0.34, 0.2, 0.1], 0.32, 4, 0.12 + force * 0.2, 'splinter')
       deps.getEars()?.carCrash(at, 0.15 + force * 0.3, Math.min(31, speed))
       deps.getEars()?.used('Hammer', { at, material: 10 })

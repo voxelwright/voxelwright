@@ -141,6 +141,7 @@ export interface Neighborhood {
   reset(): void
 }
 
+const yawOf = ({ rot }: { readonly rot: readonly number[] }) => 2 * Math.atan2(rot[1], rot[3])
 function yawQuat(yaw: number): [number, number, number, number] {
   return [0, Math.sin(yaw * 0.5), 0, Math.cos(yaw * 0.5)]
 }
@@ -248,6 +249,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   /** The key in `breakage` of each thing that stands whole and a car knocks over. */
   const propKeys = new Map<Piece, string>()
   let steppedAt: number | undefined
+  /** For what is taken away whole. */
+  const noLongerStands = (piece: Piece) => {
+    const key = propKeys.get(piece)
+    if (key !== undefined) { breakage?.clear(key); propKeys.delete(piece) }
+  }
   /** Hands something in one place to `breakage`, which takes it away when a car comes. False if one did already. */
   const standsUntilStruck = (piece: Piece, parts: readonly PropPart[], yaw: number, among: Piece[], then?: () => void): boolean => {
     if (!breakage) return true
@@ -725,9 +731,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
       let display = putDisplay()
       const patrons: CrowdSpot[] = []
-      // A board or a stand of produce goes over as one piece (#2504); the other displays only stand.
-      const kind = asset === board ? 'board' : asset === kkit.groceryCrates ? 'stand' : null
-      if (display && kind && !standsUntilStruck(display, [wholePart(asset, kind)], 2 * Math.atan2(display.rot[1], display.rot[3]), pieces,
+      // A board, a stand of produce or a planter goes over as one piece (#2504); the other displays only stand.
+      const kind = asset === board ? 'board' : asset === kkit.groceryCrates ? 'stand' : asset === kkit.planter ? 'planter' : null
+      if (display && kind && !standsUntilStruck(display, [wholePart(asset, kind)], yawOf(display), pieces,
         () => { for (const p of patrons) p.stoodAt = o.clock() })) display = null
       // The catalogue width can include a setback or the far side of a
       // bend. Find the actual asphalt edge and leave the inner 1.6 m free.
@@ -760,7 +766,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           if ([-0.65, 0, 0.65].some(v => isRoadOrBlocked(lane.x + s.nx * v, lane.z + s.nz * v, true, true))) continue
           if ([-1.5, 0, 1.5].some(a => (surface(offset, a) & 0xff1f) !== 0x0607 || (surface(edge + 0.4, a) & 15) !== 6)) continue
           if ([-span, span].some(a => Math.abs((groundCells(px + s.nx * offset + rx * a, pz + s.nz * offset + rz * a) ?? -100) - y) > 1)) continue
-          if (place(item, side, offset, Math.PI, [solid])) break
+          const put = place(item, side, offset, Math.PI, [solid])
+          if (put && item === kkit.planter) standsUntilStruck(put, [wholePart(item, 'planter')], yawOf(put), pieces)
+          if (put) break
         }
       }
       if (browsing && display) {
@@ -1176,6 +1184,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (pl) {
         pieces.push(pl)
         placed.push([px, pz, 0.90])
+        standsUntilStruck(pl, [wholePart(kkit.planter, 'planter')], yawOf(pl), pieces)
       }
     }
 
@@ -1220,8 +1229,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
   const destroyShop = (b: BuiltShop) => {
     for (const p of b.pieces) {
-      const key = propKeys.get(p)
-      if (key !== undefined) { breakage?.clear(key); propKeys.delete(p) }
+      noLongerStands(p)
       propColliders.delete(p)
       p.destroy()
     }
@@ -1239,8 +1247,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
   const takeIn = (key: string) => {
     for (const p of goodsOut.get(key)?.pieces ?? []) {
-      const stood = propKeys.get(p)
-      if (stood !== undefined) { breakage?.clear(stood); propKeys.delete(p) }
+      noLongerStands(p)
       propColliders.delete(p)
       p.destroy()
     }
@@ -1308,7 +1315,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
   }
   const destroyPlaza = (b: BuiltPlaza) => {
-    for (const p of b.pieces) p.destroy()
+    for (const p of b.pieces) { noLongerStands(p); p.destroy() }
     for (const p of b.marketPieces) p.destroy()
   }
 

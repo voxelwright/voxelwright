@@ -1,0 +1,167 @@
+// A car into a steel planter (#2504): it was driven through as if nothing stood there. A planter is heavy: it is shoved
+// and tips and does not fly, and the car feels it more than a crate but drives on. The car here pays what it is told.
+//
+//   node games/voxels-world/test/planter-breakage.mjs
+import assert from 'node:assert/strict'
+import { buildPlaces } from '../../../engine/sf/places.mjs'
+import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
+import { createNeighborhood } from '../src/neighborhood.ts'
+import { COM, device, hanging, packed, SIZE, UNEVEN } from './lib/struck.mjs'
+
+let passed = 0
+const pass = (what) => { passed++; console.log(`  ok   ${what}`) }
+const { planter } = neighborhoodPropKit(), SEEN = 182, MPH = 4.4704
+// A shop that puts its planter by its door, on 5 m of pavement along x; the wall is behind it at `z` less.
+const shop = { n: 'Duster', c: 'bar', x: 52321.2, z: 66419.2, nx: 0, nz: 1, w: 14, sw: 5, h: 8, p: 'planter', s: 0, bl: 0 }
+
+async function street({ slope = 0, ahead = Infinity } = {}) {
+  const live = new Set(), cars = [], struck = [], broke = [], wall = shop.z * 10 - 1, middle = shop.x * 10
+  let time = 10, built = false
+  const seen = (x) => SEEN + (x - middle) * slope, top = (x) => Math.floor(seen(x)) - 2
+  const scene = await createNeighborhood({
+    device, format: 'rgba16float', hour: () => 12, rain: () => 0, clock: () => time, shocks: [],
+    land: {
+      ground_at: top, surface4_at: (x) => Math.round(seen(x) * 4), top_at: () => 7,
+      world_kind: (x, y, z) => y <= top(x) ? 7 : z < wall || (built && x >= built + ahead) ? 9 : 0,
+    },
+    pieces: { add(born) { const piece = { born, pos: [0, 0, 0], rot: [0, 0, 0, 1], destroy() { assert.ok(live.delete(piece), 'a piece is destroyed once') } }; live.add(piece); return piece } },
+    cars: () => cars, propBroke: (at, speed, kind) => broke.push({ speed, kind }),
+    carStruck: (id, change) => { struck.push(change); cars[0].along = cars[0].ground = Math.max(0, cars[0].along + change[0]) },
+    loadPayload: async () => ({ shops: [shop], plazas: [] }),
+  })
+  const view = { eye: [middle, SEEN + 17, shop.z * 10 + 60] }, planters = () => [...live].filter(p => p.born === planter.born)
+  const frame = (dt = 1 / 60, move) => { time += dt; move?.(dt); scene.frame(view); return scene.looseProps() }
+  frame(); await Promise.resolve(); frame()
+  for (let i = 0; i < 40 && !scene.built; i++) frame(0)
+  const [piece] = planters()
+  assert.ok(piece, 'the shop sets out a planter')
+  const at = [...piece.pos]
+  built = at[0]
+  let blow = 0.4
+  const s = {
+    /** The car's speed 0.4 s after the blow; then it pushes the thing along, if it still has it before it. */
+    after: NaN,
+    scene, live, cars, struck, broke, planters, at, seen, frame,
+    /** Off its throttle along x at `speed`, its middle `aside` cells from the planter's, to `past` cells beyond it. */
+    drive(speed, { aside = 0, past = 150, dt = 1 / 60, steps = [1] } = {}) {
+      const car = { id: 7, pos: [at[0] - 60, 0, at[2] + aside], rot: [0, Math.SQRT1_2, 0, Math.SQRT1_2], size: SIZE, com: COM, mass: 1500, front: [1, 0, 0], along: speed, ground: speed }
+      const set = () => { car.pos[1] = seen(car.pos[0]) + COM[1] }, all = []
+      cars[0] = car; set(); frame(dt)
+      for (let i = 0; car.pos[0] < at[0] + past && car.along > 1 && i < 4000; i++) { if (broke.length && blow > 0) { blow -= dt; s.after = car.along } all.push(frame(dt, () => { car.pos = [car.pos[0] + car.along * dt * steps[i % steps.length], 0, car.pos[2]]; set() })) }
+      return all
+    },
+    rest(seconds = 12) { let last; for (let t = 0; t < seconds; t += 1 / 60) last = frame(); return last },
+  }
+  return s
+}
+const lies = (s, parts) => {
+  assert.deepEqual(hanging(parts, s.seen).map(p => p.kind), [], 'nothing hangs in the air')
+  for (const { kind, at, asleep } of parts) {
+    assert.ok(asleep, `a ${kind} comes to rest`)
+    assert.ok(at[1] > s.seen(at[0]) - 1.6 && at[1] < s.seen(at[0]) + 16, `a ${kind} lies ${(at[1] - s.seen(at[0])).toFixed(1)} over the pavement`)
+    assert.ok(at[2] > shop.z * 10 - 2, `no ${kind} goes through a shop window`)
+  }
+}
+
+for (const mph of [10, 30, 50]) for (const aside of [0, 10]) {
+  const costs = []
+  for (const dt of [1 / 144, 1 / 60, 1 / 30]) {
+    const s = await street(), speed = mph * MPH, up = s.at[1]
+    const all = s.drive(speed, { aside, dt }).flat(), how = `${mph} mph${aside ? ', by its corner' : ''} at ${Math.round(1 / dt)} fps`
+    assert.equal(s.planters().filter(p => p.pos[0] === s.at[0] && p.rot[0] === 0).length, 0, `${how}: the planter still stands after the car drove through it`)
+    const cost = (speed - s.after) / MPH, end = s.cars[0].along / MPH
+    s.cars.length = 0
+    const parts = s.rest(), [own] = parts.filter(p => p.kind === 'planter'), moved = Math.hypot(own.at[0] - s.at[0], own.at[2] - s.at[2]) / 10
+    lies(s, parts)
+    const high = Math.max(...all.filter(p => p.kind === 'planter').map(p => p.at[1])) - up, fast = Math.max(...all.filter(p => p.kind === 'planter').map(p => p.speed))
+    const { rot: [x, , z] } = own, lean = Math.acos(1 - 2 * (x * x + z * z)) * 180 / Math.PI
+    if (dt === 1 / 60 || process.argv.includes('--each')) console.log(`       ${how}: costs the car ${cost.toFixed(1)} mph, 15 m on it coasts at ${end.toFixed(1)}; shoved ${moved.toFixed(1)} m at up to ${(fast / 10).toFixed(1)} m/s, its middle ${(high / 10).toFixed(2)} m up at most, lies at ${lean.toFixed(0)} degrees`)
+    assert.ok(high < 16, `${how}: it does not fly (its middle ${(high / 10).toFixed(2)} m up)`)
+    assert.ok(fast < speed * 1.5 + 20, `${how}: nor leave faster than a blow throws it (${fast.toFixed(0)})`)
+    assert.ok(moved > 0.2 && moved < 25, `${how}: it is shoved ${moved.toFixed(1)} m`)
+    assert.ok(s.struck.every(c => Math.hypot(...c) < 5), 'no blow reads as a crash to the core')
+    assert.ok(cost > (aside ? 0.03 : 0.08) * mph && cost < 0.35 * mph, `${how}: the car feels it and drives on (${cost.toFixed(1)} mph)`)
+    costs.push(cost)
+  }
+  assert.ok(Math.max(...costs) < Math.min(...costs) * 1.4 + 0.5, `the same at any frame rate (${costs.map(c => c.toFixed(1)).join(', ')} mph)`)
+}
+pass('a planter struck at 10, 30 and 50 mph, full on and by its corner, is shoved and does not fly; the car feels it and drives on')
+{
+  const costs = []
+  for (let late = 0; late < UNEVEN.length; late += 2) { const s = await street(); s.drive(160, { steps: [...UNEVEN.slice(late), ...UNEVEN.slice(0, late)] }); costs.push(160 - s.after) }
+  const s = await street(); s.drive(160)
+  const steady = 160 - s.after
+  console.log(`       uneven frames: ${costs.map(c => (c / MPH).toFixed(1)).join(', ')} mph, ${(steady / MPH).toFixed(1)} when drawn evenly`)
+  for (const c of costs) assert.ok(c < steady * 1.35 && c > steady * 0.65, `costs ${c.toFixed(0)}, and ${steady.toFixed(0)} when drawn evenly`)
+  pass('frames that do not agree with the solver make no harder blow')
+}
+{
+  const moving = [], shares = []
+  let late = 0
+  for (const speed of [60, 160, 300]) for (const ahead of [30, 60, 120]) for (const aside of [-8, 0, 10]) for (const back of [0, 12.5]) {
+    const s = await street({ ahead })
+    s.drive(speed, { aside, past: ahead - 24 })
+    const c = s.cars[0]
+    s.frame(1 / 60, () => { c.pos = [c.pos[0] - back, c.pos[1], c.pos[2]]; c.along = c.ground = 0 })
+    let moved = 0
+    for (let t = 0; t < 12; t += 1 / 60) for (const p of s.frame()) { if (p.speed > 25) moved = t; if (!p.asleep) late = Math.max(late, t) }
+    const parts = s.scene.looseProps(), own = parts.find(p => p.kind === 'planter')
+    assert.deepEqual(hanging(parts, s.seen, c).map(p => p.kind), [], 'nothing hangs in the air')
+    assert.ok(own, 'every one of these cars strikes it')
+    assert.ok(own.at[0] < s.at[0] + ahead + 1, 'it is not pushed into the wall')
+    moving.push(moved); shares.push(packed(parts))
+  }
+  moving.sort((a, b) => a - b); shares.sort((a, b) => a - b)
+  const half = moving[moving.length >> 1]
+  console.log(`       ${moving.length} crashes: faster than 2.5 m/s for ${half.toFixed(1)} s as a rule, ${moving.at(-1).toFixed(1)} s at most, all at rest by ${late.toFixed(1)} s; ${(shares.at(-1) * 100).toFixed(0)}% of a part inside another at worst`)
+  assert.ok(half < 1.2 && moving.at(-1) < 6 && late < 8, 'what a stopped car holds is not juggled, and comes to rest')
+  assert.ok(shares.at(-1) < 0.15, 'nor packed into the rest')
+  pass('pressed against a wall it stays out of it and comes to rest')
+}
+for (const slope of [0.16, -0.16]) { const s = await street({ slope }); s.drive(134, {}); s.cars.length = 0; const parts = s.rest(); assert.ok(parts.some(p => p.kind === 'planter')); lies(s, parts) }
+pass('on a street as steep as Clay St')
+{
+  const s = await street(), out = [0, 0, 0]
+  s.drive(134)
+  s.cars.length = 0
+  const own = s.rest().find(p => p.kind === 'planter')
+  assert.ok(s.scene.pushOutFoot(own.at[0], s.seen(own.at[0]) + 1, own.at[2], 3, out) !== null, 'one that lies there is walked round')
+  assert.ok(s.broke.some(b => b.kind === 'planter'), 'and its leaves and earth are told of')
+  s.scene.reset()
+  assert.equal(s.live.size, 0, 'a reset leaves nothing drawn')
+  pass('walked round where it lies, and gone on a reset')
+}
+{
+  // The other two places that have one: the kerb before a café, and a square.
+  const cafes = Array.from({ length: 12 }, (_, i) => ({ ...shop, n: `Café ${i}`, c: 'cafe', x: 52200 + i * 20, p: 'cafe' })), KERB = shop.z * 10 + 50
+  const square = buildPlaces().data.plazas.find(p => p.cfg.planters >= 4)
+  for (const [where, shops, plazas, at] of [['the kerb', cafes, [], cafes[6]], ['a square', [], [square], square]]) {
+    const live = new Set(), cars = [], ground = where === 'the kerb' ? (z) => z > KERB ? 0x606 : 0x607 : () => 0x607
+    let time = 10
+    const scene = await createNeighborhood({
+      device, format: 'rgba16float', hour: () => 12, rain: () => 0, clock: () => time, shocks: [],
+      land: { ground_at: () => 180, top_at: (x, z) => ground(z), world_kind: (x, y, z) => y <= 180 ? ground(z) & 15 : 0 },
+      pieces: { add(born) { const piece = { born, pos: [0, 0, 0], rot: [0, 0, 0, 1], destroy() { assert.ok(live.delete(piece), 'a piece is destroyed once') } }; live.add(piece); return piece } },
+      cars: () => cars, loadPayload: async () => ({ shops, plazas }),
+    })
+    const view = { eye: [at.x * 10, 197, at.z * 10 + 30] }, frame = () => { time += 1 / 60; scene.frame(view) }
+    frame(); await Promise.resolve()
+    for (let i = 0; i < 200 && !scene.built; i++) { frame(); scene.spots(at.x, at.z, 60) }
+    const stood = [...live].filter(p => p.born === planter.born), places = stood.map(p => [...p.pos])
+    assert.ok(stood.length, `${where} has planters`)
+    for (const [x, y, z] of places) {
+      const car = { id: 7, pos: [x - 40, y + COM[1], z], rot: [0, Math.SQRT1_2, 0, Math.SQRT1_2], size: SIZE, com: COM, mass: 1500, front: [1, 0, 0], along: 134, ground: 134 }
+      cars[0] = car
+      for (let i = 0; i < 30; i++) { frame(); car.pos = [car.pos[0] + 134 / 60, car.pos[1], z] }
+      cars.length = 0; frame()
+    }
+    const left = [...live].filter(p => stood.includes(p) && places.some(q => q[0] === p.pos[0] && q[2] === p.pos[2])).length
+    console.log(`       ${where}: ${stood.length} planters, ${left} left standing`)
+    assert.equal(left, 0, `those of ${where} give way too`)
+    scene.reset()
+    assert.equal(live.size, 0, 'and a reset leaves nothing drawn')
+  }
+  pass('so do those at the kerb and in a square')
+}
+console.log(`PASS planter breakage: ${passed} of 6`)
+assert.equal(passed, 6)

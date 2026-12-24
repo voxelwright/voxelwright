@@ -76,8 +76,8 @@ const NOSE_LIFT = 0.36, SCREEN_LIFT = 1, FLAT_LIFT = 0.12
 const TALL = 21
 
 interface Box { readonly at: V3; readonly half: V3; /** How much its two ends lean back, as a car's do. */ readonly lift?: number }
-/** `stand`: a shop's display, all of one piece. */
-export type PartKind = 'table' | 'chair' | 'parasol' | 'cup' | 'crate' | 'fruit' | 'box' | 'board' | 'stand'
+/** `stand`: a shop's display, all of one piece. `planter`: a steel box of earth with its shrubs. */
+export type PartKind = 'table' | 'chair' | 'parasol' | 'cup' | 'crate' | 'fruit' | 'box' | 'board' | 'stand' | 'planter'
 interface Spec {
   readonly mass: number
   /** How much the air holds it back (a second). */
@@ -89,12 +89,16 @@ interface Spec {
   /** The fastest it rises and turns, where that is less than `MOST_RISE` and `MOST_SPIN`: what is heavy is shoved and tips. */
   readonly rise?: number
   readonly spin?: number
+  /** No car lifts it or gets it on its bonnet: it is pushed off level, all of it to the side its middle is on. */
+  readonly heavy?: true
 }
 const UP: V3 = [0, 1, 0]
 const SPEC: Record<PartKind, Spec> = {
   table: { mass: 16 }, chair: { mass: 5 }, parasol: { mass: 8, drag: 0.5, open: true }, cup: { mass: 0.3, open: true, small: true },
   crate: { mass: 2 }, fruit: { mass: 0.25, open: true, small: true }, box: { mass: 6 }, board: { mass: 9 },
   stand: { mass: 60, rise: 25, spin: 6 },
+  // (Full of wet earth it would be three times that and stop a car dead.)
+  planter: { mass: 240, rise: 14, spin: 3, heavy: true },
 }
 
 export interface PropPart {
@@ -456,6 +460,18 @@ export function createPropBreakage(o: PropBreakageOptions) {
     return false
   }
 
+  /** For a point (from the car's middle) of something heavy that is in a car: the way out into `touch`, level, by the side its middle is on. */
+  const shoved = (car: Car, b: Loose, x: number, y: number, z: number) => {
+    const { at, half } = car.boxes[0]
+    unrotate(car.rot, b.pos[0] - car.pos[0], b.pos[1] - car.pos[1], b.pos[2] - car.pos[2], u)
+    unrotate(car.rot, x, y, z, q)
+    const dx = u[0] - at[0], dz = u[2] - at[2], a = Math.abs(dx) - half[0] > Math.abs(dz) - half[2] ? 0 : 2, sign = (a ? dz : dx) < 0 ? -1 : 1
+    rotate(car.rot, a ? 0 : sign, 0, a ? sign : 0, touch.n)
+    const level = Math.hypot(touch.n[0], touch.n[2]) || 1
+    touch.n[0] /= level; touch.n[1] = 0; touch.n[2] /= level
+    touch.depth = Math.max(0, half[a] + b.part.cell / 2 - sign * (q[a] - at[a]))
+  }
+
   const speedAt = (vel: V3, spin: V3, rx: number, ry: number, rz: number, out: V3) => {
     out[0] = vel[0] + spin[1] * rz - spin[2] * ry
     out[1] = vel[1] + spin[2] * rx - spin[0] * rz
@@ -534,7 +550,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
         // (A wall's foot, not a kerb: what stands that much higher is no floor to be lifted onto.)
         if (floor - p[1] < 6) {
           other[0] = other[1] = other[2] = 0
-          meet(b, rx, ry, rz, UP, 0.65, 0.25, null, 0, 0, 0)
+          meet(b, rx, ry, rz, UP, spec.heavy ? 1.2 : 0.65, spec.heavy ? 0 : 0.25, null, 0, 0, 0)
           sunk = Math.max(sunk, floor - p[1] + pad)
           held = true
         }
@@ -547,7 +563,9 @@ export function createPropBreakage(o: PropBreakageOptions) {
         // (Out of one that stands it goes the nearest way: what lies on it is not to be passed through it.)
         const goes = car.speed < SLOWEST ? 0 : 1
         if (!inBox(car.boxes, car.rot, cx, cy, cz, pad, (v[0] - other[0]) * goes, (v[1] - other[1]) * goes, (v[2] - other[2]) * goes, car)) continue
-        const n: V3 = [...touch.n], j = meet(b, rx, ry, rz, n, 0.3, 0.2, null, 0, 0, 0)
+        if (spec.heavy) shoved(car, b, cx, cy, cz)
+        const n: V3 = [...touch.n]
+        const j = meet(b, rx, ry, rz, n, 0.3, spec.heavy ? 0 : 0.2, null, 0, 0, 0)
         for (let a = 0; a < 3; a++) car.lost[a] -= n[a] * j / car.mass
         if (touch.depth > deepest) { deepest = touch.depth; room = car.speed < SLOWEST ? 0 : Math.hypot(...other) * h * 1.5; for (let a = 0; a < 3; a++) out[a] = n[a] }
         if (car.speed >= SLOWEST) b.still = b.awake = b.onAt = 0
@@ -683,9 +701,11 @@ export function createPropBreakage(o: PropBreakageOptions) {
         const lost = Math.hypot(car.lost[0], car.lost[2])
         if (car.speed < SLOWEST) { car.lost.fill(0); continue } // (A chair does not shift a parked car.)
         if (lost < 0.3) continue
-        const k = Math.min(1, MOST_LOST / lost)
+        // What is heavy costs more than may be told at once: the rest follows, but never so much that the car goes back.
+        const against = -(car.lost[0] * car.vel[0] + car.lost[2] * car.vel[2]) / car.speed, owed = against > car.speed ? car.speed / against : 1
+        const k = Math.min(owed, MOST_LOST / lost)
         o.struck?.(car.id, [car.lost[0] * k, 0, car.lost[2] * k])
-        car.lost.fill(0)
+        for (let a = 0; a < 3; a++) car.lost[a] *= owed - k
       }
     },
     /** Every loose part, for checks. */
