@@ -1810,7 +1810,7 @@ fn propagate_wakes_wakes_all_partners_past_32_islands() {
             of(&mut bodies, id).persist_sleep = true;
         }
         let key = if a < b { (a, b) } else { (b, a) };
-        bodies.recent_contacts.insert(key, 200);
+        bodies.recent_contacts.insert(key, Meeting { left: 200, end_on: false });
         pairs.push((a, b));
     }
     for _ in 0..120 {
