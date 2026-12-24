@@ -32,6 +32,8 @@ import {
   CLUSTER_Z,
   DEFAULT_CLUSTER_Z_FAR,
   DEFAULT_CLUSTER_Z_NEAR,
+  LOCAL_DIFFUSE_KNEE,
+  LOCAL_DIFFUSE_SLOPE,
   MAX_CLUSTER_LIGHTS,
   clusterLightsBindings,
   clusterZToDepth,
@@ -436,7 +438,7 @@ fn localIrradiance(p: vec3f, n: vec3f, paint: f32) -> vec3f {
     }
   }
   let peak = paint * max(sum.r, max(sum.g, sum.b));
-  return sum / (1.0 + max(peak - 0.26, 0.0) * 0.88);
+  return sum / (1.0 + max(peak - ${LOCAL_DIFFUSE_KNEE.toFixed(2)}, 0.0) * ${LOCAL_DIFFUSE_SLOPE.toFixed(2)});
 }
 `
 

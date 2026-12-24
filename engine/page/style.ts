@@ -399,8 +399,10 @@ export const STREET_LAMP_TINT = [1.0, 0.66, 0.36] as const
  * under the cobalt fill sums to the pale lavender-grey the look check fails. It fades out between NIGHT_GLOW_FADE_M[0] and
  * [1] from the eye, before the far model (which has no glow) takes over. The height is taken from the eye, so it slides
  * when the camera rises and is wrong across a hill (an uphill shop front gets none); the night anchors stand on level streets.
+ * #2648: 35% of round 4's (0.70, 0.42, 0.20). It stood in for light nothing gave; lit shop fronts (shop-light.ts), lit panes
+ * in the GI (gi-world.ts) and the lamps now give it where they stand, and the walls between them stay dark.
  */
-export const NIGHT_GLOW = [0.70, 0.42, 0.20] as const
+export const NIGHT_GLOW = [0.245, 0.147, 0.070] as const
 export const NIGHT_GLOW_FROM_M = 1.5
 export const NIGHT_GLOW_TO_M = 10
 export const NIGHT_GLOW_EYE_M = 2

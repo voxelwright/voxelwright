@@ -257,7 +257,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
           ao = mix(min(ao, cAo), ao * cAo, ${BRICK_SURF_TUNE.creviceGtaoCouple.toFixed(3)});
         }
         aoScalar = ao;
-        ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
+        ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.05));
         specAo = mix(ao, 1.0, 0.25);
       }
     } else {
@@ -417,8 +417,6 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       var giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;
       ${world.options.surveyedWalls && STYLE_C ? 'if (onWall) { giIrr = wallLight(giIrr); }' : ''}
       giOverride = vec4f(min(giIrr, vec3f(60000.0)), giMix);
-      // Soften GTAO slightly when combined with 80 cm voxel GI so fine contact creases stay crisp without double-darkening corners.
-      ambientAo = mix(ambientAo, mix(vec3f(1.0), ambientAo, 0.76), giMix);
     }
     if (wantRestir) {
       let rs = sampleHalfPairWithWeights(restirTex, hb);
@@ -427,7 +425,6 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       ${useF16 ? 'restirPreAdd = vec3<f16>(min(max(localPre, vec3f(0.0)), vec3f(60000.0)));' : 'restirPreAdd = localPre;'}
     }
   }
-  // After the bounce's softening above, which is for creases between cells.
   ambientAo *= surface.cavity;
   specAo *= surface.cavity;
   var effDirect = direct;

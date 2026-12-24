@@ -379,13 +379,14 @@ var<private> skyShIrr: vec4f = vec4f(0.0);
 // inflating above nightFill. ROOM_LIGHT (the guess at light through windows the march cannot see) stays out of it: the GI
 // sees the windows.
 const GI_FLOOR = 0.042;
-// How open to the sky GI finds a point: what it gathers over what the open sky would give there. Twice the ratio, so that
-// a face GI sees half as bright as the sky model still mirrors the whole sky; a sealed room (giOverride.rgb == 0) mirrors
-// none of it at day or night. 1 where GI is off.
+// How open to the sky GI finds a point: what it gathers over what the open sky would give there. 1.25 times the ratio, so
+// that a face GI sees four fifths as bright as the sky model still mirrors the whole sky, and one half as bright is partly
+// sheltered (0.63 open, #2648; at twice the ratio it kept the whole night lift). A sealed room (giOverride.rgb == 0) mirrors none of
+// it at day or night. 1 where GI is off.
 fn giOpenness(outdoor: vec3f, ndv: f32) -> f32 {
   if (giOverride.a <= 0.001) { return 1.0; }
   let lum = vec3f(0.2126, 0.7152, 0.0722);
-  let open = clamp(2.0 * dot(giOverride.rgb, lum) / max(dot(outdoor, lum), 1e-3), 0.0, 1.0);
+  let open = clamp(1.25 * dot(giOverride.rgb, lum) / max(dot(outdoor, lum), 1e-3), 0.0, 1.0);
   return mix(1.0, open, giOverride.a);
 }
 // The light a face takes from all about it, besides the sun (f32): the sky over it, the bounce off the street, the room

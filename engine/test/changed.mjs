@@ -61,7 +61,7 @@ export const RULES = [
   [/^engine\/(page\/valet\/[^/]+\.webp|sf\/valet-(podium|portraits|fleet)\.mjs|test\/fixtures\/valet-roles\/[^/]+\.png)$/, "the Valet's portraits and fleet portrait pipeline (#938, #1260)", ['valet-pipeline', 'valet-portraits', 'garage']],
   [/^engine\/(test\/style-c-anchors|bay\/north-beach-shots)\.mjs$/, 'SF camera pairs and anchor measurements', ['style-c-anchors']],
   [/^engine\/test\/style-c-city\.mjs$/, "Style C's far-tower shader checks (its frame checks read a capture: --png)", ['style-c-city']],
-  [/^engine\/(page\/wall-surface\.ts|core\/src\/bay\/wall_planes\.rs|test\/style-c-finish\.mjs)$/, 'the smooth walls drawn over the voxels, and the shade under their trim (#1440)', ['types', 'style-c-finish', 'style-c-walls', 'surface-class', ...REALM]],
+  [/^engine\/(page\/wall-surface\.ts|core\/src\/bay\/wall_planes\.rs|test\/style-c-finish\.mjs)$/, 'the smooth walls drawn over the voxels, and the shade under their trim (#1440)', ['types', 'style-c-finish', 'style-c-walls', 'surface-class', 'contrast-tuning', ...REALM]],
   [/^engine\/page\/material\/surface-class\.ts$/, 'textureless finishes and filtered joint relief (#2648)', ['types', 'surface-class', 'style-c-walls']],
   [/^engine\/test\/style-c-walls\.mjs$/, "Style C's wall colours near and far (its frame checks read a capture: --png)", ['style-c-walls']],
   [/^engine\/test\/clay-tone\.mjs$/, 'Clay & Powell dusk/day reference tone judge (its frame checks read captures: --dusk/--day) (#2648)', ['clay-tone']],
