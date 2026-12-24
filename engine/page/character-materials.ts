@@ -177,11 +177,10 @@ fn made(s: Made, l: vec3f, v: vec3f, seen: f32, sky: f32) -> Lit {
   return out;
 }
 
-/** The share of the surroundings a rough surface mirrors (Karis's fit of the GGX environment integral). */
+/** The share of the surroundings a rough surface mirrors (LIGHT's envSplit). */
 fn skyShare(f0: vec3f, rough: f32, nv: f32) -> vec3f {
-  let r = rough * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
-  let a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
-  return f0 * (-1.04 * a + r.z) + vec3f(1.04 * a + r.w);
+  let split = envSplit(rough, nv);
+  return f0 * split.x + vec3f(split.y);
 }
 
 /** Occlusion as a coloured surface shows it: light bounces between the walls of a crease and comes out in its colour. */

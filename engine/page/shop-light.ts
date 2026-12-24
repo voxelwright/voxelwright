@@ -54,7 +54,9 @@ const AIM_OUT = 0.78, AIM_DOWN = -0.625
 /** Wide soft area-spot cone: cuts off behind the glass plane, full strength over the sidewalk and wet kerb. */
 const COS_OUTER = -0.05, COS_INNER = 0.50
 /** Reference storefront width (4.4 m = 44 cells) and base linear HDR emitter power. */
-const REF_WIDTH = 44, SHOP_POWER = 2.4
+const REF_WIDTH = 44, SHOP_POWER = 1.56
+/** How far above the first shop cut a shop's worth must be to shine in full. In units of the power, so a change of power dims every shop alike. */
+const FADE_IN = 0.1875 * SHOP_POWER
 /**
  * Priority strictly below neon signs (sign-light.ts PRIORITY = 42, halo = 34), street lamps (65),
  * traffic signals (70), and vehicles (120..1000) so shop lights shed first under tight light-budget caps.
@@ -288,7 +290,7 @@ export function createShopLight(gain = 1): ShopLight {
           if (w <= least) continue
           if (lit >= most) break
         }
-        const t = allTied ? 1 : Math.min(1, (w - least) / (0.45 + 0.45 * least))
+        const t = allTied ? 1 : Math.min(1, (w - least) / (FADE_IN + 0.45 * least))
         const p = power * t * t * (3 - 2 * t)
         if (p <= 1e-4) continue
         const o = i * STRIDE
