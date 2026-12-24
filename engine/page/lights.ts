@@ -32,6 +32,8 @@ import {
   CLUSTER_Z,
   DEFAULT_CLUSTER_Z_FAR,
   DEFAULT_CLUSTER_Z_NEAR,
+  LOCAL_DIFFUSE_KNEE,
+  LOCAL_DIFFUSE_SLOPE,
   MAX_CLUSTER_LIGHTS,
   clusterLightsBindings,
   clusterZToDepth,
@@ -325,7 +327,7 @@ fn localLightMask(p: vec3f) -> vec2u {
 // overlapping the spatial tile containing anchor-relative point \`p\`, using shared energy-conserving GGX + clearcoat
 // PBR and separated diffuse/specular HDR compression (#1492).
 // \`clearcoat\`: 0 for matte world/people, 1 for glossy car paint (adds sharp GGX clearcoat lobe).
-// \`wetGround\`: 0..1 on horizontal asphalt/paving in rain (adds shimmering specular road reflections).
+// \`wetGround\`: 0..1 on wet paving and upright walls in rain (adds a streak down the road, or down the wall).
 fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, clearcoat: f32, wetGround: f32${opts.withOcclusion ? ', allowOcc: bool, hitDist: f32' : ''}) -> vec3f {
   if (localLights.info.x == 0u) { return vec3f(0.0); }
   let masks = localLightMask(p);
@@ -336,8 +338,8 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
   var diffSum = vec3f(0.0);
   var specSum = vec3f(0.0);
   ${opts.withWet ? `let wet = wetGround * localLights.grid.w;
-  let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
-  let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));` : ''}
+  let back = wetSheenBack(rd, n);
+  let side = wetSheenSide(rd, n);` : ''}
   for (var word = 0u; word < 2u; word++) {
     var mask = select(masks.x, masks.y, word == 1u);
     let baseIdx = word * 32u;
@@ -436,7 +438,7 @@ fn localIrradiance(p: vec3f, n: vec3f, paint: f32) -> vec3f {
     }
   }
   let peak = paint * max(sum.r, max(sum.g, sum.b));
-  return sum / (1.0 + max(peak - 0.26, 0.0) * 0.88);
+  return sum / (1.0 + max(peak - ${LOCAL_DIFFUSE_KNEE.toFixed(2)}, 0.0) * ${LOCAL_DIFFUSE_SLOPE.toFixed(2)});
 }
 `
 

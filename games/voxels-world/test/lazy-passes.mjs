@@ -498,6 +498,8 @@ test('the game builds its lazy passes through this owner and hands each caller\'
   assert.match(pipelines, /createLazyPasses\(/)
   assert.doesNotMatch(pipelines, /\b(?!furniture)\w+(?:Opening|Growing)\b[^\n]*Promise/, 'no second pending slot beside the owner')
   assert.match(main('graphics-wiring.ts'), /ensureFroxelFog: \(dims\) => gpuSvc\.pipelines!\.ensureFroxelFog\(dims\)/)
+  assert.match(pipelines, /const fittingsWanted = [^\n]*FITTINGS_ON\n[\s\S]{0,200}?'fittings',\s*\{\s*wanted: \(\) => \(fittingsWanted \? true : null\)/, 'fittings open through an owner, and only behind their switch')
+  assert.doesNotMatch(pipelines, /^import (?!type)[^\n]*\/fittings(?:-view)?\.ts'/m, 'and cost the boot nothing')
   for (const f of ['pipeline-prewarm.ts', 'pipeline-warmup.ts']) {
     assert.doesNotMatch(main(f), /ensure(?:DynShadows|FroxelFog)\((?:bootSpec|qualitySpecFor)/, `${f}: a queued task asks for the tier's size when it runs, not when it was listed`)
   }

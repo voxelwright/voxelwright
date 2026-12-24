@@ -5,9 +5,55 @@ import { lightsNow } from './globals.ts'
 import { GLOBALS_LIGHT_SUN_F32 } from './config.ts'
 import { rebuildShadeBind1, ensureRestirPacked, restirPackedLayers } from './resources.ts'
 import { paceRan, PACE_GPU_GI, PACE_GPU_RESTIR } from '../pace-probe.ts'
+import { DENOISE_ALPHA_60HZ } from '../lamp-fold.ts'
+import { dtBlendAlpha } from '../taa-config.ts'
+import type { VoxelGILampInput } from '../gi.ts'
 import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
 
-type HalfGbuffer = Record<'normal' | 'depth' | 'velocity' | 'material' | 'albedo', RgTextureHandle>
+export type HalfGbuffer = Record<'normal' | 'depth' | 'velocity' | 'material' | 'albedo', RgTextureHandle>
+
+/** ReSTIR's raw light, before any denoiser (#2646, slice R3a), and the diffuse's share of a frame in the history blend. */
+export interface RawLamps { readonly diffuse: RgTextureHandle; readonly specular: RgTextureHandle; readonly alpha: number }
+
+/** `keepHistory`: last frame folded too. */
+const lampInput = (st: MarchState, lamps: RawLamps, keepHistory: boolean, w: number, h: number, resolveView: (h: RgTextureHandle) => GPUTextureView): VoxelGILampInput => ({
+  diffuse: resolveView(lamps.diffuse),
+  specular: resolveView(lamps.specular),
+  output: restirPackedLayers(st, w, h).diffuse,
+  alpha: lamps.alpha,
+  reset: !keepHistory,
+})
+
+/** The lamps' diffuse light through the GI's filters on a frame that traces no GI. The shade's GI stays the zero view. */
+export function addLampDenoisePass(st: MarchState, half: HalfGbuffer, shadeInputs: RgPassId[], lamps: RawLamps, keepHistory: boolean, view: View, w: number, h: number, halfW: number, halfH: number): void {
+  const atrous1H = st.marchGraph.createTransient({
+    label: 'gi-atrous-1',
+    size: [st.halfAllocW, st.halfAllocH],
+    format: 'rgba16float',
+    usage: RG_TRANSIENT_RGBA16F_USAGE,
+  })
+  shadeInputs.push(st.marchGraph.addPass({
+    name: 'march-lamp-denoise',
+    kind: 'custom',
+    reads: [half.normal, half.depth, half.velocity, half.material, lamps.diffuse, lamps.specular],
+    writes: [atrous1H, lamps.diffuse],
+    sideEffect: true, // The lamps' history and the diffuse layer the shade reads.
+    execute({ encoder: enc, resolveTexture, resolveView }) {
+      st.extGi!.denoiseLamps(enc, {
+        depth: st.halfDepthView,
+        normal: resolveView(half.normal),
+        velocity: st.halfVelView,
+        surfTag: st.halfMatView,
+        renderSize: [halfW, halfH],
+        allocSize: [st.halfAllocW, st.halfAllocH],
+        camera: { eye: view.eye, forward: view.forward, right: view.right, up: view.up, tanHalf: view.tanHalf, aspect: w / h, near: NEAR, far: FAR },
+        zeroGi: st.zeroHalfView,
+        scratchAtrous: { texture: resolveTexture(atrous1H), view: resolveView(atrous1H) },
+        lamps: lampInput(st, lamps, keepHistory, halfW, halfH, resolveView),
+      })
+    },
+  }))
+}
 
 /**
  * Whether a frame traces the bounce light's volumes as an earlier one left them (engine/page/turns.ts). Not that it is timed:
@@ -19,9 +65,9 @@ export const carriesLight = (extra: Pick<MarcherDrawExtra, 'giCarry' | 'giForceF
 /**
  * The march's half-resolution lighting passes, added to the frame's render graph by `drawMarch` (#1603): the voxel
  * GI trace with its temporal and a-trous filters, and ReSTIR direct light from the clustered local lights. Both read
- * the half-res G-buffer that `drawMarch` writes first.
+ * the half-res G-buffer that `drawMarch` writes first. `lamps`: ReSTIR's raw light, denoised in the GI's filters.
  */
-export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPassId[], giAtrousCount: number, extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number, jx: number, jy: number): RgTextureHandle | null {
+export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPassId[], giAtrousCount: number, extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number, jx: number, jy: number, lamps: RawLamps | null = null, keepLamps = false): RgTextureHandle | null {
   let outH: RgTextureHandle | null = null
   const giRawH = st.marchGraph.createTransient({
     label: 'gi-raw',
@@ -41,8 +87,8 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
   shadeInputs.push(st.marchGraph.addPass({
     name: 'march-gi',
     kind: 'custom',
-    reads: [half.normal, half.depth, half.velocity, half.material],
-    writes: outH ? [giRawH, outH] : [giRawH],
+    reads: [half.normal, half.depth, half.velocity, half.material, ...(lamps ? [lamps.diffuse, lamps.specular] : [])],
+    writes: [giRawH, ...(outH ? [outH] : []), ...(lamps ? [lamps.diffuse] : [])],
     sideEffect: true, // Persistent radiance cascades and SVGF history, including reset frames.
     execute({ encoder: enc, resolveTexture, resolveView }) {
       const lb = GLOBALS_LIGHT_SUN_F32
@@ -172,6 +218,7 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
           reset: Boolean(extra?.giReset || extra?.giSvgfReset),
           scratchRaw: { texture: resolveTexture(giRawH), view: resolveView(giRawH) },
           scratchAtrous: { texture: resolveTexture(atrous1H), view: resolveView(atrous1H) },
+          ...(lamps ? { lamps: lampInput(st, lamps, keepLamps, halfW, halfH, resolveView) } : {}),
         },
         extra?.giTiming && (extra.giTiming.trace || extra.giTiming.svgfBegin || extra.giTiming.svgfEnd)
           ? {
@@ -193,7 +240,8 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
   return outH
 }
 
-export function addRestirPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPassId[], extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number, jx: number, jy: number, clusterActiveCount: number): void {
+/** `raw`: stop before ReSTIR's own denoiser and leave its pair to the passes that take what this returns. */
+export function addRestirPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPassId[], extra: MarcherDrawExtra | undefined, view: View, anchor: [number, number, number], w: number, h: number, halfW: number, halfH: number, jx: number, jy: number, clusterActiveCount: number, raw = false): RawLamps {
   const restirAH = st.marchGraph.createTransient({
     label: 'restir-scratch-a',
     size: [st.halfAllocW, st.halfAllocH],
@@ -260,10 +308,11 @@ export function addRestirPasses(st: MarchState, half: HalfGbuffer, shadeInputs: 
           scratchA: scratchAView,
           scratchB: scratchBView,
           outputLayers: layers,
+          rawOutputs: raw,
         },
       )
       // The scene denoiser wrote the light into the shade's two layers itself (#1681); any other evaluator is copied in.
-      if (restirOut !== layers.diffuse) {
+      if (!raw && restirOut !== layers.diffuse) {
         const packed = ensureRestirPacked(st, halfW, halfH)
         const diffuseSrc = restirOut === scratchAView
           ? resolveTexture(restirAH)
@@ -284,4 +333,5 @@ export function addRestirPasses(st: MarchState, half: HalfGbuffer, shadeInputs: 
       st.lastRestirRan = true
     },
   }))
+  return { diffuse: restirAH, specular: restirBH, alpha: dtBlendAlpha(DENOISE_ALPHA_60HZ, extra?.restirDt ?? 0) }
 }

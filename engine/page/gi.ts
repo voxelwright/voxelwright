@@ -28,7 +28,7 @@ export { giBindings, GI_WGSL, giSpecularBindings, GI_SPECULAR_WGSL } from './gi/
 export { GI_CLIPMAP_DDA_WGSL } from './gi/clipmap.ts'
 import { INJECT_WGSL } from './gi/inject.ts'
 import { DEMAND_MARK_WGSL, DEMAND_STATE_WORDS, DEMAND_COMPACT_WGSL, DEMAND_FINALIZE_WGSL, DEMAND_CLEAR_WGSL } from './gi/demand.ts'
-import { MIP_WGSL, TEMPORAL_WGSL, ATROUS_WGSL } from './gi/filters.ts'
+import { MIP_WGSL, TEMPORAL_WGSL, ATROUS_WGSL, buildLampTemporalWgsl, buildLampAtrousWgsl } from './gi/filters.ts'
 import { TRACE_WGSL } from './gi/trace.ts'
 
 export type Vec3 = readonly [number, number, number]
@@ -144,6 +144,23 @@ export interface VoxelGIInjectInput {
   demand?: VoxelGIDepthSource | null
 }
 
+/**
+ * ReSTIR's raw diffuse light, denoised in the same passes as the GI but in its own layer (#2646, slice R3a). It is
+ * irradiance with no albedo, and stays apart: the shade scales the GI by gains the lamps never get.
+ */
+export interface VoxelGILampInput {
+  /** `RestirDispatchInput.scratchA` after a `rawOutputs` dispatch. Overwritten: the first wavelet pass writes here. */
+  readonly diffuse: GPUTextureView
+  /** `scratchB` of the same dispatch, read for its alpha: 0 drops the pixel's history. */
+  readonly specular: GPUTextureView
+  /** Where the denoised light goes: `rgba16float` with `STORAGE_BINDING`, at least `renderSize`. */
+  readonly output: GPUTextureView
+  /** The new frame's share of the blend, `0..1`. */
+  readonly alpha: number
+  /** Drop the lamps' history. The GI's own `reset` leaves it alone. */
+  readonly reset?: boolean
+}
+
 export interface VoxelGITraceInput {
   /** Current frame depth (reversed-Z `depth32float` or `r32float`, 1 = near, 0 = sky/infinity; active `renderSize` sub-rect). */
   depth: GPUTextureView
@@ -179,6 +196,15 @@ export interface VoxelGITraceInput {
   scratchRaw?: { readonly texture: GPUTexture; readonly view: GPUTextureView }
   /** Optional Render Graph transient texture overriding `atrousTex[1]` for VRAM aliasing (#1495). */
   scratchAtrous?: { readonly texture: GPUTexture; readonly view: GPUTextureView }
+  /** ReSTIR's raw light to denoise alongside. Needs `lampsReady`; at least two wavelet passes then run. */
+  lamps?: VoxelGILampInput
+}
+
+/** `denoiseLamps`: a frame whose GI is off or shed, but whose lamps still need the denoiser. */
+export type VoxelGILampFrame = Pick<VoxelGITraceInput, 'depth' | 'normal' | 'velocity' | 'renderSize' | 'allocSize' | 'camera' | 'normalEncoding' | 'surfTag' | 'scratchAtrous'> & {
+  /** Any all-zero view, of any size: the GI that was not traced. */
+  readonly zeroGi: GPUTextureView
+  readonly lamps: VoxelGILampInput
 }
 
 export interface VoxelGIOptions {
@@ -297,6 +323,11 @@ export interface VoxelGIPass {
   readonly lit: boolean
   /** Runs Pass 3 (`cs_trace_gi`) and Pass 4 (`cs_svgf_temporal` + `cs_svgf_atrous`), returning `giView`. */
   traceAndDenoise(encoder: GPUCommandEncoder, input: VoxelGITraceInput, timing?: VoxelGITraceTiming): GPUTextureView
+  /** Compiles the two filters that also carry ReSTIR's light. Resolves to `lampsReady`. */
+  ensureLamps(): Promise<boolean>
+  readonly lampsReady: boolean
+  /** Pass 4 alone, for the lamps, with no trace and zero GI. The next `traceAndDenoise` starts its GI history anew. */
+  denoiseLamps(encoder: GPUCommandEncoder, input: VoxelGILampFrame): void
   /**
    * Sets (or clears with `null`) the depth source `inject()` uses for demand activation. The object is
    * read on every `inject()`, so the caller may keep one and update its fields. With none set, and no
@@ -493,36 +524,32 @@ export async function createVoxelGI(
     ],
   })
 
-  const temporalLayout = device.createBindGroupLayout({
-    label: 'gi-svgf-temporal-layout',
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 7, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
-      { binding: 8, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
-      { binding: 9, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
-      { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 11, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 12, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 13, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba8unorm' } },
-    ],
-  })
+  const temporalEntries: GPUBindGroupLayoutEntry[] = [
+    { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+    { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
+    { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+    { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+    { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+    { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+    { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+    { binding: 7, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+    { binding: 8, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+    { binding: 9, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+    { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+    { binding: 11, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+    { binding: 12, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+    { binding: 13, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba8unorm' } },
+  ]
+  const temporalLayout = device.createBindGroupLayout({ label: 'gi-svgf-temporal-layout', entries: temporalEntries })
 
-  const atrousLayout = device.createBindGroupLayout({
-    label: 'gi-svgf-atrous-layout',
-    entries: [
-      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-      { binding: 2, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
-      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-      { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-    ],
-  })
+  const atrousEntries: GPUBindGroupLayoutEntry[] = [
+    { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+    { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+    { binding: 2, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+    { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+    { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+  ]
+  const atrousLayout = device.createBindGroupLayout({ label: 'gi-svgf-atrous-layout', entries: atrousEntries })
 
   const giMeta = { warmPhase: 'first5m' as const, minTier: 'high' as const }
   const [injectPipe, mipPipe, tracePipe, temporalPipe, atrousPipe, worklistPipe, markPipe, compactPipe, finalizePipe, clearPipe] = await Promise.all([
@@ -799,8 +826,14 @@ export async function createVoxelGI(
 
   let rawGiTex = makeScreenTex('gi-raw', skipPrivateScratch ? 1 : capW, skipPrivateScratch ? 1 : capH)
   let rawGiView = rawGiTex.createView()
-  let histGiTex: [GPUTexture, GPUTexture] = [makeScreenTex('gi-hist-0', capW, capH), makeScreenTex('gi-hist-1', capW, capH)]
-  let histGiView: [GPUTextureView, GPUTextureView] = [histGiTex[0].createView(), histGiTex[1].createView()]
+  // One layer, or two once lamps are denoised here too: 0 the GI's history, 1 the lamps'.
+  let histLayers: 1 | 2 = 1
+  const makeHistTex = (label: string) =>
+    device.createTexture({ label, size: histLayers === 1 ? [capW, capH] : [capW, capH, histLayers], format: 'rgba16float', usage: SCREEN_TEX_USAGE })
+  const histView = (tex: GPUTexture, layer: 0 | 1) =>
+    histLayers === 1 ? tex.createView() : tex.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1 })
+  let histGiTex: [GPUTexture, GPUTexture] = [makeHistTex('gi-hist-0'), makeHistTex('gi-hist-1')]
+  let histGiView: [GPUTextureView, GPUTextureView] = [histView(histGiTex[0], 0), histView(histGiTex[1], 0)]
   let histMomTex: [GPUTexture, GPUTexture] = [makeScreenTex('gi-mom-0', capW, capH), makeScreenTex('gi-mom-1', capW, capH)]
   let histMomView: [GPUTextureView, GPUTextureView] = [histMomTex[0].createView(), histMomTex[1].createView()]
   let prevGeomTex: [GPUTexture, GPUTexture] = [makeScreenTex('gi-geom-0', capW, capH), makeScreenTex('gi-geom-1', capW, capH)]
@@ -839,6 +872,11 @@ export async function createVoxelGI(
   // atrousStep2Binds[histWriteIdx]: reads atrous1 + prevGeomView[histWriteIdx] -> writes atrousView[0] (step 4)
   let atrousStep2Binds: [GPUBindGroup, GPUBindGroup] | null = null
 
+  // The passes that carry the lamps too, and what they were bound to. `temporal` is indexed by the history read,
+  // `atrous` by the wavelet pass (steps 1 and 2) and then the history written.
+  let lampBinds: { temporal: [GPUBindGroup, GPUBindGroup]; atrous: [[GPUBindGroup, GPUBindGroup], [GPUBindGroup, GPUBindGroup]] } | null = null
+  const lampBound: (GPUTextureView | null)[] = new Array<GPUTextureView | null>(9).fill(null)
+
   const invalidateScreenCaches = () => {
     cachedDepth = null
     cachedNormal = null
@@ -851,6 +889,7 @@ export async function createVoxelGI(
     atrousFirstBinds = null
     atrousStep1Binds = null
     atrousStep2Binds = null
+    lampBinds = null
   }
 
   const getInjectBind = (cascadeIdx: 0 | 1 | 2, src: VoxelGridSource, readSet: 0 | 1): GPUBindGroup => {
@@ -999,6 +1038,123 @@ export async function createVoxelGI(
     ) as [GPUBindGroup, GPUBindGroup]
   }
 
+  // ── The lamps' passes (#2646, slice R3a), made when the fold is first asked for ──
+
+  let lampPipes: { temporal: GPUComputePipeline; temporalLayout: GPUBindGroupLayout; atrous: GPUComputePipeline; atrousLayout: GPUBindGroupLayout } | null = null
+  let lampPipesLoading: Promise<boolean> | null = null
+  const makeLampPipes = async (): Promise<boolean> => {
+    const COMPUTE = GPUShaderStage.COMPUTE
+    const [temporalLampMod, atrousLampMod] = await Promise.all([
+      shader(device, 'gi-svgf-temporal-lamps', buildLampTemporalWgsl()),
+      shader(device, 'gi-svgf-atrous-lamps', buildLampAtrousWgsl()),
+    ])
+    // The history out becomes a two-layer array, so the pass stays at the baseline's four storage textures.
+    const lampTemporalLayout = device.createBindGroupLayout({
+      label: 'gi-svgf-temporal-lamps-layout',
+      entries: [
+        ...temporalEntries.map((e): GPUBindGroupLayoutEntry => e.binding === 7
+          ? { binding: 7, visibility: COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' } }
+          : e),
+        { binding: 14, visibility: COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 15, visibility: COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 16, visibility: COMPUTE, texture: { sampleType: 'float' } },
+      ],
+    })
+    const lampAtrousLayout = device.createBindGroupLayout({
+      label: 'gi-svgf-atrous-lamps-layout',
+      entries: [
+        ...atrousEntries,
+        { binding: 5, visibility: COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 6, visibility: COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
+      ],
+    })
+    const [temporal, atrous] = await Promise.all([
+      createComputePipelineAsync(device, {
+        label: 'gi-svgf-temporal-lamps',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [lampTemporalLayout] }),
+        compute: { module: temporalLampMod, entryPoint: 'cs_svgf_temporal' },
+      }, { ...giMeta, shaderId: 'gi-svgf-temporal-lamps' }),
+      createComputePipelineAsync(device, {
+        label: 'gi-svgf-atrous-lamps',
+        layout: device.createPipelineLayout({ bindGroupLayouts: [lampAtrousLayout] }),
+        compute: { module: atrousLampMod, entryPoint: 'cs_svgf_atrous' },
+      }, { ...giMeta, shaderId: 'gi-svgf-atrous-lamps' }),
+    ])
+    if (destroyed) return false
+    lampPipes = { temporal, temporalLayout: lampTemporalLayout, atrous, atrousLayout: lampAtrousLayout }
+    return true
+  }
+
+  /** Gives the history its second layer. The GI's own history starts anew, once. */
+  const ensureLampHistory = () => {
+    if (histLayers === 2) return
+    histLayers = 2
+    histGiTex[0].destroy(); histGiTex[1].destroy()
+    histGiTex = [makeHistTex('gi-hist-0'), makeHistTex('gi-hist-1')]
+    histGiView = [histView(histGiTex[0], 0), histView(histGiTex[1], 0)]
+    invalidateScreenCaches()
+    historyValid = false
+    lampHistoryValid = false
+  }
+
+  const ensureLampBinds = (
+    depth: GPUTextureView, normal: GPUTextureView, velocity: GPUTextureView, surfTag: GPUTextureView,
+    rawGi: GPUTextureView, atrous1: GPUTextureView, lamps: VoxelGILampInput,
+  ) => {
+    const b = lampBound
+    if (
+      lampBinds && b[0] === depth && b[1] === normal && b[2] === velocity && b[3] === surfTag && b[4] === rawGi && b[5] === atrous1
+      && b[6] === lamps.diffuse && b[7] === lamps.specular && b[8] === lamps.output
+    ) return lampBinds
+    b[0] = depth; b[1] = normal; b[2] = velocity; b[3] = surfTag; b[4] = rawGi; b[5] = atrous1
+    b[6] = lamps.diffuse; b[7] = lamps.specular; b[8] = lamps.output
+    const lampHist = [histView(histGiTex[0], 1), histView(histGiTex[1], 1)] as const
+    const makeTemporal = (r: 0 | 1) => {
+      const w: 0 | 1 = r === 0 ? 1 : 0
+      return device.createBindGroup({
+        label: `gi-temporal-lamps-bg-${r}to${w}`,
+        layout: lampPipes!.temporalLayout,
+        entries: [
+          { binding: 0, resource: rawGi },
+          { binding: 1, resource: depth },
+          { binding: 2, resource: normal },
+          { binding: 3, resource: velocity },
+          { binding: 4, resource: histGiView[r] },
+          { binding: 5, resource: histMomView[r] },
+          { binding: 6, resource: prevGeomView[r] },
+          { binding: 7, resource: histGiTex[w].createView({ dimension: '2d-array', arrayLayerCount: 2 }) },
+          { binding: 8, resource: histMomView[w] },
+          { binding: 9, resource: prevGeomView[w] },
+          { binding: 10, resource: { buffer: temporalUbo } },
+          { binding: 11, resource: surfTag },
+          { binding: 12, resource: surfTagHistView[r] },
+          { binding: 13, resource: surfTagHistView[w] },
+          { binding: 14, resource: lamps.diffuse },
+          { binding: 15, resource: lamps.specular },
+          { binding: 16, resource: lampHist[r] },
+        ],
+      })
+    }
+    const makeAtrous = (pass: 0 | 1, hist: 0 | 1) => device.createBindGroup({
+      label: `gi-atrous-lamps-${pass}-h${hist}`,
+      layout: lampPipes!.atrousLayout,
+      entries: [
+        { binding: 0, resource: pass === 0 ? histGiView[hist] : atrousView[0] },
+        { binding: 1, resource: prevGeomView[hist] },
+        { binding: 2, resource: pass === 0 ? atrousView[0] : atrous1 },
+        { binding: 3, resource: { buffer: atrousUbos[pass] } },
+        { binding: 4, resource: surfTagHistView[hist] },
+        { binding: 5, resource: pass === 0 ? lampHist[hist] : lamps.diffuse },
+        { binding: 6, resource: pass === 0 ? lamps.diffuse : lamps.output },
+      ],
+    })
+    lampBinds = {
+      temporal: [makeTemporal(0), makeTemporal(1)],
+      atrous: [[makeAtrous(0, 0), makeAtrous(0, 1)], [makeAtrous(1, 0), makeAtrous(1, 1)]],
+    }
+    return lampBinds
+  }
+
   // ── Runtime State ─────────────────────────────────────────────────────────
 
   let casCurIdx: 0 | 1 = 0
@@ -1011,6 +1167,8 @@ export async function createVoxelGI(
 
   let histReadIdx: 0 | 1 = 0
   let historyValid = false
+  /** Whether last frame's denoise carried lamps, so layer 1 of the history and the geometry beside it are theirs. */
+  let lampHistoryValid = false
   /** Last traced frame's eye (cells, f64) and forward: SVGF compares depths along that forward (#407). */
   const prevEye = [0, 0, 0], prevFwd = [0, 0, -1]
   let prevCamValid = false
@@ -1059,8 +1217,8 @@ export async function createVoxelGI(
 
     rawGiTex = makeScreenTex('gi-raw', skipPrivateScratch ? 1 : capW, skipPrivateScratch ? 1 : capH)
     rawGiView = rawGiTex.createView()
-    histGiTex = [makeScreenTex('gi-hist-0', capW, capH), makeScreenTex('gi-hist-1', capW, capH)]
-    histGiView = [histGiTex[0].createView(), histGiTex[1].createView()]
+    histGiTex = [makeHistTex('gi-hist-0'), makeHistTex('gi-hist-1')]
+    histGiView = [histView(histGiTex[0], 0), histView(histGiTex[1], 0)]
     histMomTex = [makeScreenTex('gi-mom-0', capW, capH), makeScreenTex('gi-mom-1', capW, capH)]
     histMomView = [histMomTex[0].createView(), histMomTex[1].createView()]
     prevGeomTex = [makeScreenTex('gi-geom-0', capW, capH), makeScreenTex('gi-geom-1', capW, capH)]
@@ -1074,7 +1232,131 @@ export async function createVoxelGI(
     lastOutView = atrousView[0]
     invalidateScreenCaches()
     historyValid = false
+    lampHistoryValid = false
     reallocs++
+  }
+
+  /** The uniforms of pass 4. `giLive`: the GI was traced this frame (the lamps' filters alone read it). */
+  const writeDenoise = (
+    input: Pick<VoxelGITraceInput, 'camera'>, renderW: number, renderH: number, normEnc: GiNormalEncoding,
+    atrousCount: number, resetGi: boolean, lamps: VoxelGILampInput | undefined, giLive: boolean,
+  ) => {
+    const cam = input.camera
+    const nearDist = cam.near ?? NEAR
+    const farDist = cam.far ?? FAR
+    // ── Write Pass 4a (SVGF temporal) uniforms ─────────────────────────────
+    temporalF32[0] = renderW
+    temporalF32[1] = renderH
+    temporalF32[2] = 1 / renderW
+    temporalF32[3] = 1 / renderH
+
+    temporalF32[4] = prevRenderW
+    temporalF32[5] = prevRenderH
+    temporalF32[6] = prevRenderW > 0 ? 1 / prevRenderW : 0
+    temporalF32[7] = prevRenderH > 0 ? 1 / prevRenderH : 0
+
+    temporalF32[8] = nearDist
+    temporalF32[9] = farDist
+    temporalF32[10] = normEnc
+    temporalF32[11] = resetGi ? 1 : 0
+
+    temporalF32[12] = maxHistory
+    temporalF32[13] = 0.05
+    temporalF32[14] = 0.05
+    temporalF32[15] = 0.85
+
+    if (!prevCamValid) { prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]; prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2] }
+    temporalF32[16] = cam.forward[0]; temporalF32[17] = cam.forward[1]; temporalF32[18] = cam.forward[2]; temporalF32[19] = cam.tanHalf
+    temporalF32[20] = cam.right[0]; temporalF32[21] = cam.right[1]; temporalF32[22] = cam.right[2]; temporalF32[23] = cam.aspect
+    temporalF32[24] = cam.up[0]; temporalF32[25] = cam.up[1]; temporalF32[26] = cam.up[2]; temporalF32[27] = lamps ? lamps.alpha : 0
+    temporalF32[28] = prevFwd[0]; temporalF32[29] = prevFwd[1]; temporalF32[30] = prevFwd[2]; temporalF32[31] = lamps && lampHistoryValid && !lamps.reset ? 1 : 0
+    temporalF32[32] = cam.eye[0] - prevEye[0]; temporalF32[33] = cam.eye[1] - prevEye[1]; temporalF32[34] = cam.eye[2] - prevEye[2]; temporalF32[35] = lamps && giLive ? 1 : 0
+    prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]
+    prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2]
+    prevCamValid = true
+
+    device.queue.writeBuffer(temporalUbo, 0, temporalRaw)
+
+    // ── Write Pass 4b (3x à-trous) uniforms into 3 separate UBOs ───────────
+    for (let i = 0; i < atrousCount; i++) {
+      atrousF32[0] = renderW
+      atrousF32[1] = renderH
+      atrousF32[2] = 1 / renderW
+      atrousF32[3] = 1 / renderH
+
+      atrousF32[4] = nearDist
+      atrousF32[5] = farDist
+      atrousF32[6] = normEnc
+      atrousF32[7] = lamps && giLive ? 1 : 0
+
+      atrousF32[8] = ATROUS_STEPS[i]
+      atrousF32[9] = sigmaZ
+      atrousF32[10] = sigmaL
+      atrousF32[11] = normalPower
+
+      device.queue.writeBuffer(atrousUbos[i], 0, atrousRaw)
+    }
+  }
+
+  /** Pass 4 itself, with the lamps beside the GI where their bind groups are given. Returns the filtered GI. */
+  const encodeDenoise = (
+    encoder: GPUCommandEncoder, renderW: number, renderH: number, atrousCount: number, lamps: typeof lampBinds,
+    activeAtrous1Tex: GPUTexture, activeAtrous1View: GPUTextureView, timing?: VoxelGITraceTiming,
+  ): GPUTextureView => {
+    const gx = (renderW + 7) >> 3
+    const gy = (renderH + 7) >> 3
+    // Pass 4a: cs_svgf_temporal
+    const histWriteIdx: 0 | 1 = histReadIdx === 0 ? 1 : 0
+    const tempPass = encoder.beginComputePass(
+      timing?.temporal ? { label: 'gi-svgf-temporal', timestampWrites: timing.temporal } : { label: 'gi-svgf-temporal' },
+    )
+    tempPass.setPipeline(lamps ? lampPipes!.temporal : temporalPipe)
+    tempPass.setBindGroup(0, lamps ? lamps.temporal[histReadIdx] : temporalBinds![histReadIdx])
+    tempPass.dispatchWorkgroups(gx, gy)
+    tempPass.end()
+
+    // Pass 4b: 3-pass Edge-Stopping À-trous Wavelet Filter (step = 1, 2, 4)
+    let outTex: GPUTexture = histGiTex[histWriteIdx]
+    let outView: GPUTextureView = histGiView[histWriteIdx]
+
+    if (atrousCount > 0) {
+      const atrousList: [GPUBindGroup | undefined, GPUTexture, GPUTextureView][] = [
+        [lamps ? lamps.atrous[0][histWriteIdx] : atrousFirstBinds![histWriteIdx], atrousTex[0], atrousView[0]],
+        [lamps ? lamps.atrous[1][histWriteIdx] : atrousStep1Binds![histWriteIdx], activeAtrous1Tex, activeAtrous1View],
+        [atrousStep2Binds?.[histWriteIdx], atrousTex[0], atrousView[0]],
+      ]
+      for (let i = 0; i < atrousCount; i++) {
+        let ts: GPUComputePassTimestampWrites | undefined
+        if (timing?.atrous) {
+          if (atrousCount === 1) {
+            ts = timing.atrous
+          } else if (i === 0 && timing.atrous.beginningOfPassWriteIndex !== undefined) {
+            ts = { querySet: timing.atrous.querySet, beginningOfPassWriteIndex: timing.atrous.beginningOfPassWriteIndex }
+          } else if (i === atrousCount - 1 && timing.atrous.endOfPassWriteIndex !== undefined) {
+            ts = { querySet: timing.atrous.querySet, endOfPassWriteIndex: timing.atrous.endOfPassWriteIndex }
+          }
+        }
+        const aPass = encoder.beginComputePass(
+          ts ? { label: `gi-svgf-atrous-${ATROUS_STEPS[i]}`, timestampWrites: ts } : { label: `gi-svgf-atrous-${ATROUS_STEPS[i]}` },
+        )
+        // The lamps are done after steps 1 and 2; step 4 is the GI's alone.
+        aPass.setPipeline(lamps && i < 2 ? lampPipes!.atrous : atrousPipe)
+        aPass.setBindGroup(0, atrousList[i][0]!)
+        aPass.dispatchWorkgroups(gx, gy)
+        aPass.end()
+        outTex = atrousList[i][1]
+        outView = atrousList[i][2]
+      }
+    }
+
+    histReadIdx = histWriteIdx
+    prevRenderW = renderW
+    prevRenderH = renderH
+    lastRenderW = renderW
+    lastRenderH = renderH
+    lastOutTex = outTex
+    lastOutView = outView
+    return outView
   }
 
   const self: VoxelGIPass = {
@@ -1478,12 +1760,19 @@ export async function createVoxelGI(
       const activeRawGi = input.scratchRaw?.view ?? rawGiView
       const activeAtrous1Tex = input.scratchAtrous?.texture ?? atrousTex[1]
       const activeAtrous1View = input.scratchAtrous?.view ?? atrousView[1]
-      ensureScreenBinds(input.depth, input.normal, input.velocity, input.surfTag ?? dummySurfTagView, activeRawGi, activeAtrous1View)
+      const lamps = input.lamps
+      if (lamps) {
+        if (!lampPipes) throw new Error('VoxelGIPass: `lamps` needs `ensureLamps()` to have resolved')
+        ensureLampHistory()
+      }
+      const surfTag = input.surfTag ?? dummySurfTagView
+      ensureScreenBinds(input.depth, input.normal, input.velocity, surfTag, activeRawGi, activeAtrous1View)
 
       const mode: GiTraceMode = input.mode ?? GI_MODE_STOCHASTIC
       const spp: 1 | 2 = input.spp === 2 ? 2 : 1
       const normEnc: GiNormalEncoding = input.normalEncoding ?? GI_NORMAL_SIGNED
-      const atrousCount = Math.max(0, Math.min(3, lightBudget().giAtrous, Math.round(input.atrousPasses ?? defaultAtrousPasses)))
+      // The lamps leave the second wavelet pass in their output, so it always runs with them.
+      const atrousCount = Math.max(lamps ? 2 : 0, Math.min(3, lightBudget().giAtrous, Math.round(input.atrousPasses ?? defaultAtrousPasses)))
       const indScale = Math.max(0, input.indirectScale ?? 1.0)
       const nearDist = input.camera.near ?? NEAR
       const farDist = input.camera.far ?? FAR
@@ -1581,59 +1870,7 @@ export async function createVoxelGI(
 
       device.queue.writeBuffer(traceUbo, 0, traceRaw)
 
-      // ── Write Pass 4a (SVGF temporal) uniforms ─────────────────────────────
-      temporalF32[0] = renderW
-      temporalF32[1] = renderH
-      temporalF32[2] = 1 / renderW
-      temporalF32[3] = 1 / renderH
-
-      temporalF32[4] = prevRenderW
-      temporalF32[5] = prevRenderH
-      temporalF32[6] = prevRenderW > 0 ? 1 / prevRenderW : 0
-      temporalF32[7] = prevRenderH > 0 ? 1 / prevRenderH : 0
-
-      temporalF32[8] = nearDist
-      temporalF32[9] = farDist
-      temporalF32[10] = normEnc
-      temporalF32[11] = doReset ? 1 : 0
-
-      temporalF32[12] = maxHistory
-      temporalF32[13] = 0.05
-      temporalF32[14] = 0.05
-      temporalF32[15] = 0.85
-
-      const cam = input.camera
-      if (!prevCamValid) { prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]; prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2] }
-      temporalF32[16] = cam.forward[0]; temporalF32[17] = cam.forward[1]; temporalF32[18] = cam.forward[2]; temporalF32[19] = cam.tanHalf
-      temporalF32[20] = cam.right[0]; temporalF32[21] = cam.right[1]; temporalF32[22] = cam.right[2]; temporalF32[23] = cam.aspect
-      temporalF32[24] = cam.up[0]; temporalF32[25] = cam.up[1]; temporalF32[26] = cam.up[2]; temporalF32[27] = 0
-      temporalF32[28] = prevFwd[0]; temporalF32[29] = prevFwd[1]; temporalF32[30] = prevFwd[2]; temporalF32[31] = 0
-      temporalF32[32] = cam.eye[0] - prevEye[0]; temporalF32[33] = cam.eye[1] - prevEye[1]; temporalF32[34] = cam.eye[2] - prevEye[2]; temporalF32[35] = 0
-      prevEye[0] = cam.eye[0]; prevEye[1] = cam.eye[1]; prevEye[2] = cam.eye[2]
-      prevFwd[0] = cam.forward[0]; prevFwd[1] = cam.forward[1]; prevFwd[2] = cam.forward[2]
-      prevCamValid = true
-
-      device.queue.writeBuffer(temporalUbo, 0, temporalRaw)
-
-      // ── Write Pass 4b (3x à-trous) uniforms into 3 separate UBOs ───────────
-      for (let i = 0; i < atrousCount; i++) {
-        atrousF32[0] = renderW
-        atrousF32[1] = renderH
-        atrousF32[2] = 1 / renderW
-        atrousF32[3] = 1 / renderH
-
-        atrousF32[4] = nearDist
-        atrousF32[5] = farDist
-        atrousF32[6] = normEnc
-        atrousF32[7] = 0
-
-        atrousF32[8] = ATROUS_STEPS[i]
-        atrousF32[9] = sigmaZ
-        atrousF32[10] = sigmaL
-        atrousF32[11] = normalPower
-
-        device.queue.writeBuffer(atrousUbos[i], 0, atrousRaw)
-      }
+      writeDenoise(input, renderW, renderH, normEnc, atrousCount, doReset, lamps, true)
 
       const gx = (renderW + 7) >> 3
       const gy = (renderH + 7) >> 3
@@ -1647,64 +1884,43 @@ export async function createVoxelGI(
       tracePass.dispatchWorkgroups(gx, gy)
       tracePass.end()
 
-      // Pass 4a: cs_svgf_temporal
-      const histWriteIdx: 0 | 1 = histReadIdx === 0 ? 1 : 0
-      const tempPass = encoder.beginComputePass(
-        timing?.temporal ? { label: 'gi-svgf-temporal', timestampWrites: timing.temporal } : { label: 'gi-svgf-temporal' },
-      )
-      tempPass.setPipeline(temporalPipe)
-      tempPass.setBindGroup(0, temporalBinds![histReadIdx])
-      tempPass.dispatchWorkgroups(gx, gy)
-      tempPass.end()
-
-      // Pass 4b: 3-pass Edge-Stopping À-trous Wavelet Filter (step = 1, 2, 4)
-      let outTex: GPUTexture = histGiTex[histWriteIdx]
-      let outView: GPUTextureView = histGiView[histWriteIdx]
-
-      if (atrousCount > 0) {
-        const atrousList: [GPUBindGroup, GPUTexture, GPUTextureView][] = [
-          [atrousFirstBinds![histWriteIdx], atrousTex[0], atrousView[0]],
-          [atrousStep1Binds![histWriteIdx], activeAtrous1Tex, activeAtrous1View],
-          [atrousStep2Binds![histWriteIdx], atrousTex[0], atrousView[0]],
-        ]
-        for (let i = 0; i < atrousCount; i++) {
-          let ts: GPUComputePassTimestampWrites | undefined
-          if (timing?.atrous) {
-            if (atrousCount === 1) {
-              ts = timing.atrous
-            } else if (i === 0 && timing.atrous.beginningOfPassWriteIndex !== undefined) {
-              ts = { querySet: timing.atrous.querySet, beginningOfPassWriteIndex: timing.atrous.beginningOfPassWriteIndex }
-            } else if (i === atrousCount - 1 && timing.atrous.endOfPassWriteIndex !== undefined) {
-              ts = { querySet: timing.atrous.querySet, endOfPassWriteIndex: timing.atrous.endOfPassWriteIndex }
-            }
-          }
-          const aPass = encoder.beginComputePass(
-            ts ? { label: `gi-svgf-atrous-${ATROUS_STEPS[i]}`, timestampWrites: ts } : { label: `gi-svgf-atrous-${ATROUS_STEPS[i]}` },
-          )
-          aPass.setPipeline(atrousPipe)
-          aPass.setBindGroup(0, atrousList[i][0])
-          aPass.dispatchWorkgroups(gx, gy)
-          aPass.end()
-          outTex = atrousList[i][1]
-          outView = atrousList[i][2]
-        }
-      }
-
-      histReadIdx = histWriteIdx
+      const outView = encodeDenoise(encoder, renderW, renderH, atrousCount, lamps ? ensureLampBinds(input.depth, input.normal, input.velocity, surfTag, activeRawGi, activeAtrous1View, lamps) : null, activeAtrous1Tex, activeAtrous1View, timing)
       historyValid = true
-      prevRenderW = renderW
-      prevRenderH = renderH
-      lastRenderW = renderW
-      lastRenderH = renderH
+      lampHistoryValid = lamps !== undefined
       lastMode = mode
       frames++
-      lastOutTex = outTex
-      lastOutView = outView
       return outView
+    },
+
+    get lampsReady() { return lampPipes !== null },
+
+    ensureLamps() {
+      if (destroyed || lampPipes) return Promise.resolve(lampPipes !== null)
+      lampPipesLoading ??= makeLampPipes().finally(() => { lampPipesLoading = null })
+      return lampPipesLoading
+    },
+
+    denoiseLamps(encoder, input) {
+      if (destroyed) throw new Error('VoxelGIPass was destroyed')
+      if (!lampPipes) throw new Error('VoxelGIPass.denoiseLamps needs `ensureLamps()` to have resolved')
+      const allocSize = input.allocSize ?? input.renderSize
+      const renderW = Math.max(1, Math.min(Math.round(allocSize[0]), Math.round(input.renderSize[0])))
+      const renderH = Math.max(1, Math.min(Math.round(allocSize[1]), Math.round(input.renderSize[1])))
+      ensureCapacity(renderW, renderH)
+      ensureLampHistory()
+      const atrous1Tex = input.scratchAtrous?.texture ?? atrousTex[1]
+      const atrous1View = input.scratchAtrous?.view ?? atrousView[1]
+      const binds = ensureLampBinds(input.depth, input.normal, input.velocity, input.surfTag ?? dummySurfTagView, input.zeroGi, atrous1View, input.lamps)
+      writeDenoise(input, renderW, renderH, input.normalEncoding ?? GI_NORMAL_SIGNED, 2, true, input.lamps, false)
+      encodeDenoise(encoder, renderW, renderH, 2, binds, atrous1Tex, atrous1View)
+      // The GI's half of the history holds the zeros it was given.
+      historyValid = false
+      lampHistoryValid = true
     },
 
     reset() {
       historyValid = false
+      lampHistoryValid = false
       prevCamValid = false
       casValid = false
       prevRenderW = 0

@@ -10,8 +10,9 @@
 //
 //   ?shoplight=0      no light from storefront glass; a number up to 4 scales it
 //
-// Strictly erasable TypeScript with type-only imports so engine/test/shop-light.mjs runs it directly in Node.
+// Strictly erasable TypeScript so engine/test/shop-light.mjs runs it directly in Node.
 import type { LocalLightSink } from './lights.ts'
+import { isBurst, samePanel } from './joinery-damage.ts'
 
 /** A single lit storefront or building glass pane (#2648, #2580). Coordinates and width are in world cells (10 cm). */
 export interface LitShopPane {
@@ -54,7 +55,9 @@ const AIM_OUT = 0.78, AIM_DOWN = -0.625
 /** Wide soft area-spot cone: cuts off behind the glass plane, full strength over the sidewalk and wet kerb. */
 const COS_OUTER = -0.05, COS_INNER = 0.50
 /** Reference storefront width (4.4 m = 44 cells) and base linear HDR emitter power. */
-const REF_WIDTH = 44, SHOP_POWER = 2.4
+const REF_WIDTH = 44, SHOP_POWER = 1.56
+/** How far above the first shop cut a shop's worth must be to shine in full. In units of the power, so a change of power dims every shop alike. */
+const FADE_IN = 0.1875 * SHOP_POWER
 /**
  * Priority strictly below neon signs (sign-light.ts PRIORITY = 42, halo = 34), street lamps (65),
  * traffic signals (70), and vehicles (120..1000) so shop lights shed first under tight light-budget caps.
@@ -182,8 +185,12 @@ export function createShopLight(gain = 1): ShopLight {
       const extraPanes = Array.isArray(panels) ? panels : panes
       if (street && street.data.length >= PANEL && Number.isFinite(street.originX) && Number.isFinite(street.originZ)) {
         const { originX, originZ, data } = street
+        let last = -1
         for (let i = 0; i + PANEL <= data.length; i += PANEL) {
-          if (data[i + 3] !== SHOP_GLASS) continue
+          // Of a front that was hit, the pieces of its room are one room (joinery-damage.ts), and dark where it burst.
+          if (data[i + 3] !== SHOP_GLASS || isBurst(data, i)) continue
+          if (last >= 0 && samePanel(data, last, i)) continue
+          last = i
           const halfW = Math.hypot(data[i + 4], data[i + 6])
           const width = data[i + 16] > 0 ? data[i + 16] : halfW * 2
           const [r, g, b] = shopPaneLight(data[i + 19], data[i + 17])
@@ -288,7 +295,7 @@ export function createShopLight(gain = 1): ShopLight {
           if (w <= least) continue
           if (lit >= most) break
         }
-        const t = allTied ? 1 : Math.min(1, (w - least) / (0.45 + 0.45 * least))
+        const t = allTied ? 1 : Math.min(1, (w - least) / (FADE_IN + 0.45 * least))
         const p = power * t * t * (3 - 2 * t)
         if (p <= 1e-4) continue
         const o = i * STRIDE

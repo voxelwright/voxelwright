@@ -5,6 +5,7 @@
 // Near the eye the lamps are the street's own local lights (`spanLamps`), so they light cars and people and shine in a wet
 // road as every street lamp does. Past `near` they hand over to the rule, lamp by lamp, at the same strength.
 import type { LocalLightSink } from '../lights.ts'
+import { LOCAL_DIFFUSE_KNEE, LOCAL_DIFFUSE_SLOPE } from '../march-shade-wgsl.ts'
 import { roadAt, type Span } from './span.ts'
 
 /** How many uprights are floodlit, and how many numbers the core has of each. */
@@ -134,7 +135,7 @@ fn spanBare(p: vec3f) -> bool {
   return false;
 }
 // (A strong light is held back, as the local lights' is: march-shade-wgsl.ts compressLocalLightHdr.)
-fn spanHeld(lamps: f32, peak: f32) -> f32 { return lamps / (1.0 + max(lamps * peak - 0.26, 0.0) * 0.88); }
+fn spanHeld(lamps: f32, peak: f32) -> f32 { return lamps / (1.0 + max(lamps * peak - ${LOCAL_DIFFUSE_KNEE.toFixed(2)}, 0.0) * ${LOCAL_DIFFUSE_SLOPE.toFixed(2)}); }
 // \`given\`: how much of the near lamps' light is given beside this, by the local lights (spanLamps): 1 where they light
 // this too, 0 where nothing does but this (a reflection, the far model).
 fn spanLight(p: vec3f, n: vec3f, albedo: vec3f, given: f32) -> vec3f {

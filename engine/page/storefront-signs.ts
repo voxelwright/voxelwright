@@ -8,6 +8,7 @@ import { WALLS_ON } from './wall-surface.ts'
 import { nightGlowAtWgsl, STYLE_C } from './style.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsDiffuse } from './lights.ts'
 import { MAX_PANELS, type StreetPanels } from './shop-joinery.ts'
+import { flagWords, PIECE_BASE, PIECE_STEPS } from './joinery-damage.ts'
 import { SHOP_SHADING } from './shop-shading.ts'
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
@@ -16,7 +17,7 @@ import { AIR, FOG, GLOBALS, LIGHT, NOISE, SHADOWS, sunlitText, type Marcher, VEL
 import { CABINET_PARTS, CABINET_SHADING, cabinetParts, type Cabinet } from './cabinet-signs.ts'
 import { signLight } from './sign-light.ts'
 import { shopLight } from './shop-light.ts'
-import { signPainter, type SignPainter } from './sign-paint.ts'
+import { signPainter, type SignPainter, type SignWork } from './sign-paint.ts'
 import { GLOBALS_BYTES, SHADE_EXTRA_BYTES } from './march/config.ts'
 import { createRenderPipelineAsync, warmupBuffer, warmupPass, warmupTexture, type WarmDraw } from './pipeline-registry.ts'
 
@@ -49,6 +50,11 @@ export interface SignSpec {
   maxDistCells?: number
   /** A blade that is a tall box with sides (cabinet-signs.ts). `at` and `hv` take in its crown. */
   cabinet?: Cabinet
+  /**
+   * Only the lettering on its ground, for a board that has its own shape (fittings.ts). `aspect` is the face's width over
+   * its height. `thick` is how far each face stands from `at`: the board between them would hide one sheet read from both sides.
+   */
+  plain?: { readonly aspect: number; readonly thick: number }
   style: SignStyle
 }
 
@@ -56,6 +62,11 @@ export interface StorefrontSigns {
   readonly capacity: number
   /** Updates the active set of visible nearby signs (reuses cached atlas slots, zero per-frame repainting for unchanged ids). */
   sync(specs: readonly SignSpec[], panels?: StreetPanels): void
+  /**
+   * Letters somebody else's boards as well, in the same atlas and draw, until lent another list. They come first, take at
+   * most a quarter of the slots, and stand in for one of the street's own signs where both would hang in one place.
+   */
+  lend(specs: readonly SignSpec[]): void
   /** Uploads sign uniforms before a render pass begins; returns true when at least one sign will draw. */
   prepare(
     to: Target,
@@ -95,6 +106,9 @@ export const SHOP_LIGHT_CONSTANTS = {
   depthFarFrac: 0.09,
   giAoSoften: 0.76,
   aoFloor: 0.18,
+  /** An underside keeps its measured shade, all but a sliver of light. */
+  giAoSoftenUnder: 1.0,
+  aoFloorUnder: 0.06,
   underSkyScale: 0.55,
   canvasTransSide: 0.35,
   canvasTransUnder: 0.16,
@@ -140,8 +154,10 @@ export function shopIndirectFill(input: ShopIndirectFillInput): [number, number,
   const underW = smoothstepCpu(-0.1, -0.5, input.ny)
   const aoRaw = Number.isFinite(input.ao) ? Math.max(0, Math.min(1, input.ao)) : 1
   const giMix = Number.isFinite(input.giMix) ? Math.max(0, Math.min(1, input.giMix)) : 0
-  const aoSoft = aoRaw + ((1 - (1 - aoRaw) * SHOP_LIGHT_CONSTANTS.giAoSoften) - aoRaw) * giMix
-  const aoEff = Math.max(aoSoft, SHOP_LIGHT_CONSTANTS.aoFloor)
+  const { giAoSoften, giAoSoftenUnder, aoFloor, aoFloorUnder } = SHOP_LIGHT_CONSTANTS
+  const soften = giAoSoften + (giAoSoftenUnder - giAoSoften) * underW
+  const aoSoft = aoRaw + ((1 - (1 - aoRaw) * soften) - aoRaw) * giMix
+  const aoEff = Math.max(aoSoft, aoFloor + (aoFloorUnder - aoFloor) * underW)
   const underSkyScale = 1 + (SHOP_LIGHT_CONSTANTS.underSkyScale - 1) * underW
   const transScale = SHOP_LIGHT_CONSTANTS.canvasTransSide + (SHOP_LIGHT_CONSTANTS.canvasTransUnder - SHOP_LIGHT_CONSTANTS.canvasTransSide) * underW
   const opp = input.oppFill ?? [0, 0, 0]
@@ -198,34 +214,18 @@ export function shopWallGiBlend(
   return out
 }
 
-// Generate after boot selects the sun map size, just as the march does.
-const streetAir = () => /* wgsl */ `
-${GLOBALS}
-${SHADE_EXTRA_WGSL}
-@group(0) @binding(4) var<uniform> g: Globals;
-@group(0) @binding(5) var<uniform> shadeExtra: ShadeExtra;
-@group(0) @binding(6) var skyAerialTex: texture_3d<f32>;
-@group(0) @binding(7) var skyClampSampler: sampler;
-@group(0) @binding(8) var sunMap: texture_2d_array<f32>;
-@group(0) @binding(9) var<uniform> skySh: array<vec4f, 9>;
-${LIGHT}
-${LOCAL_LIGHTS_STRUCT}
-@group(0) @binding(13) var<uniform> localLights: LocalLights;
-@group(0) @binding(14) var gtaoTex: texture_2d<f32>;
-@group(0) @binding(15) var giTex: texture_2d<f32>;
-@group(0) @binding(16) var marchVis1Tex: texture_2d<f32>;
-${localLightsDiffuse()}
-${SKY_IRRADIANCE_WGSL}
-${SURFACE_SKY_SH_WGSL}
-${DYNAMIC_SHADOW_WGSL}
-${dynamicShadowBindings(0, 10)}
-${sunlitText(false)}
-${NOISE}
-${AIR}
-${FOG}
-${SKY_AERIAL_WGSL}
-${SURFACE_AIR_WGSL}
+/** Whether two signs hang in the same place and face the same way. */
+function sameBoard(a: SignSpec, b: SignSpec): boolean {
+  const wide = Math.max(Math.hypot(a.hu[0], a.hu[2]), Math.hypot(b.hu[0], b.hu[2]))
+  return Math.hypot(a.at[0] - b.at[0], a.at[2] - b.at[2]) < wide && Math.abs(a.at[1] - b.at[1]) < a.hv[1] + b.hv[1]
+    && a.normal[0] * b.normal[0] + a.normal[2] * b.normal[2] > 0.7
+}
 
+/**
+ * The march's GTAO and voxel GI for something drawn over it, where the marched surface behind the pixel is close enough to
+ * share them (#2648). Fittings use it too (fittings-view.ts). Reads `g`, `shadeExtra`, `gtaoTex`, `giTex`, `marchVis1Tex`, `NEAR`.
+ */
+export const shopSceneLightWgsl = () => /* wgsl */ `
 struct ShopSceneLight {
   ao: f32,
   giMix: f32,
@@ -331,8 +331,10 @@ fn shopIndirectFill(
 ) -> vec3f {
   let underW = smoothstep(-0.1, -0.5, ny);
   let aoClamped = clamp(ao, 0.0, 1.0);
-  // Soften GTAO slightly when combined with 80 cm voxel GI to match march-shade without double-darkening creases.
-  let aoEff = max(mix(aoClamped, mix(1.0, aoClamped, 0.76), giMix), 0.18);
+  // Soften GTAO slightly when combined with 80 cm voxel GI to match march-shade without double-darkening creases. Under an
+  // awning that lift showed as a pale lining, so an underside keeps the whole of its shade (#2648).
+  let soften = mix(0.76, 1.0, underW);
+  let aoEff = max(mix(aoClamped, mix(1.0, aoClamped, soften), giMix), mix(0.18, 0.06, underW));
   let underSkyScale = mix(1.0, 0.55, underW);
   var fill = max(baseFill, vec3f(0.0)) * (underSkyScale * aoEff);
   // Thin canvas transmits modest diffused light from its reverse side (tighter under overhangs so undersides stay grounded).
@@ -349,7 +351,36 @@ fn shopIndirectFill(
   }
   return max(fill, vec3f(0.0));
 }
+`
 
+// Generate after boot selects the sun map size, just as the march does.
+const streetAir = () => /* wgsl */ `
+${GLOBALS}
+${SHADE_EXTRA_WGSL}
+@group(0) @binding(4) var<uniform> g: Globals;
+@group(0) @binding(5) var<uniform> shadeExtra: ShadeExtra;
+@group(0) @binding(6) var skyAerialTex: texture_3d<f32>;
+@group(0) @binding(7) var skyClampSampler: sampler;
+@group(0) @binding(8) var sunMap: texture_2d_array<f32>;
+@group(0) @binding(9) var<uniform> skySh: array<vec4f, 9>;
+${LIGHT}
+${LOCAL_LIGHTS_STRUCT}
+@group(0) @binding(13) var<uniform> localLights: LocalLights;
+@group(0) @binding(14) var gtaoTex: texture_2d<f32>;
+@group(0) @binding(15) var giTex: texture_2d<f32>;
+@group(0) @binding(16) var marchVis1Tex: texture_2d<f32>;
+${localLightsDiffuse()}
+${SKY_IRRADIANCE_WGSL}
+${SURFACE_SKY_SH_WGSL}
+${DYNAMIC_SHADOW_WGSL}
+${dynamicShadowBindings(0, 10)}
+${sunlitText(false)}
+${NOISE}
+${AIR}
+${FOG}
+${SKY_AERIAL_WGSL}
+${SURFACE_AIR_WGSL}
+${shopSceneLightWgsl()}
 fn streetColour(in: Out, sun: vec3f) -> vec3f {
   let ndc = in.curClip.xy / in.curClip.w;
   let ray = u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y);
@@ -382,7 +413,12 @@ fn streetColour(in: Out, sun: vec3f) -> vec3f {
   }
   let giBounce = ${STYLE_C ? 'dayBounce(sceneLight.giIrr)' : 'sceneLight.giIrr'};
   let fill = shopIndirectFill(baseFill, oppFill, in.lamp, nightT2(), n.y, isCanvas, sceneLight.ao, sceneLight.giMix, giBounce);
-  var col = surfaceAir(signFinish(in, sun, fill), hazeColour(rd), rd, dist, uv);
+  ${STYLE_C ? `// Rain wets what stands in the open: the eye's own roof keeps it off (g.weather.w).
+  shopRain = clamp(g.weather.x, 0.0, 1.0) * (1.0 - g.weather.w);
+  shopFilm = vec3f(0.0, 1.0, 0.04);
+  let lit = signFinish(in, sun, fill);
+  let own = lit + shopSheen(fill, ndv, shopFilm);` : 'let own = signFinish(in, sun, fill);'}
+  var col = surfaceAir(own, hazeColour(rd), rd, dist, uv);
   // The march zeros this density when the later froxel pass owns the fog.
   if (g.fog.x > 0.0) { col = inFog(col, rd, dist); }
   return col;
@@ -421,6 +457,8 @@ struct Out {
 
 const NEAR = 1.0;
 const FAR = 100000.0;
+const PIECE_BASE = ${PIECE_BASE}u;
+const PIECE_STEPS = ${PIECE_STEPS}.0;
 
 @vertex fn vs(
   @builtin(vertex_index) v: u32,
@@ -439,7 +477,15 @@ const FAR = 100000.0;
   let front = select(0.0, 1.0, dot(n, relCenter) < 0.0);
   // Derive horizontal face handedness from cross(hu, hv) so double-sided blade signs read left-to-right on both sides even if norm differs.
   let uFront = select(0.0, 1.0, dot(cross(huBoth.xyz, hvPad.xyz), relCenter) < 0.0);
-  let p = relCenter + huBoth.xyz * (corner.x * 2.0 - 1.0) + hvPad.xyz * (corner.y * 2.0 - 1.0);
+  // What a blast left of a panel is drawn as pieces of it (joinery-damage.ts): the edges of each are in the two spare floats.
+  let piece = huBoth.w >= 2.0;
+  let across = u32(max(huBoth.w - 2.0, 0.0));
+  let along = (across >> 1u);
+  let upward = u32(max(hvPad.w, 0.0));
+  let low = vec2f(f32(along / PIECE_BASE), f32(upward / PIECE_BASE)) / PIECE_STEPS;
+  let high = vec2f(f32(along % PIECE_BASE), f32(upward % PIECE_BASE)) / PIECE_STEPS;
+  let quadUv = select(corner, mix(low, high, corner), piece);
+  let p = relCenter + huBoth.xyz * (quadUv.x * 2.0 - 1.0) + hvPad.xyz * (quadUv.y * 2.0 - 1.0);
   var out: Out;
   // Keep the sun receiver on the physical plane before applying camera bias.
   ${atmosphere ? 'out.receiver = p * u.fineScale;' : ''}
@@ -462,17 +508,18 @@ const FAR = 100000.0;
   out.curClip = clip;
   out.pos = vec4f(clip.x - u.jitterX * clip.w, clip.y - u.jitterY * clip.w, clip.z, clip.w);
   out.prevClip = u.prevViewProj * vec4f(p + u.eyeDelta, 1.0);
-  out.uv = corner;
+  out.uv = quadUv;
   out.uvRect = uvRect;
   out.front = front;
-  out.both = huBoth.w;
+  // 2: a piece that burst.
+  out.both = select(huBoth.w, 1.0 + f32(across & 1u), piece);
   out.glow = atGlow.w;
   out.norm = select(-n, n, front > 0.5);
   // The lamps are metres off and a face is flat, so its corners say enough: at every pixel they cost the pass 0.3 ms (#2591).
   ${atmosphere ? 'out.lamp = vec3f(0.0);\n  if (nightT2() > 0.0) { out.lamp = localIrradiance(g.eye + out.receiver, out.norm, 0.95); }' : ''}
   out.uFront = uFront;
   // fade = (bornSec, maxDistCells, centerDistCells) for smooth dissolve-in and outer distance fade.
-  out.fade = vec3f(hvPad.w, normPad.w, length(relCenter));
+  out.fade = vec3f(select(hvPad.w, 0.0, piece), normPad.w, length(relCenter));
   return out;
 }
 
@@ -493,7 +540,7 @@ ${STYLE_C ? SHOP_SHADING : ''}
 ${CABINET_SHADING}
 fn signFinish(in: Out, sun: vec3f, sky: vec3f) -> vec3f {
   if (isCabinet(in.glow)) { return cabinetFinish(in, sun, sky); }
-  return ${STYLE_C ? 'shopFinish(in, sun, sky)' : 'vec3f(0.0)'};
+  return ${STYLE_C ? 'burst(in, shopFinish(in, sun, sky), sky + sun * 0.59)' : 'vec3f(0.0)'};
 }
 ${atmosphere ? streetAir() : ''}
 fn evalFs(in: Out) -> vec4f {
@@ -873,6 +920,7 @@ export async function createStorefrontSigns(
   const startPerf = performance.now()
   let hasDrawnFrame = false
   let currentSpecs: readonly SignSpec[] = []
+  let streetSpecs: readonly SignSpec[] = [], lent: readonly SignSpec[] = []
   let hasPendingPaints = false
   const instData = new Float32Array(maxSigns * CABINET_PARTS * FLOATS_PER_INST)
   const uData = new Float32Array(44)
@@ -897,8 +945,12 @@ export async function createStorefrontSigns(
   const ask = (slot: number, spec: SignSpec) => {
     const gen = slotGen[slot]
     slotAsked[slot] = true
-    const sign = { title: spec.title, subtitle: spec.subtitle, category: spec.category, kind: spec.kind, cabinet: spec.cabinet, style: spec.style }
-    painter.paint({ w: slotW, h: slotH, sign }).then((bitmap) => {
+    const { plain, style } = spec
+    // A narrow blade reads a word to a line.
+    const work: SignWork = plain
+      ? { words: { text: plain.aspect < 1.5 ? spec.title.trim().replace(/\s+/g, '\n') : spec.title, style: { ground: style.bg, ink: style.ink }, aspect: plain.aspect } }
+      : { sign: { title: spec.title, subtitle: spec.subtitle, category: spec.category, kind: spec.kind, cabinet: spec.cabinet, style } }
+    painter.paint({ w: slotW, h: slotH, ...work }).then((bitmap) => {
       if (slotGen[slot] !== gen) { bitmap.close(); return }
       device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: atlas, origin: [(slot % COLS) * slotW, Math.floor(slot / COLS) * slotH, 0] }, [slotW, slotH])
       bitmap.close()
@@ -930,9 +982,9 @@ export async function createStorefrontSigns(
       // The atlas upload succeeded and this instance will be drawn.
       // Patch one float rather than uploading the block of panels again.
       const word = panels?.fascias?.get(spec.id)
-      if (panels && word !== undefined && panels.data[word] !== 1) {
-        panels.data[word] = 1
-        device.queue.writeBuffer(instances, word * 4, panels.data, word, 1)
+      if (panels && word !== undefined && panels.data[word] !== 1) for (const at of flagWords(panels.data, word)) {
+        panels.data[at] = 1
+        device.queue.writeBuffer(instances, at * 4, panels.data, at, 1)
       }
       const col = slot % COLS
       const row = Math.floor(slot / COLS)
@@ -948,28 +1000,31 @@ export async function createStorefrontSigns(
         outIdx += cabinetParts(instData, outIdx, spec, originX, originZ, [u0, v0, u1, v1], slotBornSec[slot])
         continue
       }
-      const o = outIdx * FLOATS_PER_INST
-      instData[o + 0] = spec.at[0] - originX
-      instData[o + 1] = spec.at[1]
-      instData[o + 2] = spec.at[2] - originZ
-      instData[o + 3] = spec.style.glow ? 1 : 0
-      instData[o + 4] = spec.hu[0]
-      instData[o + 5] = spec.hu[1]
-      instData[o + 6] = spec.hu[2]
-      instData[o + 7] = spec.both ? 1 : 0
-      instData[o + 8] = spec.hv[0]
-      instData[o + 9] = spec.hv[1]
-      instData[o + 10] = spec.hv[2]
-      instData[o + 11] = slotBornSec[slot]
-      instData[o + 12] = spec.normal[0]
-      instData[o + 13] = spec.normal[1]
-      instData[o + 14] = spec.normal[2]
-      instData[o + 15] = spec.maxDistCells ?? 0
-      instData[o + 16] = u0
-      instData[o + 17] = v0
-      instData[o + 18] = u1
-      instData[o + 19] = v1
-      outIdx++
+      const thick = spec.plain?.thick ?? 0
+      for (const side of thick ? [1, -1] : [1]) {
+        const o = outIdx * FLOATS_PER_INST
+        instData[o + 0] = spec.at[0] + spec.normal[0] * thick * side - originX
+        instData[o + 1] = spec.at[1]
+        instData[o + 2] = spec.at[2] + spec.normal[2] * thick * side - originZ
+        instData[o + 3] = spec.style.glow ? 1 : 0
+        instData[o + 4] = spec.hu[0] * side
+        instData[o + 5] = spec.hu[1] * side
+        instData[o + 6] = spec.hu[2] * side
+        instData[o + 7] = spec.both && !thick ? 1 : 0
+        instData[o + 8] = spec.hv[0]
+        instData[o + 9] = spec.hv[1]
+        instData[o + 10] = spec.hv[2]
+        instData[o + 11] = slotBornSec[slot]
+        instData[o + 12] = spec.normal[0] * side
+        instData[o + 13] = spec.normal[1] * side
+        instData[o + 14] = spec.normal[2] * side
+        instData[o + 15] = spec.maxDistCells ?? 0
+        instData[o + 16] = u0
+        instData[o + 17] = v0
+        instData[o + 18] = u1
+        instData[o + 19] = v1
+        outIdx++
+      }
     }
     hasPendingPaints = pending
     signCount = drawn
@@ -995,7 +1050,7 @@ export async function createStorefrontSigns(
       slotOwner.fill(null)
       for (let i = 0; i < maxSigns; i++) freeSlot(i)
       hasDrawnFrame = false
-      currentSpecs = []
+      currentSpecs = streetSpecs = []
       hasPendingPaints = false
       paintedThisFrame = 0
       panels = undefined
@@ -1019,12 +1074,14 @@ export async function createStorefrontSigns(
     sync(specs, joinery) {
       // Place the stable geometry first so asynchronous lettering uploads
       // never move or re-upload the entire block of window instances.
-      originX = joinery?.originX ?? 0
-      originZ = joinery?.originZ ?? 0
+      originX = joinery?.originX ?? Math.round(lent[0]?.at[0] ?? 0)
+      originZ = joinery?.originZ ?? Math.round(lent[0]?.at[2] ?? 0)
       panelCount = (joinery?.data.length ?? 0) / FLOATS_PER_INST
       panels = joinery
       if (march) shopLight.show(self, panels)
-      const capped = specs.length > maxSigns ? specs.slice(0, maxSigns) : specs
+      streetSpecs = specs
+      const all = lent.length ? [...lent, ...specs.filter((own) => !lent.some((other) => sameBoard(own, other)))] : specs
+      const capped = all.length > maxSigns ? all.slice(0, maxSigns) : all
       wanted.clear()
       for (let i = 0; i < capped.length; i++) wanted.add(capped[i].id)
       // Free slots no longer in the active window.
@@ -1048,7 +1105,7 @@ export async function createStorefrontSigns(
       if (joinery?.data.length) {
         for (const [id, word] of joinery.fascias ?? []) {
           const slot = slotOf.get(id)
-          joinery.data[word] = slot !== undefined && slotPainted[slot] ? 1 : 0
+          for (const at of flagWords(joinery.data, word)) joinery.data[at] = slot !== undefined && slotPainted[slot] ? 1 : 0
         }
         device.queue.writeBuffer(instances, 0, joinery.data)
       }
@@ -1056,6 +1113,11 @@ export async function createStorefrontSigns(
       // Share MAX_PAINTS_PER_FRAME across `sync()` and `prepare()` so entering a dense retail street stays budgeted.
       const budget = Math.max(0, MAX_PAINTS_PER_FRAME - paintedThisFrame)
       paintedThisFrame += uploadActiveInstances(budget)
+    },
+    lend(specs) {
+      if (!specs.length && !lent.length) return
+      lent = specs.slice(0, Math.floor(maxSigns / 4))
+      self.sync(streetSpecs, panels)
     },
     prepare(to, view, sun, day, dull, faced = null, temporal) {
       preparedWriteVel = Boolean(temporal?.writeVelocity)

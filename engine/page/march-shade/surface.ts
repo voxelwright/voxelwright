@@ -4,6 +4,7 @@ import { STYLE_C, styleCWallWgsl } from '../style.ts'
 import { wgslF32 } from '../march-shade-wgsl.ts'
 import { BRICK_SURF_TUNE } from '../brick-surface-wgsl.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
+import { WALL_RAIN } from '../material/wall-rain.ts'
 import type { World } from '../world.ts'
 
 export function surfaceWgsl(world: World, canGroundTrails: boolean): string {
@@ -27,6 +28,8 @@ struct Surface {
   at: vec3f, slope: bool, farHillW: f32, wide: f32,
   bwSmooth: bool, bwRough: f32, bwEmit: f32, retro: f32,
   brickSurfOn: bool, brickPacked: vec2u, archRoughDelta: f32, leafDapple: f32,
+  // Rain on an upright face, 0..1. The ground's is wet.
+  wallWet: f32,
   asphRough: f32, trailAo: f32, trailRough: f32,
   trailMirror: f32, trailSparkle: f32, trailWet: f32,
   // What the wall's own joints leave of the ambient light. 1 off the surveyed walls.
@@ -56,6 +59,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   var classRough = select(-1.0, SURFACE_CANVAS.baseRough, cloth);
   var wallTilt = vec2f(0.0);
   var cavity = 1.0;
+  var rainPorosity = wallPorosity(paintKind);
   // Phase 5 (#1767): Unpack full 32-bit SurfaceAttr once per visible pixel (RGB565 linear albedo,
   // sqrt(r) roughness, metallic, HDR emissive, materialClass, flags) without collapsing to 8-bit palette.
   var pagedSurf = PagedSurface(vec3f(0.0), m.rough, m.metallic, m.glow, stuff, false, false, false);
@@ -98,6 +102,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
       classRough = cladding.rough;
       wallTilt = cladding.tilt;
       cavity = surfaceCavity(cladding.joint);
+      rainPorosity = cladding.porosity;
     }
   } else if (stuff == 6u && n.y > 0.5 && (paintKind & 16u) == 0u && !FAST_SHADE) {
     // The old colour varied by whole block and re-seeded whenever the road
@@ -421,6 +426,38 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     let f0Wet = fn_wet_f0(0.04, fn_wet_film(result.wet), result.metallic);
     result.f0 = mix(vec3f(f0Wet), albedo, result.metallic);
   }
+  // Rain on an upright face (#2648): a splash band at its foot, water running down it, and a thin damp over the rest. It
+  // darkens, smooths and takes the lamps' sheen, and traces no reflection: classifyPixel never asks for one.
+  var wallWet = 0.0;
+  if (g.weather.x > 0.01 && rainReach > 0.001 && abs(geomN.y) < 0.5 && faced && !bwSmooth && (cloth || wallTakesRain(stuff))) {
+    ${world.options.surveyedWalls ? `// A belt or cornice overhead keeps the weather off; a wall that looks into a room gets none.
+    let open = select(1.0, select(wallShade(roadMeta).x, 0.0, wallIndoor(roadMeta)), onWall);
+    let sheltered = onWall && wallIndoor(roadMeta);` : `let open = 1.0;
+    let sheltered = false;`}
+    // Both patterns fade out with the brickmap (25 m), so past it only kerbs keep their splash.
+    let seen = select(0.0, bitcast<f32>(brickPacked.y), brickPacked.x != 0u);
+    let streak = f32((brickPacked.x >> 20u) & 15u) / 15.0 * seen * mix(0.82, 1.0, qc.y);
+    let damp = f32((brickPacked.x >> 24u) & 15u) / 15.0 * seen;
+    let kerb = kerbFace || (stuff == 7u && roadMeta <= -5.0);
+    let height = select(wallHeightFromDamp(damp, qc.y), 0.0, kerb);
+    var runoff = 0.0;
+    if (max(streak, damp) > 0.0) {
+      let wrap = ${WALL_RAIN.wrapCells} * i32(ROAD_UNIT) - 1;
+      let along = select(p.x + f32(i32(g.fog.w) & wrap), p.z + f32(i32(g.fogTint.a) & wrap), abs(geomN.x) > abs(geomN.z)) / ROAD_UNIT;
+      let cellPx = ROAD_UNIT / (max(hit.t, 1.0) * g.pixel) * abs(dot(rd, geomN));
+      runoff = max(streak, damp) * wallRunoffColumn(along, (p.y - g.sea) / ROAD_UNIT, g.time, smoothstep(0.4, 1.2, cellPx));
+    }
+    let fade = 1.0 - smoothstep(${wgslF32(WALL_RAIN.fadeFrom)}, ${wgslF32(WALL_RAIN.fadeTo)}, hit.t / ROAD_UNIT);
+    wallWet = select(fn_wall_rain_cover(g.weather.x, height, runoff, open) * rainReach * fade, 0.0, sheltered);
+    if (wallWet > 0.001) {
+      let wDamp = fn_wet_damp(wallWet);
+      let wFilm = fn_wet_film(wallWet);
+      let dryRough = select(select(result.rough, min(result.rough, bwRough), bwRough > 0.0), min(result.rough, 0.22), (hit.kind & 128u) != 0u && !cloth);
+      albedo = fn_wet_albedo(albedo, rainPorosity, wDamp, 0.0, wFilm);
+      asphRough = fn_wet_roughness(dryRough, wDamp, wFilm, 0.0, 0.0);
+      result.f0 = mix(vec3f(fn_wet_f0(0.04, wFilm, result.metallic)), albedo, result.metallic);
+    }
+  }
   var trailAo = 1.0;
   var trailRough = -1.0;
   var trailMirror = 0.0;
@@ -450,6 +487,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   result.brickPacked = brickPacked;
   result.archRoughDelta = archRoughDelta;
   result.leafDapple = leafDapple;
+  result.wallWet = wallWet;
   result.asphRough = asphRough;
   result.trailAo = trailAo;
   result.trailRough = trailRough;

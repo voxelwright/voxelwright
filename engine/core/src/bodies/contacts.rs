@@ -49,7 +49,7 @@ pub(super) fn steps(bodies: &mut Bodies, n: usize) -> Vec<u32> {
     out
 }
 
-fn records(out: &[u32], tag: u32) -> Vec<Vec<u32>> {
+pub(super) fn records(out: &[u32], tag: u32) -> Vec<Vec<u32>> {
     let (mut i, mut found) = (0, Vec::new());
     while i < out.len() {
         let n = out[i + 1] as usize;

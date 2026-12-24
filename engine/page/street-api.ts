@@ -181,6 +181,11 @@ export interface Ground {
   nav_bake_area?(fx: number, fz: number, radius_tiles: number, max_tiles: number): number
   nav_rebake_budget?(fx: number, fz: number, max_tiles: number): number
   nav_dirty_count?(): number
+  /** Reads the tiles missing round a place, a slice at a time; 0 where none was missing (#2590). */
+  nav_fill?(fx: number, fz: number, radius_tiles: number, budget_cells: number): number
+  /** Another escape field, a slice at a time: the threats told anew, then stepped till it is not -1. The one before serves until then. */
+  nav_flow_anew?(): void
+  nav_flow_step?(budget: number): number
   nav_flow_clear?(): void
   nav_flow_add_threat?(x: number, y: number, z: number, radius: number): void
   nav_flow_build?(): number

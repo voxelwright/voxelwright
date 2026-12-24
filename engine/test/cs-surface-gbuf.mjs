@@ -1,9 +1,10 @@
-// CPU + stub-device tests for WS1 Slice R1a (#2646): cs_refl_classify / cs_surface half-res G-buffer colour target writes.
+// CPU + stub-device tests for WS1 Slice R1 (#2646): cs_refl_classify, the plan's cs_surface, writes the half-res G-buffer.
 // Verifies:
-//   1. Naga WGSL validation of reflCode (f32 + f16, bricks off/on) and halfGbufCode with zero errors.
-//   2. Core WebGPU storage-texture compliance (<= 4 storage textures per stage, zero optional features, HALF_VEL_FORMAT = rgba16float).
-//   3. Single-exit WGSL helper hygiene, subpixel-0 reuse, and exact encoding parity with fs_half_gbuf across sky/wall/road/kerb/water/metal/window/velocity edge cases.
-//   4. Stub-device marcher lifecycle: 0 new boot pipelines, 0 half-Gbuf/refl allocations on min/phone tiers, live A/B toggle ordering (march-refl before march-gi when on), and 0 steady-state bind-group/texture allocations.
+//   1. Naga WGSL validation of every reflCode variant (f32/f16, bricks, surveyed walls) and halfGbufCode with zero errors.
+//   2. Core WebGPU storage-texture compliance: every compute entry point statically uses, and its layout binds, <= 4 storage textures.
+//   3. Single-exit WGSL helper hygiene, subpixel-0 reuse, and exact encoding parity with fs_half_gbuf, reversed-Z depth included.
+//   4. Stub-device marcher lifecycle: no march-half-gbuf pipeline or pass by default, all four targets written with reflections
+//      on or off, the A/B switch in one build, the Phase 6 fallback, 0 allocations on min/phone, 0 steady-state allocations.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -27,7 +28,7 @@ const { reflCode } = await import('../page/march-trace/refl.ts')
 const { halfGbufCode } = await import('../page/march-trace/gbuffer.ts')
 const { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } = await import('../page/march/wgsl-lib.ts')
 const { LANDMARK_LIGHT } = await import('../page/march/materials.ts')
-const { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SHADOWS, MIRRORS } = await import('../page/march/config.ts')
+const { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, HALF_DEPTH_FLOAT_FORMAT, csSurfaceGbufAsked, SHADOWS, MIRRORS } = await import('../page/march/config.ts')
 const { UPPER_WINDOW_CI_MIN } = await import('../page/upper-window.ts')
 const { marcher } = await import('../page/march.ts')
 
@@ -39,9 +40,9 @@ const CORE_STORAGE_FORMATS = new Set([
   'rgba32uint', 'rgba32sint', 'rgba32float',
 ])
 
-const mockWorldOptions = (bricks = false) => ({
+const mockWorldOptions = (bricks = false, surveyedWalls = true) => ({
   stride: 332,
-  options: { grid: [8, 4, 8], fine: 0, bricks, fineSun: false, surveyedWalls: true },
+  options: { grid: [8, 4, 8], fine: 0, bricks, fineSun: false, surveyedWalls },
 })
 
 const reflDepsFor = (useF16) => ({
@@ -86,7 +87,7 @@ function findNaga() {
   return probe.status === 0 ? 'naga' : null
 }
 
-test('naga validates reflCode (f32/f16, bricks off/on) and halfGbufCode with zero errors', () => {
+test('naga validates reflCode (f32/f16, bricks off/on, surveyed walls off/on) and halfGbufCode with zero errors', () => {
   const nagaPath = findNaga()
   assert.ok(nagaPath, 'expected naga CLI at $NAGA, ~/.cargo/bin/naga, or PATH')
   const dir = mkdtempSync(join(tmpdir(), 'cs-surface-gbuf-naga-'))
@@ -95,6 +96,8 @@ test('naga validates reflCode (f32/f16, bricks off/on) and halfGbufCode with zer
       ['refl-f32.wgsl', reflCode(mockWorldOptions(false), reflDepsFor(false), false)],
       ['refl-f16.wgsl', reflCode(mockWorldOptions(false), reflDepsFor(true), true)],
       ['refl-bricks-f32.wgsl', reflCode(mockWorldOptions(true), reflDepsFor(false), false)],
+      ['refl-no-surveyed-walls-f32.wgsl', reflCode(mockWorldOptions(false, false), reflDepsFor(false), false)],
+      ['refl-no-surveyed-walls-f16.wgsl', reflCode(mockWorldOptions(false, false), reflDepsFor(true), true)],
       ['half-gbuf.wgsl', halfGbufCode(traceDeps)],
     ]
     for (const [name, src] of modules) {
@@ -126,9 +129,15 @@ test('encodeHalfGbuf WGSL is single-exit, reserved-name-free, reuses subpixel 0,
 
   // Reuses subpixel 0 (hpx * 2) loaded during the Bayer classification loop and gates writes on rp.state.w bit 0.
   assert.match(classifyFn, /if\s*\(\s*sub\s*==\s*0u\s*\)\s*\{\s*haveSub0\s*=\s*true;/, 'cs_refl_classify caches subpixel 0 from Bayer loop')
-  assert.match(classifyFn, /if\s*\(\s*\(rp\.state\.w\s*&\s*1u\)\s*!=\s*0u\s*\)/, 'cs_refl_classify gates half G-buffer writes on rp.state.w bit 0')
+  assert.match(wgsl, /const SURFACE_HALF_GBUF = 1u;\s*const SURFACE_REFL = 2u;/, 'bits as march/draw.ts sets them')
+  const reflJob = classifyFn.indexOf('if ((rp.state.w & SURFACE_REFL) != 0u)'), gbufJob = classifyFn.indexOf('if ((rp.state.w & SURFACE_HALF_GBUF) != 0u)')
+  const picks = [...classifyFn.matchAll(/picked = true;/g)].map((m) => m.index)
+  assert.ok(reflJob > 0 && gbufJob > reflJob, 'each job has its own gate')
+  assert.ok(picks.length === 1 && picks[0] > reflJob && picks[0] < gbufJob, 'only the reflection job picks a tile, so without it nothing is appended')
+  assert.doesNotMatch(classifyFn, /reflRawOut/, 'reflRawOut would be a fifth storage texture')
   assert.match(classifyFn, /textureStore\(\s*halfGeomOut\b/, 'writes halfGeomOut')
   assert.match(classifyFn, /textureStore\(\s*halfVelOut\b/, 'writes halfVelOut')
+  assert.match(classifyFn, /textureStore\(\s*halfDepthOut\s*,\s*vec2i\(hpx\)\s*,\s*vec4f\(hg\.depth, 0\.0, 0\.0, 0\.0\)\s*\)/, 'writes halfDepthOut')
   assert.match(classifyFn, /textureStore\(\s*halfMatAlbedoOut\s*,\s*vec2i\(hpx\)\s*,\s*0\s*,\s*hg\.material\s*\)/, 'writes material to layer 0')
   assert.match(classifyFn, /textureStore\(\s*halfMatAlbedoOut\s*,\s*vec2i\(hpx\)\s*,\s*1\s*,\s*hg\.albedo\s*\)/, 'writes albedo to layer 1')
 
@@ -143,7 +152,7 @@ test('encodeHalfGbuf WGSL is single-exit, reserved-name-free, reuses subpixel 0,
 
   // envProbeLayout1 isolation: cs_env_probe and reflLitHit must not reference half-Gbuf storage targets.
   for (const [name, body] of [['cs_env_probe', envProbeFn], ['reflLitHit', litHitFn]]) {
-    assert.doesNotMatch(body, /\b(?:halfGeomOut|halfVelOut|halfMatAlbedoOut)\b/, `${name} must not reference half G-buffer storage textures`)
+    assert.doesNotMatch(body, /\b(?:halfGeomOut|halfVelOut|halfMatAlbedoOut|halfDepthOut)\b/, `${name} must not reference half G-buffer storage textures`)
   }
 
   // Legacy halfGbufCode matches rgba16float velocity target (vec4f).
@@ -153,6 +162,21 @@ test('encodeHalfGbuf WGSL is single-exit, reserved-name-free, reuses subpixel 0,
   assert.equal(HALF_VEL_FORMAT, 'rgba16float', 'HALF_VEL_FORMAT uses core storage-compatible & filterable rgba16float')
   assert.ok(CORE_STORAGE_FORMATS.has(HALF_VEL_FORMAT))
   assert.ok(CORE_STORAGE_FORMATS.has(VIS_NORMAL_FORMAT))
+  assert.equal(HALF_DEPTH_FLOAT_FORMAT, 'r32float')
+
+  // The entry point itself, not only its layout: four storage textures, the baseline of a stage.
+  const storage = [...wgsl.matchAll(/var (\w+): texture_storage_\w+</g)].map((m) => m[1])
+  for (const entry of ['cs_refl_classify', 'cs_refl_trace', 'cs_refl_denoise', 'cs_env_probe']) {
+    const used = storage.filter((name) => new RegExp(`\\b${name}\\b`).test(extractWgslFn(wgsl, entry)))
+    assert.ok(used.length <= 4, `${entry} uses ${used.length} storage textures: ${used.join(', ')}`)
+  }
+})
+
+test('the address asks for the render pass by either name, and cs_surface otherwise', () => {
+  assert.equal(csSurfaceGbufAsked(''), true)
+  assert.equal(csSurfaceGbufAsked('?cs_surface_gbuf=1'), true)
+  assert.equal(csSurfaceGbufAsked('?cs_surface_gbuf=0'), false)
+  assert.equal(csSurfaceGbufAsked('?legacy_half_gbuf=1'), false)
 })
 
 // Pure-CPU parity check between legacy fs_half_gbuf and compute encodeHalfGbuf formulas.
@@ -182,6 +206,7 @@ function evalHalfGbufReference(sample, ctx) {
       velocity: [0, 0, 0, 0],
       material: [0.9, 0, 0, 0],
       albedo: [1, 1, 1, 0],
+      depth: 0,
     }
   }
   const jitUV = [(fpx[0] + 0.5 + ctx.jitter[0]) / ctx.res[0], (fpx[1] + 0.5 + ctx.jitter[1]) / ctx.res[1]]
@@ -236,6 +261,7 @@ function evalHalfGbufReference(sample, ctx) {
     velocity: [vel[0], vel[1], 0, 0],
     material: [surfRough, surfMet, wetSurf, surfTagNorm],
     albedo: [baseAlb[0], baseAlb[1], baseAlb[2], lodCodeNorm],
+    depth: Math.min(1.0, Math.max(0.0, 1.0 / linZ)),
   }
 }
 
@@ -259,6 +285,15 @@ test('encodeHalfGbuf WGSL mirrors fs_half_gbuf across sky, solid wall, road/kerb
     assert.ok(encodeFn.includes(formula), `encodeHalfGbuf missing formula: ${formula}`)
     assert.ok(legacyFn.includes(formula), `fs_half_gbuf missing formula: ${formula}`)
   }
+  // Depth: one expression over the same near plane in both, and 0 on sky in both.
+  const flat = (wgsl) => wgsl.replace(/HALF_GBUF_NEAR/g, 'NEAR').replace(/\s+/g, ' ')
+  for (const [name, fn] of [['encodeHalfGbuf', encodeFn], ['fs_half_gbuf', legacyFn]]) {
+    assert.ok(flat(fn).includes('let linZ = max(v1.x * dot(rd, g.forward), NEAR);'), `${name}: linZ`)
+    assert.ok(flat(fn).includes('clamp(NEAR / linZ, 0.0, 1.0)'), `${name}: reversed-Z depth`)
+    assert.match(flat(fn), /vec4f\(1\.0, 1\.0, 1\.0, 0\.0\), 0\.0,? ?\)/, `${name}: depth 0 on sky`)
+  }
+  assert.match(reflWgsl, /const HALF_GBUF_NEAR = 1\.0;/)
+  assert.match(gbufWgsl, /const NEAR = 1\.0;/)
 
   // Exercise all edge cases against the reference encoder.
   const materials = Array.from({ length: 16 }, (_, i) => ({
@@ -285,7 +320,7 @@ test('encodeHalfGbuf WGSL mirrors fs_half_gbuf across sky, solid wall, road/kerb
 
   // 1. Sky miss
   const sky = evalHalfGbufReference({ fpx: [0, 0], v0: [0, 0, 0, 0], v1: [-1, 0, 0, 0] }, ctx)
-  assert.deepEqual(sky, { geom: [0, 0, 0, 0], velocity: [0, 0, 0, 0], material: [0.9, 0, 0, 0], albedo: [1, 1, 1, 0] })
+  assert.deepEqual(sky, { geom: [0, 0, 0, 0], velocity: [0, 0, 0, 0], material: [0.9, 0, 0, 0], albedo: [1, 1, 1, 0], depth: 0 })
 
   // 2. Solid wall (horizontal normal preserved, wetSurf = 0, clamped albedo, lodCode = 2/255)
   const wall = evalHalfGbufReference({ fpx: [100, 80], v0: [12, 20, 5, pack(2, 10, 1, 0)], v1: [40, 0, 0, 0] }, ctx)
@@ -293,6 +328,9 @@ test('encodeHalfGbuf WGSL mirrors fs_half_gbuf across sky, solid wall, road/kerb
   assert.equal(wall.material[2], 0.0)
   assert.equal(wall.albedo[0], 0.04, 'albedo clamped to >= 0.04')
   assert.equal(wall.albedo[3], 2 / 255)
+  assert.equal(wall.depth, 1 / wall.geom[3], 'reversed-Z of the linear depth beside it')
+  const touching = evalHalfGbufReference({ fpx: [320, 180], v0: [12, 20, 5, pack(2, 10, 1, 0)], v1: [0.2, 0, 0, 0] }, ctx)
+  assert.equal(touching.depth, 1, 'nearer than the near plane clamps to 1')
   assert.equal(wall.velocity[2], 0)
   assert.equal(wall.velocity[3], 0)
 
@@ -348,6 +386,8 @@ function makeStubDevice() {
   const computePipelines = []
   const renderPipelines = []
   const passOrder = []
+  const renderPasses = []
+  const computePasses = []
   const writtenBuffers = new Map()
   const makeBuf = (desc = {}) => {
     const size = desc.size ?? 64
@@ -432,11 +472,14 @@ function makeStubDevice() {
       return {
         beginRenderPass(desc) {
           if (desc?.label) passOrder.push(`render:${desc.label}`)
+          renderPasses.push(desc)
           return { setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }
         },
         beginComputePass(desc) {
           if (desc?.label) passOrder.push(`compute:${desc.label}`)
-          return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, dispatchWorkgroupsIndirect() {}, end() {} }
+          const run = { label: desc?.label ?? '', groups: [], size: null }
+          computePasses.push(run)
+          return { setPipeline() {}, setBindGroup(i, group) { run.groups[i] = group }, dispatchWorkgroups(...size) { run.size = size }, dispatchWorkgroupsIndirect() {}, end() {} }
         },
         copyBufferToBuffer() {},
         copyTextureToTexture() {},
@@ -455,7 +498,7 @@ function makeStubDevice() {
       onSubmittedWorkDone: () => Promise.resolve(),
     },
   }
-  return { device, textures, bindGroupLayouts, bindGroups, computePipelines, renderPipelines, passOrder, writtenBuffers }
+  return { device, textures, bindGroupLayouts, bindGroups, computePipelines, renderPipelines, passOrder, renderPasses, computePasses, writtenBuffers }
 }
 
 function makeStubWorld(device) {
@@ -486,139 +529,249 @@ const sampleView = {
   tanHalf: 0.7,
 }
 
-test('stub-device marcher: min/phone allocates zero half-Gbuf/refl targets; desktop respects core 4-storage limit, A/B switch ordering, and zero steady-state allocs', async () => {
-  // 1. Phone / min tier: zero half-Gbuf and zero split-refl allocations (including 1x1 storage fallbacks).
-  {
-    const stub = makeStubDevice()
-    const world = makeStubWorld(stub.device)
-    const m = await marcher(stub.device, 'rgba16float', world, false, false, [640, 360], {
-      qualityTier: 'min',
-      phone: true,
-      gtao: false,
-      gi: false,
-      sparseVis: false,
-      splitRefl: false,
-      fastShade: true,
-      deferNonCritical: true,
-    })
-    assert.equal(m.csSurfaceHalfGbuf, false, 'csSurfaceHalfGbuf defaults to false')
-    const target = {
-      color: stub.device.createTexture({ label: 'to-color', size: [64, 64], format: 'rgba16float' }).createView(),
-      depth: stub.device.createTexture({ label: 'to-depth', size: [64, 64], format: 'depth32float' }).createView(),
-      size: [64, 64],
-      allocSize: [64, 64],
-      format: 'rgba16float',
+const targetFor = (device) => ({
+  color: device.createTexture({ label: 'to-color', size: [64, 64], format: 'rgba16float' }).createView(),
+  depth: device.createTexture({ label: 'to-depth', size: [64, 64], format: 'depth32float' }).createView(),
+  size: [64, 64],
+  allocSize: [64, 64],
+  format: 'rgba16float',
+})
+
+/** A desktop marcher with a GI (or ReSTIR) pass that notes the half-res views it is handed. */
+async function litMarcher({ restirOnly = false, ...options } = {}) {
+  const stub = makeStubDevice()
+  const m = await marcher(stub.device, 'rgba16float', makeStubWorld(stub.device), false, false, [640, 360], {
+    qualityTier: 'high', phone: false, gtao: false, gi: true, sparseVis: false, splitRefl: true, fastShade: false, deferNonCritical: false, ...options,
+  })
+  const booted = { compute: stub.computePipelines.map((p) => p.label), render: stub.renderPipelines.map((p) => p.label) }
+  const giView = stub.device.createTexture({ label: 'mock-gi-out', size: [32, 32], format: 'rgba16float' }).createView()
+  const seen = []
+  const gi = {
+    lit: true,
+    giView,
+    inject() {},
+    traceAndDenoise(_enc, input) {
+      stub.passOrder.push('custom:march-gi')
+      seen.push(input)
+      return giView
+    },
+  }
+  // ReSTIR in place of GI, by the light of one clustered lamp.
+  const restir = {
+    dispatch(_enc, input) {
+      stub.passOrder.push('custom:march-restir')
+      seen.push(input)
+      return input.outputLayers.diffuse
+    },
+  }
+  if (restirOnly) {
+    const lamps = await m.localLights.initClustered(64)
+    const stats = lamps.stats
+    lamps.stats = () => ({ ...stats(), lightCount: 1 })
+  }
+  m.setExternalPasses(restirOnly ? { restir } : { gi })
+  await m.whenWarm()
+  const target = targetFor(stub.device)
+  let time = 0
+  const draw = () => {
+    stub.passOrder.length = stub.renderPasses.length = stub.computePasses.length = seen.length = 0
+    m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, ++time, undefined, undefined, undefined, restirOnly ? { restirActive: true, clusterActive: true } : { giActive: true })
+    return {
+      order: [...stub.passOrder],
+      lit: seen[0],
+      flags: stub.writtenBuffers.get('march-refl-params')?.[7],
+      surface: stub.computePasses.find((p) => p.label === 'march-refl-classify'),
     }
-    const enc = stub.device.createCommandEncoder()
-    m.draw(enc, target, sampleView, SHADOWS | MIRRORS, 1.0)
-    const forbidden = stub.textures.filter((t) => /^march-(?:half-|refl-(?:hist|meta|half-))/.test(t.label))
-    assert.equal(forbidden.length, 0, `min/phone tier must allocate zero half-Gbuf/refl textures, got: ${forbidden.map((t) => t.label).join(', ')}`)
-    m.destroy()
+  }
+  return { stub, m, gi, draw, booted }
+}
+
+const bound = (run, binding) => run.groups[1].entries.find((e) => e.binding === binding)?.resource
+
+/** The one surface dispatch of a frame covers the half-res frame and writes the four textures GI then reads. */
+function assertWritesWhatGiReads(frame) {
+  assert.ok(frame.lit, `GI or ReSTIR ran: ${frame.order.join(' -> ')}`)
+  assert.equal(frame.order.filter((p) => p === 'compute:march-refl-classify').length, 1, 'one surface dispatch a frame')
+  assert.ok(!frame.order.includes('render:march-half-gbuf'), `no half G-buffer render pass: ${frame.order.join(' -> ')}`)
+  assert.ok(frame.order.indexOf('compute:march-refl-classify') < frame.order.findIndex((p) => p.startsWith('custom:')), 'before its reader')
+  assert.deepEqual(frame.surface.size, [4, 4, 1], '32x32 half-res texels in 8x8 groups')
+  assert.equal(bound(frame.surface, 17), frame.lit.normal)
+  assert.equal(bound(frame.surface, 18), frame.lit.velocity)
+  assert.equal(bound(frame.surface, 19).texture, (frame.lit.surfTag ?? frame.lit.material).texture)
+  assert.equal(bound(frame.surface, 20), frame.lit.depth)
+  const usage = frame.lit.depth.texture.usage
+  assert.equal(frame.lit.depth.texture.format, 'r32float')
+  assert.ok((usage & GPUTextureUsage.STORAGE_BINDING) && (usage & GPUTextureUsage.TEXTURE_BINDING))
+}
+
+test('min/phone allocates no half G-buffer or reflection target', async () => {
+  const stub = makeStubDevice()
+  const m = await marcher(stub.device, 'rgba16float', makeStubWorld(stub.device), false, false, [640, 360], {
+    qualityTier: 'min', phone: true, gtao: false, gi: false, sparseVis: false, splitRefl: false, fastShade: true, deferNonCritical: true,
+  })
+  m.draw(stub.device.createCommandEncoder(), targetFor(stub.device), sampleView, SHADOWS | MIRRORS, 1.0)
+  const made = stub.textures.filter((t) => /^march-(?:half-|refl-(?:hist|meta|half-))/.test(t.label)).map((t) => t.label)
+  assert.deepEqual(made, [])
+  assert.ok(!stub.computePipelines.some((p) => /^march-refl/.test(p.label)) && !stub.renderPipelines.some((p) => p.label === 'march-half-gbuf'))
+  m.destroy()
+})
+
+test('by default cs_surface writes the half G-buffer in the reflection classify dispatch, and the render pass is never made', async () => {
+  const { stub, m, draw, booted } = await litMarcher()
+  assert.equal(m.csSurfaceHalfGbuf, true, 'on by default')
+  assert.equal(booted.compute.filter((l) => l === 'march-refl-classify').length, 1)
+  assert.ok(!booted.render.includes('march-half-gbuf'), 'not compiled at boot')
+
+  // The layout against a device that offers nothing optional: exactly the four targets, all core storage formats.
+  const layout = stub.bindGroupLayouts.find((b) => b.label === 'march-refl-classify-bgl1')
+  assert.deepEqual(layout.entries.filter((e) => e.storageTexture).map((e) => [e.binding, e.storageTexture.format, e.storageTexture.viewDimension ?? '2d']), [
+    [17, 'rgba16float', '2d'], [18, 'rgba16float', '2d'], [19, 'rgba8unorm', '2d-array'], [20, 'r32float', '2d'],
+  ])
+  for (const b of stub.bindGroupLayouts.filter((b) => /^march-/.test(b.label))) {
+    const storage = b.entries.filter((e) => e.storageTexture)
+    assert.ok(storage.length <= 4, `${b.label} binds ${storage.length} storage textures`)
+    for (const e of storage) assert.ok(CORE_STORAGE_FORMATS.has(e.storageTexture.format), `${b.label}: ${e.storageTexture.format} is a core storage format`)
   }
 
-  // 2. Desktop tier: core storage limits, default switch off -> bit-identical ordering, switch on -> march-refl before march-gi with rp.state.w = 1, 0 steady-state allocs.
-  {
-    const stub = makeStubDevice()
-    const world = makeStubWorld(stub.device)
-    const m = await marcher(stub.device, 'rgba16float', world, false, false, [640, 360], {
-      qualityTier: 'high',
-      phone: false,
-      gtao: false,
-      gi: true,
-      sparseVis: false,
-      splitRefl: true,
-      fastShade: false,
-      deferNonCritical: false,
-    })
+  const frame = draw()
+  assertWritesWhatGiReads(frame)
+  assert.equal(m.halfGbufBy, 'surface')
+  assert.equal(frame.flags, 3, 'both jobs asked for')
+  assert.ok(!stub.textures.some((t) => t.label === 'march-half-depth'), 'no depth32float half depth either')
 
-    // Check reflClassifyLayout1 respects baseline maxStorageTexturesPerShaderStage = 4 and core storage formats.
-    const clsBgl = stub.bindGroupLayouts.find((b) => b.label === 'march-refl-classify-bgl1')
-    assert.ok(clsBgl, 'found march-refl-classify-bgl1')
-    const storageEntries = clsBgl.entries.filter((e) => e.storageTexture)
-    assert.equal(storageEntries.length, 4, 'march-refl-classify-bgl1 stays at WebGPU baseline 4 storage textures')
-    for (const e of storageEntries) {
-      assert.ok(CORE_STORAGE_FORMATS.has(e.storageTexture.format), `storage format ${e.storageTexture.format} must be a core WebGPU storage format`)
-    }
-    const matEntry = storageEntries.find((e) => e.binding === 19)
-    assert.equal(matEntry?.storageTexture.viewDimension, '2d-array', 'binding 19 packs material + albedo as 2d-array rgba8unorm')
+  // The value the classifier no longer stores is cleared before the trace overwrites the picked tiles.
+  const clear = stub.renderPasses.find((p) => p.label === 'march-refl-raw-clear')
+  assert.deepEqual(clear.colorAttachments.map((a) => [a.loadOp, a.storeOp, a.clearValue]), [['clear', 'store', [0, 0, 0, -1]]])
+  const trace = stub.computePasses.find((p) => p.label === 'march-refl-trace'), denoise = stub.computePasses.find((p) => p.label === 'march-refl-denoise')
+  assert.equal(clear.colorAttachments[0].view, bound(trace, 6))
+  assert.equal(clear.colorAttachments[0].view, bound(denoise, 9))
+  assert.ok(clear.colorAttachments[0].view.texture.usage & GPUTextureUsage.RENDER_ATTACHMENT)
+  assert.ok(frame.order.indexOf('render:march-refl-raw-clear') < frame.order.indexOf('compute:march-refl-trace'))
 
-    // Boot compute pipeline count for march-refl-classify stays 1 (zero extra boot pipelines).
-    assert.equal(stub.computePipelines.filter((p) => p.label === 'march-refl-classify').length, 1)
+  const textures = stub.textures.length, groups = stub.bindGroups.length
+  draw()
+  assert.equal(stub.textures.length, textures, 'a steady frame makes no texture')
+  assert.equal(stub.bindGroups.length, groups, 'nor a bind group')
+  assert.ok(!stub.renderPipelines.some((p) => p.label === 'march-half-gbuf'), 'still never compiled')
 
-    // Check half-gbuf render pipeline target 1 format matches HALF_VEL_FORMAT.
-    const hgPipe = stub.renderPipelines.find((p) => p.label === 'march-half-gbuf')
-    assert.ok(hgPipe, 'found march-half-gbuf render pipeline')
-    assert.equal(hgPipe.desc.fragment.targets[1].format, HALF_VEL_FORMAT)
+  const owned = stub.textures.filter((t) => /^march-half-(?:depth-float|vel|mat-albedo)$/.test(t.label))
+  assert.equal(owned.length, 3)
+  m.destroy()
+  for (const t of owned) assert.equal(t.destroyCount, 1, `${t.label} destroyed once`)
+})
 
-    // Attach a minimal mock GI pass so runHalfGbuf && runGiPass execute.
-    const mockGiView = stub.device.createTexture({ label: 'mock-gi-out', size: [32, 32], format: 'rgba16float' }).createView()
-    const mockGi = {
-      lit: true,
-      giView: mockGiView,
-      inject() {},
-      traceAndDenoise() {
-        stub.passOrder.push('custom:march-gi')
-        return mockGiView
-      },
-    }
-    m.setExternalPasses({ gi: mockGi })
-    await m.whenWarm()
+test('cs_surface writes all four targets with reflections off, and appends to no worklist', async () => {
+  // Left out for a frame: the pass is there, only its reflection job is not asked for.
+  const { stub, m, draw } = await litMarcher()
+  draw()
+  m.ablate = new Set(['refl'])
+  const off = draw()
+  assertWritesWhatGiReads(off)
+  assert.equal(off.flags, 1, 'the half G-buffer alone')
+  assert.ok(!off.order.some((p) => /refl-(?:trace|denoise|raw-clear)/.test(p)))
+  m.ablate = null
+  assert.equal(draw().flags, 3)
+  m.destroy()
 
-    const target = {
-      color: stub.device.createTexture({ label: 'to-color', size: [64, 64], format: 'rgba16float' }).createView(),
-      depth: stub.device.createTexture({ label: 'to-depth', size: [64, 64], format: 'depth32float' }).createView(),
-      size: [64, 64],
-      allocSize: [64, 64],
-      format: 'rgba16float',
-    }
+  // Never on: only the one pipeline of the reflection module is compiled, and no reflection texture or list is made.
+  const plain = await litMarcher({ splitRefl: false })
+  assert.deepEqual(plain.booted.compute.filter((l) => /^march-(?:refl|env)/.test(l)), ['march-refl-classify'])
+  const frame = plain.draw()
+  assertWritesWhatGiReads(frame)
+  assert.equal(frame.flags, 1)
+  assert.equal(bound(frame.surface, 5).buffer.label, 'march-refl-no-list')
+  assert.deepEqual(plain.stub.textures.filter((t) => /^march-refl-(?:hist|meta|half)/.test(t.label)).map((t) => t.label), [])
 
-    // Frame 1 (switch OFF by default): march-gi runs before march-refl, rp.state.w === 0.
-    stub.passOrder.length = 0
-    m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 1.0, undefined, undefined, undefined, { giActive: true })
-    assert.equal(stub.writtenBuffers.get('march-refl-params')?.[7], 0, 'default switch OFF sets rp.state.w = 0')
-    const giIdxOff = stub.passOrder.indexOf('custom:march-gi')
-    const clsIdxOff = stub.passOrder.indexOf('compute:march-refl-classify')
-    assert.ok(giIdxOff >= 0 && clsIdxOff > giIdxOff, `switch OFF keeps legacy order (march-gi before march-refl): ${stub.passOrder.join(' -> ')}`)
+  // A reshade keeps it, though split reflections are off.
+  await plain.m.reshade((w) => w)
+  plain.draw() // asks for the GI shade variant, which a reshade drops
+  await plain.m.whenWarm()
+  assertWritesWhatGiReads(plain.draw())
+  plain.m.destroy()
+})
 
-    // Verify half-Gbuf colour textures have STORAGE_BINDING and core formats.
-    const halfVelTex = stub.textures.find((t) => t.label === 'march-half-vel')
-    const halfMatAlbedoTex = stub.textures.find((t) => t.label === 'march-half-mat-albedo')
-    assert.ok(halfVelTex && halfMatAlbedoTex, 'allocated half-vel and packed 2-layer half-mat-albedo textures')
-    assert.equal(halfVelTex.format, 'rgba16float')
-    assert.ok((halfVelTex.usage & GPUTextureUsage.STORAGE_BINDING) !== 0, 'halfVelTex has STORAGE_BINDING')
-    assert.equal(halfMatAlbedoTex.format, 'rgba8unorm')
-    assert.equal(halfMatAlbedoTex.size[2], 2, 'halfMatAlbedoTex has 2 array layers')
-    assert.ok((halfMatAlbedoTex.usage & GPUTextureUsage.STORAGE_BINDING) !== 0, 'halfMatAlbedoTex has STORAGE_BINDING')
+test('cs_surface writes all four targets for ReSTIR alone, with GI and reflections off', async () => {
+  const { stub, m, draw, booted } = await litMarcher({ restirOnly: true, gi: false, splitRefl: false })
+  assert.ok(!booted.compute.includes('march-refl-classify'), 'nothing reads it at boot')
+  draw() // asks for the ReSTIR shade variant
+  await m.whenWarm()
+  const frame = draw()
+  assert.ok(frame.order.includes('custom:march-restir') && !frame.order.includes('custom:march-gi'))
+  assertWritesWhatGiReads(frame)
+  assert.equal(bound(frame.surface, 19).texture, frame.lit.albedo.texture, 'material and albedo are its two layers')
+  assert.equal(frame.flags, 1)
+  assert.ok(!stub.renderPipelines.some((p) => p.label === 'march-half-gbuf'))
+  m.destroy()
+})
 
-    // Frame 2 (switch ON): march-refl runs AFTER march-half-gbuf and BEFORE march-gi, sets rp.state.w = 1, binds real half-Gbuf views.
-    m.csSurfaceHalfGbuf = true
-    assert.equal(m.csSurfaceHalfGbuf, true)
-    stub.passOrder.length = 0
-    m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 2.0, undefined, undefined, undefined, { giActive: true })
-    assert.equal(stub.writtenBuffers.get('march-refl-params')?.[7], 1, 'switch ON sets rp.state.w = 1')
-    const hgIdxOn = stub.passOrder.indexOf('render:march-half-gbuf')
-    const clsIdxOn = stub.passOrder.indexOf('compute:march-refl-classify')
-    const giIdxOn = stub.passOrder.indexOf('custom:march-gi')
-    assert.ok(hgIdxOn >= 0 && clsIdxOn > hgIdxOn && giIdxOn > clsIdxOn, `switch ON orders march-half-gbuf -> march-refl-classify -> march-gi: ${stub.passOrder.join(' -> ')}`)
+test('a deferred boot compiles cs_surface for GI once, shared with split reflections', async () => {
+  const { stub, m, draw, booted } = await litMarcher({ deferNonCritical: true })
+  assert.ok(!booted.compute.includes('march-refl-classify') && !booted.render.includes('march-half-gbuf'), 'neither at boot')
+  m.warmSecondary()
+  await m.whenWarm()
+  assertWritesWhatGiReads(draw())
+  assert.equal(stub.computePipelines.filter((p) => p.label === 'march-refl-classify').length, 1)
+  assert.ok(!stub.renderPipelines.some((p) => p.label === 'march-half-gbuf'))
+  m.destroy()
+})
 
-    const lastClsBg = [...stub.bindGroups].reverse().find((bg) => bg.label === 'march-refl-classify-bg1')
-    assert.ok(lastClsBg)
-    const b17 = lastClsBg.entries.find((e) => e.binding === 17)?.resource
-    const b18 = lastClsBg.entries.find((e) => e.binding === 18)?.resource
-    const b19 = lastClsBg.entries.find((e) => e.binding === 19)?.resource
-    assert.equal(b18?.texture, halfVelTex, 'binding 18 binds live halfVelTex view')
-    assert.equal(b19?.texture, halfMatAlbedoTex, 'binding 19 binds live 2-layer halfMatAlbedoTex view')
-    assert.notEqual(b17?.label, 'march-refl-half-geom-fallback', 'binding 17 binds live halfGeom transient view')
-
-    // Frame 3 (steady state with switch ON): zero new textures and zero new bind groups allocated!
-    const texCountBefore = stub.textures.length
-    const bgCountBefore = stub.bindGroups.length
-    m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 3.0, undefined, undefined, undefined, { giActive: true })
-    assert.equal(stub.textures.length, texCountBefore, 'steady-state frame allocates zero new textures')
-    assert.equal(stub.bindGroups.length, bgCountBefore, 'steady-state frame allocates zero new bind groups')
-
-    // Teardown destroys shared 2-layer halfMatAlbedoTex exactly once.
-    m.destroy()
-    assert.equal(halfMatAlbedoTex.destroyCount, 1, 'shared 2-layer halfMatAlbedoTex destroyed cleanly once on destroy()')
+test('engine.off and march.csSurfaceHalfGbuf each draw the render pass instead, in the same build', async () => {
+  const drawnByRaster = (m, frame) => {
+    assert.equal(m.halfGbufBy, 'raster')
+    const at = (p) => frame.order.indexOf(p)
+    assert.ok(at('render:march-half-gbuf') >= 0 && at('custom:march-gi') > at('render:march-half-gbuf') && at('compute:march-refl-classify') > at('custom:march-gi'),
+      `the order before #2646: ${frame.order.join(' -> ')}`)
+    assert.equal(frame.flags, 2, 'reflections alone')
+    assert.equal(frame.lit.depth.texture.format, 'depth32float')
+    assert.equal(bound(frame.surface, 20).texture.label, 'march-refl-half-depth-fallback', 'the live targets are not bound to a pass that leaves them')
   }
+  const { stub, m, draw } = await litMarcher()
+  draw()
+
+  m.ablate = new Set(['csSurfaceGbuf'])
+  const standIn = draw()
+  assert.equal(m.halfGbufBy, 'surface', 'said while the render pipeline compiles')
+  assertWritesWhatGiReads(standIn)
+  await m.whenWarm()
+  drawnByRaster(m, draw())
+  const pipe = stub.renderPipelines.filter((p) => p.label === 'march-half-gbuf')
+  assert.equal(pipe.length, 1)
+  assert.equal(pipe[0].desc.fragment.targets[1].format, HALF_VEL_FORMAT)
+
+  // Swapping arms, as a paired run does, makes no new texture.
+  m.ablate = new Set()
+  assertWritesWhatGiReads(draw())
+  const textures = stub.textures.length
+  m.csSurfaceHalfGbuf = false
+  drawnByRaster(m, draw())
+  m.csSurfaceHalfGbuf = true
+  assertWritesWhatGiReads(draw())
+  assert.equal(stub.textures.length, textures)
+  m.destroy()
+
+  const legacy = await litMarcher({ csSurfaceHalfGbuf: false })
+  assert.ok(legacy.booted.render.includes('march-half-gbuf'), 'asked for by the address or an option, it is made at boot as before')
+  drawnByRaster(legacy.m, legacy.draw())
+  legacy.m.destroy()
+})
+
+test('an active Phase 6 GI gets the render pass and its depth32float, and leaving it returns to cs_surface', async () => {
+  const { stub, m, draw } = await litMarcher()
+  draw()
+  const inputs = []
+  const phase6Gi = { isActive: true, giView: null, activeSpec: { restirLodAware: true }, dispatch(_enc, input) { inputs.push(input); return null } }
+  m.setExternalPasses({ phase6Gi })
+  draw()
+  assert.equal(inputs.length, 0, 'never handed the r32float depth while the render pipeline compiles')
+  await m.whenWarm()
+  const frame = draw()
+  assert.equal(m.halfGbufBy, 'raster')
+  assert.ok(frame.order.includes('render:march-half-gbuf'))
+  assert.equal(inputs[0].depth.texture.format, 'depth32float')
+  m.setExternalPasses({ phase6Gi: null })
+  await m.whenWarm()
+  assertWritesWhatGiReads(draw())
+  assert.equal(m.halfGbufBy, 'surface')
+  assert.equal(stub.renderPipelines.filter((p) => p.label === 'march-half-gbuf').length, 1)
+  m.destroy()
 })

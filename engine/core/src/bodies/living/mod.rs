@@ -258,6 +258,8 @@ pub struct Live {
     /// in the same step propagate the chain without one overwriting the other.
     chain: [(u64, u32); 2],
     pub brush: f32,
+    /// How far under where a wall pushes this vehicle (`meet_whole`) it came to it first, this step (cells).
+    pub(in crate::bodies) came_low: f32,
     pub(in crate::bodies) hull: Option<Box<super::hull::Hull>>,
     pub(in crate::bodies) given: V,
     pub keep: bool,
@@ -336,6 +338,7 @@ impl Live {
             blows: [Blow::default(); 4],
             chain: [(0, 0); 2],
             brush: 0.0,
+            came_low: 0.0,
             hull: None,
             given: [0.0; 3],
             keep: false,
@@ -2484,7 +2487,7 @@ impl Bodies {
                     Struck {
                         a: body.id,
                         b: if b == NONE { 0 } else { self.list[b].id },
-                        at: add(body.pos, touch.ra),
+                        at: self.struck_at(touch),
                         speed: told,
                         push,
                         kinds: [0, 0],
@@ -2499,7 +2502,7 @@ impl Bodies {
                 None
             };
             if flags & 24 == 0 && !road {
-                let on = add(self.list[a].pos, self.touches[hardest].ra);
+                let on = self.struck_at(&self.touches[hardest]);
                 for (side, (i, other)) in [(a, b), (b, a)].into_iter().enumerate() {
                     if i == NONE || !self.list[i].live.as_ref().is_some_and(|l| l.rides()) {
                         continue;
@@ -2834,6 +2837,15 @@ impl Bodies {
     }
 
     /// Tells the hardest meetings since the last call.
+    /// Where the first of a touch's two bodies was struck: for a vehicle at a wall the place that came first, its bumper, and
+    /// not the height the wall pushes it at. Dents and cracked glass go by it.
+    fn struck_at(&self, t: &super::Touch) -> V {
+        let body = &self.list[t.a];
+        let low = body.live.as_ref().map_or(0.0, |l| l.came_low);
+        let raised = t.b == NONE && low > 0.0 && t.ra[1] == super::vehicle::WALL_PUSHES;
+        add(body.pos, if raised { [t.ra[0], t.ra[1] - low, t.ra[2]] } else { t.ra })
+    }
+
     pub(in crate::bodies) fn tell_struck(&mut self) {
         let mut struck = std::mem::take(&mut self.struck);
         self.limit_strikes(&mut struck, |hit| hit);

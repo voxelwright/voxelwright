@@ -1,10 +1,11 @@
 // Textures, buffers, bind groups and fallbacks the march owns, grown on demand and never shrunk mid-frame (#1603).
 import type { MarchState } from './state.ts'
 import { DEPTH } from '../../probe/gpu.ts'
-import { HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SHADE_EXTRA_BYTES } from './config.ts'
+import { HALF_DEPTH_FLOAT_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SHADE_EXTRA_BYTES } from './config.ts'
 import type { TargetAux } from './types.ts'
 import { GLOBALS, SUNLIT } from './wgsl-lib.ts'
 import { treeCommonWgsl, SKY_COLUMN } from '../march-trace.ts'
+import { TRACE_PARAMS_BYTES } from '../march-trace/common.ts'
 import { ROAD_BASIS } from '../road-surface.ts'
 import { createRoadRunoff } from '../road-runoff.ts'
 import { noteLazyFailure } from '../build-skew.ts'
@@ -15,6 +16,7 @@ import { createWorkbenchKnobs } from '../workbench-knobs.ts'
 import { WIRE_SHADOW_UNIFORM_BYTES } from '../march-shade-wgsl.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES } from '../wind-field.ts'
 import { fittedAllocationSize } from '../target-fit.ts'
+import { takeLampHistory } from './lamp-fold.ts'
 
 /** Shared by the march and the storefront pass before the sky tables are ready. */
 export function createSkyShFallback(device: GPUDevice) {
@@ -179,18 +181,47 @@ export function releaseGtao(st: MarchState) {
   }
 }
 
+/** Drops `cs_refl_classify`'s bind group and the views it was made with, so the next frame binds live ones. */
+function unbindSurface(st: MarchState) {
+  st.reflClassifyBind1 = null
+  st.reflBoundHalfGeomView = null
+  st.reflBoundHalfVelView = null
+  st.reflBoundHalfMatView = null
+  st.reflBoundHalfDepthView = null
+}
+
+/** The half G-buffer textures the march owns, each once (material and albedo share one). */
+const halfGbufTextures = (st: MarchState): GPUTexture[] =>
+  [...new Set([st.halfDepthTex, st.halfDepthFloatTex, st.halfVelTex, st.halfMatTex, st.halfAlbedoTex])].filter((t) => !!t)
+
+/** Forgets them (the caller destroys them): the next `ensureHalfGbufTextures` makes what its frame needs. */
+function forgetHalfGbuf(st: MarchState) {
+  st.halfDepthTex = null
+  st.halfDepthRasterView = null
+  st.halfDepthFloatTex = null
+  st.halfDepthFloatView = null
+  st.halfVelTex = null
+  st.halfMatTex = null
+  st.halfAlbedoTex = null
+  st.halfMatAlbedoView = null
+  st.halfAllocW = 0
+  st.halfAllocH = 0
+}
+
 /** Releases split-reflection history/meta textures and tile list buffer when split reflections turn off (#2509). */
 export function releaseSplitRefl(st: MarchState) {
   const had = Boolean(
     st.reflHistTex || st.reflMetaTex || st.reflListBuf
-    || st.reflHalfGeomFallbackTex || st.reflHalfVelFallbackTex || st.reflHalfMatFallbackTex,
+    || st.reflHalfGeomFallbackTex || st.reflHalfVelFallbackTex || st.reflHalfMatFallbackTex || st.reflHalfDepthFallbackTex,
   )
   const hist = st.reflHistTex
   const meta = st.reflMetaTex
+  const lampHist = takeLampHistory(st)
   const list = st.reflListBuf
   const fbGeom = st.reflHalfGeomFallbackTex
   const fbVel = st.reflHalfVelFallbackTex
   const fbMat = st.reflHalfMatFallbackTex
+  const fbDepth = st.reflHalfDepthFallbackTex
   st.reflHistTex = null
   st.reflHistView = null
   st.reflMetaTex = null
@@ -202,14 +233,13 @@ export function releaseSplitRefl(st: MarchState) {
   st.reflHalfVelFallbackView = null
   st.reflHalfMatFallbackTex = null
   st.reflHalfMatFallbackView = null
-  st.reflBoundHalfGeomView = null
-  st.reflBoundHalfVelView = null
-  st.reflBoundHalfMatView = null
+  st.reflHalfDepthFallbackTex = null
+  st.reflHalfDepthFallbackView = null
+  unbindSurface(st)
   st.reflAllocW = 0
   st.reflAllocH = 0
   st.reflListCap = 0
   st.reflNeedsReset = true
-  st.reflClassifyBind1 = null
   st.reflTraceBind1 = null
   st.reflDenoiseBind1 = null
   if (had) {
@@ -217,10 +247,12 @@ export function releaseSplitRefl(st: MarchState) {
     const destroy = () => {
       try { if (hist) { hist[0].destroy(); hist[1].destroy() } } catch { /* ignore */ }
       try { if (meta) { meta[0].destroy(); meta[1].destroy() } } catch { /* ignore */ }
+      for (const tex of lampHist) { try { tex.destroy() } catch { /* ignore */ } }
       try { list?.destroy() } catch { /* ignore */ }
       try { fbGeom?.destroy() } catch { /* ignore */ }
       try { fbVel?.destroy() } catch { /* ignore */ }
       try { fbMat?.destroy() } catch { /* ignore */ }
+      try { fbDepth?.destroy() } catch { /* ignore */ }
     }
     const q = st.device.queue
     if (typeof q?.onSubmittedWorkDone === 'function') void q.onSubmittedWorkDone().then(destroy, destroy)
@@ -238,7 +270,8 @@ export function releaseRestirPacked(st: MarchState) {
   st.restirPackedH = 0
   st.boundRestirView = st.zeroHalfArrayView
   rebuildShadeBind1(st)
-  const destroy = () => { try { old.destroy() } catch { /* ignore */ } }
+  const gone = [old, ...takeLampHistory(st)]
+  const destroy = () => { for (const tex of gone) { try { tex.destroy() } catch { /* ignore */ } } }
   const q = st.device.queue
   if (typeof q?.onSubmittedWorkDone === 'function') void q.onSubmittedWorkDone().then(destroy, destroy)
   else destroy()
@@ -246,20 +279,11 @@ export function releaseRestirPacked(st: MarchState) {
 
 /** Releases half-res G-buffer textures when both GI and ReSTIR are disabled (#2509). */
 export function releaseHalfGbuf(st: MarchState) {
-  const doomed = [...new Set([st.halfDepthTex, st.halfVelTex, st.halfMatTex, st.halfAlbedoTex].filter(Boolean))] as GPUTexture[]
+  const doomed = halfGbufTextures(st)
   if (!doomed.length) return
-  st.halfDepthTex = null
-  st.halfVelTex = null
-  st.halfMatTex = null
-  st.halfAlbedoTex = null
-  st.halfMatAlbedoView = null
+  forgetHalfGbuf(st)
   st.halfGeomView = null
-  st.halfAllocW = 0
-  st.halfAllocH = 0
-  st.reflClassifyBind1 = null
-  st.reflBoundHalfGeomView = null
-  st.reflBoundHalfVelView = null
-  st.reflBoundHalfMatView = null
+  unbindSurface(st)
   const destroy = () => { for (const t of doomed) try { t.destroy() } catch { /* ignore */ } }
   const q = st.device.queue
   if (typeof q?.onSubmittedWorkDone === 'function') void q.onSubmittedWorkDone().then(destroy, destroy)
@@ -306,30 +330,69 @@ export function ensureGtaoSize(st: MarchState, needW: number, needH: number) {
   st.gtaoGrowing = p
 }
 
-export function ensureHalfGbufTextures(st: MarchState, w: number, h: number) {
+/** The half G-buffer's own textures for a frame `by` writes, with only that maker's depth: `depth32float` or `r32float`. */
+export function ensureHalfGbufTextures(st: MarchState, w: number, h: number, by: 'surface' | 'raster') {
+  growHalfGbufColour(st, w, h)
+  const size = [st.halfAllocW, st.halfAllocH]
+  if (by === 'surface') {
+    if (!st.halfDepthFloatTex || !st.halfDepthFloatView) {
+      st.halfDepthFloatTex = st.device.createTexture({ label: 'march-half-depth-float', size, format: HALF_DEPTH_FLOAT_FORMAT, usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
+      st.halfDepthFloatView = st.halfDepthFloatTex.createView()
+    }
+    st.halfDepthView = st.halfDepthFloatView
+  } else {
+    if (!st.halfDepthTex || !st.halfDepthRasterView) {
+      st.halfDepthTex = st.device.createTexture({ label: 'march-half-depth', size, format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+      st.halfDepthRasterView = st.halfDepthTex.createView()
+    }
+    st.halfDepthView = st.halfDepthRasterView
+  }
+}
+
+function growHalfGbufColour(st: MarchState, w: number, h: number) {
   const needHalfW = Math.max(1, (w + 1) >> 1)
   const needHalfH = Math.max(1, (h + 1) >> 1)
-  if (needHalfW <= st.halfAllocW && needHalfH <= st.halfAllocH && st.halfDepthTex && st.halfVelTex && st.halfMatTex && st.halfAlbedoTex && st.halfMatAlbedoView) return
+  if (needHalfW <= st.halfAllocW && needHalfH <= st.halfAllocH && st.halfVelTex && st.halfMatTex && st.halfAlbedoTex && st.halfMatAlbedoView) return
   const { size } = fittedAllocationSize([st.halfAllocW, st.halfAllocH], [needHalfW, needHalfH])
+  for (const old of halfGbufTextures(st)) old.destroy()
+  forgetHalfGbuf(st)
   st.halfAllocW = size[0]
   st.halfAllocH = size[1]
-  for (const old of new Set([st.halfDepthTex, st.halfVelTex, st.halfMatTex, st.halfAlbedoTex])) old?.destroy()
   const halfColorUsage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING
-  st.halfDepthTex = st.device.createTexture({ label: 'march-half-depth', size: [st.halfAllocW, st.halfAllocH], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
   st.halfVelTex = st.device.createTexture({ label: 'march-half-vel', size: [st.halfAllocW, st.halfAllocH], format: HALF_VEL_FORMAT, usage: halfColorUsage })
-  // Pack material (layer 0) and albedo (layer 1) in one 2-layer rgba8unorm array so cs_refl_classify stays within WebGPU's baseline 4-storage-texture limit (#2646 R1a).
+  // Pack material (layer 0) and albedo (layer 1) in one 2-layer rgba8unorm array so cs_refl_classify stays within WebGPU's baseline 4-storage-texture limit (#2646).
   const matAlbedoTex = st.device.createTexture({ label: 'march-half-mat-albedo', size: [st.halfAllocW, st.halfAllocH, 2], format: 'rgba8unorm', usage: halfColorUsage })
   st.halfMatTex = matAlbedoTex
   st.halfAlbedoTex = matAlbedoTex
-  st.halfDepthView = st.halfDepthTex.createView()
   st.halfVelView = st.halfVelTex.createView()
   st.halfMatView = matAlbedoTex.createView({ label: 'march-half-mat', dimension: '2d', baseArrayLayer: 0, arrayLayerCount: 1 })
   st.halfAlbedoView = matAlbedoTex.createView({ label: 'march-half-albedo', dimension: '2d', baseArrayLayer: 1, arrayLayerCount: 1 })
   st.halfMatAlbedoView = matAlbedoTex.createView({ label: 'march-half-mat-albedo', dimension: '2d-array', arrayLayerCount: 2 })
-  st.reflClassifyBind1 = null
-  st.reflBoundHalfVelView = null
-  st.reflBoundHalfMatView = null
+  unbindSurface(st)
   rebuildShadeBind1(st)
+}
+
+function makeVisBind1(st: MarchState): void {
+  st.visBind1 = st.device.createBindGroup({
+    layout: st.visLayout1,
+    entries: [
+      { binding: 0, resource: { buffer: st.traceParams } },
+      { binding: 1, resource: st.beamView },
+      { binding: 2, resource: st.vis0View },
+      { binding: 3, resource: st.vis1View },
+      { binding: 10, resource: st.treeVeilView },
+    ],
+  })
+}
+
+/** Puts the veil's texture (null: the 1 x 1 of nothing) where the visibility passes read it. False if it was not there yet, and so is not in passes already recorded. */
+export function bindTreeVeil(st: MarchState, view: GPUTextureView | null): boolean {
+  const next = view ?? st.treeVeilFallbackView
+  if (st.treeVeilView === next) return true
+  st.treeVeilView = next
+  if (st.visBind1) makeVisBind1(st)
+  st.visCoarseBind1 = st.visFlatBind1 = st.visEdgeBind1 = null
+  return false
 }
 
 export function ensureVisTextures(st: MarchState, w: number, h: number) {
@@ -353,15 +416,7 @@ export function ensureVisTextures(st: MarchState, w: number, h: number) {
     layout: st.beamLayout1,
     entries: [{ binding: 0, resource: { buffer: st.traceParams } }, { binding: 1, resource: st.beamView }],
   })
-  st.visBind1 = st.device.createBindGroup({
-    layout: st.visLayout1,
-    entries: [
-      { binding: 0, resource: { buffer: st.traceParams } },
-      { binding: 1, resource: st.beamView },
-      { binding: 2, resource: st.vis0View },
-      { binding: 3, resource: st.vis1View },
-    ],
-  })
+  makeVisBind1(st)
   st.halfGbufBind1 = st.device.createBindGroup({
     layout: st.halfGbufLayout1,
     entries: [
@@ -378,7 +433,8 @@ export function ensureVisTextures(st: MarchState, w: number, h: number) {
   st.reflDenoiseBind1 = null
   st.neonBind = null
   st.sdfClayBind = null
-  if (st.halfDepthTex) ensureHalfGbufTextures(st, st.visAllocW, st.visAllocH)
+  // (Each maker's depth comes back at the new size when a frame next asks for it.)
+  if (st.halfVelTex) growHalfGbufColour(st, st.visAllocW, st.visAllocH)
   rebuildShadeBind1(st)
 }
 
@@ -424,6 +480,7 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
         { binding: 1, resource: st.beamView },
         { binding: 2, resource: st.vis0CoarseView! },
         { binding: 3, resource: st.vis1CoarseView! },
+        { binding: 10, resource: st.treeVeilView },
       ],
     })
   }
@@ -435,6 +492,7 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
         { binding: 1, resource: st.beamView },
         { binding: 2, resource: st.vis0View },
         { binding: 3, resource: st.vis1View },
+        { binding: 10, resource: st.treeVeilView },
         { binding: 4, resource: st.vis0CoarseView! },
         { binding: 5, resource: st.vis1CoarseView! },
         { binding: 6, resource: { buffer: st.edgeArgsBuf } },
@@ -450,6 +508,7 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
         { binding: 1, resource: st.beamView },
         { binding: 2, resource: st.vis0View },
         { binding: 3, resource: st.vis1View },
+        { binding: 10, resource: st.treeVeilView },
         { binding: 8, resource: { buffer: st.edgeArgsBuf } },
         { binding: 9, resource: { buffer: st.edgeListBuf } },
       ],
@@ -661,13 +720,11 @@ export interface ReflHalfGbufTargets {
   readonly geomView: GPUTextureView
   readonly velView: GPUTextureView
   readonly matAlbedoView: GPUTextureView
+  readonly depthView: GPUTextureView
 }
 
-export function ensureReflTextures(st: MarchState, w: number, h: number, activeRawView: GPUTextureView, halfGbufTargets?: ReflHalfGbufTargets | null) {
-  const needW = Math.max(1, (w + 1) >> 1)
-  const needH = Math.max(1, (h + 1) >> 1)
-  const needTiles = needW * needH
-  let rebuiltTex = false
+/** `cs_refl_classify`'s parameters and indirect arguments: all it needs when it only writes the half G-buffer. */
+function ensureSurfaceBuffers(st: MarchState) {
   if (!st.reflParamsBuf) {
     st.reflParamsBuf = st.device.createBuffer({ label: 'march-refl-params', size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   }
@@ -681,6 +738,75 @@ export function ensureReflTextures(st: MarchState, w: number, h: number, activeR
     st.reflClassifyBind1 = null
     st.reflTraceBind1 = null
   }
+}
+
+/**
+ * Binds `cs_refl_classify` (#2646): the half G-buffer it writes, or 1x1 stand-ins on a frame that only classifies
+ * reflections, and the reflection worklist, or a stand-in on a frame that only writes the half G-buffer.
+ * It binds four storage textures, WebGPU's baseline for a stage: `reflRawOut` is the trace's alone.
+ */
+export function ensureSurfaceBind(st: MarchState, half: ReflHalfGbufTargets | null) {
+  ensureSurfaceBuffers(st)
+  const usage = GPUTextureUsage.STORAGE_BINDING
+  if (!half) {
+    if (!st.reflHalfGeomFallbackTex) {
+      st.reflHalfGeomFallbackTex = st.device.createTexture({ label: 'march-refl-half-geom-fallback', size: [1, 1], format: VIS_NORMAL_FORMAT, usage })
+      st.reflHalfGeomFallbackView = st.reflHalfGeomFallbackTex.createView()
+    }
+    if (!st.reflHalfVelFallbackTex) {
+      st.reflHalfVelFallbackTex = st.device.createTexture({ label: 'march-refl-half-vel-fallback', size: [1, 1], format: HALF_VEL_FORMAT, usage })
+      st.reflHalfVelFallbackView = st.reflHalfVelFallbackTex.createView()
+    }
+    if (!st.reflHalfMatFallbackTex) {
+      st.reflHalfMatFallbackTex = st.device.createTexture({ label: 'march-refl-half-mat-fallback', size: [1, 1, 2], format: 'rgba8unorm', usage })
+      st.reflHalfMatFallbackView = st.reflHalfMatFallbackTex.createView({ dimension: '2d-array', arrayLayerCount: 2 })
+    }
+    if (!st.reflHalfDepthFallbackTex) {
+      st.reflHalfDepthFallbackTex = st.device.createTexture({ label: 'march-refl-half-depth-fallback', size: [1, 1], format: HALF_DEPTH_FLOAT_FORMAT, usage })
+      st.reflHalfDepthFallbackView = st.reflHalfDepthFallbackTex.createView()
+    }
+  }
+  const geom = half?.geomView ?? st.reflHalfGeomFallbackView!
+  const vel = half?.velView ?? st.reflHalfVelFallbackView!
+  const mat = half?.matAlbedoView ?? st.reflHalfMatFallbackView!
+  const depth = half?.depthView ?? st.reflHalfDepthFallbackView!
+  if (st.reflBoundHalfGeomView !== geom || st.reflBoundHalfVelView !== vel || st.reflBoundHalfMatView !== mat || st.reflBoundHalfDepthView !== depth) {
+    st.reflBoundHalfGeomView = geom
+    st.reflBoundHalfVelView = vel
+    st.reflBoundHalfMatView = mat
+    st.reflBoundHalfDepthView = depth
+    st.reflClassifyBind1 = null
+  }
+  if (!st.reflWorldBind0) st.reflWorldBind0 = makeReflWorldBind0(st)
+  if (st.reflClassifyBind1) return
+  // (Making or growing the real worklist drops this bind group, so the stand-in never outlives it.)
+  if (!st.reflListBuf && !st.reflNoListBuf) {
+    st.reflNoListBuf = st.device.createBuffer({ label: 'march-refl-no-list', size: 16, usage: GPUBufferUsage.STORAGE })
+  }
+  st.reflClassifyBind1 = st.device.createBindGroup({
+    label: 'march-refl-classify-bg1',
+    layout: st.reflClassifyLayout1,
+    entries: [
+      { binding: 0, resource: { buffer: st.reflParamsBuf! } },
+      { binding: 1, resource: { buffer: st.shadeExtra } },
+      { binding: 2, resource: st.vis0View },
+      { binding: 3, resource: st.vis1View },
+      { binding: 4, resource: { buffer: st.reflArgsBuf! } },
+      { binding: 5, resource: { buffer: st.reflListBuf ?? st.reflNoListBuf! } },
+      { binding: 17, resource: geom },
+      { binding: 18, resource: vel },
+      { binding: 19, resource: mat },
+      { binding: 20, resource: depth },
+    ],
+  })
+}
+
+export function ensureReflTextures(st: MarchState, w: number, h: number, activeRawView: GPUTextureView) {
+  const needW = Math.max(1, (w + 1) >> 1)
+  const needH = Math.max(1, (h + 1) >> 1)
+  const needTiles = needW * needH
+  let rebuiltTex = false
+  ensureSurfaceBuffers(st)
   if (!st.reflListBuf || needTiles > st.reflListCap) {
     const hadList = st.reflListBuf !== null
     st.reflListCap = Math.max(st.reflListCap, needTiles)
@@ -706,78 +832,32 @@ export function ensureReflTextures(st: MarchState, w: number, h: number, activeR
     st.reflHistView = [hist0.createView(), hist1.createView()]
     st.reflMetaTex = [meta0, meta1]
     st.reflMetaView = [meta0.createView(), meta1.createView()]
-    st.reflClassifyBind1 = null
     st.reflTraceBind1 = null
     st.reflDenoiseBind1 = null
     st.reflNeedsReset = true
     rebuildShadeBind1(st)
     if (hadTex) rebuiltTex = true
   }
-  let halfGeomView = halfGbufTargets?.geomView ?? null
-  let halfVelView = halfGbufTargets?.velView ?? null
-  let halfMatView = halfGbufTargets?.matAlbedoView ?? null
-  if (!halfGeomView || !halfVelView || !halfMatView) {
-    if (!st.reflHalfGeomFallbackTex) {
-      st.reflHalfGeomFallbackTex = st.device.createTexture({ label: 'march-refl-half-geom-fallback', size: [1, 1], format: VIS_NORMAL_FORMAT, usage: GPUTextureUsage.STORAGE_BINDING })
-      st.reflHalfGeomFallbackView = st.reflHalfGeomFallbackTex.createView()
-    }
-    if (!st.reflHalfVelFallbackTex) {
-      st.reflHalfVelFallbackTex = st.device.createTexture({ label: 'march-refl-half-vel-fallback', size: [1, 1], format: HALF_VEL_FORMAT, usage: GPUTextureUsage.STORAGE_BINDING })
-      st.reflHalfVelFallbackView = st.reflHalfVelFallbackTex.createView()
-    }
-    if (!st.reflHalfMatFallbackTex) {
-      st.reflHalfMatFallbackTex = st.device.createTexture({ label: 'march-refl-half-mat-fallback', size: [1, 1, 2], format: 'rgba8unorm', usage: GPUTextureUsage.STORAGE_BINDING })
-      st.reflHalfMatFallbackView = st.reflHalfMatFallbackTex.createView({ dimension: '2d-array', arrayLayerCount: 2 })
-    }
-    halfGeomView = halfGeomView ?? st.reflHalfGeomFallbackView!
-    halfVelView = halfVelView ?? st.reflHalfVelFallbackView!
-    halfMatView = halfMatView ?? st.reflHalfMatFallbackView!
-  }
   st.reflRawView = activeRawView
   if (st.reflBoundRawView !== activeRawView) {
     st.reflBoundRawView = activeRawView
-    st.reflClassifyBind1 = null
     st.reflTraceBind1 = null
     st.reflDenoiseBind1 = null
-  }
-  if (st.reflBoundHalfGeomView !== halfGeomView || st.reflBoundHalfVelView !== halfVelView || st.reflBoundHalfMatView !== halfMatView) {
-    st.reflBoundHalfGeomView = halfGeomView
-    st.reflBoundHalfVelView = halfVelView
-    st.reflBoundHalfMatView = halfMatView
-    st.reflClassifyBind1 = null
   }
   if (rebuiltTex) st.reflReallocs++
   if (!st.reflWorldBind0) st.reflWorldBind0 = makeReflWorldBind0(st)
   if (!st.reflSkyBind2) st.reflSkyBind2 = makeReflSkyBind2(st)
-  if (!st.reflClassifyBind1) {
-    st.reflClassifyBind1 = st.device.createBindGroup({
-      label: 'march-refl-classify-bg1',
-      layout: st.reflClassifyLayout1,
-      entries: [
-        { binding: 0, resource: { buffer: st.reflParamsBuf } },
-        { binding: 1, resource: { buffer: st.shadeExtra } },
-        { binding: 2, resource: st.vis0View },
-        { binding: 3, resource: st.vis1View },
-        { binding: 4, resource: { buffer: st.reflArgsBuf } },
-        { binding: 5, resource: { buffer: st.reflListBuf } },
-        { binding: 6, resource: st.reflRawView! },
-        { binding: 17, resource: halfGeomView },
-        { binding: 18, resource: halfVelView },
-        { binding: 19, resource: halfMatView },
-      ],
-    })
-  }
   if (!st.reflTraceBind1) {
     st.reflTraceBind1 = st.device.createBindGroup({
       label: 'march-refl-trace-bg1',
       layout: st.reflTraceLayout1,
       entries: [
-        { binding: 0, resource: { buffer: st.reflParamsBuf } },
+        { binding: 0, resource: { buffer: st.reflParamsBuf! } },
         { binding: 1, resource: { buffer: st.shadeExtra } },
         { binding: 2, resource: st.vis0View },
         { binding: 3, resource: st.vis1View },
         { binding: 6, resource: st.reflRawView! },
-        { binding: 7, resource: { buffer: st.reflArgsBuf } },
+        { binding: 7, resource: { buffer: st.reflArgsBuf! } },
         { binding: 8, resource: { buffer: st.reflListBuf } },
         { binding: 16, resource: { buffer: st.localLights.buffer } },
       ],
@@ -807,14 +887,17 @@ export function ensureReflTextures(st: MarchState, w: number, h: number, activeR
 }
 
 export function createFrameBuffers(st: MarchState): void {
-  st.traceParams = st.device.createBuffer({ label: 'march-trace-params', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  st.traceParams = st.device.createBuffer({ label: 'march-trace-params', size: TRACE_PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   st.shadeExtra = st.device.createBuffer({ label: 'march-shade-extra', size: SHADE_EXTRA_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  st.traceParamsRaw = new ArrayBuffer(64)
+  st.traceParamsRaw = new ArrayBuffer(TRACE_PARAMS_BYTES)
   st.traceParamsU32 = new Uint32Array(st.traceParamsRaw)
   st.traceParamsF32 = new Float32Array(st.traceParamsRaw)
   st.shadeExtraRaw = new ArrayBuffer(SHADE_EXTRA_BYTES)
   st.shadeExtraBuf = new Float32Array(st.shadeExtraRaw)
   st.shadeExtraU32 = new Uint32Array(st.shadeExtraRaw)
+
+  st.treeVeilFallbackTex = st.device.createTexture({ label: 'march-tree-veil-fallback', size: [1, 1], format: 'rg16uint', usage: GPUTextureUsage.TEXTURE_BINDING })
+  st.treeVeilFallbackView = st.treeVeilView = st.treeVeilFallbackTex.createView()
 
   st.visAllocW = 0
   st.visAllocH = 0
@@ -829,12 +912,9 @@ export function createFrameBuffers(st: MarchState): void {
   st.vis0CoarseView = null
   st.vis1CoarseTex = null
   st.vis1CoarseView = null
-  st.halfDepthTex = null
+  forgetHalfGbuf(st)
   st.halfGeomView = null
-  st.halfVelTex = null
-  st.halfMatTex = null
-  st.halfAlbedoTex = null
-  st.halfMatAlbedoView = null
+  st.halfGbufBy = null
   st.marchGraph = createRenderGraph(st.device, { cullUnused: 'explicit', mergePasses: true })
   st.beamBind1 = null
   st.visBind1 = null
@@ -862,6 +942,7 @@ export function createFrameBuffers(st: MarchState): void {
   st.reflArgsBuf = null
   st.reflArgsReadBuf = null
   st.reflListBuf = null
+  st.reflNoListBuf = null
   st.reflListCap = 0
   st.reflAllocW = 0
   st.reflAllocH = 0
@@ -875,16 +956,15 @@ export function createFrameBuffers(st: MarchState): void {
   st.reflHalfVelFallbackView = null
   st.reflHalfMatFallbackTex = null
   st.reflHalfMatFallbackView = null
-  st.reflBoundHalfGeomView = null
-  st.reflBoundHalfVelView = null
-  st.reflBoundHalfMatView = null
+  st.reflHalfDepthFallbackTex = null
+  st.reflHalfDepthFallbackView = null
+  unbindSurface(st)
   st.reflHistTex = null
   st.reflHistView = null
   st.reflMetaTex = null
   st.reflMetaView = null
   st.reflWorldBind0 = null
   st.reflSkyBind2 = null
-  st.reflClassifyBind1 = null
   st.reflTraceBind1 = null
   st.reflDenoiseBind1 = null
   st.reflPing = 0
@@ -1015,17 +1095,14 @@ export function releaseScreenTargets(st: MarchState): void {
   if (st.edgeListBuf) { safe(() => st.edgeListBuf!.destroy()); st.edgeListBuf = null }
   st.coarseAllocW = 0; st.coarseAllocH = 0; st.edgeListCapPixels = 0
   st.visCoarseBind1 = null; st.visFlatBind1 = null; st.visEdgeBind1 = null
-  for (const tex of new Set([st.halfDepthTex, st.halfVelTex, st.halfMatTex, st.halfAlbedoTex])) {
-    if (tex) safe(() => tex.destroy())
-  }
-  st.halfDepthTex = null; st.halfVelTex = null; st.halfMatTex = null; st.halfAlbedoTex = null; st.halfMatAlbedoView = null
-  st.halfAllocW = 0; st.halfAllocH = 0
+  for (const tex of halfGbufTextures(st)) safe(() => tex.destroy())
+  forgetHalfGbuf(st)
   if (st.reflHistTex) { safe(() => st.reflHistTex![0].destroy()); safe(() => st.reflHistTex![1].destroy()); st.reflHistTex = null; st.reflHistView = null }
   if (st.reflMetaTex) { safe(() => st.reflMetaTex![0].destroy()); safe(() => st.reflMetaTex![1].destroy()); st.reflMetaTex = null; st.reflMetaView = null }
+  for (const tex of takeLampHistory(st)) safe(() => tex.destroy())
   if (st.reflListBuf) { safe(() => st.reflListBuf!.destroy()); st.reflListBuf = null }
   st.reflAllocW = 0; st.reflAllocH = 0; st.reflListCap = 0; st.reflNeedsReset = true
-  st.reflClassifyBind1 = null; st.reflTraceBind1 = null; st.reflDenoiseBind1 = null
-  st.reflBoundHalfGeomView = null; st.reflBoundHalfVelView = null; st.reflBoundHalfMatView = null
+  unbindSurface(st); st.reflTraceBind1 = null; st.reflDenoiseBind1 = null
   st.visAllocW = 0; st.visAllocH = 0
   ensureVisTextures(st, 1, 1)
   st.lastRenderW = 0; st.lastRenderH = 0; st.lastAllocW = 0; st.lastAllocH = 0
