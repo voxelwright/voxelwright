@@ -273,7 +273,9 @@ impl Bodies {
                 // What had not the energy to take a lamp or a pole down leaves it standing, and what is round its foot: a
                 // blow there empties the cells about it, and the pole went with the garden wall, or fell to a car's own
                 // broken bonnet. A car itself has had its turn (`knock_down`).
-                let stands = self.by_a_thing(at, energy);
+                // Nor does a tree it could not break (`trunk.rs`).
+                let breaks = self.list.iter().any(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.breaks_through()));
+                let stands = self.by_a_thing(at, energy) || breaks && (self.trunk(first).is_some() || self.trunk(at).is_some());
                 if !stands && !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
                     self.since_crush = 0.0;
                     self.crushes += 1;
@@ -290,6 +292,15 @@ impl Bodies {
         // second): what its blow is judged by (`judge`), so a wall grazed at speed is the scrape it is (#704).
         let mut closed: Vec<(usize, f32)> = Vec::new();
         for t in &self.touches {
+            // A wall its nose is pressed on, no lower than its middle, or the driver could not steer it off (`steer_off`).
+            if t.b == NONE && t.pushed > 0.0 && t.n[1].abs() < 0.3 && t.ra[1] > -3.0 {
+                let nose = self.list[t.a].live.as_ref().filter(|l| l.rides()).map(|l| turn(self.list[t.a].rot, living::FRONTS[l.front as usize]));
+                if nose.is_some_and(|nose| dot(nose, t.n) < -0.25 && dot(nose, t.ra) > 0.0)
+                    && let Some(veh) = self.list[t.a].live.as_mut().and_then(|l| l.vehicle_mut())
+                {
+                    veh.nose_on(unit([t.n[0], 0.0, t.n[2]]));
+                }
+            }
             for k in [t.a, t.b] {
                 if k == NONE || !self.list[k].live.as_ref().is_some_and(|live| live.rides()) {
                     continue;

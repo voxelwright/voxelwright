@@ -35,6 +35,8 @@ const FRONT: Hand = { along: [0.65, -0.75, 0], palm: [0.78, 0.6, 0], fingers: [0
 const UNDER: Hand = { along: [0.5, -0.82, -0.15], palm: [0.32, 0.1, -0.94], fingers: [0.55, 0.75, 0.5] }
 /** Round the other hand on a pistol. */
 const ROUND: Hand = { along: [0.3, -0.86, 0.3], palm: [0.95, 0.2, 0.1], fingers: [0.6, 0.8, 0.5] }
+/** On a magazine from the left, the palm on its side and the fingers round its front. */
+const BOX: Hand = { along: [0.4, -0.5, -0.76], palm: [0.88, 0.3, 0.27], fingers: [0.6, 0.9, 0.6] }
 /** Round a hilt, whose length runs through the fist. */
 const HILT: Hand = { along: [0, 0, 1], palm: [-1, 0, 0], fingers: [0.95, 1.3, 0.8] }
 
@@ -57,26 +59,57 @@ interface Hold {
   readonly ends: readonly Vec[]
   /** What of it is behind the grip, over the forearm: from, to, and half as thick as it is. */
   readonly stock?: Bar
+  /** What is changed in a reload: where the other palm goes on it, which way it comes out, how the hand is on it, and which way the gun points then if not as `RELOADS` says. */
+  readonly mag?: { readonly at: Vec; readonly out: Vec; readonly hand: Hand; readonly way?: Vec }
 }
 /** A long gun lowered: down and across, clear of the knees; a longer one more across, for the other arm to get to its fore-end. One on the shoulder: ahead. */
-const LOW = { way: [-0.35, -0.6, -0.72], from: [-1, -0.4, 1.35] } as const, LONG = { way: [-0.5, -0.45, -0.74], from: [-1, -0.45, 1.25] } as const, OVER = { way: [0, 0.1, -0.995], from: [-0.35, 1.17, 0.6] } as const
-const AK: Hold = { grip: [0, 0.05, 0.12], thick: 0.16, right: BESIDE, fore: [[0, -2.55, -0.56], [0, -3.9, -0.6]], left: UNDER, butt: [0, 2.98, -0.45], low: LOW, ends: [[0, 2.95, -0.9], [0, 2.95, 0.05], [0, -2.3, 1.3], [0, 0.3, 0.6]], stock: [[0, 0.9, -0.45], [0, 2.9, -0.4], 0.25] }
+const LOW = { way: [-0.35, -0.6, -0.72], from: [-1, -0.4, 1.35] } as const, LONG = { way: [-0.5, -0.45, -0.74], from: [-1, -0.45, 1.25] } as const, OVER = { way: [0, 0.1, -0.995], from: [-0.35, 1.28, 0.6] } as const
+const AK: Hold = { grip: [0, 0.05, 0.12], thick: 0.16, right: BESIDE, fore: [[0, -2.55, -0.56], [0, -3.9, -0.6]], left: UNDER, butt: [0, 2.98, -0.45], low: LOW, ends: [[0, 2.95, -0.9], [0, 2.95, 0.05], [0, -2.3, 1.3], [0, 0.3, 0.6]], stock: [[0, 0.9, -0.45], [0, 2.9, -0.4], 0.25], mag: { at: [-0.15, -1.95, 0.75], out: [0, -0.3, 0.95], hand: BOX } }
 /** By tool (`WeaponToolName`). */
 const HOLDS: Readonly<Record<string, Hold>> = {
-  sixSeven: { grip: [0, 0.2, 0.05], thick: 0.16, fore: [[-0.2, -0.05, 0.1], [-0.2, -0.05, 0.1]], left: ROUND, ends: [[0, -1.9, -0.7], [0, -0.9, -0.65], [0, 0.1, -0.75], [0, 0.45, 0.5], [0, -0.35, 0.45]] },
-  deagle: { grip: [0, 0.1, 0.05], thick: 0.18, fore: [[-0.22, -0.1, 0.1], [-0.22, -0.1, 0.1]], left: ROUND, ends: [[0, -2.4, -0.75], [0, -1.2, -0.7], [0, 0, -0.75], [0, 0.35, 0.5], [0, -0.35, 0.45]] },
-  mac10: { grip: [0, -0.15, 0.05], thick: 0.2, ends: [[0, -2.3, -0.75], [0, -1.2, -0.7], [0, 0.3, -0.8], [0, -0.3, 1.5], [0, -0.2, 0.9], [0, 2.75, -0.4], [0, 2.7, -1.3], [0, 1.6, -0.45], [0, 2.2, -0.4], [0, -1.1, -0.2]], stock: [[0, 0.9, -0.45], [0, 2.8, -0.35], 0.2] },
+  sixSeven: { grip: [0, 0.2, 0.05], thick: 0.16, fore: [[-0.2, -0.05, 0.1], [-0.2, -0.05, 0.1]], left: ROUND, ends: [[0, -1.9, -0.7], [0, -0.9, -0.65], [0, 0.1, -0.75], [0, 0.45, 0.5], [0, -0.35, 0.45]], mag: { at: [0, 0.35, 0.72], out: [0, 0.25, 0.97], hand: UNDER } },
+  deagle: { grip: [0, 0.1, 0.05], thick: 0.18, fore: [[-0.22, -0.1, 0.1], [-0.22, -0.1, 0.1]], left: ROUND, ends: [[0, -2.4, -0.75], [0, -1.2, -0.7], [0, 0, -0.75], [0, 0.35, 0.5], [0, -0.35, 0.45]], mag: { at: [0, 0.4, 0.72], out: [0, 0.25, 0.97], hand: UNDER } },
+  mac10: { grip: [0, -0.15, 0.05], thick: 0.2, ends: [[0, -2.3, -0.75], [0, -1.2, -0.7], [0, 0.3, -0.8], [0, -0.3, 1.5], [0, -0.2, 0.9], [0, 2.75, -0.4], [0, 2.7, -1.3], [0, 1.6, -0.45], [0, 2.2, -0.4], [0, -1.1, -0.2]], stock: [[0, 0.9, -0.45], [0, 2.8, -0.35], 0.2], mag: { at: [-0.12, -0.25, 1.4], out: [0, 0, 1], hand: BOX } },
   ak47: AK, rifle: AK,
-  awp: { grip: [0, 0.3, 0.08], thick: 0.18, right: BESIDE, fore: [[0, -1.75, -0.2], [0, -4.2, -0.42]], left: UNDER, butt: [0, 3.55, -0.3], low: LONG, ends: [[0, 3.55, -0.85], [0, 3.55, 0.45], [0, 0.4, 0.55], [0, 0.7, -1.4]], stock: [[0, 1.4, -0.2], [0, 3.4, -0.2], 0.35] },
-  rocket: { grip: [0, -0.2, 0.05], thick: 0.16, right: BESIDE, fore: [[0, -1.1, -0.82], [0, -2.2, -0.82]], left: UNDER, butt: [0, 2.0, -0.74], low: OVER, over: true, ends: [[0, -0.8, -1.05], [0, -0.2, -1.05], [0, 0.4, -1.1], [0, 1, -1.05], [0, 1.7, -1.05], [0, 2.4, -1.05]], stock: [[0, 0, -1.05], [0, 4, -1.05], 0.3] },
+  awp: { grip: [0, 0.3, 0.08], thick: 0.18, right: BESIDE, fore: [[0, -1.75, -0.2], [0, -4.2, -0.42]], left: UNDER, butt: [0, 3.55, -0.3], low: LONG, ends: [[0, 3.55, -0.85], [0, 3.55, 0.45], [0, 0.4, 0.55], [0, 0.7, -1.4]], stock: [[0, 1.4, -0.2], [0, 3.4, -0.2], 0.35], mag: { at: [0, -1, 0.15], out: [0, 0, 1], hand: UNDER, way: [-0.25, 0.28, -0.93] } },
+  rocket: { grip: [0, -0.2, 0.05], thick: 0.16, right: BESIDE, fore: [[0, -1.1, -0.82], [0, -2.2, -0.82]], left: UNDER, butt: [0, 2.0, -0.74], low: OVER, over: true, ends: [[0, -0.8, -1.05], [0, -0.2, -1.05], [0, 0.4, -1.1], [0, 1, -1.05], [0, 1.7, -1.05], [0, 2.4, -1.05]], stock: [[0, 0, -1.05], [0, 4, -1.05], 0.3], mag: { at: [0, -3.4, -0.72], out: [0, -1, 0.15], hand: UNDER } },
   laser: { grip: [0, 0.12, -0.2], thick: 0.2, fore: [[0, -3.35, 0.25], [0, -3.35, 0.25]], left: FRONT, butt: [0, 2.2, -0.9], low: LOW, ends: [[0, 0.5, 0.2], [0, -0.3, 0.9], [0, 0.1, -1.9], [0, -0.8, -2]] },
   saber: { grip: [0, 0, 0], thick: 0.24, ends: [[0, -1.45, 0], [0, 1.45, 0]] },
 }
 
 /** Where a butt stands from the shoulder joint, along the chest (right, up, ahead): aimed. On the shoulder: a tube's underside. */
-const POCKET = { aimed: [-1.0, 0.3, 0.95] as Vec, over: [-0.35, 1.17, 0.6] as Vec }, LIFTS = 1
+const POCKET = { aimed: [-1.0, 0.3, 0.95] as Vec, over: [-0.35, 1.28, 0.6] as Vec }, LIFTS = 1, AHEAD = 0.5
 /** Which way a hilt lies in a hand that hangs or swings, as near as the forearm lets it. */
 const HANGS: Vec = [0.12, 0.3, -0.95]
+/**
+ * A reload, over whatever time it takes: the gun is tipped, the magazine turned to the other hand, which goes to it, draws
+ * it, fetches the next from the hip, puts it in and goes back. Where the gun is then: which way it points, how far it is
+ * rolled (radians), and where its butt is, or the wrist for one in a fist, from the shoulder along the chest. It points
+ * past a shoulder, or from behind the body would hide it: a long one past the left, where that arm gets to its magazine. A
+ * tube is loaded from the front: that end goes down.
+ */
+const RELOADS = {
+  long: { way: [-0.55, 0.28, -0.79], roll: 0.5, from: [-0.9, -0.3, 1.35] },
+  fist: { way: [0.42, 0.28, -0.86], roll: 0.55, from: [-0.8, -0.2, 3] },
+  stocked: { way: [0.2, 0.28, -0.94], roll: 1.2, from: [-0.1, -0.9, 3.4] },
+  over: { way: [-0.12, -0.36, -0.92], roll: 0, from: [-0.2, 1.45, 0.7] },
+} as const
+/** Of a reload: when the gun is tipped and when it is back; the hand on the magazine, drawing it, at the hip, there till, before the gun again, in, off it, and back. */
+const TIPS = [0, 0.15, 0.82, 1] as const, HAND = [0.03, 0.17, 0.21, 0.29, 0.44, 0.52, 0.66, 0.73, 0.79, 0.94] as const
+/** Where the next magazine is, from the hips (right, up, ahead), and how the hand is there. */
+const POUCH: Vec = [-2.2, 0.5, 0.3], AT_POUCH: Hand = { along: [0.1, -0.98, -0.15], palm: [0.98, 0.1, 0.1], fingers: [0.5, 0.7, 0.5] }
+/** Which way the right elbow goes with a gun in one fist held up to be loaded: out, clear of the ribs. */
+const OUT: Vec = [1.5, -1.1, 0.1]
+/** How long the gun and the hand take back from a reload that is broken off (seconds). */
+const BREAKS = 0.2
+/**
+ * Where a weapon comes from and goes to: at the right hip, the barrel down, where the wrist is from the shoulder (right,
+ * up, ahead). It is clear of the trunk there and so is the way from it, and one place for all of them, so that one hand can
+ * change them. Then where a fist hangs with one just drawn, till the arm is the clip's again.
+ */
+const STOWED = { way: [0.1, -0.985, -0.14] as Vec, from: [1.35, -3.9, -0.3] as Vec }, DRAWN = { way: [0.05, -0.8, -0.6] as Vec, from: [0.95, -4.7, 0.9] as Vec }
+/** Round the chest halfway, on the way to a reload and to the hip (right, up, ahead), and how long at least from the one to the other, and between a drawing arm and the clip's (seconds). */
+const ROUNDS = { reload: [0, 0, 0.8] as Vec, hip: [0.9, 0, 1.1] as Vec }, STOWS = 0.22, HANGS_FOR = 0.3
 /** How long it takes to come up (seconds), at a shot, and to go down; a long gun goes down as fast as the shoulders turn back from it. For the hands to take hold after a draw, and for the arms to be its own after a fall or a climb. */
 const RAISES = 0.14, SNAPS = 0.05, LOWERS = 0.3, LONG_LOWERS = 0.13, TAKES = 0.16, FREES = 0.35
 /** How far a shot throws the wrist as the pose has it (cells), before it is held back. */
@@ -338,8 +371,40 @@ export interface WeaponHold {
   readonly elbows: [number, number, number]
   /** How far a gun in one fist is tipped up to be clear of a bent knee, 0 to 1. */
   tip: number
+  /** What is held: it is let go of before anything else is taken. */
+  tool: string | null
+  /** In a reload: how far it has come, how far the gun is tipped and how far the other hand is off to it, 0 to 1. */
+  reload: number
+  tipped: number
+  handed: number
+  /** How far it is put away, 0 to 1. */
+  stowed: number
+  /** Whether a fist hangs as one does that draws, and not as the clip has it; where the wrist was from the shoulder when that changed, and which way the barrel pointed; how much of that is left. */
+  drawn: boolean
+  readonly hung: V3
+  readonly hungWay: V3
+  leaves: number
 }
-export const createWeaponHold = (): WeaponHold => ({ taken: 0, raised: 0, freed: 0, frame: new Float64Array(12), on: false, way: [0, 0, -1], rests: [0, 0, 0], resting: false, elbows: [0, 0, 0], tip: 0 })
+export const createWeaponHold = (): WeaponHold => ({ taken: 0, raised: 0, freed: 0, frame: new Float64Array(12), on: false, way: [0, 0, -1], rests: [0, 0, 0], resting: false, elbows: [0, 0, 0], tip: 0, tool: null, reload: 0, tipped: 0, handed: 0, stowed: 0, drawn: false, hung: [0, 0, 0], hungWay: [0, 0, -1], leaves: 0 })
+
+/** What is in the hand, in the course of a draw or a change (`createWeaponAnimTracker`, `carryHand` in people.ts), and how far it should be put away. */
+function handled(wa: Person['weaponAnim']): { tool: string | null; stowed: number } {
+  const t = wa?.transition
+  if (!wa || !t || t.t >= t.duration) return { tool: wa?.tool ?? null, stowed: 0 }
+  const f = t.t / Math.max(0.05, t.duration), draws = t.kind === 'pistolDraw' || t.kind === 'rifleDraw'
+  if (t.kind === 'pistolHolster' || t.kind === 'rifleHolster') return { tool: f < 0.62 ? t.prevTool : null, stowed: smooth(f / 0.56) }
+  // (From one long gun to another there is no picture of the first, but the hand still puts it away.)
+  const turns = draws ? 0.28 : 0.45, before = f < turns && t.prevTool && HOLDS[t.prevTool]
+  return before ? { tool: t.prevTool, stowed: smooth(f / (turns - 0.02)) } : { tool: wa.tool, stowed: 1 - smooth((f - turns) / 0.42) }
+}
+/** How far a thing is that starts, is there, leaves and is gone at these shares of a reload. */
+const during = (p: number, [a, b, c, d]: readonly [number, number, number, number]): number => Math.min(smooth((p - a) / (b - a)), 1 - smooth((p - c) / (d - c)))
+/** `x`, as near to `to` as it gets. */
+const toward = (x: number, to: number, by: number): number => x + Math.max(-by, Math.min(by, to - x))
+/** A frame rolled about its barrel, its underside to the left. */
+const rolled = (a: readonly V3[], by: number): V3[] => { const c = Math.cos(by), t = Math.sin(by); return [add([0, 0, 0], a[0], c), a[1], add([0, 0, 0], a[2], c)].map((v, k) => k === 0 ? add(v, a[2], t) : k === 2 ? add(v, a[0], -t) : v) as V3[] }
+/** A hand's own axes: to the knuckles, and out of the palm, square to it. */
+const handAxes = (f: Vec, n: Vec): V3[] => { const a = unit(f), b = unit(add(n, a, -dot(n, a))); return [a, b, cross(a, b)] }
 
 /** A frame that points along `f` with its sights up. */
 function pointing(f: Vec): V3[] {
@@ -352,6 +417,12 @@ const way = (axes: readonly Vec[], p: Vec): V3 => place(axes, [0, 0, 0], p)
 /** Whether a body is on its feet with its hands its own: what is held is fitted then, and otherwise is as the clip has it. */
 function free(p: Person): boolean {
   return !p.inCar && !p.ragdollPose && !p.carEntry && !p.climbing && !p.carry && !p.struck && !p.gettingUp && !((p.down ?? 0) > 0.05) && !((p.canopy ?? 0) > 0)
+}
+
+/** Nothing is held, and nothing is left of how it was. */
+export function dropHold(hold: WeaponHold): void {
+  hold.on = false; hold.resting = false; hold.tool = null
+  hold.taken = hold.raised = hold.freed = hold.tipped = hold.handed = hold.stowed = hold.leaves = 0
 }
 
 const bone = (inst: CharacterAnimInstance, node: number): V3 => [inst.worldMats[node * 16 + 12], inst.worldMats[node * 16 + 13], inst.worldMats[node * 16 + 14]]
@@ -373,18 +444,28 @@ const AIMED = new Float64Array(12), Q0 = new Float64Array(4), Q1 = new Float64Ar
  */
 export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], dt: number, snap: boolean): void {
   const { asset, hold, model: m, worldMats: wm, localT, localR, localS } = inst, rig = limbRigFor(asset), h = p.handR, wa = p.weaponAnim
-  const tool = wa?.tool, spec = tool ? HOLDS[tool] : undefined, [leftHand, rightHand] = handsOf(asset)
+  const [leftHand, rightHand] = handsOf(asset)
   hold.on = false
-  if (!(p.own || p.avatar) || !free(p) || !rig.armL || !rig.armR || asset.bones.chest < 0) { hold.taken = 0; hold.raised = 0; hold.freed = 0; hold.resting = false; return }
+  if (!(p.own || p.avatar) || !free(p) || !rig.armL || !rig.armR || asset.bones.chest < 0) { dropHold(hold); return }
   hold.freed = snap ? 1 : Math.min(1, hold.freed + dt / FREES)
   const kept = smooth(hold.freed)
   const shape = shapeOf(asset)
   standShape(inst, shape)
   pack = p.packed ? [axis(inst, asset.bones.chest, 0, -1), axis(inst, asset.bones.chest, 1), axis(inst, asset.bones.chest, 2, -1), bone(inst, asset.bones.chest)] : null
-  const holds = !!spec && !!h && !!rightHand && !!leftHand && !wa?.transition
+  // What is in the hand is put away or let go of before the next is taken: changed in a frame, the hand was half a metre further on.
+  const wants = handled(wa), changes = hold.taken > 0 && hold.tool !== wants.tool && !(wants.tool && HOLDS[wants.tool] && hold.stowed > 0.9)
+  if (!changes) hold.tool = wants.tool
+  const tool = hold.tool, spec = tool ? HOLDS[tool] : undefined, holds = !changes && !!spec && !!h && !!rightHand && !!leftHand, reloads = holds && !!spec.mag && !wa!.transition && wa!.reload !== undefined
+  if (hold.taken <= 0) { hold.stowed = wants.stowed; hold.leaves = hold.tipped = hold.handed = 0; hold.drawn = !!wa?.transition }
+  if (reloads) hold.reload = wa!.reload!
+  hold.stowed = snap ? wants.stowed : toward(hold.stowed, changes ? hold.stowed : wants.stowed, dt / STOWS)
+  hold.leaves = Math.max(0, hold.leaves - dt / HANGS_FOR)
+  if (hold.drawn !== !!wa?.transition) { hold.drawn = !hold.drawn; hold.leaves = 1 }
+  hold.tipped = toward(hold.tipped, reloads ? during(hold.reload, TIPS) : 0, dt / (reloads ? 0.1 : BREAKS))
+  hold.handed = toward(hold.handed, reloads ? during(hold.reload, [HAND[0], HAND[1], HAND[8], HAND[9]]) : 0, dt / (reloads ? 0.1 : BREAKS))
   hold.taken = snap ? +holds : Math.max(0, Math.min(1, hold.taken + (holds ? dt : -dt) / TAKES))
-  if (!spec || !h || !rightHand || !leftHand || hold.taken <= 0) { hold.raised = 0; hold.resting = false; clearArm(inst, shape, false, kept); clearArm(inst, shape, true, kept); return }
-  const taken = smooth(hold.taken), fired = wa!.fireAge >= 0 && wa!.fireAge < 0.75, up = wa!.ads || !!p.move?.aim || fired
+  if (!spec || !h || !rightHand || !leftHand || hold.taken <= 0) { const { freed } = hold; dropHold(hold); hold.freed = freed; clearArm(inst, shape, false, kept); clearArm(inst, shape, true, kept); return }
+  const taken = smooth(hold.taken), fired = holds && !reloads && wa!.fireAge >= 0 && wa!.fireAge < 0.75, up = holds && !reloads && !wa!.transition && (wa!.ads || !!p.move?.aim || fired)
   hold.raised = snap ? +up : Math.max(0, Math.min(1, hold.raised + (up ? dt / (fired && wa!.fireAge < 0.2 ? SNAPS : RAISES) : -dt / (spec.butt ? LONG_LOWERS : LOWERS))))
   const raised = smooth(hold.raised), ease = snap || taken < 1 ? 1 : 1 - Math.exp(-dt * 16)
 
@@ -409,7 +490,9 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
   }
 
   const shoulder = bone(inst, rig.armR[0]), wrist = bone(inst, rig.armR[2]), elbow = bone(inst, rig.armR[1]), chest = asset.bones.chest
-  const right = axis(inst, chest, 0, -1), high = axis(inst, chest, 1), ahead = axis(inst, chest, 2), fromChest = (v: Vec): V3 => add(add(add([0, 0, 0], right, v[0]), high, v[1]), ahead, v[2])
+  const right = axis(inst, chest, 0, -1), high = axis(inst, chest, 1), ahead = axis(inst, chest, 2), fromBody = (v: Vec): V3 => [v[0], v[1], -v[2]], fromChest = (v: Vec): V3 => add(add(add([0, 0, 0], right, v[0]), high, v[1]), ahead, v[2])
+  // (The way the chest is turned, but upright: a chest that folds over a landing took a gun held before it into the knees.)
+  const facing = unit([right[2], 0, -right[0]]), fromStance = (v: Vec): V3 => [-facing[2] * v[0] + facing[0] * v[2], v[1], facing[0] * v[0] + facing[2] * v[2]]
   // What a shot throws the wrist by, from where it rests: as the pose has it for the first hand's breadth, and less and less of what is over that. (Quick shots with one hand threw it over the head.)
   const from = sub(wrist, shoulder)
   if (hold.raised >= 1 && !(wa!.fireAge < 0.75)) { for (let k = 0; k < 3; k++) hold.rests[k] = hold.resting ? hold.rests[k] + (from[k] - hold.rests[k]) * Math.min(1, dt * 6) : from[k]; hold.resting = true } else if (!up) hold.resting = false
@@ -422,13 +505,18 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
   /** Where the wrist is for the fist to be shut round the handle, from the handle's middle. */
   const wristFrom = (a: readonly Vec[], g: Hand): V3 => { const f = way(a, g.along), n = way(a, g.palm); return add(add([0, 0, 0], unit(f), -0.72 * rightHand.long), unit(n), -(spec.thick + 0.16)) }
   // The other hand goes to the fore-end, or round the first on an aimed pistol; else it is its own.
-  const both = spec.fore && spec.left ? taken * (spec.left === ROUND ? raised : 1) : 0
+  const { tipped, handed, stowed } = hold, reload = spec.over ? RELOADS.over : spec.butt ? RELOADS.long : spec.stock ? RELOADS.stocked : RELOADS.fist
+  const both = spec.fore && spec.left ? taken * (spec.left === ROUND ? raised : 1) * (1 - smooth(stowed * 2)) : 0
   const SL = bone(inst, rig.armL[0]), EL = bone(inst, rig.armL[1]), HL = bone(inst, rig.armL[2]), l1 = len(sub(EL, SL)), l2 = len(sub(HL, EL)), reachL = (l1 + l2) * REACH, reachR = (len(sub(elbow, shoulder)) + len(sub(wrist, elbow))) * REACH
   /** Where the other wrist is, `t` along the fore-end of a weapon at `o`. */
   const wristL = (t: number, o: Vec): V3 => { const g = spec.left!; return add(add(place(axes, o, mix(spec.fore![0], spec.fore![1], t)), unit(way(axes, g.along)), -0.62 * leftHand.long), unit(way(axes, g.palm)), -0.2) }
-  /** The weapon's place, or as near to it as the arms reach. */
-  const inReach = (o: V3): V3 => {
-    if (both > 0) { const d = sub(wristL(0, o), SL), over = len(d) - reachL; if (over > 0) o = add(o, unit(d), -over * both) }
+  /** The weapon's place, or as near to it as the arms reach; `only` the one that holds it. */
+  const inReach = (o: V3, only = false): V3 => {
+    // (Not on the way to a reload or the hip: it was pulled through the chest after a hand that had left it.)
+    const keeps = both * Math.max(0, 1 - 4 * Math.max(handed, tipped, stowed))
+    if (keeps > 0 && !only) { const d = sub(wristL(0, o), SL), over = len(d) - reachL; if (over > 0) o = add(o, unit(d), -over * keeps) }
+    // (In a reload the magazine comes to where the other hand gets to it with its elbow bent.)
+    if (tipped > 0 && spec.mag && !only) { const d = sub(add(add(place(axes, o, spec.mag.at), unit(way(axes, spec.mag.hand.along)), -0.62 * leftHand.long), unit(way(axes, spec.mag.hand.palm)), -0.2), SL), over = len(d) - reachL * (spec.over ? 1 : 0.9); if (over > 0) o = add(o, unit(d), -over * tipped) }
     const d = sub(add(place(axes, o, spec.grip), wristFrom(axes, hand)), shoulder), over = len(d) - reachR
     return over > 0 ? add(o, unit(d), -over) : o
   }
@@ -443,14 +531,23 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     if (raised > 0) at = add(at, pushed(shape, spec.ends.map((q) => [place(axes, at, q), 0.2, 1] as const), 'held', 1))
     if (raised > 0) { pole[0] += raised; pole[1] -= raised }
   } else if (weaponAnimFamilyOf(tool) === 'rifle' && spec.butt && spec.low) {
-    axes = blendAxes(pointing(unit(spec.low.way)), pointing(hold.way), raised)
-    // (One that lies on the shoulder and points up has its back end down behind it: it is lifted by that.)
-    const pocket = add(shoulder, fromChest(spec.over ? [POCKET.over[0], POCKET.over[1] + LIFTS * Math.max(0, -axes[1][1]), POCKET.over[2]] : mix(spec.low.from, POCKET.aimed, raised)))
+    axes = blendAxes(blendAxes(pointing(unit(spec.low.way)), pointing(hold.way), raised), rolled(pointing(unit(spec.mag?.way ?? reload.way)), reload.roll), tipped)
+    if (stowed > 0) axes = blendAxes(axes, pointing(unit(STOWED.way)), stowed)
+    // (One that lies on the shoulder and points up has its back end down behind it: it is lifted by that, and goes ahead for the other arm to pass before the face.)
+    const pocket = add(shoulder, fromChest(mix(spec.over ? [POCKET.over[0], POCKET.over[1] + LIFTS * Math.max(0, -axes[1][1]), POCKET.over[2] + AHEAD * Math.max(0, -axes[1][1])] : mix(spec.low.from, POCKET.aimed, raised), reload.from, tipped)))
     at = add(add(pocket, way(axes, spec.butt), -1), thrown, raised)
+    if (tipped > 0 && !spec.over) at = add(at, fromBody(ROUNDS.reload), Math.sin(Math.PI * tipped))
+    if (stowed > 0) at = add(mix(at, sub(add(shoulder, fromBody(STOWED.from)), add(place(axes, [0, 0, 0], spec.grip), wristFrom(axes, hand))), stowed), fromBody(ROUNDS.hip), Math.sin(Math.PI * stowed))
     // What of it is in the body goes out of it, and it stays as near as both hands reach.
-    const thick = spec.over ? 0.36 : 0.26, inIt = (o: Vec): number => Math.max(...spec.ends.map((e) => deepIn(shape, place(axes, o, e), thick, 'over')))
+    const thick = spec.over ? 0.36 : mix([0.34, 0, 0], [0.26, 0, 0], raised)[0], inIt = (o: Vec): number => Math.max(...spec.ends.map((e) => deepIn(shape, place(axes, o, e), thick, 'over')))
+    // (On its way to a reload or from the hip the middle of a stock comes by the chest as well as its ends.)
+    const moves = Math.min(1, 5 * Math.max(stowed, tipped)), along = !spec.over || moves > 0 ? [...(spec.stock ? [0, 0.33, 0.67, 1].map((f) => mix(spec.stock![0], spec.stock![1], f)) : []), ...(spec.over ? [] : [0.25, 0.5, 0.75].map((f) => mix(spec.grip, spec.butt!, f)))] : []
     for (let k = 0; k < 3; k++) {
-      if (!spec.over) at = inReach(add(at, pushed(shape, spec.ends.map((e) => [place(axes, at, e), thick, 1] as const), 'held')))
+      if (!spec.over || stowed > 0) {
+        // (On its way it is first drawn to the other hand and then out of the body: that hand can be late, the chest cannot be gone through.)
+        if (moves > 0) at = inReach(at)
+        at = inReach(add(at, pushed(shape, [...spec.ends.map((e) => [place(axes, at, e), thick, 1] as const), ...along.map((e) => [place(axes, at, e), thick * (0.6 + 0.4 * moves), 1] as const)], 'held')), moves > 0)
+      }
       else if (inIt(at) > 0.02) {
         // (A tube goes to the side of the head, no further than it must, and stays on the shoulder.)
         let a = 0, b = 1.6
@@ -458,58 +555,86 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
         at = inReach([at[0] + b, at[1], at[2]])
       }
     }
-    pole[0] = 0.75; pole[1] = -0.8; pole[2] = 0.3
+    pole[0] = 0.75 + 0.6 * Math.sin(Math.PI * tipped); pole[1] = -0.8 * (1 - stowed); pole[2] = 0.3 + 0.8 * stowed
   } else {
     // In one fist: where the clip has the wrist, turned about the shoulders as far as the aim goes up or down.
     const held = far > THROWN ? add(add(shoulder, hold.rests), thrown) : wrist
     const aimedAxes = pointing(hold.way)
     axes = blendAxes(clip, aimedAxes, raised)
     const pitch = Math.asin(Math.max(-1, Math.min(1, hold.way[1]))) * raised, mid = mix(shoulder, bone(inst, rig.armL[0]), 0.5), d = sub(held, mid), c = Math.cos(pitch), t = Math.sin(pitch)
-    const turned: V3 = add(mid, [d[0], d[1] * c - d[2] * t, d[2] * c + d[1] * t])
+    let turned: V3 = add(mid, [d[0], d[1] * c - d[2] * t, d[2] * c + d[1] * t])
+    if (hold.drawn) { turned = mix(add(shoulder, fromBody(DRAWN.from)), turned, raised); axes = blendAxes(pointing(unit(DRAWN.way)), axes, raised) }
+    if (hold.leaves > 0) { const w = smooth(hold.leaves) * (1 - raised); turned = mix(turned, add(shoulder, hold.hung), w); axes = blendAxes(axes, pointing(hold.hungWay), w) }
+    if (hold.leaves <= 0 || hold.leaves === 1) for (let k = 0; k < 3; k++) { hold.hung[k] = turned[k] - shoulder[k]; hold.hungWay[k] = -axes[1][k] }
+    if (stowed > 0) { turned = add(mix(turned, add(shoulder, fromBody(STOWED.from)), stowed), fromBody([0.4, 0, 0]), Math.sin(Math.PI * stowed)); axes = blendAxes(axes, pointing(unit(STOWED.way)), stowed) }
+    if (tipped > 0) { turned = add(mix(turned, add(shoulder, fromStance(reload.from)), tipped), fromBody([0.6, 0, 0.7]), Math.sin(Math.PI * tipped)); axes = blendAxes(axes, rolled(pointing(unit(reload.way)), reload.roll), tipped) }
     // Over a bent knee the barrel comes up until it is clear of it, felt for all along the barrel and a little before it is
     // there, and goes down again over a third of a second: with the knee gone by it fell from level to straight down in a frame.
     const [tip0, tip1] = spec.ends, tips = [0, 0.25, 0.5, 0.75, 1].map((f) => mix(tip0, tip1, f))
-    const inKnee = (k: number): number => { const a = tipped(k), o = sub(turned, wristFrom(a, FIST)); return Math.max(...tips.map((q) => deepIn(shape, place(a, o, q), 0.5))) }
-    const level = axes, tipped = (k: number): V3[] => { const w = add([0, 0, 0], level[1], -1), low = Math.asin(Math.max(0, Math.min(1, -w[1]))), flat = Math.max(1e-6, Math.hypot(w[0], w[2])), c = Math.cos(low * (1 - k)) / flat; return low > 0 ? pointing([w[0] * c, -Math.sin(low * (1 - k)), w[2] * c]) : level }
+    const inKnee = (k: number): number => { const a = upBy(k), o = sub(turned, wristFrom(a, FIST)); return Math.max(...tips.map((q) => deepIn(shape, place(a, o, q), 0.5))) }
+    const level = axes, upBy = (k: number): V3[] => { const w = add([0, 0, 0], level[1], -1), low = Math.asin(Math.max(0, Math.min(1, -w[1]))), flat = Math.max(1e-6, Math.hypot(w[0], w[2])), c = Math.cos(low * (1 - k)) / flat; return low > 0 ? pointing([w[0] * c, -Math.sin(low * (1 - k)), w[2] * c]) : level }
     let tip = 0
-    if (raised < 1 && inKnee(0) > 0.02) { tip = 0.1; while (tip < 1 && inKnee(tip) > 0.02) tip += 0.1; let a = tip - 0.1; for (let i = 0; i < 5; i++) { const m = (a + tip) / 2; if (inKnee(m) > 0.02) a = m; else tip = m } }
+    if (raised < 1 && tipped < 1 && inKnee(0) > 0.02) { tip = 0.1; while (tip < 1 && inKnee(tip) > 0.02) tip += 0.1; let a = tip - 0.1; for (let i = 0; i < 5; i++) { const m = (a + tip) / 2; if (inKnee(m) > 0.02) a = m; else tip = m } }
     hold.tip = snap || raised >= 1 ? tip : Math.max(Math.min(tip, hold.tip + dt * 7), hold.tip - dt * 3)
-    if (hold.tip > 0) axes = blendAxes(tipped(Math.min(1, hold.tip)), aimedAxes, raised)
+    if (hold.tip > 0) axes = blendAxes(upBy(Math.min(1, hold.tip)), aimedAxes, raised)
     at = sub(turned, wristFrom(axes, FIST))
-    const e = add(elbow, sub(turned, wrist), 0.5)
+    if (tipped > 0) { at = inReach(at); turned = add(at, wristFrom(axes, FIST)) }
+    // (The elbow goes along by half; off to a reload or the hip it is where the arm will bend.)
+    const e = mix(add(elbow, sub(turned, wrist), 0.5), add(mix(shoulder, turned, 0.5), unit(tipped > 0 ? OUT : stowed > 0 ? [0.45, 0, 0.9] : [0.3, 0, 1]), Math.sqrt(Math.max(0, reachR ** 2 - len(sub(turned, shoulder)) ** 2)) / 2), Math.max(stowed, tipped, hold.drawn ? 1 : hold.leaves))
     const by = pushed(shape, [...forearm(e, turned), [add(turned, way(axes, FIST.along), 0.9), 0.32, 1], ...spec.ends.map((q) => [place(axes, at, q), 0.36, 1] as const)], 'arm', 1)
     at = add(at, by)
-    for (let k = 0; k < 3; k++) pole[k] = e[k] - shoulder[k] + 0.6 * by[k]
+    for (let k = 0; k < 3; k++) pole[k] = mix(add(e, shoulder, -1), OUT, tipped)[k] + 0.6 * by[k]
   }
 
   // The right arm to the grip.
-  at = inReach(at)
+  at = inReach(at, stowed > 0 || tipped > 0)
   const w1 = add(place(axes, at, spec.grip), wristFrom(axes, hand))
   turnOnto(rightHand.along, rightHand.palm, way(axes, hand.along), way(axes, hand.palm), WANT)
   blendHand(inst, rig.armR[2], taken)
   const bar: Bar | null = spec.stock ? [place(axes, at, spec.stock[0]), place(axes, at, spec.stock[1]), spec.stock[2]] : null
-  const e = elbowWay(shape, shoulder, w1, len(sub(elbow, shoulder)), len(sub(wrist, elbow)), pole, bar, hold.elbows, 1, ease)
+  const e = elbowWay(shape, shoulder, w1, len(sub(elbow, shoulder)), len(sub(wrist, elbow)), pole, bar, hold.elbows, 1, stowed > 0 || tipped > 0 ? 1 - (1 - ease) ** 3 : ease)
   solveTwoBone(asset, wm, localR, rig.armR, w1[0], w1[1], w1[2], e[0], e[1], e[2], taken, WANT)
   shut(inst, rightHand, hand.fingers, taken)
 
   // The left as far along the fore-end as the arm gets.
-  if (both > 0) {
-    const g = spec.left!, f = unit(way(axes, g.along)), n = unit(way(axes, g.palm))
-    let t = 0
-    if (len(sub(wristL(1, at), SL)) <= reachL) t = 1
-    else if (len(sub(wristL(0, at), SL)) < reachL) { let a = 0, b = 1; for (let k = 0; k < 12; k++) { t = (a + b) / 2; if (len(sub(wristL(t, at), SL)) <= reachL) a = t; else b = t } t = a }
-    // (Where that puts the arm in the face or the chest, the hand comes back along it.)
-    let back = 0
-    for (let k = 0, least = Infinity; k <= 4; k++) { elbowWay(shape, SL, wristL(t * (1 - k / 4), at), l1, l2, LEFT_ELBOW, null, [0, 0, 0], 0, 1); if (crowded < least - 0.02) { least = crowded; back = k / 4 } if (least < 0.03) break }
-    hold.elbows[2] += (back - hold.elbows[2]) * ease
-    const to = wristL(t * (1 - hold.elbows[2]), at), e = elbowWay(shape, SL, to, l1, l2, LEFT_ELBOW, null, hold.elbows, 0, ease)
-    turnOnto(leftHand.along, leftHand.palm, f, n, WANT)
-    blendHand(inst, rig.armL[2], both)
-    solveTwoBone(asset, wm, localR, rig.armL, to[0], to[1], to[2], e[0], e[1], e[2], both, WANT)
-    shut(inst, leftHand, g.fingers, both)
+  const weight = both + (1 - both) * handed * taken
+  let awayBy = 0
+  if (weight > 0) {
+    let to: V3 = [0, 0, 0], turn: V3[] = [], fingers: Vec = [0, 0, 0], pole: Vec = LEFT_ELBOW
+    if (both > 0) {
+      const g = spec.left!
+      let t = 0
+      if (len(sub(wristL(1, at), SL)) <= reachL) t = 1
+      else if (len(sub(wristL(0, at), SL)) < reachL) { let a = 0, b = 1; for (let k = 0; k < 12; k++) { t = (a + b) / 2; if (len(sub(wristL(t, at), SL)) <= reachL) a = t; else b = t } t = a }
+      // (Where that puts the arm in the face or the chest, the hand comes back along it.)
+      let back = 0
+      for (let k = 0, least = Infinity; k <= 4; k++) { elbowWay(shape, SL, wristL(t * (1 - k / 4), at), l1, l2, LEFT_ELBOW, null, [0, 0, 0], 0, 1); if (crowded < least - 0.02) { least = crowded; back = k / 4 } if (least < 0.03) break }
+      hold.elbows[2] += (back - hold.elbows[2]) * ease
+      to = wristL(t * (1 - hold.elbows[2]), at); turn = handAxes(way(axes, g.along), way(axes, g.palm)); fingers = g.fingers
+    }
+    if (handed > 0) {
+      const r = reachesFor(hold.reload, spec.mag!, axes, at, bone(inst, rig.hips), leftHand), own = handAxes(axisOf(inst, rig.armL[2], leftHand.along), axisOf(inst, rig.armL[2], leftHand.palm))
+      // From where it is without one, in the clip or on the fore-end, round before the body and not through it.
+      awayBy = r.away
+      to = add(mix(mix(HL, to, both), r.to, handed), [-0.5, 0, -1.2], Math.sin(Math.PI * handed) * (1 - both))
+      turn = blendAxes(both > 0 ? blendAxes(own, turn, both) : own, r.turn, handed); fingers = mix(both > 0 ? fingers : r.fingers, r.fingers, handed * taken / weight)
+      pole = mix(mix(unit(sub(EL, SL)), LEFT_ELBOW, Math.max(both, handed)), [-0.9, -0.2, 0.9], r.away * handed)
+      for (let k = 0; k < 2; k++) {
+        const d = Math.min(len(sub(to, SL)), l1 + l2 - 1e-3), c = Math.max(-1, Math.min(1, (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d)))
+        const E = add(add(SL, unit(sub(to, SL)), l1 * c), elbowWay(shape, SL, to, l1, l2, pole, null, [0, 0, 0], 0, 1), l1 * Math.sqrt(1 - c * c))
+        to = add(to, pushed(shape, [...forearm(E, to), [add(to, turn[0], 0.9), 0.4, 1], [add(to, turn[0], 1.6), 0.32, 1]], 'arm', -1))
+      }
+    }
+    const whole = handed > 0 ? 1 : weight
+    const e = elbowWay(shape, SL, to, l1, l2, pole, null, hold.elbows, 0, handed > 0 ? 1 - (1 - ease) ** 3 : ease)
+    turnOnto(leftHand.along, leftHand.palm, turn[0], turn[1], WANT)
+    blendHand(inst, rig.armL[2], whole)
+    solveTwoBone(asset, wm, localR, rig.armL, to[0], to[1], to[2], e[0], e[1], e[2], whole, WANT)
+    shut(inst, leftHand, fingers, weight)
   }
   forwardKinematics(asset, localT, localR, localS, wm)
-  if (both < 1) clearArm(inst, shape, false, kept)
+  if (handed > 0) clearArm(inst, shape, false, kept * Math.max(1 - smooth((handed - 0.6) / 0.4), awayBy))
+  else if (weight < 1) clearArm(inst, shape, false, kept)
 
   // What is drawn: from the clip's frame to this one as the hands take hold.
   const f = hold.frame, all = blendAxes(clip, axes, taken), here = mix(clipAt, at, taken)
@@ -518,6 +643,15 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
   hold.on = true
 }
 
+/** Where the other wrist is in a reload that has come to `p`, how its hand is turned (`handAxes`) and shut, and how far it is at the hip. */
+function reachesFor(p: number, mag: NonNullable<Hold['mag']>, axes: readonly Vec[], at: Vec, hips: Vec, hand: HandRig): { to: V3; turn: V3[]; fingers: Vec; away: number } {
+  const wrist = (palm: Vec, t: readonly Vec[]): V3 => add(add(palm, t[0], -0.62 * hand.long), t[1], -0.2)
+  const [, , draws, out, there, till, before, puts] = HAND, on = handAxes(way(axes, mag.hand.along), way(axes, mag.hand.palm)), off = handAxes([AT_POUCH.along[0], AT_POUCH.along[1], AT_POUCH.along[2]], AT_POUCH.palm)
+  // (Out of the gun the way the magazine comes, a hand's breadth, then round to the hip.)
+  const drawn = Math.min(smooth((p - draws) / (out - draws)), 1 - smooth((p - before) / (puts - before))), away = Math.min(smooth((p - out) / (there - out)), 1 - smooth((p - till) / (before - till)))
+  const near = wrist(add(place(axes, at, mag.at), unit(way(axes, mag.out)), 0.9 * drawn), on), far = wrist(add(hips, [POUCH[0], POUCH[1], -POUCH[2]]), off), round = Math.sin(Math.PI * away)
+  return { to: add(mix(near, far, away), [-0.7, 0, -0.5], round), turn: blendAxes(on, off, away), fingers: mix(mag.hand.fingers, AT_POUCH.fingers, away), away }
+}
 /** A direction of a joint's own, in the model. */
 function axisOf(inst: CharacterAnimInstance, node: number, v: Vec): V3 {
   const w = inst.worldMats, o = node * 16

@@ -91,7 +91,7 @@ export type { PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
 export interface LocalLightsDeps {
   readonly core: Pick<Core, 'world_kind'>
   readonly pose: Pick<Pose, 'x' | 'y' | 'z'>
-  readonly march: Pick<Marcher, 'localLights' | 'lights' | 'rain' | 'day' | 'span'>
+  readonly march: Pick<Marcher, 'localLights' | 'lights' | 'rain' | 'roofed' | 'day' | 'span'>
   readonly off: ReadonlySet<string>
   readonly started: number
   readonly features: { lights(sink: LocalLightSink): void }
@@ -257,7 +257,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     // inside the clustered lights loop on Apple TBDR (#1797).
     const allowLocalOcclude = activeFeatures.gi && (getActiveSpec ? getActiveSpec().gi : true)
     const lightQuality = activeFeatures.fastShade ? 'low' : allowLocalOcclude ? 'high' : 'medium'
-    march.localLights.beginFrame(v, ancX, ancY, ancZ, lightQuality, march.lights, march.rain)
+    march.localLights.beginFrame(v, ancX, ancY, ancZ, lightQuality, march.lights, march.rain, march.roofed)
     const podiumActive = getPodiumActive()
     const ph = getPlayHooks()
     ph?.alive.lights(march.localLights)

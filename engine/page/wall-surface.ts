@@ -253,8 +253,10 @@ fn wallFinish(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
   // the city an f32 still holds a hundredth of a cell.
   let u = dot(p.xz, tangent) + dot(vec2f(g.fog.w, g.fogTint.a) / ROAD_UNIT, tangent);
   let y = p.y;
-  // Weather on a scale of metres, the same on every step of the wall.
-  let worn = (soft(vec2f(u, y) / 31.0, 3u) - 0.5) * 0.075 + (soft(vec2f(u / 7.0, y / 43.0), 5u) - 0.5) * 0.045;
+  // Weather on a scale of metres, the same on every step of the wall: broad fading, and dirt that ran down it.
+  let broad = soft(vec2f(u, y) / 31.0, 3u) - 0.5;
+  let runs = soft(vec2f(u / 5.0, y / 47.0), 5u);
+  let worn = broad * 0.20 - smoothstep(0.52, 0.86, runs) * 0.17;
   var v = 1.0 + worn;
   if (stuff == 8u) {
     let row = y / 0.75;
@@ -284,15 +286,35 @@ fn wallFinish(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
     v += wallGrain(floor(across), floor(row), 9u) * 0.06;
     return base * max(v - max(wallLine(row, 0.03, px.y / 6.0), wallLine(across, 0.016, px.x / 12.0)) * 0.22, 0.2);
   }
-  // Coloured plaster is the town's painted timber: 14 cm lapped boards. The pale tone is stucco.
+  // Sun takes the colour out of paint before it takes the paint.
+  let paint = mix(base, vec3f(dot(base, vec3f(0.2126, 0.7152, 0.0722))) * vec3f(1.06, 1.0, 0.92), 0.10 + 0.26 * smoothstep(0.0, 0.34, broad));
   if (ci >= 16u && (ci - 16u) % 10u >= 2u) {
+    let hue = (ci - 16u) / 10u;
+    if (hue < 6u || hue >= 20u) {
+      // The warm houses are painted brick: 40 by 20 cm blocks, each its own tone, a dark bed and a lit top edge.
+      let row = y / 2.0;
+      let across = u / 4.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
+      let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 4.0, px.y / 2.0));
+      let tone = wallGrain(floor(across), floor(row), 4u);
+      v += (tone * 0.30 + step(0.40, tone) * 0.10) * seen;
+      let joint = max(wallLine(row, 0.10, px.y / 2.0), wallLine(across, 0.045, px.x / 4.0));
+      v += (wallLine(row + 0.16, 0.14, px.y / 2.0) * 0.12 - joint * 0.42) * seen - joint * 0.20 * (1.0 - seen);
+      return paint * max(v, 0.2);
+    }
+    // The cool ones are the town's painted timber: 14 cm lapped boards, some newer than others, a shadow under each lap.
     let row = y / 1.4;
     let seen = 1.0 - smoothstep(0.35, 1.0, px.y / 1.4);
-    let butt = u / 41.0 + wallGrain(0.0, floor(row), 11u) * 7.0;
-    v += (wallGrain(floor(butt), floor(row), 12u) * 0.035 + (fract(row) - 0.5) * 0.06) * seen;
-    v -= wallLine(row, 0.13, px.y / 1.4) * 0.30 + wallLine(butt, 0.003, px.x / 41.0) * 0.12 * seen;
-    return base * max(v, 0.2);
+    let butt = u / 23.0 + wallGrain(0.0, floor(row), 11u) * 7.0;
+    v += (wallGrain(floor(butt), floor(row), 12u) * 0.19 + (fract(row) - 0.5) * 0.10) * seen;
+    v -= wallLine(row, 0.15, px.y / 1.4) * 0.38 + wallLine(butt, 0.006, px.x / 23.0) * 0.25 * seen;
+    return paint * max(v, 0.2);
   }
-  return base * (v + (soft(vec2f(u, y) * 1.9, 13u) - 0.5) * 0.05 * (1.0 - smoothstep(0.2, 0.7, max(px.x, px.y))));
+  // The pale tone is stucco, scored into courses of stone as the city's plasterers did it.
+  let row = y / 4.0;
+  let across = u / 9.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
+  let seen = 1.0 - smoothstep(0.35, 1.0, px.y / 4.0);
+  v += wallGrain(floor(across), floor(row), 9u) * 0.10 * seen;
+  v -= max(wallLine(row, 0.035, px.y / 4.0), wallLine(across, 0.016, px.x / 9.0)) * 0.30;
+  return base * max(v + (soft(vec2f(u, y) * 1.9, 13u) - 0.5) * 0.10 * (1.0 - smoothstep(0.2, 0.7, max(px.x, px.y))), 0.2);
 }
 `

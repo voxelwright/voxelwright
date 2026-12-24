@@ -81,6 +81,8 @@ export interface PersonWeaponAnim {
   readonly ads: boolean
   readonly fireAge: number
   readonly fireSeq?: number
+  /** How far a reload has come, 0 to 1, while there is one (weapon-hold.ts draws it). */
+  readonly reload?: number
   readonly transition?: {
     readonly kind: WeaponTransitionKind
     readonly t: number
@@ -135,8 +137,10 @@ export function createWeaponAnimTracker() {
       readonly ads: boolean
       readonly dt: number
       readonly hasSkinnedPlayer: boolean
+      /** How far the reload has come, 0 to 1, or undefined when there is none. */
+      readonly reload?: number
     }): WeaponAnimTrackerStep {
-      const { tool, fireAge, ads, dt, hasSkinnedPlayer } = args
+      const { tool, fireAge, ads, dt, hasSkinnedPlayer, reload } = args
       const toolChanged = tool !== prevTool
       if (toolChanged) {
         startTransition(prevTool, tool)
@@ -187,6 +191,7 @@ export function createWeaponAnimTracker() {
           ads,
           fireAge,
           fireSeq,
+          ...(reload === undefined ? {} : { reload }),
           transition: transition ? { ...transition } : null,
         },
         holsterCarryTool: null,

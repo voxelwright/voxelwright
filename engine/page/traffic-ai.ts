@@ -938,17 +938,18 @@ export function emitEmergencyFlashers(
   const sillOff = 12.2
 
   // Alternating crisp double-pulse red (left) and blue (right) roof bar + near-body sill/hood strobes.
-  // Wide roof lights wash surrounding street facades & smoke; tight near-body lights reflect sharply on
+  // Wide roof lights wash the facades beside the car & smoke (at 16 over 40 m, four street lamps' worth, one red pulse
+  // painted a whole block to its roofs, #2591); tight near-body lights reflect sharply on
   // the patrol car's own glossy bodywork (white doors, hood, roof, trunk) and the asphalt beneath.
   const [redPulse, bluePulse] = emergencyPulse(car.emergency, simTime, car.seed)
   const isAmb = car.emergency === 'ambulance'
 
   if (redPulse > 0.15) {
-    const pEnv = 16.0 * redPulse * spill
+    const pEnv = 6.0 * redPulse * spill
     sink.addPoint(
       car.x - rx * barOff, roofY, car.z - rz * barOff,
       pEnv, 0.05 * pEnv, 0.04 * pEnv,
-      400, 44, 3.2, 255, 0,
+      280, 36, 3.2, 255, 0,
     )
     // Tight near-body self-reflection light on left door / hood / roof & ground
     const pSelf = 10.5 * redPulse * spill
@@ -959,13 +960,13 @@ export function emitEmergencyFlashers(
     )
   }
   if (bluePulse > 0.15) {
-    const pEnv = 15.0 * bluePulse * spill
+    const pEnv = 5.6 * bluePulse * spill
     const br = isAmb ? 0.85 : 0.06
     const bg = isAmb ? 0.92 : 0.34
     sink.addPoint(
       car.x + rx * barOff, roofY, car.z + rz * barOff,
       br * pEnv, bg * pEnv, pEnv,
-      400, 44, 3.2, 255, 0,
+      280, 36, 3.2, 255, 0,
     )
     // Tight near-body self-reflection light on right door / hood / roof & ground
     const pSelf = 10.0 * bluePulse * spill

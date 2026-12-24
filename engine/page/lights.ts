@@ -75,7 +75,12 @@ const WASHED_FADE_MS = 300
 // direct light pools. The whole uniform still fits within 16 KiB.
 const LAMP_GRID = HEADER_FLOATS + CELLS_U32 + MAX_LOCAL_LIGHTS * LIGHT_FLOATS
 const BUCKETS = LAMP_GRID + 8 // origin, inverse cell size, tint and height bounds
-const HEADS = BUCKETS + GRID_DIM * GRID_DIM
+// The faces of the lit signs, for the wet road's mirror (lamp-reflections.ts `wetLitSigns`): drawn after the march, so its
+// trace never meets them. How many there are stands in `info.z`, from bit 8.
+const FACES = BUCKETS + GRID_DIM * GRID_DIM
+const FACE_FLOATS = 12
+export const MAX_SIGN_FACES = 24
+const HEADS = FACES + MAX_SIGN_FACES * FACE_FLOATS
 const MAX_HEADS = 512
 export const LIGHTS_BYTES = (HEADS + MAX_HEADS * 4) * 4
 
@@ -152,6 +157,14 @@ export interface LocalLightSink {
     /** A saturated light that means to light the street (a neon sign): keep its strength and reach. */
     keepHue?: boolean,
   ): void
+  /**
+   * The face of a lit sign, for the wet road to mirror (#2504): its middle, the way it is wide (level, unit), its half width
+   * and half height (cells), its light as one sees it, and the way it looks (level; none for a blade, seen from both sides).
+   */
+  addSignFace?(
+    px: number, py: number, pz: number, ux: number, uz: number, halfWide: number, halfHigh: number,
+    cr: number, cg: number, cb: number, nx?: number, nz?: number,
+  ): void
   /** Emits headlights (low/high, twin on High), taillights/brakes, reverse, hazards, and boost glow for one vehicle. */
   addVehicle(
     bx: number, by: number, bz: number,
@@ -208,6 +221,8 @@ export interface LocalLights extends LocalLightSink {
     quality: LightQuality,
     dark: number,
     wet: number,
+    /** How much of the sky the eye's roof keeps off (0 to 1). By day, under an open sky, a car's headlamps are washed out like its tail. */
+    roofed?: number,
   ): void
   /** Prioritizes collected lights into the preset budget, builds the 8x8 XZ tile bitmask, and uploads to the GPU. */
   finishFrame(): void
@@ -265,10 +280,15 @@ struct LocalLight {
   // x: 1 / (dHalf * dHalf), y: beam focus (0 smooth, 1 shaped dual-lobe headlight), z: shadowable (1 yes), w: specular boost
   shape: vec4f,
 }
+struct SignFace {
+  at: vec4f, // xyz anchor-relative middle, w half width
+  way: vec4f, // xy the unit way it is wide (x, z), z half height, w the side it is seen from (0 both)
+  rgb: vec4f,
+}
 struct LocalLights {
   // xy: XZ origin of the 8x8 spatial grid (anchor-relative cells); z: 1 / gridCellSize; w: wet (0..1)
   grid: vec4f,
-  // x: active light count; y: quality (0=low, 1=medium, 2=high); z: flags (bit 0 = occlusion); w: mesh lens count
+  // x: active light count; y: quality (0=low, 1=medium, 2=high); z: flags (bit 0 = occlusion, from bit 8 the sign faces); w: mesh lens count
   info: vec4u,
   // 8x8 spatial grid of 64-bit masks (two cells packed per vec4u -> 32 vec4u)
   cells: array<vec4u, 32>,
@@ -276,6 +296,7 @@ struct LocalLights {
   lampGrid: vec4f, // origin XZ, inverse cell size, lowest lens Y
   lampTint: vec4f, // radiance RGB, highest lens Y
   lampBuckets: array<vec4u, 16>,
+  signFaces: array<SignFace, ${MAX_SIGN_FACES}>,
   lampHeads: array<vec4f, ${MAX_HEADS}>, // xyz anchor-relative, w previous head in bucket (1 based)
 }
 `
@@ -369,7 +390,12 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
   }
   // A lacquered panel is a mirror to a lamp: on a flat plate the whole lobe lands at once and a car behind turned the
   // player's black tail panel white (#2591). Coated surfaces keep the glint and lose the flood.
-  if (clearcoat > 0.05) { specSum = specSum * 0.3 / (1.0 + 0.6 * max(specSum.r, max(specSum.g, specSum.b))); }
+  ${opts.withWet ? 'if (clearcoat > 0.05) { specSum = specSum * 0.3 / (1.0 + 0.6 * max(specSum.r, max(specSum.g, specSum.b))); }' : `// Black trim shows nothing but that flood, and went grey beside its glossier black edge. It gives up what is weaker than a
+  // glint by the square, and what is left is a glint on gloss black but on satin, whose lobe is as wide as the plate, a sheen.
+  let glare = max(specSum.r, max(specSum.g, specSum.b));
+  let trim = 1.0 - smoothstep(0.02, 0.15, dot(albedo, vec3f(0.2126, 0.7152, 0.0722)));
+  let satin = smoothstep(0.10, 0.22, rough) * (1.0 - smoothstep(0.70, 0.95, clearcoat));
+  specSum *= mix(select(1.0, 0.3 / (1.0 + 0.6 * glare), clearcoat > 0.05), mix(0.45, 0.05, satin) * glare / (9.0 + glare * glare), trim);`}
   return ll_compressLocalLightHdr(diffSum, specSum);
 }
 `
@@ -511,9 +537,11 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   const u32 = new Uint32Array(raw)
   let headCount = 0
   const lampInvCell = GRID_DIM / (2 * CLUSTER_REACH)
+  let faceCount = 0
   const writeLights = (words: number) => {
+    u32[6] = u32[6] & 1 | faceCount << 8
     u32[7] = headCount
-    device.queue.writeBuffer(buffer, 0, raw, 0, (headCount ? HEADS + headCount * 4 : words) * 4)
+    device.queue.writeBuffer(buffer, 0, raw, 0, (headCount ? HEADS + headCount * 4 : faceCount ? FACES + faceCount * FACE_FLOATS : words) * 4)
   }
 
   // Flat candidate storage reused every frame.
@@ -545,11 +573,14 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   // with all three lit move 0.7% of the picture by over 16 of 255): the lens glows, the street is the sun's. They used
   // to be counted all the same, and one car braking 170 m off put the whole screen on the night shader (#1880: 7.8 ms on
   // an integrated GPU). So by day they light nothing on their own. Once there is dusk, or anything that lights the
-  // street by day too (a tunnel, a fire, a blast's flash, a strobe, head lamps), they fade in over WASHED_FADE_MS, and
+  // street by day too (a tunnel, a fire, a blast's flash, a strobe), they fade in over WASHED_FADE_MS, and
   // fade out again after it: a switch would be seen on the road behind the player's own car.
+  // Head lamps are the same under an open sky (#2591): a car parked with its lamps on cost 0.6 ms a frame at noon for a pool
+  // nobody sees. Under a roof they count.
   let washedUp = 0
   let washedAt = NaN
   let othersLit = false
+  let headsWashed = false
 
   // Optional 512-light GPU compute 3D frustum-clustered backend (lazily initialized via initClustered()).
   // Staged into a priority-scored candidate pool and top-K selected in finishFrame() so nearby/in-view lights
@@ -725,7 +756,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   }
 
   const clearUniform = () => {
-    if (activeCount === 0 && stats.total === 0 && !headCount && !u32[7]) return
+    if (activeCount === 0 && stats.total === 0 && !headCount && !u32[7] && !faceCount && !(u32[6] >>> 8)) return
     activeCount = 0
     stats.total = 0; stats.car = 0; stats.street = 0; stats.extra = 0
     u32[4] = 0
@@ -734,6 +765,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
 
   const clear = () => {
     headCount = 0
+    faceCount = 0
     emittedCount = 0
     clearUniform()
     clCandCount = 0
@@ -846,7 +878,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       try { buffer.destroy() } catch { /* ignore */ }
     },
     clear,
-    beginFrame(view, anchorX, anchorY, anchorZ, quality, dark, wet) {
+    beginFrame(view, anchorX, anchorY, anchorZ, quality, dark, wet, roofed = 0) {
       candCount = 0
       emittedCount = 0
       carCandCount = 0
@@ -861,11 +893,13 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       frameTier = TIER[quality]
       frameDark = dark
       frameWet = wet
+      headsWashed = dark <= 0 && roofed < 0.25
       const now = performance.now(), washedTo = dark > 0 || othersLit ? 1 : 0, step = (now - washedAt) / WASHED_FADE_MS
       washedUp = step >= 0 ? Math.max(washedUp - step, Math.min(washedUp + step, washedTo)) : washedTo
       washedAt = now
       othersLit = false
       headCount = 0
+      faceCount = 0
       // Brake, hazard, flame & high-energy lights remain visible in daylight (0.48x), full strength at dusk/night.
       frameDayScale = 0.48 + 0.52 * Math.min(1, dark * 1.4)
       stats.quality = quality
@@ -936,6 +970,14 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         // (The clusters keep no gloss of a light's own: a dull one's is what its focus, which it has none of, is under 0.)
         pushCluster(px, py, pz, ndx, ndy, ndz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus === 0 && spec < DULL ? spec - 1 : focus, shadow, score, kind)
       }
+    },
+    addSignFace(px, py, pz, ux, uz, halfWide, halfHigh, cr, cg, cb, nx = 0, nz = 0) {
+      // A dry street mirrors nothing.
+      if (frameWet <= 0.01 || faceCount >= MAX_SIGN_FACES) return
+      const at = FACES + faceCount++ * FACE_FLOATS
+      f32[at] = px - frameAncX; f32[at + 1] = py - frameAncY; f32[at + 2] = pz - frameAncZ; f32[at + 3] = halfWide
+      f32[at + 4] = ux; f32[at + 5] = uz; f32[at + 6] = halfHigh; f32[at + 7] = Math.sign(nz * ux - nx * uz)
+      f32[at + 8] = cr; f32[at + 9] = cg; f32[at + 10] = cb; f32[at + 11] = 0
     },
     addVehicle(
       bx, by, bz,
@@ -1028,7 +1070,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat,
               sx * invS, sy * invS, sz * invS,
               cr * lit, cg * lit, cb * lit, range, dHalf, cosOuter, cosInner,
-              focus, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD | sideBit(side),
+              focus, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD | sideBit(side), headsWashed,
             )
           }
         } else {
@@ -1047,7 +1089,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               inUniform, inCluster,
               bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat, dx, dy, dz,
               cr * beamScale, cg * beamScale, cb * beamScale, range, dHalf, cosOuter, cosInner,
-              focus, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD,
+              focus, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD, headsWashed,
             )
           }
         }
@@ -1340,7 +1382,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       f32[3] = frameWet
       u32[4] = n
       u32[5] = QUALITY_LEVEL[frameQuality]
-      u32[6] = frameQuality === 'high' ? 1 : 0
+      u32[6] = frameQuality === 'high' ? 1 : 0 // (and the sign faces, writeLights)
 
       // Clear 8x8 spatial tile 64-bit masks.
       u32.fill(0, HEADER_FLOATS, HEADER_FLOATS + CELLS_U32)

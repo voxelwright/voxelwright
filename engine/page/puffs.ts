@@ -463,7 +463,9 @@ fn evalPuffFs(in: Out) -> PuffShade {
   let fwdPhase = puffForwardPhase(sunCos, 0.56);
   let thinEdge = (1.0 - clamp(body * 0.85, 0.0, 0.85)) * pow(1.0 - max(round.z, 0.0), 1.45);
   let sunFwdScatter = fwdPhase * (0.22 + 0.78 * thinEdge) * (0.35 + 0.65 * scatter);
-  let shadowTint = mix(skyAmbient, max(skyAmbient * 1.45, vec3f(0.28, 0.32, 0.38) * mix(0.06, 1.0, u.day)), scatter * 0.65);
+  // Pale smoke in a street's shade is lit by the sky alone, from above: its folds and undersides keep their form (#2573).
+  let skyFold = mix(1.0, (0.58 + 0.42 * topLight) * (0.70 + 0.52 * smoothstep(0.28, 0.72, billow)), scatter);
+  let shadowTint = mix(skyAmbient, max(skyAmbient * 1.45, vec3f(0.28, 0.32, 0.38) * mix(0.06, 1.0, u.day)), scatter * 0.65) * skyFold;
   let sunTint = sunRadiance * (sunFace * 0.85 + rim * 0.28 + sunFwdScatter * 0.62) * worldSun;
   var smoke = baseCol * (shadowTint + sunTint);
   // Warm local light reception on smoke from nearby fires, blasts, street lamps, and car headlights (the corners'),
@@ -1375,12 +1377,15 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       v0[i * 3] = vel[0] * 0.28 + (Math.random() - 0.5) * 8.5
       v0[i * 3 + 1] = 2.6 + 5.2 * k + Math.random() * 3.2
       v0[i * 3 + 2] = vel[2] * 0.28 + (Math.random() - 0.5) * 8.5
-      size0[i] = size[i] = (2.1 + 2.5 * k + Math.random() * 1.2) * geomScale
-      grow[i] = (6.2 + 5.5 * k) * geomScale
+      // A cloud is a few thick lumps in a lot of thin haze: alike, the puffs added up to one flat white disc (#2573).
+      const lumpy = Math.random(), thick = lumpy > 0.72
+      const grey = thick ? 0.94 + 0.1 * Math.random() : 0.80 + 0.14 * Math.random()
+      size0[i] = size[i] = (2.1 + 2.5 * k + Math.random() * 1.2) * geomScale * (thick ? 0.8 : 1.1)
+      grow[i] = (6.2 + 5.5 * k) * geomScale * (thick ? 0.8 : 1.1)
       life[i] = span[i] = (0.85 + 0.95 * k + Math.random() * 0.45) * geomScale
       heat0[i] = heat[i] = 0; cool[i] = 0; rise[i] = 3.4 + 2.8 * k; drag[i] = 2.4
       born[i] = billowsInst.clock
-      tone.set([colour[0], colour[1], colour[2], (0.28 + 0.36 * k) * alphaScale], i * 4)
+      tone.set([colour[0] * grey, colour[1] * grey, colour[2] * grey, (0.28 + 0.36 * k) * alphaScale * (thick ? 2.1 : 0.55)], i * 4)
       seed[i] = Math.floor(Math.random() * 65536)
       late[i] = 0
       wind[i] = 1

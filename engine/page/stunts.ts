@@ -800,6 +800,16 @@ export function createStuntEngine(o: {
   }
 }
 
+/** The points a run of one trick must be worth before the strip comes up. */
+const WORTH_SAYING = 1000
+/** A trick as the strip says it: a sentence, not a shout ("CLOSE NEAR MISS!" is "Close near miss"). */
+export function spoken(label: string): string {
+  const said: Record<string, string> = { 'COMBO BUSTED': 'Combo lost', BANKED: 'Combo', 'NEW BEST · BANKED': 'New best' }
+  if (said[label]) return said[label]
+  const plain = label.replace(/!+$/, '')
+  return plain.charAt(0).toUpperCase() + plain.slice(1).toLowerCase()
+}
+
 /** Browser-mounted stunt controller wired to `living`, `hud`, `sound`, and `window` `voxelwright:nearmiss`. */
 export function stunts(o: {
   alive: Living
@@ -852,6 +862,10 @@ export function stunts(o: {
 
   const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false }
   let popPending = false
+  // A lone small trick is counted and never announced: a street drive passed one car after another and the strip was in
+  // every picture of it (#2591). It comes up when a trick of another kind joins the first or the run is worth
+  // WORTH_SAYING, and stays for its end.
+  let said = false, wasRunning = false
 
   const playChime = (kind: 'stunt' | 'tier' | 'bank' | 'bust', meta?: { score?: number; multiplier?: number; newBest?: boolean }) => {
     const voice = o.sound?.()
@@ -870,6 +884,7 @@ export function stunts(o: {
   }
 
   core.onFeedback = (kind, meta) => {
+    if (!said && (kind === 'bank' || kind === 'bust')) return
     if (!reducedMotion.matches && (kind === 'stunt' || kind === 'tier' || kind === 'bank')) popPending = true
     playChime(kind, meta)
   }
@@ -919,7 +934,11 @@ export function stunts(o: {
 
   const render = () => {
     const s = core.state
-    if (s.phase === 'idle') {
+    const running = s.phase === 'active'
+    if (running) said = (said && wasRunning) || s.multiplier > 1 || s.score >= WORTH_SAYING
+    wasRunning = running
+    if (s.phase === 'idle' || !said) {
+      popPending = false
       if (lastPhase !== 'idle') {
         panel.removeAttribute('data-state')
         panel.classList.remove('fading', 'pop')
@@ -941,7 +960,7 @@ export function stunts(o: {
       lastFading = fading
     }
     if (s.label !== lastLabel) {
-      labelText.data = s.label
+      labelText.data = spoken(s.label)
       lastLabel = s.label
     }
     const scoreText = s.phase === 'banked' ? `+${fmtScore(s.score)}` : fmtScore(s.score)

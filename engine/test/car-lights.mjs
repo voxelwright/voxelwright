@@ -67,7 +67,7 @@ function runCpuChecks() {
     return items
   }
 
-  // (a) Wet-road night taillight/brake radiance, shallower wider cone, longer reach (brakeRange >= 135, dHalf >= 38), and daytime restraint (#2096).
+  // (a) Wet-road night taillight/brake radiance, shallower wider cone, longer reach (#2096), short of the whole street and its houses: at 140 cells they turned both sides of Clay St red (#2591); and daytime restraint.
   const wetBrake = emitOnce({ dark: 1.0, wet: 0.85, head: 1.0, brake: 1.0, boost: 0 })
   const wetTails = wetBrake.filter((l) => l.dx < 0)
   check(wetTails.length === 2, `night wet braking emits twin rear lights (${wetTails.length})`)
@@ -82,14 +82,14 @@ function runCpuChecks() {
   const maxBrakeGRatio = Math.max(...wetTails.map((l) => l.cg / Math.max(l.cr, 1e-6)))
   const maxBrakeBRatio = Math.max(...wetTails.map((l) => l.cb / Math.max(l.cr, 1e-6)))
   const minBrakeChromaRatio = Math.min(...wetTails.map((l) => l.cr / Math.max(l.cg + l.cb, 1e-6)))
-  check(minBrakeRange >= 135 && minBrakeHalf >= 38, `wet night brake range=${minBrakeRange} (>= 135) & dHalf=${minBrakeHalf} (>= 38)`)
-  check(minBrakeCr >= 3.2 && minBrakeSpec >= 3.0, `wet night brake radiance cr=${minBrakeCr.toFixed(2)} (>= 3.2) & spec=${minBrakeSpec.toFixed(2)} (>= 3.0)`)
+  check(minBrakeRange >= 80 && minBrakeRange <= 110 && minBrakeHalf >= 20 && minBrakeHalf <= 30, `wet night brake range=${minBrakeRange} (80 to 110) & dHalf=${minBrakeHalf} (20 to 30)`)
+  check(minBrakeCr >= 1.6 && minBrakeCr <= 2.4 && minBrakeSpec >= 3.0, `wet night brake radiance cr=${minBrakeCr.toFixed(2)} (1.6 to 2.4) & spec=${minBrakeSpec.toFixed(2)} (>= 3.0)`)
   const wetIdle = emitOnce({ dark: 1.0, wet: 0.85, head: 1.0, brake: 0, boost: 0 }).filter((l) => l.dx < 0)
   const wetIdleCr = wetIdle.length ? Math.max(...wetIdle.map((l) => l.cr)) : 0
   const wetBrakeIdleRatio = minBrakeCr / Math.max(wetIdleCr, 1e-6)
   check(
-    wetIdle.length === 2 && wetBrakeIdleRatio >= 6.0,
-    `wet night brake-vs-idle radiance ratio=${wetBrakeIdleRatio.toFixed(2)}x >= 6.0x (brake cr=${minBrakeCr.toFixed(2)} vs idle cr=${wetIdleCr.toFixed(2)})`,
+    wetIdle.length === 2 && wetBrakeIdleRatio >= 2.5,
+    `wet night brake-vs-idle radiance ratio=${wetBrakeIdleRatio.toFixed(2)}x >= 2.5x (brake cr=${minBrakeCr.toFixed(2)} vs idle cr=${wetIdleCr.toFixed(2)})`,
   )
   check(
     minBrakeDy >= -0.44 && maxBrakeDy <= -0.35 && maxBrakeCosOuter <= 0.10 && maxBrakeCosInner <= 0.58,
@@ -127,7 +127,7 @@ function runCpuChecks() {
   )
 
   const dryBrake = emitOnce({ dark: 1.0, wet: 0.0, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
-  check(dryBrake.length === 2 && dryBrake[0].range >= 135 && dryBrake[0].dHalf >= 38 && dryBrake[0].cr >= 2.2, `dry night brake reaches range=${dryBrake[0]?.range}, dHalf=${dryBrake[0]?.dHalf}, cr=${dryBrake[0]?.cr.toFixed(2)}`)
+  check(dryBrake.length === 2 && dryBrake[0].range >= 80 && dryBrake[0].dHalf >= 20 && dryBrake[0].cr >= 0.9 && dryBrake[0].cr <= 1.6, `dry night brake reaches range=${dryBrake[0]?.range}, dHalf=${dryBrake[0]?.dHalf}, cr=${dryBrake[0]?.cr.toFixed(2)}`)
 
   const evalWgsl = localLightsEval({ withOcclusion: false, withWet: true })
   check(/l\.shape\.w/.test(evalWgsl), 'localLightsEval reads per-light spec boost l.shape.w for wet asphalt & car flanks')
@@ -306,11 +306,14 @@ function runCpuChecks() {
     'living/frame.ts derives chase-cam tyreSmoke from effective emitted slip (zero on wet non-drift braking)',
   )
   const puffsSrc = readFileSync(fileURLToPath(new URL('../page/puffs.ts', import.meta.url)), 'utf8')
-  const coverMatch = puffsSrc.match(/tone\.set\(\[colour\[0\],\s*colour\[1\],\s*colour\[2\],\s*\(([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*k\)\s*\*\s*alphaScale\],\s*i\s*\*\s*4\)/)
+  // A puff is one of a few thick lumps or of the many thin ones (#2573); their mean is the cover the rest was tuned to.
+  const coverMatch = puffsSrc.match(/\(([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*k\)\s*\*\s*alphaScale\s*\*\s*\(thick \? ([0-9.]+) : ([0-9.]+)\)\],\s*i\s*\*\s*4\)/)
+  const thickFrom = Number(puffsSrc.match(/thick = lumpy > ([0-9.]+)/)?.[1] ?? NaN)
+  const lumpMean = coverMatch ? (1 - thickFrom) * Number(coverMatch[3]) + thickFrom * Number(coverMatch[4]) : 0
   const dryDriftCover = coverMatch ? Number(coverMatch[1]) + Number(coverMatch[2]) * 0.40 : 0
   const wetSprayCover = coverMatch ? (Number(coverMatch[1]) + Number(coverMatch[2]) * 0.22) * 0.42 : 1
   check(
-    Boolean(coverMatch) && Math.abs(dryDriftCover - 0.424) < 1e-4 && wetSprayCover <= 0.18,
+    Boolean(coverMatch) && Math.abs(lumpMean - 1) < 0.05 && Math.abs(dryDriftCover - 0.424) < 1e-4 && wetSprayCover <= 0.18,
     `puffs.ts tireSmoke keeps dry/drift cover intact (k=0.40 -> ${dryDriftCover.toFixed(3)}) while 4th-channel wet spray stays translucent (${wetSprayCover.toFixed(3)} <= 0.18)`,
   )
 
@@ -431,7 +434,8 @@ try {
   })
   page.on('requestfailed', (r) => console.warn('REQFAIL:', r.url(), r.failure()?.errorText))
 
-  await page.goto(`${site.url}/sf/index.html?hour=22&rest=0`)
+  // (Without the shop signs' own light, #2504: they count as extra lights too, and only the cars' are asked about here.)
+  await page.goto(`${site.url}/sf/index.html?hour=22&rest=0&signlight=0`)
   try {
     await page.waitForFunction(() => globalThis.engine?.seen?.near > 0 && globalThis.engine.explore && globalThis.engine.map, null, { timeout: 180_000 })
   } catch (err) {

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { BUDGET, BUDGETS, HOLD, budgetTierFor, capCanvasSize, isIntegratedGpu, lookaheadOf, profileOf, setBudgetTier, streamCentre } from '../page/bay.ts'
 import { boxAway, prefetchAway } from '../page/far.ts'
-import { createHeldView, createTurns } from '../page/turns.ts'
+import { createHeldView, createSpare, createTurns } from '../page/turns.ts'
 import { carriesLight } from '../page/march/draw-lighting.ts'
 import { PACE, blend, clampLimit, createFixedStep, createFramePacer, createLockClimber, createRefreshMeter, LIMIT_ROUNDING, LOCK_ROUNDING, PERFORMANCE_OVER_QUALITY, limitRefreshes, parseLimit, readResolutionPrefs, refreshesPerFrame, createVelocityTracker, lookahead, parseMode, parseTier, perfProfile, readMode, readTier, shutterBlur, writeMode, writeTier } from '../page/perf-mode.ts'
 
@@ -792,6 +792,28 @@ check('light and fog carried from frame to frame take turns over 72 frames a sec
   const turns = createTurns()
   let l = 0, f = 0
   for (const dt of [12, 13, 9, 30, 12, 100, 6, 6, 6, 6, 6, NaN, 12, 12, 0, 12, 12]) { turns.next(dt); l = turns.first ? 0 : l + 1; f = turns.second ? 0 : f + 1; assert.ok(l <= 3 && f <= 3, `${dt}: ${l} ${f}`) }
+})
+check('frames that come late at a quick pace go on taking turns, and a pace of 60 is one after half a second (#2590)', () => {
+  for (const long of [18.2, 24.2]) {
+    const turns = createTurns()
+    let both = 0, sinceA = 0, sinceB = 0, most = 0
+    const next = (dt) => { turns.next(dt); sinceA += dt; sinceB += dt; most = Math.max(most, sinceA, sinceB); if (turns.first) sinceA = 0; if (turns.second) sinceB = 0; return turns.first && turns.second }
+    for (let i = 0; i < 40; i++) next(12.1)
+    // (A crash: a third of a second of late frames with a short one now and then.)
+    for (let i = 0; i < 60; i++) both += next(i % 12 === 11 ? 12.1 : long)
+    assert.ok(both === 0 && most <= 50, `${long} ms: ${both} of 60 late frames did both, and one waited ${most.toFixed(0)} ms`)
+    let settled = 0
+    for (let i = 0; i < 90; i++) { const b = next(16.7); if (i >= 35) settled += b }
+    assert.equal(settled, 55, 'at 60 a second every frame does both')
+  }
+})
+check('after a frame with no time over, what may wait waits for two frames at most; at 60 with 12 ms of work it never does (#2590)', () => {
+  const run = (frames) => { const s = createSpare(); return frames.map(([dt, spent]) => { s.next(dt, spent); return s.none }) }
+  assert.ok(!run(Array(200).fill([16.7, 12])).includes(true), 'a device that is always busy still gets its slices')
+  assert.ok(!run(Array(200).fill([12.1, 8])).includes(true), 'nor does a common frame at 82 wait')
+  const crash = run([...Array(40).fill([12.1, 7]), ...Array(30).fill([18.2, 13])]).slice(40)
+  assert.deepEqual(crash.slice(0, 6), [true, true, false, true, true, false])
+  assert.equal(crash.filter((x) => !x).length, 10, 'one frame in three goes on with it')
 })
 check('a frame-rate limit holds to the whole fraction of the refresh at or under it: 45 on 165 Hz, 100 on 144 Hz, 500 clamps to 360', () => {
   assert.equal(clampLimit(500), 360); assert.equal(clampLimit('500'), 360); assert.equal(clampLimit(5), 20); assert.equal(clampLimit('45.4'), 45)
