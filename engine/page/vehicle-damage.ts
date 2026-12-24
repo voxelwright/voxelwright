@@ -93,6 +93,10 @@ export interface PhysicalVehicleDamage {
   readonly tire_shredded: number
 }
 
+/** What the core alone knows of a struck car in a world of one's own: how whole each panel and wheel is, and how far each side
+ *  of the hull is pushed in. (A shared world's server tells it in the car's damage record.) */
+export type CoreHurt = Pick<PhysicalVehicleDamage, 'wheel_health' | 'panel_health' | 'hull_crush'>
+
 /** A shot names one tempered pane or gives the windscreen hit in pane-local fine cells. */
 export type BulletGlassEvent = number | readonly [u: number, v: number] | 'repair'
 export type BulletGlassSnapshot = readonly [mask: number] | readonly [mask: number, count: number, u: number, v: number]

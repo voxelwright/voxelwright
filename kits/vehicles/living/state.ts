@@ -506,15 +506,15 @@ export function sculptedPoseDamageFields(thing: Thing, w0?: Worn): {
   speedMps?: number
   grounded?: boolean
 } {
-  const dmg = thing.durableDamage
+  const dmg = thing.durableDamage, hurt = dmg ?? thing.coreHurt
   const front = (thing.motor.front & 3) as 0 | 1 | 2 | 3
   const feet = thing.motor.feet
   const detachedPanels = ((thing.detachedPanels ?? 0) | (w0?.strippedPanels ?? 0) | (dmg?.detached_panels ?? 0)) & 0x3f
   const rawDetachedWheels = ((thing.state?.detachedWheels ?? 0) | (dmg?.detached_wheels ?? 0)) & 0x0f
   const detachedWheels = rawDetachedWheels !== 0 ? detachedWheelCornersFromFeet(rawDetachedWheels, feet, front) : 0
   let wheelHealth: [number, number, number, number] | undefined
-  if (dmg?.wheel_health && dmg.wheel_health.some((h) => h < 0.999)) {
-    wheelHealth = wheelHealthByCornerFromFeet([1, 1, 1, 1], dmg.wheel_health, feet, front)
+  if (hurt?.wheel_health && hurt.wheel_health.some((h) => h < 0.999)) {
+    wheelHealth = wheelHealthByCornerFromFeet([1, 1, 1, 1], hurt.wheel_health, feet, front)
   }
   const rawTirePressure = thing.tireState?.pressure ?? dmg?.tire_pressure
   const rawTireShredded = (thing.tireState?.shredded ?? dmg?.tire_shredded ?? 0) & 0x0f
@@ -527,8 +527,8 @@ export function sculptedPoseDamageFields(thing: Thing, w0?: Worn): {
       tirePressure[c] = rawTirePressure[i] ?? 1
     }
   }
-  const panelHealth = dmg?.panel_health && dmg.panel_health.some((h) => h < 0.999) ? dmg.panel_health : undefined
-  const hullCrush = dmg?.hull_crush && dmg.hull_crush.some((c) => c > 0) ? dmg.hull_crush : undefined
+  const panelHealth = hurt?.panel_health && hurt.panel_health.some((h) => h < 0.999) ? hurt.panel_health : undefined
+  const hullCrush = hurt?.hull_crush && hurt.hull_crush.some((c) => c > 0) ? hurt.hull_crush : undefined
   const wrecked = Boolean(thing.state?.wrecked || dmg?.wrecked)
   const speedMps = thing.state ? Math.abs(thing.state.horizontalSpeed ?? thing.state.speed) * 0.1 : undefined
   const grounded = thing.state ? !thing.state.aloft : undefined

@@ -9,7 +9,7 @@ import { stepBudget } from './step-budget.ts'
 import { readStepWork, spin, type StepLaps, type StepStages } from './step-stats.ts'
 import type { DisplayOutcome } from './edits.ts'
 import { DISPLAY_CUT, type DisplayCore, installMarks, retireCoreEdits, supportsDisplayCuts, wasmView, writeCoreEdits } from './wasm.ts'
-import { LIVING_DAMAGE_WORDS, unpackPhysicalDamage } from './vehicle-damage.ts'
+import { LIVING_DAMAGE_WORDS, unpackPhysicalDamage, type CoreHurt } from './vehicle-damage.ts'
 
 declare const self: Pick<Worker, 'postMessage'> & { close(): void; onmessage: (e: MessageEvent<WorkerMessage>) => void }
 
@@ -111,7 +111,7 @@ export interface Answer extends DisplayOutcome {
   wreckerAssembled?: { handle: number; ok: boolean; hinge: number; rope: number }
   /** World-space cable endpoints `[boomTip, ballAnchor]` (cells) per wrecking-ball rig handle (`null` if missing/stale/broken, #2541). */
   wreckerAnchors?: { handle: number; anchors: readonly [[number, number, number], [number, number, number]] | null }[]
-  /** The id of a vehicle whose repair the core accepted. */ repaired?: number; /** Live per-vehicle tire pressure/puncture/shredding updates streamed for tracked living vehicles (#2168). */ tires?: { id: number; pressure: [number, number, number, number]; punctured: number; shredded: number }[]; /** The asking world's age, as the ask said it. */ age?: number; words: Uint32Array<ArrayBuffer>; ms: number; bodies: number; tried: number; released: boolean; /** True only for real simulation step replies (`fallOn` ticks / hang steps, #330). */ step?: true; /** Simulation seconds the core actually advanced after its busy-world cap. */ steppedSeconds?: number; /** Simulation seconds the core dropped by capping this step (#2268). */ droppedSeconds?: number; /** Seconds between interpolated rigid poses, including the step cap and remainder. */ simDt?: number; /** 120 Hz fixed physics substeps run during this step. */ steps?: number; /** How many cells are alight. */ burning: number; /** Whether water is flowing, or may. */ flowing: boolean; failed?: string; /** Truncated error stack (up to 2 KB) when `failed` was thrown as an Error (#392). */ stack?: string; /** Mover core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */ wasmBytes?: number; /** The id of the living thing a `spawn` made, 0 if it could not be. */ spawned?: number; /** The id of the person figure a `figure` ask made (#330), 0 if it could not be. */ figure?: number; /** The id of the ragdoll a `ragdoll` ask made (#166), 0 if it could not be: such an answer says nothing else. */ ragdoll?: number; /** The answer to a `cleave`. */ cleft?: true; /** How many cells the cut freed (#254), though most come loose in later answers. */ cleftCells?: number; /** What the Cleave still holds in the air or has yet to lift (#254): the page keeps sending `hang` while it is not 0. */ hanging?: number; /** Bodies asleep with nothing under them (#370): how many, and the first one's id and place. Asked when nothing is left awake, and twice a second while anything is; absent in between. None is the only right answer. */ asleepUnsupported?: { count: number; id: number; at: [number, number, number]; unjudged?: number } }
+  /** The id of a vehicle whose repair the core accepted. */ repaired?: number; /** How whole the panels, wheels and hull of the vehicles asked after are (`Ask.hurts`). */ hurts?: ({ id: number } & CoreHurt)[]; /** Live per-vehicle tire pressure/puncture/shredding updates streamed for tracked living vehicles (#2168). */ tires?: { id: number; pressure: [number, number, number, number]; punctured: number; shredded: number }[]; /** The asking world's age, as the ask said it. */ age?: number; words: Uint32Array<ArrayBuffer>; ms: number; bodies: number; tried: number; released: boolean; /** True only for real simulation step replies (`fallOn` ticks / hang steps, #330). */ step?: true; /** Simulation seconds the core actually advanced after its busy-world cap. */ steppedSeconds?: number; /** Simulation seconds the core dropped by capping this step (#2268). */ droppedSeconds?: number; /** Seconds between interpolated rigid poses, including the step cap and remainder. */ simDt?: number; /** 120 Hz fixed physics substeps run during this step. */ steps?: number; /** How many cells are alight. */ burning: number; /** Whether water is flowing, or may. */ flowing: boolean; failed?: string; /** Truncated error stack (up to 2 KB) when `failed` was thrown as an Error (#392). */ stack?: string; /** Mover core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */ wasmBytes?: number; /** The id of the living thing a `spawn` made, 0 if it could not be. */ spawned?: number; /** The id of the person figure a `figure` ask made (#330), 0 if it could not be. */ figure?: number; /** The id of the ragdoll a `ragdoll` ask made (#166), 0 if it could not be: such an answer says nothing else. */ ragdoll?: number; /** The answer to a `cleave`. */ cleft?: true; /** How many cells the cut freed (#254), though most come loose in later answers. */ cleftCells?: number; /** What the Cleave still holds in the air or has yet to lift (#254): the page keeps sending `hang` while it is not 0. */ hanging?: number; /** Bodies asleep with nothing under them (#370): how many, and the first one's id and place. Asked when nothing is left awake, and twice a second while anything is; absent in between. None is the only right answer. */ asleepUnsupported?: { count: number; id: number; at: [number, number, number]; unjudged?: number } }
 
 import type { CoreSubset } from './core-abi.d.ts'
 
@@ -188,6 +188,8 @@ const readWreckerAnchors = (core: Core, handle: number): { handle: number; ancho
 }
 /** Living vehicle body ids with active tire punctures/shredding streamed back to the page (#2168). */
 const tireTracked = new Set<number>()
+/** The vehicles whose damage the page has asked after since the last step. */
+const hurtAsked = new Set<number>()
 /** A weapon's work, done: how many words it left at `bodies_words`. */
 const fight = (core: Core, c: Combat): number => {
   switch (c.op) {
@@ -675,6 +677,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     if (ask.ways) core.living_ways(ask.ways.id, ask.ways.fall, ask.ways.climb)
     if (ask.down) core.living_down(ask.down.id, ask.down.way[0], ask.down.way[1], ask.down.way[2], ask.down.cling ? 1 : 0)
     if (ask.kick) core.living_kick(ask.kick.id, ask.kick.speed[0], ask.kick.speed[1], ask.kick.speed[2])
+    if (ask.hurts) for (const id of ask.hurts) hurtAsked.add(id)
     if (ask.punctureTire && core.living_puncture_tire?.(ask.punctureTire.id, ask.punctureTire.wheel) === 1) {
       tireTracked.add(ask.punctureTire.id)
     }
@@ -965,6 +968,15 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
         }
       }
     }
+    let hurts: Answer['hurts']
+    if (isStep && hurtAsked.size && core.living_damage_get && core.living_damage_ptr) {
+      for (const id of hurtAsked) {
+        const len = core.living_damage_get(id)
+        const phys = len < LIVING_DAMAGE_WORDS ? null : unpackPhysicalDamage(wasmView(Uint32Array, core.memory, core.living_damage_ptr(), len))
+        if (phys) (hurts ??= []).push({ id, wheel_health: phys.wheel_health, panel_health: phys.panel_health, hull_crush: phys.hull_crush })
+      }
+      hurtAsked.clear()
+    }
     let wreckerAnchors: Answer['wreckerAnchors']
     if ((isStep && wreckers.size > 0) || ask.wreckerAnchors !== undefined) {
       const handles = isStep ? [...wreckers.keys()] : []
@@ -978,7 +990,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       const work = counted && core.bodies_step_stats ? readStepWork(core.memory, core.bodies_step_stats()) : undefined
       stages = { ...laps, ...(work ? { work } : {}), sectorBuilds: ((core.bodies_sector_builds?.() ?? 0) - buildsFrom) >>> 0, grownBytes: core.memory.buffer.byteLength - memoryFrom, ...spin() }
     }
-    reply({ words, ...(ploughed ? { ploughed } : {}), ms, bodies, tried, released, repaired, ...(tires ? { tires } : {}), ...(rotorcraft ? { rotorcraft } : {}), ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, ...(droppedSeconds ? { droppedSeconds } : {}), simDt, steps, drawMoves, poseHorizon } : {}), burning, flowing, wasmBytes, hanging, ...looked, ...(ask.cleave ? { cleft: true as const, cleftCells } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(wreckerAssembled !== undefined ? { wreckerAssembled } : {}), ...(wreckerAnchors !== undefined ? { wreckerAnchors } : {}), ...paged })
+    reply({ words, ...(ploughed ? { ploughed } : {}), ms, bodies, tried, released, repaired, ...(tires ? { tires } : {}), ...(hurts ? { hurts } : {}), ...(rotorcraft ? { rotorcraft } : {}), ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, ...(droppedSeconds ? { droppedSeconds } : {}), simDt, steps, drawMoves, poseHorizon } : {}), burning, flowing, wasmBytes, hanging, ...looked, ...(ask.cleave ? { cleft: true as const, cleftCells } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...(wreckerAssembled !== undefined ? { wreckerAssembled } : {}), ...(wreckerAnchors !== undefined ? { wreckerAnchors } : {}), ...paged })
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
     const stack = failed instanceof Error && failed.stack ? failed.stack.slice(0, 2048) : undefined

@@ -62,6 +62,8 @@ export type { ArrivalState, PersonShadowDeps, PersonShadowController } from './p
 const MAX_TICK_DEBT = 2 * AHEAD_MOST
 /** The mover's solver step, seconds (the core's `STEP`): as much as its pose horizon can shrink by from one answer to the next. */
 const SOLVER_STEP = 1 / 120
+/** A blow this hard (cells a second) may bend a wheel or wear a panel. */
+const HURTS_FROM = 25
 const EMPTY_FLAMES = new Float32Array(0)
 const NO_WORDS = new Float32Array(0)
 const sameWords = (a: Float32Array, b: Float32Array): boolean => a.length === b.length && a.every((v, k) => v === b[k])
@@ -990,9 +992,15 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           }
         }
       }
+      if (answer.hurts) for (const { id, ...hurt } of answer.hurts) { const th = alive.things.find((x) => x.id === id); if (th) th.coreHurt = hurt }
       if (answer.repaired !== undefined) {
         const rep = alive.things.find((x) => x.id === answer.repaired)
-        if (rep) rep.tireState = undefined
+        if (rep) rep.tireState = rep.coreHurt = undefined
+      }
+      // (A shared world's server tells this of a car it holds; here nobody did, and no wheel stood bent after a crash, #2590.)
+      if (!far && told.struck.length) {
+        const struck = alive.things.filter((x) => x.alive && x.motor.feet?.length && told.struck.some((s) => s.speed >= HURTS_FROM && (s.a === x.id || s.b === x.id))).map((x) => x.id)
+        if (struck.length) mover.postMessage({ hurts: struck } satisfies Ask)
       }
       if (step) {
         for (const th of alive.things) {

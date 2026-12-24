@@ -91,6 +91,7 @@ interface Orders {
   /** A living thing taken out of the world, leaving nothing. Alone, it gets no answer. */ vanish?: number
   /** How a living thing falls (1 as everything does) and how high a wall it climbs (cells). Alone, it gets no answer. */ ways?: { id: number; fall: number; climb: number }
   /** A push on a living thing: so much speed at once (cells a second). Alone, it gets no answer. */ kick?: { id: number; speed: Vec }
+  /** Vehicles whose panels, wheels and hull are asked after: struck ones. The next step tells (`Answer.hurts`). Alone, it gets no answer. */ hurts?: number[]
   /** Punctures wheel `wheel` (`0..3`, foot index) on rolling vehicle `id`, bleeding pressure to flat (#2168). Alone, it gets no answer. */ punctureTire?: { id: number; wheel: number }
   /** A living thing set at a place (its middle of mass, cells) and turned so (a quaternion), still: a car brought to life where it was drawn standing (#450, street.ts). Alone, it gets no answer. */ place?: { id: number; at: Vec; rot: [number, number, number, number] }
   /** Which way is down for a living thing (all zero for the world's own), and whether it clings to whatever face it walks onto. Alone, it gets no answer. */ down?: { id: number; way: Vec; cling: boolean }
