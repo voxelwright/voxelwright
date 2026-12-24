@@ -469,6 +469,7 @@ let checks = [
   ['car-reflections-opt', 'node', ['--test', 'test/car-reflections-opt.mjs'], false, here, { noCore: true }],
   ['half-depth-float', 'node', ['--test', 'test/half-depth-float.mjs'], false, here, { noCore: true }],
   ['restir-denoise-fold', 'node', ['--test', 'test/restir-denoise-fold.mjs'], false, here, { noCore: true }],
+  ['rough-refl-clipmap', 'node', ['--test', 'test/rough-refl-clipmap.mjs'], false, here, { noCore: true }],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
   ['env-probe-calibration', 'node', ['test/env-probe-calibration.mjs'], false, here, { noCore: true }],
   ['workbench-tooling', 'node', ['test/workbench-tooling.mjs'], false],

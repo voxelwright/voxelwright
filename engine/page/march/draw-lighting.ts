@@ -8,6 +8,7 @@ import { paceRan, PACE_GPU_GI, PACE_GPU_RESTIR } from '../pace-probe.ts'
 import { DENOISE_ALPHA_60HZ } from '../lamp-fold.ts'
 import { dtBlendAlpha } from '../taa-config.ts'
 import type { VoxelGILampInput } from '../gi.ts'
+import { GI_BOUNCE_FEEDBACK, GI_SKY_GAIN, GI_SUN_GAIN } from '../gi/sample.ts'
 import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
 
 export type HalfGbuffer = Record<'normal' | 'depth' | 'velocity' | 'material' | 'albedo', RgTextureHandle>
@@ -94,11 +95,11 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
       const lb = GLOBALS_LIGHT_SUN_F32
       const hDay = st.day
       const golden = st.low * hDay * (1 - Math.max(st.rain, st.cloud))
-      const sunScale = 7.2 + 4.8 * hDay
+      const sunScale = GI_SUN_GAIN.base + GI_SUN_GAIN.day * hDay
       st.giSunIrrBuf[0] = st.f[lb] * sunScale
       st.giSunIrrBuf[1] = st.f[lb + 1] * sunScale
       st.giSunIrrBuf[2] = st.f[lb + 2] * sunScale
-      const skyZenDay = 1.08 + 0.92 * hDay
+      const skyZenDay = GI_SKY_GAIN.base + GI_SKY_GAIN.day * hDay
       st.giSkyZenithBuf[0] = st.f[lb + 4] * (1 + 0.08 * golden) * skyZenDay
       st.giSkyZenithBuf[1] = st.f[lb + 5] * (1 + 0.03 * golden) * skyZenDay
       st.giSkyZenithBuf[2] = st.f[lb + 6] * (1 - 0.04 * golden) * skyZenDay
@@ -184,7 +185,7 @@ export function addGiPasses(st: MarchState, half: HalfGbuffer, shadeInputs: RgPa
             sunDir: st.sunMaps.s,
             sunIrradiance: st.giSunIrrBuf,
             sky: st.giSkyObj,
-            bounceFeedback: 0.85,
+            bounceFeedback: GI_BOUNCE_FEEDBACK,
             amortizeStride: giStride,
             gatherRays: giForceFull ? 8 : 6,
             reset: Boolean(extra?.giReset),

@@ -10,6 +10,8 @@ import { RAIN_PUDDLE_WGSL } from './sky.ts'
 import { STYLE_C, warmWindowWgsl, styleCWallWgsl, nightGlowAtWgsl } from '../style.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from '../env-probe.ts'
+import { GI_ALBEDO_LIFT_WGSL, GI_BOUNCE_FEEDBACK, GI_SKY_GAIN, GI_SUN_GAIN, giSpecularBindings, RADIANCE_AT_WGSL } from '../gi/sample.ts'
+import { ROUGH_REFL_FROM, ROUGH_REFL_FULL, ROUGH_REFL_POOL } from '../rough-refl.ts'
 
 export interface ReflCodeDeps {
   GLOBALS: string
@@ -301,6 +303,60 @@ ${REFL_DENOISE_BODY}
 }
 `
 
+/** The shade's gain on the sun (`shadePbrAo` in march/wgsl-lib.ts). */
+const SHADE_SUN_GAIN = 3.6
+
+/**
+ * A rough ray's hit lit by the GI clipmap (#2646, slice R5). The hit is shaded as `reflLitHit` shades it but in the shade
+ * of everything, which looks nothing up. What the clipmap holds over the open sky's share is added: the sun where it
+ * falls, and the light of lamps and signs. That stands in for the sun map, the neon and the local lights' loop.
+ */
+const roughHitWgsl = (world: World) => /* wgsl */ `
+${giSpecularBindings(3, 0)}
+${GI_ALBEDO_LIFT_WGSL}${RADIANCE_AT_WGSL}
+// Whether this pixel's ray takes the clipmap's light this frame: more of them do from one roughness to the other, and the
+// denoiser blends the two, so no edge shows where the roughness crosses the band and no ray pays for both. A pool fades
+// it out the same way.
+fn roughHitShare(effRough: f32, wetPool: f32, hpx: vec2u, frame: u32) -> bool {
+  let share = smoothstep(${wgslF32(ROUGH_REFL_FROM)}, ${wgslF32(ROUGH_REFL_FULL)}, effRough) * (1.0 - smoothstep(0.0, ${wgslF32(ROUGH_REFL_POOL)}, wetPool));
+  return share > reflHash3i(vec3i(vec2i(hpx), i32(frame & 63u)), 97u);
+}
+// .a = 0: shade this hit in full. The clipmap holds nothing there, or the hit is itself a light, which it holds dimmed.
+fn roughHitLight(ro: vec3f, rd: vec3f, hit: Hit) -> vec4f {
+  let stuff = hit.kind & 15u;
+  let p = ro + rd * hit.t;
+  var n = hit.n;
+  if (dot(n, n) < 0.5) { n = -rd; }
+  var res = vec4f(0.0);
+  if (stuff != 15u && !(NIGHT && g.weather.z > 0.0 && windowGlass(hit.kind))) { res = radianceAt(p + shadeExtra.anchorInfo.xyz, n); }
+  if (res.a > 0.0) {
+    let m = looks.material[stuff];
+    let ci = (hit.kind >> 8u) & 255u;
+    var albedo = m.colour;
+    if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+    let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
+    let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
+    ${STYLE_C ? `nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), '0.14')};
+    ` : ''}var col = shadePbr(albedo, n, rd, g.sun, 0.0, 1.0, surfRough, m.glow, surfMet);${STYLE_C ? ' nightGlowW = vec2f(0.0);' : ''}
+    // From the voxel's lifted paint to this cell's own, less what an open sky alone would have put there: \`col\` has that.
+    let paint = clamp(albedo, vec3f(0.0), vec3f(1.0));
+    let unlift = min(paint / max(giLiftAlbedo(paint), vec3f(1e-3)), vec3f(1.0));
+    let sky = g.lightFill.rgb * ((${wgslF32(GI_SKY_GAIN.base)} + ${wgslF32(GI_SKY_GAIN.day)} * g.day) * ${wgslF32(GI_BOUNCE_FEEDBACK)} * (0.75 + 0.25 * n.y));
+    let over = max(res.rgb * unlift - paint * sky, vec3f(0.0));
+    // By day that is the sun, brighter in the clipmap than in the shade. By night it is lamps and signs, as they are.
+    let sunGain = ${wgslF32(SHADE_SUN_GAIN)} / (${wgslF32(GI_SUN_GAIN.base)} + ${wgslF32(GI_SUN_GAIN.day)} * g.day);
+    col += over * mix(1.0, sunGain, smoothstep(0.0, 0.25, g.day));
+    if (NIGHT && g.weather.z > 0.0) {
+      // Landmarks and bridges light themselves, and the clipmap does not know them.
+      let dark = g.weather.z;
+      col += (landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1) + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0) + spanLight(p, n, albedo, 0.0) * clamp(dark * 1.25, 0.0, 1.0);
+    }
+    res = vec4f(col, 1.0);
+  }
+  return res;
+}
+`
+
 /**
  * Generates Pass 1.6 — Compacted Material-Split Reflection Indirect Worklist + 2x2 Bayer Temporal Rough GGX Denoiser (#601).
  * Three compute entry points sharing one module and explicit bind group layouts (zero extra VRAM when gated off on phones):
@@ -315,9 +371,11 @@ ${REFL_DENOISE_BODY}
  *      temporal reprojection with plane-ID validation and variance clamping into ping-pong `reflHistOut` / `reflMetaOut`.
  *
  * `lampFold` adds `cs_refl_denoise_lamps` (#2646, slice R3a): the third stage with ReSTIR's raw lamp specular filtered
- * beside the reflections. Without it the text is the shipped module.
+ * beside the reflections. `roughClipmap` (slice R5) lights the hits of rough rays from the GI clipmap (`roughHitWgsl`),
+ * which only `cs_refl_trace` binds, as group 3. Without either the text is the shipped module.
  */
-export function reflCode(world: World, deps: ReflCodeDeps, useF16: boolean, lampFold = false): string {
+export function reflCode(world: World, deps: ReflCodeDeps, useF16: boolean, lampFold = false, roughClipmap = false): string {
+  const rough = (wgsl: string) => (roughClipmap ? wgsl : '')
   const fine = fineCellWgsl(deps.TRIES)
   const marchedRefl = `var hit = reflMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
     world.options.bricks ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
@@ -932,7 +990,7 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, given: f32) -> vec3f
   }
   return col;
 }
-
+${rough(roughHitWgsl(world))}
 fn reflRayAt(fpx: vec2u) -> vec3f {
   let at = vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy;
   let uv = (at / g.res) * 2.0 - 1.0;
@@ -1196,7 +1254,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let isWater = stuff == 5u && faceIdx == 3u && waterFace(packed, p.y - g.sea);
   let isGlass = windowGlass(packed);
 
-  var wetNight = 0.0;
+  var wetNight = 0.0;${rough('\n  var wetPool = 0.0;')}
   var effRough = looks.material[stuff].rough;
   if (polished) { effRough = min(effRough, 0.22); }
   if (isGlass) { effRough = 0.045; }
@@ -1212,7 +1270,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   } else if (g.weather.y > 0.01 && canWet(stuff, faceIdx)) {
     let wp = surfaceWet(p, n, packed, stuff, v1.yz, wide, effRough, WET_TRACE, 0.0);
     n = wp.rippleN;
-    wetNight = wp.night;
+    wetNight = wp.night;${rough('\n    wetPool = wp.puddle;')}
     effRough = wp.rough;
   }
 
@@ -1245,9 +1303,13 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   if (hitR.t >= 0.0) {
     outReflT = min(hitR.t, 59000.0);
     let spillFade = 1.0 - smoothstep(200.0, 320.0, hitR.t);
-    var hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u, spillFade);
+    ${roughClipmap ? `// Glass, water and pools show a picture of what they reflect: they always shade the hit.
+    var cached = vec4f(0.0);
+    if (!isGlass && !isWater && roughHitShare(effRough, wetPool, hpx, rp.state.x)) { cached = roughHitLight(startR, safe, hitR); }
+    var hitCol = cached.rgb;
+    if (cached.a <= 0.0) { hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u, spillFade); }` : 'var hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u, spillFade);'}
     // Distance-capped (< 32 m) dynamic local-light spill in split reflections (localLights is bound in reflTraceLayout1, #2095).
-    if (NIGHT && g.weather.z > 0.0 && hitR.t < 320.0) {
+    if (${rough('cached.a <= 0.0 && ')}NIGHT && g.weather.z > 0.0 && hitR.t < 320.0) {
       let hStuff = hitR.kind & 15u;
       let hCi = (hitR.kind >> 8u) & 255u;
       let hMat = looks.material[hStuff];

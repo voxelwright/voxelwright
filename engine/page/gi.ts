@@ -24,7 +24,7 @@
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
 import { giStride, lightBudget } from './light-budget.ts'
 import { createComputePipelineAsync } from './pipeline-registry.ts'
-export { giBindings, GI_WGSL, giSpecularBindings, GI_SPECULAR_WGSL } from './gi/sample.ts'
+export { giBindings, GI_WGSL, giSpecularBindings, GI_SPECULAR_WGSL, RADIANCE_AT_WGSL } from './gi/sample.ts'
 export { GI_CLIPMAP_DDA_WGSL } from './gi/clipmap.ts'
 import { INJECT_WGSL } from './gi/inject.ts'
 import { DEMAND_MARK_WGSL, DEMAND_STATE_WORDS, DEMAND_COMPACT_WGSL, DEMAND_FINALIZE_WGSL, DEMAND_CLEAR_WGSL } from './gi/demand.ts'
