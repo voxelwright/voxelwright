@@ -638,9 +638,10 @@ fn vs_shard(
   let emitCol = albedo * (emissive * 1.45);
 
   // At night a shard takes the march's night fill and the street's lamps, as crumbs.ts's bits do: the night sky alone left
-  // it pitch black on a lamp-lit pavement (#2590).
+  // it pitch black on a lamp-lit pavement (#2590). Of the lamps it takes a share, as it does of the sun above: nothing here
+  // knows what stands between, and the bloom cannot tell a chip from a lamp, so before a shop a lit brick glowed like coal.
   let nightDiff = diffTint * u.nightFill.rgb * (1.0 - day);
-  let lampLit = evalLocalLights(rel + u.eyeDt.xyz, nW, -viewDir, diffTint, max(roughness, 0.3), 0.0, 0.0);
+  let lampLit = evalLocalLights(rel + u.eyeDt.xyz, nW, -viewDir, diffTint, max(roughness, 0.3), 0.0, 0.0) * 0.4;
 
   out.litColor = directDiff + ambient + nightDiff + lampLit + sunGlint + skyRefl + emitCol;
 
