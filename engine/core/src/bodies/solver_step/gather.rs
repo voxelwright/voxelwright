@@ -359,9 +359,17 @@ impl Bodies {
                 // A boat's bow goes up a beach the same way (#2542).
                 let rides = self.list[i].live.as_ref().is_some_and(|live| live.climbs_steps());
                 if r[1] < 0.0 && rides && !self.ground.stops(at[0], at[1] + 1, at[2]) {
-                    let n = hill_under(at, &mut self.ground);
-                    found.push((r, [0.0; 3], n, ((cell[1] + 1) as f32 - p[1]) * n[1]));
-                    continue;
+                    // Only climb 1-2 cell steps/treads, not the top lip of a >= 3-cell sheer vertical barrier edge.
+                    let sheer_edge = [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(dx, dz)| {
+                        !self.ground.stops(at[0] + dx, at[1], at[2] + dz)
+                            && !self.ground.stops(at[0] + dx, at[1] - 1, at[2] + dz)
+                            && !self.ground.stops(at[0] + dx, at[1] - 2, at[2] + dz)
+                    });
+                    if !sheer_edge {
+                        let n = hill_under(at, &mut self.ground);
+                        found.push((r, [0.0; 3], n, ((cell[1] + 1) as f32 - p[1]) * n[1]));
+                        continue;
+                    }
                 }
                 // Sloped voxel terrain (hills and ramps): use the continuous surface normal rather than a 90° riser
                 // or a deeply-buried radial `unit(-r)` wedge pinch (#364).
