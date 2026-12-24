@@ -47,6 +47,7 @@ import {
 import {
   along,
   boxGap,
+  boxesApart,
   comesAgainst,
   crossingGap,
   offLine,
@@ -540,6 +541,115 @@ export function createTrafficDrive(tc: TrafficShared) {
       || tc.isBarrierAt(box.x - fx * hl + rx * hw, baseY, box.z - fz * hl + rz * hw, checkBuildings)
   }
 
+  /** Where each of `tc.obstacles` stands and how far it reaches whichever way it is turned, three numbers each: every car looks over
+   * all of them at every step, and nearly all lie behind it or beside its way. */
+  let spots = new Float64Array(3 * 512)
+  const pushObstacle = (ob: TrafficObstacle) => {
+    const idx = tc.obstacles.length
+    tc.obstacles.push(ob)
+    tc.obstacleGrid.insertCircle(idx, ob.x, ob.z, Math.max(ob.long, ob.wide) + 8)
+    if (idx * 3 >= spots.length) { const more = new Float64Array(spots.length * 2); more.set(spots); spots = more }
+    spots[idx * 3] = ob.x; spots[idx * 3 + 1] = ob.z; spots[idx * 3 + 2] = ob.long + ob.wide + 3
+  }
+  const LEAD: { gap: number; ob: TrafficObstacle | undefined } = { gap: Infinity, ob: undefined }
+  /** How far a car can go on before one obstacle, or `Infinity` if that is not in its way. `tc.meCarScratch` is the car. */
+  const gapTo = (c: Car, r: Road, hx: number, hz: number, ob: TrafficObstacle, simTime: number, pedYieldBuf: number): number => {
+    if (ob.car === c || (ob.car && partingFrom(c, ob.car, simTime))) return Infinity
+    if (Math.abs(ob.x - c.x) > 450 || Math.abs(ob.z - c.z) > 450) return Infinity
+    let g = trafficObstacleGap(tc.meCarScratch, ob)
+    if (g === Infinity) return g
+    // A car that stands keeps the lean it had: pointed at a parked car beside its lane by that alone, it would stand there for good.
+    if (c.v < 6 && c.steerYaw && !ob.car && !ob.alive && !ob.isPedestrian && !ob.isCrater) {
+      const me = tc.meCarScratch, straight = c.heading - c.steerYaw
+      me.hx = Math.cos(straight); me.hz = Math.sin(straight)
+      g = trafficObstacleGap(me, ob)
+      me.hx = hx; me.hz = hz
+      if (g === Infinity) return g
+    }
+    if (ob.stood !== undefined && c.overtake?.aroundBody) {
+      if (willClear(c, r, hx, hz, ob, g)) return Infinity
+    } else if (ob.isPedestrian && g > 4) g = Math.max(0.5, g - pedYieldBuf)
+    return g
+  }
+  /** The obstacle a car comes to first and how far off it is, into `LEAD`. */
+  const nearestAhead = (c: Car, r: Road, hx: number, hz: number, simTime: number, pedYieldBuf: number) => {
+    const at = spots, n = tc.obstacles.length, x = c.x, z = c.z, side = c.model.wide / 2
+    let gap = Infinity, ob: TrafficObstacle | undefined, tied = false
+    for (let i = 0, k = 0; i < n; i++, k += 3) {
+      const dx = at[k] - x, dz = at[k + 1] - z, reach = at[k + 2], ahead = dx * hx + dz * hz, across = dz * hx - dx * hz
+      // Behind it, too far on, or off its way whichever way it is turned (`trafficObstacleGap` says `Infinity` to all three).
+      if (!(ahead > -reach && ahead < 400 + reach && across < side + reach && across > -side - reach)) continue
+      const g = gapTo(c, r, hx, hz, tc.obstacles[i], simTime, pedYieldBuf)
+      if (g < gap) { gap = g; ob = tc.obstacles[i]; tied = false } else if (g === gap && ob) tied = true
+    }
+    if (tied) {
+      // Two at the same distance: the first in the order the grid gives them.
+      const count = tc.obstacleGrid.queryRadius(x, z, 450, tc.obIdxScratch)
+      for (let oi = 0; oi < count; oi++) {
+        const one = tc.obstacles[tc.obIdxScratch[oi]]
+        if (gapTo(c, r, hx, hz, one, simTime, pedYieldBuf) === gap) { ob = one; break }
+      }
+    }
+    LEAD.gap = gap; LEAD.ob = ob
+  }
+  /** What stopped a car's last move, for `sweptInto`: how it waits for it, and the street's own car if it is one. */
+  type Swept = { wait: string; car: Car | undefined }
+  const BOX_WAS = { x: 0, z: 0, heading: 0, halfL: 0, halfW: 0 }, BOX_IS = { x: 0, z: 0, heading: 0, halfL: 0, halfW: 0 }, BOX_ITS = { x: 0, z: 0, heading: 0, halfL: 0, halfW: 0 }
+  /** What a car's move from `was` (at height `wasY`) to where it now is ran into: something solid, or somebody's body deeper than before. */
+  const sweptInto = (c: Car, wasY: number, checkBuildings: boolean): Swept | null => {
+    const pBox = BOX_WAS, nBox = BOX_IS
+    nBox.x = c.x; nBox.z = c.z; nBox.heading = c.heading; nBox.halfL = pBox.halfL = c.model.long / 2; nBox.halfW = pBox.halfW = c.model.wide / 2
+    // (Where it was is asked only once it runs into something: nearly always it does not.)
+    if (obbHitsBarrier(nBox, c.y, checkBuildings) && !obbHitsBarrier(pBox, wasY, checkBuildings)) return { wait: 'blast', car: undefined }
+    if (!bodiesNear(c)) return null
+    const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, c.model.long + 160, tc.lvIdxScratch)
+    for (let j = 0; j < nLv; j++) {
+      const le = tc.liveEntries[tc.lvIdxScratch[j]]
+      if (le.car === c) continue
+      if (le.car) {
+        const oCar = le.car, its = BOX_ITS
+        if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
+        its.x = oCar.x; its.z = oCar.z; its.heading = oCar.heading; its.halfL = oCar.model.long / 2; its.halfW = oCar.model.wide / 2
+        if (stepDeepensOverlap(pBox, nBox, its)) return { wait: oCar.kind === 'tram' || oCar.kind === 'cable' ? 'tram' : 'car', car: oCar.kind === 'traffic' ? oCar : undefined }
+      } else {
+        if (Math.abs(le.y - c.y) > 25) continue
+        if (stepDeepensOverlap(pBox, nBox, le)) return { wait: 'vehicle', car: undefined }
+      }
+    }
+    return null
+  }
+  /** Whether any other body in the street is so near a car that the two could touch. */
+  const bodiesNear = (c: Car): boolean => {
+    const x = c.x, z = c.z, mine = c.model.long / 2 + c.model.wide / 2
+    for (let i = 0; i < tc.liveEntries.length; i++) {
+      const le = tc.liveEntries[i], o = le.car ?? le
+      if (o !== c && !boxesApart(o.x - x, o.z - z, mine + le.halfL + le.halfW)) return true
+    }
+    return false
+  }
+  /** The body a slow car stands in, more than two cells deep: `null` for none, and the car if it is one of the street's own. */
+  const overlapped = (c: Car): { car: Car | undefined } | null => {
+    if (!bodiesNear(c)) return null
+    const cfx = Math.cos(c.heading), cfz = Math.sin(c.heading)
+    const hl = c.model.long / 2, hw = c.model.wide / 2
+    const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, 190, tc.lvIdxScratch)
+    for (let j = 0; j < nLv; j++) {
+      const le = tc.liveEntries[tc.lvIdxScratch[j]]
+      if (le.car === c) continue
+      if (le.car) {
+        const oCar = le.car
+        if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
+        if (oCar.kind === 'traffic' && (oCar.v >= 12 || c.id <= oCar.id)) continue
+        if (Math.abs(oCar.x - c.x) > 180 || Math.abs(oCar.z - c.z) > 180) continue
+        if (boxGap(c.x, c.z, cfx, cfz, hl, hw, oCar.x, oCar.z, Math.cos(oCar.heading), Math.sin(oCar.heading), oCar.model.long / 2, oCar.model.wide / 2) < -2) return { car: oCar.kind === 'traffic' ? oCar : undefined }
+      } else {
+        if (Math.abs(le.x - c.x) > 180 || Math.abs(le.z - c.z) > 180 || Math.abs(le.y - c.y) > 25) continue
+        if (boxGap(c.x, c.z, cfx, cfz, hl, hw, le.x, le.z, le.hx, le.hz, le.halfL, le.halfW) < -2) return { car: undefined }
+      }
+    }
+    return null
+  }
+
   const drive = (dt: number, view: View, t: number) => {
     if (dt <= 0) return
     const simTime = tc.simTimeNow()
@@ -563,12 +673,6 @@ export function createTrafficDrive(tc: TrafficShared) {
     tc.liveEntries.length = 0
     for (const k of blockedRoads) tc.activeCongested.add(k)
 
-    const pushObstacle = (ob: TrafficObstacle) => {
-      const idx = tc.obstacles.length
-      tc.obstacles.push(ob)
-      const r = Math.max(ob.long, ob.wide) + 8
-      tc.obstacleGrid.insertCircle(idx, ob.x, ob.z, r)
-    }
     const pushLiveEntry = (x: number, y: number, z: number, heading: number, hx: number, hz: number, halfL: number, halfW: number, v: number, car?: Car) => {
       const idx = tc.liveEntries.length
       tc.liveEntries.push({ x, y, z, heading, hx, hz, halfL, halfW, v, car })
@@ -748,33 +852,16 @@ export function createTrafficDrive(tc: TrafficShared) {
       tc.meCarScratch.x = c.x; tc.meCarScratch.y = c.y; tc.meCarScratch.z = c.z; tc.meCarScratch.hx = hx; tc.meCarScratch.hz = hz
       tc.meCarScratch.halfL = c.model.long / 2; tc.meCarScratch.halfW = c.model.wide / 2; tc.meCarScratch.v = c.v; tc.meCarScratch.id = c.id; tc.meCarScratch.offLane = tc.isOffLane(c)
 
-      const obCount = tc.obstacleGrid.queryRadius(c.x, c.z, 450, tc.obIdxScratch)
-      for (let oi = 0; oi < obCount; oi++) {
-        const ob = tc.obstacles[tc.obIdxScratch[oi]]
-        if (ob.car === c || (ob.car && partingFrom(c, ob.car, simTime))) continue
-        if (Math.abs(ob.x - c.x) > 450 || Math.abs(ob.z - c.z) > 450) continue
-        let g = trafficObstacleGap(tc.meCarScratch, ob)
-        if (g === Infinity) continue
-        // A car that stands keeps the lean it had: pointed at a parked car beside its lane by that alone, it would stand there for good.
-        if (c.v < 6 && c.steerYaw && !ob.car && !ob.alive && !ob.isPedestrian && !ob.isCrater) {
-          const me = tc.meCarScratch, straight = c.heading - c.steerYaw
-          me.hx = Math.cos(straight); me.hz = Math.sin(straight)
-          g = trafficObstacleGap(me, ob)
-          me.hx = hx; me.hz = hz
-          if (g === Infinity) continue
-        }
-        if (ob.stood !== undefined && c.overtake?.aroundBody) {
-          if (willClear(c, r, hx, hz, ob, g)) continue
-        } else if (ob.isPedestrian && g > 4) g = Math.max(0.5, g - pedYieldBuf)
-        if (g < gap) {
-          body = ob.stood !== undefined ? ob : undefined
-          gap = g
-          lead = ob.v * (ob.hx * hx + ob.hz * hz)
-          why = ob.car ? 'car' : ob.isPedestrian ? 'person' : ob.isCrater ? 'crater' : 'vehicle'
-          leadCar = ob.car
-          leadAlive = !!ob.alive
-          hitCrater = !!ob.isCrater
-        }
+      nearestAhead(c, r, hx, hz, simTime, pedYieldBuf)
+      if (LEAD.ob) {
+        const ob = LEAD.ob
+        body = ob.stood !== undefined ? ob : undefined
+        gap = LEAD.gap
+        lead = ob.v * (ob.hx * hx + ob.hz * hz)
+        why = ob.car ? 'car' : ob.isPedestrian ? 'person' : ob.isCrater ? 'crater' : 'vehicle'
+        leadCar = ob.car
+        leadAlive = !!ob.alive
+        hitCrater = !!ob.isCrater
       }
       {
         const onSurface = !r.bridge && !(r.layer > 0) && !r.excavatedTunnel
@@ -1583,31 +1670,8 @@ export function createTrafficDrive(tc: TrafficShared) {
           || (c.overtakeShift ?? 0) !== prevPose.overtakeShift
           || (c.sirenYieldShift ?? 0) !== prevPose.sirenYieldShift
         const checkBuildings = latChanged || Math.abs(c.laneShift ?? 0) > 1 || Math.abs(c.overtakeShift ?? 0) > 1 || Math.abs(c.sirenYieldShift ?? 0) > 1
-        const pBox = { x: prevPose.x, z: prevPose.z, heading: prevPose.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
-        const findSweptBlocker = () => {
-          const nBox = { x: c.x, z: c.z, heading: c.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
-          // (Where it was is asked only once it runs into something: nearly always it does not.)
-          if (obbHitsBarrier(nBox, c.y, checkBuildings) && !obbHitsBarrier(pBox, prevPose.y, checkBuildings)) {
-            return { wait: 'blast' as const, car: undefined }
-          }
-          const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, c.model.long + 160, tc.lvIdxScratch)
-          for (let j = 0; j < nLv; j++) {
-            const le = tc.liveEntries[tc.lvIdxScratch[j]]
-            if (le.car === c) continue
-            if (le.car) {
-              const oCar = le.car
-              if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
-              if (stepDeepensOverlap(pBox, nBox, { x: oCar.x, z: oCar.z, heading: oCar.heading, halfL: oCar.model.long / 2, halfW: oCar.model.wide / 2 })) {
-                return { wait: oCar.kind === 'tram' || oCar.kind === 'cable' ? 'tram' : 'car', car: oCar.kind === 'traffic' ? oCar : undefined }
-              }
-            } else {
-              if (Math.abs(le.y - c.y) > 25) continue
-              if (stepDeepensOverlap(pBox, nBox, le)) return { wait: 'vehicle' as const, car: undefined }
-            }
-          }
-          return null
-        }
-        let swept = findSweptBlocker()
+        BOX_WAS.x = prevPose.x; BOX_WAS.z = prevPose.z; BOX_WAS.heading = prevPose.heading
+        let swept = sweptInto(c, prevPose.y, checkBuildings)
         if (swept && latChanged) {
           const hitBarrier = swept.wait === 'blast'
           c.laneShift = prevPose.laneShift
@@ -1620,7 +1684,7 @@ export function createTrafficDrive(tc: TrafficShared) {
           c.latVel = 0
           if (hitBarrier && c.overtake) c.overtake = undefined
           tc.pose(c)
-          swept = findSweptBlocker()
+          swept = sweptInto(c, prevPose.y, checkBuildings)
         }
         if (swept) {
           c.x = prevPose.x; c.z = prevPose.z; c.y = prevPose.y
@@ -1656,30 +1720,8 @@ export function createTrafficDrive(tc: TrafficShared) {
 
       // Persistent overlap recovery (spatially queried via liveVehicleGrid)
       if (c.v < 6) {
-        const cfx = Math.cos(c.heading), cfz = Math.sin(c.heading)
-        const hl = c.model.long / 2, hw = c.model.wide / 2
-        let overlapping = false, over: Car | undefined
-        const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, 190, tc.lvIdxScratch)
-        for (let j = 0; j < nLv && !overlapping; j++) {
-          const le = tc.liveEntries[tc.lvIdxScratch[j]]
-          if (le.car === c) continue
-          if (le.car) {
-            const oCar = le.car
-            if (isEvicted(oCar.lifecycle) || Math.abs(oCar.y - c.y) > 25) continue
-            if (oCar.kind === 'traffic' && (oCar.v >= 12 || c.id <= oCar.id)) continue
-            if (Math.abs(oCar.x - c.x) > 180 || Math.abs(oCar.z - c.z) > 180) continue
-            if (boxGap(c.x, c.z, cfx, cfz, hl, hw, oCar.x, oCar.z, Math.cos(oCar.heading), Math.sin(oCar.heading), oCar.model.long / 2, oCar.model.wide / 2) < -2) {
-              overlapping = true
-              if (oCar.kind === 'traffic') over = oCar
-            }
-          } else {
-            if (Math.abs(le.x - c.x) > 180 || Math.abs(le.z - c.z) > 180 || Math.abs(le.y - c.y) > 25) continue
-            if (boxGap(c.x, c.z, cfx, cfz, hl, hw, le.x, le.z, le.hx, le.hz, le.halfL, le.halfW) < -2) {
-              overlapping = true
-            }
-          }
-        }
-        if (overlapping) {
+        const lies = overlapped(c), over = lies?.car
+        if (lies) {
           c.overlapTime = (c.overlapTime ?? 0) + dt
           if (c.overlapTime >= 0.28) {
             if (d > TRAFFIC_RETIRE || tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }

@@ -433,6 +433,13 @@ export class VehicleTable {
       rot: [0, 0, 0, 1],
       lamps: [0, 0, 0, 1],
       meshDrawn: false,
+      // Every field a car may get later, so that all cars are laid out alike: each kind picks them up in an order of its own, and
+      // the street's loops then read every one of them by a lookup.
+      road: undefined, prev: undefined, next: undefined, lane: undefined, s: undefined, hold: undefined, stuck: undefined, holdStall: undefined, gridS: undefined, overlapTime: undefined, fromLane: undefined, passed: undefined, waitsOn: undefined, stood: undefined, standoff: undefined, parting: undefined, after: undefined, exit: undefined, plan: undefined, backing: undefined, givesWay: undefined,
+      stopped: undefined, held: undefined, slot: undefined, slotKey: undefined, square: undefined, shaken: undefined, seenAt: undefined, raceRest: undefined, raceAside: undefined, hitAt: undefined, going: undefined, honked: undefined, honkedBack: undefined, wait: undefined, waitReason: undefined, sweptCar: undefined, route: undefined, dome: undefined, domeMode: undefined, lidarAngle: undefined,
+      rtCool: undefined, rtNode: undefined, rtRoadKey: undefined, annoyedAt: undefined, beamFlash: undefined, profile: undefined, laneShift: undefined, laneShiftVel: undefined, overtakeShift: undefined, overtakeShiftVel: undefined, overtake: undefined, overtakeFailedAt: undefined, sirenYieldShift: undefined,
+      sirenYieldVel: undefined, latVel: undefined, steerYaw: undefined, steerYawVel: undefined, bendRate: undefined, emergency: undefined, racer: undefined, racerLine: undefined, blockedAheadTime: undefined, pedBlockedTime: undefined, laneChangeCoolAt: undefined, dmgAt: undefined, dmgX: undefined, dmgZ: undefined, settledAt: undefined,
+      macro: undefined, doorFL: undefined, doorFR: undefined, doorRL: undefined, doorRR: undefined, passDistance: undefined, routeKey: undefined, track: undefined, trip: undefined, drawnAs: undefined,
     }
     this.records[slot] = car
     this.idToSlot.set(init.id, slot)
