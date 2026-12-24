@@ -209,5 +209,7 @@ export interface OverlayRenderer {
   carReflectionsStats?(): CarReflectionsStats
   resetStats(): void
   draw(frame: OverlayFrameInput): OverlayDrawResult
+  /** Releases viewport-sized overlay textures (scene-color copy, car reflections, Hi-Z pyramid, graph transients) before refit/hide (#2641). */
+  releaseScreenTargets?(): void
   destroy?(): void
 }

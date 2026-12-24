@@ -8,7 +8,7 @@
 import type { ClimbHands } from './car-climb.ts'
 import type { CarSeat, CarSide } from './car-entry.ts'
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
-import { BUDGET } from './bay.ts'
+import { BUDGET, DEVICE } from './bay.ts'
 import { BONE, type RagdollRenderPose } from './ragdoll-bridge.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
@@ -388,7 +388,10 @@ export interface Doing { move: Move; t: number; aim?: readonly [number, number, 
 
 /** Floats a box: where its middle is, a number of its own; half its size, how big its cells are; two of its three axes with the height of the feet and what it is made as; its colour. */
 export const EACH = 24
-const MOST = 24_000
+export const PEOPLE_MAX_BOXES = 24_000
+/** Phone voxel-box cap (~300+ simultaneous voxel figures), saving ~2.55 MB GPU + ~2.55 MB JS heap (#2641). */
+export const PHONE_PEOPLE_MAX_BOXES = 6_000
+const MOST = PEOPLE_MAX_BOXES
 const MAX_PEOPLE_TEMPORAL = 2048
 /** Floats of a box's last frame on the GPU: its middle and whether it is known, then its first two axes (#1682). */
 const BOX_PREV_FLOATS = 12
@@ -1912,7 +1915,7 @@ export interface People {
   destroy?(): void
 }
 
-export async function people(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean; painter?: SignPainter }): Promise<People> {
+export async function people(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean; painter?: SignPainter; maxBoxes?: number }): Promise<People> {
   const bgl0 = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
@@ -2302,11 +2305,12 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     ))
   }
   if (!options?.defer) await warm()
+  const maxBoxes = Math.max(256, Math.min(MOST, Math.floor(options?.maxBoxes ?? (DEVICE === 'phone' ? PHONE_PEOPLE_MAX_BOXES : MOST))))
   const uniforms = device.createBuffer({ label: 'people-uniforms', size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const boxes = device.createBuffer({ label: 'people-boxes', size: MOST * EACH * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const boxPersonBuf = device.createBuffer({ label: 'people-box-person', size: MOST * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const boxes = device.createBuffer({ label: 'people-boxes', size: maxBoxes * EACH * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const boxPersonBuf = device.createBuffer({ label: 'people-box-person', size: maxBoxes * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const personPrevBuf = device.createBuffer({ label: 'people-prev', size: MAX_PEOPLE_TEMPORAL * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-  const boxPrevBuf = device.createBuffer({ label: 'people-box-prev', size: MOST * BOX_PREV_FLOATS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const boxPrevBuf = device.createBuffer({ label: 'people-box-prev', size: maxBoxes * BOX_PREV_FLOATS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const lain = device.createBuffer({ label: 'people-shadows', size: 1024 * 32, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const view0 = device.createBindGroup({
     layout: bgl0,
@@ -2322,10 +2326,10 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     if (lit?.panes !== panes) lit = { panes, group: device.createBindGroup({ layout: bgl1, entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: march.sun.all }, { binding: 2, resource: panes }, { binding: 3, resource: { buffer: march.localLights.buffer } }] }) }
     return lit.group
   }
-  const packed = new Float32Array(MOST * EACH), shade = new Float32Array(1024 * 8)
-  const boxPersonData = new Uint32Array(MOST)
+  const packed = new Float32Array(maxBoxes * EACH), shade = new Float32Array(1024 * 8)
+  const boxPersonData = new Uint32Array(maxBoxes)
   const personPrevData = new Float32Array(MAX_PEOPLE_TEMPORAL * 8)
-  const boxPrevData = new Float32Array(MOST * BOX_PREV_FLOATS)
+  const boxPrevData = new Float32Array(maxBoxes * BOX_PREV_FLOATS)
   const uniformData = new Float32Array(40)
   const prevCamEye: [number, number, number] = [0, 0, 0]
   const prevCamWrap = {

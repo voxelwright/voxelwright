@@ -18,8 +18,12 @@ export type VehicleGlassRefractionTier = QualityTier | 'low'
 export function isVehicleGlassRefractionEnabled(
   tier: VehicleGlassRefractionTier | string | undefined,
   off?: ReadonlySet<string>,
+  phone = false,
 ): boolean {
   if (off && (off.has('glassRefraction') || off.has('sceneColorCopy'))) return false
+  // Phone `med` skips full-screen scene-color refraction copies to save ~5 MB VRAM and avoid splitting the
+  // shared TBDR overlay render pass on bandwidth-constrained mobile GPUs (#2641).
+  if (phone && tier === 'med') return false
   return tier === 'med' || tier === 'high' || tier === 'ultra'
 }
 
@@ -78,6 +82,8 @@ export interface SceneColorCopy {
    * Must be invoked outside any open `GPURenderPassEncoder`. Returns true if a copy was encoded.
    */
   copyFrom(encoder: GPUCommandEncoder, srcTexture: GPUTexture | null | undefined, size: readonly [number, number]): boolean
+  /** Releases the full-res snapshot texture before orientation refit or background trim, keeping the 1×1 fallback valid (#2641). */
+  releaseTargets(): void
   /** Destroys both the full-res snapshot texture (if allocated) and the 1×1 fallback texture. Idempotent. */
   destroy(): void
 }
@@ -240,6 +246,22 @@ export function createSceneColorCopy(device: GPUDevice): SceneColorCopy {
       copyExtentScratch[2] = 1
       encoder.copyTextureToTexture(srcInfoScratch, dstInfoScratch, copyExtentScratch)
       return true
+    },
+    releaseTargets(): void {
+      if (destroyed) return
+      releaseCopyTex()
+      activeEnabled = false
+      uvScaleScratch[0] = 1
+      uvScaleScratch[1] = 1
+      uvClampScratch[0] = 1
+      uvClampScratch[1] = 1
+      snapshotScratch.view = fallbackView
+      snapshotScratch.enabled = false
+      snapshotScratch.width = 1
+      snapshotScratch.height = 1
+      snapshotScratch.allocWidth = 1
+      snapshotScratch.allocHeight = 1
+      snapshotScratch.format = FALLBACK_FORMAT
     },
     destroy(): void {
       if (destroyed) return

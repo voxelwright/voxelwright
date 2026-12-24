@@ -981,6 +981,9 @@ export function createPostOverlayFx(
     carReflectionsStats(): CarReflectionsStats {
       return carReflections.stats
     },
+    releaseScreenTargets() {
+      carReflections.releaseTargets()
+    },
     destroy() {
       contactShadows.destroy()
       carReflections.destroy()

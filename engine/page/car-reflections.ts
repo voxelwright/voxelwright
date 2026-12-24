@@ -1380,6 +1380,8 @@ export interface CarReflectionsPass {
   /** Marks the pass inactive for telemetry when skipped by an external gate (mirrors off, indoors, debug off). */
   markInactive(quality: CarReflectionQuality): void
   resetHistory(): void
+  /** Releases full/half-res working reflection textures before orientation refit or background trim while keeping pipelines warm (#2641). */
+  releaseTargets(): void
   readonly ready: boolean
   readonly stats: CarReflectionsStats
   destroy(): void
@@ -2257,6 +2259,13 @@ export function createCarReflections(device: GPUDevice, sceneFormat: GPUTextureF
       pass.setPipeline(pipe)
       pass.setBindGroup(0, activeCompBg)
       pass.draw(3, 1)
+    },
+    releaseTargets() {
+      if (destroyed) return
+      drawReady = false
+      activeCompBg = null
+      releaseWorkingTargets(false)
+      setStats(false, curStats.quality, 0, 0, 0)
     },
     destroy() {
       destroyed = true

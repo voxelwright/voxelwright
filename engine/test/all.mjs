@@ -486,6 +486,7 @@ let checks = [
   ['patrol-car', 'node', ['../kits/test/patrol-car.mjs'], false, here, { noCore: true }],
   ['husk-residency', 'node', ['test/husk-residency.mjs'], false],
   ['phone-memory-bloat', 'node', ['test/phone-memory-bloat.mjs'], false],
+  ['phone-refit-oom', 'node', ['../games/voxels-world/test/phone-refit-oom.mjs'], false, here, { noCore: true }],
   ['zero-voxel-cars', 'node', ['../kits/test/zero-voxel-cars.mjs'], false],
   ['street-car-detail', 'node', ['../kits/test/street-car-detail.mjs'], false, here, { noCore: true }],
   ['husk-materials', 'node', ['test/husk-materials.mjs'], true],

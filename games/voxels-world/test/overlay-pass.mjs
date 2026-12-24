@@ -247,7 +247,7 @@ console.log('vehicle glass refraction copy split (#2181)')
   check(['husk.record(pass)', 'furnishing?.record(pass)', 'folk.record(pass)', 'catenaryWires.record(pass)', 'clothBanners.record(pass)', 'husk.ghosts(ghosts)', 'folk.ghosts(ghosts)'].every((c) => src.indexOf(c) > 0 && src.indexOf(c) < ghostsAt) && ghostsAt < copySplitAt,
     'people in passive mode and their cars are blended after all that is solid, and before the glass (#2447)')
   check(
-    /isVehicleGlassRefractionEnabled\(qualityTier, off\)/.test(src)
+    /isVehicleGlassRefractionEnabled\(qualityTier, off, phone\)/.test(src)
     && /sceneColorCopy\.prepare\(to\.size\[0\], to\.size\[1\], to\.format, wantSceneColorCopy, to\.allocSize\)/.test(src)
     && /huskWorldScratch\.sceneColorTex = sceneColorSnap\.view/.test(src)
     && /huskWorldScratch\.sceneColorSampler = sceneColorSnap\.sampler/.test(src)
