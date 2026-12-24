@@ -263,6 +263,8 @@ export interface Me {
   readonly visible: boolean
   /** The figure's chest as it was last drawn (right, up, back, the upper spine: world cells), or null when it is not. */
   readonly chest: Float64Array | null
+  /** Whether something as big as the jetpack is worn on the back: whoever hangs it there says so, and the arms swing clear of it. */
+  packed: boolean
   /** World-space right-hand attachment frame (12 floats: right, up, back, handR origin) from the last figure build, or null when not visible. */
   readonly handR: Float64Array | null
   /** The figure as it is drawn (people.ts), whether or not it is in view. */
@@ -1040,6 +1042,8 @@ export function person(o: {
     get weapon() { return armed() },
     set weapon(w) { weapon = w },
     get visible() { return visible },
+    get packed() { return shown.packed === true },
+    set packed(v) { shown.packed = v },
     get chest() { return visible && shown.chest && shown.chest[3] ** 2 + shown.chest[4] ** 2 + shown.chest[5] ** 2 > 0.5 ? shown.chest : null },
     get handR() { return visible && shown.handR && (shown.handR[0] !== 0 || shown.handR[1] !== 0 || shown.handR[2] !== 0) ? shown.handR : null },
     get limbs() { return limbs },

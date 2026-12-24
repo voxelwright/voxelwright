@@ -377,6 +377,7 @@ let checks = [
   ['rain-cover', 'node', ['test/rain-cover.mjs'], false, here, { noCore: true }],
   ['character-motion', 'node', ['../kits/test/character-motion.mjs'], false, here, { noCore: true }],
   ['character-moves', 'node', ['../kits/test/character-moves.mjs'], false],
+  ['weapon-clearance', 'node', ['../kits/test/weapon-clearance.mjs'], false],
   ['character-street', 'node', ['../kits/test/character-street.mjs'], false],
   ['character-turns', 'node', ['../kits/test/character-turns.mjs'], false],
   ['motion-lab', 'node', ['../kits/test/motion-lab.mjs'], false],
