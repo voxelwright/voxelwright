@@ -226,6 +226,10 @@ try {
     check(world.calls.ballisticsFire?.[0]?.[0] === 1 && audio.calls.bulletCrack?.length === 1, 'rifle: fires a 5.56 round (ballisticsFire caliber 1, bulletCrack)')
     check(r.ricochets === 1 && audio.calls.ricochet?.length === 1, `rifle: a grazing shot off steel ricochets (${r.ricochets})`)
     check(tools.drawList(eye, graze).count > 0, 'rifle: tracer drawn')
+    // The flash burns half a metre from the shooter's own arm: lit with a lamp's gloss it left a white spot on the sleeve (#2590).
+    const flash = []
+    tools.emitLights({ addPoint: (...l) => flash.push(l) })
+    check(flash.length === 1 && flash[0][3] > 1 && flash[0][8] <= 0.4, `rifle: the flash lights what is near without a glint (${flash.map((l) => `power ${l[3].toFixed(1)}, gloss ${l[8]}`)})`)
     for (let f = 0; f < 30; f++) tools.update(1 / 60, eye, graze)
     check(tools.state().rifle.tracers === 0, 'rifle: tracers fade within half a second')
 
