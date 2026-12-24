@@ -1040,7 +1040,7 @@ fn trace_segment_absorption<W: VoxelQuery>(
     }
 }
 
-/// One search for the way from a source to the listener: the straight line first (`new`), then the openings beside
+/// One search for the way from a source to the listener: the straight line first (`begin`), then the openings beside
 /// the wall it meets, a few at a time (`look`).
 #[derive(Clone, Copy)]
 struct PathJob {
@@ -1070,7 +1070,7 @@ enum PathStart {
 }
 
 impl PathJob {
-    fn new<W: VoxelQuery>(world: &mut W, source: [f32; 3], listener: [f32; 3], max_dist_cells: f32) -> PathStart {
+    fn begin<W: VoxelQuery>(world: &mut W, source: [f32; 3], listener: [f32; 3], max_dist_cells: f32) -> PathStart {
         if !finite3(source) || !finite3(listener) {
             return PathStart::Known(PathSignature::default());
         }
@@ -1319,7 +1319,7 @@ pub fn probe_path_with<W: VoxelQuery>(
     listener: [f32; 3],
     max_dist_cells: f32,
 ) -> PathSignature {
-    let sig = match PathJob::new(world, source, listener, max_dist_cells) {
+    let sig = match PathJob::begin(world, source, listener, max_dist_cells) {
         PathStart::Known(sig) => sig,
         PathStart::Search(mut job) => {
             job.look(world, usize::MAX);
@@ -1338,7 +1338,7 @@ pub fn path_begin_with<W: VoxelQuery>(
     listener: [f32; 3],
     max_dist_cells: f32,
 ) -> bool {
-    let (sig, job) = match PathJob::new(world, source, listener, max_dist_cells) {
+    let (sig, job) = match PathJob::begin(world, source, listener, max_dist_cells) {
         PathStart::Known(sig) => (sig, None),
         PathStart::Search(job) => (job.read(), Some(job)),
     };
