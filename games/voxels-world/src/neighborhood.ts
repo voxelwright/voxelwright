@@ -21,7 +21,7 @@ import { entranceCorridor, fittedStorefront, footprintsMeet, hasStoreInterior, s
 import type { WalkInPlacement } from '../../../engine/page/walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from '../../../engine/page/storefront-signs.ts'
 import { createPropBreakage, patioParts, patioStands, wholePart, type PropBreakageOptions, type PropPart } from './prop-breakage.ts'
-import { doorway, goodsParts, keyOf, lettered, setOut, shopFronts, type GoodsKind, type ShopFront } from './street-goods.ts'
+import { doorway, goodsParts, keyOf, lettered, setOut, shopFronts, steelPlanter, type GoodsKind, type ShopFront } from './street-goods.ts'
 import { tradeOf } from '../../../engine/page/cabinet-signs.ts'
 import { BLADE_H, bladeAlong, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from '../../../engine/page/sign-slots.ts'
 
@@ -144,6 +144,7 @@ export interface Neighborhood {
   reset(): void
 }
 
+const yawOf = ({ rot }: { readonly rot: readonly number[] }) => 2 * Math.atan2(rot[1], rot[3])
 function yawQuat(yaw: number): [number, number, number, number] {
   return [0, Math.sin(yaw * 0.5), 0, Math.cos(yaw * 0.5)]
 }
@@ -257,6 +258,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   /** The key in `breakage` of each thing that stands whole and a car knocks over. */
   const propKeys = new Map<Piece, string>()
   let steppedAt: number | undefined
+  /** For what is taken away whole. */
+  const noLongerStands = (piece: Piece) => {
+    const key = propKeys.get(piece)
+    if (key !== undefined) { breakage?.clear(key); propKeys.delete(piece) }
+  }
   /** Hands something in one place to `breakage`, which takes it away when a car comes. False if one did already. */
   const standsUntilStruck = (piece: Piece, parts: readonly PropPart[], yaw: number, among: Piece[], then?: () => void): boolean => {
     if (!breakage) return true
@@ -271,6 +277,24 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     propKeys.set(piece, key)
     breakage.stand({ key, parts, at: [piece.pos[0], piece.pos[1], piece.pos[2]], yaw, broke: () => { away(); then?.() } })
     return true
+  }
+  /** Hands something built into the pavement to `breakage`, which has it drawn anew as cars take cells out of it. */
+  const standsRooted = (piece: Piece, asset: PropAsset, among: Piece[]) => {
+    if (!breakage) return
+    const key = `${Math.round(piece.pos[0])},${Math.round(piece.pos[2])}`, yaw = yawOf(piece)
+    let now = piece
+    propKeys.set(piece, key)
+    breakage.stand({ key, parts: [], at: [piece.pos[0], piece.pos[1], piece.pos[2]], yaw, broke: () => {}, rooted: { asset, left: born => {
+      const next = o.pieces.add(born) // (Not shared: no other is broken just so.)
+      next.cell = now.cell
+      next.pos = now.pos
+      next.rot = now.rot
+      propKeys.delete(now)
+      propKeys.set(next, key)
+      among[among.indexOf(now)] = next
+      now.destroy()
+      now = next
+    } } })
   }
   const propDoors = (shop: RawShop) => {
     if (!shop.p || shop.p === 'none' || shop.sw < 1.6) return []
@@ -737,16 +761,17 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
       let display = putDisplay()
       const patrons: CrowdSpot[] = []
-      // A board or a stand of produce goes over as one piece (#2504); the other displays only stand.
+      // A board or a stand of produce goes over as one piece (#2504), a brick planter stands fast; the other displays only stand.
+      if (display && asset === kkit.planter) standsRooted(display, asset, pieces)
       const kind = asset === board ? 'board' : asset === kkit.groceryCrates ? 'stand' : null
-      if (display && kind && !standsUntilStruck(display, [wholePart(asset, kind)], 2 * Math.atan2(display.rot[1], display.rot[3]), pieces,
+      if (display && kind && !standsUntilStruck(display, [wholePart(asset, kind)], yawOf(display), pieces,
         () => { for (const p of patrons) p.stoodAt = o.clock() })) display = null
       // The catalogue width can include a setback or the far side of a
       // bend. Find the actual asphalt edge and leave the inner 1.6 m free.
       const fixture = hash01(seed, 33)
       if (sw >= 3 && s.w >= 5 && fixture < 0.42) {
         const garden = propType === 'cafe' || propType === 'patio' || propType === 'florist'
-        const item = garden ? kkit.planter : fixture < 0.12 ? kkit.postBox : kkit.basket
+        const item = garden ? steelPlanter(kkit.planter) : fixture < 0.12 ? kkit.postBox : kkit.basket
         const [w, h, d] = item.born.size
         const solid = { halfWidth: w * item.cell / 2, halfDepth: d * item.cell / 2, height: h * item.cell }
         const firstSide = hash01(seed, 34) < 0.5 ? -1 : 1
@@ -772,7 +797,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           if ([-0.65, 0, 0.65].some(v => isRoadOrBlocked(lane.x + s.nx * v, lane.z + s.nz * v, true, true))) continue
           if ([-1.5, 0, 1.5].some(a => (surface(offset, a) & 0xff1f) !== 0x0607 || (surface(edge + 0.4, a) & 15) !== 6)) continue
           if ([-span, span].some(a => Math.abs((groundCells(px + s.nx * offset + rx * a, pz + s.nz * offset + rz * a) ?? -100) - y) > 1)) continue
-          if (place(item, side, offset, Math.PI, [solid])) break
+          const put = place(item, side, offset, Math.PI, [solid])
+          if (put && garden) standsUntilStruck(put, [wholePart(item, 'planter')], yawOf(put), pieces)
+          if (put) break
         }
       }
       if (browsing && display) {
@@ -1184,10 +1211,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const vOff = 2.4 + t * Math.min(spanV - 4.0, 20.0)
       const [px, pz] = toWorld(uOff, vOff)
       if (!clearFor(px, pz, 0.85, true, true)) continue
-      const pl = spawnProp(kkit.planter, px, pz, faceStreetYaw + (i % 2 === 0 ? Math.PI * 0.5 : -Math.PI * 0.5), 0)
+      const loose = steelPlanter(kkit.planter), pl = spawnProp(loose, px, pz, faceStreetYaw + (i % 2 === 0 ? Math.PI * 0.5 : -Math.PI * 0.5), 0)
       if (pl) {
         pieces.push(pl)
         placed.push([px, pz, 0.90])
+        standsUntilStruck(pl, [wholePart(loose, 'planter')], yawOf(pl), pieces)
       }
     }
 
@@ -1232,8 +1260,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
   const destroyShop = (b: BuiltShop) => {
     for (const p of b.pieces) {
-      const key = propKeys.get(p)
-      if (key !== undefined) { breakage?.clear(key); propKeys.delete(p) }
+      noLongerStands(p)
       propColliders.delete(p)
       p.destroy()
     }
@@ -1251,8 +1278,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
   const takeIn = (key: string) => {
     for (const p of goodsOut.get(key)?.pieces ?? []) {
-      const stood = propKeys.get(p)
-      if (stood !== undefined) { breakage?.clear(stood); propKeys.delete(p) }
+      noLongerStands(p)
       propColliders.delete(p)
       p.destroy()
     }
@@ -1320,7 +1346,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
   }
   const destroyPlaza = (b: BuiltPlaza) => {
-    for (const p of b.pieces) p.destroy()
+    for (const p of b.pieces) { noLongerStands(p); p.destroy() }
     for (const p of b.marketPieces) p.destroy()
   }
 
