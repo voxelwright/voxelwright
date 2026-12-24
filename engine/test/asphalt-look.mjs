@@ -414,14 +414,24 @@ test('the guide gives the wet-night shader values for each launch option', () =>
   }
 })
 
-test('every place the wet mirror roughness is worked out goes through asphWetRough (one GGX lobe, one denoiser)', () => {
-  const shade = readSource(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
-  const trace = readSource(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
-  const sites = (src) => [...src.matchAll(/mix\(mix\((\w+), 0\.24, (?:wp\.)?localWet\), 0\.045, (?:wp\.)?puddle\)/g)].map((m) => src.slice(Math.max(0, m.index - 14), m.index))
-  const shadeSites = sites(shade), traceSites = sites(trace)
-  assert.equal(shadeSites.length, 1, 'march-shade: the inline mirror')
-  assert.equal(traceSites.length, 2, 'march-trace: classifyPixel and cs_refl_trace')
-  for (const s of [...shadeSites, ...traceSites]) assert.match(s, /asphWetRough\($/, `wrapped in asphWetRough: ...${s}`)
+test('shade, reflection classification and tracing share one wet surface and GGX roughness', () => {
+  const shade = strip(readSource(new URL('../page/march-shade.ts', import.meta.url)))
+  const trace = strip(readSource(new URL('../page/march-trace.ts', import.meta.url)))
+  const sky = strip(readSource(new URL('../page/march-trace/sky.ts', import.meta.url)))
+  const refl = strip(readSource(new URL('../page/march-trace/refl.ts', import.meta.url)))
+  for (const name of ['canWet', 'surfaceWet']) {
+    const definition = new RegExp(`\\bfn\\s+${name}\\s*\\(`, 'g')
+    assert.equal(sky.match(definition)?.length, 1, `${name} lives in sky.ts`)
+    assert.equal((shade + trace).match(definition)?.length, 1, `one definition of ${name}`)
+    const call = new RegExp(`\\b${name}\\s*\\(`)
+    assert.match(shade, call)
+    for (const fn of ['classifyPixel', 'cs_refl_trace']) {
+      assert.match(refl.split(`fn ${fn}(`)[1].split('\n}')[0], call, `${fn} calls ${name}`)
+    }
+  }
+  assert.match(sky, /asphWetRough\(mix\(mix\(\w+, 0\.24, localWet\), 0\.045, puddle\), /)
+  assert.doesNotMatch(shade + refl, /\b(?:asphWetRough|puddleCover|evalWetPuddle)\(/)
+  for (const src of [shade, refl]) assert.equal(src.match(/\$\{RAIN_PUDDLE_WGSL\}/g)?.length, 1)
   assert.match(shade, /\$\{ASPHALT_WET_WGSL\}/, 'march-shade includes the helpers')
   assert.match(trace, /\$\{ASPHALT_WET_WGSL\}/, 'march-trace includes the helpers')
   assert.match(shade, /seen = asphWetSeen\(seen, /, 'the composite shapes what the wet road mirrors')
