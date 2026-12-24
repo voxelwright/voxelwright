@@ -13,6 +13,7 @@ import {
   applyRoomAcoustics,
   createWasmAcoustics,
 } from '../page/sound/acoustics.ts'
+import { EASE_S, KEPT_S, createKeptPaths } from '../page/sound/kept-paths.ts'
 import { vehicleProbe } from '../page/sound/vehicle-probe.ts'
 import { compile } from '../page/sound/patch.ts'
 import { HIT, WORLD } from '../page/sound/kinds.ts'
@@ -273,6 +274,54 @@ console.log('AudioWorklet Synth (dsp.ts) early reflections, RT60 shift, HF dampi
   late = probe
   later.frame(listener, 1, 1 / 60)
   check(before === null && attachedProbe === probe && later.room !== null && sets.has(SET.roomTime), 'a probe that comes after hearing() is given to the voice and its room is heard')
+}
+
+console.log('A look or a search made over several frames answers as one made at once (#2590)')
+{
+  const at = [40, 30, 40]
+  let rooms = 0, ways = 0, frames = 0
+  for (let k = 0; k < 24; k++) {
+    const eye = [at[0] + k * 17, at[1] + (k % 5) * 6, at[2] - k * 9], from = [eye[0] + 180 - k * 11, eye[1] + 14, eye[2] + 90 + k * 7]
+    const whole = Array.from(probe.probeRoom(eye, k * 0.4).raw), look = probe.lookRoom(eye, k * 0.4)
+    let seen = null
+    for (let i = 0; i < 64 && !seen; i++) { frames = Math.max(frames, i + 1); seen = look() }
+    if (seen && whole.every((v, i) => v === seen.raw[i])) rooms++
+    const one = { ...probe.probePath(from, eye) }, oneDir = [...one.apparentDir], s = probe.searchPath(from, eye)
+    for (let i = 0; i < 64 && !s.done; i++) s.step()
+    if (s.done && s.path.transmission === one.transmission && s.path.cutoffHz === one.cutoffHz && s.path.diffraction === one.diffraction && s.path.apparentDir.every((v, i) => v === oneDir[i])) ways++
+  }
+  check(rooms === 24 && ways === 24 && frames >= 4, `${rooms} of 24 rooms and ${ways} of 24 ways are the same to the bit, a room over ${frames} frames`)
+}
+
+console.log('Sounds that go on: the way to the ear is kept between askings (#2590)')
+{
+  // A siren drives past at 25 m/s while a hum creeps along: two seconds at 60 frames a second.
+  // Four searches of five frames each come round in a third of a second; then the ear is eased there.
+  const kept = createKeptPaths(), SETTLED = 1 + 2 * 24 / 60 + EASE_S * 3
+  const way = (transmission) => ({ transmission, occlusion: 1 - transmission, diffraction: 0, cutoffHz: 20000 * transmission, directTransmission: transmission, apparentDir: [0, 0, -1] })
+  // Each search takes five frames, as one in the core does.
+  const search = (path) => { let left = 5; return { path, get done() { return left <= 0 }, step() { left--; steps++ } } }
+  const hums = [0, 0, 0]
+  let asked = 0, steps = 0, most = 0, behind = 0, jumpiest = 0, was = null
+  for (let i = 0; i < 120; i++) {
+    const t = i / 60, before = asked + steps
+    kept.frame(t)
+    // The siren goes behind a house after one second.
+    const h = kept.path('siren', [i * 4.2, 10, 0], t, () => { asked++; return search(way(t < 1 ? 1 : 0.2)) })
+    for (let k = 0; k < 3; k++) kept.path(`hum ${k}`, [i * 0.3, 10, 40 * k], t, () => { hums[k]++; asked++; return search(way(0.6)) })
+    if (i > 1) most = Math.max(most, asked + steps - before)
+    if (was !== null) jumpiest = Math.max(jumpiest, Math.abs(h.transmission - was))
+    was = h.transmission
+    if (t >= SETTLED) behind = Math.max(behind, Math.abs(h.transmission - 0.2))
+  }
+  check(asked <= 4 * (2 / KEPT_S) && most === 1, `four sounds that move every frame ask ${asked} times in 120 frames (480 before), at most one step of one search in a frame (${most})`)
+  check(Math.min(...hums) >= 3 && Math.max(...hums) - Math.min(...hums) <= 2, `none waits for ever behind another: asked ${hums.join(', ')} times`)
+  check(behind < 0.05 && jumpiest < 0.25, `going behind a house is heard within ${(SETTLED - 1).toFixed(2)} s, without a step (off by ${behind.toFixed(3)}, largest change a frame ${jumpiest.toFixed(3)})`)
+  let again = 0
+  kept.path('siren', [4000, 10, 0], 2, () => { again++; return search(way(1)) })
+  check(again === 1, 'a sound that is suddenly somewhere else is asked about at once')
+  kept.frame(9)
+  check(kept.size === 0, 'sounds nobody places any more are forgotten')
 }
 
 console.log('Safety, sample-rate independence (44.1 / 48 kHz), CEILING & timing')
