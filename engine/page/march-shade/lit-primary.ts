@@ -103,16 +103,32 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       }
     }
   }` : ''}
+  // What the brick surface cache holds of a wall's cell (S4, #2646), found once for the fit below, the bevel and the
+  // weathering. Ground, kerbs and refined roads are never in it, so they keep their probes.
+  var brickCfg = 0u;
+  if (USE_BRICK_SURFACE && !FAST_SHADE) { brickCfg = brickSurfaceConfig(); }
+  let archEligible = isArchKind(paintKind) && !tread && !kerbFace && !refinedRoad(v0Center.w, roadMeta);
+  var brickAt = vec2u(0u);
+  var brickFit = 0u;
+  if (USE_BRICK_SURFACE && CACHE_WALL_NORMAL && brickCfg != 0u && hit.level == 0u && (g.flags & 32u) == 0u && archEligible) {
+    brickAt = brickVoxelAt(hit.cell, brickCfg);
+    if (faced && !slope) { brickFit = brickFitAt(brickAt, brickCfg); }
+  }
   ${world.options.surveyedWalls ? `if (!FAST_SHADE && (SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && ((HAS_MASONRY && (stuff == 8u || stuff == 9u)) || (HAS_ROAD && stuff == 7u && !slope)) && hit.level <= 2u) {
-    let c = hit.cell - lvCells;
-    var inward = 0u;
-    var outside = 0u;
-    for (var i = 0u; i < 8u; i++) { inward |= u32(solidNear(c - vec3i(RING_OFF[i].x, 0, RING_OFF[i].y), hit.level)) << i; }
-    for (var i = 0u; i < 8u; i++) { outside |= u32(solidNear(c + vec3i(RING_OFF[i].x, 0, RING_OFF[i].y), hit.level)) << i; }
     var outward = vec2f(0.0);
-    for (var i = 0u; i < 8u; i++) {
-      let delta = i32((inward >> i) & 1u) - i32((outside >> i) & 1u);
-      outward += RING_DIR[i] * f32(delta);
+    if (USE_BRICK_SURFACE && CACHE_WALL_NORMAL && brickFitHeld(brickFit)) {
+      // (Its length is 63 or more, or nothing where the ring fits no wall.)
+      outward = brickFitPlan(brickFit);
+    } else {
+      let c = hit.cell - lvCells;
+      var inward = 0u;
+      var outside = 0u;
+      for (var i = 0u; i < 8u; i++) { inward |= u32(solidNear(c - vec3i(RING_OFF[i].x, 0, RING_OFF[i].y), hit.level)) << i; }
+      for (var i = 0u; i < 8u; i++) { outside |= u32(solidNear(c + vec3i(RING_OFF[i].x, 0, RING_OFF[i].y), hit.level)) << i; }
+      for (var i = 0u; i < 8u; i++) {
+        let delta = i32((inward >> i) & 1u) - i32((outside >> i) & 1u);
+        outward += RING_DIR[i] * f32(delta);
+      }
     }
     if (length(outward) > 3.3 && dot(outward,n.xz) > 0.0) {
       let plan = normalize(outward);
@@ -150,7 +166,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     }
   }` : ''}
   let surface = surfaceOf(ro, rd, hit, p, v0Center, roadMeta, stuff, paintKind, seawallWater, qc, lvInvScale,
-                          SurfaceGeometry(at, n, face, slope, faced, onWall, kerbFace, tread, lvCells));
+                          SurfaceGeometry(at, n, face, slope, faced, onWall, kerbFace, lvCells, archEligible, brickCfg, brickAt, brickFit));
   var albedo = surface.albedo;
   n = surface.n;
   at = surface.at;

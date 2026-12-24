@@ -12,12 +12,16 @@
 //     free of pre-existing exterior rain streaks and moss.
 //   - Stores everything in ONE single `GPUBuffer` (`brickSurf: array<u32>`) using a power-of-2
 //     toroidal directory + collision-free 32-bit quotient owner keys + sparse 4x4x4 voxel pool
-//     (~10.1 MiB desktop / ~3.0 MiB phone).
+//     (28.2 MiB desktop / 9.1 MiB phone), then a second word a voxel: the wall normal and open edges the shade would
+//     otherwise ask the tree for (S4, #2646).
 import { pagedLeafWgsl } from './paged-bricks-wgsl.ts'
 import { shader } from '../probe/gpu.ts'
 import type { World } from './world.ts'
 import {
   ARCH_DETAIL_WRAP,
+  BRICK_FIT_BAKE_WGSL,
+  BRICK_FIT_REACH,
+  BRICK_FIT_WGSL,
   BRICK_SURF_CODEC_WGSL,
   BRICK_SURF_HEADER_WORDS,
   BRICK_SURF_PRESETS,
@@ -53,7 +57,7 @@ const SCAN_UNIFORM_BYTES = 16 * 4 + MAX_SCAN_SECTORS * 16 // 64 + 128 = 192 byte
 const BAKE_UNIFORM_BYTES = 16 * 4 // 64 bytes
 
 export interface BrickSurfaceOptions {
-  /** Quality preset ('high' ~10.1 MiB desktop, 'low' ~3.0 MiB phone). Default 'high'. */
+  /** Quality preset ('high' 28.2 MiB desktop, 'low' 9.1 MiB phone). Default 'high'. */
   readonly preset?: BrickSurfPresetName
   /** Initial enabled state. Default true unless `?bricksurf=0`. */
   readonly enabled?: boolean
@@ -268,7 +272,8 @@ fn cs_scan_sectors(
 }
 `
 
-const BRICK_BAKE_WGSL = /* wgsl */ `
+/** Exported for test/cache-wall-normal.mjs, which compiles it without a GPU. */
+export const BRICK_BAKE_WGSL = /* wgsl */ `
 struct BakeParams {
   cells: vec4i,    // xyz = level0 origin cells, w = workCap
   boxSize: vec4u,  // xyz = level0 boxSize, w = slots
@@ -295,6 +300,15 @@ var<workgroup> wgCurMatches: u32;
 fn tileAt(x: u32, y: u32, z: u32) -> u32 {
   return tileKind[x + 6u * (z + 6u * y)];
 }
+
+fn tileSolid(x: i32, y: i32, z: i32) -> bool {
+  return tileAt(u32(x), u32(y), u32(z)) != 0u;
+}
+fn fitSolid(x: i32, y: i32, z: i32) -> bool {
+  return l0KindExact(vec3i(x, y, z), bp.boxSize.xyz, bp.wrapGrid.xyz, bp.gridInfo.xyz, bp.boxSize.w) != 0u;
+}
+${BRICK_FIT_WGSL}
+${BRICK_FIT_BAKE_WGSL}
 
 // Solid occlusion weight for 3x3x3 occupancy normals & crevice AO:
 // Opaque solids = 1.0, glass panes = 0.20 (preserves window sill/jamb readability), air/water = 0.0.
@@ -462,11 +476,22 @@ fn cs_bake_bricks(
 
   let vIdx = lid.x | (lid.z << 2u) | (lid.y << 4u);
   let outAddr = poolOff + (slot - 1u) * 64u + vIdx;
+  let fitAddr = outAddr + poolCap * 64u;
 
   if (!exposed) {
     atomicStore(&brickSurf[outAddr], 0u);
+    atomicStore(&brickSurf[fitAddr], 0u);
     return;
   }
+
+  // The ring is asked only for what the shade fits a wall to: concrete, brick and plaster.
+  let fitCell = baseLocal + vec3i(lid);
+  let inSector = (baseWorld + vec3i(lid)) & vec3i(63);
+  let myStuff = myKind & 15u;
+  atomicStore(&brickSurf[fitAddr], brickFitBake(
+    fitCell.x, fitCell.y, fitCell.z, i32(lx), i32(ly), i32(lz), inSector.x, inSector.y, inSector.z,
+    myStuff == 7u || myStuff == 8u || myStuff == 9u,
+  ));
 
   let prevWord = select(0u, atomicLoad(&brickSurf[outAddr]), wgCurMatches != 0u);
 
@@ -629,7 +654,8 @@ export async function createBrickSurface(
   const dirOffset = BRICK_SURF_HEADER_WORDS
   const ownerOffset = dirOffset + dirWords
   const poolOffset = ownerOffset + ownerWords
-  const totalWords = poolOffset + poolWords
+  // The voxels' words, then their fits.
+  const totalWords = poolOffset + poolWords * 2
   const vramBytes = totalWords * 4
 
   const brickSurfBuf = device.createBuffer({
@@ -991,13 +1017,14 @@ export async function createBrickSurface(
   ) => {
     if (dead) return
     if (editBox) {
-      // Expand edit AABB by 1 voxel on all 6 sides so 3x3x3 occupancy neighbors across brick/sector seams update too.
-      const bx0 = Math.floor((editBox[0] - 1) / 4)
+      // Expand the edit's box by a voxel up and down, for the 3x3x3 occupancy across brick and sector seams, and by the
+      // ring's reach along the ground, for the walls fitted beside it.
+      const bx0 = Math.floor((editBox[0] - BRICK_FIT_REACH) / 4)
       const by0 = Math.floor((editBox[1] - 1) / 4)
-      const bz0 = Math.floor((editBox[2] - 1) / 4)
-      const bx1 = Math.floor(editBox[3] / 4)
+      const bz0 = Math.floor((editBox[2] - BRICK_FIT_REACH) / 4)
+      const bx1 = Math.floor((editBox[3] + BRICK_FIT_REACH - 1) / 4)
       const by1 = Math.floor(editBox[4] / 4)
-      const bz1 = Math.floor(editBox[5] / 4)
+      const bz1 = Math.floor((editBox[5] + BRICK_FIT_REACH - 1) / 4)
       // Cap single-edit expansion to avoid blowing the queue on a huge world-wide edit; fall back to sector scan
       // tagged BRICK_WORK_DIRTY_EDIT so newly exposed fractures stay clean while intact walls keep weathering.
       const count = (bx1 - bx0 + 1) * (by1 - by0 + 1) * (bz1 - bz0 + 1)

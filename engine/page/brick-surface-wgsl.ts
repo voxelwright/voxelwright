@@ -5,6 +5,8 @@
 // Pure TypeScript (zero WebGPU/DOM dependency) so march-shade.ts, brick-surface.ts,
 // and automated tests share one source of truth without pulling GPU pass code into boot.
 
+import { RING_WGSL } from './march-shade/common.ts'
+
 /** 4x4x4 voxel bricks (matching brickmap-v1 #1498 BRICK_SIDE = 4, 64 voxels/brick). */
 export const BRICK_SURF_SIDE = 4
 export const BRICK_SURF_VOXELS = 64
@@ -46,7 +48,7 @@ export const BRICK_WORK_DIRTY_EDIT = 1
 
 /** Quality presets for the sparse toroidal 4x4x4 brick surface cache. */
 export const BRICK_SURF_PRESETS = {
-  /** Desktop / High: 128 x 64 x 128 bricks (51.2 m x 25.6 m x 51.2 m) + 49,152 surface bricks (~16.2 MiB, fits full 256-sector dense SF window). */
+  /** Desktop / High: 128 x 64 x 128 bricks (51.2 m x 25.6 m x 51.2 m) + 49,152 surface bricks (28.2 MiB, fits full 256-sector dense SF window). */
   high: {
     gridX: 128,
     gridY: 64,
@@ -58,7 +60,7 @@ export const BRICK_SURF_PRESETS = {
     maxStreamSectorsPerFrame: 4,
     maxDirtyBricksPerFrame: 512,
   },
-  /** Phone / Low: 64 x 64 x 64 bricks (25.6 m x 25.6 m x 25.6 m) + 16,384 surface bricks (~5.1 MiB, fits full 64-sector dense SF window). */
+  /** Phone / Low: 64 x 64 x 64 bricks (25.6 m x 25.6 m x 25.6 m) + 16,384 surface bricks (9.1 MiB, fits full 64-sector dense SF window). */
   low: {
     gridX: 64,
     gridY: 64,
@@ -234,6 +236,92 @@ fn isArchKind(kind: u32) -> bool {
 }
 `
 
+/**
+ * A cell's second word (S4, #2646): what the shade would otherwise ask the tree for round it. The fit pool lies after the
+ * voxel pool, in its order. Its fields, from bit 0:
+ *   7+7 bits  the wall's way out in plan (x, z) from the ring of sixteen cells, less 63 and with the larger at 63.
+ *             63, 63 is a ring that fits no wall; 127 in the first is a ring not baked.
+ *   6 bits    the cells beside its faces that are empty: +x, -x, +y, -y, +z, -z.
+ *   12 bits   the cells beside its edges that are empty (brickFitDiag).
+ * A word of 0 is a cell not baked: the shade asks the tree.
+ */
+export const BRICK_FIT_WGSL = /* wgsl */ `
+fn brickFitPack(outX: f32, outZ: f32, held: bool, open: u32, diag: u32) -> u32 {
+  var qx = 127u;
+  var qz = 0u;
+  if (held) {
+    let fits = sqrt(outX * outX + outZ * outZ) > 3.3;
+    let scale = select(0.0, 63.0 / max(max(abs(outX), abs(outZ)), 1.0), fits);
+    qx = u32(floor(outX * scale + 63.5));
+    qz = u32(floor(outZ * scale + 63.5));
+  }
+  return qx | (qz << 7u) | (open << 14u) | (diag << 20u);
+}
+// Whether the ring was baked. Its fit is then brickFitPlan, of no length where the ring fits no wall.
+fn brickFitHeld(fit: u32) -> bool {
+  return fit != 0u && (fit & 127u) != 127u;
+}
+fn brickFitPlan(fit: u32) -> vec2f {
+  return vec2f(f32(fit & 127u) - 63.0, f32((fit >> 7u) & 127u) - 63.0);
+}
+// Faces are numbered +x, -x, +y, -y, +z, -z. The two of an edge are of different axes, in either order.
+fn brickFitDiag(a: u32, b: u32) -> u32 {
+  let lo = min(a, b);
+  let hi = max(a, b);
+  return 4u * ((lo >> 1u) + (hi >> 1u) - 1u) + (lo & 1u) + 2u * (hi & 1u);
+}
+// Whether the edge between the face looked at and the one beside it is a worn one: nothing beside it, nor in front of that.
+fn brickFitEdge(fit: u32, face: u32, side: u32) -> bool {
+  return ((fit >> (14u + side)) & (fit >> (20u + brickFitDiag(face, side))) & 1u) != 0u;
+}
+`
+
+/** How far the ring reaches from its cell, in cells (RING_OFF, march-shade/common.ts). */
+export const BRICK_FIT_REACH = 5
+
+/**
+ * The bake's half of the fit. The pass gives it `fitSolid` (a cell of the box) and `tileSolid` (a cell of its 6x6x6 tile).
+ * Only cells whose neighbours all lie in their own sector are baked: a sector that arrives or is blasted bakes itself
+ * again but not the ones beside it, so a fit read across the seam could go stale.
+ */
+export const BRICK_FIT_BAKE_WGSL = /* wgsl */ `
+${RING_WGSL}
+fn fitStep(face: u32, axis: u32) -> i32 {
+  return select(0, 1 - 2 * i32(face & 1u), (face >> 1u) == axis);
+}
+// x, y, z is the cell in the box, tx, ty, tz in the tile and sx, sy, sz in its sector.
+fn brickFitBake(x: i32, y: i32, z: i32, tx: i32, ty: i32, tz: i32, sx: i32, sy: i32, sz: i32, wall: bool) -> u32 {
+  var fit = 0u;
+  if (min(sx, min(sy, sz)) >= 1 && max(sx, max(sy, sz)) <= 62) {
+    var open = 0u;
+    var diag = 0u;
+    for (var a = 0u; a < 6u; a++) {
+      let ax = tx + fitStep(a, 0u);
+      let ay = ty + fitStep(a, 1u);
+      let az = tz + fitStep(a, 2u);
+      if (!tileSolid(ax, ay, az)) { open |= 1u << a; }
+      for (var b = (a | 1u) + 1u; b < 6u; b++) {
+        if (!tileSolid(ax + fitStep(b, 0u), ay + fitStep(b, 1u), az + fitStep(b, 2u))) { diag |= 1u << brickFitDiag(a, b); }
+      }
+    }
+    let held = wall && min(sx, sz) >= ${BRICK_FIT_REACH} && max(sx, sz) <= ${63 - BRICK_FIT_REACH};
+    var outX = 0.0;
+    var outZ = 0.0;
+    if (held) {
+      for (var i = 0u; i < 8u; i++) {
+        let ox = RING_OFF[i].x;
+        let oz = RING_OFF[i].y;
+        let delta = select(0.0, 1.0, fitSolid(x - ox, y, z - oz)) - select(0.0, 1.0, fitSolid(x + ox, y, z + oz));
+        outX += RING_DIR[i].x * delta;
+        outZ += RING_DIR[i].y * delta;
+      }
+    }
+    fit = brickFitPack(outX, outZ, held, open, diag);
+  }
+  return fit;
+}
+`
+
 /** Binding declaration for reading `brickSurf` in `march-shade.ts` (group 3, binding 14). */
 export function brickSurfaceBindings(group = 3, binding = 14): string {
   return `@group(${group}) @binding(${binding}) var<storage, read> brickSurf: array<u32>;\n`
@@ -245,7 +333,11 @@ export function brickSurfaceBindings(group = 3, binding = 14): string {
  * coordinates (& 2047) eliminate all f32 precision seams at SF world coordinates (~516k, 664k).
  */
 export const BRICK_SURFACE_SHADE_WGSL = /* wgsl */ `
+// S4 (#2646): a cached cell's wall normal and worn edges are read from its second word, not asked of the tree. False is
+// the probes everywhere (scripts/frame-ledger.mjs --paired wgsl:CACHE_WALL_NORMAL=false).
+const CACHE_WALL_NORMAL: bool = true;
 ${BRICK_SURF_CODEC_WGSL}
+${BRICK_FIT_WGSL}
 
 struct BrickSample {
   valid: f32,
@@ -268,7 +360,8 @@ fn brickSurfaceConfig() -> u32 {
   return cfg;
 }
 
-fn sampleBrickPacked(worldCell: vec3i, cfg: u32) -> vec2u {
+// Where a cell's word lies in the buffer (0: not cached), and the bits of the window's fade there.
+fn brickVoxelAt(worldCell: vec3i, cfg: u32) -> vec2u {
   var res = vec2u(0u, 0u);
   if ((cfg & 1u) != 0u) {
     let shiftX = (cfg >> 1u) & 7u;
@@ -299,15 +392,33 @@ fn sampleBrickPacked(worldCell: vec3i, cfg: u32) -> vec2u {
         if (slot != 0u && slot <= poolCap && (entry >> 16u) == brickTag16(b, shiftX, shiftY, shiftZ)) {
           let lv = vec3u(worldCell & vec3i(3));
           let vIdx = lv.x | (lv.z << 2u) | (lv.y << 4u);
-          let word = brickSurf[poolOff + (slot - 1u) * 64u + vIdx];
-          if (word != 0u) {
-            res = vec2u(word, bitcast<u32>(winFade));
-          }
+          res = vec2u(poolOff + (slot - 1u) * 64u + vIdx, bitcast<u32>(winFade));
         }
       }
     }
   }
   return res;
+}
+
+// The word there and the fade, both 0 for a cell with no surface.
+fn brickPackedAt(at: vec2u) -> vec2u {
+  var res = vec2u(0u, 0u);
+  if (at.x != 0u) {
+    let word = brickSurf[at.x];
+    if (word != 0u) { res = vec2u(word, at.y); }
+  }
+  return res;
+}
+
+// The cell's second word: the fit pool is the voxel pool's length (poolCap x 64 words) further on.
+fn brickFitAt(at: vec2u, cfg: u32) -> u32 {
+  var fit = 0u;
+  if (at.x != 0u) { fit = brickSurf[at.x + (((cfg >> 10u) & 0x3ffu) << 14u)]; }
+  return fit;
+}
+
+fn sampleBrickPacked(worldCell: vec3i, cfg: u32) -> vec2u {
+  return brickPackedAt(brickVoxelAt(worldCell, cfg));
 }
 
 fn unpackBrickSample(packed: vec2u) -> BrickSample {

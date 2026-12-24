@@ -154,7 +154,8 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bi
 // Material-aware analytic sub-cell micro-bevel chamfer normal perturbation (#601, #1560).
 // Smoothly widens and fades against pixel footprint (wide) so far edges never shimmer.
 // When v2Bevel is false (?bricksurf=0), matches the baseline uniform 0.16-cell / 0.56 bevel exactly.
-fn microBevelNormal(n: vec3f, rd: vec3f, cellLocal: vec3i, level: u32, qc: vec3f, wide: f32, stuff: u32, v2Bevel: bool) -> vec3f {
+// \`fit\` is the cell's second word in the brick surface cache, which says which edges are open. With 0 the tree is asked.
+fn microBevelNormal(n: vec3f, rd: vec3f, cellLocal: vec3i, level: u32, qc: vec3f, wide: f32, stuff: u32, v2Bevel: bool, fit: u32) -> vec3f {
   let bevelFade = select(smoothstep(2.0, 6.0, wide), smoothstep(1.6, 5.5, wide), v2Bevel);
   var bn = n;
   if (bevelFade > 0.001) {
@@ -184,11 +185,20 @@ fn microBevelNormal(n: vec3f, rd: vec3f, cellLocal: vec3i, level: u32, qc: vec3f
     let dv = min(fv, 1.0 - fv);
     if (du < effW || dv < effW) {
       let nInt = vec3i(round(n));
+      let cached = USE_BRICK_SURFACE && CACHE_WALL_NORMAL && fit != 0u;
+      // The faces as the cache numbers them: +x, -x, +y, -y, +z, -z.
+      let nAxis = select(select(1u, 2u, abs(n.z) > 0.5), 0u, abs(n.x) > 0.5);
+      let nFace = 2u * nAxis + select(0u, 1u, dot(n, vec3f(1.0) - vec3f(uAxis + vAxis)) < 0.0);
+      let uFace = select(0u, 2u, nAxis == 0u) + select(1u, 0u, fu >= 0.5);
+      let vFace = select(4u, 2u, nAxis == 2u) + select(1u, 0u, fv >= 0.5);
       var tilt = vec3f(0.0);
       if (du < effW) {
         let su = select(-1, 1, fu >= 0.5);
         let dirU = uAxis * su;
-        if (!solidNear(cellLocal + dirU, level) && !solidNear(cellLocal + dirU + nInt, level)) {
+        var open = false;
+        if (cached) { open = brickFitEdge(fit, nFace, uFace); }
+        else { open = !solidNear(cellLocal + dirU, level) && !solidNear(cellLocal + dirU + nInt, level); }
+        if (open) {
           let t = 1.0 - smoothstep(0.0, effW, du);
           let s = t * t * (3.0 - 2.0 * t);
           tilt += vec3f(dirU) * (s * str);
@@ -197,7 +207,10 @@ fn microBevelNormal(n: vec3f, rd: vec3f, cellLocal: vec3i, level: u32, qc: vec3f
       if (dv < effW) {
         let sv = select(-1, 1, fv >= 0.5);
         let dirV = vAxis * sv;
-        if (!solidNear(cellLocal + dirV, level) && !solidNear(cellLocal + dirV + nInt, level)) {
+        var open = false;
+        if (cached) { open = brickFitEdge(fit, nFace, vFace); }
+        else { open = !solidNear(cellLocal + dirV, level) && !solidNear(cellLocal + dirV + nInt, level); }
+        if (open) {
           let t = 1.0 - smoothstep(0.0, effW, dv);
           let s = t * t * (3.0 - 2.0 * t);
           tilt += vec3f(dirV) * (s * str);

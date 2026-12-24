@@ -12,7 +12,9 @@ export function surfaceWgsl(world: World, canGroundTrails: boolean): string {
 // The fitted normal can differ from the face used by paint and shadows on a slope.
 struct SurfaceGeometry {
   at: vec3f, n: vec3f, face: vec3f, slope: bool,
-  faced: bool, onWall: bool, kerbFace: bool, tread: bool, lvCells: vec3i,
+  faced: bool, onWall: bool, kerbFace: bool, lvCells: vec3i,
+  // The brick surface cache: whether this cell may be in it, its settings (0 is off), its place and its second word.
+  archEligible: bool, brickCfg: u32, brickAt: vec2u, brickFit: u32,
 }
 
 struct SurfaceFlags { paged: bool, rubble: bool, translucent: bool }
@@ -47,7 +49,6 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   let faced = geo.faced;
   let onWall = geo.onWall;
   let kerbFace = geo.kerbFace;
-  let tread = geo.tread;
   let lvCells = geo.lvCells;
   let m = looks.material[stuff];
   // A moulding, a sash or a shelf cut in quarter cells: no courses, laps or planks are laid over it (#2580).
@@ -277,13 +278,12 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   // Brickmap-v2 smooth/bent normals, incremental crevice AO, micro-bevels, triplanar PBR detail, and weathering (#1560).
   // All #1560 shading additions are gated cleanly by the brick-surface enable flag (?bricksurf=0 / off.has('brickSurface')).
   // Skip ground treads, kerbs, refined roads, and sidewalk paving (0x0607) so sloped SF hill terraces never show step seams.
-  var brickSurfCfg = 0u;
-  if (USE_BRICK_SURFACE && !FAST_SHADE) { brickSurfCfg = brickSurfaceConfig(); }
-  let brickSurfOn = USE_BRICK_SURFACE && !FAST_SHADE && brickSurfCfg != 0u;
-  let archEligible = isArchKind(paintKind) && !tread && !kerbFace && !refinedRoad(v0Center.w, roadMeta);
+  let brickSurfOn = USE_BRICK_SURFACE && !FAST_SHADE && geo.brickCfg != 0u;
+  let archEligible = geo.archEligible;
   var brickPacked = vec2u(0u, 0u);
   if (USE_BRICK_SURFACE && brickSurfOn && hit.level == 0u && !bwSmooth && (g.flags & 32u) == 0u && archEligible) {
-    brickPacked = sampleBrickPacked(hit.cell, brickSurfCfg);
+    if (CACHE_WALL_NORMAL) { brickPacked = brickPackedAt(geo.brickAt); }
+    else { brickPacked = sampleBrickPacked(hit.cell, geo.brickCfg); }
     // Smooth 3x3x3 occupancy normal softens harsh 90-degree flat shading on non-onWall/fractured voxels
     // while keeping intact wall-surface planes razor-flat.
     if (brickPacked.x != 0u && !onWall && !slope && faced && ((brickPacked.x >> 14u) & 63u) < 62u) {
@@ -306,7 +306,8 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   let canBevel = stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
   let bevelMinWide = select(2.0, 1.6, brickSurfOn);
   if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && !refinedRoad(v0Center.w, roadMeta) && hit.level == 0u && canBevel && wide > bevelMinWide) {
-    n = microBevelNormal(n, rd, hit.cell - lvCells, hit.level, qc, wide, stuff, brickSurfOn);
+    // (Rock's normal is blended far enough that its bevel can look past a corner, so it keeps its probes.)
+    n = microBevelNormal(n, rd, hit.cell - lvCells, hit.level, qc, wide, stuff, brickSurfOn, select(geo.brickFit, 0u, stuff == 2u));
   }
   // A joint is a groove: its lower lip looks up and catches the light, its upper lip looks down. Tilt is (along, up).
   if (dot(wallTilt, wallTilt) > 1e-7 && !bwSmooth) {
