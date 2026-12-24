@@ -486,7 +486,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind);
       if (glassStock(hit.kind)) { mirror = 0.0; }
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
-      var wp = WetPuddle(0.0, 0.0, n);
+      var wp = WetSample(0.0, 0.0, lp.rough, 0.0, n);
       // Style C night on wet streets. Zero by day or with the style off.
       var wetNight = 0.0;
       var effRough = lp.rough;
@@ -523,15 +523,15 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         }
         if (!isWater && shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01 && hit.n.y > 0.5) {
           if (USE_LAYERED_ASPHALT && !FAST_SHADE) {
-            let rainPoint = roadRayPoint(p, packed, v1.z, ROAD_UNIT);
-            let filmWet = primaryWater.x;
-            wp = evalWetPuddle(rainPoint, n, packed, stuff, filmWet, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
+            if (canWet(stuff, 3u)) {
+              wp = surfaceWet(p, n, packed, stuff, v1.yz, across, effRough, WET_PRIMARY, primaryWater.x);
+            }
             if (wp.localWet > 0.01) {
               n = wp.rippleN;
               // The surveyed road has already absorbed its water in roadLayer.
               ${world.options.surveyedWalls ? 'if (stuff != 6u) ' : ''}{ own *= asphWetAlbedo(packed, wp.localWet, wp.puddle); }
-              wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
-              effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
+              wetNight = wp.night;
+              effRough = wp.rough;
               let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
               let grit = select(1.0, mix(asphGrit, 1.0, wp.puddle), stuff == 6u);
               mirror = max(mirror, wetMirror * grit);
