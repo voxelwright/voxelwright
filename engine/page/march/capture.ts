@@ -4,6 +4,7 @@ import type { View, PhotoCaptureOptions, BufferCaptureOptions } from './types.ts
 import { PICK, CELLS, PLAIN, SHADOWS, MIRRORS } from './config.ts'
 import { DEPTH, type Target } from '../../probe/gpu.ts'
 import { marchView, tell, wrap2048, lightsNow } from './globals.ts'
+import { TRACE_PARAMS_BYTES } from '../march-trace/common.ts'
 import { shadeCode } from '../march-shade.ts'
 import { shadeDepsFor, shadeKeyOf, shadeConstants, visKeyOf, requireVisPipeline } from './pipelines.ts'
 import { createRenderPipeline } from '../pipeline-registry.ts'
@@ -41,8 +42,8 @@ export function createPickTarget(st: MarchState) {
   const beam = texel('march-pick-beam', 'r32float', TEXTURE_BINDING)
   const vis0 = texel('march-pick-vis0', 'rgba32uint', STORAGE_BINDING | COPY_SRC)
   const vis1 = texel('march-pick-vis1', 'rgba32float', STORAGE_BINDING | COPY_SRC)
-  const params = st.device.createBuffer({ label: 'march-pick-params', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const words = new Uint32Array(16) // no beam, no jitter, no podium
+  const params = st.device.createBuffer({ label: 'march-pick-params', size: TRACE_PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const words = new Uint32Array(TRACE_PARAMS_BYTES / 4) // no beam, no jitter, no podium, no veil: a pick meets the leaf cells
   words[2] = 1; words[3] = 1 // onlyRect: the one pixel
   st.device.queue.writeBuffer(params, 0, words)
   const bind = st.device.createBindGroup({
@@ -52,6 +53,7 @@ export function createPickTarget(st: MarchState) {
       { binding: 1, resource: beam.createView() },
       { binding: 2, resource: vis0.createView() },
       { binding: 3, resource: vis1.createView() },
+      { binding: 10, resource: st.treeVeilFallbackView },
     ],
   })
   return { vis0, vis1, bind, destroy() { for (const gone of [beam, vis0, vis1, params]) gone.destroy() } }

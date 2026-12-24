@@ -106,6 +106,9 @@ export const SHOP_LIGHT_CONSTANTS = {
   depthFarFrac: 0.09,
   giAoSoften: 0.76,
   aoFloor: 0.18,
+  /** An underside keeps its measured shade, all but a sliver of light. */
+  giAoSoftenUnder: 1.0,
+  aoFloorUnder: 0.06,
   underSkyScale: 0.55,
   canvasTransSide: 0.35,
   canvasTransUnder: 0.16,
@@ -151,8 +154,10 @@ export function shopIndirectFill(input: ShopIndirectFillInput): [number, number,
   const underW = smoothstepCpu(-0.1, -0.5, input.ny)
   const aoRaw = Number.isFinite(input.ao) ? Math.max(0, Math.min(1, input.ao)) : 1
   const giMix = Number.isFinite(input.giMix) ? Math.max(0, Math.min(1, input.giMix)) : 0
-  const aoSoft = aoRaw + ((1 - (1 - aoRaw) * SHOP_LIGHT_CONSTANTS.giAoSoften) - aoRaw) * giMix
-  const aoEff = Math.max(aoSoft, SHOP_LIGHT_CONSTANTS.aoFloor)
+  const { giAoSoften, giAoSoftenUnder, aoFloor, aoFloorUnder } = SHOP_LIGHT_CONSTANTS
+  const soften = giAoSoften + (giAoSoftenUnder - giAoSoften) * underW
+  const aoSoft = aoRaw + ((1 - (1 - aoRaw) * soften) - aoRaw) * giMix
+  const aoEff = Math.max(aoSoft, aoFloor + (aoFloorUnder - aoFloor) * underW)
   const underSkyScale = 1 + (SHOP_LIGHT_CONSTANTS.underSkyScale - 1) * underW
   const transScale = SHOP_LIGHT_CONSTANTS.canvasTransSide + (SHOP_LIGHT_CONSTANTS.canvasTransUnder - SHOP_LIGHT_CONSTANTS.canvasTransSide) * underW
   const opp = input.oppFill ?? [0, 0, 0]
@@ -326,8 +331,10 @@ fn shopIndirectFill(
 ) -> vec3f {
   let underW = smoothstep(-0.1, -0.5, ny);
   let aoClamped = clamp(ao, 0.0, 1.0);
-  // Soften GTAO slightly when combined with 80 cm voxel GI to match march-shade without double-darkening creases.
-  let aoEff = max(mix(aoClamped, mix(1.0, aoClamped, 0.76), giMix), 0.18);
+  // Soften GTAO slightly when combined with 80 cm voxel GI to match march-shade without double-darkening creases. Under an
+  // awning that lift showed as a pale lining, so an underside keeps the whole of its shade (#2648).
+  let soften = mix(0.76, 1.0, underW);
+  let aoEff = max(mix(aoClamped, mix(1.0, aoClamped, soften), giMix), mix(0.18, 0.06, underW));
   let underSkyScale = mix(1.0, 0.55, underW);
   var fill = max(baseFill, vec3f(0.0)) * (underSkyScale * aoEff);
   // Thin canvas transmits modest diffused light from its reverse side (tighter under overhangs so undersides stay grounded).
@@ -406,7 +413,12 @@ fn streetColour(in: Out, sun: vec3f) -> vec3f {
   }
   let giBounce = ${STYLE_C ? 'dayBounce(sceneLight.giIrr)' : 'sceneLight.giIrr'};
   let fill = shopIndirectFill(baseFill, oppFill, in.lamp, nightT2(), n.y, isCanvas, sceneLight.ao, sceneLight.giMix, giBounce);
-  var col = surfaceAir(signFinish(in, sun, fill), hazeColour(rd), rd, dist, uv);
+  ${STYLE_C ? `// Rain wets what stands in the open: the eye's own roof keeps it off (g.weather.w).
+  shopRain = clamp(g.weather.x, 0.0, 1.0) * (1.0 - g.weather.w);
+  shopFilm = vec3f(0.0, 1.0, 0.04);
+  let lit = signFinish(in, sun, fill);
+  let own = lit + shopSheen(fill, ndv, shopFilm);` : 'let own = signFinish(in, sun, fill);'}
+  var col = surfaceAir(own, hazeColour(rd), rd, dist, uv);
   // The march zeros this density when the later froxel pass owns the fog.
   if (g.fog.x > 0.0) { col = inFog(col, rd, dist); }
   return col;

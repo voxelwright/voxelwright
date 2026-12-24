@@ -350,6 +350,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   var lights = shadows;
   roomLit = 1.0;
   skyLit = 1.0;
+  rainReach = 1.0 - g.weather.w;
 
   var probeAlbedoOut = vec3f(0.0);
   var probeVoidOut = 0.0;
@@ -452,6 +453,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       lights = shadows * 2u;
       roomLit = 0.0;
       skyLit = mix(INDOORS, 1.0, g.weather.w);
+      rainReach = g.weather.w;
       ${STYLE_C && SHOP_WINDOWS ? 'if (displayPane(pane1Kind)) { skyLit = 1.0; roomLit = 1.0; }' : ''}
     } else {
       shadeBehind = false;
@@ -483,7 +485,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var mirror = m.mirror;
       var ask = false;
       var lamp = 0.0;
-      let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind);
+      // (Polished leaves are cloth, and cloth is matte: no mirror, #2648.)
+      let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind) && stuff != 13u;
       if (glassStock(hit.kind)) { mirror = 0.0; }
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
       var wp = WetSample(0.0, 0.0, lp.rough, 0.0, n, 0.0, 0.0, 0.0, 0.0);

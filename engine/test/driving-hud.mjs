@@ -26,7 +26,7 @@ const check = (what, fn) => {
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
 
 // ── A stand-in DOM that counts what a frame writes ──
-const counts = { childList: 0, transform: 0, offset: 0, cls: 0 }
+const counts = { childList: 0, transform: 0, offset: 0, cls: 0, revs: 0 }
 class Text {
   constructor(data) { this.data = String(data) }
   get textContent() { return this.data }
@@ -34,7 +34,8 @@ class Text {
 class El {
   constructor(tag, attrs = {}) {
     this.tagName = tag.toUpperCase(); this.childNodes = []; this.cls = attrs.class ?? ''; this.hidden = 'hidden' in attrs
-    this.attrs = new Map(Object.entries(attrs)); this.dataset = {}
+    this.attrs = new Map(Object.entries(attrs))
+    this.dataset = new Proxy({}, { set: (o, k, v) => { if (k === 'rev') counts.revs++; o[k] = String(v); return true } })
     const kept = {}
     this.style = new Proxy(kept, { set: (o, k, v) => { if (k === 'transform') counts.transform++; if (k === 'strokeDashoffset') counts.offset++; o[k] = v; return true } })
     const el = this
@@ -176,10 +177,11 @@ check('a steady frame writes nothing, and no frame changes a child list', () => 
 })
 check('a small change in revs rewrites only the touch bars that change, not all twelve (review of #1387)', () => {
   update(60, 3, 0.5, false)
-  const before = counts.cls
+  const before = { ...counts }
   update(60, 3, 0.53, false)
-  const wrote = counts.cls - before
-  assert.ok(wrote >= 1 && wrote <= 2, `${wrote} class writes for one more bar lit`)
+  const wrote = counts.revs - before.revs
+  assert.ok(wrote >= 1 && wrote <= 2, `${wrote} writes for one more bar lit`)
+  assert.equal(counts.cls, before.cls, 'and no class: html:has() rules ask for classes, and the whole HUD is restyled (#2590)')
 })
 check('with reduced motion the needle is where the revs are at once (the spring is section 7)', () => {
   update(50, 2, 0.37, false)

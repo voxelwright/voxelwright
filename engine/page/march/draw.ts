@@ -475,6 +475,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       podiumVoidCutoff = rOut * Math.max(vfEnd, vfStart + 0.01) + stageOff + 16
     }
     st.traceParamsF32[12] = jx; st.traceParamsF32[13] = jy; st.traceParamsF32[14] = podiumVoidCutoff; st.traceParamsF32[15] = 0
+    // The veil's words stay 0 here, so a view passes no leaves unless `setTreeVeil` says, before its submit, that the
+    // meshes are drawn over it. A portal, a capture or a probe draws none.
     st.device.queue.writeBuffer(st.traceParams, 0, st.traceParamsRaw)
 
     const frozen = st.self.ablate

@@ -1,5 +1,6 @@
 // Unified Lagarde physically-based porosity wetness module (#2648, Slice 3).
-// Standalone WGSL + strict erasable TypeScript CPU mirror. No callers wired yet (callers plug in during Slice 4).
+// Standalone WGSL + strict erasable TypeScript CPU mirror. The march's roads and walls, the traced
+// reflections, the cars' reflections and the shopfront meshes all call it.
 // Edit engine/shader/surface/wetness.vxshader and keep SURFACE_WETNESS_WGSL synchronized (verified by engine/test/wetness.mjs).
 
 export type Vec3Tuple = readonly [number, number, number]

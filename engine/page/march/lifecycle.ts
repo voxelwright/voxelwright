@@ -4,12 +4,14 @@ import { SUN_COMPUTE_ON, BEAM_ON } from './config.ts'
 import { lightsNow } from './globals.ts'
 import { buildModules, defaultSplitRefl, shading, makeBeamPipeline, makeVisPodiumPipeline, makeVisPipeline, makeReflClassifyPipeline, makeReflTracePipeline, makeReflDenoisePipeline, makeEnvProbePipeline, visKeyOf, warmSparseVis, installShadePair, warmActiveShadeVariants, warmNightClusterFallback, ensureBeam, ensureHalfGbuf, ensureVoxelizer, ensureReflPipelines, ensureReflNightPipelines, warmVis, envProbeOpts, adoptPendingEnvProbe, warmShade, preferClusteredLights, expectLocalOcc } from './pipelines.ts'
 import { sunning, makeSunUpdater, makeSunBind0 } from './sun-tiles.ts'
-import { makeBeamBind0, makeVisBind0, makeShadeBind0, makeReflWorldBind0, ensureRunoff, ensureGtaoSize, makeReflSkyBind2, invalidateVisBind0, invalidateShadeBind3, rebuildShadeBind1 } from './resources.ts'
+import { makeBeamBind0, makeVisBind0, makeShadeBind0, makeReflWorldBind0, ensureRunoff, ensureGtaoSize, makeReflSkyBind2, bindTreeVeil, invalidateVisBind0, invalidateShadeBind3, rebuildShadeBind1 } from './resources.ts'
 import { type EnvProbeSize, isEnvProbeSize, createEnvProbe, ENV_PROBE_LIFT_CELLS } from '../env-probe.ts'
 import { paceRan, PACE_GPU_ENV_PROBE, mark, ENV_PROBE_WARMUP, PACE_GPU_FROXEL } from '../pace-probe.ts'
 import type { MarcherExternalPasses } from './types.ts'
 import type { FroxelFogUpdateParams, FroxelOrographicParams, FroxelSunMapParams } from '../froxel-fog.ts'
 import { SUN_SIDE, SUN_TILE, SUN_AROUND } from '../sun.ts'
+import { TRACE_PARAMS_VEIL_AT } from '../march-trace/common.ts'
+import type { TreeVeil } from '../tree-veil.ts'
 
 export async function reshade(st: MarchState, change: (wgsl: string) => string, changeTrace?: ((wgsl: string) => string)) {
   const began = performance.now()
@@ -190,7 +192,7 @@ export function destroyMarcher(st: MarchState) {
     st.vis0CoarseTex, st.vis1CoarseTex, st.halfDepthTex, st.halfDepthFloatTex, st.halfVelTex, st.halfMatTex, st.halfAlbedoTex,
     st.reflHalfGeomFallbackTex, st.reflHalfVelFallbackTex, st.reflHalfMatFallbackTex, st.reflHalfDepthFallbackTex,
     st.screenTexture, st.clusterFallbackGoboTex, st.dynShadowFallbackTex, st.skyViewFallbackTex,
-    st.skyAerialFallbackTex, st.wireShadowFallbackTex, st.volCloudsFallbackTex, st.groundTrailFallbackTex, st.windFallbackTex,
+    st.skyAerialFallbackTex, st.wireShadowFallbackTex, st.volCloudsFallbackTex, st.groundTrailFallbackTex, st.windFallbackTex, st.treeVeilFallbackTex,
     st.pointTexture, st.pointDepthTex, st.photoScratchTex, st.photoScratchDepth,
     ...(st.reflHistTex ?? []), ...(st.reflMetaTex ?? []),
   ])) {
@@ -207,6 +209,17 @@ export function destroyMarcher(st: MarchState) {
   ]) {
     if (buf) safe(() => buf.destroy())
   }
+}
+
+/** `Marcher.setTreeVeil`. `drawMarch` tells every view that there is no veil; this tells the frame just recorded otherwise. */
+export function setTreeVeil(st: MarchState, veil: TreeVeil | null): boolean {
+  if (st.marchDestroyed) return false
+  const bound = bindTreeVeil(st, veil?.view ?? null)
+  if (!veil || !st.hasCompute) return false
+  veil.followEdits(st.world)
+  veil.upload(st.device.queue)
+  if (bound) st.device.queue.writeBuffer(st.traceParams, TRACE_PARAMS_VEIL_AT, veil.uniformWords(st.fineScale))
+  return bound
 }
 
 export async function setEnvProbeSize(st: MarchState, size: EnvProbeSize) {
