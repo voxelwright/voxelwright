@@ -321,6 +321,10 @@ export class VehicleTable {
   roll: Float32Array
   v: Float32Array
   cosH: Float32Array
+  /** The heading that `faceX` and `faceZ` are the cosine and sine of (`face`). */
+  turnedTo: Float64Array
+  faceX: Float64Array
+  faceZ: Float64Array
   sinH: Float32Array
   halfL: Float32Array
   halfW: Float32Array
@@ -352,6 +356,9 @@ export class VehicleTable {
     this.roll = new Float32Array(cap)
     this.v = new Float32Array(cap)
     this.cosH = new Float32Array(cap)
+    this.turnedTo = new Float64Array(cap).fill(NaN)
+    this.faceX = new Float64Array(cap)
+    this.faceZ = new Float64Array(cap)
     this.sinH = new Float32Array(cap)
     this.halfL = new Float32Array(cap)
     this.halfW = new Float32Array(cap)
@@ -433,6 +440,13 @@ export class VehicleTable {
       rot: [0, 0, 0, 1],
       lamps: [0, 0, 0, 1],
       meshDrawn: false,
+      // Every field a car may get later, so that all cars are laid out alike: each kind picks them up in an order of its own, and
+      // the street's loops then read every one of them by a lookup.
+      road: undefined, prev: undefined, next: undefined, lane: undefined, s: undefined, hold: undefined, stuck: undefined, holdStall: undefined, gridS: undefined, overlapTime: undefined, fromLane: undefined, passed: undefined, waitsOn: undefined, stood: undefined, standoff: undefined, parting: undefined, after: undefined, exit: undefined, plan: undefined, backing: undefined, givesWay: undefined,
+      stopped: undefined, held: undefined, slot: undefined, slotKey: undefined, square: undefined, shaken: undefined, seenAt: undefined, raceRest: undefined, raceAside: undefined, hitAt: undefined, going: undefined, honked: undefined, honkedBack: undefined, wait: undefined, waitReason: undefined, sweptCar: undefined, route: undefined, dome: undefined, domeMode: undefined, lidarAngle: undefined,
+      rtCool: undefined, rtNode: undefined, rtRoadKey: undefined, annoyedAt: undefined, beamFlash: undefined, profile: undefined, laneShift: undefined, laneShiftVel: undefined, overtakeShift: undefined, overtakeShiftVel: undefined, overtake: undefined, overtakeFailedAt: undefined, sirenYieldShift: undefined,
+      sirenYieldVel: undefined, latVel: undefined, steerYaw: undefined, steerYawVel: undefined, bendRate: undefined, emergency: undefined, racer: undefined, racerLine: undefined, blockedAheadTime: undefined, pedBlockedTime: undefined, laneChangeCoolAt: undefined, dmgAt: undefined, dmgX: undefined, dmgZ: undefined, settledAt: undefined,
+      macro: undefined, doorFL: undefined, doorFR: undefined, doorRL: undefined, doorRR: undefined, passDistance: undefined, routeKey: undefined, track: undefined, trip: undefined, drawnAs: undefined,
     }
     this.records[slot] = car
     this.idToSlot.set(init.id, slot)
@@ -508,6 +522,20 @@ export class VehicleTable {
   hasFlag(car: Car, bit: number): boolean {
     const slot = this.slotOfHandle(car.handle)
     return slot >= 0 && (this.flags[slot] & bit) !== 0
+  }
+
+  /**
+   * Which way `car` looks (`faceX`, `faceZ` at the slot this returns): the cosine and sine of its own heading, to the last bit, worked
+   * out only when that has changed. Most cars in a street stand, and each is asked several times a step.
+   */
+  face(car: Car): number {
+    const slot = car.slotIdx
+    if (this.turnedTo[slot] !== car.heading) {
+      this.turnedTo[slot] = car.heading
+      this.faceX[slot] = Math.cos(car.heading)
+      this.faceZ[slot] = Math.sin(car.heading)
+    }
+    return slot
   }
 
   /** Syncs a `Car`'s pose, velocity, and dynamic flags into its SoA slot for spatial indexing. */
@@ -612,6 +640,9 @@ export class VehicleTable {
     this.roll = growF32(this.roll)
     this.v = growF32(this.v)
     this.cosH = growF32(this.cosH)
+    this.turnedTo = growF64(this.turnedTo)
+    this.faceX = growF64(this.faceX)
+    this.faceZ = growF64(this.faceZ)
     this.sinH = growF32(this.sinH)
     this.halfL = growF32(this.halfL)
     this.halfW = growF32(this.halfW)
