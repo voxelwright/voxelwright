@@ -667,9 +667,12 @@ export function person(o: {
   }
   /** What a run meets, to go round it: what is no cell of the world, and cells that no leg steps over. */
   const stepRound = createStepRound((x, z, dx, dz, up) => {
-    const foot = at![1] - com[1] - LEG + up, push = footPushOut?.(x, foot, z, 3.5, pushed)
+    const foot = at![1] - com[1] - LEG + up
+    // (A car is climbed over or got into: they are led round it only once it has stopped them. One that lives, struck or shot at or
+    // left standing, stops them in the core and puts nobody aside here: it is known by its outline.)
+    if (decks.some && decks.stops(x, foot, z, dx, dz)) return NaN
     // (Only what is before them: a thing beside them they run along.)
-    // (And a car is climbed over or got into: they are led round it only once it has stopped them.)
+    const push = footPushOut?.(x, foot, z, 3.5, pushed)
     if (push && push[0] * dx + push[2] * dz < -0.3) return decks.at(x + dx * 3, foot + 3, z + dz * 3) ? NaN : Infinity
     for (let across = -SIDE; across <= SIDE; across++) for (const high of ROUND_HIGH) if (stands(x - dz * across, foot + high, z + dx * across)) return Infinity
     for (let step = STRIDE; step >= -STRIDE; step--) if (stands(x, foot + step - 0.5, z)) return up + step

@@ -31,8 +31,9 @@ const boxes = (all) => (x, _y, z, radius, out) => {
   out[0] = px - x; out[1] = 0; out[2] = pz - z
   return out
 }
-/** Runs along +x for `seconds`. `things` stand in the way, from where they set out; `wall`: cells too, `[x0, x1, z0, z1, high]`. */
-export function runs({ things = [], cars = [], wall = [], seconds = 4, keys = ['KeyW'], dt = 1 / 60 }) {
+/** Runs along +x for `seconds`. `things` stand in the way, from where they set out; `wall`: cells too, `[x0, x1, z0, z1, high]`.
+ * `lives`: cars the core has as well, which put nobody aside here: struck, shot at or left standing. */
+export function runs({ things = [], cars = [], lives = [], wall = [], seconds = 4, keys = ['KeyW'], dt = 1 / 60 }) {
   const { core } = createLab(module, [...FLAT_STRIP, ...wall.map(([x0, x1, z0, z1, high = 30]) => [1000 + x0, 1000 + x1, PAD_Y, PAD_Y + high, Z + z0, Z + z1, 7])]), low = [1000, PAD_Y + 2, 4000], asks = []
   core.living_figure(...low, ...BODY)
   const id = core.living_last(), motor = numbers(ON_FOOT)
@@ -42,8 +43,8 @@ export function runs({ things = [], cars = [], wall = [], seconds = 4, keys = ['
   let going = false
   const me = person({ send: (a) => asks.push(a), wake() {}, own: true, kind: (x, y, z) => core.world_kind(x, y, z), input: { held: (k) => going && keys.includes(k), turn: () => [0, 0], stick: [0, 0], push: () => () => {} }, hud: { panel: stub, cue: () => ({ remove() {} }), card() {}, notice() {} }, pose, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
   me.footPushOut = boxes([...things, ...cars].map(([x, z, hw, hd]) => [1001 + x, Z + z, hw, hd]))
-  const rows = cars.map(([, , hw, hd]) => Float32Array.from({ length: 14 * 4 }, (_, i) => [-hw, hw, -hd, hd][i % 4]))
-  me.decks = (_x, _z, _reach, out) => { cars.forEach(([x, z], i) => { out[i] = { of: cars[i], at: [1001 + x, PAD_Y, Z + z], rot: [0, 0, 0, 1], vel: [0, 0, 0], turning: 0, rows: rows[i], lives: false } }); return cars.length }
+  const all = [...cars, ...lives], rows = all.map(([, , hw, hd]) => Float32Array.from({ length: 14 * 4 }, (_, i) => [-hw, hw, -hd, hd][i % 4]))
+  me.decks = (_x, _z, _reach, out) => { all.forEach(([x, z], i) => { out[i] = { of: all[i], at: [1001 + x, PAD_Y, Z + z], rot: [0, 0, 0, 1], vel: [0, 0, 0], turning: 0, rows: rows[i], lives: i >= cars.length } }); return all.length }
   me.walk(true)
   const made = createToldScratch().told
   made.figures.push({ id, com: BODY.map((v) => v / 2) })
@@ -54,6 +55,7 @@ export function runs({ things = [], cars = [], wall = [], seconds = 4, keys = ['
     me.frame(dt)
     for (const a of asks.splice(0)) {
       if (a.kick) core.living_kick(id, ...a.kick.speed)
+      if (a.cars) { if (a.cars.length) new Float32Array(core.memory.buffer, core.edits_room(a.cars.length), a.cars.length).set(a.cars); core.bodies_drawn_cars(a.cars.length) }
       if (a.walk) core.living_walk(id, a.walk.heading, a.walk.go, a.walk.side, a.walk.rise, a.walk.jump ? 1 : 0)
     }
     const said = read(words(core.bodies_words(), core.bodies_advance(dt))), drawn = core.bodies_draw_moves()
@@ -84,6 +86,11 @@ for (const [name, o, far] of [['a wall', { wall: [[60, 63, -60, 60]] }, 60], ['t
 for (const [name, z] of [['the front of a car', 0], ['the front of a car, off its middle', 5]]) for (const keys of [JOG, SPRINT]) for (const dt of [1 / 60, 1 / 20]) {
   const car = [82, z, 22, 9], p = runs({ cars: [car], keys, dt, seconds: 5 }), late = when(p, 112) - 112 / 80 * free.get(keys), deep = inside(p, car)
   check(late < 1.2 && deep < 0.5, `${name}, at a ${keys === JOG ? 'jog' : 'sprint'}, ${Math.round(1 / dt)} fps: held, then past it ${late.toFixed(2)} s later than an empty road, ${deep.toFixed(1)} cells into it`)
+}
+// (One that was struck or shot at lives in the core and puts nobody aside here: they stood 12 s at the front of one.)
+for (const z of [0, 5, -9]) for (const keys of [JOG, SPRINT]) for (const dt of [1 / 60, 1 / 20]) {
+  const car = [82, z, 22, 9], p = runs({ lives: [car], keys, dt, seconds: 5 }), late = when(p, 112) - 112 / 80 * free.get(keys), deep = inside(p, car)
+  check(late < 1.2 && deep < 0.5, `the front of a car that lives, ${Math.abs(z)} cells off its middle, at a ${keys === JOG ? 'jog' : 'sprint'}, ${Math.round(1 / dt)} fps: held, then past it ${late.toFixed(2)} s later than an empty road, ${deep.toFixed(1)} cells into it`)
 }
 {
   const p = runs({ cars: [[70, 0, 9, 24]], keys: SPRINT }), x = Math.max(...p.map((q) => q.x)), aside = Math.max(...p.map((q) => Math.abs(q.z)))

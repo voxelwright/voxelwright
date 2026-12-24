@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { ASPHALT, ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL, asphaltCrackFade, asphaltCrackMask, asphaltLookWgsl, asphaltLum, asphaltStyleScale, asphaltWetGain, asphaltWetNight, asphaltWetWgsl } from '../page/asphalt-look.ts'
 import { palette } from '../page/palette.ts'
+import { surfaceWgsl } from '../page/march-shade/surface.ts'
 import { readVisualStyle } from '../page/style.ts'
 import { readSource } from './lib/page-source.mjs'
 
@@ -437,6 +438,22 @@ test('shade, reflection classification and tracing share one wet surface and GGX
   assert.match(shade, /seen = asphWetSeen\(seen, /, 'the composite shapes what the wet road mirrors')
 })
 
+test('the primary road samples rain before marks and keeps stone glints without trails', () => {
+  for (const surveyedWalls of [false, true]) for (const trails of [false, true]) {
+    const src = strip(surfaceWgsl({ options: { surveyedWalls } }, trails))
+    const body = src.slice(src.indexOf('fn surfaceOf(')).split('\n}')[0]
+    assert.equal(body.match(/\breturn\b/g)?.length, 1, 'one exit for Metal')
+    assert.equal(body.match(/\bsurfaceWater\(/g)?.length, 1)
+    assert.equal(body.includes('finishRoad('), surveyedWalls)
+    assert.equal(body.includes('evalGroundTrail('), trails)
+    if (surveyedWalls) {
+      assert.match(body, /primaryWater = surfaceWater\([\s\S]*marked\([\s\S]*finishRoad\([\s\S]*stoneGlint = skin.glint;/)
+      assert.match(body, /var trailSparkle = stoneGlint;/)
+      if (trails) assert.match(body, /trailSparkle \+= gt.sparkle;/)
+    }
+  }
+})
+
 test('lamp visibility uses the traced origin, sampled direction and first hit on both reflection paths', () => {
   for (const [file, trace] of [['march-shade', 'shadeTrace'], ['march-trace', 'reflTrace']]) {
     const src = readSource(new URL(`../page/${file}.ts`, import.meta.url), 'utf8')
@@ -450,7 +467,7 @@ test('lamp visibility uses the traced origin, sampled direction and first hit on
 test('every world compiles: what the passes use of the road without asking for its look is in the part they all include', () => {
   // march-shade.ts takes the look only where the walls are surveyed. `asphGrit` was declared there and read by every world, so
   // the march of any other place was invalid (#2591).
-  const files = ['march-shade.ts', 'march-shade/finish.ts', 'march-shade/sun-sky.ts', 'march-shade/lit-primary.ts', 'march-trace.ts', 'march-trace/sky.ts', 'march-trace/refl.ts', 'car-reflections.ts']
+  const files = ['march-shade.ts', 'march-shade/finish.ts', 'march-shade/sun-sky.ts', 'march-shade/lit-primary.ts', 'march-shade/surface.ts', 'march-trace.ts', 'march-trace/sky.ts', 'march-trace/refl.ts', 'car-reflections.ts']
   const declared = new Set([...ASPHALT_WET_WGSL.matchAll(/(?:fn|const|var<private>) (asph\w+)/g)].map((m) => m[1]))
   assert.ok(declared.has('asphGrit') && declared.size > 6)
   for (const f of files) {
