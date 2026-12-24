@@ -371,5 +371,40 @@ class Score(unittest.TestCase):
             hv.score_photo_vs_render(self.photo, self.photo[1:], self.mask)
 
 
+class Renders(unittest.TestCase):
+    """A render of the page at a context pose against both crops of its view."""
+
+    def setUp(self):
+        # The wall stands on z = 0 and is seen aslant, so a mistake in the frame or a flip cannot cancel out.
+        self.front, self.eye = wall_front(), (1.0, 2.5, 12.0)
+        self.pose = hv.frame_front(self.eye, self.front, 640)
+        self.plane = {"origin_m": self.front["origin"], "right": self.front["right"], "width_m": 10.0,
+                      "picture_low_m": self.front["low"] - hv.FOOT, "picture_high_m": self.front["high"] + hv.HEADROOM}
+        rays = hv.pose_rays(self.pose)
+        hit = np.array(self.eye) + rays * (-self.eye[2] / rays[..., 2])[..., None]
+        self.render = bands(hit[..., 0], hit[..., 1]).astype("u1")
+        h, w = 440, 400
+        self.x, self.y = np.meshgrid((np.arange(w) + 0.5) / 40, self.plane["picture_high_m"] - (np.arange(h) + 0.5) / 40)
+        self.wall = (self.y > 0) & (self.y < 9)
+        self.crops = {"rectified": bands(self.x, self.y).astype("u1"), "rectified_mask": self.wall, "context": self.render,
+                      "context_mask": (hit[..., 0] > 0) & (hit[..., 0] < 10) & (hit[..., 1] > 0) & (hit[..., 1] < 9)}
+        self.view = {"name": "a", "pose": self.pose, "slip_px": {"rectified": 0, "context": 0}}
+
+    def test_a_render_is_unrolled_onto_the_wall_it_shows(self):
+        flat, inside = hv.unroll_render(self.render, self.pose, self.plane, self.wall.shape)
+        self.assertTrue(inside.all())
+        self.assertLess(np.abs(flat.astype(float) - bands(self.x, self.y))[self.wall].max(), 3)
+        _, less = hv.unroll_render(self.render, {**self.pose, "yaw_deg": self.pose["yaw_deg"] + 20}, self.plane, self.wall.shape)
+        self.assertTrue(0 < less.sum() < less.size)
+
+    def test_both_crops_are_scored_and_a_useless_render_is_not(self):
+        s = hv.score_view(self.view, self.plane, self.crops, self.render)
+        self.assertLess(s["rectified"]["weakness"], 0.05)
+        self.assertEqual(s["context"]["weakness"], 0.0)
+        for render, reason in ((np.zeros_like(self.render), "blank_render"), (self.render[1:], "wrong_size")):
+            s = hv.score_view(self.view, self.plane, self.crops, render)
+            self.assertEqual([(s[k]["status"], s[k]["reason"]) for k in ("rectified", "context")], [("abstained", reason)] * 2)
+
+
 if __name__ == "__main__":
     unittest.main()
