@@ -96,7 +96,7 @@ export function createPoseStaging(state: RuntimeState, damage: RigDamage, effect
       }
       const carDriver = driver && (driver.carKey === undefined || driver.carKey === car.key) ? driver : undefined
       const paintOverride = paintOf ? paintOf(car) : undefined
-      const damageScalars = populateRigDamage(slot, car, detachedWheelsMask, paintOverride, !processedEventsThisFrame.has(car.key))
+      const damageScalars = populateRigDamage(slot, car, detachedWheelsMask, paintOverride, true)
       fillSculptedRig(
         slot.cpu,
         o,

@@ -51,7 +51,7 @@ function car(manifest, key) {
       const got = sampleCrashGrid(showCrashGrid(s, buildCrashField(s, false)), where.map((v, a) => v * rest.size[a]))
       return Math.hypot(got[0], got[1], got[2]) / rest.per * 10
     },
-    lid: (side) => [-half * 0.96, 0.8, side * 0.6], bonnet: [half * 0.92, 0.7, 0], rearCorner: (side) => [-half * 0.98, 0.35, side * 0.8], half,
+    lid: (side) => [-half * 0.96, 0.8, side * 0.6], bonnet: [half * 0.92, 0.7, 0], rearCorner: (side) => [-half * 0.98, 0.35, side * 0.8], doorEdge: (side) => [-half * 0.1, 0.6, side * 0.85], half,
   }
 }
 const NOSE = [1, 0.4, 0.5], TAIL = [0, 0.4, 0.5], IN_FRONT = [-1, 0, 0], IN_REAR = [1, 0, 0]
@@ -86,10 +86,26 @@ for (const [i, manifest] of [VALOR_DUELIST_MANIFEST, KENSHO_PIOUS_MANIFEST].entr
     c.hit(TAIL, IN_REAR, 12)
     assert.ok(Math.hypot(...c.moved(LID, c.lid(1))) < 1 && Math.hypot(...c.moved(REAR, c.rearCorner(1))) < 1, `${name}: a 12 km/h touch hangs nothing off`)
   }
-  {
-    const c = car(manifest, 40 + i)
-    c.hit([0.5, 0.4, 1], [0, 0, -1], 55)
+  for (const [struck, other, z, way] of [[SCULPTED_BONE.DOOR_FR, SCULPTED_BONE.DOOR_FL, 1, -1], [SCULPTED_BONE.DOOR_FL, SCULPTED_BONE.DOOR_FR, 0, 1]]) {
+    const c = car(manifest, 40 + i * 2 + z), which = z ? 'right' : 'left', out = (bone, side) => c.moved(bone, c.doorEdge(side))[2] * side
+    c.hit([0.5, 0.4, z], [0, 0, way], 55)
+    const side = z ? 1 : -1, open = out(struck, side), still = Math.hypot(...c.moved(other, c.doorEdge(-side)))
+    assert.ok(open >= 1.5 && open <= 40, `${name}: struck on the ${which} door at 55 km/h, its free edge stands 1.5 to 40 cm out: ${open.toFixed(1)}`)
+    assert.ok(still < 0.01, `${name}: the door on the other side has not moved: ${still.toFixed(2)} cm`)
     assert.ok(Math.hypot(...c.moved(LID, c.lid(1))) < 1 && Math.hypot(...c.moved(HOOD, c.bonnet)) < 1, `${name}: a blow on the door leaves the lids alone`)
+  }
+  {
+    // Two players may be told of the same blows in another order, and must see the same car.
+    const NOSE_FIRST = [[NOSE, IN_FRONT, 75], [TAIL, IN_REAR, 45]], THREE = [[NOSE, IN_FRONT, 80], [TAIL, IN_REAR, 30], [TAIL, IN_REAR, 25]]
+    for (const blows of [NOSE_FIRST, THREE]) {
+      const [told, backwards] = [blows, [...blows].reverse()].map((list) => {
+        const c = car(manifest, 60 + i)
+        for (const b of list) c.hit(...b)
+        return [c.moved(HOOD, c.bonnet), c.moved(LID, c.lid(1)), c.moved(REAR, c.rearCorner(1))].flat()
+      })
+      const off = Math.max(...told.map((v, a) => Math.abs(v - backwards[a])))
+      assert.ok(off < 0.1, `${name}: the same blows backwards leave every panel within a millimetre of the same place: ${off.toFixed(2)} cm`)
+    }
   }
   ok(`${name}: a crash shows from behind, on the side it struck, more each time, and is gone after a repair`)
 }

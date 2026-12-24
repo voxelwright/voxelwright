@@ -141,24 +141,27 @@ export function createRigDamage(frame: RuntimeState['frame']) {
     return computeSculptedHiddenMaskInto(hiddenMaskInputScratch, tierKind, hiddenMaskOutScratch)
   }
 
+  /**
+   * What `fillSculptedRig` needs to pose this car's damage. A car is posed more than once a frame (both tiers of a level
+   * change, and its shadow), and every one of them reads the car's own springs: the first to ask steps them, the rest get
+   * the angle it left (`stepDampedPanelSpring`), so a bonnet never stands at two angles in one picture (#2590).
+   * `keep` starts springs for a car that has none; the shadow of a car nobody draws does not, for nothing would end them.
+   */
   function populateRigDamage(
-    slot: SculptedModelSlot,
+    slot: Pick<SculptedModelSlot, 'panelSprings'>,
     car: HuskCarPose,
     detachedWheelsMask: number,
     paintOverride: HuskPaintOverride | null | undefined,
-    updateSprings: boolean,
+    keep: boolean,
   ): SculptedDamageScalars {
-    let springState: PanelSpringState | null = null
     const panelHealth = panelHealthForCar(car)
-    if (updateSprings && hasActivePanelDamage(panelHealth, car.detachedPanels)) {
-      springState = slot.panelSprings.get(car.key) ?? null
-      if (!springState) {
-        springState = createPanelSpringState()
-        slot.panelSprings.set(car.key, springState)
-      }
-    } else if (updateSprings) {
-      const existing = slot.panelSprings.get(car.key)
-      if (existing) resetPanelSpringState(existing)
+    let springState: PanelSpringState | null = slot.panelSprings.get(car.key) ?? null
+    if (!hasActivePanelDamage(panelHealth, car.detachedPanels)) {
+      if (springState) resetPanelSpringState(springState)
+      springState = null
+    } else if (!springState && keep) {
+      springState = createPanelSpringState()
+      slot.panelSprings.set(car.key, springState)
     }
     rigKinScratch.dtSec = frame.dtSec
     rigKinScratch.simTimeSec = frame.simTimeSec

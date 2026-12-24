@@ -461,6 +461,7 @@ let checks = [
   ['vehicle-damage-bridge-gpu', 'node', ['test/vehicle-damage-bridge.mjs', '--gpu'], true, here],
   ['vehicle-damage-panels', 'node', ['test/vehicle-damage-panels.mjs'], false, here],
   ['crash-visible', 'node', ['test/crash-visible.mjs'], false, here],
+  ['crumple-winding', 'node', ['test/crumple-winding.mjs'], false, here],
   ['vehicle-damage-wheels', 'node', ['test/vehicle-damage-wheels.mjs'], false, here, { noCore: true }],
   ['vehicle-damage-understructure', 'node', ['test/vehicle-damage-understructure.mjs'], false, here],
   ['vehicle-damage-crumple', 'node', ['test/vehicle-damage-crumple.mjs'], false, here, { noCore: true }],

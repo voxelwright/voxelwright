@@ -233,6 +233,7 @@ export function createLivingSkin(ls: LivingShared) {
       frontCollisionCrack: src.frontCollisionCrack,
       cornerDamage: new Float32Array(src.cornerDamage),
       ...(src.panelLoose ? { panelLoose: new Float32Array(src.panelLoose) } : {}),
+      ...(src.panelWear ? { panelWear: new Float64Array(src.panelWear) } : {}),
       scuff: src.scuff,
       cabin: new Float64Array([
         src.cabin[0] - tx, src.cabin[1] - ty, src.cabin[2] - tz,

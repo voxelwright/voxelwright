@@ -56,6 +56,8 @@ export const VEHICLE_DAMAGE_SPEC = Object.freeze({
   facetKeep: 0.42,
   facetDentTop: 0.30,
   facetDentSide: 0.22,
+  facetLevelCells: 4.0,
+  facetDentLevelCells: 3.0,
   scrapeMovedFromCells: 1.2,
   scrapeMovedFullCells: 5.0,
   lampCrackFrom: 0.30,
@@ -138,33 +140,33 @@ fn vehicleDamageWithPanelFold(
   return disp;
 }
 
-// Flat plates meeting in sharp folds, 0..1 over a sheet's two axes (fine cells): three triangle waves about 32, 25 and
-// 16 cm long at angles that never line up, each bent a little by the one before. A smooth push alone reads as rubber;
-// steel gives way in plates (#2590). A function of place alone, so the skin of two parts that touch folds as one.
+// Flat plates meeting in sharp folds, 0..1 over a sheet's two axes (fine cells): two triangle waves whose folds lie about
+// 32 and 25 cm apart at angles that never line up, the second bent a little by the first. A smooth push alone reads as
+// rubber; steel gives way in plates (#2590). A function of place alone, so the skin of two parts that touch folds as one.
 fn vehicleDamagePlates(a: f32, b: f32) -> f32 {
-  let t0 = abs(fract(a * 0.071 + b * 0.031) * 2.0 - 1.0);
-  let t1 = abs(fract(b * 0.093 - a * 0.038 + 0.30 * t0) * 2.0 - 1.0);
-  let t2 = abs(fract(a * 0.128 + b * 0.083 + 0.41) * 2.0 - 1.0);
-  return t0 * 0.45 + t1 * 0.34 + t2 * 0.21;
+  let t0 = abs(fract(a * 0.0355 + b * 0.0155) * 2.0 - 1.0);
+  let t1 = abs(fract(b * 0.0465 - a * 0.019 + 0.30 * t0) * 2.0 - 1.0);
+  return t0 * 0.55 + t1 * 0.45;
 }
 
-// What the plates add to the crash grid's push. Each axis of the push only ever falls short of the grid's (never past
-// it, so the skin stays clear of the tyres and the cabin as the grid left it), and by plates that vary across that
-// axis alone, so they squeeze nothing further along it and no triangle turns inside out. A push along or across the car
-// also dents its level tops down and its flanks in, by a share of itself.
+// What the plates add to the crash grid's push. They hold the skin back along the push itself, by plates that vary
+// across it, so the sheet shears and never overtakes itself; it never goes past the grid, so it stays clear of the tyres
+// and the cabin as the grid left it. A push along or across the car also dents its level tops down and its flanks in.
+// All of it levels off with the push (at 4 and 3 fine cells): the grid squeezes skin to a third of its length, and there a
+// deeper or a narrower plate turns the mesh's long thin triangles over (engine/test/crumple-winding.mjs).
 fn vehicleDamageFacets(q: vec3f, gridVal: vec4f, extent: vec3f) -> vec3f {
   let push = abs(gridVal.xyz);
+  let went = length(gridVal.xyz);
   var add = vec3f(0.0);
-  if (push.x + push.y + push.z > 1e-4) {
-    let face = vehicleDamagePlates(q.y, q.z);
+  if (went > 1e-4) {
     let top = vehicleDamagePlates(q.x, q.z);
     let flank = vehicleDamagePlates(q.x, q.y);
+    let way = push * push / (went * went);
+    let held = 0.42 / (1.0 + went / 4.0) * (way.x * vehicleDamagePlates(q.y, q.z) + way.y * top + way.z * flank);
+    let dent = 1.0 / (1.0 + went / 3.0);
     let lateral = clamp(q.z / max(extent.z, 1e-4) * 2.0 - 1.0, -1.0, 1.0);
-    add = vec3f(
-      -gridVal.x * 0.42 * face,
-      -gridVal.y * 0.42 * top - (push.x + push.z) * 0.30 * top,
-      -gridVal.z * 0.42 * flank - push.x * 0.22 * flank * lateral,
-    );
+    add = -gridVal.xyz * held -
+      vec3f(0.0, (push.x + push.z) * 0.30 * top * dent, push.x * 0.22 * flank * lateral * dent);
   }
   return add;
 }

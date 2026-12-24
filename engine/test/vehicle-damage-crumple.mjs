@@ -29,17 +29,12 @@ import { SCULPTED_BONE, SCULPTED_PART_ID, SCULPTED_VERTEX_STRIDE } from '../page
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
 import { VEHICLE_DAMAGE_SPEC, VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'
 import { composeSculptedCarShaders } from '../page/vehicle-pbr-compose.ts'
+import { clamp, crumpled, fract, isRigid, scrape, smoothstep, withPanelFold } from './lib/crumple-mirror.mjs'
 
 const ok = (msg) => console.log(`  ok   ${msg}`)
 const RUN_GPU = process.argv.includes('--gpu')
 
-const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x))
 const mix = (a, b, t) => a + (b - a) * t
-const fract = (x) => x - Math.floor(x)
-const smoothstep = (e0, e1, x) => {
-  const t = clamp((x - e0) / (e1 - e0), 0, 1)
-  return t * t * (3 - 2 * t)
-}
 const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const cross3 = (a, b) => [
   a[1] * b[2] - a[2] * b[1],
@@ -67,67 +62,6 @@ function extractFnBody(wgsl, fnName) {
 }
 
 // ── CPU mirror of VEHICLE_DAMAGE_WGSL mathematical helpers ───────────────────
-
-function isRigid(boneIdx, partId) {
-  const wheelBone = (boneIdx >= 3 && boneIdx <= 10) || (boneIdx >= 16 && boneIdx <= 19)
-  const cabinBone = boneIdx >= 11 && boneIdx <= 15
-  const rigidPart = partId === 10 || (partId >= 24 && partId <= 35)
-  return wheelBone || cabinBone || rigidPart
-}
-
-function withPanelFold(q, gridVal, partId, boneIdx, extent) {
-  const disp = [gridVal[0], gridVal[1], gridVal[2]]
-  const isHood = partId === 3 || boneIdx === 22
-  const isFrontNose = partId === 1 || partId === 12 || boneIdx === 20 || boneIdx === 24
-  if (isHood || isFrontNose) {
-    const strain = clamp(gridVal[3], 0, 1)
-    const uLong = clamp(q[0] / Math.max(extent[0], 1e-4), 0, 1)
-    const uHeight = clamp(q[1] / Math.max(extent[1], 1e-4), 0, 1)
-    const uLat = Math.abs(q[2] / Math.max(extent[2], 1e-4) - 0.5) * 2
-    const frontalPush = clamp(-gridVal[0] / Math.max(extent[0] * 0.08, 1), 0, 1)
-    const pushGate = smoothstep(0.03, 0.25, frontalPush)
-    const frontGate = smoothstep(0.45, 0.58, uLong) * pushGate
-    const frontDrive = clamp(frontalPush * 0.70 + strain * 0.35, 0, 1) * frontGate
-    const latProfile = 1 - 0.28 * uLat * uLat
-    if (isHood && frontDrive > 1e-5) {
-      const hoodSpan = clamp((uLong - 0.56) / 0.40, 0, 1)
-      const tent = Math.sin(hoodSpan * 3.14159265)
-      const tent2 = tent * tent
-      const vFoldRidge = tent2 * (0.65 + 0.35 * tent2)
-      disp[1] += extent[1] * 0.12 * vFoldRidge * latProfile * frontDrive
-    }
-    if (isFrontNose && frontDrive > 1e-5) {
-      const noseSpan = smoothstep(0.72, 0.96, uLong)
-      disp[0] -= extent[0] * 0.018 * noseSpan * latProfile * frontDrive
-      disp[1] += extent[1] * 0.025 * (smoothstep(0.28, 0.62, uHeight) - 0.35) * noseSpan * frontDrive
-    }
-  }
-  return disp
-}
-
-const tri = (x) => Math.abs(fract(x) * 2 - 1)
-function plates(a, b) {
-  const t0 = tri(a * 0.071 + b * 0.031), t1 = tri(b * 0.093 - a * 0.038 + 0.30 * t0), t2 = tri(a * 0.128 + b * 0.083 + 0.41)
-  return t0 * 0.45 + t1 * 0.34 + t2 * 0.21
-}
-/** `vehicleDamageFacets`: what the plates add to the grid's push. */
-function facets(q, g, extent) {
-  const [x, y, z] = [Math.abs(g[0]), Math.abs(g[1]), Math.abs(g[2])]
-  if (x + y + z <= 1e-4) return [0, 0, 0]
-  const face = plates(q[1], q[2]), top = plates(q[0], q[2]), flank = plates(q[0], q[1])
-  const lateral = clamp(q[2] / Math.max(extent[2], 1e-4) * 2 - 1, -1, 1)
-  return [-g[0] * 0.42 * face, -g[1] * 0.42 * top - (x + z) * 0.30 * top, -g[2] * 0.42 * flank - x * 0.22 * flank * lateral]
-}
-/** `vehicleDamageScrape`. */
-function scrape(q, g) {
-  const fold = smoothstep(0.62, 0.86, Math.max(plates(q[1], q[2]), plates(q[0], q[2])))
-  return smoothstep(1.2, 5.0, Math.hypot(g[0], g[1], g[2])) * (0.20 + 0.45 * fold)
-}
-/** The whole displacement a vertex takes: the fold of its panel and the plates. */
-function crumpled(q, gridVal, partId, boneIdx, extent) {
-  const f = facets(q, gridVal, extent)
-  return withPanelFold(q, gridVal, partId, boneIdx, extent).map((v, a) => v + f[a])
-}
 
 function evalTangent(t, bentNormal, jac) {
   const nLen2 = dot3(bentNormal, bentNormal)
@@ -1485,7 +1419,8 @@ struct FOut {
       const went = report.tail.map((v) => (v.pos[0] - report.tailRestX) * 100), scraped = report.tail.map((v) => v.strain)
       const least = Math.min(...went), most = Math.max(...went), mean = scraped.reduce((a, b) => a + b, 0) / scraped.length
       check(most <= 15.01 && least >= 5, `GPU crushed tail stays between 5 cm in and the 15 cm it was pushed (${least.toFixed(1)} to ${most.toFixed(1)} cm)`)
-      check(most - least >= 3, `GPU crushed tail is buckled by 3 cm or more, not flat (${(most - least).toFixed(1)} cm)`)
+      // Deeper plates read stronger, and turn long thin triangles inside out (`crumple-winding.mjs`).
+      check(most - least >= 1.5, `GPU crushed tail is buckled by 1.5 cm or more, not flat (${(most - least).toFixed(1)} cm)`)
       check(mean >= 0.15, `GPU crushed tail is scraped (mean strain ${mean.toFixed(2)})`)
     }
     // M3 GPU check: non-frontal (roof/side) grid with dx == 0, strain == 0.85 MUST produce identical hood & plain-body Y (0 V-fold)!
