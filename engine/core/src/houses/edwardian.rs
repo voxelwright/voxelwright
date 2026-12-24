@@ -269,10 +269,9 @@ fn shell(b: &mut Builder, p: &Paint, plan: &Plan) {
             b.wall(if street { p.body } else { kind(CONCRETE, grey(8)) }, [0, long], [foot, top], [0, 4], ALL, 1);
             let within = b.face([4, long - 4], [foot, roof], WALL, 1.0);
             b.house.faces.push(within);
-            for pair in plan.floors.windows(2) {
-                for (from, to) in [(pair[0], pair[0] + 6), (pair[1] - SLAB - 3, pair[1] - SLAB)] {
-                    b.put(Solid::new(kind(PLASTER, WHITE), [WALL, long - WALL], [from, to], [WALL, WALL + 1]).fine().seen(NEAR));
-                }
+            // A skirting, within one cell, and no cove, as on the partitions.
+            for &y in &plan.floors[..plan.floors.len() - 1] {
+                b.put(Solid::new(kind(PLASTER, WHITE), [WALL, long - WALL], [y, y + 4], [WALL, WALL + 1]).fine().seen(NEAR));
             }
             b.put(Solid::new(p.body, [0, long], [roof, top], [4, WALL]));
         });

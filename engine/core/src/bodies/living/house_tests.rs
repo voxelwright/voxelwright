@@ -190,3 +190,41 @@ fn a_whole_building_keeps_within_what_a_sector_holds() {
         assert!(own <= most_bytes, "level {lod}: the building is {own} bytes");
     }
 }
+
+/// A wall seen from its room is flat where all its cells are whole: the page then draws it on the plane it was told for. One
+/// told in quarters for the sake of something else (a cornice outside, a cove at the ceiling) is a band of steps along it.
+#[test]
+fn a_rooms_walls_are_whole_cells_but_for_what_stands_at_them() {
+    use crate::tree::SIDE;
+    let (_street, site) = corner_shop(FRONT);
+    let (w, d) = (f32::from(site.width), f32::from(site.depth));
+    let mut s = crate::scratch::Scratch::new();
+    let mut made: std::collections::HashMap<[i32; 3], std::collections::HashSet<u32>> = Default::default();
+    let mut quarters = |c: [i32; 3]| {
+        let at = c.map(|v| v.div_euclid(SIDE as i32));
+        let told = made.entry(at).or_insert_with(|| {
+            s.start(at[0], at[1], at[2], 0);
+            s.finer = true;
+            crate::bay::make(&mut s);
+            s.fine_of.keys().copied().collect()
+        });
+        let [x, y, z] = c.map(|v| v.rem_euclid(SIDE as i32) as usize);
+        told.contains(&((x + SIDE * (z + SIDE * y)) as u32))
+    };
+    // A cell of wall behind the plaster: the wall to the neighbour, and the front, which has windows and mouldings.
+    for (what, from, to) in [("the shop", 132, 296), ("a flat", 308, 416), ("the flat over it", 428, 536)] {
+        let mut share = |side: &str, y: std::ops::Range<i32>, at: &dyn Fn(f32, f32) -> [i32; 3], long: f32| {
+            let row = |y: i32| (40..long as i32 - 40).step_by(2).map(move |a| (a as f32, y as f32 + 2.0));
+            let cells: Vec<_> = y.clone().step_by(4).flat_map(row).map(|(a, y)| at(a, y)).collect();
+            let n = cells.iter().filter(|c| quarters(**c)).count();
+            println!("{what}, {side}, {y:?}: {n} of {} in quarters", cells.len());
+            n as f32 / cells.len() as f32
+        };
+        let party = |o: f32, y: f32| Stands::at(FRONT, w - 6.5, o, y);
+        let front = |a: f32, y: f32| Stands::at(FRONT, a, 6.5, y);
+        // (Shelves, pictures and the skirting stand at a wall. Nothing does right under the ceiling.)
+        assert_eq!(share("the neighbour's wall under the ceiling", to - 32..to, &party, d), 0.0);
+        assert!(share("the neighbour's wall", from + 4..to, &party, d) < 0.05);
+        assert!(share("the front", from + 4..to, &front, w) < 0.15);
+    }
+}
