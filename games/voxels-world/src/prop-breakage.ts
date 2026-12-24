@@ -380,11 +380,12 @@ export function createPropBreakage(o: PropBreakageOptions) {
     b.piece.destroy()
   }
 
-  /** Takes out of a rooted thing the cells that a car is in, and what then hangs. A blow costs the car their share of its mass. */
-  const carve = (s: Standing, { asset, left }: Rooted, cars: readonly Car[], clock: number) => {
+  /** Takes out of a rooted thing the cells that a car is in, and what then hangs, and says whether any went. A blow costs the car their share of its mass. */
+  const carve = (s: Standing, { asset }: Rooted, cars: readonly Car[], clock: number): boolean => {
     const { born, cell } = asset, whole = born.cells
     let own = hurt.get(s.key)
     const cells = own?.cells ?? solidCells(born.faces), turn: Quat = [0, Math.sin(s.yaw / 2), 0, Math.cos(s.yaw / 2)]
+    let cut = false
     for (const car of cars) {
       if (!nears(s, car, 0)) continue
       const before = cells.size
@@ -407,8 +408,9 @@ export function createPropBreakage(o: PropBreakageOptions) {
       if (!own || clock - own.at > 0.5) o.broke?.([s.at[0], s.at[1] + 4, s.at[2]], car.speed, 'brick')
       if (!own) hurt.set(s.key, own = { x: s.at[0], z: s.at[2], cells, at: clock })
       own.at = clock
-      left(bornOf(born, cells))
+      cut = true
     }
+    return cut
   }
 
   const breakSet = (s: Standing, speed: number) => {
@@ -734,16 +736,18 @@ export function createPropBreakage(o: PropBreakageOptions) {
       if (dt <= 0 || (!cars.length && loose.every(b => b.asleep))) return
       const inReach = cars.length ? [...standing.values()].filter(s => cars.some(car => nears(s, car, car.speed * dt))) : []
       if (!inReach.length && !loose.length) return
-      const steps = Math.min(MOST_STEPS, Math.max(1, Math.ceil(dt / STEP))), h = dt / steps
+      const steps = Math.min(MOST_STEPS, Math.max(1, Math.ceil(dt / STEP))), h = dt / steps, cut = new Set<Standing>()
       for (let i = 1; i <= steps; i++) {
         for (const car of cars) carTo(car, i / steps)
         for (const set of inReach) {
-          if (set.rooted) { if (i % 2 === 0 || i === steps) carve(set, set.rooted, cars, clock); continue }
+          if (set.rooted) { if ((i % 2 === 0 || i === steps) && carve(set, set.rooted, cars, clock)) cut.add(set); continue }
           const speed = standing.has(set.key) ? strikes(set, cars) : 0
           if (speed) breakSet(set, speed)
         }
         for (const b of loose) stepLoose(b, cars, h)
       }
+      // What is left of it is built once, after all the blows of the frame: only the last of them is seen.
+      for (const { key, rooted } of cut) rooted!.left(bornOf(rooted!.asset.born, hurt.get(key)!.cells))
       for (let i = loose.length - 1; i >= 0; i--) {
         const b = loose[i]
         for (let a = 0; a < 3; a++) b.piece.pos[a] = b.pos[a]
