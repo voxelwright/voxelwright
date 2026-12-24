@@ -578,7 +578,7 @@ fn corner_door(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, head: i16) 
     // Granite under the way in, where the pavement falls away from it, and tiles from the lot's corner to inside the door.
     let (granite, light, dark) = (kind(ROCK, grey(8)), kind(CONCRETE, colour(3, 0)), kind(CONCRETE, colour(10, 6)));
     for [a, o] in [[[0, CUT], [0, 4]], [[0, 4], [0, CUT]]] {
-        b.put(Solid::new(granite, a, [ground - 12, y], o));
+        b.put(Solid::new(granite, a, [ground - 12, y], o).fine());
     }
     b.put(Solid::new(light, [2, CUT], [y - 4, y], [2, CUT]).fine().seen(0b11));
     // A dark border in the tiles.

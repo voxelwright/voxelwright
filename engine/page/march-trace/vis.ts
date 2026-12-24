@@ -553,7 +553,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && !isSealedUpperWindow(hit.kind) && hit.level <= 1u) {
         let scale = g.level[hit.level].scale;
         let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
-        ${world.options.surveyedWalls && world.options.bricks ? 'if ((hit.kind & 64u) != 0u && hit.level == 0u) { hit.n = paneFace(rd, hit.t, hit.n); }\n        ' : ''}var n1 = hit.n;
+        ${world.options.surveyedWalls && world.options.bricks ? 'if ((hit.kind & 64u) != 0u) { hit.n = paneFace(rd, hit.t, hit.n, hit.level); }\n        ' : ''}var n1 = hit.n;
         if (dot(n1, n1) < 0.5) { n1 = -rd; }
         let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
         var mir1 = sashMirror(hit.kind, rd, n1);
@@ -562,7 +562,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         if (goes) {
           let whole = (hit.kind & 64u) != 0u && hit.t * g.pixel * max(g.detail, 2.0) * 2.0 * scale >= 1.0;
           var leave = leaving(g.eye, rd, hit, whole);
-          if ((hit.kind & 64u) == 0u || whole) { leave = paneEnd(rd, hit, leave); }
+          if ((hit.kind & 64u) == 0u || whole) { leave = paneEnd(rd, hit, leave); }${world.options.surveyedWalls && world.options.bricks ? ' else { leave = paneOut(rd, leave, hit.level); }' : ''}
           pane1T = hit.t;
           pane1Kind = hit.kind;
           pane1Face = packFace(hit.n);
@@ -601,7 +601,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && seg < PANES_MOST - 1u) {
         let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
         var lv2 = leaving(g.eye, rd, hit2, whole2);
-        if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }
+        if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }${world.options.surveyedWalls && world.options.bricks ? ' else { lv2 = paneOut(rd, lv2, hit2.level); }' : ''}
         totalThick += max(lv2 - hit2.t, 0.0);
         lastLeave = lv2; tCur = lv2; lvlCur = hit2.level; wideCur = tCur * spreadCur;
         segLvl = lvlCur; cameBy = 0u; tries = 0u; seg++;

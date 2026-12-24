@@ -14,30 +14,72 @@ import { WALL_AT, WALL_SIDE, WALL_WORDS } from './wall-surface.ts'
 export const HOUSE_GRID = 12
 
 export const HOUSE_SURFACE = /* wgsl */ `
-// Whether the quarter cell \`q\` of the world holds anything.
-fn quarterHeld(q: vec3i) -> bool {
-  let c = (q >> vec3u(2u)) - g.level[0].cells;
-  let whole = kindExactAt(c, 0u);
+// Whether a quarter of a cell of level \`L\` holds anything. \`q\` counts quarters from the corner of the level's box.
+fn quarterIn(q: vec3i, L: u32) -> bool {
+  let c = q >> vec3u(2u);
+  let whole = kindExactAt(c, L);
   if (whole == 0u) { return false; }
   if ((whole & 64u) == 0u) { return true; }
-  let word = fineWord(sectorOf(c, 0u), c);
+  let word = fineWord(sectorOf(c, L), c);
   if (word == 0u) { return true; }
   let side = select(4, 8, (word >> 31u) != 0u);
   let sub = (q & vec3i(3)) * (side / 4);
   let bit = u32(sub.x + side * (sub.z + side * sub.y));
   return ((pool[leafFineBlock(word) + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
 }
+fn quarterHeld(q: vec3i) -> bool { return quarterIn(q - g.level[0].cells * 4, 0u); }
+// What it holds, 0 for air.
+fn quarterKind(q: vec3i, L: u32) -> u32 {
+  let c = q >> vec3u(2u);
+  let whole = kindExactAt(c, L);
+  if ((whole & 64u) == 0u) { return whole; }
+  let word = fineWord(sectorOf(c, L), c);
+  if (word == 0u) { return whole; }
+  let block = leafFineBlock(word);
+  let side = select(4, 8, (word >> 31u) != 0u);
+  let sub = (q & vec3i(3)) * (side / 4);
+  let bit = u32(sub.x + side * (sub.z + side * sub.y));
+  let held = pool[block + (bit >> 5u)];
+  if (((held >> (bit & 31u)) & 1u) == 0u) { return 0u; }
+  let kinds = block + (u32(side * side * side) >> 5u);
+  let one = pool[kinds];
+  if ((one & UNIFORM) != 0u) { return (one & 0xffffu) | 64u; }
+  var i = countOneBits(held & ((1u << (bit & 31u)) - 1u));
+  for (var w = 0u; w < (bit >> 5u); w++) { i += countOneBits(pool[block + w]); }
+  return ((pool[kinds + 1u + (i >> 1u)] >> (16u * (i & 1u))) & 0xffffu) | 64u;
+}
+// Where a ray is through a pane cut in quarter cells, which leaves the first of them at \`leave\`. At a slant a sheet set
+// askew is ten cells of glass one behind the other with air at its steps. As a walk each they ran out of panes to look
+// through, and the last one was drawn as a mirror: a dash of sky on the room behind.
+fn paneOut(rd: vec3f, leave: f32, L: u32) -> f32 {
+  let by = g.level[L].scale * 4.0;
+  let q0 = (g.eye - g.level[L].boxMin) * by;
+  let ahead = max(sign(rd), vec3f(0.0));
+  let k = 1.0 / (rd * by);
+  var at = leave;
+  var out = leave;
+  var air = 0;
+  for (var i = 0; i < 20; i++) {
+    let q = floor(q0 + rd * (at * by));
+    let kind = quarterKind(vec3i(q), L);
+    let side = (q + ahead - q0) * k;
+    at = max(min(side.x, min(side.y, side.z)), at) + 0.002 / by;
+    if (windowGlass(kind)) { out = at; air = 0; continue; }
+    air++;
+    if (kind != 0u || air > 4) { break; }
+  }
+  return out;
+}
 // Which of the world's upright faces a pane cut in quarter cells looks to, met at \`t\` on a face \`n\`. One sheet set
 // askew is a flight of steps, and their short sides are no mirrors set across it: it looks the way it is thin.
-fn paneFace(rd: vec3f, t: f32, n: vec3f) -> vec3f {
-  let p = g.eye + rd * t - n * 0.02;
-  let q = vec3i(floor(vec3f(p.x, p.y - g.sea, p.z) * 4.0)) + vec3i(i32(g.fog.w), 0, i32(g.fogTint.a)) * 4;
+fn paneFace(rd: vec3f, t: f32, n: vec3f, L: u32) -> vec3f {
+  let q = vec3i(floor(((g.eye - g.level[L].boxMin + rd * t) * g.level[L].scale - n * 0.02) * 4.0));
   // (Met from over or under, where two cells of a sheet join, it is still the sheet: only its own edge looks up or down.)
-  if (abs(n.y) > 0.5 && !quarterHeld(q + vec3i(0, i32(sign(n.y)), 0))) { return n; }
+  if (abs(n.y) > 0.5 && !quarterIn(q + vec3i(0, i32(sign(n.y)), 0), L)) { return n; }
   var run = vec2i(0);
   for (var i = -1; i < 2; i++) {
-    run.x += i32(quarterHeld(q + vec3i(2, 0, i))) + i32(quarterHeld(q + vec3i(-2, 0, i)));
-    run.y += i32(quarterHeld(q + vec3i(i, 0, 2))) + i32(quarterHeld(q + vec3i(i, 0, -2)));
+    run.x += i32(quarterIn(q + vec3i(2, 0, i), L)) + i32(quarterIn(q + vec3i(-2, 0, i), L));
+    run.y += i32(quarterIn(q + vec3i(i, 0, 2), L)) + i32(quarterIn(q + vec3i(i, 0, -2), L));
   }
   if (run.x == run.y && abs(n.y) < 0.5) { return n; }
   return select(vec3f(-sign(rd.x), 0.0, 0.0), vec3f(0.0, 0.0, -sign(rd.z)), run.x > run.y);
