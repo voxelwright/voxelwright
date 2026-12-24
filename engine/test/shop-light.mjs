@@ -156,6 +156,31 @@ await ok('emits 0 lights in daylight, 0 on low quality, and 0 when gain is 0', (
   assert.equal(emit(light, { dark: 1 }).length, 0, 'zero emitters when disabled via gain=0')
 })
 
+await ok('a shopfront is 35% dimmer than first made, alone or in a crowded street, and only ever rises with the dark', () => {
+  const lone = createShopLight()
+  lone.show({}, [pane([0, 17, 100])])
+  const night = peak(emit(lone, { dark: 1 })[0])
+  assert.ok(Math.abs(night / 2.4 - 0.65) < 1e-6, `a 4.4 m front at night: ${night}, of the 2.4 that burnt the pavement white`)
+  let before = 0
+  for (let dark = 0; dark <= 1.0001; dark += 0.05) {
+    const spots = emit(lone, { dark })
+    if (dark < 0.01) assert.equal(spots.length, 0, 'none by day')
+    else assert.ok(spots.length === 1 && spots[0].rgb.every((v) => v > 0), `lit at ${dark.toFixed(2)}`)
+    const now = spots.length ? peak(spots[0]) : 0
+    assert.ok(now >= before, `never dimmer as it gets darker: ${now} after ${before} at ${dark.toFixed(2)}`)
+    before = now
+  }
+  // Past the cap a shop shines by how far it stands above the first one cut. That margin goes with the power, or the trim
+  // would cost a crowded street more than 35%.
+  const street = createShopLight()
+  street.show({}, Array.from({ length: 24 }, (_, i) => pane([i % 2 ? 70 : -70, 17, 60 + i * 25], { normal: [i % 2 ? -1 : 1, 0, 0] })))
+  const spots = emit(street)
+  // (17.484 is this same street at the old power of 2.4.)
+  const total = spots.reduce((sum, s) => sum + peak(s), 0)
+  assert.equal(spots.length, SHOP_MAX_EMITTERS)
+  assert.ok(Math.abs(total / 17.484 - 0.65) < 0.001, `the whole street: ${(total / 17.484).toFixed(4)} of what it gave`)
+})
+
 await ok('LitShopPane interface (#2580 whole-buildings) coexists with street joinery and isolates owners', () => {
   const light = createShopLight()
   const streetOwner = {}
