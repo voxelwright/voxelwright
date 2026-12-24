@@ -576,7 +576,7 @@ impl Bodies {
         super::stats::tally(|t| t.far_releases += 1);
         super::stats::tally(|t| t.far_cells = t.far_cells.max(super::stats::count(solved.size.iter().product())));
         self.finish_far(k);
-        let (pieces, dust) = self.recheck_loose(solved.pieces, solved.dust, solved.edits_gen_at, solved.low, solved.size);
+        let (pieces, dust) = self.recheck_loose(solved.pieces, solved.dust, solved.edits_gen_at, solved.low, solved.size, false);
         let made = if display_only {
             self.recover_display_cuts(&pieces, &dust);
             0
@@ -595,7 +595,7 @@ impl Bodies {
 
     pub(super) fn fitting_chip(in_shop: bool, hit_materials: u16) -> bool {
         let fittings = (1 << GLASS) | (1 << WOOD);
-        in_shop && hit_materials != 0 && hit_materials & !fittings == 0
+        in_shop && hit_materials & !fittings == 0
     }
 
     pub(super) fn blast_support_size(&self, radius: i32, tall_owned: bool) -> [usize; 3] {
@@ -677,7 +677,10 @@ impl Bodies {
                 radius != 1,
                 |c| caught_seeds.push(c),
                 |c, kind, d2| {
-                    hit_materials |= 1u16 << material(kind);
+                    // Rubble holds nothing up.
+                    if !crate::kinds::rubble(kind) {
+                        hit_materials |= 1u16 << material(kind);
+                    }
                     if material(kind) == GLASS || charged(kind) {
                         return;
                     }
@@ -704,7 +707,10 @@ impl Bodies {
                 Some(rel_sbox),
                 |c| caught_seeds.push(c),
                 |c, kind, d2| {
-                    hit_materials |= 1u16 << material(kind);
+                    // Rubble holds nothing up.
+                    if !crate::kinds::rubble(kind) {
+                        hit_materials |= 1u16 << material(kind);
+                    }
                     if material(kind) == GLASS || charged(kind) {
                         return;
                     }
@@ -746,7 +752,8 @@ impl Bodies {
         // A bottle stands directly on its shelf. A chip through both must
         // release loose stock without re-evaluating the storeys above (#1443).
         // Keep the usual structural check outside the room and for masonry.
-        // A shot through the hole that the last one left breaks nothing, so nothing above has less to stand on (#2504).
+        // A shot into the hole that the last one left breaks nothing, or only splinters lying in it: nothing above has less
+        // to stand on (#2504).
         let local = (radius == 1 && hit_materials == 0) || Self::fitting_chip(in_shop, hit_materials);
         let size = if local { Self::DISPLAY_SUPPORT } else { rel_size };
         made + self.release_box(at, radius, size, usize::MAX)

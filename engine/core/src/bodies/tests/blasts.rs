@@ -1443,6 +1443,95 @@ fn a_shot_through_an_old_hole_brings_nothing_down() {
     }
 }
 
+/// A brick house 40 cells wide and deep and 90 high on the ground, and a shop's room that takes all of its ground floor
+/// but a post at one corner: more than the rule for what stands lets hang (#2504).
+fn house_over_a_shop(tier: Tier, shop: bool) -> (Bodies, i32) {
+    let mut b = Bodies::new();
+    b.tier = tier;
+    let y = city::ground(X + 20, Z + 20);
+    let brick = kind(BRICK, OWN);
+    let whole = BoxRun { x0: X, x1: X + 40, y0: y - 6, y1: y + 90, z0: Z, z1: Z + 40, kind: brick };
+    b.ground.push(Edit::Boxes(vec![whole]), false, None);
+    if shop {
+        let wood = kind(WOOD, OWN);
+        b.ground.push_walk_in(Edit::Boxes(vec![
+            BoxRun { x0: X, x1: X + 37, y0: y, y1: y + 30, z0: Z, z1: Z + 40, kind: 0 },
+            // A shelf that stands on its own foot.
+            BoxRun { x0: X + 10, x1: X + 11, y0: y, y1: y + 9, z0: Z + 20, z1: Z + 21, kind: wood },
+            BoxRun { x0: X + 6, x1: X + 16, y0: y + 9, y1: y + 10, z0: Z + 20, z1: Z + 21, kind: wood },
+        ]), None);
+    }
+    (b, y)
+}
+
+fn bricks_above(b: &mut Bodies, y: i32) -> usize {
+    b.ground.region([X, y + 30, Z], [40, 60, 40]).cells.iter().filter(|&&k| k != 0).count()
+}
+
+fn pass(b: &mut Bodies, seconds: i32) {
+    for _ in 0..seconds * 60 {
+        b.out.clear();
+        b.advance(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn a_house_over_a_shop_stands_and_falls_as_one_without() {
+    for tier in [Tier::Desktop, Tier::Phone] {
+        let mut lost = Vec::new();
+        for shop in [false, true] {
+            let (mut b, y) = house_over_a_shop(tier, shop);
+            let before = bricks_above(&mut b, y);
+            b.blast([X, y + 60, Z + 20], 1, None, false);
+            pass(&mut b, 8);
+            lost.push(before - bricks_above(&mut b, y));
+            assert!(b.support_jobs.is_empty(), "{tier:?}: the house is asked about without end");
+        }
+        assert_eq!(lost[0], lost[1], "{tier:?}: a chip from the upstairs wall, without and with a shop below");
+        assert!(lost[0] < 30, "{tier:?}: a chip took {} cells", lost[0]);
+    }
+}
+
+#[test]
+fn a_house_over_a_shop_comes_down_when_its_foot_is_cut_away() {
+    for shop in [false, true] {
+        let (mut b, y) = house_over_a_shop(Tier::Desktop, shop);
+        let before = bricks_above(&mut b, y);
+        b.ground.push(Edit::Boxes(vec![BoxRun { x0: X, x1: X + 40, y0: y - 6, y1: y + 28, z0: Z, z1: Z + 40, kind: 0 }]), false, None);
+        // In the middle: a house that runs out of the box asked about is held by its side.
+        b.blast([X + 20, y + 32, Z + 20], 3, None, false);
+        pass(&mut b, 8);
+        let left = bricks_above(&mut b, y);
+        assert!(left * 4 < before, "shop {shop}: {left} of {before} cells hang over nothing");
+    }
+}
+
+#[test]
+fn a_shelf_in_a_shop_falls_though_the_house_over_it_stands() {
+    let (mut b, y) = house_over_a_shop(Tier::Desktop, true);
+    let before = bricks_above(&mut b, y);
+    let shelf = [X + 7, y + 9, Z + 20];
+    assert!(b.ground.solid(shelf[0], shelf[1], shelf[2]));
+    // A hit too wide to be a chip, on its foot.
+    b.blast([X + 10, y + 3, Z + 20], 3, None, false);
+    pass(&mut b, 8);
+    assert!(!b.ground.solid(shelf[0], shelf[1], shelf[2]), "the shelf hangs over nothing");
+    assert_eq!(bricks_above(&mut b, y), before);
+}
+
+#[test]
+fn a_splinter_in_an_old_hole_is_still_the_shops() {
+    let (mut b, y) = house_over_a_shop(Tier::Desktop, true);
+    let at = [X + 10, y + 5, Z + 20];
+    assert!(b.ground.walk_in_fitting(at));
+    b.ground.push(Edit::Ball { centre: at, radius: 1, kind: 0 }, false, None);
+    let splinter = |kind| Edit::Boxes(vec![BoxRun { x0: at[0], x1: at[0] + 1, y0: at[1], y1: at[1] + 1, z0: at[2], z1: at[2] + 1, kind }]);
+    b.ground.push(splinter(kind(WOOD, OWN) | crate::kinds::RUBBLE), true, None);
+    assert!(b.ground.walk_in_fitting(at), "a splinter lying in it");
+    b.ground.push(splinter(kind(WOOD, OWN)), false, None);
+    assert!(!b.ground.walk_in_fitting(at), "what a player built there");
+}
+
 #[test]
 fn an_unstocked_room_does_not_extend_the_phone_queue() {
     let mut b = Bodies::new();
