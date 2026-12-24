@@ -1,16 +1,17 @@
-// Base material of the primary hit. The fitted geometry comes from litPrimary (#2646).
+// Primary material and shading normal, starting from the geometry fitted by litPrimary (#2646).
 import { STYLE_C_HILL } from './common.ts'
 import { STYLE_C, styleCWallWgsl } from '../style.ts'
 import { wgslF32 } from '../march-shade-wgsl.ts'
+import { BRICK_SURF_TUNE } from '../brick-surface-wgsl.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import type { World } from '../world.ts'
 
-export function surfaceWgsl(world: World): string {
+export function surfaceWgsl(world: World, canGroundTrails: boolean): string {
   return /* wgsl */ `
 // The fitted normal can differ from the face used by paint and shadows on a slope.
 struct SurfaceGeometry {
   at: vec3f, n: vec3f, face: vec3f, slope: bool,
-  faced: bool, onWall: bool, kerbFace: bool,
+  faced: bool, onWall: bool, kerbFace: bool, tread: bool, lvCells: vec3i,
 }
 
 struct SurfaceFlags { paged: bool, rubble: bool, translucent: bool }
@@ -23,8 +24,11 @@ struct Surface {
   // Keep the authored surface separate from the directional mip for deferred layers.
   dirMipUsed: bool, dirSggxRough: f32, dirRecess: f32,
   dirEmissive: f32, dirEmissiveTint: vec3f,
-  at: vec3f, slope: bool, farHillW: f32, hillFoldN: vec3f,
+  at: vec3f, slope: bool, farHillW: f32, wide: f32,
   bwSmooth: bool, bwRough: f32, bwEmit: f32, retro: f32,
+  brickSurfOn: bool, brickPacked: vec2u, archRoughDelta: f32, leafDapple: f32,
+  asphRough: f32, trailAo: f32, trailRough: f32,
+  trailMirror: f32, trailSparkle: f32, trailWet: f32,
 }
 
 // One exit keeps Metal's inlined struct return cheap to compile.
@@ -38,12 +42,14 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   let faced = geo.faced;
   let onWall = geo.onWall;
   let kerbFace = geo.kerbFace;
+  let tread = geo.tread;
+  let lvCells = geo.lvCells;
   let m = looks.material[stuff];
   // Phase 5 (#1767): Unpack full 32-bit SurfaceAttr once per visible pixel (RGB565 linear albedo,
   // sqrt(r) roughness, metallic, HDR emissive, materialClass, flags) without collapsing to 8-bit palette.
   var pagedSurf = PagedSurface(vec3f(0.0), m.rough, m.metallic, m.glow, stuff, false, false, false);
   if ((hit.kind & 64u) == 0u && !seawallWater) {
-    let pagedHit = pagedSurfaceHitAt(hit.cell - g.level[hit.level].cells, hit.level);
+    let pagedHit = pagedSurfaceHitAt(hit.cell - lvCells, hit.level);
     let unpacked = pagedUnpackSurface(pagedHit.x);
     if (unpacked.valid && unpacked.materialClass == stuff) {
       pagedSurf = unpacked;
@@ -213,8 +219,6 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   }` : ''}
 
   var result: Surface;
-  result.albedo = albedo;
-  result.n = n;
   result.geoN = face;
   result.rough = pagedSurf.roughness;
   result.metallic = pagedSurf.metallic;
@@ -236,11 +240,164 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   result.at = at;
   result.slope = slope;
   result.farHillW = farHillW;
-  result.hillFoldN = hillFoldN;
   result.bwSmooth = bwSmooth;
   result.bwRough = bwRough;
   result.bwEmit = bwEmit;
   result.retro = retro;
+
+  // Detail changes the shading normal and albedo. Keep the fitted face and base F0 above.
+  let geomN = result.geoN;
+  let wide = lvInvScale / (max(hit.t, 1.0) * g.pixel);
+  // Brickmap-v2 smooth/bent normals, incremental crevice AO, micro-bevels, triplanar PBR detail, and weathering (#1560).
+  // All #1560 shading additions are gated cleanly by the brick-surface enable flag (?bricksurf=0 / off.has('brickSurface')).
+  // Skip ground treads, kerbs, refined roads, and sidewalk paving (0x0607) so sloped SF hill terraces never show step seams.
+  var brickSurfCfg = 0u;
+  if (USE_BRICK_SURFACE && !FAST_SHADE) { brickSurfCfg = brickSurfaceConfig(); }
+  let brickSurfOn = USE_BRICK_SURFACE && !FAST_SHADE && brickSurfCfg != 0u;
+  let archEligible = isArchKind(paintKind) && !tread && !kerbFace && !refinedRoad(v0Center.w, roadMeta);
+  var brickPacked = vec2u(0u, 0u);
+  if (USE_BRICK_SURFACE && brickSurfOn && hit.level == 0u && !bwSmooth && (g.flags & 32u) == 0u && archEligible) {
+    brickPacked = sampleBrickPacked(hit.cell, brickSurfCfg);
+    // Smooth 3x3x3 occupancy normal softens harsh 90-degree flat shading on non-onWall/fractured voxels
+    // while keeping intact wall-surface planes razor-flat.
+    if (brickPacked.x != 0u && !onWall && !slope && faced && ((brickPacked.x >> 14u) & 63u) < 62u) {
+      let bentN0 = brickOctDecode(brickPacked.x & 0x3fffu);
+      if (dot(bentN0, geomN) > 0.35) {
+        let smoothW = select(${BRICK_SURF_TUNE.smoothNormalBlend.toFixed(3)}, ${BRICK_SURF_TUNE.rockNormalBlend.toFixed(3)}, stuff == 2u) * bitcast<f32>(brickPacked.y);
+        var sn = normalize(mix(n, bentN0, smoothW));
+        let ndvS = dot(sn, -rd);
+        if (ndvS < 0.06) {
+          let baseNdv = dot(n, -rd);
+          let fracKeep = clamp((baseNdv - 0.06) / max(baseNdv - ndvS, 1e-4), 0.0, 1.0);
+          sn = normalize(mix(n, sn, fracKeep));
+        }
+        n = sn;
+      }
+    }
+  }
+  // Skip asphalt roads (stuff == 6u): convex edges on a sloped carriageway are 10 cm terrain terrace steps,
+  // and beveling them under satin asphalt roughness creates bright stitched glints and creases across crosswalks (#810).
+  let canBevel = stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
+  let bevelMinWide = select(2.0, 1.6, brickSurfOn);
+  if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && !refinedRoad(v0Center.w, roadMeta) && hit.level == 0u && canBevel && wide > bevelMinWide) {
+    n = microBevelNormal(n, rd, hit.cell - lvCells, hit.level, qc, wide, stuff, brickSurfOn);
+  }
+  // Sub-cm triplanar PBR surface detail keyed on wrapped integer cell coordinates (#1560).
+  var archRoughDelta = 0.0;
+  if (USE_BRICK_SURFACE && brickSurfOn && (SHADE_CUT & 4u) == 0u && faced && !bwSmooth && (g.flags & 32u) == 0u && hit.level <= 1u && archEligible) {
+    let archScale = f32(1u << hit.level);
+    let archSharp = 1.0 / (max(hit.t, 1.0) * g.pixel);
+    let ciArch = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
+    let archDet = archTriplanarDetail(hit.cell * i32(1u << hit.level), qc * archScale, geomN, stuff, ciArch, archSharp, onWall);
+    albedo *= archDet.albedoMul;
+    archRoughDelta = archDet.roughDelta;
+    if (dot(archDet.normalTilt, archDet.normalTilt) > 1e-7) {
+      var dn = n + archDet.normalTilt;
+      dn *= 1.5 - 0.5 * dot(dn, dn);
+      let ndvD = dot(dn, -rd);
+      if (ndvD < 0.06) {
+        let baseNdv = dot(n, -rd);
+        let fracKeep = clamp((baseNdv - 0.06) / max(baseNdv - ndvD, 1e-4), 0.0, 1.0);
+        dn = normalize(mix(n, dn, fracKeep));
+      }
+      n = dn;
+    }
+  }
+  // Soft dappled leaf cluster normals & gentle wind shimmer (#1561): dissolves the 10 cm cube look of voxel canopies
+  // while combining cleanly with Pass 1 ray-warped cluster normals packed into roadMeta.
+  var leafDapple = 0.5;
+  if (USE_FOLIAGE_SHADE && stuff == 13u && hit.level <= 1u && farHillW < 0.5 && (g.flags & 32u) == 0u) {
+    let hasWarp = isFoliageMeta(v0Center.w, roadMeta);
+    let warpN = select(n, unpackFoliageNormal(roadMeta), hasWarp);
+    if (!FAST_SHADE) {
+      let leafDet = evalLeafClusterDetail(hit.cell * i32(1u << hit.level), qc, n, rd, hit.t, hasWarp, warpN, shadeExtra.windInfo, shadeExtra.windState);
+      n = leafDet.normal;
+      albedo *= leafDet.albedoMul;
+      archRoughDelta += leafDet.roughDelta;
+      leafDapple = leafDet.dapple;
+    } else {
+      // Mobile/Low trunk-rigid gentle leaf breeze shimmer (zero ray-warp cost).
+      let wpL = vec3f((hit.cell * i32(1u << hit.level)) & vec3i(2047));
+      let fl = sin(dot(wpL.xz, shadeExtra.windInfo.xy) * 0.22 - shadeExtra.windState.x * 2.2) * 0.14;
+      n = normalize(n + vec3f(shadeExtra.windInfo.x * fl, 0.12, shadeExtra.windInfo.y * fl));
+    }
+  }
+  // Wind-rippled normal perturbation on thin overhead storefront awnings (#1561): gated strictly to downward-facing
+  // awning undersides within 22 m so vertical plaster walls pay zero extra tree lookups.
+  if (USE_FOLIAGE_SHADE && !FAST_SHADE && stuff == 9u && hit.level == 0u && hit.t < 220.0 && geomN.y < -0.5 && (g.flags & 32u) == 0u && !onWall && shadeExtra.windInfo.z > 0.2) {
+    let cAwn = hit.cell - lvCells;
+    if (!solidNear(cAwn + vec3i(0, 2, 0), 0u)) {
+      n = evalAwningWindNormal(hit.cell, qc, n, rd, hit.t, shadeExtra.windInfo, shadeExtra.windState);
+    }
+  }
+  var asphRough = -1.0;
+  var stoneGlint = 0.0;
+  ${world.options.surveyedWalls ? `if (stuff == 6u && !bwSmooth && n.y > 0.5) {
+    if (USE_LAYERED_ASPHALT && !FAST_SHADE) {
+      let skin = finishRoad(albedo, result.rough, n, p, rd, hit, roadMeta, primaryWater, ${world.options.roadMaterial ?
+        'roadFinish(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, dot(n, -rd))' : '1.0'});
+      albedo = skin.albedo;
+      n = skin.n;
+      asphRough = skin.rough;
+      stoneGlint = skin.glint;
+    } else {
+      var leanAlbedo = albedo;
+      var leanRough = mix(result.rough, markFinish.rough, markFinish.gloss);
+      if (hit.out < 0.0) {
+        let lScale = 1u << hit.level;
+        let lCorner = hit.cell * i32(lScale);
+        let lCell = roadCorner(lCorner, i32(ROAD_UNIT));
+        let lResidual = lCorner - lCell * i32(ROAD_UNIT);
+        let lq = ((p - g.level[hit.level].boxMin) - vec3f(hit.cell - lvCells) * f32(lScale) + vec3f(lResidual)) / ROAD_UNIT;
+        leanAlbedo = exposedCourse(leanAlbedo, -roadMeta, lCell, lq);
+        leanRough = 0.94;
+      }
+      let deferWet = result.flags.paged && shadeExtra.deferredParams0.z > 0.001;
+      asphRough = select(mix(leanRough, 0.32, result.wet), leanRough, deferWet);
+      albedo = select(leanAlbedo * (1.0 - 0.26 * result.wet), leanAlbedo, deferWet);
+    }
+  }` : `if (stuff == 6u && n.y > 0.5) {
+    let deferWet = result.flags.paged && shadeExtra.deferredParams0.z > 0.001;
+    if (!deferWet) {
+      asphRough = mix(result.rough, 0.32, result.wet);
+      albedo *= 1.0 - 0.26 * result.wet;
+    }
+  }`}
+  var trailAo = 1.0;
+  var trailRough = -1.0;
+  var trailMirror = 0.0;
+  var trailSparkle = stoneGlint;
+  var trailWet = 0.0;
+  ${canGroundTrails ? `if (USE_GROUND_TRAILS && !FAST_SHADE && !onWall && !bwSmooth && n.y > 0.5 && farHillW < 0.5) {
+    let ciTrail = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
+    let rSeed = select(select(select(result.rough, min(result.rough, bwRough), bwRough > 0.0), min(result.rough, 0.22), (hit.kind & 128u) != 0u), asphRough, asphRough >= 0.0);
+    let gt = evalGroundTrail(p, n, rd, albedo, rSeed, stuff, ciTrail, hit.t);
+    albedo = gt.albedo;
+    n = gt.n;
+    trailAo = gt.ao;
+    trailRough = gt.rough;
+    trailMirror = gt.mirror;
+    trailSparkle += gt.sparkle;
+    trailWet = gt.wet;
+  }` : ''}
+  if (farHillW > 0.0) {
+    let blendedN = mix(n, hillFoldN, farHillW);
+    n = select(hillFoldN, normalize(blendedN), dot(blendedN, blendedN) > 1e-4);
+  }
+
+  result.albedo = albedo;
+  result.n = n;
+  result.wide = wide;
+  result.brickSurfOn = brickSurfOn;
+  result.brickPacked = brickPacked;
+  result.archRoughDelta = archRoughDelta;
+  result.leafDapple = leafDapple;
+  result.asphRough = asphRough;
+  result.trailAo = trailAo;
+  result.trailRough = trailRough;
+  result.trailMirror = trailMirror;
+  result.trailSparkle = trailSparkle;
+  result.trailWet = trailWet;
   return result;
 }
 
