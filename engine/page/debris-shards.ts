@@ -37,6 +37,7 @@ import {
 } from './debris-shards-wgsl.ts'
 import type { DebrisMaterial, GpuCamera, Vec3, VoxelCollisionWorld } from './gpu-particles.ts'
 import { writeFrustumPlanesFromCamera } from './gpu-particles.ts'
+import { LIGHTS_BYTES } from './lights.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 import { REACTIVE_FORMAT } from './taa.ts'
 
@@ -66,7 +67,7 @@ export const DEFAULT_SHARD_CAPACITY = 8192
 
 const SHARD_STRIDE_WORDS = 16 // 64 bytes (1 cache line per shard)
 const SHARD_STRIDE_BYTES = 64
-const SHARD_UNIFORM_BYTES = 400 // 25 * vec4 (16-byte aligned; includes sunDrawn0/1 tile masks)
+const SHARD_UNIFORM_BYTES = 416 // 26 * vec4 (16-byte aligned; includes sunDrawn0/1 tile masks and the night fill)
 const DRAW_INDEXED_INDIRECT_BYTES = 20 // 5 * u32: indexCount, instanceCount, firstIndex, baseVertex, firstInstance
 
 export interface ShardSunLighting {
@@ -139,6 +140,8 @@ export interface DebrisShardsStepOptions {
   readonly sun?: Vec3
   readonly day?: number
   readonly sunLighting?: ShardSunLighting | null
+  /** The march's night fill, linear (`overlayAmbient`); nothing without it. */
+  readonly nightFill?: readonly number[] | null
   readonly frustumCull?: boolean
   /** Minimum projected pixel diameter before compute sub-pixel culling (default `1.0` px). */
   readonly minPixelSize?: number
@@ -154,6 +157,8 @@ export interface DebrisShardsDrawOptions {
   readonly sunMap?: GPUTextureView | null
   /** Optional L2 `skySh` (`array<vec4f, 9>` storage buffer) evaluated in the vertex stage. */
   readonly skySh?: GPUBuffer | null
+  /** The march's lamps (`march.localLights.buffer`); without them no lamp reaches a shard. */
+  readonly localLights?: GPUBuffer | null
 }
 
 // ── Runtime Controller ──────────────────────────────────────────────────────
@@ -319,6 +324,12 @@ export async function createDebrisShards(
   defaultSh[4] = 0.28; defaultSh[5] = 0.36; defaultSh[6] = 0.52 // L1-1 (+Y zenith bias)
   device.queue.writeBuffer(dummySkySh, 0, defaultSh)
 
+  const dummyLights = device.createBuffer({
+    label: 'debris-shards-dummy-lights',
+    size: LIGHTS_BYTES,
+    usage: GPUBufferUsage.UNIFORM,
+  })
+
   const computeBGL = device.createBindGroupLayout({
     label: 'debris-shards-compute-bgl',
     entries: [
@@ -343,6 +354,7 @@ export async function createDebrisShards(
       { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       { binding: 6, visibility: GPUShaderStage.VERTEX, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+      { binding: 7, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
     ],
   })
 
@@ -438,6 +450,7 @@ export async function createDebrisShards(
   let cachedRenderDepth: GPUTextureView | null = null
   let cachedSunView: GPUTextureView | null = null
   let cachedSkySh: GPUBuffer | null = null
+  let cachedLights: GPUBuffer | null = null
   let cachedRenderBG: GPUBindGroup | null = null
 
   const relCamScratch = {
@@ -473,13 +486,14 @@ export async function createDebrisShards(
     return cachedComputeBG
   }
 
-  function getRenderBG(depthView: GPUTextureView, sunView: GPUTextureView, skyShBuf: GPUBuffer): GPUBindGroup {
-    if (cachedRenderBG && cachedRenderDepth === depthView && cachedSunView === sunView && cachedSkySh === skyShBuf) {
+  function getRenderBG(depthView: GPUTextureView, sunView: GPUTextureView, skyShBuf: GPUBuffer, lights: GPUBuffer): GPUBindGroup {
+    if (cachedRenderBG && cachedRenderDepth === depthView && cachedSunView === sunView && cachedSkySh === skyShBuf && cachedLights === lights) {
       return cachedRenderBG
     }
     cachedRenderDepth = depthView
     cachedSunView = sunView
     cachedSkySh = skyShBuf
+    cachedLights = lights
     cachedRenderBG = device.createBindGroup({
       label: 'debris-shards-render-bg',
       layout: renderBGL,
@@ -491,6 +505,7 @@ export async function createDebrisShards(
         { binding: 4, resource: { buffer: skyShBuf } },
         { binding: 5, resource: depthView },
         { binding: 6, resource: sunView },
+        { binding: 7, resource: { buffer: lights } },
       ],
     })
     return cachedRenderBG
@@ -724,7 +739,7 @@ export async function createDebrisShards(
     const sl = opts.sunLighting ?? null
     const sunCol = sl?.sunColor ?? [2.6, 2.35, 1.95]
 
-    // Pack 368-byte ShardUniforms (23 * vec4).
+    // Pack ShardUniforms.
     uniformF32[0] = relEyeX; uniformF32[1] = relEyeY; uniformF32[2] = relEyeZ; uniformF32[3] = dt
     uniformF32[4] = cam.right[0]; uniformF32[5] = cam.right[1]; uniformF32[6] = cam.right[2]; uniformF32[7] = aspect
     uniformF32[8] = cam.up[0]; uniformF32[9] = cam.up[1]; uniformF32[10] = cam.up[2]; uniformF32[11] = cam.tanHalf
@@ -764,6 +779,9 @@ export async function createDebrisShards(
       for (let i = 0; i < 8; i++) uniformU32[92 + i] = 0xffffffff
     }
 
+    for (let i = 0; i < 3; i++) uniformF32[100 + i] = opts.nightFill?.[i] ?? 0
+    uniformF32[103] = 0
+
     device.queue.writeBuffer(uniformBuffer, 0, uniformU32)
     encoder.clearBuffer(indirectBuffer, 4, 4)
 
@@ -787,7 +805,7 @@ export async function createDebrisShards(
     if (destroyed) return
     const pipe = opts.withReactive && renderReactivePipe ? renderReactivePipe : renderPipe
     renderPass.setPipeline(pipe)
-    renderPass.setBindGroup(0, getRenderBG(opts.depth, opts.sunMap ?? dummySunView, opts.skySh ?? dummySkySh))
+    renderPass.setBindGroup(0, getRenderBG(opts.depth, opts.sunMap ?? dummySunView, opts.skySh ?? dummySkySh, opts.localLights ?? dummyLights))
     renderPass.setIndexBuffer(indexBuffer, 'uint32')
     renderPass.drawIndexedIndirect(indirectBuffer, 0)
   }
@@ -854,6 +872,7 @@ export async function createDebrisShards(
         { binding: 4, resource: { buffer: dummySkySh } },
         { binding: 5, resource: ctx.depthView },
         { binding: 6, resource: dummySunView },
+        { binding: 7, resource: { buffer: dummyLights } },
       ],
     })
     const cpass = encoder.beginComputePass({ label: 'warmup-debris-shards-compute' })
@@ -916,6 +935,7 @@ export async function createDebrisShards(
     dummyVoxelTop.destroy()
     dummySunTex.destroy()
     dummySkySh.destroy()
+    dummyLights.destroy()
   }
 
   return {

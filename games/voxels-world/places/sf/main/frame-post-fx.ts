@@ -205,6 +205,7 @@ export function createPostOverlayFx(
     softDepthRange: 2.5,
     turbulence: 8,
     sunLighting: null as ShardSunLighting | null,
+    nightFill: null as readonly number[] | null,
     minShardPixelSize: 1.0,
   }
   const v4DebrisDrawScratch = {
@@ -212,6 +213,7 @@ export function createPostOverlayFx(
     withReactive: false,
     sunMap: null as GPUTextureView | null,
     skySh: null as GPUBuffer | null,
+    localLights: null as GPUBuffer | null,
   }
   const v4SmokeStepScratch = {
     eye: ZERO_V3 as readonly [number, number, number],
@@ -671,6 +673,7 @@ export function createPostOverlayFx(
         v4DebrisStepScratch.wind = v4Wind3Scratch
         v4DebrisStepScratch.sun = march.sun.s
         v4DebrisStepScratch.day = march.day
+        v4DebrisStepScratch.nightFill = march.overlayAmbient
         if (march.sun.s[1] > 0.04) {
           const sunTold = march.sun.tell(0, v4AnchorScratch)
           v4SunBaseScratch[0] = sunTold.base[0]
@@ -831,6 +834,7 @@ export function createPostOverlayFx(
           v4DebrisDrawScratch.withReactive = useReact
           v4DebrisDrawScratch.sunMap = march.sun.all
           v4DebrisDrawScratch.skySh = march.skySh
+          v4DebrisDrawScratch.localLights = march.localLights.buffer
           overlayGraph.addPass({
             name: 'post-debris-shards',
             kind: 'render',
