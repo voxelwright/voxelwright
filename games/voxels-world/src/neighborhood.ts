@@ -37,6 +37,7 @@ const SHOP_KEEP_RADIUS = 133 // m: hysteresis exit radius so signs/props don't f
 const PLAZA_RADIUS = 195 // m: town squares, pavilions, benches, market stalls & gathering crowds
 const PLAZA_KEEP_RADIUS = 215 // m: hysteresis exit radius for active plazas
 
+import { onHouseLot } from '../../../engine/page/whole-houses.ts'
 import { type NeighborhoodLand, pavementAt, type PlacesPayload, type RawPlaza, type RawShop } from '../../../engine/page/places-data.ts'
 export type { RawShop, RawPlaza, PlazaConfig, PlacesPayload, NeighborhoodLand } from '../../../engine/page/places-data.ts'
 
@@ -364,7 +365,10 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }))
       parodyTotal = 0
       shopGrid.clear()
+      // (A building made whole from rules has its own shop, windows and sign: the directory's had its place on the old wall.)
+      const { whole_house } = o.land, own = whole_house ? onHouseLot({ whole_house }) : () => false
       for (const s of parsed.shops) {
+        if (own(s.x * M, s.z * M)) continue
         if (s.po) parodyTotal++
         const k = bucketKey(Math.floor(s.x / GRID_CELL), Math.floor(s.z / GRID_CELL))
         let arr = shopGrid.get(k)

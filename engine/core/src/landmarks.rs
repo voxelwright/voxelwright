@@ -1980,6 +1980,11 @@ pub(crate) fn built_over(key: u64) -> bool {
     REGISTRY.with(|r| r.borrow().packs.values().any(|p| p.house.as_ref().is_some_and(|h| h.key == key)))
 }
 
+/// How wide and deep a whole building's lot is, cells.
+pub fn house_lot(id: u32) -> Option<[f64; 2]> {
+    REGISTRY.with(|r| Some(r.borrow().packs.get(&id)?.house.as_ref()?.lot.map(|v| f64::from(v) / 4.0)))
+}
+
 /// Whether the place is pavement now that a whole building stands on its own lot, and not where the survey had it.
 pub fn paves(id: u32, u: f32, w: f32) -> bool {
     id >= HOUSES && REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).is_some_and(|h| h.clears(u, w) && !h.in_lot(u, w)))
@@ -1997,6 +2002,14 @@ pub fn house_faces(id: u32, mut tell: impl FnMut([f32; 2], [f32; 2], [f32; 2], [
             }
         }
     });
+}
+
+/// `House::light_built` of a whole building: 0 for every other landmark.
+pub fn light_built(id: u32, at: (f32, f32), up: f32) -> Kind {
+    if id < HOUSES {
+        return 0;
+    }
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).map_or(0, |h| h.light_built(at, up)))
 }
 
 /// `House::grids` of a whole building.

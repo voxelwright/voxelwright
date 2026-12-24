@@ -53,6 +53,9 @@ pub const FAR: u8 = 0b11100;
 pub const ALL: u8 = 0b11111;
 /// Told in quarter cells, not whole ones.
 pub const FINE: u8 = 1 << 7;
+/// Goods, furniture, joinery: boards, tins and air, whose cells are nowhere near as full as a wall's. A car breaks it by what
+/// it takes and weighs, however much of it there is (`bodies/breach.rs`).
+pub const LIGHT_BUILT: u8 = 1 << 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Solid {
@@ -129,6 +132,21 @@ impl Solid {
             _ => (y0, y1),
         };
         (lo < hi).then_some((lo + up, hi + up))
+    }
+
+    /// What it is in whole cells of 10 cm, which is what bodies meet: a pane thinner than that is as thick as one, or it
+    /// stood in every sixth cell and was open between them. (The quarter cells take off again what is too much.)
+    #[inline]
+    fn whole(&self) -> Self {
+        let mut wide = *self;
+        if self.flags & FINE != 0 && self.count <= 1 && crate::kinds::material(self.kind) == crate::kinds::GLASS {
+            for i in [0, 2] {
+                let more = (4 - (self.hi[i] - self.lo[i])).max(0);
+                wide.lo[i] -= more / 2;
+                wide.hi[i] += more - more / 2;
+            }
+        }
+        wide
     }
 
     /// From where to where it reaches, all of a row of it.
@@ -322,7 +340,7 @@ impl House {
 
     /// Every solid that holds something over (a, o) between the heights `y`, in painting order.
     #[inline]
-    fn each(&self, some: &[u16], (a, o): (f32, f32), y: [f32; 2], bit: u8, mut take: impl FnMut(&Solid, f32, f32)) {
+    fn each(&self, some: &[u16], (a, o): (f32, f32), y: [f32; 2], bit: u8, whole: bool, mut take: impl FnMut(&Solid, f32, f32)) {
         for &i in some {
             let Some(place) = self.places.get(usize::from(i)) else { continue };
             if a < f32::from(place.lo[0]) || a >= f32::from(place.hi[0]) || o < f32::from(place.lo[2]) || o >= f32::from(place.hi[2])
@@ -337,7 +355,7 @@ impl House {
                 if solid.flags & bit == 0 {
                     continue;
                 }
-                if let Some((from, to)) = solid.rows(la, lo) {
+                if let Some((from, to)) = if whole { solid.whole().rows(la, lo) } else { solid.rows(la, lo) } {
                     take(solid, from + foot, to + foot);
                 }
             }
@@ -356,7 +374,7 @@ impl House {
         let (mid, s) = (mid * Q, s * Q);
         let bit = level(s);
         let span = [mid + (rows.start as f32 - 1.0) * s, mid + (rows.end as f32 + 1.0) * s];
-        self.each(self.over(a, o), (a, o), span, bit, |solid, lo, hi| {
+        self.each(self.over(a, o), (a, o), span, bit, bit == NEAREST, |solid, lo, hi| {
             let (from, to) = (row(lo, mid, s).max(rows.start as i32), row(hi, mid, s).min(rows.end.min(64) as i32));
             if from < to && let Some(cells) = out.get_mut(from as usize..to as usize) {
                 cells.fill(solid.kind);
@@ -371,11 +389,24 @@ impl House {
         }
     }
 
+    /// What of a 10 cm cell is light built, or 0: its middle is `mid` over the foot, in metres.
+    pub fn light_built(&self, (u, w): (f32, f32), mid: f32) -> Kind {
+        let (a, o) = self.at(u, w);
+        let (mid, s) = (mid * Q, 0.1 * Q);
+        let mut made = (0, 0);
+        self.each(self.over(a, o), (a, o), [mid - s, mid + s], NEAREST, true, |solid, lo, hi| {
+            if row(lo, mid, s) <= 0 && row(hi, mid, s) > 0 {
+                made = (solid.kind, solid.flags);
+            }
+        });
+        if made.1 & LIGHT_BUILT != 0 { made.0 } else { 0 }
+    }
+
     pub fn kind_at(&self, (u, w): (f32, f32), mid: f32, s: f32) -> Kind {
         let (a, o) = self.at(u, w);
         let (mid, s) = (mid * Q, s * Q);
         let mut made = 0;
-        self.each(self.over(a, o), (a, o), [mid - s, mid + s], level(s), |solid, lo, hi| {
+        self.each(self.over(a, o), (a, o), [mid - s, mid + s], level(s), level(s) == NEAREST, |solid, lo, hi| {
             if row(lo, mid, s) <= 0 && row(hi, mid, s) > 0 {
                 made = solid.kind;
             }
@@ -434,7 +465,7 @@ impl House {
             let (x, z) = (((i % 4) as f32 - 1.5) * fine, ((i / 4) as f32 - 1.5) * fine);
             let (a, o) = (a + x * c + z * n, o + z * c - x * n);
             let mid = foot + fine * 0.5;
-            self.each(near, (a, o), [foot, foot + 64.0 * whole], bit, |solid, lo, hi| {
+            self.each(near, (a, o), [foot, foot + 64.0 * whole], bit, false, |solid, lo, hi| {
                 let (from, to) = (row(lo, mid, fine).max(0), row(hi, mid, fine).min(256));
                 if from < to {
                     column[from as usize..to as usize].fill(solid.kind);
@@ -551,6 +582,12 @@ fn row(y: f32, mid: f32, s: f32) -> i32 {
 /// The house a record tells.
 pub fn make(site: &Site) -> House {
     edwardian::house(site)
+}
+
+/// The middle and width along the front, and the sill over the shop's floor, of each shop window on the front street.
+#[cfg(test)]
+pub(crate) fn shop_windows(site: &Site) -> Vec<[f32; 3]> {
+    edwardian::displays(&edwardian::Plan::of(site), site, record::FRONT).iter().map(|d| [d.mid, d.w, d.sill - d.floor].map(f32::from)).collect()
 }
 
 #[cfg(test)]

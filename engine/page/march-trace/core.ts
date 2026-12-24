@@ -615,6 +615,8 @@ fn glassStock(kind: u32) -> bool {
 fn windowGlass(kind: u32) -> bool {
   return (kind & 15u) == 11u && !glassStock(kind);
 }
+// Glass cut in quarter cells has a room behind it, that is looked into from three times as far off.
+fn glassFar(kind: u32) -> f32 { return select(1.0, 0.3, (kind & 64u) != 0u); }
 `
 }
 export const SASH_GAP_WGSL = /* wgsl */ `

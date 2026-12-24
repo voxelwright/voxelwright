@@ -38,8 +38,8 @@ const local = (g, x, z) => {
   const dx = (x - g.from[0]) * 4, dz = (z - g.from[1]) * 4, c = Math.cos(g.turn), s = Math.sin(g.turn)
   return [dx * c + dz * s, dz * c - dx * s]
 }
-function scene(degrees, side, near) {
-  const { grids, boxes } = front(degrees), pool = new Uint32Array(N ** 3 * 2)
+function scene(degrees, side, near, pane) {
+  const { grids, boxes: walls } = front(degrees), boxes = pane ? [[0, [0, 48], [4, 5], [0, 100]]] : walls, pool = new Uint32Array(N ** 3 * 2)
   const held = (x, y, z) => boxes.some(([i, a, o, h]) => {
     const [u, w] = local(grids[i], (x + 0.5) / 4, (z + 0.5) / 4)
     return u >= a[0] && u < a[1] && w >= o[0] && w < o[1] && y >= h[0] && y < h[1]
@@ -52,7 +52,7 @@ function scene(degrees, side, near) {
   const g = grids[0], c = Math.cos(g.turn), s = Math.sin(g.turn)
   const point = (a, o, y) => [g.from[0] + (a * c - o * s) / 4, y / 4, g.from[1] + (a * s + o * c) / 4]
   const words = [...grids.flatMap((l, i) => [l.from[0], l.from[1], Math.cos(l.turn), Math.sin(l.turn), ...l.a, ...l.o, l.y[0] / 4, l.y[1] / 4, i ? 0 : grids.length - 1, 0]), grids.length]
-  return { name: `${degrees} degrees, seen from ${side < 0 ? 'the left' : side > 0 ? 'the right' : 'the front'}${near ? ' up close' : ''}`, grids, boxes, pool, words, eye: point(30 + side * 90, near ? -40 : -90, 36), aim: point(30, 0, 40), along: [c, 0, s] }
+  return { pane, name: `${pane ? 'a pane at ' : ''}${degrees} degrees, seen from ${side < 0 ? 'the left' : side > 0 ? 'the right' : 'the front'}${near ? ' up close' : ''}`, grids, boxes, pool, words, eye: point(30 + side * 90, near ? -40 : -90, 36), aim: point(30, 0, 40), along: [c, 0, s] }
 }
 /** Where a ray meets the solids themselves: how far, and which way the face looks. */
 function truth({ grids, boxes }, eye, rd) {
@@ -113,10 +113,11 @@ ${HOUSE_SURFACE}
   }
   let k = (id.x + id.y * ${RAYS}u) * 2u;
   outs[k] = vec4f(rd, select(0.0, t, met));
-  outs[k + 1u] = vec4f(houseHit(rd, t, face), f32(face), 0.0);
+  let looks = paneFace(rd, t, unpackFace(face));
+  outs[k + 1u] = vec4f(houseHit(rd, t, face), f32(face), abs(looks.x) + 2.0 * abs(looks.z));
 }`
 
-const scenes = [-9.45, 9.45, 31, 3].flatMap((d) => [scene(d, 0), scene(d, -1), scene(d, 1), scene(d, 0.3, true)])
+const scenes = [-9.45, 9.45, 31, 3].flatMap((d) => [scene(d, 0), scene(d, -1), scene(d, 1), scene(d, 0.3, true), scene(d, 0.5, true, true)])
 const server = createServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>house</title>') })
 await new Promise((done) => server.listen(0, '127.0.0.1', done))
 const browser = await launchChrome({ ...CHROME, args: [...(CHROME.args ?? []), '--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader'], headless: true })
@@ -151,6 +152,18 @@ try {
       // The planes start 5,000 words in; the grids and their count lie just before them.
       first: WALL_AT + 5000 - s.words.length, head: [0, 0, WALL_SIDE, 5000, WALL_AT + WALL_WORDS, WALL_AT],
     })
+    if (s.pane) {
+      // One sheet: every ray that meets it finds it looking the one way, and not at its steps' short sides.
+      const met = { all: 0, sheet: 0, raw: 0 }
+      for (let i = 0; i < outs.length; i += 8) {
+        const face = outs[i + 6]
+        if (!outs[i + 3] || face === 3 || face === 4) continue
+        met.all++; met.sheet += outs[i + 7] === 2; met.raw += face >= 5
+      }
+      const pct = (v) => `${(100 * v / met.all).toFixed(1)}%`
+      check(met.all > 3000 && met.sheet >= 0.97 * met.all, `${s.name}: ${pct(met.sheet)} of ${met.all} rays find it one sheet (min 97%); as cells ${pct(met.raw)}`)
+      continue
+    }
     const count = { all: 0, facing: 0, place: 0, raw: 0, missed: 0 }
     for (let i = 0; i < outs.length; i += 8) {
       const rd = outs.slice(i, i + 3), t = outs[i + 3], [drawn, packed, face] = outs.slice(i + 4, i + 7)

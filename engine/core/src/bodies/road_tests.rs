@@ -4,14 +4,14 @@ use super::tests::{car, person, records, run, spot, the};
 use super::super::*;
 use crate::kinds::{OWN, kind};
 
-struct Street;
+pub(super) struct Street;
 impl Drop for Street {
     fn drop(&mut self) {
         crate::bay::clear();
     }
 }
 
-fn street(metres_per_rise: usize, lines: &[[i32; 5]]) -> Street {
+pub(super) fn street(metres_per_rise: usize, lines: &[[i32; 5]]) -> Street {
     crate::bay::clear();
     let street = Street;
     let mut bytes = Vec::new();

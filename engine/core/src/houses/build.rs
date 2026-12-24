@@ -18,7 +18,7 @@ impl Solid {
     }
 
     pub fn seen(self, levels: u8) -> Self {
-        Self { flags: self.flags & FINE | levels, ..self }
+        Self { flags: self.flags & (FINE | LIGHT_BUILT) | levels, ..self }
     }
 
     pub fn row(self, count: i16, step: i16, climb: i16) -> Self {
@@ -48,13 +48,14 @@ pub struct Builder {
     pub house: House,
     frame: Frame,
     known: HashMap<String, u16>,
-    /// The part being told, while one is.
+    /// The part being told, while one is, and whether it is light built.
     telling: bool,
+    light: bool,
 }
 
 impl Default for Builder {
     fn default() -> Self {
-        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0 }, known: HashMap::new(), telling: false }
+        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0 }, known: HashMap::new(), telling: false, light: false }
     }
 }
 
@@ -74,7 +75,7 @@ impl Builder {
         if solid.lo[0] >= solid.hi[0] || solid.lo[2] >= solid.hi[2] {
             return;
         }
-        self.house.solids.push(solid);
+        self.house.solids.push(Solid { flags: solid.flags | if self.light { LIGHT_BUILT } else { 0 }, ..solid });
         if self.telling {
             return;
         }
@@ -102,6 +103,14 @@ impl Builder {
         self.house.parts.push(Part { first, count: solids.len() as u32, flags });
         let id = self.house.parts.len() as u16 - 1;
         self.known.insert(name, id);
+        id
+    }
+
+    /// The same for a thing that stands in a room or an opening and is no wall: `LIGHT_BUILT`.
+    pub fn thing(&mut self, name: String, tell: impl FnOnce(&mut Self)) -> u16 {
+        self.light = true;
+        let id = self.part(name, tell);
+        self.light = false;
         id
     }
 

@@ -91,6 +91,10 @@ fn clear_of(open: &Rhythm, want: i16, [lo, hi]: [i16; 2]) -> i16 {
 fn partition(b: &mut Builder, p: &Paint, tone: usize, way: Way, at: i16, span: [i16; 2], y: [i16; 2], doors: &[(i16, i16)], wide: Option<i16>) {
     let within = |b: &mut Builder| {
         b.wall(p.room[tone % 4], span, y, [0, PARTITION], NEAR, ROOMS);
+        // A skirting and a cove: where a wall meets the floor and the ceiling it is cut fine.
+        for (from, to) in [(y[0], y[0] + 6), (y[1] - 3, y[1])] {
+            b.put(Solid::new(kind(PLASTER, WHITE), span, [from, to], [-1, PARTITION + 1]).fine().seen(NEAR));
+        }
         for &(mid, floor) in doors {
             let door = room_door(b, p, way == Way::Back);
             b.stand(door, f32::from(mid), f32::from(floor), 0.0, 0, false);
@@ -115,7 +119,7 @@ fn partition(b: &mut Builder, p: &Paint, tone: usize, way: Way, at: i16, span: [
 /// A door between rooms, standing open into the room at high `o`, or at low `o`.
 fn room_door(b: &mut Builder, p: &Paint, low: bool) -> u16 {
     let p = *p;
-    b.part(format!("room door {} {low}", p.trim), |b| {
+    b.thing(format!("room door {} {low}", p.trim), |b| {
         let (s, h) = (DOOR.0 / 2, DOOR.1);
         b.put(Solid::new(0, [-s, s], [0, h], [-1, PARTITION + 1]).fine().seen(NEAR));
         for x in [-s - 3, s] {
@@ -164,7 +168,7 @@ fn rail(b: &mut Builder, p: &Paint, way: Way, at: i16, t: [i16; 2], y: i16) {
         return;
     }
     let p = *p;
-    let part = b.part(format!("rail {long}"), |b| {
+    let part = b.thing(format!("rail {long}"), |b| {
         b.put(Solid::new(p.door, [0, long], [33, 36], [-1, 2]).fine().seen(NEAR));
         b.put(Solid::new(p.trim, [2, 3], [0, 33], [0, 1]).fine().seen(NEAREST).row((long / 5).max(1), 5, 0));
         for x in [0, long - 4] {
@@ -228,7 +232,7 @@ fn stairs(b: &mut Builder, p: &Paint, plan: &Plan) -> i16 {
     }
     // The lobby: tiles, letter boxes, a lamp.
     let lobby = Room { a: [s0, s1], o: [WALL, d - WALL], y: plan.lobby, high: first - SLAB - plan.lobby };
-    let boxes = b.part("letter boxes".into(), |b| {
+    let boxes = b.thing("letter boxes".into(), |b| {
         let brass = kind(STEEL, colour(3, 5));
         b.put(Solid::new(brass, [-20, 20], [40, 66], [0, 4]).fine().seen(NEAR));
         for y in [41, 54] {
@@ -657,7 +661,7 @@ fn launderette(b: &mut Builder, p: &Paint, plan: &Plan) {
     r.set(b, Side::Right, 98, 0, print);
     b.stand(palm, f32::from(r.a[0] + 24), f32::from(floor), 26.0, 0, false);
     for o in [70i16, 170, 270] {
-        let lamp = b.part("strip light".into(), |b| {
+        let lamp = b.thing("strip light".into(), |b| {
             b.put(Solid::new(kind(LAMP, grey(0)), [-24, 24], [-3, -1], [-2, 2]).fine().seen(NEAR));
             b.put(Solid::new(kind(STEEL, grey(1)), [-25, 25], [-1, 0], [-3, 3]).fine().seen(NEAR));
         });

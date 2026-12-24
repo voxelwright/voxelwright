@@ -60,7 +60,7 @@ fn paint(site: &Site) -> Paint {
         roof: kind(ROOFING, grey(9)),
         iron: kind(STEEL, grey(13)),
         room: [kind(PLASTER, colour(3, 1)), kind(PLASTER, colour(8, 1)), kind(PLASTER, colour(1, 1)), kind(PLASTER, colour(13, 1))],
-        floor: kind(WOOD, colour(2, 5)),
+        floor: kind(WOOD, colour(2, 8)),
         cloth: [kind(PLASTER, colour(3, 0)), kind(PLASTER, colour(0, 3))],
     }
 }
@@ -135,6 +135,11 @@ impl Plan {
         Self { w, d, corner, shop, hall, low, lobby: round4(site.ground(FRONT, f32::from(door)) + 1.0), floors, front, side, stair }
     }
 
+    #[cfg(test)]
+    pub fn of(site: &Site) -> Self {
+        Self::new(site)
+    }
+
     pub fn first(&self) -> i16 {
         self.floors[0]
     }
@@ -170,7 +175,7 @@ pub fn house(site: &Site) -> House {
     if p.body & 15 == Kind::from(BRICK) {
         let own = material_colour(p.body);
         let tone = |t: u8| kind(BRICK, own - (own - 16) % 10 + t);
-        b.house.skins.push(Skin { of: p.body, to: [tone(4), tone(5), tone(9)], chance: [44, 7, 2] });
+        b.house.skins.push(Skin { of: p.body, to: [tone(4), tone(5), tone(4)], chance: [40, 3, 0] });
     }
     let (w, d) = (plan.w, plan.d);
     b.house.digs.push(Dig { lo: [0, 0], hi: [w, d], y: plan.low.map_or(plan.lobby.min(plan.hall), |l| l[0]) - 8 });
@@ -196,6 +201,11 @@ fn shell(b: &mut Builder, p: &Paint, plan: &Plan) {
             b.wall(if street { p.body } else { kind(CONCRETE, grey(8)) }, [0, long], [foot, top], [0, 4], ALL, 1);
             let within = b.face([4, long - 4], [foot, roof], WALL, 1.0);
             b.house.faces.push(within);
+            for pair in plan.floors.windows(2) {
+                for (from, to) in [(pair[0], pair[0] + 6), (pair[1] - SLAB - 3, pair[1] - SLAB)] {
+                    b.put(Solid::new(kind(PLASTER, WHITE), [WALL, long - WALL], [from, to], [WALL, WALL + 1]).fine().seen(NEAR));
+                }
+            }
             b.put(Solid::new(p.body, [0, long], [roof, top], [4, WALL]));
         });
     }
@@ -219,7 +229,7 @@ struct Hall {
 /// The floors of the street storey, from the corner on.
 fn halls(plan: &Plan) -> Vec<Hall> {
     let tiles = kind(CONCRETE, colour(3, 7));
-    let boards = kind(WOOD, colour(2, 5));
+    let boards = kind(WOOD, colour(2, 8));
     let [s0, s1] = plan.stair;
     let split = split(plan);
     let back = plan.d - WALL;
@@ -278,7 +288,7 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     shop_cornice(b, p, [if plan.corner { CUT - 10 } else { 0 }, shop_end], line, 22);
     let name = if site.choice(9) < 0.5 { "CABLE HILL GROCERY" } else { "GOLDEN HILL MARKET" };
     let board = line - 29;
-    lettering::text(b, name, p.gold, [(from + shop_end) / 2, board, -1], if shop_end > 330 { 2 } else { 1 }, 2, 0b11);
+    lettering::text(b, name, p.gold, [(from + shop_end) / 2, board, -1], if shop_end > 330 { 2 } else { 1 }, 1, 0b11);
     if plan.corner {
         for (i, d) in displays(plan, site, LEFT).into_iter().enumerate() {
             let part = shop_window(b, p, d.w, d.foot, d.sill, bar, head);
@@ -296,7 +306,7 @@ fn street_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         let end = from + 3 * module + 6;
         b.at(0.0, 0.0, 0.0, 6, |b| {
             shop_cornice(b, p, [-end, -(CUT - 10)], line, 22);
-            lettering::text(b, name, p.gold, [-(from + end) / 2, board, -1], 2, 2, 0b11);
+            lettering::text(b, name, p.gold, [-(from + end) / 2, board, -1], 2, 1, 0b11);
             belt(b, p, [-plan.d, -end], line);
         });
         side_street(b, p, plan, site, end);
@@ -377,7 +387,7 @@ fn low_shop(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, a: [i16; 2]) {
     let display = shop_window(b, p, glass[1] - glass[0], round4(low) - 12, sill, head - 18, head);
     b.stand(display, f32::from(glass[0] + glass[1]) * 0.5, 0.0, -1.0, 0, false);
     shop_cornice(b, p, [a[0] + 2, a[1]], mezzanine + 2, 14);
-    lettering::text(b, "LAUNDERETTE", p.gold, [(a[0] + a[1]) / 2, mezzanine - 19, -1], 2, 2, 0b11);
+    lettering::text(b, "LAUNDRY", p.gold, [(a[0] + a[1]) / 2, mezzanine - 19, -1], 2, 1, 0b11);
     let n = ((a[1] - a[0]) / 90).max(1);
     for i in 0..n {
         let at = f32::from(a[0]) + f32::from(a[1] - a[0]) * (f32::from(i) + 0.5) / f32::from(n);

@@ -58,7 +58,7 @@ pub(crate) use query::{BayRegion, ColumnQuery, extract_nav_spans, is_uniform_ear
 pub use query::{
     building_at, building_bounds, column_built, footing, ground, kind_single, solid_column_3, solid_column_range,
     solid_single, span, street_probe,
-    surface4, top, under, yields_single,
+    surface4, top, under, yields_single, light_built,
 };
 pub(crate) use state::{bump_public_gen, pack_gen, take_staged_room};
 pub use state::{

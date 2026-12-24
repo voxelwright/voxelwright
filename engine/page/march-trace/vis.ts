@@ -429,7 +429,9 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
         } else if ((kind & 80u) == 0u && face != 0u && face != 3u && face != 4u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) {
           let wall = wallHit(rd, t, cell, kind, face);
           if (wall.y > 0.0) { hit = vec3f(wall, 0.0); bits = wallBits(wall.y); }
-        }${world.options.bricks ? ` else if ((kind & 80u) == 64u && stuff != 11u && stuff != 15u) {
+        }
+        ${world.options.bricks ? `// (A whole cell too: where a wall of whole cells ends in quarter ones, it has a side no plane was told for.)
+        if (hit.y == 0.0 && visY == -1.0 && (kind & 16u) == 0u && stuff != 6u && stuff != 15u) {
           let fitted = houseHit(rd, t, face);
           if (fitted.y > 0.0) { hit = vec3f(fitted, 0.0); bits = wallBits(fitted.y); }
         }` : ''}
@@ -550,12 +552,12 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && !isSealedUpperWindow(hit.kind) && hit.level <= 1u) {
         let scale = g.level[hit.level].scale;
         let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
-        var n1 = hit.n;
+        ${world.options.surveyedWalls && world.options.bricks ? 'if ((hit.kind & 64u) != 0u && hit.level == 0u) { hit.n = paneFace(rd, hit.t, hit.n); }\n        ' : ''}var n1 = hit.n;
         if (dot(n1, n1) < 0.5) { n1 = -rd; }
         let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
         var mir1 = sashMirror(hit.kind, rd, n1);
         if (polished) { mir1 = max(mir1, 0.62); }
-        let goes = across >= GLASS_THROUGH && GLASS_PANES > 1u && mir1 < 0.33;
+        let goes = across >= GLASS_THROUGH * glassFar(hit.kind) && GLASS_PANES > 1u && mir1 < 0.33;
         if (goes) {
           let whole = (hit.kind & 64u) != 0u && hit.t * g.pixel * max(g.detail, 2.0) * 2.0 * scale >= 1.0;
           var leave = leaving(g.eye, rd, hit, whole);

@@ -11,8 +11,9 @@ pub const PARTITION: i16 = 5;
 /// A floor, its joists and the ceiling under it.
 pub const SLAB: i16 = 12;
 
-/// Clear plate glass with a room behind it (`display.rs`' own kind).
-pub const PANE: Kind = kind(GLASS, 248) | 128;
+/// Clear glass with a room behind it: it mirrors the street at a slant and shows the room to who stands before it. (Not the
+/// polished kind of `display.rs`: that one is a mirror wherever the page's display windows are off, as they are.)
+pub const PANE: Kind = kind(GLASS, 248);
 /// What a window is from afar, where the room behind it is not drawn.
 pub const DARK: Kind = kind(PLASTER, grey(13));
 
@@ -41,7 +42,7 @@ const MID: u8 = 0b110;
 /// A sash window `w` wide and `h` high in its casing, its sill at y = 0. `dress` hangs what is seen in it.
 pub fn window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: u8) -> u16 {
     let p = *p;
-    b.part(format!("window {w} {h} {dress} {} {}", p.trim, p.sash), |b| {
+    b.thing(format!("window {w} {h} {dress} {} {}", p.trim, p.sash), |b| {
         let s = w / 2;
         let half = h / 2;
         b.put(Solid::new(0, [-s, s], [0, h], [-6, WALL + 1]).fine());
@@ -74,7 +75,7 @@ pub fn window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: u8) -> u16 {
             b.put(Solid::new(PANE, [-s + 4, s - 4], [from, to], [3, 6]).fine().seen(0b10));
             b.put(Solid::new(DARK, [-s + 4, s - 4], [from, to], [2, 6]).fine().seen(0b100));
         }
-        b.put(Solid::new(DARK, [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
+        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
         dressing(b, &p, s, h, dress);
     })
 }
@@ -111,7 +112,7 @@ fn dressing(b: &mut Builder, p: &Paint, s: i16, h: i16, dress: u8) {
 
 /// A raised and fielded panel, its middle at a = 0 and its foot at y = 0.
 pub fn panel(b: &mut Builder, frame: Kind, field: Kind, w: i16, h: i16) -> u16 {
-    b.part(format!("panel {frame} {field} {w} {h}"), |b| {
+    b.thing(format!("panel {frame} {field} {w} {h}"), |b| {
         let s = w / 2;
         b.put(Solid::new(frame, [-s, s], [0, h], [-2, 1]).fine().seen(0b11));
         b.put(Solid::new(field, [-s + 3, s - 3], [3, h - 3], [-1, 1]).fine().seen(0b11));
@@ -263,7 +264,7 @@ pub fn shop_cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16, board: i1
 /// `bar`, and small lights over that up to `head`.
 pub fn shop_window(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, bar: i16, head: i16) -> u16 {
     let p = *p;
-    b.part(format!("shop window {w} {foot} {sill} {bar} {head}"), |b| {
+    b.thing(format!("shop window {w} {foot} {sill} {bar} {head}"), |b| {
         let s = w / 2;
         b.put(Solid::new(p.shop, [-s, s], [foot, sill], [0, WALL]).fine());
         b.put(Solid::new(0, [-s, s], [sill, head], [-8, WALL + 1]).fine());
@@ -308,7 +309,7 @@ pub fn post(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, head: i16)
 
 /// A striped awning on the wall, `w` wide, hung at y = 0 and `out` deep.
 pub fn awning(b: &mut Builder, w: i16, out: i16, drop: i16, cloth: [Kind; 2], iron: Kind) -> u16 {
-    b.part(format!("awning {w} {out} {drop} {cloth:?}"), |b| {
+    b.thing(format!("awning {w} {out} {drop} {cloth:?}"), |b| {
         let s = w / 2;
         let n = (w / 9).max(2);
         let each = w / n;
@@ -332,7 +333,7 @@ pub fn awning(b: &mut Builder, w: i16, out: i16, drop: i16, cloth: [Kind; 2], ir
 /// leaves stand open to the room, folded back to the sides: a house is walked into.
 pub fn street_door(b: &mut Builder, p: &Paint, w: i16, h: i16, leaves: i16) -> u16 {
     let p = *p;
-    b.part(format!("street door {w} {h} {leaves} {}", p.door), |b| {
+    b.thing(format!("street door {w} {h} {leaves} {}", p.door), |b| {
         let s = w / 2;
         b.put(Solid::new(0, [-s, s], [0, h + 18], [-6, WALL + 1]).fine());
         for x in [-s, s - 3] {

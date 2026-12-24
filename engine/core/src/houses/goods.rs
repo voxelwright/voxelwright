@@ -60,7 +60,7 @@ fn stock(b: &mut Builder, a: [i16; 2], y: i16, o: [i16; 2], high: i16, seed: i32
 
 /// Shelves against a wall, `w` wide and `h` high.
 pub fn shelves(b: &mut Builder, w: i16, h: i16, frame: Kind, seed: i32) -> u16 {
-    b.part(format!("shelves {w} {h} {frame} {seed}"), |b| {
+    b.thing(format!("shelves {w} {h} {frame} {seed}"), |b| {
         let s = w / 2;
         put(b, frame, [-s, s], [0, h], [0, 2]);
         put(b, frame, [-s, s], [0, 5], [0, 16]);
@@ -80,7 +80,7 @@ pub fn shelves(b: &mut Builder, w: i16, h: i16, frame: Kind, seed: i32) -> u16 {
 
 /// A row of shelves to be walked round, its middle at o = 0.
 pub fn gondola(b: &mut Builder, w: i16, frame: Kind, seed: i32) -> u16 {
-    b.part(format!("gondola {w} {frame} {seed}"), |b| {
+    b.thing(format!("gondola {w} {frame} {seed}"), |b| {
         let (s, h) = (w / 2, 58);
         put(b, frame, [-s, s], [0, h], [-1, 1]);
         put(b, frame, [-s, s], [0, 5], [-14, 14]);
@@ -155,7 +155,7 @@ fn fruit(n: i32) -> ((Kind, i16), bool) {
 
 /// Crates of fruit on a stand, one step behind another, looking to high `o`: `w` wide, its foot board `h` high.
 pub fn produce(b: &mut Builder, w: i16, h: i16, steps: i16, seed: i32) -> u16 {
-    b.part(format!("produce {w} {h} {steps} {seed}"), |b| {
+    b.thing(format!("produce {w} {h} {steps} {seed}"), |b| {
         let s = w / 2;
         let of = kind(WOOD, colour(1, 9));
         for j in 0..steps {
@@ -173,7 +173,7 @@ pub fn produce(b: &mut Builder, w: i16, h: i16, steps: i16, seed: i32) -> u16 {
 
 /// The counter with its till, sweets in front and a shelf of papers.
 pub fn counter(b: &mut Builder, w: i16, front: Kind, light: Kind) -> u16 {
-    b.part(format!("counter {w} {front} {light}"), |b| {
+    b.thing(format!("counter {w} {front} {light}"), |b| {
         let s = w / 2;
         put(b, front, [-s, s], [0, 38], [4, 24]);
         put(b, kind(WOOD, colour(1, 5)), [-s - 2, s + 2], [38, 41], [0, 27]);
@@ -196,7 +196,7 @@ pub fn counter(b: &mut Builder, w: i16, front: Kind, light: Kind) -> u16 {
 
 /// Cold cases with glass doors, lit inside, along a wall.
 pub fn cold_case(b: &mut Builder, doors: i16, seed: i32) -> u16 {
-    b.part(format!("cold case {doors} {seed}"), |b| {
+    b.thing(format!("cold case {doors} {seed}"), |b| {
         let w = doors * 30;
         let s = w / 2;
         let steel = kind(STEEL, grey(11));
@@ -220,7 +220,7 @@ pub fn cold_case(b: &mut Builder, doors: i16, seed: i32) -> u16 {
 
 /// Cartons in a stack.
 pub fn cartons(b: &mut Builder, seed: i16) -> u16 {
-    b.part(format!("cartons {seed}"), |b| {
+    b.thing(format!("cartons {seed}"), |b| {
         let card = [kind(WOOD, colour(2, 7)), kind(WOOD, colour(2, 8)), kind(WOOD, colour(3, 7))];
         for (i, (x, y, o, w, h)) in [(-18, 0, 2, 20, 16), (3, 0, 0, 17, 20), (-15, 16, 4, 18, 14), (4, 20, 1, 14, 12), (-12, 30, 5, 13, 10)].into_iter().enumerate() {
             if i as i16 >= 3 + seed % 3 {
@@ -234,7 +234,7 @@ pub fn cartons(b: &mut Builder, seed: i16) -> u16 {
 
 /// A washing machine, or a dryer two high.
 pub fn washer(b: &mut Builder, two: bool) -> u16 {
-    b.part(format!("washer {two}"), |b| {
+    b.thing(format!("washer {two}"), |b| {
         let (white, steel, dark) = (kind(STEEL, grey(0)), kind(STEEL, grey(4)), kind(GLASS, grey(12)));
         for i in 0..1 + i16::from(two) {
             let y = i * 37;
@@ -249,7 +249,7 @@ pub fn washer(b: &mut Builder, two: bool) -> u16 {
 }
 
 pub fn bench(b: &mut Builder, w: i16) -> u16 {
-    b.part(format!("bench {w}"), |b| {
+    b.thing(format!("bench {w}"), |b| {
         let s = w / 2;
         b.put(Solid::new(kind(WOOD, colour(2, 5)), [-s, s], [16, 18], [0, 4]).fine().seen(IN));
         put(b, kind(WOOD, colour(2, 5)), [-s, s], [16, 18], [5, 9]);
@@ -266,7 +266,7 @@ pub fn bench(b: &mut Builder, w: i16) -> u16 {
 
 /// A work bench with tools hung over it, and what a garage gathers.
 pub fn workbench(b: &mut Builder, w: i16) -> u16 {
-    b.part(format!("workbench {w}"), |b| {
+    b.thing(format!("workbench {w}"), |b| {
         let s = w / 2;
         let (wood, steel) = (kind(WOOD, colour(2, 8)), kind(STEEL, grey(5)));
         put(b, wood, [-s, s], [32, 36], [0, 26]);
@@ -292,7 +292,7 @@ pub fn workbench(b: &mut Builder, w: i16) -> u16 {
 
 /// Tyres in a pile.
 pub fn tyres(b: &mut Builder) -> u16 {
-    b.part("tyres".into(), |b| {
+    b.thing("tyres".into(), |b| {
         for i in 0..4 {
             b.put(Solid::new(kind(PLASTER, grey(13)), [-13, 13], [i * 9, i * 9 + 8], [i % 2, 26 + i % 2]).form(ROUND, 6, 0).fine().seen(IN));
         }

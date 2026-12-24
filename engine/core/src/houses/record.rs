@@ -42,6 +42,12 @@ pub struct Site {
 }
 
 impl Site {
+    /// The corner of Clay and Powell's lot, on level ground.
+    #[cfg(test)]
+    pub(crate) fn level(corner: [i32; 2], turn: i32, foot: i32) -> Self {
+        Self { key: 1, corner, turn, foot, width: 720, depth: 840, style: 0, floors: 3, streets: 0b11, trade: 0, scheme: 255, seed: 1909, ground: [[0; KNOTS]; 4] }
+    }
+
     pub fn on_street(&self, side: usize) -> bool {
         self.streets >> side & 1 != 0
     }

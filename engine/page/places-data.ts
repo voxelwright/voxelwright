@@ -85,6 +85,7 @@ export interface NeighborhoodLand {
   bay_street_face_count?(): number
   bay_street_blade_edited?(index: number, pier: number, x: number, z: number): number
   bay_street_revision?(): bigint
+  whole_house?(i: number, which: number): number
   bay_street_work?(places: number): number
   /** The top solid cell. What stands there stands on `surface4_at`, a cell or two higher. */
   ground_at(x: number, z: number): number

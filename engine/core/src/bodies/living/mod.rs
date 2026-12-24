@@ -2821,6 +2821,8 @@ mod handling_tests;
 #[cfg(test)]
 #[path = "../road_tests.rs"]
 mod road_tests;
+#[cfg(test)]
+mod house_tests;
 
 #[cfg(test)]
 mod rung2_tests;

@@ -11,10 +11,6 @@ interface LampCore {
   hero_lamp(sort: number, i: number, which: number): number
 }
 
-interface HouseCore {
-  whole_house(i: number, which: number): number
-}
-
 /** The most one landmark may hang. */
 const MOST = 256
 /** How far its light goes and how far from it that has fallen to half, cells. */
@@ -40,16 +36,6 @@ export interface LandmarkLamps {
   /** Reads those of the landmarks that stand, in place of what it had: a page that lost its GPU reads them again. */
   read(core: LampCore, stands: readonly LampStand[]): void
   lights(sink: Pick<LocalLightSink, 'dark' | 'eyeX' | 'eyeY' | 'eyeZ' | 'addPoint'>): void
-}
-
-/** The buildings made whole from rules, as stands: the core has them from the city's rules, no list of the page's does. */
-export function houseStands(core: HouseCore): LampStand[] {
-  const stands: LampStand[] = []
-  for (let i = 0; !Number.isNaN(core.whole_house(i, 0)); i++) {
-    const [sort, x, y, z, turn] = [0, 1, 2, 3, 4].map((k) => core.whole_house(i, k))
-    stands.push({ sort, foot: [x, y, z], turn })
-  }
-  return stands
 }
 
 export function createLandmarkLamps(): LandmarkLamps {

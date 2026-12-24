@@ -27,6 +27,20 @@ fn quarterHeld(q: vec3i) -> bool {
   let bit = u32(sub.x + side * (sub.z + side * sub.y));
   return ((pool[leafFineBlock(word) + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
 }
+// Which of the world's upright faces a pane cut in quarter cells looks to, met at \`t\` on a face \`n\`. One sheet set
+// askew is a flight of steps, and their short sides are no mirrors set across it: it looks the way it is thin.
+fn paneFace(rd: vec3f, t: f32, n: vec3f) -> vec3f {
+  if (abs(n.y) > 0.5) { return n; }
+  let p = g.eye + rd * t - n * 0.02;
+  let q = vec3i(floor(vec3f(p.x, p.y - g.sea, p.z) * 4.0)) + vec3i(i32(g.fog.w), 0, i32(g.fogTint.a)) * 4;
+  var run = vec2i(0);
+  for (var i = -1; i < 2; i++) {
+    run.x += i32(quarterHeld(q + vec3i(2, 0, i))) + i32(quarterHeld(q + vec3i(-2, 0, i)));
+    run.y += i32(quarterHeld(q + vec3i(i, 0, 2))) + i32(quarterHeld(q + vec3i(i, 0, -2)));
+  }
+  if (run.x == run.y) { return n; }
+  return select(vec3f(-sign(rd.x), 0.0, 0.0), vec3f(0.0, 0.0, -sign(rd.z)), run.x > run.y);
+}
 // As wallHit: the corrected distance, and the packed surface or 0 where the cell keeps its own face.
 fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
   let none = vec2f(t, 0.0);
@@ -75,14 +89,16 @@ fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
   let toOther = select(along * sign(lean.x), across * sign(lean.y), along0);
   let otherLean = min(abs(lean.x), abs(lean.y));
   var n = toMain;
+  // (Past here the trace meets whole cells, and a riser is a step of those.)
   let seen = t * g.pixel < 0.25;
-  if (seen && dot(rd.xz, toOther) < -0.015) {
-    let out = dot(d, toOther);
-    if (ceil(out) - out <= otherLean) {
-      // The cell behind the riser: past the met face, one cell in from the other way's side.
-      let side = select(vec3i(i32(sign(toOther.x)), 0, 0), vec3i(0, 0, i32(sign(toOther.y))), abs(faceN.x) > 0.5);
-      if (quarterHeld(quarter + vec3i(corner.x, 0, corner.y) * 4 + vec3i(faceN) - side)) { n = toOther; }
-    }
+  if (dot(rd.xz, toOther) < -0.015) {
+    // Behind a riser, past the met face, lies the cell one in from the other way's side.
+    let behind = vec3i(faceN) - select(vec3i(i32(sign(toOther.x)), 0, 0), vec3i(0, 0, i32(sign(toOther.y))), abs(faceN.x) > 0.5);
+    let into = quarter + vec3i(corner.x, 0, corner.y) * 4;
+    if (seen) {
+      let out = dot(d, toOther);
+      if (ceil(out) - out <= otherLean && quarterHeld(into + behind)) { n = toOther; }
+    } else if (kindExactAt((into >> vec3u(2u)) + behind - g.level[0].cells, 0u) != 0u) { n = toOther; }
   }
   let toward = -dot(rd.xz, n);
   if (toward < 0.004) { return none; }
