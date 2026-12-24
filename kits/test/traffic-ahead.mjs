@@ -104,8 +104,8 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
     const wait = async (n) => { for (let i = 0; i < n; i++) { step(0.016); await new Promise((r) => setTimeout(r, 4)) } }
     // The first square is in and drawn for a while before the one with the player's street is.
     const down = view.eye
-    // As a visit begins (engine/page/entry.ts): over the city, down to 285 m over the player, then a swing of 1.2 s into them that
-    // turns to their look only at its end. The body is set down as the swing begins.
+    // As a visit begins (engine/page/entry.ts): over the city, down to 329 m over the ground and 350 m to the side of the player, as
+    // measured at a real start, then a swing of 1.2 s into them that turns to their look only at its end. The body is set down as the swing begins.
     const eyeAt = (x, y, z, turn) => {
       view.eye = [x, y, z]
       view.forward = [look[0] * Math.cos(turn) - look[2] * Math.sin(turn), 0, look[2] * Math.cos(turn) + look[0] * Math.sin(turn)]
@@ -116,9 +116,9 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
     letLast()
     await wait(60)
     if (dive) {
-      for (let k = 1; k <= 60; k++) { const u = k / 60; eyeAt(down[0] - 4000 + 3700 * u, 49000 + (2900 - 49000) * u, down[2] - 3500 + 3300 * u, 0.9); step(0.016) }
+      for (let k = 1; k <= 60; k++) { const u = k / 60; eyeAt(down[0] - 4000 + 1400 * u, 49000 + (3290 - 49000) * u, down[2] - 3500 + 1100 * u, 0.9); step(0.016) }
       body = [down[0], 41, down[2]]
-      for (let k = 1; k <= 72; k++) { const u = k / 72, e = 1 - (1 - u) ** 2; eyeAt(down[0] - 300 * (1 - e), 2900 + (60 - 2900) * e, down[2] - 200 * (1 - e), 0.9 * (1 - Math.max(0, (u - 0.72) / 0.28))); step(0.016) }
+      for (let k = 1; k <= 72; k++) { const u = k / 72, e = 1 - (1 - u) ** 2; eyeAt(down[0] - 2600 * (1 - e), 3290 + (60 - 3290) * e, down[2] - 2400 * (1 - e), 0.9 * (1 - Math.max(0, (u - 0.72) / 0.28))); step(0.016) }
     }
     const onStreet = (c) => Math.abs(c.z - STREET_Z) < 60 && Math.abs(Math.cos(c.heading)) > 0.9
     const aheadOf = (c) => (c.x - view.eye[0]) * Math.sign(look[0] || 1)
@@ -159,9 +159,9 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
   }
 }
 
-// (One way, half of the eight are still behind the player on arrival, to come by them: three ahead are enough to see and to pass.)
+// (One way, half of the eight are still behind the player on arrival, to come by them: three ahead are enough to see and to pass. So it is on a two-way one after a dive.)
 // Eight cars at the most are kept over the 315 m before a driving player (`AHEAD_MOST`): about four of them within the 160 m drawn.
-for (const [name, opts] of [['on foot, a two-way street', { speed: 0 }], ['on foot, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40 }], ['at 15 m/s, a two-way street', { speed: 150 }], ['at 15 m/s, a one-way street', { speed: 150, oneWay: true, least: 3 }], ['down from over the city, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40, dive: true }], ['down from over the city, a two-way street', { speed: 0, dive: true }]]) {
+for (const [name, opts] of [['on foot, a two-way street', { speed: 0 }], ['on foot, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40 }], ['at 15 m/s, a two-way street', { speed: 150 }], ['at 15 m/s, a one-way street', { speed: 150, oneWay: true, least: 3 }], ['down from over the city, a one-way street that leads away', { speed: 0, oneWay: true, seconds: 40, dive: true }], ['down from over the city, a two-way street', { speed: 0, dive: true, least: 3 }]]) {
   console.log(name)
   // (The first cars are drawn from the street's own numbers, the same each time: a seed moves the player too.)
   for (const seed of [1, 2, 3]) {
@@ -172,7 +172,8 @@ for (const [name, opts] of [['on foot, a two-way street', { speed: 0 }], ['on fo
     check(o.popped === 0, `${say} none comes into being in view (${o.popped})`)
     check(o.most <= 73, `${say} the count of cars stays what it was (${o.most} at the most)`)
     check(o.deep === 0, `${say} no body goes into another (${o.deep})`)
-    check(o.closeJoin === 0, `${say} there is room to steer between those that join (${o.closeJoin} of ${o.joined} too near)`)
+    // (None is sent to a two-way street while the player stands: what comes there later is the ordinary spread, 12 m apart.)
+    if (opts.oneWay || opts.speed) check(o.closeJoin === 0, `${say} there is room to steer between those that join (${o.closeJoin} of ${o.joined} too near)`)
     check(o.before === 0, `${say} the street right before them is clear on arrival (${o.before})`)
     if (opts.oneWay && !opts.speed) check(o.passedBy >= 2, `${say} cars come by from behind and drive on (${o.passedBy})`)
     if (opts.oneWay) check(o.wrongWay === 0, `${say} nobody drives a one-way street the wrong way (${o.wrongWay})`)

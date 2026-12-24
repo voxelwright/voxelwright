@@ -28,6 +28,7 @@ import {
   HOLD_SEEN,
   LANE_CELLS,
   TRAFFIC_DRIVEN,
+  TRAFFIC_RETIRE,
   CAR_DRAWN,
   FILL_WAIT_MS,
   LANDING_OVER,
@@ -311,7 +312,7 @@ export function createTrafficSystem(
   /** Where the first cars are put about: the player's body when the eye is still on its way down to it, else the eye. */
   const landingView = (view: View): View => {
     const feet = o.feet(), eye = view.eye
-    if (!feet || eye[1] - feet[1] < LANDING_OVER || Math.hypot(feet[0] - eye[0], feet[2] - eye[2]) > CAR_DRAWN) return view
+    if (!feet || eye[1] - feet[1] < LANDING_OVER || Math.hypot(feet[0] - eye[0], feet[2] - eye[2]) > TRAFFIC_RETIRE) return view
     return { ...view, eye: [feet[0], feet[1], feet[2]] }
   }
 
