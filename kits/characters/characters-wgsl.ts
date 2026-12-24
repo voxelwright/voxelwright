@@ -607,7 +607,7 @@ fn namedSurface(in: VertOut, given: Made, wet: vec2f, rd: vec3f, dist: f32, seen
     s.rough = worn.roughness;
   }
   s.albedo *= 1.0 - wet.x * rain;
-  s.rough = mix(s.rough, min(s.rough, wet.y), rain);
+  s.rough = wetRough(s.kind, s.rough, wet.y, rain);
   var col = madeDaylight(s, rd, seen, sky, open, lod.x);
   giOverride = vec4f(0.0);
   col += mat.emissive * 1.5;
@@ -624,7 +624,7 @@ fn namedSurface(in: VertOut, given: Made, wet: vec2f, rd: vec3f, dist: f32, seen
     let form = mix(vec3f(1.0), lamp.diffuse * 1.7, min(energy * 1.4, 0.75));
     col += s.albedo * vec3f(1.0, 0.78, 0.48) * form * (pool * (0.42 + 0.68 * pool) * (1.0 - 0.65 * u.giOn) * power);
     col += s.albedo * vec3f(0.9, 0.8, 0.7) * (0.06 * g.weather.z);
-    col += vec3f(1.0, 0.70, 0.42) * lamp.spec * (min(energy, 1.0) * 1.9 * (1.0 + 1.2 * rain) * power);
+    col += vec3f(1.0, 0.70, 0.42) * lamp.spec * (min(energy, 1.0) * 1.9 * wetGlint(s.kind, rain) * power);
     // Light reflected up from a wet pavement reaches the undersides of cuffs and the chin.
     col += vec3f(1.0, 0.62, 0.36) * (s.albedo * 0.48 + vec3f(0.045)) * (rain * pool * power * smoothstep(0.65, 1.5, 1.0 - s.n.y));
   }

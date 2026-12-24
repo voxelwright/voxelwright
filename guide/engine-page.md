@@ -531,7 +531,8 @@ The light and the surfaces of a street were rebuilt as one set (#2648), in this 
 | The end of a street sits back in the air. The air's table is asked for a longer way than the real one near the ground, and that haze is greyer than the sky | `march-shade-wgsl.ts` (`townAir`) | `test/city-air.mjs` |
 | A storm at dusk is steel blue overhead and paler over the roofs, and the towers standing back in it take the same tone | `march/wgsl-lib.ts` (`stormSky`) | `test/storm-sky.mjs` |
 | Distant white towers keep their windows | `far.ts` (`FAR_WALL_WHITE`) | `test/day-street.mjs` |
-| The road is darker beside and under a car in shade. In the sun the car's own shadow does it | `under.ts` | `test/under-shade-gpu.mjs` |
+| The road is darker beside and under a car in shade. In the sun the car's own shadow does it. Where a house's shade crosses the road it changes over about four cells, not one | `under.ts` (`sunOnGround`) | `test/under-shade.mjs`, `test/under-shade-gpu.mjs` |
+| Skin stays matte in the rain: water sheds off it in beads, so it is never glossier than dry and a street lamp shines no stronger off it. Cloth, nylon, leather and eyes do take a wet shine | `character-materials.ts` (`wetRough`, `wetGlint`) | `kits/test/character-materials.mjs` |
 | Black trim stays black under a lamp and keeps only glints. Silver paint turns from light to dark with the panel | `lights.ts` (`trim`), `vehicle-pbr-paint.ts` (`paintSilver`) | `test/trim-lamp-gpu.mjs`, `test/vehicle-pbr-paint.mjs` |
 | Tyre smoke is thrown back and out from the wheel that spins, some of it thick and most of it thin | `puffs.ts` (`tireSmoke`), `kits/vehicles/living/tyre-throw.ts` | `kits/test/tyre-smoke-gpu.mjs` |
 | Bits and glass that fly past the lens dwindle over the last two metres | `crumbs.ts`, `debris-shards-wgsl.ts` | `test/bits-near-gpu.mjs` |

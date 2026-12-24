@@ -23,13 +23,13 @@ export interface SurfaceLook {
   readonly sheenRough: number
   /** Sky caught at grazing angles, which draws the silhouette against the street. */
   readonly rim: number
-  /** How much darker water makes it, and how rough it is when wet: water stands on nylon and soaks into jersey. */
+  /** How much darker water makes it, and how rough it is when wet: water stands on nylon and soaks into jersey, and skin sheds it (`wetRough`). */
   readonly wet: readonly [dark: number, rough: number]
 }
 
 /** One row for every name in SURFACES but 'none'. */
 export const SURFACE_LOOKS: Readonly<Record<string, SurfaceLook>> = {
-  skin: { kind: 'skin', f0: 0.028, sun: 0.56, wrap: 0, fill: 0.20, sheen: 0.30, sheenRough: 0.55, rim: 0.35, wet: [0.05, 0.3] },
+  skin: { kind: 'skin', f0: 0.028, sun: 0.56, wrap: 0, fill: 0.20, sheen: 0.30, sheenRough: 0.55, rim: 0.35, wet: [0.05, 0.58] },
   eye: { kind: 'eye', f0: 0.030, sun: 0.52, wrap: 0.25, fill: 0.16, sheen: 0, sheenRough: 0.1, rim: 0, wet: [0, 0.1] },
   hair: { kind: 'hair', f0: 0.046, sun: 0.70, wrap: 0.35, fill: 0.12, sheen: 1, sheenRough: 0.32, rim: 0.7, wet: [0.35, 0.4] },
   nylon: { kind: 'cloth', f0: 0.042, sun: 0.84, wrap: 0.05, fill: 0.07, sheen: 0.16, sheenRough: 0.45, rim: 1, wet: [0.14, 0.24] },
@@ -81,6 +81,16 @@ fn highlightGrain(mapped: vec3f) -> f32 {
   return min(0.5 * (dot(x, x) + dot(y, y)), 0.18);
 }
 fn grained(rough: f32, grain: f32) -> f32 { return min(sqrt(sqrt(rough * rough * rough * rough + grain)), 0.98); }
+
+/**
+ * How rough a surface is in the rain. Water lies smooth over cloth, nylon and leather and narrows their highlight. Skin's oil
+ * throws it off in beads, which only break a highlight up: a wet face is never glossier than the same face dry (#2612).
+ */
+fn wetRough(kind: u32, rough: f32, wetAt: f32, rain: f32) -> f32 {
+  return mix(rough, select(min(rough, wetAt), max(rough, wetAt), kind == KIND_SKIN), rain);
+}
+/** How much stronger a street lamp shines back off the film of water on a surface. Skin holds no film. */
+fn wetGlint(kind: u32, rain: f32) -> f32 { return 1.0 + select(1.2, 0.0, kind == KIND_SKIN) * rain; }
 
 struct Made {
   albedo: vec3f, rough: f32,
