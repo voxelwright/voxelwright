@@ -2,8 +2,8 @@
 // headless sway of its own, with its own Wayland and IPC sockets in a folder of its own, so the desktop someone is
 // working on is never drawn on or read. Headless Chrome runs on a 60 Hz clock of its own whatever it is told.
 //
-// Two things make the output's refresh real to Chrome. `screen165-present.c` is preloaded and says the interval a
-// headless output leaves at 0. And sway is run from a copy: /usr/bin/sway has the file capability cap_sys_nice, and
+// Two things make the output's refresh real to Chrome. `screen165-present.c` is preloaded: it says the interval a
+// headless output leaves at 0, and keeps the output's frame timer on a fixed 164.9 Hz grid. And sway is run from a copy: /usr/bin/sway has the file capability cap_sys_nice, and
 // the dynamic loader ignores LD_PRELOAD for a binary with capabilities.
 import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -65,7 +65,7 @@ export async function startScreen165() {
   try {
     const shim = join(dir, 'present.so'), sway = join(dir, 'sway')
     const source = join(dirname(fileURLToPath(import.meta.url)), 'screen165-present.c')
-    const built = spawnSync('gcc', ['-shared', '-fPIC', '-O2', `-DREFRESH_NS=${Math.round(SCREEN.periodMs * 1e6)}u`, '-o', shim, source], { encoding: 'utf8' })
+    const built = spawnSync('gcc', ['-shared', '-fPIC', '-O2', `-DREFRESH_NS=${Math.round(SCREEN.periodMs * 1e6)}u`, '-o', shim, source, '-ldl'], { encoding: 'utf8' })
     if (built.status !== 0) throw new Error(`gcc could not build ${source}: ${built.stderr || built.error}`)
     copyFileSync(found('sway'), sway)
     chmodSync(sway, 0o755)
@@ -107,8 +107,7 @@ export async function startScreen165() {
 
 /**
  * The display's refresh as a page sees it: a blank page's animation frames for `ms` after `settleMs`, their median gap
- * and its window. The headless output's own timer counts whole milliseconds, so the gaps sit a little over the 6.06 ms
- * it reports, and a busy machine pushes them further: the gate asks a few times before it gives up.
+ * and its window. A browser just started can read slow for a moment: the gate asks a few times before it gives up.
  */
 export async function measureRefresh(browser, { ms = 2500, settleMs = 1500 } = {}) {
   const context = await browser.newContext({ viewport: null })
