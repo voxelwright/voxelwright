@@ -163,6 +163,8 @@ export function createPostOverlayFx(
   const contactPrepScratch = {
     depth: null as unknown as GPUTextureView,
     vis1: null as GPUTextureView | null,
+    globals: null as GPUBuffer | null,
+    sunMap: null as GPUTextureView | null,
     renderSize: ZERO_V3 as unknown as readonly [number, number],
     projParams: contactProjScratch,
     sunDir: ZERO_V3 as readonly [number, number, number],
@@ -445,8 +447,11 @@ export function createPostOverlayFx(
         contactProjScratch.forward = v.forward
         contactPrepScratch.depth = to.depth
         // Single unified contact-shadow pass over exact refined scene + overlay depth (`to.depth`, #1557):
-        // grounds curbs, tires, character shoes, and props without unrefined-vis1 stair-step self-occlusion.
+        // grounds curbs, tires, character shoes, and props without unrefined-vis1 stair-step self-occlusion,
+        // while gating on `march.globals` + `march.sun.all` so indoor rooms & shadowed corners stay untouched (#2648).
         contactPrepScratch.vis1 = null
+        contactPrepScratch.globals = march.globals
+        contactPrepScratch.sunMap = march.sun.all
         contactPrepScratch.renderSize = to.size
         contactPrepScratch.sunDir = march.sun.s
         contactPrepScratch.strength = Math.max(0, Math.min(1, shownDirect * contactDayWeight * (1 - overcast * 0.75)))

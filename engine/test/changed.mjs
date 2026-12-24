@@ -115,7 +115,7 @@ export const RULES = [
   [/^engine\/(heavy\.mjs|test\/heavy-queue\.mjs)$/, "the machine's heavy-job queue", ['heavy-queue']],
   [/^engine\/test\/workbench-daemon\.mjs$/, "the workbench daemon's life (orphans, second daemons, stale code)", ['workbench-daemon']],
   [/^engine\/factory\/people\//, 'people from pictures: what the pack they make must hold (#2498)', ['character-dress']],
-  [/^engine\/page\/gtao\.ts$/, 'ambient occlusion and contact shadows', ['types', 'wgsl-dawn-check', 'visual-v1-core', 'character-look']],
+  [/^engine\/(?:page\/gtao\.ts|test\/contact-shadow-sun\.mjs)$/, 'ambient occlusion and contact shadows', ['types', 'contact-shadow-sun', 'pipeline-registry', 'wgsl-dawn-check', 'visual-v1-core', 'character-look']],
   [/^engine\/factory\/(?:sculpt\/|reference-views\.md$)/, 'local Blender sculpt inspection & reference workbook tools (#2153, #2154, #2234)', ['sculpt-refs', 'sculpt-prompts']],
   [/^engine\/sf\/(sketchfab-fetch\.mjs|weapons\/)/, 'Sketchfab weapon importer, normalizer, and normalized GLB weapon packs (#1084)', ['sketchfab-fetch']],
   [/^engine\/(?:sf\/(?:source-fair|fair-(?:native|shape|topology))|test\/lib\/source-fair)\.mjs$/, "source fairing and hero gates", ['source-fair', 'source-gate', 'workbench-tooling']],

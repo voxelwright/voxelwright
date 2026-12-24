@@ -71,6 +71,7 @@ let checks = [
   ['lane-grid', 'node', ['../kits/test/lane-grid.mjs'], false, here, { noCore: true }],
   ['solo-hurts', 'node', ['../kits/test/solo-hurts.mjs'], false],
   ['under-shade', 'node', ['test/under-shade.mjs'], false, here, { noCore: true }],
+  ['contact-shadow-sun', 'node', ['test/contact-shadow-sun.mjs'], false, here, { noCore: true }],
   ['audit-course', 'node', ['test/audit-course.mjs'], false, here, { noCore: true }],
   ['intro-route', 'node', ['../games/voxels-world/test/intro-route.mjs'], false, here],
   ['free-roam', 'node', ['../games/voxels-world/test/free-roam.mjs'], false, here, { noCore: true }],
