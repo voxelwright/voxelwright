@@ -27,6 +27,7 @@ import { shadeTrackCWgsl } from './march-shade/track-c.ts'
 import { shadeSunSkyWgsl } from './march-shade/sun-sky.ts'
 import { shadeLightsWgsl } from './march-shade/lights.ts'
 import { litPrimaryWgsl } from './march-shade/lit-primary.ts'
+import { surfaceWgsl } from './march-shade/surface.ts'
 import { shadeFinishWgsl } from './march-shade/finish.ts'
 import { NEAR_PROBES, LAZY_MIRROR_SKY, SUN_VOGEL_8_WGSL, KRING_WGSL, RING_WGSL, BESIDE4_WGSL, AROUND13_WGSL } from './march-shade/common.ts'
 export { STYLE_C_HILL, NEAR_PROBES, LAZY_MIRROR_SKY, DISPLAY_CUT_WGSL } from './march-shade/common.ts'
@@ -273,5 +274,6 @@ ${HOVER_HIGHLIGHT_WGSL}
     + shadeSunSkyWgsl(world, deps, useF16)
     + shadeLightsWgsl(world, deps, useF16)
     + litPrimaryWgsl(world, useF16, probe, canGroundTrails)
+    + surfaceWgsl(world)
     + shadeFinishWgsl(world, probe)
 }
