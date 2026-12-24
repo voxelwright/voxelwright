@@ -231,9 +231,10 @@ fn upperWindowPlane(rd: vec3f, t: f32, fineCell: vec3i, kind: u32) -> vec2f {
 /**
  * How far the light a wall gathers by day is taken to its own grey. Style C's sky is cobalt with almost no red in it, and
  * the GI and the sky's fill brought that onto shaded paint whole: an aqua wall kept a tenth of its red and read as a
- * lamp. An eye on a street has adapted to the sky's blue, which the sky itself keeps.
+ * lamp. An eye on a street has adapted to the sky's blue, which the sky itself keeps. Half, not 0.8 (#2648): at 0.8 every
+ * wall in shade was grey, with no cool sky or warm bounce left in it.
  */
-export const WALL_LIGHT_WHITEN = 0.8
+export const WALL_LIGHT_WHITEN = 0.5
 
 // Every finish ends the same way: its colour, its class of surface, and which joints lie in it.
 const finish = (albedo: string, mat: string) =>

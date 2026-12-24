@@ -187,9 +187,9 @@ test('triplanar noise stays off surveyed walls, and mortar off quarter cells', (
 })
 
 test('a joint keeps its whole cavity from the sky and part of it from every lamp path', () => {
-  const softened = lit.indexOf('ambientAo = mix(ambientAo, mix(vec3f(1.0), ambientAo, 0.76), giMix);')
+  const bounce = lit.indexOf('giOverride = vec4f(min(giIrr')
   const cavity = lit.indexOf('ambientAo *= surface.cavity; specAo *= surface.cavity;')
-  assert.ok(softened > 0 && cavity > softened && lit.indexOf('var effAmbientAo = ambientAo;') > cavity, 'the bounce does not soften a joint')
+  assert.ok(bounce > 0 && cavity > bounce && lit.indexOf('var effAmbientAo = ambientAo;') > cavity, 'the bounce does not soften a joint')
   assert.match(lit, /let lampCavity = surfaceLampCavity\(surface\.cavity\);/)
   assert.match(lit, /\* ptGainPre \* lampCavity;/)
   assert.match(lit, /let ptGain = [^;]*\* lampCavity;/)

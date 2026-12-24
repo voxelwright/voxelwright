@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { collapseMeshByMask, lobeMesh, palmMesh, VERTEX_WORDS } from '../page/street-tree-mesh.ts'
-import { StreetTrees, treeWire, TREE_STRIDE, TREE_TILE, INSTANCE_WORDS } from '../page/street-trees.ts'
+import { StreetTrees, treeWire, TREE_BUDGETS, TREE_STRIDE, TREE_TILE, INSTANCE_WORDS } from '../page/street-trees.ts'
 
 const intact = 0xffffffff, fullId = 0xfee10bad
 const record = (id, x, z, part = 2, form = 0, index = 0) => [
@@ -207,7 +207,7 @@ for (const [tier, reach, maxTrees, maxInstances, bytes, maxTiles] of [
       trees.pack()
       assert.equal(trees.count, expected)
       assert.equal(new Set(ids(trees)).size, expected / parts)
-      assert.equal(trees.uints.byteLength, maxInstances * 48)
+      assert.equal(trees.uints.byteLength, (maxInstances + TREE_BUDGETS[tier].hedges) * 48)
       assert.ok(trees.uints.byteLength <= bytes)
       // Fill more tiles past both residency and draw limits.
       let nextId = roots
@@ -256,5 +256,153 @@ for (const [tier, reach, maxTrees, maxInstances, bytes, maxTiles] of [
     assert.ok(peak.tears > 0 && peak.hidden > 0 && peak.instances > 0)
     assert.deepEqual(s.stats(), baseline)
     t.diagnostic(`peak ${JSON.stringify(peak)}, final ${JSON.stringify(s.stats())}`)
+  })
+}
+
+// A hedge lobe as bay/trees.rs shapes it over a 1 m square of leaves 12 cells tall standing at y = 101:
+// radii 1.42 of the half extents, middle 0.4 and half height 0.68 of the leaf height.
+const FOOT = 101
+const hedge = (id, x0, z0, yaw = 0) => [
+  id, 2 | 7 << 8, (x0 + 5) * 32, Math.round((FOOT + 4.8) * 32), (z0 + 5) * 32,
+  227, 261, 227, yaw, 0x1234567, 0xcafeabcd, 112 << 16 | FOOT,
+]
+const box = (x0, z0, wide = 10) => {
+  const cells = []
+  for (let x = x0; x < x0 + wide; x++) for (let z = z0; z < z0 + 10; z++) {
+    for (let y = FOOT; y < FOOT + 12; y++) cells.push([x, y, z])
+  }
+  return cells
+}
+
+for (const [tier, hedgeReach, cap] of [['desktop', 800, 4096], ['phone', 400, 512]]) {
+  test(`${tier} hedges have their own reach and cap, nearest first, beside the trees`, () => {
+    assert.equal(TREE_BUDGETS[tier].hedgeReach, hedgeReach)
+    assert.equal(TREE_BUDGETS[tier].hedges, cap)
+    assert.ok(cap * 48 <= (tier === 'desktop' ? 197_000 : 25_000))
+    const s = new StreetTrees(tier)
+    s.update(250, 250)
+    drain(s, ({ x, z }) => z === 0 && x <= 250 + hedgeReach && x + TREE_TILE > 250 + hedgeReach
+      ? words(hedge(1, 245 + hedgeReach, 245), hedge(2, 246 + hedgeReach, 245), record(3, 251 + hedgeReach, 250))
+      : words())
+    assert.deepEqual(ids(s).sort(), [1, 3], 'a hedge at its reach is drawn, one cell past it is not; a tree is')
+    s.update(251, 250)
+    s.pack()
+    assert.deepEqual(ids(s).sort(), [1, 2, 3])
+    assert.deepEqual(s.groups.map(g => g.count), [3, 0, 0, 0, 0, 0, 0, 0, 0], 'shrubs draw with the broadleaf lobe')
+
+    // Trees to their lobe cap and hedges past theirs, listed farthest first.
+    const full = new StreetTrees(tier)
+    full.update(250, 250)
+    const records = []
+    for (let id = 1; id <= TREE_BUDGETS[tier].trees + 100; id++) records.push(record(id, 250, 250))
+    const step = (hedgeReach - 10) / (cap + 300)
+    for (let n = cap + 300; n > 0; n--) records.push(hedge(100000 + n, 245 + Math.round(n * step), 245))
+    assert.ok(accept(full, full.nextRequest(), words(...records)))
+    full.pack()
+    const drawn = ids(full)
+    assert.equal(drawn.filter(id => id > 100000).length, cap)
+    assert.equal(drawn.filter(id => id <= 100000).length, TREE_BUDGETS[tier].trees, 'hedges take no tree slot')
+    assert.equal(full.count, TREE_BUDGETS[tier].trees + cap)
+    const farthest = Math.max(...drawn.filter(id => id > 100000)) - 100000
+    assert.ok(farthest <= cap + (cap + 300) / 32, `the far hedges wait: drew number ${farthest} of ${cap}`)
+  })
+}
+
+test('hedge clumps tear with the cells, the same in any order, and only where they were torn', () => {
+  for (const yaw of [0, 32768]) {
+    const s = fixture(words(hedge(1, 240, 240, yaw), hedge(2, 290, 240), record(3, 400, 250)))
+    const mask = id => { s.pack(); return s.uints[ids(s).indexOf(id) * INSTANCE_WORDS + 7] }
+    const cells = box(240, 240)
+    let whole
+    for (const order of [cells, cells.toReversed(), shuffled(cells, 7), shuffled(cells, 11)]) {
+      for (const p of order) s.editLeaf(...p)
+      whole ??= mask(1)
+      assert.equal(mask(1), whole)
+      assert.deepEqual([mask(2), mask(3)], [intact, intact])
+      for (const p of order) s.editLeaf(...p, false)
+      assert.equal(mask(1), intact)
+      assert.equal(s.stats().tears, 0)
+    }
+    // All its leaves gone, so is the lobe, but for tufts that hung under the ground or past the leaves.
+    const left = m => { let n = 0; for (; m; m &= m - 1) n++; return n }
+    assert.ok(left(whole) <= 4, `${left(whole)} of 32 clumps left on a hedge torn away`)
+    // Half torn: the clumps over the other half stay.
+    for (const p of box(240, 240, 5)) s.editLeaf(...p)
+    const half = left(mask(1))
+    assert.ok(half >= 10 && half <= 22, `${half} of 32 clumps left on a hedge torn in half`)
+  }
+})
+
+test('hedges dropped for distance come back with the tree tears and hides kept, records in any order', () => {
+  const s = new StreetTrees('phone')
+  s.update(250, 250)
+  // The hedge is listed before the tree.
+  const reply = () => words(hedge(7, 245, 245), record(8, 250, 250), record(9, 260, 250))
+  const produce = ({ x, z }) => x === 0 && z === 0 ? reply() : words()
+  drain(s, produce)
+  assert.deepEqual(ids(s).sort(), [7, 8, 9])
+  for (const p of samples(lobeMesh('broadleaf', 0), 31)) s.editLeaf(...p)
+  s.hideTree(9)
+  s.pack()
+  const torn = () => s.uints[ids(s).indexOf(8) * INSTANCE_WORDS + 7]
+  const mask = torn()
+  assert.notEqual(mask, intact)
+
+  s.update(1150, 250)
+  drain(s, produce)
+  assert.deepEqual([s.stats().hedges, s.stats().trees, s.stats().hidden], [0, 2, 1], 'out of hedge reach, in tree reach')
+  assert.deepEqual(ids(s), [8])
+  assert.equal(torn(), mask)
+
+  s.update(250, 250)
+  const ask = s.nextRequest()
+  assert.deepEqual([ask.x, ask.z], [0, 0], 'fetched again for its hedges')
+  s.hear({ kind: 'trees', id: ask.id, lacking: true }, 0)
+  s.pack()
+  assert.deepEqual(ids(s), [8], 'trees stay while it waits')
+  accept(s, s.nextRequest(performance.now() + 2000), reply())
+  s.pack()
+  assert.deepEqual(ids(s).sort(), [7, 8])
+  assert.equal(torn(), mask)
+  assert.equal(s.stats().hidden, 1)
+  drain(s, ({ x, z }) => {
+    assert.notDeepEqual([x, z], [0, 0], 'the held tile is not asked a third time')
+    return words()
+  })
+})
+
+for (const tier of ['desktop', 'phone']) {
+  test(`${tier} 2 km out and back with trees and hedges keeps storage flat`, t => {
+    const s = new StreetTrees(tier), buffer = s.uints.buffer, budget = TREE_BUDGETS[tier]
+    // A green tile: 40 trees and 600 hedge lobes, ids fixed by place.
+    const produce = ({ x, z }) => {
+      const tile = (x / TREE_TILE + 100) * 1000 + z / TREE_TILE + 100
+      const records = []
+      for (let n = 0; n < 40; n++) records.push(record(tile * 1000 + n + 1, x + 5 + n * 12, z + 250))
+      for (let n = 0; n < 600; n++) records.push(hedge(tile * 1000 + 100 + n, x + n % 30 * 16, z + Math.floor(n / 30) * 25))
+      return words(...records)
+    }
+    const peak = {}
+    let baseline
+    for (let step = 0; step <= 160; step++) {
+      const travel = (80 - Math.abs(80 - step)) * 250
+      s.update(250 + travel, 250)
+      // drain() itself fails on a tile that is fetched and dropped for ever.
+      drain(s, produce)
+      if (travel % TREE_TILE === 0) {
+        for (const p of box(240 + travel, 240)) s.editLeaf(...p)
+        s.markUploaded(s.pack())
+      }
+      const stats = s.stats()
+      if (!step) baseline = stats
+      for (const [key, value] of Object.entries(stats)) peak[key] = Math.max(peak[key] ?? 0, value)
+      assert.ok(stats.hedges <= 2 * budget.hedges + 600, `holds ${stats.hedges} hedge lobes`)
+      assert.ok(stats.trees <= 2 * budget.trees)
+      assert.equal(buffer, s.uints.buffer)
+    }
+    assert.ok(peak.hedges > 0 && peak.tears > 0 && peak.instances > 0)
+    const end = s.stats()
+    for (const key of ['tiles', 'trees', 'hedges', 'records', 'instances', 'bytes']) assert.equal(end[key], baseline[key], key)
+    t.diagnostic(`peak ${JSON.stringify(peak)}, final ${JSON.stringify(end)}`)
   })
 }

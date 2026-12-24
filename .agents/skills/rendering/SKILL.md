@@ -184,7 +184,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
     `evalRestirLightGGX`, #1492) now share `localPbrGgxWgsl` in `engine/page/march-shade-wgsl.ts`: unified
     windowed inverse-square attenuation `localLightAttenuation`, dual-lobe spotlight `localLightSpot`, energy-conserving
     multiscattering GGX (`evalLocalGgxBrdf` + `ggxMultiScatterComp`), unified wet-beam boost `localLightSpecBoost`,
-    and separated diffuse/specular HDR soft-shoulder `compressLocalLightHdr` (diffuse knee 0.26 -> ceiling 1.14;
+    and separated diffuse/specular HDR soft-shoulder `compressLocalLightHdr` (diffuse knee 0.55 -> ceiling 2.0, #2648;
     specular knee 1.80 -> ceiling 7.14 so headlights, taillights, and neon clear night bloom while pale walls stay
     below lit windows). ReSTIR-DI outputs full RGB specular (`specOutputView`) alongside demodulated diffuse and
     re-validates temporal reuse visibility (`cs_temporal_reuse`, propagating transitions into the scene denoiser) so
