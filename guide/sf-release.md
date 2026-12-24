@@ -279,6 +279,21 @@ Published packs allow two optional trailers after the trunks, in the following o
 | | `u16`, `u16` | Width and height in texels |
 | | width × height bytes | Palette indices, row-major from the bottom. 0 leaves the procedural wall. |
 
+### Whole buildings
+
+A building can be made whole from rules: rooms, stairs, a back and a roof, so what is seen from the street is what is walked into (#2580). A section `HSE1` behind the place rules in `bay/rules-<sha256>.bin` lists such buildings. **No release has one yet.** `node engine/sf/build.mjs --houses <records>` stands trials from a file of records in a city; without the switch the rules pack is what it was. Which real building gets which rules is to come from photographs and the city's records of that very building.
+
+A record is 112 bytes: which outline it stands in for, its lot, its style and trade, a seed, and how the pavement climbs along each side. `engine/core/src/houses/record.rs` has the layout, `engine/sf/houses.mjs` writes it and says what the JSON holds, and `node engine/sf/houses.mjs measure <built city> <records>` fills in the pavement heights.
+
+The style is a set of rules, so two lots of one style get two buildings that are plainly by the same builder. The core makes a building when it reads the rules pack, in about a millisecond, and holds 100 to 260 KB for it. Its rooms are open in the two finest cell sizes and solid from there on. A test holds each 6.4 m sector to 16,384 cells drawn in quarters.
+
+- **It breaks like the rest of the city.** Blasts, bullets and cars take cells out of it and the damage stays. Whether a car gets in depends on its speed and weight, the opening, and how high the floor is over the pavement.
+- **Trim goes with its wall.** A moulding or a sash is thinner than a cell, so nothing that breaks a wall hits it. Quarter cells more than two cells from a cell that is still there are dropped once a sector has been edited (`Scratch::drop_thin`).
+- **Awnings and names are meshes.** They are drawn with `?fittings=1`. The building hangs `Fitting` records on its walls and keeps a level soffit inside each awning. An awning falls when half of the rail behind it is gone.
+- **Somebody lives there.** The rules say whose lamps are on of an evening: a flat with nobody in is dark, and a bedroom often has only the lamp by the bed on. Seen from the street a lit room is as amber as the city's other windows (`engine/page/landmark-lamps.ts`).
+
+`cargo run --release --example house` in `engine/core/` draws a building on the processor from a records file.
+
 ### Local frontage trial
 
 A private level-0 tile can opt into the experiment by appending `SFF1` after any fixtures and paint. The cook copies this tail to the end of `BAYC` and fits it again on load. Cleared lots keep their edge numbers but receive no shop or entrance. Omitting the trailer keeps the published layout and the existing generator. Never repin a published release for this comparison.
