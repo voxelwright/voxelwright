@@ -20,6 +20,7 @@ const device = {
   createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createBindGroup: () => ({}), pushErrorScope() {}, popErrorScope: async () => null,
   createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
   createRenderPipeline: () => ({}), createRenderPipelineAsync: async () => ({}),
+  createTexture: () => ({ createView: () => ({}), destroy() {} }),
   createBuffer: ({ usage }) => ({ usage, destroy() {} }),
   queue: { writeBuffer(buffer, _at, data, from = 0, n = data.length) { if (buffer.usage & GPUBufferUsage.VERTEX) corners = data.slice(from, from + n) } },
 }
@@ -30,7 +31,7 @@ function laid(sun, { drawn = false, ...more } = {}) {
   corners = null
   pass.prepare(to, view, [{ at: [500, 6, 300], yaw: 0.6, half: [24, 10], high: 12, lift: 0, ...more }], () => 0, 0.8, sun, undefined, 1, 1, drawn)
   const at = []
-  for (let i = 0; i < 6; i++) at.push([corners[i * 6] - 500, corners[i * 6 + 2] - 300])
+  for (let i = 0; i < 6; i++) at.push([corners[i * 9] - 500, corners[i * 9 + 2] - 300])
   const mean = (k) => (Math.min(...at.map((p) => p[k])) + Math.max(...at.map((p) => p[k]))) / 2
   return [mean(0), mean(1)]
 }

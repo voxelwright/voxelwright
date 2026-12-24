@@ -388,7 +388,9 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
   }
   // A lacquered panel is a mirror to a lamp: on a flat plate the whole lobe lands at once and a car behind turned the
   // player's black tail panel white (#2591). Coated surfaces keep the glint and lose the flood.
-  if (clearcoat > 0.05) { specSum = specSum * 0.3 / (1.0 + 0.6 * max(specSum.r, max(specSum.g, specSum.b))); }
+  ${opts.withWet ? 'if (clearcoat > 0.05) { specSum = specSum * 0.3 / (1.0 + 0.6 * max(specSum.r, max(specSum.g, specSum.b))); }' : `// Black satin trim the same: without a coat it took the whole flood, grey beside its own black, coated edge.
+  let trim = smoothstep(0.2, 0.4, rough) * (1.0 - smoothstep(0.02, 0.15, dot(albedo, vec3f(0.2126, 0.7152, 0.0722))));
+  specSum *= mix(1.0, 0.3 / (1.0 + 0.6 * max(specSum.r, max(specSum.g, specSum.b))), max(select(0.0, 1.0, clearcoat > 0.05), trim));`}
   return ll_compressLocalLightHdr(diffSum, specSum);
 }
 `

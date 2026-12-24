@@ -35,6 +35,11 @@ const BLADE_POWER = 2.6, BOARD_POWER = 2.4
  * nothing between them, and the eye judges it by the tubes. At the average its streak was lost beside a shop window's.
  */
 const BLADE_FACE = 2.4, BOARD_FACE = 1.9
+/**
+ * A neon blade's halo on the wall it hangs from (#2591): how strong against its light on the street, where it has halved,
+ * how far it reaches, and from how far the eye sees it (cells). Short, so the rooms behind the wall stay out of it.
+ */
+const HALO = 0.75, HALO_HALF = 11, HALO_RANGE = 80, HALO_REACH = 520
 /** Between a street lamp's 65 and nothing: a sign gives way to lamps, signals and cars where a tier runs out of lights. */
 const PRIORITY = 42
 
@@ -139,6 +144,11 @@ export function createSignLight(gain = 1): SignLight {
         // as it is, while a light has fallen off by the square, so a sign further off falls off more slowly. Not by much: at 0.3 the blades down a block washed whole house fronts pink.
         const d = Math.hypot(at[o] - sink.eyeX, at[o + 1] - sink.eyeY, at[o + 2] - sink.eyeZ)
         lit++
+        // (A blade's face looks both ways: `add` gives it no normal.)
+        if (at[o + 19] === 0 && at[o + 20] === 0 && d < HALO_REACH) {
+          const h = p * HALO * Math.min(1, (HALO_REACH - d) / 160)
+          sink.addPoint(at[o + 9], at[o + 10], at[o + 11], at[o + 6] * h, at[o + 7] * h, at[o + 8] * h, HALO_RANGE, HALO_HALF, 0, PRIORITY - 8)
+        }
         sink.addSpot(at[o], at[o + 1], at[o + 2], at[o + 3], at[o + 4], at[o + 5],
           at[o + 6] * p, at[o + 7] * p, at[o + 8] * p,
           Math.min(SIGN_RANGE, 200 + 0.75 * d), Math.max(SIGN_HALF, 0.17 * d), -0.1, 0.65, 0, 0, 1, PRIORITY, undefined, true)

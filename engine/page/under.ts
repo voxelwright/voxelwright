@@ -5,43 +5,72 @@
 // against the depth of what is marched, darkening what is drawn there. Its shadow cast across the street by a low sun
 // is not this: that is the body's cells in the sun's maps, or the moving things' own (dynamic-shadows.ts).
 import { DEPTH, shader, type Target } from '../probe/gpu.ts'
-import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, SHADOWS, sunlitText, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
 import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 
-const CODE = /* wgsl */ `
-struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, pad: f32, ndcJitter: vec2f, pad1: vec2f }
+/** How far past its outline a thing keeps the sky off the ground (cells): a car's side, 1.4 m high, hides a fifth of it 1 m off. */
+const REACH = 16
+
+// Written when the pass is first warmed: the sun maps' size is chosen after boot (sun.ts), as for the wheels.
+const code = () => /* wgsl */ `
+${GLOBALS}
+struct U { right: vec3f, tanHalf: f32, up: vec3f, aspect: f32, forward: vec3f, standsIn: f32, ndcJitter: vec2f, pad1: vec2f }
 @group(0) @binding(0) var<uniform> u: U;
-struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) dark: f32 }
+@group(0) @binding(1) var<uniform> g: Globals;
+@group(0) @binding(2) var sunMap: texture_2d_array<f32>;
+${sunlitText(false)}
+struct Out { @builtin(position) pos: vec4f, @location(0) local: vec2f, @location(1) @interpolate(flat) dark: f32, @location(2) @interpolate(flat) body: vec3f, @location(3) at: vec3f }
 const NEAR = 1.0;
 const FAR = 100000.0;
-// A corner: where it is from the eye (the world's cells), where it is across the quad (-1 to 1), and how dark the middle is.
-@vertex fn vs(@location(0) at: vec3f, @location(1) uv: vec2f, @location(2) dark: f32) -> Out {
+// A corner: where it is from the eye (the world's cells), where it is from the thing's middle in the thing's own turn
+// (cells), how dark the middle is, and half the thing's width along its own x and z and its height (cells).
+@vertex fn vs(@location(0) at: vec3f, @location(1) local: vec2f, @location(2) dark: f32, @location(3) body: vec3f) -> Out {
   let d = dot(at, u.forward);
   let clip = vec4f(dot(at, u.right) / (u.tanHalf * u.aspect), dot(at, u.up) / u.tanHalf, NEAR, d);
   var out: Out;
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
-  out.uv = uv;
+  out.local = local;
   out.dark = dark;
+  out.body = body;
+  out.at = at;
   return out;
+}
+// How much of the sky's light the ground loses beside and under a body that stands on it. Beside: what an endless wall as
+// high hides of the sky, half of it at the wall's foot. Under: from that to nearly all within half a metre of its edge.
+fn skyHidden(local: vec2f, body: vec3f) -> f32 {
+  let round = min(3.0, min(body.x, body.y) * 0.5);
+  let q = abs(local) - (body.xy - vec2f(round));
+  let d = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - round;
+  let out = max(d, 0.0);
+  let beside = 0.5 * (1.0 - out / sqrt(out * out + body.z * body.z)) * (1.0 - smoothstep(${(REACH * 0.4).toFixed(1)}, ${REACH.toFixed(1)}, out));
+  return mix(beside, 0.94, smoothstep(0.0, 5.0, -d));
+}
+// The share of the light on open ground here that is the sky's. Only that share is kept off beside a body: where the sun
+// stands on the street the body's own shadow is drawn by the sun's pass (dynamic-shadows.ts).
+fn skyShare(at: vec3f) -> f32 {
+  if ((g.flags & ${SHADOWS}u) == 0u || g.sunMaps == 0u || g.sun.y <= 0.0) { return 1.0; }
+  let lum = vec3f(0.2126, 0.7152, 0.0722);
+  let sun = max(sunlit(at + g.eye, vec3f(0.0, 1.0, 0.0), 0u), 0.0) * 3.6 * g.sun.y * dot(g.lightSun.rgb, lum);
+  let sky = 0.5 * dot(g.lightFill.rgb, lum);
+  return sky / max(sky + sun, 1e-4);
 }
 fn evalFs(in: Out) -> vec4f {
   // Negative in.dark encodes a blast/fire ground scorch stain: radial soot ring with organic charred edge (#584).
   if (in.dark < 0.0) {
     let scorch = -in.dark;
-    let r = length(in.uv);
-    let ang = atan2(in.uv.y, in.uv.x);
+    let uv = in.local / in.body.xy;
+    let r = length(uv);
+    let ang = atan2(uv.y, uv.x);
     let edge = 0.09 * sin(ang * 5.0 + 0.7) + 0.06 * cos(ang * 9.0 - 1.3) + 0.04 * sin(ang * 13.0 + 2.1);
     let a = scorch * (1.0 - smoothstep(0.28, 0.96, r + edge));
     let linA = 1.0 - pow(1.0 - clamp(a, 0.0, 0.94), 2.0);
     return vec4f(0.0, 0.0, 0.0, linA);
   }
-  // A rounded box: nearly its footprint, softening to nothing at the quad's edge.
-  let q = abs(in.uv);
-  let r = pow(pow(q.x, 4.0) + pow(q.y, 4.0), 0.25);
-  let a = in.dark * (1.0 - smoothstep(0.45, 1.0, r));
-  let linA = 1.0 - pow(1.0 - clamp(a, 0.0, 0.95), 2.0);
-  return vec4f(0.0, 0.0, 0.0, linA);
+  let hidden = skyHidden(in.local, in.body);
+  // (Where it stands in for the sun's shadow of the thing, on the presets that draw none, it keeps the sun off too.)
+  let share = mix(skyShare(in.at), 1.0, max(u.standsIn, smoothstep(0.5, 0.9, hidden)));
+  return vec4f(0.0, 0.0, 0.0, clamp(hidden * in.dark * share, 0.0, 0.95));
 }
 struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 @fragment fn fs(in: Out) -> @location(0) vec4f {
@@ -68,7 +97,10 @@ export interface Under {
   destroy?(): void
 }
 
-const MOST = 48, FLOATS = 6
+const MOST = 96, FLOATS = 9
+
+/** What the shade reads of the world: whether the sun stands on the ground beside a thing (march's globals and sun maps). */
+export interface UnderWorld { globals: GPUBuffer; sunMap: GPUTextureView }
 
 /**
  * How far the shade under a thing `high` cells tall is moved the way its shadow falls (cells, x and z), with `sun` towards the sun: as
@@ -82,17 +114,21 @@ export function thrown(high: number, sun: readonly [number, number, number], sun
   return [-(sun[0] / flat) * far, -(sun[2] / flat) * far]
 }
 
-export async function under(device: GPUDevice, format: GPUTextureFormat, options?: { defer?: boolean }): Promise<Under> {
-  const bgl = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
+export async function under(device: GPUDevice, format: GPUTextureFormat, options?: { defer?: boolean; world?: () => UnderWorld | null | undefined }): Promise<Under> {
+  const bgl = device.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+    { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+    { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+  ] })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl] })
-  const vertexBuffers: GPUVertexBufferLayout[] = [{ arrayStride: FLOATS * 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x2' }, { shaderLocation: 2, offset: 20, format: 'float32' }] }]
+  const vertexBuffers: GPUVertexBufferLayout[] = [{ arrayStride: FLOATS * 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x2' }, { shaderLocation: 2, offset: 20, format: 'float32' }, { shaderLocation: 3, offset: 24, format: 'float32x3' }] }]
   const colorTarget: GPUColorTargetState = { format, blend: { color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }
   let pipeline: GPURenderPipeline | null = null
   let pipelineVel: GPURenderPipeline | null = null
   let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
     if (pipeline && pipelineVel) return Promise.resolve()
-    return (warming ??= shader(device, 'under', CODE).then((module) => {
+    return (warming ??= shader(device, 'under', code()).then((module) => {
       const vertexState: GPUVertexState = { module, entryPoint: 'vs', buffers: vertexBuffers }
       return Promise.all([
         createRenderPipelineAsync(device, {
@@ -118,7 +154,18 @@ export async function under(device: GPUDevice, format: GPUTextureFormat, options
   if (!options?.defer) await warm()
   const uniforms = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const corners = device.createBuffer({ size: MOST * 6 * FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const bind = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
+  // (Before the march is up, and in a test, there is no world: a dummy whose flags say so.)
+  let none: UnderWorld | null = null, noneTex: GPUTexture | null = null, bound: (UnderWorld & { group: GPUBindGroup }) | null = null
+  const bindFor = (): GPUBindGroup => {
+    const w = options?.world?.() ?? (none ??= (() => {
+      noneTex = device.createTexture({ label: 'under-no-sun', size: [1, 1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
+      return { globals: device.createBuffer({ label: 'under-no-globals', size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM }), sunMap: noneTex.createView({ dimension: '2d-array' }) }
+    })())
+    if (!bound || bound.globals !== w.globals || bound.sunMap !== w.sunMap) {
+      bound = { globals: w.globals, sunMap: w.sunMap, group: device.createBindGroup({ label: 'under', layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: w.globals } }, { binding: 2, resource: w.sunMap }] }) }
+    }
+    return bound.group
+  }
   const data = new Float32Array(MOST * 6 * FLOATS)
   const uData = new Float32Array(16)
   let prepared = 0
@@ -128,7 +175,7 @@ export async function under(device: GPUDevice, format: GPUTextureFormat, options
   let probePipeColor: GPURenderPipeline | null = null
   const ensureProbe = () => {
     if (probePipeColor) return
-    const probeCode = `${CODE}
+    const probeCode = `${code()}
 ${SHADER_PROBE_STRUCTS_WGSL}
 @group(1) @binding(0) var<uniform> probeQuery: ProbeQuery;
 @group(1) @binding(1) var<storage, read_write> probeOut: array<ProbeSample>;
@@ -175,22 +222,23 @@ ${SHADER_PROBE_FIND_WGSL}
       if (!pipeline || !pipelineVel) { prepared = 0; void warm(); return false }
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       let n = 0
-      for (const s of shades) {
+      const near = shades.length <= MOST ? shades : [...shades].sort((a, b) => Math.hypot(a.at[0] - view.eye[0], a.at[2] - view.eye[2]) - Math.hypot(b.at[0] - view.eye[0], b.at[2] - view.eye[2]))
+      for (const s of near) {
         if (n === MOST) break
         const isScorch = (s.scorch ?? 0) > 0.01
-        // Dark under a thing on the ground, none for one a couple of metres up; a little wider than the thing.
+        // Dark under a thing on the ground, none for one a couple of metres up; as wide as the thing keeps the sky off.
         const dark = isScorch
           ? Math.min(0.92, s.scorch! * scorchScale) * Math.max(0, 1 - s.lift / 28)
-          : Math.min(0.95, 0.82 * light * contactScale) * Math.max(0, 1 - s.lift / 20)
+          : Math.min(1, light * contactScale) * Math.max(0, 1 - s.lift / 20)
         if (dark <= 0.01) continue
-        const c = Math.cos(s.yaw), sn = Math.sin(s.yaw), pad = isScorch ? 14 : Math.min(5, Math.max(2, Math.min(s.half[0], s.half[1]) * 0.45))
+        const c = Math.cos(s.yaw), sn = Math.sin(s.yaw), pad = isScorch ? 14 : Math.min(REACH, 3 + s.high)
         const hx = s.half[0] + pad, hz = s.half[1] + pad
         const [tx, tz] = thrown(isScorch ? 0 : s.high, sun, sunDrawn), mx = s.at[0] + tx, mz = s.at[2] + tz
-        const encDark = isScorch ? -dark : dark
+        const encDark = isScorch ? -dark : dark, bx = isScorch ? hx : s.half[0], bz = isScorch ? hz : s.half[1], high = Math.max(1, s.high)
         // Laid a cell over the ground at each corner: a road climbs in steps of a cell, and lower it was cut by each step.
         const corner = (u: number, v: number) => {
           const x = mx + c * u * hx + sn * v * hz, z = mz - sn * u * hx + c * v * hz
-          return [x - view.eye[0], ground(x, s.at[1], z) + (isScorch ? 1.02 : 1.05) - view.eye[1], z - view.eye[2], u, v, encDark]
+          return [x - view.eye[0], ground(x, s.at[1], z) + (isScorch ? 1.02 : 1.05) - view.eye[1], z - view.eye[2], u * hx, v * hz, encDark, bx, bz, high]
         }
         const [a, b, cc, d] = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)]
         data.set([...a, ...b, ...cc, ...a, ...cc, ...d], n * 6 * FLOATS)
@@ -200,7 +248,7 @@ ${SHADER_PROBE_FIND_WGSL}
       if (!n) return false
       uData[0] = view.right[0]; uData[1] = view.right[1]; uData[2] = view.right[2]; uData[3] = view.tanHalf
       uData[4] = view.up[0]; uData[5] = view.up[1]; uData[6] = view.up[2]; uData[7] = to.size[0] / to.size[1]
-      uData[8] = view.forward[0]; uData[9] = view.forward[1]; uData[10] = view.forward[2]; uData[11] = 0
+      uData[8] = view.forward[0]; uData[9] = view.forward[1]; uData[10] = view.forward[2]; uData[11] = sunDrawn || sun[1] <= 0.05 ? 0 : 1
       uData[12] = temporal?.ndcJitter[0] ?? 0; uData[13] = temporal?.ndcJitter[1] ?? 0; uData[14] = 0; uData[15] = 0
       device.queue.writeBuffer(uniforms, 0, uData)
       device.queue.writeBuffer(corners, 0, data, 0, n * 6 * FLOATS)
@@ -209,7 +257,7 @@ ${SHADER_PROBE_FIND_WGSL}
     record(pass) {
       if (!prepared || !pipeline || !pipelineVel) return
       pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
-      pass.setBindGroup(0, bind)
+      pass.setBindGroup(0, bindFor())
       pass.setVertexBuffer(0, corners)
       pass.draw(prepared * 6)
     },
@@ -226,7 +274,7 @@ ${SHADER_PROBE_FIND_WGSL}
         ],
       })
       pass.setPipeline(probePipeColor)
-      pass.setBindGroup(0, bind)
+      pass.setBindGroup(0, bindFor())
       pass.setBindGroup(1, bg1)
       pass.setVertexBuffer(0, corners)
       pass.draw(prepared * 6)
@@ -243,6 +291,7 @@ ${SHADER_PROBE_FIND_WGSL}
     destroy() {
       try { uniforms.destroy() } catch { /* ignore */ }
       try { corners.destroy() } catch { /* ignore */ }
+      try { none?.globals.destroy(); noneTex?.destroy() } catch { /* ignore */ }
     },
   }
   return self

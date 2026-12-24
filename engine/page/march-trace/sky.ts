@@ -155,7 +155,7 @@ fn puddleCover(p: vec3f, stuff: u32, retention: f32, wet: f32) -> f32 {
   let low = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
   let mid = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw);
   // A pool ends where the road rises out of it, within a hand's width: a soft edge made the whole street one dull mirror.
-  let lip = noise2(p.xz * 0.37 + shadeExtra.patWet.zw);
+  let lip = noise2(p.xz * 0.37 + shadeExtra.patRipple.zw);
   let field = low * 0.68 + mid * 0.32 + (lip - 0.5) * 0.05 + retention;
   let bias = select(0.0, 0.12, stuff == 6u && shadeExtra.skyReflect.w > 0.0);
   let edge = 0.56 - 0.12 * wet;

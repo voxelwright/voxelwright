@@ -573,6 +573,7 @@ let checks = [
   ['kerb-edge', 'node', ['test/kerb-edge.mjs'], true],
   ['wet-lamp', 'node', ['test/wet-lamp.mjs'], true],
   ['wet-sign', 'node', ['test/wet-sign.mjs'], true],
+  ['under-shade-gpu', 'node', ['test/under-shade-gpu.mjs'], true],
   ['hidden-lamps', 'node', ['test/hidden-lamps.mjs'], false],
   ['webkit-gpu-lifecycle', 'node', ['test/webkit-gpu-lifecycle.mjs'], false],
   ['ios-webkit-trackc-perf', 'node', ['test/ios-webkit-trackc-perf.mjs'], false, here, { noCore: true }],
