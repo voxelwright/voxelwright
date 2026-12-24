@@ -3,6 +3,8 @@ use super::*;
 use crate::bodies::living::Archetype;
 use crate::math::clamp_len3;
 
+mod landing;
+
 #[cfg(test)]
 mod tests;
 
@@ -10,19 +12,22 @@ mod tests;
 pub(super) struct Rotorcraft {
     /// Current rotor thrust per unit mass along body up (cells/s²).
     thrust: f32,
+    landing: landing::Landing,
 }
 
 impl Bodies {
     /// Opt a footless lift aircraft into rotor flight after fitting its motor.
     pub fn enable_rotorcraft(&mut self, id: u32) -> bool {
         let Some(b) = self.living(id) else { return false };
-        let live = b.live.as_mut().unwrap();
-        let Archetype::Flyer(fl) = &mut live.archetype else { return false };
+        let live = b.live.as_ref().unwrap();
+        let Archetype::Flyer(fl) = &live.archetype else { return false };
         if fl.lift <= 0.0 {
             return false;
         }
         if fl.rotorcraft.is_none() {
-            fl.rotorcraft = Some(Rotorcraft::default());
+            let landing = landing::Landing::new(b, live.front);
+            let live = b.live.as_mut().unwrap();
+            live.flight_mut().unwrap().rotorcraft = Some(Rotorcraft { landing, ..Default::default() });
             live.heard = HOLD;
         }
         true
@@ -46,7 +51,6 @@ impl Bodies {
 }
 
 impl Rotorcraft {
-    // Keep takeoff and the ground context here so touchdown can own the transition back to rest.
     pub(super) fn step(
         &mut self,
         b: &mut Body,
@@ -54,19 +58,20 @@ impl Rotorcraft {
         flat: V,
         lift: f32,
         aloft: &mut bool,
-        _ground: &mut Ground,
-        _o: Origin,
+        ground: &mut Ground,
+        o: Origin,
         h: f32,
     ) {
-        *aloft |= live.rise > 0.0;
+        let up = turn(b.rot, [0.0, 1.0, 0.0]);
+        self.landing.step(b, ground, o, up[1], live.rise, aloft, h);
         if !*aloft {
+            self.thrust = 0.0;
             return;
         }
         // Cap the whole stick at a 30° cone, including diagonal input. At trim, tan(tilt) = acceleration / G.
         let right = [-flat[2], 0.0, flat[0]];
         let cyclic = clamp_len3(add(scale(flat, live.go), scale(right, live.side)), 1.0);
         let accel = live.power.min(G / 3.0_f32.sqrt());
-        let up = turn(b.rot, [0.0, 1.0, 0.0]);
         let target = unit(add([0.0, 1.0, 0.0], scale(cyclic, accel / G)));
 
         // Damped tilt servo (8 rad/s natural frequency). World yaw is independent of cyclic:
