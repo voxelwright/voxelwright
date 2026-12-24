@@ -1,8 +1,9 @@
 //! Draws a whole building to a picture with the core alone, in a second or two: for shaping a style's rules (#2580).
 //!
 //!   node engine/sf/houses.mjs write /tmp/city.hse
-//!   cargo run --release --example house -- /tmp/city.hse palette.txt out.ppm [index] [look]
+//!   cargo run --release --example house -- /tmp/city.hse palette.txt out.ppm [index | row] [look]
 //!
+//! `row` stands every house of the file side by side, each on the slope of its own lot, the next where the last one ends.
 //! `look` is `eye a,o,y at a,o,y` in metres of the house's own frame (its front corner the zero, the street at o < 0), or one
 //! of: start, corner, front, side, roof, shop. The light is simple: sun, sky, corners. Judge shape and colour here only.
 use std::collections::HashMap;
@@ -17,6 +18,8 @@ enum Brick {
 }
 
 struct World {
+    /// Where its house stands in a row of them, quarter cells.
+    at: [f32; 3],
     low: [i32; 3],
     n: [i32; 3],
     bricks: Vec<Brick>,
@@ -72,7 +75,7 @@ fn solid(house: &House, low: [i32; 3], n: [i32; 3]) -> World {
     for (at, b) in made.into_iter().flatten() {
         bricks[at] = b;
     }
-    World { low, n, bricks }
+    World { at: [0.0; 3], low, n, bricks }
 }
 
 struct Hit {
@@ -94,6 +97,7 @@ impl World {
 
     /// First thing met; clear glass is passed and counted.
     fn cast(&self, o: [f32; 3], d: [f32; 3], most: f32, glass: &mut u32) -> Option<Hit> {
+        let o = [0, 1, 2].map(|i| o[i] - self.at[i]);
         let inv = d.map(|v| if v.abs() < 1e-9 { 1e9 } else { 1.0 / v });
         let (mut t0, mut t1) = (0.0f32, most);
         for i in 0..3 {
@@ -135,6 +139,18 @@ impl World {
     }
 }
 
+/// The same through every house there is.
+fn cast(all: &[World], o: [f32; 3], d: [f32; 3], most: f32, glass: &mut u32) -> Option<Hit> {
+    let mut first: Option<Hit> = None;
+    for world in all {
+        let mut panes = 0;
+        let hit = world.cast(o, d, first.as_ref().map_or(most, |h| h.t), &mut panes);
+        *glass += panes;
+        first = hit.or(first);
+    }
+    first
+}
+
 fn norm(v: [f32; 3]) -> [f32; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     v.map(|x| x / l)
@@ -144,17 +160,32 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let sites = houses::record::decode(&std::fs::read(&args[0]).unwrap()).expect("a sound section");
     let palette: Vec<[f32; 3]> = std::fs::read_to_string(&args[1]).unwrap().lines().map(|l| { let v: Vec<f32> = l.split(' ').map(|x| x.parse().unwrap()).collect(); [v[0], v[1], v[2]] }).collect();
-    let site = &sites[args.get(3).map_or(0, |v| v.parse().unwrap())];
+    let row = args.get(3).is_some_and(|v| v == "row");
+    let site = &sites[if row { 0 } else { args.get(3).map_or(0, |v| v.parse().unwrap()) }];
+    let stood: Vec<&houses::record::Site> = if row { sites.iter().collect() } else { vec![site] };
     let t = std::time::Instant::now();
-    let house = houses::make(site);
-    let [solids, parts, places] = house.counts();
-    println!("plan {:?}: {solids} solids, {parts} parts, {places} places, {} faces, {} lamps, {} KB", t.elapsed(), house.faces.len(), house.lamps.len(), house.heap_bytes() / 1024);
-    let r = house.reach().map(|v| (v * houses::Q) as i32);
-    let low = [r[0] - 160, r[1].max(-24), r[2] - 400].map(|v| v.div_euclid(8) * 8);
-    let n = [(r[3] + 80 - low[0]) / 8 + 1, (r[4] - low[1]) / 8 + 2, (r[5] + 80 - low[2]) / 8 + 1];
-    let world = solid(&house, low, n);
-    let held = world.bricks.iter().filter(|b| matches!(b, Brick::Many(_))).count();
-    println!("cells {:?}: {held} mixed bricks of {}", t.elapsed(), world.bricks.len());
+    let (mut worlds, mut lamps_at, mut along, mut up) = (Vec::new(), Vec::new(), 0.0f32, 0.0f32);
+    let mut stands = Vec::new();
+    for site in &stood {
+        let made = std::time::Instant::now();
+        let house = houses::make(site);
+        let [solids, parts, places] = house.counts();
+        println!("plan {:?}: {solids} solids, {parts} parts, {places} places, {} faces, {} lamps, {} KB", made.elapsed(), house.faces.len(), house.lamps.len(), house.heap_bytes() / 1024);
+        let r = house.reach().map(|v| (v * houses::Q) as i32);
+        let low = [r[0] - 160, r[1].max(-24), r[2] - 400].map(|v| v.div_euclid(8) * 8);
+        let n = [(r[3] + 80 - low[0]) / 8 + 1, (r[4] - low[1]) / 8 + 2, (r[5] + 80 - low[2]) / 8 + 1];
+        let mut world = solid(&house, low, n);
+        if !stands.is_empty() {
+            up -= site.ground(0, 0.0);
+        }
+        world.at = [along, up.round(), 0.0];
+        lamps_at.extend(house.lamps.iter().map(|l| [0, 1, 2].map(|i| l.at[i] + world.at[i])));
+        stands.push((along, up, *site));
+        along += f32::from(site.width);
+        up += site.ground(0, f32::from(site.width));
+        worlds.push(world);
+    }
+    println!("cells {:?}", t.elapsed());
     let (w, d) = (f32::from(site.width) / houses::Q, f32::from(site.depth) / houses::Q);
     let ground = |a: f32| site.ground(0, a * houses::Q) / houses::Q;
     let named: HashMap<&str, [f32; 6]> = HashMap::from([
@@ -183,14 +214,15 @@ fn main() {
         let (sx, sy) = ((px / SIZE.0 as f32 * 2.0 - 1.0) * tan, (1.0 - py / SIZE.1 as f32 * 2.0) * tan * SIZE.1 as f32 / SIZE.0 as f32);
         let d = norm([0, 1, 2].map(|i| f[i] + right[i] * sx + up[i] * sy));
         let mut glass = 0;
-        let hit = world.cast(eye, d, 6000.0, &mut glass);
+        let hit = cast(&worlds, eye, d, 6000.0, &mut glass);
         // The pavement: the street's own slope.
         let floor = {
             let mut t = 0.0;
             let mut found = None;
             while t < 4000.0 && found.is_none() {
                 let p = [0, 1, 2].map(|i| eye[i] + d[i] * t);
-                let g = site.ground(0, p[0]) + if p[2] > 0.0 && p[0] < 0.0 { site.ground(1, p[2]) - site.ground(1, 0.0) } else { 0.0 };
+                let (from, high, on) = stands.iter().rev().find(|s| p[0] >= s.0).unwrap_or(&stands[0]);
+                let g = high + on.ground(0, p[0] - from) + if p[2] > 0.0 && p[0] < 0.0 { site.ground(1, p[2]) - site.ground(1, 0.0) } else { 0.0 };
                 if p[1] < g { found = Some(t); }
                 t += ((p[1] - g).abs() * 0.4).max(0.5);
             }
@@ -206,7 +238,7 @@ fn main() {
         let p = [0, 1, 2].map(|i| eye[i] + d[i] * t + n[i] * 0.06);
         let cos = (n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]).max(0.0);
         let mut through = 0;
-        let bright = if cos > 0.0 && world.cast(p, sun, 3000.0, &mut through).is_none() { cos * 2.6 * 0.8f32.powi(through as i32) } else { 0.0 };
+        let bright = if cos > 0.0 && cast(&worlds, p, sun, 3000.0, &mut through).is_none() { cos * 2.6 * 0.8f32.powi(through as i32) } else { 0.0 };
         let mut open = 0.0;
         let rays = 10;
         for i in 0..rays {
@@ -214,20 +246,20 @@ fn main() {
             let (z, a) = (h(1) * 2.0 - 1.0, h(2) * std::f32::consts::TAU);
             let r = (1.0 - z * z).max(0.0).sqrt();
             let s = norm([n[0] + r * a.cos() * 0.98, n[1] + z * 0.98, n[2] + r * a.sin() * 0.98]);
-            match world.cast(p, s, 400.0, &mut through) { None => open += if s[1] > 0.0 { 1.0 } else { 0.45 }, Some(h) => open += 0.25 * (h.t / 400.0).min(1.0) + 0.06 }
+            match cast(&worlds, p, s, 400.0, &mut through) { None => open += if s[1] > 0.0 { 1.0 } else { 0.45 }, Some(h) => open += 0.25 * (h.t / 400.0).min(1.0) + 0.06 }
         }
         let open = open / rays as f32;
         let tint = 0.86f32.powi(glass as i32);
         // The lamps of the rooms, each seen or not.
         let mut lamps = 0.0;
-        for lamp in &house.lamps {
-            let to = [0, 1, 2].map(|i| lamp.at[i] - p[i]);
+        for lamp in &lamps_at {
+            let to = [0, 1, 2].map(|i| lamp[i] - p[i]);
             let d2 = to.iter().map(|v| v * v).sum::<f32>();
             if d2 > 260.0 * 260.0 { continue; }
             let long = d2.sqrt().max(1.0);
             let way = to.map(|v| v / long);
             let cos = n[0] * way[0] + n[1] * way[1] + n[2] * way[2];
-            if cos > 0.0 && world.cast(p, way, long - 14.0, &mut through).is_none() { lamps += cos * 5200.0 / (d2 + 1600.0) * (1.0 - long / 260.0); }
+            if cos > 0.0 && cast(&worlds, p, way, long - 14.0, &mut through).is_none() { lamps += cos * 5200.0 / (d2 + 1600.0) * (1.0 - long / 260.0); }
         }
         [0, 1, 2].map(|i| (base[i] * (bright * [1.0, 0.93, 0.8][i] + open * [0.62, 0.72, 0.9][i] + lamps * [1.0, 0.8, 0.55][i])) * tint + if glass > 0 { sky[i] * 0.05 } else { 0.0 })
     };

@@ -30,15 +30,16 @@ fn quarterHeld(q: vec3i) -> bool {
 // Which of the world's upright faces a pane cut in quarter cells looks to, met at \`t\` on a face \`n\`. One sheet set
 // askew is a flight of steps, and their short sides are no mirrors set across it: it looks the way it is thin.
 fn paneFace(rd: vec3f, t: f32, n: vec3f) -> vec3f {
-  if (abs(n.y) > 0.5) { return n; }
   let p = g.eye + rd * t - n * 0.02;
   let q = vec3i(floor(vec3f(p.x, p.y - g.sea, p.z) * 4.0)) + vec3i(i32(g.fog.w), 0, i32(g.fogTint.a)) * 4;
+  // (Met from over or under, where two cells of a sheet join, it is still the sheet: only its own edge looks up or down.)
+  if (abs(n.y) > 0.5 && !quarterHeld(q + vec3i(0, i32(sign(n.y)), 0))) { return n; }
   var run = vec2i(0);
   for (var i = -1; i < 2; i++) {
     run.x += i32(quarterHeld(q + vec3i(2, 0, i))) + i32(quarterHeld(q + vec3i(-2, 0, i)));
     run.y += i32(quarterHeld(q + vec3i(i, 0, 2))) + i32(quarterHeld(q + vec3i(i, 0, -2)));
   }
-  if (run.x == run.y) { return n; }
+  if (run.x == run.y && abs(n.y) < 0.5) { return n; }
   return select(vec3f(-sign(rd.x), 0.0, 0.0), vec3f(0.0, 0.0, -sign(rd.z)), run.x > run.y);
 }
 // As wallHit: the corrected distance, and the packed surface or 0 where the cell keeps its own face.

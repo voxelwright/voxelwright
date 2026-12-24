@@ -3,7 +3,6 @@
 //! shelf however long it is.
 
 use super::build::Builder;
-use super::fittings::PANE;
 use super::*;
 use crate::kinds::*;
 
@@ -194,7 +193,7 @@ pub fn counter(b: &mut Builder, w: i16, front: Kind, light: Kind) -> u16 {
     })
 }
 
-/// Cold cases with glass doors, lit inside, along a wall.
+/// Open cold cases, lit inside, along a wall. (No glass doors: a second pane behind a window's mirrors the sky.)
 pub fn cold_case(b: &mut Builder, doors: i16, seed: i32) -> u16 {
     b.thing(format!("cold case {doors} {seed}"), |b| {
         let w = doors * 30;
@@ -208,12 +207,10 @@ pub fn cold_case(b: &mut Builder, doors: i16, seed: i32) -> u16 {
             put(b, kind(STEEL, grey(4)), [-s + 2, s - 2], [y - 1, y], [3, 24]);
             stock(b, [-s + 3, s - 2], y, [4, 22], 14, seed * 19 + i32::from(i));
         }
-        // Light down each post, the doors' frames, their glass and pulls.
+        // The posts, and a light down each.
         b.put(Solid::new(steel, [-s, -s + 2], [8, 78], [24, 28]).fine().seen(IN).row(doors, 30, 0));
         put(b, steel, [s - 2, s], [8, 78], [24, 28]);
         b.put(Solid::new(kind(LAMP, grey(0)), [-s + 2, -s + 3], [10, 76], [23, 24]).fine().seen(NEAREST).row(doors, 30, 0));
-        put(b, PANE, [-s + 2, s - 2], [8, 78], [26, 27]);
-        b.put(Solid::new(kind(STEEL, grey(3)), [-s + 26, -s + 27], [32, 52], [28, 30]).fine().seen(NEAREST).row(doors, 30, 0));
         put(b, kind(LAMP, colour(13, 1)), [-s + 2, s - 2], [80, 86], [27, 29]);
     })
 }

@@ -1,8 +1,10 @@
 // The buildings of San Francisco that are made whole, inside and out, from a style's rules (#2580): `HSE1`, after `ARC1`
 // in the place rules pack. core/src/houses reads it, and says what a record holds.
 //
-//   node engine/sf/houses.mjs measure <built city>    reads the pavement round each lot and writes it to whole.json
-//   node engine/sf/houses.mjs write <file>             writes the section, for core/examples/house.rs
+//   node engine/sf/houses.mjs measure <built city> [records]   reads the pavement round each lot and writes it to the records
+//   node engine/sf/houses.mjs write <file> [records]            writes the section, for core/examples/house.rs
+//
+// The records are architecture/whole.json, or a file of trials.
 //
 // architecture/whole.json has one record a building: the survey's outline it stands in for (`replaces`: low x, z, high x,
 // z), the lot's front corner and the other end of its front, in cells, how deep the lot is, and what is built on it. The
@@ -12,7 +14,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
 export const STYLES = ['Edwardian']
-export const TRADES = ['grocery']
+export const TRADES = ['grocery', 'garages']
 export const SIDES = ['front', 'left', 'right', 'back']
 const KNOTS = 9
 const HOUSE_BYTES = 40 + 2 * 4 * KNOTS
@@ -54,8 +56,8 @@ export function encodeHouses(records) {
   return out
 }
 
-export const wholeHouses = () => JSON.parse(readFileSync(FILE, 'utf8'))
-export const cityHouses = () => encodeHouses(wholeHouses())
+export const wholeHouses = (file = FILE) => JSON.parse(readFileSync(file, 'utf8'))
+export const cityHouses = (file = FILE) => encodeHouses(wholeHouses(file))
 
 /** The pavement along each side of a lot, cm over the lowest of it: read past what the survey has standing on the line. */
 export function measure(record, feet) {
@@ -78,17 +80,17 @@ export function measure(record, feet) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const [what, where] = process.argv.slice(2)
+  const [what, where, file = FILE] = process.argv.slice(2)
   if (what === 'measure') {
     const { openCore, realStreet } = await import('./facade-street.mjs')
-    const records = wholeHouses()
+    const records = wholeHouses(file)
     for (const r of records) {
       const core = openCore(new URL('../page/core.wasm', import.meta.url).pathname)
       realStreet(core, { dist: where, at: r.corner.map((v) => v / 10) })
       Object.assign(r, measure(r, core.feet_at))
       console.log(r.id, JSON.stringify(r.ground), r.foot)
     }
-    writeFileSync(FILE, JSON.stringify(records, null, 1).replace(/\[\s+([-\d.,\s]+?)\s+\]/g, (_, v) => `[${v.split(/,\s*/).join(', ')}]`) + '\n')
-  } else if (what === 'write') writeFileSync(where, cityHouses())
-  else throw new Error('measure <built city> | write <file>')
+    writeFileSync(file, JSON.stringify(records, null, 1).replace(/\[\s+([-\d.,\s]+?)\s+\]/g, (_, v) => `[${v.split(/,\s*/).join(', ')}]`) + '\n')
+  } else if (what === 'write') writeFileSync(where, cityHouses(file))
+  else throw new Error('measure <built city> [records] | write <file> [records]')
 }

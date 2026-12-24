@@ -125,6 +125,7 @@ pub fn panel(b: &mut Builder, frame: Kind, field: Kind, w: i16, h: i16) -> u16 {
 
 /// One slanted bay window on the wall at o = 0, through some floors: `w` wide at the wall, `out` deep. `floors` are the
 /// heights of its floors, the last the height its walls end at.
+#[derive(Clone, Copy)]
 pub struct Bay {
     pub w: i16,
     pub out: i16,
@@ -151,9 +152,9 @@ impl Bay {
             b.at(a * f32::from(s + flat) * 0.5, 0.0, -f32::from(self.out) * 0.5, turn, |b| b.lattice([-half, half], [-28, WALL + 2], [first - SLAB - 18, last + 30]));
         }
         // The corbel it stands on, drawn in to the wall in a curve.
-        for (i, e) in [-4, -10, -18, -27].into_iter().enumerate() {
-            let y = first - SLAB - 4 * (i as i16 + 1);
-            b.put(self.band(if i == 0 { p.trim } else { p.shade }, [y, y + 4], e).fine().seen(0b111));
+        for (i, e) in [-6, -20].into_iter().enumerate() {
+            let y = first - SLAB - 8 * (i as i16 + 1);
+            b.put(self.band(p.trim, [y, y + 8], e).fine().seen(0b111));
         }
         for (n, pair) in floors.windows(2).enumerate() {
             let [low, top] = [pair[0], pair[1]];
@@ -167,6 +168,11 @@ impl Bay {
             b.put(Solid::new(p.floor, [-s, s], [low - 4, low], [-self.out, WALL]).form(CANT, self.out, 0).seen(NEAR));
             b.put(self.band(0, [low, low + 4], -4).fine().seen(NEAR));
             b.cut([-s + 10, s - 10], [low, ceiling], [-2, WALL + 1]);
+            // Its opening is lined, and cased on the room's side.
+            for (x, room) in [(-s + 10, -s + 5), (s - 12, s - 10)] {
+                b.put(Solid::new(p.trim, [x, x + 2], [low, ceiling], [-6, WALL + 1]).fine().seen(NEAR));
+                b.put(Solid::new(p.trim, [room, room + 5], [low, ceiling], [WALL, WALL + 2]).fine().seen(NEAREST));
+            }
             b.wall(p.trim, [-flat, flat], [low, ceiling], [-self.out, -self.out + WALL], NEAR, 3);
             let mid = f32::from(s + flat) * 0.5;
             let half = self.cheek() / 2;
@@ -237,7 +243,7 @@ pub fn cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
     }
     // Dentils, then a bracket every 60 cm.
     let long = a[1] - a[0];
-    b.put(Solid::new(p.trim, [a[0], a[0] + 4], [top - 20, top - 15], [-8, 0]).fine().seen(NEAREST).row(long / 8, 8, 0));
+    b.put(Solid::new(p.trim, [a[0], a[0] + 6], [top - 21, top - 15], [-10, 0]).fine().seen(0b11).row(long / 12, 12, 0));
     let bracket = bracket(b, p);
     let n = (long / 30).max(1);
     for i in 0..n {
@@ -257,7 +263,8 @@ pub fn shop_cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16, board: i1
     for (kind, y, e, levels) in bands {
         b.put(Solid::new(kind, a, [top + y[0], top + y[1]], [-e, 4]).fine().seen(levels));
     }
-    b.put(Solid::new(p.shop_light, [a[0], a[0] + 3], [top - 11, top - 7], [-9, 0]).fine().seen(NEAREST).row((a[1] - a[0]) / 7, 7, 0));
+    // The one line of gold, under the name.
+    b.put(Solid::new(p.gold, a, [top - board - 9, top - board - 8], [-2, 0]).fine().seen(0b11));
 }
 
 /// A shop window in the wall at o = 0, `w` wide between its posts: the bulkhead down to `foot`, the plate from `sill` to
@@ -303,7 +310,6 @@ pub fn post(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, head: i16)
         b.put(Solid::new(p.shop_light, [-s - 1, s + 1], [head - 9, head], [-6, 0]).fine());
         b.put(Solid::new(p.shop_light, [-s - 1, s + 1], [head - 14, head - 12], [-5, 0]).fine().seen(NEAREST));
         b.put(Solid::new(p.shop_light, [-s + 2, -s + 3], [sill + 5, head - 17], [-4, -3]).fine().seen(NEAREST).row((w - 4) / 3 + 1, 3, 0));
-        b.put(Solid::new(p.gold, [-2, 2], [head - 7, head - 3], [-7, -6]).fine().seen(NEAREST));
     })
 }
 

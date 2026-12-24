@@ -25,6 +25,10 @@ pub fn wide(text: &str, size: i16) -> i16 {
 
 /// Text standing out from `o` to `o - proud`, its middle at `a` and its foot at `y`, read from the street.
 pub fn text(b: &mut Builder, line: &str, kind: Kind, [a, y, o]: [i16; 3], size: i16, proud: i16, levels: u8) {
+    if b.is_mirrored() {
+        // A mirrored house has its name the right way round.
+        return b.flip(f32::from(a), |b| text(b, line, kind, [0, y, o], size, proud, levels));
+    }
     // Seen from the street, `a` runs to the left.
     let mut pen = a + wide(line, size) / 2;
     for c in line.chars() {
@@ -52,6 +56,9 @@ pub fn text(b: &mut Builder, line: &str, kind: Kind, [a, y, o]: [i16; 3], size: 
 
 /// Text laid in a floor at height `y`, read by who comes in from low `o`.
 pub fn floor(b: &mut Builder, line: &str, kind: Kind, [a, y, o]: [i16; 3], size: i16) {
+    if b.is_mirrored() {
+        return b.flip(f32::from(a), |b| floor(b, line, kind, [0, y, o], size));
+    }
     let mut pen = a + wide(line, size) / 2;
     for c in line.chars() {
         let Some((_, rows)) = LETTERS.iter().find(|(l, _)| *l == c) else {

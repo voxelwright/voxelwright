@@ -11,6 +11,9 @@
 
 /// Heights told along each side.
 pub const KNOTS: usize = 9;
+/// What is at the pavement: a grocer, or no shop but the garages of the flats over them.
+pub const GROCERY: u8 = 0;
+pub const GARAGES: u8 = 1;
 pub const HOUSE_BYTES: usize = 40 + 2 * 4 * KNOTS;
 
 pub const FRONT: usize = 0;
@@ -46,6 +49,15 @@ impl Site {
     #[cfg(test)]
     pub(crate) fn level(corner: [i32; 2], turn: i32, foot: i32) -> Self {
         Self { key: 1, corner, turn, foot, width: 720, depth: 840, style: 0, floors: 3, streets: 0b11, trade: 0, scheme: 255, seed: 1909, ground: [[0; KNOTS]; 4] }
+    }
+
+    /// The same lot seen in a mirror, `a` from its other corner.
+    pub fn mirrored(&self) -> Self {
+        let mut ground = [self.ground[FRONT], self.ground[RIGHT], self.ground[LEFT], self.ground[BACK]];
+        ground[FRONT].reverse();
+        ground[BACK].reverse();
+        let streets = self.streets & 0b1001 | (self.streets & 0b10) << 1 | (self.streets & 0b100) >> 1;
+        Self { streets, ground, ..self.clone() }
     }
 
     pub fn on_street(&self, side: usize) -> bool {

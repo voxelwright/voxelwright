@@ -594,6 +594,8 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         // of the leaf instead of shading the second pane as a mirror.
         gap = select(sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior),
                      10.0, displayPane(pane1Kind) && hit2.t - pane1T <= 10.0 / sc2);
+        // (Between two steps of a sheet cut in quarter cells there is air too, less than half a cell of it.)
+        if ((pane1Kind & 64u) != 0u) { gap = max(gap, 0.5); }
       }
       ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && seg < PANES_MOST - 1u) {
         let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;

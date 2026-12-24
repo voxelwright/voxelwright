@@ -35,10 +35,18 @@ pub const ROOMS: u8 = 7;
 struct Frame {
     at: [f32; 3],
     turn: u8,
+    /// Whether `a` runs the other way: the right-hand half of a pair of flats is the left one mirrored.
+    mirrored: bool,
 }
 
 impl Frame {
+    /// A turn told in this frame, in the house's.
+    fn turned(&self, turn: u8) -> u8 {
+        (self.turn + if self.mirrored { 8 - (turn & 7) } else { turn }) & 7
+    }
+
     fn world(&self, a: f32, o: f32) -> [f32; 2] {
+        let a = if self.mirrored { -a } else { a };
         let [c, s] = EIGHTHS[usize::from(self.turn & 7)];
         [self.at[0] + a * c - o * s, self.at[2] + a * s + o * c]
     }
@@ -55,7 +63,7 @@ pub struct Builder {
 
 impl Default for Builder {
     fn default() -> Self {
-        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0 }, known: HashMap::new(), telling: false, light: false }
+        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0, mirrored: false }, known: HashMap::new(), telling: false, light: false }
     }
 }
 
@@ -64,10 +72,24 @@ impl Builder {
     pub fn at<R>(&mut self, a: f32, y: f32, o: f32, turn: u8, within: impl FnOnce(&mut Self) -> R) -> R {
         let was = self.frame;
         let [x, z] = was.world(a, o);
-        self.frame = Frame { at: [x, was.at[1] + y, z], turn: (was.turn + turn) & 7 };
+        self.frame = Frame { at: [x, was.at[1] + y, z], turn: was.turned(turn), mirrored: was.mirrored };
         let out = within(self);
         self.frame = was;
         out
+    }
+
+    /// All that `within` puts is mirrored: its `a` counts back from `a` of the present frame.
+    pub fn flip<R>(&mut self, a: f32, within: impl FnOnce(&mut Self) -> R) -> R {
+        let was = self.frame;
+        let [x, z] = was.world(a, 0.0);
+        self.frame = Frame { at: [x, was.at[1], z], turn: was.turn, mirrored: !was.mirrored };
+        let out = within(self);
+        self.frame = was;
+        out
+    }
+
+    pub fn is_mirrored(&self) -> bool {
+        self.frame.mirrored
     }
 
     /// Stands one solid in the present frame, or adds it to the part being told.
@@ -118,7 +140,7 @@ impl Builder {
     pub fn stand(&mut self, part: u16, a: f32, y: f32, o: f32, turn: u8, mirrored: bool) {
         let told = self.house.parts[usize::from(part)];
         let [x, z] = self.frame.world(a, o);
-        let mut frame = Frame { at: [x, self.frame.at[1] + y, z], turn: (self.frame.turn + turn) & 7 };
+        let mut frame = Frame { at: [x, self.frame.at[1] + y, z], turn: self.frame.turned(turn), mirrored: self.frame.mirrored != mirrored };
         // On the house's own grid, whole quarter cells: what the page draws its faces on (`Lattice`).
         if frame.turn & 1 == 0 {
             frame.at = frame.at.map(f32::round);
@@ -128,7 +150,6 @@ impl Builder {
             let (from, to) = solid.reach();
             for a in [from[0], to[0]] {
                 for o in [from[2], to[2]] {
-                    let a = if mirrored { -a } else { a };
                     let [x, z] = frame.world(a as f32, o as f32);
                     (lo[0], hi[0]) = (lo[0].min(x), hi[0].max(x));
                     (lo[2], hi[2]) = (lo[2].min(z), hi[2].max(z));
@@ -141,7 +162,7 @@ impl Builder {
         }
         self.house.places.push(Place {
             part,
-            turn: frame.turn | u8::from(mirrored) << 3,
+            turn: frame.turn | u8::from(frame.mirrored) << 3,
             at: frame.at.map(|v| (v * PLACED).round() as i16),
             lo: lo.map(|v| (v - 0.1).floor() as i16),
             hi: hi.map(|v| (v + 0.1).ceil() as i16),
@@ -163,6 +184,7 @@ impl Builder {
 
     /// The face of something at `o` of the present frame, looking to high `o` (`out` 1) or to the street (-1).
     pub fn face(&self, a: [i16; 2], y: [i16; 2], o: i16, out: f32) -> Face {
+        let a = if self.frame.mirrored { [a[1], a[0]] } else { a };
         let (from, to) = (self.frame.world(f32::from(a[0]), f32::from(o)), self.frame.world(f32::from(a[1]), f32::from(o)));
         let [c, s] = EIGHTHS[usize::from(self.frame.turn & 7)];
         Face { from, to, n: [-s * out, c * out], y: [f32::from(y[0]) + self.frame.at[1], f32::from(y[1]) + self.frame.at[1]], indoors: out > 0.0 }
@@ -171,6 +193,7 @@ impl Builder {
     /// The present frame has a grid of its own: over `a`, `o` and the heights `y`, all of which are its own.
     pub fn lattice(&mut self, a: [i16; 2], o: [i16; 2], y: [i16; 2]) {
         let foot = self.frame.at[1] as i16;
+        let a = if self.frame.mirrored { [-a[1], -a[0]] } else { a };
         self.house.lattices.push(Lattice { at: [self.frame.at[0], self.frame.at[2]], turn: self.frame.turn, a, o, y: y.map(|v| v + foot) });
     }
 
