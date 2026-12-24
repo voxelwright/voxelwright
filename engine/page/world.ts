@@ -24,7 +24,7 @@ import type {
   StressCreakRecord,
   ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, FITTINGS_ON, FURNITURE_ON, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, TIER, TIER_CODE } from './bay.ts'
+import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, FITTINGS_ON, FURNITURE_ON, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, TIER, TIER_CODE, TREE_MESH_ON } from './bay.ts'
 import { BrickPages, type EditHooks, type PageHooks, type PagedHealth } from './paged-bricks.ts'
 import type { FloorImage } from './paged-effects.ts'
 import { Level, SLOT, mod } from './world-slots.ts'
@@ -514,7 +514,8 @@ export class World {
     const tierQuery = tier ? `&tier=${tier}` : ''
     const furnitureQuery = BAY_ON && FURNITURE_ON ? '&furniture=1' : ''
     const fittingsQuery = BAY_ON && FITTINGS_ON ? '&fittings=1' : ''
-    const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}${furnitureQuery}${fittingsQuery}`, import.meta.url), { type: 'module' }), false, {
+    const treeMeshQuery = BAY_ON && TREE_MESH_ON ? '&treeMesh=1' : ''
+    const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}${furnitureQuery}${fittingsQuery}${treeMeshQuery}`, import.meta.url), { type: 'module' }), false, {
       rejected: this.rejectedCore, url: this.core, module: this.coreModule,
     })
     const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, baseWasmBytes: 0, consecutiveHardRecycles, retiring: false, lastTrimAt: -Infinity, softDeferStartAt: NaN, lastTiles: ['', '', ''], lose: () => {} }
@@ -792,6 +793,7 @@ export class World {
     const o = this.options
     const pages = new BrickPages(o.pagedCore!, o.poolWords, this.levels, {
       furniture: this.furnitureAsCells || !FURNITURE_ON, podium: this.podium, fine: !!o.bricks || !!o.bricksLater,
+      treeMesh: BAY_ON && TREE_MESH_ON,
       device: this.device,
     })
     pages.wake = () => this.flush()

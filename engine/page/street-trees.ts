@@ -1,5 +1,6 @@
 // Surveyed trees, hedges, shrubs and planter plants (#2647). World units here and at the worker boundary are
 // 10 cm cells. A hedge lobe is a lobe of the `shrub` form with its own reach and cap.
+import type { DynamicShadows } from './dynamic-shadows.ts'
 import { lobeMesh, palmMesh, VERTEX_WORDS, type LobeForm, type PalmForm } from './street-tree-mesh.ts'
 
 export const TREE_STRIDE = 12 // bay/trees.rs TreeWire
@@ -10,6 +11,11 @@ export const TREE_BUDGETS = {
   desktop: { reach: 2600, trees: 1280, lobes: 8192, hedgeReach: 800, hedges: 4096, instances: 12288 },
   phone: { reach: 1200, trees: 320, lobes: 1536, hedgeReach: 400, hedges: 512, instances: 2048 },
 } as const
+/** Trunks and palm stems cast from here as boxes in the moving shadows' map (dynamic-shadows.ts), as far as that map
+ * reaches: the makers leave their cells out of the picture, and the sun's own map with them. */
+export const TRUNK_SHADOWS = { reach: 1100, desktop: 128, phone: 0 } as const
+/** Floats of one box: middle xyz, half extents xyz, then its turn as a quaternion xyzw. */
+export const TRUNK_BOX_FLOATS = 10
 export type TreeAsk = { kind: 'trees'; id: number; x: number; z: number; size: number }
 export type TreeAnswer = { kind: 'trees'; id: number } & (
   | { words: Int32Array<ArrayBuffer> } | { unavailable: true } | { lacking: true } | { failed: string }
@@ -239,12 +245,18 @@ export class StreetTrees {
   private revision = 0
   private limit = 0
   private readonly bins = new Uint32Array(BINS)
+  private readonly trunkShadows: number
+  private readonly trunkFar: Float64Array
+  private readonly trunkBoxes: Float32Array
   anchorX = 0
   anchorZ = 0
   count = 0
 
   constructor(tier: keyof typeof TREE_BUDGETS) {
     this.budget = TREE_BUDGETS[tier]
+    this.trunkShadows = TRUNK_SHADOWS[tier]
+    this.trunkFar = new Float64Array(this.trunkShadows)
+    this.trunkBoxes = new Float32Array(this.trunkShadows * TRUNK_BOX_FLOATS)
     this.floats = new Float32Array(this.budget.instances * INSTANCE_WORDS)
     this.uints = new Uint32Array(this.floats.buffer)
   }
@@ -493,6 +505,62 @@ export class StreetTrees {
     }
     this.dirty = false
     return ++this.revision
+  }
+
+  /**
+   * Writes a box for each drawn trunk or palm stem within 110 m of the eye, the nearest `maxBoxes` at most and in no
+   * order, and returns how many. World cells, `TRUNK_BOX_FLOATS` a box. A leaning palm's box runs from its foot to its
+   * tip. Allocates nothing: it is asked every frame.
+   */
+  writeTrunkShadowBoxes(eyeX: number, eyeZ: number, out: Float32Array, maxBoxes: number = this.trunkShadows): number {
+    const cap = Math.min(maxBoxes, this.trunkShadows, Math.floor(out.length / TRUNK_BOX_FLOATS))
+    if (cap <= 0) return 0
+    const far = this.trunkFar, reach = TRUNK_SHADOWS.reach
+    let n = 0, last = 0 // `last` is the farthest of a full set
+    for (const { loaded } of this.tiles) {
+      if (!loaded || eyeX < loaded.x - reach || eyeX > loaded.x + TREE_TILE + reach ||
+        eyeZ < loaded.z - reach || eyeZ > loaded.z + TREE_TILE + reach) continue
+      const w = loaded.words
+      for (const tree of loaded.trees) {
+        const i = tree.start
+        // A tree's stem comes first. One rooted in a road has none.
+        if (tree.hedge || !tree.selected || (w[i + 1] & 255) !== 1) continue
+        const x = w[i + 2] / SCALE, z = w[i + 4] / SCALE
+        const d2 = (x - eyeX) ** 2 + (z - eyeZ) ** 2
+        if (d2 > reach * reach || (n === cap && d2 >= far[last])) continue
+        const slot = n < cap ? n++ : last, j = slot * TRUNK_BOX_FLOATS
+        far[slot] = d2
+        const y = w[i + 3] / SCALE, r = w[i + 5] / SCALE, high = w[i + 6] / SCALE, lean = w[i + 7] / SCALE
+        const angle = (w[i + 8] & 65535) * (2 * Math.PI / TURN)
+        const dx = Math.cos(angle) * lean, dz = Math.sin(angle) * lean, long = Math.hypot(high, lean)
+        out[j] = x + dx / 2
+        out[j + 1] = y + high / 2
+        out[j + 2] = z + dz / 2
+        out[j + 3] = out[j + 5] = r
+        out[j + 4] = long / 2
+        // The shortest turn from straight up to foot-to-tip: (up × way, 1 + up · way), made a unit.
+        const qw = 1 + high / long, turn = Math.hypot(dx / long, dz / long, qw)
+        out[j + 6] = dz / long / turn
+        out[j + 7] = 0
+        out[j + 8] = -dx / long / turn
+        out[j + 9] = qw / turn
+        if (n === cap) {
+          last = 0
+          for (let k = 1; k < cap; k++) if (far[k] > far[last]) last = k
+        }
+      }
+    }
+    return n
+  }
+
+  /** Adds the trunks' boxes to the moving shadows of this frame until that map has no room, and returns how many went in. */
+  castTrunkShadows(into: Pick<DynamicShadows, 'addBoxCasterRaw'>, eyeX: number, eyeZ: number): number {
+    const b = this.trunkBoxes, n = this.writeTrunkShadowBoxes(eyeX, eyeZ, b)
+    for (let k = 0; k < n; k++) {
+      const j = k * TRUNK_BOX_FLOATS
+      if (!into.addBoxCasterRaw(b[j], b[j + 1], b[j + 2], b[j + 3], b[j + 4], b[j + 5], b[j + 6], b[j + 7], b[j + 8], b[j + 9])) return k
+    }
+    return n
   }
 
   /** A stale upload must never veil a newly loaded or evicted crown. */
