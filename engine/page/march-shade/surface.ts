@@ -29,6 +29,8 @@ struct Surface {
   brickSurfOn: bool, brickPacked: vec2u, archRoughDelta: f32, leafDapple: f32,
   asphRough: f32, trailAo: f32, trailRough: f32,
   trailMirror: f32, trailSparkle: f32, trailWet: f32,
+  // What the wall's own joints leave of the ambient light. 1 off the surveyed walls.
+  cavity: f32,
 }
 
 // One exit keeps Metal's inlined struct return cheap to compile.
@@ -45,6 +47,15 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   let tread = geo.tread;
   let lvCells = geo.lvCells;
   let m = looks.material[stuff];
+  // A moulding, a sash or a shelf cut in quarter cells: no courses, laps or planks are laid over it (#2580).
+  let quarterCell = (hit.kind & 64u) != 0u;
+  let quarterTrim = quarterCell && (stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u);
+  // Polished leaves are cloth (kinds.rs LEAVES | POLISHED): it hangs still and is matte.
+  let cloth = stuff == 13u && (hit.kind & 128u) != 0u;
+  // The finish the wall's cladding or the cloth gives in place of the material's own (#2648).
+  var classRough = select(-1.0, SURFACE_CANVAS.baseRough, cloth);
+  var wallTilt = vec2f(0.0);
+  var cavity = 1.0;
   // Phase 5 (#1767): Unpack full 32-bit SurfaceAttr once per visible pixel (RGB565 linear albedo,
   // sqrt(r) roughness, metallic, HDR emissive, materialClass, flags) without collapsing to 8-bit palette.
   var pagedSurf = PagedSurface(vec3f(0.0), m.rough, m.metallic, m.glow, stuff, false, false, false);
@@ -75,9 +86,19 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   ${world.options.surveyedWalls ? `if (onWall && !FAST_SHADE) {
     let tint = (paintKind >> 8u) & 255u;
     let plain = select(select(m.colour, looks.palette[tint].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, tint != 0u), pagedSurf.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, pagedSurf.valid);
-    let pixel = hit.t * g.pixel / ROAD_UNIT;
-    let lean = vec2f(abs(dot(rd, n)), sqrt(max(1.0 - rd.y * rd.y, 0.0)));
-    albedo = wallFinish(paintKind, plain, vec3f(p.x, p.y - g.sea, p.z) / ROAD_UNIT, n, vec2f(pixel) / max(lean, vec2f(0.12)));
+    if (quarterCell || wallIndoor(roadMeta)) {
+      // Trim cut in quarter cells, and a wall that looks into a room: plain paint, with no cladding or weather.
+      albedo = plain;
+      if (!quarterCell) { classRough = SURFACE_STUCCO.baseRough; }
+    } else {
+      let pixel = hit.t * g.pixel / ROAD_UNIT;
+      let lean = vec2f(abs(dot(rd, n)), sqrt(max(1.0 - rd.y * rd.y, 0.0)));
+      let cladding = wallDetail(paintKind, plain, vec3f(p.x, p.y - g.sea, p.z) / ROAD_UNIT, n, vec2f(pixel) / max(lean, vec2f(0.12)));
+      albedo = cladding.albedo;
+      classRough = cladding.rough;
+      wallTilt = cladding.tilt;
+      cavity = surfaceCavity(cladding.joint);
+    }
   } else if (stuff == 6u && n.y > 0.5 && (paintKind & 16u) == 0u && !FAST_SHADE) {
     // The old colour varied by whole block and re-seeded whenever the road
     // climbed a cell. Keep the material tint and get wear from continuous XZ.
@@ -91,13 +112,13 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     // Palette fallback for cells without an authored surface. Leave out procedural grain.
     albedo = paintBase(paintKind);
   } else {
-    albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+    albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced && !quarterTrim), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
   }` : `if (pagedSurf.valid) {
     let tint = (paintKind >> 8u) & 255u;
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
     albedo = select(richBase${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
   } else {
-    albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+    albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced && !quarterTrim), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
   }`}
   // Style C (#1159, #1288): distant hillside terrain is shaded by broad world-space macro folds instead of coarse voxel
   // faces, their 16.7 m albedo patches (warmA) and their sun-map self-shadow speckle (W-01, C-03). Two bands, combined
@@ -220,7 +241,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
 
   var result: Surface;
   result.geoN = face;
-  result.rough = pagedSurf.roughness;
+  result.rough = select(pagedSurf.roughness, classRough, classRough >= 0.0 && !bwSmooth);
   result.metallic = pagedSurf.metallic;
   result.f0 = mix(vec3f(0.04), albedo, pagedSurf.metallic);
   result.ao = bwAo;
@@ -282,13 +303,26 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && !refinedRoad(v0Center.w, roadMeta) && hit.level == 0u && canBevel && wide > bevelMinWide) {
     n = microBevelNormal(n, rd, hit.cell - lvCells, hit.level, qc, wide, stuff, brickSurfOn);
   }
+  // A joint is a groove: its lower lip looks up and catches the light, its upper lip looks down. Tilt is (along, up).
+  if (dot(wallTilt, wallTilt) > 1e-7 && !bwSmooth) {
+    var wn = normalize(n + vec3f(n.z * wallTilt.x, wallTilt.y, -n.x * wallTilt.x));
+    let ndvW = dot(wn, -rd);
+    if (ndvW < 0.06) {
+      let baseNdv = dot(n, -rd);
+      let fracKeep = clamp((baseNdv - 0.06) / max(baseNdv - ndvW, 1e-4), 0.0, 1.0);
+      wn = normalize(mix(n, wn, fracKeep));
+    }
+    n = wn;
+  }
   // Sub-cm triplanar PBR surface detail keyed on wrapped integer cell coordinates (#1560).
+  // A surveyed wall has its units' own relief and roughness above, so noise is not laid over them.
   var archRoughDelta = 0.0;
-  if (USE_BRICK_SURFACE && brickSurfOn && (SHADE_CUT & 4u) == 0u && faced && !bwSmooth && (g.flags & 32u) == 0u && hit.level <= 1u && archEligible) {
+  if (USE_BRICK_SURFACE && brickSurfOn && (SHADE_CUT & 4u) == 0u && faced && !onWall && !bwSmooth && (g.flags & 32u) == 0u && hit.level <= 1u && archEligible) {
     let archScale = f32(1u << hit.level);
     let archSharp = 1.0 / (max(hit.t, 1.0) * g.pixel);
     let ciArch = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
-    let archDet = archTriplanarDetail(hit.cell * i32(1u << hit.level), qc * archScale, geomN, stuff, ciArch, archSharp, onWall);
+    // (Its last argument leaves out mortar and laps: quarter cells keep only the fine grain.)
+    let archDet = archTriplanarDetail(hit.cell * i32(1u << hit.level), qc * archScale, geomN, stuff, ciArch, archSharp, quarterCell);
     albedo *= archDet.albedoMul;
     archRoughDelta = archDet.roughDelta;
     if (dot(archDet.normalTilt, archDet.normalTilt) > 1e-7) {
@@ -306,7 +340,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   // Soft dappled leaf cluster normals & gentle wind shimmer (#1561): dissolves the 10 cm cube look of voxel canopies
   // while combining cleanly with Pass 1 ray-warped cluster normals packed into roadMeta.
   var leafDapple = 0.5;
-  if (USE_FOLIAGE_SHADE && stuff == 13u && hit.level <= 1u && farHillW < 0.5 && (g.flags & 32u) == 0u) {
+  if (USE_FOLIAGE_SHADE && stuff == 13u && !cloth && hit.level <= 1u && farHillW < 0.5 && (g.flags & 32u) == 0u) {
     let hasWarp = isFoliageMeta(v0Center.w, roadMeta);
     let warpN = select(n, unpackFoliageNormal(roadMeta), hasWarp);
     if (!FAST_SHADE) {
@@ -394,7 +428,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   var trailWet = 0.0;
   ${canGroundTrails ? `if (USE_GROUND_TRAILS && !FAST_SHADE && !onWall && !bwSmooth && n.y > 0.5 && farHillW < 0.5) {
     let ciTrail = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
-    let rSeed = select(select(select(result.rough, min(result.rough, bwRough), bwRough > 0.0), min(result.rough, 0.22), (hit.kind & 128u) != 0u), asphRough, asphRough >= 0.0);
+    let rSeed = select(select(select(result.rough, min(result.rough, bwRough), bwRough > 0.0), min(result.rough, 0.22), (hit.kind & 128u) != 0u && !cloth), asphRough, asphRough >= 0.0);
     let gt = evalGroundTrail(p, n, rd, albedo, rSeed, stuff, ciTrail, hit.t);
     albedo = gt.albedo;
     n = gt.n;
@@ -422,6 +456,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   result.trailMirror = trailMirror;
   result.trailSparkle = trailSparkle;
   result.trailWet = trailWet;
+  result.cavity = select(cavity, 1.0, bwSmooth);
   return result;
 }
 

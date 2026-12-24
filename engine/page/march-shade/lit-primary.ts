@@ -178,6 +178,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   let trailMirror = surface.trailMirror;
   let trailSparkle = surface.trailSparkle;
   let trailWet = surface.trailWet;
+  // The brickmap tells crevices and bent normals cell by cell. On a flat wall or a quarter cell they drew upright stripes
+  // (#2580), so both leave them out. GTAO still darkens their corners.
+  let flatWall = onWall || (hit.kind & 64u) != 0u;
 
   var direct = max(dot(n, g.sun), 0.0);
   var sunVisOut = 1.0;
@@ -249,7 +252,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
         if (kerbFace && !bwSmooth) { ao = kerbVisibility(ao, abs(dot(rd, n))); }
         // Compose incremental brickmap crevice AO via soft-min so 10 cm voxel corners stay crisp
         // without double-darkening seams alongside GTAO or #1557 screen-space contact shadows (#1560).
-        if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth) {
+        if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth && !flatWall) {
           let cAo = mix(1.0, f32((brickPacked.x >> 14u) & 63u) * (1.0 / 63.0), bitcast<f32>(brickPacked.y));
           ao = mix(min(ao, cAo), ao * cAo, ${BRICK_SURF_TUNE.creviceGtaoCouple.toFixed(3)});
         }
@@ -263,7 +266,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
         directOpen = mix(1.0, 0.1 + 0.9 * o * o, clamp(wide - 1.5, 0.0, 1.0));
       }
       var baseAo = select(directOpen, bwAo, bwSmooth);
-      if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth) {
+      if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth && !flatWall) {
         let cAo = mix(1.0, f32((brickPacked.x >> 14u) & 63u) * (1.0 / 63.0), bitcast<f32>(brickPacked.y));
         baseAo = mix(min(baseAo, cAo), baseAo * cAo, ${BRICK_SURF_TUNE.creviceGtaoCouple.toFixed(3)});
       }
@@ -293,7 +296,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   }
   let ci = select((hit.kind >> 8u) & 255u, 0u, seawallWater);
   let sign = stuff == 15u && ci != 46u;
-  let baseRoughRaw = select(select(surface.rough, min(surface.rough, bwRough), bwRough > 0.0), min(surface.rough, 0.22), (hit.kind & 128u) != 0u);
+  let baseRoughRaw = select(select(surface.rough, min(surface.rough, bwRough), bwRough > 0.0), min(surface.rough, 0.22), (hit.kind & 128u) != 0u && stuff != 13u);
   let baseRoughAsph = select(baseRoughRaw, asphRough, asphRough >= 0.0);
   let baseRough = select(baseRoughAsph, trailRough, trailRough >= 0.0);
   var surfRough = clamp(max(baseRough, mix(baseRough, 0.94, grimeRough)) + archRoughDelta, 0.045, 1.0);
@@ -394,6 +397,8 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     albedo = weathered.rgb;
     surfRough = weathered.a;
   }
+  // A joint in a wall is deep: it gathers less of the sky, and a little more of a lamp (surface-class.ts).
+  let lampCavity = surfaceLampCavity(surface.cavity);
   // A crown gives back little of a lamp's light (march/materials.ts LEAF_LAMP, #2504), whichever way the lamps are summed.
   // A kerb's face takes the lamps of the walk over it (march-trace/gbuffer.ts), and stands steeper to them than that.
   let kerbLip = stuff == 7u && roadMeta <= -5.0;
@@ -418,10 +423,13 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     if (wantRestir) {
       let rs = sampleHalfPairWithWeights(restirTex, hb);
       let ptGainPre = select(1.0, wbKnobs.lighting1.x, USE_STUDIO_PODIUM && wbKnobs.fx1.y > 0.5);
-      let localPre = compressLocalLightHdr(lampAlbedo * max(rs.a.rgb, vec3f(0.0)), max(rs.b.rgb, vec3f(0.0))) * ptGainPre;
+      let localPre = compressLocalLightHdr(lampAlbedo * max(rs.a.rgb, vec3f(0.0)), max(rs.b.rgb, vec3f(0.0))) * ptGainPre * lampCavity;
       ${useF16 ? 'restirPreAdd = vec3<f16>(min(max(localPre, vec3f(0.0)), vec3f(60000.0)));' : 'restirPreAdd = localPre;'}
     }
   }
+  // After the bounce's softening above, which is for creases between cells.
+  ambientAo *= surface.cavity;
+  specAo *= surface.cavity;
   var effDirect = direct;
   var effAmbientAo = ambientAo;
   var effSpecAo = specAo;
@@ -433,7 +441,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   // Steer directional sky SH ambient irradiance with the 3x3x3 bent normal on curved/occluded voxels (#1560).
   // Flat unoccluded walls (ao6 >= 62u) have bentN == geomN, so skipping oct decode saves EM inverseSqrt on ~75% of wall pixels.
   var ambN = n;
-  if (USE_BRICK_SURFACE && brickPacked.x != 0u && ((brickPacked.x >> 14u) & 63u) < 62u) {
+  if (USE_BRICK_SURFACE && !flatWall && brickPacked.x != 0u && ((brickPacked.x >> 14u) & 63u) < 62u) {
     let bentN = brickOctDecode(brickPacked.x & 0x3fffu);
     if (dot(bentN, n) > 0.15) {
       ambN = normalize(mix(n, bentN, ${BRICK_SURF_TUNE.bentAmbientBlend.toFixed(3)} * bitcast<f32>(brickPacked.y)));
@@ -641,7 +649,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     // The film's gleam of a lamp is wetLightSheen. A lamp's own highlight stays the dry road's, as ReSTIR has it (it reads
     // the material's roughness): with the film's roughness too, the film counted twice and a lamp blew out white (#2504).
     let lampRough = mix(surfRough, max(surfRough, baseRoughRaw), min(wetSurf * 5.0, 1.0));
-    let ptGain = select(1.0, wbKnobs.lighting1.x, USE_STUDIO_PODIUM && wbKnobs.fx1.y > 0.5);
+    let ptGain = select(1.0, wbKnobs.lighting1.x, USE_STUDIO_PODIUM && wbKnobs.fx1.y > 0.5) * lampCavity;
     if (USE_RESTIR && !bwSmooth) {
       if (wantRestir) {
         ${useF16 ? 'col += restirPreAdd;' : 'col += restirPreAdd;'}
