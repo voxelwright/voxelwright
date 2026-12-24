@@ -223,6 +223,44 @@ class KnownWall(unittest.TestCase):
         self.assertGreater(delta(seen["cream"]["body"], CREAM), 10.0)
 
 
+class Sun(unittest.TestCase):
+    """Views of a wall facing away from the sun, or in a neighbour's shadow, are told apart (they read dark and blue)."""
+
+    def pooled_sky(self, az, el, rot):
+        """A panorama pooled 8 x 8 (128 x 256) with a blown-out sun at azimuth `az`, elevation `el` (degrees)."""
+        h, w = 128, 256
+        small = np.full((h, w, 3), 150, "u1")
+        R = rotation(rot)
+        world = np.array([math.sin(math.radians(az)) * math.cos(math.radians(el)), math.cos(math.radians(az)) * math.cos(math.radians(el)), math.sin(math.radians(el))])
+        cam = R @ world
+        u = (math.atan2(cam[0], cam[2]) / (2 * math.pi) + 0.5) % 1
+        v = 0.5 + math.atan2(cam[1], math.hypot(cam[0], cam[2])) / math.pi
+        r, c = int(v * h), int(u * w)
+        small[max(0, r - 3) : r + 4, [(c + k) % w for k in range(-4, 5)]] = 255
+        return small
+
+    def test_the_sun_is_found_where_it_shines(self):
+        rot = camera_rotation()
+        sun = fc.sun_of(self.pooled_sky(120, 30, rot), rot)
+        self.assertIsNotNone(sun)
+        self.assertAlmostEqual(math.degrees(math.atan2(sun[0], sun[1])), 120, delta=4)
+        self.assertAlmostEqual(math.degrees(math.asin(sun[2])), 30, delta=4)
+        overcast = np.full((128, 256, 3), 250, "u1")
+        self.assertIsNone(fc.sun_of(overcast, rot))
+
+    def test_a_wall_facing_away_or_in_a_shadow_is_not_lit(self):
+        c = city()
+        front = next(w for w in c.walls if w[10] and c.names[int(w[9])] == "cream")
+        towards = np.array([0.0, -1.0, 0.5]) / math.hypot(1, 0.5)  # from the south, where the fronts look
+        away = np.array([0.0, 1.0, 0.5]) / math.hypot(1, 0.5)
+        self.assertEqual(fc.sunlit(c.p, front, towards), 1.0)
+        self.assertEqual(fc.sunlit(c.p, front, away), 0.0)
+        # A 30 m block across the street, between the front and a low sun.
+        p = dict(c.p, top=c.p["top"].copy())
+        p["top"][(-60 - p["tz0"]) // 5 : (-20 - p["tz0"]) // 5, :] = 300
+        self.assertEqual(fc.sunlit(p, front, towards), 0.0)
+
+
 class Consensus(unittest.TestCase):
     def test_trust_needs_agreeing_views(self):
         view = lambda srgb: (linear(np.array(srgb, "f4")), 900, 0.0, 0.6)  # noqa: E731

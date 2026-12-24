@@ -81,6 +81,9 @@ FULL_WEIGHT = 1500  # pixels at which a view's vote is full
 TRIM_SHARE = 0.03  # share of the upper facade a second colour must hold to be trim
 TRIM_APART = 14.0  # CIELAB distance from the body that makes a pixel trim, not body
 ROAD = (6, 11)  # ADE20K road, sidewalk: near grey, the white balance
+LEAVES = (4, 17)  # ADE20K tree, plant
+LEAF_GAP = 11  # px: wall this near leaves is not read
+VEG = 0.4  # a view whose building is more than this share leaves saw it through a tree
 ERODE = 5  # px: a building's pixels are shrunk by this square so a pose slip does not take its neighbour's
 
 
@@ -360,31 +363,69 @@ class Segmenter:
 # ── One view of one building: albedo of its zones
 
 
+LIN = linear(np.arange(256)).astype("f4")  # sRGB byte to linear light
+# Rows of a level face below 30 degrees down: the car, rig or walker carrying the camera, never the street's paint.
+RIG_ROW = int(FACE_H / 2 + FOCAL * math.tan(math.radians(30)))
+# What lies in front of the light it is lit by: sky through leaves is the brightest thing in a face under a tree.
+NOT_REFERENCE = (SKY, 4, 17)  # sky, tree, plant
+SAMPLE = 4000  # pixels of a zone read for its colour
+
+
 def face_balance(face, labels):
-    """facade_evidence.view's exposure (bright things outside the sky to WHITE) and white balance (road and pavement)."""
-    ys = linear(face[labels != SKY]) @ LUMA
-    exposure = float(np.clip(WHITE / max(float(np.percentile(ys, 95)), 1e-3), *GAIN)) if ys.size else 1.0
-    ground = np.isin(labels, ROAD) & (face.max(2) < 250)
-    if ground.sum() >= 2000:
-        grey = np.median(linear(face[ground]), 0)
+    """facade_evidence.view's exposure (bright things to WHITE) and white balance (road and pavement), both above
+    RIG_ROW, and the exposure without trees and plants."""
+    f, l = face[:RIG_ROW:2, ::2], labels[:RIG_ROW:2, ::2]
+    lin = LIN[f]
+    ys = lin[~np.isin(l, NOT_REFERENCE)] @ LUMA
+    exposure = float(np.clip(WHITE / max(float(np.percentile(ys, 95)), 1e-3), *GAIN)) if ys.size >= 500 else 1.0
+    ground = np.isin(l, ROAD) & (f.max(2) < 250)
+    if ground.sum() >= 500:
+        grey = np.median(lin[ground], 0)
         wb = np.clip(grey.mean() / np.maximum(grey, 1e-4), 0.9, 1.1).astype("f4")
     else:
         wb = np.ones(3, "f4")
     return exposure, wb
 
 
+def thin(rgb):
+    """At most SAMPLE pixels of a zone, evenly through it."""
+    return rgb if len(rgb) <= SAMPLE else rgb[np.linspace(0, len(rgb) - 1, SAMPLE).astype(int)]
+
+
+def dominant(L, near=10.0):
+    """The densest colour of CIELAB pixels (bins of 4 lightness by 4 a* and b*, smoothed over their neighbours) and
+    which pixels lie within `near` of it. A front split between two paints, or paint and its frames, gives the paint
+    that covers most of it, where a median of each channel gives a colour between them that is on neither."""
+    idx = np.floor((L - (0.0, -64.0, -64.0)) / 4.0).astype(int)
+    idx = np.clip(idx, 0, (25, 31, 31))
+    grid = np.zeros((26, 32, 32), "f4")
+    np.add.at(grid, (idx[:, 0], idx[:, 1], idx[:, 2]), 1)
+    from scipy.ndimage import uniform_filter
+
+    grid = uniform_filter(grid, 3, mode="constant")
+    k = np.unravel_index(int(np.argmax(grid)), grid.shape)
+    centre = (np.array(k) + 0.5) * 4.0 + (0.0, -64.0, -64.0)
+    return centre, np.linalg.norm(L - centre, axis=1) <= near
+
+
 def zone_colour(rgb, exposure, wb):
-    """facade_evidence.view_colour on pixels already known to be wall: (linear colour, pixels, clipped share, weight)."""
+    """facade_evidence.view_colour on pixels already known to be wall, its dominant paint rather than its median:
+    (linear colour, pixels, clipped share, weight)."""
     if len(rgb) < MIN_PIXELS:
         return None
+    count = len(rgb)
+    rgb = thin(rgb)
     clip = rgb.max(1) >= 250
-    lin = linear(rgb) * wb
+    lin = LIN[rgb] * wb
     lum = lin @ LUMA
     keep = ~clip & (lum > 0.01) & (lum >= 0.5 * np.median(lum))
-    if keep.sum() < MIN_PIXELS:
+    if keep.sum() < min(MIN_PIXELS, 0.1 * len(rgb)):
         return None
-    col = np.clip(np.median(lin[keep], 0) * exposure, 0, 1)
-    return col, int(keep.sum()), float(clip.mean()), float(min(1.0, keep.sum() / FULL_WEIGHT))
+    lin = np.clip(lin[keep] * exposure, 0, 1)
+    _, near = dominant(lab(lin))
+    col = np.median(lin[near], 0) if near.sum() >= 0.2 * len(lin) else np.median(lin, 0)
+    kept = int(round(keep.mean() * count))
+    return col, kept, float(clip.mean()), float(min(1.0, kept / FULL_WEIGHT))
 
 
 def trim_colour(rgb, body, exposure, wb):
@@ -392,8 +433,10 @@ def trim_colour(rgb, body, exposure, wb):
     when they hold TRIM_SHARE of it; their densest colour. (linear colour, pixels, share) or None."""
     if body is None or len(rgb) < MIN_PIXELS:
         return None
+    count = len(rgb)
+    rgb = thin(rgb)
     clip = rgb.max(1) >= 250
-    lin = np.clip(linear(rgb) * wb * exposure, 0, 1)
+    lin = np.clip(LIN[rgb] * wb * exposure, 0, 1)
     L = lab(lin)
     ref = lab(body[0])
     far = np.linalg.norm(L - ref, axis=1) > TRIM_APART
@@ -404,25 +447,72 @@ def trim_colour(rgb, body, exposure, wb):
     share = cand.sum() / len(rgb)
     if share < TRIM_SHARE or cand.sum() < 40:
         return None
-    c = L[cand]
-    bins = np.floor(c / (6.0, 5.0, 5.0)).astype(int)
-    keys, counts = np.unique(bins, axis=0, return_counts=True)
-    mode = (keys[np.argmax(counts)] + 0.5) * (6.0, 5.0, 5.0)
-    near = np.linalg.norm(c - mode, axis=1) < 10
+    _, near = dominant(L[cand])
     if near.sum() < 30:
         return None
-    return np.median(lin[cand][near], 0), int(near.sum()), float(near.sum() / len(rgb))
+    return np.median(lin[cand][near], 0), int(round(near.sum() * count / len(rgb))), float(near.sum() / len(rgb))
 
 
-def view_records(face, labels, wall_px, hgt_px, exposure, wb, wall_building, keys, pano):
+# The sun, found in the panorama itself: the photographs' capture times are too often wrong (facade_evidence.SHADE).
+SUN_BAND = (3, 80)  # degrees of elevation searched
+SUN_RATIO = 8.0  # clipped sky in the sun's columns over the median column: a cloudy sky is clipped all round
+SHADOW_REACH = 600  # cells marched towards the sun over the roof raster
+
+
+def sun_of(small, rot):
+    """The sun's direction (east, north, up) from a panorama pooled to its brightest pixel in 8 x 8 (H/8 x W/8 x 3),
+    or None where no compact blown-out blob stands in the sky (overcast, or the sun behind something)."""
+    h, w = small.shape[:2]
+    elev = 90 - (np.arange(h) + 0.5) / h * 180
+    band = (elev > SUN_BAND[0]) & (elev < SUN_BAND[1])
+    clip = (small.min(2) >= 245) & band[:, None]
+    col = clip.sum(0).astype("f4")
+    smooth = np.convolve(np.r_[col[-4:], col, col[:4]], np.ones(9) / 9, "valid")
+    peak = int(np.argmax(smooth))
+    if smooth[peak] < 3 or smooth[peak] < SUN_RATIO * max(float(np.median(smooth)), 0.5):
+        return None
+    near = np.abs((np.arange(w) - peak + w // 2) % w - w // 2) <= 12
+    rr, cc = np.nonzero(clip & near[None, :])
+    off = (cc - peak + w // 2) % w - w // 2
+    u, v = ((peak + np.median(off)) % w + 0.5) / w, (np.median(rr) + 0.5) / h
+    lon, lat = (u - 0.5) * 2 * math.pi, (v - 0.5) * math.pi
+    cam = np.array([math.sin(lon) * math.cos(lat), math.sin(lat), math.cos(lon) * math.cos(lat)])
+    return rotation(np.asarray(rot)).T @ cam
+
+
+def sunlit(p, wall, sun, points=6):
+    """The share of a wall's upper half the sun reaches: none when the wall faces away from it, else the points whose
+    march towards the sun over the roof raster clears every roof. `wall` is a row of City.walls (cells, frame)."""
+    ax, az, bx, bz, nx, nz, base, eave = wall[:8]
+    sx, sz, su = sun[0], -sun[1], sun[2]
+    flat = math.hypot(sx, sz)
+    if flat < 1e-6 or nx * sx + nz * sz <= 0.05 * flat or su <= 0:
+        return 0.0
+    t = (np.arange(points) + 0.5) / points
+    x, z = ax + (bx - ax) * t + nx * 3, az + (bz - az) * t + nz * 3
+    y = base + max(BODY_FROM, (eave - base) / 2)
+    d = np.arange(10, SHADOW_REACH, 5.0)[:, None]
+    i = ((x + sx / flat * d - p["tx0"]) / 5).astype(int)
+    j = ((z + sz / flat * d - p["tz0"]) / 5).astype(int)
+    inside = (i >= 0) & (j >= 0) & (i < p["tw"]) & (j < p["tw"])
+    roof = np.where(inside, p["top"][j.clip(0, p["tw"] - 1), i.clip(0, p["tw"] - 1)], -32768)
+    ray = y + d * su / flat
+    return float((roof <= ray).all(0).mean())
+
+
+def view_records(face, labels, wall_px, hgt_px, exposure, wb, wall_building, keys, pano, city=None, sun=None):
     """Every building in one face: its body, street and trim colours as one panorama sees them."""
     import cv2
 
     b_px = np.where(wall_px >= 0, wall_building[np.maximum(wall_px, 0)], -1)
+    # A wall under a tree is in its shade, and leaves against it are often labelled wall.
+    leaves = np.isin(labels, LEAVES)
+    by_leaves = cv2.dilate(leaves.astype("u1"), np.ones((LEAF_GAP, LEAF_GAP), "u1")).astype(bool)
     out = {}
     for b in np.unique(b_px[b_px >= 0]):
-        mask = (b_px == b).astype("u1")
-        mask = cv2.erode(mask, np.ones((ERODE, ERODE), "u1")).astype(bool)
+        whole = (b_px == b).astype("u1")
+        veg = float(leaves[whole.astype(bool)].mean())
+        mask = cv2.erode(whole, np.ones((ERODE, ERODE), "u1")).astype(bool) & ~by_leaves
         if mask.sum() < MIN_PIXELS:
             continue
         lab_ = labels[mask]
@@ -438,7 +528,11 @@ def view_records(face, labels, wall_px, hgt_px, exposure, wb, wall_building, key
             continue
         front = np.isin(lab_, WALL + GLASS + DOOR).mean()
         hidden = np.isin(lab_, AWNING + SIGN).mean()
-        out[int(b)] = dict(pano=pano, pixels=int(mask.sum()), front=round(float(front), 3), signs=round(float(hidden), 3), body=body, street=street, trim=trim)
+        lit = None
+        if sun is not None and city is not None:
+            main = np.bincount(wall_px[mask][wall_px[mask] >= 0]).argmax()
+            lit = round(sunlit(city.p, city.walls[main], sun), 2)
+        out[int(b)] = dict(pano=pano, pixels=int(mask.sum()), front=round(float(front), 3), signs=round(float(hidden), 3), body=body, street=street, trim=trim, sun=lit, veg=round(veg, 3))
     return out
 
 
@@ -473,6 +567,7 @@ class Measurer:
         self.faces_cut = 0
         self.pending = []
         self.views = {}
+        self.suns = {}
 
     def plan(self, cam):
         """The camera's eye, walls and face headings, or None when it sees no wall well."""
@@ -495,6 +590,8 @@ class Measurer:
         # One column of the other edge on each side, so a face across the seam reads both.
         img = torch.cat([img[..., -1:], img, img[..., :1]], 3)
         rot = torch.as_tensor(rotation(np.array(plan["cam"]["rot"])), dtype=torch.float32, device=self.device)
+        small = torch.nn.functional.max_pool2d(img[..., 1:-1], 8)[0].permute(1, 2, 0).cpu().numpy()
+        self.suns[plan["cam"]["id"]] = sun_of(small, plan["cam"]["rot"])
         for k in plan["headings"]:
             rays = self.rays[k]
             uu, vv = pano_pixel(rays @ rot.T, W, H, torch)
@@ -529,7 +626,7 @@ class Measurer:
             face, lab_ = faces_np[n], labels_np[n]
             wall_np, h_np = wall.cpu().numpy(), hcells.cpu().numpy()
             exposure, wb = face_balance(face, lab_)
-            for b, rec in view_records(face, lab_, wall_np, h_np, exposure, wb, self.wall_building, self.city.keys, pano).items():
+            for b, rec in view_records(face, lab_, wall_np, h_np, exposure, wb, self.wall_building, self.city.keys, pano, self.city, self.suns.get(pano)).items():
                 rec.update(heading=k, exposure=round(exposure, 3), wb=[round(float(v), 3) for v in wb])
                 old = self.views.get((pano, b))
                 # One panorama is one view of a building: keep the face that saw most of it.
@@ -618,7 +715,7 @@ def measure_square(square, out_dir=HOME, limit=None, crops=False, faces=MAX_FACE
     with gzip.open(tmp, "wt") as f:
         for (pano, b), rec in m.views.items():
             line = dict(key=city.keys[b], pano=pano, square=square, pixels=rec["pixels"], front=rec["front"], signs=rec["signs"],
-                        heading=rec["heading"], exposure=rec["exposure"], wb=rec["wb"],
+                        heading=rec["heading"], exposure=rec["exposure"], wb=rec["wb"], sun=rec["sun"], veg=rec["veg"],
                         body=pack_colour(rec["body"]), street=pack_colour(rec["street"]), trim=pack_colour(rec["trim"]))
             f.write(json.dumps(line, separators=(",", ":")) + "\n")
     tmp.replace(out)
@@ -694,6 +791,10 @@ def agree_lab(colours):
                 trust=trust_of(n, trusted, spread), confidence=conf, shaded=shaded)
 
 
+def shaded(view):
+    return (view.get("sun") is not None and view["sun"] < 0.5) or view["exposure"] >= 0.95 * GAIN[1] or view.get("veg", 0) > VEG
+
+
 def combine(out_dir=HOME):
     """Every square's views -> one record per building: <square>.jsonl by the building's centre, and colours.jsonl."""
     views = {}
@@ -705,10 +806,17 @@ def combine(out_dir=HOME):
     by_square = {}
     names = all_squares()
     boxes = {s: square_box(s) for s in names}
-    for key, vs in views.items():
+    for key, every in views.items():
+        # A wall facing away from a sun that is out, or in a cast shadow, reads darker and bluer than its paint, and
+        # a face at the exposure's ceiling was shot into the light. They count only where nothing better saw it.
+        lit = [v for v in every if not shaded(v)]
+        vs = lit or every
         body = agree_lab([unpack_colour(v["body"]) for v in vs])
         if body is None:
             continue
+        if not lit:
+            body["trust"] = 0
+        body["lit"] = len(lit)
         street = agree_lab([unpack_colour(v["street"]) for v in vs])
         trims = [unpack_colour(v["trim"], trim=True) for v in vs if v["body"] is not None]
         found = [t for t in trims if t is not None]
@@ -718,7 +826,7 @@ def combine(out_dir=HOME):
             t = agree_lab([(c, n, 0.0, min(1.0, share * 10)) for c, n, share in found])
             if t and t["agreeing"] >= 2:
                 trim = t
-        rec = dict(key=list(key), body=body, street=street, trim=trim, panoramas=sorted({v["pano"] for v in vs}))
+        rec = dict(key=list(key), body=body, street=street, trim=trim, panoramas=sorted({v["pano"] for v in every}))
         cx, cz = key[0] + key[2] / 2, key[1] + key[3] / 2
         square = next((s for s, b in boxes.items() if b[0] <= cx < b[2] and b[1] <= cz < b[3]), vs[0]["square"])
         by_square.setdefault(square, []).append(rec)
@@ -761,21 +869,22 @@ def lab_to_linear(L):
     return np.clip(np.linalg.solve(m, xyz), 0, 1)
 
 
-def sheet(square, out_dir=HOME, count=40, seed=2580, per_page=20):
-    """Contact sheets of `count` random trusted buildings of a square: the crop beside body, street and trim."""
+def sheet(squares, out_dir=HOME, count=40, seed=2580, per_page=15):
+    """Contact sheets of `count` random trusted buildings of a square: two crops of the views that voted (exposed and
+    balanced as their colours were, the rest of the face dimmed) beside the measured body, street and trim."""
     from PIL import Image, ImageDraw, ImageFont
 
-    recs = [json.loads(line) for line in open(out_dir / f"{square}.jsonl")]
-    crops = out_dir / "crops" / square
-    have = {}
-    for p in crops.glob("*.jpg"):
-        k, pano = p.stem.split("~")
-        have.setdefault(k, {})[pano] = p
-    views = {}
-    with gzip.open(out_dir / "views" / f"{square}.jsonl.gz", "rt") as f:
-        for line in f:
-            v = json.loads(line)
-            views[("_".join(map(str, v["key"])), v["pano"])] = v
+    recs, have, views = [], {}, {}
+    for square in squares:
+        recs += [json.loads(line) for line in open(out_dir / f"{square}.jsonl")]
+        for p in (out_dir / "crops" / square).glob("*.jpg"):
+            k, pano = p.stem.split("~")
+            have.setdefault(k, {})[pano] = p
+        with gzip.open(out_dir / "views" / f"{square}.jsonl.gz", "rt") as f:
+            for line in f:
+                v = json.loads(line)
+                views[("_".join(map(str, v["key"])), v["pano"])] = v
+    square = "+".join(squares)
     pool = [r for r in recs if r["body"]["trust"] >= 1 and "_".join(map(str, r["key"])) in have]
     random.Random(seed).shuffle(pool)
     pool = pool[:count]
@@ -783,33 +892,28 @@ def sheet(square, out_dir=HOME, count=40, seed=2580, per_page=20):
     pages = []
     for page in range(0, len(pool), per_page):
         chunk = pool[page : page + per_page]
-        cols, cw, ch = 4, 470, 340
+        cols, cw, ch = 3, 640, 330
         img = Image.new("RGB", (cols * cw, math.ceil(len(chunk) / cols) * ch), (235, 235, 235))
         draw = ImageDraw.Draw(img)
         for n, r in enumerate(chunk):
-            x, y = (n % cols) * cw + 10, (n // cols) * ch + 10
+            x, y = (n % cols) * cw + 8, (n // cols) * ch + 8
             k = "_".join(map(str, r["key"]))
-            # The crop of the view nearest the body's colour among the biggest views.
-            best, score = None, None
-            for pano, path in have[k].items():
-                v = views.get((k, pano))
-                if not v or not v["body"]:
-                    continue
-                d = float(np.linalg.norm(lab(np.array(v["body"][:3])) - r["body"]["lab"]))
-                s = d - 0.002 * v["pixels"] ** 0.5 * 10
-                if score is None or s < score:
-                    best, score = path, s
-            if best is None:
-                best = next(iter(have[k].values()))
-            im = Image.open(best)
-            img.paste(im, (x, y))
-            sx = x + 250
-            draw.text((x, y + 302), f"#{page + n + 1} {k}", fill=(0, 0, 0), font=font)
-            swatch(draw, sx, y, 90, 80, r["body"], f"body L{r['body']['lab'][0]:.0f} v{r['body']['views']} t{r['body']['trust']}", font)
+            usable = [(views[(k, pano)], path) for pano, path in have[k].items() if (k, pano) in views and views[(k, pano)]["body"]]
+            usable.sort(key=lambda vp: (shaded(vp[0]), -vp[0]["pixels"]))
+            cx = x
+            for v, path in usable[:2]:
+                im = Image.open(path)
+                im.thumbnail((200, 290))
+                img.paste(im, (cx, y))
+                draw.text((cx, y + im.size[1] + 1), ("shade " if shaded(v) else "") + f"x{v['exposure']:.1f}", fill=(0, 0, 0), font=font)
+                cx += 205
+            sx = x + 415
+            draw.text((x, y + 304), f"#{page + n + 1} {k}", fill=(0, 0, 0), font=font)
+            b = r["body"]
+            swatch(draw, sx, y, 90, 80, b, f"body t{b['trust']}", font)
             swatch(draw, sx, y + 105, 90, 60, r["street"], "street", font)
             swatch(draw, sx, y + 190, 90, 60, r["trim"], "trim", font)
-            b = r["body"]["lab"]
-            draw.text((sx + 100, y), f"Lab {b[0]:.0f} {b[1]:.0f} {b[2]:.0f}\nspread {r['body']['spread']}\nagree {r['body']['agreeing']}/{r['body']['views']}", fill=(0, 0, 0), font=font)
+            draw.text((sx + 96, y), f"L{b['lab'][0]:.0f}\na{b['lab'][1]:.0f}\nb{b['lab'][2]:.0f}\nsd {b['spread']}\n{b['agreeing']}/{b['views']}\nlit {b.get('lit')}", fill=(0, 0, 0), font=font)
         path = out_dir / f"sheet-{square}-{page // per_page + 1}.png"
         img.save(path)
         pages.append(path)
@@ -901,9 +1005,8 @@ def main():
     elif a.action == "combine":
         combine(a.out)
     elif a.action == "sheet":
-        for s in a.square:
-            for p in sheet(s, a.out):
-                print(p)
+        for p in sheet(a.square, a.out):
+            print(p)
     elif a.action == "coverage":
         for row in coverage(a.out):
             print(json.dumps({k: v for k, v in row.items() if k != "common"}))

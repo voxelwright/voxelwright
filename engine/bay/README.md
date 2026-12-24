@@ -277,6 +277,24 @@ It works under `~/.village/engine/bay/450-city-paint/`. Workers survey street wi
 
 `facade_evidence.py` measures facade parameters in street photographs. The experimental tile cutter can read the full model output with `VILLAGE_FACADE_EVIDENCE=<records folder>`. Leave that unset for releases. Normal SF staging applies the smaller [reviewed source](evidence-reviewed-sf.json) after accepted street paint. It holds two colours and one material confirmed on separate street photographs. Supply another survey with `release.py ROOT OUT --facades FILE`.
 
+### Citywide facade colours (#2580)
+
+`facade_colours.py` measures the wall colours of every building that the street panoramas on disk show well (`prestage-1867/dense-360`, about 29,000 panoramas, no downloads). It works one photo at a time. Each panorama is cut into up to three level faces aimed at the walls it sees front on within 25 m, with the nearest wall winning each pixel. The faces are labelled by `facade_evidence`'s segmenter on the GPU, and each wall pixel goes to its building. A building gets one view per panorama: the dominant colour of its upper wall (3.2 m to the eave), of its ground storey, and of a second colour such as frames and sills. Colours are albedo, using the same exposure and white balance as `facade_evidence`. The camera rig at the bottom of a face, and sky seen through leaves, are left out of both.
+
+The sun is found in each panorama as a compact blown-out blob. A view counts as shaded when its wall faces away from the sun, when a roof between them casts a shadow on it (checked on the roof raster), when the view is mostly leaves, or when the face had to be brightened to the exposure ceiling. Shaded views vote only when no lit view exists, and a building measured only from shaded views is untrusted.
+
+```sh
+PY=~/.village/engine/bay/recon-1867/venv-torch/bin/python
+export PYTHONPATH=~/.village/engine/bay/facade-colours/pydeps   # mapbox-vector-tile, protobuf, pyclipper, pmtiles for the imports
+$PY engine/bay/facade_colours.py measure --square 550.7_4178.5 --crops          # one square, with crops for sheets
+node engine/heavy.mjs submit gpu --label 2580-colours --ram 3000 --vram 4000 -- env PYTHONPATH=$PYTHONPATH $PY engine/bay/facade_colours.py run --budget 1080
+$PY engine/bay/facade_colours.py combine                                         # consensus -> <square>.jsonl, colours.jsonl
+$PY engine/bay/facade_colours.py sheet --square 550.7_4178.5                     # contact sheets of 40 trusted buildings
+$PY engine/bay/facade_colours.py coverage                                        # per neighbourhood (nhoods.geojson beside it)
+```
+
+`run` measures the squares that are not done yet and stops before its budget, so repeat it until it reports none left. Output goes to `~/.village/engine/bay/facade-colours/`. Each line holds `key` (`[low_x, low_z, width, depth]` in cells, the outline's bounds as the level-0 tile rows give them), `body` (`lab`, `views`, `agreeing`, `spread`, `trust` 0–2, `lit`), and `street` and `trim` (Lab, or null). Trust 1 means two views or more agree under `facade_evidence.consensus`. Trust 2 means three or more agree within 5 ΔE. `views/<square>.jsonl.gz` holds every view, so the consensus can be tuned without the GPU. `test_facade_colours.py` measures a synthetic panorama of known walls on the CPU.
+
 ## Files
 
 | File | What it does |
@@ -295,6 +313,7 @@ It works under `~/.village/engine/bay/450-city-paint/`. Workers survey street wi
 | `run-paint.sh`, `paint_service.py`, `city_paint.py`, `city_panel.py`, `paint_*.py`, `facade_paint.py`, `frontage.py`, `frontage_tiles.py`, `panoramas.py` | The facade paint survey |
 | `lookaround.swift` | A probe of Apple Look Around coverage |
 | `facade_evidence.py`, `evidence_*.py` | Facade evidence from photographs |
+| `facade_colours.py` | Citywide wall colours from the panoramas on disk |
 | `shot.mjs`, `quiet.mjs` | Pictures of the baked place, and running a command asynchronously while holding and renewing GPU turn leases (`maxMs` 90 min) |
 
 ## Check a change
