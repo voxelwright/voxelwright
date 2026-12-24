@@ -65,6 +65,7 @@ export class MarchState {
   taaMetaOn!: boolean
   sparseVisInit!: boolean
   splitReflOn!: boolean
+  csSurfaceHalfGbuf!: boolean
   brickSurfaceEnabled!: boolean
   groundTrailsEnabled!: boolean
   foliageShadeEnabled!: boolean
@@ -252,6 +253,7 @@ export class MarchState {
   halfMatView!: GPUTextureView
   halfAlbedoTex!: GPUTexture | null
   halfAlbedoView!: GPUTextureView
+  halfMatAlbedoView!: GPUTextureView | null
   marchGraph!: RenderGraph
   beamBind1!: GPUBindGroup | null
   visBind1!: GPUBindGroup | null
@@ -284,6 +286,15 @@ export class MarchState {
   reflDispatches!: number
   reflRawView!: GPUTextureView | null
   reflBoundRawView!: GPUTextureView | null
+  reflHalfGeomFallbackTex!: GPUTexture | null
+  reflHalfGeomFallbackView!: GPUTextureView | null
+  reflHalfVelFallbackTex!: GPUTexture | null
+  reflHalfVelFallbackView!: GPUTextureView | null
+  reflHalfMatFallbackTex!: GPUTexture | null
+  reflHalfMatFallbackView!: GPUTextureView | null
+  reflBoundHalfGeomView!: GPUTextureView | null
+  reflBoundHalfVelView!: GPUTextureView | null
+  reflBoundHalfMatView!: GPUTextureView | null
   reflHistTex!: [GPUTexture, GPUTexture] | null
   reflHistView!: [GPUTextureView, GPUTextureView] | null
   reflMetaTex!: [GPUTexture, GPUTexture] | null

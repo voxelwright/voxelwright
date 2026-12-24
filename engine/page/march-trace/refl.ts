@@ -75,7 +75,7 @@ struct ShadeExtra {
 struct ReflParams {
   // x=fullW, y=fullH, z=reflW, w=reflH
   dims: vec4u,
-  // x=frameIdx, y=temporalValid, z=shadowsFlag, w=pad
+  // x=frameIdx, y=temporalValid, z=shadowsFlag, w=flags (bit 0: write half-res G-buffer colour targets, #2646 R1a)
   state: vec4u,
   // xy=prevReflDims, zw=prevFullDims
   prevDims: vec4f,
@@ -116,6 +116,9 @@ struct EnvProbeParams {
 @group(1) @binding(15) var envProbeOut: texture_storage_2d_array<rgba16float, write>;
 ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(16) var<uniform> localLights: LocalLights;
+@group(1) @binding(17) var halfGeomOut: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(18) var halfVelOut: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(19) var halfMatAlbedoOut: texture_storage_2d_array<rgba8unorm, write>;
 ${WET_LAMP_WGSL}
 ${localLightsEval({ withOcclusion: false, withWet: false })}
 
@@ -661,6 +664,78 @@ fn bayerSubOffset(idx: u32) -> vec2u {
   return vec2u(0u, 1u);
 }
 
+const HALF_GBUF_NEAR = 1.0;
+
+struct HalfGbufEncoded {
+  geom: vec4f,
+  velocity: vec4f,
+  material: vec4f,
+  albedo: vec4f,
+}
+
+// Single-exit half-res G-buffer encoder matching fs_half_gbuf in march-trace/gbuffer.ts (#2646 R1a).
+fn encodeHalfGbuf(fpx: vec2u, v0: vec4u, v1: vec4f) -> HalfGbufEncoded {
+  var res = HalfGbufEncoded(
+    vec4f(0.0),
+    vec4f(0.0),
+    vec4f(0.9, 0.0, 0.0, 0.0),
+    vec4f(1.0, 1.0, 1.0, 0.0),
+  );
+  if (v1.x >= 0.0) {
+    let jitUV = (vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy) / g.res;
+    let uv = jitUV * 2.0 - 1.0;
+    let rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
+    let linZ = max(v1.x * dot(rd, g.forward), HALF_GBUF_NEAR);
+
+    let kind = v0.w & 0xffffu;
+    let stuff = kind & 15u;
+    let ci = (kind >> 8u) & 255u;
+    var n = surfaceNormal(v0.w, v1.z);
+    if (dot(n, n) < 0.5) { n = -rd; }
+    if (abs(n.y) < 0.5) {
+      let kerbLip = stuff == 7u && v1.z <= -5.0;
+      if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || kerbLip) {
+        n = vec3f(0.0, 1.0, 0.0);
+      } else if (stuff == 7u && fpx.y > 0u) {
+        let above = textureLoad(vis0Tex, vec2i(i32(fpx.x), i32(fpx.y) - 1), 0);
+        if (((above.w >> 20u) & 7u) == 3u && above.y == v0.y) {
+          n = vec3f(0.0, 1.0, 0.0);
+        }
+      }
+    }
+
+    var vel = vec2f(0.0);
+    if (shadeExtra.info.x >= 0.5) {
+      let prevClip = shadeExtra.prevViewProj * vec4f(g.eye + rd * v1.x, 1.0);
+      if (prevClip.w <= 1e-4) {
+        vel = vec2f(2.0, 2.0);
+      } else {
+        let prevNdc = prevClip.xy / prevClip.w;
+        let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+        vel = prevUV - jitUV;
+      }
+    }
+
+    let m = looks.material[stuff];
+    let surfRough = select(m.rough, min(m.rough, 0.22), (kind & 128u) != 0u);
+    let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((kind & 128u) != 0u) || ci == 0u));
+    let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
+    let surfTagNorm = f32(visSurfTag(v0, true)) / 255.0;
+    let lodLevel = (v0.w >> 16u) & 15u;
+    let lodCodeNorm = f32(min(lodLevel + 1u, 16u)) / 255.0;
+    var baseAlb = m.colour;
+    if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { baseAlb = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+    baseAlb = clamp(baseAlb, vec3f(0.04), vec3f(1.0));
+    res = HalfGbufEncoded(
+      vec4f(n, min(linZ, 65000.0)),
+      vec4f(vel, 0.0, 0.0),
+      vec4f(surfRough, surfMet, wetSurf, surfTagNorm),
+      vec4f(baseAlb, lodCodeNorm),
+    );
+  }
+  return res;
+}
+
 struct ReflClass { hitRefl: bool, isWater: bool, isGlass: bool, isWetTop: bool, isRoughSpec: bool, effRough: f32 }
 
 // Single-exit classifier shared by cs_refl_classify, cs_refl_trace, and cs_refl_denoise.
@@ -728,11 +803,19 @@ fn cs_refl_classify(
   if (inBounds) {
     let bayerStart = rp.state.x & 3u;
     let maxFull = vec2u(rp.dims.x - 1u, rp.dims.y - 1u);
+    var haveSub0 = false;
+    var sub0V0 = vec4u(0u);
+    var sub0V1 = vec4f(-1.0, 0.0, 0.0, 0.0);
     for (var s = 0u; s < 4u; s++) {
       let sub = (bayerStart + s) & 3u;
       let fpx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
       let v0 = textureLoad(vis0Tex, vec2i(fpx), 0);
       let v1 = textureLoad(vis1Tex, vec2i(fpx), 0);
+      if (sub == 0u) {
+        haveSub0 = true;
+        sub0V0 = v0;
+        sub0V1 = v1;
+      }
       let cls = classifyPixel(fpx, v0, v1, true);
       if (cls.hitRefl) {
         picked = true;
@@ -742,6 +825,18 @@ fn cs_refl_classify(
     }
     if (!picked) {
       textureStore(reflRawOut, vec2i(hpx), vec4f(0.0, 0.0, 0.0, -1.0));
+    }
+    if ((rp.state.w & 1u) != 0u) {
+      let fpx0 = min(hpx * 2u, maxFull);
+      if (!haveSub0) {
+        sub0V0 = textureLoad(vis0Tex, vec2i(fpx0), 0);
+        sub0V1 = textureLoad(vis1Tex, vec2i(fpx0), 0);
+      }
+      let hg = encodeHalfGbuf(fpx0, sub0V0, sub0V1);
+      textureStore(halfGeomOut, vec2i(hpx), hg.geom);
+      textureStore(halfVelOut, vec2i(hpx), hg.velocity);
+      textureStore(halfMatAlbedoOut, vec2i(hpx), 0, hg.material);
+      textureStore(halfMatAlbedoOut, vec2i(hpx), 1, hg.albedo);
     }
   }
 

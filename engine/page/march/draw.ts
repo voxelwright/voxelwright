@@ -612,6 +612,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     if (st.marchGraph.trim(120) > 0) {
       st.halfGeomView = null
       st.reflRawView = null
+      st.reflClassifyBind1 = null
+      st.reflBoundHalfGeomView = null
       st.boundGiView = st.zeroHalfView
       needShadeBindRebuild = true
     }
@@ -691,6 +693,79 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
 
     let halfGeomH: RgTextureHandle | null = null
     let giAtrousOutH: RgTextureHandle | null = null
+    let reflPassAdded = false
+    const addReflPass = (halfTargets?: { readonly normal: RgTextureHandle; readonly velocity: RgTextureHandle; readonly material: RgTextureHandle; readonly albedo: RgTextureHandle } | null) => {
+      if (!runSplitRefl || reflPassAdded) return
+      reflPassAdded = true
+      const writeHalf = Boolean(halfTargets && st.halfVelView && st.halfMatAlbedoView)
+      const reflRawH = st.marchGraph.createTransient({
+        label: 'march-refl-raw',
+        size: [halfPoolW, halfPoolH],
+        format: 'rgba16float',
+        usage: RG_TRANSIENT_RGBA16F_USAGE,
+      })
+      const reflWrites: RgTextureHandle[] = writeHalf && halfTargets
+        ? [reflRawH, halfTargets.normal, halfTargets.velocity, halfTargets.material, halfTargets.albedo]
+        : [reflRawH]
+      shadeInputs.push(st.marchGraph.addPass({
+        name: 'march-refl',
+        kind: 'custom',
+        reads: vis,
+        writes: reflWrites,
+        sideEffect: true, // Reset indirect args, advance ping-pong history and publish the new reflection view.
+        execute({ encoder: enc, resolveView }) {
+          let halfOut = null
+          if (writeHalf && halfTargets && st.halfVelView && st.halfMatAlbedoView) {
+            const gView = resolveView(halfTargets.normal)
+            if (st.halfGeomView !== gView) {
+              st.halfGeomView = gView
+              rebuildShadeBind1(st)
+            }
+            halfOut = { geomView: gView, velView: st.halfVelView, matAlbedoView: st.halfMatAlbedoView }
+          }
+          ensureReflTextures(st, st.visAllocW, st.visAllocH, resolveView(reflRawH), halfOut)
+          st.reflParamsU32[0] = w; st.reflParamsU32[1] = h; st.reflParamsU32[2] = halfW; st.reflParamsU32[3] = halfH
+          st.reflParamsU32[4] = reflFrame; st.reflParamsU32[5] = reflTemporalValid; st.reflParamsU32[6] = (flags & SHADOWS) !== 0 ? 1 : 0; st.reflParamsU32[7] = halfOut ? 1 : 0
+          st.reflParamsF32[8] = st.prevReflW; st.reflParamsF32[9] = st.prevReflH; st.reflParamsF32[10] = st.prevFullW; st.reflParamsF32[11] = st.prevFullH
+          st.device.queue.writeBuffer(st.reflParamsBuf!, 0, st.reflParamsRaw)
+          enc.copyBufferToBuffer(st.reflArgsResetBuf!, 0, st.reflArgsBuf!, 0, 16)
+
+          const clsPass = enc.beginComputePass({ label: 'march-refl-classify' })
+          clsPass.setPipeline(st.reflClassifyPipe!)
+          clsPass.setBindGroup(0, st.reflWorldBind0!)
+          clsPass.setBindGroup(1, st.reflClassifyBind1!)
+          clsPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
+          clsPass.end()
+
+          const trPass = enc.beginComputePass({ label: 'march-refl-trace' })
+          trPass.setPipeline(reflTracePipe!)
+          trPass.setBindGroup(0, st.reflWorldBind0!)
+          trPass.setBindGroup(1, st.reflTraceBind1!)
+          trPass.setBindGroup(2, st.reflSkyBind2!)
+          trPass.dispatchWorkgroupsIndirect(st.reflArgsBuf!, 0)
+          trPass.end()
+
+          const readIdx = st.reflPing
+          const writeIdx = readIdx === 0 ? 1 : 0
+          const denPass = enc.beginComputePass({ label: 'march-refl-denoise' })
+          denPass.setPipeline(st.reflDenoisePipe!)
+          denPass.setBindGroup(0, st.reflWorldBind0!)
+          denPass.setBindGroup(1, st.reflDenoiseBind1![readIdx])
+          denPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
+          denPass.end()
+
+          st.reflPing = writeIdx
+          st.prevReflW = halfW
+          st.prevReflH = halfH
+          st.prevFullW = w
+          st.prevFullH = h
+          st.lastReflTiles = halfW * halfH
+          st.reflNeedsReset = false
+          st.lastReflRan = true
+          st.reflDispatches++
+        },
+      }))
+    }
     if (runHalfGbuf) {
       ensureHalfGbufTextures(st, st.visAllocW, st.visAllocH)
       halfGeomH = st.marchGraph.createTransient({
@@ -738,68 +813,14 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         },
       })
 
+      if (st.csSurfaceHalfGbuf && runSplitRefl) addReflPass(half)
+
       if (runGiPass) giAtrousOutH = addGiPasses(st, half, shadeInputs, giAtrousCount, extra, view, anchor, w, h, halfW, halfH, jx, jy)
 
       if (runRestirPass) addRestirPasses(st, half, shadeInputs, extra, view, anchor, w, h, halfW, halfH, jx, jy, clusterActiveCount)
     }
 
-    if (runSplitRefl) {
-      const reflRawH = st.marchGraph.createTransient({
-        label: 'march-refl-raw',
-        size: [halfPoolW, halfPoolH],
-        format: 'rgba16float',
-        usage: RG_TRANSIENT_RGBA16F_USAGE,
-      })
-      shadeInputs.push(st.marchGraph.addPass({
-        name: 'march-refl',
-        kind: 'custom',
-        reads: vis,
-        writes: [reflRawH],
-        sideEffect: true, // Reset indirect args, advance ping-pong history and publish the new reflection view.
-        execute({ encoder: enc, resolveView }) {
-          ensureReflTextures(st, st.visAllocW, st.visAllocH, resolveView(reflRawH))
-          st.reflParamsU32[0] = w; st.reflParamsU32[1] = h; st.reflParamsU32[2] = halfW; st.reflParamsU32[3] = halfH
-          st.reflParamsU32[4] = reflFrame; st.reflParamsU32[5] = reflTemporalValid; st.reflParamsU32[6] = (flags & SHADOWS) !== 0 ? 1 : 0; st.reflParamsU32[7] = 0
-          st.reflParamsF32[8] = st.prevReflW; st.reflParamsF32[9] = st.prevReflH; st.reflParamsF32[10] = st.prevFullW; st.reflParamsF32[11] = st.prevFullH
-          st.device.queue.writeBuffer(st.reflParamsBuf!, 0, st.reflParamsRaw)
-          enc.copyBufferToBuffer(st.reflArgsResetBuf!, 0, st.reflArgsBuf!, 0, 16)
-
-          const clsPass = enc.beginComputePass({ label: 'march-refl-classify' })
-          clsPass.setPipeline(st.reflClassifyPipe!)
-          clsPass.setBindGroup(0, st.reflWorldBind0!)
-          clsPass.setBindGroup(1, st.reflClassifyBind1!)
-          clsPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
-          clsPass.end()
-
-          const trPass = enc.beginComputePass({ label: 'march-refl-trace' })
-          trPass.setPipeline(reflTracePipe)
-          trPass.setBindGroup(0, st.reflWorldBind0!)
-          trPass.setBindGroup(1, st.reflTraceBind1!)
-          trPass.setBindGroup(2, st.reflSkyBind2!)
-          trPass.dispatchWorkgroupsIndirect(st.reflArgsBuf!, 0)
-          trPass.end()
-
-          const readIdx = st.reflPing
-          const writeIdx = readIdx === 0 ? 1 : 0
-          const denPass = enc.beginComputePass({ label: 'march-refl-denoise' })
-          denPass.setPipeline(st.reflDenoisePipe!)
-          denPass.setBindGroup(0, st.reflWorldBind0!)
-          denPass.setBindGroup(1, st.reflDenoiseBind1![readIdx])
-          denPass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
-          denPass.end()
-
-          st.reflPing = writeIdx
-          st.prevReflW = halfW
-          st.prevReflH = halfH
-          st.prevFullW = w
-          st.prevFullH = h
-          st.lastReflTiles = halfW * halfH
-          st.reflNeedsReset = false
-          st.lastReflRan = true
-          st.reflDispatches++
-        },
-      }))
-    }
+    if (runSplitRefl) addReflPass(null)
 
     // Keep halfGeom (and giAtrous1 when 2-pass) live through march-shade so nothing aliases over them.
     if (halfGeomH !== null) shadeReads.push(halfGeomH)

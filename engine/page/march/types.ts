@@ -360,6 +360,8 @@ export interface Marcher {
   sparseVis: boolean
   /** Compacted material-split reflection indirect worklist + 2x2 Bayer temporal rough GGX pass (zero extra VRAM when false on phones). */
   splitRefl: boolean
+  /** A/B switch (#2646 R1a): have `cs_refl_classify` also write the half-res G-buffer colour targets in one `vis0`/`vis1` pass. */
+  csSurfaceHalfGbuf: boolean
   /** Lightweight `march-shade` fast-path (128 raymarch steps, single-tap sun, sky-only glass, no cluster gobos or asphalt noise; toggleable live). */
   fastShade: boolean
   /** Procedural tile bevel/autotile detail (toggleable live). */
@@ -623,6 +625,7 @@ export interface MarcherOptions {
   readonly gi?: boolean
   readonly sparseVis?: boolean
   readonly splitRefl?: boolean
+  readonly csSurfaceHalfGbuf?: boolean
   readonly taaMeta?: boolean
   /**
    * When true, `marcher()` awaits only the critical Frame-1 pipeline set (`march-vis` plain,
