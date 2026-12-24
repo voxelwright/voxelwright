@@ -54,12 +54,14 @@ const MARKETS = ['grocery', 'corner_store', 'supermarket']
 /**
  * The trade a shop's sign word and window go by. The directory's category can contradict the name over the door ("G & Y
  * Bakery Cafe" is filed as a corner store): then the name has it, unless it names the category too. A gallery's "salon"
- * is filed as a cinema and is no hairdresser's, so that category stands.
+ * is filed as a cinema and is no hairdresser's, so that category stands. Restaurants, bakeries and ice-cream shops call
+ * themselves cafes too: "cafe" has its way over a market or a bar alone.
  */
 export function tradeOf(name: string, category: string): string {
   if (category === 'cinema') return category
   const said = SAYS.filter(([, word]) => word.test(name)).map(([trade]) => trade)
   if (!said.length || said.includes(MARKETS.includes(category) ? 'market' : category)) return category
+  if (said[0] === 'coffee' && category !== 'bar' && !MARKETS.includes(category)) return category
   return said[0] === 'bar' || said[0] === 'market' ? category : said[0]
 }
 

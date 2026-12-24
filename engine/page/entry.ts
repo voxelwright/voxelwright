@@ -80,6 +80,8 @@ export interface Arrival {
   from: Cam
   /** The tiles round the goal are in: where the player will stand (cells). The last car is made again from here. */
   ready?(stand: { at: V3; yaw: number }): void
+  /** Before `spot` is asked, each frame until it says yes: builds what stands round here first, and says whether it is all there to choose from. */
+  around?(stand: { at: V3; yaw: number }): boolean
   /** As the camera comes down: what they are found doing near where they stand (a seat, a shop's front), or null. */
   spot?(stand: { at: V3; yaw: number }, ground: Ground): { at: V3; yaw: number; /** The square's or the shop's name: the pin says it. */ name?: string } | null
   /** The arrival was cancelled (the map opened, another trip began): give back whatever was reserved for a landing that has not happened. */
@@ -879,6 +881,9 @@ export function createEntry(o: EntryNeeds): EntryController {
     let holdAsked = false
     let holdDone = false
     let nearDone = false
+    /** When the ground there was in, and how long (ms) the shops round it may take from then on before they do without. */
+    let fineAt: number | null = null
+    const AROUND_MOST = 4000
     const seek = footSeeker(g.x, g.z, g.yaw)
     const probeSpot = (forceSeek: boolean): Spot | null => {
       const gx = Math.round(g.x * M), gz = Math.round(g.z * M), f = g.exact ? footing(o.ground, gx, gz) : null
@@ -901,6 +906,10 @@ export function createEntry(o: EntryNeeds): EntryController {
         void streamTarget(st.at[0] / M, st.at[2] / M, st.at[1] / M + 2).then((ok) => { if (ok) nearDone = true })
       }
       if (!fineReady) return null
+      // Shops are built a few a frame: asked at once, a slow machine had no seat to sit on, and any other did not know
+      // yet of the parasol behind one (#2504). The map waits for the same shops after this, so nobody waits longer.
+      fineAt ??= performance.now()
+      if (a.around?.({ at: st.at, yaw: st.yaw }) === false && performance.now() - fineAt < AROUND_MOST) return null
       const sp = a.spot?.({ at: st.at, yaw: st.yaw }, o.ground) ?? null
       spotted = !!sp
       placeName = sp?.name ?? null

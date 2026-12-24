@@ -259,6 +259,7 @@ Approved by the owner:
 - **Nothing is staged.** Free roam, the player's own controls and camera, and the city's normal traffic. No scripted encounter, camera trick or forced intro. The intro stays optional.
 - **The picture.** Wet blue hour, warm shop signs and neon, a street that runs downhill to the skyline, people and cars on it, and more than one way to go. It is our own voxel San Francisco. The same street should be fun by day.
 - **The feel.** The car is easy to drive fast. Café tables, planters and boxes fly when it goes through them. After a glancing hit the player still sees the road, still steers and keeps most of their speed. A head-on crash still has weight.
+- **Shop fronts are real.** The fronts the player drives past are voxels: a recessed door, a frame and sill with depth, glass that breaks pane by pane and stock of that trade behind it (#1443). They should be beautiful and varied, and break only where they are hit.
 - **Returning players keep their place and car.**
 - **Proof before it becomes the default:** a full minute played with normal controls, traffic, collisions and sound, frames next to the two private references, and live frame times at 1080p on the development desktop with 60 fps as the target.
 
@@ -367,6 +368,8 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-23 (Owner, #2504, #1443 — Real shop fronts):** Fake fronts are holding the street back. Shop fronts must be real voxels, beautiful, varied and destructible. This repeats the December 12 decision (#1443), which the painted rooms now drawn behind ordinary shop windows do not meet. The plan, not yet judged by the owner: first one reusable bay behind a switch, working from end to end on two different shops in the first block of Clay St. No citywide rollout before that evidence.
+- **2026-12-23 (Steer given with the owner's go-ahead, #2504 — Play first):** The first 30 seconds are judged by playing. A full minute of normal driving is filmed on current `main` before more polish, even with visible faults. Steady traffic, hits the player can steer out of and fun come before small cosmetic fixes. Hits may be exaggerated as long as they stay physical.
 - **2026-12-23 (Owner, #2504 — The first 30 seconds):** Free roam itself has to win a new player over in 30 seconds: a wet blue-hour street running downhill to the skyline, a car within reach, normal traffic, things that fly when hit and a car that drives on after a glancing blow. Nothing scripted, and the intro stays optional. The street, car, hour and rain in `?start=clay` are a proposal. North Beach stays the first place until the whole is proven.
 - **2026-12-23 (Owner, #712 — Intro off):** The opening chase no longer starts by itself. A new player arrives straight in the city. The intro stays playable from the settings ("Play the intro"), and `OPENING_ON_FIRST_VISIT` in `places/sf/intro/opening.ts` turns it back on.
 - **2026-12-23 (Owner, #2447, #2473 — The city mends itself):** The mending timer is on in every shared city for now. A smarter way to choose what is mended, with repair crews, is to replace it (#2473).
