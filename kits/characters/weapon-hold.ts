@@ -79,6 +79,8 @@ const POCKET = { aimed: [-1.0, 0.3, 0.95] as Vec, over: [-0.35, 1.17, 0.6] as Ve
 const HANGS: Vec = [0.12, 0.3, -0.95]
 /** How long it takes to come up (seconds), at a shot, and to go down; a long gun goes down as fast as the shoulders turn back from it. For the hands to take hold after a draw, and for the arms to be its own after a fall or a climb. */
 const RAISES = 0.14, SNAPS = 0.05, LOWERS = 0.3, LONG_LOWERS = 0.13, TAKES = 0.16, FREES = 0.35
+/** How far a shot throws the wrist as the pose has it (cells), before it is held back. */
+const THROWN = 1.1
 /** Which way the left elbow hangs, holding a fore-end. */
 const LEFT_ELBOW: Vec = [-0.55, -0.85, 0.1]
 /** How much of an arm's length may be used, so an elbow never locks. */
@@ -405,12 +407,12 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
 
   const shoulder = bone(inst, rig.armR[0]), wrist = bone(inst, rig.armR[2]), elbow = bone(inst, rig.armR[1]), chest = asset.bones.chest
   const right = axis(inst, chest, 0, -1), high = axis(inst, chest, 1), ahead = axis(inst, chest, 2), fromChest = (v: Vec): V3 => add(add(add([0, 0, 0], right, v[0]), high, v[1]), ahead, v[2])
-  // What a shot throws the wrist by, from where it rests: as the clip has it, up to a hand's breadth or two. (Quick shots with one hand threw it over the head.)
+  // What a shot throws the wrist by, from where it rests: as the pose has it for the first hand's breadth, and less and less of what is over that. (Quick shots with one hand threw it over the head.)
   const from = sub(wrist, shoulder)
   if (hold.raised >= 1 && !(wa!.fireAge < 0.75)) { for (let k = 0; k < 3; k++) hold.rests[k] = hold.resting ? hold.rests[k] + (from[k] - hold.rests[k]) * Math.min(1, dt * 6) : from[k]; hold.resting = true } else if (!up) hold.resting = false
   const thrown = hold.resting && fired ? sub(from, hold.rests) : [0, 0, 0] as V3, far = len(thrown)
-  const most = spec.butt ? 1.1 : 1.6
-  if (far > most) for (let k = 0; k < 3; k++) thrown[k] *= most / far
+  const most = spec.butt ? 1.6 : 2
+  if (far > THROWN) for (let k = 0; k < 3; k++) thrown[k] *= (most - (most - THROWN) * Math.exp((THROWN - far) / (most - THROWN))) / far
 
   let axes: V3[], at: V3, hand = spec.right ?? FIST
   const pole: V3 = sub(elbow, shoulder)
@@ -456,7 +458,7 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     pole[0] = 0.75; pole[1] = -0.8; pole[2] = 0.3
   } else {
     // In one fist: where the clip has the wrist, turned about the shoulders as far as the aim goes up or down.
-    const held = far > most ? add(add(shoulder, hold.rests), thrown) : wrist
+    const held = far > THROWN ? add(add(shoulder, hold.rests), thrown) : wrist
     const aimedAxes = pointing(hold.way)
     axes = blendAxes(clip, aimedAxes, raised)
     const pitch = Math.asin(Math.max(-1, Math.min(1, hold.way[1]))) * raised, mid = mix(shoulder, bone(inst, rig.armL[0]), 0.5), d = sub(held, mid), c = Math.cos(pitch), t = Math.sin(pitch)
