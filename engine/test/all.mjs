@@ -324,6 +324,7 @@ let checks = [
   ['traverse-streets', 'node', ['../kits/test/traverse-streets.mjs'], false],
   ['jetpack', 'node', ['test/jetpack.mjs'], false],
   ['jetpack-find', 'node', ['../games/voxels-world/test/jetpack-find.mjs'], false],
+  ['noclip-command', 'node', ['../games/voxels-world/test/noclip-command.mjs'], false],
   ['person-camera', 'node', ['test/person-camera.mjs'], false],
   ['drive-pace', 'node', ['../kits/test/drive-pace.mjs'], false],
   ['riding', 'node', ['../kits/test/riding.mjs'], false],
