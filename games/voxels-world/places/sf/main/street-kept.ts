@@ -25,7 +25,6 @@ import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Making, Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import { beforeShowroom, onForecourt } from '../auto-stores.ts'
-import { kerbLean } from '../kerb-parking.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { Neighborhood, PlacesPayload } from '../../../src/neighborhood.ts'
@@ -433,7 +432,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         ignoreRacerLayers: introPlant('layerblind'),
         life: new URL(streetCfg.life, location.href), cars: new URL(streetCfg.cars, location.href), land: core,
         place: deps.place ?? undefined,
-        noParking: (x, z) => (garagesWanted && isBeforeGarageDoor(x / M, z / M)) || (storesWanted && onForecourt(x / M, z / M)), kerbLean,
+        noParking: (x, z) => (garagesWanted && isBeforeGarageDoor(x / M, z / M)) || (storesWanted && onForecourt(x / M, z / M)),
         fine: (x, z) => !STREAM || holds(deps.getInner(), x - 40, z - 40, x + 40, z + 40, 1), hour: () => deps.getHour() ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, injured: (seed) => shotFolkSeeds.has(seed) || limp.has(seed), lying: (seed) => deps.lyingAt(seed), cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
         pushOutProps: (x, y, z, radius, out) => neighborhood?.pushOutFoot(x, y, z, radius, out) ?? null,
         faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },

@@ -655,7 +655,6 @@ let checks = [
   ['traffic-ahead', 'node', ['../kits/test/traffic-ahead.mjs'], false],
   ['traffic-crossing', 'node', ['../kits/test/traffic-crossing.mjs'], false],
   ['traffic-junctions', 'node', ['../kits/test/traffic-junctions.mjs'], false],
-  ['clay-parking', 'node', ['../games/voxels-world/test/clay-parking.mjs'], false, here, { noCore: true, ciSkip: 'requires the built SF release' }],
   ['junction-graph', 'node', ['test/junction-graph.mjs', '--pilot-if-missing'], false],
   ['racing-ai', 'node', ['test/racing-ai.mjs'], false],
   ['racing-abilities', 'node', ['test/racing-abilities.mjs'], false],
