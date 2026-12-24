@@ -148,6 +148,7 @@ let checks = [
   // The light the street's lit shops and signs throw on the pavement and road (#2504, #2648).
   ['shop-light', 'node', ['test/shop-light.mjs'], false, here, { noCore: true }],
   ['shop-light-frame', 'node', ['../games/voxels-world/test/shop-light-frame.mjs'], false, here, { noCore: true }],
+  ['shopfront-light', 'node', ['test/shopfront-light.mjs'], false, here, { noCore: true }],
   ['sign-light', 'node', ['test/sign-light.mjs'], false, here, { noCore: true }],
   ['sign-light-frame', 'node', ['../games/voxels-world/test/sign-light-frame.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
