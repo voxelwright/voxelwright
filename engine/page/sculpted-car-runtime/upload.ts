@@ -41,7 +41,7 @@ const WHITE_FALLBACK = {
 
 /**
  * Uploads a tier's buffers and textures. Every byte goes through one sliced writer (`sliced-upload.ts`, #2269): a
- * high tier is 14-55 MB of RGBA8 textures plus its geometry, and written in one task it held the page and the GPU
+ * high tier is 20-121 MB of raw textures and geometry, and written in one task it held the page and the GPU
  * queue for 170-380 ms each time a car came within 24 m. `slicing` is for checks (a counting `nextFrame`, a budget).
  */
 export function createTierStorage(

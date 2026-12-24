@@ -2,7 +2,7 @@
 //
 // A `queue.writeTexture` / `writeBuffer` / `mappedAtCreation` copy runs on the page's thread and, in Chrome, also feeds
 // the GPU process's command stream: tens of megabytes in one task hold the thread and the queue for hundreds of
-// milliseconds (a sculpted car's high tier is 14-55 MB of RGBA8 textures plus its geometry, and it streams in whenever
+// milliseconds (a sculpted car's high tier is 20-121 MB of raw textures and geometry, and it streams in whenever
 // a car comes within 24 m). This writes at most `budgetBytes` in one task and waits for the next frame before writing
 // more, so a load costs a few milliseconds a frame for a few frames rather than one stall.
 //
