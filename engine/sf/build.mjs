@@ -288,6 +288,7 @@ let bundleCount = 0
 try {
 if (!existsSync(pageCorePath)) fail('page/core.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
+if (!existsSync(join(root, 'page/engine-sound.wasm'))) fail('page/engine-sound.wasm is not built: npm run core')
 if (!coreWasmBytes) coreWasmBytes = readFileSync(pageCorePath)
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
@@ -320,6 +321,7 @@ if (esbuild) {
   moduleCount = modules.size
   put('page/core.wasm', coreWasmBytes)
   cpSync(join(root, 'page/brotli.wasm'), join(out, 'page/brotli.wasm'))
+  cpSync(join(root, 'page/engine-sound.wasm'), join(out, 'page/engine-sound.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
   // The page asks for the kit by address, not by import, so the walk above does not reach it: its modules (the .js as
   // they are, with .ts addresses written .js), the engine's renderer they draw with (blocks/renderer.ts and what it

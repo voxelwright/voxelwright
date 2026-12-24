@@ -2,8 +2,9 @@
 // frames later, so callers sample World.uploadBytes on the same clock.
 import type { StorePlaceMeta } from './interior-blueprint.ts'
 
-export type ShopTier = 'bay' | 'room'
-type Action = 'load' | 'upgrade' | 'recover' | 'unload'
+/** A real shopfront with no way in (shop-front.ts), or the room of a shop with a name. */
+export type ShopTier = 'front' | 'room'
+type Action = 'load' | 'recover' | 'unload'
 type Store = { place: StorePlaceMeta; tier: ShopTier }
 type ShopEvent = { id: string; tier: ShopTier; action: Action; editBytes: number }
 
@@ -17,7 +18,6 @@ export class ShopStream {
   private timeMs = 0
   private gapMs = 0
   private loads = 0
-  private upgrades = 0
   private unloads = 0
   private edits = 0
   private editBytes = 0
@@ -40,12 +40,11 @@ export class ShopStream {
   }
 
   publish(place: StorePlaceMeta, tier: ShopTier, editBytes: number) {
-    const id = place.id, previous = this.active.get(id)
-    const action = !previous ? 'load' : previous.tier === 'bay' && tier === 'room' ? 'upgrade' : 'recover'
+    const id = place.id
+    const action = this.active.has(id) ? 'recover' : 'load'
     if (action === 'load') this.loads++
-    if (action === 'upgrade') this.upgrades++
     this.recordEdit(editBytes)
-    if (previous?.tier !== 'room') this.active.set(id, { place, tier })
+    this.active.set(id, { place, tier })
     this.queued.delete(id)
     this.events.push({ id, tier, action, editBytes })
   }
@@ -59,23 +58,19 @@ export class ShopStream {
   }
 
   snapshot(enabled: boolean, distance: (place: StorePlaceMeta) => number,
-    liveTier: (id: string, tier: ShopTier) => ShopTier | null) {
+    stands: (id: string, tier: ShopTier) => boolean) {
     const describe = ({ place, tier }: Store) => ({
       id: place.id, category: place.category, tier, distanceM: distance(place),
     })
-    // Keep retirement records until both groups are released, even if
-    // memory pressure has already removed part of the actual footprint.
+    // One taken out of the world by memory pressure stays in hand till it is let go, and does not count meanwhile.
     const active = []
-    for (const [id, store] of this.active) {
-      const tier = liveTier(id, store.tier)
-      if (tier) active.push(describe({ place: store.place, tier }))
-    }
+    for (const [id, store] of this.active) if (stands(id, store.tier)) active.push(describe(store))
     return {
       enabled, frame: this.frame, timeMs: this.timeMs, gapMs: this.gapMs,
       visible: Array.from(this.visible), active, queued: Array.from(this.queued.values(), describe),
-      bays: enabled ? active.length : 0,
+      fronts: active.filter(s => s.tier === 'front').length,
       rooms: active.filter(s => s.tier === 'room').length,
-      loads: this.loads, upgrades: this.upgrades, unloads: this.unloads,
+      loads: this.loads, unloads: this.unloads,
       edits: this.edits, editBytes: this.editBytes, events: this.events.slice(),
     }
   }

@@ -242,7 +242,7 @@ impl Bodies {
             // and one of the cells, for the rustle's colour. A car fast enough tears what it goes through (`TEARS`).
             let (mut give, mut brushed, mut brush_at, mut brush_kind) = (0.0f32, 0u32, [0.0f32; 3], 0);
             let tears = self.list[i].live.as_ref().is_some_and(|live| live.rides() && !live.figure) && dot(self.list[i].vel, self.list[i].vel) > TEARS * TEARS;
-            let rides_body = self.list[i].live.as_ref().is_some_and(|live| live.rides());
+            let rides_body = self.list[i].live.as_ref().is_some_and(|live| live.climbs_steps());
             let felled_body = self.list[i].felled.is_some();
             let body_upright = turn(rot, [0.0, 1.0, 0.0])[1] > 0.5;
             let felled_upright = felled_body && body_upright;
@@ -356,7 +356,8 @@ impl Bodies {
                 }
                 // What rides on feet goes up over the top of a step it meets low down, as a wheel would: pushed back
                 // out of the riser's face, a car at 190 km/h that grazed one with a corner was stopped dead and broke.
-                let rides = self.list[i].live.as_ref().is_some_and(|live| live.rides());
+                // A boat's bow goes up a beach the same way (#2542).
+                let rides = self.list[i].live.as_ref().is_some_and(|live| live.climbs_steps());
                 if r[1] < 0.0 && rides && !self.ground.stops(at[0], at[1] + 1, at[2]) {
                     let n = hill_under(at, &mut self.ground);
                     found.push((r, [0.0; 3], n, ((cell[1] + 1) as f32 - p[1]) * n[1]));

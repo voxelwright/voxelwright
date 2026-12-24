@@ -145,7 +145,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .engine-core-passed
-          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/core/car-fair/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.mjs') }}
+          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/core/engine-sound/**', 'engine/core/car-fair/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.mjs') }}
           lookup-only: true
       - id: key
         shell: bash
@@ -164,7 +164,8 @@ jobs:
             ~/.cargo/git/db/
             engine/core/target
             engine/core/brotli/target
-          key: &core-target-key engine-core-target-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/brotli/Cargo.toml', 'engine/core/brotli/Cargo.lock', 'engine/core/brotli/src/**') }}
+            engine/core/engine-sound/target
+          key: &core-target-key engine-core-target-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/brotli/Cargo.toml', 'engine/core/brotli/Cargo.lock', 'engine/core/brotli/src/**', 'engine/core/engine-sound/Cargo.lock', 'engine/core/engine-sound/src/**') }}
           restore-keys: |
             engine-core-target-${{ env.RUST }}-
       - if: steps.passed.outputs.cache-hit != 'true'
@@ -195,6 +196,10 @@ jobs:
       # The page's Brotli decoder (#1113): its own small crate beside the core.
       - if: steps.passed.outputs.cache-hit != 'true'
         working-directory: engine/core/brotli
+        run: cargo test --locked
+      # The driven car's live engine sound (#2503), beside it.
+      - if: steps.passed.outputs.cache-hit != 'true'
+        working-directory: engine/core/engine-sound
         run: cargo test --locked
       - if: steps.passed.outputs.cache-hit != 'true' && steps.cargo-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -265,6 +270,7 @@ jobs:
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --no-default-features --lib -- -D warnings
+          cargo clippy --locked --manifest-path engine-sound/Cargo.toml --all-targets -- -D warnings
       - if: steps.passed.outputs.cache-hit != 'true' && steps.clippy-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true

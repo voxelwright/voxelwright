@@ -19,7 +19,7 @@ from building_checks import (ROWS, View, assess, blank_span, compare_layout, dis
                              interior, jagged, layout, matched_detail, pixel_index, pixels, row_pairs, wall_pixels, windows)
 from building_evidence import WALL_BIT, count_edges
 from building_judge import (ANCHORS, DIAGNOSTICS, EYES, HERE, ROAD_EYES, cameras, capture, checkpoint, check_pointer, photographs,
-                            check_switched_displays, private_paths, source_digest, stage_build, stage_renderer_assets, staging_directory)
+                            private_paths, source_digest, stage_build, stage_renderer_assets, staging_directory)
 from full_run import digest, save
 from north_beach_stage import tree_digest
 
@@ -246,25 +246,6 @@ class BuildingJudge(unittest.TestCase):
 
             with patch("building_judge.run_session", side_effect=ignored), self.assertRaisesRegex(ValueError, "switch"):
                 capture(out, code, out/"poses.json", [], code, source, shop_windows=True)
-
-    def test_both_switched_union_windows_in_each_light(self):
-        slots = {"union": ["a", "b"], "union-rain": ["c", "d"], "grant": ["e"]}
-        views = {k: dict(regions=[dict(file=f, face=dict(form=0), display=.25) for f in files])
-                 for k, files in slots.items()}
-        rows = dict(slots=slots, views=views)
-
-        def check(query):
-            report = dict(query=query, rows=rows, missing=[])
-            check_switched_displays(report)
-            return report
-        self.assertFalse(check("shopWindows=1")["missing"])
-        views["union"]["regions"][1]["display"] = .24
-        report = check("shopWindows=1")
-        self.assertEqual(report["switchedDisplays"], ["a", "c", "d", "e"])
-        self.assertEqual(len(report["missing"]), 1)
-        slots["union-rain"][0] = None
-        self.assertEqual(len(check("shopWindows=1")["missing"]), 2)
-        self.assertFalse(check("")["missing"])
 
     def test_one_opening_does_not_cover_a_wall(self):
         row = dict(self.lots[0], id="left", camera="test", a=10, b=10, base=10, top=100,

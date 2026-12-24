@@ -18,10 +18,11 @@ import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { peaks, rms, db, spectrum } from './ears.mjs'
+import { peaks, rms, db, comb } from './ears.mjs'
 import { chrome, serve } from './kit.mjs'
 import { engineFor, realRpm, throttleOf } from '../page/sound/sim-engine.ts'
 import { EngineLoops } from '../page/sound/dsp.ts'
+import { liveEngineFor } from '../page/sound/live-engine.ts'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const args = process.argv.slice(2)
@@ -92,22 +93,6 @@ const decode = (file) => {
   return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4)
 }
 
-/**
- * How much more of the sound sits on the harmonics of the engine's cycle (every `f0` Hz, rpm/120 for a
- * four-stroke) than halfway between them, 40 Hz to 1.5 kHz, in dB. A loop rendered or played at another
- * rpm puts its harmonics between the comb's teeth. The firing frequency itself is no test: a single at
- * idle fires at 13 Hz and is heard by its harmonics, and an unequal-header boxer leads on half orders.
- * `cyclic` repeats `x` (a loop window) to fill the transform.
- */
-export function comb(x, sr, f0, cyclic = false) {
-  const size = cyclic ? 65536 : 1 << Math.min(16, Math.floor(Math.log2(x.length)))
-  const y = cyclic ? Float32Array.from({ length: size }, (_, i) => x[i % x.length]) : x
-  const p = spectrum(y, 0, size), bin = sr / size
-  const at = (hz) => { const b = Math.round(hz / bin); return Math.max(p[b - 1], p[b], p[b + 1]) }
-  let on = 0, off = 0
-  for (let k = Math.ceil(40 / f0); k * f0 < 1500; k++) { on += at(k * f0); off += at((k + 0.5) * f0) }
-  return db(Math.sqrt(on / Math.max(off, 1e-30)))
-}
 const COMB_DB = 6
 
 /**
@@ -271,6 +256,8 @@ async function inChrome() {
     }, `http://127.0.0.1:${packServer.address().port}/manifest.json`)
     for (const [id, e] of engines) {
       const car = e.cars[0]
+      // Simulated live now; its loops play only where the wasm will not run (engine-live.mjs).
+      if (liveEngineFor(car) >= 0) { console.log(`  ${car} plays a live engine: see engine-live.mjs`); continue }
       // The game's rpm for a real rpm, as sim-engine.ts reads it back.
       const game = (rpm) => 0.15 + 0.84 * (rpm - e.idle) / (e.redline - e.idle)
       for (const rpm of [e.idle * 1.6, e.redline * 0.7].map(Math.round)) {

@@ -138,6 +138,7 @@ async function main() {
   const carFiles = carsFrom()
   if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core -- --release')
   if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core -- --release')
+  if (!existsSync(join(root, 'page/engine-sound.wasm'))) fail('page/engine-sound.wasm is not built: npm run core -- --release')
   const esbuild = await import('esbuild')
   const commit = arg('commit', null) ?? git('rev-parse', 'HEAD')
   const branch = arg('branch', null) ?? git('rev-parse', '--abbrev-ref', 'HEAD')
