@@ -140,9 +140,7 @@ pub(super) fn ride_wall_contact(p: V, cell: [i32; 3], r: V, origin: Origin, grou
     // The face is read at the point's height or, for a point skimming the road at a wall's foot (its own cell the
     // road's top, all solid round it), one cell up, where the road ends and the wall begins.
     let mut solid = |c: [i32; 3]| { let c = origin.out(c); ground.stops(c[0], c[1], c[2]) };
-    let Some((axis, _)) = way_back(p, cell, r, &mut solid).or_else(|| way_deep(p, cell, r, &mut solid)) else {
-        return None;
-    };
+    let (axis, _) = way_back(p, cell, r, &mut solid).or_else(|| way_deep(p, cell, r, &mut solid))?;
     for up in 0..2 {
         let y = at[1] + up;
         let face_at = [at[0], y, at[2]];
