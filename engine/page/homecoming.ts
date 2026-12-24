@@ -143,14 +143,42 @@ export interface Spot {
   name?: string
 }
 
+/** From one who sits at a café's table to the middle of it (cells; neighborhood-props.ts `SITTER_OUT.cafe`). */
+export const TO_TABLE = 7.5
+/** A parasol's radius with room for the lens beside it, and how far back and to the right of a sitter the eye goes at most (person.ts `BEHIND`, `SEATED`), cells. */
+const PARASOL = 12.5, EYE = { back: 84, aside: 6 }
+/** The tables (cells) that the seats at them are turned to, one for each pair. */
+function tablesOf(spots: readonly Spot[]): { x: number; z: number }[] {
+  const tables: { x: number; z: number }[] = []
+  for (const s of spots) {
+    if (s.kind !== 'patio' || !finite(s.x, s.z, s.yaw)) continue
+    const x = s.x + Math.sin(s.yaw) * TO_TABLE, z = s.z - Math.cos(s.yaw) * TO_TABLE
+    if (!tables.some((t) => Math.hypot(t.x - x, t.z - z) < 3)) tables.push({ x, z })
+  }
+  return tables
+}
+/** Whether a parasol stands between somebody here and the eye behind them. Their own is over the table before them. */
+function hidden(s: Spot, tables: readonly { x: number; z: number }[]): boolean {
+  const sin = Math.sin(s.yaw), cos = Math.cos(s.yaw)
+  const ex = -sin * EYE.back + cos * EYE.aside, ez = cos * EYE.back + sin * EYE.aside, long = ex * ex + ez * ez
+  return tables.some((t) => {
+    const dx = t.x - s.x, dz = t.z - s.z
+    if (dx * sin - dz * cos > 0) return false
+    const u = Math.min(1, Math.max(0, (dx * ex + dz * ez) / long))
+    return Math.hypot(dx - ex * u, dz - ez * u) < PARASOL
+  })
+}
+
 /**
  * What the player is found doing at `at` (cells): sitting on the nearest bench or café table within SEAT_REACH, else
  * standing at the nearest shop front within SHOP_REACH, else nothing (they stand where they were). `free` says a spot
- * is clear for a body (arrival.ts `footing`), and gives the feet's height there.
+ * is clear for a body (arrival.ts `footing`), and gives the feet's height there. A spot with another café table's
+ * parasol between them and the eye behind them is passed over: it hid the player from their first sight of the game (#2504).
  */
 export function pick(at: { x: number; z: number }, spots: readonly Spot[], free: (x: number, z: number) => number | null): Spot | null {
+  const tables = tablesOf(spots)
   const by = (kinds: Spot['kind'][], reach: number) => spots
-    .filter((s) => kinds.includes(s.kind) && finite(s.x, s.y, s.z, s.yaw))
+    .filter((s) => kinds.includes(s.kind) && finite(s.x, s.y, s.z, s.yaw) && !hidden(s, tables))
     .map((s) => ({ s, d: Math.hypot(s.x - at.x, s.z - at.z) }))
     .filter(({ d }) => d <= reach)
     .sort((a, b) => a.d - b.d)
@@ -239,6 +267,11 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
       if (!g.car || !n.restore) return
       // By the nearest kerb, one in front of them rather than behind: in the view they arrive to.
       void n.restore(g.car, { x: stand.at[0], z: stand.at[2], ahead: headingOf(stand.yaw) }).then((t) => { arrived.car = t ? 'parked' : 'failed'; point() }, () => { arrived.car = 'failed' })
+    },
+    around(stand) {
+      if (!n.spots || g.from === 'start') return true
+      n.hold?.({ x: stand.at[0] / M, z: stand.at[2] / M })
+      return n.settled?.() ?? true
     },
     spot(stand) {
       // (At a start they stand where it was chosen, on their feet beside the car: no bench across the square.)
