@@ -552,6 +552,16 @@ pub extern "C" fn bay_trees_told() -> *const i32 {
     bay::trees::told()
 }
 
+/// Whether this drawn core suppresses city-wide `Proxy::SolverOnly` voxel ironwork (fire escapes,
+/// stoop railings, brackets) within mesh reach because the page draws fitting meshes (#2647, Slice B6).
+/// Default `0` (`false`) so visual voxels stay bit-identical until mesh drawing is enabled; the
+/// physics solver core always leaves this `0` so collision cells remain intact (Contract S).
+#[unsafe(no_mangle)]
+pub extern "C" fn fittings_drawn(on: u32) {
+    crate::fittings::set_drawn(on != 0);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
 /// Architectural fittings (awnings, fascia/blade signs, fire escapes, railings, brackets, plants) whose
 /// anchor lies in `[x, x + size) × [z, z + size)` cells (#2647): returns how many records are packed at
 /// `fittings_told()` (`FITTING_STRIDE = 16` `i32` words each) with UTF-8 sign text at `fittings_text()`.

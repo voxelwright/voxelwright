@@ -1768,7 +1768,7 @@ impl Ground {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn region_sector(&mut self, sx: i32, sy: i32, sz: i32, last_col: &mut Option<(i32, i32, (i32, i32))>, sbox: ([i32; 3], [i32; 3]), avoid_evict: bool, regather: bool, region: &mut Region) -> bool {
         let cold = self.sector_into(sx, sy, sz, last_col, sbox, avoid_evict, regather, region);
-        // (All who ask a sector at a time ask what holds what.)
+        // (All who ask here ask what holds what.)
         region.leave_fittings([sx, sy, sz]);
         cold
     }
@@ -1885,7 +1885,8 @@ impl Ground {
             ],
         );
         let mut last_col: Option<(i32, i32, (i32, i32))> = None;
-        self.region_sector(sx, sy, sz, &mut last_col, sbox, false, false, region);
+        // (With its fittings, as `region` has them: who walks there ducks under a fire escape.)
+        self.sector_into(sx, sy, sz, &mut last_col, sbox, false, false, region);
     }
 
     /// The world as it stands in a box (see `Region::gather`).

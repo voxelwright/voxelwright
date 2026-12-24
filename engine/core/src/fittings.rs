@@ -6,9 +6,9 @@
 //! precision loss at city scale), and crosses the Wasm FFI as a fixed 16-word (`64`-byte)
 //! [`FittingWire`] record plus a pooled UTF-8 byte buffer for sign lettering.
 
-use crate::hash::{self, FastMap};
+use crate::hash::{self, FastMap, FastSet};
 use crate::tree::Kind;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 /// Number of `i32` words per packed fitting record emitted by `fittings(x, z, size)` (#2647).
 pub const FITTING_STRIDE: usize = 16;
@@ -583,6 +583,8 @@ pub struct FittingsStore {
     by_x: OnceCell<(Vec<usize>, i32)>,
     entries: Vec<PlacedFitting>,
     by_id: FastMap<u32, usize>,
+    /// IDs currently owned by city-wide Bay frontage synthesis (kept separate from hand-registered fittings).
+    city_ids: FastSet<u32>,
     told: Vec<i32>,
     text: Vec<u8>,
 }
@@ -649,8 +651,36 @@ impl FittingsStore {
         self.by_x.take();
         self.entries.clear();
         self.by_id.clear();
+        self.city_ids.clear();
         self.told.clear();
         self.text.clear();
+    }
+
+    /// Replaces the set of city-wide synthesized fittings with `next`, preserving `fallen` state
+    /// for unchanged IDs and leaving externally registered fittings untouched (#2647, Slice B6).
+    pub fn sync_city(&mut self, next: Vec<PlacedFitting>) {
+        let mut next_ids = FastSet::with_capacity_and_hasher(next.len(), Default::default());
+        for fitting in next {
+            let id = fitting.id;
+            next_ids.insert(id);
+            self.register(fitting);
+        }
+        if !self.city_ids.is_empty() {
+            let stale: Vec<u32> = self
+                .city_ids
+                .iter()
+                .copied()
+                .filter(|id| !next_ids.contains(id))
+                .collect();
+            let mut removed = false;
+            for id in stale {
+                removed |= self.remove(id);
+            }
+            if removed {
+                self.revision = self.revision.wrapping_add(1);
+            }
+        }
+        self.city_ids = next_ids;
     }
 
     /// Queries fittings whose world `(x, z)` falls in `[x, x + size) × [z, z + size)` (cells),
@@ -741,6 +771,31 @@ impl FittingsStore {
 
 thread_local! {
     static STORE: RefCell<FittingsStore> = RefCell::new(FittingsStore::new());
+    /// Whether this drawn core suppresses city-wide `Proxy::SolverOnly` voxel ironwork within mesh
+    /// reach because the page draws fitting meshes (`?fittings`, #2647 Slice B6). Default `false`
+    /// so visual voxels stay bit-identical until Slice B3 enables mesh drawing, and always `false`
+    /// in the physics solver core so collision cells stay intact (Contract S).
+    static DRAWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Toggles drawn-core voxel ironwork suppression (`Proxy::SolverOnly` Contract S, #2647 Slice B6).
+/// Bumps the Bay pack generation when changed so cached columns and sectors rebuild cleanly.
+pub fn set_drawn(on: bool) {
+    if DRAWN.replace(on) != on {
+        crate::bay::bump_public_gen();
+    }
+}
+
+/// Whether drawn-core voxel ironwork suppression is enabled in this instance.
+#[inline]
+pub fn is_drawn() -> bool {
+    DRAWN.get()
+}
+
+/// Replaces the city-wide Bay frontage fittings in the thread-local registry while preserving
+/// `fallen` state for surviving IDs and leaving externally registered fittings intact.
+pub(crate) fn sync_city(next: Vec<PlacedFitting>) {
+    STORE.with_borrow_mut(|s| s.sync_city(next));
 }
 
 /// An edit may predate a newly streamed fitting. Revisit it even if the ground hasn't changed.
@@ -808,7 +863,7 @@ pub fn tell(x: i32, z: i32, size: i32) -> usize {
         let Some(b) = &mut i.bodies else { return };
         if b.ground.edit_gen == 0 { return; }
         let edited = STORE.with_borrow(|s| {
-            s.told.chunks_exact(FITTING_STRIDE).enumerate().filter_map(|(i, w)| {
+            s.told.as_chunks::<FITTING_STRIDE>().0.iter().enumerate().filter_map(|(i, w)| {
                 let f = s.get(w[0] as u32)?;
                 (!f.fallen && f.sort != Sort::Plant && f.anchor_edited(&b.ground)).then(|| (i, f.clone()))
             }).collect::<Vec<_>>()
@@ -1117,5 +1172,44 @@ mod tests {
         clear();
         assert_eq!(tell(552_000, 665_000, 32), 0);
         assert_eq!(text_len(), 0);
+    }
+
+    #[test]
+    fn drawn_toggle_and_sync_city_preserve_external_and_fallen_state() {
+        clear();
+        set_drawn(false);
+        assert!(!is_drawn());
+        let gen0 = crate::bay::pack_gen();
+        set_drawn(false);
+        assert_eq!(crate::bay::pack_gen(), gen0, "no-op toggle must not bump pack_gen");
+        set_drawn(true);
+        assert!(is_drawn());
+        let gen1 = crate::bay::pack_gen();
+        assert_ne!(gen1, gen0, "enabling fittings_drawn must bump pack_gen");
+        set_drawn(false);
+        assert!(!is_drawn());
+        assert_ne!(crate::bay::pack_gen(), gen1);
+
+        let f = sample_fitting(None);
+        let pos = [552_010 * 32, 240 * 32, 665_010 * 32];
+        let ext = PlacedFitting::from_fitting(100, 0, &f, pos, 0);
+        let city_a = PlacedFitting::from_fitting(200, 0, &f, pos, 0);
+        let city_b = PlacedFitting::from_fitting(200, 1, &f, pos, 0);
+
+        register(ext.clone());
+        sync_city(vec![city_a.clone(), city_b.clone()]);
+        assert_eq!(tell(552_000, 665_000, 32), 3);
+        assert!(mark_fallen(city_a.id));
+
+        // Re-sync keeping city_a and dropping city_b: city_a stays fallen, city_b removed, ext untouched.
+        sync_city(vec![city_a.clone()]);
+        assert_eq!(tell(552_000, 665_000, 32), 2);
+        STORE.with_borrow(|s| {
+            assert!(s.get(ext.id).is_some(), "external fitting must survive sync_city");
+            assert!(s.get(city_b.id).is_none(), "dropped city fitting must be removed");
+            assert!(s.get(city_a.id).is_some_and(|e| e.fallen), "fallen state must persist");
+        });
+
+        clear();
     }
 }

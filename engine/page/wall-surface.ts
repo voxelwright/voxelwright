@@ -43,7 +43,7 @@ export function wallFieldUpdater() {
   }
 }
 
-/** Reads the packed plan angle, the trim's contact shade and its sunlight back out of vis1.z. */
+/** Reads the packed plan angle, the trim's contact shade, its sunlight and the indoor flag back out of vis1.z. */
 export const WALL_PACK_WGSL = /* wgsl */ `
 fn refinedWall(packed: u32, metaValue: f32) -> bool { return metaValue > 0.0 && (packed & 0x20000000u) != 0u; }
 fn wallNormal(metaValue: f32) -> vec3f {
@@ -55,6 +55,8 @@ fn wallShade(metaValue: f32) -> vec2f {
   let code = u32(metaValue) - 1u;
   return vec2f(f32((code >> 12u) & 31u) / 31.0, f32((code >> 17u) & 63u) / 63.0);
 }
+// The wall looks into a room (bit 10 of the plane's last word, #2580). Ask only where refinedWall holds.
+fn wallIndoor(metaValue: f32) -> bool { return ((u32(metaValue) - 1u) & 0x800000u) != 0u; }
 `
 
 export const WALL_SURFACE = /* wgsl */ `
@@ -136,7 +138,9 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   if (belt < eave - 6.0) { shade = wallUnder(belt - q.y, 3.1, n); }
   if ((trim & 65536u) != 0u) { shade = min(shade, wallUnder(eave - 5.7 - q.y, 6.6, n)); }
   let turn = u32(round(atan2(n.x, n.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
-  return vec2f(t + shift * ROAD_UNIT, f32(1u + turn + (u32(round(shade.x * 31.0)) << 12u) + (u32(round(shade.y * 63.0)) << 17u)));
+  // The 24th and last bit an f32 holds whole tells a wall that looks into a room.
+  let indoor = (u32(roadField[won + 9u]) >> 10u) & 1u;
+  return vec2f(t + shift * ROAD_UNIT, f32(1u + turn + (u32(round(shade.x * 31.0)) << 12u) + (u32(round(shade.y * 63.0)) << 17u) + (indoor << 23u)));
 }
 fn wallBits(metaValue: f32) -> u32 {
   // Eighths of a turn, centred so a wall on an axis never straddles two.
@@ -231,18 +235,13 @@ fn upperWindowPlane(rd: vec3f, t: f32, fineCell: vec3i, kind: u32) -> vec2f {
  */
 export const WALL_LIGHT_WHITEN = 0.8
 
-/** Cladding at its real size in the wall's own plane, filtered to the pixel. `p` is in 10 cm cells, y over the sea. */
-export const WALL_FINISH_WGSL = wallFinishWgsl(false)
-/** For the masonry pass, use after SURFACE_CLASS_WGSL in place of WALL_FINISH_WGSL.
- * Tilt is in (wall tangent, up) order. Joint coverage already includes the visibility fade. */
-export const WALL_DETAIL_WGSL = wallFinishWgsl(true)
+// Every finish ends the same way: its colour, its class of surface, and which joints lie in it.
+const finish = (albedo: string, mat: string) =>
+  `result = wallDetailResult(${albedo}, SURFACE_${mat}, tone, bed, seam, seen, ${mat === 'BRICK'});`
 
-function wallFinishWgsl(detail: boolean): string {
-  // Share every albedo expression. Only the detailed variant takes the two offset samples per joint.
-  const finish = (albedo: string, mat: string) => detail
-    ? `result = wallDetailResult(${albedo}, SURFACE_${mat}, tone, bed, seam, seen, ${mat === 'BRICK'});`
-    : `result = ${albedo};`
-  return /* wgsl */ `
+/** Cladding at its real size in the wall's own plane, filtered to the pixel. `p` is in 10 cm cells, y over the sea.
+ * Needs SURFACE_CLASS_WGSL. Tilt is in (wall tangent, up) order. Joint coverage already includes the visibility fade. */
+export const WALL_DETAIL_WGSL = /* wgsl */ `
 fn wallLight(c: vec3f) -> vec3f {
   return mix(c, vec3f(dot(c, vec3f(0.2126, 0.7152, 0.0722))), ${WALL_LIGHT_WHITEN.toFixed(2)} * clamp(g.day, 0.0, 1.0));
 }
@@ -254,7 +253,6 @@ fn wallLine(x: f32, size: f32, w: f32) -> f32 {
   let sum = (floor(b) * size + min(fract(b), size)) - (floor(a) * size + min(fract(a), size));
   return clamp(sum / wide, 0.0, 1.0);
 }
-${detail ? /* wgsl */ `
 struct WallDetail { albedo: vec3f, rough: f32, porosity: f32, joint: f32, unitHash: f32, tilt: vec2f, seen: f32 }
 fn wallGrain(i: f32, j: f32, seed: u32) -> f32 { return surfaceUnitHash(i, j, seed); }
 fn wallDetailResult(albedo: vec3f, mat: SurfaceClass, tone: f32, bed: vec3f, seam: vec3f, seen: f32, brick: bool) -> WallDetail {
@@ -263,14 +261,13 @@ fn wallDetailResult(albedo: vec3f, mat: SurfaceClass, tone: f32, bed: vec3f, sea
   let rough = surfaceRoughness(mat, tone, seen, select(0.0, joint, brick));
   return WallDetail(albedo, rough, mat.porosity, joint, tone, tilt, seen);
 }
-` : `fn wallGrain(i: f32, j: f32, seed: u32) -> f32 { return hash3i(vec3i(i32(i), i32(j), 7), seed) - 0.5; }`}
 // x is coverage, yz sample the two lips, half a joint width either side.
 fn wallJoint(x: f32, size: f32, px: f32) -> vec3f {
   let w = 0.5 * size;
-  return vec3f(wallLine(x, size, px), ${detail ? 'wallLine(x + w, size, px), wallLine(x - w, size, px)' : '0.0, 0.0'});
+  return vec3f(wallLine(x, size, px), wallLine(x + w, size, px), wallLine(x - w, size, px));
 }
-fn ${detail ? 'wallDetail' : 'wallFinish'}(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> ${detail ? 'WallDetail' : 'vec3f'} {
-  var result: ${detail ? 'WallDetail' : 'vec3f'};
+fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDetail {
+  var result: WallDetail;
   let stuff = kind & 15u;
   let ci = (kind >> 8u) & 255u;
   let tangent = vec2f(n.z, -n.x);
@@ -283,8 +280,6 @@ fn ${detail ? 'wallDetail' : 'wallFinish'}(kind: u32, base: vec3f, p: vec3f, n: 
   let runs = soft(vec2f(u / 5.0, y / 47.0), 5u);
   let worn = broad * 0.20 - smoothstep(0.52, 0.86, runs) * 0.17;
   var v = 1.0 + worn;
-  // A moulding, a sash or a shelf cut in quarter cells (house-surface.ts): no bricks and no boards are laid over it.
-  if ((kind & 64u) != 0u) { return base * max(v, 0.2); }
   if (stuff == 8u) {
     let row = y / 0.75;
     let across = u / 2.2 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
@@ -367,4 +362,3 @@ fn ${detail ? 'wallDetail' : 'wallFinish'}(kind: u32, base: vec3f, p: vec3f, n: 
   return result;
 }
 `
-}

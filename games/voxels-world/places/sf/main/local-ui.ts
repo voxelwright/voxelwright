@@ -1008,8 +1008,10 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       // the map keeps it folded: opened there, entry.ts folded it away again in the same frame, and laying it out for
       // nothing was most of the longest frame of the arrival (#2504).
       const landing = () => entryCtrl?.state === 'going' || entryCtrl?.state === 'in'
-      first?.during(() => { realmUi.fold(true); return () => { if (!joined && !landing()) realmUi.rest() } })
-      if (joined || directLL || deliveryAsked || introAsked || landing()) realmUi.fold(true)
+      // An address that says where the eye is (`?at=`, #2612) is a link into the picture, as `?ll=` is: folded, and left so.
+      const atLink = !!query.get('at')
+      first?.during(() => { realmUi.fold(true); return () => { if (!joined && !atLink && !landing()) realmUi.rest() } })
+      if (joined || directLL || atLink || deliveryAsked || introAsked || landing()) realmUi.fold(true)
       entryCtrl?.syncUi()
       const played = playHud({
         ui: realmUi,

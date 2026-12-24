@@ -3,10 +3,22 @@
 //! line up with the rest of the building, even where a hill buries the first storey.
 
 use super::segments::{self, Family, Use};
-use super::{Building, Pack, Probe, window_glass};
+use super::{Building, Pack, Probe, STATE, window_glass};
 use crate::arch;
+use crate::fittings::{self, PlacedFitting, Proxy, Sort};
 use crate::kinds::*;
 use crate::tree::Kind;
+
+/// Maximum voxel cell size (40 cm = LOD 2, ~200 m desktop mesh reach) within which drawn cores
+/// omit `Proxy::SolverOnly` city-wide ironwork voxels when `fittings_drawn(true)` is enabled (#2647).
+pub(super) const IRONWORK_MESH_MAX_SIZE: i32 = 4;
+
+/// Whether this core suppresses city-wide `Proxy::SolverOnly` voxel ironwork at cell `size` (Contract S).
+/// Always `false` when `fittings_drawn` is off (default and physics solver core) or past mesh reach.
+#[inline]
+pub(super) fn omit_ironwork(size: i32) -> bool {
+    size <= IRONWORK_MESH_MAX_SIZE && fittings::is_drawn()
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Shop {
@@ -460,10 +472,10 @@ pub(super) fn fire_escape(b: &Building, p: &Probe, up: i32, top: i32, size: i32)
 
 /// Stepped cap, regularly spaced brackets, a shadowed fascia and a lower rail.
 /// The bracket pitch divides the full wall so both corners end on a bracket.
-pub(super) fn cornice(b: &Building, p: &Probe, down: i32) -> Option<Kind> {
+pub(super) fn cornice(b: &Building, p: &Probe, down: i32, size: i32) -> Option<Kind> {
     let rhythm = (p.long / 10.0).round().max(1.0);
     let phase = p.along * rhythm / p.long;
-    let bracket = (phase - phase.round()).abs() < 0.17;
+    let bracket = !omit_ironwork(size) && (phase - phase.round()).abs() < 0.17;
     let reach = match down {
         -1 | 0 => 7.5,
         1 => 6.5,
@@ -662,7 +674,7 @@ fn level(pack: &Pack, b: &Building, p: &Probe, house: &mut House) {
 }
 
 /// Stone steps, wood cheeks and a square newel with a limestone cap.
-pub(super) fn stair(b: &Building, p: &Probe, dx: f32, y: i32) -> Option<Kind> {
+pub(super) fn stair(b: &Building, p: &Probe, dx: f32, y: i32, size: i32) -> Option<Kind> {
     if dx > 14.5 || p.far > 10.0 || y > 19 { return None; }
     if dx > 10.0 {
         // Boxwood either side of the newels, planted against the wall.
@@ -680,6 +692,9 @@ pub(super) fn stair(b: &Building, p: &Probe, dx: f32, y: i32) -> Option<Kind> {
         // between cheeks open, with posts at the landing, foot and middle.
         if y <= tread + 1 {
             return Some(if y == tread + 1 { b.trim } else { b.wall });
+        }
+        if omit_ironwork(size) {
+            return None;
         }
         let rail = 17 - (p.far * 0.65).round() as i32;
         let post = p.far <= 1.5 || (p.far - 5.).abs() < 0.8 || p.far >= 8.5;
@@ -725,9 +740,9 @@ impl Family {
 
     // Cope the whole wall once, including short returns. Only a level,
     // uninterrupted Victorian eave carries the projecting bracket rail.
-    pub(super) fn coping(self, b: &Building, p: &Probe, down: i32) -> Option<Kind> {
+    pub(super) fn coping(self, b: &Building, p: &Probe, down: i32, size: i32) -> Option<Kind> {
         let (reach, mat) = match self {
-            Self::Victorian if p.looks & 2 != 0 => return cornice(b, p, down),
+            Self::Victorian if p.looks & 2 != 0 => return cornice(b, p, down, size),
             Self::Edwardian => match down {
                 -1..=0 => (5.0, b.trim),
                 1..=2 => (3.0, b.trim),
@@ -802,5 +817,809 @@ impl Family {
             _ => return None,
         };
         Some(if bar { material } else { glass })
+    }
+}
+
+/// Deterministic building key invariant across neighbouring tile overlaps and reloads (#2647, Slice B6).
+/// Uses world outline bounds, base height, vertex count, and building seed (never tile-local vertex offsets).
+#[inline]
+pub(super) fn building_key(b: &Building) -> u64 {
+    let lo = crate::hash::hash3(b.low[0], b.low[1], b.base, b.seed ^ 0x424C_4447);
+    let hi = crate::hash::hash3(b.high[0], b.high[1], b.count as i32, b.seed ^ 0x5741_4C4C);
+    u64::from(lo) | (u64::from(hi) << 32)
+}
+
+#[inline]
+const fn city_ordinal(category: u32, edge_rel: u32, sub: u32) -> u32 {
+    (category << 28) | ((edge_rel & 0x0FFF) << 16) | (sub & 0xFFFF)
+}
+
+/// Synchronizes all city-wide SF frontage fittings (fire escapes, balconets, stoop railings,
+/// and architectural brackets) from currently loaded fine Bay packs into `fittings::STORE`.
+pub(crate) fn sync_fittings() {
+    let emitted = STATE.with(|st| {
+        let packs = st.packs.borrow();
+        if packs.is_empty() {
+            return Vec::new();
+        }
+        let style_c = st.style_c.get();
+        let mut out = Vec::new();
+        for pack in packs.iter().filter(|p| p.gstep <= 10 && !p.buildings.is_empty()) {
+            emit_pack_fittings(pack, style_c, &mut out);
+        }
+        out
+    });
+    fittings::sync_city(emitted);
+}
+
+/// Emits deterministic city-wide SF ironwork and bracket `PlacedFitting` records for one fine Bay pack.
+/// Every record uses exact `1/32`-cell world coordinates, `Proxy::SolverOnly`, stable
+/// `fitting_id(building_key, ordinal)`, and a wall-backed `anchor` rectangle on solid masonry (#2647, Slice B6).
+pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<PlacedFitting>) {
+    for (bi, b) in pack.buildings.iter().enumerate() {
+        if !b.stands()
+            || b.special != 0
+            || b.storey < 20
+            || b.storey > 60
+            || b.module < 10
+            || b.count < 3
+            || b.first.checked_add(b.count).is_none_or(|end| end > pack.verts.len() || end > pack.edge_len.len())
+        {
+            continue;
+        }
+        let bkey = building_key(b);
+        let end = b.first + b.count;
+        let mut ring_start = b.first;
+        while ring_start < end {
+            let ring_end = (ring_start..end)
+                .find(|&i| pack.verts[i][2] & 4 != 0)
+                .map_or(end, |i| i + 1);
+            for edge in ring_start..ring_end {
+                let next = if edge + 1 < ring_end { edge + 1 } else { ring_start };
+                let a = pack.verts[edge];
+                let c = pack.verts[next];
+                let long = pack.edge_len[edge];
+                let detail = a[2] >> 24;
+                if (a[2] & 2 == 0 && detail & 32 == 0) || !long.is_finite() || long < 7.0 {
+                    continue;
+                }
+                let long_f64 = f64::from(long);
+                let dx = f64::from(c[0] - a[0]) / long_f64;
+                let dz = f64::from(c[1] - a[1]) / long_f64;
+                let mx = f64::from(a[0]) + dx * (long_f64 * 0.5);
+                let mz = f64::from(a[1]) + dz * (long_f64 * 0.5);
+                let sign = {
+                    let in_pos = pack.point_inside(b, (mx + dz).floor() as i32, (mz - dx).floor() as i32);
+                    let in_neg = pack.point_inside(b, (mx - dz).floor() as i32, (mz + dx).floor() as i32);
+                    if in_pos != in_neg {
+                        if in_pos { -1.0 } else { 1.0 }
+                    } else if pack.point_inside(b, (mx + dz * 3.0).floor() as i32, (mz - dx * 3.0).floor() as i32) {
+                        -1.0
+                    } else {
+                        1.0
+                    }
+                };
+                let (nx, nz) = (dz * sign, -dx * sign);
+                let yaw16 = fittings::radians_to_yaw16(crate::math::fast_atan2(nx as f32, nz as f32));
+                let pos_on_wall = |u: f64, y_world: f64| -> Option<[i32; 3]> {
+                    fittings::cells_to_pos32([f64::from(a[0]) + dx * u, y_world, f64::from(a[1]) + dz * u])
+                };
+                let is_on_road = |u: f64, out_d: f64| -> bool {
+                    let px = (f64::from(a[0]) + dx * u + nx * out_d).floor() as i32;
+                    let pz = (f64::from(a[1]) + dz * u + nz * out_d).floor() as i32;
+                    pack.surface(px, pz).0 & 7 == super::ROAD
+                };
+                let flat_eave = a[2] & 128 != 0;
+                let eave = if flat_eave {
+                    (a[2] >> 8) as i16 as i32
+                } else {
+                    let ix = (mx - nx * 4.0).floor() as i32;
+                    let iz = (mz - nz * 4.0).floor() as i32;
+                    pack.top(ix, iz).unwrap_or(b.eave_med)
+                };
+                let top = eave - b.base;
+                if top < 34 && detail & 8 == 0 {
+                    continue;
+                }
+                let probe_at = |u: f32| -> Probe {
+                    let mut p = Probe {
+                        inside: false,
+                        far: 1.0,
+                        along: u,
+                        round: u,
+                        long,
+                        looks: a[2],
+                        side: edge as u32,
+                        on: [(f64::from(a[0]) + dx * f64::from(u)) as f32, (f64::from(a[1]) + dz * f64::from(u)) as f32],
+                        shop: None,
+                        house: House::default(),
+                        escape_min: 0,
+                    };
+                    if style_c {
+                        fit(pack, b, &mut p);
+                    }
+                    p
+                };
+                let edge_rel = (edge - b.first) as u32;
+                let mid_p = probe_at(long * 0.5);
+                // A form draws its own windows and cornice, so ironwork measured for the ordinary ones would hang free.
+                let formed = super::forms::of(b, &mid_p).is_some();
+
+                // 1. Fire escapes (one independent fitting per storey so losing one storey leaves others standing).
+                if detail & 32 != 0 && top > b.storey + 15 {
+                    let centre = long * 0.5;
+                    let (half, esc_min, width_cells, out_cells, kinds) = if style_c {
+                        let half = (centre - 1.0).min(15.0);
+                        let esc_min = if half >= 9.0 && !is_on_road(f64::from(centre), 5.0) {
+                            escape_min(pack, b, &mid_p).max(b.storey - 2)
+                        } else {
+                            i32::MAX
+                        };
+                        (
+                            half,
+                            esc_min,
+                            (2.0 * half).round().clamp(18.0, 30.0) as i16,
+                            11i16,
+                            [kind(STEEL, grey(5)), kind(STEEL, grey(7)), kind(STEEL, grey(9))],
+                        )
+                    } else {
+                        let half = (centre - 1.0).min(12.0);
+                        let esc_min = if half >= 6.0 { b.storey - 2 } else { i32::MAX };
+                        (
+                            half,
+                            esc_min,
+                            (2.0 * half).round().clamp(12.0, 24.0) as i16,
+                            10i16,
+                            [kind(STEEL, grey(13)), 0, kind(STEEL, grey(13))],
+                        )
+                    };
+                    if esc_min < i32::MAX {
+                        let street_g = pack.ground(
+                            (mx + nx * 5.0).floor() as i32,
+                            (mz + nz * 5.0).floor() as i32,
+                        );
+                        let anchor_half = (half.floor() as i16 - 1).clamp(2, 14);
+                        let rise_q = (b.storey.min(60) * 4) as i16;
+                        let mass = (width_cells as u16 * 6).clamp(90, 240);
+                        let mut k = 1i32;
+                        loop {
+                            let landing = k * b.storey - 2;
+                            if landing + 10 >= top - 5 {
+                                break;
+                            }
+                            if landing >= esc_min && (!style_c || b.base + landing - street_g >= 23) {
+                                if let Some(pos32) = pos_on_wall(f64::from(centre), f64::from(b.base + landing + 10)) {
+                                    let has_lower = landing - b.storey >= esc_min
+                                        && (!style_c || b.base + landing - b.storey - street_g >= 23);
+                                    out.push(PlacedFitting {
+                                        id: fittings::fitting_id(bkey, city_ordinal(0, edge_rel, k as u32)),
+                                        sort: Sort::FireEscape,
+                                        form: u8::from(!has_lower),
+                                        proxy: Proxy::SolverOnly,
+                                        pos32,
+                                        yaw16,
+                                        mirrored: false,
+                                        size: [width_cells * 4, rise_q, out_cells * 4],
+                                        kinds,
+                                        text: None,
+                                        // Solid masonry floor spandrel behind the landing (`fy` in {storey-3..storey-1, 0..2}).
+                                        anchor: [-anchor_half, -11, anchor_half, -5],
+                                        mass,
+                                        lit: false,
+                                        fallen: false,
+                                        seed: crate::hash::hash3(b.low[0], b.low[1], k, b.seed ^ 0x4645_5343),
+                                    });
+                                }
+                            }
+                            k += 1;
+                        }
+                    }
+                }
+
+                // 2. Stoop / porch railings (`frontage::stair` iron handrails flanking projecting residential steps)
+                // and stoop hood corbel brackets (`bay/query.rs` portal hood supports).
+                if style_c && b.home && detail & 8 != 0 && long >= 25.0 {
+                    if let Some(mid_spec) = super::stoop_spec(b, &mid_p, top) {
+                        let entry_p = probe_at(mid_spec.center);
+                        let g = pack.ground(entry_p.on[0].floor() as i32, entry_p.on[1].floor() as i32);
+                        let entry_y = entry_p.house.steps.or(entry_p.house.threshold).map_or(g, |gr| b.base + gr);
+                        if let Some(spec) = super::stoop_spec(b, &entry_p, eave - entry_y) {
+                            if !is_on_road(f64::from(spec.center), 3.0) {
+                                // Left & right projecting stoop iron railings.
+                                if b.ground_floor == 0
+                                    && detail & 12 == 8
+                                    && long >= 52.0
+                                    && let Some(grade) = entry_p.house.steps
+                                    && !matches!(entry_p.house.family, Family::Legacy | Family::Quiet)
+                                    && !is_on_road(f64::from(spec.center), 5.0)
+                                {
+                                    for (side_i, dir) in [(-1.0f64, 0u32), (1.0f64, 1u32)] {
+                                        let u = f64::from(spec.center) + side_i * 8.0;
+                                        if u < 1.5 || u > long_f64 - 1.5 {
+                                            continue;
+                                        }
+                                        if let Some(pos32) = pos_on_wall(u, f64::from(b.base + grade + 17)) {
+                                            out.push(PlacedFitting {
+                                                id: fittings::fitting_id(bkey, city_ordinal(1, edge_rel, dir)),
+                                                sort: Sort::Railing,
+                                                form: 0,
+                                                proxy: Proxy::SolverOnly,
+                                                pos32,
+                                                yaw16,
+                                                mirrored: dir == 1,
+                                                size: [8, 40, 40],
+                                                kinds: [0, 0, kind(STEEL, grey(10))],
+                                                text: None,
+                                                anchor: [-1, -10, 1, 0],
+                                                mass: 25,
+                                                lit: false,
+                                                fallen: false,
+                                                seed: crate::hash::hash3(b.low[0], b.low[1], dir as i32, b.seed ^ 0x5354_5052),
+                                            });
+                                        }
+                                    }
+                                }
+                                // Left & right entry portal hood corbel brackets.
+                                if entry_y + spec.portal_h <= eave - 2 {
+                                    for (side_i, dir) in [(-1.0f64, 0u32), (1.0f64, 1u32)] {
+                                        let u = f64::from(spec.center) + side_i * f64::from(spec.half_w + 0.8);
+                                        if u < 1.5 || u > long_f64 - 1.5 {
+                                            continue;
+                                        }
+                                        if let Some(pos32) = pos_on_wall(u, f64::from(entry_y + spec.portal_h)) {
+                                            out.push(PlacedFitting {
+                                                id: fittings::fitting_id(bkey, city_ordinal(4, edge_rel, dir)),
+                                                sort: Sort::Bracket,
+                                                form: 1,
+                                                proxy: Proxy::SolverOnly,
+                                                pos32,
+                                                yaw16,
+                                                mirrored: dir == 1,
+                                                size: [8, 12, 16],
+                                                kinds: [b.trim, 0, b.trim],
+                                                text: None,
+                                                anchor: [-1, -4, 1, 0],
+                                                mass: 12,
+                                                lit: false,
+                                                fallen: false,
+                                                seed: crate::hash::hash3(b.low[0], b.low[1], dir as i32, b.seed ^ 0x5354_5042),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Upper-storey residential window balconets on flat non-bayed street fronts.
+                if style_c
+                    && !formed
+                    && b.home
+                    && b.glass.is_none()
+                    && a[2] & 3 == 3
+                    && long >= 20.0
+                    && top >= b.storey + 20
+                    && (b.seed % 3 == 0 || matches!(mid_p.house.family, Family::Edwardian | Family::Stucco))
+                    && !is_on_road(long_f64 * 0.5, 2.0)
+                {
+                    let module = b.module as f32;
+                    let (bay_count, bay_start) = if long < module {
+                        (1i32, 0.0f32)
+                    } else {
+                        let count = (long / module).floor() as i32;
+                        (count, (long - count as f32 * module) * 0.5)
+                    };
+                    let esc_half = (long * 0.5 - 1.0).min(15.0);
+                    for bi in 0..bay_count {
+                        let u = if long < module {
+                            long * 0.5
+                        } else {
+                            bay_start + (bi as f32 + 0.5) * module
+                        };
+                        if u < 4.0 || u > long - 4.0 {
+                            continue;
+                        }
+                        if detail & 32 != 0 && (u - long * 0.5).abs() <= esc_half + 4.0 {
+                            continue;
+                        }
+                        let p = probe_at(u);
+                        let g = pack.ground(p.on[0].floor() as i32, p.on[1].floor() as i32);
+                        for floor in 1..=(top / b.storey) {
+                            let up_mid = floor * b.storey + b.storey / 2;
+                            if up_mid >= top - 4 {
+                                break;
+                            }
+                            let street_y = b.base + up_mid - g;
+                            if street_y < 26 {
+                                continue;
+                            }
+                            if super::projected_module(b, &p, up_mid, top, street_y).is_some() {
+                                continue;
+                            }
+                            let Some(wb) = super::bay_window_layout(b, &p, up_mid, top, street_y) else {
+                                continue;
+                            };
+                            if !wb.has_opening || wb.door != 0 || wb.eff_foot < 4 || wb.eff_head - wb.eff_foot < 12 || wb.half < 3.0 {
+                                continue;
+                            }
+                            let y_sill = b.base + floor * b.storey + wb.eff_foot;
+                            if y_sill - 4 < g + 2 || y_sill + 8 > eave - 4 {
+                                continue;
+                            }
+                            let w_cells = ((2.0 * wb.half + 2.0).round() as i16).clamp(8, 28);
+                            let margin = u.min(long - u).floor() as i16;
+                            let ah = (wb.half.floor() as i16).min(margin - 1).clamp(2, 12);
+                            if let Some(pos32) = pos_on_wall(f64::from(u), f64::from(y_sill + 8)) {
+                                let sub = (((floor as u32) & 0xFF) << 8) | ((bi as u32) & 0xFF);
+                                out.push(PlacedFitting {
+                                    id: fittings::fitting_id(bkey, city_ordinal(2, edge_rel, sub)),
+                                    sort: Sort::Railing,
+                                    form: (b.seed % 3) as u8,
+                                    proxy: Proxy::SolverOnly,
+                                    pos32,
+                                    yaw16,
+                                    mirrored: false,
+                                    size: [w_cells * 4, 32, 12],
+                                    kinds: [0, 0, kind(STEEL, grey(10))],
+                                    text: None,
+                                    // Solid masonry spandrel apron directly beneath the window sill (`fy < eff_foot`).
+                                    anchor: [-ah, -12, ah, -8],
+                                    mass: 20,
+                                    lit: false,
+                                    fallen: false,
+                                    seed: crate::hash::hash3(b.low[0], floor, bi, b.seed ^ 0x4241_4C43),
+                                });
+                            }
+                        }
+                    }
+                }
+
+                // 4. Cornice brackets matching `frontage::cornice` rhythm on bracketed flat eaves.
+                let eave_level = flat_eave && (eave - b.eave_med).abs() <= 2;
+                let min_len = if b.has_surveyed_bays && eave_level { 7.0 } else { 18.0 };
+                let uses_frontage_cornice = flat_eave
+                    && !formed
+                    && long >= min_len
+                    && !pack.stepped_eave(b, &mid_p, [-nx as f32, -nz as f32], eave)
+                    && match mid_p.house.family {
+                        Family::Victorian => a[2] & 2 != 0 && top >= 44,
+                        Family::Legacy => style_c && top >= 50 && (b.home || mid_p.shop.is_some()),
+                        _ => false,
+                    };
+                if uses_frontage_cornice {
+                    let rhythm = (long / 10.0).round().max(1.0) as i32;
+                    for k in 0..=rhythm {
+                        if long < 4.0 && k > 0 {
+                            break;
+                        }
+                        let raw_u = f64::from(k) * long_f64 / f64::from(rhythm);
+                        let u = raw_u.clamp(1.5, (long_f64 - 1.5).max(1.5));
+                        let wx = (f64::from(a[0]) + dx * u - nx * 0.5).floor() as i32;
+                        let wz = (f64::from(a[1]) + dz * u - nz * 0.5).floor() as i32;
+                        let wall_roof = pack
+                            .eval_fitted_roof(bi, wx, wz, 0.5, 1)
+                            .map_or(eave, |ev| ev.roof);
+                        let parapet_up = (wall_roof - eave).clamp(0, 8) as i16;
+                        if let Some(pos32) = pos_on_wall(u, f64::from(eave - 1)) {
+                            out.push(PlacedFitting {
+                                id: fittings::fitting_id(bkey, city_ordinal(3, edge_rel, k as u32)),
+                                sort: Sort::Bracket,
+                                form: 0,
+                                proxy: Proxy::SolverOnly,
+                                pos32,
+                                yaw16,
+                                mirrored: false,
+                                size: [8, 16, 24],
+                                kinds: [b.trim, 0, b.trim],
+                                text: None,
+                                // Top 4 solid cornice/parapet rows (`[wall_roof - 3, wall_roof + 1)`).
+                                anchor: [-1, -2 + parapet_up, 1, 2 + parapet_up],
+                                mass: 15,
+                                lit: false,
+                                fallen: false,
+                                seed: crate::hash::hash3(b.low[0], b.low[1], k, b.seed ^ 0x4342_524B),
+                            });
+                        }
+                    }
+                }
+            }
+            ring_start = ring_end;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bay::{PAVEMENT, ROAD, YARD};
+    use crate::bodies::{Bodies, FELLED, STEP};
+    use crate::fittings::{FITTING_STRIDE, FittingWire, POS_SCALE};
+    use crate::scratch::Run;
+    use std::collections::HashSet;
+
+    /// Builds a realistic fine `BAY1` pack at SF-scale world coordinates with one residential building
+    /// (`[bx0..bx0+bw] × [bz0..bz0+bd]`), flat pavement in front (`z < bz0`), and an optional `SFF1`
+    /// period segment so Style C Edwardian/Victorian/Legacy ironwork rules all exercise live pack data.
+    fn sf_test_pack(
+        ox: i32,
+        oz: i32,
+        bw: i32,
+        eave: i32,
+        detail: u8,
+        seed: u32,
+        year_land: Option<(i32, i32)>,
+    ) -> Vec<u8> {
+        let (gw, tw) = (65i32, 128i32);
+        let mut b: Vec<u8> = Vec::new();
+        for v in [0x3159_4142i32, 0, 0, 640, 10, gw, ox, oz, 5, tw, ox, oz, 1, 4, 0, 0] {
+            b.extend(v.to_le_bytes());
+        }
+        // Flat ground at y = 140.
+        for _ in 0..(gw * gw) {
+            b.extend(140i16.to_le_bytes());
+        }
+        let (x0, z0) = (ox + 200, oz + 200);
+        let (x1, z1) = (x0 + bw, z0 + 160);
+        let (tx_lo, tx_hi) = ((x0 - ox) / 5, (x1 - ox) / 5);
+        let (tz_lo, tz_hi) = ((z0 - oz) / 5, (z1 - oz) / 5);
+        for j in 0..tw {
+            for i in 0..tw {
+                let top = if (tx_lo..tx_hi).contains(&i) && (tz_lo..tz_hi).contains(&j) {
+                    eave as i16
+                } else {
+                    super::super::NONE
+                };
+                b.extend(top.to_le_bytes());
+            }
+        }
+        // Pavement in front of the building (z < z0, far from road at j < 14) so stoop clearance passes.
+        for j in 0..tw {
+            let cls = if j < 14 { ROAD } else if j < 44 { PAVEMENT } else { YARD };
+            b.extend(std::iter::repeat_n(cls, tw as usize));
+        }
+        b.extend(std::iter::repeat_n(3u8, (tw * tw) as usize));
+        // Building record: storey=32, module=36, home=1, special=0, ground_floor=0, seed.
+        let style = 32u32 | (36 << 8) | (1 << 16) | ((seed & 0xFF) << 24);
+        for v in [0i32, 4, kind(PLASTER, WHITE) as i32, kind(PLASTER, grey(3)) as i32, style as i32, 140] {
+            b.extend(v.to_le_bytes());
+        }
+        // Street-facing north edge `(x0, z0) -> (x1, z0)` with flat surveyed eave + requested `detail` bits.
+        let front_flags = 3u32 | 128 | ((eave as u32 & 0xFFFF) << 8) | (u32::from(detail) << 24);
+        let verts = [
+            [x0, z0, front_flags as i32],
+            [x1, z0, 1],
+            [x1, z1, 1],
+            [x0, z1, 1 | 4],
+        ];
+        for v in verts {
+            for n in v {
+                b.extend(n.to_le_bytes());
+            }
+        }
+        if let Some((year, land)) = year_land {
+            b.extend(b"SFF1");
+            b.extend(1u32.to_le_bytes());
+            let row = [0i32, 42, 0, bw, -1, 140, 0, 0, year, land, eave - 140, 1];
+            for w in row {
+                b.extend(w.to_le_bytes());
+            }
+        }
+        b
+    }
+
+    fn load_pack(raw: Vec<u8>) {
+        STATE.with(|st| super::super::state_with_mut(&st.room, |r| *r = raw));
+        assert_eq!(crate::bay::load(), 1);
+    }
+
+    fn query_all(x: i32, z: i32, size: i32) -> Vec<PlacedFitting> {
+        let n = fittings::tell(x, z, size);
+        // SAFETY: `tell` just packed `n` wire records and `text_len` bytes; no other query ran.
+        let words = unsafe { std::slice::from_raw_parts(fittings::told(), n * FITTING_STRIDE) };
+        let text = unsafe { std::slice::from_raw_parts(fittings::text_ptr(), fittings::text_len()) };
+        words
+            .as_chunks::<FITTING_STRIDE>()
+            .0
+            .iter()
+            .map(|w| {
+                let wire = FittingWire::from_words(w);
+                PlacedFitting::unpack_wire(&wire, text).expect("valid wire record")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn citywide_ironwork_emits_deterministic_ids_and_solid_wall_anchors() {
+        crate::bay::reset();
+        fittings::clear();
+
+        // Real SF-scale coordinates (~552_000, ~665_000) to verify zero f32 precision loss.
+        let (ox, oz) = (552_000, 665_000);
+        // 1. Edwardian building (year 1912, land=1): fire escapes + stoop railings + stoop brackets + balconets.
+        let raw_edwardian = sf_test_pack(ox, oz, 180, 280, 2 | 8 | 32, 3, Some((1912, 1)));
+        load_pack(raw_edwardian.clone());
+        let edwardian = query_all(ox, oz, 640);
+        assert!(!edwardian.is_empty(), "expected citywide Edwardian ironwork fittings");
+        assert!(
+            edwardian.iter().filter(|f| f.sort == Sort::FireEscape).count() >= 2,
+            "expected multi-storey fire escape records"
+        );
+        assert!(
+            edwardian.iter().any(|f| f.sort == Sort::Railing && f.size == [8, 40, 40]),
+            "expected projecting stoop iron railings"
+        );
+        assert!(
+            edwardian.iter().any(|f| f.sort == Sort::Railing && f.size[2] == 12),
+            "expected upper-storey residential window balconets"
+        );
+        assert!(
+            edwardian.iter().any(|f| f.sort == Sort::Bracket && f.form == 1),
+            "expected stoop hood corbel brackets"
+        );
+
+        let mut bodies = Bodies::new();
+        let mut seen_ids = HashSet::new();
+        for f in &edwardian {
+            assert_ne!(f.id, 0, "fitting id must be non-zero");
+            assert!(seen_ids.insert(f.id), "duplicate fitting id {}", f.id);
+            assert_eq!(f.proxy, Proxy::SolverOnly, "citywide ironwork must use Proxy::SolverOnly");
+            assert!(
+                !f.unsupported(&mut bodies.ground),
+                "emitted {:?} (form={}) at {:?} lacks solid wall behind anchor {:?}",
+                f.sort, f.form, f.pos32, f.anchor
+            );
+            // Verify 1/32-cell coordinates land cleanly on the building's north wall (z = oz + 200).
+            assert_eq!(f.pos32[2], (oz + 200) * POS_SCALE);
+        }
+
+        // Reload stability: clearing and reloading yields bit-identical IDs and records.
+        crate::bay::clear();
+        assert_eq!(query_all(ox, oz, 640).len(), 0);
+        load_pack(raw_edwardian);
+        let reloaded = query_all(ox, oz, 640);
+        assert_eq!(reloaded, edwardian, "reloading pack must emit identical deterministic fittings");
+
+        // External non-city fittings survive pack drops while citywide fittings clean up.
+        let external = PlacedFitting {
+            id: fittings::fitting_id(0xABCD_1234, 99),
+            sort: Sort::Awning,
+            form: 1,
+            proxy: Proxy::Enclosed,
+            pos32: [(ox + 10) * POS_SCALE, 200 * POS_SCALE, (oz + 10) * POS_SCALE],
+            yaw16: 0,
+            mirrored: false,
+            size: [48, 12, 16],
+            kinds: [kind(PLASTER, WHITE), 0, 0],
+            text: None,
+            anchor: [-6, -4, 6, 0],
+            mass: 10,
+            lit: false,
+            fallen: false,
+            seed: 7,
+        };
+        fittings::register(external.clone());
+        assert_eq!(crate::bay::drop(ox, oz, 10), 0);
+        assert_eq!(query_all(ox, oz, 640), vec![external]);
+
+        // 2. Victorian building (year 1895, land=1): bracketed cornice + fire escapes.
+        fittings::clear();
+        let raw_victorian = sf_test_pack(ox, oz, 120, 280, 2 | 32, 6, Some((1895, 1)));
+        load_pack(raw_victorian);
+        let victorian = query_all(ox, oz, 640);
+        let brackets: Vec<_> = victorian.iter().filter(|f| f.sort == Sort::Bracket && f.form == 0).collect();
+        assert!(brackets.len() >= 6, "expected cornice bracket rhythm, got {}", brackets.len());
+        let mut bodies_v = Bodies::new();
+        for f in &victorian {
+            assert_eq!(f.proxy, Proxy::SolverOnly);
+            assert!(
+                !f.unsupported(&mut bodies_v.ground),
+                "Victorian {:?} (form={}) at {:?} lacks solid wall behind anchor {:?}",
+                f.sort, f.form, f.pos32, f.anchor
+            );
+        }
+
+        crate::bay::reset();
+        fittings::clear();
+    }
+
+    /// A form draws its own windows and cornice: brackets and balconets set out for the ordinary front would hang free.
+    #[test]
+    fn a_front_with_a_form_keeps_only_the_ironwork_it_carries() {
+        crate::bay::reset();
+        let emit = |form: Option<crate::bay::forms::Form>| -> Vec<PlacedFitting> {
+            STATE.with(|st| {
+                let mut packs = st.packs.borrow_mut();
+                let b = &mut packs[0].buildings[0];
+                b.arch.listed = form.is_some();
+                b.arch.form = form.unwrap_or(crate::bay::forms::Form::Plain);
+                let mut out = Vec::new();
+                emit_pack_fittings(&packs[0], true, &mut out);
+                out
+            })
+        };
+        let count = |found: &[PlacedFitting], sort: Sort| found.iter().filter(|f| f.sort == sort).count();
+        load_pack(sf_test_pack(0, 0, 120, 280, 2 | 32, 6, Some((1895, 1))));
+        let (plain, formed) = (emit(None), emit(Some(crate::bay::forms::Form::Italianate)));
+        assert!(count(&plain, Sort::Bracket) >= 6);
+        assert_eq!(count(&formed, Sort::Bracket), 0);
+        assert_eq!(count(&formed, Sort::FireEscape), count(&plain, Sort::FireEscape));
+
+        crate::bay::reset();
+        load_pack(sf_test_pack(0, 0, 180, 280, 2 | 32, 3, Some((1912, 1))));
+        let (plain, formed) = (emit(None), emit(Some(crate::bay::forms::Form::EdwardianFlats)));
+        assert!(count(&plain, Sort::Railing) > 0);
+        assert_eq!(count(&formed, Sort::Railing), 0);
+        crate::bay::reset();
+        fittings::clear();
+    }
+
+    #[test]
+    fn fittings_drawn_gates_drawn_ironwork_while_preserving_solver_cells() {
+        crate::bay::reset();
+        fittings::clear();
+        assert!(!fittings::is_drawn(), "fittings_drawn must default to false");
+
+        // Victorian building with fire escape + bracketed cornice, plus an Edwardian stoop railing pack.
+        let (ox, oz) = (0, 0);
+        let raw_vic = sf_test_pack(ox, oz, 120, 260, 2 | 32, 6, Some((1895, 1)));
+        load_pack(raw_vic);
+
+        // Baseline snapshot with `fittings_drawn(false)` across fire escape (z=189..200, y=198..245)
+        // and cornice bracket zone (z=194..200, y=254..262).
+        let sample_box = |x0: i32, x1: i32, y0: i32, y1: i32, z0: i32, z1: i32| -> Vec<Kind> {
+            let mut out = Vec::new();
+            for y in y0..y1 {
+                for z in z0..z1 {
+                    for x in x0..x1 {
+                        out.push(crate::bay::kind_single(x, y, z));
+                    }
+                }
+            }
+            out
+        };
+        let baseline_escape = sample_box(244, 276, 200, 224, 188, 200);
+        let baseline_cornice = sample_box(204, 316, 255, 262, 192, 200);
+        assert!(
+            baseline_escape.iter().any(|&k| material(k) == STEEL),
+            "baseline must contain voxel fire escape steel"
+        );
+        // Projecting cornice bracket cells at down=2 (y=258) far=4.5 (z=195).
+        let bracket_cells_off = (204..316)
+            .filter(|&x| crate::bay::kind_single(x, 258, 195) != 0)
+            .count();
+        assert!(bracket_cells_off > 10, "baseline must contain voxel cornice brackets");
+
+        // Enable `fittings_drawn(true)` (drawn core with mesh rendering): ironwork within reach is omitted.
+        fittings::set_drawn(true);
+        let drawn_escape = sample_box(244, 276, 200, 224, 188, 200);
+        assert!(
+            drawn_escape.iter().all(|&k| material(k) != STEEL),
+            "drawn core must omit fire escape voxel steel within reach"
+        );
+        let bracket_cells_on = (204..316)
+            .filter(|&x| crate::bay::kind_single(x, 258, 195) != 0)
+            .count();
+        assert_eq!(bracket_cells_on, 0, "drawn core must omit projecting cornice bracket voxels");
+        // Cornice crown cap at down=0 (y=260, z=195) and flat frieze at down=2 (y=258, z=199) stay intact!
+        assert_ne!(crate::bay::kind_single(260, 260, 195), 0, "cornice crown masonry must remain");
+        assert_ne!(crate::bay::kind_single(260, 258, 199), 0, "cornice frieze backing must remain");
+
+        // Coarse LOD (`size = 8`, beyond mesh reach) still preserves distant silhouette when `fittings_drawn(true)`.
+        assert!(!omit_ironwork(8), "coarse LODs past mesh reach must not omit ironwork");
+        assert!(omit_ironwork(1) && omit_ironwork(2) && omit_ironwork(4));
+
+        // Disable `fittings_drawn(false)` (solver core / default): 100% bit-identical to baseline!
+        fittings::set_drawn(false);
+        assert_eq!(sample_box(244, 276, 200, 224, 188, 200), baseline_escape);
+        assert_eq!(sample_box(204, 316, 255, 262, 192, 200), baseline_cornice);
+
+        // Also verify Edwardian stoop railings & hood brackets suppress cleanly while concrete steps remain.
+        let raw_edw = sf_test_pack(ox, oz, 120, 260, 2 | 8, 3, Some((1912, 1)));
+        load_pack(raw_edw);
+        // Entry center for width 120 without garage: `(120 * 0.28).clamp(11, 20) = 20` -> world x = 220.
+        let baseline_stoop = sample_box(208, 232, 140, 175, 189, 200);
+        let stoop_steel_off = baseline_stoop.iter().filter(|&&k| material(k) == STEEL).count();
+        let stoop_steps_off = baseline_stoop.iter().filter(|&&k| material(k) == CONCRETE).count();
+        assert!(stoop_steel_off > 0, "baseline Edwardian stoop must have iron handrails");
+        assert!(stoop_steps_off > 0, "baseline Edwardian stoop must have concrete steps");
+
+        fittings::set_drawn(true);
+        let drawn_stoop = sample_box(208, 232, 140, 175, 189, 200);
+        assert_eq!(
+            drawn_stoop.iter().filter(|&&k| material(k) == STEEL).count(),
+            0,
+            "drawn core must omit stoop iron handrails"
+        );
+        assert_eq!(
+            drawn_stoop.iter().filter(|&&k| material(k) == CONCRETE).count(),
+            stoop_steps_off,
+            "concrete stoop steps must stay intact when iron railings are omitted"
+        );
+
+        fittings::set_drawn(false);
+        assert_eq!(sample_box(208, 232, 140, 175, 189, 200), baseline_stoop);
+
+        crate::bay::reset();
+        fittings::clear();
+    }
+
+    #[test]
+    fn losing_one_fire_escape_storey_wall_anchor_drops_only_that_storey() {
+        crate::bay::reset();
+        fittings::clear();
+
+        // 4-storey SF residential building with a multi-storey fire escape on its north wall (z = 200).
+        let raw = sf_test_pack(0, 0, 100, 290, 32, 7, None);
+        load_pack(raw);
+
+        let mut escapes: Vec<PlacedFitting> = query_all(0, 0, 640)
+            .into_iter()
+            .filter(|f| f.sort == Sort::FireEscape)
+            .collect();
+        escapes.sort_by_key(|f| f.pos32[1]);
+        assert!(
+            escapes.len() >= 2,
+            "expected at least 2 independent fire-escape storeys, got {}",
+            escapes.len()
+        );
+        let lower = escapes[0].clone();
+        let upper = escapes[1].clone();
+        assert_ne!(lower.id, upper.id);
+        assert_eq!(upper.pos32[1] - lower.pos32[1], 32 * POS_SCALE);
+
+        let mut bodies = Bodies::new();
+        assert!(!lower.unsupported(&mut bodies.ground), "lower storey must be supported at spawn");
+        assert!(!upper.unsupported(&mut bodies.ground), "upper storey must be supported at spawn");
+
+        // Carve the entire solid wall rectangle behind `lower`'s anchor ONLY (leaving `upper` untouched).
+        let [a0, y0, a1, y1] = lower.anchor.map(i32::from);
+        let wall = lower.wall();
+        let mut cuts = Vec::new();
+        for a in a0..a1 {
+            let [x, y, z] = wall.cell(2 * a + 1, y0, -1);
+            for dy in 0..(y1 - y0) {
+                cuts.push(Run { x0: x, x1: x + 1, y: y + dy, z, kind: 0 });
+            }
+        }
+        bodies.change(cuts);
+        assert!(lower.unsupported(&mut bodies.ground), "lower storey anchor must now fail");
+        assert!(!upper.unsupported(&mut bodies.ground), "upper storey anchor must remain intact");
+
+        bodies.advance(STEP);
+
+        // Verify ONLY `lower` detached while `upper` stayed standing!
+        let after: Vec<PlacedFitting> = query_all(0, 0, 640)
+            .into_iter()
+            .filter(|f| f.sort == Sort::FireEscape)
+            .collect();
+        let lower_after = after.iter().find(|f| f.id == lower.id).expect("lower record present");
+        let upper_after = after.iter().find(|f| f.id == upper.id).expect("upper record present");
+        assert!(lower_after.fallen, "lower fire-escape storey must be marked fallen");
+        assert!(!upper_after.fallen, "upper fire-escape storey must stay standing");
+
+        // Verify FELLED stream recorded ONLY `lower.id` and spawned 1 falling rigid body.
+        let mut felled_ids = Vec::new();
+        let mut idx = 0;
+        while idx < bodies.out.len() {
+            let tag = bodies.out[idx];
+            let len = bodies.out[idx + 1] as usize;
+            if tag == FELLED && len >= 2 {
+                felled_ids.push(bodies.out[idx + 3]);
+            }
+            idx += 2 + len;
+        }
+        assert_eq!(felled_ids, vec![lower.id], "only the unsupported storey may detach");
+        assert_eq!(bodies.list.len(), 1, "exactly one falling fire-escape body must spawn");
+
+        // Upper storey's solver collision steel cells remain solid in the solver world!
+        let upper_deck_y = upper.pos32[1].div_euclid(POS_SCALE) - 10;
+        let upper_steel = (236..264)
+            .filter(|&x| material(bodies.ground.kind(x, upper_deck_y, 189)) == STEEL)
+            .count();
+        assert!(upper_steel >= 20, "upper storey solver deck cells must stay solid, got {upper_steel}");
+
+        crate::bay::reset();
+        fittings::clear();
     }
 }

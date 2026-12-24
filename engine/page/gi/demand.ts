@@ -26,7 +26,7 @@ struct MarkParams {
   cascadeVoxels: vec4f,
 }
 
-@group(0) @binding(0) var depthTex: texture_depth_2d;
+@group(0) @binding(0) var depthTex: texture_2d<f32>;
 @group(0) @binding(1) var<storage, read_write> demandMarks: array<atomic<u32>>;
 @group(0) @binding(2) var<uniform> params: MarkParams;
 
@@ -44,7 +44,7 @@ fn cs_demand_mark(@builtin(global_invocation_id) gid: vec3u) {
   if (px.x >= renderSizeI.x || px.y >= renderSizeI.y) {
     return;
   }
-  let depth = textureLoad(depthTex, px, 0);
+  let depth = textureLoad(depthTex, px, 0).x;
   if (depth <= 1e-7) {
     return;
   }
