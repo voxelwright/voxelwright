@@ -60,6 +60,7 @@ let checks = [
   ['street-mounds-options', 'node', ['--test', 'test/street-mounds-options.mjs'], false, here, { noCore: true }],
   ['street-tree-mesh', 'node', ['--test', 'test/street-tree-mesh.mjs'], false, here, { noCore: true }],
   ['street-trees', 'node', ['--test', 'test/street-trees.mjs'], false, here, { noCore: true }],
+  ['street-tree-view', 'node', ['--test', 'test/street-tree-view.mjs'], false, here, { noCore: true }],
   ['acoustics', 'node', ['test/acoustics.mjs'], false],
   ['wasm-pillars-ffi', 'node', ['test/wasm-pillars-ffi.mjs'], false],
   ['ffi-abi', 'node', ['test/ffi-abi.mjs'], false],

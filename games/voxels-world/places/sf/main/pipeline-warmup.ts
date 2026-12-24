@@ -85,9 +85,9 @@ export interface WarmupContext {
   readonly farModel: Far
   readonly isStopped: () => boolean
   /** Which optional passes this device and query want at all. */
-  readonly wanted: Readonly<Record<'groundTrailsWanted' | 'brickSurfaceWanted' | 'windFieldWanted' | 'clothBannersWanted' | 'ambientAirWanted', boolean>>
+  readonly wanted: Readonly<Record<'groundTrailsWanted' | 'brickSurfaceWanted' | 'windFieldWanted' | 'clothBannersWanted' | 'ambientAirWanted', boolean>> & { readonly treeMeshWanted?: boolean }
   /** The lazy loaders of the secondary passes. */
-  readonly ensure: Pick<PipelinesController, 'ensureFurniture' | 'ensurePlanet' | 'ensureSkyEggs' | 'ensureCatenaryWires' | 'ensureGroundTrails' | 'ensureBrickSurface' | 'ensureWindField' | 'ensureClothBanners' | 'ensureAmbientAir' | 'ensureDrivingVfx' | 'ensureRoosterParticles' | 'ensureShallowWaterWakes' | 'ensureDebrisParticles' | 'ensureGpuSmokeGrid' | 'ensureSkyLut' | 'ensureClusterLights' | 'ensureTaa' | 'ensureDynShadows' | 'ensureGiPass' | 'ensureFroxelFog' | 'ensureVolClouds' | 'ensureRestirPass'>
+  readonly ensure: Pick<PipelinesController, 'ensureFurniture' | 'ensurePlanet' | 'ensureSkyEggs' | 'ensureCatenaryWires' | 'ensureGroundTrails' | 'ensureBrickSurface' | 'ensureWindField' | 'ensureClothBanners' | 'ensureAmbientAir' | 'ensureDrivingVfx' | 'ensureRoosterParticles' | 'ensureShallowWaterWakes' | 'ensureDebrisParticles' | 'ensureGpuSmokeGrid' | 'ensureSkyLut' | 'ensureClusterLights' | 'ensureTaa' | 'ensureDynShadows' | 'ensureGiPass' | 'ensureFroxelFog' | 'ensureVolClouds' | 'ensureRestirPass'> & { readonly ensureStreetTrees?: () => Promise<void> }
 }
 
 export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: () => Promise<HiddenWarmupResult>) {
@@ -262,6 +262,9 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
     pushInitialOverlay('marine', Boolean(ctrl.marine?.warm), () => ctrl.marine?.warm?.())
     pushInitialOverlay('staff', Boolean(ctrl.staff?.warm), () => ctrl.staff?.warm?.())
     if (BAY_ON && FURNITURE_ON && !furnitureView()) slices.unshift(() => ensureFurniture())
+    if (context.wanted.treeMeshWanted && !ctrl.streetTreeView && context.ensure.ensureStreetTrees) {
+      slices.push(() => (!ctrl.streetTreeView ? context.ensure.ensureStreetTrees?.() : undefined))
+    }
     // Route all Track C lazy pipeline builds through individual paced slices (`runPacedSlices`) rather than
     // unpaced Frame-1 fires so WebKit's serial Metal compile queue never jams at boot (#1594).
     // Always push a stable slice list (gating runtime state inside each callback) so resuming from `nextSliceIndex`
