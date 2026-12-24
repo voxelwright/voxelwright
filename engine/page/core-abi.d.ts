@@ -301,6 +301,10 @@ export interface CoreBrowserExports {
   make_sector(sx: number, sy: number, sz: number, lod: number): number
   make_finer(sx: number, sy: number, sz: number, fine: number): number
   tree_words(): number
+  world_bedrock_y(): number
+  world_dig_sphere(cx: number, cy: number, cz: number, r: number): number
+  dig_runs_words(): number
+  dig_yield_words(): number
   sector_span(sx: number, sz: number, lod: number): number
   bay_room(bytes: number): number
   bay_cook(strip_wires: number): number
