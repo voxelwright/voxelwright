@@ -49,6 +49,9 @@ fn full(b: &Building, lot: Lot) -> bool {
 
 /// The front gable: its middle along the lot and half its width. Over the bay, or over the other side of a turret.
 fn gable_span(b: &Building, lot: Lot) -> (f32, f32) {
+    if lot.wide < 24.0 {
+        return (0.0, 0.0);
+    }
     if !full(b, lot) {
         return (lot.wide * 0.5, lot.wide * 0.5 - 2.0);
     }
@@ -86,7 +89,8 @@ impl QueenAnne {
             plan: if c == Corner::Slanted { Plan::Slanted } else { Plan::Round },
             half: h,
             face: h * 0.45,
-            out: if c == Corner::Turret { 12.0 } else { 9.0 },
+            // The cornice round a turret stands 5 cells further out still.
+            out: if c == Corner::Turret { 10.0 } else { 9.0 },
             from: w.first(),
             to: w.eave - CROWN + 1,
             sill: 7,
@@ -226,9 +230,10 @@ impl Front for QueenAnne {
                 return Some(k);
             }
         }
-        // Boards at the ends of each lot and at each floor.
+        // Boards at the ends of each lot and at each floor; a short wall keeps the floor's only.
         let fy = w.fy();
-        ((lot.u < 2.0 || lot.wide - lot.u < 2.0 || fy <= 1) && w.far < 1.0).then_some(s.trim)
+        let ends = w.long() >= 24.0 && (lot.u < 2.0 || lot.wide - lot.u < 2.0);
+        ((ends || fy <= 1) && w.far < 1.0).then_some(s.trim)
     }
 
     fn crown(&self) -> i32 {
