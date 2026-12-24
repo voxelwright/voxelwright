@@ -164,7 +164,7 @@ export function scaleRangeFor(
     max,
     quality,
     driveMin,
-    ...(mode === 'tsr' && !phone && !fastShade && (tier === 'high' || tier === 'ultra') ? { fastMin: Math.min(driveMin, FAST_DESKTOP_MIN_SCALE) } : {}),
+    ...(mode === 'tsr' && !phone && !fastShade && (tier === 'high' || tier === 'ultra') ? { fastMin: Math.min(driveMin, FAST_DESKTOP_MIN_SCALE), pixelsFirst: true } : {}),
     emergencyMin,
     ...(stepMask !== undefined ? { stepMask } : {}),
   }

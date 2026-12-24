@@ -116,7 +116,7 @@ export const QUALITY_STEPS = [
   'coarseDetail',
 ] as const
 export type QualityStep = (typeof QUALITY_STEPS)[number]
-/** The first step whose loss is plainly seen (the lights' and the bounced light's own): where a fast frame has a lower floor, the resolution goes to it before these do. */
+/** The first step whose loss is plainly seen (the lights' and the bounced light's own): with `GovernorRange.pixelsFirst` the resolution goes to its floor before these do. */
 const FIRST_SEEN = QUALITY_STEPS.indexOf('restirOff')
 
 export type PinReason = 'manual-scale' | 'saved-scale' | 'query-scale' | 'dynamic-off' | 'podium' | 'external'
@@ -133,6 +133,13 @@ export interface GovernorRange {
    * what such a rate costs in pixels. Never above the ordinary floor. Unset: the ordinary floor holds at every rate.
    */
   readonly fastMin?: number
+  /**
+   * `drive`: at any rate, the resolution goes to its floor before the steps that are plainly seen are shed (`FIRST_SEEN`:
+   * the lights' sampling, the bounced light, the contact shade), and comes back after them. Without the bounced light a
+   * street of brick at night is black; at 0.85 of its pixels, upscaled, it is the same street (#2590). Unset: every step
+   * goes before a pixel does (#1598).
+   */
+  readonly pixelsFirst?: boolean
   /**
    * Emergency lower scale bound unlocked only in `drive` role after every active quality step is shed and GPU time
    * remains severely over budget (`emergencyRatio` / `emergencyFloorMs` for `emergencyDwellMs`) (#1704). Unset: crisp floor is hard.
@@ -255,7 +262,7 @@ export interface GovernorConfig {
   readonly fitReadings: number
   readonly fitWeight: number
   readonly fitSpan: number
-  /** Crisp Resolution First (#1598): shed active optional render passes (`QUALITY_STEPS`) BEFORE lowering render scale, and restore scale to ceiling BEFORE restoring shed passes. */
+  /** Crisp Resolution First (#1598): shed active optional render passes (`QUALITY_STEPS`) BEFORE lowering render scale, and restore scale to ceiling BEFORE restoring shed passes. With `GovernorRange.pixelsFirst` that holds for the steps that are hardly seen, not for the others. */
   readonly shedFirst: boolean
   /** Steering on intervals with `shedFirst`: mode-frames between shedding consecutive optional passes under sustained GPU load (restoring still waits `stepHold`). */
   readonly shedStepHold: number
@@ -480,7 +487,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
   const ownFloor = () => (wantRole === 'drive' ? Math.min(r.min, r.driveMin ?? r.min) : r.min)
   const crispFloor = () => (fast && wantRole === 'drive' && r.fastMin !== undefined && Number.isFinite(r.fastMin) ? Math.min(ownFloor(), Math.max(0.25, r.fastMin)) : ownFloor())
   /** Whether the resolution goes before the steps that are plainly seen do, and comes back after them (`FIRST_SEEN`). */
-  const pixelsFirst = () => crispFloor() < ownFloor() - 1e-6
+  const pixelsFirst = () => wantRole === 'drive' && r.pixelsFirst === true
   /** The next step would be seen, and the resolution can still go in its place. */
   const pixelsNow = () => pixelsFirst() && scale > floor() + 1e-6 && nextShed(shed) > FIRST_SEEN
   /** A step that is seen is shed: it comes back before the resolution does. */

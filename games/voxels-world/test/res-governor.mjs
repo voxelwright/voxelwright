@@ -1297,10 +1297,11 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
 }
 
 // 32b (#2590). A fast frame (82 on a 165 Hz display) has a lower floor of its own (`fastMin`), and the resolution goes
-//     to it before a step is shed whose loss is plainly seen; those come back before the resolution does. The same
-//     range at 55 keeps its floor and the order above.
+//     to it before a step is shed whose loss is plainly seen; those come back before the resolution does. At 55 the
+//     range keeps its own floor, and the order is the same (`pixelsFirst`): driving off turned the bounced light off
+//     at full resolution, and the street went black (#2590).
 {
-  const ULTRA = { min: 0.85, driveMin: 0.85, max: 1.0, quality: 0.85, fastMin: 0.7 }
+  const ULTRA = { min: 0.85, driveMin: 0.85, max: 1.0, quality: 0.85, fastMin: 0.7, pixelsFirst: true }
   const R165 = 1000 / 165, SEEN = QUALITY_STEPS.indexOf('restirOff')
   // Clay St at the wheel (#2590): 4.2 ms and 11 ms by the pixels; a step saves a tenth of a millisecond until the lights go.
   const drive = (i, s, shed) => ({ ms: 4.2 + (i < 1500 ? 11 : 5) * s * s - 0.1 * Math.min(shed, SEEN) - 0.8 * Math.max(0, shed - SEEN), scaled: (i < 1500 ? 11 : 5) * s * s })
@@ -1310,8 +1311,14 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
   assert.ok(Math.max(...fast.sheds.slice(0, 1500)) <= SEEN, `fast frame: no step that is plainly seen is shed while the resolution can go (${Math.max(...fast.sheds.slice(0, 1500))} of ${SEEN})`)
   assert.equal(shareOf(fast.costs, 400, 1500, (c) => c > 2 * R165), 0, 'fast frame: and 82 holds')
   assert.equal(fast.scales[2999], 1, `fast frame: the resolution is back when the load has gone (${fast.scales[2999]})`)
-  const slow = at(3), wide = at(2, { ...ULTRA, fastMin: undefined })
-  assert.ok(Math.min(...slow.scales) >= 0.85 - 1e-6, `at 55 the floor stays (${Math.min(...slow.scales)})`)
+  // The mode's own 55, a street 2 ms dearer: it fits with a few pixels fewer, or with the lights off.
+  const street = (i, s, shed) => { const d = drive(i, s, shed); return { ms: d.ms + 2, scaled: d.scaled } }
+  const slow = at(3, ULTRA, { gpu: street, asked: false }), dark = at(3, { ...ULTRA, pixelsFirst: false }, { gpu: street, asked: false }), wide = at(2, { ...ULTRA, fastMin: undefined, pixelsFirst: false })
+  assert.ok(Math.min(...slow.scales) >= 0.85 - 1e-6 && Math.min(...slow.scales) < 1, `at 55 some pixels go, and the floor stays (${Math.min(...slow.scales)})`)
+  assert.ok(Math.max(...slow.sheds) <= SEEN, `at 55 the lights stay on while the resolution can go (${Math.max(...slow.sheds)} of ${SEEN})`)
+  assert.equal(shareOf(slow.costs, 400, 1500, (c) => c > 3 * R165), 0, 'at 55: and 55 holds')
+  assert.equal(slow.scales[2999], 1, `at 55 the resolution is back when the load has gone (${slow.scales[2999]})`)
+  assert.ok(Math.max(...dark.sheds) > SEEN, `at 55 control: in the old order the lights go (${Math.max(...dark.sheds)})`)
   assert.ok(Math.max(...wide.sheds.slice(0, 1500)) > SEEN, `fast frame control: without the lower floor the lights go (${Math.max(...wide.sheds.slice(0, 1500))})`)
   // A dearer view yet: at the floor the seen steps go too, and are the first to come back.
   const dear = play({ frames: 3000, gpu: (i, s, shed) => { const d = drive(i, s, shed); return i < 1500 ? { ms: d.ms + 3, scaled: d.scaled } : d }, range: ULTRA, start: 1.0, budget: 2 * R165, refresh: R165, asked: true, config: { shedFirst: true } })
