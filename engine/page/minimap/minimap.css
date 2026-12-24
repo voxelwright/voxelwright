@@ -5,6 +5,9 @@
    Touch layouts seat the header inside the existing footprint. Whatever stands on the map adds --mm-head-h to --mm-h. */
 :root { --mm-w: min(216px, calc(100vw - 250px)); --mm-h: calc(var(--mm-w) / 2); --mm-head-h: 0px; }
 @media (pointer: fine) { :root { --mm-head-h: 22px; } }
+/* On a window taller than 16:9 the HUD's scale stops at the width (hud-shell.ts `hudScaleFor`), so the map alone is
+   widened until it is a seventh of the height again: at 1920x1200, 232x116 in place of 216x108. Never past 260. */
+@media (pointer: fine) { :root { --mm-w: min(clamp(216px, calc(200vh / 7 / var(--hud-scale, 1) + 1px), 260px), calc(100vw - 250px)); } }
 #minimap {
   position: fixed;
   left: var(--vx-hud-edge-left, 9px);

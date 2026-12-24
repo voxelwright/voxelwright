@@ -35,6 +35,7 @@
 // Screen UV: (0, 0) top-left -> (1, 1) bottom-right.
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
 import { dtBlendAlpha, dtSampleCap } from './taa-config.ts'
+import { DENOISE_ALPHA_60HZ } from './lamp-fold.ts'
 import { createComputePipelineAsync } from './pipeline-registry.ts'
 import {
   RESTIR_ALIAS_BYTES,
@@ -76,8 +77,7 @@ export {
 export const DEFAULT_RESTIR_MAX_SIZE: readonly [number, number] = [1280, 720]
 export const DEFAULT_RESTIR_CANDIDATES = 16
 export const DEFAULT_RESTIR_MAX_TEMPORAL_M = 20
-/** The scene denoiser's history blend, as the share of the new frame taken each 60 Hz frame. */
-export const DENOISE_ALPHA_60HZ = 0.24
+export { DENOISE_ALPHA_60HZ } from './lamp-fold.ts'
 export const DEFAULT_RESTIR_SPATIAL_NEIGHBORS = 4
 export const DEFAULT_RESTIR_SPATIAL_RADIUS = 18
 export const DEFAULT_RESTIR_SHADOW_BIAS = 0.15
@@ -187,6 +187,13 @@ export interface RestirDispatchInput {
   readonly scratchA?: GPUTextureView
   /** Render Graph aliased transient scratch view B (reused across `specOutputTex` & `denoiseSpecTmpTex` in `scene` mode, #1495). */
   readonly scratchB?: GPUTextureView
+  /**
+   * `scene` mode: stop after spatial reuse and leave the raw pair for another denoiser (#2646, slice R3a). `scratchA`
+   * (or `outputTexture`) then holds diffuse irradiance with no albedo in `.rgb` and the specular's luminance in `.a`;
+   * `scratchB` (or `specOutputTexture`) holds specular radiance already weighted by the BRDF in `.rgb`, and in `.a`
+   * 1, or 0 where the pixel's history must be dropped. `outputLayers` is not written.
+   */
+  readonly rawOutputs?: boolean
   /** Phase 6 (#1768): Enable LOD-transition & disocclusion-aware reservoir reuse + spatial stabilization (default `true`). */
   readonly lodDisocclusionAware?: boolean
   /** Phase 6 (#1768): Up to 4 active destruction / world-edit spheres (world cells, anchor subtracted in f64) invalidating stale temporal history on Frame 0. */
@@ -512,6 +519,7 @@ export async function createRestirDI(
   let reallocs = 0
   let frames = 0
   let resets = 0
+  let denoiseHistoryStale = false
   let lastRenderW = 0
   let lastRenderH = 0
   let lastLightCount = 0
@@ -860,7 +868,10 @@ export async function createRestirDI(
       const dt = input.dt ?? 0
       const m60 = input.maxTemporalM ?? defaultMaxM
       const maxTemporalM = Math.max(1, Math.min(64, Math.round(Math.max(m60, dtSampleCap(m60, dt)))))
-      const denoiseAlpha = dtBlendAlpha(DENOISE_ALPHA_60HZ, dt)
+      const rawOutputs = sceneEval && input.rawOutputs === true
+      // The denoiser's own history stood still while its passes were skipped: its first frame back takes the new light whole.
+      const denoiseAlpha = denoiseHistoryStale ? 1 : dtBlendAlpha(DENOISE_ALPHA_60HZ, dt)
+      denoiseHistoryStale = rawOutputs
       const spatialNeighbors = Math.max(0, Math.min(8, Math.round(input.spatialNeighbors ?? defaultSpatialK)))
       const spatialRadius = Math.max(1, Math.min(64, input.spatialRadius ?? defaultSpatialRadius))
       const shadowBias = Math.max(0.001, input.shadowBias ?? defaultShadowBias)
@@ -975,7 +986,7 @@ export async function createRestirDI(
       p2.end()
 
       // Pass 3: Spatial Reservoir Reuse (Pairwise MIS + Visibility Check) + Final Linear HDR Shading.
-      const runSceneDenoise = Boolean(sceneEval && denoiseTempPipe && denoiseAtrousPipe && denoiseCfgUbos && denoiseOutView)
+      const runSceneDenoise = Boolean(sceneEval && !rawOutputs && denoiseTempPipe && denoiseAtrousPipe && denoiseCfgUbos && denoiseOutView)
       const p3Ts = runSceneDenoise
         ? (timing?.spatialShade?.beginningOfPassWriteIndex !== undefined
             ? { querySet: timing.spatialShade.querySet, beginningOfPassWriteIndex: timing.spatialShade.beginningOfPassWriteIndex }
@@ -1042,6 +1053,7 @@ export async function createRestirDI(
       prevUpX = upX; prevUpY = upY; prevUpZ = upZ; prevFar = zFar
       prevJitterX = jx; prevJitterY = jy
 
+      if (rawOutputs) return activeOut
       return wroteLayers ? input.outputLayers!.diffuse : denoiseOutView ?? outputView
     },
 
