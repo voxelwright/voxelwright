@@ -331,8 +331,9 @@ fn burst(i: Out, whole: vec3f, light: vec3f) -> vec3f {
   let char = vec3f(0.030, 0.026, 0.024) * light;
   if (mat == 1.0) {
     let tooth = fract(at / 4.6);
-    let glass = tooth.y < 0.42 * abs(tooth.x - 0.4 - 0.2 * n) * 2.0;
-    return select(mix(char, whole, 0.16 + 0.10 * n), mix(whole, light * vec3f(0.34, 0.42, 0.44), 0.5), glass && at.y > 11.0);
+    let which = shopHash(floor(at.x / 4.6) * 3.7 + floor(at.y / 4.6) * 57.3 + 2.0);
+    let glass = which > 0.74 && tooth.y < 1.3 * abs(tooth.x - 0.3 - 0.4 * which);
+    return select(char * 0.4 + whole * 0.34, mix(whole, light * vec3f(0.34, 0.42, 0.44), 0.5), glass && at.y > 11.0);
   }
   if (n > 0.88) { return vec3f(0.33, 0.21, 0.115) * light; }
   return mix(char, whole, 0.10 + 0.26 * n);

@@ -12,8 +12,9 @@ const TILE = 2, TILES_MOST = 64
 /** A piece's edges are kept in this many steps of its panel, two to a float: whole numbers that a float holds exactly. */
 export const PIECE_STEPS = 2000, PIECE_BASE = 2048
 const WHOLE = 0, BURST = 1, GONE = 2
-/** How far behind the wall's face a hole still counts, cells: a display is that deep. */
-const BEHIND = 6
+/** How far behind the wall's face a hole still counts, cells: a display is that deep. And how deep a wall stands behind the
+ *  paint: a cell of glass and then plaster, so one whose pane alone is out still has its wall. */
+const BEHIND = 6, WALL = 3
 /** Awnings are cloth: slope, hem, ends and lining. What reaches one tears it off. */
 const cloth = (material: number) => material === 6 || material === 7 || material === 8 || material === 22
 
@@ -89,14 +90,17 @@ function left(land: NeighborhoodLand, p: readonly number[], front: Wall): Piece[
     return Boolean(land.world_trim_edited!(Math.floor(at(0) - wide(0)), Math.floor(front.ground + 32), Math.floor(at(2) - wide(2)),
       Math.floor(at(0) + wide(0)), Math.floor(front.ground + 36), Math.floor(at(2) + wide(2))))
   }
-  /** Whether a cell of the wall right behind a point was taken out. */
+  /** Whether the wall right behind a point was taken out, and not only its pane. */
   const emptied = (x: number, y: number, z: number) => {
     const out = (x - front.x) * front.nx + (z - front.z) * front.nz
-    for (let deep = 1; deep <= BEHIND; deep++) {
+    let cut = false
+    for (let deep = 1; deep <= BEHIND && (deep <= WALL || !cut); deep++) {
       const a = Math.floor(x - front.nx * (out + deep)), b = Math.floor(y), c = Math.floor(z - front.nz * (out + deep))
-      if (!land.world_kind(a, b, c) && land.world_trim_edited!(a, b, c, a, b, c)) return true
+      const air = !land.world_kind(a, b, c)
+      if (!air && deep <= WALL) return false
+      cut ||= air && Boolean(land.world_trim_edited!(a, b, c, a, b, c))
     }
-    return false
+    return cut
   }
   if (!hit(0, 1, 0, 1)) return undefined
   const tiles = (side: number) => Math.min(TILES_MOST, Math.max(1, Math.round(2 * side / TILE)))

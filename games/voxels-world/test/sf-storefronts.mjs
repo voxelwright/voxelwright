@@ -366,7 +366,7 @@ if (styleC) {
   assert.deepEqual(nearby([room]), open, 'a chip in a walk-in window removed the canopy')
   const hole = [px, px + 2, g + 33, g + 37, pz, pz + 2, 0]
   writeCoreEdits(core, boxes(new Int32Array(hole), [px, g + 33, pz, px + 2, g + 37, pz + 2]).words)
-  onlyThere(nearby([room]), [px + 1, g + 35, pz + 1], 'a walk-in fascia covers a cut in its backing')
+  onlyThere(nearby([room]), [px + 1, g + 35, pz + 1], 'a walk-in fascia is as it was over a cut in its backing', true)
   core.world_forget()
   // Two remote cuts share a bounding box that spans the whole deli.
   const cx = Math.floor(run[0]), cz = Math.floor(run[2])

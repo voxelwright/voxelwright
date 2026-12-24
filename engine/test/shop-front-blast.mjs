@@ -59,6 +59,10 @@ const whole = (found, material) => found.some(([m, burst]) => m === material && 
     const n = (d) => { let k = 0; for (let i = 0; i < d.length; i += 20) k += -d[i + 3] === m && !isPiece(d, i); return k }
     assert.equal(n(after.data), n(before.data), `panel ${m}, which nothing reached, is whole`)
   }
+  // Only the pane is out, a cell of glass with the wall behind it: no hole down to the bare house, but a broken window.
+  const paned = shopJoinery({ ...make([[4990, 100, 5000, 5000, 118, 5001]], true) }, f.x, f.z - 60, signs(), [], undefined, false, new StreetFronts())
+  const pane = drawnAt(paned.data, paned.originX, paned.originZ, f, side, 10).filter(([m]) => m === 1)
+  assert.ok(pane.length && pane.every(([, burst]) => burst), 'with its glass out the room is still drawn, burst')
   // The wall stands, and what hung on it is burst.
   const singed = draw([hole], false)
   assert.ok(singed.at(side, 10).some(([m, burst]) => m === 1 && burst) && !whole(singed.at(side, 10), 1), 'before a wall that stands the window is burst')
