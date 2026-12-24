@@ -24,6 +24,20 @@ pub(super) struct Rotorcraft {
 }
 
 impl Bodies {
+    /// RPM, blade angle (radians), damage, clearance (cells) and the landing controller's grounded flag.
+    pub(crate) fn rotorcraft_telemetry(&mut self, id: u32) -> Option<[f32; 5]> {
+        let b = self.list.iter().find(|b| b.id == id)?;
+        let Archetype::Flyer(fl) = &b.live.as_ref()?.archetype else { return None };
+        let rotor = fl.rotorcraft.as_ref()?;
+        // Measure from the skid plane below the mass centre. A missing surface is
+        // distinct from zero height, and proximity alone never counts as a landing.
+        let sole = carve::local_to_world(b, [b.com[0], 0.0, b.com[2]]);
+        let [x, y, z] = self.origin.cell(sole);
+        let top = self.ground.under(x, y, z, 1024);
+        let clearance = if top == i32::MIN { -1.0 } else { (sole[1] - top as f32).max(0.0) };
+        Some([rotor.rpm, rotor.phase, rotor.damaged() as u8 as f32, clearance, !fl.aloft as u8 as f32])
+    }
+
     /// Opt a footless lift aircraft into rotor flight after fitting its motor.
     pub fn enable_rotorcraft(&mut self, id: u32) -> bool {
         let o = self.origin;

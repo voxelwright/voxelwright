@@ -547,7 +547,6 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
 #realm-sky .limits > label.wide { grid-column: 1 / -1; }
 #realm-sky .res-presets { grid-auto-flow: column; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 #realm-sky .upscale-modes { grid-auto-flow: column; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-#realm-sky .engine-sound { grid-auto-flow: column; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #realm-sky .vision-bank { grid-auto-flow: column; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
 /* ── Graphics & Screen section spacing (keeps >= 10px between groups for graphics-preset-ui.mjs) ── */

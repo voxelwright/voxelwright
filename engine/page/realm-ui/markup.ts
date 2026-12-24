@@ -13,7 +13,7 @@ import { EXPERIMENTAL_ATTR, EXPERIMENTAL_ENTRY, loadShowSpeedo, loadSpeedUnit, m
 import type { AudioPrefs } from "../sound/audio-prefs.ts"
 import {
   TABS, VISION_OPTIONS, clock, realmCaptureActions, realmGraphicsMarkup, realmLookOptions, realmPostFx,
-  ENGINE_SOUND_NAMES, ENGINE_SOUND_TITLES, MANUAL_PRESETS, MODE_NAMES, MODE_TITLES, NAMES,
+  MANUAL_PRESETS, MODE_NAMES, MODE_TITLES, NAMES,
   UPSCALE_NAMES, UPSCALE_TITLES, WINDOW_FX_NAMES, WINDOW_FX_TITLES, type RealmPage,
 } from "./options.ts"
 
@@ -351,13 +351,6 @@ export function mountRealm(page: RealmPage, initial: InitialSettings) {
                   </div>
                 </div>
               </div>
-
-              ${page.engineSound ? `<div class="esc-field esc-half engine-snd">
-                <header class="sub"><h3>Engine sound</h3></header>
-                <div class="vx-toggle-group engine-sound" role="radiogroup" aria-label="Engine sound">
-                  ${page.engineSound.modes.map((m) => `<label title="${ENGINE_SOUND_TITLES[m]}"><input type="radio" name="realm-engine-sound" value="${m}">${ENGINE_SOUND_NAMES[m]}</label>`).join('')}
-                </div>
-              </div>` : ''}
 
               ${page.radio || page.ai || page.servers || page.invite || page.say || page.report || page.blog || page.install ? `<div class="esc-field">
                 <div class="esc-field-hdr"><h2>Connections &amp; tools</h2></div>

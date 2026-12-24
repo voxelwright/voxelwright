@@ -107,6 +107,35 @@ pub extern "C" fn living_drive(id: u32, go: f32, turn: f32, rise: f32, roll: i32
     INSTANCE.with_borrow_mut(|i| moving(i).drive(id, go, turn, rise, roll != 0, jump != 0) as u32)
 }
 
+/// Opt in after fitting a lift motor. Returns 0 for a missing body or incompatible motor.
+#[unsafe(no_mangle)]
+pub extern "C" fn enable_rotorcraft(id: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).enable_rotorcraft(id) as u32)
+}
+
+/// Replace the four held axes together. Only an enabled rotorcraft accepts them.
+#[unsafe(no_mangle)]
+pub extern "C" fn drive_rotorcraft(id: u32, collective: f32, forward: f32, lateral: f32, yaw: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).drive_rotorcraft(id, collective, forward, lateral, yaw) as u32)
+}
+
+thread_local! {
+    static ROTORCRAFT_OUT: RefCell<[f32; 5]> = const { RefCell::new([0.0; 5]) };
+}
+
+/// Five floats valid until the next read: RPM, radians, damaged, clearance in cells (-1 if unknown),
+/// grounded. Returns null for missing bodies and ordinary flyers.
+#[unsafe(no_mangle)]
+pub extern "C" fn rotorcraft_telemetry(id: u32) -> *const f32 {
+    let Some(state) = INSTANCE.with_borrow_mut(|i| moving(i).rotorcraft_telemetry(id)) else {
+        return std::ptr::null();
+    };
+    ROTORCRAFT_OUT.with_borrow_mut(|out| {
+        *out = state;
+        out.as_ptr()
+    })
+}
+
 /// Extra driving state for a living vehicle (#28): nitrous boost (`> 0.5`), rain wetness (`0..1`), and optional
 /// explicit surface grip override (`<= 0` uses `city::top`). Keeps `living_drive`'s ABI unchanged. Returns 1 if found.
 #[unsafe(no_mangle)]

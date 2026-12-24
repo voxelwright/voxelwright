@@ -20,7 +20,7 @@ const isPlanter = (p) => p.born.size.join() === brick.born.size.join()
 const ofBrick = ({ born: { faces } }) => faces.some((f, i) => i & 1 && (f >>> 16 & 255) === 8)
 
 async function street({ slope = 0, ahead = Infinity, by = florist } = {}) {
-  const live = new Set(), cars = [], struck = [], broke = [], wall = shop.z * 10 - 1, middle = shop.x * 10
+  const live = new Set(), made = [], cars = [], struck = [], broke = [], wall = shop.z * 10 - 1, middle = shop.x * 10
   let time = 10, built = false
   const seen = (x) => SEEN + (x - middle) * slope, top = (x) => Math.floor(seen(x)) - 2
   const scene = await createNeighborhood({
@@ -29,7 +29,7 @@ async function street({ slope = 0, ahead = Infinity, by = florist } = {}) {
       ground_at: top, surface4_at: (x) => Math.round(seen(x) * 4), top_at: (x, z) => z > KERB ? 0x606 : 0x607,
       world_kind: (x, y, z) => y <= top(x) ? z > KERB ? 6 : 7 : z < wall || (built && x >= built + ahead) ? 9 : 0,
     },
-    pieces: { add(born) { const piece = { born, pos: [0, 0, 0], rot: [0, 0, 0, 1], destroy() { assert.ok(live.delete(piece), 'a piece is destroyed once') } }; live.add(piece); return piece } },
+    pieces: { add(born) { made.push(born.cells); const piece = { born, pos: [0, 0, 0], rot: [0, 0, 0, 1], destroy() { assert.ok(live.delete(piece), 'a piece is destroyed once') } }; live.add(piece); return piece } },
     cars: () => cars, propBroke: (at, speed, kind) => broke.push({ speed, kind }),
     carStruck: (id, change) => { struck.push(change); cars[0].along = cars[0].ground = Math.max(0, cars[0].along + change[0]) },
     loadPayload: async () => ({ shops: [by], plazas: [] }),
@@ -47,6 +47,8 @@ async function street({ slope = 0, ahead = Infinity, by = florist } = {}) {
     /** The car's speed 0.4 s after the blow; then it pushes the thing along, if it still has it before it. */
     after: NaN,
     scene, live, cars, struck, broke, planters, at, seen, frame, view,
+    /** The cells of each piece built so far (the list may be emptied). */
+    made,
     /** Off its throttle along x at `speed`, its middle `aside` cells from the planter's, to `past` cells beyond it. */
     drive(speed, { aside = 0, past = 150, dt = 1 / 60, steps = [1], timed } = {}) {
       const car = { id: 7, pos: [at[0] - 60, 0, at[2] + aside], rot: [0, Math.SQRT1_2, 0, Math.SQRT1_2], size: SIZE, com: COM, mass: 1500, front: [1, 0, 0], along: speed, ground: speed }
@@ -198,8 +200,10 @@ pass('on a street as steep as Clay St')
   }
   {
     const s = await street({ by: shop }), whole = s.planters()[0].born.cells, eye = s.view.eye
-    let slowest = 0
-    s.drive(134, { timed: (ms) => { slowest = Math.max(slowest, ms) } })
+    // What a frame costs here is the wall built anew, 5,000 cells and more each time. The count is the same on every machine, the time is not.
+    let slowest = 0, most = 0, frames = 0
+    s.made.length = 0
+    s.drive(134, { timed: (ms) => { slowest = Math.max(slowest, ms); most = Math.max(most, s.made.length); if (s.made.length) frames++; s.made.length = 0 } })
     const left = s.planters()[0].born.cells
     s.cars.length = 0
     const away = async (cells) => {
@@ -210,8 +214,10 @@ pass('on a street as steep as Clay St')
     }
     assert.equal(await away(1500), left, 'built anew while anybody is near, it is as the car left it')
     assert.equal(await away(3000), whole, 'and whole again after a long way off')
-    console.log(`       the slowest frame of a car going through brick: ${slowest.toFixed(1)} ms`)
-    assert.ok(slowest < 8, `${slowest.toFixed(1)} ms`)
+    console.log(`       the slowest frame of a car going through brick: ${slowest.toFixed(1)} ms; it is built anew in ${frames} frames, ${most} times in one at the most`)
+    assert.ok(frames > 0 && frames < 12 && most <= 2, `built anew in ${frames} frames, ${most} times in one`)
+    // (A shared runner took 10.4 ms for what takes 3 here.)
+    if (!process.env.CI) assert.ok(slowest < 8, `${slowest.toFixed(1)} ms`)
     s.scene.reset()
     assert.equal(s.live.size, 0, 'a reset leaves nothing drawn')
   }

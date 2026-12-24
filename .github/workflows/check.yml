@@ -353,7 +353,7 @@ jobs:
       - run: npm --prefix engine ci --ignore-scripts
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
       - run: node engine/core/build.mjs --fast
-      - run: npm --prefix engine run check -- --only crowd-wiring,ped-stuck-sunk,ped-yield-car,combat-bone-panic,neighborhood,specialist-npcs,street-goods,prop-breakage,street-furniture,stunts-delivery-regressions,traffic-ai,traffic-impact,traffic-drivers,drawn-cars,traffic-dead-end,traffic-turning,traffic-ahead,traffic-crossing,traffic-junctions,street-macro,street-soa,street-road-ask,street-car-detail,cable-overlap
+      - run: npm --prefix engine run check -- --only crowd-wiring,ped-stuck-sunk,ped-yield-car,combat-bone-panic,neighborhood,specialist-npcs,street-goods,prop-breakage,planter-breakage,street-furniture,stunts-delivery-regressions,traffic-ai,traffic-impact,traffic-drivers,drawn-cars,traffic-dead-end,traffic-turning,traffic-ahead,traffic-crossing,traffic-junctions,street-macro,street-soa,street-road-ask,street-car-detail,cable-overlap
 
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:

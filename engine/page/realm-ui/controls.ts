@@ -39,7 +39,7 @@ export function realmControls(page: RealmPage) {
 
   const aim = bindAim(dom, page, aimPrefs)
   const bindings = bindKeybindings(dom, rail)
-  const { syncKitSound, syncEngineSound } = bindAudio(dom, page, audio, plainOnly, () => comfort.uiAccess.clickSfx)
+  const { syncKitSound } = bindAudio(dom, audio, plainOnly, () => comfort.uiAccess.clickSfx)
   bindComfort(dom, html, comfort, syncKitSound)
   // ── Offline play (SYSTEM tab, #1623): keep the Place on this device ──
   if (page.offline) bindOffline(root, page.offline)
@@ -62,7 +62,6 @@ export function realmControls(page: RealmPage) {
     world.syncSky()
     graphics.syncPreset()
     world.syncWindowFx()
-    syncEngineSound()
     graphics.syncScreen()
   }
 

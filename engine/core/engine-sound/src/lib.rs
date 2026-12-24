@@ -123,6 +123,17 @@ mod tests {
     fn rms(x: &[f32]) -> f64 {
         (x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
     }
+    /// As `rms`, of what is above 100 Hz: an idle thumps at 15 to 60 Hz, which few speakers play and nobody calls loud.
+    fn heard_rms(x: &[f32]) -> f64 {
+        let (mut a, mut b, mut sum) = (0.0, 0.0, 0.0);
+        for v in x {
+            a += 0.013 * (f64::from(*v) - a);
+            let y = f64::from(*v) - a;
+            b += 0.013 * (y - b);
+            sum += (y - b).powi(2);
+        }
+        (sum / x.len() as f64).sqrt()
+    }
 
     #[test]
     fn gains() {
@@ -171,7 +182,9 @@ mod tests {
             println!("{}: at worst {:.1}% of redline from the game's revs", s.id, worst * 100.0);
             assert!(worst < 0.05, "{}: {worst}", s.id);
             let at = |t: f64| (t * RATE) as usize;
-            assert!(rms(&heard[at(4.0)..at(5.0)]) > 1.5 * rms(&heard[at(1.0)..at(2.0)]), "{}: full throttle is louder than idle", s.id);
+            let louder = heard_rms(&heard[at(4.0)..at(5.0)]) / heard_rms(&heard[at(1.0)..at(2.0)]);
+            println!("{}: full throttle is {louder:.1} times its idle", s.id);
+            assert!(louder > 3.0, "{}: full throttle is only {louder:.1} times its idle", s.id);
             let blows = with(0, |p| p.engine.bov_count);
             assert!((blows > 0) == s.blow_off, "{}: the blow-off valve opened {blows} times", s.id);
         }
