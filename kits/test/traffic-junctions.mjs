@@ -212,7 +212,8 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
 console.log('1b. A knot in the crossing comes undone')
 // Cars from three sides meet in the middle, as they did on the way to the garage. It stood for five minutes before whoever
 // backs up got clear of the other's way.
-await corner(13, async ({ step, cars }) => {
+// (The seed is one of few with which it still forms: the first cars wait for the map since #2504, and come in another order.)
+await corner(9, async ({ step, cars }) => {
   const still = new Map(), was = new Map(), back = new Map(), came = new Set()
   let longest = 0, touch = Infinity
   for (let tick = 0; tick < 7200; tick++) {

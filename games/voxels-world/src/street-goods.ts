@@ -9,6 +9,7 @@ import type { PropAsset, PropSolid } from '../../../engine/page/neighborhood-pro
 import { RUN, RUN_FLOATS } from '../../../engine/page/shop-joinery.ts'
 import { hash01, hashStr } from '../../../engine/page/sign-slots.ts'
 import { footprintsMeet, type Footprint } from '../../../engine/page/storefront-layout.ts'
+import { wholePart, type PropPart } from './prop-breakage.ts'
 
 /** A shopfront as the core lists it: the middle of its wall at the ground, how wide, and which way it looks. */
 export interface ShopFront {
@@ -32,7 +33,7 @@ export interface Goods {
   readonly group: number
 }
 
-const WOOD = 10, PLASTER = 9
+const WOOD = 10, PLASTER = 9, ROOFING = 14
 const k = (material: number, colour: number) => material | colour << 8
 const hue = (h: number, tone: number) => 16 + h * 10 + tone
 const SLAT = k(WOOD, hue(3, 4)), POST = k(WOOD, hue(2, 5)), DARK = k(WOOD, hue(2, 7))
@@ -48,38 +49,101 @@ function asset(w: number, h: number, d: number, per: number, paint: Paint): Prop
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) if ((cells[x + w * (z + d * y)] = paint(x, y, z))) filled++
   return { born: { id: 0, cells: filled, size: [w, h, d], com: [w / 2, 0, d / 2], low: [0, 0, 0], faces: facesOf(cells, [w, h, d]) }, cell: 1 / per }
 }
-/** Two slatted crates, 50 × 40 × 28 cm, and a third on them heaped with produce. */
-function crates([light, deep]: number[]): PropAsset {
-  const W = 20, D = 16, EACH = 11, H = EACH * 3 + 4
-  return asset(W, H, D, 4, (x, y, z) => {
-    const floor = Math.min(2, Math.floor(y / EACH)), up = y - floor * EACH, edge = x === 0 || x === W - 1 || z === 0 || z === D - 1
-    const post = (x < 2 || x > W - 3) && (z < 2 || z > D - 3)
+/** The size of a crate (50 × 40 × 28 cm) in 2.5 cm cells. */
+const CRATE = [20, 11, 16]
+/** One slatted crate, `up` from its own floor. The top one of a stack is heaped with produce, the others are empty. */
+function crate([light, deep]: number[], top: boolean): Paint {
+  const [W, EACH, D] = CRATE
+  return (x, up, z) => {
+    const edge = x === 0 || x === W - 1 || z === 0 || z === D - 1
     if (up < EACH) {
-      if (post) return POST
-      if (edge) return up % 4 === 3 ? floor === 2 && up > 6 ? light : DARK : SLAT
+      if ((x < 2 || x > W - 3) && (z < 2 || z > D - 3)) return POST
+      if (edge) return up % 4 === 3 ? top && up > 6 ? light : DARK : SLAT
       if (up === 0) return DARK
     }
-    if (floor < 2 || edge) return 0
+    if (!top || edge) return 0
     // Rows of fruit, 5 cm across, heaped to the middle.
     const heap = EACH - 1 + 3.6 * (1 - ((x - 9.5) / 9.5) ** 2) * (1 - ((z - 7.5) / 7.5) ** 2) + ((x >> 1) + (z >> 1) & 1) * 0.8
-    return up < heap ? (x >> 1) * 3 + (z >> 1) * 5 + (y >> 1) & 1 ? light : deep : 0
-  })
+    return up < heap ? (x >> 1) * 3 + (z >> 1) * 5 + ((up + 2 * EACH) >> 1) & 1 ? light : deep : 0
+  }
 }
-/** Cardboard boxes on one another, each [width, height, depth, aside, back] in 2.5 cm, taped along the top and down the ends. */
-function boxes(...stack: [number, number, number, number, number][]): PropAsset {
+/** Two empty crates and a third on them, heaped. */
+function crates(produce: number[]): PropAsset {
+  const [W, EACH, D] = CRATE, empty = crate(produce, false), full = crate(produce, true)
+  const stack = asset(W, EACH * 3 + 4, D, 4, (x, y, z) => y < EACH * 2 ? empty(x, y % EACH, z) : full(x, y - EACH * 2, z))
+  // Struck, the heap over the rim is fruit that rolls off.
+  apart.set(stack, () => {
+    const low = asset(W, EACH, D, 4, empty), high = asset(W, EACH, D, 4, full)
+    const round = produce.map(c => asset(3, 3, 3, 4, (x, y, z) => +(x !== 1) + +(y !== 1) + +(z !== 1) < 3 ? c : 0))
+    return [wholePart(low, 'crate'), wholePart(low, 'crate', undefined, [0, EACH / 4, 0]), wholePart(high, 'crate', 9, [0, EACH / 2, 0]),
+      ...Array.from({ length: 8 }, (_, i) => wholePart(round[i & 1], 'fruit', undefined, [(i >> 1) * 1.1 - 1.65, EACH * 0.75, (i & 1) * 1.4 - 0.7]))]
+  })
+  return stack
+}
+type Box = readonly [width: number, height: number, depth: number, aside: number, back: number]
+const carton = ([bw, bh, bd]: Box, colour: number): Paint => (u, v, t) => {
+  if (Math.abs(t - (bd - 1) / 2) <= 1 && (v === bh - 1 || ((u === 0 || u === bw - 1) && v > bh - 6))) return TAPE
+  if (t === bd - 1 && u > 1 && u < 7 && v > 2 && v < 7) return LABEL
+  return colour
+}
+/** Cardboard boxes on one another, in 2.5 cm, taped along the top and down the ends. */
+function boxes(...stack: Box[]): PropAsset {
   const w = Math.max(...stack.map(b => b[3] + b[0])), d = Math.max(...stack.map(b => b[4] + b[2])), h = stack.reduce((n, b) => n + b[1], 0)
-  return asset(w, h, d, 4, (x, y, z) => {
-    let low = 0
+  const lows = stack.map((_, i) => stack.slice(0, i).reduce((n, b) => n + b[1], 0)), looks = stack.map((b, i) => carton(b, CARD[i % CARD.length]))
+  const whole = asset(w, h, d, 4, (x, y, z) => {
     for (const [i, [bw, bh, bd, bx, bz]] of stack.entries()) {
-      const [u, v, t] = [x - bx, y - low, z - bz]
-      low += bh
-      if (v < 0 || v >= bh || u < 0 || u >= bw || t < 0 || t >= bd) continue
-      if (Math.abs(t - (bd - 1) / 2) <= 1 && (v === bh - 1 || ((u === 0 || u === bw - 1) && v > bh - 6))) return TAPE
-      if (t === bd - 1 && u > 1 && u < 7 && v > 2 && v < 7) return LABEL
-      return CARD[i % CARD.length]
+      const [u, v, t] = [x - bx, y - lows[i], z - bz]
+      if (v >= 0 && v < bh && u >= 0 && u < bw && t >= 0 && t < bd) return looks[i](u, v, t)
     }
     return 0
   })
+  // (A tenth of a kilogram a litre: parcels, not books.)
+  apart.set(whole, () => stack.map((b, i) => wholePart(asset(b[0], b[1], b[2], 4, looks[i]), 'box', b[0] * b[1] * b[2] / 640,
+    [(b[3] + b[0] / 2 - w / 2) / 4, lows[i] / 4, (b[4] + b[2] / 2 - d / 2) / 4])))
+  return whole
+}
+/** How each stack comes apart, and its parts once somebody asked. */
+const apart = new Map<PropAsset, () => PropPart[]>(), partsOf = new Map<PropAsset, readonly PropPart[]>()
+/** What a car makes of goods: a stack its crates or boxes and the fruit, a board itself. */
+export function goodsParts({ asset, kind }: Pick<Goods, 'asset' | 'kind'>): readonly PropPart[] {
+  let parts = partsOf.get(asset)
+  if (!parts) partsOf.set(asset, parts = kind === 'board' ? [wholePart(asset, 'board')] : apart.get(asset)!())
+  return parts
+}
+/** OPEN in chalk pixels, the top row first. (An N of three pixels reads as an M.) */
+const OPEN = [
+  '###.###.###.#..#',
+  '#.#.#.#.#...##.#',
+  '#.#.###.##..#.##',
+  '#.#.#...#...#..#',
+  '###.#...###.#..#',
+]
+const boardsOf = new WeakMap<PropAsset, PropAsset>()
+/** The kit's café board with OPEN chalked where its cup is (its chalk pixels 26 to 35 up, two cells each), for shops that pour none. */
+export function lettered(cafe: PropAsset): PropAsset {
+  const kept = boardsOf.get(cafe)
+  if (kept) return kept
+  const { born, cell } = cafe, [w, , d] = born.size, CHALK = k(PLASTER, 2), SLATE = k(ROOFING, 14), faces: number[] = []
+  for (let i = 0; i < born.faces.length; i += 2) {
+    const at = born.faces[i], f = born.faces[i + 1], x0 = at & 1023, y = (at >> 10) & 1023, z = at >>> 20, up = y >> 1, along = (f >> 8) & 3
+    // (A face is a row of cells along x, or along z for one that looks along x.)
+    if (up < 26 || up > 35) { faces.push(at, f); continue }
+    const inkAt = (x: number, matter: number) => {
+      if (matter !== SLATE && (matter & 255) !== PLASTER) return matter
+      const across = (z * 2 > d ? x : w - 1 - x) >> 1
+      return OPEN[4 - ((up - 26) >> 1)][across - 4] === '#' ? CHALK : SLATE
+    }
+    const n = f & 255, inks = Array.from({ length: n }, (_, j) => inkAt(along === 0 ? x0 : x0 + j, f >>> 16))
+    for (let j = 0; j < n;) {
+      let run = 1
+      while (j + run < n && inks[j + run] === inks[j]) run++
+      faces.push(at + j * (along === 0 ? 1 << 20 : 1), ((inks[j] << 16) | (f & 0xff00) | run) >>> 0)
+      j += run
+    }
+  }
+  const board = { born: { ...born, faces: new Uint32Array(faces) }, cell }
+  boardsOf.set(cafe, board)
+  return board
 }
 let kept: { crates: PropAsset[]; boxes: PropAsset[] } | null = null
 export const goodsKit = () => kept ??= {
@@ -135,6 +199,7 @@ export interface GoodsPlace {
   /** Whether something has this ground already: a door's way, a seat, what another shop set out. */
   readonly taken: (area: Footprint) => boolean
   readonly keepClear?: (xM: number, zM: number) => boolean
+  /** The board of a café or a bakery (room 3); the others get it `lettered`. */
   readonly board: PropAsset
 }
 
@@ -212,7 +277,7 @@ export function setOut(f: ShopFront, room: number, o: GoodsPlace): Goods[] {
       // Out from the wall, where it is read from either way, as far as the pavement allows.
       const away = Math.min(7.5, kerb - LANE - 3.6)
       if (away < 3.8) continue
-      for (const u of along(3)) if (put('board', o.board, u, away, 0.18, group)) break
+      for (const u of along(3)) if (put('board', room === 3 ? o.board : lettered(o.board), u, away, 0.18, group)) break
     } else {
       // Left at the kerb where people still pass between them and the shop's goods, else against the wall.
       const inner = mine.length ? 7.5 : 1, turn = (hash01(seed, 76) - 0.5) * 0.3

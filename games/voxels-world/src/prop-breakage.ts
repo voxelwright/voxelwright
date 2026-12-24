@@ -1,5 +1,5 @@
 // What stands on the pavement and a car drives into (#2504): a café table comes apart into its table, chairs, parasol and
-// cups, a delivery into its boxes, a stack of crates into crates and fruit, and a board or a planter goes over whole. Each
+// cups, a delivery into its boxes, a stack of crates into crates and fruit, and a board or a stand of produce goes over whole. Each
 // part is a small rigid body that the car's box throws, the pavement stops and the walls hold back.
 //
 // Who owns what. The solver owns the cars: this reads where they are and gives back the speed a blow cost one (`struck`),
@@ -38,8 +38,8 @@ export interface PropBreakageOptions {
   readonly cars: () => readonly PropCar[]
   /** The speed a car lost to what it struck (cells a second), at most `MOST_LOST` a frame. */
   readonly struck?: (car: number, change: V3) => void
-  /** A set was hit: where, and how fast the car came (cells a second). */
-  readonly broke?: (at: V3, speed: number) => void
+  /** Something that stood was hit: where, how fast the car came (cells a second), and what of it is first. */
+  readonly broke?: (at: V3, speed: number, kind: PartKind) => void
   /** Something solid lies here for whoever walks (null: no longer). `key.pos` is the middle of its underside. */
   readonly lies: (key: { readonly pos: V3 }, solid: PropSolid | null) => void
   /** How many pieces may lie about at once. */
@@ -75,7 +75,7 @@ const TALL = 21
 
 interface Box { readonly at: V3; readonly half: V3; /** How much its two ends lean back, as a car's do. */ readonly lift?: number }
 /** `stand`: a shop's display, all of one piece. */
-export type PartKind = 'table' | 'chair' | 'parasol' | 'cup' | 'crate' | 'fruit' | 'box' | 'board' | 'stand' | 'planter'
+export type PartKind = 'table' | 'chair' | 'parasol' | 'cup' | 'crate' | 'fruit' | 'box' | 'board' | 'stand'
 interface Spec {
   readonly mass: number
   /** How much the air holds it back (a second). */
@@ -92,7 +92,7 @@ const UP: V3 = [0, 1, 0]
 const SPEC: Record<PartKind, Spec> = {
   table: { mass: 16 }, chair: { mass: 5 }, parasol: { mass: 8, drag: 0.5, open: true }, cup: { mass: 0.3, open: true, small: true },
   crate: { mass: 2 }, fruit: { mass: 0.25, open: true, small: true }, box: { mass: 6 }, board: { mass: 9 },
-  stand: { mass: 60, rise: 25, spin: 6 }, planter: { mass: 220, rise: 10, spin: 2.5 },
+  stand: { mass: 60, rise: 25, spin: 6 },
 }
 
 export interface PropPart {
@@ -211,8 +211,8 @@ function partOf(kind: PartKind, mass: number, seat: number | undefined, cells: M
   const outer = new Map<string, { p: V3; far: number }>()
   const spread: V3 = [0, 0, 0]
   let reach = 0
-  // (A cup is smaller than such a block: every cell of it counts.)
-  const gap = Math.max(w, h, d) * cell < POINT_GAP * 2 ? cell : POINT_GAP
+  // (What is smaller than two blocks has smaller ones: of a cup every cell counts.)
+  const long = Math.max(w, h, d) * cell, gap = long < POINT_GAP * 2 ? Math.max(cell, long / 3) : POINT_GAP
   for (const p of own) {
     const far = Math.hypot(...p), block = p.map(v => Math.round(v / gap)).join()
     if (far > (outer.get(block)?.far ?? -1)) outer.set(block, { p, far })
@@ -280,7 +280,7 @@ interface Loose {
   onAt: number
   asleep: boolean
   still: number
-  /** Seconds since a car last threw it that it has been on the move. */
+  /** Seconds since a car that drives last touched it that it has been on the move. */
   awake: number
   /** What `lies` was told of it. */
   readonly key: { readonly pos: V3 }
@@ -372,7 +372,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
       tellLies(b)
     }
     while (loose.length > most) drop(0)
-    o.broke?.([s.at[0], s.at[1] + 7, s.at[2]], speed)
+    o.broke?.([s.at[0], s.at[1] + s.parts.reduce((n, p) => n + p.at[1], 0) / s.parts.length, s.at[2]], speed, s.parts[0].kind)
   }
 
   /**
@@ -538,7 +538,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
         const n: V3 = [...touch.n], j = meet(b, rx, ry, rz, n, 0.3, 0.2, null, 0, 0, 0)
         for (let a = 0; a < 3; a++) car.lost[a] -= n[a] * j / car.mass
         if (touch.depth > deepest) { deepest = touch.depth; room = car.speed < SLOWEST ? 0 : Math.hypot(...other) * h * 1.5; for (let a = 0; a < 3; a++) out[a] = n[a] }
-        if (car.speed >= SLOWEST) b.still = 0
+        if (car.speed >= SLOWEST) b.still = b.awake = b.onAt = 0
         else { held = true; b.on = car.id; b.onAt = b.awake }
       }
       if (round) continue
@@ -574,7 +574,15 @@ export function createPropBreakage(o: PropBreakageOptions) {
     // Out of what it is in, once for its deepest touch and no faster than what pushes it goes: lifted by every touch, or
     // all at once, it gains height from nothing, and what lay on a stopped car was juggled there for seconds.
     const clears = room ? Math.min(deepest * 0.6, room + EASE * h) : Math.min(Math.max(0, deepest - SLOP) * 0.2, EASE * h), leans = Math.min(Math.max(0, leaning - SLOP) * 0.2, EASE * h)
-    for (let a = 0; a < 3; a++) b.pos[a] += b.vel[a] * h + out[a] * clears + apart[a] * leans
+    for (let a = 0; a < 3; a++) {
+      const by = b.vel[a] * h + out[a] * clears + apart[a] * leans
+      // (Squeezed between a car and a shop front, it is not let into the front either.)
+      if (a !== 1 && Math.abs(by) > 1e-4) {
+        for (let i = 0; i < 3; i++) p[i] = b.pos[i] + (i === a ? by + Math.sign(by) * Math.min(b.part.reach * 0.7, 3) : 0)
+        if (o.wall(Math.floor(p[0]), Math.floor(b.pos[1] + 0.5), Math.floor(p[2]))) continue
+      }
+      b.pos[a] += by
+    }
     b.pos[1] += Math.min(sunk * 0.6, EASE * 4 * h)
     const [x, y, z, w] = b.rot, [sx, sy, sz] = b.spin, k = h / 2
     b.rot[0] = x + k * (sx * w + sy * z - sz * y)
@@ -661,7 +669,7 @@ export function createPropBreakage(o: PropBreakageOptions) {
       }
     },
     /** Every loose part, for checks. */
-    loose: () => loose.map(b => ({ kind: b.part.kind, at: [...b.pos] as V3, rot: [...b.rot] as Quat, speed: Math.hypot(...b.vel), asleep: b.asleep })),
+    loose: () => loose.map(b => ({ kind: b.part.kind, part: b.part, at: [...b.pos] as V3, rot: [...b.rot] as Quat, speed: Math.hypot(...b.vel), asleep: b.asleep })),
     reset() {
       while (loose.length) drop(loose.length - 1)
       standing.clear()

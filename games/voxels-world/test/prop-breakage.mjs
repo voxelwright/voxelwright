@@ -6,19 +6,10 @@ import assert from 'node:assert/strict'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { createNeighborhood } from '../src/neighborhood.ts'
 import { patioParts, patioStands } from '../src/prop-breakage.ts'
+import { lettered } from '../src/street-goods.ts'
+import { COM, device, hanging, packed, SIZE, UNEVEN } from './lib/struck.mjs'
 
 const kit = neighborhoodPropKit()
-const device = (() => {
-  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
-  globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 }
-  globalThis.GPUBufferUsage = { UNIFORM: 64, VERTEX: 32, COPY_DST: 8 }
-  return {
-    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
-    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createRenderPipelineAsync: async () => ({}),
-    createSampler: () => ({}), createTexture: () => ({ createView: () => ({}) }), createBuffer: () => ({}),
-    createCommandEncoder: () => ({ beginRenderPass: () => ({ end() {} }), finish: () => ({}) }), queue: { submit() {} },
-  }
-})()
 let passed = 0
 const pass = (what) => { passed++; console.log(`  ok   ${what}`) }
 
@@ -33,7 +24,7 @@ for (const patio of kit.cafePatios) {
 }
 pass('a set comes apart into a table, two chairs, a parasol and two cups, cell for cell')
 
-const SIZE = [19, 14, 46], COM = [9.5, 5, 23], GROUND = 180
+const GROUND = 180
 /** A café on a wall that faces +z, its street running along x. `slope`: how much the ground rises a cell along x.
  *  (`groundAt` is the ground people see, a cell over the top solid one.) */
 const cafe = { n: 'Bistro', c: 'coffee', x: 52321.2, z: 66419.2, nx: 0, nz: 1, w: 10, sw: 6, h: 8, p: 'patio', s: 0, bl: 0 }
@@ -54,10 +45,11 @@ async function street({ slope = 0, wall = false, ahead = Infinity, mass = 1500 }
   await Promise.resolve()
   for (let i = 0; i < 20 && !scene.built; i++) { time += 1 / 60; scene.frame(view) }
   const tables = () => [...live].filter(p => kit.cafePatios.some(a => patioStands(a).middle.born === p.born))
+  const boards = () => [...live].filter(p => p.born === kit.aframe.born || p.born === lettered(kit.aframe).born)
   const [table] = tables()
   assert.ok(table, 'the café sets out a table')
   Object.assign(s, {
-    scene, live, cars, struck, broke, tables, shocks, view, at: [...table.pos], groundAt,
+    scene, live, cars, struck, broke, tables, boards, shocks, view, at: [...table.pos], groundAt,
     frame(dt = 1 / 60, move) { time += dt; move?.(dt); scene.frame(view); return scene.looseProps() },
     /** Drives along x at `speed`, `aside` cells off the table's middle, from 60 cells before it to `past` cells beyond. */
     drive(speed, { aside = 0, past = 120, dt = 1 / 60 } = {}) {
@@ -75,53 +67,21 @@ async function street({ slope = 0, wall = false, ahead = Infinity, mass = 1500 }
   return s
 }
 const scratch = [0, 0, 0]
-const POINTS = Object.fromEntries(patioParts(kit.cafePatios[0]).map(p => [p.kind, p]))
-/** The parts at rest that nothing holds up: neither on the ground, nor on one that is, however many between. */
-function hanging(parts, groundAt = () => GROUND, car = null) {
-  const at = parts.map(({ kind, at, rot: [x, y, z, w] }) => POINTS[kind].points.map(([a, b, c]) => {
-    const tx = 2 * (y * c - z * b), ty = 2 * (z * a - x * c), tz = 2 * (x * b - y * a)
-    return [at[0] + a + w * tx + y * tz - z * ty, at[1] + b + w * ty + z * tx - x * tz, at[2] + c + w * tz + x * ty - y * tx]
-  }))
-  const held = new Set(parts.keys().filter(i => at[i].some(p => p[1] < groundAt(p[0]) + 1.5
-    || (car && Math.abs(p[0] - car.pos[0]) < SIZE[2] / 2 + 2 && Math.abs(p[2] - car.pos[2]) < SIZE[0] / 2 + 2 && p[1] < car.pos[1] - COM[1] + SIZE[1] + 2))))
-  for (let more = true; more;) {
-    more = false
-    for (const i of parts.keys()) if (!held.has(i) && [...held].some(j => at[i].some(p => at[j].some(q => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 4)))) { held.add(i); more = true }
-  }
-  return parts.filter((p, i) => p.asleep && !held.has(i))
-}
-/** How much of a table, chair or parasol is in another (0 to 1): the share of its touching points over 15 cm deep in one. The worst of them. */
-function packed(parts) {
-  const big = parts.filter(p => p.kind !== 'cup')
-  return Math.max(0, ...big.map(p => {
-    const [x, y, z, w] = p.rot, { points } = POINTS[p.kind]
-    return points.filter(([a, b, c]) => {
-      const tx = 2 * (y * c - z * b), ty = 2 * (z * a - x * c), tz = 2 * (x * b - y * a)
-      const at = [p.at[0] + a + w * tx + y * tz - z * ty, p.at[1] + b + w * ty + z * tx - x * tz, p.at[2] + c + w * tz + x * ty - y * tx]
-      return big.some(q => {
-        if (q === p) return false
-        const [i, j, k, r] = q.rot, [e, f, g] = at.map((v, n) => v - q.at[n]), ux = 2 * (k * f - j * g), uy = 2 * (i * g - k * e), uz = 2 * (j * e - i * f)
-        const own = [e + r * ux + k * uy - j * uz, f + r * uy + i * uz - k * ux, g + r * uz + j * ux - i * uy]
-        return POINTS[q.kind].boxes.some(box => box.half.every((half, n) => half - Math.abs(own[n] - box.at[n]) > 1.5))
-      })
-    }).length / points.length
-  }))
-}
 const blocked = (s, x, z) => s.scene.pushOutFoot(x, s.at[1] + 1, z, 3, scratch) !== null
 
 for (const kmh of [15, 50, 110]) for (const dt of [1 / 144, 1 / 60, 1 / 30]) {
   const s = await street(), speed = kmh / 0.36, whole = s.live.size, table = s.tables()[0]
   assert.ok(blocked(s, s.at[0], s.at[2]))
   assert.equal(s.scene.spots(cafe.x, cafe.z, 15).filter(p => p.kind === 'patio').length, 2 * s.tables().length)
-  // (A table with what is on it, and two chairs.)
-  const tables = s.tables().length, seen = s.drive(speed, { dt })
+  // (A table with what is on it, and two chairs. The café's board may stand in the way too.)
+  const tables = s.tables().length, boards = s.boards().length, seen = s.drive(speed, { dt })
   assert.ok(!s.live.has(table), `${kmh} km/h at ${Math.round(1 / dt)} fps: the whole set is still drawn after the car drove through it`)
   assert.ok(s.broke[0] > speed * 0.9 && s.broke[0] < speed * 1.1)
   s.rest(3)
   s.cars.length = 0 // It drives off, and what lay on it falls.
   const parts = s.rest()
-  assert.equal(s.live.size, whole - 3 * (tables - s.tables().length) + parts.length, 'only the parts are drawn in its place')
-  assert.deepEqual(hanging(parts), [], 'nothing hangs in the air')
+  assert.equal(s.live.size, whole - 3 * (tables - s.tables().length) - (boards - s.boards().length) + parts.length, 'only the parts are drawn in its place')
+  assert.deepEqual(hanging(parts, () => GROUND), [], 'nothing hangs in the air')
   for (const { kind, at, rot, asleep } of parts) {
     const moved = Math.hypot(at[0] - s.at[0], at[2] - s.at[2])
     assert.ok(asleep, `${kind} comes to rest`)
@@ -236,10 +196,8 @@ pass('driven through at 15, 50 and 110 km/h and at 30, 60 and 144 fps: apart, th
   assert.ok(half < 0.02 && worst < 0.15, `what lies in a heap lies beside or on the rest, not in it (${(half * 100).toFixed(0)}% as a rule, ${(worst * 100).toFixed(0)}% at worst)`)
   pass('what a car pushes together does not end up inside one another')
 }
-/** How far a drawn car goes each frame at a steady speed, as measured in the city: the solver's steps and the frames do not agree. */
 /** How far behind the table a part may end after a crash (cells). */
 const BEHIND = -60
-const UNEVEN = [0.7, 1.3, 0.4, 1.8, 0.5, 1.5, 0.8, 1.2, 0.3, 2.2, 0.6, 0.7]
 {
   // The same blow, whichever of its uneven frames it falls in.
   const fastest = []
@@ -273,7 +231,7 @@ const UNEVEN = [0.7, 1.3, 0.4, 1.8, 0.5, 1.5, 0.8, 1.2, 0.3, 2.2, 0.6, 0.7]
       if (p.kind !== 'cup' && p.speed > 25) moved = t
       if (t > 1.5) top = Math.max(top, p.at[1] - GROUND)
     }
-    floats += hanging(s.scene.looseProps(), undefined, c).length
+    floats += hanging(s.scene.looseProps(), () => GROUND, c).length
     const behind = Math.min(...s.scene.looseProps().map(p => p.at[0] - s.at[0]))
     if (process.argv.includes('--each')) console.log(`       ${speed} ${past} ${aside} back ${back} in ${dt.toFixed(3)}: fast until ${moved.toFixed(1)}, awake ${awake.toFixed(1)}, top ${top.toFixed(0)}, behind ${ahead.toFixed(0)} -> ${behind.toFixed(0)}`)
     moving.push(moved); furthest = Math.min(furthest, behind); asleep = Math.max(asleep, awake)
@@ -299,5 +257,5 @@ const UNEVEN = [0.7, 1.3, 0.4, 1.8, 0.5, 1.5, 0.8, 1.2, 0.3, 2.2, 0.6, 0.7]
   console.log(`       ${n} parts awake: ${ms.toFixed(2)} ms a frame`)
   assert.ok(ms < 4, `${ms.toFixed(2)} ms a frame`)
 }
-console.log(`PASS patio breakage: ${passed} of 11`)
+console.log(`PASS prop breakage: ${passed} of 11`)
 assert.equal(passed, 11)

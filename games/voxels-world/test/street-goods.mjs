@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { neighborhoodPropKit } from '../../../engine/page/neighborhood-props.ts'
 import { roomOf, RUN, RUN_FLOATS } from '../../../engine/page/shop-joinery.ts'
 import { footprintsMeet } from '../../../engine/page/storefront-layout.ts'
-import { doorway, goodsKit, keyOf, setOut, shopFronts, STRAIGHT } from '../src/street-goods.ts'
+import { doorway, goodsKit, keyOf, lettered, setOut, shopFronts, STRAIGHT } from '../src/street-goods.ts'
 
 const board = neighborhoodPropKit().aframe
 let passed = 0
@@ -74,6 +74,37 @@ for (const wide of [21, 35, 46]) for (const slope of [0, 0.16, -0.2]) for (const
 pass('on the pavement, level, clear of doors and of one another, with 1.2 m to walk')
 
 {
+  // A gift shop had a coffee cup on its board: the cup is for cafés and bakeries, the others' board says OPEN.
+  const looks = (asset) => {
+    const seen = new Map(), { faces } = asset.born
+    for (let i = 0; i < faces.length; i += 2) for (let n = 0; n < (faces[i + 1] & 255); n++) {
+      const key = faces[i] + n * ((faces[i + 1] >> 8 & 3) === 0 ? 1 << 20 : 1)
+      seen.set(`${key} ${faces[i + 1] >> 8 & 7}`, faces[i + 1] >>> 16)
+    }
+    return seen
+  }
+  const cup = looks(board), open = looks(lettered(board))
+  assert.deepEqual([...open.keys()].sort(), [...cup.keys()].sort(), 'the same board, side for side')
+  const repainted = [...open].filter(([key, ink]) => cup.get(key) !== ink).map(([key]) => (Number(key.split(' ')[0]) >> 10 & 1023) >> 1)
+  assert.ok(repainted.length > 200 && Math.min(...repainted) >= 26 && Math.max(...repainted) <= 35, 'only where the cup is')
+  // Read from either side: the front as it is seen, and the back.
+  const [w, , d] = board.born.size
+  for (const front of [true, false]) {
+    const rows = [34, 32, 30, 28, 26].map(up => Array.from({ length: 16 }, (_, i) => {
+      const x = front ? 2 * (i + 4) : w - 2 - 2 * (i + 4)
+      for (let z = 0; z < d; z++) if ((z * 2 > d) === front && open.get(`${x + ((up * 2) << 10) + z * (1 << 20)} ${2 | (front ? 4 : 0)}`) === (9 | 2 << 8)) return '#'
+      return '.'
+    }).join(''))
+    assert.deepEqual(rows, ['###.###.###.#..#', '#.#.#.#.#...##.#', '#.#.###.##..#.##', '#.#.#...#...#..#', '###.#...###.#..#'], front ? 'from the front' : 'from behind')
+  }
+  const land = street({ wide: 46 })
+  for (const [room, own] of [[3, board], [0, lettered(board)], [1, lettered(board)], [4, lettered(board)]]) {
+    const boards = fronts(80, 38, land).flatMap(f => setOut(f, room, { land, board, taken: () => false })).filter(g => g.kind === 'board')
+    assert.ok(boards.length > 4 && boards.every(g => g.asset === own), `room ${room} has its own board`)
+  }
+  pass('a cup on the board of a café or a bakery, and OPEN on the others')
+}
+{
   const land = street({ wide: 46 }), [f] = fronts(1, 52, land), free = { land, board, taken: () => false }
   assert.deepEqual(setOut(f, 2, free), setOut(f, 2, free), 'the same every time')
   assert.ok(setOut(f, 2, free).some(g => g.kind === 'crates'))
@@ -105,5 +136,5 @@ pass('on the pavement, level, clear of doors and of one another, with 1.2 m to w
   pass('one front keeps one name wherever it is listed from')
 }
 
-console.log(`PASS street goods: ${passed} of 4`)
-assert.equal(passed, 4)
+console.log(`PASS street goods: ${passed} of 5`)
+assert.equal(passed, 5)
