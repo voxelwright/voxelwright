@@ -8,6 +8,7 @@ import { WALLS_ON } from './wall-surface.ts'
 import { nightGlowAtWgsl, STYLE_C } from './style.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsDiffuse } from './lights.ts'
 import { MAX_PANELS, type StreetPanels } from './shop-joinery.ts'
+import { flagWords, PIECE_BASE, PIECE_STEPS } from './joinery-damage.ts'
 import { SHOP_SHADING } from './shop-shading.ts'
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
@@ -456,6 +457,8 @@ struct Out {
 
 const NEAR = 1.0;
 const FAR = 100000.0;
+const PIECE_BASE = ${PIECE_BASE}u;
+const PIECE_STEPS = ${PIECE_STEPS}.0;
 
 @vertex fn vs(
   @builtin(vertex_index) v: u32,
@@ -474,7 +477,15 @@ const FAR = 100000.0;
   let front = select(0.0, 1.0, dot(n, relCenter) < 0.0);
   // Derive horizontal face handedness from cross(hu, hv) so double-sided blade signs read left-to-right on both sides even if norm differs.
   let uFront = select(0.0, 1.0, dot(cross(huBoth.xyz, hvPad.xyz), relCenter) < 0.0);
-  let p = relCenter + huBoth.xyz * (corner.x * 2.0 - 1.0) + hvPad.xyz * (corner.y * 2.0 - 1.0);
+  // What a blast left of a panel is drawn as pieces of it (joinery-damage.ts): the edges of each are in the two spare floats.
+  let piece = huBoth.w >= 2.0;
+  let across = u32(max(huBoth.w - 2.0, 0.0));
+  let along = (across >> 1u);
+  let upward = u32(max(hvPad.w, 0.0));
+  let low = vec2f(f32(along / PIECE_BASE), f32(upward / PIECE_BASE)) / PIECE_STEPS;
+  let high = vec2f(f32(along % PIECE_BASE), f32(upward % PIECE_BASE)) / PIECE_STEPS;
+  let quadUv = select(corner, mix(low, high, corner), piece);
+  let p = relCenter + huBoth.xyz * (quadUv.x * 2.0 - 1.0) + hvPad.xyz * (quadUv.y * 2.0 - 1.0);
   var out: Out;
   // Keep the sun receiver on the physical plane before applying camera bias.
   ${atmosphere ? 'out.receiver = p * u.fineScale;' : ''}
@@ -497,17 +508,18 @@ const FAR = 100000.0;
   out.curClip = clip;
   out.pos = vec4f(clip.x - u.jitterX * clip.w, clip.y - u.jitterY * clip.w, clip.z, clip.w);
   out.prevClip = u.prevViewProj * vec4f(p + u.eyeDelta, 1.0);
-  out.uv = corner;
+  out.uv = quadUv;
   out.uvRect = uvRect;
   out.front = front;
-  out.both = huBoth.w;
+  // 2: a piece that burst.
+  out.both = select(huBoth.w, 1.0 + f32(across & 1u), piece);
   out.glow = atGlow.w;
   out.norm = select(-n, n, front > 0.5);
   // The lamps are metres off and a face is flat, so its corners say enough: at every pixel they cost the pass 0.3 ms (#2591).
   ${atmosphere ? 'out.lamp = vec3f(0.0);\n  if (nightT2() > 0.0) { out.lamp = localIrradiance(g.eye + out.receiver, out.norm, 0.95); }' : ''}
   out.uFront = uFront;
   // fade = (bornSec, maxDistCells, centerDistCells) for smooth dissolve-in and outer distance fade.
-  out.fade = vec3f(hvPad.w, normPad.w, length(relCenter));
+  out.fade = vec3f(select(hvPad.w, 0.0, piece), normPad.w, length(relCenter));
   return out;
 }
 
@@ -528,7 +540,7 @@ ${STYLE_C ? SHOP_SHADING : ''}
 ${CABINET_SHADING}
 fn signFinish(in: Out, sun: vec3f, sky: vec3f) -> vec3f {
   if (isCabinet(in.glow)) { return cabinetFinish(in, sun, sky); }
-  return ${STYLE_C ? 'shopFinish(in, sun, sky)' : 'vec3f(0.0)'};
+  return ${STYLE_C ? 'burst(in, shopFinish(in, sun, sky), sky + sun * 0.59)' : 'vec3f(0.0)'};
 }
 ${atmosphere ? streetAir() : ''}
 fn evalFs(in: Out) -> vec4f {
@@ -970,9 +982,9 @@ export async function createStorefrontSigns(
       // The atlas upload succeeded and this instance will be drawn.
       // Patch one float rather than uploading the block of panels again.
       const word = panels?.fascias?.get(spec.id)
-      if (panels && word !== undefined && panels.data[word] !== 1) {
-        panels.data[word] = 1
-        device.queue.writeBuffer(instances, word * 4, panels.data, word, 1)
+      if (panels && word !== undefined && panels.data[word] !== 1) for (const at of flagWords(panels.data, word)) {
+        panels.data[at] = 1
+        device.queue.writeBuffer(instances, at * 4, panels.data, at, 1)
       }
       const col = slot % COLS
       const row = Math.floor(slot / COLS)
@@ -1093,7 +1105,7 @@ export async function createStorefrontSigns(
       if (joinery?.data.length) {
         for (const [id, word] of joinery.fascias ?? []) {
           const slot = slotOf.get(id)
-          joinery.data[word] = slot !== undefined && slotPainted[slot] ? 1 : 0
+          for (const at of flagWords(joinery.data, word)) joinery.data[at] = slot !== undefined && slotPainted[slot] ? 1 : 0
         }
         device.queue.writeBuffer(instances, 0, joinery.data)
       }

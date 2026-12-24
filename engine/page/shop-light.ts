@@ -10,8 +10,9 @@
 //
 //   ?shoplight=0      no light from storefront glass; a number up to 4 scales it
 //
-// Strictly erasable TypeScript with type-only imports so engine/test/shop-light.mjs runs it directly in Node.
+// Strictly erasable TypeScript so engine/test/shop-light.mjs runs it directly in Node.
 import type { LocalLightSink } from './lights.ts'
+import { isBurst, samePanel } from './joinery-damage.ts'
 
 /** A single lit storefront or building glass pane (#2648, #2580). Coordinates and width are in world cells (10 cm). */
 export interface LitShopPane {
@@ -184,8 +185,12 @@ export function createShopLight(gain = 1): ShopLight {
       const extraPanes = Array.isArray(panels) ? panels : panes
       if (street && street.data.length >= PANEL && Number.isFinite(street.originX) && Number.isFinite(street.originZ)) {
         const { originX, originZ, data } = street
+        let last = -1
         for (let i = 0; i + PANEL <= data.length; i += PANEL) {
-          if (data[i + 3] !== SHOP_GLASS) continue
+          // Of a front that was hit, the pieces of its room are one room (joinery-damage.ts), and dark where it burst.
+          if (data[i + 3] !== SHOP_GLASS || isBurst(data, i)) continue
+          if (last >= 0 && samePanel(data, last, i)) continue
+          last = i
           const halfW = Math.hypot(data[i + 4], data[i + 6])
           const width = data[i + 16] > 0 ? data[i + 16] : halfW * 2
           const [r, g, b] = shopPaneLight(data[i + 19], data[i + 17])

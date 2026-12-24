@@ -7,6 +7,7 @@
 //   - boxes thrown against a tall building wall or low roof rest at its foot or on top of it, never inside it;
 //   - a box falling at 150 cells/s onto another stops on it, and one falling onto the ground bounces a little;
 //   - a box lying flat on another stays flat and where it is, and both fall asleep;
+//   - what comes down on somebody on foot, or is thrown at them, is pushed off them, and so is what they walk into (#2590);
 //   - time stopped (a step of 0 s) moves nothing;
 //   - after its life a burst is gone and nothing is stepped or drawn.
 //
@@ -118,6 +119,57 @@ try {
       const onStreet = bs.filter((b) => b.pos[0] < 16 && Math.abs(Math.min(...corners(b).map((c) => c[1] - 10))) <= 2.5).length
       out.roof = { n, alive: bs.length, inside, onRoof, onStreet }
       rubble.dispose()
+    }
+
+    // 1d. Somebody on foot (#2590): slabs that come down on them and boxes thrown at them go round them, whoever walks
+    //     into one that lies there pushes it aside, and nobody there is as it always was.
+    {
+      const feet = [0, 10, 0], tall = 17
+      /** How deep a box is in the middle of the body: a line from shin to brow, sampled, against the box. */
+      const inside = (b, at) => {
+        const [x, y, z, w] = b.quat
+        const R = [[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]]
+        for (let h = 2; h <= tall - 2; h += 0.5) {
+          const d = [at[0] - b.pos[0], at[1] + h - b.pos[1], at[2] - b.pos[2]]
+          if ([0, 1, 2].every((k) => Math.abs(d[0] * R[0][k] + d[1] * R[1][k] + d[2] * R[2][k]) < b.half[k])) return true
+        }
+        return false
+      }
+      const slabs = [
+        { pos: [0.4, 60, -0.3], half: [5, 1.5, 4], vel: [0, -60, 0] }, { pos: [2, 90, 1], half: [4, 4, 4], vel: [0, -40, 0] },
+        { pos: [-40, 20, 0.5], half: [2.5, 2, 2.5], vel: [90, 25, 0] }, { pos: [1, 22, 45], half: [2, 2, 2], vel: [0, 20, -110] },
+      ]
+      const through = async (somebody) => {
+        const rubble = await createAvbdRubble(device, 'rgba16float', undefined, () => 10)
+        rubble.spawnBurst([0, 30, 0], 4, slabs.length, 10, [0.5, 0.45, 0.4], { seed: 5 })
+        place(rubble, slabs)
+        rubble.stand?.(somebody)
+        let steps = 0
+        for (let s = 0; s < 150; s++) {
+          await run(rubble, 1, 1 / 60, 10)
+          for (const b of await bodiesOf(rubble, slabs.length)) { if (inside(b, feet)) steps++ }
+        }
+        const last = (await bodiesOf(rubble, slabs.length)).filter((b) => b.alive)
+        const lie = last.map((b) => Math.min(...corners(b).map((c) => c[1])) - 10), far = Math.max(...last.slice(0, 2).map((b) => Math.hypot(b.pos[0], b.pos[2])))
+        return { rubble, steps, far, lie }
+      }
+      const alone = await through(null), met = await through(feet)
+      // Then they walk 30 cells on, into a box that has long been asleep.
+      const asleep = await createAvbdRubble(device, 'rgba16float', undefined, () => 10)
+      asleep.spawnBurst([0, 30, 0], 4, 1, 10, undefined, { seed: 6 })
+      place(asleep, [{ pos: [20, 11.6, 0.5], half: [2, 1.5, 2] }])
+      await run(asleep, 90, 1 / 60, 10)
+      const [lay] = await bodiesOf(asleep, 1)
+      let trod = 0
+      for (let s = 0; s < 90; s++) {
+        const at = [Math.min(30, s * 0.5), 10, 0]
+        asleep.stand?.(at)
+        await run(asleep, 1, 1 / 60, 10)
+        if (inside((await bodiesOf(asleep, 1))[0], at)) trod++
+      }
+      const [moved] = await bodiesOf(asleep, 1)
+      out.person = { alone: alone.steps, met: met.steps, far: met.far, lie: met.lie, slept: lay.sleep, trod, moved: Math.hypot(moved.pos[0] - 20, moved.pos[2] - 0.5) }
+      alone.rubble.dispose(); met.rubble.dispose(); asleep.dispose()
     }
 
     // 1c. Real Wasm core: ground fill speed (< 1 ms per blast across fresh sectors on /city slope with fresh crater),
@@ -244,6 +296,10 @@ try {
     `wall: boxes thrown at a tall building bounce off and rest at its foot, not inside: ${result.wall.alive}/10 alive, ${result.wall.inside} inside, ${result.wall.atFoot} at foot`)
   check(result.roof.alive === result.roof.n && result.roof.inside === 0 && result.roof.onRoof >= 5 && result.roof.onStreet >= 20,
     `roof: boxes thrown at a low building all survive at its foot or on its roof, not inside: ${result.roof.alive}/${result.roof.n} alive, ${result.roof.inside} inside, ${result.roof.onRoof} on roof, ${result.roof.onStreet} on street`)
+  const who = result.person
+  check(who.alone >= 5 && who.met === 0, `of two slabs that come down on somebody and two boxes thrown at them none is ever inside the body (${who.met} box-steps; with nobody there ${who.alone})`)
+  check(who.far < 40 && who.lie.length === 4 && who.lie.every((v) => Math.abs(v) < 4.5), `pushed off, they come down beside them and are not thrown: the two slabs lie within ${who.far.toFixed(0)} cells, their lowest corners above the road by ${who.lie.map((v) => v.toFixed(1)).join(', ')}`)
+  check(who.slept > 0.3 && who.trod === 0 && who.moved > 3, `somebody who walks into a box asleep on the road pushes it aside (${who.moved.toFixed(1)} cells), and never stands in it (${who.trod} steps)`)
   check(result.core.medianMs < 1.0 && result.core.sectorsBuilt === 0,
     `rubble_tile speed: median ${result.core.medianMs.toFixed(2)} ms (max ${result.core.maxMs.toFixed(2)} ms, limit < 1.0 ms), ${result.core.sectorsBuilt} sectors built`)
   check(result.core.craterNear >= 10 && result.core.inCrater >= result.core.craterNear * 0.7 && result.core.hoveringCrater <= 2,

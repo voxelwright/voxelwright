@@ -693,6 +693,7 @@ let checks = [
   ['shop-props', 'node', ['test/shop-props.mjs'], false],
   ['shopfront-ends', 'node', ['test/shopfront-ends.mjs'], false],
   ['shop-front', 'node', ['test/shop-front.mjs'], false],
+  ['shop-front-blast', 'node', ['test/shop-front-blast.mjs'], false],
   ['pickup-banner', 'node', ['test/pickup-banner.mjs'], false],
   ['crowd-wiring', 'node', ['../kits/test/crowd-wiring.mjs'], false],
   ['ped-stuck-sunk', 'node', ['../kits/test/ped-stuck-sunk.mjs'], false],
