@@ -13,8 +13,9 @@
 import { noteBusy } from './stall-blame.ts'
 import { RAW_BAND_UNIFORM_BYTES, rawBandRows, type CompressedSpec, type TextureCompressor } from './tex-compress.ts'
 
-/** Bytes written in one task before waiting for the next frame: about 2-5 ms of copying on a desktop. */
-export const SLICED_UPLOAD_BUDGET_BYTES = 4 * 1024 * 1024
+/** Bytes written in one task before waiting for the next frame. At half this, street cars 60-200 m away stood undrawn
+ *  longer than with one whole upload: a car shows only once all of it is written. */
+export const SLICED_UPLOAD_BUDGET_BYTES = 8 * 1024 * 1024
 
 export interface UploadPaceOptions {
   /** Most bytes written per window, across every upload sharing the pace; one texture row wider than this is still written whole. */
