@@ -855,6 +855,8 @@ export interface StreetOptions {
   place?: StreetPlaceInput | null
   fine?: (x: number, z: number) => boolean
   noParking?: (x: number, z: number) => boolean
+  /** How far (cells) a car parked at the kerb here may reach into the lane beside it, over what is let through everywhere. */
+  kerbLean?: (x: number, z: number) => number
   hour: () => number
   rain: () => number
   lights?: () => number

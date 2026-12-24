@@ -327,7 +327,7 @@ export function street(o: StreetOptions): Street {
         blockedRoads: world.blockedRoads.size,
         parkedInLane: stats.inLanes,
         signStops: stats.signStops,
-        parkedInLaneNow: [...trafficSys.parked.values()].filter((c) => c.lifecycle.kind === 'parked' && world.inLane(c.x, c.z, c.model.wide / 2)).length,
+        parkedInLaneNow: [...trafficSys.parked.values()].filter((c) => c.lifecycle.kind === 'parked' && world.inLane(c.x, c.z, c.model.wide / 2 - (o.kerbLean?.(c.x, c.z) ?? 0))).length,
         vehiclesSeen: v.filter((c) => seen(c.x, c.y + 7, c.z)).length,
         living: trafficSys.living.size,
         heads: world.heads.length,
