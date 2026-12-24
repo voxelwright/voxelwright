@@ -128,7 +128,7 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
     const aheadOf = (c) => (c.x - view.eye[0]) * Math.sign(look[0] || 1)
     const count = () => cars().filter((c) => onStreet(c) && aheadOf(c) > 0 && aheadOf(c) < CAR_DRAWN)
     const behind = new Set(), arrived = count(), known = new Set(cars().map((c) => c.id))
-    const out = { arrived: arrived.length, before: cars().filter((c) => onStreet(c) && Math.abs(c.z - view.eye[2]) < 60 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < AHEAD_CLEAR - 130).length, passedBy: 0, seen: 0, moving: 0, samples: 0, none: 0, popped: 0, joined: 0, closeJoin: 0, wrongWay: 0, deep: 0, most: cars().length }
+    const out = { arrived: arrived.length, before: cars().filter((c) => onStreet(c) && Math.abs(c.z - view.eye[2]) < 60 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < AHEAD_CLEAR - 130).length, passedBy: 0, seen: 0, moving: 0, samples: 0, none: 0, popped: 0, joined: 0, closeJoin: 0, wrongWay: 0, deep: 0, most: cars().length, first: cars().length }
     out.nearest = Infinity; out.wentRound = 0; out.vanished = 0; out.gap = 0
     let still = 0
     const waits = new Set()
@@ -224,6 +224,7 @@ for (const seed of [1, 2, 3, 4, 5, 6]) {
   const o = await ride({ seed, oneWay: true, seconds: 120, from: 2250 + seed * 40, light: 2 }), say = `seed ${seed}:`
   check(o.gap <= 15, `${say} somebody drives down it again within 15 s (${o.gap.toFixed(0)} s at the longest)`)
   check(o.popped === 0 && o.deep === 0, `${say} none comes into being in view (${o.popped}), and none goes into another (${o.deep})`)
+  check(o.most <= o.first, `${say} those that turn in take the place of others (${o.first} cars on arrival, ${o.most} at the most)`)
 }
 
 if (failures.length) { console.error(`\ntraffic-ahead: ${failures.length} failed`); process.exit(1) }

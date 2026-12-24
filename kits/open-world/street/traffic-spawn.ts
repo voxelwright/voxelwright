@@ -1046,6 +1046,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
         }
         const paint = emergency ? -1 : pickCivilianPaint(m, tc.random, tc.random)
         if (taken(tc.P.x, tc.P.z, tc.P.tx, tc.P.tz, m.long / 2 + 40, m.wide / 2, 2, true, spawnY)) continue
+        // The cap, for a car that turns in (`turn`) as for every other that joins: at `want` it takes another's place, or is not made.
         if (joins && tc.traffic.length >= want && !giveUpOne(view)) break
         const seedId = tc.ids + 1
         const prof = driverProfile(seedId, m.kind, emergency)
