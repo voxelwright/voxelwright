@@ -182,6 +182,8 @@ export class GpuCascadeMips {
   private boundPool?: GPUBuffer
   private lastEncoder?: GPUCommandEncoder
   private ringCursor = 0
+  /** Where the next frame's search for a cascade with work begins (0: L1). */
+  private nextLevel = 0
   private enabled = true
   private needsPoolClear = true
   private destroyed = false
@@ -392,7 +394,9 @@ export class GpuCascadeMips {
    * Each active level resets claims (via DMA `clearBuffer` when no invalidations are needed, or `cs_invalidate_mip_slots`
    * when stale slots must be cleared), then runs atomic claim -> sole-winner write.
    * When `encoder` is supplied (the live frame path), passes encode directly onto the caller's command encoder with
-   * zero extra `queue.submit()` overhead (#1797).
+   * zero extra `queue.submit()` overhead (#1797). There one cascade is built a frame, each in its turn from the finest to the
+   * coarsest: a cascade's write takes 0.85 ms for one sector as for four, the next one waits for it, and a car driving into new
+   * streets had frames with all five, 4.6 ms of them (#2590). A sector shows the filter it had until its turn comes.
    */
   dispatch(
     levels: readonly Level[],
@@ -418,7 +422,11 @@ export class GpuCascadeMips {
     let pickedBuilds = 0
     let pickedInvals = 0
 
-    for (let lv = 1; lv <= 5 && pickedBuilds < cap; lv++) {
+    const inTurn = encoder !== undefined, first = inTurn ? this.nextLevel : 0
+    for (let i = 0; i < 5 && pickedBuilds < cap; i++) {
+      const lv = (first + i) % 5 + 1
+      if (inTurn && pickedBuilds > 0) break
+      this.nextLevel = lv % 5
       for (const [k, item] of this.pending) {
         if (item.level !== lv) continue
         this.pending.delete(k)
