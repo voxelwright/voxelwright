@@ -289,12 +289,12 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean, ca
   // The binder, beads, local lights and mirror share one exposure.
   // Compute rainSkyVisibility at this single site for all wettable top faces so fs() never inlines a second verticalSkyColumn (#1597).
   primaryWater = vec2f(g.weather.y, 0.0);
-  if (g.weather.y > 0.01) {
-    if ((stuff == 6u || stuff == 7u) && n.y > 0.5) {
-      primaryWater = surfaceWater(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, true);
-    } else if (hit.n.y > 0.5 && USE_LAYERED_ASPHALT && !FAST_SHADE && shadeExtra.skyReflect.w >= 0.0 && (stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u)) {
-      primaryWater.x *= rainSkyVisibility(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w);
-    }
+  // Ground risers can shade as treads. Other materials use the original hit normal.
+  let paving = stuff == 6u || stuff == 7u;
+  let wetTop = select(hit.n.y, n.y, paving) > 0.5;
+  if (g.weather.y > 0.01 && canWet(stuff, select(0u, 3u, wetTop))
+      && (paving || (USE_LAYERED_ASPHALT && !FAST_SHADE && shadeExtra.skyReflect.w >= 0.0))) {
+    primaryWater = surfaceWater(roadRayPoint(p, v0Center.w, roadMeta, ROAD_UNIT), hit.level, v0Center.w, true);
   }
   // Retroreflection share (see retroLocalLights): 1 for sign sheeting, RETRO_PAINT for beaded lane paint.
   var retro = 0.0;
