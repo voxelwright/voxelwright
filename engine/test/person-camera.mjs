@@ -12,6 +12,7 @@ globalThis.innerHeight = 720
 globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
 const { footEye } = await import('../page/eye.ts')
 const { rows } = await import('../page/edits.ts')
+const { stepSpring } = await import('../page/spring.ts')
 const { BODY, ON_FOOT, person } = await import('../page/person.ts')
 const { createToldScratch, read } = await import('../page/told.ts')
 const { numbers } = await import('../page/living.ts')
@@ -30,7 +31,7 @@ const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {} 
   const asks = [], p0 = at(0), from = []
   const pose = { x: p0[0] / 10, y: (FLOOR + EYES) / 10, z: p0[1] / 10, yaw: yaw(0), pitch: pitch(0) }
   let turnBy = [0, 0]
-  const me = person({ send: (a) => asks.push(a), wake() {}, own: true, kind, input: { held: () => false, turn: () => turnBy, stick: [0, 0], push: () => () => {} }, hud, pose, folk: { from, draw() {}, drop() {} }, seed: 1 })
+  const me = person({ send: (a) => asks.push(a), wake() {}, own: true, kind, input: { held: () => false, turn: () => turnBy, stick: [0, 0], push: () => () => {} }, hud, pose, folk: { from, draw() {}, drop() {} }, seed: 1, onFoot() {} })
   me.walk(true)
   const made = createToldScratch().told
   made.figures.push({ id: ID, com: COM })
@@ -51,7 +52,7 @@ const play = ({ dts, at, yaw, pitch = () => -0.1, seconds, kind, set = () => {} 
     const { told } = createToldScratch()
     const { speed, rot } = going(solver)
     told.moves.push({ id: ID, pos: body(solver), rot })
-    told.live.push({ id: ID, speed, feet: 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
+    told.live.push({ id: ID, speed, feet: (at(solver)[2] ?? 0) > 0 ? 0 : 1, touches: 0, go: 1, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
     me.heard({ step: true, steps, simDt: asked, poseHorizon: 0.1, bodies: 1, drawMoves: word(body(solver - STEP + owed)) }, told)
     t += dt
     turnBy = [yaw(t) - pose.yaw, pitch(t) - pose.pitch]
@@ -287,6 +288,27 @@ for (const [name, dts] of FRAMES) {
   // Not to be drawn on at all (`ahead=0`), it is drawn where it is: what it is out by then is no fault to fade.
   const still = run({ yaw: 0, keys: ['KeyW'], off: 20, turn: 80, frames: 80, lens: () => 1 / 30, horizon: 0 })
   check(still.added <= 0.01, `not drawn on at all, a run is as even as the body's (${still.added.toFixed(3)} m more)`)
+}
+// Landing at any frame rate: the eye goes down with the knees and comes back (#2590). Stepped the plain way, the dip grew
+// by itself in every frame over 77 ms, and on a busy machine the camera left for orbit after one jump.
+{
+  const G = 98.1, H = 40, down = Math.sqrt(2 * H / G), at = (t) => { const s = t - 0.5; return [1000, 1000, s < 0 ? H : s < down ? H - G * s * s / 2 : 0] }
+  const low = []
+  for (const [name, dts] of [['6 ms', [1 / 165]], ['17 ms', [1 / 60]], ['50 ms', [1 / 20]], ['100 ms', [0.1]], ['200 ms', [0.2]], ['6 ms with one of 100 as it lands', [1 / 165]]]) {
+    const uneven = name.includes('one of') ? [...Array(Math.round((0.5 + down) * 165)).fill(1 / 165), 0.1, ...Array(400).fill(1 / 165)] : dts
+    const r = play({ dts: uneven, at, yaw: () => 0, seconds: 4, kind: world() }), after = r.rows.filter((x) => x.t > 0.5 + down)
+    // How high the eye is over the head's own height, once down (cells): what the dip and the settling make of it.
+    const over = after.map((x) => x.eye[1] - r.rows.at(-1).eye[1]), top = Math.max(...over.slice(Math.ceil(0.35 / uneven[0]))), end = Math.abs(over.at(-2))
+    low.push(Math.min(...over))
+    check(top < 3 && end < 0.2, `down from ${H / 10} m in frames of ${name}: at the most ${(top / 10).toFixed(2)} m over its place after, ${(end / 10).toFixed(3)} m off it at the end`)
+  }
+  check(low[0] < -0.3 && Math.abs(low[0] - low[1]) < 0.2, `the knees give as far at 165 frames a second as at 60 (${(low[0] / 10).toFixed(2)} and ${(low[1] / 10).toFixed(2)} m)`)
+  // The spring itself: one long step is many short ones, under, at and over its critical damping.
+  for (const [k, c] of [[169, 19.5], [121, 22], [14, 7.5], [14, 9]]) {
+    const one = [2, -30], many = [2, -30]
+    stepSpring(one, k, c, 0.4); for (let i = 0; i < 400; i++) stepSpring(many, k, c, 0.001)
+    check(Math.hypot(one[0] - many[0], one[1] - many[1]) < 1e-6 && Math.abs(one[0]) < 2, `a spring of ${k} and ${c} goes in one step of 0.4 s where 400 take it`)
+  }
 }
 // What it looks along in a frame is bounded, however fast one runs, turns and comes in from standing off. (The first frame looks along all of them.)
 {

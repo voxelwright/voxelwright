@@ -177,6 +177,15 @@ export function createWasmAcoustics(
   }
 }
 
+/** The probe of this core, or null where it was built without `acoustics.rs`. */
+export function acousticsOf(core: Partial<AcousticsCore>, phone = false): AcousticProbe | null {
+  const has = core.memory && [
+    core.acoustics_room_ptr, core.acoustics_room_len, core.acoustics_probe_room,
+    core.acoustics_path_ptr, core.acoustics_path_len, core.acoustics_probe_path,
+  ].every((f) => typeof f === 'function')
+  return has ? createWasmAcoustics(core as AcousticsCore, { rays: phone ? 32 : 48, maxDist: 320 }) : null
+}
+
 /**
  * Applies a probed `RoomAcoustics` signature to `dsp.ts` via `set(which, value)`.
  *

@@ -24,7 +24,6 @@ import type { Marcher } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
-import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type {
   Puffs,
   engineOut as engineOutFn,
@@ -111,7 +110,6 @@ export interface LivingWiringDeps {
   readonly getPolice: () => PoliceFeature | null
   readonly getGarages: () => GaragesFeature | null
   readonly getRacing: () => RacingFeature | null
-  readonly getPillars: () => PillarsLoop | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly living: (options: LivingOptions & { rotorcraft?: ReturnType<typeof flightPilot> }) => Living
   readonly stunts: typeof stuntsFn
@@ -200,7 +198,6 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     getPolice,
     getGarages,
     getRacing,
-    getPillars,
     getEars,
     living,
     stunts,
@@ -362,7 +359,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       lift: (wheel) => roadTracks.lift(wheel),
       rubber: (wheel, at, slip) => tireRubber.lay(wheel, [at[0], groundUnder(at[0], at[1] + 6, at[2]), at[2]], slip),
       rubberLift: (wheel) => tireRubber.lift(wheel),
-      sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5); getPillars()?.onVehicleSkid([at[0] - 2, at[1], at[2] - 2], [at[0] + 2, at[1], at[2] + 2], [0, 1, 0], Math.min(1, 0.35 + strength * 0.5)) },
+      sparks: (at, strength) => { debris.spark(at, Math.round(8 + strength * 14), { speed: 65 + strength * 55, lasts: 0.45 + strength * 0.2, size: 0.16 + strength * 0.05 }); smoke.glint(at, 4.5 + strength * 5.5) },
       // A hard crash (#37, #62): road dust, tight wreck cluster of painted body chips, dark bumper trim pieces, and glinting glass shards near the impact.
       crash: (at, strength, kind, glass, panel) => {
         racingMix.crash(strength)

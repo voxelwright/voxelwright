@@ -896,10 +896,30 @@ function buildSyntheticCarGlb({
     for (const url of everyUrl) assert.deepEqual(asks.get(url), url === failFirst ? ['low', 'street'] : ['low'], `${url} is asked for once, unless it failed`)
     await early.loadModel(shipped.id, [])
     for (const url of everyUrl) assert.equal(asks.get(url).at(-1), 'street', 'a second load fetches for itself')
+    // #2269: a car decoded while another uploads is loaded from that, not fetched again; one let go is.
+    const asked = () => everyUrl.reduce((n, url) => n + asks.get(url).length, 0)
+    let before = asked(), starts = 0
+    early.readAhead(shipped.id)
+    const held = await early.loadModel(shipped.id, [], () => { starts++ })
+    assert.equal(asked() - before, everyUrl.length, 'a car decoded ahead is fetched once')
+    assert.equal(starts, 1, 'its upload start is told once')
+    assert.ok(held.gpuBytes > 0 && early.hasFullPackReady(shipped.id, true), 'and it is whole on the GPU')
+    before = asked()
+    early.readAhead(shipped.id)
+    early.readAhead(null)
+    await early.loadModel(shipped.id, [])
+    assert.equal(asked() - before, everyUrl.length * 2, 'a car let go is fetched for its own load')
+    // A car dropped while it loads stops, and is not published after all.
+    early.evictModel(shipped.id)
+    await assert.rejects(early.loadModel(shipped.id, [], () => { early.evictModel(shipped.id) }), { name: 'AbortError' }, 'a load whose car was dropped')
+    assert.ok(!early.hasFullPackReady(shipped.id, true), 'and nothing of it is on the street')
+    const [older, newer] = await Promise.allSettled([early.loadModel(shipped.id, []), early.loadModel(shipped.id, [])])
+    assert.deepEqual([older.status, older.reason?.name, newer.status], ['rejected', 'AbortError', 'fulfilled'], 'of two loads of one car the newer lands')
     early.unload()
+    before = asked()
     await fetchCarsAhead([shipped.id], { query: new URLSearchParams('sculptedCar=0'), variant: 'desktop', shipped: [shipped] })
     await fetchCarsAhead([shipped.id], { query: null, variant: 'phone', shipped: [shipped] })
-    assert.ok(everyUrl.every(url => asks.get(url).length <= 3), 'a page that draws no such car fetches nothing for it')
+    assert.equal(asked(), before, 'a page that draws no such car fetches nothing for it')
     globalThis.fetch = syntheticFetch
 
     const mock = makeMockGpuDevice()

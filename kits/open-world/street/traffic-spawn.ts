@@ -73,6 +73,7 @@ import {
   overlapsLiveVehicle,
   pickCivilianPaint,
   raceLineNear,
+  standsOverKerb,
 } from './geometry.ts'
 import { type TrafficShared } from './traffic-state.ts'
 import { LANE_REACH, LANE_SMOOTH, smoothLanePose, type LanePose, type PathPiece } from './lane-path.ts'
@@ -683,7 +684,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
     return Math.min(1, (s.mapped ? 0.8 : 0.6) * (hour < 7 || hour > 20 ? 1.15 : 1) * dens)
   }
   /** Whether a kerb's slot is on the pavement: a car stood in one across a shop's door, and nobody on foot got in past it (#1924). A mapped lot is laid in what it is laid in. */
-  const onPavement = (s: Slot) => !s.mapped && !!tc.o.land.top_at && tc.o.land.top_at(Math.round(s.x), Math.round(s.z)) === PAVEMENT_TOP
+  const paved = (x: number, z: number) => tc.o.land.top_at?.(x, z) === PAVEMENT_TOP
+  const onPavement = (s: Slot) => !s.mapped && paved(Math.round(s.x), Math.round(s.z))
   const park = (eye: readonly number[], hour: number) => {
     const cars = carModels()
     if (!cars.length) return
@@ -759,6 +761,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
             const paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))
             if (tc.parkLiveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, tc.parkLiveBoxes)) continue
             if (inLane(s.x, s.z, m.wide / 2) || carInTrack(s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); tc.inLanes++; continue }
+            // (Its middle is on the road. Where the pavement comes out into the place, a side of it may not be: it stood there on two wheels.)
+            if (!s.mapped && standsOverKerb(paved, s.x, s.z, s.yaw, m.long, m.wide)) { tc.gone.add(i); continue }
             spawnBudget--
             const c = tc.vehicles.alloc({
               id: tc.ids++, model: m, paint, kind: 'parked', seed: s.seed,

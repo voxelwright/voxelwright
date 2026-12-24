@@ -30,6 +30,7 @@ import { clipLengthOf, lengthOf, moveOf, type Move } from './moves.ts'
 import type { Limbs } from './link.ts'
 import { CANOPY_SECONDS, FALLING, HUNG, RISE_SECONDS, type Doings } from './figure-told.ts'
 import { createJetpack, JET, lies as jetLies, type JetEvent, type Jetpack } from './jetpack.ts'
+import { stepSpring } from './spring.ts'
 import { createSwim, SEA, type Swim } from './swim.ts'
 import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
 import { heldPushes } from '../rules/shoves.mjs'
@@ -431,6 +432,8 @@ export function person(o: {
   // The eye while a move has the body, and till it has caught up with it again: where it is and how fast it goes, for the body
   // stops at a wall and is thrown over it in a tenth of a second. How far it stands off for that, and how deep a landing has it.
   const eyeAt: [number, number, number] = [NaN, 0, 0], eyeGoes: [number, number, number] = [0, 0, 0], bodyWas: [number, number, number] = [0, 0, 0]
+  /** The spring being stepped: offset, speed (spring.ts). */
+  const sprung: [number, number] = [0, 0]
   let overCars = 0, climbOut = 0, slideOut = 0, rushes = 0, rushGoes = 0, dip = 0, dips = 0
   const lens = { wide: 0, roll: 0 }
   const GETUP_DURATION = RISE_SECONDS
@@ -1523,15 +1526,19 @@ export function person(o: {
           let off = 0
           for (let a = 0; a < 3; a++) {
             const goes = (f.at[a] - bodyWas[a]) / dt
-            eyeGoes[a] += (goes - eyeGoes[a]) * (1 - Math.exp(-dt * 2 * FOLLOWS)) + (f.at[a] - eyeAt[a]) * FOLLOWS * FOLLOWS * dt
-            eyeAt[a] += eyeGoes[a] * dt
+            // (Its place and speed beside the body's, which goes evenly through the frame.)
+            sprung[0] = eyeAt[a] - bodyWas[a]; sprung[1] = eyeGoes[a] - goes
+            stepSpring(sprung, FOLLOWS * FOLLOWS, 2 * FOLLOWS, dt)
+            eyeAt[a] = f.at[a] + sprung[0]; eyeGoes[a] = goes + sprung[1]
             bodyWas[a] = f.at[a]
             off += Math.abs(f.at[a] - eyeAt[a]) + Math.abs(goes - eyeGoes[a]) * 0.02
           }
           if (off > 60 || (!posed && off < 0.15)) eyeAt[0] = NaN
         }
         const inHead = view === 'head' || scoped || tilted(), seen: readonly number[] = Number.isNaN(eyeAt[0]) || inHead ? f.at : eyeAt
-        dips -= (dip * SETTLES * SETTLES + dips * 1.5 * SETTLES) * dt; dip = Math.max(-5, dip + dips * dt)
+        sprung[0] = dip; sprung[1] = dips
+        stepSpring(sprung, SETTLES * SETTLES, 1.5 * SETTLES, dt)
+        dip = Math.max(-5, sprung[0]); dips = sprung[1]
         const want = seen[1] + eyesNow
         // (Not known, it is the height now: something else has had the body, perhaps some way down the hill.)
         if (Number.isNaN(eyeY)) eyeY = want
@@ -1548,7 +1555,10 @@ export function person(o: {
         seated += ((seat && emoting?.n === seat.n ? 1 : 0) - seated) * (1 - Math.exp(-dt * 2))
         climbOut += ((posed && !PASSING.has(posed.take) ? 1 : 0) - climbOut) * (1 - Math.exp(-dt * 4))
         slideOut += ((posed?.take === 'slide' ? 1 : 0) - slideOut) * (1 - Math.exp(-dt * 7))
-        rushGoes += ((wind * wind * (3 - 2 * wind) * Math.min(1, moveSpeed / 60) - rushes) * 14 - rushGoes * 7.5) * dt; rushes += rushGoes * dt
+        const blown = wind * wind * (3 - 2 * wind) * Math.min(1, moveSpeed / 60)
+        sprung[0] = rushes - blown; sprung[1] = rushGoes
+        stepSpring(sprung, 14, 7.5, dt)
+        rushes = blown + sprung[0]; rushGoes = sprung[1]
         const near = behind()
         // On a sideways phone the lower crosshair mark meets the head at level pitch.
         // Ease right on draw so the carry dot and both shoulder zooms share the same sightline.

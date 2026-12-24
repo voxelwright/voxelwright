@@ -21,11 +21,11 @@ import type { Marcher } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { PacingFeature } from '../../../../../engine/page/features/pacing.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
-import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type { PoliceFeature } from '../features/police.ts'
 import type { Mixer } from '../../../../../engine/page/sound/mixer.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
 import type { StudioExtension } from '../../../../../engine/page/studio/types.ts'
+import { worldMarks } from '../../../../../engine/page/world-marks.ts'
 
 /** Cells in a metre. */
 const M = 10
@@ -65,7 +65,6 @@ export interface RacingBootDeps {
   readonly mover: { postMessage(ask: Ask): void }
   readonly getInner: () => object
   readonly getShadow: () => { postMessage(msg: unknown): void } | null
-  readonly getPillars: () => Pick<PillarsLoop, 'onTireSkid'> | null
   readonly getEars: () => { readonly mixer: Mixer | undefined } | null
   readonly getStreetLife: () => Street | null
   readonly getPoliceFeat: () => PoliceFeature | null
@@ -88,13 +87,13 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
   const {
     features, alive, me, march, pacing, controls, over, world, marine,
     device, sceneFormat, studioWanted, far, core, pose, mover,
-    getInner, getShadow, getPillars, getEars, getStreetLife, getPoliceFeat,
+    getInner, getShadow, getEars, getStreetLife, getPoliceFeat,
     getHour, setHour, make, registerStudio, onRaceTuner, onRacing,
   } = deps
 
   // Racing (features/): rubber that lasts lap after lap where the driven car slides, what the race does to the mix,
   // and the Race Tuner (F9), each knob reaching the engine.
-  features.start('tireRubber', { stamp: (st) => getPillars()?.onTireSkid(st) })
+  features.start('tireRubber', { stamp: (st) => worldMarks(march).rubber(st) })
   const racingMix = features.start('racingMix', {
     mixer: () => getEars()?.mixer,
     pursuit: () => (getStreetLife()?.trafficAiStats().activeEmergency ?? 0) > 0 || Boolean(getPoliceFeat()?.active),
