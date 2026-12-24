@@ -85,6 +85,7 @@ import type { GpuSdfSculpt } from '../../../../../engine/page/sdf-sculpt.ts'
 import { GOLDEN_RPG } from '../../../../../engine/page/weapon-roster.ts'
 import type { GOLDEN_ROCKET_MESH, WEAPON_MESHES as WeaponMeshes, WeaponMesh, WeaponMount } from '../../../../../engine/page/weapon-mesh.ts'
 import type { weaponPose as weaponPoseType } from '../../../../../engine/page/weapon-pose.ts'
+import { worldMarks } from '../../../../../engine/page/world-marks.ts'
 import type { World } from '../../../../../engine/page/world.ts'
 import type { Core, Went } from '../../../../../engine/page/main/types.ts'
 import { unitV, type V3 } from './combat-vec.ts'
@@ -252,7 +253,6 @@ export interface CombatSpellsController {
   clearWeaponPose(): void
   worldPace(): number
   startPillars(): Promise<PillarsLoop | null>
-  bootPillars(): Promise<void>
   emitGunshotShock(at: readonly number[], radius: number): void
   shoot(): void
   knockByVehicle(p: Person, impulse: V3): void
@@ -491,7 +491,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     meets: rayHit,
     spark: (at, count, dir) => debris.spark(at, count, { dir, speed: 45, spread: 0.65, lasts: 0.24, size: 0.1 }),
     dust: (at, normal, material, weight) => smoke.combatImpactDust(at, normal, material, weight),
-    mark: (at, normal, material, weight) => pillars?.onBulletHit([at[0], at[1], at[2]], [normal[0], normal[1], normal[2]], material, weight),
+    mark: (at, normal, material, weight) => worldMarks(march).bullet(at, normal, material, weight),
   }) : null
   const { hitVehicleBody, probeVehicleTire, probeVehicleGlass } = createCombatVehicleHits({
     alive, moving, mover, far, shared, getStreetLife, getPoliceFeat, isResetInProgress, blockIfShielded, wakeBodies,
@@ -629,11 +629,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     void firstPicture.then(() => { void pillars?.restoreHashSnapshot() })
     return pillars
   }).catch((e: unknown) => { console.warn('pillars init failed:', e); return null }))
-
-  const bootPillars = async (): Promise<void> => {
-    if (!LOCAL || stageWorkbench) await startPillars()
-    else void behind('pillars', afterDissolve.then(startPillars))
-  }
 
   // People struck by a shot, a blast or a car go limp and take their damage (combat-knockback.ts).
   const folkRise = createFolkRise({
@@ -789,6 +784,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     }
     knock(at, radius * 3 + 20, 40 + radius * 4)
     if (radius >= 10) getPoliceFeat()?.reportCrime('explosion', [at[0], at[1], at[2]])
+    worldMarks(march).blast(at, radius)
     pillars?.onBlast(at, radius)
   }
 
@@ -1085,7 +1081,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         } else if (!hitVehicleBody(hit, dir, 'rifle', from, shot)) {
           if (hit.bodyId) triggerHitmarker()
           else {
-            pillars?.onBulletHit(hit.pos, hit.normal, hit.material, impactCal)
+            worldMarks(march).bullet(hit.pos, hit.normal, hit.material, impactCal)
             // Shed a crisp burst of fluttering GPU leaves when bullets strike tree foliage (#1561).
             const isLeafHit = hit.material === 'leaves' || (typeof hit.material === 'number' && (hit.material & 15) === 13)
             if (isLeafHit && debris) {
@@ -1117,7 +1113,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         if (golden) debris?.burst([hit.pos[0] + hit.normal[0] * 6, hit.pos[1] + hit.normal[1] * 6, hit.pos[2] + hit.normal[2] * 6], 9, 60, [1, 0.72, 0.16], 0.5, 3.4, 1.1, true)
         hitVehicleBody(hit, dir, 'rocket')
         if (hit.bodyId === 0 && !hit.car && hit.npcSeed === undefined) {
-          pillars?.onRocketHit(hit.pos, hit.normal, 12)
+          worldMarks(march).rocket(hit.pos, hit.normal, 12)
         }
       },
       beamsFire: (from, dir, power, dt) => {
@@ -1133,7 +1129,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           friends?.laser(o, d, bh, dt)
           if (bounce === 0 && !folkHit && bh.dist > 80) emitGunshotShock(bh.pos, 14)
           if (bh.bodyId === 0 && !bh.car && bh.npcSeed === undefined) {
-            pillars?.onLaserHit(o, bh.pos, bh.normal)
+            worldMarks(march).laser(o, bh.pos, bh.normal)
           }
           hitVehicleBody(bh, d, 'laser')
           left -= bh.dist
@@ -1183,6 +1179,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     openGrassPass(),
     openRubblePass(),
     openCombatToolsPass(),
+    worldMarks(march).warm(),
   ])).catch((e) => { console.warn('spells: not all could be made', e); report.notes.push(`spells: ${e}`) }))
 
   /** Reusable scratch array + pooled entries for `rewind.record()` so parked/moving bodies allocate nothing per frame (#330). */
@@ -1526,7 +1523,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     clearWeaponPose() { firstPersonWeapon = null; weaponEquipTool = null; weaponHeldFor = 0; weaponAnimTracker.reset(); me.weapon = null },
     worldPace,
     startPillars,
-    bootPillars,
     emitGunshotShock,
     shoot,
     knockByVehicle,

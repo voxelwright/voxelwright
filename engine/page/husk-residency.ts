@@ -47,7 +47,7 @@ export function expectedNeeds(out: Map<string, number>): void {
 }
 
 export interface HuskResidencyPlan {
-  /** The next pack to fetch, or null. One at a time: packs uploading together share the frame's slice and all finish last. */
+  /** The next pack to load, or null. One at a time: packs uploading together share the frame's slice and all finish last. */
   load: string | null
   /** Packs to drop first, to make room for `load`. */
   evict: string[]
@@ -91,7 +91,10 @@ export function streetCast(ids: readonly string[], size: number, nowMs: number, 
 
 /** What the controller needs of the street pass (husk-street.ts). */
 export interface HuskResidencyHost {
-  loadModel(name: string, urls: string | readonly string[]): Promise<unknown>
+  /** `onDecoded` runs once the pack is fetched and decoded and only its upload is left. */
+  loadModel(name: string, urls: string | readonly string[], onDecoded?: () => void): Promise<unknown>
+  /** Fetches and decodes one pack while another uploads, for its own `loadModel` to find; null lets it go (#2269). */
+  readAhead?(name: string | null): void
   demoteToLod2(name: string): boolean
   /** Evicts GPU resources for a far model (preferred over `demoteToLod2` for sculpted cars, #2509). */
   evictModel?(name: string): boolean
@@ -127,14 +130,32 @@ export function createHuskResidency(opts: {
   const failedUntil = new Map<string, number>()
   const wants = new Map<string, number>(), blocked = new Set<string>()
   let loading: string | null = null
+  let ahead: string | null = null
+  let clock = 0
+  // The next car is decoded while this one uploads, where memory allows a second decoded car (#2269).
+  const readNext = () => {
+    if (!opts.host.readAhead || opts.variant !== 'desktop' || limit() < normalCap || loading === null) return
+    look()
+    ahead = planHuskResidency(wants, [...resident, loading], limit(), blocked).load
+    if (ahead !== null) opts.host.readAhead(ahead)
+  }
+  const letGo = () => {
+    if (ahead !== null) opts.host.readAhead?.(null)
+    ahead = null
+  }
   const evict = (id: string) => (opts.host.evictModel ? opts.host.evictModel(id) : opts.host.demoteToLod2(id))
+  /** What is needed now, and what may not be asked for yet. */
+  const look = () => {
+    wants.clear(); blocked.clear()
+    opts.demand(wants)
+    for (const id of wants.keys()) if (!opts.urls.has(id)) wants.delete(id)
+    for (const [id, until] of failedUntil) if (until > clock) blocked.add(id); else failedUntil.delete(id)
+  }
   return {
     tick(now) {
       if (loading !== null) return null
-      wants.clear(); blocked.clear()
-      opts.demand(wants)
-      for (const id of wants.keys()) if (!opts.urls.has(id)) wants.delete(id)
-      for (const [id, until] of failedUntil) if (until > now) blocked.add(id); else failedUntil.delete(id)
+      clock = now
+      look()
       const cap = limit()
       if (resident.length > cap) {
         // A downshift can leave us over budget even with no new requests.
@@ -145,15 +166,18 @@ export function createHuskResidency(opts: {
         }
       }
       const plan = planHuskResidency(wants, resident, cap, blocked)
+      // Something nearer came up, or nothing is wanted any more: the car decoded ahead gives its memory back.
+      if (ahead !== plan.load) letGo()
       if (plan.load === null) return null
       // With one slot beside the driven car, passing traffic can otherwise
       // trade ~23 MB every tick. Summons and the driver take priority immediately.
-      if (cap < normalCap && plan.evict.length && now < holdUntil && wants.get(plan.load)! > NEED_SUMMONED) return null
+      if (cap < normalCap && plan.evict.length && now < holdUntil && wants.get(plan.load)! > NEED_SUMMONED) { letGo(); return null }
       for (const id of plan.evict) { evict(id); resident.splice(resident.indexOf(id), 1) }
       const id = plan.load
       loading = id
+      ahead = null
       if (cap < normalCap) holdUntil = now + 5000
-      return opts.host.loadModel(id, opts.urls.get(id)!).then(
+      return opts.host.loadModel(id, opts.urls.get(id)!, readNext).then(
         async (result) => {
           resident.push(id)
           opts.onLoaded?.(id, result)

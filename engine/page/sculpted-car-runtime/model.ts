@@ -105,6 +105,8 @@ export interface SculptedModelSlot {
   readonly hiStream: SculptedHiStreamTracker
   vlodMode: boolean
   hiSeq: number
+  /** The newest base load: an older one, or one evicted since, publishes nothing. */
+  baseSeq: number
   hiError: string | null
   hiPinned: boolean
   allowEvict: boolean

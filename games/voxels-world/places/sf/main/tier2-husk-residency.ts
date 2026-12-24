@@ -99,6 +99,7 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
       shippedSculpted: shippedSculpted ?? LOCAL?.sculpted,
       variant: huskVariant,
       warmShadows: params.warmShadows,
+      unseen: opaqueLoaderUp,
     })
     // Pre-warm mesh car render + shadow pipelines asynchronously BEFORE publishing `hs`
     // so a failed warm or generation change unloads cleanly (#961, #1796).
@@ -167,7 +168,8 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
   const priorityScratch: string[] = []
   const residency = createHuskResidency({
     host: {
-      loadModel: (id, from) => { loadStarted.set(id, performance.now()); return hs.loadModel(id, from) },
+      loadModel: (id, from, onDecoded) => { loadStarted.set(id, performance.now()); return hs.loadModel(id, from, onDecoded) },
+      readAhead: (id) => hs.readAhead(id),
       demoteToLod2: (id) => { delete loads[id]; delete stamps.models[id]; return hs.demoteToLod2(id) },
       evictModel: (id) => { delete loads[id]; delete stamps.models[id]; return hs.evictModel ? hs.evictModel(id) : hs.demoteToLod2(id) },
       whenModelReady: (id) => hs.whenModelReady(id),
