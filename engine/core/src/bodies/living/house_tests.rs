@@ -353,7 +353,7 @@ fn trim_goes_with_the_wall_it_was_on() {
     let gone: Vec<_> = hole(80..190, -40..12, 200..304).into_iter().filter(|&[x, y, z]| ground.ground.solid(x, y, z)).collect();
     let cut = crate::Edit::Runs(gone.iter().map(|&[x, y, z]| crate::scratch::Run { x0: x, x1: x + 1, y, z, kind: 0 }).collect());
     // (From 25 m on a cell stands for eight, and a pane that was in one of them keeps it: `Scratch::rows`.)
-    for (lod, least, stays) in [(0, 800, 0.0), (1, 60, 0.2)] {
+    for (lod, least, stays) in [(0, 800, 0.0), (1, 60, 0.02)] {
         let cell = (SIDE as i32) << lod;
         let mut s = crate::scratch::Scratch::new();
         s.finer = true;
@@ -378,4 +378,51 @@ fn trim_goes_with_the_wall_it_was_on() {
         assert!(before > least, "level {lod}: only {before} cells to begin with");
         assert!(after as f32 <= before as f32 * stays, "level {lod}: {after} of {before} cells hang in the air");
     }
+}
+
+/// An awning hangs on the rail over the glass (`crate::fittings`), and its soffit is its own: it stays when the pane behind
+/// it is shot out, and goes with the awning when the rail does, every cell of it.
+#[test]
+fn a_soffit_stays_and_goes_with_its_awning() {
+    let (_street, site) = on_the_hill(FRONT, 252.0);
+    let up = (site.foot - FOOT) as f32 * 4.0;
+    let made = crate::houses::make(&site);
+    let hung: Vec<_> = made.hung(&site).zip(&made.fittings).filter(|(p, _)| p.sort == crate::fittings::Sort::Awning).collect();
+    let (awning, told) = hung.iter().find(|(_, f)| f.at[0] == 251.0).expect("an awning over the second window");
+    let boxed = |a: [f32; 2], y: [f32; 2], o: [f32; 2]| {
+        let mut cells = std::collections::BTreeSet::new();
+        let steps = |r: [f32; 2]| (0..((r[1] - r[0]) * 0.5) as i32).map(move |i| r[0] + i as f32 * 2.0 + 1.0);
+        for a in steps(a) { for y in steps(y) { for o in steps(o) { cells.insert(FRONT.at(a, o, y + up)); } } }
+        cells
+    };
+    let ([a, top, _], half) = (told.at, f32::from(told.size[0]) * 0.5);
+    let soffit = |bodies: &mut Bodies| {
+        let cells = boxed([a - half, a + half], [top - 28.0, top], [-44.0, 0.0]);
+        cells.iter().filter(|c| told.kinds.contains(&bodies.ground.kind(c[0], c[1], c[2]))).count()
+    };
+    let cut = |bodies: &mut Bodies, cells: std::collections::BTreeSet<[i32; 3]>| {
+        bodies.change(cells.into_iter().map(|[x, y, z]| crate::scratch::Run { x0: x, x1: x + 1, y, z, kind: 0 }).collect());
+    };
+    let stands = |bodies: &mut Bodies| {
+        // Something for the solver to look at close by, as a shot does.
+        bodies.blast(FRONT.at(a, 4.0, top - 34.0 + up), 2, None, false);
+        comes_down(bodies);
+        crate::fittings::standing(None, |f| f.id == awning.id).len()
+    };
+    let mut bodies = Bodies::new();
+    let whole = soffit(&mut bodies);
+    assert!(whole > 200, "{whole} cells of soffit");
+    // The cells its fitting says it has are the ones the building made.
+    let own = awning.proxy_cells();
+    assert_eq!(own.iter().filter(|c| told.kinds.contains(&bodies.ground.kind(c[0], c[1], c[2]))).count(), whole);
+    assert_eq!(own.len(), whole);
+    // All there is behind it, from the sill to under the rail: the glass, its beads and the posts.
+    cut(&mut bodies, boxed([a - 66.0, a + 66.0], [top - 60.0, top - 4.0], [-6.0, 10.0]));
+    let left = soffit(&mut bodies);
+    println!("{whole} cells, {left} not cut with the glass");
+    assert_eq!(stands(&mut bodies), 1);
+    assert_eq!(soffit(&mut bodies), left, "with the glass gone");
+    cut(&mut bodies, boxed([a - half, a + half], [top - 8.0, top + 4.0], [0.0, 16.0]));
+    assert_eq!(stands(&mut bodies), 0);
+    assert_eq!(soffit(&mut bodies), 0, "with the rail gone");
 }

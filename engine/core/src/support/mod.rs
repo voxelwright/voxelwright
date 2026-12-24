@@ -128,6 +128,28 @@ impl Region {
         }
     }
 
+    /// Leaves out of a sector what a standing awning or fire escape has of cells there: the wall it is screwed to holds it
+    /// (`bodies::fittings`), not the pane it comes to lie against, and it holds up nothing.
+    pub(crate) fn leave_fittings(&mut self, sector: [i32; 3]) {
+        use crate::fittings::{POS_SCALE, Proxy, revision, standing};
+        if revision().is_none() {
+            return;
+        }
+        let lo = sector.map(|v| v * SIDE as i32);
+        let near = |v: i32, i: usize, reach: i32| (lo[i] - reach..lo[i] + SIDE as i32 + reach).contains(&v.div_euclid(POS_SCALE));
+        for f in standing(Some([lo[0], lo[0] + SIDE as i32]), |f| f.proxy != Proxy::None && near(f.pos32[2], 2, f.reach()) && near(f.pos32[1], 1, i32::from(f.size[1]) / 4 + 12)) {
+            for c in f.proxy_cells() {
+                let at = [0, 1, 2].map(|i| c[i] - self.low[i]);
+                if (0..3).all(|i| c[i].div_euclid(SIDE as i32) == sector[i] && at[i] >= 0 && (at[i] as usize) < self.size[i]) {
+                    let i = self.at(at[0] as usize, at[1] as usize, at[2] as usize);
+                    if f.kinds.contains(&self.cells[i]) {
+                        self.cells[i] = 0;
+                    }
+                }
+            }
+        }
+    }
+
     /// Takes from a sector held whole in the scratch the part of it that is in the box.
     pub fn take(&mut self, s: &Scratch, sx: i32, sy: i32, sz: i32) {
         self.take_cells(Some(&s.cells), 0, sx, sy, sz);

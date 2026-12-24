@@ -1093,6 +1093,7 @@ impl Ground {
         let others = indices.iter().filter(|&&i| !matches!(roles[i as usize], EditRole::WalkIn { .. }));
         fill_of(&mut self.scratch, key[0], key[1], key[2], 0, others.map(|&i| &edits[i as usize]));
         region.take_cells(Some(&self.scratch.cells), 0, key[0], key[1], key[2]);
+        region.leave_fittings(key);
     }
 
     pub(crate) fn push_transient(&mut self, edit: Edit, after: Option<usize>, group: u32) {
@@ -1765,7 +1766,15 @@ impl Ground {
     /// column (zero `city::span` calls on warm `kept` hits or edited sectors).
     /// When `regather` is true, all-air sectors explicitly clear their previous cells in `region`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn region_sector(
+    pub(super) fn region_sector(&mut self, sx: i32, sy: i32, sz: i32, last_col: &mut Option<(i32, i32, (i32, i32))>, sbox: ([i32; 3], [i32; 3]), avoid_evict: bool, regather: bool, region: &mut Region) -> bool {
+        let cold = self.sector_into(sx, sy, sz, last_col, sbox, avoid_evict, regather, region);
+        // (All who ask a sector at a time ask what holds what.)
+        region.leave_fittings([sx, sy, sz]);
+        cold
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sector_into(
         &mut self,
         sx: i32,
         sy: i32,
@@ -1896,7 +1905,7 @@ impl Ground {
         );
         let mut last_col: Option<(i32, i32, (i32, i32))> = None;
         region.sectors(|sx, sy, sz, region| {
-            self.region_sector(sx, sy, sz, &mut last_col, sbox, false, false, region);
+            self.sector_into(sx, sy, sz, &mut last_col, sbox, false, false, region);
         });
         region
     }
