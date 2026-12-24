@@ -91,6 +91,8 @@ export interface StreetWorldGraph {
   readonly lines: Line[]
   readonly tramLines: TramLine[]
   readonly busPieces: BusPiece[]
+  /** Lays the bus lines that are not laid yet, at most `keys` of their roads in one call; true when all are. */
+  layRoutes(keys: number): boolean
   readonly busRoutes: ReturnType<typeof createRouteSpans<BusPiece, Road>>
   readonly heads: (SignalHead | null)[]
   readonly headsShown: Set<SignalHead>
@@ -236,6 +238,7 @@ export function createWorldGraph(
   const tramLines: TramLine[] = []
   const busPieces: BusPiece[] = []
   const busRoutes = createRouteSpans<BusPiece, Road>((key) => roads.get(key))
+  const layRoutes = (keys: number) => busRoutes.lay(busPieces, keys)
   let routed = false
 
   const rebuildTrackGrid = () => {
@@ -1038,6 +1041,7 @@ export function createWorldGraph(
     lines,
     tramLines,
     busPieces,
+    layRoutes,
     busRoutes,
     heads,
     headsShown,
