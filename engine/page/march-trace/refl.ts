@@ -894,8 +894,10 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   }
   if (NIGHT && wetNight > 0.0 && shadeExtra.anchorInfo.w < 0.5) {
     let lamp = wetLampHeads(startR, safe, hitR.t, effRough, g.pixel, v1.x);
-    seen += lamp.rgb;
+    let signs = wetLitSigns(startR, safe, hitR.t, effRough, g.pixel);
+    seen += lamp.rgb + signs.rgb;
     if (lamp.w >= 0.0) { outReflT = min(outReflT, lamp.w); }
+    if (signs.w >= 0.0) { outReflT = min(outReflT, signs.w); }
   }
   textureStore(reflRawOut, vec2i(hpx), vec4f(min(max(seen, vec3f(0.0)), vec3f(60000.0)), outReflT));
 }

@@ -649,8 +649,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           }
           if (NIGHT && wetNight > 0.0 && shadeExtra.anchorInfo.w < 0.5) {
             let lamp = wetLampHeads(startR, safeDir, farHit.t, effRough, g.pixel, hit.t);
-            seen += lamp.rgb;
-            reflT = lamp.w;
+            let signs = wetLitSigns(startR, safeDir, farHit.t, effRough, g.pixel);
+            seen += lamp.rgb + signs.rgb;
+            reflT = select(max(lamp.w, signs.w), min(lamp.w, signs.w), lamp.w >= 0.0 && signs.w >= 0.0);
           }
         }
         // The lit bridge, drawn out down the bay (span-light.ts). Near, the trace has met its cells: the brighter of the two.
