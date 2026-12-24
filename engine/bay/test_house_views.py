@@ -195,8 +195,8 @@ class Pictures(unittest.TestCase):
 
 
 class Choice(unittest.TestCase):
-    def row(self, id, x, angle, score, drive=0, reason=None, sky=0.0):
-        return {"id": id, "eye": (x, 2.5, 10.0), "angle_deg": angle, "score": score, "pass": drive, "reason": reason, "lost": {"sky": sky}}
+    def row(self, id, x, angle, score, drive=0, reason=None, sky=0.0, doubt=None):
+        return {"id": id, "eye": (x, 2.5, 10.0), "angle_deg": angle, "score": score, "pass": drive, "reason": reason, "lost": {"sky": sky}, "sideways": {"doubt": doubt}}
 
     def pick(self, *rows, **over):
         out = hv.choose_views(rows, CONFIG, **over)
@@ -220,7 +220,14 @@ class Choice(unittest.TestCase):
 
     def test_sky_in_the_wall_marks_a_view_as_doubtful(self):
         out = hv.choose_views([self.row("a", 0, 0, 0.9, sky=0.01), self.row("b", 9, 0, 0.8, sky=0.2)], CONFIG)
-        self.assertEqual([r["doubtful"] for r in out], [False, True])
+        self.assertEqual([(r["doubtful"], r["doubts"]) for r in out], [(False, []), (True, ["sky_in_wall"])])
+
+    def test_a_doubtful_view_is_taken_only_where_no_other_serves(self):
+        bad = self.row("a", 0, 0, 0.9, doubt="ends_not_seen")
+        self.assertEqual(self.pick(bad, self.row("b", 1, 1, 0.3)), [("b", "fit")])
+        self.assertEqual(self.pick(bad, self.row("b", 9, 0, 0.3)), [("b", "fit"), ("a", "fit")])
+        (alone,) = hv.choose_views([bad], CONFIG)
+        self.assertEqual((alone["doubtful"], alone["doubts"]), (True, ["ends_not_seen"]))
 
     def test_a_split_never_reaches_the_held_out_block(self):
         building = lambda id, *poses: {"id": id, "fronts": [{"poses": [{"id": p} for p in poses]}]}
@@ -294,6 +301,106 @@ class Building(unittest.TestCase):
             for path in (root, root / "views"):
                 with self.assertRaises(SystemExit):
                     hv.private_folder(path)
+
+
+class Row:
+    """A row of narrow houses on the wall z = 0, no two alike in colour, height or width, and a drive past it.
+
+    Every photograph is painted from where its camera stood. The census has the camera `error` away from there.
+    """
+
+    WIDTHS, HEIGHTS = (6.0, 7.5, 5.5, 8.0, 6.5), (8.0, 9.5, 7.0, 10.0, 8.5)
+    PAINT = np.array([(190, 90, 70), (90, 130, 125), (205, 190, 150), (125, 105, 150), (150, 120, 60)], float)
+    ENDS = np.cumsum((0.0, *WIDTHS))
+
+    painted = {}  # the photographs do not depend on the error, and take longest to make
+
+    def __init__(self, error, alike=False):
+        self.walls, self.error = np.repeat(self.PAINT[:1], 5, 0) if alike else self.PAINT, error
+        self.HEIGHTS = (9.0,) * 5 if alike else self.HEIGHTS
+        flags = lambda high: 1 | hc.STREET | hc.EAVE | int(high * 10) << 8
+        self.city = FakeCity(*({"tile": "0_0", "style": 30, "base": 0, "verts": [[a, -100, 1], [b, -100, 1], [b, 0, flags(h)], [a, 0, 1 | 4]]}
+                               for a, b, h in zip((self.ENDS * 10).astype(int).tolist(), (self.ENDS[1:] * 10).astype(int).tolist(), self.HEIGHTS)))
+        self.eyes = {str(i): (x, 2.5, 11.0) for i, x in enumerate((9.0, 16.0, 23.0))}
+        if alike not in self.painted:
+            self.painted[alike] = {i: painted_panorama(eye, self.paint, 2048) for i, eye in self.eyes.items()}
+        self.pictures = self.painted[alike]
+        self.poses = [{"id": i, "square": "s", "x_m": e[0] + error[0], "z_m": e[2] + error[1], "pass": 0} for i, e in self.eyes.items()]
+
+    def house(self, x):
+        return np.clip(np.searchsorted(self.ENDS, x, "right") - 1, 0, 4)
+
+    def paint(self, x, y):
+        n = self.house(x)
+        out = self.walls[n]
+        across = (x - self.ENDS[n]) / np.take(self.WIDTHS, n)
+        glass = (np.abs(across % 0.5 - 0.25) < 0.09) & (np.abs(y % 3 - 1.7) < 0.7)
+        out = np.where(glass[..., None], (45, 50, 60), out)
+        return np.where(((y > np.take(self.HEIGHTS, n)) | (x < 0) | (x > self.ENDS[-1]))[..., None], (110, 160, 235), out)
+
+    def meta(self, square, id):
+        x, z = self.eyes[id][0] + self.error[0], self.eyes[id][2] + self.error[1]
+        lon, lat = hc.utm().transform(500000 + x, 4250000 - z, direction="INVERSE")
+        return {"captured_at": 1000 * int(id) + 1, "computed_geometry": {"coordinates": [lon, lat]}}
+
+    def __call__(self, square, id):
+        return self.pictures[id], np.eye(3)
+
+    def view(self, k, slips):
+        """The one view of house k: (its row, how much of what the mask keeps is another house's paint)."""
+        own = next(o for o in self.city.found.values() if o["bounds"][0] == round(self.ENDS[k] * 10))
+        row = {"id": own["id"], "ring": own["ring"], "bounds": own["bounds"], "neighbourhood": "Made up", "fronts": [{"length_m": self.WIDTHS[k], "poses": self.poses[1:2]}]}
+        kept = {}
+        got = hv.view_building(row, self.city, self, {**CONFIG, "min_width_px": 100}, False, lambda name, picture: kept.setdefault(name, picture) is None or name, *slips)
+        (view,) = got["fronts"][0]["views"]
+        paint = kept[view["name"] + "-rectified"][kept[view["name"] + "-rectified_mask"]]
+        nearest = np.linalg.norm(paint[:, None] - np.vstack((self.walls, [(45, 50, 60)])), axis=-1).argmin(1)
+        return view, float(((nearest != k) & (nearest != 5)).mean())
+
+
+class Sideways(unittest.TestCase):
+    """The next house in the picture: the camera was solved metres off along the street (#2580)."""
+
+    def test_a_drive_solved_off_the_street_is_put_back_and_shows_one_house(self):
+        for error in ((2.2, 0.0), (-2.0, 0.6), (0.0, 0.0)):
+            row = Row(error)
+            slips = hv.camera_slips(row.poses, row.city, row)
+            self.assertEqual(set(slips), {"0", "1", "2"})
+            for (east, south), _ in slips.values():
+                self.assertAlmostEqual(east, -error[0], delta=0.45)
+            for k in (1, 2):
+                view, others = row.view(k, (slips,))
+                self.assertLess(others, 0.02, (error, k))
+                self.assertEqual((view["doubtful"], view["doubts"]), (False, []), (error, k, view.get("sideways")))
+                self.assertAlmostEqual(view["pose"]["x_m"], 16, delta=0.45)
+                self.assertEqual(view["moved_m"], list(slips["1"][0]))
+
+    def test_a_strip_of_the_next_house_is_never_passed_as_clean(self):
+        # What the program did before the cameras were put back: the picture is cut from the solved place.
+        for error in (2.2, -2.2, 1.6, -1.6):
+            for k in (1, 2):
+                view, others = Row((error, 0.0)).view(k, ())
+                self.assertGreater(others, 0.05)
+                self.assertTrue(view["doubtful"], (error, k, view.get("sideways")))
+
+    def test_houses_that_cannot_be_told_apart_are_doubtful(self):
+        self.assertIn("ends_not_seen", Row((0.0, 0.0), alike=True).view(2, ())[0]["doubts"])
+
+    def test_without_evidence_nothing_is_moved(self):
+        none = np.zeros((51, 51))
+        self.assertEqual(hv.settle((none, 0, none, 0)), ((0.0, 0.0), 0.0))
+
+    def test_the_mask_leaves_out_the_party_walls_and_a_corner_that_looks_away(self):
+        front, eye = wall_front(), (5.0, 2.5, 12.0)
+        _, got = hv.try_camera(front, eye, lambda: (painted_panorama(eye, bands, 2048), np.eye(3)), [], CONFIG)
+        shown = got["layout"]["u"][got["mask"].any(0)]
+        self.assertTrue(hv.MARGIN <= shown.min() < 0.6 and 9.4 < shown.max() <= 10 - hv.MARGIN)
+        # The last 1.5 m are cut back at 45 degrees, towards the side street.
+        cut = math.sqrt(0.5)
+        front = hv.front_plane([(0, 0, 85, 0, 0.0, 1.0, 85.0), (85, 0, 100, -15, cut, cut, 21.0)], 90, 0, lambda x, z: 0)
+        u = np.array([0.5, 5.0, 8.4, 9.0, 9.9])
+        self.assertEqual(hv.turned_away(front, (-6.0, 2.5, 10.0), u).tolist(), [False, False, False, True, True])
+        self.assertFalse(hv.turned_away(front, (12.0, 2.5, 10.0), u).any())
 
 
 def facade(wall=(170, 140, 110), glass=(40, 45, 60), sky=40, move=(0, 0)):
