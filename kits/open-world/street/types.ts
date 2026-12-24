@@ -204,6 +204,8 @@ export const AHEAD_QUEUE_S = 5
 export const FILL_WAIT_MS = 4000
 /** The first cars are made at most this many a frame: all sixty at once held a frame up for 4 to 14 ms. */
 export const FILL_CARS = 12
+/** And that many places are tried a frame at the most, for one that holds no car still has its road looked over. */
+export const FILL_TRIES = 80
 /** An eye this far over the player's feet is still coming down to them: where it looks says nothing of their street. */
 export const LANDING_OVER = 100
 export const CYCLE = 60

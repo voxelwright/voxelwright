@@ -32,6 +32,7 @@ import {
   BROADWAY_BORE_WAY,
   CAR_DRAWN,
   FILL_CARS,
+  FILL_TRIES,
   FAST,
   GRID,
   LINE_LAYER,
@@ -943,7 +944,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     const { short } = mine
     short[0] = short[1] = 0
     mine.about.clear()
-    let made = 0
+    let made = 0, tried = 0
     tc.ensureAllVehicleGrid()
     // Before they have landed at a crossing either street may be the one they will look along: both are supplied.
     const streets = tc.racing ? 0 : landing ? 2 : 1
@@ -952,6 +953,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       if (joins) { lookAlong(view, landing, pass === 1); countShort(want, any) }
       const kind = joins ? pass : 2
       for (let tries = any ? fill[kind] : 0; tries < (any ? (joins ? 160 : 300) : joins ? 12 : 6); tries++) {
+        if (any && tried++ >= FILL_TRIES) return false
         if (any) fill[kind] = tries + 1
         if (joins ? short[0] + short[1] <= 0 : tc.traffic.length >= want) break
         let r: Road | undefined

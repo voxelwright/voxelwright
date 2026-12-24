@@ -11,11 +11,13 @@
 //      street, and the first cars leave the 30 m before the player clear;
 //   6. a one-way street that leads away from the player does not run empty: those who drive it come by them from behind;
 //   7. all of it holds for a player who comes down from over the city, as a visit begins: the eye swings in from high up, looking
-//      across their street until it is down, and the first cars came while it was still up there, on no street of theirs.
+//      across their street until it is down, and the first cars came while it was still up there, on no street of theirs;
+//   8. the first cars are made over several frames: all sixty in one held the page up for 15 ms in the dive;
+//   9. somebody who stands in the road is gone round, and nobody is run into.
 //
 //   node kits/test/traffic-ahead.mjs
 import { boxGap, street } from '../open-world/street/index.ts'
-import { AHEAD_CLEAR, AHEAD_LANE_GAP, CAR_DRAWN } from '../open-world/street/types.ts'
+import { AHEAD_CLEAR, AHEAD_LANE_GAP, CAR_DRAWN, FILL_CARS } from '../open-world/street/types.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -99,8 +101,17 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
       alive: { things: [], riding: null, where: (t) => t.where, spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {} },
       hud: { cue: () => ({ remove() {} }), notice() {} }, input: { held: () => false, always: () => () => {}, push: () => () => {} },
     })
-    const step = (dt) => { clock += dt; st.frame(dt, view) }
     const cars = () => st.snapshot(view.eye[0], view.eye[2], 3400).filter((c) => c.kind === 'traffic')
+    // How many cars one frame makes, while the first come.
+    let made = 0, filling = true
+    const met = new Set()
+    const step = (dt) => {
+      clock += dt; st.frame(dt, view)
+      if (!filling) return
+      let now = 0
+      for (const c of cars()) if (!met.has(c.id)) { met.add(c.id); now++ }
+      made = Math.max(made, now)
+    }
     const wait = async (n) => { for (let i = 0; i < n; i++) { step(0.016); await new Promise((r) => setTimeout(r, 4)) } }
     // The first square is in and drawn for a while before the one with the player's street is.
     const down = view.eye
@@ -125,6 +136,7 @@ async function ride({ seed = 1, oneWay = false, speed = 0, seconds = 20, look = 
     const count = () => cars().filter((c) => onStreet(c) && aheadOf(c) > 0 && aheadOf(c) < CAR_DRAWN)
     const behind = new Set(), arrived = count(), known = new Set(cars().map((c) => c.id))
     const out = { arrived: arrived.length, before: cars().filter((c) => onStreet(c) && Math.abs(c.z - view.eye[2]) < 60 && Math.hypot(c.x - view.eye[0], c.z - view.eye[2]) < AHEAD_CLEAR - 130).length, passedBy: 0, seen: 0, moving: 0, samples: 0, none: 0, popped: 0, joined: 0, closeJoin: 0, wrongWay: 0, deep: 0, most: cars().length }
+    filling = false; out.made = made
     out.nearest = Infinity; out.wentRound = 0; out.vanished = 0
     const waits = new Set()
     for (let tick = 0; tick < seconds * 20; tick++) {
@@ -182,6 +194,7 @@ for (const [name, opts] of [['on foot, a two-way street', { speed: 0 }], ['on fo
     check(o.movingMean >= o.mean * 0.5, `${say} most of them move (${o.movingMean.toFixed(1)})`)
     check(o.popped === 0, `${say} none comes into being in view (${o.popped})`)
     check(o.most <= 73, `${say} the count of cars stays what it was (${o.most} at the most)`)
+    check(o.made <= FILL_CARS, `${say} the first cars are made over several frames (${o.made} in one at the most)`)
     check(o.deep === 0, `${say} no body goes into another (${o.deep})`)
     // (None is sent to a two-way street while the player stands: what comes there later is the ordinary spread, 12 m apart.)
     if (opts.oneWay || opts.speed) check(o.closeJoin === 0, `${say} there is room to steer between those that join (${o.closeJoin} of ${o.joined} too near)`)
