@@ -9,6 +9,7 @@ import { createFurniture, furnitureView, LAMP, openFurniture, POLE, rotate, setF
 import { furnitureMesh, insulator, LAMP_LIGHT, MATTER, SHAPES, VERTEX_WORDS } from '../../../engine/page/street-furniture-mesh.ts'
 import { bladesAt, createStreetNames, signName } from '../../../engine/page/street-names.ts'
 import { read as readTold } from '../../../engine/page/told.ts'
+import { auditInvisibleHits } from '../places/sf/main/physics-mover-effects.ts'
 import { tieWires } from '../../../engine/page/wire-ties.ts'
 
 const LAMP_AT = [1000, 100, 2000], POLE_AT = [1200, 100, 2000]
@@ -19,6 +20,15 @@ const piece = () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], meshDrawn: false, born
 const bodyAt = (at) => { const p = piece(); p.born.low = [at[0], at[1] + 1, at[2]]; p.pos = [at[0], at[1] + 1, at[2]]; return p }
 const world = (f, over = {}) => (dt) => f.step(dt, [1000, 120, 2000], over.kind ?? (() => 1), () => true, () => 101, over.crackle ?? null)
 const felled = (what, at, id = 7, toward = [1, 0]) => ({ id, what, at, toward, how: 1 })
+
+test('a wall fitting that falls is not taken for a lamp or a pole', () => {
+  const audit = (how) => auditInvisibleHits({ struck: [], felled: [{ ...felled(LAMP, LAMP_AT), how }] }, null, 0, 0, 5120, null)
+  assert.equal(audit(1), 1, 'a lamp whose tile is not up is a hit on something unseen')
+  assert.equal(audit(256 | 1), 0)
+  // physics-bridge.ts hands each fall to one of the two.
+  const bridge = readFileSync(new URL('../places/sf/main/physics-bridge.ts', import.meta.url), 'utf8')
+  assert.match(bridge, /for \(const f of told\.felled\) if \(!fallenFittings\.felled\(f\) && FURNITURE_ON\) furniture\.felled\(/)
+})
 
 test('a tile is listed once, and a lamp that stands lights the street from its head', () => {
   const f = createFurniture(), list = words([LAMP, LAMP_AT, 83])

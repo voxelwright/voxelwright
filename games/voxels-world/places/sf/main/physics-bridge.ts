@@ -22,6 +22,7 @@ import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
 import { STYLE_C } from '../../../../../engine/page/style.ts'
 import { noteBusy } from '../../../../../engine/page/stall-blame.ts'
 import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-probe.ts'
+import { fallenFittings } from '../../../../../engine/page/fitting-wire.ts'
 import { furniture, type Near } from '../../../../../engine/page/street-furniture.ts'
 import { releaseBuffer, retireCoreEdits, supportsDisplayCuts, writeWorldEdit } from '../../../../../engine/page/wasm.ts'
 import type { Flowing } from '../../../../../engine/page/water.ts'
@@ -1110,7 +1111,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       if (world.paged) pagedSbv.applyAnswer(answer)
       // A street lamp, sign or pole that came down is drawn as itself and not as its cells (#1450).
-      if (FURNITURE_ON) for (const f of told.felled) furniture.felled(f, moving.get(f.id), !far || far.live)
+      // A fitting's fall comes the same way, with its own id where a lamp's kind would be (#2647).
+      for (const f of told.felled) if (!fallenFittings.felled(f) && FURNITURE_ON) furniture.felled(f, moving.get(f.id), !far || far.live)
       if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
       // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
       // it freed, though a wide building or a tower comes loose over later answers.
