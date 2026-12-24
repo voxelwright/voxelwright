@@ -8,7 +8,7 @@ import type { World } from '../world.ts'
  * Generates the shared half-res G-Buffer pass (`vs` + `fs_half_gbuf`) consumed by live Voxel GI
  * and ReSTIR-DI right after Pass 1 (`cs_vis`) and before Pass 2 (`march-shade.ts`).
  * Outputs half-res depth (reversed-Z `depth32float`), world normal + linearZ (`rgba16float`), analytic motion
- * vectors (`rg16float`, `prevUV - jitUV`), surface material (`rgba8unorm`: rough, metal, wetSurf, surfTag),
+ * vectors (`rgba16float`, `prevUV - jitUV` in `.xy`), surface material (`rgba8unorm`: rough, metal, wetSurf, surfTag),
  * and linear surface albedo (`rgba8unorm`: baseAlbedo.rgb, surfTag).
  */
 export function halfGbufCode(deps: Pick<TraceCodeDeps, 'GLOBALS' | 'LIT_LETTERS' | 'EDITS'>): string {
@@ -42,7 +42,7 @@ const FAR = 100000.0;
 
 struct HalfGbufOut {
   @location(0) geom: vec4f,
-  @location(1) velocity: vec2f,
+  @location(1) velocity: vec4f,
   @location(2) material: vec4f,
   @location(3) albedo: vec4f,
   @builtin(frag_depth) depth: f32,
@@ -59,7 +59,7 @@ struct HalfGbufOut {
   let fpx = clamp(hpx * 2, vec2i(0), maxFull);
   let v1 = textureLoad(vis1Tex, fpx, 0);
   if (v1.x < 0.0) {
-    return HalfGbufOut(vec4f(0.0), vec2f(0.0), vec4f(0.9, 0.0, 0.0, 0.0), vec4f(1.0, 1.0, 1.0, 0.0), 0.0);
+    return HalfGbufOut(vec4f(0.0), vec4f(0.0), vec4f(0.9, 0.0, 0.0, 0.0), vec4f(1.0, 1.0, 1.0, 0.0), 0.0);
   }
   let jitUV = (vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy) / g.res;
   let uv = jitUV * 2.0 - 1.0;
@@ -109,7 +109,7 @@ struct HalfGbufOut {
   var baseAlb = m.colour;
   if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { baseAlb = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
   baseAlb = clamp(baseAlb, vec3f(0.04), vec3f(1.0));
-  return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vel, vec4f(surfRough, surfMet, wetSurf, surfTagNorm), vec4f(baseAlb, lodCodeNorm), d);
+  return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vec4f(vel, 0.0, 0.0), vec4f(surfRough, surfMet, wetSurf, surfTagNorm), vec4f(baseAlb, lodCodeNorm), d);
 }
 `
 }

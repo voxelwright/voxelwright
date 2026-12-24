@@ -181,14 +181,15 @@ export function destroyMarcher(st: MarchState) {
     safe(() => gone.velocity.destroy())
     safe(() => gone.visNormal.destroy())
   }))
-  for (const tex of [
+  for (const tex of new Set([
     st.gtaoFallbackTex, st.reflFallbackTex, st.zeroHalfTex, st.zeroHalfArrayTex, st.restirPackedTex, st.beamTex, st.vis0Tex, st.vis1Tex,
     st.vis0CoarseTex, st.vis1CoarseTex, st.halfDepthTex, st.halfVelTex, st.halfMatTex, st.halfAlbedoTex,
+    st.reflHalfGeomFallbackTex, st.reflHalfVelFallbackTex, st.reflHalfMatFallbackTex,
     st.screenTexture, st.clusterFallbackGoboTex, st.dynShadowFallbackTex, st.skyViewFallbackTex,
     st.skyAerialFallbackTex, st.wireShadowFallbackTex, st.volCloudsFallbackTex, st.groundTrailFallbackTex, st.windFallbackTex,
     st.pointTexture, st.pointDepthTex, st.photoScratchTex, st.photoScratchDepth,
     ...(st.reflHistTex ?? []), ...(st.reflMetaTex ?? []),
-  ]) {
+  ])) {
     if (tex) safe(() => tex.destroy())
   }
   st.runoff?.destroy()
