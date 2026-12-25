@@ -3,7 +3,7 @@
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { Edit } from './edits.ts'
 import { type DownTree, FallenTrees, MAX_DOWN } from './fallen-trees.ts'
-import { lobeMesh, palmMesh, VERTEX_WORDS, type LobeForm, type PalmForm } from './street-tree-mesh.ts'
+import { lobeMesh, palmMesh, TREE_WELL_Y, VERTEX_WORDS, type LobeForm, type PalmForm } from './street-tree-mesh.ts'
 
 export const TREE_STRIDE = 12 // bay/trees.rs TreeWire
 export const INSTANCE_WORDS = 12
@@ -432,11 +432,18 @@ const ASPHALT_MAT = 6
 const GRASS_MAT = 3
 const EARTH_MAT = 1
 const MAX_WELL_SLOPE = 0.30
+const MAX_WELL_LIFT = 6.0
+const SLOPE_GRID_OFFSETS = [-11, -4, 0, 4, 11] as const
+const WELL_GRID_LOCAL = [-1, -0.5, 0, 0.5, 1] as const
+const WELL_SOIL_EXTENT = 0.775
+const WELL_SOIL_CLEARANCE = 0.16
+const WELL_RIM_CLEARANCE = 0.34
 
 /**
- * Packs local sidewalk slope (`slopeX`, `slopeZ` in `[-0.30, +0.30]`), vertical sidewalk lift offset (`wellLift`),
- * and probed concrete sidewalk residency into the unused `clumpMask` word (`u[j + 7]`) of a standing stem instance.
- * Bit 31 is strictly `0` so `0xffffffff` remains the legacy unpacked sentinel for tests without a ground probe.
+ * Packs local sidewalk slope (`slopeX`, `slopeZ` in `[-0.30, +0.30]`), vertical sidewalk lift offset (`wellLift` in
+ * `[-6.0, +6.0]` cells inside the 9-bit signed field), and probed concrete sidewalk residency into the unused
+ * `clumpMask` word (`u[j + 7]`) of a standing stem instance. Bit 31 is strictly `0` so `0xffffffff` remains the
+ * legacy unpacked sentinel for tests without a ground probe.
  */
 export function packStemWellData(
   slopeX: number,
@@ -447,7 +454,7 @@ export function packStemWellData(
 ): number {
   const sx = Math.max(-307, Math.min(307, Math.round(Math.max(-MAX_WELL_SLOPE, Math.min(MAX_WELL_SLOPE, slopeX)) * 1024)))
   const sz = Math.max(-307, Math.min(307, Math.round(Math.max(-MAX_WELL_SLOPE, Math.min(MAX_WELL_SLOPE, slopeZ)) * 1024)))
-  const ly = Math.max(-128, Math.min(128, Math.round(Math.max(-4.0, Math.min(4.0, wellLift)) * 32)))
+  const ly = Math.max(-192, Math.min(192, Math.round(Math.max(-MAX_WELL_LIFT, Math.min(MAX_WELL_LIFT, wellLift)) * 32)))
   return (
     (sx & 0x3ff) |
     ((sz & 0x3ff) << 10) |
@@ -914,53 +921,181 @@ export class StreetTrees {
   private probeStemWell(w: Int32Array, i: number): number {
     const probe = this.ground
     if (!probe) return INTACT
-    const cx = Math.round(w[i + 2] / SCALE)
+    const stemX = w[i + 2] / SCALE
     const baseY = w[i + 3] / SCALE
-    const cz = Math.round(w[i + 4] / SCALE)
+    const stemZ = w[i + 4] / SCALE
+    const cx = Math.floor(stemX)
+    const cz = Math.floor(stemZ)
     const g0 = probe.groundAt(cx, cz)
     if (g0 < -4 || !Number.isFinite(g0)) {
       if (!this.pendingSlopeProbe) this.pendingSlopeProbe = [cx, cz]
       return packStemWellData(0, 0, 0, false, false)
     }
-    const gxp12 = probe.groundAt(cx + 12, cz), gxn12 = probe.groundAt(cx - 12, cz)
-    const gxp6 = probe.groundAt(cx + 6, cz), gxn6 = probe.groundAt(cx - 6, cz)
-    const gzp12 = probe.groundAt(cx, cz + 12), gzn12 = probe.groundAt(cx, cz - 12)
-    const gzp6 = probe.groundAt(cx, cz + 6), gzn6 = probe.groundAt(cx, cz - 6)
 
-    let slopeX = 0
-    if (gxp12 >= -4 && gxn12 >= -4 && Math.abs(gxp12 - gxn12) <= 10) {
-      const farX = (gxp12 - gxn12) / 24
-      const nearX = (gxp6 >= -4 && gxn6 >= -4 && Math.abs(gxp6 - gxn6) <= 6) ? (gxp6 - gxn6) / 12 : farX
-      slopeX = 0.65 * farX + 0.35 * nearX
+    // Fit kerb-free local terrain slope via centered 2D least-squares over a 5x5 grid of integer groundAt samples,
+    // suppressing quantization error (~5x tighter than single +/-12 pairs) while rejecting retaining walls / cliffs.
+    let n = 0, sumX = 0, sumZ = 0, sumG = 0
+    const sxBuf: number[] = []
+    const szBuf: number[] = []
+    const sgBuf: number[] = []
+    for (const oz of SLOPE_GRID_OFFSETS) {
+      for (const ox of SLOPE_GRID_OFFSETS) {
+        const g = ox === 0 && oz === 0 ? g0 : probe.groundAt(cx + ox, cz + oz)
+        if (!Number.isFinite(g) || g < -4) {
+          if (!this.pendingSlopeProbe) this.pendingSlopeProbe = [cx + ox, cz + oz]
+          continue
+        }
+        const dist = Math.hypot(ox, oz)
+        if (dist > 0 && Math.abs(g - g0) > 0.35 * dist + 2.5) continue
+        sxBuf.push(ox); szBuf.push(oz); sgBuf.push(g)
+        sumX += ox; sumZ += oz; sumG += g; n++
+      }
     }
-    let slopeZ = 0
-    if (gzp12 >= -4 && gzn12 >= -4 && Math.abs(gzp12 - gzn12) <= 10) {
-      const farZ = (gzp12 - gzn12) / 24
-      const nearZ = (gzp6 >= -4 && gzn6 >= -4 && Math.abs(gzp6 - gzn6) <= 6) ? (gzp6 - gzn6) / 12 : farZ
-      slopeZ = 0.65 * farZ + 0.35 * nearZ
+    let slopeX = 0, slopeZ = 0
+    if (n >= 3) {
+      const mx = sumX / n, mz = sumZ / n, mg = sumG / n
+      let sXX = 0, sZZ = 0, sXZ = 0, sXG = 0, sZG = 0
+      for (let k = 0; k < n; k++) {
+        const dx = sxBuf[k] - mx, dz = szBuf[k] - mz, dg = sgBuf[k] - mg
+        sXX += dx * dx; sZZ += dz * dz; sXZ += dx * dz
+        sXG += dx * dg; sZG += dz * dg
+      }
+      const det = sXX * sZZ - sXZ * sXZ
+      if (det > 1e-3) {
+        slopeX = (sZZ * sXG - sXZ * sZG) / det
+        slopeZ = (sXX * sZG - sXZ * sXG) / det
+      } else {
+        if (sXX > 1e-3) slopeX = sXG / sXX
+        if (sZZ > 1e-3) slopeZ = sZG / sZZ
+      }
     }
+    const clampedSx = Math.max(-MAX_WELL_SLOPE, Math.min(MAX_WELL_SLOPE, slopeX))
+    const clampedSz = Math.max(-MAX_WELL_SLOPE, Math.min(MAX_WELL_SLOPE, slopeZ))
+    const qSlopeX = Math.max(-307, Math.min(307, Math.round(clampedSx * 1024))) / 1024
+    const qSlopeZ = Math.max(-307, Math.min(307, Math.round(clampedSz * 1024))) / 1024
 
-    // Sample rendered sidewalk top across the full well footprint (center + inner/outer cardinal + diagonal perimeter)
-    // and take the max positive residual above the smooth slope plane (+ half-cell slope clearance) so discrete 1-cell
-    // sloped voxel sidewalk stair-steps NEVER depth-occlude the recessed soil pan or submerge downhill/kerb-edge wells.
+    // Match street-tree-view.ts exact rotated well footprint (wellHalf in [6.2, 8.2] rotated by instance yaw) so every
+    // discrete 10 cm stepped voxel under both the soil pan and all 4 outer concrete curb corners is cleared cleanly.
     let wellLift = 0
     if (probe.surfaceAt) {
-      let maxResidual = -Infinity
-      const wellOffsets: readonly [number, number][] = [
-        [0, 0],
-        [4, 0], [-4, 0], [0, 4], [0, -4],
-        [7, 0], [-7, 0], [0, 7], [0, -7],
-        [5, 5], [-5, 5], [5, -5], [-5, -5],
-      ]
-      for (const [ox, oz] of wellOffsets) {
-        const sy = probe.surfaceAt(cx + ox, cz + oz)
-        if (!Number.isFinite(sy) || sy <= -4) continue
-        const expected = baseY + 2.0 + ox * slopeX + oz * slopeZ
-        const residual = sy - expected
-        if (Math.abs(residual) <= 3.5 && residual > maxResidual) maxResidual = residual
+      const rBase = Math.max(w[i + 5] / SCALE, 0.05)
+      const height = Math.max(w[i + 6] / SCALE, 0.1)
+      const form = (w[i + 1] >>> 8) & 255
+      const minTrunkR = form < 5
+        ? Math.min(2.75, Math.max(1.40, height * 0.021))
+        : Math.min(2.55, Math.max(1.35, height * 0.020))
+      const effWellR = Math.max(rBase, minTrunkR)
+      const wellHalf = Math.min(8.2, Math.max(6.2, Math.max(effWellR * 2.5, effWellR + 3.0)))
+      const angle = ((w[i + 8] & 65535) / TURN) * 2 * Math.PI
+      const cosA = Math.cos(angle)
+      const sinA = Math.sin(angle)
+
+      // Lowest plane height (localY - clearance + slope) over any point (px, pz) inside the rotated well.
+      const evalPointPlane = (px: number, pz: number): number => {
+        const dx = px - stemX, dz = pz - stemZ
+        const lx = (dx * cosA + dz * sinA) / wellHalf
+        const lz = (-dx * sinA + dz * cosA) / wellHalf
+        const maxL = Math.max(Math.abs(lx), Math.abs(lz))
+        if (maxL > 1.0001) return Infinity
+        const refY = maxL <= WELL_SOIL_EXTENT
+          ? TREE_WELL_Y.soilMin - WELL_SOIL_CLEARANCE
+          : TREE_WELL_Y.rimTop - WELL_RIM_CLEARANCE
+        return refY + dx * qSlopeX + dz * qSlopeZ
       }
-      if (Number.isFinite(maxResidual)) {
-        wellLift = maxResidual + 0.5 * (Math.abs(slopeX) + Math.abs(slopeZ))
+
+      const spanX = wellHalf * (Math.abs(cosA) + Math.abs(sinA))
+      const spanZ = spanX
+      const ixMin = Math.floor(stemX - spanX) - 1
+      const ixMax = Math.floor(stemX + spanX) + 1
+      const izMin = Math.floor(stemZ - spanZ) - 1
+      const izMax = Math.floor(stemZ + spanZ) + 1
+      const strideX = ixMax - ixMin + 1
+      const padLocal = 0.72 / wellHalf
+
+      interface WellCell { readonly ix: number; readonly iz: number; readonly g: number; minPlane: number; gLift: number }
+      const cells: WellCell[] = []
+      const cellIndex = new Map<number, WellCell>()
+      const keyOf = (ix: number, iz: number) => (iz - izMin) * strideX + (ix - ixMin)
+
+      for (let iz = izMin; iz <= izMax; iz++) {
+        for (let ix = ixMin; ix <= ixMax; ix++) {
+          const cdx = ix + 0.5 - stemX, cdz = iz + 0.5 - stemZ
+          const clx = (cdx * cosA + cdz * sinA) / wellHalf
+          const clz = (-cdx * sinA + cdz * cosA) / wellHalf
+          if (Math.abs(clx) > 1.0 + padLocal || Math.abs(clz) > 1.0 + padLocal) continue
+          let minPlane = evalPointPlane(ix + 0.5, iz + 0.5)
+          const p00 = evalPointPlane(ix, iz); if (p00 < minPlane) minPlane = p00
+          const p10 = evalPointPlane(ix + 1, iz); if (p10 < minPlane) minPlane = p10
+          const p01 = evalPointPlane(ix, iz + 1); if (p01 < minPlane) minPlane = p01
+          const p11 = evalPointPlane(ix + 1, iz + 1); if (p11 < minPlane) minPlane = p11
+          if (!Number.isFinite(minPlane)) continue
+          const g = probe.groundAt(ix, iz)
+          if (!Number.isFinite(g) || g < -4) continue
+          const cell: WellCell = { ix, iz, g, minPlane, gLift: (g + 2) - (baseY + minPlane) }
+          cells.push(cell)
+          cellIndex.set(keyOf(ix, iz), cell)
+        }
+      }
+
+      // Include the well's exact 5x5 rotated local sample points (4 rim corners, edge midpoints, soil pan, center)
+      // so boundary voxels touching only a well corner are also accounted for accurately.
+      const gridCells: WellCell[] = []
+      for (const lz of WELL_GRID_LOCAL) {
+        for (const lx of WELL_GRID_LOCAL) {
+          const dx = (lx * cosA - lz * sinA) * wellHalf
+          const dz = (lx * sinA + lz * cosA) * wellHalf
+          const px = stemX + dx, pz = stemZ + dz
+          const ix = Math.floor(px), iz = Math.floor(pz)
+          const ptPlane = evalPointPlane(px, pz)
+          if (!Number.isFinite(ptPlane)) continue
+          const k = keyOf(ix, iz)
+          let cell = cellIndex.get(k)
+          if (!cell) {
+            const g = probe.groundAt(ix, iz)
+            if (!Number.isFinite(g) || g < -4) continue
+            cell = { ix, iz, g, minPlane: ptPlane, gLift: (g + 2) - (baseY + ptPlane) }
+            cells.push(cell)
+            cellIndex.set(k, cell)
+          } else if (ptPlane < cell.minPlane) {
+            cell.minPlane = ptPlane
+            cell.gLift = (cell.g + 2) - (baseY + ptPlane)
+          }
+          gridCells.push(cell)
+        }
+      }
+
+      let maxLift = -Infinity
+      const probed = new Set<number>()
+      const evalSurfaceCell = (cell: WellCell) => {
+        const k = keyOf(cell.ix, cell.iz)
+        if (probed.has(k)) return
+        probed.add(k)
+        const sy = probe.surfaceAt!(cell.ix, cell.iz)
+        if (!Number.isFinite(sy) || sy <= -4) return
+        // On raised sidewalk columns (kerb = 1 -> sy - g >= 1.35), uncarved L0 voxels or L1 steps can reach g + 2
+        // even where graded surface4_at returns h + 2; road columns (kerb = 0) stay at sy.
+        const effTop = sy - cell.g >= 1.35 ? Math.max(sy, cell.g + 2) : sy
+        const rawRes = effTop - (baseY + 2.0 + (cell.ix + 0.5 - stemX) * qSlopeX + (cell.iz + 0.5 - stemZ) * qSlopeZ)
+        if (Math.abs(rawRes) > 3.5) return
+        const reqLift = effTop - (baseY + cell.minPlane)
+        if (reqLift > maxLift) maxLift = reqLift
+      }
+
+      // First probe the 5x5 rotated well grid, then check peak discrete-step cells in descending gLift order until
+      // no remaining cell can beat maxLift (since rendered sidewalk top <= g + 2.5).
+      for (const cell of gridCells) evalSurfaceCell(cell)
+      cells.sort((a, b) => b.gLift - a.gLift)
+      let extraProbes = 0
+      for (const cell of cells) {
+        if (Number.isFinite(maxLift) && cell.gLift <= maxLift + 0.01) break
+        if (probed.has(keyOf(cell.ix, cell.iz))) continue
+        evalSurfaceCell(cell)
+        if (++extraProbes >= 28) break
+      }
+
+      if (Number.isFinite(maxLift)) {
+        // Add gentle slope-proportional margin for coarse L1 20 cm sidewalk steps further downhill (0 on flat streets).
+        wellLift = maxLift + 0.45 * (Math.abs(qSlopeX) + Math.abs(qSlopeZ))
       }
     }
 
@@ -987,7 +1122,7 @@ export class StreetTrees {
         probedConcrete = concreteHits >= 2 || (concreteHits >= 1 && naturalHits === 0)
       }
     }
-    return packStemWellData(slopeX, slopeZ, wellLift, probedConcrete, probedValid)
+    return packStemWellData(qSlopeX, qSlopeZ, wellLift, probedConcrete, probedValid)
   }
 
   /** Writes a record as the next instance of its group, its place counted from here, and returns its slot. */
