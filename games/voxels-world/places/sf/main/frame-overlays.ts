@@ -13,6 +13,7 @@ import { MIRRORS, SHADOWS, type OverlayTemporal, type View } from '../../../../.
 import type { SourceDisplayInput } from '../../../../../engine/page/oracle-glb.ts'
 import { PACE_GPU_PIECES_HERO, paceRan } from '../../../../../engine/page/pace-probe.ts'
 import type { Piece, Pieces } from '../../../../../engine/page/pieces.ts'
+import type { StreetTreeView } from '../../../../../engine/page/street-tree-view.ts'
 import { createPostOverlayFx } from './frame-post-fx.ts'
 import { createOverlayPass } from './overlay-pass.ts'
 import { createRenderGraph, type RenderGraph } from '../../../../../engine/page/render-graph.ts'
@@ -72,6 +73,7 @@ const NO_SIGNS: readonly SignSpec[] = []
 export function addOverlayCulling(
   graph: RenderGraph, to: Target, pyramid: HiZPyramid | null,
   pieces: Pick<Pieces, 'dispatchCull'> | null,
+  streetTrees: Pick<StreetTreeView, 'dispatchCull'> | null = null,
 ) {
   graph.beginFrame()
   let snapshot: HiZSnapshot | null = null
@@ -87,6 +89,13 @@ export function addOverlayCulling(
     dependsOn,
     sideEffect: true,
     execute: ({ encoder }) => { pieces.dispatchCull(encoder, snapshot) },
+  })
+  if (streetTrees) graph.addPass({
+    name: 'street-trees-gpu-cull',
+    kind: 'custom',
+    dependsOn,
+    sideEffect: true,
+    execute: ({ encoder }) => { streetTrees.dispatchCull(encoder, snapshot) },
   })
 }
 
@@ -888,12 +897,19 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const inlineCarplay = Boolean(overlayMask && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
       // All active overlay-aux passes share `(march.surfaceAuxView, to.depth)` and auto-merge into 1 pass via RenderGraph (#1495).
       overlayPasses.passes = (overlayMask ? 1 : 0) + (drawBank ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + (copySceneColorForGlass ? 1 : 0) + (anyOverlayAux ? 1 : 0)
-      // GPU-driven Reversed-Z Hi-Z pyramid + compute culling for pieces (#1495; sculpted street cars cull on the CPU, #2239).
+      // GPU-driven Reversed-Z Hi-Z pyramid + compute culling for pieces & street trees (#1495, #2646; sculpted street cars cull on the CPU, #2239).
       // Scheduled through the declarative Render Graph before `overlay-tbdr` opens so `hiz-build` orders strictly before cull dispatches.
       const runPiecesCull = Boolean(drawPieces && falling && !activeProbe)
-      if (runPiecesCull) {
-        const useHiZ = !podiumActive && !off.has('hiz') && Boolean(to.depth)
-        addOverlayCulling(overlayGraph, to, useHiZ ? hizPyramid : null, falling)
+      const runTreesCull = Boolean(drawStreetTrees && streetTreeView && !activeProbe)
+      if (runPiecesCull || runTreesCull) {
+        const useHiZ = !podiumActive && !off.has('hiz') && Boolean(to.depth) && (runPiecesCull || qualityTier !== 'min')
+        addOverlayCulling(
+          overlayGraph,
+          to,
+          useHiZ ? hizPyramid : null,
+          runPiecesCull ? falling : null,
+          runTreesCull ? streetTreeView : null,
+        )
         accumOverlayFrameStats(overlayGraph.execute(encoder))
       }
       if (overlayMask) {
