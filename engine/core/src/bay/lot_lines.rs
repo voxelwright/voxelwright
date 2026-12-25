@@ -87,7 +87,12 @@ impl Pack {
             }
             let own = b.first..b.first + b.count;
             let was = self.verts[own.clone()].to_vec();
-            if lots.iter().flatten().fold(false, |moved, line| draw_back(&mut self.verts[own.clone()], line) || moved) {
+            // (Every line has its turn: one that moved a wall does not spare it the next.)
+            let mut moved = false;
+            for line in lots.iter().flatten() {
+                moved |= draw_back(&mut self.verts[own.clone()], line);
+            }
+            if moved {
                 // (Its bounds are its name to the rest of the city, so it stays in them.)
                 let (low, high) = (b.low, b.high);
                 for v in &mut self.verts[own] {

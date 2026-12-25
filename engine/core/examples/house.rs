@@ -85,16 +85,6 @@ struct Hit {
 }
 
 impl World {
-    fn kind(&self, p: [i32; 3]) -> u16 {
-        let l = [p[0] - self.low[0], p[1] - self.low[1], p[2] - self.low[2]];
-        if (0..3).any(|i| l[i] < 0 || l[i] >= self.n[i] * 8) { return 0; }
-        let b = [l[0] >> 3, l[1] >> 3, l[2] >> 3];
-        match &self.bricks[((b[1] * self.n[2] + b[2]) * self.n[0] + b[0]) as usize] {
-            Brick::One(k) => *k,
-            Brick::Many(cells) => cells[((l[1] & 7) * 64 + (l[2] & 7) * 8 + (l[0] & 7)) as usize],
-        }
-    }
-
     /// First thing met; clear glass is passed and counted.
     fn cast(&self, o: [f32; 3], d: [f32; 3], most: f32, glass: &mut u32) -> Option<Hit> {
         let o = [0, 1, 2].map(|i| o[i] - self.at[i]);
@@ -282,7 +272,7 @@ fn main() {
     let mut picture = vec![0; SIZE.0 * SIZE.1 * 3];
     for (y, row) in rows { picture[y * SIZE.0 * 3..(y + 1) * SIZE.0 * 3].copy_from_slice(&row); }
     let mut file = std::fs::File::create(&args[2]).unwrap();
-    write!(file, "P6 {} {} 255\n", SIZE.0, SIZE.1).unwrap();
+    writeln!(file, "P6 {} {} 255", SIZE.0, SIZE.1).unwrap();
     file.write_all(&picture).unwrap();
     println!("picture {:?}", t.elapsed());
 }

@@ -15,7 +15,8 @@ fn a_neighbour_goes_back_to_the_line_of_a_lot_beside_it() {
         (-12.3, 361.1, STREET), (-12.9, 243.4, STREET), (2.3, 194.2, 1), (180.1, 186.3, 4),
     ]);
     let mut now = was.clone();
-    assert!(lines.iter().fold(false, |moved, line| draw_back(&mut now, line) || moved));
+    let moved = lines.iter().filter(|line| draw_back(&mut now, line)).count();
+    assert!(moved > 0);
     for (i, (v, w)) in now.iter().zip(&was).enumerate() {
         let d = [v[0] as f32 - front.from[0], v[1] as f32 - front.from[1]];
         let (a, o) = (dot(d, front.way), dot(d, side.way));
@@ -35,7 +36,7 @@ fn a_neighbour_goes_back_to_the_line_of_a_lot_beside_it() {
         ring(&[(320.0, -12.0, STREET), (420.0, -12.0, STREET), (420.0, 200.0, 1), (320.0, 200.0, 1 | 4)]),
     ] {
         let mut same = other.clone();
-        assert!(!lines.iter().fold(false, |moved, line| draw_back(&mut same, line) || moved));
+        assert!(!lines.iter().any(|line| draw_back(&mut same, line)));
         assert_eq!(same, other);
     }
 }

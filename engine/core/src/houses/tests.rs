@@ -142,7 +142,7 @@ fn a_whole_column_and_a_single_read_are_the_same_house() {
     let h = make(&corner());
     let mut out = [0; 64];
     for i in 0..4000 {
-        let roll = |k| crate::hash::hash(i, k, 5) as u32;
+        let roll = |k| crate::hash::hash(i, k, 5);
         let s = 0.1 * f32::from(1u16 << (roll(1) % 5));
         let at = ((roll(2) % 2200) as f32 * 0.01 - 2.0, (roll(3) % 2500) as f32 * 0.01 - 2.0);
         h.column(at, s * 0.5, s, 0..64, &mut out);
@@ -377,7 +377,7 @@ fn a_corner_on_the_right_is_the_left_one_in_a_mirror() {
     let gold = |k: u8| k == crate::kinds::STEEL;
     let (mut told, mut same) = (0, 0);
     for i in 0..60_000 {
-        let roll = |k| crate::hash::hash(i, k, 9) as u32;
+        let roll = |k| crate::hash::hash(i, k, 9);
         // (Off the lines cells end on, where a mirror may round the other way.)
         let [a, y, o] = [(roll(1) % 900) as f32 - 90.0 + 0.37, (roll(2) % 900) as f32 + 0.41, (roll(3) % 960) as f32 - 60.0 + 0.43];
         let read = |h: &House, a: f32| crate::kinds::material(h.kind_at((a / Q + h.origin[0], o / Q + h.origin[1]), y / Q, 0.025));
