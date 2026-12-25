@@ -59,6 +59,17 @@ class ImprovedPriors(unittest.TestCase):
         self.assertEqual(hp.features(flat_over_garage)["storeys"], 2)  # features() keeps original contract
         self.assertEqual(hp.estimate_floors(flat_over_garage), 3)
 
+        # Midcentury 2-story-over-garage apartments (assessor=2 living stories under >= 8.4 m eave -> 3 physical stories).
+        midcentury_over_garage = building(23, year_built=1963, use="apartments", units=6, storeys_assessor=2, storeys_measured=3, eave_m=9.9, width_m=7.8)
+        self.assertEqual(hp.predict_prior(midcentury_over_garage)["rules"]["ground"], "garage")
+        self.assertEqual(hp.estimate_floors(midcentury_over_garage), 3)
+
+        # Low-eave 2-story over-garage apartment (< 8.4 m) and taller multi-story apartments (assessor >= 3) stay at assessor count.
+        low_two_story = building(24, year_built=1963, use="apartments", units=6, storeys_assessor=2, storeys_measured=3, eave_m=8.0, width_m=7.8)
+        self.assertEqual(hp.estimate_floors(low_two_story), 2)
+        tall_four_story = building(25, year_built=1965, use="apartments", units=18, storeys_assessor=4, storeys_measured=6, eave_m=18.2, width_m=20.0)
+        self.assertEqual(hp.estimate_floors(tall_four_story), 4)
+
         # Commercial tall ground storeys keep the assessor storey count (1 tall shop storey at 6.1 m stays 1).
         tall_shop = building(21, use="shops", storeys_assessor=1, storeys_measured=2, eave_m=6.1)
         self.assertEqual(hp.estimate_floors(tall_shop), 1)

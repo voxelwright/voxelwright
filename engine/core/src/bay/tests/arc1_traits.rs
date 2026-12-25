@@ -306,6 +306,8 @@ fn bayc_v3_roundtrips_building_traits_and_rejects_v2() {
         window_style: WindowStyle::Arched,
         sockets: trait_sockets::SOCKETS_AUTHORITATIVE | trait_sockets::CENTRAL_PORTAL | trait_sockets::TWO_FIRE_ESCAPES,
         base_kind: kind(PLASTER, grey(12)),
+        floors: 4,
+        upper_base: 58,
     };
 
     let mut cooked = Vec::new();
@@ -860,4 +862,513 @@ fn window_styles_sash_grouped_arched_ribbon_and_full_height() {
         GLASS,
         "FullHeight window must glaze near the ceiling slab (fy=storey-3)"
     );
+}
+
+#[test]
+fn sloped_three_story_shopfront_allocates_equal_height_upper_floors() {
+    let brick_wall = kind(BRICK, colour(2, 9));
+    let cream_trim = kind(PLASTER, colour(3, 0));
+
+    // 16 m facade sloping ~18% grade eastward: ground 100 at x=200 -> 129 at x=360.
+    // Eave at 250 (15.0 m above footprint min base 100; 12.1 m above uphill corner).
+    let spec = RawBuildingSpec {
+        bx0: 200,
+        bx1: 360,
+        bz0: 200,
+        bz1: 300,
+        eave: 250,
+        wall: kind(PLASTER, colour(3, 1)),
+        trim: kind(PLASTER, WHITE),
+        home: true,
+        ground_floor: 1,
+        storey: 32,
+        module: 32,
+        seed: 965,
+        edge_looks: [3 | ((2 | 32) << 24), 1, 1, 1],
+    };
+    let raw = make_bay1_pack(&spec, |x, _| {
+        let t = (x - 200).clamp(0, 160);
+        (100 + (t * 29) / 160) as i16
+    });
+    let trait_rec = BuildingTrait {
+        key: record::key([spec.bx0, spec.bz0], [spec.bx1, spec.bz1]),
+        wall: brick_wall,
+        trim: cream_trim,
+        floors: 3,
+        bay_form_count: (BayForm::None as u8) | (4 << 4),
+        ground_roof: (GroundStyle::Shop as u8) | ((RoofEdge::Cornice as u8) << 4),
+        sockets: trait_sockets::SOCKETS_AUTHORITATIVE | trait_sockets::FIRE_ESCAPE,
+        base_kind: 0,
+        win_flags: WindowStyle::Sash as u16,
+    };
+    let mut rules_wire = PlaceRules::default().encode_wrl1();
+    rules_wire.extend_from_slice(&encode_arc1(&[trait_rec]));
+
+    for cooked in [false, true] {
+        install_rules_and_pack(&rules_wire, &raw, cooked);
+
+        // Measure contiguous vertical GLASS spans along both downhill (bay 0, x=220) and uphill (bay 3, x=340) columns.
+        // Glass sits at deep 1.5 (z=201) for non-recessed windows.
+        let measure_upper_spans = |x: i32| -> Vec<(i32, i32)> {
+            let mut spans = Vec::new();
+            let mut start: Option<i32> = None;
+            // Start above the highest shopfront belt (uphill ground ~124 + 36 = 160).
+            for y in 162..spec.eave {
+                let is_win = material(kind_single(x, y, 201)) == GLASS
+                    || (kind_single(x, y, 200) == 0 && kind_single(x, y, 201) == cream_trim);
+                match (start, is_win) {
+                    (None, true) => start = Some(y),
+                    (Some(s), false) => {
+                        spans.push((s, y));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s) = start {
+                spans.push((s, spec.eave));
+            }
+            spans
+        };
+
+        for (label, bx) in [("downhill bay 0", 218), ("uphill bay 3", 338)] {
+            let spans = measure_upper_spans(bx);
+            assert_eq!(
+                spans.len(),
+                2,
+                "cooked={cooked} {label}: expected exactly 2 upper-floor window bands above shopfront, got {spans:?}"
+            );
+            let h2 = spans[0].1 - spans[0].0;
+            let h3 = spans[1].1 - spans[1].0;
+            assert!(
+                h2 >= 18 && h3 >= 18,
+                "cooked={cooked} {label}: neither upper storey may be a squished clerestory (h2={h2}, h3={h3}, spans={spans:?})"
+            );
+            assert!(
+                (h2 - h3).abs() <= 2,
+                "cooked={cooked} {label}: upper floors 2 and 3 must have equal window vertical span (|h2-h3|<=2), got h2={h2}, h3={h3} ({spans:?})"
+            );
+        }
+
+        // Street-face sash frames (form == 10.0) must also match both upper floors with equal heights across all 4 bays.
+        let faces = street_faces_near(280, 195);
+        let sashes: Vec<&street_faces::StreetFace> = faces.iter().filter(|f| f.form == 10.0).collect();
+        assert_eq!(
+            sashes.len(),
+            8,
+            "cooked={cooked}: expected 4 bays x 2 equal upper floors = 8 sash street faces, got {}",
+            sashes.len()
+        );
+        let heights: Vec<i32> = sashes.iter().map(|f| f.height.round() as i32).collect();
+        let min_h = *heights.iter().min().unwrap();
+        let max_h = *heights.iter().max().unwrap();
+        assert!(
+            max_h - min_h <= 2,
+            "cooked={cooked}: all upper sash street faces must share equal height, got {heights:?}"
+        );
+    }
+
+    // Graceful clamping: when span above ground is physically too short for `floors: 5`, clamp cleanly without squishing.
+    let short_spec = RawBuildingSpec { eave: 196, ..spec };
+    let short_raw = make_bay1_pack(&short_spec, |x, _| (100 + ((x - 200).clamp(0, 160) * 16) / 160) as i16);
+    let short_trait = BuildingTrait {
+        key: record::key([short_spec.bx0, short_spec.bz0], [short_spec.bx1, short_spec.bz1]),
+        floors: 5,
+        ..trait_rec
+    };
+    let mut short_wire = PlaceRules::default().encode_wrl1();
+    short_wire.extend_from_slice(&encode_arc1(&[short_trait]));
+    install_rules_and_pack(&short_wire, &short_raw, false);
+    STATE.with(|s| {
+        let b = &s.packs.borrow()[0].buildings[0];
+        assert!(b.storey >= 24, "clamped storey must stay >= 24 cells, got {}", b.storey);
+        assert!(b.traits.floors <= 3, "physically short wall must clamp effective floor count, got {}", b.traits.floors);
+    });
+
+    reset();
+    fittings::clear();
+}
+
+#[test]
+fn blank_flat_roofed_wall_emits_zero_stray_edge_trim_bars() {
+    let stucco_wall = kind(PLASTER, colour(3, 7));
+    let contrast_trim = kind(PLASTER, WHITE);
+
+    // Sloped low windowless wall (like a hillside flat-roofed stucco wall): ground 120..146, eave 158 (1.2..3.8 m tall).
+    let spec = RawBuildingSpec {
+        bx0: 200,
+        bx1: 360,
+        bz0: 200,
+        bz1: 300,
+        eave: 158,
+        wall: kind(PLASTER, colour(16, 7)),
+        trim: contrast_trim,
+        home: false,
+        ground_floor: 0,
+        storey: 38,
+        module: 35,
+        seed: 72,
+        edge_looks: [3, 1, 1, 1],
+    };
+    let raw = make_bay1_pack(&spec, |x, _| {
+        let t = (x - 200).clamp(0, 160);
+        (146 - (t * 26) / 160) as i16
+    });
+    let trait_rec = BuildingTrait {
+        key: record::key([spec.bx0, spec.bz0], [spec.bx1, spec.bz1]),
+        wall: stucco_wall,
+        trim: contrast_trim,
+        floors: 3, // open-data prior overestimated floors from footprint min base
+        bay_form_count: BayForm::None as u8,
+        ground_roof: (GroundStyle::Plain as u8) | ((RoofEdge::Flat as u8) << 4),
+        sockets: trait_sockets::SOCKETS_AUTHORITATIVE,
+        base_kind: 0,
+        win_flags: WindowStyle::Sash as u16,
+    };
+    let mut wire = PlaceRules::default().encode_wrl1();
+    wire.extend_from_slice(&encode_arc1(&[trait_rec]));
+
+    for cooked in [false, true] {
+        install_rules_and_pack(&wire, &raw, cooked);
+
+        // Zero stray projecting trim/belt voxels outside the north wall (z = 197..200) and zero trim bars on the wall face (z = 200).
+        let mut stray_proj = 0usize;
+        let mut stray_face_trim = 0usize;
+        let mut stray_glass = 0usize;
+        for x in 201..359 {
+            let g = ground(x, 200);
+            for y in (g + 2)..spec.eave {
+                for z in 197..200 {
+                    if kind_single(x, y, z) != 0 {
+                        stray_proj += 1;
+                    }
+                }
+                let face_k = kind_single(x, y, 200);
+                if face_k == contrast_trim {
+                    stray_face_trim += 1;
+                }
+                if material(kind_single(x, y, 201)) == GLASS {
+                    stray_glass += 1;
+                }
+            }
+        }
+        assert_eq!(stray_proj, 0, "cooked={cooked}: blank flat-roofed wall must emit 0 projecting trim voxels");
+        assert_eq!(stray_face_trim, 0, "cooked={cooked}: blank flat-roofed wall must emit 0 flush trim bars");
+        assert_eq!(stray_glass, 0, "cooked={cooked}: blank 1-storey plain wall must emit 0 stray openings");
+
+        // Zero street-face stringcourse belts (form == 19.0) or heavy cornices (form == 13.0).
+        let faces = street_faces_near(280, 195);
+        let belt_or_cornice = faces.iter().filter(|f| f.form == 19.0 || f.form == 13.0).count();
+        assert_eq!(
+            belt_or_cornice, 0,
+            "cooked={cooked}: blank flat-roofed wall must emit 0 street-face stringcourse/cornice bars"
+        );
+    }
+
+    reset();
+    fittings::clear();
+}
+
+#[test]
+fn material_only_wall_override_preserves_survey_palette_colour() {
+    let survey_wall = kind(PLASTER, grey(10)); // dark surveyed wall colour
+    let survey_trim = kind(PLASTER, WHITE);
+    let spec = RawBuildingSpec {
+        bx0: 200,
+        bx1: 300,
+        bz0: 200,
+        bz1: 280,
+        eave: 220,
+        wall: survey_wall,
+        trim: survey_trim,
+        home: true,
+        ground_floor: 0,
+        storey: 32,
+        module: 30,
+        seed: 19,
+        edge_looks: [3, 1, 1, 1],
+    };
+    let raw = make_bay1_pack(&spec, |_, _| 120);
+    let key = record::key([spec.bx0, spec.bz0], [spec.bx1, spec.bz1]);
+
+    // 1. Material-only override `kind(WOOD, 0)` applies clapboard material while keeping `grey(10)` colour byte.
+    let mat_only = BuildingTrait {
+        key,
+        wall: kind(WOOD, 0),
+        trim: 0,
+        floors: 3,
+        bay_form_count: BayForm::None as u8,
+        ground_roof: (GroundStyle::Garage as u8) | ((RoofEdge::Flat as u8) << 4),
+        sockets: trait_sockets::SOCKETS_AUTHORITATIVE | trait_sockets::GARAGES,
+        base_kind: 0,
+        win_flags: WindowStyle::Grouped as u16,
+    };
+    let mut wire = PlaceRules::default().encode_wrl1();
+    wire.extend_from_slice(&encode_arc1(&[mat_only]));
+    install_rules_and_pack(&wire, &raw, false);
+    STATE.with(|s| {
+        let b = &s.packs.borrow()[0].buildings[0];
+        assert_eq!(b.wall, kind(WOOD, grey(10)), "material-only wall must change cladding to WOOD while preserving survey grey(10)");
+        assert_eq!(b.trim, survey_trim, "trim == 0 must preserve tile trim");
+        assert!(!b.guessed_wall, "material-only override must clear guessed_wall");
+    });
+
+    // 2. `wall == 0` keeps both original material and colour intact.
+    let keep_both = BuildingTrait { wall: 0, ..mat_only };
+    let mut wire0 = PlaceRules::default().encode_wrl1();
+    wire0.extend_from_slice(&encode_arc1(&[keep_both]));
+    install_rules_and_pack(&wire0, &raw, false);
+    STATE.with(|s| {
+        let b = &s.packs.borrow()[0].buildings[0];
+        assert_eq!(b.wall, survey_wall, "wall == 0 must preserve exact baked wall material and colour");
+    });
+
+    // 3. When the tile wall has `ci == 0` (bare material tone), `kind(BRICK, 0)` keeps bare brick (`ci == 0`)
+    //    while `kind(WOOD, 0)` upgrades to `grey(2)` so painted clapboard never renders as raw unpainted planks.
+    let bare_spec = RawBuildingSpec { wall: kind(BRICK, 0), ..spec };
+    let bare_raw = make_bay1_pack(&bare_spec, |_, _| 120);
+    let mut wire_brick = PlaceRules::default().encode_wrl1();
+    wire_brick.extend_from_slice(&encode_arc1(&[BuildingTrait { wall: kind(BRICK, 0), ..mat_only }]));
+    install_rules_and_pack(&wire_brick, &bare_raw, false);
+    STATE.with(|s| {
+        let b = &s.packs.borrow()[0].buildings[0];
+        assert_eq!(b.wall, kind(BRICK, 0), "bare brick tile must keep ci == 0 under material-only BRICK override");
+    });
+    install_rules_and_pack(&wire, &bare_raw, false);
+    STATE.with(|s| {
+        let b = &s.packs.borrow()[0].buildings[0];
+        assert_eq!(b.wall, kind(WOOD, grey(2)), "WOOD material-only override on ci == 0 must pick painted clapboard grey(2)");
+    });
+
+    reset();
+    fittings::clear();
+}
+
+#[test]
+fn ribbon_and_grouped_windows_align_under_rooftop_parapet_with_zero_dangling_mullions() {
+    // Regression for #2580 (WS4 Slice 3): fitted flat-roof parapets raise `*roof` (`top`) by ~6-8 cells
+    // on the outer wall column (`deep < 1.0`) relative to the recessed glazing column (`deep = 1..2`).
+    // `upper_storey_band` must anchor to the edge's constant eave datum (`p.looks` / `b.eave_med`), never
+    // per-column `top`, so outer recessed air and inner glazing/mullions stay in exact lockstep with zero
+    // glass/mullion cells leaking below `win_y0` (or below `upper_base`) behind solid wall.
+    for style in [WindowStyle::Ribbon, WindowStyle::Grouped] {
+        let base = 414;
+        let eave = 595; // top_inner = 181 = 46 + 5 * 27
+        let top_inner = eave - base;
+        let top_outer = top_inner + 8; // 8-cell parapet wall at deep < 1.0
+        let b = Building {
+            first: 0,
+            count: 4,
+            wall: kind(PLASTER, colour(2, 7)),
+            trim: kind(PLASTER, colour(2, 9)),
+            glass: None,
+            storey: 27,
+            module: 34,
+            home: false,
+            has_surveyed_bays: false,
+            guessed_wall: false,
+            special: 0,
+            ground_floor: 4,
+            seed: 237,
+            base,
+            eave_med: eave,
+            low: [0, 0],
+            high: [240, 180],
+            traits: BuildingTraits {
+                bay_form: BayForm::None,
+                bay_count: 0,
+                ground: GroundStyle::LobbyPortal,
+                roof_edge: RoofEdge::Flat,
+                window_style: style,
+                sockets: trait_sockets::SOCKETS_AUTHORITATIVE | trait_sockets::CENTRAL_PORTAL,
+                base_kind: 0,
+                floors: 6,
+                upper_base: 46,
+            },
+        };
+        let looks = 3 | 128 | ((eave & 0xffff) << 8);
+        let p_glass = Probe { inside: true, far: 0.5, along: 60.0, round: 60.0, long: 211.0, looks, side: 1, ..Probe::default() };
+        let p_mullion = Probe {
+            along: if style == WindowStyle::Ribbon { 60.2 } else { 57.5 },
+            ..p_glass
+        };
+        let band = upper_storey_band(&b, &p_glass, top_inner).expect("upper band");
+        assert_eq!(band.y0, 46, "{style:?}: band.y0 must match upper_base");
+        assert_eq!(
+            upper_storey_band(&b, &p_glass, top_outer).map(|u| (u.y0, u.storey, u.count)),
+            Some((band.y0, band.storey, band.count)),
+            "{style:?}: parapet lip must not shift upper_storey_band between outer and inner columns"
+        );
+
+        let mut opening_cells = 0usize;
+        for up in 30..top_outer {
+            let over_ground = up;
+            for p in [&p_glass, &p_mullion] {
+                let outer = front(&b, p, up, top_outer, over_ground, 0.5, 1, false);
+                let inner = front(&b, p, up, top_inner, over_ground, 1.5, 1, false);
+                if outer == 0 {
+                    opening_cells += 1;
+                    assert_ne!(
+                        inner, b.wall,
+                        "{style:?} at up={up} along={}: recessed outer air must back onto glass/mullion, never solid wall",
+                        p.along
+                    );
+                } else {
+                    assert_eq!(
+                        inner, b.wall,
+                        "{style:?} at up={up} along={}: non-opening outer cell (outer={outer}) must never hide dangling inner glass/mullion (inner={inner})",
+                        p.along
+                    );
+                }
+            }
+            if up < band.y0 {
+                let inner = front(&b, &p_mullion, up, top_inner, over_ground, 1.5, 1, false);
+                assert_eq!(
+                    inner, b.wall,
+                    "{style:?} at up={up} < upper_base={}: zero mullions/glass may extend below upper_base",
+                    band.y0
+                );
+            }
+            if up >= top_inner {
+                let outer = front(&b, &p_glass, up, top_outer, over_ground, 0.5, 1, false);
+                assert_eq!(outer, b.wall, "{style:?} at up={up}: parapet above eave must stay solid wall");
+            }
+        }
+        assert!(opening_cells >= 40, "{style:?}: expected multi-storey upper window openings, got {opening_cells}");
+    }
+}
+
+#[test]
+fn sloped_lobby_portal_grouped_windows_never_slice_mid_pane() {
+    // Regression for #2580 (WS4 Slice 3): on a steep ~16% hillside `GroundStyle::LobbyPortal` facade with
+    // wide `WindowStyle::Grouped` bays, per-column `over_ground < storey` / `min_sill` checks previously
+    // guillotined an uphill floor-1 window mid-pane, leaving unframed glass touching masonry and a clipped sill.
+    // Uphill clearance must be evaluated per whole bay so every bay is either 100% intact (both jambs, full
+    // sill, full lintel) or cleanly omitted as solid wall.
+    let wall_k = kind(PLASTER, colour(2, 7));
+    let trim_k = kind(PLASTER, colour(2, 9));
+    let spec = RawBuildingSpec {
+        bx0: 200,
+        bx1: 410,
+        bz0: 200,
+        bz1: 320,
+        eave: 595,
+        wall: wall_k,
+        trim: trim_k,
+        home: false,
+        ground_floor: 4,
+        storey: 32,
+        module: 34,
+        seed: 237,
+        edge_looks: [3, 1, 1, 1],
+    };
+    // Steep ~16% hill rising toward x=200 (`g=444`) and falling toward x=410 (`g=410`): `g + storey(27)`
+    // crosses the lowest upper-storey sill (`y ~ 467`) right inside the uphill-most window bay!
+    let raw = make_bay1_pack(&spec, |x, _z| {
+        let clamped = x.clamp(200, 410);
+        (444 - ((clamped - 200) * 34) / 210) as i16
+    });
+    let key = record::key([spec.bx0, spec.bz0], [spec.bx1, spec.bz1]);
+    let tr = BuildingTrait {
+        key,
+        wall: wall_k,
+        trim: trim_k,
+        floors: 6,
+        bay_form_count: BayForm::None as u8,
+        ground_roof: (GroundStyle::LobbyPortal as u8) | ((RoofEdge::Flat as u8) << 4),
+        sockets: trait_sockets::SOCKETS_AUTHORITATIVE | trait_sockets::CENTRAL_PORTAL,
+        base_kind: 0,
+        win_flags: WindowStyle::Grouped as u16,
+    };
+    let mut wire = PlaceRules::default().encode_wrl1();
+    wire.extend_from_slice(&encode_arc1(&[tr]));
+
+    for cooked in [false, true] {
+        style(true);
+        install_rules_and_pack(&wire, &raw, cooked);
+
+        // Scan every upper-storey height `y = 458..592` along the north street face (`z = 200` outer, `z = 201` glass).
+        let mut floor1_open_bays = 0usize;
+        let mut floor2_open_bays = 0usize;
+        for (band_idx, y_lo, y_hi) in [(1, 460, 487), (2, 487, 514)] {
+            // Find the vertical glass span `[win_lo..=win_hi]` on a downhill bay (x = 350..405) first.
+            let mut runs_at_mid: Vec<(i32, i32)> = Vec::new();
+            let mut win_lo = i32::MAX;
+            let mut win_hi = i32::MIN;
+            for y in y_lo..y_hi {
+                for x in 340..408 {
+                    if kind_single(x, y, 200) == 0 && material(kind_single(x, y, 201)) == GLASS {
+                        win_lo = win_lo.min(y);
+                        win_hi = win_hi.max(y);
+                    }
+                }
+            }
+            assert!(win_hi > win_lo + 8, "cooked={cooked} band={band_idx}: expected downhill window opening");
+            let y_mid = (win_lo + win_hi) / 2;
+
+            // Collect every horizontal opening run across the entire front at `y_mid`.
+            let mut x = 201;
+            while x < 409 {
+                if kind_single(x, y_mid, 200) == 0 {
+                    let start = x;
+                    while x < 409 && kind_single(x, y_mid, 200) == 0 {
+                        x += 1;
+                    }
+                    runs_at_mid.push((start, x - 1));
+                } else {
+                    x += 1;
+                }
+            }
+            if band_idx == 1 {
+                floor1_open_bays = runs_at_mid.len();
+            } else {
+                floor2_open_bays = runs_at_mid.len();
+            }
+            let expected_w = runs_at_mid.last().map(|&(a, b)| b - a + 1).unwrap_or(0);
+            assert!(expected_w >= 20, "cooked={cooked} band={band_idx}: downhill grouped bay width {expected_w}");
+
+            // Every rendered bay on this floor must be 100% intact: full width, both vertical jambs, full sill, full lintel.
+            for &(rx0, rx1) in &runs_at_mid {
+                let w = rx1 - rx0 + 1;
+                assert!(
+                    (w - expected_w).abs() <= 1,
+                    "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] width {w} sliced vs full width {expected_w}"
+                );
+                for y in win_lo..=win_hi {
+                    assert_eq!(
+                        kind_single(rx0 - 1, y, 200), trim_k,
+                        "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] missing left jamb at y={y}"
+                    );
+                    assert_eq!(
+                        kind_single(rx1 + 1, y, 200), trim_k,
+                        "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] missing right jamb at y={y}"
+                    );
+                    for gx in rx0..=rx1 {
+                        assert_eq!(
+                            kind_single(gx, y, 200), 0,
+                            "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] partial outer cut at ({gx},{y})"
+                        );
+                    }
+                }
+                for gx in rx0..=rx1 {
+                    assert_eq!(
+                        kind_single(gx, win_lo - 1, 200), trim_k,
+                        "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] clipped sill at ({gx},{})",
+                        win_lo - 1
+                    );
+                    assert_eq!(
+                        kind_single(gx, win_hi + 1, 200), trim_k,
+                        "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] clipped lintel at ({gx},{})",
+                        win_hi + 1
+                    );
+                }
+            }
+        }
+        assert!(floor1_open_bays >= 4, "cooked={cooked}: downhill floor-1 bays must remain intact, got {floor1_open_bays}");
+        assert!(floor2_open_bays >= 5, "cooked={cooked}: all floor-2 bays must remain intact, got {floor2_open_bays}");
+    }
+
+    style(false);
+    reset();
+    fittings::clear();
 }

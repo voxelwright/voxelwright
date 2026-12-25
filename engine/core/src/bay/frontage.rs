@@ -28,13 +28,15 @@ pub(super) struct Shop {
     u: f32,
     sill: i32,
     pub(super) belt: i32,
+    /// Highest shopfront lintel (`belt`) across all level sections of this wall edge, for equal upper stories (#2580).
+    pub(super) max_belt: i32,
     pub(super) bay_base: i32,
 }
 
 #[cfg(test)]
 impl Shop {
     pub(super) fn test_shop(index: i32, width: f32, u: f32, sill: i32, belt: i32, bay_base: i32) -> Self {
-        Self { index, entrance: None, width, u, sill, belt, bay_base }
+        Self { index, entrance: None, width, u, sill, belt, max_belt: belt, bay_base }
     }
 }
 
@@ -171,12 +173,24 @@ fn street_corner_mask(pack: &Pack, b: &Building, p: &Probe) -> u8 {
 // the residential layout intact underneath the local tenant override.
 pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
     p.house = house(pack, b, p);
+    p.house.bay_ground = bay_max_ground(pack, b, p);
     if b.traits.bay_form == BayForm::Turret && p.looks & 2 != 0 {
         p.house.turret_corners = street_corner_mask(pack, b, p);
     }
+    // Suppress legacy rigid `b.base + k * b.storey` white stringcourses (`street_faces.rs` `form == 19.0`)
+    // on blank/clean flat-roofed non-bayed walls and on `ARC1` shifted equal-height upper-storey walls
+    // (whose true voxel belts are drawn cleanly at `band_fy == 0` in `detail.rs`, #2580).
+    let suppress_legacy_belt = super::suppresses_floor_belts(b)
+        || (b.traits.floors >= 2
+            && b.traits.upper_base > 0
+            && b.storey > 0
+            && i32::from(b.traits.upper_base).rem_euclid(b.storey) != 0);
     if !pack.segments.is_empty() {
         if let Some(first) = pack.segments_for(b.first, b.count).first() {
             p.house.family = first.family;
+        }
+        if suppress_legacy_belt && p.house.family.belted() {
+            p.house.family = Family::Quiet;
         }
         let edge = pack.segments_for(p.side as usize, 1);
         if edge.first().is_some_and(|s| s.clipped) {
@@ -229,6 +243,7 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
                         u: p.along - display.lo,
                         sill: grade + 6,
                         belt,
+                        max_belt: belt.max(p.house.lintel.unwrap_or(belt)),
                         bay_base: b.storey.max(belt + 1),
                     });
                 }
@@ -253,11 +268,15 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
             if let Some(belt) = p.house.lintel {
                 p.house.bay_base = p.house.bay_base.max(belt + 1);
                 if let Some(shop) = &mut p.shop {
+                    shop.max_belt = shop.max_belt.max(belt);
                     shop.bay_base = shop.bay_base.max(p.house.bay_base);
                 }
             }
             return;
         }
+    }
+    if suppress_legacy_belt && p.house.family.belted() {
+        p.house.family = Family::Quiet;
     }
     p.shop = Shop::layout(pack, b, p);
 }
@@ -312,8 +331,13 @@ impl Shop {
                 }
             }
         }
+        let mut max_grade = grade;
+        for sec in 0..count as i32 {
+            max_grade = max_grade.max(grade_at(sec as f32));
+        }
+        let max_belt = max_grade + Self::HEIGHT;
         let bay_base = b.storey.max(highest + Self::HEIGHT + 1);
-        Some(Self { index: index as i32, entrance: None, width, u: p.along - width * index, sill: grade + 6, belt, bay_base })
+        Some(Self { index: index as i32, entrance: None, width, u: p.along - width * index, sill: grade + 6, belt, max_belt, bay_base })
     }
 
     // Lacquered timber piers, a low tiled stall riser and a glazed entry beside the
@@ -547,7 +571,12 @@ pub(super) fn fire_escape(b: &Building, p: &Probe, up: i32, top: i32, size: i32)
         .copied()
         .find(|&(c, h)| (p.along - c).abs() <= h)?;
     let x = p.along - centre;
-    let y = (up + 2).rem_euclid(b.storey);
+    let landing_offset = if b.traits.floors >= 2 && b.traits.upper_base > 0 {
+        i32::from(b.traits.upper_base) - if b.ground_floor == 1 { 0 } else { 2 }
+    } else {
+        -2
+    };
+    let y = (up - landing_offset).rem_euclid(b.storey);
     let landing = up - y;
     if landing < p.escape_min || landing + 10 >= top - 5 {
         return None;
@@ -644,15 +673,21 @@ pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i3
     if x > span || p.far > reach + 1.5 {
         return None;
     }
-    let fy = up.rem_euclid(b.storey);
-    let floor = up.div_euclid(b.storey);
-    let head = (b.storey - 5).min(top - 5 - floor * b.storey);
+    let (floor, fy, band_storey, band_y0) = if let Some(band) = super::upper_storey_band(b, p, top)
+        && let Some((lf, bfy, by0)) = band.resolve(up)
+    {
+        (lf, bfy, band.storey, by0)
+    } else {
+        let f = up.div_euclid(b.storey);
+        (f, up.rem_euclid(b.storey), b.storey, f * b.storey)
+    };
+    let head = (band_storey - 5).min(top - 5 - band_y0);
     let pal = VictorianPalette::from_building(b.wall, b.trim, b.seed);
     let depth = reach - p.far;
     let base = p.shop.map_or(b.storey.max(p.house.bay_base), |shop| shop.bay_base);
     let first = up - base;
     let crown = top - up;
-    let sill = 8.max(base + 3 - floor * b.storey);
+    let sill = 8.max(base + 3 - band_y0);
     let glazed = head - sill >= 10;
     if first < 2 {
         // Spread the supports out from the wall into the first continuous belt.
@@ -697,8 +732,48 @@ pub(super) struct House {
     pub(super) steps: Option<i32>,
     pub(super) garage: Option<i32>,
     pub(super) bay_base: i32,
+    /// Worst-case (uphill) ground elevation relative to `b.base` across the current window bay's full horizontal
+    /// span `[bay_left..bay_right]`, keeping sloped hillside window clearance constant per whole bay (#2580).
+    pub(super) bay_ground: Option<i32>,
     /// Bit 0 = start corner (`along == 0`) meets a street edge; bit 1 = end corner (`along == long`) meets a street edge.
     pub(super) turret_corners: u8,
+}
+
+/// Samples the highest (uphill) street ground elevation relative to `b.base` across the full horizontal
+/// span of the window bay containing `p.along` (`bay_window_layout` module rhythm), so hillside ground-clearance
+/// checks never guillotine a window bay mid-pane (#2580).
+pub(super) fn bay_max_ground(pack: &Pack, b: &Building, p: &Probe) -> Option<i32> {
+    if b.special != 0 || p.looks & 2 == 0 || p.long < 8.0 || b.storey > 60 || pack.ground.is_empty() {
+        return None;
+    }
+    let side = p.side as usize;
+    if side < b.first || side >= b.first + b.count || b.first + b.count > pack.verts.len() {
+        return None;
+    }
+    let module = b.module as f32;
+    let (lo, hi) = if p.long < module {
+        (0.0f32, p.long)
+    } else {
+        let count = (p.long / module).floor().max(1.0);
+        let margin = (p.long - count * module) * 0.5;
+        let within = p.along - margin;
+        if within < 0.0 || within >= count * module {
+            return None;
+        }
+        let bay = (within / module).floor();
+        let bay_left = margin + bay * module;
+        (bay_left.max(0.0), (bay_left + module).min(p.long))
+    };
+    let (a, c) = wall_edge(pack, b, p);
+    let dx = (c[0] - a[0]) as f32 / p.long;
+    let dz = (c[1] - a[1]) as f32 / p.long;
+    let sample_g = |u: f32| {
+        let x = a[0] + (dx * u).round() as i32;
+        let z = a[1] + (dz * u).round() as i32;
+        pack.ground(x, z) - b.base
+    };
+    let mid = (lo + hi) * 0.5;
+    Some(sample_g(lo).max(sample_g(mid)).max(sample_g(hi)))
 }
 
 pub(super) fn house(pack: &Pack, b: &Building, p: &Probe) -> House {
@@ -1062,9 +1137,14 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
                         let anchor_half = (half.floor() as i16 - 1).clamp(2, 14);
                         let rise_q = (b.storey.min(60) * 4) as i16;
                         let mass = (width_cells as u16 * 6).clamp(90, 240);
-                        let mut k = 1i32;
+                        let shifted_esc = b.traits.floors >= 2 && b.traits.upper_base > 0;
+                        let mut k = if shifted_esc { 0i32 } else { 1i32 };
                         loop {
-                            let landing = k * b.storey - 2;
+                            let landing = if shifted_esc {
+                                i32::from(b.traits.upper_base) + k * b.storey - if b.ground_floor == 1 { 0 } else { 2 }
+                            } else {
+                                k * b.storey - 2
+                            };
                             if landing + 10 >= top - 5 {
                                 break;
                             }
