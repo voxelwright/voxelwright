@@ -632,7 +632,7 @@ async function runGpuGate() {
       btn?.click()
       const e = globalThis.engine
       e.me?.walk?.(false)
-      for (const part of ['hero', 'heroAux', 'pieces', 'wheels', 'under']) e.off.add(part)
+      for (const part of ['hero', 'heroAux', 'pieces', 'husk', 'wheels', 'under']) e.off.add(part)
     })
 
     const settle = async (ms = 2000) => {

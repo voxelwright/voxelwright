@@ -904,4 +904,27 @@ test('groundProbe encodes sloped sidewalk grade, surface lift, concrete vs park 
   assert.ok(Math.abs(((w1 << 12) >> 22) / 1024 - 0.06) < 0.025, 'Clay St Z slope encoded cleanly')
   assert.equal((w1 & (1 << 29)) !== 0, true, 'concrete sidewalk stem gets tree well')
   assert.equal((w2 & (1 << 29)) !== 0, false, 'grass park stem keeps natural roots without concrete well')
+
+  // Stepped 1-cell sloped voxel sidewalk + kerb-edge center (where center sits 1 cell lower than adjacent pavement):
+  // probeStemWell must take the max positive perimeter residual so dark soil & downhill wells never sink below the pavement!
+  const steppedProbe = {
+    groundAt: (x, z) => Math.floor(100.4 - 0.15 * (x - 260)),
+    surfaceAt: (x, z) => {
+      const g = Math.floor(100.4 - 0.15 * (x - 260))
+      const kerb = x === 260 && z === 250 ? 0 : 1 // center hits road kerb=0, perimeter sits on sidewalk kerb=1
+      return g + 1 + kerb
+    },
+    worldKind: () => 7,
+  }
+  const steppedStore = new StreetTrees('desktop', new FallenTrees(), steppedProbe)
+  steppedStore.update(250, 250)
+  accept(steppedStore, steppedStore.nextRequest(), words(stem(1, 260, 250)))
+  steppedStore.pack()
+  let steppedWord = 0
+  for (let i = 0; i < steppedStore.count; i++) {
+    const j = i * INSTANCE_WORDS
+    if (steppedStore.uints[j + 8] === 1 && (steppedStore.uints[j + 9] & 255) === 1) steppedWord = steppedStore.uints[j + 7] >>> 0
+  }
+  const steppedLift = ((steppedWord << 3) >> 23) / 32
+  assert.ok(steppedLift >= 0.35, `stepped/kerb-edge Clay St well must lift above perimeter pavement steps (got ${steppedLift.toFixed(3)})`)
 })

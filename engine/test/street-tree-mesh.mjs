@@ -137,6 +137,8 @@ function checkGeometry(mesh, kind, form, lod) {
       `${form} L${lod}: vertical AO gradient (${mean(hiY).toFixed(3)} vs ${mean(loY).toFixed(3)})`,
     )
     if (lod === 0) {
+      const minAo = Math.min(...vertices.map((v) => v.ao))
+      assert.ok(minAo >= 0.43, `${form} L0: lifted shadow AO floor avoids near-black undersides (${minAo.toFixed(3)})`)
       const outer = vertices.filter((v) => Math.hypot(...v.p) > 0.72)
       const inner = vertices.filter((v) => Math.hypot(...v.p) < 0.55)
       assert.ok(outer.length > 0 && inner.length > 0, `${form} L0: multi-depth interior/exterior leaf cards`)
@@ -144,6 +146,10 @@ function checkGeometry(mesh, kind, form, lod) {
         mean(outer) > mean(inner) + 0.04,
         `${form} L0: interior-to-exterior AO gradient (${mean(outer).toFixed(3)} vs ${mean(inner).toFixed(3)})`,
       )
+      // Verify irregular tufted radial relief across the 32 clumps (breaks smooth spherical pom-pom silhouette).
+      const clumpRadii = [...groups.values()].map((vs) => Math.max(...vs.map((v) => Math.hypot(...v.p))))
+      const radialSpread = Math.max(...clumpRadii) - Math.min(...clumpRadii)
+      assert.ok(radialSpread >= 0.14, `${form} L0: irregular tuft radial relief >= 0.14 (got ${radialSpread.toFixed(3)})`)
     }
     // Volumetric spherical crown normals: outer leaf cards face outward so crowns never flip dark.
     for (const v of vertices) {
@@ -160,6 +166,10 @@ function checkGeometry(mesh, kind, form, lod) {
       const minR = Math.min(...group.map((v) => Math.hypot(...v.p)))
       assert.ok(minR < 0.20, `${form} L${lod} frond clump ${id} detached from crownshaft (minR=${minR.toFixed(3)})`)
     }
+    if (lod === 0) {
+      const ys = vertices.map((v) => v.p[1])
+      assert.ok(Math.max(...ys) > 0.55 && Math.min(...ys) < -0.25, `${form} L0: lush multi-tier arched & drooping palm crown`)
+    }
   }
 
   if (kind === 'stem') {
@@ -169,8 +179,9 @@ function checkGeometry(mesh, kind, form, lod) {
     if (lod === 0 || lod === 1) {
       assert.ok(subKinds.has(TREE_SUB_KIND.wellConcrete), `${form} L${lod}: includes recessed concrete tree well`)
       assert.ok(subKinds.has(TREE_SUB_KIND.wellSoil), `${form} L${lod}: includes recessed tree-well soil pan`)
-      assert.ok(wellConcreteMinY < -1.0, `${form} L${lod}: tree well retaining skirt anchors into sloped hills (minY=${wellConcreteMinY})`)
-      assert.ok(wellConcreteMaxY > wellSoilMaxY + 0.20, `${form} L${lod}: soil pan is recessed below concrete rim`)
+      assert.ok(wellConcreteMinY < -1.8, `${form} L${lod}: tree well retaining skirt anchors into sloped hills (minY=${wellConcreteMinY})`)
+      assert.ok(wellSoilMaxY >= 2.18, `${form} L${lod}: soil pan sits cleanly above sloped sidewalk plane (maxY=${wellSoilMaxY})`)
+      assert.ok(wellConcreteMaxY > wellSoilMaxY + 0.35, `${form} L${lod}: concrete curb stands proud around recessed soil`)
     }
     if (!isPalm && lod === 0) {
       assert.ok(branchTiers.has(1), `${form} L0: includes primary boughs (tier 1)`)
@@ -246,7 +257,7 @@ test('wellLeafMesh emits alpha-clipped scattered fallen leaves cleanly above rec
   assert.ok(tris >= 16 && tris <= WELL_LEAF_TRI_CAP, `expected 16..${WELL_LEAF_TRI_CAP} fallen leaf tris, got ${tris}`)
   assert.ok(mesh.every(Number.isFinite))
   for (let i = 0; i < mesh.length; i += VERTEX_WORDS) {
-    assert.ok(mesh[i + 1] > 2.18 && mesh[i + 1] < 2.35, `fallen leaf sits just above soil pan (y=${mesh[i + 1]})`)
+    assert.ok(mesh[i + 1] > 2.23 && mesh[i + 1] < 2.35, `fallen leaf sits cleanly on top of raised soil pan (y=${mesh[i + 1]})`)
     assert.ok(mesh[i + 5] > 0.90, 'fallen leaf normal points skyward')
     assert.equal(mesh[i + 7], 0)
     assert.ok(mesh[i + 8] >= 0 && mesh[i + 8] <= 1 && mesh[i + 9] >= 0 && mesh[i + 9] <= 1)

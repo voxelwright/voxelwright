@@ -447,7 +447,7 @@ export function packStemWellData(
 ): number {
   const sx = Math.max(-307, Math.min(307, Math.round(Math.max(-MAX_WELL_SLOPE, Math.min(MAX_WELL_SLOPE, slopeX)) * 1024)))
   const sz = Math.max(-307, Math.min(307, Math.round(Math.max(-MAX_WELL_SLOPE, Math.min(MAX_WELL_SLOPE, slopeZ)) * 1024)))
-  const ly = Math.max(-112, Math.min(112, Math.round(Math.max(-3.5, Math.min(3.5, wellLift)) * 32)))
+  const ly = Math.max(-128, Math.min(128, Math.round(Math.max(-4.0, Math.min(4.0, wellLift)) * 32)))
   return (
     (sx & 0x3ff) |
     ((sz & 0x3ff) << 10) |
@@ -940,8 +940,29 @@ export class StreetTrees {
       slopeZ = 0.65 * farZ + 0.35 * nearZ
     }
 
-    const surfY = probe.surfaceAt ? probe.surfaceAt(cx, cz) : baseY + 2.0
-    const wellLift = Number.isFinite(surfY) && surfY > -4 ? surfY - baseY - 2.0 : 0
+    // Sample rendered sidewalk top across the full well footprint (center + inner/outer cardinal + diagonal perimeter)
+    // and take the max positive residual above the smooth slope plane (+ half-cell slope clearance) so discrete 1-cell
+    // sloped voxel sidewalk stair-steps NEVER depth-occlude the recessed soil pan or submerge downhill/kerb-edge wells.
+    let wellLift = 0
+    if (probe.surfaceAt) {
+      let maxResidual = -Infinity
+      const wellOffsets: readonly [number, number][] = [
+        [0, 0],
+        [4, 0], [-4, 0], [0, 4], [0, -4],
+        [7, 0], [-7, 0], [0, 7], [0, -7],
+        [5, 5], [-5, 5], [5, -5], [-5, -5],
+      ]
+      for (const [ox, oz] of wellOffsets) {
+        const sy = probe.surfaceAt(cx + ox, cz + oz)
+        if (!Number.isFinite(sy) || sy <= -4) continue
+        const expected = baseY + 2.0 + ox * slopeX + oz * slopeZ
+        const residual = sy - expected
+        if (Math.abs(residual) <= 3.5 && residual > maxResidual) maxResidual = residual
+      }
+      if (Number.isFinite(maxResidual)) {
+        wellLift = maxResidual + 0.5 * (Math.abs(slopeX) + Math.abs(slopeZ))
+      }
+    }
 
     let probedConcrete = false
     let probedValid = false

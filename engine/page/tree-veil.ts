@@ -67,18 +67,30 @@ const keyOf = (tx: number, tz: number) => (tx + 2 ** 25) * 2 ** 26 + tz + 2 ** 2
 
 /**
  * The columns under the crown records of a tile that `keep` marks: its lobes and palm crowns, never its stems. A texel
- * counts when its middle lies within the lobe's ellipse grown by half a texel.
+ * counts when its middle lies within the crown's ellipse grown to cover texel diagonals and drooping voxel frond margins
+ * (palms in `bay/detail.rs` extend radially to `1.16 * reach + 2` and drop `bud_rise * 1.13 + spine` below the bud).
  */
 export function treeVeilColumns(words: Int32Array, keep: ArrayLike<number>): VeilColumns | null {
-  const n = words.length / TREE_STRIDE, grow = VEIL_TEXEL_CELLS / 2
+  const n = words.length / TREE_STRIDE, halfTexel = VEIL_TEXEL_CELLS / 2
+  const cornerTexel = Math.ceil(VEIL_TEXEL_CELLS * Math.SQRT1_2) + 1 // 8 cells covers diagonal corners of a 1 m texel
   const crowns: { x: number; z: number; rx: number; rz: number; cos: number; sin: number; r: number; span: number }[] = []
   let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity
   for (let i = 0; i < n; i++) {
     if (!keep[i]) continue
     const wire = treeWire(words, i)
     if (wire.part === 'stem' || wire.top < wire.foot) continue
-    const turn = wire.yawTurns * 2 * Math.PI, rx = wire.rx + grow, rz = wire.rz + grow, r = Math.max(rx, rz)
-    crowns.push({ x: wire.x, z: wire.z, rx, rz, cos: Math.cos(turn), sin: Math.sin(turn), r, span: packSpan(wire.foot, wire.top) })
+    const turn = wire.yawTurns * 2 * Math.PI
+    const isPalm = wire.part === 'palm'
+    const isShrub = wire.form === 'shrub'
+    const rx = isPalm ? wire.rx * 1.20 + 2 + cornerTexel : wire.rx + (isShrub ? halfTexel : cornerTexel)
+    const rz = isPalm ? wire.rz * 1.20 + 2 + cornerTexel : wire.rz + (isShrub ? halfTexel : cornerTexel)
+    const footPad = isPalm ? Math.max(5, Math.ceil(wire.ry * 0.28)) : isShrub ? 0 : 2
+    const topPad = isPalm ? 3 : isShrub ? 0 : 2
+    const r = Math.max(rx, rz)
+    crowns.push({
+      x: wire.x, z: wire.z, rx, rz, cos: Math.cos(turn), sin: Math.sin(turn), r,
+      span: packSpan(wire.foot - footPad, wire.top + topPad),
+    })
     x0 = Math.min(x0, texelOf(wire.x - r)); x1 = Math.max(x1, texelOf(wire.x + r))
     z0 = Math.min(z0, texelOf(wire.z - r)); z1 = Math.max(z1, texelOf(wire.z + r))
   }
