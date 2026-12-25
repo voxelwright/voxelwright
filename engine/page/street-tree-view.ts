@@ -33,6 +33,8 @@ import {
 } from './march.ts'
 import { LEAF_LAMP } from './march/materials.ts'
 import {
+  LOCAL_DIFFUSE_KNEE,
+  LOCAL_DIFFUSE_SLOPE,
   SHADE_EXTRA_WGSL,
   SKY_AERIAL_WGSL,
   SKY_IRRADIANCE_WGSL,
@@ -529,6 +531,136 @@ export function testTreeInstanceVisibilityCpu(
   return { visible: true, reason: 'visible', bounds }
 }
 
+/** CPU mirror of a single local light for verifying hoisted per-instance irradiance math (#2646). */
+export interface CpuLocalLight {
+  readonly pos: readonly [number, number, number]
+  readonly range: number
+  readonly dir: readonly [number, number, number]
+  readonly cosOuter: number
+  readonly color: readonly [number, number, number]
+  readonly invConeSpan: number
+  readonly invDHalf2: number
+  readonly beamFocus: number
+}
+
+/** Packed per-instance L1-directional + 2-point vertical local irradiance (matches WGSL `treeCullLocalIrr`). */
+export interface PackedTreeLocalIrr {
+  readonly irr: readonly [number, number, number]
+  readonly dir: readonly [number, number, number]
+  readonly loGain: number
+  readonly hiGain: number
+}
+
+/** Exact CPU mirror of WGSL `treeCullLocalIrr` (single-pass L1 directional + 2-point vertical local light accumulation). */
+export function packTreeLocalIrrCpu(
+  bMin: readonly [number, number, number],
+  bMax: readonly [number, number, number],
+  isStem: boolean,
+  eye: readonly [number, number, number],
+  fineScale: number,
+  day: number,
+  lights: readonly CpuLocalLight[],
+): PackedTreeLocalIrr {
+  if (lights.length === 0 || day >= 0.85) {
+    return { irr: [0, 0, 0], dir: [0, 0, 0], loGain: 0, hiGain: 0 }
+  }
+  const midX = eye[0] + ((bMin[0] + bMax[0]) * 0.5) * fineScale
+  const midY = eye[1] + ((bMin[1] + bMax[1]) * 0.5) * fineScale
+  const midZ = eye[2] + ((bMin[2] + bMax[2]) * 0.5) * fineScale
+  const yLo = bMin[1] + (bMax[1] - bMin[1]) * (isStem ? 0.12 : 0.20)
+  const yHi = bMin[1] + (bMax[1] - bMin[1]) * (isStem ? 0.88 : 0.80)
+  const pLoY = eye[1] + yLo * fineScale
+  const pHiY = eye[1] + yHi * fineScale
+
+  let sumR = 0, sumG = 0, sumB = 0
+  let dirX = 0, dirY = 0, dirZ = 0
+  let lumLo = 0, lumHi = 0
+  for (const l of lights) {
+    const invRange2 = 1 / Math.max(l.range * l.range, 1e-6)
+    const toLoX = l.pos[0] - midX, toLoY = l.pos[1] - pLoY, toLoZ = l.pos[2] - midZ
+    const toHiX = l.pos[0] - midX, toHiY = l.pos[1] - pHiY, toHiZ = l.pos[2] - midZ
+    const d2Lo = toLoX * toLoX + toLoY * toLoY + toLoZ * toLoZ
+    const d2Hi = toHiX * toHiX + toHiY * toHiY + toHiZ * toHiZ
+    const norm2Lo = d2Lo * invRange2
+    const norm2Hi = d2Hi * invRange2
+    if (Math.min(norm2Lo, norm2Hi) >= 1) continue
+    let attLo = 0
+    if (norm2Lo < 1 && d2Lo > 1e-6) {
+      const invD = 1 / Math.sqrt(d2Lo)
+      let spot = 1
+      if (l.cosOuter > -1.5) {
+        const dotNeg = -(toLoX * invD * l.dir[0] + toLoY * invD * l.dir[1] + toLoZ * invD * l.dir[2])
+        const k = Math.max(0, Math.min(1, (dotNeg - l.cosOuter) * l.invConeSpan))
+        spot = k * k * (3 - 2 * k)
+        spot = spot + (spot * (0.38 + 0.62 * spot * spot) - spot) * l.beamFocus
+      }
+      const win = 1 - norm2Lo * norm2Lo
+      attLo = (win * win) / (1 + d2Lo * l.invDHalf2) * spot
+    }
+    let attHi = 0
+    if (norm2Hi < 1 && d2Hi > 1e-6) {
+      const invD = 1 / Math.sqrt(d2Hi)
+      let spot = 1
+      if (l.cosOuter > -1.5) {
+        const dotNeg = -(toHiX * invD * l.dir[0] + toHiY * invD * l.dir[1] + toHiZ * invD * l.dir[2])
+        const k = Math.max(0, Math.min(1, (dotNeg - l.cosOuter) * l.invConeSpan))
+        spot = k * k * (3 - 2 * k)
+        spot = spot + (spot * (0.38 + 0.62 * spot * spot) - spot) * l.beamFocus
+      }
+      const win = 1 - norm2Hi * norm2Hi
+      attHi = (win * win) / (1 + d2Hi * l.invDHalf2) * spot
+    }
+    const attAvg = 0.5 * (attLo + attHi)
+    if (attAvg <= 1e-6) continue
+    const r = l.color[0] * attAvg, g = l.color[1] * attAvg, b = l.color[2] * attAvg
+    const lum = r * 0.2126 + g * 0.7152 + b * 0.0722
+    const lColLum = l.color[0] * 0.2126 + l.color[1] * 0.7152 + l.color[2] * 0.0722
+    const toMidX = l.pos[0] - midX, toMidY = l.pos[1] - midY, toMidZ = l.pos[2] - midZ
+    const d2Mid = toMidX * toMidX + toMidY * toMidY + toMidZ * toMidZ
+    const invMid = d2Mid > 1e-6 ? 1 / Math.sqrt(d2Mid) : 0
+    const lDirX = d2Mid > 1e-6 ? toMidX * invMid : 0
+    const lDirY = d2Mid > 1e-6 ? toMidY * invMid : 1
+    const lDirZ = d2Mid > 1e-6 ? toMidZ * invMid : 0
+    sumR += r; sumG += g; sumB += b
+    dirX += lDirX * lum; dirY += lDirY * lum; dirZ += lDirZ * lum
+    lumLo += lColLum * attLo
+    lumHi += lColLum * attHi
+  }
+  const lumTotal = 0.5 * (lumLo + lumHi)
+  if (lumTotal <= 1e-6) {
+    return { irr: [0, 0, 0], dir: [0, 0, 0], loGain: 0, hiGain: 0 }
+  }
+  const peak = 0.95 * Math.max(sumR, sumG, sumB)
+  const scale = 1 / (1 + Math.max(peak - LOCAL_DIFFUSE_KNEE, 0) * LOCAL_DIFFUSE_SLOPE)
+  const invLum = 1 / Math.max(lumTotal, 1e-5)
+  return {
+    irr: [Math.min(sumR * scale, 65000), Math.min(sumG * scale, 65000), Math.min(sumB * scale, 65000)],
+    dir: [
+      Math.max(-1, Math.min(1, dirX * invLum)),
+      Math.max(-1, Math.min(1, dirY * invLum)),
+      Math.max(-1, Math.min(1, dirZ * invLum)),
+    ],
+    loGain: Math.max(0, Math.min(2, lumLo * invLum)),
+    hiGain: Math.max(0, Math.min(2, lumHi * invLum)),
+  }
+}
+
+/** Exact CPU mirror of WGSL `treeEvalPackedLocalIrr` for unit-testing vertex directional + vertical reconstruction (#2646). */
+export function evalTreePackedLocalIrrCpu(
+  packed: PackedTreeLocalIrr,
+  normal: readonly [number, number, number],
+  height01: number,
+): readonly [number, number, number] {
+  const [dx, dy, dz] = packed.dir
+  const dLen = Math.hypot(dx, dy, dz)
+  const ndl = dLen > 1e-4 ? Math.max(0, (normal[0] * dx + normal[1] * dy + normal[2] * dz) / dLen) : 0.5
+  const wrap = 0.5 + (ndl - 0.5) * dLen
+  const h = Math.max(0, Math.min(1, height01))
+  const vGain = packed.loGain + (packed.hiGain - packed.loGain) * h
+  const k = wrap * vGain
+  return [packed.irr[0] * k, packed.irr[1] * k, packed.irr[2] * k]
+}
+
 /** Shared marcher atmosphere & lighting resources bound at `@group(1)`. */
 export type StreetTreeWorld = Pick<
   Marcher,
@@ -610,9 +742,12 @@ fn treeTurned(q: vec4f, v: vec3f) -> vec3f {
 }
 `
 
-/** Deterministic GPU compute shader for 6-plane frustum + current-frame Reversed-Z Hi-Z occlusion culling (#2646). */
+/** Deterministic GPU compute shader for 6-plane frustum + current-frame Reversed-Z Hi-Z occlusion culling
+ *  and per-instance hoisted local-light irradiance packing (#2646). */
 export const streetTreeCullWgsl = (): string => /* wgsl */ `
 ${TREE_SHARED_STRUCTS_WGSL}
+${GLOBALS}
+${LOCAL_LIGHTS_STRUCT}
 ${HIZ_OCCLUSION_WGSL}
 
 struct TreeCullUniforms {
@@ -644,6 +779,9 @@ struct TreeBounds {
 @group(0) @binding(3) var hizTex: texture_2d<f32>;
 @group(0) @binding(4) var<storage, read_write> drawArgs: array<TreeDrawArgs>;
 @group(0) @binding(5) var<storage, read_write> visibleIndices: array<u32>;
+@group(0) @binding(6) var<storage, read_write> visibleIrradiance: array<vec4u>;
+@group(0) @binding(7) var<uniform> g: Globals;
+@group(0) @binding(8) var<uniform> localLights: LocalLights;
 
 fn findTreeBucket(idx: u32, bucketCount: u32) -> u32 {
   var lo = 0u;
@@ -725,6 +863,99 @@ fn treeInstanceBounds(inst: TreeInst, bucketKind: u32, shift: vec3f) -> TreeBoun
   return TreeBounds(center, radius, bMin, bMax);
 }
 
+// Single-pass per-instance L1-directional + 2-point vertical local irradiance accumulation (#2646).
+// Runs once per surviving tree/stem in cs_cull_trees (~200x fewer light loops than per-vertex evaluation),
+// packing (irr.rgb, domDir.xyz, loGain, hiGain) into 8 f16 values inside one vec4u (16 B/instance).
+fn treeCullLocalIrr(bMin: vec3f, bMax: vec3f, isStem: bool) -> vec4u {
+  var packedOut = vec4u(0u);
+  if (localLights.info.x > 0u && g.day < 0.85) {
+    let pMid = g.eye + ((bMin + bMax) * 0.5) * u.fineScale;
+    let gxy = vec2i(floor((pMid.xz - localLights.grid.xy) * localLights.grid.z));
+    if (all(gxy >= vec2i(0)) && all(gxy < vec2i(8))) {
+      let yLo = mix(bMin.y, bMax.y, select(0.20, 0.12, isStem));
+      let yHi = mix(bMin.y, bMax.y, select(0.80, 0.88, isStem));
+      let pLo = vec3f(pMid.x, g.eye.y + yLo * u.fineScale, pMid.z);
+      let pHi = vec3f(pMid.x, g.eye.y + yHi * u.fineScale, pMid.z);
+      let idx = u32(gxy.y * 8 + gxy.x);
+      let packed = localLights.cells[idx >> 1u];
+      let masks = select(packed.xy, packed.zw, (idx & 1u) != 0u);
+      var sumIrr = vec3f(0.0);
+      var dirSum = vec3f(0.0);
+      var lumLo = 0.0;
+      var lumHi = 0.0;
+      for (var word = 0u; word < 2u; word++) {
+        var mask = select(masks.x, masks.y, word == 1u);
+        while (mask != 0u) {
+          let l = localLights.items[word * 32u + countTrailingZeros(mask)];
+          mask &= mask - 1u;
+          let toLo = l.posRange.xyz - pLo;
+          let toHi = l.posRange.xyz - pHi;
+          let d2Lo = dot(toLo, toLo);
+          let d2Hi = dot(toHi, toHi);
+          let norm2Lo = d2Lo * l.posRange.w;
+          let norm2Hi = d2Hi * l.posRange.w;
+          if (min(norm2Lo, norm2Hi) >= 1.0) { continue; }
+          var attLo = 0.0;
+          if (norm2Lo < 1.0 && d2Lo > 1e-6) {
+            let lLo = toLo * inverseSqrt(d2Lo);
+            var spotLo = 1.0;
+            if (l.dirCone.w > -1.5) {
+              let k = clamp((dot(-lLo, l.dirCone.xyz) - l.dirCone.w) * l.colSpot.w, 0.0, 1.0);
+              spotLo = k * k * (3.0 - 2.0 * k);
+              spotLo = mix(spotLo, spotLo * (0.38 + 0.62 * spotLo * spotLo), l.shape.y);
+            }
+            let winLo = 1.0 - norm2Lo * norm2Lo;
+            attLo = (winLo * winLo) / (1.0 + d2Lo * l.shape.x) * spotLo;
+          }
+          var attHi = 0.0;
+          if (norm2Hi < 1.0 && d2Hi > 1e-6) {
+            let lHi = toHi * inverseSqrt(d2Hi);
+            var spotHi = 1.0;
+            if (l.dirCone.w > -1.5) {
+              let k = clamp((dot(-lHi, l.dirCone.xyz) - l.dirCone.w) * l.colSpot.w, 0.0, 1.0);
+              spotHi = k * k * (3.0 - 2.0 * k);
+              spotHi = mix(spotHi, spotHi * (0.38 + 0.62 * spotHi * spotHi), l.shape.y);
+            }
+            let winHi = 1.0 - norm2Hi * norm2Hi;
+            attHi = (winHi * winHi) / (1.0 + d2Hi * l.shape.x) * spotHi;
+          }
+          let attAvg = 0.5 * (attLo + attHi);
+          if (attAvg <= 1e-6) { continue; }
+          let rgb = l.colSpot.rgb * attAvg;
+          let lum = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
+          let lColLum = dot(l.colSpot.rgb, vec3f(0.2126, 0.7152, 0.0722));
+          let toMid = l.posRange.xyz - pMid;
+          let d2Mid = dot(toMid, toMid);
+          let lDir = select(vec3f(0.0, 1.0, 0.0), toMid * inverseSqrt(max(d2Mid, 1e-6)), d2Mid > 1e-6);
+          sumIrr += rgb;
+          dirSum += lDir * lum;
+          lumLo += lColLum * attLo;
+          lumHi += lColLum * attHi;
+        }
+      }
+      let lumTotal = 0.5 * (lumLo + lumHi);
+      if (lumTotal > 1e-6) {
+        let peak = 0.95 * max(sumIrr.r, max(sumIrr.g, sumIrr.b));
+        let irr = min(
+          sumIrr / (1.0 + max(peak - ${LOCAL_DIFFUSE_KNEE.toFixed(2)}, 0.0) * ${LOCAL_DIFFUSE_SLOPE.toFixed(2)}),
+          vec3f(65000.0),
+        );
+        let invLum = 1.0 / max(lumTotal, 1e-5);
+        let d = clamp(dirSum * invLum, vec3f(-1.0), vec3f(1.0));
+        let loGain = clamp(lumLo * invLum, 0.0, 2.0);
+        let hiGain = clamp(lumHi * invLum, 0.0, 2.0);
+        packedOut = vec4u(
+          pack2x16float(irr.xy),
+          pack2x16float(vec2f(irr.z, d.x)),
+          pack2x16float(d.yz),
+          pack2x16float(vec2f(loGain, hiGain)),
+        );
+      }
+    }
+  }
+  return packedOut;
+}
+
 @compute @workgroup_size(64, 1, 1)
 fn cs_cull_trees(@builtin(global_invocation_id) gid: vec3u) {
   let idx = gid.x;
@@ -749,7 +980,9 @@ fn cs_cull_trees(@builtin(global_invocation_id) gid: vec3u) {
     }
   }
   let localOut = atomicAdd(&drawArgs[slot].instanceCount, 1u);
-  visibleIndices[b.x + localOut] = idx;
+  let outIdx = b.x + localOut;
+  visibleIndices[outIdx] = idx;
+  visibleIrradiance[outIdx] = treeCullLocalIrr(bounds.bMin, bounds.bMax, part == 1u);
   if (b.w != ${NO_WELL_DRAW}u) {
     atomicAdd(&drawArgs[b.w].instanceCount, 1u);
   }
@@ -803,6 +1036,7 @@ struct TreeIn {
   @location(1) normClump: vec4f,
   @location(2) uvMeta: vec4f,
   @location(3) visIdx: u32,
+  @location(4) visIrr: vec4u,
 }
 
 struct TreeOut {
@@ -826,6 +1060,21 @@ struct TreeVelOut {
 const TREE_NEAR: f32 = 1.0;
 const TREE_TWO_PI: f32 = 6.28318530718;
 const TREE_GUTTER: f32 = ${TREE_ATLAS_GUTTER_FRAC.toFixed(6)};
+const TREE_SUN_DAY_MIN: f32 = 0.005;
+const TREE_SUN_PEAK_MIN: f32 = 0.002;
+
+fn treeEvalPackedLocalIrr(packed: vec4u, n: vec3f, height01: f32) -> vec3f {
+  let p0 = unpack2x16float(packed.x);
+  let p1 = unpack2x16float(packed.y);
+  let p2 = unpack2x16float(packed.z);
+  let p3 = unpack2x16float(packed.w);
+  let d = vec3f(p1.y, p2.x, p2.y);
+  let dLen = length(d);
+  let ndl = select(0.5, max(dot(n, d / max(dLen, 1e-5)), 0.0), dLen > 1e-4);
+  let wrap = mix(0.5, ndl, dLen);
+  let vGain = mix(p3.x, p3.y, clamp(height01, 0.0, 1.0));
+  return vec3f(p0.x, p0.y, p1.x) * (wrap * vGain);
+}
 
 fn treeHash(seed: u32) -> f32 {
   var h = seed ^ 0x9e3779b9u;
@@ -1141,17 +1390,27 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, subKind: u32, localPos: vec3
     }
 
     var lampIrr = vec3f(0.0);
-    if (localLights.info.x > 0u && g.day < 0.85) {
+    if (useInd) {
+      let hFrac = select(
+        select(clamp(localPos.y * 0.5 + 0.5, 0.0, 1.0), clamp(localPos.y, 0.0, 1.0), isStem),
+        0.0,
+        isWell,
+      );
+      lampIrr = treeEvalPackedLocalIrr(in.visIrr, rotN, hFrac);
+    } else if (localLights.info.x > 0u && g.day < 0.85) {
       lampIrr = localIrradiance(g.eye + out.receiver, rotN, 0.95);
     }
     var vSunVis = 1.0;
     var vSkySh = vec4f(0.0);
     if (TREE_FAR_LOD) {
-      if ((g.flags & ${SHADOWS}u) != 0u && g.sunMaps != 0u) {
+      let sunPeak = max(g.lightSun.r, max(g.lightSun.g, g.lightSun.b));
+      if ((g.flags & ${SHADOWS}u) != 0u && g.sunMaps != 0u && g.day > TREE_SUN_DAY_MIN && sunPeak > TREE_SUN_PEAK_MIN) {
         let s = sunlit(g.eye + out.receiver, rotN, 0u);
         if (s >= 0.0) { vSunVis = s; }
       }
-      vSkySh = surfaceSkySH(rotN);
+      if (g.day > 0.02) {
+        vSkySh = surfaceSkySH(rotN);
+      }
     }
     out.lampSun = vec4f(lampIrr, vSunVis);
     out.farSkySh = vSkySh;
@@ -1276,15 +1535,18 @@ fn evalOpaqueTreeColor(in: TreeOut, dPosDx: vec3f, dPosDy: vec3f, dUvDx: vec2f, 
   }
 
   let receiver = g.eye + in.receiver;
-  var sunVis = 1.0;
+  let sunPeak = max(g.lightSun.r, max(g.lightSun.g, g.lightSun.b));
   let ndl = max(dot(n, g.sun), 0.0);
-  if ((g.flags & ${SHADOWS}u) != 0u && g.sunMaps != 0u) {
+  var sunVis = 1.0;
+  if ((g.flags & ${SHADOWS}u) != 0u && g.sunMaps != 0u && g.day > TREE_SUN_DAY_MIN && sunPeak > TREE_SUN_PEAK_MIN && ndl > 0.0) {
     let s = sunlit(receiver, n, 0u);
     if (s >= 0.0) { sunVis = s; }
   }
-  let direct = ndl * sunVis;
+  let direct = select(0.0, ndl * sunVis, sunPeak > TREE_SUN_PEAK_MIN);
 
-  skyShIrr = surfaceSkySH(n);
+  var shIrr = vec4f(0.0);
+  if (g.day > 0.02) { shIrr = surfaceSkySH(n); }
+  skyShIrr = shIrr;
   var col = shadePbrAo(albedo, n, rd, g.sun, direct, ao, vec3f(ao), specAo, rough, 0.0, 0.0);
   col += albedo * in.lampSun.xyz * 0.85;
 
@@ -1390,18 +1652,22 @@ fn evalFoliageTreeColor(in: TreeOut, frontFacing: bool) -> vec4f {
   }
 
   let receiver = g.eye + in.receiver;
-  var sunVis = 1.0;
+  let sunPeak = max(g.lightSun.r, max(g.lightSun.g, g.lightSun.b));
   let rawNdl = dot(n, g.sun);
   let ndl = max(rawNdl, 0.0);
-  if ((g.flags & ${SHADOWS}u) != 0u && g.sunMaps != 0u) {
+  // Soft wrap-diffuse on botanical foliage keeps shadowed undersides rich deep green instead of crushing black.
+  let wrapNdl = clamp((rawNdl + 0.26) / 1.26, 0.0, 1.0);
+  let needSun = select(ndl > 0.0, wrapNdl > 0.0 || g.day > 0.02, !isWellLeaf);
+  var sunVis = 1.0;
+  if ((g.flags & ${SHADOWS}u) != 0u && g.sunMaps != 0u && g.day > TREE_SUN_DAY_MIN && sunPeak > TREE_SUN_PEAK_MIN && needSun) {
     let s = sunlit(receiver, n, 0u);
     if (s >= 0.0) { sunVis = s; }
   }
-  // Soft wrap-diffuse on botanical foliage keeps shadowed undersides rich deep green instead of crushing black.
-  let wrapNdl = clamp((rawNdl + 0.26) / 1.26, 0.0, 1.0);
-  let direct = select(ndl, mix(ndl, wrapNdl, 0.50), !isWellLeaf) * sunVis;
+  let direct = select(0.0, select(ndl, mix(ndl, wrapNdl, 0.50), !isWellLeaf) * sunVis, sunPeak > TREE_SUN_PEAK_MIN);
 
-  skyShIrr = surfaceSkySH(n);
+  var shIrr = vec4f(0.0);
+  if (g.day > 0.02) { shIrr = surfaceSkySH(n); }
+  skyShIrr = shIrr;
   // Shade wet foliage with smooth spherical crown normal so GGX highlights wrap organically across the crown (zero white card blobs).
   let nShade = select(n, normalize(mix(nBase, n, 0.35)), !isWellLeaf && wet > 0.05);
   var col = shadePbrAo(albedo, nShade, rd, g.sun, direct, ao, vec3f(ao), specAo, rough, 0.0, 0.0);
@@ -1517,11 +1783,12 @@ fn evalFarFoliageTreeColor(in: TreeOut) -> vec4f {
   let specAo = ao * mix(0.88, 0.70, wet);
   let translucency = select(0.75, 0.70, isPalm) * select(1.0, 0.58, form == 4u);
 
+  let sunPeak = max(g.lightSun.r, max(g.lightSun.g, g.lightSun.b));
   let sunVis = in.lampSun.w;
   let rawNdl = dot(n, g.sun);
   let ndl = max(rawNdl, 0.0);
   let wrapNdl = clamp((rawNdl + 0.26) / 1.26, 0.0, 1.0);
-  let direct = mix(ndl, wrapNdl, 0.50) * sunVis;
+  let direct = select(0.0, mix(ndl, wrapNdl, 0.50) * sunVis, sunPeak > TREE_SUN_PEAK_MIN);
 
   skyShIrr = in.farSkySh;
   var col = shadePbrAo(albedo, n, rd, g.sun, direct, ao, vec3f(ao), specAo, rough, 0.0, 0.0);
@@ -1717,6 +1984,9 @@ async function buildTreePipelines(device: GPUDevice, format: GPUTextureFormat): 
       { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
       { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
     ],
   })
   const layout = device.createPipelineLayout({ label: 'street-trees', bindGroupLayouts: [bgl0, bgl1] })
@@ -1736,6 +2006,13 @@ async function buildTreePipelines(device: GPUDevice, format: GPUTextureFormat): 
       stepMode: 'instance',
       attributes: [
         { shaderLocation: 3, offset: 0, format: 'uint32' },
+      ],
+    },
+    {
+      arrayStride: 16,
+      stepMode: 'instance',
+      attributes: [
+        { shaderLocation: 4, offset: 0, format: 'uint32x4' },
       ],
     },
   ]
@@ -1906,9 +2183,10 @@ export async function createStreetTreeView(
   const meshBytes = templates.words.byteLength
   const instanceBytes = maxInstances * INSTANCE_WORDS * 4
   const visibleIndexBytes = maxInstances * 4
+  const visibleIrradianceBytes = maxInstances * 16
   const uniformBytes = UNIFORM_BYTES + TREE_LOOKS_BYTES + CULL_UNIFORM_BYTES
   const indirectBytes = DRAW_ARGS_BYTES * 2
-  const totalBufferBytes = meshBytes + instanceBytes + visibleIndexBytes + uniformBytes + indirectBytes
+  const totalBufferBytes = meshBytes + instanceBytes + visibleIndexBytes + visibleIrradianceBytes + uniformBytes + indirectBytes
 
   const meshBuffer = device.createBuffer({
     label: 'street-trees-mesh',
@@ -1926,6 +2204,12 @@ export async function createStreetTreeView(
   const visibleIndicesBuffer = device.createBuffer({
     label: 'street-trees-vis-idx',
     size: visibleIndexBytes,
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  })
+
+  const visibleIrradianceBuffer = device.createBuffer({
+    label: 'street-trees-vis-irr',
+    size: visibleIrradianceBytes,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   })
 
@@ -1994,9 +2278,18 @@ export async function createStreetTreeView(
 
   let cachedCullBg: GPUBindGroup | null = null
   let cachedCullHizView: GPUTextureView | null = null
-  const cullGroupFor = (hizView: GPUTextureView): GPUBindGroup => {
-    if (!cachedCullBg || cachedCullHizView !== hizView) {
+  let cachedCullGlobals: GPUBuffer | null = null
+  let cachedCullLocalLights: GPUBuffer | null = null
+  const cullGroupFor = (hizView: GPUTextureView, globals: GPUBuffer, localLightsBuf: GPUBuffer): GPUBindGroup => {
+    if (
+      !cachedCullBg ||
+      cachedCullHizView !== hizView ||
+      cachedCullGlobals !== globals ||
+      cachedCullLocalLights !== localLightsBuf
+    ) {
       cachedCullHizView = hizView
+      cachedCullGlobals = globals
+      cachedCullLocalLights = localLightsBuf
       cachedCullBg = device.createBindGroup({
         label: 'street-trees-cull-bg',
         layout: cullBgl,
@@ -2007,6 +2300,9 @@ export async function createStreetTreeView(
           { binding: 3, resource: hizView },
           { binding: 4, resource: { buffer: drawArgsBuffer } },
           { binding: 5, resource: { buffer: visibleIndicesBuffer } },
+          { binding: 6, resource: { buffer: visibleIrradianceBuffer } },
+          { binding: 7, resource: { buffer: globals } },
+          { binding: 8, resource: { buffer: localLightsBuf } },
         ],
       })
     }
@@ -2109,6 +2405,8 @@ export async function createStreetTreeView(
   let instanceUploads = 0
   let lastSeconds = NaN
   let preparedWorldGroup: GPUBindGroup | null = null
+  let preparedGlobals: GPUBuffer | null = null
+  let preparedLocalLights: GPUBuffer | null = null
   let preparedWriteVel = false
   let preparedHasPrevCam = false
   let preparedFineScale = 1
@@ -2419,13 +2717,23 @@ export async function createStreetTreeView(
       const lying = trees.writePoses(uData, VIEW_FLOATS, view.eye, prevView?.eye ?? null)
       device.queue.writeBuffer(uniformBuffer, 0, uData, 0, VIEW_FLOATS + lying * POSE_FLOATS)
       preparedWorldGroup = worldGroupFor(world)
+      preparedGlobals = world.globals
+      preparedLocalLights = world.localLights.buffer
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       preparedHasPrevCam = hasPrevCam
       preparedFineScale = fineScale
       return true
     },
     dispatchCull(encoder, hiz = null) {
-      if (destroyed || !cullPipe || uploadedCount <= 0 || activePrimaryDraws <= 0 || !preparedWorldGroup) {
+      if (
+        destroyed ||
+        !cullPipe ||
+        uploadedCount <= 0 ||
+        activePrimaryDraws <= 0 ||
+        !preparedWorldGroup ||
+        !preparedGlobals ||
+        !preparedLocalLights
+      ) {
         cullDispatched = false
         hizActive = false
         return false
@@ -2443,14 +2751,14 @@ export async function createStreetTreeView(
         cullUU32[7] = 0
       }
       device.queue.writeBuffer(cullUniformBuffer, 0, cullUU32, 0, 52 + activePrimaryDraws * 4)
-      // Enable indirect index lookup (bit 1 of u.hasPrevCam) for this frame's vertex shader.
+      // Enable indirect index & hoisted per-instance irradiance lookup (bit 1 of u.hasPrevCam).
       cullFlagF32[0] = (preparedHasPrevCam ? 1 : 0) | 2
       device.queue.writeBuffer(uniformBuffer, 19 * 4, cullFlagF32)
 
       encoder.copyBufferToBuffer(resetArgsBuffer, 0, drawArgsBuffer, 0, activeDrawCount * 16)
       const pass = encoder.beginComputePass({ label: 'street-trees-gpu-cull' })
       pass.setPipeline(cullPipe)
-      pass.setBindGroup(0, cullGroupFor(useHiZ && hiz ? hiz.view : dummyHizView))
+      pass.setBindGroup(0, cullGroupFor(useHiZ && hiz ? hiz.view : dummyHizView, preparedGlobals, preparedLocalLights))
       pass.dispatchWorkgroups((uploadedCount + 63) >>> 6, 1, 1)
       pass.end()
       cullDispatched = true
@@ -2465,12 +2773,14 @@ export async function createStreetTreeView(
       pass.setVertexBuffer(0, meshBuffer)
       if (!useInd) {
         pass.setVertexBuffer(1, visibleIndicesBuffer)
+        pass.setVertexBuffer(2, visibleIrradianceBuffer)
       }
 
       const emit = (idx: number) => {
         const d = draws[idx]
         if (useInd) {
           pass.setVertexBuffer(1, visibleIndicesBuffer, d.instanceFirst * 4, d.instanceCount * 4)
+          pass.setVertexBuffer(2, visibleIrradianceBuffer, d.instanceFirst * 16, d.instanceCount * 16)
           pass.drawIndirect(drawArgsBuffer, idx * 16)
         } else {
           pass.draw(d.vertexCount, d.instanceCount, d.vertexFirst, d.instanceFirst)
@@ -2507,7 +2817,7 @@ export async function createStreetTreeView(
       if (cullPipe && typeof encoder.beginComputePass === 'function') {
         const cPass = encoder.beginComputePass({ label: 'warmup-street-trees-cull' })
         cPass.setPipeline(cullPipe)
-        cPass.setBindGroup(0, cullGroupFor(dummyHizView))
+        cPass.setBindGroup(0, cullGroupFor(dummyHizView, world.globals, world.localLights.buffer))
         cPass.dispatchWorkgroups(1, 1, 1)
         cPass.end()
       }
@@ -2524,6 +2834,7 @@ export async function createStreetTreeView(
       velPass.setBindGroup(1, wGroup)
       velPass.setVertexBuffer(0, meshBuffer)
       velPass.setVertexBuffer(1, visibleIndicesBuffer)
+      velPass.setVertexBuffer(2, visibleIrradianceBuffer)
       velPass.setPipeline(opaqueVel)
       velPass.draw(3, 1)
       velPass.setPipeline(opaqueFadeVel)
@@ -2543,6 +2854,7 @@ export async function createStreetTreeView(
       colPass.setBindGroup(1, wGroup)
       colPass.setVertexBuffer(0, meshBuffer)
       colPass.setVertexBuffer(1, visibleIndicesBuffer)
+      colPass.setVertexBuffer(2, visibleIrradianceBuffer)
       colPass.setPipeline(opaque)
       colPass.draw(3, 1)
       colPass.setPipeline(opaqueFade)
@@ -2624,9 +2936,13 @@ export async function createStreetTreeView(
       cullDispatched = false
       hizActive = false
       preparedWorldGroup = null
+      preparedGlobals = null
+      preparedLocalLights = null
       boundWorld = null
       cachedCullBg = null
       cachedCullHizView = null
+      cachedCullGlobals = null
+      cachedCullLocalLights = null
       veiledWorld?.setTreeVeil(null)
       veiledWorld = null
       stamped.clear()
@@ -2636,6 +2952,7 @@ export async function createStreetTreeView(
       meshBuffer.destroy()
       instanceBuffer.destroy()
       visibleIndicesBuffer.destroy()
+      visibleIrradianceBuffer.destroy()
       uniformBuffer.destroy()
       looksBuffer.destroy()
       cullUniformBuffer.destroy()

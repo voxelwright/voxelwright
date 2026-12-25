@@ -16,6 +16,8 @@ import {
   buildStreetTreeTemplates,
   computeTreeInstanceBoundsCpu,
   createStreetTreeView,
+  evalTreePackedLocalIrrCpu,
+  packTreeLocalIrrCpu,
   STEM_FADE_SAFE_MARGIN,
   STREET_TREE_FINISH,
   STREET_TREE_UNIFORM_BYTES,
@@ -27,6 +29,7 @@ import {
   warmStreetTreePipelines,
   writeTreeEyeRelativeVP,
 } from '../page/street-tree-view.ts'
+import { LOCAL_DIFFUSE_KNEE, LOCAL_DIFFUSE_SLOPE } from '../page/march-shade-wgsl.ts'
 import { lobeMesh, palmMesh, stemMesh, TREE_SUB_KIND, VERTEX_WORDS, wellLeafMesh } from '../page/street-tree-mesh.ts'
 import { FallenTrees, FELL_TREE, MAX_DOWN } from '../page/fallen-trees.ts'
 import { FLAG_PLANTED, INSTANCE_WORDS, POSE_FLOATS, StreetTrees, TREE_STRIDE } from '../page/street-trees.ts'
@@ -222,6 +225,7 @@ class RecordingPass {
   }
   drawIndirect(buffer, indirectOffset = 0) {
     const vb1 = this.vertexBuffers.get(1)
+    const vb2 = this.vertexBuffers.get(2)
     this.draws.push({
       indirect: true,
       pipeline: this.pipelines.at(-1)?.label ?? '',
@@ -229,6 +233,9 @@ class RecordingPass {
       indirectOffset,
       visOffset: vb1?.offset ?? 0,
       visSize: vb1?.size ?? 0,
+      irrOffset: vb2?.offset ?? 0,
+      irrSize: vb2?.size ?? 0,
+      irrBuf: vb2?.buf ?? null,
     })
   }
   end() {}
@@ -367,6 +374,29 @@ test('streetTreeWgsl & streetTreeCullWgsl validate cleanly with naga, enforce Ea
     assert.match(body, /treeShouldFadeDiscard\(/)
   }
 
+  // Hoisted per-instance local irradiance (#2646): culled indirect path unpacks visIrr without looping localLights in @vertex;
+  // direct fallback keeps localIrradiance() intact; cs_cull_trees packs visibleIrradiance only for surviving instances.
+  {
+    const vsBody = extractWgslFnBody(wgsl, 'vs').replace(/\/\/[^\n]*/g, '')
+    assert.match(vsBody, /if\s*\(useInd\)\s*\{[\s\S]*?treeEvalPackedLocalIrr\(in\.visIrr,/)
+    assert.match(vsBody, /\}\s*else\s+if\s*\(localLights\.info\.x\s*>\s*0u\s*&&\s*g\.day\s*<\s*0\.85\)\s*\{\s*lampIrr\s*=\s*localIrradiance\(/)
+    const cullBody = extractWgslFnBody(cullWgsl, 'cs_cull_trees')
+    assert.match(cullBody, /visibleIrradiance\[outIdx\]\s*=\s*treeCullLocalIrr\(/)
+    const irrBody = extractWgslFnBody(cullWgsl, 'treeCullLocalIrr')
+    assert.match(irrBody, /if\s*\(localLights\.info\.x\s*>\s*0u\s*&&\s*g\.day\s*<\s*0\.85\)/)
+  }
+  // Night & facing-away sunlit() gating (#2646): skip shadow-map taps at dusk/night and on back-facing opaque surfaces,
+  // while keeping daytime foliage backlit translucency intact.
+  {
+    const opBody = extractWgslFnBody(wgsl, 'evalOpaqueTreeColor')
+    assert.match(opBody, /g\.day\s*>\s*TREE_SUN_DAY_MIN\s*&&\s*sunPeak\s*>\s*TREE_SUN_PEAK_MIN\s*&&\s*ndl\s*>\s*0\.0/)
+    const folBody = extractWgslFnBody(wgsl, 'evalFoliageTreeColor')
+    assert.match(folBody, /let\s+needSun\s*=\s*select\(ndl\s*>\s*0\.0,\s*wrapNdl\s*>\s*0\.0\s*\|\|\s*g\.day\s*>\s*0\.02,\s*!isWellLeaf\)/)
+    assert.match(folBody, /g\.day\s*>\s*TREE_SUN_DAY_MIN\s*&&\s*sunPeak\s*>\s*TREE_SUN_PEAK_MIN\s*&&\s*needSun/)
+    const vsBody = extractWgslFnBody(wgsl, 'vs')
+    assert.match(vsBody, /g\.day\s*>\s*TREE_SUN_DAY_MIN\s*&&\s*sunPeak\s*>\s*TREE_SUN_PEAK_MIN/)
+  }
+
   for (const fn of [
     'treeTurned',
     'treeHash',
@@ -376,6 +406,7 @@ test('streetTreeWgsl & streetTreeCullWgsl validate cleanly with naga, enforce Ea
     'treeDecodeBaseColor',
     'treeCotangentFrame',
     'treeWindSway',
+    'treeEvalPackedLocalIrr',
     'vs',
     'evalOpaqueTreeColor',
     'evalFoliageTreeColor',
@@ -392,7 +423,7 @@ test('streetTreeWgsl & streetTreeCullWgsl validate cleanly with naga, enforce Ea
   ]) {
     assert.equal(countReturnsInWgslFn(wgsl, fn), 1, `WGSL helper ${fn} must remain strictly single-exit`)
   }
-  for (const fn of ['treeTurned', 'findTreeBucket', 'treeInstanceBounds']) {
+  for (const fn of ['treeTurned', 'findTreeBucket', 'treeInstanceBounds', 'treeCullLocalIrr']) {
     assert.equal(countReturnsInWgslFn(cullWgsl, fn), 1, `Cull WGSL helper ${fn} must remain strictly single-exit`)
   }
 
@@ -703,7 +734,7 @@ test('a felled tree costs one upload as it falls and one uniform row a frame as 
   view.destroy()
 })
 
-test('PBR surface finish, shared rain wetness, and compact 6+7+6 bind-group layouts hold', async () => {
+test('PBR surface finish, shared rain wetness, and compact 6+7+9 bind-group layouts hold', async () => {
   assert.equal(STREET_TREE_FINISH.dryRough.broadleaf, 0.62)
   assert.equal(STREET_TREE_FINISH.dryRough.ficus, 0.50)
   assert.equal(STREET_TREE_FINISH.dryRough.gum, 0.64)
@@ -736,7 +767,7 @@ test('PBR surface finish, shared rain wetness, and compact 6+7+6 bind-group layo
   assert.match(wgsl, /0\.45/)
 
   // Verify compact bind-group layouts: bgl0 = 6 (u, looks, albedoTex, normRoughTex, atlasSampler, instances),
-  // bgl1 = 7 (world lighting), cullBgl = 6 (cullU, treeU, instances, hizTex, drawArgs, visibleIndices).
+  // bgl1 = 7 (world lighting), cullBgl = 9 (cullU, treeU, instances, hizTex, drawArgs, visIdx, visIrr, globals, localLights).
   const layouts = []
   const device = createStubDevice()
   device.createBindGroupLayout = (desc) => {
@@ -747,7 +778,7 @@ test('PBR surface finish, shared rain wetness, and compact 6+7+6 bind-group layo
   assert.deepEqual(layouts, [
     { label: 'street-trees-own', count: 6 },
     { label: 'street-trees-world', count: 7 },
-    { label: 'street-trees-cull', count: 6 },
+    { label: 'street-trees-cull', count: 9 },
   ])
 })
 
@@ -1022,11 +1053,25 @@ test('dispatchCull encodes GPU compute culling into drawIndirect with firstInsta
   assert.equal(dispatches[0].pipe, 'street-trees-cull')
   assert.equal(dispatches[0].x, Math.ceil(view.stats.drawn / 64))
   assert.equal(dispatches[0].bg.entries[3].resource.label, 'hiz-live')
+  assert.equal(dispatches[0].bg.entries[6].resource.buffer.label, 'street-trees-vis-irr')
+  assert.equal(dispatches[0].bg.entries[7].resource.buffer.label, 'globals')
+  assert.equal(dispatches[0].bg.entries[8].resource.buffer.label, 'localLights')
 
   const indPass = new RecordingPass()
   view.record(indPass)
   assert.equal(indPass.draws.length, view.stats.draws)
-  assert.ok(indPass.draws.every((d) => d.indirect && d.buffer.label === 'street-trees-draw-args' && d.visSize > 0))
+  assert.ok(
+    indPass.draws.every(
+      (d) =>
+        d.indirect &&
+        d.buffer.label === 'street-trees-draw-args' &&
+        d.visSize > 0 &&
+        d.irrBuf?.label === 'street-trees-vis-irr' &&
+        d.irrOffset === d.visOffset * 4 &&
+        d.irrSize === d.visSize * 4,
+    ),
+    'indirect draws bind per-bucket visibleIndices (slot 1) and visibleIrradiance (slot 2) in lockstep',
+  )
   assert.deepEqual(
     indPass.pipelines.map((p) => p.label),
     ['street-trees-opaque-vel', 'street-trees-opaque-fade-vel', 'street-trees-foliage-vel', 'street-trees-foliage-far-vel'],
@@ -1106,4 +1151,66 @@ test('tightened LOD cutoffs, hedge fast-stepdown, and Early-Z settled vs fading 
   assert.deepEqual(fadePass.pipelines.map((p) => p.label), ['street-trees-opaque-fade'])
 
   view.destroy()
+})
+
+test('hoisted per-instance local irradiance preserves directional parity, 2-point vertical falloff, symmetry, and daytime skip (#2646)', () => {
+  const bMin = [-20, 0, -20]
+  const bMax = [20, 60, 20]
+  const eye = [0, 0, 0]
+
+  // 1. Single omni streetlamp at (+80, 30, 0): matches direct Lambertian localIrradiance across normals.
+  const lampEast = {
+    pos: [80, 30, 0],
+    range: 250,
+    dir: [0, -1, 0],
+    cosOuter: -2.0,
+    color: [0.6, 0.42, 0.2],
+    invConeSpan: 1,
+    invDHalf2: 1 / (90 * 90),
+    beamFocus: 0,
+  }
+  const packedEast = packTreeLocalIrrCpu(bMin, bMax, false, eye, 1, 0.003, [lampEast])
+  const d2 = 80 * 80
+  const norm2 = d2 / (lampEast.range * lampEast.range)
+  const win = 1 - norm2 * norm2
+  const att = (win * win) / (1 + d2 * lampEast.invDHalf2)
+  const directRgb = lampEast.color.map((c) => c * att)
+  const peak = 0.95 * Math.max(...directRgb)
+  const directKnee = directRgb.map((c) => c / (1 + Math.max(peak - LOCAL_DIFFUSE_KNEE, 0) * LOCAL_DIFFUSE_SLOPE))
+
+  // Facing +X sees full lamp irradiance; facing -X sees 0; facing 60 deg away sees cos(60)=0.5.
+  const litFace = evalTreePackedLocalIrrCpu(packedEast, [1, 0, 0], 0.5)
+  const backFace = evalTreePackedLocalIrrCpu(packedEast, [-1, 0, 0], 0.5)
+  const angleFace = evalTreePackedLocalIrrCpu(packedEast, [0.5, Math.sqrt(0.75), 0], 0.5)
+  for (let c = 0; c < 3; c++) {
+    assert.ok(Math.abs(litFace[c] - directKnee[c]) < 0.015, `channel ${c} facing lamp parity: ${litFace[c]} vs ${directKnee[c]}`)
+    assert.ok(backFace[c] < 1e-4, `channel ${c} facing away from single lamp stays shaded (${backFace[c]})`)
+    assert.ok(Math.abs(angleFace[c] - directKnee[c] * 0.5) < 0.015, `channel ${c} 60-deg angle parity`)
+  }
+
+  // 2. Vertical 2-point falloff: low headlight brightens tree-well/base (h=0) far more than top crown (h=1);
+  //    high overhead streetlamp brightens upper crown (h=1) more than base (h=0).
+  const lowHeadlight = { ...lampEast, pos: [25, 6, 0], range: 120, invDHalf2: 1 / (30 * 30) }
+  const packedLow = packTreeLocalIrrCpu(bMin, bMax, true, eye, 1, 0.003, [lowHeadlight])
+  const baseFromLow = evalTreePackedLocalIrrCpu(packedLow, [1, 0, 0], 0.0)
+  const topFromLow = evalTreePackedLocalIrrCpu(packedLow, [1, 0, 0], 1.0)
+  assert.ok(baseFromLow[0] > topFromLow[0] * 1.5, `low headlight must light trunk base (${baseFromLow[0]}) brighter than top (${topFromLow[0]})`)
+
+  const highLamp = { ...lampEast, pos: [25, 62, 0], range: 120, invDHalf2: 1 / (30 * 30) }
+  const packedHigh = packTreeLocalIrrCpu(bMin, bMax, true, eye, 1, 0.003, [highLamp])
+  const baseFromHigh = evalTreePackedLocalIrrCpu(packedHigh, [1, 0, 0], 0.0)
+  const topFromHigh = evalTreePackedLocalIrrCpu(packedHigh, [1, 0, 0], 1.0)
+  assert.ok(topFromHigh[0] > baseFromHigh[0] * 1.5, `high streetlamp must light upper trunk (${topFromHigh[0]}) brighter than base (${baseFromHigh[0]})`)
+
+  // 3. Opposite symmetric streetlamps (+X and -X) collapse to isotropic wrap=0.5 (both sides equally lit).
+  const lampWest = { ...lampEast, pos: [-80, 30, 0] }
+  const packedSym = packTreeLocalIrrCpu(bMin, bMax, false, eye, 1, 0.003, [lampEast, lampWest])
+  const symEast = evalTreePackedLocalIrrCpu(packedSym, [1, 0, 0], 0.5)
+  const symWest = evalTreePackedLocalIrrCpu(packedSym, [-1, 0, 0], 0.5)
+  assert.ok(symEast[0] > 0.05 && Math.abs(symEast[0] - symWest[0]) < 1e-6, 'symmetric lamps light both sides equally')
+
+  // 4. Daytime (day >= 0.85) skips local irradiance completely (exact 0).
+  const packedDay = packTreeLocalIrrCpu(bMin, bMax, false, eye, 1, 0.9, [lampEast])
+  assert.deepEqual(packedDay.irr, [0, 0, 0])
+  assert.deepEqual(evalTreePackedLocalIrrCpu(packedDay, [1, 0, 0], 0.5), [0, 0, 0])
 })
