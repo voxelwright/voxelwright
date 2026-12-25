@@ -260,6 +260,8 @@ export interface MutableMarchExtra {
   clusterActive: boolean
   skipLocalLights: boolean
   skipGtao: boolean
+  skipGi: boolean
+  skipRestir: boolean
   froxelFogActive: boolean
   giActive: boolean
   giCarry: boolean

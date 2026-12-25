@@ -288,6 +288,7 @@ export function releaseTileLists(st: MarchState) {
   st.lastTileListsRan = false
   if (!old) return
   unbindSurface(st)
+  if (st.shadeBind0) st.shadeBind0 = makeShadeBind0(st)
   const destroy = () => { try { old.destroy() } catch { /* ignore */ } }
   const q = st.device.queue
   if (typeof q?.onSubmittedWorkDone === 'function') void q.onSubmittedWorkDone().then(destroy, destroy)
@@ -700,6 +701,7 @@ export function makeShadeBind0(st: MarchState) {
     { binding: 8, resource: { buffer: st.tubeLights.buffer } },
     { binding: 9, resource: { buffer: st.knobs.buffer } },
     { binding: 10, resource: { buffer: activeWaterMap(st) } },
+    { binding: 11, resource: { buffer: st.tileListsBuf ?? st.tileListsDummyBuf } },
   ],
 })
 }
@@ -773,13 +775,15 @@ export function ensureTileListBuffers(st: MarchState, w: number, h: number) {
   const needMaxTiles = tilesX * tilesY
   if (!st.tileListsBuf || needMaxTiles > st.tileMaxTiles) {
     st.tileMaxTiles = Math.max(st.tileMaxTiles, needMaxTiles)
-    st.tileListsBuf?.destroy()
+    const prev = st.tileListsBuf
     st.tileListsBuf = st.device.createBuffer({
       label: 'march-shade-tile-lists',
       size: st.tileMaxTiles * SHADE_TILE_BUCKETS * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     })
     st.reflClassifyBind1 = null
+    if (st.shadeBind0) st.shadeBind0 = makeShadeBind0(st)
+    prev?.destroy()
   }
 }
 
@@ -1035,6 +1039,7 @@ export function createFrameBuffers(st: MarchState): void {
 
 export function createFallbacks(st: MarchState): void {
   st.marksBuffer = st.device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  st.tileListsDummyBuf = st.device.createBuffer({ label: 'march-shade-tile-lists-dummy', size: 4, usage: GPUBufferUsage.STORAGE })
   st.localLights = createLocalLights(st.device)
   st.tubeLights = createTubeLights(st.device, st.format)
   st.knobs = createWorkbenchKnobs(st.device)
@@ -1157,8 +1162,13 @@ export function releaseScreenTargets(st: MarchState): void {
   if (st.reflMetaTex) { safe(() => st.reflMetaTex![0].destroy()); safe(() => st.reflMetaTex![1].destroy()); st.reflMetaTex = null; st.reflMetaView = null }
   for (const tex of takeLampHistory(st)) safe(() => tex.destroy())
   if (st.reflListBuf) { safe(() => st.reflListBuf!.destroy()); st.reflListBuf = null }
-  if (st.tileListsBuf) { safe(() => st.tileListsBuf!.destroy()); st.tileListsBuf = null }
+  const oldTileLists = st.tileListsBuf
+  st.tileListsBuf = null
   st.tileMaxTiles = 0; st.tileGrid[0] = 0; st.tileGrid[1] = 0; st.lastTileListsRan = false
+  if (oldTileLists) {
+    if (st.shadeBind0) st.shadeBind0 = makeShadeBind0(st)
+    safe(() => oldTileLists.destroy())
+  }
   st.reflAllocW = 0; st.reflAllocH = 0; st.reflListCap = 0; st.reflNeedsReset = true
   unbindSurface(st); st.reflTraceBind1 = null; st.reflDenoiseBind1 = null
   st.visAllocW = 0; st.visAllocH = 0

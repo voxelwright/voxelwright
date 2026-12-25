@@ -9,7 +9,8 @@
 //   - a box lying flat on another stays flat and where it is, and both fall asleep;
 //   - what comes down on somebody on foot, or is thrown at them, is pushed off them, and so is what they walk into (#2590);
 //   - time stopped (a step of 0 s) moves nothing;
-//   - after its life a burst is gone and nothing is stepped or drawn.
+//   - after its life a burst is gone and nothing is stepped or drawn;
+//   - a chunk fresh from a blast glows in patches, not all over nor along its edges, and by night a lamp lights it (#2590).
 //
 //   node test/rubble-ground.mjs
 import { start } from './kit.mjs'
@@ -67,10 +68,10 @@ try {
     }
     /** How far each box's lowest corner is above the ground under that corner. */
     const gaps = (list, floor) => list.filter((b) => b.alive).map((b) => Math.min(...corners(b).map((c) => c[1] - floor(c[0], c[2]))))
-    const body = ({ pos, half, vel = [0, 0, 0] }) => {
+    const body = ({ pos, half, vel = [0, 0, 0], heat = 0 }) => {
       const f = new Float32Array(AVBD_BODY_FLOATS)
       const invMass = 1 / Math.max(1, 8 * half[0] * half[1] * half[2] * 0.08)
-      f.set([...pos, invMass, 0, 0, 0, 1, ...vel, 0, 0, 0, 0, 0, ...half, 0, 0.5, 0.5, 0.5, 0.72, ...pos, 0, 0, 0, 0, 1, ...pos, 0, 0, 0, 0, 1])
+      f.set([...pos, invMass, 0, 0, 0, 1, ...vel, 0, 0, 0, 0, 0, ...half, heat, 0.5, 0.5, 0.5, 0.72, ...pos, 0, 0, 0, 0, 1, ...pos, 0, 0, 0, 0, 1])
       return f
     }
     const place = (rubble, list) => {
@@ -282,6 +283,53 @@ try {
       out.life = { left, count: rubble.count }
       rubble.dispose()
     }
+    // 6. As it is drawn, by night: a dozen chunks, cold and hot, then under a lamp.
+    {
+      const { DEPTH } = await import('/probe/gpu.ts')
+      const { LIGHTS_BYTES } = await import('/page/lights.ts')
+      const { GLOBALS_BYTES } = await import('/page/march.ts')
+      const SIZE = 256
+      const colour = device.createTexture({ size: [SIZE, SIZE], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+      const depth = device.createTexture({ size: [SIZE, SIZE], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+      const globals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM })
+      const sun = device.createTexture({ size: [1, 1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
+      const lights = device.createBuffer({ size: LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const march = { globals, sun: { all: sun.createView({ dimension: '2d-array' }) }, localLights: { buffer: lights } }
+      const rubble = await createAvbdRubble(device, 'rgba16float', march)
+      rubble.light([0, 1, 0], 0)
+      const e = Math.SQRT1_2, view = { eye: [0, 60, 40], forward: [0, -e, -e], right: [1, 0, 0], up: [0, e, -e], tanHalf: 0.5 }
+      const half16 = (h) => { const x = (h >> 10) & 31, m = h & 1023; return (h & 0x8000 ? -1 : 1) * (x ? 2 ** (x - 15) * (1 + m / 1024) : m * 2 ** -24) }
+      const drawn = async (heat) => {
+        rubble.spawnBurst([0, 30, 0], 2, 12, 10, undefined, { seed: 3 })
+        place(rubble, Array.from({ length: 12 }, (_, k) => ({ pos: [(k % 4) * 11 - 16.5, 20, Math.floor(k / 4) * 11 - 11], half: [3.6, 2.4, 3.6], heat })))
+        const back = device.createBuffer({ size: SIZE * SIZE * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+        const enc = device.createCommandEncoder()
+        const pass = enc.beginRenderPass({ colorAttachments: [{ view: colour.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }], depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 } })
+        rubble.draw(pass, view, undefined, 1)
+        pass.end()
+        enc.copyTextureToBuffer({ texture: colour }, { buffer: back, bytesPerRow: SIZE * 8 }, [SIZE, SIZE])
+        device.queue.submit([enc.finish()])
+        await back.mapAsync(GPUMapMode.READ)
+        const px = new Uint16Array(back.getMappedRange().slice(0))
+        back.destroy()
+        rubble.clear()
+        const luma = []
+        for (let i = 0; i < px.length; i += 4) luma.push(half16(px[i + 3]) > 0.5 ? 0.2126 * half16(px[i]) + 0.7152 * half16(px[i + 1]) + 0.0722 * half16(px[i + 2]) : -1)
+        return luma
+      }
+      const mean = (l) => { const on = l.filter((v) => v >= 0); return on.reduce((t, v) => t + v, 0) / on.length }
+      const cold = await drawn(0), hot = await drawn(0.6)
+      const over = hot.map((v, i) => (cold[i] >= 0 && v >= 0 ? v - cold[i] : -1)).filter((v) => v >= 0)
+      const lamp = new Float32Array(LIGHTS_BYTES / 4), lampU = new Uint32Array(lamp.buffer)
+      lamp.set([-64, -64, 1 / 16, 0], 0)
+      lampU.set([1, 2, 0, 0], 4)
+      lampU.fill(1, 8, 8 + 128)
+      lamp.set([0, 60, 0, 1 / (120 * 120), 0, -1, 0, -2, 14, 11, 7, 1, 1 / 900, 0, 0, 0], 8 + 128)
+      device.queue.writeBuffer(lights, 0, lamp)
+      out.look = { pixels: over.length, glowing: over.filter((v) => v > 0.05).length / over.length, dark: mean(cold), lit: mean(await drawn(0)) }
+      rubble.dispose()
+      for (const t of [colour, depth, sun, globals, lights]) t.destroy()
+    }
     await device.queue.onSubmittedWorkDone()
     return { faults, ...out }
   })
@@ -313,6 +361,9 @@ try {
   check(result.stack.sleepTop > 0.3 && result.stack.sleepUnder > 0.3, `both boxes of the stack fall asleep: ${result.stack.sleepTop.toFixed(2)}, ${result.stack.sleepUnder.toFixed(2)}`)
   check(result.frozen === 60, `time stopped moves nothing: y ${result.frozen} (was 60)`)
   check(result.life.left === 0 && result.life.count === 0, `after its life a burst is gone: ${result.life.left} boxes left, ${result.life.count} stepped and drawn`)
+  const look = result.look
+  check(look.pixels > 5000 && look.glowing > 0.02 && look.glowing < 0.35, `a hot chunk glows in patches, not all over or as a box of bright wire: ${(look.glowing * 100).toFixed(0)}% of ${look.pixels} pixels`)
+  check(look.lit > look.dark * 1.5, `by night a lamp lights a chunk: ${look.dark.toFixed(3)} without, ${look.lit.toFixed(3)} with`)
 } catch (e) {
   failures.push(String(e))
 }

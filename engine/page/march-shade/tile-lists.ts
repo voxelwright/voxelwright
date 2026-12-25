@@ -55,6 +55,62 @@ export function unpackShadeTileCoord(packed: number): [number, number] {
   return [packed & 0xffff, (packed >>> 16) & 0xffff]
 }
 
+export interface ShadeTileNdcQuad {
+  /** Pixel-space bounds `[x0, y0, x1, y1]` clamped to `[0, width] x [0, height]`. */
+  readonly px: readonly [number, number, number, number]
+  /** WebGPU NDC bounds `[ndcX0, ndcY0, ndcX1, ndcY1]` where `y = +1` is top (`fb.y = 0`). */
+  readonly ndc: readonly [number, number, number, number]
+  /** Six quad vertices `(x, y, z, w)` matching `vsTile` (`vid = 0..5`) in f32 precision. */
+  readonly vertices: readonly (readonly [number, number, number, number])[]
+}
+
+/**
+ * Pure f32 CPU mirror of `vsTile` in `march-shade/finish.ts` (WS1 slice S7a, #2646).
+ * Returns the exact NDC quad and 6-vertex triangle-list positions for tile `(tileX, tileY)` on a
+ * `width x height` render target, matching WebGPU's top-left viewport convention (`ndcY = +1` at `y = 0`).
+ */
+export function shadeTileNdcQuad(tileX: number, tileY: number, width: number, height: number): ShadeTileNdcQuad | null {
+  const w = Math.fround(width), h = Math.fround(height)
+  if (!(w > 0 && h > 0)) return null
+  const x0 = Math.fround((tileX >>> 0) * SHADE_TILE_SIZE)
+  const y0 = Math.fround((tileY >>> 0) * SHADE_TILE_SIZE)
+  const x1 = Math.fround(Math.min(Math.fround(x0 + SHADE_TILE_SIZE), w))
+  const y1 = Math.fround(Math.min(Math.fround(y0 + SHADE_TILE_SIZE), h))
+  if (!(x1 > x0 && y1 > y0)) return null
+  const ndcX0 = Math.fround(Math.fround(Math.fround(x0 / w) * 2) - 1)
+  const ndcX1 = Math.fround(Math.fround(Math.fround(x1 / w) * 2) - 1)
+  const ndcY0 = Math.fround(1 - Math.fround(Math.fround(y0 / h) * 2))
+  const ndcY1 = Math.fround(1 - Math.fround(Math.fround(y1 / h) * 2))
+  const vertices: [number, number, number, number][] = []
+  for (let vid = 0; vid < SHADE_TILE_DRAW_VERTICES; vid++) {
+    const isRight = vid === 1 || vid === 4 || vid === 5
+    const isBottom = vid === 2 || vid === 3 || vid === 5
+    vertices.push([isRight ? ndcX1 : ndcX0, isBottom ? ndcY1 : ndcY0, 0.5, 1.0])
+  }
+  return { px: [x0, y0, x1, y1], ndc: [ndcX0, ndcY0, ndcX1, ndcY1], vertices }
+}
+
+/**
+ * Pure f32 CPU mirror of one `vsTile(vid, iid)` invocation reading `tileLists` with stride
+ * `Math.floor(tileLists.length / SHADE_TILE_BUCKETS)`. Out-of-range lookups return offscreen `(2, 2, 0.5, 1)`.
+ */
+export function shadeTileVertexNdc(
+  vid: number,
+  iid: number,
+  tileLists: Uint32Array,
+  bucket: number,
+  width: number,
+  height: number,
+): readonly [number, number, number, number] {
+  const bucketStride = Math.floor(tileLists.length / SHADE_TILE_BUCKETS)
+  const safeBucket = bucket >= SHADE_TILE_BUCKETS ? CLASS_ALL : bucket
+  const idx = safeBucket * bucketStride + iid
+  if (!(bucketStride > 0 && idx >= 0 && idx < tileLists.length)) return [2, 2, 0.5, 1]
+  const [tileX, tileY] = unpackShadeTileCoord(tileLists[idx]!)
+  const quad = shadeTileNdcQuad(tileX, tileY, width, height)
+  return quad?.vertices[vid] ?? [2, 2, 0.5, 1]
+}
+
 /**
  * Maps a 5-bit tile class mask (`1 << c` for each class `c` in `1..5` seen in the 16x16 tile) to its unique disjoint
  * bucket `0..4`. Pure sky/ground/wall/soft land in `1..4`; pure clear or any multi-class tile lands in `0` (monolith).

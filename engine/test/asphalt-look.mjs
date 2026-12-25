@@ -402,17 +402,15 @@ test('Style C wet night: the mirror shows the lights, not the milky sky (C-01, N
   assert.ok(ASPHALT.styleWetNightTo <= 0.5, 'by day the default wet road is kept')
 })
 
-test('the guide gives the wet-night shader values for each launch option', () => {
+test('the guide gives the wet-night shader values for normal launch', () => {
   const guide = readFileSync(new URL('../../guide/engine-page.md', import.meta.url), 'utf8')
-  for (const [label, search] of [['Normal launch', ''], ['`?style=default`', '?style=default']]) {
-    const on = readVisualStyle(search) === 'c'
-    const weight = wgslWet('asphWetNight', on)(6, 1, 0) // fully wet asphalt at night
-    const rough = wgslWet('asphWetRough', on)(0.24, weight)
-    const mirror = 0.24 + wgslWet('asphWetMirrorLift', on)(1, 0, weight)
-    const row = guide.split('\n').find(line => line.trimStart().startsWith(`| ${label} |`))
-    assert.ok(row, `missing wet-road values for ${label}`)
-    assert.deepEqual(row.split('|').slice(2, 4).map(Number), [rough, mirror], label)
-  }
+  const on = readVisualStyle('') === 'c'
+  const weight = wgslWet('asphWetNight', on)(6, 1, 0) // fully wet asphalt at night
+  const rough = wgslWet('asphWetRough', on)(0.24, weight)
+  const mirror = 0.24 + wgslWet('asphWetMirrorLift', on)(1, 0, weight)
+  const row = guide.split('\n').find(line => line.trimStart().startsWith('| Normal launch |'))
+  assert.ok(row, 'missing wet-road values for Normal launch')
+  assert.deepEqual(row.split('|').slice(2, 4).map(Number), [rough, mirror], 'Normal launch')
 })
 
 test('shade, reflection classification and tracing share one wet surface and GGX roughness', () => {

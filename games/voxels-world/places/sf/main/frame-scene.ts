@@ -452,6 +452,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     clusterActive: false,
     skipLocalLights: false,
     skipGtao: false,
+    skipGi: false,
+    skipRestir: false,
     froxelFogActive: false,
     giActive: false,
     giCarry: false,
@@ -1086,6 +1088,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.dynShadowActive = dynShadowActive && (dynShadows?.stats().active ?? false)
       marchExtraScratch.clusterActive = clusterActive
       marchExtraScratch.skipGtao = shedding('gtaoOff')
+      marchExtraScratch.skipGi = Boolean(shedding('giOff') && !podiumActive && (giPass || phase6Experimental) && giWanted && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
+      marchExtraScratch.skipRestir = Boolean(shedding('restirOff') && !podiumActive && restirPass && restirWanted && clusterActive && march.localLights.clusterCount > 0 && (restirOverride || lampsWantRestir(march.localLights.clusterCount, march.day, march.direct, march.roofed, true)) && !off.has('restir') && !isDebugOrPlain)
       marchExtraScratch.froxelFogActive = froxelFogActive
       marchExtraScratch.giActive = giActive
       marchExtraScratch.giReset = giDoReset
