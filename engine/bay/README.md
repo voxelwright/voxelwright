@@ -34,105 +34,43 @@ python3 engine/bay/preserve.py restore recon haight   # bring one area back
 
 Game renders do not need keeping for training. They can be made again from a photograph's solved camera, and will be better each time the buildings are. The photograph, its camera and its labels are what cannot be replaced.
 
-### North Beach comparison (#1437)
+## Option A truthful SF pipeline (`#2580`)
 
-This offline experiment needs the verified `$bay/pilot450/packs/551.7_4183.5.bay` seed, five retained files from `$bay/sf-450-city/inputs` and a built `engine/dist-sf` with BAY1 near tiles. Supply `551.7_4183.5` with all five suffixes, `.zip` for observations, `.json.gz` for streets, `.detail.json.gz` for property records, `.fixtures.json.gz` for Public Works and `.stops.json.gz` for stop signs. The street libraries and terrain must share a release pin. Use a fresh output folder with space for two uncompressed builds. Build the WebAssembly core before staging if you plan to capture frames. The city pin and the shared build stay untouched.
+Active everyday San Francisco building fidelity runs through the `#2580` Option A pipeline (6-axis compositional Rust building grammar + local VLM observations + DataSF/lidar priors, judged side-by-side against calibrated street photographs and untouched holdout blocks; see [city-pipeline.md](../../guide/city-pipeline.md#which-buildings-the-photo-lane-may-use) for full stage details):
 
-```sh
-bay="$HOME/.village/engine/bay"
-PY="$bay/venv/bin/python"
-out=$(mktemp -d "$bay/north-beach.XXXXXX")
-npm --prefix engine run core -- --release
-"$PY" engine/bay/north_beach.py "$out"
-(cd engine/bay && NORTH_BEACH_DIST="$out/dist" "$PY" -m unittest test_north_beach)
-node engine/bay/north-beach-shots.mjs --study "$out" --phase before
-node engine/bay/north-beach-shots.mjs --study "$out" --phase after
-node engine/bay/north-beach-shots.mjs --study "$out" --storefronts
-```
-
-Start from a completed SF build. The bake checks for the credits written after the street files and rejects inputs that change during the copy, including files in linked release folders. It saves the original in `$out/baseline` and publishes `$out/dist` only after the refit finishes. Both builds share the same road markings and resident packs. The captures and storefront check use the saved renderer core and verify the selected manifest against `$out/comparison.json`. To use a different source build, pass `--dist` to the Python bake. Stage a fresh comparison to pick up renderer edits.
-
-On a timing host, append `--time-bake` to the Python bake command. It measures the pilot replay through verification of the rebuilt square and excludes copying the release. `$out/counts.json` records split decisions and fallbacks. Read the staged tiles with the tests above to check the actual eaves, sashes, wall and trim codes.
-
-The comparison views use Mapillary panoramas 1194860254413003 (Columbus, yaw 80°) and 1139208080050415 (Union, 34°), with the 70° vertical field of view of `recognition.perspective`. Keep the reference photographs private. The extra `skyline-street` view is the standard downhill anchor. The reverse `wedge` view illustrates an observation used in the fit. The six hand-checked fronts use other views of the same blocks, so these comparisons cannot establish how well the rules transfer to another neighbourhood.
-
-### Local frontage trials (#1438)
-
-Run `python3 engine/bay/frontage_trial.py "$out/fixture"` with a fresh destination. This takes only the standard library. The three synthetic tiles share one 20 m wall running east from (60, 60) to (260, 60) in cells. `legacy.bay` has ordinary BAY1 bytes. `before.bay` adds the private records for the stoop at offset 18 and garage at 132. `after.bay` adds a café between them at offset 70. Use these to check direct loading and cooking with the #1439 reader. An older core should accept only the legacy file.
-
-The experiment appends `SFF1` and a little-endian unsigned 32-bit count after the last ordinary tile section. Each row contains twelve little-endian signed 32-bit values in the order of `Segment` in `frontage_trial.py`. The edge is the starting vertex index in that tile. The interval includes its start and excludes its end. The entrance uses the same origin, or −1 for no entrance. All lengths and absolute ground levels are in 10 cm cells. Keep these trials out of the release pipeline.
-
-For a real comparison, use an engine with the #1439 reader. Before copying either build, `segments` checks that the selected core loads the small fixture, cooks it with its records intact and loads the cooked result. It pins that core in `study.coreSha256`. Both sides freeze the same renderer and street data. The optional `whole` control reproduces the lost entrance flags from assigning a shop to an entire building. The `segments` pair changes only the wall records, from no place claims to nearby shop claims. Both modes disable manual photo notes. The default `observed` mode still runs #1437.
+| Script | Role |
+| --- | --- |
+| `house_census.py` | Joins near tiles, solved panoramas, assessor/parcel records, and storefront categories into disjoint `clay_powell`, `multi_neighbourhood_sample`, and `noe_holdout` splits (zero network fetches; refuses to write inside a git checkout). |
+| `house_views.py` | Cuts rectified wall crops, perspective context views, masks, and exact `?at=&look=&fov=` cameras per front, with drive-slip correction and `doubtful` pose tagging. |
+| `house_observe.py` | Queries a local vision model (`Qwen3-VL-8B-Instruct` via `vllm`/`transformers`, or `--backend mock` for plumbing tests) against rectified crops into strict schema forms with multi-view agreement and content-addressed caching. |
+| `house_priors.py` | Fits and evaluates building priors from parcel/assessor records and multi-view photo observations, enforcing holdout isolation (`noe_holdout`) and `>= +10` percentage point accuracy lift before promotion. |
+| `house_render_judge.mjs` | Renders the live game from each photograph's exact camera (via `engine/heavy.mjs gpu`), unrolls onto each wall, and ranks fronts in **scorecard.md** / **scorecard.json** for side-by-side human inspection. |
 
 ```sh
-bay="$HOME/.village/engine/bay"
-PY="$bay/venv/bin/python"
-out=$(mktemp -d "$bay/frontages.XXXXXX")
-reader=engine  # requires #1439 in the selected engine
-npm --prefix engine run core -- --release
-if [ "$reader" != engine ]; then npm --prefix "$reader" run core -- --release; fi
-node engine/sf/build.mjs --fast --fresh-out --out "$out/source"
-for trial in whole segments; do
-  "$PY" engine/bay/north_beach.py "$out/$trial" --experiment "$trial" \
-    --square 551.7_4183.5 --dist "$out/source" --renderer-engine "$reader" --time-bake
-done
-(cd engine/bay && WHOLE_STUDY="$out/whole" SEGMENT_STUDY="$out/segments" \
-  "$PY" -m unittest test_frontage_trial test_frontage_segments test_frontage_study)
-ENGINE_TURNS=1 node engine/bay/north-beach-shots.mjs --study "$out/segments" --phase before
-ENGINE_TURNS=1 node engine/bay/north-beach-shots.mjs --study "$out/segments" --phase after
-node engine/bay/north-beach-shots.mjs --study "$out/segments" --storefronts
+PY=~/.village/engine/bay/venv/bin/python
+$PY engine/bay/house_census.py --out ~/.village/ws4/census/pilot-manifest.json
+$PY engine/bay/house_views.py --split clay_powell --out ~/.village/ws4/views/clay_powell
+$PY engine/bay/house_observe.py --views-manifest ~/.village/ws4/views/clay_powell/views-manifest.json \
+  --out ~/.village/ws4/priors/observations/clay_powell --backend mock
+$PY engine/bay/house_priors.py --manifest ~/.village/ws4/census/pilot-manifest.json \
+  --out ~/.village/ws4/priors/priors-pilot.json
+node engine/bay/house_render_judge.mjs --manifest ~/.village/ws4/views/clay_powell/views-manifest.json \
+  --out ~/.village/ws4/judge/clay_powell --dry-run
+$PY -m unittest discover -s engine/bay -p 'test_house_*.py'
 ```
 
-The captures use the saved renderer. The `--storefronts` command checks the after build with the saved core and the invoking checkout's JavaScript. For a separately selected engine, run the storefront test from that same revision to check its fitting and movement code. Use the paired entrance check to compare access across the two builds.
-
-To test another retained lidar square, repeat the `segments` command with its `--square` name and a fresh destination. Pilot squares require their verified seeds. Other squares rebuild from the same five retained inputs in temporary storage. The camera positions above are specific to North Beach.
-
-Read `$out/segments/comparison.json` for the two manifest pins, bake time, added tile bytes, match counts and lengths by evidence source. Verify the bytes of `$out/segments/before-frontages.json` and `$out/segments/after-frontages.json` against `study.before.sha256` and `study.after.sha256` before comparing entrances. Join the two lists by parent, directed endpoints and offsets. The JSON edge index is relative to the building.
-
-Each shop's `pointOffset` records the projected claim. Its `entrance` can move to the centre of a single free 2.4–5 m interval on the same wall when a lone point lands on a home entry. Competing points, ambiguous gaps and possible last-bay garages prevent this move. The bake samples the new grade there. Unknown spans retain the existing treatment.
-
-### One street checkpoint (#1458)
-
-Use a clean merged checkout. The example uses two training squares, `551.7_4183.5` and `550.7_4183.5`. For **each** square, prepare the [retained observations](#retained-observations) under `$bay/sf-450-city/inputs`. The square name needs all five suffixes, `.zip`, `.json.gz`, `.detail.json.gz`, `.fixtures.json.gz` and `.stops.json.gz`. Both are pilot squares and also need their verified `$bay/pilot450/packs/<square>.bay` seeds.
-
-Build the release core and a fresh unbundled SF folder once. Repeat `--square` for each retained square in the camera manifest.
-
-```sh
-bay="$HOME/.village/engine/bay"
-out=$(mktemp -d "$bay/checkpoint.XXXXXX")
-npm --prefix engine run core -- --release
-node engine/sf/build.mjs --fast --no-bundle --fresh-out --out "$out/build"
-"$bay/venv/bin/python" engine/bay/north_beach.py "$out/study" --dist "$out/build" \
-  --experiment checkpoint --square 551.7_4183.5 --square 550.7_4183.5
-```
-
-`baseline` keeps the published tiles. `dist` has all the automatic refits with manual observations disabled. Both use the same core. Shared tiles receive one set of final vertex indices, paint offsets and frontage records. Use the single-square `segments` comparison above to isolate a tenant change.
-
-For the private review, set `poses` to a JSON file outside both served folders. Give it two keys, `A` and `B`, each with one `street` array holding world x, y and z in metres followed by yaw and pitch in degrees. The second value is the eye's absolute world elevation. For an eye 1.7 m above a street at 30 m, use 31.7. Include the squares for both poses in the build above.
-
-```sh
-ENGINE_TURNS=1 "$bay/venv/bin/python" engine/bay/building_judge.py \
-  --checkpoint "$out/study" "$poses" --out "$out/frames"
-```
-
-Staging records the hashes of both complete builds in `$out/study/comparison.json` under `study.buildSha256`. These include road paint and other files outside the terrain manifest. Rebuild an older checkpoint if it lacks those hashes.
-
-The judge takes temporary copies of both builds and verifies their hashes, revision, core, release pins and inventories before opening a browser. Allow space for both copies on filesystems without copy-on-write cloning. On the Mac, APFS clones share unchanged blocks. Both sessions use the renderer sources from the study's Git commit and the compiled core from the verified build. The judge rechecks the served bytes after each session and removes the temporary copies on exit.
-
-The judge creates a fresh output directory with `before` and `after` subdirectories. The five published controls cover the two private streets by day and wet night and the Columbus road view. The candidate adds the anchors in both lights. Grant day and rain already share a pose, giving thirteen candidate frames. The judge passes `--shop-windows` only for the candidate and checks the live switch on every frame. Both sides use `intro=0` to allow normal arrival without the opening chase. On High the runner waits for global illumination, reflections and the requested street lighting. It takes the world canvas, camera, lighting and depth in one render turn and rejects a frame still showing the previous lighting.
-
-Only `$out/frames/checkpoint.json` records a complete pair with verified frame hashes. Direct runner output and interrupted runs lack this file. Choose a new destination after interruption. Nothing updates the published city.
+*(Single-block reconstruction research under `#1867` lives separately in [engine/bay/recon/README.md](recon/README.md).)*
 
 ## Run the city
 
-The detached city job is macOS only (launchd and `caffeinate`). The bake Mac was retired as a development host on December 14, 2026, so no development host can run it now: do not dispatch it to that machine. On a Mac, these start or resume the job and check on it:
+Run `full_run.py` directly on the Linux bake host (`knz-omarchy`), then stage the release with `engine/sf/release.py`:
 
 ```sh
-engine/bay/run-city.sh start
-engine/bay/run-city.sh status
+bay="$HOME/.village/engine/bay"
+"$bay/venv/bin/python" -u engine/bay/full_run.py --compact --output "$bay/sf-450-city"
+"$bay/venv/bin/python" engine/sf/release.py "$bay/sf-450-city" "$bay/sf-450-city/sf" \
+  --compact-store "$bay/sf-450-city/objects"
 ```
-
-`start` snapshots the committed source and submits a launchd job under `caffeinate`. The job runs `full_run.py --compact` into `~/.village/engine/bay/sf-450-city/`, then `release.py` to stage the release under its `sf/` folder, and then removes itself from launchd. The log is `~/.village/engine/bay/450-city.log`, with errors in `450-city.err`. `status` counts the finished inputs, squares and tile groups in `state.json` and shows free disk.
 
 `full_run.py` runs each step as a checkpointed task. A finished task records SHA-256 checksums in `state.json`, and a restart checks them again. A changed recipe needs a new output directory. The one exception is the street fixture rule (`CUT_RULE`): a state recorded under another rule cuts its level-0 tiles again and keeps its verified squares. Before each task it checks free disk (`--free-gib`, 15 GiB by default and at least 18 with `--compact`): a plain run stops with its state saved, and a `--compact` run, as the city job is, waits for room.
 
@@ -266,14 +204,7 @@ Run `"$PY" engine/bay/test_building_judge.py` for the controls without a GPU. To
 
 ## Facade paint and evidence
 
-Wall paint from street photographs is a separate, slower job. Its launcher is macOS only too, so no development host can run it now:
-
-```sh
-engine/bay/run-paint.sh start     # from the worktree root: installs the survey as a LaunchAgent
-engine/bay/run-paint.sh status
-```
-
-It works under `~/.village/engine/bay/450-city-paint/`. Workers survey street windows from Mapillary panoramas within a shared request budget, and each batch is judged on the panel before it is accepted. While a `hold-acceptance` file exists there, no panel or publication runs. Accept a pending batch with `city_panel.py accept --batch HASH [--scores FILE]`. An accepted batch enters a release through `release.py --paint`, and `paint_publication.py` stages the combined city release.
+Wall paint from street photographs works under `~/.village/engine/bay/450-city-paint/`. Workers survey street windows from Mapillary panoramas within a shared request budget, and each batch is judged on the panel before it is accepted. While a `hold-acceptance` file exists there, no panel or publication runs. Accept a pending batch with `city_panel.py accept --batch HASH [--scores FILE]`. An accepted batch enters a release through `release.py --paint`, and `paint_publication.py` stages the combined city release.
 
 `facade_evidence.py` measures facade parameters in street photographs. The experimental tile cutter can read the full model output with `VILLAGE_FACADE_EVIDENCE=<records folder>`. Leave that unset for releases. Normal SF staging applies the smaller [reviewed source](evidence-reviewed-sf.json) after accepted street paint. It holds two colours and one material confirmed on separate street photographs. Supply another survey with `release.py ROOT OUT --facades FILE`.
 
@@ -289,11 +220,11 @@ It works under `~/.village/engine/bay/450-city-paint/`. Workers survey street wi
 | `ground_stage.py`, `street_surface.py` | Lays a staged release's roads, sidewalks and islands again from the citywide survey |
 | `street_width.py` | Reads the width of streets without a surveyed kerb into `sf-street-widths.json` |
 | `tiles.py`, `earth.py` | Cuts packs into tiles. `earth.py` makes tiles anywhere from Overture and Mapterhorn. |
-| `full_run.py`, `run-city.sh` | The checkpointed city run and its launchd job |
+| `house_census.py`, `house_views.py`, `house_observe.py`, `house_priors.py`, `house_render_judge.mjs` | Active `#2580` Option A truthful SF building pipeline (census splits, rectified wall views, local VLM observations, priors, and calibrated photo-vs-render judge) |
+| `full_run.py` | The checkpointed city run |
 | `compact_store.py` | zstd storage for tiles, and export of a compact release |
 | `neighbourhood_panel.py`, `recognition.py`, `panel_gate.py`, `render_checks.py` | The recognition panel and its pixel gate |
-| `run-paint.sh`, `paint_service.py`, `city_paint.py`, `city_panel.py`, `paint_*.py`, `facade_paint.py`, `frontage.py`, `frontage_tiles.py`, `panoramas.py` | The facade paint survey |
-| `lookaround.swift` | A probe of Apple Look Around coverage |
+| `paint_service.py`, `city_paint.py`, `city_panel.py`, `paint_*.py`, `facade_paint.py`, `frontage.py`, `frontage_tiles.py`, `panoramas.py` | The facade paint survey |
 | `facade_evidence.py`, `evidence_*.py` | Facade evidence from photographs |
 | `shot.mjs`, `quiet.mjs` | Pictures of the baked place, and running a command asynchronously while holding and renewing GPU turn leases (`maxMs` 90 min) |
 
