@@ -520,7 +520,7 @@ impl Bodies {
                 let eye = [pos[0], pos[1] + 4.0, pos[2]];
                 let front = Front::round(eye, found, origin, &mut self.ground);
                 front.slide(found, pos, scale(v_pred, h), scale(spin_cur, h), origin, &mut self.ground);
-                slide_alley_corner(found, pos, v_pred, scale(v_pred, h), scale(spin_cur, h), origin, &mut self.ground);
+                slide_past_end(found, pos, v_pred, scale(v_pred, h), scale(spin_cur, h), origin, &mut self.ground);
                 let (low, push_y) = meet_whole(&self.list[i], found, origin, &mut self.ground);
                 if let Some(live) = self.list[i].live.as_mut() {
                     live.came_low = low;

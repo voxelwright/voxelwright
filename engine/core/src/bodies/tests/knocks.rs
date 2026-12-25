@@ -32,6 +32,9 @@ enum Wall {
     Houses,
     /// The first house after an alley: its front begins there, and its side stands across the way as far back as it is built.
     End,
+    /// Houses 10 m wide with a passage 2 m wide and 5 m deep between each two, as Clay St has them. A pilaster stands 0.3 m
+    /// out of the end of each.
+    Passages,
 }
 
 impl Wall {
@@ -42,6 +45,9 @@ impl Wall {
         }
         if self == Wall::End {
             return if u < 0 { -DEEP } else { 0.0 };
+        }
+        if self == Wall::Passages {
+            return match u.rem_euclid(120) { 0..4 => 3.0, 100.. => -50.0, _ => 0.0 };
         }
         let house = if u.div_euclid(110) % 2 == 0 { 0.0 } else { 5.0 };
         house + match u.rem_euclid(110) {
@@ -503,6 +509,21 @@ fn a_car_turns_along_a_wall_that_runs_a_little_off_the_grid() {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// A car that goes along the houses at 10 degrees goes on past the end of the next one after a passage, which is in the way
+/// of less than half of its width. (`Front` took the end for the front and turned the touches on the front to face the car:
+/// with 0.2 to 0.6 m of a house in the way it stood still in one step, in 22 of the 157 places it met Clay St's walls, #2590.)
+#[test]
+fn a_car_goes_past_the_end_of_a_house_that_has_less_than_half_of_it() {
+    let cases: Vec<Drive> = ["raked", "turbo"].into_iter().flat_map(|car| [60.0f32, 90.0].into_iter().flat_map(move |kmh| [0.0f32, CLAY, -CLAY].into_iter()
+        .flat_map(move |over| (0..120).step_by(10).map(move |past| Drive { car, wall: Wall::Passages, deg: 10.0, kmh, go: 0.7, then: 0.7, over, past, turn: 0.0 })))).collect();
+    let all = cases.len();
+    let wrong: Vec<String> = std::thread::scope(|on| cases.chunks(all.div_ceil(4)).map(|c| on.spawn(move || c.iter().filter_map(|&d| {
+        let (Drive { car, kmh, over, past, .. }, hit) = (d, into_wall(d));
+        (hit.half.along < hit.met.along * 0.5 || hit.tipped > 30.0).then(|| format!("\n  {car} at {kmh} km/h, {over:+} degrees over the grid, {past} cells on: {:.0} cells/s along it, {:.0} half a second on, tipped {:.0} degrees", hit.met.along, hit.half.along, hit.tipped))
+    }).collect::<Vec<_>>())).collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect());
+    assert!(wrong.is_empty(), "{} of {all} stopped by the end of a house:{}", wrong.len(), wrong.concat());
 }
 
 /// The side of the first house after an alley takes a car's speed, and no longer throws it on its side: the bumper met it
