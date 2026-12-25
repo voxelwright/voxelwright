@@ -15,7 +15,8 @@ const { createRecovery, RECOVERY_EDGES, recoveryMove } = await import('../places
 const { actions } = await import('../../../engine/page/actions.ts')
 const { policeFeature } = await import('../places/sf/features/police.ts')
 const { jumpSpeedOf } = await import('../../../engine/page/person.ts')
-const { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, landingAt, nearestPlace, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, shoreNear, stuckDetector, tipped, waterEntry } = await import('../../../engine/page/player-recovery.ts')
+const { CAM_MIN_BACK, CLEAR_AHEAD, cameraSightline, clearAhead, facilityNear, findLanding, findOpenLanding, landingAt, nearestPlace, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, playerClear, shoreNear, streetFrontage, stuckDetector, tipped, waterEntry } = await import('../../../engine/page/player-recovery.ts')
+const { clearWay, standsBy } = await import('../../../engine/page/eye.ts')
 const { splash } = await import('../places/sf/main/water-splash.ts')
 const { environmentSound, ENVIRONMENT_SFX } = await import('../../../engine/page/sound/environment.ts')
 delete globalThis.location
@@ -35,13 +36,18 @@ const room = ({ wallZ = -Infinity, waterX = Infinity } = {}) => ({
   kind: (x, y, z) => z <= wallZ ? 7 : x >= waterX ? (y <= 0 ? 5 : 0) : y <= 10 ? 7 : 0,
 })
 
-test('a body facing a wall turns to face open ground, and one already facing open ground keeps its heading', () => {
-  const land = { x: 0, y: 11, z: 0 }, wall = room({ wallZ: -20 })
+test('a body facing a wall turns to face open ground, and one already facing open ground with clear camera sightline keeps its heading', () => {
+  const land = { x: 0, y: 11, z: 0 }, wall = room({ wallZ: -55 }), closeBehind = room({ wallZ: -20 })
   ok(clearAhead(wall, land, 0, ON_FOOT_LANDING, false) < CLEAR_AHEAD, 'yaw 0 faces -z, into the wall')
   ok(clearAhead(wall, land, Math.PI, ON_FOOT_LANDING, false) >= CLEAR_AHEAD, 'yaw pi faces +z, away from it')
   for (const before of [0, 0.4, -0.4]) ok(clearAhead(wall, land, openHeading(wall, land, before, ON_FOOT_LANDING, false), ON_FOOT_LANDING, false) >= CLEAR_AHEAD)
   equal(openHeading(wall, land, Math.PI, ON_FOOT_LANDING, false), Math.PI)
   equal(openHeading(flat, land, 1.234, ON_FOOT_LANDING, false), 1.234)
+  // A wall only 2.0 m behind blocks the follow camera (< 2.0 m clearWay), so arrival turns to keep the camera unobstructed.
+  ok(!cameraSightline(closeBehind, land, Math.PI).clear)
+  const turned = openHeading(closeBehind, land, Math.PI, ON_FOOT_LANDING, false)
+  ok(clearAhead(closeBehind, land, turned, ON_FOOT_LANDING, false) >= CLEAR_AHEAD)
+  ok(cameraSightline(closeBehind, land, turned).full)
 })
 
 test('a one-cell wall, and a corridor narrower than the body, do not count as open ground', () => {
@@ -123,6 +129,109 @@ test('Unstuck from inside a courtyard gets out of it, on foot and in a car', () 
   for (const body of [ON_FOOT_LANDING, { radius: 34, height: 28, rise: 5 }]) {
     const land = findOpenLanding(courtyard(), from, from, body, false, Math.max(10, body.radius))
     ok(land && !inYard(land), `radius ${body.radius} stays in the courtyard`)
+  }
+})
+
+// A hospital block (pin at 0,0) with a narrow back garden strip + 1 m wall slot closer to the pin (z = 165) than the
+// open front concrete sidewalk (z <= -175) and asphalt street (z <= -210), reproducing Chinese Hospital (#2590).
+const hospitalBlock = () => {
+  const wall = (x, z) => {
+    // Hospital main footprint: x in [-180, 180], z in [-160, 160], except a 1 m slot x in [-5, 5], z in [110, 160].
+    if (x >= -180 && x <= 180 && z >= -160 && z <= 160) return !(Math.abs(x) <= 5 && z >= 110)
+    // Neighbouring walls framing the narrow 3 m back garden strip (x in [-24, 6], z in [160, 260]).
+    if (z > 160 && z <= 260 && (x < -24 || x > 6) && Math.abs(x) <= 180) return true
+    return false
+  }
+  const surface = (x, z) => {
+    if (z <= -210 || z > 270) return 6 // open asphalt street front and far back
+    if (z > 160 && z <= 270 && x >= -24 && x <= 6) return 3 // narrow grass garden strip behind hospital
+    return 7 // concrete sidewalk
+  }
+  return {
+    ...flat,
+    kind: (x, y, z) => y <= 10 ? surface(x, z) : wall(x, z) ? 7 : 0,
+    occupied: (x, _y, z, radius) => {
+      for (let dx = -radius; dx <= radius; dx++) for (let dz = -radius; dz <= radius; dz++) if (wall(x + dx, z + dz)) return true
+      return false
+    },
+    street: (x, z, reach) => {
+      const front = { x, z: -260 }, back = { x, z: 300 }
+      const dFront = Math.abs(z - front.z), dBack = Math.abs(z - back.z)
+      const pick = dFront <= dBack ? front : back
+      return Math.abs(z - pick.z) <= reach ? pick : null
+    },
+  }
+}
+
+test('hospital death skips a narrow back garden strip and lands on open street frontage with >= 2 m follow-camera clearance (#2590)', { timeout: 4000 }, async () => {
+  recoveryDocument()
+  const block = hospitalBlock()
+  const stands = standsBy(block.kind)
+  // Direct search with street frontage must reject the closer back garden strip / 1 m wall slot and pick the front sidewalk.
+  const direct = findOpenLanding(block, pin, pin, ON_FOOT_LANDING, false, 0, { frontage: true })
+  ok(direct && direct.z <= -160, `frontage search landed at (${direct?.x}, ${direct?.z}) instead of open front sidewalk`)
+  equal(streetFrontage(block, direct), 'sidewalk')
+  ok(playerClear(block, direct))
+  // Even facing South down the garden strip, the 1 m wall slot behind it fails cameraSightline (wedged between walls).
+  ok(!cameraSightline(block, { x: 0, y: 11, z: 165 }, Math.PI).corridorOk)
+  // Every start yaw on the front sidewalk resolves to >= 8 m ahead and >= 2 m unobstructed camera sightline behind.
+  for (let i = 0; i < 16; i++) {
+    const yaw = openHeading(block, direct, (i / 16) * Math.PI * 2, ON_FOOT_LANDING, false)
+    ok(clearAhead(block, direct, yaw, ON_FOOT_LANDING, false) >= CLEAR_AHEAD)
+    const sight = cameraSightline(block, direct, yaw)
+    ok(sight.clear && sight.back >= CAM_MIN_BACK, `start ${i}: back=${sight.back}, corridorOk=${sight.corridorOk}`)
+  }
+  // End-to-end death recovery (`wasted`) places the player on the open front sidewalk with clear follow-camera sightline.
+  const hx = hospitalX, hz = hospitalZ
+  const pose = { x: (hx + 200) / 10, y: 3, z: (hz + 400) / 10, yaw: 0, pitch: 0 }
+  let relocated
+  const arrived = new Promise((resolve) => { relocated = resolve })
+  const controller = createRecovery({
+    core: {
+      ground_at: flat.ground,
+      feet_at: flat.feet,
+      world_kind: (x, y, z) => block.kind(x - hx, y, z - hz),
+      world_solid: (x, y, z) => Number(block.kind(x - hx, y, z - hz) !== 0),
+    },
+    inner: () => ({}),
+    controls: { push: () => () => {}, always: () => () => {} },
+    me: { on: true, feet: { at: [pose.x * 10, 11, pose.z * 10], yaw: 0 }, walk() {}, down() {} },
+    alive: { riding: null },
+    pose, home: { x: hx, z: hz - 240 }, hud: { notice() {} },
+    map: () => ({
+      places: [{ kind: 'hospital', name: 'Chinese Hospital', x: hx / 10, z: hz / 10 }],
+    }),
+    ensureMap: async () => true,
+    available: () => true, racing: () => false, promptAllowed: () => false, outcomePending: () => false,
+    occupied: () => false, prepare: async () => () => {},
+    jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
+  }, { holds: () => true, need: async () => true })
+  try {
+    controller.release('wasted', { x: hx + 200, z: hz + 400 })
+    controller.frame(0.02)
+    await arrived
+    const lx = Math.round(pose.x * 10) - hx, lz = Math.round(pose.z * 10) - hz
+    // Must land on the open front sidewalk (z <= -160, concrete), never in the narrow back garden strip (z > 160, grass).
+    ok(lz <= -160, `landed in back garden strip instead of front sidewalk: local (${lx}, ${lz})`)
+    equal(block.kind(lx, 10, lz) & 15, 7, 'hospital respawn lands on concrete sidewalk')
+    // Horizontal player clearance >= 1.2 m in every direction.
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a)
+      for (let d = 4; d <= 12; d += 2) {
+        ok(!stands(lx + ca * d, 21, lz + sa * d) && !stands(lx + ca * d, 28, lz + sa * d), `wall within ${d / 10} m of player`)
+      }
+    }
+    // Unobstructed follow-camera sightline >= 2.0 m behind player (straight + desk offset) and never wedged between walls.
+    const yaw = pose.yaw, look = [Math.sin(yaw), 0, -Math.cos(yaw)], right = [Math.cos(yaw), 0, Math.sin(yaw)]
+    const head = [lx, 11 + 16.5, lz]
+    const offDesk = [-look[0] * 46 + right[0] * 6, 2, -look[2] * 46 + right[2] * 6]
+    const offStraight = [-look[0] * 46, 2, -look[2] * 46]
+    const deskM = clearWay(stands, head, offDesk) * Math.hypot(...offDesk) / 10
+    const straightM = clearWay(stands, head, offStraight) * Math.hypot(...offStraight) / 10
+    ok(deskM >= 2 && straightM >= 2, `follow camera blocked behind player: desk=${deskM.toFixed(2)} m, straight=${straightM.toFixed(2)} m`)
+  } finally {
+    controller.reset()
+    delete globalThis.document
   }
 })
 
