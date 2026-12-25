@@ -8,7 +8,6 @@ import { makeBeamBind0, makeVisBind0, makeShadeBind0, makeReflWorldBind0, ensure
 import { type EnvProbeSize, isEnvProbeSize, createEnvProbe, ENV_PROBE_LIFT_CELLS } from '../env-probe.ts'
 import { paceRan, PACE_GPU_ENV_PROBE, mark, ENV_PROBE_WARMUP, PACE_GPU_FROXEL } from '../pace-probe.ts'
 import type { MarcherExternalPasses } from './types.ts'
-import { takeLampHistory } from './lamp-fold.ts'
 import type { FroxelFogUpdateParams, FroxelOrographicParams, FroxelSunMapParams } from '../froxel-fog.ts'
 import { SUN_SIDE, SUN_TILE, SUN_AROUND } from '../sun.ts'
 import { TRACE_PARAMS_VEIL_AT } from '../march-trace/common.ts'
@@ -203,7 +202,7 @@ export function destroyMarcher(st: MarchState) {
     st.screenTexture, st.clusterFallbackGoboTex, st.dynShadowFallbackTex, st.skyViewFallbackTex,
     st.skyAerialFallbackTex, st.wireShadowFallbackTex, st.volCloudsFallbackTex, st.groundTrailFallbackTex, st.windFallbackTex, st.treeVeilFallbackTex,
     st.pointTexture, st.pointDepthTex, st.photoScratchTex, st.photoScratchDepth,
-    ...(st.reflHistTex ?? []), ...(st.reflMetaTex ?? []), ...takeLampHistory(st),
+    ...(st.reflHistTex ?? []), ...(st.reflMetaTex ?? []),
   ])) {
     if (tex) safe(() => tex.destroy())
   }
@@ -215,7 +214,7 @@ export function destroyMarcher(st: MarchState) {
     st.dynShadowFallbackUniform, st.waterCausticsFallbackBuf, st.wireShadowFallbackUniform, st.brickSurfaceFallbackBuf, st.windFallbackUniform,
     st.skyShFallbackBuf, st.edgeArgsResetBuf, st.edgeArgsBuf, st.edgeListBuf, st.edgeArgsReadBuf,
     st.reflParamsBuf, st.reflArgsResetBuf, st.reflArgsBuf, st.reflListBuf, st.reflNoListBuf, st.reflArgsReadBuf,
-    st.tileArgsResetBuf, st.tileArgsBuf, st.tileArgsReadBuf, st.tileListsBuf, st.tileGridBuf, st.tileGridReadBuf, st.tileNoListBuf, st.tileListsDummyBuf, st.lampFold.params, st.pointRead,
+    st.tileArgsResetBuf, st.tileArgsBuf, st.tileArgsReadBuf, st.tileListsBuf, st.tileGridBuf, st.tileGridReadBuf, st.tileNoListBuf, st.tileListsDummyBuf, st.pointRead,
   ]) {
     if (buf) safe(() => buf.destroy())
   }
