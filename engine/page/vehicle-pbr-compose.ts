@@ -233,6 +233,62 @@ struct SculptedLighting {
   exposure: f32,
   reflGain: f32,
 }
+
+// Per-car sky/horizon cover reflection attenuation (Step 3).
+// Driven strictly by real voxel sky/horizon openness (never sun shadow seen < 1),
+// attenuating ONLY environment IBL reflections (base & clearcoat) along blocked directions.
+fn vehiclePbrSkyCoverReflVis(skyCover: f32, ry: f32) -> f32 {
+  let c = clamp(skyCover, 0.0, 0.99);
+  let horizBand = 1.0 - smoothstep(0.18, 0.72, max(ry, 0.0));
+  let zenithClose = smoothstep(0.55, 0.95, c);
+  let dirCover = clamp(c * mix(zenithClose, 1.0, horizBand), 0.0, 0.99);
+  return mix(1.0, 0.22, dirCover);
+}
+
+// Relative IBL cover factor: removes ONLY the sky cover not already captured by the voxel-traced
+// envProbe at its origin (huskEnv.sky.w), capped at 1.0 so cars at the probe are never darkened twice.
+fn vehiclePbrRelativeSkyCoverVis(carCover: f32, probeCover: f32, probeWeight: f32, ry: f32) -> f32 {
+  let visCar = vehiclePbrSkyCoverReflVis(carCover, ry);
+  let effProbeCover = clamp(probeCover, 0.0, 0.99) * clamp(probeWeight, 0.0, 1.0);
+  let visProbe = vehiclePbrSkyCoverReflVis(effProbeCover, ry);
+  return clamp(visCar / max(visProbe, 0.15), 0.22, 1.0);
+}
+
+// Workbench shutlineDarken (knobs.paint1.z, default 1.0, range 0..3) panel-seam & bevel crevice gain.
+// Strict identity (1.0) at neutral default 1.0 so neutral rendering matches Step 2 bit-for-bit.
+// Targets recessed dark matte non-paint crevices (ignoring painted body panels so dark red/blue/black
+// flat doors are never darkened) plus close-up normal-curvature bevels (faded out with pixel footprint fw).
+fn vehiclePbrShutlineScale(
+  baseRgb: vec3f,
+  isPaint: bool,
+  metal: f32,
+  coat: f32,
+  variance: f32,
+  fw: f32,
+  shutlineKnob: f32,
+) -> f32 {
+  let k = clamp(shutlineKnob, 0.0, 3.0);
+  var s = 1.0;
+  if (abs(k - 1.0) > 0.001) {
+    let basePeak = max(baseRgb.r, max(baseRgb.g, baseRgb.b));
+    let nonPaintDark = select(
+      (1.0 - smoothstep(0.03, 0.12, basePeak))
+        * (1.0 - smoothstep(0.15, 0.45, metal))
+        * (1.0 - smoothstep(0.15, 0.45, coat)),
+      0.0,
+      isPaint,
+    );
+    let bevelDistFade = 1.0 - smoothstep(0.25, 0.85, max(fw, 0.0));
+    let bevelCurv = smoothstep(0.0045, 0.014, variance) * bevelDistFade;
+    let shutMask = clamp(max(nonPaintDark, bevelCurv * select(0.75, 0.85, isPaint)), 0.0, 1.0);
+    if (k > 1.0) {
+      s = clamp(1.0 - (k - 1.0) * 0.48 * shutMask, 0.10, 1.0);
+    } else {
+      s = mix(1.0, 1.38, (1.0 - k) * max(nonPaintDark, bevelCurv * 0.5));
+    }
+  }
+  return s;
+}
 `
 
 const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
@@ -372,8 +428,31 @@ fn sculptedBase(in: SculptedV, m: SculptedMaterial) -> vec4f {
 // Single-exit PBR lighting composer for predictable Metal AGX compile times.
 // Every subsystem hook is invoked unconditionally in uniform control flow so Wave 1-3 authors
 // can freely call fwidth, dpdx/dpdy, and textureSample inside their own file.
-fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
-  let m = sculptedFinish[in.ids.y];
+struct SculptedShade {
+  color: vec4f,
+  velWeight: f32,
+  reactive: f32,
+}
+
+struct SculptedGlassVelOut {
+  @location(0) color: vec4f,
+  @location(1) velocity: vec4f,
+}
+
+struct SculptedGlassVelReactOut {
+  @location(0) color: vec4f,
+  @location(1) velocity: vec4f,
+  @location(2) reactive: f32,
+}
+
+fn sculptedInitialSurface(
+  in: SculptedV,
+  front: bool,
+  m: SculptedMaterial,
+  fw: f32,
+  crackMod: VehicleGlassCrackMod,
+  bulletHoleMod: VehicleGlassBulletHoleMod,
+) -> SculptedSurface {
   let base = sculptedBase(in, m);
   let mr = select(
     textureSampleBias(materialTex, albedoSampler, in.uv, u.albedoBias),
@@ -387,26 +466,17 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
     textureSampleLevel(emissiveTex, paletteSampler, in.uv, 0.0),
     m.flags.z > 0.5,
   );
-  let fw = max(length(dpdx(in.rest)), length(dpdy(in.rest)));
-  // Glass damage is evaluated once per fragment and shared by the normal tilt and the glass shade (#2266).
-  // Each helper returns its zero mod at once on undamaged or non-window surfaces (crack < eps, dash.w < 0.5).
-  var crackMod = vehicleDamageGlassCrack(in, m, sculptedPose[in.car].glassCrack, fw);
-  if (SCULPTED_CRASH_DEFORM) {
-    crackMod = vehicleDamageLampCrack(in, sculptedPose[in.car].lampDamage, fw, crackMod);
-  }
-  let bulletHoleMod = vehicleDamageGlassBulletHole(in, m, sculptedPose[in.car].dash, fw);
   let n0 = sculptedNormal(in, front, m, fw, crackMod, bulletHoleMod);
   let dx = dpdx(n0);
   let dy = dpdy(n0);
-  let variance = min(0.003, (dot(dx, dx) + dot(dy, dy)) * 0.07);
+  let variance = min(0.015, (dot(dx, dx) + dot(dy, dy)) * 0.12);
   let spec0 = m.optics.x * select(select(1.0, base.a, m.optics.z > 0.5), mr.a, m.optics.z > 1.5);
   let rough0 = clamp(pow(pow(m.mr.x * mr.g, 4.0) + variance, 0.25), 0.055, 1.0);
   let metal0 = m.mr.y * mr.b;
   let coat0 = m.mr.z * mix(1.0, mr.r, m.optics.w);
   let coatR0 = clamp(pow(pow(m.mr.w * coatRmap, 4.0) + variance, 0.25), 0.065, 1.0);
   let f0_0 = mix(vec3f(spec0), base.rgb, metal0);
-
-  var surf = SculptedSurface(
+  return SculptedSurface(
     base,
     n0,
     rough0,
@@ -422,6 +492,19 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
     in.strain,
     variance,
   );
+}
+
+fn sculptedLitCore(in: SculptedV, front: bool, glass: bool) -> SculptedShade {
+  let m = sculptedFinish[in.ids.y];
+  let fw = max(length(dpdx(in.rest)), length(dpdy(in.rest)));
+  // Glass damage is evaluated once per fragment and shared by the normal tilt and the glass shade (#2266).
+  // Each helper returns its zero mod at once on undamaged or non-window surfaces (crack < eps, dash.w < 0.5).
+  var crackMod = vehicleDamageGlassCrack(in, m, sculptedPose[in.car].glassCrack, fw);
+  if (SCULPTED_CRASH_DEFORM) {
+    crackMod = vehicleDamageLampCrack(in, sculptedPose[in.car].lampDamage, fw, crackMod);
+  }
+  let bulletHoleMod = vehicleDamageGlassBulletHole(in, m, sculptedPose[in.car].dash, fw);
+  var surf = sculptedInitialSurface(in, front, m, fw, crackMod, bulletHoleMod);
 
   let bulbs = sculptedPose[in.car].bulbs;
   let motion = sculptedPose[in.car].surface;
@@ -458,8 +541,11 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   let r = reflect(-v, n);
   let env = litEnv(n, v, r, l, solar, ambient, surf.rough, surf.coatR, in.rest.y);
   let ibl = knobs.lamps0.w * studio;
-  var sky = env.skyBase * env.specAO * ibl;
-  var lacquer = env.skyCoat * env.coatAO * ibl;
+  let aoKnob = clamp(knobs.paint1.w, 0.0, 3.0);
+  let effSpecAO = clamp(mix(1.0, env.specAO, aoKnob), 0.0, 1.0);
+  let effCoatAO = clamp(mix(1.0, env.coatAO, aoKnob), 0.0, 1.0);
+  var sky = env.skyBase * effSpecAO * ibl;
+  var lacquer = env.skyCoat * effCoatAO * ibl;
   var fill = env.fill;
   if (tubeLights.header.y > 0.15) {
     sky = ambient * ibl + (evalStudioSoftboxes(in.p, r, surf.rough) + vec3f(0.08 * surf.metal)) * knobs.lamps0.w * knobs.lighting0.w;
@@ -472,13 +558,20 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
     sky = vehiclePbrCabinProbe(sky, env.fill * ibl, soft);
     lacquer = vehiclePbrCabinProbe(lacquer, env.fill * ibl, softCoat);
     fill = mix(env.fill, vehiclePbrCabinNeutral(env.fill), soft);
+  } else if (!cabin) {
+    // Per-car relative sky/horizon cover (packed in fractional part of lodDither.w) removes ONLY sky cover
+    // not already captured by the active envProbe at huskEnv.sky.w, attenuating ONLY outdoor IBL reflections.
+    let skyCover = fract(max(sculptedPose[in.car].lodDither.w, 0.0));
+    let iblCoverVis = vehiclePbrRelativeSkyCoverVis(skyCover, huskEnv.sky.w, huskEnv.probe.x, r.y);
+    sky *= iblCoverVis;
+    lacquer *= iblCoverVis;
   }
   let exposure = u.ambient.w * knobs.lighting0.x;
   let reflGain = knobs.paint1.y;
   let sunlight = solar * nl * seen;
   let directF = schlickF(vh, surf.f0);
   let envF = schlickRoughF(nv, surf.f0, surf.rough);
-  let clearF = schlickF(nv, vec3f(0.04)).r * surf.coat;
+  let clearF = schlickRoughF(nv, vec3f(0.04), surf.coatR).r * surf.coat;
   let trans = 1.0 - clearF;
   let diffuse = surf.base.rgb * (1.0 - surf.metal);
   let directSpec = directF * ggxSpec(surf.rough, nv, nl, nh);
@@ -508,6 +601,8 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   );
 
   var outColor = vec4f(0.0, 0.0, 0.0, 1.0);
+  var velWeight = 1.0;
+  var reactive = 0.0;
   if (glass) {
     outColor = vehiclePbrGlassShade(
       in,
@@ -529,6 +624,52 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
       // Fire takes what is left of the lamp lenses too: a burnt-out car draws no glass at all (#2590).
       outColor *= 1.0 - clamp(sculptedCrashMeta[in.car].crashFlags.w - 1.0, 0.0, 1.0);
     }
+    // TSR velocity & reactive separation for automotive glazing:
+    // - Opaque mirrors & ceramic-frit borders write rigid car velocity (velWeight = 1.0, reactive = 0.0).
+    // - Transparent/refracting windows, lenses, and cabin crystal preserve background/interior velocity (velWeight = 0.0)
+    //   and output reactive = 0.0 unless reflected light genuinely dominates (computed strictly from reflection terms,
+    //   never from refracted background radiance, so clear windows retain full TSR thin-detail protection).
+    let projector = m.flags.w == 2.0;
+    let isLampLens = m.flags.w >= 3.0 && m.flags.w <= 5.0;
+    let isMirror = (surf.metal >= 0.9) || (m.flags.w == 6.0);
+    let isFritRole = m.flags.w == 7.0;
+    let apertureFrit = select(
+      0.0,
+      1.0 - clamp(surf.base.a, 0.0, 1.0),
+      !isMirror && !projector && !isLampLens && m.optics.z < 0.5,
+    );
+    let lowTrFrit = select(
+      0.0,
+      1.0 - smoothstep(0.08, 0.45, m.optics.y),
+      !isMirror && !projector && !isLampLens,
+    );
+    let fritMask = select(
+      clamp(max(max(apertureFrit, lowTrFrit), clamp(m.extra0.z, 0.0, 1.0)), 0.0, 1.0),
+      1.0,
+      isFritRole,
+    );
+    let alphaGate = smoothstep(0.02, 0.15, clamp(outColor.a, 0.0, 1.0));
+    let opaqueGlass = (isMirror || fritMask >= 0.75) && outColor.a > 0.001;
+    velWeight = select(0.0, 1.0, opaqueGlass);
+    if (outColor.a <= 0.001 || isMirror || fritMask >= 0.75) {
+      reactive = 0.0;
+    } else {
+      let windowRole = (m.flags.w == 1.0) || (!cabin && !projector && !isLampLens);
+      let interiorCrystal = cabin && !isMirror && !windowRole && !projector;
+      let rawF0 = clamp(select(0.04, m.optics.x, m.optics.x > 0.001), 0.02, 0.14);
+      let effF0 = select(rawF0, min(rawF0, 0.015), interiorCrystal);
+      let fOuter = schlickRoughF(nv, vec3f(effF0), surf.rough).g;
+      let reflSun = litEnvState.sunlight * schlickF(vh, vec3f(effF0)) * ggxSpec(surf.rough, nv, nl, nh);
+      let reflTube = evalTubeGlass(in.p, surf.n, -v, fOuter) * knobs.lighting0.w;
+      let cabinGlassOcc = select(1.0, vehiclePbrCabinOcclusion(in, m), interiorCrystal);
+      let holeReflKeep = 1.0 - bulletHoleMod.holeCore * 0.94;
+      let reflOnly = (litEnvState.lacquer * fOuter + reflSun + reflTube) * (litEnvState.reflGain * cabinGlassOcc * holeReflKeep * exposure);
+      let reflLuma = dot(max(reflOnly, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+      let fresnelDom = smoothstep(0.35, 0.72, fOuter);
+      let glintDom = smoothstep(0.65, 2.20, reflLuma);
+      let reflDom = max(fresnelDom, glintDom);
+      reactive = select(0.0, clamp(reflDom * 0.80, 0.0, 0.80), reflDom > 0.025) * alphaGate;
+    }
   } else {
     var em = vehiclePbrLampEmissive(in, m, surf.emissive, fw, bulbs, lampDamage);
     em += vehiclePbrRotorEmissive(in, rotorHeat);
@@ -536,18 +677,30 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
     if (cabin) {
       local = vehiclePbrCabinShelter(local, exposure, m.flags.z > 0.5, false);
     }
-    let occlusion = vehiclePbrCabinOcclusion(in, m) * surf.ao;
+    let rawOcclusion = vehiclePbrCabinOcclusion(in, m) * surf.ao;
+    let occlusion = clamp(mix(1.0, rawOcclusion, aoKnob), 0.0, 1.0);
+    let isWheelBone = (in.ids.x >= 3u && in.ids.x < 11u) || (in.ids.x >= 16u && in.ids.x < 20u);
+    let isPaintMat = m.flags.x > 0.5;
+    let shutScale = select(
+      1.0,
+      vehiclePbrShutlineScale(max(surf.base.rgb, vec3f(0.0)), isPaintMat, surf.metal, surf.coat, surf.variance, fw, knobs.paint1.z),
+      !cabin && !isWheelBone,
+    );
     let directTransmission = trans * (1.0 - surf.coat * schlickF(nl, vec3f(0.04)).r);
-    let sunTerm = sunlight * ((diffuse * (1.0 - directF) / PI + directSpec * reflGain) * directTransmission + directCoat * reflGain);
+    let sunTerm = sunlight * ((diffuse * (1.0 - directF) / PI + directSpec * reflGain) * directTransmission + directCoat * reflGain) * shutScale;
     let indirect = fill * diffuse * (1.0 - envF) * trans * (1.0 - surf.coat * 0.04);
     let sheen = vehiclePbrInteriorSheen(surf, litEnvState, m);
     let reflections = (skySpec * trans * trans + coatSpec) * reflGain;
     let tubes = evalTubeLights(in.p, n, -v, surf.base.rgb, surf.rough, surf.metal, 0.0, 0.0) * knobs.lighting0.w * 0.275;
-    var lit = sunTerm * select(1.0, 0.22, cabin) + (indirect + sheen + reflections + tubes + local) * occlusion;
+    var lit = sunTerm * select(1.0, 0.22, cabin) + (indirect + sheen + reflections + tubes + local) * (occlusion * shutScale);
     lit = vehiclePbrPaintRadiance(in, m, surf, litEnvState, lit, paintFinish);
     outColor = vec4f(max(vec3f(0.0), (lit + em) * exposure), 1.0);
   }
-  return outColor;
+  return SculptedShade(outColor, velWeight, reactive);
+}
+
+fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
+  return sculptedLitCore(in, front, glass).color;
 }
 
 // ── Settled Early-Z entry points (guaranteed zero discard statements) ────────
@@ -557,19 +710,21 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
 
 @fragment fn fs_sculpted_vel(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
   let color = sculptedLit(in, front, false);
-  var velocity = vec2f(0.0);
-  if (u.eye.w > 0.5 && min(in.prev.w, in.cur.w) > 0.0001) {
-    velocity = (in.prev.xy / in.prev.w - in.cur.xy / in.cur.w) * vec2f(0.5, -0.5);
-  }
-  return LitVelOut(color, velocity);
+  return LitVelOut(color, sculptedVelocity(in));
 }
 
 @fragment fn fs_sculpted_glass(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   return sculptedLit(in, front, true);
 }
 
-@fragment fn fs_sculpted_glass_vel(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
-  return LitVelOut(sculptedLit(in, front, true), vec2f(0.0));
+@fragment fn fs_sculpted_glass_vel(in: SculptedV, @builtin(front_facing) front: bool) -> SculptedGlassVelOut {
+  let shade = sculptedLitCore(in, front, true);
+  return SculptedGlassVelOut(shade.color, vec4f(sculptedVelocity(in), 0.0, shade.velWeight));
+}
+
+@fragment fn fs_sculpted_glass_vel_react(in: SculptedV, @builtin(front_facing) front: bool) -> SculptedGlassVelReactOut {
+  let shade = sculptedLitCore(in, front, true);
+  return SculptedGlassVelReactOut(shade.color, vec4f(sculptedVelocity(in), 0.0, shade.velWeight), shade.reactive);
 }
 
 @fragment fn fs_sculpted_aux(in: SculptedV) -> @location(0) vec4f {
@@ -621,10 +776,22 @@ fn sculptedVelocity(in: SculptedV) -> vec2f {
   return color * select(1.0, sculptedGhostCover(in), sculptedBlended(in));
 }
 
-@fragment fn fs_sculpted_glass_vel_dither(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
-  let color = sculptedLit(in, front, true);
+@fragment fn fs_sculpted_glass_vel_dither(in: SculptedV, @builtin(front_facing) front: bool) -> SculptedGlassVelOut {
+  let shade = sculptedLitCore(in, front, true);
   if (sculptedLodDitherReject(in, sculptedPose[in.car].lodDither)) { discard; }
-  return LitVelOut(color * select(1.0, sculptedGhostCover(in), sculptedBlended(in)), vec2f(0.0));
+  let isGhost = sculptedBlended(in);
+  let ghostFade = select(1.0, sculptedGhostCover(in), isGhost);
+  let velW = select(shade.velWeight, 0.0, isGhost);
+  return SculptedGlassVelOut(shade.color * ghostFade, vec4f(sculptedVelocity(in), 0.0, velW));
+}
+
+@fragment fn fs_sculpted_glass_vel_react_dither(in: SculptedV, @builtin(front_facing) front: bool) -> SculptedGlassVelReactOut {
+  let shade = sculptedLitCore(in, front, true);
+  if (sculptedLodDitherReject(in, sculptedPose[in.car].lodDither)) { discard; }
+  let isGhost = sculptedBlended(in);
+  let ghostFade = select(1.0, sculptedGhostCover(in), isGhost);
+  let velW = select(shade.velWeight, 0.0, isGhost);
+  return SculptedGlassVelReactOut(shade.color * ghostFade, vec4f(sculptedVelocity(in), 0.0, velW), shade.reactive * ghostFade);
 }
 
 @fragment fn fs_sculpted_aux_dither(in: SculptedV) -> @location(0) vec4f {

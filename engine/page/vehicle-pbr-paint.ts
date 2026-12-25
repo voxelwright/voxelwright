@@ -329,7 +329,7 @@ fn vehiclePbrPaintRadiance(
   if (isPaint) {
     let repaintW = clamp(sculptedPose[in.car].paintColor.a, 0.0, 1.0);
     let fin = paintDecodeFinish(m, surf, paintFinish, repaintW);
-    let clearF = schlickF(litEnv.nv, vec3f(0.04)).r * surf.coat;
+    let clearF = schlickRoughF(litEnv.nv, vec3f(0.04), surf.coatR).r * surf.coat;
     let trans = 1.0 - clearF;
     let directTrans = trans * (1.0 - surf.coat * schlickF(litEnv.nl, vec3f(0.04)).r);
 
@@ -384,7 +384,7 @@ fn vehiclePbrPaintRadiance(
         outLit += studioCoat * litEnv.reflGain;
       }
       // Polyurethane IOR ~1.52 reflection contrast delta (F0 0.04 -> 0.046; total Fresnel stays <= 1.0).
-      let deltaCoatF = max(schlickF(litEnv.nv, vec3f(0.046)).r - schlickF(litEnv.nv, vec3f(0.04)).r, 0.0) * surf.coat;
+      let deltaCoatF = max(schlickRoughF(litEnv.nv, vec3f(0.046), surf.coatR).r - schlickRoughF(litEnv.nv, vec3f(0.04), surf.coatR).r, 0.0) * surf.coat;
       let rawPolish = litEnv.lacquer * (deltaCoatF * litEnv.reflGain);
       let polishKnee = rawPolish / (vec3f(1.0) + rawPolish * 0.35);
       outLit += polishKnee;

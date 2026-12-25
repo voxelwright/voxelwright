@@ -65,6 +65,20 @@ export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'for
   sceneColorUvClamp?: readonly [number, number] | null
   /** Optional explicit frame delta time in seconds (deterministic tests/replays; falls back to wall-clock). */
   frameDtSec?: number
+  /** Optional voxel sky line-of-sight query (`core.world_los`) for per-car & envProbe sky/horizon cover IBL occlusion. */
+  skyLos?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => number | boolean
+  /** Active envProbe world origin in 10 cm cells so cars near the probe are never darkened twice. */
+  probePos?: readonly [number, number, number] | null
+  /** Anchored car bounding size in 10 cm cells matching `probePos` so probe & car share exact ray origin height. */
+  probeSize?: readonly [number, number, number] | null
+  /** Anchored car COM offset in 10 cm cells matching `probePos` so probe & car share exact ray origin height. */
+  probeOff?: readonly [number, number, number] | null
+  /** True when the envProbe itself snapped (cameraCut or >60 m jump) so probe sky cover snaps in sync. */
+  probeCut?: boolean
+  /** World edit sequence for invalidating cached parked-car sky cover samples. */
+  worldEditSeq?: number
+  /** Bay terrain pack load epoch (`core.bay_road_epoch()`) for invalidating cached parked-car sky cover samples. */
+  worldRoadEpoch?: number
 }
 
 export interface HuskLoadResult {
@@ -105,7 +119,9 @@ export interface HuskStreet extends HuskStreetPass {
   record(pass: GPURenderPassEncoder): void
   /** Adds the cars of people in passive mode, which `record` leaves out: ghost-look.ts `drawGhosts`. */
   ghosts(out: GhostDraw[]): void
-  recordGlass(pass: GPURenderPassEncoder): void
+  recordGlass(pass: GPURenderPassEncoder, withReactive?: boolean): void
+  /** True when the 3-target sculpted glass velocity+reactive pipeline is ready for TAA reactive output. */
+  glassReactiveReady?(): boolean
   recordAux(pass: GPURenderPassEncoder): void
   /** Queues LOD2 (Cascade 0) and LOD3 (Cascade 1) instanced directional shadow casters for all meshed cars (#1141). */
   castShadows(shadows: DynamicShadows): boolean
@@ -262,6 +278,23 @@ export function createHuskStreet(
     cachedNames = models.filter((m) => m.loaded !== null).map((m) => m.name)
   }
   let active: { world: GPUBindGroup } | null = null
+  const resolvedProbeScratch: {
+    texture: GPUTextureView
+    sampler: GPUSampler
+    weight?: number
+    maxMip: number
+    exposureScale?: number
+    softboxGain?: number
+    skyCover?: number
+  } = {
+    texture: null as unknown as GPUTextureView,
+    sampler: null as unknown as GPUSampler,
+    weight: 1,
+    maxMip: 0,
+    exposureScale: 1,
+    softboxGain: 1,
+    skyCover: 0,
+  }
   const resolvedWorldScratch: HuskWorld = {
     globals: null as unknown as GPUBuffer,
     sunMap: null as unknown as GPUTextureView,
@@ -513,8 +546,22 @@ export function createHuskStreet(
     velocity = input.writeVelocity
     const worldIn = input.world
     let worldBound = worldIn
+    const probeSkyCover = worldIn.envProbe && input.probePos && sculpted
+      ? sculpted.evaluateProbeSkyCover(
+        input.probePos,
+        input.skyLos,
+        frameDtSec,
+        Boolean(input.probeCut ?? input.cameraCut),
+        input.worldEditSeq ?? 0,
+        input.worldRoadEpoch ?? 0,
+        input.probeSize,
+        input.probeOff,
+      )
+      : worldIn.envProbe?.skyCover
+    const needsProbeCover = Boolean(worldIn.envProbe && probeSkyCover !== worldIn.envProbe.skyCover)
     if (
-      (worldIn.sceneColorTex === undefined && input.sceneColorTex !== undefined)
+      needsProbeCover
+      || (worldIn.sceneColorTex === undefined && input.sceneColorTex !== undefined)
       || (worldIn.sceneColorSampler === undefined && input.sceneColorSampler !== undefined)
       || (worldIn.sceneColorEnabled === undefined && input.sceneColorEnabled !== undefined)
       || (worldIn.sceneColorUvScale === undefined && input.sceneColorUvScale !== undefined)
@@ -523,7 +570,18 @@ export function createHuskStreet(
       resolvedWorldScratch.globals = worldIn.globals
       resolvedWorldScratch.sunMap = worldIn.sunMap
       resolvedWorldScratch.localLights = worldIn.localLights
-      resolvedWorldScratch.envProbe = worldIn.envProbe
+      if (worldIn.envProbe && needsProbeCover) {
+        resolvedProbeScratch.texture = worldIn.envProbe.texture
+        resolvedProbeScratch.sampler = worldIn.envProbe.sampler
+        resolvedProbeScratch.weight = worldIn.envProbe.weight
+        resolvedProbeScratch.maxMip = worldIn.envProbe.maxMip
+        resolvedProbeScratch.exposureScale = worldIn.envProbe.exposureScale
+        resolvedProbeScratch.softboxGain = worldIn.envProbe.softboxGain
+        resolvedProbeScratch.skyCover = probeSkyCover
+        resolvedWorldScratch.envProbe = resolvedProbeScratch
+      } else {
+        resolvedWorldScratch.envProbe = worldIn.envProbe
+      }
       resolvedWorldScratch.skySh = worldIn.skySh
       resolvedWorldScratch.sceneColorTex = worldIn.sceneColorTex ?? input.sceneColorTex ?? null
       resolvedWorldScratch.sceneColorSampler = worldIn.sceneColorSampler ?? input.sceneColorSampler ?? null
@@ -787,9 +845,12 @@ export function createHuskStreet(
       sculpted?.draw(pass, 'solid')
     },
     ghosts(out) { if (active) sculpted?.ghosts(out) },
-    recordGlass(pass) {
+    recordGlass(pass, withReactive = false) {
       if (!active) return
-      sculpted?.draw(pass, 'glass')
+      sculpted?.draw(pass, 'glass', withReactive)
+    },
+    glassReactiveReady() {
+      return Boolean(active && sculpted?.glassReactiveReady())
     },
     recordAux(pass) {
       if (!active) return

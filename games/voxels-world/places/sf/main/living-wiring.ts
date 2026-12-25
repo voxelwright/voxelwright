@@ -46,19 +46,13 @@ import { createCarRadio } from '../../../../../engine/page/sound/car-radio.ts'
 import { resolveEngineOut, resolveEngineVent } from '../../../../../engine/page/vent-face.ts'
 import type { drawsWheels as drawsWheelsFn, rollsOnCarWheels as rollsOnCarWheelsFn } from '../../../../../engine/page/wheel-carve.ts'
 import type { WheelVehicle } from '../../../../../engine/page/wheels.ts'
+import { computeShadeWheels, shadeSlopeFromQuat, type Shade } from '../../../../../engine/page/under.ts'
 import { fleetKnowledge } from './fleet-car.ts'
 import { meshFleet } from '../../../../../engine/page/valet-models.ts'
 import { splash } from './water-splash.ts'
 import { M, type Core, type Went } from '../../../../../engine/page/main/types.ts'
 
-export interface ShadeEntry {
-  at: readonly [number, number, number]
-  yaw: number
-  half: readonly [number, number]
-  high: number
-  lift: number
-  scorch?: number
-}
+export type ShadeEntry = Shade
 
 export interface PlayerSirenInfo {
   readonly at: readonly [number, number, number]
@@ -480,14 +474,43 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     },
   })
 
-  /** Where under each living thing & destroyed vehicle chunk the ground is darkened (under.ts): footprint contact shadow + blast scorch stain under charred wrecks (#584). */
+  const shadesScratch: ShadeEntry[] = []
+  /** Where under each living vehicle, drawn street/parked car & destroyed vehicle chunk the ground is darkened (under.ts): footprint contact shadow + 4-tire contact lobes + blast scorch stain under charred wrecks (#584). */
   const shades = (): ShadeEntry[] => {
-    const out: ShadeEntry[] = []
+    const out = shadesScratch
+    out.length = 0
     for (const t of alive.things) {
       const w = alive.where(t)
       if (!w) continue
       const top = groundUnder(w.at[0], w.at[1], w.at[2]), q = w.rot
-      out.push({ at: w.at, yaw: Math.atan2(-2 * (q[0] * q[2] - q[1] * q[3]), 1 - 2 * (q[1] * q[1] + q[2] * q[2])), half: [t.size[0] / 2, t.size[2] / 2] as const, high: t.size[1], lift: Math.max(0, w.at[1] - t.size[1] / 2 - top) })
+      const detachedMask = wheelsOff.get(t.id) ?? t.state?.detachedWheels ?? 0
+      const wheels = drawsWheels(t) && t.motor?.feet?.length
+        ? computeShadeWheels({
+            size: t.size,
+            front: t.motor.front,
+            feet: t.motor.feet,
+            profile: t.wheelProfile,
+            detachedMask,
+            pos: w.at,
+            rot: q,
+            groundUnder,
+          })
+        : undefined
+      out.push({
+        at: w.at,
+        yaw: Math.atan2(-2 * (q[0] * q[2] - q[1] * q[3]), 1 - 2 * (q[1] * q[1] + q[2] * q[2])),
+        half: [t.size[0] / 2, t.size[2] / 2] as const,
+        high: t.size[1],
+        lift: Math.max(0, w.at[1] - t.size[1] / 2 - top),
+        cacheKey: t.id,
+        slope: shadeSlopeFromQuat(q),
+        ...(wheels && wheels.length ? { wheels } : {}),
+      })
+    }
+    const streetLife = getStreetLife()
+    if (streetLife?.meshShades) {
+      const streetList = streetLife.meshShades()
+      for (let i = 0; i < streetList.length; i++) out.push(streetList[i])
     }
     for (const ch of alive.chunks()) {
       const p = ch.piece

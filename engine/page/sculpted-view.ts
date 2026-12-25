@@ -252,6 +252,10 @@ export function createSculptedView(
         color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
         alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
       }
+      const glassVelBlend: GPUBlendState = {
+        color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+        alpha: { srcFactor: 'one', dstFactor: 'zero' },
+      }
       const make = (
         key: ViewPipeKey,
         entryPoint: string,
@@ -260,7 +264,13 @@ export function createSculptedView(
         const targets: GPUColorTargetState[] = [
           { format: opts.aux ? VIS_NORMAL_FORMAT : format, ...(opts.glass ? { blend } : {}) },
         ]
-        if (opts.vel) targets.push({ format: VELOCITY_FORMAT, ...(opts.glass ? { writeMask: 0 } : {}) })
+        const glassVelGated = Boolean(opts.glass && entryPoint === 'fs_sculpted_glass_vel')
+        if (opts.vel) {
+          targets.push({
+            format: VELOCITY_FORMAT,
+            ...(glassVelGated ? { blend: glassVelBlend } : opts.glass ? { writeMask: 0 } : {}),
+          })
+        }
         return createRenderPipelineAsync(
           device,
           {
@@ -362,7 +372,7 @@ export function createSculptedView(
     const index = alloc('ibo', decoded.indices.buffer as ArrayBuffer, GPUBufferUsage.INDEX)
     const materials = alloc('materials', renderMaterials(manifest, decoded).buffer as ArrayBuffer, GPUBufferUsage.STORAGE)
     const modelParamsCpu = new Float32Array(SCULPTED_MODEL_PARAMS_WORDS)
-    writeSculptedModelParams(modelParamsCpu, manifest)
+    writeSculptedModelParams(modelParamsCpu, manifest, decoded.rig)
     const modelParams = alloc('model-params', modelParamsCpu.buffer as ArrayBuffer, GPUBufferUsage.UNIFORM)
 
     const allImages = [

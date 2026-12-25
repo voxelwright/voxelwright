@@ -103,6 +103,16 @@ export interface SculptedCarRuntime {
   sweepDamage(): number
   damageBridgeStats(): VehicleDamageBridgeStats
   planCar(modelId: string, planned: HuskPlanned, heroCarKey?: number): void
+  evaluateProbeSkyCover(
+    probePos: readonly [number, number, number] | null | undefined,
+    skyLos: HuskStreetInput['skyLos'],
+    dtSec: number,
+    cameraCut: boolean,
+    editSeq?: number,
+    roadEpoch?: number,
+    probeSize?: readonly [number, number, number] | null,
+    probeOff?: readonly [number, number, number] | null,
+  ): number
   beginPrepare(input: HuskStreetInput, worldGroup: GPUBindGroup): void
   prepareModel(
     modelId: string,
@@ -115,7 +125,9 @@ export interface SculptedCarRuntime {
     allPlanned?: readonly HuskPlanned[],
     paintOf?: (car: HuskCarPose) => HuskPaintOverride | null | undefined,
   ): SculptedModelDrawStats
-  draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux'): void
+  draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux', withReactive?: boolean): void
+  /** True when the 3-target sculpted glass velocity+reactive pipeline (`glass1React`) is compiled and ready. */
+  glassReactiveReady(): boolean
   /** Adds the cars of people in passive mode, to be drawn after all that is solid (ghost-look.ts `drawGhosts`). */
   ghosts(out: GhostDraw[]): void
   beginCastShadows(): void

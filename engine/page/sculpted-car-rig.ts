@@ -202,18 +202,45 @@ export function pivotBoneMatrix(
 }
 
 /**
- * Packs per-model uniform parameters (`SculptedModelParams`, 7 x vec4f = 112 bytes) strictly from
- * `manifest`, keeping zero vehicle-specific numbers inside the WGSL shader.
+ * Computes the average wheel hub height (= tire radius, authored meters) from a decoded sculpted rig.
+ * Returns `0` when no wheel bones are present so WGSL falls back to its default sedan radius (`0.35 m`).
  */
-export function writeSculptedModelParams<T extends Float32Array>(out: T, manifest: SculptedCarManifest): T {
+export function sculptedWheelHubHeightMeters(rig?: readonly SculptedRigBone[] | null): number {
+  if (!rig) return 0
+  const B = SCULPTED_BONE
+  let sum = 0
+  let count = 0
+  // Prefer rolling wheel bones (4, 6, 8, 10), falling back to fixed wheel knuckles (3, 5, 7, 9).
+  for (let i = 0; i < 4; i++) {
+    const roll = rig[B.WHEEL_FL_ROLL + i * 2]
+    const fixed = rig[B.WHEEL_FL + i * 2]
+    const bone = roll?.present ? roll : fixed?.present ? fixed : null
+    const y = bone?.pivot?.[1]
+    if (y !== undefined && Number.isFinite(y) && y > 0.05 && y < 2.0) {
+      sum += y
+      count++
+    }
+  }
+  return count > 0 ? sum / count : 0
+}
+
+/**
+ * Packs per-model uniform parameters (`SculptedModelParams`, 7 x vec4f = 112 bytes) strictly from
+ * `manifest` (and optional decoded `rig` wheel hub height), keeping zero vehicle-specific numbers inside the WGSL shader.
+ */
+export function writeSculptedModelParams<T extends Float32Array>(
+  out: T,
+  manifest: SculptedCarManifest,
+  rig?: readonly SculptedRigBone[] | null,
+): T {
   const { fineCellsPerMeter } = sculptedCarFit(manifest)
   const mmPerFineCell = 1000 / fineCellsPerMeter
   out.fill(0, 0, SCULPTED_MODEL_PARAMS_WORDS)
-  // [0..3] scale: (fineCellsPerMeter, 1 / fineCellsPerMeter, mmPerFineCell, 0)
+  // [0..3] scale: (fineCellsPerMeter, 1 / fineCellsPerMeter, mmPerFineCell, wheelHubHeightMeters)
   out[0] = fineCellsPerMeter
   out[1] = 1 / fineCellsPerMeter
   out[2] = mmPerFineCell
-  out[3] = 0
+  out[3] = sculptedWheelHubHeightMeters(rig)
 
   const d = manifest.display
   if (d) {
@@ -258,7 +285,12 @@ export function writeSculptedModelParams<T extends Float32Array>(out: T, manifes
 
 const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0)
 
-/** Writes complementary IGN LOD cross-fade state (mode -2 and, blended, -3: how much of a ghost it is, in `cut`) `(cut, mode, phase, tier)` into `SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET`. */
+/**
+ * Writes complementary IGN LOD cross-fade state `(cut, mode, phase, tier + skyCover)` into
+ * `SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET`. `skyCover` (`[0, 0.99]`, default `0` = open sky) is packed
+ * in the fractional part of `.w` so `tier` (`0..4`) stays exact when `skyCover == 0` and WGSL reads
+ * `fract(lodDither.w)` identically across all LOD tiers without expanding the frozen 940-float ABI.
+ */
 export function writeSculptedLodDither(
   out: Float32Array,
   offset: number,
@@ -266,12 +298,15 @@ export function writeSculptedLodDither(
   mode: -3 | -2 | -1 | 0 | 1,
   phase: number,
   tier: number,
+  skyCover = 0,
 ): void {
   const at = offset + SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET
+  const tInt = Number.isFinite(tier) ? Math.max(0, Math.floor(tier)) : 0
+  const cover = Number.isFinite(skyCover) ? Math.max(0, Math.min(0.99, skyCover)) : 0
   out[at] = Number.isFinite(cut) ? Math.max(0, Math.min(1, cut)) : 0
   out[at + 1] = mode
   out[at + 2] = Number.isFinite(phase) ? phase : 0
-  out[at + 3] = Number.isFinite(tier) ? tier : 0
+  out[at + 3] = tInt + cover
 }
 
 /** Writes optional per-car repaint color & finish override into `PAINT_COLOR_OFFSET` / `PAINT_FINISH_OFFSET`. */

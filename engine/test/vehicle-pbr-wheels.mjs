@@ -119,7 +119,8 @@ function assertWgslExpr(pattern, label) {
   assertWgslExpr(/let isoMean = sqrt\(alphaT \* alphaR\)/, 'anisotropic GGX highlight-center geometric-mean blend')
   assertWgslExpr(/let tailBlend = hPerp2 \/ max\(hPerp2 \+ alphaT \* alphaR, 1e-6\)/, 'anisotropic GGX tail blend')
   assertWgslExpr(/let closeRelief = 1\.0 - smoothstep\(0\.08, 0\.28, fw\)/, 'tire lettering bevel relief fades out with distance')
-  assertWgslExpr(/out\.ao = mix\(0\.84, mix\(1\.30, 1\.02, smoothstep\(0\.18, 0\.72, f0Lum\)\), outward\)/, 'energy-conserving wheel-well AO cap')
+  assertWgslExpr(/let bodyPose = sculptedPose\[in\.car\]\.bone\[0u\];/, 'car-space wheel-arch AO uses chassis bone[0] (invariant to wheel roll & steer)')
+  assertWgslExpr(/out\.ao = clamp\(mix\(0\.38, 0\.98, carOutward\) \* rimArch, 0\.30, 1\.0\);/, 'physically bounded wheel-arch AO (<= 1.0)')
 
   // Verify the exact WGSL hub-center matrix solver against real `pivotBoneMatrix` across roll, steer & susp.
   const root = new Float32Array([
@@ -215,7 +216,8 @@ function assertWgslExpr(pattern, label) {
     prevLum = l
   }
 
-  assertWgslExpr(/min\(0\.18, max\(dn2, 0\.0\) \* 0\.22\)/, 'specular AA normal variance')
+  assertWgslExpr(/min\(0\.045 \* clamp\(aaWeight, 0\.0, 1\.0\), max\(dn2, 0\.0\) \* 0\.12\)/, 'unified rough^4 specular AA curvature cap for trim/wheels')
+  assertWgslExpr(/let extraCurv4 = max\(curvVar4 - surfIn\.variance, 0\.0\);/, 'adds only curvature cap excess above compose variance (no double widening)')
   assertWgslExpr(/smoothstep\(0\.14, 0\.95, max\(fw, 0\.0\)\) \* 0\.032/, 'specular AA subpixel footprint')
   ok('28-bone mapping, blackbody thermal rotor ramp & specular AA invariants verified')
 }
@@ -242,7 +244,7 @@ if (RUN_GPU) {
         { openGpu },
         { LIT_INSTANCED_SHADER_WGSL },
         { HUSK_WORLD_WGSL },
-        { SCULPTED_POSE_WGSL, SCULPTED_MATERIAL_WGSL },
+        { SCULPTED_POSE_WGSL, SCULPTED_MATERIAL_WGSL, composeSculptedCarShaders },
         { VEHICLE_PBR_WHEELS_WGSL },
         { pivotBoneMatrix, SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS },
         { defaultWorkbenchKnobs, packWorkbenchKnobs, WORKBENCH_KNOBS_BYTES },
@@ -263,7 +265,7 @@ if (RUN_GPU) {
       ])
 
       const { device } = await openGpu()
-      const CASE_COUNT = 16
+      const CASE_COUNT = 28
       const W = CASE_COUNT * 4
       const H = 4
 
@@ -461,15 +463,21 @@ struct ProbeOut {
       device.queue.writeBuffer(knobsBuf, 0, packWorkbenchKnobs(defaultWorkbenchKnobs()))
       const modelBuf = device.createBuffer({ size: 28 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(modelBuf, 0, new Float32Array([40, 1 / 40, 25, 0, ...new Array(24).fill(0)]))
+      const scooterModelBuf = device.createBuffer({ size: 28 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(scooterModelBuf, 0, new Float32Array([40, 1 / 40, 25, 0.14, ...new Array(24).fill(0)]))
+      const busModelBuf = device.createBuffer({ size: 28 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(busModelBuf, 0, new Float32Array([40, 1 / 40, 25, 0.50, ...new Array(24).fill(0)]))
       const globalsBuf = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const gData = new Float32Array(GLOBALS_BYTES / 4)
       gData[26] = 1.0
       device.queue.writeBuffer(globalsBuf, 0, gData)
 
-      // 2 car instances:
+      // 4 car instances:
       // car 0: rolling (45 deg), steered (22 deg), suspended (+0.03 m), rotorHeat FL = 0.85
       // car 1: parked (roll = 0, steer = 0, susp = 0), rotorHeat FL = 0.0
-      const poseData = new Float32Array(SCULPTED_POSE_WORDS * 2)
+      // car 2: rolled 180 deg, steered 30 deg, susp = 0 (for car-space wheel-arch AO roll/steer invariance!)
+      // car 3: DETACHED FL wheel (`bone[0]` all zeros like `poses.ts:174-175`, only roll/fixed wheel bones valid!)
+      const poseData = new Float32Array(SCULPTED_POSE_WORDS * 4)
       const setCarPose = (carIdx, steerDeg, susp, rollDeg, heatFL) => {
         const off = carIdx * SCULPTED_POSE_WORDS
         poseData.set(root, off)
@@ -482,6 +490,15 @@ struct ProbeOut {
       }
       setCarPose(0, 22, 0.03, 45, 0.85)
       setCarPose(1, 0, 0, 0, 0.0)
+      setCarPose(2, 30, 0, 180, 0.0)
+      // Detached wheel instance (car 3): bone[0] stays all zeros; wheel bones sit upright in world space.
+      {
+        const off = 3 * SCULPTED_POSE_WORDS
+        poseData.fill(0, off, off + SCULPTED_POSE_WORDS)
+        pivotBoneMatrix(poseData, off + 3 * 16, root, wheelPivot, [0, 1, 0], 0, 0, 0)
+        pivotBoneMatrix(poseData, off + 4 * 16, root, wheelPivot, [0, 1, 0], 0, 0, 0.7)
+        pivotBoneMatrix(poseData, off + 16 * 16, root, wheelPivot, [0, 1, 0], 0, 0, 0.7)
+      }
       const poseBuf = device.createBuffer({ size: poseData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(poseBuf, 0, poseData)
 
@@ -557,18 +574,44 @@ struct ProbeOut {
       setCase32(14, { rest: [0, 10, 0], fw: 0.03, surfBase: [0.7, 0.72, 0.75, 1], surfParams: [0.15, 0.9, 0.3, 0.08], normalDir: [0, 1, 0], slope: 0.0, ids: [0, 0, 0, 23], carIdx: 0 })
       // 15: high-curvature badge/grille edge (partId 23, slope 0.85, fw 0.25) -> Specular AA broadens rough > 0.28!
       setCase32(15, { rest: [0, 10, 0], fw: 0.25, surfBase: [0.7, 0.72, 0.75, 1], surfParams: [0.15, 0.9, 0.3, 0.08], normalDir: [0, 1, 0], slope: 0.85, ids: [0, 0, 0, 23], carIdx: 0 })
+      // 16: lower exposed tire sidewall (car 1, carY = 0.18 m, outward -Z) -> readable AO <= 1.0
+      setCase32(16, { rest: [1.554 * 40, 0.18 * 40, -0.92 * 40], fw: 0.03, surfBase: [0.011, 0.011, 0.011, 1], surfParams: [0.59, 0, 0, 0.15], normalDir: [0, 0, -1], ids: [4, 1, 0, 24], carIdx: 1 })
+      // 17: upper tire tread tucked inside fender arch (car 1, carY = 0.68 m, normal +Y into fender) -> deep arch AO!
+      setCase32(17, { rest: [1.554 * 40, 0.68 * 40, -0.813 * 40], fw: 0.03, surfBase: [0.011, 0.011, 0.011, 1], surfParams: [0.59, 0, 0, 0.15], normalDir: [0, 1, 0], ids: [4, 1, 0, 24], carIdx: 1 })
+      // 18: upper spoke at car-space arch top (car 1: roll=0, steer=0, carY = 0.64 m, outward -Z)
+      setCase32(18, { rest: [1.554 * 40, 0.64 * 40, -0.92 * 40], fw: 0.03, surfBase: [0.82, 0.84, 0.86, 1], surfParams: [0.22, 0.90, 0.10, 0.15], normalDir: [0, 0, -1], ids: [4, 1, 0, 28], carIdx: 1 })
+      // 19: SAME car-space arch top point after wheel rolls 180 deg & steers 30 deg (car 2): rest point at bottom of wheel (y = 2*hubY - 0.64) rolls up to carY = 0.64 m!
+      // Steer 30 deg rotates local normal [sin(30), 0, -cos(30)] back to exact car-space outward [0, 0, -1] after pose transform!
+      const s30 = Math.sin((30 * Math.PI) / 180), c30 = Math.cos((30 * Math.PI) / 180)
+      const relZ = -0.92 - (-0.813) // -0.107 m outward along local Z
+      const invX = wheelPivot[0] + relZ * s30
+      const invZ = wheelPivot[2] + relZ * c30
+      const invY = 2 * wheelPivot[1] - 0.64
+      setCase32(19, { rest: [invX * 40, invY * 40, invZ * 40], fw: 0.03, surfBase: [0.82, 0.84, 0.86, 1], surfParams: [0.22, 0.90, 0.10, 0.15], normalDir: [-s30, 0, -c30], ids: [4, 1, 0, 28], carIdx: 2 })
+      // 20..23: DETACHED FL wheel (car 3, bone[0] zeroed): outward rim, outward tire sidewall, outward rotor, outward caliper
+      // Must NOT go dark (no arch canopy over a loose wheel; outward comes from wheel axle).
+      setCase32(20, { rest: wheelRest, fw: 0.03, surfBase: [0.85, 0.86, 0.88, 1], surfParams: [0.22, 0.90, 0.10, 0.15], normalDir: [0, 0, -1], ids: [4, 1, 0, 28], carIdx: 3 })
+      setCase32(21, { rest: wheelRest, fw: 0.03, surfBase: [0.011, 0.011, 0.011, 1], surfParams: [0.59, 0, 0, 0.15], normalDir: [0, 0, -1], ids: [4, 1, 0, 24], carIdx: 3 })
+      setCase32(22, { rest: wheelRest, fw: 0.03, surfBase: [0.28, 0.28, 0.28, 1], surfParams: [0.34, 0.88, 0.15, 0.15], normalDir: [0, 0, -1], ids: [16, 1, 4, 32], carIdx: 3 })
+      setCase32(23, { rest: wheelRest, fw: 0.03, surfBase: [0.65, 0.02, 0.02, 1], surfParams: [0.26, 0.25, 0.30, 0.15], normalDir: [0, 0, -1], ids: [3, 1, 5, 32], carIdx: 3 })
+      // 24..25: scooter wheel-radius scaling (`modelParams.scale.w = 0.14 m`): hub (y=0.14 m) vs top of tire (y=0.27 m)
+      setCase32(24, { rest: [1.554 * 40, 0.14 * 40, -0.92 * 40], fw: 0.03, surfBase: [0.82, 0.84, 0.86, 1], surfParams: [0.22, 0.90, 0.10, 0.15], normalDir: [0, 0, -1], ids: [4, 1, 0, 28], carIdx: 1 })
+      setCase32(25, { rest: [1.554 * 40, 0.27 * 40, -0.92 * 40], fw: 0.03, surfBase: [0.82, 0.84, 0.86, 1], surfParams: [0.22, 0.90, 0.10, 0.15], normalDir: [0, 0, -1], ids: [4, 1, 0, 28], carIdx: 1 })
+      // 26..27: bus wheel-radius scaling (`modelParams.scale.w = 0.50 m`): hub (y=0.50 m) vs top of tire (y=0.96 m)
+      setCase32(26, { rest: [1.554 * 40, 0.50 * 40, -0.92 * 40], fw: 0.03, surfBase: [0.82, 0.84, 0.86, 1], surfParams: [0.22, 0.90, 0.10, 0.15], normalDir: [0, 0, -1], ids: [4, 1, 0, 28], carIdx: 1 })
+      setCase32(27, { rest: [1.554 * 40, 0.96 * 40, -0.92 * 40], fw: 0.03, surfBase: [0.82, 0.84, 0.86, 1], surfParams: [0.22, 0.90, 0.10, 0.15], normalDir: [0, 0, -1], ids: [4, 1, 0, 28], carIdx: 1 })
 
       const caseBuf = device.createBuffer({ size: caseBufData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(caseBuf, 0, caseBufData)
 
-      const runPass = async (uniformBuf) => {
+      const runPass = async (uniformBuf, customModelBuf = modelBuf) => {
         const bg0 = device.createBindGroup({
           layout: pipe.getBindGroupLayout(0),
           entries: [
             { binding: 0, resource: { buffer: uniformBuf } },
             { binding: 15, resource: { buffer: poseBuf } },
             { binding: 16, resource: { buffer: matBuf } },
-            { binding: 21, resource: { buffer: modelBuf } },
+            { binding: 21, resource: { buffer: customModelBuf } },
           ],
         })
         const bg2 = device.createBindGroup({
@@ -617,7 +660,198 @@ struct ProbeOut {
 
       const dayOut = await runPass(uBuf)
       const nightOut = await runPass(uNightBuf)
-      return { compileErrors: [], dayOut, nightOut }
+      const scooterOut = await runPass(uBuf, scooterModelBuf)
+      const busOut = await runPass(uBuf, busModelBuf)
+
+      // ── Real compose-then-wheel GPU specular AA sweep (unmodified SCULPTED_CAR_COLOR_WGSL) ──
+      // Sweeps 0, 1, 2, 5, 8, 12, 20, 45 deg/px x authored rough [0.06, 0.10, 0.20] x [trim, wheel/badge].
+      const SWEEP_ANGLES = [0, 1, 2, 5, 8, 12, 20, 45]
+      const SWEEP_ROUGHS = [0.06, 0.10, 0.20]
+      const SWEEP_KINDS = [
+        { name: 'trim', ids: [0, 0, 0, 0], weight: 0.85, thin: false, fw: 0.03 },
+        { name: 'wheel/badge', ids: [0, 0, 0, 23], weight: 1.0, thin: true, fw: 0.03 },
+      ]
+      const sweepCases = []
+      for (const kind of SWEEP_KINDS) {
+        for (let ri = 0; ri < SWEEP_ROUGHS.length; ri++) {
+          for (const deg of SWEEP_ANGLES) {
+            sweepCases.push({ kind: kind.name, deg, rough: SWEEP_ROUGHS[ri], matIdx: ri, ids: [kind.ids[0], ri, kind.ids[2], kind.ids[3]], weight: kind.weight, thin: kind.thin, fw: kind.fw })
+          }
+        }
+      }
+      const SWEEP_COUNT = sweepCases.length
+      const SWEEP_W = SWEEP_COUNT * 2
+      const SWEEP_H = 2
+      const composedWgsl = composeSculptedCarShaders().color
+      const sweepWgsl = /* wgsl */ `
+${composedWgsl}
+struct AaSweepCase {
+  halfPhiFw: vec4f, // x = half-chord phi (rad) so |n(1)-n(0)| == deg*pi/180 exactly, y = fw, z = 0, w = 0
+  ids: vec4u,       // boneIdx, matIdx, role, partId
+}
+@group(2) @binding(0) var<storage, read> aaSweepCases: array<AaSweepCase>;
+
+struct AaSweepV {
+  @builtin(position) pos: vec4f,
+  @location(0) n: vec3f,
+  @location(1) rest: vec3f,
+  @location(2) @interpolate(flat) caseIdx: u32,
+}
+
+@vertex fn vs_aa_sweep(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst: u32) -> AaSweepV {
+  let c = aaSweepCases[inst];
+  let qx = f32(vid == 1u || vid == 2u || vid == 4u);
+  let qy = f32(vid == 2u || vid == 4u || vid == 5u);
+  let x0 = (f32(inst) / f32(${SWEEP_COUNT}u)) * 2.0 - 1.0;
+  let x1 = (f32(inst + 1u) / f32(${SWEEP_COUNT}u)) * 2.0 - 1.0;
+  let ndcX = mix(x0, x1, qx);
+  let ndcY = mix(-1.0, 1.0, qy);
+  let phi = c.halfPhiFw.x;
+  let n = vec3f(mix(-sin(phi), sin(phi), qx), cos(phi), 0.0);
+  let rest = vec3f(qx * 2.0 * c.halfPhiFw.y, qy * 2.0 * c.halfPhiFw.y, 0.0);
+  return AaSweepV(vec4f(ndcX, ndcY, 0.0, 1.0), n, rest, inst);
+}
+
+@fragment fn fs_aa_sweep(sv: AaSweepV) -> @location(0) vec4f {
+  let c = aaSweepCases[sv.caseIdx];
+  let m = sculptedFinish[c.ids.y];
+  let fw = max(length(dpdx(sv.rest)), length(dpdy(sv.rest)));
+  let inV = SculptedV(
+    sv.pos,
+    vec3f(0.0, 4.0, 0.0),
+    sv.n,
+    vec4f(1.0, 0.0, 0.0, 1.0),
+    vec2f(0.5, 0.5),
+    vec4f(1.0),
+    c.ids,
+    vec4f(0.0),
+    vec4f(0.0),
+    sv.rest,
+    1u,
+    0.0,
+  );
+  let crackMod = vehicleDamageGlassCrack(inV, m, sculptedPose[1u].glassCrack, fw);
+  let bulletHoleMod = vehicleDamageGlassBulletHole(inV, m, sculptedPose[1u].dash, fw);
+  let surf0 = sculptedInitialSurface(inV, true, m, fw, crackMod, bulletHoleMod);
+  var surf = vehiclePbrPaintSurface(inV, m, surf0, fw, sculptedPose[1u].paintColor, sculptedPose[1u].paintFinish);
+  surf = vehiclePbrPlateSurface(inV, m, surf, sculptedPose[1u].bulbs);
+  surf = vehiclePbrInteriorSurface(inV, m, surf, fw);
+  surf = vehiclePbrWheelSurface(inV, m, surf, fw, sculptedPose[1u].surface, sculptedPose[1u].rotor, sculptedPose[1u].tireDamage);
+  let dn = dpdx(surf0.n);
+  let dny = dpdy(surf0.n);
+  let dn2 = dot(dn, dn) + dot(dny, dny);
+  return vec4f(surf0.rough, surf.rough, dn2, surf.variance);
+}
+`
+      const sweepMod = device.createShaderModule({ code: sweepWgsl })
+      const sweepInfo = await sweepMod.getCompilationInfo()
+      const sweepErrs = sweepInfo.messages.filter((m) => m.type === 'error')
+      if (sweepErrs.length) return { compileErrors: sweepErrs.map((e) => `sweep ${e.lineNum}:${e.linePos} ${e.message}`) }
+
+      const sweepPipe = await device.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: sweepMod, entryPoint: 'vs_aa_sweep' },
+        fragment: { module: sweepMod, entryPoint: 'fs_aa_sweep', targets: [{ format: 'rgba32float' }] },
+      })
+
+      // 3 chrome/trim materials: m.mr = [rough, metal=0.95, coat=0.0, coatR=0.10], flags=[0,0,1,0], optics=[0.04,0,0,0]
+      const sweepMatData = new Float32Array(32 * SWEEP_ROUGHS.length)
+      for (let ri = 0; ri < SWEEP_ROUGHS.length; ri++) {
+        const o = ri * 32
+        sweepMatData.set([0.85, 0.87, 0.90, 1.0], o + 0)          // albedo
+        sweepMatData.set([SWEEP_ROUGHS[ri], 0.95, 0.0, 0.10], o + 4) // mr
+        sweepMatData.set([0, 0, 0, 0], o + 8)                      // emission
+        sweepMatData.set([0.04, 0, 0, 0], o + 12)                  // optics (non-glass)
+        sweepMatData.set([0, 0, 0, 0], o + 16)                     // pile
+        sweepMatData.set([0, 0, 1, 0], o + 20)                     // flags (not paint, not cabin, paletteSampler)
+        sweepMatData.set([0, 0, 0, 0], o + 24)                     // extra0 (no normal map)
+        sweepMatData.set([0, 0, 0, 0], o + 28)                     // extra1
+      }
+      const sweepMatBuf = device.createBuffer({ size: sweepMatData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(sweepMatBuf, 0, sweepMatData)
+
+      const sweepCaseData = new Float32Array(SWEEP_COUNT * 8)
+      for (let i = 0; i < SWEEP_COUNT; i++) {
+        const sc = sweepCases[i]
+        const rad = (sc.deg * Math.PI) / 180
+        // Choose half-chord phi so pixel 0 (qx=0.25) and pixel 1 (qx=0.75) have |n(1)-n(0)| == rad exactly.
+        const alpha = Math.asin(Math.min(0.999, rad * 0.5))
+        const phi = Math.atan(2 * Math.tan(alpha))
+        const o = i * 8
+        sweepCaseData[o + 0] = phi
+        sweepCaseData[o + 1] = sc.fw
+        const u32 = new Uint32Array(sweepCaseData.buffer, (o + 4) * 4, 4)
+        u32[0] = sc.ids[0]; u32[1] = sc.ids[1]; u32[2] = sc.ids[2]; u32[3] = sc.ids[3]
+      }
+      const sweepCaseBuf = device.createBuffer({ size: sweepCaseData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(sweepCaseBuf, 0, sweepCaseData)
+
+      const linSamp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+      const neutralNormTex = make1x1([128, 128, 255, 255])
+      const sweepBg0Entries = [
+        { binding: 0, resource: { buffer: uBuf } },
+        { binding: 1, resource: whiteTex.createView() },
+        { binding: 2, resource: linSamp },
+        { binding: 4, resource: { buffer: knobsBuf } },
+        { binding: 5, resource: neutralNormTex.createView() },
+        { binding: 8, resource: whiteTex.createView() },
+        { binding: 15, resource: { buffer: poseBuf } },
+        { binding: 16, resource: { buffer: sweepMatBuf } },
+        { binding: 17, resource: whiteTex.createView() },
+        { binding: 18, resource: whiteTex.createView() },
+        { binding: 19, resource: whiteTex.createView() },
+        { binding: 20, resource: nearSamp },
+        { binding: 21, resource: { buffer: modelBuf } },
+      ]
+      // Keep only entries statically referenced by vs_aa_sweep + fs_aa_sweep (layout: 'auto').
+      let sweepBg0 = null
+      try {
+        sweepBg0 = device.createBindGroup({ layout: sweepPipe.getBindGroupLayout(0), entries: sweepBg0Entries })
+      } catch {
+        // Fallback: drop binding 4 (knobs) if dead-stripped by tint.
+        sweepBg0 = device.createBindGroup({
+          layout: sweepPipe.getBindGroupLayout(0),
+          entries: sweepBg0Entries.filter((e) => e.binding !== 4),
+        })
+      }
+      const sweepBg1 = device.createBindGroup({
+        layout: sweepPipe.getBindGroupLayout(1),
+        entries: [{ binding: 0, resource: { buffer: globalsBuf } }],
+      })
+      const sweepBg2 = device.createBindGroup({
+        layout: sweepPipe.getBindGroupLayout(2),
+        entries: [{ binding: 0, resource: { buffer: sweepCaseBuf } }],
+      })
+      const sweepTex = device.createTexture({ size: [SWEEP_W, SWEEP_H], format: 'rgba32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+      const sweepRowBytes = Math.ceil((SWEEP_W * 16) / 256) * 256
+      const sweepReadBuf = device.createBuffer({ size: sweepRowBytes * SWEEP_H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const sweepEnc = device.createCommandEncoder()
+      const sweepPass = sweepEnc.beginRenderPass({
+        colorAttachments: [{ view: sweepTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
+      })
+      sweepPass.setPipeline(sweepPipe)
+      sweepPass.setBindGroup(0, sweepBg0)
+      sweepPass.setBindGroup(1, sweepBg1)
+      sweepPass.setBindGroup(2, sweepBg2)
+      sweepPass.draw(6, SWEEP_COUNT)
+      sweepPass.end()
+      sweepEnc.copyTextureToBuffer({ texture: sweepTex }, { buffer: sweepReadBuf, bytesPerRow: sweepRowBytes }, [SWEEP_W, SWEEP_H])
+      device.queue.submit([sweepEnc.finish()])
+      await sweepReadBuf.mapAsync(GPUMapMode.READ)
+      const sweepArr = new Float32Array(sweepReadBuf.getMappedRange().slice(0))
+      sweepReadBuf.unmap()
+      const sweepOut = sweepCases.map((sc, ci) => {
+        const off = (ci * 2) * 4
+        return {
+          ...sc,
+          rough0: sweepArr[off + 0],
+          finalRough: sweepArr[off + 1],
+          dn2: sweepArr[off + 2],
+          variance: sweepArr[off + 3],
+        }
+      })
+
+      return { compileErrors: [], dayOut, nightOut, scooterOut, busOut, sweepOut }
     })
 
     check(gpuReport.compileErrors.length === 0, `Dawn GPU compile clean (${gpuReport.compileErrors.length} errors)`)
@@ -642,18 +876,86 @@ struct ProbeOut {
     check(g[5].pileEm[1] > 1.0 && g[5].pileEm[2] > 0.15 && g[5].pileEm[1] > g[5].pileEm[2] * 3, `GPU rotor thermal glow active at heat=0.85 (${g[5].pileEm.slice(1).map((v) => v.toFixed(2)).join(',')})`)
     check(g[8].pileEm[1] === 0 && g[8].pileEm[2] === 0 && g[8].pileEm[3] === 0, 'GPU cold rotor emits zero')
 
-    // Bright machined spoke AO cap (9) vs dark gunmetal lift (10) vs inward barrel (11) vs caliper (12)
-    check(g[9].coatAoAniso[0] >= 0.699 && g[9].coatAoAniso[2] <= 1.06, `GPU bright metal spoke AO capped <= 1.06 (${g[9].coatAoAniso[2].toFixed(3)})`)
-    check(g[10].coatAoAniso[2] > 1.15 && g[10].coatAoAniso[2] <= 1.32, `GPU dark gunmetal spoke outward lift (${g[10].coatAoAniso[2].toFixed(3)})`)
-    check(g[11].coatAoAniso[2] < 1.0, `GPU inward barrel keeps recessed AO (${g[11].coatAoAniso[2].toFixed(3)})`)
-    check(g[12].coatAoAniso[0] >= 0.899 && g[12].coatAoAniso[1] <= 0.12, `GPU brake caliper glossy clearcoat (${g[12].coatAoAniso[0].toFixed(2)}, coatR=${g[12].coatAoAniso[1].toFixed(3)})`)
+    // Physically bounded car-space wheel-arch AO (<= 1.0 everywhere, deep inside arch, roll/steer invariant, outward faces readable day & night)
+    for (let i = 0; i < g.length; i++) {
+      check(g[i].coatAoAniso[2] <= 1.0001, `GPU case ${i} AO strictly <= 1.0 (${g[i].coatAoAniso[2].toFixed(3)})`)
+    }
+    check(g[9].coatAoAniso[0] >= 0.699 && g[9].coatAoAniso[2] >= 0.85 && g[9].coatAoAniso[2] <= 1.0, `GPU bright metal spoke outward readable & <= 1.0 (ao=${g[9].coatAoAniso[2].toFixed(3)})`)
+    check(g[10].coatAoAniso[2] >= 0.85 && g[10].coatAoAniso[2] <= 1.0 && lum(g[10].baseRough) >= 0.085, `GPU dark gunmetal spoke stays readable via physical metalFloor with AO <= 1.0 (ao=${g[10].coatAoAniso[2].toFixed(3)}, baseLum=${lum(g[10].baseRough).toFixed(3)})`)
+    check(gn[10].coatAoAniso[2] >= 0.85 && lum(gn[10].baseRough) >= 0.085, `GPU night outward spoke stays readable (ao=${gn[10].coatAoAniso[2].toFixed(3)}, baseLum=${lum(gn[10].baseRough).toFixed(3)})`)
+    check(g[11].coatAoAniso[2] <= 0.45 && g[11].coatAoAniso[2] < g[9].coatAoAniso[2] - 0.40, `GPU inward barrel keeps deep recessed wheel-well AO (${g[11].coatAoAniso[2].toFixed(3)} vs outward ${g[9].coatAoAniso[2].toFixed(3)})`)
+    check(g[12].coatAoAniso[0] >= 0.899 && g[12].coatAoAniso[1] <= 0.12 && g[12].coatAoAniso[2] >= 0.78 && g[12].coatAoAniso[2] <= 1.0, `GPU brake caliper glossy clearcoat & bounded readable AO (${g[12].coatAoAniso[0].toFixed(2)}, coatR=${g[12].coatAoAniso[1].toFixed(3)}, ao=${g[12].coatAoAniso[2].toFixed(3)})`)
+    check(g[17].coatAoAniso[2] < g[16].coatAoAniso[2] - 0.45 && g[17].coatAoAniso[2] <= 0.42, `GPU upper tire tucked under fender arch darkens vs lower exposed sidewall (${g[17].coatAoAniso[2].toFixed(3)} vs ${g[16].coatAoAniso[2].toFixed(3)})`)
+    check(g[18].coatAoAniso[2] < g[9].coatAoAniso[2] - 0.10, `GPU upper wheel spoke under fender lip darkens vs mid-hub spoke (${g[18].coatAoAniso[2].toFixed(3)} vs ${g[9].coatAoAniso[2].toFixed(3)})`)
+    check(Math.abs(g[19].coatAoAniso[2] - g[18].coatAoAniso[2]) < 0.015, `GPU wheel-arch AO invariant to 180 deg roll + 30 deg steer in car space (${g[19].coatAoAniso[2].toFixed(4)} vs ${g[18].coatAoAniso[2].toFixed(4)})`)
+
+    // Detached wheel with zeroed bone[0] (poses.ts:174-175): no arch canopy, outward from wheel axle
+    check(g[20].coatAoAniso[2] >= 0.95 && g[20].coatAoAniso[2] <= 1.0, `GPU detached wheel outward rim stays bright (${g[20].coatAoAniso[2].toFixed(3)}, no bone[0] darkening)`)
+    check(g[21].coatAoAniso[2] >= 0.90 && g[21].coatAoAniso[2] <= 1.0, `GPU detached wheel outward tire sidewall stays bright (${g[21].coatAoAniso[2].toFixed(3)})`)
+    check(g[22].coatAoAniso[2] >= 0.85 && g[22].coatAoAniso[2] <= 1.0, `GPU detached wheel outward rotor stays bright (${g[22].coatAoAniso[2].toFixed(3)})`)
+    check(g[23].coatAoAniso[2] >= 0.90 && g[23].coatAoAniso[2] <= 1.0, `GPU detached wheel outward caliper stays bright (${g[23].coatAoAniso[2].toFixed(3)})`)
+
+    // Wheel-radius-normalized topCanopy across scooter (0.14 m) and bus (0.50 m) via modelParams.scale.w
+    const gs = gpuReport.scooterOut
+    const gb = gpuReport.busOut
+    check(
+      Math.abs(gs[24].coatAoAniso[2] - gb[26].coatAoAniso[2]) < 0.02 && gs[24].coatAoAniso[2] >= 0.94 && gb[26].coatAoAniso[2] >= 0.94,
+      `GPU hub-level canopy matches across scooter (0.14m: ${gs[24].coatAoAniso[2].toFixed(3)}) and bus (0.50m: ${gb[26].coatAoAniso[2].toFixed(3)})`,
+    )
+    check(
+      gs[25].coatAoAniso[2] < gs[24].coatAoAniso[2] - 0.16 && gb[27].coatAoAniso[2] < gb[26].coatAoAniso[2] - 0.16 && Math.abs(gs[25].coatAoAniso[2] - gb[27].coatAoAniso[2]) < 0.03,
+      `GPU top-of-tire arch canopy scales consistently across scooter (${gs[25].coatAoAniso[2].toFixed(3)}) and bus (${gb[27].coatAoAniso[2].toFixed(3)})`,
+    )
 
     // Specular AA: body paint (13) & flat badge (14) stay crisp, curved badge/spoke (15) broadens
     check(Math.abs(g[13].baseRough[3] - 0.14) < 1e-4, `GPU curved body paint keeps crisp 0.14 (${g[13].baseRough[3].toFixed(4)})`)
     check(Math.abs(g[14].baseRough[3] - 0.15) < 1e-4, `GPU flat close-up badge keeps crisp 0.15 (${g[14].baseRough[3].toFixed(4)})`)
     check(g[15].baseRough[3] > 0.28, `GPU high-curvature badge/spoke broadens roughness (${g[15].baseRough[3].toFixed(4)})`)
 
-    ok('Dawn WebGPU fragment readback executed unmodified VEHICLE_PBR_WHEELS_WGSL (16/16 cases)')
+    // Real compose-then-wheel GPU specular AA sweep across 0, 1, 2, 5, 8, 12, 20, 45 deg/px
+    // and authored roughness 0.06, 0.10, 0.20 for both exterior trim (0.85) and wheel/badge (1.0).
+    // Must never fall below base e31700b89 AA (prevents chrome sparkle regression) and must stay
+    // bounded above so chrome never goes dull from double widening.
+    const baseComposeWheelRough = (authored, dn2, weight, fw, thin) => {
+      const v0 = Math.min(0.003, dn2 * 0.07)
+      const r0 = clamp((authored ** 4 + v0) ** 0.25, 0.055, 1.0)
+      const normalVar = Math.min(0.18, dn2 * 0.22) * weight
+      const subVar = smoothstep(0.14, 0.95, fw) * 0.032 * (thin ? 1 : 0)
+      return clamp(Math.sqrt(r0 * r0 + normalVar + subVar), 0.055, 1.0)
+    }
+    let sweepMinDelta = Infinity
+    let sweepMaxDelta = -Infinity
+    let sweepMaxRough = 0
+    for (const row of gpuReport.sweepOut) {
+      const expectedDn2 = ((row.deg * Math.PI) / 180) ** 2
+      check(
+        Math.abs(row.dn2 - expectedDn2) < Math.max(1e-4, expectedDn2 * 0.02),
+        `GPU sweep ${row.kind} r=${row.rough.toFixed(2)} ${row.deg}deg dn2 matches analytic (${row.dn2.toFixed(5)} vs ${expectedDn2.toFixed(5)})`,
+      )
+      if (row.deg === 0) {
+        check(
+          Math.abs(row.finalRough - row.rough) < 1e-3,
+          `GPU flat ${row.kind} r=${row.rough.toFixed(2)} stays crisp (${row.finalRough.toFixed(4)})`,
+        )
+        continue
+      }
+      const baseR = baseComposeWheelRough(row.rough, row.dn2, row.weight, row.fw, row.thin)
+      const delta = row.finalRough - baseR
+      sweepMinDelta = Math.min(sweepMinDelta, delta)
+      sweepMaxDelta = Math.max(sweepMaxDelta, delta)
+      sweepMaxRough = Math.max(sweepMaxRough, row.finalRough)
+      check(
+        row.finalRough >= baseR - 0.001,
+        `GPU compose->wheel ${row.kind} r=${row.rough.toFixed(2)} ${row.deg}deg >= base (${row.finalRough.toFixed(4)} vs base ${baseR.toFixed(4)})`,
+      )
+      check(
+        row.finalRough <= Math.min(0.48, baseR + 0.08),
+        `GPU compose->wheel ${row.kind} r=${row.rough.toFixed(2)} ${row.deg}deg stays chrome-crisp (${row.finalRough.toFixed(4)} <= ${Math.min(0.48, baseR + 0.08).toFixed(4)})`,
+      )
+    }
+    ok(`Dawn WebGPU real compose->wheel AA sweep (48/48 cases, min delta ${sweepMinDelta >= 0 ? '+' : ''}${sweepMinDelta.toFixed(4)}, max delta +${sweepMaxDelta.toFixed(4)}, max rough ${sweepMaxRough.toFixed(4)})`)
+
+    ok('Dawn WebGPU fragment readback executed unmodified VEHICLE_PBR_WHEELS_WGSL (28/28 cases)')
     await finish('vehicle-pbr-wheels-gpu')
   } catch (err) {
     console.error('GPU harness error:', err)

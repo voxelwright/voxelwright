@@ -212,9 +212,28 @@ fn vehiclePbrWeatherNormalSlope(
   return slope;
 }
 
-// Physically-based wet clearcoat darkening & roughness sharpening in rain.
-// Called in uniform control flow inside sculptedLit; strictly disabled on interior cabin surfaces
-// and wheel bones (owned by vehicle-pbr-wheels.ts), and strict no-op when dry (motion.w <= 0.001).
+// Smooth 3D body-space value noise for lower-sill / behind-wheel road grime layering (distance-AA faded).
+fn vehiclePbrGrimeNoise(p: vec3f) -> f32 {
+  let c = floor(p);
+  let f = fract(p);
+  let w = f * f * (3.0 - 2.0 * f);
+  let n00 = finishHash(c.xy + vec2f(c.z * 17.3, c.z * 31.7)).x;
+  let n10 = finishHash(c.xy + vec2f(1.0 + c.z * 17.3, c.z * 31.7)).x;
+  let n01 = finishHash(c.xy + vec2f(c.z * 17.3, 1.0 + c.z * 31.7)).x;
+  let n11 = finishHash(c.xy + vec2f(1.0 + c.z * 17.3, 1.0 + c.z * 31.7)).x;
+  let z1 = c.z + 1.0;
+  let m00 = finishHash(c.xy + vec2f(z1 * 17.3, z1 * 31.7)).x;
+  let m10 = finishHash(c.xy + vec2f(1.0 + z1 * 17.3, z1 * 31.7)).x;
+  let m01 = finishHash(c.xy + vec2f(z1 * 17.3, 1.0 + z1 * 31.7)).x;
+  let m11 = finishHash(c.xy + vec2f(1.0 + z1 * 17.3, 1.0 + z1 * 31.7)).x;
+  let lo = mix(mix(n00, n10, w.x), mix(n01, n11, w.x), w.y);
+  let hi = mix(mix(m00, m10, w.x), mix(m01, m11, w.x), w.y);
+  return mix(lo, hi, w.z);
+}
+
+// Physically-based body-locked road grime & wet clearcoat darkening/roughness sharpening in rain.
+// Called in uniform control flow inside sculptedLit; strictly disabled on interior cabin surfaces,
+// wheels (owned by vehicle-pbr-wheels.ts), glass, lamps, mirrors & plates, and strict no-op when dry & clean.
 fn vehiclePbrWeatherSurface(
   in: SculptedV,
   m: SculptedMaterial,
@@ -223,11 +242,43 @@ fn vehiclePbrWeatherSurface(
   motion: vec4f,
 ) -> SculptedSurface {
   var outSurf = surf;
+  let grime = clamp(motion.z, 0.0, 1.0);
   let rain = clamp(motion.w, 0.0, 1.0);
   let cabin = m.flags.y > 0.5;
   let isWheel = (in.ids.x >= 3u && in.ids.x < 11u) || (in.ids.x >= 16u && in.ids.x < 20u);
+  let isGlass = m.optics.y > 0.001;
+  let isLamp = (in.ids.z >= 1u && in.ids.z <= 3u) || (m.flags.w >= 2.0 && m.flags.w <= 5.0);
+  let isMirror = m.flags.w == 6.0;
+  let isPlate = (in.ids.z == 12u) || (m.flags.w == 8.0);
+  if (!cabin && !isWheel && !isGlass && !isLamp && !isMirror && !isPlate && grime > 0.001) {
+    // Body-locked coordinates in authored meters (y = 0 at tire contact, +x forward, +/-z flanks).
+    let carP = in.rest * modelParams.scale.y;
+    let wheelR = select(0.35, modelParams.scale.w, modelParams.scale.w > 0.05);
+    let pose = sculptedPose[in.car].bone[in.ids.x];
+    let localNRaw = (vec4f(outSurf.n, 0.0) * pose).xyz;
+    let localNLen2 = dot(localNRaw, localNRaw);
+    let localN = select(vec3f(0.0, 1.0, 0.0), localNRaw * inverseSqrt(localNLen2), localNLen2 > 1e-8);
+    let lowBand = 1.0 - smoothstep(wheelR * 0.45, wheelR * 2.25, carP.y);
+    let upReject = 1.0 - smoothstep(0.22, 0.72, localN.y);
+    let rearWake = smoothstep(0.25, -1.35, carP.x);
+    let frontWake = (1.0 - smoothstep(0.35, 1.15, abs(carP.x - 0.55))) * smoothstep(0.25, 0.70, abs(localN.z));
+    let sprayBias = clamp(0.42 + 0.58 * max(rearWake, frontWake), 0.0, 1.0);
+    let coarseN = vehiclePbrGrimeNoise(carP * 3.8 + vec3f(3.1, 0.7, 5.4));
+    let fineAA = 1.0 - smoothstep(0.18, 0.65, max(fw, 0.0));
+    let fineN = mix(0.5, vehiclePbrGrimeNoise(carP * 11.5 + vec3f(11.7, 2.3, 19.1)), fineAA);
+    let mottle = clamp(coarseN * 0.68 + fineN * 0.32, 0.0, 1.0);
+    let grimeMask = clamp(grime * lowBand * sprayBias * upReject * (0.58 + 0.42 * mottle) * 0.62, 0.0, 0.58);
+    if (grimeMask > 0.001) {
+      let dustCol = vec3f(0.115, 0.106, 0.095);
+      outSurf.base = vec4f(mix(outSurf.base.rgb, dustCol, grimeMask * 0.78), outSurf.base.a);
+      outSurf.rough = clamp(mix(outSurf.rough, 0.84, grimeMask * 0.85), 0.045, 1.0);
+      outSurf.coat = clamp(outSurf.coat * (1.0 - grimeMask * 0.72), 0.0, 1.0);
+      outSurf.coatR = clamp(mix(outSurf.coatR, 0.48, grimeMask * 0.75), 0.045, 1.0);
+      outSurf.metal = clamp(outSurf.metal * (1.0 - grimeMask * 0.55), 0.0, 1.0);
+      outSurf.f0 = mix(vec3f(outSurf.spec), outSurf.base.rgb, outSurf.metal);
+    }
+  }
   if (!cabin && !isWheel && rain > 0.001) {
-    let isGlass = m.optics.y > 0.001;
     // Upward-facing panels (hood, roof, trunk) accumulate a thicker water film than undersides.
     let upWeight = smoothstep(-0.35, 0.55, outSurf.n.y);
     let wetness = rain * mix(0.35, 1.0, upWeight);

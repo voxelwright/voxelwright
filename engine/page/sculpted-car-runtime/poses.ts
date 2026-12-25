@@ -2,6 +2,7 @@ import type { HuskStreetInput } from '../husk-street.ts'
 import type { HuskCarPose } from '../husk-car.ts'
 import type { HuskPaintOverride } from '../husk-materials.ts'
 import { writeVehicleSurface } from '../vehicle-surface.ts'
+import { vehicleBaselineGrime, VehicleSkyCoverTracker } from '../vehicle-sky-cover.ts'
 import type { DeformState } from '../crash-field.ts'
 import {
   SCULPTED_CRASH_META_WORDS,
@@ -30,6 +31,7 @@ export function createPoseStaging(state: RuntimeState, damage: RigDamage, effect
   const { detachedWheelsMaskForCar, hiddenMaskForCar, populateRigDamage, revealUnderstructure } = damage
   let detachedUpdatedFrame = -1
   const detachedWheelListScratch: DetachedWheelRenderInstance[] = []
+  const skyCoverTracker = new VehicleSkyCoverTracker()
 
   function hasDetachedWheels(slot: SculptedModelSlot, origin: Vec3, input: HuskStreetInput): boolean {
     if (detachedUpdatedFrame !== frame.number) {
@@ -111,7 +113,28 @@ export function createPoseStaging(state: RuntimeState, damage: RigDamage, effect
         tier.tierKind,
         damageScalars,
       )
-      writeSculptedLodDither(slot.cpu, o, meta.cut, meta.mode, ditherPhase, meta.tierIdx)
+      // Apply subtle, stable per-car baseline street road grime ONLY to street cars (parked, traffic, and
+      // commandeered street cars carrying a street `cabinSeed`). The player's own cars have no `cabinSeed`
+      // and accumulate road dirt only from driving (`writeVehicleSurface`), staying clean after exit & across LODs.
+      if (car.cabinSeed !== undefined) {
+        const grimeOff = o + SCULPTED_POSE_LAYOUT.SURFACE_OFFSET + 2
+        const baseGrime = vehicleBaselineGrime(car.cabinSeed)
+        if (slot.cpu[grimeOff] < baseGrime) slot.cpu[grimeOff] = baseGrime
+      }
+      // Per-car local sky/horizon cover (voxel ray sky-reach enclosure, smoothed over time, LOD-independent, never sun-shadow driven).
+      const skyCover = skyCoverTracker.evaluate(
+        car.key,
+        car.pos,
+        car.size,
+        car.off,
+        input.skyLos,
+        input.dtSec ?? frame.dtSec,
+        frame.number,
+        Boolean(input.cameraCut),
+        input.worldEditSeq ?? 0,
+        input.worldRoadEpoch ?? 0,
+      )
+      writeSculptedLodDither(slot.cpu, o, meta.cut, meta.mode, ditherPhase, meta.tierIdx, skyCover)
       if (slot.manifest.plates) {
         plates.write(slot.cpu, o + SCULPTED_POSE_LAYOUT.PLATE_OFFSET, car, slot.id, slot.manifest.plates.kind)
       }
@@ -207,5 +230,19 @@ export function createPoseStaging(state: RuntimeState, damage: RigDamage, effect
     }
   }
 
-  return { hasDetachedWheels, stagePoses }
+  function evaluateProbeSkyCover(
+    probePos: readonly [number, number, number] | null | undefined,
+    skyLos: HuskStreetInput['skyLos'],
+    dtSec: number,
+    frameNumber: number,
+    cameraCut: boolean,
+    editSeq: number,
+    roadEpoch: number,
+    probeSize?: readonly [number, number, number] | null,
+    probeOff?: readonly [number, number, number] | null,
+  ): number {
+    return skyCoverTracker.evaluateProbe(probePos, skyLos, dtSec, frameNumber, cameraCut, editSeq, roadEpoch, probeSize, probeOff)
+  }
+
+  return { hasDetachedWheels, stagePoses, evaluateProbeSkyCover }
 }
