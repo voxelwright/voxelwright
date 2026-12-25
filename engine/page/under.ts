@@ -49,6 +49,19 @@ fn skyHidden(local: vec2f, body: vec3f) -> f32 {
   let beside = 0.5 * (1.0 - out / sqrt(out * out + body.z * body.z)) * (1.0 - smoothstep(${(REACH * 0.4).toFixed(1)}, ${REACH.toFixed(1)}, out));
   return mix(beside, 0.94, smoothstep(0.0, 5.0, -d));
 }
+// How much of the sun a place on the ground sees, over a patch four cells wide. One look at the sun's map goes from sun to shade
+// within a cell, and the road's own sun (sunlitSoft) over as many as ten: where a house's shade crossed the road beside a car, this
+// shade began at a stair of cells that the road itself did not have (#2612). The looks keep the height of the place, and lie on a
+// turned square, so an edge along either axis meets them one cell after another.
+const SUN_LOOKS = array<vec2f, 4>(vec2f(-0.5, -1.5), vec2f(1.5, -0.5), vec2f(0.5, 1.5), vec2f(-1.5, 0.5));
+fn sunOnGround(p: vec3f) -> f32 {
+  var lit = 0.0;
+  for (var k = 0u; k < 4u; k++) {
+    let o = SUN_LOOKS[k];
+    lit += max(sunlit(vec3f(p.x + o.x, p.y, p.z + o.y), vec3f(0.0, 1.0, 0.0), 0u), 0.0);
+  }
+  return lit * 0.25;
+}
 // The share of the light on open ground here that is the sky's. Only that share is kept off beside a body: where the sun
 // stands on the street the body's own shadow is drawn by the sun's pass (dynamic-shadows.ts).
 fn skyShare(at: vec3f) -> f32 {
@@ -56,7 +69,7 @@ fn skyShare(at: vec3f) -> f32 {
   let lum = vec3f(0.2126, 0.7152, 0.0722);
   // Asked above the quad by more than the road may swell past it (NEARER, so more with distance): a point that lay in the road
   // was shaded by the road itself, in specks round every car beyond a few metres.
-  let sun = max(sunlit(at + g.eye + vec3f(0.0, 2.0 + ${(NEARER - 1).toFixed(2)} * length(at), 0.0), vec3f(0.0, 1.0, 0.0), 0u), 0.0) * 3.6 * g.sun.y * dot(g.lightSun.rgb, lum);
+  let sun = sunOnGround(at + g.eye + vec3f(0.0, 2.0 + ${(NEARER - 1).toFixed(2)} * length(at), 0.0)) * 3.6 * g.sun.y * dot(g.lightSun.rgb, lum);
   let sky = 0.5 * dot(g.lightFill.rgb, lum);
   return sky / max(sky + sun, 1e-4);
 }
@@ -74,7 +87,10 @@ fn evalFs(in: Out) -> vec4f {
   }
   let hidden = skyHidden(in.local, in.body);
   // (Where it stands in for the sun's shadow of the thing, on the presets that draw none, it keeps the sun off too.)
-  let share = mix(skyShare(in.at), 1.0, max(u.standsIn, smoothstep(0.5, 0.9, hidden)));
+  // The sun is asked for only where the answer shows.
+  let whole = max(u.standsIn, smoothstep(0.5, 0.9, hidden));
+  var share = 1.0;
+  if (hidden > 0.0 && whole < 1.0) { share = mix(skyShare(in.at), 1.0, whole); }
   return vec4f(0.0, 0.0, 0.0, clamp(hidden * in.dark * share, 0.0, 0.95));
 }
 struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
