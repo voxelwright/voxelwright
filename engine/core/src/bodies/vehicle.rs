@@ -379,231 +379,119 @@ impl Front {
     }
 }
 
-/// Maximum lateral overlap (cells) of a vehicle's outer corner into a solid building end beside an alley that
-/// still counts as a glancing corner clip (`0.80 m`, absorbing ~1.5 cells of 90 km/h arrival travel on a 55 cm
-/// fender overlap); center-nose hits are also gated by `CORNER_CENTER_CLEAR`.
-const CORNER_OVERLAP_MAX: f32 = 8.0;
-/// Minimum clearance (cells) the vehicle's own center must retain on the open-street side of the corner plane.
-const CORNER_CENTER_CLEAR: f32 = 1.5;
-/// Maximum sine of the car's approach angle into the continuing street frontage (`~38 deg`) for corner slide-off.
-const CORNER_APPROACH_SIN_MAX: f32 = 0.62;
-/// Minimum cosine of the car's velocity along the continuing street frontage (`~41 deg`) for corner slide-off.
-const CORNER_ALONG_COS_MIN: f32 = 0.75;
+/// The least a vehicle's middle must clear the end of a wall by, going on as it goes, to be put past it (cells): under half
+/// of its width is in the way then. A wall that has more of it stops it.
+const END_CLEAR: f32 = 1.5;
+/// How far on from the first touch the wall is looked along for what the vehicle must clear next (cells), and how often.
+const END_LOOKS: usize = 14;
+const END_EACH: f32 = 2.0;
+/// How far over to its open side a vehicle looks for the wall as it runs on (cells): what stands further over is across its way.
+const END_ACROSS: f32 = 16.0;
+/// The steepest a wall may run across a vehicle's way and be slid along (tangent of 38 degrees).
+const END_STEEP: f32 = 0.78;
+/// How much a touch must face against a vehicle's way to be looked at (sine of 17 degrees).
+const END_AGAINST: f32 = 0.3;
+/// How many cells it goes on for each cell of its width in the way, until it is out past the end. Its whole headlamp (0.7 m)
+/// turns it off its way by 10 degrees.
+const END_RUN: f32 = 40.0;
+/// What stands at an edge is a wall if it is thick (two or more of these places back from the street are solid) at three or
+/// more of these places on along it, a little over the vehicle's middle, and a quarter of all of them are `END_HIGH` over it.
+/// A pilaster on a house's end has air behind its edge further on, and the house's front behind that. A fence, a pane, a
+/// post and a barrier are met as they stand.
+const END_BACK: [f32; 4] = [1.0, 3.0, 5.0, 7.0];
+const END_ON: [f32; 4] = [0.0, 3.0, 6.0, 9.0];
+const END_HIGH: f32 = 12.0;
+/// No lower than this under its middle is it looked at (cells): there is the road, and what its wheels go up.
+const END_LOW: f32 = -5.0;
 
-/// Detects glancing impacts against a solid outer building corner (e.g. the first house past an alley or deep
-/// setback) where `Front::face` sees two perpendicular walls and returns `None`, and redirects the frontal end-wall
-/// contacts onto the continuing street frontage so the car slides cleanly around the corner over several steps (#2590).
+/// Puts a vehicle past the end of a wall that is in the way of less than half of its width: a house that stands out of the
+/// next one's line, the first one after an alley, a bay (#2590). A street's front is not one line there, and `Front` finds
+/// none, or the line of the end itself. One touch left that faces the way it goes takes all its speed: on Clay St a car that
+/// went along the houses at 10 degrees and 60 km/h stood still on 2 cells of one.
 ///
-/// Tracks the continuing street frontage in the vehicle's own velocity frame so off-grid streets (e.g. Clay St ±9.4°)
-/// and 45° corner-averaged normals from `ride_wall_contact` resolve identically to grid-aligned walls.
-/// Rejects thin walls/fences/panes/roadblocks (requires >= 1.5 m continuous solid building depth and >= 1.2 m height
-/// past the corner plus an open street corridor outside it) and rejects square/deep center-nose hits so cars never
-/// pass through fences or bounce out of head-on crashes.
-pub(super) fn slide_alley_corner(
-    found: &mut Vec<(V, V, V, f32)>,
-    pos: V,
-    vel: V,
-    step: V,
-    spin: V,
-    origin: Origin,
-    ground: &mut Ground,
-) {
-    let speed_h = (vel[0] * vel[0] + vel[2] * vel[2]).sqrt();
-    if speed_h < 15.0 {
+/// The wall is looked at as the vehicle comes to it: along the way it goes, how far to its side it is open. The touches are
+/// turned to the line from the furthest that the wall comes in to the vehicle now to what it must clear next.
+pub(super) fn slide_past_end(found: &mut [(V, V, V, f32)], pos: V, vel: V, step: V, spin: V, origin: Origin, ground: &mut Ground) {
+    let fast = (vel[0] * vel[0] + vel[2] * vel[2]).sqrt();
+    if fast < 15.0 {
         return;
     }
-    let vel_u = [vel[0] / speed_h, 0.0, vel[2] / speed_h];
-    // Left horizontal perpendicular to velocity.
-    let perp = [-vel_u[2], 0.0, vel_u[0]];
-
-    // Pick a representative frontal horizontal contact opposing travel (not already a glancing street-front hit).
-    let mut seed: Option<(V, V, V, f32)> = None;
-    for &(r, ahead, n, deep) in found.iter() {
-        if n[1].abs() > 0.3 {
-            continue;
-        }
-        let nh_len = (n[0] * n[0] + n[2] * n[2]).sqrt();
-        if nh_len < 0.5 {
-            continue;
-        }
-        let nh = [n[0] / nh_len, 0.0, n[2] / nh_len];
-        let oppose = -(vel_u[0] * nh[0] + vel_u[2] * nh[2]);
-        if oppose <= 0.52 {
-            continue;
-        }
-        if seed.is_none_or(|s| dot(r, vel_u) > dot(s.0, vel_u)) {
-            seed = Some((r, ahead, nh, deep));
-        }
+    let way = [vel[0] / fast, 0.0, vel[2] / fast];
+    let against = |n: &V| if n[1].abs() > 0.3 { 0.0 } else { -dot(way, *n) };
+    let right = [-way[2], 0.0, way[0]];
+    // Which side of it the wall is on, how far out it is touched there, and how far on.
+    let (mut left_out, mut right_out, mut from, mut to) = (0.0f32, 0.0f32, f32::MAX, f32::MIN);
+    for (r, ..) in found.iter().filter(|f| against(&f.2) > END_AGAINST) {
+        let (out, on) = (dot(*r, right), dot(*r, way));
+        (left_out, right_out, from, to) = (left_out.max(-out), right_out.max(out), from.min(on), to.max(on));
     }
-    let Some((seed_r, seed_ahead, seed_nh, seed_deep)) = seed else { return };
-
-    // Choose `side_u` pointing from the struck outer corner back toward the car's centerline (open-street side).
-    let r_side = seed_r[0] * perp[0] + seed_r[2] * perp[2];
-    if r_side.abs() < 1.0 {
+    let (out, wide) = if right_out > left_out { (right, right_out) } else { (scale(right, -1.0), left_out) };
+    if wide < END_CLEAR {
         return;
     }
-    let side_u = if r_side > 0.0 { [-perp[0], 0.0, -perp[2]] } else { perp };
-
-    // Probe at body-mid height so kerb/road cells beneath the bumper never disguise the building wall.
-    let probe_y = pos[1] + 2.0;
-    let seed_p = if seed_ahead != [0.0; 3] { add(pos, seed_ahead) } else { add(pos, seed_r) };
-    let wall_p = [
-        seed_p[0] - seed_nh[0] * if seed_deep < 0.0 { 0.0 } else { 0.35 },
-        probe_y,
-        seed_p[2] - seed_nh[2] * if seed_deep < 0.0 { 0.0 } else { 0.35 },
-    ];
-    let stops_at = |ground: &mut Ground, p: V| -> bool {
-        let c = origin.cell(p);
+    let mut solid = |on: f32, across: f32, up: f32| {
+        let p = add(pos, add(scale(way, on), scale(out, across)));
+        let c = origin.cell([p[0], p[1] + up, p[2]]);
         ground.stops(c[0], c[1], c[2])
     };
-    if !stops_at(ground, wall_p) {
-        return;
-    }
-
-    // Walk from `wall_p` toward the open-street side (`side_u`) to locate the corner edge.
-    let mut edge_dist = 0.5f32;
-    let mut found_edge = false;
-    while edge_dist <= CORNER_OVERLAP_MAX + 3.0 {
-        if !stops_at(ground, add(wall_p, scale(side_u, edge_dist))) {
-            found_edge = true;
-            break;
+    // How near to its middle's way the wall comes where it is touched, and how far on that is.
+    let mut edge = [f32::MAX, 0.0];
+    for (r, ahead, n, _) in found.iter().filter(|f| against(&f.2) > END_AGAINST && dot(f.0, out) > 0.0) {
+        let at = sub(if *ahead == [0.0; 3] { *r } else { *ahead }, scale(*n, 0.35));
+        let (on, up, mut across) = (dot(at, way), at[1].max(END_LOW), dot(at, out));
+        while across > -1.0 && solid(on, across, up) {
+            across -= 0.5;
         }
-        edge_dist += 0.5;
-    }
-    if !found_edge {
-        return;
-    }
-    let edge_p = add(wall_p, scale(side_u, edge_dist));
-
-    // Track the continuing street-front boundary along `vel_u` at 5 stations past the corner (`0.3..1.5 m`).
-    // Tracking each station relative to the previous station's boundary handles any street angle (0°, ±9.4°, up to 37°).
-    const STATIONS: [f32; 5] = [3.0, 6.0, 9.0, 12.0, 15.0];
-    let mut boundary_e = [0.0f32; 5];
-    let mut prev_e = 0.0f32;
-    for (idx, &s) in STATIONS.iter().enumerate() {
-        let base = add(edge_p, scale(vel_u, s));
-        let start_e = prev_e + 6.0;
-        if stops_at(ground, add(base, scale(side_u, start_e))) {
-            return;
+        if across < edge[0] {
+            edge = [across, on];
         }
-        let mut e = start_e;
-        let min_e = prev_e - 6.0;
-        let mut hit_e = None;
-        while e >= min_e {
-            if stops_at(ground, add(base, scale(side_u, e))) {
-                hit_e = Some(e);
+    }
+    // And at each look on.
+    let mut near = [f32::MAX; END_LOOKS];
+    for (k, near) in near.iter_mut().enumerate() {
+        let on = from + k as f32 * END_EACH;
+        let mut across = -END_ACROSS;
+        while across <= wide + 1.0 {
+            if solid(on, across, 3.0) || solid(on, across, -1.0) {
+                *near = across;
+                if on <= to + 0.5 && across < edge[0] {
+                    edge = [across, on];
+                }
                 break;
             }
-            e -= 0.5;
+            across += 1.0;
         }
-        let Some(face_e) = hit_e else { return };
-        boundary_e[idx] = face_e;
-        prev_e = face_e;
     }
-
-    // Fit exact street-front slope `m = de/ds` via 5-point least squares across `STATIONS = [3, 6, 9, 12, 15]`
-    // (mean 9, sum((s - 9)^2) = 90) so staircase voxel steps on off-grid streets (e.g. Clay St ±9.4°) do not alias.
-    let mean_e = (boundary_e[0] + boundary_e[1] + boundary_e[2] + boundary_e[3] + boundary_e[4]) * 0.2;
-    let slope = (-6.0 * boundary_e[0] - 3.0 * boundary_e[1] + 3.0 * boundary_e[3] + 6.0 * boundary_e[4]) / 90.0;
-    if !(-0.35..=0.80).contains(&slope) {
+    let [edge, end] = edge;
+    if edge < END_CLEAR || edge > wide + 1.0 {
         return;
     }
-    let e0 = mean_e - slope * 9.0;
-    for (idx, &s) in STATIONS.iter().enumerate() {
-        let pred = e0 + slope * s;
-        if (boundary_e[idx] - pred).abs() > 1.75 {
-            return;
-        }
-    }
-    let corner_ref = add(edge_p, scale(side_u, e0));
-    let front_n = unit(sub(side_u, scale(vel_u, slope)));
-    let street_fwd = unit(add(vel_u, scale(side_u, slope)));
-
-    // Verify all 5 stations are a tall, thick solid building wall (>= 2 cells solid backing, >= 1.2 m tall above mid)
-    // with an open street corridor immediately outside along `front_n`. Rejects fences, panes, posts, and roadblocks.
-    for (idx, &s) in STATIONS.iter().enumerate() {
-        let face_pt = add(add(edge_p, scale(vel_u, s)), scale(side_u, boundary_e[idx]));
-        let into_wall = sub(face_pt, scale(front_n, 2.0));
-        if !stops_at(ground, into_wall) || !stops_at(ground, [into_wall[0], probe_y + 12.0, into_wall[2]]) {
-            return;
-        }
-        if stops_at(ground, add(face_pt, scale(front_n, 1.5)))
-            || stops_at(ground, add(face_pt, scale(front_n, 3.5)))
-        {
-            return;
-        }
-    }
-
-    // Confirm glancing approach along the street frontage (not head-on or steep >= 45 deg into the street wall).
-    let approach_sin = -(vel_u[0] * front_n[0] + vel_u[2] * front_n[2]);
-    let along_cos = vel_u[0] * street_fwd[0] + vel_u[2] * street_fwd[2];
-    if approach_sin > CORNER_APPROACH_SIN_MAX || approach_sin < -0.25 || along_cos < CORNER_ALONG_COS_MIN {
+    let mut thick = |up: f32| END_ON.map(|on| END_BACK.iter().filter(|back| solid(end + on, edge + *back, up)).count());
+    if thick(3.0).iter().filter(|t| **t > 1).count() < 3 || thick(END_HIGH).iter().sum::<usize>() < 4 {
         return;
     }
-    // The car's own center must stay on the open-street side of the building frontage plane.
-    let center_clear = (pos[0] - corner_ref[0]) * front_n[0] + (pos[2] - corner_ref[2]) * front_n[2];
-    if center_clear < CORNER_CENTER_CLEAR {
+    // (A cell less than it comes in by: a wall askew over the grid does so a cell at a time.)
+    let steep = near.iter().enumerate().map(|(k, near)| (edge - near - 1.0, from + k as f32 * END_EACH - end)).filter(|(_, on)| *on > 1.0).map(|(over, on)| over / on).fold(0.0f32, f32::max);
+    if steep > END_STEEP {
         return;
     }
-
-    // Check ALL frontal contacts: if any part of the car overlaps deeper than `CORNER_OVERLAP_MAX` behind the street
-    // frontage plane, treat the impact as a square wall crash and leave all contacts untouched.
-    for &(r, ahead, n, _) in found.iter() {
-        if n[1].abs() > 0.3 {
+    let steep = steep.max((wide - edge).max(0.0) / END_RUN);
+    let face = unit(sub(scale(out, -1.0), scale(way, steep)));
+    let least = against(&face);
+    for (r, _, n, deep) in found.iter_mut() {
+        if against(n) <= least.max(END_AGAINST * 0.5) || dot(*r, out) < 0.0 {
             continue;
-        }
-        let oppose = -(vel_u[0] * n[0] + vel_u[2] * n[2]);
-        if oppose <= 0.52 {
-            continue;
-        }
-        let p = if ahead != [0.0; 3] { add(pos, ahead) } else { add(pos, r) };
-        let into_front = (corner_ref[0] - p[0]) * front_n[0] + (corner_ref[2] - p[2]) * front_n[2];
-        if into_front > CORNER_OVERLAP_MAX {
-            return;
-        }
-    }
-
-    // Add a slight bevel for shallow clips (`approach_sin < 0.22`, < 13 deg) so swept touches deflect cleanly even as
-    // the car begins turning parallel to the street frontage.
-    let bevel = (0.22 - approach_sin).max(0.0) * 0.45;
-    let deflect_n = if bevel > 0.0 { unit(sub(front_n, scale(vel_u, bevel))) } else { front_n };
-    found.retain_mut(|(r, ahead, n, deep)| {
-        if n[1].abs() > 0.3 {
-            return true;
-        }
-        let oppose = -(vel_u[0] * n[0] + vel_u[2] * n[2]);
-        if oppose <= 0.52 || dot(*n, deflect_n) >= FRONT_TRUE {
-            return true;
-        }
-        let reach = dot(*r, *r).sqrt();
-        if dot(deflect_n, *r) > reach * 0.35 {
-            return true;
-        }
-        let from = if *ahead == [0.0; 3] { add(pos, *r) } else { add(pos, *ahead) };
-        let mut out = 0.25f32;
-        loop {
-            let c = origin.cell(add(from, scale(front_n, out)));
-            if !ground.stops(c[0], c[1], c[2]) {
-                break;
-            }
-            out += 0.25;
-            if out > CORNER_OVERLAP_MAX + 2.5 {
-                return true;
-            }
         }
         if *deep >= 0.0 {
-            *deep = (out - 0.125).min(FRONT_DEEP);
+            *deep = FRONT_DEEP.min((dot(*r, out) - edge).max(0.25));
         } else {
+            // Not there yet, as in `Front::slide`.
             let goes = add(step, cross(spin, *r));
-            let (was, now) = (-dot(goes, *n), -dot(goes, deflect_n));
-            if now <= 1e-4 {
-                return false;
-            }
-            *deep *= if was > 1e-4 { (now / was).min(1.0) } else { 1.0 };
+            let (was, now) = (-dot(goes, *n), -dot(goes, face));
+            *deep *= if was > 1e-4 { (now / was).clamp(0.0, 1.0) } else { 1.0 };
         }
-        *n = deflect_n;
-        true
-    });
+        *n = face;
+    }
 }
 
 /// Whether what stands between two places on the face of a wall (`n` out of it, `deep` in its first layer) is wall too, so
@@ -862,7 +750,7 @@ pub(super) fn sweep_world_point(
             // Continuous solid non-breachable wall face sampled at ±4 cells laterally (wider than Clay St's
             // 6-cell 9.4 deg staircase tread) with open air in front, gated to nose/tail hits (`|veh_fwd[a]| >= 0.85`)
             // so broadside hits stay on balanced discrete `meet_whole`, off-grid risers/alley corners stay on
-            // `Front::slide` / `slide_alley_corner`, and shopfronts stay on `breach.rs`.
+            // `Front::slide` / `slide_past_end`, and shopfronts stay on `breach.rs`.
             let thick = nose_thick_cand && !breachable && {
                 let tan_axis = 2 - a;
                 [-4i32, 4].into_iter().all(|s| {
