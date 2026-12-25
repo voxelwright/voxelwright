@@ -364,6 +364,21 @@ export interface Marcher {
   /** A/B switch (#2646): `cs_refl_classify` writes the half-res G-buffer (default); false draws it in the `march-half-gbuf`
    *  render pass, as does `engine.off` with `csSurfaceGbuf`. Phase 6 GI always takes the render pass. */
   csSurfaceHalfGbuf: boolean
+  /** A/B switch (#2646, slice S5): `cs_refl_classify` emits 16x16 disjoint shade-class tile lists and `drawIndirect` args
+   *  (default on when compute is available); false or `engine.off` with `tileListsOff` skips tile-list emission for a paired A/B. */
+  tileLists: boolean
+  /** Whether the last drawn frame emitted 16x16 shade-class tile lists in `cs_refl_classify`. */
+  readonly tileListsRan: boolean
+  /** Packed 16x16 shade-class tile coordinate buffer (`5 * tileMaxTiles` u32s: buckets 0..4), or null until allocated. */
+  readonly tileListsBuf: GPUBuffer | null
+  /** Five-bucket `DrawIndirectParameters` argument buffer (80 bytes: `{ 6, instanceCount, 0, 0 }` x 5), or null until allocated. */
+  readonly tileArgsBuf: GPUBuffer | null
+  /** Per-bucket tile capacity (stride in u32s) of `tileListsBuf`. */
+  readonly tileMaxTiles: number
+  /** Active 16x16 tile grid `[tilesX, tilesY]` of the last frame that emitted tile lists (`[0, 0]` when none). */
+  readonly tileGrid: readonly [number, number]
+  /** Reads back the 5 disjoint shade-class bucket counts (`[fallback, sky, ground, wall, soft]`) and `vertexCount`s from `tileArgsBuf`. */
+  readShadeTileStats(): Promise<{ counts: readonly [number, number, number, number, number]; vertexCounts: readonly [number, number, number, number, number]; totalTiles: number; grid: readonly [number, number]; maxTiles: number } | null>
   /** A/B switch (#2646, slice R3a), off by default: ReSTIR's raw light is denoised by the GI's and the split reflections'
    *  denoisers, not its own, as with `engine.off('restirOwnDenoise')`. A frame that cannot fold keeps its own. */
   restirFoldDenoise: boolean
@@ -444,7 +459,8 @@ export interface Marcher {
    *  freeze a pass: it is not run and what it last wrote stays bound, so every later pass does the work it did (a
    *  still view only): `beam`, `visCoarse`, `visFlat`, `visEdges`, `vis` (all three, or the one full-size trace),
    *  `gtao` (its depth and normal pre-pass too). `csSurfaceGbuf` leaves nothing out: the half G-buffer is drawn in its
-   *  render pass instead of written by `cs_refl_classify`. Nor does `restirOwnDenoise`: ReSTIR's light goes through the
+   *  render pass instead of written by `cs_refl_classify`. `tileListsOff` skips 16x16 shade-class tile-list emission
+   *  in `cs_refl_classify` for a paired cost check (#2646, slice S5). Nor does `restirOwnDenoise`: ReSTIR's light goes through the
    *  GI's and the reflections' denoisers (`restirFoldDenoise`). `roughReflClipmap`: rough reflections shade their own
    *  hits again, where `roughReflClipmap` is on. Null: all drawn. */
   ablate: ReadonlySet<string> | null
@@ -654,6 +670,7 @@ export interface MarcherOptions {
   readonly sparseVis?: boolean
   readonly splitRefl?: boolean
   readonly csSurfaceHalfGbuf?: boolean
+  readonly tileLists?: boolean
   readonly restirFoldDenoise?: boolean
   readonly roughReflClipmap?: boolean
   readonly taaMeta?: boolean

@@ -12,6 +12,8 @@ import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from '../env-probe.ts'
 import { GI_ALBEDO_LIFT_WGSL, GI_BOUNCE_FEEDBACK, GI_SKY_GAIN, GI_SUN_GAIN, giSpecularBindings, RADIANCE_AT_WGSL } from '../gi/sample.ts'
 import { ROUGH_REFL_FROM, ROUGH_REFL_FULL, ROUGH_REFL_POOL } from '../rough-refl.ts'
+import { SHADE_CLASS_WGSL } from '../march-shade/shade-class.ts'
+import { SHADE_TILE_BUCKET_WGSL } from '../march-shade/tile-lists.ts'
 
 export interface ReflCodeDeps {
   GLOBALS: string
@@ -362,9 +364,11 @@ fn roughHitLight(ro: vec3f, rd: vec3f, hit: Hit) -> vec4f {
  * Three compute entry points sharing one module and explicit bind group layouts (zero extra VRAM when gated off on phones):
  *   1. `cs_refl_classify` (the plan's `cs_surface`, #2646): scans half-res 2x2 tiles in Bayer phase order, skips
  *      matte/sky/dry-overhang tiles, and atomically compacts reflective/mirror/rough-GGX/wet-puddle tiles into
- *      `reflListRW` + `reflArgsRW`. From the same `vis0`/`vis1` read it writes the half-res G-buffer for GI and ReSTIR.
- *      `rp.state.w` asks for either job alone. Its four storage textures are the WebGPU baseline, so the "no
- *      reflection" value of `reflRawOut` is a clear the march records before the trace, not a fifth target here.
+ *      `reflListRW` + `reflArgsRW`. From the same `vis0`/`vis1` read it writes the half-res G-buffer for GI and ReSTIR,
+ *      and reduces each 8x8 half-res workgroup (one exact 16x16 full-res tile) into 5 disjoint shade-class tile lists
+ *      (`tileListsRW` + `tileArgsRW` `DrawIndirectParameters`, slice S5). `rp.state.w` asks for the half G-buffer or
+ *      reflection job, and `rp.tileInfo.w` toggles tile-list emission (`tileListsOff` in `engine.off`). Its four
+ *      storage textures and six storage buffers stay within WebGPU's core baseline.
  *   2. `cs_refl_trace`: `dispatchWorkgroupsIndirect(reflArgsBuf, 0)` tracing only compacted reflective tiles with
  *      exact mirror or R2-rotated GGX lobe rays and shading via `litReflect` + Hillaire `skyBasePhys`.
  *   3. `cs_refl_denoise`: 3x3 `visSurfTag` plane-ID bilateral filter + virtual reflection path (`hit.t + reflT`)
@@ -420,9 +424,12 @@ struct ReflParams {
   state: vec4u,
   // xy=prevReflDims, zw=prevFullDims
   prevDims: vec4f,
+  // x=tilesX, y=tilesY, z=tileMaxTiles, w=tileFlags (SURFACE_TILE_LISTS, SURFACE_TILE_MIRRORS)
+  tileInfo: vec4u,
 }
 struct ReflArgsRW { wgX: atomic<u32>, wgY: atomic<u32>, wgZ: u32, count: atomic<u32> }
 struct ReflArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
+struct TileDrawArgsRW { vertexCount: u32, instanceCount: atomic<u32>, firstVertex: u32, firstInstance: u32 }
 const REFL_WG_X: u32 = 32768u;
 struct EnvProbeParams {
   // xyz: probe origin in march anchor-relative fine cells, w: t0 start distance
@@ -461,6 +468,8 @@ ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(18) var halfVelOut: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(19) var halfMatAlbedoOut: texture_storage_2d_array<rgba8unorm, write>;
 @group(1) @binding(20) var halfDepthOut: texture_storage_2d<r32float, write>;
+@group(1) @binding(28) var<storage, read_write> tileArgsRW: array<TileDrawArgsRW, 5>;
+@group(1) @binding(29) var<storage, read_write> tileListsRW: array<u32>;
 ${WET_LAMP_WGSL}
 ${localLightsEval({ withOcclusion: false, withWet: false })}
 
@@ -470,9 +479,14 @@ ${STYLE_C_WATER_NORMAL_WGSL}
 ${ASPHALT_WET_WGSL}
 
 override NIGHT: bool = false;
+override EMIT_TILE_LISTS: bool = true;
 
 var<workgroup> wgReflCount: atomic<u32>;
 var<workgroup> wgReflBase: u32;
+var<workgroup> wgTileMask: atomic<u32>;
+
+${SHADE_CLASS_WGSL}
+${SHADE_TILE_BUCKET_WGSL}
 
 ${treeCommonWgsl(world)}
 ${VIS_PACK_WGSL}
@@ -1010,6 +1024,9 @@ const HALF_GBUF_NEAR = 1.0;
 // rp.state.w bits: which of its two jobs cs_refl_classify does this frame.
 const SURFACE_HALF_GBUF = 1u;
 const SURFACE_REFL = 2u;
+// rp.tileInfo.w bits: 16x16 disjoint shade-class tile lists (#2646, slice S5).
+const SURFACE_TILE_LISTS = 1u;
+const SURFACE_TILE_MIRRORS = 2u;
 
 struct HalfGbufEncoded {
   geom: vec4f,
@@ -1134,34 +1151,52 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
   return res;
 }
 
-// Stage 1: Half-res 2x2 Bayer reflection classifier + workgroup atomic compaction into indirect worklist, and the
-// half-res G-buffer from subpixel 0. With SURFACE_REFL off nothing is picked, so the worklist is left alone.
+// Stage 1: Half-res 2x2 Bayer reflection classifier + workgroup atomic compaction into indirect worklist,
+// half-res G-buffer from subpixel 0, and 16x16 disjoint shade-class tile lists (#2646, slice S5).
+// Each 8x8 workgroup of half-res threads spans one exact 16x16 full-res tile (workgroup_id.xy).
+// With SURFACE_REFL off nothing is picked, so the reflection worklist is left alone.
 @compute @workgroup_size(8, 8, 1)
 fn cs_refl_classify(
   @builtin(global_invocation_id) gid: vec3u,
+  @builtin(workgroup_id) wid: vec3u,
   @builtin(local_invocation_index) lidx: u32,
 ) {
   let hpx = gid.xy;
   let inBounds = hpx.x < rp.dims.z && hpx.y < rp.dims.w;
+  let emitTiles = EMIT_TILE_LISTS && (rp.tileInfo.w & SURFACE_TILE_LISTS) != 0u;
+  let tileMirrors = (rp.tileInfo.w & SURFACE_TILE_MIRRORS) != 0u;
   if (lidx == 0u) {
     atomicStore(&wgReflCount, 0u);
+    if (emitTiles) {
+      atomicStore(&wgTileMask, 0u);
+    }
   }
   workgroupBarrier();
 
   var picked = false;
   var pickedSub = 0u;
+  var localClassMask = 0u;
   if (inBounds) {
     let bayerStart = rp.state.x & 3u;
     let maxFull = vec2u(rp.dims.x - 1u, rp.dims.y - 1u);
     var haveSub0 = false;
     var sub0V0 = vec4u(0u);
     var sub0V1 = vec4f(-1.0, 0.0, 0.0, 0.0);
+    var loadedSubs = 0u;
     if ((rp.state.w & SURFACE_REFL) != 0u) {
       for (var s = 0u; s < 4u; s++) {
         let sub = (bayerStart + s) & 3u;
-        let fpx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
+        let rawPx = hpx * 2u + bayerSubOffset(sub);
+        let fpx = min(rawPx, maxFull);
         let v0 = textureLoad(vis0Tex, vec2i(fpx), 0);
         let v1 = textureLoad(vis1Tex, vec2i(fpx), 0);
+        if (emitTiles) {
+          loadedSubs |= 1u << sub;
+          if (rawPx.x < rp.dims.x && rawPx.y < rp.dims.y) {
+            let paneMet = tileMirrors && ((v0.w >> 24u) & 1u) != 0u && v1.y >= 0.0;
+            localClassMask |= 1u << shadeClassOf(v0.w, v1.x, paneMet);
+          }
+        }
         if (sub == 0u) {
           haveSub0 = true;
           sub0V0 = v0;
@@ -1180,6 +1215,11 @@ fn cs_refl_classify(
       if (!haveSub0) {
         sub0V0 = textureLoad(vis0Tex, vec2i(fpx0), 0);
         sub0V1 = textureLoad(vis1Tex, vec2i(fpx0), 0);
+        if (emitTiles) {
+          loadedSubs |= 1u;
+          let paneMet = tileMirrors && ((sub0V0.w >> 24u) & 1u) != 0u && sub0V1.y >= 0.0;
+          localClassMask |= 1u << shadeClassOf(sub0V0.w, sub0V1.x, paneMet);
+        }
       }
       let hg = encodeHalfGbuf(fpx0, sub0V0, sub0V1);
       textureStore(halfGeomOut, vec2i(hpx), hg.geom);
@@ -1188,11 +1228,32 @@ fn cs_refl_classify(
       textureStore(halfMatAlbedoOut, vec2i(hpx), 1, hg.albedo);
       textureStore(halfDepthOut, vec2i(hpx), vec4f(hg.depth, 0.0, 0.0, 0.0));
     }
+    if (emitTiles && loadedSubs != 15u) {
+      // Early out when this 2x2 block already forces bucket 0 (any CLASS_CLEAR pixel or 2+ distinct classes).
+      if ((localClassMask & (1u << CLASS_CLEAR)) == 0u && countOneBits(localClassMask) <= 1u) {
+        for (var sub = 0u; sub < 4u; sub++) {
+          if ((loadedSubs & (1u << sub)) != 0u) { continue; }
+          let rawPx = hpx * 2u + bayerSubOffset(sub);
+          if (rawPx.x < rp.dims.x && rawPx.y < rp.dims.y) {
+            let v0 = textureLoad(vis0Tex, vec2i(rawPx), 0);
+            let hitValid = ((v0.w >> 23u) & 1u) != 0u;
+            let paneMet = tileMirrors && ((v0.w >> 24u) & 1u) != 0u;
+            localClassMask |= 1u << shadeClassOf(v0.w, select(-1.0, 1.0, hitValid), paneMet);
+            if ((localClassMask & (1u << CLASS_CLEAR)) != 0u || countOneBits(localClassMask) > 1u) {
+              break;
+            }
+          }
+        }
+      }
+    }
   }
 
   var localSlot = 0u;
   if (picked) {
     localSlot = atomicAdd(&wgReflCount, 1u);
+  }
+  if (emitTiles && localClassMask != 0u) {
+    atomicOr(&wgTileMask, localClassMask);
   }
   workgroupBarrier();
 
@@ -1210,6 +1271,18 @@ fn cs_refl_classify(
       }
     } else {
       wgReflBase = 0u;
+    }
+    if (emitTiles && wid.x < rp.tileInfo.x && wid.y < rp.tileInfo.y) {
+      let tileMask = atomicLoad(&wgTileMask);
+      if (tileMask != 0u) {
+        let bucket = shadeTileBucketOfMask(tileMask);
+        let tileSlot = atomicAdd(&tileArgsRW[bucket].instanceCount, 1u);
+        let stride = rp.tileInfo.z;
+        let outIdx = bucket * stride + tileSlot;
+        if (tileSlot < stride && outIdx < arrayLength(&tileListsRW)) {
+          tileListsRW[outIdx] = packShadeTileCoord(wid.xy);
+        }
+      }
     }
   }
   workgroupBarrier();

@@ -1,7 +1,8 @@
 // Textures, buffers, bind groups and fallbacks the march owns, grown on demand and never shrunk mid-frame (#1603).
 import type { MarchState } from './state.ts'
 import { DEPTH } from '../../probe/gpu.ts'
-import { HALF_DEPTH_FLOAT_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SHADE_EXTRA_BYTES } from './config.ts'
+import { HALF_DEPTH_FLOAT_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SHADE_EXTRA_BYTES, REFL_PARAMS_BYTES } from './config.ts'
+import { SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_RESET, SHADE_TILE_BUCKETS, shadeTileGrid } from '../march-shade/tile-lists.ts'
 import type { TargetAux } from './types.ts'
 import { GLOBALS, SUNLIT } from './wgsl-lib.ts'
 import { treeCommonWgsl, SKY_COLUMN } from '../march-trace.ts'
@@ -272,6 +273,22 @@ export function releaseRestirPacked(st: MarchState) {
   rebuildShadeBind1(st)
   const gone = [old, ...takeLampHistory(st)]
   const destroy = () => { for (const tex of gone) { try { tex.destroy() } catch { /* ignore */ } } }
+  const q = st.device.queue
+  if (typeof q?.onSubmittedWorkDone === 'function') void q.onSubmittedWorkDone().then(destroy, destroy)
+  else destroy()
+}
+
+/** Releases the screen-sized 16x16 shade-class tile list buffer when neither reflections nor half-Gbuf are active (#2646, S5). */
+export function releaseTileLists(st: MarchState) {
+  const old = st.tileListsBuf
+  st.tileListsBuf = null
+  st.tileMaxTiles = 0
+  st.tileGrid[0] = 0
+  st.tileGrid[1] = 0
+  st.lastTileListsRan = false
+  if (!old) return
+  unbindSurface(st)
+  const destroy = () => { try { old.destroy() } catch { /* ignore */ } }
   const q = st.device.queue
   if (typeof q?.onSubmittedWorkDone === 'function') void q.onSubmittedWorkDone().then(destroy, destroy)
   else destroy()
@@ -726,7 +743,7 @@ export interface ReflHalfGbufTargets {
 /** `cs_refl_classify`'s parameters and indirect arguments: all it needs when it only writes the half G-buffer. */
 function ensureSurfaceBuffers(st: MarchState) {
   if (!st.reflParamsBuf) {
-    st.reflParamsBuf = st.device.createBuffer({ label: 'march-refl-params', size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    st.reflParamsBuf = st.device.createBuffer({ label: 'march-refl-params', size: REFL_PARAMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   }
   if (!st.reflArgsResetBuf) {
     st.reflArgsResetBuf = st.device.createBuffer({ label: 'march-refl-args-reset', size: 16, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true })
@@ -737,6 +754,32 @@ function ensureSurfaceBuffers(st: MarchState) {
     st.reflArgsBuf = st.device.createBuffer({ label: 'march-refl-args', size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
     st.reflClassifyBind1 = null
     st.reflTraceBind1 = null
+  }
+  if (!st.tileArgsResetBuf) {
+    st.tileArgsResetBuf = st.device.createBuffer({ label: 'march-shade-tile-args-reset', size: SHADE_TILE_ARGS_BYTES, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true })
+    new Uint32Array(st.tileArgsResetBuf.getMappedRange()).set(SHADE_TILE_ARGS_RESET)
+    st.tileArgsResetBuf.unmap()
+  }
+  if (!st.tileArgsBuf) {
+    st.tileArgsBuf = st.device.createBuffer({ label: 'march-shade-tile-args', size: SHADE_TILE_ARGS_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
+    st.reflClassifyBind1 = null
+  }
+}
+
+/** Grow-only 16x16 shade-class tile list buffer (`5 * maxTiles * 4` bytes; ~345 KB at 3384x1289, #2646 S5). */
+export function ensureTileListBuffers(st: MarchState, w: number, h: number) {
+  ensureSurfaceBuffers(st)
+  const [tilesX, tilesY] = shadeTileGrid(w, h)
+  const needMaxTiles = tilesX * tilesY
+  if (!st.tileListsBuf || needMaxTiles > st.tileMaxTiles) {
+    st.tileMaxTiles = Math.max(st.tileMaxTiles, needMaxTiles)
+    st.tileListsBuf?.destroy()
+    st.tileListsBuf = st.device.createBuffer({
+      label: 'march-shade-tile-lists',
+      size: st.tileMaxTiles * SHADE_TILE_BUCKETS * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    })
+    st.reflClassifyBind1 = null
   }
 }
 
@@ -783,6 +826,9 @@ export function ensureSurfaceBind(st: MarchState, half: ReflHalfGbufTargets | nu
   if (!st.reflListBuf && !st.reflNoListBuf) {
     st.reflNoListBuf = st.device.createBuffer({ label: 'march-refl-no-list', size: 16, usage: GPUBufferUsage.STORAGE })
   }
+  if (!st.tileListsBuf && !st.tileNoListBuf) {
+    st.tileNoListBuf = st.device.createBuffer({ label: 'march-shade-tile-no-list', size: SHADE_TILE_BUCKETS * 4, usage: GPUBufferUsage.STORAGE })
+  }
   st.reflClassifyBind1 = st.device.createBindGroup({
     label: 'march-refl-classify-bg1',
     layout: st.reflClassifyLayout1,
@@ -797,6 +843,8 @@ export function ensureSurfaceBind(st: MarchState, half: ReflHalfGbufTargets | nu
       { binding: 18, resource: vel },
       { binding: 19, resource: mat },
       { binding: 20, resource: depth },
+      { binding: 28, resource: { buffer: st.tileArgsBuf! } },
+      { binding: 29, resource: { buffer: st.tileListsBuf ?? st.tileNoListBuf! } },
     ],
   })
 }
@@ -934,7 +982,7 @@ export function createFrameBuffers(st: MarchState): void {
   st.boundRestirView = st.zeroHalfArrayView
 
   // Grow-only Pass 1.6 compacted reflection resources (allocated lazily ONLY when splitRefl runs -> 0 bytes on phones).
-  st.reflParamsRaw = new ArrayBuffer(48)
+  st.reflParamsRaw = new ArrayBuffer(REFL_PARAMS_BYTES)
   st.reflParamsU32 = new Uint32Array(st.reflParamsRaw)
   st.reflParamsF32 = new Float32Array(st.reflParamsRaw)
   st.reflParamsBuf = null
@@ -943,6 +991,14 @@ export function createFrameBuffers(st: MarchState): void {
   st.reflArgsReadBuf = null
   st.reflListBuf = null
   st.reflNoListBuf = null
+  st.tileArgsResetBuf = null
+  st.tileArgsBuf = null
+  st.tileArgsReadBuf = null
+  st.tileListsBuf = null
+  st.tileNoListBuf = null
+  st.tileMaxTiles = 0
+  st.tileGrid = [0, 0]
+  st.lastTileListsRan = false
   st.reflListCap = 0
   st.reflAllocW = 0
   st.reflAllocH = 0
@@ -1101,6 +1157,8 @@ export function releaseScreenTargets(st: MarchState): void {
   if (st.reflMetaTex) { safe(() => st.reflMetaTex![0].destroy()); safe(() => st.reflMetaTex![1].destroy()); st.reflMetaTex = null; st.reflMetaView = null }
   for (const tex of takeLampHistory(st)) safe(() => tex.destroy())
   if (st.reflListBuf) { safe(() => st.reflListBuf!.destroy()); st.reflListBuf = null }
+  if (st.tileListsBuf) { safe(() => st.tileListsBuf!.destroy()); st.tileListsBuf = null }
+  st.tileMaxTiles = 0; st.tileGrid[0] = 0; st.tileGrid[1] = 0; st.lastTileListsRan = false
   st.reflAllocW = 0; st.reflAllocH = 0; st.reflListCap = 0; st.reflNeedsReset = true
   unbindSurface(st); st.reflTraceBind1 = null; st.reflDenoiseBind1 = null
   st.visAllocW = 0; st.visAllocH = 0
