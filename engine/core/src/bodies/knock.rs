@@ -110,7 +110,7 @@ impl Body {
 
     /// Starts a thing over about its foot, the way it hangs over already or, if it is straight, one of its own. What was
     /// cut stands on its end with nothing to push it, and would go to sleep so.
-    fn tip(&mut self, at: [i32; 3]) {
+    pub(super) fn tip(&mut self, at: [i32; 3]) {
         let foot = [(at[0] - self.born[0]) as f32 - self.com[0], -self.com[1], (at[2] - self.born[2]) as f32 - self.com[2]];
         let mut way = [-foot[0], 0.0, -foot[2]];
         if crate::math::fast_hypot(way[0], way[2]) < 0.5 {
@@ -161,7 +161,7 @@ impl Bodies {
     /// Cells are back in the world in these boxes: whether a thing that lies about stands again there is asked as the world
     /// next moves. Only where one lies: the page's own core is told of these too, and never moves.
     pub(crate) fn gave_back(&mut self, boxes: Vec<([i32; 3], [i32; 3])>) {
-        if self.list.iter().any(|b| b.felled.is_some()) {
+        if self.list.iter().any(|b| b.felled.is_some() || !b.timber.is_empty()) {
             self.given_back.extend(boxes);
         }
     }
@@ -175,6 +175,7 @@ impl Bodies {
             self.fell_cut(lo, hi);
         }
         let back = std::mem::take(&mut self.given_back);
+        self.tend_timber(&back);
         let mut lie: Vec<(u32, Felled)> = self.list.iter().filter_map(|b| b.felled.map(|f| (b.id, f))).collect();
         let Some(&(_, Felled { at, .. })) = lie.iter().max_by_key(|l| l.0) else { return };
         if !back.is_empty() || !cut.is_empty() {

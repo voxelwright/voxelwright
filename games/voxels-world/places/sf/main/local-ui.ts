@@ -38,6 +38,7 @@ import { SIDE, type World } from '../../../../../engine/page/world.ts'
 import type { Heavens, Almanac } from '../../../../../engine/page/sky-api.ts'
 import type { footing as footingFn } from '../../../../../engine/page/arrival.ts'
 import type { AvbdRubble } from '../../../../../engine/page/avbd-rubble.ts'
+import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
 import { furniture, furnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import type { Cleave } from '../../../../../engine/page/cleave.ts'
@@ -553,6 +554,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         for (const l of getLying()) l.piece.destroy()
         moving.clear()
         furniture.clear()
+        fallenTrees.clear()
         clearLying()
         clearPutting()
         asked.length = 0
@@ -642,6 +644,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     for (const l of getLying()) l.piece.destroy()
     moving.clear()
     furniture.bodiless()
+    fallenTrees.bodiless()
     clearLying()
     clearPutting()
     asked.length = 0

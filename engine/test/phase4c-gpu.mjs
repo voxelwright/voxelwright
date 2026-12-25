@@ -16,6 +16,7 @@
 //   node engine/test/phase4c-gpu.mjs
 
 import { start } from './kit.mjs'
+import { BLOOM_MATTE_KNEE, BLOOM_NIGHT_OVER } from '../probe/gpu.ts'
 
 const { url, page: open, check, failures, finish } = await start()
 
@@ -656,11 +657,11 @@ try {
       lamp.set([0, 40, 20, 1 / (120 * 120), 0, -1, 0, -2, 14, 11, 7, 1, 1 / 900, 0, 0, 0], 8 + 128)
       device.queue.writeBuffer(lampBuf, 0, lamp)
     }
-    const nightLuma = async (localLights, nightFill) => {
+    const nightLit = async (localLights, nightFill, attr = shardAttrs[4]) => {
       const enc = device.createCommandEncoder()
       particles.clear(enc)
       device.queue.submit([enc.finish()])
-      for (let i = 0; i < 6; i++) particles.shards.emitShardRaw(-10 + i * 4, 12, 10, 0, 0, 0, 8, 2, shardAttrs[4], SHARD_MESH_CONCRETE, 0, 0, 0, (i + 1) * 97)
+      for (let i = 0; i < 6; i++) particles.shards.emitShardRaw(-10 + i * 4, 12, 10, 0, 0, 0, 8, 2, attr, SHARD_MESH_CONCRETE, 0, 0, 0, (i + 1) * 97)
       const night = device.createCommandEncoder()
       particles.step(night, { dt: 0, camera: shardCam, viewport: [W, H], groundBounce: false, sun: [0, 1, 0], day: 0, nightFill, sunLighting: { ...makeSunLighting(sunShadView), sunColor: [0, 0, 0] } })
       const rp = night.beginRenderPass({ colorAttachments: [{ view: hdrTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }, { view: reactTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] })
@@ -668,12 +669,17 @@ try {
       rp.end()
       device.queue.submit([night.finish()])
       const px = await readRgba16fTex(hdrTex, W, H)
-      let sum = 0, n = 0
-      for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 0.5) { sum += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]; n++ }
-      return n ? sum / n : NaN
+      let sum = 0, n = 0, peak = 0
+      for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 0.5) { sum += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]; n++; peak = Math.max(peak, px[i], px[i + 1], px[i + 2]) }
+      return { luma: n ? sum / n : NaN, peak: n ? peak : NaN }
     }
+    const nightLuma = async (localLights, nightFill) => (await nightLit(localLights, nightFill)).luma
     const noSky = device.createBuffer({ size: 144, usage: GPUBufferUsage.STORAGE })
     const nightBare = await nightLuma(null, null), nightFilled = await nightLuma(null, [0.08, 0.118, 0.21]), nightLamp = await nightLuma(lampBuf, null)
+    // Before a lit shop on Clay St a face takes three times what makes a white one white: brick is still no lamp there.
+    const near = 1 - ((28 * 28 + 10 * 10) / (120 * 120)) ** 2, shop = 3 * (1 + (28 * 28 + 10 * 10) / 900) / (near * near)
+    device.queue.writeBuffer(lampBuf, (8 + 128 + 8) * 4, new Float32Array([shop, shop, shop]))
+    const nightBrick = (await nightLit(lampBuf, [0.08, 0.118, 0.21], packShardSurfaceAttr(0.72, 0.34, 0.23, 8, 0.88, 0, 0))).peak
     lampBuf.destroy(); noSky.destroy()
     {
       const e = device.createCommandEncoder()
@@ -834,7 +840,7 @@ try {
         restingY,
         restingSpeed,
         restingFlag,
-        onHill, onRoof, roofGone, groundGone, nightBare, nightFilled, nightLamp,
+        onHill, onRoof, roofGone, groundGone, nightBare, nightFilled, nightLamp, nightBrick,
         burstTotal,
         burstVisibleShards: burstIndirect[1],
         burstVisibleSparks: burstSparkIndirect[1],
@@ -905,6 +911,10 @@ try {
   check(
     s.nightLamp > 0.02 && s.nightLamp > s.nightBare * 4 && s.nightFilled > s.nightBare * 1.5,
     `At night the street's lamps and the night fill light them (bare=${s.nightBare.toFixed(4)}, fill=${s.nightFilled.toFixed(4)}, lamp=${s.nightLamp.toFixed(4)})`,
+  )
+  check(
+    s.nightBrick > 0.2 && s.nightBrick < BLOOM_NIGHT_OVER - BLOOM_MATTE_KNEE,
+    `A piece of brick before a lit shop is lit and does not glow (brightest ${s.nightBrick.toFixed(3)}, the night's bloom sets in at ${(BLOOM_NIGHT_OVER - BLOOM_MATTE_KNEE).toFixed(2)})`,
   )
   check(
     s.movingReactAvg > s.restReactAvg * 1.4 && s.restReactAvg > 0.02 && s.movingReactAvg <= 0.96,

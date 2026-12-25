@@ -7,6 +7,7 @@ import { cadence, type Report } from '../../../../../engine/probe/tell.ts'
 import type { Ask as AskPayload, Asker, asker as askerFn, later as laterFn } from '../../../../../engine/page/ask.ts'
 import type { AvbdRubble } from '../../../../../engine/page/avbd-rubble.ts'
 import { underfoot } from '../../../../../engine/page/bay.ts'
+import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
 import { furniture } from '../../../../../engine/page/street-furniture.ts'
 import type { Cleave } from '../../../../../engine/page/cleave.ts'
 import type { Connect } from '../../../../../engine/page/connect.ts'
@@ -284,7 +285,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
       getShadow()?.postMessage({ forget: true })
       for (const piece of moving.values()) piece.destroy()
       for (const l of getLying()) l.piece.destroy()
-      moving.clear(); furniture.clear(); clearLying(); clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+      moving.clear(); furniture.clear(); fallenTrees.clear(); clearLying(); clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
       roadTracks.clear(); carWheels.clear(); getCleave()?.clear(); getRewind()?.end(); getRewind()?.forget(); getRubble()?.clear(); smoke.clear(); debris.clear(); getGrass()?.clear(); getGroundTrails?.()?.clear(); getBrickSurface?.()?.reset(); getWindField?.()?.reset(); getClothBanners?.()?.clear(); setGrassNeedsRefresh(true); setLastBlast(null)
       setHeard(0); setWaiting(0); setBodies(0); setBurning(0); setRunning(false); setFlames(new Float32Array(0))
       for (const id of [...made.all.keys()]) made.heard({ by: '', gone: id }, false)

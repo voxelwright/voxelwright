@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
+import { FallenTrees, FELL_TREE, MAX_DOWN } from '../page/fallen-trees.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
 import { collapseMeshByMask, lobeMesh, palmMesh, VERTEX_WORDS } from '../page/street-tree-mesh.ts'
-import { StreetTrees, treeWire, TREE_BUDGETS, TREE_STRIDE, TREE_TILE, TRUNK_BOX_FLOATS, TRUNK_SHADOWS, INSTANCE_WORDS } from '../page/street-trees.ts'
+import { DOWN_SLOT, POSE_FLOATS, POSED, StreetTrees, treeWire, TREE_BUDGETS, TREE_FADE, TREE_STRIDE, TREE_TILE, TRUNK_BOX_FLOATS, TRUNK_SHADOWS, INSTANCE_WORDS } from '../page/street-trees.ts'
 
 const intact = 0xffffffff, fullId = 0xfee10bad
 const record = (id, x, z, part = 2, form = 0, index = 0) => [
@@ -509,4 +510,212 @@ test('only the cores that make the picture leave trunks out, and only when the p
   const world = readFileSync(new URL('../page/world.ts', import.meta.url), 'utf8')
   assert.match(world, /const treeMeshQuery = BAY_ON && TREE_MESH_ON \? '&treeMesh=1' : ''\n[^\n]*worker\.ts[^\n]*\$\{treeMeshQuery\}/, 'each maker hired is told')
   assert.match(world, /treeMesh: BAY_ON && TREE_MESH_ON,/, 'and the paged core')
+})
+
+// ── Trees that come down (Slice A7) ──
+/** A street of three trees, the middle one a leaning palm, whose falls go through `fallen`. */
+function felling(fallen = new FallenTrees(), tier = 'desktop') {
+  const store = new StreetTrees(tier, fallen)
+  const data = words(
+    stem(1, 260, 250), record(1, 260, 250), record(1, 280, 250, 2, 0, 1),
+    stem(2, 300, 250, { r: 1.5, high: 120, lean: 4, yaw: 0.25, form: 5 }), record(2, 300, 254, 3, 5),
+    stem(3, 340, 250), record(3, 340, 250),
+  )
+  const load = () => { for (let ask; (ask = store.nextRequest());) accept(store, ask, ask.x === 0 && ask.z === 0 ? data : words()) }
+  store.update(250, 250)
+  return { store, fallen, load }
+}
+/** The piece of a body born where its tree stood, unturned: its middle is at low + com. */
+const pieceAt = (low = [240, 110, 230], com = [20, 30, 20.5]) => ({ born: { low, com }, pos: low.map((v, a) => v + com[a]), rot: [0, 0, 0, 1] })
+const fall = (id, body, foot = [260, 100, 250], cut = 10, stump = 0) => ({ id: body, what: id | 0, at: foot, toward: [cut, stump], how: FELL_TREE | 1 })
+/** What is drawn of the trees that lie: each instance's part, mask, and its place in the world by the row it names. */
+function lyingInstances(store, eye = [250, 120, 250]) {
+  const rows = new Float32Array(MAX_DOWN * POSE_FLOATS), n = store.writePoses(rows, 0, eye, null), out = []
+  for (let slot = 0; slot < store.count; slot++) {
+    const j = slot * INSTANCE_WORDS, meta = store.uints[j + 9]
+    if (!(meta & POSED)) continue
+    const row = store.uints[j + 8]
+    assert.ok(row < n, 'it names a row there is')
+    const [px, py, pz, , qx, qy, qz, qw] = rows.subarray(row * POSE_FLOATS), [x, y, z] = store.floats.subarray(j)
+    const t = [2 * (qy * z - qz * y), 2 * (qz * x - qx * z), 2 * (qx * y - qy * x)]
+    out.push({
+      part: meta & 255, mask: store.uints[j + 7], extents: [...store.floats.slice(j + 4, j + 7)],
+      at: [eye[0] + px + x + qw * t[0] + qy * t[2] - qz * t[1], eye[1] + py + y + qw * t[1] + qz * t[0] - qx * t[2], eye[2] + pz + z + qw * t[2] + qx * t[1] - qy * t[0]],
+    })
+  }
+  return out
+}
+const standing = store => Array.from({ length: store.count }, (_, k) => k * INSTANCE_WORDS).filter(j => !(store.uints[j + 9] & POSED)).map(j => store.uints[j + 8])
+
+test('a felled tree leaves the street and lies on its body at once, with its lobes, its stem and what was torn from it', () => {
+  const { store, fallen, load } = felling()
+  load()
+  const torn = samples(lobeMesh('broadleaf', 0), 7).map(([x, y, z]) => [x + 10, y, z])
+  for (const at of torn) store.editLeaf(...at)
+  store.markUploaded(store.pack())
+  assert.deepEqual([lyingInstances(store), trunkBoxes(store, 250, 250).length], [[], 3])
+  const mask = store.uints[store.readyTiles.get('0_0').slots[1] * 12 + 7]
+  assert.equal(mask, (intact & ~(1 << 7)) >>> 0)
+
+  const piece = pieceAt()
+  assert.equal(fallen.felled(fall(1, 9), piece), true)
+  assert.deepEqual([piece.meshDrawn, piece.cellsCast], [true, true], 'before the next frame: never both, never neither')
+  assert.deepEqual(trunkBoxes(store, 250, 250).map(b => Math.round(b.foot[0])), [300, 340], 'its trunk casts no more where it stood')
+  store.markUploaded(store.pack())
+  assert.deepEqual([...new Set(standing(store))].sort(), [2, 3])
+  assert.deepEqual([...store.readyTiles.get('0_0').slots].slice(0, 3), [DOWN_SLOT, DOWN_SLOT, DOWN_SLOT])
+  // Unmoved, every part of it is where it was; the stem from where it was parted, as thick as it was there.
+  const parts = lyingInstances(store).sort((a, b) => a.part - b.part || a.at[0] - b.at[0])
+  assert.deepEqual(parts.map(p => p.part), [1, 2, 2])
+  close(parts[0].at, [260, 110, 250])
+  close(parts[0].extents, [2.5 * (1 - 0.45 / 6), 50, 0])
+  close(parts[1].at, [260, 100 + 17 / 32, 250])
+  close(parts[2].at, [280, 100 + 17 / 32, 250])
+  assert.deepEqual(parts.slice(1).map(p => p.mask), [mask, intact])
+  store.editLeaf(...torn[0], false)
+  store.pack()
+  assert.equal(lyingInstances(store).find(p => p.part === 2 && p.at[0] < 270).mask, mask, 'what becomes of the street is nothing to it')
+
+  // Over on its side, a quarter turn about +z: up is now -x. Nothing is packed for it.
+  const revision = store.pack()
+  piece.pos = [500, 105, 260]
+  piece.rot = [0, 0, Math.SQRT1_2, Math.SQRT1_2]
+  store.update(250, 250)
+  assert.equal(store.pack(), revision, 'a body that moves uploads nothing')
+  // Its foot was 40 under and nothing beside the middle: it lies 40 to the +x of it.
+  close(lyingInstances(store).find(p => p.part === 1).at, [500 + 30, 105, 260 - 0.5])
+  // The row says where it was in the frame before, from the eye there was then.
+  const rows = new Float32Array(POSE_FLOATS), eye = [250, 120, 250]
+  store.writePoses(rows, 0, eye, eye)
+  piece.pos = [501, 105, 260]
+  store.writePoses(rows, 0, [252, 120, 250], eye)
+  assert.deepEqual([...rows.slice(0, 3), ...rows.slice(8, 11)], [249, -15, 10, 250, -15, 10])
+})
+
+test('a parted palm lies with its lean, and what still stands of a stem is drawn standing', () => {
+  const { store, fallen, load } = felling()
+  load()
+  const piece = pieceAt([280, 160, 230])
+  fallen.felled(fall(2, 5, [300, 100, 250], 60, 59), piece)
+  store.pack()
+  const lies = lyingInstances(store).find(p => p.part === 1)
+  // Half way up a stem that leans by 4 along +z it is a quarter of that over, and the rest goes on to where its crown is.
+  close(lies.at, [300, 160, 251])
+  close(lies.extents, [1.5 * (1 - 0.16 / 2), 60, 3])
+  const j = store.uints.findIndex((v, i) => i % 12 === 8 && v === 2 && !(store.uints[i + 1] & POSED)) - 8
+  assert.deepEqual([...store.floats.slice(j, j + 7)].map(v => +v.toFixed(3)), [50, 100, 0, 0.25, 1.5, 60, 0])
+  // The stump is dug out: the world is asked a while after the cells changed.
+  const world = (stands) => (x, y, z) => (stands(y) && Math.abs(x - 300) < 2 && Math.abs(z - 250) < 2 ? 10 : 0)
+  fallen.step(2, world(y => y > 100 && y <= 159), () => true)
+  store.pack()
+  assert.equal(standing(store).filter(id => id === 2).length, 1)
+  fallen.changed()
+  fallen.step(2, world(() => false), () => true)
+  store.pack()
+  assert.equal(standing(store).filter(id => id === 2).length, 0)
+  assert.equal(piece.meshDrawn, true)
+})
+
+test('a tree is down as long as its cells are, with its body or without, and stands when they are back', () => {
+  const { store, fallen, load } = felling()
+  load()
+  const piece = pieceAt()
+  fallen.felled(fall(1, 9), piece)
+  store.pack()
+  const packed = store.count
+  // Its body leaves for want of room: no mesh, no stand-in of cells, and the street does not get it back.
+  fallen.gone(9)
+  store.pack()
+  assert.deepEqual([store.count, store.stats().lying, store.stats().down, piece.meshDrawn], [packed - 3, 0, 1, true])
+  store.update(250 + 20_000, 250)
+  store.update(250, 250)
+  load()
+  store.pack()
+  assert.deepEqual([...new Set(standing(store))].sort(), [2, 3], 'nor when its tile is fetched again')
+  const wood = () => 10
+  fallen.changed()
+  fallen.step(2, () => 13, () => true)
+  fallen.changed()
+  fallen.step(2, wood, () => false)
+  assert.equal(fallen.trees.size, 1, 'leaves are not its stem, and ground nobody holds says nothing')
+  fallen.step(2, wood, () => true)
+  store.pack()
+  assert.deepEqual([...new Set(standing(store))].sort(), [1, 2, 3])
+  assert.equal(trunkBoxes(store, 250, 250).length, 3)
+
+  // Cut on the ground its body is born again: cells, unless it is told as a tree again, and then the same one.
+  fallen.felled(fall(1, 9), piece)
+  const cut = pieceAt([242, 111, 230], [18, 29, 20.5])
+  fallen.reborn(9)
+  assert.deepEqual([piece.meshDrawn, store.stats().lying], [false, 0])
+  fallen.felled(fall(1, 9), cut)
+  store.pack()
+  assert.equal(cut.meshDrawn, true)
+  close(lyingInstances(store).find(p => p.part === 1).at, [260, 110, 250])
+  // The world put back: the solver has no bodies, and then another street altogether.
+  fallen.bodiless()
+  assert.deepEqual([cut.meshDrawn, store.stats().lying, store.stats().down], [false, 0, 1])
+  fallen.clear()
+  store.pack()
+  assert.deepEqual([...new Set(standing(store))].sort(), [1, 2, 3])
+})
+
+test('a fall is kept for meshes that come late, and is cells until they do or where they dissolve', () => {
+  const { store, fallen, load } = felling()
+  const piece = pieceAt()
+  fallen.felled(fall(1, 9), piece)
+  store.pack()
+  assert.ok(!piece.meshDrawn && store.count === 0, 'no tile yet')
+  load()
+  store.pack()
+  assert.equal(piece.meshDrawn, true)
+  assert.deepEqual([lyingInstances(store).length, [...new Set(standing(store))].sort()], [3, [2, 3]])
+  // The device is made again: its piece is another, and so are the meshes.
+  fallen.heard = null
+  fallen.asCells()
+  assert.equal(piece.meshDrawn, false)
+  const next = pieceAt()
+  fallen.rebind(9, next)
+  const again = felling(fallen)
+  again.load()
+  assert.deepEqual([next.meshDrawn, again.store.stats().lying], [true, 1])
+  // Past where a mesh is drawn whole there would be nothing under it.
+  next.pos = [250 + TREE_BUDGETS.desktop.reach - TREE_FADE + 1, 100, 250]
+  again.store.update(251 - 2, 250)
+  assert.equal(next.meshDrawn, false)
+  // One body of two trees is two meshes or its cells.
+  const both = pieceAt()
+  fallen.felled(fall(2, 11, [300, 100, 250]), both)
+  assert.equal(both.meshDrawn, true)
+  fallen.felled(fall(77, 11, [320, 100, 250]), both)
+  assert.equal(both.meshDrawn, false, 'one of them is in no tile here')
+  // What fell and has no body is only gone, and what is no tree is somebody else's.
+  assert.equal(fallen.felled(fall(3, 0, [340, 100, 250]), undefined), true)
+  again.store.pack()
+  assert.deepEqual(standing(again.store), [])
+  assert.equal(fallen.felled({ ...fall(3, 4), how: 1 }, piece), false)
+})
+
+test('a thousand falls leave no more behind than sixteen', () => {
+  const { store, fallen, load } = felling()
+  load()
+  const { bytes } = store.stats()
+  for (let k = 0; k < 1000; k++) {
+    const id = 1 + k % 3
+    fallen.felled(fall(id, 100 + k), pieceAt())
+    store.pack()
+    if (k % 2) fallen.gone(100 + k)
+    assert.ok(store.stats().lying <= 3 && store.count <= 7)
+  }
+  for (let k = 0; k < 3000; k++) fallen.felled(fall(1000 + k, 5000 + k), pieceAt())
+  assert.equal(fallen.trees.size, 1024)
+  assert.deepEqual([store.stats().bytes, store.stats().lying], [bytes, 0], 'the oldest are forgotten, their meshes with them')
+  // No more bodies are drawn as trees than there are rows for: the rest are cells.
+  const many = new FallenTrees(), wood = new StreetTrees('desktop', many)
+  wood.update(250, 250)
+  accept(wood, wood.nextRequest(), words(...Array.from({ length: 20 }, (_, k) => stem(k + 1, 100 + 10 * k, 250))))
+  const pieces = Array.from({ length: 20 }, () => pieceAt())
+  pieces.forEach((piece, k) => many.felled(fall(k + 1, k + 1, [100 + 10 * k, 100, 250]), piece))
+  wood.pack()
+  assert.deepEqual([pieces.filter(p => p.meshDrawn).length, lyingInstances(wood).length], [MAX_DOWN, MAX_DOWN])
 })

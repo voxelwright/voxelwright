@@ -28,6 +28,8 @@ export interface Piece {
    * the colour, glass and probe passes, still a shadow caster. Its lamp cells light nothing: the mesh's own lamps do.
    */
   meshDrawn?: boolean
+  /** With `meshDrawn`: its mesh casts no shadow of its own, and its cells go on casting theirs (a felled tree, fallen-trees.ts). */
+  cellsCast?: boolean
   /** True when this dynamic body is rendered directly by the Phase 4A/4C tile-binned GPU Dynamic SBV renderer (#1778). */
   sbvDrawn?: boolean
   /** Its lamps have no current: its lamp cells light nothing (a street lamp that was knocked down, street-furniture.ts). */

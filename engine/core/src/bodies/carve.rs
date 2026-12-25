@@ -750,6 +750,34 @@ thread_local! {
     static SCRATCH: RefCell<CarveScratch> = RefCell::new(CarveScratch::default());
 }
 
+/// A felled tree's leaves hang on it whether or not their cells touch: a palm's fronds never did. All that is left is one
+/// component as long as its wood is, and once that has parted it is a tree no more and comes apart as cells do.
+fn keep_crown_on(body: &mut Body, s: &mut CarveScratch, compact: bool) {
+    let wood = |c: &Component| -> usize {
+        let is = |i: usize| (material(body.cells[i]) == WOOD) as usize;
+        let span = c.start..c.start + c.len;
+        if compact { s.queue[span].iter().map(|q| is(q.0 as usize)).sum() } else { s.queue_wide[span].iter().map(|q| is(q.0)).sum() }
+    };
+    let (mut all, mut most) = (0, 0);
+    for w in s.comps.iter().map(wood) {
+        (all, most) = (all + w, most.max(w));
+    }
+    if most * 10 < all * 9 {
+        body.come_apart();
+        return;
+    }
+    // (The components fill the queue one after another.)
+    let mut one = s.comps[0];
+    for c in &s.comps[1..] {
+        one.len += c.len;
+        for a in 0..3 {
+            (one.lo[a], one.hi[a]) = (one.lo[a].min(c.lo[a]), one.hi[a].max(c.hi[a]));
+        }
+    }
+    s.comps.clear();
+    s.comps.push(one);
+}
+
 /// Runs fast bit-packed 6-connected component analysis on the remaining voxels,
 /// tight-crops and rebuilds `body` in place, and spawns `k - 1` disconnected islands
 /// with exact world-space continuity and linear + angular momentum conservation.
@@ -827,6 +855,10 @@ fn finalize_carve(
             run_cca_compact(s, [sx, sy, sz], stride_y, n_words, remaining);
         } else {
             run_cca_wide(s, [sx, sy, sz], stride_y, n_words, remaining);
+        }
+
+        if !body.timber.is_empty() && s.comps.len() > 1 {
+            keep_crown_on(body, s, compact);
         }
 
         let old_pos = body.pos;
@@ -976,6 +1008,7 @@ fn finalize_carve(
                     hold: Default::default(),
                     ballast: old_ballast.clone(),
                     felled: None,
+                    timber: Vec::new(),
                     sbv_region_handle: 0,
                     sbv_pool_root: 0,
                     sbv_lod: if old_is_sbv { old_sbv_lod } else { 0 },

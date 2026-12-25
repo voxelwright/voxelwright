@@ -56,6 +56,8 @@ export interface Told {
    * Street lamps, stop signs and poles that came down whole (`FELLED = 18`, #1450, the core's knock.rs), each told after
    * the body it goes as was born: what it was (bay/furniture.rs), its foot's cell, which way it faced (x, z) and what did
    * it: 1 a car, 2 a blast, 4 a cut.
+   * With 512 in `how` it is a street tree (the core's timber.rs, fallen-trees.ts): `what` is the tree's ID, `toward` how high it
+   * was parted and how much of its stem stands, in cells, and a body of 0 that it went with none.
    */
   felled: { id: number; what: number; at: [number, number, number]; toward: [number, number]; how: number }[]
 }
