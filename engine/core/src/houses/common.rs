@@ -949,12 +949,27 @@ pub fn push_brick_skin(house: &mut House, body: Kind, custom_wall_ci: bool) {
             house.skins.push(Skin { of: body, to: [d1, d2, d1], chance: [c0, c1, 0] });
             return;
         }
-        let hue_base = own - (own - 16) % 10;
-        if !custom_wall_ci {
+        let hue = (own - 16) / 10;
+        let step = (own - 16) % 10;
+        let hue_base = own - step;
+        if !custom_wall_ci && hue <= 2 && step <= 6 {
             let tone = |t: u8| kind(BRICK, (u16::from(hue_base) + u16::from(t)).min(u16::from(MAX_WALL_CI)) as u8);
             let c0 = wear_override.unwrap_or(40);
             let c1 = wear_override.map(|w| w / 8).unwrap_or(3);
             house.skins.push(Skin { of: body, to: [tone(4), tone(5), tone(4)], chance: [c0, c1, 0] });
+        } else if !custom_wall_ci {
+            // Muted or buff brick schemes (`step >= 7` or ochre/buff `hue >= 3`): keep brick variation within
+            // adjacent desaturated tones so buff masonry never speckles with saturated yellow/gold (`tone(4)`).
+            let alt1 = kind(BRICK, subtle_brick_alt(own));
+            let alt2_step = match step {
+                7 => 9,
+                8 | 9 => 7,
+                _ => (step + 1).min(9),
+            };
+            let alt2 = kind(BRICK, (u16::from(hue_base) + u16::from(alt2_step)).min(u16::from(MAX_WALL_CI)) as u8);
+            let c0 = wear_override.unwrap_or(18);
+            let c1 = wear_override.map(|w| w / 3).unwrap_or(6);
+            house.skins.push(Skin { of: body, to: [alt1, alt2, alt1], chance: [c0, c1, 0] });
         } else {
             let alt = kind(BRICK, subtle_brick_alt(own));
             let c0 = wear_override.unwrap_or(12);
@@ -988,8 +1003,10 @@ pub fn finish_house(mut b: Builder, site: &Site, plan: &Plan, right: bool, lowes
     let left_c = if plan.seam_on(LEFT) { 0 } else if plan.corner { side_clear } else { 8 };
     let right_c = if plan.seam_on(RIGHT) { 0 } else if plan.right_street { side_clear } else { 0 };
     let back_c = if plan.seam_on(BACK) { 0 } else if plan.back_street { 48 } else { 0 };
+    // `site` was mirrored when `right == true`; restore unmirrored lot coordinates for `House::apron_ground/streets`.
+    let orig = if right { site.mirrored() } else { site.clone() };
     b.done(
-        site,
+        &orig,
         if right { [right_c, front_c, left_c, back_c] } else { [left_c, front_c, right_c, back_c] },
     )
 }

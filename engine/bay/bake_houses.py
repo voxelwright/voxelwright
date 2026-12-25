@@ -1116,26 +1116,42 @@ def sample_lot_ground(
     def at(a, o):
         return (cx + a * c + o * bx, cz + a * s + o * bz)
 
-    out_f = float(out_cells) if "front" in street_set else 0.0
-    out_l = float(out_cells) if "left" in street_set else 0.0
-    out_r = float(out_cells) if "right" in street_set else 0.0
-    out_b = float(out_cells) if "back" in street_set else 0.0
+    def side_point(side, u, out_dist):
+        if side == "front":
+            return at(w * u, -out_dist)
+        if side == "left":
+            return at(-out_dist, d * u)
+        if side == "right":
+            return at(w + out_dist, d * u)
+        return at(w * u, d + out_dist)
 
-    side_samplers = {
-        "front": lambda u: at(w * u, -out_f),
-        "left": lambda u: at(-out_l, d * u),
-        "right": lambda u: at(w + out_r, d * u),
-        "back": lambda u: at(w * u, d + out_b),
-    }
+    out_for = {side: (float(out_cells) if side in street_set else 0.0) for side in SIDES}
+    # When a recessed hillside building sits behind a raw DEM retaining ledge (`> 0.5 m` drop onto a flat/gentle
+    # sidewalk `1.5..1.9 m` out), anchor that street knot to the real sidewalk elevation so ground floors and
+    # garages align smoothly with the street instead of bouncing on embankment cliffs.
+    sidewalk_mid = max(float(out_cells) + 10.0, 15.0)
+    sidewalk_far = max(float(out_cells) + 14.0, 19.0)
 
     raw_sides = {}
     all_valid = []
     for side in SIDES:
-        fn = side_samplers[side]
+        out_d = out_for[side]
+        is_street = side in street_set and out_d > 0.0
         vals = []
         for k in range(KNOTS):
-            px, pz = fn(k / (KNOTS - 1))
+            u = k / (KNOTS - 1)
+            px, pz = side_point(side, u, out_d)
             g = sample_ground_cells(ground_grids, px, pz)
+            if is_street and g is not None:
+                sx1, sz1 = side_point(side, u, sidewalk_mid)
+                sx2, sz2 = side_point(side, u, sidewalk_far)
+                g_mid = sample_ground_cells(ground_grids, sx1, sz1)
+                g_far = sample_ground_cells(ground_grids, sx2, sz2)
+                if g_mid is not None and g_far is not None:
+                    # Only snap when the sidewalk outside is level/gentle (`|g_mid - g_far| <= 2.5` cells over 0.4 m)
+                    # while `o = -5` sits up on a sharp retaining ledge (`g - g_far > 5.0` cells = > 0.5 m drop).
+                    if abs(g_mid - g_far) <= 2.5 and (g - g_far) > 5.0:
+                        g = min(g_mid, g_far)
             vals.append(g)
             if g is not None:
                 all_valid.append(g)
@@ -1451,20 +1467,28 @@ def classify_house_trade(ground_style, place_categories, registered_naics, use, 
     cafe = is_cafe_storefront(place_categories, registered_naics)
     if ground_style == "shop":
         return "cafe" if cafe else "grocery"
-    if ground_style == "lobby_portal" or (ground_style == "plain" and use in ("apartments", "hotel", "office", "civic")):
+    if ground_style == "lobby_portal":
+        return "lobby"
+    if ground_style == "plain":
+        if use == "industry":
+            return "garages"
+        if use in ("house", "flats", "assumed_flats") and int(total_floors) < 4:
+            return "stoop"
+        if use in ("shops", "mixed") and tile_shop is True:
+            return "cafe" if cafe else "grocery"
         return "lobby"
     if ground_style in ("garage", "garage_stoop"):
         return "garages"
     if ground_style == "stoop":
         return "stoop"
-    # Fallback for `"inherit"` or `"plain"` residential / mixed uses.
+    # Fallback for `"inherit"` residential / mixed uses.
     if int(total_floors) >= 4:
         return "lobby"
     if use in ("shops", "mixed") and tile_shop is not False:
         return "cafe" if cafe else "grocery"
     if use in ("house", "flats", "assumed_flats"):
         return "stoop"
-    return "grocery"
+    return "lobby" if tile_shop is False else "grocery"
 
 
 def pack_detail_flags(bay_form, roof_edge, window_style, sockets):
@@ -1494,11 +1518,14 @@ def _enrich_building(building, outline_row):
                 facts["storeys_measured"] = storeys_m
                 facts["eave_source"] = src
         # Neighbor lidar-bleed guard: when a low building's perimeter EAVE vertex samples a taller adjacent
-        # neighbor (`eave_m > interior roof p90 + 1.5 m`), trust the interior median roof grid (`p50`) instead.
+        # neighbor (`eave_m > interior roof p90 + 1.5 m`, or a flat interior roof `p50 - p20 <= 0.6 m` whose
+        # perimeter eave jumps `> 1.8 m` above `p50`), trust the interior median roof grid (`p50`) instead.
         roof_stats = outline_row.get("roof_stats")
         if roof_stats is not None and facts.get("eave_m") is not None:
             p20, p50, p90 = (float(roof_stats[0]), float(roof_stats[1]), float(roof_stats[2]))
-            if p50 >= 2.4 and float(facts["eave_m"]) > p90 + 1.5:
+            eave_val = float(facts["eave_m"])
+            flat_interior_bleed = (p50 - p20) <= 0.6 and eave_val > p50 + 1.8
+            if p50 >= 2.4 and (eave_val > p90 + 1.5 or flat_interior_bleed):
                 facts["eave_m"] = round(p50, 2)
                 facts["storeys_measured"] = max(1, js_round(p50 / 3.3))
                 facts["eave_clamped_from_roof"] = True

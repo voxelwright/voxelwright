@@ -832,6 +832,12 @@ impl Site {
         (f32::from(a) + f32::from(b - a) * (f - i as f32)) * 0.4
     }
 
+    /// Raw 9-knot ground profile (cm over `foot`) along all four sides.
+    #[inline]
+    pub(crate) const fn ground_knots(&self) -> [[i16; KNOTS]; 4] {
+        self.ground
+    }
+
     /// The highest and the lowest ground along part of a side.
     pub fn ground_between(&self, side: usize, from: f32, to: f32) -> [f32; 2] {
         (0..=8).map(|i| self.ground(side, from + (to - from) * i as f32 / 8.0)).fold([f32::INFINITY, f32::NEG_INFINITY], |[l, h], v| [l.min(v), h.max(v)])

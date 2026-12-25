@@ -923,6 +923,11 @@ impl LandmarkPack {
     }
 
     #[inline]
+    pub fn apron_cap_at(&self, u: f32, w: f32) -> Option<f32> {
+        self.house.as_ref().and_then(|house| house.apron_cap(u, w))
+    }
+
+    #[inline]
     pub fn mask_at(&self, u: f32, w: f32) -> u8 {
         if self.house.as_ref().is_some_and(|h| h.in_lot(u, w)) {
             return MASK_ERASE_TREE_STEM | MASK_ERASE_TREE_RETURN;
@@ -1833,6 +1838,13 @@ pub fn surface_at_world(id: u32, u: f32, w: f32, ground_m: f32) -> Option<Kind> 
 
 pub fn tread_at(id: u32, u: f32, w: f32) -> Option<f32> {
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.tread_at(u, w)))
+}
+
+pub fn apron_cap_at(id: u32, u: f32, w: f32) -> Option<f32> {
+    if id < HOUSES {
+        return None;
+    }
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.apron_cap_at(u, w)))
 }
 
 pub fn erases_tree(id: u32, u: f32, w: f32) -> bool {

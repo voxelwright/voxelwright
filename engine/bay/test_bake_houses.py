@@ -1066,6 +1066,47 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             )
             self.assertEqual(raw, node_out, "Python and Node HSX2 Step 3 binary encoding must match byte-for-byte")
 
+    def test_blind_fixes_flat_roof_bleed_clinic_lobby_relief_and_setback_cliff(self):
+        # 1. Flat interior roof (`p20=6.6, p50=6.7, p90=8.5`) on a 1-storey `mixed` retail strip whose perimeter
+        #    EAVE bled to `8.9 m` from a taller neighbor clamps to `6.7 m` and stays truthful 1 storey.
+        v_strip = make_rect_verts(518400, 668800, 140, 140, street_sides=("front",), eave_abs=589)
+        o_strip = make_outline_row(v_strip, base=500, wall=bt.PLASTER | (47 << 8))
+        o_strip["roof_stats"] = (6.6, 6.7, 8.5)
+        b_strip = make_building_from_outline(
+            40, o_strip, hood="Pacific Heights", year_built=1906, era="to-1906",
+            use="mixed", units=4, storeys_assessor=1, storeys_measured=3, eave_m=8.9, width_m=14.0,
+        )
+        enr_strip = bh._enrich_building(b_strip, o_strip)
+        self.assertTrue(enr_strip["facts"].get("eave_clamped_from_roof"))
+        self.assertAlmostEqual(enr_strip["facts"]["eave_m"], 6.7, places=1)
+        self.assertEqual(hp.estimate_floors(enr_strip), 1)
+
+        # 2. Institutional/clinic parcel (`use="unknown"`, `ground="plain"`, `tile_shop=False`, `storeys_assessor=2`,
+        #    `eave_m=10.1`, steep `site_relief_m=3.7`) stays 2 storeys and maps to `"lobby"` (never fake `"grocery"`).
+        b_clinic = make_building_from_outline(
+            41, o_strip, hood="Pacific Heights", year_built=1958, era="1946-1979",
+            use="unknown", units=0, storeys_assessor=2, storeys_measured=3, eave_m=10.1, width_m=15.0,
+        )
+        b_clinic["facts"]["site_relief_m"] = 3.7
+        b_clinic["facts"]["registered_naics"] = ["621491"]
+        self.assertEqual(hp.estimate_floors(b_clinic), 2)
+        self.assertEqual(bh.classify_house_trade("plain", [], ["621491"], "unknown", 2, tile_shop=False), "lobby")
+        self.assertEqual(bh.classify_house_trade("plain", [], [], "industry", 1, tile_shop=False), "garages")
+
+        # 3. Recessed hillside setback cliff: when raw DEM at `o = -5` jumps `+1.4 m` above the real sidewalk at
+        #    `o = -15`, `sample_lot_ground` snaps front street knots smoothly to sidewalk elevation.
+        def cliff_ground(x, z):
+            # Building front lies at z = 668800, back goes +z; street sidewalk lies at z <= 668790 (10 cells out).
+            slope = 810.0 - 0.05 * (x - 518400.0)
+            return slope + 14.0 if z > 668792.0 else slope
+
+        foot, g = bh.sample_lot_ground(
+            (518400.0, 668800.0), (1.0, 0.0), (0.0, 1.0), 120.0, 95.0, cliff_ground, streets=("front",),
+        )
+        # Front knots should smoothly follow the sidewalk slope (~60 -> 0 cm), not jump +140 cm onto the cliff!
+        self.assertLessEqual(max(g["front"]) - min(g["front"]), 70)
+        self.assertLessEqual(foot, 805)
+
 
 if __name__ == "__main__":
     unittest.main()

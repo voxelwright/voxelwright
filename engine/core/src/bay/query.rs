@@ -1855,7 +1855,10 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     };
     let p = &packs[pi];
     let tread = tread_ground(&heroes[..hero_n as usize]);
-    let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
+    let ground_height = tread.unwrap_or_else(|| {
+        let base = p.ground_height(x, z);
+        apron_cap_ground(&heroes[..hero_n as usize]).map_or(base, |cap| base.min(cap))
+    });
     let g = p.ground_cells(x, z, ground_height);
     // A grounded ramp-in tail lies on the road it lands on (#2265): the ground's top as `road_top4` reads it.
     let here4 = ((ground_height + 1.0) * 4.0).round() as i32;
@@ -2944,6 +2947,18 @@ pub(super) fn tread_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
     })
 }
 
+/// Upper elevation cap (cells) for raw terrain inside a whole building's recessed street apron strip, shaving
+/// DEM hillside mounds down to the building's street grade while leaving lower sidewalks untouched.
+pub(super) fn apron_cap_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
+    places
+        .iter()
+        .flatten()
+        .filter_map(|(h, u, w)| {
+            landmarks::apron_cap_at(h.sort, *u, *w).map(|height| h.at[1] as f32 + height * 10.0 - 0.5)
+        })
+        .reduce(f32::min)
+}
+
 pub(super) fn column<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32) -> Column<'a> {
     column_for_min_y(packs, x, z, size, None).0
 }
@@ -2957,7 +2972,10 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         return (Column { g: BED, road_top4: None, ground: kind(SAND, OWN), kerb: 0, fixtures: Vec::new(), what: What::Open, heroes, hero_n, bridges }, false);
     };
     let tread = tread_ground(&heroes[..hero_n as usize]);
-    let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
+    let ground_height = tread.unwrap_or_else(|| {
+        let base = p.ground_height(x, z);
+        apron_cap_ground(&heroes[..hero_n as usize]).map_or(base, |cap| base.min(cap))
+    });
     let g = p.ground_cells(x, z, ground_height);
     // A grounded ramp-in tail lies on the road it lands on (#2265): the ground's top as `road_top4` reads it.
     let here4 = ((ground_height + 1.0) * 4.0).round() as i32;
@@ -3446,7 +3464,14 @@ pub(super) fn tree_cell(tree: &TreeWhat, c: &Column, x: i32, z: i32, mid: i32, s
 pub fn ground(x: i32, z: i32) -> i32 {
     STATE.with(|st| state_with_ref(&st.packs, |packs| packs.iter().find(|p| p.holds(x, z)).map_or(BED, |p| {
         let (places, n) = heroes_at(x, z, 1);
-        tread_ground(&places[..n as usize]).map_or_else(|| p.ground(x, z), |height| height.round() as i32)
+        tread_ground(&places[..n as usize]).map_or_else(
+            || {
+                let base = p.ground_height(x, z);
+                let capped = apron_cap_ground(&places[..n as usize]).map_or(base, |cap| base.min(cap));
+                p.ground_cells(x, z, capped)
+            },
+            |height| height.round() as i32,
+        )
     })))
 }
 
@@ -3476,7 +3501,10 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
         return (BED + 1, false);
     };
     let tread = tread_ground(&heroes[..hero_n as usize]);
-    let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
+    let ground_height = tread.unwrap_or_else(|| {
+        let base = p.ground_height(x, z);
+        apron_cap_ground(&heroes[..hero_n as usize]).map_or(base, |cap| base.min(cap))
+    });
     let g = p.ground_cells(x, z, ground_height);
     let mut skybridge_bi: Option<usize> = None;
     if let Some((bi, probe)) = p.building_inside(x, z) {
@@ -3966,6 +3994,8 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                         if hero_n > 0 {
                             if let Some(tg) = tread_ground(&heroes[..hero_n as usize]) {
                                 col.ground_top = (tg + 0.5).floor() as i32 + 1;
+                            } else if let Some(cap) = apron_cap_ground(&heroes[..hero_n as usize]) {
+                                col.ground_top = col.ground_top.min((cap + 0.5).floor() as i32 + 1);
                             }
                             for (h, _, _) in heroes.iter().take(hero_n as usize).flatten() {
                                 if let Some(Some(r)) = hero_reaches.iter().find(|(s, _)| *s == h.sort).map(|(_, r)| r) {

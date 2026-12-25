@@ -99,7 +99,7 @@ def estimate_floors(building):
         return floors
 
     relief = float(facts["site_relief_m"] if facts.get("site_relief_m") is not None else (facts.get("front_rise_m") or 0.0))
-    eff_eave = eave - min(max(relief, 0.0), 3.0) * 0.5
+    eff_eave = eave - min(max(relief, 0.0), 4.5) * 0.5
     eave_source = facts.get("eave_source") or "street"
     prior_rules = predict_prior(building)["rules"]
     is_shop = f["shopfront"] != "none" or prior_rules["ground"] == "shop"
@@ -116,9 +116,9 @@ def estimate_floors(building):
     # Discount gable attic pitch (1.8 m) when assessor does not already confirm >= 3 storeys.
     usable = (eff_eave - 1.8) if (is_gable and (not assessor or assessor < 3)) else eff_eave
 
-    # High-bay 1-storey commercial/industrial buildings (6.0..7.2 m roof/parapet) exceed the generic 6.0 m
+    # High-bay 1-storey commercial/industrial/mixed retail strips (6.0..7.2 m roof/parapet) exceed the generic 6.0 m
     # single-storey check_height cap in features(), so restore the trusted single-parcel assessor count (#2580).
-    if assessor == 1 and f["use"] in ("shops", "industry") and usable < 7.2:
+    if assessor == 1 and f["use"] in ("shops", "industry", "mixed") and usable < 7.2:
         floors = 1
 
     if assessor and measured > assessor:
@@ -131,7 +131,7 @@ def estimate_floors(building):
     if floors and measured > floors:
         est = 1 + round((usable - ground_h) / 3.2)
         min_upper_2f = 5.8 if is_shop else 5.6
-        min_1f_promote = 7.2 if (assessor == 1 and f["use"] in ("shops", "industry")) else (ground_h + 2.7)
+        min_1f_promote = 7.2 if (assessor == 1 and f["use"] in ("shops", "industry", "mixed")) else (ground_h + 2.7)
         if floors == 1 and usable >= min_1f_promote and measured >= 2:
             floors = max(2, min(measured, est))
         elif floors == 2 and (usable - ground_h) >= min_upper_2f:

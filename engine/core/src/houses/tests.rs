@@ -1956,3 +1956,74 @@ fn step3_side_ground_balconies_richer_roofs_entries_and_tripartite() {
     let h_tri = make(&s_tri);
     assert_ne!(deep_house_fingerprint(&h_std_win), deep_house_fingerprint(&h_tri), "WindowExtra::Tripartite must alter upper windows");
 }
+
+#[test]
+fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
+    use crate::kinds::{BRICK, colour, material};
+    let material_colour = |k: Kind| ((k >> 4) & 0xFF) as u8;
+
+    // 1. Shallow corner wing (`w = 20.4 m`, `d = 9.5 m`, `streets = FRONT | RIGHT`): previously routed into
+    // `corner_flat` which assumed `d >= 16 m` and emitted partitions/lamps up to 5 m past the rear wall.
+    let shallow_corner = data_site(HouseStyle::ModernFlat, [2040, 950], 2, 0b0101, HouseTrade::Garages, 0, 36, 48, 0, 1234, level_ground(40));
+    let h_sc = make(&shallow_corner);
+    let max_o_q = i32::from(shallow_corner.depth) + 8;
+    assert!(
+        h_sc.hi[2] <= max_o_q,
+        "shallow corner house geometry overflowed rear wall: hi.o={} > max {} (lot.d={})",
+        h_sc.hi[2],
+        max_o_q,
+        shallow_corner.depth
+    );
+    for lamp in &h_sc.lamps {
+        assert!(
+            lamp.at[2] <= f32::from(shallow_corner.depth) + 4.0,
+            "shallow corner house lamp floated outside rear wall: o={} > lot.d={}",
+            lamp.at[2],
+            shallow_corner.depth
+        );
+    }
+    let cells = Cells::of(&h_sc, &shallow_corner);
+    let walked = cells.walked(cell([10.2, 0.4, -1.2]));
+    let max_wy = walked.iter().map(|p| p[1]).max().unwrap_or(0);
+    let dark = dark_rooms(&h_sc, &walked);
+    assert!(dark.is_empty(), "shallow corner house (max_wy={max_wy}, walked={}) has unreachable lit rooms: {dark:?}", walked.len());
+
+    // 2. Buff brick fallback scheme (`BrickCommercial`, scheme #3 `brick(3, 7)`, `wall_ci == 0`) must never
+    // speckle with bright saturated yellow/gold (`colour(3, 4)` or `colour(3, 5)`).
+    let buff_site = data_site(HouseStyle::BrickCommercial, [1200, 1400], 2, 0b0001, HouseTrade::Grocery, 3, 0, 56, 0, 99, level_ground(0));
+    let h_buff = make(&buff_site);
+    assert!(!h_buff.skins.is_empty(), "buff BrickCommercial must still apply subtle brick tonal wear");
+    let bright_gold = colour(3, 4);
+    let bright_amber = colour(3, 5);
+    for sk in &h_buff.skins {
+        assert_eq!(material(sk.of), BRICK);
+        for &to in &sk.to {
+            let ci = material_colour(to);
+            assert!(
+                ci != bright_gold && ci != bright_amber,
+                "buff brick skin must not jump to bright yellow/gold (got ci={ci}, own={})",
+                material_colour(sk.of)
+            );
+        }
+    }
+
+    // 3. Recessed hillside apron cap: caps protruding raw DEM terrain strictly inside street aprons (`o < 0`),
+    // stays None inside the lot (`o >= 0`), outside `clears`, and along wing seams / non-street walls.
+    let mut apron_site = data_site(HouseStyle::ModernFlat, [1200, 950], 2, 0b0011, HouseTrade::Garages, 0, 36, 48, 0, 7, [
+        [0, 10, 20, 30, 40, 50, 60, 70, 80],
+        [0; KNOTS],
+        [80; KNOTS],
+        [0; KNOTS],
+    ]);
+    apron_site.extras.wing_seams = 0b0010; // LEFT is a sibling wing seam, only FRONT is an open street apron.
+    let h_apron = make(&apron_site);
+    let mid_front = h_apron.apron_cap(h_apron.origin[0] + 6.0, h_apron.origin[1] - 0.8);
+    assert!(
+        mid_front.is_some_and(|v| (v - 0.40).abs() < 1e-3),
+        "expected mid-front apron cap ~0.40 m, got {mid_front:?}"
+    );
+    assert!(h_apron.apron_cap(h_apron.origin[0] + 6.0, h_apron.origin[1] + 0.5).is_none(), "must not cap inside lot");
+    assert!(h_apron.apron_cap(h_apron.origin[0] + 6.0, h_apron.origin[1] - 4.0).is_none(), "must not cap outside front_clear");
+    assert!(h_apron.apron_cap(h_apron.origin[0] - 0.5, h_apron.origin[1] + 4.0).is_none(), "must not cap across wing seam");
+    assert!(h_apron.apron_cap(h_apron.origin[0] + 12.5, h_apron.origin[1] + 4.0).is_none(), "must not cap non-street wall");
+}
