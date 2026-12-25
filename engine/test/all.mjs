@@ -531,6 +531,8 @@ let checks = [
   ['sculpted-car-integration', 'node', ['test/sculpted-car-integration.mjs'], false, here],
   ['sculpted-car-integration-gpu', 'node', ['test/sculpted-car-integration.mjs', '--gpu'], true, here],
   ['vehicle-pbr-interior', 'node', ['test/vehicle-pbr-interior.mjs'], false, here, { noCore: true }],
+  ['vehicle-sky-cover-grime', 'node', ['test/vehicle-sky-cover-grime.mjs'], false, here, { noCore: true }],
+  ['vehicle-sky-cover-grime-gpu', 'node', ['test/vehicle-sky-cover-grime.mjs', '--gpu'], true, here, { noCore: true }],
   ['patrol-car', 'node', ['../kits/test/patrol-car.mjs'], false, here, { noCore: true }],
   ['husk-residency', 'node', ['test/husk-residency.mjs'], false],
   ['phone-memory-bloat', 'node', ['test/phone-memory-bloat.mjs'], false],

@@ -1,5 +1,6 @@
 import { DEPTH } from '../../probe/gpu.ts'
 import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from '../march.ts'
+import { REACTIVE_FORMAT } from '../taa.ts'
 import { createRenderPipelineAsync, takesUpgrades } from '../pipeline-registry.ts'
 import type { createHuskGpu } from '../husk-view.ts'
 import { SCULPTED_VERTEX_STRIDE } from '../sculpted-car-decode.ts'
@@ -12,21 +13,25 @@ export type SculptedPipeKey =
   | 'solid1'
   | 'glass0'
   | 'glass1'
+  | 'glass1React'
   | 'aux'
   | 'solidDamaged0'
   | 'solidDamaged1'
   | 'glassDamaged0'
   | 'glassDamaged1'
+  | 'glassDamaged1React'
   | 'auxDamaged'
   | 'solidDither0'
   | 'solidDither1'
   | 'glassDither0'
   | 'glassDither1'
+  | 'glassDither1React'
   | 'auxDither'
   | 'solidDamagedDither0'
   | 'solidDamagedDither1'
   | 'glassDamagedDither0'
   | 'glassDamagedDither1'
+  | 'glassDamagedDither1React'
   | 'auxDamagedDither'
   | 'shadow'
   | 'shadowDamaged'
@@ -87,11 +92,11 @@ export function createCarPipelines(
   async function warm(format: GPUTextureFormat, warmShadows = true, warmDither = false): Promise<void> {
     if (state.unloaded) return
     const wantDither = warmDither || hasVlodModels
-    const intactReady = warmedFormat === format && Boolean(pipes.solid0 && pipes.solid1 && pipes.glass0 && pipes.glass1 && pipes.aux)
+    const intactReady = warmedFormat === format && Boolean(pipes.solid0 && pipes.solid1 && pipes.glass0 && pipes.glass1 && pipes.glass1React && pipes.aux)
     const damagedReady =
       restFor === format ||
       (warmedFormat === format &&
-        Boolean(pipes.solidDamaged0 && pipes.solidDamaged1 && pipes.glassDamaged0 && pipes.glassDamaged1 && pipes.auxDamaged))
+        Boolean(pipes.solidDamaged0 && pipes.solidDamaged1 && pipes.glassDamaged0 && pipes.glassDamaged1 && pipes.glassDamaged1React && pipes.auxDamaged))
     const shadowReady = !warmShadows || Boolean(pipes.shadow && pipes.shadowDamaged)
     const ditherReady =
       !wantDither ||
@@ -101,11 +106,13 @@ export function createCarPipelines(
           pipes.solidDither1 &&
           pipes.glassDither0 &&
           pipes.glassDither1 &&
+          pipes.glassDither1React &&
           pipes.auxDither &&
           pipes.solidDamagedDither0 &&
           pipes.solidDamagedDither1 &&
           pipes.glassDamagedDither0 &&
           pipes.glassDamagedDither1 &&
+          pipes.glassDamagedDither1React &&
           pipes.auxDamagedDither,
       ))
     if (intactReady && damagedReady && shadowReady && ditherReady) return
@@ -134,13 +141,25 @@ export function createCarPipelines(
         })
       }
 
-      const makeColor = (glass: boolean, vel: boolean, dither: boolean, damaged: boolean, aux = false) => {
+      const glassVelBlend: GPUBlendState = {
+        color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+        alpha: { srcFactor: 'one', dstFactor: 'zero' },
+      }
+      const glassReactiveTarget: GPUColorTargetState = {
+        format: REACTIVE_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'max' },
+          alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'max' },
+        },
+      }
+      const makeColor = (glass: boolean, vel: boolean, dither: boolean, damaged: boolean, aux = false, react = false) => {
         const blend: GPUBlendState = {
           color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
           alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
         }
         const targets: GPUColorTargetState[] = [{ format: aux ? VIS_NORMAL_FORMAT : format, ...(glass ? { blend } : {}) }]
-        if (vel) targets.push({ format: VELOCITY_FORMAT, ...(glass ? { writeMask: 0 } : {}) })
+        if (vel) targets.push({ format: VELOCITY_FORMAT, ...(glass ? { blend: glassVelBlend } : {}) })
+        if (react && glass && vel) targets.push(glassReactiveTarget)
         const suffix = dither ? '_dither' : ''
         // Settled Early-Z entry points (`fs_sculpted*`) contain zero `discard` statements;
         // optional cross-fade entry points (`fs_sculpted*_dither`) apply complementary IGN dither.
@@ -148,14 +167,18 @@ export function createCarPipelines(
           (aux
             ? 'fs_sculpted_aux'
             : glass
-              ? (vel ? 'fs_sculpted_glass_vel' : 'fs_sculpted_glass')
+              ? (vel ? (react ? 'fs_sculpted_glass_vel_react' : 'fs_sculpted_glass_vel') : 'fs_sculpted_glass')
               : (vel ? 'fs_sculpted_vel' : 'fs_sculpted')) + suffix
         const key: SculptedPipeKey = aux
           ? (damaged ? (dither ? 'auxDamagedDither' : 'auxDamaged') : (dither ? 'auxDither' : 'aux'))
           : glass
             ? (damaged
-              ? (dither ? (vel ? 'glassDamagedDither1' : 'glassDamagedDither0') : (vel ? 'glassDamaged1' : 'glassDamaged0'))
-              : (dither ? (vel ? 'glassDither1' : 'glassDither0') : (vel ? 'glass1' : 'glass0')))
+              ? (dither
+                ? (vel ? (react ? 'glassDamagedDither1React' : 'glassDamagedDither1') : 'glassDamagedDither0')
+                : (vel ? (react ? 'glassDamaged1React' : 'glassDamaged1') : 'glassDamaged0'))
+              : (dither
+                ? (vel ? (react ? 'glassDither1React' : 'glassDither1') : 'glassDither0')
+                : (vel ? (react ? 'glass1React' : 'glass1') : 'glass0')))
             : (damaged
               ? (dither ? (vel ? 'solidDamagedDither1' : 'solidDamagedDither0') : (vel ? 'solidDamaged1' : 'solidDamaged0'))
               : (dither ? (vel ? 'solidDither1' : 'solidDither0') : (vel ? 'solid1' : 'solid0')))
@@ -172,12 +195,13 @@ export function createCarPipelines(
           },
         }, later && (damaged || dither))
       }
-      // Both velocity modes of a set of entry points: solid, glass, and the auxiliary pass.
+      // Both velocity modes of a set of entry points: solid, glass (with & without reactive target), and the auxiliary pass.
       const makeSet = (dither: boolean, damaged: boolean) => [
         makeColor(false, false, dither, damaged),
         makeColor(false, true, dither, damaged),
         makeColor(true, false, dither, damaged),
         makeColor(true, true, dither, damaged),
+        makeColor(true, true, dither, damaged, false, true),
         makeColor(false, false, dither, damaged, true),
       ]
 

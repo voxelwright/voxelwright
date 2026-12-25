@@ -265,6 +265,7 @@ export function street(o: StreetOptions): Street {
     get placeConfig() { return placeConfig },
     meshFrame: models.meshFrame,
     meshWheels: models.meshWheels,
+    meshShades: models.meshShades,
     huskCars: models.huskCars,
     huskNeeds: models.huskNeeds,
     nearCars: models.nearCars,

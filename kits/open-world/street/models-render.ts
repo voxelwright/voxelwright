@@ -14,6 +14,7 @@ import type { HuskPaintOverride } from '../../../engine/page/husk-materials.ts'
 import type { Piece } from '../../../engine/page/pieces.ts'
 import { STREET_WHEEL_ID } from '../../../engine/page/vehicle-surface.ts'
 import type { WheelVehicle } from '../../../engine/page/wheels.ts'
+import { computeShadeWheels, shadeSlopeFromQuat, type Shade, type ShadeWheel } from '../../../engine/page/under.ts'
 import type { NearCarFact } from '../../../engine/page/street-api.ts'
 import { ownsDetailedExterior } from './car-detail.ts'
 import { rollsOnCarWheels, type WheelProfile } from '../../../engine/page/wheel-carve.ts'
@@ -954,6 +955,48 @@ export function createModelsRender(
   }
 
   const meshWheelList: WheelVehicle[] = []
+  const meshShadeList: Shade[] = []
+  const streetShadeWheelsCache = new WeakMap<Model, readonly ShadeWheel[]>()
+  const streetShadeWheelsOf = (m: Model): readonly ShadeWheel[] | undefined => {
+    const roll = rollingModel(m), drive = roll.motor
+    if (!drive?.feet || drive.feet.length < 2 || m.kind === 'tram' || m.kind === 'cable') return undefined
+    let hit = streetShadeWheelsCache.get(roll)
+    if (!hit) {
+      hit = computeShadeWheels({
+        size: roll.size,
+        front: drive.front,
+        feet: drive.feet,
+        profile: huskWheelsOf(roll),
+      })
+      streetShadeWheelsCache.set(roll, hit)
+    }
+    return hit.length ? hit : undefined
+  }
+  const meshShades = (): readonly Shade[] => {
+    meshShadeList.length = 0
+    for (const c of drawn) {
+      if (c.drawnAs !== 'full' && !c.piece) continue
+      const thing = vehicleThingOf(c.lifecycle)
+      // Once `alive.things` has a live pose (`where(thing)` non-null), `living-wiring.ts` owns the shade:
+      // skipping here prevents any double shadow, while keeping the shade through async `landing` prevents any gap.
+      if (thing && o.alive.where(thing)) continue
+      const m = c.model, sz = m.size
+      const rot = c.rot ?? turnOf(m, c.heading, c.pitch, c.roll ?? 0)
+      const yaw = Math.atan2(-2 * (rot[0] * rot[2] - rot[1] * rot[3]), 1 - 2 * (rot[1] * rot[1] + rot[2] * rot[2]))
+      const wheels = streetShadeWheelsOf(m)
+      meshShadeList.push({
+        at: [c.x, c.y + sz[1] * 0.5, c.z],
+        yaw,
+        half: [sz[0] * 0.5, sz[2] * 0.5] as const,
+        high: sz[1],
+        lift: 0,
+        cacheKey: -1 - c.id,
+        slope: shadeSlopeFromQuat(rot),
+        ...(wheels ? { wheels } : {}),
+      })
+    }
+    return meshShadeList
+  }
   const huskWheelLookCache = new WeakMap<Model, { wheelId: string; look: NonNullable<Motor['wheels']> }>()
   const streetHuskWheelLook = (m: Model, motor: Motor, husk: NonNullable<ReturnType<typeof huskStreet>>) => {
     if (motor.wheels?.wheelId) return motor.wheels
@@ -1182,6 +1225,7 @@ export function createModelsRender(
     hasGroundOk,
     meshFrame,
     meshWheels: () => meshWheelList,
+    meshShades,
     huskCars,
     huskNeeds,
     inCast,

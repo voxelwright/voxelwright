@@ -47,6 +47,7 @@ export function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
           overlay: gpuSvc.overlayRenderer?.renderGraphStats?.() ?? gpuSvc.overlayRenderer?.renderGraph?.stats() ?? null,
         }),
         carReflectionsStats: () => gpuSvc.overlayRenderer?.carReflectionsStats?.() ?? null,
+        shadeStats: () => gpuSvc.pipelines?.shade?.stats ?? null,
         streetTrees: () => {
           const trees = gpuSvc.pipelines?.streetTrees ?? null
           const view = gpuSvc.pipelines?.streetTreeView ?? null

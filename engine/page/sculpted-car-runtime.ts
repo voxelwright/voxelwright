@@ -113,7 +113,7 @@ export function createSculptedCarRuntime(
   const damage = createRigDamage(frame)
   const effects = createDamageEffects(detachedWheelTracker)
   const { planInstances } = createInstancePlanner(damageBridge)
-  const { hasDetachedWheels, stagePoses } = createPoseStaging(state, damage, effects)
+  const { hasDetachedWheels, stagePoses, evaluateProbeSkyCover } = createPoseStaging(state, damage, effects)
   const { tallyDraws, draw, ghosts: ghostDraws } = createColorPass(state, pipes, bindings)
   const { beginCastShadows, castShadow, finishCast, recordShadow } = createShadowPass(state, pipes, bindings, damage)
   let frameAdvancedSincePrepare = false
@@ -261,9 +261,22 @@ export function createSculptedCarRuntime(
     sweepDamage: () => damageBridge.sweep(),
     damageBridgeStats: () => damageBridge.stats(),
     planCar,
+    evaluateProbeSkyCover: (probePos, skyLos, dtSec, cameraCut, editSeq = 0, roadEpoch = 0, probeSize = null, probeOff = null) =>
+      evaluateProbeSkyCover(
+        probePos,
+        skyLos,
+        dtSec,
+        frameAdvancedSincePrepare ? frame.number : frame.number + 1,
+        cameraCut,
+        editSeq,
+        roadEpoch,
+        probeSize,
+        probeOff,
+      ),
     beginPrepare,
     prepareModel,
     draw,
+    glassReactiveReady: () => Boolean(pipes.glass1React),
     ghosts: ghostDraws,
     beginCastShadows,
     castShadow,
