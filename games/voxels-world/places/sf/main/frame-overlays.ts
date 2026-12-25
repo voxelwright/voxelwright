@@ -17,7 +17,7 @@ import type { StreetTreeView } from '../../../../../engine/page/street-tree-view
 import { createPostOverlayFx } from './frame-post-fx.ts'
 import { createOverlayPass } from './overlay-pass.ts'
 import { createRenderGraph, type RenderGraph } from '../../../../../engine/page/render-graph.ts'
-import { createHiZPyramid, type HiZSnapshot, type HiZPyramid } from '../../../../../engine/page/hiz-cull.ts'
+import { createHiZPyramid, lookupSharedHiZ, SHARED_HIZ_MIN_OCCLUDER_CELLS, type HiZSnapshot, type HiZPyramid } from '../../../../../engine/page/hiz-cull.ts'
 import { createSceneColorCopy, isVehicleGlassRefractionEnabled } from '../../../../../engine/page/scene-color-copy.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
@@ -69,15 +69,16 @@ const NDC_ZERO: readonly [number, number] = [0, 0]
 const NOOP_TREE_RECEIVE = (): void => {}
 const NO_SIGNS: readonly SignSpec[] = []
 
-/** The pyramid's view is chosen during build. Only the indirect draws outside this graph are roots. */
+/** The pyramid's view is chosen during build (or reused from `far-cull` via `sharedSnapshot`). Only the indirect draws outside this graph are roots. */
 export function addOverlayCulling(
   graph: RenderGraph, to: Target, pyramid: HiZPyramid | null,
   pieces: Pick<Pieces, 'dispatchCull'> | null,
   streetTrees: Pick<StreetTreeView, 'dispatchCull'> | null = null,
+  sharedSnapshot: HiZSnapshot | null = null,
 ) {
   graph.beginFrame()
-  let snapshot: HiZSnapshot | null = null
-  const dependsOn = pyramid ? [graph.addPass({
+  let snapshot: HiZSnapshot | null = sharedSnapshot
+  const dependsOn = !sharedSnapshot && pyramid ? [graph.addPass({
     name: 'hiz-build',
     kind: 'custom',
     reads: [graph.importTexture('scene-depth-hiz', null, to.depth)],
@@ -903,12 +904,16 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const runTreesCull = Boolean(drawStreetTrees && streetTreeView && !activeProbe)
       if (runPiecesCull || runTreesCull) {
         const useHiZ = !podiumActive && !off.has('hiz') && Boolean(to.depth) && (runPiecesCull || qualityTier !== 'min')
+        const sharedHiZ = useHiZ && !off.has('far')
+          ? lookupSharedHiZ(encoder, to.depth, to.size[0], to.size[1], SHARED_HIZ_MIN_OCCLUDER_CELLS)
+          : null
         addOverlayCulling(
           overlayGraph,
           to,
           useHiZ ? hizPyramid : null,
           runPiecesCull ? falling : null,
           runTreesCull ? streetTreeView : null,
+          sharedHiZ,
         )
         accumOverlayFrameStats(overlayGraph.execute(encoder))
       }

@@ -220,10 +220,15 @@ fn cs_hiz_mip(@builtin(global_invocation_id) gid: vec3u) {
 `
 
 /**
- * Shared-memory Single-Pass Downsampler (SPD) for Reversed-Z Hi-Z (#1557).
- * Each `@workgroup_size(16, 16)` workgroup (256 threads) covers a 16x16 mip-0 tile with 1 thread per mip-0 texel
- * (zero redundant depth loads, full wave occupancy) and reduces mips 1..3 in workgroup shared memory
- * (4 storage textures = WebGPU baseline limit).
+ * Shared-memory Single-Pass Downsampler (SPD) for Reversed-Z Hi-Z (#1557, #2646).
+ * Each `@workgroup_size(16, 16)` workgroup (256 threads) covers a 16x16 mip-0 tile and reduces mips 0..3
+ * in workgroup shared memory (4 storage textures = WebGPU baseline limit).
+ *
+ * When the workgroup's source X span is `<= 128` px (every viewport up to 4K+ at 512px mip-0), threads
+ * cooperatively load each source scanline with unit-stride coalesced reads (`tid & 127` along X, split
+ * across rows 0..7 and 8..15) into `colMin` (`8 KiB` workgroup storage, reusing straddled rows in
+ * registers) before reducing horizontally from shared memory — eliminating uncoalesced stride-7 loads
+ * and duplicate straddled-pixel fetches while keeping 0.0 ULP parity with `HIZ_BUILD_WGSL`.
  */
 export const HIZ_SPD_BASE_WGSL = /* wgsl */ `
 struct HiZSpdBaseU {
@@ -241,6 +246,7 @@ struct HiZSpdBaseU {
 @group(0) @binding(5) var outMip3: texture_storage_2d<r32float, write>;
 
 var<workgroup> spd: array<f32, 256>;
+var<workgroup> colMin: array<f32, 2048>;
 
 fn sampleBaseMin(coord: vec2u) -> f32 {
   let srcW = u.dims.x;
@@ -269,15 +275,67 @@ fn cs_hiz_spd_base(
 ) {
   let lx = lid.x;
   let ly = lid.y;
+  let srcW = u.dims.x;
+  let srcH = u.dims.y;
   let mip0W = u.dims.z;
   let mip0H = u.dims.w;
   let mipCount = u.counts.x;
   let m0 = vec2u(wg.x * 16u + lx, wg.y * 16u + ly);
 
+  let gx0 = min(wg.x * 16u, mip0W - 1u);
+  let gxEnd = min(wg.x * 16u + 15u, mip0W - 1u);
+  let srcX0 = (gx0 * srcW) / mip0W;
+  let srcX1 = min(srcW - 1u, ((gxEnd + 1u) * srcW + mip0W - 1u) / mip0W - 1u);
+  let tileSrcW = select(0u, srcX1 - srcX0 + 1u, srcX1 >= srcX0);
+
   var z0 = 1.0;
-  if (m0.x < mip0W && m0.y < mip0H) {
-    z0 = sampleBaseMin(m0);
-    textureStore(outMip0, vec2i(m0), vec4f(z0, 0.0, 0.0, 0.0));
+  if (tileSrcW > 0u && tileSrcW <= 128u) {
+    let tid = ly * 16u + lx;
+    let cx = tid & 127u;
+    let halfIdx = tid >> 7u;
+    if (cx < tileSrcW) {
+      let px = i32(srcX0 + cx);
+      let ryBase = halfIdx * 8u;
+      var prevPy: i32 = -1;
+      var prevVal = 1.0;
+      for (var r = 0u; r < 8u; r++) {
+        let gy = wg.y * 16u + ryBase + r;
+        if (gy >= mip0H) { break; }
+        let y0 = (gy * srcH) / mip0H;
+        let y1 = min(srcH - 1u, ((gy + 1u) * srcH + mip0H - 1u) / mip0H - 1u);
+        var m = 1.0;
+        for (var py = y0; py <= y1; py++) {
+          let ipy = i32(py);
+          var d: f32;
+          if (ipy == prevPy) {
+            d = prevVal;
+          } else {
+            d = textureLoad(srcDepth, vec2i(px, ipy), 0);
+            prevPy = ipy;
+            prevVal = d;
+          }
+          m = min(m, d);
+        }
+        colMin[(ryBase + r) * 128u + cx] = m;
+      }
+    }
+    workgroupBarrier();
+    if (m0.x < mip0W && m0.y < mip0H) {
+      let x0 = (m0.x * srcW) / mip0W;
+      let x1 = min(srcW - 1u, ((m0.x + 1u) * srcW + mip0W - 1u) / mip0W - 1u);
+      let rowOff = ly * 128u;
+      var minZ = 1.0;
+      for (var px = x0; px <= x1; px++) {
+        minZ = min(minZ, colMin[rowOff + (px - srcX0)]);
+      }
+      z0 = minZ;
+      textureStore(outMip0, vec2i(m0), vec4f(z0, 0.0, 0.0, 0.0));
+    }
+  } else {
+    if (m0.x < mip0W && m0.y < mip0H) {
+      z0 = sampleBaseMin(m0);
+      textureStore(outMip0, vec2i(m0), vec4f(z0, 0.0, 0.0, 0.0));
+    }
   }
   spd[ly * 16u + lx] = z0;
   workgroupBarrier();
@@ -457,6 +515,73 @@ export interface HiZSnapshot {
   readonly version: number
 }
 
+/**
+ * Minimum far-model occluder distance (10 cm cells = 300 m) required for `frame-overlays` (`pieces` &
+ * `street-trees`, max reach 260 m) to reuse the pre-`far` Hi-Z pyramid built on the same `GPUCommandEncoder`
+ * without rebuilding (#2646). Under Reversed-Z (`greater`), any later pass (`far`, water, rubble, grass)
+ * can only increase depth (closer), so the pre-`far` pyramid is mathematically conservative everywhere and
+ * equally tight for every foreground overlay strictly nearer than the far handover.
+ */
+export const SHARED_HIZ_MIN_OCCLUDER_CELLS = 3000
+
+interface SharedHiZRecord {
+  readonly depthView: GPUTextureView
+  readonly viewW: number
+  readonly viewH: number
+  readonly snapshot: HiZSnapshot
+  readonly minOccluderDistCells: number
+}
+
+const sharedHiZByEncoder = new WeakMap<GPUCommandEncoder, SharedHiZRecord>()
+
+/** Publishes a Reversed-Z Hi-Z pyramid built on `encoder` from `(depthView, viewW, viewH)` for downstream passes. */
+export function publishSharedHiZ(
+  encoder: GPUCommandEncoder,
+  depthView: GPUTextureView,
+  viewW: number,
+  viewH: number,
+  snapshot: HiZSnapshot,
+  minOccluderDistCells: number,
+): void {
+  sharedHiZByEncoder.set(encoder, {
+    depthView,
+    viewW: Math.max(1, Math.floor(viewW)),
+    viewH: Math.max(1, Math.floor(viewH)),
+    snapshot,
+    minOccluderDistCells,
+  })
+}
+
+/**
+ * Returns a matching Reversed-Z Hi-Z snapshot already built on `encoder` from the exact same
+ * `(depthView, viewW, viewH)` when its subsequent occluders sit at or past `minRequiredOccluderDistCells`,
+ * or `null` when a fresh `hiz-build` is needed.
+ */
+export function lookupSharedHiZ(
+  encoder: GPUCommandEncoder,
+  depthView: GPUTextureView,
+  viewW: number,
+  viewH: number,
+  minRequiredOccluderDistCells = SHARED_HIZ_MIN_OCCLUDER_CELLS,
+): HiZSnapshot | null {
+  const rec = sharedHiZByEncoder.get(encoder)
+  if (!rec) return null
+  if (
+    rec.depthView !== depthView
+    || rec.viewW !== Math.max(1, Math.floor(viewW))
+    || rec.viewH !== Math.max(1, Math.floor(viewH))
+    || rec.minOccluderDistCells < minRequiredOccluderDistCells
+  ) {
+    return null
+  }
+  return rec.snapshot
+}
+
+/** Clears any shared Hi-Z record associated with `encoder`. */
+export function clearSharedHiZ(encoder: GPUCommandEncoder): void {
+  sharedHiZByEncoder.delete(encoder)
+}
+
 export interface HiZPyramid {
   /** Resolves once the async Hi-Z compute pipelines are compiled. */
   warm(): Promise<void>
@@ -470,6 +595,8 @@ export interface HiZPyramid {
   readonly dummyView: GPUTextureView
   /** True after `destroy()`. */
   readonly destroyed: boolean
+  /** Releases only the screen-sized pyramid texture (preserving compiled pipelines and scratch resources). */
+  releaseTarget(): void
   /** Releases all GPU textures and buffers owned by this pyramid. */
   destroy(): void
 }
@@ -788,6 +915,30 @@ export function createHiZPyramid(
       lastDispatches = dispatches
       builtOnce = true
       return snapshot
+    },
+    releaseTarget() {
+      if (dead) return
+      builtOnce = false
+      if (hizTex) {
+        const old = hizTex
+        const done = device.queue.onSubmittedWorkDone?.()
+        if (done) void done.then(() => { try { old.destroy() } catch { /* ignore */ } }, () => { try { old.destroy() } catch { /* ignore */ } })
+        else { try { old.destroy() } catch { /* ignore */ } }
+      }
+      hizTex = null
+      fullView = null
+      mipViews = []
+      tailStages = []
+      baseGroups = new WeakMap()
+      curW = 0
+      curH = 0
+      curMips = 0
+      lastSrcW = 0
+      lastSrcH = 0
+      snapshot.view = dummyView
+      snapshot.width = 1
+      snapshot.height = 1
+      snapshot.maxMip = 0
     },
     destroy() {
       if (dead) return
