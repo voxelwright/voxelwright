@@ -600,6 +600,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     set tileLists(v: boolean) { st.tileListsOn = Boolean(v) && st.hasCompute && !st.behind },
     get tileListsRan() { return st.lastTileListsRan },
     get tileListsBuf() { return st.tileListsBuf },
+    get tileGridBuf() { return st.tileGridBuf },
     get tileArgsBuf() { return st.tileArgsBuf },
     get tileMaxTiles() { return st.tileMaxTiles },
     get tileGrid(): readonly [number, number] { return st.tileGrid },
@@ -608,17 +609,40 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       if (!st.tileArgsReadBuf) {
         st.tileArgsReadBuf = st.device.createBuffer({ label: 'march-shade-tile-args-read', size: SHADE_TILE_ARGS_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
       }
+      const grid: [number, number] = [st.tileGrid[0], st.tileGrid[1]]
+      const totalTiles = grid[0] * grid[1]
+      const gridBytes = totalTiles > 0 && st.tileGridBuf ? totalTiles * 4 : 0
+      if (gridBytes > 0 && (!st.tileGridReadBuf || st.tileGridReadBuf.size < gridBytes)) {
+        st.tileGridReadBuf?.destroy()
+        st.tileGridReadBuf = st.device.createBuffer({ label: 'march-shade-tile-grid-read', size: Math.max(gridBytes, st.tileMaxTiles * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      }
       const enc = st.device.createCommandEncoder({ label: 'march-shade-tile-stats-readback' })
       enc.copyBufferToBuffer(st.tileArgsBuf, 0, st.tileArgsReadBuf, 0, SHADE_TILE_ARGS_BYTES)
+      if (gridBytes > 0 && st.tileGridBuf && st.tileGridReadBuf) {
+        enc.copyBufferToBuffer(st.tileGridBuf, 0, st.tileGridReadBuf, 0, gridBytes)
+      }
       st.device.queue.submit([enc.finish()])
       await st.tileArgsReadBuf.mapAsync(GPUMapMode.READ, 0, SHADE_TILE_ARGS_BYTES)
       const words = new Uint32Array(st.tileArgsReadBuf.getMappedRange(0, SHADE_TILE_ARGS_BYTES).slice(0))
       st.tileArgsReadBuf.unmap()
-      const grid: [number, number] = [st.tileGrid[0], st.tileGrid[1]]
+      const tileCounts: [number, number, number, number, number] = [0, 0, 0, 0, 0]
+      if (gridBytes > 0 && st.tileGridReadBuf) {
+        await st.tileGridReadBuf.mapAsync(GPUMapMode.READ, 0, gridBytes)
+        const gridWords = new Uint32Array(st.tileGridReadBuf.getMappedRange(0, gridBytes).slice(0))
+        st.tileGridReadBuf.unmap()
+        for (let i = 0; i < totalTiles; i++) {
+          const b = gridWords[i]!
+          tileCounts[b < 5 ? b : 0]++
+        }
+      }
+      const counts = [words[1], words[5], words[9], words[13], words[17]] as const
+      const totalSpans = counts[0] + counts[1] + counts[2] + counts[3] + counts[4]
       return {
-        counts: [words[1], words[5], words[9], words[13], words[17]] as const,
+        counts,
+        tileCounts,
         vertexCounts: [words[0], words[4], words[8], words[12], words[16]] as const,
-        totalTiles: grid[0] * grid[1],
+        totalSpans,
+        totalTiles,
         grid,
         maxTiles: st.tileMaxTiles,
       }

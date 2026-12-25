@@ -9,7 +9,7 @@ import { selectShade } from './select-shade.ts'
 import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf, tileListsWanted, classPipelinesReady } from './pipelines.ts'
 import { DEFAULT_SKY_EXPOSURE, getSkyControls, nightWeight } from '../style.ts'
 import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, ensureTileListBuffers, restirPackedLayers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
-import { SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_STRIDE_BYTES, SHADE_TILE_BUCKETS, shadeTileGrid } from '../march-shade/tile-lists.ts'
+import { SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_STRIDE_BYTES, SHADE_TILE_BUCKETS, SHADE_TILE_MAX_COLS, SHADE_TILE_SPAN_MAX_ROWS, shadeTileGrid } from '../march-shade/tile-lists.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
 import { lightBudget } from '../light-budget.ts'
 import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
@@ -738,11 +738,15 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       st.halfGeomView = view
       rebuildShadeBind1(st)
     }
-    // Pass 1.6 stage 1 (#2646): one read of vis0/vis1 fills the reflection worklist, the half G-buffer, and 16x16 shade tile lists.
+    // Pass 1.6 stage 1 (#2646): one read of vis0/vis1 fills the reflection worklist, the half G-buffer, and the linear
+    // 16x16 tile-bucket grid, followed in the same compute pass by cs_shade_tile_spans (scanline row-span coalescing).
     const recordSurface = (enc: GPUCommandEncoder, geomView: GPUTextureView | null, reflect: boolean) => {
       if (geomView) bindHalfGeom(geomView)
-      const emitTiles = tileListsWanted(st)
       const [tilesX, tilesY] = shadeTileGrid(w, h)
+      const emitTiles = tileListsWanted(st)
+        && st.tileSpansPipe !== null
+        && tilesX <= SHADE_TILE_MAX_COLS
+        && tilesY <= SHADE_TILE_SPAN_MAX_ROWS
       if (emitTiles) ensureTileListBuffers(st, Math.max(st.visAllocW, w), Math.max(st.visAllocH, h))
       ensureSurfaceBind(st, geomView && { geomView, velView: st.halfVelView, matAlbedoView: st.halfMatAlbedoView!, depthView: st.halfDepthView })
       if (emitTiles) {
@@ -765,6 +769,10 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       pass.setBindGroup(0, st.reflWorldBind0!)
       pass.setBindGroup(1, st.reflClassifyBind1!)
       pass.dispatchWorkgroups(Math.ceil(halfW / 8), Math.ceil(halfH / 8), 1)
+      if (emitTiles) {
+        pass.setPipeline(st.tileSpansPipe!)
+        pass.dispatchWorkgroups(1, 1, 1)
+      }
       pass.end()
     }
     // Pass 1.6 stage 3, with ReSTIR's raw specular beside the reflections where `lamps` is given.
@@ -960,6 +968,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           && st.lastTileListsRan
           && st.tileArgsBuf !== null
           && st.tileListsBuf !== null
+          && expectedTileGrid[0] <= SHADE_TILE_MAX_COLS
+          && expectedTileGrid[1] <= SHADE_TILE_SPAN_MAX_ROWS
           && st.tileGrid[0] === expectedTileGrid[0]
           && st.tileGrid[1] === expectedTileGrid[1]
           && st.tileMaxTiles >= expectedTileGrid[0] * expectedTileGrid[1]

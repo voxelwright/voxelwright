@@ -18,7 +18,7 @@ import {
 } from '../page/march-shade/shade-class.ts'
 import {
   SHADE_CLASS_OFF, SHADE_TILE_ARGS_STRIDE_BYTES, SHADE_TILE_BUCKET_NAMES, SHADE_TILE_BUCKETS, SHADE_TILE_DRAW_VERTICES, SHADE_TILE_SIZE,
-  classifyShadeTiles16, packShadeTileCoord, shadeTileGrid, shadeTileNdcQuad, shadeTileVertexNdc,
+  classifyShadeTiles16, packShadeTileSpan, shadeTileGrid, shadeTileNdcQuad, shadeTileSpanNdcQuad, shadeTileVertexNdc,
 } from '../page/march-shade/tile-lists.ts'
 import { marcher } from '../page/march.ts'
 import {
@@ -359,14 +359,14 @@ test('vsTile covers every pixel exactly once (including partial edge tiles like 
   const shrunkLists = new Uint32Array(SHADE_TILE_BUCKETS * growMaxTiles)
   const [sw, sh] = [1692, 645]
   const [sTx, sTy] = shadeTileGrid(sw, sh)
-  const testTile = [sTx - 1, sTy - 1]
-  shrunkLists[CLASS_WALL * growMaxTiles + 3] = packShadeTileCoord(testTile[0], testTile[1])
-  const expectedQuad = shadeTileNdcQuad(testTile[0], testTile[1], sw, sh)
+  const testTile = [sTx - 3, sTy - 1]
+  shrunkLists[CLASS_WALL * growMaxTiles + 3] = packShadeTileSpan(testTile[0], 3, testTile[1])
+  const expectedQuad = shadeTileSpanNdcQuad(testTile[0], 3, testTile[1], sw, sh)
   for (let vid = 0; vid < SHADE_TILE_DRAW_VERTICES; vid++) {
     assert.deepEqual(
       shadeTileVertexNdc(vid, 3, shrunkLists, CLASS_WALL, sw, sh),
       expectedQuad.vertices[vid],
-      `dynamic-res shrunk tile lookup matches bucketStride = arrayLength/5 at vid=${vid}`,
+      `dynamic-res shrunk span lookup matches bucketStride = arrayLength/5 at vid=${vid}`,
     )
   }
 

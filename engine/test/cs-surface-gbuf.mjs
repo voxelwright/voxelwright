@@ -479,7 +479,7 @@ function makeStubDevice() {
           if (desc?.label) passOrder.push(`compute:${desc.label}`)
           const run = { label: desc?.label ?? '', groups: [], size: null }
           computePasses.push(run)
-          return { setPipeline() {}, setBindGroup(i, group) { run.groups[i] = group }, dispatchWorkgroups(...size) { run.size = size }, dispatchWorkgroupsIndirect() {}, end() {} }
+          return { setPipeline() {}, setBindGroup(i, group) { run.groups[i] = group }, dispatchWorkgroups(...size) { run.size ??= size }, dispatchWorkgroupsIndirect() {}, end() {} }
         },
         copyBufferToBuffer() {},
         copyTextureToTexture() {},

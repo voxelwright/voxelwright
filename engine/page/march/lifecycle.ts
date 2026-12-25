@@ -2,7 +2,7 @@
 import type { MarchState } from './state.ts'
 import { SUN_COMPUTE_ON, BEAM_ON } from './config.ts'
 import { lightsNow } from './globals.ts'
-import { buildModules, defaultSplitRefl, shading, makeBeamPipeline, makeVisPodiumPipeline, makeVisPipeline, makeReflClassifyPipeline, makeReflTracePipeline, makeReflDenoisePipeline, makeEnvProbePipeline, visKeyOf, warmSparseVis, installShadePair, warmActiveShadeVariants, warmNightClusterFallback, ensureBeam, ensureHalfGbuf, ensureVoxelizer, ensureReflPipelines, ensureReflNightPipelines, warmVis, envProbeOpts, adoptPendingEnvProbe, warmShade, preferClusteredLights, expectLocalOcc } from './pipelines.ts'
+import { buildModules, defaultSplitRefl, shading, makeBeamPipeline, makeVisPodiumPipeline, makeVisPipeline, makeReflClassifyPipeline, makeTileSpansPipeline, makeReflTracePipeline, makeReflDenoisePipeline, makeEnvProbePipeline, visKeyOf, warmSparseVis, installShadePair, warmActiveShadeVariants, warmNightClusterFallback, ensureBeam, ensureHalfGbuf, ensureVoxelizer, ensureReflPipelines, ensureReflNightPipelines, warmVis, envProbeOpts, adoptPendingEnvProbe, warmShade, preferClusteredLights, expectLocalOcc } from './pipelines.ts'
 import { sunning, makeSunUpdater, makeSunBind0 } from './sun-tiles.ts'
 import { makeBeamBind0, makeVisBind0, makeShadeBind0, makeReflWorldBind0, ensureRunoff, ensureGtaoSize, makeReflSkyBind2, bindTreeVeil, invalidateVisBind0, invalidateShadeBind3, rebuildShadeBind1 } from './resources.ts'
 import { type EnvProbeSize, isEnvProbeSize, createEnvProbe, ENV_PROBE_LIFT_CELLS } from '../env-probe.ts'
@@ -36,7 +36,7 @@ export async function reshade(st: MarchState, change: (wgsl: string) => string, 
   const compiled = performance.now() - began
   const useGtaoDefault = st.gtaoWanted && st.gtaoPass !== null
   const useSplitDefault = defaultSplitRefl(st, true)
-  const [[nextMirrors, nextPlain], nextSun, nextBeam, nextVisPodium, nextVisPlain, nextVisMirrors, nextReflCls, nextReflDay, nextReflNight, nextReflDen, nextEnvDay, nextEnvNight, nextSunUpdater] = await Promise.all([
+  const [[nextMirrors, nextPlain], nextSun, nextBeam, nextVisPodium, nextVisPlain, nextVisMirrors, nextReflCls, nextTileSpans, nextReflDay, nextReflNight, nextReflDen, nextEnvDay, nextEnvNight, nextSunUpdater] = await Promise.all([
     shading(st, nextMods.shadeMod, false, useGtaoDefault, useSplitDefault),
     nextMods.sunMod ? sunning(st, nextMods.sunMod) : Promise.resolve(null),
     makeBeamPipeline(st, nextMods.beamMod),
@@ -44,6 +44,7 @@ export async function reshade(st: MarchState, change: (wgsl: string) => string, 
     makeVisPipeline(st, nextMods.visMod, false, false, false),
     makeVisPipeline(st, nextMods.visMod, true, false, false),
     makeReflClassifyPipeline(st, nextMods.reflMod),
+    makeTileSpansPipeline(st, nextMods.reflMod),
     makeReflTracePipeline(st, splitMod, false),
     wantReflNight ? makeReflTracePipeline(st, splitMod, true) : Promise.resolve(null),
     makeReflDenoisePipeline(st, splitMod),
@@ -62,6 +63,7 @@ export async function reshade(st: MarchState, change: (wgsl: string) => string, 
   st.visPodiumPipeline = nextVisPodium
   st.sunPipeline = nextSun
   st.reflClassifyPipe = nextReflCls
+  st.tileSpansPipe = nextTileSpans
   st.reflTraceDayPipe = nextReflDay
   st.reflTraceNightPipe = nextReflNight
   st.reflDenoisePipe = nextReflDen
@@ -213,7 +215,7 @@ export function destroyMarcher(st: MarchState) {
     st.dynShadowFallbackUniform, st.waterCausticsFallbackBuf, st.wireShadowFallbackUniform, st.brickSurfaceFallbackBuf, st.windFallbackUniform,
     st.skyShFallbackBuf, st.edgeArgsResetBuf, st.edgeArgsBuf, st.edgeListBuf, st.edgeArgsReadBuf,
     st.reflParamsBuf, st.reflArgsResetBuf, st.reflArgsBuf, st.reflListBuf, st.reflNoListBuf, st.reflArgsReadBuf,
-    st.tileArgsResetBuf, st.tileArgsBuf, st.tileArgsReadBuf, st.tileListsBuf, st.tileNoListBuf, st.tileListsDummyBuf, st.lampFold.params, st.pointRead,
+    st.tileArgsResetBuf, st.tileArgsBuf, st.tileArgsReadBuf, st.tileListsBuf, st.tileGridBuf, st.tileGridReadBuf, st.tileNoListBuf, st.tileListsDummyBuf, st.lampFold.params, st.pointRead,
   ]) {
     if (buf) safe(() => buf.destroy())
   }

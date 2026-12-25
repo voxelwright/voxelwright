@@ -17,7 +17,8 @@ import {
 } from '../page/march-shade/shade-class.ts'
 import {
   SHADE_CLASS_OFF, SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_STRIDE_BYTES, SHADE_TILE_BUCKET_NAMES,
-  SHADE_TILE_BUCKETS, SHADE_TILE_SIZE, classifyShadeTiles16, shadeTileGrid, shadeTileNdcQuad, unpackShadeTileCoord,
+  SHADE_TILE_BUCKETS, SHADE_TILE_SIZE, classifyShadeTiles16, coalesceShadeTileSpans, shadeTileGrid,
+  shadeTileSpanNdcQuad, unpackShadeTileSpan,
 } from '../page/march-shade/tile-lists.ts'
 import { initPipelineRegistry, markLoaderDismissed } from '../page/pipeline-registry.ts'
 
@@ -363,6 +364,14 @@ async function testDrawDispatchAndFallbacks() {
     assert.equal(passes[0].draws.length, SHADE_TILE_BUCKETS)
     assert.equal(m.shadeDrawn.tiled, true)
 
+    // Fallback 8b: exotic >4K-tall viewport (tilesY = 257 > 256) skips span coalescer and falls back cleanly to monolith!
+    const tallTarget = makeTarget(stub.device, [320, 4112], [320, 4112])
+    passes = drawFrame(tallTarget, SHADOWS | MIRRORS, 15.5)
+    assert.equal(m.tileListsRan, false, 'tilesY > 256 skips single-workgroup span coalescer')
+    assert.equal(passes[0].draws.length, 1)
+    assert.equal(passes[0].draws[0].kind, 'draw')
+    assert.equal(m.shadeDrawn.tiled, false, 'tilesY > 256 falls back cleanly to monolith draw(3)')
+
     // Fallback 9: splitRefl off with GI/ReSTIR off -> cs_surface skips -> tileListsRan = false -> monolith draw(3).
     m.splitRefl = false
     await m.whenWarm()
@@ -500,7 +509,7 @@ function testVsTileCoverageAndDynamicRes() {
         else { vis0W[row + x] = WORD_CLEAR; classes[row + x] = CLASS_CLEAR }
       }
     }
-    const { counts, lists: tightLists, maxTiles: tightStride } = classifyShadeTiles16(vis0W, null, w, h, true)
+    const { counts, tileCounts, totalSpans, lists: tightLists, maxTiles: tightStride } = classifyShadeTiles16(vis0W, null, w, h, true)
     // Simulate GPU grow-only tileListsBuf (`5 * allocMaxTiles` u32s) when viewport shrinks inside larger allocation.
     const lists = new Uint32Array(maxTiles * SHADE_TILE_BUCKETS)
     for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
@@ -508,45 +517,52 @@ function testVsTileCoverageAndDynamicRes() {
     }
     const bucketStride = Math.floor(lists.length / SHADE_TILE_BUCKETS)
     assert.equal(bucketStride, maxTiles, `${label}: vsTile arrayLength(&shadeTileLists) / 5u === maxTiles`)
-    assert.equal(counts.reduce((a, b) => a + b, 0), tilesX * tilesY, `${label}: disjoint tile sum === tilesX * tilesY`)
+    assert.equal(tileCounts.reduce((a, b) => a + b, 0), tilesX * tilesY, `${label}: disjoint tile sum === tilesX * tilesY`)
+    assert.ok(totalSpans < (tilesX * tilesY) / 4, `${label}: horizontal coalescing shrinks quads dramatically (${totalSpans} spans vs ${tilesX * tilesY} tiles)`)
     for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
-      assert.ok(counts[b] > 0, `${label}: bucket ${b} (${SHADE_TILE_BUCKET_NAMES[b]}) has > 0 tiles`)
+      assert.ok(counts[b] > 0 && counts[b] <= tileCounts[b], `${label}: bucket ${b} (${SHADE_TILE_BUCKET_NAMES[b]}) has ${counts[b]} spans for ${tileCounts[b]} tiles`)
     }
 
-    // Rasterize every emitted tile instance across all 5 buckets using the exact vsTile quad math.
+    // Rasterize every emitted horizontal span across all 5 buckets using exact vsTile span math + verify strict scanline order!
     const hits = new Uint8Array(w * h)
-    const quadGrid = new Array(tilesX * tilesY)
+    const rowSpans = Array.from({ length: tilesY }, () => [])
     for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
+      let prevTy = -1, prevTxEnd = -1
       for (let iid = 0; iid < counts[b]; iid++) {
         const packed = lists[b * bucketStride + iid]
-        const [tx, ty] = unpackShadeTileCoord(packed)
-        assert.ok(tx < tilesX && ty < tilesY, `${label}: unpacked tile (${tx},${ty}) in bounds`)
-        const quad = shadeTileNdcQuad(tx, ty, w, h)
-        assert.ok(quad, `${label}: non-degenerate quad for (${tx},${ty})`)
-        quadGrid[ty * tilesX + tx] = quad
+        const [tx0, spanLen, ty] = unpackShadeTileSpan(packed)
+        assert.ok(tx0 >= 0 && spanLen >= 1 && tx0 + spanLen <= tilesX && ty >= 0 && ty < tilesY, `${label}: unpacked span (${tx0}+${spanLen},${ty}) in bounds`)
+        if (ty === prevTy) assert.ok(tx0 > prevTxEnd, `${label}: bucket ${b} row ${ty} spans strictly left-to-right and maximally coalesced`)
+        else assert.ok(ty > prevTy, `${label}: bucket ${b} rows strictly top-to-bottom`)
+        prevTy = ty; prevTxEnd = tx0 + spanLen
+
+        const quad = shadeTileSpanNdcQuad(tx0, spanLen, ty, w, h)
+        assert.ok(quad, `${label}: non-degenerate quad for span (${tx0}+${spanLen},${ty})`)
+        rowSpans[ty].push({ tx0, tx1: tx0 + spanLen, quad })
 
         // Check outer viewport edge clamping to exact -1 / +1 NDC.
-        if (tx === 0) assert.equal(quad.ndc[0], -1)
-        if (tx === tilesX - 1) assert.equal(quad.ndc[2], 1)
+        if (tx0 === 0) assert.equal(quad.ndc[0], -1)
+        if (tx0 + spanLen === tilesX) assert.equal(quad.ndc[2], 1)
         if (ty === 0) assert.equal(quad.ndc[1], 1)
         if (ty === tilesY - 1) assert.equal(quad.ndc[3], -1)
 
-        // Check every pixel in a 1-px halo around the tile's expected box against WebGPU triangle rasterization.
+        // Check every pixel in a 1-px halo around the span's expected box against WebGPU triangle rasterization.
         const fb = quad.vertices.map((v) => ndcToFb(v, w, h))
-        const xStart = Math.max(0, tx * SHADE_TILE_SIZE - 1)
-        const xEnd = Math.min(w, (tx + 1) * SHADE_TILE_SIZE + 1)
-        const yStart = Math.max(0, ty * SHADE_TILE_SIZE - 1)
-        const yEnd = Math.min(h, (ty + 1) * SHADE_TILE_SIZE + 1)
+        const px0 = tx0 * SHADE_TILE_SIZE
+        const px1 = Math.min((tx0 + spanLen) * SHADE_TILE_SIZE, w)
+        const py0 = ty * SHADE_TILE_SIZE
+        const py1 = Math.min((ty + 1) * SHADE_TILE_SIZE, h)
+        const xStart = Math.max(0, px0 - 1), xEnd = Math.min(w, px1 + 1)
+        const yStart = Math.max(0, py0 - 1), yEnd = Math.min(h, py1 + 1)
         for (let py = yStart; py < yEnd; py++) {
           for (let px = xStart; px < xEnd; px++) {
             const cx = px + 0.5, cy = py + 0.5
             const t0 = triCovers(fb[0], fb[1], fb[2], cx, cy)
             const t1 = triCovers(fb[3], fb[4], fb[5], cx, cy)
-            assert.ok(!(t0 && t1), `${label}: internal tile diagonal never double-draws (${px},${py})`)
+            assert.ok(!(t0 && t1), `${label}: internal span diagonal never double-draws (${px},${py})`)
             const inside = t0 || t1
-            const expected = px >= tx * SHADE_TILE_SIZE && px < Math.min((tx + 1) * SHADE_TILE_SIZE, w)
-              && py >= ty * SHADE_TILE_SIZE && py < Math.min((ty + 1) * SHADE_TILE_SIZE, h)
-            assert.equal(inside, expected, `${label}: pixel (${px},${py}) rasterization matches tile (${tx},${ty})`)
+            const expected = px >= px0 && px < px1 && py >= py0 && py < py1
+            assert.equal(inside, expected, `${label}: pixel (${px},${py}) rasterization matches span (${tx0}+${spanLen},${ty})`)
             if (inside) {
               hits[py * w + px]++
               if (b !== CLASS_ALL) {
@@ -558,12 +574,18 @@ function testVsTileCoverageAndDynamicRes() {
       }
     }
 
-    // Confirm bit-identical shared tile edges across all adjacent horizontal & vertical tile pairs.
+    // Confirm bit-identical shared horizontal & vertical span edges across adjacent spans on every row.
     for (let ty = 0; ty < tilesY; ty++) {
-      for (let tx = 0; tx < tilesX; tx++) {
-        const q = quadGrid[ty * tilesX + tx]
-        if (tx + 1 < tilesX) assert.equal(q.ndc[2], quadGrid[ty * tilesX + tx + 1].ndc[0], `${label}: shared X edge (${tx},${ty})`)
-        if (ty + 1 < tilesY) assert.equal(q.ndc[3], quadGrid[(ty + 1) * tilesX + tx].ndc[1], `${label}: shared Y edge (${tx},${ty})`)
+      const spans = rowSpans[ty].sort((a, b) => a.tx0 - b.tx0)
+      assert.equal(spans[0].tx0, 0)
+      assert.equal(spans.at(-1).tx1, tilesX)
+      for (let i = 0; i + 1 < spans.length; i++) {
+        assert.equal(spans[i].tx1, spans[i + 1].tx0, `${label}: contiguous row ${ty} tiling`)
+        assert.equal(spans[i].quad.ndc[2], spans[i + 1].quad.ndc[0], `${label}: bit-identical shared X edge on row ${ty}`)
+      }
+      if (ty + 1 < tilesY) {
+        const nextRow = rowSpans[ty + 1]
+        assert.equal(spans[0].quad.ndc[3], nextRow[0].quad.ndc[1], `${label}: bit-identical shared Y edge row ${ty}->${ty + 1}`)
       }
     }
 
@@ -577,7 +599,13 @@ function testVsTileCoverageAndDynamicRes() {
     assert.equal(duped, 0, `${label}: 0 double-drawn pixels`)
   }
 
-  console.log(`  ok   vsTile NDC coverage exact (1 hit/px, 0 missed, 0 double-drawn) across ${cases.length} resolutions & dynamic-res shrinks`)
+  // Also test full-width single-class coalescing at 3384x1289 (17,172 tiles -> 81 spans, 212x reduction!).
+  const fullSkyGrid = new Uint32Array(212 * 81).fill(CLASS_SKY)
+  const fullSky = coalesceShadeTileSpans(fullSkyGrid, 212, 81)
+  assert.equal(fullSky.totalSpans, 81, 'full-width 3384x1289 sky collapses 17,172 tiles into 81 horizontal spans')
+  assert.deepEqual(unpackShadeTileSpan(fullSky.lists[CLASS_SKY * fullSky.maxTiles + 80]), [0, 212, 80])
+
+  console.log(`  ok   vsTile span NDC coverage & strict scanline order exact (1 hit/px, 0 missed, 0 double-drawn) across ${cases.length} resolutions & dynamic-res shrinks`)
 }
 
 // ── CPU Test 3: scripts/frame-ledger.mjs --paired classShade readiness & tiled confirmation ──
@@ -836,7 +864,7 @@ async function runGpuSyntheticParity() {
 
       const scenarios = [
         { name: 'day-853x481', size: [853, 481], sun: [0.35, 0.80, 0.48], day: 1, low: 0, direct: 1, rain: 0, cloud: 0, fog: 0, nightCluster: false },
-        { name: 'rain-853x481', size: [853, 481], sun: [0.35, 0.80, 0.48], day: 0.7, low: 0.2, direct: 0.6, rain: 0.85, cloud: 0.55, fog: 0, nightCluster: false },
+        { name: 'rain-853x481', size: [853, 481], sun: [0.35, 0.80, 0.48], day: 0.7, low: 0.2, direct: 0.6, rain: 0.85, cloud: 0.55, fog: 0, nightCluster: true },
         { name: 'night-853x481', size: [853, 481], sun: [0.2, -0.3, 0.9], day: 0, low: 1, direct: 0, rain: 0, cloud: 0, fog: 0, nightCluster: true },
         { name: 'day-dynres-645x363', size: [645, 363], sun: [0.35, 0.80, 0.48], day: 1, low: 0, direct: 1, rain: 0, cloud: 0, fog: 0, nightCluster: false },
       ]
@@ -881,8 +909,9 @@ async function runGpuSyntheticParity() {
       check(r.ready, `${r.name}: 5/5 class pipelines became ready`)
       check(r.tiledState.wanted && r.tiledState.tiled === true, `${r.name}: classShade ON drew tiled (tiled=${r.tiledState.tiled}, key=${r.tiledState.key})`)
       check(r.monoState.wanted && r.monoState.tiled === false && r.monoState.key === r.tiledState.key, `${r.name}: classShade OFF fell back to same-key monolith (tiled=${r.monoState.tiled})`)
-      check(r.tileStats && r.tileStats.counts.reduce((a, b) => a + b, 0) === r.tileStats.totalTiles, `${r.name}: tile bucket sum === totalTiles (${r.tileStats?.counts.join('+')} vs ${r.tileStats?.totalTiles})`)
-      check(r.tileStats && r.tileStats.counts.every((n) => n > 0), `${r.name}: all 5 buckets exercised (${r.tileStats?.counts.join(', ')})`)
+      check(r.tileStats && r.tileStats.tileCounts.reduce((a, b) => a + b, 0) === r.tileStats.totalTiles, `${r.name}: tile bucket sum === totalTiles (${r.tileStats?.tileCounts.join('+')} vs ${r.tileStats?.totalTiles})`)
+      check(r.tileStats && r.tileStats.totalSpans > 0 && r.tileStats.totalSpans < r.tileStats.totalTiles, `${r.name}: horizontal row-span coalescing reduced quads (${r.tileStats?.totalSpans} spans vs ${r.tileStats?.totalTiles} tiles)`)
+      check(r.tileStats && r.tileStats.counts.every((n, b) => n > 0 && n <= r.tileStats.tileCounts[b]), `${r.name}: all 5 buckets exercised with coalesced spans (${r.tileStats?.counts.join(', ')} spans / ${r.tileStats?.tileCounts.join(', ')} tiles)`)
       check(r.tiledNonFinite === 0 && r.tiledNeg === 0 && r.monoNonFinite === 0 && r.monoNeg === 0, `${r.name}: 0 NaN/Inf/negative pixels`)
       check(r.diff.maxDisplay <= 1 / 255 && r.diff.maxRel <= 1 / 255 && r.diff.diffOverTol === 0, `${r.name}: pixel parity <= 1/255 (maxAbs=${r.diff.maxAbs.toExponential(2)}, maxDisp=${r.diff.maxDisplay.toExponential(2)}, maxRel=${r.diff.maxRel.toExponential(2)}, borderAbs=${r.diff.maxBorderAbs.toExponential(2)}, over=${r.diff.diffOverTol})`)
     }

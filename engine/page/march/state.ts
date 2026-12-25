@@ -158,6 +158,7 @@ export class MarchState {
   sunPipeline!: GPURenderPipeline | null
   halfGbufPipeline!: GPURenderPipeline | null
   reflClassifyPipe!: GPUComputePipeline | null
+  tileSpansPipe!: GPUComputePipeline | null
   reflTraceDayPipe!: GPUComputePipeline | null
   reflTraceNightPipe!: GPUComputePipeline | null
   reflDenoisePipe!: GPUComputePipeline | null
@@ -303,6 +304,8 @@ export class MarchState {
   tileArgsBuf!: GPUBuffer | null
   tileArgsReadBuf!: GPUBuffer | null
   tileListsBuf!: GPUBuffer | null
+  tileGridBuf!: GPUBuffer | null
+  tileGridReadBuf!: GPUBuffer | null
   /** Bound as the shade tile list when tile-list emission is off, so off allocates no screen-sized tile list. */
   tileNoListBuf!: GPUBuffer | null
   /** 4-byte dummy storage buffer bound at `@group(0) @binding(11)` (`shadeTileLists`) whenever `tileListsBuf` is inactive. */

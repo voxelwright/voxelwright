@@ -429,7 +429,7 @@ struct ReflParams {
 }
 struct ReflArgsRW { wgX: atomic<u32>, wgY: atomic<u32>, wgZ: u32, count: atomic<u32> }
 struct ReflArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
-struct TileDrawArgsRW { vertexCount: u32, instanceCount: atomic<u32>, firstVertex: u32, firstInstance: u32 }
+struct TileDrawArgsRW { vertexCount: u32, instanceCount: u32, firstVertex: u32, firstInstance: u32 }
 const REFL_WG_X: u32 = 32768u;
 struct EnvProbeParams {
   // xyz: probe origin in march anchor-relative fine cells, w: t0 start distance
@@ -470,6 +470,7 @@ ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(20) var halfDepthOut: texture_storage_2d<r32float, write>;
 @group(1) @binding(28) var<storage, read_write> tileArgsRW: array<TileDrawArgsRW, 5>;
 @group(1) @binding(29) var<storage, read_write> tileListsRW: array<u32>;
+@group(1) @binding(30) var<storage, read_write> tileGridRW: array<u32>;
 ${WET_LAMP_WGSL}
 ${localLightsEval({ withOcclusion: false, withWet: false })}
 
@@ -484,6 +485,7 @@ override EMIT_TILE_LISTS: bool = true;
 var<workgroup> wgReflCount: atomic<u32>;
 var<workgroup> wgReflBase: u32;
 var<workgroup> wgTileMask: atomic<u32>;
+var<workgroup> wgSpanRows: array<u32, 1280>;
 
 ${SHADE_CLASS_WGSL}
 ${SHADE_TILE_BUCKET_WGSL}
@@ -1274,14 +1276,9 @@ fn cs_refl_classify(
     }
     if (emitTiles && wid.x < rp.tileInfo.x && wid.y < rp.tileInfo.y) {
       let tileMask = atomicLoad(&wgTileMask);
-      if (tileMask != 0u) {
-        let bucket = shadeTileBucketOfMask(tileMask);
-        let tileSlot = atomicAdd(&tileArgsRW[bucket].instanceCount, 1u);
-        let stride = rp.tileInfo.z;
-        let outIdx = bucket * stride + tileSlot;
-        if (tileSlot < stride && outIdx < arrayLength(&tileListsRW)) {
-          tileListsRW[outIdx] = packShadeTileCoord(wid.xy);
-        }
+      let gridIdx = wid.y * rp.tileInfo.x + wid.x;
+      if (gridIdx < arrayLength(&tileGridRW)) {
+        tileGridRW[gridIdx] = select(CLASS_ALL, shadeTileBucketOfMask(tileMask), tileMask != 0u);
       }
     }
   }
@@ -1291,6 +1288,110 @@ fn cs_refl_classify(
     let outIdx = wgReflBase + localSlot;
     if (outIdx < arrayLength(&reflListRW)) {
       reflListRW[outIdx] = (hpx.x & 0xfffu) | ((hpx.y & 0xfffu) << 12u) | ((pickedSub & 3u) << 24u);
+    }
+  }
+}
+
+// Stage 1b (#2646, slice S7b): single-workgroup scanline horizontal row-span coalescer.
+// Runs right after cs_refl_classify in the same compute pass (1 workgroup of 256 row threads = up to 4096 px tall).
+// Reads linear tileGridRW[ty * cols + tx] and emits maximal contiguous same-bucket horizontal spans in strict
+// top-to-bottom, left-to-right scanline order into tileListsRW + DrawIndirectParameters in tileArgsRW[0..4].
+@compute @workgroup_size(256, 1, 1)
+fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
+  let cols = rp.tileInfo.x;
+  let rows = rp.tileInfo.y;
+  let stride = rp.tileInfo.z;
+  let gridLen = arrayLength(&tileGridRW);
+  let listLen = arrayLength(&tileListsRW);
+  let valid = cols > 0u && cols <= SHADE_TILE_MAX_COLS && rows > 0u && rows <= SHADE_TILE_SPAN_MAX_ROWS && stride > 0u;
+
+  var c0 = 0u;
+  var c1 = 0u;
+  var c2 = 0u;
+  var c3 = 0u;
+  var c4 = 0u;
+  if (valid && lidx < rows) {
+    let rowBase = lidx * cols;
+    var tx = 0u;
+    loop {
+      if (tx >= cols) { break; }
+      let idx0 = rowBase + tx;
+      let rawB = select(0u, tileGridRW[idx0], idx0 < gridLen);
+      let b = select(rawB, 0u, rawB >= SHADE_TILE_BUCKETS);
+      tx += 1u;
+      loop {
+        if (tx >= cols) { break; }
+        let idxN = rowBase + tx;
+        let rawN = select(0u, tileGridRW[idxN], idxN < gridLen);
+        let bN = select(rawN, 0u, rawN >= SHADE_TILE_BUCKETS);
+        if (bN != b) { break; }
+        tx += 1u;
+      }
+      if (b == 0u) { c0 += 1u; }
+      else if (b == 1u) { c1 += 1u; }
+      else if (b == 2u) { c2 += 1u; }
+      else if (b == 3u) { c3 += 1u; }
+      else { c4 += 1u; }
+    }
+  }
+  wgSpanRows[lidx] = c0;
+  wgSpanRows[256u + lidx] = c1;
+  wgSpanRows[512u + lidx] = c2;
+  wgSpanRows[768u + lidx] = c3;
+  wgSpanRows[1024u + lidx] = c4;
+  workgroupBarrier();
+
+  if (lidx < SHADE_TILE_BUCKETS) {
+    let bBase = lidx * 256u;
+    var sum = 0u;
+    if (valid) {
+      for (var r = 0u; r < rows; r++) {
+        let cnt = wgSpanRows[bBase + r];
+        wgSpanRows[bBase + r] = sum;
+        sum += cnt;
+      }
+    }
+    tileArgsRW[lidx].vertexCount = SHADE_TILE_DRAW_VERTICES;
+    tileArgsRW[lidx].instanceCount = min(sum, stride);
+    tileArgsRW[lidx].firstVertex = 0u;
+    tileArgsRW[lidx].firstInstance = 0u;
+  }
+  workgroupBarrier();
+
+  if (valid && lidx < rows) {
+    var o0 = wgSpanRows[lidx];
+    var o1 = wgSpanRows[256u + lidx];
+    var o2 = wgSpanRows[512u + lidx];
+    var o3 = wgSpanRows[768u + lidx];
+    var o4 = wgSpanRows[1024u + lidx];
+    let rowBase = lidx * cols;
+    var tx = 0u;
+    loop {
+      if (tx >= cols) { break; }
+      let tx0 = tx;
+      let idx0 = rowBase + tx;
+      let rawB = select(0u, tileGridRW[idx0], idx0 < gridLen);
+      let b = select(rawB, 0u, rawB >= SHADE_TILE_BUCKETS);
+      tx += 1u;
+      loop {
+        if (tx >= cols) { break; }
+        let idxN = rowBase + tx;
+        let rawN = select(0u, tileGridRW[idxN], idxN < gridLen);
+        let bN = select(rawN, 0u, rawN >= SHADE_TILE_BUCKETS);
+        if (bN != b) { break; }
+        tx += 1u;
+      }
+      let spanLen = tx - tx0;
+      var slot = 0u;
+      if (b == 0u) { slot = o0; o0 += 1u; }
+      else if (b == 1u) { slot = o1; o1 += 1u; }
+      else if (b == 2u) { slot = o2; o2 += 1u; }
+      else if (b == 3u) { slot = o3; o3 += 1u; }
+      else { slot = o4; o4 += 1u; }
+      let outIdx = b * stride + slot;
+      if (slot < stride && outIdx < listLen) {
+        tileListsRW[outIdx] = packShadeTileSpan(tx0, spanLen, lidx);
+      }
     }
   }
 }

@@ -278,19 +278,24 @@ export function releaseRestirPacked(st: MarchState) {
   else destroy()
 }
 
-/** Releases the screen-sized 16x16 shade-class tile list buffer when neither reflections nor half-Gbuf are active (#2646, S5). */
+/** Releases the screen-sized 16x16 shade-class tile list & grid buffers when neither reflections nor half-Gbuf are active (#2646, S5/S7b). */
 export function releaseTileLists(st: MarchState) {
   const old = st.tileListsBuf
+  const oldGrid = st.tileGridBuf
   st.tileListsBuf = null
+  st.tileGridBuf = null
   st.tileMaxTiles = 0
   st.tileGrid[0] = 0
   st.tileGrid[1] = 0
   st.lastTileListsRan = false
   st.lastShadeTiled = false
-  if (!old) return
+  if (!old && !oldGrid) return
   unbindSurface(st)
   if (st.shadeBind0) st.shadeBind0 = makeShadeBind0(st)
-  const destroy = () => { try { old.destroy() } catch { /* ignore */ } }
+  const destroy = () => {
+    try { old?.destroy() } catch { /* ignore */ }
+    try { oldGrid?.destroy() } catch { /* ignore */ }
+  }
   const q = st.device.queue
   if (typeof q?.onSubmittedWorkDone === 'function') void q.onSubmittedWorkDone().then(destroy, destroy)
   else destroy()
@@ -769,22 +774,29 @@ function ensureSurfaceBuffers(st: MarchState) {
   }
 }
 
-/** Grow-only 16x16 shade-class tile list buffer (`5 * maxTiles * 4` bytes; ~345 KB at 3384x1289, #2646 S5). */
+/** Grow-only 16x16 shade-class tile span list (`5 * maxTiles * 4` B) and linear tile-bucket grid (`maxTiles * 4` B, #2646 S5/S7b). */
 export function ensureTileListBuffers(st: MarchState, w: number, h: number) {
   ensureSurfaceBuffers(st)
   const [tilesX, tilesY] = shadeTileGrid(w, h)
   const needMaxTiles = tilesX * tilesY
-  if (!st.tileListsBuf || needMaxTiles > st.tileMaxTiles) {
+  if (!st.tileListsBuf || !st.tileGridBuf || needMaxTiles > st.tileMaxTiles) {
     st.tileMaxTiles = Math.max(st.tileMaxTiles, needMaxTiles)
     const prev = st.tileListsBuf
+    const prevGrid = st.tileGridBuf
     st.tileListsBuf = st.device.createBuffer({
       label: 'march-shade-tile-lists',
       size: st.tileMaxTiles * SHADE_TILE_BUCKETS * 4,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     })
+    st.tileGridBuf = st.device.createBuffer({
+      label: 'march-shade-tile-grid',
+      size: st.tileMaxTiles * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    })
     st.reflClassifyBind1 = null
     if (st.shadeBind0) st.shadeBind0 = makeShadeBind0(st)
     prev?.destroy()
+    prevGrid?.destroy()
   }
 }
 
@@ -831,7 +843,7 @@ export function ensureSurfaceBind(st: MarchState, half: ReflHalfGbufTargets | nu
   if (!st.reflListBuf && !st.reflNoListBuf) {
     st.reflNoListBuf = st.device.createBuffer({ label: 'march-refl-no-list', size: 16, usage: GPUBufferUsage.STORAGE })
   }
-  if (!st.tileListsBuf && !st.tileNoListBuf) {
+  if ((!st.tileListsBuf || !st.tileGridBuf) && !st.tileNoListBuf) {
     st.tileNoListBuf = st.device.createBuffer({ label: 'march-shade-tile-no-list', size: SHADE_TILE_BUCKETS * 4, usage: GPUBufferUsage.STORAGE })
   }
   st.reflClassifyBind1 = st.device.createBindGroup({
@@ -850,6 +862,7 @@ export function ensureSurfaceBind(st: MarchState, half: ReflHalfGbufTargets | nu
       { binding: 20, resource: depth },
       { binding: 28, resource: { buffer: st.tileArgsBuf! } },
       { binding: 29, resource: { buffer: st.tileListsBuf ?? st.tileNoListBuf! } },
+      { binding: 30, resource: { buffer: st.tileGridBuf ?? st.tileNoListBuf! } },
     ],
   })
 }
@@ -1000,6 +1013,8 @@ export function createFrameBuffers(st: MarchState): void {
   st.tileArgsBuf = null
   st.tileArgsReadBuf = null
   st.tileListsBuf = null
+  st.tileGridBuf = null
+  st.tileGridReadBuf = null
   st.tileNoListBuf = null
   st.tileMaxTiles = 0
   st.tileGrid = [0, 0]
@@ -1165,12 +1180,15 @@ export function releaseScreenTargets(st: MarchState): void {
   for (const tex of takeLampHistory(st)) safe(() => tex.destroy())
   if (st.reflListBuf) { safe(() => st.reflListBuf!.destroy()); st.reflListBuf = null }
   const oldTileLists = st.tileListsBuf
+  const oldTileGrid = st.tileGridBuf
   st.tileListsBuf = null
+  st.tileGridBuf = null
   st.tileMaxTiles = 0; st.tileGrid[0] = 0; st.tileGrid[1] = 0; st.lastTileListsRan = false; st.lastShadeTiled = false
   if (oldTileLists) {
     if (st.shadeBind0) st.shadeBind0 = makeShadeBind0(st)
     safe(() => oldTileLists.destroy())
   }
+  if (oldTileGrid) safe(() => oldTileGrid.destroy())
   st.reflAllocW = 0; st.reflAllocH = 0; st.reflListCap = 0; st.reflNeedsReset = true
   unbindSurface(st); st.reflTraceBind1 = null; st.reflDenoiseBind1 = null
   st.visAllocW = 0; st.visAllocH = 0
