@@ -268,6 +268,8 @@ pub struct VehicleState {
     pub(crate) detached_panel_cells: [Vec<([usize; 3], Kind)>; 6],
     /// Remaining seconds of electrical powertrain stall caused by live wire / flooded electrical arcs (#601).
     pub elec_stall: f32,
+    /// Post-impact lateral grip yield (`0..1`), armed only on meaningful off-center or heavy slams and decaying over ~0.32 s.
+    pub(in crate::bodies) impact_slip_loss: f32,
     /// Driven along a line by the solver itself (#712, pilot.rs), until taken off.
     pub pilot: Option<Box<crate::bodies::pilot::Pilot>>,
     /// The wheel angle the pilot asked this substep (radians), set in place of the steering the motor works out.
@@ -390,6 +392,7 @@ impl VehicleState {
             panel_health: [1.0; 6],
             detached_panel_cells: std::array::from_fn(|_| Vec::new()),
             elec_stall: 0.0,
+            impact_slip_loss: 0.0,
             pilot: None,
             pilot_steer: None,
             flight,
@@ -443,6 +446,7 @@ impl VehicleState {
         self.drift = 0.0;
         self.road_grade = 0.0;
         self.road_cross = 0.0;
+        self.impact_slip_loss = 0.0;
     }
 
     /// Someone took the wheel: from here it says what its tyres do, and nothing of what they did before. An order to a

@@ -327,6 +327,7 @@ fn begin_step(live: &mut Live, veh: &mut VehicleState, b: &Body, o: Origin, rain
     let sport = veh.sport.clamp(0.0, 1.0);
     let heavy = veh.heavy.clamp(0.0, 1.0);
     live.impact_cool = (live.impact_cool - h).max(0.0);
+    veh.impact_slip_loss = (veh.impact_slip_loss - h * 3.1).max(0.0);
     veh.abs_active = false;
     veh.tc_active = false;
     #[cfg(test)]

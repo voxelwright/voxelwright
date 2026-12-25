@@ -258,8 +258,10 @@ pub struct Live {
     /// in the same step propagate the chain without one overwriting the other.
     chain: [(u64, u32); 2],
     pub brush: f32,
-    /// How far under where a wall pushes this vehicle (`meet_whole`) it came to it first, this step (cells).
+    /// How far under where a wall pushes this vehicle (`meet_whole`) it came to it first, this step (cells),
+    /// paired with the exact push height `came_push_y` used so `struck_at` only un-shifts raised contacts.
     pub(in crate::bodies) came_low: f32,
+    pub(in crate::bodies) came_push_y: f32,
     pub(in crate::bodies) hull: Option<Box<super::hull::Hull>>,
     pub(in crate::bodies) given: V,
     pub keep: bool,
@@ -281,6 +283,7 @@ impl Live {
         self.chain = Default::default();
         if let Some(veh) = self.vehicle_mut() {
             veh.rub = Rub::default();
+            veh.impact_slip_loss = 0.0;
         }
     }
 
@@ -339,6 +342,7 @@ impl Live {
             chain: [(0, 0); 2],
             brush: 0.0,
             came_low: 0.0,
+            came_push_y: super::vehicle::WALL_PUSHES,
             hull: None,
             given: [0.0; 3],
             keep: false,
@@ -2116,7 +2120,8 @@ impl Bodies {
         b.vel = add(b.vel, speed.map(|v| v.clamp(-2000.0, 2000.0)));
         if let Some(live) = &mut b.live {
             let speed_sq = dot(speed, speed);
-            if speed_sq >= 225.0 {
+            let horiz_sq = speed[0] * speed[0] + speed[2] * speed[2];
+            if horiz_sq >= 225.0 || (speed[1] < 0.0 && speed_sq >= 225.0) {
                 if let Some(wk) = live.walker_mut() {
                     wk.reel = 0.35;
                 }
@@ -2527,9 +2532,54 @@ impl Bodies {
                 }
             }
             if push > 0.0 && flags & 24 == 0 {
-                for (idx, other) in [(a, b), (b, a)] {
+                for (side, (idx, other)) in [(a, b), (b, a)].into_iter().enumerate() {
                     if idx == NONE || (other != NONE && self.list[other].ghostly()) {
                         continue;
+                    }
+                    let body_rot = self.list[idx].rot;
+                    let mut loss = 0.0f32;
+                    let dv = took[side];
+                    // Gate post-impact lateral grip yield on meaningful off-center or heavy slams using the
+                    // angular velocity delta actually imparted by this contact pair (`delta_yaw`, not pre-existing
+                    // drift spin) so brushing trivial debris while drifting never loosens the tyres:
+                    // - Dynamic body/car hits: arm when `dv >= 12` or `delta_yaw >= 0.25` and off-center leverage
+                    //   (`yaw_lever >= 4.5` and `delta_yaw >= 0.25`) or heavy linear slam (`dv >= 110`).
+                    // - Static wall hits: require a heavy steep slam (`closing >= 78%` of approach speed and `dv >= 115`)
+                    //   so wall grazes and outer-fender corner glances never make tyres feel icy.
+                    let speed_before = self.list[idx]
+                        .live
+                        .as_ref()
+                        .map_or(0.0, |l| dot(l.was, l.was).sqrt());
+                    let wall_graze = other == NONE && (dv < 115.0 || closing_speed < speed_before * 0.78);
+                    if !road && !wall_graze {
+                        let body_up = turn(body_rot, [0.0, 1.0, 0.0]);
+                        let mut torque_vec = [0.0f32; 3];
+                        let mut total_j = 0.0f32;
+                        let sign = if idx == a { 1.0f32 } else { -1.0 };
+                        for t in &self.touches[start..end] {
+                            if t.pushed <= 0.0 {
+                                continue;
+                            }
+                            let r = if idx == a { t.ra } else { t.rb };
+                            let j_vec = scale(t.n, t.pushed * sign);
+                            torque_vec = add(torque_vec, cross(r, j_vec));
+                            total_j += t.pushed;
+                        }
+                        if total_j > 0.0 {
+                            let yaw_lever = dot(body_up, torque_vec).abs() / total_j;
+                            let delta_yaw = dot(self.list[idx].turn_resist(torque_vec), body_up).abs();
+                            if dv >= 12.0 || delta_yaw >= 0.25 {
+                                let contact_dv = dv + delta_yaw * yaw_lever;
+                                let imp_t = ((contact_dv - 18.0) / 35.0).clamp(0.0, 1.0);
+                                let off_t = if yaw_lever >= 4.5 && delta_yaw >= 0.25 {
+                                    ((yaw_lever - 3.5) / 10.0).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let heavy_t = ((dv - 110.0) / 90.0).clamp(0.0, 1.0);
+                                loss = (imp_t * off_t.max(heavy_t * 0.65)).clamp(0.0, 1.0);
+                            }
+                        }
                     }
                     if let Some(live) = &mut self.list[idx].live {
                         let recovering_ground = other == NONE
@@ -2537,6 +2587,11 @@ impl Bodies {
                             && closing_speed < CRUSH_FROM;
                         if live.rides() && !recovering_ground {
                             live.impact_cool = live.impact_cool.max(0.45);
+                            if live.upright == 0.0 && loss > 0.0 {
+                                if let Some(veh) = live.vehicle_mut() {
+                                    veh.impact_slip_loss = (veh.impact_slip_loss + loss).min(1.0);
+                                }
+                            }
                         }
                     }
                 }
@@ -2841,8 +2896,8 @@ impl Bodies {
     /// not the height the wall pushes it at. Dents and cracked glass go by it.
     fn struck_at(&self, t: &super::Touch) -> V {
         let body = &self.list[t.a];
-        let low = body.live.as_ref().map_or(0.0, |l| l.came_low);
-        let raised = t.b == NONE && low > 0.0 && t.ra[1] == super::vehicle::WALL_PUSHES;
+        let (low, push_y) = body.live.as_ref().map_or((0.0, super::vehicle::WALL_PUSHES), |l| (l.came_low, l.came_push_y));
+        let raised = t.b == NONE && low > 0.0 && (t.ra[1] - push_y).abs() < 1e-4;
         add(body.pos, if raised { [t.ra[0], t.ra[1] - low, t.ra[2]] } else { t.ra })
     }
 

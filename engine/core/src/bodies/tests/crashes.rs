@@ -1139,3 +1139,526 @@ fn a_car_at_speed_through_a_ragdoll_throws_it_sanely() {
     assert_eq!(r.ragdoll.bones.iter().filter(|bone| b.holds_place(bone.pos)).count(), 0, "no bone is left inside the car");
     assert!(fastest < 900.0, "no bone is flung faster than 90 m/s by being put out of the hull: {fastest}");
 }
+
+/// Mid-speed (70 km/h, inside the former 63-108 km/h thick-wall blind spot) head-on impact into a thick concrete
+/// wall must use swept speculative CCD so the nose never buries > 0.5 cells past the wall face on arrival, while
+/// still pitching the nose cleanly into the front springs via `WALL_PUSHES_FRONT`.
+#[test]
+fn mid_speed_thick_wall_ccd_limits_penetration_and_pitches_nose() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    living::tests::run(&mut bodies, 0.5, id, [0.0; 3]);
+    assert!(bodies.keep(id, true));
+    let nose_x = {
+        let b = living::tests::the(&bodies, id);
+        bodies.origin.told(b.pos)[0] - b.com[0] + b.size[0] as f32
+    };
+    let wall_x = nose_x.ceil() as i32 + 25;
+    let runs: Vec<Run> = (2400..2450)
+        .flat_map(|y| {
+            (low[2] - 24..low[2] + 44)
+                .map(move |z| Run { x0: wall_x, x1: wall_x + 16, y, z, kind: kind(CONCRETE, OWN) })
+        })
+        .collect();
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    {
+        // Offset sub-cell start by +0.6 cells so base discrete arrival buries > 1.0 cell into the wall.
+        let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        b.pos[0] += 0.6;
+        b.vel = [70.0 / 0.36, 0.0, 0.0];
+        b.rouse();
+    }
+    let mut max_pen = 0.0f32;
+    let mut max_pitch_down_deg = 0.0f32;
+    let mut max_front_press = 0.0f32;
+    let mut max_tipped = 0.0f32;
+    let mut struck = false;
+    for _ in 0..60 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        struck |= has_record(&bodies.out, STRUCK, id);
+        let b = living::tests::the(&bodies, id);
+        for &pt in &b.points {
+            let w = bodies.origin.told(add(b.pos, turn(b.rot, pt)));
+            max_pen = max_pen.max(w[0] - wall_x as f32);
+        }
+        let fwd = turn(b.rot, [1.0, 0.0, 0.0]);
+        max_pitch_down_deg = max_pitch_down_deg.max((-fwd[1]).clamp(-1.0, 1.0).asin().to_degrees());
+        max_tipped = max_tipped.max(living::tests::tipped(b));
+        if let Some(live) = b.live.as_ref() {
+            for f in live.feet.iter().filter(|f| f.steers) {
+                max_front_press = max_front_press.max(f.pressed / f.reach.max(1e-3));
+            }
+        }
+    }
+    assert!(struck, "head-on thick-wall impact must emit STRUCK");
+    assert!(max_pen <= 0.5, "swept thick-wall CCD must prevent discrete penetration pop (max_pen={max_pen:.2} cells)");
+    assert!(max_pitch_down_deg >= 2.0, "frontal wall hit must visibly pitch nose into front springs (got {max_pitch_down_deg:.2} deg)");
+    assert!(max_front_press > 0.55, "frontal wall hit must compress front springs past static sag 0.4 (got {max_front_press:.2})");
+    assert!(max_tipped < 15.0, "frontal wall hit must not roll/flip the car (got {max_tipped:.1} deg)");
+}
+
+/// Square head-on wall hits at 70-180 km/h on raked-nose sports cars and pickups must keep nose-down pitch
+/// bounded (no high-speed endo or swept-only arrival tip), and `struck_at` must never shift unraised touches
+/// underground.
+#[test]
+fn high_speed_frontal_wall_pitch_is_bounded_and_struck_height_is_exact() {
+    for car_name in ["raked", "pickup"] {
+        for kmh in [70.0f32, 110.0, 140.0, 180.0] {
+            let mut bodies = Bodies::new();
+            let low = living::tests::level(&mut bodies);
+            let (id, _, _) = pileup::page_car(&mut bodies, car_name, low);
+            living::tests::run(&mut bodies, 0.5, id, [0.0; 3]);
+            assert!(bodies.keep(id, true));
+            let nose_x = {
+                let b = living::tests::the(&bodies, id);
+                bodies.origin.told(b.pos)[0] - b.com[0] + b.size[0] as f32
+            };
+            let wall_x = nose_x.ceil() as i32 + 28;
+            let runs: Vec<Run> = (2400..2460)
+                .flat_map(|y| {
+                    (low[2] - 24..low[2] + 44)
+                        .map(move |z| Run { x0: wall_x, x1: wall_x + 20, y, z, kind: kind(CONCRETE, OWN) })
+                })
+                .collect();
+            bodies.ground.push(Edit::Runs(runs), false, None);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.vel = [kmh / 0.36, 0.0, 0.0];
+                b.rouse();
+            }
+            let mut max_pitch_deg = 0.0f32;
+            let mut min_struck_y = f32::MAX;
+            for _ in 0..45 {
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                for s in super::contacts::records(&bodies.out, STRUCK).iter().filter(|s| s[0] == id) {
+                    min_struck_y = min_struck_y.min(f32::from_bits(s[3]));
+                }
+                let b = living::tests::the(&bodies, id);
+                let fwd = turn(b.rot, [1.0, 0.0, 0.0]);
+                max_pitch_deg = max_pitch_deg.max((-fwd[1]).clamp(-1.0, 1.0).asin().to_degrees());
+            }
+            assert!(
+                max_pitch_deg < 10.0,
+                "{car_name} at {kmh} km/h head-on pitched too far ({max_pitch_deg:.1} deg)"
+            );
+            assert!(
+                min_struck_y >= 2399.0,
+                "{car_name} at {kmh} km/h reported STRUCK underground (min_struck_y={min_struck_y:.2})"
+            );
+        }
+    }
+}
+
+/// Broadside impacts into a flat concrete wall at 80-100 km/h across sub-cell start offsets must stay on
+/// balanced discrete `meet_whole` (not nose-only thick-wall sweeps) and never roll the car over.
+#[test]
+fn broadside_wall_impacts_do_not_roll_over() {
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    let sideways_rot = [0.0, s, 0.0, s];
+    for kmh in [80.0f32, 90.0, 100.0] {
+        for frac in [0.0f32, 0.25, 0.5, 0.75] {
+            let mut bodies = Bodies::new();
+            let low = living::tests::level(&mut bodies);
+            let (id, _, _) = pileup::page_car(&mut bodies, "raked", low);
+            living::tests::run(&mut bodies, 0.4, id, [0.0; 3]);
+            assert!(bodies.keep(id, true));
+            let pos = living::tests::spot(&bodies, id);
+            assert!(bodies.place(id, [pos[0] + frac, pos[1], pos[2]], sideways_rot));
+            living::tests::run(&mut bodies, 0.2, id, [0.0; 3]);
+            let flank_x = {
+                let b = living::tests::the(&bodies, id);
+                let at = bodies.origin.told(b.pos);
+                let half_w = b.size[2] as f32 * 0.5;
+                at[0] + half_w
+            };
+            let wall_x = flank_x.ceil() as i32 + 16;
+            let runs: Vec<Run> = (2400..2460)
+                .flat_map(|y| {
+                    (low[2] - 40..low[2] + 60)
+                        .map(move |z| Run { x0: wall_x, x1: wall_x + 20, y, z, kind: kind(CONCRETE, OWN) })
+                })
+                .collect();
+            bodies.ground.push(Edit::Runs(runs), false, None);
+            {
+                let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                b.vel = [kmh / 0.36, 0.0, 0.0];
+                b.rouse();
+            }
+            let mut max_tilt_deg = 0.0f32;
+            for _ in 0..60 {
+                bodies.out.clear();
+                bodies.advance(1.0 / 60.0);
+                let b = living::tests::the(&bodies, id);
+                let up = turn(b.rot, [0.0, 1.0, 0.0]);
+                max_tilt_deg = max_tilt_deg.max(up[1].clamp(-1.0, 1.0).acos().to_degrees());
+            }
+            assert!(
+                max_tilt_deg < 30.0,
+                "broadside wall hit at {kmh} km/h (frac={frac}) must not roll raked car (max_tilt={max_tilt_deg:.1} deg)"
+            );
+        }
+    }
+}
+
+/// Overturned cars sliding on their roof must keep full 0.24 friction at both low and high speeds (never
+/// inheriting either the upright underbody taper or the wall-scrape taper), while an upright high-speed
+/// parallel wall scrape tapers friction down cleanly.
+#[test]
+fn overturned_car_keeps_roof_friction_while_fast_wall_scrape_tapers() {
+    // Part A: Upside-down car sliding on its roof at 60 km/h (< 700 cells) and 120 km/h (< 2550 cells)
+    // keeps full 0.24 drag (high-speed wall-scrape leak pushes 120 km/h past 3300 cells).
+    for (kmh, max_slide, secs) in [(60.0f32, 700.0f32, 12usize), (120.0, 2550.0, 18)] {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        let pos = living::tests::spot(&bodies, id);
+        assert!(bodies.place(id, [pos[0], low[1] as f32 + 5.5, pos[2]], [1.0, 0.0, 0.0, 0.0]));
+        living::tests::run(&mut bodies, 0.4, id, [0.0; 3]);
+        let start_x = living::tests::spot(&bodies, id)[0];
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.vel = [kmh / 0.36, 0.0, 0.0];
+            b.rouse();
+        }
+        for _ in 0..60 * secs {
+            bodies.advance(1.0 / 60.0);
+        }
+        let end_b = living::tests::the(&bodies, id);
+        let slid = living::tests::spot(&bodies, id)[0] - start_x;
+        assert!(
+            end_b.vel[0].abs() < 2.0 && slid < max_slide,
+            "overturned car at {kmh} km/h must keep full 0.24 roof friction (slid={slid:.1} cells, max={max_slide:.0}, vx={:.1})",
+            end_b.vel[0]
+        );
+    }
+
+    // Part B: Upright car scraping along a flat concrete wall at 115 km/h (319 cells/s) keeps more forward
+    // momentum than flat 0.24 friction would allow (proves the quadratic speed taper is active).
+    {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        living::tests::run(&mut bodies, 0.4, id, [0.0; 3]);
+        assert!(bodies.keep(id, true));
+        let z_wall = low[2] + 19;
+        let wall: Vec<Run> = (2400..2436)
+            .map(|y| Run { x0: low[0] - 20, x1: low[0] + 900, y, z: z_wall, kind: kind(CONCRETE, OWN) })
+            .collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.vel = [310.0, 0.0, 80.0];
+            b.rouse();
+        }
+        for _ in 0..18 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        let vx = living::tests::the(&bodies, id).vel[0];
+        // At 310 cells/s with 80 cells/s into the wall, flat 0.24 friction scrubs ~19+ cells/s more than the
+        // tapered 0.12 kinetic scrape (flat 0.24 drops below ~255; tapered 0.12 stays > 265).
+        assert!(vx > 265.0, "high-speed parallel wall scrape must glide with reduced kinetic friction (vx={vx:.1})");
+    }
+}
+
+/// Drifting/spinning into trivial low-mass wooden debris must NEVER arm `impact_slip_loss` (contact-imparted
+/// `delta_yaw` must be used rather than total pre-existing drift spin).
+#[test]
+fn drifting_into_light_debris_never_arms_impact_slip_loss() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    living::tests::run(&mut bodies, 0.5, id, [0.0; 3]);
+    assert!(bodies.keep(id, true));
+    let (mid_x, flank_z) = {
+        let b = living::tests::the(&bodies, id);
+        let at = bodies.origin.told(b.pos);
+        (at[0].round() as i32, (at[2] - b.com[2] + b.size[2] as f32).ceil() as i32)
+    };
+    let crate_id = bodies.spawn(block([2, 2, 2], kind(WOOD, OWN)), [2, 2, 2], [mid_x, low[1], flank_z + 3], false);
+    assert!(crate_id > 0);
+    {
+        let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        b.vel = [0.0, 0.0, 120.0];
+        b.spin = [0.0, 2.5, 0.0];
+        b.rouse();
+    }
+    let mut peak_loss = 0.0f32;
+    for _ in 0..30 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        if let Some(veh) = living::tests::the(&bodies, id).live.as_ref().and_then(|l| l.vehicle()) {
+            peak_loss = peak_loss.max(veh.impact_slip_loss);
+        }
+    }
+    assert_eq!(peak_loss, 0.0, "drifting into trivial wooden crate must never arm impact_slip_loss (got {peak_loss:.3})");
+}
+
+/// `meet_body_speculative` must cap the vehicle OBB to `local_top_y` under the walker's predicted XZ footprint
+/// so walkers dropping onto or hovering above a bonnet never collide with empty roof-height air.
+#[test]
+fn swept_walker_above_bonnet_is_not_hit_by_roof_air() {
+    // Part A: Walker hovering above bonnet height at the bumper plane is not hit by a 90 km/h car.
+    {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let car_id = living::tests::car(&mut bodies, low);
+        living::tests::run(&mut bodies, 0.5, car_id, [0.0; 3]);
+        let (nose_x, bonnet_top_y, car_z) = {
+            let b = living::tests::the(&bodies, car_id);
+            let at = bodies.origin.told(b.pos);
+            // `living::tests::car` bonnet ends at local y=6 (roof at y=10).
+            ((at[0] - b.com[0] + b.size[0] as f32).ceil() as i32, (at[1] - b.com[1] + 6.0).ceil() as i32, at[2].round() as i32)
+        };
+        let walker_id = living::tests::person(&mut bodies, [nose_x + 3, bonnet_top_y + 2, car_z - 1], 45.0);
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == car_id).unwrap();
+            b.vel = [90.0 / 0.36, 0.0, 0.0];
+            b.rouse();
+        }
+        // Step 2 frames (0.033 s, ~8 cells travel — bumper passes beneath walker, windshield hasn't reached yet).
+        let mut max_vx = 0.0f32;
+        for _ in 0..2 {
+            bodies.advance(1.0 / 60.0);
+            if let Some(w) = bodies.list.iter().find(|b| b.id == walker_id) {
+                max_vx = max_vx.max(w.vel[0].abs());
+            }
+        }
+        assert!(
+            max_vx < 5.0,
+            "walker hovering above bonnet height must not be thrown by empty roof-height air at bumper plane (max_vx={max_vx:.1})"
+        );
+    }
+
+    // Part B: Walker falling fast onto a parked car's bonnet falls through roof-height air down to the bonnet.
+    {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let car_id = living::tests::car(&mut bodies, low);
+        living::tests::run(&mut bodies, 0.5, car_id, [0.0; 3]);
+        let (bonnet_x, roof_top_y, car_z) = {
+            let b = living::tests::the(&bodies, car_id);
+            let at = bodies.origin.told(b.pos);
+            ((at[0] - b.com[0] + 36.0).round() as i32, (at[1] - b.com[1] + 10.0).ceil() as i32, at[2].round() as i32)
+        };
+        let walker_id = living::tests::person(&mut bodies, [bonnet_x, roof_top_y + 1, car_z - 1], 45.0);
+        {
+            let w = bodies.list.iter_mut().find(|b| b.id == walker_id).unwrap();
+            w.vel = [0.0, -104.0, 0.0];
+            w.rouse();
+        }
+        bodies.advance(1.0 / 60.0);
+        let w = bodies.list.iter().find(|b| b.id == walker_id).unwrap();
+        assert!(
+            w.vel[1] < -20.0,
+            "walker dropping onto bonnet must not stop dead at roof height (vy={:.1})",
+            w.vel[1]
+        );
+    }
+}
+
+/// High-speed car (~140 km/h) approaching a thin felled post lying square across its path must strike it
+/// on the very arrival substep via `hull::meet_post_speculative` in BOTH body-orderings (`veh_is_first = true`
+/// and `false`), before discrete overlap, and emit balanced contacts across tied points without wild yaw.
+#[test]
+fn fast_car_swept_toi_hits_felled_post_in_both_orders() {
+    for post_first in [false, true] {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        // Spawn a real felled 1x14x1 steel post (`live = None`, `persist_sleep = true` so `is_big` holds and
+        // `post_first` flips `veh_is_first`), then lay it across the lane (rotated 90° around X so its shaft runs along Z).
+        let spawn_post = |bodies: &mut Bodies| -> u32 {
+            let post_low = [low[0] + 54, low[1] + 2, low[2] + 2];
+            let id = bodies.next;
+            bodies.next += 1;
+            let mut body = Body::new(id, block([1, 14, 1], kind(crate::kinds::STEEL, OWN)), [1, 14, 1], post_low)
+                .seat(bodies.origin);
+            body.weigh_felled(post_low, 16.0, None);
+            body.persist_sleep = true;
+            bodies.list.push(body);
+            bodies.broadphase_stale = true;
+            id
+        };
+        let (car_id, post_id) = if post_first {
+            let p_id = spawn_post(&mut bodies);
+            let c_id = living::tests::car(&mut bodies, low);
+            (c_id, p_id)
+        } else {
+            let c_id = living::tests::car(&mut bodies, low);
+            let p_id = spawn_post(&mut bodies);
+            (c_id, p_id)
+        };
+        living::tests::run(&mut bodies, 0.25, car_id, [0.0; 3]);
+        // Quarter turn around X lays local +Y along world +Z, square across the bumper.
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let flat_rot = [s, 0.0, 0.0, s];
+        {
+            let car = living::tests::the(&bodies, car_id);
+            let at = bodies.origin.told(car.pos);
+            let nose_x = at[0] - car.com[0] + car.size[0] as f32;
+            // Place 2.0 cells ahead of the nose: zero discrete overlap now, but 140 km/h moves 3.24 cells in one 120 Hz step.
+            assert!(bodies.set_pose(post_id, [nose_x + 2.0, at[1], at[2]], flat_rot, [0.0; 3], [0.0; 3]));
+        }
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == car_id).unwrap();
+            b.vel = [140.0 / 0.36, 0.0, 0.0];
+            b.rouse();
+        }
+        // Single 120 Hz substep: discrete `meet_post` sees 0 overlap; only `meet_post_speculative` catches it.
+        bodies.out.clear();
+        bodies.advance(1.0 / 120.0);
+        let p = bodies.list.iter().find(|b| b.id == post_id).unwrap();
+        assert!(
+            p.vel[0] > 40.0,
+            "140 km/h car must strike felled post on the arrival substep via swept TOI (post_first={post_first}, post_vx={:.1})",
+            p.vel[0]
+        );
+        assert!(
+            p.spin[1].abs() < 2.0,
+            "symmetric felled post across bumper must emit balanced contacts without arbitrary-tie yaw (post_first={post_first}, post_yaw={:.2})",
+            p.spin[1]
+        );
+    }
+}
+
+/// Velocity-oriented flank probe strip must catch a thin 1-cell steel bollard during a sideways drift
+/// (~54 km/h = 150 cells/s, below the former 200 cells/s front-only threshold) without tunneling through it.
+#[test]
+fn sideways_drift_probe_strip_catches_thin_bollard() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    living::tests::run(&mut bodies, 0.5, id, [0.0; 3]);
+    assert!(bodies.keep(id, true));
+    let (mid_x, flank_z) = {
+        let b = living::tests::the(&bodies, id);
+        let at = bodies.origin.told(b.pos);
+        (at[0].round() as i32, (at[2] - b.com[2] + b.size[2] as f32).ceil() as i32)
+    };
+    let post_z = flank_z + 10;
+    // 1x1 cell thin steel bollard directly in the car's sideways drift path.
+    let runs: Vec<Run> = (2400..2424)
+        .map(|y| Run { x0: mid_x, x1: mid_x + 1, y, z: post_z, kind: kind(crate::kinds::STEEL, OWN) })
+        .collect();
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+    b.vel = [0.0, 0.0, 150.0];
+    b.rouse();
+    let mut struck = false;
+    let mut max_flank_z = f32::MIN;
+    for _ in 0..40 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        struck |= has_record(&bodies.out, STRUCK, id);
+        let b = living::tests::the(&bodies, id);
+        let z_hi = bodies.origin.told(b.pos)[2] - b.com[2] + b.size[2] as f32;
+        max_flank_z = max_flank_z.max(z_hi);
+    }
+    assert!(struck, "sideways drift into thin bollard must emit STRUCK");
+    assert!(
+        max_flank_z < post_z as f32 + 4.0,
+        "car drifting sideways must not tunnel clean past 1-cell bollard (max_flank_z={max_flank_z:.1} vs post_z={post_z})"
+    );
+}
+
+/// High-speed car (~140 km/h, > 3 cells/step) approaching a thin living walker figure must emit swept TOI
+/// contact via `hull::meet_body_speculative` and strike the walker instead of tunneling through in one 120 Hz step.
+#[test]
+fn fast_car_swept_toi_hits_walker_without_tunneling() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let car_id = living::tests::car(&mut bodies, low);
+    living::tests::run(&mut bodies, 0.5, car_id, [0.0; 3]);
+    let (nose_x, car_z) = {
+        let b = living::tests::the(&bodies, car_id);
+        let at = bodies.origin.told(b.pos);
+        ((at[0] - b.com[0] + b.size[0] as f32).ceil() as i32, at[2].round() as i32)
+    };
+    let walker_x = nose_x + 14;
+    let walker_id = living::tests::person(&mut bodies, [walker_x, low[1] + 2, car_z - 1], 45.0);
+    bodies.advance(1.0 / 60.0);
+    bodies.list.iter_mut().find(|b| b.id == car_id).unwrap().vel = [140.0 / 0.36, 0.0, 0.0];
+    let mut max_walker_vx = 0.0f32;
+    for _ in 0..20 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        if let Some(w) = bodies.list.iter().find(|b| b.id == walker_id) {
+            max_walker_vx = max_walker_vx.max(w.vel[0]);
+        }
+    }
+    assert!(
+        max_walker_vx > 50.0,
+        "140 km/h car must strike walker via swept TOI rather than tunneling past (max_walker_vx={max_walker_vx:.1})"
+    );
+}
+
+/// Off-center car-to-car collision must arm `impact_slip_loss` so lateral tyre grip briefly yields and lets the
+/// struck car spin out, whereas a light glancing wall scrape must keep `impact_slip_loss == 0.0` (never icy).
+#[test]
+fn impact_slip_loss_arms_on_off_center_car_hit_and_ignores_light_wall_graze() {
+    // Part A: Light 10 deg wall graze at 60 km/h keeps impact_slip_loss strictly at 0.
+    {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let id = living::tests::car(&mut bodies, low);
+        living::tests::run(&mut bodies, 0.5, id, [0.0; 3]);
+        assert!(bodies.keep(id, true));
+        let z_wall = low[2] + 22;
+        let wall: Vec<Run> = (2400..2436)
+            .map(|y| Run { x0: low[0] - 20, x1: low[0] + 400, y, z: z_wall, kind: kind(CONCRETE, OWN) })
+            .collect();
+        bodies.ground.push(Edit::Runs(wall), false, None);
+        let spd = 60.0 / 0.36;
+        let (s, c) = 10.0f32.to_radians().sin_cos();
+        bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [spd * c, 0.0, spd * s];
+        let mut peak_loss = 0.0f32;
+        let mut struck = false;
+        for _ in 0..45 {
+            bodies.drive(id, 0.5, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            struck |= has_record(&bodies.out, STRUCK, id);
+            if let Some(veh) = living::tests::the(&bodies, id).live.as_ref().and_then(|l| l.vehicle()) {
+                peak_loss = peak_loss.max(veh.impact_slip_loss);
+            }
+        }
+        assert!(struck, "light 10 deg graze must still contact the wall");
+        assert_eq!(peak_loss, 0.0, "light wall graze must never arm impact_slip_loss (got {peak_loss:.3})");
+    }
+
+    // Part B: Off-center T-bone hit (1.4 m off center at 70 km/h) arms impact_slip_loss and decays back to 0.
+    {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        let (striker, la, _) = pileup::page_car(&mut bodies, "toro", low);
+        let (target, _, wb) = pileup::page_car(&mut bodies, "parked", [low[0] + 200, low[1], low[2] + 60]);
+        for _ in 0..60 { bodies.advance(1.0 / 60.0); }
+        let (p, q) = (living::tests::spot(&bodies, striker), living::tests::spot(&bodies, target));
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let lean = { let b = living::tests::the(&bodies, target); b.size[0] as f32 * 0.5 - b.com[0] };
+        assert!(bodies.place(striker, p, [0.0, 0.0, 0.0, 1.0]));
+        assert!(bodies.place(target, [p[0] + 25.0 + la + wb, q[1], p[2] + 14.0 + lean], [0.0, h, 0.0, h]));
+        let b = bodies.list.iter_mut().find(|b| b.id == striker).unwrap();
+        b.vel = [70.0 / 0.36, 0.0, 0.0];
+        b.rouse();
+        let mut peak_loss = 0.0f32;
+        let mut peak_yaw = 0.0f32;
+        for _ in 0..45 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let b = living::tests::the(&bodies, target);
+            peak_yaw = peak_yaw.max(b.spin[1].abs());
+            if let Some(veh) = b.live.as_ref().and_then(|l| l.vehicle()) {
+                peak_loss = peak_loss.max(veh.impact_slip_loss);
+            }
+        }
+        let final_loss = living::tests::the(&bodies, target)
+            .live.as_ref().and_then(|l| l.vehicle()).map_or(0.0, |v| v.impact_slip_loss);
+        assert!(peak_loss > 0.25, "off-center car hit must arm impact_slip_loss (got {peak_loss:.3})");
+        assert!(peak_yaw > 0.5, "off-center car hit must induce meaningful yaw spin (got {peak_yaw:.2} rad/s)");
+        assert!(final_loss < 0.05, "impact_slip_loss must decay cleanly after ~0.35 s (got {final_loss:.3})");
+    }
+}

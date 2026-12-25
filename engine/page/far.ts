@@ -348,6 +348,8 @@ struct V {
   wedge: vec4f, bear: vec4f, // bear.zw is the Bay DEM origin relative to the eye.
   light: vec4f,
   keep0: vec4f, keep1: vec4f,
+  // xy: Halton NDC jitter [2*jx/resX, -2*jy/resY]; zw: pixel jitter [jx, jy] in render-res pixels.
+  jitter: vec4f,
   edits: array<vec4f, ${2 * EDITS}>,
 }
 // A section: where its low corner is (from the anchor) and its cell; where it is in its own frame (for windows that
@@ -457,7 +459,12 @@ fn farVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
   // Depth as one over the distance along the look: what is nearer wins (greater), and a tower 10 km off keeps as
   // much of it as a wall 500 m off.
   let d = dot(world, v.forward);
-  out.pos = vec4f(dot(world, v.right) / (v.tanHalf * v.aspect), dot(world, v.up) / v.tanHalf, 1.0, d);
+  out.pos = vec4f(
+    dot(world, v.right) / (v.tanHalf * v.aspect) - v.jitter.x * d,
+    dot(world, v.up) / v.tanHalf - v.jitter.y * d,
+    1.0,
+    d,
+  );
   return out;
 }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @location(0) w0: u32, @location(1) w1: u32, @location(2) w2: u32, @location(3) w3: u32, @location(4) w4: u32) -> Out {
@@ -530,22 +537,21 @@ fn ours(in: Out) -> bool {
   let metBaseReach = reachAt(metAt, v.reach, v.wedge, v.bear, v.keep0, v.keep1);
   let metReach = select(metBaseReach, ditherReach(metBaseReach, in.pos.xy, shadeExtra.jitter.xy), v.light.w > 0.0);
   if (dist < reach && (dist < reach * 0.9 || length(metAt) < metReach)) { return false; }
-  // Nearer than what the march met by more than a pixel's step of this face's depth. The march's rays move by TAA's
-  // sub-pixel jitter each frame and these faces do not: where a far roof lies level with the cells' roof, a plain
-  // "nearer" went to one and then the other as the jitter moved, and the roof flickered between the two. Level, the
-  // cells keep it. Seen nearly edge on (land at the horizon) a pixel's step is several hundredths of the distance, and
-  // that much gave the land to the sea the march met behind it: no more than half a hundredth, where roofs are.
+  // Both the march and far faces now share TAA's sub-pixel jitter, so a level far roof no longer shifts
+  // frame-to-frame relative to the cells' depth; keep the grazing-angle margin so coarse-voxel roof
+  // quantization stays with the cells without giving horizon land back to the sea behind it (#320).
   return along < met - min(stepAlong, along * 0.005);
 }
 struct Drawn { @location(0) colour: vec4f }
 struct DrawnVel { @location(0) colour: vec4f, @location(1) vel: vec2f }
 struct DrawnPortal { @location(0) colour: vec4f, @location(1) mask: f32 }
 struct DrawnPortalVel { @location(0) colour: vec4f, @location(1) mask: f32, @location(2) vel: vec2f }
-// Static camera-reprojected motion vector (prevUV - curUV) emitted directly by far's colour pass (#1181),
-// retiring the full-screen march-patch-vel pass.
+// Static camera-reprojected motion vector (prevUV - jitUV) emitted directly by far's colour pass (#1181),
+// retiring the full-screen march-patch-vel pass. Adding v.jitter.zw cancels farVertex's NDC jitter so
+// stationary skyline pixels emit exact (0, 0) velocity against the unjittered prevViewProj.
 fn motionAt(pixel: vec2f, seen: vec3f) -> vec2f {
   if (shadeExtra.info.x < 0.5) { return vec2f(0.0); }
-  let curUV = pixel / g.res;
+  let curUV = (pixel + v.jitter.zw) / g.res;
   let worldPos = g.eye + seen;
   let prevClip = shadeExtra.prevViewProj * vec4f(worldPos, 1.0);
   if (prevClip.w <= 1e-4) { return vec2f(2.0, 2.0); }
@@ -933,8 +939,9 @@ struct HorizonOut {
     return HorizonOut(vec4f(outPos, 0.0, 1.0), vec3f(0.0), normal, 0.0, 1u);
   }
   let at = point + vec3f(v.bear.z, g.sea - g.eye.y, v.bear.w);
-  return HorizonOut(vec4f(dot(at, v.right) / (v.tanHalf * v.aspect),
-                          dot(at, v.up) / v.tanHalf, NEAR, dot(at, v.forward)), at, normal, point.y, 0u);
+  let d = dot(at, v.forward);
+  return HorizonOut(vec4f(dot(at, v.right) / (v.tanHalf * v.aspect) - v.jitter.x * d,
+                          dot(at, v.up) / v.tanHalf - v.jitter.y * d, NEAR, d), at, normal, point.y, 0u);
 }
 struct HorizonSample { colour: vec4f, depth: f32, seen: vec3f }
 fn horizon(in: HorizonOut) -> HorizonSample {
@@ -944,7 +951,7 @@ fn horizon(in: HorizonOut) -> HorizonSample {
   var rd = vec3f(0.0);
   var colour = vec3f(0.0);
   if (in.sea == 1u) {
-    let uv = in.pos.xy / g.res * 2.0 - 1.0;
+    let uv = (in.pos.xy + v.jitter.zw) / g.res * 2.0 - 1.0;
     rd = normalize(v.forward + v.right * (uv.x * v.tanHalf * v.aspect) - v.up * (uv.y * v.tanHalf));
     if (rd.y >= 0.0 || g.eye.y <= g.sea) { discard; }
     let t = (g.sea - g.eye.y) / rd.y;
@@ -1568,7 +1575,7 @@ export class FarDraws {
 export interface Far {
   readonly listing: Listing | null
   /** Draws the far model into `to`, after the march (whose depth it reads) and before what is drawn among the cells. */
-  draw(encoder: GPUCommandEncoder, to: Target, view: View, velocity?: GPUTextureView | null): void
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, velocity?: GPUTextureView | null, ndcJitter?: readonly [number, number]): void
   /** Each pixel's building number and way as the far model draws it over `to`'s depth, into `ids` (cleared): for measuring. */
   drawIds(encoder: GPUCommandEncoder, ids: GPUTextureView, depth: GPUTextureView, size: readonly [number, number], view: View): void
   /** Each pixel's window (fsKeys) into `keys` (rgba32uint) and where it is from the eye into `at` (rgba32float), both cleared: for placing the eggs' lockers. Resolves once it is in `encoder`. */
@@ -1826,7 +1833,7 @@ export async function far(
     return { vertex: upload(verts, GPUBufferUsage.VERTEX), index: upload(indices, GPUBufferUsage.INDEX), indexCount }
   })() : null
   let drewHorizon = false
-  const uniforms = device.createBuffer({ size: 160 + EDITS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const uniforms = device.createBuffer({ size: 176 + EDITS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const windows = device.createBuffer({ size: 16 * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const fallbackMotion = device.createBuffer({ label: 'far motion fallback', size: SHADE_EXTRA_BYTES, usage: GPUBufferUsage.UNIFORM })
   const aerialSampler = device.createSampler({ label: 'far aerial', magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge' })
@@ -2117,7 +2124,7 @@ export async function far(
   const { planes, setPlanes, inView, coverage } = farVisibility()
   const needBuf: boolean[] = new Array(C).fill(false)
   const fetchBuf: boolean[] = new Array(C + 1).fill(false)
-  const uBuf = new Float32Array(40)
+  const uBuf = new Float32Array(44)
   const boxBuf = new Float32Array(EDITS * 8)
   const prevCover = new Uint32Array(128)
   let coverInit = false, prevReach = -1, prevNear = -1, prevMapX = 0, prevMapZ = 0, prevKept: readonly number[] | null = null, prevEditsSig = ''
@@ -2250,7 +2257,7 @@ export async function far(
     get depth() { return own?.view ?? null },
     get portalMask() { return maskTex?.view ?? null },
     warmSecondary() { warmPortal() },
-    draw(encoder, to, view, velocity = null) {
+    draw(encoder, to, view, velocity = null, ndcJitter) {
       const activeMarch = getMarch()
       const alloc = to.allocSize ?? to.size
       const usePortal = activeMarch.screen.portal && activeMarch.screen.up > 0
@@ -2258,13 +2265,13 @@ export async function far(
       const hasVel = Boolean(velocity)
       if (usePortal && !picturePortal) warmPortal()
       if (usePortal && hasVel && picturePortalVel) {
-        pass(encoder, [to.color, ownMask(alloc), velocity!], to.depth, to.size, alloc, view, picturePortalVel, false, true, wantNeon ? neonPipelineFor(true, true) : null, picturePortalOpaqueVel, seedPortalVelPipe, boundaryDepthPortalVel)
+        pass(encoder, [to.color, ownMask(alloc), velocity!], to.depth, to.size, alloc, view, picturePortalVel, false, true, wantNeon ? neonPipelineFor(true, true) : null, picturePortalOpaqueVel, seedPortalVelPipe, boundaryDepthPortalVel, ndcJitter)
       } else if (usePortal && picturePortal) {
-        pass(encoder, [to.color, ownMask(alloc)], to.depth, to.size, alloc, view, picturePortal, false, true, wantNeon ? neonPipelineFor(true, false) : null, picturePortalOpaque, seedPortalPipe, boundaryDepthPortal)
+        pass(encoder, [to.color, ownMask(alloc)], to.depth, to.size, alloc, view, picturePortal, false, true, wantNeon ? neonPipelineFor(true, false) : null, picturePortalOpaque, seedPortalPipe, boundaryDepthPortal, ndcJitter)
       } else if (hasVel) {
-        pass(encoder, [to.color, velocity!], to.depth, to.size, alloc, view, pictureVel, false, false, wantNeon ? neonPipelineFor(false, true) : null, pictureOpaqueVel, seedVelPipe, boundaryDepthVel)
+        pass(encoder, [to.color, velocity!], to.depth, to.size, alloc, view, pictureVel, false, false, wantNeon ? neonPipelineFor(false, true) : null, pictureOpaqueVel, seedVelPipe, boundaryDepthVel, ndcJitter)
       } else {
-        pass(encoder, [to.color], to.depth, to.size, alloc, view, picture, false, false, wantNeon ? neonPipelineFor(false, false) : null, pictureOpaque, seedPipe, boundaryDepth)
+        pass(encoder, [to.color], to.depth, to.size, alloc, view, picture, false, false, wantNeon ? neonPipelineFor(false, false) : null, pictureOpaque, seedPipe, boundaryDepth, ndcJitter)
       }
       if ((!stats.faces && !drewHorizon) || !own) return
       let bind = mergeBinds.get(own.view)
@@ -2313,7 +2320,7 @@ export async function far(
   // rest, so the pass switches pipeline at most once a frame (#429).
   const draws = new FarDraws(lods, C)
   const drawView: FarDrawView = { ex: 0, ey: 0, ez: 0, planes, cutReach: 0, inv10Focal: 0, exact: false, furthCells: 0, changed, changedTurn: 0, tileSize: size, landmarkReach: LANDMARK_CELLS, neonBoxes, neonCount: 0, opaqueReach: Infinity, nowSec: 0, editBoxes, editCount: 0 }
-  const pass = (encoder: GPUCommandEncoder, colours: GPUTextureView[], depth: GPUTextureView, sz: readonly [number, number], allocSz: readonly [number, number], view: View, pipeline: GPURenderPipeline, clear: boolean, clearPortalMask = false, neonPipeline: GPURenderPipeline | null = null, opaquePipeline: GPURenderPipeline | null = null, depthSeedPipe: GPURenderPipeline | null = null, boundaryDepthPipe: GPURenderPipeline | null = null) => {
+  const pass = (encoder: GPUCommandEncoder, colours: GPUTextureView[], depth: GPUTextureView, sz: readonly [number, number], allocSz: readonly [number, number], view: View, pipeline: GPURenderPipeline, clear: boolean, clearPortalMask = false, neonPipeline: GPURenderPipeline | null = null, opaquePipeline: GPURenderPipeline | null = null, depthSeedPipe: GPURenderPipeline | null = null, boundaryDepthPipe: GPURenderPipeline | null = null, ndcJitter?: readonly [number, number]) => {
     const activeMarch = getMarch()
     frame++
     const reach = self.reach * 10, aspect = sz[0] / sz[1], focal = sz[1] / (2 * view.tanHalf), eye = view.eye
@@ -2622,6 +2629,12 @@ export async function far(
     } else {
       uBuf[32] = 0; uBuf[33] = 0; uBuf[34] = 0; uBuf[35] = 0; uBuf[36] = 0; uBuf[37] = 0; uBuf[38] = 0; uBuf[39] = 0
     }
+    if (clear || !ndcJitter) {
+      uBuf[40] = 0; uBuf[41] = 0; uBuf[42] = 0; uBuf[43] = 0
+    } else {
+      uBuf[40] = ndcJitter[0]; uBuf[41] = ndcJitter[1]
+      uBuf[42] = ndcJitter[0] * sz[0] * 0.5; uBuf[43] = -ndcJitter[1] * sz[1] * 0.5
+    }
     device.queue.writeBuffer(uniforms, 0, uBuf)
     boxBuf.fill(0)
     for (let i = 0; i < edits.length; i++) {
@@ -2629,7 +2642,7 @@ export async function far(
       boxBuf[o] = e[0] - ex; boxBuf[o + 1] = e[1] - ey; boxBuf[o + 2] = e[2] - ez; boxBuf[o + 3] = 0
       boxBuf[o + 4] = e[3] - ex; boxBuf[o + 5] = e[4] - ey; boxBuf[o + 6] = e[5] - ez; boxBuf[o + 7] = 1
     }
-    device.queue.writeBuffer(uniforms, 160, boxBuf)
+    device.queue.writeBuffer(uniforms, 176, boxBuf)
     const wedgeNear = wedge ? near : 0
     const editsSig = edits.length ? edits.join(';') : ''
     let coverDirty = !coverInit || reach !== prevReach || wedgeNear !== prevNear || mapX !== prevMapX || mapZ !== prevMapZ || kept !== prevKept || editsSig !== prevEditsSig

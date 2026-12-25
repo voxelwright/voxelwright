@@ -283,4 +283,34 @@ test('wheels.ts keeps wheels mounted inside wheel wells under turn roll, crest d
   for (const [idx, w] of sideRenderer.state.get(101).wheels.entries()) {
     assert.equal(w.susp, 0, `overturned wheel ${idx} stays centered at rest hub (got ${w.susp})`)
   }
+
+  // 4. Core `WHEELS.press` / `down` telemetry drives bumpstop compression, airborne droop, and keeps resting
+  // tyres flush on level ground even when the drawn wheel profile doesn't match `foot.at[1] - 0.6 * foot.reach`.
+  const restRenderer = await makeRenderer()
+  const restFoot = car.motor.feet[0]
+  // Body position where the physics foot sits at static sag (`press = 0.4` -> road at `y = 0`).
+  const staticBodyY = car.size[1] / 2 - (restFoot.at[1] - 0.6 * restFoot.reach)
+  const restVeh = makeVehicle([100, staticBodyY, 100])
+  restRenderer.step(1 / 60, [{ ...restVeh, press: [0.4, 0.4, 0.4, 0.4], down: [1, 1, 1, 1] }], () => 0)
+  const restSt = restRenderer.state.get(101)
+  for (const [idx, w] of restSt.wheels.entries()) {
+    const prof = carved.profile.feet[idx]
+    const tyreBottomY = staticBodyY + (prof.restHubY - car.size[1] / 2) + w.susp - prof.radius
+    assert.ok(Math.abs(tyreBottomY) <= 0.15,
+      `resting core press=0.4 must keep patrol wheel ${idx} flush on road (tyreBottomY=${tyreBottomY.toFixed(3)} cells)`)
+  }
+  const physRenderer = await makeRenderer()
+  const baseVeh = makeVehicle([100, 12.0, 100])
+  physRenderer.step(1 / 60, [{ ...baseVeh, press: [0.4, 0.4, 0.9, 0.4], down: [1, 1, 1, 0] }], () => 0)
+  const physSt = physRenderer.state.get(101)
+  assert.ok(physSt.wheels[2].susp > 0.5,
+    `compressed core spring (press=0.9) lifts visual wheel into arch (got ${physSt.wheels[2].susp.toFixed(3)})`)
+  assert.ok(physSt.wheels[3].susp < -0.5,
+    `airborne core wheel (down=0) droops visual wheel (got ${physSt.wheels[3].susp.toFixed(3)})`)
+  // Overturned vehicle still zeroes susp even when `press` is supplied.
+  const sidePhys = await makeRenderer()
+  sidePhys.step(1 / 60, [{ ...makeVehicle([100, 12.0, 100], sideQ), press: [0.9, 0.9, 0.9, 0.9], down: [1, 1, 1, 1] }], () => 0)
+  for (const [idx, w] of sidePhys.state.get(101).wheels.entries()) {
+    assert.equal(w.susp, 0, `overturned wheel ${idx} ignores core press and stays at 0 (got ${w.susp})`)
+  }
 })
