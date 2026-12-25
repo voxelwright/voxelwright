@@ -759,7 +759,7 @@ export function expectLocalOcc(st: MarchState): boolean {
 
 // Immediate and paced startup share one list. Each slice reads the active
 // settings when it runs, even if the player changed tiers since scheduling.
-const litByNight = (st: MarchState) => lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
+const litByNight = (st: MarchState) => (Number.isFinite(st.day) ? lightsNow(st) : 0) > 0 || (st.screen?.up ?? 0) > 0 || (st.localLights?.count ?? 0) > 0
 
 /**
  * Whether the loader may go before this variant is made (`takesUpgrades`). By day the boot march stands in for all of
@@ -797,7 +797,7 @@ export function warmActiveShadeVariants(st: MarchState, slice: 'all' | 'current'
   // Upgrade-only tiled class pipelines (WS1 S7a, #2646): strictly behind takesUpgrades(), capped to the active
   // on-screen variant and its day/night neighbour (<= 2 variants, <= 10 pipelines), +0 boot / +0 loader pipelines.
   if (st.fastShadeOn) {
-    st.shadeClassPipelines.clear()
+    st.shadeClassPipelines?.clear()
   } else if (takesUpgrades(st.device)) {
     const classWantGi = st.giOn
     const classWantRestir = st.restirExpected

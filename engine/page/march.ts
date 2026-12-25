@@ -37,7 +37,7 @@ import { newLampFold } from './march/lamp-fold.ts'
 import { newRoughRefl } from './march/rough-refl.ts'
 import { restirFoldAsked } from './lamp-fold.ts'
 import { roughReflAsked } from './rough-refl.ts'
-export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE, TILE_LISTS_OFF } from './march/config.ts'
+export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE, SHADE_CLASS_OFF, TILE_LISTS_OFF } from './march/config.ts'
 export { LANDMARK_LIGHT, NEON_LIGHT, LEAF_NIGHT, NIGHT_WALL, materials, PAINT, AUTOTILE } from './march/materials.ts'
 export { GLOBALS, SCREEN, NOISE, FOG, sunlitText, SUNLIT, GLASS, HANDOVER, EDITED, AIR, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, LIGHT } from './march/wgsl-lib.ts'
 export type { View, MarcherDrawExtra, SkylineRadianceFeed, PortalRenderTarget, GlowPresentOptions, PhotoCaptureOptions, PhotoCaptureResult, AuxViewOptions, BufferCaptureOptions, WaterCausticsOptions, MarcherExternalPasses, OverlayTemporal, Marcher, MarcherOptions, Moon, Beacon, NeonLight, Air, TiledShadePipelines, ShadeClassCompileRecord, ShadeClassCompileMs } from './march/types.ts'
@@ -533,6 +533,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         key: drawn?.key ?? '', wanted: drawn?.key === st.requestedShadeKey,
         requestedKey: st.requestedShadeKey, requestedState: st.shadePipelines.status(st.requestedShadeKey),
         localLights: drawn?.night ?? false, mirrors: drawn?.mirrors ?? false,
+        tiled: st.lastShadeTiled,
       }
     },
     get giRan() { return st.lastGiRan },

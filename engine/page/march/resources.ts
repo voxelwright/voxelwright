@@ -286,6 +286,7 @@ export function releaseTileLists(st: MarchState) {
   st.tileGrid[0] = 0
   st.tileGrid[1] = 0
   st.lastTileListsRan = false
+  st.lastShadeTiled = false
   if (!old) return
   unbindSurface(st)
   if (st.shadeBind0) st.shadeBind0 = makeShadeBind0(st)
@@ -1003,6 +1004,7 @@ export function createFrameBuffers(st: MarchState): void {
   st.tileMaxTiles = 0
   st.tileGrid = [0, 0]
   st.lastTileListsRan = false
+  st.lastShadeTiled = false
   st.reflListCap = 0
   st.reflAllocW = 0
   st.reflAllocH = 0
@@ -1164,7 +1166,7 @@ export function releaseScreenTargets(st: MarchState): void {
   if (st.reflListBuf) { safe(() => st.reflListBuf!.destroy()); st.reflListBuf = null }
   const oldTileLists = st.tileListsBuf
   st.tileListsBuf = null
-  st.tileMaxTiles = 0; st.tileGrid[0] = 0; st.tileGrid[1] = 0; st.lastTileListsRan = false
+  st.tileMaxTiles = 0; st.tileGrid[0] = 0; st.tileGrid[1] = 0; st.lastTileListsRan = false; st.lastShadeTiled = false
   if (oldTileLists) {
     if (st.shadeBind0) st.shadeBind0 = makeShadeBind0(st)
     safe(() => oldTileLists.destroy())

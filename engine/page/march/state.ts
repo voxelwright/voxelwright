@@ -221,6 +221,7 @@ export class MarchState {
   coldShadePending!: boolean
   coldShadeToken!: number
   lastDrawnShade: CompiledShade | null = null
+  lastShadeTiled = false
   probeShadeMod!: GPUShaderModule | null
   probeShadeLayout1!: GPUBindGroupLayout | null
   probeShadeLayout3!: GPUBindGroupLayout | null

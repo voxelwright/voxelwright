@@ -85,6 +85,7 @@ export async function reshade(st: MarchState, change: (wgsl: string) => string, 
   st.coldShadeToken++
   st.coldShadePending = false
   st.lastDrawnShade = null
+  st.lastShadeTiled = false
   st.requestedShadeKey = ''
   st.beamBind0 = makeBeamBind0(st)
   st.visBind0 = makeVisBind0(st)

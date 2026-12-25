@@ -500,7 +500,8 @@ export interface Marcher {
    *  still view only): `beam`, `visCoarse`, `visFlat`, `visEdges`, `vis` (all three, or the one full-size trace),
    *  `gtao` (its depth and normal pre-pass too). `csSurfaceGbuf` leaves nothing out: the half G-buffer is drawn in its
    *  render pass instead of written by `cs_refl_classify`. `tileListsOff` skips 16x16 shade-class tile-list emission
-   *  in `cs_refl_classify` for a paired cost check (#2646, slice S5). Nor does `restirOwnDenoise`: ReSTIR's light goes through the
+   *  in `cs_refl_classify` for a paired cost check (#2646, slice S5). `classShade` falls back from 5-bucket tiled
+   *  indirect class shading to the full-screen monolith `draw(3)` for parity and paired A/B checks (slice S7b). Nor does `restirOwnDenoise`: ReSTIR's light goes through the
    *  GI's and the reflections' denoisers (`restirFoldDenoise`). `roughReflClipmap`: rough reflections shade their own
    *  hits again, where `roughReflClipmap` is on. Null: all drawn. */
   ablate: ReadonlySet<string> | null
@@ -513,6 +514,7 @@ export interface Marcher {
     requestedState: 'cold' | 'warming' | 'ready' | 'failed'
     localLights: boolean
     mirrors: boolean
+    tiled: boolean
   }
   /** Debug only (#704, main.ts `stepsBy`): a step-count picture (`COUNT`) is traced as a frame is, with the beam's head
    *  start, the sparse visibility's flat fill (a pixel it fills counts 1) and the look through glass, where without

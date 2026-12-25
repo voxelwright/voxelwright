@@ -2,7 +2,7 @@
 import type { Moon } from './types.ts'
 import { SPAN_F32 } from './span.ts'
 import { SPAN_LIT_F32 } from './span-light.ts'
-import { SHADE_TILE_LISTS_OFF, tileListsAsked } from '../march-shade/tile-lists.ts'
+import { SHADE_CLASS_OFF, SHADE_TILE_LISTS_OFF, tileListsAsked } from '../march-shade/tile-lists.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -58,8 +58,9 @@ export const CS_SURFACE_GBUF_OFF = 'csSurfaceGbuf'
 /**
  * `cs_refl_classify` emits 16x16 disjoint shade-class tile lists and `drawIndirect` args (#2646, slice S5).
  * Diagnostic override: `?tile_lists=0` or `tileListsOff` in `engine.off` disables emission for a paired A/B.
+ * `classShade` in `engine.off` falls back to full-screen monolith `draw(3)` while keeping tile-list emission active (slice S7b).
  */
-export { SHADE_TILE_LISTS_OFF as TILE_LISTS_OFF, tileListsAsked }
+export { SHADE_CLASS_OFF, SHADE_TILE_LISTS_OFF as TILE_LISTS_OFF, tileListsAsked }
 export const TILE_LISTS_ON = tileListsAsked(globalThis.location?.search ?? '')
 
 /** Byte size of `ReflParams` uniform buffer (`dims`, `state`, `prevDims`, `tileInfo`: 4 x vec4 = 64 bytes). */

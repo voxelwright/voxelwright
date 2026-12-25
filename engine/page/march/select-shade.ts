@@ -55,7 +55,7 @@ function recordColdDraw(st: MarchState, pipeline: GPURenderPipeline) {
 /** Without sun maps every shadow is traced, so a variant without the ray would light everything (#1880). */
 const castsShadows = (st: MarchState, s: ShadeVariant) => st.maps || s.traceSun
 
-export function selectShade(st: MarchState, request: ShadeVariant, compute: boolean, far: boolean, defer: boolean, waitingForSplit: boolean): CompiledShade {
+export function selectShade(st: MarchState, request: ShadeVariant, compute: boolean, far: boolean, defer: boolean, waitingForSplit: boolean, allowTiledWarm = true): CompiledShade {
   // Exact attachment layouts. Neither draw changes the last interactive frame.
   if (request.readback || request.isUnder) return requireShade(st, request)
 
@@ -100,7 +100,7 @@ export function selectShade(st: MarchState, request: ShadeVariant, compute: bool
     }
   }
   const waitingForLighting = isTransientClassVariant(st, request)
-  if (!defer && !waitingForSplit && !intermediate && !waitingForLighting && takesUpgrades(st.device)) {
+  if (allowTiledWarm && !defer && !waitingForSplit && !intermediate && !waitingForLighting && takesUpgrades(st.device)) {
     warmClassPipelines(st, request, true)
   }
   recordColdDraw(st, selected.pipeline)

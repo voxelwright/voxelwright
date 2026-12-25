@@ -3,13 +3,13 @@ import type { MarchState } from './state.ts'
 import { type Target, viewProjection, NEAR, FAR } from '../../probe/gpu.ts'
 import type { View, MarcherDrawExtra } from './types.ts'
 import { marchView, tell, lightsNow, wrap2048 } from './globals.ts'
-import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_PAGED_MIP_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32, BEAM_ON, VIS_NORMAL_FORMAT, CS_SURFACE_GBUF_OFF } from './config.ts'
+import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_PAGED_MIP_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32, BEAM_ON, VIS_NORMAL_FORMAT, CS_SURFACE_GBUF_OFF, SHADE_CLASS_OFF, TILE_LISTS_OFF } from './config.ts'
 import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
 import { selectShade } from './select-shade.ts'
-import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf, tileListsWanted } from './pipelines.ts'
+import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf, tileListsWanted, classPipelinesReady } from './pipelines.ts'
 import { DEFAULT_SKY_EXPOSURE, getSkyControls, nightWeight } from '../style.ts'
 import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, ensureTileListBuffers, restirPackedLayers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
-import { SHADE_TILE_ARGS_BYTES, shadeTileGrid } from '../march-shade/tile-lists.ts'
+import { SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_STRIDE_BYTES, SHADE_TILE_BUCKETS, shadeTileGrid } from '../march-shade/tile-lists.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
 import { lightBudget } from '../light-budget.ts'
 import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
@@ -182,7 +182,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     useCaustics: wantCaustics, useStudioPodium: wantStudioPodium,
   })
   const waitingForSplit = Boolean(wantsMirrors && canSplitRefl && !wantSplitRefl && (st.reflLoading || (wantNight && st.reflNightLoading)))
-  const shade = selectShade(st, request, runCompute, useFar, deferWarmThisFrame, waitingForSplit)
+  const allowTiledWarm = !isReadback && !wantUnder && !only && !podiumFast && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
+  const shade = selectShade(st, request, runCompute, useFar, deferWarmThisFrame, waitingForSplit, allowTiledWarm)
   const { pipeline: activeShade, mirrors, night: useNight, useCluster, useGi, useRestir, useSplitRefl, useCaustics } = shade
   runGtao &&= shade.useGtao
   const runGi = wantGi && useGi
@@ -458,7 +459,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   st.lastRestirRan = false
   st.lastReflRan = false
   st.lastTileListsRan = false
-  if (!isReadback) { st.tileGrid[0] = 0; st.tileGrid[1] = 0 }
+  if (!isReadback) { st.tileGrid[0] = 0; st.tileGrid[1] = 0; st.lastShadeTiled = false }
 
   if (runCompute) {
     paceRan(PACE_GPU_VIS_TRACE)
@@ -948,13 +949,39 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         pass.setViewport?.(0, 0, w, h, 0, 1)
         if (only) pass.setScissorRect?.(only[0], only[1], only[2], only[3])
         else pass.setScissorRect?.(0, 0, w, h)
-        pass.setPipeline(activeShade)
+        const expectedTileGrid = shadeTileGrid(w, h)
+        const drawShade = !st.self.ablate?.has('shade')
+        const classPipes = drawShade
+          && !isReadback && !wantUnder && !only && !podiumFast && !st.fastShadeOn
+          && !shade.isUnder && !shade.readback && !shade.useFastShade && !shade.useStudioPodium
+          && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
+          && !st.self.ablate?.has(SHADE_CLASS_OFF)
+          && !st.self.ablate?.has(TILE_LISTS_OFF)
+          && st.lastTileListsRan
+          && st.tileArgsBuf !== null
+          && st.tileListsBuf !== null
+          && st.tileGrid[0] === expectedTileGrid[0]
+          && st.tileGrid[1] === expectedTileGrid[1]
+          && st.tileMaxTiles >= expectedTileGrid[0] * expectedTileGrid[1]
+          ? classPipelinesReady(st, shade.key)
+          : null
+        const useClassDraw = classPipes !== null
+        pass.setPipeline(useClassDraw ? classPipes[0] : activeShade)
         pass.setBindGroup(0, st.shadeBind0)
         const activeShadeBind1 = runSplitRefl && st.shadeBind1Refl ? st.shadeBind1Refl[st.reflPing] : st.shadeBind1
         if (activeShadeBind1) pass.setBindGroup(1, activeShadeBind1)
         pass.setBindGroup(2, resolveShadeBind2(st))
         pass.setBindGroup(3, resolveShadeBind3(st))
-        if (!st.self.ablate?.has('shade')) pass.draw(3)
+        if (useClassDraw) {
+          const tileArgs = st.tileArgsBuf!
+          for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
+            if (b > 0) pass.setPipeline(classPipes[b])
+            pass.drawIndirect(tileArgs, b * SHADE_TILE_ARGS_STRIDE_BYTES)
+          }
+          st.lastShadeTiled = true
+        } else if (drawShade) {
+          pass.draw(3)
+        }
         pass.end()
       },
     })

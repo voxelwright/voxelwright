@@ -51,6 +51,15 @@ test('renderLedger and --report save unified paired scales schema cleanly withou
   assert.match(md, /`cut:sunTaps`/)
   assert.doesNotMatch(md, /## Paired switches/)
 
+  // Paired classShade row includes tiled A/B confirmation in markdown without changing columns.
+  const tiledMd = renderLedger({
+    ...sampleLedger,
+    experiments: {
+      paired: [{ ...sampleLedger.experiments.paired[0], part: 'classShade', aTiled: true, bTiled: false }],
+    },
+  })
+  assert.match(tiledMd, /`classShade` \(tiled A=on, B=off\)/)
+
   // --report CLI smoke test (simulates save() markdown generation without launching Chrome)
   const dir = mkdtempSync(join(tmpdir(), 'frame-ledger-report-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

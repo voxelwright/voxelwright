@@ -19,8 +19,11 @@ export const SHADE_TILE_DRAW_VERTICES = 6
 /** Four u32 words per WebGPU `DrawIndirectParameters` record: { vertexCount, instanceCount, firstVertex, firstInstance }. */
 export const SHADE_TILE_ARGS_STRIDE_U32 = 4
 
+/** Byte stride of one `DrawIndirectParameters` record in `tileArgsBuf` (4 x 4 = 16 bytes). */
+export const SHADE_TILE_ARGS_STRIDE_BYTES = SHADE_TILE_ARGS_STRIDE_U32 * 4
+
 /** Byte size of the 5-bucket `drawIndirect` argument buffer (5 x 16 = 80 bytes). */
-export const SHADE_TILE_ARGS_BYTES = SHADE_TILE_BUCKETS * SHADE_TILE_ARGS_STRIDE_U32 * 4
+export const SHADE_TILE_ARGS_BYTES = SHADE_TILE_BUCKETS * SHADE_TILE_ARGS_STRIDE_BYTES
 
 /** Initial words copied into `tileArgsBuf` before `cs_refl_classify` each frame: vertexCount = 6, instanceCount = 0. */
 export const SHADE_TILE_ARGS_RESET = new Uint32Array([
@@ -33,6 +36,9 @@ export const SHADE_TILE_ARGS_RESET = new Uint32Array([
 
 /** The `engine.off` name (`march.ablate`) that turns 16x16 tile-list emission off in `cs_surface` for a paired A/B. */
 export const SHADE_TILE_LISTS_OFF = 'tileListsOff'
+
+/** The `engine.off` name (`march.ablate`) that forces full-screen monolith shading instead of 5-bucket tiled class drawing (#2646, slice S7b). */
+export const SHADE_CLASS_OFF = 'classShade'
 
 /** Diagnostic override: `?tile_lists=0` disables 16x16 shade-class tile-list emission in `cs_surface`. */
 export const tileListsAsked = (search: string): boolean => new URLSearchParams(search).get('tile_lists') !== '0'

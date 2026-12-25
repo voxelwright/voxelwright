@@ -17,7 +17,7 @@ import {
   CLASS_ALL, CLASS_GROUND, CLASS_SKY, CLASS_SOFT, CLASS_WALL, shadeTiledClassConstants,
 } from '../page/march-shade/shade-class.ts'
 import {
-  SHADE_TILE_BUCKET_NAMES, SHADE_TILE_BUCKETS, SHADE_TILE_DRAW_VERTICES, SHADE_TILE_SIZE,
+  SHADE_CLASS_OFF, SHADE_TILE_ARGS_STRIDE_BYTES, SHADE_TILE_BUCKET_NAMES, SHADE_TILE_BUCKETS, SHADE_TILE_DRAW_VERTICES, SHADE_TILE_SIZE,
   classifyShadeTiles16, packShadeTileCoord, shadeTileGrid, shadeTileNdcQuad, shadeTileVertexNdc,
 } from '../page/march-shade/tile-lists.ts'
 import { marcher } from '../page/march.ts'
@@ -468,7 +468,8 @@ test('tiled class pipelines add +0 boot/+0 loader compiles, respect takesUpgrade
     const activeKey = m.shadeDrawn.requestedKey
     assert.ok(m.liveClassVariants.includes(activeKey), `active shade key ${activeKey} is in liveClassVariants ${JSON.stringify(m.liveClassVariants)}`)
     const shadeDraws = stub.renderDraws.filter((d) => d.pipeline.startsWith('march'))
-    assert.ok(shadeDraws.length >= 1 && shadeDraws.every((d) => d.kind === 'draw' && d.vertexCount === 3 && d.entryPoint === 'vs'), 'S7a keeps default drawing strictly on full-screen monolith vs')
+    assert.ok(shadeDraws.length >= 1 && shadeDraws.every((d) => d.kind === 'draw' && d.vertexCount === 3 && d.entryPoint === 'vs'), 'draws full-screen monolith vs while class pipelines are warming')
+    assert.equal(m.shadeDrawn.tiled, false, 'shadeDrawn.tiled is false before all 5 class pipelines are ready')
 
     // Verify atomic readiness and descriptor layout/constants across all 5 buckets for the active day variant.
     // With maxConcurrentCompiles = 4, buckets 0..3 start first while bucket 4 waits in pipeline-registry's bounded queue!
@@ -523,16 +524,36 @@ test('tiled class pipelines add +0 boot/+0 loader compiles, respect takesUpgrade
     assert.equal(snapDone.upgradesPending, 0, 'upgradesPending drained to 0')
     assert.ok(snapDone.byPhase.upgrade >= 5, `tiled class pipelines recorded under upgrade phase (got ${snapDone.byPhase.upgrade})`)
 
-    // Drawing after all 5 are ready STILL uses full-screen monolith in S7a (S7b turns on drawing by class).
+    // Drawing after all 5 are ready switches seamlessly to 5x drawIndirect(tileArgsBuf, b * 16) in S7b!
     const beforeDraws = stub.renderDraws.length
     m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 2)
     const afterDraws = stub.renderDraws.slice(beforeDraws).filter((d) => d.pipeline.startsWith('march'))
-    assert.ok(afterDraws.length >= 1 && afterDraws.every((d) => d.kind === 'draw' && d.vertexCount === 3 && d.entryPoint === 'vs'), 'S7a still draws full-screen monolith even after class pipelines are ready')
+    assert.equal(afterDraws.length, SHADE_TILE_BUCKETS, 'S7b emits 5 tiled indirect draws once all 5 class pipelines are ready')
+    for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
+      assert.equal(afterDraws[b].kind, 'drawIndirect', `bucket ${b} uses drawIndirect`)
+      assert.equal(afterDraws[b].entryPoint, 'vsTile', `bucket ${b} uses vsTile`)
+      assert.equal(afterDraws[b].buf, m.tileArgsBuf, `bucket ${b} reads m.tileArgsBuf`)
+      assert.equal(afterDraws[b].offset, b * SHADE_TILE_ARGS_STRIDE_BYTES, `bucket ${b} offset is ${b * 16}`)
+    }
+    assert.equal(m.shadeDrawn.tiled, true, 'shadeDrawn.tiled is true when 5-bucket tiled indirect draw ran')
+
+    // Setting classShade ablation falls back cleanly to monolith draw(3) without recompiling.
+    const beforeFallback = stub.renderDraws.length
+    m.ablate = new Set([SHADE_CLASS_OFF])
+    m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 3)
+    const fallbackDraws = stub.renderDraws.slice(beforeFallback).filter((d) => d.pipeline.startsWith('march'))
+    assert.equal(fallbackDraws.length, 1)
+    assert.equal(fallbackDraws[0].kind, 'draw')
+    assert.equal(fallbackDraws[0].vertexCount, 3)
+    assert.equal(fallbackDraws[0].entryPoint, 'vs')
+    assert.equal(m.shadeDrawn.tiled, false, 'shadeDrawn.tiled is false when classShade is ablated')
+    m.ablate = null
 
     // Reshade clears live class variants and compile telemetry.
     await m.reshade((wgsl) => wgsl)
     assert.equal(m.liveClassVariants.length, 0, 'reshade clears cached tiled class variants')
     assert.equal(m.classCompileMs, null, 'reshade clears classCompileMs telemetry')
+    assert.equal(m.shadeDrawn.tiled, false, 'reshade resets shadeDrawn.tiled')
     m.destroy()
   }
 
