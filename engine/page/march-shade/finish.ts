@@ -213,6 +213,34 @@ fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
   return vec4f(p * 2.0 - 1.0, 0.5, 1.0);
 }
 
+// Disjoint 16x16 tiled vertex entry point (WS1 slice S7a, #2646): expands one 6-vertex quad per instance
+// from \`shadeTileLists[bucket * bucketStride + iid]\` matching WebGPU's top-left viewport convention of \`vs\`.
+@vertex fn vsTile(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4f {
+  let bucketStride = arrayLength(&shadeTileLists) / 5u;
+  let bucket = select(CLASS, CLASS_ALL, CLASS >= 5u);
+  let idx = bucket * bucketStride + iid;
+  var outPos = vec4f(2.0, 2.0, 0.5, 1.0);
+  if (bucketStride > 0u && idx < arrayLength(&shadeTileLists) && g.res.x > 0.0 && g.res.y > 0.0) {
+    let packed = shadeTileLists[idx];
+    let tileX = packed & 0xffffu;
+    let tileY = (packed >> 16u) & 0xffffu;
+    let x0 = f32(tileX * 16u);
+    let y0 = f32(tileY * 16u);
+    let x1 = min(x0 + 16.0, g.res.x);
+    let y1 = min(y0 + 16.0, g.res.y);
+    if (x1 > x0 && y1 > y0) {
+      let ndcX0 = (x0 / g.res.x) * 2.0 - 1.0;
+      let ndcX1 = (x1 / g.res.x) * 2.0 - 1.0;
+      let ndcY0 = 1.0 - (y0 / g.res.y) * 2.0;
+      let ndcY1 = 1.0 - (y1 / g.res.y) * 2.0;
+      let isRight = (vid == 1u) || (vid == 4u) || (vid == 5u);
+      let isBottom = (vid == 2u) || (vid == 3u) || (vid == 5u);
+      outPos = vec4f(select(ndcX0, ndcX1, isRight), select(ndcY0, ndcY1, isBottom), 0.5, 1.0);
+    }
+  }
+  return outPos;
+}
+
 // MRT layout stays <= 32 bytes/sample (24 B with rg11b10ufloat color):
 //   @location(0) colour     : sceneFormat (rg11b10ufloat / rgba16float / rgba8unorm)
 //   @location(1) velocity   : rg16float (analytic prevUV - jitUV motion vectors)
@@ -267,7 +295,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     return ${probe ? 'vec4f(0.0)' : 'Drawn(vec4f(f32(v & 255u), f32((v >> 8u) & 255u), f32((v >> 16u) & 255u), f32(v >> 24u)) / 255.0, vec2f(0.0), vec4f(0.0), vec4f(0.0), d)'};
   }
 
-  ${probe ? '' : `if (CLASS != CLASS_ALL || SHADE_ONLY != CLASS_ALL) {
+  ${probe ? '' : `if ((CLASS_CHECK_DISCARD && CLASS != CLASS_ALL) || SHADE_ONLY != CLASS_ALL) {
     // Another class's pixel. The pane is asked for again, as a class without HAS_CLEAR has no hasPane.
     let paneMet = MIRRORS && ((packed >> 24u) & 1u) != 0u && v1.y >= 0.0;
     if (shadeClassOf(packed, hit.t, paneMet) != select(CLASS, SHADE_ONLY, SHADE_ONLY != CLASS_ALL)) {

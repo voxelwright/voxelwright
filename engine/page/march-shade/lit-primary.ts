@@ -656,7 +656,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     // the material's roughness): with the film's roughness too, the film counted twice and a lamp blew out white (#2504).
     let lampRough = mix(surfRough, max(surfRough, baseRoughRaw), min(wetSurf * 5.0, 1.0));
     let ptGain = select(1.0, wbKnobs.lighting1.x, USE_STUDIO_PODIUM && wbKnobs.fx1.y > 0.5) * lampCavity;
-    if (USE_RESTIR && !bwSmooth) {
+    if (USE_RESTIR && shadeExtra.moonshotInfo.w > 0.5 && !bwSmooth) {
       if (wantRestir) {
         ${useF16 ? 'col += restirPreAdd;' : 'col += restirPreAdd;'}
         ${probe ? 'probeDiffuse += vec3f(restirPreAdd);' : ''}

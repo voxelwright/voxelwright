@@ -79,6 +79,8 @@ export async function reshade(st: MarchState, change: (wgsl: string) => string, 
     warmSparseVis(st, true, false, false)
   }
   installShadePair(st, nextMirrors, nextPlain)
+  st.shadeClassCompileByVariant.clear()
+  st.lastClassCompileKey = ''
   st.diveWarmFormat = undefined
   st.coldShadeToken++
   st.coldShadePending = false
@@ -160,6 +162,9 @@ export function destroyMarcher(st: MarchState) {
   if (st.marchDestroyed) return
   st.marchDestroyed = true
   st.shadePipelines.clear()
+  st.shadeClassPipelines.clear()
+  st.shadeClassCompileByVariant.clear()
+  st.lastClassCompileKey = ''
   st.visPipelines.clear()
   st.sparsePipelines.clear()
   st.reshadeGen++
@@ -207,7 +212,7 @@ export function destroyMarcher(st: MarchState) {
     st.dynShadowFallbackUniform, st.waterCausticsFallbackBuf, st.wireShadowFallbackUniform, st.brickSurfaceFallbackBuf, st.windFallbackUniform,
     st.skyShFallbackBuf, st.edgeArgsResetBuf, st.edgeArgsBuf, st.edgeListBuf, st.edgeArgsReadBuf,
     st.reflParamsBuf, st.reflArgsResetBuf, st.reflArgsBuf, st.reflListBuf, st.reflNoListBuf, st.reflArgsReadBuf,
-    st.tileArgsResetBuf, st.tileArgsBuf, st.tileArgsReadBuf, st.tileListsBuf, st.tileNoListBuf, st.lampFold.params, st.pointRead,
+    st.tileArgsResetBuf, st.tileArgsBuf, st.tileArgsReadBuf, st.tileListsBuf, st.tileNoListBuf, st.tileListsDummyBuf, st.lampFold.params, st.pointRead,
   ]) {
     if (buf) safe(() => buf.destroy())
   }

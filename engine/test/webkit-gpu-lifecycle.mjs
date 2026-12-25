@@ -886,7 +886,7 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     createPipelineLayout: () => ({}),
     createSampler: () => ({}),
     createBindGroup: () => ({}),
-    createBuffer: (d) => ({ ...d, destroy() {}, mapAsync: async () => {}, getMappedRange: () => new ArrayBuffer(16), unmap() {} }),
+    createBuffer: (d) => ({ ...d, destroy() {}, mapAsync: async () => {}, getMappedRange: () => new ArrayBuffer(d?.size ?? 16), unmap() {} }),
     createTexture: (d) => ({ ...dummyTex(), width: d?.size?.[0] ?? 1, height: d?.size?.[1] ?? 1 }),
     createRenderPipeline: (desc) => {
       syncCalls.push({ kind: 'render', label: desc?.label ?? '(unlabeled)' })

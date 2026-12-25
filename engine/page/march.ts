@@ -14,7 +14,7 @@ import { SHADE_TILE_ARGS_BYTES } from './march-shade/tile-lists.ts'
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
 import type { Span } from './march/span.ts'
-import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants, ensureHalfGbuf, wantsHalfGbuf } from './march/pipelines.ts'
+import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants, ensureHalfGbuf, wantsHalfGbuf, classPipelinesReady, classCompileMsSnapshot } from './march/pipelines.ts'
 import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, releaseSplitRefl, releaseRestirPacked, releaseHalfGbuf, releaseTileLists, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
 import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
@@ -40,7 +40,7 @@ import { roughReflAsked } from './rough-refl.ts'
 export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE, TILE_LISTS_OFF } from './march/config.ts'
 export { LANDMARK_LIGHT, NEON_LIGHT, LEAF_NIGHT, NIGHT_WALL, materials, PAINT, AUTOTILE } from './march/materials.ts'
 export { GLOBALS, SCREEN, NOISE, FOG, sunlitText, SUNLIT, GLASS, HANDOVER, EDITED, AIR, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, LIGHT } from './march/wgsl-lib.ts'
-export type { View, MarcherDrawExtra, SkylineRadianceFeed, PortalRenderTarget, GlowPresentOptions, PhotoCaptureOptions, PhotoCaptureResult, AuxViewOptions, BufferCaptureOptions, WaterCausticsOptions, MarcherExternalPasses, OverlayTemporal, Marcher, MarcherOptions, Moon, Beacon, NeonLight, Air } from './march/types.ts'
+export type { View, MarcherDrawExtra, SkylineRadianceFeed, PortalRenderTarget, GlowPresentOptions, PhotoCaptureOptions, PhotoCaptureResult, AuxViewOptions, BufferCaptureOptions, WaterCausticsOptions, MarcherExternalPasses, OverlayTemporal, Marcher, MarcherOptions, Moon, Beacon, NeonLight, Air, TiledShadePipelines, ShadeClassCompileRecord, ShadeClassCompileMs } from './march/types.ts'
 export { createSkyShFallback, createAuxCache } from './march/resources.ts'
 /** The world's palette lives in palette.ts (#711); the marcher's callers still find it here. */
 export { palette }
@@ -196,6 +196,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.probeShadeLayout3 = null
   st.probeShadeLayout = null
   st.probeShadePipelines = new Map<string, GPURenderPipeline>()
+  st.shadeClassCompileByVariant = new Map()
+  st.lastClassCompileKey = ''
 
   // Background-warm the daytime GI and night mirrors variants only on eager (non-deferred) boots;
   // deferred SF boots schedule them through `warmSecondary()` / `warmClusterShade()` after clustered lights attach (#1796).
@@ -620,6 +622,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         maxTiles: st.tileMaxTiles,
       }
     },
+    classPipelinesReady(variantKey?: string) { return classPipelinesReady(st, variantKey) },
+    get classCompileMs() { return classCompileMsSnapshot(st) },
+    get liveClassVariants() { return [...st.shadeClassPipelines.keys()] },
     // Its pipelines are made by the first frame that would use them.
     get restirFoldDenoise() { return st.restirFoldDenoise },
     set restirFoldDenoise(v: boolean) { st.restirFoldDenoise = Boolean(v) },

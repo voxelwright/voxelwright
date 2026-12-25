@@ -73,8 +73,8 @@ const settle = (text, known) => {
 }
 const CONSTS = Object.fromEntries(SHADE_CLASS_NAMES.map((name, c) => [`CLASS_${name.toUpperCase()}`, c]))
 /** What the shader's own lines make of the switches: the gates are worked out from their WGSL, not from the table. */
-const knownFor = (cls, { exact = false, only = 0 } = {}) => {
-  const known = { ...CONSTS, true: true, false: false, CLASS: cls, SHADE_ONLY: only, CLASS_EXACT: exact }
+const knownFor = (cls, { exact = false, only = 0, discardCheck = true } = {}) => {
+  const known = { ...CONSTS, true: true, false: false, CLASS: cls, SHADE_ONLY: only, CLASS_EXACT: exact, CLASS_CHECK_DISCARD: discardCheck }
   for (const [, name, value] of SHADE_CLASS_GATES_WGSL.matchAll(/^override (\w+): bool = (.+);$/gm)) known[name] = settle(value, known)
   return known
 }
@@ -137,8 +137,8 @@ const wanted = (gate, exact) => [CLASS_ALL, ...SHADE_CLASS_GATES[gate].keeps, ..
 
 const raw = shade(), built = plain(raw), fs = body(built, 'fs')
 
-test('the three switches ship as the monolith, a line each', () => {
-  for (const line of ['override CLASS: u32 = 0u;', 'const SHADE_ONLY: u32 = 0u;', 'const CLASS_EXACT: bool = false;']) assert.equal(count(raw, line), 1, line)
+test('the switches ship as the monolith, a line each', () => {
+  for (const line of ['override CLASS: u32 = 0u;', 'const SHADE_ONLY: u32 = 0u;', 'override CLASS_EXACT: bool = false;', 'override CLASS_CHECK_DISCARD: bool = true;']) assert.equal(count(raw, line), 1, line)
   assert.deepEqual(shadeClassConstants(CLASS_ALL), {}, 'the monolith is described as it was before there were classes')
   for (const c of CLASSES.slice(1)) assert.deepEqual(shadeClassConstants(c), { CLASS: c })
   for (const c of [-1, 6, 1.5, NaN]) assert.throws(() => shadeClassConstants(c), RangeError)
@@ -155,7 +155,7 @@ test("the frame ledger's own swap finds them, and changes nothing else", () => {
     assert.equal(only.out, raw.replace('const SHADE_ONLY: u32 = 0u;', `const SHADE_ONLY: u32 = ${c};`))
     const both = swapWith(constsOf(`wgsl:SHADE_ONLY=${c}&CLASS=${c}&CLASS_EXACT=true`), raw)
     assert.deepEqual(both.met, ['SHADE_ONLY', 'CLASS', 'CLASS_EXACT'])
-    assert.equal(both.out, only.out.replace('override CLASS: u32 = 0u;', `override CLASS: u32 = ${c};`).replace('const CLASS_EXACT: bool = false;', 'const CLASS_EXACT: bool = true;'))
+    assert.equal(both.out, only.out.replace('override CLASS: u32 = 0u;', `override CLASS: u32 = ${c};`).replace('override CLASS_EXACT: bool = false;', 'override CLASS_EXACT: bool = true;'))
   }
   assert.deepEqual(swapWith({ NO_SUCH: '1' }, raw), { out: raw, met: [] })
 })
@@ -166,6 +166,7 @@ test('the shipped shade drops no pixel, and a class drops the others before it s
   assert.equal(guards(fs, at).length, 2)
   assert.equal(settle(outer, knownFor(CLASS_ALL)), false, 'as shipped the filter is compiled out')
   for (const c of CLASSES.slice(1)) for (const [cls, only] of [[c, 0], [0, c], [c, c]]) assert.equal(settle(outer, knownFor(cls, { only })), true, `CLASS ${cls}, SHADE_ONLY ${only}`)
+  for (const c of CLASSES.slice(1)) assert.equal(settle(outer, knownFor(c, { exact: true, discardCheck: false })), false, `tiled pure CLASS ${c} compiles out discard`)
   // The same pixels whichever code draws them: SHADE_ONLY names them where it is set.
   assert.equal(inner, '(shadeClassOf(packed, hit.t, paneMet) != select(CLASS, SHADE_ONLY, SHADE_ONLY != CLASS_ALL))')
   assert.match(fs.slice(at), /^discard; return Drawn\(/)
@@ -214,14 +215,18 @@ test('a guard taken out is caught', () => {
   }
 })
 
-test("the shade's layouts have a storage buffer to spare where the tile list goes, and none in the fragment stage", () => {
+test("the shade's layouts bind the tile list in the vertex stage only, adding zero fragment bindings", () => {
   const source = readFileSync(new URL('../page/march/pipelines.ts', import.meta.url), 'utf8')
   const entries = [0, 1, 2, 3].flatMap((n) => [...source.split(`st.shadeLayout${n} = st.device.createBindGroupLayout(`)[1].split('\n  })')[0].matchAll(/\{ binding: \d+, visibility: ([^,]+), (.+) \},/g)])
   assert.ok(entries.length > 30)
-  // (st.F is FRAGMENT, C is COMPUTE: the vertex stage binds nothing.)
-  for (const [line, stages] of entries) assert.ok(['st.F', 'st.F | C'].includes(stages), line)
-  assert.equal(entries.filter(([, , what]) => /^texture:/.test(what)).length, 16)
-  assert.equal(entries.filter(([, , what]) => /storage/.test(what)).length, 8)
+  // (st.F is FRAGMENT, C is COMPUTE, V is VERTEX: S7a adds only the vertex-stage tileListsBuf storage binding + g uniform visibility.)
+  for (const [line, stages] of entries) assert.ok(['st.F', 'st.F | C', 'st.F | V', 'V'].includes(stages), line)
+  const fragEntries = entries.filter(([, stages]) => stages.includes('st.F'))
+  const vertEntries = entries.filter(([, stages]) => stages.includes('V'))
+  assert.equal(fragEntries.filter(([, , what]) => /^texture:/.test(what)).length, 16)
+  assert.equal(fragEntries.filter(([, , what]) => /storage/.test(what)).length, 8)
+  assert.equal(vertEntries.filter(([, , what]) => /storage/.test(what)).length, 1)
+  assert.equal(vertEntries.filter(([, , what]) => /^texture:/.test(what)).length, 0)
 })
 
 test('naga compiles every class by day and by night, f32 and f16', () => {
@@ -243,10 +248,9 @@ test('naga compiles every class by day and by night, f32 and f16', () => {
       for (const [time, on] of Object.entries(times)) for (const cls of CLASSES) for (const exact of cls === CLASS_ALL ? [false] : [false, true]) {
         // The overrides become consts, as a pipeline's constants make them, so naga works the gates out and writes real code.
         // (Its own --override fails on wetLampHeads, classes or none.)
-        const set = { CLASS: `${cls}u`, ...Object.fromEntries(on.map((name) => [name, 'true'])) }
+        const set = { CLASS: `${cls}u`, CLASS_EXACT: `${exact}`, ...Object.fromEntries(on.map((name) => [name, 'true'])) }
         for (const name of Object.keys(set)) assert.equal(count(module, `override ${name}: `), 1, name)
         const wgsl = module.replace(/override (\w+): (\w+) = ([^;]+);/g, (_, name, type, value) => `const ${name}: ${type} = ${set[name] ?? value};`)
-          .replace('const CLASS_EXACT: bool = false;', `const CLASS_EXACT: bool = ${exact};`)
         const name = `${f16 ? 'f16' : 'f32'}-${bricks}-${time}-${cls}-${exact}`
         accept(name, wgsl, 'out.spv')
       }

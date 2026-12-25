@@ -86,6 +86,8 @@ await ok('restirOff and giOff: the budget says ReSTIR and GI do not run, and mai
   const frameScene = readFileSync(new URL('../places/sf/main/frame-scene.ts', import.meta.url), 'utf8')
   assert.match(frameScene, /const giActive = Boolean\([^\n]*giWanted && lit\.gi &&/, 'GI runs only while the budget lets it')
   assert.match(frameScene, /const restirActive = Boolean\([^\n]*&& lit\.restir &&/, 'ReSTIR runs only while the budget lets it')
+  assert.match(frameScene, /marchExtraScratch\.skipGi = Boolean\(shedding\('giOff'\)/, 'giOff keeps the active shade key via skipGi')
+  assert.match(frameScene, /marchExtraScratch\.skipRestir = Boolean\(shedding\('restirOff'\)/, 'restirOff keeps the active shade key via skipRestir')
 })
 
 // ── ReSTIR-DI by day: one parked car's lamps do not start it (#2591) ─────────────────────────────────────────────

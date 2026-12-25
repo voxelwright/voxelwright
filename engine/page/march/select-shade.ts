@@ -2,7 +2,8 @@
 // from today's settings, or claim that it was the variant the frame asked for.
 import type { MarchState } from './state.ts'
 import { lightsNow } from './globals.ts'
-import { type CompiledShade, type ShadeVariant, requireShade, shadeCanWait, shadeKeyOf, visKeyOf, warmVariant, warmVis } from './pipelines.ts'
+import { takesUpgrades } from '../pipeline-registry.ts'
+import { type CompiledShade, type ShadeVariant, requireShade, shadeCanWait, shadeKeyOf, visKeyOf, warmClassPipelines, warmVariant, warmVis } from './pipelines.ts'
 
 function sameSurface(a: ShadeVariant, b: ShadeVariant) {
   return a.useFastShade === b.useFastShade && a.useAutotile === b.useAutotile
@@ -78,14 +79,14 @@ export function selectShade(st: MarchState, request: ShadeVariant, compute: bool
   }
   // No compatible boot/previous frame (e.g. a different target format, or the maps just turned off).
   selected ??= requireShade(st, request.mirrors && !glass ? { ...request, mirrors: false, useSplitRefl: false } : request)
+  const intermediate = request.mirrors && (st.gtaoGrowing || st.reflLoading) && !request.night && !request.foggy
+    && ((st.gtaoWanted && !request.useGtao) || (st.splitReflOn && !request.useSplitRefl))
   if (selected.key !== key) {
     // A live material edit can precede warmSecondary. Only warm the edited
     // boot path here, leaving speculative lighting and visibility deferred.
     const boot = request.mirrors ? st.initMirrors : st.initPlain
     if (!defer || (boot && !request.night && !request.foggy && !sameSurface(boot, request))) {
       if (!defer && request.mirrors && !glass) warmVis(st, true, far, false)
-      const intermediate = request.mirrors && (st.gtaoGrowing || st.reflLoading) && !request.night && !request.foggy
-        && ((st.gtaoWanted && !request.useGtao) || (st.splitReflOn && !request.useSplitRefl))
       if (!intermediate && !waitingForSplit) {
         // A hidden frame behind the loader asks too. What it draws meanwhile must be lit by the same sky to stand in: by night
         // with the lamps, so the loader waits for the variant that has them, and no longer for the rest (#2591).
@@ -97,6 +98,13 @@ export function selectShade(st: MarchState, request: ShadeVariant, compute: bool
         if (request.mirrors && request.foggy) warmVariant(st, { ...request, foggy: false })
       }
     }
+  }
+  const waitingForLighting = !st.fastShadeOn && (
+    (st.giOn && !request.useGi && !st.extGi)
+    || (st.restirExpected && request.night && !request.useRestir && !st.extRestir)
+  )
+  if (!defer && !waitingForSplit && !intermediate && !waitingForLighting && takesUpgrades(st.device)) {
+    warmClassPipelines(st, request, true)
   }
   recordColdDraw(st, selected.pipeline)
   st.requestedShadeKey = key
