@@ -28,6 +28,7 @@ import importlib
 import io
 import json
 import os
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -327,9 +328,14 @@ class LocalVlmBackend:
 
     def load_transformers(self, folder, _):
         import xgrammar
-        from transformers import AutoModelForImageTextToText, AutoProcessor
+        from transformers import AutoConfig, AutoModelForImageTextToText, AutoProcessor
 
-        model = AutoModelForImageTextToText.from_pretrained(folder, dtype="auto", device_map="cuda", local_files_only=True, use_kernels=False)
+        config = AutoConfig.from_pretrained(folder, local_files_only=True)
+        qcfg = getattr(config, "quantization_config", None)
+        if isinstance(qcfg, dict) and isinstance(qcfg.get("llm_int8_skip_modules"), list):
+            skip = qcfg["llm_int8_skip_modules"]
+            qcfg["llm_int8_skip_modules"] = list(dict.fromkeys([*skip, *(f".*\\.{re.escape(m)}" for m in skip)]))
+        model = AutoModelForImageTextToText.from_pretrained(folder, config=config, dtype="auto", device_map="cuda", local_files_only=True, use_kernels=False)
         processor = AutoProcessor.from_pretrained(folder, local_files_only=True)
         vocab_size = getattr(getattr(model.config, "text_config", None), "vocab_size", None) or getattr(model.config, "vocab_size", None) or len(processor.tokenizer)
         told = xgrammar.TokenizerInfo.from_huggingface(processor.tokenizer, vocab_size=vocab_size)

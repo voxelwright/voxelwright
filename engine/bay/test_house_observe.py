@@ -331,9 +331,10 @@ class Runs(unittest.TestCase):
             calls.setdefault("template_kwargs", []).append(k)
             return Inputs(input_ids=FakeTokens(), token_type_ids="drop")
 
+        fake_config = config if config is not None else types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=32000))
         fake_model = types.SimpleNamespace(
             device="cuda:0",
-            config=config if config is not None else types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=32000)),
+            config=fake_config,
             generate=lambda **k: calls.setdefault("generate", k) and FakeTokens(),
         )
         proc_fields = {"tokenizer": tokenizer, "apply_chat_template": apply_chat_template or default_apply, "batch_decode": lambda out, **k: [json.dumps(FORM)]}
@@ -345,6 +346,11 @@ class Runs(unittest.TestCase):
             env_seen["download"] = (os.environ.get("HF_HUB_OFFLINE"), os.environ.get("USE_HUB_KERNELS"))
             calls["store"] = (a, k)
             return snapshot
+
+        def load_config(*a, **k):
+            env_seen["config"] = (os.environ.get("HF_HUB_OFFLINE"), os.environ.get("USE_HUB_KERNELS"))
+            calls["config"] = (a, k)
+            return fake_config
 
         def load_model(*a, **k):
             env_seen["from_pretrained"] = (os.environ.get("HF_HUB_OFFLINE"), os.environ.get("USE_HUB_KERNELS"))
@@ -360,6 +366,7 @@ class Runs(unittest.TestCase):
             return ("info", tok, k)
 
         hub.snapshot_download = download
+        transformers.AutoConfig = types.SimpleNamespace(from_pretrained=load_config)
         transformers.AutoModelForImageTextToText = types.SimpleNamespace(from_pretrained=load_model)
         transformers.AutoProcessor = types.SimpleNamespace(from_pretrained=load_processor)
         xgrammar.TokenizerInfo = types.SimpleNamespace(from_huggingface=tok_info)
@@ -452,6 +459,51 @@ class Runs(unittest.TestCase):
             got = ho.LocalVlmBackend("transformers").generate([png, png])
         self.assertEqual(got, [json.dumps(FORM), json.dumps(FORM)])
         self.assertEqual(len(seen), 2)
+
+    def test_transformers_expands_llm_int8_skip_modules_and_preserves_non_quantized_configs(self):
+        clean_cfg = types.SimpleNamespace(
+            text_config=types.SimpleNamespace(vocab_size=32000),
+            quantization_config={"quant_method": "bitsandbytes", "llm_int8_skip_modules": ["vision_tower", "patch_embedder"]},
+        )
+        modules, calls, env_seen, _, _ = self._fake_transformers_env(config=clean_cfg)
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ"):
+            ho.LocalVlmBackend("transformers")
+        self.assertEqual(env_seen["config"], ("1", "0"))
+        self.assertEqual(calls["config"], (("/store/snapshots/def456",), {"local_files_only": True}))
+        self.assertIs(calls["model"][1]["config"], clean_cfg)
+        self.assertEqual(
+            clean_cfg.quantization_config["llm_int8_skip_modules"],
+            ["vision_tower", "patch_embedder", r".*\.vision_tower", r".*\.patch_embedder"],
+        )
+        self.assertEqual(clean_cfg.quantization_config["quant_method"], "bitsandbytes")
+
+        # Preserves first-seen order, deduplicates repeats, and regex-escapes dots.
+        dedup_cfg = types.SimpleNamespace(
+            text_config=types.SimpleNamespace(vocab_size=32000),
+            quantization_config={"llm_int8_skip_modules": ["vision_tower", "patch_embedder", "vision_tower", "vision_tower.proj"]},
+        )
+        modules, calls, _, _, _ = self._fake_transformers_env(config=dedup_cfg)
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ"):
+            ho.LocalVlmBackend("transformers")
+        self.assertIs(calls["model"][1]["config"], dedup_cfg)
+        self.assertEqual(
+            dedup_cfg.quantization_config["llm_int8_skip_modules"],
+            ["vision_tower", "patch_embedder", "vision_tower.proj", r".*\.vision_tower", r".*\.patch_embedder", r".*\.vision_tower\.proj"],
+        )
+
+        # Non-quantized configs stay untouched while still passing config=config.
+        bare_cfg = types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=32000))
+        none_cfg = types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=32000), quantization_config=None)
+        no_skip_cfg = types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=32000), quantization_config={"quant_method": "bitsandbytes"})
+        for untouched in (bare_cfg, none_cfg, no_skip_cfg):
+            modules, calls, _, _, _ = self._fake_transformers_env(config=untouched)
+            with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ"):
+                ho.LocalVlmBackend("transformers")
+            self.assertEqual(calls["config"], (("/store/snapshots/def456",), {"local_files_only": True}))
+            self.assertIs(calls["model"][1]["config"], untouched)
+        self.assertFalse(hasattr(bare_cfg, "quantization_config"))
+        self.assertIsNone(none_cfg.quantization_config)
+        self.assertEqual(no_skip_cfg.quantization_config, {"quant_method": "bitsandbytes"})
 
     def test_a_machine_without_the_runtime_or_the_weights_is_told_so(self):
         with mock.patch.dict(sys.modules, {"huggingface_hub": None}), mock.patch.dict("os.environ"), self.assertRaisesRegex(SystemExit, "no model runtime"):
