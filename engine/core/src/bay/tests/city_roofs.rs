@@ -404,8 +404,8 @@ fn fitted_rooftop_boxes_fallback_and_bayc_roundtrip() {
             };
         }
     }
-    // Bldg 1: multi-tier terraced complex (x=200..300, z=20..120, i=40..60, j=4..24)
-    // with three distinct terraces (240 / 310 / 390) -> must fit as clean Flat base + rectangular tier boxes (never raw Scan)!
+    // Bldg 1: irregular multi-level turret/mansard complex (x=200..300, z=20..120, i=40..60, j=4..24)
+    // with three distinct terraces (240 / 310 / 390) -> must fall back to `Scan`!
     for j in 4..24 {
         for i in 40..60 {
             let k = (j * tw + i) as usize;
@@ -436,8 +436,8 @@ fn fitted_rooftop_boxes_fallback_and_bayc_roundtrip() {
     assert_eq!(load(), 1);
 
     assert_eq!(roof_kind(0, 0), 1, "bldg 0 must fit as Flat");
-    assert_eq!(roof_kind(0, 1), 1, "multi-tier bldg 1 must fit as clean Flat + rectangular tier boxes (never raw Scan)");
-    assert_eq!(roof_boxes_count(0), 3, "1 penthouse box on bldg 0 + 2 clean terrace boxes on bldg 1");
+    assert_eq!(roof_boxes_count(0), 1, "exactly 1 large penthouse box must be kept");
+    assert_eq!(roof_kind(0, 1), 0, "multi-tier irregular bldg 1 must fall back to Scan");
 
     // Kept penthouse box is uniformly flat at ~322 with crisp wall sides (CONCRETE), not shingles!
     let mut box_heights = std::collections::BTreeSet::new();
@@ -472,8 +472,8 @@ fn fitted_rooftop_boxes_fallback_and_bayc_roundtrip() {
     unsafe { std::ptr::copy_nonoverlapping(cooked.as_ptr(), at2, cooked.len()) };
     assert_eq!(load(), 1);
     assert_eq!(roof_kind(0, 0), 1);
-    assert_eq!(roof_boxes_count(0), 3);
-    assert_eq!(roof_kind(0, 1), 1);
+    assert_eq!(roof_boxes_count(0), 1);
+    assert_eq!(roof_kind(0, 1), 0);
     assert_eq!(footing(60, 60).0 - 1, bh);
     assert_eq!(footing(20, 100).0 - 1, deck_h + 4);
     assert_eq!(footing(125, 55).0 - 1, deck_h);

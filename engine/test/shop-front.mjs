@@ -293,12 +293,16 @@ const panels = (land, fronts, on = true) => materials(shopJoinery(land, front.x,
   assert.equal(log.length, 3, 'one hit and one edit for the rest of the pane, however late the world is')
 }
 {
-  // A shop of the directory on the same wall has its own way (walkin-interiors.ts `measure`), and a hill too steep has none.
+  // A directory shop with its own walk-in room (`hasStoreInterior`) is not made twice, while a non-food
+  // directory listing (`pharmacy`) still receives a carved 3D storefront instead of a flat sticker; steep hills have none.
   const land = madeStreet(front), fronts = new StreetFronts()
   panels(land, fronts)
-  const { manager } = managerOver(land, fronts)
-  drive(manager, 12, 60, [{ id: 'named', name: 'Named', category: 'pharmacy', x: front.x / 10, z: front.z / 10, nx: front.nx, nz: front.nz, widthM: 6 }])
-  assert.ok(!manager.shopStats().active.some(s => s.id.startsWith('front:')), 'a named shop is not made twice')
+  const { manager: mWalkIn } = managerOver(land, fronts)
+  drive(mWalkIn, 12, 60, [{ id: 'named', name: 'Named', category: 'coffee', x: front.x / 10, z: front.z / 10, nx: front.nx, nz: front.nz, widthM: 6 }])
+  assert.ok(!mWalkIn.shopStats().active.some(s => s.id.startsWith('front:')), 'a named walk-in shop is not made twice')
+  const { manager: mNonFood } = managerOver(madeStreet(front), fronts)
+  drive(mNonFood, 12, 60, [{ id: 'named', name: 'Named', category: 'pharmacy', x: front.x / 10, z: front.z / 10, nx: front.nx, nz: front.nz, widthM: 6 }])
+  assert.ok(mNonFood.shopStats().active.some(s => s.id.startsWith('front:')), 'a non-walk-in named shop still gets a real 3D storefront')
   const steep = { ...madeStreet(front), ground_at: x => front.ground + Math.round((x - front.x) / 3), feet_at: (x, z) => madeStreet(front).feet_at(x, z) }
   assert.equal(fitStreetFrontage({ id: 'x', name: '', category: 'front', front, x: 0, z: 0 }, { ...steep, feet_at: x => front.ground + 1 + Math.round((x - front.x) / 3) }), null)
   assert.ok(STREAM_RADIUS_M > 20)
