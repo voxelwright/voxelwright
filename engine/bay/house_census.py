@@ -160,8 +160,17 @@ def audit(raw):
         x0, z0, x1, z1 = bounds[0]
         owner = f"{(x0 + x1) // 2 // TILE}_{(z0 + z1) // 2 // TILE}"
         best = min(rows, key=lambda r: (r["tile"] != owner, r["tile"], [list(map(int, v)) for v in r["verts"]], r["style"], r["base"]))
-        found.append({"id": name, "bounds": bounds[0], "saturated": saturated(bounds[0]), "verts": best["verts"], "style": best["style"],
-                      "base": best["base"], "ring": hashlib.sha256(repr(shape_).encode()).hexdigest()[:16]})
+        top = best.get("top")
+        if top is None:
+            for r in sorted(rows, key=lambda r: (r["tile"] != owner, r["tile"])):
+                if r.get("top") is not None:
+                    top = r["top"]
+                    break
+        entry = {"id": name, "bounds": bounds[0], "saturated": saturated(bounds[0]), "verts": best["verts"], "style": best["style"],
+                 "base": best["base"], "ring": hashlib.sha256(repr(shape_).encode()).hexdigest()[:16]}
+        if top is not None:
+            entry["top"] = top
+        found.append(entry)
     report = {"raw_rows": count, "broken_rows": broken, "keys": len(groups), "outlines": len(found), "seam_copies": copies,
               "collisions": len(collisions), "outlines_rejected": sum(c["shapes"] for c in collisions),
               "saturated_keys": len(full), "saturated_collisions": sum(f["collides"] for f in full)}
@@ -211,14 +220,48 @@ def fronts_of(walls):
     return out
 
 
-def measured(o):
-    """Eave height and storeys as the tile has them, from the roof measured above each street wall."""
+def has_tile_shop(o):
+    """Whether a BAY1 outline carries a baked shopfront (`ground_floor == 1`) with an eligible open street wall."""
+    if ((o["style"] >> 20) & 7) != SHOP:
+        return False
+    ring = []
+    for v in o["verts"]:
+        ring.append((int(v[0]), int(v[1]), int(v[2])))
+        if v[2] & RING_END:
+            break
+    if len(ring) < 3:
+        return False
+    for a, b in zip(ring, ring[1:] + ring[:1]):
+        if (a[2] & 3) == 3 and ((a[2] >> 24) & 12) == 0 and math.hypot(b[0] - a[0], b[1] - a[1]) >= 12.0:
+            return True
+    return False
+
+
+def measured_with_source(o):
+    """Eave height, storeys, and height source (`street` | `ring` | `top` | `none`) as the tile has them."""
     storey = max(20, o["style"] & 255)
-    eaves = sorted((int(v[2]) >> 8 & 0xFFFF ^ 0x8000) - 0x8000 for v in o["verts"] if v[2] & STREET and v[2] & EAVE)
-    if not eaves:
-        return None, None
-    high = eaves[len(eaves) // 2] - o["base"]
-    return (round(high / 10, 1), max(1, round(high / storey))) if high > 0 else (None, None)
+    high = 0
+    source = "none"
+    for mask, name in ((STREET | EAVE, "street"), (EAVE, "ring")):
+        eaves = sorted((int(v[2]) >> 8 & 0xFFFF ^ 0x8000) - 0x8000 for v in o["verts"] if (v[2] & mask) == mask)
+        if eaves:
+            cand = eaves[len(eaves) // 2] - o["base"]
+            if cand > 0:
+                high = cand
+                source = name
+                break
+    if high <= 0 and o.get("top") is not None:
+        cand = int(o["top"]) - o["base"]
+        if cand > 0:
+            high = cand
+            source = "top"
+    return (round(high / 10, 1), max(1, round(high / storey)), source) if high > 0 else (None, None, "none")
+
+
+def measured(o):
+    """Eave height and storeys as the tile has them: street-wall EAVE vertices, falling back to any ring EAVE, then tile `top`."""
+    eave_m, storeys, _ = measured_with_source(o)
+    return eave_m, storeys
 
 
 # ── Panoramas ──
@@ -357,7 +400,7 @@ def describe(o, ground):
     out = {"year_built": year, "year_status": year_status, "era": era_of(year), "use": use_of(lot),
            "units": lot and lot["units"], "storeys_assessor": (lot and lot["storeys"]) or None,
            "registered_naics": sorted(lot["naics"]) if lot else [], "place_categories": o["categories"], "osm": o["osm"]}
-    out["eave_m"], out["storeys_measured"] = measured(o)
+    out["eave_m"], out["storeys_measured"], out["eave_source"] = measured_with_source(o)
     outer = np.array(rings_of(o["verts"])[0], float)
     if o["fronts"]:
         nx, nz = o["fronts"][0]["normal"]
@@ -690,11 +733,29 @@ def read_tiles(root, pin):
         if not h[12]:
             continue
         ground.tiles[tuple(map(int, name.split("_")))] = (h[6], h[7], h[4], np.frombuffer(data, "<i2", h[5] ** 2, 64).reshape(h[5], h[5]).copy())
+        tstep, tw, tx0, tz0 = h[8], h[9], h[10], h[11]
+        top_grid = np.frombuffer(data, "<i2", tw * tw, 64 + 2 * h[5] ** 2).reshape(tw, tw) if tw > 0 else None
         at = 64 + 2 * h[5] ** 2 + (4 + 2 * (h[15] & 1)) * h[9] ** 2
         rows = np.frombuffer(data, "<i4", 6 * h[12], at).reshape(-1, 6)
         verts = np.frombuffer(data, "<i4", 3 * h[13], at + 24 * h[12]).reshape(-1, 3)
         for start, count, _, _, style, base in rows.tolist():
-            raw.append({"tile": name, "verts": verts[start : start + count].tolist(), "style": style, "base": base})
+            vs = verts[start : start + count]
+            row = {"tile": name, "verts": vs.tolist(), "style": style, "base": base}
+            if top_grid is not None and tstep > 0 and count > 0 and not np.any(vs[:, 2] & EAVE):
+                cx = (int(vs[:, 0].min()) + int(vs[:, 0].max())) // 2
+                cz = (int(vs[:, 1].min()) + int(vs[:, 1].max())) // 2
+                pts = [(cx, cz), *(((int(v[0]) + cx) // 2, (int(v[1]) + cz) // 2) for v in vs)]
+                vals = []
+                for px, pz in pts:
+                    i, j = (px - tx0) // tstep, (pz - tz0) // tstep
+                    if 0 <= i < tw and 0 <= j < tw:
+                        tv = int(top_grid[j, i])
+                        if tv > base:
+                            vals.append(tv)
+                if vals:
+                    vals.sort()
+                    row["top"] = vals[len(vals) // 2]
+            raw.append(row)
     return raw, ground
 
 
