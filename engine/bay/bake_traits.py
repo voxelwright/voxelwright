@@ -485,6 +485,18 @@ def select_front_observation(obs_row, building, min_views=1):
     return None, []
 
 
+def building_has_tile_shop(building):
+    """Return True/False when the building carries tile shopfront data (`tile_shop` or raw `style`/`verts`), else None."""
+    if "tile_shop" in building and building["tile_shop"] is not None:
+        return bool(building["tile_shop"])
+    facts_flag = (building.get("facts") or {}).get("tile_shop")
+    if facts_flag is not None:
+        return bool(facts_flag)
+    if "style" in building and "verts" in building:
+        return hc.has_tile_shop(building)
+    return None
+
+
 def bake_building_trait(building, *, priors_model=None, obs_row=None, view_files=None, mode="priors-only", min_views=1):
     """Bake one building into an `ARC1` `BuildingTrait` JSON dict (pure and deterministic)."""
     if mode not in ("priors-only", "calibrated"):
@@ -503,13 +515,28 @@ def bake_building_trait(building, *, priors_model=None, obs_row=None, view_files
         if fused is not None:
             obs_fields = fused.get("fields") or {}
 
+    floors_observed = "floors" in obs_fields
     floors_val = obs_fields.get("floors")
     if floors_val is None:
         floors_val = prior_floors
     floors = int(floors_val) if floors_val is not None and 1 <= int(floors_val) <= 255 else 0
 
+    ground_observed = "ground" in obs_fields
     ground_word = obs_fields.get("ground") or prior_rules["ground"]
     ground = map_ground(ground_word, building, floors)
+
+    # Single-storey open-data guards (#2580):
+    # - Never force open-data `ground="shop"` on a 1-storey building with no baked tile shopfront, or `ground="plain"`
+    #   on a 1-storey building (`GroundStyle::Plain` suppresses ground sashes in `pack.rs`). Use `"inherit"` so Rust
+    #   keeps natural ground openings.
+    # - Emit `floors=0` (inherit) rather than `floors=1` on unobserved 1-storey buildings so `detail.rs` does not
+    #   blank out non-street open side walls (`b.traits.floors == 1` returns `None` on every non-street wall).
+    if floors == 1 and not floors_observed:
+        if not ground_observed:
+            tile_shop = building_has_tile_shop(building)
+            if (ground == "shop" and tile_shop is False) or ground == "plain":
+                ground = "inherit"
+        floors = 0
 
     bay_word = obs_fields.get("bay") or prior_rules["bay"]
     bay_form = bay_word if bay_word in BAY_FORMS else "inherit"
@@ -582,6 +609,102 @@ def bake_building_trait(building, *, priors_model=None, obs_row=None, view_files
 
 
 # ── Binary ARC1 codec matching `engine/sf/place-rules.mjs` & `engine/core/src/place_rules.rs` ──
+def is_noop_trait(record):
+    """True when an ARC1 trait record leaves every axis at inherit/0 and sets no wall/trim/base/sockets overrides."""
+    if int(record.get("wall", 0)) != 0:
+        return False
+    if int(record.get("trim", 0)) != 0:
+        return False
+    if int(record.get("baseKind", 0)) != 0:
+        return False
+    if int(record.get("floors", 0)) != 0:
+        return False
+    bay_form = record.get("bayForm", "inherit")
+    bay_form_code = BAY_FORMS[bay_form] if isinstance(bay_form, str) else int(bay_form)
+    if bay_form_code != 0 or int(record.get("bayCount", 0)) != 0:
+        return False
+    ground = record.get("ground", "inherit")
+    ground_code = GROUND_STYLES[ground] if isinstance(ground, str) else int(ground)
+    if ground_code != 0:
+        return False
+    roof_edge = record.get("roofEdge", "inherit")
+    roof_code = ROOF_EDGES[roof_edge] if isinstance(roof_edge, str) else int(roof_edge)
+    if roof_code != 0:
+        return False
+    win = record.get("windowStyle", "inherit")
+    win_code = WINDOW_STYLES[win] if isinstance(win, str) else int(win)
+    if win_code != 0:
+        return False
+    raw_socks = record.get("sockets", 0)
+    if isinstance(raw_socks, int):
+        sock_mask = raw_socks
+    else:
+        sock_mask = 0
+        for item in raw_socks:
+            sock_mask |= item if isinstance(item, int) else TRAIT_SOCKETS[item]
+    return sock_mask == 0
+
+
+def decode_arc1_bytes(raw):
+    """Decode validated little-endian `ARC1` binary bytes back into trait dicts (strict magic, order, and range checks)."""
+    buf = memoryview(raw)
+    if len(buf) == 0:
+        return []
+    if len(buf) < 8:
+        raise ValueError("ARC1 buffer truncated")
+    magic, count = struct.unpack_from("<II", buf, 0)
+    if magic != ARC1_MAGIC:
+        raise ValueError(f"invalid ARC1 magic: 0x{magic:08x}")
+    expected = 8 + count * ARC1_RECORD_BYTES
+    if len(buf) != expected:
+        raise ValueError(f"ARC1 length mismatch: expected {expected}, got {len(buf)}")
+    bay_names = {v: k for k, v in BAY_FORMS.items()}
+    ground_names = {v: k for k, v in GROUND_STYLES.items()}
+    roof_names = {v: k for k, v in ROOF_EDGES.items()}
+    win_names = {v: k for k, v in WINDOW_STYLES.items()}
+    out = []
+    prev_key = None
+    off = 8
+    for i in range(count):
+        key_int, wall, trim, floors, bay_byte, gr_byte, sock_mask, base_kind, win_flags = struct.unpack_from(
+            "<QHHBBBBHH", buf, off
+        )
+        off += ARC1_RECORD_BYTES
+        if prev_key is not None and key_int <= prev_key:
+            raise ValueError(f"ARC1 keys must be strictly ascending at index {i}")
+        prev_key = key_int
+        bay_code = bay_byte & 0x0F
+        bay_count = bay_byte >> 4
+        ground_code = gr_byte & 0x0F
+        roof_code = gr_byte >> 4
+        win_code = win_flags & 0x000F
+        if (
+            bay_code not in bay_names
+            or ground_code not in ground_names
+            or roof_code not in roof_names
+            or (sock_mask & ~0x7F) != 0
+            or (win_flags & ~0x000F) != 0
+            or win_code not in win_names
+        ):
+            raise ValueError(f"invalid ARC1 record at index {i}")
+        out.append(
+            {
+                "key": f"0x{key_int:016x}",
+                "wall": wall,
+                "trim": trim,
+                "floors": floors,
+                "bayForm": bay_names[bay_code],
+                "bayCount": bay_count,
+                "ground": ground_names[ground_code],
+                "roofEdge": roof_names[roof_code],
+                "sockets": [name for name in SOCKET_ORDER if sock_mask & TRAIT_SOCKETS[name]],
+                "baseKind": base_kind,
+                "windowStyle": win_names[win_code],
+            }
+        )
+    return out
+
+
 def encode_arc1_bytes(records):
     """Encode trait records into exact little-endian `ARC1` binary bytes (20 bytes/record, sorted unique keys)."""
     if not records:

@@ -840,17 +840,35 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 .shop
                 .map_or(b.storey.max(p.house.bay_base), |s| s.bay_base);
             let mut clad = false;
-            for floor in 0..=top / b.storey {
-                let bottom = floor * b.storey;
-                let up = bottom + b.storey - 6;
-                if bottom + b.storey <= grade || bottom >= top - 9 {
+            // Anchor upper-storey StreetFace frames (`form 10.0 / 11.0 / 26.0`) to the exact same
+            // `upper_storey_band` used by `detail.rs` and `frontage.rs` when `ARC1` `floors` is set (#2580).
+            let arc_band = if b.traits.floors > 0 && b.special == 0 && b.storey <= 60 {
+                Some(super::upper_storey_band(b, &p, top))
+            } else {
+                None
+            };
+            let n_steps = match arc_band {
+                Some(Some(band)) => 1 + band.count,
+                Some(None) => 1,
+                None => top / b.storey + 1,
+            };
+            for step in 0..n_steps {
+                let (floor, bottom, band_storey) = match arc_band {
+                    Some(Some(band)) if step > 0 => {
+                        (step, band.y0 + (step - 1) * band.storey, band.storey)
+                    }
+                    Some(_) => (0, 0, b.storey),
+                    None => (step, step * b.storey, b.storey),
+                };
+                let up = bottom + band_storey - 6;
+                if bottom + band_storey <= grade || bottom >= top - 9 {
                     continue;
                 }
                 let Some(wb) = bay_window_layout(b, &p, up, top, up - grade) else {
                     continue;
                 };
                 let glass =
-                    (window_glass(b.seed, wb.window_side, floor, wb.bay, false) >> 8) as f32;
+                    (window_glass(b.seed, wb.window_side, wb.floor, wb.bay, false) >> 8) as f32;
                 let sash = StreetFace {
                     x,
                     z,
@@ -866,7 +884,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                         continue;
                     }
                     let sill = (bottom + 8).max(base + 3);
-                    let head = (bottom + b.storey).min(top) - 5;
+                    let head = (bottom + band_storey).min(top) - 5;
                     if head - sill < 10 {
                         continue;
                     }
@@ -938,8 +956,14 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 {
                     continue;
                 }
-                let sill = bottom + wb.eff_foot;
+                let grid_bottom = up.div_euclid(b.storey) * b.storey;
+                let sill = grid_bottom + wb.eff_foot;
                 let half = wb.half + 2.5;
+                let min_sill = if p.shop.is_some_and(|s| up > s.belt) || p.house.lintel.is_some_and(|l| up > l) {
+                    b.storey.min(36)
+                } else {
+                    b.storey
+                };
                 if super::segments::nearby(edge_rows, long, along - half, along + half)
                     .iter().any(|s| s.display.is_some() && b.base + sill < s.grade + 40
                         && s.overlaps(along - half, along + half))
@@ -948,7 +972,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     || !wb.has_opening
                     || sill < grade + 3
                     || wb.half < super::SLIMMEST_SASH
-                    || (sill - grade < b.storey
+                    || (sill - grade < min_sill
                         && (a[2] >> 24 & 4 != 0
                             || b.ground_floor != 0
                             || b.traits.suppresses_ground_sashes()

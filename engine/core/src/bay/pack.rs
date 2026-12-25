@@ -1211,11 +1211,85 @@ impl Pack {
 
     /// Applies zero-rebake `ARC1` compositional building traits on tile ingest (both raw `BAY1` and cooked `BAYC`, #2580).
     pub(super) fn apply_building_traits(&mut self, traits: &[BuildingTrait]) {
+        #[derive(Clone, Copy)]
+        struct FloorDatum {
+            t_floors: u8,
+            eave_med: i32,
+            base: i32,
+            old_storey: i32,
+            top_margin: i32,
+            is_shop: bool,
+        }
+        #[derive(Clone, Copy)]
+        struct FloorAlloc {
+            storey: i32,
+            eff_floors: u8,
+            upper_base: u8,
+            eff_upper: i32,
+            upper_span: i32,
+            aligned_y0: i32,
+        }
+        impl FloorDatum {
+            fn allocate(self, grade_med: i32, shop_belt: Option<i32>) -> FloorAlloc {
+                let span = self.eave_med - grade_med;
+                let max_fit_floors = (span / 24).max(1);
+                let eff_floors = i32::from(self.t_floors).min(max_fit_floors);
+                if eff_floors <= 1 {
+                    // Physically too short for >1 storey above street grade: keep single-storey datum
+                    // without artificially compressing `b.storey` down to 24 cells (#2580).
+                    return FloorAlloc {
+                        storey: span.max(self.old_storey).clamp(24, 52),
+                        eff_floors: 1,
+                        upper_base: 0,
+                        eff_upper: 0,
+                        upper_span: 0,
+                        aligned_y0: 0,
+                    };
+                }
+                let natural_storey = (span / eff_floors).clamp(24, 52);
+                let top_est = self.eave_med - self.base;
+                let upper_y1 = top_est - self.top_margin;
+                let ground_top = (grade_med - self.base) + natural_storey;
+                let raw_upper_y0 = if self.is_shop && let Some(belt) = shop_belt {
+                    (belt + 1).max(ground_top)
+                } else {
+                    ground_top
+                };
+                let upper_span = upper_y1 - raw_upper_y0;
+                if upper_span >= 24 {
+                    let want_upper = eff_floors - 1;
+                    let eff_upper = want_upper.min((upper_span / 24).max(1));
+                    let storey_h = (upper_span / eff_upper).clamp(24, 52);
+                    let aligned_y0 = (upper_y1 - storey_h * eff_upper).max(raw_upper_y0);
+                    FloorAlloc {
+                        storey: storey_h,
+                        eff_floors: (eff_upper + 1).clamp(1, 255) as u8,
+                        upper_base: aligned_y0.clamp(0, 255) as u8,
+                        eff_upper,
+                        upper_span,
+                        aligned_y0,
+                    }
+                } else {
+                    FloorAlloc {
+                        storey: natural_storey,
+                        eff_floors: 1,
+                        upper_base: 0,
+                        eff_upper: 0,
+                        upper_span,
+                        aligned_y0: 0,
+                    }
+                }
+            }
+        }
+
         if traits.is_empty() || self.buildings.is_empty() {
             return;
         }
         let mut changed = false;
         let mut grade_samples = Vec::new();
+        let mut edge_grades = Vec::new();
+        let mut shop_belts = Vec::new();
+        let mut street_edges: Vec<(f32, i32, Option<i32>)> = Vec::new();
         for bi in 0..self.buildings.len() {
             let (first, count, special, stands, low, high, eave_med, base, old_storey, old_gf, old_roof_edge) = {
                 let b = &self.buildings[bi];
@@ -1250,13 +1324,16 @@ impl Pack {
             let eff_roof_edge = if roof_edge != RoofEdge::Inherit { roof_edge } else { old_roof_edge };
 
             // Find primary (longest) street edge, street-edge median ground (not footprint min `b.base`),
-            // and highest sloped shopfront lintel along street edges so upper stories allocate evenly (#2580).
+            // and per-edge sloped shopfront lintels so upper stories allocate evenly without an uphill
+            // rear/side street collapsing a tall downhill facade (#2580).
             let own = first..first + count;
             let mut main_street: Option<usize> = None;
             let mut primary_street_len = 0.0f32;
             let mut max_any_len = 0.0f32;
             let mut max_shop_belt = i32::MIN;
             grade_samples.clear();
+            shop_belts.clear();
+            street_edges.clear();
             let mut ring_start = 0usize;
             for rel in 0..count {
                 let a = self.verts[first + rel];
@@ -1274,22 +1351,36 @@ impl Pack {
                             primary_street_len = len;
                         }
                         if t.floors > 0 && len >= 1.0 && !self.ground.is_empty() {
+                            edge_grades.clear();
                             let steps = ((len / 20.0).ceil() as usize).clamp(1, 16);
                             for s in 0..steps {
                                 let frac = (s as f32 + 0.5) / steps as f32;
                                 let sx = a[0] + ((c[0] - a[0]) as f32 * frac).round() as i32;
                                 let sz = a[1] + ((c[1] - a[1]) as f32 * frac).round() as i32;
-                                grade_samples.push(self.ground(sx, sz));
+                                let g = self.ground(sx, sz);
+                                grade_samples.push(g);
+                                edge_grades.push(g);
                             }
+                            edge_grades.sort_unstable();
+                            let edge_grade_med = edge_grades[edge_grades.len() / 2];
+                            let mut edge_max_shop_belt = None;
                             if is_shop && len >= 12.0 {
                                 let sec_count = frontage::sections(len);
+                                let mut emb = i32::MIN;
                                 for sec in 0..sec_count as i32 {
                                     let frac = (sec as f32 + 0.5) / sec_count;
                                     let sx = a[0] + ((c[0] - a[0]) as f32 * frac).round() as i32;
                                     let sz = a[1] + ((c[1] - a[1]) as f32 * frac).round() as i32;
-                                    max_shop_belt = max_shop_belt.max(self.ground(sx, sz) - base + 36);
+                                    let belt = self.ground(sx, sz) - base + 36;
+                                    emb = emb.max(belt);
+                                    max_shop_belt = max_shop_belt.max(belt);
+                                    shop_belts.push(belt);
+                                }
+                                if emb > i32::MIN {
+                                    edge_max_shop_belt = Some(emb);
                                 }
                             }
+                            street_edges.push((len, edge_grade_med, edge_max_shop_belt));
                         }
                     }
                 }
@@ -1308,38 +1399,81 @@ impl Pack {
                 } else {
                     base
                 };
-                let span = eave_med - street_grade_med;
-                let max_fit_floors = (span / 24).max(1);
-                let eff_floors = i32::from(t.floors).min(max_fit_floors);
-                if eff_floors <= 1 {
-                    // Physically too short for >1 storey above street grade: keep single-storey datum
-                    // without artificially compressing `b.storey` down to 24 cells (#2580).
-                    Some((span.max(old_storey).clamp(24, 52), 1u8, 0u8))
-                } else {
-                    let natural_storey = (span / eff_floors).clamp(24, 52);
-                    let top_est = eave_med - base;
-                    let top_margin = match eff_roof_edge {
+                let datum = FloorDatum {
+                    t_floors: t.floors,
+                    eave_med,
+                    base,
+                    old_storey,
+                    top_margin: match eff_roof_edge {
                         RoofEdge::Cornice | RoofEdge::Mansard => 2,
                         RoofEdge::Inherit | RoofEdge::Flat | RoofEdge::Parapet | RoofEdge::Gable => 0,
-                    };
-                    let upper_y1 = top_est - top_margin;
-                    let ground_top = (street_grade_med - base) + natural_storey;
-                    let raw_upper_y0 = if is_shop && max_shop_belt > i32::MIN {
-                        (max_shop_belt + 1).max(ground_top)
-                    } else {
-                        ground_top
-                    };
-                    let upper_span = upper_y1 - raw_upper_y0;
-                    if upper_span >= 24 {
-                        let want_upper = eff_floors - 1;
-                        let eff_upper = want_upper.min((upper_span / 24).max(1));
-                        let storey_h = (upper_span / eff_upper).clamp(24, 52);
-                        let aligned_y0 = (upper_y1 - storey_h * eff_upper).max(raw_upper_y0);
-                        Some((storey_h, (eff_upper + 1).clamp(1, 255) as u8, aligned_y0.clamp(0, 255) as u8))
-                    } else {
-                        Some((natural_storey, 1u8, 0u8))
+                    },
+                    is_shop,
+                };
+                let global_belt = (max_shop_belt > i32::MIN).then_some(max_shop_belt);
+                let mut chosen = datum.allocate(street_grade_med, global_belt);
+
+                // On hillside corner/through-lot buildings with multiple street edges, an uphill rear/side
+                // street must never crush upper-storey count (or push `upper_base` >= 1 storey above the
+                // downhill facade). `detail.rs::upper_storey_band` already enforces per-edge `shop.max_belt`
+                // clearance on every uphill street edge independently (#2580).
+                if street_edges.len() > 1 {
+                    let min_edge_len = if is_shop { 12.0 } else { 10.0 };
+                    let mut best: Option<(FloorAlloc, f32, i32)> = None;
+                    let mut max_edge_grade = i32::MIN;
+                    for &(elen, egrade, ebelt) in &street_edges {
+                        if elen < min_edge_len {
+                            continue;
+                        }
+                        max_edge_grade = max_edge_grade.max(egrade);
+                        let cand = datum.allocate(egrade, ebelt);
+                        let better = match best {
+                            None => true,
+                            Some((b_alloc, b_len, _)) => {
+                                (cand.eff_upper, cand.upper_span, elen.to_bits())
+                                    > (b_alloc.eff_upper, b_alloc.upper_span, b_len.to_bits())
+                            }
+                        };
+                        if better {
+                            best = Some((cand, elen, egrade));
+                        }
+                    }
+                    if let Some((best_alloc, _, best_grade)) = best {
+                        let uphill_compressed = best_alloc.eff_upper > chosen.eff_upper;
+                        let uphill_shifted_storey = best_alloc.eff_upper > 0
+                            && max_edge_grade - best_grade >= 36
+                            && chosen.aligned_y0 > best_alloc.aligned_y0 + 36;
+                        if uphill_compressed || uphill_shifted_storey {
+                            chosen = best_alloc;
+                        }
                     }
                 }
+
+                // Final hillside safety net: never collapse a multi-storey shopfront building with >= 6 m
+                // above downhill grade (`span >= 60`) down to `floors = 1` due to an extreme shop belt outlier.
+                if chosen.eff_upper == 0 && is_shop && t.floors >= 2 {
+                    let ref_grade = street_edges
+                        .iter()
+                        .filter(|&&(elen, _, _)| elen >= 10.0)
+                        .map(|&(_, egrade, _)| egrade)
+                        .min()
+                        .unwrap_or(street_grade_med);
+                    if eave_med - ref_grade >= 60 {
+                        let fallback_belt = if !shop_belts.is_empty() {
+                            shop_belts.sort_unstable();
+                            let med_belt = shop_belts[(shop_belts.len() - 1) / 2];
+                            Some(med_belt.min(ref_grade - base + 36))
+                        } else {
+                            Some(ref_grade - base + 36)
+                        };
+                        let fallback = datum.allocate(ref_grade, fallback_belt);
+                        if fallback.eff_upper > 0 {
+                            chosen = fallback;
+                        }
+                    }
+                }
+
+                Some((chosen.storey, chosen.eff_floors, chosen.upper_base))
             } else {
                 None
             };
