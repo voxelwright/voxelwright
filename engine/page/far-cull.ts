@@ -153,7 +153,7 @@ var<private> b: B;${SECTION_WGSL}`)
 // Stage 1: coarse per-draw section AABB frustum + nearest + 10-mip Reversed-Z Hi-Z rejection (#2646).
 // Runs 1 thread per draw across all jobs (~5-16 workgroups total) so occluded sections emit zero face-cull chunks.
 const PREP_WGSL = /* wgsl */ `
-struct V { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, reach: f32, forward: vec3f, shaded: f32, sun: vec3f, pixel: f32 }
+struct V { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, reach: f32, forward: vec3f, shaded: f32, sun: vec3f, pixel: f32, wedge: vec4f, bear: vec4f, light: vec4f, keep0: vec4f, keep1: vec4f, jitter: vec4f }
 struct PrepU {
   // x: totalDraws, y: strideVec4, z: hizW, w: hizH
   counts: vec4u,
@@ -199,8 +199,8 @@ fn sectionVisible(slot: u32, stride: u32) -> bool {
   }
   if (furthest < prep.view.z * prep.view.z) { return false; }
   if (near < 2.0) { return true; }
-  let a = (lo * 0.5 + 0.5) * prep.view.xy;
-  let z1 = (hi * 0.5 + 0.5) * prep.view.xy;
+  let a = (lo * 0.5 + 0.5) * prep.view.xy - v.jitter.zw;
+  let z1 = (hi * 0.5 + 0.5) * prep.view.xy - v.jitter.zw;
   if (z1.x <= 0.0 || z1.y <= 0.0 || a.x >= prep.view.x || a.y >= prep.view.y) { return false; }
   let p0 = vec2u(clamp(a - 1.0, vec2f(0.0), prep.view.xy - 1.0));
   let p1 = vec2u(clamp(z1 + 1.0, vec2f(0.0), prep.view.xy - 1.0));
@@ -301,7 +301,7 @@ var<workgroup> scanChk: array<u32, 256>;
 // Stages 3-6: per-face culling (`count`), two-level prefix sum (`blocks`, `whole`), and full-warp compaction (`write`)
 // dispatched indirectly only over chunks surviving section-level Hi-Z culling (#2590, #2646).
 const TEST_WGSL = /* wgsl */ `
-struct V { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, reach: f32, forward: vec3f, shaded: f32, sun: vec3f, pixel: f32 }
+struct V { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, reach: f32, forward: vec3f, shaded: f32, sun: vec3f, pixel: f32, wedge: vec4f, bear: vec4f, light: vec4f, keep0: vec4f, keep1: vec4f, jitter: vec4f }
 struct B { pos: vec3f, cell: f32, nth: u32, u0: f32, w0: f32, whole: u32, c0: vec3f, born: f32, c2: vec3f, pad4: f32 }
 struct Job {
   firstDraw: u32, draws: u32, chunks: u32, base: u32,
@@ -379,7 +379,7 @@ fn kept(w0: u32, w1: u32, w2: u32) -> bool {
   let q00 = c00.xy / c00.z; let q10 = c10.xy / c10.z; let q01 = c01.xy / c01.z; let q11 = c11.xy / c11.z;
   let lo = min(min(q00, q10), min(q01, q11));
   let hi = max(max(q00, q10), max(q01, q11));
-  let a = (lo * 0.5 + 0.5) * job.size; let z1 = (hi * 0.5 + 0.5) * job.size;
+  let a = (lo * 0.5 + 0.5) * job.size - v.jitter.zw; let z1 = (hi * 0.5 + 0.5) * job.size - v.jitter.zw;
   if (z1.x <= 0.0 || z1.y <= 0.0 || a.x >= job.size.x || a.y >= job.size.y) { return false; }
   // No pixel's middle inside it (a hundredth of a pixel to spare: the raster rounds corners to a 256th).
   if (any(round(a - 0.01) == round(z1 + 0.01))) { return false; }
@@ -645,7 +645,7 @@ export async function createFarCull(device: GPUDevice, pages: FacePages, uniform
         boundSections = sections; boundHizView = snap.view; boundHizVersion = snap.version; forget()
       }
       prepBind ??= device.createBindGroup({ layout: prepLayout, entries: [
-        { binding: 0, resource: { buffer: uniforms, size: 80 } },
+        { binding: 0, resource: { buffer: uniforms, size: 176 } },
         { binding: 1, resource: { buffer: sections } },
         { binding: 2, resource: { buffer: draws } },
         { binding: 3, resource: { buffer: drawVis } },
@@ -653,7 +653,7 @@ export async function createFarCull(device: GPUDevice, pages: FacePages, uniform
         { binding: 5, resource: snap.view },
       ] })
       testBind ??= device.createBindGroup({ layout: testLayout, entries: [
-        { binding: 0, resource: { buffer: uniforms, size: 80 } },
+        { binding: 0, resource: { buffer: uniforms, size: 176 } },
         { binding: 1, resource: { buffer: sections } },
         { binding: 2, resource: { buffer: activeDraws } },
         { binding: 3, resource: { buffer: shown! } },

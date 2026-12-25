@@ -1173,7 +1173,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (!march.under) {
         // Volumetric 3D clouds are now composited inline in march-shade.ts's sky-miss branch behind USE_VOL_CLOUDS (#1182);
         // farModel and portalDraw overwrite sky pixels cleanly on top.
-        if (!podiumActive && !studioDarkBackdrop && !off.has('far')) farModel.draw(encoder, to, v, sceneVelocity)
+        if (!podiumActive && !studioDarkBackdrop && !off.has('far')) farModel.draw(encoder, to, v, sceneVelocity, ndcJitterScratch)
         if (skyEggs && !studioDarkBackdrop && !podiumDarkroom) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask, sceneVelocity)
         if (marineRef && !froxelFogActive && !studioDarkBackdrop && !podiumDarkroom) marineRef.draw(encoder, to, farModel.depth, v, airSeconds)
       }
