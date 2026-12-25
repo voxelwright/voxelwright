@@ -43,8 +43,8 @@ const query = new URLSearchParams(globalThis.location?.search ?? '')
 export const CATENARY_WIRES_ON = query.get('catenary') !== '0'
 /** Street lamps, stop signs and poles in their true shapes (#1450, street-furniture.ts): `?furniture=0` leaves them cells. */
 export const FURNITURE_ON = query.get('furniture') !== '0'
-/** Awnings, shop signs and ironwork as shapes and not cells (`?fittings=1`, #2647). Off until they have passed a look. */
-export const FITTINGS_ON = query.get('fittings') === '1'
+/** Awnings, shop signs and ironwork as shapes and not cells (#2647): enabled by default; `?fittings=0` restores legacy cells for A/B. */
+export const FITTINGS_ON = query.get('fittings') !== '0'
 /** Street trees, palms and hedges as meshes and not cells (`?treeMesh=1`, #2647). Off until they have passed a look. */
 export const TREE_MESH_ON = query.get('treeMesh') === '1'
 

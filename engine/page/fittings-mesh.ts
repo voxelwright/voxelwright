@@ -3,6 +3,7 @@
 // Scale rigid templates by record size, normals by the inverse transpose.
 export type FittingLod = 0 | 1
 export type AwningForm = 0 | 1 | 2
+export type FireEscapeForm = 0 | 1
 export type RailingForm = 0 | 1 | 2
 export const TRIANGLE_CAPS = {
   Awning: [208, 120], Fascia: [24, 16], Blade: [56, 40],
@@ -163,9 +164,10 @@ export function signMesh(sort: 'Fascia' | 'Blade', lod: FittingLod): FittingMesh
   return b.done()
 }
 
-/** Top rail at the fixing line. The two stringers descend one storey from
- * the open hatch on the left to the next module's grating on the right. */
-export function fireEscapeMesh(lod: FittingLod): FittingMesh {
+/** Top rail at the fixing line. `form === 0` connects to a lower landing with two stringers joined
+ * cleanly to the left end deck beam; `form === 1` is a lowest balcony-only module with continuous
+ * grating and zero downward stair. Support brackets stay compact in the spandrel directly below deck. */
+export function fireEscapeMesh(lod: FittingLod, form: FireEscapeForm = 0): FittingMesh {
   const b = new Build(TRIANGLE_CAPS.FireEscape[lod], lod === 1)
   const [width, rise, out] = NOMINAL.FireEscape
   const end = width / 2 - 0.4, front = out - 0.4, deck = -10, rail = -0.3
@@ -173,25 +175,37 @@ export function fireEscapeMesh(lod: FittingLod): FittingMesh {
   b.bar([-width / 2, rail, front], [width / 2, rail, front], 0.6)
   for (const x of [-end, end]) {
     b.bar([x, deck, 0], [x, deck, front], 0.7, 0.86)
-    b.bar([x, deck - 7, 0], [x, deck, front - 1], 0.54)
+    // Compact corbel bracket seated in the spandrel directly below the balcony deck (<= 0.35 m drop even on tall storeys).
+    b.bar([x, deck - 2.0, 0], [x, deck - 0.1, Math.min(front - 1, 4.8)], 0.44)
     b.bar([x, deck, front], [x, rail, front], 0.5)
     b.bar([x, rail, 0], [x, rail, front], 0.48)
   }
-  for (const z of [3, 9]) b.bar([-12, deck, z], [11, deck - rise, z], 0.5, 0.8)
+  const hasStair = form === 0
+  if (hasStair) {
+    // Top stringer ends seat directly inside the left end deck beam (`x = -end`, `y = deck`) with zero gap.
+    for (const z of [3, 9]) b.bar([-end, deck, z], [11, deck - rise, z], 0.5, 0.8)
+  }
   if (lod === 0) {
-    for (let i = 1; i < 10; i++) {
-      const x = 23 * i / 10 - 12, y = deck - rise * i / 10
-      b.bar([x, y, 3], [x, y, 9], 1.6, 0.32)
+    if (hasStair) {
+      for (let i = 1; i < 10; i++) {
+        const x = -end + (11 + end) * i / 10, y = deck - rise * i / 10
+        b.bar([x, y, 3], [x, y, 9], 1.6, 0.32)
+      }
+      for (let x = -5; x <= 13; x += 2) b.bar([x, deck, 0.4], [x, deck, front], 1.3, 0.5)
+      b.bar([-end, deck, 2], [-5, deck, 2], 1.2, 0.44)
+    } else {
+      for (let i = 0; i <= 10; i++) {
+        const x = -13 + 2.6 * i
+        b.bar([x, deck, 0.4], [x, deck, front], 1.5, 0.5)
+      }
     }
-    for (let x = -5; x <= 13; x += 2) b.bar([x, deck, 0.4], [x, deck, front], 1.3, 0.5)
-    b.bar([-end, deck, 2], [-5, deck, 2], 1.2, 0.44)
     for (let i = 1; i < 8; i++) {
       const x = end * (i / 4 - 1)
       b.bar([x, deck, front], [x, rail, front], 0.26)
     }
     for (const x of [-end, end]) b.bar([x, deck, 5], [x, rail, 5], 0.28)
   } else {
-    for (const z of [2, 5.5, 9]) b.bar([z === 2 ? -end : -6, deck, z], [end, deck, z], 2.4, 0.5)
+    for (const z of [2, 5.5, 9]) b.bar([!hasStair || z === 2 ? -end : -6, deck, z], [end, deck, z], 2.4, 0.5)
   }
   return b.done()
 }
