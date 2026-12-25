@@ -3,6 +3,8 @@
 import { ON as BAY_ON, holds } from '../../../../../engine/page/bay.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import { flightPilot } from '../flight/pilot.ts'
+import { appendDeckOccluder, appendPieceOccluders } from '../../../../../engine/page/camera-occluders.ts'
+import type { Deck } from '../../../../../engine/page/decks.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import type { DrivingVfxPass } from '../../../../../engine/page/driving-vfx.ts'
 import type { FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
@@ -235,6 +237,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
   }
 
   const carRadio = far ? createCarRadio(far, () => getEars()?.radio) : null
+  const camDeckScratch: Deck[] = []
   const alive: Living = living({
     rotorcraft: BAY_ON && !far && core.world_under ? flightPilot({
       world_kind: core.world_kind,
@@ -255,6 +258,35 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     clearWay: (hx, hy, hz, ox, oy, oz) => {
       const fn = core.world_clear_way
       return fn ? fn(hx, hy, hz, ox, oy, oz) : -1
+    },
+    cameraOccluders: (x, y, z, reach, out, start, ignoreId) => {
+      let n = start
+      const street = getStreetLife()
+      if (street) {
+        const count = street.decks(x, z, reach, camDeckScratch)
+        for (let i = 0; i < count; i++) {
+          const d = camDeckScratch[i]
+          if (Math.abs(d.at[1] - y) > reach + 60) continue
+          n = appendDeckOccluder(d, out, n)
+        }
+      }
+      const meId = getMe().id
+      const liveThings = alive.things
+      for (const [id, piece] of moving) {
+        if (id === ignoreId || id === meId || piece.ghost) continue
+        let isLiving = false
+        for (let i = 0; i < liveThings.length; i++) {
+          if (liveThings[i].id === id) { isLiving = true; break }
+        }
+        if (isLiving) continue
+        const s = piece.born.size, scale = piece.cell || 1
+        const rad = Math.hypot(s[0], s[1], s[2]) * 0.5 * scale
+        const dx = piece.pos[0] - x, dy = piece.pos[1] - y, dz = piece.pos[2] - z
+        const bound = reach + rad
+        if (dx * dx + dy * dy + dz * dz > bound * bound) continue
+        n = appendPieceOccluders(piece, out, n)
+      }
+      return n
     },
     send: (ask) => { if (!far) mover.postMessage(ask) },
     wake,

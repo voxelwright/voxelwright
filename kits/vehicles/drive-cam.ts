@@ -3,10 +3,17 @@
 // smooth exponential mode-switch interpolation, SF hill stunt air-cam, and multi-ray anti-clipping.
 // The driver's seat is one of its views too (#74): C goes round them all, the seat among them. In the seat the
 // eye is living.ts's own (cockpit.ts heaves it) and only `frameSeat` is asked of the camera.
+import {
+  occluderWorldTopY,
+  pointInObb,
+  rayObbHit,
+  type DynamicOccluder,
+} from '../../engine/page/camera-occluders.ts'
 import { AHEAD, clearWay, eyeClear, wrap } from '../../engine/page/eye.ts'
 
 import { DRIVE_CAM_MODES, type DriveCamMode } from '../../engine/page/living/types.ts'
 export { DRIVE_CAM_MODES, type DriveCamMode }
+export type { DynamicOccluder }
 
 export const DRIVE_CAM_LABELS: Record<DriveCamMode, string> = {
   close: 'Close',
@@ -28,6 +35,8 @@ export interface DriveCamDeps {
   ground(x: number, z: number): number
   /** Whether a world cell (x, y, z) blocks the camera. */
   stands(x: number, y: number, z: number): boolean
+  /** Nearby dynamic occluders (vehicles, fallen street poles, broken chunks) in world cells (#2590). */
+  occluders?(x: number, y: number, z: number, reach: number, out: DynamicOccluder[]): number
   /** Dynamic camera lens offsets: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed drift/yaw lateral blur (-1..1). */
   lens?(fovAdd: number, rollAdd: number, energy: number, driftBlur?: number): void
   /** The Race Tuner's chase knobs, read live (living.ts `DriveTune`): `chaseSpring` multiplies how fast the chase eye follows the heading, `chaseFov` adds degrees to its field of view, `chaseDistance` multiplies distance behind, `chaseHeight` adds metres of height, `chasePitch` adds degrees of pitch. */
@@ -176,6 +185,12 @@ const JOLT_OFF = 2
 const JOLT_LOOK = 0.15, JOLT_EASE = 5
 /** What is left of the shake, which is the same whichever side the car was hit on, where the jolt tells it. */
 const JOLT_SHAKE = 0.4
+/** Dynamic occluder sightline resolution (#2590): OBB padding, lens padding, lateral corridor half-width, and lower-frustum clearance below lens (cells). */
+const DYN_PAD = 3.2, DYN_EYE_PAD = 3.5, DYN_CORRIDOR = 2.8, DYN_LOWER_FRUSTUM = 7.5
+/** Maximum upward sightline lift (cells) to peer cleanly over a close blocker; otherwise pull in ahead of the blocker. */
+const DYN_MAX_LIFT = 28, DYN_MIN_ROOM = 0.22
+/** Critically damped spring rates (1/s) for dynamic occluder lift/pull-in and calm recovery, plus brief clear hold (s). */
+const DYN_LIFT_IN = 16, DYN_LIFT_IN_CALM = 12, DYN_PULL_IN = 16, DYN_PULL_IN_CALM = 13, DYN_OUT = 4.5, DYN_HOLD = 0.22
 /** Cinema shot kinds cycled dynamically. */
 type CinemaKind = 'hero' | 'fender' | 'flyby' | 'heli'
 const CINEMA_ORDER: readonly CinemaKind[] = ['hero', 'fender', 'flyby', 'heli']
@@ -220,6 +235,73 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let cineFromShake = 0, exitFromShake = 0, shaken = 0
   // Multi-ray anti-clipping state.
   let room = 1, roomVel = 0, roomPush = 0, shakeM = 0
+  // Dynamic occluder resolution state (vehicles, fallen lamp posts, large chunks behind player car, #2590).
+  const dynOccs: DynamicOccluder[] = []
+  let dynOccCount = 0
+  let dynLift = 0, dynLiftVel = 0, dynRoom = 1, dynRoomVel = 0, dynHold = 0, dynHoldLift = 0, dynHoldRoom = 1
+  const dynRayFrom: [number, number, number] = [0, 0, 0]
+  const dynRayTo: [number, number, number] = [0, 0, 0]
+  const dynCarTarget: [number, number, number] = [0, 0, 0]
+  const dynSight = { blocked: false, clear: 1, topY: -Infinity }
+  const dynCandSight = { blocked: false, clear: 1, topY: -Infinity }
+  const dynCandPos: [number, number, number] = [0, 0, 0]
+  const dynLiftOff: [number, number, number] = [0, 0, 0]
+  const resetDynOcc = () => {
+    dynOccCount = 0
+    dynLift = 0; dynLiftVel = 0
+    dynRoom = 1; dynRoomVel = 0
+    dynHold = 0; dynHoldLift = 0; dynHoldRoom = 1
+  }
+  const evalDynSight = (
+    bodyTarget: readonly [number, number, number],
+    headTarget: readonly [number, number, number],
+    to: readonly [number, number, number],
+    out: { blocked: boolean; clear: number; topY: number },
+  ): void => {
+    out.blocked = false
+    out.clear = 1
+    out.topY = -Infinity
+    if (dynOccCount <= 0) return
+    const dx = to[0] - bodyTarget[0], dz = to[2] - bodyTarget[2]
+    const horiz = Math.hypot(dx, dz)
+    const rx = horiz > 1 ? (-dz / horiz) * DYN_CORRIDOR : 0
+    const rz = horiz > 1 ? (dx / horiz) * DYN_CORRIDOR : 0
+    for (let i = 0; i < dynOccCount; i++) {
+      const occ = dynOccs[i]
+      // Check visibility of both the car body (rear bumper/trunk) and roofline, plus lateral corridor and lower lens frustum
+      // so a low sedan roof directly beneath the lens cannot fill the bottom third of the frame (#2590).
+      let hit = rayObbHit(bodyTarget, to, occ, DYN_PAD)
+      const headHit = rayObbHit(headTarget, to, occ, DYN_PAD)
+      if (headHit >= 0 && (hit < 0 || headHit < hit)) hit = headHit
+      if (horiz > 1) {
+        dynRayFrom[0] = bodyTarget[0] - rx; dynRayFrom[1] = bodyTarget[1]; dynRayFrom[2] = bodyTarget[2] - rz
+        dynRayTo[0] = to[0] - rx; dynRayTo[1] = to[1]; dynRayTo[2] = to[2] - rz
+        const hitL = rayObbHit(dynRayFrom, dynRayTo, occ, DYN_PAD)
+        if (hitL >= 0 && (hit < 0 || hitL < hit)) hit = hitL
+        dynRayFrom[0] = bodyTarget[0] + rx; dynRayFrom[2] = bodyTarget[2] + rz
+        dynRayTo[0] = to[0] + rx; dynRayTo[2] = to[2] + rz
+        const hitR = rayObbHit(dynRayFrom, dynRayTo, occ, DYN_PAD)
+        if (hitR >= 0 && (hit < 0 || hitR < hit)) hit = hitR
+      }
+      // Lower-frustum ray (from rear trunk to DYN_LOWER_FRUSTUM cells below lens).
+      dynRayFrom[0] = bodyTarget[0]; dynRayFrom[1] = bodyTarget[1] - 1.5; dynRayFrom[2] = bodyTarget[2]
+      dynRayTo[0] = to[0]; dynRayTo[1] = to[1] - DYN_LOWER_FRUSTUM; dynRayTo[2] = to[2]
+      const hitLow = rayObbHit(dynRayFrom, dynRayTo, occ, DYN_PAD)
+      if (hitLow >= 0 && (hit < 0 || hitLow < hit)) hit = hitLow
+      if (pointInObb(to, occ, DYN_EYE_PAD) || pointInObb(dynRayTo, occ, DYN_EYE_PAD)) {
+        const eyeHit = rayObbHit(bodyTarget, to, occ, DYN_EYE_PAD)
+        const lowEyeHit = rayObbHit(dynRayFrom, dynRayTo, occ, DYN_EYE_PAD)
+        const bestEye = eyeHit >= 0 && lowEyeHit >= 0 ? Math.min(eyeHit, lowEyeHit) : eyeHit >= 0 ? eyeHit : lowEyeHit >= 0 ? lowEyeHit : 0
+        if (hit < 0 || bestEye < hit) hit = bestEye
+      }
+      if (hit >= 0) {
+        out.blocked = true
+        if (hit < out.clear) out.clear = hit
+        const ty = occluderWorldTopY(occ)
+        if (ty > out.topY) out.topY = ty
+      }
+    }
+  }
   // How far (cells) the eye is kept nearer than its room, for what stands close beside its way, and how fast that goes.
   let beside = 0, besideVel = 0
   // How far to its right (cells) the eye has stepped out from straight behind the car, where it is going to, how fast it goes, and how long the way straight behind has been clear (seconds).
@@ -430,6 +512,10 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     if (c < 0.78) return c * 0.4
     // Also check a slight vertical clearance around the lens.
     if (deps.stands(pos[0], pos[1] + 2, pos[2]) || deps.stands(pos[0], pos[1] - 2, pos[2])) return c * 0.5
+    if (dynOccCount > 0) {
+      evalDynSight(carHead, carHead, pos, dynCandSight)
+      if (dynCandSight.blocked) return Math.min(c, dynCandSight.clear) * 0.35
+    }
     return c
   }
 
@@ -620,7 +706,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     get label() { return DRIVE_CAM_LABELS[mode] },
     get fovAdd() { return camFov },
     get shakeM() { return shakeM },
-    get room() { return room },
+    get room() { return room * dynRoom },
     setMode(next) {
       if (next === mode) return
       const prev = mode
@@ -633,6 +719,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       prevFinalYaw = null
       shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0; shaken = 0; unjolt(); thrown.fill(0); joltShare = null; stood = null
       room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; out = 0; outTo = 0; outVel = 0; outClear = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
+      resetDynOcc()
       lookBackBlend = 0
       airTime = 0; airBlend = 0
       cineAge = 0; cineOccluded = 0; cineFlyAnchor = null; cineTransition = 0; cineFromPos = null
@@ -646,6 +733,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       orbitPitch = 0
       lookIdle = orbitOffset ? 0 : 99
       room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; out = 0; outTo = 0; outVel = 0; outClear = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
+      resetDynOcc()
       camSideOff = 0; drift = 0; slideYaw = 0; slideBack = 0; slideBackVel = 0; unjolt(); joltShare = null; stood = null
       camDriftBlur = 0
       prevFinalYaw = null
@@ -681,6 +769,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const top = Math.max(120, topSpeed), speedFrac = Math.min(1.2, Math.abs(fwdSpeed) / Math.max(160, top))
       const targetFov = motion * Math.min(10, speedFrac * speedFrac * 8 + speedFrac * 2)
       shakeM = 0; shaken = 0; unjolt(); thrown.fill(0); joltShare = null; stood = null; slideBack = 0; slideBackVel = 0; room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; out = 0; outTo = 0; outVel = 0; outClear = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
+      resetDynOcc()
       camFov += (targetFov - camFov) * Math.min(1, dt * 6)
       camEnergy += (motion * Math.max(0, Math.min(0.75, (Math.abs(fwdSpeed) * 0.36 - 42) / 120)) - camEnergy) * Math.min(1, dt * 5)
       camDriftBlur *= Math.exp(-dt * 8)
@@ -872,6 +961,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       if (filmed) {
         if (wasCineLookBack) { wasCineLookBack = false; startCinema(true) }
         const carHead: [number, number, number] = [at[0], at[1] + size[1] * 0.5 + 4, at[2]]
+        dynOccCount = deps.occluders ? deps.occluders(carHead[0], carHead[1], carHead[2], 240, dynOccs) : 0
         if (cineAge === 0 && !cineFlyAnchor) pickCinemaShot(ctx, false)
         cineAge += dt
         const progress = clamp(cineAge / cineDur, 0, 1)
@@ -1242,8 +1332,123 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       }
       const chasePos = along(Math.max(0, chaseRoom - beside / chaseFar))
 
+      // Resolve dynamic occluders behind the car (stopped traffic, buses, fallen lamp posts, #2590):
+      // smoothly elevate over low/mid blockers when overhead static space is clear, or pull in ahead
+      // of tall blockers / under low ceilings without snapping.
+      if (deps.occluders && curMountMix < 0.99) {
+        dynCarTarget[0] = at[0]
+        dynCarTarget[1] = at[1] + size[1] * 0.12
+        dynCarTarget[2] = at[2]
+        dynOccCount = deps.occluders(
+          (headPos[0] + chasePos[0]) * 0.5,
+          (headPos[1] + chasePos[1]) * 0.5,
+          (headPos[2] + chasePos[2]) * 0.5,
+          Math.max(120, chaseFar * 0.65 + 75),
+          dynOccs,
+        )
+        evalDynSight(dynCarTarget, headPos, chasePos, dynSight)
+        let wantLift = 0, wantRoom = 1
+        if (dynSight.blocked) {
+          let foundLift = 0
+          dynCandPos[0] = chasePos[0]
+          dynCandPos[2] = chasePos[2]
+          for (let lift = 4; lift <= DYN_MAX_LIFT; lift += 4) {
+            dynCandPos[1] = chasePos[1] + lift
+            evalDynSight(dynCarTarget, headPos, dynCandPos, dynCandSight)
+            if (dynCandSight.blocked) continue
+            dynLiftOff[0] = dynCandPos[0] - headPos[0]
+            dynLiftOff[1] = dynCandPos[1] - headPos[1]
+            dynLiftOff[2] = dynCandPos[2] - headPos[2]
+            if (clearWay(deps.stands, headPos, dynLiftOff) >= 0.96 && spotClear(dynCandPos[0], dynCandPos[1], dynCandPos[2])) {
+              foundLift = lift
+              break
+            }
+          }
+          if (foundLift > 0) {
+            wantLift = foundLift
+            wantRoom = 1
+          } else {
+            wantRoom = clamp(dynSight.clear, DYN_MIN_ROOM, 1)
+            wantLift = 0
+            // If a close blocker still overlaps even at DYN_MIN_ROOM, try lifting at the pulled-in position too.
+            dynCandPos[0] = headPos[0] + (chasePos[0] - headPos[0]) * wantRoom
+            dynCandPos[1] = headPos[1] + (chasePos[1] - headPos[1]) * wantRoom
+            dynCandPos[2] = headPos[2] + (chasePos[2] - headPos[2]) * wantRoom
+            evalDynSight(dynCarTarget, headPos, dynCandPos, dynCandSight)
+            if (dynCandSight.blocked) {
+              for (let lift = 4; lift <= DYN_MAX_LIFT; lift += 4) {
+                dynCandPos[1] = headPos[1] + (chasePos[1] - headPos[1]) * wantRoom + lift
+                evalDynSight(dynCarTarget, headPos, dynCandPos, dynCandSight)
+                if (dynCandSight.blocked) continue
+                dynLiftOff[0] = dynCandPos[0] - headPos[0]
+                dynLiftOff[1] = dynCandPos[1] - headPos[1]
+                dynLiftOff[2] = dynCandPos[2] - headPos[2]
+                if (clearWay(deps.stands, headPos, dynLiftOff) >= 0.96 && spotClear(dynCandPos[0], dynCandPos[1], dynCandPos[2])) {
+                  wantLift = lift
+                  break
+                }
+              }
+            }
+          }
+          dynHold = DYN_HOLD
+          dynHoldLift = wantLift
+          dynHoldRoom = wantRoom
+        } else if (dynHold > 0) {
+          dynHold = Math.max(0, dynHold - dt)
+          wantLift = dynHoldLift
+          wantRoom = dynHoldRoom
+        }
+        if (wantLift !== dynLift || dynLiftVel !== 0) {
+          const w = wantLift > dynLift ? (reducedMotion ? DYN_LIFT_IN_CALM : DYN_LIFT_IN) : DYN_OUT
+          const gap = dynLift - wantLift, push = dynLiftVel + w * gap, decay = Math.exp(-w * dt)
+          dynLift = Math.max(0, wantLift + (gap + push * dt) * decay)
+          dynLiftVel = (dynLiftVel - w * push * dt) * decay
+          if (wantLift === 0 && dynLift < 0.01 && Math.abs(dynLiftVel) < 0.05) { dynLift = 0; dynLiftVel = 0 }
+        }
+        if (wantRoom !== dynRoom || dynRoomVel !== 0) {
+          const w = wantRoom < dynRoom ? (reducedMotion ? DYN_PULL_IN_CALM : DYN_PULL_IN) : DYN_OUT
+          const gap = dynRoom - wantRoom, push = dynRoomVel + w * gap, decay = Math.exp(-w * dt)
+          dynRoom = clamp(wantRoom + (gap + push * dt) * decay, DYN_MIN_ROOM, 1)
+          dynRoomVel = (dynRoomVel - w * push * dt) * decay
+          if (wantRoom === 1 && 1 - dynRoom < 0.001 && Math.abs(dynRoomVel) < 0.01) { dynRoom = 1; dynRoomVel = 0 }
+        }
+        const dynWeight = 1 - curMountMix
+        const effDynRoom = 1 - (1 - dynRoom) * dynWeight
+        let appliedLift = dynLift * dynWeight
+        if (effDynRoom < 0.9999 || appliedLift > 0.01) {
+          const bx = headPos[0] + (chasePos[0] - headPos[0]) * effDynRoom
+          const by = headPos[1] + (chasePos[1] - headPos[1]) * effDynRoom
+          const bz = headPos[2] + (chasePos[2] - headPos[2]) * effDynRoom
+          if (appliedLift > 0.01) {
+            dynLiftOff[0] = bx - headPos[0]; dynLiftOff[1] = by + appliedLift - headPos[1]; dynLiftOff[2] = bz - headPos[2]
+            if (clearWay(deps.stands, headPos, dynLiftOff) < 0.96 || !spotClear(bx, by + appliedLift, bz)) {
+              let lo = 0, hi = appliedLift
+              for (let k = 0; k < 6; k++) {
+                const mid = (lo + hi) * 0.5
+                dynLiftOff[1] = by + mid - headPos[1]
+                if (clearWay(deps.stands, headPos, dynLiftOff) >= 0.96 && spotClear(bx, by + mid, bz)) lo = mid
+                else hi = mid
+              }
+              appliedLift = lo
+              if (dynLift > lo) { dynLift = lo; dynLiftVel = Math.min(0, dynLiftVel) }
+            }
+          }
+          chasePos[0] = bx
+          chasePos[1] = by + appliedLift
+          chasePos[2] = bz
+          if (appliedLift > 0.01) {
+            const horizD = Math.max(8, Math.hypot(bx - headPos[0], bz - headPos[2]))
+            const pitchShift = Math.atan2(headPos[1] - (by + appliedLift), horizD) - Math.atan2(headPos[1] - by, horizD)
+            finalPitch = clamp(finalPitch + pitchShift, -1.2, 0.85)
+            deps.pose.pitch = finalPitch
+          }
+        }
+      } else if (dynLift !== 0 || dynRoom !== 1) {
+        resetDynOcc()
+      }
+
       // (The shake turns the view, and the eye behind the car turns round it.)
-      shaken = shakeNow * backM * chaseRoom * (1 - curMountMix)
+      shaken = shakeNow * backM * chaseRoom * dynRoom * (1 - curMountMix)
 
       // Compute exact car-mounted 3D position for hood / bumper (and their clean rear-facing look-back anchors).
       let finalPos = chasePos
