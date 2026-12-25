@@ -961,12 +961,22 @@ pub(super) fn projected_module(b: &Building, p: &Probe, up: i32, top: i32, stree
     } else {
         26
     };
+    let fits_upper_bay = if b.traits.floors > 0 && b.special == 0 && b.storey <= 60 {
+        upper_storey_band(b, p, top).is_some_and(|band| {
+            let min_height = if canted { 10 } else { 8 };
+            let head = (band.y0 + band.storey).min(top) - 5;
+            let sill = (band.y0 + 8).max(base + 3);
+            head - sill >= min_height
+        })
+    } else {
+        frontage::fits_sash(b.storey, base, top, canted)
+    };
     if (!authored && b.has_surveyed_bays && !long_wall)
         || b.special != 0
         || (!b.home && !authored)
         || p.looks & 2 == 0
         || up < base
-        || ((canted || p.shop.is_some()) && !frontage::fits_sash(b.storey, base, top, canted))
+        || ((canted || p.shop.is_some()) && !fits_upper_bay)
         || up > top - 3
         || street_y < min_street_y
     {
@@ -1243,7 +1253,7 @@ pub(super) fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, str
         // aligned to equal-height upper-storey slab lines when `ARC1` `floors` is set (#2580).
         let belt_fy = if let Some(band) = upper_storey_band(b, p, top) {
             band.resolve(up).map(|(_, bfy, _)| bfy)
-        } else if b.traits.floors == 1 {
+        } else if b.traits.floors > 0 {
             None
         } else {
             Some(up.rem_euclid(b.storey))
