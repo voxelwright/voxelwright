@@ -2,7 +2,7 @@
 //! window, the shops under them. The rooms are cut to the fronts, never through a window, so each lot gets its own.
 
 use super::build::*;
-use super::edwardian::*;
+use super::common::*;
 use super::fittings::*;
 use super::furniture::*;
 use super::goods::*;
@@ -208,27 +208,40 @@ fn opening(b: &mut Builder, plan: &Plan, ends: i16, up: i16, y: i16) -> i16 {
 
 /// The stair hall, from the street to the roof.
 fn stairs(b: &mut Builder, p: &Paint, plan: &Plan) -> i16 {
+    let mezzanine = plan.low.map(|l| (FOOT + 130, l[1]));
+    stairs_with_doors(b, p, plan, &[], mezzanine.as_slice(), true)
+}
+
+/// The stair hall, from the street to the roof, with optional ground-floor foyer doors into flanking rooms.
+fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)], edwardian_lobby: bool) -> i16 {
     let [s0, s1] = plan.stair;
     let (half, d) = (40, plan.d);
     let floors = &plan.floors;
     let first = plan.first();
     let foot = plan.low.map_or(plan.lobby, |l| l[0]).min(plan.hall).min(plan.lobby);
     // Its walls, on the street storey and on each floor.
-    let landing = plan.low.map_or(plan.lobby + (first - plan.lobby) / 2 / RISE * RISE, |l| l[1]);
-    let mezzanine = plan.low.map(|l| (FOOT + 130, l[1]));
+    let landing = if edwardian_lobby {
+        plan.low.map_or(plan.lobby + (first - plan.lobby) / 2 / RISE * RISE, |l| l[1])
+    } else {
+        let half_up = (first - plan.lobby) / 2;
+        let max_up = (first - SLAB - 80 - plan.lobby).max(RISE);
+        plan.lobby + (half_up.min(max_up) / RISE).max(1) * RISE
+    };
     let (left, right) = (plan.stair[0] - PARTITION - WALL >= 100, plan.w - WALL - s1 - PARTITION >= 100);
     let behind = Depths::of(plan).rear;
     if left {
-        partition(b, p, 0, Way::O, s0 - PARTITION, [WALL, d - WALL], [foot, first - SLAB], &[], None);
+        partition(b, p, 0, Way::O, s0 - PARTITION, [WALL, d - WALL], [foot, first - SLAB], left_doors, None);
     }
-    partition(b, p, 0, Way::Back, s1, [WALL, d - WALL], [foot, first - SLAB], mezzanine.as_slice(), None);
+    if s1 < plan.w - WALL {
+        partition(b, p, 0, Way::Back, s1, [WALL, d - WALL], [foot, first - SLAB], right_doors, None);
+    }
     // The street flight, with a landing half way over its whole width.
     let mid = flight(b, p, s0, half, FOOT, [plan.lobby, landing]);
     b.put(Solid::new(p.floor, [s0, s1], [landing - 6, landing], [mid, mid + half]).fine().seen(NEAR));
     rail(b, p, Way::A, mid, [s0 + half, s1], landing);
     rail(b, p, Way::A, mid + half, [s0 + half, s1], landing);
     let top = flight(b, p, s0, half, mid + half, [landing, first]);
-    let end = (top + 44).max(HALL_END);
+    let end = (top + 44).max(HALL_END).min(d - WALL - 12);
     let from = opening(b, plan, top, first - landing, first);
     rail(b, p, Way::O, s0 + half, [from, top - 2], first);
     rail(b, p, Way::A, from, [s0, s0 + half], first);
@@ -238,14 +251,16 @@ fn stairs(b: &mut Builder, p: &Paint, plan: &Plan) -> i16 {
         if left {
             // (Where the way up from the street comes out before the door, that is past its head.)
             let door = if n == 0 && from < ENTRY + 20 && top > ENTRY - 20 { top + 22 } else { ENTRY };
+            let door = door.min(d - WALL - 30);
             partition(b, p, 0, Way::O, s0 - PARTITION, [WALL, d - WALL], [y, ceiling], &[], None);
             entry(b, p, Way::O, s0 - PARTITION, (door, y));
         }
         if right {
+            let door = ENTRY.min(behind - 24).max(WALL + 24);
             partition(b, p, 0, Way::Back, s1, [WALL, behind], [y, ceiling], &[], None);
-            entry(b, p, Way::Back, s1, (ENTRY, y));
+            entry(b, p, Way::Back, s1, (door, y));
         }
-        let close = if n == 0 { end } else { HALL_END };
+        let close = (if n == 0 { end } else { HALL_END }).min(d - WALL - 12);
         partition(b, p, 0, Way::A, close, [s0, s1], [y, ceiling], &[], None);
         let up = flight(b, p, s0, half, FOOT, [y, over]);
         let from = opening(b, plan, up, over - y, over);
@@ -254,10 +269,11 @@ fn stairs(b: &mut Builder, p: &Paint, plan: &Plan) -> i16 {
         }
         let hall = Room { a: [s0, s1], o: [WALL, close], y, high: ceiling - y };
         hall.light(b, (s1 - 20, 56), kind(PLASTER, WHITE));
-        hall.light(b, (s1 - 20, HALL_END - 30), kind(PLASTER, WHITE));
+        let back_lamp = if edwardian_lobby { HALL_END - 30 } else { (HALL_END.min(close) - 30).max(80) };
+        hall.light(b, (s1 - 20, back_lamp), kind(PLASTER, WHITE));
         let (palm, print) = (plant(b, 9, 44, 5 + n as i32), picture(b, 24, 18, n as u8));
         hall.set(b, Side::Front, s0 + 12, 12, palm);
-        hall.set(b, Side::Right, 150, 0, print);
+        hall.set(b, Side::Right, if edwardian_lobby { 150 } else { 150.min(close - 20).max(60) }, 0, print);
     }
     // The lobby: tiles, letter boxes, a lamp.
     let lobby = Room { a: [s0, s1], o: [WALL, d - WALL], y: plan.lobby, high: first - SLAB - plan.lobby };
@@ -269,11 +285,177 @@ fn stairs(b: &mut Builder, p: &Paint, plan: &Plan) -> i16 {
             b.put(Solid::new(brass, [-18, -13], [y + 1, y + 10], [2, 4]).fine().seen(NEAREST).row(5, 8, 0));
         }
     });
-    lobby.set(b, Side::Right, 50, 0, boxes);
-    let hung = pendant(b, 60, 18, kind(PLASTER, WHITE));
+    let boxes_at = if edwardian_lobby || right_doors.is_empty() { 50 } else { 124.min(mid - 20).max(40) };
+    lobby.set(b, Side::Right, boxes_at, 0, boxes);
+    let drop = if edwardian_lobby { 60 } else { 60.min((lobby.high - 84).max(16)) };
+    let hung = pendant(b, drop, 18, kind(PLASTER, WHITE));
     b.stand(hung, f32::from(plan.door()), f32::from(first - SLAB), 60.0, 0, false);
     b.lamp(f32::from(plan.door()), f32::from(first - SLAB - 72), 60.0, 1.0);
     end
+}
+
+/// Shared stair hall plus furnished upper-storey flats for multi-style whole buildings.
+pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)]) {
+    let end = stairs_with_doors(b, p, plan, left_doors, right_doors, false);
+    for n in 0..plan.floors.len() - 1 {
+        let (y, ceiling) = (plan.floors[n], plan.floors[n + 1] - SLAB);
+        let taste = |k: u32| (site.choice(500 + n as u32 * 40 + k) * 256.0) as u8;
+        if plan.stair[0] - PARTITION - WALL > 330 && plan.corner {
+            corner_flat(b, p, plan, n, [y, ceiling - y], &taste, false);
+        }
+        if plan.w - WALL - plan.stair[1] - PARTITION >= 100 {
+            through_flat(b, p, plan, n, [y, ceiling - y], Some(end), &taste);
+        }
+        if !plan.corner && plan.stair[0] - PARTITION - WALL >= 100 {
+            b.flip(f32::from(plan.w), |b| through_flat(b, p, &plan.mirrored(), n, [y, ceiling - y], None, &|k| taste(k + 60)));
+        }
+    }
+}
+
+/// Walkable commercial ground floor for `BrickCommercial`: open aisles, counters, wall shelves, and rear stockroom.
+pub fn commercial_ground(b: &mut Builder, p: &Paint, plan: &Plan, zones: &[([i16; 2], i16)]) {
+    let ceiling = plan.first() - SLAB;
+    let frame = kind(STEEL, colour(3, 0));
+    let enamel = kind(PLASTER, WHITE);
+    for (idx, &(a, floor_y)) in zones.iter().enumerate() {
+        let wide = a[1] - a[0];
+        if wide < 80 {
+            continue;
+        }
+        let back = (plan.d - 200).clamp(240.min(plan.d - 80), 460.min(plan.d - 80));
+        let has_stock = plan.d - WALL - (back + PARTITION) >= 100;
+        let shop_end = if has_stock { back } else { plan.d - WALL };
+        if has_stock {
+            partition(b, p, 0, Way::A, back, a, [floor_y, ceiling], &[((a[0] + a[1]) / 2, floor_y)], None);
+        }
+        let shop = Room { a, o: [WALL, shop_end], y: floor_y, high: ceiling - floor_y };
+        let shelves_h = (shop.high - 24).clamp(48, 80);
+        if shop.deep() >= 200 {
+            let wall_shelf = shelves(b, (shop.deep() - 140).clamp(60, 118), shelves_h, frame, 7 + idx as i32 * 3);
+            shop.set(b, Side::Right, shop.mid().1 + 24, 0, wall_shelf);
+            if wide >= 170 {
+                let shop_counter = counter(b, 76.min(wide - 90), p.shop, p.shop_light);
+                shop.set(b, Side::Left, shop.mid().1 + 10, 6, shop_counter);
+            }
+        }
+        let drop = (shop.high - 96).clamp(16, 48);
+        let lamp = pendant(b, drop, 20, enamel);
+        let rows = if shop.deep() >= 300 { 2 } else { 1 };
+        for j in 0..rows {
+            let o = shop.o[0] + shop.deep() * (2 * j + 1) / (2 * rows);
+            b.stand(lamp, f32::from(shop.mid().0), f32::from(ceiling), f32::from(o), 0, false);
+            b.lamp(f32::from(shop.mid().0), f32::from(floor_y + 88), f32::from(o), 0.55);
+        }
+        if has_stock {
+            let stock = Room { a, o: [back + PARTITION, plan.d - WALL], y: floor_y, high: ceiling - floor_y };
+            let boxes = cartons(b, idx as i16 % 3);
+            stock.set(b, Side::Back, stock.mid().0, 4, boxes);
+            if stock.wide() >= 130 {
+                let rack = shelves(b, 84.min(stock.deep() - 24).max(48), shelves_h, frame, 15 + idx as i32);
+                stock.set(b, Side::Right, stock.mid().1, 0, rack);
+            }
+            let sdrop = (stock.high - 96).clamp(16, 80);
+            let slamp = pendant(b, sdrop, 16, enamel);
+            let (sa, so) = stock.mid();
+            b.stand(slamp, f32::from(sa), f32::from(ceiling), f32::from(so), 0, false);
+            b.lamp(f32::from(sa), f32::from(floor_y + 92), f32::from(so), 0.7);
+        }
+    }
+}
+
+/// Furnished walkable ground-floor rooms beside the lobby (used by `StuccoApartment` and `VictorianFlat`).
+pub fn lobby_flank_rooms(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
+    let ceiling = plan.first() - SLAB;
+    let y = plan.lobby;
+    let high = ceiling - y;
+    if high < 84 {
+        return;
+    }
+    let taste = |k: u32| (site.choice(800 + k) * 256.0) as u8;
+    let flanks = [
+        ([WALL, plan.stair[0] - PARTITION], Side::Left, 0u32),
+        ([plan.stair[1] + PARTITION, plan.w - WALL], Side::Right, 20u32),
+    ];
+    for (a, outer_side, seed_off) in flanks {
+        let wide = a[1] - a[0];
+        if wide < 100 {
+            continue;
+        }
+        let mid_o = (plan.d / 2).clamp(220.min(plan.d - 120), 340.min(plan.d - 120));
+        let has_rear = plan.d - WALL - (mid_o + PARTITION) >= 140;
+        let front_end = if has_rear { mid_o } else { plan.d - WALL };
+        if has_rear {
+            let door_a = if matches!(outer_side, Side::Left) { a[1] - 34 } else { a[0] + 34 };
+            partition(b, p, 1, Way::A, mid_o, a, [y, ceiling], &[(door_a, y)], None);
+        }
+        let front = Room { a, o: [WALL, front_end], y, high };
+        if wide >= 136 && front.deep() >= 190 {
+            living(b, front, &|k| taste(seed_off + k), outer_side);
+        } else {
+            let of = cloths(taste(seed_off));
+            let seat = sofa(b, (wide - 56).clamp(36, 72), of);
+            front.set(b, outer_side, front.mid().1 + 20, 1, seat);
+            let books = bookcase(b, 40, 74, i16::from(taste(seed_off + 1) % 5));
+            front.set(b, Side::Back, front.mid().0, 0, books);
+            front.light(b, front.mid(), of[1]);
+        }
+        if has_rear {
+            let rear = Room { a, o: [mid_o + PARTITION, plan.d - WALL], y, high };
+            if rear.wide() >= 130 && rear.deep() >= 160 {
+                dining(b, rear, &|k| taste(seed_off + 10 + k));
+            } else {
+                let of = cloths(taste(seed_off + 10));
+                let desk_part = desk(b);
+                rear.set(b, Side::Back, rear.mid().0, 0, desk_part);
+                rear.light(b, rear.mid(), of[2]);
+            }
+        }
+    }
+}
+
+/// Walkable modern garage bays + storage rooms with sloped-floor steps inside the lobby doorway (`ModernFlat`).
+pub fn modern_garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
+    let ceiling = plan.first() - SLAB;
+    for (n, g) in plan.garages.iter().enumerate() {
+        let own = n as u32 + site.seed % 7;
+        // Connect differing lobby vs garage elevations cleanly with steps right inside the interior doorway at `o = 74`.
+        let diff = plan.lobby - g.floor;
+        if diff.abs() > 12 {
+            let steps = (diff.abs() + RISE - 1) / RISE;
+            let on_right = g.a[0] >= plan.stair[1];
+            let stone = kind(CONCRETE, grey(5));
+            for i in 0..steps {
+                let step_y = if diff > 0 { plan.lobby - (i + 1) * RISE } else { g.floor - (i + 1) * RISE };
+                let x = if on_right {
+                    g.a[0] + i * RUN
+                } else {
+                    g.a[1] - (i + 1) * RUN
+                };
+                if step_y > g.floor.min(plan.lobby) {
+                    b.put(Solid::new(stone, [x, x + RUN], [g.floor.min(plan.lobby), step_y], [56, 92]).fine().seen(NEAR));
+                }
+            }
+        }
+        let back = 330.min(plan.d - 160);
+        if plan.d - WALL - (back + PARTITION) >= 100 && back >= 180 {
+            partition(b, p, 0, Way::A, back, g.a, [g.floor, ceiling], &[((g.a[0] + g.a[1]) / 2, g.floor)], None);
+            let r = Room { a: g.a, o: [WALL, back], y: g.floor, high: ceiling - g.floor };
+            let store = Room { o: [back + PARTITION, plan.d - WALL], ..r };
+            let (bench, tyres_p, boxes) = (workbench(b, 92.min(store.deep() - 24).max(48)), tyres(b), cartons(b, own as i16 % 3));
+            let tyre_a = if g.a[0] >= plan.stair[1] { r.a[1] - 22 } else { r.a[0] + 22 };
+            r.set(b, Side::Back, tyre_a, 2, tyres_p);
+            store.set(b, Side::Left, store.o[0] + (store.deep() / 2), 0, bench);
+            store.set(b, Side::Back, store.mid().0, 2, boxes);
+            for room in [r, store] {
+                room.light(b, room.mid(), kind(PLASTER, WHITE));
+            }
+        } else {
+            let r = Room { a: g.a, o: [WALL, plan.d - WALL], y: g.floor, high: ceiling - g.floor };
+            let boxes = cartons(b, own as i16 % 3);
+            r.set(b, Side::Back, r.mid().0, 2, boxes);
+            r.light(b, r.mid(), kind(PLASTER, WHITE));
+        }
+    }
 }
 
 /// Rooms made from the plan, all over the building.
@@ -283,7 +465,7 @@ pub fn inside(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         let (y, ceiling) = (plan.floors[n], plan.floors[n + 1] - SLAB);
         let taste = |k: u32| (site.choice(500 + n as u32 * 40 + k) * 256.0) as u8;
         if plan.stair[0] - PARTITION - WALL > 330 && plan.corner {
-            corner_flat(b, p, plan, n, [y, ceiling - y], &taste);
+            corner_flat(b, p, plan, n, [y, ceiling - y], &taste, true);
         }
         if plan.w - WALL - plan.stair[1] - PARTITION >= 100 {
             through_flat(b, p, plan, n, [y, ceiling - y], Some(end), &taste);
@@ -416,7 +598,7 @@ fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32
 
 /// The big flat at a corner: living and dining room and two bedrooms along the side street, another room to the front, and
 /// what needs no window behind a passage.
-fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i16; 2], t: &dyn Fn(u32) -> u8) {
+fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i16; 2], t: &dyn Fn(u32) -> u8, edwardian_door: bool) {
     let (s0, back) = (plan.stair[0] - PARTITION, plan.d - WALL);
     let tone = n + 1;
     let x0 = clear_of(&plan.front, 240, [200, s0 - 180]);
@@ -429,7 +611,14 @@ fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i1
     let (e0, e1) = (ENTRY - 22 - PARTITION, ENTRY + 22);
     // The wall down the rooms, the one across the passage from it, and those between rooms.
     partition(b, p, tone, Way::O, x0, [WALL, back], span, &[(ENTRY, y), (y2 + 36, y), (y3 + 36, y)], None);
-    partition(b, p, tone, Way::A, e0, [x1, s0], span, &[(x1 + 24, y)], None);
+    if edwardian_door {
+        partition(b, p, tone, Way::A, e0, [x1, s0], span, &[(x1 + 24, y)], None);
+    } else {
+        partition(b, p, tone, Way::A, e0, [x1, s0], span, &[], None);
+        let door = room_door(b, p, true, false);
+        let at = (x1 + 96).min(s0 - 30);
+        b.at(0.0, 0.0, f32::from(e0), 0, |b| b.stand(door, f32::from(at), f32::from(y), 0.0, 0, false));
+    }
     partition(b, p, tone, Way::A, e1, [x2, s0], span, &[], None);
     partition(b, p, tone, Way::A, y1, [WALL, x0], span, &[], Some(x0 / 2 + 4));
     partition(b, p, tone, Way::A, y2, [WALL, x0], span, &[], None);
@@ -500,8 +689,8 @@ fn through_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i
     let s0 = if stair.is_some() { plan.stair[0].max(WALL) } else { e0 };
     let tone = n + 2;
     let span = [y, y + high];
-    let l = 220;
     let Depths { x, bath: bath_end, kitchen: from, rear, .. } = Depths::of(plan);
+    let l = 220.min(bath_end - 30).max(WALL + 40);
     let way = (e0 + x) / 2;
     partition(b, p, tone, Way::A, l, [e0, right], span, &[(way, y)], None);
     partition(b, p, tone, Way::Back, x, [l + PARTITION, rear], span, &[(l + 40, y), ((from + rear) / 2, y)], None);
@@ -581,7 +770,8 @@ impl Depths {
             return Self { x: from, bath, court: Some(court), kitchen: end + WALL, rear: back - bedroom(end + WALL) };
         }
         let kitchen = bath + PARTITION;
-        Self { x: from, bath, court: None, kitchen, rear: back - bedroom(kitchen).max(140) }
+        let rear = (back - bedroom(kitchen).max(140)).max(kitchen + 40).min(back - 40);
+        Self { x: from, bath: bath.min(rear - 24), court: None, kitchen: kitchen.min(rear - 12), rear }
     }
 }
 

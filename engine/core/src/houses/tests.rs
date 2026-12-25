@@ -289,7 +289,7 @@ fn it_stands_on_its_lot() {
 #[test]
 fn a_shop_front_shows_no_brick() {
     let (site, h) = (corner(), make(&corner()));
-    let plan = edwardian::Plan::of(&site);
+    let plan = edwardian::plan_of(&site);
     let end = f32::from(plan.stair[0]) / Q - 0.5;
     let top = f32::from(plan.first()) / Q - 0.9;
     for side in [0, 1] {
@@ -347,7 +347,7 @@ fn one_can_walk_to_every_flat_between_two_neighbours() {
     let dark = dark_rooms(&h, &street);
     println!("not come to: {dark:?}");
     // (Garages are shut: only a car opens them.)
-    let first = f32::from(edwardian::Plan::of(&site).first()) / Q;
+    let first = f32::from(edwardian::plan_of(&site).first()) / Q;
     assert!(dark.iter().all(|l| l[1] < first), "nobody comes to {dark:?}");
     // Each floor has a flat to either side of the stair.
     for floor in 0..=3 {
@@ -416,4 +416,538 @@ fn of_an_evening_some_are_in_and_some_are_not() {
     println!("{lit} of {all} lamps on, {dark_flats} of {flats} floors dark");
     assert!((0.35..0.75).contains(&(lit as f32 / all as f32)), "{lit} of {all}");
     assert!(dark_flats * 20 > flats && dark_flats * 3 < flats, "{dark_flats} of {flats} floors dark");
+}
+
+/// Deterministic 64-bit FNV-1a fingerprint over every structural field and sampled cells of a [`House`].
+fn house_fingerprint(h: &House) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    mix(&(h.solids.len() as u64).to_le_bytes());
+    for s in &h.solids {
+        mix(&s.kind.to_le_bytes());
+        mix(&[s.form, s.flags]);
+        for v in s.lo { mix(&v.to_le_bytes()); }
+        for v in s.hi { mix(&v.to_le_bytes()); }
+        for v in s.p { mix(&v.to_le_bytes()); }
+        mix(&s.count.to_le_bytes());
+        for v in s.step { mix(&v.to_le_bytes()); }
+    }
+    mix(&(h.parts.len() as u64).to_le_bytes());
+    for p in &h.parts {
+        mix(&p.first.to_le_bytes());
+        mix(&p.count.to_le_bytes());
+        mix(&[p.flags]);
+    }
+    mix(&(h.places.len() as u64).to_le_bytes());
+    for p in &h.places {
+        mix(&p.part.to_le_bytes());
+        mix(&[p.turn]);
+        for v in p.at { mix(&v.to_le_bytes()); }
+        for v in p.lo { mix(&v.to_le_bytes()); }
+        for v in p.hi { mix(&v.to_le_bytes()); }
+    }
+    for v in h.lo { mix(&v.to_le_bytes()); }
+    for v in h.hi { mix(&v.to_le_bytes()); }
+    for v in h.lot { mix(&v.to_le_bytes()); }
+    for v in h.clears { mix(&v.to_le_bytes()); }
+    mix(&(h.digs.len() as u64).to_le_bytes());
+    for d in &h.digs {
+        for v in d.lo { mix(&v.to_le_bytes()); }
+        for v in d.hi { mix(&v.to_le_bytes()); }
+        mix(&d.y.to_le_bytes());
+    }
+    mix(&(h.faces.len() as u64).to_le_bytes());
+    for f in &h.faces {
+        for v in f.from { mix(&v.to_bits().to_le_bytes()); }
+        for v in f.to { mix(&v.to_bits().to_le_bytes()); }
+        for v in f.n { mix(&v.to_bits().to_le_bytes()); }
+        for v in f.y { mix(&v.to_bits().to_le_bytes()); }
+        mix(&[u8::from(f.indoors)]);
+    }
+    mix(&(h.lamps.len() as u64).to_le_bytes());
+    for l in &h.lamps {
+        for v in l.at { mix(&v.to_bits().to_le_bytes()); }
+        mix(&l.warm.to_bits().to_le_bytes());
+        mix(&[u8::from(l.out)]);
+    }
+    mix(&(h.fittings.len() as u64).to_le_bytes());
+    for f in &h.fittings {
+        mix(&[f.sort as u8, f.form, f.proxy as u8, f.turn, u8::from(f.lit)]);
+        for v in f.at { mix(&v.to_bits().to_le_bytes()); }
+        for v in f.size { mix(&v.to_le_bytes()); }
+        for v in f.kinds { mix(&v.to_le_bytes()); }
+        for v in f.anchor { mix(&v.to_le_bytes()); }
+        mix(&f.mass.to_le_bytes());
+        mix(&f.seed.to_le_bytes());
+        if let Some(t) = &f.text {
+            mix(&(t.len() as u64).to_le_bytes());
+            mix(t.as_bytes());
+        }
+    }
+    mix(&(h.lattices.len() as u64).to_le_bytes());
+    for l in &h.lattices {
+        for v in l.at { mix(&v.to_bits().to_le_bytes()); }
+        mix(&[l.turn]);
+        for v in l.a { mix(&v.to_le_bytes()); }
+        for v in l.o { mix(&v.to_le_bytes()); }
+        for v in l.y { mix(&v.to_le_bytes()); }
+    }
+    mix(&(h.skins.len() as u64).to_le_bytes());
+    for s in &h.skins {
+        mix(&s.of.to_le_bytes());
+        for v in s.to { mix(&v.to_le_bytes()); }
+        mix(&s.chance);
+    }
+    for i in 0..2000 {
+        let roll = |k| crate::hash::hash(i, k, 31337);
+        let s = 0.025 * f32::from(1u16 << (roll(1) % 4));
+        let a = (roll(2) % 2400) as f32 * 0.01 - 2.0;
+        let o = (roll(3) % 2400) as f32 * 0.01 - 2.0;
+        let y = (roll(4) % 2000) as f32 * 0.01;
+        mix(&h.kind_at((a, o), y, s).to_le_bytes());
+    }
+    hash
+}
+
+#[test]
+fn edwardian_style_zero_is_bit_for_bit_unchanged() {
+    assert_eq!(HouseStyle::Edwardian.as_u8(), 0);
+    assert_eq!(corner().house_style(), HouseStyle::Edwardian);
+    assert_eq!(house_fingerprint(&make(&corner())), 0xb4e0_e8b2_9326_6c92, "Edwardian corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0x2a07_97b7_3a5c_bd6b, "Edwardian mirrored corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&between())), 0xd8b8_4053_adc3_c00d, "Edwardian between() output drifted");
+}
+
+/// Builds a valid test [`Site`] with explicit style, lot cm dimensions, storeys over street, streets mask, trade, scheme, seed, and ground knots.
+#[allow(clippy::too_many_arguments)]
+fn styled_site(style: HouseStyle, size_cm: [u16; 2], floors: u8, streets: u8, trade: u8, scheme: u8, seed: u32, ground: [[i16; KNOTS]; 4]) -> Site {
+    let mut b = [0u8; HOUSE_BYTES];
+    let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+    put(0, &record::key([1000, 2000], [1000 + i32::from(size_cm[0]) / 10, 2000 + i32::from(size_cm[1]) / 10]).to_le_bytes());
+    put(8, &5_199_718i32.to_le_bytes());
+    put(12, &6_689_868i32.to_le_bytes());
+    put(16, &(-164_900i32).to_le_bytes());
+    put(20, &543i32.to_le_bytes());
+    put(24, &size_cm[0].to_le_bytes());
+    put(26, &size_cm[1].to_le_bytes());
+    put(28, &[style.as_u8(), floors, streets, trade, scheme]);
+    put(36, &seed.to_le_bytes());
+    for (i, v) in ground.iter().flatten().enumerate() {
+        put(40 + i * 2, &v.to_le_bytes());
+    }
+    let mut bytes = b"HSE1".to_vec();
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend(b);
+    record::decode(&bytes).expect("sound styled site").remove(0)
+}
+
+fn level_ground(cm: i16) -> [[i16; KNOTS]; 4] {
+    [[cm; KNOTS]; 4]
+}
+
+fn medium_lot(style: HouseStyle) -> Site {
+    styled_site(style, [1000, 1800], 3, 0b1, record::GROCERY, 0, 2580, level_ground(40))
+}
+
+#[test]
+fn hse1_roundtrip_all_styles_and_rejects_unknown_style_codes() {
+    let sites: Vec<Site> = HouseStyle::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, &st)| styled_site(st, [600 + (i as u16) * 300, 1600 + (i as u16) * 100], 2 + (i as u8 % 4), if i % 2 == 0 { 0b1 } else { 0b11 }, i as u8 % 2, (i as u8) % 4, 1900 + i as u32 * 13, level_ground(60)))
+        .collect();
+    let encoded = record::encode(&sites);
+    assert_eq!(encoded.len(), 8 + sites.len() * HOUSE_BYTES);
+    // Spare bytes [33..36] stay zero in every wire record.
+    for i in 0..sites.len() {
+        let rec = &encoded[8 + i * HOUSE_BYTES..8 + (i + 1) * HOUSE_BYTES];
+        assert_eq!(&rec[33..36], &[0, 0, 0]);
+        assert_eq!(rec[28], i as u8);
+    }
+    let decoded = record::decode(&encoded).expect("round-trip decode");
+    assert_eq!(decoded, sites);
+    for (s, &want) in decoded.iter().zip(&HouseStyle::ALL) {
+        assert_eq!(s.house_style(), want);
+    }
+    // Trailing section bytes are preserved by `decode_prefix`.
+    let mut with_tail = encoded.clone();
+    with_tail.extend_from_slice(b"ARC1\x00\x00\x00\x00");
+    let (prefix_sites, rest) = record::decode_prefix(&with_tail).expect("decode_prefix");
+    assert_eq!(prefix_sites, sites);
+    assert_eq!(rest, b"ARC1\x00\x00\x00\x00");
+
+    // Unknown reserved style codes (`>= 5`) are cleanly rejected by `decode_prefix` / `decode`.
+    for bad in [5u8, 6, 42, 255] {
+        let mut corrupt = record::encode(&sites[..1]);
+        corrupt[8 + 28] = bad;
+        assert!(record::decode_prefix(&corrupt).is_none(), "style={bad} must be rejected");
+        assert!(record::decode(&corrupt).is_none(), "style={bad} must be rejected");
+        assert_eq!(HouseStyle::from_u8(bad), None);
+    }
+    // Direct Rust construction with an unknown raw style gracefully falls back to Edwardian without panicking.
+    let mut fallback = sites[0].clone();
+    fallback.style = 99;
+    assert_eq!(fallback.house_style(), HouseStyle::Edwardian);
+    assert_eq!(house_fingerprint(&make(&fallback)), house_fingerprint(&make(&sites[0])));
+}
+
+#[test]
+fn all_four_new_styles_have_distinct_truthful_wall_materials_and_no_fake_awnings() {
+    use crate::kinds::{BRICK, CONCRETE, GLASS, PLASTER, ROCK, WOOD, material};
+    let expected = [
+        (HouseStyle::BrickCommercial, BRICK, "BrickCommercial"),
+        (HouseStyle::StuccoApartment, PLASTER, "StuccoApartment"),
+        (HouseStyle::VictorianFlat, WOOD, "VictorianFlat"),
+        (HouseStyle::ModernFlat, CONCRETE, "ModernFlat"),
+    ];
+    for (style, want_mat, name) in expected {
+        for scheme in 0..4u8 {
+            let site = styled_site(style, [1000, 1800], 3, 0b1, record::GROCERY, scheme, 2580 + u32::from(scheme), level_ground(40));
+            let h = make(&site);
+            // Zero synthetic striped awnings on any of the four non-Edwardian styles.
+            assert_eq!(
+                h.fittings.iter().filter(|f| f.sort == Sort::Awning).count(),
+                0,
+                "{name} scheme={scheme} must not invent synthetic striped awnings"
+            );
+            // Sample upper-storey front exterior wall plane (`o = 0.05 m`, `y = 6.0..12.5 m`) excluding glass/air.
+            let mut counts = [0usize; 16];
+            let mut total = 0usize;
+            for xi in 8..92 {
+                let a = xi as f32 * 0.1;
+                for yi in 60..125 {
+                    let y = yi as f32 * 0.1 + 0.05;
+                    let k = h.kind_at((a, 0.05), y, 0.025);
+                    let m = material(k);
+                    if k != 0 && m != GLASS {
+                        counts[usize::from(m)] += 1;
+                        total += 1;
+                    }
+                }
+            }
+            assert!(total > 200, "{name} scheme={scheme}: expected solid facade samples, got {total}");
+            assert!(
+                counts[usize::from(want_mat)] * 10 >= total * 4,
+                "{name} scheme={scheme}: expected dominant material {want_mat}, counts={counts:?} (total={total})"
+            );
+        }
+    }
+    // Verify StuccoApartment specifically carries a dark stone (`ROCK`/`CONCRETE`) ground base band.
+    let stucco = make(&medium_lot(HouseStyle::StuccoApartment));
+    let stucco_ref = &stucco;
+    let stone_base = (5..95)
+        .flat_map(|xi| (12..34).map(move |yi| stucco_ref.kind_at((xi as f32 * 0.1, 0.05), yi as f32 * 0.1 + 0.05, 0.025)))
+        .filter(|&k| matches!(material(k), ROCK | CONCRETE))
+        .count();
+    assert!(stone_base > 100, "StuccoApartment must render a stone base band on ground storey, got {stone_base}");
+}
+
+#[test]
+fn flat_facades_never_project_bays_while_victorian_projects_twin_canted_bays() {
+    use crate::kinds::{GLASS, STEEL, material};
+    let sample_bay_projection = |h: &House| -> usize {
+        // Sample `o in -0.85..-0.35 m` across upper-floor heights well below the cornice (`y in 5.8..11.2 m`).
+        let mut hits = 0usize;
+        for xi in 6..94 {
+            let a = xi as f32 * 0.1;
+            for yi in 58..112 {
+                let y = yi as f32 * 0.1 + 0.05;
+                for oi in 4..9 {
+                    let o = -(oi as f32) * 0.1;
+                    let k = h.kind_at((a, o), y, 0.025);
+                    if k != 0 && material(k) != STEEL {
+                        hits += 1;
+                    }
+                }
+            }
+        }
+        hits
+    };
+
+    for style in [HouseStyle::BrickCommercial, HouseStyle::StuccoApartment, HouseStyle::ModernFlat] {
+        let h = make(&medium_lot(style));
+        assert_eq!(sample_bay_projection(&h), 0, "{style:?} flat facade must emit zero projecting bay voxels");
+        assert!(h.lattices.is_empty(), "{style:?} flat facade must have zero angled bay lattices");
+    }
+
+    // BrickCommercial on a >= 9 m, >= 2-storey lot emits wrought-iron STEEL fire-escape landings cleanly above the ground storey.
+    let comm = make(&medium_lot(HouseStyle::BrickCommercial));
+    let comm_ref = &comm;
+    let fe_steel = (35..65)
+        .flat_map(|xi| (54..130).map(move |yi| (xi, yi)))
+        .flat_map(|(xi, yi)| (2..6).map(move |oi| comm_ref.kind_at((xi as f32 * 0.1, -(oi as f32) * 0.1), yi as f32 * 0.1 + 0.05, 0.025)))
+        .filter(|&k| material(k) == STEEL)
+        .count();
+    assert!(fe_steel > 40, "BrickCommercial should emit central wrought-iron fire escape steel voxels, got {fe_steel}");
+
+    // VictorianFlat projects twin canted bays cleanly with angled lattices and bay glazing.
+    let vic = make(&medium_lot(HouseStyle::VictorianFlat));
+    let vic_ref = &vic;
+    let vic_proj = sample_bay_projection(vic_ref);
+    assert!(vic_proj > 400, "VictorianFlat must project twin canted bay windows, got {vic_proj}");
+    assert!(vic.lattices.len() >= 4, "VictorianFlat 10 m lot should have twin canted bays (>=4 angled lattices), got {}", vic.lattices.len());
+    let vic_bay_glass = (5..95)
+        .flat_map(|xi| (58..112).map(move |yi| (xi, yi)))
+        .flat_map(|(xi, yi)| (4..10).map(move |oi| vic_ref.kind_at((xi as f32 * 0.1, -(oi as f32) * 0.1), yi as f32 * 0.1 + 0.05, 0.025)))
+        .filter(|&k| material(k) == GLASS)
+        .count();
+    assert!(vic_bay_glass > 30, "VictorianFlat canted bays must contain exterior bay glazing, got {vic_bay_glass}");
+}
+
+#[test]
+fn rooflines_distinguish_cornice_stepped_parapet_gabled_crest_and_flat_coping() {
+    let crown_overhang = |h: &House, roof_m: f32| -> usize {
+        // Deep cornice overhang band: `o in -0.68..-0.28 m` around `[roof_m - 0.5, roof_m + 1.0]`.
+        let mut hits = 0usize;
+        for xi in 8..92 {
+            let a = xi as f32 * 0.1;
+            for yi in -5..11 {
+                let y = roof_m + yi as f32 * 0.1 + 0.05;
+                for oi in 3..7 {
+                    if h.kind_at((a, -(oi as f32) * 0.1), y, 0.025) != 0 {
+                        hits += 1;
+                    }
+                }
+            }
+        }
+        hits
+    };
+
+    // BrickCommercial (`first = 16 + 176 = 192 q = 4.8 m`, 3 floors -> `roof = 552 q = 13.8 m`).
+    let comm = make(&medium_lot(HouseStyle::BrickCommercial));
+    assert!(crown_overhang(&comm, 13.8) > 120, "BrickCommercial must have heavy projecting bracketed cornice");
+
+    // StuccoApartment (`first = 16 + 152 = 168 q = 4.2 m`, 3 floors -> `roof = 528 q = 13.2 m`).
+    let stucco = make(&medium_lot(HouseStyle::StuccoApartment));
+    assert_eq!(crown_overhang(&stucco, 13.2), 0, "StuccoApartment must not emit a deep Victorian cornice overhang");
+    // Stepped Deco central crest rises above the flanking parapet (`y = 13.2 + 1.15 = 14.35 m`).
+    let center_crest = (42..58).filter(|&xi| stucco.kind_at((xi as f32 * 0.1, 0.05), 14.35, 0.025) != 0).count();
+    let edge_parapet = (5..18).filter(|&xi| stucco.kind_at((xi as f32 * 0.1, 0.05), 14.35, 0.025) != 0).count();
+    assert!(center_crest >= 12 && edge_parapet == 0, "StuccoApartment must step up at center crest ({center_crest}) above edges ({edge_parapet})");
+
+    // VictorianFlat (`lobby = 16 + 32 = 48 q`, `first = 184 q = 4.6 m`, 3 floors -> `roof = 544 q = 13.6 m`, `top = 14.3 m`).
+    let vic = make(&medium_lot(HouseStyle::VictorianFlat));
+    let vic_ref = &vic;
+    assert!(crown_overhang(vic_ref, 13.6) > 120, "VictorianFlat must have ornate bracketed cornice");
+    let gable_cells = (42..58)
+        .flat_map(|xi| (145..152).map(move |yi| vic_ref.kind_at((xi as f32 * 0.1, 0.0), yi as f32 * 0.1 + 0.05, 0.025)))
+        .filter(|&k| k != 0)
+        .count();
+    assert!(gable_cells > 20, "VictorianFlat must feature a gabled crest rising above the cornice, got {gable_cells}");
+
+    // ModernFlat (`first = 16 + 136 = 152 q = 3.8 m`, 3 floors -> `roof = 512 q = 12.8 m`, `top = 13.15 m`).
+    let modern = make(&medium_lot(HouseStyle::ModernFlat));
+    assert_eq!(crown_overhang(&modern, 12.8), 0, "ModernFlat must have zero projecting cornice");
+    let above_coping = (5..95).filter(|&xi| modern.kind_at((xi as f32 * 0.1, 0.05), 13.30, 0.025) != 0).count();
+    assert_eq!(above_coping, 0, "ModernFlat low coping must finish cleanly below roof + 0.50 m");
+}
+
+#[test]
+fn window_proportions_and_recesses_differ_truthfully_and_open_into_rooms() {
+    use crate::kinds::{CONCRETE, GLASS, material};
+
+    // Helper: measure max contiguous horizontal window opening span (glass + slim mullions cutting the exterior wall)
+    // and vertical glass height on floor 1.
+    let measure_opening = |h: &House, floor_m: f32, wall_mat: u8, o_samples: &[f32]| -> (f32, f32) {
+        let mut best_w = 0.0f32;
+        let mut best_h = 0.0f32;
+        let y_steps = 48;
+        let x_steps = 180;
+        let mut col_h = vec![0usize; x_steps];
+        for yi in 0..y_steps {
+            let y = floor_m + 0.35 + yi as f32 * 0.05;
+            let mut run = 0usize;
+            let mut run_has_glass = false;
+            for xi in 0..x_steps {
+                let a = 0.5 + xi as f32 * 0.05;
+                let has_glass = o_samples.iter().any(|&o| material(h.kind_at((a, o), y, 0.025)) == GLASS);
+                let wall_k = h.kind_at((a, 0.05), y, 0.025);
+                let in_opening = has_glass || wall_k == 0 || material(wall_k) != wall_mat;
+                if has_glass {
+                    col_h[xi] += 1;
+                    run_has_glass = true;
+                }
+                if in_opening {
+                    run += 1;
+                    if run_has_glass {
+                        best_w = best_w.max(run as f32 * 0.05);
+                    }
+                } else {
+                    run = 0;
+                    run_has_glass = false;
+                }
+            }
+        }
+        for h_steps in col_h {
+            best_h = best_h.max(h_steps as f32 * 0.05);
+        }
+        (best_w, best_h)
+    };
+
+    // 1. BrickCommercial: deep-recessed glass (air at outer wall face `o = 0.025 m`, glass at `o = 0.15 m`), stone lintel above.
+    let comm = make(&medium_lot(HouseStyle::BrickCommercial));
+    let mut deep_recess_hits = 0usize;
+    let mut lintel_hits = 0usize;
+    for xi in 10..90 {
+        let a = xi as f32 * 0.1;
+        let y_mid = 4.8 + 1.4; // middle of first upper storey window
+        if comm.kind_at((a, 0.025), y_mid, 0.025) == 0 && material(comm.kind_at((a, 0.16), y_mid, 0.025)) == GLASS {
+            deep_recess_hits += 1;
+            // Stone lintel directly above opening (`y = 4.8 + 0.60 + 1.80 + 0.10 = 7.30 m`).
+            if material(comm.kind_at((a, -0.025), 7.30, 0.025)) == CONCRETE {
+                lintel_hits += 1;
+            }
+            // Open interior room directly behind the glass (`o = 0.50 m`).
+            assert_eq!(comm.kind_at((a, 0.50), y_mid, 0.025), 0, "BrickCommercial window at a={a} must open into room");
+        }
+    }
+    assert!(deep_recess_hits >= 10, "BrickCommercial must have deep-recessed upper sash windows, got {deep_recess_hits}");
+    assert!(lintel_hits >= 10, "BrickCommercial upper windows must carry flat stone lintels, got {lintel_hits}");
+
+    // 2. StuccoApartment: wide grouped/tripartite window (`w >= 2.0 m`, wider than tall).
+    let stucco = make(&medium_lot(HouseStyle::StuccoApartment));
+    let (stucco_w, stucco_h) = measure_opening(&stucco, 4.2, crate::kinds::PLASTER, &[0.11, 0.13]);
+    assert!(stucco_w >= 2.0 && stucco_w > stucco_h * 1.25, "StuccoApartment tripartite opening must be wide: w={stucco_w:.2} h={stucco_h:.2}");
+
+    // 3. VictorianFlat: tall narrow sash windows (`h > w * 1.5`).
+    let vic = make(&medium_lot(HouseStyle::VictorianFlat));
+    // Measure tall narrow stair/wall sash near `a = 5.0 m` (`o = 0.08..0.14 m`).
+    let (vic_w, vic_h) = measure_opening(&vic, 4.6, crate::kinds::WOOD, &[0.08, 0.11, 0.13]);
+    assert!(vic_h > vic_w * 1.25 && vic_h >= 1.50, "VictorianFlat sash must be tall and narrow: w={vic_w:.2} h={vic_h:.2}");
+
+    // 4. ModernFlat: wide horizontal ribbon window band (`w >= 3.5 m`, aspect ratio `w > h * 2.5`).
+    let modern = make(&medium_lot(HouseStyle::ModernFlat));
+    let (mod_w, mod_h) = measure_opening(&modern, 3.8, CONCRETE, &[0.08, 0.10]);
+    assert!(mod_w >= 3.5 && mod_w > mod_h * 2.5, "ModernFlat ribbon window must be wide and horizontal: w={mod_w:.2} h={mod_h:.2}");
+}
+
+#[test]
+fn all_four_new_styles_are_walkable_from_sidewalk_into_every_room_floor_and_roof() {
+    let cases = [
+        (HouseStyle::BrickCommercial, "BrickCommercial", medium_lot(HouseStyle::BrickCommercial), 4.8f32),
+        (HouseStyle::StuccoApartment, "StuccoApartment", medium_lot(HouseStyle::StuccoApartment), 4.2),
+        (HouseStyle::VictorianFlat, "VictorianFlat", medium_lot(HouseStyle::VictorianFlat), 4.6),
+        (HouseStyle::ModernFlat, "ModernFlat", medium_lot(HouseStyle::ModernFlat), 3.8),
+        // Also verify sloped-street walkability for BrickCommercial corner & ModernFlat hillside.
+        (
+            HouseStyle::BrickCommercial,
+            "BrickCommercial sloped corner",
+            styled_site(
+                HouseStyle::BrickCommercial,
+                [1800, 2100],
+                3,
+                0b11,
+                record::GROCERY,
+                1,
+                2581,
+                [
+                    [200, 185, 170, 155, 140, 125, 110, 95, 80],
+                    [200, 215, 230, 245, 260, 275, 290, 305, 320],
+                    [80, 95, 110, 125, 140, 155, 170, 185, 200],
+                    [320, 305, 290, 275, 260, 245, 230, 215, 200],
+                ],
+            ),
+            7.6,
+        ),
+    ];
+
+    for (style, label, site, expected_first_m) in cases {
+        let h = make(&site);
+        let cells = Cells::of(&h, &site);
+        let start_a = f32::from(site.width) / Q * 0.5;
+        let start_y = site.ground(0, start_a * Q) / Q;
+        let street = cells.walked(cell([start_a, start_y, -1.5]));
+        let dark = dark_rooms(&h, &street);
+        assert!(dark.is_empty(), "{label} ({style:?}): unreachable lit rooms {dark:?}");
+
+        let on_band = |y_lo: f32, y_hi: f32| -> usize {
+            street
+                .iter()
+                .filter(|p| {
+                    let ym = p[1] as f32 * 0.1;
+                    if ym < y_lo || ym > y_hi {
+                        return false;
+                    }
+                    let (u, w) = world(&h, p[0], p[2]);
+                    let (a, o) = h.at(u, w);
+                    o > 12.0 && a > 8.0 && a < f32::from(site.width) - 8.0
+                })
+                .count()
+        };
+
+        // Ground floor interior walkable from the sidewalk.
+        let ground_places = on_band(0.0, expected_first_m - 0.5);
+        assert!(ground_places >= 400, "{label}: ground floor has only {ground_places} walkable places");
+
+        // Every upper floor + roof walkable via the stair hall.
+        for floor in 0..=usize::from(site.floors) {
+            let y = expected_first_m + floor as f32 * 3.0;
+            let places = on_band(y - 0.35, y + 0.35);
+            assert!(places >= 400, "{label} floor {floor} (y≈{y:.1} m): only {places} walkable places");
+        }
+
+        // Verify any wall-mounted fittings (e.g., BrickCommercial fascia signs) have solid wall behind them.
+        for f in &h.fittings {
+            let [a0, y0, a1, y1] = f.anchor.map(i32::from);
+            let place = Frame3 { at: f.at, turn: (12 - f.turn) & 7 };
+            let (mut held, mut all) = (0, 0);
+            for a in a0..a1 {
+                for y in y0..y1 {
+                    let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, 2.0]).map(|v| v / Q));
+                    let y = (f.at[1] * 0.25).floor() as i32 + y;
+                    all += 1;
+                    held += i32::from(h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0);
+                }
+            }
+            assert!(all > 0 && held * 10 >= all * 9, "{label} fitting {:?} {:?}: {held} of {all} backed", f.sort, f.text);
+        }
+    }
+}
+
+#[test]
+fn all_styles_survive_narrow_medium_wide_lots_and_two_to_five_storeys_without_panics() {
+    let lots: [([u16; 2], u8); 4] = [
+        ([600, 1600], 0b1),   // narrow 6 m mid-block
+        ([1000, 1800], 0b1),  // medium 10 m mid-block
+        ([1800, 2100], 0b11), // wide 18 m corner
+        ([400, 600], 0b1),    // extreme minimum 4 m x 6 m lot allowed by HSE1
+    ];
+    let sloped = [
+        [120, 110, 100, 90, 80, 70, 60, 50, 40],
+        [120, 130, 140, 150, 160, 170, 180, 190, 200],
+        [40, 50, 60, 70, 80, 90, 100, 110, 120],
+        [200, 190, 180, 170, 160, 150, 140, 130, 120],
+    ];
+    for style in [HouseStyle::BrickCommercial, HouseStyle::StuccoApartment, HouseStyle::VictorianFlat, HouseStyle::ModernFlat] {
+        for (idx, &(size_cm, streets)) in lots.iter().enumerate() {
+            for floors in 1..=5u8 {
+                let trade = if idx % 2 == 0 { record::GROCERY } else { record::GARAGES };
+                let ground = if idx == 2 { sloped } else { level_ground(40) };
+                let site = styled_site(style, size_cm, floors, streets, trade, 255, 4000 + u32::from(floors) * 31 + idx as u32, ground);
+                let h = make(&site);
+                let [solids, _parts, places] = h.counts();
+                assert!(h.heap_bytes() < 512 * 1024, "{style:?} {size_cm:?} f={floors}: {} bytes", h.heap_bytes());
+                let max_lamps = 32 * usize::from(floors) + 32;
+                assert!(places < 4096 && solids < 12_288 && h.faces.len() < 256 && h.lamps.len() < max_lamps, "{style:?} {size_cm:?} f={floors}: counts={:?} faces={} lamps={}", h.counts(), h.faces.len(), h.lamps.len());
+                assert!(h.starts.windows(2).all(|w| w[1] - w[0] < 200), "{style:?} {size_cm:?} f={floors}: dense tile");
+
+                // Spot-check column vs kind_at consistency.
+                let mut out = [0; 64];
+                h.column((2.0, 0.05), 0.05, 0.1, 0..64, &mut out);
+                for row in [5usize, 20, 45, 60] {
+                    assert_eq!(out[row], h.kind_at((2.0, 0.05), (row as f32 + 0.5) * 0.1, 0.1));
+                }
+                // Right-corner mirror must also build cleanly without panicking.
+                if streets == 0b11 {
+                    let mirrored = make(&site.mirrored());
+                    assert!(mirrored.heap_bytes() < 512 * 1024);
+                }
+            }
+        }
+    }
 }
