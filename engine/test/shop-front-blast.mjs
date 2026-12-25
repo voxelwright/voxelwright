@@ -7,10 +7,14 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { flagWords, isBurst, isPiece, PIECE_BASE, PIECE_STEPS, pieceEdges } from '../page/joinery-damage.ts'
+import { boxes as editBoxes } from '../page/edits.ts'
+import { FRONT_DEPTH, FRONT_TOP, FRONT_TRADES, frontTrade, frontWidth, planFront } from '../page/shop-front.ts'
 import { MAX_PANELS, RUN, RUN_FLOATS, shopJoinery } from '../page/shop-joinery.ts'
 import { createShopLight } from '../page/shop-light.ts'
 import { StreetFronts } from '../page/storefront-layout.ts'
 import { storefrontSignShaderCode } from '../page/storefront-signs.ts'
+import { brokenPane, fitStreetFrontage, startFrontShell } from '../page/walkin-interiors.ts'
+import { writeCoreEdits } from '../page/wasm.ts'
 
 const here = join(dirname(fileURLToPath(import.meta.url)), '..')
 /** The panels drawn over one point of a front, `u` cells along the wall from its middle and `v` up from its foot: [material, burst]. */
@@ -85,6 +89,94 @@ for (const lit of [false, true]) {
   assert.ok(code.includes(`const PIECE_BASE = ${PIECE_BASE}u;`) && code.includes(`const PIECE_STEPS = ${PIECE_STEPS}.0;`), 'the shader reads the pieces as they are written')
 }
 console.log('shop-front-blast: a hole in the made front leaves the rest of it')
+
+// ── Real 3D carved voxel shopfronts for ALL 6 trades across 32..96 widths: blast pane & stock with zero upstairs collapse ──
+const corePath = process.env.CORE ?? join(here, 'page/core.wasm')
+if (existsSync(corePath)) {
+  const coreMod = await WebAssembly.compile(readFileSync(corePath))
+  const GLASS = 11, PLASTER = 9
+  const countRegion = (c, f, W) => {
+    const cells = new Map(), half = Math.ceil(W / 2) + 8
+    for (let y = f.ground - 10; y < f.ground + 90; y++) {
+      for (let x = f.x - half; x <= f.x + half; x++) {
+        for (let z = f.z - 15; z <= f.z + FRONT_DEPTH + 10; z++) {
+          const kind = c.world_kind(x, y, z)
+          if (kind) cells.set(`${x},${y},${z}`, kind)
+        }
+      }
+    }
+    return cells
+  }
+  const diffRegion = (before, after, ground) => {
+    let shop = 0, over = 0
+    for (const [key] of before) if (!after.has(key)) {
+      const y = Number(key.split(',')[1])
+      if (y < ground + FRONT_TOP) shop++; else over++
+    }
+    return { shop, over }
+  }
+  const rayPick = (c, f, u, v) => {
+    for (let out = 16; out > -FRONT_DEPTH; out -= 0.25) {
+      const at = [Math.floor(f.x + f.nz * u + f.nx * out), f.ground + v, Math.floor(f.z - f.nx * u + f.nz * out)]
+      const kind = c.world_kind(...at)
+      if (kind) return { at, kind, out }
+    }
+    return null
+  }
+  const cases = [
+    [0, 32], [0, 49.6], [1, 49.6], [1, 96], [2, 32], [2, 49.6],
+    [3, 49.6], [3, 96], [4, 32], [4, 49.6], [5, 49.6], [5, 96],
+  ]
+  for (const [room, width] of cases) {
+    const { exports: c } = await WebAssembly.instantiate(coreMod)
+    const ground = 800
+    const f = { x: 200, z: 200, ground, width, nx: 0, nz: -1, seed: 30 + room * 7, canopy: false, canvas: 98, room }
+    assert.equal(frontTrade(f), FRONT_TRADES[room])
+    const W = frontWidth(f)
+    // Solid two-storey plaster house anchored to bedrock (z >= f.z) with an open flat sidewalk in front (z < f.z).
+    const half = Math.ceil(W / 2) + 8
+    const house = editBoxes(
+      new Int32Array([
+        f.x - half, f.x + half + 1, 450, ground + 1, f.z - 20, f.z + FRONT_DEPTH + 10, 7,
+        f.x - half, f.x + half + 1, ground + 1, ground + 85, f.z, f.z + FRONT_DEPTH + 8, PLASTER,
+      ]),
+      [f.x - half, 450, f.z - 20, f.x + half + 1, ground + 85, f.z + FRONT_DEPTH + 10],
+    )
+    writeCoreEdits(c, house.words, -1, undefined, false)
+    const land = {
+      ground_at: () => f.ground,
+      top_at: () => 7,
+      feet_at: (_x, z) => z >= f.z ? f.ground + 86 : f.ground + 1,
+      world_kind: c.world_kind,
+    }
+    const fit = fitStreetFrontage({ id: `front:${room}:${width}`, name: '', category: 'front', front: f, x: f.x / 10, z: f.z / 10, nx: f.nx, nz: f.nz }, land)
+    assert.ok(fit && fit.front, `fitStreetFrontage built ${FRONT_TRADES[room]} w=${width}`)
+    const shell = startFrontShell(fit, fit.front).step(Infinity)
+    writeCoreEdits(c, shell.words, -1, undefined, true)
+    const plan = planFront(f, Array(W).fill(0))
+    const sheet = plan.panes.find(p => p[4] === 0 && p[5] === 1 && p[2] < 14)
+    assert.ok(sheet, `front display pane exists for ${FRONT_TRADES[room]} w=${width}`)
+    const u = plan.width / 2 - (sheet[0] + sheet[1]) / 2
+    const stood = countRegion(c, f, W)
+    const hitPane = rayPick(c, f, u, 13)
+    assert.ok(hitPane && (hitPane.kind & 15) === GLASS, `${FRONT_TRADES[room]} w=${width}: first hit is display glass`)
+    c.bodies_blast(...hitPane.at, 1, -1, 0)
+    const rest = brokenPane(fit, sheet, land)
+    assert.ok(rest, `${FRONT_TRADES[room]} w=${width}: brokenPane clears remaining glass sheet`)
+    writeCoreEdits(c, rest.words, -1, undefined, false)
+    const open = countRegion(c, f, W)
+    const paneLoss = diffRegion(stood, open, f.ground)
+    assert.equal(paneLoss.over, 0, `${FRONT_TRADES[room]} w=${width}: shattering pane dropped ${paneLoss.over} upstairs cells`)
+    assert.ok(paneLoss.shop >= 100, `${FRONT_TRADES[room]} w=${width}: whole pane cleared (${paneLoss.shop} cells)`)
+    const item = rayPick(c, f, u, 13)
+    assert.ok(item && item.out < -1, `${FRONT_TRADES[room]} w=${width}: goods reachable behind shattered pane`)
+    c.bodies_blast(...item.at, 1, -1, 0)
+    const after = diffRegion(open, countRegion(c, f, W), f.ground)
+    assert.equal(after.over, 0, `${FRONT_TRADES[room]} w=${width}: blasting stock dropped ${after.over} upstairs cells`)
+    assert.ok(after.shop > 0 && after.shop < 100, `${FRONT_TRADES[room]} w=${width}: contained stock blast (${after.shop} cells)`)
+  }
+  console.log(`shop-front-blast: all 6 real voxel trades across 32..96 widths (${cases.length} cases) shattered cleanly with 0 upstairs collapse`)
+}
 
 // ── The shop beside the start on Clay, by the core's own blast ──
 const root = join(process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf'), 'sf')

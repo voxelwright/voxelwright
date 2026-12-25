@@ -20,9 +20,16 @@ export const FRONT_DEPTH = ROOM + BACK
 export const FRONT_LOW = -9, FRONT_TOP = 38, FRONT_OUT = -10
 const SILL = 6, BAR = 24, HEAD = 30, DOOR_AT = 8
 
-/** The painted rooms (shop-joinery.ts `roomOf`) there are real goods for. The others stay painted. */
-export const FRONT_TRADES: Readonly<Record<number, FrontTrade>> = { 2: 'grocer', 5: 'books' }
-export const frontTrade = (f: StreetFront): FrontTrade | undefined => f.width >= 37 && f.width < 65 ? FRONT_TRADES[f.room] : undefined
+/** All six painted room trades (shop-joinery.ts `ROOM_OF` / `roomOf`, 0..5) have real 3D voxel goods. */
+export const FRONT_TRADES: Readonly<Record<number, FrontTrade>> = {
+  0: 'bar',
+  1: 'salon',
+  2: 'grocer',
+  3: 'bakery',
+  4: 'gifts',
+  5: 'books',
+}
+export const frontTrade = (f: StreetFront): FrontTrade | undefined => f.width >= 32 && f.width <= 96 ? FRONT_TRADES[f.room] : undefined
 /** An even number of cells, clear of both neighbours, so the middle of the front is the middle of its cells. */
 export const frontWidth = (f: StreetFront) => 2 * Math.floor((f.width - 1) / 2)
 
@@ -62,7 +69,8 @@ export interface FrontPlan {
  * Francisco's streets climb as much as nine cells across one.
  */
 export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
-  const W = frontWidth(f), D = ROOM, trade = frontTrade(f)!
+  const W = frontWidth(f), D = ROOM, trade = frontTrade(f)
+  if (!trade) throw new RangeError(`No shopfront recipe for room ${f.room} at width ${f.width}`)
   // The door stands where the painted one does, so what is set out on the pavement (street-goods.ts) keeps off its way.
   const flip = f.seed % 2 !== 0
   const boxes: Fitting[] = [], panes: Pane[] = []

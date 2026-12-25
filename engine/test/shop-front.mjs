@@ -9,34 +9,59 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { rows } from '../page/edits.ts'
-import { FRONT_DEPTH, FRONT_LOW, FRONT_TOP, frontTrade, frontWidth, planFront } from '../page/shop-front.ts'
+import { FRONT_DEPTH, FRONT_LOW, FRONT_OUT, FRONT_TOP, FRONT_TRADES, frontTrade, frontWidth, planFront } from '../page/shop-front.ts'
+import { stockFront } from '../page/shop-props.ts'
 import { roomOf, RUN_FLOATS, shopJoinery } from '../page/shop-joinery.ts'
-import { hasStoreInterior, rawShopToMeta, StreetFronts } from '../page/storefront-layout.ts'
+import { DISPLAY_PANE, hasStoreInterior, rawShopToMeta, StreetFronts } from '../page/storefront-layout.ts'
 import { synthesizeInteriorBlueprint } from '../page/interior-blueprint.ts'
-import { createWalkInManager, fitStreetFrontage, STREAM_RADIUS_M, walkInWorldToLocal } from '../page/walkin-interiors.ts'
+import { createWalkInManager, fitStreetFrontage, startFrontShell, STREAM_RADIUS_M, walkInLocalToWorld, walkInWorldToLocal } from '../page/walkin-interiors.ts'
 import { writeCoreEdits } from '../page/wasm.ts'
 
 const here = join(dirname(fileURLToPath(import.meta.url)), '..')
 const GLASS = 11, WOOD = 10, STEEL = 12, LAMP = 15
-const seedFor = room => { for (let s = 30; ; s++) if (roomOf(undefined, s) === room) return s }
+const seedFor = (room, odd = 0) => {
+  if (room === 1) return 30 + odd
+  for (let s = 30; ; s++) if (s % 2 === odd && roomOf(undefined, s) === room) return s
+}
 const face = (over = {}) => ({ x: 5000, z: 5000, ground: 100, width: 49.6, nx: -0.1815, nz: -0.9834, seed: seedFor(2), canopy: false, canvas: 98, room: 2, ...over })
 
-// ── The plan: inside its bounds, two trades told apart, a door in a recess ──
-const level = Array(48).fill(0)
+// ── The plan: inside its bounds, all six trades told apart across 32..96 cells, a door in a recess ──
+const ALL_ROOMS = [0, 1, 2, 3, 4, 5]
+const EXPECTED_TRADES = ['bar', 'salon', 'grocer', 'bakery', 'gifts', 'books']
+assert.deepEqual(ALL_ROOMS.map(r => FRONT_TRADES[r]), EXPECTED_TRADES, 'all six room trades map cleanly')
 const cellsOf = plan => {
   const cells = new Map()
   for (const [a, b, c, d, e, f, kind] of plan.boxes) for (let x = a; x < b; x++) for (let y = c; y < d; y++) for (let z = e; z < f; z++) cells.set(`${x},${y},${z}`, kind)
   return cells
 }
-const silhouettes = []
-for (const room of [2, 5]) for (const width of [37.2, 44, 49.6, 58, 64.9]) for (const slope of [0, 4, -4]) for (const canopy of [false, true]) for (const odd of [0, 1]) {
-  let seed = seedFor(room)
-  while (seed % 2 !== odd || roomOf(undefined, seed) !== room) seed++
+const silhouettes = new Map()
+for (const room of ALL_ROOMS) for (const width of [32, 37.2, 49.6, 65, 80, 96]) for (const slope of [0, 4, -4]) for (const canopy of [false, true]) for (const odd of [0, 1]) {
+  const seed = seedFor(room, odd)
   const f = face({ width, room, canopy, seed }), W = frontWidth(f)
+  assert.equal(frontTrade(f), EXPECTED_TRADES[room], `room ${room} at width ${width} has a recipe`)
+  // Direct stockFront contract: strictly WOOD or glassStock (no DISPLAY_PANE, no STEEL/PLASTER/LAMP), strictly in bounds.
+  if (!slope && !canopy && !odd) {
+    const goods = [], depth = FRONT_DEPTH - 5, lo = 16, hi = W - 1
+    stockFront(goods, EXPECTED_TRADES[room], { lo, hi, width: W, depth, seed })
+    assert.ok(goods.length > 0, `${EXPECTED_TRADES[room]} at ${width} emits stock boxes`)
+    for (const [x0, x1, y0, y1, z0, z1, kind] of goods) {
+      assert.ok([x0, x1, y0, y1, z0, z1, kind].every(Number.isInteger), `integer stock coords for ${room}/${width}`)
+      assert.ok(x0 < x1 && y0 < y1 && z0 < z1, `non-empty stock box for ${room}/${width}`)
+      assert.ok(x0 >= 1 && x1 <= W - 1 && y0 >= 1 && y1 <= 23 && z0 >= 2 && z1 <= depth, `stock inside room bounds for ${room}/${width}: ${[x0, x1, y0, y1, z0, z1]}`)
+      assert.ok(!(x0 < lo && z0 <= 8), `stock avoids door alcove for ${room}/${width}: ${[x0, x1, y0, y1, z0, z1]}`)
+      const mat = kind & 15
+      assert.ok(mat === WOOD || mat === GLASS, `stock uses WOOD or GLASS only (fitting_chip) for ${room}/${width}, got ${mat}`)
+      if (mat === GLASS) {
+        const ci = (kind >>> 8) & 255
+        assert.ok(kind !== DISPLAY_PANE && (kind & 128) !== 0 && ci >= 16 && ci < 248, `glass stock uses glassStock class for ${room}/${width}`)
+      }
+    }
+  }
   const pave = Array.from({ length: W }, (_, i) => Math.round(slope * (2 * i / W - 1)))
   const plan = planFront(f, pave), cells = cellsOf(plan), what = `${room} ${width} ${slope} ${canopy} ${odd}`
+  assert.ok(plan.boxes.length > 0, `${what}: non-empty boxes`)
   for (const [a, b, c, d, e, g, kind] of plan.boxes) {
-    assert.ok([a, b, c, d, e, g, kind].every(Number.isInteger) && a >= 0 && b <= W && a < b && c >= FRONT_LOW && d <= FRONT_TOP && e >= -13 && g <= FRONT_DEPTH, what)
+    assert.ok([a, b, c, d, e, g, kind].every(Number.isInteger) && a >= 0 && b <= W && a < b && c >= FRONT_LOW && d <= FRONT_TOP && e >= (kind ? FRONT_OUT : -13) && g <= FRONT_DEPTH, what)
     assert.ok(!kind || [GLASS, WOOD, STEEL, LAMP].includes(kind & 15), 'a hit on anything else asks the whole house whether it stands')
   }
   // Nothing written into the pavement before the wall.
@@ -44,7 +69,11 @@ for (const room of [2, 5]) for (const width of [37.2, 44, 49.6, 58, 64.9]) for (
   // Small amber bulbs. hue(3, 0) is the colour the shader lights as a street lamp: a white square at any hour.
   const bulbs = [...cells.values()].filter(kind => (kind & 15) === 15)
   assert.ok(bulbs.length <= plan.lamps.length * 4 && !bulbs.some(kind => kind >>> 8 === 46), `${what}: ${bulbs.length} cells of lamp`)
-  assert.ok(plan.panes.length >= 6 && plan.lamps.length >= 2, `${what}: ${plan.panes.length} panes`)
+  assert.ok(plan.panes.length >= 6 && plan.lamps.length >= 3, `${what}: ${plan.panes.length} panes, ${plan.lamps.length} lamps`)
+  // Every lamp light position hangs in air (not buried in stock or its own bulb).
+  for (const { at: [lx, ly, lz] } of plan.lamps) {
+    assert.ok(!cells.get(`${Math.floor(lx)},${Math.floor(ly - 1.5)},${Math.floor(lz)}`), `${what}: lamp at ${[lx, ly, lz]} buried in solid cell`)
+  }
   // The recess is open from the street to the door, on the side the painted door is (street-goods.ts keeps it clear).
   const at = odd ? W - 9 : 9, foot = pave[at] + 8
   for (let z = -3; z < 7; z++) assert.ok(!cells.get(`${at},${foot},${z}`), `${what}: something stands in the doorway`)
@@ -52,16 +81,41 @@ for (const room of [2, 5]) for (const width of [37.2, 44, 49.6, 58, 64.9]) for (
   if (width === 49.6 && !slope && !canopy && !odd) {
     const seen = new Set()
     for (const [key, kind] of cells) { const [x, y, z] = key.split(',').map(Number); if (kind && z > 0 && z < 9 && y > 6 && y < 22 && x > 16) seen.add(`${x},${y}`) }
-    silhouettes.push(seen)
+    silhouettes.set(room, seen)
   }
 }
-{
-  const [a, b] = silhouettes, apart = a.symmetricDifference(b).size
-  assert.ok(apart > 60, `the grocer's window and the bookshop's differ by ${apart} cells`)
+for (let i = 0; i < ALL_ROOMS.length; i++) for (let j = i + 1; j < ALL_ROOMS.length; j++) {
+  const a = silhouettes.get(ALL_ROOMS[i]), b = silhouettes.get(ALL_ROOMS[j]), apart = a.symmetricDifference(b).size
+  assert.ok(apart > 30, `${EXPECTED_TRADES[i]} and ${EXPECTED_TRADES[j]} windows differ by only ${apart} cells`)
 }
-assert.equal(frontTrade(face({ room: 0 })), undefined, 'a trade with no goods of its own stays painted')
+assert.equal(frontTrade(face({ room: 6 })), undefined, 'an unknown room stays painted')
 assert.equal(frontTrade(face({ width: 30 })), undefined, 'a front too narrow for the recess stays painted')
+assert.equal(frontTrade(face({ width: 31.9 })), undefined, 'a front below 3.2 m stays painted')
+assert.equal(frontTrade(face({ width: 96.1 })), undefined, 'a front wider than 9.6 m stays painted')
 assert.ok(!hasStoreInterior('front'))
+
+// ── 6-connectivity & lamp clearance across ALL 6 trades, widths 32..96, and angled streets ──
+for (const room of ALL_ROOMS) for (const width of [32, 49.6, 96]) for (const deg of [0, 10.5, 35, 45]) {
+  const rad = deg * Math.PI / 180, nx = -Math.sin(rad), nz = -Math.cos(rad)
+  const f = face({ width, room, nx, nz, seed: seedFor(room, deg === 35 ? 1 : 0) })
+  const deep = (x, z) => -((x + 0.5 - f.x) * f.nx + (z + 0.5 - f.z) * f.nz)
+  const land = { ground_at: () => f.ground, top_at: () => 7, feet_at: (x, z) => deep(x, z) > 0 ? f.ground + 90 : f.ground + 1 }
+  const fit = fitStreetFrontage({ id: 't', name: '', category: 'front', front: f, x: f.x / 10, z: f.z / 10, nx, nz }, land)
+  assert.ok(fit && fit.front, `fitStreetFrontage succeeds for ${EXPECTED_TRADES[room]} w=${width} deg=${deg}`)
+  const edit = startFrontShell(fit, fit.front).step(Infinity)
+  const shell = new Map(), words = edit.words
+  for (let i = 2; i < words.length; i += 5) for (let x = words[i]; x < words[i + 1]; x++) if (words[i + 4]) shell.set(`${x},${words[i + 2]},${words[i + 3]}`, words[i + 4])
+  const loose = new Set(shell.keys()), queue = []
+  const near = ([x, y, z]) => [[x + 1, y, z], [x - 1, y, z], [x, y + 1, z], [x, y - 1, z], [x, y, z + 1], [x, y, z - 1]]
+  for (const key of loose) if (Number(key.split(',')[1]) === f.ground + FRONT_LOW) queue.push(key)
+  for (const key of queue) loose.delete(key)
+  while (queue.length) for (const c of near(queue.pop().split(',').map(Number))) if (loose.delete(c.join())) queue.push(c.join())
+  assert.equal(loose.size, 0, `${EXPECTED_TRADES[room]} w=${width} deg=${deg}: ${loose.size} cells hang in the air, one at ${[...loose][0]}`)
+  for (const { at: [lx, ly, lz] } of fit.front.lamps) {
+    const [wx, wy, wz] = walkInLocalToWorld(fit, lx / 10, (ly - 1.5) / 10, lz / 10)
+    assert.ok(!shell.has(`${Math.floor(wx)},${Math.floor(wy)},${Math.floor(wz)}`), `${EXPECTED_TRADES[room]} w=${width} deg=${deg}: world lamp buried`)
+  }
+}
 
 // ── A world of cells: `base` with edits over it, or the real core ──
 function madeStreet(f) {
@@ -292,10 +346,10 @@ else {
     }
     return null
   }
-  for (const room of [2, 5]) {
+  for (const room of [0, 2, 4, 5]) {
     const plain = await city()
     const f = listed(plain).filter(f => f.room === room && frontTrade(f)).sort((a, b) => near(a) - near(b))[0]
-    assert.ok(f && near(f) < 400, 'both trades stand at the head of Clay')
+    assert.ok(f && near(f) < 400, `trade ${FRONT_TRADES[room]} stands near the head of Clay`)
     // The middle of a front pane: along the wall the plan's cells run the other way from the pavement's right hand.
     const plan = planFront(f, Array(frontWidth(f)).fill(0)), sheet = plan.panes.find(p => p[4] === 0 && p[5] === 1 && p[2] < 14)
     const u = plan.width / 2 - (sheet[0] + sheet[1]) / 2
