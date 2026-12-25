@@ -811,7 +811,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         drawBank = bank.prepare(to.size, v, bankSpan, bankAmount, bankLight, seconds, taaActive ? bankFrames++ : 0, qualityTier === 'ultra' || qualityTier === 'high' ? 64 : 40, overlayTemporal.ndcJitter, to.allocSize)
       }
       froxelFog?.veil(drawBank && bank ? bank.cover.view : null, bank?.cover.x, bank?.cover.y)
-      // The glow round a lit bridge's lamps (#2325), built the first night there is one: added light too.
+      // The glow round a lit bridge's lamps (#2325, prewarmed behind the loader with lazy fallback): added light too.
       const spanLit = !podiumActive && Boolean(march.span?.lights) && march.lights > 0.02 && !off.has('spanGlow')
       const glowing = spanLit ? getSpanGlow?.() ?? null : null
       if (spanLit && !glowing) ensureSpanGlow?.()
