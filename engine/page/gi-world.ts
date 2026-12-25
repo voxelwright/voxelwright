@@ -15,6 +15,7 @@ import { SHOP_WINDOWS } from './storefront-layout.ts'
 import { STYLE_C } from './style.ts'
 import type { World } from './world.ts'
 import { giStride } from './light-budget.ts'
+import { GI_ALBEDO_LIFT_WGSL } from './gi/sample.ts'
 import {
   projectSkylineQuadrantLights,
   type SkylineAreaLight,
@@ -317,7 +318,7 @@ function snapAnchor(camCoord: number, voxelCells: number, dim: number): number {
 function buildVoxelizerWgsl(world: World, deps: WorldVoxelizerDeps): string {
   return /* wgsl */ `
 ${deps.GLOBALS}
-struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
+${GI_ALBEDO_LIFT_WGSL}struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: vec4f, cover: array<vec4u, 32>, wedge: vec4f, bear: vec4f, keep0: vec4f, keep1: vec4f, letters: array<vec4f, ${2 + 2 * deps.LIT_LETTERS}>, edits: array<vec4f, ${2 * deps.EDITS}> }
 
 struct GiEmitter {
@@ -912,7 +913,7 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
   // (preserving hue & keeping sealed interiors at 0.0) so 2nd/3rd indoor sun bounce survives AgX's shadow toe.
   var outAlb = clamp(albedo, vec3f(0.0), vec3f(1.0));
   if (opacity > 0.5 && max(outAlb.r, max(outAlb.g, outAlb.b)) > 1e-4) {
-    outAlb = min(mix(outAlb, sqrt(outAlb), 0.50), vec3f(0.85));
+    outAlb = giLiftAlbedo(outAlb);
   }
 
   let coord = vec3i(gid);
