@@ -1237,3 +1237,138 @@ fn ribbon_and_grouped_windows_align_under_rooftop_parapet_with_zero_dangling_mul
         assert!(opening_cells >= 40, "{style:?}: expected multi-storey upper window openings, got {opening_cells}");
     }
 }
+
+#[test]
+fn sloped_lobby_portal_grouped_windows_never_slice_mid_pane() {
+    // Regression for #2580 (WS4 Slice 3): on a steep ~16% hillside `GroundStyle::LobbyPortal` facade with
+    // wide `WindowStyle::Grouped` bays, per-column `over_ground < storey` / `min_sill` checks previously
+    // guillotined an uphill floor-1 window mid-pane, leaving unframed glass touching masonry and a clipped sill.
+    // Uphill clearance must be evaluated per whole bay so every bay is either 100% intact (both jambs, full
+    // sill, full lintel) or cleanly omitted as solid wall.
+    let wall_k = kind(PLASTER, colour(2, 7));
+    let trim_k = kind(PLASTER, colour(2, 9));
+    let spec = RawBuildingSpec {
+        bx0: 200,
+        bx1: 410,
+        bz0: 200,
+        bz1: 320,
+        eave: 595,
+        wall: wall_k,
+        trim: trim_k,
+        home: false,
+        ground_floor: 4,
+        storey: 32,
+        module: 34,
+        seed: 237,
+        edge_looks: [3, 1, 1, 1],
+    };
+    // Steep ~16% hill rising toward x=200 (`g=444`) and falling toward x=410 (`g=410`): `g + storey(27)`
+    // crosses the lowest upper-storey sill (`y ~ 467`) right inside the uphill-most window bay!
+    let raw = make_bay1_pack(&spec, |x, _z| {
+        let clamped = x.clamp(200, 410);
+        (444 - ((clamped - 200) * 34) / 210) as i16
+    });
+    let key = record::key([spec.bx0, spec.bz0], [spec.bx1, spec.bz1]);
+    let tr = BuildingTrait {
+        key,
+        wall: wall_k,
+        trim: trim_k,
+        floors: 6,
+        bay_form_count: BayForm::None as u8,
+        ground_roof: (GroundStyle::LobbyPortal as u8) | ((RoofEdge::Flat as u8) << 4),
+        sockets: trait_sockets::SOCKETS_AUTHORITATIVE | trait_sockets::CENTRAL_PORTAL,
+        base_kind: 0,
+        win_flags: WindowStyle::Grouped as u16,
+    };
+    let mut wire = PlaceRules::default().encode_wrl1();
+    wire.extend_from_slice(&encode_arc1(&[tr]));
+
+    for cooked in [false, true] {
+        style(true);
+        install_rules_and_pack(&wire, &raw, cooked);
+
+        // Scan every upper-storey height `y = 458..592` along the north street face (`z = 200` outer, `z = 201` glass).
+        let mut floor1_open_bays = 0usize;
+        let mut floor2_open_bays = 0usize;
+        for (band_idx, y_lo, y_hi) in [(1, 460, 487), (2, 487, 514)] {
+            // Find the vertical glass span `[win_lo..=win_hi]` on a downhill bay (x = 350..405) first.
+            let mut runs_at_mid: Vec<(i32, i32)> = Vec::new();
+            let mut win_lo = i32::MAX;
+            let mut win_hi = i32::MIN;
+            for y in y_lo..y_hi {
+                for x in 340..408 {
+                    if kind_single(x, y, 200) == 0 && material(kind_single(x, y, 201)) == GLASS {
+                        win_lo = win_lo.min(y);
+                        win_hi = win_hi.max(y);
+                    }
+                }
+            }
+            assert!(win_hi > win_lo + 8, "cooked={cooked} band={band_idx}: expected downhill window opening");
+            let y_mid = (win_lo + win_hi) / 2;
+
+            // Collect every horizontal opening run across the entire front at `y_mid`.
+            let mut x = 201;
+            while x < 409 {
+                if kind_single(x, y_mid, 200) == 0 {
+                    let start = x;
+                    while x < 409 && kind_single(x, y_mid, 200) == 0 {
+                        x += 1;
+                    }
+                    runs_at_mid.push((start, x - 1));
+                } else {
+                    x += 1;
+                }
+            }
+            if band_idx == 1 {
+                floor1_open_bays = runs_at_mid.len();
+            } else {
+                floor2_open_bays = runs_at_mid.len();
+            }
+            let expected_w = runs_at_mid.last().map(|&(a, b)| b - a + 1).unwrap_or(0);
+            assert!(expected_w >= 20, "cooked={cooked} band={band_idx}: downhill grouped bay width {expected_w}");
+
+            // Every rendered bay on this floor must be 100% intact: full width, both vertical jambs, full sill, full lintel.
+            for &(rx0, rx1) in &runs_at_mid {
+                let w = rx1 - rx0 + 1;
+                assert!(
+                    (w - expected_w).abs() <= 1,
+                    "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] width {w} sliced vs full width {expected_w}"
+                );
+                for y in win_lo..=win_hi {
+                    assert_eq!(
+                        kind_single(rx0 - 1, y, 200), trim_k,
+                        "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] missing left jamb at y={y}"
+                    );
+                    assert_eq!(
+                        kind_single(rx1 + 1, y, 200), trim_k,
+                        "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] missing right jamb at y={y}"
+                    );
+                    for gx in rx0..=rx1 {
+                        assert_eq!(
+                            kind_single(gx, y, 200), 0,
+                            "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] partial outer cut at ({gx},{y})"
+                        );
+                    }
+                }
+                for gx in rx0..=rx1 {
+                    assert_eq!(
+                        kind_single(gx, win_lo - 1, 200), trim_k,
+                        "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] clipped sill at ({gx},{})",
+                        win_lo - 1
+                    );
+                    assert_eq!(
+                        kind_single(gx, win_hi + 1, 200), trim_k,
+                        "cooked={cooked} band={band_idx}: bay [{rx0}..={rx1}] clipped lintel at ({gx},{})",
+                        win_hi + 1
+                    );
+                }
+            }
+        }
+        assert!(floor1_open_bays >= 4, "cooked={cooked}: downhill floor-1 bays must remain intact, got {floor1_open_bays}");
+        assert!(floor2_open_bays >= 5, "cooked={cooked}: all floor-2 bays must remain intact, got {floor2_open_bays}");
+    }
+
+    style(false);
+    reset();
+    fittings::clear();
+}

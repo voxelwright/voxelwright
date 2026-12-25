@@ -173,6 +173,7 @@ fn street_corner_mask(pack: &Pack, b: &Building, p: &Probe) -> u8 {
 // the residential layout intact underneath the local tenant override.
 pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
     p.house = house(pack, b, p);
+    p.house.bay_ground = bay_max_ground(pack, b, p);
     if b.traits.bay_form == BayForm::Turret && p.looks & 2 != 0 {
         p.house.turret_corners = street_corner_mask(pack, b, p);
     }
@@ -731,8 +732,48 @@ pub(super) struct House {
     pub(super) steps: Option<i32>,
     pub(super) garage: Option<i32>,
     pub(super) bay_base: i32,
+    /// Worst-case (uphill) ground elevation relative to `b.base` across the current window bay's full horizontal
+    /// span `[bay_left..bay_right]`, keeping sloped hillside window clearance constant per whole bay (#2580).
+    pub(super) bay_ground: Option<i32>,
     /// Bit 0 = start corner (`along == 0`) meets a street edge; bit 1 = end corner (`along == long`) meets a street edge.
     pub(super) turret_corners: u8,
+}
+
+/// Samples the highest (uphill) street ground elevation relative to `b.base` across the full horizontal
+/// span of the window bay containing `p.along` (`bay_window_layout` module rhythm), so hillside ground-clearance
+/// checks never guillotine a window bay mid-pane (#2580).
+pub(super) fn bay_max_ground(pack: &Pack, b: &Building, p: &Probe) -> Option<i32> {
+    if b.special != 0 || p.looks & 2 == 0 || p.long < 8.0 || b.storey > 60 || pack.ground.is_empty() {
+        return None;
+    }
+    let side = p.side as usize;
+    if side < b.first || side >= b.first + b.count || b.first + b.count > pack.verts.len() {
+        return None;
+    }
+    let module = b.module as f32;
+    let (lo, hi) = if p.long < module {
+        (0.0f32, p.long)
+    } else {
+        let count = (p.long / module).floor().max(1.0);
+        let margin = (p.long - count * module) * 0.5;
+        let within = p.along - margin;
+        if within < 0.0 || within >= count * module {
+            return None;
+        }
+        let bay = (within / module).floor();
+        let bay_left = margin + bay * module;
+        (bay_left.max(0.0), (bay_left + module).min(p.long))
+    };
+    let (a, c) = wall_edge(pack, b, p);
+    let dx = (c[0] - a[0]) as f32 / p.long;
+    let dz = (c[1] - a[1]) as f32 / p.long;
+    let sample_g = |u: f32| {
+        let x = a[0] + (dx * u).round() as i32;
+        let z = a[1] + (dz * u).round() as i32;
+        pack.ground(x, z) - b.base
+    };
+    let mid = (lo + hi) * 0.5;
+    Some(sample_g(lo).max(sample_g(mid)).max(sample_g(hi)))
 }
 
 pub(super) fn house(pack: &Pack, b: &Building, p: &Probe) -> House {

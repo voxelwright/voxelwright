@@ -578,9 +578,14 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
         return None;
     }
     let (raw_floor, raw_fy) = (up.div_euclid(storey), up.rem_euclid(storey));
-    // Hillside ground-floor fix (#2580): detect street-level ground storey relative to local street
-    // grade (`0 <= over_ground < storey`) rather than only `floor == 0` relative to footprint min `b.base`.
-    let on_ground_storey = p.looks & 2 != 0 && over_ground >= 0 && over_ground < storey && storey <= 60;
+    // Hillside ground-floor fix (#2580): detect street-level ground storey relative to bay-level uphill
+    // street grade (`bay_over < storey - 1` so an intact upper bay's sill row at `win_y0 - 1 == bay_g + storey - 1`
+    // is never clipped) rather than per-column `over_ground`. Cells above a shopfront lintel are already upper storeys.
+    let bay_g = p.house.bay_ground.unwrap_or(up - over_ground);
+    let bay_over = up - bay_g;
+    let above_shop = p.shop.is_some_and(|shop| up > shop.belt)
+        || p.house.lintel.is_some_and(|belt| up > belt);
+    let on_ground_storey = !above_shop && p.looks & 2 != 0 && over_ground >= 0 && bay_over < storey - 1 && storey <= 60;
     if on_ground_storey && b.traits.suppresses_ground_sashes() {
         return None;
     }
@@ -743,7 +748,18 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
         }
         let eff_foot = win_y0 - grid_bottom;
         let eff_head = win_y1 - grid_bottom;
-        let has_opening = eff_head - eff_foot >= 8;
+        let min_sill = if above_shop {
+            storey.min(36)
+        } else if b.ground_floor != 0
+            || b.traits.suppresses_ground_sashes()
+            || b.traits.effective_base_kind().is_some()
+        {
+            storey
+        } else {
+            3
+        };
+        let sill_clear = win_y0 - bay_g >= min_sill;
+        let has_opening = eff_head - eff_foot >= 8 && sill_clear;
         return Some(WindowBay {
             floor,
             fy,
@@ -810,11 +826,24 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
     if door != 0 && b.ground_floor == 0 && p.house.sill > 0 && eff_head < p.house.sill - 5 + 18 {
         return None;
     }
-    let has_opening = eff_head - eff_foot >= if door == 0 {
-        if p.looks & 128 == 0 && floor > 0 { 10 } else { 8 }
+    let upper_min_sill = if above_shop {
+        storey.min(36)
+    } else if b.ground_floor != 0
+        || b.traits.suppresses_ground_sashes()
+        || b.traits.effective_base_kind().is_some()
+    {
+        storey
     } else {
-        14
-    } && !(door == 0 && floor > 0 && p.looks & 128 == 0 && (eff_head - eff_foot < 12 || (p.looks & 2 == 0 && eff_head < head - 4)));
+        3
+    };
+    let upper_sill_clear = door != 0 || floor <= 0 || ((floor * storey + eff_foot) - bay_g >= upper_min_sill);
+    let has_opening = upper_sill_clear
+        && eff_head - eff_foot >= if door == 0 {
+            if p.looks & 128 == 0 && floor > 0 { 10 } else { 8 }
+        } else {
+            14
+        }
+        && !(door == 0 && floor > 0 && p.looks & 128 == 0 && (eff_head - eff_foot < 12 || (p.looks & 2 == 0 && eff_head < head - 4)));
     Some(WindowBay { floor, fy, band_fy, bay, mu, half, bay_half_cap, eff_foot, eff_head, door, window_side, has_opening })
 }
 
@@ -1196,10 +1225,15 @@ pub(super) fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, str
     if detail & 16 != 0 && street_y < 36 {
         return None;
     }
-    if (up < b.storey || street_y < b.storey) && (detail & 12 != 0 || b.traits.suppresses_ground_sashes()) {
+    let above_shop = p.shop.is_some_and(|shop| up > shop.belt)
+        || p.house.lintel.is_some_and(|belt| up > belt);
+    let bay_street_y = p.house.bay_ground.map_or(street_y, |g| up - g);
+    if !above_shop && (up < b.storey || bay_street_y < b.storey - 1) && (detail & 12 != 0 || b.traits.suppresses_ground_sashes()) {
         return None;
     }
-    let min_sill_street = if b.ground_floor != 0 || b.traits.suppresses_ground_sashes() || b.traits.effective_base_kind().is_some() {
+    let min_sill_street = if above_shop {
+        b.storey.min(36)
+    } else if b.ground_floor != 0 || b.traits.suppresses_ground_sashes() || b.traits.effective_base_kind().is_some() {
         b.storey
     } else {
         3
@@ -1235,10 +1269,11 @@ pub(super) fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, str
     if !suppresses_floor_belts(b) && p.shop.is_none() && wb.floor == 0 && wb.band_fy == b.storey - 1 && up < top - 6 && p.far < 1.1 {
         return Some(pal.accent);
     }
-    if !wb.has_opening || wb.door != 0 || (street_y - (wb.fy - wb.eff_foot) < min_sill_street) {
+    let sill_street = bay_street_y - (wb.fy - wb.eff_foot);
+    if !wb.has_opening || wb.door != 0 || sill_street < min_sill_street {
         return None;
     }
-    if is_style_c() && wb.floor > 0 && street_y - (wb.fy - wb.eff_foot) >= 24 && p.far < 0.85 && wb.fy >= wb.eff_foot && wb.fy < wb.eff_head
+    if is_style_c() && wb.floor > 0 && bay_street_y - (wb.fy - wb.eff_foot) >= 24 && p.far < 0.85 && wb.fy >= wb.eff_foot && wb.fy < wb.eff_head
         && (wb.half..wb.half + 1.65).contains(&wb.mu.abs())
     {
         return Some(pal.trim);
@@ -1393,7 +1428,11 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
     } else {
         None
     };
-    let min_sill = if wb.floor > 0
+    let above_shop = p.shop.is_some_and(|shop| up > shop.belt)
+        || p.house.lintel.is_some_and(|belt| up > belt);
+    let min_sill = if wb.floor > 0 && above_shop {
+        storey.min(36)
+    } else if wb.floor > 0
         && (b.ground_floor != 0 || b.traits.suppresses_ground_sashes() || b.traits.effective_base_kind().is_some())
     {
         storey
@@ -1413,6 +1452,8 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
             return b.trim;
         }
     }
+    let bay_over = p.house.bay_ground.map_or(over_ground, |g| up - g);
+    let sill_over = bay_over - (wb.fy - wb.eff_foot);
     // Floor belt, sill, header lintel, framed spandrel apron, and flush jamb casing on the outer wall skin.
     // Preserved at size <= 2 (20 cm) so residential houses retain crisp architectural trim from 50-100 m away.
     if size <= 2 && deep < size as f32 {
@@ -1425,7 +1466,7 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
         {
             return b.trim;
         }
-        if wb.has_opening && wb.door == 0 && over_ground - (wb.fy - wb.eff_foot) >= min_sill {
+        if wb.has_opening && wb.door == 0 && sill_over >= min_sill {
             if wb.fy == wb.eff_foot - 1 && wb.mu.abs() < wb.half + 1.0 {
                 return b.trim;
             }
@@ -1452,7 +1493,7 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
             }
         }
     }
-    if !wb.has_opening || wb.mu.abs() >= wb.half || wb.fy < wb.eff_foot || wb.fy >= wb.eff_head || (over_ground - (wb.fy - wb.eff_foot) < min_sill && wb.door == 0) {
+    if !wb.has_opening || wb.mu.abs() >= wb.half || wb.fy < wb.eff_foot || wb.fy >= wb.eff_head || (sill_over < min_sill && wb.door == 0) {
         return wall;
     }
     // Semicircular arched head mask for `WindowStyle::Arched` (#2580).
