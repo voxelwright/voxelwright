@@ -80,7 +80,7 @@ import {
 } from '../../../../../engine/page/pipeline-registry.ts'
 
 import { createDeferredSound } from './deferred-sound.ts'
-import { buildWithLatestOptions, createLazyPasses } from './lazy-passes.ts'
+import { buildWithLatestOptions, createLazyPasses, warmSpanOverlays } from './lazy-passes.ts'
 import { createLazyOwner, type LazyTrace } from './lazy-owner.ts'
 import { createFirst5mPrewarm } from './pipeline-prewarm.ts'
 import { createSecondaryWarmup, type WarmupContext } from './pipeline-warmup.ts'
@@ -252,9 +252,9 @@ export interface PipelinesController {
   ambientAir: AmbientAir | null
   drivingVfx: DrivingVfxPass | null
   racingRibbon: RacingRibbonPass | null
-  /** The glow round a lit bridge's lamps (#2325), built the first night one is there. */
+  /** The glow round a lit bridge's lamps (#2325), prewarmed behind the loader (`first5m`) with lazy fallback. */
   spanGlow: SpanGlow | null
-  /** The sea's fog in the Golden Gate (#2325), built when the bridge is first near enough to be seen. */
+  /** The sea's fog in the Golden Gate (#2325), prewarmed behind the loader (`first5m`) on desktop `med`+ with lazy fallback. */
   spanFog: SpanFog | null
   roosterParticles: GpuParticles | null
   shallowWaterWakes: ShallowWaterWakes | null
@@ -1104,6 +1104,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         if (phone && wanted.brickSurfaceWanted) void ensureBrickSurface()
         if (phone && wanted.windFieldWanted) void ensureWindField()
         if (wanted.ambientAirWanted) void ensureAmbientAir()
+        if (BAY_ON && hasCompute && !phone && deps.getActiveTier() !== 'min' && !ctrl.spanFog) void ensureSpanFog()
       }
       return passes.pendingOpenings()
     },
@@ -1243,6 +1244,25 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
 
   // The batched first-five-minutes prewarm runs beside the chunk and car downloads (pipeline-prewarm.ts).
   prewarm.startBootPrewarm()
+  // Overlap bridge lamp glow and Gate fog `first5m` compiles with boot downloads, and await them in Stage 3
+  // before `runHiddenWarmup` / `markLoaderDismissed` so dusk/night or fog never triggers late compiles (#2646).
+  const warmSpans = () => warmSpanOverlays({
+    bayOn: BAY_ON,
+    stageWorkbench,
+    podiumActive: getPodiumActive(),
+    hasCompute,
+    phone,
+    tier: deps.getActiveTier(),
+    shaderWarmEnabled: query.get('shader_warm') !== '0',
+    ensureSpanGlow,
+    ensureSpanFog,
+  })
+  registerWarmupProvider({
+    id: 'span-overlays',
+    phases: ['first5m'],
+    warm: warmSpans,
+  })
+  void warmSpans()
 
   // For non-SF / workbench / podium modes, keep the legacy secondary warmup trigger; playable SF realms
   // run `warmActiveShadersBehindLoader({ includeFirst5m: true, deferMarkReady: true })` under BootGate (#1611).

@@ -4,7 +4,7 @@
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM } from '../../../../../engine/page/ground-trails.ts'
 import type { Marcher } from '../../../../../engine/page/march.ts'
-import { environmentEffects, qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
+import { environmentEffects, qualitySpecFor, type QualityTier } from '../../../../../engine/page/perf-mode.ts'
 import type { RestirDIOptions } from '../../../../../engine/page/restir.ts'
 import type { VoxelGIOptions } from '../../../../../engine/page/gi.ts'
 import type { DynamicShadowOptions } from '../../../../../engine/page/dynamic-shadows.ts'
@@ -66,6 +66,33 @@ export interface LazyPassesContext {
 }
 
 interface Disposable { destroy?(): void }
+
+export interface SpanOverlayWarmupOptions {
+  readonly bayOn: boolean
+  readonly stageWorkbench: boolean
+  readonly podiumActive: boolean
+  readonly hasCompute: boolean
+  readonly phone: boolean
+  readonly tier: QualityTier
+  readonly shaderWarmEnabled: boolean
+  readonly ensureSpanGlow: () => Promise<void>
+  readonly ensureSpanFog: () => Promise<void>
+}
+
+/**
+ * Prewarms the bridge lamp glow and Golden Gate fog overlays (`warmPhase: 'first5m'`) behind the loader
+ * so dusk/night lamp activation or fog arrival never compiles pipelines mid-play (#2646).
+ */
+export function warmSpanOverlays(opts: SpanOverlayWarmupOptions): Promise<void> {
+  if (!opts.bayOn || opts.stageWorkbench || opts.podiumActive || !opts.shaderWarmEnabled) {
+    return Promise.resolve()
+  }
+  const jobs: Promise<void>[] = [opts.ensureSpanGlow()]
+  if (opts.hasCompute && !opts.phone && opts.tier !== 'min') {
+    jobs.push(opts.ensureSpanFog())
+  }
+  return Promise.allSettled(jobs).then(() => undefined)
+}
 
 /**
  * Builds with the options as they are now, and tells the result if they changed while it was building (the car
@@ -230,8 +257,9 @@ export function createLazyPasses(context: LazyPassesContext) {
     install: (p) => { ctrl().spanGlow = p },
   })
   const ensureSpanFog = once('spanFog', {
-    can: () => !stageWorkbench && hasCompute && !phone,
+    can: () => !stageWorkbench && hasCompute && !phone && deps.getActiveTier() !== 'min',
     latch: true,
+    settles: true,
     present: () => ctrl().spanFog,
     create: () => modules.spanFog().then(({ spanFog }) => spanFog(device, gpu.sceneFormat)),
     install: (p) => { ctrl().spanFog = p },

@@ -7,8 +7,13 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { environmentLimits, qualityFeaturesOf, qualityProfileFor, qualitySpecFor } from '../../../engine/page/perf-mode.ts'
+import {
+  getPipelineRegistrySnapshot,
+  initPipelineRegistry,
+  markLoaderDismissed,
+} from '../../../engine/page/pipeline-registry.ts'
 import { createLazyOwner } from '../places/sf/main/lazy-owner.ts'
-import { buildWithLatestOptions, createLazyPasses, PASS_MODULES } from '../places/sf/main/lazy-passes.ts'
+import { buildWithLatestOptions, createLazyPasses, PASS_MODULES, warmSpanOverlays } from '../places/sf/main/lazy-passes.ts'
 
 console.warn = () => {}
 
@@ -502,5 +507,221 @@ test('the game builds its lazy passes through this owner and hands each caller\'
   assert.doesNotMatch(pipelines, /^import (?!type)[^\n]*\/fittings(?:-view)?\.ts'/m, 'and cost the boot nothing')
   for (const f of ['pipeline-prewarm.ts', 'pipeline-warmup.ts']) {
     assert.doesNotMatch(main(f), /ensure(?:DynShadows|FroxelFog)\((?:bootSpec|qualitySpecFor)/, `${f}: a queued task asks for the tier's size when it runs, not when it was listed`)
+  }
+})
+
+test('every first5m lazy pass module in PASS_MODULES is prewarmed behind the loader (#2646)', () => {
+  const main = (f) => readFileSync(new URL(`../places/sf/main/${f}`, import.meta.url), 'utf8')
+  const lazySrc = main('lazy-passes.ts')
+  const pipelines = main('pipelines.ts')
+  const prewarmSrc = [main('pipeline-prewarm.ts'), main('pipeline-warmup.ts')].join('\n')
+  const spanWarmBlock = pipelines.match(/warmSpanOverlays\(\{[\s\S]*?\}\)/)?.[0] ?? ''
+  // Extract every PASS_MODULES key -> module path and ensure every module registering `warmPhase: 'first5m'`
+  // is actually called in boot/loader prewarm (never only destructured/exposed on ctrl and triggered mid-play).
+  const block = lazySrc.match(/export const PASS_MODULES = \{([\s\S]*?)\n\}/)?.[1]
+  assert.ok(block, 'PASS_MODULES block present')
+  const missing = []
+  for (const [, key, relPath] of block.matchAll(/(\w+):\s*\(\)\s*=>\s*import\('([^']+)'\)/g)) {
+    const modSrc = readFileSync(new URL(relPath, new URL('../places/sf/main/lazy-passes.ts', import.meta.url)), 'utf8')
+    if (!modSrc.includes("warmPhase: 'first5m'")) continue
+    const expectedEnsure = {
+      catenary: 'ensureCatenaryWires',
+      drivingVfx: 'ensureDrivingVfx',
+      spanGlow: 'ensureSpanGlow',
+      spanFog: 'ensureSpanFog',
+      particles: 'ensureDebrisParticles',
+      water: 'ensureShallowWaterWakes',
+      smokeGrid: 'ensureGpuSmokeGrid',
+      skyLut: 'ensureSkyLut',
+      taa: 'ensureTaa',
+      dynShadows: 'ensureDynShadows',
+      gi: 'ensureGiPass',
+      froxelFog: 'ensureFroxelFog',
+      volClouds: 'ensureVolClouds',
+      restir: 'ensureRestirPass',
+    }[key]
+    assert.ok(expectedEnsure, `update expectedEnsure map for new first5m PASS_MODULES key "${key}"`)
+    const inPrewarm = prewarmSrc.includes(`${expectedEnsure}(`)
+    const inSpanWarm = new RegExp(`\\b${expectedEnsure}\\b`).test(spanWarmBlock)
+    if (!inPrewarm && !inSpanWarm) {
+      missing.push(`${key} (${expectedEnsure})`)
+    }
+  }
+  assert.deepEqual(missing, [], `first5m PASS_MODULES missing from prewarm/warmup: ${missing.join(', ')}`)
+
+  assert.match(pipelines, /registerWarmupProvider\(\{\s*id:\s*'span-overlays',\s*phases:\s*\['first5m'\],/, 'pipelines.ts registers span-overlays as a first5m warmup provider awaited before loader dismiss')
+  assert.match(pipelines, /warmSpanOverlays\(/, 'pipelines.ts delegates span overlay prewarm to warmSpanOverlays')
+  assert.match(pipelines, /pendingOpenings\(\)[\s\S]*?ensureSpanFog\(\)/, 'min -> med+ settings upgrade settles spanFog')
+})
+
+test('warmSpanOverlays compiles span-glow & span-fog before loader dismiss with zero post-dismiss compiles (#2646)', async () => {
+
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+  globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+
+  const compiled = []
+  const device = {
+    createShaderModule: ({ label }) => ({ label, getCompilationInfo: async () => ({ messages: [] }) }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipelineAsync: async (desc) => {
+      compiled.push(desc.label)
+      return { label: desc.label, getBindGroupLayout: () => ({}) }
+    },
+    createComputePipelineAsync: async (desc) => {
+      compiled.push(desc.label)
+      return { label: desc.label, getBindGroupLayout: () => ({}) }
+    },
+    createBuffer: () => ({ destroy() {} }),
+    createTexture: () => ({ createView: () => ({}), destroy() {} }),
+    createSampler: () => ({}),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
+      finish: () => ({}),
+    }),
+    queue: { submit() {}, writeBuffer() {} },
+  }
+  initPipelineRegistry(device)
+
+  const ctrl = { spanGlow: null, spanFog: null }
+  const passes = createLazyPasses({
+    deps: {
+      gpu: { device, sceneFormat: 'rgba16float' },
+      phone: false,
+      query: new URLSearchParams(),
+      world: {},
+      canvas: { width: 1280, height: 720 },
+      hasCompute: true,
+      budgetTier: 'desktop',
+      giParam: null,
+      restirParam: null,
+      stageWorkbench: false,
+      initMax: [1280, 720],
+      renderMax: [1280, 720],
+      getActiveTier: () => 'high',
+      getActiveFeatures: () => ({ fastShade: false, gi: true }),
+      getScale: () => 1,
+      getActiveSpec: () => qualityProfileFor('high', qualityFeaturesOf('high'), { phone: false, hasCompute: true }),
+      getLost: () => false,
+    },
+    march: { setExternalPasses() {}, localLights: { clustered: false, initClustered: async () => {} } },
+    ctrl: () => ctrl,
+    destroyed: () => false,
+    wanted: environmentLimits(new URLSearchParams(), false, true, false),
+    wires: true,
+    taaPrepared: false,
+    isWebKitUa: false,
+    dynShadowOptions: undefined,
+    giOptions: () => ({}),
+    restirOptions: () => ({}),
+    currentHalfSize: () => [640, 360],
+    resetTaa: () => {},
+    resetGi: () => {},
+    resetRestir: () => {},
+  })
+
+  // Behind the loader: warmSpanOverlays compiles both spanGlow and spanFog before dismissal.
+  await warmSpanOverlays({
+    bayOn: true,
+    stageWorkbench: false,
+    podiumActive: false,
+    hasCompute: true,
+    phone: false,
+    tier: 'high',
+    shaderWarmEnabled: true,
+    ensureSpanGlow: passes.ensureSpanGlow,
+    ensureSpanFog: passes.ensureSpanFog,
+  })
+  assert.ok(ctrl.spanGlow, 'spanGlow installed before loader dismiss')
+  assert.ok(ctrl.spanFog, 'spanFog installed before loader dismiss')
+  assert.ok(compiled.includes('span-glow') && compiled.includes('span-glow-vel'), `span-glow pipelines compiled: ${compiled.join(', ')}`)
+  assert.ok(compiled.includes('span-fog-noise') && compiled.includes('span-fog') && compiled.includes('span-fog-lay'), `span-fog pipelines compiled: ${compiled.join(', ')}`)
+
+  markLoaderDismissed(device)
+  // Simulate dusk/night crossing `march.lights > 0.02` and Gate fog crossing `bankAmount > 0` during play.
+  await Promise.all([passes.ensureSpanGlow(), passes.ensureSpanFog()])
+  const snap = getPipelineRegistrySnapshot(device)
+  assert.equal(snap.playCompilesStarted, 0, `expected 0 post-dismiss play compiles, got ${snap.playCompilesStarted} (${snap.playCompileLabels.join(', ')})`)
+  assert.equal(snap.latePipelineCompiles, 0, `expected 0 late compiles, got ${snap.latePipelineCompiles} (${snap.lateCompiles.map((c) => c.label).join(', ')})`)
+
+  ctrl.spanGlow.destroy()
+  ctrl.spanFog.destroy()
+})
+
+test('warmSpanOverlays and ensureSpanFog respect tier, phone, podium, workbench, bay, and shader_warm gates (#2646)', async () => {
+
+  // Desktop min tier: warms spanGlow, skips spanFog until upgraded to med+.
+  const minRig = rig({ tier: 'min', phone: false, hasCompute: true })
+  const minWarm = warmSpanOverlays({
+    bayOn: true,
+    stageWorkbench: false,
+    podiumActive: false,
+    hasCompute: true,
+    phone: false,
+    tier: 'min',
+    shaderWarmEnabled: true,
+    ensureSpanGlow: minRig.passes.ensureSpanGlow,
+    ensureSpanFog: minRig.passes.ensureSpanFog,
+  })
+  await turn()
+  assert.deepEqual(minRig.made.map((m) => m.kind), ['spanGlow'])
+  await minRig.of('spanGlow')[0].resolve()
+  await minWarm
+  assert.ok(minRig.ctrl.spanGlow)
+  assert.equal(minRig.ctrl.spanFog, null)
+  // Direct call to ensureSpanFog while still on min also stays skipped.
+  await minRig.passes.ensureSpanFog()
+  assert.equal(minRig.of('spanFog').length, 0)
+  // Upgrading tier to med enables ensureSpanFog and tracks it in pendingOpenings().
+  minRig.state.tier = 'med'
+  const fogUp = minRig.passes.ensureSpanFog()
+  await turn()
+  assert.equal(minRig.of('spanFog').length, 1)
+  assert.equal(minRig.passes.pendingOpenings().length, 1, 'spanFog settles on live tier upgrade')
+  await minRig.of('spanFog')[0].resolve()
+  await fogUp
+  assert.ok(minRig.ctrl.spanFog)
+
+  // Phone: warms spanGlow (lit bridge works on phones), skips spanFog.
+  const phoneRig = rig({ tier: 'med', phone: true, hasCompute: true })
+  const phoneWarm = warmSpanOverlays({
+    bayOn: true,
+    stageWorkbench: false,
+    podiumActive: false,
+    hasCompute: true,
+    phone: true,
+    tier: 'med',
+    shaderWarmEnabled: true,
+    ensureSpanGlow: phoneRig.passes.ensureSpanGlow,
+    ensureSpanFog: phoneRig.passes.ensureSpanFog,
+  })
+  await turn()
+  assert.deepEqual(phoneRig.made.map((m) => m.kind), ['spanGlow'])
+  await phoneRig.of('spanGlow')[0].resolve()
+  await phoneWarm
+
+  // Non-Bay, podium, workbench, or ?shader_warm=0: warms neither pass.
+  for (const overrides of [
+    { bayOn: false },
+    { podiumActive: true },
+    { stageWorkbench: true },
+    { shaderWarmEnabled: false },
+  ]) {
+    const skipped = rig({ tier: 'high', phone: false, hasCompute: true })
+    await warmSpanOverlays({
+      bayOn: true,
+      stageWorkbench: false,
+      podiumActive: false,
+      hasCompute: true,
+      phone: false,
+      tier: 'high',
+      shaderWarmEnabled: true,
+      ensureSpanGlow: skipped.passes.ensureSpanGlow,
+      ensureSpanFog: skipped.passes.ensureSpanFog,
+      ...overrides,
+    })
+    assert.deepEqual(skipped.made, [], `expected 0 builds for ${JSON.stringify(overrides)}`)
   }
 })
