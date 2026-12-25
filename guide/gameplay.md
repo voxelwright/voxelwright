@@ -329,7 +329,7 @@ In solo SF (`games/voxels-world/src/police.ts`, `police-ui.ts`, `?police=0` disa
 
 You have 100 HP on foot and in vehicles (regenerating 6 s after the last hit). Seated crashes scale by velocity lost with a 0.85 s cooldown and per-hit cap so ordinary collisions never instant-kill a healthy driver. In multiplayer, PvP is on unless either player enables **Passive mode** ([Who can hurt whom](/multiplayer#who-can-hurt-whom)).
 
-At 0 HP, **Wasted** clears wanted stars and respawns you on foot at full health at the nearest hospital facing `>= 8 m` of clear walkable street (in shared cities you lie knocked out up to 45 s unless you press Jump / **Give up**).
+At 0 HP, **Wasted** clears wanted stars and respawns you on foot at full health on open sidewalk/street frontage at the nearest hospital, with horizontal player clearance (`>= 1.2 m`), `>= 8 m` of clear walkable street ahead, and an unobstructed follow-camera sightline (`>= 2 m` clear behind, never wedged between walls; in shared cities you lie knocked out up to 45 s unless you press Jump / **Give up**).
 
 ## Getting back to dry ground
 
@@ -413,6 +413,7 @@ Run checks from the repository root (or `npm --prefix engine run check -- --only
 | BayOS Phone, DoorSmash & North Beach | `engine/page/{phone,delivery-cargo,delivery-vehicles,money}.ts`, `games/voxels-world/places/sf/{delivery,north-beach}.ts` | `games/voxels-world/test/{bayos,delivery,doorsmash-ui,north-beach,sf-north-beach}.mjs`, `engine/test/{phone-keyboard,phone-input-overlay}.mjs` |
 | Optional intro & highway survey | `games/voxels-world/places/sf/intro/`, `features/intro.ts` | `games/voxels-world/test/{act-zero,mack,sf-act-zero,sf-intro-play,intro-chase,intro-route}.mjs` |
 | Saves, billboards, signs, eggs, Studio | `engine/page/{save,boards,eggs,recorder}.ts`, `games/voxels-world/places/sf/ad-boards/`, `engine/studio/` | `engine/test/{save,save-page,sf-boards,sf-eggs,sf-lockers,youtube-skyline,scenarios}.mjs`, `games/voxels-world/test/{ad-boards,telemetry,studio}.mjs` |
+| PBR street trees, palms, branches & concrete wells (`?treeMesh=0` for voxel A/B, #2647) | `engine/page/{street-tree-atlas,street-tree-mesh,street-trees,street-tree-view,tree-veil,fallen-trees}.ts` | `engine/test/{street-tree-atlas,street-tree-mesh,street-trees,street-tree-view,tree-veil,street-tree-look}.mjs` |
 
 Sign and egg authoring tools (run from `engine/`):
 

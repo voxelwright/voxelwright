@@ -755,6 +755,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const showEdit = (edit: Edit) => {
     furniture.changed()
     fallenTrees.changed()
+    deps.getStreetTrees?.()?.applyEdit(edit)
     spoiled.push({ box: edit.box })
     markGiEditPending()
     if (!world.paged || adopted) tellCore(edit)

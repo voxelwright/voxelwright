@@ -309,7 +309,7 @@ class Runs(unittest.TestCase):
         self.assertEqual((calls["sampling"][1]["temperature"], calls["sampling"][1]["max_tokens"]), (0, 192))
         self.assertEqual(calls["chat"][0][0]["content"][1]["text"], ho.PROMPT)
 
-    def test_transformers_runs_offline_without_hub_kernels(self):
+    def _fake_transformers_env(self, *, config=None, tokenizer="tok", chat_template=None, apply_chat_template=None, snapshot="/store/snapshots/def456"):
         calls, env_seen = {}, {}
         transformers, xgrammar, hub = (types.ModuleType(n) for n in ("transformers", "xgrammar", "huggingface_hub"))
         transformers.__version__ = "5.27.0"
@@ -326,21 +326,31 @@ class Runs(unittest.TestCase):
                 calls["slice"] = item
                 return [[10, 11]]
 
+        def default_apply(talk, **k):
+            calls["talk"] = talk
+            calls.setdefault("template_kwargs", []).append(k)
+            return Inputs(input_ids=FakeTokens(), token_type_ids="drop")
+
+        fake_config = config if config is not None else types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=32000))
         fake_model = types.SimpleNamespace(
             device="cuda:0",
-            config=types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=32000)),
+            config=fake_config,
             generate=lambda **k: calls.setdefault("generate", k) and FakeTokens(),
         )
-        fake_processor = types.SimpleNamespace(
-            tokenizer="tok",
-            apply_chat_template=lambda talk, **k: calls.setdefault("talk", talk) and Inputs(input_ids=FakeTokens(), token_type_ids="drop"),
-            batch_decode=lambda out, **k: ["{}"],
-        )
+        proc_fields = {"tokenizer": tokenizer, "apply_chat_template": apply_chat_template or default_apply, "batch_decode": lambda out, **k: [json.dumps(FORM)]}
+        if chat_template is not None:
+            proc_fields["chat_template"] = chat_template
+        fake_processor = types.SimpleNamespace(**proc_fields)
 
         def download(*a, **k):
             env_seen["download"] = (os.environ.get("HF_HUB_OFFLINE"), os.environ.get("USE_HUB_KERNELS"))
             calls["store"] = (a, k)
-            return "/store/snapshots/def456"
+            return snapshot
+
+        def load_config(*a, **k):
+            env_seen["config"] = (os.environ.get("HF_HUB_OFFLINE"), os.environ.get("USE_HUB_KERNELS"))
+            calls["config"] = (a, k)
+            return fake_config
 
         def load_model(*a, **k):
             env_seen["from_pretrained"] = (os.environ.get("HF_HUB_OFFLINE"), os.environ.get("USE_HUB_KERNELS"))
@@ -351,30 +361,149 @@ class Runs(unittest.TestCase):
             calls["processor"] = (a, k)
             return fake_processor
 
+        def tok_info(tok, **k):
+            calls["tok_info"] = (tok, k)
+            return ("info", tok, k)
+
         hub.snapshot_download = download
-        transformers.Qwen3VLForConditionalGeneration = types.SimpleNamespace(from_pretrained=load_model)
+        transformers.AutoConfig = types.SimpleNamespace(from_pretrained=load_config)
+        transformers.AutoModelForImageTextToText = types.SimpleNamespace(from_pretrained=load_model)
         transformers.AutoProcessor = types.SimpleNamespace(from_pretrained=load_processor)
-        xgrammar.TokenizerInfo = types.SimpleNamespace(from_huggingface=lambda tok, **k: ("info", tok, k))
+        xgrammar.TokenizerInfo = types.SimpleNamespace(from_huggingface=tok_info)
         xgrammar.GrammarCompiler = lambda info: types.SimpleNamespace(compile_json_schema=lambda schema, **k: calls.setdefault("schema", (schema, k)) and "gram")
         xgrammar.contrib = types.SimpleNamespace(hf=types.SimpleNamespace(LogitsProcessor=lambda g: ("lp", g)))
+        return {"transformers": transformers, "xgrammar": xgrammar, "huggingface_hub": hub}, calls, env_seen, Inputs, FakeTokens
 
-        picture = io.BytesIO()
+    @staticmethod
+    def _png_bytes():
         from PIL import Image
 
+        picture = io.BytesIO()
         Image.new("RGB", (4, 4)).save(picture, "PNG")
-        modules = {"transformers": transformers, "xgrammar": xgrammar, "huggingface_hub": hub}
+        return picture.getvalue()
+
+    def test_transformers_runs_offline_without_hub_kernels(self):
+        self.assertEqual(ho.MODEL, "unsloth/gemma-4-31B-it-unsloth-bnb-4bit")
+        modules, calls, env_seen, _, _ = self._fake_transformers_env()
         with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ", {"USE_HUB_KERNELS": "1"}):
             model = ho.LocalVlmBackend("transformers")
-            self.assertEqual(model.generate([picture.getvalue()]), ["{}"])
+            self.assertEqual(model.generate([self._png_bytes()]), [json.dumps(FORM)])
         self.assertEqual(env_seen["download"], ("1", "0"))
         self.assertEqual(env_seen["from_pretrained"], ("1", "0"))
+        self.assertEqual(calls["store"][0], ("unsloth/gemma-4-31B-it-unsloth-bnb-4bit",))
         self.assertEqual(model.model_id, f"{ho.MODEL}@def456+transformers-5.27.0")
+        self.assertEqual((calls["model"][1]["dtype"], calls["model"][1]["device_map"]), ("auto", "cuda"))
         self.assertTrue(calls["model"][1]["local_files_only"])
         self.assertIs(calls["model"][1]["use_kernels"], False)
         self.assertTrue(calls["processor"][1]["local_files_only"])
+        self.assertEqual(calls["tok_info"][1]["vocab_size"], 32000)
+        self.assertIs(calls["template_kwargs"][0]["enable_thinking"], False)
         self.assertEqual((calls["generate"]["do_sample"], calls["generate"]["max_new_tokens"]), (False, ho.MAX_TOKENS))
         self.assertNotIn("token_type_ids", calls["generate"])
         self.assertEqual(calls["talk"][0]["content"][1]["text"], ho.PROMPT)
+
+    def test_model_override_propagates_to_snapshot_download_and_model_id(self):
+        custom = "org/custom-vlm-4bit"
+        png = self._png_bytes()
+        for p in self.root.glob("*.png"):
+            p.write_bytes(png)
+        modules, calls, _, _, _ = self._fake_transformers_env(snapshot="/store/snapshots/fed789")
+        out = self.root / "out-custom"
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ"):
+            self.command(out, "--backend", "transformers", "--model", custom, "--limit", "1")
+        self.assertEqual(calls["store"][0], (custom,))
+        self.assertTrue(calls["store"][1]["local_files_only"])
+        manifest = json.loads((out / "observations.json").read_text())
+        self.assertEqual(manifest["model_id"], f"{custom}@fed789+transformers-5.27.0")
+        hub = types.ModuleType("huggingface_hub")
+        hub.snapshot_download = mock.Mock(side_effect=FileNotFoundError)
+        with mock.patch.dict(sys.modules, {"huggingface_hub": hub, "vllm": types.ModuleType("vllm")}), mock.patch.dict("os.environ"), self.assertRaisesRegex(SystemExit, custom):
+            ho.LocalVlmBackend("vllm", model=custom)
+
+    def test_transformers_vocab_size_handles_nested_flat_and_tokenizer_fallback(self):
+        cases = (
+            (types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=262144)), [0] * 10, 262144),
+            (types.SimpleNamespace(vocab_size=151936), [0] * 10, 151936),
+            (types.SimpleNamespace(), [0] * 4096, 4096),
+        )
+        for config, tokenizer, expected in cases:
+            modules, calls, _, _, _ = self._fake_transformers_env(config=config, tokenizer=tokenizer)
+            with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ"):
+                ho.LocalVlmBackend("transformers")
+            self.assertEqual(calls["tok_info"][1]["vocab_size"], expected)
+
+    def test_transformers_enable_thinking_passed_when_supported_and_falls_back_when_rejected(self):
+        png = self._png_bytes()
+        # Supported template variable: passes enable_thinking=False.
+        modules, calls, _, _, _ = self._fake_transformers_env(chat_template="{% if enable_thinking %}<think>{% endif %}")
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ"):
+            ho.LocalVlmBackend("transformers").generate([png])
+        self.assertIs(calls["template_kwargs"][0]["enable_thinking"], False)
+
+        # Template without enable_thinking: omits kwarg cleanly without tripping processor kwargs warnings.
+        modules, calls, _, _, _ = self._fake_transformers_env(chat_template="{% for m in messages %}{{ m }}{% endfor %}")
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ"):
+            ho.LocalVlmBackend("transformers").generate([png])
+        self.assertNotIn("enable_thinking", calls["template_kwargs"][0])
+
+        # Processor without exposed chat_template whose apply_chat_template rejects enable_thinking with TypeError.
+        seen = []
+        modules, _, _, Inputs, FakeTokens = self._fake_transformers_env()
+
+        def strict_apply(talk, *, tokenize=False, add_generation_prompt=False, return_dict=False, return_tensors=None):
+            seen.append((tokenize, add_generation_prompt, return_dict, return_tensors))
+            return Inputs(input_ids=FakeTokens())
+
+        modules, _, _, _, _ = self._fake_transformers_env(apply_chat_template=strict_apply)
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ"):
+            got = ho.LocalVlmBackend("transformers").generate([png, png])
+        self.assertEqual(got, [json.dumps(FORM), json.dumps(FORM)])
+        self.assertEqual(len(seen), 2)
+
+    def test_transformers_expands_llm_int8_skip_modules_and_preserves_non_quantized_configs(self):
+        clean_cfg = types.SimpleNamespace(
+            text_config=types.SimpleNamespace(vocab_size=32000),
+            quantization_config={"quant_method": "bitsandbytes", "llm_int8_skip_modules": ["vision_tower", "patch_embedder"]},
+        )
+        modules, calls, env_seen, _, _ = self._fake_transformers_env(config=clean_cfg)
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ"):
+            ho.LocalVlmBackend("transformers")
+        self.assertEqual(env_seen["config"], ("1", "0"))
+        self.assertEqual(calls["config"], (("/store/snapshots/def456",), {"local_files_only": True}))
+        self.assertIs(calls["model"][1]["config"], clean_cfg)
+        self.assertEqual(
+            clean_cfg.quantization_config["llm_int8_skip_modules"],
+            ["vision_tower", "patch_embedder", r".*\.vision_tower", r".*\.patch_embedder"],
+        )
+        self.assertEqual(clean_cfg.quantization_config["quant_method"], "bitsandbytes")
+
+        # Preserves first-seen order, deduplicates repeats, and regex-escapes dots.
+        dedup_cfg = types.SimpleNamespace(
+            text_config=types.SimpleNamespace(vocab_size=32000),
+            quantization_config={"llm_int8_skip_modules": ["vision_tower", "patch_embedder", "vision_tower", "vision_tower.proj"]},
+        )
+        modules, calls, _, _, _ = self._fake_transformers_env(config=dedup_cfg)
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ"):
+            ho.LocalVlmBackend("transformers")
+        self.assertIs(calls["model"][1]["config"], dedup_cfg)
+        self.assertEqual(
+            dedup_cfg.quantization_config["llm_int8_skip_modules"],
+            ["vision_tower", "patch_embedder", "vision_tower.proj", r".*\.vision_tower", r".*\.patch_embedder", r".*\.vision_tower\.proj"],
+        )
+
+        # Non-quantized configs stay untouched while still passing config=config.
+        bare_cfg = types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=32000))
+        none_cfg = types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=32000), quantization_config=None)
+        no_skip_cfg = types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=32000), quantization_config={"quant_method": "bitsandbytes"})
+        for untouched in (bare_cfg, none_cfg, no_skip_cfg):
+            modules, calls, _, _, _ = self._fake_transformers_env(config=untouched)
+            with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ"):
+                ho.LocalVlmBackend("transformers")
+            self.assertEqual(calls["config"], (("/store/snapshots/def456",), {"local_files_only": True}))
+            self.assertIs(calls["model"][1]["config"], untouched)
+        self.assertFalse(hasattr(bare_cfg, "quantization_config"))
+        self.assertIsNone(none_cfg.quantization_config)
+        self.assertEqual(no_skip_cfg.quantization_config, {"quant_method": "bitsandbytes"})
 
     def test_a_machine_without_the_runtime_or_the_weights_is_told_so(self):
         with mock.patch.dict(sys.modules, {"huggingface_hub": None}), mock.patch.dict("os.environ"), self.assertRaisesRegex(SystemExit, "no model runtime"):

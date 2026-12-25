@@ -237,11 +237,27 @@ test('treeVeilColumns: crowns alone, only the kept ones, turned as the mesh is',
   assert.equal(treeVeilColumns(words, [0, 0, 0]), null)
   const one = treeVeilColumns(words, [1, 1, 0])
   const at = (c, x, z) => (x >= c.x && x < c.x + c.w && z >= c.z && z < c.z + c.h ? c.spans[(z - c.z) * c.w + x - c.x] : 0)
-  assert.equal(at(one, 10, 10), span(60, 95))
+  assert.equal(at(one, 10, 10), span(58, 97))
   assert.ok(at(one, 10, 13) && at(one, 9, 6), 'long side turned a quarter, along z')
   assert.ok(!at(one, 13, 10) && !at(one, 6, 10), 'and not along x')
   assert.equal(at(one, 40, 10), 0)
   assert.ok(at(treeVeilColumns(words, [1, 1, 1]), 40, 10))
+})
+
+test('treeVeilColumns: drooping palm fronds and broadleaf texel diagonals are veiled while shrubs stay exact', () => {
+  // Feather palm with reach=28, bud_rise=20, foot=140, top=185 (bay/detail.rs draws fronds out to 1.16*28+2 and down to ~135)
+  const palmRec = [
+    10, 3 | (6 << 8), 200 * SCALE, 160 * SCALE, 200 * SCALE, 28 * SCALE, 20 * SCALE, 28 * SCALE,
+    0, 12345, (13 | (81 << 8)) | ((10 | (45 << 8)) << 16), (185 << 16) | (140 & 0xffff),
+  ]
+  const shrubRec = record(11, 500, 500, { part: 2, form: 7, rx: 10, rz: 10, foot: 12, top: 24 })
+  const cols = treeVeilColumns(Int32Array.from([...palmRec, ...shrubRec]), [1, 1])
+  const at = (c, x, z) => (x >= c.x && x < c.x + c.w && z >= c.z && z < c.z + c.h ? c.spans[(z - c.z) * c.w + x - c.x] : 0)
+  const palmSpan = at(cols, 20, 20)
+  assert.equal(palmSpan, span(134, 188), 'palm veil covers drooping frond tips below wire.foot')
+  // Outer diagonal texel at (23, 22) has center (235, 225), dist = hypot(35, 25) = 43.0 <= 28*1.20+10 = 43.6
+  assert.equal(at(cols, 23, 22), palmSpan, 'palm veil covers diagonal texels holding outer drooping frond voxels')
+  assert.equal(at(cols, 50, 50), span(12, 24), 'hedges/shrubs keep exact [foot, top] span')
 })
 
 /** The part of a World's edit log the veil reads. */

@@ -93,7 +93,7 @@ export interface PipelinesDeps {
   readonly core: Pick<
     Core,
     'memory' | 'ground_at' | 'top_at' | 'paving_at' | 'world_road_step' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box' | 'world_axis_hit'
-  >
+  > & { readonly surface4_at?: (x: number, z: number) => number }
   readonly controls: Input
   readonly over: Hud
   readonly query: URLSearchParams
@@ -695,7 +695,14 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         ])
         const treeTier = phone ? 'phone' : 'desktop'
         const view = await createStreetTreeView(device, gpu.sceneFormat, { tier: treeTier })
-        return { trees: new StreetTreesCtor(treeTier, fallenTrees), view }
+        const groundProbe = core.ground_at
+          ? {
+              groundAt: (x: number, z: number) => core.ground_at(x, z),
+              surfaceAt: core.surface4_at ? (x: number, z: number) => core.surface4_at!(x, z) / 4 : undefined,
+              worldKind: core.world_kind ? (x: number, y: number, z: number) => core.world_kind(x, y, z) : undefined,
+            }
+          : undefined
+        return { trees: new StreetTreesCtor(treeTier, fallenTrees, groundProbe), view }
       },
       install({ trees, view }) {
         ctrl.streetTrees = trees
@@ -712,7 +719,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     () => destroyed,
     deps.getLost,
   )
-  /** Surveyed SF street trees, palms, and stems (#2647), strictly opt-in behind `?treeMesh=1` until A9 look gate passes. */
+  /** Surveyed SF street trees, palms, and stems (#2647), enabled by default (`?treeMesh=0` restores voxel crowns for A/B). */
   const ensureStreetTrees = streetTreesOwner.ensure
 
   const fittingsWanted = !stageWorkbench && !getPodiumActive() && BAY_ON && FITTINGS_ON

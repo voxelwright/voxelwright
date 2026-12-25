@@ -1,8 +1,10 @@
-// Instanced GPU renderer for opaque faceted SF street trees, palms, and stems (#2647, Slice A4).
-// Uploads static shared templates (lobeMesh, palmMesh, stemMesh across L0/L1/L2) once at init,
-// streams packed 48-byte instances from StreetTrees only when upload revision changes, and draws
-// inside SF's shared reversed-Z overlay pass with TAA velocity, sun-map shadows, sky SH, aerial
-// haze/fog, 32-bit clump tear masking, and subtle wind sway. Strictly opaque (zero alpha-test).
+// Instanced PBR GPU renderer for realistic SF street trees, palms, branches, and concrete tree wells (#2647).
+// Synthesizes a deterministic procedural mipmapped PBR texture atlas at init (albedo+alpha & normal+roughness+AO/SSS),
+// uploads static leaf-card, arched palm-frond, branched-stem, and concrete-well templates once, streams packed 48-byte
+// instances from StreetTrees only when upload revision changes, and draws in two prewarmed pipelines inside SF's shared
+// reversed-Z overlay pass:
+//   1. Opaque pipeline (cullMode: 'back', Early-Z): S-curved trunks, recursive 2-level branches, concrete tree wells & soil.
+//   2. Alpha-clipped foliage pipeline (cullMode: 'none', Castano mip coverage): double-sided leaf-sprig cards, palm fronds & fallen well leaves.
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsDiffuse } from './lights.ts'
 import {
@@ -33,10 +35,17 @@ import {
 } from './march-shade-wgsl.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 import {
+  createStreetTreeAtlas,
+  TREE_ALPHA_CUTOFF,
+  TREE_ATLAS_GUTTER_FRAC,
+} from './street-tree-atlas.ts'
+import {
   lobeMesh,
   palmMesh,
   stemMesh,
+  TREE_SUB_KIND,
   VERTEX_WORDS,
+  wellLeafMesh,
   type LobeForm,
   type PalmForm,
   type TreeLod,
@@ -45,6 +54,7 @@ import {
 import { MAX_DOWN } from './fallen-trees.ts'
 import {
   DOWN_SLOT,
+  FLAG_PLANTED,
   INSTANCE_WORDS,
   POSE_FLOATS,
   POSED,
@@ -63,6 +73,33 @@ export const TREE_VIEW_BUDGETS = {
   phone: { maxDraws: 12, maxBufferBytes: 800_000 },
 } as const
 
+/** PBR dry/wet vegetation, bark, soil, and concrete-well surface finish parameters shared by WGSL and CPU tests (#2647). */
+export const STREET_TREE_FINISH = {
+  dryRough: {
+    broadleaf: 0.62,
+    ficus: 0.50,
+    gum: 0.64,
+    cypress: 0.76,
+    palm: 0.54,
+    bark: 0.88,
+    soil: 0.90,
+    concrete: 0.80,
+  },
+  wetRough: {
+    broadleaf: 0.46,
+    ficus: 0.42,
+    gum: 0.48,
+    cypress: 0.54,
+    palm: 0.44,
+    bark: 0.46,
+    soil: 0.48,
+    concrete: 0.42,
+  },
+  wetDarken: { leaf: 0.84, bark: 0.62, soil: 0.55, concrete: 0.68 },
+  wetWindDamp: 0.85,
+  alphaCutoff: TREE_ALPHA_CUTOFF,
+} as const
+
 /** Distance cutoffs (cells) from the 5 m tree anchor for LOD selection. Phone uses L0 + L2 (<= 12 draws). */
 const LOD_DISTANCES: Record<StreetTreeTier, readonly [number, number]> = {
   desktop: [700, 1500],
@@ -75,21 +112,30 @@ const UNIFORM_BYTES = UNIFORM_FLOATS * 4
 const TREE_LOOKS_FLOATS = 258 * 4 // 256 palette vec4f + leavesBase + woodBase
 const TREE_LOOKS_BYTES = TREE_LOOKS_FLOATS * 4
 
-// 20 unique (template, LOD) buckets matching StreetTrees.groups order:
+// 21 instance buckets (5 opaque stem buckets first, then 16 alpha-clipped foliage buckets) + 1 companion
+// L0 scattered well-leaf range (index 21) reusing the L0 stem instance slice.
+// StreetTrees.groups order:
 //   0: broadleaf, 1: plane, 2: ficus, 3: gum, 4: cypress, 5: fan, 6: feather, 7: stem, 8: palmStem
-// Plane shares broadleaf's L0/L1 mesh; all five lobe forms share L2; both stems share L2.
-// Desktop emits <= 20 draws (L0: 8, L1: 8, L2: 4); phone emits <= 12 draws (L0: 8, L2: 4).
-const BUCKET_COUNT = 20
-const NEAR_BUCKET = [0, 0, 1, 2, 3, 4, 5, 6, 7] as const
-const MID_BUCKET = [8, 8, 9, 10, 11, 12, 13, 14, 15] as const
-const FAR_BUCKET = [16, 16, 16, 16, 16, 17, 18, 19, 19] as const
+// Desktop emits <= 23 draws (<= 24 cap); phone emits <= 12 draws (<= 12 cap).
+const BUCKET_COUNT = 21
+const WELL_LEAF_RANGE_INDEX = 21
+const MAX_DRAW_BATCHES = BUCKET_COUNT + 2
+
+const NEAR_BUCKET_DESKTOP = [5, 6, 7, 8, 9, 10, 11, 0, 1] as const
+const MID_BUCKET_DESKTOP = [12, 12, 13, 14, 15, 16, 17, 2, 3] as const
+const FAR_BUCKET_DESKTOP = [18, 18, 18, 18, 18, 19, 20, 4, 4] as const
+
+const NEAR_BUCKET_PHONE = [5, 5, 7, 8, 9, 10, 11, 0, 1] as const
+const FAR_BUCKET_PHONE = [18, 18, 18, 18, 18, 19, 19, 4, 4] as const
 
 interface MeshRange {
   readonly firstVertex: number
   readonly vertexCount: number
+  readonly opaque: boolean
 }
 
 interface DrawBatch {
+  opaque: boolean
   vertexFirst: number
   vertexCount: number
   instanceFirst: number
@@ -102,38 +148,43 @@ interface PackedTemplates {
 }
 
 const BUCKET_SPECS: readonly (
-  | { kind: 'lobe'; form: LobeForm; lod: TreeLod }
-  | { kind: 'palm'; form: PalmForm; lod: TreeLod }
-  | { kind: 'stem'; form: LobeForm | PalmForm; lod: TreeLod }
+  | { kind: 'stem'; form: LobeForm | PalmForm; lod: TreeLod; opaque: true }
+  | { kind: 'lobe'; form: LobeForm; lod: TreeLod; opaque: false }
+  | { kind: 'palm'; form: PalmForm; lod: TreeLod; opaque: false }
+  | { kind: 'wellLeaves'; opaque: false }
 )[] = [
-  // LOD 0 (0..7)
-  { kind: 'lobe', form: 'broadleaf', lod: 0 },
-  { kind: 'lobe', form: 'ficus', lod: 0 },
-  { kind: 'lobe', form: 'gum', lod: 0 },
-  { kind: 'lobe', form: 'cypress', lod: 0 },
-  { kind: 'palm', form: 'fan', lod: 0 },
-  { kind: 'palm', form: 'feather', lod: 0 },
-  { kind: 'stem', form: 'broadleaf', lod: 0 },
-  { kind: 'stem', form: 'fan', lod: 0 },
-  // LOD 1 (8..15)
-  { kind: 'lobe', form: 'broadleaf', lod: 1 },
-  { kind: 'lobe', form: 'ficus', lod: 1 },
-  { kind: 'lobe', form: 'gum', lod: 1 },
-  { kind: 'lobe', form: 'cypress', lod: 1 },
-  { kind: 'palm', form: 'fan', lod: 1 },
-  { kind: 'palm', form: 'feather', lod: 1 },
-  { kind: 'stem', form: 'broadleaf', lod: 1 },
-  { kind: 'stem', form: 'fan', lod: 1 },
-  // LOD 2 (16..19)
-  { kind: 'lobe', form: 'broadleaf', lod: 2 },
-  { kind: 'palm', form: 'fan', lod: 2 },
-  { kind: 'palm', form: 'feather', lod: 2 },
-  { kind: 'stem', form: 'broadleaf', lod: 2 },
+  // Opaque stems + recursive branches + concrete tree wells (0..4)
+  { kind: 'stem', form: 'broadleaf', lod: 0, opaque: true },
+  { kind: 'stem', form: 'fan', lod: 0, opaque: true },
+  { kind: 'stem', form: 'broadleaf', lod: 1, opaque: true },
+  { kind: 'stem', form: 'fan', lod: 1, opaque: true },
+  { kind: 'stem', form: 'broadleaf', lod: 2, opaque: true },
+  // L0 alpha-clipped botanical foliage canopies (5..11)
+  { kind: 'lobe', form: 'broadleaf', lod: 0, opaque: false },
+  { kind: 'lobe', form: 'plane', lod: 0, opaque: false },
+  { kind: 'lobe', form: 'ficus', lod: 0, opaque: false },
+  { kind: 'lobe', form: 'gum', lod: 0, opaque: false },
+  { kind: 'lobe', form: 'cypress', lod: 0, opaque: false },
+  { kind: 'palm', form: 'fan', lod: 0, opaque: false },
+  { kind: 'palm', form: 'feather', lod: 0, opaque: false },
+  // L1 alpha-clipped foliage canopies (12..17)
+  { kind: 'lobe', form: 'broadleaf', lod: 1, opaque: false },
+  { kind: 'lobe', form: 'ficus', lod: 1, opaque: false },
+  { kind: 'lobe', form: 'gum', lod: 1, opaque: false },
+  { kind: 'lobe', form: 'cypress', lod: 1, opaque: false },
+  { kind: 'palm', form: 'fan', lod: 1, opaque: false },
+  { kind: 'palm', form: 'feather', lod: 1, opaque: false },
+  // L2 distant alpha-clipped foliage canopies (18..20)
+  { kind: 'lobe', form: 'broadleaf', lod: 2, opaque: false },
+  { kind: 'palm', form: 'fan', lod: 2, opaque: false },
+  { kind: 'palm', form: 'feather', lod: 2, opaque: false },
+  // Companion alpha-clipped scattered fallen leaves for L0 concrete tree wells (21)
+  { kind: 'wellLeaves', opaque: false },
 ]
 
 let cachedTemplates: PackedTemplates | null = null
 
-/** Builds and caches the compact concatenated static vertex buffer for all 20 (template, LOD) buckets. */
+/** Builds and caches the compact concatenated static vertex buffer for all 22 template ranges. */
 export function buildStreetTreeTemplates(): PackedTemplates {
   if (cachedTemplates) return cachedTemplates
   const meshes: TreeMesh[] = BUCKET_SPECS.map((spec) =>
@@ -141,7 +192,9 @@ export function buildStreetTreeTemplates(): PackedTemplates {
       ? lobeMesh(spec.form, spec.lod)
       : spec.kind === 'palm'
         ? palmMesh(spec.form, spec.lod)
-        : stemMesh(spec.form, spec.lod),
+        : spec.kind === 'stem'
+          ? stemMesh(spec.form, spec.lod)
+          : wellLeafMesh(),
   )
   let totalWords = 0
   for (let i = 0; i < meshes.length; i++) totalWords += meshes[i].length
@@ -151,7 +204,11 @@ export function buildStreetTreeTemplates(): PackedTemplates {
   for (let i = 0; i < meshes.length; i++) {
     const m = meshes[i]
     words.set(m, offsetWords)
-    ranges.push({ firstVertex: offsetWords / VERTEX_WORDS, vertexCount: m.length / VERTEX_WORDS })
+    ranges.push({
+      firstVertex: offsetWords / VERTEX_WORDS,
+      vertexCount: m.length / VERTEX_WORDS,
+      opaque: BUCKET_SPECS[i].opaque,
+    })
     offsetWords += m.length
   }
   cachedTemplates = { words, ranges }
@@ -176,6 +233,8 @@ export interface StreetTreeViewStats {
   readonly totalBufferBytes: number
   /** The veil's texture (tree-veil.ts), beside the buffers. */
   readonly veilBytes: number
+  /** Combined mipmapped GPU byte size of both procedural PBR atlas textures (albedo + normal/roughness). */
+  readonly atlasBytes: number
 }
 
 export interface StreetTreeView {
@@ -194,10 +253,12 @@ export interface StreetTreeView {
     ctx: { readonly colorView: GPUTextureView; readonly velocityView: GPUTextureView; readonly depthView: GPUTextureView },
     world: StreetTreeWorld,
   ): boolean
+  /** Exact frustum-culled triangle count for uploaded instances in the given camera view (zero per-frame cost; diagnostic only). */
+  inViewTriangles(view: View, trees: StreetTrees, aspect: number): number
   destroy(): void
 }
 
-/** Generates deterministic WGSL after boot selects the sun map size, keeping all local helpers single-exit. */
+/** Generates deterministic WGSL after boot selects the sun map size, keeping all local helpers strictly single-exit. */
 export const streetTreeWgsl = (): string => /* wgsl */ `
 struct TreePose {
   at: vec4f,
@@ -225,6 +286,9 @@ struct TreeLooks {
 
 @group(0) @binding(0) var<uniform> u: TreeUniforms;
 @group(0) @binding(1) var<uniform> treeLooks: TreeLooks;
+@group(0) @binding(2) var treeAlbedoTex: texture_2d<f32>;
+@group(0) @binding(3) var treeNormRoughTex: texture_2d<f32>;
+@group(0) @binding(4) var treeAtlasSampler: sampler;
 
 ${GLOBALS}
 ${SHADE_EXTRA_WGSL}
@@ -251,10 +315,11 @@ ${LEAF_NIGHT}
 struct TreeIn {
   @location(0) posAo: vec4f,
   @location(1) normClump: vec4f,
-  @location(2) posYaw: vec4f,
-  @location(3) extents: vec3f,
-  @location(4) clumpMask: u32,
-  @location(5) info: vec4u,
+  @location(2) uvMeta: vec4f,
+  @location(3) posYaw: vec4f,
+  @location(4) extents: vec3f,
+  @location(5) clumpMask: u32,
+  @location(6) info: vec4u,
 }
 
 struct TreeOut {
@@ -265,9 +330,9 @@ struct TreeOut {
   @location(3) curClip: vec4f,
   @location(4) prevClip: vec4f,
   @location(5) lamp: vec3f,
-  @location(6) localAo: f32,
-  @location(7) localY: f32,
-  @location(8) @interpolate(flat) partKind: u32,
+  @location(6) uvAoY: vec4f,
+  @location(7) cardRand: vec2f,
+  @location(8) @interpolate(flat) metaIds: vec4u,
 }
 
 struct TreeVelOut {
@@ -277,6 +342,7 @@ struct TreeVelOut {
 
 const TREE_NEAR: f32 = 1.0;
 const TREE_TWO_PI: f32 = 6.28318530718;
+const TREE_GUTTER: f32 = ${TREE_ATLAS_GUTTER_FRAC.toFixed(6)};
 
 fn treeTurned(q: vec4f, v: vec3f) -> vec3f {
   let t = 2.0 * cross(q.xyz, v);
@@ -288,6 +354,10 @@ fn treeHash(seed: u32) -> f32 {
   h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
   h = (h ^ (h >> 12u)) * 0x297a2d39u;
   return f32((h ^ (h >> 15u)) >> 8u) * (1.0 / 16777216.0);
+}
+
+fn treeSrgbToLinear(c: vec3f) -> vec3f {
+  return pow(max(c, vec3f(0.0)), vec3f(2.2));
 }
 
 fn treeBayer4x4(px: vec2f) -> f32 {
@@ -309,7 +379,16 @@ fn treeDecodeBaseColor(kinds: u32, isStem: bool) -> vec3f {
   return select(fallback, treeLooks.palette[ci].rgb, ci != 0u);
 }
 
-fn treeWindSway(seed: u32, clumpId: u32, part: u32, localPos: vec3f, ext: vec3f, t: f32) -> vec3f {
+fn treeCotangentFrame(n: vec3f, dPosDx: vec3f, dPosDy: vec3f, dUvDx: vec2f, dUvDy: vec2f) -> mat3x3f {
+  let dp2perp = cross(dPosDy, n);
+  let dp1perp = cross(n, dPosDx);
+  let t = dp2perp * dUvDx.x + dp1perp * dUvDy.x;
+  let b = dp2perp * dUvDx.y + dp1perp * dUvDy.y;
+  let invMax = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-8));
+  return mat3x3f(t * invMax, b * invMax, n);
+}
+
+fn treeWindSway(seed: u32, clumpId: u32, part: u32, subKind: u32, localPos: vec3f, uv: vec2f, ext: vec3f, t: f32) -> vec3f {
   let rawDir = shadeExtra.windInfo.xy;
   let dirLen2 = dot(rawDir, rawDir);
   let windDir = select(vec2f(0.84, 0.54), rawDir * inverseSqrt(max(dirLen2, 1e-6)), dirLen2 > 1e-4);
@@ -317,70 +396,160 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, localPos: vec3f, ext: vec3f,
   let fieldSpd = shadeExtra.windInfo.z * 0.14 + shadeExtra.windState.z * 0.45 + shadeExtra.windInfo.w * 0.25;
   let speed = clamp(0.18 + fieldSpd, 0.0, 2.2);
   let seedPhase = treeHash(seed) * TREE_TWO_PI;
-  let clumpPhase = treeHash(seed ^ (clumpId * 0x45d9f3bu)) * TREE_TWO_PI;
   let freq = 1.15 + 0.45 * min(speed, 1.4);
-  let gust = sin(t * freq + seedPhase) * 0.65 + sin(t * (freq * 1.93) + clumpPhase) * 0.35;
-  let flutter = sin(t * (freq * 2.71) + clumpPhase * 1.7 + localPos.y * 2.1);
+  // Broadleaf leaf-card crowns (part == 2u) and stems (part == 1u) drive macro sway from continuous
+  // localPos + instance seed (never clumpId) so connected stems/boughs stay seamless; disconnected palm fronds
+  // (part == 3u) keep per-frond clumpId phase around the anchored crown bud.
+  let posWave = seedPhase + dot(localPos, vec3f(2.1, 1.7, 2.5));
+  let frondPhase = treeHash(seed ^ (clumpId * 0x45d9f3bu)) * TREE_TWO_PI;
+  let phase = select(posWave, frondPhase, part == 3u);
+  let gust = sin(t * freq + seedPhase) * 0.65 + sin(t * (freq * 1.93) + phase) * 0.35;
+  let flutter = sin(t * (freq * 2.85) + phase * 1.7 + localPos.y * 2.4 + uv.x * 1.9);
+  let tipWeight = smoothstep(0.12, 1.0, uv.y);
 
   var weight = 0.0;
   var flutterAmt = 0.0;
-  if (part == 1u) {
-    // Stems stay strictly anchored at y=0; palm shafts flex very subtly near their top.
-    let h = clamp(localPos.y, 0.0, 1.0);
-    let palmFlex = select(0.025, 0.16, ext.z > 0.05);
+  if (subKind >= ${TREE_SUB_KIND.wellSoil}u) {
+    // Concrete tree wells, recessed soil, and fallen well leaves stay 100% static.
+    weight = 0.0;
+    flutterAmt = 0.0;
+  } else if (part == 1u) {
+    // Trunks and recursive boughs stay strictly anchored at y <= 0 and flex smoothly upward.
+    let h = clamp(localPos.y, 0.0, 1.15);
+    let palmFlex = select(0.028, 0.16, ext.z > 0.05);
     weight = h * h * palmFlex * clamp(ext.y * 0.012, 0.3, 1.5);
   } else if (part == 3u) {
-    // Palm fronds stay anchored at the bud (0,0,0) and flex smoothly toward outer frond tips.
+    // Palm fronds stay anchored at the bud (0,0,0) and flex smoothly toward outer leaflet tips.
     let tip = clamp(length(localPos.xz), 0.0, 1.35);
     weight = tip * tip * clamp(ext.x * 0.022, 0.35, 1.35);
-    flutterAmt = tip * 0.24;
+    flutterAmt = tip * (0.14 + 0.16 * tipWeight);
   } else {
-    // Broadleaf crown lobes sway gently weighted by height and outer tuft radius.
+    // Broadleaf leaf cards sway smoothly with the crown wave plus delicate outer leaf-tip breeze flutter.
     let h = clamp(localPos.y * 0.5 + 0.5, 0.0, 1.0);
     let outer = 0.35 + 0.65 * clamp(length(localPos.xz), 0.0, 1.0);
     weight = (0.28 + 0.72 * h) * outer * clamp(max(ext.x, ext.y) * 0.014, 0.3, 1.2);
-    flutterAmt = outer * 0.14;
+    flutterAmt = outer * (0.06 + 0.16 * tipWeight);
   }
 
-  let amp = weight * speed;
-  let dxz = windDir * (gust * amp) + crossDir * (flutter * flutterAmt * speed);
-  let dy = select(0.0, -abs(gust) * amp * 0.22 + flutter * flutterAmt * speed * 0.28, part == 3u);
+  let rainDamp = mix(1.0, 0.85, clamp(g.weather.x, 0.0, 1.0));
+  let amp = weight * speed * rainDamp;
+  let flutterScale = flutterAmt * speed * rainDamp;
+  let dxz = windDir * (gust * amp) + crossDir * (flutter * flutterScale);
+  let dy = select(0.0, -abs(gust) * amp * 0.22 + flutter * flutterScale * 0.28, part == 3u);
   return vec3f(dxz.x, dy, dxz.y);
 }
 
 @vertex fn vs(in: TreeIn) -> TreeOut {
   var out: TreeOut;
   let part = in.info.y & 255u;
+  let form = (in.info.y >> 8u) & 255u;
+  let subKind = u32(in.uvMeta.z + 0.5);
+  let aux = in.uvMeta.w;
   let isStem = part == 1u;
+  let isWell = subKind >= ${TREE_SUB_KIND.wellSoil}u;
+  let posed = (in.info.y & ${POSED}u) != 0u;
+  let planted = (in.info.y & ${FLAG_PLANTED}u) != 0u;
+  let rBase = max(in.extents.x, 0.05);
+  let height = max(in.extents.y, 0.1);
+  // Decode stem sidewalk slope & concrete probe packed in in.clumpMask (bit 31 == 0 when packed; 0xffffffff = legacy).
+  let wellPacked = isStem && ((in.clumpMask & 0x80000000u) == 0u);
+  let rawSx = (i32(in.clumpMask << 22u)) >> 22;
+  let rawSz = (i32(in.clumpMask << 12u)) >> 22;
+  let rawLy = (i32(in.clumpMask << 3u)) >> 23;
+  let wellSlope = select(vec2f(0.0), vec2f(f32(rawSx), f32(rawSz)) * (1.0 / 1024.0), wellPacked);
+  let wellLift = select(0.0, f32(rawLy) * (1.0 / 32.0), wellPacked);
+  let probedValid = wellPacked && ((in.clumpMask & (1u << 30u)) != 0u);
+  let probedConcrete = wellPacked && ((in.clumpMask & (1u << 29u)) != 0u);
+  // Every FLAG_PLANTED tree and every sidewalk/plaza-concrete street tree gets a slope-aligned recessed concrete
+  // tree well (never disabled by height/radius caps), while unplanted grass/earth park & hillside trees keep natural roots.
+  let urbanSpecies = form == 1u || form == 2u || form == 5u || form == 6u;
+  let onSidewalk = select(planted || urbanSpecies, planted || probedConcrete, probedValid);
+  let hasWell = !posed && onSidewalk;
+  let isBranch = isStem && !isWell && aux > 0.5;
   let clumpId = u32(in.normClump.w + 0.5) & 31u;
-  let alive = isStem || ((in.clumpMask & (1u << clumpId)) != 0u);
+  let alive = (isStem || ((in.clumpMask & (1u << clumpId)) != 0u)) && (!isWell || hasWell) && (!isBranch || height >= 14.0);
 
   if (alive) {
-    let localPos = in.posAo.xyz;
+    var localPos = in.posAo.xyz;
     let localN = in.normClump.xyz;
     let angle = in.posYaw.w * TREE_TWO_PI;
     let cosA = cos(angle);
     let sinA = sin(angle);
+    let treeRand = treeHash(in.info.z);
+    let treeVal = treeHash(in.info.z ^ 0x51f15e5u);
 
     var rotPos = vec3f(0.0);
     var rotN = vec3f(0.0, 1.0, 0.0);
-    if (isStem) {
-      let rBase = max(in.extents.x, 0.05);
-      let height = max(in.extents.y, 0.1);
+    if (isWell) {
+      // Slope-aligned urban tree well: shear Y along the local sidewalk grade so all 4 curb edges sit 100% flush.
+      let effWellR = max(rBase, select(clamp(height * 0.020, 1.35, 2.55), clamp(height * 0.021, 1.40, 2.75), form < 5u));
+      let wellHalf = clamp(max(effWellR * 2.5, effWellR + 3.0), 6.2, 8.2);
+      let sx = localPos.x * wellHalf;
+      let sz = localPos.z * wellHalf;
+      let wx = sx * cosA - sz * sinA;
+      let wz = sx * sinA + sz * cosA;
+      let slopeLift = wx * wellSlope.x + wz * wellSlope.y + wellLift;
+      rotPos = vec3f(wx, localPos.y + slopeLift, wz);
+      let rnx = localN.x * cosA - localN.z * sinA;
+      let rnz = localN.x * sinA + localN.z * cosA;
+      let tiltedN = vec3f(rnx - localN.y * wellSlope.x, localN.y, rnz - localN.y * wellSlope.y);
+      rotN = normalize(tiltedN);
+    } else if (isStem) {
+      // Species-distinct trunk girth & lower visible recursive scaffold branching across all 7 real SF species:
+      //   0 broadleaf: balanced urban | 1 plane: wide architectural | 2 ficus: gnarled spreading
+      //   3 gum: tall open-then-weeping | 4 cypress: windswept horizontal | 5 fan: slender | 6 feather: stout
+      let palmGirth = select(select(1.0, 1.24, form == 6u), 0.88, form == 5u);
+      var branchSpread = 1.0;
+      var branchRise = 1.0;
+      var branchDroop = 0.0;
+      var windDrift = 0.0;
+      if (isBranch) {
+        let radialDist = length(localPos.xz);
+        let outBlend = smoothstep(0.55, 2.35, radialDist);
+        if (form == 1u) {
+          branchSpread = 1.28;
+          branchRise = 0.92;
+        } else if (form == 2u) {
+          branchSpread = 1.14;
+          branchRise = 0.80;
+          let gnarl = sin(localPos.y * 10.0 + treeRand * TREE_TWO_PI) * 0.26 * outBlend;
+          localPos.x += gnarl;
+          localPos.z -= gnarl * 0.7;
+        } else if (form == 3u) {
+          branchSpread = 1.08;
+          branchRise = 1.16;
+          // Continuous radial droop along outer eucalyptus boughs and twigs (zero crack at branch forks).
+          branchDroop = -0.018 * max(radialDist - 2.6, 0.0);
+        } else if (form == 4u) {
+          branchSpread = 1.32;
+          branchRise = 0.66;
+          windDrift = 0.95 * outBlend * clamp(localPos.y - 0.42, 0.0, 0.65);
+        }
+        let yDelta = localPos.y - 0.44;
+        localPos = vec3f(
+          localPos.x * branchSpread + windDrift,
+          0.44 + yDelta * branchRise + branchDroop,
+          localPos.z * branchSpread,
+        );
+      }
+      // Realistic urban street-tree girth floor: prevents Embarcadero toothpicks without bloating tall Clay St trunks (<=0.275 m radius).
+      let minTrunkR = select(clamp(height * 0.020, 1.35, 2.55), clamp(height * 0.021, 1.40, 2.75), form < 5u);
+      let effR = max(rBase, minTrunkR) * palmGirth;
       let lean = in.extents.z;
-      let sx = localPos.x * rBase;
+      let sx = localPos.x * effR;
       let sy = localPos.y * height;
-      let sz = localPos.z * rBase;
+      let sz = localPos.z * effR;
       let uY = clamp(localPos.y, 0.0, 1.0);
       let leanOff = lean * uY * uY;
       rotPos = vec3f(sx * cosA - sz * sinA + cosA * leanOff, sy, sx * sinA + sz * cosA + sinA * leanOff);
-      let invN = vec3f(localN.x / rBase, localN.y / height, localN.z / rBase);
+      let invN = vec3f(localN.x / effR, localN.y / height, localN.z / effR);
       let rnX = invN.x * cosA - invN.z * sinA;
       let rnZ = invN.x * sinA + invN.z * cosA;
       let slope = (2.0 * lean * uY) / height;
       rotN = normalize(vec3f(rnX, invN.y - slope * (rnX * cosA + rnZ * sinA), rnZ));
     } else {
-      let ext = max(in.extents, vec3f(0.05));
+      let palmMinY = max(14.5, max(in.extents.x, in.extents.z) * 0.66);
+      let ext = select(max(in.extents, vec3f(0.05)), max(in.extents, vec3f(18.5, palmMinY, 18.5)), part == 3u);
       let sp = localPos * ext;
       rotPos = vec3f(sp.x * cosA - sp.z * sinA, sp.y, sp.x * sinA + sp.z * cosA);
       let invN = localN / ext;
@@ -390,11 +559,9 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, localPos: vec3f, ext: vec3f,
     let hasField = shadeExtra.windInfo.z > 0.001;
     let curTime = select(u.timeSec, shadeExtra.windState.x, hasField);
     let prevTime = select(u.prevTimeSec, shadeExtra.windState.y, hasField);
-    let swayCur = treeWindSway(in.info.z, clumpId, part, localPos, in.extents, curTime);
-    let swayPrev = treeWindSway(in.info.z, clumpId, part, localPos, in.extents, prevTime);
+    let swayCur = treeWindSway(in.info.z, clumpId, part, subKind, localPos, in.uvMeta.xy, in.extents, curTime);
+    let swayPrev = treeWindSway(in.info.z, clumpId, part, subKind, localPos, in.uvMeta.xy, in.extents, prevTime);
 
-    // A tree that lies is placed from its body's middle and goes with it; on the ground the wind has less of it.
-    let posed = (in.info.y & ${POSED}u) != 0u;
     let pose = u.poses[min(in.info.x, ${MAX_DOWN - 1}u)];
     let placed = in.posYaw.xyz + rotPos;
     let windTakes = select(1.0, 0.25, posed);
@@ -417,16 +584,55 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, localPos: vec3f, ext: vec3f,
     out.receiver = pCur * u.fineScale;
     out.normal = rotN;
 
-    let baseCol = treeDecodeBaseColor(in.info.w, isStem);
+    let baseCol = treeDecodeBaseColor(in.info.w, isStem && !isWell);
     let clumpRand = treeHash(in.info.z ^ (clumpId * 0x9e3779b9u));
-    let treeRand = treeHash(in.info.z);
-    if (isStem) {
-      let rootShade = mix(0.76, 1.0, smoothstep(0.0, 0.25, localPos.y));
+    if (subKind == ${TREE_SUB_KIND.wellLeaf}u) {
+      // Warm autumn ochre / dry olive scattered fallen leaves on the tree-well soil bed.
+      let leafBase = treeDecodeBaseColor(in.info.w, false);
+      let dryOchre = vec3f(0.28, 0.17, 0.055);
+      let dryOlive = mix(leafBase * 0.72, vec3f(0.16, 0.19, 0.065), 0.55);
+      out.albedo = mix(dryOchre, dryOlive, aux);
+    } else if (isWell) {
+      out.albedo = vec3f(1.0);
+    } else if (isStem) {
+      let rootShade = mix(0.68, 1.0, smoothstep(-0.04, 0.24, localPos.y));
       out.albedo = baseCol * ((0.90 + 0.18 * treeRand) * rootShade);
     } else {
+      // Naturalistic SF urban botanical greens (deep forest / olive / sage — never harsh neon lime)
+      // with rich neighbour-to-neighbour tree hue & luminance variety across the same street.
       let crownH = clamp(localPos.y * 0.5 + 0.5, 0.0, 1.0);
-      let chloroShift = mix(vec3f(0.92, 0.96, 0.90), vec3f(1.08, 1.04, 0.92), crownH);
-      out.albedo = baseCol * chloroShift * (0.93 + 0.14 * clumpRand);
+      let outerTuft = smoothstep(0.42, 0.94, length(localPos)) * crownH;
+      let sfNatural = vec3f(0.84, 0.90, 0.78);
+      let warmOlive = vec3f(1.06, 0.96, 0.80);
+      let deepForest = vec3f(0.82, 0.94, 0.84);
+      let coolSage = vec3f(0.84, 0.95, 0.98);
+      let treeHue = select(
+        mix(warmOlive, deepForest, treeRand * 2.0),
+        mix(deepForest, coolSage, (treeRand - 0.5) * 2.0),
+        treeRand > 0.5,
+      );
+      let treeValue = 0.84 + 0.30 * treeVal;
+      var speciesTint = vec3f(1.0);
+      if (form == 1u) {
+        speciesTint = vec3f(1.02, 1.01, 0.88); // London plane: warm naturalistic sycamore olive-green
+      } else if (form == 2u) {
+        speciesTint = vec3f(0.80, 0.93, 0.80); // Ficus: lush deep glossy emerald
+      } else if (form == 3u) {
+        speciesTint = vec3f(0.84, 0.97, 1.08); // Eucalyptus: silvery coastal blue-green sage
+      } else if (form == 4u) {
+        speciesTint = vec3f(0.72, 0.87, 0.85); // Monterey cypress: dark coastal blue-green
+      } else if (form == 5u) {
+        speciesTint = vec3f(1.04, 1.00, 0.84); // Fan palm: sun-warm olive fronds
+      } else if (form == 6u) {
+        speciesTint = vec3f(0.90, 1.02, 0.84); // Feather date palm: rich botanical emerald
+      }
+      let chloroShift = mix(vec3f(0.88, 0.94, 0.89), vec3f(1.08, 1.04, 0.86), crownH);
+      let oliveSun = mix(vec3f(1.0), vec3f(1.07, 1.03, 0.84), outerTuft * (0.4 + 0.6 * clumpRand));
+      let tuftLum = 0.88 + 0.24 * mix(clumpRand, aux, 0.55);
+      let rawLeafAlbedo = baseCol * sfNatural * treeHue * treeValue * speciesTint * chloroShift * oliveSun * tuftLum;
+      // Gently desaturate (~12% broadleaf, ~7% palm) toward authentic dusty SF olive/forest/sage greens.
+      let leafLuma = dot(rawLeafAlbedo, vec3f(0.2126, 0.7152, 0.0722));
+      out.albedo = mix(rawLeafAlbedo, vec3f(leafLuma), select(0.12, 0.07, part == 3u));
     }
 
     var lampIrr = vec3f(0.0);
@@ -434,15 +640,57 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, localPos: vec3f, ext: vec3f,
       lampIrr = localIrradiance(g.eye + out.receiver, rotN, 0.95);
     }
     out.lamp = lampIrr;
-    out.localAo = in.posAo.w;
-    out.localY = localPos.y;
-    out.partKind = part;
+    out.uvAoY = vec4f(in.uvMeta.x, in.uvMeta.y, in.posAo.w, localPos.y);
+    out.cardRand = vec2f(treeRand, aux);
+    out.metaIds = vec4u(part, subKind, form, in.info.z & 0xffffu);
   }
 
   return out;
 }
 
-fn evalTreeColor(in: TreeOut) -> vec4f {
+fn evalTreeColor(in: TreeOut, frontFacing: bool, alphaClip: bool) -> vec4f {
+  // Compute screen-space derivatives in uniform control flow BEFORE any conditional branch or discard.
+  let dPosDx = dpdx(in.receiver);
+  let dPosDy = dpdy(in.receiver);
+  let dUvDx = dpdx(in.uvAoY.xy);
+  let dUvDy = dpdy(in.uvAoY.xy);
+
+  let part = in.metaIds.x;
+  let subKind = in.metaIds.y;
+  let form = in.metaIds.z;
+  let isStem = part == 1u;
+  let isPalm = part == 3u;
+  let isBark = subKind == ${TREE_SUB_KIND.bark}u;
+  let isSoil = subKind == ${TREE_SUB_KIND.wellSoil}u;
+  let isConcrete = subKind == ${TREE_SUB_KIND.wellConcrete}u;
+  let isWellLeaf = subKind == ${TREE_SUB_KIND.wellLeaf}u;
+  let isFoliage = subKind <= ${TREE_SUB_KIND.leafPalm}u || isWellLeaf;
+  let isTiled = isBark || isSoil || isConcrete;
+
+  // Map subKind (0..8) into the 4x2 atlas with exact 1/16 gutter protection and capped mip gradients so tiles never bleed.
+  let tileIdx = select(subKind, 0u, isWellLeaf);
+  let tileCol = f32(tileIdx & 3u);
+  let tileRow = f32(tileIdx >> 2u);
+  let cellW = 0.25;
+  let cellH = 0.5;
+  let gx = cellW * TREE_GUTTER;
+  let gy = cellH * TREE_GUTTER;
+  let innerSpan = vec2f(cellW - 2.0 * gx, cellH - 2.0 * gy);
+  let tileOrigin = vec2f(tileCol * cellW + gx, tileRow * cellH + gy);
+  let localUv = select(clamp(in.uvAoY.xy, vec2f(0.0), vec2f(1.0)), fract(in.uvAoY.xy), isTiled);
+  let atlasUv = tileOrigin + localUv * innerSpan;
+
+  let rawGx = dUvDx * innerSpan;
+  let rawGy = dUvDy * innerSpan;
+  let maxG = select(0.03125, 0.015625, isTiled);
+  let gLen = max(length(rawGx), length(rawGy));
+  let gScale = select(1.0, maxG / gLen, gLen > maxG);
+  let texAlb = textureSampleGrad(treeAlbedoTex, treeAtlasSampler, atlasUv, rawGx * gScale, rawGy * gScale);
+  let texNr = textureSampleGrad(treeNormRoughTex, treeAtlasSampler, atlasUv, rawGx * gScale, rawGy * gScale);
+
+  // Alpha-clipped botanical foliage cards & fallen well leaves (coverage-preserving mips keep distant crowns full).
+  if (alphaClip && texAlb.a < ${TREE_ALPHA_CUTOFF.toFixed(2)}) { discard; }
+
   let ndc = in.curClip.xy / max(in.curClip.w, 1e-4);
   let ray = u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y);
   let rd = normalize(ray);
@@ -454,40 +702,186 @@ fn evalTreeColor(in: TreeOut) -> vec4f {
     if (fadeFrac <= 0.001 || treeBayer4x4(in.pos.xy) > fadeFrac) { discard; }
   }
 
-  let isStem = in.partKind == 1u;
-  let n = normalize(in.normal);
-  let receiver = g.eye + in.receiver;
+  let texLin = treeSrgbToLinear(texAlb.rgb);
+  let nBase = normalize(in.normal);
+  let tbn = treeCotangentFrame(nBase, dPosDx, dPosDy, dUvDx, dUvDy);
+  let tnXY = texNr.rg * 2.0 - 1.0;
 
+  let rain = clamp(g.weather.x, 0.0, 1.0);
+  let wet = smoothstep(0.02, 0.85, rain);
+
+  var n = nBase;
+  var albedo = in.albedo;
+  var rough = 0.62;
+  var ao = clamp(in.uvAoY.z, 0.25, 1.0);
+  var specAo = ao;
+  var translucency = 0.0;
+
+  if (isBark) {
+    // Species-authentic SF bark albedo, mottling/peeling/rings/diamonds, and normal-map relief.
+    var barkMod = vec3f(1.0, 0.97, 0.93);
+    var normStr = 1.0;
+    var dryR = clamp(texNr.b, 0.78, 0.95);
+    let seedShift = f32(in.metaIds.w) * 0.013;
+    if (form == 1u) {
+      // London plane: pale mottled olive-tan / cream exfoliating sycamore bark patches
+      let patchWave = sin(in.uvAoY.x * 7.5 + seedShift) * cos(in.uvAoY.y * 4.2 - seedShift * 1.7)
+        + 0.5 * sin(in.uvAoY.x * 13.0 - in.uvAoY.y * 6.5 + seedShift);
+      let mottle = smoothstep(-0.25, 0.55, patchWave);
+      barkMod = mix(vec3f(0.84, 0.88, 0.72), vec3f(1.56, 1.48, 1.26), mottle);
+      dryR = mix(0.86, 0.74, mottle);
+      normStr = mix(0.85, 0.52, mottle);
+    } else if (form == 2u) {
+      // Ficus: smooth warm grey bark
+      barkMod = vec3f(1.18, 1.15, 1.10);
+      dryR = 0.78;
+      normStr = 0.55;
+    } else if (form == 3u) {
+      // Eucalyptus: pale silvery-cream & warm cinnamon peeling bark ribbons
+      let strip = smoothstep(-0.15, 0.55, sin(in.uvAoY.x * 14.0 + sin(in.uvAoY.y * 2.6 + seedShift) * 1.8));
+      barkMod = mix(vec3f(1.18, 0.92, 0.70), vec3f(1.68, 1.62, 1.48), strip);
+      dryR = mix(0.82, 0.72, strip);
+      normStr = 0.65;
+    } else if (form == 4u) {
+      // Monterey cypress: dark weathered coastal deeply fissured bark
+      barkMod = vec3f(0.66, 0.63, 0.60);
+      dryR = 0.93;
+      normStr = 1.22;
+    } else if (form == 5u) {
+      // Fan palm: slender horizontal growth-ringed warm grey-tan trunk
+      let ring = 0.84 + 0.18 * sin(in.uvAoY.y * 26.0 + seedShift);
+      barkMod = vec3f(1.12, 1.05, 0.94) * ring;
+      dryR = 0.88;
+      normStr = 0.90;
+    } else if (form == 6u) {
+      // Feather Canary Island date palm: stouter diamond leaf-scar boot lattice
+      let d1 = abs(fract(in.uvAoY.x * 4.5 + in.uvAoY.y * 2.8) - 0.5);
+      let d2 = abs(fract(in.uvAoY.x * 4.5 - in.uvAoY.y * 2.8) - 0.5);
+      let diam = smoothstep(0.16, 0.62, d1 + d2);
+      barkMod = vec3f(0.96, 0.88, 0.76) * mix(0.68, 1.18, diam);
+      dryR = 0.90;
+      normStr = 1.18;
+    }
+    let bTn = normalize(vec3f(tnXY * normStr, sqrt(max(1.0 - dot(tnXY, tnXY), 0.08))));
+    n = normalize(tbn * bTn);
+    albedo = in.albedo * (texLin * 1.32) * barkMod * mix(1.0, 0.62, wet);
+    rough = mix(dryR, 0.46, wet);
+    ao = clamp(in.uvAoY.z * mix(0.48, 1.0, texNr.a), 0.20, 1.0);
+    specAo = ao;
+  } else if (isConcrete) {
+    // Light weathered SF sidewalk concrete tree-well curb matching urban pavement PBR (~0.58-0.65 sRGB dry).
+    let cTn = normalize(vec3f(tnXY * 0.68, sqrt(max(1.0 - dot(tnXY, tnXY), 0.12))));
+    n = normalize(tbn * cTn);
+    albedo = texLin * 1.06 * mix(1.0, 0.68, wet);
+    rough = mix(clamp(texNr.b, 0.76, 0.86), 0.42, wet);
+    ao = clamp(in.uvAoY.z * mix(0.78, 1.0, texNr.a), 0.42, 1.0);
+    specAo = mix(ao, 1.0, wet * 0.18);
+  } else if (isSoil) {
+    // Rich dark organic tree-well soil + scattered fallen leaf flecks with grounded root-contact AO (never black plate).
+    let sTn = normalize(vec3f(tnXY * 0.82, sqrt(max(1.0 - dot(tnXY, tnXY), 0.12))));
+    n = normalize(tbn * sTn);
+    albedo = texLin * 1.12 * mix(1.0, 0.55, wet);
+    rough = mix(clamp(texNr.b, 0.86, 0.95), 0.48, wet);
+    ao = clamp(in.uvAoY.z * mix(0.58, 1.0, texNr.a), 0.28, 1.0);
+    specAo = mix(ao, 1.0, wet * 0.12);
+  } else if (isWellLeaf) {
+    // Scattered alpha-clipped fallen leaves resting on the recessed soil pan.
+    let flipSign = select(-1.0, 1.0, frontFacing);
+    let lTn = normalize(vec3f(tnXY * (0.20 * flipSign), 1.0));
+    n = normalize(tbn * lTn);
+    albedo = in.albedo * (texLin * 1.25) * mix(1.0, 0.76, wet);
+    rough = mix(0.68, 0.44, wet);
+    ao = clamp(in.uvAoY.z * 0.88, 0.38, 0.94);
+    specAo = ao * 0.80;
+  } else {
+    // Botanical double-sided fine-leaf cards & palm fronds (zero painted brown twigs):
+    // Keep volumetric spherical crown normal dominant so wet & dry foliage NEVER blows out flat card planes!
+    let flipSign = select(-1.0, 1.0, frontFacing);
+    let leafTn = normalize(vec3f(tnXY * (0.14 * flipSign), 1.0));
+    let nDetail = normalize(tbn * leafTn);
+    n = normalize(mix(nBase, nDetail, 0.55));
+    albedo = in.albedo * (texLin * 1.14) * mix(1.0, 0.84, wet);
+    var dryLeafR = select(0.62, 0.54, isPalm);
+    var wetLeafR = select(0.46, 0.44, isPalm);
+    if (form == 2u) {
+      dryLeafR = 0.50;
+      wetLeafR = 0.42;
+    } else if (form == 3u) {
+      dryLeafR = 0.64;
+      wetLeafR = 0.48;
+    } else if (form == 4u) {
+      dryLeafR = 0.76;
+      wetLeafR = 0.54;
+    }
+    let texRoughBias = clamp(texNr.b, 0.42, 0.90) - 0.60;
+    rough = mix(clamp(dryLeafR + texRoughBias * 0.30, 0.46, 0.88), wetLeafR, wet);
+    let crownGrad = mix(0.78, 1.0, smoothstep(-0.85, 0.85, in.uvAoY.w));
+    ao = clamp(in.uvAoY.z * crownGrad, 0.44, 1.0);
+    // Keep rain-wet underside foliage strictly shaded (never lift dark underside specAo into chalky slate-grey).
+    specAo = ao * mix(0.88, 0.70, wet);
+    translucency = texNr.a * select(1.0, 0.58, form == 4u);
+  }
+
+  let receiver = g.eye + in.receiver;
   var sunVis = 1.0;
-  let ndl = max(dot(n, g.sun), 0.0);
+  let rawNdl = dot(n, g.sun);
+  let ndl = max(rawNdl, 0.0);
   if ((g.flags & ${SHADOWS}u) != 0u && g.sunMaps != 0u) {
     let s = sunlit(receiver, n, 0u);
     if (s >= 0.0) { sunVis = s; }
   }
-  let direct = ndl * sunVis;
+  // Soft wrap-diffuse on botanical foliage keeps shadowed undersides rich deep green instead of crushing black.
+  let wrapNdl = clamp((rawNdl + 0.26) / 1.26, 0.0, 1.0);
+  let direct = select(ndl, mix(ndl, wrapNdl, 0.50), isFoliage && !isWellLeaf) * sunVis;
 
   skyShIrr = surfaceSkySH(n);
-  let rough = select(0.94, 0.86, isStem);
-  let crownGrad = select(mix(0.62, 1.0, smoothstep(-0.85, 0.85, in.localY)), 1.0, isStem);
-  let ao = select(clamp(in.localAo * crownGrad, 0.48, 1.0), clamp(in.localAo, 0.55, 1.0), isStem);
-  var col = shadePbrAo(in.albedo, n, rd, g.sun, direct, ao, vec3f(ao), ao, rough, 0.0, 0.0);
+  // Shade wet foliage with smooth spherical crown normal so GGX highlights wrap organically across the crown (zero white card blobs).
+  let nShade = select(n, normalize(mix(nBase, n, 0.35)), isFoliage && !isWellLeaf && wet > 0.05);
+  var col = shadePbrAo(albedo, nShade, rd, g.sun, direct, ao, vec3f(ao), specAo, rough, 0.0, 0.0);
 
-  if (!isStem && g.day > 0.02) {
-    let vds = clamp(dot(rd, g.sun), 0.0, 1.0);
-    let viewBack = vds * vds * vds;
-    let backEdge = 0.25 + 0.75 * smoothstep(0.35, 0.95, in.localAo);
-    let backLobe = viewBack * 0.85 + 0.16 * max(-dot(n, g.sun), 0.0);
-    let sssTint = mix(vec3f(1.32, 1.56, 0.42), vec3f(1.18, 1.34, 0.66), shadeExtra.skyReflect.z);
-    col += g.lightSun.rgb * (in.albedo * sssTint) * backLobe * backEdge * sunVis * g.day * 0.34;
+  // Subtle multi-scatter canopy fill lifts shaded undersides into rich deep botanical green rather than black.
+  if (isFoliage && !isWellLeaf) {
+    let scatterWrap = clamp((dot(nBase, g.sun) + 0.45) / 1.45, 0.0, 1.0);
+    col += albedo * (g.lightFill.rgb * 0.14 + g.lightSun.rgb * (0.08 * scatterWrap * sunVis) * g.day) * ao;
   }
 
-  let lampScale = select(${LEAF_LAMP.toFixed(2)}, 0.85, isStem);
-  col += in.albedo * in.lamp * lampScale;
+  // Restrained satin rain sheen on upward-facing outer leaf clusters (capped <= 0.04, strictly spherical crown normal).
+  if (isFoliage && !isWellLeaf && wet > 0.001) {
+    let nCrown = normalize(mix(nBase, n, 0.30));
+    let ndv = max(dot(nCrown, -rd), 0.05);
+    let omNdv = 1.0 - ndv;
+    let omNdv2 = omNdv * omNdv;
+    let fres = min(0.04 + 0.96 * (omNdv2 * omNdv2 * omNdv), 0.35);
+    let refl = reflect(rd, nCrown);
+    let skyExposure = smoothstep(0.08, 0.75, nCrown.y) * smoothstep(0.45, 0.95, in.uvAoY.z);
+    let skyUp = smoothstep(0.0, 0.85, refl.y);
+    let wetSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
+    let rawSkyGlint = mix(g.lightFill.rgb, wetSky, 0.40) * skyUp * skyExposure * (0.015 + 0.055 * fres) * select(1.0, 1.10, isPalm);
+    let skyGlint = min(rawSkyGlint, vec3f(0.04));
+    let lampGlint = min(in.lamp * (0.02 + 0.05 * fres) * skyExposure, vec3f(0.05));
+    col += (skyGlint + lampGlint) * wet * specAo;
+  }
+
+  // Warm golden-green backlit subsurface translucency & sunlit outer-leaf rim glow.
+  if (isFoliage && !isWellLeaf && g.day > 0.02) {
+    let vds = clamp(dot(rd, g.sun), 0.0, 1.0);
+    let backTrans = (vds * vds * sqrt(vds)) * 0.78 + max(dot(-nBase, g.sun), 0.0) * 0.42;
+    let rimEdge = pow(1.0 - max(dot(nBase, -rd), 0.0), 1.6) * 0.32 * clamp(dot(nBase, g.sun) + 0.5, 0.0, 1.0);
+    let backEdge = 0.42 + 0.58 * smoothstep(0.44, 0.94, in.uvAoY.z);
+    let sssTint = mix(vec3f(1.52, 1.58, 0.44), vec3f(1.32, 1.42, 0.58), shadeExtra.skyReflect.z);
+    let sunTop = smoothstep(-0.30, 0.80, in.uvAoY.w) * (0.42 + 0.58 * smoothstep(0.44, 0.94, in.uvAoY.z));
+    let warmBounce = direct * sunTop * (1.0 - 0.55 * wet) * 0.42 * translucency;
+    let warmTint = vec3f(1.36, 1.42, 0.48);
+    col += g.lightSun.rgb * albedo * (sssTint * (backTrans + rimEdge) * backEdge * sunVis * translucency * 0.95 + warmTint * warmBounce) * g.day;
+  }
+
+  let lampScale = select(${LEAF_LAMP.toFixed(2)}, 0.85, !isFoliage || isWellLeaf);
+  col += albedo * in.lamp * lampScale;
 
   let nightAmt = nightT2();
-  if (!isStem && nightAmt > 0.001) {
+  if (isFoliage && !isWellLeaf && nightAmt > 0.001) {
     let standIn = smoothstep(580.0, 1200.0, dist);
-    col += leafNight(in.albedo, n, receiver, standIn) * clamp(nightAmt * 1.4, 0.0, 1.0) * 0.55;
+    col += leafNight(albedo, n, receiver, standIn) * clamp(nightAmt * 1.4, 0.0, 1.0) * 0.55;
   }
 
   let uv = ndc * vec2f(0.5, -0.5) + 0.5;
@@ -512,12 +906,21 @@ fn evalTreeVelocity(in: TreeOut) -> vec2f {
   return vel;
 }
 
-@fragment fn fs(in: TreeOut) -> @location(0) vec4f {
-  return evalTreeColor(in);
+@fragment fn fs_opaque(in: TreeOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+  return evalTreeColor(in, ff, false);
 }
 
-@fragment fn fs_vel(in: TreeOut) -> TreeVelOut {
-  let col = evalTreeColor(in);
+@fragment fn fs_opaque_vel(in: TreeOut, @builtin(front_facing) ff: bool) -> TreeVelOut {
+  let col = evalTreeColor(in, ff, false);
+  return TreeVelOut(col, evalTreeVelocity(in));
+}
+
+@fragment fn fs_foliage(in: TreeOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+  return evalTreeColor(in, ff, true);
+}
+
+@fragment fn fs_foliage_vel(in: TreeOut, @builtin(front_facing) ff: bool) -> TreeVelOut {
+  let col = evalTreeColor(in, ff, true);
   return TreeVelOut(col, evalTreeVelocity(in));
 }
 `
@@ -525,8 +928,10 @@ fn evalTreeVelocity(in: TreeOut) -> vec2f {
 interface TreePipelines {
   readonly bgl0: GPUBindGroupLayout
   readonly bgl1: GPUBindGroupLayout
-  readonly pipeline: GPURenderPipeline
-  readonly pipelineVel: GPURenderPipeline
+  readonly opaque: GPURenderPipeline
+  readonly opaqueVel: GPURenderPipeline
+  readonly foliage: GPURenderPipeline
+  readonly foliageVel: GPURenderPipeline
 }
 
 const treePipelineMemo = new WeakMap<GPUDevice, Map<string, Promise<TreePipelines>>>()
@@ -553,6 +958,9 @@ async function buildTreePipelines(device: GPUDevice, format: GPUTextureFormat): 
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
     ],
   })
   const bgl1 = device.createBindGroupLayout({
@@ -575,41 +983,63 @@ async function buildTreePipelines(device: GPUDevice, format: GPUTextureFormat): 
       attributes: [
         { shaderLocation: 0, offset: 0, format: 'float32x4' },
         { shaderLocation: 1, offset: 16, format: 'float32x4' },
+        { shaderLocation: 2, offset: 32, format: 'float32x4' },
       ],
     },
     {
       arrayStride: INSTANCE_WORDS * 4,
       stepMode: 'instance',
       attributes: [
-        { shaderLocation: 2, offset: 0, format: 'float32x4' },
-        { shaderLocation: 3, offset: 16, format: 'float32x3' },
-        { shaderLocation: 4, offset: 28, format: 'uint32' },
-        { shaderLocation: 5, offset: 32, format: 'uint32x4' },
+        { shaderLocation: 3, offset: 0, format: 'float32x4' },
+        { shaderLocation: 4, offset: 16, format: 'float32x3' },
+        { shaderLocation: 5, offset: 28, format: 'uint32' },
+        { shaderLocation: 6, offset: 32, format: 'uint32x4' },
       ],
     },
   ]
-  const [pipeline, pipelineVel] = await Promise.all([
+  const depthStencil: GPUDepthStencilState = {
+    format: DEPTH,
+    depthWriteEnabled: true,
+    depthCompare: 'greater',
+  }
+  const [opaque, opaqueVel, foliage, foliageVel] = await Promise.all([
     createRenderPipelineAsync(device, {
-      label: 'street-trees',
+      label: 'street-trees-opaque',
       layout,
       vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
-      fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+      fragment: { module, entryPoint: 'fs_opaque', targets: [{ format }] },
       primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
+      depthStencil,
     }, { warmPhase: 'first5m' }),
     createRenderPipelineAsync(device, {
-      label: 'street-trees-vel',
+      label: 'street-trees-opaque-vel',
       layout,
       vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
-      fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+      fragment: { module, entryPoint: 'fs_opaque_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'ccw' },
-      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
+      depthStencil,
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
+      label: 'street-trees-foliage',
+      layout,
+      vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+      fragment: { module, entryPoint: 'fs_foliage', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none', frontFace: 'ccw' },
+      depthStencil,
+    }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, {
+      label: 'street-trees-foliage-vel',
+      layout,
+      vertex: { module, entryPoint: 'vs', buffers: vertexBuffers },
+      fragment: { module, entryPoint: 'fs_foliage_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none', frontFace: 'ccw' },
+      depthStencil,
     }, { warmPhase: 'first5m' }),
   ])
-  return { bgl0, bgl1, pipeline, pipelineVel }
+  return { bgl0, bgl1, opaque, opaqueVel, foliage, foliageVel }
 }
 
-/** Compiles both street-tree pipelines once per `(device, format)` without allocating geometry or instance buffers. */
+/** Compiles all four street-tree pipelines (opaque + alpha-clipped foliage, color + TAA velocity) once per `(device, format)`. */
 export async function warmStreetTreePipelines(device: GPUDevice, format: GPUTextureFormat): Promise<void> {
   await treePipelinesFor(device, format)
 }
@@ -637,14 +1067,19 @@ export async function createStreetTreeView(
   options?: { readonly tier?: StreetTreeTier },
 ): Promise<StreetTreeView> {
   const tier: StreetTreeTier = options?.tier ?? 'desktop'
+  const isPhone = tier === 'phone'
   const budget = TREE_BUDGETS[tier]
   const maxInstances = budget.instances
   const [nearDist, midDist] = LOD_DISTANCES[tier]
   const nearD2 = nearDist * nearDist
   const midD2 = midDist * midDist
+  const nearBuckets = isPhone ? NEAR_BUCKET_PHONE : NEAR_BUCKET_DESKTOP
+  const midBuckets = isPhone ? FAR_BUCKET_PHONE : MID_BUCKET_DESKTOP
+  const farBuckets = isPhone ? FAR_BUCKET_PHONE : FAR_BUCKET_DESKTOP
 
-  const { bgl0, bgl1, pipeline, pipelineVel } = await treePipelinesFor(device, format)
+  const { bgl0, bgl1, opaque, opaqueVel, foliage, foliageVel } = await treePipelinesFor(device, format)
   const templates = buildStreetTreeTemplates()
+  const atlas = createStreetTreeAtlas(device, tier)
 
   const meshBytes = templates.words.byteLength
   const instanceBytes = maxInstances * INSTANCE_WORDS * 4
@@ -692,11 +1127,13 @@ export async function createStreetTreeView(
     entries: [
       { binding: 0, resource: { buffer: uniformBuffer } },
       { binding: 1, resource: { buffer: looksBuffer } },
+      { binding: 2, resource: atlas.albedoView },
+      { binding: 3, resource: atlas.normRoughView },
+      { binding: 4, resource: atlas.sampler },
     ],
   })
 
   const veil = createTreeVeil(device, { tier, reach: budget.reach - TREE_FADE })
-  // What each tile's veil was made of: its records, and which of them were in the instances uploaded.
   const stamped = new Map<string, { words: Int32Array; slots: Int32Array; drawn: Uint8Array }>()
   let veiledWorld: StreetTreeWorld | null = null
 
@@ -749,11 +1186,13 @@ export async function createStreetTreeView(
 
   // Pre-allocated CPU scratch buffers for zero per-frame heap allocations.
   const staging = new Uint32Array(maxInstances * INSTANCE_WORDS)
+  const stagingF32 = new Float32Array(staging.buffer)
   const instanceBuckets = new Uint8Array(maxInstances)
   const bucketCounts = new Uint32Array(BUCKET_COUNT)
   const bucketOffsets = new Uint32Array(BUCKET_COUNT)
   const bucketCursor = new Uint32Array(BUCKET_COUNT)
-  const draws: DrawBatch[] = Array.from({ length: BUCKET_COUNT }, () => ({
+  const draws: DrawBatch[] = Array.from({ length: MAX_DRAW_BATCHES }, () => ({
+    opaque: false,
     vertexFirst: 0,
     vertexCount: 0,
     instanceFirst: 0,
@@ -773,6 +1212,7 @@ export async function createStreetTreeView(
   let uploadedRevision = -1
   let uploadedCount = 0
   let activeDrawCount = 0
+  let activeOpaqueDraws = 0
   let activeVertices = 0
   let instanceUploads = 0
   let lastSeconds = NaN
@@ -790,14 +1230,13 @@ export async function createStreetTreeView(
     uniformBytes,
     totalBufferBytes,
     veilBytes: veil.bytes,
+    atlasBytes: atlas.bytes,
   }
 
-  /** Which of a tile's records are in the pack being uploaded. A slot kept from an earlier pack may hold another's. */
   const drawnOf = (trees: StreetTrees, words: Int32Array, slots: Int32Array, count: number): Uint8Array => {
     const drawn = new Uint8Array(words.length / TREE_STRIDE), u = trees.uints
     for (let r = 0; r < drawn.length; r++) {
       const slot = r < slots.length ? slots[r] : -1
-      // Of a tree that is down no leaf is left where it stood, though the picture may hold some for a few frames more.
       if (slot === DOWN_SLOT) drawn[r] = 1
       if (slot < 0 || slot >= count) continue
       const j = slot * INSTANCE_WORDS, i = r * TREE_STRIDE
@@ -811,7 +1250,6 @@ export async function createStreetTreeView(
     else veil.clearTile(key)
     stamped.set(key, { words, slots, drawn })
   }
-  /** Before the upload: lifts the veil from every crown this pack leaves out. */
   const unveilDropped = (trees: StreetTrees, count: number) => {
     for (const [key, tile] of stamped) {
       const now = drawnOf(trees, tile.words, tile.slots, count)
@@ -828,7 +1266,6 @@ export async function createStreetTreeView(
     }
     veil.upload(device.queue)
   }
-  /** After it: veils the crowns `markUploaded` says are drawn. */
   const veilUploaded = (trees: StreetTrees, count: number) => {
     for (const [key, tile] of trees.readyTiles) {
       const was = stamped.get(key), drawn = drawnOf(trees, tile.words, tile.slots, count)
@@ -846,9 +1283,9 @@ export async function createStreetTreeView(
     for (let gi = 0; gi < groups.length; gi++) {
       const grp = groups[gi]
       const end = Math.min(grp.first + grp.count, count)
-      const bNear = NEAR_BUCKET[gi]
-      const bMid = MID_BUCKET[gi]
-      const bFar = FAR_BUCKET[gi]
+      const bNear = nearBuckets[gi]
+      const bMid = midBuckets[gi]
+      const bFar = farBuckets[gi]
       for (let slot = grp.first; slot < end; slot++) {
         const j = slot * INSTANCE_WORDS
         const lies = u[j + 9] & POSED ? trees.poseAt(u[j + 8]) : null
@@ -863,7 +1300,9 @@ export async function createStreetTreeView(
 
     let running = 0
     let drawIdx = 0
+    let opaqueCount = 0
     let verts = 0
+    // Buckets 0..4 are opaque (trunks, branches, concrete wells), buckets 5..20 are alpha-clipped foliage.
     for (let b = 0; b < BUCKET_COUNT; b++) {
       const n = bucketCounts[b]
       bucketOffsets[b] = running
@@ -871,12 +1310,30 @@ export async function createStreetTreeView(
       if (n > 0) {
         const range = templates.ranges[b]
         const batch = draws[drawIdx++]
+        batch.opaque = range.opaque
         batch.vertexFirst = range.firstVertex
         batch.vertexCount = range.vertexCount
         batch.instanceFirst = running
         batch.instanceCount = n
+        if (range.opaque) opaqueCount++
         verts += range.vertexCount * n
         running += n
+      }
+    }
+
+    // Companion alpha-clipped scattered fallen well-leaf draws for L0 stems (broadleaf on all tiers, palms on desktop).
+    const wellLeafRange = templates.ranges[WELL_LEAF_RANGE_INDEX]
+    const wellLeafStemBuckets = isPhone ? [0] : [0, 1]
+    for (const sb of wellLeafStemBuckets) {
+      const n = bucketCounts[sb]
+      if (n > 0) {
+        const batch = draws[drawIdx++]
+        batch.opaque = false
+        batch.vertexFirst = wellLeafRange.firstVertex
+        batch.vertexCount = wellLeafRange.vertexCount
+        batch.instanceFirst = bucketOffsets[sb]
+        batch.instanceCount = n
+        verts += wellLeafRange.vertexCount * n
       }
     }
 
@@ -907,6 +1364,7 @@ export async function createStreetTreeView(
     uploadedRevision = revision
     uploadedCount = count
     activeDrawCount = drawIdx
+    activeOpaqueDraws = opaqueCount
     activeVertices = verts
     trees.markUploaded(revision)
     veilUploaded(trees, count)
@@ -929,8 +1387,6 @@ export async function createStreetTreeView(
         veiledWorld?.setTreeVeil(null)
         veiledWorld = world
       }
-      // The march was recorded before this and is submitted with it. If it cannot pass the leaves this time, it draws
-      // the voxel crowns, and the meshes wait a frame.
       if (!world.setTreeVeil(veil)) {
         preparedWorldGroup = null
         return false
@@ -988,14 +1444,25 @@ export async function createStreetTreeView(
     },
     record(pass) {
       if (destroyed || activeDrawCount <= 0 || !preparedWorldGroup) return
-      pass.setPipeline(preparedWriteVel ? pipelineVel : pipeline)
       pass.setBindGroup(0, ownBindGroup)
       pass.setBindGroup(1, preparedWorldGroup)
       pass.setVertexBuffer(0, meshBuffer)
       pass.setVertexBuffer(1, instanceBuffer)
-      for (let i = 0; i < activeDrawCount; i++) {
-        const d = draws[i]
-        pass.draw(d.vertexCount, d.instanceCount, d.vertexFirst, d.instanceFirst)
+      // 1. Opaque trunks, recursive branches & concrete tree wells (Early-Z, back-face culled).
+      if (activeOpaqueDraws > 0) {
+        pass.setPipeline(preparedWriteVel ? opaqueVel : opaque)
+        for (let i = 0; i < activeOpaqueDraws; i++) {
+          const d = draws[i]
+          pass.draw(d.vertexCount, d.instanceCount, d.vertexFirst, d.instanceFirst)
+        }
+      }
+      // 2. Double-sided alpha-clipped botanical leaf-card crowns, palm fronds & scattered fallen well leaves.
+      if (activeDrawCount > activeOpaqueDraws) {
+        pass.setPipeline(preparedWriteVel ? foliageVel : foliage)
+        for (let i = activeOpaqueDraws; i < activeDrawCount; i++) {
+          const d = draws[i]
+          pass.draw(d.vertexCount, d.instanceCount, d.vertexFirst, d.instanceFirst)
+        }
       }
     },
     warmDraw(encoder, ctx, world) {
@@ -1009,31 +1476,91 @@ export async function createStreetTreeView(
         ],
         depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
       })
-      velPass.setPipeline(pipelineVel)
       velPass.setBindGroup(0, ownBindGroup)
       velPass.setBindGroup(1, wGroup)
       velPass.setVertexBuffer(0, meshBuffer)
       velPass.setVertexBuffer(1, instanceBuffer)
+      velPass.setPipeline(opaqueVel)
+      velPass.draw(3, 1)
+      velPass.setPipeline(foliageVel)
       velPass.draw(3, 1)
       velPass.end()
+
       const colPass = encoder.beginRenderPass({
         label: 'warmup-street-trees',
         colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
       })
-      colPass.setPipeline(pipeline)
       colPass.setBindGroup(0, ownBindGroup)
       colPass.setBindGroup(1, wGroup)
       colPass.setVertexBuffer(0, meshBuffer)
       colPass.setVertexBuffer(1, instanceBuffer)
+      colPass.setPipeline(opaque)
+      colPass.draw(3, 1)
+      colPass.setPipeline(foliage)
       colPass.draw(3, 1)
       colPass.end()
       return true
+    },
+    inViewTriangles(view, trees, aspect) {
+      if (destroyed || activeDrawCount <= 0 || uploadedCount <= 0) return 0
+      const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
+      const rxv = view.right[0], ryv = view.right[1], rzv = view.right[2]
+      const ux = view.up[0], uy = view.up[1], uz = view.up[2]
+      const tanY = view.tanHalf
+      const tanX = tanY * Math.max(0.25, aspect)
+      const secX = Math.hypot(1, tanX)
+      const secY = Math.hypot(1, tanY)
+      const shiftX = trees.anchorX - view.eye[0]
+      const shiftY = -view.eye[1]
+      const shiftZ = trees.anchorZ - view.eye[2]
+      const reach = trees.budget.reach
+      let tris = 0
+      for (let di = 0; di < activeDrawCount; di++) {
+        const batch = draws[di]
+        const batchTris = batch.vertexCount / 3
+        const end = batch.instanceFirst + batch.instanceCount
+        for (let inst = batch.instanceFirst; inst < end; inst++) {
+          const j = inst * INSTANCE_WORDS
+          const meta = staging[j + 9]
+          const isStem = (meta & 255) === 1
+          let px: number, py: number, pz: number
+          if ((meta & POSED) !== 0) {
+            const pose = trees.poseAt(staging[j + 8])
+            if (!pose) continue
+            px = pose[0] - view.eye[0]
+            py = pose[1] - view.eye[1]
+            pz = pose[2] - view.eye[2]
+          } else {
+            px = stagingF32[j] + shiftX
+            py = stagingF32[j + 1] + shiftY
+            pz = stagingF32[j + 2] + shiftZ
+          }
+          let rad: number
+          if (isStem) {
+            const halfH = stagingF32[j + 5] * 0.5
+            py += halfH
+            const lateral = Math.max(stagingF32[j + 4] * 6.5, 8.0) + Math.abs(stagingF32[j + 6])
+            rad = Math.hypot(lateral, halfH + 4.0)
+          } else {
+            rad = Math.max(stagingF32[j + 4], stagingF32[j + 5], stagingF32[j + 6]) * 1.25
+          }
+          const fwd = px * fx + py * fy + pz * fz
+          if (fwd + rad < 1 || fwd - rad > reach) continue
+          const rightProj = px * rxv + py * ryv + pz * rzv
+          if (Math.abs(rightProj) > fwd * tanX + rad * secX) continue
+          const upProj = px * ux + py * uy + pz * uz
+          if (Math.abs(upProj) > fwd * tanY + rad * secY) continue
+          tris += batchTris
+        }
+      }
+      return Math.round(tris)
     },
     destroy() {
       if (destroyed) return
       destroyed = true
       activeDrawCount = 0
+      activeOpaqueDraws = 0
       uploadedCount = 0
       activeVertices = 0
       preparedWorldGroup = null
@@ -1042,6 +1569,7 @@ export async function createStreetTreeView(
       veiledWorld = null
       stamped.clear()
       veil.destroy()
+      atlas.destroy()
       meshBuffer.destroy()
       instanceBuffer.destroy()
       uniformBuffer.destroy()
@@ -1050,7 +1578,6 @@ export async function createStreetTreeView(
   }
 }
 
-// Keep unused-import-free references to shared uniform size constants for downstream sanity checks.
 export const STREET_TREE_UNIFORM_BYTES = {
   own: UNIFORM_BYTES,
   looks: TREE_LOOKS_BYTES,

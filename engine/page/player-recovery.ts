@@ -1,5 +1,6 @@
 import type { MapData, MapPlace } from './nav-data.ts'
 import { M } from './main/types.ts'
+import { clearWay, type StandsFn } from './eye.ts'
 
 export interface Column { x: number; z: number }
 export interface Landing extends Column { y: number }
@@ -262,7 +263,126 @@ const ON_STREET = 40
 /** A deck up to this far over a street's line means the line may be the deck's, not the ground's. */
 const OVERHEAD = 300
 const ASPHALT = 6
+const CONCRETE = 7
 const STEPS: readonly (readonly [number, number])[] = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+/** Head height above a standing person's feet, matching `person.ts` (`EYES`). */
+const EYE_HEIGHT = 16.5
+/** Desktop armed follow-camera offset behind the head (`person.ts` `BEHIND.desk` + `AIMS.carries`), in cells. */
+const CAM_FULL_BACK = 46, CAM_OVER = 2, CAM_ASIDE = 9
+/** Minimum unobstructed follow-camera distance behind the player (2.0 m), in cells. */
+export const CAM_MIN_BACK = 20
+/** Minimum horizontal wall clearance around a standing player at torso/head height (1.2 m), in cells. */
+export const PLAYER_CLEAR_RADIUS = 12
+/** Lateral clearance along the camera sightline: >= 1.0 m both sides (1.4 m for full sightline) and >= 2.4 m open on one side. */
+const CAM_SIDE_MIN = 10, CAM_FULL_SIDE_MIN = 14, CAM_SIDE_OPEN = 24
+/** Max distance from a street centerline to count as open sidewalk/street frontage (15 m, covers wide SF boulevards). */
+const FRONTAGE_REACH = 150
+const CLEAR_DIRS = Array.from({ length: 12 }, (_, i) => {
+  const a = (i / 12) * Math.PI * 2
+  return [Math.cos(a), Math.sin(a)] as const
+})
+
+/** Solid cells that block a third-person camera (`eye.ts` `standsBy`), treating unloaded ground as blocked without reading it. */
+const standsFor = (g: RecoveryGround): StandsFn => (x, y, z) => {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z)
+  if (!g.loaded(ix, iz, 0)) return true
+  const m = g.kind(ix, iy, iz) & 15
+  return m !== 0 && m !== 5 && m !== 13
+}
+
+/** Whether a standing player at `land` has `radius` cells of horizontal clearance at torso and head height. */
+export function playerClear(g: RecoveryGround, land: Landing, radius = PLAYER_CLEAR_RADIUS, stands = standsFor(g)): boolean {
+  const torso = land.y + 10, head = land.y + 17
+  for (const [cx, cz] of CLEAR_DIRS) {
+    for (let d = 4; d <= radius; d += 2) {
+      const x = land.x + cx * d, z = land.z + cz * d
+      if (stands(x, torso, z) || stands(x, head, z)) return false
+    }
+  }
+  return true
+}
+
+export interface CameraSightline {
+  /** Minimum unobstructed camera distance behind the player (cells) across straight-back and desktop shoulder-offset rays. */
+  readonly back: number
+  /** True when the camera corridor out to at least `CAM_MIN_BACK` is clear on both sides and not wedged between walls. */
+  readonly corridorOk: boolean
+  /** True when `back >= CAM_MIN_BACK` and the minimum corridor is clear. */
+  readonly clear: boolean
+  /** True when `back` reaches full desktop follow distance and the full camera corridor is clear. */
+  readonly full: boolean
+}
+
+function cameraCorridorOk(
+  stands: StandsFn, hx: number, hy: number, hz: number, lx: number, lz: number, rx: number, rz: number, from: number, reach: number, sideMin: number,
+): boolean {
+  for (let d = from; ; d = Math.min(reach, d + 10)) {
+    const t = d / CAM_FULL_BACK
+    const px = hx - lx * d + rx * CAM_ASIDE * t, py = hy + CAM_OVER * t, pz = hz - lz * d + rz * CAM_ASIDE * t
+    let left = CAM_SIDE_OPEN + 1, right = CAM_SIDE_OPEN + 1
+    for (let s = 2; s <= CAM_SIDE_OPEN; s += 2) {
+      if (left > CAM_SIDE_OPEN && stands(px - rx * s, py, pz - rz * s)) left = s
+      if (right > CAM_SIDE_OPEN && stands(px + rx * s, py, pz + rz * s)) right = s
+    }
+    if (left < sideMin || right < sideMin || Math.max(left, right) < CAM_SIDE_OPEN) return false
+    if (d >= reach) return true
+  }
+}
+
+/** Evaluates the on-foot follow-camera sightline behind `land` when facing `yaw`. */
+export function cameraSightline(g: RecoveryGround, land: Landing, yaw: number, stands = standsFor(g)): CameraSightline {
+  const lx = Math.sin(yaw), lz = -Math.cos(yaw), rx = Math.cos(yaw), rz = Math.sin(yaw)
+  const hx = land.x, hy = land.y + EYE_HEIGHT, hz = land.z
+  const head = [hx, hy, hz]
+  const offStraight = [-lx * CAM_FULL_BACK, CAM_OVER, -lz * CAM_FULL_BACK]
+  const straightBack = clearWay(stands, head, offStraight) * Math.hypot(offStraight[0], offStraight[1], offStraight[2])
+  if (straightBack < CAM_MIN_BACK) return { back: straightBack, corridorOk: false, clear: false, full: false }
+  const offDesk = [-lx * CAM_FULL_BACK + rx * CAM_ASIDE, CAM_OVER, -lz * CAM_FULL_BACK + rz * CAM_ASIDE]
+  const deskBack = clearWay(stands, head, offDesk) * Math.hypot(offDesk[0], offDesk[1], offDesk[2])
+  const back = Math.min(straightBack, deskBack)
+  if (back < CAM_MIN_BACK) return { back, corridorOk: false, clear: false, full: false }
+  if (!cameraCorridorOk(stands, hx, hy, hz, lx, lz, rx, rz, 0, CAM_MIN_BACK, CAM_SIDE_MIN)) {
+    return { back, corridorOk: false, clear: false, full: false }
+  }
+  const full = back >= CAM_FULL_BACK - 0.5 && cameraCorridorOk(stands, hx, hy, hz, lx, lz, rx, rz, 0, CAM_FULL_BACK, CAM_FULL_SIDE_MIN)
+  return { back, corridorOk: true, clear: true, full }
+}
+
+export type FrontageKind = 'sidewalk' | 'street' | 'none'
+
+/**
+ * Whether `land` sits on an open paved sidewalk (`CONCRETE`) or carriageway (`ASPHALT`) directly fronting a street,
+ * with no wall, steep drop or tunnel/deck mismatch between the landing and the road centerline.
+ */
+export function streetFrontage(g: RecoveryGround, land: Landing, stands = standsFor(g)): FrontageKind {
+  const x = Math.round(land.x), z = Math.round(land.z)
+  if (!g.loaded(x, z, 0)) return 'none'
+  const f = g.feet(x, z)
+  if (!Number.isFinite(f)) return 'none'
+  const mat = g.kind(x, f - 1, z) & 15
+  if (mat !== CONCRETE && mat !== ASPHALT) return 'none'
+  if (g.street) {
+    const road = g.street(x, z, FRONTAGE_REACH)
+    if (!road) return 'none'
+    const rx = Math.round(road.x), rz = Math.round(road.z)
+    const tunnel = g.tunnel?.(rx, rz) ?? -Infinity
+    if (tunnel > -1e6 && Math.abs(tunnel - land.y) > LEVEL_BAND) return 'none'
+    if (g.under && g.under(rx, land.y + OVERHEAD, rz, OVERHEAD - LEVEL_BAND) > land.y + LEVEL_BAND) return 'none'
+    const dx = road.x - x, dz = road.z - z, dist = Math.hypot(dx, dz)
+    if (dist >= 1) {
+      const ux = dx / dist, uz = dz / dist
+      let prev = f
+      for (let d = 2; d <= dist; d += 2) {
+        const cx = Math.round(x + ux * d), cz = Math.round(z + uz * d)
+        if (!g.loaded(cx, cz, 0)) return 'none'
+        const cf = g.feet(cx, cz)
+        if (!Number.isFinite(cf) || Math.abs(cf - prev) > 6 || stands(cx, cf + 12, cz)) return 'none'
+        prev = cf
+      }
+    }
+  }
+  return mat === CONCRETE ? 'sidewalk' : 'street'
+}
 
 /** Remembers `passable` for every column near a search, in pages made as they are reached. */
 function floorsNear(g: RecoveryGround, center: Column, body: Footprint, bay: boolean): FloorAt {
@@ -390,52 +510,115 @@ function wayOuts(g: RecoveryGround, floorAt: FloorAt, center: Column, body: Foot
   }
 }
 
+export interface OpenLandingOptions {
+  /** Prefer open paved sidewalk/street frontage (used for hospital and police station respawns). */
+  readonly frontage?: boolean
+}
+
 /**
- * The nearest landing with a way out to the street and clear ground ahead. Where none has both, the way out matters
- * more than the view, ground that may lead out beats ground that does not, and a sealed pocket is the last resort.
- * Not for decks or tunnels, whose floor the street-level ground query cannot judge.
+ * The nearest landing with a way out to the street, clear ground ahead, and (on foot) horizontal player clearance
+ * plus an unobstructed follow-camera sightline that is never wedged between walls. When `options.frontage` is set,
+ * open paved sidewalk/street frontage outranks off-street patches such as narrow garden strips. Where none has all of
+ * these, the way out matters most, ground that may lead out beats ground that does not, and a sealed pocket is the
+ * last resort. Not for decks or tunnels, whose floor the street-level ground query cannot judge.
  */
-export function* openLandingSearch(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0): Search<OpenLanding | null> {
+export function* openLandingSearch(
+  g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0, options?: OpenLandingOptions,
+): Search<OpenLanding | null> {
   const floorAt = floorsNear(g, center, body, bay), wayFrom = wayOuts(g, floorAt, center, body)
-  // A landing is worth its way out, and one more with clear ground ahead.
-  const worthOf: Record<WayOut, number> = { open: 4, unknown: 2, sealed: 0 }
+  const isFoot = body.radius <= ON_FOOT_LANDING.radius
+  const wantFrontage = Boolean(options?.frontage && isFoot)
+  const stands = isFoot ? standsFor(g) : null
+  const maxBonus = wantFrontage ? 7 : isFoot ? 3 : 1
+  // Way out dominates everything; within a way, frontage + camera sightline + horizontal player clearance outrank squeezed spots.
+  const worthOf: Record<WayOut, number> = { open: 16, unknown: 8, sealed: 0 }
   let best: OpenLanding | null = null, worth = -1
   for (const { x, z } of candidates(center, from, minDistance)) {
     yield
     const y = footingAt(g, x, z, body, bay)
     if (y === null) continue
     const way = yield* wayFrom(x, z)
-    if (worthOf[way] + 1 <= worth) continue
-    let value = worthOf[way]
+    const base = worthOf[way]
+    if (base + maxBonus <= worth) continue
+    const land = { x, y, z }
+    let frontageBonus = 0
+    if (wantFrontage) {
+      const front = streetFrontage(g, land, stands!)
+      frontageBonus = front === 'sidewalk' ? 4 : front === 'street' ? 2 : 0
+      if (base + frontageBonus + 3 <= worth) continue
+    }
+    const need = worth - base
+    const pClear = isFoot ? playerClear(g, land, PLAYER_CLEAR_RADIUS, stands!) : false
+    if (isFoot && need >= 1 && !pClear) continue
+    let hasAhead = false, camTier = 0
     for (const yaw of HEADING_GRID) {
-      if (runAhead(floorAt, { x, y, z }, yaw, body, CLEAR_AHEAD) >= CLEAR_AHEAD) { value++; break }
+      if (runAhead(floorAt, land, yaw, body, CLEAR_AHEAD) >= CLEAR_AHEAD) {
+        hasAhead = true
+        if (!isFoot || !pClear) break
+        const sight = cameraSightline(g, land, yaw, stands!)
+        if (sight.full) { camTier = 2; break }
+        if (sight.clear && camTier < 1) camTier = 1
+      }
       yield
     }
+    const bonus = hasAhead ? (camTier > 0 ? frontageBonus + 1 + camTier : 1) : 0
+    const value = base + bonus
     // The body's volume is the dearest question, so only a landing that would win is asked it.
     if (value <= worth || !(yield* bodyFits(g, x, y, z, body))) continue
     best = { x, y, z, way }
     worth = value
-    if (worth === worthOf.open + 1) break
+    if (worth === worthOf.open + maxBonus) break
   }
   return best
 }
 export const findOpenLanding = (...ask: Parameters<typeof openLandingSearch>) => finish(openLandingSearch(...ask))
 
 /**
- * The heading to arrive with. A move that arrives already facing open ground keeps `prefer`; otherwise the
- * grid heading with the most open ground wins, the one nearest `prefer` on a tie. These are the headings `opensOnto` judges, so a landing it approved has one. Facing the wall of the alley a hospital
- * opens onto, or the Bay a car just left, is never the answer when another way is clear.
+ * The heading to arrive with. A move that arrives already facing open ground with an unobstructed follow-camera
+ * sightline keeps `prefer`; otherwise the grid heading with the cleanest camera sightline and most open ground wins,
+ * the one nearest `prefer` on a tie. These are the headings `opensOnto` judges, so a landing it approved has one.
+ * Facing a wall, the water a car just left, or turning a wall directly behind the follow camera is avoided whenever
+ * another heading is clear.
  */
 export function* headingSearch(g: RecoveryGround, land: Landing, prefer: number, body: Footprint, bay: boolean, limit = CLEAR_AHEAD): Search<number> {
   const floorAt = floorsNear(g, land, body, bay)
-  if (runAhead(floorAt, land, prefer, body, limit) >= limit) return prefer
-  let best = prefer, reach = -1, nearest = Infinity
-  // Score further out than the limit, so of two headings that are both clear for 8 m the one that runs on wins. A bank
-  // that is open for 8 m along the water's edge and then stops at the water loses to the street that keeps going.
+  const isFoot = body.radius <= ON_FOOT_LANDING.radius
+  const preferAhead = runAhead(floorAt, land, prefer, body, limit)
+  if (!isFoot) {
+    if (preferAhead >= limit) return prefer
+    let best = prefer, reach = -1, nearest = Infinity
+    // Score further out than the limit, so of two headings that are both clear for 8 m the one that runs on wins. A bank
+    // that is open for 8 m along the water's edge and then stops at the water loses to the street that keeps going.
+    for (const yaw of HEADING_GRID) {
+      yield
+      const r = runAhead(floorAt, land, yaw, body, limit * SCORE_REACH), turn = turnBetween(yaw, prefer)
+      if (r > reach || (r === reach && turn < nearest)) { best = yaw; reach = r; nearest = turn }
+    }
+    return best
+  }
+  const stands = standsFor(g)
+  const preferOpen = preferAhead >= limit
+  const preferSight = preferOpen ? cameraSightline(g, land, prefer, stands) : null
+  if (preferSight?.full) return prefer
+  let best = prefer
+  let bestOpen = preferOpen ? 1 : 0
+  let bestCam = preferSight?.clear ? 1 : 0
+  // Keep an open heading with >= 2 m clear sightline unless a grid heading achieves full follow-camera clearance.
+  let bestReach = preferOpen && bestCam > 0 ? Infinity : -1
+  let nearest = 0
   for (const yaw of HEADING_GRID) {
     yield
-    const r = runAhead(floorAt, land, yaw, body, limit * SCORE_REACH), turn = turnBetween(yaw, prefer)
-    if (r > reach || (r === reach && turn < nearest)) { best = yaw; reach = r; nearest = turn }
+    const r = runAhead(floorAt, land, yaw, body, limit * SCORE_REACH)
+    const open = r >= limit ? 1 : 0
+    const sight = open ? cameraSightline(g, land, yaw, stands) : null
+    const cam = sight?.full ? 2 : sight?.clear ? 1 : 0
+    const turn = turnBetween(yaw, prefer)
+    const better =
+      open !== bestOpen ? open > bestOpen
+      : cam !== bestCam ? cam > bestCam
+      : r !== bestReach ? r > bestReach
+      : turn < nearest
+    if (better) { best = yaw; bestOpen = open; bestCam = cam; bestReach = r; nearest = turn }
   }
   return best
 }

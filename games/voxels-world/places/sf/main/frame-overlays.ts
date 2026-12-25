@@ -126,6 +126,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     getFittings,
     getFittingsView,
     getTileWorker,
+    getWorld,
     getNeighborhood,
     getWalkInSys,
     getCarplayUnit,
@@ -819,7 +820,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const furnishing = furnitureView()
       const drawFurniture = Boolean(furnishing && !podiumActive && !off.has('furniture') && furnishing.prepare(to, v, { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }, { lit: march.lights, tint: streetLampTint(nightWeight(march.day)) }, farModel.depth, overlayTemporal))
       const sparkling = sparksView(), drawSparks = Boolean(sparkling && drawFurniture && !off.has('sparks') && sparkling.prepare(to, v, march.day, overlayTemporal))
-      // Surveyed SF street trees, palms, and stems (#2647), strictly gated behind `?treeMesh=1` until A9 look gate passes.
+      // Surveyed SF street trees, palms, and stems (#2647), enabled by default (`?treeMesh=0` restores voxel crowns for A/B).
       const streetTrees = TREE_MESH_ON && !podiumActive && !off.has('trees') ? (getStreetTrees?.() ?? null) : null
       const streetTreeView = streetTrees ? (getStreetTreeView?.() ?? null) : null
       let drawStreetTrees = false
@@ -827,6 +828,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         streetTrees.update(v.eye[0], v.eye[2])
         const treeWorker = getTileWorker?.() ?? null
         if (treeWorker) streetTrees.request(treeWorker, NOOP_TREE_RECEIVE)
+        const treeWorld = getWorld?.()
+        if (treeWorld) streetTrees.followEdits(treeWorld)
         drawStreetTrees = streetTreeView.prepare(to, v, streetTrees, march, seconds, overlayTemporal)
       }
       // Analytic overhead catenary wires (#836) + dynamic GPU spring-mass cloth street banners (#1561).
