@@ -14,15 +14,20 @@
 //! runs `a` along its front, `y` up from its foot and `o` back from the front line; what is `o < 0` hangs over the pavement.
 
 pub mod build;
+mod brick_commercial;
+mod common;
 mod edwardian;
 mod fittings;
 mod furniture;
 mod goods;
 mod lettering;
+mod modern_flat;
 pub mod record;
 mod rooms;
+mod stucco_apartment;
+mod victorian_flat;
 
-pub use record::Site;
+pub use record::{HouseStyle, Site};
 
 use crate::fittings::{self as registry, Fitting, PlacedFitting};
 use crate::tree::Kind;
@@ -599,15 +604,21 @@ fn row(y: f32, mid: f32, s: f32) -> i32 {
     ((y - mid) / s - 1e-3).ceil() as i32
 }
 
-/// The house a record tells.
+/// The house a record tells, dispatched by its [`HouseStyle`].
 pub fn make(site: &Site) -> House {
-    edwardian::house(site)
+    match site.house_style() {
+        HouseStyle::Edwardian => edwardian::house(site),
+        HouseStyle::BrickCommercial => brick_commercial::house(site),
+        HouseStyle::StuccoApartment => stucco_apartment::house(site),
+        HouseStyle::VictorianFlat => victorian_flat::house(site),
+        HouseStyle::ModernFlat => modern_flat::house(site),
+    }
 }
 
 /// The middle and width along the front, and the sill over the shop's floor, of each shop window on the front street.
 #[cfg(test)]
 pub(crate) fn shop_windows(site: &Site) -> Vec<[f32; 3]> {
-    edwardian::displays(&edwardian::Plan::of(site), site, record::FRONT).iter().map(|d| [d.mid, d.w, d.sill - d.floor].map(f32::from)).collect()
+    common::displays(&edwardian::plan_of(site), site, record::FRONT).iter().map(|d| [d.mid, d.w, d.sill - d.floor].map(f32::from)).collect()
 }
 
 #[cfg(test)]

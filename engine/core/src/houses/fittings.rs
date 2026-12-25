@@ -300,9 +300,11 @@ pub fn shop_window(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, bar
         }
         // (As deep inside as holds a sign.)
         b.put(Solid::new(p.shop_light, [-s, s], [bar, bar + 4], [-2, 16]).fine());
-        let lights = (w - 4) / 13;
-        let step = (w - 4) / lights;
-        b.put(Solid::new(p.shop, [-s + 1 + step, -s + 2 + step], [bar + 4, head], [3, 6]).fine().seen(NEAREST).row(lights - 1, step, 0));
+        let lights = ((w - 4) / 13).max(1);
+        let step = ((w - 4) / lights).max(1);
+        if lights > 1 {
+            b.put(Solid::new(p.shop, [-s + 1 + step, -s + 2 + step], [bar + 4, head], [3, 6]).fine().seen(NEAREST).row(lights - 1, step, 0));
+        }
         let mid = (bar + 4 + head) / 2;
         b.put(Solid::new(p.shop, [-s + 2, s - 2], [mid, mid + 1], [3, 6]).fine().seen(NEAREST));
     })
@@ -396,4 +398,539 @@ pub fn street_door(b: &mut Builder, p: &Paint, w: i16, h: i16, leaves: i16) -> u
         // The brass sill.
         b.put(Solid::new(p.gold, [-s + 3, s - 3], [0, 1], [0, 4]).fine().seen(NEAREST));
     })
+}
+
+/// Deep-recessed tall commercial sash window (single or paired) with flat stone lintel and sill (`BrickCommercial`).
+pub fn recessed_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, paired: bool, dress: u8) -> u16 {
+    let p = *p;
+    b.thing(format!("recessed sash {w} {h} {paired} {dress} {} {}", p.trim, p.sash), |b| {
+        let s = w / 2;
+        let half = h / 2;
+        // Cut deep masonry reveal clean through the wall.
+        b.put(Solid::new(0, [-s, s], [0, h], [-4, WALL + 1]).fine());
+        // Flat stone lintel with subtle keystone highlight.
+        b.put(Solid::new(p.trim, [-s - 5, s + 5], [h, h + 10], [-3, INTO]).fine());
+        b.put(Solid::new(p.shade, [-s - 5, s + 5], [h, h + 2], [-4, -3]).fine().seen(NEAREST));
+        b.put(Solid::new(p.trim, [-5, 5], [h - 1, h + 12], [-4, INTO]).fine().seen(0b111));
+        // Flat projecting stone sill.
+        b.put(Solid::new(p.trim, [-s - 5, s + 5], [-5, 0], [-5, INTO]).fine());
+        // Deep-set window frame sitting well back in the brick reveal (o = 4..WALL).
+        for x in [-s, s - 2] {
+            b.put(Solid::new(p.sash, [x, x + 2], [0, h], [4, WALL]).fine().seen(NEAREST));
+        }
+        b.put(Solid::new(p.sash, [-s, s], [h - 2, h], [4, WALL]).fine().seen(NEAREST));
+        b.put(Solid::new(p.sash, [-s, s], [0, 2], [4, WALL]).fine().seen(NEAREST));
+        let draw_pane = |b: &mut Builder, x0: i16, x1: i16| {
+            for (from, to, o) in [(half, h - 2, 5), (2, half + 2, 6)] {
+                b.put(Solid::new(p.sash, [x0, x1], [from, to], [o, o + 2]).fine().seen(NEAREST));
+                if x1 - x0 > 6 && to - from > 6 {
+                    b.put(Solid::new(0, [x0 + 3, x1 - 3], [from + 3, to - 3], [o, o + 2]).fine().seen(NEAREST));
+                    b.put(Solid::new(PANE, [x0 + 3, x1 - 3], [from + 3, to - 3], [o + 1, o + 2]).fine().seen(NEAREST));
+                }
+            }
+        };
+        if paired && w >= 60 {
+            // Central mullion dividing paired tall double-hung sash lights.
+            b.put(Solid::new(p.trim, [-3, 3], [0, h], [1, WALL]).fine());
+            draw_pane(b, -s + 2, -3);
+            draw_pane(b, 3, s - 2);
+        } else {
+            draw_pane(b, -s + 2, s - 2);
+        }
+        // Mid/far LOD representation recessed inside the masonry reveal.
+        b.put(Solid::new(p.sash, [-s, s], [0, h], [4, 7]).fine().seen(MID));
+        if paired && w >= 60 {
+            for [x0, x1] in [[-s + 4, -4], [4, s - 4]] {
+                for (from, to) in [(half + 2, h - 5), (5, half - 2)] {
+                    b.put(Solid::new(0, [x0, x1], [from, to], [4, 7]).fine().seen(0b10));
+                    b.put(Solid::new(PANE, [x0, x1], [from, to], [5, 7]).fine().seen(0b10));
+                    b.put(Solid::new(DARK, [x0, x1], [from, to], [4, 7]).fine().seen(0b100));
+                }
+            }
+        } else {
+            for (from, to) in [(half + 2, h - 5), (5, half - 2)] {
+                b.put(Solid::new(0, [-s + 4, s - 4], [from, to], [4, 7]).fine().seen(0b10));
+                b.put(Solid::new(PANE, [-s + 4, s - 4], [from, to], [5, 7]).fine().seen(0b10));
+                b.put(Solid::new(DARK, [-s + 4, s - 4], [from, to], [4, 7]).fine().seen(0b100));
+            }
+        }
+        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [4, WALL + 24]).fine().seen(0b11000));
+        dressing(b, &p, s, h, dress);
+    })
+}
+
+/// Heavy projecting commercial bracketed cornice along `[a[0], a[1]]` (`BrickCommercial`).
+pub fn heavy_cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
+    let bands = [
+        (p.trim, [-48, -44], 5, ALL),
+        (p.shade, [-44, -22], 2, ALL),
+        (p.trim, [-22, -18], 8, 0b11),
+        (p.shade, [-18, -15], 12, 0b11),
+        (p.trim, [-15, -7], 22, ALL),
+        (p.trim, [-7, -3], 26, 0b111),
+        (p.trim, [-3, 0], 28, ALL),
+    ];
+    for (kind, y, e, levels) in bands {
+        b.put(Solid::new(kind, a, [top + y[0], top + y[1]], [-e, INTO]).fine().seen(levels));
+    }
+    let long = a[1] - a[0];
+    if long >= 24 {
+        b.put(Solid::new(p.trim, [a[0] + 2, a[0] + 8], [top - 22, top - 16], [-12, 0]).fine().seen(0b11).row((long / 14).max(1), 14, 0));
+    }
+    let br = bracket(b, p);
+    let n = (long / 28).max(1);
+    for i in 0..n {
+        b.stand(br, f32::from(a[0]) + (f32::from(i) + 0.5) * f32::from(long) / f32::from(n), f32::from(top), 0.0, 0, false);
+    }
+}
+
+/// Wide plate-glass commercial shopfront with tall multi-light transom band and stone bulkhead (`BrickCommercial`).
+pub fn commercial_shopfront(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, bar: i16, head: i16) -> u16 {
+    let p = *p;
+    b.thing(format!("comm shop {w} {foot} {sill} {bar} {head} {} {}", p.base, p.shop), |b| {
+        let s = w / 2;
+        b.put(Solid::new(p.base, [-s, s], [foot, sill], [0, WALL]).fine());
+        b.put(Solid::new(p.trim, [-s, s], [sill - 3, sill], [-4, WALL]).fine());
+        b.put(Solid::new(0, [-s, s], [sill, head], [-4, WALL + 1]).fine());
+        // Cast-iron lintel beam over the transom.
+        b.put(Solid::new(p.iron, [-s - 2, s + 2], [head, head + 6], [-2, WALL]).fine());
+        // Plate glass and transom glazing recessed cleanly in metal/timber mullions.
+        for (from, to) in [(sill, bar), (bar + 4, head)] {
+            b.put(Solid::new(p.shop, [-s, s], [from, to], [3, 6]).fine().seen(NEAREST));
+            if w > 8 && to - from > 6 {
+                b.put(Solid::new(0, [-s + 2, s - 2], [from + 2, to - 2], [3, 6]).fine().seen(NEAREST));
+                b.put(Solid::new(PANE, [-s + 2, s - 2], [from + 2, to - 2], [4, 5]).fine().seen(NEAREST));
+            }
+            b.put(Solid::new(p.shop, [-s, s], [from, to], [3, 6]).fine().seen(0b10));
+            b.put(Solid::new(PANE, [-s + 3, s - 3], [from + 2, to - 2], [3, 6]).fine().seen(0b10));
+            b.put(Solid::new(DARK, [-s + 3, s - 3], [from + 2, to - 2], [3, WALL + 24]).fine().seen(FAR));
+        }
+        // Transom bar & vertical prism-glass transom mullions.
+        b.put(Solid::new(p.iron, [-s, s], [bar, bar + 4], [-2, 10]).fine());
+        let lights = ((w - 4) / 14).max(1);
+        let step = ((w - 4) / lights).max(1);
+        if lights > 1 {
+            b.put(Solid::new(p.shop, [-s + 1 + step, -s + 2 + step], [bar + 4, head], [3, 6]).fine().seen(NEAREST).row(lights - 1, step, 0));
+        }
+        let mid = (bar + 4 + head) / 2;
+        b.put(Solid::new(p.shop, [-s + 2, s - 2], [mid, mid + 1], [3, 6]).fine().seen(NEAREST));
+    })
+}
+
+/// Wrought-iron central fire-escape balconies and diagonal stair rails across upper floors (`BrickCommercial`).
+pub fn fire_escape(b: &mut Builder, p: &Paint, floors: &[i16], w: i16) {
+    if floors.len() < 2 || w < 48 {
+        return;
+    }
+    let p = *p;
+    let landing = b.thing(format!("fire escape landing {w} {}", p.iron), |b| {
+        let s = w / 2;
+        let out = 22;
+        // Steel grating deck and side brackets.
+        b.put(Solid::new(p.iron, [-s, s], [-2, 1], [-out, 0]).fine().seen(0b111));
+        for x in [-s, s - 2] {
+            b.put(Solid::new(p.iron, [x, x + 2], [-14, -2], [-out + 4, 0]).fine().seen(0b11));
+            b.put(Solid::new(p.iron, [x, x + 2], [1, 34], [-out, -out + 2]).fine().seen(0b11));
+            b.put(Solid::new(p.iron, [x, x + 2], [32, 34], [-out, 0]).fine().seen(0b11));
+        }
+        // Front handrail & thin vertical pickets.
+        b.put(Solid::new(p.iron, [-s, s], [32, 34], [-out, -out + 2]).fine().seen(0b111));
+        b.put(Solid::new(p.iron, [-s, s], [16, 17], [-out, -out + 1]).fine().seen(NEAREST));
+        let pickets = ((w - 4) / 6).max(1);
+        b.put(Solid::new(p.iron, [-s + 2, -s + 3], [1, 32], [-out, -out + 1]).fine().seen(NEAREST).row(pickets, 6, 0));
+    });
+    for (n, pair) in floors.windows(2).enumerate() {
+        let y = pair[0];
+        b.stand(landing, 0.0, f32::from(y), 0.0, 0, false);
+        if n + 2 < floors.len() {
+            let rise = pair[1] - pair[0];
+            let s = (w / 2 - 6).max(16);
+            let dir = if n % 2 == 0 { 1 } else { -1 };
+            let stairs = b.thing(format!("fire escape stair {s} {rise} {dir} {}", p.iron), |b| {
+                let (y_start, climb) = if dir > 0 { (2, rise - 2) } else { (rise, -(rise - 2)) };
+                b.put(Solid::new(p.iron, [-s, s], [0, y_start], [-18, -14]).form(SLOPE_A, climb, 3).fine().seen(0b11));
+                b.put(Solid::new(p.iron, [-s, s], [0, y_start + 24], [-18, -17]).form(SLOPE_A, climb, 2).fine().seen(NEAREST));
+            });
+            b.stand(stairs, 0.0, f32::from(y), 0.0, 0, false);
+        }
+    }
+}
+
+/// Wide grouped / tripartite window with slim Deco mullions and clean stone sill (`StuccoApartment`).
+pub fn grouped_window(b: &mut Builder, p: &Paint, w: i16, h: i16, panes: i16, dress: u8) -> u16 {
+    let p = *p;
+    let panes = panes.clamp(2, 4);
+    b.thing(format!("grouped win {w} {h} {panes} {dress} {} {}", p.trim, p.sash), |b| {
+        let s = w / 2;
+        b.put(Solid::new(0, [-s, s], [0, h], [-4, WALL + 1]).fine());
+        // Flush stucco/stone surround + stepped geometric Deco header band + thin sill.
+        b.put(Solid::new(p.trim, [-s - 4, s + 4], [h, h + 6], [-2, INTO]).fine());
+        b.put(Solid::new(p.shade, [-s - 2, s + 2], [h + 6, h + 8], [-3, INTO]).fine().seen(0b11));
+        b.put(Solid::new(p.trim, [-s - 4, s + 4], [-4, 0], [-4, INTO]).fine());
+        // Outer slim dark steel casement frame.
+        for x in [-s, s - 2] {
+            b.put(Solid::new(p.sash, [x, x + 2], [0, h], [2, WALL]).fine().seen(NEAREST));
+        }
+        b.put(Solid::new(p.sash, [-s, s], [0, 2], [2, WALL]).fine().seen(NEAREST));
+        b.put(Solid::new(p.sash, [-s, s], [h - 2, h], [2, WALL]).fine().seen(NEAREST));
+        // Full glass sheet + horizontal transom muntin + slim recessed dark metal mullions (tripartite: 25% / 50% / 25%).
+        b.put(Solid::new(PANE, [-s + 2, s - 2], [2, h - 2], [4, 5]).fine().seen(NEAREST));
+        let transom = h * 3 / 4;
+        b.put(Solid::new(p.sash, [-s + 2, s - 2], [transom, transom + 2], [3, 6]).fine().seen(NEAREST));
+        if panes == 3 && w >= 80 {
+            let inner = w / 4;
+            for x in [-inner - 1, inner] {
+                b.put(Solid::new(p.sash, [x, x + 2], [2, h - 2], [3, 6]).fine().seen(0b111));
+            }
+        } else {
+            let step = (w / panes).max(12);
+            for i in 1..panes {
+                let x = -s + i * step;
+                b.put(Solid::new(p.sash, [x - 1, x + 1], [2, h - 2], [3, 6]).fine().seen(0b111));
+            }
+        }
+        // Mid/far LODs.
+        b.put(Solid::new(p.sash, [-s, s], [0, h], [2, 6]).fine().seen(MID));
+        b.put(Solid::new(PANE, [-s + 3, s - 3], [3, h - 3], [3, 6]).fine().seen(0b10));
+        b.put(Solid::new(DARK, [-s + 3, s - 3], [3, h - 3], [2, 6]).fine().seen(0b100));
+        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
+        dressing(b, &p, s, h, dress);
+    })
+}
+
+/// Stepped Deco stucco parapet with thin stone coping and zero bracket overhang (`StuccoApartment`).
+pub fn stepped_parapet(b: &mut Builder, p: &Paint, a: [i16; 2], roof: i16, base_h: i16, step_h: i16) {
+    let long = a[1] - a[0];
+    let top = roof + base_h;
+    let coping = kind(CONCRETE, grey(3));
+    // Flush speed-line groove band near parapet top (projecting at most 2 q).
+    b.put(Solid::new(p.trim, a, [top - 10, top - 7], [-2, INTO]).fine().seen(0b111));
+    b.put(Solid::new(p.shade, a, [top - 7, top - 5], [-1, INTO]).fine().seen(0b11));
+    if long >= 240 && step_h >= 12 {
+        let mid_lo = a[0] + long / 5;
+        let mid_hi = a[1] - long / 5;
+        let ctr_lo = a[0] + long / 3;
+        let ctr_hi = a[1] - long / 3;
+        let h1 = top + step_h / 2;
+        let h2 = top + step_h;
+        // Side coping runs.
+        b.put(Solid::new(coping, [a[0], mid_lo], [top - 3, top], [-3, WALL + 1]).fine().seen(ALL));
+        b.put(Solid::new(coping, [mid_hi, a[1]], [top - 3, top], [-3, WALL + 1]).fine().seen(ALL));
+        // Intermediate Deco step.
+        b.put(Solid::new(p.body, [mid_lo, mid_hi], [top - 2, h1 - 3], [0, WALL]));
+        b.put(Solid::new(coping, [mid_lo, ctr_lo], [h1 - 3, h1], [-3, WALL + 1]).fine().seen(ALL));
+        b.put(Solid::new(coping, [ctr_hi, mid_hi], [h1 - 3, h1], [-3, WALL + 1]).fine().seen(ALL));
+        // Central Deco crest step.
+        b.put(Solid::new(p.body, [ctr_lo, ctr_hi], [h1 - 2, h2 - 3], [0, WALL]));
+        b.put(Solid::new(coping, [ctr_lo, ctr_hi], [h2 - 3, h2], [-3, WALL + 1]).fine().seen(ALL));
+        // Subtle vertical Deco ribs on the central crest.
+        let ribs = ((ctr_hi - ctr_lo - 16) / 14).clamp(1, 9);
+        b.put(Solid::new(p.trim, [ctr_lo + 8, ctr_lo + 11], [top - 4, h2 - 5], [-2, 0]).fine().seen(0b11).row(ribs, 14, 0));
+    } else {
+        b.put(Solid::new(coping, a, [top - 3, top], [-3, WALL + 1]).fine().seen(ALL));
+    }
+}
+
+/// Recessed formal apartment lobby portal with stepped Deco surround and open glazed double doors (`StuccoApartment`).
+pub fn deco_lobby_portal(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h: i16) {
+    let p = *p;
+    let part = b.thing(format!("deco portal {w} {h} {} {}", p.base, p.trim), |b| {
+        let s = w / 2;
+        let recess = 20;
+        // Cut recessed formal vestibule cleanly open from sidewalk to interior.
+        b.put(Solid::new(0, [-s, s], [0, h + 16], [-6, recess + 4]).fine());
+        // Terrazzo threshold and alcove floor.
+        b.put(Solid::new(kind(CONCRETE, colour(3, 0)), [-s - 8, s + 8], [-12, 0], [-8, recess + 4]).fine());
+        // Stepped stone Deco portal surround on outer wall.
+        for (off, wide, top_add, out) in [(0, 10, 18, 4), (6, 6, 26, 2)] {
+            for x in [-s - off - wide, s + off] {
+                b.put(Solid::new(p.trim, [x, x + wide], [0, h + top_add], [-out, WALL]).fine());
+            }
+            b.put(Solid::new(p.trim, [-s - off - wide, s + off + wide], [h + top_add - 8, h + top_add], [-out, WALL]).fine());
+        }
+        // Recessed vestibule side cheeks and soffit.
+        for x in [-s - 3, s] {
+            b.put(Solid::new(p.base, [x, x + 3], [0, h + 16], [0, recess]).fine().seen(NEAR));
+        }
+        b.put(Solid::new(p.trim, [-s, s], [h, h + 16], [recess - 3, recess]).fine());
+        b.put(Solid::new(PANE, [-s + 3, s - 3], [h + 2, h + 13], [recess - 2, recess - 1]).fine().seen(NEAR));
+        b.put(Solid::new(DARK, [-s + 3, s - 3], [0, h + 13], [recess - 2, recess + 12]).fine().seen(FAR));
+        // Open glazed bronze/steel double doors folded back against the vestibule sides.
+        let leaf = (w - 8) / 2;
+        for (x, inner) in [(-s, -s + 3), (s - 3, s)] {
+            b.put(Solid::new(p.sash, [x, inner], [0, h], [recess, recess + leaf]).fine().seen(NEAR));
+            b.put(Solid::new(0, [x, inner], [24, h - 6], [recess + 4, recess + leaf - 4]).fine().seen(NEAR));
+            b.put(Solid::new(PANE, [x + 1, x + 2], [24, h - 6], [recess + 4, recess + leaf - 4]).fine().seen(NEAREST));
+            b.put(Solid::new(p.gold, [x, inner], [34, 48], [recess + leaf - 5, recess + leaf - 3]).fine().seen(NEAREST));
+        }
+        // Geometric Deco wall sconces flanking the portal.
+        let lamp_glass = kind(LAMP, colour(3, 1));
+        for side in [-1i16, 1] {
+            let x = side * (s + 14);
+            b.put(Solid::new(p.sash, [x - 3, x + 3], [58, 78], [-3, 0]).fine().seen(0b11));
+            b.put(Solid::new(lamp_glass, [x - 2, x + 2], [62, 74], [-6, -2]).fine().seen(0b11));
+        }
+    });
+    b.stand(part, at, y, 0.0, 0, false);
+    b.lamp(at - f32::from(w) * 0.5 - 14.0, y + 68.0, -8.0, 0.7);
+    b.lamp(at + f32::from(w) * 0.5 + 14.0, y + 68.0, -8.0, 0.7);
+}
+
+/// Tall narrow Victorian sash window with pronounced ornate trim surround and corbeled hood (`VictorianFlat`).
+pub fn victorian_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: u8) -> u16 {
+    let p = *p;
+    b.thing(format!("vic sash {w} {h} {dress} {} {}", p.trim, p.sash), |b| {
+        let s = w / 2;
+        let half = h / 2;
+        b.put(Solid::new(0, [-s, s], [0, h], [-6, WALL + 1]).fine());
+        // Pronounced Victorian casing: wide fluted side boards, bracketed hood cap, deep sill & apron.
+        for x in [-s - 6, s] {
+            b.put(Solid::new(p.trim, [x, x + 6], [-4, h + 4], [-3, 2]).fine().seen(ALL));
+            b.put(Solid::new(p.shade, [x + 2, x + 4], [2, h - 1], [-4, -3]).fine().seen(NEAREST));
+            // Corbel ear brackets under the hood and sill.
+            b.put(Solid::new(p.trim, [x + 1, x + 5], [h + 1, h + 9], [-7, 0]).fine().seen(0b11));
+            b.put(Solid::new(p.trim, [x + 1, x + 5], [-12, -4], [-5, 0]).fine().seen(0b11));
+        }
+        b.put(Solid::new(p.trim, [-s - 7, s + 7], [h, h + 8], [-4, 2]).fine());
+        b.put(Solid::new(p.accent, [-s - 4, s + 4], [h + 2, h + 6], [-5, -4]).fine().seen(NEAREST));
+        b.put(Solid::new(p.trim, [-s - 9, s + 9], [h + 8, h + 12], [-9, 1]).fine());
+        b.put(Solid::new(p.trim, [-s - 8, s + 8], [-4, 0], [-7, INTO]).fine());
+        b.put(Solid::new(p.trim, [-s - 5, s + 5], [-11, -4], [-3, 0]).fine().seen(0b11));
+        // Double-hung sash frame with vertical mullion bar.
+        for x in [-s, s - 2] {
+            b.put(Solid::new(p.trim, [x, x + 2], [0, h], [0, WALL]).fine().seen(NEAREST));
+        }
+        b.put(Solid::new(p.trim, [-s, s], [h - 2, h], [0, WALL]).fine().seen(NEAREST));
+        for (from, to, o) in [(half, h - 2, 2), (1, half + 2, 4)] {
+            b.put(Solid::new(p.sash, [-s + 2, s - 2], [from, to], [o, o + 2]).fine().seen(NEAREST));
+            if w > 12 && to - from > 6 {
+                b.put(Solid::new(0, [-s + 4, s - 4], [from + 3, to - 3], [o, o + 2]).fine().seen(NEAREST));
+                b.put(Solid::new(PANE, [-s + 4, s - 4], [from + 3, to - 3], [o + 1, o + 2]).fine().seen(NEAREST));
+            }
+        }
+        b.put(Solid::new(p.sash, [-s, s], [0, h], [2, 6]).fine().seen(MID));
+        for (from, to) in [(half + 2, h - 5), (5, half - 2)] {
+            b.put(Solid::new(0, [-s + 3, s - 3], [from, to], [2, 6]).fine().seen(0b10));
+            b.put(Solid::new(PANE, [-s + 3, s - 3], [from, to], [3, 6]).fine().seen(0b10));
+            b.put(Solid::new(DARK, [-s + 3, s - 3], [from, to], [2, 6]).fine().seen(0b100));
+        }
+        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
+        dressing(b, &p, s, h, dress);
+    })
+}
+
+/// Builds a Victorian canted bay window with angled 45-degree returns and tall narrow sash windows (`VictorianFlat`).
+pub fn build_victorian_bay(bay: &Bay, b: &mut Builder, p: &Paint, floors: &[i16], sill: i16, high: i16, dress: impl Fn(usize, usize) -> u8) {
+    let (s, flat) = (bay.w / 2, bay.w / 2 - bay.out);
+    let [Some(&first), Some(&last)] = [floors.first(), floors.last()] else { return };
+    b.put(bay.band(p.body, [first - SLAB, last], 0).seen(FAR));
+    let half = bay.cheek() / 2;
+    for (a, turn) in [(-1.0, 7), (1.0, 1)] {
+        b.at(a * f32::from(s + flat) * 0.5, 0.0, -f32::from(bay.out) * 0.5, turn, |b| {
+            b.lattice([-half, half], [-28, WALL + 2], [first - SLAB - 18, last + 30]);
+        });
+    }
+    // Ornate corbelled bracket base under the canted bay.
+    for (i, e) in [-4, -14, -24].into_iter().enumerate() {
+        let y = first - SLAB - 6 * (i as i16 + 1);
+        b.put(bay.band(p.trim, [y, y + 6], e).fine().seen(0b111));
+    }
+    for (n, pair) in floors.windows(2).enumerate() {
+        let [low, top] = [pair[0], pair[1]];
+        let ceiling = top - SLAB;
+        b.put(bay.band(p.trim, [low - SLAB, low], 0).seen(NEAR));
+        b.put(bay.band(p.trim, [low - 8, low + 1], 2).fine());
+        b.put(bay.band(p.trim, [low - 1, low + 2], 5).fine().seen(0b111));
+        b.put(bay.band(p.shade, [low - 5, low - 3], 3).fine().seen(NEAREST));
+        b.put(Solid::new(p.floor, [-s, s], [low - 4, low], [-bay.out, WALL]).form(CANT, bay.out, 0).seen(NEAR));
+        b.put(bay.band(0, [low, low + 4], -4).fine().seen(NEAR));
+        b.cut([-s + 10, s - 10], [low, ceiling], [-2, WALL + 1]);
+        for (x, room) in [(-s + 10, -s + 5), (s - 12, s - 10)] {
+            b.put(Solid::new(p.trim, [x, x + 2], [low, ceiling], [-6, WALL + 1]).fine().seen(NEAR));
+            b.put(Solid::new(p.trim, [room, room + 5], [low, ceiling], [WALL, WALL + 2]).fine().seen(NEAREST));
+        }
+        b.wall(p.body, [-flat, flat], [low, ceiling], [-bay.out, -bay.out + WALL], NEAR, 3);
+        let mid = f32::from(s + flat) * 0.5;
+        for (a, turn) in [(-mid, 7), (mid, 1)] {
+            b.at(a, 0.0, -f32::from(bay.out) * 0.5, turn, |b| {
+                b.wall(p.body, [-half, half], [low, ceiling], [0, WALL], NEAR, 3);
+            });
+        }
+        let (wide, narrow) = ((flat * 2 - 14).clamp(24, 34), (bay.cheek() - 22).clamp(20, 26));
+        let front = victorian_sash_window(b, p, wide, high, dress(n, 0));
+        b.stand(front, 0.0, f32::from(low + sill), -f32::from(bay.out), 0, false);
+        let apron = panel(b, p.trim, p.accent, wide + 6, (sill - 10).max(10));
+        b.stand(apron, 0.0, f32::from(low + 2), -f32::from(bay.out), 0, false);
+        for (i, (a, turn)) in [(-mid, 7), (mid, 1)].into_iter().enumerate() {
+            let side = victorian_sash_window(b, p, narrow, high, dress(n, 1 + i));
+            b.stand(side, a, f32::from(low + sill), -f32::from(bay.out) * 0.5, turn, false);
+            let apron = panel(b, p.trim, p.accent, narrow + 4, (sill - 10).max(10));
+            b.stand(apron, a, f32::from(low + 2), -f32::from(bay.out) * 0.5, turn, false);
+        }
+    }
+}
+
+/// Victorian gabled pediment crest crowning the bracketed cornice (`VictorianFlat`).
+pub fn gabled_crest(b: &mut Builder, p: &Paint, mid: f32, w: i16, top: i16, peak: i16) {
+    let p = *p;
+    let half = (w / 2).max(36);
+    let crest = b.part(format!("gable crest {half} {peak} {} {}", p.trim, p.accent), |b| {
+        // Triangular pediment backing + accent tympanum + bargeboard mouldings.
+        b.put(Solid::new(p.trim, [-half, 0], [0, 4], [-14, WALL]).form(SLOPE_A, peak, 0).fine());
+        b.put(Solid::new(p.trim, [0, half], [0, 4 + peak], [-14, WALL]).form(SLOPE_A, -peak, 0).fine());
+        let inner = (half - 10).max(12);
+        let ip = (peak - 8).max(8);
+        b.put(Solid::new(p.accent, [-inner, 0], [2, 4], [-15, -13]).form(SLOPE_A, ip, 0).fine().seen(0b11));
+        b.put(Solid::new(p.accent, [0, inner], [2, 4 + ip], [-15, -13]).form(SLOPE_A, -ip, 0).fine().seen(0b11));
+        // Sloping roof cap and turned peak finial.
+        b.put(Solid::new(p.trim, [-half - 6, 0], [4, 8], [-22, WALL]).form(SLOPE_A, peak + 2, 5).fine());
+        b.put(Solid::new(p.trim, [0, half + 6], [4, 10 + peak], [-22, WALL]).form(SLOPE_A, -(peak + 2), 5).fine());
+        b.put(Solid::new(p.trim, [-3, 3], [peak + 4, peak + 24], [-14, -8]).form(ROUND, 0, 20).fine().seen(0b111));
+    });
+    b.stand(crest, mid, f32::from(top), 0.0, 0, false);
+}
+
+/// Raised Victorian exterior stoop stair leading cleanly from street grade up to a raised parlor door (`VictorianFlat`).
+pub fn raised_stoop(b: &mut Builder, p: &Paint, at: f32, street_y: i16, rise: i16, door_w: i16, door_h: i16) {
+    let p = *p;
+    let steps = (rise / 8).clamp(2, 5);
+    let run = 10;
+    let total_run = steps * run;
+    let part = b.thing(format!("stoop {door_w} {door_h} {rise} {steps} {} {}", p.trim, p.door), |b| {
+        let s = door_w / 2;
+        let walk_s = s + 4;
+        // Cut open headroom through the front wall from street grade up to transom top.
+        b.put(Solid::new(0, [-s, s], [rise - 12, rise + door_h + 18], [-total_run - 4, WALL + 6]).fine());
+        // Walkable steps rising from `o = -total_run` to `o = 0` (top landing runs `o = 0..WALL + 2`).
+        let stone = kind(CONCRETE, grey(5));
+        for i in 0..steps {
+            let step_top = (i + 1) * rise / steps;
+            let o0 = -total_run + i * run;
+            let o1 = o0 + run;
+            b.put(Solid::new(p.base, [-walk_s, walk_s], [-20, step_top - 2], [o0, o1]).fine());
+            b.put(Solid::new(stone, [-walk_s, walk_s], [step_top - 2, step_top], [o0 - 1, o1]).fine());
+        }
+        // Top landing slab flush with raised parlor floor (`y = rise`).
+        b.put(Solid::new(p.base, [-walk_s, walk_s], [-20, rise - 2], [0, WALL + 2]).fine());
+        b.put(Solid::new(stone, [-walk_s, walk_s], [rise - 2, rise], [-1, WALL + 2]).fine());
+        // Flanking stoop cheek walls, newel posts, and sloped handrails (strictly outside walking width `walk_s`).
+        for side in [-1i16, 1] {
+            let x0 = if side < 0 { -walk_s - 6 } else { walk_s };
+            let x1 = x0 + 6;
+            b.put(Solid::new(p.trim, [x0, x1], [-16, rise + 14], [-total_run, 2]).fine());
+            b.put(Solid::new(p.trim, [x0 - 1, x1 + 1], [0, 38], [-total_run - 2, -total_run + 6]).fine().seen(0b111));
+            b.put(Solid::new(p.door, [x0, x1], [24, 28], [-total_run, 2]).form(SLOPE_O, rise, 4).fine().seen(0b111));
+            // Portico columns framing the doorway up to the Victorian porch hood.
+            b.put(Solid::new(p.trim, [x0, x1], [rise, rise + door_h + 20], [-8, 2]).fine());
+            b.put(Solid::new(p.trim, [x0 - 2, x1 + 2], [rise + door_h + 16, rise + door_h + 22], [-10, 2]).fine().seen(0b11));
+        }
+        // Victorian bracketed porch hood above the transom.
+        let hood_y = rise + door_h + 18;
+        b.put(Solid::new(p.trim, [-walk_s - 10, walk_s + 10], [hood_y, hood_y + 8], [-16, 2]).fine());
+        b.put(Solid::new(p.accent, [-walk_s - 6, walk_s + 6], [hood_y + 2, hood_y + 6], [-17, -15]).fine().seen(NEAREST));
+        b.put(Solid::new(p.trim, [-walk_s - 12, walk_s + 12], [hood_y + 8, hood_y + 12], [-22, 2]).fine());
+    });
+    b.stand(part, at, f32::from(street_y), 0.0, 0, false);
+    // Open panelled Victorian front door at the top of the stoop (`y = street_y + rise`).
+    let door = street_door(b, &p, door_w, door_h, 1);
+    b.stand(door, at, f32::from(street_y + rise), 0.0, 0, false);
+    // Warm porch lamp under the hood.
+    b.lamp(at, f32::from(street_y + rise + door_h + 12), -8.0, 0.8);
+}
+
+/// Wide horizontal ribbon window band with slim aluminum/steel mullions (`ModernFlat`).
+pub fn ribbon_window(b: &mut Builder, p: &Paint, w: i16, h: i16, panes: i16, dress: u8) -> u16 {
+    let p = *p;
+    let panes = panes.clamp(2, 6);
+    b.thing(format!("ribbon win {w} {h} {panes} {dress} {} {}", p.trim, p.sash), |b| {
+        let s = w / 2;
+        b.put(Solid::new(0, [-s, s], [0, h], [-2, WALL + 1]).fine());
+        // Flush sleek anodized metal perimeter frame (zero projecting Victorian mouldings).
+        for x in [-s, s - 2] {
+            b.put(Solid::new(p.trim, [x, x + 2], [0, h], [0, WALL]).fine());
+        }
+        b.put(Solid::new(p.trim, [-s, s], [0, 2], [-1, WALL]).fine());
+        b.put(Solid::new(p.trim, [-s, s], [h - 2, h], [-1, WALL]).fine());
+        // Continuous recessed concrete shadow line above and below the ribbon.
+        b.put(Solid::new(p.shade, [-s - 2, s + 2], [-2, 0], [-1, 1]).fine().seen(0b11));
+        b.put(Solid::new(p.shade, [-s - 2, s + 2], [h, h + 2], [-1, 1]).fine().seen(0b11));
+        // Clear horizontal glass band divided by thin equal steel mullions.
+        b.put(Solid::new(PANE, [-s + 2, s - 2], [2, h - 2], [3, 4]).fine().seen(NEAREST));
+        let step = (w / panes).max(16);
+        for i in 1..panes {
+            let x = -s + i * step;
+            b.put(Solid::new(p.trim, [x - 1, x + 1], [2, h - 2], [1, 6]).fine().seen(0b111));
+        }
+        // Horizontal transom/hopper bar in lower third for midcentury proportion.
+        let bar = h / 4;
+        b.put(Solid::new(p.trim, [-s + 2, s - 2], [bar, bar + 1], [2, 5]).fine().seen(NEAREST));
+        // Mid/far LODs.
+        b.put(Solid::new(p.trim, [-s, s], [0, h], [1, 5]).fine().seen(MID));
+        b.put(Solid::new(PANE, [-s + 2, s - 2], [2, h - 2], [2, 5]).fine().seen(0b10));
+        b.put(Solid::new(DARK, [-s + 2, s - 2], [2, h - 2], [1, 5]).fine().seen(0b100));
+        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [1, WALL + 24]).fine().seen(0b11000));
+        dressing(b, &p, s, h, dress);
+    })
+}
+
+/// Minimal flat-roof metal gravel-stop coping with zero overhang (`ModernFlat`).
+pub fn flat_coping(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
+    b.put(Solid::new(p.trim, a, [top - 3, top], [-2, WALL + 1]).fine().seen(ALL));
+    b.put(Solid::new(p.shade, a, [top - 5, top - 3], [-1, 1]).fine().seen(0b11));
+}
+
+/// Sleek midcentury wide overhead garage door with horizontal ribs and top glass strip (`ModernFlat`).
+pub fn modern_garage_door(b: &mut Builder, p: &Paint, w: i16, h: i16) -> u16 {
+    let p = *p;
+    b.part(format!("modern garage {w} {h} {} {}", p.trim, p.accent), |b| {
+        let s = w / 2;
+        // Clean recessed concrete/steel reveal framing the wide opening.
+        b.put(Solid::new(p.trim, [-s - 3, s + 3], [0, h + 3], [-1, WALL]).fine());
+        b.put(Solid::new(0, [-s, s], [-8, h], [-2, WALL + 1]).fine());
+        // Recessed flush overhead door panels.
+        b.put(Solid::new(p.accent, [-s, s], [-8, h], [4, 7]).fine());
+        // Horizontal slatted reveal lines across the wide door.
+        let slats = (h / 14).max(3);
+        for j in 1..slats {
+            let y = j * (h - 16) / slats;
+            b.put(Solid::new(p.trim, [-s + 2, s - 2], [y, y + 1], [3, 5]).fine().seen(0b11));
+        }
+        // Sleek horizontal row of frosted top lites.
+        let top_lo = h - 14;
+        let top_hi = h - 4;
+        let n = (w / 28).max(2);
+        let each = (w - 8) / n;
+        b.put(Solid::new(DARK, [-s + 5, -s + each + 1], [top_lo, top_hi], [3, 5]).fine().seen(0b11).row(n, each, 0));
+    })
+}
+
+/// Deeply recessed cedar-lined side entrance vestibule for modern SF flats (`ModernFlat`).
+pub fn modern_side_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h: i16) {
+    let p = *p;
+    let part = b.thing(format!("modern entry {w} {h} {} {}", p.door, p.trim), |b| {
+        let s = w / 2;
+        let recess = 24;
+        b.put(Solid::new(0, [-s, s], [0, h + 14], [-4, recess + 4]).fine());
+        // Flush concrete threshold slab.
+        b.put(Solid::new(kind(CONCRETE, grey(4)), [-s - 4, s + 4], [-12, 0], [-6, recess + 4]).fine());
+        // Slim metal portal surround + warm vertical wood-lined alcove walls and soffit.
+        for x in [-s - 3, s] {
+            b.put(Solid::new(p.trim, [x, x + 3], [0, h + 14], [-1, 2]).fine());
+            b.put(Solid::new(p.door, [x, x + 3], [0, h + 12], [2, recess]).fine().seen(NEAR));
+        }
+        b.put(Solid::new(p.trim, [-s - 3, s + 3], [h + 12, h + 15], [-1, recess]).fine());
+        // Transom glass above the door at the back of the alcove.
+        b.put(Solid::new(p.trim, [-s, s], [h, h + 12], [recess - 3, recess]).fine());
+        b.put(Solid::new(PANE, [-s + 2, s - 2], [h + 2, h + 10], [recess - 2, recess - 1]).fine().seen(NEAR));
+        b.put(Solid::new(DARK, [-s + 2, s - 2], [0, h + 10], [recess - 2, recess + 12]).fine().seen(FAR));
+        // Open sleek wood-and-glass entry door folded cleanly against the left wall inside.
+        let leaf = w - 6;
+        b.put(Solid::new(p.door, [-s, -s + 3], [0, h], [recess, recess + leaf]).fine().seen(NEAR));
+        b.put(Solid::new(0, [-s, -s + 3], [16, h - 8], [recess + 6, recess + leaf - 6]).fine().seen(NEAR));
+        b.put(Solid::new(PANE, [-s + 1, -s + 2], [16, h - 8], [recess + 6, recess + leaf - 6]).fine().seen(NEAREST));
+        // Recessed soffit downlight.
+        b.put(Solid::new(kind(LAMP, colour(3, 1)), [-4, 4], [h + 10, h + 12], [recess / 2 - 4, recess / 2 + 4]).fine().seen(0b11));
+    });
+    b.stand(part, at, y, 0.0, 0, false);
+    b.lamp(at, y + f32::from(h + 4), 12.0, 0.7);
 }
