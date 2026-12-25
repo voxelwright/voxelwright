@@ -422,16 +422,16 @@ async function runGpuGate() {
         const e = globalThis.engine
         e.me?.walk?.(false)
         if (eState) {
-          if (eState.hour !== undefined) e.hour(eState.hour)
-          if (eState.rain !== undefined) e.rain(eState.rain)
+          if (eState.hour !== undefined) e.hour = eState.hour
+          if (eState.rain !== undefined) e.rain = eState.rain
         }
-        e.pose(p.x, p.y, p.z, p.yaw, p.pitch)
+        Object.assign(e.pose, p)
       }, { p: pose, eState: env })
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
     }
 
     const shoot = async (name) => {
-      const buf = await shotBuffer(page)
+      const buf = await shotBuffer(page, { requireCanvas: true })
       if (outDir && name) writeFileSync(join(outDir, `${name}.png`), buf)
       return decodePng(buf)
     }
@@ -740,7 +740,7 @@ async function runGpuGate() {
       query: `${baseQuery}&tier=phone`,
       viewport: { width: 390, height: 844 },
       isMobile: true,
-      setup: 'medium',
+      setup: 'med',
       expectFittings: true,
     })
     let phoneSnap, phonePipelines
