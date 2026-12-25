@@ -39,23 +39,15 @@ A thing lives once its record's `controls` has a motor. The motor is numbers, so
 | `eye` | Where the driver's eye is when it looks from the seat |
 | `bare` | Where riders sit and the eye is when it is drawn as its own cells, cut, if its look is taller than its body (the hand-written car's are 3 cells lower) |
 | `fine` | Its look in finer cells (below) |
-| `hero`, `husk`, `powertrain` | Portable same-origin HMS1 mesh descriptor, HSK1 pack reference, and powertrain class (`combustion`, `electric`, `scooter`) preserved across shared/replayed spawns (`engine/page/vehicle-damage.ts`) |
+| `hero`, `husk`, `powertrain` | Portable same-origin sculpted vehicle descriptor and powertrain class (`combustion`, `electric`, `scooter`) preserved across shared/replayed spawns (`engine/page/vehicle-damage.ts`) |
 | `rims` | `bronze`: the prize wheels, which each page draws as its own |
 | `plate` | Only ever null: a car with its plate mounts bare, as a story car may be. Any other car's plate goes by its body, so no name is written here ([License plates](/engine-page#license-plates)) |
 | `damage` | Written by the world: compact durable vehicle damage revision (`rev`, pose-independent `impacts` (the 48 hardest: a harder blow takes the place of the mildest, #2590), `partMask`, `wheel_health`, `charred`, `glassCrack`, coarse `planes`, structural `cuts`, and physical `wear`/`detached_panels`/`hull_crush`) so snapshot restore and slow/late recovery match live play (#1151) |
 | `rest`, `driven` | Written by the world: where it last slept, and whether anyone has got on or driven it |
 
-**A look in finer cells.** The body that moves is 10 cm cells. Every drivable car and kart wears a fine look (2.5 cm or finer, riding on the body in up to eight parts of 4 or 8 cells to one of the body's), and the body's own cells are not drawn; generated streets hold no plain stand-in cars made of world cells. In a shared world the record holds no cells: each part's cells go first to `POST /world/fine`, which keeps them by their sha256, and the record names them under `controls.fine[].kept`. Every page fetches `GET /world/fine/<kept>` once.
+**Sculpted vehicles over a 10 cm coarse core (`#1141`, `#1612`, `#2161`, `#2239`).** Every launch and street vehicle renders as a 5-tier sculpted `VLOD1` polygon mesh (`L0`–`L4`, with `L2`/`L3` preloaded so cars never fall back to voxels) riding over a ~26 KiB 10 cm coarse voxel core (`Body.cells`) for systemic carving, fire, and rubble. Separate Blender-sculpted reusable wheels/brakes (`WHL1`), fitted cabins with independently swinging doors, unique California rear plates, and full physical destruction (panel crumple, scratches to bare steel, shattering glass, broken lamps, breakaway parts, shootable/deflatable tires, and exposed mechanical under-structure) run through one vehicle-agnostic pipeline.
 
-What a look may be is one rule, `lookWithin` in `engine/page/living.ts`, for a kept car's bake, a thing made by typing and a look from the shared world. It counts the parts a page wears (4 or more cells to the body's), and limits what they cost a page, not how many of their cells are filled (#584):
-
-| Limit | Most | What it protects |
-| --- | --- | --- |
-| Cells in a part's box | 5,000,000 | The smoother's memory (22 to 26 bytes a cell of the box, as a car is worn), the page's dense copies of a part (2 bytes a cell) and the shared world's 16 MB a part. A ratchet just over the largest worn part today, the Polygon's cabin at 4.29 million, not a phone measurement |
-| Cells in all the parts' boxes | 12,000,000 | The same, for a whole look |
-| Exposed faces across the parts | 1,000,000 | What a page makes, holds on the GPU and sorts, and what the record's bytes follow. The Polygon wears about 420,000 |
-
-Filled cells are not counted: most of a solid look's cells are inside it and cost nothing (87 % of the Polygon's cabin was), and counting them rewarded hollowing, which doubles the faces. A kept car's cabin is cut to the box of its own cells and its floor is 3 cm deep (`cropToFilled` and `FLOOR_DEPTH` in `engine/sf/cabin.mjs`). A thing cut by a saber or the Cleave lives on with its clipped fine/hero look once mounted (#332, #584, #1148, #1151): for coarse-core mesh cars, `remapCoarseClip` (`engine/page/hero-vehicle.ts`) remaps each `SKIN_CLIP` bitmask into a cropped occupancy grid anchored at `clip.off - shift` in the uncropped rest frame while `living.ts` tracks each carved piece's pre-cut source grid, cleave planes, and crash deformation so repeated intersecting cuts and grandchild splits keep rest-space backing registration intact (gated in `kits/test/skin-clip.mjs` and `engine/core/src/bodies/tests/streaming.rs`). In solo mode a vehicle cut before its async `finePending` resolves discards the late fine look and stays on its cut coarse cells, while in a shared world `world.mjs` records the cut and any detached panels in `controls.damage` alongside `BORN` (`carved = true`) and `SKIN_CLIP`, so slow, late-joining, and restarted clients restore the clipped hero/fine skin and HMS1 `partMask`/`planes` (only vehicles with no fine/hero skin draw their own cut coarse cells). Closed intact hero vehicles that carry no `cockpit` sub-mesh draw dark smoked `opaqueGlass` from outside instead of see-through glass over an empty backface-culled shell (`heroInstance` in `engine/page/hero-vehicle.ts`, #1137), switching back to see-through on the full skin once inside the cabin, open, cleaved, wrecked, or rebaked with a fitted cabin (#1214), while the coarse far skin continues to draw smoked glass.
+Player-made fine-cell creations still obey `lookWithin` in `engine/page/living.ts` (at most 5,000,000 cells per part box, 12,000,000 across all parts' boxes, and 1,000,000 exposed faces). In a shared world, each fine part's cells upload to `POST /world/fine` by sha256 (`controls.fine[].kept`) and every page fetches `GET /world/fine/<kept>` once. A vehicle cut by a saber or the Cleave lives on with its clipped look (`remapCoarseClip` in `engine/page/hero-vehicle.ts` remaps each `SKIN_CLIP` bitmask into rest-space backing coordinates while `living.ts` tracks pre-cut source grids, cleave planes, and crash deformation; gated in `kits/test/skin-clip.mjs` and `engine/core/src/bodies/tests/streaming.rs`). In a shared world `world.mjs` records cuts and detached panels in `controls.damage` alongside `BORN` (`carved = true`) and `SKIN_CLIP` so slow, late-joining, and restarted clients restore identical visual and physical state. Closed intact vehicles without a `cockpit` sub-mesh draw dark smoked `opaqueGlass` from outside and switch back to see-through glass once inside the cabin, open, cleaved, wrecked, or fitted with a cabin (`#1137`, `#1214`).
 
 There are five ways a thing comes alive:
 
@@ -147,9 +139,10 @@ their model and keeps that choice when a shared-world rule takes them as an
 actor. Patrol officers, helmeted pursuit officers, DoorSmash couriers, baristas,
 chefs, and clerks use their own outfits when those character packs are present.
 Residents with a seated clip use it on benches and at tables, and couriers can
-check their phones in their new outfits. Nearby models load on demand. The
-crowd uses voxel figures at a distance and for poses such as the umbrella or
-ragdoll.
+check their phones in their new outfits. Nearby models load on demand. Characters
+stay pure skeletal meshes at every distance, crowd count, hit state, and ragdoll —
+zero voxel characters ever (`#1097`) — scaling through mesh LODs and culling with
+seeded height variety and staggered clip phases.
 
 San Francisco's pedestrians are evaluated from the same shared module (`engine/sf-walks.mjs`) on both the world process (`engine/world.mjs`) and every browser page (`kits/open-world/street/index.ts`), using the square walk graphs (`life/*.json`) and signal timing (`cycleAt`, `phaseOf`).
 

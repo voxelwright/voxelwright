@@ -175,7 +175,8 @@
     "stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
     "out/stream/v20/stream.json": "Written by scripts/stream-bench.mjs into its --out folder.",
     "out/stream/stream-bench.json": "Written by scripts/stream-bench.mjs into its --out folder.",
-    "places.json": "Generated San Francisco release places index written by engine/sf/build.mjs."
+    "places.json": "Generated San Francisco release places index written by engine/sf/build.mjs.",
+    ".agents/skills/performance/references/metal-trace.md": "Retired macOS Metal System Trace doc deleted in Docs Cleanup PR B; guide/engine-page.md is cleaned up in PR A."
   },
   "CREDITS.md": {
     "engine/page/engine-sound.wasm": "Cargo build output copied by engine/core/build.mjs (the live engine sound, #2503)."

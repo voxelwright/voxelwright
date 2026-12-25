@@ -104,7 +104,7 @@ fn tonemapGt7(rgb: vec3f) -> vec3f {
   const linearEnd = 0.444;
   const k = (1.0-linearEnd) / (1.0-0.25);
   let toeX = min(x, vec3f(mid));
-  let toe = mix(mid * pow(toeX / mid, vec3f(1.28)), toeX, smoothstep(vec3f(0), vec3f(mid), toeX));
+  let toe = mix(mid * pow(toeX / mid, vec3f(1.20)), toeX, smoothstep(vec3f(0), vec3f(mid), toeX));
   let shoulder = linearEnd + k * (1.0 - exp((linearEnd - x) / k));
   let skew = select(toe, shoulder, x >= vec3f(linearEnd));
   let src = rootLms(x);
