@@ -82,6 +82,59 @@ export const HOUSE_STYLES = Object.freeze({
   modern_flat: 4,
 })
 
+/** Whole-building ground-floor trades stored in byte 31 (`trade`) of `HSE1` records (#2580). */
+export const HOUSE_TRADES = Object.freeze({
+  grocery: 0,
+  garages: 1,
+  lobby: 2,
+  cafe: 3,
+  stoop: 4,
+})
+
+/** Architectural detail override masks & values packed in byte 35 (`detail_flags`) of `HSE1` records (#2580). */
+export const HOUSE_DETAIL_FLAGS = Object.freeze({
+  bayShift: 0,
+  bay_shift: 0,
+  bayMask: 0x03,
+  bay_mask: 0x03,
+  bayDefault: 0,
+  bay_default: 0,
+  bayNone: 1,
+  bay_none: 1,
+  bayCanted: 2,
+  bay_canted: 2,
+  baySquare: 3,
+  bay_square: 3,
+  roofShift: 2,
+  roof_shift: 2,
+  roofMask: 0x0c,
+  roof_mask: 0x0c,
+  roofDefault: 0 << 2,
+  roof_default: 0 << 2,
+  roofFlat: 1 << 2,
+  roof_flat: 1 << 2,
+  roofParapet: 2 << 2,
+  roof_parapet: 2 << 2,
+  roofCornice: 3 << 2,
+  roof_cornice: 3 << 2,
+  windowShift: 4,
+  window_shift: 4,
+  windowMask: 0x30,
+  window_mask: 0x30,
+  windowDefault: 0 << 4,
+  window_default: 0 << 4,
+  windowSash: 1 << 4,
+  window_sash: 1 << 4,
+  windowGrouped: 2 << 4,
+  window_grouped: 2 << 4,
+  windowRibbon: 3 << 4,
+  window_ribbon: 3 << 4,
+  fireEscape: 1 << 6,
+  fire_escape: 1 << 6,
+  darkBase: 1 << 7,
+  dark_base: 1 << 7,
+})
+
 const grey = (step) => 1 + Math.min(step, 14)
 const colour = (hue, tone) => 16 + (hue % 24) * 10 + (tone % 10)
 const bitmask = (indices) => indices.reduce((m, i) => (m | (1 << i)) >>> 0, 0)

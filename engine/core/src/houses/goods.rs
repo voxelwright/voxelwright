@@ -298,3 +298,112 @@ pub fn tyres(b: &mut Builder) -> u16 {
         }
     })
 }
+
+/// Espresso bar counter with chrome espresso machine, glass pastry vitrine, cups, and menu board (`HouseTrade::Cafe`).
+/// Built via `Builder::thing` so every cell is `LIGHT_BUILT` and crashable by a vehicle.
+pub fn espresso_bar(b: &mut Builder, w: i16, front: Kind, light: Kind) -> u16 {
+    let w = w.max(64);
+    b.thing(format!("espresso bar {w} {front} {light}"), |b| {
+        let s = w / 2;
+        let wood_top = kind(WOOD, colour(1, 5));
+        let chrome = kind(STEEL, grey(2));
+        let dark = kind(STEEL, grey(12));
+        let cup = kind(PLASTER, WHITE);
+        // Timber/tiled service counter base & overhanging hardwood bar top.
+        put(b, front, [-s, s], [0, 38], [4, 24]);
+        put(b, wood_top, [-s - 2, s + 2], [38, 41], [0, 27]);
+        let n = (w / 20).max(2);
+        let each = w / n;
+        b.put(Solid::new(light, [-s + 2, -s + each - 2], [5, 34], [24, 25]).fine().seen(NEAREST).row(n, each, 0));
+        // Chrome commercial espresso machine with group heads and cup warmer stack.
+        let m0 = -s + 6;
+        let m1 = (m0 + 26).min(0);
+        put(b, chrome, [m0, m1], [41, 58], [6, 20]);
+        detail(b, dark, [m0 + 2, m1 - 2], [43, 52], [19, 21]);
+        detail(b, kind(LAMP, colour(0, 4)), [m0 + 3, m0 + 5], [53, 55], [20, 21]);
+        b.put(Solid::new(cup, [m0 + 3, m0 + 6], [58, 62], [9, 12]).form(ROUND, 0, 0).fine().seen(NEAREST).row(((m1 - m0 - 6) / 5).max(1), 5, 0));
+        // Clear glass pastry vitrine display case on the customer side of the bar.
+        let p0 = (s - 30).max(m1 + 6);
+        let p1 = s - 4;
+        if p1 - p0 >= 14 {
+            put(b, dark, [p0, p1], [41, 43], [8, 23]);
+            put(b, super::fittings::PANE, [p0, p1], [43, 57], [22, 23]);
+            put(b, super::fittings::PANE, [p0, p1], [56, 57], [8, 23]);
+            for (i, hue) in [colour(2, 4), colour(3, 3), colour(1, 4)].into_iter().enumerate() {
+                let px = p0 + 3 + i as i16 * ((p1 - p0 - 6) / 3).max(4);
+                if px + 4 <= p1 {
+                    b.put(Solid::new(kind(PLASTER, hue), [px, px + 4], [43, 47], [12, 18]).form(ROUND, 0, 50).fine().seen(NEAREST));
+                }
+            }
+        }
+    })
+}
+
+/// Compact café dining table with cups and two wooden café stools/chairs, centered at `(0, 0)` (`HouseTrade::Cafe`).
+/// Built via `Builder::thing` (`LIGHT_BUILT`) so vehicles smash cleanly through front-window seating.
+pub fn cafe_table_set(b: &mut Builder, seat_cloth: Kind) -> u16 {
+    b.thing(format!("cafe table set {seat_cloth}"), |b| {
+        let iron = kind(STEEL, grey(12));
+        let top = kind(WOOD, colour(2, 6));
+        let cup = kind(PLASTER, WHITE);
+        // Cast-iron pedestal base + square/round café tabletop (`65 x 65 cm`).
+        b.put(Solid::new(iron, [-7, 7], [0, 2], [-7, 7]).form(ROUND, 0, 0).fine().seen(IN));
+        put(b, iron, [-2, 2], [2, 28], [-2, 2]);
+        put(b, top, [-13, 13], [28, 30], [-13, 13]);
+        // Coffee cups and plates on the tabletop.
+        b.put(Solid::new(cup, [-8, -5], [30, 33], [-3, 0]).form(ROUND, 0, 0).fine().seen(NEAREST));
+        b.put(Solid::new(cup, [5, 8], [30, 33], [1, 4]).form(ROUND, 0, 0).fine().seen(NEAREST));
+        // Two flanking wooden café chairs/stools (`a = ±19`).
+        for side in [-1i16, 1] {
+            let cx = side * 19;
+            put(b, top, [cx - 6, cx + 6], [16, 18], [-6, 6]);
+            detail(b, seat_cloth, [cx - 5, cx + 5], [18, 19], [-5, 5]);
+            for dx in [-5, 4] {
+                for dz in [-5, 4] {
+                    put(b, iron, [cx + dx, cx + dx + 1], [0, 16], [dz, dz + 1]);
+                }
+            }
+            let back_x = if side < 0 { cx - 6 } else { cx + 5 };
+            put(b, top, [back_x, back_x + 1], [18, 33], [-6, 6]);
+        }
+    })
+}
+
+/// Formal apartment/office lobby reception desk with brass inlay, ledger, and warm desk lamp (`HouseTrade::Lobby`).
+pub fn reception_desk(b: &mut Builder, w: i16, front: Kind, trim: Kind) -> u16 {
+    let w = w.max(60);
+    b.thing(format!("reception desk {w} {front} {trim}"), |b| {
+        let s = w / 2;
+        let marble = kind(CONCRETE, colour(3, 0));
+        let brass = kind(STEEL, colour(3, 4));
+        put(b, front, [-s, s], [0, 38], [4, 24]);
+        put(b, marble, [-s - 2, s + 2], [38, 41], [0, 26]);
+        // Raised guest transaction shelf & brass reveal trim.
+        put(b, marble, [-s + 6, s - 6], [41, 45], [16, 26]);
+        detail(b, brass, [-s + 2, s - 2], [34, 36], [24, 25]);
+        detail(b, trim, [-s + 4, s - 4], [6, 32], [24, 25]);
+        // Warm banker's desk lamp & guest register book.
+        put(b, brass, [s - 18, s - 14], [41, 49], [8, 12]);
+        detail(b, kind(LAMP, colour(8, 3)), [s - 21, s - 11], [49, 53], [7, 13]);
+        detail(b, kind(PLASTER, WHITE), [-8, 8], [45, 47], [17, 24]);
+    })
+}
+
+/// Brushed-bronze/steel elevator doors with illuminated transom dial and call button panel (`HouseTrade::Lobby`).
+pub fn elevator_doors(b: &mut Builder, trim: Kind, brass: Kind) -> u16 {
+    b.thing(format!("elevator doors {trim} {brass}"), |b| {
+        let bronze = kind(STEEL, colour(2, 7));
+        let steel = kind(STEEL, grey(5));
+        // Portal surround (`w = 52 q = 1.3 m`, `h = 88 q = 2.2 m`).
+        put(b, trim, [-28, 28], [0, 92], [0, 4]);
+        // Recessed twin bronze elevator leaves with center parting seam.
+        put(b, bronze, [-22, -1], [0, 84], [2, 5]);
+        put(b, bronze, [1, 22], [0, 84], [2, 5]);
+        detail(b, steel, [-1, 1], [0, 84], [2, 5]);
+        // Illuminated floor indicator dial over the transom & hall call button plate.
+        detail(b, brass, [-12, 12], [85, 91], [4, 5]);
+        detail(b, kind(LAMP, colour(3, 2)), [-6, 6], [86, 90], [5, 6]);
+        detail(b, brass, [24, 27], [38, 48], [4, 5]);
+        detail(b, kind(LAMP, colour(3, 1)), [25, 26], [42, 44], [5, 6]);
+    })
+}

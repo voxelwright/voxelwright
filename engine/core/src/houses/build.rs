@@ -61,11 +61,13 @@ pub struct Builder {
     light: bool,
     /// Whether the lamps hung now are out of an evening.
     pub out: bool,
+    /// Preserves legacy `Room::light` drop height strictly for `Site::is_legacy_edwardian()`.
+    pub legacy_lights: bool,
 }
 
 impl Default for Builder {
     fn default() -> Self {
-        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0, mirrored: false }, known: HashMap::new(), telling: false, light: false, out: false }
+        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0, mirrored: false }, known: HashMap::new(), telling: false, light: false, out: false, legacy_lights: false }
     }
 }
 
