@@ -34,8 +34,9 @@ const { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, REFL_PARAMS_BYTES, SHADOWS, MIRRO
 const { CLASS_ALL, CLASS_CLEAR, CLASS_GROUND, CLASS_SKY, CLASS_SOFT, CLASS_WALL, SHADE_CLASS_OF_STUFF, shadeClassOf } = await import('../page/march-shade/shade-class.ts')
 const {
   SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_RESET, SHADE_TILE_ARGS_STRIDE_U32, SHADE_TILE_BUCKETS,
-  SHADE_TILE_BUCKET_WGSL, SHADE_TILE_DRAW_VERTICES, SHADE_TILE_LISTS_OFF, SHADE_TILE_SIZE,
-  classifyShadeTiles16, packShadeTileCoord, shadeTileBucketOfMask, shadeTileGrid, tileListsAsked, unpackShadeTileCoord,
+  SHADE_TILE_BUCKET_WGSL, SHADE_TILE_DRAW_VERTICES, SHADE_TILE_LISTS_OFF, SHADE_TILE_MAX_COLS,
+  SHADE_TILE_SIZE, SHADE_TILE_SPAN_MAX_ROWS, classifyShadeTiles16, coalesceShadeTileSpans,
+  packShadeTileSpan, shadeTileBucketOfMask, shadeTileGrid, tileListsAsked, unpackShadeTileSpan,
 } = await import('../page/march-shade/tile-lists.ts')
 const { marcher } = await import('../page/march.ts')
 
@@ -120,11 +121,11 @@ test('5-bucket disjoint mask classifier maps every non-empty 5-bit mask uniquely
   assert.equal(shadeTileBucketOfMask((1 << CLASS_SKY) | (1 << CLASS_WALL)), CLASS_ALL, 'mixed sky+wall goes to fallback 0')
   assert.equal(shadeTileBucketOfMask((1 << CLASS_GROUND) | (1 << CLASS_SOFT)), CLASS_ALL, 'mixed ground+soft goes to fallback 0')
 
-  // Single-exit WGSL helpers and pack/unpack round-trip.
+  // Single-exit WGSL helpers and horizontal-span pack/unpack round-trip (10-bit tx0, 10-bit spanLen-1, 12-bit ty).
   assert.equal(extractWgslFn(SHADE_TILE_BUCKET_WGSL, 'shadeTileBucketOfMask').match(/\breturn\b/g)?.length, 1)
-  assert.equal(extractWgslFn(SHADE_TILE_BUCKET_WGSL, 'packShadeTileCoord').match(/\breturn\b/g)?.length, 1)
-  for (const [tx, ty] of [[0, 0], [1, 0], [0, 1], [211, 80], [65535, 65535]]) {
-    assert.deepEqual(unpackShadeTileCoord(packShadeTileCoord(tx, ty)), [tx, ty])
+  assert.equal(extractWgslFn(SHADE_TILE_BUCKET_WGSL, 'packShadeTileSpan').match(/\breturn\b/g)?.length, 1)
+  for (const [tx0, spanLen, ty] of [[0, 1, 0], [1, 1, 0], [0, 212, 80], [211, 1, 80], [0, 1024, 255], [1023, 1, 4095]]) {
+    assert.deepEqual(unpackShadeTileSpan(packShadeTileSpan(tx0, spanLen, ty)), [tx0, spanLen, ty])
   }
 })
 
@@ -187,46 +188,64 @@ test('classifyShadeTiles16 partitions every tile disjointly, handles partial/odd
   const got = classifyShadeTiles16(vis0W, vis1, W, H, true)
   assert.deepEqual(got.grid, [6, 2])
   assert.equal(got.maxTiles, 12)
-  // Expected buckets with mirrors=true:
-  // fallback(0): (4,0) water, (5,0) mixed wall+ground, (1,1) glass, (2,1) wall+pane, (3,1) mixed sky+soft => 5
-  // sky(1):      (0,0), (0,1) => 2
-  // ground(2):   (1,0), (4,1) => 2
-  // wall(3):     (2,0) => 1
-  // soft(4):     (3,0), (5,1) => 2
-  assert.deepEqual(got.counts, [5, 2, 2, 1, 2])
-  assert.equal(got.counts.reduce((a, b) => a + b, 0), 12, 'sum(counts) == numTiles')
+  // Expected tile counts with mirrors=true:
+  // fallback(0): (4,0)+(5,0) [1 coalesced span of len 2], (1,1)+(2,1)+(3,1) [1 coalesced span of len 3] => 5 tiles, 2 spans
+  // sky(1):      (0,0), (0,1) => 2 tiles, 2 spans
+  // ground(2):   (1,0), (4,1) => 2 tiles, 2 spans
+  // wall(3):     (2,0) => 1 tile, 1 span
+  // soft(4):     (3,0), (5,1) => 2 tiles, 2 spans
+  assert.deepEqual(got.tileCounts, [5, 2, 2, 1, 2])
+  assert.deepEqual(got.counts, [2, 2, 2, 1, 2], 'contiguous same-bucket tiles coalesce into horizontal spans')
+  assert.equal(got.totalSpans, 9)
+  assert.equal(got.tileCounts.reduce((a, b) => a + b, 0), 12, 'sum(tileCounts) == numTiles')
 
-  // Verify DrawIndirectParameters and exact disjoint tile set.
+  // Verify DrawIndirectParameters, strict scanline order, and exact disjoint tile coverage across coalesced spans.
   const seen = new Set()
   for (let b = 0; b < SHADE_TILE_BUCKETS; b++) {
     const off = b * SHADE_TILE_ARGS_STRIDE_U32
     assert.equal(got.args[off + 0], 6, `bucket ${b} vertexCount`)
-    assert.equal(got.args[off + 1], got.counts[b], `bucket ${b} instanceCount`)
+    assert.equal(got.args[off + 1], got.counts[b], `bucket ${b} span instanceCount`)
     assert.equal(got.args[off + 2], 0, `bucket ${b} firstVertex`)
     assert.equal(got.args[off + 3], 0, `bucket ${b} firstInstance`)
+    let prevTy = -1, prevEnd = -1
     for (let k = 0; k < got.counts[b]; k++) {
       const packed = got.lists[b * got.maxTiles + k]
-      const [tx, ty] = unpackShadeTileCoord(packed)
-      assert.ok(tx >= 0 && tx < 6 && ty >= 0 && ty < 2)
-      const key = `${tx},${ty}`
-      assert.ok(!seen.has(key), `tile ${key} emitted twice`)
-      seen.add(key)
+      const [tx0, spanLen, ty] = unpackShadeTileSpan(packed)
+      assert.ok(tx0 >= 0 && spanLen >= 1 && tx0 + spanLen <= 6 && ty >= 0 && ty < 2)
+      if (ty === prevTy) assert.ok(tx0 > prevEnd, `bucket ${b}: non-adjacent scanline order on row ${ty}`)
+      else assert.ok(ty > prevTy, `bucket ${b}: top-to-bottom row order`)
+      prevTy = ty; prevEnd = tx0 + spanLen
+      for (let tx = tx0; tx < tx0 + spanLen; tx++) {
+        const key = `${tx},${ty}`
+        assert.ok(!seen.has(key), `tile ${key} emitted twice`)
+        seen.add(key)
+      }
     }
   }
-  assert.equal(seen.size, 12, 'every in-bounds tile lands in exactly one bucket')
+  assert.equal(seen.size, 12, 'every in-bounds tile is covered by exactly one span in one bucket')
 
-  // With mirrors=false, tile (2,1) (brick behind pane) is pure wall instead of clear!
+  // With mirrors=false, tile (2,1) (brick behind pane) is pure wall instead of clear, splitting row 1 fallback into 2 spans!
   const noMirrors = classifyShadeTiles16(vis0W, vis1, W, H, false)
-  assert.deepEqual(noMirrors.counts, [4, 2, 2, 2, 2])
-  assert.equal(noMirrors.counts.reduce((a, b) => a + b, 0), 12)
+  assert.deepEqual(noMirrors.tileCounts, [4, 2, 2, 2, 2])
+  assert.deepEqual(noMirrors.counts, [3, 2, 2, 2, 2])
+  assert.equal(noMirrors.tileCounts.reduce((a, b) => a + b, 0), 12)
 
-  // Every odd/edge dimension from 1x1 up to 33x33 preserves sum(counts) == tilesX * tilesY.
+  // Every odd/edge dimension from 1x1 up to 33x33 coalesces a uniform wall frame into exactly `tilesY` full-width spans!
   for (const [ew, eh] of [[1, 1], [15, 15], [16, 16], [17, 16], [16, 17], [17, 18], [31, 33]]) {
     const g = new Uint32Array(ew * eh).fill(WALL)
     const r = classifyShadeTiles16(g, null, ew, eh, true)
-    assert.equal(r.counts.reduce((a, b) => a + b, 0), r.grid[0] * r.grid[1])
-    assert.equal(r.counts[CLASS_WALL], r.grid[0] * r.grid[1])
+    assert.equal(r.tileCounts[CLASS_WALL], r.grid[0] * r.grid[1])
+    assert.equal(r.counts[CLASS_WALL], r.grid[1], `uniform ${ew}x${eh} coalesces to 1 span per row (${r.grid[1]})`)
+    assert.equal(r.totalSpans, r.grid[1])
   }
+
+  // Coalesce oracle handles worst-case checkerboard and out-of-range bucket clamping safely.
+  const checker = new Uint32Array(10 * 3)
+  for (let y = 0; y < 3; y++) for (let x = 0; x < 10; x++) checker[y * 10 + x] = (x + y) & 1 ? CLASS_SKY : CLASS_WALL
+  const chk = coalesceShadeTileSpans(checker, 10, 3)
+  assert.equal(chk.totalSpans, 30, 'alternating checkerboard emits 1 span per tile without overflow')
+  assert.equal(chk.counts[CLASS_SKY], 15)
+  assert.equal(chk.counts[CLASS_WALL], 15)
 })
 
 test('cs_refl_classify Bayer-loop reuse + early-out matches full 256-pixel scan across 500 seeded tiles and all edge sizes', () => {
@@ -312,16 +331,21 @@ test('cs_refl_classify Bayer-loop reuse + early-out matches full 256-pixel scan 
 test('WGSL structure keeps barriers uniform, respects storage limits, and leaves march-shade bindings untouched', () => {
   const wgsl = refl()
   const classifyFn = extractWgslFn(wgsl, 'cs_refl_classify')
-  assert.equal((classifyFn.match(/workgroupBarrier\(\)/g) ?? []).length, 3, 'no extra workgroup barriers added')
+  const spansFn = extractWgslFn(wgsl, 'cs_shade_tile_spans')
+  assert.equal((classifyFn.match(/workgroupBarrier\(\)/g) ?? []).length, 3, 'no extra workgroup barriers in cs_refl_classify')
+  assert.equal((spansFn.match(/workgroupBarrier\(\)/g) ?? []).length, 2, '2 uniform workgroup barriers in cs_shade_tile_spans')
+  assert.equal((spansFn.match(/\breturn\b/g) ?? []).length, 0, 'cs_shade_tile_spans has zero early returns before barriers')
   assert.match(classifyFn, /@builtin\(workgroup_id\)\s+wid:\s*vec3u/)
   assert.match(classifyFn, /shadeClassOf\(/)
   assert.match(classifyFn, /shadeTileBucketOfMask\(/)
-  assert.match(classifyFn, /packShadeTileCoord\(wid\.xy\)/)
   assert.match(classifyFn, /atomicOr\(&wgTileMask, localClassMask\)/)
-  assert.match(classifyFn, /atomicAdd\(&tileArgsRW\[bucket\]\.instanceCount, 1u\)/)
+  assert.match(classifyFn, /tileGridRW\[gridIdx\]\s*=/)
+  assert.doesNotMatch(classifyFn, /atomicAdd\(&tileArgsRW/, 'cs_refl_classify emits zero global tileArgs atomics')
+  assert.match(spansFn, /packShadeTileSpan\(tx0, spanLen, lidx\)/)
   assert.doesNotMatch(classifyFn, /\b(?:let|var)\s+(?:patch|half|far|filter|sample|cast|pass|from)\s*[:=]/)
+  assert.doesNotMatch(spansFn, /\b(?:let|var)\s+(?:patch|half|far|filter|sample|cast|pass|from)\s*[:=]/)
   for (const fn of ['cs_refl_trace', 'cs_refl_denoise', 'cs_env_probe', 'reflLitHit']) {
-    assert.doesNotMatch(extractWgslFn(wgsl, fn), /\b(?:tileArgsRW|tileListsRW|wgTileMask)\b/, `${fn} stays isolated from tile lists`)
+    assert.doesNotMatch(extractWgslFn(wgsl, fn), /\b(?:tileArgsRW|tileListsRW|tileGridRW|wgTileMask|wgSpanRows)\b/, `${fn} stays isolated from tile lists`)
   }
   assert.equal(TILE_LISTS_OFF, 'tileListsOff')
   assert.equal(SHADE_TILE_LISTS_OFF, 'tileListsOff')
@@ -430,12 +454,15 @@ function makeStubDevice() {
           return { setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, draw() {}, drawIndirect() {}, end() {} }
         },
         beginComputePass(desc = {}) {
-          const run = { label: desc.label ?? '', pipeline: null, groups: [], size: null }
+          const run = { label: desc.label ?? '', pipeline: null, groups: [], size: null, dispatches: [] }
           computePasses.push(run)
           return {
             setPipeline(p) { run.pipeline = p },
             setBindGroup(i, g) { run.groups[i] = g },
-            dispatchWorkgroups(...size) { run.size = size },
+            dispatchWorkgroups(...size) {
+              run.size ??= size
+              run.dispatches.push({ pipeline: run.pipeline?.label ?? '', size })
+            },
             dispatchWorkgroupsIndirect() {},
             end() {},
           }
@@ -501,7 +528,7 @@ test('stub-device cs_surface binds <= 8 storage buffers, resets 80-byte tileArgs
   const storageTexs = allEntries.filter((e) => e.storageTexture)
   const uniformBufs = allEntries.filter((e) => e.buffer && !/storage/.test(e.buffer.type ?? ''))
   const sampledTexs = allEntries.filter((e) => e.texture)
-  assert.equal(storageBufs.length, 6, '2 world + 2 refl + 2 tile storage buffers')
+  assert.equal(storageBufs.length, 7, '2 world + 2 refl + 3 tile (args/lists/grid) storage buffers')
   assert.ok(storageBufs.length <= 8, 'within WebGPU core 8-storage-buffer limit')
   assert.equal(storageTexs.length, 4, 'within WebGPU core 4-storage-texture limit')
   assert.ok(uniformBufs.length <= 12, 'within WebGPU core 12-uniform-buffer limit')
@@ -519,28 +546,43 @@ test('stub-device cs_surface binds <= 8 storage buffers, resets 80-byte tileArgs
     }
   }
 
-  // First draw at 64x64 -> 4x4 tiles (maxTiles=16, 320 bytes).
+  // First draw at 64x64 -> 4x4 tiles (maxTiles=16: 320 B lists + 64 B grid).
   const f1 = drawAt([64, 64])
   assert.equal(m.tileLists, true)
   assert.equal(m.tileListsRan, true)
-  assert.ok(m.tileListsBuf && m.tileArgsBuf)
+  assert.ok(m.tileListsBuf && m.tileGridBuf && m.tileArgsBuf)
   assert.equal(m.tileListsBuf.size, 16 * 5 * 4)
+  assert.equal(m.tileGridBuf.size, 16 * 4)
   assert.equal(m.tileArgsBuf.size, 80)
-  assert.ok((m.tileArgsBuf.usage & GPUBufferUsage.INDIRECT) !== 0, 'tileArgsBuf has INDIRECT usage for S7a')
+  assert.ok((m.tileArgsBuf.usage & GPUBufferUsage.INDIRECT) !== 0, 'tileArgsBuf has INDIRECT usage for S7b')
   assert.ok((m.tileArgsBuf.usage & GPUBufferUsage.STORAGE) !== 0)
   assert.ok((m.tileListsBuf.usage & GPUBufferUsage.STORAGE) !== 0)
+  assert.ok((m.tileGridBuf.usage & GPUBufferUsage.STORAGE) !== 0)
   assert.equal(m.tileMaxTiles, 16)
   assert.deepEqual(m.tileGrid, [4, 4])
   assert.ok(f1.tileReset && f1.tileReset.size === 80 && f1.tileReset.src.label === 'march-shade-tile-args-reset')
   assert.deepEqual(Array.from(new Uint32Array(m.tileArgsBuf.raw)), Array.from(SHADE_TILE_ARGS_RESET))
   assert.deepEqual(Array.from(f1.params.slice(12, 16)), [4, 4, 16, 3], 'tilesX, tilesY, maxTiles, emit|mirrors')
   assert.deepEqual(f1.surface.size, [4, 4, 1], '8x8 half-res workgroups == 16x16 full-res tiles')
+  assert.deepEqual(f1.surface.dispatches, [
+    { pipeline: 'march-refl-classify', size: [4, 4, 1] },
+    { pipeline: 'march-shade-tile-spans', size: [1, 1, 1] },
+  ], 'cs_shade_tile_spans dispatches (1,1,1) inside the same compute pass right after cs_refl_classify')
   assert.equal(f1.surface.groups[1].entries.find((e) => e.binding === 28).resource.buffer, m.tileArgsBuf)
   assert.equal(f1.surface.groups[1].entries.find((e) => e.binding === 29).resource.buffer, m.tileListsBuf)
+  assert.equal(f1.surface.groups[1].entries.find((e) => e.binding === 30).resource.buffer, m.tileGridBuf)
 
-  // Readback helper reads 5 buckets + vertexCounts=6 cleanly.
+  // Readback helper reads 5 buckets + tileCounts + vertexCounts=6 cleanly.
   const stats = await m.readShadeTileStats()
-  assert.deepEqual(stats, { counts: [0, 0, 0, 0, 0], vertexCounts: [6, 6, 6, 6, 6], totalTiles: 16, grid: [4, 4], maxTiles: 16 })
+  assert.deepEqual(stats, {
+    counts: [0, 0, 0, 0, 0],
+    tileCounts: [16, 0, 0, 0, 0],
+    vertexCounts: [6, 6, 6, 6, 6],
+    totalSpans: 0,
+    totalTiles: 16,
+    grid: [4, 4],
+    maxTiles: 16,
+  })
 
   // Steady frame: 0 new buffers or bind groups.
   const bufsBefore = stub.buffers.length, bgsBefore = stub.bindGroups.length
@@ -553,6 +595,7 @@ test('stub-device cs_surface binds <= 8 storage buffers, resets 80-byte tileArgs
   const offFrame = drawAt([64, 64])
   assert.equal(m.tileListsRan, false)
   assert.equal(offFrame.tileReset, undefined, 'tileListsOff skips 80-byte tileArgs reset copy')
+  assert.equal(offFrame.surface.dispatches.length, 1, 'tileListsOff skips cs_shade_tile_spans dispatch')
   assert.deepEqual(Array.from(offFrame.params.slice(12, 16)), [0, 0, 0, 0])
   m.ablate = null
   const backOn = drawAt([64, 64])
@@ -567,35 +610,50 @@ test('stub-device cs_surface binds <= 8 storage buffers, resets 80-byte tileArgs
   m.tileLists = true
   assert.equal(drawAt([64, 64]).tileReset.size, 80)
 
-  // Resize up to Ultra 3384x1289: old tileListsBuf destroyed, new buffer is exact 343,440 bytes.
+  // Resize up to Ultra 3384x1289: old tileListsBuf & tileGridBuf destroyed, new buffers exact (343,440 B + 68,688 B).
   const smallListBuf = m.tileListsBuf
+  const smallGridBuf = m.tileGridBuf
   const ultra = drawAt([3384, 1289])
   assert.equal(smallListBuf.destroyCount, 1, 'old tileListsBuf destroyed on resize')
+  assert.equal(smallGridBuf.destroyCount, 1, 'old tileGridBuf destroyed on resize')
   assert.notEqual(m.tileListsBuf, smallListBuf)
   assert.equal(m.tileMaxTiles, 212 * 81)
   assert.equal(m.tileListsBuf.size, 212 * 81 * 5 * 4)
+  assert.equal(m.tileGridBuf.size, 212 * 81 * 4)
   assert.deepEqual(m.tileGrid, [212, 81])
   assert.deepEqual(ultra.surface.size, [212, 81, 1])
   assert.deepEqual(Array.from(ultra.params.slice(12, 16)), [212, 81, 17_172, 3])
 
   // Dynamic resolution shrink inside the same allocSize: 0 reallocs, tileGrid tracks viewport!
   const ultraBuf = m.tileListsBuf
+  const ultraGridBuf = m.tileGridBuf
   const shrunk = drawAt([1692, 645], [3384, 1289], SHADOWS | MIRRORS)
   assert.equal(m.tileListsBuf, ultraBuf, 'steer shrink does not reallocate tileListsBuf')
+  assert.equal(m.tileGridBuf, ultraGridBuf, 'steer shrink does not reallocate tileGridBuf')
   assert.equal(ultraBuf.destroyCount, 0)
+  assert.equal(ultraGridBuf.destroyCount, 0)
   assert.deepEqual(m.tileGrid, [106, 41])
   assert.deepEqual(Array.from(shrunk.params.slice(12, 16)), [106, 41, 17_172, 3])
 
-  // releaseScreenTargets destroys tileListsBuf and resets grid/maxTiles; next draw recreates cleanly.
+  // releaseScreenTargets destroys tileListsBuf + tileGridBuf and resets grid/maxTiles; next draw recreates cleanly.
   m.releaseScreenTargets()
   assert.equal(ultraBuf.destroyCount, 1, 'releaseScreenTargets destroys tileListsBuf')
+  assert.equal(ultraGridBuf.destroyCount, 1, 'releaseScreenTargets destroys tileGridBuf')
   assert.equal(m.tileListsBuf, null)
+  assert.equal(m.tileGridBuf, null)
   assert.equal(m.tileMaxTiles, 0)
   assert.deepEqual(m.tileGrid, [0, 0])
   assert.equal(m.tileListsRan, false)
   drawAt([128, 80])
   assert.equal(m.tileMaxTiles, 8 * 5)
   assert.deepEqual(m.tileGrid, [8, 5])
+
+  // Exotic >4K-tall viewport (tilesY = 257 > SHADE_TILE_SPAN_MAX_ROWS = 256) cleanly skips span emission!
+  assert.equal(SHADE_TILE_MAX_COLS, 1024)
+  assert.equal(SHADE_TILE_SPAN_MAX_ROWS, 256)
+  const tall = drawAt([320, 4112])
+  assert.equal(m.tileListsRan, false, 'tilesY > 256 skips single-workgroup span coalescer cleanly')
+  assert.equal(tall.surface.dispatches.length, 1)
 
   // destroy() destroys every owned tile buffer cleanly.
   const liveTileBufs = stub.buffers.filter((b) => /^march-shade-tile-/.test(b.label) && b.destroyCount === 0)

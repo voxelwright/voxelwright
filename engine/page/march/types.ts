@@ -400,16 +400,26 @@ export interface Marcher {
   tileLists: boolean
   /** Whether the last drawn frame emitted 16x16 shade-class tile lists in `cs_refl_classify`. */
   readonly tileListsRan: boolean
-  /** Packed 16x16 shade-class tile coordinate buffer (`5 * tileMaxTiles` u32s: buckets 0..4), or null until allocated. */
+  /** Scanline-ordered packed 16x16 horizontal tile-span buffer (`5 * tileMaxTiles` u32s: buckets 0..4), or null until allocated. */
   readonly tileListsBuf: GPUBuffer | null
-  /** Five-bucket `DrawIndirectParameters` argument buffer (80 bytes: `{ 6, instanceCount, 0, 0 }` x 5), or null until allocated. */
+  /** Linear row-major 16x16 tile-bucket grid (`tileMaxTiles` u32s, `0..4`), or null until allocated. */
+  readonly tileGridBuf: GPUBuffer | null
+  /** Five-bucket `DrawIndirectParameters` argument buffer (80 bytes: `{ 6, spanCount, 0, 0 }` x 5), or null until allocated. */
   readonly tileArgsBuf: GPUBuffer | null
-  /** Per-bucket tile capacity (stride in u32s) of `tileListsBuf`. */
+  /** Per-bucket span capacity (stride in u32s) of `tileListsBuf`. */
   readonly tileMaxTiles: number
-  /** Active 16x16 tile grid `[tilesX, tilesY]` of the last frame that emitted tile lists (`[0, 0]` when none). */
+  /** Active 16x16 tile grid `[tilesX, tilesY]` of the last frame that emitted tile spans (`[0, 0]` when none). */
   readonly tileGrid: readonly [number, number]
-  /** Reads back the 5 disjoint shade-class bucket counts (`[fallback, sky, ground, wall, soft]`) and `vertexCount`s from `tileArgsBuf`. */
-  readShadeTileStats(): Promise<{ counts: readonly [number, number, number, number, number]; vertexCounts: readonly [number, number, number, number, number]; totalTiles: number; grid: readonly [number, number]; maxTiles: number } | null>
+  /** Reads back per-bucket coalesced span counts (`counts`), raw 16x16 tile counts (`tileCounts`), and `vertexCount`s. */
+  readShadeTileStats(): Promise<{
+    counts: readonly [number, number, number, number, number]
+    tileCounts: readonly [number, number, number, number, number]
+    vertexCounts: readonly [number, number, number, number, number]
+    totalSpans: number
+    totalTiles: number
+    grid: readonly [number, number]
+    maxTiles: number
+  } | null>
   /**
    * Returns all 5 disjoint tiled shade pipelines (`[fallback, sky, ground, wall, soft]`) for `variantKey`
    * (defaulting to the current active shade variant) ONLY when all 5 have compiled, or `null` otherwise (#2646, S7a).
@@ -500,7 +510,8 @@ export interface Marcher {
    *  still view only): `beam`, `visCoarse`, `visFlat`, `visEdges`, `vis` (all three, or the one full-size trace),
    *  `gtao` (its depth and normal pre-pass too). `csSurfaceGbuf` leaves nothing out: the half G-buffer is drawn in its
    *  render pass instead of written by `cs_refl_classify`. `tileListsOff` skips 16x16 shade-class tile-list emission
-   *  in `cs_refl_classify` for a paired cost check (#2646, slice S5). Nor does `restirOwnDenoise`: ReSTIR's light goes through the
+   *  in `cs_refl_classify` for a paired cost check (#2646, slice S5). `classShade` falls back from 5-bucket tiled
+   *  indirect class shading to the full-screen monolith `draw(3)` for parity and paired A/B checks (slice S7b). Nor does `restirOwnDenoise`: ReSTIR's light goes through the
    *  GI's and the reflections' denoisers (`restirFoldDenoise`). `roughReflClipmap`: rough reflections shade their own
    *  hits again, where `roughReflClipmap` is on. Null: all drawn. */
   ablate: ReadonlySet<string> | null
@@ -513,6 +524,7 @@ export interface Marcher {
     requestedState: 'cold' | 'warming' | 'ready' | 'failed'
     localLights: boolean
     mirrors: boolean
+    tiled: boolean
   }
   /** Debug only (#704, main.ts `stepsBy`): a step-count picture (`COUNT`) is traced as a frame is, with the beam's head
    *  start, the sparse visibility's flat fill (a pixel it fills counts 1) and the look through glass, where without

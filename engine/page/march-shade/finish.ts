@@ -213,8 +213,8 @@ fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
   return vec4f(p * 2.0 - 1.0, 0.5, 1.0);
 }
 
-// Disjoint 16x16 tiled vertex entry point (WS1 slice S7a, #2646): expands one 6-vertex quad per instance
-// from \`shadeTileLists[bucket * bucketStride + iid]\` matching WebGPU's top-left viewport convention of \`vs\`.
+// Disjoint 16x16 tiled horizontal-span vertex entry point (WS1 slices S7a/S7b, #2646): expands one 6-vertex quad
+// per scanline-ordered span from \`shadeTileLists[bucket * bucketStride + iid]\` matching WebGPU's top-left viewport.
 @vertex fn vsTile(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> @builtin(position) vec4f {
   let bucketStride = arrayLength(&shadeTileLists) / 5u;
   let bucket = select(CLASS, CLASS_ALL, CLASS >= 5u);
@@ -222,11 +222,12 @@ fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
   var outPos = vec4f(2.0, 2.0, 0.5, 1.0);
   if (bucketStride > 0u && idx < arrayLength(&shadeTileLists) && g.res.x > 0.0 && g.res.y > 0.0) {
     let packed = shadeTileLists[idx];
-    let tileX = packed & 0xffffu;
-    let tileY = (packed >> 16u) & 0xffffu;
-    let x0 = f32(tileX * 16u);
-    let y0 = f32(tileY * 16u);
-    let x1 = min(x0 + 16.0, g.res.x);
+    let tx0 = packed & 1023u;
+    let spanLen = ((packed >> 10u) & 1023u) + 1u;
+    let ty = packed >> 20u;
+    let x0 = f32(tx0 * 16u);
+    let x1 = min(f32((tx0 + spanLen) * 16u), g.res.x);
+    let y0 = f32(ty * 16u);
     let y1 = min(y0 + 16.0, g.res.y);
     if (x1 > x0 && y1 > y0) {
       let ndcX0 = (x0 / g.res.x) * 2.0 - 1.0;

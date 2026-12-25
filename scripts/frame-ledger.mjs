@@ -195,7 +195,10 @@ export function renderLedger(l) {
   if (pairedParts.length) {
     const p0 = pairedParts[0]
     lines.push(`## Paired: each part as shipped (A) and switched (B) in turn at ${p0.at}`, '', `One page, one ordinary GPU turn, other work drawing beside it (${l.quiet}). A B A B, ${p0.pairs} pairs, a burst of ${p0.frames} frames each. A time alone says little here; the difference B - A is of two bursts seconds apart under the same load. For a shipped cut's switch turned off (\`wgsl:...=false\`), B - A is what the cut saves.`, '', '| part | scale | render MP | A median | B median | B - A median | least to most | a megapixel |', '|---|---|---|---|---|---|---|---|')
-    for (const p of pairedParts) for (const [i, scale] of p.scales.entries()) lines.push(`| ${i ? '' : `\`${p.part}\`${p.wrongPipeline ? ' (another pipeline drew)' : ''}`} | ${scale} | ${f(p.renderMP?.[i])} | ${f(p.a?.[i])} | ${f(p.b?.[i])} | ${f(p.diff?.[i])} | ${f(p.diffLeast?.[i])} to ${f(p.diffMost?.[i])} | ${i === p.scales.length - 1 ? f(p.perMP) : ''} |`)
+    for (const p of pairedParts) for (const [i, scale] of p.scales.entries()) {
+      const tiledNote = typeof p.aTiled === 'boolean' && typeof p.bTiled === 'boolean' ? ` (tiled A=${p.aTiled ? 'on' : 'off'}, B=${p.bTiled ? 'on' : 'off'})` : ''
+      lines.push(`| ${i ? '' : `\`${p.part}\`${tiledNote}${p.wrongPipeline ? ' (another pipeline drew)' : ''}`} | ${scale} | ${f(p.renderMP?.[i])} | ${f(p.a?.[i])} | ${f(p.b?.[i])} | ${f(p.diff?.[i])} | ${f(p.diffLeast?.[i])} to ${f(p.diffMost?.[i])} | ${i === p.scales.length - 1 ? f(p.perMP) : ''} |`)
+    }
     lines.push('')
   }
   for (const c of x.census ?? []) {
@@ -661,7 +664,7 @@ try {
       const out = []
       for (const [i, scale] of sc.entries()) {
         const ok = await set(part, scale)
-        const got = await page.evaluate(async (frames) => { const e = globalThis.engine; e.perf.rate = 0; await e.burst(6); const b = await e.burst(frames); const r = e.taa.stats?.().renderSize; return { ms: b.ms, cpuMs: b.cpuMs, render: r ? [r[0], r[1]] : null } }, frames)
+        const got = await page.evaluate(async (frames) => { const e = globalThis.engine; e.perf.rate = 0; await e.burst(6); const b = await e.burst(frames); const r = e.taa.stats?.().renderSize; return { ms: b.ms, cpuMs: b.cpuMs, render: r ? [r[0], r[1]] : null, tiled: Boolean(e.march?.shadeDrawn?.tiled) } }, frames)
         mp[i] = got.render ? (got.render[0] * got.render[1]) / 1e6 : mp[i]
         out.push({ ...got, ok })
       }
@@ -669,18 +672,41 @@ try {
     }
     ledger.experiments.paired = []
     for (const part of pairedParts) {
+      const partNames = part.split('+')
+      const pairsClassShade = partNames.includes('classShade')
+      const needsTiledWarm = pairsClassShade || partNames.includes('tileListsOff')
+      if (needsTiledWarm) {
+        await set(null, sc[0])
+        // Wait for all 5 background upgrade class pipelines to finish before timing Arm A, or both arms would measure monolith.
+        for (let i = 0; i < 300; i++) {
+          const ready = await page.evaluate(() => {
+            const m = globalThis.engine.march
+            const d = m?.shadeDrawn
+            return Boolean(d?.wanted && d.tiled && m.classPipelinesReady?.(d.key))
+          })
+          if (ready) break
+          await sleep(200)
+        }
+      }
       const A = sc.map(() => []), B = sc.map(() => []), D = sc.map(() => [])
-      let wrong = false
+      let wrong = false, aTiledAll = true, bTiledAll = true, aTiledAny = false, bTiledAny = false
       try {
         for (let k = 0; k < pairs; k++) {
           const a = await arm(null), b = await arm(part)
-          for (const i of sc.keys()) { A[i].push(a[i].ms); B[i].push(b[i].ms); D[i].push(b[i].ms - a[i].ms); wrong ||= !a[i].ok || !b[i].ok }
+          for (const i of sc.keys()) {
+            A[i].push(a[i].ms); B[i].push(b[i].ms); D[i].push(b[i].ms - a[i].ms)
+            aTiledAll &&= a[i].tiled; aTiledAny ||= a[i].tiled
+            bTiledAll &&= b[i].tiled; bTiledAny ||= b[i].tiled
+            wrong ||= !a[i].ok || !b[i].ok || (pairsClassShade && (!a[i].tiled || b[i].tiled))
+          }
         }
       } catch (error) { say(`  paired ${part} FAILED: ${String(error?.message ?? error).slice(0, 400)}`); shaderNow = '?'; continue }
       const diff = D.map((d) => r2(median(d)))
-      const row = { part, at: station, scales: sc, renderMP: mp.map(r2), pairs, frames, a: A.map((v) => r2(median(v))), b: B.map((v) => r2(median(v))), diff, diffLeast: D.map((d) => r2(Math.min(...d))), diffMost: D.map((d) => r2(Math.max(...d))), diffs: D.map((d) => d.map(r2)), perMP: sc.length > 1 ? r2((diff.at(-1) - diff[0]) / (mp.at(-1) - mp[0])) : r2(diff[0] / mp[0]), beside: others(), wrongPipeline: wrong, loadavg: r2(os.loadavg()[0]) }
+      const tiledFields = needsTiledWarm ? { aTiled: aTiledAll, bTiled: bTiledAny } : {}
+      const row = { part, at: station, scales: sc, renderMP: mp.map(r2), pairs, frames, a: A.map((v) => r2(median(v))), b: B.map((v) => r2(median(v))), diff, diffLeast: D.map((d) => r2(Math.min(...d))), diffMost: D.map((d) => r2(Math.max(...d))), diffs: D.map((d) => d.map(r2)), perMP: sc.length > 1 ? r2((diff.at(-1) - diff[0]) / (mp.at(-1) - mp[0])) : r2(diff[0] / mp[0]), beside: others(), wrongPipeline: wrong, ...tiledFields, loadavg: r2(os.loadavg()[0]) }
       ledger.experiments.paired.push(row)
-      say(`  paired ${part} at ${station}: ${sc.map((scale, i) => `scale ${scale}: A ${row.a[i]} ms, B ${row.b[i]} ms, B - A ${row.diff[i]} (${row.diffLeast[i]} to ${row.diffMost[i]} over ${pairs})`).join('; ')}; ${row.perMP} ms a megapixel${wrong ? ' ANOTHER PIPELINE DREW' : ''}`)
+      const tiledSay = needsTiledWarm ? ` [shadeDrawn.tiled A=${row.aTiled} B=${row.bTiled}]` : ''
+      say(`  paired ${part} at ${station}: ${sc.map((scale, i) => `scale ${scale}: A ${row.a[i]} ms, B ${row.b[i]} ms, B - A ${row.diff[i]} (${row.diffLeast[i]} to ${row.diffMost[i]} over ${pairs})`).join('; ')}; ${row.perMP} ms a megapixel${tiledSay}${wrong ? ' ANOTHER PIPELINE DREW' : ''}`)
       save()
     }
     await set(null, sc[0])

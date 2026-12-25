@@ -150,6 +150,12 @@ export function makeReflClassifyPipeline(st: MarchState, mod: GPUShaderModule | 
     : Promise.resolve(null)
 }
 
+export function makeTileSpansPipeline(st: MarchState, mod: GPUShaderModule | null) {
+  return mod && st.hasCompute
+    ? createComputePipelineAsync(st.device, { label: 'march-shade-tile-spans', layout: st.reflClassifyLayout, compute: { module: mod, entryPoint: 'cs_shade_tile_spans' } }, { warmPhase: 'boot' })
+    : Promise.resolve(null)
+}
+
 export function makeReflTracePipeline(st: MarchState, mod: GPUShaderModule | null, night: boolean) {
   return mod && st.hasCompute
     ? createComputePipelineAsync(st.device, { label: `march-refl-trace${night ? ' night' : ''}`, layout: st.reflTraceLayout, compute: { module: mod, entryPoint: 'cs_refl_trace', constants: { NIGHT: night ? 1 : 0, ...st.reflExtraConstants } } }, { warmPhase: 'boot' })
@@ -586,15 +592,24 @@ export function ensureHalfGbuf(st: MarchState) {
   else ensureRasterHalfGbuf(st)
 }
 
-/** Compiles `cs_refl_classify`, shared by the half G-buffer and split reflections. Settles when it is made or has failed. */
+/** Compiles `cs_refl_classify` and `cs_shade_tile_spans`, shared by the half G-buffer, reflections, and tiled shading. */
 export function ensureSurface(st: MarchState): Promise<void> {
-  if (!st.hasCompute || st.behind || st.reflClassifyPipe) return Promise.resolve()
+  if (!st.hasCompute || st.behind || (st.reflClassifyPipe && st.tileSpansPipe)) return Promise.resolve()
   if (st.surfaceLoading) return st.surfaceLoading
   const gen = st.reshadeGen
   const loading = ensureReflMod(st)
-    .then((mod) => (mod && gen === st.reshadeGen ? makeReflClassifyPipeline(st, mod) : null))
+    .then(async (mod): Promise<[GPUComputePipeline | null, GPUComputePipeline | null]> => (mod && gen === st.reshadeGen
+      ? Promise.all([
+          st.reflClassifyPipe ? Promise.resolve(st.reflClassifyPipe) : makeReflClassifyPipeline(st, mod),
+          st.tileSpansPipe ? Promise.resolve(st.tileSpansPipe) : makeTileSpansPipeline(st, mod),
+        ])
+      : [null, null]))
     .then(
-      (pipe) => { if (pipe && gen === st.reshadeGen && !st.reflClassifyPipe) st.reflClassifyPipe = pipe },
+      ([cls, spans]) => {
+        if (gen !== st.reshadeGen) return
+        if (cls && !st.reflClassifyPipe) st.reflClassifyPipe = cls
+        if (spans && !st.tileSpansPipe) st.tileSpansPipe = spans
+      },
       (error: unknown) => { console.error('The march-refl-classify pipeline could not be compiled', error) },
     ).then(() => {
       // GI and ReSTIR do not go dark over it: the render pass writes the same targets.
@@ -759,7 +774,7 @@ export function expectLocalOcc(st: MarchState): boolean {
 
 // Immediate and paced startup share one list. Each slice reads the active
 // settings when it runs, even if the player changed tiers since scheduling.
-const litByNight = (st: MarchState) => lightsNow(st) > 0 || st.screen.up > 0 || st.localLights.count > 0
+const litByNight = (st: MarchState) => (Number.isFinite(st.day) ? lightsNow(st) : 0) > 0 || (st.screen?.up ?? 0) > 0 || (st.localLights?.count ?? 0) > 0
 
 /**
  * Whether the loader may go before this variant is made (`takesUpgrades`). By day the boot march stands in for all of
@@ -797,7 +812,7 @@ export function warmActiveShadeVariants(st: MarchState, slice: 'all' | 'current'
   // Upgrade-only tiled class pipelines (WS1 S7a, #2646): strictly behind takesUpgrades(), capped to the active
   // on-screen variant and its day/night neighbour (<= 2 variants, <= 10 pipelines), +0 boot / +0 loader pipelines.
   if (st.fastShadeOn) {
-    st.shadeClassPipelines.clear()
+    st.shadeClassPipelines?.clear()
   } else if (takesUpgrades(st.device)) {
     const classWantGi = st.giOn
     const classWantRestir = st.restirExpected
@@ -1025,10 +1040,11 @@ export function createLayouts(st: MarchState): void {
       { binding: 18, visibility: C, storageTexture: { access: 'write-only', format: HALF_VEL_FORMAT } },
       { binding: 19, visibility: C, storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d-array' } },
       { binding: 20, visibility: C, storageTexture: { access: 'write-only', format: HALF_DEPTH_FLOAT_FORMAT } },
-      // 16x16 disjoint shade-class indirect args (5 x DrawIndirectParameters = 80 B) and packed tile lists (#2646, S5).
-      // Total storage buffers across groups 0..1: 2 (world pool/top) + 4 (refl + tile args/lists) = 6 <= 8 core limit.
+      // 16x16 disjoint shade-class indirect args (80 B), scanline-coalesced span lists, and linear tile-bucket grid (#2646, S5/S7b).
+      // Total storage buffers across groups 0..1: 2 (world pool/top) + 5 (refl + tile args/lists/grid) = 7 <= 8 core limit.
       { binding: 28, visibility: C, buffer: { type: 'storage' } },
       { binding: 29, visibility: C, buffer: { type: 'storage' } },
+      { binding: 30, visibility: C, buffer: { type: 'storage' } },
     ],
   })
   st.reflTraceLayout1 = st.device.createBindGroupLayout({
@@ -1201,18 +1217,22 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
     bootHalfGbuf ? withShader(st.device, 'march-half-gbuf', halfGbufCode(st.traceDeps), (mod) => makeHalfGbufPipeline(st, mod)) : Promise.resolve<GPURenderPipeline | null>(null),
     bootSplitRefl || bootSurface
       ? withShader(st.device, 'march-refl', reflCode(st.world, st.reflDeps, st.canF16), async (mod) => {
-          if (!bootSplitRefl) return { mod, cls: await makeReflClassifyPipeline(st, mod), trDay: null, trNight: null, den: null, envDay: null, envNight: null }
-          const [cls, trDay, trNight, den, envDay, envNight] = await Promise.all([
+          if (!bootSplitRefl) {
+            const [cls, spans] = await Promise.all([makeReflClassifyPipeline(st, mod), makeTileSpansPipeline(st, mod)])
+            return { mod, cls, spans, trDay: null, trNight: null, den: null, envDay: null, envNight: null }
+          }
+          const [cls, spans, trDay, trNight, den, envDay, envNight] = await Promise.all([
             makeReflClassifyPipeline(st, mod),
+            makeTileSpansPipeline(st, mod),
             makeReflTracePipeline(st, mod, false),
             st.eagerNight ? makeReflTracePipeline(st, mod, true) : Promise.resolve(null),
             makeReflDenoisePipeline(st, mod),
             makeEnvProbePipeline(st, mod, false),
             st.eagerNight ? makeEnvProbePipeline(st, mod, true) : Promise.resolve(null),
           ])
-          return { mod, cls, trDay, trNight, den, envDay, envNight }
+          return { mod, cls, spans, trDay, trNight, den, envDay, envNight }
         })
-      : Promise.resolve({ mod: null, cls: null, trDay: null, trNight: null, den: null, envDay: null, envNight: null }),
+      : Promise.resolve({ mod: null, cls: null, spans: null, trDay: null, trNight: null, den: null, envDay: null, envNight: null }),
     bootSplitRefl ? createEnvProbe(st.device, envProbeOpts(st, st.requestedEnvProbeSize)) : Promise.resolve<EnvProbe | null>(null),
     bootSunCompute ? makeSunUpdater(st) : Promise.resolve<ComputeSunUpdater | null>(null),
     bootGtaoPass ? import('../gtao.ts').then(({ createGtao }) => createGtao(st.device, st.gtaoMax, { halfRes: true, temporal: st.taaMetaOn, visInput: true, skipPrivateRaw: true })) : Promise.resolve<GtaoPass | null>(null),
@@ -1254,6 +1274,7 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   st.sunPipeline = initSun
   st.halfGbufPipeline = initHalfGbuf
   st.reflClassifyPipe = reflInit.cls
+  st.tileSpansPipe = reflInit.spans
   st.reflTraceDayPipe = reflInit.trDay
   st.reflTraceNightPipe = reflInit.trNight
   st.reflDenoisePipe = reflInit.den

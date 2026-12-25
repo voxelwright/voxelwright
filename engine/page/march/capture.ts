@@ -123,6 +123,7 @@ export function saveMainState(st: MarchState) {
     lastTime: st.lastTime,
     reflNeedsReset: st.reflNeedsReset,
     froxelsOwnFog: st.froxelsOwnFog,
+    lastShadeTiled: st.lastShadeTiled,
   }
 }
 
@@ -149,6 +150,7 @@ export function restoreMainState(st: MarchState, saved: ReturnType<typeof saveMa
   st.lastTime = saved.lastTime
   st.reflNeedsReset = saved.reflNeedsReset
   st.froxelsOwnFog = saved.froxelsOwnFog
+  st.lastShadeTiled = saved.lastShadeTiled
 }
 
 export async function capturePhoto(st: MarchState, options?: PhotoCaptureOptions) {

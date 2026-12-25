@@ -37,7 +37,7 @@ import { newLampFold } from './march/lamp-fold.ts'
 import { newRoughRefl } from './march/rough-refl.ts'
 import { restirFoldAsked } from './lamp-fold.ts'
 import { roughReflAsked } from './rough-refl.ts'
-export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE, TILE_LISTS_OFF } from './march/config.ts'
+export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE, SHADE_CLASS_OFF, TILE_LISTS_OFF } from './march/config.ts'
 export { LANDMARK_LIGHT, NEON_LIGHT, LEAF_NIGHT, NIGHT_WALL, materials, PAINT, AUTOTILE } from './march/materials.ts'
 export { GLOBALS, SCREEN, NOISE, FOG, sunlitText, SUNLIT, GLASS, HANDOVER, EDITED, AIR, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, LIGHT } from './march/wgsl-lib.ts'
 export type { View, MarcherDrawExtra, SkylineRadianceFeed, PortalRenderTarget, GlowPresentOptions, PhotoCaptureOptions, PhotoCaptureResult, AuxViewOptions, BufferCaptureOptions, WaterCausticsOptions, MarcherExternalPasses, OverlayTemporal, Marcher, MarcherOptions, Moon, Beacon, NeonLight, Air, TiledShadePipelines, ShadeClassCompileRecord, ShadeClassCompileMs } from './march/types.ts'
@@ -533,6 +533,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         key: drawn?.key ?? '', wanted: drawn?.key === st.requestedShadeKey,
         requestedKey: st.requestedShadeKey, requestedState: st.shadePipelines.status(st.requestedShadeKey),
         localLights: drawn?.night ?? false, mirrors: drawn?.mirrors ?? false,
+        tiled: st.lastShadeTiled,
       }
     },
     get giRan() { return st.lastGiRan },
@@ -599,6 +600,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     set tileLists(v: boolean) { st.tileListsOn = Boolean(v) && st.hasCompute && !st.behind },
     get tileListsRan() { return st.lastTileListsRan },
     get tileListsBuf() { return st.tileListsBuf },
+    get tileGridBuf() { return st.tileGridBuf },
     get tileArgsBuf() { return st.tileArgsBuf },
     get tileMaxTiles() { return st.tileMaxTiles },
     get tileGrid(): readonly [number, number] { return st.tileGrid },
@@ -607,17 +609,40 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       if (!st.tileArgsReadBuf) {
         st.tileArgsReadBuf = st.device.createBuffer({ label: 'march-shade-tile-args-read', size: SHADE_TILE_ARGS_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
       }
+      const grid: [number, number] = [st.tileGrid[0], st.tileGrid[1]]
+      const totalTiles = grid[0] * grid[1]
+      const gridBytes = totalTiles > 0 && st.tileGridBuf ? totalTiles * 4 : 0
+      if (gridBytes > 0 && (!st.tileGridReadBuf || st.tileGridReadBuf.size < gridBytes)) {
+        st.tileGridReadBuf?.destroy()
+        st.tileGridReadBuf = st.device.createBuffer({ label: 'march-shade-tile-grid-read', size: Math.max(gridBytes, st.tileMaxTiles * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      }
       const enc = st.device.createCommandEncoder({ label: 'march-shade-tile-stats-readback' })
       enc.copyBufferToBuffer(st.tileArgsBuf, 0, st.tileArgsReadBuf, 0, SHADE_TILE_ARGS_BYTES)
+      if (gridBytes > 0 && st.tileGridBuf && st.tileGridReadBuf) {
+        enc.copyBufferToBuffer(st.tileGridBuf, 0, st.tileGridReadBuf, 0, gridBytes)
+      }
       st.device.queue.submit([enc.finish()])
       await st.tileArgsReadBuf.mapAsync(GPUMapMode.READ, 0, SHADE_TILE_ARGS_BYTES)
       const words = new Uint32Array(st.tileArgsReadBuf.getMappedRange(0, SHADE_TILE_ARGS_BYTES).slice(0))
       st.tileArgsReadBuf.unmap()
-      const grid: [number, number] = [st.tileGrid[0], st.tileGrid[1]]
+      const tileCounts: [number, number, number, number, number] = [0, 0, 0, 0, 0]
+      if (gridBytes > 0 && st.tileGridReadBuf) {
+        await st.tileGridReadBuf.mapAsync(GPUMapMode.READ, 0, gridBytes)
+        const gridWords = new Uint32Array(st.tileGridReadBuf.getMappedRange(0, gridBytes).slice(0))
+        st.tileGridReadBuf.unmap()
+        for (let i = 0; i < totalTiles; i++) {
+          const b = gridWords[i]!
+          tileCounts[b < 5 ? b : 0]++
+        }
+      }
+      const counts = [words[1], words[5], words[9], words[13], words[17]] as const
+      const totalSpans = counts[0] + counts[1] + counts[2] + counts[3] + counts[4]
       return {
-        counts: [words[1], words[5], words[9], words[13], words[17]] as const,
+        counts,
+        tileCounts,
         vertexCounts: [words[0], words[4], words[8], words[12], words[16]] as const,
-        totalTiles: grid[0] * grid[1],
+        totalSpans,
+        totalTiles,
         grid,
         maxTiles: st.tileMaxTiles,
       }
