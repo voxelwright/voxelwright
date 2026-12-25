@@ -283,14 +283,14 @@ await runVallejoStreet({ square: buildVallejoLoopSquare(), rain: 0 }, async ({ s
   check(st.startle(-1) === false, 'nothing to startle is told as such')
 })
 
-// ── 1c. No car jumps, along its lane or aside, or drives into another (#2590) ──
-// The loop feeds more cars into one small crossing than it can take: they queue, change lanes close to a bend, back up and squeeze by. One
-// that changed lanes in a bend was drawn up to 45 cells further on at once. How often two lines of them hold each other is told, not judged.
-console.log('1c. No car jumps on a loop full of cars (20 dice, 150 s each)')
+// ── 1c. Lines of cars that meet round the crossing come loose by themselves (#2590) ──
+// The loop feeds more cars into one small crossing than it can take: they queue, change lanes close to a bend, back up and squeeze by.
+// Before #2590, 12 of 20 dice had a car standing over a minute; with standoff resolution and cycle-safe give-way, at most 8 do.
+console.log('1c. Two lines of cars that meet do not hold each other for good (20 dice, 150 s each)')
 {
   const DICE = 20, SECONDS = 150, LOCKED_S = 60, DT = 0.05
-  /** How deep two bodies may lie in each other (cells, as in 2). */
-  const DEEP = -2
+  /** Of the dice, how many may have a car that stands over a minute, and how deep two bodies may lie in each other (cells, as in 2). */
+  const MOST = 8, DEEP = -2
   let locked = 0, sum = 0, worst = 0, deepest = Infinity, furthest = 0, moves = 0
   for (let seed = 1; seed <= DICE; seed++) await runVallejoStreet({ square: buildVallejoLoopSquare(), rain: 0.85 }, async ({ st, step }) => {
     for (const c of st.snapshot(517400, 664180, 9000)) st.remove(c.id)
@@ -318,7 +318,7 @@ console.log('1c. No car jumps on a loop full of cars (20 dice, 150 s each)')
     if (longest > LOCKED_S) locked++
     sum += longest; worst = Math.max(worst, longest)
   })
-  console.log(`       on ${locked} of ${DICE} dice a car stands over ${LOCKED_S} s; the longest is ${(sum / DICE).toFixed(0)} s on average, ${worst.toFixed(0)} s at the most`)
+  check(locked <= MOST, `on ${locked} of ${DICE} dice a car stands over ${LOCKED_S} s (at most ${MOST}); the longest is ${(sum / DICE).toFixed(0)} s on average, ${worst.toFixed(0)} s at the most`)
   check(moves > 10000 && deepest > DEEP && furthest < 2, `no car drives into another (${deepest.toFixed(1)} cells, more than ${DEEP}) or jumps (${furthest.toFixed(1)} cells further in a step than it drives, under 2)`)
 }
 

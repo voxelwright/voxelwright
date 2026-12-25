@@ -69,10 +69,17 @@ const YAW_SLOW = 30
 const LONG_VEHICLE = 80
 /** Cells past a crossing without lights at which a car is clear of it, tail and all, and the next may go. */
 const CLEAR_OF = 80
+/** Cells nearer to a crossing without lights than a stop line would be that a car still keeps its turn, and the road it has to have before that. */
+const MOUTH_GAP = 16, MOUTH_ROOM = 90
 /** Seconds in one place, longer than a whole light cycle, after which a car nobody sees goes back to the street's pool. */
 const STOOD_S = 75
 /** Seconds that a circle of cars waits for itself before one of them does something about it: twice this is still under the 12 s a person calls stuck. */
 const STANDOFF_S = 4
+/** Seconds for which two that wait for each other may then close up, before one of them backs up, and the speed (cells/s) that ends the wait:
+ * two that wedge each other side by side creep on by a cell now and then, and never got apart. */
+const PART_S = 4, WAIT_OVER_V = 10
+/** Seconds and clear forward distance (cells) before a car that retired behind a temporary obstruction resumes driving. */
+const RETIRE_RESUME_S = 25, RETIRE_RESUME_GAP = 75
 /** Cells between the places looked at along a car's way, how far it looks ahead, how far one backs up, and the most cars of a file that do so together. */
 const BACK_STEP = 4, WAY_AHEAD = 100, BACK_MOST = 70, FILE_MOST = 6
 /** Someone who stands in the road is honked at, and this long (s) after that gone round, at this pace, with this much room (cells).
@@ -89,8 +96,8 @@ export const BACK_SPEED = 14
 const BACK_CLEAR = 2, BACK_CLEAR_FEET = 8
 /** Seconds that a car which backed up lets the others go first. */
 const GIVES_WAY_S = 7
-/** Cells before the end of a road from which a car looks for one that runs into the same lane behind it, and the seconds ahead it judges who gets there first. */
-const MERGE_LOOK = 220, MERGE_AHEAD_S = 1
+/** Cells before the end of a road from which a car looks for one that runs into the same lane behind it, extended when two long vehicles approach on the same corridor, and the seconds ahead it judges who gets there first. */
+const MERGE_LOOK = 220, MERGE_LOOK_LONG = 300, MERGE_AHEAD_S = 1
 
 export function createTrafficDrive(tc: TrafficShared) {
   const {
@@ -216,6 +223,16 @@ export function createTrafficDrive(tc: TrafficShared) {
     }
     return undefined
   }
+  /** Whom a standing car waits for at a crossing that others hold: one who stands there because of `c` itself, else one who stands. */
+  const heldBy = (c: Car, h: ReadonlyMap<Car, { ax: number; az: number; straight: boolean }>, ax: number, az: number, straight: boolean): Car | undefined => {
+    let stands: Car | undefined
+    for (const [k, o] of h) {
+      if (k.v >= 2 || k === c || (straight && o.straight && Math.abs(o.ax * ax + o.az * az) > 0.8)) continue
+      if (tc.standsFor(k, c)) return k
+      stands ??= k
+    }
+    return stands
+  }
   const racerWaits = (c: Car): boolean => {
     for (let o = c.waitsOn, k = 0; o && o !== c && k < 64; o = o.waitsOn, k++) if (o.racer !== undefined) return true
     return false
@@ -269,35 +286,41 @@ export function createTrafficDrive(tc: TrafficShared) {
    * Takes a car `by` cells back along its way, onto the road before its own where that one ends. False where there is none, or
    * where the car would come back to another lane than the one it is in: it would jump sideways.
    */
-  const stepBack = (c: Car, by: number): boolean => {
+  const stepBack = (c: Car, by: number, recenter = false): boolean => {
     const r = c.road!
     // A car that was put on this road did not come round the bend at its start. It may go back round it from before the bend
     // begins; from within, it would jump onto the curve.
     if (!c.prev && c.s! >= Math.min(CURVE, r.len / 2)) c.prev = backOnto(c, r) ?? null
-    if (c.s! - by >= 0) { c.s! -= by; return true }
-    const from = c.prev && backOnto(c, r)
-    if (!from) return false
-    const lane = Math.min(c.fromLane ?? c.lane!, from.lanes - 1)
-    if (tc.laneInto(c, r, lane) !== c.lane) return false
-    if (c.route) {
-      const R = c.route
-      // What it served on the furthest road it was on holds when it comes back there. The stops on the road behind are served.
-      R.past ??= { i: R.i, served: R.served }
-      R.i--; R.served = from.len; R.dwell = undefined
+    if (c.s! - by >= 0) { c.s! -= by }
+    else {
+      const from = c.prev && backOnto(c, r)
+      if (!from) return false
+      const lane = Math.min(c.fromLane ?? c.lane!, from.lanes - 1)
+      if (tc.laneInto(c, r, lane) !== c.lane) return false
+      if (c.route) {
+        const R = c.route
+        // What it served on the furthest road it was on holds when it comes back there. The stops on the road behind are served.
+        R.past ??= { i: R.i, served: R.served }
+        R.i--; R.served = from.len; R.dwell = undefined
+      }
+      // Asked while it is still on the road ahead: after that, "the road before" would be the one it is on.
+      const was = c.passed?.[0], before = was && was.road.b === from.a && !c.route ? was : undefined
+      c.prev = before?.road ?? backOnto(c, from) ?? null
+      c.passed = before ? c.passed!.slice(1) : undefined
+      c.plan = c.next && !c.route && !c.macro ? [{ from: r.key, to: c.next.key }, ...(c.plan ?? [])] : c.plan
+      c.next = r; c.road = from
+      c.lane = lane; c.fromLane = before?.lane
+      c.s! += from.len - by
     }
-    // Asked while it is still on the road ahead: after that, "the road before" would be the one it is on.
-    const was = c.passed?.[0], before = was && was.road.b === from.a && !c.route ? was : undefined
-    c.prev = before?.road ?? backOnto(c, from) ?? null
-    c.passed = before ? c.passed!.slice(1) : undefined
-    c.plan = c.next && !c.route && !c.macro ? [{ from: r.key, to: c.next.key }, ...(c.plan ?? [])] : c.plan
-    c.next = r; c.road = from
-    c.lane = lane; c.fromLane = before?.lane
-    c.s! += from.len - by
+    if (recenter && Math.abs(c.overtakeShift ?? 0) > 0.01) {
+      const sh = c.overtakeShift!, pull = Math.min(Math.abs(sh), by * STEER_MOST)
+      c.overtakeShift = sh > 0 ? sh - pull : sh + pull
+    }
     return true
   }
   /** Runs `look` with a car moved along its way, and puts it back as it was. */
   const imagine = <T>(c: Car, look: () => T): T => {
-    const was = { x: c.x, z: c.z, heading: c.heading, s: c.s, road: c.road, prev: c.prev, next: c.next, lane: c.lane, fromLane: c.fromLane, passed: c.passed, plan: c.plan }, route = c.route && { ...c.route, past: c.route.past }
+    const was = { x: c.x, z: c.z, heading: c.heading, s: c.s, road: c.road, prev: c.prev, next: c.next, lane: c.lane, fromLane: c.fromLane, passed: c.passed, plan: c.plan, overtakeShift: c.overtakeShift }, route = c.route && { ...c.route, past: c.route.past }
     const seen = look()
     Object.assign(c, was); if (route) Object.assign(c.route!, route)
     return seen
@@ -374,26 +397,51 @@ export function createTrafficDrive(tc: TrafficShared) {
     })
     if (!way.length) return 0
     return imagine(c, () => {
-      for (let d = BACK_STEP; d <= BACK_MOST && stepBack(c, BACK_STEP); d += BACK_STEP) {
+      const opposing = c.road && !(c.road.flags & 1) && (c.overtakeShift ?? 0) * tc.sideSign < -4
+      const near = opposing ? nearTo(c, BACK_MOST + 12) : undefined
+      let tight = 0
+      for (let d = BACK_STEP; d <= BACK_MOST; d += BACK_STEP) {
+        const pulled = near && imagine(c, () => stepBack(c, BACK_STEP, true) && (tc.place(c), !runsInto(c, near)))
+        if (!stepBack(c, BACK_STEP, !!pulled)) break
         tc.place(c)
         const box = boxOf(c)
-        if (way.every((b) => between(box, b) > 2)) return d
+        if (way.every((b) => between(box, b) > 5)) return d
+        if (!tight && way.every((b) => between(box, b) > 2)) tight = d
       }
-      return 0
+      return tight
     })
   }
   const near: Car[] = [], MERGE: { room: number; lead: number; by: Car | undefined; lane: number } = { room: Infinity, lead: 0, by: undefined, lane: 0 }
   /** The road (cells) that the street's hardest brake takes to stop from `v`. */
   const stopsIn = (v: number) => (v * v) / (6 * BRAKE)
+  /** The road `car` takes after `r` if already determined (its settled exit, plan, route, or the single way on). */
+  const nextAlong = (car: Car, r: Road): Road | undefined => {
+    if (car.exit?.from === r.key) return roads.get(car.exit.to)
+    const planned = car.plan?.find((e) => e.from === r.key)
+    if (planned) return roads.get(planned.to)
+    if (car.route) {
+      const keys = car.route.piece.keys, idx = keys.indexOf(r.key, car.route.i)
+      return idx >= 0 ? roads.get(keys[idx + 1] ?? '') : undefined
+    }
+    const ways = r.next.filter((k) => { const n = roads.get(k); return n && n.b !== r.a })
+    return ways.length === 1 ? roads.get(ways[0]) : undefined
+  }
   /** The road (cells) `o` has to the end of `from`, over the short pieces before it, and in `MERGE.lane` its lane there. Infinity if it does not go on to `to`. */
-  const roadToEnd = (o: Car, from: Road, to: Road): number => {
+  const roadToEnd = (o: Car, from: Road, to: Road, look: number): number => {
     let r = o.road!, next = o.next ?? undefined, lane = o.lane!, d = r.len - o.s!
     for (; r !== from; d += r.len) {
-      if (!next || d > MERGE_LOOK) return Infinity
-      lane = tc.laneInto(o, next, lane); r = next; next = onward(r)
+      if (!next || d > look) return Infinity
+      lane = tc.laneInto(o, next, lane); r = next; next = nextAlong(o, r)
     }
     MERGE.lane = lane
     return next === to ? d : Infinity
+  }
+  /** Whether `fromCar` already yields to `target` (directly or transitively across a 3+ lane merge) before `now`. */
+  const afterChainHas = (fromCar: Car, target: Car, now: number): boolean => {
+    for (let a = fromCar.after, k = 0; a && a.until > now && k < 16; a = a.car.after, k++) {
+      if (a.car === target) return true
+    }
+    return false
   }
   /**
    * The road (cells) to `c` before it has to stand for another vehicle that runs into the same lane; how fast and who is in `MERGE`. A bus that comes into line swings its tail out, so side by side the guard between
@@ -404,8 +452,9 @@ export function createTrafficDrive(tc: TrafficShared) {
    */
   const mergeAhead = (c: Car, left: number, now: number): number => {
     MERGE.room = Infinity
-    if (!c.next || left >= MERGE_LOOK || tc.isOffLane(c)) return Infinity
-    const long = c.model.long > LONG_VEHICLE, count = tc.trafficGrid.queryRadius(c.x, c.z, MERGE_LOOK + 100, tc.trIdxScratch)
+    const long = c.model.long > LONG_VEHICLE, maxLook = long ? MERGE_LOOK_LONG : MERGE_LOOK
+    if (!c.next || left >= maxLook || tc.isOffLane(c)) return Infinity
+    const count = tc.trafficGrid.queryRadius(c.x, c.z, maxLook + 100, tc.trIdxScratch)
     near.length = 0
     for (let k = 0; k < count; k++) {
       const o = tc.vehicles.records[tc.trIdxScratch[k]]
@@ -414,28 +463,45 @@ export function createTrafficDrive(tc: TrafficShared) {
     }
     // `from` ends where the lanes meet: our road, or one past the short pieces that most streets have before a light.
     let from = c.road!, to: Road | undefined = c.next, end = left, lane = c.lane!
-    for (; near.length && to && end < MERGE_LOOK; from = to, to = onward(to), end += from.len) {
+    for (; near.length && to && end < maxLook; from = to, to = nextAlong(c, to), end += from.len) {
+      // Never extend the long-vehicle look past an intermediate busy junction so waiting vehicles do not block cross-streets.
+      if (from !== c.road && end >= MERGE_LOOK && busyJunction(from.a)) break
       const into = tc.laneInto(c, to, lane), turns = -Math.min(LANE_SMOOTH, from.len / 2), mine = c.model.long / 2 - end
       for (const o of near) {
+        const oLong = o.model.long > LONG_VEHICLE
+        if (end >= MERGE_LOOK && !(long && oLong)) continue
         // Both noses in cells past the end of `from`, and how far each may come while the other turns.
-        const half = o.model.long / 2, meets = o.model.long > LONG_VEHICLE ? turns - half : turns
+        const half = o.model.long / 2, meets = oLong ? turns - half : turns
         let nose = half + o.s!
         if (o.road !== to || o.lane !== into) {
-          nose = half - roadToEnd(o, from, to)
+          const pairLook = long && oLong ? MERGE_LOOK_LONG : MERGE_LOOK
+          nose = half - roadToEnd(o, from, to, pairLook)
           if (nose === -Infinity || MERGE.lane === lane || tc.laneInto(o, to, MERGE.lane) !== into) continue
           const theirs = long ? turns - c.model.long / 2 : turns
           if (nose < theirs && o.v < 2) continue // It stands further back, at a stop or in a queue.
-          if (o.after?.car === c && o.after.until > now) continue
+          if (tc.standsFor(o, c) || afterChainHas(o, c, now)) continue
           if (c.after?.car !== o || c.after.until <= now) {
-            // Whoever can no longer stop before its place goes first, else whoever is judged to be there first.
+            // Whoever is already past its stop line (or can no longer stop before it) clears first, else whoever is judged to be there first.
+            const itPast = nose > theirs, iPast = mine > meets
             const itGoes = nose + stopsIn(o.v) > theirs, iGo = mine + stopsIn(c.v) > meets
-            const ahead = itGoes !== iGo ? (itGoes ? 1 : -1) : nose + o.v * MERGE_AHEAD_S - mine - c.v * MERGE_AHEAD_S
+            const ahead = itPast !== iPast ? (itPast ? 1 : -1)
+              : itGoes !== iGo ? (itGoes ? 1 : -1)
+              : itGoes ? (nose + stopsIn(o.v) - theirs) - (mine + stopsIn(c.v) - meets)
+              : nose + o.v * MERGE_AHEAD_S - mine - c.v * MERGE_AHEAD_S
             if (ahead < 0 || (ahead === 0 && o.id > c.id)) continue
           }
           c.after = { car: o, until: now + 1 }
         }
-        const behind = nose - o.model.long - mine, room = Math.max(behind, meets - mine, stopsIn(c.v) + c.v / 2)
-        if (room < MERGE.room) { MERGE.room = room; MERGE.lead = behind > meets - mine ? o.v : 0; MERGE.by = o }
+        const behind = nose - o.model.long - mine
+        const target = Math.max(behind, meets - mine)
+        const floor = c.v > 4 ? Math.max(6, stopsIn(c.v)) : 0
+        const room = Math.max(target, floor)
+        if (room < MERGE.room) {
+          MERGE.room = room
+          // Only match the leader's speed once our nose is actually behind its tail; alongside it we must brake to let it clear.
+          MERGE.lead = behind > 0 && behind >= meets - mine ? o.v : 0
+          MERGE.by = o
+        }
       }
       lane = into
     }
@@ -445,13 +511,14 @@ export function createTrafficDrive(tc: TrafficShared) {
   const mayBack = (c: Car) => c.kind === 'traffic' && !!c.road && c.racer === undefined && c.v < 2 && !tc.standsAside(c) && !isEvicted(c.lifecycle)
     && !isRetiring(c.lifecycle) && !isEntryHeld(c.lifecycle) && !vehicleRtStuckOf(c.lifecycle) && !vehicleUTurnOf(c.lifecycle)
   /** The cars that have to back up for `c` to have `need` cells: itself and those close behind it, as far as one that has the room. */
-  const fileBehind = (c: Car, need: number): { cars: Car[]; room: number } | undefined => {
+  const fileBehind = (c: Car, need: number, skip?: Car | readonly Car[]): { cars: Car[]; room: number } | undefined => {
     if (!mayBack(c)) return undefined
     const cars = [c]
     for (let last = c; ;) {
       const { room, by } = roomBehind(last)
       if (room >= need) return { cars, room }
-      if (!by || !mayBack(by) || cars.length >= FILE_MOST || cars.includes(by) || Math.cos(by.heading - last.heading) < 0.5) return undefined
+      const excluded = !by || (Array.isArray(skip) ? skip.includes(by) : by === skip)
+      if (excluded || !mayBack(by) || cars.length >= FILE_MOST || cars.includes(by) || Math.cos(by.heading - last.heading) < 0.5) return undefined
       cars.push(last = by)
     }
   }
@@ -462,22 +529,44 @@ export function createTrafficDrive(tc: TrafficShared) {
    * up as far as that goes. No car ever passes through another.
    */
   const endStandoff = (c: Car, now: number) => {
-    if (!c.parting || c.parting.until < now - 10) { c.parting = { car: c.waitsOn!, until: now + STANDOFF_S }; return }
+    if (!c.parting || c.parting.until < now - 10) { c.parting = { car: c.waitsOn!, until: now + PART_S }; c.standoff = STANDOFF_S - PART_S; return }
     const ring = [c]
     for (let o = c.waitsOn; o && o !== c && ring.length < 16; o = o.waitsOn) ring.push(o)
     let best: { cars: Car[]; by: number; past: Car } | undefined, last: { cars: Car[]; by: number } | undefined
-    for (let i = 0; i < ring.length; i++) {
-      const o = ring[i], waits = ring[(i + ring.length - 1) % ring.length]
-      const out = mayBack(o) ? outOfTheWay(o, waits) : 0, file = out ? fileBehind(o, out + 6) : undefined
+    const tryOut = (o: Car, waits: Car) => {
+      const out = mayBack(o) ? outOfTheWay(o, waits) : 0, file = out ? fileBehind(o, out + 6, waits) : undefined
       if (file && (!best || file.cars.length < best.cars.length || (file.cars.length === best.cars.length && out < best.by))) best = { cars: file.cars, by: out, past: waits }
-      const any = best ? undefined : fileBehind(o, BACK_MOST + 6) ?? fileBehind(o, 15)
+    }
+    for (let i = 0; i < ring.length; i++) tryOut(ring[i], ring[(i + ring.length - 1) % ring.length])
+    // Wedged where they stand: then one of those who stand around them and wait for them makes room for another of those.
+    if (!best) for (const w of tc.traffic) {
+      const o = w.waitsOn
+      if (o && w.v < 2 && w.road && !ring.includes(o) && Math.hypot(o.x - c.x, o.z - c.z) < 200 && tc.standsFor(o, c)) tryOut(o, w)
+    }
+    if (!best) for (const o of ring) {
+      const any = fileBehind(o, BACK_MOST + 6, ring) ?? fileBehind(o, 15, ring)
       if (any && (!last || any.room - 6 > last.by)) last = { cars: any.cars, by: Math.min(BACK_MOST, any.room - 6) }
     }
-    // Once it is out of the way, the other drives by close to it, and does not take it for a car ahead.
-    if (best) best.cars[0].parting = { car: best.past, until: now + best.by / BACK_SPEED + GIVES_WAY_S }
+    if (best) {
+      const o = best.cars[0], others: Car[] = []
+      // It gets out of the way of everybody who stands there for it, not only of the one it waits in a circle with.
+      for (const w of tc.traffic) if (w !== best.past && w.v < 2 && w.waitsOn === o && w.road && !best.cars.includes(w)) {
+        const out = outOfTheWay(o, w), file = out > best.by ? fileBehind(o, out + 6) : undefined
+        if (file) { best.cars = file.cars; best.by = out }
+        if (out && out <= best.by) others.push(w)
+      }
+      // Once it is out of the way, they drive by close to it, and do not take it for a car ahead.
+      const until = now + best.by / BACK_SPEED + GIVES_WAY_S
+      o.parting = { car: best.past, until }
+      for (const w of others) w.parting = { car: o, until }
+    }
     const move = best ?? last
-    // Its turn at the crossing goes to the others with it.
-    for (const o of move?.cars ?? []) { o.backing = move!.by; tc.letGo(o) }
+    // Its turn at the crossing goes to the others with it; an opposing-lane overtaker caught in a standoff abandons the pass to pull back into its own lane.
+    for (const o of move?.cars ?? []) {
+      o.backing = move!.by
+      if (o.road && !(o.road.flags & 1) && (o.overtakeShift ?? 0) * tc.sideSign < -4) o.overtake = undefined
+      tc.letGo(o)
+    }
   }
 
   /** Since when each body on foot (a player's) has stood where it is. */
@@ -979,6 +1068,25 @@ export function createTrafficDrive(tc: TrafficShared) {
         if (tc.racing?.line && c.racer === undefined && !c.macro && c.gridS > RACE_GRIDLOCK_S && tc.marshalled(c.x, c.z)) {
           tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
         }
+        // A visible car that retired behind a temporary obstruction resumes driving once the lane ahead stays clear.
+        if (!r.blocked && c.next) {
+          const rf = tc.vehicles.face(c), rhx = tc.vehicles.faceX[rf], rhz = tc.vehicles.faceZ[rf]
+          tc.meCarScratch.x = c.x; tc.meCarScratch.y = c.y; tc.meCarScratch.z = c.z; tc.meCarScratch.hx = rhx; tc.meCarScratch.hz = rhz
+          tc.meCarScratch.halfL = c.model.long / 2; tc.meCarScratch.halfW = c.model.wide / 2; tc.meCarScratch.v = 0; tc.meCarScratch.id = c.id; tc.meCarScratch.offLane = tc.isOffLane(c)
+          nearestAhead(c, r, rhx, rhz, simTime, 0)
+          c.retireClearS = LEAD.gap > RETIRE_RESUME_GAP ? (c.retireClearS ?? 0) + dt : 0
+          if (c.retireClearS >= RETIRE_RESUME_S) {
+            c.retireClearS = 0; c.gridS = 0; c.stuck = 0; c.blockedAheadTime = 0; c.wait = ''
+            tc.vehicles.transition(c, { kind: 'driving', queued: false, blockedByObstruction: false, resolvingBlock: false })
+            tc.syncVehicle(c)
+            for (const o of tc.traffic) {
+              if (o !== c && isRetiring(o.lifecycle) && o.road === r && o.lane === c.lane && (o.s ?? 0) < (c.s ?? 0)) {
+                o.retireClearS = Math.max(o.retireClearS ?? 0, RETIRE_RESUME_S - 1)
+              }
+            }
+            continue
+          }
+        }
         c.v = 0; c.stuck = 0; c.wait = 'queue'
         tc.syncVehicle(c)
         continue
@@ -1013,7 +1121,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       const profile = tc.ensureProfile(c)
       const rf = rainDrivingFactors(profile, rainNow)
       const pedYieldBuf = crosswalkYieldBuffer(profile, c.v, rainNow)
-      let gap = Infinity, lead = 0, why = '', ahead: TrafficObstacle | undefined, leadCar: Car | undefined, leadAlive = false, hitCrater = false, body: (typeof tc.obstacles)[number] | undefined
+      let gap = Infinity, lead = 0, why = '', ahead: TrafficObstacle | undefined, leadCar: Car | undefined, holder: Car | undefined, leadAlive = false, hitCrater = false, body: (typeof tc.obstacles)[number] | undefined
       tc.meCarScratch.x = c.x; tc.meCarScratch.y = c.y; tc.meCarScratch.z = c.z; tc.meCarScratch.hx = hx; tc.meCarScratch.hz = hz
       tc.meCarScratch.halfL = c.model.long / 2; tc.meCarScratch.halfW = c.model.wide / 2; tc.meCarScratch.v = c.v; tc.meCarScratch.id = c.id; tc.meCarScratch.offLane = tc.isOffLane(c)
 
@@ -1106,7 +1214,7 @@ export function createTrafficDrive(tc: TrafficShared) {
             const inside = toNode < stopAt - 1
             if (!inside && (light === 'red' || (light === 'amber' && toNode - stopAt > (c.v * c.v) / (2 * effBrakeStop)))) {
               line(stopAt - (toNode - left), 'lights')
-            } else if (across && tc.yieldLeft && left > turnAt - 5.5 && (c.held ?? 0) < 90 && tc.oncoming(c, r, ax, az, j.x, j.z)) {
+            } else if (across && tc.yieldLeft && left > turnAt - 5.5 && (c.held ?? 0) < 90 && (holder = tc.oncoming(c, r, ax, az, j.x, j.z))) {
               line(turnAt, 'oncoming')
             } else if (!inside && c.model.long > LONG_VEHICLE && toNode < stopAt + 70) {
               if (boxedIn(c, last, hops, j)) line(stopAt - (toNode - left), 'no room')
@@ -1130,7 +1238,9 @@ export function createTrafficDrive(tc: TrafficShared) {
             let h = tc.holds.get(r.b)
             if (!h) tc.holds.set(r.b, h = new Map())
             if (h.has(c)) {
-              if (c.v < 2 && left > 40) {
+              // It keeps its turn as far back as where it stands clear of the lanes that cross: given back there, both sides took it and met inside.
+              const mouth = c.model.long > LONG_VEHICLE ? 30 : Math.max(30, Math.min(mouthOf(r, c.lane!) + c.model.long / 2 + LINE_CLEAR - MOUTH_GAP, r.len - MOUTH_ROOM))
+              if (c.v < 2 && left > mouth + 10) {
                 c.holdStall = (c.holdStall ?? 0) + dt
                 if (c.holdStall > 2) { tc.letGo(c); c.holdStall = 0 }
               } else {
@@ -1153,7 +1263,7 @@ export function createTrafficDrive(tc: TrafficShared) {
                 }
               }
               if ((clear && !yielding) || inside || (c.held ?? 0) > 25) { h.set(c, { ax, az, straight }); c.holdStall = 0 }
-              else line(30, 'its turn')
+              else { line(30, 'its turn'); if (c.v < 2) holder = heldBy(c, h, ax, az, straight) }
             }
           }
         }
@@ -1353,8 +1463,10 @@ export function createTrafficDrive(tc: TrafficShared) {
       if (backs) {
         // Whoever steps behind it ends it there, and so does anything that stands there. Those of its own file back up with it.
         const ds = Math.min(c.backing!, BACK_SPEED * dt), near = nearTo(c, 24).filter((e) => !e.by?.backing)
-        const clear = imagine(c, () => { if (!stepBack(c, ds)) return false; tc.place(c); return !runsInto(c, near) })
-        c.v = 0; c.backing = clear && stepBack(c, ds) ? c.backing! - ds : 0
+        const pullBack = !c.overtake && !(c.road!.flags & 1) && (c.overtakeShift ?? 0) * tc.sideSign < -0.01
+        const recenter = pullBack && imagine(c, () => { if (!stepBack(c, ds, true)) return false; tc.place(c); return !runsInto(c, near) })
+        const clear = recenter || imagine(c, () => { if (!stepBack(c, ds)) return false; tc.place(c); return !runsInto(c, near) })
+        c.v = 0; c.backing = clear && stepBack(c, ds, recenter) ? c.backing! - ds : 0
         if (c.backing! < 0.01) { c.backing = 0; c.givesWay = c.overtake || Math.abs(c.laneShift ?? 0) > 3 ? 0 : simTime + GIVES_WAY_S }
       } else if (givesWay) c.v = 0
       c.s! += c.v * dt
@@ -1382,7 +1494,9 @@ export function createTrafficDrive(tc: TrafficShared) {
 
       const prevStuck = c.stuck ?? 0
       const leadYielding = !!(leadCar && (isQueued(leadCar.lifecycle) || vehicleRtStuckOf(leadCar.lifecycle) || leadCar.wait === 'person' || leadCar.wait === 'blast'))
-      c.waitsOn = why === 'car' ? leadCar : why ? undefined : c.sweptCar
+      // (Who drives by in front of two that stand in each other's way does not part them: they wait for each other all the same.)
+      const still = why === 'car' && leadCar!.v >= 2 && c.v < 2 && c.waitsOn && c.waitsOn.v < 2 && c.waitsOn.road && !tc.standsAside(c.waitsOn)
+      if (!still) c.waitsOn = why === 'car' ? leadCar : why === 'its turn' || why === 'oncoming' ? holder : why ? undefined : c.sweptCar
       const queued = held || backs || givesWay || why === 'bus stop' || why === 'lights' || why === 'stop sign' || why === 'oncoming' || why === 'its turn' || why === 'fast car' || (why === 'car' && leadYielding)
       tc.setDrivingFlags(c, c.v < 2 && queued)
       c.held = held && c.v < 2 ? (c.held ?? 0) + dt : 0
@@ -1469,7 +1583,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       const reactDelay = isEmergencyActive ? 0.2 : 0.25 + (1 - profile.laneChangeWillingness) * 0.95
       const inStartTurn = !!(c.prev && c.s! < LANE_SMOOTH && tc.turning(c.prev, r) !== 0)
       const inEndTurn = !!(c.next && left < LANE_SMOOTH && tc.turning(r, c.next) !== 0)
-      const nearControlledStop = busyJunction(r.b) && left < 40
+      const nearControlledStop = (busyJunction(r.b) && left < 40) || (last.ctl >= 2 && busyJunction(last.b) && toNode < stopAt + 35)
       const onStraightSegment = !inStartTurn && !inEndTurn && !nearControlledStop
       // In the bend between two roads a car is drawn between its lane on each, so it can change lanes there only where both have one.
       const bendFrom = c.prev && c.s! < LANE_SMOOTH ? c.prev : undefined
@@ -1513,8 +1627,11 @@ export function createTrafficDrive(tc: TrafficShared) {
           // drivingSide-aware overtaking: pass into oncoming side first, then shoulder/kerb side
           const candShifts = !(r.flags & 1) ? [-33 * tc.sideSign, 26 * tc.sideSign] : [-28 * tc.sideSign, 28 * tc.sideSign]
           const localObs = tc.queryLocalAiObstacles(c.x, c.z, passDist + 140), from = alongLane(c, r, obS - c.s!)
+          const hardBlocker = craterObstruction || why === 'vehicle' || Boolean(leadCar && (vehicleRtStuckOf(leadCar.lifecycle) || isRetiring(leadCar.lifecycle)))
           for (const shiftCand of candShifts) {
             const opposing = !(r.flags & 1) && (shiftCand * tc.sideSign < 0)
+            // Do not pull into the oncoming exit lane of a busy junction to pass another traffic car waiting in the queue.
+            if (opposing && !hardBlocker && (busyJunction(last.b) && toNode < stopAt + 180 || toNode < passDist + 30)) continue
             if (isLaneClear({
               id: c.id, x: from.x, y: c.y, z: from.z, hx: from.tx, hz: from.tz,
               halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
@@ -1690,13 +1807,6 @@ export function createTrafficDrive(tc: TrafficShared) {
       tc.settleAhead(c)
       letGoBehind(c)
       const d = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
-      c.stood = c.v < 2 ? (c.stood ?? 0) + dt : 0
-      c.standoff = c.v < 2 && actsFor(c) === c ? (c.standoff ?? 0) + dt : 0
-      const standoff = c.standoff > STANDOFF_S
-      if ((c.stood > STOOD_S && c.racer === undefined && !c.macro && tc.unseen(c.x, c.z, view)) || (standoff && (tc.unseen(c.x, c.z, view) || racerWaits(c)))) {
-        tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
-      }
-      if (standoff) { c.standoff = 0; endStandoff(c, simTime) }
       const vehicleStall = !rtStuck && why === 'vehicle' && c.stuck! > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
       if (d > TRAFFIC_RETIRE || (!c.next && c.s! >= c.road!.len - 12 && tc.unseen(c.x, c.z, view)) || (c.stuck! > 10 && tc.unseen(c.x, c.z, view))) {
         tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
@@ -1766,7 +1876,8 @@ export function createTrafficDrive(tc: TrafficShared) {
           const sweptVehicleStall = !rtStuck && c.wait === 'vehicle' && c.stuck > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
           if (c.stuck > 10 && tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
           if (sweptVehicleStall) { tc.retireOrRemove(c, i, view, d); continue }
-        } else {
+        } else if (c.v >= 2) {
+          // (Two that scrape along each other are stopped at every other step: until one drives off, they wait for each other.)
           c.sweptCar = undefined
         }
       } else if (c.v >= 2) {
@@ -1792,6 +1903,21 @@ export function createTrafficDrive(tc: TrafficShared) {
       } else {
         c.overlapTime = 0
       }
+    }
+
+    // Judge standoffs once every car's final `waitsOn` and post-guard speed `v` are settled for this step:
+    // checking mid-loop missed cycles whose `waitsOn` edge changed after `sweptInto`.
+    for (let i = tc.traffic.length - 1; i >= 0; i--) {
+      const c = tc.traffic[i]
+      if (!c.road || isRetiring(c.lifecycle) || isEntryHeld(c.lifecycle) || vehicleDepotOf(c.lifecycle) || vehicleUTurnOf(c.lifecycle) || c.racer === 0) continue
+      c.stood = c.v < 2 ? (c.stood ?? 0) + dt : 0
+      // (Which of two that stand it is nearer to may change from step to step: the clock runs back then, it does not start anew.)
+      c.standoff = c.v >= WAIT_OVER_V ? 0 : actsFor(c) === c ? (c.standoff ?? 0) + dt : Math.max(0, (c.standoff ?? 0) - dt / 2)
+      const standoff = c.standoff > STANDOFF_S
+      if ((c.stood > STOOD_S && c.racer === undefined && !c.macro && tc.unseen(c.x, c.z, view)) || (standoff && (tc.unseen(c.x, c.z, view) || racerWaits(c)))) {
+        tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
+      }
+      if (standoff) { c.standoff = 0; endStandoff(c, simTime) }
     }
 
     if (tc.o.onWaymoNear) {
