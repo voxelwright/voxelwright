@@ -19,9 +19,10 @@ from test_house_observe import building, fused, street, view
 
 class ImprovedPriors(unittest.TestCase):
     def test_bay_overprediction_is_removed_on_wide_commercial_modern_and_1930s_buildings(self):
-        # Wide pre-1930 apartments, hotels, 1930-1945 flats/mixed, and 1980-on buildings stay flat unless observed otherwise.
+        # Wide pre-1930 apartments/mixed blocks, hotels, 1930-1945 flats/mixed, and 1980-on buildings stay flat unless observed otherwise.
         flat_cases = (
             building(1, year_built=1915, use="apartments", units=18, width_m=22.0),
+            building(101, year_built=1915, use="mixed", units=18, width_m=22.0),
             building(2, year_built=1902, use="hotel", units=40, width_m=15.0),
             building(3, year_built=1936, use="mixed", units=4, width_m=10.0),
             building(4, year_built=1938, use="flats", units=2, width_m=8.0),
@@ -33,6 +34,75 @@ class ImprovedPriors(unittest.TestCase):
         # Narrow pre-1930 small homes/flats still predict canted bays.
         self.assertEqual(hp.predict_prior(building(7, year_built=1912, use="flats", units=2, width_m=7.6))["rules"]["bay"], "canted")
         self.assertEqual(hp.predict_prior(building(8, year_built=1895, use="house", units=1, width_m=7.6))["rules"]["bay"], "canted")
+
+    def test_home_service_naics_and_industrial_map_pins_do_not_create_fake_shops(self):
+        # Single home-based personal-service NAICS (8121) on a multi-unit apartment (units >= 8) with no place categories
+        # must not force a fake street-level shopfront or fascia sign.
+        apt_1929 = building(
+            40, year_built=1929, use="apartments", units=21, storeys_assessor=3, storeys_measured=5,
+            eave_m=17.2, width_m=35.2, front_rise_m=3.1, site_relief_m=5.0,
+            registered_naics=["236116", "53", "812112"], place_categories=[],
+        )
+        self.assertEqual(hp.features(apt_1929)["shopfront"], "none")
+        prior_1929 = hp.predict_prior(apt_1929)["rules"]
+        self.assertEqual(prior_1929["ground"], "plain")
+        self.assertEqual(prior_1929["bay"], "none")
+        self.assertNotIn("fascia", prior_1929["sockets"])
+
+        # Real food/retail registrations, multiple shopfront NAICS, smaller (<8 unit) buildings, or mixed/shop parcels keep shopfront="trade".
+        apt_food = building(42, year_built=1925, use="apartments", units=12, registered_naics=["531110", "722513"], place_categories=[])
+        apt_multi = building(43, year_built=1925, use="apartments", units=12, registered_naics=["812112", "445110"], place_categories=[])
+        small_apt = building(44, year_built=1925, use="apartments", units=6, registered_naics=["812112"], place_categories=[])
+        mixed_salon = building(45, year_built=1925, use="mixed", units=12, registered_naics=["812112"], place_categories=[])
+        for row in (apt_food, apt_multi, small_apt, mixed_salon):
+            self.assertEqual(hp.predict_prior(row)["rules"]["ground"], "shop", row["facts"])
+
+        # Map pins alone on industrial buildings must never manufacture fictional street storefronts.
+        ind_pin_lab = building(
+            52, year_built=1950, use="industry", units=0, storeys_assessor=2, storeys_measured=2,
+            eave_m=8.0, width_m=30.0, registered_naics=["54", "541700"], place_categories=["grocery", "restaurant"],
+        )
+        ind_pin_only = building(
+            53, year_built=1925, use="industry", units=0, storeys_assessor=2, storeys_measured=2,
+            eave_m=8.5, width_m=22.0, registered_naics=[], place_categories=["boutique"],
+        )
+        for row in (ind_pin_lab, ind_pin_only):
+            rules = hp.predict_prior(row)["rules"]
+            self.assertEqual(rules["ground"], "garage", row["facts"])
+            self.assertNotIn("fascia", rules["sockets"])
+
+    def test_single_storey_count_shared_by_estimate_floors_predict_prior_and_contexts_without_cycle(self):
+        # estimate_floors must never recurse into predict_prior.
+        house_over_garage = building(
+            54, year_built=1923, use="house", units=1, storeys_assessor=1, storeys_measured=2,
+            eave_m=5.6, site_relief_m=0.8, width_m=8.1,
+        )
+        with mock.patch.object(hp, "predict_prior", side_effect=AssertionError("cycle in estimate_floors")):
+            floors = hp.estimate_floors(house_over_garage)
+        self.assertEqual(floors, 2)
+        self.assertEqual(hp.features(house_over_garage)["storeys"], 1)  # raw record contract preserved
+
+        # predict_prior and contexts() both consume estimate_floors (2), not stale features()["storeys"] (1).
+        prior = hp.predict_prior(house_over_garage)["rules"]
+        self.assertEqual(prior["ground"], "garage_stoop")
+        self.assertEqual(prior["bay"], "canted")
+        ctx = hp.contexts(house_over_garage, prior["ground"])
+        self.assertEqual(json.loads(ctx[1]), ["1907-1929", "house", 2, "narrow"])
+
+        # 1920s apartment promoted from assessor=2 to 3 storeys gets fire_escape from the same unified count.
+        apt_3f = building(
+            55, year_built=1922, use="apartments", units=12, storeys_assessor=2, storeys_measured=3,
+            eave_m=10.4, site_relief_m=0.4, width_m=15.0,
+        )
+        self.assertEqual(hp.estimate_floors(apt_3f), 3)
+        self.assertIn("fire_escape", hp.predict_prior(apt_3f)["rules"]["sockets"])
+
+        # Map pin on a 1953 apartment must not fool estimate_floors into capping it as a shopfront.
+        apt_1953 = building(
+            56, year_built=1953, use="apartments", units=6, storeys_assessor=2, storeys_measured=3,
+            eave_m=10.0, site_relief_m=3.0, width_m=19.2, place_categories=["fitness"],
+        )
+        self.assertEqual(hp.estimate_floors(apt_1953), 3)
 
     def test_windows_roof_edge_ground_and_skin_match_sf_census_patterns(self):
         # Post-1930 buildings default to grouped windows and flat roof edges (no systematic parapet/ribbon/full_height error).
@@ -47,8 +117,8 @@ class ImprovedPriors(unittest.TestCase):
         ind = hp.predict_prior(building(13, year_built=1955, use="industry", units=0, width_m=20.0))["rules"]
         self.assertEqual((ind["ground"], ind["roofEdge"], ind["windows"], ind["skin"]), ("garage", "flat", "grouped", "concrete"))
 
-        # Overture place pins on apartment/office/civic footprints do not force fake shopfronts, while retail/mixed/flats keep shop.
-        for year, use, expected in ((1915, "apartments", "plain"), (1965, "apartments", "garage"), (1965, "civic", "plain"), (1965, "office", "plain")):
+        # Overture place pins on apartment/office/civic/industry footprints do not force fake shopfronts, while retail/mixed/flats keep shop.
+        for year, use, expected in ((1915, "apartments", "plain"), (1965, "apartments", "garage"), (1965, "civic", "plain"), (1965, "office", "plain"), (1955, "industry", "garage")):
             got = hp.predict_prior(building(14, year_built=year, use=use, units=20 if use == "apartments" else 0, place_categories=["fitness"]))["rules"]
             self.assertEqual(got["ground"], expected, (year, use))
         self.assertEqual(hp.predict_prior(building(15, year_built=1925, use="shops", units=0, place_categories=["coffee"]))["rules"]["ground"], "shop")
@@ -155,6 +225,46 @@ class ImprovedPriors(unittest.TestCase):
             width_m=14.0, place_categories=["coffee"], eave_source="street",
         )
         self.assertEqual(hp.estimate_floors(short_multi_shop), 2)
+
+    def test_estimate_floors_steep_hillside_3_to_4_promotion_and_tall_civic_halls(self):
+        # Steep-hillside 4-storey 1929 corner apartment with assessor=3 (usable=14.95 -> 4.98 m/storey >= 4.75) promotes 3 -> 4 (not 3, not 5).
+        hillside_apt_4f = building(
+            46, year_built=1929, use="apartments", units=21, storeys_assessor=3, storeys_measured=5,
+            eave_m=17.2, front_rise_m=3.1, site_relief_m=5.0, width_m=35.2,
+            registered_naics=["236116", "53", "812112"], place_categories=[],
+        )
+        self.assertEqual(hp.estimate_floors(hillside_apt_4f), 4)
+
+        # Steep-hillside 4-storey apartment at ratio 4.77 (14.30 / 3) also promotes 3 -> 4, while 4.33 stays 3.
+        nb_apt_4f = building(
+            47, year_built=1929, use="apartments", units=10, storeys_assessor=3, storeys_measured=5,
+            eave_m=16.4, site_relief_m=4.2, width_m=11.1,
+        )
+        self.assertEqual(hp.estimate_floors(nb_apt_4f), 4)
+        normal_apt_3f = building(
+            48, year_built=1910, use="apartments", units=12, storeys_assessor=3, storeys_measured=4,
+            eave_m=13.4, site_relief_m=0.8, width_m=17.1,
+        )
+        self.assertEqual(hp.estimate_floors(normal_apt_3f), 3)
+
+        # Tall 2-storey civic hall (assessor=1, eave=12.0 m, relief=3.7 m -> usable=10.15 m) resolves to 2 civic storeys (~4.5 m/storey), not 3.
+        civic_hall_2f = building(
+            49, year_built=1947, use="civic", units=2, storeys_assessor=1, storeys_measured=3,
+            eave_m=12.0, front_rise_m=2.0, site_relief_m=3.7, width_m=37.6,
+        )
+        self.assertEqual(hp.estimate_floors(civic_hall_2f), 2)
+
+        # Tall 1-storey civic sanctuary (<7.5 m usable) stays 1, and high-ceiling 2-storey civic hall (8.9 m usable) stays 2.
+        civic_1f = building(
+            50, year_built=1961, use="civic", units=0, storeys_assessor=1, storeys_measured=2,
+            eave_m=7.7, site_relief_m=4.8, width_m=40.0,
+        )
+        self.assertEqual(hp.estimate_floors(civic_1f), 1)
+        civic_2f_tall = building(
+            51, year_built=1902, use="civic", units=0, storeys_assessor=2, storeys_measured=3,
+            eave_m=9.6, site_relief_m=1.4, width_m=11.1,
+        )
+        self.assertEqual(hp.estimate_floors(civic_2f_tall), 2)
 
 
 class TierBAndHoldoutGuards(unittest.TestCase):

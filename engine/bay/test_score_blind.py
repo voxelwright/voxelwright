@@ -1,0 +1,184 @@
+"""Offline unit tests for `score_blind.py` (#2580): doubtful/unsettled exclusion, baselines, and holdout-isolated colour LOO.
+
+No model runs, and nothing outside the repository is read."""
+
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import score_blind as sb
+from test_house_observe import building, view
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+class ScoreBlindTests(unittest.TestCase):
+    def _synthetic_fixture(self, root):
+        # 4 synthetic buildings across 2 neighbourhoods:
+        # b1 (Mission): clean view (2f flats, garage_stoop, canted)
+        # b2 (Mission): all-doubtful view -> MUST be unscored
+        # b3 (Outer Richmond): clean view (4f 1929 apartment, plain, none)
+        # b4 (North Beach): clean view, but marked unsettled in capture log -> MUST be unscored
+        b1 = building(1, hood="Mission", year_built=1915, use="flats", units=2, storeys_assessor=2, storeys_measured=2, eave_m=7.0, width_m=7.6)
+        b2 = building(2, hood="Mission", year_built=1960, use="office", units=0, storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=18.0)
+        b3 = building(
+            3, hood="Outer Richmond", year_built=1929, use="apartments", units=21, storeys_assessor=3, storeys_measured=5,
+            eave_m=17.2, front_rise_m=3.1, site_relief_m=5.0, width_m=35.2, registered_naics=["812112"], place_categories=[],
+        )
+        b4 = building(4, hood="North Beach", year_built=1950, use="industry", units=0, storeys_assessor=2, storeys_measured=2, eave_m=8.0, width_m=24.0, place_categories=["grocery"])
+
+        census = {
+            "version": 1,
+            "release": "rel-score",
+            "splits": {
+                "clay_powell": {"buildings": [b1, b2]},
+                "multi_neighbourhood_sample": {"buildings": [b3, b4]},
+                "noe_holdout": {"buildings": []},
+            },
+        }
+        obs = {
+            "version": 1,
+            "split": "multi_neighbourhood_sample",
+            "release": "rel-score",
+            "synthetic": False,
+            "buildings": [
+                {
+                    "id": b1["id"],
+                    "neighbourhood": "Mission",
+                    "fronts": [{"front": 0, "primary": True, "views": [view("v1", floors=2, ground="garage_stoop", bay="canted", roofEdge="cornice", count=1, centres=[500])]}],
+                },
+                {
+                    "id": b2["id"],
+                    "neighbourhood": "Mission",
+                    "fronts": [{"front": 0, "primary": True, "views": [view("v2", doubtful=True, floors=3, ground="plain", bay="none", roofEdge="flat", count=0, centres=[])]}],
+                },
+                {
+                    "id": b3["id"],
+                    "neighbourhood": "Outer Richmond",
+                    "fronts": [{"front": 0, "primary": True, "views": [view("v3", floors=4, ground="plain", bay="none", roofEdge="cornice", count=0, centres=[])]}],
+                },
+                {
+                    "id": b4["id"],
+                    "neighbourhood": "North Beach",
+                    "fronts": [{"front": 0, "primary": True, "views": [view("v4", floors=2, ground="garage", bay="none", roofEdge="flat", count=0, centres=[])]}],
+                },
+            ],
+        }
+        obs_path = root / "obs.json"
+        obs_path.write_text(json.dumps(obs))
+
+        captures_path = root / "captures.json"
+        captures_path.write_text(
+            json.dumps(
+                [
+                    {"id": b1["id"], "settled": True, "status": "settled"},
+                    {"id": b3["id"], "settled": True, "status": "settled"},
+                    {"id": b4["id"], "settled": False, "status": "timeout"},
+                ]
+            )
+        )
+
+        # Synthetic colours.jsonl:
+        # - Mission: 11 trust=1 warm-cream rows + 1 trust=0 wild-green outlier (must be ignored)
+        # - Outer Richmond: 11 trust=1 cool-sand rows (strictly separated from Mission in blind LONO)
+        # - b4 in North Beach: trust=1 row that is marked unsettled in captures -> must be unscored!
+        col_rows = []
+        for i in range(11):
+            col_rows.append({"id": f"{0x100 + i:016x}", "neighbourhood": "Mission", "body": {"lab": [78.0 + i * 0.1, 1.0, 9.0], "trust": 1}})
+        col_rows.append({"id": f"{0x1ff:016x}", "neighbourhood": "Mission", "body": {"lab": [65.0, -45.0, 48.0], "trust": 0}})
+        for i in range(11):
+            col_rows.append({"id": f"{0x200 + i:016x}", "neighbourhood": "Outer Richmond", "body": {"lab": [76.0 + i * 0.1, -1.0, 2.0], "trust": 1}})
+        col_rows.append({"id": b4["id"], "neighbourhood": "North Beach", "body": {"lab": [50.0, 20.0, 20.0], "trust": 1}})
+        col_path = root / "colours.jsonl"
+        col_path.write_text("\n".join(json.dumps(r) for r in col_rows) + "\n")
+        return census, obs_path, captures_path, col_path
+
+    def test_excludes_doubtful_views_unsettled_captures_and_splits_by_neighbourhood_and_out_of_sample(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            census, obs_path, captures_path, col_path = self._synthetic_fixture(root)
+            report = sb.score_blind(
+                census,
+                [obs_path],
+                colours_path=col_path,
+                release_root=root / "no-tiles",
+                pin_path=root / "no-pin.json",
+                captures_paths=[captures_path],
+                exclude_hoods=("Outer Richmond",),
+                min_hood_support=10,
+            )
+
+            # b2 (doubtful) and b4 (unsettled timeout) are strictly excluded as unscored.
+            obs_s = report["observations"]
+            self.assertEqual(obs_s["photographed_buildings"], 4)
+            self.assertEqual(obs_s["scored_buildings"], 2)
+            self.assertEqual(obs_s["skipped_doubtful_buildings"], 1)
+            self.assertEqual(obs_s["skipped_unsettled_buildings"], 1)
+            self.assertNotIn("North Beach", report["by_neighbourhood"])
+
+            # Overall structural accuracy on b1 + b3: 2/2 storeys, 2/2 ground (0 fake shops), 2/2 bays, 2/2 roofEdge; beats always-commonest (1/2).
+            ov_s = report["overall"]["structural"]
+            self.assertEqual((ov_s["storeys"]["correct"], ov_s["storeys"]["total"]), (2, 2))
+            self.assertEqual(ov_s["storeys"]["baseline_correct"], 1)
+            self.assertEqual((ov_s["ground"]["correct"], ov_s["ground"]["total"], ov_s["ground"]["fake_shops"]), (2, 2, 0))
+            self.assertEqual((ov_s["bay"]["correct"], ov_s["bay"]["total"]), (2, 2))
+            self.assertEqual((ov_s["roofEdge"]["correct"], ov_s["roofEdge"]["total"]), (2, 2))
+
+            # Out-of-sample excluding Outer Richmond scores only Mission (1 building, 11 trusted colour rows).
+            oos = report["out_of_sample"]
+            self.assertEqual(oos["excluded_neighbourhoods"], ["Outer Richmond"])
+            self.assertEqual(oos["structural"]["storeys"]["total"], 1)
+            self.assertEqual(oos["colour"]["n"], 11)
+
+            # Colour LOO: trust=0 row ignored, b4 unsettled row ignored -> 22 trusted colour rows.
+            # Because Mission (b*=9) and Outer Richmond (b*=2) have distinct measured palettes, hood-LOO beats blind-LONO!
+            self.assertEqual(report["colour_meta"]["trusted_rows"], 22)
+            self.assertEqual(report["colour_meta"]["skipped_unsettled"], 1)
+            ov_c = report["overall"]["colour"]
+            self.assertEqual(ov_c["n"], 22)
+            self.assertLess(ov_c["hood_loo"]["median_de"], ov_c["blind_lono"]["median_de"])
+            self.assertIsNotNone(ov_c["constant_baseline"]["median_de"])
+
+            # Formatting renders cleanly without errors.
+            txt = sb.format_report(report)
+            self.assertIn("Out-of-sample (excluding Outer Richmond)", txt)
+            self.assertIn("Per-neighbourhood breakdown", txt)
+            self.assertIn("Mission", txt)
+
+    def test_cli_refuses_json_out_inside_git_and_writes_clean_json_outside_git(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            census, obs_path, captures_path, col_path = self._synthetic_fixture(root)
+            man_path = root / "manifest.json"
+            man_path.write_text(json.dumps(census))
+            out_json = root / "score.json"
+
+            with self.assertRaises(SystemExit):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    sb.main(["--manifest", str(man_path), "--observations", str(obs_path), "--json-out", str(REPO / "engine/bay/bad_score.json")])
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                sb.main(
+                    [
+                        "--manifest", str(man_path),
+                        "--observations", str(obs_path),
+                        "--colours", str(col_path),
+                        "--captures", str(captures_path),
+                        "--release", str(root / "no-tiles"),
+                        "--pin", str(root / "no-pin.json"),
+                        "--exclude-hood", "Outer Richmond",
+                        "--json-out", str(out_json),
+                    ]
+                )
+            self.assertIn("Blind Scorecard", buf.getvalue())
+            written = json.loads(out_json.read_text())
+            self.assertEqual(written["observations"]["scored_buildings"], 2)
+            self.assertEqual(written["overall"]["colour"]["n"], 22)
+
+
+if __name__ == "__main__":
+    unittest.main()

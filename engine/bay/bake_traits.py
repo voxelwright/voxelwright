@@ -234,11 +234,11 @@ def lab_to_kind(target_lab, skin="stucco", *, allow_vivid=False):
 
 
 def prior_colour_kinds(building, skin, ground, floors):
-    """Survey-colour-preserving `(wall, trim, base_kind)` for `priors-only` mode (reads zero photographs).
+    """Material-only `(wall, trim, base_kind)` for `priors-only` mode (reads zero photographs).
 
     Emits a material-only wall override `kind(mat, 0)` (`ci == 0`) with `trim = 0` and `baseKind = 0` so `pack.rs`
-    applies the predicted cladding texture (`PLASTER`/`WOOD`/`BRICK`/`CONCRETE`/`GLASS`) while keeping the tile's
-    real aerial/survey baked wall and trim palette bytes intact (eliminating arbitrary blind dark-brown shifts).
+    applies the predicted cladding texture (`PLASTER`/`WOOD`/`BRICK`/`CONCRETE`/`GLASS`) while leaving wall colour
+    selection to the house baker's measured palette pools or the tile's baked wall palette byte.
     """
     _ = (building, ground, floors)
     mat = SKIN_MATERIAL.get(skin, PLASTER)

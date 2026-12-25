@@ -35,6 +35,8 @@ HOLDOUT = hc.SPLITS[2]
 HOMES = ("house", "flats", "apartments")
 # Trades that need a display window: shops, food and drink, hair and laundry. Most registrations at a home are its landlord.
 SHOPFRONT_TRADES = ("44", "45", "722", "8121", "8123")
+# Personal-care NAICS codes (e.g., beauty/nail/skin salons) commonly registered by a resident inside a multi-unit apartment.
+HOME_SERVICE_TRADES = ("8121",)
 AWNINGS = {"bakery", "burger", "coffee", "corner_store", "florist", "grocery", "ice_cream", "pizza", "restaurant", "salon"}
 BLADES = {"bar", "cinema", "pharmacy", "hardware"}
 # When most of a neighbourhood was built, for a building whose year nobody recorded. Written from the city's history (the
@@ -70,8 +72,18 @@ def features(building):
     width = facts["width_m"]
     if use == "unknown" and (width or 99) <= NARROW_M and (floors or 1) <= 4:
         use = "assumed_flats"
-    trades = own and any(code.startswith(SHOPFRONT_TRADES) for code in facts["registered_naics"])
+    matching_trades = [code for code in facts["registered_naics"] if code.startswith(SHOPFRONT_TRADES)] if own else []
     places = facts["place_categories"]
+    # A single resident-registered personal-service NAICS (8121) on a multi-unit apartment (>=8 units) without
+    # street-level place categories is a home business, not a retail shopfront (#2580).
+    home_service_only = (
+        use == "apartments"
+        and (units or 0) >= 8
+        and not places
+        and len(matching_trades) == 1
+        and matching_trades[0].startswith(HOME_SERVICE_TRADES)
+    )
+    trades = bool(matching_trades) and not home_service_only
     period = era if dated else COHORT.get(building["neighbourhood"], USUAL_ERA)
     small_modern_mixed = use == "mixed" and period in ("1946-1979", "1980-on") and (units is not None and units <= 4)
     shopfront = "place" if places else "land_use" if (use == "shops" or (use == "mixed" and not small_modern_mixed)) else "trade" if trades and use != "house" else "none"
@@ -83,11 +95,38 @@ def features(building):
     }
 
 
+def _is_small_residential(f):
+    return f["use"] in ("house", "flats", "assumed_flats") or (f["use"] == "mixed" and (f["units"] or 0) <= 4)
+
+
+def _has_shopfront_ground(f):
+    """True when open records support a street-level shopfront (map pins alone never create shops on
+    apartments, civic, office, or industrial buildings)."""
+    return f["shopfront"] != "none" and (
+        f["shopfront"] != "place" or f["use"] not in ("apartments", "civic", "office", "industry")
+    )
+
+
+def _is_gable_prior(f):
+    return f["period"] == "to-1906" and f["use"] == "house"
+
+
+def _has_garage_ground_at_2f(f):
+    """True when a 2-storey residential building's ground prior is `garage` or `garage_stoop`."""
+    if _has_shopfront_ground(f) or f["use"] not in ("house", "flats", "apartments"):
+        return False
+    if f["period"] not in ("to-1906", "1907-1929"):
+        return True
+    return f["period"] == "1907-1929" and _is_small_residential(f)
+
+
 def estimate_floors(building):
-    """Truthful storey estimate from open records (`assessor2025` + measured eave), accounting for SF assessor rows that
-    omit the street-level garage/basement storey on small residential buildings (house/flats), 2-story-over-garage
-    midcentury flats/apartments, and stale assessor under-counts across all uses where street-adjusted eave proves more
-    storeys, while avoiding gable/non-street eave over-promotions."""
+    """Single authoritative storey count from open records (`assessor2025` + measured eave), consumed by both
+    `predict_prior` and the drawn building packers (cycle-free: never calls `predict_prior`).
+
+    Accounts for SF assessor rows that omit the street-level garage/basement storey on residential buildings,
+    high-ceiling civic halls (~4.5 m/storey), and stale assessor under-counts where street-adjusted eave proves
+    more storeys, while avoiding gable/non-street eave over-promotions."""
     f = features(building)
     facts = building["facts"]
     own = building["parcel"]["status"] == "single"
@@ -101,11 +140,18 @@ def estimate_floors(building):
     relief = float(facts["site_relief_m"] if facts.get("site_relief_m") is not None else (facts.get("front_rise_m") or 0.0))
     eff_eave = eave - min(max(relief, 0.0), 4.5) * 0.5
     eave_source = facts.get("eave_source") or "street"
-    prior_rules = predict_prior(building)["rules"]
-    is_shop = f["shopfront"] != "none" or prior_rules["ground"] == "shop"
+    is_shop = _has_shopfront_ground(f)
     ground_h = 3.8 if is_shop else 3.0
-    is_gable = prior_rules["roofEdge"] in ("gable", "mansard")
-    is_pitched_fallback = (eave_source != "street") and (is_gable or (prior_rules["bay"] == "canted" and is_shop))
+    is_gable = _is_gable_prior(f)
+    is_canted_shop = (
+        is_shop
+        and f["home"]
+        and f["period"] in ("to-1906", "1907-1929")
+        and _is_small_residential(f)
+        and f["width"] != "wide"
+        and floors != 1
+    )
+    is_pitched_fallback = (eave_source != "street") and (is_gable or is_canted_shop)
 
     # Non-street/top fallback eaves on pitched gable or canted Victorian fronts without a trusted single-parcel
     # assessor count often sample side/gable ridge heights: return None (`floors=0` inherit) rather than stretching
@@ -116,6 +162,19 @@ def estimate_floors(building):
     # Discount gable attic pitch (1.8 m) when assessor does not already confirm >= 3 storeys.
     usable = (eff_eave - 1.8) if (is_gable and (not assessor or assessor < 3)) else eff_eave
 
+    # Civic halls, churches, schools, and community centers have high-ceiling storeys (~4.5 m/storey, up to 6.0 m
+    # for sanctuaries/auditoriums): avoid residential 3.2 m over-counting on tall civic eaves (#2580).
+    if f["use"] == "civic" and assessor:
+        if assessor == 1:
+            if usable < 7.5:
+                return 1
+            return max(2, min(measured, round(usable / 4.5))) if measured > 1 else 1
+        if measured > assessor:
+            if (usable / assessor) > 6.0:
+                return min(measured, max(assessor + 1, round(usable / 4.5)))
+            return assessor
+        return floors
+
     # High-bay 1-storey commercial/industrial/mixed retail strips (6.0..7.2 m roof/parapet) exceed the generic 6.0 m
     # single-storey check_height cap in features(), so restore the trusted single-parcel assessor count (#2580).
     if assessor == 1 and f["use"] in ("shops", "industry", "mixed") and usable < 7.2:
@@ -125,7 +184,7 @@ def estimate_floors(building):
         if f["use"] in ("house", "flats") and (usable / assessor) >= 4.4:
             floors = min(measured, assessor + 1)
         elif f["use"] in ("house", "flats", "apartments") and assessor == 2 and eave >= 8.4:
-            if prior_rules["ground"] in ("garage", "garage_stoop"):
+            if _has_garage_ground_at_2f(f):
                 floors = min(measured, assessor + 1)
 
     if floors and measured > floors:
@@ -138,6 +197,8 @@ def estimate_floors(building):
             floors = min(measured, max(floors + 1, est))
         elif floors >= 3 and (usable / floors) > 5.2:
             floors = min(measured, max(floors + 1, est))
+        elif floors >= 3 and not is_shop and (usable / floors) >= 4.75:
+            floors = min(measured, floors + 1)
 
     # Cap unconfirmed measured-only overcounts on shops where street-adjusted height cannot fit 2 upper storeys over
     # a 3.8 m shopfront (`eff_eave < 9.6 m`).
@@ -152,15 +213,16 @@ def estimate_floors(building):
 def predict_prior(building):
     """{"rules": a value for each of AXES, "why": the statements behind each, "uncertain": what the records left open}."""
     f = features(building)
-    period, use, home, floors = f["period"], f["use"], f["home"], f["storeys"]
+    floors = estimate_floors(building)
+    period, use, home = f["period"], f["use"], f["home"]
     when = f"built:{period}" if f["era"] != "unknown" else f"usual_here:{period}"
-    small = use in ("house", "flats", "assumed_flats") or use == "mixed" and (f["units"] or 0) <= 4
+    small = _is_small_residential(f)
     rules, why = {}, {}
 
     def say(axis, value, *tags):
         rules[axis], why[axis] = value, list(tags)
 
-    if f["shopfront"] != "none" and (f["shopfront"] != "place" or use not in ("apartments", "civic", "office")):
+    if _has_shopfront_ground(f):
         say("ground", "shop", f"shopfront:{f['shopfront']}")
     elif use == "industry":
         say("ground", "garage", f"use:{use}", "loading_and_service_bays")
@@ -273,7 +335,7 @@ def as_labels(rules):
 
 
 def contexts(building, prior_label):
-    f = {**features(building), "prior": prior_label}
+    f = {**features(building), "storeys": estimate_floors(building), "prior": prior_label}
     return [json.dumps([f[k] for k in names]) for names in CONTEXTS]
 
 

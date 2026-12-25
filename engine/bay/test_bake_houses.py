@@ -352,19 +352,20 @@ class ArchitecturalMappingTests(unittest.TestCase):
         self.assertEqual(rec_1f["floors"], 0)
         self.assertEqual(rec_1f["eave2dm"], 18)  # 36 cells / 2 = 18
 
-    def test_wall_ci_calibrated_and_tile_survey_fallback_and_detail_flags(self):
-        # Unobserved priors-only keeps raw BAY1 tile wall palette byte (`ci = 63`).
-        rec_survey, meta_survey = self._fit_and_map(
+    def test_wall_ci_ignores_hashed_tile_bytes_uses_measured_pools_and_calibrated_crop(self):
+        # Unobserved priors-only without a measured colour table ignores hashed BAY1 tile wall bytes (`ci = 63` or `252`)
+        # and emits `wallCi == 0` (`scheme`) instead of propagating `bake.py`'s `crc32` tile colour hash.
+        rec_unobs, meta_unobs = self._fit_and_map(
             10, wall=bt.PLASTER | (63 << 8), base=520, year_built=1920, era="1907-1929",
             use="apartments", units=16, storeys_assessor=5, storeys_measured=5, eave_m=17.0, width_m=18.0,
         )
-        self.assertEqual(rec_survey["wallCi"], 63)
-        self.assertEqual(meta_survey["wall_ci_source"], "tile_survey")
-        self.assertEqual(rec_survey["eave2dm"], 85)  # 170 cells / 2 = 85
+        self.assertEqual(rec_unobs["wallCi"], 0)
+        self.assertEqual(meta_unobs["wall_ci_source"], "scheme")
+        self.assertEqual(rec_unobs["eave2dm"], 85)  # 170 cells / 2 = 85
         # Check fire_escape bit (0x40) on 1920s 5-storey apartment block.
-        self.assertTrue(bool(rec_survey["detailFlags"] & bh.DETAIL_FIRE_ESCAPE))
+        self.assertTrue(bool(rec_unobs["detailFlags"] & bh.DETAIL_FIRE_ESCAPE))
 
-        # Tile wall byte > 247 (reserved glazing) falls back to 0 (scheme).
+        # Tile wall byte > 247 (reserved glazing) also falls back to 0 (scheme).
         rec_glaze, meta_glaze = self._fit_and_map(
             11, wall=bt.GLASS | (252 << 8), year_built=1965, era="1946-1979", use="office",
             units=0, storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=15.0,
@@ -372,7 +373,7 @@ class ArchitecturalMappingTests(unittest.TestCase):
         self.assertEqual(rec_glaze["wallCi"], 0)
         self.assertEqual(meta_glaze["wall_ci_source"], "scheme")
 
-        # Calibrated crop colour overrides tile survey byte AND sets dark_base + square bay + parapet + ribbon flags.
+        # Calibrated crop colour overrides everything AND sets dark_base + square bay + parapet + ribbon flags.
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             files = make_crop_files(root, "cal-v0", wall_rgb=(132, 74, 52), trim_rgb=(210, 205, 195), base_rgb=(42, 40, 38))
@@ -476,7 +477,7 @@ class HoldoutAndSafetyTests(unittest.TestCase):
             self.assertEqual(summary["counts"]["holdout_photo_hits"], 0)
             self.assertEqual(summary["counts"]["calibrated_buildings"], 1)
             by_id = {r["id"]: r for r in recs}
-            self.assertEqual(by_id[b_noe["id"]]["wallCi"], 37)  # untouched tile survey colour
+            self.assertEqual(by_id[b_noe["id"]]["wallCi"], 0)  # no hashed tile colour and zero photo hits
             self.assertEqual(by_id[b_noe["id"]]["style"], "VictorianFlat")
             self.assertIn(
                 len(raw),
@@ -973,17 +974,145 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             # Pre-1930 Edwardian/Victorian in blind priors-only mode gets brackets (and stucco cladding decoupled if stucco skin).
             self.assertTrue(nb_recs[0].get("ornament2", 0) & bh.ORN2_BRACKET)
 
-    def test_blind_fixes_lime_green_canopy_neighbor_eave_bleed_and_pre1930_bays(self):
-        # 1. Aerial lime-green tree-canopy bleed (hue 5..6, ci=66/67/77) is rejected on stucco, brick, and Edwardian.
-        for style, clad in (("StuccoApartment", "stucco"), ("BrickCommercial", "brick"), ("Edwardian", "stucco"), ("VictorianFlat", "clapboard")):
-            self.assertEqual(bh._sanitize_tile_wall_ci(66, style, cladding=clad), 0)
-            self.assertEqual(bh._sanitize_tile_wall_ci(67, style, cladding=clad), 0)
-            self.assertEqual(bh._sanitize_tile_wall_ci(77, style, cladding=clad), 0)
-        # Authentic warm cream/buff (`hue 3`, ci=47) and terracotta brick (`hue 1`, ci=27) stay preserved.
-        self.assertEqual(bh._sanitize_tile_wall_ci(47, "StuccoApartment", cladding="stucco"), 47)
-        self.assertEqual(bh._sanitize_tile_wall_ci(27, "BrickCommercial", cladding="brick"), 27)
+    def test_measured_colour_pools_trust_filtering_neighbourhood_support_and_holdout_isolation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            v_cp = make_rect_verts(518400, 668800, 120, 180, street_sides=("front", "left"), eave_abs=640)
+            v_low = make_rect_verts(519000, 668800, 100, 160, street_sides=("front",), eave_abs=610)
+            v_noe = make_rect_verts(504000, 672000, 80, 160, street_sides=("front",), eave_abs=590)
+            o_cp = make_outline_row(v_cp, base=520, wall=bt.PLASTER | (177 << 8))
+            o_low = make_outline_row(v_low, base=500, wall=bt.PLASTER | (67 << 8))
+            o_noe = make_outline_row(v_noe, base=500, wall=bt.WOOD | (243 << 8))
+            b_cp = make_building_from_outline(1, o_cp, hood="Mission", year_built=1915, era="1907-1929", use="mixed", units=8, storeys_assessor=3, storeys_measured=3, eave_m=12.0, width_m=12.0)
+            b_low = make_building_from_outline(2, o_low, hood="Tenderloin", year_built=1920, era="1907-1929", use="apartments", units=12, storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=10.0)
+            b_noe = make_building_from_outline(3, o_noe, hood="Noe Valley", year_built=1895, era="to-1906", use="house", units=1, storeys_assessor=2, storeys_measured=2, eave_m=9.0, width_m=8.0)
 
-        # 2. Neighbor lidar-bleed guard: low 1-storey warehouse (`st_ass=1`, interior roof p50=6.6, p90=7.2)
+            # Build synthetic colours.jsonl:
+            # - Mission has 10 trusted warm-cream rows (meets min_hood_support=10) + 1 untrusted trust=0 lime outlier.
+            # - Tenderloin has only 2 trusted rows (< min_hood_support=10 -> must fall back to citywide).
+            # - Noe Valley (held out!) has 12 bright-red trusted rows -> MUST NEVER leak into by_key, by_hood, OR citywide!
+            # - b_cp itself has a distinct terracotta measured photo row (usable ONLY in calibrated mode).
+            rows = []
+            for i in range(10):
+                rows.append({"id": f"{0x1000 + i:016x}", "neighbourhood": "Mission", "body": {"lab": [79.0 + i * 0.1, 1.0, 9.0], "trust": 1}})
+            rows.append({"id": f"{0x1999:016x}", "neighbourhood": "Mission", "body": {"lab": [70.0, -45.0, 50.0], "trust": 0}})
+            for i in range(2):
+                rows.append({"id": f"{0x2000 + i:016x}", "neighbourhood": "Tenderloin", "body": {"lab": [80.0, 0.0, 3.0], "trust": 1}})
+            for i in range(12):
+                rows.append({"id": f"{0x3000 + i:016x}", "neighbourhood": "Noe Valley", "body": {"lab": [42.0, 55.0, 38.0], "trust": 2}})
+            rows.append({"id": b_noe["id"], "neighbourhood": "Noe Valley", "body": {"lab": [42.0, 55.0, 38.0], "trust": 2}})
+            rows.append({"id": b_cp["id"], "neighbourhood": "Mission", "body": {"lab": [52.0, 24.0, 18.0], "trust": 2}})
+
+            col_path = root / "colours.jsonl"
+            col_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+            red_ci = bt.nearest_palette_index([42.0, 55.0, 38.0], max_index=bh.MAX_WALL_CI)
+            terracotta_ci = bt.nearest_palette_index([52.0, 24.0, 18.0], max_index=bh.MAX_WALL_CI)
+            lime_ci = bt.nearest_palette_index([70.0, -45.0, 50.0], max_index=bh.MAX_WALL_CI)
+
+            table = bh.load_measured_colours(col_path, protected_ids=[b_noe["id"]], protected_hoods=("Noe Valley",))
+            self.assertNotIn("Noe Valley", table["by_hood"])
+            self.assertNotIn(b_noe["id"], table["by_key"])
+            self.assertNotIn(red_ci, table["citywide"])
+            self.assertNotIn(lime_ci, table["citywide"])
+            self.assertIn("Mission", table["by_hood"])
+            self.assertNotIn("Tenderloin", table["by_hood"])
+            self.assertEqual(table["source_rows_skipped_protected"], 13)
+
+            # Holding out Mission too removes Mission from by_hood and citywide.
+            census = {
+                "version": 1,
+                "release": "rel-col",
+                "splits": {
+                    "clay_powell": {"buildings": [b_cp, b_low]},
+                    "multi_neighbourhood_sample": {"buildings": []},
+                    "noe_holdout": {"buildings": [b_noe]},
+                },
+            }
+            outlines = {o_cp["id"]: o_cp, o_low["id"]: o_low, o_noe["id"]: o_noe}
+
+            # 1. priors-only: b_cp draws from Mission neighbourhood pool (NEVER its own terracotta photo!),
+            #    b_low falls back to citywide, b_noe draws ONLY from Noe-excluded citywide (holdout_photo_hits == 0).
+            recs_blind, _, sum_blind = bh.bake_houses(
+                census, outlines, lambda x, z: 500.0, mode="priors-only", measured_colours=col_path,
+            )
+            by_id_blind = {r["id"]: r for r in recs_blind}
+            self.assertEqual(sum_blind["counts"]["holdout_photo_hits"], 0)
+            self.assertIn(by_id_blind[b_cp["id"]]["wallCi"], table["by_hood"]["Mission"])
+            self.assertNotEqual(by_id_blind[b_cp["id"]]["wallCi"], terracotta_ci)
+            self.assertNotEqual(by_id_blind[b_cp["id"]]["wallCi"], 177)
+            self.assertIn(by_id_blind[b_low["id"]]["wallCi"], table["citywide"])
+            self.assertIn(by_id_blind[b_noe["id"]]["wallCi"], table["citywide"])
+            self.assertNotEqual(by_id_blind[b_noe["id"]]["wallCi"], red_ci)
+            self.assertEqual(sum_blind["counts"]["wall_ci_source"].get("measured_neighbourhood"), 1)
+            self.assertEqual(sum_blind["counts"]["wall_ci_source"].get("measured_citywide"), 2)
+
+            # 2. calibrated: b_cp gets its exact measured_photo terracotta colour, while held-out b_noe stays citywide.
+            recs_cal, _, sum_cal = bh.bake_houses(
+                census, outlines, lambda x, z: 500.0, mode="calibrated", measured_colours=col_path,
+            )
+            by_id_cal = {r["id"]: r for r in recs_cal}
+            self.assertEqual(by_id_cal[b_cp["id"]]["wallCi"], terracotta_ci)
+            self.assertEqual(sum_cal["counts"]["wall_ci_source"].get("measured_photo"), 1)
+            self.assertEqual(sum_cal["counts"]["holdout_photo_hits"], 0)
+            self.assertNotEqual(by_id_cal[b_noe["id"]]["wallCi"], red_ci)
+
+            # 3. Preloaded table missing a held-out neighbourhood raises ValueError cleanly.
+            with self.assertRaisesRegex(ValueError, "Mission"):
+                bh.bake_houses(
+                    census, outlines, lambda x, z: 500.0, mode="priors-only",
+                    measured_colours=table, holdout_neighbourhoods=("Noe Valley", "Mission"),
+                )
+
+            # 4. File without neighbourhood labels or nhoods.geojson refuses to silently bypass holdout isolation.
+            nolabel_path = root / "nolabel.jsonl"
+            nolabel_path.write_text(json.dumps({"id": f"{0x9999:016x}", "body": {"lab": [78.0, 0.0, 4.0], "trust": 1}}) + "\n")
+            with self.assertRaisesRegex(ValueError, "holdout neighbourhood isolation"):
+                bh.load_measured_colours(nolabel_path, protected_hoods=("Noe Valley",))
+
+            # 5. Spatial join via `[x, z, w, d]` key + `nhoods.geojson` excludes held-out polygon and resolves others.
+            #    Tile cells `(518400, 668800, 120, 180)` -> EPSG:32610 E=551846, N=4183111 -> WGS84 approx (-122.411, 37.795).
+            geo_dir = root / "geo"
+            geo_dir.mkdir()
+            nhoods_geojson = {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"nhood": "Chinatown"},
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [[[-122.43, 37.78], [-122.39, 37.78], [-122.39, 37.81], [-122.43, 37.81], [-122.43, 37.78]]],
+                        },
+                    },
+                    {
+                        "type": "Feature",
+                        "properties": {"nhood": "Noe Valley"},
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [[[-122.46, 37.74], [-122.42, 37.74], [-122.42, 37.76], [-122.46, 37.76], [-122.46, 37.74]]],
+                        },
+                    },
+                ],
+            }
+            (geo_dir / "nhoods.geojson").write_text(json.dumps(nhoods_geojson))
+            # Point in Noe Valley bbox (-122.435, 37.75) ~ E=549750, N=4178150 -> x=497500, z=718500.
+            spatial_rows = [
+                {"key": [518400 + i * 20, 668800, 100, 150], "body": {"lab": [79.0, 0.5, 6.0], "trust": 1}}
+                for i in range(10)
+            ] + [
+                {"key": [497500, 718500, 100, 150], "body": {"lab": [40.0, 50.0, 35.0], "trust": 2}}
+            ]
+            sp_path = geo_dir / "colours.jsonl"
+            sp_path.write_text("\n".join(json.dumps(r) for r in spatial_rows) + "\n")
+            sp_table = bh.load_measured_colours(sp_path, protected_hoods=("Noe Valley",))
+            self.assertIn("Chinatown", sp_table["by_hood"])
+            self.assertNotIn("Noe Valley", sp_table["by_hood"])
+            self.assertEqual(sp_table["source_rows_used"], 10)
+            self.assertEqual(sp_table["source_rows_skipped_protected"], 1)
+
+    def test_blind_fixes_neighbor_eave_bleed_and_pre1930_bays(self):
+        # 1. Neighbor lidar-bleed guard: low 1-storey warehouse (`st_ass=1`, interior roof p50=6.6, p90=7.2)
         #    with perimeter EAVE bleeding to 12.7 m from a tall neighbor clamps to interior p50 and stays 1 storey!
         v = make_rect_verts(518400, 668800, 140, 140, street_sides=("front",), eave_abs=627)
         o = make_outline_row(v, base=500, wall=bt.PLASTER | (67 << 8))
@@ -994,7 +1123,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertAlmostEqual(enr["facts"]["eave_m"], 6.6, places=1)
         self.assertEqual(hp.estimate_floors(enr), 1)
 
-        # 3. Pre-1930 medium apartment (10 units, 11 m wide) gets canted bays, and post-1945 3-unit mixed building
+        # 2. Pre-1930 medium apartment (10 units, 11 m wide) gets canted bays, and post-1945 3-unit mixed building
         #    with no retail places gets garage ground + 3 storeys (not fake 2-storey grocery).
         b_apt = make_building_from_outline(21, o, hood="Pacific Heights", year_built=1929, era="1907-1929", use="apartments", units=10, storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=11.1)
         self.assertEqual(hp.predict_prior(b_apt)["rules"]["bay"], "canted")
@@ -1106,6 +1235,62 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         # Front knots should smoothly follow the sidewalk slope (~60 -> 0 cm), not jump +140 cm onto the cliff!
         self.assertLessEqual(max(g["front"]) - min(g["front"]), 70)
         self.assertLessEqual(foot, 805)
+
+    def test_blind_fixes_home_service_civic_floors_and_industrial_pins(self):
+        # 1. Wide 1929 corner apartment with single home-based salon NAICS 812112, steep relief, and hashed tile wallCi=177:
+        #    resolves to 4 storeys (floors=3), lobby (no fake grocery), flat bay (no wide-bay cliff), and wallCi=0 without table.
+        v_apt = make_rect_verts(518400, 668800, 352, 169, street_sides=("front", "right"), eave_abs=672)
+        o_apt = make_outline_row(v_apt, base=500, wall=bt.PLASTER | (177 << 8))
+        b_apt = make_building_from_outline(
+            50, o_apt, hood="Outer Richmond", year_built=1929, era="1907-1929",
+            use="apartments", units=21, storeys_assessor=3, storeys_measured=5,
+            eave_m=17.2, front_rise_m=3.1, site_relief_m=5.0, width_m=35.2,
+            registered_naics=["236116", "53", "812112"], place_categories=[],
+        )
+        lot_apt, reason = bh.fit_lot_rect(b_apt, o_apt)
+        self.assertIsNone(reason)
+        foot_apt, g_apt = bh.sample_lot_ground(lot_apt["corner"], lot_apt["along"], lot_apt["back"], lot_apt["width_cells"], lot_apt["depth_cells"], lambda x, z: 500.0, streets=lot_apt["streets"])
+        rec_apt, meta_apt = bh.map_house_record(b_apt, o_apt, lot_apt, foot_apt, g_apt, mode="priors-only")
+        self.assertEqual(rec_apt["trade"], "lobby")
+        self.assertEqual(rec_apt["floors"], 3)
+        self.assertEqual(rec_apt["wallCi"], 0)
+        self.assertEqual(meta_apt["wall_ci_source"], "scheme")
+        self.assertEqual((rec_apt["detailFlags"] >> bh.DETAIL_BAY_SHIFT) & 3, bh.BAY_OVERRIDE_BITS["none"])
+
+        # 2. Tall 1947 corner civic hall with assessor=1, eave=12.0 m, relief=3.7 m:
+        #    resolves to 2 storeys (floors=1), lobby, and ignores appearance.py dark tile wallCi=11.
+        v_civ = make_rect_verts(519000, 668800, 376, 309, street_sides=("front", "left"), eave_abs=620)
+        o_civ = make_outline_row(v_civ, base=500, wall=bt.PLASTER | (11 << 8))
+        b_civ = make_building_from_outline(
+            51, o_civ, hood="Outer Richmond", year_built=1947, era="1946-1979",
+            use="civic", units=2, storeys_assessor=1, storeys_measured=3,
+            eave_m=12.0, front_rise_m=2.0, site_relief_m=3.7, width_m=37.6,
+        )
+        lot_civ, reason = bh.fit_lot_rect(b_civ, o_civ)
+        self.assertIsNone(reason)
+        foot_civ, g_civ = bh.sample_lot_ground(lot_civ["corner"], lot_civ["along"], lot_civ["back"], lot_civ["width_cells"], lot_civ["depth_cells"], lambda x, z: 500.0, streets=lot_civ["streets"])
+        rec_civ, meta_civ = bh.map_house_record(b_civ, o_civ, lot_civ, foot_civ, g_civ, mode="priors-only")
+        self.assertEqual(rec_civ["trade"], "lobby")
+        self.assertEqual(rec_civ["floors"], 1)
+        self.assertEqual(rec_civ["wallCi"], 0)
+        self.assertEqual(meta_civ["wall_ci_source"], "scheme")
+
+        # 3. Industrial building with noisy map pins (grocery/restaurant) gets garages, never a fictional cafe or grocery.
+        v_ind = make_rect_verts(519600, 668800, 300, 180, street_sides=("front",), eave_abs=580)
+        o_ind = make_outline_row(v_ind, base=500, wall=bt.CONCRETE | (9 << 8))
+        b_ind = make_building_from_outline(
+            52, o_ind, hood="Mission", year_built=1950, era="1946-1979",
+            use="industry", units=0, storeys_assessor=2, storeys_measured=2,
+            eave_m=8.0, width_m=30.0,
+            registered_naics=["54", "541700"], place_categories=["grocery", "restaurant"],
+        )
+        lot_ind, reason = bh.fit_lot_rect(b_ind, o_ind)
+        self.assertIsNone(reason)
+        foot_ind, g_ind = bh.sample_lot_ground(lot_ind["corner"], lot_ind["along"], lot_ind["back"], lot_ind["width_cells"], lot_ind["depth_cells"], lambda x, z: 500.0, streets=lot_ind["streets"])
+        rec_ind, meta_ind = bh.map_house_record(b_ind, o_ind, lot_ind, foot_ind, g_ind, mode="priors-only")
+        self.assertEqual(rec_ind["trade"], "garages")
+        self.assertEqual(rec_ind["wallCi"], 0)
+        self.assertEqual(meta_ind["wall_ci_source"], "scheme")
 
 
 if __name__ == "__main__":
