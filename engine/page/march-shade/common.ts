@@ -4,7 +4,7 @@
  * (earth, rock, grass, sand, leaves) blends into the macro folds at every hour, as it already did by day from 3.2 km.
  * Within the band the folds also lift the sun map's coarse self-shadow and the screen-space AO.
  */
-export const STYLE_C_HILL = { midFrom: 12000, midTo: 22000 } as const
+export const HILL_FOLDS = { midFrom: 12000, midTo: 22000 } as const
 /** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */
 export const STEP_WALLS = new URLSearchParams(globalThis.location?.search ?? '').get('stepwalls') !== '0'
 /**

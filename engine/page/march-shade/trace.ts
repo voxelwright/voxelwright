@@ -1,5 +1,4 @@
 // The shade pass WGSL, split from march-shade.ts (#1603). `shadeCode` joins the chunks back into one module.
-import { STYLE_C } from '../style.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { DISPLAY_CUT_WGSL } from './common.ts'
 import { WALL_DETAIL_WGSL } from '../wall-surface.ts'
@@ -286,7 +285,7 @@ fn shadeTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
 
 ${deps.LIGHT}
 ${deps.GLASS}
-${STYLE_C && SHOP_WINDOWS ? DISPLAY_CUT_WGSL : ''}
+${SHOP_WINDOWS ? DISPLAY_CUT_WGSL : ''}
 ${deps.PAINT}
 ${world.options.surveyedWalls ? WALL_DETAIL_WGSL : ''}
 ${deps.AIR}

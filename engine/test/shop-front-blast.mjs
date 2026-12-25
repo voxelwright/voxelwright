@@ -92,7 +92,7 @@ if (!existsSync(join(root, 'current.json'))) console.log('shop-front-blast: no c
 else {
   const { release } = JSON.parse(readFileSync(join(root, 'current.json')))
   const { exports: c } = await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(process.env.CORE ?? join(here, 'page/core.wasm'))))
-  c.bay_begin(); c.bay_style(1)
+  c.bay_begin()
   for (let x = 205; x <= 208; x++) for (let z = 262; z <= 267; z++) {
     const tile = readFileSync(join(root, 'releases', release, 'tiles/0', `${x}_${z}.bay`)), at = c.bay_room(tile.length)
     new Uint8Array(c.memory.buffer, at, tile.length).set(tile)

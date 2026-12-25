@@ -1,6 +1,6 @@
 // Per-frame uniforms: the colours of the hour and the weather, and `tell`, which writes the Globals buffer for a view (#1603).
 import type { MarchState } from './state.ts'
-import { getSkyControls, nightWeight, STYLE_C, DEFAULT_SKY_CONTROLS } from '../style.ts'
+import { getSkyControls, nightWeight, BASE_SKY_CONTROLS } from '../style.ts'
 import { MOON_DIRECT, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, EDITS, EDITS_AT, UNDER, FOG_THICK, FOG_TOP, NEON_LIGHTS, GLOBALS_SKY_GAIN_F32, GLOBALS_SPAN_F32, GLOBALS_SPAN_LIT_F32 } from './config.ts'
 import type { View } from './types.ts'
 import { packSpan } from './span.ts'
@@ -22,7 +22,7 @@ export function lampsLit(day: number, rain: number, fog: number, cloud: number):
   return Math.max(1 - ease((day - 0.55) / 0.4), skyDark, fogDark)
 }
 /** Haze a full night's rain adds (the units of `air.haze`). */
-const RAIN_NIGHT_HAZE = STYLE_C ? 3.6 : 0
+const RAIN_NIGHT_HAZE = 3.6
 export function lightsNow(st: MarchState) { return lampsLit(st.day, st.rain, st.fog, st.cloud) }
 
 export function colours(st: MarchState) {
@@ -33,7 +33,7 @@ export function colours(st: MarchState) {
   // Night sky and fill come from the style's sky controls (#1117); the default controls hold today's values exactly.
   // Weight 1 at full night, 0 from day 0.35 on, so golden hour (day near 1) keeps today's light.
   const sc = getSkyControls(), nightW = nightWeight(st.day), nightFill = 1 + (sc.nightFill - 1) * nightW
-  const nightZenith = mix(DEFAULT_SKY_CONTROLS.nightZenith, sc.nightZenith, nightW), nightHorizon = mix(DEFAULT_SKY_CONTROLS.nightHorizon, sc.nightHorizon, nightW)
+  const nightZenith = mix(BASE_SKY_CONTROLS.nightZenith, sc.nightZenith, nightW), nightHorizon = mix(BASE_SKY_CONTROLS.nightHorizon, sc.nightHorizon, nightW)
   const [sx, , sz] = st.sunMaps.s, flat = Math.hypot(sx, sz) || 1, white: Colour = [1, 1, 1], dark: Colour = nightHorizon, cloudy: Colour = [0.035, 0.045, 0.075]
   const overcast = Math.max(st.rain, st.cloud, 0.2 * st.fog)
   const some = 0.42 + 0.58 * st.day, grey = times(mix([0.4, 0.43, 0.48], sc.nightOvercast, nightW), some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
@@ -51,7 +51,7 @@ export function colours(st: MarchState) {
   ], GLOBALS_LIGHT_SUN_F32)
   const s = (144 + MAX_LEVELS * 128 + 128) / 4
   const lit = mix(mix([0.8, 0.82, 0.85], [0.95, 0.72, 0.6], st.low), [0.6, 0.62, 0.66], Math.max(st.rain, st.cloud) * 0.8)
-  st.f.set(mix(mix(DEFAULT_SKY_CONTROLS.nightFogTint, sc.nightFogTint, nightW), times(lit, 0.9), Math.min(1, st.day * 1.15)), s + 12)
+  st.f.set(mix(mix(BASE_SKY_CONTROLS.nightFogTint, sc.nightFogTint, nightW), times(lit, 0.9), Math.min(1, st.day * 1.15)), s + 12)
   if (st.air.sky && st.day > 0.5 && !st.rain) {
     const own = Math.min(1, (st.day - 0.5) / 0.4)
     for (const [at, colour] of [[44, st.air.sky.zenith], [48, st.air.sky.horizon], [52, st.air.sky.horizon]] as const) { const i = at + MAX_LEVELS * 32; for (let k = 0; k < 3; k++) st.f[i + k] += (colour[k] - st.f[i + k]) * own }

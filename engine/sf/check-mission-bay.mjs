@@ -71,7 +71,6 @@ for (const cooked of [false, true]) {
     new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes)
   }
   api.bay_begin()
-  api.bay_style(1)
   api.bay_roofs(1)
   for (const [file, load] of [['kerbs', api.bay_kerbs], ['bridges', api.bay_bridges]]) {
     give(readFileSync(join(dist, 'bay', file + '.bin')))

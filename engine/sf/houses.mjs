@@ -61,11 +61,10 @@ export function encodeHouses(records) {
 
 export const readHouses = (file) => JSON.parse(readFileSync(file, 'utf8'))
 
-/** The core by itself, with Style C and the finer cells on. */
+/** The core by itself, with the finer cells on. */
 export function openCore(path) {
   const { exports: core } = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path)), {})
   core.bay_begin()
-  core.bay_style(1)
   core.fine_cells(1)
   return core
 }

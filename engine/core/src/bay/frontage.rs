@@ -113,23 +113,14 @@ pub(super) fn garage_spans(b: &Building, p: &Probe) -> ([Option<(f32, f32)>; 2],
 /// 2 symmetric stacks at `0.28 * long` and `0.72 * long` when `TWO_FIRE_ESCAPES` is set on a wide
 /// front (`long >= 140` cells), otherwise 1 centered stack at `0.5 * long`.
 #[inline]
-pub(super) fn fire_escape_stacks(b: &Building, long: f32, style_c: bool) -> ([Option<(f32, f32)>; 2], usize) {
+pub(super) fn fire_escape_stacks(b: &Building, long: f32) -> ([Option<(f32, f32)>; 2], usize) {
     if b.traits.has_two_fire_escapes() && long >= 140.0 {
-        let half = if style_c {
-            (long * 0.14).clamp(9.0, 12.0)
-        } else {
-            (long * 0.12).clamp(6.0, 11.0)
-        };
+        let half = (long * 0.14).clamp(9.0, 12.0);
         ([Some((long * 0.28, half)), Some((long * 0.72, half))], 2)
     } else {
         let centre = long * 0.5;
-        let half = if style_c {
-            (centre - 1.0).min(15.0)
-        } else {
-            (centre - 1.0).min(12.0)
-        };
-        let min_half = if style_c { 9.0 } else { 6.0 };
-        if half >= min_half {
+        let half = (centre - 1.0).min(15.0);
+        if half >= 9.0 {
             ([Some((centre, half)), None], 1)
         } else {
             ([None, None], 0)
@@ -470,7 +461,7 @@ pub(super) fn escape_min(pack: &Pack, b: &Building, p: &Probe) -> i32 {
     if p.inside || p.looks >> 24 & 32 == 0 || p.far >= 11.0 {
         return 0;
     }
-    let (stacks, n) = fire_escape_stacks(b, p.long, true);
+    let (stacks, n) = fire_escape_stacks(b, p.long);
     let Some((centre, half)) = stacks[..n]
         .iter()
         .flatten()
@@ -564,7 +555,7 @@ pub(super) fn fire_escape(b: &Building, p: &Probe, up: i32, top: i32, size: i32)
     if p.far >= 11.0 {
         return None;
     }
-    let (stacks, n) = fire_escape_stacks(b, p.long, true);
+    let (stacks, n) = fire_escape_stacks(b, p.long);
     let (centre, half) = stacks[..n]
         .iter()
         .flatten()
@@ -1003,10 +994,9 @@ pub(crate) fn sync_fittings() {
         if packs.is_empty() {
             return Vec::new();
         }
-        let style_c = st.style_c.get();
         let mut out = Vec::new();
         for pack in packs.iter().filter(|p| p.gstep <= 10 && !p.buildings.is_empty()) {
-            emit_pack_fittings(pack, style_c, &mut out);
+            emit_pack_fittings(pack, &mut out);
         }
         out
     });
@@ -1016,7 +1006,7 @@ pub(crate) fn sync_fittings() {
 /// Emits deterministic city-wide SF ironwork and bracket `PlacedFitting` records for one fine Bay pack.
 /// Every record uses exact `1/32`-cell world coordinates, `Proxy::SolverOnly`, stable
 /// `fitting_id(building_key, ordinal)`, and a wall-backed `anchor` rectangle on solid masonry (#2647, Slice B6).
-pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<PlacedFitting>) {
+pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
     for (bi, b) in pack.buildings.iter().enumerate() {
         if !b.stands()
             || b.special != 0
@@ -1096,9 +1086,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
                         house: House::default(),
                         escape_min: 0,
                     };
-                    if style_c {
-                        fit(pack, b, &mut p);
-                    }
+                    fit(pack, b, &mut p);
                     p
                 };
                 let edge_rel = (edge - b.first) as u32;
@@ -1106,25 +1094,16 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
 
                 // 1. Fire escapes (one independent fitting per storey so losing one storey leaves others standing).
                 if detail & 32 != 0 && top > b.storey + 15 {
-                    let (stacks, stack_n) = fire_escape_stacks(b, long, style_c);
-                    let (out_cells, kinds) = if style_c {
-                        (11i16, [kind(STEEL, grey(5)), kind(STEEL, grey(7)), kind(STEEL, grey(9))])
-                    } else {
-                        (10i16, [kind(STEEL, grey(13)), 0, kind(STEEL, grey(13))])
-                    };
+                    let (stacks, stack_n) = fire_escape_stacks(b, long);
+                    let (out_cells, kinds) = (11i16, [kind(STEEL, grey(5)), kind(STEEL, grey(7)), kind(STEEL, grey(9))]);
                     for (stack_idx, &(centre, half)) in stacks[..stack_n].iter().flatten().enumerate() {
                         let stack_p = probe_at(centre);
-                        let (esc_min, width_cells) = if style_c {
-                            let esc_min = if half >= 9.0 && !is_on_road(f64::from(centre), 5.0) {
-                                escape_min(pack, b, &stack_p).max(b.storey - 2)
-                            } else {
-                                i32::MAX
-                            };
-                            (esc_min, (2.0 * half).round().clamp(18.0, 30.0) as i16)
+                        let esc_min = if half >= 9.0 && !is_on_road(f64::from(centre), 5.0) {
+                            escape_min(pack, b, &stack_p).max(b.storey - 2)
                         } else {
-                            let esc_min = if half >= 6.0 { b.storey - 2 } else { i32::MAX };
-                            (esc_min, (2.0 * half).round().clamp(12.0, 24.0) as i16)
+                            i32::MAX
                         };
+                        let width_cells = (2.0 * half).round().clamp(18.0, 30.0) as i16;
                         if esc_min == i32::MAX {
                             continue;
                         }
@@ -1148,10 +1127,10 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
                             if landing + 10 >= top - 5 {
                                 break;
                             }
-                            if landing >= esc_min && (!style_c || b.base + landing - street_g >= 23) {
+                            if landing >= esc_min && b.base + landing - street_g >= 23 {
                                 if let Some(pos32) = pos_on_wall(f64::from(centre), f64::from(b.base + landing + 10)) {
                                     let has_lower = landing - b.storey >= esc_min
-                                        && (!style_c || b.base + landing - b.storey - street_g >= 23);
+                                        && b.base + landing - b.storey - street_g >= 23;
                                     let sub = ((stack_idx as u32) << 8) | (k as u32 & 0xFF);
                                     out.push(PlacedFitting {
                                         id: fittings::fitting_id(bkey, city_ordinal(0, edge_rel, sub)),
@@ -1180,7 +1159,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
 
                 // 2. Stoop / porch railings (`frontage::stair` iron handrails flanking projecting residential steps)
                 // and stoop hood corbel brackets (`bay/query.rs` portal hood supports).
-                if style_c && b.home && !b.traits.has_central_portal() && detail & 8 != 0 && long >= 25.0 {
+                if b.home && !b.traits.has_central_portal() && detail & 8 != 0 && long >= 25.0 {
                     if let Some(mid_spec) = super::stoop_spec(b, &mid_p, top) {
                         let entry_p = probe_at(mid_spec.center);
                         let g = pack.ground(entry_p.on[0].floor() as i32, entry_p.on[1].floor() as i32);
@@ -1255,8 +1234,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
                 }
 
                 // 3. Upper-storey residential window balconets on flat non-bayed street fronts.
-                if style_c
-                    && b.home
+                if b.home
                     && b.glass.is_none()
                     && a[2] & 3 == 3
                     && long >= 20.0
@@ -1271,7 +1249,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
                         let count = (long / module).floor() as i32;
                         (count, (long - count as f32 * module) * 0.5)
                     };
-                    let (esc_stacks, esc_n) = fire_escape_stacks(b, long, style_c);
+                    let (esc_stacks, esc_n) = fire_escape_stacks(b, long);
                     for bi in 0..bay_count {
                         let u = if long < module {
                             long * 0.5
@@ -1349,7 +1327,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
                         RoofEdge::Cornice => a[2] & 2 != 0 && top >= 44,
                         RoofEdge::Inherit => match mid_p.house.family {
                             Family::Victorian => a[2] & 2 != 0 && top >= 44,
-                            Family::Legacy => style_c && top >= 50 && (b.home || mid_p.shop.is_some()),
+                            Family::Legacy => top >= 50 && (b.home || mid_p.shop.is_some()),
                             _ => false,
                         },
                     };

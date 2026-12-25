@@ -43,7 +43,6 @@ function survey(dist, module, bounds, pin) {
   assert.ok(Number.isSafeInteger(size) && size > 0, 'Invalid tile size')
   const core = new WebAssembly.Instance(module, {}).exports
   core.bay_begin()
-  core.bay_style(1)
   function load(method, data) {
     const ptr = (method === 'bay_marks' ? core.bay_marks_room : core.bay_room)(data.length)
     assert.ok(ptr, 'Failed to allocate ' + method)

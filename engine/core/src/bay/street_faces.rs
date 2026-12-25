@@ -1,7 +1,7 @@
 //! Nearby joinery is drawn on the actual wall planes. A row of surveyed bays can
 //! have a dozen short returns at the parapet but just one shop at street level.
 use super::segments::{Family, Use};
-use super::{Building, Pack, RoofEdge, STATE, WindowStyle, is_style_c, landmark_near, landmark_on_wall, pick};
+use super::{Building, Pack, RoofEdge, STATE, WindowStyle, landmark_near, landmark_on_wall, pick};
 use std::cell::RefCell;
 
 #[repr(C)]
@@ -356,52 +356,50 @@ pub extern "C" fn bay_street_revision() -> u64 {
 pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
     RUNS.with_borrow_mut(|out| {
         out.clear();
-        if is_style_c() {
-            STATE.with(|s| {
-                let packs = s.packs.borrow();
-                for p in packs.iter().filter(|p| p.gstep <= 10) {
-                    let wide = (p.gw - 1) * p.gstep;
-                    if x + RADIUS < p.gx0
-                        || z + RADIUS < p.gz0
-                        || x - RADIUS > p.gx0 + wide
-                        || z - RADIUS > p.gz0 + wide
+        STATE.with(|s| {
+            let packs = s.packs.borrow();
+            for p in packs.iter().filter(|p| p.gstep <= 10) {
+                let wide = (p.gw - 1) * p.gstep;
+                if x + RADIUS < p.gx0
+                    || z + RADIUS < p.gz0
+                    || x - RADIUS > p.gx0 + wide
+                    || z - RADIUS > p.gz0 + wide
+                {
+                    continue;
+                }
+                for b in &p.buildings {
+                    if !b.stands() || b.special != 0
+                        || b.storey > 60
+                        || x + RADIUS < b.low[0]
+                        || z + RADIUS < b.low[1]
+                        || x - RADIUS > b.high[0]
+                        || z - RADIUS > b.high[1]
                     {
                         continue;
                     }
-                    for b in &p.buildings {
-                        if !b.stands() || b.special != 0
-                            || b.storey > 60
-                            || x + RADIUS < b.low[0]
-                            || z + RADIUS < b.low[1]
-                            || x - RADIUS > b.high[0]
-                            || z - RADIUS > b.high[1]
+                    let n = out.len();
+                    if b.ground_floor == 1 {
+                        runs(p, b, [x, z], out);
+                    }
+                    if b.home || b.ground_floor == 1 || b.traits.has_any() || !p.segments_for(b.first, b.count).is_empty() {
+                        joinery(p, b, [x, z], out);
+                    }
+                    let landmark = landmark_near(b);
+                    let mut i = n;
+                    while i < out.len() {
+                        let r = out[i];
+                        if pick(&packs, x + r.x.floor() as i32, z + r.z.floor() as i32, 1)
+                            .is_some_and(|owner| std::ptr::eq(p, owner))
+                            && !(landmark && r.on_landmark(p, x, z))
                         {
-                            continue;
-                        }
-                        let n = out.len();
-                        if b.ground_floor == 1 {
-                            runs(p, b, [x, z], out);
-                        }
-                        if b.home || b.ground_floor == 1 || b.traits.has_any() || !p.segments_for(b.first, b.count).is_empty() {
-                            joinery(p, b, [x, z], out);
-                        }
-                        let landmark = landmark_near(b);
-                        let mut i = n;
-                        while i < out.len() {
-                            let r = out[i];
-                            if pick(&packs, x + r.x.floor() as i32, z + r.z.floor() as i32, 1)
-                                .is_some_and(|owner| std::ptr::eq(p, owner))
-                                && !(landmark && r.on_landmark(p, x, z))
-                            {
-                                i += 1;
-                            } else {
-                                out.swap_remove(i);
-                            }
+                            i += 1;
+                        } else {
+                            out.swap_remove(i);
                         }
                     }
                 }
-            });
-        }
+            }
+        });
         crate::INSTANCE.with_borrow(|i| {
             if let Some(bodies) = &i.bodies {
                 for row in out.iter_mut() {

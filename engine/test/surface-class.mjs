@@ -13,7 +13,6 @@ import { AUTOTILE, LANDMARK_LIGHT, LEAF_NIGHT, NIGHT_WALL, PAINT, materials } fr
 import { AIR, EDITED, FOG, GLASS, GLOBALS, HANDOVER, NOISE, SCREEN, lightWgsl, sunlitText } from '../page/march/wgsl-lib.ts'
 import { shadeCode } from '../page/march-shade.ts'
 import { visCode } from '../page/march-trace/vis.ts'
-import { STYLE_C } from '../page/style.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE } from '../page/sun.ts'
 import { WALL_DETAIL_WGSL, WALL_PACK_WGSL, WALL_SURFACE } from '../page/wall-surface.ts'
 import { WATER_CAUSTICS_WGSL, waterCausticsBinding } from '../page/water.ts'
@@ -236,7 +235,7 @@ test("a wall's packed word tells a room's side without moving its angle, shade o
 const NAGA = [process.env.NAGA, join(homedir(), '.cargo/bin/naga')].find((p) => p && existsSync(p))
   ?? (spawnSync('naga', ['--version']).status === 0 ? 'naga' : null)
 
-test(`naga accepts every variant of the primary shade, and the pass that tells the walls (style ${STYLE_C ? 'c' : 'default'})`, { skip: NAGA ? false : 'naga binary not installed' }, () => {
+test('naga accepts every variant of the primary shade, and the pass that tells the walls', { skip: NAGA ? false : 'naga binary not installed' }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-surface-class-naga-'))
   const modules = {}
   for (const surveyed of [true, false]) for (const bricks of [true, false]) {
@@ -264,14 +263,3 @@ test(`naga accepts every variant of the primary shade, and the pass that tells t
     rmSync(dir, { recursive: true, force: true })
   }
 })
-
-// The style is read once as a module loads, so the other one needs its own process.
-if (STYLE_C) {
-  test('the same holds in the default style', () => {
-    const location = `data:text/javascript,globalThis.location={search:'?style=default',href:'http://localhost/'}`
-    const { NODE_TEST_CONTEXT: _, ...env } = process.env
-    const r = spawnSync(process.execPath, ['--import', location, fileURLToPath(import.meta.url)], { encoding: 'utf8', env })
-    assert.equal(r.status, 0, r.stdout + r.stderr)
-    assert.match(r.stdout, /style default/)
-  })
-}

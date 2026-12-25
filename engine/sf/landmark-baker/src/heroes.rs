@@ -1280,7 +1280,7 @@ fn gg_surface(u: f32, w: f32, ground: f32) -> Option<Kind> {
     // (Where the plaza's ground still carries the lanes at the joint, it keeps its asphalt.)
     let lanes = off.abs() <= GG_PLANE + 0.5 && ground >= gg_road_at(u, off) - 0.5;
     if (GG_SOUTH..GG_ANCHOR_S).contains(&u) && off.abs() <= GG_UNDER_S && !lanes && gg_mouth_frame(u, w).0 > GT_BAR * 0.5 {
-        return Some(kind(GRASS, if crate::bay::is_style_c() { colour(6, 5) } else { OWN }));
+        return Some(kind(GRASS, colour(6, 5)));
     }
     None
 }

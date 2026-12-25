@@ -595,7 +595,7 @@ export function selectSocialTarget(
 // ── Scoped Auto-Hiding HUD Styles (game-hud/SKILL.md compliant) ──────────────
 
 const STYLE_ID = 'vw-social-style'
-const STYLE_CSS = /* css */ `
+const SOCIAL_CSS = /* css */ `
 [data-panel="social"] {
   position: fixed;
   inset: 0;
@@ -856,7 +856,7 @@ function ensureStyle(doc: Document): void {
   if (!doc.head || doc.getElementById(STYLE_ID)) return
   const style = doc.createElement('style')
   style.id = STYLE_ID
-  style.textContent = STYLE_CSS
+  style.textContent = SOCIAL_CSS
   doc.head.append(style)
 }
 

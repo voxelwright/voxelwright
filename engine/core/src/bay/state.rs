@@ -85,7 +85,6 @@ pub(super) struct BayState {
     pub(super) came: Cell<Option<([i32; 2], [i32; 2], i32)>>,
     pub(super) heroes: RefCell<Vec<Hero>>,
     pub(super) landmarks: Cell<bool>,
-    pub(super) style_c: Cell<bool>,
     pub(super) fit_roofs: Cell<bool>,
     pub(super) marks: RefCell<Marks>,
     pub(super) kerbs: RefCell<Kerbs>,
@@ -115,7 +114,6 @@ impl BayState {
             came: Cell::new(None),
             heroes: RefCell::new(Vec::new()),
             landmarks: Cell::new(true),
-            style_c: Cell::new(true),
             fit_roofs: Cell::new(true),
             marks: RefCell::new(Marks::default()),
             kerbs: RefCell::new(Kerbs::default()),
@@ -176,7 +174,6 @@ impl BayState {
         crate::fittings::set_drawn(false);
         super::trees::set_trunks_drawn(false);
         self.landmarks.set(true);
-        self.style_c.set(true);
         self.fit_roofs.set(true);
         self.solid_cache.borrow_mut().fill(SolidEntry::EMPTY);
         self.footing_cache.borrow_mut().fill(FootingEntry::EMPTY);
@@ -286,19 +283,6 @@ pub fn load_rules() -> i32 {
 pub fn landmarks(on: bool) {
     STATE.with(|s| s.landmarks.set(on));
     bump_gen();
-}
-
-/// Switches the Style C palette & detail rules on or off. On by default.
-pub fn style(on: bool) {
-    STATE.with(|s| s.style_c.set(on));
-    bump_gen();
-    super::frontage::sync_fittings();
-}
-
-/// Whether Style C is active.
-#[inline]
-pub fn is_style_c() -> bool {
-    STATE.with(|s| s.style_c.get())
 }
 
 /// Switches parametric roof fitting (#1108) on or off. On by default.
@@ -451,16 +435,13 @@ mod tests {
     fn bay_state_reset_is_atomic_and_restores_defaults() {
         begin();
         landmarks(false);
-        style(false);
         roofs(false);
         reuse_packs(true);
         let gen_before = pack_gen();
         assert!(on());
-        assert!(!is_style_c());
         assert!(!is_fit_roofs());
         reset();
         assert!(!on());
-        assert!(is_style_c());
         assert!(is_fit_roofs());
         assert_ne!(pack_gen(), gen_before);
         assert_eq!(packs_mem().0, 0);

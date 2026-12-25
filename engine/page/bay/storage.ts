@@ -1,4 +1,3 @@
-import { STYLE_C } from '../style.ts'
 import { sha256, tileStore } from '../tile-store.ts'
 import type { CoreCache } from './compile.ts'
 import type { TileBuffer } from './context.ts'
@@ -17,7 +16,7 @@ export function createTileStorage(fixtures: Fixtures, { surveyedBridges }: Stati
     const survey = level ? 'coarse' : await (bridgeHash ??= surveyedBridges().then(b =>
       b ? sha256(new Uint8Array(b).slice().buffer) : 'none').catch(() => 'none'))
     const build = await cache.cookDigest
-    return survey && build ? `bayc2-2-${+STYLE_C}-${+strip}-${survey}-${build}` : ''
+    return survey && build ? `bayc2-3-${+strip}-${survey}-${build}` : ''
   }
 
   // ── Local unhashed tile validator + content-hash OPFS reuse (#1655) ──

@@ -3,7 +3,7 @@
 // GGX Metallic/Roughness PBR shading pass (march-shade.ts) that writes linear HDR color, frag_depth,
 // rg16float analytic motion vectors (prevUV - curUV), rgba16float world normals, and rgba16float panes.
 import { palette } from './palette.ts'
-import { DEFAULT_SKY_EXPOSURE, STYLE_C } from './style.ts'
+import { DEFAULT_SKY_EXPOSURE } from './style.ts'
 import type { World } from './world.ts'
 import type { MarcherOptions, Marcher, TargetAux, PortalRenderTarget, Moon, Air, Beacon, NeonLight } from './march/types.ts'
 import { MarchState } from './march/state.ts'
@@ -1198,9 +1198,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     releaseScreenTargets() { return releaseScreenTargets(st) },
     destroy() { destroyMarcher(st); pickTarget?.destroy() },
     get envProbeStats() { return (st.pendingEnvProbe ?? st.envProbe)?.stats ?? null },
-    // Under ?style=c also re-reads the style's night sky and fill (#1117): `engine.style.setSky` calls this after a change.
-    // Without the switch this call is main's: the probe only.
-    invalidateEnvProbe() { if (STYLE_C) colours(st); st.envProbe?.invalidate(); st.pendingEnvProbe?.invalidate() },
+    // Also re-reads the night sky and fill (#1117): `engine.style.setSky` calls this after a change.
+    invalidateEnvProbe() { colours(st); st.envProbe?.invalidate(); st.pendingEnvProbe?.invalidate() },
     setEnvProbeSize(size) { return setEnvProbeSize(st, size) },
     async whenWarm() {
       for (;;) {

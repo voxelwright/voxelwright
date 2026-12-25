@@ -54,7 +54,7 @@ test('real maker FIFO replies on the transferred port, including growth, empty a
   const data = words(record(1, 250, 250), record(2, 260, 250))
   const memory = new WebAssembly.Memory({ initial: 1 })
   const core = {
-    memory, bay_style() {},
+    memory,
     bay_trees(x, z, size) {
       assert.deepEqual([x, z, size], [0, 0, TREE_TILE])
       return 2
@@ -481,7 +481,7 @@ test('trunks cast within 110 m, the nearest 128 on desktop and none on phone, an
 test('only the cores that make the picture leave trunks out, and only when the page draws them', async t => {
   const drawn = [], memory = new WebAssembly.Memory({ initial: 1 })
   t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array()))
-  t.mock.method(WebAssembly, 'instantiateStreaming', async () => ({ instance: { exports: { memory, bay_style() {}, tree_trunks_drawn: on => drawn.push(on) } } }))
+  t.mock.method(WebAssembly, 'instantiateStreaming', async () => ({ instance: { exports: { memory, tree_trunks_drawn: on => drawn.push(on) } } }))
   const previous = [globalThis.self, globalThis.location]
   t.after(() => { [globalThis.self, globalThis.location] = previous })
   globalThis.self = { addEventListener() {}, postMessage() {} }

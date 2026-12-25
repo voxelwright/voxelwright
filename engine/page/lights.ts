@@ -23,7 +23,7 @@
 import type { View } from './march.ts'
 import type { FroxelFogPass } from './froxel-fog.ts'
 import { lightBudget, lightImportance, orderByBands } from './light-budget.ts'
-import { STYLE_C, STREET_LAMP_GAIN, STREET_LAMP_TINT } from './style.ts'
+import { STREET_LAMP_GAIN, STREET_LAMP_TINT } from './style.ts'
 import {
   CLUSTER_COUNT,
   CLUSTER_LIGHTS_WGSL,
@@ -93,10 +93,9 @@ export const LIGHT_EXTRA = 2
 const lampTint: [number, number, number] = [1, 0.78, 0.48]
 /** The colour of a street lamp's light, for `night` as `addStreetLamps` takes it. One array, written anew. */
 export function streetLampTint(nightW: number): readonly [number, number, number] {
-  const night = STYLE_C ? nightW : 0
-  lampTint[0] = 1.0 + (STREET_LAMP_TINT[0] - 1.0) * night
-  lampTint[1] = 0.78 + (STREET_LAMP_TINT[1] - 0.78) * night
-  lampTint[2] = 0.48 + (STREET_LAMP_TINT[2] - 0.48) * night
+  lampTint[0] = 1.0 + (STREET_LAMP_TINT[0] - 1.0) * nightW
+  lampTint[1] = 0.78 + (STREET_LAMP_TINT[1] - 0.78) * nightW
+  lampTint[2] = 0.48 + (STREET_LAMP_TINT[2] - 0.48) * nightW
   return lampTint
 }
 export type LightKind = typeof LIGHT_CAR | typeof LIGHT_STREET | typeof LIGHT_EXTRA
@@ -1269,8 +1268,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       // Style C (#1117): at full night the lamp pools carry the contrast, so they outshine the unlit walls; dusk keeps today's.
       // The colour warms to sodium amber on the same gate, so the pool reads warm under the indigo lift. The gate is the
       // daylight, not `frameDark`: the lamps are already fully on at dusk and in a downpour.
-      const night = STYLE_C ? nightW : 0
-      const style = 1 + (STREET_LAMP_GAIN - 1) * night
+      const style = 1 + (STREET_LAMP_GAIN - 1) * nightW
       const power = 2.6 * Math.min(1, frameDark * 1.25) * style
       const tint = streetLampTint(nightW), cr = tint[0] * power, cg = tint[1] * power, cb = tint[2] * power
       for (let i = 0; i < count; i += 3) {

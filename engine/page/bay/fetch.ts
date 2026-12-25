@@ -35,7 +35,7 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
   /**
    * Fetches a locally served unhashed tile with HTTP conditional revalidation (`If-None-Match`/`If-Modified-Since` ->
    * `304 Not Modified`) and content-hash (`sha256(raw)`) OPFS cooked lookup (#1655). Automatically invalidates when
-   * tile bytes on disk or `cookFormat` (`core.wasm`, `bridges.bin`, `STYLE_C`, wire policy) change.
+   * tile bytes on disk or `cookFormat` (`core.wasm`, `bridges.bin`, wire policy) change.
    */
   async function fetchLocalTile(
     found: NonNullable<ReturnType<Source['find']>>,

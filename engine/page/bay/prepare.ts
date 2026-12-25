@@ -1,5 +1,4 @@
 import { place } from '../../runtime/utm.ts'
-import { STYLE_C } from '../style.ts'
 import { installMarks, wasmView } from '../wasm.ts'
 import { untilCancelled, type Core, type StreamContext, type TileBuffer } from './context.ts'
 import { take } from './ingest.ts'
@@ -139,8 +138,6 @@ export function createPreparation(
       // Landmarks by rule (#450, core/src/heroes.rs): every core is told where each stands before it makes a sector.
       // `?heroes=0` leaves them out (as the tiles have the place), for what they cost.
       if (query.get('heroes') === '0') core.bay_landmarks(0)
-      // Visual style flag (#1042): set before packs/sectors load so workers and main core agree on Style C rules.
-      core.bay_style(STYLE_C ? 1 : 0)
       // Start kerbs.bin + bridges.bin + streamed Place packs immediately so they overlap heroes/marks, GPU pipelines, and worker spin-up.
       const kerbsP = surveyedKerbs()
       const bridgesP = surveyedBridges()

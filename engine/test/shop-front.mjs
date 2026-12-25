@@ -259,7 +259,6 @@ else {
   const city = async (east = 208) => {
     const { exports: c } = await WebAssembly.instantiate(module)
     c.bay_begin()
-    c.bay_style(1)
     for (let x = 205; x <= east; x++) for (let z = 262; z <= 267; z++) {
       const tile = readFileSync(join(root, 'releases', release, 'tiles/0', `${x}_${z}.bay`)), at = c.bay_room(tile.length)
       new Uint8Array(c.memory.buffer, at, tile.length).set(tile)

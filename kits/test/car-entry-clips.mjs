@@ -14,7 +14,7 @@ import { CHR_STATIC_FLOATS, parseCharacterPack } from '../../engine/page/charact
 import { createAnimInstance, stepCharacterAnim } from '../characters/character-anim.ts'
 
 const CHAR_DIR = new URL('../../engine/sf/characters/', import.meta.url).pathname
-const STYLE_C_PATH = join(CHAR_DIR, 'style-c.chr')
+const DONOR_CHR_PATH = join(CHAR_DIR, 'style-c.chr')
 const MANIFEST_PATH = join(CHAR_DIR, 'manifest.json')
 
 const ORIGINAL_28_CLIPS = [
@@ -90,7 +90,7 @@ const ok = (msg) => {
   console.log(`  ok  ${msg}`)
 }
 
-const rawBytes = readFileSync(STYLE_C_PATH)
+const rawBytes = readFileSync(DONOR_CHR_PATH)
 const asset = parseCharacterPack(rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength))
 const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8'))
 const styleEntry = manifest.characters.find((c) => c.name === 'style-c')

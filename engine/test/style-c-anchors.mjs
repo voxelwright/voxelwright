@@ -5,7 +5,7 @@
 // side-by-side comparisons against Style C artbook reference plates (--plates DIR).
 //
 //   node engine/test/style-c-anchors.mjs [--prefs ultra|min|med|high|auto] [--profile desktop-ultrawide|desktop|phone]
-//       [--query "style=c"] [--only hill-day-car,skyline-day] [--out DIR] [--label NAME]
+//       [--query ""] [--only hill-day-car,skyline-day] [--out DIR] [--label NAME]
 //       [--repeat 3] [--plates DIR] [--dist DIR | --url URL] [--built] [--code DIR] [--headed]
 //       [--building-poses FILE --building-source JSON [--shop-windows]]
 //       [--settle-frames 32] [--sky JSON] [--sweep JSON-ARRAY [--sweep-frames 120] [--sweep-save]] [--self-check]
@@ -767,8 +767,7 @@ async function runCli() {
   // Only the parent can verify both complete snapshots after the browser exits.
   const source = poses ? { commit, snapshot, release, ...(paired && { verification: 'requires checkpoint.json' }) } : {}
   const shopWindows = poses && has('shop-windows')
-  const style = poses && (await import('../page/style.ts')).readVisualStyle('') !== 'c' ? 'style=c' : ''
-  const queryStr = poses ? buildingQuery(style, shopWindows) : arg('query', '')
+  const queryStr = poses ? buildingQuery('', shopWindows) : arg('query', '')
   // `--sky '{"horizonWhiten":0.4}'`: live `engine.style.setSky` overrides on every camera, for sweeping a knob without a rebuild.
   const skyPatch = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
   // `--sweep '[{...},{...}]'`: after each camera's own frame, draws one more frame per `setSky` patch in the same session and prints its patch numbers (no files).

@@ -42,7 +42,6 @@ function load(core, bytes, method = 'bay_load') {
 function analysisCore(overlays) {
   const core = new WebAssembly.Instance(wasm, {}).exports
   core.bay_begin()
-  core.bay_style(1)
   for (const [method, bytes] of overlays) load(core, bytes, method)
   return core
 }

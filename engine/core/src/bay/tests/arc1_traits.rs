@@ -114,7 +114,6 @@ fn install_rules_and_pack(rules_bytes: &[u8], raw_bay1: &[u8], cooked: bool) {
     reset();
     fittings::clear();
     fittings::set_drawn(false);
-    style(true);
     roofs(false);
     STATE.with(|s| state_with_mut(&s.room, |r| *r = rules_bytes.to_vec()));
     assert!(load_rules() >= 0, "rules pack must load cleanly");
@@ -622,7 +621,6 @@ fn ne_corner_sloped_fixture_hillside_ground_portal_garages_twin_fire_escapes() {
 
 #[test]
 fn bay_form_variants_none_square_round_and_turret() {
-    style(true);
     let looks = 3 | (1 << 24) | 128 | ((260 & 0xffff) << 8);
 
     // 1. BayForm::None suppresses bay extrusion even when detail bit 1 is set.
@@ -791,7 +789,6 @@ fn roof_edge_flat_and_parapet_suppress_heavy_cornice_vs_cornice() {
 
 #[test]
 fn window_styles_sash_grouped_arched_ribbon_and_full_height() {
-    style(true);
     let looks = 3 | 128 | ((260 & 0xffff) << 8);
     let up_mid = 32 + 16; // floor 1, fy 16
 
@@ -1284,7 +1281,6 @@ fn sloped_lobby_portal_grouped_windows_never_slice_mid_pane() {
     wire.extend_from_slice(&encode_arc1(&[tr]));
 
     for cooked in [false, true] {
-        style(true);
         install_rules_and_pack(&wire, &raw, cooked);
 
         // Scan every upper-storey height `y = 458..592` along the north street face (`z = 200` outer, `z = 201` glass).
@@ -1368,7 +1364,6 @@ fn sloped_lobby_portal_grouped_windows_never_slice_mid_pane() {
         assert!(floor2_open_bays >= 5, "cooked={cooked}: all floor-2 bays must remain intact, got {floor2_open_bays}");
     }
 
-    style(false);
     reset();
     fittings::clear();
 }

@@ -24,7 +24,6 @@ import type { PodiumHost } from '../../../../engine/page/podium.ts'
 import { initPwa } from '../../../../engine/page/pwa.ts'
 import { blockPageZoom } from '../../../../engine/page/page-zoom.ts'
 import { save } from '../../../../engine/page/save.ts'
-import { STYLE_C } from '../../../../engine/page/style.ts'
 import { createAppHsm, setActiveAppHsm } from '../../../../engine/runtime/app-hsm.ts'
 import type { Engine, EngineContext, EnginePlugin } from '../../../../engine/runtime/create-engine.ts'
 import { bootVoxelsWorldRuntime } from '../../src/runtime.ts'
@@ -165,7 +164,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
     gpuSvc.overlayRenderer = wireOverlayRenderer(ctx, probe)
 
     const introDawnHour = ctx.place?.intro?.startHour ?? BAY_DAWN_HOUR
-    const bayDawn = camera.introAsked && !highwayTest(env.query) && !shell.joined && STYLE_C
+    const bayDawn = camera.introAsked && !highwayTest(env.query) && !shell.joined
     gpuSvc.sceneRenderer = createSceneRenderer({
       query: env.query,
       bayDawn: () => bayDawn && Math.abs((atmos.hour ?? 0) - introDawnHour) < 0.001,

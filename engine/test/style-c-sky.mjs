@@ -1,4 +1,4 @@
-// Style C day sky gate (#1051, tracker #1039): a `?style=c` clear-noon frame must show a cobalt zenith over a light,
+// Launch day sky gate (#1051, tracker #1039): a clear-noon frame must show a cobalt zenith over a light,
 // off-white horizon band, as the artbook's day plates do. Bounds come from the plates, never from a render:
 //
 //   plate (sky-only crop, sRGB 0..255)   zenith mean        zenith R/B   horizon near-white share (R,G,B > 235)
@@ -596,7 +596,7 @@ try {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message.slice(0, 200)))
   const url = new URL(`${site.url}/sf/index.html`)
-  for (const [k, v] of Object.entries({ style: 'c', first: '0', arrival: '0', boards: '0', street: '0', people: '0', sound: '0', music: '0', fire: '0', rest: '0' })) url.searchParams.set(k, v)
+  for (const [k, v] of Object.entries({ first: '0', arrival: '0', boards: '0', street: '0', people: '0', sound: '0', music: '0', fire: '0', rest: '0' })) url.searchParams.set(k, v)
   await page.goto(url.href)
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine?.realmControls), null, { timeout: 300_000 })
   if (await page.evaluate(() => document.documentElement.dataset.failed === '1')) throw new Error('SF realm failed to boot')
@@ -617,9 +617,9 @@ try {
     e.realmControls?.sky?.set?.(cam.weather.sky)
     e.hour = cam.hour; e.fog = cam.weather.fog; e.rain = cam.weather.rain
     e.skyLut?.invalidate?.(); e.envProbe?.invalidate?.()
-    return { c: e.style?.c ?? false, preset: e.graphics?.preset ?? null }
+    return { sky: Boolean(e.style?.sky), preset: e.graphics?.preset ?? null }
   }, CAM)
-  if (!styled.c) throw new Error('the page did not take ?style=c (engine.style.c is false)')
+  if (!styled.sky) throw new Error('the page did not expose engine.style.sky')
   await page.waitForFunction(() => { const e = globalThis.engine, s = e.world?.stats; return !e.settling && s?.wanted === 0 && s?.stale === 0 && e.far?.whole }, null, { timeout: 120_000, polling: 250 }).catch(() => console.log('  warn: world not fully settled in 120 s'))
   await page.evaluate(() => { const e = globalThis.engine; e.taa?.reset?.(); e.volClouds?.reset?.(); e.skyLut?.invalidate?.() })
   await still(page, { sun: true, limit: 20_000 }).catch(() => null)
@@ -627,7 +627,7 @@ try {
   const shot = await page.screenshot({ type: 'png' })
   const out = join(tmpdir(), `style-c-sky-${process.pid}.png`)
   writeFileSync(out, shot)
-  console.log(`style-c-sky: hill-day-car under ?style=c (${styled.preset} preset, ${site.commit ?? 'built'}), frame ${out}`)
+  console.log(`style-c-sky: hill-day-car (${styled.preset} preset, ${site.commit ?? 'built'}), frame ${out}`)
   fails = report('day sky', measureFrame(shot, CAM.patches))
   if (errors.length) { fails.push(`page errors: ${errors.join('; ')}`); console.log(`  FAIL page errors: ${errors.join('; ')}`) }
   await context.close()

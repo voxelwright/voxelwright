@@ -1212,7 +1212,7 @@ await check('#1405: a car its driver jumped out of knocks people down, and nothi
 await check('#1443: a Workbench stage clear retires pending hits and late replies during rehire', () => {
   const reset = runFreshWorkerProbe(`
     import { readFileSync } from 'node:fs'
-    globalThis.location = new URL('http://localhost/?style=c&shopWindows=1&bay=10,11')
+    globalThis.location = new URL('http://localhost/?shopWindows=1&bay=10,11')
     globalThis.Worker = class { postMessage() {} terminate() {} }
     globalThis.fetch = async () => new Response('', { status: 404 })
     globalThis.engine = {}

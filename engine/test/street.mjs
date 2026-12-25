@@ -116,7 +116,6 @@ if (parts.includes('marks')) {
   // the surveyed arc at Hyde. The old corner lost the walk at z=660041.
   const walk = new WebAssembly.Instance(coreModule, {}).exports
   walk.bay_begin()
-  walk.bay_style(1)
   const load = (method, file, bytes = readFileSync(file)) => {
     const ptr = walk.bay_room(bytes.length)
     new Uint8Array(walk.memory.buffer, ptr, bytes.length).set(bytes)
