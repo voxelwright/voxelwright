@@ -507,9 +507,7 @@ fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan) {
         let on_right_door = z.door_mid > shop.mid().0;
         let wall_side = if left_is_street && !right_is_street {
             Side::Right
-        } else if right_is_street && !left_is_street {
-            Side::Left
-        } else if on_right_door {
+        } else if (right_is_street && !left_is_street) || on_right_door {
             Side::Left
         } else {
             Side::Right
@@ -641,9 +639,7 @@ fn cafe_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &
         let door_right = z.door_mid > cafe.mid().0;
         let bar_side = if left_is_street && !right_is_street {
             Side::Right
-        } else if right_is_street && !left_is_street {
-            Side::Left
-        } else if door_right {
+        } else if (right_is_street && !left_is_street) || door_right {
             Side::Left
         } else {
             Side::Right

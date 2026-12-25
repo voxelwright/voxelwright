@@ -1581,7 +1581,7 @@ pub fn build_upper_layout(
                 let win = build_window_part_orn(b, p, win_mode, win_w, eff_high, spec.panes, spec.paired, arched, tripartite, dress(side, 20 + k, n, 0));
                 b.at(a, f32::from(y + eff_sill), o, turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
                 // Shallow wrought-iron Juliet balcony (`ORN2_BALCONY`) on flat upper windows clear of fire escapes.
-                let clear_of_fe = side != 0 || fe_pos.map_or(true, |fp| (spec.at - fp).abs() > 54);
+                let clear_of_fe = side != 0 || fe_pos.is_none_or(|fp| (spec.at - fp).abs() > 54);
                 if has_balconies && clear_of_fe && win_w >= 32 {
                     let balc = juliet_balcony(b, p, win_w);
                     b.at(a, f32::from(y + eff_sill), o, turn, |b| b.stand(balc, 0.0, 0.0, 0.0, 0, false));
