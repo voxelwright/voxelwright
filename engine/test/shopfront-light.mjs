@@ -10,7 +10,7 @@ import { join } from 'node:path'
 
 const bits = new Proxy({}, { get: () => 1 })
 for (const n of ['GPUBufferUsage', 'GPUTextureUsage', 'GPUShaderStage']) globalThis[n] = bits
-globalThis.location = { search: '?style=c', href: 'http://localhost/?style=c' }
+globalThis.location = { search: '', href: 'http://localhost/' }
 
 const {
   createStorefrontSigns,

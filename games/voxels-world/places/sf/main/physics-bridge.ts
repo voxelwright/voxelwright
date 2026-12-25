@@ -19,7 +19,6 @@ import { AHEAD_K_MOST, AHEAD_MOST, STRUCK_ROAD_LOAD, type Placed, type Told } fr
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
 import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
-import { STYLE_C } from '../../../../../engine/page/style.ts'
 import { noteBusy } from '../../../../../engine/page/stall-blame.ts'
 import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-probe.ts'
 import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
@@ -190,7 +189,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const manageTransient = !far && moverBudget.tier === 2
   // Solo movers and their replacements use the boot module. Capture its
   // protocol before Studio can replace the page's core independently.
-  const shopWindows = !far && BAY_ON && STYLE_C && SHOP_WINDOWS && supportsDisplayCuts(getInner())
+  const shopWindows = !far && BAY_ON && SHOP_WINDOWS && supportsDisplayCuts(getInner())
   // A blast commits its crater here, then its detached glass on a solver
   // reply. Key by the actual crater so a replacement checks support at
   // that point in the edit log, even for repeated hits at the same spot.

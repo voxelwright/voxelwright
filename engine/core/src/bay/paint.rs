@@ -25,7 +25,7 @@ impl Evidence {
 /// sun displays about half again over its palette value, so the decks are the dusty tones; the deep ones drew tomato
 /// red beside the plates' soft terracotta. The lip is always lighter than its deck, as the plates' copings are.
 #[cfg(test)]
-pub(super) const STYLE_C_ROOFS: [(u8, u8); 12] = [
+pub(super) const ROOF_PALETTE: [(u8, u8); 12] = [
     (grey(8), grey(7)),
     (grey(10), grey(7)),
     (grey(10), grey(8)),
@@ -50,46 +50,41 @@ pub(super) fn style_c_roof(key: u32) -> (u8, u8) {
 /// The colour a roof is drawn in. The bake's roof tints are aerial greys (colour bytes 1 to 11, sRGB 0.86 to 0.29,
 /// most of them light: tar and gravel read light from above) plus sky-cast cyan, teal and lilac orthophoto tints
 /// (`16..=255` on membrane/metal pier sheds, #1159); a flat roof under a high sun comes out near-white or iridescently
-/// mottled (#1101, #1159). Under Style C every non-dark roof tint takes its building's own clean tone (`style_c_roof`),
+/// mottled (#1101, #1159). Every non-dark roof tint takes its building's own clean tone (`style_c_roof`),
 /// so each roof reads as one sunlit surface and neighbouring roofs can be told apart. Dark charcoal greys (`12..=15`)
-/// and the material's own colour (`OWN`) are left (living green roofs branch to `GRASS` before this call). Style off
-/// returns the tint as it is, without asking for the key.
+/// and the material's own colour (`OWN`) are left (living green roofs branch to `GRASS` before this call).
 #[inline]
 pub(super) fn roof_tint(tint: u8, key: impl FnOnce() -> u32) -> u8 {
-    if is_style_c() && style_c_retoned(tint) { style_c_roof(key()).0 } else { tint }
+    if style_c_retoned(tint) { style_c_roof(key()).0 } else { tint }
 }
 
-/// Whether Style C gives a baked roof tint its building's own tone: every tint but the dark charcoal greys (`12..=15`)
+/// Whether a baked roof tint gets its building's own tone: every tint but the dark charcoal greys (`12..=15`)
 /// and the material's own colour (`OWN`).
 #[inline]
 pub(super) fn style_c_retoned(tint: u8) -> bool {
     tint != OWN && !(12..=15).contains(&tint)
 }
 
-/// How far in from the wall's face Style C's roof lip reaches, in cells (40 cm).
-pub(super) const STYLE_C_LIP: f32 = 4.0;
+/// How far in from the wall's face the roof lip reaches, in cells (40 cm).
+pub(super) const ROOF_LIP: f32 = 4.0;
 
-/// A building's deck cell under Style C: the lip (the outer `STYLE_C_LIP` of a re-toned roof, a cell and a half of a
+/// A building's deck cell: the lip (the outer `ROOF_LIP` of a re-toned roof, a cell and a half of a
 /// coarse one) takes the lighter step of the tone, and the rest the deck's. `far` is the cell's distance in from the
 /// wall's face. Boxes coarser than 40 cm have no lip: it would be a broad band.
 #[inline]
 pub(super) fn style_c_deck(tint: u8, b: &Building, far: f32, size: i32) -> u8 {
-    if is_style_c() && style_c_retoned(tint) && size <= 4 && far < STYLE_C_LIP.max(1.5 * size as f32) {
+    if style_c_retoned(tint) && size <= 4 && far < ROOF_LIP.max(1.5 * size as f32) {
         style_c_roof(style_c_key(b)).1
     } else {
         roof_tint(tint, || style_c_key(b))
     }
 }
 
-/// Style C foliage tint (#1159): baked aerial foliage tints are often dusty (`t8`/`t9`, S ~ 0.26) or pastel mint
-/// (`t2`, S ~ 0.22) and drift from olive-brown (hue 4) to teal-grey (hue 10). Under Style C, remap leaves into clean,
-/// saturated leaf greens (hues 6..=8, tones 5/6 — matching W-01 and C-03 plates) with sunlit upper crowns (`t5`) and
-/// deeper shaded undersides (`t6`). Style off returns the tint unchanged.
+/// Foliage tint (#1159): baked aerial foliage tints are often dusty (`t8`/`t9`, S ~ 0.26) or pastel mint
+/// (`t2`, S ~ 0.22) and drift from olive-brown (hue 4) to teal-grey (hue 10). Remap leaves into clean,
+/// saturated leaf greens (hues 6..=8, tones 5/6) with sunlit upper crowns (`t5`) and deeper shaded undersides (`t6`).
 #[inline]
 pub(super) fn foliage_tint(tint: u8, lower: bool) -> u8 {
-    if !is_style_c() {
-        return tint;
-    }
     if tint < 16 {
         return colour(7, if lower { 6 } else { 5 });
     }
@@ -101,23 +96,20 @@ pub(super) fn foliage_tint(tint: u8, lower: bool) -> u8 {
     colour(hue, tone)
 }
 
-/// Style C lawn/grass tint (#1159): replaces muted default grass (`OWN`) with saturated lush green (`colour(6, 5)`),
-/// and remaps living-roof aerial tints through `foliage_tint`. Style off returns `tint` unchanged.
+/// Lawn/grass tint (#1159): replaces muted default grass (`OWN`) with saturated lush green (`colour(6, 5)`),
+/// and remaps living-roof aerial tints through `foliage_tint`.
 #[inline]
 pub(super) fn grass_tint(tint: u8) -> u8 {
-    if !is_style_c() {
-        return tint;
-    }
     if tint >= 16 { foliage_tint(tint, false) } else { colour(6, 5) }
 }
 
-/// Style C's roofline cap (#1101): the top course of a cornice or eave trim stands out past the wall, and where it was
+/// Roofline cap (#1101): the top course of a cornice or eave trim stands out past the wall, and where it was
 /// paper white (the material's own, a pale grey or a palest hue) it drew a broken white line round every dark deck.
 /// There it takes the lighter step of the building's roof tone. `dy` is the cell's height from the roof; only the top
 /// course changes, and the wall face under it never does.
 #[inline]
 pub(super) fn style_c_cap(k: Kind, b: &Building, dy: i32, size: i32) -> Kind {
-    if !is_style_c() || dy <= -size {
+    if dy <= -size {
         return k;
     }
     let c = (k >> 8) as u8;
@@ -137,10 +129,10 @@ pub(super) fn style_c_pale(k: Kind) -> bool {
 /// copies equal.
 #[cfg(test)]
 #[allow(dead_code)]
-pub(super) const STYLE_C_GUESS_HUES: [u8; 12] = [3, 3, 4, 2, 4, 3, 16, 14, 9, 22, 1, 5];
+pub(super) const GUESS_HUES: [u8; 12] = [3, 3, 4, 2, 4, 3, 16, 14, 9, 22, 1, 5];
 #[cfg(test)]
 #[allow(dead_code)]
-pub(super) const STYLE_C_GUESS_TONES: [u8; 9] = [0, 0, 7, 0, 1, 7, 0, 7, 1];
+pub(super) const GUESS_TONES: [u8; 9] = [0, 0, 7, 0, 1, 7, 0, 7, 1];
 
 /// Whether a wall's kind is one the bake's guess gives (a guessed hue in a guessed tone, on plaster). A surveyed,
 /// photographed or landmark wall that happens to be one of these is told apart where its building is known
@@ -187,14 +179,14 @@ pub(super) fn style_c_boost(k: Kind) -> Kind {
 
 /// How near two buildings' outlines (their boxes, in cells) are to be neighbours that must not share a hue: 1 m, so
 /// a party wall and a gap down the side both count.
-pub(super) const STYLE_C_NEAR: i32 = 10;
+pub(super) const NUDGE_NEAR: i32 = 10;
 /// The side of a square the neighbour search buckets buildings into, in cells (25.6 m).
-pub(super) const STYLE_C_BUCKET: i32 = 256;
+pub(super) const NUDGE_BUCKET: i32 = 256;
 /// How many times the neighbours settle (`style_c_settle`): a building's hue depends on nothing further than this
 /// many buildings away.
-pub(super) const STYLE_C_ROUNDS: usize = 3;
+pub(super) const NUDGE_ROUNDS: usize = 3;
 /// How far round the 24 hues a building may be nudged from its own (`style_c_settle`).
-pub(super) const STYLE_C_REACH: i32 = 2;
+pub(super) const NUDGE_REACH: i32 = 2;
 
 /// A building's own number for Style C's nudge, made only of what both packs of a seam read the same: its outline's
 /// box in world cells and its city number's byte. A pack's order or its other buildings never enter it.
@@ -208,14 +200,14 @@ pub(super) fn style_c_key(b: &Building) -> u32 {
 /// `own` is each building's hue before; `near` lists each one's neighbours. A building that shares its current hue
 /// with a neighbour that outranks it (a greater key) takes the first hue of its own, then of its one-step and two-step
 /// neighbours (the way is toward orange for gold and toward teal for blue, as the plates do) that no neighbour has.
-/// All buildings move at once, three times, so a building's hue depends only on buildings within `STYLE_C_ROUNDS` of
+/// All buildings move at once, three times, so a building's hue depends only on buildings within `NUDGE_ROUNDS` of
 /// it: the same in every pack that holds that many around it, wherever the pack's edge falls. A building is never
-/// further than `STYLE_C_REACH` steps from its own hue, never moved into a hue no plate paints (`style_c_off_plate`),
+/// further than `NUDGE_REACH` steps from its own hue, never moved into a hue no plate paints (`style_c_off_plate`),
 /// and a `fixed` one (a surveyed, photographed or landmark wall, #1103) keeps its own and only counts as a neighbour.
 pub(super) fn style_c_settle(own: &[u8], keys: &[u32], lows: &[[i32; 2]], near: &[Vec<u32>], fixed: &[bool]) -> Vec<u8> {
     let rank = |j: usize| (keys[j], lows[j]);
     let mut hue = own.to_vec();
-    for _ in 0..STYLE_C_ROUNDS {
+    for _ in 0..NUDGE_ROUNDS {
         let was = hue.clone();
         for j in 0..own.len() {
             let around = || near[j].iter().map(|&q| q as usize);
@@ -227,7 +219,7 @@ pub(super) fn style_c_settle(own: &[u8], keys: &[u32], lows: &[[i32; 2]], near: 
             let h0 = i32::from(own[j]);
             let down = (3..=16).contains(&h0) || keys[j] >> 8 & 1 == 1;
             let steps: [i32; 5] = if down { [0, -1, 1, -2, 2] } else { [0, 1, -1, 2, -2] };
-            let free = steps.iter().filter(|s| s.abs() <= STYLE_C_REACH).map(|s| (h0 + s).rem_euclid(24) as u8).find(|&h| {
+            let free = steps.iter().filter(|s| s.abs() <= NUDGE_REACH).map(|s| (h0 + s).rem_euclid(24) as u8).find(|&h| {
                 !style_c_off_plate(h) && !around().any(|q| was[q] == h)
             });
             if let Some(h) = free {
@@ -249,12 +241,12 @@ pub(super) fn style_c_nudge(buildings: &mut [Building], guessed: &[bool]) {
     if open.len() < 2 {
         return;
     }
-    let bucket = |v: i32| v.div_euclid(STYLE_C_BUCKET);
+    let bucket = |v: i32| v.div_euclid(NUDGE_BUCKET);
     let mut buckets: std::collections::HashMap<(i32, i32), Vec<u32>> = std::collections::HashMap::new();
     for (j, &i) in open.iter().enumerate() {
         let b = &buildings[i];
-        for bx in bucket(b.low[0] - STYLE_C_NEAR)..=bucket(b.high[0] + STYLE_C_NEAR) {
-            for bz in bucket(b.low[1] - STYLE_C_NEAR)..=bucket(b.high[1] + STYLE_C_NEAR) {
+        for bx in bucket(b.low[0] - NUDGE_NEAR)..=bucket(b.high[0] + NUDGE_NEAR) {
+            for bz in bucket(b.low[1] - NUDGE_NEAR)..=bucket(b.high[1] + NUDGE_NEAR) {
                 buckets.entry((bx, bz)).or_default().push(j as u32);
             }
         }
@@ -265,10 +257,10 @@ pub(super) fn style_c_nudge(buildings: &mut [Building], guessed: &[bool]) {
             let bp = &buildings[open[p as usize]];
             for &q in &list[a + 1..] {
                 let bq = &buildings[open[q as usize]];
-                let touch = bp.low[0] - STYLE_C_NEAR <= bq.high[0]
-                    && bq.low[0] - STYLE_C_NEAR <= bp.high[0]
-                    && bp.low[1] - STYLE_C_NEAR <= bq.high[1]
-                    && bq.low[1] - STYLE_C_NEAR <= bp.high[1];
+                let touch = bp.low[0] - NUDGE_NEAR <= bq.high[0]
+                    && bq.low[0] - NUDGE_NEAR <= bp.high[0]
+                    && bp.low[1] - NUDGE_NEAR <= bq.high[1]
+                    && bq.low[1] - NUDGE_NEAR <= bp.high[1];
                 if touch {
                     pairs.push((p.min(q), p.max(q)));
                 }

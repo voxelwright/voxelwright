@@ -1,7 +1,7 @@
 // CPU only. Plaster & Chrome Art Direction — Slice 1 Cohesion Foundation (#2648):
 //   - wall-surface cladding is driven strictly by material metadata and never by paint hue
 //   - wall joints/relief calm to Plaster & Chrome craft values and attenuate smoothly by 25 m
-//   - asymmetric daytime greying (dayPaint) and compensating wall lift (STYLE_C_WALL_LIFT) are gone
+//   - asymmetric daytime greying (dayPaint) and compensating wall lift are gone
 //   - sky/dusk shade (cool nightFillTint, clear SF rayleighScale), GT7 toe, and atmosphere grade match Slice 1
 //   - naga validates day & night shade shaders (f32 and f16) and external LIGHT consumers (fittings)
 //
@@ -173,7 +173,7 @@ test('wall-surface uses calmed Plaster & Chrome craft values and smooth 25 m dis
 
 test('asymmetric dayPaint daytime greying and compensating wall lift are gone', () => {
   assert.equal('DAY_PAINT_GREY' in styleMod, false, 'DAY_PAINT_GREY removed from style.ts')
-  assert.equal('STYLE_C_WALL_LIFT' in styleMod, false, 'STYLE_C_WALL_LIFT removed from style.ts')
+  assert.equal(Object.keys(styleMod).some((k) => k.endsWith('_WALL_LIFT')), false, 'wall lift constant removed from style.ts')
   assert.equal('styleCWallWgsl' in styleMod, false, 'styleCWallWgsl removed from style.ts')
   for (const f16 of [false, true]) {
     const lib = lightWgsl(f16)
@@ -184,11 +184,11 @@ test('asymmetric dayPaint daytime greying and compensating wall lift are gone', 
     assert.match(sp, /^fn shadePbrAo\(albedo: vec3f,/, `f16=${f16}: shadePbrAo shades albedo directly`)
   }
   assert.doesNotMatch(PAINT, /g\.weather\.z \* 3\.0/, 'PAINT must not apply removed daytime wall lift')
-  assert.doesNotMatch(shade(false), /0\.3924\d/, 'shadeCode must not carry removed STYLE_C_WALL_LIFT gain')
+  assert.doesNotMatch(shade(false), /0\.3924\d/, 'shadeCode must not carry removed daytime wall-lift gain')
 })
 
 test('day/dusk sky controls, GT7 toe, and atmosphere grade match Plaster & Chrome Slice 1', () => {
-  const c = styleMod.STYLE_C_SKY_CONTROLS
+  const c = styleMod.SKY_CONTROLS
   const [r, g, b] = c.nightFillTint
   assert.ok(b > r && b >= g, `nightFillTint must be cool sky-tinted (b > r), got [${r}, ${g}, ${b}]`)
   assert.deepEqual([...c.nightFillTint], [0.90, 0.96, 1.0])

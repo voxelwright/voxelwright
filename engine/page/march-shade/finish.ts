@@ -1,8 +1,8 @@
 // The shade pass WGSL, split from march-shade.ts (#1603). `shadeCode` joins the chunks back into one module.
-import { STYLE_C, LIT_PANE_SURFACE } from '../style.ts'
+import { LIT_PANE_SURFACE } from '../style.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
-import { wgslF32, STYLE_C_WATER_REFL } from '../march-shade-wgsl.ts'
+import { wgslF32, BAY_WATER_REFL } from '../march-shade-wgsl.ts'
 import type { World } from '../world.ts'
 
 /** Panes, reflections, motion vectors and the shade pass's entry points. */
@@ -32,7 +32,8 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
     let sunny = sunlit(p, n, level);
     if (sunny >= 0.0) { direct *= sunny; }
   }
-  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, paneRough, paneGlow, paneMet);${STYLE_C ? '\n  var paneSurface = 1.0;' : ''}
+  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, paneRough, paneGlow, paneMet);
+  var paneSurface = 1.0;
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     let fine = cell * i32(1u << level);
@@ -44,11 +45,11 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
       let wg = windowGlow(ci, fine);
       let pic = select(screenOf(p), vec4f(0.0, 0.0, 0.0, g.air.z * 0.9), g.portal.z > g.portal.x);
       let paneMod = nightPanePattern(p, n, fine, t, ci);
-      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= ${UPPER_WINDOW_CI_MIN}u);${STYLE_C ? `
+      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= ${UPPER_WINDOW_CI_MIN}u);
       // Style C (#1117): a lit pane is a light. Its surface shading (the sky in smooth glass, the night fill, the street
       // lamps) added a pale blue-white on top of the amber and washed every lit window to cream.
       let nightT = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
-      if (wg.power > 0.0) { paneSurface = 1.0 - ${(1 - LIT_PANE_SURFACE).toFixed(2)} * nightT * nightT; col *= paneSurface; }` : ''}
+      if (wg.power > 0.0) { paneSurface = 1.0 - ${(1 - LIT_PANE_SURFACE).toFixed(2)} * nightT * nightT; col *= paneSurface; }
       col += wg.tint * wg.power * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * vGrad * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
     }
   }
@@ -56,10 +57,10 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
     if (USE_CLUSTER_LIGHTS) {
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && t < 4000.0) {
         let linZ = max(t * dot(rd, g.forward), NEAR);
-        col += evalClusteredLocalLights(p, n, rd, albedo, paneRough, paneMet, 0.0, 0.0, shadows == 1u, t, screenUv, linZ)${STYLE_C ? ' * paneSurface' : ''};
+        col += evalClusteredLocalLights(p, n, rd, albedo, paneRough, paneMet, 0.0, 0.0, shadows == 1u, t, screenUv, linZ) * paneSurface;
       }
     } else if (shadeExtra.anchorInfo.w < 0.5 && localLights.info.x > 0u && t < 1600.0) {
-      col += evalLocalLights(p, n, rd, albedo, paneRough, paneMet, 0.0, shadows == 1u, t)${STYLE_C ? ' * paneSurface' : ''};
+      col += evalLocalLights(p, n, rd, albedo, paneRough, paneMet, 0.0, shadows == 1u, t) * paneSurface;
     }
   }
   return col;
@@ -428,7 +429,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       if (g.air.z > 0.0) { lamp1 = max(lamp1, screenOf(p1).a); }
     }
-    ${STYLE_C && world.options.surveyedWalls ? `// A lit display would otherwise replace the entire view through the pane with amber.
+    ${world.options.surveyedWalls ? `// A lit display would otherwise replace the entire view through the pane with amber.
     // Tint the lamp light by the actual fittings just behind the glass. The charcoal
     // plaster backboard (bay/frontage.rs) gets a diffuse wash from the pendants.
     if (NIGHT && pCi >= 254u && lamp1 > 0.0 && hit.t > pane1T && hit.t - pane1T < 6.0 / lv1.scale) {
@@ -459,7 +460,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let side1 = min(q1, lv1.boxSize - q1);
     let edge1 = select(1e9, min(side1.x, min(side1.y, side1.z)), pane1Level == 1u);
     let fade1 = smoothstep(GLASS_THROUGH, GLASS_THROUGH * 1.5, across1 / glassFar(pane1Kind)) * smoothstep(0.0, 48.0, edge1) * smoothstep(0.33, 0.26, mir1);
-    ${STYLE_C && SHOP_WINDOWS ? `// The clear, unlit shop sash has no painted sky or room of its own.
+    ${SHOP_WINDOWS ? `// The clear, unlit shop sash has no painted sky or room of its own.
     // Highlight exposed cut edges where the adjacent ray goes through a hole.
     if (displayPane(pane1Kind) && pane1Level == 0u) {
       add1 = own1 * 0.25 + vec3f(0.060, 0.085, 0.105) * mir1;
@@ -496,7 +497,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       roomLit = 0.0;
       skyLit = mix(INDOORS, 1.0, g.weather.w);
       rainReach = g.weather.w;
-      ${STYLE_C && SHOP_WINDOWS ? 'if (displayPane(pane1Kind)) { skyLit = 1.0; roomLit = 1.0; }' : ''}
+      ${SHOP_WINDOWS ? 'if (displayPane(pane1Kind)) { skyLit = 1.0; roomLit = 1.0; }' : ''}
     } else {
       shadeBehind = false;
       visT = pane1T;
@@ -650,7 +651,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let horizonGrazW = smoothstep(0.048, 0.010, max(-rd.y, 0.0)) * smoothstep(1600.0, 3400.0, hit.t);
           waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.80) * waterDay * dot(keep, vec3f(0.3333)));
         }
-        ask = (isWater && hit.t < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, waterStyle > 0.001))
+        ask = (isWater && hit.t < select(6000.0, ${wgslF32(BAY_WATER_REFL.askEnd)}, waterStyle > 0.001))
           || (!isWater && wp.localWet > 0.01 && across >= 1.2 && hit.t < 3200.0)
           || (!isWater && (mirror > 0.0 || isRoughSpec) && across >= 2.0);
       }
@@ -690,7 +691,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let safeDir = select(traceDir, vec3f(0.00001), abs(traceDir) < vec3f(0.00001));
           let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
           let roughTrace = isWater || effRough >= 0.14;
-          let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && waterStyle > 0.001);
+          let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${BAY_WATER_REFL.stepCap}u, isWater && waterStyle > 0.001);
           let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (0.06 / scale);
           let farHit = shadeTrace(startR, safeDir, 0.0, hit.level, stepCap, hit.t * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
           var skySeen = vec3f(0.0);
@@ -706,9 +707,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             let reflCol = air(litReflect(startR, safeDir, farHit, shadows * 2u), safeDir, farHit.t);
             if (isWater) {
               let styleWater = waterStyle > 0.001;
-              let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
-              let hitEnd = select(7200.0, ${wgslF32(STYLE_C_WATER_REFL.hitEnd)}, styleWater);
-              let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(STYLE_C_WATER_REFL.distFrom)}, styleWater), distEnd, hit.t)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(STYLE_C_WATER_REFL.hitFrom)}, styleWater), hitEnd, farHit.t));
+              let distEnd = select(5600.0, ${wgslF32(BAY_WATER_REFL.distEnd)}, styleWater);
+              let hitEnd = select(7200.0, ${wgslF32(BAY_WATER_REFL.hitEnd)}, styleWater);
+              let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(BAY_WATER_REFL.distFrom)}, styleWater), distEnd, hit.t)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(BAY_WATER_REFL.hitFrom)}, styleWater), hitEnd, farHit.t));
               seen = mix(skySeen, reflCol, waterFade);
             } else {
               seen = reflCol;
@@ -759,8 +760,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             }
             let occluded = clamp(1.0 - dot(seen, lumW) / openSky, 0.0, 1.0);
             let occDist = max(hit.t, reflT);
-            let occW = mix(${wgslF32(STYLE_C_WATER_REFL.occludedNear)}, ${wgslF32(STYLE_C_WATER_REFL.occludedFar)}, smoothstep(${wgslF32(STYLE_C_WATER_REFL.occludedFrom)}, ${wgslF32(STYLE_C_WATER_REFL.occludedTo)}, occDist))
-              * (1.0 - smoothstep(${wgslF32(STYLE_C_WATER_REFL.occludedFadeFrom)}, ${wgslF32(STYLE_C_WATER_REFL.occludedFadeTo)}, hit.t));
+            let occW = mix(${wgslF32(BAY_WATER_REFL.occludedNear)}, ${wgslF32(BAY_WATER_REFL.occludedFar)}, smoothstep(${wgslF32(BAY_WATER_REFL.occludedFrom)}, ${wgslF32(BAY_WATER_REFL.occludedTo)}, occDist))
+              * (1.0 - smoothstep(${wgslF32(BAY_WATER_REFL.occludedFadeFrom)}, ${wgslF32(BAY_WATER_REFL.occludedFadeTo)}, hit.t));
             add = mix(add, seen * waveMod * 0.86, occluded * occW * waterDay);
           }
           ${probe ? 'probeEnv += seen * mirror;' : ''}

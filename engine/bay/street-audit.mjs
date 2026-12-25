@@ -127,7 +127,6 @@ async function survey(release, fallback, core) {
     if (api[method]() < 0) throw Error('rejected ' + method)
   }
   api.bay_begin()
-  api.bay_style(1)
   api.bay_roofs(1)
   load(kerbs, 'bay_kerbs')
   load(bridgesBin(), 'bay_bridges')

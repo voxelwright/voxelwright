@@ -1,18 +1,16 @@
 // Pre-cooks raw `BAY1` Bay tiles into flat `BAYC` binary packs off the page thread (#903):
 // runs ground/roof/canopy/sidewalk/fixture repair and CSR patch indexing once per fetched tile
 // so the main thread, mover worker, and all sector workers ingest cooked packs in < 0.5 ms.
-import { STYLE_C } from './style.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
 
 import type { CoreSubset } from './core-abi.d.ts'
 
 type CookCore = CoreSubset<
   'bay_room' | 'bay_cook' | 'bay_cooked',
-  'bay_bridges' | 'bay_style'
+  'bay_bridges'
 >
 
-/** `style`: the page's Style C flag (#1057): the cook reads walls by it, so a cooked pack carries its walls. */
-type CookAsk = { id: number; buf: ArrayBuffer; stripWires: boolean; style?: boolean }
+type CookAsk = { id: number; buf: ArrayBuffer; stripWires: boolean }
 type CookBridges = { bridges: ArrayBuffer | null }
 type CookMsg = { wasm: WebAssembly.Module | null } | CookBridges | CookAsk
 
@@ -51,11 +49,10 @@ const getCore = (): Promise<CookCore> => (corePromise ??= openCore())
 let queue: Promise<void> = Promise.resolve()
 
 async function handle(ask: CookAsk): Promise<void> {
-  const { id, buf, stripWires, style = STYLE_C } = ask
+  const { id, buf, stripWires } = ask
   let transferredBack = false
   try {
     const core = await getCore()
-    core.bay_style?.(style ? 1 : 0)
     const bytes = new Uint8Array(buf)
     // Ask for room first, then read memory.buffer (growing linear memory detaches old views).
     const at = core.bay_room(bytes.length)

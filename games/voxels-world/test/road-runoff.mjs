@@ -72,7 +72,7 @@ try {
       GLOBALS + treeCommonWgsl(world) + SKY_COLUMN + SUNLIT + ROAD_BASIS)
     flow.parked = new Map([[1, { lifecycle: { kind: 'parked' }, x: X + 300, z: Z + 250, y: 64, heading: 0.5, model: { long: 44, wide: 18 } }]])
     const code = GLOBALS + treeCommonWgsl(world) + NOISE + ASPHALT_WET_WGSL + RAIN_PUDDLE_WGSL +
-      FLOW_STEP + asphaltLookWgsl(true, true) + MARKS + ASPHALT_FINISH + `
+      FLOW_STEP + asphaltLookWgsl(true) + MARKS + ASPHALT_FINISH + `
       @group(0) @binding(2) var<storage,read> top: array<u32>;
       @group(0) @binding(3) var<storage,read> pool: array<u32>;
       struct Extra { skyReflect: vec4f, patWet: vec4f, patPuddle: vec4f, patRipple: vec4f }

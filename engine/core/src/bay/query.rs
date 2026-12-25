@@ -755,10 +755,10 @@ impl Pack {
     // queries and distant massing free of the extra ground sample.
     pub(super) fn facade_idx(&self, x: i32, z: i32, size: i32) -> Option<(usize, Probe)> {
         let (i, mut p) = self.building_idx(x, z)?;
-        if size <= 2 && is_style_c() && (!p.inside || p.far < frontage::Shop::depth(size)) {
+        if size <= 2 && (!p.inside || p.far < frontage::Shop::depth(size)) {
             frontage::fit(self, &self.buildings[i], &mut p);
             p.escape_min = frontage::escape_min(self, &self.buildings[i], &p);
-        } else if size <= 2 && is_style_c() && p.looks >> 24 & 8 != 0 && p.far < 6.5 {
+        } else if size <= 2 && p.looks >> 24 & 8 != 0 && p.far < 6.5 {
             // The back of a recessed stoop can be deeper than the shop cut.
             frontage::fit(self, &self.buildings[i], &mut p);
         }
@@ -783,7 +783,7 @@ impl Pack {
             if p.inside {
                 return Some((bi, p));
             }
-            if p.far < (if p.looks >> 24 != 0 || ((b.home || b.traits.has_any()) && is_style_c() && p.looks & 2 != 0) { OUT } else { 8 }) as f32 && best.as_ref().is_none_or(|(_, q)| p.far < q.far) {
+            if p.far < (if p.looks >> 24 != 0 || ((b.home || b.traits.has_any()) && p.looks & 2 != 0) { OUT } else { 8 }) as f32 && best.as_ref().is_none_or(|(_, q)| p.far < q.far) {
                 best = Some((bi, p));
             }
         }
@@ -3258,7 +3258,7 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 let overridden = STATE.with(|st| st.rules.borrow().apply_wall_override(cell, x, mid, z, *roof, b.low, b.high));
                 if overridden != cell {
                     overridden
-                } else if p.far < 5.0 && p.long >= 235.0 && is_style_c() {
+                } else if p.far < 5.0 && p.long >= 235.0 {
                     frontage::paint(b, p)
                 } else {
                     cell
@@ -3292,18 +3292,13 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                         if let Some(k) = frontage::stair(b, p, dx, street_y, size) { return k; }
                     }
                     let dy = street_y - spec.portal_h;
-                    if is_style_c() && !frontage::omit_ironwork(size) && (-3..0).contains(&dy) && dx >= spec.half_w - 0.5
+                    if !frontage::omit_ironwork(size) && (-3..0).contains(&dy) && dx >= spec.half_w - 0.5
                         && dx <= spec.half_w + 2.2 && p.far <= (5 + dy) as f32
                     {
                         return b.trim;
                     }
                     if (0..=2).contains(&dy) && dx <= spec.half_w + 2.2 {
-                        let hood_out = match dy {
-                            _ if is_style_c() => 4.0 + dy as f32,
-                            0 => 2.0,
-                            1 => 3.2,
-                            _ => 2.4,
-                        };
+                        let hood_out = 4.0 + dy as f32;
                         if p.far <= hood_out {
                             if street_y == spec.portal_h && p.far <= 1.5 {
                                 let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
@@ -3348,22 +3343,9 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 }
             }
             if detail & 32 != 0 && up >= b.storey - 2 && up < top - 5 && !frontage::omit_ironwork(size) {
-                if is_style_c() {
-                    if !on_road && street_y >= 23 {
-                        if let Some(iron) = frontage::fire_escape(b, p, up, top, size) {
-                            return iron;
-                        }
-                    }
-                } else if p.far <= 10.0 {
-                    let (stacks, sn) = frontage::fire_escape_stacks(b, p.long, false);
-                    let fy = (up + 2).rem_euclid(b.storey);
-                    for &(ec, eh) in stacks[..sn].iter().flatten() {
-                        let along = p.along - ec;
-                        if along.abs() <= eh && (fy < 2 || ((fy == 11 || (along as i32 % 5 == 0 && fy < 11)) && p.far >= 9.0))
-                            || (along + eh * 0.66).abs() < 3.0 && p.far >= 7.0 && ((along + eh * 0.66).abs() >= 2.0 || fy % 4 == 0)
-                        {
-                            return kind(STEEL, grey(13));
-                        }
+                if !on_road && street_y >= 23 {
+                    if let Some(iron) = frontage::fire_escape(b, p, up, top, size) {
+                        return iron;
                     }
                 }
             }
@@ -3372,12 +3354,12 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 return style_c_cap(k, b, up - top, size);
             }
             // Keep the road clear of low projecting bays, even on a steep cross slope.
-            if is_style_c() && on_road && street_y < SKYBRIDGE_CLEAR {
+            if on_road && street_y < SKYBRIDGE_CLEAR {
                 return foliage();
             }
             // Rich 3D bay-window projections on flat-fronted residential street fronts.
             if let Some(k) = synthetic_bay_at(b, p, up, top, street_y, size) {
-                return if k == b.wall && p.long >= 235.0 && is_style_c() { frontage::paint(b, p) } else { k };
+                return if k == b.wall && p.long >= 235.0 { frontage::paint(b, p) } else { k };
             }
             // 3D projecting window hoods, sills, pilasters, and belt courses on surveyed-bay & flat residential windows.
             if let Some(k) = window_surround_at(b, p, up, top, street_y, size) {
@@ -3426,21 +3408,13 @@ pub(super) fn tree_cell(tree: &TreeWhat, c: &Column, x: i32, z: i32, mid: i32, s
                     return 0;
                 }
                 let lower = mid < *foot + (*top - *foot) * 2 / 5;
-                let leaf_col = if is_style_c() {
-                    // Warm new growth in small sprays above the cooler interior.
-                    // Vary the skirt of a shrub without cutting holes in its base.
-                    match (lower, (spray >> 4) & 7) {
-                        (true, 0..=4) => colour(7, 6),
-                        (false, 0) if mid >= *top - 4 => colour(6, 3),
-                        (_, 1..=3) => colour(7, 5),
-                        _ => foliage_tint(if measured_foliage(*tint) { *tint } else { colour(6, 5) }, lower),
-                    }
-                } else if measured_foliage(*tint) {
-                    *tint
-                } else if spray & 3 == 0 {
-                    colour(7, 5)
-                } else {
-                    OWN
+                // Warm new growth in small sprays above the cooler interior.
+                // Vary the skirt of a shrub without cutting holes in its base.
+                let leaf_col = match (lower, (spray >> 4) & 7) {
+                    (true, 0..=4) => colour(7, 6),
+                    (false, 0) if mid >= *top - 4 => colour(6, 3),
+                    (_, 1..=3) => colour(7, 5),
+                    _ => foliage_tint(if measured_foliage(*tint) { *tint } else { colour(6, 5) }, lower),
                 };
                 kind(LEAVES, leaf_col)
             }

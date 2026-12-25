@@ -5,7 +5,7 @@
 // Hardware depth-tested against the unified reversed-Z depth32float buffer (containing both marched and far depth), realistically
 // shaded by sun & sky in daylight, and warmly self-illuminated at dusk/night.
 import { WALLS_ON } from './wall-surface.ts'
-import { nightGlowAtWgsl, STYLE_C } from './style.ts'
+import { nightGlowAtWgsl } from './style.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsDiffuse } from './lights.ts'
 import { MAX_PANELS, type StreetPanels } from './shop-joinery.ts'
 import { flagWords, PIECE_BASE, PIECE_STEPS } from './joinery-damage.ts'
@@ -415,13 +415,13 @@ fn streetColour(in: Out, sun: vec3f) -> vec3f {
     skyShIrr = surfaceSkySH(-n);
     oppFill = ambientLight(-n, ndv, u.sun, u.direct).irrad;
   }
-  let giBounce = ${STYLE_C ? 'dayBounce(sceneLight.giIrr)' : 'sceneLight.giIrr'};
+  let giBounce = dayBounce(sceneLight.giIrr);
   let fill = shopIndirectFill(baseFill, oppFill, in.lamp, nightT2(), n.y, isCanvas, sceneLight.ao, sceneLight.giMix, giBounce);
-  ${STYLE_C ? `// Rain wets what stands in the open: the eye's own roof keeps it off (g.weather.w).
+  // Rain wets what stands in the open: the eye's own roof keeps it off (g.weather.w).
   shopRain = clamp(g.weather.x, 0.0, 1.0) * (1.0 - g.weather.w);
   shopFilm = vec3f(0.0, 1.0, 0.04);
   let lit = signFinish(in, sun, fill);
-  let own = lit + shopSheen(fill, ndv, shopFilm);` : 'let own = signFinish(in, sun, fill);'}
+  let own = lit + shopSheen(fill, ndv, shopFilm);
   var col = surfaceAir(own, hazeColour(rd), rd, dist, uv);
   // The march zeros this density when the later froxel pass owns the fog.
   if (g.fog.x > 0.0) { col = inFog(col, rd, dist); }
@@ -495,7 +495,7 @@ const PIECE_STEPS = ${PIECE_STEPS}.0;
   ${atmosphere ? 'out.receiver = p * u.fineScale;' : ''}
   // Small depth bias toward camera prevents z-fighting on voxel walls at distance without detaching the sign.
   let dist = max(length(p), 1.0);
-  ${STYLE_C && WALLS_ON ? `// The backing inside a bay's painted faces is there to be hidden. At a corner the smooth wall covers it by a quarter of
+  ${WALLS_ON ? `// The backing inside a bay's painted faces is there to be hidden. At a corner the smooth wall covers it by a quarter of
   // a cell, less than this bias, and its dark edges drew a seam down the bay (#1440). Past the smooth walls it keeps it.
   let pull = select(1.0, smoothstep(520.0, 600.0, dist), atGlow.w == -26.0);` : 'let pull = 1.0;'}
   // Apply the pull to reversed Z only. Scaling p would also shift the
@@ -520,7 +520,7 @@ const PIECE_STEPS = ${PIECE_STEPS}.0;
   out.glow = atGlow.w;
   out.norm = select(-n, n, front > 0.5);
   // The lamps are metres off and a face is flat, so its corners say enough: at every pixel they cost the pass 0.3 ms (#2591).
-  ${atmosphere ? `out.lamp = vec3f(0.0);\n  if (${STYLE_C ? 'nightT2() > 0.0 || g.weather.z > 0.01' : 'g.weather.z > 0.01'}) { out.lamp = localIrradiance(g.eye + out.receiver, out.norm, 0.95); }` : ''}
+  ${atmosphere ? `out.lamp = vec3f(0.0);\n  if (nightT2() > 0.0 || g.weather.z > 0.01) { out.lamp = localIrradiance(g.eye + out.receiver, out.norm, 0.95); }` : ''}
   out.uFront = uFront;
   // fade = (bornSec, maxDistCells, centerDistCells) for smooth dissolve-in and outer distance fade.
   out.fade = vec3f(select(hvPad.w, 0.0, piece), normPad.w, length(relCenter));
@@ -540,11 +540,11 @@ fn signIgn(px: vec2f) -> f32 {
   return (M[idx] + 0.5) * (1.0 / 16.0);
 }
 
-${STYLE_C ? SHOP_SHADING : ''}
+${SHOP_SHADING}
 ${CABINET_SHADING}
 fn signFinish(in: Out, sun: vec3f, sky: vec3f) -> vec3f {
   if (isCabinet(in.glow)) { return cabinetFinish(in, sun, sky); }
-  return ${STYLE_C ? 'burst(in, shopFinish(in, sun, sky), sky + sun * 0.59)' : 'vec3f(0.0)'};
+  return burst(in, shopFinish(in, sun, sky), sky + sun * 0.59);
 }
 ${atmosphere ? streetAir() : ''}
 fn evalFs(in: Out) -> vec4f {
@@ -556,7 +556,7 @@ fn evalFs(in: Out) -> vec4f {
   let bornFade = select(1.0, clamp((u.timeSec - in.fade.x) / 0.25, 0.0, 1.0), in.fade.x > 0.0 && u.timeSec > 0.0);
   // Keep complete mouldings to the range boundary. Per-pixel dissolve
   // on a one-pixel casing looks like broken white and black stitching.
-  let vis = ${STYLE_C ? 'select(distFade * bornFade, 1.0, in.glow < 0.0 && !cabinet)' : 'distFade * bornFade'};
+  let vis = select(distFade * bornFade, 1.0, in.glow < 0.0 && !cabinet);
   if (vis < 0.999 && (vis <= 0.001 || signIgn(in.pos.xy) > vis)) { discard; }
   var ndl = max(dot(normalize(in.norm), normalize(u.sun)), 0.0);
   ${atmosphere ? `// Only the march can trace a shadow ray through the world. In this
@@ -574,7 +574,7 @@ fn evalFs(in: Out) -> vec4f {
     }
     if (visibility >= 0.0) { ndl *= visibility; }
   }` : ''}
-  ${`if (cabinet${STYLE_C ? ' || in.glow < 0.0' : ''}) { return vec4f(${atmosphere ? 'streetColour(in, g.lightSun.rgb * ndl)' : 'signFinish(in, vec3f(u.direct * ndl), vec3f(0.32 + 0.43 * u.day))'}, 1.0); }`}
+  if (cabinet || in.glow < 0.0) { return vec4f(${atmosphere ? 'streetColour(in, g.lightSun.rgb * ndl)' : 'signFinish(in, vec3f(u.direct * ndl), vec3f(0.32 + 0.43 * u.day))'}, 1.0); }
   // Keep text reading left-to-right on BOTH faces of double-sided blade & archway signs.
   let uCoord = select(1.0 - in.uv.x, in.uv.x, in.uFront > 0.5);
   let vCoord = 1.0 - in.uv.y;
@@ -589,7 +589,7 @@ fn evalFs(in: Out) -> vec4f {
   let lit = select(max(0.22, daylight), max(daylight, 0.72 * u.day + 0.88 * night), in.glow > 0.5);
   let warmTint = mix(vec3f(1.0), vec3f(1.08, 0.88, 0.64), night * in.glow);
   let gain = pow(lit, 1.8) * 1.65 + select(0.0, 0.65 * night, in.glow > 0.5);
-  ${atmosphere ? `let lampWeight = min(1.0, max(${STYLE_C ? 'nightT2()' : '0.0'}, clamp(g.weather.z, 0.0, 1.0)) * 4.0);
+  ${atmosphere ? `let lampWeight = min(1.0, max(nightT2(), clamp(g.weather.z, 0.0, 1.0)) * 4.0);
   let lampFill = select(base * in.lamp * (0.72 * lampWeight), vec3f(0.0), in.glow > 0.5);` : 'let lampFill = vec3f(0.0);'}
   return vec4f(base * gain * warmTint + lampFill, 1.0);
 }
@@ -604,7 +604,7 @@ struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
   let col = evalFs(in);
   // A turn about a fixed eye maps the entire view ray to the same old
   // pixel. Only translation separates the room or reflection from its pane.
-  ${STYLE_C ? 'if (rejectPaneHistory && any(u.eyeDelta != vec3f(0.0))) { return SignVelOut(col, vec2f(2.0)); }' : ''}
+  if (rejectPaneHistory && any(u.eyeDelta != vec3f(0.0))) { return SignVelOut(col, vec2f(2.0)); }
   if (u.hasPrevCam < 0.5) { return SignVelOut(col, vec2f(0.0)); }
   if (in.curClip.w <= 1e-4 || in.prevClip.w <= 1e-4) { return SignVelOut(col, vec2f(2.0, 2.0)); }
   let curNdc = in.curClip.xy / in.curClip.w;
@@ -718,7 +718,7 @@ async function buildSignPipelines(device: GPUDevice, format: GPUTextureFormat, h
 export async function warmStorefrontSignPipelines(device: GPUDevice, format: GPUTextureFormat): Promise<void> {
   await Promise.all([
     signPipelinesFor(device, format, false),
-    STYLE_C ? signPipelinesFor(device, format, true) : undefined,
+    signPipelinesFor(device, format, true),
   ])
 }
 
@@ -726,7 +726,7 @@ export async function warmStorefrontSignPipelines(device: GPUDevice, format: GPU
 export async function prepareStorefrontWarmDraw(device: GPUDevice, format: GPUTextureFormat): Promise<WarmDraw> {
   const [plain, lit] = await Promise.all([
     signPipelinesFor(device, format, false),
-    STYLE_C ? signPipelinesFor(device, format, true) : undefined,
+    signPipelinesFor(device, format, true),
   ])
   return ctx => {
     const zero = { buffer: warmupBuffer(ctx, Math.max(176, GLOBALS_BYTES, SHADE_EXTRA_BYTES), GPUBufferUsage.UNIFORM | GPUBufferUsage.VERTEX) }
@@ -786,7 +786,7 @@ export async function createStorefrontSigns(
   const maxSigns = COLS * rows
   const atlasW = COLS * slotW
   const atlasH = rows * slotH
-  const march = STYLE_C ? options?.march : undefined
+  const march = options?.march
   const { bgl, pipeline, pipelineVel } = await signPipelinesFor(device, format, !!march)
 
   const atlas = device.createTexture({
@@ -799,7 +799,7 @@ export async function createStorefrontSigns(
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
   const uniforms = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   // A cabinet is drawn as several sides where another sign is one.
-  const capacity = maxSigns * CABINET_PARTS + (STYLE_C ? MAX_PANELS : 0)
+  const capacity = maxSigns * CABINET_PARTS + MAX_PANELS
   const instances = device.createBuffer({
     size: capacity * FLOATS_PER_INST * 4,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,

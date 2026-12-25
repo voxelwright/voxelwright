@@ -12,7 +12,6 @@ import { GI_CASCADE_COUNT, GI_DEFAULT_CASCADE_SIZE, GI_DEFAULT_VOXEL_CELLS, type
 import { glassClassWgsl, treeCommonWgsl } from './march-trace.ts'
 import { UPPER_WINDOW_CI_MIN } from './upper-window.ts'
 import { SHOP_WINDOWS } from './storefront-layout.ts'
-import { STYLE_C } from './style.ts'
 import type { World } from './world.ts'
 import { giStride } from './light-budget.ts'
 import { GI_ALBEDO_LIFT_WGSL } from './gi/sample.ts'
@@ -244,7 +243,7 @@ export function voxelizeCascade0Leaf(
 ): Cascade0LeafSample {
   const dark = opts.dark
   const [wx, wy, wz] = opts.voxel ?? [0, 0, 0]
-  const stock = opts.stock ?? (STYLE_C && SHOP_WINDOWS)
+  const stock = opts.stock ?? SHOP_WINDOWS
   let solidN = 0
   let emR = 0, emG = 0, emB = 0
   let glassN = 0
@@ -361,7 +360,7 @@ struct VoxParams {
 @group(1) @binding(3) var<storage, read> giEmitters: array<GiEmitter>;
 
 ${treeCommonWgsl(world)}
-${glassClassWgsl(STYLE_C && SHOP_WINDOWS)}
+${glassClassWgsl(SHOP_WINDOWS)}
 ${deps.sunlitText(false)}
 
 fn voxHash3i(c: vec3i, seed: u32) -> f32 {

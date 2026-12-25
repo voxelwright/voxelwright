@@ -10,7 +10,6 @@ import { isTouchOnlyInput, memoryTierOf, memoryTierToBudgetTier, type MemoryTier
 import { LOCAL } from './local.ts'
 import { setPackBudget } from './pack.ts'
 import { save } from './save.ts'
-import { STYLE } from './style.ts'
 import { setBrotliIdleMs } from './brotli.ts'
 import { tileStore } from './tile-store.ts'
 import { PHONE_MAX_WHEEL_PACKS, setWheelPackCacheCap } from './wheel-pack.ts'
@@ -121,7 +120,6 @@ export const BAY = (() => {
     parts.push(`bay=${SQUARES.map(encodeURIComponent).join(',')}`)
   }
   if (ON && query.get('heroes') === '0') parts.push('heroes=0')
-  parts.push(`style=${STYLE}`)
   parts.push('wasm=1')
   return `?${parts.join('&')}`
 })()

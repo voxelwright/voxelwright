@@ -16,7 +16,7 @@
 // glowing ember tips, and backlit sun translucency.
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
-import { NIGHT_LIFT, NIGHT_LIFT_UP, STYLE_C } from './style.ts'
+import { NIGHT_LIFT, NIGHT_LIFT_UP } from './style.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES, WIND_SAMPLE_WGSL, windFieldBindings, type WindFieldPass } from './wind-field.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
@@ -197,19 +197,19 @@ struct MeadowTone {
 }
 
 fn meadowPalette(wmXZ: vec2f) -> MeadowTone {
-  let g1 = ${STYLE_C ? 'vec3f(0.105, 0.188, 0.046)' : 'vec3f(0.095, 0.295, 0.042)'}; // fresh grass (linear)
-  let g2 = ${STYLE_C ? 'vec3f(0.132, 0.208, 0.050)' : 'vec3f(0.225, 0.385, 0.055)'}; // sun-warmed olive-green
-  let g3 = ${STYLE_C ? 'vec3f(0.155, 0.218, 0.054)' : 'vec3f(0.460, 0.440, 0.095)'}; // warm sunlit grass accents
-  let g4 = ${STYLE_C ? 'vec3f(0.082, 0.158, 0.040)' : 'vec3f(0.036, 0.195, 0.052)'}; // lush shaded green
+  let g1 = vec3f(0.105, 0.188, 0.046); // fresh grass (linear)
+  let g2 = vec3f(0.132, 0.208, 0.050); // sun-warmed olive-green
+  let g3 = vec3f(0.155, 0.218, 0.054); // warm sunlit grass accents
+  let g4 = vec3f(0.082, 0.158, 0.040); // lush shaded green
   let a = gNoise2(wmXZ * 0.03 + vec2f(3.0)) * 0.65 + gNoise2(wmXZ * 0.09 + vec2f(31.0)) * 0.35;
   let lush = gNoise2(wmXZ * 0.07 + vec2f(17.0));
   let dry = gNoise2(wmXZ * 0.016 + vec2f(40.0));
   var tip = mix(g1, g2, smoothstep(0.3, 0.72, a));
-  tip = mix(tip, g3, smoothstep(${STYLE_C ? '0.55' : '0.6'}, 0.86, dry) * ${STYLE_C ? '0.14' : '0.45'});
-  tip = mix(tip, g4, smoothstep(0.58, 0.9, lush) * ${STYLE_C ? '0.35' : '0.6'});
+  tip = mix(tip, g3, smoothstep(0.55, 0.86, dry) * 0.14);
+  tip = mix(tip, g4, smoothstep(0.58, 0.9, lush) * 0.35);
   var out: MeadowTone;
   out.tip = tip;
-  out.root = tip * ${STYLE_C ? 'vec3f(0.68, 0.72, 0.68)' : 'vec3f(0.22, 0.44, 0.48)'};
+  out.root = tip * vec3f(0.68, 0.72, 0.68);
   return out;
 }
 
@@ -293,11 +293,11 @@ fn sunLighting(albedo: vec3f, sunVis: f32, skyOpen: f32) -> vec3f {
   var skyCol = vec3f(0.22, 0.30, 0.44) * mix(0.06, 1.0, u.day);
   if (u.hasWorld > 0.5 && g.levels > 0u) {
     sunCol = g.lightSun.rgb * 2.2;
-    skyCol = g.lightFill.rgb * 0.85;${STYLE_C ? `
+    skyCol = g.lightFill.rgb * 0.85;
     // The town's light at night, as the ground takes it: without it a tuft at the foot of a wall was a black hole in a lit
     // pavement (#2591). Not lessened for pale paint, for no lamp is asked for here.
     let night = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
-    skyCol += vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (${NIGHT_LIFT_UP.toFixed(2)} * night * night);` : ''}
+    skyCol += vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (${NIGHT_LIFT_UP.toFixed(2)} * night * night);
   }
   return albedo * (sunCol * sunVis + skyCol * (0.38 + 0.62 * skyOpen));
 }
@@ -389,7 +389,7 @@ struct BladeOut {
 
   let pal = meadowPalette(wmXZ);
   var tip = pal.tip * (0.82 + 0.36 * seed.w);
-  tip = mix(tip, vec3f(0.50, 0.48, 0.11), step(0.94, seed.z) * ${STYLE_C ? '0.0' : '0.65'});
+  tip = mix(tip, vec3f(0.50, 0.48, 0.11), step(0.94, seed.z) * 0.0);
   var root = pal.root;
 
   // Scorched grass turns to dark charcoal ash with glowing ember tips.
@@ -428,8 +428,8 @@ fn evalFs(in: BladeOut) -> vec4f {
   var col = sunLighting(alb, gSh * (0.5 + 0.5 * in.tHeight), 0.3 + 0.7 * in.tHeight);
   // Backlit sun translucency through thin blades + wind gust specular sheen.
   let sunCol = select(vec3f(1.4, 1.28, 1.08) * mix(0.04, 1.0, u.day), g.lightSun.rgb * 2.0, u.hasWorld > 0.5 && g.levels > 0u);
-  col += alb * sunCol * vec3f(0.85, 1.0, 0.3) * (backLit * gSh * in.tHeight * ${STYLE_C ? '0.08' : '0.35'});
-  col += sunCol * (${STYLE_C ? '0.015' : '0.06'} * gSh * in.gustEmber.x * in.tHeight * in.tHeight);
+  col += alb * sunCol * vec3f(0.85, 1.0, 0.3) * (backLit * gSh * in.tHeight * 0.08);
+  col += sunCol * (0.015 * gSh * in.gustEmber.x * in.tHeight * in.tHeight);
   // Glowing ember tips in linear HDR (blooms cleanly under glow.ts).
   col += vec3f(2.6, 0.55, 0.05) * (in.gustEmber.y * in.tHeight * in.tHeight * in.tHeight);
   return vec4f(max(col, vec3f(0.0)), 1.0);

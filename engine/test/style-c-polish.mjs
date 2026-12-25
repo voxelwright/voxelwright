@@ -7,19 +7,19 @@
 //     shimmer while the camera pans (pxSpan is the cells a pixel spans).
 //   - Every water lattice reads a phase the CPU writes at the same frequency (march.ts, wrapped in f64 at the anchor):
 //     a new frequency without its phase would jump at every 64-cell anchor hop, which no still frame shows.
-//   - The Style C water reflection range (STYLE_C_WATER_REFL) has one owner and reaches a Bay Bridge tower 2.5 km off
+//   - The Bay water reflection range (BAY_WATER_REFL) has one owner and reaches a Bay Bridge tower 2.5 km off
 //     in both the inline (march-shade.ts) and split (march-trace.ts) mirrors.
-//   - The hillside fold band (STYLE_C_HILL) runs at every hour and never reaches the street and park trees within 600 m.
+//   - The hillside fold band (HILL_FOLDS) runs at every hour and never reaches the street and park trees within 600 m.
 //
 //   node engine/test/style-c-polish.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { SHADE_EXTRA_WGSL, STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL } from '../page/march-shade-wgsl.ts'
+import { SHADE_EXTRA_WGSL, BAY_WATER_NORMAL_WGSL, BAY_WATER_REFL } from '../page/march-shade-wgsl.ts'
 import { readSource } from './lib/page-source.mjs'
 
 const read = (p) => readSource(new URL(p, import.meta.url), 'utf8')
-const water = STYLE_C_WATER_NORMAL_WGSL.replace(/\/\/[^\n]*/g, '')
+const water = BAY_WATER_NORMAL_WGSL.replace(/\/\/[^\n]*/g, '')
 const shadeSrc = read('../page/march-shade.ts')
 const traceSrc = read('../page/march-trace.ts')
 const marchSrc = read('../page/march.ts')
@@ -36,7 +36,7 @@ const lattices = Object.fromEntries([...water.matchAll(/let (q\w*) = p\.(xz|zx) 
 /** An octave `styleCNoiseGrad(vec2f(qK.x * a +- qK.y * b, ...) ...)`: its lattice and its wavelength in cells. */
 const octave = (name) => {
   const s = stmt(name)
-  const m = s.match(/styleCNoiseGrad\(vec2f\((q\w*)\.x(?: \* ([\d.]+))? ([+-]) \1\.y(?: \* ([\d.]+))?,/)
+  const m = s.match(/styleCNoise(?:Grad|Val)\(vec2f\((q\w*)\.x(?: \* ([\d.]+))? ([+-]) \1\.y(?: \* ([\d.]+))?,/)
   assert.ok(m, `${name} is one rotated octave: ${s}`)
   const a = Number(m[2] ?? 1), b = Number(m[4] ?? 1), q = lattices[m[1]]
   assert.ok(q, `${name}'s lattice ${m[1]} is declared`)
@@ -77,10 +77,21 @@ test('every water lattice reads a phase march.ts writes at its own frequency (se
   const fields = [...body.matchAll(/(\w+): (\w+),/g)]
   let at = 0
   const index = {}
+  const subStructFloats = (structName) => {
+    const sub = SHADE_EXTRA_WGSL.match(new RegExp(`struct ${structName} \\{([\\s\\S]*?)\\n\\}`))
+    if (!sub) return null
+    const fs = [...sub[1].replace(/\/\/[^\n]*/g, '').matchAll(/(\w+): (\w+),/g)]
+    for (const [, fn, ft] of fs) assert.match(ft, /^vec4[fu]$/, `${structName}.${fn} is a vec4`)
+    return fs.length * 4
+  }
   for (const [, name, type] of fields) {
     index[name] = at
     if (type === 'mat4x4f') at += 16
-    else { assert.match(type, /^vec4[fu]$/, `${name} is a vec4`); at += 4 }
+    else {
+      const subFloats = subStructFloats(type)
+      if (subFloats !== null) at += subFloats
+      else { assert.match(type, /^vec4[fu]$/, `${name} is a vec4`); at += 4 }
+    }
   }
   assert.equal(index.patWet, 48, 'the phases start at float 48 (march.ts)')
   assert.ok(Object.keys(lattices).length >= 4, 'found the lattices')
@@ -96,8 +107,8 @@ test('every water lattice reads a phase march.ts writes at its own frequency (se
   }
 })
 
-test('Style C water reflections reach the Bay Bridge towers, with one owner for both mirrors', () => {
-  const R = STYLE_C_WATER_REFL
+test('Bay water reflections reach the Bay Bridge towers, with one owner for both mirrors', () => {
+  const R = BAY_WATER_REFL
   // A tower 1.5-2.5 km off is seen in water near the eye: the reflected ray must reach 2.5 km before it fades out.
   assert.ok(R.hitFrom >= 3500 && R.hitEnd >= 25000, `traced reflections last to 2.5 km (${R.hitFrom}..${R.hitEnd})`)
   assert.ok(R.askEnd >= R.distEnd && R.distEnd > R.distFrom, 'water asks for a trace wherever a traced reflection still shows')
@@ -106,15 +117,15 @@ test('Style C water reflections reach the Bay Bridge towers, with one owner for 
   assert.ok(R.occludedFrom <= 300 && R.occludedTo <= 1200, 'soft within 30 m, strong past 120 m')
   assert.ok(R.occludedFadeTo <= R.askEnd, 'the occluded pull ends where traces end')
   for (const [file, src, sites] of [['march-shade.ts', shadeSrc, ['askEnd', 'distEnd', 'hitEnd', 'distFrom', 'hitFrom', 'stepCap', 'occludedFar']], ['march-trace.ts', traceSrc, ['askEnd', 'distEnd', 'hitEnd', 'distFrom', 'hitFrom', 'stepCap']]]) {
-    for (const k of sites) assert.match(src, new RegExp(`STYLE_C_WATER_REFL\\.${k}\\b`), `${file} reads STYLE_C_WATER_REFL.${k}`)
-    assert.doesNotMatch(src, /\b(?:14500|13500)\.0\b/, `${file}: no Style C water range written by hand`)
+    for (const k of sites) assert.match(src, new RegExp(`BAY_WATER_REFL\\.${k}\\b`), `${file} reads BAY_WATER_REFL.${k}`)
+    assert.doesNotMatch(src, /\b(?:14500|13500)\.0\b/, `${file}: no water range written by hand`)
   }
 })
 
 test('the hillside fold band runs at every hour and stops short of the street and park trees', () => {
-  const { STYLE_C_HILL } = { STYLE_C_HILL: Function(`return ${shadeSrc.match(/export const STYLE_C_HILL = (\{[^}]*\})/)[1]}`)() }
-  assert.ok(STYLE_C_HILL.midFrom >= 6000, `nothing within 600 m (${STYLE_C_HILL.midFrom / 10} m)`)
-  assert.ok(STYLE_C_HILL.midTo <= 22000, `the Marin ridge (2.0-2.8 km) is all folds (${STYLE_C_HILL.midTo / 10} m)`)
+  const { HILL_FOLDS } = { HILL_FOLDS: Function(`return ${shadeSrc.match(/export const HILL_FOLDS = (\{[^}]*\})/)[1]}`)() }
+  assert.ok(HILL_FOLDS.midFrom >= 6000, `nothing within 600 m (${HILL_FOLDS.midFrom / 10} m)`)
+  assert.ok(HILL_FOLDS.midTo <= 22000, `the Marin ridge (2.0-2.8 km) is all folds (${HILL_FOLDS.midTo / 10} m)`)
   const m = shadeSrc.match(/let midHillW = ([^;]+);/)
   assert.ok(m, 'midHillW is defined')
   assert.doesNotMatch(m[1], /g\.day/, 'every hour (fog-dawn is before the day gate)')

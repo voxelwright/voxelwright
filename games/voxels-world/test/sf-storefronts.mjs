@@ -81,10 +81,9 @@ function crossThreshold(core, fit, store) {
   assert.ok(move(-0.33, 360) < 0, 'failed to walk out: ' + store.id)
   walked++
 }
-function loadNeighborhood(key, style = false) {
+function loadNeighborhood(key) {
   const core = new WebAssembly.Instance(module, {}).exports
   core.bay_begin()
-  core.bay_style(style ? 1 : 0)
   const loadBytes = (method, bytes) => {
     const ptr = core.bay_room(bytes.length)
     new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
@@ -151,7 +150,7 @@ function checkFrontage(core, bp, fit, name) {
 const grocer = stores.find(s => Math.hypot(s.x - 52548.1, s.z - 66294.1) < 0.15 && s.category === 'supermarket')
 assert.ok(grocer, 'Neighborhood Grocer is present')
 const key = tileOf(grocer.x) + '_' + tileOf(grocer.z)
-const { core: grocerCore, neighbors: grocerNeighbors } = loadNeighborhood(key, styleC)
+const { core: grocerCore, neighbors: grocerNeighbors } = loadNeighborhood(key)
 const fit = fitWalkInFootprint(grocer, grocerCore, grocerNeighbors)
 assert.ok(fit && fit.nx !== 0 && fit.nz !== 0, 'Neighborhood Grocer uses the angled writer')
 const bp = synthesizeInteriorBlueprint(grocer)
@@ -164,8 +163,8 @@ checkFrontage(square, bp, {
 }, 'axis-aligned recessed storefront')
 console.log('2 storefront frontages: single glazing, open glazed door leaf, flush sill and clear approach')
 
-for (const style of [false, true]) {
-  const { core } = loadNeighborhood('210_265', style)
+{
+  const { core } = loadNeighborhood('210_265')
   for (const x of [525_600, 525_605, 525_610]) {
     for (const y of [240, 250, 270, 290]) {
       const cell = core.world_kind(x, y, 662_955)
@@ -177,7 +176,7 @@ for (const style of [false, true]) {
   assert.ok((podium >> 8) >= 106 && (podium >> 8) <= 115, 'the lower wing retains its siding')
   assert.equal(core.world_solid(525_605, 250, 662_940), 0, 'the low roof stays below the upper setback')
 }
-console.log('2 Vallejo palette modes: neutral upper setback and intact low podium')
+console.log('Vallejo palette: neutral upper setback and intact low podium')
 
 // The renderer uploads positions in a local frame. Compare them with
 // surveyed landmarks in double precision and inspect the actual vertex axes.
@@ -259,7 +258,7 @@ if (styleC) {
 if (styleC) {
   // The actual angled deli was a row of disconnected windows and a strip of
   // floating trim. It must have a single pitched cover over the whole shop.
-  const { core, neighbors } = loadNeighborhood('208_265', true)
+  const { core, neighbors } = loadNeighborhood('208_265')
   const deli = stores.find(s => s.name === 'Molinari Delicatessen')
   assert.ok(deli)
   const x = Math.round(deli.x * 10), z = Math.round(deli.z * 10)
@@ -336,7 +335,7 @@ if (styleC) {
   assert.ok(open.some(q => q[3] === -2), 'the fascia survives when the real shop opens')
   assert.ok(open.every(q => q[1] - Math.abs(q[9]) >= room.floorYCells + 24), 'the open door and display glass remain visible')
   assert.deepEqual(open, before, 'building the room changed its overhead trim')
-  const replacement = loadNeighborhood('208_265', true).core
+  const replacement = loadNeighborhood('208_265').core
   const restored = moverEdit(edit, 0)
   writeCoreEdits(replacement, restored.edit, restored.after, undefined, restored.walkInShell)
   assert.deepEqual(nearby([room], replacement), open, 'replaying the room in a new core lost its trim')
@@ -344,7 +343,7 @@ if (styleC) {
   // glass used to drop a whole upper storey, blocking the real doorway
   // (#1443). At the top, the blast's broad-phase box reaches the trim.
   for (const height of [1.45, 1.65, 2.15, 2.25]) {
-    const trial = loadNeighborhood('208_265', true).core
+    const trial = loadNeighborhood('208_265').core
     writeCoreEdits(trial, restored.edit, restored.after, undefined, restored.walkInShell)
     const at = walkInLocalToWorld(room, room.doorLocalX + 1.85, height, 0.05).map(Math.floor)
     assert.equal(trial.world_kind(...at) & 15, 11, 'no glass at ' + height + ' m')
@@ -386,7 +385,7 @@ if (styleC) {
 
   // At the orange hillside corner, test the ends of the rendered rails, not
   // just the source vertices. A pair of square cuts leaves a diagonal gap.
-  const { core: homes } = loadNeighborhood('204_263', true)
+  const { core: homes } = loadNeighborhood('204_263')
   const street = shopJoinery(homes, 510918, 659950, [], [])
   const returns = new Map()
   for (let i = 0; i < street.length; i += 20) {
@@ -483,7 +482,7 @@ if (styleC) {
   assert.equal(homes.world_kind(510693, 867, 659860) & 15, 9, 'missing garage lintel')
   console.log('Hillside corner: portico, plinth, garage and four mitres aligned')
 
-  const { core: grant } = loadNeighborhood('209_266', true)
+  const { core: grant } = loadNeighborhood('209_266')
   const grantPanels = () => shopJoinery(grant, 522505, 667326, [], [])
   const intact = grantPanels()
   const art = closePanels(intact, 20, 522824, 667745, 5)
@@ -539,7 +538,6 @@ if (styleC) {
   const trimAt = (x, z, reach, inside, hero, form) => {
     const core = new WebAssembly.Instance(module, {}).exports
     core.bay_begin()
-    core.bay_style(1)
     const load = (method, bytes) => {
       const ptr = core.bay_room(bytes.length)
       new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)

@@ -2,7 +2,6 @@
 // (character-format.ts SURFACES) is shaded from the table below: one row a surface, nothing about a particular person,
 // skin tone or garment. Painted packs, which name nothing, never reach this code.
 import { SURFACES } from './character-format.ts'
-import { STYLE_C } from './style.ts'
 
 export type SurfaceKind = 'skin' | 'eye' | 'hair' | 'cloth' | 'hard'
 export const SURFACE_KINDS: readonly SurfaceKind[] = ['skin', 'eye', 'hair', 'cloth', 'hard']
@@ -207,7 +206,8 @@ fn creased(albedo: vec3f, open: f32) -> vec3f {
  */
 fn madeDaylight(s: Made, rd: vec3f, seen: f32, sky: f32, open: f32, near: f32) -> vec3f {
   let v = -rd;
-  let nv = max(dot(s.n, v), 0.001);${STYLE_C ? '\n  nightAlbedo = dot(max(s.albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));' : ''}
+  let nv = max(dot(s.n, v), 0.001);
+  nightAlbedo = dot(max(s.albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
   let nl = max(dot(s.n, g.sun), 0.0);
   let sun = g.lightSun.rgb * (3.6 * mix(1.0, s.a.y, g.day));
   // Hair and eyes have no folds of cloth or flesh to shade them.

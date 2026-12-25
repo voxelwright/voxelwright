@@ -6,7 +6,7 @@ import { DEFAULT_SKY_EXPOSURE, type Marcher, type View } from './march.ts'
 import type { VolumetricClouds, VolumetricCloudsParams } from './volumetric-clouds.ts'
 import { DEFAULT_ATMOSPHERE, type SkyLut } from './sky-lut.ts'
 import {
-  BAY_DAWN_SKY, DEFAULT_ATMO_HAZE_FLOOR, STYLE_C_SKY_CONTROLS, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount,
+  BAY_DAWN_SKY, DEFAULT_ATMO_HAZE_FLOOR, SKY_CONTROLS, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount,
   horizonWhitenAmount, makeSkyControlsScratch, resolveSkyExposures, skyDayFade, type ResolvedSkyExposures, type SkyControls,
 } from './style.ts'
 
@@ -183,7 +183,7 @@ export function skyFrame(shown: SkyLight): SkyFrame {
       if (airCloud > 0 && skyControls.clearCloudCover > cov) cov = skyControls.clearCloudCover
       // Its puffs are cut harder too (#1440): at the base erosion their sides faded over a street's width of sky.
       // By the share of the clear day sky that is left, so golden hour, the Bay's dawn, cloud, fog and rain keep their own.
-      const crisp = airCloud > 0 && skyControls !== BAY_DAWN_SKY ? Math.min(1, skyControls.clearCloudCover / STYLE_C_SKY_CONTROLS.clearCloudCover) * Math.max(0, 1 - Math.max(march.cloud, march.rain, fogSky) * 4) : 0
+      const crisp = airCloud > 0 && skyControls !== BAY_DAWN_SKY ? Math.min(1, skyControls.clearCloudCover / SKY_CONTROLS.clearCloudCover) * Math.max(0, 1 - Math.max(march.cloud, march.rain, fogSky) * 4) : 0
       dens += 2.6 * crisp
       erosion += 0.2 * crisp
       if (march.cloud > 0) {

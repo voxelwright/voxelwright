@@ -16,7 +16,7 @@ import {
 import { SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SKY_IRRADIANCE_WGSL, SURFACE_AIR_WGSL, SURFACE_SKY_SH_WGSL } from './march-shade-wgsl.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 import { shopSceneLightWgsl } from './storefront-signs.ts'
-import { nightGlowAtWgsl, STYLE_C } from './style.ts'
+import { nightGlowAtWgsl } from './style.ts'
 
 const UNIFORM_FLOATS = 40
 const LOOKS_FLOATS = (256 + 2 * 16) * 4
@@ -384,7 +384,7 @@ fn fitWetCover(rain: f32, ny: f32, isCloth: bool) -> f32 {
     out.finish = fin;
     out.matTag = tag;
     var lamp = vec3f(0.0);
-    if (${STYLE_C ? 'nightT2() > 0.0 || g.weather.z > 0.01' : 'g.weather.z > 0.01'}) { lamp = localIrradiance(g.eye + out.receiver, n, 0.95); }
+    if (nightT2() > 0.0 || g.weather.z > 0.01) { lamp = localIrradiance(g.eye + out.receiver, n, 0.95); }
     // fittings-mesh.ts's own shade: darker beneath, and in the crease where the fitting meets the masonry.
     out.lampAo = vec4f(lamp, 0.68 + 0.2 * ln.y + 0.1 * clamp(p.z * 0.5, 0.0, 1.0));
     out.gone = in.size.w;
@@ -412,7 +412,7 @@ fn fitColour(in: FitOut) -> vec4f {
 
   let scene = sampleShopLight(vec2i(in.pos.xy), max(in.curClip.w, NEAR), dist, u.fineScale);
   let under = smoothstep(-0.1, -0.5, n.y);
-  let bounce = ${STYLE_C ? 'dayBounce(scene.giIrr)' : 'scene.giIrr'};
+  let bounce = dayBounce(scene.giIrr);
   let isCloth = (in.matTag & 1u) != 0u;
   let isEnamel = (in.matTag & 2u) != 0u;
   let isLitSign = (in.matTag & 4u) != 0u;
@@ -422,12 +422,12 @@ fn fitColour(in: FitOut) -> vec4f {
   let wet = fitWetCover(rain, n.y, isCloth);
   let rough = mix(in.finish.x, in.finish.y, wet);
   let wetAlbedo = in.albedo * mix(1.0, in.finish.z, wet);
-  let night = ${STYLE_C ? 'max(nightT2(), clamp(g.weather.z, 0.0, 1.0))' : 'clamp(g.weather.z, 0.0, 1.0)'};
+  let night = max(nightT2(), clamp(g.weather.z, 0.0, 1.0));
   let lampWeight = min(1.0, night * 4.0);
   let shade = clamp(in.lampAo.w, 0.4, 1.0);
   skyShIrr = surfaceSkySH(n);
-  ${STYLE_C ? `nightAlbedo = dot(wetAlbedo, vec3f(0.2126, 0.7152, 0.0722));
-  nightGlowW = ${nightGlowAtWgsl('receiver', 10)};` : ''}
+  nightAlbedo = dot(wetAlbedo, vec3f(0.2126, 0.7152, 0.0722));
+  nightGlowW = ${nightGlowAtWgsl('receiver', 10)};
   giOverride = vec4f(scene.giIrr, scene.giMix * (1.0 - under));
   var col = vec3f(0.0);
   if (isCloth) {
@@ -435,11 +435,11 @@ fn fitColour(in: FitOut) -> vec4f {
     let ndv = abs(dot(n, rd));
     let fill = ambientLight(n, ndv, g.sun, direct).irrad;
     giOverride = vec4f(0.0);
-    ${STYLE_C ? 'nightGlowW = vec2f(0.0);' : ''}
+    nightGlowW = vec2f(0.0);
     skyShIrr = surfaceSkySH(-n);
     let behind = ambientLight(-n, ndv, g.sun, direct).irrad;
     let sky = shopIndirectFill(fill, behind, in.lampAo.xyz, night, n.y, true, scene.ao * shade, scene.giMix, bounce);
-    col = ${STYLE_C ? 'dayPaint(wetAlbedo)' : 'wetAlbedo'} * (sky + g.lightSun.rgb * direct * 0.59);
+    col = dayPaint(wetAlbedo) * (sky + g.lightSun.rgb * direct * 0.59);
     // Soft damp sheen on wet awning tops and valances; undersides have wet == 0 and stay dry.
     let f0 = mix(0.04, 0.02, wet);
     let om = 1.0 - clamp(ndv, 0.0, 1.0);

@@ -13,10 +13,10 @@ use super::vegetation;
 use super::{
     BUILT, CANOPY, GRASS_HERE, NONE, PATCH, PAVEMENT, Pack, ROAD, STATE, TRUNK_PALM, TRUNK_PALM_FAN,
     TRUNK_PLANTED, TreeWhat, What, column_for_min_y, cos_sin_turns, foliage_tint, heroes_at,
-    is_style_c, kind_at, lidar_pole, measured_foliage, palm_reach, pick, state_with_ref,
+    kind_at, lidar_pole, measured_foliage, palm_reach, pick, state_with_ref,
 };
 use crate::hash::{FastSet, hash, hash3};
-use crate::kinds::{LEAVES, OWN, WOOD, colour, kind, material};
+use crate::kinds::{LEAVES, WOOD, colour, kind, material};
 use crate::landmarks;
 use crate::tree::Kind;
 use std::cell::{Cell, RefCell};
@@ -395,13 +395,7 @@ fn sample_pad_survey(
 
 /// The palette colour a lobe's leaves are drawn in, from its column's surveyed tint.
 fn leaf_colour(raw_tint: u8) -> u8 {
-    if is_style_c() {
-        foliage_tint(if measured_foliage(raw_tint) { raw_tint } else { colour(6, 5) }, false)
-    } else if measured_foliage(raw_tint) {
-        raw_tint
-    } else {
-        OWN
-    }
+    foliage_tint(if measured_foliage(raw_tint) { raw_tint } else { colour(6, 5) }, false)
 }
 
 /// Emits all wire records (stem + lobes or stem + palm crown) for one validated trunk in `p`.

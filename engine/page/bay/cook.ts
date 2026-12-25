@@ -1,4 +1,3 @@
-import { STYLE_C } from '../style.ts'
 import type { CoreCache } from './compile.ts'
 import type { StreamContext, TileBuffer } from './context.ts'
 import { stripWireFixtures } from './fixtures.ts'
@@ -108,7 +107,7 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, {
           cookBridgesSent = true
         }
         tally.cooks++
-        w.postMessage({ id, buf: raw, stripWires, style: STYLE_C }, [raw])
+        w.postMessage({ id, buf: raw, stripWires }, [raw])
       } catch (err) {
         cooking.delete(id)
         cookFailures++

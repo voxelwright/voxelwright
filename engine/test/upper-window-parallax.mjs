@@ -109,7 +109,6 @@ try {
     const wasmResp = await fetch('/page/core.wasm')
     const { instance: wasmInst } = await WebAssembly.instantiate(await wasmResp.arrayBuffer(), {})
     const wasmCore = wasmInst.exports
-    wasmCore.bay_style(1)
     // Build a real BAY1 tile pack with a 5-storey commercial downtown tower:
     // footprint X=[60..172] (long=112 >= 4*module=112), Z=[60..140], base=10, top=186, storey=32, module=28, ground_floor=1, seed=42.
     const buildBay1TowerPack = () => {

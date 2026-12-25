@@ -1569,31 +1569,14 @@ mod tests {
         check_invalidation("bay_bridges", &|| { let _ = bay_bridges(); });
         check_invalidation("bay_hero", &|| { let _ = bay_hero(0, 0, 0, 0, 0); });
         check_invalidation("bay_landmarks", &|| { bay_landmarks(0); });
-        check_invalidation("bay_style", &|| { bay_style(1); });
         #[cfg(feature = "offline-tools")]
         check_invalidation("bay_roofs", &|| { bay_roofs(0); });
 
         bay_landmarks(1);
-        bay_style(1);
         #[cfg(feature = "offline-tools")]
         bay_roofs(1);
         bay::clear();
         world_forget();
-    }
-
-    #[test]
-    fn bay_style_defaults_on_and_toggling_bumps_gen() {
-        assert!(bay::is_style_c(), "a fresh core must use Style C");
-        bay_style(0);
-        assert!(!bay::is_style_c(), "bay_style(0) must disable Style C flag");
-        let gen0 = bay::pack_gen();
-        bay_style(1);
-        assert!(bay::is_style_c(), "bay_style(1) must enable Style C flag");
-        assert_ne!(bay::pack_gen(), gen0, "bay_style must bump pack_gen");
-        let gen1 = bay::pack_gen();
-        bay_style(-3);
-        assert!(bay::is_style_c(), "any non-zero bay_style input must enable Style C");
-        assert_ne!(bay::pack_gen(), gen1, "bay_style must bump pack_gen on every call");
     }
 
     #[test]

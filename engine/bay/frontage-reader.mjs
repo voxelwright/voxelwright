@@ -13,7 +13,6 @@ function put(bytes) {
 }
 function load(bytes) {
   core.bay_begin()
-  core.bay_style(1)
   put(bytes)
   if (core.bay_load() <= 0) throw new Error('Rejected SFF1 tile')
 }

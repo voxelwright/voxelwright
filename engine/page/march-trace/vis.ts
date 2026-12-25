@@ -3,7 +3,6 @@ import type { World } from '../world.ts'
 import { type TraceCodeDeps, TRACE_PARAMS_WGSL, treeCommonWgsl, VIS_PACK_WGSL } from './common.ts'
 import { windFieldBindings, WIND_SAMPLE_WGSL, FOLIAGE_META_PACK_WGSL } from '../wind-field-wgsl.ts'
 import { marchTraceCoreWgsl, SASH_GAP_WGSL, VEIL_KIND, VEIL_KIND_MASK } from './core.ts'
-import { STYLE_C } from '../style.ts'
 import { ROAD_SURFACE, roadCutWgsl } from '../road-surface.ts'
 import { HOUSE_SURFACE } from '../house-surface.ts'
 import { WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
@@ -360,7 +359,7 @@ ${FOLIAGE_META_PACK_WGSL}
 ${deps.GLASS}
 ${marchTraceCoreWgsl(world, deps, true, false, true, true)}
 
-${STYLE_C ? SASH_GAP_WGSL : ''}fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole: bool) -> f32 {
+${SASH_GAP_WGSL}fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole: bool) -> f32 {
   let lv = g.level[hit.level];
   let fine = (hit.kind & 64u) != 0u && !whole;
   if (fine && hit.out > hit.t) { return hit.out + 0.0003 / lv.scale; }
@@ -605,7 +604,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       hit2 = hit;
       if (hit2.t < 0.0) { break; }
       let sc2 = g.level[hit2.level].scale;
-      ${STYLE_C ? `var gap = 0.01;
+      var gap = 0.01;
       if (hit2.level == pane1Level && hit2.kind == pane1Kind) {
         // Sample just inside the exit, undoing paneEnd's epsilon. The
         // first hit may be several cells back along a thick pane.
@@ -619,7 +618,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         // (Between two steps of a sheet cut in quarter cells there is air too, less than half a cell of it.)
         if ((pane1Kind & 64u) != 0u) { gap = max(gap, 0.5); }
       }
-      ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && seg < PANES_MOST - 1u) {
+      if (windowGlass(hit2.kind) && hit2.t <= lastLeave + gap / sc2 && seg < PANES_MOST - 1u) {
         let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
         var lv2 = leaving(g.eye, rd, hit2, whole2);
         if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }${world.options.surveyedWalls && world.options.bricks ? ' else { lv2 = paneOut(rd, lv2, hit2.level); }' : ''}

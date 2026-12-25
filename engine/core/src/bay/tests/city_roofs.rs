@@ -1,12 +1,9 @@
 use super::*;
 
-/// #1101: under Style C a grey roof takes one of the building's roof tones (several greys and several warm ones,
-/// none pale); hues, own and dark greys are left; and with the style off every tint is drawn as it is.
+/// #1101: a grey roof takes one of the building's roof tones (several greys and several warm ones,
+/// none pale); dark greys and own are left.
 #[test]
-fn style_c_roofs_vary_by_building_and_style_off_is_unchanged() {
-    style(false);
-    for t in 0..=255u8 { assert_eq!(roof_tint(t, || panic!("style off asked for a key")), t, "style off changed roof tint {t}"); }
-    style(true);
+fn roofs_vary_by_building() {
     let mut seen = std::collections::BTreeSet::new();
     for key in 0..2000u32 {
         let r = roof_tint(3, || key);
@@ -16,47 +13,35 @@ fn style_c_roofs_vary_by_building_and_style_off_is_unchanged() {
     let greys = seen.iter().filter(|&&c| c < 16).count();
     let warm = seen.iter().filter(|&&c| c >= 16 && (c - 16) / 10 <= 3).count();
     assert!(greys >= 3 && warm >= 4 && greys + warm == seen.len(), "roof tones {seen:?}");
-    for (deck, cap) in STYLE_C_ROOFS {
+    for (deck, cap) in ROOF_PALETTE {
         assert!(deck >= grey(7) && (deck < 16 || !matches!((deck - 16) % 10, 0 | 1 | 2 | 7)), "roof deck {deck} is pale");
         assert!(cap >= grey(7) && (cap < 16 || !matches!((cap - 16) % 10, 0 | 1)), "roof lip {cap} is paper pale");
         assert_ne!(deck, cap, "the lip vanishes into the deck");
     }
     // The pale and dusty cyan and blue tints the aerial gave single columns (picked on the patched roof corners).
     for t in [143u8, 163, 183, 164, 174] { assert!(seen.contains(&roof_tint(t, || 1)), "cool roof tint {t} stayed"); }
-    for t in (0..=0u8).chain(12..=15) { assert_eq!(roof_tint(t, || 1), t, "style on changed dark/own roof tint {t}"); }
+    for t in (0..=0u8).chain(12..=15) { assert_eq!(roof_tint(t, || 1), t, "changed dark/own roof tint {t}"); }
     // #1159: pale/iridescent aerial tints on pier sheds (cyan, teal, lilac) also take the building's roof tone.
     for t in [colour(13, 8), colour(14, 1), colour(16, 0), colour(20, 0)] {
         assert_eq!(roof_tint(t, || 42), roof_tint(3, || 42), "aerial roof tint {t} did not unify to building roof tone");
     }
-    style(false);
 }
 
-/// #1101: the outer 40 cm of a re-toned deck is the lip; inside it the deck, and style off or a dark tint has none.
+/// #1101: the outer 40 cm of a re-toned deck is the lip; inside it the deck, and a dark tint has none.
 #[test]
-fn style_c_roof_lip_runs_round_the_deck() {
+fn roof_lip_runs_round_the_deck() {
     let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, guessed_wall: false, eave_med: 100, low: [0, 0], high: [200, 200], traits: BuildingTraits::default() };
-    style(false);
-    assert_eq!(style_c_deck(183, &b, 0.5, 1), 183);
-    style(true);
     let (deck, lip) = style_c_roof(style_c_key(&b));
     for size in [1, 2, 4] { assert_eq!(style_c_deck(183, &b, 0.5, size), lip); }
     assert_eq!(style_c_deck(183, &b, 20.0, 1), deck);
     assert_eq!(style_c_deck(183, &b, 0.5, 8), deck, "a coarse box has no lip");
     assert_eq!(style_c_deck(14, &b, 0.5, 1), 14, "a dark roof is left");
-    style(false);
 }
 
-/// #1159: Style C foliage remaps pale mint (`t2`) and muddy dusty (`t8`/`t9`) aerial leaves into rich saturated greens
-/// (`hue 6..=8`, `tone 5 | 6`) and lifts `GRASS` lawns off muted `OWN`; style off leaves every tint untouched.
+/// #1159: foliage remaps pale mint (`t2`) and muddy dusty (`t8`/`t9`) aerial leaves into rich saturated greens
+/// (`hue 6..=8`, `tone 5 | 6`) and lifts `GRASS` lawns off muted `OWN`.
 #[test]
-fn style_c_foliage_saturates_and_style_off_is_unchanged() {
-    style(false);
-    for t in 0..=255u8 {
-        assert_eq!(foliage_tint(t, false), t, "style off changed upper foliage tint {t}");
-        assert_eq!(foliage_tint(t, true), t, "style off changed lower foliage tint {t}");
-        assert_eq!(grass_tint(t), t, "style off changed grass tint {t}");
-    }
-    style(true);
+fn foliage_saturates_clean_greens() {
     assert_eq!(grass_tint(OWN), colour(6, 5));
     for &(raw, lower, want_hue, want_tone) in &[
         (colour(9, 2), false, 7, 5),  // pastel mint -> rich kelly leaf
@@ -69,18 +54,13 @@ fn style_c_foliage_saturates_and_style_off_is_unchanged() {
         let got = foliage_tint(raw, lower);
         assert_eq!(got, colour(want_hue, want_tone), "foliage_tint({raw}, {lower})");
     }
-    style(false);
 }
 
-/// #1101: only the top course of a paper-white roofline changes; coloured trim, the courses under it and the style
-/// off are left.
+/// #1101: only the top course of a paper-white roofline changes; coloured trim and the courses under it are left.
 #[test]
-fn style_c_cap_takes_the_paper_white_top_course_only() {
+fn cap_takes_the_paper_white_top_course_only() {
     let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, guessed_wall: false, eave_med: 100, low: [0, 0], high: [200, 200], traits: BuildingTraits::default() };
     let white = kind(PLASTER, WHITE);
-    style(false);
-    assert_eq!(style_c_cap(white, &b, 0, 1), white);
-    style(true);
     for dy in [0, 1] {
         let k = style_c_cap(white, &b, dy, 1);
         assert!(k != white && material(k) == PLASTER, "cap at dy={dy} stayed paper white");
@@ -89,7 +69,6 @@ fn style_c_cap_takes_the_paper_white_top_course_only() {
     assert_ne!(style_c_cap(white, &b, -1, 2), white, "a 20 cm cell at dy=-1 is the top course");
     let red = kind(PLASTER, colour(0, 4));
     assert_eq!(style_c_cap(red, &b, 0, 1), red, "coloured trim is left");
-    style(false);
 }
 
 /// #1108: noisy flat roofs (both axis-aligned and 45°-rotated) snap to one single interior height
@@ -154,7 +133,6 @@ fn fitted_flat_roof_snaps_to_single_height_with_crisp_parapet_and_uniform_tint()
 
     clear();
     roofs(true);
-    style(false);
     let at = room(bytes.len());
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
     assert_eq!(load(), 1);
@@ -210,13 +188,10 @@ fn fitted_flat_roof_snaps_to_single_height_with_crisp_parapet_and_uniform_tint()
     let rot_rim = footing(255, 136).0 - 1;
     assert_eq!(rot_rim, rot_h + 4, "45-degree parapet must follow diagonal outline cleanly");
 
-    // 4. Style C `roof_tint` still applies on top of fitted roofs.
-    let off_kind = kind_single(80, deck_h, 80);
-    style(true);
+    // 4. `roof_tint` applies on top of fitted roofs.
     let on_kind = kind_single(80, deck_h, 80);
     assert_eq!(material(on_kind), ROOFING);
-    assert_eq!(on_kind, kind(ROOFING, roof_tint((off_kind >> 8) as u8, || STATE.with(|st| state_with_ref(&st.packs, |p| style_c_key(&p[0].buildings[0]))))));
-    style(false);
+    assert_eq!(on_kind, kind(ROOFING, roof_tint(grey(6), || STATE.with(|st| state_with_ref(&st.packs, |p| style_c_key(&p[0].buildings[0]))))));
     clear();
 }
 
@@ -366,7 +341,6 @@ fn one_roof_pack(ground: i16, tstep: i32, roof: impl Fn(i32, i32) -> i16) -> Vec
 fn load_pack(bytes: &[u8]) {
     clear();
     roofs(true);
-    style(false);
     let at = room(bytes.len());
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
     assert_eq!(load(), 1);

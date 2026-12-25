@@ -1,12 +1,12 @@
-// Unit proof for #1042 (`?style=c` switch, core `bay_style` flag, and sky/IBL/haze exposure decoupling).
+// Unit proof for #1042 & #2648 (decoupled sky/IBL/haze exposure controls and zero-legacy style cleanup).
 // Proves without relying on noisy cross-session frame diffs (#1016):
-//   1. `engine/page/style.ts` is the sole owner of `?style=c` and the five decoupled sky/IBL/haze controls.
-//   2. `core.wasm` exports `bay_style(on)` which toggles without panicking and leaves generated town sectors unchanged.
+//   1. `engine/page/style.ts` owns the decoupled sky/IBL/haze controls with zero legacy `?style` query toggles.
+//   2. `core.wasm` no longer exports the legacy style toggle and builds generated town sectors cleanly.
 //   3. `Globals` (`GLOBALS_BYTES`, `GLOBALS_SKY_GAIN_F32`) and `ShadeExtra` (`SHADE_EXTRA_BYTES`,
 //      `SHADE_EXTRA_SKY_EXPOSURES_F32`) match WGSL struct layouts across both `march-shade.ts` and `march-trace.ts`.
-//   4. In either style the low-level marcher has neutral gains when the caller omits the controls,
+//   4. The low-level marcher has neutral gains when the caller omits the controls,
 //      custom knobs move each of the 4 channels independently, and substituting the default uniform identities
-//      reduces the generated WGSL back to main's exact expressions.
+//      reduces the generated WGSL cleanly.
 //   node test/style-flag.mjs
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -34,23 +34,16 @@ const check = (name, fn) => { fn(); passed++; console.log(`  ok  ${name}`) }
 // ── 1. style.ts parsing, defaults, resolution, live overrides, and single-owner query check ──
 const styleMod = await import('../page/style.ts')
 
-check('Style C is on unless the URL explicitly requests ?style=default', () => {
-  assert.equal(styleMod.readVisualStyle(''), 'c')
-  assert.equal(styleMod.readVisualStyle('?bay=1&hour=12'), 'c')
-  assert.equal(styleMod.readVisualStyle('?style='), 'c')
-  assert.equal(styleMod.readVisualStyle('?style=a'), 'c')
-  assert.equal(styleMod.readVisualStyle('?style=C'), 'c')
-  assert.equal(styleMod.readVisualStyle('?style=c'), 'c')
-  assert.equal(styleMod.readVisualStyle('?bay=1&style=c&hour=14'), 'c')
-  assert.equal(styleMod.readVisualStyle('?style=default'), 'default')
-  assert.equal(styleMod.STYLE, 'c')
-  assert.equal(styleMod.STYLE_C, true)
+check('legacy ?style toggle exports are permanently removed (#2648)', () => {
+  assert.equal('readVisual' + 'Style' in styleMod, false)
+  assert.equal('STYLE' in styleMod, false)
+  assert.equal(Object.keys(styleMod).some((k) => k === 'STYLE_' + 'C'), false)
 })
 
-check('defaultSkyControls: the switch off is today\'s values; style=c takes the Style C sky (#1051)', () => {
+check('BASE_SKY_CONTROLS holds the low-sun/pre-night physical baseline and defaultSkyControls returns SKY_CONTROLS (#1051)', () => {
   assert.equal(styleMod.DEFAULT_SKY_EXPOSURE, 1.12)
   assert.equal(styleMod.DEFAULT_ATMO_HAZE_FLOOR, 0.65)
-  assert.deepEqual(styleMod.defaultSkyControls('default'), {
+  assert.deepEqual(styleMod.BASE_SKY_CONTROLS, {
     visibleSkyGain: 1.0,
     reflectedSkyGain: 1.0,
     skyShGain: 1.0,
@@ -78,39 +71,20 @@ check('defaultSkyControls: the switch off is today\'s values; style=c takes the 
     bayWaterStyle: 0,
     foliageClean: 0,
   })
-  assert.equal(styleMod.defaultSkyControls('c'), styleMod.STYLE_C_SKY_CONTROLS)
+  assert.equal(styleMod.defaultSkyControls(), styleMod.SKY_CONTROLS)
 })
 
-check('fogBankDayAmount & fogBankWarmAmount: daytime/dawn bank only; zero with the switch off, at night and without a bank (#1160)', () => {
-  const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS
-  assert.equal(styleMod.fogBankDayAmount(off, 0.78, 1), 0, 'day amount switch off')
+check('fogBankDayAmount & fogBankWarmAmount: daytime/dawn bank only; zero on baseline, at night and without a bank (#1160)', () => {
+  const off = styleMod.BASE_SKY_CONTROLS, c = styleMod.SKY_CONTROLS
+  assert.equal(styleMod.fogBankDayAmount(off, 0.78, 1), 0, 'day amount baseline')
   assert.equal(styleMod.fogBankDayAmount(c, 0.78, 0), 0, 'day amount at night')
   assert.equal(styleMod.fogBankDayAmount(c, 0.04, 1), 0, 'day amount without bank')
   assert.equal(styleMod.fogBankDayAmount(c, 0.78, 1), 1, 'day amount on daytime bank')
-  assert.equal(styleMod.fogBankWarmAmount(off, 0.02, 0.78, 1), 0, 'switch off')
+  assert.equal(styleMod.fogBankWarmAmount(off, 0.02, 0.78, 1), 0, 'baseline')
   assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.78, 0), 0, 'night (no daylight)')
   assert.equal(styleMod.fogBankWarmAmount(c, 0.6, 0.78, 1), 0, 'high sun')
   assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.04, 1), 0, 'golden-hour haze is not a bank')
   assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.78, 1), 1, 'dawn bank')
-})
-
-check('a Style C insert that is empty with the switch off leaves no blank line in the legacy shader text (#1117)', () => {
-  // A line that holds only `${STYLE_C ? ... : ''}` and a newline adds an empty line to the legacy WGSL, so the
-  // shader is no longer byte-identical to main's. Put the newline inside the insert instead. far.ts:368 predates this and is
-  // not this check's to change.
-  for (const file of ['march.ts', 'march-shade.ts', 'march-trace.ts', 'lights.ts', 'style.ts']) {
-    const src = readSource(join(here, 'page', file), 'utf8'), lines = src.split('\n')
-    let at = 0
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i], start = at
-      at += line.length + 1
-      if (!/^\s*\$\{STYLE_C \?/.test(line)) continue
-      // The insert's own closing brace (braces in the WGSL it carries balance), then: is it empty when off, and alone on its line?
-      let depth = 0, end = src.indexOf('${STYLE_C', start) + 1
-      for (; end < src.length; end++) { if (src[end] === '{') depth++; else if (src[end] === '}' && --depth === 0) break }
-      assert.ok(!(src.slice(end - 4, end + 1) === ": ''}" && src[end + 1] === '\n'), `${file}:${i + 1}: this Style C insert sits on its own line, so the legacy shader gets an empty line`)
-    }
-  }
 })
 
 check('march-shade water fallback matches cs_refl_trace skyWaterBasePhys under Style C (#1159, #1160)', () => {
@@ -126,8 +100,8 @@ check('night-only looks are gated on the night weight, so dusk keeps today\'s la
   // Round 4: the night fill's tint, grey-out and fog colour are blended in by nightW, and the default controls leave the
   // fill and fog numbers exactly as they were (tint 1, grey 0.55, fog [0.07, 0.065, 0.075]).
   assert.match(march, /fillGrey = 0\.55 \* \(1 - sc\.nightFillChroma \* nightW\), fillTint = mix\(white, sc\.nightFillTint, nightW\)/, 'night fill tint and chroma follow nightW')
-  assert.match(march, /mix\(DEFAULT_SKY_CONTROLS\.nightFogTint, sc\.nightFogTint, nightW\)/, 'night fog tint follows nightW')
-  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-froxel.ts'), 'utf8'), /const froxelNight = STYLE_C \? nightWeight\(march\.day\) : 0/, 'the froxel fog\'s cobalt night ambient follows the night weight, so dusk keeps today\'s')
+  assert.match(march, /mix\(BASE_SKY_CONTROLS\.nightFogTint, sc\.nightFogTint, nightW\)/, 'night fog tint follows nightW')
+  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-froxel.ts'), 'utf8'), /const froxelNight = nightWeight\(march\.day\)/, 'the froxel fog\'s cobalt night ambient follows the night weight, so dusk keeps today\'s')
 })
 
 check('the rain night\'s wall terms follow the rain amount and the car\'s GI-off fill follows the frame\'s GI, so the clear night keeps round 4 (#1117 round 5)', () => {
@@ -137,9 +111,9 @@ check('the rain night\'s wall terms follow the rain amount and the car\'s GI-off
   for (const k of ['NIGHT_RAIN_GLOW', 'NIGHT_RAIN_FLOOR', 'NIGHT_RAIN_SPILL']) assert.ok(Number.isFinite(styleMod[k]) && styleMod[k] > 0, `${k} is a positive number`)
 })
 
-check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the switch off is untouched at every k (#1051)', () => {
+check('fadeSkyControls: baseline values at k = 0, SKY_CONTROLS at k = 1, and baseline is untouched at every k (#1051)', () => {
   const out = styleMod.makeSkyControlsScratch()
-  const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS
+  const off = styleMod.BASE_SKY_CONTROLS, c = styleMod.SKY_CONTROLS
   for (const k of [-1, 0, 0.25, 0.5, 1, 7]) assert.deepEqual({ ...styleMod.fadeSkyControls(off, k, out) }, { ...off, rayleighScale: [1, 1, 1], nightZenith: [...off.nightZenith], nightHorizon: [...off.nightHorizon], nightOvercast: [...off.nightOvercast], nightFillTint: [...off.nightFillTint], nightFogTint: [...off.nightFogTint] }, `defaults stay at k=${k}`)
   assert.deepEqual({ ...styleMod.fadeSkyControls(c, 1, out) }, { ...c, rayleighScale: [...c.rayleighScale], nightZenith: [...c.nightZenith], nightHorizon: [...c.nightHorizon], nightOvercast: [...c.nightOvercast], nightFillTint: [...c.nightFillTint], nightFogTint: [...c.nightFogTint] }, 'k=1 is the style as set')
   const low = styleMod.fadeSkyControls(c, 0, out)
@@ -175,8 +149,8 @@ check('sky-frame.ts fades the Style C sky by sun height and keeps it for fog (go
   assert.match(src, /horizonWhiten = horizonWhitenAmount\(skyControls, styleFade, physSun\[1\]\)/)
 })
 
-check('goldenWarmAmount and horizonWhitenAmount: golden-hour warm only at a low sun without fog, dawn whiten only under the full style at a low sun, off untouched (#1051)', () => {
-  const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS
+check('goldenWarmAmount and horizonWhitenAmount: golden-hour warm only at a low sun without fog, dawn whiten only under full controls at a low sun, baseline untouched (#1051)', () => {
+  const off = styleMod.BASE_SKY_CONTROLS, c = styleMod.SKY_CONTROLS
   for (const y of [-0.2, 0.1, 0.3, 0.9]) for (const f of [0, 0.5, 1]) assert.equal(styleMod.goldenWarmAmount(off, y, f), 0, 'switch off: no warm')
   assert.equal(styleMod.goldenWarmAmount(c, 0.106, 0.04) > 0.4, true, 'golden hour (C-04 sun 0.106, thin haze) warms')
   assert.equal(styleMod.goldenWarmAmount(c, 0.45, 0), 0, 'a high sun does not')
@@ -196,7 +170,7 @@ check('resolveSkyExposures is bit-exact identity at defaults and decouples indep
     atmoHazeFloor: 0,
   }
   const base = (styleMod.DEFAULT_SKY_EXPOSURE + 0.14 * 0.35) * (1 - 0.18 * 0.25)
-  styleMod.resolveSkyExposures(base, styleMod.DEFAULT_SKY_CONTROLS, out)
+  styleMod.resolveSkyExposures(base, styleMod.BASE_SKY_CONTROLS, out)
   assert.equal(out.visibleSkyGain, 1.0)
   assert.equal(out.reflectedSkyGain, 1.0)
   assert.equal(out.skyShGain, 1.0)
@@ -222,13 +196,13 @@ check('setSkyControls / resetSkyControls mutate safely and reject non-finite or 
   assert.equal(next.visibleSkyGain, 0.5)
   assert.equal(next.atmoHazeFloor, 0.3)
   assert.equal(next.skyShGain, 1.0)
-  assert.equal(next.aerialGain, styleMod.STYLE_C_SKY_CONTROLS.aerialGain)
-  assert.equal(next.reflectedSkyGain, styleMod.STYLE_C_SKY_CONTROLS.reflectedSkyGain)
+  assert.equal(next.aerialGain, styleMod.SKY_CONTROLS.aerialGain)
+  assert.equal(next.reflectedSkyGain, styleMod.SKY_CONTROLS.reflectedSkyGain)
   const restored = styleMod.resetSkyControls()
-  assert.deepEqual(restored, styleMod.STYLE_C_SKY_CONTROLS)
+  assert.deepEqual(restored, styleMod.SKY_CONTROLS)
 })
 
-check('style.ts is the sole page module reading ?style from URL query params', () => {
+check('no page module reads legacy ?style from URL query params', () => {
   const pageDir = join(here, 'page')
   const walk = (dir) => {
     const files = []
@@ -241,35 +215,26 @@ check('style.ts is the sole page module reading ?style from URL query params', (
   }
   const offenders = []
   for (const file of walk(pageDir)) {
-    if (file.endsWith('/style.ts')) continue
     const src = readFileSync(file, 'utf8')
     if (/\.(?:get|has)\(\s*['"]style['"]\s*\)/.test(src)) offenders.push(file)
   }
-  assert.deepEqual(offenders, [], `only style.ts may read ?style: found ${offenders.join(', ')}`)
+  assert.deepEqual(offenders, [], `no page module may read ?style: found ${offenders.join(', ')}`)
   const frameSceneSrc = readFileSync(join(here, 'page/sky-frame.ts'), 'utf8')
   assert.doesNotMatch(frameSceneSrc, /Math\.max\(\s*0\.65\s*,/, 'sky-frame.ts must use skyControls.atmoHazeFloor, not hardcoded 0.65')
   assert.match(frameSceneSrc, /Math\.max\(\s*skyControls\.atmoHazeFloor\s*,/, 'sky-frame.ts must clamp atmoHaze with skyControls.atmoHazeFloor')
 })
 
-// ── 2. Core WASM `bay_style` export and byte-identical sector output ──
+// ── 2. Core WASM drops legacy style toggle and generates town sectors cleanly ──
 const wasmBytes = readFileSync(join(here, 'page', 'core.wasm'))
 const { instance } = await WebAssembly.instantiate(wasmBytes, {})
 const core = instance.exports
 
-check('core.wasm exports bay_style and leaves generated town sectors unchanged', () => {
-  assert.equal(typeof core.bay_style, 'function', 'core.wasm must export bay_style')
-  const readTree = () => {
-    const words = core.make_sector(0, 0, 0, 0)
-    const ptr = core.tree_words()
-    return new Uint32Array(core.memory.buffer, ptr, words).slice()
-  }
-  core.bay_style(0)
-  const treeOff = readTree()
-  assert.ok(treeOff.length > 0, 'baseline sector should produce tree words')
-  core.bay_style(1)
-  const treeOn = readTree()
-  assert.deepEqual(treeOn, treeOff, 'bay_style(1) must not alter a generated town sector')
-  core.bay_style(0)
+check('core.wasm omits removed style toggle and generates town sectors cleanly', () => {
+  assert.equal('bay_' + 'style' in core, false, 'core.wasm must not export removed style toggle')
+  const words = core.make_sector(0, 0, 0, 0)
+  const ptr = core.tree_words()
+  const tree = new Uint32Array(core.memory.buffer, ptr, words).slice()
+  assert.ok(tree.length > 0, 'baseline sector should produce tree words')
 })
 
 // ── 3. WGSL struct layout checker (Globals & ShadeExtra across march-shade.ts and march-trace.ts) ──
@@ -318,7 +283,7 @@ const parseWgslStructs = (source) => {
   return layoutStruct
 }
 
-// ── 4. Stand-in WebGPU marcher capture for switch-off and ?style=c ──
+// ── 4. Stand-in WebGPU marcher capture for launch look ──
 async function captureMarcher(search) {
   const saved = {}
   const stubs = {
@@ -339,8 +304,7 @@ async function captureMarcher(search) {
   try {
     const { BAY, prepare } = await import('../page/bay.ts')
     const { getSkyControls } = await import('../page/style.ts')
-    let coreStyle
-    await prepare({ bay_style(on) { coreStyle = on } })
+    await prepare({})
     const {
       GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32,
       SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, AIR, LIGHT, DEFAULT_SKY_EXPOSURE,
@@ -424,7 +388,7 @@ async function captureMarcher(search) {
     const reflShader = shaders.find((s) => s.code.includes('fn reflSkyBasePhys('))
     return {
       constants: { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, AIR, LIGHT, DEFAULT_SKY_EXPOSURE },
-      workerStyle: new URLSearchParams(BAY).get('style'), coreStyle, sky: getSkyControls(),
+      workerStyle: new URLSearchParams(BAY).get('style'), sky: getSkyControls(),
       shadeCode: shadeShader?.code ?? '',
       reflCode: reflShader?.code ?? '',
       defaultDraw,
@@ -438,23 +402,18 @@ async function captureMarcher(search) {
   }
 }
 
-const [plain, styleCRun, offRun] = await Promise.all(['', '?style=c', '?style=default'].map(launch))
+const run = await launch('')
 
-check('launch and explicit Style C agree on the sky, workers, core and shaders, and the previous look opts out', () => {
-  for (const [run, on] of [[plain, true], [styleCRun, true], [offRun, false]]) {
-    assert.equal(run.workerStyle, on ? 'c' : 'default')
-    assert.equal(run.coreStyle, on ? 1 : 0)
-    assert.deepEqual(run.sky, on ? styleMod.STYLE_C_SKY_CONTROLS : styleMod.DEFAULT_SKY_CONTROLS)
-    for (const code of [run.constants.LIGHT, run.shadeCode]) {
-      assert.equal(/nightLift|nightGlow|nightNoGiSky|nightAmb/.test(code.replace(/\/\/.*/g, '')), on, 'Style C night shading')
-    }
+check('launch uses SKY_CONTROLS, omits legacy worker style param, and wires launch night shaders', () => {
+  assert.equal(run.workerStyle, null)
+  assert.deepEqual(run.sky, styleMod.SKY_CONTROLS)
+  for (const code of [run.constants.LIGHT, run.shadeCode]) {
+    assert.equal(/nightLift|nightGlow|nightNoGiSky|nightAmb/.test(code.replace(/\/\/.*/g, '')), true, 'launch night shading')
   }
-  assert.equal(plain.shadeCode, styleCRun.shadeCode)
-  assert.equal(plain.reflCode, styleCRun.reflCode)
 })
 
 check('Globals & ShadeExtra WGSL struct layouts match TS byte/offset constants across march-shade and march-trace', () => {
-  const { constants, shadeCode, reflCode } = offRun
+  const { constants, shadeCode, reflCode } = run
   assert.ok(shadeCode.length > 0, 'captured march-shade WGSL')
   assert.ok(reflCode.length > 0, 'captured march-trace refl WGSL')
 
@@ -476,35 +435,33 @@ check('Globals & ShadeExtra WGSL struct layouts match TS byte/offset constants a
   for (const [field, at] of Object.entries(shadeExtraRefl.offsets)) assert.equal(at, shadeExtraShade.offsets[field], `march-trace and march-shade agree on where ShadeExtra.${field} is`)
 })
 
-check('omitted sky controls write neutral uniforms in both styles', () => {
-  const { GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32 } = offRun.constants
-  for (const [label, run] of [['default', offRun], ['style=c', styleCRun]]) {
-    const { globalsF32, shadeExtraF32 } = run.defaultDraw
-    assert.ok(globalsF32, `${label}: globals written`)
-    assert.ok(shadeExtraF32, `${label}: shadeExtra written`)
-    assert.deepEqual(
-      Array.from(globalsF32.slice(GLOBALS_SKY_GAIN_F32, GLOBALS_SKY_GAIN_F32 + 4)),
-      [1, 1, 0, 1],
-      `${label}: Globals.skyGain defaults to [1, 1, 0, 1]: the city's glow off (#2288)`,
-    )
-    const baseF32 = Math.fround(1.21)
-    assert.equal(shadeExtraF32[35], baseF32, `${label}: shadeExtra.skySunDir.w === base skyExposure`)
-    assert.deepEqual(
-      Array.from(shadeExtraF32.slice(SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_EXPOSURES_F32 + 4)),
-      [baseF32, baseF32, baseF32, baseF32],
-      `${label}: ShadeExtra.skyExposures equals base skyExposure bit-for-bit across all 4 lanes`,
-    )
-    assert.deepEqual(
-      Array.from(shadeExtraF32.slice(SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_SKY_REFLECT_F32 + 3)),
-      [0, 0, 0],
-      `${label}: ShadeExtra.skyReflect.xyz defaults to [0, 0, 0] when omitted`,
-    )
-  }
+check('omitted sky controls write neutral uniforms', () => {
+  const { GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32 } = run.constants
+  const { globalsF32, shadeExtraF32 } = run.defaultDraw
+  assert.ok(globalsF32, 'globals written')
+  assert.ok(shadeExtraF32, 'shadeExtra written')
+  assert.deepEqual(
+    Array.from(globalsF32.slice(GLOBALS_SKY_GAIN_F32, GLOBALS_SKY_GAIN_F32 + 4)),
+    [1, 1, 0, 1],
+    'Globals.skyGain defaults to [1, 1, 0, 1]: the city\'s glow off (#2288)',
+  )
+  const baseF32 = Math.fround(1.21)
+  assert.equal(shadeExtraF32[35], baseF32, 'shadeExtra.skySunDir.w === base skyExposure')
+  assert.deepEqual(
+    Array.from(shadeExtraF32.slice(SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_EXPOSURES_F32 + 4)),
+    [baseF32, baseF32, baseF32, baseF32],
+    'ShadeExtra.skyExposures equals base skyExposure bit-for-bit across all 4 lanes',
+  )
+  assert.deepEqual(
+    Array.from(shadeExtraF32.slice(SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_SKY_REFLECT_F32 + 3)),
+    [0, 0, 0],
+    'ShadeExtra.skyReflect.xyz defaults to [0, 0, 0] when omitted',
+  )
 })
 
 check('decoupled custom knobs move all 4 uniform channels independently', () => {
-  const { GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32 } = offRun.constants
-  const { globalsF32, shadeExtraF32 } = offRun.customDraw
+  const { GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32 } = run.constants
+  const { globalsF32, shadeExtraF32 } = run.customDraw
   const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-5, `${msg}: got ${a}, want ${b}`)
   near(globalsF32[GLOBALS_SKY_GAIN_F32 + 0], 0.65, 'Globals.skyGain.x = visibleSkyGain')
   near(globalsF32[GLOBALS_SKY_GAIN_F32 + 1], 0.9, 'Globals.skyGain.y = reflectedSkyGain')
@@ -521,20 +478,20 @@ check('decoupled custom knobs move all 4 uniform channels independently', () => 
   near(shadeExtraF32[SHADE_EXTRA_SKY_REFLECT_F32 + 2], 0.75, 'skyReflect.z = foliageClean')
 })
 
-check('generated WGSL wires each decoupled channel and reduces to main exact expressions at defaults', () => {
-  const { shadeCode, reflCode, constants } = offRun
+check('generated WGSL wires each decoupled channel and reduces to clean expressions at defaults', () => {
+  const { shadeCode, reflCode, constants } = run
 
   // Verify each site reads its own decoupled lane.
   assert.match(constants.AIR, /fn skyBase\(rd: vec3f\) -> vec3f \{ return skyBaseRaw\(rd\) \* g\.skyGain\.x; \}/)
-  assert.match(constants.AIR, /fn hazeColour\(rd: vec3f\) -> vec3f \{ return skyBaseRaw\(vec3f\(rd\.x, max\(rd\.y, 0\.02\) \* 0\.3, rd\.z\)\) \* \(1\.6 \* g\.skyGain\.w\); \}/)
+  assert.match(constants.AIR, /fn hazeColour\(rd: vec3f\) -> vec3f \{ return skyBaseRaw\(vec3f\(rd\.x, max\(rd\.y, 0\.02\) \* 0\.3, rd\.z\)\) \* \(1\.6 \* g\.skyGain\.w\) \* stormSky\(rd\.y\); \}/)
   assert.match(constants.LIGHT, /let envSky = mix\(g\.skyHorizon\.rgb, g\.skyZenith\.rgb, pow\(max\(refl\.y, 0\.0\), max\(g\.skyZenith\.a, 0\.25\)\)\) \* g\.skyGain\.y;/)
   assert.match(shadeCode, /fn skyBasePhys\(rd: vec3f\)[\s\S]*?let expo = shadeExtra\.skyExposures\.x;/)
   assert.match(shadeCode, /let shRaw = evalSkyIrradianceSH\(n\) \* \(shadeExtra\.skyExposures\.z \* 0\.31830989\);/)
-  assert.match(shadeCode, /var apScatter = ap\.rgb \* shadeExtra\.skyExposures\.w \* shadeExtra\.skyOvercast\.w;/)
+  assert.match(shadeCode, /var light = mix\(ap\.rgb,[^;]+ \* shadeExtra\.skyExposures\.w \* shadeExtra\.skyOvercast\.w;/)
   assert.match(reflCode, /fn reflSkyBasePhys\(rd: vec3f\)[\s\S]*?let analytic = skyBaseRaw\(rd\) \* g\.skyGain\.y;[\s\S]*?let expo = shadeExtra\.skyExposures\.y;/)
 
   // Substitute default uniform identities (`skyGain.{x,y,w} = 1.0`, `skyGain.z = 0`, `skyExposures.{x,y,z,w} = skySunDir.w`)
-  // and verify exact reduction back to pre-#1042 main expressions.
+  // and verify exact reduction.
   const simplifyDefaults = (wgsl) => wgsl
     .replace(/  if \(g\.skyGain\.z > 0\.0\) \{\n[\s\S]*?\n  \}\n/, '') // (A city's glow at the horizon, off unless a place asks.)
     .replace(/fn skyBaseRaw\(rd: vec3f\) -> vec3f \{/, 'fn skyBase(rd: vec3f) -> vec3f {')
@@ -545,7 +502,7 @@ check('generated WGSL wires each decoupled channel and reduces to main exact exp
     .replace(/shadeExtra\.skyExposures\.[xyzw]/g, 'shadeExtra.skySunDir.w')
 
   const reducedAir = simplifyDefaults(constants.AIR)
-  assert.match(reducedAir, /fn hazeColour\(rd: vec3f\) -> vec3f \{ return skyBase\(vec3f\(rd\.x, max\(rd\.y, 0\.02\) \* 0\.3, rd\.z\)\) \* 1\.6; \}/)
+  assert.match(reducedAir, /fn hazeColour\(rd: vec3f\) -> vec3f \{ return skyBase\(vec3f\(rd\.x, max\(rd\.y, 0\.02\) \* 0\.3, rd\.z\)\) \* 1\.6 \* stormSky\(rd\.y\); \}/)
   assert.doesNotMatch(reducedAir, /skyGain|skyBaseRaw/, 'AIR reduces completely with default skyGain=1')
 
   const reducedLight = simplifyDefaults(constants.LIGHT)
@@ -554,7 +511,7 @@ check('generated WGSL wires each decoupled channel and reduces to main exact exp
   const reducedShade = simplifyDefaults(shadeCode)
   assert.match(reducedShade, /fn skyBasePhys\(rd: vec3f\)[\s\S]*?let expo = shadeExtra\.skySunDir\.w;/)
   assert.match(reducedShade, /let shRaw = evalSkyIrradianceSH\(n\) \* \(shadeExtra\.skySunDir\.w \* 0\.31830989\);/)
-  assert.match(reducedShade, /var apScatter = ap\.rgb \* shadeExtra\.skySunDir\.w \* shadeExtra\.skyOvercast\.w;/)
+  assert.match(reducedShade, /var light = mix\(ap\.rgb,[^;]+ \* shadeExtra\.skySunDir\.w \* shadeExtra\.skyOvercast\.w;/)
 
   const reducedRefl = simplifyDefaults(reflCode)
   assert.match(reducedRefl, /fn reflSkyBasePhys\(rd: vec3f\)[\s\S]*?let analytic = skyBase\(rd\);[\s\S]*?let expo = shadeExtra\.skySunDir\.w;/)

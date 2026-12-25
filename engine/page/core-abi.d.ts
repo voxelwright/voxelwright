@@ -346,7 +346,6 @@ export interface CoreBrowserExports {
   bay_drop(x0: number, z0: number, gstep: number): number
   bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number
   bay_landmarks(on: number): void
-  bay_style(on: number): void
   bay_furniture_drawn(on: number): void
   bay_furniture(x: number, z: number, size: number): number
   bay_furniture_told(): number

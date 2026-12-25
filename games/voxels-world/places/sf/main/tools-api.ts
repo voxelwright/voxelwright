@@ -55,7 +55,7 @@ import { GOVERNOR_FEED_FIELDS, QUALITY_STEPS } from '../../../../../engine/page/
 import type { RestirDIPass } from '../../../../../engine/page/restir.ts'
 import type { shots as shotsFn } from '../../../../../engine/page/shots.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
-import { getSkyControls, resetSkyControls, setSkyControls, skyFadeRange, STYLE, STYLE_C, type SkyControls } from '../../../../../engine/page/style.ts'
+import { getSkyControls, resetSkyControls, setSkyControls, skyFadeRange, type SkyControls } from '../../../../../engine/page/style.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Spell } from '../../../../../engine/page/spells.ts'
 import type { Stunts } from '../../../../../engine/page/stunts.ts'
@@ -1029,10 +1029,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
         stats: () => getSkyLut()?.stats() ?? null,
       },
       style: {
-        name: STYLE,
-        c: STYLE_C,
         get sky() { return getSkyControls() },
-        /** Sun heights between which the Style C day sky fades in (`{ lo, hi }`, live for sweeps). */
+        /** Sun heights between which the launch day sky fades in (`{ lo, hi }`, live for sweeps). */
         get fadeRange() { return skyFadeRange },
         setSky: (patch: Partial<SkyControls>) => {
           const prev = getSkyControls()

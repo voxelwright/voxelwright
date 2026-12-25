@@ -46,11 +46,13 @@ fn street(n: usize, at: i32, salt: u32) -> Vec<Row> {
         .collect()
 }
 
-fn walls(bytes: &[u8], on: bool) -> Vec<(Kind, Kind)> {
-    style(on);
+fn walls(bytes: &[u8]) -> Vec<(Kind, Kind)> {
     let p = read_bay1(bytes, false).expect("pack reads");
-    style(false);
     p.buildings.iter().map(|b| (b.wall, b.trim)).collect()
+}
+
+fn raw_walls(rows: &[Row]) -> Vec<(Kind, Kind)> {
+    rows.iter().map(|r| (r.wall as Kind, (r.trim & 0xffff) as Kind)).collect()
 }
 
 fn tone_of(k: Kind) -> (u8, u8) {
@@ -127,27 +129,13 @@ fn varied(n: usize, salt: u32) -> Vec<Row> {
 }
 
 #[test]
-fn style_off_keeps_every_wall_as_the_pack_has_it() {
-    let mut rows = street(12, 0, 1);
-    rows[4].wall = kind(BRICK, OWN) as i32;
-    rows[7].trim |= 1 << 16; // measured by photographs
-    let bytes = pack(&rows);
-    for (r, (wall, trim)) in rows.iter().zip(walls(&bytes, false)) {
-        assert_eq!(wall, r.wall as Kind);
-        assert_eq!(trim, (r.trim & 0xffff) as Kind);
-    }
-}
-
-#[test]
 fn only_guessed_plaster_can_change_between_adjacent_rows_of_bays() {
     let mut rows = street(2, 0, 2);
     rows[1].trim |= 1 << 16; // measured paint even though no glass share was recorded
-    style(true);
     let raw = read_bay1(&pack(&rows), false).unwrap();
     let mut cooked = Vec::new();
     write_bayc(&raw, &mut cooked);
     let p = read(&cooked).expect("cooked pair of guessed and measured walls");
-    style(false);
     for (original, decoded) in raw.buildings.iter().zip(&p.buildings) {
         assert_eq!(decoded.wall, original.wall);
         assert_eq!(decoded.guessed_wall, original.guessed_wall);
@@ -176,7 +164,7 @@ fn style_on_keeps_measured_walls_truthful_and_leaves_masonry() {
     rows[7].wall = kind(PLASTER, colour(18, 0)) as i32;
     rows[7].trim |= 1 << 16; // measured by photographs
     let bytes = pack(&rows);
-    let (off, on) = (walls(&bytes, false), walls(&bytes, true));
+    let (off, on) = (raw_walls(&rows), walls(&bytes));
     assert_eq!(on[4], off[4], "a brick wall keeps its kind");
     assert_eq!(on[7].0, kind(PLASTER, colour(18, 0)), "a measured pale wall keeps its exact hue and truthful tone 0");
 }
@@ -197,7 +185,7 @@ fn style_on_keeps_each_walls_colour_family_and_truthful_tone() {
     for salt in 0..8 {
         let rows = varied(78, salt);
         let bytes = pack(&rows);
-        let (off, on) = (walls(&bytes, false), walls(&bytes, true));
+        let (off, on) = (raw_walls(&rows), walls(&bytes));
         for (i, (a, b)) in off.iter().zip(&on).enumerate() {
             let (was, now) = ((a.0 >> 8) as u8, (b.0 >> 8) as u8);
             assert_eq!(material(a.0), material(b.0), "building {i}: keeps its material");
@@ -228,7 +216,7 @@ fn style_on_pale_walls_keep_truthful_tone_and_other_tones_are_left() {
             rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
             rows[1].home = false;
             rows[1].wall = rows[0].wall;
-            let got = walls(&pack(&rows), true);
+            let got = walls(&pack(&rows));
             let guessed = style_c_guessed(rows[0].wall as Kind);
             let to = if guessed { style_c_in_family(hue, tone) } else { hue };
             // The two lots share a hue and touch: a guessed pair, the one that outranks keeps it and the other is
@@ -244,7 +232,7 @@ fn style_on_pale_walls_keep_truthful_tone_and_other_tones_are_left() {
         for tone in [3u8, 4, 5, 6, 8, 9] {
             let mut rows = street(1, 0, 40);
             rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
-            assert_eq!(tone_of(walls(&pack(&rows), true)[0].0), (hue, tone), "hue {hue} tone {tone}");
+            assert_eq!(tone_of(walls(&pack(&rows))[0].0), (hue, tone), "hue {hue} tone {tone}");
         }
     }
 }
@@ -266,17 +254,17 @@ fn style_on_known_pale_walls_stay_in_real_sf_chroma_and_never_boost_to_tone_3() 
             let mut rows = street(1, 0, 4);
             rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
             rows[0].trim |= 1 << 16; // measured by photographs
-            let out = walls(&pack(&rows), true)[0].0;
+            let out = walls(&pack(&rows))[0].0;
             assert_eq!(tone_of(out), (hue, tone), "measured hue {hue} tone {tone} must stay truthful");
             let (_, chroma, _) = palette_oklab_lch((out >> 8) as u8);
             assert!(chroma <= 0.07, "measured pale wall hue {hue} tone {tone} chroma {chroma:.4} > 0.07");
         }
         // Weight tones by SF's typical pale plaster distribution (mostly tone 0 / dusty pale 7, some pastel 1).
-        for &tone in &STYLE_C_GUESS_TONES {
+        for &tone in &GUESS_TONES {
             let mut rows = street(1, 0, 4);
             rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
             rows[0].trim |= 1 << 16;
-            let out = walls(&pack(&rows), true)[0].0;
+            let out = walls(&pack(&rows))[0].0;
             known_chromas.push(palette_oklab_lch((out >> 8) as u8).1);
         }
     }
@@ -286,11 +274,11 @@ fn style_on_known_pale_walls_stay_in_real_sf_chroma_and_never_boost_to_tone_3() 
 
     // Guessed pale walls also preserve tone (never bumped to tone 3) and stay within C <= 0.07.
     let mut guessed_chromas = Vec::new();
-    for &hue in &STYLE_C_GUESS_HUES {
-        for &tone in &STYLE_C_GUESS_TONES {
+    for &hue in &GUESS_HUES {
+        for &tone in &GUESS_TONES {
             let mut rows = street(1, 0, 4);
             rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
-            let out = walls(&pack(&rows), true)[0].0;
+            let out = walls(&pack(&rows))[0].0;
             let (out_hue, out_tone) = tone_of(out);
             assert_eq!(out_tone, tone, "guessed hue {hue} tone {tone} must not boost to tone {out_tone}");
             assert_ne!(out_tone, 3, "guessed wall must never be lifted to tone 3");
@@ -321,7 +309,7 @@ fn style_on_vibrant_photographed_accents_preserve_hue_and_chroma() {
         let mut rows = street(1, 0, 4);
         rows[0].wall = kind(PLASTER, c) as i32;
         rows[0].trim = (kind(PLASTER, colour(0, 4)) as i32) | (1 << 16); // measured + red trim
-        let (wall_out, trim_out) = walls(&pack(&rows), true)[0];
+        let (wall_out, trim_out) = walls(&pack(&rows))[0];
         assert_eq!(wall_out, kind(PLASTER, c), "{label}: photographed accent wall must stay exact");
         let (_, c_in, h_in) = palette_oklab_lch(c);
         let (_, c_out, h_out) = palette_oklab_lch((wall_out >> 8) as u8);
@@ -336,7 +324,7 @@ fn style_on_vibrant_photographed_accents_preserve_hue_and_chroma() {
             let mut rows = street(1, 0, 4);
             rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
             rows[0].trim |= 1 << 16;
-            let out = walls(&pack(&rows), true)[0].0;
+            let out = walls(&pack(&rows))[0].0;
             assert_eq!(tone_of(out), (hue, tone), "vibrant hue {hue} tone {tone} must stay exact");
             let (_, c_out, _) = palette_oklab_lch((out >> 8) as u8);
             let min_c = if tone == 5 { 0.06 } else { 0.08 };
@@ -361,7 +349,7 @@ fn style_on_neighbours_that_shared_a_hue_now_differ() {
         let mut rows = street(60, 0, salt);
         rows.iter_mut().for_each(|r| r.wall = kind(PLASTER, colour(hue, 0)) as i32);
         let bytes = pack(&rows);
-        let (off, on) = (walls(&bytes, false), walls(&bytes, true));
+        let (off, on) = (raw_walls(&rows), walls(&bytes));
         let (b, a) = (same_hue_pairs(&off), same_hue_pairs(&on));
         println!("hue {hue}: pairs sharing a hue {b} before, {a} after");
         assert_eq!(b, 59, "every neighbour pair shares hue {hue} to begin with");
@@ -385,9 +373,9 @@ fn style_on_nudge_is_the_same_across_a_pack_seam() {
     let mut all = street(90, 0, 7);
     all.iter_mut().for_each(|r| r.wall = kind(PLASTER, colour(4, 1)) as i32);
     let (a, b) = (all[0..60].to_vec(), all[30..90].to_vec());
-    let (wa, wb, whole) = (walls(&pack(&a), true), walls(&pack(&b), true), walls(&pack(&all), true));
-    // Lots 30..60 are in both; each is compared with the whole street, from at least `STYLE_C_ROUNDS` in.
-    for i in 30 + STYLE_C_ROUNDS..60 - STYLE_C_ROUNDS {
+    let (wa, wb, whole) = (walls(&pack(&a)), walls(&pack(&b)), walls(&pack(&all)));
+    // Lots 30..60 are in both; each is compared with the whole street, from at least `NUDGE_ROUNDS` in.
+    for i in 30 + NUDGE_ROUNDS..60 - NUDGE_ROUNDS {
         assert_eq!(wa[i].0, whole[i].0, "lot {i} in the first pack");
         assert_eq!(wb[i - 30].0, whole[i].0, "lot {i} in the second pack");
     }
@@ -406,7 +394,7 @@ fn style_on_measured_walls_keep_their_hue_and_guesses_leave_the_off_plate_hues()
                 r.trim |= 1 << 16; // measured by photographs
             }
         }
-        let on = walls(&pack(&rows), true);
+        let on = walls(&pack(&rows));
         for (i, (r, w)) in rows.iter().zip(&on).enumerate() {
             let h = tone_of(w.0).0;
             if i % 2 == 0 {
@@ -429,7 +417,7 @@ fn style_on_a_guess_moves_off_a_measured_neighbours_hue_whatever_the_rank() {
             let mut rows = street(2, 0, salt);
             rows.iter_mut().for_each(|r| r.wall = kind(PLASTER, colour(3, 0)) as i32);
             rows[measured].trim |= 1 << 16;
-            let on = walls(&pack(&rows), true);
+            let on = walls(&pack(&rows));
             assert_eq!(tone_of(on[measured].0).0, 3, "salt {salt}: the measured wall keeps gold");
             assert_ne!(tone_of(on[1 - measured].0).0, 3, "salt {salt}: the guess beside it moved off gold");
         }
@@ -461,7 +449,7 @@ fn style_on_nudge_leaves_greys_and_masonry_where_they_are() {
     rows[3].wall = kind(BRICK, colour(4, 0)) as i32;
     rows[4].wall = kind(PLASTER, OWN) as i32;
     let bytes = pack(&rows);
-    let (off, on) = (walls(&bytes, false), walls(&bytes, true));
+    let (off, on) = (raw_walls(&rows), walls(&bytes));
     for i in 1..5 {
         assert_eq!(on[i], off[i], "lot {i}");
     }
@@ -476,7 +464,7 @@ fn style_on_trim_stays_unless_it_would_match_the_wall() {
     rows[1].trim = kind(PLASTER, colour(10, 2)) as i32;
     rows[2].wall = kind(PLASTER, grey(3)) as i32;
     rows[2].trim = kind(PLASTER, WHITE) as i32;
-    let got = walls(&pack(&rows), true);
+    let got = walls(&pack(&rows));
     assert_eq!((got[0].1 >> 8) as u8, WHITE, "trim that would match the wall is lightened");
     assert_eq!((got[1].1 >> 8) as u8, colour(10, 2), "any other trim is kept");
     assert_eq!((got[2].1 >> 8) as u8, WHITE, "a grey wall's trim is kept");
@@ -503,10 +491,9 @@ fn coarse(kinds: &[Kind]) -> Vec<u8> {
 #[test]
 fn style_on_a_wall_is_the_same_in_the_fine_and_the_coarse_pack() {
     let rows = varied(78, 5);
-    let fine = walls(&pack(&rows), true);
+    let fine = walls(&pack(&rows));
     let kinds: Vec<Kind> = (0..21 * 21).map(|i| rows[i % rows.len()].wall as Kind).collect();
     let bytes = coarse(&kinds);
-    style(true);
     let raw = read_bay1(&bytes, false).expect("coarse reads").walls;
     let ptr = room(bytes.len());
     // SAFETY: `room(bytes.len())` allocates a contiguous buffer of `bytes.len()` bytes.
@@ -516,9 +503,6 @@ fn style_on_a_wall_is_the_same_in_the_fine_and_the_coarse_pack() {
     // SAFETY: `cooked_ptr()` points to `n` bytes produced by `cook`.
     let cooked = unsafe { std::slice::from_raw_parts(cooked_ptr(), n as usize) }.to_vec();
     let back = read(&cooked).expect("BAYC read").walls;
-    style(false);
-    let off = read_bay1(&bytes, false).expect("coarse reads off").walls;
-    assert_eq!(off, kinds, "style off leaves the coarse walls");
     assert_eq!(raw, back, "a cooked coarse pack agrees with the raw one");
     for (i, w) in raw.iter().enumerate() {
         assert_eq!(*w, fine[i % rows.len()].0, "sample {i}: coarse and fine walls differ");
@@ -527,8 +511,8 @@ fn style_on_a_wall_is_the_same_in_the_fine_and_the_coarse_pack() {
 
 #[test]
 fn style_on_cooked_pack_carries_the_same_walls() {
-    let bytes = pack(&street(10, 0, 3));
-    style(true);
+    let rows = street(10, 0, 3);
+    let bytes = pack(&rows);
     let raw = read_bay1(&bytes, false).expect("raw").buildings.iter().map(|b| (b.wall, b.trim)).collect::<Vec<_>>();
     let ptr = room(bytes.len());
     // SAFETY: `room(bytes.len())` allocates a contiguous buffer of `bytes.len()` bytes.
@@ -537,8 +521,7 @@ fn style_on_cooked_pack_carries_the_same_walls() {
     assert!(n > 0, "cooks");
     // SAFETY: `cooked_ptr()` points to `n` bytes produced by `cook`.
     let cooked = unsafe { std::slice::from_raw_parts(cooked_ptr(), n as usize) }.to_vec();
-    style(false);
     let back = read(&cooked).expect("BAYC read").buildings.iter().map(|b| (b.wall, b.trim)).collect::<Vec<_>>();
     assert_eq!(raw, back);
-    assert_ne!(raw, walls(&bytes, false), "style on changed the walls");
+    assert_ne!(raw, raw_walls(&rows), "wall colour rules changed the guessed walls");
 }

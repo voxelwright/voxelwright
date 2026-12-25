@@ -9,13 +9,12 @@
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
-import { STYLE_C } from './style.ts'
 import { asphaltLookWgsl, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
-import { CLUSTER_GOBO_WGSL, DYNAMIC_SHADOW_WGSL, FOLIAGE_SHADE_WGSL, GROUND_TRAIL_WGSL, HOVER_HIGHLIGHT_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL, SKY_LUT_WGSL, SHADE_EXTRA_WGSL, SURFACE_AIR_WGSL, SURFACE_SKY_SH_WGSL, STYLE_C_WATER_NORMAL_WGSL, WIRE_SHADOW_WGSL, clusterGoboBindings, dynamicShadowBindings, groundTrailBindings, skyLutBindings, wireShadowBindings } from './march-shade-wgsl.ts'
+import { CLUSTER_GOBO_WGSL, DYNAMIC_SHADOW_WGSL, FOLIAGE_SHADE_WGSL, GROUND_TRAIL_WGSL, HOVER_HIGHLIGHT_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL, SKY_LUT_WGSL, SHADE_EXTRA_WGSL, SURFACE_AIR_WGSL, SURFACE_SKY_SH_WGSL, BAY_WATER_NORMAL_WGSL, WIRE_SHADOW_WGSL, clusterGoboBindings, dynamicShadowBindings, groundTrailBindings, skyLutBindings, wireShadowBindings } from './march-shade-wgsl.ts'
 import { BRICK_SURFACE_SHADE_WGSL, brickSurfaceBindings } from './brick-surface-wgsl.ts'
 import { DEFERRED_SURFACE_MATERIAL } from './deferred-surface-material.ts'
 import { SURFACE_CLASS_WGSL } from './material/surface-class.ts'
@@ -33,7 +32,7 @@ import { surfaceWgsl } from './march-shade/surface.ts'
 import { shadeFinishWgsl } from './march-shade/finish.ts'
 import { SHADE_CLASS_GATES_WGSL, SHADE_CLASS_WGSL } from './march-shade/shade-class.ts'
 import { NEAR_PROBES, LAZY_MIRROR_SKY, SUN_VOGEL_8_WGSL, KRING_WGSL, RING_WGSL, BESIDE4_WGSL, AROUND13_WGSL } from './march-shade/common.ts'
-export { STYLE_C_HILL, NEAR_PROBES, LAZY_MIRROR_SKY, DISPLAY_CUT_WGSL } from './march-shade/common.ts'
+export { HILL_FOLDS, NEAR_PROBES, LAZY_MIRROR_SKY, DISPLAY_CUT_WGSL } from './march-shade/common.ts'
 
 export interface ShadeCodeDeps {
   GLOBALS: string
@@ -82,7 +81,7 @@ ${SHADE_EXTRA_WGSL}
 @group(0) @binding(4) var sunMap: texture_2d_array<f32>;
 @group(0) @binding(5) var screen: texture_2d<f32>;
 ${world.options.surveyedWalls ? MARKS : ''}
-${world.options.surveyedWalls ? asphaltLookWgsl(STYLE_C, true) : ''}
+${world.options.surveyedWalls ? asphaltLookWgsl(true) : ''}
 ${world.options.surveyedWalls ? world.options.roadMaterial ?? '' : ''}
 ${world.options.surveyedWalls ? BROADWAY_WGSL : ''}
 ${LOCAL_LIGHTS_STRUCT}
@@ -121,7 +120,7 @@ ${SKY_LUT_WGSL}
 ${SURFACE_AIR_WGSL}
 ${SURFACE_SKY_SH_WGSL}
 ${skyLutBindings(3, 3, true)}
-${STYLE_C_WATER_NORMAL_WGSL}
+${BAY_WATER_NORMAL_WGSL}
 ${ASPHALT_WET_WGSL}
 ${deps.WATER_CAUSTICS_WGSL}
 ${deps.WATER_CAUSTICS_BINDING}
