@@ -919,7 +919,27 @@ struct HorizonOut {
 }
 @vertex fn vsHorizon(@location(0) point: vec3f, @location(1) normal: vec3f) -> HorizonOut {
   if (normal.y == 0.0) {
-    return HorizonOut(vec4f(point.xy, 0.0, 1.0), vec3f(0.0), normal, 0.0, 1u);
+    // Conservatively clip the analytic sea carrier triangle to the NDC Y band where 0 < -rd.y <= (eye.y - sea) / 5000
+    // so street-canyon views skip ~90% of fullscreen fragment invocations while staying bit-identical everywhere (#2646).
+    if (g.eye.y <= g.sea) {
+      return HorizonOut(vec4f(0.0, 0.0, -1.0, 1.0), vec3f(0.0), normal, 0.0, 1u);
+    }
+    var outPos = point.xy;
+    if (v.up.y > 0.1 && v.tanHalf > 0.0) {
+      let ty = v.tanHalf;
+      let tx = ty * v.aspect;
+      let rMax = sqrt(1.0 + tx * tx + ty * ty) * 1.02;
+      let rollSlack = tx * abs(v.right.y);
+      let invUy = 1.0 / (ty * v.up.y);
+      let yHi = clamp((rollSlack - v.forward.y) * invUy + 0.02, -1.0, 1.0);
+      let maxNegRy = ((g.eye.y - g.sea) / 5000.0) * rMax;
+      let yLo = clamp((-maxNegRy - v.forward.y - rollSlack) * invUy - 0.02, -1.0, 1.0);
+      if (yHi <= -1.0 || yLo >= 1.0 || yHi <= yLo) {
+        return HorizonOut(vec4f(0.0, 0.0, -1.0, 1.0), vec3f(0.0), normal, 0.0, 1u);
+      }
+      outPos = vec2f(point.x, yLo + (point.y + 1.0) * 0.5 * (yHi - yLo));
+    }
+    return HorizonOut(vec4f(outPos, 0.0, 1.0), vec3f(0.0), normal, 0.0, 1u);
   }
   let at = point + vec3f(v.bear.z, g.sea - g.eye.y, v.bear.w);
   return HorizonOut(vec4f(dot(at, v.right) / (v.tanHalf * v.aspect),
@@ -1825,15 +1845,17 @@ export async function far(
   let styled = false
   let sunBaked: [number, number, number] | null = null
 
-  // ── Shared dynamic-offset uniform buffer for all section blocks (#83) ──
+  // ── Shared dynamic-offset uniform buffer for all section blocks (#83, #2646) ──
   // Replaces thousands of per-section 64 B GPUBuffers and GPUBindGroups with one aligned slab and a slot free-list.
-  const blockStride = Math.max(64, device.limits.minUniformBufferOffsetAlignment)
+  // Bytes 0..63 hold uniform `B`; bytes 64..95 in the existing 256 B alignment padding hold conservative anchor-relative
+  // section AABB `[lo - anchor - 1, hi - anchor + 1]` read by `far-cull.ts` for coarse section-level Hi-Z rejection.
+  const blockStride = Math.max(128, device.limits.minUniformBufferOffsetAlignment)
   let blockCap = 512, blockUsed = 0
   const blockFree: number[] = []
   let blockMirror = new Uint8Array(blockCap * blockStride)
   let blockBuf = device.createBuffer({ label: 'far sections', size: blockCap * blockStride, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let blockBind = device.createBindGroup({ layout: blockLayout, entries: [{ binding: 0, resource: { buffer: blockBuf, size: 64 } }] })
-  const secBytes = new Uint8Array(64)
+  const secBytes = new Uint8Array(96)
   const secF32 = new Float32Array(secBytes.buffer)
   const secU32 = new Uint32Array(secBytes.buffer)
   const allocBlock = (data: Uint8Array<ArrayBuffer>): number => {
@@ -2045,6 +2067,21 @@ export async function far(
             secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : 0
             secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = bornSec
             secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
+            const hasBounds = Number.isFinite(s.lo?.[0]) && Number.isFinite(s.lo?.[1]) && Number.isFinite(s.lo?.[2])
+              && Number.isFinite(s.hi?.[0]) && Number.isFinite(s.hi?.[1]) && Number.isFinite(s.hi?.[2])
+            if (hasBounds) {
+              secF32[16] = Math.floor(s.lo[0] - anchor[0]) - 1
+              secF32[17] = Math.floor(s.lo[1] - anchor[1]) - 1
+              secF32[18] = Math.floor(s.lo[2] - anchor[2]) - 1
+              secF32[19] = 1
+              secF32[20] = Math.ceil(s.hi[0] - anchor[0]) + 1
+              secF32[21] = Math.ceil(s.hi[1] - anchor[1]) + 1
+              secF32[22] = Math.ceil(s.hi[2] - anchor[2]) + 1
+              secF32[23] = 0
+            } else {
+              secF32[16] = 0; secF32[17] = 0; secF32[18] = 0; secF32[19] = 0
+              secF32[20] = 0; secF32[21] = 0; secF32[22] = 0; secF32[23] = 0
+            }
             const slot = allocBlock(secBytes)
             // The tile's box is what its faces fill, once any are here (a face may reach past its tile).
             if (!t.bounded) { t.lo = [...s.lo]; t.hi = [...s.hi]; t.bounded = true }
@@ -2686,7 +2723,7 @@ export async function far(
     if (tested && cull && pipes) {
       if (cull.has('opaque')) {
         out.setPipeline(depthSeedPipe!)
-        out.draw(3)
+        cull.issueSeed(out)
         out.setPipeline(pipes.opaque)
         cull.issue(out, 'opaque')
       }

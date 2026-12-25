@@ -65,7 +65,7 @@ export const RULES = [
   [/^engine\/page\/material\/surface-class\.ts$/, 'textureless finishes and filtered joint relief (#2648)', ['types', 'surface-class', 'plaster-chrome', 'style-c-walls']],
   [/^engine\/test\/style-c-walls\.mjs$/, "Style C's wall colours near and far (its frame checks read a capture: --png)", ['style-c-walls']],
   [/^engine\/test\/clay-tone\.mjs$/, 'Clay & Powell dusk/day reference tone judge (its frame checks read captures: --dusk/--day) (#2648)', ['clay-tone']],
-  [/^engine\/(?:page|test)\/far-cull\.(?:ts|mjs)$/, "the far city's faces tested on the GPU (#2590; its picture check needs a build: far-cull --gpu --dist)", ['types', 'far-cull', 'far-draws', 'far-upload', 'pipeline-chokepoint']],
+  [/^engine\/(?:page\/(?:far-cull|hiz-cull)\.ts|test\/(?:far-cull|far-hiz-pyramid)\.mjs)$/, "the far city's faces tested on the GPU and unified Reversed-Z Hi-Z pyramid (#2590, #2646; picture check needs a build: far-cull --gpu --dist)", ['types', 'far-cull', 'far-hiz-pyramid', 'far-draws', 'far-upload', 'first-use-warmup', 'render-graph', 'pipeline-chokepoint']],
   [/^engine\/(page\/(decals|world-marks)\.ts|test\/(decal-boxes|bullet-carve-decals)\.mjs)$/, 'what shots, blasts and tyres leave on the world (#2590)', ['types', 'decal-boxes', 'bullet-carve-decals', 'night-racing-shade', 'pipeline-chokepoint', 'combat-v4-optics', 'feature-registry']],
   [/^engine\/test\/far-bay-horizon\.mjs$/, 'the Bay horizon geometry (its SF frame check needs a build; run it with --gpu)', ['far-bay-horizon']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
