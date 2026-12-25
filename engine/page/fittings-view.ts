@@ -2,7 +2,7 @@
 // brackets, in SF's shared overlay pass. Every template at both levels of detail sits in one storage buffer the vertex
 // shader pulls from, so templates of one group share a draw. A template's corner is a base plus a slope times the
 // record's size, which lets an awning grow without stretching its binding, hem or lining. Lettering is the street sign
-// pass's (`Fittings.signs`). Pipelines are compiled only when somebody asks for them, which is behind `?fittings=1`.
+// pass's (`Fittings.signs`). Pipelines are prewarmed behind the loader when fittings are enabled (default ON; `?fittings=0` disables).
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { FITTING_BUDGETS, INSTANCE_WORDS, SORT, type Fittings, type FittingTier } from './fittings.ts'
 import {
@@ -22,6 +22,34 @@ const UNIFORM_FLOATS = 40
 const LOOKS_FLOATS = (256 + 2 * 16) * 4
 /** Floats a pulled corner takes: base.xyz, kinds slot, slope.xyz, 1 where a sign's face is printed. */
 const CORNER_FLOATS = 8
+
+/** Plaster & Chrome roughness, rain-wetness & unlit-sign readability matrix shared by WGSL and CPU checks (#2647). */
+export const FITTINGS_FINISH = Object.freeze({
+  awning: Object.freeze({ dryRough: 0.86, wetRough: 0.45, wetDarken: 0.62 }),
+  enamel: Object.freeze({ dryRough: 0.32, wetRough: 0.12, wetDarken: 1.0 }),
+  ironwork: Object.freeze({ dryRough: 0.52, wetRough: 0.25, wetDarken: 1.0, metallic: 0.24 }),
+  trim: Object.freeze({
+    woodDryRough: 0.62, woodWetRough: 0.34,
+    plasterDryRough: 0.78, plasterWetRough: 0.44,
+    wetDarken: 0.72,
+  }),
+  /** Gentle night sky/street readability floor for unlit sign boards (matching storefront-signs.ts). */
+  unlitSignAmbientFloor: 0.22,
+})
+
+/** Exact CPU mirror of WGSL `fitWetCover(rain, ny, isCloth)`: tops soak, valances/uprights dampen, undersides stay dry. */
+export function fittingWetCover(rain: number, ny: number, isCloth: boolean): number {
+  const clamp = (x: number, lo: number, hi: number) => Math.min(Math.max(Number.isFinite(x) ? x : lo, lo), hi)
+  const smoothstep = (e0: number, e1: number, x: number) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1)
+    return t * t * (3 - 2 * t)
+  }
+  const r = clamp(rain, 0, 1)
+  const upright = isCloth ? 0.65 : 0.55
+  const exposed = upright + (1 - upright) * smoothstep(0.1, 0.35, ny)
+  const dryUnder = 1 - smoothstep(0.05, 0.25, -ny)
+  return smoothstep(0.02, 0.60, r * exposed * dryUnder)
+}
 
 type Kind = 'awning' | 'sign' | 'fire' | 'railing' | 'bracket'
 const KIND: Partial<Record<number, Kind>> = {
@@ -53,7 +81,7 @@ export function buildFittingTemplates() {
   }
   for (const lod of lods) rigid(signMesh('Fascia', lod), NOMINAL.Fascia)
   for (const lod of lods) rigid(signMesh('Blade', lod), NOMINAL.Blade)
-  for (const lod of lods) rigid(fireEscapeMesh(lod), NOMINAL.FireEscape)
+  for (const form of [0, 1] as const) for (const lod of lods) rigid(fireEscapeMesh(lod, form), NOMINAL.FireEscape)
   // A railing's record says how far it stands out, not how thick its bars are.
   for (const form of [0, 1, 2] as const) for (const lod of lods) rigid(railingMesh(form, lod), NOMINAL.Railing, true)
   for (const lod of lods) rigid(bracketMesh(lod), NOMINAL.Bracket)
@@ -64,9 +92,9 @@ function templateOf(sort: number, form: number, lod: FittingLod): number {
   if (sort === SORT.Awning) return three * 2 + lod
   if (sort === SORT.Fascia) return 6 + lod
   if (sort === SORT.Blade) return 8 + lod
-  if (sort === SORT.FireEscape) return 10 + lod
-  if (sort === SORT.Railing) return 12 + three * 2 + lod
-  return 18 + lod
+  if (sort === SORT.FireEscape) return 10 + (form === 1 ? 2 : 0) + lod
+  if (sort === SORT.Railing) return 14 + three * 2 + lod
+  return 20 + lod
 }
 
 /** Which levels of detail a tier's kinds use, and which draw each goes in. Sharing a draw costs the shorter template
@@ -138,9 +166,11 @@ export function createFittingLayout(tier: FittingTier, ranges: readonly Template
 
     for (let i = 0; i < n; i++) {
       const o = i * INSTANCE_WORDS, meta = u[o + 3], sort = (meta >>> 20) & 15, form = (meta >>> 17) & 3
+      // Lowest fire-escape balconies (`form === 1`) or non-storey drop heights (`< 2 m`) draw balcony-only with no hanging stair.
+      const templateForm = sort === SORT.FireEscape && (form === 1 || f[o + 5] < 20) ? 1 : form
       const levels = GROUPS[tier][kindAt(i)]
       const put = (at: { group: number; lod: FittingLod }, turn: number, dx = 0, dz = 0, wide = f[o + 4]) => {
-        const to = cursor[at.group]++ * INSTANCE_WORDS, { first, count } = ranges[templateOf(sort, form, at.lod)]
+        const to = cursor[at.group]++ * INSTANCE_WORDS, { first, count } = ranges[templateOf(sort, templateForm, at.lod)]
         uints.set(u.subarray(o, o + INSTANCE_WORDS), to)
         floats[to] += dx; floats[to + 2] += dz; floats[to + 4] = wide
         // (A turned run is one of a pair or stands alone, and is the same either way round.)
@@ -231,12 +261,14 @@ struct FitOut {
   @location(0) receiver: vec3f,
   @location(1) @interpolate(flat) normal: vec3f,
   @location(2) @interpolate(flat) albedo: vec3f,
-  // Roughness, metal, 1 on cloth, a lit face's own light.
+  // dryRough, wetRough, wetDarken, metallic.
   @location(3) @interpolate(flat) finish: vec4f,
   @location(4) lampAo: vec4f,
   @location(5) curClip: vec4f,
   @location(6) prevClip: vec4f,
   @location(7) @interpolate(flat) gone: f32,
+  // Bit flags: 1 cloth, 2 enamel sign, 4 lit sign face, 8 painted ironwork, 16 unlit sign board.
+  @location(8) @interpolate(flat) matTag: u32,
 }
 struct FitVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 
@@ -252,19 +284,25 @@ fn fitBayer4x4(px: vec2f) -> f32 {
 }
 
 // A corner in the fitting's own wall frame: x along, y up, z out from the wall.
-fn fitCorner(c: FitCorner, size: vec3f, sort: u32, form: u32) -> vec3f {
-  var p = c.base.xyz + c.slope.xyz * size;
-  // The lowest escape has no landing under it. Its ladder is drawn up clear of the street.
-  let deck = -10.0 * size.y / 32.0;
-  if (sort == 4u && form == 1u && p.y < deck) { p.y = deck + (p.y - deck) * 0.4; }
-  return p;
+fn fitCorner(c: FitCorner, size: vec3f) -> vec3f {
+  return c.base.xyz + c.slope.xyz * size;
 }
 
 // The nose of an awning lifts a few centimetres in the wind. Its fixing at the wall never moves.
-fn fitSway(slopeZ: f32, seed: u32, t: f32) -> f32 {
+fn fitSway(slopeZ: f32, seed: u32, t: f32, rain: f32) -> f32 {
   let wind = clamp(0.25 + shadeExtra.windInfo.z * 0.12 + shadeExtra.windInfo.w * 0.2, 0.0, 1.6);
+  let damp = mix(1.0, 0.85, clamp(rain, 0.0, 1.0));
   let phase = f32(seed & 1023u) * 0.00614;
-  return slopeZ * slopeZ * wind * 0.16 * (sin(t * 1.7 + phase) * 0.7 + sin(t * 4.3 + phase * 3.0) * 0.3);
+  return slopeZ * slopeZ * wind * damp * 0.16 * (sin(t * 1.7 + phase) * 0.7 + sin(t * 4.3 + phase * 3.0) * 0.3);
+}
+
+// Shared rain wetness cover from g.weather.x: tops soak, valances/uprights dampen, undersides stay dry.
+fn fitWetCover(rain: f32, ny: f32, isCloth: bool) -> f32 {
+  let r = clamp(rain, 0.0, 1.0);
+  let upright = select(0.55, 0.65, isCloth);
+  let exposed = mix(upright, 1.0, smoothstep(0.1, 0.35, ny));
+  let dryUnder = 1.0 - smoothstep(0.05, 0.25, -ny);
+  return smoothstep(0.02, 0.60, r * exposed * dryUnder);
 }
 
 @vertex fn vs(@builtin(vertex_index) vertex: u32, in: FitIn) -> FitOut {
@@ -277,13 +315,12 @@ fn fitSway(slopeZ: f32, seed: u32, t: f32) -> f32 {
     let mirrored = (in.turn & 0x10000u) != 0u;
     // Mirroring turns a triangle over, so its corners are taken the other way round.
     let corner = select(vertex % 3u, (3u - vertex % 3u) % 3u, mirrored);
-    let form = (in.turn >> 17u) & 3u;
     let sort = (in.turn >> 20u) & 15u;
     let size = in.size.xyz;
     let ca = corners[face];
-    let a = fitCorner(ca, size, sort, form);
-    let b = fitCorner(corners[face + 1u], size, sort, form);
-    let c = fitCorner(corners[face + 2u], size, sort, form);
+    let a = fitCorner(ca, size);
+    let b = fitCorner(corners[face + 1u], size);
+    let c = fitCorner(corners[face + 2u], size);
     let mine = corners[face + corner];
     var p = a;
     if (corner == 1u) { p = b; }
@@ -297,11 +334,12 @@ fn fitSway(slopeZ: f32, seed: u32, t: f32) -> f32 {
     let n = along * ln.x + vec3f(0.0, ln.y, 0.0) + away * ln.z;
     let base = in.pos + u.shift + along * p.x + away * p.z + vec3f(0.0, p.y, 0.0);
 
+    let rain = clamp(g.weather.x, 0.0, 1.0) * (1.0 - clamp(g.weather.w, 0.0, 1.0));
     let hasField = shadeExtra.windInfo.z > 0.001;
     let isAwning = sort == 1u;
     let slack = select(0.0, mine.slope.z, isAwning);
-    let now = fitSway(slack, in.look.z, select(u.timeSec, shadeExtra.windState.x, hasField));
-    let before = fitSway(slack, in.look.z, select(u.prevTimeSec, shadeExtra.windState.y, hasField));
+    let now = fitSway(slack, in.look.z, select(u.timeSec, shadeExtra.windState.x, hasField), rain);
+    let before = fitSway(slack, in.look.z, select(u.prevTimeSec, shadeExtra.windState.y, hasField), rain);
     let lift = vec3f(0.0, 0.8, 0.0) + away * 0.6;
     let cur = base + lift * now;
     let prev = base + lift * before + u.eyeDelta;
@@ -325,10 +363,28 @@ fn fitSway(slopeZ: f32, seed: u32, t: f32) -> f32 {
     let stuff = kind & 15u;
     let tone = 0.95 + 0.1 * f32((in.look.z >> 10u) & 255u) / 255.0;
     out.albedo = select(looks.stuff[stuff].rgb, looks.palette[own].rgb, own != 0u) * tone;
-    let lit = (in.turn & 0x1000000u) != 0u && ca.slope.w > 0.5;
-    out.finish = vec4f(looks.finish[stuff].xy, select(0.0, 1.0, isAwning && slot != 2u), select(0.0, 1.0, lit));
+    let isSign = sort == 2u || sort == 3u;
+    let signLit = (in.turn & 0x1000000u) != 0u;
+    let isLitFace = signLit && ca.slope.w > 0.5;
+    let isCloth = isAwning && slot != 2u;
+    let isEnamel = isSign && slot != 2u;
+    let isIronwork = sort == 4u || sort == 5u || ((isAwning || isSign) && slot == 2u) || (sort == 6u && stuff == 12u);
+    var fin = looks.finish[stuff];
+    var tag = 0u;
+    if (isCloth) {
+      fin = vec4f(${FITTINGS_FINISH.awning.dryRough.toFixed(2)}, ${FITTINGS_FINISH.awning.wetRough.toFixed(2)}, ${FITTINGS_FINISH.awning.wetDarken.toFixed(2)}, 0.0);
+      tag = 1u;
+    } else if (isEnamel) {
+      fin = vec4f(${FITTINGS_FINISH.enamel.dryRough.toFixed(2)}, ${FITTINGS_FINISH.enamel.wetRough.toFixed(2)}, ${FITTINGS_FINISH.enamel.wetDarken.toFixed(2)}, 0.0);
+      tag = 2u | select(0u, 4u, isLitFace) | select(0u, 16u, !signLit);
+    } else if (isIronwork) {
+      fin = vec4f(${FITTINGS_FINISH.ironwork.dryRough.toFixed(2)}, ${FITTINGS_FINISH.ironwork.wetRough.toFixed(2)}, ${FITTINGS_FINISH.ironwork.wetDarken.toFixed(2)}, ${FITTINGS_FINISH.ironwork.metallic.toFixed(2)});
+      tag = 8u;
+    }
+    out.finish = fin;
+    out.matTag = tag;
     var lamp = vec3f(0.0);
-    if (nightT2() > 0.0) { lamp = localIrradiance(g.eye + out.receiver, n, 0.95); }
+    if (${STYLE_C ? 'nightT2() > 0.0 || g.weather.z > 0.01' : 'g.weather.z > 0.01'}) { lamp = localIrradiance(g.eye + out.receiver, n, 0.95); }
     // fittings-mesh.ts's own shade: darker beneath, and in the crease where the fitting meets the masonry.
     out.lampAo = vec4f(lamp, 0.68 + 0.2 * ln.y + 0.1 * clamp(p.z * 0.5, 0.0, 1.0));
     out.gone = in.size.w;
@@ -357,14 +413,24 @@ fn fitColour(in: FitOut) -> vec4f {
   let scene = sampleShopLight(vec2i(in.pos.xy), max(in.curClip.w, NEAR), dist, u.fineScale);
   let under = smoothstep(-0.1, -0.5, n.y);
   let bounce = ${STYLE_C ? 'dayBounce(scene.giIrr)' : 'scene.giIrr'};
-  let night = nightT2();
+  let isCloth = (in.matTag & 1u) != 0u;
+  let isEnamel = (in.matTag & 2u) != 0u;
+  let isLitSign = (in.matTag & 4u) != 0u;
+  let isIronwork = (in.matTag & 8u) != 0u;
+  let isUnlitSign = (in.matTag & 16u) != 0u;
+  let rain = clamp(g.weather.x, 0.0, 1.0) * (1.0 - clamp(g.weather.w, 0.0, 1.0));
+  let wet = fitWetCover(rain, n.y, isCloth);
+  let rough = mix(in.finish.x, in.finish.y, wet);
+  let wetAlbedo = in.albedo * mix(1.0, in.finish.z, wet);
+  let night = ${STYLE_C ? 'max(nightT2(), clamp(g.weather.z, 0.0, 1.0))' : 'clamp(g.weather.z, 0.0, 1.0)'};
+  let lampWeight = min(1.0, night * 4.0);
   let shade = clamp(in.lampAo.w, 0.4, 1.0);
   skyShIrr = surfaceSkySH(n);
-  ${STYLE_C ? `nightAlbedo = dot(in.albedo, vec3f(0.2126, 0.7152, 0.0722));
+  ${STYLE_C ? `nightAlbedo = dot(wetAlbedo, vec3f(0.2126, 0.7152, 0.0722));
   nightGlowW = ${nightGlowAtWgsl('receiver', 10)};` : ''}
   giOverride = vec4f(scene.giIrr, scene.giMix * (1.0 - under));
   var col = vec3f(0.0);
-  if (in.finish.z > 0.5) {
+  if (isCloth) {
     // Cloth takes light through itself, as the shopfronts' painted canvas does (shop-shading.ts).
     let ndv = abs(dot(n, rd));
     let fill = ambientLight(n, ndv, g.sun, direct).irrad;
@@ -373,13 +439,36 @@ fn fitColour(in: FitOut) -> vec4f {
     skyShIrr = surfaceSkySH(-n);
     let behind = ambientLight(-n, ndv, g.sun, direct).irrad;
     let sky = shopIndirectFill(fill, behind, in.lampAo.xyz, night, n.y, true, scene.ao * shade, scene.giMix, bounce);
-    col = ${STYLE_C ? 'dayPaint(in.albedo)' : 'in.albedo'} * (sky + g.lightSun.rgb * direct * 0.59);
+    col = ${STYLE_C ? 'dayPaint(wetAlbedo)' : 'wetAlbedo'} * (sky + g.lightSun.rgb * direct * 0.59);
+    // Soft damp sheen on wet awning tops and valances; undersides have wet == 0 and stay dry.
+    let f0 = mix(0.04, 0.02, wet);
+    let om = 1.0 - clamp(ndv, 0.0, 1.0);
+    let fres = f0 + (1.0 - f0) * om * om * om * om * om;
+    col += (sky + g.lightSun.rgb * (direct * 0.35)) * (wet * fres * (1.0 - rough));
   } else {
     let ao = max(scene.ao * shade, 0.18);
-    col = shadePbrAo(in.albedo, n, rd, g.sun, direct, ao, vec3f(ao), ao, in.finish.x, 0.0, in.finish.y);
-    col += in.albedo * (bounce * (0.28 * scene.giMix * under * ao) + in.lampAo.xyz * (0.72 * min(1.0, night * 4.0)));
+    let ndv = max(dot(n, -rd), 0.001);
+    let om = 1.0 - ndv;
+    let dampFres = 0.02 + 0.98 * om * om * om * om * om;
+    col = shadePbrAo(wetAlbedo, n, rd, g.sun, direct, ao, vec3f(ao), ao, rough, 0.0, in.finish.w);
+    col += wetAlbedo * (bounce * (0.28 * scene.giMix * under * ao));
+    // Unlit sign boards keep a gentle ~0.22 night readability floor (never glowing), then take street-lamp irradiance.
+    if (isUnlitSign) {
+      let unlitFloor = wetAlbedo * (vec3f(0.96, 1.00, 1.10) * (${FITTINGS_FINISH.unlitSignAmbientFloor.toFixed(2)} * night));
+      col = max(col, unlitFloor);
+    }
+    col += wetAlbedo * (in.lampAo.xyz * (0.72 * lampWeight));
+    // Crisp damp specular glint on wet painted ironwork & enamel signs without washing out paint albedo.
+    let glintScale = select(0.0, select(0.16, 0.24, isIronwork), isIronwork || isEnamel);
+    if (wet > 0.0 && glintScale > 0.0) {
+      let skyGlint = g.skyHorizon.rgb * (0.14 * max(g.skyGain.y, 0.25)) + g.lightFill.rgb * 0.20;
+      let lampGlint = in.lampAo.xyz * (0.35 * lampWeight);
+      col += (skyGlint + lampGlint) * (wet * dampFres * (1.0 - rough) * glintScale * ao);
+    }
     // A lit board past reading distance, or before its lettering is painted over it.
-    col += in.albedo * (in.finish.w * night * 0.9);
+    if (isLitSign) {
+      col += wetAlbedo * (night * 0.9);
+    }
   }
   col = surfaceAir(col, hazeColour(rd), rd, dist, ndc * vec2f(0.5, -0.5) + 0.5);
   if (g.fog.x > 0.0) { col = inFog(col, rd, dist); }
@@ -482,7 +571,24 @@ function looksData(): Float32Array<ArrayBuffer> {
   out.set(palette())
   for (let i = 0; i < 16; i++) {
     out.set([...stuff.subarray(i * 8, i * 8 + 3), 1], (256 + i) * 4)
-    out.set([stuff[i * 8 + 4], stuff[i * 8 + 7]], (272 + i) * 4)
+    let dryRough = stuff[i * 8 + 4]
+    let wetRough = Math.max(0.12, dryRough * 0.55)
+    let metallic = stuff[i * 8 + 7]
+    const wetDarken = i === 12
+      ? FITTINGS_FINISH.ironwork.wetDarken
+      : metallic > 0.1 ? 1.0 : FITTINGS_FINISH.trim.wetDarken
+    if (i === 9) {
+      dryRough = FITTINGS_FINISH.trim.plasterDryRough
+      wetRough = FITTINGS_FINISH.trim.plasterWetRough
+    } else if (i === 10) {
+      dryRough = FITTINGS_FINISH.trim.woodDryRough
+      wetRough = FITTINGS_FINISH.trim.woodWetRough
+    } else if (i === 12) {
+      dryRough = FITTINGS_FINISH.ironwork.dryRough
+      wetRough = FITTINGS_FINISH.ironwork.wetRough
+      metallic = FITTINGS_FINISH.ironwork.metallic
+    }
+    out.set([dryRough, wetRough, wetDarken, metallic], (272 + i) * 4)
   }
   return out
 }
