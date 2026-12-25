@@ -36,6 +36,13 @@ const WAITED: f32 = 0.5;
 #[derive(Clone, Copy)]
 pub(super) struct Crown { at: [i32; 3], from: u32, way: V, left: f32 }
 
+impl Crown {
+    /// Whether it is the crown over a stem with this foot, `near` cells round it.
+    pub(super) fn over(&self, foot: [i32; 3], near: i32) -> bool {
+        [0, 2].iter().all(|&a| (self.at[a] - foot[a]).abs() <= near)
+    }
+}
+
 /// A stem that stands.
 #[derive(Clone, Copy)]
 pub(super) struct Trunk {

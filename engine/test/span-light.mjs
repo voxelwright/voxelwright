@@ -102,7 +102,7 @@ const barks = [...trees.matchAll(/colour\((\d+), (\d+)\)/g)].filter((m) => /kind
 const pole = Number(text('bay/street_furniture.py').match(/WOOD = .*\b10 \| (\d+) << 8/)[1])
 assert.ok(barks.length >= 3, `${barks.length} trunk paints are read from the core`)
 assert.deepEqual([...new Set([...barks, pole])].sort(), [...BARE_WOOD], 'every trunk and pole paint is known as no wall')
-const coarse = litPrimaryWgsl({ options: { surveyedWalls: true } }, false, false).match(/if \(faced && [^\n]*stuff == 9u[^\n]*spanBare\(p\)\) \{/)?.[0]
+const coarse = litPrimaryWgsl({ options: { surveyedWalls: true } }, false, false).match(/if \([^\n]*\bfaced && [^\n]*stuff == 9u[^\n]*spanBare\(p\)\) \{/)?.[0]
 assert.ok(coarse && BARE_WOOD.every((paint) => coarse.includes(`ci != ${paint}u`)), 'a coarse trunk has no lit windows')
 
 function packed(of) {

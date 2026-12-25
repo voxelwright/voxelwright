@@ -1,6 +1,7 @@
 // Surveyed trees, hedges, shrubs and planter plants (#2647). World units here and at the worker boundary are
 // 10 cm cells. A hedge lobe is a lobe of the `shrub` form with its own reach and cap.
 import type { DynamicShadows } from './dynamic-shadows.ts'
+import { type DownTree, FallenTrees, MAX_DOWN } from './fallen-trees.ts'
 import { lobeMesh, palmMesh, VERTEX_WORDS, type LobeForm, type PalmForm } from './street-tree-mesh.ts'
 
 export const TREE_STRIDE = 12 // bay/trees.rs TreeWire
@@ -11,11 +12,23 @@ export const TREE_BUDGETS = {
   desktop: { reach: 2600, trees: 1280, lobes: 8192, hedgeReach: 800, hedges: 4096, instances: 12288 },
   phone: { reach: 1200, trees: 320, lobes: 1536, hedgeReach: 400, hedges: 512, instances: 2048 },
 } as const
+/** The last cells of a tier's reach, over which a tree dissolves. Its leaf cells are still drawn under it there. */
+export const TREE_FADE = 220
 /** Trunks and palm stems cast from here as boxes in the moving shadows' map (dynamic-shadows.ts), as far as that map
  * reaches: the makers leave their cells out of the picture, and the sun's own map with them. */
 export const TRUNK_SHADOWS = { reach: 1100, desktop: 128, phone: 0 } as const
 /** Floats of one box: middle xyz, half extents xyz, then its turn as a quaternion xyzw. */
 export const TRUNK_BOX_FLOATS = 10
+/** Set in the flags of an instance that lies: its place is counted from its body's middle, in the body's own axes, and
+ * its ID word is the row of `writePoses` that says where the body is. */
+export const POSED = 1 << 27
+/** Floats of one such row: the body's place from the eye and its turn, now and in the frame before, each as four. */
+export const POSE_FLOATS = 16
+/** The slot of a record whose tree is down. Nothing draws it there, and its leaves have left the world: until they are out
+ * of the picture too they stay veiled (street-tree-view.ts). */
+export const DOWN_SLOT = -2
+/** How thin a stem is at its tip, as a share of its foot (`stemMesh`). */
+const STEM_TIP = { palm: 0.84, other: 0.55 } as const
 export type TreeAsk = { kind: 'trees'; id: number; x: number; z: number; size: number }
 export type TreeAnswer = { kind: 'trees'; id: number } & (
   | { words: Int32Array<ArrayBuffer> } | { unavailable: true } | { lacking: true } | { failed: string }
@@ -73,7 +86,17 @@ function clumpCentres(form: Crown): Float64Array {
 }
 
 type Tear = { samples: Uint8Array; mask: number }
-type Tree = { id: number; start: number; end: number; hidden: boolean; selected: boolean; hedge: boolean }
+type Tree = {
+  id: number; start: number; end: number; hidden: boolean; selected: boolean; hedge: boolean
+  /** Whether it has come down (fallen-trees.ts), and how many cells of its stem are drawn standing all the same. */
+  down: boolean; stub: number
+}
+/** A tree that lies: its records and clump masks as they were when it fell, whatever becomes of its tile. */
+type Lying = {
+  tree: DownTree; words: Int32Array; masks: Uint32Array; selected: boolean
+  /** Where its body was drawn last: place and turn. */
+  was: Float64Array; drawn: boolean
+}
 /** Only slots >= 0 are uploaded. A5 can read the original veil bounds with treeWire(words, i). */
 export type ReadyTreeTile = { x: number; z: number; words: Int32Array; slots: Int32Array }
 type Loaded = ReadyTreeTile & {
@@ -191,7 +214,7 @@ function load(tile: Tile, reply: Int32Array): Loaded {
     const last = trees.at(-1)
     if (last?.id === id && last.hedge === hedge) last.end += TREE_STRIDE
     else {
-      trees.push({ id, start: i, end: i + TREE_STRIDE, hidden: false, selected: false, hedge })
+      trees.push({ id, start: i, end: i + TREE_STRIDE, hidden: false, selected: false, hedge, down: false, stub: 0 })
       if (!hedge) roots++
     }
   }
@@ -226,7 +249,8 @@ function dropHedges(tile: Loaded) {
  * replay persistent world edits for that tile before pack(). All local state
  * (including hides and damage) belongs to the tile and dies on eviction. A held
  * tile whose hedges were dropped for distance is heard again when the camera
- * returns: its tree damage and hides stay, and the replay tears its hedges. */
+ * returns: its tree damage and hides stay, and the replay tears its hedges.
+ * A tree that has come down is left out where it stood and drawn on its body (`fallen`), in the same instances. */
 export class StreetTrees {
   readonly budget: typeof TREE_BUDGETS[keyof typeof TREE_BUDGETS]
   readonly floats: Float32Array<ArrayBuffer>
@@ -248,12 +272,18 @@ export class StreetTrees {
   private readonly trunkShadows: number
   private readonly trunkFar: Float64Array
   private readonly trunkBoxes: Float32Array
+  private readonly fallen: FallenTrees
+  private readonly lying = new Map<number, Lying>()
+  /** Those of them that are packed, by their rows in `writePoses`. */
+  private readonly posed: Lying[] = []
   anchorX = 0
   anchorZ = 0
   count = 0
 
-  constructor(tier: keyof typeof TREE_BUDGETS) {
+  constructor(tier: keyof typeof TREE_BUDGETS, fallen = new FallenTrees()) {
     this.budget = TREE_BUDGETS[tier]
+    this.fallen = fallen
+    fallen.heard = () => this.hearFallen()
     this.trunkShadows = TRUNK_SHADOWS[tier]
     this.trunkFar = new Float64Array(this.trunkShadows)
     this.trunkBoxes = new Float32Array(this.trunkShadows * TRUNK_BOX_FLOATS)
@@ -379,9 +409,37 @@ export class StreetTrees {
     if (tile.loaded) carry(tile.loaded, next)
     tile.loaded = next
     this.trim()
-    this.select()
+    if (this.fallen.trees.size) this.hearFallen()
+    else this.select()
     this.invalidate()
     return !!tile.loaded
+  }
+
+  /** What stands and what lies changed, or a tile came that may hold some of it. */
+  private hearFallen() {
+    const { trees } = this.fallen
+    for (const [id, { tree }] of this.lying) if (trees.get(id) !== tree || !tree.piece) {
+      // The same tree told again (its body was cut): its mesh goes on with the new piece.
+      const now = trees.get(id), lie = this.lying.get(id)!
+      if (now?.piece) { lie.tree = now; lie.drawn = false }
+      else this.lying.delete(id)
+    }
+    for (const { loaded } of this.tiles) {
+      if (!loaded) continue
+      for (const tree of loaded.trees) {
+        if (tree.hedge) continue
+        const down = trees.get(tree.id)
+        tree.down = !!down
+        if (!down?.piece || this.lying.has(tree.id) || this.lying.size >= MAX_DOWN) continue
+        const masks = new Uint32Array((tree.end - tree.start) / TREE_STRIDE)
+        for (let r = 0; r < masks.length; r++) masks[r] = loaded.tears.get(tree.start + r * TREE_STRIDE)?.mask ?? INTACT
+        this.lying.set(tree.id, {
+          tree: down, words: loaded.words.slice(tree.start, tree.end), masks, selected: false, was: new Float64Array(7), drawn: false,
+        })
+      }
+    }
+    this.select()
+    this.invalidate()
   }
 
   /** The nearest-first step of a hedge lobe, or -1 if it is not to be drawn. */
@@ -406,6 +464,22 @@ export class StreetTrees {
     let whole = 0, room: number = this.budget.hedges
     while (whole < BINS && bins[whole] <= room) room -= bins[whole++]
     let roots = 0, records = 0
+    // What lies comes first: there is little of it, and it is what moves. It is a mesh only where meshes do not dissolve:
+    // unlike a tree that stands it has no cells under it. A body of two trees is drawn as both or neither.
+    for (const lie of this.lying.values()) {
+      const { pos } = lie.tree.piece!, n = lie.masks.length
+      const near = (pos[0] - this.eyeX) ** 2 + (pos[2] - this.eyeZ) ** 2 <= (this.budget.reach - TREE_FADE) ** 2
+      const selected = near && roots < this.budget.trees && records + n <= this.budget.lobes
+      if (selected) { roots++; records += n }
+      if (lie.selected !== selected) this.invalidate()
+      lie.selected = selected
+    }
+    for (const lie of this.lying.values()) {
+      if (!lie.selected || !this.partOfCells(lie.tree.body)) continue
+      lie.selected = false
+      this.invalidate()
+    }
+    for (const lie of this.lying.values()) if (lie.tree.shown !== lie.selected) this.fallen.show(lie.tree, lie.selected)
     for (const { loaded } of this.tiles) {
       if (!loaded) continue
       const w = loaded.words
@@ -418,14 +492,24 @@ export class StreetTrees {
           if (selected && step === whole) room -= n
         } else {
           const dx = w[tree.start + 2] / SCALE - this.eyeX, dz = w[tree.start + 4] / SCALE - this.eyeZ
-          selected = !tree.hidden && roots < this.budget.trees && records + n <= this.budget.lobes &&
+          const room = !tree.hidden && roots < this.budget.trees && records + n <= this.budget.lobes &&
             dx * dx + dz * dz <= this.budget.reach ** 2
-          if (selected) { roots++; records += n }
+          selected = room && !tree.down
+          const stub = room && tree.down && (w[tree.start + 1] & 255) === 1 ? this.fallen.trees.get(tree.id)?.stump ?? 0 : 0
+          if (selected) { roots++; records += n } else if (stub) { roots++; records++ }
+          if (tree.stub !== stub) this.invalidate()
+          tree.stub = stub
         }
         if (tree.selected !== selected) this.invalidate()
         tree.selected = selected
       }
     }
+  }
+
+  /** Whether a body is also of a tree whose mesh is not drawn: then its cells are. */
+  private partOfCells(body: number): boolean {
+    for (const tree of this.fallen.trees.values()) if (tree.body === body && !this.lying.get(tree.id)?.selected) return true
+    return false
   }
 
   private hide(id: number, hidden: boolean) {
@@ -470,7 +554,12 @@ export class StreetTrees {
       if (!loaded) continue
       for (const tree of loaded.trees) if (tree.selected) {
         for (let i = tree.start; i < tree.end; i += TREE_STRIDE) this.groups[family(loaded.words[i + 1])].count++
-      }
+      } else if (tree.stub) this.groups[family(loaded.words[tree.start + 1])].count++
+    }
+    this.posed.length = 0
+    for (const lie of this.lying.values()) if (lie.selected) {
+      this.posed.push(lie)
+      for (let i = 0; i < lie.words.length; i += TREE_STRIDE) this.groups[family(lie.words[i + 1])].count++
     }
     this.count = 0
     for (const group of this.groups) {
@@ -478,33 +567,93 @@ export class StreetTrees {
       this.count += group.count
       group.count = 0
     }
-    const f = this.floats, u = this.uints
+    const f = this.floats
     for (const { loaded } of this.tiles) {
       if (!loaded) continue
       const w = loaded.words
       loaded.slots.fill(-1)
-      for (const tree of loaded.trees) if (tree.selected) {
-        for (let i = tree.start; i < tree.end; i += TREE_STRIDE) {
-          const group = this.groups[family(w[i + 1])]
-          const slot = group.first + group.count++, j = slot * INSTANCE_WORDS
-          loaded.slots[i / TREE_STRIDE] = slot
-          f[j] = (w[i + 2] - this.anchorX * SCALE) / SCALE
-          f[j + 1] = w[i + 3] / SCALE
-          f[j + 2] = (w[i + 4] - this.anchorZ * SCALE) / SCALE
-          f[j + 3] = (w[i + 8] & 65535) / TURN
-          f[j + 4] = w[i + 5] / SCALE
-          f[j + 5] = w[i + 6] / SCALE
-          f[j + 6] = w[i + 7] / SCALE
-          u[j + 7] = loaded.tears.get(i)?.mask ?? INTACT
-          u[j + 8] = tree.id
-          u[j + 9] = w[i + 1]
-          u[j + 10] = w[i + 9]
-          u[j + 11] = w[i + 10]
+      for (const tree of loaded.trees) {
+        if (tree.selected) {
+          for (let i = tree.start; i < tree.end; i += TREE_STRIDE) {
+            loaded.slots[i / TREE_STRIDE] = this.put(w, i, tree.id, loaded.tears.get(i)?.mask ?? INTACT, this.anchorX, 0, this.anchorZ)
+          }
+        } else if (tree.down) {
+          loaded.slots.fill(DOWN_SLOT, tree.start / TREE_STRIDE, tree.end / TREE_STRIDE)
+          if (tree.stub) {
+            const j = this.put(w, tree.start, tree.id, INTACT, this.anchorX, 0, this.anchorZ) * INSTANCE_WORDS
+            f[j + 5] = tree.stub + 1 // up to the top of its last cell
+            f[j + 6] = 0
+          }
         }
+      }
+    }
+    for (let row = 0; row < this.posed.length; row++) {
+      const { tree, words, masks } = this.posed[row], { low, com } = tree.piece!.born
+      for (let i = 0; i < words.length; i += TREE_STRIDE) {
+        const j = this.put(words, i, row, masks[i / TREE_STRIDE], low[0] + com[0], low[1] + com[1], low[2] + com[2]) * INSTANCE_WORDS
+        this.uints[j + 9] |= POSED
+        if ((words[i + 1] & 255) !== 1) continue
+        // The stem goes from where it was parted, as thick and as far over as it was there.
+        const high = f[j + 5], u = Math.min(0.95, Math.max(0, tree.cut) / high), lean = f[j + 6]
+        const tip = family(words[i + 1]) === 8 ? STEM_TIP.palm : STEM_TIP.other
+        const angle = f[j + 3] * 2 * Math.PI
+        f[j] += Math.cos(angle) * lean * u * u
+        f[j + 1] += high * u
+        f[j + 2] += Math.sin(angle) * lean * u * u
+        f[j + 4] *= 1 - (1 - tip) * u
+        f[j + 5] = high * (1 - u)
+        f[j + 6] = lean * (1 - u * u)
       }
     }
     this.dirty = false
     return ++this.revision
+  }
+
+  /** Writes a record as the next instance of its group, its place counted from here, and returns its slot. */
+  private put(w: Int32Array, i: number, id: number, mask: number, fromX: number, fromY: number, fromZ: number): number {
+    const f = this.floats, u = this.uints, group = this.groups[family(w[i + 1])]
+    const slot = group.first + group.count++, j = slot * INSTANCE_WORDS
+    f[j] = (w[i + 2] - fromX * SCALE) / SCALE
+    f[j + 1] = (w[i + 3] - fromY * SCALE) / SCALE
+    f[j + 2] = (w[i + 4] - fromZ * SCALE) / SCALE
+    f[j + 3] = (w[i + 8] & 65535) / TURN
+    f[j + 4] = w[i + 5] / SCALE
+    f[j + 5] = w[i + 6] / SCALE
+    f[j + 6] = w[i + 7] / SCALE
+    u[j + 7] = mask
+    u[j + 8] = id
+    u[j + 9] = w[i + 1]
+    u[j + 10] = w[i + 9]
+    u[j + 11] = w[i + 10]
+    return slot
+  }
+
+  /** Where the body of a `POSED` instance is, by its row. */
+  poseAt(row: number): readonly [number, number, number] | null { return this.posed[row]?.tree.piece?.pos ?? null }
+
+  /**
+   * Writes a row for each packed tree that lies, `POSE_FLOATS` each: where its body is drawn now, from this eye, and where
+   * it was drawn when this was last asked, from the eye there was then. Returns how many. Allocates nothing: it is asked
+   * every frame, and is all a body that moves costs.
+   */
+  writePoses(out: Float32Array, at: number, eye: readonly number[], eyeWas: readonly number[] | null): number {
+    for (let row = 0; row < this.posed.length; row++) {
+      const lie = this.posed[row], { pos, rot } = lie.tree.piece!, was = lie.was, j = at + row * POSE_FLOATS
+      const known = lie.drawn && eyeWas !== null, from = known ? eyeWas : eye
+      for (let a = 0; a < 3; a++) {
+        out[j + a] = pos[a] - eye[a]
+        out[j + 8 + a] = (known ? was[a] : pos[a]) - from[a]
+        was[a] = pos[a]
+      }
+      for (let a = 0; a < 4; a++) {
+        out[j + 4 + a] = rot[a]
+        out[j + 12 + a] = known ? was[3 + a] : rot[a]
+        was[3 + a] = rot[a]
+      }
+      out[j + 3] = out[j + 11] = 0
+      lie.drawn = true
+    }
+    return this.posed.length
   }
 
   /**
@@ -567,13 +716,13 @@ export class StreetTrees {
   markUploaded(revision: number) {
     if (this.dirty || revision !== this.revision || this.readyTiles.size) return
     for (const { key, loaded } of this.tiles) {
-      if (loaded?.trees.some(t => t.selected)) this.readyTiles.set(key, loaded)
+      if (loaded?.trees.some(t => t.selected || t.down)) this.readyTiles.set(key, loaded)
     }
   }
   uploaded(tile: string) { return this.readyTiles.has(tile) }
 
   stats() {
-    let trees = 0, hedges = 0, records = 0, tears = 0, hidden = 0
+    let trees = 0, hedges = 0, records = 0, tears = 0, hidden = 0, down = 0
     for (const { loaded } of this.tiles) {
       if (!loaded) continue
       records += loaded.slots.length
@@ -582,8 +731,9 @@ export class StreetTrees {
         if (tree.hedge) hedges += (tree.end - tree.start) / TREE_STRIDE
         else trees++
         if (tree.hidden) hidden++
+        if (tree.down) down++
       }
     }
-    return { tiles: this.tiles.length, trees, hedges, records, tears, hidden, instances: this.count, bytes: this.uints.byteLength }
+    return { tiles: this.tiles.length, trees, hedges, records, tears, hidden, down, lying: this.lying.size, instances: this.count, bytes: this.uints.byteLength }
   }
 }

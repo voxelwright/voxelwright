@@ -83,13 +83,16 @@ impl Bodies {
     }
 
     pub(super) fn emit_born(&mut self, id: u32, count: usize, size: [usize; 3], com: V, born: [i32; 3], faces: Vec<u32>) {
-        let carved = self.list.iter().find(|b| b.id == id).and_then(|b| b.live.as_ref()).is_some_and(|l| l.carved);
+        let had = self.list.iter_mut().find(|b| b.id == id);
+        let (carved, timber) = had.map_or((false, Vec::new()), |b| (b.live.as_ref().is_some_and(|l| l.carved), b.still_timber()));
         let mut words = Vec::with_capacity(11 + faces.len());
         words.extend_from_slice(&[id, count as u32 | (carved as u32) << 31, size[0] as u32, size[1] as u32, size[2] as u32]);
         words.extend(com.iter().map(|v| v.to_bits()));
         words.extend(born.iter().map(|&v| v as u32));
         words.extend(faces);
         self.record(BORN, &words);
+        // Told as born again it is drawn anew: that it is a tree is told anew too.
+        self.tell_timber(id, &timber);
     }
 
     pub(super) fn born(&mut self, body: &Body) {
@@ -1303,6 +1306,7 @@ impl Bodies {
         // What nothing threw (a fire ate what held it, a wide box let it go) and is small comes down as rubble at
         // once, and is told as dust. As bodies, a burning street's crumbs were 500 new ones a second for as long as it
         // burnt (asked once a second, where the fire last ate), and the solver never caught up.
+        let (trees, pieces) = self.timber_of(pieces);
         let quiet = thrown.is_none_or(|(_, radius)| radius == 0);
         let (crumbs, mut pieces): (Vec<support::Loose>, Vec<support::Loose>) = pieces.into_iter().partition(|p| quiet && p.cells < SMALL);
         if !crumbs.is_empty() {
@@ -1326,7 +1330,7 @@ impl Bodies {
         let small_cap = self.debris_small_limit();
         // When loose pieces would exceed remaining body slots, prioritize the largest structural slabs so giant
         // collapsing sections always become rigid bodies while tiny splinters gracefully become dust.
-        if self.list.len().saturating_add(pieces.len()) > body_cap || pieces.len() > max_bodies {
+        if self.list.len().saturating_add(trees.len() + pieces.len()) > body_cap || trees.len() + pieces.len() > max_bodies {
             pieces.sort_unstable_by_key(|p| std::cmp::Reverse(p.cells));
         }
         let mut made = 0;
@@ -1342,8 +1346,9 @@ impl Bodies {
         } else {
             Vec::new()
         };
-        for p in pieces {
-            if made >= max_bodies || (p.cells < SMALL && debris >= small_cap) {
+        for (p, timber) in trees.into_iter().chain(pieces.into_iter().map(|p| (p, Vec::new()))) {
+            if made >= max_bodies || (timber.is_empty() && p.cells < SMALL && debris >= small_cap) {
+                self.tell_timber(0, &timber);
                 let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
                 self.record(DUST, &[mid[0], mid[1], mid[2], p.runs[0].kind as u32, p.cells as u32]);
                 continue;
@@ -1360,6 +1365,7 @@ impl Bodies {
                     sleep::RetireOutcome::None => {
                         let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
                         self.record(DUST, &[mid[0], mid[1], mid[2], p.runs[0].kind as u32, p.cells as u32]);
+                        self.tell_timber(0, &timber);
                         continue;
                     }
                 }
@@ -1392,7 +1398,11 @@ impl Bodies {
             if let Some((at, radius)) = thrown {
                 self.throw(&mut body, at, radius);
             }
+            if !timber.is_empty() {
+                body.fell_as(timber);
+            }
             self.born(&body);
+            self.tell_timber(body.id, &body.timber);
             made_here.push(body.id);
             if crush_tag != 0
                 && let Some((_, rem, prior)) = self.crush_groups.iter_mut().find(|(t, _, _)| *t == crush_tag)

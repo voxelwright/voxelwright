@@ -11,12 +11,14 @@ import test from 'node:test'
 import {
   buildStreetTreeTemplates,
   createStreetTreeView,
+  STREET_TREE_UNIFORM_BYTES,
   streetTreeWgsl,
   TREE_VIEW_BUDGETS,
   warmStreetTreePipelines,
 } from '../page/street-tree-view.ts'
 import { VERTEX_WORDS } from '../page/street-tree-mesh.ts'
-import { INSTANCE_WORDS, StreetTrees, TREE_STRIDE } from '../page/street-trees.ts'
+import { FallenTrees, FELL_TREE, MAX_DOWN } from '../page/fallen-trees.ts'
+import { INSTANCE_WORDS, POSE_FLOATS, StreetTrees, TREE_STRIDE } from '../page/street-trees.ts'
 import {
   getPipelineRegistrySnapshot,
   initPipelineRegistry,
@@ -188,8 +190,8 @@ function makeRecord(id, x, z, part, form, partIndex = 0) {
   ]
 }
 
-function populateAllFamiliesAcrossLods(tier) {
-  const trees = new StreetTrees(tier)
+function populateAllFamiliesAcrossLods(tier, fallen) {
+  const trees = new StreetTrees(tier, fallen)
   trees.update(250, 250)
   const distances = tier === 'desktop' ? [120, 950, 1850] : [120, 720]
   // All 9 family slots: broadleaf(0), plane(1), ficus(2), gum(3), cypress(4), fan(5), feather(6), stem(0), palmStem(5)
@@ -443,4 +445,52 @@ test('warmStreetTreePipelines + warmDraw prewarm both pipelines with zero late c
 test('instance stride matches StreetTrees 48-byte layout', () => {
   assert.equal(INSTANCE_WORDS * 4, 48)
   assert.equal(VERTEX_WORDS * 4, 32)
+})
+
+test('a felled tree costs one upload as it falls and one uniform row a frame as it rolls, and no pipeline', async () => {
+  const device = createStubDevice()
+  const view = await createStreetTreeView(device, 'rg11b10ufloat', { tier: 'desktop' })
+  const fallen = new FallenTrees()
+  const trees = populateAllFamiliesAcrossLods('desktop', fallen)
+  const world = createStubWorld(), target = createStubTarget(), cam = createStubView()
+  const uniforms = []
+  const { writeBuffer } = device.queue
+  device.queue.writeBuffer = (buffer, offset, data, dataOffset, size) => {
+    writeBuffer(buffer, offset, data, dataOffset, size)
+    if (buffer.label === 'street-trees-u') uniforms.push(data.slice(dataOffset ?? 0, (dataOffset ?? 0) + (size ?? data.length)))
+  }
+  const frame = (seconds) => {
+    assert.equal(view.prepare(target, cam, trees, world, seconds, { prevView: cam, prevAspect: 16 / 9, ndcJitter: [0, 0], writeVelocity: true }), true)
+    return uniforms.at(-1)
+  }
+  assert.equal(frame(0).length, 40, 'nothing lies, nothing more is written')
+  const { draws, vertices, drawn } = view.stats
+  const compiled = device.compiled.length, buffers = device.buffers.length
+
+  // Tree 1 is a broadleaf lobe 120 cells off. It falls, and its body rolls away past the first change of LOD.
+  const piece = { born: { low: [350, 80, 200], com: [20, 20, 20] }, pos: [370, 100, 220], rot: [0, 0, 0, 1] }
+  fallen.felled({ id: 5, what: 1, at: [370, 100, 202], toward: [4, 0], how: FELL_TREE | 4 }, piece)
+  let u = frame(0.1)
+  assert.equal(view.stats.instanceUploads, 2)
+  assert.deepEqual([view.stats.drawn, view.stats.draws, view.stats.vertices], [drawn, draws, vertices], 'the same instance, elsewhere')
+  assert.deepEqual([...u.slice(40)], [120, -20, -30, 0, 0, 0, 0, 1, 120, -20, -30, 0, 0, 0, 0, 1])
+  for (let i = 1; i <= 20; i++) {
+    piece.pos = [370 + 50 * i, 100, 220]
+    piece.rot = [0, 0, Math.fround(Math.sin(i / 40)), Math.fround(Math.cos(i / 40))]
+    u = frame(0.1 + i / 60)
+  }
+  assert.equal(u.length, 40 + POSE_FLOATS)
+  assert.deepEqual([u[40], u[48], u[46], u[54]], [1120, 1070, ...[20, 19].map(i => Math.fround(Math.sin(i / 40)))], 'where it is, and where it was')
+  assert.equal(view.stats.instanceUploads, 2)
+  assert.deepEqual([device.compiled.length, device.buffers.length], [compiled, buffers])
+  // As the eye moves on and the trees are packed again, how near it is counts, not its place in its own axes.
+  trees.update(300, 250)
+  frame(1)
+  assert.ok(view.stats.vertices < vertices, 'a tree that has rolled 100 m off is drawn as one there')
+  fallen.gone(5)
+  assert.equal(frame(1.1).length, 40)
+  assert.equal(view.stats.drawn, drawn - 1)
+  const { own } = STREET_TREE_UNIFORM_BYTES
+  assert.equal(own, 160 + MAX_DOWN * 64)
+  view.destroy()
 })

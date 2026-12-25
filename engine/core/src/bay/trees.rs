@@ -811,20 +811,10 @@ pub fn clear_erased() {
     ERASED.with_borrow_mut(FastSet::clear);
 }
 
-/// Collects all non-erased tree-part wire records whose trunk base lies in
-/// `[x, x + size) × [z, z + size)` cells across the loaded packs in deterministic order,
-/// followed by the hedge lobes of the same window.
-pub(super) fn collect_from_packs(packs: &[Pack], x: i32, z: i32, size: i32) -> Vec<TreeWire> {
-    if size <= 0 || packs.is_empty() {
-        return Vec::new();
-    }
-    let span = i64::from(size.min(MAX_QUERY_SIZE));
-    let x0 = i64::from(x);
-    let z0 = i64::from(z);
-    let x1 = x0 + span;
-    let z1 = z0 + span;
-
-    let mut trunks: Vec<(usize, [i32; 4], u32)> = Vec::new();
+/// The surveyed trunks whose foot lies in `[x0, x1) × [z0, z1)`, each with the index of the pack that draws it,
+/// in one order whichever packs loaded first.
+fn trunks_in(packs: &[Pack], [x0, z0]: [i64; 2], [x1, z1]: [i64; 2]) -> Vec<(usize, [i32; 4])> {
+    let mut trunks: Vec<(usize, [i32; 4])> = Vec::new();
     let mut seen_idx: Vec<u32> = Vec::new();
 
     for (p_idx, p) in packs.iter().enumerate() {
@@ -857,15 +847,72 @@ pub(super) fn collect_from_packs(packs: &[Pack], x: i32, z: i32, size: i32) -> V
             if !pick(packs, tr[0], tr[1], 1).is_some_and(|q| std::ptr::eq(q, p)) {
                 continue;
             }
-            trunks.push((p_idx, tr, tree_id(tr)));
+            trunks.push((p_idx, tr));
         }
     }
 
-    trunks.sort_unstable_by_key(|&(_, tr, id)| (tr[0], tr[1], tr[2], id));
+    trunks.sort_unstable_by_key(|&(_, tr)| (tr[0], tr[1], tr[2], tree_id(tr)));
     trunks.dedup_by(|a, b| a.1[0] == b.1[0] && a.1[1] == b.1[1] && a.1[2] == b.1[2]);
+    trunks
+}
+
+/// The stem of a surveyed tree as its mesh draws it, for who asks which tree a loose piece is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stem {
+    /// [`TreeWire::tree_id`].
+    pub id: u32,
+    /// The ground's cell under it, and how many cells it goes up from there.
+    pub foot: [i32; 3],
+    pub high: i32,
+    /// How far from its foot's column its own wood goes, and its crown (cells).
+    pub near: i32,
+    pub reach: i32,
+    /// From which height up to which a palm's fronds hang, which its stem's cells do not all touch.
+    pub fronds: Option<[i32; 2]>,
+}
+
+/// The stems [`tell`] would tell of trees whose foot lies in `[lo, hi)`.
+pub(crate) fn stems_in(lo: [i32; 2], hi: [i32; 2]) -> Vec<Stem> {
+    STATE.with(|s| {
+        let packs = s.packs.borrow();
+        let mut records = Vec::new();
+        trunks_in(&packs, lo.map(i64::from), hi.map(i64::from))
+            .into_iter()
+            .filter_map(|(p_idx, tr)| {
+                records.clear();
+                emit_trunk(&packs[p_idx], tr, &mut records);
+                let stem = records.iter().find(|r| r.meta as u32 & 255 == TreePartKind::Stem as u32)?;
+                // Rounded up, in cells: a radius and what a palm leans, then the farthest edge of a crown's part.
+                let up = |v: i32| (v + POS_SCALE - 1).div_euclid(POS_SCALE);
+                let reach = records.iter().map(|r| up((r.x32 - stem.x32).abs().max((r.z32 - stem.z32).abs()) + r.rx32)).max()?;
+                Some(Stem {
+                    id: stem.tree_id as u32,
+                    foot: [tr[0], stem.y32.div_euclid(POS_SCALE), tr[1]],
+                    high: up(stem.ry32),
+                    near: up(stem.rx32) + up(stem.rz32),
+                    reach,
+                    fronds: records.iter().find(|r| r.meta as u32 & 255 == TreePartKind::PalmCrown as u32).map(|r| {
+                        let (low, high) = r.veil_span();
+                        [i32::from(low), i32::from(high)]
+                    }),
+                })
+            })
+            .collect()
+    })
+}
+
+/// Collects all non-erased tree-part wire records whose trunk base lies in
+/// `[x, x + size) × [z, z + size)` cells across the loaded packs in deterministic order,
+/// followed by the hedge lobes of the same window.
+pub(super) fn collect_from_packs(packs: &[Pack], x: i32, z: i32, size: i32) -> Vec<TreeWire> {
+    if size <= 0 || packs.is_empty() {
+        return Vec::new();
+    }
+    let span = i64::from(size.min(MAX_QUERY_SIZE));
+    let (x0, z0) = (i64::from(x), i64::from(z));
 
     let mut records = Vec::new();
-    for (p_idx, tr, _) in trunks {
+    for (p_idx, tr) in trunks_in(packs, [x0, z0], [x0 + span, z0 + span]) {
         if records.len() >= MAX_QUERY_RECORDS {
             break;
         }
