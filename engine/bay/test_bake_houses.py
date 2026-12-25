@@ -1,0 +1,720 @@
+"""Unit and Python-vs-Node wire-parity tests for the general SF Data -> HSE1 baker (`engine/bay/bake_houses.py`, #2580).
+
+CPU-only: reads nothing outside the repository and launches no browser or vision model.
+"""
+
+import contextlib
+import io
+import json
+import math
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import bake_houses as bh
+import bake_traits as bt
+import house_census as hc
+import house_priors as hp
+from test_bake_traits import make_crop_files, sited_building
+from test_house_observe import view
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def make_rect_verts(cx, cz, width, depth, angle_deg=0.0, street_sides=("front",), clockwise=False, eave_abs=None):
+    """Build synthetic BAY1 outer-ring vertices `[x, z, flags]` for an oriented rectangle.
+
+    `angle_deg` rotates `along = (cos, sin)`, with building interior on right-hand side `back = (-sin, cos)`.
+    Sides in `street_sides` receive `OPEN|STREET` (3) flags (and optional `EAVE` encoded in bits 8..23).
+    """
+    rad = math.radians(angle_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    bx, bz = -s, c
+    corners_local = [(0.0, 0.0), (width, 0.0), (width, depth), (0.0, depth)]
+    # Edge order in CCW math plane (area > 0): 0:front (0->1), 1:right (1->2), 2:back (2->3), 3:left (3->0)
+    edge_sides = ["front", "right", "back", "left"]
+    pts = [(round(cx + a * c + o * bx), round(cz + a * s + o * bz)) for a, o in corners_local]
+    if clockwise:
+        # Reverse winding: p0 -> p3 (left), p3 -> p2 (back), p2 -> p1 (right), p1 -> p0 (front)
+        pts = [pts[0], pts[3], pts[2], pts[1]]
+        edge_sides = ["left", "back", "right", "front"]
+    eave_bits = ((int(eave_abs) & 0xFFFF) << 8) | hc.EAVE if eave_abs is not None else 0
+    verts = []
+    for i, (px, pz) in enumerate(pts):
+        flags = 3 if edge_sides[i] in street_sides else 0
+        if i == len(pts) - 1:
+            flags |= hc.RING_END
+        flags |= eave_bits
+        verts.append([px, pz, flags])
+    return verts
+
+
+def make_outline_row(verts, *, base=500, wall=bt.PLASTER | (42 << 8), trim=bt.PLASTER | (1 << 8), style=32):
+    bounds = hc.bounds_of(verts)
+    return {
+        "id": f"{hc.pack_key(bounds):016x}",
+        "bounds": bounds,
+        "saturated": hc.saturated(bounds),
+        "verts": verts,
+        "wall": wall,
+        "trim": trim,
+        "style": style,
+        "base": base,
+    }
+
+
+def make_building_from_outline(idx, outline, hood="Chinatown", **facts):
+    x0, z0, x1, z1 = outline["bounds"]
+    row = sited_building(idx, x0, z0, w=x1 - x0, d=z1 - z0, hood=hood, **facts)
+    row["id"] = outline["id"]
+    row["bounds"] = list(outline["bounds"])
+    row["extent"] = list(hc.extent_of(outline["bounds"]))
+    return row
+
+
+def write_bay1_tile_with_wall(path, gx0, gz0, buildings, ground_fn=None):
+    """Write a minimal valid raw BAY1 tile binary readable by `bake_houses.read_tile_outlines`."""
+    gside = 32
+    tside = 64
+    gstep = 10
+    tstep = 10
+    rows = []
+    verts = []
+    for b in buildings:
+        start = len(verts)
+        for v in b["verts"]:
+            verts.append((int(v[0]), int(v[1]), int(v[2])))
+        rows.append((start, len(b["verts"]), int(b.get("wall", 0)), int(b.get("trim", 0)), int(b["style"]), int(b["base"])))
+    header = struct.pack(
+        "<16i",
+        0x31594142,
+        1,
+        0,
+        0,
+        gstep,
+        gside,
+        gx0,
+        gz0,
+        tstep,
+        tside,
+        gx0,
+        gz0,
+        len(rows),
+        len(verts),
+        0,
+        0,
+    )
+    g = np.zeros((gside, gside), dtype="<i2")
+    for j in range(gside):
+        for i in range(gside):
+            x, z = gx0 + i * gstep, gz0 + j * gstep
+            g[j, i] = int(round(ground_fn(x, z))) if ground_fn else 500
+    top = np.full((tside, tside), 620, dtype="<i2")
+    cls_tint = np.zeros(2 * tside * tside, dtype="u1")
+    row_bytes = b"".join(struct.pack("<2i3Ii", *r) for r in rows)
+    vert_bytes = b"".join(struct.pack("<3i", *v) for v in verts)
+    Path(path).write_bytes(header + g.tobytes() + top.tobytes() + cls_tint.tobytes() + row_bytes + vert_bytes)
+
+
+class LotFitterTests(unittest.TestCase):
+    def test_oriented_frame_maps_all_vertices_inside_and_inward_points_into_building(self):
+        for angle in (0, 23, 90, 137, 180, 247, 270, 331):
+            for cw in (False, True):
+                verts = make_rect_verts(518500, 668900, 140, 200, angle_deg=angle, street_sides=("front",), clockwise=cw)
+                outline = make_outline_row(verts)
+                bld = make_building_from_outline(1, outline)
+                lot, reason = bh.fit_lot_rect(bld, outline)
+                self.assertIsNone(reason, (angle, cw, reason))
+                c, s = lot["along"]
+                bx, bz = lot["back"]
+                # Verify record.rs exact orthogonal right-hand frame: back = (-s, c).
+                self.assertAlmostEqual(bx, -s, places=6)
+                self.assertAlmostEqual(bz, c, places=6)
+                self.assertAlmostEqual(c * c + s * s, 1.0, places=6)
+                cx, cz = lot["corner"]
+                w, d = lot["width_cells"], lot["depth_cells"]
+                # Every outer polygon vertex must project within [0, width] x [0, depth] (within 0.1 cell cm rounding).
+                ring = hc.rings_of(verts)[0]
+                for px, pz in ring:
+                    a = (px - cx) * c + (pz - cz) * s
+                    o = (px - cx) * bx + (pz - cz) * bz
+                    self.assertGreaterEqual(a, -0.2, (angle, cw, a))
+                    self.assertLessEqual(a, w + 0.2, (angle, cw, a, w))
+                    self.assertGreaterEqual(o, -0.2, (angle, cw, o))
+                    self.assertLessEqual(o, d + 0.2, (angle, cw, o, d))
+                # Polygon centroid must lie strictly inside along `inward = back`.
+                cent = hc.polygon(verts).centroid
+                cent_o = (cent.x - cx) * bx + (cent.y - cz) * bz
+                self.assertGreater(cent_o, 0.4 * d, (angle, cw, cent_o, d))
+                self.assertLess(cent_o, 0.6 * d, (angle, cw, cent_o, d))
+                self.assertEqual(lot["streets"], ["front"])
+                self.assertEqual(lot["streets_mask"], 1)
+                self.assertGreater(lot["rectangularity"], 0.98)
+
+    def test_street_side_detection_for_corner_through_and_bay_returns(self):
+        # Corner building with front + left streets.
+        verts_cl = make_rect_verts(518000, 668000, 180, 160, angle_deg=15, street_sides=("front", "left"))
+        lot, reason = bh.fit_lot_rect(make_building_from_outline(1, make_outline_row(verts_cl)), make_outline_row(verts_cl))
+        self.assertIsNone(reason)
+        self.assertEqual(lot["streets"], ["front", "left"])
+        self.assertEqual(lot["streets_mask"], 0b0011)
+
+        # Through-lot with front + back streets.
+        verts_fb = make_rect_verts(518000, 668000, 100, 220, angle_deg=0, street_sides=("front", "back"))
+        lot_fb, reason_fb = bh.fit_lot_rect(
+            make_building_from_outline(2, make_outline_row(verts_fb)), make_outline_row(verts_fb)
+        )
+        self.assertIsNone(reason_fb)
+        self.assertEqual(lot_fb["streets"], ["front", "back"])
+        self.assertEqual(lot_fb["streets_mask"], 0b1001)
+
+        # Mid-block building with projecting front canted bay whose angled facets carry STREET flags
+        # must align square to the street AND stay `streets == ['front']` (never falsely marking left/right!).
+        bay_verts = [
+            [0, 10, 3],
+            [20, 10, 3],
+            [26, 0, 3],
+            [54, 0, 3],
+            [60, 10, 3],
+            [80, 10, 0],
+            [80, 200, 0],
+            [0, 200, hc.RING_END],
+        ]
+        outline_bay = make_outline_row(bay_verts)
+        lot_bay, reason_bay = bh.fit_lot_rect(make_building_from_outline(3, outline_bay), outline_bay)
+        self.assertIsNone(reason_bay)
+        self.assertEqual(lot_bay["streets"], ["front"])
+        self.assertEqual(lot_bay["streets_mask"], 1)
+        # Straight street alignment along +x (turn ~ 0, not tilted by bay facets).
+        self.assertLess(abs(lot_bay["turn"]), 1000)
+
+    def test_rectangularity_bounds_special_and_saturated_filters(self):
+        # L-shaped courtyard (area = 200*80 + 80*120 = 25600 vs rect 200*200 = 40000 => rect = 0.64 < 0.78).
+        l_verts = [
+            [0, 0, 3],
+            [200, 0, 3],
+            [200, 80, 0],
+            [80, 80, 0],
+            [80, 200, 0],
+            [0, 200, hc.RING_END],
+        ]
+        o_l = make_outline_row(l_verts)
+        lot_l, reason_l = bh.fit_lot_rect(make_building_from_outline(1, o_l), o_l)
+        self.assertIsNone(lot_l)
+        self.assertEqual(reason_l, "low_rectangularity")
+
+        # Triangle (rect = 0.50 < 0.78).
+        tri_verts = [[0, 0, 3], [160, 0, 0], [80, 160, hc.RING_END]]
+        o_t = make_outline_row(tri_verts)
+        lot_t, reason_t = bh.fit_lot_rect(make_building_from_outline(2, o_t), o_t)
+        self.assertIsNone(lot_t)
+        self.assertEqual(reason_t, "low_rectangularity")
+
+        # Too narrow (< 4.0 m = 40 cells).
+        narrow = make_rect_verts(0, 0, 30, 150, street_sides=("front",))
+        o_n = make_outline_row(narrow)
+        self.assertEqual(bh.fit_lot_rect(make_building_from_outline(3, o_n), o_n)[1], "out_of_bounds")
+
+        # Too wide (> 60.0 m = 600 cells).
+        wide = make_rect_verts(0, 0, 650, 150, street_sides=("front",))
+        o_w = make_outline_row(wide)
+        self.assertEqual(bh.fit_lot_rect(make_building_from_outline(4, o_w), o_w)[1], "out_of_bounds")
+
+        # Special landmark skipped.
+        rect_v = make_rect_verts(0, 0, 120, 160, street_sides=("front",))
+        o_sp = make_outline_row(rect_v, style=32 | (1 << 17))
+        self.assertEqual(bh.fit_lot_rect(make_building_from_outline(5, o_sp), o_sp)[1], "special")
+
+        # Saturated bounds skipped (width >= 2047 cells).
+        o_sat = make_outline_row(rect_v)
+        b_sat = make_building_from_outline(6, o_sat)
+        b_sat["saturated"] = True
+        self.assertEqual(bh.fit_lot_rect(b_sat, o_sat)[1], "saturated")
+
+        # No street front skipped.
+        no_st = make_rect_verts(0, 0, 120, 160, street_sides=())
+        o_ns = make_outline_row(no_st)
+        self.assertEqual(bh.fit_lot_rect(make_building_from_outline(7, o_ns), o_ns)[1], "no_street_front")
+
+
+class GroundSamplingTests(unittest.TestCase):
+    def test_nine_knot_bilinear_slope_sampling_and_clamping(self):
+        # Planar tilted terrain: g(x, z) = 500 + 0.1 * x + 0.2 * z (cells).
+        ground = hc.Ground()
+        gside, step = 40, 10
+        levels = np.zeros((gside, gside), dtype="<i2")
+        for j in range(gside):
+            for i in range(gside):
+                levels[j, i] = int(round(500 + 0.1 * (i * step) + 0.2 * (j * step)))
+        ground.tiles[(0, 0)] = (0, 0, step, levels)
+
+        foot, prof = bh.sample_lot_ground(
+            corner=(100.0, 100.0),
+            along=(1.0, 0.0),
+            back=(0.0, 1.0),
+            width_cells=80.0,
+            depth_cells=120.0,
+            ground_grids=ground,
+            streets=("front",),
+            out_cells=5.0,
+        )
+        # Lowest corner is front[0] at (100, 95) => 500 + 10 + 19 = 529.0 cells => foot = 529.
+        self.assertEqual(foot, 529)
+        self.assertEqual(len(prof["front"]), 9)
+        self.assertEqual(prof["front"][0], 0)
+        # front[8] at (180, 95) => 537.0 cells => +80 cm over foot.
+        self.assertEqual(prof["front"][8], 80)
+        # back[8] at (180, 220) => 500 + 18 + 44 = 562.0 cells => +330 cm over foot.
+        self.assertEqual(prof["back"][8], 330)
+        # Monotonic climb along both front (+x) and left (+z).
+        self.assertEqual(prof["front"], sorted(prof["front"]))
+        self.assertEqual(prof["left"], sorted(prof["left"]))
+
+        # Extreme cliff clamps cleanly to [-1000..=3000].
+        foot_cliff, prof_cliff = bh.sample_lot_ground(
+            corner=(0.0, 0.0),
+            along=(1.0, 0.0),
+            back=(0.0, 1.0),
+            width_cells=100.0,
+            depth_cells=100.0,
+            ground_grids=lambda x, z: 100.0 + 5.0 * z,
+            streets=("front",),
+        )
+        self.assertEqual(foot_cliff, 75)
+        self.assertEqual(max(prof_cliff["back"]), 3000)
+        self.assertTrue(all(-1000 <= v <= 3000 for vals in prof_cliff.values() for v in vals))
+
+
+class ArchitecturalMappingTests(unittest.TestCase):
+    def _fit_and_map(self, idx, *, verts=None, wall=bt.PLASTER | (55 << 8), base=500, hood="Chinatown", obs_row=None, view_files=None, mode="priors-only", **facts):
+        if verts is None:
+            verts = make_rect_verts(518000 + idx * 300, 668000, 120, 180, street_sides=("front",), eave_abs=base + int(round((facts.get("eave_m") or 10.0) * 10)))
+        outline = make_outline_row(verts, base=base, wall=wall)
+        bld = make_building_from_outline(idx, outline, hood=hood, **facts)
+        lot, reason = bh.fit_lot_rect(bld, outline)
+        self.assertIsNone(reason)
+        foot, ground = bh.sample_lot_ground(lot["corner"], lot["along"], lot["back"], lot["width_cells"], lot["depth_cells"], lambda x, z: float(base), streets=lot["streets"])
+        return bh.map_house_record(bld, outline, lot, foot, ground, obs_row=obs_row, view_files=view_files, mode=mode, min_views=1)
+
+    def test_all_five_styles_and_all_five_trades_from_general_rules(self):
+        # 1. BrickCommercial + cafe (via place_categories)
+        rec_brick, _ = self._fit_and_map(
+            1, year_built=1915, era="1907-1929", use="mixed", units=12, storeys_assessor=3, storeys_measured=3,
+            eave_m=11.0, width_m=18.0, place_categories=["coffee"], registered_naics=["722515"],
+        )
+        self.assertEqual(rec_brick["style"], "BrickCommercial")
+        self.assertEqual(rec_brick["trade"], "cafe")
+        self.assertEqual(rec_brick["floors"], 2)  # 3-storey => 2 upper floors
+
+        # 2. ModernFlat + garages
+        rec_mod, _ = self._fit_and_map(
+            2, year_built=1962, era="1946-1979", use="industry", units=0, storeys_assessor=2, storeys_measured=2,
+            eave_m=8.0, width_m=14.0, place_categories=[], registered_naics=[],
+        )
+        self.assertEqual(rec_mod["style"], "ModernFlat")
+        self.assertEqual(rec_mod["trade"], "garages")
+        self.assertEqual(rec_mod["floors"], 1)
+
+        # 3. VictorianFlat + stoop (pre-1906 wood-frame home)
+        rec_vic, _ = self._fit_and_map(
+            3, hood="Noe Valley", year_built=1898, era="to-1906", use="house", units=1, storeys_assessor=2,
+            storeys_measured=2, eave_m=7.6, width_m=7.6, place_categories=[], registered_naics=[],
+        )
+        self.assertEqual(rec_vic["style"], "VictorianFlat")
+        self.assertEqual(rec_vic["trade"], "stoop")
+
+        # 4. StuccoApartment + lobby (tall stucco apartment block)
+        rec_stucco, _ = self._fit_and_map(
+            4, year_built=1924, era="1907-1929", use="apartments", units=20, storeys_assessor=6, storeys_measured=6,
+            eave_m=20.4, width_m=20.0, place_categories=[], registered_naics=[],
+        )
+        self.assertEqual(rec_stucco["style"], "StuccoApartment")
+        self.assertEqual(rec_stucco["trade"], "lobby")
+        self.assertEqual(rec_stucco["floors"], 5)  # 6-storey => 5 upper floors
+
+        # 5. Edwardian + grocery (narrow 1910s mixed stucco canted-bay building with non-cafe retail)
+        rec_edw, _ = self._fit_and_map(
+            5, year_built=1914, era="1907-1929", use="mixed", units=2, storeys_assessor=3, storeys_measured=3,
+            eave_m=10.8, width_m=8.0, place_categories=["salon"], registered_naics=["445110"],
+        )
+        self.assertEqual(rec_edw["style"], "Edwardian")
+        self.assertEqual(rec_edw["trade"], "grocery")
+
+        # Verify single-storey building maps cleanly to floors == 0 (1-storey).
+        rec_1f, _ = self._fit_and_map(
+            6, year_built=1902, era="to-1906", use="house", units=1, storeys_assessor=1, storeys_measured=1,
+            eave_m=3.6, width_m=7.6, place_categories=[], registered_naics=[],
+        )
+        self.assertEqual(rec_1f["floors"], 0)
+        self.assertEqual(rec_1f["eave2dm"], 18)  # 36 cells / 2 = 18
+
+    def test_wall_ci_calibrated_and_tile_survey_fallback_and_detail_flags(self):
+        # Unobserved priors-only keeps raw BAY1 tile wall palette byte (`ci = 63`).
+        rec_survey, meta_survey = self._fit_and_map(
+            10, wall=bt.PLASTER | (63 << 8), base=520, year_built=1920, era="1907-1929",
+            use="apartments", units=16, storeys_assessor=5, storeys_measured=5, eave_m=17.0, width_m=18.0,
+        )
+        self.assertEqual(rec_survey["wallCi"], 63)
+        self.assertEqual(meta_survey["wall_ci_source"], "tile_survey")
+        self.assertEqual(rec_survey["eave2dm"], 85)  # 170 cells / 2 = 85
+        # Check fire_escape bit (0x40) on 1920s 5-storey apartment block.
+        self.assertTrue(bool(rec_survey["detailFlags"] & bh.DETAIL_FIRE_ESCAPE))
+
+        # Tile wall byte > 247 (reserved glazing) falls back to 0 (scheme).
+        rec_glaze, meta_glaze = self._fit_and_map(
+            11, wall=bt.GLASS | (252 << 8), year_built=1965, era="1946-1979", use="office",
+            units=0, storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=15.0,
+        )
+        self.assertEqual(rec_glaze["wallCi"], 0)
+        self.assertEqual(meta_glaze["wall_ci_source"], "scheme")
+
+        # Calibrated crop colour overrides tile survey byte AND sets dark_base + square bay + parapet + ribbon flags.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            files = make_crop_files(root, "cal-v0", wall_rgb=(132, 74, 52), trim_rgb=(210, 205, 195), base_rgb=(42, 40, 38))
+            view_files = {"cal-v0": (root / files["rectified"], root / files["rectified_mask"])}
+            obs_row = {
+                "fronts": [
+                    {
+                        "front": 0,
+                        "primary": True,
+                        "views": [
+                            view(
+                                "cal-v0",
+                                floors=4,
+                                ground="shop",
+                                bay="square",
+                                count=2,
+                                roofEdge="parapet",
+                                windows="ribbon",
+                                skin="brick",
+                                trim="light",
+                                sockets=["fire_escape"],
+                            )
+                        ],
+                    }
+                ]
+            }
+            rec_cal, meta_cal = self._fit_and_map(
+                12, wall=bt.PLASTER | (1 << 8), mode="calibrated", obs_row=obs_row, view_files=view_files,
+                year_built=1920, era="1907-1929", use="mixed", units=6, storeys_assessor=4, storeys_measured=4,
+                eave_m=14.0, width_m=15.0, place_categories=["bakery"],
+            )
+            self.assertEqual(meta_cal["wall_ci_source"], "calibrated_crop")
+            self.assertTrue(1 <= rec_cal["wallCi"] <= bh.MAX_WALL_CI)
+            self.assertNotEqual(rec_cal["wallCi"], 1)
+            self.assertEqual(rec_cal["style"], "BrickCommercial")
+            self.assertEqual(rec_cal["trade"], "cafe")
+            self.assertEqual(rec_cal["floors"], 3)
+            flags = rec_cal["detailFlags"]
+            self.assertEqual((flags >> bh.DETAIL_BAY_SHIFT) & 3, 3)     # square
+            self.assertEqual((flags >> bh.DETAIL_ROOF_SHIFT) & 3, 2)    # parapet
+            self.assertEqual((flags >> bh.DETAIL_WINDOW_SHIFT) & 3, 3)  # ribbon
+            self.assertTrue(bool(flags & bh.DETAIL_FIRE_ESCAPE))
+            self.assertTrue(bool(flags & bh.DETAIL_DARK_BASE))
+
+
+class HoldoutAndSafetyTests(unittest.TestCase):
+    def _fixture(self, root):
+        v_cp = make_rect_verts(518400, 668800, 120, 180, street_sides=("front", "left"), eave_abs=640)
+        v_noe = make_rect_verts(504000, 672000, 80, 160, street_sides=("front",), eave_abs=590)
+        o_cp = make_outline_row(v_cp, base=520, wall=bt.PLASTER | (44 << 8))
+        o_noe = make_outline_row(v_noe, base=500, wall=bt.WOOD | (37 << 8))
+        b_cp = make_building_from_outline(1, o_cp, hood="Chinatown", year_built=1915, era="1907-1929", use="mixed", units=8, storeys_assessor=3, storeys_measured=3, eave_m=12.0, width_m=12.0)
+        b_noe = make_building_from_outline(2, o_noe, hood="Noe Valley", year_built=1895, era="to-1906", use="house", units=1, storeys_assessor=2, storeys_measured=2, eave_m=9.0, width_m=8.0)
+        census = {
+            "version": 1,
+            "release": "rel-test",
+            "splits": {
+                "clay_powell": {"buildings": [b_cp]},
+                "multi_neighbourhood_sample": {"buildings": []},
+                "noe_holdout": {"buildings": [b_noe]},
+            },
+        }
+        outlines = {o_cp["id"]: o_cp, o_noe["id"]: o_noe}
+        return census, outlines, b_cp, b_noe
+
+    def test_holdout_leak_rejection_and_priors_only_guards(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            census, outlines, b_cp, b_noe = self._fixture(root)
+            ground = lambda x, z: 500.0
+
+            # priors-only refuses observations & views_dirs.
+            obs_path = root / "obs.json"
+            obs_path.write_text(json.dumps({"release": "rel-test", "split": "clay_powell", "synthetic": False, "buildings": []}))
+            with self.assertRaises(ValueError):
+                bh.bake_houses(census, outlines, ground, mode="priors-only", observations_paths=[obs_path])
+
+            # Priors model trained on Noe Valley building is refused.
+            leaked_model = {"version": 1, "min_support": 5, "min_share": 0.6, "contexts": [["prior"]], "tables": {a: [{}] for a in hp.LEARNED}, "trained_on": [b_noe["id"]]}
+            with self.assertRaises(ValueError):
+                bh.bake_houses(census, outlines, ground, mode="priors-only", priors_model=leaked_model)
+
+            # Calibrated observations containing Noe Valley split or building are refused.
+            noe_obs = root / "noe_obs.json"
+            noe_obs.write_text(json.dumps({"release": "rel-test", "split": "noe_holdout", "synthetic": False, "buildings": [{"id": b_noe["id"], "neighbourhood": "Noe Valley", "fronts": []}]}))
+            with self.assertRaises(ValueError):
+                bh.bake_houses(census, outlines, ground, mode="calibrated", observations_paths=[noe_obs])
+
+            # Calibrated mode over both splits keeps Noe Valley strictly priors-only (zero photo hits).
+            files = make_crop_files(root, "cp-v0", wall_rgb=(140, 82, 60))
+            views_manifest = root / "views-manifest.json"
+            views_manifest.write_text(json.dumps({"release": "rel-test", "split": "clay_powell", "buildings": [{"id": b_cp["id"], "neighbourhood": "Chinatown", "fronts": [{"front": 0, "views": [{"name": "cp-v0", "files": files}]}]}]}))
+            cp_obs = root / "cp_obs.json"
+            cp_obs.write_text(json.dumps({"release": "rel-test", "split": "clay_powell", "synthetic": False, "buildings": [{"id": b_cp["id"], "neighbourhood": "Chinatown", "fronts": [{"front": 0, "primary": True, "views": [view("cp-v0", floors=3, ground="shop", bay="none", count=0, roofEdge="cornice", windows="sash", skin="brick", trim="light")]}]}]}))
+
+            recs, raw, summary = bh.bake_houses(
+                census, outlines, ground, mode="calibrated", observations_paths=[cp_obs], views_dirs=[views_manifest]
+            )
+            self.assertEqual(len(recs), 2)
+            self.assertEqual(summary["counts"]["holdout_fitted"], 1)
+            self.assertEqual(summary["counts"]["holdout_photo_hits"], 0)
+            self.assertEqual(summary["counts"]["calibrated_buildings"], 1)
+            by_id = {r["id"]: r for r in recs}
+            self.assertEqual(by_id[b_noe["id"]]["wallCi"], 37)  # untouched tile survey colour
+            self.assertEqual(by_id[b_noe["id"]]["style"], "VictorianFlat")
+            self.assertEqual(len(raw), 8 + 2 * bh.HOUSE_BYTES)
+
+    def test_cli_refuses_out_or_summary_inside_git_and_reads_synthetic_bay1_tile(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            verts = make_rect_verts(50, 50, 100, 140, street_sides=("front",), eave_abs=620)
+            tile_path = root / "0_0.bay"
+            write_bay1_tile_with_wall(
+                tile_path,
+                0,
+                0,
+                [{"verts": verts, "wall": bt.BRICK | (45 << 8), "trim": bt.PLASTER | (1 << 8), "style": 32, "base": 500}],
+                ground_fn=lambda x, z: 500 + 0.05 * x,
+            )
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({"levels": [{"level": 0, "tiles": {"0_0": {"path": "0_0.bay"}}}]}))
+            pin = root / "current.json"
+            pin.write_text(json.dumps({"release": "rel-syn", "manifest": "manifest.json"}))
+
+            by_id, ground, _ = bh.read_tile_outlines(root, pin, target_bounds=[hc.bounds_of(verts)])
+            self.assertEqual(len(by_id), 1)
+            only = next(iter(by_id.values()))
+            self.assertEqual((only["wall"] >> 8) & 0xFF, 45)
+            self.assertAlmostEqual(bh.sample_ground_cells(ground, 100.0, 50.0), 505.0, places=2)
+
+            # `--out` inside git repository must be refused by `outside_git`.
+            with self.assertRaises(SystemExit):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    bh.main(["--out", str(REPO / "engine/bay/should_never_exist.json")])
+            # `--summary` inside git repository must also be refused.
+            with self.assertRaises(SystemExit):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    bh.main(["--out", str(root / "ok.json"), "--summary", str(REPO / "engine/bay/bad_summary.json")])
+
+            # End-to-end CLI writing `.json`, `.hse1`, and `--summary` outside git is deterministic and bit-exact.
+            outline = only
+            bld = make_building_from_outline(1, outline, hood="Chinatown", year_built=1920, era="1907-1929", use="mixed", units=6, storeys_assessor=3, storeys_measured=None, eave_m=None, width_m=10.0)
+            census_path = root / "census.json"
+            census_path.write_text(json.dumps({"version": 1, "release": "rel-syn", "splits": {"clay_powell": {"buildings": [bld]}}}))
+            out_json = root / "out.json"
+            out_bin = root / "out.hse1"
+            out_sum = root / "summary.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                bh.main(["--manifest", str(census_path), "--release", str(root), "--pin", str(pin), "--split", "clay_powell", "--mode", "priors-only", "--out", str(out_json), "--summary", str(out_sum)])
+                bh.main(["--manifest", str(census_path), "--release", str(root), "--pin", str(pin), "--split", "clay_powell", "--mode", "priors-only", "--out", str(out_bin)])
+            emitted = json.loads(out_json.read_text())
+            self.assertEqual(len(emitted), 1)
+            # Missing manifest eave_m was recovered from tile EAVE (620 - 500 = 120 cells => eave_2dm ~ 60).
+            self.assertGreater(emitted[0]["eave2dm"], 50)
+            self.assertEqual(bh.encode_hse1_bytes(emitted), out_bin.read_bytes())
+            summary_doc = json.loads(out_sum.read_text())
+            self.assertEqual(summary_doc["counts"]["fitted"], 1)
+            self.assertNotIn("skipped_by_id", summary_doc)
+
+    def test_exclude_split_and_views_dir_holdout_leak_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            census, outlines, b_cp, b_noe = self._fixture(root)
+            ground = lambda x, z: 500.0
+            views_noe = root / "noe-views.json"
+            views_noe.write_text(json.dumps({"release": "rel-test", "split": "noe_holdout", "buildings": [{"id": b_noe["id"], "neighbourhood": "Noe Valley", "fronts": []}]}))
+            with self.assertRaises(ValueError):
+                bh.bake_houses(census, outlines, ground, mode="calibrated", views_dirs=[views_noe])
+
+            # `--exclude-split clay_powell` blocks clay_powell observations and model trained_on.
+            obs_cp = root / "obs_cp.json"
+            obs_cp.write_text(json.dumps({"release": "rel-test", "split": "clay_powell", "synthetic": False, "buildings": [{"id": b_cp["id"], "neighbourhood": "Chinatown", "fronts": []}]}))
+            with self.assertRaises(ValueError):
+                bh.bake_houses(census, outlines, ground, mode="calibrated", exclude_splits=("clay_powell",), observations_paths=[obs_cp])
+            model_cp = {"version": 1, "min_support": 5, "min_share": 0.6, "contexts": [["prior"]], "tables": {a: [{}] for a in hp.LEARNED}, "trained_on": [b_cp["id"]]}
+            with self.assertRaises(ValueError):
+                bh.bake_houses(census, outlines, ground, mode="priors-only", exclude_splits=("clay_powell",), priors_model=model_cp)
+
+
+class WireParityTests(unittest.TestCase):
+    def test_python_and_node_encode_houses_match_byte_for_byte_across_all_styles_trades_and_legacy(self):
+        # Includes a legacy Edwardian record (no wallCi/eave2dm/detailFlags => bytes 33..35 must be [0, 0, 0])
+        # plus data-driven records spanning all 5 styles, all 5 trades, floors 0..10, and rotated lots.
+        records = [
+            {
+                "id": "legacy_edwardian",
+                "replaces": [0, 0, 225, 240],
+                "corner": [12.0, 55.0],
+                "toward": [189.0, 25.0],
+                "depth": 210.0,
+                "style": "Edwardian",
+                "floors": 3,
+                "streets": ["front", "left"],
+                "trade": "grocery",
+                "scheme": 0,
+                "seed": 1909,
+                "foot": 543,
+                "ground": {
+                    "front": [300, 280, 250, 210, 180, 150, 110, 80, 40],
+                    "left": [330, 360, 380, 410, 440, 460, 480, 500, 530],
+                    "right": [40, 70, 90, 120, 150, 170, 190, 210, 240],
+                    "back": [530, 510, 480, 440, 410, 380, 340, 310, 270],
+                },
+            },
+            {
+                "id": "brick_cafe",
+                "replaces": [518450, 668855, 518575, 669078],
+                "corner": [518451.2, 668856.7],
+                "toward": [518648.8, 668896.1],
+                "depth": 182.4,
+                "style": "BrickCommercial",
+                "floors": 2,
+                "streets": ["front", "right"],
+                "trade": "cafe",
+                "scheme": 255,
+                "wallCi": 45,
+                "eave2dm": 79,
+                "detailFlags": bh.pack_detail_flags("none", "cornice", "sash", ["fire_escape"]),
+                "seed": 0xDEADBEEF,
+                "foot": 545,
+                "ground": {
+                    "front": [0, 15, 30, 45, 60, 75, 90, 105, 120],
+                    "left": [0, 10, 20, 30, 40, 50, 60, 70, 80],
+                    "right": [120, 130, 140, 150, 160, 170, 180, 190, 200],
+                    "back": [80, 95, 110, 125, 140, 155, 170, 185, 200],
+                },
+            },
+            {
+                "id": "stucco_lobby",
+                "replaces": [518600, 668900, 518820, 669120],
+                "corner": [518600.5, 668902.0],
+                "toward": [518600.5, 669120.0],
+                "depth": 205.5,
+                "style": "StuccoApartment",
+                "floors": 10,
+                "streets": ["front", "left", "back"],
+                "trade": "lobby",
+                "scheme": 255,
+                "wallCi": 247,
+                "eave2dm": 190,
+                "detailFlags": bh.pack_detail_flags("square", "parapet", "grouped", ["fire_escape", "dark_base"]),
+                "seed": 424242,
+                "foot": 512,
+                "ground": {s: [k * 25 for k in range(9)] for s in bh.SIDES},
+            },
+            {
+                "id": "victorian_stoop",
+                "replaces": [504100, 672100, 504180, 672260],
+                "corner": [504180.0, 672260.0],
+                "toward": [504100.0, 672260.0],
+                "depth": 160.0,
+                "style": "VictorianFlat",
+                "floors": 0,
+                "streets": ["front"],
+                "trade": "stoop",
+                "scheme": 255,
+                "wallCi": 37,
+                "eave2dm": 22,
+                "detailFlags": bh.pack_detail_flags("canted", "gable", "sash", []),
+                "seed": 7,
+                "foot": 610,
+                "ground": {s: [0] * 9 for s in bh.SIDES},
+            },
+            {
+                "id": "modern_garages",
+                "replaces": [510000, 670000, 510150, 670200],
+                "corner": [510000.0, 670200.0],
+                "toward": [510000.0, 670050.0],
+                "depth": 145.0,
+                "style": "ModernFlat",
+                "floors": 4,
+                "streets": ["front", "back"],
+                "trade": "garages",
+                "scheme": 255,
+                "wallCi": 12,
+                "eave2dm": 88,
+                "detailFlags": bh.pack_detail_flags("none", "flat", "ribbon", ["dark_base"]),
+                "seed": 99999999,
+                "foot": 320,
+                "ground": {s: [-20 + k * 10 for k in range(9)] for s in bh.SIDES},
+            },
+        ]
+
+        py_bytes = bh.encode_hse1_bytes(records)
+        self.assertEqual(len(py_bytes), 8 + len(records) * bh.HOUSE_BYTES)
+        # Legacy Edwardian record bytes 33..35 must remain [0, 0, 0].
+        self.assertEqual(list(py_bytes[8 + 33 : 8 + 36]), [0, 0, 0])
+
+        decoded = bh.decode_hse1_bytes(py_bytes)
+        self.assertEqual(len(decoded), len(records))
+        self.assertEqual([d["style"] for d in decoded], list(bh.STYLES))
+        self.assertEqual([d["trade"] for d in decoded], ["grocery", "cafe", "lobby", "stoop", "garages"])
+        self.assertEqual([d["floors"] for d in decoded], [3, 2, 10, 0, 4])
+        self.assertEqual([d["wallCi"] for d in decoded], [0, 45, 247, 37, 12])
+        self.assertEqual([d["eave2dm"] for d in decoded], [0, 79, 190, 22, 88])
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            json_path = root / "houses.json"
+            hse_path = root / "houses.hse1"
+            cli_out = root / "cli.hse1"
+            json_path.write_text(json.dumps(records))
+            hse_path.write_bytes(py_bytes)
+
+            # Verify Node `houses.mjs` matches Python byte-for-byte from BOTH `.json` and pre-encoded `.hse1`.
+            script = (
+                "import { encodeHouses, readHouses, STYLES, TRADES } from './engine/sf/houses.mjs';"
+                f"const fromJson = encodeHouses(readHouses({json.dumps(str(json_path))}));"
+                f"const fromBin = encodeHouses(readHouses({json.dumps(str(hse_path))}));"
+                "if (!fromJson.equals(fromBin)) throw new Error('json vs bin mismatch');"
+                "if (STYLES.length !== 5 || TRADES.length !== 5) throw new Error('bad style/trade table');"
+                "process.stdout.write(fromJson.toString('hex'));"
+            )
+            res = subprocess.run(["node", "--input-type=module", "-e", script], cwd=REPO, check=True, capture_output=True, text=True)
+            self.assertEqual(bytes.fromhex(res.stdout), py_bytes)
+
+            # Also verify CLI `node engine/sf/houses.mjs write <out> <in>` works on both JSON and binary inputs.
+            subprocess.run(["node", "engine/sf/houses.mjs", "write", str(cli_out), str(json_path)], cwd=REPO, check=True)
+            self.assertEqual(cli_out.read_bytes(), py_bytes)
+            subprocess.run(["node", "engine/sf/houses.mjs", "write", str(cli_out), str(hse_path)], cwd=REPO, check=True)
+            self.assertEqual(cli_out.read_bytes(), py_bytes)
+
+            # Verify houses.mjs rejects invalid wallCi > 247, floors > 10, unknown style/trade, and missing front.
+            bad_script = (
+                "import { encodeHouses } from './engine/sf/houses.mjs';"
+                f"const base = {json.dumps(records[1])};"
+                "const bads = ["
+                "  { ...base, style: 'Gothic' },"
+                "  { ...base, trade: 'airport' },"
+                "  { ...base, floors: 11 },"
+                "  { ...base, wallCi: 248 },"
+                "  { ...base, streets: ['left'] },"
+                "  { ...base, ground: { ...base.ground, front: [0,0,0,0,0,0,0,0,3001] } },"
+                "];"
+                "for (const b of bads) {"
+                "  let threw = false;"
+                "  try { encodeHouses([b]); } catch { threw = true; }"
+                "  if (!threw) throw new Error('failed to reject ' + JSON.stringify(b));"
+                "}"
+            )
+            subprocess.run(["node", "--input-type=module", "-e", bad_script], cwd=REPO, check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

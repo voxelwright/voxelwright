@@ -17,11 +17,76 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { rulesFile } from './place-rules.mjs'
 
-export const STYLES = ['Edwardian']
-export const TRADES = ['grocery', 'garages']
+export const STYLES = ['Edwardian', 'BrickCommercial', 'StuccoApartment', 'VictorianFlat', 'ModernFlat']
+export const TRADES = ['grocery', 'garages', 'lobby', 'cafe', 'stoop']
 export const SIDES = ['front', 'left', 'right', 'back']
+export const MAX_WALL_CI = 247
+export const MAX_FLOORS = 10
 const KNOTS = 9
-const HOUSE_BYTES = 40 + 2 * 4 * KNOTS
+export const HOUSE_BYTES = 40 + 2 * 4 * KNOTS
+
+const STYLE_ALIASES = new Map([
+  ['edwardian', 0],
+  ['brickcommercial', 1],
+  ['brick_commercial', 1],
+  ['stuccoapartment', 2],
+  ['stucco_apartment', 2],
+  ['victorianflat', 3],
+  ['victorian_flat', 3],
+  ['modernflat', 4],
+  ['modern_flat', 4],
+])
+
+const TRADE_ALIASES = new Map(TRADES.map((name, i) => [name, i]))
+
+function resolveStyle(value) {
+  if (Number.isInteger(value) && value >= 0 && value < STYLES.length) return value
+  if (typeof value !== 'string') return -1
+  const exact = STYLES.indexOf(value)
+  if (exact >= 0) return exact
+  return STYLE_ALIASES.get(value.trim().toLowerCase()) ?? -1
+}
+
+function resolveTrade(value) {
+  if (Number.isInteger(value) && value >= 0 && value < TRADES.length) return value
+  if (typeof value !== 'string') return -1
+  const exact = TRADES.indexOf(value)
+  if (exact >= 0) return exact
+  return TRADE_ALIASES.get(value.trim().toLowerCase()) ?? -1
+}
+
+function resolveStreets(streets, id) {
+  if (Number.isInteger(streets)) {
+    if (streets < 1 || streets > 15 || (streets & 1) === 0) throw new Error(`${id}: invalid streets mask ${streets}`)
+    return streets
+  }
+  if (!Array.isArray(streets)) throw new Error(`${id}: streets must be an array or bitmask`)
+  let bits = 0
+  for (const side of streets) {
+    const idx = SIDES.indexOf(side)
+    if (idx < 0) throw new Error(`${id}: unknown street side ${JSON.stringify(side)}`)
+    bits |= 1 << idx
+  }
+  if ((bits & 1) === 0) throw new Error(`${id}: streets must include front`)
+  return bits
+}
+
+function isHse1Buffer(value) {
+  return Buffer.isBuffer(value) || value instanceof Uint8Array
+}
+
+function validateHse1Buffer(buf, label = 'HSE1') {
+  const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength)
+  if (bytes.length < 8 || bytes.subarray(0, 4).toString('latin1') !== 'HSE1') {
+    throw new Error(`${label}: invalid HSE1 magic`)
+  }
+  const count = bytes.readUInt32LE(4)
+  const expected = 8 + count * HOUSE_BYTES
+  if (bytes.length !== expected) {
+    throw new Error(`${label}: expected ${expected} bytes for ${count} houses, got ${bytes.length}`)
+  }
+  return bytes
+}
 
 /** An outline's bounds as `houses::record::key` has them. */
 function key([x0, z0, x1, z1]) {
@@ -35,31 +100,72 @@ const frame = (r) => {
 }
 
 export function encodeHouses(records) {
-  const out = Buffer.alloc(8 + records.length * HOUSE_BYTES)
+  if (isHse1Buffer(records)) return Buffer.from(validateHse1Buffer(records))
+  const list = Array.isArray(records) ? records : (Array.isArray(records?.houses) ? records.houses : null)
+  if (!list) throw new Error('encodeHouses expects a JSON array of records or a pre-encoded HSE1 buffer')
+  const out = Buffer.alloc(8 + list.length * HOUSE_BYTES)
   out.write('HSE1', 'latin1')
-  out.writeUInt32LE(records.length, 4)
-  records.forEach((r, i) => {
+  out.writeUInt32LE(list.length, 4)
+  list.forEach((r, i) => {
     const at = 8 + i * HOUSE_BYTES, { width, c, s } = frame(r)
-    const [style, trade] = [STYLES.indexOf(r.style), TRADES.indexOf(r.trade)]
+    const [style, trade] = [resolveStyle(r.style), resolveTrade(r.trade)]
     if (style < 0 || trade < 0 || !r.ground) throw new Error(`${r.id}: no such style or trade, or its ground was not measured`)
+    const floors = r.floors
+    if (!Number.isInteger(floors) || floors < 0 || floors > MAX_FLOORS) {
+      throw new Error(`${r.id}: floors must be an integer in 0..=${MAX_FLOORS}, got ${floors}`)
+    }
+    const streets = resolveStreets(r.streets, r.id)
+    const scheme = r.scheme ?? 255
+    const wallCi = r.wallCi ?? r.wall_ci ?? 0
+    const eave2dm = r.eave2dm ?? r.eave_2dm ?? 0
+    const detailFlags = r.detailFlags ?? r.detail_flags ?? 0
+    if (!Number.isInteger(scheme) || scheme < 0 || scheme > 255) throw new Error(`${r.id}: invalid scheme ${scheme}`)
+    if (!Number.isInteger(wallCi) || wallCi < 0 || wallCi > MAX_WALL_CI) {
+      throw new Error(`${r.id}: wallCi must be in 0..=${MAX_WALL_CI}, got ${wallCi}`)
+    }
+    if (!Number.isInteger(eave2dm) || eave2dm < 0 || eave2dm > 255) {
+      throw new Error(`${r.id}: eave2dm must be in 0..=255, got ${eave2dm}`)
+    }
+    if (!Number.isInteger(detailFlags) || detailFlags < 0 || detailFlags > 255) {
+      throw new Error(`${r.id}: detailFlags must be in 0..=255, got ${detailFlags}`)
+    }
     out.writeBigUInt64LE(key(r.replaces), at)
     r.corner.forEach((v, j) => out.writeInt32LE(Math.round(v * 10), at + 8 + j * 4))
     out.writeInt32LE(Math.round(Math.atan2(s, c) * 1e6), at + 16)
-    out.writeInt32LE(r.foot, at + 20)
+    out.writeInt32LE(Math.round(r.foot), at + 20)
     out.writeUInt16LE(Math.round(width * 10), at + 24)
     out.writeUInt16LE(Math.round(r.depth * 10), at + 26)
     out.writeUInt8(style, at + 28)
-    out.writeUInt8(r.floors, at + 29)
-    out.writeUInt8(r.streets.reduce((bits, side) => bits | 1 << SIDES.indexOf(side), 0), at + 30)
+    out.writeUInt8(floors, at + 29)
+    out.writeUInt8(streets, at + 30)
     out.writeUInt8(trade, at + 31)
-    out.writeUInt8(r.scheme ?? 255, at + 32)
-    out.writeUInt32LE(r.seed, at + 36)
-    SIDES.forEach((side, j) => r.ground[side].forEach((v, k) => out.writeInt16LE(v, at + 40 + 2 * (j * KNOTS + k))))
+    out.writeUInt8(scheme, at + 32)
+    out.writeUInt8(wallCi, at + 33)
+    out.writeUInt8(eave2dm, at + 34)
+    out.writeUInt8(detailFlags, at + 35)
+    out.writeUInt32LE(r.seed >>> 0, at + 36)
+    SIDES.forEach((side, j) => {
+      const knots = r.ground[side]
+      if (!Array.isArray(knots) || knots.length !== KNOTS) throw new Error(`${r.id}: ground.${side} must have ${KNOTS} knots`)
+      knots.forEach((v, k) => {
+        if (!Number.isInteger(v) || v < -1000 || v > 3000) throw new Error(`${r.id}: ground.${side}[${k}] out of range (${v})`)
+        out.writeInt16LE(v, at + 40 + 2 * (j * KNOTS + k))
+      })
+    })
   })
   return out
 }
 
-export const readHouses = (file) => JSON.parse(readFileSync(file, 'utf8'))
+export function readHouses(file) {
+  const raw = readFileSync(file)
+  if (raw.length >= 4 && raw.subarray(0, 4).toString('latin1') === 'HSE1') {
+    return validateHse1Buffer(raw, String(file))
+  }
+  const parsed = JSON.parse(raw.toString('utf8'))
+  if (Array.isArray(parsed)) return parsed
+  if (parsed && Array.isArray(parsed.houses)) return parsed.houses
+  throw new Error(`${file}: expected a JSON array of house records or a binary HSE1 pack`)
+}
 
 /** The core by itself, with the finer cells on. */
 export function openCore(path) {
@@ -117,6 +223,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const records = readHouses(file)
   if (what === 'write') writeFileSync(where, encodeHouses(records))
   else {
+    if (!Array.isArray(records)) throw new Error('measure requires a JSON list of house records')
     for (const r of records) {
       const core = openCore(new URL('../page/core.wasm', import.meta.url).pathname)
       loadCity(core, where, r.corner)

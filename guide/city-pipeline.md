@@ -264,6 +264,22 @@ $PY engine/bay/city_traits.py --mode calibrated \
 
 `Noe Valley` (matched via both neighbourhood polygons and DataSF street `areas`) and every repeatable `--holdout-neighbourhood` are unconditionally protected from `--priors-model` `trained_on`, `--observations`, and `--views-dir` leakage: even under `--mode calibrated`, held-out buildings receive strictly open-data `priors-only` traits with survey-colour preservation (`wall_ci == 0`), or are omitted altogether when `--omit-holdouts` is passed. Both `--out` and `--summary` refuse paths inside a git repository.
 
+### Baking HSE1 whole buildings
+
+`engine/bay/bake_houses.py` (#2580) turns San Francisco `BAY1` building footprints, bare-earth terrain heightmaps, lidar eaves, DataSF parcel/assessor/trade/place open data, learned priors (`house_priors.py`), and — in `calibrated` mode on non-holdout neighbourhoods only — verified non-doubtful observations and rectified crop colours (`bake_traits.py`) into data-driven 112-byte little-endian `HSE1` whole-building records encoded identically by Python (`encode_hse1_bytes`) and `engine/sf/houses.mjs` (`encodeHouses`, supporting both JSON lists and pre-encoded `.hse1` packs via `readHouses`).
+
+```sh
+$PY engine/bay/bake_houses.py --manifest ~/.village/ws4/census/pilot-manifest.json \
+  --split clay_powell --mode calibrated \
+  --priors-model ~/.village/ws4/priors/learned-gemma4-31b.json \
+  --observations ~/.village/ws4/priors/observations/clay_powell_gemma4_31b/observations.json \
+  --views-dir ~/.village/ws4/views/clay_powell \
+  --out ~/.village/ws4/houses/clay_powell_v1.json \
+  --summary ~/.village/ws4/houses/clay_powell_v1_summary.json
+```
+
+`fit_lot_rect` aligns each rectangular footprint to the dominant collinear wall group of its primary street front (`along = (c, s)`, right-hand inward `back = (-s, c)` matching `houses::record::Site::lot_lines`), filters out `special`, `saturated`, out-of-bounds (`4.0..=60.0 m` wide, `6.0..=80.0 m` deep), and non-rectangular footprints (`--min-rectangularity`, default `0.78`, leaving irregular/courtyard footprints on `BAY1` + `ARC1`), and detects which of the four lot sides coincide with `STREET`-flagged edges. `sample_lot_ground` bilinearly samples 9 evenly spaced terrain knots along each side (`0.5 m` outside street edges) relative to `foot = floor(min_ground)` in cm (`[-1000..=3000]`). `map_house_record` maps general architectural traits into all five styles (`Edwardian`, `BrickCommercial`, `StuccoApartment`, `VictorianFlat`, `ModernFlat`), all five trades (`grocery`, `garages`, `lobby`, `cafe`, `stoop`), upper floors `0..=10`, calibrated or raw tile-survey `wall_ci` (`0..=247`), lidar `eave_2dm` (20 cm steps over `foot`), and `detail_flags` (bay, roof, window, fire escape, dark base). Holdout isolation (`noe_holdout`, `--exclude-split`, and `--holdout-neighbourhood`, always including `Noe Valley`) and `outside_git` enforcement on `--out` and `--summary` apply unconditionally.
+
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.
