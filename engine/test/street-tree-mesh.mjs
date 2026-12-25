@@ -51,7 +51,7 @@ function checkGeometry(mesh, kind, lod) {
       const face = cross(sub(b, a), sub(c, a))
       assert.ok(Math.hypot(...face) > 1e-6, 'zero area in template units')
       for (const [j, { p, n }] of tri.entries()) {
-        assert.ok(dot(n, sub(p, inside)) > 0, 'inward normal')
+        if (kind !== 'lobe') assert.ok(dot(n, sub(p, inside)) > 0, 'inward normal')
         assert.ok(dot(n, face) > 0, 'backward winding')
         if (kind === 'stem' && Math.abs(n[1]) < 0.999) assert.ok(p[0] * n[0] + p[2] * n[2] > 0, 'stem points into axis')
         if (kind === 'lobe') continue
@@ -62,22 +62,61 @@ function checkGeometry(mesh, kind, lod) {
     assert.equal(edges.size, 0, 'open stem or frond')
   }
   if (kind === 'lobe') {
-    // Watertight closed shell across all clumps (zero pinhole seams) and smooth outward normals (no spiky pyramids).
-    const shellEdges = new Set()
-    for (let start = 0; start < mesh.length; start += stride) {
-      const tri = [0, 1, 2].map(k => ({
+    // Partition triangles into vertex-connected sub-puff shells via BFS.
+    // Every sub-puff must be strictly watertight (0 open edges), outward-wound around its own centre,
+    // and smoothly outward-shaded with zero spikes.
+    const triCount = mesh.length / stride
+    const keyOf = p => p.map(v => v.toFixed(5)).join(',')
+    const tris = Array.from({ length: triCount }, (_, t) => {
+      const start = t * stride
+      return [0, 1, 2].map(k => ({
         p: [...mesh.slice(start + k * VERTEX_WORDS, start + k * VERTEX_WORDS + 3)],
         n: [...mesh.slice(start + k * VERTEX_WORDS + 4, start + k * VERTEX_WORDS + 7)],
       }))
-      for (let j = 0; j < 3; j++) {
-        const { p, n } = tri[j], q = tri[(j + 1) % 3].p
-        const r = Math.hypot(...p)
-        assert.ok(dot(n, p) / r > 0.88, `lobe normal too steep / spiky (${(dot(n, p) / r).toFixed(3)})`)
-        const kp = p.map(v => v.toFixed(5)).join(','), kq = q.map(v => v.toFixed(5)).join(',')
-        if (!shellEdges.delete(`${kq}:${kp}`)) shellEdges.add(`${kp}:${kq}`)
+    })
+    const byVert = new Map()
+    for (let t = 0; t < triCount; t++) {
+      for (const { p } of tris[t]) {
+        const k = keyOf(p)
+        let list = byVert.get(k)
+        if (!list) { list = []; byVert.set(k, list) }
+        list.push(t)
       }
     }
-    assert.equal(shellEdges.size, 0, 'lobe shell must be strictly watertight with zero pinhole seams')
+    const visited = new Uint8Array(triCount)
+    let puffCount = 0
+    for (let root = 0; root < triCount; root++) {
+      if (visited[root]) continue
+      puffCount++
+      const queue = [root]
+      visited[root] = 1
+      for (let qIdx = 0; qIdx < queue.length; qIdx++) {
+        for (const { p } of tris[queue[qIdx]]) {
+          for (const nb of byVert.get(keyOf(p))) {
+            if (!visited[nb]) { visited[nb] = 1; queue.push(nb) }
+          }
+        }
+      }
+      const puffVerts = queue.flatMap(t => tris[t].map(v => v.p))
+      const puffCentre = centroid(puffVerts)
+      const puffEdges = new Set()
+      for (const t of queue) {
+        const tri = tris[t], [a, b, c] = tri.map(v => v.p)
+        const face = cross(sub(b, a), sub(c, a))
+        for (let j = 0; j < 3; j++) {
+          const { p, n } = tri[j], q = tri[(j + 1) % 3].p
+          const rel = sub(p, puffCentre), rl = Math.hypot(...rel)
+          assert.ok(dot(face, rel) > 0, 'sub-puff face wound inward')
+          assert.ok(dot(n, rel) / rl > 0.55, `sub-puff normal too steep (${(dot(n, rel) / rl).toFixed(3)})`)
+          const r = Math.hypot(...p)
+          if (r > 0.65) assert.ok(dot(n, p) / r > 0.25, `exterior lobe normal inverted (${(dot(n, p) / r).toFixed(3)})`)
+          const kp = keyOf(p), kq = keyOf(q)
+          if (!puffEdges.delete(`${kq}:${kp}`)) puffEdges.add(`${kp}:${kq}`)
+        }
+      }
+      assert.equal(puffEdges.size, 0, 'every lobe sub-puff shell must be strictly watertight with zero open edges')
+    }
+    assert.equal(puffCount, lod === 0 ? 8 : lod === 1 ? 3 : 1, `expected ${lod === 0 ? 8 : lod === 1 ? 3 : 1} closed sub-puffs at L${lod}`)
   }
 }
 

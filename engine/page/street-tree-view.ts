@@ -327,10 +327,15 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, localPos: vec3f, ext: vec3f,
   let fieldSpd = shadeExtra.windInfo.z * 0.14 + shadeExtra.windState.z * 0.45 + shadeExtra.windInfo.w * 0.25;
   let speed = clamp(0.18 + fieldSpd, 0.0, 2.2);
   let seedPhase = treeHash(seed) * TREE_TWO_PI;
-  let clumpPhase = treeHash(seed ^ (clumpId * 0x45d9f3bu)) * TREE_TWO_PI;
   let freq = 1.15 + 0.45 * min(speed, 1.4);
-  let gust = sin(t * freq + seedPhase) * 0.65 + sin(t * (freq * 1.93) + clumpPhase) * 0.35;
-  let flutter = sin(t * (freq * 2.71) + clumpPhase * 1.7 + localPos.y * 2.1);
+  // Broadleaf lobes (part == 2u) and stems (part == 1u) share vertices across clump IDs; drive their
+  // wind phase purely from continuous localPos + instance seed (never clumpId) so wind never tears seams.
+  // Disconnected palm fronds (part == 3u) keep per-frond clumpId phase around the anchored bud.
+  let posWave = seedPhase + dot(localPos, vec3f(2.1, 1.7, 2.5));
+  let frondPhase = treeHash(seed ^ (clumpId * 0x45d9f3bu)) * TREE_TWO_PI;
+  let phase = select(posWave, frondPhase, part == 3u);
+  let gust = sin(t * freq + seedPhase) * 0.65 + sin(t * (freq * 1.93) + phase) * 0.35;
+  let flutter = sin(t * (freq * 2.71) + phase * 1.7 + localPos.y * 2.1);
 
   var weight = 0.0;
   var flutterAmt = 0.0;
@@ -437,8 +442,11 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, localPos: vec3f, ext: vec3f,
       out.albedo = baseCol * ((0.90 + 0.18 * treeRand) * rootShade);
     } else {
       let crownH = clamp(localPos.y * 0.5 + 0.5, 0.0, 1.0);
-      let chloroShift = mix(vec3f(0.92, 0.96, 0.90), vec3f(1.08, 1.04, 0.92), crownH);
-      out.albedo = baseCol * chloroShift * (0.93 + 0.14 * clumpRand);
+      let outerTuft = smoothstep(0.55, 0.98, length(localPos)) * crownH;
+      let chloroShift = mix(vec3f(0.90, 0.95, 0.89), vec3f(1.10, 1.07, 0.88), crownH);
+      let oliveSun = mix(vec3f(1.0), vec3f(1.08, 1.05, 0.86), outerTuft * (0.4 + 0.6 * clumpRand));
+      let tuftLum = 0.88 + 0.26 * clumpRand;
+      out.albedo = baseCol * chloroShift * oliveSun * tuftLum;
     }
 
     var lampIrr = vec3f(0.0);

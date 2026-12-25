@@ -31,7 +31,7 @@ class Build {
     this.words = new Float32Array(cap * TRI_WORDS)
   }
 
-  // Wind around an interior point (the individual blade's centre for palms).
+  // Wind around an interior point (the individual blade's centre for palms, or sub-puff centre for multi-puff lobes).
   face(a: V3, b: V3, c: V3, inside: V3, clump: number, ao: (p: V3) => number, round = false): void {
     let n = unit(cross(sub(b, a), sub(c, a)))
     if (dot(n, sub(a, inside)) < 0) {
@@ -39,10 +39,14 @@ class Build {
       const swap = b; b = c; c = swap
     }
     for (const p of [a, b, c]) {
-      // Blend 38% flat facet normal + 62% smooth outward vertex normal (biased subtly upward for sunlit canopy wrap)
-      // so crowns read as one cohesive Plaster & Chrome sunlit foliage volume with subtle facets, never harsh pyramids.
-      const smooth = round ? unit(add(unit(p), [0, 0.16, 0])) : n
-      const normal = round ? unit(add(scale(n, 0.38), scale(smooth, 0.62))) : n
+      let normal = n
+      if (round) {
+        // Blend 35% flat facet normal + 35% sub-puff outward normal + 30% overall lobe outward-upward normal
+        // so each leaf puff catches crisp Plaster & Chrome facets while the whole crown wraps smoothly in sunlight.
+        const puffOut = unit(sub(p, inside))
+        const lobeUp = unit([p[0], p[1] + 0.25, p[2]])
+        normal = unit(add(add(scale(n, 0.35), scale(puffOut, 0.35)), scale(lobeUp, 0.30)))
+      }
       this.words.set([...p, ao(p), ...normal, clump], this.used)
       this.used += VERTEX_WORDS
     }
@@ -78,153 +82,158 @@ const ICO_FACES: readonly (readonly [number, number, number])[] = [
   [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
 ]
 
-interface UnitSphereTopo {
-  readonly verts: readonly V3[]
-  readonly faces: readonly (readonly [number, number, number])[]
-  readonly clumps: readonly number[]
-}
+// Four balanced tetrahedral directions partitioning each 20-face sub-puff into 4 contiguous 5-face clumps.
+const TET_DIRS: readonly V3[] = ([
+  [1, 1, 1], [-1, -1, 1], [-1, 1, -1], [1, -1, -1],
+] as V3[]).map(unit)
 
-const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5))
-const CLUMP_DIRS: readonly V3[] = Array.from({ length: 32 }, (_, i): V3 => {
-  const y = 1 - ((i + 0.5) * 2) / 32
-  const r = Math.sqrt(Math.max(0, 1 - y * y))
-  const theta = GOLDEN_ANGLE * i
-  return [Math.cos(theta) * r, y, Math.sin(theta) * r]
-})
-
-function assignClumps(verts: readonly V3[], faces: readonly (readonly [number, number, number])[], ensureAll32: boolean): number[] {
-  const dirs = faces.map(([a, b, c]) => unit(add(add(verts[a], verts[b]), verts[c])))
-  const clumps = dirs.map((d) => {
+const ICO_QUADRANTS: readonly number[] = (() => {
+  const dirs = ICO_FACES.map(([a, b, c]) => unit(add(add(ICO_VERTS[a], ICO_VERTS[b]), ICO_VERTS[c])))
+  const q = dirs.map((d) => {
     let best = 0, bestDot = -Infinity
-    for (let id = 0; id < 32; id++) {
-      const s = dot(d, CLUMP_DIRS[id])
-      if (s > bestDot) { bestDot = s; best = id }
+    for (let k = 0; k < 4; k++) {
+      const s = dot(d, TET_DIRS[k])
+      if (s > bestDot) { bestDot = s; best = k }
     }
     return best
   })
-  if (ensureAll32) {
-    const counts = new Uint16Array(32)
-    for (const id of clumps) counts[id]++
-    for (let id = 0; id < 32; id++) {
-      if (counts[id] > 0) continue
-      let pick = -1, bestDot = -Infinity
-      for (let f = 0; f < dirs.length; f++) {
-        if (counts[clumps[f]] < 2) continue
-        const s = dot(dirs[f], CLUMP_DIRS[id])
-        if (s > bestDot) { bestDot = s; pick = f }
-      }
-      if (pick >= 0) {
-        counts[clumps[pick]]--
-        clumps[pick] = id
-        counts[id]++
-      }
+  const counts = [0, 0, 0, 0]
+  for (const id of q) counts[id]++
+  for (let k = 0; k < 4; k++) {
+    if (counts[k] > 0) continue
+    let pick = -1, bestDot = -Infinity
+    for (let f = 0; f < dirs.length; f++) {
+      if (counts[q[f]] < 2) continue
+      const s = dot(dirs[f], TET_DIRS[k])
+      if (s > bestDot) { bestDot = s; pick = f }
     }
+    if (pick >= 0) { counts[q[pick]]--; q[pick] = k; counts[k]++ }
   }
-  return clumps
+  return q
+})()
+
+interface PuffSpec {
+  readonly center: V3
+  readonly radius: number
+  readonly yaw: number
+  readonly pitch: number
 }
 
-function buildSubdividedIco(): UnitSphereTopo {
-  const verts: V3[] = ICO_VERTS.slice()
-  const midCache = new Map<number, number>()
-  const midpoint = (u: number, v: number): number => {
-    const key = u < v ? u * 64 + v : v * 64 + u
-    const hit = midCache.get(key)
-    if (hit !== undefined) return hit
-    const idx = verts.length
-    verts.push(unit(add(verts[u], verts[v])))
-    midCache.set(key, idx)
-    return idx
-  }
-  const faces: [number, number, number][] = []
-  for (const [a, b, c] of ICO_FACES) {
-    const ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a)
-    faces.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca])
-  }
-  return { verts, faces, clumps: assignClumps(verts, faces, true) }
+// 8 asymmetric overlapping organic leaf-cluster puffs for LOD 0 (8 x 20 = 160 tris, 8 x 4 = 32 clump IDs):
+// 1 slightly larger central/upper anchor puff + 7 outer organic foliage boughs breaking up any smooth egg silhouette.
+const L0_PUFFS: readonly PuffSpec[] = [
+  { center: [0.03, 0.14, -0.02], radius: 0.51, yaw: 0.21, pitch: 0.14 },  // central/upper core anchor
+  { center: [0.14, 0.45, 0.21], radius: 0.44, yaw: 1.07, pitch: -0.28 },  // high crown-north pillow
+  { center: [-0.44, 0.23, 0.17], radius: 0.44, yaw: 2.15, pitch: 0.31 },  // upper-west bough
+  { center: [0.41, 0.17, -0.26], radius: 0.45, yaw: 3.18, pitch: -0.19 }, // upper-east-south bough
+  { center: [-0.13, 0.13, -0.47], radius: 0.43, yaw: 4.02, pitch: 0.24 }, // mid-south cluster
+  { center: [0.41, -0.21, 0.27], radius: 0.42, yaw: 4.91, pitch: -0.35 }, // lower-NE overhanging tuft
+  { center: [-0.38, -0.24, -0.26], radius: 0.42, yaw: 5.58, pitch: 0.27 },// lower-SW overhanging tuft
+  { center: [0.05, -0.41, 0.23], radius: 0.40, yaw: 0.78, pitch: -0.22 }, // lower-front skirt puff
+]
+
+// 3 overlapping 20-face puffs for LOD 1 (3 x 20 = 60 tris <= 64 cap) preserving the asymmetric multi-cluster outline.
+const L1_PUFFS: readonly PuffSpec[] = [
+  { center: [0.08, 0.32, 0.08], radius: 0.56, yaw: 0.45, pitch: 0.18 },
+  { center: [-0.32, -0.10, -0.22], radius: 0.54, yaw: 2.38, pitch: -0.24 },
+  { center: [0.31, -0.14, 0.18], radius: 0.54, yaw: 4.19, pitch: 0.21 },
+]
+
+// 1 gently sculpted 20-face icosahedron for LOD 2 (20 tris <= 24 cap), shared across all lobe forms.
+const L2_PUFFS: readonly PuffSpec[] = [
+  { center: [0, 0, 0], radius: 0.90, yaw: 0.33, pitch: 0.15 },
+]
+
+function rotateUnit(v: V3, yaw: number, pitch: number): V3 {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw)
+  const cp = Math.cos(pitch), sp = Math.sin(pitch)
+  const x1 = v[0] * cy - v[2] * sy
+  const z1 = v[0] * sy + v[2] * cy
+  const y2 = v[1] * cp - z1 * sp
+  const z2 = v[1] * sp + z1 * cp
+  return [x1, y2, z2]
 }
 
-/** Spherical pentakis dodecahedron (60 equilateral-ish faces, 32 vertices): pure icosahedral L1 bridge between L0 (80) and L2 (20). */
-function buildPentakisDodeca(): UnitSphereTopo {
-  const verts: V3[] = ICO_VERTS.slice()
-  for (const [a, b, c] of ICO_FACES) verts.push(unit(add(add(ICO_VERTS[a], ICO_VERTS[b]), ICO_VERTS[c])))
-  const faces: [number, number, number][] = []
-  for (let v = 0; v < 12; v++) {
-    const ring: { f: number; next: number; prev: number }[] = []
+// Compute canonical L0 clump centroids on the broadleaf cluster so L1/L2 inherit matching clump IDs by direction.
+const L0_CLUMP_CENTRES: readonly V3[] = (() => {
+  const sums: V3[] = Array.from({ length: 32 }, () => [0, 0, 0])
+  const counts = new Uint16Array(32)
+  for (let pIdx = 0; pIdx < L0_PUFFS.length; pIdx++) {
+    const spec = L0_PUFFS[pIdx]
+    const verts = ICO_VERTS.map(v => add(spec.center, scale(rotateUnit(v, spec.yaw, spec.pitch), spec.radius)))
     for (let f = 0; f < ICO_FACES.length; f++) {
-      const [a, b, c] = ICO_FACES[f]
-      if (a === v) ring.push({ f, next: b, prev: c })
-      else if (b === v) ring.push({ f, next: c, prev: a })
-      else if (c === v) ring.push({ f, next: a, prev: b })
-    }
-    const ordered = [ring[0]]
-    while (ordered.length < ring.length) {
-      const prevVert = ordered[ordered.length - 1].prev
-      const step = ring.find(item => item.next === prevVert)
-      if (!step) break
-      ordered.push(step)
-    }
-    for (let k = 0; k < ordered.length; k++) {
-      const f0 = ordered[k].f, f1 = ordered[(k + 1) % ordered.length].f
-      faces.push([v, 12 + f0, 12 + f1])
+      const id = pIdx * 4 + ICO_QUADRANTS[f]
+      const [ia, ib, ic] = ICO_FACES[f]
+      const c = centre([verts[ia], verts[ib], verts[ic]])
+      sums[id] = add(sums[id], c)
+      counts[id]++
     }
   }
-  return { verts, faces, clumps: assignClumps(verts, faces, false) }
+  return sums.map((s, id) => unit(scale(s, 1 / Math.max(1, counts[id]))))
+})()
+
+function nearestL0Clump(dir: V3): number {
+  let best = 0, bestDot = -Infinity
+  for (let id = 0; id < 32; id++) {
+    const s = dot(dir, L0_CLUMP_CENTRES[id])
+    if (s > bestDot) { bestDot = s; best = id }
+  }
+  return best
 }
 
-const LOBE_TOPO: readonly [UnitSphereTopo, UnitSphereTopo, UnitSphereTopo] = [
-  buildSubdividedIco(),
-  buildPentakisDodeca(),
-  { verts: ICO_VERTS, faces: ICO_FACES, clumps: assignClumps(ICO_VERTS, ICO_FACES, false) },
-]
-
-// Seven broad asymmetric foliage-cluster puffs (cosine lobes spanning multiple faces) so sculpted crowns read
-// as billowy organic leaf pillows without spiky tufts, latitude rings, or pinhole seams.
-const LOBE_PUFFS: readonly { readonly dir: V3; readonly exp: number; readonly amp: number }[] = [
-  { dir: unit([0.14, 0.94, 0.31]), exp: 2.2, amp: 0.14 },
-  { dir: unit([-0.82, 0.44, 0.36]), exp: 2.5, amp: 0.13 },
-  { dir: unit([0.78, 0.32, -0.54]), exp: 2.5, amp: 0.13 },
-  { dir: unit([-0.24, 0.28, -0.93]), exp: 2.6, amp: 0.12 },
-  { dir: unit([0.86, -0.18, 0.48]), exp: 2.7, amp: 0.11 },
-  { dir: unit([-0.74, -0.34, -0.58]), exp: 2.6, amp: 0.11 },
-  { dir: unit([0.08, -0.78, 0.62]), exp: 2.4, amp: 0.08 },
-]
-
-/** Watertight subdivided icosphere sculpted into soft asymmetric foliage pillows.
- * L0 = 80 tris (1x icosphere), L1 = 60 tris (pentakis dodecahedron), L2 = 20 tris (icosahedron). */
+/** Multi-puff organic leaf-cluster crown inside the unit ellipsoid.
+ * L0 = 8 overlapping closed 20-face icosahedron puffs (160 tris, 32 clumps);
+ * L1 = 3 overlapping 20-face puffs (60 tris); L2 = 1 puffed icosahedron (20 tris, shared). */
 export function lobeMesh(form: LobeForm, lod: TreeLod): TreeMesh {
-  const topo = LOBE_TOPO[lod]
+  const specs = lod === 0 ? L0_PUFFS : lod === 1 ? L1_PUFFS : L2_PUFFS
   const b = new Build(TRIANGLE_CAPS.lobe[lod])
   // Plane and broadleaf share a template; all five forms share L2 so distant instances batch into one draw.
   const dense = lod !== 2 && form === 'ficus'
   const gum = lod !== 2 && form === 'gum'
   const cypress = lod !== 2 && form === 'cypress'
-  const displaced: V3[] = topo.verts.map((u) => {
-    let puff = 0
-    for (let k = 0; k < LOBE_PUFFS.length; k++) {
-      const p = LOBE_PUFFS[k]
-      // Gum clusters hang slightly lower and looser; cypress tapers softly toward its upper spire.
-      const dy = gum ? -0.14 : cypress ? 0.12 : 0
-      const dir = dy ? unit(add(p.dir, [0, dy, 0])) : p.dir
-      const align = dot(u, dir)
-      if (align > 0) puff += p.amp * (align ** p.exp)
-    }
-    let base = dense ? 0.805 : gum ? 0.765 : 0.78
-    let ampScale = gum ? 1.16 : cypress ? 0.96 : 1.0
-    const underTuck = u[1] < -0.35 ? -0.045 * (-u[1] - 0.35) : 0
-    const crownLift = u[1] > 0.25 ? (cypress ? 0.05 : 0.025) * (u[1] - 0.25) : 0
-    const shoulder = dense ? 0.028 * (1 - u[1] * u[1]) : cypress ? -0.025 * (1 - u[1] * u[1]) : 0
-    const r = Math.max(0.76, Math.min(0.99, base + puff * ampScale + underTuck + crownLift + shoulder))
-    return scale(u, r)
-  })
+  const formSalt = lod === 2 ? 0 : form === 'ficus' ? 11 : form === 'gum' ? 23 : form === 'cypress' ? 37 : 0
+  // Subtle species-specific puff aspect (broadleaf/ficus slightly broad pillows; cypress gently tapered & upright).
+  const sx = dense ? 1.05 : cypress ? 0.90 : 1.03
+  const sy = dense ? 0.92 : gum ? 0.95 : cypress ? 1.10 : 0.93
+  const sz = dense ? 1.04 : cypress ? 0.90 : 1.02
+
   const ao = (p: V3) => {
     const r = Math.hypot(...p)
     const up = Math.max(0, Math.min(1, p[1] * 0.5 + 0.5))
-    const crest = Math.max(0, Math.min(1, (r - 0.76) / 0.23))
-    return Math.max(0.36, Math.min(1.0, 0.38 + 0.44 * up + 0.18 * crest - (dense ? 0.04 : 0)))
+    const outer = Math.max(0, Math.min(1, (r - 0.52) / 0.47))
+    return Math.max(0.46, Math.min(1.0, 0.48 + 0.36 * up + 0.16 * outer - (dense ? 0.03 : 0)))
   }
-  for (let f = 0; f < topo.faces.length; f++) {
-    const [ia, ib, ic] = topo.faces[f]
-    b.face(displaced[ia], displaced[ib], displaced[ic], origin, topo.clumps[f], ao, true)
+
+  for (let pIdx = 0; pIdx < specs.length; pIdx++) {
+    const spec = specs[pIdx]
+    const jx = lod === 2 ? 0 : (variation(pIdx * 7 + formSalt + 1) - 0.5) * 0.05
+    const jy = lod === 2 ? 0 : (variation(pIdx * 7 + formSalt + 2) - 0.5) * 0.05 + (gum ? -0.04 : cypress ? 0.04 : 0)
+    const jz = lod === 2 ? 0 : (variation(pIdx * 7 + formSalt + 3) - 0.5) * 0.05
+    const spread = dense ? 1.04 : gum ? 1.03 : cypress ? 0.92 : 1.0
+    const puffCenter: V3 = [
+      spec.center[0] * spread + jx,
+      spec.center[1] * (cypress ? 1.08 : 1.0) + jy,
+      spec.center[2] * spread + jz,
+    ]
+    const rBase = spec.radius * (dense ? 1.04 : gum ? 0.96 : 1.0)
+    const yaw = spec.yaw + (lod === 2 ? 0 : (variation(pIdx * 13 + formSalt) - 0.5) * 0.4)
+    const pitch = spec.pitch + (lod === 2 ? 0 : (variation(pIdx * 17 + formSalt) - 0.5) * 0.25)
+
+    const verts: V3[] = ICO_VERTS.map((v, vi) => {
+      const rot = rotateUnit(v, yaw, pitch)
+      const jitter = 0.93 + 0.12 * variation(pIdx * 31 + vi * 5 + formSalt)
+      const local: V3 = [rot[0] * sx * rBase * jitter, rot[1] * sy * rBase * jitter, rot[2] * sz * rBase * jitter]
+      const raw = add(puffCenter, local)
+      const len = Math.hypot(...raw)
+      return len > 0.985 ? scale(raw, 0.985 / len) : raw
+    })
+    const inside = centre(verts)
+    for (let f = 0; f < ICO_FACES.length; f++) {
+      const [ia, ib, ic] = ICO_FACES[f]
+      const a = verts[ia], c1 = verts[ib], c2 = verts[ic]
+      const clump = lod === 0 ? pIdx * 4 + ICO_QUADRANTS[f] : nearestL0Clump(unit(centre([a, c1, c2])))
+      b.face(a, c1, c2, inside, clump, ao, true)
+    }
   }
   return b.done()
 }

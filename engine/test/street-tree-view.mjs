@@ -551,3 +551,29 @@ test('inViewTriangles frustum-culls uploaded instances accurately', async () => 
   assert.equal(westTris, 0, `looking west culls all +X trees (got ${westTris})`)
   view.destroy()
 })
+
+test('broadleaf wind sway depends only on continuous localPos + seed (never clumpId) to prevent seam cracks', () => {
+  const wgsl = streetTreeWgsl()
+  const start = wgsl.indexOf('fn treeWindSway(')
+  assert.ok(start >= 0, 'missing treeWindSway')
+  const braceStart = wgsl.indexOf('{', start)
+  let depth = 0, end = -1
+  for (let i = braceStart; i < wgsl.length; i++) {
+    if (wgsl[i] === '{') depth++
+    else if (wgsl[i] === '}') { depth--; if (depth === 0) { end = i; break } }
+  }
+  assert.ok(end > braceStart)
+  const body = wgsl.slice(braceStart, end + 1)
+  // Continuous localPos wave used for broadleaf lobes & stems; clumpId phase gated strictly to disconnected palm fronds (part == 3u).
+  assert.match(body, /let\s+posWave\s*=\s*seedPhase\s*\+\s*dot\(localPos,/)
+  assert.match(body, /let\s+phase\s*=\s*select\(posWave,\s*frondPhase,\s*part\s*==\s*3u\)/)
+  // Strip comments and ensure clumpId is referenced ONLY inside frondPhase (never directly in gust/flutter/part==2u).
+  const codeOnly = body.replace(/\/\/[^\n]*/g, '')
+  const clumpRefs = codeOnly.match(/\bclumpId\b/g) ?? []
+  assert.equal(clumpRefs.length, 1, `clumpId must appear only once in treeWindSway (inside palm-only frondPhase), found ${clumpRefs.length}`)
+  assert.doesNotMatch(codeOnly, /\bclumpPhase\b/)
+  // Vertex dappled sunlit tuft variety present for non-stems.
+  assert.match(wgsl, /outerTuft/)
+  assert.match(wgsl, /oliveSun/)
+  assert.match(wgsl, /tuftLum/)
+})
