@@ -27,6 +27,7 @@ import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import type { shots as shotsFn } from '../../../../../engine/page/shots.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
+import type { StreetTrees } from '../../../../../engine/page/street-trees.ts'
 import type { Told, createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, readInto as readIntoFn } from '../../../../../engine/page/told.ts'
 import type { strikePedestrians as strikePedestriansFn } from '../../../../../engine/page/vehicle-pedestrian.ts'
 import type { Wand } from '../../../../../engine/page/wand.ts'
@@ -171,6 +172,7 @@ export interface MoverBridgeDeps {
   readonly getPillars: () => Pick<PillarsLoop, 'onBlast'> | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly getStreetLife: () => Pick<Street, 'raycast' | 'hitCar' | 'drawnCars'> | null
+  readonly getStreetTrees?: () => Pick<StreetTrees, 'applyEdit'> | null
   readonly getPoliceFeat: () => Pick<PoliceFeature, 'onVehicleHit'> | null
   readonly getLocalRagdolls: () => boolean
   /** Where those are who lie or are thrown about as ragdolls (cells). */

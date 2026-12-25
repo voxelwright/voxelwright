@@ -1,5 +1,5 @@
 // The page's harness global: what checks and scripts read of the running engine (compat-global.ts).
-import { FITTINGS_ON } from '../../../../../engine/page/bay.ts'
+import { FITTINGS_ON, TREE_MESH_ON } from '../../../../../engine/page/bay.ts'
 import { hud } from '../../../../../engine/page/hud.ts'
 import { input } from '../../../../../engine/page/input.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../engine/page/pace-probe.ts'
@@ -47,6 +47,24 @@ export function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
           overlay: gpuSvc.overlayRenderer?.renderGraphStats?.() ?? gpuSvc.overlayRenderer?.renderGraph?.stats() ?? null,
         }),
         carReflectionsStats: () => gpuSvc.overlayRenderer?.carReflectionsStats?.() ?? null,
+        streetTrees: () => {
+          const trees = gpuSvc.pipelines?.streetTrees ?? null
+          const view = gpuSvc.pipelines?.streetTreeView ?? null
+          const cam = camSvc.controller?.view()
+          const aspect = env.canvas.width / Math.max(1, env.canvas.height)
+          return {
+            enabled: TREE_MESH_ON,
+            store: trees?.stats() ?? null,
+            view: view
+              ? {
+                  ...view.stats,
+                  triangles: Math.round(view.stats.vertices / 3),
+                  inViewTriangles: trees && cam ? view.inViewTriangles(cam, trees, aspect) : 0,
+                }
+              : null,
+            nearCrowns: (maxDistM = 60) => (trees && cam ? trees.nearCrowns(cam.eye[0], cam.eye[2], maxDistM * 10) : []),
+          }
+        },
         fittings: () => {
           const store = gpuSvc.pipelines?.fittings ?? null
           const view = gpuSvc.pipelines?.fittingsView ?? null

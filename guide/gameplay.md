@@ -413,6 +413,7 @@ Run checks from the repository root (or `npm --prefix engine run check -- --only
 | BayOS Phone, DoorSmash & North Beach | `engine/page/{phone,delivery-cargo,delivery-vehicles,money}.ts`, `games/voxels-world/places/sf/{delivery,north-beach}.ts` | `games/voxels-world/test/{bayos,delivery,doorsmash-ui,north-beach,sf-north-beach}.mjs`, `engine/test/{phone-keyboard,phone-input-overlay}.mjs` |
 | Optional intro & highway survey | `games/voxels-world/places/sf/intro/`, `features/intro.ts` | `games/voxels-world/test/{act-zero,mack,sf-act-zero,sf-intro-play,intro-chase,intro-route}.mjs` |
 | Saves, billboards, signs, eggs, Studio | `engine/page/{save,boards,eggs,recorder}.ts`, `games/voxels-world/places/sf/ad-boards/`, `engine/studio/` | `engine/test/{save,save-page,sf-boards,sf-eggs,sf-lockers,youtube-skyline,scenarios}.mjs`, `games/voxels-world/test/{ad-boards,telemetry,studio}.mjs` |
+| PBR street trees, palms, branches & concrete wells (`?treeMesh=0` for voxel A/B, #2647) | `engine/page/{street-tree-atlas,street-tree-mesh,street-trees,street-tree-view,tree-veil,fallen-trees}.ts` | `engine/test/{street-tree-atlas,street-tree-mesh,street-trees,street-tree-view,tree-veil,street-tree-look}.mjs` |
 
 Sign and egg authoring tools (run from `engine/`):
 
