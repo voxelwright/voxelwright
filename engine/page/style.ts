@@ -114,18 +114,17 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   foliageClean: 0,
 })
 
-/** Style C day sky (#1051): deep cobalt zenith, lighter horizon band that stays off white. Values tuned against artbook W-01/C-02. */
+/** Plaster & Chrome Style C sky (#1051, #2648): natural SF clear sky (hue ~240–248°), cool twilight fill, gentler haze. */
 export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   visibleSkyGain: 0.8,
   reflectedSkyGain: 0.8,
   skyShGain: 1.0,
-  aerialGain: 2.2,
+  aerialGain: 2.0,
   atmoHazeFloor: 1.3,
-  // Round 2 (#1440): [0.1, 0.45, 1.4] drew a 24,103,247 sky, the bluest end of the plates (W-01 8,98,240; C-02 35,131,234;
-  // DR-02 56,129,229), and lit every shaded wall with it. This is their middle.
-  rayleighScale: Object.freeze([0.42, 0.72, 1.12]) as readonly [number, number, number],
-  horizonWhiten: 0.4,
-  clearCloudCover: 0.56,
+  // Plaster & Chrome (#2648): shift slightly violet [0.42, 0.72, 1.12] toward real SF clear sky (~240-248°).
+  rayleighScale: Object.freeze([0.42, 0.79, 1.10]) as readonly [number, number, number],
+  horizonWhiten: 0.35,
+  clearCloudCover: 0.45,
   fogLowLying: 1,
   reflectedSkyWhiten: 0.4,
   goldenHorizonWarm: 1,
@@ -142,7 +141,8 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   nightFill: 1.7,
   // A rain night is slate-indigo (CB-03 sky 25, 52, 89), not neutral grey. Lower R keeps B/R >= 2.5 across Ultra, High and Medium.
   nightOvercast: Object.freeze([0.13, 0.25, 0.46]) as readonly [number, number, number],
-  nightFillTint: Object.freeze([1.0, 0.95, 0.85]) as readonly [number, number, number],
+  // Plaster & Chrome (#2648): cool sky-matched dusk/night fill (replaces warm pink-leaning [1, 0.95, 0.85]).
+  nightFillTint: Object.freeze([0.90, 0.96, 1.0]) as readonly [number, number, number],
   nightFillChroma: 1,
   // The night fog is indigo, not neutral grey (the rain night's mid-tones read grey: 0.428 neutral against the plates' <= 0.21).
   nightFogTint: Object.freeze([0.05, 0.075, 0.125]) as readonly [number, number, number],
@@ -354,20 +354,6 @@ export function resetSkyControls(): SkyControls {
   activeSkyControls = defaultSkyControls(STYLE)
   return activeSkyControls
 }
-
-/**
- * Style C walls (#1103): plaster at the mid tones 2 and 3 (what bay.rs gives coloured walls under Style C) is drawn by day
- * at the value of the pale tone 0, so a wall gains colour without losing light. The palette keeps those tones at 0.80
- * (kinds.rs, palette.ts) because every material shares them; tone 0 is 0.93, so in linear light the gain is
- * (0.93 / 0.80)^2.2. Lamps-on (`weather.z`) fades it out exactly as `farDay()` does, so #1117's night is untouched.
- */
-export const STYLE_C_WALL_LIFT = (0.93 / 0.8) ** 2.2
-/** WGSL: the factor a plaster colour `ci` is drawn at under Style C (1 for everything else). Near and far both use it. */
-export const styleCWallWgsl = (stuff: string, ci: string): string =>
-  `select(1.0, 1.0 + ${(STYLE_C_WALL_LIFT - 1).toFixed(5)} * (1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0)), ${stuff} == 9u && ${ci} >= 16u && (${ci} - 16u) % 10u >= 2u && (${ci} - 16u) % 10u <= 3u)`
-
-/** How far the strongest paint goes to grey by day (#2591). */
-export const DAY_PAINT_GREY = 0.30
 
 /** Style C lit windows at full night (#1117): warm panes are deepened to amber and a little brighter; cool (blue-led) panes keep their own. */
 export const WINDOW_AMBER = [1.0, 0.7, 0.38] as const

@@ -1,6 +1,6 @@
 # The engine
 
-Voxelwright's own engine: a world of 10 cm cells, drawn in the browser with raw WebGPU by marching rays. The core is Rust built to WebAssembly, the page is TypeScript with no framework, and a shared world runs in a world server (`serve.mjs --world`) beside it. How a frame is made and how the parts fit: [the engine](../guide/engine.md). Target 2026 WebGPU SOTA architecture, research citations, `min`–`ultra` scaling matrix, and out-of-scope native frontier path: [target engine architecture](../guide/engine-architecture.md).
+Voxelwright's own engine: a world of 10 cm cells, drawn in the browser with raw WebGPU by marching rays. The core is Rust built to WebAssembly, the page is TypeScript with no framework, and a shared world runs in a world server (`serve.mjs --world`) beside it. How a frame is made and how the parts fit: [the engine](../guide/engine.md). Live `4³` Sparse Brick Volume (SBV) WebGPU architecture, research citations, `min`–`ultra` scaling matrix, and out-of-scope native frontier path: [engine architecture](../guide/engine-architecture.md).
 
 ## Run it
 
@@ -68,7 +68,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 
 | Path | What is in it |
 | --- | --- |
-| [core/](core/) | Rust: cells, sectors as trees, the generated town, edits, loose bodies, vehicles, fire and water. `core/build.mjs` builds it. |
+| [core/](core/) | Rust: cells, paged `4³` Sparse Brick Volumes, the generated town, edits, loose bodies, vehicles, fire and water. `core/build.mjs` builds it. |
 | [page/](page/) | The page: the frame loop (`main.ts`), the ray marcher, the world's boxes of sectors, the HUD, driving, the map and everything drawn over the world |
 | [page/sound/](page/sound/README.md) | The synthesiser, the music and how the world sounds |
 | [sf/](sf/) | The San Francisco realm: its record (`realm.json`), signs, eggs, lockers and the static build (`sf/build.mjs`) |
@@ -126,7 +126,6 @@ npm run typecheck
 # A worktree's shortcuts (the root's scripts):
 npm --prefix .. run check -- --profile=car    # a named slice of these checks (car, render, ai, audio; --profile=fast is the root's static checks); none runs city, blast or falls
 node ../scripts/worktree-link.mjs    # share the main SF build and link read-only packages by lockfile hash
-node ../scripts/check-remote.mjs --host=<gpu box>   # sync this worktree to a desktop GPU box over ssh, run city, blast and falls there, stream the result (--dry-run prints the plan)
 # Heavy jobs, one machine-wide VRAM-aware queue (#584): up to 3 GPU + 2 CPU jobs by default (RTX 4090), each in a fresh process of this worktree
 node heavy.mjs submit capture <capture arguments>  # also bake, fair, split, cpu, gpu, ml (--ram <mb>, --vram <mb>: what it needs; for what is timed, --exclusive: no other job of its class, --alone: no other job at all)
 node heavy.mjs wait <job id> --max 540          # the job's exit code, or 124 while it is still queued or running
@@ -142,7 +141,7 @@ node test/chaos-soak.mjs --dist dist-sf --seeds 3 --minutes 4 --guard  # seeded 
 node test/scenarios.mjs --all --dist dist-sf          # 7 pre-seeded downtown SF worst-case scenarios (--run <name> --seed N, files to inbox)
 node test/play-gate.mjs --url https://voxels.world/ --prefs ultra      # the deployed realm played in the owner's desktop window at his setting: a night chase, judged against the frame rate it aims at (--profile phone, --prefs auto for a first visit, --dist DIR for a build)
 node test/play-gate.mjs --route clay --profile desktop --prefs ultra --hour 18 --rain 0.4 --json /tmp/clay.json   # a named street driven from rest with held keys, the game's camera and its own traffic (--route columbus: the control; --record film.webm: what filming costs, a void run)
-node test/play-gate.mjs --dist DIR --prefs med --trace /tmp/trace       # why it was not smooth: the functions that held the late frames by name and line (--ablate: what each part of the frame costs the GPU, `--ablate frag:far,nodraw:far --burst` a single pass's fragments and draws by frames drawn back to back; --census: its draw calls, vertices, loads, stores and buffer writes by pass; --query "a=1": a page switch (`--query "streetModel=lmcar2&huskCar=lmcar2&huskHold=1"` with `--stand` also judges the mesh car's load window: every car a mesh, no upload call over 8 ms); --chrome-trace FILE: every process)
+node test/play-gate.mjs --dist DIR --prefs med --trace /tmp/trace       # why it was not smooth: the functions that held the late frames by name and line (--ablate: what each part of the frame costs the GPU, `--ablate frag:far,nodraw:far --burst` a single pass's fragments and draws by frames drawn back to back; --census: its draw calls, vertices, loads, stores and buffer writes by pass; --query "a=1": a page switch; --chrome-trace FILE: every process)
 node test/play-verdict.mjs --report report.json                        # the same verdict on a player's report (its context JSON); with no flag, the check that the owner's reported sessions all fail
 node test/replay-session.mjs --all --dist dist-sf --guard              # replay anonymized Report JSON & crash fixtures on phone tier
 node ../scripts/audit-course.mjs bay-to-broadway --no-images   # a race course's corridor: dead ends, floating buildings, breaker clips, kerb seams (--dist DIR adds frames, a contact sheet and the marking checks)
@@ -157,7 +156,7 @@ node ../games/voxels-world/test/sf-intro-chase.mjs --dist <a folder sf/build.mjs
 node test/paired.mjs --b 'bricks=1'   # what a change costs the march, A and B measured turn about
 node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with given settings
 node test/style-c-anchors.mjs --dist /tmp/sf-qa2 --prefs ultra --repeat 3   # 9 fixed SF anchor cameras, patch metrics, run-to-run spread (--query, --only, --plates, --self-check)
-node test/style-c-surface.mjs --pier <pier-day.png> --hill <hill-day-car.png> --far-hill <hill-day-car.png> --fog <fog-dawn.png>  # Style C pier roof, Bay water, far water, distant hillside & foliage detector (--self-check)
+node test/style-c-surface.mjs --pier <pier-day.png> --hill <hill-day-car.png> --far-hill <hill-day-car.png> --fog <fog-dawn.png>  # SF pier roof, Bay water, far water, distant hillside & foliage detector (--self-check)
 node test/read.mjs                # the device reports the server kept
 node scan.mjs --since 24h         # cluster recent feedback & session anomalies (--include-fault-injection, --brief <id>)
 node replay.mjs <bundle.json>     # deterministically replay a saved feedback or session bundle

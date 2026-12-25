@@ -2,7 +2,7 @@
 // road layer still owns wear, aggregate and crack tilt, so add no unit variation there.
 export const SURFACE_CLASSES = {
   brick:    { baseRough: 0.82, roughVar: 0.10, porosity: 0.85, tiltStrength: 0.10 },
-  stucco:   { baseRough: 0.74, roughVar: 0.06, porosity: 0.45, tiltStrength: 0.05 },
+  stucco:   { baseRough: 0.78, roughVar: 0.06, porosity: 0.45, tiltStrength: 0.05 },
   painted:  { baseRough: 0.46, roughVar: 0.08, porosity: 0.20, tiltStrength: 0.12 },
   wood:     { baseRough: 0.62, roughVar: 0.12, porosity: 0.55, tiltStrength: 0.08 },
   stone:    { baseRough: 0.68, roughVar: 0.10, porosity: 0.40, tiltStrength: 0.06 },

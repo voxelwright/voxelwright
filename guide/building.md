@@ -64,23 +64,22 @@ Builders leave a git worktree each. `scripts/hygiene.sh` removes the finished on
 
 ```sh
 scripts/hygiene.sh --dry-run     # print what would be removed, change nothing
-scripts/hygiene.sh --install     # copy to ~/.village/bin and run it hourly with launchd (village.hygiene)
 scripts/hygiene.sh               # remove finished worktrees, prune, check the disk
 ```
 
-It looks in `~/.t3/worktrees/voxelwright` for worktrees of the checkout at `~/Developer/voxelwright`. Set `VILLAGE_WORKTREES` and `VILLAGE_REPO` to point it elsewhere. Paths match in any letter case on macOS and exactly on Linux. A worktree is removed only when all of these hold:
+It looks in `~/.t3/worktrees/voxelwright` for worktrees of the checkout (set `VILLAGE_WORKTREES` and `VILLAGE_REPO` to point it elsewhere). A worktree is removed only when all of these hold:
 
 - It has no modified files, and no untracked files apart from `node_modules`, `dist`, `target`, `.venv` and `__pycache__`.
 - Its HEAD is merged into origin/main, or its branch is gone on the remote, or it is on a pushed branch and nothing in it changed for 3 days.
 - Nothing in it changed in the last 2 hours.
 - It is not under `feature-450-*`, not locked, and no running process has a file or working directory inside it.
 
-If the script cannot check file times, it counts the worktree as changed and keeps it. A HEAD that no branch contains is kept as `refs/backup/wt-<name>` first. Below 60 GiB free it posts a notification on macOS and logs a disk alarm on Linux and macOS. Each removal and disk alarm is logged to `~/.village/hygiene.log`. Rerun `--install` after changing the script. `scripts/hygiene.test.mjs` tries it on a throwaway repository and runs in `npm run check` as `hygiene`.
+If the script cannot check file times, it counts the worktree as changed and keeps it. A HEAD that no branch contains is kept as `refs/backup/wt-<name>` first. Below 60 GiB free it logs a disk alarm. Each removal and disk alarm is logged to `~/.village/hygiene.log`. `scripts/hygiene.test.mjs` tries it on a throwaway repository and runs in `npm run check` as `hygiene`.
 
 Under T3 Code, Antigravity (Neon) sessions read T3's per-machine config (`~/.t3/userdata/providers/antigravity/<hash>/config/mcp_config.json`, outside the repository) rather than `.agents/plugins/*/mcp_config.json` (which Antigravity's standalone app reads). Register `voxelwright-game` and `voxelwright-audio` there once so Neon sessions can reach both servers through `call_mcp_tool` (a session started before the file was written does not have them):
 
 ```sh
-node scripts/antigravity-mcp.mjs            # dedicated Voxelwright hosts (knz-omarchy, the ROG Ally): plain form
+node scripts/antigravity-mcp.mjs            # dedicated Voxelwright host (knz-omarchy): plain form
 node scripts/antigravity-mcp.mjs --guarded  # machines that also hold other projects: /bin/sh guard checks for a Voxelwright checkout
 node scripts/antigravity-mcp.mjs --check    # verify either form is registered (exits non-zero if missing or mismatched)
 ```
@@ -97,7 +96,6 @@ node scripts/doc-coverage.mjs               # every changed component has a revi
 npm run check -- --list                     # every check and whether CI runs it
 npm run check -- --profile=fast             # only the root's static checks, about 3 s (also car, render, ai, audio: slices of the engine's checks, none of them city, blast or falls)
 node scripts/worktree-link.mjs              # share the main SF build and link read-only packages
-node scripts/check-remote.mjs --host=<box>  # run the heavy GPU checks on a desktop GPU box over ssh (--dry-run prints the plan)
 node scripts/pipeline-registry-lint.mjs     # static <1 s CI lint enforcing central pipeline-registry.ts, warmPhase, and deterministic WGSL (#1610)
 node scripts/report-triage.mjs ingest       # ingest active prod+dev F8 reports + D1 blobs, cluster bursts, and track triage state (#2556)
 npm --prefix engine run pre-push:shaders    # fast (~10-15 s) local GPU pre-push check (3-camera GPU pass diff vs engine/perf-baseline.json + First-5-Min smoke burst asserting latePipelineCompiles === 0); wired into .githooks/pre-push (which also checks vw-review-receipt.json when VW_REQUIRE_REVIEW=1 / VW_REQUIRE_DUAL_REVIEW=1 or the worktree sentinel is present)
