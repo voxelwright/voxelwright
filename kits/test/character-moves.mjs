@@ -181,4 +181,173 @@ ok('up a wall it is hand over hand', palms.length >= 9 && Math.min(...between) >
     ok(`${what}, the keys let go at ${after} s`, slows <= 3 && !stalls && stands > 0 && stands < soon && far < near && slip < 2.4, `slower after ${slows} frames, ${stalls} frames no slower, stands in ${stands.toFixed(2)} s after ${far.toFixed(1)} m, a shoe slips ${(slip * 10).toFixed(0)} cm`)
   }
 }
+// Stationary camera orbit past the yaw threshold triggers a real turn-in-place take (`spot-*`) and aligns facing without skating.
+{
+  const c = course({ asset }), takes = new Set()
+  let last, slip = 0
+  const held = [null, null]
+  for (let i = 0; i < 60; i++) last = c.step([])
+  const startYaw = c.pose.yaw
+  for (let i = 0; i < 30; i++) {
+    c.pose.yaw = startYaw + (Math.PI / 2) * ((i + 1) / 30)
+    last = c.step([])
+  }
+  for (let i = 0; i < 120; i++) {
+    last = c.step([])
+    const name = last.inst.matcher?.cost.name
+    if (name) takes.add(name)
+    if (i >= 10) for (const k of [0, 1]) {
+      const p = [...last.inst.toesAt.subarray(k * 3, k * 3 + 3)], on = last.inst.matched && last.inst.matcher.now.contacts & (k ? 12 : 3) && !last.inst.shoes[k].step
+      if (!on) held[k] = null
+      else if (!held[k]) held[k] = p
+      else slip = Math.max(slip, Math.hypot(p[0] - held[k][0], p[2] - held[k][2]))
+    }
+  }
+  const endDiff = Math.abs(Math.atan2(Math.sin(last.yaw - c.pose.yaw), Math.cos(last.yaw - c.pose.yaw)))
+  const sawSpot = [...takes].some((n) => n.startsWith('spot-'))
+  ok('stationary 90 deg camera orbit triggers turn-in-place', sawSpot && endDiff < 0.25 && slip < 0.35, `takes ${[...takes].join(', ')}, final yaw diff ${(endDiff * 57.3).toFixed(1)}°, max shoe slip ${(slip * 10).toFixed(1)} cm`)
+}
+// Stationary 180 deg orbit keeps the character facing the camera for front inspection.
+{
+  const c = course({ asset })
+  let last
+  for (let i = 0; i < 60; i++) last = c.step([])
+  const startYaw = last.yaw, camStart = c.pose.yaw
+  for (let i = 0; i < 30; i++) {
+    c.pose.yaw = camStart + Math.PI * ((i + 1) / 30)
+    last = c.step([])
+  }
+  for (let i = 0; i < 90; i++) last = c.step([])
+  const turned = Math.abs(Math.atan2(Math.sin(last.yaw - startYaw), Math.cos(last.yaw - startYaw)))
+  ok('stationary 180 deg camera orbit keeps character facing front', turned < 0.15, `body turned ${(turned * 57.3).toFixed(1)}°`)
+}
+// Straight sprint reversal (W -> S) keeps shown yaw target monotonic, glance suppressed, and near-zero sideways drift across 30/60/120 Hz.
+for (const fps of [30, 60, 120]) {
+  const c = course({ asset, fps })
+  let last
+  for (let i = 0; i < Math.round(fps * 1.2); i++) last = c.step(RUN)
+  const startX = last.at[0]
+  let maxDrift = 0, badYaw = 0, maxGlance = 0
+  for (let i = 0; i < Math.round(fps * 1.0); i++) {
+    last = c.step(['KeyS', 'ShiftLeft'])
+    const diff = Math.abs(Math.atan2(Math.sin(last.yaw - Math.PI), Math.cos(last.yaw - Math.PI)))
+    if (diff > 0.02) badYaw++
+    maxDrift = Math.max(maxDrift, Math.abs(last.at[0] - startX))
+    maxGlance = Math.max(maxGlance, Math.abs(last.p.glance ?? 0))
+  }
+  ok(`sprint reversal stays aligned at ${fps} Hz`, badYaw === 0 && maxDrift < 0.5 && maxGlance < 0.01, `off-target frames ${badYaw}, max sideways drift ${maxDrift.toFixed(2)} cells, max glance ${(maxGlance * 57.3).toFixed(1)}°`)
+}
+// Interrupted sprint reversal -> diagonal (S then S+D / S+A) bends smoothly without yaw snap-back or asymmetric throw.
+for (const fps of [30, 60, 120]) {
+  for (const sFrames of [Math.max(2, Math.round(fps * 4 / 60)), Math.max(4, Math.round(fps * 8 / 60))]) {
+    const sideTravel = {}
+    let worstStepDeg = 0
+    for (const [label, key] of [['S+D', 'KeyD'], ['S+A', 'KeyA']]) {
+      const c = course({ asset, fps })
+      let last
+      for (let i = 0; i < Math.round(fps * 1.2); i++) last = c.step(RUN)
+      const startX = last.at[0]
+      let prevYaw = null
+      for (let i = 0; i < sFrames; i++) {
+        last = c.step(['KeyS', 'ShiftLeft'])
+        prevYaw = last.yaw
+      }
+      for (let i = 0; i < fps; i++) {
+        last = c.step(['KeyS', key, 'ShiftLeft'])
+        const stepDeg = Math.abs(Math.atan2(Math.sin(last.yaw - prevYaw), Math.cos(last.yaw - prevYaw))) * 57.3
+        worstStepDeg = Math.max(worstStepDeg, stepDeg)
+        prevYaw = last.yaw
+      }
+      sideTravel[label] = Math.abs(last.at[0] - startX)
+    }
+    const maxSide = Math.max(sideTravel['S+D'], sideTravel['S+A'])
+    ok(`sprint reverse ${sFrames}f then diagonal at ${fps} Hz`, worstStepDeg < 15 && maxSide < 25, `worst yaw step ${worstStepDeg.toFixed(1)}°, side S+D ${sideTravel['S+D'].toFixed(1)} / S+A ${sideTravel['S+A'].toFixed(1)} cells`)
+  }
+}
+// Reversing then jumping (S for 4 & 8 frames, then S+Space) hands off cleanly without mid-air snap or sideways drift.
+for (const sFrames of [4, 8]) {
+  const c = course({ asset })
+  let last
+  for (let i = 0; i < 72; i++) last = c.step(RUN)
+  const startX = last.at[0]
+  let prevYaw = null, worstStepDeg = 0, maxDrift = 0
+  for (let i = 0; i < sFrames; i++) {
+    last = c.step(['KeyS', 'ShiftLeft'])
+    prevYaw = last.yaw
+  }
+  for (let i = 0; i < 30; i++) {
+    last = c.step(i === 0 ? ['KeyS', 'Space', 'ShiftLeft'] : ['KeyS', 'ShiftLeft'])
+    const stepDeg = Math.abs(Math.atan2(Math.sin(last.yaw - prevYaw), Math.cos(last.yaw - prevYaw))) * 57.3
+    worstStepDeg = Math.max(worstStepDeg, stepDeg)
+    maxDrift = Math.max(maxDrift, Math.abs(last.at[0] - startX))
+    prevYaw = last.yaw
+  }
+  ok(`sprint reverse ${sFrames}f then jump stays clean`, worstStepDeg < 5 && maxDrift < 0.5, `worst yaw step ${worstStepDeg.toFixed(1)}°, max sideways drift ${maxDrift.toFixed(2)} cells`)
+}
+// Jumping then reversing mid-air must not latch a pivot or drift sideways.
+{
+  const c = course({ asset })
+  let last
+  for (let i = 0; i < 72; i++) last = c.step(RUN)
+  const startX = last.at[0]
+  last = c.step([...RUN, 'Space'])
+  let maxDrift = 0
+  for (let i = 0; i < 30; i++) {
+    last = c.step(['KeyS', 'ShiftLeft'])
+    maxDrift = Math.max(maxDrift, Math.abs(last.at[0] - startX))
+  }
+  ok('airborne jump + reverse does not pivot sideways', maxDrift < 0.5, `max sideways drift ${maxDrift.toFixed(2)} cells`)
+}
+// Igniting jetpack during a sprint reversal settles yaw cleanly without a first-frame snap and follows the camera.
+{
+  const c = course({ asset })
+  let last
+  for (let i = 0; i < 72; i++) last = c.step(RUN)
+  for (let i = 0; i < 3; i++) last = c.step(['KeyS', 'ShiftLeft'])
+  const prevYaw = last.yaw
+  assert.ok(c.me.ignite(), 'jetpack lit during sprint reversal')
+  c.pose.yaw = (80 * Math.PI) / 180
+  last = c.step([])
+  const firstStepDeg = Math.abs(Math.atan2(Math.sin(last.yaw - prevYaw), Math.cos(last.yaw - prevYaw))) * 57.3
+  for (let i = 1; i < 120; i++) last = c.step([])
+  const diff = Math.abs(Math.atan2(Math.sin(last.yaw - c.pose.yaw), Math.cos(last.yaw - c.pose.yaw)))
+  ok('jetpack ignited mid-reversal follows camera', firstStepDeg < 35 && diff < 0.2, `first step ${firstStepDeg.toFixed(1)}°, final yaw diff ${(diff * 57.3).toFixed(1)}°`)
+}
+// Calling standAt during a sprint reversal settles yaw to the target instead of freezing mid-swing.
+{
+  const c = course({ asset })
+  let last
+  for (let i = 0; i < 72; i++) last = c.step(RUN)
+  for (let i = 0; i < 4; i++) last = c.step(['KeyS', 'ShiftLeft'])
+  c.me.standAt([last.p.at[0] + 1, last.p.at[1], last.p.at[2]])
+  for (let i = 0; i < 30; i++) last = c.step([])
+  const diff = Math.abs(Math.atan2(Math.sin(last.yaw - Math.PI), Math.cos(last.yaw - Math.PI)))
+  ok('standAt mid-reversal preserves target yaw', diff < 0.15, `final yaw diff ${(diff * 57.3).toFixed(1)}°`)
+}
+// Reversing beside low blocks (no Space) or tall walls (with Space) on either side must not trigger climbs or sideways throw.
+for (const side of ['right', 'left']) {
+  const x0 = side === 'right' ? 8 : -14, x1 = side === 'right' ? 14 : -8
+  for (const fps of [30, 60, 120]) {
+    const c = course({ asset, fps, blocks: [[x0, 0, -20, x1, 6, 120]] })
+    let last, badTake = null, maxDrift = 0
+    for (let i = 0; i < Math.round(fps * 1.2); i++) last = c.step(RUN)
+    const startX = last.at[0]
+    for (let i = 0; i < Math.round(fps * 0.8); i++) {
+      last = c.step(['KeyS', 'ShiftLeft'])
+      if (last.take) badTake = last.take
+      maxDrift = Math.max(maxDrift, Math.abs(last.at[0] - startX))
+    }
+    ok(`reverse beside 6-cell block (${side}) at ${fps} Hz`, !badTake && maxDrift < 0.5, `take ${badTake ?? 'none'}, max sideways drift ${maxDrift.toFixed(2)} cells`)
+  }
+  const c = course({ asset, blocks: [[x0, 0, -20, x1, 30, 120]] })
+  let last, badTake = null, maxDrift = 0
+  for (let i = 0; i < 72; i++) last = c.step(RUN)
+  const startX = last.at[0]
+  for (let i = 0; i < 48; i++) {
+    last = c.step(i === 4 ? ['KeyS', 'Space', 'ShiftLeft'] : ['KeyS', 'ShiftLeft'])
+    if (last.take) badTake = last.take
+    maxDrift = Math.max(maxDrift, Math.abs(last.at[0] - startX))
+  }
+  ok(`reverse + Space beside 30-cell wall (${side})`, !badTake && maxDrift < 0.5, `take ${badTake ?? 'none'}, max sideways drift ${maxDrift.toFixed(2)} cells`)
+}
 console.log(`character-moves: ${checks} checks passed`)

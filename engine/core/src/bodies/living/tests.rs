@@ -3828,3 +3828,196 @@ fn a_ragdoll_can_be_taken_out_of_the_world() {
     assert!(!bodies.ragdoll_remove(one), "and only once");
     assert_eq!(bodies.ragdolls.iter().map(|r| r.id).collect::<Vec<_>>(), [two]);
 }
+
+#[test]
+fn person_climbs_steep_stepped_slope_without_snagging() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    // 33% stepped uphill slope (1 cell up per 3 cells east).
+    let mut runs = Vec::new();
+    for z in 4035..4075 {
+        for i in 0..150 {
+            let y = 2400 + i / 3;
+            for yy in (y - 3)..=y {
+                runs.push(Run { x0: low[0] + 20 + i, x1: low[0] + 21 + i, y: yy, z, kind: kind(BRICK, OWN) });
+            }
+        }
+    }
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    let id = person(&mut bodies, [low[0], 2404, 4055], 70.0);
+    for _ in 0..60 {
+        bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    let from = spot(&bodies, id);
+    for _ in 0..120 {
+        bodies.walk(id, 0.0, 1.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    let to = spot(&bodies, id);
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    assert!(dx > 110.0 && dy > 25.0, "person climbed steep stepped slope cleanly: dx={dx:.2}, dy={dy:.2}");
+    assert_eq!(bodies.crushes, 0, "climbing broke nothing");
+}
+
+#[test]
+fn person_curb_step_up_does_not_bounce() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    // 1-cell curb followed by a 2-cell step tread on top of y = 2400.
+    let mut runs = Vec::new();
+    for z in 4030..4080 {
+        runs.push(Run { x0: low[0] + 40, x1: low[0] + 70, y: 2400, z, kind: kind(BRICK, OWN) });
+        runs.push(Run { x0: low[0] + 70, x1: low[0] + 140, y: 2400, z, kind: kind(BRICK, OWN) });
+        runs.push(Run { x0: low[0] + 70, x1: low[0] + 140, y: 2401, z, kind: kind(BRICK, OWN) });
+    }
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    let id = person(&mut bodies, [low[0], 2404, 4055], 45.0);
+    for _ in 0..90 {
+        bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    let rest_y = spot(&bodies, id)[1];
+    let mut peak_y = rest_y;
+    for _ in 0..180 {
+        bodies.walk(id, 0.0, 0.6, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        peak_y = peak_y.max(spot(&bodies, id)[1]);
+    }
+    let end = spot(&bodies, id);
+    let overshoot = peak_y - (rest_y + 2.0);
+    assert!(end[0] > (low[0] + 75) as f32, "person climbed onto the 2-cell step: {end:?}");
+    assert!(overshoot < 0.04, "step-up bounced {overshoot:.3} cells above target rest height");
+}
+
+#[test]
+fn person_slides_along_angled_wall() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    // Continuous shallow ~14-degree off-grid staircase wall (1 cell Z per 4 cells X), 6 cells thick,
+    // starting behind the player so walking at 35 deg genuinely slides along its -Z face.
+    let mut runs = Vec::new();
+    for s in 0..240 {
+        let wx = low[0] - 20 + s;
+        let wz = 4062 + s / 4;
+        for y in 2400..2440 {
+            for dz in 0..6 {
+                runs.push(Run { x0: wx, x1: wx + 1, y, z: wz + dz, kind: kind(BRICK, OWN) });
+            }
+        }
+    }
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    let id = person(&mut bodies, [low[0], 2404, 4055], 70.0);
+    for _ in 0..60 {
+        bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    let from = spot(&bodies, id);
+    for _ in 0..150 {
+        bodies.walk(id, 35f32.to_radians(), 1.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+    }
+    let to = spot(&bodies, id);
+    let dx = to[0] - from[0];
+    let wall_z = 4062.0 + (to[0] - (low[0] - 20) as f32) / 4.0;
+    assert!(dx > 142.0, "person slid cleanly along shallow staircase wall: from {from:?} to {to:?} (dx {dx:.2})");
+    assert!(to[2] < wall_z, "person stayed on the near side of the wall: z={:.2} >= wall_z={wall_z:.2}", to[2]);
+    assert_eq!(bodies.crushes, 0, "sliding broke nothing");
+}
+
+#[test]
+fn person_downhill_slopes_stay_grounded() {
+    for (label, rise_every, speed, max_aloft_frac) in [
+        ("12% sprint", 8, 70.0, 0.10),
+        ("20% jog", 5, 38.0, 0.08),
+        ("25% jog", 4, 38.0, 0.15),
+    ] {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        // Descend 1 cell every `rise_every` cells along +X starting at low[0] + 20.
+        let mut runs = Vec::new();
+        let top_y = 2420;
+        for z in 4035..4075 {
+            runs.push(Run { x0: low[0] - 20, x1: low[0] + 20, y: top_y - 1, z, kind: kind(BRICK, OWN) });
+            for i in 0..200 {
+                let y = top_y - 1 - (i / rise_every);
+                for yy in (y - 3)..=y {
+                    runs.push(Run { x0: low[0] + 20 + i, x1: low[0] + 21 + i, y: yy, z, kind: kind(BRICK, OWN) });
+                }
+            }
+        }
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        let id = person(&mut bodies, [low[0], top_y + 3, 4055], speed);
+        for _ in 0..60 {
+            bodies.walk(id, 0.0, 0.0, 0.0, 0.0, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        let mut aloft = 0usize;
+        let mut total = 0usize;
+        for _ in 0..120 {
+            bodies.walk(id, 0.0, 1.0, 0.0, 0.0, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let p = spot(&bodies, id);
+            if p[0] > (low[0] + 25) as f32 {
+                total += 1;
+                if the(&bodies, id).live.as_ref().unwrap().on == 0 {
+                    aloft += 1;
+                }
+            }
+        }
+        assert!(total >= 60, "{label}: reached slope ({total} frames)");
+        let frac = aloft as f32 / total as f32;
+        println!("downhill {label}: aloft={aloft}/{total} ({:.1}%)", frac * 100.0);
+        assert!(frac <= max_aloft_frac, "{label}: aloft fraction {:.1}% exceeded {:.1}%", frac * 100.0, max_aloft_frac * 100.0);
+    }
+}
+
+#[test]
+fn ride_wall_contact_flat_guard_rejects_tall_figure_far_side() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    // Thick 45-degree diagonal wall (x + z = const) standing on the floor so its (+x, +z) face has normal (+1, 0, +1)/sqrt(2).
+    let mut runs = Vec::new();
+    for s in 0..80 {
+        let wx = low[0] + 20 + s;
+        for dz in 0..6 {
+            let wz = 4050 - s + dz;
+            for y in 2400..2420 {
+                runs.push(Run { x0: wx, x1: wx + 1, y, z: wz, kind: kind(BRICK, OWN) });
+            }
+        }
+    }
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    let world_cell = [low[0] + 60, 2405, 4050 - 40 + 5];
+    bodies.aim(world_cell);
+    let cell = bodies.origin.within(world_cell);
+    let p = bodies.origin.middle(world_cell);
+    // Far-side point on a tall figure: small outward horizontal offset (+1.5, +1.5) and large vertical offset (+8.0).
+    let r = [1.5, 8.0, 1.5];
+    let unguarded = crate::bodies::vehicle::ride_wall_contact(p, cell, r, false, bodies.origin, &mut bodies.ground);
+    let guarded = crate::bodies::vehicle::ride_wall_contact(p, cell, r, true, bodies.origin, &mut bodies.ground);
+    assert!(unguarded.is_some(), "3D reach allows far-side contact on tall figure offset (got None)");
+    assert!(guarded.is_none(), "flat_guard rejects far-side contact on tall figure offset (got {guarded:?})");
+}
+
+#[test]
+fn coyote_upward_kick_does_not_reel_walker() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = person(&mut bodies, [low[0], 2404, 4055], 45.0);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    assert!(bodies.kick(id, [0.0, 38.0, 0.0]));
+    let reel_up = the(&bodies, id).live.as_ref().unwrap().walker().unwrap().reel;
+    assert_eq!(reel_up, 0.0, "pure upward coyote hop must not disable leg traction");
+    assert!(bodies.kick(id, [20.0, 0.0, 0.0]));
+    let reel_side = the(&bodies, id).live.as_ref().unwrap().walker().unwrap().reel;
+    assert!(reel_side > 0.0, "horizontal knockback must still reel walker");
+}
