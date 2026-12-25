@@ -31,11 +31,12 @@ from test_house_observe import view
 REPO = Path(__file__).resolve().parents[2]
 
 
-def write_bay1_tile(path, gx0, gz0, buildings, ground_level=0):
+def write_bay1_tile(path, gx0, gz0, buildings, ground_level=0, top_level=0):
     """Write a minimal valid raw BAY1 tile binary readable by `house_census.read_tiles`."""
     gside = 4
-    tside = 2
+    tside = 64
     gstep = 10
+    tstep = 10
     rows = []
     verts = []
     for b in buildings:
@@ -53,7 +54,7 @@ def write_bay1_tile(path, gx0, gz0, buildings, ground_level=0):
         gside,
         gx0,
         gz0,
-        10,
+        tstep,
         tside,
         gx0,
         gz0,
@@ -63,11 +64,12 @@ def write_bay1_tile(path, gx0, gz0, buildings, ground_level=0):
         0,
     )
     ground_arr = np.full((gside, gside), ground_level, dtype="<i2").tobytes()
-    top_arr = np.zeros(tside * tside, dtype="<u4").tobytes()
+    top_arr = np.full((tside, tside), top_level, dtype="<i2").tobytes()
+    class_tint_arr = np.zeros(tside * tside * 2, dtype="u1").tobytes()
     rows_arr = np.array(rows, dtype="<i4").tobytes() if rows else b""
     verts_arr = np.array(verts, dtype="<i4").tobytes() if verts else b""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(header + ground_arr + top_arr + rows_arr + verts_arr)
+    path.write_bytes(header + ground_arr + top_arr + class_tint_arr + rows_arr + verts_arr)
 
 
 def synthetic_city():
@@ -533,8 +535,14 @@ class CityTraitsJoinAndBake(unittest.TestCase):
             rel_dir = root / "sf"
             tiles_dir = rel_dir / "releases/rel-cli/tiles/0"
             b1 = house(200, 100, 80, 160, streets=(0,), tile="0_0")
-            b2 = house(340, 100, 90, 150, streets=(0,), tile="0_0")
-            write_bay1_tile(tiles_dir / "0_0.bay", 0, 0, [b1, b2])
+            # b2 has no EAVE bit on any vertex -> read_tiles recovers height from the BAY1 `top` grid (112 cells = 11.2 m -> 3 storeys).
+            b2 = {
+                "tile": "0_0",
+                "style": 34,
+                "base": 0,
+                "verts": [[340, 100, 1 | 2], [430, 100, 1], [430, 250, 1], [340, 250, 4]],
+            }
+            write_bay1_tile(tiles_dir / "0_0.bay", 0, 0, [b1, b2], top_level=112)
             manifest = {"levels": [{"level": 0, "tiles": {"0_0": {"path": "tiles/0/0_0.bay"}}}]}
             (rel_dir / "releases/rel-cli/manifest.json").write_text(json.dumps(manifest))
             pin_path = root / "current.json"
@@ -602,6 +610,9 @@ class CityTraitsJoinAndBake(unittest.TestCase):
             self.assertTrue(out_summary.is_file())
             decoded = bt.decode_arc1_bytes(out_arc1.read_bytes())
             self.assertEqual(len(decoded), 2)
+            by_k = {r["key"]: r for r in decoded}
+            b2_key = f"0x{hc.pack_key(hc.bounds_of(b2['verts'])):016x}"
+            self.assertEqual(by_k[b2_key]["floors"], 3, "tile top-grid fallback should recover 11.2 m -> 3 storeys")
             summary = json.loads(out_summary.read_text())
             self.assertEqual(summary["counts"]["emitted"], 2)
             self.assertEqual(summary["counts"]["holdout_photo_hits"], 0)

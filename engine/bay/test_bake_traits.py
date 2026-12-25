@@ -347,6 +347,36 @@ class BakingAndSafety(unittest.TestCase):
         self.assertNotIn("awning", rec_without["sockets"])
         self.assertIn("authoritative", rec_without["sockets"])
 
+    def test_single_storey_open_data_shop_and_plain_guards_prevent_blank_cubes(self):
+        # 1. Single-storey building with predicted ground='shop' and NO baked tile shopfront downgrades to ground='inherit', floors=0.
+        no_tile_shop = sited_building(
+            40, 512_365, 714_613, w=107, d=239, hood="Mission",
+            year_built=1920, use="mixed", units=2, storeys_assessor=1, storeys_measured=2, eave_m=5.6, width_m=10.7,
+            place_categories=["bar", "restaurant"],
+        )
+        no_tile_shop["tile_shop"] = False
+        rec_no_shop, _ = bt.bake_building_trait(no_tile_shop, mode="priors-only")
+        self.assertEqual((rec_no_shop["ground"], rec_no_shop["floors"]), ("inherit", 0))
+
+        # 2. Single-storey building WITH a baked tile shopfront keeps ground='shop' but emits floors=0 (inherit) so side walls keep windows.
+        with_tile_shop = {**no_tile_shop, "tile_shop": True}
+        rec_with_shop, _ = bt.bake_building_trait(with_tile_shop, mode="priors-only")
+        self.assertEqual((rec_with_shop["ground"], rec_with_shop["floors"]), ("shop", 0))
+
+        # 3. Single-storey building with predicted ground='plain' downgrades to ground='inherit', floors=0 (never blanking all 4 walls).
+        plain_1f = sited_building(
+            41, 512_500, 714_613, w=100, d=150, hood="Mission",
+            year_built=1955, use="office", units=0, storeys_assessor=1, storeys_measured=1, eave_m=4.2, width_m=10.0,
+        )
+        rec_plain, _ = bt.bake_building_trait(plain_1f, mode="priors-only")
+        self.assertEqual((rec_plain["ground"], rec_plain["floors"]), ("inherit", 0))
+
+        # 4. Calibrated explicit photo observation of floors=1 & ground='shop' is still honoured.
+        v_obs = view(f"{no_tile_shop['id']}-0-0", floors=1, ground="shop", bay="none", count=0, centres=[], roofEdge="cornice", windows="sash", skin="stucco", trim="matched", sockets=[], occluded=[])
+        obs_row = {"id": no_tile_shop["id"], "fronts": [{"front": 0, "primary": True, "views": [v_obs]}]}
+        rec_obs, _ = bt.bake_building_trait(no_tile_shop, obs_row=obs_row, mode="calibrated", min_views=1)
+        self.assertEqual((rec_obs["ground"], rec_obs["floors"]), ("shop", 1))
+
     def test_bit_for_bit_parity_with_js_place_rules_buildingKey_and_readBuildingTraits(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

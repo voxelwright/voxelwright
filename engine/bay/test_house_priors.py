@@ -78,6 +78,32 @@ class ImprovedPriors(unittest.TestCase):
         shared = building(22, parcel="multi_building", use="flats", storeys_assessor=1, storeys_measured=4, eave_m=12.5)
         self.assertEqual(hp.estimate_floors(shared), 4)
 
+    def test_estimate_floors_corrects_stale_assessor_undercounts_across_all_uses(self):
+        # 11.0 m mixed-use corner and 11.2 m commercial shop with stale assessor=2 must resolve to 3 storeys (not 5.2 m mega-windows).
+        broadway_corner = building(26, year_built=1907, use="mixed", units=5, storeys_assessor=2, storeys_measured=3, eave_m=11.0, width_m=24.9, place_categories=["books"])
+        self.assertEqual(hp.estimate_floors(broadway_corner), 3)
+
+        noe_shop = building(27, year_built=1938, use="shops", units=0, storeys_assessor=2, storeys_measured=3, eave_m=11.2, width_m=7.4)
+        self.assertEqual(hp.estimate_floors(noe_shop), 3)
+
+        # 8.0 m mixed shop with stale assessor=1 (even on a steep slope where check_height allows 1) resolves to 2 storeys.
+        noe_gifts = building(28, year_built=None, year_status="uncertain_1900", use="mixed", units=3, storeys_assessor=1, storeys_measured=2, eave_m=8.0, front_rise_m=2.5, width_m=7.3, place_categories=["florist"])
+        self.assertEqual(hp.estimate_floors(noe_gifts), 2)
+
+        # 14.2 m mixed building with stale assessor=2 resolves to 4 storeys.
+        noe_tall_tan = building(29, year_built=2018, use="mixed", units=5, storeys_assessor=2, storeys_measured=4, eave_m=14.2, width_m=7.8)
+        self.assertEqual(hp.estimate_floors(noe_tall_tan), 4)
+
+        # Non-shop 6.0 m office with assessor=1 (>= 3.0 + 2.7 m) resolves to 2; 22 m office with assessor=3 (> 5.2 m/storey) rises.
+        office_2f = building(30, year_built=1950, use="office", units=0, storeys_assessor=1, storeys_measured=2, eave_m=6.0, width_m=12.0)
+        self.assertEqual(hp.estimate_floors(office_2f), 2)
+        office_tall = building(31, year_built=1960, use="office", units=0, storeys_assessor=3, storeys_measured=6, eave_m=22.0, width_m=18.0)
+        self.assertEqual(hp.estimate_floors(office_tall), 6)
+
+        # Missing both assessor and measured storeys returns None safely.
+        unknown_h = building(32, use="unknown", storeys_assessor=None, storeys_measured=None, eave_m=None)
+        self.assertIsNone(hp.estimate_floors(unknown_h))
+
 
 class TierBAndHoldoutGuards(unittest.TestCase):
     def setUp(self):

@@ -141,6 +141,54 @@ class Records(unittest.TestCase):
                          {"year_built": None, "year_status": "uncertain_1900", "storeys_assessor": None, "use": "mixed", "units": 2, "width_m": 8, "depth_m": 20, "eave_m": 9, "storeys_measured": 3, "front_rise_m": 0.8, "front_slope": 0.1})
         self.assertIsNone(hc.describe(o, lambda x, z: None)["front_slope"])
 
+    def test_measured_falls_back_to_non_street_eave_then_tile_top(self):
+        # 1. Street EAVE still wins when present.
+        with_street = house(0, 0, 80, 160, streets=(0,), style=34)
+        self.assertEqual(hc.measured(with_street), (9.0, 3))
+
+        # 2. Street edge lacks EAVE bit, but non-street ring vertices carry EAVE (8.0 m above base=100).
+        non_street_eave = {
+            "tile": "0_0",
+            "style": 34,
+            "base": 100,
+            "verts": [
+                [0, 0, 1 | 2],
+                [80, 0, 1 | 128 | (180 << 8)],
+                [80, 160, 1 | 128 | (180 << 8)],
+                [0, 160, 4 | 128 | (180 << 8)],
+            ],
+        }
+        self.assertEqual(hc.measured(non_street_eave), (8.0, 2))
+
+        # 3. No EAVE bit on any vertex -> falls back to tile `top` height (carried through `audit`).
+        no_eave = {
+            "tile": "0_0",
+            "style": 33,
+            "base": 100,
+            "top": 242,
+            "verts": [[0, 0, 1 | 2], [80, 0, 1], [80, 160, 1], [0, 160, 4]],
+        }
+        (audited,), _ = hc.audit([no_eave])
+        self.assertEqual(audited["top"], 242)
+        self.assertEqual(hc.measured(audited), (14.2, 4))
+
+        # 4. Neither EAVE nor top > base -> still returns (None, None).
+        self.assertEqual(hc.measured({**no_eave, "top": 100}), (None, None))
+        self.assertEqual(hc.measured({k: v for k, v in no_eave.items() if k != "top"}), (None, None))
+
+    def test_has_tile_shop_checks_ground_floor_and_open_street_wall(self):
+        shop_style = 34 | (1 << 20)
+        plain_style = 34
+        self.assertTrue(hc.has_tile_shop(house(0, 0, 80, 160, streets=(0,), style=shop_style)))
+        self.assertFalse(hc.has_tile_shop(house(0, 0, 80, 160, streets=(0,), style=plain_style)))
+        # Too short street wall (< 12 cells) or no street wall -> no tile shopfront.
+        self.assertFalse(hc.has_tile_shop(house(0, 0, 10, 160, streets=(0,), style=shop_style)))
+        self.assertFalse(hc.has_tile_shop(house(0, 0, 80, 160, streets=(), style=shop_style)))
+        # Garage/stoop detail bit on the only street wall -> Shop::layout returns None -> False.
+        garaged = house(0, 0, 80, 160, streets=(0,), style=shop_style)
+        garaged["verts"][0][2] |= 4 << 24
+        self.assertFalse(hc.has_tile_shop(garaged))
+
 
 def segment(cnn, name, a, b, nodes, area):
     return {"cnn": cnn, "name": name, "from": nodes[0], "to": nodes[1], "line": [a, b], "areas": [area]}

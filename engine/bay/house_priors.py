@@ -83,8 +83,8 @@ def features(building):
 
 def estimate_floors(building):
     """Truthful storey estimate from open records (`assessor2025` + measured eave), accounting for SF assessor rows that
-    omit the street-level garage/basement storey on small residential buildings (house/flats) and 2-story-over-garage
-    midcentury flats/apartments."""
+    omit the street-level garage/basement storey on small residential buildings (house/flats), 2-story-over-garage
+    midcentury flats/apartments, and stale assessor under-counts across all uses where measured eave proves more storeys."""
     f = features(building)
     facts = building["facts"]
     own = building["parcel"]["status"] == "single"
@@ -92,12 +92,28 @@ def estimate_floors(building):
     measured = facts["storeys_measured"]
     eave = facts["eave_m"]
     floors = f["storeys"]
+    prior_ground = None
     if assessor and eave and measured and measured > assessor:
         if f["use"] in ("house", "flats") and (eave / assessor) >= 4.4:
             floors = min(measured, assessor + 1)
         elif f["use"] in ("house", "flats", "apartments") and assessor == 2 and eave >= 8.4:
-            if predict_prior(building)["rules"]["ground"] in ("garage", "garage_stoop"):
+            prior_ground = predict_prior(building)["rules"]["ground"]
+            if prior_ground in ("garage", "garage_stoop"):
                 floors = min(measured, assessor + 1)
+    if floors and eave and measured and measured > floors:
+        is_shop = f["shopfront"] != "none"
+        if not is_shop:
+            if prior_ground is None:
+                prior_ground = predict_prior(building)["rules"]["ground"]
+            is_shop = prior_ground == "shop"
+        ground_h = 3.8 if is_shop else 3.0
+        est = 1 + round((eave - ground_h) / 3.2)
+        if floors == 1 and eave >= ground_h + 2.7 and measured >= 2:
+            floors = max(2, min(measured, est))
+        elif floors == 2 and eave >= 8.4 and (eave - ground_h) > 4.3:
+            floors = min(measured, max(floors + 1, est))
+        elif floors >= 3 and (eave / floors) > 5.2:
+            floors = min(measured, max(floors + 1, est))
     return floors
 
 
