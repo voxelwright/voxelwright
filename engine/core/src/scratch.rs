@@ -86,6 +86,10 @@ pub struct Scratch {
     /// that lost its mark to a later shape may still be listed until the next edit of finer cells.
     pub fine_of: std::collections::HashMap<u32, u32, std::hash::BuildHasherDefault<crate::bodies::Mix>>,
     pub fine: Vec<[Kind; 512]>,
+    /// Cells with a few finer cells of a whole building in them and nothing else: a moulding, a sash, the lip of a shelf.
+    /// They are air to a body and to what holds things up, so no edit takes them. They go with what they are on
+    /// (`drop_thin`).
+    thin: Vec<Thin>,
     /// Blocks of `fine` that are no cell's, to be used again; how many words each block is in the tree; the cells an
     /// edit being tried reaches, a bit each; and what it changed: the cell, what it was, its block before and now.
     spare: Vec<u32>,
@@ -390,9 +394,17 @@ fn fine_kind(b: &[Kind; 512], counts: &mut Vec<(Kind, u32)>) -> Kind {
     }
 }
 
+/// A cell of `Scratch::thin`: how many cells it is from what it is on, and whether that is beside it in the next sector.
+#[derive(Clone, Copy)]
+struct Thin {
+    cell: u32,
+    far: u8,
+    over: bool,
+}
+
 impl Scratch {
     pub fn new() -> Self {
-        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, refused: 0, fine_of: Default::default(), fine: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied_sparse: Default::default(), track_occ: false, occ: Vec::new() }
+        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, refused: 0, fine_of: Default::default(), fine: Vec::new(), thin: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied_sparse: Default::default(), track_occ: false, occ: Vec::new() }
     }
 
     pub fn start(&mut self, sx: i32, sy: i32, sz: i32, lod: u32) {
@@ -406,6 +418,7 @@ impl Scratch {
         self.release_oversized_fine();
         self.fine_of.clear();
         self.fine.clear();
+        self.thin.clear();
         self.spare.clear();
         self.words.clear();
         self.refused = 0;
@@ -927,6 +940,71 @@ impl Scratch {
         self.fine_of.insert(cell, self.fine.len() as u32);
         self.fine.push(block);
         self.words.push(words as u32);
+    }
+
+    /// How far each of the `thin` cells is from one that is more than thin, through thin ones: 1 beside it, 255 with none.
+    fn thin_from(&self) -> Vec<u8> {
+        const THIN: u8 = 255;
+        let mut far: std::collections::HashMap<u32, u8, std::hash::BuildHasherDefault<crate::bodies::Mix>> = self.thin.iter().map(|t| (t.cell, THIN)).collect();
+        // The cells beside one: none where the sector ends.
+        let beside = |i: u32| {
+            let (across, up) = (SIDE as u32, (SIDE * SIDE) as u32);
+            let (x, z, y) = (i % across, i / across % across, i / up);
+            let last = across - 1;
+            [(x > 0).then(|| i - 1), (x < last).then(|| i + 1), (z > 0).then(|| i - across), (z < last).then(|| i + across), (y > 0).then(|| i - up), (y < last).then(|| i + up)]
+        };
+        let mut row: Vec<u32> = self.thin.iter()
+            .filter(|t| t.over || beside(t.cell).into_iter().flatten().any(|j| self.cells[j as usize] != 0 && !far.contains_key(&j)))
+            .map(|t| t.cell).collect();
+        let mut next = Vec::new();
+        for steps in 1..THIN {
+            for i in row.drain(..) {
+                let Some(was) = far.get_mut(&i).filter(|f| **f == THIN) else { continue };
+                *was = steps;
+                next.extend(beside(i).into_iter().flatten().filter(|j| self.cells[*j as usize] != 0 && far.get(j) == Some(&THIN)));
+            }
+            std::mem::swap(&mut row, &mut next);
+            if row.is_empty() {
+                break;
+            }
+        }
+        self.thin.iter().map(|t| far[&t.cell]).collect()
+    }
+
+    /// Lists the cells of a sector as it was built that are `thin`, before any edit. `held` says whether a cell of the next
+    /// sector, by its place in this one's row of cells, is more than thin: what an edit does there is not known here.
+    pub fn keep_thin(&mut self, cells: Vec<u32>, held: impl Fn([i32; 3]) -> bool) {
+        let last = SIDE as i32 - 1;
+        self.thin = cells.into_iter().filter(|&i| self.cells[i as usize] & crate::kinds::FINE != 0).map(|cell| {
+            let i = cell as usize;
+            let at = [i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE].map(|v| v as i32);
+            let over = (0..3).any(|a| [(0, -1), (last, 1)].iter().any(|&(side, by)| at[a] == side && { let mut next = at; next[a] += by; held(next) }));
+            Thin { cell, far: 0, over }
+        }).collect();
+        let far = self.thin_from();
+        for (t, far) in self.thin.iter_mut().zip(far) {
+            t.far = far;
+        }
+    }
+
+    /// Takes away the thin cells whose hold the edits took: what is left is further from them than it was built, by more
+    /// than a moulding reaches over a chip.
+    pub fn drop_thin(&mut self) {
+        const OVER: u8 = 2;
+        if self.thin.is_empty() {
+            return;
+        }
+        // An edit may have filled one since: it is what it was filled with.
+        let Scratch { thin, cells, .. } = self;
+        thin.retain(|t| cells[t.cell as usize] & crate::kinds::FINE != 0);
+        let far = self.thin_from();
+        let Scratch { thin, cells, .. } = self;
+        for (t, far) in thin.iter().zip(far) {
+            if far > t.far.saturating_add(OVER) {
+                cells[t.cell as usize] = 0;
+            }
+        }
+        self.prune_stale_fine();
     }
 
     /// Reclaims `fine_of` entries whose coarse cells lost the `FINE` bit to a later coarse edit so `tree::encode_fine`

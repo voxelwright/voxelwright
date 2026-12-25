@@ -364,6 +364,15 @@ impl Wall {
         [coord(0), self.at[1].div_euclid(POS_SCALE) + y, coord(1)]
     }
 
+    /// How far along and out the middle of a column is, in halves of a cell and `UNIT`s of those.
+    fn halves(&self, x: i32, z: i32) -> [i64; 2] {
+        let d = [(0, x), (2, z)].map(|(i, v)| {
+            let from = i64::from(v) * i64::from(POS_SCALE) + i64::from(POS_SCALE / 2) - i64::from(self.at[i]);
+            from * 2
+        });
+        [self.along, self.out].map(|way| (way[0] * d[0] + way[1] * d[1]) / i64::from(POS_SCALE))
+    }
+
     pub(crate) fn toward(&self) -> [f32; 2] {
         self.out.map(|v| v as f32 / Self::UNIT as f32)
     }
@@ -399,14 +408,24 @@ impl PlacedFitting {
         if (w + d + 2) as i64 * i64::from(w + d + 2) * i64::from(h) > 2_000_000 {
             return cells;
         }
-        let mut put = |a, y, o| cells.push(wall.cell(2 * a + 1 - w, y, 2 * o + 1));
-        match self.sort {
-            Sort::Awning => {
-                // The one-cell soffit is inset at both sides and the front, above the hem.
-                for x in 1..w - 1 {
-                    for z in 0..d - 1 { put(x, 1 - h, z); }
+        if self.sort == Sort::Awning {
+            // The one-cell soffit is inset at both sides and the front, above the hem. It is the cells whose middle lies
+            // in it, as whoever lays it finds them: its own cells' middles miss one here and there on a turned wall.
+            let (half, y) = (w - 2, 1 - h);
+            let ends = [wall.cell(-w, y, 0), wall.cell(w, y, 0), wall.cell(-w, y, 2 * d), wall.cell(w, y, 2 * d)];
+            let span = |i: usize| ends.iter().map(|e| e[i]).min().unwrap_or(0)..=ends.iter().map(|e| e[i]).max().unwrap_or(-1);
+            for z in span(2) {
+                for x in span(0) {
+                    let [along, out] = wall.halves(x, z);
+                    if along.abs() < i64::from(half) * Wall::UNIT && out > 0 && out < i64::from(2 * d - 2) * Wall::UNIT {
+                        cells.push([x, ends[0][1], z]);
+                    }
                 }
             }
+            return cells;
+        }
+        let mut put = |a, y, o| cells.push(wall.cell(2 * a + 1 - w, y, 2 * o + 1));
+        match self.sort {
             Sort::FireEscape | Sort::Railing => {
                 let deck = if self.sort == Sort::FireEscape { -10.min(h) } else { -h };
                 for x in 0..w {
@@ -436,7 +455,7 @@ impl PlacedFitting {
                     }
                 }
             }
-            Sort::Plant => {}
+            Sort::Awning | Sort::Plant => {}
         }
         cells.sort_unstable_by_key(|&[x, y, z]| (y, z, x));
         cells.dedup();

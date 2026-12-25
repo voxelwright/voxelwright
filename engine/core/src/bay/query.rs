@@ -1867,6 +1867,10 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     }) {
         class = GRASS_HERE;
     }
+    // A whole building's own lot may end short of the outline the survey has: what is left over is the street's.
+    if heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
+        class = PAVEMENT;
+    }
     let graphed = class & 7 == ROAD && marks.iter().any(|c| x >= c[0] && z >= c[1] && x < c[2] && z < c[3]);
     if graphed { class &= !96; }
     // Every road cell uses the city's single asphalt grey (`MEASURED_ASPHALT`), including unmeasured aerial cells
@@ -2842,6 +2846,20 @@ pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>
     }))
 }
 
+/// What a whole building (`houses`) has in this cell that is light built: goods, furniture, joinery. 0 for a wall, a floor
+/// and all that stands anywhere else.
+pub fn light_built(x: i32, y: i32, z: i32) -> Kind {
+    let [x, y, z] = crate::world_source::origin().local_to_pack(x, y, z);
+    let (heroes, n) = heroes_at(x, z, 1);
+    heroes[..n as usize].iter().flatten().map(|(h, u, w)| landmarks::light_built(h.sort, (*u, *w), (y - h.at[1]) as f32 * 0.1 + 0.05)).find(|&k| k != 0).unwrap_or(0)
+}
+
+/// Whether a column is in what a whole building (`houses`) reaches over.
+pub(crate) fn in_house(x: i32, z: i32) -> bool {
+    let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);
+    heroes_at(x, z, 1).0.iter().flatten().any(|(h, ..)| h.sort >= crate::landmarks::HOUSES)
+}
+
 /// Whether what a survey from the air has standing at a column up to `roof` is a landmark's deck, high over the ground `g`
 /// there, or what stands on it. A pack with no outlines has it as a solid block from the ground up, and cells too coarse for
 /// landmarks showed that: a tan wall across the Golden Gate's arch, and its north tower as a slab (#2325).
@@ -2962,6 +2980,10 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         landmarks::draped_road(h.sort, *u, *w, (g - h.at[1]) as f32 * 0.1)
     }) {
         class = GRASS_HERE;
+    }
+    // A whole building's own lot may end short of the outline the survey has: what is left over is the street's.
+    if heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
+        class = PAVEMENT;
     }
     // Where the graph's marks are drawn, the bake's paint and rails are not (`Marks`).
     let graphed = class & 7 == ROAD && marked_place(x, z);
@@ -3507,6 +3529,10 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
         landmarks::draped_road(h.sort, *u, *w, (g - h.at[1]) as f32 * 0.1)
     }) {
         class = GRASS_HERE;
+    }
+    // A whole building's own lot may end short of the outline the survey has: what is left over is the street's.
+    if heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
+        class = PAVEMENT;
     }
     if let Some(bi) = skybridge_bi {
         if class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {

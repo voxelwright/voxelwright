@@ -83,7 +83,7 @@ const lamps = createLandmarkLamps(), stands = [pier, monument].map((p) => ({ sor
 const lit = (dark, u, w) => {
   let n = 0
   const [eyeX, eyeZ] = column(u, w)
-  lamps.lights({ dark, eyeX, eyeY: pier.foot + 46, eyeZ, addPoint: () => { n++ } })
+  lamps.lights({ dark, eyeX, eyeY: pier.foot + 46, eyeZ, addPoint: () => { n++ }, addSpot: () => { n++ } })
   return n
 }
 lamps.read(now, stands)

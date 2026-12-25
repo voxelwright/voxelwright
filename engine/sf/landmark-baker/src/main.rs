@@ -563,6 +563,7 @@ fn bake_landmark(job: &LandmarkJob) -> LandmarkPack {
             heroes::THE_SAVED_SEAT => Some(seat::shapes().clone()),
             _ => None,
         },
+        house: None,
     }
 }
 
