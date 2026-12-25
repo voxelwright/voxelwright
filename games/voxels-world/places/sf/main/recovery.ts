@@ -490,7 +490,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
   }
 
   /** Looks for a landing once the ground it would judge is in, or has been waited for long enough. */
-  const searchThere = async (move: Job, center: Column, { nearest = center, min = 0, onFoot = false } = {}): Promise<OpenLanding | null> => {
+  const searchThere = async (move: Job, center: Column, { nearest = center, min = 0, onFoot = false, frontage = false } = {}): Promise<OpenLanding | null> => {
     const body = onFoot ? ON_FOOT_LANDING : move.body
     const x = Math.round(center.x), z = Math.round(center.z), r = landingGround(body)
     const fresh: object[] = []
@@ -499,7 +499,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
       // A reset or a new move may hold tiles of its own by now.
       if (job === move) { dropPins(); pins = fresh } else tiles.unpin?.(fresh)
     }
-    return current(move) ? inSlices(openLandingSearch(onFoot ? move.footGround : move.ground, center, nearest, body, BAY_ON, min), () => current(move)) : null
+    return current(move) ? inSlices(openLandingSearch(onFoot ? move.footGround : move.ground, center, nearest, body, BAY_ON, min, frontage ? { frontage: true } : undefined), () => current(move)) : null
   }
   /**
    * The arrest or death goes to the nearest map place of its kind. Its tiles may still be loading. With no landing at
@@ -507,7 +507,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
    * never comes cannot hold the player.
    */
   const landingAtFacility = async (move: Job, center: Column) => {
-    const landing = await searchThere(move, center)
+    const landing = await searchThere(move, center, { frontage: true })
     if (landing?.way === 'open' || !current(move)) return landing
     if (loaded(Math.round(center.x), Math.round(center.z), landingGround(move.body))) return landing
     if (landing && ++groundTries >= GROUND_TRIES) return landing

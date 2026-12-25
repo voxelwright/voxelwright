@@ -8,7 +8,7 @@ import { Route, START_M } from '../places/sf/intro/chase.ts'
 import { FREE_ROAM } from '../places/sf/north-beach-course.ts'
 import { snapToRoad } from '../../../engine/page/gps.ts'
 import { parseMap } from '../../../engine/page/nav-data.ts'
-import { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, shoreNear } from '../../../engine/page/player-recovery.ts'
+import { CAM_MIN_BACK, CLEAR_AHEAD, cameraSightline, clearAhead, facilityNear, findLanding, findOpenLanding, ON_FOOT_LANDING, openHeading, openLandingSearch, opensOnto, playerClear, shoreNear, streetFrontage } from '../../../engine/page/player-recovery.ts'
 import { POLICE_STATIONS } from '../../../engine/sf/map.mjs'
 import { arg, here } from '../../../engine/test/kit.mjs'
 
@@ -157,12 +157,29 @@ const pinned = { ...pin, y: ground.feet(pin.x, pin.z) }
 assert.ok(opensOnto(ground, pinned, ON_FOOT_LANDING, true) && walks(pinned) < 300, 'the hospital courtyard is no longer sealed, so this check needs another site')
 for (const p of map.places.filter((p) => p.kind === 'hospital' || p.kind === 'police')) {
   const center = { x: Math.round(p.x * 10), z: Math.round(p.z * 10) }
-  const land = findOpenLanding(ground, center, center, ON_FOOT_LANDING, true)
+  const land = findOpenLanding(ground, center, center, ON_FOOT_LANDING, true, 0, { frontage: true })
   assert.ok(land, `no landing at ${p.name}`)
   const out = walks(land)
   assert.ok(out >= WALK_OUT, `${p.name}: the player can only walk ${Math.round(out) / 10} m from the landing at ${land.x}, ${land.z}`)
+  assert.ok(playerClear(ground, land), `${p.name}: landing at ${land.x}, ${land.z} lacks horizontal player clearance`)
+  assert.notEqual(streetFrontage(ground, land), 'none', `${p.name}: landing at ${land.x}, ${land.z} is not open street frontage`)
+  for (let i = 0; i < TURNS; i++) {
+    const yaw = openHeading(ground, land, (i / TURNS) * Math.PI * 2, ON_FOOT_LANDING, true)
+    const sight = cameraSightline(ground, land, yaw)
+    assert.ok(sight.clear && sight.back >= CAM_MIN_BACK, `${p.name}: yaw ${Math.round(yaw * 180 / Math.PI)} leaves only ${sight.back / 10} m camera clearance (corridorOk=${sight.corridorOk})`)
+  }
 }
-console.log(`ok   every hospital and police station lands the player where they can walk ${WALK_OUT / 10} m away`)
+// Clay St death recovery (#2590): resolves to Chinese Hospital on open Jackson St sidewalk frontage, not the narrow back garden strip.
+const clayDeath = { x: 519846, z: 668923 }
+const clayHospital = facilityNear(map.places, 'hospital', clayDeath)
+assert.equal(clayHospital?.name, 'Chinese Hospital')
+const chCenter = { x: Math.round(clayHospital.x * 10), z: Math.round(clayHospital.z * 10) }
+const chLand = findOpenLanding(ground, chCenter, chCenter, ON_FOOT_LANDING, true, 0, { frontage: true })
+assert.ok(chLand && chLand.way === 'open' && streetFrontage(ground, chLand) === 'sidewalk', 'Clay St death lands on Chinese Hospital sidewalk frontage')
+assert.ok(playerClear(ground, chLand), 'Chinese Hospital landing has horizontal player clearance')
+assert.ok(chLand.z < chCenter.z, `Chinese Hospital landing (${chLand.x}, ${chLand.z}) should be on the open Jackson St frontage north of the pin, not the back garden strip`)
+console.log(`ok   Clay St death recovers at Chinese Hospital sidewalk frontage (${chLand.x}, ${chLand.y}, ${chLand.z}) with >= ${CAM_MIN_BACK / 10} m camera sightline`)
+console.log(`ok   every hospital and police station lands on open frontage with >= ${CAM_MIN_BACK / 10} m camera sightline and can walk ${WALK_OUT / 10} m away`)
 // Where the report ended, inside that courtyard. Unstuck must get out in one go.
 const shut = { x: 524622, z: 711433 }
 for (const [label, body] of [['on foot', ON_FOOT_LANDING], ['in a car', { radius: 34, height: 28, rise: 5 }]]) {
@@ -212,4 +229,4 @@ ground.loaded(street.x, street.z, CLEAR_AHEAD + car.radius)
 const y = ground.feet(street.x, street.z)
 assert.ok(y > 0 && clearAhead(ground, { ...street, y }, FREE_ROAM.yaw, car, true) >= CLEAR_AHEAD)
 console.log('ok   the starter faces open road in North Beach')
-console.log('sf-recovery: 13 checks passed')
+console.log('sf-recovery: 14 checks passed')
