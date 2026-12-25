@@ -61,6 +61,24 @@ function checkGeometry(mesh, kind, lod) {
     }
     assert.equal(edges.size, 0, 'open stem or frond')
   }
+  if (kind === 'lobe') {
+    // Watertight closed shell across all clumps (zero pinhole seams) and smooth outward normals (no spiky pyramids).
+    const shellEdges = new Set()
+    for (let start = 0; start < mesh.length; start += stride) {
+      const tri = [0, 1, 2].map(k => ({
+        p: [...mesh.slice(start + k * VERTEX_WORDS, start + k * VERTEX_WORDS + 3)],
+        n: [...mesh.slice(start + k * VERTEX_WORDS + 4, start + k * VERTEX_WORDS + 7)],
+      }))
+      for (let j = 0; j < 3; j++) {
+        const { p, n } = tri[j], q = tri[(j + 1) % 3].p
+        const r = Math.hypot(...p)
+        assert.ok(dot(n, p) / r > 0.88, `lobe normal too steep / spiky (${(dot(n, p) / r).toFixed(3)})`)
+        const kp = p.map(v => v.toFixed(5)).join(','), kq = q.map(v => v.toFixed(5)).join(',')
+        if (!shellEdges.delete(`${kq}:${kp}`)) shellEdges.add(`${kp}:${kq}`)
+      }
+    }
+    assert.equal(shellEdges.size, 0, 'lobe shell must be strictly watertight with zero pinhole seams')
+  }
 }
 
 // Compare the exact bytes to an independent selection of source triangles.

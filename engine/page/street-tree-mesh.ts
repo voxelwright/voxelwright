@@ -39,8 +39,10 @@ class Build {
       const swap = b; b = c; c = swap
     }
     for (const p of [a, b, c]) {
-      // Keep the facet visible while shading each lobe as one round mass.
-      const normal = round ? unit(add(n, scale(unit(p), 0.7))) : n
+      // Blend 38% flat facet normal + 62% smooth outward vertex normal (biased subtly upward for sunlit canopy wrap)
+      // so crowns read as one cohesive Plaster & Chrome sunlit foliage volume with subtle facets, never harsh pyramids.
+      const smooth = round ? unit(add(unit(p), [0, 0.16, 0])) : n
+      const normal = round ? unit(add(scale(n, 0.38), scale(smooth, 0.62))) : n
       this.words.set([...p, ao(p), ...normal, clump], this.used)
       this.used += VERTEX_WORDS
     }
@@ -63,44 +65,166 @@ export function collapseMeshByMask(mesh: TreeMesh, clumpMask32: number): TreeMes
   return out.slice(0, used)
 }
 
-/** Unit ellipsoid. Four latitude bands of eight patches each. Near, each
- * patch has a dark shell and a raised tuft. Mid keeps the shell at the mean
- * leaf radius. Far samples the same clump IDs with six sectors and two rings. */
-export function lobeMesh(form: LobeForm, lod: TreeLod): TreeMesh {
-  const b = new Build(TRIANGLE_CAPS.lobe[lod])
-  const sides = lod === 2 ? 6 : 8
-  // Plane and broadleaf share a template. At distance the instance axes alone
-  // distinguish crown shapes, so all five forms share the far template.
-  const dense = lod !== 2 && form === 'ficus'
-  const lift = lod === 2 ? 0 : form === 'gum' ? -0.16 : form === 'cypress' ? 0.13 : 0
-  const levels = lod === 2 ? [-1, -0.46, 0.46, 1] : [-1, -0.57, 0, 0.57, 1]
-  const rings = levels.map((y, j) => Array.from({ length: sides }, (_, i): V3 => {
-    const k = j * sides + i
-    const angle = (i + (j % 2) * 0.32 + 0.14 * variation(k)) * 2 * Math.PI / sides
-    const r = Math.sqrt(1 - y * y)
-    const radius = (lod === 0 ? 0.78 : 0.89) + (dense ? 0.04 : 0) + (r ? 0.06 * variation(3 * k) : 0.04)
-    return scale([r * Math.cos(angle), y, r * Math.sin(angle)], radius)
-  }))
-  const ao = (p: V3) => 0.23 + 0.48 * Math.hypot(...p) + 0.24 * p[1] - (dense ? 0.06 : 0)
-  for (let j = 0; j + 1 < rings.length; j++) for (let i = 0; i < sides; i++) {
-    const next = (i + 1) % sides, lower = rings[j], upper = rings[j + 1]
-    const sector = Math.floor((i + 0.5) * 8 / sides)
-    const base = [lower[i]]
-    if (j > 0) base.push(lower[next])
-    base.push(upper[next])
-    if (j + 2 < rings.length) base.push(upper[i])
-    const band = lod === 2 && j === 2 ? 3 : j
-    const id = band * 8 + sector
-    b.face(base[0], base[1], base[2], origin, id, ao, true)
-    if (base.length === 4) b.face(base[0], base[2], base[3], origin, lod === 2 ? id + 8 : id, ao, true)
-    if (lod !== 0) continue
+const PHI = (1 + Math.sqrt(5)) / 2
+const ICO_VERTS: readonly V3[] = ([
+  [-1, PHI, 0], [1, PHI, 0], [-1, -PHI, 0], [1, -PHI, 0],
+  [0, -1, PHI], [0, 1, PHI], [0, -1, -PHI], [0, 1, -PHI],
+  [PHI, 0, -1], [PHI, 0, 1], [-PHI, 0, -1], [-PHI, 0, 1],
+] as V3[]).map(unit)
+const ICO_FACES: readonly (readonly [number, number, number])[] = [
+  [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+  [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+  [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+  [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+]
 
-    const mid = centre(base)
-    const tip = scale(unit(add(mid, [0, lift, 0])), 0.95 + 0.05 * variation(id))
-    // Sink the edges into the shell. The darker seams separate the tufts.
-    const width = dense ? 0.96 : form === 'gum' ? 0.68 : 0.84
-    const rim = base.map(p => add(scale(p, width), scale(mid, 0.94 - width)))
-    for (let k = 0; k < rim.length; k++) b.face(rim[k], rim[(k + 1) % rim.length], tip, origin, id, ao, true)
+interface UnitSphereTopo {
+  readonly verts: readonly V3[]
+  readonly faces: readonly (readonly [number, number, number])[]
+  readonly clumps: readonly number[]
+}
+
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5))
+const CLUMP_DIRS: readonly V3[] = Array.from({ length: 32 }, (_, i): V3 => {
+  const y = 1 - ((i + 0.5) * 2) / 32
+  const r = Math.sqrt(Math.max(0, 1 - y * y))
+  const theta = GOLDEN_ANGLE * i
+  return [Math.cos(theta) * r, y, Math.sin(theta) * r]
+})
+
+function assignClumps(verts: readonly V3[], faces: readonly (readonly [number, number, number])[], ensureAll32: boolean): number[] {
+  const dirs = faces.map(([a, b, c]) => unit(add(add(verts[a], verts[b]), verts[c])))
+  const clumps = dirs.map((d) => {
+    let best = 0, bestDot = -Infinity
+    for (let id = 0; id < 32; id++) {
+      const s = dot(d, CLUMP_DIRS[id])
+      if (s > bestDot) { bestDot = s; best = id }
+    }
+    return best
+  })
+  if (ensureAll32) {
+    const counts = new Uint16Array(32)
+    for (const id of clumps) counts[id]++
+    for (let id = 0; id < 32; id++) {
+      if (counts[id] > 0) continue
+      let pick = -1, bestDot = -Infinity
+      for (let f = 0; f < dirs.length; f++) {
+        if (counts[clumps[f]] < 2) continue
+        const s = dot(dirs[f], CLUMP_DIRS[id])
+        if (s > bestDot) { bestDot = s; pick = f }
+      }
+      if (pick >= 0) {
+        counts[clumps[pick]]--
+        clumps[pick] = id
+        counts[id]++
+      }
+    }
+  }
+  return clumps
+}
+
+function buildSubdividedIco(): UnitSphereTopo {
+  const verts: V3[] = ICO_VERTS.slice()
+  const midCache = new Map<number, number>()
+  const midpoint = (u: number, v: number): number => {
+    const key = u < v ? u * 64 + v : v * 64 + u
+    const hit = midCache.get(key)
+    if (hit !== undefined) return hit
+    const idx = verts.length
+    verts.push(unit(add(verts[u], verts[v])))
+    midCache.set(key, idx)
+    return idx
+  }
+  const faces: [number, number, number][] = []
+  for (const [a, b, c] of ICO_FACES) {
+    const ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a)
+    faces.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca])
+  }
+  return { verts, faces, clumps: assignClumps(verts, faces, true) }
+}
+
+/** Spherical pentakis dodecahedron (60 equilateral-ish faces, 32 vertices): pure icosahedral L1 bridge between L0 (80) and L2 (20). */
+function buildPentakisDodeca(): UnitSphereTopo {
+  const verts: V3[] = ICO_VERTS.slice()
+  for (const [a, b, c] of ICO_FACES) verts.push(unit(add(add(ICO_VERTS[a], ICO_VERTS[b]), ICO_VERTS[c])))
+  const faces: [number, number, number][] = []
+  for (let v = 0; v < 12; v++) {
+    const ring: { f: number; next: number; prev: number }[] = []
+    for (let f = 0; f < ICO_FACES.length; f++) {
+      const [a, b, c] = ICO_FACES[f]
+      if (a === v) ring.push({ f, next: b, prev: c })
+      else if (b === v) ring.push({ f, next: c, prev: a })
+      else if (c === v) ring.push({ f, next: a, prev: b })
+    }
+    const ordered = [ring[0]]
+    while (ordered.length < ring.length) {
+      const prevVert = ordered[ordered.length - 1].prev
+      const step = ring.find(item => item.next === prevVert)
+      if (!step) break
+      ordered.push(step)
+    }
+    for (let k = 0; k < ordered.length; k++) {
+      const f0 = ordered[k].f, f1 = ordered[(k + 1) % ordered.length].f
+      faces.push([v, 12 + f0, 12 + f1])
+    }
+  }
+  return { verts, faces, clumps: assignClumps(verts, faces, false) }
+}
+
+const LOBE_TOPO: readonly [UnitSphereTopo, UnitSphereTopo, UnitSphereTopo] = [
+  buildSubdividedIco(),
+  buildPentakisDodeca(),
+  { verts: ICO_VERTS, faces: ICO_FACES, clumps: assignClumps(ICO_VERTS, ICO_FACES, false) },
+]
+
+// Seven broad asymmetric foliage-cluster puffs (cosine lobes spanning multiple faces) so sculpted crowns read
+// as billowy organic leaf pillows without spiky tufts, latitude rings, or pinhole seams.
+const LOBE_PUFFS: readonly { readonly dir: V3; readonly exp: number; readonly amp: number }[] = [
+  { dir: unit([0.14, 0.94, 0.31]), exp: 2.2, amp: 0.14 },
+  { dir: unit([-0.82, 0.44, 0.36]), exp: 2.5, amp: 0.13 },
+  { dir: unit([0.78, 0.32, -0.54]), exp: 2.5, amp: 0.13 },
+  { dir: unit([-0.24, 0.28, -0.93]), exp: 2.6, amp: 0.12 },
+  { dir: unit([0.86, -0.18, 0.48]), exp: 2.7, amp: 0.11 },
+  { dir: unit([-0.74, -0.34, -0.58]), exp: 2.6, amp: 0.11 },
+  { dir: unit([0.08, -0.78, 0.62]), exp: 2.4, amp: 0.08 },
+]
+
+/** Watertight subdivided icosphere sculpted into soft asymmetric foliage pillows.
+ * L0 = 80 tris (1x icosphere), L1 = 60 tris (pentakis dodecahedron), L2 = 20 tris (icosahedron). */
+export function lobeMesh(form: LobeForm, lod: TreeLod): TreeMesh {
+  const topo = LOBE_TOPO[lod]
+  const b = new Build(TRIANGLE_CAPS.lobe[lod])
+  // Plane and broadleaf share a template; all five forms share L2 so distant instances batch into one draw.
+  const dense = lod !== 2 && form === 'ficus'
+  const gum = lod !== 2 && form === 'gum'
+  const cypress = lod !== 2 && form === 'cypress'
+  const displaced: V3[] = topo.verts.map((u) => {
+    let puff = 0
+    for (let k = 0; k < LOBE_PUFFS.length; k++) {
+      const p = LOBE_PUFFS[k]
+      // Gum clusters hang slightly lower and looser; cypress tapers softly toward its upper spire.
+      const dy = gum ? -0.14 : cypress ? 0.12 : 0
+      const dir = dy ? unit(add(p.dir, [0, dy, 0])) : p.dir
+      const align = dot(u, dir)
+      if (align > 0) puff += p.amp * (align ** p.exp)
+    }
+    let base = dense ? 0.805 : gum ? 0.765 : 0.78
+    let ampScale = gum ? 1.16 : cypress ? 0.96 : 1.0
+    const underTuck = u[1] < -0.35 ? -0.045 * (-u[1] - 0.35) : 0
+    const crownLift = u[1] > 0.25 ? (cypress ? 0.05 : 0.025) * (u[1] - 0.25) : 0
+    const shoulder = dense ? 0.028 * (1 - u[1] * u[1]) : cypress ? -0.025 * (1 - u[1] * u[1]) : 0
+    const r = Math.max(0.76, Math.min(0.99, base + puff * ampScale + underTuck + crownLift + shoulder))
+    return scale(u, r)
+  })
+  const ao = (p: V3) => {
+    const r = Math.hypot(...p)
+    const up = Math.max(0, Math.min(1, p[1] * 0.5 + 0.5))
+    const crest = Math.max(0, Math.min(1, (r - 0.76) / 0.23))
+    return Math.max(0.36, Math.min(1.0, 0.38 + 0.44 * up + 0.18 * crest - (dense ? 0.04 : 0)))
+  }
+  for (let f = 0; f < topo.faces.length; f++) {
+    const [ia, ib, ic] = topo.faces[f]
+    b.face(displaced[ia], displaced[ib], displaced[ic], origin, topo.clumps[f], ao, true)
   }
   return b.done()
 }

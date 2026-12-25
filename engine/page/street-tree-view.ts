@@ -66,7 +66,7 @@ export const TREE_VIEW_BUDGETS = {
 /** Plaster & Chrome dry/wet vegetation surface finish parameters shared by WGSL and CPU tests (#2647, Slice A9). */
 export const STREET_TREE_FINISH = {
   dryRough: { broadleaf: 0.65, palm: 0.55, bark: 0.88 },
-  wetRough: { broadleaf: 0.32, palm: 0.28, bark: 0.50 },
+  wetRough: { broadleaf: 0.42, palm: 0.36, bark: 0.52 },
   wetDarken: { leaf: 0.88, bark: 0.65 },
   wetWindDamp: 0.85,
 } as const
@@ -483,13 +483,13 @@ fn evalTreeColor(in: TreeOut) -> vec4f {
   let rain = clamp(g.weather.x, 0.0, 1.0);
   let wet = smoothstep(0.02, 0.85, rain);
   let dryRough = select(select(0.65, 0.55, isPalm), 0.88, isStem);
-  let wetRough = select(select(0.32, 0.28, isPalm), 0.50, isStem);
+  let wetRough = select(select(0.42, 0.36, isPalm), 0.52, isStem);
   let rough = mix(dryRough, wetRough, wet);
   let wetDarken = mix(1.0, select(0.88, 0.65, isStem), wet);
   let albedo = in.albedo * wetDarken;
   let crownGrad = select(mix(0.62, 1.0, smoothstep(-0.85, 0.85, in.localY)), 1.0, isStem);
   let ao = select(clamp(in.localAo * crownGrad, 0.48, 1.0), clamp(in.localAo, 0.55, 1.0), isStem);
-  let specAo = select(mix(ao, 1.0, wet * 0.35), ao, isStem);
+  let specAo = select(mix(ao, 1.0, wet * 0.18), ao, isStem);
   var col = shadePbrAo(albedo, n, rd, g.sun, direct, ao, vec3f(ao), specAo, rough, 0.0, 0.0);
 
   if (!isStem && wet > 0.001) {
@@ -498,10 +498,10 @@ fn evalTreeColor(in: TreeOut) -> vec4f {
     let omNdv2 = omNdv * omNdv;
     let fres = 0.04 + 0.96 * (omNdv2 * omNdv2 * omNdv);
     let refl = reflect(rd, n);
-    let skyUp = smoothstep(-0.25, 0.75, refl.y);
+    let skyUp = smoothstep(-0.35, 0.85, refl.y);
     let wetSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
-    let skyGlint = mix(g.lightFill.rgb, wetSky, 0.65) * skyUp * (0.14 + 0.28 * fres) * select(1.0, 1.18, isPalm);
-    let lampGlint = in.lamp * (0.08 + 0.22 * fres);
+    let skyGlint = mix(g.lightFill.rgb, wetSky, 0.45) * skyUp * (0.05 + 0.09 * fres) * select(1.0, 1.15, isPalm);
+    let lampGlint = in.lamp * (0.03 + 0.08 * fres);
     col += (skyGlint + lampGlint) * wet * specAo;
   }
 
@@ -511,7 +511,10 @@ fn evalTreeColor(in: TreeOut) -> vec4f {
     let backEdge = 0.25 + 0.75 * smoothstep(0.35, 0.95, in.localAo);
     let backLobe = viewBack * 0.85 + 0.16 * max(-dot(n, g.sun), 0.0);
     let sssTint = mix(vec3f(1.32, 1.56, 0.42), vec3f(1.18, 1.34, 0.66), shadeExtra.skyReflect.z);
-    col += g.lightSun.rgb * (albedo * sssTint) * backLobe * backEdge * sunVis * g.day * 0.34;
+    let sunTop = smoothstep(-0.35, 0.85, in.localY) * (0.35 + 0.65 * smoothstep(0.35, 0.95, in.localAo));
+    let warmBounce = direct * sunTop * (1.0 - 0.55 * wet) * 0.36;
+    let warmTint = vec3f(1.24, 1.32, 0.58);
+    col += g.lightSun.rgb * albedo * (sssTint * backLobe * backEdge * sunVis * 0.34 + warmTint * warmBounce) * g.day;
   }
 
   let lampScale = select(${LEAF_LAMP.toFixed(2)}, 0.85, isStem);
