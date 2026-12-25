@@ -2,6 +2,7 @@
 import type { Moon } from './types.ts'
 import { SPAN_F32 } from './span.ts'
 import { SPAN_LIT_F32 } from './span-light.ts'
+import { SHADE_TILE_LISTS_OFF, tileListsAsked } from '../march-shade/tile-lists.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -53,6 +54,16 @@ export const CS_SURFACE_GBUF_ON = csSurfaceGbufAsked(globalThis.location?.search
 
 /** The `engine.off` name (`march.ablate`) that draws the half-res G-buffer in its render pass, for a paired A/B. */
 export const CS_SURFACE_GBUF_OFF = 'csSurfaceGbuf'
+
+/**
+ * `cs_refl_classify` emits 16x16 disjoint shade-class tile lists and `drawIndirect` args (#2646, slice S5).
+ * Diagnostic override: `?tile_lists=0` or `tileListsOff` in `engine.off` disables emission for a paired A/B.
+ */
+export { SHADE_TILE_LISTS_OFF as TILE_LISTS_OFF, tileListsAsked }
+export const TILE_LISTS_ON = tileListsAsked(globalThis.location?.search ?? '')
+
+/** Byte size of `ReflParams` uniform buffer (`dims`, `state`, `prevDims`, `tileInfo`: 4 x vec4 = 64 bytes). */
+export const REFL_PARAMS_BYTES = 64
 
 /** How bright a lit window's pane is, for the march's windows and the far model's (see PANE_LIGHT in the shader). */
 export const PANE_LIGHT = 1.25

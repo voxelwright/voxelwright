@@ -9,12 +9,13 @@ import type { MarcherOptions, Marcher, TargetAux, PortalRenderTarget, Moon, Air,
 import { MarchState } from './march/state.ts'
 import { DEVICE, BUDGET, BUDGETS } from './bay.ts'
 import { detectQualityTier, parsePhase6GiQuery, TIER_NAMES } from './perf-mode.ts'
-import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, CS_SURFACE_GBUF_ON, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_REFLECT_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
+import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, CS_SURFACE_GBUF_ON, TILE_LISTS_ON, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_REFLECT_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
+import { SHADE_TILE_ARGS_BYTES } from './march-shade/tile-lists.ts'
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
 import type { Span } from './march/span.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants, ensureHalfGbuf, wantsHalfGbuf } from './march/pipelines.ts'
-import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, releaseSplitRefl, releaseRestirPacked, releaseHalfGbuf, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
+import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, releaseSplitRefl, releaseRestirPacked, releaseHalfGbuf, releaseTileLists, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
 import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
 import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
@@ -36,7 +37,7 @@ import { newLampFold } from './march/lamp-fold.ts'
 import { newRoughRefl } from './march/rough-refl.ts'
 import { restirFoldAsked } from './lamp-fold.ts'
 import { roughReflAsked } from './rough-refl.ts'
-export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE } from './march/config.ts'
+export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE, TILE_LISTS_OFF } from './march/config.ts'
 export { LANDMARK_LIGHT, NEON_LIGHT, LEAF_NIGHT, NIGHT_WALL, materials, PAINT, AUTOTILE } from './march/materials.ts'
 export { GLOBALS, SCREEN, NOISE, FOG, sunlitText, SUNLIT, GLASS, HANDOVER, EDITED, AIR, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, LIGHT } from './march/wgsl-lib.ts'
 export type { View, MarcherDrawExtra, SkylineRadianceFeed, PortalRenderTarget, GlowPresentOptions, PhotoCaptureOptions, PhotoCaptureResult, AuxViewOptions, BufferCaptureOptions, WaterCausticsOptions, MarcherExternalPasses, OverlayTemporal, Marcher, MarcherOptions, Moon, Beacon, NeonLight, Air } from './march/types.ts'
@@ -83,6 +84,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.sparseVisInit = options?.sparseVis ?? BUDGET.sparseVis
   st.splitReflOn = (options?.splitRefl ?? (SPLIT_REFL_ASKED && st.sparseVisInit && BUDGET.splitRefl)) && st.hasCompute && !st.behind
   st.csSurfaceHalfGbuf = Boolean(options?.csSurfaceHalfGbuf ?? CS_SURFACE_GBUF_ON) && st.hasCompute && !st.behind
+  st.tileListsOn = Boolean(options?.tileLists ?? TILE_LISTS_ON) && st.hasCompute && !st.behind
   st.restirFoldDenoise = options?.restirFoldDenoise ?? restirFoldAsked(globalThis.location?.search ?? '')
   st.lampFold = newLampFold()
   st.roughReflClipmap = options?.roughReflClipmap ?? roughReflAsked(globalThis.location?.search ?? '')
@@ -591,6 +593,33 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       st.csSurfaceHalfGbuf = next
       if (wantsHalfGbuf(st)) ensureHalfGbuf(st)
     },
+    get tileLists() { return st.tileListsOn },
+    set tileLists(v: boolean) { st.tileListsOn = Boolean(v) && st.hasCompute && !st.behind },
+    get tileListsRan() { return st.lastTileListsRan },
+    get tileListsBuf() { return st.tileListsBuf },
+    get tileArgsBuf() { return st.tileArgsBuf },
+    get tileMaxTiles() { return st.tileMaxTiles },
+    get tileGrid(): readonly [number, number] { return st.tileGrid },
+    async readShadeTileStats() {
+      if (!st.tileArgsBuf) return null
+      if (!st.tileArgsReadBuf) {
+        st.tileArgsReadBuf = st.device.createBuffer({ label: 'march-shade-tile-args-read', size: SHADE_TILE_ARGS_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      }
+      const enc = st.device.createCommandEncoder({ label: 'march-shade-tile-stats-readback' })
+      enc.copyBufferToBuffer(st.tileArgsBuf, 0, st.tileArgsReadBuf, 0, SHADE_TILE_ARGS_BYTES)
+      st.device.queue.submit([enc.finish()])
+      await st.tileArgsReadBuf.mapAsync(GPUMapMode.READ, 0, SHADE_TILE_ARGS_BYTES)
+      const words = new Uint32Array(st.tileArgsReadBuf.getMappedRange(0, SHADE_TILE_ARGS_BYTES).slice(0))
+      st.tileArgsReadBuf.unmap()
+      const grid: [number, number] = [st.tileGrid[0], st.tileGrid[1]]
+      return {
+        counts: [words[1], words[5], words[9], words[13], words[17]] as const,
+        vertexCounts: [words[0], words[4], words[8], words[12], words[16]] as const,
+        totalTiles: grid[0] * grid[1],
+        grid,
+        maxTiles: st.tileMaxTiles,
+      }
+    },
     // Its pipelines are made by the first frame that would use them.
     get restirFoldDenoise() { return st.restirFoldDenoise },
     set restirFoldDenoise(v: boolean) { st.restirFoldDenoise = Boolean(v) },
@@ -660,6 +689,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         }
       }
       if (!st.giOn && !st.restirExpected) releaseHalfGbuf(st)
+      if (!st.splitReflOn && !st.giOn && !st.restirExpected) releaseTileLists(st)
       if (flags.mirrors !== undefined) {
         const next = Boolean(flags.mirrors) && !st.behind
         if (next !== st.mirrorsEnabled) {

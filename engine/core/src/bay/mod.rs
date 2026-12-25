@@ -9,6 +9,7 @@ mod booms;
 mod decks;
 mod frontage;
 pub mod furniture;
+mod lot_lines;
 mod park_walks;
 mod segments;
 use segments::Family;
@@ -49,13 +50,13 @@ pub use boundary::{EditBoundary, apply_fine, make, make_base};
 pub use marks::{load_marks, marks, marks_room};
 pub use pack::{
     bridge_y, bridges, cook, cooked_ptr, drop, has_fine_pack, hero, kerbs, least_step, load,
-    roof_boxes_count, roof_kind, roof_parapet, room, tunnel_y,
+    roof_boxes_count, roof_kind, roof_parapet, room, stand, tunnel_y,
 };
-pub(crate) use query::{BayRegion, ColumnQuery, extract_nav_spans, is_uniform_earth_sector, kind_single_paged, nav_barrier_column, rubble_tile_cols, with_region};
+pub(crate) use query::{in_house, BayRegion, ColumnQuery, extract_nav_spans, is_uniform_earth_sector, kind_single_paged, nav_barrier_column, rubble_tile_cols, with_region};
 pub use query::{
     building_at, building_bounds, column_built, footing, ground, kind_single, solid_column_3, solid_column_range,
     solid_single, span, street_probe,
-    surface4, top, under, yields_single,
+    surface4, top, under, yields_single, light_built,
 };
 pub(crate) use state::{bump_public_gen, pack_gen, take_staged_room};
 pub use state::{

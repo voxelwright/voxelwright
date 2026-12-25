@@ -4,7 +4,7 @@ import { type EnvProbeSize, createEnvProbe, ENV_PROBE_PARAMS_BYTES, type EnvProb
 import { type ShadeCodeDeps, shadeCode } from '../march-shade.ts'
 import { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText } from './wgsl-lib.ts'
 import { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, materials } from './materials.ts'
-import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, VIS_NORMAL_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, HALF_DEPTH_FLOAT_FORMAT, CS_SURFACE_GBUF_OFF, PANES_FORMAT, TERRACE_SUN_ON, BEAM_ON, GLOBALS_BYTES, EDITS_AT, SUN_COMPUTE_ON } from './config.ts'
+import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, VIS_NORMAL_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, HALF_DEPTH_FLOAT_FORMAT, CS_SURFACE_GBUF_OFF, TILE_LISTS_OFF, PANES_FORMAT, TERRACE_SUN_ON, BEAM_ON, GLOBALS_BYTES, EDITS_AT, SUN_COMPUTE_ON } from './config.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE, SunMaps } from '../sun.ts'
 import { shader, DEPTH, withShader } from '../../probe/gpu.ts'
 import { sunCode, beamCode, visCode, visPodiumCode, halfGbufCode, reflCode } from '../march-trace.ts'
@@ -377,6 +377,11 @@ export function ensureVisPodium(st: MarchState) {
  */
 export function surfaceAsked(st: MarchState): boolean {
   return st.csSurfaceHalfGbuf && !st.extPhase6Gi?.isActive && !st.self?.ablate?.has(CS_SURFACE_GBUF_OFF)
+}
+
+/** Whether `cs_refl_classify` emits 16x16 disjoint shade-class tile lists and `drawIndirect` args (#2646, slice S5). */
+export function tileListsWanted(st: MarchState): boolean {
+  return st.tileListsOn && !st.self?.ablate?.has(TILE_LISTS_OFF)
 }
 
 /** Whether GI or ReSTIR is on or expected: the only readers of the half G-buffer. */
@@ -811,6 +816,10 @@ export function createLayouts(st: MarchState): void {
       { binding: 18, visibility: C, storageTexture: { access: 'write-only', format: HALF_VEL_FORMAT } },
       { binding: 19, visibility: C, storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d-array' } },
       { binding: 20, visibility: C, storageTexture: { access: 'write-only', format: HALF_DEPTH_FLOAT_FORMAT } },
+      // 16x16 disjoint shade-class indirect args (5 x DrawIndirectParameters = 80 B) and packed tile lists (#2646, S5).
+      // Total storage buffers across groups 0..1: 2 (world pool/top) + 4 (refl + tile args/lists) = 6 <= 8 core limit.
+      { binding: 28, visibility: C, buffer: { type: 'storage' } },
+      { binding: 29, visibility: C, buffer: { type: 'storage' } },
     ],
   })
   st.reflTraceLayout1 = st.device.createBindGroupLayout({

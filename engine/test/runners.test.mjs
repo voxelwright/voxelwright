@@ -685,6 +685,7 @@ test('CORE_TIMING_TESTS covers newly added wall-clock tests and excludes warm-se
     'bodies::tests::clocks::blast_release_slices_fresh_sectors_without_stall_and_finishes_within_200ms',
     'bodies::tests::resting::buried_spilt_rubble_inside_massive_concrete_block_stays_under_5ms',
     'bodies::tests::streaming::sf_like_bay_barrage_profile_and_worst_step',
+    'water::tests::a_tank_with_a_hole_in_it_empties_over_the_yard',
   ]
   for (const name of expected) {
     assert.ok(kit.CORE_TIMING_TESTS.has(name), `expected ${name} in CORE_TIMING_TESTS`)

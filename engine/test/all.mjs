@@ -467,6 +467,7 @@ let checks = [
   // The classes' rule and tile count without a GPU, and the count itself on Clay St (#2646).
   ['shade-class', 'node', ['test/shade-class-census.mjs', '--cpu'], false, here, { noCore: true }],
   ['shade-class-gates', 'node', ['--test', 'test/shade-class-gates.mjs'], false, here, { noCore: true }],
+  ['shade-tile-lists', 'node', ['--test', 'test/shade-tile-lists.mjs'], false, here, { noCore: true }],
   ['shade-class-census', 'node', ['test/shade-class-census.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it decides whether tiled class shading is built and needs the built SF release' }],
   ['car-reflections-opt', 'node', ['--test', 'test/car-reflections-opt.mjs'], false, here, { noCore: true }],
   ['half-depth-float', 'node', ['--test', 'test/half-depth-float.mjs'], false, here, { noCore: true }],
@@ -702,6 +703,9 @@ let checks = [
   ['storefront-slots', 'node', ['test/storefront-slots.mjs'], false],
   ['shop-props', 'node', ['test/shop-props.mjs'], false],
   ['shopfront-ends', 'node', ['test/shopfront-ends.mjs'], false],
+  // On Chrome's software adapter: it takes no GPU turn.
+  ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
+  ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
   ['shop-front', 'node', ['test/shop-front.mjs'], false],
   ['shop-front-blast', 'node', ['test/shop-front-blast.mjs'], false],
   ['pickup-banner', 'node', ['test/pickup-banner.mjs'], false],

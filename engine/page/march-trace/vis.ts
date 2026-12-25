@@ -5,6 +5,7 @@ import { windFieldBindings, WIND_SAMPLE_WGSL, FOLIAGE_META_PACK_WGSL } from '../
 import { marchTraceCoreWgsl, SASH_GAP_WGSL, VEIL_KIND, VEIL_KIND_MASK } from './core.ts'
 import { STYLE_C } from '../style.ts'
 import { ROAD_SURFACE, roadCutWgsl } from '../road-surface.ts'
+import { HOUSE_SURFACE } from '../house-surface.ts'
 import { WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
 import { SPAN_LINE, SPAN_DECK } from '../march/span.ts'
 
@@ -394,7 +395,7 @@ fn visWVal(t: f32, rd: vec3f) -> f32 {
   return clamp(1.0 / max(depthT * dot(rd, g.forward), 1.0), 0.0, 1.0);
 }
 
-${world.options.surveyedWalls ? roadCutWgsl(Boolean(world.options.bricks)) + ROAD_SURFACE + WALL_SURFACE + UPPER_WINDOW_WALL_PLANE_WGSL + SPAN_LINE + SPAN_DECK + `
+${world.options.surveyedWalls ? roadCutWgsl(Boolean(world.options.bricks)) + ROAD_SURFACE + WALL_SURFACE + (world.options.bricks ? HOUSE_SURFACE : '') + UPPER_WINDOW_WALL_PLANE_WGSL + SPAN_LINE + SPAN_DECK + `
 // The flat fill (cs_vis_flat) goes by how far off a cell's own flat top is, so what it goes by keeps a bridge's steps as
 // they are met (and a step is no wall to smooth).
 var<private> deckAsMet: bool = false;
@@ -430,6 +431,11 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
           let wall = wallHit(rd, t, cell, kind, face);
           if (wall.y > 0.0) { hit = vec3f(wall, 0.0); bits = wallBits(wall.y); }
         }
+        ${world.options.bricks ? `// (A whole cell too: where a wall of whole cells ends in quarter ones, it has a side no plane was told for.)
+        if (hit.y == 0.0 && visY == -1.0 && (kind & 16u) == 0u && stuff != 6u && stuff != 15u) {
+          let fitted = houseHit(rd, t, face);
+          if (fitted.y > 0.0) { hit = vec3f(fitted, 0.0); bits = wallBits(fitted.y); }
+        }` : ''}
       }
     }` : ''}
     if (visZ == 0.0 && visY == -1.0) {
@@ -547,16 +553,16 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && !isSealedUpperWindow(hit.kind) && hit.level <= 1u) {
         let scale = g.level[hit.level].scale;
         let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
-        var n1 = hit.n;
+        ${world.options.surveyedWalls && world.options.bricks ? 'if ((hit.kind & 64u) != 0u) { hit.n = paneFace(rd, hit.t, hit.n, hit.level); }\n        ' : ''}var n1 = hit.n;
         if (dot(n1, n1) < 0.5) { n1 = -rd; }
         let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
         var mir1 = sashMirror(hit.kind, rd, n1);
         if (polished) { mir1 = max(mir1, 0.62); }
-        let goes = across >= GLASS_THROUGH && GLASS_PANES > 1u && mir1 < 0.33;
+        let goes = across >= GLASS_THROUGH * glassFar(hit.kind) && GLASS_PANES > 1u && mir1 < 0.33;
         if (goes) {
           let whole = (hit.kind & 64u) != 0u && hit.t * g.pixel * max(g.detail, 2.0) * 2.0 * scale >= 1.0;
           var leave = leaving(g.eye, rd, hit, whole);
-          if ((hit.kind & 64u) == 0u || whole) { leave = paneEnd(rd, hit, leave); }
+          if ((hit.kind & 64u) == 0u || whole) { leave = paneEnd(rd, hit, leave); }${world.options.surveyedWalls && world.options.bricks ? ' else { leave = paneOut(rd, leave, hit.level); }' : ''}
           pane1T = hit.t;
           pane1Kind = hit.kind;
           pane1Face = packFace(hit.n);
@@ -589,11 +595,13 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         // of the leaf instead of shading the second pane as a mirror.
         gap = select(sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior),
                      10.0, displayPane(pane1Kind) && hit2.t - pane1T <= 10.0 / sc2);
+        // (Between two steps of a sheet cut in quarter cells there is air too, less than half a cell of it.)
+        if ((pane1Kind & 64u) != 0u) { gap = max(gap, 0.5); }
       }
       ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && seg < PANES_MOST - 1u) {
         let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
         var lv2 = leaving(g.eye, rd, hit2, whole2);
-        if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }
+        if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }${world.options.surveyedWalls && world.options.bricks ? ' else { lv2 = paneOut(rd, lv2, hit2.level); }' : ''}
         totalThick += max(lv2 - hit2.t, 0.0);
         lastLeave = lv2; tCur = lv2; lvlCur = hit2.level; wideCur = tCur * spreadCur;
         segLvl = lvlCur; cameBy = 0u; tries = 0u; seg++;
