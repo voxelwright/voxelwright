@@ -313,4 +313,25 @@ test('wheels.ts keeps wheels mounted inside wheel wells under turn roll, crest d
   for (const [idx, w] of sidePhys.state.get(101).wheels.entries()) {
     assert.equal(w.susp, 0, `overturned wheel ${idx} ignores core press and stays at 0 (got ${w.susp})`)
   }
+
+  // 5. Sweeping static ground upward across a 1.25-cell gap above physics rest must track smoothly up to maxBump
+  // with no downward snap back to `physDelta` (regression: `< 1.25` threshold sank tyres 1.3 cells into ground).
+  const gaps = [0.0, 0.6, 1.0, 1.2, 1.25, 1.3, 1.4, 1.6]
+  let prevSusp = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY]
+  for (const gap of gaps) {
+    const gapRenderer = await makeRenderer()
+    gapRenderer.step(1 / 60, [{ ...restVeh, press: [0.4, 0.4, 0.4, 0.4], down: [1, 1, 1, 1] }], () => gap)
+    const gapSt = gapRenderer.state.get(101)
+    for (const [idx, w] of gapSt.wheels.entries()) {
+      const prof = carved.profile.feet[idx]
+      assert.ok(w.susp >= prevSusp[idx] - 1e-6,
+        `wheel ${idx} susp must not snap downward as ground gap crosses 1.25 (gap=${gap}: ${w.susp.toFixed(3)} < prev ${prevSusp[idx].toFixed(3)})`)
+      const tyreBottomY = staticBodyY + (prof.restHubY - car.size[1] / 2) + w.susp - prof.radius
+      if (w.susp < prof.maxBump - 1e-4) {
+        assert.ok(tyreBottomY >= gap - 0.15,
+          `wheel ${idx} must stay atop ground without sinking at gap=${gap} (tyreBottomY=${tyreBottomY.toFixed(3)})`)
+      }
+      prevSusp[idx] = w.susp
+    }
+  }
 })

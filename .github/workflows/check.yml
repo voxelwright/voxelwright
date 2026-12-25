@@ -55,7 +55,7 @@ jobs:
           emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
           emit landmarks "$(match '^(engine/core/(Cargo|src/(landmarks|landmark_shapes|kinds|arch|bay/boundary|bay/query|tree|paged))|engine/sf/(landmark-baker/|landmarks|heroes\.json$|bake-landmarks|far/)|engine/page/(far-own|far-faces|palette|span-fog|weather|march/span(-light)?)\.ts$|engine/test/(landmark-pack|far-own|span-deck|span-light|span-fog)\.mjs$|\.github/workflows/check\.yml$)')"
           emit together "$(match '^(engine/(core/|rules/|serve/|serve\.mjs$|world\.mjs$|door\.mjs$|(mends|put-back|spared|cell-boxes)\.mjs$|page/(link|told|wire|frames|door|passive|summon|living/parked|act|fired|presence|person|person-track|body-track|car-told|car-entry|car-seat-actor)\.ts$|test/(all|kit|lib/drive-lab|passive|shared-valet|valet-hill|shoves|honest-place|car-seats|blows-swap|world-fold|world-file|server-mends|fold-mends|blast-reach|wire-compat)\.mjs$|test/wire-compat\.json$|package(-lock)?\.json$)|games/voxels-world/(places/sf/main/(friends-hit|knocked-out|car-entry-runtime)\.ts$|test/(player-hits|driver-hits|knocked-out|car-ways-in)\.mjs$)|\.github/workflows/check\.yml$)')"
-          emit streets "$(match '^(kits/|games/voxels-world/|engine/(core/|page/|rules/|runtime/|test/(all|kit)\.mjs$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
+          emit streets "$(match '^(kits/|games/voxels-world/|engine/(core/|page/|rules/|runtime/|test/(all|kit|lib/drive-lab)\.mjs$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
 
   # Required status check: always runs the active root static gates (plus docs-site when guide/ or check scripts change).
   check:
@@ -353,7 +353,7 @@ jobs:
       - run: npm --prefix engine ci --ignore-scripts
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
       - run: node engine/core/build.mjs --fast
-      - run: npm --prefix engine run check -- --only crowd-wiring,ped-stuck-sunk,ped-yield-car,combat-bone-panic,neighborhood,specialist-npcs,street-goods,street-slices,prop-breakage,planter-breakage,street-furniture,stunts-delivery-regressions,traffic-ai,traffic-impact,parked-kerb,traffic-drivers,drawn-cars,traffic-dead-end,traffic-turning,traffic-ahead,traffic-crossing,traffic-junctions,street-macro,street-soa,street-road-ask,street-car-detail,cable-overlap
+      - run: npm --prefix engine run check -- --only drive-feedback,crowd-wiring,ped-stuck-sunk,ped-yield-car,combat-bone-panic,neighborhood,specialist-npcs,street-goods,street-slices,prop-breakage,planter-breakage,street-furniture,stunts-delivery-regressions,traffic-ai,traffic-impact,parked-kerb,traffic-drivers,drawn-cars,traffic-dead-end,traffic-turning,traffic-ahead,traffic-crossing,traffic-junctions,street-macro,street-soa,street-road-ask,street-car-detail,cable-overlap
 
   # TypeScript only: no install scripts and no Playwright browser download.
   engine-types:
