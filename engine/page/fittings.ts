@@ -284,6 +284,49 @@ export class Fittings {
    * its atlas and gives the lit ones their light, so a fitting needs neither an atlas nor lamps of its own. */
   signs(): readonly SignSpec[] { return this.lettering }
 
+  /** Diagnostic snapshot of nearby packed fittings sorted by distance (cells), for look & budget gates (#2647). */
+  nearFittings(x: number, z: number, maxDistCells = 800): Array<{
+    readonly seed: number
+    readonly sort: number
+    readonly sortName: string
+    readonly form: number
+    readonly lit: boolean
+    readonly x: number
+    readonly y: number
+    readonly z: number
+    readonly width: number
+    readonly height: number
+    readonly out: number
+    readonly yaw: number
+    readonly dist: number
+  }> {
+    const names = ['', 'Awning', 'Fascia', 'Blade', 'FireEscape', 'Railing', 'Bracket', 'Plant']
+    const out: Array<{
+      seed: number; sort: number; sortName: string; form: number; lit: boolean
+      x: number; y: number; z: number; width: number; height: number; out: number; yaw: number; dist: number
+    }> = []
+    for (let i = 0; i < this.count; i++) {
+      const o = i * INSTANCE_WORDS, meta = this.uints[o + 3]
+      const fx = this.anchorX + this.floats[o], fy = this.floats[o + 1], fz = this.anchorZ + this.floats[o + 2]
+      const dist = Math.hypot(fx - x, fz - z)
+      if (dist > maxDistCells) continue
+      const sort = (meta >>> 20) & 15
+      out.push({
+        seed: this.uints[o + 10],
+        sort,
+        sortName: names[sort] ?? 'Unknown',
+        form: (meta >>> 17) & 3,
+        lit: ((meta >>> 24) & 1) !== 0,
+        x: fx, y: fy, z: fz,
+        width: this.floats[o + 4], height: this.floats[o + 5], out: this.floats[o + 6],
+        yaw: (meta & 65535) * (Math.PI / 32768),
+        dist,
+      })
+    }
+    out.sort((a, b) => a.dist - b.dist || a.seed - b.seed)
+    return out
+  }
+
   stats() {
     let records = 0, bytes = this.floats.byteLength
     for (const { loaded } of this.tiles) {

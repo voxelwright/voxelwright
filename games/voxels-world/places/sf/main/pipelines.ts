@@ -744,7 +744,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     () => destroyed,
     deps.getLost,
   )
-  /** Awnings, shop signs and ironwork as shapes (#2647), behind `?fittings=1` until they have passed a look. */
+  /** Awnings, shop signs and ironwork as shapes (#2647), on by default (`?fittings=0` disables for A/B). */
   const ensureFittings = fittingsOwner.ensure
 
   const resetGi = () => {

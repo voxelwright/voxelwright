@@ -191,7 +191,7 @@ Whole buildings are generated inside and out from a single rule plan (rooms, sta
 
 - The core builds each house on rules load (~1 ms, 100–260 KB), keeping rooms open in the two finest cell levels and solid at coarser levels.
 - Blasts, bullets, and vehicles carve cells like the rest of the city; orphaned thin trim (`> 2` cells from solid support) drops automatically on sector edit (`Scratch::drop_thin`).
-- Awnings and shop signs emit `Fitting` records rendered as meshes (`?fittings=1`), collapsing when half their backing rail breaks. Evening room lights match city window warmth (`engine/page/landmark-lamps.ts`).
+- Awnings and shop signs emit `Fitting` records rendered as meshes by default (`?fittings=0` disables for A/B), collapsing when half their backing rail breaks. Evening room lights match city window warmth (`engine/page/landmark-lamps.ts`).
 
 ### Local frontage trial
 

@@ -516,7 +516,7 @@ const PIECE_STEPS = ${PIECE_STEPS}.0;
   out.glow = atGlow.w;
   out.norm = select(-n, n, front > 0.5);
   // The lamps are metres off and a face is flat, so its corners say enough: at every pixel they cost the pass 0.3 ms (#2591).
-  ${atmosphere ? 'out.lamp = vec3f(0.0);\n  if (nightT2() > 0.0) { out.lamp = localIrradiance(g.eye + out.receiver, out.norm, 0.95); }' : ''}
+  ${atmosphere ? `out.lamp = vec3f(0.0);\n  if (${STYLE_C ? 'nightT2() > 0.0 || g.weather.z > 0.01' : 'g.weather.z > 0.01'}) { out.lamp = localIrradiance(g.eye + out.receiver, out.norm, 0.95); }` : ''}
   out.uFront = uFront;
   // fade = (bornSec, maxDistCells, centerDistCells) for smooth dissolve-in and outer distance fade.
   out.fade = vec3f(select(hvPad.w, 0.0, piece), normPad.w, length(relCenter));
@@ -585,7 +585,9 @@ fn evalFs(in: Out) -> vec4f {
   let lit = select(max(0.22, daylight), max(daylight, 0.72 * u.day + 0.88 * night), in.glow > 0.5);
   let warmTint = mix(vec3f(1.0), vec3f(1.08, 0.88, 0.64), night * in.glow);
   let gain = pow(lit, 1.8) * 1.65 + select(0.0, 0.65 * night, in.glow > 0.5);
-  return vec4f(base * gain * warmTint, 1.0);
+  ${atmosphere ? `let lampWeight = min(1.0, max(${STYLE_C ? 'nightT2()' : '0.0'}, clamp(g.weather.z, 0.0, 1.0)) * 4.0);
+  let lampFill = select(base * in.lamp * (0.72 * lampWeight), vec3f(0.0), in.glow > 0.5);` : 'let lampFill = vec3f(0.0);'}
+  return vec4f(base * gain * warmTint + lampFill, 1.0);
 }
 
 struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }

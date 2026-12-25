@@ -55,6 +55,8 @@ let checks = [
   ['film-lens', 'node', ['--test', '../games/voxels-world/test/film-lens.mjs'], false, here, { noCore: true }],
   ['fittings-mesh', 'node', ['--test', 'test/fittings-mesh.mjs'], false, here, { noCore: true }],
   ['fittings', 'node', ['--test', 'test/fittings.mjs'], false, here, { noCore: true }],
+  ['fittings-look-unit', 'node', ['test/fittings-look.mjs', '--cpu'], false, here, { noCore: true }],
+  ['fittings-look', 'node', ['test/fittings-look.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it compares architectural fittings on Clay St and needs the built SF release' }],
   ['lazy-passes', 'node', ['--test', '../games/voxels-world/test/lazy-passes.mjs'], false, here, { noCore: true }],
   ['hw-ui-owner', 'node', ['--test', '../games/voxels-world/test/hw-ui-owner.mjs'], false, here, { noCore: true }],
   ['highway-grades-options', 'node', ['--test', 'test/highway-grades-options.mjs'], false, here, { noCore: true }],

@@ -332,7 +332,7 @@ Street lighting and surfaces form a coupled Plaster & Chrome system: lit shopfro
 
 ### Architectural fittings
 
-`Fittings` (`engine/page/fittings.ts`) and `createFittingsView` (`engine/page/fittings-view.ts`) draw awnings, shop signs, fire escapes, railings, and brackets as true-thickness parametric meshes in place of cells (behind `?fittings=1`; zero buffers or frame work when off). Sector makers transfer 16-word records and UTF-8 lettering over 250-cell tile ports (`fitting-wire.ts`) and omit ironwork cells at `<= 40 cm` (`fittings_drawn(1)`).
+`Fittings` (`engine/page/fittings.ts`) and `createFittingsView` (`engine/page/fittings-view.ts`) draw awnings, shop signs, fire escapes, railings, and brackets as true-thickness parametric meshes in place of cells by default on SF (`?fittings=0` restores legacy ironwork cells for A/B; zero buffers or frame work when off). Sector makers (`worker.ts`) transfer 16-word records and UTF-8 lettering over 250-cell tile ports (`fitting-wire.ts`), and both makers and the paged core (`paged-runtime.ts`, `paged-bricks.ts`, `world.ts`) set `fittings_drawn(1)` so edited/reloaded sectors omit ironwork cells at `<= 40 cm` while physics cores keep `fittings_drawn(0)`.
 
 | Limit | Desktop | Phone |
 | --- | --- | --- |
@@ -342,7 +342,7 @@ Street lighting and surfaces form a coupled Plaster & Chrome system: lit shopfro
 | Triangles | 120,000 | 20,000 |
 | Memory (page + GPU) | 1 MB | 0.35 MB |
 
-Templates deform from base+slope vertex buffers so awnings scale without stretching hems, share `shopSceneLightWgsl` lighting (sun, sky SH, GTAO, GI, lamps, haze), lend up to a quarter of `StorefrontSigns` atlas slots for lettering, and retire when knocked down (`fallenFittings`, last 4,096 IDs; checked by `engine/test/fittings.mjs`).
+Templates deform from base+slope vertex buffers so awnings scale without stretching hems, prewarm in `first5m` (`warmFittingPipelines`), share `shadeExtra.windInfo`/`windState` awning sway, and read `shopSceneLightWgsl` lighting plus shared Plaster & Chrome rain wetness directly from `g.weather.x` with zero new bind-group entries (awning `0.86` → `0.45` at `0.62x` with dry undersides, enamel `0.32` → `0.12`, painted ironwork `0.52` → `0.25`, wood/plaster trim `0.62`/`0.78`). Unlit sign boards and lent atlas lettering (`StorefrontSigns.lend`, up to a quarter of slots) receive dusk/night local street-lamp irradiance plus a `0.22` night readability floor; procedural `shop-joinery.ts` awnings only run on legacy outlines and never overlap `House.fittings` canopies. Knocked-down fittings retire via `fallenFittings` (last 4,096 IDs); checked by `engine/test/fittings.mjs`, `games/voxels-world/test/wgsl-dawn-check.mjs`, and `engine/test/fittings-look.mjs`.
 
 ## Where a moving thing is drawn
 
