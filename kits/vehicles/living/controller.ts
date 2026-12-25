@@ -14,6 +14,7 @@ import { standsBy } from "../../../engine/page/eye.ts"
 import { DEVICE } from "../../../engine/page/bay.ts"
 import { cockpit } from "../../../engine/page/cockpit.ts"
 import { VehicleDeformation } from "../../../engine/page/crash-field.ts"
+import { newDynamicOccluder } from "../../../engine/page/camera-occluders.ts"
 import { createDriveCam, DRIVE_CAM_LABELS, glidesFrom, nextDriveCam, type DriveCamMode } from "../drive-cam.ts"
 import { driveTouch } from "../../../engine/page/drive-touch.ts"
 import type { Born, Placed, SkinClip, Struck } from "../../../engine/page/told.ts"
@@ -217,6 +218,27 @@ export function living(o: LivingOptions & { rotorcraft?: Rotorcraft }): Living {
   const cam = createDriveCam({
     tune,
     pose: o.pose, ground: o.ground, stands,
+    occluders(x, y, z, reach, out) {
+      let n = 0
+      const ride = ls.riding
+      for (let i = 0; i < things.length; i++) {
+        const t = things[i]
+        if (!t.alive || t === ride) continue
+        const [sx, sy, sz] = t.size
+        if (sx * sz < 60 || sy < 4) continue
+        const body = o.piece(t.id)
+        if (!body) continue
+        const dx = body.pos[0] - x, dy = body.pos[1] - y, dz = body.pos[2] - z
+        const bound = reach + Math.hypot(sx, sy, sz) * 0.5
+        if (dx * dx + dy * dy + dz * dz > bound * bound) continue
+        const dst = out[n] ?? (out[n] = newDynamicOccluder())
+        if (!ls.placeOfInto(t, sx * 0.5, sy * 0.5, sz * 0.5, dst.at)) continue
+        dst.rot[0] = body.rot[0]; dst.rot[1] = body.rot[1]; dst.rot[2] = body.rot[2]; dst.rot[3] = body.rot[3]
+        dst.half[0] = sx * 0.5; dst.half[1] = sy * 0.5; dst.half[2] = sz * 0.5
+        n++
+      }
+      return o.cameraOccluders ? o.cameraOccluders(x, y, z, reach, out, n, ride?.id ?? 0) : n
+    },
     lens: o.lens ? (fovAdd, rollAdd, energy, driftBlur = 0) => o.lens!(fovAdd + ls.boostFovPunch, ls.inside ? ls.seatRoll : rollAdd, Math.min(1, energy + ls.boostEnergyPunch), driftBlur) : undefined,
   })
   const prevAtScratch: [number, number, number] = [0, 0, 0]

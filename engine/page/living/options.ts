@@ -1,3 +1,4 @@
+import type { CameraOccludersFn } from "../camera-occluders.ts"
 import type { PanelCrumbHeat } from "../crumbs.ts"
 import type { Hud } from "../hud.ts"
 import type { Input } from "../input.ts"
@@ -59,6 +60,8 @@ export interface LivingOptions {
   kind?: (x: number, y: number, z: number) => number
   /** Single-call Wasm camera clearance ray (`core.world_clear_way`), returning `< 0` when unavailable to fall back to `kind`. */
   clearWay?: (hx: number, hy: number, hz: number, ox: number, oy: number, oz: number) => number
+  /** Nearby dynamic camera occluders (street traffic cars, fallen street furniture/poles, broken rigid bodies, #2590). */
+  cameraOccluders?: CameraOccludersFn
   /** In a shared world: the page's line to it, and the made things it knows. The world's own process moves every living thing; this page only says what a rider asks. */
   world?: Link | null
   /** The page's person gets on a thing (true) or is set down off it (false): a body on foot is taken up and put down. */
