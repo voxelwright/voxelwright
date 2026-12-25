@@ -539,7 +539,7 @@ The light and the surfaces of a street were rebuilt as one set (#2648), in this 
 | Black trim stays black under a lamp and keeps only glints. Silver paint turns from light to dark with the panel | `lights.ts` (`trim`), `vehicle-pbr-paint.ts` (`paintSilver`) | `test/trim-lamp-gpu.mjs`, `test/vehicle-pbr-paint.mjs` |
 | Tyre smoke is thrown back and out from the wheel that spins, some of it thick and most of it thin | `puffs.ts` (`tireSmoke`), `kits/vehicles/living/tyre-throw.ts` | `kits/test/tyre-smoke-gpu.mjs` |
 | Bits and glass that fly past the lens dwindle over the last two metres | `crumbs.ts`, `debris-shards-wgsl.ts` | `test/bits-near-gpu.mjs` |
-| A blast's shards land on the ground under them on a hill, lie on a car's roof only while it is there, and take the street's lamps at night | `debris-shards-wgsl.ts`, `debris-shards.ts` | `test/phase4c-gpu.mjs` |
+| A blast's shards land on the ground under them on a hill, lie on a car's roof only while it is there, and take a share of the street's lamps at night, not enough to glow | `debris-shards-wgsl.ts`, `debris-shards.ts` | `test/phase4c-gpu.mjs` |
 
 `test/day-street.mjs` reads real frames of Mission St at 12:30, 15:00 and 17:24, and needs a built city (`--dist`).
 

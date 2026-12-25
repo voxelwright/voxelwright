@@ -19,7 +19,8 @@ combat primitives (`combat-tools.ts`); spells (`cleave.ts`, `rewind.ts`, and `gl
 blast's 3D shards (`debris-shards.ts`), its sparks and the jetpack's spray. A shard lands on the paged voxels, or lies on
 what is drawn (a car's roof) for as long as that is there; the level ground plane is only for a page with no voxel world,
 because it is as high as the ground under the player and a street is not level (#2590). Read `to.depth` within `to.size`
-there too. `march.localLights` and `march.overlayAmbient` light the shards at night.
+there too. `march.localLights` (a share of 0.4: nothing shades a shard, and the bloom takes a bright one for a lamp) and
+`march.overlayAmbient` light the shards at night.
 
 ## How they are fed
 
