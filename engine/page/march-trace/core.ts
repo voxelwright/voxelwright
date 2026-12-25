@@ -20,10 +20,12 @@ export const VEIL_KIND = 13
 const TREE_VEIL_WGSL = /* wgsl */ `
 // A 10 cm cell is ROAD_UNIT (a power of two) of the finest cells: the shift between them.
 const VEIL_FINE = countTrailingZeros(u32(ROAD_UNIT));
-// The foot and top (biased 10 cm cells) of the leaves veiled over a cell's middle; a top of -1 where there are none.
-fn veilSpan(cell: vec2i, L: u32) -> vec2i {
+var<private> lastBrickVeil: u32 = 0u;
+fn veilTexel(cell: vec2i, L: u32) -> vec2i {
   let mid = ((cell << vec2u(L)) + vec2i((1 << L) >> 1u)) >> vec2u(VEIL_FINE);
-  let texel = select(mid, mid - ${VEIL_TEXEL_CELLS - 1}, mid < vec2i(0)) / ${VEIL_TEXEL_CELLS};
+  return select(mid, mid - ${VEIL_TEXEL_CELLS - 1}, mid < vec2i(0)) / ${VEIL_TEXEL_CELLS};
+}
+fn veilSpanTexel(texel: vec2i) -> vec2i {
   let from0 = texel - tp.veil.xy;
   var span = vec2i(0, -1);
   if (all(from0 >= vec2i(0)) && all(from0 < vec2i(tp.veil.z))) {
@@ -32,6 +34,10 @@ fn veilSpan(cell: vec2i, L: u32) -> vec2i {
     if (held.y != 0) { span = held; }
   }
   return span;
+}
+// The foot and top (biased 10 cm cells) of the leaves veiled over a cell's middle; a top of -1 where there are none.
+fn veilSpan(cell: vec2i, L: u32) -> vec2i {
+  return veilSpanTexel(veilTexel(cell, L));
 }
 fn veiled(cell: vec3i, L: u32) -> bool {
   let span = veilSpan(cell.xz, L);
@@ -44,14 +50,67 @@ fn veilBrick(low: vec3i, L: u32) -> u32 {
   let size = max((1 << L) >> VEIL_FINE, 1);
   let y0 = ((low.y << L) >> VEIL_FINE) + ${VEIL_Y_BIAS};
   let y1 = (((low.y + 3) << L) >> VEIL_FINE) + ${VEIL_Y_BIAS};
-  var some = false;
-  var whole = L <= 1u;
-  for (var i = 0; i < 4; i++) {
-    let span = veilSpan(low.xz + vec2i(i & 1, i >> 1u) * 3, L);
-    some = some || (y0 <= span.y && y1 + size > span.x);
-    whole = whole && y1 <= span.y && y0 + size > span.x;
+  let t0 = veilTexel(low.xz, L);
+  let t1 = veilTexel(low.xz + vec2i(3), L);
+  let s00 = veilSpanTexel(t0);
+  var some = y0 <= s00.y && y1 + size > s00.x;
+  var whole = L <= 1u && y1 <= s00.y && y0 + size > s00.x;
+  if (t1.x != t0.x) {
+    let s10 = veilSpanTexel(vec2i(t1.x, t0.y));
+    some = some || (y0 <= s10.y && y1 + size > s10.x);
+    whole = whole && y1 <= s10.y && y0 + size > s10.x;
   }
-  return select(u32(some), 2u, whole);
+  if (t1.y != t0.y) {
+    let s01 = veilSpanTexel(vec2i(t0.x, t1.y));
+    some = some || (y0 <= s01.y && y1 + size > s01.x);
+    whole = whole && y1 <= s01.y && y0 + size > s01.x;
+  }
+  if (t1.x != t0.x && t1.y != t0.y) {
+    let s11 = veilSpanTexel(t1);
+    some = some || (y0 <= s11.y && y1 + size > s11.x);
+    whole = whole && y1 <= s11.y && y0 + size > s11.x;
+  }
+  let res = select(u32(some), 2u, whole);
+  lastBrickVeil = res;
+  return res;
+}
+// Whether a non-uniform 4x4x4 leaf brick can contain veiled LEAVES (#2646):
+// 0 = guaranteed zero LEAVES cells (opaque paged brick or non-leaf uniform/endpoint/palette4 brick),
+// 2 = guaranteed every occupied cell is non-cloth LEAVES, 1 = mixed or unknown.
+fn leafVeilClass(node: u32, info: u32) -> u32 {
+  var res = 1u;
+  if ((info & 0x50000000u) == 0x40000000u) {
+    res = 0u;
+  } else {
+    let side = pagedSide(node);
+    let refWord = pool[node + 2u];
+    let mode = refWord >> 28u;
+    if (mode == 0u) {
+      if (refWord == 0u && side == 0u) {
+        res = select(0u, 2u, (info & ${VEIL_KIND_MASK}u) == ${VEIL_KIND}u);
+      } else {
+        let mat = (pool[node + 4u] >> 16u) & 15u;
+        res = select(0u, select(1u, 2u, side == 0u), mat == ${VEIL_KIND}u);
+      }
+    } else if (mode == 4u) {
+      let mat = (pool[(refWord & 0xfffffffu) + 1u] >> 16u) & 15u;
+      res = select(0u, select(1u, 2u, side == 0u), mat == ${VEIL_KIND}u);
+    } else if (mode == 1u) {
+      let base = refWord & 0xfffffffu;
+      var anyLeaf = false;
+      var anyOther = false;
+      for (var i = 0u; i < 4u; i++) {
+        let a = pool[base + i];
+        let mat = (a >> 16u) & 15u;
+        if (mat != 0u) {
+          anyLeaf = anyLeaf || (mat == ${VEIL_KIND}u);
+          anyOther = anyOther || (mat != ${VEIL_KIND}u);
+        }
+      }
+      res = select(select(1u, 2u, !anyOther && side == 0u), 0u, !anyLeaf);
+    }
+  }
+  return res;
 }
 `
 
@@ -527,7 +586,8 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         let toward = vec3i(sign(rd));
         let m = meet(vec3f(kLeaf * 4 + vec3i((vec3u(info) >> vec3u(16u, 18u, 20u)) & vec3u(3u))), vec3f(kLeaf * 4 + vec3i(((vec3u(info) >> vec3u(22u, 24u, 26u)) & vec3u(3u)) + 1u)), q0, k);
         let enter = max(m.near.x, max(m.near.y, m.near.z));
-        ${withWindFoliage ? `let isFoliageBrick = USE_FOLIAGE_WARP && L == 0u && !through && !plain && (g.flags & 16u) == 0u && windU.foliageParams.x > 0.01 && t < windU.foliageParams.y && (info & 15u) == 13u && width <= 2.5${veilLeaves ? `
+        ${withWindFoliage ? `let foliageCand = L == 0u && !through && !plain && (g.flags & 16u) == 0u && windU.foliageParams.x > 0.01 && t < windU.foliageParams.y && (info & 15u) == 13u && width <= 2.5;
+        let isFoliageBrick = USE_FOLIAGE_WARP && foliageCand${veilLeaves ? `
           // Under the veil the plain walk below takes a brick cell by cell, and steps over one that is all leaves.
           && !(t < f32(tp.veil.w) && veilBrick(kLeaf * 4 + reachOf(L).cells, L) != 0u)` : ''};
         if (isFoliageBrick) {
@@ -571,6 +631,19 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
           size = 4;
           low = kLeaf * 4;
         } else {
+          ${veilLeaves ? `let leafClass = select(0u, leafVeilClass(node, info), !through && tp.veil.w > 0);
+          var brickVeil = 0u;
+          if (leafClass != 0u && f32(tp.veil.w) > t) {
+            if (L <= 1u) {
+              brickVeil = select(veilBrick(kLeaf * 4 + reachOf(L).cells, L), lastBrickVeil, ${withWindFoliage ? 'USE_FOLIAGE_WARP && foliageCand && !isFoliageBrick' : 'false'});
+            } else {
+              brickVeil = 1u;
+            }
+          }
+          if (leafClass == 2u && brickVeil == 2u && m.leave + eps < f32(tp.veil.w)) {
+            size = 4;
+            low = kLeaf * 4;
+          } else {` : ''}
           if (enter > t) {
             faces = faceBits(m.near >= vec3f(enter));
             t = enter + eps;
@@ -585,7 +658,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             let lcc = vec3u(cell) & vec3u(3u);
             let lbit = lcc.x + 4u * lcc.z + 16u * lcc.y;
             let full = has(leafLo, leafHi, lbit);
-            if (full && !through${veilLeaves ? ` && !(t < f32(tp.veil.w) && veiled(cell + reachOf(L).cells, L) && (pagedKind(node, lbit) & ${VEIL_KIND_MASK}u) == ${VEIL_KIND}u)` : ''}) { leaf = node; leafBit = lbit; kind = 0x10000u; break; }
+            if (full && !through${veilLeaves ? ` && !(brickVeil != 0u && t < f32(tp.veil.w) && (brickVeil == 2u || veiled(cell + reachOf(L).cells, L)) && (pagedKind(node, lbit) & ${VEIL_KIND_MASK}u) == ${VEIL_KIND}u)` : ''}) { leaf = node; leafBit = lbit; kind = 0x10000u; break; }
             if (side.x <= side.y && side.x <= side.z) {
               t = side.x; side.x += each.x; cell.x += toward.x; faces = 1u;
             } else if (side.y <= side.z) {
@@ -601,7 +674,8 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
             if (any((cell >> vec3u(2u)) != kLeaf)) { break; }
             work++;
           }
-          if (kind == 0u) { t += eps; continue; }
+          if (kind == 0u) { t += eps; continue; }${veilLeaves ? `
+          }` : ''}
         }
       }
     }
