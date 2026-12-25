@@ -215,6 +215,213 @@ impl Bay {
             b.stand(bracket, a, f32::from(top), -f32::from(self.out) * 0.5, turn, false);
         }
     }
+
+    /// Minimal flat metal coping carried cleanly around a canted bay when `RoofOverride::Flat` is active.
+    pub fn flat_coping(&self, b: &mut Builder, p: &Paint, wall_kind: Kind, roof: i16, top: i16) {
+        if top > roof + 3 {
+            b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
+        }
+        b.put(self.band(p.trim, [top - 3, top], 2).fine().seen(ALL));
+        b.put(self.band(p.shade, [top - 5, top - 3], 1).fine().seen(0b11));
+    }
+
+    /// Masonry parapet and thin stone coping carried around a canted bay when `RoofOverride::Parapet` is active.
+    pub fn parapet_cap(&self, b: &mut Builder, p: &Paint, wall_kind: Kind, roof: i16, top: i16) {
+        let coping = kind(CONCRETE, grey(3));
+        if top > roof + 3 {
+            b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
+        }
+        b.put(self.band(p.trim, [top - 10, top - 7], 2).fine().seen(0b111));
+        b.put(self.band(coping, [top - 3, top], 3).fine().seen(ALL));
+    }
+
+    /// Data-driven canted bay builder honoring per-style wall material and [`WindowOverride`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_custom(
+        &self,
+        b: &mut Builder,
+        p: &Paint,
+        floors: &[i16],
+        sill: i16,
+        high: i16,
+        wall_kind: Kind,
+        win_fn: impl Fn(&mut Builder, &Paint, i16, i16, u8) -> u16,
+        dress: impl Fn(usize, usize) -> u8,
+    ) {
+        if floors.len() < 2 {
+            return;
+        }
+        let (s, flat) = (self.w / 2, self.w / 2 - self.out);
+        let [Some(&first), Some(&last)] = [floors.first(), floors.last()] else { return };
+        b.put(self.band(wall_kind, [first - SLAB, last], 0).seen(FAR));
+        let half = self.cheek() / 2;
+        for (a, turn) in [(-1.0, 7), (1.0, 1)] {
+            b.at(a * f32::from(s + flat) * 0.5, 0.0, -f32::from(self.out) * 0.5, turn, |b| {
+                b.lattice([-half, half], [-28, WALL + 2], [first - SLAB - 18, last + 30]);
+            });
+        }
+        for (i, e) in [-6, -20].into_iter().enumerate() {
+            let y = first - SLAB - 8 * (i as i16 + 1);
+            b.put(self.band(p.trim, [y, y + 8], e).fine().seen(0b111));
+        }
+        for (n, pair) in floors.windows(2).enumerate() {
+            let [low, top] = [pair[0], pair[1]];
+            let ceiling = top - SLAB;
+            let clear = (ceiling - low).max(60);
+            let eff_sill = sill.min((clear - 44).max(16));
+            let eff_high = high.min((clear - eff_sill - 10).max(28));
+            b.put(self.band(p.trim, [low - SLAB, low], 0).seen(NEAR));
+            b.put(self.band(p.trim, [low - 8, low + 1], 2).fine());
+            b.put(self.band(p.trim, [low - 1, low + 2], 5).fine().seen(0b111));
+            b.put(self.band(p.shade, [low - 5, low - 3], 3).fine().seen(NEAREST));
+            b.put(Solid::new(p.floor, [-s, s], [low - 4, low], [-self.out, WALL]).form(CANT, self.out, 0).seen(NEAR));
+            b.put(self.band(0, [low, low + 4], -4).fine().seen(NEAR));
+            b.cut([-s + 10, s - 10], [low, ceiling], [-2, WALL + 1]);
+            for (x, room) in [(-s + 10, -s + 5), (s - 12, s - 10)] {
+                b.put(Solid::new(p.trim, [x, x + 2], [low, ceiling], [-6, WALL + 1]).fine().seen(NEAR));
+                b.put(Solid::new(p.trim, [room, room + 5], [low, ceiling], [WALL, WALL + 2]).fine().seen(NEAREST));
+            }
+            b.wall(wall_kind, [-flat, flat], [low, ceiling], [-self.out, -self.out + WALL], NEAR, 3);
+            let mid = f32::from(s + flat) * 0.5;
+            for (a, turn) in [(-mid, 7), (mid, 1)] {
+                b.at(a, 0.0, -f32::from(self.out) * 0.5, turn, |b| {
+                    b.wall(wall_kind, [-half, half], [low, ceiling], [0, WALL], NEAR, 3);
+                });
+            }
+            let (wide, narrow) = ((flat * 2 - 14).clamp(24, 42), (self.cheek() - 22).clamp(20, 30));
+            let front = win_fn(b, p, wide, eff_high, dress(n, 0));
+            b.stand(front, 0.0, f32::from(low + eff_sill), -f32::from(self.out), 0, false);
+            if eff_sill >= 16 {
+                let apron = panel(b, p.trim, p.accent, wide, (eff_sill - 11).max(8));
+                b.stand(apron, 0.0, f32::from(low + 3), -f32::from(self.out), 0, false);
+            }
+            for (i, (a, turn)) in [(-mid, 7), (mid, 1)].into_iter().enumerate() {
+                let side = win_fn(b, p, narrow, eff_high, dress(n, 1 + i));
+                b.stand(side, a, f32::from(low + eff_sill), -f32::from(self.out) * 0.5, turn, false);
+                if eff_sill >= 16 {
+                    let apron = panel(b, p.trim, p.accent, narrow, (eff_sill - 11).max(8));
+                    b.stand(apron, a, f32::from(low + 3), -f32::from(self.out) * 0.5, turn, false);
+                }
+            }
+        }
+    }
+}
+
+/// Rectangular 90-degree San Francisco box/square bay window (`BayOverride::Square`), projecting `out` over the street
+/// with axis-aligned front and side return walls (zero diagonal lattices).
+#[derive(Clone, Copy)]
+pub struct SquareBay {
+    pub w: i16,
+    pub out: i16,
+}
+
+impl SquareBay {
+    fn band(&self, kind: Kind, y: [i16; 2], e: i16) -> Solid {
+        let s = self.w / 2 + e;
+        Solid::new(kind, [-s, s], y, [-self.out - e, INTO])
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build(
+        &self,
+        b: &mut Builder,
+        p: &Paint,
+        floors: &[i16],
+        sill: i16,
+        high: i16,
+        wall_kind: Kind,
+        front_win: impl Fn(&mut Builder, &Paint, i16, i16, u8) -> u16,
+        side_win: impl Fn(&mut Builder, &Paint, i16, i16, u8) -> u16,
+        dress: impl Fn(usize, usize) -> u8,
+    ) {
+        if floors.len() < 2 {
+            return;
+        }
+        let s = self.w / 2;
+        let [Some(&first), Some(&last)] = [floors.first(), floors.last()] else { return };
+        b.put(self.band(wall_kind, [first - SLAB, last], 0).seen(FAR));
+        // Stepped rectangular corbel base beneath the first bay floor.
+        for (i, e) in [-4, -14].into_iter().enumerate() {
+            let y = first - SLAB - 7 * (i as i16 + 1);
+            b.put(self.band(p.trim, [y, y + 7], e).fine().seen(0b111));
+        }
+        for (n, pair) in floors.windows(2).enumerate() {
+            let [low, top] = [pair[0], pair[1]];
+            let ceiling = top - SLAB;
+            let clear = (ceiling - low).max(60);
+            let eff_sill = sill.min((clear - 44).max(16));
+            let eff_high = high.min((clear - eff_sill - 10).max(28));
+            b.put(self.band(p.trim, [low - SLAB, low], 0).seen(NEAR));
+            b.put(self.band(p.trim, [low - 6, low + 1], 2).fine());
+            b.put(self.band(p.shade, [low - 4, low - 2], 3).fine().seen(NEAREST));
+            // Extend interior room floor cleanly into the rectangular bay.
+            b.put(Solid::new(p.floor, [-s, s], [low - 4, low], [-self.out, WALL]).seen(NEAR));
+            b.cut([-s + WALL, s - WALL], [low, ceiling], [-self.out + WALL, WALL + 1]);
+            for (x, room) in [(-s + WALL, -s + 3), (s - WALL - 2, s - WALL)] {
+                b.put(Solid::new(p.trim, [x, x + 2], [low, ceiling], [-4, WALL + 1]).fine().seen(NEAR));
+                b.put(Solid::new(p.trim, [room, room + 5], [low, ceiling], [WALL, WALL + 2]).fine().seen(NEAREST));
+            }
+            // Crisp front wall and left/right 90-degree return walls.
+            b.wall(wall_kind, [-s, s], [low, ceiling], [-self.out, -self.out + WALL], NEAR, 3);
+            b.at(-f32::from(s), 0.0, 0.0, 6, |b| {
+                b.wall(wall_kind, [-self.out, 0], [low, ceiling], [0, WALL], NEAR, 3);
+            });
+            b.at(f32::from(s), 0.0, -f32::from(self.out), 2, |b| {
+                b.wall(wall_kind, [-self.out, 0], [low, ceiling], [0, WALL], NEAR, 3);
+            });
+            // Front bay window (can be wide grouped/ribbon or paired sash).
+            let fw = (self.w - 22).clamp(36, 96) & !1;
+            let front = front_win(b, p, fw, eff_high, dress(n, 0));
+            b.stand(front, 0.0, f32::from(low + eff_sill), -f32::from(self.out), 0, false);
+            if eff_sill >= 16 {
+                let apron = panel(b, p.trim, p.accent, fw.min(self.w - 24), (eff_sill - 11).max(8));
+                b.stand(apron, 0.0, f32::from(low + 3), -f32::from(self.out), 0, false);
+            }
+            // Side return sash windows when projection depth leaves clean piers.
+            if self.out >= 28 {
+                let sw = (self.out - 14).clamp(16, 24) & !1;
+                let left_w = side_win(b, p, sw, eff_high, dress(n, 1));
+                b.at(-f32::from(s), f32::from(low + eff_sill), -f32::from(self.out) * 0.5, 6, |b| {
+                    b.stand(left_w, 0.0, 0.0, 0.0, 0, false);
+                });
+                let right_w = side_win(b, p, sw, eff_high, dress(n, 2));
+                b.at(f32::from(s), f32::from(low + eff_sill), -f32::from(self.out) * 0.5, 2, |b| {
+                    b.stand(right_w, 0.0, 0.0, 0.0, 0, false);
+                });
+            }
+        }
+    }
+
+    pub fn cornice(&self, b: &mut Builder, p: &Paint, wall_kind: Kind, roof: i16, top: i16) {
+        if top > roof {
+            b.put(self.band(wall_kind, [roof, top], 0).seen(ALL));
+        }
+        for (kind, y, e, levels) in profile(p) {
+            b.put(self.band(kind, [top + y[0], top + y[1]], e).fine().seen(levels));
+        }
+        let br = bracket(b, p);
+        let s = self.w / 2;
+        for a in [-s + 10, 0, s - 10] {
+            b.stand(br, f32::from(a), f32::from(top), -f32::from(self.out), 0, false);
+        }
+    }
+
+    pub fn parapet_cap(&self, b: &mut Builder, p: &Paint, wall_kind: Kind, roof: i16, top: i16) {
+        let coping = kind(CONCRETE, grey(3));
+        if top > roof + 3 {
+            b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
+        }
+        b.put(self.band(p.trim, [top - 10, top - 7], 2).fine().seen(0b111));
+        b.put(self.band(coping, [top - 3, top], 3).fine().seen(ALL));
+    }
+
+    pub fn flat_coping(&self, b: &mut Builder, p: &Paint, wall_kind: Kind, roof: i16, top: i16) {
+        if top > roof + 3 {
+            b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
+        }
+        b.put(self.band(p.trim, [top - 3, top], 2).fine().seen(ALL));
+        b.put(self.band(p.shade, [top - 5, top - 3], 1).fine().seen(0b11));
+    }
 }
 
 /// The main cornice's bands, from its foot up: kind, heights from its top, how far out, and in which cell sizes.
@@ -933,4 +1140,39 @@ pub fn modern_side_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h:
     });
     b.stand(part, at, y, 0.0, 0, false);
     b.lamp(at, y + f32::from(h + 4), 12.0, 0.7);
+}
+
+/// Wide low-sill breakable glass café/restaurant shopfront (`HouseTrade::Cafe`): large clear `PANE` glazing
+/// in slim dark mullions so dining tables inside are visible from the street and crashable by a car.
+pub fn cafe_shopfront(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, bar: i16, head: i16) -> u16 {
+    let p = *p;
+    b.thing(format!("cafe shop {w} {foot} {sill} {bar} {head} {} {}", p.base, p.sash), |b| {
+        let s = w / 2;
+        // Low masonry/wood knee bulkhead from street grade up to café sill.
+        b.put(Solid::new(p.base, [-s, s], [foot, sill], [0, WALL]).fine());
+        b.put(Solid::new(p.door, [-s, s], [sill - 3, sill], [-4, WALL + 2]).fine());
+        b.put(Solid::new(0, [-s, s], [sill, head], [-4, WALL + 1]).fine());
+        // Slim outer perimeter frame & lintel.
+        b.put(Solid::new(p.sash, [-s - 2, s + 2], [head, head + 5], [-2, WALL]).fine());
+        for (from, to) in [(sill, bar), (bar + 3, head)] {
+            b.put(Solid::new(p.sash, [-s, s], [from, to], [3, 6]).fine().seen(NEAREST));
+            if w > 8 && to - from > 6 {
+                b.put(Solid::new(0, [-s + 2, s - 2], [from + 2, to - 2], [3, 6]).fine().seen(NEAREST));
+                b.put(Solid::new(PANE, [-s + 2, s - 2], [from + 2, to - 2], [4, 5]).fine().seen(NEAREST));
+            }
+            b.put(Solid::new(p.sash, [-s, s], [from, to], [3, 6]).fine().seen(0b10));
+            b.put(Solid::new(PANE, [-s + 3, s - 3], [from + 2, to - 2], [3, 6]).fine().seen(0b10));
+            b.put(Solid::new(DARK, [-s + 3, s - 3], [from + 2, to - 2], [3, WALL + 24]).fine().seen(FAR));
+        }
+        // Slim vertical café glazing mullions (2..4 tall bays) + warm bar rail.
+        b.put(Solid::new(p.sash, [-s, s], [bar, bar + 3], [-1, 8]).fine());
+        let panes = (w / 46).clamp(1, 4);
+        if panes > 1 {
+            let step = w / panes;
+            for i in 1..panes {
+                let x = -s + i * step;
+                b.put(Solid::new(p.sash, [x - 1, x + 1], [sill + 1, head - 1], [3, 6]).fine().seen(0b11));
+            }
+        }
+    })
 }

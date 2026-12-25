@@ -951,3 +951,561 @@ fn all_styles_survive_narrow_medium_wide_lots_and_two_to_five_storeys_without_pa
         }
     }
 }
+
+/// Builds a valid test [`Site`] with full WS4 data fields (`wall_ci`, `eave_2dm`, `detail_flags`, `trade`, `floors`).
+#[allow(clippy::too_many_arguments)]
+fn data_site(
+    style: HouseStyle,
+    size_cm: [u16; 2],
+    floors: u8,
+    streets: u8,
+    trade: HouseTrade,
+    scheme: u8,
+    wall_ci: u8,
+    eave_2dm: u8,
+    detail_flags: u8,
+    seed: u32,
+    ground: [[i16; KNOTS]; 4],
+) -> Site {
+    let mut b = [0u8; HOUSE_BYTES];
+    let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+    put(0, &record::key([1000, 2000], [1000 + i32::from(size_cm[0]) / 10, 2000 + i32::from(size_cm[1]) / 10]).to_le_bytes());
+    put(8, &5_199_718i32.to_le_bytes());
+    put(12, &6_689_868i32.to_le_bytes());
+    put(16, &(-164_900i32).to_le_bytes());
+    put(20, &543i32.to_le_bytes());
+    put(24, &size_cm[0].to_le_bytes());
+    put(26, &size_cm[1].to_le_bytes());
+    put(28, &[style.as_u8(), floors, streets, trade.as_u8(), scheme, wall_ci, eave_2dm, detail_flags]);
+    put(36, &seed.to_le_bytes());
+    for (i, v) in ground.iter().flatten().enumerate() {
+        put(40 + i * 2, &v.to_le_bytes());
+    }
+    let mut bytes = b"HSE1".to_vec();
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend(b);
+    record::decode(&bytes).expect("sound data site").remove(0)
+}
+
+#[test]
+fn hse1_v2_data_fields_roundtrip_and_reject_invalid_values() {
+    use record::{BayOverride, HouseTrade, RoofOverride, WindowOverride, pack_detail_flags};
+
+    let flags_all = [
+        0u8,
+        pack_detail_flags(BayOverride::None, RoofOverride::Flat, WindowOverride::Ribbon, false, false),
+        pack_detail_flags(BayOverride::Canted, RoofOverride::Parapet, WindowOverride::Grouped, true, false),
+        pack_detail_flags(BayOverride::Square, RoofOverride::Cornice, WindowOverride::Sash, true, true),
+        pack_detail_flags(BayOverride::StyleDefault, RoofOverride::StyleDefault, WindowOverride::StyleDefault, false, true),
+    ];
+    let mut sites = Vec::new();
+    for (i, &trade) in HouseTrade::ALL.iter().enumerate() {
+        let style = HouseStyle::ALL[i % HouseStyle::ALL.len()];
+        let wall_ci = [0u8, 1, crate::kinds::grey(5), crate::kinds::colour(12, 2), record::MAX_WALL_CI][i];
+        let eave_2dm = [0u8, 28, 78, 128, 255][i];
+        let floors = [0u8, 1, 4, 7, 10][i];
+        sites.push(data_site(style, [1200, 1800], floors, 0b11, trade, 255, wall_ci, eave_2dm, flags_all[i], 3000 + i as u32, level_ground(40)));
+    }
+    let encoded = record::encode(&sites);
+    assert_eq!(encoded.len(), 8 + sites.len() * HOUSE_BYTES, "HOUSE_BYTES wire size must stay 112");
+    let decoded = record::decode(&encoded).expect("round-trip decode");
+    assert_eq!(decoded, sites);
+
+    // Check typed accessors on every decoded record.
+    assert_eq!(decoded[0].house_trade(), HouseTrade::Grocery);
+    assert_eq!(decoded[0].wall_colour(), None);
+    assert_eq!(decoded[0].eave_q(), None);
+    assert_eq!(decoded[0].floors, 0);
+
+    assert_eq!(decoded[1].house_trade(), HouseTrade::Garages);
+    assert_eq!(decoded[1].wall_colour(), Some(1));
+    assert_eq!(decoded[1].eave_q(), Some(28 * 8));
+    assert_eq!(decoded[1].bay_override(), BayOverride::None);
+    assert_eq!(decoded[1].roof_override(), RoofOverride::Flat);
+    assert_eq!(decoded[1].window_override(), WindowOverride::Ribbon);
+    assert!(!decoded[1].fire_escape() && !decoded[1].dark_base());
+
+    assert_eq!(decoded[2].house_trade(), HouseTrade::Lobby);
+    assert_eq!(decoded[2].bay_override(), BayOverride::Canted);
+    assert_eq!(decoded[2].roof_override(), RoofOverride::Parapet);
+    assert_eq!(decoded[2].window_override(), WindowOverride::Grouped);
+    assert!(decoded[2].fire_escape() && !decoded[2].dark_base());
+
+    assert_eq!(decoded[3].house_trade(), HouseTrade::Cafe);
+    assert_eq!(decoded[3].bay_override(), BayOverride::Square);
+    assert_eq!(decoded[3].roof_override(), RoofOverride::Cornice);
+    assert_eq!(decoded[3].window_override(), WindowOverride::Sash);
+    assert!(decoded[3].fire_escape() && decoded[3].dark_base());
+
+    assert_eq!(decoded[4].house_trade(), HouseTrade::Stoop);
+    assert_eq!(decoded[4].wall_colour(), Some(247));
+    assert_eq!(decoded[4].eave_q(), Some(255 * 8));
+    assert_eq!(decoded[4].floors, 10);
+
+    // Reject invalid wall_ci (> 247), floors (> 10), and trade (> 4).
+    let base = record::encode(&sites[..1]);
+    for bad_ci in [248u8, 250, 255] {
+        let mut c = base.clone();
+        c[8 + 33] = bad_ci;
+        assert!(record::decode(&c).is_none(), "wall_ci={bad_ci} must be rejected");
+    }
+    for bad_floors in [11u8, 12, 255] {
+        let mut c = base.clone();
+        c[8 + 29] = bad_floors;
+        assert!(record::decode(&c).is_none(), "floors={bad_floors} must be rejected");
+    }
+    for bad_trade in [5u8, 6, 99, 255] {
+        let mut c = base.clone();
+        c[8 + 31] = bad_trade;
+        assert!(record::decode(&c).is_none(), "trade={bad_trade} must be rejected");
+        assert_eq!(HouseTrade::from_u8(bad_trade), None);
+    }
+
+    // Direct Rust constructor safety: out-of-range raw wall_ci / trade clamp & fall back cleanly without panicking.
+    let mut raw = decoded[1].clone();
+    raw.wall_ci = 252;
+    raw.trade = 99;
+    assert_eq!(raw.wall_colour(), Some(record::MAX_WALL_CI));
+    assert_eq!(raw.house_trade(), HouseTrade::Grocery);
+    let _ = make(&raw);
+}
+
+#[test]
+fn wall_ci_tints_outer_facade_preserving_each_styles_material() {
+    use crate::kinds::{BRICK, CONCRETE, PLASTER, WOOD, colour, grey, material};
+
+    let cases = [
+        (HouseStyle::Edwardian, 0u8, BRICK, "Edwardian brick"),
+        (HouseStyle::Edwardian, 2u8, WOOD, "Edwardian wood"),
+        (HouseStyle::BrickCommercial, 0u8, BRICK, "BrickCommercial"),
+        (HouseStyle::StuccoApartment, 0u8, PLASTER, "StuccoApartment"),
+        (HouseStyle::VictorianFlat, 0u8, WOOD, "VictorianFlat"),
+        (HouseStyle::ModernFlat, 0u8, CONCRETE, "ModernFlat"),
+    ];
+    for target_ci in [colour(12, 2), colour(1, 5), grey(4), record::MAX_WALL_CI] {
+        for (style, scheme, want_mat, label) in cases {
+            let site = data_site(style, [1000, 1800], 3, 0b1, HouseTrade::Grocery, scheme, target_ci, 0, 0, 2600, level_ground(40));
+            let h = make(&site);
+            let (mut mat_hits, mut exact_ci_hits) = (0usize, 0usize);
+            for xi in 8..92 {
+                let a = xi as f32 * 0.1;
+                for yi in 60..124 {
+                    let y = yi as f32 * 0.1 + 0.05;
+                    let k = h.kind_at((a, 0.05), y, 0.025);
+                    if k != 0 && material(k) == want_mat {
+                        mat_hits += 1;
+                        if common::material_colour(k) == target_ci {
+                            exact_ci_hits += 1;
+                        }
+                    }
+                }
+            }
+            assert!(mat_hits > 150, "{label} wall_ci={target_ci}: expected cladding material {want_mat}, got {mat_hits} hits");
+            assert!(
+                exact_ci_hits * 10 >= mat_hits * 7,
+                "{label} wall_ci={target_ci}: expected exact palette byte {target_ci} on >=70% of cladding ({exact_ci_hits}/{mat_hits})"
+            );
+        }
+    }
+}
+
+#[test]
+fn eave_2dm_produces_accurate_building_heights_and_equal_upper_storeys() {
+    use crate::kinds::{ROOFING, material};
+
+    // Helper: detect main roof deck height (in metres) by finding the ROOFING layer with widest coverage over the interior.
+    let roof_deck_m = |h: &House, max_y_m: f32| -> f32 {
+        let (mut best_y, mut best_hits) = (0.0f32, 0usize);
+        for yi in 20..(max_y_m * 10.0) as i32 {
+            let y = yi as f32 * 0.1 + 0.05;
+            let mut hits = 0usize;
+            for xi in (15..85).step_by(5) {
+                for oi in (20..120).step_by(10) {
+                    if material(h.kind_at((xi as f32 * 0.1, oi as f32 * 0.1), y, 0.1)) == ROOFING {
+                        hits += 1;
+                    }
+                }
+            }
+            if hits > best_hits {
+                best_hits = hits;
+                best_y = y;
+            }
+        }
+        best_y
+    };
+
+    // 1. Single-storey 5.6 m commercial building (`floors = 0`, `eave_2dm = 28`).
+    let s1 = data_site(HouseStyle::BrickCommercial, [1200, 1600], 0, 0b1, HouseTrade::Cafe, 0, 0, 28, 0, 4101, level_ground(40));
+    let h1 = make(&s1);
+    let r1 = roof_deck_m(&h1, 10.0);
+    assert!((r1 - 5.55).abs() <= 0.15, "1-storey 5.6 m roof deck expected ~5.55 m, got {r1:.2} m");
+    // Verify 1-storey building is walkable from street into interior with zero stairs-to-nowhere.
+    let cells1 = Cells::of(&h1, &s1);
+    let walked1 = cells1.walked(cell([6.0, 0.4, -1.2]));
+    assert!(dark_rooms(&h1, &walked1).is_empty(), "1-storey 5.6 m cafe must have zero unreachable rooms");
+
+    // 2. 3-storey 15.6 m sloped corner (`floors = 2` upper storeys over street, `eave_2dm = 78`, 13% SF slope).
+    let sloped = [
+        [260, 232, 205, 178, 150, 122, 95, 68, 40],
+        [260, 285, 310, 335, 360, 385, 410, 435, 460],
+        [40, 65, 90, 115, 140, 165, 190, 215, 240],
+        [460, 432, 405, 378, 350, 322, 295, 268, 240],
+    ];
+    let s3 = data_site(HouseStyle::Edwardian, [1800, 2000], 2, 0b11, HouseTrade::Grocery, 0, 0, 78, 0, 4102, sloped);
+    let f3 = common::allocate_floors(&s3, 104, common::SHOP_STOREY);
+    assert_eq!(f3.len(), 3);
+    assert_eq!(*f3.last().unwrap(), 78 * 8, "3-storey sloped corner roof must equal 15.6 m (624 q)");
+    for w in f3.windows(2) {
+        let h_m = f32::from(w[1] - w[0]) / Q;
+        assert!((2.7..=4.2).contains(&h_m), "storey height {h_m:.2} m out of [2.7, 4.2] m");
+    }
+    let h3 = make(&s3);
+    let r3 = roof_deck_m(&h3, 20.0);
+    assert!((r3 - 15.55).abs() <= 0.15, "3-storey 15.6 m sloped corner roof expected ~15.55 m, got {r3:.2} m");
+
+    // 3. 7-storey 25.6 m apartment (`floors = 6` upper storeys + ground, `eave_2dm = 128`).
+    let s7 = data_site(HouseStyle::StuccoApartment, [1400, 1800], 6, 0b1, HouseTrade::Lobby, 0, 0, 128, 0, 4103, level_ground(40));
+    let f7 = common::allocate_floors(&s7, 16, 152);
+    assert_eq!(f7.len(), 7);
+    assert_eq!(*f7.last().unwrap(), 128 * 8, "7-storey 25.6 m apartment roof must equal 25.6 m (1024 q)");
+    let d7: Vec<i16> = f7.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(d7.iter().all(|&h| h == d7[0] && (common::MIN_UPPER_Q..=common::MAX_UPPER_Q).contains(&h)), "7-storey upper rhythm must be equal & bounded: {d7:?}");
+    let h7 = make(&s7);
+    assert!(h7.heap_bytes() < 512 * 1024);
+    let r7 = roof_deck_m(&h7, 30.0);
+    assert!((r7 - 25.55).abs() <= 0.15, "7-storey 25.6 m roof expected ~25.55 m, got {r7:.2} m");
+
+    // 4. 8-storey 34.4 m tower (`floors = 7` upper storeys + ground, `eave_2dm = 172`).
+    let s8 = data_site(HouseStyle::BrickCommercial, [1600, 2000], 7, 0b11, HouseTrade::Lobby, 0, 0, 172, 0, 4104, level_ground(40));
+    let f8 = common::allocate_floors(&s8, 16, common::SHOP_STOREY);
+    assert_eq!(f8.len(), 8);
+    assert_eq!(*f8.last().unwrap(), 172 * 8, "8-storey 34.4 m tower roof must equal 34.4 m (1376 q)");
+    let d8: Vec<i16> = f8.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(d8.iter().all(|&h| h == d8[0] && h <= common::MAX_UPPER_Q && f32::from(h) / Q <= 4.4), "8-storey tower must have equal storeys <= 4.2 m: {d8:?}");
+    let h8 = make(&s8);
+    assert!(h8.heap_bytes() < 512 * 1024);
+    let r8 = roof_deck_m(&h8, 38.0);
+    assert!((r8 - 34.35).abs() <= 0.15, "8-storey 34.4 m roof expected ~34.35 m, got {r8:.2} m");
+
+    // 5. Extreme tall/short eave clamping & 10-upper-floor tower survival (0 stretched > 4.4 m or squished < 2.4 m).
+    let tall_mismatch = data_site(HouseStyle::ModernFlat, [1200, 1800], 2, 0b1, HouseTrade::Garages, 0, 0, 220, 0, 4105, level_ground(40));
+    let ft = common::allocate_floors(&tall_mismatch, 16, 136);
+    assert!(ft.windows(2).all(|w| w[1] - w[0] <= common::MAX_UPPER_Q), "never stretch storeys past 4.2 m: {ft:?}");
+
+    let short_mismatch = data_site(HouseStyle::ModernFlat, [1200, 1800], 6, 0b1, HouseTrade::Garages, 0, 0, 60, 0, 4106, level_ground(40));
+    let fs = common::allocate_floors(&short_mismatch, 16, 136);
+    assert!(fs.windows(2).all(|w| w[1] - w[0] >= common::MIN_UPPER_Q), "never squish storeys below 2.7 m: {fs:?}");
+
+    let tower10 = data_site(HouseStyle::StuccoApartment, [1400, 1800], 10, 0b1, HouseTrade::Lobby, 0, 0, 200, 0, 4107, level_ground(40));
+    let h10 = make(&tower10);
+    assert!(h10.heap_bytes() < 512 * 1024, "11-storey tower must fit memory budget");
+}
+
+#[test]
+fn detail_flags_visibly_override_bays_roofs_windows_fire_escapes_and_dark_base() {
+    use crate::kinds::{ROCK, STEEL, grey, material};
+    use record::{BayOverride, RoofOverride, WindowOverride, pack_detail_flags};
+
+    let sample_bay = |h: &House| -> usize {
+        let mut hits = 0usize;
+        for xi in 6..94 {
+            let a = xi as f32 * 0.1;
+            for yi in 58..112 {
+                let y = yi as f32 * 0.1 + 0.05;
+                for oi in 4..9 {
+                    let k = h.kind_at((a, -(oi as f32) * 0.1), y, 0.025);
+                    if k != 0 && material(k) != STEEL {
+                        hits += 1;
+                    }
+                }
+            }
+        }
+        hits
+    };
+    let crown_overhang = |h: &House, roof_m: f32| -> usize {
+        let mut hits = 0usize;
+        for xi in 8..92 {
+            let a = xi as f32 * 0.1;
+            for yi in -5..11 {
+                let y = roof_m + yi as f32 * 0.1 + 0.05;
+                for oi in 3..7 {
+                    if h.kind_at((a, -(oi as f32) * 0.1), y, 0.025) != 0 {
+                        hits += 1;
+                    }
+                }
+            }
+        }
+        hits
+    };
+
+    // 1. `bay_override`: None flattens VictorianFlat; Canted adds angled bays to BrickCommercial; Square adds box bays without diagonal lattices.
+    let vic_flat = make(&data_site(
+        HouseStyle::VictorianFlat, [1000, 1800], 3, 0b1, HouseTrade::Stoop, 0, 0, 0,
+        pack_detail_flags(BayOverride::None, RoofOverride::StyleDefault, WindowOverride::StyleDefault, false, false),
+        5001, level_ground(40),
+    ));
+    assert_eq!(sample_bay(&vic_flat), 0, "BayOverride::None must remove projecting bays on VictorianFlat");
+    assert!(vic_flat.lattices.is_empty(), "BayOverride::None must emit zero bay lattices");
+
+    let comm_canted = make(&data_site(
+        HouseStyle::BrickCommercial, [1000, 1800], 3, 0b1, HouseTrade::Grocery, 0, 0, 0,
+        pack_detail_flags(BayOverride::Canted, RoofOverride::StyleDefault, WindowOverride::StyleDefault, false, false),
+        5002, level_ground(40),
+    ));
+    assert!(sample_bay(&comm_canted) > 300, "BayOverride::Canted must emit projecting canted bays on BrickCommercial");
+    assert!(comm_canted.lattices.len() >= 2, "BayOverride::Canted must register angled bay lattices");
+
+    let stucco_square = make(&data_site(
+        HouseStyle::StuccoApartment, [1000, 1800], 3, 0b1, HouseTrade::Lobby, 0, 0, 0,
+        pack_detail_flags(BayOverride::Square, RoofOverride::StyleDefault, WindowOverride::StyleDefault, false, false),
+        5003, level_ground(40),
+    ));
+    assert!(sample_bay(&stucco_square) > 300, "BayOverride::Square must emit projecting rectangular box bays");
+    assert!(stucco_square.lattices.is_empty(), "BayOverride::Square must stay axis-aligned with zero diagonal lattices");
+
+    // 2. `roof_override`: Flat strips BrickCommercial cornice; Cornice adds deep bracketed overhang to ModernFlat; Parapet adds stepped crest to ModernFlat.
+    let comm_flat_roof = make(&data_site(
+        HouseStyle::BrickCommercial, [1000, 1800], 3, 0b1, HouseTrade::Grocery, 0, 0, 0,
+        pack_detail_flags(BayOverride::StyleDefault, RoofOverride::Flat, WindowOverride::StyleDefault, false, false),
+        5004, level_ground(40),
+    ));
+    assert_eq!(crown_overhang(&comm_flat_roof, 13.8), 0, "RoofOverride::Flat must suppress cornice overhang on BrickCommercial");
+
+    let mod_cornice = make(&data_site(
+        HouseStyle::ModernFlat, [1000, 1800], 3, 0b1, HouseTrade::Garages, 0, 0, 0,
+        pack_detail_flags(BayOverride::StyleDefault, RoofOverride::Cornice, WindowOverride::StyleDefault, false, false),
+        5005, level_ground(40),
+    ));
+    assert!(crown_overhang(&mod_cornice, 12.8) > 100, "RoofOverride::Cornice must add projecting cornice to ModernFlat");
+
+    let mod_parapet = make(&data_site(
+        HouseStyle::ModernFlat, [1000, 1800], 3, 0b1, HouseTrade::Garages, 0, 0, 0,
+        pack_detail_flags(BayOverride::StyleDefault, RoofOverride::Parapet, WindowOverride::StyleDefault, false, false),
+        5006, level_ground(40),
+    ));
+    assert_eq!(crown_overhang(&mod_parapet, 12.8), 0, "RoofOverride::Parapet must have zero deep cornice overhang");
+    let center_step = (42..58).filter(|&xi| mod_parapet.kind_at((xi as f32 * 0.1, 0.05), 13.95, 0.025) != 0).count();
+    let edge_step = (5..18).filter(|&xi| mod_parapet.kind_at((xi as f32 * 0.1, 0.05), 13.95, 0.025) != 0).count();
+    assert!(center_step >= 12 && edge_step == 0, "RoofOverride::Parapet must emit stepped central parapet ({center_step} vs {edge_step})");
+
+    // 3. `window_override`: Ribbon widens BrickCommercial glazing; Sash narrows ModernFlat glazing.
+    let count_glass = |h: &House, floor_m: f32| -> usize {
+        (6..94)
+            .flat_map(|xi| (4..24).map(move |yi| (xi, yi)))
+            .filter(|&(xi, yi)| {
+                let a = xi as f32 * 0.1;
+                let y = floor_m + yi as f32 * 0.1;
+                [0.08f32, 0.11, 0.14].iter().any(|&o| material(h.kind_at((a, o), y, 0.025)) == crate::kinds::GLASS)
+            })
+            .count()
+    };
+    let mod_ribbon = make(&data_site(HouseStyle::ModernFlat, [1000, 1800], 3, 0b1, HouseTrade::Garages, 0, 0, 0, 0, 5007, level_ground(40)));
+    let mod_sash = make(&data_site(
+        HouseStyle::ModernFlat, [1000, 1800], 3, 0b1, HouseTrade::Garages, 0, 0, 0,
+        pack_detail_flags(BayOverride::StyleDefault, RoofOverride::StyleDefault, WindowOverride::Sash, false, false),
+        5007, level_ground(40),
+    ));
+    assert_ne!(house_fingerprint(&mod_ribbon), house_fingerprint(&mod_sash), "WindowOverride::Sash must alter ModernFlat facade");
+    assert!(count_glass(&mod_ribbon, 3.8) != count_glass(&mod_sash, 3.8), "WindowOverride::Sash must change glazing layout on ModernFlat");
+
+    let comm_ribbon = make(&data_site(
+        HouseStyle::BrickCommercial, [1000, 1800], 3, 0b1, HouseTrade::Grocery, 0, 0, 0,
+        pack_detail_flags(BayOverride::StyleDefault, RoofOverride::StyleDefault, WindowOverride::Ribbon, false, false),
+        5008, level_ground(40),
+    ));
+    let comm_grouped = make(&data_site(
+        HouseStyle::BrickCommercial, [1000, 1800], 3, 0b1, HouseTrade::Grocery, 0, 0, 0,
+        pack_detail_flags(BayOverride::StyleDefault, RoofOverride::StyleDefault, WindowOverride::Grouped, false, false),
+        5008, level_ground(40),
+    ));
+    assert_ne!(house_fingerprint(&comm_ribbon), house_fingerprint(&comm_grouped), "WindowOverride::Ribbon vs Grouped must differ");
+
+    // 4. `fire_escape`: adds wrought-iron exterior STEEL balconies on qualifying fronts (`w >= 9 m`, `floors >= 2`).
+    let fe_steel = |h: &House| -> usize {
+        (10..90)
+            .flat_map(|xi| (52..130).map(move |yi| (xi, yi)))
+            .flat_map(|(xi, yi)| (2..6).map(move |oi| h.kind_at((xi as f32 * 0.1, -(oi as f32) * 0.1), yi as f32 * 0.1 + 0.05, 0.025)))
+            .filter(|&k| material(k) == STEEL)
+            .count()
+    };
+    let stucco_no_fe = make(&data_site(HouseStyle::StuccoApartment, [1000, 1800], 3, 0b1, HouseTrade::Lobby, 0, 0, 0, 0, 5009, level_ground(40)));
+    let stucco_fe = make(&data_site(
+        HouseStyle::StuccoApartment, [1000, 1800], 3, 0b1, HouseTrade::Lobby, 0, 0, 0,
+        record::DETAIL_FIRE_ESCAPE, 5009, level_ground(40),
+    ));
+    assert_eq!(fe_steel(&stucco_no_fe), 0, "StuccoApartment default must have zero fire-escape steel");
+    assert!(fe_steel(&stucco_fe) > 40, "DETAIL_FIRE_ESCAPE must emit wrought-iron fire escape steel on StuccoApartment");
+
+    // 5. `dark_base`: emits dark ROCK (grey(11)) masonry plinth band on ground storey.
+    let ed_dark = &make(&data_site(
+        HouseStyle::Edwardian, [1000, 1800], 3, 0b1, HouseTrade::Lobby, 0, 0, 0,
+        record::DETAIL_DARK_BASE, 5010, level_ground(40),
+    ));
+    let dark_rock = (4..96)
+        .flat_map(|xi| (8..34).map(move |yi| ed_dark.kind_at((xi as f32 * 0.1, 0.05), yi as f32 * 0.1 + 0.05, 0.025)))
+        .filter(|&k| material(k) == ROCK && common::material_colour(k) == grey(11))
+        .count();
+    assert!(dark_rock > 150, "DETAIL_DARK_BASE must emit dark stone plinth voxels on ground storey, got {dark_rock}");
+}
+
+#[test]
+fn rooftops_emit_bulkhead_skylight_and_tall_mechanical_penthouse_with_roof_access() {
+    use crate::kinds::{CONCRETE, GLASS, STEEL, material};
+
+    // 1. Single-storey (`floors == 0`): zero roof stair bulkhead rising above parapet.
+    let s0 = data_site(HouseStyle::ModernFlat, [1200, 1600], 0, 0b1, HouseTrade::Cafe, 0, 0, 24, 0, 6001, level_ground(40));
+    let h0 = &make(&s0);
+    let above_s0 = (15..105)
+        .flat_map(|xi| (15..145).map(move |oi| h0.kind_at((xi as f32 * 0.1, oi as f32 * 0.1), 6.2, 0.1)))
+        .filter(|&k| k != 0)
+        .count();
+    assert_eq!(above_s0, 0, "1-storey building must have no stair bulkhead rising above its 4.8 m roof");
+
+    // 2. Wide 5-storey apartment (`16 m x 18 m`, `floors = 4` -> `roof = 4.2 + 4 * 3.0 = 16.2 m`):
+    //    must generate enclosed stair bulkhead, wide glazed skylight/lightwell, and mechanical penthouse with steel vents/grilles!
+    let wide_tall = data_site(HouseStyle::StuccoApartment, [1600, 1800], 4, 0b1, HouseTrade::Lobby, 0, 0, 0, 0, 6002, level_ground(40));
+    let ht = &make(&wide_tall);
+    let roof_m = 16.2f32;
+    // Enclosed stair bulkhead stands over the stair hall (`a ~ 7.0..9.0 m`, `y = roof + 1.5 m`).
+    let bulkhead_wall = (66..94)
+        .flat_map(|xi| (20..76).map(move |oi| ht.kind_at((xi as f32 * 0.1, oi as f32 * 0.1), roof_m + 1.5, 0.1)))
+        .filter(|&k| k != 0)
+        .count();
+    assert!(bulkhead_wall > 30, "multi-storey building must emit enclosed stair bulkhead walls, got {bulkhead_wall}");
+    // Wide building (`>= 14 m x 14 m`) must emit a glazed skylight/lightwell frame (`PANE` glass above roof).
+    let skylight_glass = (10..150)
+        .flat_map(|xi| (25..155).map(move |oi| (xi, oi)))
+        .filter(|&(xi, oi)| {
+            [0.45f32, 0.65, 0.85].iter().any(|&dy| material(ht.kind_at((xi as f32 * 0.1, oi as f32 * 0.1), roof_m + dy, 0.025)) == GLASS)
+        })
+        .count();
+    assert!(skylight_glass > 60, "wide >=14 m building must emit glazed skylight/lightwell frame, got {skylight_glass}");
+    // Tall block (`floors >= 4`) must emit mechanical penthouse (`CONCRETE` + `STEEL` exhaust stacks rising to `roof + 2.5 m`).
+    let mech_penthouse = (10..150)
+        .flat_map(|xi| (95..168).map(move |oi| ht.kind_at((xi as f32 * 0.1, oi as f32 * 0.1), roof_m + 1.8, 0.1)))
+        .filter(|&k| matches!(material(k), CONCRETE | STEEL))
+        .count();
+    assert!(mech_penthouse > 100, "tall floors>=4 block must emit mechanical penthouse on roof, got {mech_penthouse}");
+
+    // Verify walkable sidewalk -> stair -> every upper floor -> open roof bulkhead door -> roof deck!
+    let cells = Cells::of(ht, &wide_tall);
+    let walked = cells.walked(cell([8.0, 0.4, -1.2]));
+    let dark = dark_rooms(ht, &walked);
+    assert!(dark.is_empty(), "5-storey wide block must have zero unreachable rooms: {dark:?}");
+    let roof_walk = walked
+        .iter()
+        .filter(|p| {
+            let ym = p[1] as f32 * 0.1;
+            ym >= roof_m - 0.25 && ym <= roof_m + 0.25
+        })
+        .count();
+    assert!(roof_walk >= 800, "5-storey roof deck must be broadly walkable via bulkhead door, got {roof_walk} places");
+}
+
+#[test]
+fn all_five_trades_across_styles_and_sloped_corners_are_walkable_and_light_built_crashable() {
+    use crate::kinds::{GLASS, material};
+
+    let steep_corner = [
+        [240, 215, 190, 165, 140, 115, 90, 65, 40],   // 11.1% front slope across 18 m
+        [240, 265, 290, 315, 340, 365, 390, 415, 440], // 10.0% side slope across 20 m
+        [40, 65, 90, 115, 140, 165, 190, 215, 240],
+        [440, 415, 390, 365, 340, 315, 290, 265, 240],
+    ];
+    let steep_mid = [
+        [180, 162, 145, 128, 110, 92, 75, 58, 40], // 14% front slope across 10 m
+        [180; KNOTS],
+        [40; KNOTS],
+        [180, 162, 145, 128, 110, 92, 75, 58, 40],
+    ];
+
+    // Cover every trade (0..=4) across all 5 styles, including steep 10–14% sloped corners and mid-block slopes.
+    let matrix = [
+        ("Edwardian Cafe sloped corner", HouseStyle::Edwardian, [1800, 2000], 2, 0b11, HouseTrade::Cafe, 0, 78, 0, steep_corner),
+        ("BrickCommercial Grocery sloped corner", HouseStyle::BrickCommercial, [1800, 2000], 2, 0b11, HouseTrade::Grocery, 0, 78, 0, steep_corner),
+        ("BrickCommercial Cafe mid-block", HouseStyle::BrickCommercial, [1200, 1800], 2, 0b1, HouseTrade::Cafe, 0, 0, 0, steep_mid),
+        ("StuccoApartment Lobby sloped corner", HouseStyle::StuccoApartment, [1800, 2000], 2, 0b11, HouseTrade::Lobby, 0, 78, 0, steep_corner),
+        ("VictorianFlat Stoop sloped mid-block", HouseStyle::VictorianFlat, [1000, 1800], 2, 0b1, HouseTrade::Stoop, 0, 0, 0, steep_mid),
+        ("ModernFlat Garages sloped mid-block", HouseStyle::ModernFlat, [1200, 1800], 2, 0b1, HouseTrade::Garages, 0, 0, 0, steep_mid),
+        ("Edwardian Lobby 1-storey", HouseStyle::Edwardian, [1200, 1600], 0, 0b1, HouseTrade::Lobby, 0, 28, 0, level_ground(40)),
+        ("ModernFlat Garages 1-storey", HouseStyle::ModernFlat, [1200, 1600], 0, 0b1, HouseTrade::Garages, 0, 28, 0, level_ground(40)),
+        ("VictorianFlat Stoop 1-storey", HouseStyle::VictorianFlat, [1200, 1600], 0, 0b1, HouseTrade::Stoop, 0, 28, 0, level_ground(40)),
+    ];
+
+    for (idx, (label, style, size_cm, floors, streets, trade, wall_ci, eave_2dm, flags, ground)) in matrix.into_iter().enumerate() {
+        let site = data_site(style, size_cm, floors, streets, trade, 0, wall_ci, eave_2dm, flags, 7000 + idx as u32, ground);
+        let h = make(&site);
+        let cells = Cells::of(&h, &site);
+        let w_m = f32::from(site.width) / Q;
+        let start_a = w_m * 0.5;
+        let start_y = site.ground(0, start_a * Q) / Q;
+        let walked = cells.walked(cell([start_a, start_y, -1.3]));
+
+        // Every lit interior room must be reachable on foot from the sloped street sidewalk!
+        let dark = dark_rooms(&h, &walked);
+        assert!(dark.is_empty(), "{label}: unreachable lit rooms {dark:?}");
+
+        let interior_places = walked
+            .iter()
+            .filter(|p| {
+                let (u, w) = world(&h, p[0], p[2]);
+                let (a, o) = h.at(u, w);
+                o > 12.0 && a > 8.0 && a < f32::from(site.width) - 8.0
+            })
+            .count();
+        let min_places = if floors == 0 { 500 } else { 2000 };
+        assert!(interior_places >= min_places, "{label}: only {interior_places} walkable interior places");
+
+        // Multi-storey buildings must reach the roof deck via the enclosed bulkhead door.
+        if floors >= 1 {
+            let max_walked_y = walked.iter().map(|p| p[1] as f32 * 0.1).fold(0.0f32, f32::max);
+            let min_expected_roof = if eave_2dm > 0 { f32::from(eave_2dm) * 0.2 - 0.6 } else { 9.5 };
+            assert!(max_walked_y >= min_expected_roof, "{label}: walker topped out at {max_walked_y:.2} m (< roof ~{min_expected_roof:.2} m)");
+        }
+
+        // Ground interior must contain destructible `LIGHT_BUILT` furnishings/stock (crashable by vehicles!).
+        let mut light_built_hits = 0usize;
+        for ai in (10..(size_cm[0] / 10 - 10)).step_by(2) {
+            for oi in (12..(size_cm[1] / 10 - 12)).step_by(3) {
+                for yi in 4..48 {
+                    if h.light_built((ai as f32 * 0.1, oi as f32 * 0.1), yi as f32 * 0.1 + 0.05) != 0 {
+                        light_built_hits += 1;
+                    }
+                }
+            }
+        }
+        assert!(light_built_hits >= 40, "{label}: expected destructible LIGHT_BUILT ground interior, got {light_built_hits} cells");
+
+        // Retail shopfronts (`Grocery` & `Cafe`) must expose breakable `GLASS` glazing along the street front.
+        if matches!(trade, HouseTrade::Grocery | HouseTrade::Cafe) {
+            let mut glass_hits = 0usize;
+            for ai in 8..(size_cm[0] / 10 - 8) {
+                let a = ai as f32 * 0.1;
+                let g = site.ground(0, a * Q) / Q;
+                for dy in 4..26 {
+                    let y = g + dy as f32 * 0.1;
+                    if [0.08f32, 0.11, 0.14].iter().any(|&o| material(h.kind_at((a, o), y, 0.025)) == GLASS) {
+                        glass_hits += 1;
+                    }
+                }
+            }
+            assert!(glass_hits >= 50, "{label}: expected breakable GLASS street shopfront, got {glass_hits}");
+        }
+
+        // Wall-mounted fascia signs must retain >= 90% solid wall backing.
+        for f in &h.fittings {
+            let [a0, y0, a1, y1] = f.anchor.map(i32::from);
+            let place = Frame3 { at: f.at, turn: (12 - f.turn) & 7 };
+            let (mut held, mut all) = (0, 0);
+            for a in a0..a1 {
+                for y in y0..y1 {
+                    let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, 2.0]).map(|v| v / Q));
+                    let y = (f.at[1] * 0.25).floor() as i32 + y;
+                    all += 1;
+                    held += i32::from(h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0);
+                }
+            }
+            assert!(all > 0 && held * 10 >= all * 9, "{label} fitting {:?} {:?}: {held} of {all} backed", f.sort, f.text);
+        }
+    }
+}

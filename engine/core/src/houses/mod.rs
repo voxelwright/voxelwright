@@ -27,7 +27,7 @@ mod rooms;
 mod stucco_apartment;
 mod victorian_flat;
 
-pub use record::{HouseStyle, Site};
+pub use record::{BayOverride, HouseStyle, HouseTrade, RoofOverride, Site, WindowOverride};
 
 use crate::fittings::{self as registry, Fitting, PlacedFitting};
 use crate::tree::Kind;
