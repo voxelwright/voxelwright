@@ -461,6 +461,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   ${world.options.surveyedWalls && STYLE_C ? 'if (onWall) { skyShIrr = vec4f(wallLight(skyShIrr.rgb), skyShIrr.a); }' : ''}
   ${STYLE_C ? `// Style C street glow (#1117 round 4): full on the lower storeys, gone up high; the street is taken as a little below the eye.
   nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), 'rainSpill(hit.cell * i32(1u << hit.level))')};
+  nightAlbedoRef = surface.dryLuma;
   ` : ''}let pbrGlow = select(surfGlow, bwEmit, authoredEmi && dot(pagedEmiColor, vec3f(1.0)) > 0.001);
   ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, pbrGlow, surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, pbrGlow, surfMet);'}
   if (authoredEmi && dot(pagedEmiColor, vec3f(1.0)) > 0.001) {
@@ -469,7 +470,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     let emiAdd = pagedEmiColor * 3.2;
     ${useF16 ? 'col += vec3<f16>(min(max(emiAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += max(emiAdd, vec3f(0.0));'}
   }
-  giOverride = vec4f(0.0);${STYLE_C ? ' nightGlowW = vec2f(0.0);' : ''}
+  giOverride = vec4f(0.0);${STYLE_C ? ' nightGlowW = vec2f(0.0); nightAlbedoRef = -1.0;' : ''}
   skyShIrr = vec4f(0.0);
   if (trailSparkle > 0.001 && effDirect > 0.01 && g.day > 0.05) {
     let sparkAdd = g.lightSun.rgb * vec3f(0.95, 0.98, 1.04) * (trailSparkle * effDirect * g.day);

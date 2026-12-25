@@ -113,6 +113,8 @@ export const SHOP_LIGHT_CONSTANTS = {
   canvasTransSide: 0.35,
   canvasTransUnder: 0.16,
   underGiBounce: 0.28,
+  /** Crease-AO floor on dusk/night local lamp fill for vertical storefront/plinth faces (awning undersides stay at 1.0, #2648). */
+  lampAoFloor: 0.50,
   giFadeStart: 3200.0,
   giFadeEnd: 3900.0,
 } as const
@@ -166,7 +168,8 @@ export function shopIndirectFill(input: ShopIndirectFillInput): [number, number,
   const dusk = Number.isFinite(input.dusk ?? 0) ? Math.max(0, Math.min(1, input.dusk ?? 0)) : 0
   const giBounceScale = SHOP_LIGHT_CONSTANTS.underGiBounce * giMix * underW * aoEff
   const duskSky = 1 - 0.45 * dusk
-  const duskLamp = 0.72 * Math.min(1, dusk * 4)
+  const lampAo = SHOP_LIGHT_CONSTANTS.lampAoFloor + (1 - SHOP_LIGHT_CONSTANTS.lampAoFloor) * aoEff
+  const duskLamp = 0.72 * Math.min(1, dusk * 4) * (lampAo + (1 - lampAo) * underW)
   const out: [number, number, number] = [0, 0, 0]
   for (let c = 0; c < 3; c++) {
     const b = Number.isFinite(input.baseFill[c]) ? Math.max(0, input.baseFill[c]) : 0
@@ -347,7 +350,8 @@ fn shopIndirectFill(
     fill += max(giIrr, vec3f(0.0)) * (0.28 * giMix * underW * aoEff);
   }
   if (dusk > 0.0) {
-    fill = fill * (1.0 - 0.45 * dusk) + (0.72 * min(1.0, dusk * 4.0)) * max(lamp, vec3f(0.0));
+    let lampAo = mix(mix(${SHOP_LIGHT_CONSTANTS.lampAoFloor.toFixed(2)}, 1.0, aoEff), 1.0, underW);
+    fill = fill * (1.0 - 0.45 * dusk) + (0.72 * min(1.0, dusk * 4.0) * lampAo) * max(lamp, vec3f(0.0));
   }
   return max(fill, vec3f(0.0));
 }

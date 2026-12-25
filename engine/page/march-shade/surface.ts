@@ -33,6 +33,8 @@ struct Surface {
   trailMirror: f32, trailSparkle: f32, trailWet: f32,
   // What the wall's own joints leave of the ambient light. 1 off the surveyed walls.
   cavity: f32,
+  // Dry upright-wall paint luminance before rain splash / base weathering, or -1 off upright walls (#2648).
+  dryLuma: f32,
 }
 
 // One exit keeps Metal's inlined struct return cheap to compile.
@@ -425,6 +427,8 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     let f0Wet = fn_wet_f0(0.04, fn_wet_film(result.wet), result.metallic);
     result.f0 = mix(vec3f(f0Wet), albedo, result.metallic);
   }
+  // Dry upright-wall paint luminance before rain splash & brick base weathering so nightLift/nightGlow stay calibrated to the dry wall (#2648).
+  let dryLuma = select(-1.0, dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722)), abs(geomN.y) < 0.5 && faced && !bwSmooth && wallTakesRain(stuff));
   // Rain on an upright face (#2648): a splash band at its foot, water running down it, and a thin damp over the rest. It
   // darkens, smooths and takes the lamps' sheen, and traces no reflection: classifyPixel never asks for one.
   var wallWet = 0.0;
@@ -494,6 +498,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   result.trailSparkle = trailSparkle;
   result.trailWet = trailWet;
   result.cavity = select(cavity, 1.0, bwSmooth);
+  result.dryLuma = dryLuma;
   return result;
 }
 

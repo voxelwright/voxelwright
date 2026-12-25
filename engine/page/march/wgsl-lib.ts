@@ -335,6 +335,8 @@ export const NIGHT_NO_GI_SKY = 0.8
 
 export const lightWgsl = (useF16: boolean) => /* wgsl */ `
 ${STYLE_C ? `var<private> nightAlbedo: f32 = 0.0;
+// Optional dry-paint luminance reference for upright walls so rain splash & base patina darken honestly at dusk/night (#2648).
+var<private> nightAlbedoRef: f32 = -1.0;
 var<private> nightGlowW: vec2f = vec2f(0.0);
 var<private> nightRed: f32 = 0.0;
 // Limit the warm diffuse bounce on already saturated paint. The street glow
@@ -413,7 +415,7 @@ fn envSplit(rough: f32, ndv: f32) -> vec2f {
   let a = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
   return vec2f(-1.04 * a + r.z, 1.04 * a + r.w);
 }
-fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {${STYLE_C ? '\n  nightAlbedo = dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722)); nightRed = smoothstep(0.35, 0.6, (albedo.r - max(albedo.g, albedo.b)) / max(albedo.r, 1e-4)); nightPaint = 0.88 * nightRed * smoothstep(0.18, 0.43, albedo.r); { let top = max(albedo.r, max(albedo.g, albedo.b)); nightHue = smoothstep(0.3, 0.7, (top - min(albedo.r, min(albedo.g, albedo.b))) / max(top, 1e-4)); } ' : ''}
+fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {${STYLE_C ? '\n  let rawNightAlb = dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722)); nightAlbedo = select(rawNightAlb, nightAlbedoRef, nightAlbedoRef >= 0.0); nightRed = smoothstep(0.35, 0.6, (albedo.r - max(albedo.g, albedo.b)) / max(albedo.r, 1e-4)); nightPaint = 0.88 * nightRed * smoothstep(0.18, 0.43, albedo.r); { let top = max(albedo.r, max(albedo.g, albedo.b)); nightHue = smoothstep(0.3, 0.7, (top - min(albedo.r, min(albedo.g, albedo.b))) / max(top, 1e-4)); } ' : ''}
   let r = clamp(rough, 0.045, 1.0);
   let v = -rd;
   let ndv = max(dot(n, v), 0.001);

@@ -346,9 +346,11 @@ await ok('#1880: no lamp of a car jumps at dusk, in rain, or when a flash by day
     assert.equal(was, 0, `${what}: and go again`)
   }
 })
-await ok('#1880: thin haze and a few clouds light no street lamp, and the lamps come up from there without a step', () => {
+await ok('#1880: thin haze, daytime coastal fog, and a few clouds light no street lamp, and the lamps come up from there without a step', () => {
   assert.equal(lampsLit(1, 0, 0, 0), 0)
   assert.equal(lampsLit(1, 0, 0.1, 0), 0, 'a fog of 0.1 at noon')
+  assert.equal(lampsLit(1, 0, 0.55, 0), 0, 'coastal fog of 0.55 at noon (#2648)')
+  assert.equal(lampsLit(1, 0, 0.65, 0), 0, 'heavy daytime coastal fog of 0.65 at noon (#2648)')
   assert.equal(lampsLit(1, 0, 0, 0.4), 0, 'a sky two fifths covered')
   assert.ok(Math.abs(lampsLit(1, 0, 0, 1) - 0.25) < 1e-9, 'a covered sky as before')
   assert.ok(Math.abs(lampsLit(1, 1, 0, 1) - 0.7) < 1e-9, 'rain as before')
