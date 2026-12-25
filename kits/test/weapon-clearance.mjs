@@ -60,7 +60,7 @@ function palmOf(side) {
 const PALM = { left: palmOf('left'), right: palmOf('right') }
 const ARMS = body.lies.flatMap((p, v) => v % 5 === 0 && /forearm|hand/.test(p ?? '') ? [[v, p.startsWith('left') ? 'left' : 'right']] : [])
 
-const LONG = new Set(['ak47', 'awp', 'rocket', 'laser']), STOCKED = new Set([...LONG, 'mac10'])
+const LONG = new Set(['ak47', 'awp', 'rocket', 'laser']), STOCKED = new Set([...LONG, 'mac10']), PISTOLS = new Set(['sixSeven', 'deagle'])
 
 /** What is done with a weapon: `keys`, `stick` and `turn` (radians a second) at a time, `up` whether it is raised, `look` how far up (radians), `shots` when. */
 const STEEP = Math.PI / 3, jog = ['KeyW'], sprint = ['KeyW', 'ShiftLeft'], never = () => false, always = () => true
@@ -191,7 +191,11 @@ function measure(tool, what) {
       const a = body.into(at, farArm)
       if (a.part) note('far arm', a.deep, s.t, a.part, snap)
       const o = body.into(at, ownArm)
-      if (o.part) { note('own arm', o.deep, s.t, o.part, snap); if (carried && STOCKED.has(s.shown)) note('sleeve', o.deep, s.t, o.part, snap) }
+      if (o.part) {
+        note('own arm', o.deep, s.t, o.part, snap)
+        if (carried && STOCKED.has(s.shown)) note('sleeve', o.deep, s.t, o.part, snap)
+        if (carried && PISTOLS.has(s.shown)) note('forearm', o.deep, s.t, o.part, snap)
+      }
     }
     const packed = packFrame(chest)
     for (const [v, side] of ARMS) {
@@ -251,7 +255,7 @@ if (table) {
   console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
   const at = (w) => w ? ` (${w.t.toFixed(2)} s)` : ''
   const cell = (w) => !w || w.much <= 0 ? '0' : `${cm(w.much).toFixed(1)} (${w.where}, ${w.t.toFixed(2)} s)`
-  for (const r of rows) console.log(`| ${r.tool} | ${r.what} | ${cell(r.body)} | ${cell(r['far arm'])} | ${cell(r['own arm'])}, carried ${cell(r.sleeve)} | ${cell(r['arm in body'])} | ${cell(r['arm in pack'])} | ${tell(r['right off'])} / ${tell(r['right sunk'])} | ${r['left off'] ? `${tell(r['left off'])} / ${tell(r['left sunk'])} (${r['left off'].where})` : '-'} | ${deg(r['off aim'])} | ${r['eye off scope'] ? `${tell(r['eye off scope'])} (${r['eye off scope'].where}) / ${tell(r['eye near'], 1, -10)} to ${tell(r['eye far'])} / ${deg(r.neck)} / ${r['head in a frame']?.much.toFixed(1)}` : '-'} | ${deg(r['not ahead'])} / ${deg(r.up)} / ${deg(r.down)} / ${deg(r.rolled)} | ${deg(r['at a jump'])}${at(r['at a jump'])} / ${tell(r['goes in a frame'])}${at(r['goes in a frame'])} / ${tell(r['hand in a frame'])}${at(r['hand in a frame'])} | ${r.reloads.map((x) => `${(x.tips * 180 / Math.PI).toFixed(0)}, ${cm(x.near).toFixed(1)} / ${cm(x.away).toFixed(0)} / ${cm(x.again).toFixed(1)}`).join('; ') || '-'} |`)
+  for (const r of rows) console.log(`| ${r.tool} | ${r.what} | ${cell(r.body)} | ${cell(r['far arm'])} | ${cell(r['own arm'])}, carried ${cell(r.sleeve ?? r.forearm)} | ${cell(r['arm in body'])} | ${cell(r['arm in pack'])} | ${tell(r['right off'])} / ${tell(r['right sunk'])} | ${r['left off'] ? `${tell(r['left off'])} / ${tell(r['left sunk'])} (${r['left off'].where})` : '-'} | ${deg(r['off aim'])} | ${r['eye off scope'] ? `${tell(r['eye off scope'])} (${r['eye off scope'].where}) / ${tell(r['eye near'], 1, -10)} to ${tell(r['eye far'])} / ${deg(r.neck)} / ${r['head in a frame']?.much.toFixed(1)}` : '-'} | ${deg(r['not ahead'])} / ${deg(r.up)} / ${deg(r.down)} / ${deg(r.rolled)} | ${deg(r['at a jump'])}${at(r['at a jump'])} / ${tell(r['goes in a frame'])}${at(r['goes in a frame'])} / ${tell(r['hand in a frame'])}${at(r['hand in a frame'])} | ${r.reloads.map((x) => `${(x.tips * 180 / Math.PI).toFixed(0)}, ${cm(x.near).toFixed(1)} / ${cm(x.away).toFixed(0)} / ${cm(x.again).toFixed(1)}`).join('; ') || '-'} |`)
 }
 if (pictures) {
   mkdirSync(pictures, { recursive: true })
@@ -270,11 +274,12 @@ if (pictures) {
 /**
  * What a person looking at it would let pass. Cloth gives a centimetre and the measure is out by up to one half, so a
  * weapon may be 1.5 cm in the body, and an arm 2 in it (or in the pack). A palm is on the weapon if it is no more than
- * 2 cm off it or in it. Carried, its stock may press the sleeve of the arm that holds it by 2 cm too; aimed, reloaded and on
- * its way to the hip that is only told. The eye of who aims through a scope is within 3 cm of the line through its middle, from
- * 3 to 16 cm behind it (`eye near` is that turned over).
+ * 2 cm off it or in it. Carried, a stocked gun may press the sleeve of the arm that holds it by 2 cm too, while a lowered
+ * pistol clears the forearm within the 0.5 cm measure floor; aimed, reloaded and on its way to the hip that is only told.
+ * The eye of who aims through a scope is within 3 cm of the line through its middle, from 3 to 16 cm behind it (`eye near`
+ * is that turned over).
  */
-const MOST = { body: 1.5, 'far arm': 2, sleeve: 2, 'eye off scope': 3, 'eye far': 16, 'eye near': -3, 'arm in body': 2, 'arm in pack': 1.5, 'right off': 2, 'left off': 2, 'right sunk': 2, 'left sunk': 2 }
+const MOST = { body: 1.5, 'far arm': 2, sleeve: 2, forearm: 0.5, 'eye off scope': 3, 'eye far': 16, 'eye near': -3, 'arm in body': 2, 'arm in pack': 1.5, 'right off': 2, 'left off': 2, 'right sunk': 2, 'left sunk': 2 }
 /** Carried (degrees): from straight ahead, over level, under it. Aimed: off what is aimed at, once it is up. */
 const POINTS = { 'not ahead': 80, up: 20, down: 75 }, AIMS = 2
 /** How far it may turn from one frame to the next while it is carried, in degrees: past that it is seen to snap. */
