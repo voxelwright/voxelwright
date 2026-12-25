@@ -151,6 +151,7 @@ try {
     const { PIECE_INDIRECT_WGSL } = await import('/page/pieces.ts')
     const { AMBIENT_AIR_WGSL } = await import('/page/ambient-air.ts')
     const { streetTreeWgsl } = await import('/page/street-tree-view.ts')
+    const { fittingsWgsl } = await import('/page/fittings-view.ts')
     const snippets = {
       // #1558 Camera-wrapped toroidal GPU ambient-life volumes.
       AMBIENT_AIR_WGSL,
@@ -176,6 +177,8 @@ try {
       STREET_SPARKS_WGSL,
       // Realistic PBR SF street trees, palms, branches, concrete tree wells, rain wetness & TAA velocity (#2647).
       STREET_TREE_WGSL: streetTreeWgsl(),
+      // Architectural fittings: awnings, sign boards, fire escapes, railings, brackets & rain wetness (#2647).
+      FITTINGS_WGSL: fittingsWgsl(),
       CLUSTER_GOBO_WGSL: CLUSTER_LIGHTS_WGSL + clusterLightsBindings(0) + CLUSTER_GOBO_WGSL + clusterGoboBindings(0),
       DECAL_WGSL: DECAL_WGSL + '\n@group(0) @binding(0) var<storage, read> worldDecals: WorldDecalBuffer;',
       VOXEL_BVH_WGSL: VOXEL_BVH_WGSL + voxelBvhBindings(0),
@@ -731,6 +734,7 @@ try {
     const { openGpu } = await import('/probe/gpu.ts')
     const { createStorefrontSigns } = await import('/page/storefront-signs.ts')
     const { warmStreetTreePipelines } = await import('/page/street-tree-view.ts')
+    const { warmFittingPipelines } = await import('/page/fittings-view.ts')
     const { createNeighborhood } = await import('/games/voxels-world/src/neighborhood.ts')
     const { createSkyShFallback, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, VELOCITY_FORMAT } = await import('/page/march.ts')
     const { SunMaps, setSunSide } = await import('/page/sun.ts')
@@ -755,6 +759,9 @@ try {
       // Validate all four PBR street-tree render pipelines (opaque trunks/wells + alpha-clipped foliage, colour + TAA velocity) under Style C & SUN_SIDE=512 (#2647).
       await warmStreetTreePipelines(device, 'rgba8unorm')
       const streetTreesWarmed = true
+      // Validate both architectural-fittings render pipelines (colour + TAA velocity) under Style C & SUN_SIDE=512 (#2647).
+      await warmFittingPipelines(device, 'rgba8unorm')
+      const fittingsWarmed = true
       const size = [1, 1]
       const target = format => device.createTexture({ size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
       const colour = target('rgba8unorm'), velocity = target(VELOCITY_FORMAT), depth = target('depth32float')
@@ -1060,7 +1067,7 @@ try {
         device.queue.writeBuffer = write
         painter.paint = paint
       }
-      return { streetTreesWarmed, sashes, movingTrim, movingRoom, beforeAerial, diffuse, paneGaps, windowGlass, viewport, glint, phoneSigns, traced, noShadows, ambientPaint, sunPaint, cloudPaint, sunNeon, cloudNeon, trim, back, room, side, occlusion, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
+      return { streetTreesWarmed, fittingsWarmed, sashes, movingTrim, movingRoom, beforeAerial, diffuse, paneGaps, windowGlass, viewport, glint, phoneSigns, traced, noShadows, ambientPaint, sunPaint, cloudPaint, sunNeon, cloudNeon, trim, back, room, side, occlusion, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
         moving, movingFascia, staticOnly, shade, fineShade, fascia, shadedFascia, clearFascia, clear, disabled, missing, neon, clearNeon,
         fitted, reverted, waiting, restored, signReady, signPixels, fallbackMotion, fallbackOffset, error: (await device.popErrorScope())?.message }
     } finally {
@@ -1070,6 +1077,7 @@ try {
   const { trim, back, room, side, lit, fog } = street
   check(!street.error, street.error ?? 'Style C storefront colour and velocity passes validate')
   check(street.streetTreesWarmed === true, 'Style C PBR street-tree opaque and foliage colour/velocity pipelines validate at SUN_SIDE=512')
+  check(street.fittingsWarmed === true, 'Style C architectural fittings colour and velocity pipelines validate at SUN_SIDE=512')
   check(street.before === 1 && street.swapped === 2, 'A core replacement at equal revision refreshes stationary trim once')
   check(street.fitted && !street.reverted && !street.waiting && street.restored && street.reads === 3, 'Worker fallback removes fitted trim until matching sectors are visible')
   check(street.signReady, 'The retained fascia is synced, painted and prepared before the fallback is measured')

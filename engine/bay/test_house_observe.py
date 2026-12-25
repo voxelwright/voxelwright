@@ -6,6 +6,7 @@ import contextlib
 import copy
 import io
 import json
+import os
 import re
 import sys
 import tempfile
@@ -108,6 +109,16 @@ class Form(unittest.TestCase):
                 self.assertRegex(ho.PROMPT, rf"(?m)^{name}: .*\b{word}\b")
         self.assertEqual(re.findall(r"(?m)^(\w+):", ho.PROMPT), list(FORM))
         self.assertNotIn("uniqueItems", json.dumps(told))  # xgrammar has no such rule, and vllm would change decoder
+
+    def test_prompt_specifies_flat_wall_centres_and_empty_occluded(self):
+        lines = dict(re.findall(r"(?m)^(\w+): (.+)$", ho.PROMPT))
+        self.assertRegex(lines["centres"], r"0 to 1000")
+        self.assertRegex(lines["centres"], r"flat-wall windows when bay is none")
+        self.assertRegex(lines["centres"], r"one bay = one column")
+        self.assertRegex(lines["occluded"], r"\[\] when the front is visible")
+        self.assertRegex(lines["occluded"], r"only include")
+        for word in ("trees", "vehicles", "scaffolding", "framing"):
+            self.assertRegex(lines["occluded"], rf"\b{word}\b")
 
 
 class Fusion(unittest.TestCase):
@@ -290,12 +301,80 @@ class Runs(unittest.TestCase):
         Image.new("RGB", (4, 4)).save(picture, "PNG")
         with mock.patch.dict(sys.modules, {"vllm": vllm, "vllm.sampling_params": params, "huggingface_hub": hub}), mock.patch.dict("os.environ"):
             model = ho.LocalVlmBackend("vllm")
+            self.assertEqual((os.environ.get("HF_HUB_OFFLINE"), os.environ.get("USE_HUB_KERNELS")), ("1", "0"))
             self.assertEqual(model.generate([picture.getvalue()] * 2), ["{}", "{}"])
         self.assertEqual((model.model_id, model.synthetic), (f"{ho.MODEL}@abc123+vllm-9", False))
         self.assertTrue(calls["store"][1]["local_files_only"])
         self.assertIs(calls["held"][1]["json"], ho.OBSERVATION_SCHEMA)
         self.assertEqual((calls["sampling"][1]["temperature"], calls["sampling"][1]["max_tokens"]), (0, 192))
         self.assertEqual(calls["chat"][0][0]["content"][1]["text"], ho.PROMPT)
+
+    def test_transformers_runs_offline_without_hub_kernels(self):
+        calls, env_seen = {}, {}
+        transformers, xgrammar, hub = (types.ModuleType(n) for n in ("transformers", "xgrammar", "huggingface_hub"))
+        transformers.__version__ = "5.27.0"
+
+        class Inputs(dict):
+            def to(self, device):
+                calls["to_device"] = device
+                return self
+
+        class FakeTokens:
+            shape = (1, 3)
+
+            def __getitem__(self, item):
+                calls["slice"] = item
+                return [[10, 11]]
+
+        fake_model = types.SimpleNamespace(
+            device="cuda:0",
+            config=types.SimpleNamespace(text_config=types.SimpleNamespace(vocab_size=32000)),
+            generate=lambda **k: calls.setdefault("generate", k) and FakeTokens(),
+        )
+        fake_processor = types.SimpleNamespace(
+            tokenizer="tok",
+            apply_chat_template=lambda talk, **k: calls.setdefault("talk", talk) and Inputs(input_ids=FakeTokens(), token_type_ids="drop"),
+            batch_decode=lambda out, **k: ["{}"],
+        )
+
+        def download(*a, **k):
+            env_seen["download"] = (os.environ.get("HF_HUB_OFFLINE"), os.environ.get("USE_HUB_KERNELS"))
+            calls["store"] = (a, k)
+            return "/store/snapshots/def456"
+
+        def load_model(*a, **k):
+            env_seen["from_pretrained"] = (os.environ.get("HF_HUB_OFFLINE"), os.environ.get("USE_HUB_KERNELS"))
+            calls["model"] = (a, k)
+            return fake_model
+
+        def load_processor(*a, **k):
+            calls["processor"] = (a, k)
+            return fake_processor
+
+        hub.snapshot_download = download
+        transformers.Qwen3VLForConditionalGeneration = types.SimpleNamespace(from_pretrained=load_model)
+        transformers.AutoProcessor = types.SimpleNamespace(from_pretrained=load_processor)
+        xgrammar.TokenizerInfo = types.SimpleNamespace(from_huggingface=lambda tok, **k: ("info", tok, k))
+        xgrammar.GrammarCompiler = lambda info: types.SimpleNamespace(compile_json_schema=lambda schema, **k: calls.setdefault("schema", (schema, k)) and "gram")
+        xgrammar.contrib = types.SimpleNamespace(hf=types.SimpleNamespace(LogitsProcessor=lambda g: ("lp", g)))
+
+        picture = io.BytesIO()
+        from PIL import Image
+
+        Image.new("RGB", (4, 4)).save(picture, "PNG")
+        modules = {"transformers": transformers, "xgrammar": xgrammar, "huggingface_hub": hub}
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict("os.environ", {"USE_HUB_KERNELS": "1"}):
+            model = ho.LocalVlmBackend("transformers")
+            self.assertEqual(model.generate([picture.getvalue()]), ["{}"])
+        self.assertEqual(env_seen["download"], ("1", "0"))
+        self.assertEqual(env_seen["from_pretrained"], ("1", "0"))
+        self.assertEqual(model.model_id, f"{ho.MODEL}@def456+transformers-5.27.0")
+        self.assertTrue(calls["model"][1]["local_files_only"])
+        self.assertIs(calls["model"][1]["use_kernels"], False)
+        self.assertTrue(calls["processor"][1]["local_files_only"])
+        self.assertEqual((calls["generate"]["do_sample"], calls["generate"]["max_new_tokens"]), (False, ho.MAX_TOKENS))
+        self.assertNotIn("token_type_ids", calls["generate"])
+        self.assertEqual(calls["talk"][0]["content"][1]["text"], ho.PROMPT)
 
     def test_a_machine_without_the_runtime_or_the_weights_is_told_so(self):
         with mock.patch.dict(sys.modules, {"huggingface_hub": None}), mock.patch.dict("os.environ"), self.assertRaisesRegex(SystemExit, "no model runtime"):

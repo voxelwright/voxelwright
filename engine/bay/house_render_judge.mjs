@@ -264,7 +264,7 @@ async function capture({ plan, out, dist, code, frames }) {
   if (!existsSync(pointer)) throw new Error(`${dist} is not a built San Francisco (no sf/current.json): pass --dist`)
   const built = json(pointer).release
   if (built !== plan.release) throw new Error(`${dist} holds city ${built.slice(0, 12)} and the photographs were cut for ${plan.release.slice(0, 12)}: pass --dist with a build of that release`)
-  const { launchChrome, shotBuffer, still, turn } = await import('../test/kit.mjs')
+  const { launchChrome, shotBuffer, turn } = await import('../test/kit.mjs')
   const { mirrorPage } = await import('../test/lib/mirror.mjs')
   const { overlay } = await import('../test/sf-overlay.mjs')
   const todo = plan.views.filter((v) => !v.problem), failed = {}, renders = join(out, 'renders')
@@ -300,7 +300,7 @@ async function capture({ plan, out, dist, code, frames }) {
     for (const [n, view] of todo.entries()) {
       const began = Date.now(), stem = join(renders, view.name), tag = `${n + 1}/${todo.length} ${view.name}${view.doubtful ? ' [doubtful]' : ''}`
       try {
-        const live = await drawView(page, view, plan, { still, frames })
+        const live = await drawView(page, view, plan, { frames })
         write(`${stem}.json`, { pose: view.pose, hour: plan.hour, rain: plan.rain, quality: plan.quality, commit: site.commit, release, live })
         writeFileSync(`${stem}.png`, await shotBuffer(page, { requireCanvas: true }))
         running = 0
@@ -326,8 +326,14 @@ async function capture({ plan, out, dist, code, frames }) {
   return failed
 }
 
+/** Whether the city around the eye and its sun maps have settled (`e.dropping` stays non-zero in SF, so it is ignored). */
+export function sunReady(live) {
+  const e = live ?? globalThis.engine, s = e.world.stats
+  return s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0
+}
+
 /** Puts the eye at one view, waits for the city and its light, and returns what the page then draws with. Throws if that is not the view. */
-async function drawView(page, view, plan, { still, frames }) {
+export async function drawView(page, view, plan, { frames }) {
   const { pose, fov, viewport, eye_cells: eye, forward } = view.engine
   await page.setViewportSize(viewport)
   await page.evaluate(({ pose, fov, hour, rain }) => {
@@ -354,7 +360,8 @@ async function drawView(page, view, plan, { still, frames }) {
   await page.evaluate(() => { globalThis.__judgeSince = undefined })
   await page.waitForFunction(() => !engine.gi?.enabled || Boolean(engine.gi.active), null, { timeout: 180_000, polling: 250 })
   await page.evaluate(() => { engine.scale = 1; engine.taa?.reset?.(); engine.gi?.reset?.(); engine.restir?.reset?.() })
-  if (plan.hour >= 5.5 && plan.hour <= 20.5) await still(page, { sun: true })
+  // `still()` in kit.mjs also waits for `e.dropping === 0`, which stays non-zero in SF, so wait on the sun maps directly.
+  if (plan.hour >= 5.5 && plan.hour <= 20.5) await page.waitForFunction(sunReady, null, { timeout: 120_000, polling: 100 })
   await page.evaluate((frames) => new Promise((done) => { let n = 0; const tick = () => (++n >= frames ? done() : requestAnimationFrame(tick)); requestAnimationFrame(tick) }), frames)
   const live = await page.evaluate(() => {
     const e = globalThis.engine, v = e.view(), canvas = document.querySelector('body > canvas')
