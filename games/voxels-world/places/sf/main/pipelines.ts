@@ -2,6 +2,7 @@
 import type { Gpu } from '../../../../../engine/probe/gpu.ts'
 import { behind } from './behind-loader.ts'
 import { BAY, BUDGET, CATENARY_WIRES_ON, FITTINGS_ON, FURNITURE_ON, ON as BAY_ON, TIER, TIER_CODE, TREE_MESH_ON, place, share, type Source } from '../../../../../engine/page/bay.ts'
+import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
 import { furniture, furnitureView, openFurniture, setFurnitureView, sparksView } from '../../../../../engine/page/street-furniture.ts'
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import type { AmbientAir } from '../../../../../engine/page/ambient-air.ts'
@@ -694,7 +695,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         ])
         const treeTier = phone ? 'phone' : 'desktop'
         const view = await createStreetTreeView(device, gpu.sceneFormat, { tier: treeTier })
-        return { trees: new StreetTreesCtor(treeTier), view }
+        return { trees: new StreetTreesCtor(treeTier, fallenTrees), view }
       },
       install({ trees, view }) {
         ctrl.streetTrees = trees
@@ -1151,6 +1152,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.clothBanners?.destroy()); ctrl.clothBanners = null
       safe(() => ctrl.streetTreeView?.destroy()); ctrl.streetTreeView = null
       ctrl.streetTrees = null
+      fallenTrees.heard = null
+      fallenTrees.asCells()
       safe(() => ctrl.fittingsView?.destroy()); ctrl.fittingsView = null
       ctrl.fittings = null
       if (tileWorker) { safe(() => tileWorker!.terminate()); tileWorker = null }

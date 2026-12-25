@@ -3,6 +3,7 @@
 import { FURNITURE_ON } from '../../../../../engine/page/bay.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import { HERO_SOOT } from '../../../../../engine/page/hero-constants.ts'
+import { fallenTrees } from '../../../../../engine/page/fallen-trees.ts'
 import { fallenFittings } from '../../../../../engine/page/fitting-wire.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
@@ -47,7 +48,7 @@ export function auditInvisibleHits(
   }
   if (FURNITURE_ON) {
     for (const f of told.felled) {
-      if (!fallenFittings.owns(f) && !furniture.isTileUploaded(f.at[0], f.at[2], tileSize)) {
+      if (!fallenFittings.owns(f) && !fallenTrees.owns(f) && !furniture.isTileUploaded(f.at[0], f.at[2], tileSize)) {
         count++
         const tx = Math.floor(f.at[0] / tileSize), tz = Math.floor(f.at[2] / tileSize)
         telemetry?.recordInvisibleHit(f.at, { kind: 'pole', tile: `${tx}_${tz}` })
@@ -135,6 +136,7 @@ export function emitSettledPieceEffects(
     const piece = moving.get(id)
     if (!piece) continue
     furniture.gone(id)
+    fallenTrees.gone(id)
     moving.delete(id)
     lying.push({ piece, shown: 0 })
     // Dust of what it is made of, where it came to rest.
@@ -233,6 +235,7 @@ export function rebindSurvivingPieces(
     nextP.opening = oldP.opening
     nextP.ghost = oldP.ghost
     nextP.meshDrawn = oldP.meshDrawn
+    nextP.cellsCast = oldP.cellsCast
     nextP.unlit = oldP.unlit
     nextP.lamps = oldP.lamps
     nextP.parked = oldP.parked
@@ -242,6 +245,7 @@ export function rebindSurvivingPieces(
     nextP.lampMask = oldP.lampMask
     const w = went.get(oldP)
     if (w) { went.delete(oldP); went.set(nextP, w) }
+    fallenTrees.rebind(id, nextP)
     moving.set(id, nextP)
   }
 }

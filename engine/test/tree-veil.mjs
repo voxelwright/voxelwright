@@ -33,8 +33,9 @@ const { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } = 
 const { LANDMARK_LIGHT } = await import('../page/march/materials.ts')
 const { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, SHADOWS, MIRRORS } = await import('../page/march/config.ts')
 const { marcher } = await import('../page/march.ts')
-const { createStreetTreeView, TREE_FADE } = await import('../page/street-tree-view.ts')
-const { StreetTrees, TREE_BUDGETS, TREE_STRIDE } = await import('../page/street-trees.ts')
+const { createStreetTreeView } = await import('../page/street-tree-view.ts')
+const { FallenTrees, FELL_TREE } = await import('../page/fallen-trees.ts')
+const { StreetTrees, TREE_BUDGETS, TREE_FADE, TREE_STRIDE } = await import('../page/street-trees.ts')
 const { initPipelineRegistry } = await import('../page/pipeline-registry.ts')
 
 /** A device that keeps what is written to its textures (four bytes a texel) and buffers, in order. */
@@ -592,4 +593,41 @@ test('no tree is ever bare or doubled: the veil lifts before an upload leaves a 
   assert.ok(stub.veil().destroyed)
   assert.equal(TREE_STRIDE, 12)
   assert.equal(DESKTOP_REACH, 2380)
+})
+
+test('a tree that is felled leaves no ghost: its columns stay veiled while its leaves are on their way out, and open with it', async () => {
+  const stub = makeStubDevice(), { device } = stub
+  initPipelineRegistry(device)
+  const view = await createStreetTreeView(device, 'rg11b10ufloat', { tier: 'desktop' })
+  const fallen = new FallenTrees(), trees = new StreetTrees('desktop', fallen)
+  const at = { 1: [250, 250], 2: [400, 250] }
+  const reply = Int32Array.from([1, 2].flatMap((id) => [...record(id, ...at[id], { part: 1, rx: 3, rz: 3 }), ...record(id, ...at[id], { index: 1 })]))
+  trees.update(250, 250)
+  for (let ask; (ask = trees.nextRequest());) trees.hear({ kind: 'trees', id: ask.id, words: ask.x === 0 && ask.z === 0 ? reply : new Int32Array(0) })
+  const veiled = () => [1, 2].filter((id) => stub.veil().texels[Math.floor(at[id][1] / 10) * VEIL_SIDE.desktop + Math.floor(at[id][0] / 10)] !== 0)
+  const seen = []
+  device.onWrite = (buffer) => { if (buffer.label === 'street-trees-inst') seen.push(veiled()) }
+  const world = {
+    globals: {}, shadeExtra: {}, skySh: {}, aerialView: {}, sun: { all: {} }, localLights: { buffer: {} }, fineScale: 1,
+    setTreeVeil: (v) => { v?.upload(device.queue); return true },
+  }
+  const frame = () => view.prepare({ color: {}, depth: {}, size: [64, 64], format: 'rg11b10ufloat' }, { ...eye, eye: [250, 120, 250] }, trees, world, 1)
+  frame()
+  assert.deepEqual(veiled(), [1, 2])
+  const piece = { born: { low: [230, 50, 230], com: [20, 20, 20] }, pos: [250, 70, 250], rot: [0, 0, 0, 1] }
+  fallen.felled({ id: 5, what: 1, at: [250, 40, 250], toward: [4, 0], how: FELL_TREE | 4 }, piece)
+  frame()
+  fallen.gone(5)
+  frame()
+  assert.deepEqual([seen, veiled()], [[[], [1, 2], [1, 2]], [1, 2]], 'at no upload, and not after')
+  // It stands again: the same columns, the same veil, and one mesh over them.
+  fallen.changed()
+  fallen.step(2, () => 10, () => true)
+  frame()
+  assert.deepEqual([fallen.trees.size, veiled(), trees.count], [0, [1, 2], 4])
+  // Hidden for any other reason its cells are the tree, and are seen.
+  trees.hideTree(1)
+  frame()
+  assert.deepEqual(veiled(), [2])
+  view.destroy()
 })
