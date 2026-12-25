@@ -941,14 +941,15 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             self.assertFalse(orn2 & bh.ORN2_RAILING, "low-precision railing (55.6% P) must NOT be carried")
             self.assertFalse(orn2 & bh.ORN2_BLADE, "low-precision blade (50.0% P) must NOT be carried")
 
-            # Summary explicitly exposes skipped low-precision fields AND undrawn grammar (pediment).
+            # Summary explicitly exposes skipped low-precision fields; pediment is NOW drawn in Step 3 (0 undrawn!).
             hsx2_sum = summary["counts"]["hsx2_traits"]
             self.assertEqual(hsx2_sum["ground_pattern"].get("garage_stoop"), 1)
+            self.assertEqual(hsx2_sum["roof_extra"].get("pediment"), 1)
             self.assertEqual(hsx2_sum["skipped_low_precision_fields"].get("railing"), 1)
             self.assertEqual(hsx2_sum["skipped_low_precision_fields"].get("blade"), 1)
             undrawn = summary["counts"]["undrawn_grammar"]
-            self.assertGreaterEqual(undrawn["total"], 1)
-            self.assertIn("roof_pediment", undrawn["by_kind"])
+            self.assertNotIn("roof_pediment", undrawn["by_kind"])
+            self.assertNotIn("roof_mansard", undrawn["by_kind"])
 
             # North Beach holdout isolation refuses leaked observations and filters cleanly via `neighbourhoods`.
             nb_leak = root / "nb_leak.json"
@@ -1000,6 +1001,70 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         b_mix55 = make_building_from_outline(22, o, hood="Pacific Heights", year_built=1955, era="1946-1979", use="mixed", units=3, storeys_assessor=2, storeys_measured=3, eave_m=10.3, width_m=14.0)
         self.assertEqual(hp.predict_prior(b_mix55)["rules"]["ground"], "garage")
         self.assertEqual(hp.estimate_floors(b_mix55), 3)
+
+    def test_step3_side_ground_balconies_roofs_entries_tripartite_and_wire_parity(self):
+        # Verify Step 3 blind no-photo rules fire cleanly across SF building archetypes AND match Node houses.mjs byte-for-byte.
+        with tempfile.TemporaryDirectory() as folder:
+            # 1. Corner 1925 Mediterranean stucco apartment lobby -> sideGround="windows" + arched_portal/tripartite/tile_eave or shaped_parapet.
+            v_med = make_rect_verts(518400, 668800, 140, 160, street_sides=("front", "left"), eave_abs=610)
+            o_med = make_outline_row(v_med, base=500, wall=bt.PLASTER | (47 << 8))
+            b_med = make_building_from_outline(30, o_med, hood="Pacific Heights", year_built=1925, era="1907-1929", use="apartments", units=18, storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=14.0)
+
+            # 2. Corner 1988 modern residential apartment -> ORN2_BALCONY + sideGround="garages" or "windows".
+            v_mod = make_rect_verts(518600, 668800, 120, 150, street_sides=("front", "left"), eave_abs=615)
+            o_mod = make_outline_row(v_mod, base=500, wall=bt.PLASTER | (44 << 8))
+            b_mod = make_building_from_outline(31, o_mod, hood="Pacific Heights", year_built=1988, era="1980-on", use="apartments", units=8, storeys_assessor=3, storeys_measured=3, eave_m=11.5, width_m=12.0)
+
+            # 3. Pre-1930 wide civic/hotel cornice building -> blind Pediment roofExtra.
+            v_civ = make_rect_verts(518800, 668800, 150, 160, street_sides=("front",), eave_abs=630)
+            o_civ = make_outline_row(v_civ, base=500, wall=bt.BRICK | (27 << 8))
+            b_civ = make_building_from_outline(32, o_civ, hood="Pacific Heights", year_built=1914, era="1907-1929", use="civic", units=1, storeys_assessor=3, storeys_measured=3, eave_m=13.0, width_m=15.0)
+
+            # 4. Corner 1-storey industrial warehouse -> sideGround="plain".
+            v_ind = make_rect_verts(519000, 668800, 140, 140, street_sides=("front", "left"), eave_abs=550)
+            o_ind = make_outline_row(v_ind, base=500, wall=bt.CONCRETE | (4 << 8))
+            b_ind = make_building_from_outline(33, o_ind, hood="Pacific Heights", year_built=1935, era="1930-1945", use="industry", units=1, storeys_assessor=1, storeys_measured=1, eave_m=5.0, width_m=14.0)
+
+            # 5. Mid-block 1962 stucco garages apartment -> entryStyle="recessed_alcove".
+            v_gar = make_rect_verts(519200, 668800, 120, 150, street_sides=("front",), eave_abs=605)
+            o_gar = make_outline_row(v_gar, base=500, wall=bt.PLASTER | (47 << 8))
+            b_gar = make_building_from_outline(34, o_gar, hood="Pacific Heights", year_built=1962, era="1946-1979", use="flats", units=3, storeys_assessor=3, storeys_measured=3, eave_m=10.5, width_m=12.0)
+
+            census = {"version": 1, "release": "rel-s3", "splits": {"multi_neighbourhood_sample": {"buildings": [b_med, b_mod, b_civ, b_ind, b_gar]}}}
+            outlines = {o["id"]: o for o in (o_med, o_mod, o_civ, o_ind, o_gar)}
+
+            recs, raw, summary = bh.bake_houses(
+                census,
+                outlines,
+                lambda x, z: 500.0,
+                mode="priors-only",
+                splits=["multi_neighbourhood_sample"],
+                neighbourhoods=["Pacific Heights"],
+                holdout_neighbourhoods=("Noe Valley", "Pacific Heights"),
+            )
+            self.assertEqual(len(recs), 5)
+            by_id = {r["id"]: r for r in recs}
+
+            self.assertEqual(by_id[b_med["id"]].get("sideGround"), "windows")
+            self.assertTrue(by_id[b_mod["id"]].get("ornament2", 0) & bh.ORN2_BALCONY)
+            self.assertEqual(by_id[b_civ["id"]].get("roofExtra"), bh.ROOF_EXTRA_PEDIMENT)
+            self.assertEqual(by_id[b_ind["id"]].get("sideGround"), "plain")
+            self.assertEqual(by_id[b_gar["id"]].get("entryStyle"), "recessed_alcove")
+
+            # Verify exact Python <-> Node houses.mjs byte-for-byte HSX2 parity across all 5 Step 3 records.
+            js_path = Path(folder) / "s3.json"
+            js_path.write_text(json.dumps(recs))
+            node_out = subprocess.check_output(
+                [
+                    "node",
+                    "-e",
+                    f"import {{ readFileSync }} from 'node:fs'; import {{ encodeHouses }} from './engine/sf/houses.mjs'; "
+                    f"const b = encodeHouses(JSON.parse(readFileSync({json.dumps(str(js_path))}, 'utf8'))); "
+                    f"process.stdout.write(b);",
+                ],
+                cwd=str(Path(__file__).resolve().parents[2]),
+            )
+            self.assertEqual(raw, node_out, "Python and Node HSX2 Step 3 binary encoding must match byte-for-byte")
 
 
 if __name__ == "__main__":

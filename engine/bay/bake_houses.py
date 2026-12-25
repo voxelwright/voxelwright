@@ -1542,13 +1542,16 @@ def map_house_record(
         trim_ci = shared_building["trim_ci"]
         shop_bays = 0 if lot.get("is_secondary") else shared_building["shop_bays"]
         ground_pattern = "auto" if lot.get("is_secondary") else shared_building["ground_pattern"]
+        side_ground = "auto" if lot.get("is_secondary") else shared_building["side_ground"]
         cladding = shared_building["cladding"]
         bay_extra = "auto" if (lot.get("is_secondary") and shared_building["bay_extra"] == "turret") else shared_building["bay_extra"]
         ornament2 = (
-            shared_building["ornament2"] & ORN2_BRACKET
+            shared_building["ornament2"] & (ORN2_BRACKET | ORN2_BALCONY)
             if lot.get("is_secondary")
             else shared_building["ornament2"]
         )
+        entry_style = "auto" if lot.get("is_secondary") else shared_building["entry_style"]
+        win_extra = shared_building["win_extra"]
         undrawn_grammar = list(shared_building["undrawn_grammar"])
         skipped_low_precision = list(shared_building["skipped_low_precision"])
         eave_abs_cells = shared_building["eave_abs_cells"]
@@ -1897,11 +1900,95 @@ def map_house_record(
         ):
             ornament2 |= ORN2_PLANT
 
-        # 5. Track all undrawn grammar values explicitly so nothing is ever dropped silently.
-        if roof_extra == ROOF_EXTRA_PEDIMENT:
-            undrawn_grammar.append("roof_pediment")
-        elif roof_extra == ROOF_EXTRA_MANSARD:
-            undrawn_grammar.append("roof_mansard")
+        # ── Step 3 HSX2 rules: richer roofs, side-street ground, balconies, entry portals, tripartite windows ──
+        # 5. Blind no-photo roof rules (`Pediment`, `TileEave`, `ShapedParapet`; `Mansard` stays calibrated-only
+        #    because footprints + 0.5 m lidar cannot separate steep mansard skirts from flat/gable roofs).
+        if roof_extra == ROOF_EXTRA_AUTO and "roofEdge" not in calibrated_fields and total_floors >= 2:
+            if (
+                period in ("to-1906", "1907-1929")
+                and use in ("civic", "hotel")
+                and style_name in ("Edwardian", "BrickCommercial", "StuccoApartment")
+                and roof_edge in ("cornice", "inherit")
+                and lot["width_m"] >= 12.0
+            ):
+                roof_extra = ROOF_EXTRA_PEDIMENT
+            elif (
+                skin == "stucco"
+                and style_name == "StuccoApartment"
+                and period in ("1907-1929", "1930-1945")
+                and bay_form in ("none", "inherit")
+                and roof_edge in ("flat", "parapet", "inherit")
+                and total_floors <= 5
+            ):
+                bucket = primary_seed % 10
+                if bucket < 3:
+                    roof_extra = ROOF_EXTRA_TILE_EAVE
+                elif bucket < 5:
+                    roof_extra = ROOF_EXTRA_SHAPED_PARAPET
+
+        # 6. Side-street ground treatments (`side_ground`: `plain | windows | garages | shop`) on 2+ street corners
+        #    so corner flanks stop blindly mirroring front retail or sitting blank.
+        side_ground = "auto"
+        if has_corner:
+            if use == "industry" or (total_floors == 1 and use == "shops" and not tile_shop):
+                side_ground = "plain"
+            elif trade_name == "lobby" and total_floors <= 3:
+                side_ground = "windows"
+            elif trade_name in ("garages", "stoop") and total_floors >= 2:
+                side_ground = "garages"
+            elif trade_name in ("grocery", "cafe") and (tile_shop or bool(facts.get("place_categories"))):
+                side_ground = "shop"
+
+        # 7. Shallow wrought-iron balconies (`ORN2_BALCONY`) on flat-wall residential fronts:
+        #    post-1980 modern/stucco residential flats & ~25% of 1946-1979 flat stucco/modern residential buildings.
+        if g2.get("balconies") or (
+            total_floors >= 2
+            and bay_form in ("none", "recessed", "inherit")
+            and style_name in ("ModernFlat", "StuccoApartment")
+            and use in ("apartments", "flats", "mixed", "assumed_flats")
+            and (period == "1980-on" or (period == "1946-1979" and (primary_seed % 4) == 0))
+        ):
+            ornament2 |= ORN2_BALCONY
+
+        # 8. Richer entry portals (`arched_portal`, `recessed_alcove`).
+        entry_style = "auto"
+        if trade_name == "lobby" and (
+            (ornament & ORN_ARCHED_LINTELS)
+            or (
+                style_name == "StuccoApartment"
+                and period in ("1907-1929", "1930-1945")
+                and (roof_extra in (ROOF_EXTRA_TILE_EAVE, ROOF_EXTRA_SHAPED_PARAPET) or (primary_seed % 10) < 4)
+            )
+        ):
+            entry_style = "arched_portal"
+        elif (
+            trade_name == "garages"
+            and ground_pattern == "auto"
+            and total_floors >= 2
+            and style_name in ("StuccoApartment", "ModernFlat")
+            and period in ("1907-1929", "1930-1945", "1946-1979")
+        ):
+            entry_style = "recessed_alcove"
+
+        # 9. Tripartite upper windows (`win_extra = "tripartite"`): pre-1930 flat-wall stucco/Edwardian buildings.
+        win_extra = "auto"
+        if (
+            total_floors >= 2
+            and bay_form in ("none", "inherit")
+            and period in ("to-1906", "1907-1929")
+            and (
+                ("windows" in calibrated_fields and window_style == "grouped")
+                or (
+                    "windows" not in calibrated_fields
+                    and style_name in ("StuccoApartment", "Edwardian")
+                    and (primary_seed % 2) == 0
+                )
+            )
+        ):
+            win_extra = "tripartite"
+
+        # 10. Track remaining undrawn grammar values explicitly so nothing is ever dropped silently.
+        #     (`roof_pediment` and `roof_mansard` are now drawn in Rust geometry as of Step 3!)
         if window_style == "full_height":
             undrawn_grammar.append("win_full_height")
         undrawn_grammar = sorted(set(undrawn_grammar))
@@ -1949,12 +2036,18 @@ def map_house_record(
         record["shopBays"] = shop_bays
     if ground_pattern != "auto":
         record["groundPattern"] = ground_pattern
+    if side_ground != "auto":
+        record["sideGround"] = side_ground
     if cladding != "auto":
         record["cladding"] = cladding
     if bay_extra != "auto":
         record["bayExtra"] = bay_extra
     if ornament2:
         record["ornament2"] = ornament2
+    if entry_style != "auto":
+        record["entryStyle"] = entry_style
+    if win_extra != "auto":
+        record["winExtra"] = win_extra
 
     shared_out = {
         "style_name": style_name,
@@ -1970,9 +2063,12 @@ def map_house_record(
         "trim_ci": trim_ci,
         "shop_bays": shop_bays,
         "ground_pattern": ground_pattern,
+        "side_ground": side_ground,
         "cladding": cladding,
         "bay_extra": bay_extra,
         "ornament2": ornament2,
+        "entry_style": entry_style,
+        "win_extra": win_extra,
         "undrawn_grammar": undrawn_grammar,
         "skipped_low_precision": skipped_low_precision,
         "eave_abs_cells": eave_abs_cells,
@@ -2431,8 +2527,12 @@ def bake_houses(
     wall_ci_sources = Counter()
     street_sides_counts = Counter()
     ground_pattern_counts = Counter()
+    side_ground_counts = Counter()
     cladding_counts = Counter()
     bay_extra_counts = Counter()
+    roof_extra_counts = Counter()
+    entry_style_counts = Counter()
+    win_extra_counts = Counter()
     ornament2_flag_counts = Counter()
     skipped_low_precision_counts = Counter()
     undrawn_by_kind = {}
@@ -2518,10 +2618,24 @@ def bake_houses(
         floors_counts[str(shared_state["hse_floors"])] += 1
         wall_ci_sources[first_meta["wall_ci_source"]] += 1
         ground_pattern_counts[shared_state["ground_pattern"]] += 1
+        side_ground_counts[shared_state["side_ground"]] += 1
         cladding_counts[shared_state["cladding"]] += 1
         bay_extra_counts[shared_state["bay_extra"]] += 1
+        roof_extra_names = {
+            ROOF_EXTRA_AUTO: "auto",
+            ROOF_EXTRA_GABLE_PEAK: "gable_peak",
+            ROOF_EXTRA_PEDIMENT: "pediment",
+            ROOF_EXTRA_MANSARD: "mansard",
+            ROOF_EXTRA_HIPPED: "hipped",
+            ROOF_EXTRA_TILE_EAVE: "tile_eave",
+            ROOF_EXTRA_SHAPED_PARAPET: "shaped_parapet",
+            ROOF_EXTRA_PAGODA_EAVE: "pagoda_eave",
+        }
+        roof_extra_counts[roof_extra_names.get(shared_state["roof_extra"], str(shared_state["roof_extra"]))] += 1
+        entry_style_counts[shared_state["entry_style"]] += 1
+        win_extra_counts[shared_state["win_extra"]] += 1
         orn2 = shared_state["ornament2"]
-        for bit, label in ((ORN2_FASCIA, "fascia"), (ORN2_BRACKET, "bracket"), (ORN2_PLANT, "plant")):
+        for bit, label in ((ORN2_FASCIA, "fascia"), (ORN2_BRACKET, "bracket"), (ORN2_PLANT, "plant"), (ORN2_BALCONY, "balcony")):
             if orn2 & bit:
                 ornament2_flag_counts[label] += 1
         for lp in shared_state["skipped_low_precision"]:
@@ -2574,8 +2688,12 @@ def bake_houses(
             "streets": sorted_dist(street_sides_counts),
             "hsx2_traits": {
                 "ground_pattern": sorted_dist(ground_pattern_counts),
+                "side_ground": sorted_dist(side_ground_counts),
                 "cladding": sorted_dist(cladding_counts),
                 "bay_extra": sorted_dist(bay_extra_counts),
+                "roof_extra": sorted_dist(roof_extra_counts),
+                "entry_style": sorted_dist(entry_style_counts),
+                "win_extra": sorted_dist(win_extra_counts),
                 "ornament2_flags": sorted_dist(ornament2_flag_counts),
                 "skipped_low_precision_fields": sorted_dist(skipped_low_precision_counts),
             },

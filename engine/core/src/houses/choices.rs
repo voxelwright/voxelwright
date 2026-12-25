@@ -32,6 +32,14 @@ pub enum RoofCrown {
     FlatCoping,
     /// Full-width 3D peaked triangular front gable with raking bargeboards and attic window.
     GablePeak,
+    /// Bracketed cornice crowned by a classical centered triangular pediment.
+    Pediment,
+    /// Steep dark-slate mansard attic roof skirt with projecting dormers and iron cresting.
+    Mansard,
+    /// Spanish / Mediterranean overhanging terracotta barrel-tile eave skirt.
+    TileEave,
+    /// Spanish / Mission Revival curved scalloped central parapet with terracotta coping.
+    ShapedParapet,
 }
 
 /// Which material caps party-wall parapets along non-street lot lines.
@@ -127,6 +135,8 @@ pub struct GroundSlot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EntrySlot {
     pub portal: EntryStyle,
+    /// Whether `HSX2::entry_style` explicitly requested a portal style rather than using the style default.
+    pub explicit_portal: bool,
     pub recessed_shop_entry: bool,
 }
 
@@ -210,11 +220,17 @@ impl HouseChoices {
             HouseStyle::StuccoApartment => BayCapStyle::Parapet,
             HouseStyle::ModernFlat => BayCapStyle::FlatCoping,
         };
-        let bay_cap = match site.roof_override() {
-            RoofOverride::StyleDefault => default_bay_cap,
-            RoofOverride::Flat => BayCapStyle::FlatCoping,
-            RoofOverride::Parapet => BayCapStyle::Parapet,
-            RoofOverride::Cornice => BayCapStyle::Cornice,
+        let requested_extra = ex.roof_kind();
+        let bay_cap = match requested_extra {
+            RoofExtra::Pediment => BayCapStyle::Cornice,
+            RoofExtra::TileEave | RoofExtra::ShapedParapet => BayCapStyle::Parapet,
+            RoofExtra::Mansard => BayCapStyle::FlatCoping,
+            _ => match site.roof_override() {
+                RoofOverride::StyleDefault => default_bay_cap,
+                RoofOverride::Flat => BayCapStyle::FlatCoping,
+                RoofOverride::Parapet => BayCapStyle::Parapet,
+                RoofOverride::Cornice => BayCapStyle::Cornice,
+            },
         };
         let bay = BaySlot {
             mode: bay_mode,
@@ -250,7 +266,6 @@ impl HouseChoices {
         };
 
         // 4. Roofline slot.
-        let requested_extra = ex.roof_kind();
         let heavy_cornice = matches!(style, HouseStyle::BrickCommercial);
         let (parapet_default, default_crown, default_party, inline_bay_caps) = match style {
             HouseStyle::Edwardian => (26, RoofCrown::Cornice { gabled_crest: false }, PartyCoping::ConcreteGrey(5), true),
@@ -259,10 +274,13 @@ impl HouseChoices {
             HouseStyle::VictorianFlat => (28, RoofCrown::Cornice { gabled_crest: true }, PartyCoping::ConcreteGrey(5), true),
             HouseStyle::ModernFlat => (14, RoofCrown::FlatCoping, PartyCoping::Trim, false),
         };
-        let (crown, party_coping, explicit_override) = if requested_extra == RoofExtra::GablePeak {
-            (RoofCrown::GablePeak, default_party, true)
-        } else {
-            match site.roof_override() {
+        let (crown, party_coping, explicit_override) = match requested_extra {
+            RoofExtra::GablePeak => (RoofCrown::GablePeak, default_party, true),
+            RoofExtra::Pediment => (RoofCrown::Pediment, PartyCoping::ConcreteGrey(5), true),
+            RoofExtra::Mansard => (RoofCrown::Mansard, default_party, true),
+            RoofExtra::TileEave => (RoofCrown::TileEave, PartyCoping::ConcreteGrey(3), true),
+            RoofExtra::ShapedParapet => (RoofCrown::ShapedParapet, PartyCoping::ConcreteGrey(3), true),
+            _ => match site.roof_override() {
                 RoofOverride::StyleDefault => (default_crown, default_party, false),
                 RoofOverride::Flat => (RoofCrown::FlatCoping, PartyCoping::Trim, true),
                 RoofOverride::Parapet => (RoofCrown::SteppedParapet { step: 20 }, PartyCoping::ConcreteGrey(3), true),
@@ -271,7 +289,7 @@ impl HouseChoices {
                     PartyCoping::ConcreteGrey(5),
                     true,
                 ),
-            }
+            },
         };
         let roofline = RooflineSlot {
             crown,
@@ -307,12 +325,14 @@ impl HouseChoices {
             HouseStyle::StuccoApartment => EntryStyle::DecoPortal,
             HouseStyle::Edwardian | HouseStyle::BrickCommercial | HouseStyle::VictorianFlat => EntryStyle::Standard,
         };
-        let portal = match ex.entry_style_kind() {
+        let raw_portal = ex.entry_style_kind();
+        let portal = match raw_portal {
             EntryStyle::Auto => default_portal,
             explicit => explicit,
         };
         let entry = EntrySlot {
             portal,
+            explicit_portal: raw_portal != EntryStyle::Auto,
             recessed_shop_entry: ex.has(ORN_RECESSED_ENTRY) || matches!(style, HouseStyle::BrickCommercial),
         };
 

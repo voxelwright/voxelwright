@@ -2,6 +2,7 @@
 //! Each stands in a frame whose `o = 0` is the wall's face and whose low `o` is the street.
 
 use super::build::Builder;
+use super::record::{BACK, FRONT, LEFT, RIGHT};
 use super::*;
 use crate::fittings::{Proxy, Sort};
 use crate::kinds::*;
@@ -1495,4 +1496,307 @@ pub fn peaked_gable_roof(b: &mut Builder, p: &Paint, w: i16, d: i16, roof_y: i16
         b.put(Solid::new(p.trim, [half - s, half + s], [mid_y - 1, mid_y + 1], [3, 6]).fine().seen(0b111));
         b.put(Solid::new(kind(PLASTER, WHITE), [half - s + 2, half + s - 2], [mid_y + 2, att_y + attic_h - 2], [7, 8]).fine().seen(NEAR));
     }
+}
+
+/// Shallow wrought-iron Juliet balcony with corbelled stone sill ledge in front of an upper flat window (`ORN2_BALCONY`).
+/// Stands at the window sill (`y = 0`); projects `12 q` (`30 cm`) cleanly within street clearance.
+pub fn juliet_balcony(b: &mut Builder, p: &Paint, w: i16) -> u16 {
+    let p = *p;
+    let bw = (w + 10).clamp(40, 120) & !1;
+    b.thing(format!("juliet balcony {bw} {} {}", p.trim, p.iron), |b| {
+        let s = bw / 2;
+        let out = 12i16;
+        // Corbelled stone/trim deck slab immediately under the window sill + twin support corbels.
+        b.put(Solid::new(p.trim, [-s - 2, s + 2], [-6, -2], [-out - 1, 2]).fine().seen(0b111));
+        b.put(Solid::new(p.shade, [-s, s], [-8, -6], [-out + 1, 1]).fine().seen(0b11));
+        for x in [-s + 4, s - 8] {
+            b.put(Solid::new(p.trim, [x, x + 4], [-14, -6], [-out + 3, 1]).fine().seen(0b11));
+        }
+        // Wrought-iron top handrail, bottom rail, corner stanchions, side returns, and slim vertical pickets.
+        let rail_h = 26i16;
+        b.put(Solid::new(p.iron, [-s, s], [rail_h - 2, rail_h], [-out, -out + 2]).fine().seen(0b111));
+        b.put(Solid::new(p.iron, [-s, s], [0, 2], [-out, -out + 2]).fine().seen(0b11));
+        for x in [-s, s - 2] {
+            b.put(Solid::new(p.iron, [x, x + 2], [-2, rail_h], [-out, -out + 2]).fine().seen(0b111));
+            b.put(Solid::new(p.iron, [x, x + 2], [rail_h - 2, rail_h], [-out, 1]).fine().seen(0b11));
+            b.put(Solid::new(p.iron, [x, x + 2], [0, 2], [-out, 1]).fine().seen(0b11));
+        }
+        let pickets = ((bw - 8) / 6).max(2);
+        b.put(Solid::new(p.iron, [-s + 4, -s + 5], [2, rail_h - 2], [-out, -out + 1]).fine().seen(NEAREST).row(pickets, 6, 0));
+    })
+}
+
+/// San Francisco tripartite upper window (`WindowExtra::Tripartite`): wide central sash flanked by two narrower side
+/// lights separated by pronounced masonry/wood casing mullions, with optional arched center head.
+pub fn tripartite_window(b: &mut Builder, p: &Paint, w: i16, h: i16, arched: bool, dress: u8) -> u16 {
+    let p = *p;
+    let w = w.clamp(60, 116) & !1;
+    b.thing(format!("tripartite win {w} {h} {arched} {dress} {} {}", p.trim, p.sash), |b| {
+        let s = w / 2;
+        let half = h / 2;
+        // Center light takes ~46% of opening width; flanking side panes take ~27% each, split by 4 q mullions.
+        let mid_half = ((w * 23) / 100).clamp(14, 28);
+        let mul = 4i16;
+        let rise = if arched { (mid_half / 2).clamp(8, 14) } else { 0 };
+        b.put(Solid::new(0, [-s, s], [0, h], [-4, WALL + 1]).fine());
+        if rise > 0 {
+            b.put(Solid::new(0, [-mid_half, mid_half], [h - 2, h + rise], [-4, 6]).form(ARCH, rise, 0).fine());
+            b.put(Solid::new(p.trim, [-mid_half - 5, mid_half + 5], [h - 2, h + rise + 6], [-4, 3]).form(ARCH, rise + 2, 0).fine());
+            b.put(Solid::new(0, [-mid_half, mid_half], [h - 2, h + rise], [-5, 4]).form(ARCH, rise, 0).fine());
+            b.put(Solid::new(p.trim, [-4, 4], [h + rise - 2, h + rise + 9], [-5, 3]).fine().seen(0b111));
+            b.put(Solid::new(PANE, [-mid_half + 2, mid_half - 2], [h - 2, h + rise - 1], [4, 6]).form(ARCH, (rise - 1).max(2), 0).fine().seen(NEAR));
+        }
+        // Outer casing, projecting cornice lintel, and continuous stone sill with brackets.
+        for x in [-s - 5, s] {
+            b.put(Solid::new(p.trim, [x, x + 5], [0, h + 4], [-3, 2]).fine().seen(ALL));
+            b.put(Solid::new(p.trim, [x + 1, x + 4], [-9, -4], [-4, 0]).fine().seen(0b11));
+        }
+        b.put(Solid::new(p.trim, [-s - 6, s + 6], [h, h + 6], [-4, 2]).fine());
+        b.put(Solid::new(p.trim, [-s - 8, s + 8], [h + 6, h + 9], [-6, 1]).fine());
+        b.put(Solid::new(p.trim, [-s - 6, s + 6], [-4, 0], [-6, INTO]).fine());
+        // Heavy structural mullions separating wide center sash from narrower side panes.
+        for mx in [-mid_half - mul, mid_half] {
+            b.put(Solid::new(p.trim, [mx, mx + mul], [0, h], [-2, WALL]).fine().seen(ALL));
+        }
+        // Outer frame & double-hung sash glazing across all 3 bays.
+        for [x0, x1] in [[-s + 2, -mid_half - mul], [-mid_half, mid_half], [mid_half + mul, s - 2]] {
+            if x1 - x0 < 8 {
+                continue;
+            }
+            for (from, to, o) in [(half, h - 2, 3), (2, half + 2, 4)] {
+                b.put(Solid::new(p.sash, [x0, x1], [from, to], [o, o + 2]).fine().seen(NEAREST));
+                if x1 - x0 > 6 && to - from > 6 {
+                    b.put(Solid::new(0, [x0 + 2, x1 - 2], [from + 2, to - 2], [o, o + 2]).fine().seen(NEAREST));
+                    b.put(Solid::new(PANE, [x0 + 2, x1 - 2], [from + 2, to - 2], [o, o + 2]).fine().seen(NEAREST));
+                }
+            }
+        }
+        b.put(Solid::new(p.sash, [-s, s], [0, h], [3, 6]).fine().seen(MID));
+        for [x0, x1] in [[-s + 3, -mid_half - mul - 1], [-mid_half + 1, mid_half - 1], [mid_half + mul + 1, s - 3]] {
+            if x1 - x0 >= 6 {
+                b.put(Solid::new(PANE, [x0, x1], [3, h - 3], [4, 6]).fine().seen(0b10));
+                b.put(Solid::new(DARK, [x0, x1], [3, h - 3], [3, 6]).fine().seen(0b100));
+            }
+        }
+        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [3, WALL + 24]).fine().seen(0b11000));
+        dressing(b, &p, s, h, dress);
+    })
+}
+
+/// Classical centered triangular pediment crest rising above a bracketed cornice (`RoofExtra::Pediment`).
+pub fn pediment_crown(b: &mut Builder, p: &Paint, mid: f32, w: i16, top: i16, peak: i16) {
+    let p = *p;
+    let half = (w / 2).clamp(48, 124);
+    let peak = peak.clamp(24, 48);
+    let part = b.part(format!("pediment {half} {peak} {} {} {}", p.body, p.trim, p.shade), |b| {
+        // Horizontal classical cornice base shelf + triangular pediment body.
+        b.put(Solid::new(p.trim, [-half - 8, half + 8], [-4, 2], [-22, WALL + 2]).fine().seen(ALL));
+        b.put(Solid::new(p.trim, [-half, 0], [0, 4], [-10, WALL]).form(SLOPE_A, peak, 0).fine().seen(ALL));
+        b.put(Solid::new(p.trim, [0, half], [0, 4 + peak], [-10, WALL]).form(SLOPE_A, -peak, 0).fine().seen(ALL));
+        // Recessed tympanum panel + central classical round medallion.
+        let inner = (half - 12).max(16);
+        let ip = (peak - 10).max(8);
+        b.put(Solid::new(p.body, [-inner, 0], [2, 4], [-11, -9]).form(SLOPE_A, ip, 0).fine().seen(0b111));
+        b.put(Solid::new(p.body, [0, inner], [2, 4 + ip], [-11, -9]).form(SLOPE_A, -ip, 0).fine().seen(0b111));
+        let med_r = (ip / 3).clamp(5, 10);
+        b.put(Solid::new(p.trim, [-med_r, med_r], [6, 6 + med_r * 2], [-14, -9]).form(ROUND, 0, 0).fine().seen(0b111));
+        // Deep classical raking cornice slopes framing the pediment triangle cleanly (no Victorian spike).
+        b.put(Solid::new(p.trim, [-half - 8, 0], [4, 10], [-22, WALL + 2]).form(SLOPE_A, peak + 2, 6).fine().seen(ALL));
+        b.put(Solid::new(p.trim, [0, half + 8], [4, 12 + peak], [-22, WALL + 2]).form(SLOPE_A, -(peak + 2), 6).fine().seen(ALL));
+        b.put(Solid::new(p.shade, [-half - 4, 0], [0, 4], [-18, -10]).form(SLOPE_A, peak + 1, 3).fine().seen(0b11));
+        b.put(Solid::new(p.shade, [0, half + 4], [0, 5 + peak], [-18, -10]).form(SLOPE_A, -(peak + 1), 3).fine().seen(0b11));
+    });
+    b.stand(part, mid, f32::from(top), 0.0, 0, false);
+}
+
+/// Steep dark-slate Second Empire / San Francisco mansard attic roof skirt (`RoofExtra::Mansard`) with
+/// bracketed eave moulding, projecting gabled dormer windows, and wrought-iron cresting rail.
+pub fn mansard_roof(b: &mut Builder, p: &Paint, w: i16, d: i16, roof_y: i16, corner: bool, right_street: bool, back_street: bool, seam_mask: u8) {
+    let slate = kind(ROOFING, colour(10, 9));
+    let mh = 64i16;
+    let in_d = 22i16;
+    let dormer = b.part(format!("mansard dormer {} {} {}", p.trim, p.sash, slate), |b| {
+        let s = 17i16;
+        let dh = 36i16;
+        // Projecting rectangular dormer box emerging cleanly from the sloped mansard face.
+        b.put(Solid::new(p.trim, [-s - 3, s + 3], [0, dh], [-4, in_d + 4]).fine().seen(ALL));
+        b.put(Solid::new(0, [-s + 2, s - 2], [4, dh - 4], [-5, 4]).fine().seen(NEAR));
+        b.put(Solid::new(p.sash, [-s + 2, s - 2], [4, dh - 4], [-1, 3]).fine().seen(0b111));
+        b.put(Solid::new(PANE, [-s + 4, s - 4], [6, dh - 6], [0, 3]).fine().seen(NEAR));
+        b.put(Solid::new(DARK, [-s + 4, s - 4], [6, dh - 6], [0, 5]).fine().seen(FAR));
+        // Triangular dormer pediment roof cap.
+        b.put(Solid::new(p.trim, [-s - 5, 0], [dh, dh + 3], [-8, in_d + 4]).form(SLOPE_A, 14, 0).fine().seen(ALL));
+        b.put(Solid::new(p.trim, [0, s + 5], [dh, dh + 17], [-8, in_d + 4]).form(SLOPE_A, -14, 0).fine().seen(ALL));
+        b.put(Solid::new(slate, [-s - 6, 0], [dh + 2, dh + 6], [-9, in_d + 4]).form(SLOPE_A, 14, 4).fine().seen(ALL));
+        b.put(Solid::new(slate, [0, s + 6], [dh + 2, dh + 20], [-9, in_d + 4]).form(SLOPE_A, -14, 4).fine().seen(ALL));
+    });
+    let emit_face = |b: &mut Builder, span: [i16; 2], with_dormers: bool| {
+        let long = span[1] - span[0];
+        if long < 40 {
+            return;
+        }
+        // Bracketed eave cornice shelf under the mansard skirt.
+        b.put(Solid::new(p.trim, span, [roof_y - 10, roof_y - 2], [-14, INTO]).fine().seen(ALL));
+        b.put(Solid::new(p.trim, span, [roof_y - 2, roof_y + 4], [-18, INTO]).fine().seen(ALL));
+        b.put(Solid::new(p.shade, span, [roof_y - 14, roof_y - 10], [-8, INTO]).fine().seen(0b11));
+        // Steep slate mansard wedge rising inward from `o = -6` (eave) to `o = in_d` (crest).
+        b.put(Solid::new(slate, span, [roof_y + 2, roof_y + 6], [-6, in_d]).form(SLOPE_O, mh - 4, 0).fine().seen(ALL));
+        // Upper crest collar & wrought-iron cresting rail along the mansard crown.
+        b.put(Solid::new(p.trim, span, [roof_y + mh - 2, roof_y + mh + 3], [in_d - 4, in_d + 4]).fine().seen(ALL));
+        b.put(Solid::new(p.iron, span, [roof_y + mh + 9, roof_y + mh + 11], [in_d - 1, in_d + 1]).fine().seen(0b111));
+        let posts = ((long - 12) / 14).max(2);
+        b.put(Solid::new(p.iron, [span[0] + 6, span[0] + 8], [roof_y + mh + 3, roof_y + mh + 12], [in_d - 1, in_d + 1]).fine().seen(0b11).row(posts, 14, 0));
+        if with_dormers && long >= 140 {
+            let n = ((long - 40) / 140).clamp(1, 4);
+            for i in 0..n {
+                let x = span[0] + (i32::from(long) * i32::from(2 * i + 1) / i32::from(2 * n)) as i16;
+                b.stand(dormer, f32::from(x), f32::from(roof_y + 8), 0.0, 0, false);
+            }
+        }
+    };
+    let seam = |side: usize| (seam_mask >> side) & 1 != 0;
+    if !seam(FRONT) {
+        emit_face(b, [0, w], true);
+    }
+    if corner && !seam(LEFT) {
+        b.at(0.0, 0.0, 0.0, 6, |b| emit_face(b, [-d, 0], true));
+    } else if !seam(LEFT) {
+        // Party-wall gable return closing the non-street side of the mansard collar cleanly.
+        b.put(Solid::new(p.body, [0, WALL], [roof_y, roof_y + mh], [0, in_d + 4]));
+    }
+    if right_street && !seam(RIGHT) {
+        b.at(f32::from(w), 0.0, 0.0, 2, |b| emit_face(b, [0, d], true));
+    } else if !seam(RIGHT) {
+        b.put(Solid::new(p.body, [w - WALL, w], [roof_y, roof_y + mh], [0, in_d + 4]));
+    }
+    if back_street && !seam(BACK) {
+        b.at(f32::from(w), 0.0, f32::from(d), 4, |b| emit_face(b, [0, w], false));
+    }
+}
+
+/// Spanish / Mediterranean overhanging terracotta barrel-tile eave skirt (`RoofExtra::TileEave`).
+pub fn tile_eave(b: &mut Builder, p: &Paint, a: [i16; 2], roof: i16, parapet: i16) {
+    let long = a[1] - a[0];
+    let top = roof + parapet;
+    let tile = kind(BRICK, colour(1, 5));
+    let tile_hi = kind(BRICK, colour(1, 3));
+    let coping = kind(BRICK, colour(1, 5));
+    // Parapet crest coping and warm stucco shadow band beneath the eave.
+    b.put(Solid::new(coping, a, [top - 3, top + 2], [-4, WALL + 2]).fine().seen(ALL));
+    b.put(Solid::new(p.trim, a, [top - 22, top - 18], [-4, INTO]).fine().seen(0b111));
+    // Sloping overhanging terracotta tile eave skirt (`o = -16..4`, sloping down `20 q` toward street).
+    b.put(Solid::new(tile, a, [top - 22, top - 14], [-16, 4]).form(SLOPE_O, 20, 8).fine().seen(ALL));
+    // Periodic raised terracotta barrel-tile ribs every `8 q` (`20 cm`) along the eave.
+    let n_ribs = (long / 8).max(1);
+    b.put(Solid::new(tile_hi, [a[0] + 1, a[0] + 5], [top - 20, top - 11], [-16, 4]).form(SLOPE_O, 20, 6).fine().seen(0b111).row(n_ribs, 8, 0));
+    // Exposed wooden rafter tail brackets tucked under the terracotta overhang.
+    if long >= 32 {
+        let rafter = kind(WOOD, colour(1, 9));
+        let n_raf = (long / 24).max(2);
+        b.put(Solid::new(rafter, [a[0] + 8, a[0] + 12], [top - 25, top - 20], [-14, 0]).fine().seen(0b11).row(n_raf, 24, 0));
+    }
+}
+
+/// Spanish / Mission Revival curved scalloped central parapet crest with terracotta coping (`RoofExtra::ShapedParapet`).
+pub fn shaped_parapet(b: &mut Builder, p: &Paint, a: [i16; 2], roof: i16, parapet: i16, front: bool) {
+    let long = a[1] - a[0];
+    let top = roof + parapet;
+    let coping = kind(BRICK, colour(1, 5));
+    b.put(Solid::new(p.trim, a, [top - 10, top - 7], [-3, INTO]).fine().seen(0b111));
+    if front && long >= 180 {
+        let mid = (a[0] + a[1]) / 2;
+        let arch_half = (long / 4).clamp(44, 96);
+        let sh_half = (arch_half + 28).min(long / 2 - 12);
+        let rise = 28i16;
+        // Side terracotta coping runs up to the stepped shoulders.
+        b.put(Solid::new(coping, [a[0], mid - sh_half], [top - 3, top + 1], [-4, WALL + 1]).fine().seen(ALL));
+        b.put(Solid::new(coping, [mid + sh_half, a[1]], [top - 3, top + 1], [-4, WALL + 1]).fine().seen(ALL));
+        // Stepped Mission shoulders flanking the central arch.
+        b.put(Solid::new(p.body, [mid - sh_half, mid + sh_half], [top - 2, top + 10], [0, WALL]));
+        b.put(Solid::new(coping, [mid - sh_half, mid - arch_half + 4], [top + 8, top + 12], [-4, WALL + 1]).fine().seen(ALL));
+        b.put(Solid::new(coping, [mid + arch_half - 4, mid + sh_half], [top + 8, top + 12], [-4, WALL + 1]).fine().seen(ALL));
+        // Curved semicircular Mission Revival crest + curved terracotta coping rim + stucco medallion.
+        b.put(Solid::new(p.body, [mid - arch_half, mid + arch_half], [top + 6, top + 10 + rise], [0, WALL]).form(ARCH, rise, 0).seen(ALL));
+        b.put(Solid::new(coping, [mid - arch_half - 3, mid + arch_half + 3], [top + 8, top + 14 + rise], [-4, WALL + 1]).form(ARCH, rise + 2, 0).fine().seen(ALL));
+        b.put(Solid::new(p.body, [mid - arch_half + 3, mid + arch_half - 3], [top + 6, top + 9 + rise], [-5, 1]).form(ARCH, rise, 0).fine().seen(ALL));
+        b.put(Solid::new(p.trim, [mid - 10, mid + 10], [top + 8, top + 24], [-3, 1]).form(ROUND, 0, 0).fine().seen(0b111));
+        b.put(Solid::new(p.shade, [mid - 6, mid + 6], [top + 11, top + 21], [-4, -1]).form(ROUND, 0, 0).fine().seen(0b11));
+    } else {
+        b.put(Solid::new(coping, a, [top - 3, top + 1], [-4, WALL + 1]).fine().seen(ALL));
+    }
+}
+
+/// Classical / Mediterranean arched entry portal (`EntryStyle::ArchedPortal`) with projecting stone arch surround,
+/// keystone, recessed tiled vestibule, arched fanlight, and open walkable glazed double doors.
+pub fn arched_portal(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h: i16) {
+    let p = *p;
+    let part = b.thing(format!("arched portal {w} {h} {} {}", p.base, p.trim), |b| {
+        let s = w / 2;
+        let recess = 18i16;
+        let rise = (w / 3).clamp(14, 22);
+        // Cut arched exterior opening and walkable interior doorway headroom cleanly through the wall.
+        b.put(Solid::new(0, [-s, s], [0, h], [-6, recess + 4]).fine());
+        b.put(Solid::new(0, [-s, s], [h - 2, h + rise], [-6, recess + 4]).form(ARCH, rise, 0).fine());
+        // Stone/terrazzo threshold slab.
+        b.put(Solid::new(kind(CONCRETE, colour(3, 0)), [-s - 8, s + 8], [-16, 0], [-8, recess + 4]).fine());
+        // Projecting classical jamb pilasters, impost caps, semicircular arch moulding, and keystone.
+        for x in [-s - 9, s] {
+            b.put(Solid::new(p.trim, [x, x + 9], [0, h + 2], [-5, WALL]).fine().seen(ALL));
+            b.put(Solid::new(p.trim, [x - 2, x + 11], [h - 3, h + 3], [-7, WALL]).fine().seen(0b111));
+        }
+        b.put(Solid::new(p.trim, [-s - 10, s + 10], [h - 2, h + rise + 9], [-5, WALL]).form(ARCH, rise + 4, 0).fine().seen(ALL));
+        b.put(Solid::new(0, [-s, s], [h - 2, h + rise], [-6, recess + 2]).form(ARCH, rise, 0).fine());
+        b.put(Solid::new(p.trim, [-6, 6], [h + rise - 4, h + rise + 12], [-8, 3]).fine().seen(0b111));
+        // Recessed vestibule cheeks & arched fanlight glazing above the open double doors.
+        for x in [-s - 3, s] {
+            b.put(Solid::new(p.base, [x, x + 3], [0, h], [0, recess]).fine().seen(NEAR));
+        }
+        b.put(Solid::new(p.sash, [-s, s], [h - 2, h + 1], [recess - 3, recess]).fine());
+        b.put(Solid::new(PANE, [-s + 2, s - 2], [h, h + rise - 1], [recess - 2, recess - 1]).form(ARCH, (rise - 1).max(4), 0).fine().seen(NEAR));
+        b.put(Solid::new(DARK, [-s + 2, s - 2], [0, h + rise - 1], [recess - 2, recess + 12]).form(ARCH, (rise - 1).max(4), 0).fine().seen(FAR));
+        // Walkable open glazed double doors folded back along vestibule cheeks.
+        let leaf = (w - 8) / 2;
+        for (x, inner) in [(-s, -s + 3), (s - 3, s)] {
+            b.put(Solid::new(p.door, [x, inner], [0, h], [recess, recess + leaf]).fine().seen(NEAR));
+            b.put(Solid::new(0, [x, inner], [24, h - 6], [recess + 4, recess + leaf - 4]).fine().seen(NEAR));
+            b.put(Solid::new(PANE, [x + 1, x + 2], [24, h - 6], [recess + 4, recess + leaf - 4]).fine().seen(NEAREST));
+            b.put(Solid::new(p.gold, [x, inner], [34, 48], [recess + leaf - 5, recess + leaf - 3]).fine().seen(NEAREST));
+        }
+        // Flanking wrought-iron entry lanterns.
+        let lamp_glass = kind(LAMP, colour(3, 1));
+        for side in [-1i16, 1] {
+            let x = side * (s + 13);
+            b.put(Solid::new(p.iron, [x - 3, x + 3], [60, 76], [-5, 0]).fine().seen(0b11));
+            b.put(Solid::new(lamp_glass, [x - 2, x + 2], [63, 73], [-6, -2]).fine().seen(0b11));
+        }
+    });
+    b.stand(part, at, y, 0.0, 0, false);
+    b.lamp(at - f32::from(w) * 0.5 - 13.0, y + 68.0, -8.0, 0.7);
+    b.lamp(at + f32::from(w) * 0.5 + 13.0, y + 68.0, -8.0, 0.7);
+}
+
+/// Deep shadow-framed recessed stucco/masonry vestibule entry (`EntryStyle::RecessedAlcove`) for SF garage-level
+/// flats and apartments, with chamfered outer frame, tiled vestibule floor, soffit lamp, and open walkable door.
+pub fn recessed_alcove_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h: i16) {
+    let p = *p;
+    let recess = 24i16;
+    let part = b.thing(format!("recessed alcove {w} {h} {} {}", p.base, p.trim), |b| {
+        let s = w / 2;
+        b.put(Solid::new(0, [-s, s], [0, h + 16], [-4, recess + WALL + 2]).fine());
+        // Flush tiled alcove floor extending slightly onto sidewalk threshold.
+        b.put(Solid::new(kind(CONCRETE, colour(3, 1)), [-s - 4, s + 4], [-16, 0], [-6, recess + WALL + 2]).fine());
+        // Crisp recessed outer surround & shadowed masonry alcove walls.
+        for x in [-s - 5, s] {
+            b.put(Solid::new(p.trim, [x, x + 5], [0, h + 18], [-2, 3]).fine().seen(ALL));
+            b.put(Solid::new(p.base, [x + 1, x + 4], [0, h + 16], [3, recess + 2]).fine().seen(NEAR));
+        }
+        b.put(Solid::new(p.trim, [-s - 5, s + 5], [h + 15, h + 20], [-3, recess + 2]).fine().seen(ALL));
+        b.put(Solid::new(p.shade, [-s, s], [h + 13, h + 15], [0, recess]).fine().seen(NEAR));
+        // Warm overhead vestibule downlight.
+        b.put(Solid::new(kind(LAMP, colour(3, 1)), [-4, 4], [h + 11, h + 13], [recess / 2 - 4, recess / 2 + 4]).fine().seen(0b11));
+    });
+    b.stand(part, at, y, 0.0, 0, false);
+    let door = street_door(b, &p, (w - 4).max(34), h, 1);
+    b.stand(door, at, y, f32::from(recess), 0, false);
+    b.lamp(at, y + f32::from(h + 6), f32::from(recess / 2), 0.75);
 }

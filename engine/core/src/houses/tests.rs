@@ -1877,3 +1877,82 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     let has_leaves = h_plant.solids.iter().any(|s| material(s.kind) == LEAVES);
     assert!(has_leaves, "ORN2_PLANT planter must include LEAVES greenery");
 }
+
+#[test]
+fn step3_side_ground_balconies_richer_roofs_entries_and_tripartite() {
+    use crate::kinds::{BRICK, ROOFING, STEEL, material};
+    use record::*;
+
+    // 1. Side-street ground treatments (`Plain | Windows | Garages | Shop`) each produce distinct side geometry.
+    let mut s_side = data_site(HouseStyle::BrickCommercial, [1100, 1400], 2, 0b0011, HouseTrade::Grocery, 0, 36, 56, 0, 81, level_ground(0));
+    let mut side_fps = Vec::new();
+    for sg in [SideGround::Auto, SideGround::Plain, SideGround::Windows, SideGround::Garages, SideGround::Shop] {
+        s_side.extras.side_ground = sg as u8;
+        let h = make(&s_side);
+        side_fps.push((sg, deep_house_fingerprint(&h)));
+    }
+    assert_ne!(side_fps[1].1, side_fps[2].1, "SideGround::Plain and Windows must differ");
+    assert_ne!(side_fps[2].1, side_fps[3].1, "SideGround::Windows and Garages must differ");
+    assert_ne!(side_fps[3].1, side_fps[4].1, "SideGround::Garages and Shop must differ");
+    assert_ne!(side_fps[1].1, side_fps[4].1, "SideGround::Plain and Shop must differ");
+
+    // 2. Balconies (`ORN2_BALCONY`) emit projecting wrought-iron steel in front of upper flat windows.
+    let mut s_balc = data_site(HouseStyle::StuccoApartment, [1000, 1100], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 82, level_ground(0));
+    let h_no_balc = make(&s_balc);
+    s_balc.extras.ornament2 = ORN2_BALCONY;
+    let h_balc = make(&s_balc);
+    assert_ne!(deep_house_fingerprint(&h_no_balc), deep_house_fingerprint(&h_balc), "ORN2_BALCONY must alter upper facade");
+    let balc_steel = (10..90)
+        .flat_map(|xi| (42..102).map(move |yi| (xi, yi)))
+        .filter(|&(xi, yi)| material(h_balc.kind_at((xi as f32 * 0.1, -0.275), yi as f32 * 0.1 + 0.05, 0.025)) == STEEL)
+        .count();
+    assert!(balc_steel > 20, "ORN2_BALCONY must emit wrought-iron steel railing at o ~ -0.28 m, got {balc_steel}");
+
+    // 3. Richer roof forms (`Pediment`, `Mansard`, `TileEave`, `ShapedParapet`) are marked drawn, distinct, and walkable.
+    for extra in [RoofExtra::Pediment, RoofExtra::Mansard, RoofExtra::TileEave, RoofExtra::ShapedParapet] {
+        assert!(extra.is_drawn(), "{extra:?} must report is_drawn() == true");
+    }
+    assert!(!RoofExtra::Hipped.is_drawn() && !RoofExtra::PagodaEave.is_drawn());
+
+    let mut s_roof = data_site(HouseStyle::StuccoApartment, [1200, 1800], 2, 0b0011, HouseTrade::Lobby, 0, 36, 0, 0, 83, level_ground(40));
+    let h_base_roof = make(&s_roof);
+    let mut roof_fps = vec![deep_house_fingerprint(&h_base_roof)];
+    for extra in [RoofExtra::Pediment, RoofExtra::Mansard, RoofExtra::TileEave, RoofExtra::ShapedParapet] {
+        s_roof.extras.roof_extra = extra as u8;
+        let h = make(&s_roof);
+        let fp = deep_house_fingerprint(&h);
+        assert!(!roof_fps.contains(&fp), "{extra:?} must produce unique roof geometry");
+        roof_fps.push(fp);
+        if extra == RoofExtra::Mansard {
+            assert!(h.solids.iter().any(|s| material(s.kind) == ROOFING && s.form == SLOPE_O), "Mansard must emit sloped ROOFING");
+        }
+        if matches!(extra, RoofExtra::TileEave | RoofExtra::ShapedParapet) {
+            assert!(h.solids.iter().any(|s| material(s.kind) == BRICK), "{extra:?} must emit terracotta clay coping/tiles");
+        }
+        // Verify full sidewalk -> rooms -> roof deck walkability on every roof form.
+        let cells = Cells::of(&h, &s_roof);
+        let walked = cells.walked(cell([6.0, 0.4, -1.2]));
+        let dark = dark_rooms(&h, &walked);
+        assert!(dark.is_empty(), "{extra:?}: unreachable lit rooms {dark:?}");
+    }
+
+    // 4. Richer entry portals (`ArchedPortal`, `RecessedAlcove`) are distinct and 100% walkable from street into all rooms.
+    let mut s_ent = data_site(HouseStyle::StuccoApartment, [1200, 1800], 2, 0b0001, HouseTrade::Lobby, 0, 36, 0, 0, 84, level_ground(40));
+    let h_deco = make(&s_ent);
+    for ent in [EntryStyle::ArchedPortal, EntryStyle::RecessedAlcove] {
+        s_ent.extras.entry_style = ent as u8;
+        let h = make(&s_ent);
+        assert_ne!(deep_house_fingerprint(&h_deco), deep_house_fingerprint(&h), "{ent:?} must differ from DecoPortal");
+        let cells = Cells::of(&h, &s_ent);
+        let walked = cells.walked(cell([6.0, 0.4, -1.2]));
+        let dark = dark_rooms(&h, &walked);
+        assert!(dark.is_empty(), "{ent:?}: unreachable lit rooms {dark:?}");
+    }
+
+    // 5. Tripartite windows (`WindowExtra::Tripartite`) produce distinct 3-part window geometry.
+    let mut s_tri = data_site(HouseStyle::StuccoApartment, [1000, 1100], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 85, level_ground(0));
+    let h_std_win = make(&s_tri);
+    s_tri.extras.win_extra = WindowExtra::Tripartite as u8;
+    let h_tri = make(&s_tri);
+    assert_ne!(deep_house_fingerprint(&h_std_win), deep_house_fingerprint(&h_tri), "WindowExtra::Tripartite must alter upper windows");
+}

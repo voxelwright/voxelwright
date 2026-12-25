@@ -62,15 +62,15 @@ pub enum RoofExtra {
     Auto = 0,
     /// Full-width triangular front gable wall, raking bracketed eaves, pitched roof planes, and attic window.
     GablePeak = 1,
-    /// Ornate classical central pediment crest (reserved; not yet drawn in Rust geometry).
+    /// Classical centered triangular pediment crest rising above a bracketed cornice.
     Pediment = 2,
-    /// Steep mansard upper attic storey (reserved; not yet drawn in Rust geometry).
+    /// Steep dark-slate mansard attic roof skirt with dormers and iron cresting.
     Mansard = 3,
     /// Four-sided hipped roof (reserved).
     Hipped = 4,
-    /// Spanish / Mission terracotta tile eave skirt (reserved).
+    /// Spanish / Mediterranean overhanging terracotta barrel-tile eave skirt.
     TileEave = 5,
-    /// Shaped Mission / Spanish revival curved parapet (reserved).
+    /// Spanish / Mission Revival curved scalloped central parapet with terracotta coping.
     ShapedParapet = 6,
     /// Upturned corner eave / pagoda trim (reserved).
     PagodaEave = 7,
@@ -94,7 +94,7 @@ impl RoofExtra {
     /// Whether this roofline extra currently has dedicated 3D voxel geometry implemented.
     #[inline]
     pub const fn is_drawn(self) -> bool {
-        matches!(self, Self::Auto | Self::GablePeak)
+        matches!(self, Self::Auto | Self::GablePeak | Self::Pediment | Self::Mansard | Self::TileEave | Self::ShapedParapet)
     }
 }
 
