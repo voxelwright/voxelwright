@@ -6,7 +6,6 @@
 //   - Living gathering crowds sitting on benches/patios, chatting in squares, and browsing shops (`folk.from`)
 import type { Target } from '../../../engine/probe/gpu.ts'
 import { DEVICE } from '../../../engine/page/bay.ts'
-import { STYLE_C } from '../../../engine/page/style.ts'
 import { roomOf, shopJoinerySteps } from '../../../engine/page/shop-joinery.ts'
 import { goOnFor } from '../../../engine/page/slices.ts'
 import { frameTurns } from '../../../engine/page/turns.ts'
@@ -589,7 +588,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     let signCenterY = Math.min(groundM + bldgH - signH * 0.65 - 0.3, groundM + (isAnchor ? 3.95 : 3.35))
     // Stand clear of the full stepped belt, including the diagonal return
     // between the three wall samples. Its 25 cm lip can cross a 24 cm sign.
-    let outOffsetM = STYLE_C ? 0.42 : 0.24
+    let outOffsetM = 0.42
     let clearedAwning = false
     if (awningTopM > 0) {
       clearedAwning = true
@@ -624,7 +623,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
     }
     const measure: WallMeasure = { groundM, centerY: signCenterY, outOffsetM, awningTopM, bldgH }
-    if (wallAnchors >= 2 && signW > 0) signs.push(fasciaSpec(s, STYLE_C ? { ...st, glow: true } : st, measure))
+    if (wallAnchors >= 2 && signW > 0) signs.push(fasciaSpec(s, { ...st, glow: true }, measure))
 
     // Projecting perpendicular double-sided blade sign (for eateries, cafés, bookshops, florists, bars, corner stores)
     const solid = (x: number, y: number, z: number) => {
@@ -651,7 +650,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           bracket.rot = yawQuat(Math.atan2(-s.nz, s.nx))
           pieces.push(bracket)
         }
-        signs.push(bladeSpec(s, STYLE_C ? { ...st, glow: true } : st, measure, blade))
+        signs.push(bladeSpec(s, { ...st, glow: true }, measure, blade))
       }
     }
 
@@ -1434,7 +1433,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     // exact same packs and edits. Memory identity survives memory.grow.
     // Sector workers can revert to their original build after repeated
     // failures. Drop fitted geometry until they share the page's build again.
-    const streetMemory = STYLE_C && !o.world?.coreReverted && !o.world?.corePending ? o.land.memory : undefined
+    const streetMemory = !o.world?.coreReverted && !o.world?.corePending ? o.land.memory : undefined
     const replaced = streetMemory !== lastStreetMemory
     if (!replaced && !shocked && moved < 8.0 && marketOpen === lastMarketOn && now - lastRefreshMs < 450) return null
     lastShockCount = o.shocks.length
@@ -1583,8 +1582,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const specs = signCandidatesScratch.slice(0, signsPass.capacity).map((c) => c.spec)
     yield
     // Retained signs still need the eye's local origin while the walls reload.
-    const panels = STYLE_C ? yield* shopJoinerySteps(streetMemory ? o.land : undefined, eyeXM * M, eyeZM * M, specs,
-      streetMemory ? fittedDoors(nearShopsScratch.map(({ s }) => s)) : [], o.keepClear) : undefined
+    const panels = yield* shopJoinerySteps(streetMemory ? o.land : undefined, eyeXM * M, eyeZM * M, specs,
+      streetMemory ? fittedDoors(nearShopsScratch.map(({ s }) => s)) : [], o.keepClear)
     yield
     activeSignSpecs = specs
     signsPass.sync(activeSignSpecs, panels)
@@ -1904,7 +1903,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     },
     entranceFitted(fit) {
       // Trigger before the shell is published, even when no sidewalk prop moved.
-      if (STYLE_C) lastSyncX = -1e9
+      lastSyncX = -1e9
       const way = fittedCorridor(fit, 3.3)
       waysTaken?.push(way)
       for (const [key, g] of goodsOut) if (g.areas.some(a => footprintsMeet(a, way))) takeIn(key)

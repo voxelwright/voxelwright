@@ -60,8 +60,8 @@ pub use query::{
 };
 pub(crate) use state::{bump_public_gen, pack_gen, take_staged_room};
 pub use state::{
-    begin, came, clear, extra_mem_bytes, is_fit_roofs, is_style_c, landmarks, load_rules,
-    load_tunnels, on, packs_mem, reset, reuse_packs, roofs, set_lean_recycle, style, trim_lean,
+    begin, came, clear, extra_mem_bytes, is_fit_roofs, landmarks, load_rules,
+    load_tunnels, on, packs_mem, reset, reuse_packs, roofs, set_lean_recycle, trim_lean,
     tunnels_count,
 };
 
@@ -81,14 +81,14 @@ pub(crate) mod tests;
 #[path = "tests/header_limits.rs"]
 mod header_limits;
 #[cfg(test)]
-#[path = "tests/style_c_walls.rs"]
-mod style_c_walls_tests;
+#[path = "tests/city_walls.rs"]
+mod city_walls;
 #[cfg(test)]
-#[path = "tests/style_c_roofs.rs"]
-mod style_c_roofs;
+#[path = "tests/city_roofs.rs"]
+mod city_roofs;
 #[cfg(test)]
-#[path = "tests/style_c_census.rs"]
-mod style_c_census;
+#[path = "tests/city_census.rs"]
+mod city_census;
 #[cfg(test)]
 #[path = "tests/arc1_traits.rs"]
 mod arc1_traits;

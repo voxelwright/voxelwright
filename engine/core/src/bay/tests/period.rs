@@ -50,7 +50,6 @@ fn block(home: bool, detail: u8) -> Vec<u8> {
 
 fn install(raw: Vec<u8>, cooked: bool) -> Vec<street_faces::StreetFace> {
     clear();
-    style(true);
     STATE.with(|s| state_with_mut(&s.room, |r| *r = raw));
     if cooked {
         assert!(cook(true) > 0);
@@ -733,7 +732,6 @@ fn clipped_display_and_belt_share_the_original_section_grade() {
 
 #[test]
 fn escape_stays_above_surviving_shops_beside_reservations() {
-    style(true);
     let mut reserve = GARAGE;
     reserve[2..5].copy_from_slice(&[0, 40, -1]);
     let pack = read(&sff1(retail(32, 200), &[reserve])).unwrap();
@@ -761,7 +759,6 @@ fn canopy_uses_the_repaired_sidewalk_in_both_readers() {
 
 #[test]
 fn masonry_keeps_piers_without_sills_on_a_blind_storey() {
-    style(true);
     let pack = read(&sff1(block(false, 3), &[row(1937, 4)])).unwrap();
     let (i, p) = pack.facade_idx(220, 199, 1).unwrap();
     let b = &pack.buildings[i];

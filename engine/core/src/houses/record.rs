@@ -4,14 +4,14 @@
 //! 'HSE1'  u32 houses
 //! house   u64 the survey's outline it stands in for (`key`)
 //!         i32 corner x, corner z (cm)   i32 turn (millionths of a radian)   i32 foot (cells)
-//!         u16 width, depth (cm)   u8 style   u8 floors over the street storey   u8 sides on a street   u8 trade
+//!         u16 width, depth (cm)   u8 style (0..=4)   u8 floors over the street storey   u8 sides on a street   u8 trade
 //!         u8 colours (255: by the seed)   u8 × 3 0   u32 seed   i16 × 4 × 9 the ground along each side, cm over the foot
 //! ```
 //! Sides are front, left, right, back; their heights run with `a` (front and back) or `o` (left and right).
 
 /// Heights told along each side.
 pub const KNOTS: usize = 9;
-/// What is at the pavement: a grocer, or no shop but the garages of the flats over them.
+/// What is at the pavement: a grocer/commercial shopfront, or garages under flats.
 pub const GROCERY: u8 = 0;
 pub const GARAGES: u8 = 1;
 pub const HOUSE_BYTES: usize = 40 + 2 * 4 * KNOTS;
@@ -20,6 +20,52 @@ pub const FRONT: usize = 0;
 pub const LEFT: usize = 1;
 pub const RIGHT: usize = 2;
 pub const BACK: usize = 3;
+
+/// San Francisco whole-building architectural style encoded in byte 28 (`style`) of `HSE1` (#2580).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HouseStyle {
+    /// Post-1906 Edwardian flats over shops or garages (existing default, bit-for-bit stable).
+    #[default]
+    Edwardian = 0,
+    /// 1907–1929 Chinatown / downtown brick commercial-over-shopfront with flat facade and deep recessed sash.
+    BrickCommercial = 1,
+    /// 1920s–1940s smooth cream/terracotta stucco apartment block with stepped parapet, tripartite windows, and formal portal.
+    StuccoApartment = 2,
+    /// Pre-1906 wood-frame horizontal clapboard flat with twin canted bays, tall narrow sash, raised stoop, and gabled crest.
+    VictorianFlat = 3,
+    /// Post-1945 midcentury/modern flat with flat concrete facade, low coping, wide ribbon windows, and ground garage + side entry.
+    ModernFlat = 4,
+}
+
+impl HouseStyle {
+    /// All supported architectural styles in wire-code order (`0..=4`).
+    pub const ALL: [Self; 5] = [
+        Self::Edwardian,
+        Self::BrickCommercial,
+        Self::StuccoApartment,
+        Self::VictorianFlat,
+        Self::ModernFlat,
+    ];
+
+    /// Converts a raw `HSE1` style byte into a typed [`HouseStyle`], rejecting unknown reserved codes (`> 4`).
+    #[inline]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Edwardian),
+            1 => Some(Self::BrickCommercial),
+            2 => Some(Self::StuccoApartment),
+            3 => Some(Self::VictorianFlat),
+            4 => Some(Self::ModernFlat),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+}
 
 /// An outline's bounds in one number: 21 bits for each corner's west and north, 11 for its width and depth, in cells.
 /// Two buildings share one only where they share all four, or where both are over 204 m long.
@@ -70,6 +116,15 @@ impl Site {
         Self { key: 1, corner, turn, foot, width: 720, depth: 840, style: 0, floors: 3, streets: 0b11, trade: 0, scheme: 255, seed: 1909, ground: [[0; KNOTS]; 4] }
     }
 
+    /// Typed architectural style for this site, gracefully defaulting unknown raw values to [`HouseStyle::Edwardian`].
+    #[inline]
+    pub const fn house_style(&self) -> HouseStyle {
+        match HouseStyle::from_u8(self.style) {
+            Some(s) => s,
+            None => HouseStyle::Edwardian,
+        }
+    }
+
     /// The same lot seen in a mirror, `a` from its other corner.
     pub fn mirrored(&self) -> Self {
         let mut ground = [self.ground[FRONT], self.ground[RIGHT], self.ground[LEFT], self.ground[BACK]];
@@ -117,6 +172,31 @@ impl Site {
         (crate::hash::hash(self.seed as i32, what as i32, 0x5EED) >> 8) as f32 / (1u32 << 24) as f32
     }
 
+    /// Encodes this site into its fixed 112-byte `HSE1` record representation.
+    pub fn encode_record(&self) -> [u8; HOUSE_BYTES] {
+        let mut b = [0u8; HOUSE_BYTES];
+        let cm = |q: i16| ((u32::from(q.max(0) as u16) * 5) / 2).min(u32::from(u16::MAX)) as u16;
+        b[0..8].copy_from_slice(&self.key.to_le_bytes());
+        b[8..12].copy_from_slice(&self.corner[0].to_le_bytes());
+        b[12..16].copy_from_slice(&self.corner[1].to_le_bytes());
+        b[16..20].copy_from_slice(&self.turn.to_le_bytes());
+        b[20..24].copy_from_slice(&self.foot.to_le_bytes());
+        b[24..26].copy_from_slice(&cm(self.width).to_le_bytes());
+        b[26..28].copy_from_slice(&cm(self.depth).to_le_bytes());
+        b[28] = self.style;
+        b[29] = self.floors;
+        b[30] = self.streets;
+        b[31] = self.trade;
+        b[32] = self.scheme;
+        // Bytes 33..36 remain 0 (reserved spare bytes).
+        b[36..40].copy_from_slice(&self.seed.to_le_bytes());
+        for (i, v) in self.ground.iter().flatten().enumerate() {
+            let at = 40 + i * 2;
+            b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        b
+    }
+
     fn read(b: &[u8; HOUSE_BYTES]) -> Option<Self> {
         let i32_at = |at: usize| Some(i32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
         let i16_at = |at: usize| Some(i16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?));
@@ -140,14 +220,29 @@ impl Site {
             seed: i32_at(36)? as u32,
             ground,
         };
-        let sound = (160..=2400).contains(&site.width) && (240..=3200).contains(&site.depth) && (1..=8).contains(&site.floors)
-            && site.streets & 1 != 0 && site.ground.iter().flatten().all(|v| (-1000..=3000).contains(v));
+        let sound = (160..=2400).contains(&site.width)
+            && (240..=3200).contains(&site.depth)
+            && HouseStyle::from_u8(site.style).is_some()
+            && (1..=8).contains(&site.floors)
+            && site.streets & 1 != 0
+            && site.ground.iter().flatten().all(|v| (-1000..=3000).contains(v));
         sound.then_some(site)
     }
 }
 
 pub fn starts(bytes: &[u8]) -> bool {
     bytes.starts_with(b"HSE1")
+}
+
+/// Encodes a slice of whole-building [`Site`] records into a binary `HSE1` section.
+pub fn encode(sites: &[Site]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + sites.len().saturating_mul(HOUSE_BYTES));
+    out.extend_from_slice(b"HSE1");
+    out.extend_from_slice(&(sites.len() as u32).to_le_bytes());
+    for site in sites {
+        out.extend_from_slice(&site.encode_record());
+    }
+    out
 }
 
 /// Every house of a section at the start of `bytes`, returning the remaining trailing slice.

@@ -4,7 +4,7 @@ import type { FroxelFogApplyParams, FroxelFogPass, FroxelFogUpdateParams, Froxel
 import { createHeldView, frameTurns } from '../../../../../engine/page/turns.ts'
 import { MOON_DIRECT_SHARE, type View } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
-import { FROXEL_NIGHT_GROUND, FROXEL_NIGHT_SKY, STYLE_C, fogBank, fogBankDayAmount, fogBankWarmAmount, getSkyControls, nightWeight } from '../../../../../engine/page/style.ts'
+import { FROXEL_NIGHT_GROUND, FROXEL_NIGHT_SKY, fogBank, fogBankDayAmount, fogBankWarmAmount, getSkyControls, nightWeight } from '../../../../../engine/page/style.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import { usesNativeDemod } from '../../../../../engine/page/taa-config.ts'
 import type { OverlayDrawResult, OverlayFrameInput, OverlayRendererDeps } from './frame-overlays-types.ts'
@@ -186,7 +186,7 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         const coolSkyB = (0.80 * (1.0 - fogLvl) + 0.95 * fogLvl) * dayLit * rainDim * FOUR_PI * (1 - 0.34 * clearGolden)
         // Style C (#1117 round 4): the night ends of these blends turn cobalt at full night (style.ts FROXEL_NIGHT_SKY / _GROUND),
         // by the night weight, so dusk and the switch off keep exactly today's.
-        const froxelNight = STYLE_C ? nightWeight(march.day) : 0
+        const froxelNight = nightWeight(march.day)
         fAmbSkyScratch[0] = froxelGeoLerp(0.09 + (FROXEL_NIGHT_SKY[0] - 0.09) * froxelNight, coolSkyR, fogDayT)
         fAmbSkyScratch[1] = froxelGeoLerp(0.12 + (FROXEL_NIGHT_SKY[1] - 0.12) * froxelNight, coolSkyG, fogDayT)
         fAmbSkyScratch[2] = froxelGeoLerp(0.21 + (FROXEL_NIGHT_SKY[2] - 0.21) * froxelNight, coolSkyB, fogDayT)

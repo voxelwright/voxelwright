@@ -33,7 +33,7 @@ try {
       { VIS_SURF_TAG_WGSL, VIS_PACK_WGSL },
       { ROAD_SURFACE, roadCutWgsl, ROAD_WORDS, ROAD_SIDE, ROAD_BUFFER_WORDS, FINISH_SIDE },
       { MARK_RAIN_WGSL, MARKS, grid, STYLES: S },
-      { ASPHALT_LOOK_WGSL, asphaltWetWgsl },
+      { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL },
       { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
       { LIT_WGSL, LIT_NO_WORLD_WGSL, LIT_INSTANCED_SHADER_WGSL },
       { HUSK_WORLD_WGSL, GLASS_WGSL, HUSK_SHADOW_WGSL },
@@ -188,7 +188,7 @@ try {
       TIME_BUBBLE_WGSL: TIME_BUBBLE_WGSL + '\n@group(0) @binding(0) var<uniform> timeBubbles: TimeBubbleUniforms;',
       HOVER_HIGHLIGHT_WGSL: VIS_SURF_TAG_WGSL + HOVER_HIGHLIGHT_WGSL,
       MARK_RAIN_WGSL,
-      ASPHALT_LOOK_WGSL: asphaltWetWgsl(true) + ASPHALT_LOOK_WGSL,
+      ASPHALT_LOOK_WGSL: ASPHALT_WET_WGSL + ASPHALT_LOOK_WGSL,
       CATENARY_WIRES_WGSL,
       CATENARY_WIRE_SHADOW_CASTER_WGSL,
       WIRE_SHADOW_WGSL: WIRE_SHADOW_WGSL + wireShadowBindings(0, 0),
@@ -209,7 +209,7 @@ try {
       CHAR_SHADOW: CHAR_SHADOW_WGSL,
       CHAR_GI_PROBE: CHAR_GI_PROBE_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
-      MARKS: asphaltWetWgsl(true) + ASPHALT_LOOK_WGSL + 'const FAST_SHADE = false;\nconst SHADE_CUT: u32 = 0u;\nconst ROAD_UNIT = 1.0;\nvar<private> tally: u32 = 0u;\n'
+      MARKS: ASPHALT_WET_WGSL + ASPHALT_LOOK_WGSL + 'const FAST_SHADE = false;\nconst SHADE_CUT: u32 = 0u;\nconst ROAD_UNIT = 1.0;\nvar<private> tally: u32 = 0u;\n'
         + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'
         + 'struct MarkLooks { palette: array<vec4f, 64> }\n@group(0) @binding(1) var<uniform> looks: MarkLooks;\n' + MARKS,
     }
@@ -337,7 +337,7 @@ try {
         var<private> g: Frame;
         @group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
         @group(0) @binding(1) var<storage, read> probes: array<vec4f>;
-      ` + asphaltWetWgsl(true) + ASPHALT_LOOK_WGSL + MARKS + `
+      ` + ASPHALT_WET_WGSL + ASPHALT_LOOK_WGSL + MARKS + `
         @compute @workgroup_size(64)
         fn main(@builtin(global_invocation_id) id: vec3u) {
           if (id.x * 2u < arrayLength(&probes)) {
@@ -499,7 +499,7 @@ try {
       // Real ray/depth path over a 10% grade. Use a remote and shifted
       // camera, then take away one cell at a rounding boundary where a
       // simple "near grade" test would incorrectly pave the cut.
-      const roadModule = device.createShaderModule({ code: VIS_PACK_WGSL + GTAO_WGSL + ASPHALT_LOOK_WGSL + asphaltWetWgsl(true) + `
+      const roadModule = device.createShaderModule({ code: VIS_PACK_WGSL + GTAO_WGSL + ASPHALT_LOOK_WGSL + ASPHALT_WET_WGSL + `
         const FAST_SHADE = false;
         const SHADE_CUT = 0u;
         var<private> tally: u32;
@@ -727,10 +727,9 @@ try {
     check(diagnostics.length === 0, `${label} — ${errors.length} compilation errors${diagnostics.length ? `\n    ${diagnostics.join('\n    ')}` : ''}`)
   }
 
-  // Load a fresh module graph with Style C selected before the style module runs.
+  // Load a fresh module graph for street & storefront shaders.
   await page.goto(harnessUrl)
   const street = await page.evaluate(async () => {
-    history.replaceState(null, '', '?style=c')
     const { openGpu } = await import('/probe/gpu.ts')
     const { createStorefrontSigns } = await import('/page/storefront-signs.ts')
     const { warmStreetTreePipelines } = await import('/page/street-tree-view.ts')

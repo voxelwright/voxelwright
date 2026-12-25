@@ -108,7 +108,7 @@ globalThis.fetch = async url => {
 const loaded = []
 const core = () => {
   const memory = new WebAssembly.Memory({ initial: 1 })
-  return { memory, bay_begin() {}, bay_style() {}, bay_room: () => 0,
+  return { memory, bay_begin() {}, bay_room: () => 0,
     world_rules_load() { loaded.push(new Uint8Array(memory.buffer)[0]); return 0 } }
 }
 if (loose) {

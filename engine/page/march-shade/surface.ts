@@ -1,5 +1,5 @@
 // Primary material and shading normal, starting from the geometry fitted by litPrimary (#2646).
-import { STYLE_C_HILL } from './common.ts'
+import { HILL_FOLDS } from './common.ts'
 import { wgslF32 } from '../march-shade-wgsl.ts'
 import { BRICK_SURF_TUNE } from '../brick-surface-wgsl.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
@@ -128,16 +128,16 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   }`}
   // Style C (#1159, #1288): distant hillside terrain is shaded by broad world-space macro folds instead of coarse voxel
   // faces, their 16.7 m albedo patches (warmA) and their sun-map self-shadow speckle (W-01, C-03). Two bands, combined
-  // by max: by day from 3.2 km (Angel Island at ~6 km, unchanged), and at every hour from ${STYLE_C_HILL.midFrom / 10} m to
-  // ${STYLE_C_HILL.midTo / 10} m (the Marin ridge behind the north approach in fog-dawn read as alternating dark-teal
-  // and olive rectangles). Nothing nearer than ${STYLE_C_HILL.midFrom / 10} m is touched: street and park trees keep their own shading.
+  // by max: by day from 3.2 km (Angel Island at ~6 km, unchanged), and at every hour from ${HILL_FOLDS.midFrom / 10} m to
+  // ${HILL_FOLDS.midTo / 10} m (the Marin ridge behind the north approach in fog-dawn read as alternating dark-teal
+  // and olive rectangles). Nothing nearer than ${HILL_FOLDS.midFrom / 10} m is touched: street and park trees keep their own shading.
   let hillDetail = HAS_SOFT && !FAST_SHADE && shadeExtra.skyReflect.z > 0.001;
   var farHillW = 0.0;
   var hillFold = 0.5;
   var hillFoldN = vec3f(0.0, 1.0, 0.0);
-  if (hillDetail && hit.t > ${wgslF32(STYLE_C_HILL.midFrom)} && (stuff == 1u || stuff == 2u || stuff == 3u || stuff == 4u || stuff == 13u)) {
+  if (hillDetail && hit.t > ${wgslF32(HILL_FOLDS.midFrom)} && (stuff == 1u || stuff == 2u || stuff == 3u || stuff == 4u || stuff == 13u)) {
     let dayHillW = smoothstep(32000.0, 48000.0, hit.t) * smoothstep(0.25, 0.65, g.day);
-    let midHillW = smoothstep(${wgslF32(STYLE_C_HILL.midFrom)}, ${wgslF32(STYLE_C_HILL.midTo)}, hit.t);
+    let midHillW = smoothstep(${wgslF32(HILL_FOLDS.midFrom)}, ${wgslF32(HILL_FOLDS.midTo)}, hit.t);
     farHillW = max(dayHillW, midHillW) * shadeExtra.skyReflect.z;
     let wq = (p.xz + shadeExtra.anchorInfo.xz) * 0.00042;
     let fold0 = noise2(wq) * 0.7 + noise2(wq * 2.3 + vec2f(5.1, 2.7)) * 0.3;

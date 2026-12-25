@@ -25,7 +25,7 @@ const spin = (yaw) => [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)]
 
 function city() {
   const lab = createLab(module, [[0, 1, -5, -4, 0, 1, 7]]), { core } = lab
-  core.world_forget(); core.bay_begin(); core.bay_style(1)
+  core.world_forget(); core.bay_begin()
   for (const tile of tiles) { const at = core.bay_room(tile.length); new Uint8Array(core.memory.buffer, at, tile.length).set(tile); if (!core.bay_load()) throw Error('a tile would not load') }
   return lab
 }

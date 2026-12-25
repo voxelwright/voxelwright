@@ -1,23 +1,10 @@
-// Visual style switch (`?style=c`) and decoupled sky/IBL/haze exposure controls (#1042, tracker #1039).
-// Single owner for `?style` query parsing and the decoupled sky/IBL/haze control defaults:
+// Decoupled sky/IBL/haze exposure controls and Plaster & Chrome launch look constants (#1042, #2648).
+// Single owner for the decoupled sky/IBL/haze control defaults:
 //   - visibleSkyGain:   gain on visible sky radiance (`skyBasePhys` + analytic `skyBase` -> water.ts, far.ts)
 //   - reflectedSkyGain: gain on reflected sky radiance (`reflSkyBasePhys` -> split reflections & hero env probe, plus PBR `envSky`)
 //   - skyShGain:        gain on diffuse sky SH irradiance exposure (`evalSkyIrradianceSH`, hero car IBL `skyExposure`)
 //   - aerialGain:       gain on aerial-perspective in-scatter exposure (`sampleAerialPerspective`) and analytic `hazeColour`
 //   - atmoHazeFloor:    lower bound on `atmoHaze` fed into Hillaire `skyLut.update` (day horizon haze floor)
-
-export type VisualStyle = 'default' | 'c'
-
-/** Style C is the launch look. Only `?style=default` selects the previous look (#1435). */
-export function readVisualStyle(search: string): VisualStyle {
-  return new URLSearchParams(search).get('style') === 'default' ? 'default' : 'c'
-}
-
-/** Active visual style for this page or worker, read once at load. */
-export const STYLE: VisualStyle = readVisualStyle(globalThis.location?.search ?? '')
-
-/** True for a normal launch and explicit `?style=c`. */
-export const STYLE_C: boolean = STYLE === 'c'
 
 /** Default linear exposure multiplier applied to Sky-View & Aerial Perspective LUT radiance (#407). */
 export const DEFAULT_SKY_EXPOSURE = 1.12
@@ -84,8 +71,8 @@ export interface SkyControls {
   readonly foliageClean: number
 }
 
-/** Baseline defaults matching pre-#1042 behaviour identically. */
-export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
+/** Physical low-sun / pre-night baseline used as `k=0` in `fadeSkyControls` and `nightW=0` in `march/globals.ts`. */
+export const BASE_SKY_CONTROLS: SkyControls = Object.freeze({
   visibleSkyGain: 1.0,
   reflectedSkyGain: 1.0,
   skyShGain: 1.0,
@@ -114,8 +101,8 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   foliageClean: 0,
 })
 
-/** Plaster & Chrome Style C sky (#1051, #2648): natural SF clear sky (hue ~240–248°), cool twilight fill, gentler haze. */
-export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
+/** Plaster & Chrome launch sky (#1051, #2648): natural SF clear sky (hue ~240–248°), cool twilight fill, gentler haze. */
+export const SKY_CONTROLS: SkyControls = Object.freeze({
   visibleSkyGain: 0.8,
   reflectedSkyGain: 0.8,
   skyShGain: 1.0,
@@ -159,7 +146,7 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
 // on the towers and pearlescent paint against a cool dawn-blue western sky with
 // a warm rose-amber horizon band (balanced Rayleigh R/G so the horizon never shifts green).
 export const BAY_DAWN_SKY: SkyControls = Object.freeze({
-  ...STYLE_C_SKY_CONTROLS,
+  ...SKY_CONTROLS,
   visibleSkyGain: 0.48,
   reflectedSkyGain: 0.62,
   skyShGain: 1.05,
@@ -170,9 +157,9 @@ export const BAY_DAWN_SKY: SkyControls = Object.freeze({
   rayleighScale: Object.freeze([0.75, 0.85, 1.15] as const),
 })
 
-/** Default sky controls for a visual style: `'c'` takes the Style C day sky, 'default' the previous sky. */
-export function defaultSkyControls(style: VisualStyle = STYLE): SkyControls {
-  return style === 'c' ? STYLE_C_SKY_CONTROLS : DEFAULT_SKY_CONTROLS
+/** Default sky controls for the launch look. */
+export function defaultSkyControls(): SkyControls {
+  return SKY_CONTROLS
 }
 
 /** The colour a city's lamps and windows give the sky over it at night (linear RGB, at `cityGlow` 1): rose where it meets the indigo. */
@@ -236,17 +223,17 @@ export type MutableSkyControls = { -readonly [K in keyof SkyControls]: SkyContro
 
 /** Scratch for `fadeSkyControls`. */
 export function makeSkyControlsScratch(): MutableSkyControls {
-  return { ...DEFAULT_SKY_CONTROLS, rayleighScale: [1, 1, 1], nightZenith: [...DEFAULT_SKY_CONTROLS.nightZenith], nightHorizon: [...DEFAULT_SKY_CONTROLS.nightHorizon], nightOvercast: [...DEFAULT_SKY_CONTROLS.nightOvercast], nightFillTint: [...DEFAULT_SKY_CONTROLS.nightFillTint], nightFogTint: [...DEFAULT_SKY_CONTROLS.nightFogTint] }
+  return { ...BASE_SKY_CONTROLS, rayleighScale: [1, 1, 1], nightZenith: [...BASE_SKY_CONTROLS.nightZenith], nightHorizon: [...BASE_SKY_CONTROLS.nightHorizon], nightOvercast: [...BASE_SKY_CONTROLS.nightOvercast], nightFillTint: [...BASE_SKY_CONTROLS.nightFillTint], nightFogTint: [...BASE_SKY_CONTROLS.nightFogTint] }
 }
 
 /**
- * Style C's sky is a clear-day sky. Fades the hue and haze controls from today's values (`k` = 0) to `controls` (`k` = 1),
+ * The launch day sky is a clear-day sky. Fades the hue and haze controls from `BASE_SKY_CONTROLS` (`k` = 0) to `controls` (`k` = 1),
  * so a low sun (golden hour, C-04) keeps its warm lavender sky instead of the cobalt one. `fogLowLying` and the gains the
- * style does not change stay as set: the low fog bank must hold at dawn. At `k` = 1, or with default controls, the result
+ * style does not change stay as set: the low fog bank must hold at dawn. At `k` = 1, or with baseline controls, the result
  * equals `controls` bit for bit.
  */
 export function fadeSkyControls(controls: SkyControls, k: number, out: MutableSkyControls): MutableSkyControls {
-  const d = DEFAULT_SKY_CONTROLS
+  const d = BASE_SKY_CONTROLS
   const f = k >= 1 ? 1 : k <= 0 ? 0 : k
   const mix = (a: number, b: number): number => (f === 1 ? b : a + (b - a) * f)
   out.visibleSkyGain = mix(d.visibleSkyGain, controls.visibleSkyGain)
@@ -309,7 +296,7 @@ export function resolveSkyExposures(
 const finiteNonNeg = (value: number | undefined, fallback: number): number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback
 
-let activeSkyControls: SkyControls = defaultSkyControls(STYLE)
+let activeSkyControls: SkyControls = defaultSkyControls()
 
 /** Current active sky/IBL/haze controls (style defaults plus any live debug overrides). */
 export function getSkyControls(): SkyControls {
@@ -349,9 +336,9 @@ export function setSkyControls(patch: Partial<SkyControls>): SkyControls {
   return activeSkyControls
 }
 
-/** Restore sky/IBL/haze controls to the active style's defaults. */
+/** Restore sky/IBL/haze controls to the launch defaults. */
 export function resetSkyControls(): SkyControls {
-  activeSkyControls = defaultSkyControls(STYLE)
+  activeSkyControls = defaultSkyControls()
   return activeSkyControls
 }
 
@@ -445,7 +432,6 @@ export const nightGlowAtWgsl = (p: string, cellsPerM: number, spill = '0.0'): st
  * lit rooms' spill (`nightGlowW.y`, style.ts NIGHT_RAIN_*), all by the rain amount, so the clear night keeps round 4's values,
  * and only on red-dominant paint (`nightRed`: brick, red paint; none on concrete, stone or steel), because the amber on a grey
  * wall under the cobalt lift sums to the near-white the rain night's neutral and lavender checks fail.
- * Without ?style=c the shader text is unchanged.
  * Round 6 (#2591): the lift is near neutral and half as strong on a wall. As cobalt it painted every white casing blue and
  * lit whole streets as evenly as day; the lamps are what draws a wall now.
  */

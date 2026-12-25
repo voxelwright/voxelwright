@@ -49,7 +49,6 @@ import { farFetcher } from './far-fetch.ts'
 import { ownFar, withoutOwn } from './far-own.ts'
 import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
-import { STYLE_C } from './style.ts'
 import { excludeFar, type FarEdit } from './edit-reactions.ts'
 import { palette } from './palette.ts'
 import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -175,10 +174,9 @@ export function samePath(said: string | null | undefined, here: string = globalT
 }
 
 /**
- * How a far face is coloured, and the one place `?style=c` changes it (#1101; the far walls of #1103 go here too).
+ * How a far face is coloured (#1101; the far walls of #1103 go here too).
  * `farPaint` is the colour before light: `wall` the baked face colour, `glass` its style's pane, `pane` the share of
  * glass at this pixel, `up` the normal's y. `farFill` adds to the lit colour, given the same face lit by the sky alone.
- * Style off, they are the plain mix of wall and glass and nothing added.
  *
  * The bake's glass is near-black (sRGB 36 to 58) and covers a third to three quarters of a tower, and the faces toward
  * a noon camera are mostly in shade: downtown drew as black slabs, where the plates keep distant buildings mid-value.
@@ -225,14 +223,14 @@ const FAR_WALL_WHITE = '0.40'
  */
 export const FAR_GUESS_LOW: readonly (readonly [number, number, number])[] = [[236, 232, 222], [236, 232, 222], [230, 224, 208], [226, 218, 198], [214, 208, 198], [198, 194, 188], [220, 204, 178], [206, 186, 168], [190, 200, 204], [214, 214, 196], [232, 226, 214], [176, 170, 164]]
 /** The colour byte (kinds.rs: 16 + hue * 10 + tone) core.wasm's `style_c_boost` gives a tone-0 guessed wall of each slot. */
-export const FAR_STYLE_C_WALL_BYTES: readonly number[] = [46, 46, 146, 36, 146, 46, 136, 156, 106, 246, 26, 246]
+export const FAR_WALL_BYTES: readonly number[] = [46, 46, 146, 36, 146, 46, 136, 156, 106, 246, 26, 246]
 /** The far's house window style (looks.py STYLES). */
 const FAR_HOUSE = 1
 /** The style of a landmark's lamp (sf/far/landmark-faces.mjs): its paint gives off its own light by night. */
 export const FAR_LAMP = 14
 const farGuessWgsl = (): string => {
   const lin = palette()
-  const chroma = FAR_STYLE_C_WALL_BYTES.map((c) => {
+  const chroma = FAR_WALL_BYTES.map((c) => {
     const rgb = [lin[c * 4], lin[c * 4 + 1], lin[c * 4 + 2]], top = Math.max(...rgb)
     return `vec3f(${rgb.map((v) => (v / top).toFixed(5)).join(', ')})`
   })
@@ -256,9 +254,7 @@ fn farStyleCWall(rgbStyle: u32, n: vec3f) -> vec3f {
   return wall[slot] * max(rgb.r, max(rgb.g, rgb.b));
 }`
 }
-/** The normal a far face is lit by: Style C's (a sliver's way, \`farWay\`), else the face's own. */
-const FAR_N = STYLE_C ? 'n' : 'in.n'
-const FAR_PAINT = STYLE_C ? /* wgsl */ `
+const FAR_PAINT = /* wgsl */ `
 fn farDay() -> f32 { return 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0); }
 ${farGuessWgsl()}
 // Trees keep their own colour: a crown's section, or a face with no windows (style 0) that is plainly greener than it
@@ -340,12 +336,6 @@ fn farRows(fy: f32, ay: f32, tall: f32) -> f32 {
 // its bays, #1101.)
 fn farPane(fx: f32, fy: f32, ax: f32, ay: f32, wide: f32, tall: f32) -> f32 {
   return mix(within(fract(fx), 0.5 - wide * 0.5, 0.5 + wide * 0.5, ax), wide, smoothstep(0.3, 0.8, ax)) * farRows(fy, ay, tall);
-}` : /* wgsl */ `
-fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f {
-  return mix(wall, glass, pane);
-}
-fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32) -> vec3f {
-  return vec3f(0.0);
 }`
 
 export const FAR_WGSL = /* wgsl */ `
@@ -408,9 +398,9 @@ struct Out {
   @location(6) along: f32,
   @location(7) @interpolate(flat) way: u32,
   @location(8) @interpolate(flat) surveySkin: u32,
-${STYLE_C ? `  // A wall face's breadth and height, in the world's units (a flat top's are not asked): for Style C's slivers (FAR_PAINT).
+  // A wall face's breadth and height, in the world's units (a flat top's are not asked): for slivers (FAR_PAINT).
   @location(9) @interpolate(flat) span: vec2f,
-` : ''}}
+}
 fn farRgb(rgbStyle: u32) -> vec3f {
   return pow(vec3f(f32((rgbStyle >> 16u) & 255u), f32((rgbStyle >> 8u) & 255u), f32(rgbStyle & 255u)) / 255.0, vec3f(2.2));
 }
@@ -461,7 +451,8 @@ fn farVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
   out.high = p.y;
   out.id = w4;
   out.surveySkin = (w2 >> 29u) & 1u;
-${STYLE_C ? '  out.span = vec2f(select(lu, lw, axis == 1u) * b.cell, y1 - y0);\n' : ''}  out.way = select(2u + (axis - 1u) * 2u + u32(side), 1u, axis == 0u);
+  out.span = vec2f(select(lu, lw, axis == 1u) * b.cell, y1 - y0);
+  out.way = select(2u + (axis - 1u) * 2u + u32(side), 1u, axis == 0u);
   out.along = select(select(b.u0 + p.x * b.cell * 0.1, b.w0 + p.z * b.cell * 0.1, axis == 1u), 0.0, axis == 0u);
   // Depth as one over the distance along the look: what is nearer wins (greater), and a tower 10 km off keeps as
   // much of it as a wall 500 m off.
@@ -564,7 +555,7 @@ fn motionAt(pixel: vec2f, seen: vec3f) -> vec2f {
 }
 fn shadeFar(in: Out) -> vec4f {
   let style = in.rgbStyle >> 24u;
-  let rgb = ${STYLE_C ? 'farStyleCWall(in.rgbStyle, in.n)' : 'farRgb(in.rgbStyle)'};
+  let rgb = farStyleCWall(in.rgbStyle, in.n);
   // Windows: a pane in each bay of each storey. Where a bay is less than two pixels wide the wall is the two mixed.
   let st = styles.s[min(style, 15u)];
   let fx = in.along / max(st.size.y, 0.01);
@@ -578,13 +569,13 @@ fn shadeFar(in: Out) -> vec4f {
   let blur = smoothstep(0.3, 0.8, max(ax, ay));
   // (Its glass as drawn sharp: a locker's light fills it, lockers.ts.)
   let sharp = pane;
-  pane = ${STYLE_C ? 'mix(mix(pane, st.size.z * st.size.w, blur), farPane(fx, fy, ax, ay, st.size.z, st.size.w), farDay())' : 'mix(pane, st.size.z * st.size.w, blur)'} * f32(style != 0u && style < 14u);
+  pane = mix(mix(pane, st.size.z * st.size.w, blur), farPane(fx, fy, ax, ay, st.size.z, st.size.w), farDay()) * f32(style != 0u && style < 14u);
   let dist = max(length(in.seen), 1.0);
   let rd = in.seen / dist;
   // The bake's shadows are for its own sun: used only while the sun stands there (v.shaded), else a face is lit by
   // which way it looks.
   let lit = select(1.0, step(in.shade, in.high + 0.5), v.shaded > 0.5);
-  ${STYLE_C ? `var n = in.n;
+  var n = in.n;
   // The Pyramid's surveyed skin is all steps, and is left white as it is.
   if (in.surveySkin == 0u) {
     // How many pixels across the face is on the screen: its breadth over the metres along it a pixel spans.
@@ -595,7 +586,7 @@ fn shadeFar(in: Out) -> vec4f {
     if (style != 0u && style < 14u) { pane = mix(pane, farRows(fy, ay, st.size.w) * st.size.z, k); }
     pane = max(pane, farBlankGlass(in.n, px, in.span.y, in.high * 0.1 / ${FAR_STOREY_M.toFixed(1)}, high1 / ${FAR_STOREY_M.toFixed(1)}, rgb, style));
   }
-  ` : ''}let direct = max(dot(${FAR_N}, v.sun), 0.0) * lit;
+  let direct = max(dot(n, v.sun), 0.0) * lit;
   // On the Pyramid the Ina fit includes the shade and exposure of one afternoon.
   // Elsewhere light the quartz and aluminium in the current sky. The beacon's
   // taper bounds the louvres, leaving the lift wings in quartz.
@@ -620,8 +611,8 @@ fn shadeFar(in: Out) -> vec4f {
   let photoFit = select(1.0, v.light.z, in.surveySkin != 0u);
   var paint = farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style);
   var rough = mix(surfaceRoughness, 0.35, pane);
-  var col = shade(paint, ${FAR_N}, rd, v.sun, direct, 1.0, rough, 0.0);
-  ${STYLE_C ? 'col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style);' : ''}
+  var col = shade(paint, n, rd, v.sun, direct, 1.0, rough, 0.0);
+  col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style);
   // The light the faces' colours were fitted under (#423's light.json): the sky's and the ground's light fill times the
   // engine's, the whole gain times brighter. Drawn in the engine's own, the wedge's walls were a third darker than
   // the photograph, and its foreground (100 m on, through the park's lens) darker still. Only in the wedge, where the
@@ -629,7 +620,7 @@ fn shadeFar(in: Out) -> vec4f {
   // downtown's faces lit so stood at 150 against the cells' 89 beside them.
   if (photoFit > 0.0 && (v.light.x != 1.0 || v.light.y != 1.0)) {
     if (inWedge(in.seen, v.wedge, v.bear)) {
-      let fitted = (col + (v.light.x - 1.0) * shade(paint, ${FAR_N}, rd, v.sun, 0.0, 1.0, rough, 0.0)) * v.light.y;
+      let fitted = (col + (v.light.x - 1.0) * shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0)) * v.light.y;
       col = mix(col, fitted, photoFit);
     }
   }
@@ -748,7 +739,7 @@ fn shadeFar(in: Out) -> vec4f {
         col += own * dark * (1.0 - shown.a) + shown.rgb * min(own.g, 1.0) * 0.5;
       }
     }
-    col += landmarkLamp(at) * dark + spanLight(at, ${FAR_N}, paint, 0.0) * clamp(g.weather.z * 1.25, 0.0, 1.0);
+    col += landmarkLamp(at) * dark + spanLight(at, n, paint, 0.0) * clamp(g.weather.z * 1.25, 0.0, 1.0);
     // A landmark's lamp, in its own colour as its cells are (lit-primary.ts, a sign's), and brighter where it is smaller than
     // the pixel it is given: from across the bay it is a point of light and not a dab of paint.
     if (style == ${FAR_LAMP}u) { col += max(rgb + (rgb - vec3f(dot(rgb, vec3f(0.333)))) * 5.0, vec3f(0.0)) * mix(3.2, 7.0, smoothstep(0.2, 0.8, wide)) * dark; }
@@ -855,7 +846,7 @@ fn neonFar(in: Out) -> vec4f {
   let dark = clamp(g.weather.z * 3.0, 0.0, 1.0);
   if (dark <= 0.0) { return vec4f(0.0); }
   let style = in.rgbStyle >> 24u;
-  let rgb = ${STYLE_C ? 'farStyleCWall(in.rgbStyle, in.n)' : 'farRgb(in.rgbStyle)'};
+  let rgb = farStyleCWall(in.rgbStyle, in.n);
   let st = styles.s[min(style, 15u)];
   let fx = in.along / max(st.size.y, 0.01);
   let fy = in.high * 0.1 / max(st.size.x, 0.01);

@@ -1308,7 +1308,7 @@ fn evalClusteredLightsGoboGGX(
  * to the eye, so it is the reflected ray's length (`hit*`, `farHit.t`) that must reach it, not only the water's
  * distance (`dist*`, `hit.t`). The default look keeps its own numbers (6000 / 1800..5600 / 2400..7200 / 64 steps).
  */
-export const STYLE_C_WATER_REFL = {
+export const BAY_WATER_REFL = {
   /** Water nearer than this asks for a traced reflection (default 6000; was 14500 under Style C before #1288). */
   askEnd: 26000,
   /** The traced reflection fades into the sky's over the water's distance from the eye (was 3500..13500). */
@@ -1347,7 +1347,7 @@ fn stillWater(kind: u32, n: vec3f) -> vec3f { return select(n, normalize(vec3f(n
 // Shared Style C Bay water normal, crest height, and footprint-filtered sparkle helper (#1159).
 // Interpolated into both march-shade.ts (shading + inline reflections) and march-trace.ts (split reflections)
 // so both paths trace the exact same perturbed water surface.
-export const STYLE_C_WATER_NORMAL_WGSL = /* wgsl */ `${WATER_FACE_WGSL}
+export const BAY_WATER_NORMAL_WGSL = /* wgsl */ `${WATER_FACE_WGSL}
 struct StyleCWaterSurface {
   normal: vec3f,
   crest: f32,

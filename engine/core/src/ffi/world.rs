@@ -511,13 +511,6 @@ pub extern "C" fn bay_landmarks(on: i32) {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
-/// Whether this core builds with Style C rules (bay.rs `style`, #1042): 0 = previous look, non-zero = Style C (default).
-#[unsafe(no_mangle)]
-pub extern "C" fn bay_style(on: i32) {
-    bay::style(on != 0);
-    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
-}
-
 /// Whether this core's sectors hold the cells of street lamps, stop signs and poles (bay/furniture.rs, #1450): 0 in a
 /// core that makes the drawn world, where the page draws their true shapes. What is solid always holds them.
 #[unsafe(no_mangle)]

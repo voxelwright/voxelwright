@@ -10,7 +10,7 @@ export interface Ground { core?: string; release: string | null; pointer: string
 
 export type Core = CoreSubset<
   | 'bay_room' | 'bay_load' | 'bay_load_staged' | 'bay_marks' | 'bay_begin'
-  | 'bay_drop' | 'bay_hero' | 'bay_landmarks' | 'bay_style',
+  | 'bay_drop' | 'bay_hero' | 'bay_landmarks',
   'bay_cook' | 'bay_cooked' | 'bay_kerbs' | 'bay_bridges' | 'bay_trim_lean'
   | 'world_landmark_load' | 'world_landmark_load_min_step' | 'world_landmark_min_step' | 'world_landmark_evict'
   | 'world_tunnel_load' | 'world_rules_load'

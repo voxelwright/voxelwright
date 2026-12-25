@@ -108,7 +108,7 @@ test('the maker answers on the port it was handed, copies both pools, and reads 
   const memory = new WebAssembly.Memory({ initial: 1 })
   let told = 0
   const core = {
-    memory, bay_style() {},
+    memory,
     fittings(x, z, size) { assert.deepEqual([x, z, size], [0, 0, FITTING_TILE]); return 2 },
     // The memory moves between the count and the read, as it does when a core grows.
     fittings_told() { told++; memory.grow(1); new Int32Array(memory.buffer, 65536, words.length).set(words); return 65536 },
@@ -151,7 +151,7 @@ test('the maker answers on the port it was handed, copies both pools, and reads 
 test('only a maker told that the page draws fittings leaves their cells out of its picture', async t => {
   const drawn = [], memory = new WebAssembly.Memory({ initial: 1 })
   t.mock.method(globalThis, 'fetch', async () => new Response(new Uint8Array()))
-  t.mock.method(WebAssembly, 'instantiateStreaming', async () => ({ instance: { exports: { memory, bay_style() {}, fittings_drawn: on => drawn.push(on) } } }))
+  t.mock.method(WebAssembly, 'instantiateStreaming', async () => ({ instance: { exports: { memory, fittings_drawn: on => drawn.push(on) } } }))
   const previous = [globalThis.self, globalThis.location]
   t.after(() => { [globalThis.self, globalThis.location] = previous })
   globalThis.self = { addEventListener() {}, postMessage() {} }

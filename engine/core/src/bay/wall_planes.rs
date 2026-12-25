@@ -2,7 +2,7 @@
 //! bearing but the grid's is a flight of 10 cm steps. The primary pass still
 //! finds the cell, so holes, openings and collision stay the tree's own, and
 //! then draws an intact outermost cell on the plane it was cut from.
-use super::{RoofEdge, STATE, is_style_c, landmark_near, landmark_on_wall, street_faces};
+use super::{RoofEdge, STATE, landmark_near, landmark_on_wall, street_faces};
 use std::cell::RefCell;
 
 /// Cells a bin, bins a side, and words a plane. The page's shader shares them
@@ -235,7 +235,7 @@ fn pack(x: i32, z: i32, planes: &[Plane], grids: &[[f32; GRID]], out: &mut Vec<f
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_wall_field(x: i32, z: i32) -> *const f32 {
     FIELD.with_borrow_mut(|out| {
-        let (planes, grids) = if is_style_c() { (gather(x, z), grids(x, z)) } else { (Vec::new(), Vec::new()) };
+        let (planes, grids) = (gather(x, z), grids(x, z));
         pack(x, z, &planes, &grids, out);
         out.as_ptr()
     })

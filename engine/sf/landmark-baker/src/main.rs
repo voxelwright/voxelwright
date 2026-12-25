@@ -10,7 +10,7 @@
 //!     --out engine/sf/landmarks/landmarks.bin \
 //!     --gg-table engine/sf/landmarks/golden-gate-table.json
 
-pub(crate) use village_core::{arch, bay, hash, kinds, tree};
+pub(crate) use village_core::{arch, hash, kinds, tree};
 
 mod astra;
 mod bridge;

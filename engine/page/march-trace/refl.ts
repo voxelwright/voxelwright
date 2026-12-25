@@ -4,10 +4,10 @@ import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from '
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from '../lights.ts'
 import { NEON_LIGHT } from '../march/materials.ts'
 import { WET_LAMP_WGSL } from '../lamp-reflections.ts'
-import { SKY_LUT_WGSL, skyLutBindings, STYLE_C_WATER_NORMAL_WGSL, wgslF32, STYLE_C_WATER_REFL } from '../march-shade-wgsl.ts'
+import { SKY_LUT_WGSL, skyLutBindings, BAY_WATER_NORMAL_WGSL, wgslF32, BAY_WATER_REFL } from '../march-shade-wgsl.ts'
 import { ASPHALT_WET_WGSL } from '../asphalt-look.ts'
 import { RAIN_PUDDLE_WGSL } from './sky.ts'
-import { STYLE_C, warmWindowWgsl, nightGlowAtWgsl } from '../style.ts'
+import { warmWindowWgsl, nightGlowAtWgsl } from '../style.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from '../env-probe.ts'
 import { SHADE_CLASS_WGSL } from '../march-shade/shade-class.ts'
@@ -139,7 +139,7 @@ ${localLightsEval({ withOcclusion: false, withWet: false })}
 
 ${SKY_LUT_WGSL}
 ${skyLutBindings(2, 0)}
-${STYLE_C_WATER_NORMAL_WGSL}
+${BAY_WATER_NORMAL_WGSL}
 ${ASPHALT_WET_WGSL}
 
 override NIGHT: bool = false;
@@ -289,7 +289,7 @@ fn reflLitWindow(fine: vec3i) -> f32 {
   let w = reflHash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
 }
-${STYLE_C ? warmWindowWgsl('reflWindowGlow', 'ReflWinGlow') : 'fn reflWindowGlow'}(ci: u32, fine: vec3i) -> ReflWinGlow {
+${warmWindowWgsl('reflWindowGlow', 'ReflWinGlow')}(ci: u32, fine: vec3i) -> ReflWinGlow {
   var res = ReflWinGlow(0.0, vec3f(0.0));
   let wci = select(ci, ci + 6u, ci >= ${UPPER_WINDOW_CI_MIN}u && ci < 248u);
   if (wci >= 248u) {
@@ -623,10 +623,10 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, given: f32) -> vec3f
   let isSign = stuff == 15u && ci != 46u;
   let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
-  ${STYLE_C ? `// Style C street glow (#1117 round 4), as the march's own cells take it, so a wall and its reflection agree; the rain
+  // Style C street glow (#1117 round 4), as the march's own cells take it, so a wall and its reflection agree; the rain
   // night's lit-room spill (round 5) at its mean over the rooms (about 0.29 of them lit, at 0.68 on average, over 0.7 of the storey).
   nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), '0.14')};
-  ` : ''}var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(m.glow, 0.0, isSign), surfMet);${STYLE_C ? ' nightGlowW = vec2f(0.0);' : ''}
+  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(m.glow, 0.0, isSign), surfMet); nightGlowW = vec2f(0.0);
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     // Distance-capped near-field proximity (0 beyond 320 cells = 32 m) for night HDR reflection headroom & local spill (#2095).
@@ -798,7 +798,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
         let isWater = stuff == 5u && faceIdx == 3u && waterFace(packed, p.y - g.sea);
         let isWetTop = shadeExtra.skyReflect.w >= 0.0 && !isWater && g.weather.y > 0.01 && canWet(stuff, faceIdx) && across >= 1.2 && v1.x < 3200.0;
         let isRoughSpec = !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
-        if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
+        if (isWater && v1.x < select(6000.0, ${wgslF32(BAY_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
           res = ReflClass(true, true, false, false, false, 0.06);
         } else if (isWetTop || isRoughSpec) {
           let m = looks.material[stuff];
@@ -1132,7 +1132,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let roughTrace = isWater || effRough >= 0.14;
   let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
   let styleWater = shadeExtra.skyReflect.y > 0.001;
-  let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && styleWater);
+  let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${BAY_WATER_REFL.stepCap}u, isWater && styleWater);
   let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (0.06 / scale);
   let hitR = reflTrace(startR, safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
   var seen = skySeen;
@@ -1154,9 +1154,9 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     }
     let reflCol = air(hitCol, safe, hitR.t);
     if (isWater) {
-      let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
-      let hitEnd = select(7200.0, ${wgslF32(STYLE_C_WATER_REFL.hitEnd)}, styleWater);
-      let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(STYLE_C_WATER_REFL.distFrom)}, styleWater), distEnd, v1.x)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(STYLE_C_WATER_REFL.hitFrom)}, styleWater), hitEnd, hitR.t));
+      let distEnd = select(5600.0, ${wgslF32(BAY_WATER_REFL.distEnd)}, styleWater);
+      let hitEnd = select(7200.0, ${wgslF32(BAY_WATER_REFL.hitEnd)}, styleWater);
+      let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(BAY_WATER_REFL.distFrom)}, styleWater), distEnd, v1.x)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(BAY_WATER_REFL.hitFrom)}, styleWater), hitEnd, hitR.t));
       seen = mix(skySeen, reflCol, waterFade);
     } else {
       seen = reflCol;

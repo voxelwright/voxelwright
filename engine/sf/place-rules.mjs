@@ -69,6 +69,19 @@ export const TRAIT_SOCKETS = Object.freeze({
   sockets_authoritative: 64,
 })
 
+/** Whole-building architectural styles stored in byte 28 (`style`) of `HSE1` records (#2580). */
+export const HOUSE_STYLES = Object.freeze({
+  edwardian: 0,
+  brickCommercial: 1,
+  brick_commercial: 1,
+  stuccoApartment: 2,
+  stucco_apartment: 2,
+  victorianFlat: 3,
+  victorian_flat: 3,
+  modernFlat: 4,
+  modern_flat: 4,
+})
+
 const grey = (step) => 1 + Math.min(step, 14)
 const colour = (hue, tone) => 16 + (hue % 24) * 10 + (tone % 10)
 const bitmask = (indices) => indices.reduce((m, i) => (m | (1 << i)) >>> 0, 0)

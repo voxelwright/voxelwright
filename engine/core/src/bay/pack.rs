@@ -1988,13 +1988,9 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
     };
     read_i16s(&mut pack.ground, take(n_ground.checked_mul(2)?)?);
     read_i16s(&mut pack.top, take(n_samples.checked_mul(2)?)?);
-    let style_c = is_style_c();
     refill(&mut pack.walls, take(n_walls.checked_mul(2)?)?
         .as_chunks::<2>().0.iter()
-        .map(|w| {
-            let kind = u16::from_le_bytes([w[0], w[1]]);
-            if style_c { style_c_boost(kind) } else { kind }
-        }));
+        .map(|w| style_c_boost(u16::from_le_bytes([w[0], w[1]]))));
     if n_lows > 0 {
         read_i16s(&mut pack.lows, take(n_lows.checked_mul(2)?)?);
         read_i16s(&mut pack.highs, take(n_lows.checked_mul(2)?)?);
@@ -2025,7 +2021,7 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
 // A projecting bay or canopy can cross a block boundary where the raster only
 // sees pavement. Keep the same bounds for freshly decoded and cached packs.
 pub(super) fn include_frontage_bounds(p: &mut Pack) {
-    if !is_style_c() || p.bw == 0 { return; }
+    if p.bw == 0 { return; }
     let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1);
     for (i, b) in p.buildings.iter().enumerate() {
         if !b.stands() { continue; }
@@ -2215,9 +2211,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     };
     let tint = take(samples)?.to_vec();
     let mut walls: Vec<u16> = if head[15] & 1 == 1 { take(top_bytes)?.as_chunks::<2>().0.iter().map(|w| u16::from_le_bytes([w[0], w[1]])).collect() } else { Vec::new() };
-    if is_style_c() {
-        walls.iter_mut().for_each(|w| *w = style_c_boost(*w));
-    }
+    walls.iter_mut().for_each(|w| *w = style_c_boost(*w));
     let rows_bytes = take(nb.checked_mul(24)?)?;
     let mut verts: Vec<[i32; 3]> = take(nv.checked_mul(12)?)?
         .as_chunks::<12>().0.iter()
@@ -2273,7 +2267,6 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         }
     }
     let mut buildings = Vec::with_capacity(nb);
-    let style_c = is_style_c();
     let mut guessed_walls: Vec<bool> = Vec::with_capacity(nb);
     for rb in rows_bytes.as_chunks::<24>().0 {
         let r = [
@@ -2299,16 +2292,11 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             Some(tint) => kind(material(r[2] as Kind), tint),
             None => r[2] as Kind,
         };
-        // Style C (#1057): whatever colour the wall has, from photographs or the bake's rule, is made more vivid; only
-        // the bake's guess (no photographs, no painted cells) moves out of an off-plate hue (#1103).
-        let guessed = style_c && !evidence.wall && painted.is_none() && style_c_guessed(wall);
+        // Only the bake's guess (no photographs, no painted cells) moves out of an off-plate hue (#1103).
+        let guessed = !evidence.wall && painted.is_none() && style_c_guessed(wall);
         guessed_walls.push(guessed);
-        let (wall, trim) = if style_c {
-            let boosted = style_c_wall(wall, guessed);
-            (boosted, if boosted == wall { r[3] as Kind } else { style_c_trim(r[3] as Kind, boosted) })
-        } else {
-            (wall, r[3] as Kind)
-        };
+        let boosted = style_c_wall(wall, guessed);
+        let (wall, trim) = (boosted, if boosted == wall { r[3] as Kind } else { style_c_trim(r[3] as Kind, boosted) });
         buildings.push(Building {
             first,
             count,
@@ -2332,9 +2320,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             traits: BuildingTraits::default(),
         });
     }
-    if style_c {
-        style_c_nudge(&mut buildings, &guessed_walls);
-    }
+    style_c_nudge(&mut buildings, &guessed_walls);
     let under_leaf_road = road_greys(&class, &tint, tw);
     let mut edge_len = vec![0.0f32; verts.len()];
     for b in &buildings {
