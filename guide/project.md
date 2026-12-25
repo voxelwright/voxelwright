@@ -3,7 +3,7 @@ title: Project map
 description: The parts of Voxelwright, how they build on each other, every guide page and what each name means.
 ---
 
-Voxelwright has five active parts: the engine, its UI kit, the master server, the site generator and the deploy. Beside them are the guide and Village, the first prototype, which is paused. Start in the part you want to change, and read its README for commands.
+Voxelwright has five active parts: the engine, its UI kit, the master server, the site generator and the deploy. Beside them is the guide; Village, the first prototype, has been removed from the repository. Start in the part you want to change, and read its README for commands.
 
 ```mermaid
 flowchart LR
@@ -12,10 +12,10 @@ flowchart LR
   Release -->|sf/build.mjs| Realm["engine/dist-sf<br/>static realm"]
   Page --> Realm
   Kit["engine/kit<br/>Voxelmorphism"] -->|realm controls| Realm
-  Kit -->|npm dependency| Site["site<br/>generator"]
-  Realm -->|assemble.mjs| Deploy["deploy<br/>Cloudflare Workers"]
-  Site -->|site/dist| Deploy
-  Page -->|lobbies| Master["master<br/>lobby list"]
+  Kit -->|npm dependency| Site["services/site<br/>generator"]
+  Realm -->|assemble.mjs| Deploy["services/deploy<br/>Cloudflare Workers"]
+  Site -->|services/site/dist| Deploy
+  Page -->|lobbies| Master["services/master<br/>lobby list"]
 ```
 
 | Part | Folder | What it is | Start with |
@@ -55,7 +55,7 @@ Play:
 World and engine:
 
 - [The engine](/engine): the parts and how a frame is made. Then [the core](/engine-core) and [the page](/engine-page).
-- [Target engine architecture](/engine-architecture): the 2026 WebGPU SOTA north star (unified `4³` Sparse Brick Volumes, 3-plane layout, GPU destruction & reconciliation, `min`–`ultra` tiers, research papers, and the out-of-scope native expansion path).
+- [Engine architecture](/engine-architecture): the live unified `4³` Sparse Brick Volume (SBV) WebGPU renderer, 3-plane layout, GPU destruction & reconciliation, `min`–`ultra` tiers, research papers, and the out-of-scope native expansion path.
 - [Worlds as cells](/cells): cells, sectors, edits, tiles and releases, with their formats.
 - [The city pipeline](/city-pipeline): from public data to the pinned release a realm loads.
 - [The San Francisco release](/sf-release): the contract a realm loads, a pointer, a manifest named by its own hash and the files it lists.
@@ -84,6 +84,6 @@ Contributing:
 
 History:
 
-- [Village](/village): the paused prototypes and the ideas worth keeping.
+- [Village](/village): historical notes on the first prototype (removed from the repository) and the ideas worth keeping.
 
 Project-specific instructions for agents live in [.agents/skills](https://github.com/voxelwright/voxelwright/tree/main/.agents/skills). Read the [working rules](https://github.com/voxelwright/voxelwright/blob/main/AGENTS.md) before changing code.

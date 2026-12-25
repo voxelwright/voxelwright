@@ -1,4 +1,6 @@
-# Street reconstruction
+# Street reconstruction (`#1867` single-block research)
+
+> **Scope note:** This folder holds the `#1867` single-block street reconstruction research (Valencia Street prototype) and does **not** feed city releases. For the active `#2580` **Option A truthful SF** building pipeline (`house_census.py`, `house_views.py`, `house_observe.py`, `house_priors.py`, `house_render_judge.mjs`), see [engine/bay/README.md](../README.md#option-a-truthful-sf-pipeline-2580).
 
 Rebuilds real buildings as 10 cm cells from open survey data and street photographs (#1867). It is being built on one Valencia Street block and nothing here feeds a city release yet.
 

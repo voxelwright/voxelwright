@@ -32,7 +32,7 @@ flowchart LR
 | [engine/ping.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/ping.mjs) | With `--ping-port`, answers STUN Binding requests on a UDP port of its own, so a page can time a round trip before it joins. |
 | [engine/serve.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/serve.mjs) with `--world` | Keeps the world in a file and streams what happens in it. It listens on `127.0.0.1` only. |
 | [engine/world.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/world.mjs) | The one copy of the core that decides what happens. Pages apply only what it says, in its order. |
-| [master/](https://github.com/voxelwright/voxelwright/tree/main/services/master) | Lists lobbies and passes one whole offer and one whole answer for each join. See [the master](/master). |
+| [services/master/](https://github.com/voxelwright/voxelwright/tree/main/services/master) | Lists lobbies and passes one whole offer and one whole answer for each join. See [the master](/master). |
 | [engine/page/door.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/door.ts) | The page's end: joins a lobby and gives the rest of the page a `fetch` that goes through the door. |
 | [engine/page/lobbies.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/lobbies.ts) | The **Servers** screens: the list, the card a friend's link opens, the invite, and coming back after a dropped line. An admin's controls are in `lobbies-admin.ts`. |
 | [engine/page/latency.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/latency.ts) | Times a server from the page, with no join. |
@@ -200,7 +200,7 @@ For anyone who is not an admin, the door puts `as` on each ask, and the world se
 | Cells standing, all told (`--cells`) | 4,000,000 |
 | How far from where the world has them (`--reach`) | 1,200 cells (120 m) |
 | One thing's side | 256 cells, 96 for a living thing |
-| One thing's record | 40,960 UTF-8 bytes of JSON (controls up to 32,768 UTF-8 bytes, including validated same-origin HMS1/HSK1 descriptors) |
+| One thing's record | 40,960 UTF-8 bytes of JSON (controls up to 32,768 UTF-8 bytes, including validated same-origin sculpted vehicle descriptors) |
 
 Before a page asks its model for anything, it asks the door whether it may make (`{n, may: 'make'}`). Strangers place cells as recorded things. Picking up, putting down and throwing a thing count as changes, because the world keeps each for good.
 
