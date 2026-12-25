@@ -526,6 +526,8 @@ export interface Car {
   stuck?: number
   holdStall?: number
   gridS?: number
+  /** Seconds a retiring car has had clear road ahead (to resume driving once a temporary blockage clears). */
+  retireClearS?: number
   overlapTime?: number
   /** The lane it came onto this road from: a narrower road renumbers it, and the bend is still drawn from the old one. */
   fromLane?: number

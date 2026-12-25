@@ -1123,40 +1123,47 @@ export function createTrafficSpawn(tc: TrafficShared) {
   /** A car that backs up to end a standoff, or stands aside after it: nobody gives way to it. */
   const standsAside = (c: Car) => (c.backing ?? 0) > 0 || (c.givesWay ?? 0) > tc.simTimeNow()
 
-  // ── Oncoming traffic check (drivingSide-aware & spatially indexed via trafficGrid) ──
-  const oncoming = (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => {
+  /** Whether a standing car stands there because of `c`, down the file of cars it waits for: `c` would wait for it for good. */
+  const standsFor = (o: Car, c: Car): boolean => {
+    if (o.v >= 2) return false
+    for (let w = o.waitsOn, n = 0; w && n < 64; w = w.waitsOn, n++) if (w === c) return true
+    return false
+  }
+
+  // ── Who comes against a car that turns across (drivingSide-aware & spatially indexed via trafficGrid) ──
+  const oncoming = (c: Car, r: Road, ax: number, az: number, jx: number, jz: number): Car | undefined => {
     const checkCandidate = (oCar: Car | null | undefined): boolean => {
       if (!oCar || oCar === c || isEvicted(oCar.lifecycle) || oCar.kind !== 'traffic' || !oCar.road) return false
-      // It stands there because of `c`: giving way to it would hold them both.
-      if ((oCar.v < 2 && oCar.waitsOn === c) || standsAside(oCar)) return false
+      if (standsAside(oCar)) return false
       const or = oCar.road
       if (or.b === r.b && or !== r) {
         along(or.p, or.cum, or.len, tc.Q)
         if (tc.Q.tx * ax + tc.Q.tz * az > -0.7) return false
         const left = or.len - oCar.s!
-        if (left > 60 + oCar.v * 4 || (oCar.v < 2 && left > 25)) return false
+        if (left > 60 + oCar.v * 4 || (oCar.v < 2 && (left > 25 || (oCar.stood ?? 0) > 8))) return false
         if (oCar.next && turning(or, oCar.next) === tc.sideSign) return false
-        return true
+        return !standsFor(oCar, c)
       }
-      if (oCar.prev && oCar.prev.b === r.b && oCar.s! < 70) {
+      if (oCar.prev && oCar.prev.b === r.b && oCar.s! < 70 && (oCar.v >= 2 || oCar.s! <= oCar.model.long / 2)) {
         along(oCar.prev.p, oCar.prev.cum, oCar.prev.len, tc.Q)
         if (tc.Q.tx * ax + tc.Q.tz * az > -0.7 || turning(oCar.prev, or) === tc.sideSign) return false
-        return true
+        return !standsFor(oCar, c)
       }
       return false
     }
     const oncomingRange = Math.max(450, 60 + tc.maxTrafficSpeed * 4 + 160)
     if (oncomingRange > 2400) {
       for (let i = 0; i < tc.traffic.length; i++) {
-        if (checkCandidate(tc.traffic[i])) return true
+        if (checkCandidate(tc.traffic[i])) return tc.traffic[i]
       }
-      return false
+      return undefined
     }
     const count = tc.trafficGrid.queryRadius(jx, jz, oncomingRange, tc.trIdxScratch)
     for (let k = 0; k < count; k++) {
-      if (checkCandidate(tc.vehicles.records[tc.trIdxScratch[k]])) return true
+      const oCar = tc.vehicles.records[tc.trIdxScratch[k]]
+      if (oCar && checkCandidate(oCar)) return oCar
     }
-    return false
+    return undefined
   }
 
   // ── Scheduled buses & trolleybuses ──
@@ -1184,7 +1191,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
         if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(tc.P.x, tc.P.z, view)))) continue
         if (!open(on.r)) continue
         if (tc.traffic.some((c) => c.route?.piece === p && Math.hypot(c.x - tc.P.x, c.z - tc.P.z) < p.apart / 2)) continue
-        if (tc.traffic.some((c) => c.road === on.r && Math.abs(c.s! - s) < 150)) continue
+        if (tc.traffic.some((c) => c.road === on.r && c.lane === lane && Math.abs(c.s! - s) < 150)) continue
         const bsg = tc.o.land.ground_at(Math.round(tc.P.x), Math.round(tc.P.z))
         const bby = bridgeSurfaceAt(on.r, tc.P.x, tc.P.z)
         if (bby <= -1_000_000 && bsg <= -25) continue
@@ -1214,6 +1221,6 @@ export function createTrafficSpawn(tc: TrafficShared) {
     loadJunctions, raceWay, raceNode, marshalled, turning, raceMarshal,
     roadHeld, civilHeld, asphaltAt, choose, alongLine, exitOf, nextOf, settleAhead, place, pose,
     limit, unseen, testAxis, obbOverlap, taken, parkedFill, park,
-    spawn, laneInto, standsAside, oncoming, busSpawn,
+    spawn, laneInto, standsAside, standsFor, oncoming, busSpawn,
   }
 }
