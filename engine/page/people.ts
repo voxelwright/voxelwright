@@ -305,6 +305,8 @@ export interface Person {
   own?: boolean
   /** Which way the head is turned from the body, radians to the right. */
   glance?: number
+  /** Vertical camera/look pitch in radians (+up, -down) for layered spine/neck/head tracking. */
+  lookPitch?: number
   /** 0 to 1: shrunk from something, arms over the head. */
   flinch?: number
   /** 0 standing to 1 lying on the ground. */
@@ -1132,16 +1134,16 @@ const smooth = (v: number) => { const c = Math.max(0, Math.min(1, v)); return c 
 const unsmooth = (v: number) => 0.5 - Math.sin(Math.asin(1 - 2 * Math.max(0, Math.min(1, v))) / 3)
 /** How fast legs bring a body behind the eye up to a run with `far` still to go to the speed asked for, and to a lesser one or a stand
  * with `far` over (cells a second, a second): the last of it slower than the first, as a runner's own feet do in the recordings, but
- * a third quicker than they do, for a body the keys move. A run is stopped in 0.3 s and a sprint in half a second.
+ * quicker for a body the keys move. A jog is stopped in about 0.33 s and a sprint in about 0.56 s.
  * Turned back on itself it plants a foot (`COMES_BACK`). The motion set's search foresees the body by the same. Aiming, or in the
  * head, it has all of its grip (`FOOTING`, person.ts). */
-export const setsOff = (far: number): number => Math.min(150, 50 + far * 5)
-export const pullsUp = (far: number): number => 100 + far
-export const COMES_BACK = 118
+export const setsOff = (far: number): number => Math.min(138, 65 + far * 3.8)
+export const pullsUp = (far: number): number => 102 + Math.min(far, 18) * 0.75 + Math.max(0, far - 18) * 0.62
+export const COMES_BACK = 124
 /** How hard it can turn as it runs (cells a second, a second): what makes a sprint swing wide where a jog turns on the spot. */
 export const CORNERS = 215
 /** Above what speed it swings round like that, and up to how much of a turn (radians): more than that it plants a foot and comes back. */
-export const BENDS = { from: 20, most: 1.9 } as const
+export const BENDS = { from: 18, most: 2.1 } as const
 /** How long a pair of steps is at a pace (cells a second): a walker's 14.4 cells, a runner's up to seven metres. Whoever moves a figure gives distance over this as `stride`. */
 export const strideAt = (pace: number) => STRIDE + Math.max(0, Math.min(56, (pace - 16) * 0.5))
 /** How much of a run a pace is, 0 a walk to 1 a run. */

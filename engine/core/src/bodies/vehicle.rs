@@ -131,7 +131,7 @@ fn is_staircase_face(ground: &mut Ground, at: [i32; 3], axis: V) -> bool {
 /// scrapes along it: the touch closes at only the part of its speed that goes into the wall.
 /// None where the grid's own way out will do (`RISER_COS`), or the cells round it make no one face (a slab's inside, a
 /// post, a ledge over air, a corner of three): the point is then `way_back`'s, as any other.
-pub(super) fn ride_wall_contact(p: V, cell: [i32; 3], r: V, origin: Origin, ground: &mut Ground) -> Option<(V, f32)> {
+pub(super) fn ride_wall_contact(p: V, cell: [i32; 3], r: V, flat_guard: bool, origin: Origin, ground: &mut Ground) -> Option<(V, f32)> {
     let at = origin.out(cell);
     // A wall stands on what is under it: the underside of a ledge is not a face to slide along.
     if !ground.stops(at[0], at[1] - 1, at[2]) {
@@ -149,7 +149,8 @@ pub(super) fn ride_wall_contact(p: V, cell: [i32; 3], r: V, origin: Origin, grou
         if let Some(n) = n_opt {
             // Never out through a face that looks the way the point itself sticks out (as `way_back`): a nose half
             // through a wall is held by its tail's side of it, not pushed on through.
-            let reach = dot(r, r).sqrt();
+            // Tall figures have mostly vertical contact offsets, so compare against horizontal `r` for them.
+            let reach = if flat_guard { (r[0] * r[0] + r[2] * r[2]).sqrt() } else { dot(r, r).sqrt() };
             if reach > 0.0 && dot(n, r) > reach * 0.35 {
                 return None;
             }

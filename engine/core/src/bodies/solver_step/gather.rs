@@ -358,7 +358,8 @@ impl Bodies {
                 // out of the riser's face, a car at 190 km/h that grazed one with a corner was stopped dead and broke.
                 // A boat's bow goes up a beach the same way (#2542).
                 let rides = self.list[i].live.as_ref().is_some_and(|live| live.climbs_steps());
-                if r[1] < 0.0 && rides && !self.ground.stops(at[0], at[1] + 1, at[2]) {
+                let figure_body = self.list[i].live.as_ref().is_some_and(|live| live.figure && !live.ghost);
+                if r[1] < 0.0 && (rides || figure_body) && !self.ground.stops(at[0], at[1] + 1, at[2]) {
                     // Only climb 1-2 cell steps/treads, not the top lip of a >= 3-cell sheer vertical barrier edge.
                     let sheer_edge = [(1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(dx, dz)| {
                         !self.ground.stops(at[0] + dx, at[1], at[2] + dz)
@@ -383,10 +384,10 @@ impl Bodies {
                     found.push((r, [0.0; 3], n, deep));
                     continue;
                 }
-                if rides {
+                if rides || figure_body {
                     // A wall beside it (a kerb's face, a walkway, a building) drawn off the grid: its own face, not
                     // a riser of its staircase, so a graze scrapes and is not a head-on stop (#704).
-                    if let Some((n, deep)) = ride_wall_contact(p, cell, r, origin, &mut self.ground) {
+                    if let Some((n, deep)) = ride_wall_contact(p, cell, r, figure_body && !rides, origin, &mut self.ground) {
                         found.push((r, [0.0; 3], n, deep));
                         continue;
                     }
@@ -394,7 +395,6 @@ impl Bodies {
                 // Shut in deep: search up to 3 cells, then 4..=8 for fast vehicles and living figures; if still buried, push coherent
                 // opposite velocity for moving vehicles so symmetric corners never pinch inward along Z (#364, #1705).
                 let vel = self.list[i].vel;
-                let figure_body = self.list[i].live.as_ref().is_some_and(|live| live.figure && !live.ghost);
                 let ground = &mut self.ground;
                 let out_of = if self.list[i].live.is_some() { r } else { [0.0; 3] };
                 let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.stops(c[0], c[1], c[2]) })

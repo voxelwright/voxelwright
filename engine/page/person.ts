@@ -160,7 +160,9 @@ export const paceOf = (by: number): number => by < 0.5 ? PACES.walk * by / 0.5 :
 /** The run every weapon's own speed was set against (combat-tools.ts `maxMoveSpeed`), cells a second: a weapon of this one costs nothing. */
 const UNARMED = 45
 /** How long it takes to wind up from a jog to a sprint, and to let it go again (seconds). */
-const WINDS_UP = 0.9, WINDS_DOWN = 0.35
+const WINDS_UP = 0.65, WINDS_DOWN = 0.35
+/** Peak turn rate while pivoting through a sharp reversal while jogging or sprinting (rad/s). */
+const PIVOT_TURN_RATE = 7.5
 /** With a gun in hand the eye on a desk stands further to the right, so that the gun is beside the body and not behind it;
  *  aiming, it comes in over that shoulder (cells, on top of `BEHIND.desk`, #2590). */
 const AIMS = { carries: 3, aside: 4.5, back: -20, over: -0.5 } as const
@@ -431,7 +433,12 @@ export function person(o: {
   let decksNear: Me['decks'] = null
   const columns = o.columns, climbs = columns ? createTraverse({ columns, takes: () => takes(), jump: () => jumpSpeedOf(can), pull: () => 98 * Math.max(can.fall, 0.05), decks, push: (at) => footPushOut?.(at[0], at[1], at[2], 3.5, footPushScratch) }) : null
   // Space as it was pressed, kept until it is known what it is for; how wound up to a sprint the legs are; which way they go.
-  let pressed = -Infinity, wind = 0, course = NaN, latched = false, lean = 0
+  let pressed = -Infinity, wind = 0, course = NaN, latched = false, lean = 0, pivotSign = 0, pivotTarget = NaN, spotCooldown = 0, camOrbitAge = Infinity, lastPoseYaw = NaN
+  const endPivot = (settle = false) => {
+    if (settle && !Number.isNaN(pivotTarget)) { heading = course = pivotTarget }
+    pivotSign = 0
+    pivotTarget = NaN
+  }
   /** What the legs are told to go at, along the world's x and z: it comes to what is asked for as legs do (`setsOff`). */
   const legs: [number, number] = [0, 0]
   // The eye while a move has the body, and till it has caught up with it again: where it is and how fast it goes, for the body
@@ -536,7 +543,7 @@ export function person(o: {
       const lies = 'limbs' in tumble ? tumble : undefined, gets = 'on' in tumble ? tumble : undefined
       Object.assign(shown, {
         at: lies?.feetPos ?? gets!.at, yaw: tumble.yaw, ragdollPose: lies, frame: tumble.frame, canopy: 0, jet: undefined, stride, walking: 0, running: 0, pace: 0,
-        footMotion: undefined, down: 0, struck: undefined, reading: 0, time: seconds, look: dressed(), move: undefined, was: undefined,
+        footMotion: undefined, down: 0, struck: undefined, reading: 0, glance: 0, lookPitch: 0, time: seconds, look: dressed(), move: undefined, was: undefined,
         aloft: false, crouching: false, moveName: undefined, weaponAnim: undefined, weaponMesh: undefined, climbing: undefined,
         gettingUp: gets, carEntry: undefined, inCar: false, sheltered: shelteredAt(lies?.pelvisPos ?? gets!.at),
       })
@@ -557,6 +564,8 @@ export function person(o: {
         down: 0,
         struck: undefined,
         reading: 0,
+        glance: 0,
+        lookPitch: 0,
         time: seconds,
         look: dressed(),
         move: carEntryPose.move,
@@ -612,9 +621,20 @@ export function person(o: {
     const gettingUpOut = getUpAge >= 0 && getUpAge < GETUP_DURATION && lying < 0.85 ? { t: getUpAge, duration: GETUP_DURATION } : undefined
     // (Hands on a wall hold nothing else.)
     const weaponAnimOut = !air && !ruleActive && !phoneReading && !posed && lying < 0.2 ? armed()?.anim : undefined
+    const looksNow = o.pose.yaw - Math.PI / 2
+    const drawnHeading = Number.isNaN(pivotTarget) ? heading : pivotTarget
+    let glanceOut = 0, lookPitchOut = 0
+    if (!air && !ruleActive && !phoneReading && !posed && lying < 0.2 && !armed()?.ads && !canopy && !jet.on && !tumble && !carEntryPose && !emoting && view !== 'head' && !scoped && !tilted() && Number.isNaN(pivotTarget)) {
+      let relYaw = looksNow - drawnHeading
+      relYaw -= Math.round(relYaw / (Math.PI * 2)) * Math.PI * 2
+      const u = Math.max(0, Math.min(1, (Math.abs(relYaw) - 1.25) / 1.1))
+      const fade = 1 - u * u * (3 - 2 * u)
+      glanceOut = Math.max(-0.85, Math.min(0.85, relYaw)) * fade
+      lookPitchOut = Math.max(-0.45, Math.min(0.45, o.pose.pitch)) * fade
+    }
     // The canopy is drawn by people.ts (`drawCanopy`): it fills from folded to whole over its first half second.
     // (Where the last frame put it, with the eye: an answer that came since is the next frame's.)
-    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off && !posed, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting || posed ? undefined : armed()?.model, climbing: posed ? { take: posed.take, t: posed.t, left: posed.left, right: posed.right } : undefined, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined, cabinFloorOffset: undefined })
+    Object.assign(shown, { at: shownFeet ?? [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: drawnHeading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, jet: jet.on ? jet.cruising : undefined, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, glance: glanceOut, lookPitch: lookPitchOut, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off && !posed, crouching, moveName: (ruleMove() ?? emoting)?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading || emoting || posed ? undefined : armed()?.model, climbing: posed ? { take: posed.take, t: posed.t, left: posed.left, right: posed.right } : undefined, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined, cabinFloorOffset: undefined })
     shown.footMotion = off || posed || air || crouching || ruleActive || phoneReading || armed()?.strafe ? undefined : footMotion
     shown.moveInput = hasMoveInput
     // By jetpack it lies along its way, turned about its middle and not its feet. (A moment after it is put out too: it comes upright.)
@@ -641,7 +661,8 @@ export function person(o: {
     // (One that comes after the body was put back is both's: the core has it after `place`, and it is put no second time for it.)
     for (const to of carried ? put ? [carried, sent] : [carried] : [sent]) {
       for (let a = 0; a < 3; a++) to.vel[a] += speed[a]
-      if (Math.hypot(...speed) >= REELS) to.reel = REELING
+      const horiz = Math.hypot(speed[0], speed[2])
+      if (horiz >= REELS || (speed[1] < 0 && Math.hypot(...speed) >= REELS)) to.reel = REELING
     }
     if (carried && speed[1] > 0) carried.grounded = false
     if (!carried || put) o.send({ kick: { id, speed: [speed[0], speed[1], speed[2]] } })
@@ -864,7 +885,7 @@ export function person(o: {
     for (let a = 0; a < 3; a++) onBy[a] += drew[a] - at[a]
     return onBy
   }
-  const feet = () => { if (!at) return null; const d = turned(frame, [0, -(com[1] + LEG), 0]); return { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]] as [number, number, number], yaw: heading + Math.PI / 2, speed, frame: tilted() ? frame : undefined } }
+  const feet = () => { if (!at) return null; const d = turned(frame, [0, -(com[1] + LEG), 0]); return { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]] as [number, number, number], yaw: (Number.isNaN(pivotTarget) ? heading : pivotTarget) + Math.PI / 2, speed, frame: tilted() ? frame : undefined } }
   /** Looks for the cars round it, where they will be in this frame, and says which of them it stands on. */
   const standsOn = (dt: number): Deck | null => {
     const f = shownFeet ?? feet()?.at
@@ -885,18 +906,19 @@ export function person(o: {
   /** A move has the body: it is where that says. */
   const taken = (by: Posed) => {
     if (!posed) sayNothing()
+    endPivot()
     for (let a = 0; a < 3; a++) at![a] = by.feet[a] + (a === 1 ? com[1] + LEG : 0)
     carried = { vel: [...by.speed], grounded: false, reel: 0 }
     put = null; posed = by; off = false; fallSpeed = 0; airSeconds = 0; sinking = 0; heading = by.yaw - Math.PI / 2
   }
-  const letGo = () => { if (posed) { climbs?.drop(); carried = { vel: [posed.speed[0], Math.min(0, posed.speed[1]), posed.speed[2]], grounded: false, reel: 0 }; put = null; posed = null; off = true } }
+  const letGo = () => { if (posed) { endPivot(); climbs?.drop(); carried = { vel: [posed.speed[0], Math.min(0, posed.speed[1]), posed.speed[2]], grounded: false, reel: 0 }; put = null; posed = null; off = true } }
   /** How fast it can go with what it carries (cells a second): raised, no faster than that lets it; carried low, that much of a full run less. */
   /** Whether its speed comes and goes as legs bring it: behind the eye. In the head, or aiming, it goes at once as it is told. */
   const legged = () => !(view === 'head' || scoped || tilted() || (armed()?.strafe && !phoneReading))
   const paceArmed = (): number => (weaponSpeed === null || swim.wet ? can.pace : Math.min(can.pace, weapon?.strafe || scoped ? weaponSpeed : can.pace * weaponSpeed / UNARMED))
   /** What the player asks of the hands and feet, for traverse.ts. */
   const asksOf = (wish: Asks['wish'], jumps: boolean, isPressed: boolean): Asks => ({
-    feet: posed ? posed.feet : shownFeet ?? feet()!.at, speed: posed ? posed.speed : carried ? carried.vel : feltAt, yaw: heading + Math.PI / 2, wish,
+    feet: posed ? posed.feet : shownFeet ?? feet()!.at, speed: posed ? posed.speed : carried ? carried.vel : feltAt, yaw: (Number.isNaN(pivotTarget) ? heading : pivotTarget) + Math.PI / 2, wish,
     jump: jumps, pressed: isPressed, crouch: crouching || actions.held(o.input, 'crouch') || o.input.held('ControlLeft'), off, top: paceArmed(), ...(swim.wet ? { water: SEA } : {}),
   })
   /** Where a body asked for, and not heard of yet, will have its head (cells). */
@@ -940,7 +962,7 @@ export function person(o: {
     if (!on || !id || !at || tumble || carEntryPose || tilted() || playClock.now() < downUntil || lying > 0.35) return false
     // (From the ground it lifts from the walk it was in; its fall is what it was falling at.)
     if (!jet.ignite([feltAt[0], off ? feltAt[1] : 0, feltAt[2]])) return false
-    canopy = false; crouching = false; jump = false
+    canopy = false; crouching = false; jump = false; endPivot(true)
     emote(null)
     tellCan()
     o.wake()
@@ -978,7 +1000,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; tumble = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; climbs?.drop(); posed = null; pressed = -Infinity; wind = 0; course = NaN; lean = 0; eyeAt[0] = NaN; overCars = climbOut = 0; rushes = 0; rushGoes = 0; dip = 0; dips = 0; o.pose.lens = undefined; struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; tumble = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; climbs?.drop(); posed = null; pressed = -Infinity; wind = 0; course = NaN; lean = 0; endPivot(); spotCooldown = 0; camOrbitAge = Infinity; lastPoseYaw = NaN; eyeAt[0] = NaN; overCars = climbOut = 0; rushes = 0; rushGoes = 0; dip = 0; dips = 0; o.pose.lens = undefined; struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -1124,6 +1146,7 @@ export function person(o: {
     get isDown() { return on && (tumble !== null || playClock.now() < downUntil || lying > 0.35) },
     get tumble() { return tumble },
     set tumble(p) {
+      endPivot(true)
       if (p) { putOut(); letGo(); swim.leave('carried'); if (!tumble) emote(null); comingFrom = null; cameBy.fill(0); intoHead = false }
       else if (on && tumble) { comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]; intoHead = view === 'head'; heading = tumble.yaw - Math.PI / 2; eyeY = NaN }
       tumble = p
@@ -1132,6 +1155,7 @@ export function person(o: {
     set carEntryPose(p) {
       // The eye was the sequence's while it ran: the glide from the car's own view is long over, and this one starts where
       // the sequence leaves it. (Kept for after, the old one threw the eye 4 m back to the driving view in one frame.)
+      endPivot(true)
       if (p) { comingFrom = null; cameBy.fill(0); intoHead = false }
       else if (on && carEntryPose) { comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]; intoHead = view === 'head'; eyeY = NaN }
       carEntryPose = p
@@ -1142,6 +1166,7 @@ export function person(o: {
     },
     standAt(feet) {
       if (!id || !at) return
+      endPivot(true)
       const to: [number, number, number] = [feet[0], feet[1] + com[1] + LEG, feet[2]]
       // (Its own legs hold it a little off the road: only a step away is worth putting it right.)
       if (Math.hypot(to[0] - at[0], to[2] - at[2]) < 0.3 && Math.abs(to[1] - at[1]) < 1.5) return
@@ -1268,6 +1293,11 @@ export function person(o: {
       const [right, up] = o.input.turn()
       o.pose.yaw += right
       o.pose.pitch = Math.max(-1.5, Math.min(1.5, o.pose.pitch + up))
+      let poseDelta = Number.isNaN(lastPoseYaw) ? 0 : o.pose.yaw - lastPoseYaw
+      poseDelta -= Math.round(poseDelta / (Math.PI * 2)) * Math.PI * 2
+      lastPoseYaw = o.pose.yaw
+      if (Math.abs(poseDelta) > 1e-4) camOrbitAge = 0
+      else camOrbitAge += dt
       // Forward and to the right as the eye looks: the keys, or a phone's left thumb. Shift runs; a thumb pushed right over runs.
       // Flying there is no walk: the keys go at the fly pace. On foot, KeyC / ControlLeft crouches for higher weapon accuracy (#863).
       const held = o.input.held, stick = o.input.stick
@@ -1280,14 +1310,14 @@ export function person(o: {
       let go = (actions.held(o.input, 'moveForward') ? 1 : 0) - (actions.held(o.input, 'moveBack') ? 1 : 0), side = (actions.held(o.input, 'moveRight') ? 1 : 0) - (actions.held(o.input, 'moveLeft') ? 1 : 0)
       if (flying() || canopy) { go -= stick[1]; side += stick[0] }
       else {
-        // How fast: a jog by the keys, by a stick as far as it is pushed, and a sprint, wound up to (`WINDS_UP`) where the legs have no weight of their own. A pad's sprint
+        // How fast: a jog by the keys, by a stick as far as it is pushed, and a sprint, wound up smoothly over `WINDS_UP`. A pad's sprint
         // goes on until its stick comes back; a thumb pushed right over sprints.
         const keys = Math.hypot(go, side), pushed = Math.min(1, Math.hypot(stick[0], stick[1])), asksSprint = actions.held(o.input, 'sprint') || held('ShiftRight')
         latched = pushed > 0.5 && (latched || (asksSprint && keys === 0))
         const sprints = !crouching && (keys > 0 || pushed > 0.5) && (asksSprint || latched || (o.input.thumb !== null && pushed > 0.97))
         wind = Math.max(0, Math.min(1, wind + (sprints ? dt / WINDS_UP : -dt / WINDS_DOWN)))
         const jogs = phoneReading ? PACES.walk : keys > 0 ? PACES.jog : paceOf(pushed), most = Math.min(1, paceArmed() / Math.max(1, can.pace))
-        const pace = Math.min(most, crouching ? PACES.crouch : jogs + (1 - jogs) * (legged() ? +sprints : wind * (2 - wind)))
+        const pace = Math.min(most, crouching ? PACES.crouch : jogs + (1 - jogs) * (wind * (2 - wind)))
         go -= stick[1]; side += stick[0]
         const all = Math.hypot(go, side)
         if (all > 1e-3) { go *= pace / all; side *= pace / all } else go = side = 0
@@ -1344,6 +1374,7 @@ export function person(o: {
       })
       if (jetEvent) { tellCan(); onJet?.(jetEvent, jetSpeed) }
       if (id && jet.on) {
+        endPivot(true)
         // The body comes round to the look; its way is the model's, told along its front and to its right.
         let round = looks - heading
         round -= Math.round(round / (Math.PI * 2)) * Math.PI * 2
@@ -1364,30 +1395,81 @@ export function person(o: {
         const way = wayRound && at && long > 0.01 ? wayRound(at, past) : past, wants = Math.atan2(way[1], way[0])
         // Running, it comes round to a new way as fast as its feet can push it there; turned back on itself it stops and goes.
         const fast = Math.hypot(feltAt[0] - rode[0], feltAt[2] - rode[2])
+        spotCooldown = Math.max(0, spotCooldown - dt * scale)
         // (Carried round a bend it turns with what carries it.)
         if (deck && long <= 0.01) heading += deck.turning * dt * scale
         let bend = Number.isNaN(course) ? 0 : wants - course
         bend -= Math.round(bend / (Math.PI * 2)) * Math.PI * 2
         const most = CORNERS / Math.max(1, fast) * dt * scale
+        const isLegged = legged()
+        const canPivot = isLegged && long > 0.01 && !off && !posed && !canopy && !swim.wet && can.fly === 0 && !tilted()
+        if (!Number.isNaN(pivotTarget)) {
+          let targetShift = wants - pivotTarget
+          targetShift -= Math.round(targetShift / (Math.PI * 2)) * Math.PI * 2
+          if (!canPivot || fast <= BENDS.from || Math.abs(targetShift) > 0.45) {
+            endPivot(true)
+            bend = wants - course
+            bend -= Math.round(bend / (Math.PI * 2)) * Math.PI * 2
+          } else pivotTarget = wants
+        }
         const bends = long > 0.01 && fast > BENDS.from && Math.abs(bend) < BENDS.most && Math.abs(bend) > most
-        course = long > 0.01 ? (bends ? course + Math.sign(bend) * most : wants) : NaN
+        if (Number.isNaN(pivotTarget) && canPivot && fast > BENDS.from && Math.abs(bend) >= BENDS.most) {
+          pivotTarget = wants
+          pivotSign = Math.abs(bend) < Math.PI - 0.08 ? Math.sign(bend) : (lean ? Math.sign(lean) : 1)
+        }
+        let pivoting = !Number.isNaN(pivotTarget)
+        if (pivoting) {
+          const step = PIVOT_TURN_RATE * dt * scale
+          if (Math.abs(bend) <= step || (Math.abs(bend) < Math.PI * 0.5 && bend * pivotSign <= 0)) {
+            course = wants
+            endPivot()
+            pivoting = false
+          } else {
+            course += step * pivotSign
+            course -= Math.round(course / (Math.PI * 2)) * Math.PI * 2
+          }
+        } else {
+          course = long > 0.01 ? (bends ? course + Math.sign(bend) * most : wants) : NaN
+        }
         const goes = long > 0.01 ? course : wants
-        lean += ((bends ? Math.sign(bend) * Math.min(1, fast / 70) : 0) - lean) * (1 - Math.exp(-dt * 7))
-        if (!legged()) { heading = looks; course = NaN; footMotion.quick = FOOTING; legs[0] = feltAt[0] - rode[0]; legs[1] = feltAt[2] - rode[2]; if (way !== ways) { go = long * Math.cos(wants - looks); side = long * Math.sin(wants - looks) } ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
+        const turnSign = pivoting ? pivotSign : bends ? Math.sign(bend) : 0
+        lean += ((turnSign ? turnSign * Math.min(1, fast / 70) : 0) - lean) * (1 - Math.exp(-dt * 7))
+        if (!isLegged) { endPivot(); heading = looks; course = NaN; footMotion.quick = FOOTING; legs[0] = feltAt[0] - rode[0]; legs[1] = feltAt[2] - rode[2]; if (way !== ways) { go = long * Math.cos(wants - looks); side = long * Math.sin(wants - looks) } ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
         else {
-          if (long > 0.01) heading = goes
+          if (long > 0.01) { heading = goes; camOrbitAge = Infinity }
+          else if (!off && !posed && !canopy && !jet.on && !swim.wet && !isDown && !emoting && !phoneReading && !seat && !deck && !tilted() && fast < 2) {
+            let lookDiff = looks - heading
+            lookDiff -= Math.round(lookDiff / (Math.PI * 2)) * Math.PI * 2
+            const camSpin = dt > 1e-4 ? Math.abs(poseDelta) / dt : 0
+            // Below 1.25 rad head/neck glance handles the offset; above 2.35 rad (~135 deg) the player is viewing the character's front, so the body stays put.
+            if (camOrbitAge >= 0.22 && camOrbitAge < 0.8 && camSpin < 0.05 && Math.abs(lookDiff) > 1.25 && Math.abs(lookDiff) < 2.35 && spotCooldown <= 0) {
+              heading = looks
+              spotCooldown = 0.55
+              camOrbitAge = Infinity
+            }
+          }
           const c = Math.cos(heading), s = Math.sin(heading), told = carried ? carried.vel : feltAt, felt = [told[0] - rode[0], told[1] - rode[1], told[2] - rode[2]], asks = Math.min(1, long) * can.pace, by = dt * scale
           // (In the air, held by a move or thrown, it goes as it goes; stopped by a wall, it does not go on pushing for a second.)
           if (posed || off || canopy || can.fly > 0) { legs[0] = felt[0]; legs[1] = felt[2] }
           const out = Math.hypot(legs[0] - felt[0], legs[1] - felt[2])
           if (out > 30) for (const a of [0, 1] as const) legs[a] = felt[a * 2] + (legs[a] - felt[a * 2]) * 30 / out
-          let on = legs[0] * c + legs[1] * s, aside = legs[1] * c - legs[0] * s
-          if (long > 0.01) {
-            on = on < asks ? Math.min(asks, on + (on < 0 ? COMES_BACK : setsOff(asks - on)) * by) : Math.max(asks, on - pullsUp(on - asks) * by)
-            aside -= Math.sign(aside) * Math.min(Math.abs(aside), CORNERS * by)
-          } else { const goesAt = Math.hypot(on, aside), k = goesAt > 0 ? Math.max(0, goesAt - pullsUp(goesAt) * by) / goesAt : 0; on *= k; aside *= k }
+          let on = 0, aside = 0
+          if (pivoting) {
+            const cW = Math.cos(wants), sW = Math.sin(wants)
+            let onW = legs[0] * cW + legs[1] * sW, asideW = legs[1] * cW - legs[0] * sW
+            onW = onW < asks ? Math.min(asks, onW + (onW < 0 ? COMES_BACK : setsOff(asks - onW)) * by) : Math.max(asks, onW - pullsUp(onW - asks) * by)
+            asideW -= Math.sign(asideW) * Math.min(Math.abs(asideW), CORNERS * by)
+            legs[0] = onW * cW - asideW * sW; legs[1] = onW * sW + asideW * cW
+            on = legs[0] * c + legs[1] * s; aside = legs[1] * c - legs[0] * s
+          } else {
+            on = legs[0] * c + legs[1] * s; aside = legs[1] * c - legs[0] * s
+            if (long > 0.01) {
+              on = on < asks ? Math.min(asks, on + (on < 0 ? COMES_BACK : setsOff(asks - on)) * by) : Math.max(asks, on - pullsUp(on - asks) * by)
+              aside -= Math.sign(aside) * Math.min(Math.abs(aside), CORNERS * by)
+            } else { const goesAt = Math.hypot(on, aside), k = goesAt > 0 ? Math.max(0, goesAt - pullsUp(goesAt) * by) / goesAt : 0; on *= k; aside *= k }
+            legs[0] = on * c - aside * s; legs[1] = on * s + aside * c
+          }
           footMotion.quick = COMES_BACK
-          legs[0] = on * c - aside * s; legs[1] = on * s + aside * c
           // (What a wall holds it up from is what it is told, not what it is on its way to.)
           footMotion.requested = Math.min(footMotion.requested, Math.hypot(on, aside))
           ask = canopy || off || can.fly > 0 ? { id, heading, go: Math.min(1, long), side: 0, rise, jump } : { id, heading, go: Math.max(-1, Math.min(1, on / can.pace)), side: Math.max(-1, Math.min(1, aside / can.pace)), rise, jump } }
@@ -1399,8 +1481,9 @@ export function person(o: {
       const wasHeld = posed !== null
       let climbing: ReturnType<NonNullable<typeof climbs>['step']> = null
       if (ask && at && climbs && !jet.on && !flying() && !canopy && !tilted() && !isDown && can.fly === 0 && !carEntryPose && !tumble && !carry) {
-        const wish: Asks['wish'] = long > 0.01 ? [Math.cos(course), Math.sin(course)] : null
-        const looked: Asks['wish'] = long > 0.01 && Number.isNaN(course) ? [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))] : wish
+        const to = Number.isNaN(pivotTarget) ? course : pivotTarget
+        const wish: Asks['wish'] = long > 0.01 ? [Math.cos(to), Math.sin(to)] : null
+        const looked: Asks['wish'] = long > 0.01 && Number.isNaN(to) ? [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))] : wish
         climbing = climbs.step(dt * scale, asksOf(looked, isPressed || actions.held(o.input, 'jump'), pressed > -Infinity))
       } else if (posed) letGo()
       if (climbing && ask && at) {
@@ -1408,6 +1491,7 @@ export function person(o: {
         if (on) { taken(on); course = NaN }
         else if (!wasHeld) sayNothing()
         if (isEnd(climbing)) {
+          endPivot()
           carried = { vel: [...climbing.speed], grounded: climbing.grounded, reel: 0 }
           if (climbing.feet) for (let a = 0; a < 3; a++) at[a] = climbing.feet[a] + (a === 1 ? com[1] + LEG : 0)
           const from = posed?.take

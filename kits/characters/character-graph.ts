@@ -25,6 +25,8 @@ export const JUMP_OUT_SECONDS = 0.2
 export const RAGDOLL_OUT_SECONDS = 0.35
 /** Seconds off the ground before the jump clip takes the body: running down a stepped slope leaves the feet for a frame or two. */
 export const ALOFT_GRACE_SECONDS = 0.14
+/** Shorter launch grace (2 frames at 60 Hz) for confirmed upward jumps so 1-frame step flickers stay suppressed while jumps respond crisply. */
+export const JUMP_LAUNCH_GRACE = 0.025
 /** Minimum continuous airtime (seconds) required to trigger landing absorption on touchdown (covers short hops while ignoring single-frame curb/slope steps). */
 export const LANDING_MIN_ALOFT = 0.22
 /** Downward vertical velocity (cells/s; 10 cells/s = 1 m/s) at which a non-jump ledge drop enters `Fall Loop` immediately. */
@@ -156,6 +158,12 @@ export interface LocoState {
   velY?: number
   /** True when the current airborne spell started with an upward jump launch (vs. stepping off a ledge). */
   jumpedUp?: boolean
+  /** Peak downward fall speed (positive cells/s) observed during the current airborne spell. */
+  peakFallSpeed?: number
+  /** True once airborne vertical velocity or canopy/jetpack descent has been observed directly. */
+  fallMeasured?: boolean
+  /** Normalized touchdown impact severity (0 light hop .. 1 heavy drop) computed from fall speed. */
+  landingImpact?: number
   /** Remaining seconds of standing/walking touchdown landing absorption playback (`land` clip). */
   landingRem?: number
   /** Active landing clip duration clamp (seconds). */
@@ -999,7 +1007,8 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
     transitionMode: 'inertialize',
     evaluate: (ctx) => {
       const { asset, person, loco } = ctx
-      if (!person.aloft || (loco && loco.aloftFor < ALOFT_GRACE_SECONDS)) return null
+      const launchReady = Boolean(loco && (loco.jumpedUp || (loco.velY ?? 0) > 12) && loco.aloftFor >= JUMP_LAUNCH_GRACE)
+      if (!person.aloft || (loco && loco.aloftFor < ALOFT_GRACE_SECONDS && !launchReady)) return null
       const jumpClip = asset.clipAliases.jump
       const fallClip = asset.clipAliases.fall
       const velY = loco?.velY ?? 0

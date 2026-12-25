@@ -2116,7 +2116,8 @@ impl Bodies {
         b.vel = add(b.vel, speed.map(|v| v.clamp(-2000.0, 2000.0)));
         if let Some(live) = &mut b.live {
             let speed_sq = dot(speed, speed);
-            if speed_sq >= 225.0 {
+            let horiz_sq = speed[0] * speed[0] + speed[2] * speed[2];
+            if horiz_sq >= 225.0 || (speed[1] < 0.0 && speed_sq >= 225.0) {
                 if let Some(wk) = live.walker_mut() {
                     wk.reel = 0.35;
                 }

@@ -1127,4 +1127,134 @@ const worldPos = (inst, node) => {
   ok('open-world graph drives airborne->fall->land, crouch, cower, startle, standing/walking film, yell, unarmed hit, melee strike/kick, and deterministic idle fidgets across player & borrowed rigs')
 }
 
+// ── (h) Prompt jump launch, velocity-scaled landing, layered look-at & non-planar ankle pitch ──
+{
+  const quatAngleDeg = (a, ao, b, bo) => {
+    const d = Math.min(1, Math.abs(a[ao] * b[bo] + a[ao + 1] * b[bo + 1] + a[ao + 2] * b[bo + 2] + a[ao + 3] * b[bo + 3]))
+    return (2 * Math.acos(d) * 180) / Math.PI
+  }
+
+  // 1. Intentional jump enters airborne within <= 3 frames; 1-frame aloft flicker stays grounded.
+  {
+    const flicker = createAnimInstance(player)
+    stepCharacterAnim(flicker, { at: [0, 0, 0], yaw: 0, seed: 2, walking: 1, pace: 32, aloft: false }, [0, 0, 0], 0)
+    const rFlick = stepCharacterAnim(flicker, { at: [0, 0.8, -0.5], yaw: 0, seed: 2, walking: 1, pace: 32, aloft: true }, [0, 0, 0], DT)
+    assert.equal(rFlick.activeState, 'locomotion', '1-frame aloft flicker stays in locomotion')
+
+    const jumper = createAnimInstance(player)
+    let jt = 0, jy = 0, jvy = 38, enteredAt = -1
+    stepCharacterAnim(jumper, { at: [0, 0, 0], yaw: 0, seed: 2, aloft: false }, [0, 0, 0], jt)
+    for (let f = 1; f <= 8; f++) {
+      jt += DT
+      jy += jvy * DT
+      jvy -= 98 * DT
+      const res = stepCharacterAnim(jumper, { at: [0, jy, 0], yaw: 0, seed: 2, aloft: true }, [0, 0, 0], jt)
+      if (res.activeState === 'airborne') { enteredAt = f; break }
+    }
+    assert.ok(enteredAt > 0 && enteredAt <= 3, `intentional jump enters airborne in <= 3 frames (got frame ${enteredAt})`)
+    ok(`intentional jump launches airborne on frame ${enteredAt} while 1-frame flicker stays grounded`)
+  }
+
+  // 2. Velocity-scaled landing: heavy drop yields larger landingImpact and longer standing recovery than light hop.
+  {
+    const runDrop = (vy0, frames) => {
+      const ci = createAnimInstance(player)
+      let t = 0, y = 40
+      stepCharacterAnim(ci, { at: [0, y, 0], yaw: 0, seed: 2, aloft: false }, [0, 0, 0], t)
+      for (let f = 1; f <= frames; f++) {
+        t += DT
+        y += vy0 * DT
+        stepCharacterAnim(ci, { at: [0, y, 0], yaw: 0, seed: 2, aloft: true }, [0, 0, 0], t)
+      }
+      t += DT
+      stepCharacterAnim(ci, { at: [0, y, 0], yaw: 0, seed: 2, aloft: false }, [0, 0, 0], t)
+      return { impact: ci.loco.landingImpact ?? 0, dur: ci.loco.landingDur ?? 0 }
+    }
+    const light = runDrop(-22, 18)
+    const heavy = runDrop(-75, 24)
+    assert.ok(heavy.impact > light.impact + 0.3, `heavy impact (${heavy.impact.toFixed(2)}) > light (${light.impact.toFixed(2)})`)
+    assert.ok(heavy.dur > light.dur + 0.15, `heavy landingDur (${heavy.dur.toFixed(2)}s) > light (${light.dur.toFixed(2)}s)`)
+
+    // Long free-fall followed by gentle canopy descent must produce a light landing, not a heavy impact.
+    const canopyCi = createAnimInstance(player)
+    let ct = 0, cy = 200
+    stepCharacterAnim(canopyCi, { at: [0, cy, 0], yaw: 0, seed: 2, aloft: false }, [0, 0, 0], ct)
+    for (let f = 1; f <= 30; f++) {
+      ct += DT; cy -= 120 * DT
+      stepCharacterAnim(canopyCi, { at: [0, cy, 0], yaw: 0, seed: 2, aloft: true }, [0, 0, 0], ct)
+    }
+    for (let f = 1; f <= 60; f++) {
+      ct += DT; cy -= 12 * DT
+      stepCharacterAnim(canopyCi, { at: [0, cy, 0], yaw: 0, seed: 2, aloft: true, canopy: 1 }, [0, 0, 0], ct)
+    }
+    ct += DT
+    stepCharacterAnim(canopyCi, { at: [0, cy, 0], yaw: 0, seed: 2, aloft: false }, [0, 0, 0], ct)
+    const canopyImpact = canopyCi.loco.landingImpact ?? 0
+    assert.ok(canopyImpact < 0.2, `canopy descent after free-fall lands softly (impact=${canopyImpact.toFixed(2)})`)
+
+    // Ultra-slow 3 s canopy/jetpack touchdown (0.5 cells/s) must score impact 0 and stay short, never falling back to wasAloft * 45.
+    const slowCi = createAnimInstance(player)
+    let st = 0, sy = 100
+    stepCharacterAnim(slowCi, { at: [0, sy, 0], yaw: 0, seed: 2, aloft: false }, [0, 0, 0], st)
+    for (let f = 1; f <= 180; f++) {
+      st += DT; sy -= 0.5 * DT
+      stepCharacterAnim(slowCi, { at: [0, sy, 0], yaw: 0, seed: 2, aloft: true, canopy: 1 }, [0, 0, 0], st)
+    }
+    st += DT
+    stepCharacterAnim(slowCi, { at: [0, sy, 0], yaw: 0, seed: 2, aloft: false }, [0, 0, 0], st)
+    assert.equal(slowCi.loco.landingImpact, 0, `ultra-slow canopy touchdown has zero impact (got ${slowCi.loco.landingImpact})`)
+    assert.ok((slowCi.loco.landingDur ?? 0) < 0.40, `ultra-slow canopy touchdown stays short (dur=${(slowCi.loco.landingDur ?? 0).toFixed(2)}s)`)
+    ok(`velocity-scaled landing scales recovery (${light.dur.toFixed(2)}s light -> ${heavy.dur.toFixed(2)}s heavy, canopy ${canopyImpact.toFixed(2)}, slow ${(slowCi.loco.landingDur ?? 0).toFixed(2)}s)`)
+  }
+
+  // 3. Multi-bone look-at (spine + neck + head unarmed, neck + head only when armed) and zero-dt idempotency.
+  {
+    const rig = limbRigFor(player)
+    const chest = rig.spine[rig.spine.length - 1]
+    const base = createAnimInstance(player), look = createAnimInstance(player)
+    const armedBase = createAnimInstance(player), armedLook = createAnimInstance(player)
+    const gun = { tool: 'ak47', ads: false, fireAge: Infinity }
+    for (let f = 0; f < 24; f++) {
+      const t = f * DT
+      stepCharacterAnim(base, { at: [0, 0, 0], yaw: 0, seed: 3, glance: 0, lookPitch: 0 }, [0, 0, 0], t)
+      stepCharacterAnim(look, { at: [0, 0, 0], yaw: 0, seed: 3, glance: 0.6, lookPitch: 0.3 }, [0, 0, 0], t)
+      stepCharacterAnim(armedBase, { at: [0, 0, 0], yaw: 0, seed: 3, weaponAnim: gun, glance: 0, lookPitch: 0 }, [0, 0, 0], t)
+      stepCharacterAnim(armedLook, { at: [0, 0, 0], yaw: 0, seed: 3, weaponAnim: gun, glance: 0.6, lookPitch: 0.3 }, [0, 0, 0], t)
+    }
+    const chestDeg = quatAngleDeg(base.localR, chest * 4, look.localR, chest * 4)
+    const neckDeg = quatAngleDeg(base.localR, rig.neck * 4, look.localR, rig.neck * 4)
+    const headDeg = quatAngleDeg(base.localR, rig.head * 4, look.localR, rig.head * 4)
+    const armedChestDeg = quatAngleDeg(armedBase.localR, chest * 4, armedLook.localR, chest * 4)
+    const armedHeadDeg = quatAngleDeg(armedBase.localR, rig.head * 4, armedLook.localR, rig.head * 4)
+    assert.ok(chestDeg > 4 && neckDeg > 8 && headDeg > 10, `unarmed look-at splits across spine/neck/head (${chestDeg.toFixed(1)}/${neckDeg.toFixed(1)}/${headDeg.toFixed(1)} deg)`)
+    assert.ok(armedChestDeg < 0.05 && armedHeadDeg > 8, `armed look-at locks spine (${armedChestDeg.toFixed(2)} deg) while turning head (${armedHeadDeg.toFixed(1)} deg)`)
+    const snap = look.currJoints.slice()
+    stepCharacterAnim(look, { at: [0, 0, 0], yaw: 0, seed: 3, glance: 0.6, lookPitch: 0.3 }, [0, 0, 0], 23 * DT)
+    let moved = 0
+    for (let i = 12; i < snap.length; i += 16) moved = Math.max(moved, 10 * Math.hypot(snap[i] - look.currJoints[i], snap[i + 1] - look.currJoints[i + 1], snap[i + 2] - look.currJoints[i + 2]))
+    assert.ok(moved < 0.1, `look-at zero-dt redraw moved joint ${moved.toFixed(3)} cm`)
+    ok(`layered look-at tracks yaw+pitch across spine/neck/head (unarmed ${chestDeg.toFixed(1)}/${neckDeg.toFixed(1)}/${headDeg.toFixed(1)} deg, armed spine locked)`)
+  }
+
+  // 4. Non-planar ankle pitch fallback pitches on a 20% slope without footMotion and stays flat on a sheer 1-cell kerb lip.
+  {
+    const slopeInst = createAnimInstance(player)
+    const slopeFn = (_x, z) => 0.2 * (-z)
+    for (let f = 0; f < 30; f++) {
+      stepCharacterAnim(slopeInst, { at: [0, 0, 0], yaw: 0, seed: 4, footGround: slopeFn }, [0, 0, 0], f * DT)
+    }
+    const maxSlopeDeg = (Math.max(Math.abs(slopeInst.footPitchL), Math.abs(slopeInst.footPitchR)) * 180) / Math.PI
+    assert.ok(maxSlopeDeg > 4, `ankle pitches on 20% slope without footMotion (got ${maxSlopeDeg.toFixed(1)} deg)`)
+
+    const kerbInst = createAnimInstance(player)
+    const kerbFn = (_x, z) => (z < -0.5 ? 1.0 : 0)
+    for (let f = 0; f < 30; f++) {
+      stepCharacterAnim(kerbInst, { at: [0, 0, 0], yaw: 0, seed: 4, footGround: kerbFn }, [0, 0, 0], f * DT)
+    }
+    const maxKerbDeg = (Math.max(Math.abs(kerbInst.footPitchL), Math.abs(kerbInst.footPitchR)) * 180) / Math.PI
+    assert.ok(maxKerbDeg < 0.5, `ankle stays flat over sheer 1-cell kerb lip (got ${maxKerbDeg.toFixed(1)} deg)`)
+    ok(`non-planar ankle pitch follows 20% slope (${maxSlopeDeg.toFixed(1)} deg) and ignores sheer kerb lip (${maxKerbDeg.toFixed(1)} deg)`)
+  }
+}
+
 console.log(`character-graph: ${passed} checks passed`)

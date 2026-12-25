@@ -8,6 +8,7 @@ import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip 
 import {
   ALOFT_GRACE_SECONDS,
   CLIP_BLEND_SECONDS,
+  JUMP_LAUNCH_GRACE,
   LANDING_MIN_ALOFT,
   LANDING_RUN_BEAT,
   RUN_ENTER_PACE,
@@ -286,6 +287,11 @@ export interface CharacterAnimInstance {
   sinceRise: number
   /** Smoothed pedestrian/character head glance toward nearby threats or vehicles (radians, from `p.glance`). */
   glanceYaw: number
+  /** Smoothed vertical look pitch (radians, +up, from `p.lookPitch`). */
+  glancePitch: number
+  /** Smoothed per-foot heel-to-toe ankle slope pitch fallback (radians, +toes up). */
+  footPitchL: number
+  footPitchR: number
   /** Supporting toe in world cells during a free turn. -1 between contacts. */
   turnToe: number
   turnX: number
@@ -492,6 +498,9 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     lookAhead: 0,
     sinceRise: Infinity,
     glanceYaw: 0,
+    glancePitch: 0,
+    footPitchL: 0,
+    footPitchR: 0,
     turnToe: -1,
     turnX: 0,
     turnZ: 0,
@@ -1616,6 +1625,7 @@ const SLOPE_Q = new Float64Array(4)
 const FOOT_Q = new Float64Array(4)
 const END_Q = new Float64Array(4)
 const FOOT_AT = new Float64Array(6)
+const FOOT_ENDS = new Float64Array(4)
 
 /**
  * Samples the highest valid ground elevation (world cells) along a foot's load-bearing centerline (ankle, midfoot,
@@ -1635,6 +1645,8 @@ function sampleFootGround(
   scale: number,
   footGround: (x: number, z: number, refY?: number) => number,
   shiftX = 0, shiftZ = 0,
+  endsOut: Float64Array | null = null,
+  endsOffset = 0,
 ): number {
   const ax = wm[ankle * 16 + 12] + shiftX, az = wm[ankle * 16 + 14] + shiftZ
   const tx = toe >= 0 ? wm[toe * 16 + 12] + shiftX : ax
@@ -1642,18 +1654,20 @@ function sampleFootGround(
 
   let best = -Infinity
   let hits = 0
-  const probe = (lx: number, lz: number): void => {
+  const probe = (lx: number, lz: number, endSlot = -1): void => {
     const wx = px + scale * (cosYaw * lx - sinYaw * lz)
     const wz = pz + scale * (sinYaw * lx + cosYaw * lz)
     const gy = footGround(wx, wz, py)
-    if (Number.isFinite(gy) && Math.abs(gy - py) <= FOOT_GROUND_IGNORE) {
+    const valid = Number.isFinite(gy) && Math.abs(gy - py) <= FOOT_GROUND_IGNORE
+    if (endsOut && endSlot >= 0) endsOut[endsOffset + endSlot] = valid ? gy : NaN
+    if (valid) {
       if (gy > best) best = gy
       hits++
     }
   }
-  probe(ax, az)
+  probe(ax, az, 0)
   probe(0.5 * (ax + tx), 0.5 * (az + tz))
-  probe(tx, tz)
+  probe(tx, tz, 1)
   if (!hits) return 0
   return Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (best - py) / scale))
 }
@@ -1680,13 +1694,14 @@ function adjustPose(
   if (override?.clip || p.inCar || p.carEntry || p.ragdollPose?.limbs?.length || p.vaulting || p.climbing || p.gettingUp || p.struck?.pronePhase !== undefined || (p.down ?? 0) > 0.05) {
     inst.footOffL = 0; inst.footOffR = 0; inst.hipOff = 0; inst.hasFootGround = false
     inst.slopeGX = 0; inst.slopeGZ = 0
+    inst.footPitchL = 0; inst.footPitchR = 0
     return
   }
   const rig = limbRigFor(asset)
   if (rig.hips < 0 || !rig.spine.length) return
   const warp = Math.abs(inst.warp) > 1e-3 ? inst.warp : 0
-  // A frame or two off the ground (the grace before the jump clip) still stands on the slope.
-  const grounded = inst.loco.aloftFor < ALOFT_GRACE_SECONDS && !p.frame && !p.canopy
+  // A frame or two off the ground (the grace before the jump clip) still stands on the slope; confirmed jumps release promptly.
+  const grounded = (inst.loco.aloftFor < ALOFT_GRACE_SECONDS && !(inst.loco.jumpedUp && inst.loco.aloftFor >= JUMP_LAUNCH_GRACE)) && !p.frame && !p.canopy
   const hasFootSample = grounded && Boolean(rig.legL && rig.legR && (p.footGround || p.footGroundL !== undefined || p.footGroundR !== undefined))
   // Smoothly damped model-space slope gradient (feet at origin, facing -Z) so chest lean & ankle pitch
   // settle cleanly on walk->stop instead of popping when speed crosses 2 cells/s (#1497).
@@ -1715,20 +1730,24 @@ function adjustPose(
   // The difference between two filtered ground velocities points into a
   // corner, forward at push-off and back when braking. Keep it in world
   // space until now so turning the camera alone cannot tip a stationary body.
-  // (A recorded corner has its own lean.)
+  // (`matchedFree` adds a smaller bounded lean above the pelvis on unarmed matched clips.)
   const free = grounded && !inst.matched && inst.activeState === 'locomotion' && !p.crouching && !reel &&
     (!plan.upper || followsTravel(p) && !p.weaponAnim?.transition) && !isAimingFacing(p)
-  const dx = free ? inst.velX - inst.trailingX : 0
-  const dz = free ? inst.velZ - inst.trailingZ : 0
+  const matchedFree = grounded && inst.matched && inst.activeState === 'locomotion' && !p.crouching && !reel &&
+    !armed(p) && !plan.upper && !isAimingFacing(p)
+  const dx = free || matchedFree ? inst.velX - inst.trailingX : 0
+  const dz = free || matchedFree ? inst.velZ - inst.trailingZ : 0
   const shifting = Math.abs(dx) + Math.abs(dz) > 0.12
   const look = free && Math.abs(inst.lookAhead) > 0.001 ? inst.lookAhead : 0
   const glance = grounded && !isAimingFacing(p) && Math.abs(inst.glanceYaw) > 0.002 ? inst.glanceYaw : 0
   const headYaw = Math.max(-0.9, Math.min(0.9, look + glance))
+  const headPitch = grounded && !isAimingFacing(p) && Math.abs(inst.glancePitch) > 0.002 ? inst.glancePitch : 0
   const runLandRem = grounded && inst.activeState === 'locomotion' ? (inst.loco.runLandingRem ?? 0) : 0
-  const runLandingDip = runLandRem > 0 ? -0.75 * Math.sin(Math.PI * Math.max(0, Math.min(1, 1 - runLandRem / LANDING_RUN_BEAT))) : 0
+  const dipMag = 0.35 + 0.75 * (inst.loco.landingImpact ?? 0.5)
+  const runLandingDip = runLandRem > 0 ? -dipMag * Math.sin(Math.PI * Math.max(0, Math.min(1, 1 - runLandRem / LANDING_RUN_BEAT))) : 0
   const feel = p.weaponAnim && !p.weaponAnim.transition ? recoilFeelOf(p.weaponAnim.tool) : undefined
   const thrown = feel ? recoilKick(p.weaponAnim!.fireAge, feel.peak) : 0
-  if (!shifting && !headYaw && !warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround && !runLandingDip && thrown <= 0.01) return
+  if (!shifting && !headYaw && !headPitch && !warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround && !runLandingDip && thrown <= 0.01) return
 
   const wm = inst.worldMats
   const n = rig.spine.length
@@ -1762,12 +1781,32 @@ function adjustPose(
   if (shifting) {
     const c = Math.cos(inst.facing), s = Math.sin(inst.facing)
     // A small pivot above the pelvis preserves the captured foot contacts.
-    tx += Math.max(-0.15, Math.min(0.15, (c * dx + s * dz) * 0.009))
-    tz += Math.max(-0.09, Math.min(0.09, (c * dz - s * dx) * 0.005))
+    if (matchedFree) {
+      tx += Math.max(-0.11, Math.min(0.11, (c * dx + s * dz) * 0.006))
+      tz += Math.max(-0.08, Math.min(0.08, (c * dz - s * dx) * 0.004))
+    } else {
+      tx += Math.max(-0.15, Math.min(0.15, (c * dx + s * dz) * 0.009))
+      tz += Math.max(-0.09, Math.min(0.09, (c * dz - s * dx) * 0.005))
+    }
   }
-  if (headYaw) {
-    const head = rig.neck >= 0 ? rig.neck : rig.head
-    rotateNodeModelAxis(asset, wm, inst.localR, head, 0, 1, 0, -headYaw)
+  if (headYaw || headPitch) {
+    const spineFree = !armed(p) && !plan.upper && !p.reading && !p.filming && n > 0
+    const spineYaw = spineFree ? headYaw * 0.20 : 0
+    const spinePitch = spineFree ? headPitch * 0.15 : 0
+    const neckYaw = rig.neck >= 0 ? (rig.head >= 0 ? (spineFree ? headYaw * 0.35 : headYaw * 0.45) : headYaw - spineYaw) : 0
+    const neckPitch = rig.neck >= 0 ? (rig.head >= 0 ? (spineFree ? headPitch * 0.35 : headPitch * 0.45) : headPitch - spinePitch) : 0
+    const headShareYaw = rig.head >= 0 ? headYaw - spineYaw - neckYaw : 0
+    const headSharePitch = rig.head >= 0 ? headPitch - spinePitch - neckPitch : 0
+    if (spineYaw) rotateNodeModelAxis(asset, wm, inst.localR, rig.spine[n - 1], 0, 1, 0, -spineYaw)
+    if (spinePitch) rotateNodeModelAxis(asset, wm, inst.localR, rig.spine[n - 1], Math.cos(spineYaw), 0, Math.sin(spineYaw), spinePitch)
+    if (spineYaw || spinePitch) forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+    const neckCumYaw = spineYaw + neckYaw
+    if (neckYaw) rotateNodeModelAxis(asset, wm, inst.localR, rig.neck, 0, 1, 0, -neckYaw)
+    if (neckPitch) rotateNodeModelAxis(asset, wm, inst.localR, rig.neck, Math.cos(neckCumYaw), 0, Math.sin(neckCumYaw), neckPitch)
+    if (neckYaw || neckPitch) forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+    const headCumYaw = neckCumYaw + headShareYaw
+    if (headShareYaw) rotateNodeModelAxis(asset, wm, inst.localR, rig.head, 0, 1, 0, -headShareYaw)
+    if (headSharePitch) rotateNodeModelAxis(asset, wm, inst.localR, rig.head, Math.cos(headCumYaw), 0, Math.sin(headCumYaw), headSharePitch)
   }
   const tilt = Math.hypot(tx, tz)
   if (tilt > 1e-4) {
@@ -1775,6 +1814,8 @@ function adjustPose(
     for (const b of rig.spine) rotateNodeModelAxis(asset, wm, inst.localR, b, tz, 0, -tx, tilt / n)
     const head = rig.neck >= 0 ? rig.neck : rig.head
     rotateNodeModelAxis(asset, wm, inst.localR, head, tz, 0, -tx, -tilt * 0.5)
+    forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+  } else if (headYaw || headPitch) {
     forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
   }
 
@@ -1812,12 +1853,13 @@ function adjustPose(
     if (hasFootSample) {
       const py = p.at[1]
       const cosYaw = Math.cos(inst.facing), sinYaw = Math.sin(inst.facing)
+      FOOT_ENDS.fill(NaN)
       const dL = p.footGroundL !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundL - py) / scale))
-        : p.footGround ? sampleFootGround(wm, rig.legL[2], rig.toeL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
+        : p.footGround ? sampleFootGround(wm, rig.legL[2], rig.toeL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround, 0, 0, FOOT_ENDS, 0) : 0
       const dR = p.footGroundR !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundR - py) / scale))
-        : p.footGround ? sampleFootGround(wm, rig.legR[2], rig.toeR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
+        : p.footGround ? sampleFootGround(wm, rig.legR[2], rig.toeR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround, 0, 0, FOOT_ENDS, 2) : 0
 
       const ankleLiftL = FOOT_AT[1] - rig.ankleLY
       const ankleLiftR = FOOT_AT[4] - rig.ankleRY
@@ -1845,6 +1887,30 @@ function adjustPose(
       }
       inst.climbL = lies ? atL : NaN
       inst.climbR = lies ? atR : NaN
+      // Per-foot heel-to-toe ankle pitch fallback on non-planar slopes/steep hills when `roadUnder` is false.
+      // Rejects sheer 1-cell kerb overhangs (`|gt - gh| > 0.85`) so shoes stay level over edges.
+      let rawPitchL = 0, rawPitchR = 0
+      if (!lies && p.footGround) {
+        for (let k = 0; k < 2; k++) {
+          const weight = k === 0 ? wL : wR
+          if (weight <= 0.05) continue
+          const ankle = legs[k][2], toe = k === 0 ? rig.toeL : rig.toeR
+          const ax = wm[ankle * 16 + 12], az = wm[ankle * 16 + 14]
+          const tx = toe >= 0 ? wm[toe * 16 + 12] : ax
+          const tz = toe >= 0 ? wm[toe * 16 + 14] : az - 1.4
+          const span = Math.hypot(tx - ax, tz - az) * scale
+          if (span <= 0.4) continue
+          const gh = FOOT_ENDS[k * 2], gt = FOOT_ENDS[k * 2 + 1]
+          if (Number.isFinite(gh) && Number.isFinite(gt) && Math.abs(gt - gh) <= 0.85) {
+            const pitch = Math.max(-0.42, Math.min(0.42, Math.atan2(gt - gh, span))) * weight
+            if (k === 0) rawPitchL = pitch; else rawPitchR = pitch
+          }
+        }
+      }
+      inst.footPitchL += (rawPitchL - inst.footPitchL) * kTilt
+      inst.footPitchR += (rawPitchR - inst.footPitchR) * kTilt
+      if (Math.abs(inst.footPitchL) < 1e-4 && rawPitchL === 0) inst.footPitchL = 0
+      if (Math.abs(inst.footPitchR) < 1e-4 && rawPitchR === 0) inst.footPitchR = 0
       const gdL = lies ? overL + atL : dL, gdR = lies ? overR + atR : dR
       const rawL = lies ? gdL : dL >= 0 ? Math.max(0, dL - liftL) : dL * wL
       const rawR = lies ? gdR : dR >= 0 ? Math.max(0, dR - liftR) : dR * wR
@@ -1864,6 +1930,7 @@ function adjustPose(
       inst.targetFootAnkleR = FOOT_AT[4] + shiftR
     } else {
       inst.tiltX = inst.tiltZ = 0
+      inst.footPitchL = inst.footPitchR = 0
       inst.climbL = inst.climbR = NaN
     }
     if (!hasFootSample && inst.hasFootGround) {
@@ -1892,7 +1959,8 @@ function adjustPose(
 
     const tilted = hasFootSample && Math.abs(inst.tiltX) + Math.abs(inst.tiltZ) > 1e-3
     const tiltAnkle = tilted || sloped && !hasFootSample
-    if (tiltAnkle || Math.abs(shiftL) > 1e-4 || Math.abs(shiftR) > 1e-4 || Math.abs(hipShift) > 1e-4) {
+    const hasFootPitch = hasFootSample && !tiltAnkle && (Math.abs(inst.footPitchL) > 1e-3 || Math.abs(inst.footPitchR) > 1e-3)
+    if (tiltAnkle || hasFootPitch || Math.abs(shiftL) > 1e-4 || Math.abs(shiftR) > 1e-4 || Math.abs(hipShift) > 1e-4) {
       if (Math.abs(hipShift) > 1e-4) {
         translateNodeModel(asset, wm, inst.localT, rig.hips, 0, hipShift, 0)
         forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
@@ -1903,11 +1971,14 @@ function adjustPose(
       } else if (tiltAnkle) qbetween(0, 1, 0, -gmx, 1, -gmz, SLOPE_Q, 0)
       for (let k = 0; k < 2; k++) {
         const s = k === 0 ? shiftL : shiftR
-        if (!tiltAnkle && Math.abs(s - hipShift) < 1e-4) continue
+        const fp = hasFootPitch ? (k === 0 ? inst.footPitchL : inst.footPitchR) : 0
+        const applyPitch = Math.abs(fp) > 1e-3
+        if (!tiltAnkle && !applyPitch && Math.abs(s - hipShift) < 1e-4) continue
         const c = legs[k][2]
         const fx = FOOT_AT[k * 3], fy = FOOT_AT[k * 3 + 1], fz = FOOT_AT[k * 3 + 2]
         quatFromMat(wm, c * 16, FOOT_Q, 0)
         if (tiltAnkle) qmul(SLOPE_Q, 0, FOOT_Q, 0, END_Q, 0)
+        else if (applyPitch) { qaxis(1, 0, 0, fp, SLOPE_Q, 0); qmul(SLOPE_Q, 0, FOOT_Q, 0, END_Q, 0) }
         else { END_Q[0] = FOOT_Q[0]; END_Q[1] = FOOT_Q[1]; END_Q[2] = FOOT_Q[2]; END_Q[3] = FOOT_Q[3] }
         fitLeg(inst, legs[k], fx, fy + s, fz, 1, END_Q)
       }
@@ -2058,6 +2129,10 @@ function matchedPlan(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluati
   // Held up by a wall it is going nowhere, whatever it is asked.
   // Slid along it, it walks the way it goes, not the way it is pushed, or its shoes would skate. Hardly moving, it stands.
   BOUND.yaw = p.yaw
+  const goalSpeed = Math.hypot(BOUND.goalX, BOUND.goalZ), curSpeed = Math.hypot(inst.velX, inst.velZ)
+  if (goalSpeed > 10 && curSpeed > 10 && BOUND.goalX * inst.velX + BOUND.goalZ * inst.velZ < -0.3 * curSpeed * goalSpeed) {
+    BOUND.yaw = Math.atan2(BOUND.goalX, -BOUND.goalZ)
+  }
   if (limitedByGround(inst.loco)) {
     const slides = heldUp(inst)
     BOUND.goalX = inst.velX; BOUND.goalZ = inst.velZ
@@ -2906,6 +2981,7 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
     inst.hasFacing = true
     inst.lookAhead = 0
     inst.glanceYaw = 0
+    inst.glancePitch = 0
     inst.pivotWay = 0
     return
   }
@@ -2916,13 +2992,16 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
     inst.aimLeft *= Math.exp(-dt * TURN_RATE_AIM)
     if (Math.abs(inst.aimLeft) < 0.004) inst.aimLeft = 0
     inst.facing = wrapAngle(target + inst.aimLeft)
-    inst.lookAhead = inst.glanceYaw = inst.pivotWay = 0
+    inst.lookAhead = inst.glanceYaw = inst.glancePitch = inst.pivotWay = 0
     return
   }
   inst.aimLeft = NaN
   const free = !armed(p) || followsTravel(p)
   const rawGlance = p.glance !== undefined && Number.isFinite(p.glance) ? Math.max(-0.85, Math.min(0.85, p.glance)) : 0
-  inst.glanceYaw += (rawGlance - inst.glanceYaw) * (1 - Math.exp(-dt * 14))
+  const rawPitch = p.lookPitch !== undefined && Number.isFinite(p.lookPitch) ? Math.max(-0.45, Math.min(0.45, p.lookPitch)) : 0
+  const kGlance = 1 - Math.exp(-dt * 14)
+  inst.glanceYaw += (rawGlance - inst.glanceYaw) * kGlance
+  inst.glancePitch += (rawPitch - inst.glancePitch) * kGlance
   if (!Number.isNaN(recorded)) {
     // The recording turns the body, and looks where it is going by itself.
     inst.facing = recorded
@@ -3049,17 +3128,33 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
     inst.velZ = inst.trailingZ = 0
     inst.loco.velY = 0
     inst.loco.jumpedUp = false
+    inst.loco.peakFallSpeed = 0
+    inst.loco.fallMeasured = false
     inst.grade = 0
   } else if (p.climbing) {
     // (Its hips are the recording's, up and over: no slope, no jump, and no landing out of it.)
     inst.loco.velY = 0
     inst.loco.jumpedUp = false
+    inst.loco.peakFallSpeed = 0
+    inst.loco.fallMeasured = false
     inst.grade = 0
   } else if (!p.aloft) {
     inst.loco.velY = 0
     inst.loco.jumpedUp = false
-  } else if ((inst.loco.velY ?? 0) > 12) {
-    inst.loco.jumpedUp = true
+  } else {
+    const rawVy = !teleported && dt > 1e-4 ? (feetAt[1] - inst.lastAt[1]) / dt : 0
+    if ((inst.loco.velY ?? 0) > 12 || (inst.loco.aloftFor > 0 && rawVy > 18)) {
+      inst.loco.jumpedUp = true
+    }
+    const curFall = Math.max(0, -(inst.loco.velY ?? 0))
+    if ((p.canopy ?? 0) > 0 || p.jet !== undefined) {
+      inst.loco.peakFallSpeed = curFall
+      inst.loco.fallMeasured = true
+    } else {
+      const prevPeak = inst.loco.peakFallSpeed ?? 0
+      inst.loco.peakFallSpeed = Math.max(curFall, dt > 0 ? prevPeak * Math.exp(-dt / 0.15) : prevPeak)
+      if (Math.abs(rawVy) > 0.1) inst.loco.fallMeasured = true
+    }
   }
   inst.lastAt[0] = feetAt[0]; inst.lastAt[1] = feetAt[1]; inst.lastAt[2] = feetAt[2]
   inst.hasLastAt = true
@@ -3069,10 +3164,18 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
     inst.loco.landingRem = 0
     inst.loco.landingDur = 0
     inst.loco.runLandingRem = 0
+    inst.loco.peakFallSpeed = 0
+    inst.loco.fallMeasured = false
   } else if (p.aloft) {
     inst.loco.landingRem = 0
     inst.loco.runLandingRem = 0
   } else if (wasAloft >= LANDING_MIN_ALOFT) {
+    const peakFall = inst.loco.peakFallSpeed ?? 0
+    const fallSpeed = inst.loco.fallMeasured ? peakFall : (peakFall > 1 ? peakFall : wasAloft * 45)
+    const impact = Math.max(0, Math.min(1, (fallSpeed - 18) / 55))
+    inst.loco.landingImpact = impact
+    inst.loco.peakFallSpeed = 0
+    inst.loco.fallMeasured = false
     const landIdx = inst.asset.clipAliases.land
     if (landIdx !== undefined) {
       const reqPace = p.footMotion ? p.footMotion.requested : (p.pace ?? 0)
@@ -3083,13 +3186,15 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
         inst.loco.runLandingRem = LANDING_RUN_BEAT
       } else {
         const clipDur = inst.asset.clips[landIdx].duration
-        const dur = Math.min(clipDur, Math.max(0.38, Math.min(0.85, 0.32 + wasAloft * 0.45)))
+        const dur = Math.min(clipDur, Math.max(0.32, Math.min(0.92, 0.32 + impact * 0.58)))
         inst.loco.landingDur = dur
         inst.loco.landingRem = dur
         inst.loco.runLandingRem = 0
       }
     }
   } else {
+    inst.loco.peakFallSpeed = 0
+    inst.loco.fallMeasured = false
     if ((inst.loco.landingRem ?? 0) > 0) inst.loco.landingRem = Math.max(0, (inst.loco.landingRem ?? 0) - dt)
     if ((inst.loco.runLandingRem ?? 0) > 0) inst.loco.runLandingRem = Math.max(0, (inst.loco.runLandingRem ?? 0) - dt)
   }
