@@ -99,6 +99,10 @@ export interface MarcherDrawExtra {
   readonly skipLocalLights?: boolean
   /** Skips the GTAO compute passes and binds the 1.0 fallback AO view without switching shade pipelines (`gtaoOff` shed step, #2114). */
   readonly skipGtao?: boolean
+  /** Skips GI compute passes and zeroes `moonshotInfo.z` + binds `zeroHalfView` without switching shade pipelines (`giOff` shed step, #2646). */
+  readonly skipGi?: boolean
+  /** Skips ReSTIR-DI compute passes and zeroes `moonshotInfo.w` + binds `zeroHalfArrayView` (falling through to clustered lights) without switching shade pipelines (`restirOff` shed step, #2646). */
+  readonly skipRestir?: boolean
   /** Suppresses legacy `inFog()` in `march-shade.ts` when 3D froxel volumetric fog composites after overlays, and zeroes the
    * bank's thickness (`g.fog.x`) so that the far model, which reads it, is not fogged a second time (#407). */
   readonly froxelFogActive?: boolean
@@ -268,6 +272,33 @@ export interface MarcherQualityFlags {
   readonly fastShade?: boolean
 }
 
+/** Five disjoint tiled shade pipelines (`[fallback, sky, ground, wall, soft]`, WS1 slice S7a, #2646). */
+export type TiledShadePipelines = readonly [
+  GPURenderPipeline,
+  GPURenderPipeline,
+  GPURenderPipeline,
+  GPURenderPipeline,
+  GPURenderPipeline,
+]
+
+/** Compile-time telemetry for one variant's 5 disjoint tiled class pipelines (ms, #2646 S7a). */
+export interface ShadeClassCompileRecord {
+  /** Per-bucket driver compile durations in ms: `[fallback, sky, ground, wall, soft]`. */
+  readonly buckets: readonly [number, number, number, number, number]
+  /** Sum of the 5 per-bucket compile durations in ms. */
+  readonly total: number
+  /** Wall-clock ms across the 5-pipeline batch (excluding pre-dismiss loader queue wait). */
+  readonly wall: number
+}
+
+/** Marcher telemetry snapshot for upgrade-warmed tiled class pipeline compiles (#2646 S7a). */
+export interface ShadeClassCompileMs extends ShadeClassCompileRecord {
+  /** Shade variant key of the most recently compiled tiled class set. */
+  readonly key: string
+  /** Recorded compile timings keyed by shade variant key. */
+  readonly byVariant: Readonly<Record<string, ShadeClassCompileRecord>>
+}
+
 export interface Marcher {
   /** The last draw used the requested glass pipeline, including any reflections. */
   readonly glassReady: boolean
@@ -379,6 +410,15 @@ export interface Marcher {
   readonly tileGrid: readonly [number, number]
   /** Reads back the 5 disjoint shade-class bucket counts (`[fallback, sky, ground, wall, soft]`) and `vertexCount`s from `tileArgsBuf`. */
   readShadeTileStats(): Promise<{ counts: readonly [number, number, number, number, number]; vertexCounts: readonly [number, number, number, number, number]; totalTiles: number; grid: readonly [number, number]; maxTiles: number } | null>
+  /**
+   * Returns all 5 disjoint tiled shade pipelines (`[fallback, sky, ground, wall, soft]`) for `variantKey`
+   * (defaulting to the current active shade variant) ONLY when all 5 have compiled, or `null` otherwise (#2646, S7a).
+   */
+  classPipelinesReady(variantKey?: string): TiledShadePipelines | null
+  /** Per-class compile durations (ms) recorded for upgrade-warmed tiled shade pipelines (`null` until one set completes, #2646 S7a). */
+  readonly classCompileMs: ShadeClassCompileMs | null
+  /** Variant keys currently cached or warming in the bounded tiled class pipeline cache (`<= 2` variants, `<= 10` pipelines, #2646 S7a). */
+  readonly liveClassVariants: readonly string[]
   /** A/B switch (#2646, slice R3a), off by default: ReSTIR's raw light is denoised by the GI's and the split reflections'
    *  denoisers, not its own, as with `engine.off('restirOwnDenoise')`. A frame that cannot fold keeps its own. */
   restirFoldDenoise: boolean

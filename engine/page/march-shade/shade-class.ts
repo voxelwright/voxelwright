@@ -109,3 +109,18 @@ export function shadeClassConstants(cls: number): Record<string, number> {
   if (!SHADE_CLASS_NAMES[cls]) throw new RangeError(`${cls} is no shading class`)
   return cls === CLASS_ALL ? {} : { CLASS: cls }
 }
+
+/**
+ * Fragment specialization constants for a disjoint 16x16 tiled class bucket (`0..4`, WS1 slice S7a, #2646):
+ * bucket `0` draws mixed/clear tiles with the monolith (`CLASS = 0`), while pure buckets `1..4` compile with
+ * `CLASS_EXACT = true` (pixel-exact parity with the monolith) and `CLASS_CHECK_DISCARD = false` (skipping redundant
+ * per-pixel `discard` on already-classified pure tiles so Early-Z stays intact).
+ */
+export function shadeTiledClassConstants(bucket: number): Record<string, number> {
+  if (!Number.isInteger(bucket) || bucket < 0 || bucket >= 5) {
+    throw new RangeError(`${bucket} is no tiled shading bucket`)
+  }
+  return bucket === CLASS_ALL
+    ? { CLASS: CLASS_ALL, CLASS_EXACT: 0, CLASS_CHECK_DISCARD: 0 }
+    : { CLASS: bucket, CLASS_EXACT: 1, CLASS_CHECK_DISCARD: 0 }
+}

@@ -330,11 +330,15 @@ test('WGSL structure keeps barriers uniform, respects storage limits, and leaves
   assert.equal(tileListsAsked('?tile_lists=0'), false)
   assert.equal(REFL_PARAMS_BYTES, 64)
 
-  // Verify zero new fragment bindings were added to march-shade layouts.
+  // Verify zero new fragment bindings were added to march-shade layouts (only the vertex-only tileListsBuf storage binding from S7a).
   const pipelinesSrc = readFileSync(new URL('../page/march/pipelines.ts', import.meta.url), 'utf8')
   const shadeEntries = [0, 1, 2, 3].flatMap((n) => [...pipelinesSrc.split(`st.shadeLayout${n} = st.device.createBindGroupLayout(`)[1].split('\n  })')[0].matchAll(/\{ binding: \d+, visibility: ([^,]+), (.+) \},/g)])
-  for (const [line, stages] of shadeEntries) assert.ok(['st.F', 'st.F | C'].includes(stages), line)
-  assert.equal(shadeEntries.filter(([, , what]) => /storage/.test(what)).length, 8)
+  for (const [line, stages] of shadeEntries) assert.ok(['st.F', 'st.F | C', 'st.F | V', 'V'].includes(stages), line)
+  const fragEntries = shadeEntries.filter(([, stages]) => stages.includes('st.F'))
+  const vertEntries = shadeEntries.filter(([, stages]) => stages.includes('V'))
+  assert.equal(fragEntries.filter(([, , what]) => /storage/.test(what)).length, 8)
+  assert.equal(fragEntries.filter(([, , what]) => /^texture:/.test(what)).length, 16)
+  assert.equal(vertEntries.filter(([, , what]) => /storage/.test(what)).length, 1)
 })
 
 function makeStubDevice() {
@@ -620,13 +624,16 @@ test('tileLists: false avoids allocating screen-sized tileListsBuf, and min/phon
   assert.equal(m.tileListsBuf.size, 20 * 12 * 5 * 4)
   m.destroy()
 
-  // Phone / min tier allocates zero tile buffers.
+  // Phone / min tier allocates zero tile-list/args buffers (only the 4-byte dummy storage buffer shared by shadeBind0).
   const phoneStub = makeStubDevice()
   const pm = await marcher(phoneStub.device, 'rgba16float', makeStubWorld(phoneStub.device), false, false, [640, 360], {
     qualityTier: 'min', phone: true, gtao: false, gi: false, sparseVis: false, splitRefl: false, fastShade: true, deferNonCritical: true,
   })
   pm.draw(phoneStub.device.createCommandEncoder(), makeTarget(phoneStub.device, [320, 180]), sampleView, SHADOWS | MIRRORS, 1)
-  assert.deepEqual(phoneStub.buffers.filter((b) => /^march-shade-tile-/.test(b.label)), [])
+  const phoneTileBufs = phoneStub.buffers.filter((b) => /^march-shade-tile-/.test(b.label))
+  assert.equal(phoneTileBufs.length, 1)
+  assert.equal(phoneTileBufs[0].label, 'march-shade-tile-lists-dummy')
+  assert.equal(phoneTileBufs[0].size, 4)
   assert.equal(pm.tileListsRan, false)
   pm.destroy()
 

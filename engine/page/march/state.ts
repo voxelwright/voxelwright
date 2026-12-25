@@ -1,6 +1,6 @@
 // The marcher's shared state (#1603).
 import type { QualityTier } from '../perf-mode.ts'
-import type { CompiledShade } from './pipelines.ts'
+import type { CompiledShade, CompiledTiledShade } from './pipelines.ts'
 import { PipelineVariants } from './variants.ts'
 import type { World } from '../world.ts'
 import type { TraceCodeDeps, ReflCodeDeps } from '../march-trace.ts'
@@ -13,7 +13,7 @@ import type { ComputeSunUpdater } from '../sun-compute.ts'
 import type { GtaoPass } from '../gtao.ts'
 import type { WorldVoxelizer } from '../gi-world.ts'
 import type { RenderGraph } from '../render-graph.ts'
-import type { TargetAux, Marcher, View, SkylineRadianceFeed, WaterCausticsOptions, Air, Beacon, NeonLight, Moon } from './types.ts'
+import type { TargetAux, Marcher, View, SkylineRadianceFeed, WaterCausticsOptions, Air, Beacon, NeonLight, Moon, ShadeClassCompileRecord } from './types.ts'
 import type { createRoadRunoff } from '../road-runoff.ts'
 import type { LocalLights } from '../lights.ts'
 import type { TubeLights } from '../tube-lights.ts'
@@ -213,6 +213,9 @@ export class MarchState {
   readonly visPipelines = new PipelineVariants<GPUComputePipeline>()
   readonly sparsePipelines = new PipelineVariants<readonly [GPUComputePipeline, GPUComputePipeline, GPUComputePipeline]>()
   readonly shadePipelines = new PipelineVariants<CompiledShade>()
+  readonly shadeClassPipelines = new PipelineVariants<CompiledTiledShade>()
+  shadeClassCompileByVariant!: Map<string, ShadeClassCompileRecord>
+  lastClassCompileKey = ''
   drawnShadePipelines!: WeakSet<GPURenderPipeline>
   coldShadeDraws!: number
   coldShadePending!: boolean
@@ -301,6 +304,8 @@ export class MarchState {
   tileListsBuf!: GPUBuffer | null
   /** Bound as the shade tile list when tile-list emission is off, so off allocates no screen-sized tile list. */
   tileNoListBuf!: GPUBuffer | null
+  /** 4-byte dummy storage buffer bound at `@group(0) @binding(11)` (`shadeTileLists`) whenever `tileListsBuf` is inactive. */
+  tileListsDummyBuf!: GPUBuffer
   tileMaxTiles!: number
   tileGrid!: [number, number]
   lastTileListsRan!: boolean

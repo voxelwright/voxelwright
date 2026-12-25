@@ -32,6 +32,8 @@ export interface PipelineRegistrationMeta {
   readonly allowSync?: boolean
   /** Marks a multi-second monolithic pipeline (e.g. `march-shade`) so at most 1 compiles at a time without starving lightweight passes (#1796). */
   readonly heavy?: boolean
+  /** Optional callback receiving the individual driver compile duration in ms (excluding queue wait) once created. */
+  readonly onCompiled?: (compileMs: number) => void
 }
 
 export interface LatePipelineCompileEvent {
@@ -725,6 +727,10 @@ function recordPipelineComplete(
   // Async elapsed time includes waiting for JS to run the completion.
   // Keep its overlap visible without treating it as a blocking call.
   const doneAt = perfNow()
+  const compileDurationMs = round2(Math.max(0, doneAt - startedAtMs))
+  if (meta.onCompiled) {
+    try { meta.onCompiled(compileDurationMs) } catch { /* telemetry must never break pipeline creation */ }
+  }
   noteBusy(sync ? 'compile' : 'async-compile', label, startedAtMs, doneAt)
   if (initiatedAfterDismiss && phase !== 'studio' && phase !== 'idle' && phase !== 'upgrade' && mode !== 'studio' && mode !== 'recovery') {
     const now = doneAt

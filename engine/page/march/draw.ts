@@ -119,22 +119,28 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   // The A/B switch's render pass is made when it is first asked for, not at boot.
   if (!st.halfGbufPipeline && st.self.ablate?.has(CS_SURFACE_GBUF_OFF) && wantsHalfGbuf(st)) ensureHalfGbuf(st)
   const halfMaker = halfGbufMaker(st)
-  const wantGi = Boolean(
+  const giSupported = Boolean(
     !podiumFast && runCompute && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive) && halfMaker !== null
-    && extra?.giActive
     && !isReadback && !wantUnder && !only
     && (flags & SHADOWS) !== 0
     && (flags & (FLAT | HEAT | COUNT | PICK | PLAIN)) === 0
     && w >= 16 && h >= 16,
   )
-  const wantRestir = Boolean(
+  const wantGi = Boolean(giSupported && extra?.giActive && !extra?.skipGi)
+  // Reuse the active USE_GI=1 shade pipeline when `giOff` sheds GI (`extra.skipGi`, zeroing `moonshotInfo.z` and
+  // binding `zeroHalfView`, #2646) so governor shed steps never switch the shade key or trigger mid-play compiles.
+  const shadeUseGi = Boolean(wantGi || (giSupported && st.giOn && Boolean(extra?.skipGi)))
+  const restirSupported = Boolean(
     !podiumFast && runCompute && st.extRestir && halfMaker !== null
-    && extra?.restirActive
     && wantNight && wantsCluster && clusterActiveCount > 0
     && !isReadback && !wantUnder && !only
     && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
     && w >= 16 && h >= 16,
   )
+  const wantRestir = Boolean(restirSupported && extra?.restirActive && !extra?.skipRestir)
+  // Reuse the active USE_RESTIR=1 shade pipeline when `restirOff` sheds ReSTIR (`extra.skipRestir`, zeroing
+  // `moonshotInfo.w` and binding `zeroHalfArrayView` so `litPrimary` evaluates clustered lights directly, #2646).
+  const shadeUseRestir = Boolean(wantRestir || (restirSupported && (st.restirExpected || Boolean(st.extRestir)) && Boolean(extra?.skipRestir)))
 
   if (wantRestir && st.splitReflOn && lampFoldAsked(st)) ensureLampFold(st)
 
@@ -172,7 +178,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     format: targetFormat, readback: isReadback, isUnder: wantUnder,
     mirrors: wantsMirrors, foggy: wantFog, night: wantNight, occ: wantOcc,
     useGtao: shadeUseGtao, useCluster: wantClusterShade, useClusterGobo: wantClusterGobo,
-    useGi: wantGi, useRestir: wantRestir, useSplitRefl: wantSplitRefl,
+    useGi: shadeUseGi, useRestir: shadeUseRestir, useSplitRefl: wantSplitRefl,
     useCaustics: wantCaustics, useStudioPodium: wantStudioPodium,
   })
   const waitingForSplit = Boolean(wantsMirrors && canSplitRefl && !wantSplitRefl && (st.reflLoading || (wantNight && st.reflNightLoading)))
@@ -275,10 +281,12 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   st.shadeExtraBuf[42] = anchor[2]
   st.shadeExtraBuf[43] = extra?.skipLocalLights ? 1 : 0
   // Moonshot half-res G-Buffer dims, GI gain, and ReSTIR-DI active flag (floats 44..47).
+  // Gate on `runGi` / `runRestir` (not `useGi` / `useRestir`) so `giOff` / `restirOff` shed steps keep the same shade
+  // pipeline key while zeroing `moonshotInfo.zw` and skipping GI/ReSTIR sampling cleanly (#2646).
   st.shadeExtraBuf[44] = halfW
   st.shadeExtraBuf[45] = halfH
-  st.shadeExtraBuf[46] = useGi ? (extra?.giGain ?? 0.87) : 0
-  st.shadeExtraBuf[47] = useRestir ? 1 : 0
+  st.shadeExtraBuf[46] = runGi ? (extra?.giGain ?? 0.87) : 0
+  st.shadeExtraBuf[47] = runRestir ? 1 : 0
   // World-fixed pattern lattice phases at the march anchor, wrapped in f64 mod 2048 into [-1024, 1024) so
   // noise2/soft (& 2047) stay seamless across 64-cell anchor hops with zero per-pixel anchor splitting (#407).
   const ax = anchor[0], ay = anchor[1], az = anchor[2]
@@ -629,6 +637,14 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     }
     if (!runGiPass && st.boundGiView !== st.zeroHalfView) {
       st.boundGiView = st.zeroHalfView
+      needShadeBindRebuild = true
+    }
+    if (!runRestirPass && st.boundRestirView !== st.zeroHalfArrayView) {
+      st.boundRestirView = st.zeroHalfArrayView
+      needShadeBindRebuild = true
+    }
+    if (!runHalfGbuf && st.halfGeomView !== null) {
+      st.halfGeomView = null
       needShadeBindRebuild = true
     }
     // Periodically reclaim idle transient textures left behind by prior canvas/viewport resizes.
