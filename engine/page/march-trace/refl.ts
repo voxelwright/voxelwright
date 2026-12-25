@@ -145,10 +145,12 @@ ${ASPHALT_WET_WGSL}
 override NIGHT: bool = false;
 override EMIT_TILE_LISTS: bool = true;
 
+const SHADE_TILE_SPAN_CACHE: u32 = 2560u;
 var<workgroup> wgReflCount: atomic<u32>;
 var<workgroup> wgReflBase: u32;
 var<workgroup> wgTileMask: atomic<u32>;
 var<workgroup> wgSpanRows: array<u32, 1280>;
+var<workgroup> wgRowSpans: array<u32, 2560>;
 
 ${SHADE_CLASS_WGSL}
 ${SHADE_TILE_BUCKET_WGSL}
@@ -767,6 +769,18 @@ fn encodeHalfGbuf(fpx: vec2u, v0: vec4u, v1: vec4f) -> HalfGbufEncoded {
   return res;
 }
 
+// Single-exit v0.w pre-check (#2646, Cut D): true whenever classifyPixel can possibly return hitRefl == true,
+// letting cs_refl_classify and cs_refl_denoise skip vis1Tex loads on matte and sky subpixels with 0.00e+0 drift.
+fn maybeReflectivePacked(packed: u32, wetFrame: bool) -> bool {
+  let rawStuff = packed & 15u;
+  let faceIdx = (packed >> 20u) & 7u;
+  let isGlass = windowGlass(packed);
+  let maybeWater = rawStuff == 5u && faceIdx == 3u;
+  let maybeWet = wetFrame && canWet(rawStuff, faceIdx);
+  let maybeSpec = ((packed & 128u) != 0u && !glassStock(packed) && rawStuff != 13u) || rawStuff == 12u;
+  return isGlass || maybeWater || maybeWet || maybeSpec;
+}
+
 struct ReflClass { hitRefl: bool, isWater: bool, isGlass: bool, isWetTop: bool, isRoughSpec: bool, effRough: f32 }
 
 // Single-exit classifier shared by cs_refl_classify, cs_refl_trace, and cs_refl_denoise.
@@ -844,34 +858,65 @@ fn cs_refl_classify(
   if (inBounds) {
     let bayerStart = rp.state.x & 3u;
     let maxFull = vec2u(rp.dims.x - 1u, rp.dims.y - 1u);
+    let doHalfGbuf = (rp.state.w & SURFACE_HALF_GBUF) != 0u;
+    let wetFrame = shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01;
     var haveSub0 = false;
     var sub0V0 = vec4u(0u);
     var sub0V1 = vec4f(-1.0, 0.0, 0.0, 0.0);
     var loadedSubs = 0u;
     if ((rp.state.w & SURFACE_REFL) != 0u) {
+      var testedSubs = 0u;
       for (var s = 0u; s < 4u; s++) {
         let sub = (bayerStart + s) & 3u;
-        let rawPx = hpx * 2u + bayerSubOffset(sub);
+        let subOff = bayerSubOffset(sub);
+        let rawPx = hpx * 2u + subOff;
+        let inX = rawPx.x < rp.dims.x;
+        let inY = rawPx.y < rp.dims.y;
+        let rawIn = inX && inY;
+        // Out-of-bounds right/bottom odd-edge pixels clamp onto an earlier subpixel in this same 2x2 block:
+        // skip duplicate vis0/vis1 loads once that aliased subpixel has already been tested non-reflective.
+        let effX = select(0u, subOff.x, inX);
+        let effY = select(0u, subOff.y, inY);
+        let effSub = select(select(0u, 3u, effY != 0u), select(2u, 1u, effY != 0u), effX != 0u);
+        if (!rawIn && (testedSubs & (1u << effSub)) != 0u) {
+          if (emitTiles) { loadedSubs |= 1u << sub; }
+          continue;
+        }
+        testedSubs |= 1u << effSub;
         let fpx = min(rawPx, maxFull);
         let v0 = textureLoad(vis0Tex, vec2i(fpx), 0);
-        let v1 = textureLoad(vis1Tex, vec2i(fpx), 0);
+        let packed = v0.w;
+        let hitValid = ((packed >> 23u) & 1u) != 0u;
+        let needReflV1 = hitValid && maybeReflectivePacked(packed, wetFrame);
+        let needPaneV1 = emitTiles && rawIn && tileMirrors && ((packed >> 24u) & 1u) != 0u;
+        let needGbufV1 = doHalfGbuf && sub == 0u && hitValid;
+        let needV1 = needReflV1 || needPaneV1 || needGbufV1;
+        var v1 = vec4f(-1.0, 0.0, 0.0, 0.0);
+        if (needV1) {
+          v1 = textureLoad(vis1Tex, vec2i(fpx), 0);
+        }
         if (emitTiles) {
           loadedSubs |= 1u << sub;
-          if (rawPx.x < rp.dims.x && rawPx.y < rp.dims.y) {
-            let paneMet = tileMirrors && ((v0.w >> 24u) & 1u) != 0u && v1.y >= 0.0;
-            localClassMask |= 1u << shadeClassOf(v0.w, v1.x, paneMet);
+          if (rawIn) {
+            let paneMet = needPaneV1 && v1.y >= 0.0;
+            let hitT = select(select(-1.0, 1.0, hitValid), v1.x, needV1);
+            localClassMask |= 1u << shadeClassOf(packed, hitT, paneMet);
           }
         }
         if (sub == 0u) {
           haveSub0 = true;
-          sub0V0 = v0;
-          sub0V1 = v1;
+          if (doHalfGbuf) {
+            sub0V0 = v0;
+            sub0V1 = v1;
+          }
         }
-        let cls = classifyPixel(fpx, v0, v1, true);
-        if (cls.hitRefl) {
-          picked = true;
-          pickedSub = sub;
-          break;
+        if (needReflV1) {
+          let cls = classifyPixel(fpx, v0, v1, true);
+          if (cls.hitRefl) {
+            picked = true;
+            pickedSub = sub;
+            break;
+          }
         }
       }
     }
@@ -879,11 +924,15 @@ fn cs_refl_classify(
       let fpx0 = min(hpx * 2u, maxFull);
       if (!haveSub0) {
         sub0V0 = textureLoad(vis0Tex, vec2i(fpx0), 0);
-        sub0V1 = textureLoad(vis1Tex, vec2i(fpx0), 0);
+        let hitValid0 = ((sub0V0.w >> 23u) & 1u) != 0u;
+        let needPane0 = emitTiles && tileMirrors && ((sub0V0.w >> 24u) & 1u) != 0u;
+        if (hitValid0 || needPane0) {
+          sub0V1 = textureLoad(vis1Tex, vec2i(fpx0), 0);
+        }
         if (emitTiles) {
           loadedSubs |= 1u;
-          let paneMet = tileMirrors && ((sub0V0.w >> 24u) & 1u) != 0u && sub0V1.y >= 0.0;
-          localClassMask |= 1u << shadeClassOf(sub0V0.w, sub0V1.x, paneMet);
+          let paneMet0 = needPane0 && sub0V1.y >= 0.0;
+          localClassMask |= 1u << shadeClassOf(sub0V0.w, sub0V1.x, paneMet0);
         }
       }
       let hg = encodeHalfGbuf(fpx0, sub0V0, sub0V1);
@@ -955,10 +1004,11 @@ fn cs_refl_classify(
   }
 }
 
-// Stage 1b (#2646, slice S7b): single-workgroup scanline horizontal row-span coalescer.
+// Stage 1b (#2646, slice S7b / Cut D): single-workgroup scanline horizontal row-span coalescer.
 // Runs right after cs_refl_classify in the same compute pass (1 workgroup of 256 row threads = up to 4096 px tall).
-// Reads linear tileGridRW[ty * cols + tx] and emits maximal contiguous same-bucket horizontal spans in strict
-// top-to-bottom, left-to-right scanline order into tileListsRW + DrawIndirectParameters in tileArgsRW[0..4].
+// Scans each row of tileGridRW[ty * cols + tx] once in a flat loop, caching packed (tx0, spanLen, bucket) runs in
+// workgroup shared memory (wgRowSpans + wgSpanRows = 15,360 B <= 16 KiB) with an exact flat-rescan fallback when
+// a row exceeds its per-row cache cap, emitting strict top-to-bottom left-to-right spans into tileListsRW + tileArgsRW[0..4].
 @compute @workgroup_size(256, 1, 1)
 fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
   let cols = rp.tileInfo.x;
@@ -973,28 +1023,38 @@ fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
   var c2 = 0u;
   var c3 = 0u;
   var c4 = 0u;
+  var rowTotal = 0u;
+  var rowCap = 0u;
   if (valid && lidx < rows) {
+    let rawRowCap = SHADE_TILE_SPAN_CACHE / rows;
+    // Keep per-row stride odd so consecutive row threads hit distinct 32-bank shared-memory banks.
+    rowCap = select(rawRowCap, rawRowCap - 1u, (rawRowCap & 1u) == 0u && rawRowCap > 1u);
+    let cacheBase = lidx * rowCap;
     let rowBase = lidx * cols;
-    var tx = 0u;
-    loop {
-      if (tx >= cols) { break; }
-      let idx0 = rowBase + tx;
-      let rawB = select(0u, tileGridRW[idx0], idx0 < gridLen);
-      let b = select(rawB, 0u, rawB >= SHADE_TILE_BUCKETS);
-      tx += 1u;
-      loop {
-        if (tx >= cols) { break; }
+    let raw0 = select(0u, tileGridRW[rowBase], rowBase < gridLen);
+    var curB = select(raw0, 0u, raw0 >= SHADE_TILE_BUCKETS);
+    var tx0 = 0u;
+    for (var tx = 1u; tx <= cols; tx++) {
+      var nextB = SHADE_TILE_BUCKETS;
+      if (tx < cols) {
         let idxN = rowBase + tx;
         let rawN = select(0u, tileGridRW[idxN], idxN < gridLen);
-        let bN = select(rawN, 0u, rawN >= SHADE_TILE_BUCKETS);
-        if (bN != b) { break; }
-        tx += 1u;
+        nextB = select(rawN, 0u, rawN >= SHADE_TILE_BUCKETS);
       }
-      if (b == 0u) { c0 += 1u; }
-      else if (b == 1u) { c1 += 1u; }
-      else if (b == 2u) { c2 += 1u; }
-      else if (b == 3u) { c3 += 1u; }
-      else { c4 += 1u; }
+      if (nextB != curB) {
+        let spanLen = tx - tx0;
+        if (rowTotal < rowCap) {
+          wgRowSpans[cacheBase + rowTotal] = (tx0 & 1023u) | (((spanLen - 1u) & 1023u) << 10u) | (curB << 20u);
+        }
+        rowTotal += 1u;
+        if (curB == 0u) { c0 += 1u; }
+        else if (curB == 1u) { c1 += 1u; }
+        else if (curB == 2u) { c2 += 1u; }
+        else if (curB == 3u) { c3 += 1u; }
+        else { c4 += 1u; }
+        curB = nextB;
+        tx0 = tx;
+      }
     }
   }
   wgSpanRows[lidx] = c0;
@@ -1027,33 +1087,51 @@ fn cs_shade_tile_spans(@builtin(local_invocation_index) lidx: u32) {
     var o2 = wgSpanRows[512u + lidx];
     var o3 = wgSpanRows[768u + lidx];
     var o4 = wgSpanRows[1024u + lidx];
-    let rowBase = lidx * cols;
-    var tx = 0u;
-    loop {
-      if (tx >= cols) { break; }
-      let tx0 = tx;
-      let idx0 = rowBase + tx;
-      let rawB = select(0u, tileGridRW[idx0], idx0 < gridLen);
-      let b = select(rawB, 0u, rawB >= SHADE_TILE_BUCKETS);
-      tx += 1u;
-      loop {
-        if (tx >= cols) { break; }
-        let idxN = rowBase + tx;
-        let rawN = select(0u, tileGridRW[idxN], idxN < gridLen);
-        let bN = select(rawN, 0u, rawN >= SHADE_TILE_BUCKETS);
-        if (bN != b) { break; }
-        tx += 1u;
+    if (rowTotal <= rowCap) {
+      let cacheBase = lidx * rowCap;
+      for (var k = 0u; k < rowTotal; k++) {
+        let entry = wgRowSpans[cacheBase + k];
+        let b = entry >> 20u;
+        let tx0 = entry & 1023u;
+        let spanLen = ((entry >> 10u) & 1023u) + 1u;
+        var slot = 0u;
+        if (b == 0u) { slot = o0; o0 += 1u; }
+        else if (b == 1u) { slot = o1; o1 += 1u; }
+        else if (b == 2u) { slot = o2; o2 += 1u; }
+        else if (b == 3u) { slot = o3; o3 += 1u; }
+        else { slot = o4; o4 += 1u; }
+        let outIdx = b * stride + slot;
+        if (slot < stride && outIdx < listLen) {
+          tileListsRW[outIdx] = packShadeTileSpan(tx0, spanLen, lidx);
+        }
       }
-      let spanLen = tx - tx0;
-      var slot = 0u;
-      if (b == 0u) { slot = o0; o0 += 1u; }
-      else if (b == 1u) { slot = o1; o1 += 1u; }
-      else if (b == 2u) { slot = o2; o2 += 1u; }
-      else if (b == 3u) { slot = o3; o3 += 1u; }
-      else { slot = o4; o4 += 1u; }
-      let outIdx = b * stride + slot;
-      if (slot < stride && outIdx < listLen) {
-        tileListsRW[outIdx] = packShadeTileSpan(tx0, spanLen, lidx);
+    } else {
+      let rowBase = lidx * cols;
+      let raw0 = select(0u, tileGridRW[rowBase], rowBase < gridLen);
+      var curB = select(raw0, 0u, raw0 >= SHADE_TILE_BUCKETS);
+      var tx0 = 0u;
+      for (var tx = 1u; tx <= cols; tx++) {
+        var nextB = SHADE_TILE_BUCKETS;
+        if (tx < cols) {
+          let idxN = rowBase + tx;
+          let rawN = select(0u, tileGridRW[idxN], idxN < gridLen);
+          nextB = select(rawN, 0u, rawN >= SHADE_TILE_BUCKETS);
+        }
+        if (nextB != curB) {
+          let spanLen = tx - tx0;
+          var slot = 0u;
+          if (curB == 0u) { slot = o0; o0 += 1u; }
+          else if (curB == 1u) { slot = o1; o1 += 1u; }
+          else if (curB == 2u) { slot = o2; o2 += 1u; }
+          else if (curB == 3u) { slot = o3; o3 += 1u; }
+          else { slot = o4; o4 += 1u; }
+          let outIdx = curB * stride + slot;
+          if (slot < stride && outIdx < listLen) {
+            tileListsRW[outIdx] = packShadeTileSpan(tx0, spanLen, lidx);
+          }
+          curB = nextB;
+          tx0 = tx;
+        }
       }
     }
   }
@@ -1186,20 +1264,26 @@ fn cs_refl_denoise(@builtin(global_invocation_id) gid: vec3u) {
 
   let bayerStart = rp.state.x & 3u;
   let maxFull = vec2u(rp.dims.x - 1u, rp.dims.y - 1u);
+  let wetFrame = shadeExtra.skyReflect.w >= 0.0 && g.weather.y > 0.01;
   var fpx = min(hpx * 2u + bayerSubOffset(bayerStart), maxFull);
   var v0C = textureLoad(vis0Tex, vec2i(fpx), 0);
   var v1C = textureLoad(vis1Tex, vec2i(fpx), 0);
-  var clsC = classifyPixel(fpx, v0C, v1C, false);
+  var clsC = ReflClass(false, false, false, false, false, 0.9);
+  if (((v0C.w >> 23u) & 1u) != 0u && maybeReflectivePacked(v0C.w, wetFrame)) {
+    clsC = classifyPixel(fpx, v0C, v1C, false);
+  }
   if (!clsC.hitRefl) {
     for (var s = 1u; s < 4u; s++) {
       let sub = (bayerStart + s) & 3u;
       let candPx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
       let cv0 = textureLoad(vis0Tex, vec2i(candPx), 0);
-      let cv1 = textureLoad(vis1Tex, vec2i(candPx), 0);
-      let ccls = classifyPixel(candPx, cv0, cv1, false);
-      if (ccls.hitRefl) {
-        fpx = candPx; v0C = cv0; v1C = cv1; clsC = ccls;
-        break;
+      if (((cv0.w >> 23u) & 1u) != 0u && maybeReflectivePacked(cv0.w, wetFrame)) {
+        let cv1 = textureLoad(vis1Tex, vec2i(candPx), 0);
+        let ccls = classifyPixel(candPx, cv0, cv1, false);
+        if (ccls.hitRefl) {
+          fpx = candPx; v0C = cv0; v1C = cv1; clsC = ccls;
+          break;
+        }
       }
     }
   }

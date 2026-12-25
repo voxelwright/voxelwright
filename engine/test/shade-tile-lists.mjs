@@ -341,8 +341,9 @@ test('WGSL structure keeps barriers uniform, respects storage limits, and leaves
   assert.doesNotMatch(classifyFn, /\b(?:let|var)\s+(?:patch|half|far|filter|sample|cast|pass|from)\s*[:=]/)
   assert.doesNotMatch(spansFn, /\b(?:let|var)\s+(?:patch|half|far|filter|sample|cast|pass|from)\s*[:=]/)
   for (const fn of ['cs_refl_trace', 'cs_refl_denoise', 'cs_env_probe', 'reflLitHit']) {
-    assert.doesNotMatch(extractWgslFn(wgsl, fn), /\b(?:tileArgsRW|tileListsRW|tileGridRW|wgTileMask|wgSpanRows)\b/, `${fn} stays isolated from tile lists`)
+    assert.doesNotMatch(extractWgslFn(wgsl, fn), /\b(?:tileArgsRW|tileListsRW|tileGridRW|wgTileMask|wgSpanRows|wgRowSpans)\b/, `${fn} stays isolated from tile lists`)
   }
+  assert.doesNotMatch(classifyFn, /\b(?:wgSpanRows|wgRowSpans)\b/, 'cs_refl_classify stays isolated from span workgroup arrays')
   assert.equal(TILE_LISTS_OFF, 'tileListsOff')
   assert.equal(SHADE_TILE_LISTS_OFF, 'tileListsOff')
   assert.equal(tileListsAsked(''), true)
@@ -359,6 +360,356 @@ test('WGSL structure keeps barriers uniform, respects storage limits, and leaves
   assert.equal(fragEntries.filter(([, , what]) => /storage/.test(what)).length, 8)
   assert.equal(fragEntries.filter(([, , what]) => /^texture:/.test(what)).length, 16)
   assert.equal(vertEntries.filter(([, , what]) => /storage/.test(what)).length, 1)
+})
+
+function extractBraceBlock(src, marker) {
+  const start = src.indexOf(marker)
+  assert.ok(start >= 0, `expected block marker: ${marker}`)
+  const open = src.indexOf('{', start)
+  assert.ok(open >= 0, `expected opening brace after: ${marker}`)
+  let depth = 0
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++
+    else if (src[i] === '}' && --depth === 0) return src.slice(open, i + 1)
+  }
+  assert.fail(`unbalanced braces after: ${marker}`)
+}
+
+function braceDepthAt(src, pos) {
+  let depth = 0
+  for (let i = 0; i < pos; i++) {
+    if (src[i] === '/' && src[i + 1] === '/') {
+      while (i < pos && src[i] !== '\n') i++
+      continue
+    }
+    if (src[i] === '{') depth++
+    else if (src[i] === '}') depth--
+  }
+  return depth
+}
+
+function wgslTypeBytes(typeExpr) {
+  const t = typeExpr.trim()
+  if (/^(?:u32|i32|f32|atomic<u32>|atomic<i32>)$/.test(t)) return 4
+  const vec = t.match(/^vec([234])(?:u|i|f)$/)
+  if (vec) return Number(vec[1]) * 4
+  const arr = t.match(/^array<\s*([^,>]+?)\s*,\s*(\d+)u?\s*>$/)
+  if (arr) return wgslTypeBytes(arr[1]) * Number(arr[2])
+  assert.fail(`unsupported workgroup type for byte accounting: ${t}`)
+}
+
+test('cs_refl_classify defers vis1Tex loads behind v0.w pre-check and cs_shade_tile_spans stays <= 16 KiB shared memory with uniform barriers', () => {
+  const wgsl = refl()
+  const precheckFn = extractWgslFn(wgsl, 'maybeReflectivePacked')
+  const classifyFn = extractWgslFn(wgsl, 'cs_refl_classify')
+  const denoiseFn = extractWgslFn(wgsl, 'cs_refl_denoise')
+  const spansFn = extractWgslFn(wgsl, 'cs_shade_tile_spans')
+
+  // 1. maybeReflectivePacked is single-exit, reserved-name-free, and uses zero texture/memory loads.
+  assert.equal((precheckFn.match(/\breturn\b/g) ?? []).length, 1, 'maybeReflectivePacked must be single-exit')
+  assert.doesNotMatch(precheckFn, /\btextureLoad\b/, 'maybeReflectivePacked inspects only packed v0.w bits')
+  assert.doesNotMatch(precheckFn, /\b(?:let|var)\s+(?:patch|half|far|filter|sample|cast|pass|from)\s*[:=]/)
+
+  // 2. Inside cs_refl_classify's 4-subpixel Bayer loop, vis1Tex MUST be gated behind the v0.w pre-check (never loaded unconditionally).
+  const bayerLoop = extractBraceBlock(classifyFn, 'for (var s = 0u; s < 4u; s++)')
+  const vis0Pos = bayerLoop.indexOf('textureLoad(vis0Tex,')
+  const precheckPos = bayerLoop.indexOf('maybeReflectivePacked(')
+  const vis1Matches = [...bayerLoop.matchAll(/textureLoad\(\s*vis1Tex\b/g)]
+  assert.ok(vis0Pos > 0 && precheckPos > vis0Pos, 'v0.w pre-check runs after vis0Tex load')
+  assert.equal(vis1Matches.length, 1, 'exactly one gated vis1Tex load inside the 4-subpixel Bayer loop')
+  assert.ok(vis1Matches[0].index > precheckPos, 'vis1Tex load occurs strictly after maybeReflectivePacked pre-check')
+  assert.ok(
+    braceDepthAt(bayerLoop, vis1Matches[0].index) >= 2,
+    'vis1Tex load inside 4-subpixel loop must be nested inside a conditional guard (regression: unconditional vis1Tex load)',
+  )
+  assert.match(bayerLoop, /let\s+needReflV1\s*=\s*hitValid\s*&&\s*maybeReflectivePacked\(/, 'reflection vis1Tex gated on hitValid && maybeReflectivePacked')
+  assert.match(bayerLoop, /let\s+needPaneV1\s*=\s*emitTiles\s*&&\s*rawIn\s*&&\s*tileMirrors\s*&&\s*\(\(packed >> 24u\) & 1u\) != 0u;/, 'mirror pane vis1Tex gated on tileMirrors && bit 24')
+  assert.match(bayerLoop, /let\s+needGbufV1\s*=\s*doHalfGbuf\s*&&\s*sub == 0u\s*&&\s*hitValid;/, 'half-Gbuf vis1Tex gated on solid subpixel 0 only')
+  assert.match(bayerLoop, /if\s*\(\s*!rawIn\s*&&\s*\(testedSubs & \(1u << effSub\)\) != 0u\s*\)/, 'out-of-bounds clamped subpixels skip duplicate vis0/vis1 loads')
+
+  // Half-Gbuf fallback (!haveSub0) also gates vis1Tex on hitValid0 || needPane0 so sky texels do 0 vis1Tex loads.
+  const sub0Fallback = extractBraceBlock(classifyFn, 'if (!haveSub0)')
+  const sub0Vis1 = [...sub0Fallback.matchAll(/textureLoad\(\s*vis1Tex\b/g)]
+  assert.equal(sub0Vis1.length, 1)
+  assert.ok(braceDepthAt(sub0Fallback, sub0Vis1[0].index) >= 2, 'half-Gbuf !haveSub0 vis1Tex load must be guarded on solid/pane')
+
+  // cs_refl_denoise also gates secondary Bayer subpixel vis1Tex loads behind maybeReflectivePacked.
+  const denoiseLoop = extractBraceBlock(denoiseFn, 'for (var s = 1u; s < 4u; s++)')
+  const denoiseVis1 = [...denoiseLoop.matchAll(/textureLoad\(\s*vis1Tex\b/g)]
+  assert.equal(denoiseVis1.length, 1)
+  assert.ok(denoiseLoop.indexOf('maybeReflectivePacked(') > 0 && denoiseVis1[0].index > denoiseLoop.indexOf('maybeReflectivePacked('))
+  assert.ok(braceDepthAt(denoiseLoop, denoiseVis1[0].index) >= 2)
+
+  // 3. Workgroup shared memory budget: cs_shade_tile_spans (and total module) strictly <= 16,384 B (WebGPU baseline cap),
+  //    with uniform top-level workgroupBarrier() control flow and zero early returns.
+  const wgVars = [...wgsl.matchAll(/var<workgroup>\s+(\w+)\s*:\s*([^;]+);/g)].map((m) => ({
+    name: m[1],
+    type: m[2].trim(),
+    bytes: wgslTypeBytes(m[2]),
+  }))
+  assert.ok(wgVars.length >= 4, 'expected module workgroup variables')
+  const moduleWgBytes = wgVars.reduce((s, v) => s + v.bytes, 0)
+  const spansWgBytes = wgVars
+    .filter((v) => new RegExp(`\\b${v.name}\\b`).test(spansFn))
+    .reduce((s, v) => s + v.bytes, 0)
+  const classifyWgBytes = wgVars
+    .filter((v) => new RegExp(`\\b${v.name}\\b`).test(classifyFn))
+    .reduce((s, v) => s + v.bytes, 0)
+  assert.ok(spansWgBytes > 0 && spansWgBytes <= 16_384, `cs_shade_tile_spans shared memory ${spansWgBytes} B exceeds 16,384 B WebGPU limit`)
+  assert.ok(classifyWgBytes > 0 && classifyWgBytes <= 16_384, `cs_refl_classify shared memory ${classifyWgBytes} B exceeds 16,384 B WebGPU limit`)
+  assert.ok(moduleWgBytes <= 16_384, `module total workgroup memory ${moduleWgBytes} B exceeds 16,384 B WebGPU limit`)
+  assert.equal(spansWgBytes, (1280 + 2560) * 4, 'wgSpanRows (5,120 B) + wgRowSpans (10,240 B) == 15,360 B')
+
+  // Verify every workgroupBarrier() in cs_shade_tile_spans and cs_refl_classify executes at top-level depth 1 (uniform control flow).
+  for (const [name, fnBody, expectedBarriers] of [
+    ['cs_refl_classify', classifyFn, 3],
+    ['cs_shade_tile_spans', spansFn, 2],
+  ]) {
+    const fnBlock = fnBody.slice(fnBody.indexOf('{'))
+    const barriers = [...fnBlock.matchAll(/workgroupBarrier\(\)/g)]
+    assert.equal(barriers.length, expectedBarriers, `${name}: expected ${expectedBarriers} barriers`)
+    for (const b of barriers) {
+      assert.equal(braceDepthAt(fnBlock, b.index), 1, `${name}: workgroupBarrier() must sit at uniform top-level scope`)
+    }
+  }
+  assert.equal((spansFn.match(/\breturn\b/g) ?? []).length, 0, 'cs_shade_tile_spans has zero returns')
+  assert.match(spansFn, /wgRowSpans\[cacheBase \+ rowTotal\]\s*=/, 'cs_shade_tile_spans caches row runs in workgroup memory')
+  assert.match(spansFn, /if\s*\(\s*rowTotal <= rowCap\s*\)/, 'cs_shade_tile_spans reads cached spans when row fits and falls back cleanly on overflow')
+})
+
+test('deferred vis1Tex pre-check + OOB alias skip and wgRowSpans fast/overflow paths match reference outputs bit-for-bit', () => {
+  const bayer = [[0, 0], [1, 1], [1, 0], [0, 1]]
+  const canWetCpu = (stuff, faceIdx) => faceIdx === 3 && (stuff === 6 || stuff === 7 || stuff === 2 || stuff === 8 || stuff === 9 || stuff === 10 || stuff === 12 || stuff === 14)
+  const glassStockCpu = (packed) => (packed & 15) === 11 && (packed & 128) !== 0 && (((packed >>> 8) & 255) >= 16) && (((packed >>> 8) & 255) < 248)
+  const windowGlassCpu = (packed) => (packed & 15) === 11 && !glassStockCpu(packed)
+  const maybeReflCpu = (packed, wetFrame) => {
+    const rawStuff = packed & 15
+    const faceIdx = (packed >>> 20) & 7
+    const isGlass = windowGlassCpu(packed)
+    const maybeWater = rawStuff === 5 && faceIdx === 3
+    const maybeWet = wetFrame && canWetCpu(rawStuff, faceIdx)
+    const maybeSpec = ((packed & 128) !== 0 && !glassStockCpu(packed) && rawStuff !== 13) || rawStuff === 12
+    return isGlass || maybeWater || maybeWet || maybeSpec
+  }
+  // Exact mirror of classifyPixel's hitRefl decision (synthetic distance check for water/wet/spec/glass).
+  const hitReflCpu = (packed, v1x, wetFrame) => {
+    if ((((packed >>> 23) & 1) === 0) || v1x < 0) return false
+    const rawStuff = packed & 15
+    const faceIdx = (packed >>> 20) & 7
+    const polished = (packed & 128) !== 0 && !glassStockCpu(packed) && rawStuff !== 13
+    const isGlass = windowGlassCpu(packed)
+    const maybeWater = rawStuff === 5 && faceIdx === 3
+    const maybeWet = wetFrame && canWetCpu(rawStuff, faceIdx) && v1x < 3200
+    const maybeSpec = polished || (rawStuff === 12 && v1x < 2400)
+    if (!(isGlass || maybeWater || maybeWet || maybeSpec)) return false
+    if (isGlass) return v1x < 1500
+    if (maybeWater) return v1x < 6000
+    if (maybeSpec) return v1x < 2400
+    return maybeWet && v1x < 3200
+  }
+
+  // Exhaustive superset invariant: hitReflCpu => hitValid && maybeReflCpu for every material/face/polished/glassStock/wet state.
+  for (const wetFrame of [false, true]) {
+    for (let stuff = 0; stuff < 16; stuff++) {
+      for (let face = 0; face < 7; face++) {
+        for (const pol of [0, 128]) {
+          for (const ci of [0, 32, 248]) {
+            for (const hit of [false, true]) {
+              const packed = packSurf(stuff, { hit, face, ci }) | pol
+              for (const v1x of [-1, 10, 2800, 5000]) {
+                if (hitReflCpu(packed, v1x, wetFrame)) {
+                  assert.ok(hit && maybeReflCpu(packed, wetFrame), `superset violated: stuff=${stuff} face=${face} pol=${pol} ci=${ci} wet=${wetFrame}`)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Measure deferred vis1Tex loads on pure sky & pure dry matte 2x2 blocks, plus odd-dimension parity across all bayerStart.
+  const SKY = 0
+  const BRICK = packSurf(8, { face: 1 })
+  const GLASS = packSurf(11, { face: 1 })
+  const PANE_WALL = packSurf(8, { face: 1, pane: true })
+  const PANE_SKY = packSurf(0, { hit: false, face: 0, pane: true })
+  const ASPHALT_TOP = packSurf(6, { face: 3 })
+  const STEEL_FAR = packSurf(12, { face: 1 })
+  const samples = [
+    [SKY, -1, -1],
+    [BRICK, 40, -1],
+    [GLASS, 40, -1],
+    [PANE_WALL, 40, 10],
+    [PANE_SKY, -1, 10],
+    [ASPHALT_TOP, 40, -1],
+    [STEEL_FAR, 3000, -1],
+  ]
+  const runBlock = (blockPx, dims, { bayerStart, doHalfGbuf, wetFrame, tileMirrors, deferred }) => {
+    const [W, H] = dims
+    let picked = false, pickedSub = 0, localClassMask = 0, loadedSubs = 0, testedSubs = 0, vis1Loads = 0
+    let haveSub0 = false, sub0Hit = false, sub0T = -1
+    for (let s = 0; s < 4; s++) {
+      const sub = (bayerStart + s) & 3
+      const [ox, oy] = bayer[sub]
+      const inX = ox < W, inY = oy < H, rawIn = inX && inY
+      const effX = inX ? ox : 0, effY = inY ? oy : 0
+      const effSub = effX ? (effY ? 1 : 2) : (effY ? 3 : 0)
+      if (deferred && !rawIn && (testedSubs & (1 << effSub)) !== 0) {
+        loadedSubs |= 1 << sub
+        continue
+      }
+      testedSubs |= 1 << effSub
+      const fx = Math.min(ox, W - 1), fy = Math.min(oy, H - 1)
+      const [packed, v1x, v1y] = blockPx[fy * W + fx]
+      const hitValid = ((packed >>> 23) & 1) !== 0
+      const needReflV1 = hitValid && maybeReflCpu(packed, wetFrame)
+      const needPaneV1 = rawIn && tileMirrors && ((packed >>> 24) & 1) !== 0
+      const needGbufV1 = doHalfGbuf && sub === 0 && hitValid
+      const needV1 = !deferred || needReflV1 || needPaneV1 || needGbufV1
+      let lv1x = -1, lv1y = 0
+      if (needV1) { vis1Loads++; lv1x = v1x; lv1y = v1y }
+      loadedSubs |= 1 << sub
+      if (rawIn) {
+        const paneMet = needPaneV1 && lv1y >= 0
+        const hitT = needV1 ? lv1x : (hitValid ? 1 : -1)
+        localClassMask |= 1 << shadeClassOf(packed, hitT, paneMet)
+      }
+      if (sub === 0) { haveSub0 = true; if (doHalfGbuf) { sub0Hit = lv1x >= 0; sub0T = lv1x } }
+      if (needReflV1 && hitReflCpu(packed, lv1x, wetFrame)) {
+        picked = true
+        pickedSub = sub
+        break
+      }
+    }
+    if (doHalfGbuf && !haveSub0) {
+      const [packed, v1x, v1y] = blockPx[0]
+      const hitValid0 = ((packed >>> 23) & 1) !== 0
+      const needPane0 = tileMirrors && ((packed >>> 24) & 1) !== 0
+      let lv1x = -1, lv1y = 0
+      if (!deferred || hitValid0 || needPane0) { vis1Loads++; lv1x = v1x; lv1y = v1y }
+      loadedSubs |= 1
+      const paneMet0 = needPane0 && lv1y >= 0
+      localClassMask |= 1 << shadeClassOf(packed, lv1x, paneMet0)
+      sub0Hit = lv1x >= 0
+      sub0T = lv1x
+    }
+    return { picked, pickedSub, localClassMask, sub0Hit, sub0T, vis1Loads }
+  }
+
+  // Pure sky block: 0 vis1Tex loads even with half-Gbuf ON (vs 4 before).
+  const skyRes = runBlock([[SKY, -1, -1], [SKY, -1, -1], [SKY, -1, -1], [SKY, -1, -1]], [2, 2], { bayerStart: 1, doHalfGbuf: true, wetFrame: false, tileMirrors: true, deferred: true })
+  assert.equal(skyRes.vis1Loads, 0, 'sky block does 0 vis1Tex loads')
+  assert.equal(skyRes.picked, false)
+  assert.equal(skyRes.sub0Hit, false)
+  // Pure dry matte block: 1 vis1Tex load with half-Gbuf ON (75% cut), 0 with half-Gbuf OFF (100% cut).
+  const matteOn = runBlock([[BRICK, 40, -1], [BRICK, 40, -1], [BRICK, 40, -1], [BRICK, 40, -1]], [2, 2], { bayerStart: 2, doHalfGbuf: true, wetFrame: false, tileMirrors: true, deferred: true })
+  const matteOff = runBlock([[BRICK, 40, -1], [BRICK, 40, -1], [BRICK, 40, -1], [BRICK, 40, -1]], [2, 2], { bayerStart: 2, doHalfGbuf: false, wetFrame: false, tileMirrors: true, deferred: true })
+  assert.equal(matteOn.vis1Loads, 1, 'dry matte block with half-Gbuf loads only subpixel 0 vis1Tex')
+  assert.equal(matteOff.vis1Loads, 0, 'dry matte block without half-Gbuf loads 0 vis1Tex')
+
+  // Seeded parity across odd/even 2x2 blocks (1x1, 2x1, 1x2, 2x2), all bayerStart, wet/dry, gbuf, mirrors.
+  let sSeed = 0xc0ffee11
+  const next = () => { sSeed = (Math.imul(sSeed, 1664525) + 1013904223) >>> 0; return sSeed }
+  for (const dims of [[1, 1], [2, 1], [1, 2], [2, 2]]) {
+    for (let trial = 0; trial < 80; trial++) {
+      const block = Array.from({ length: dims[0] * dims[1] }, () => samples[next() % samples.length])
+      const opts = { bayerStart: trial & 3, doHalfGbuf: (trial & 4) !== 0, wetFrame: (trial & 8) !== 0, tileMirrors: (trial & 16) !== 0 }
+      const ref = runBlock(block, dims, { ...opts, deferred: false })
+      const opt = runBlock(block, dims, { ...opts, deferred: true })
+      assert.equal(opt.picked, ref.picked)
+      assert.equal(opt.pickedSub, ref.pickedSub)
+      assert.equal(opt.localClassMask, ref.localClassMask)
+      if (opts.doHalfGbuf) {
+        assert.equal(opt.sub0Hit, ref.sub0Hit)
+        assert.equal(opt.sub0T, ref.sub0T)
+      }
+      assert.ok(opt.vis1Loads <= ref.vis1Loads)
+    }
+  }
+
+  // 4. CPU parity mirror of cs_shade_tile_spans wgRowSpans cache (fast path + overflow fallback) across row counts.
+  const SHADE_TILE_SPAN_CACHE = 2560
+  const runSpansKernelCpu = (tileGrid, cols, rows) => {
+    const stride = cols * rows
+    const wgRowSpans = new Uint32Array(SHADE_TILE_SPAN_CACHE)
+    const rowCounts = Array.from({ length: 5 }, () => new Uint32Array(rows))
+    const rowTotals = new Uint32Array(rows)
+    const rawRowCap = Math.floor(SHADE_TILE_SPAN_CACHE / rows)
+    const rowCap = (rawRowCap & 1) === 0 && rawRowCap > 1 ? rawRowCap - 1 : rawRowCap
+    assert.ok(rowCap >= 9 && (rowCap & 1) === 1, `rows=${rows}: odd conflict-free rowCap=${rowCap}`)
+    assert.ok(rows * rowCap <= SHADE_TILE_SPAN_CACHE, `rows=${rows}: ${rows * rowCap} <= ${SHADE_TILE_SPAN_CACHE}`)
+    let cachedRows = 0, overflowRows = 0
+    for (let lidx = 0; lidx < rows; lidx++) {
+      const cacheBase = lidx * rowCap
+      const rowBase = lidx * cols
+      let curB = tileGrid[rowBase] < 5 ? tileGrid[rowBase] : 0
+      let tx0 = 0, rowTotal = 0
+      for (let tx = 1; tx <= cols; tx++) {
+        const nextB = tx < cols ? (tileGrid[rowBase + tx] < 5 ? tileGrid[rowBase + tx] : 0) : 5
+        if (nextB !== curB) {
+          const spanLen = tx - tx0
+          if (rowTotal < rowCap) wgRowSpans[cacheBase + rowTotal] = ((tx0 & 1023) | (((spanLen - 1) & 1023) << 10) | (curB << 20)) >>> 0
+          rowTotal++
+          rowCounts[curB][lidx]++
+          curB = nextB
+          tx0 = tx
+        }
+      }
+      rowTotals[lidx] = rowTotal
+    }
+    const counts = [0, 0, 0, 0, 0]
+    for (let b = 0; b < 5; b++) {
+      let sum = 0
+      for (let r = 0; r < rows; r++) { const cnt = rowCounts[b][r]; rowCounts[b][r] = sum; sum += cnt }
+      counts[b] = sum
+    }
+    const lists = new Uint32Array(5 * stride)
+    for (let lidx = 0; lidx < rows; lidx++) {
+      const off = [0, 1, 2, 3, 4].map((b) => rowCounts[b][lidx])
+      if (rowTotals[lidx] <= rowCap) {
+        cachedRows++
+        const cacheBase = lidx * rowCap
+        for (let k = 0; k < rowTotals[lidx]; k++) {
+          const entry = wgRowSpans[cacheBase + k]
+          const b = entry >>> 20
+          const tx0 = entry & 1023
+          const spanLen = ((entry >>> 10) & 1023) + 1
+          lists[b * stride + off[b]++] = packShadeTileSpan(tx0, spanLen, lidx)
+        }
+      } else {
+        overflowRows++
+        const rowBase = lidx * cols
+        let curB = tileGrid[rowBase] < 5 ? tileGrid[rowBase] : 0
+        let tx0 = 0
+        for (let tx = 1; tx <= cols; tx++) {
+          const nextB = tx < cols ? (tileGrid[rowBase + tx] < 5 ? tileGrid[rowBase + tx] : 0) : 5
+          if (nextB !== curB) {
+            lists[curB * stride + off[curB]++] = packShadeTileSpan(tx0, tx - tx0, lidx)
+            curB = nextB
+            tx0 = tx
+          }
+        }
+      }
+    }
+    return { counts, lists, cachedRows, overflowRows }
+  }
+
+  for (const [cols, rows] of [[1, 1], [17, 2], [120, 68], [160, 64], [212, 81], [215, 90], [64, 256]]) {
+    const grid = new Uint32Array(cols * rows)
+    for (let r = 0; r < rows; r++) {
+      for (let x = 0; x < cols; x++) {
+        // Mix sparse sky/wall runs (cached path) and alternating checkerboard rows (overflow fallback!).
+        grid[r * cols + x] = (r % 7 === 0) ? ((x & 1) ? CLASS_SKY : CLASS_WALL) : Math.min(4, Math.floor((x * 5) / cols))
+      }
+    }
+    const exp = coalesceShadeTileSpans(grid, cols, rows)
+    const got = runSpansKernelCpu(grid, cols, rows)
+    assert.deepEqual(got.counts, exp.counts, `${cols}x${rows}: span counts match`)
+    assert.deepEqual(got.lists, exp.lists, `${cols}x${rows}: packed span lists bit-identical`)
+    assert.ok(got.cachedRows > 0, `${cols}x${rows}: sparse rows take shared-memory fast path`)
+    if (cols > 60) assert.ok(got.overflowRows > 0, `${cols}x${rows}: checkerboard rows exercise overflow fallback cleanly`)
+  }
 })
 
 function makeStubDevice() {
