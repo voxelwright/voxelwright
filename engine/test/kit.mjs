@@ -97,6 +97,7 @@ export const CORE_TIMING_TESTS = new Set([
   'sports::tests::perf_20_active_balls_1s_under_half_ms',
   'support::tests::support_job_slice_budget_and_speedup_benchmark',
   'tests::fine_rows_across_a_far_sector_are_quick',
+  'water::tests::a_tank_with_a_hole_in_it_empties_over_the_yard',
   'water::tests::large_body_buoyancy_stays_under_budget',
 ])
 
