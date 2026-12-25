@@ -10,8 +10,6 @@ import { RAIN_PUDDLE_WGSL } from './sky.ts'
 import { STYLE_C, warmWindowWgsl, nightGlowAtWgsl } from '../style.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from '../env-probe.ts'
-import { GI_ALBEDO_LIFT_WGSL, GI_BOUNCE_FEEDBACK, GI_SKY_GAIN, GI_SUN_GAIN, giSpecularBindings, RADIANCE_AT_WGSL } from '../gi/sample.ts'
-import { ROUGH_REFL_FROM, ROUGH_REFL_FULL, ROUGH_REFL_POOL } from '../rough-refl.ts'
 import { SHADE_CLASS_WGSL } from '../march-shade/shade-class.ts'
 import { SHADE_TILE_BUCKET_WGSL } from '../march-shade/tile-lists.ts'
 
@@ -28,336 +26,6 @@ export interface ReflCodeDeps {
   EDITS: number
   TRIES: number
 }
-// Stage 3 of the module below, the whole of `cs_refl_denoise`. Shared with the entry point that also carries the lamps.
-const REFL_DENOISE_BODY = /* wgsl */ `  let hpx = gid.xy;
-  if (hpx.x >= rp.dims.z || hpx.y >= rp.dims.w) { return; }
-  let rawC = textureLoad(reflRawIn, vec2i(hpx), 0);
-  if (rawC.a < 0.0) {
-    textureStore(reflHistOut, vec2i(hpx), vec4f(0.0, 0.0, 0.0, -1.0));
-    textureStore(reflMetaOut, vec2i(hpx), vec4f(0.0));
-    return;
-  }
-
-  let bayerStart = rp.state.x & 3u;
-  let maxFull = vec2u(rp.dims.x - 1u, rp.dims.y - 1u);
-  var fpx = min(hpx * 2u + bayerSubOffset(bayerStart), maxFull);
-  var v0C = textureLoad(vis0Tex, vec2i(fpx), 0);
-  var v1C = textureLoad(vis1Tex, vec2i(fpx), 0);
-  var clsC = classifyPixel(fpx, v0C, v1C, false);
-  if (!clsC.hitRefl) {
-    for (var s = 1u; s < 4u; s++) {
-      let sub = (bayerStart + s) & 3u;
-      let candPx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
-      let cv0 = textureLoad(vis0Tex, vec2i(candPx), 0);
-      let cv1 = textureLoad(vis1Tex, vec2i(candPx), 0);
-      let ccls = classifyPixel(candPx, cv0, cv1, false);
-      if (ccls.hitRefl) {
-        fpx = candPx; v0C = cv0; v1C = cv1; clsC = ccls;
-        break;
-      }
-    }
-  }
-  let rdC = reflRayAt(fpx);
-  let hitT = max(v1C.x, 0.0);
-  let linZ = max(hitT * dot(rdC, g.forward), 1.0);
-  let curTag = f32(visSurfTag(v0C, true));
-  let effRough = clamp(clsC.effRough, 0.045, 1.0);
-  let isSharp = effRough < 0.08;
-
-  // 3x3 visSurfTag plane-ID + depth spatial filter & variance moments.
-  let maxH = vec2i(i32(rp.dims.z) - 1, i32(rp.dims.w) - 1);
-  let invZSig = 1.0 / max(linZ * 0.08, 1.5);
-  let neighborGain = select(1.0, 0.14, isSharp);
-  var sumCol = rawC.rgb;
-  var sumW = 1.0;
-  var m1 = rawC.rgb;
-  var m2 = rawC.rgb * rawC.rgb;
-  var mW = 1.0;
-
-  for (var oy = -1; oy <= 1; oy++) {
-    for (var ox = -1; ox <= 1; ox++) {
-      if (ox == 0 && oy == 0) { continue; }
-      let nCoord = clamp(vec2i(hpx) + vec2i(ox, oy), vec2i(0), maxH);
-      let nRaw = textureLoad(reflRawIn, nCoord, 0);
-      if (nRaw.a < 0.0) { continue; }
-      let nfpx = min(vec2u(nCoord) * 2u + bayerSubOffset(bayerStart), maxFull);
-      let v0N = textureLoad(vis0Tex, vec2i(nfpx), 0);
-      let planeW = sameVoxelPlane(v0C, v0N);
-      if (planeW <= 0.1) { continue; }
-      let v1N = textureLoad(vis1Tex, vec2i(nfpx), 0);
-      if (v1N.x < 0.0) { continue; }
-      let nLinZ = max(v1N.x * dot(reflRayAt(nfpx), g.forward), 1.0);
-      let dzW = exp(-abs(nLinZ - linZ) * invZSig);
-      let kern = select(0.55, 0.80, ox == 0 || oy == 0);
-      let w = kern * planeW * dzW * neighborGain;
-      sumCol += nRaw.rgb * w;
-      sumW += w;
-      let mw = planeW * dzW;
-      m1 += nRaw.rgb * mw;
-      m2 += (nRaw.rgb * nRaw.rgb) * mw;
-      mW += mw;
-    }
-  }
-  let spatCol = sumCol / max(sumW, 1e-4);
-  let meanCol = m1 / max(mW, 1e-4);
-  let variance = max(m2 / max(mW, 1e-4) - meanCol * meanCol, vec3f(0.0));
-  let sigma = sqrt(variance);
-
-  // Temporal reprojection using virtual reflection path (hit.t + reflT) with surface-point fallback and plane-ID validation.
-  var outCol = spatCol;
-  var outReflT = rawC.a;
-  var outLen = 1.0;
-  if (rp.state.y != 0u && shadeExtra.info.x >= 0.5 && rp.prevDims.x >= 1.0 && rp.prevDims.y >= 1.0) {
-    let prevMax = max(vec2i(rp.prevDims.xy) - vec2i(1), vec2i(0));
-    var histValid = false;
-    var prevHist = vec4f(0.0);
-    var prevMeta = vec4f(0.0);
-
-    // 1. Virtual reflection path (hit.t + reflT) tracks reflected parallax across smooth & moderately glossy planes.
-    let useVirt = rawC.a >= 0.0 && effRough < 0.30;
-    if (useVirt) {
-      let virtDist = select(hitT + 20000.0, hitT + min(rawC.a, 20000.0), rawC.a < 59000.0);
-      let vClip = shadeExtra.prevViewProj * vec4f(g.eye + rdC * virtDist, 1.0);
-      if (vClip.w > 1e-4) {
-        let vNdc = vClip.xy / vClip.w;
-        let vUV = vec2f(vNdc.x * 0.5 + 0.5, 0.5 - vNdc.y * 0.5);
-        if (all(vUV >= vec2f(0.0)) && all(vUV < vec2f(1.0))) {
-          let pCoord = clamp(vec2i(floor(vUV * rp.prevDims.xy)), vec2i(0), prevMax);
-          let hTap = textureLoad(reflHistIn, pCoord, 0);
-          let mTap = textureLoad(reflMetaIn, pCoord, 0);
-          if (hTap.a >= 0.0 && mTap.b > 0.5 && abs(mTap.r - curTag) < 0.5 && abs(mTap.g - linZ) < max(linZ * 0.14, 2.5)) {
-            histValid = true;
-            prevHist = hTap;
-            prevMeta = mTap;
-          }
-        }
-      }
-    }
-    // 2. Fallback to surface-point reprojection for rough GGX lobes or window-edge parallax clips.
-    if (!histValid) {
-      let sClip = shadeExtra.prevViewProj * vec4f(g.eye + rdC * hitT, 1.0);
-      if (sClip.w > 1e-4) {
-        let sNdc = sClip.xy / sClip.w;
-        let sUV = vec2f(sNdc.x * 0.5 + 0.5, 0.5 - sNdc.y * 0.5);
-        if (all(sUV >= vec2f(0.0)) && all(sUV < vec2f(1.0))) {
-          let pCoord = clamp(vec2i(floor(sUV * rp.prevDims.xy)), vec2i(0), prevMax);
-          let hTap = textureLoad(reflHistIn, pCoord, 0);
-          let mTap = textureLoad(reflMetaIn, pCoord, 0);
-          if (hTap.a >= 0.0 && mTap.b > 0.5 && abs(mTap.r - curTag) < 0.5 && abs(mTap.g - linZ) < max(linZ * 0.14, 2.5)) {
-            histValid = true;
-            prevHist = hTap;
-            prevMeta = mTap;
-          }
-        }
-      }
-    }
-
-    if (histValid) {
-      let gamma = mix(1.35, 2.4, smoothstep(0.06, 0.35, effRough));
-      let pad = vec3f(0.025) + meanCol * 0.04;
-      let clamped = clamp(prevHist.rgb, max(meanCol - sigma * gamma - pad, vec3f(0.0)), meanCol + sigma * gamma + pad);
-      let maxLen = mix(4.0, 12.0, smoothstep(0.05, 0.35, effRough));
-      outLen = min(prevMeta.b + 1.0, maxLen);
-      let alpha = 1.0 / outLen;
-      outCol = mix(clamped, spatCol, alpha);
-      if (prevHist.a >= 0.0 && prevHist.a < 59000.0 && rawC.a < 59000.0) {
-        outReflT = mix(prevHist.a, rawC.a, 0.25);
-      }
-    }
-  }
-
-  textureStore(reflHistOut, vec2i(hpx), vec4f(min(max(outCol, vec3f(0.0)), vec3f(60000.0)), outReflT));
-  textureStore(reflMetaOut, vec2i(hpx), vec4f(curTag, min(linZ, 65000.0), outLen, effRough));`
-
-// ReSTIR's lamp specular in the reflections' denoiser (#2646, slice R3a). It is not added to `reflRaw`. That one is the
-// light arriving along the mirror ray, scaled by the shade's Fresnel mask later and marked -1 where nothing was traced;
-// the lamps' is already weighted by the BRDF and is there on matte surfaces, where that mask is 0 and nothing could
-// divide it out. The two also sample different pixels of the half-res tile. So it has its own inputs and outputs.
-const LAMP_SPEC_DENOISE_WGSL = /* wgsl */ `
-struct LampFoldParams {
-  // x: last frame's history is valid (0 or 1), y: the new frame's share of the blend, zw: unused
-  cfg: vec4f,
-}
-@group(1) @binding(21) var<uniform> lampFold: LampFoldParams;
-// ReSTIR's raw specular: rgb radiance, a 0 where this pixel's history must go.
-@group(1) @binding(22) var lampRawIn: texture_2d<f32>;
-@group(1) @binding(23) var halfGeomIn: texture_2d<f32>;
-@group(1) @binding(24) var halfMatIn: texture_2d<f32>;
-// rgb: denoised specular, a: the linear depth it was seen at (0: sky).
-@group(1) @binding(25) var lampHistIn: texture_2d<f32>;
-@group(1) @binding(26) var lampHistOut: texture_storage_2d<rgba16float, write>;
-// The layer the shade reads.
-@group(1) @binding(27) var lampSpecOut: texture_storage_2d<rgba16float, write>;
-
-fn lampTag(c: vec2i) -> u32 {
-  return u32(floor(clamp(textureLoad(halfMatIn, c, 0).a, 0.0, 1.0) * 255.0 + 0.5));
-}
-
-// How far a neighbour may lend its light: 0 on another plane, else ReSTIR's own normal and depth falloff.
-fn lampEdge(q: vec2i, curN: vec3f, curZ: f32, curTag: u32) -> f32 {
-  let geom = textureLoad(halfGeomIn, q, 0);
-  let tag = lampTag(q);
-  let nd = dot(curN, geom.xyz);
-  var w = 0.0;
-  if (geom.w > 0.0 && nd >= 0.85 && (curTag == 0u || tag == 0u || curTag == tag)) {
-    let nd2 = nd * nd;
-    let nd4 = nd2 * nd2;
-    let nd8 = nd4 * nd4;
-    w = nd8 * nd8 * nd8 * nd8 * exp(-abs(geom.w - curZ) / max(curZ * 0.025, 1.2));
-  }
-  return w;
-}
-
-// One 5x5 edge-stopping filter of this frame's specular, then a blend with last frame's at the same surface point.
-fn denoiseLampSpec(hpx: vec2u) {
-  let px = vec2i(hpx);
-  let geom = textureLoad(halfGeomIn, px, 0);
-  var outSpec = vec3f(0.0);
-  if (geom.w > 0.0) {
-    let curTag = lampTag(px);
-    let maxH = vec2i(rp.dims.zw) - vec2i(1);
-
-    // Single bright spikes are held to five times the mean of the pixels around them, the brightest left out.
-    var ringSum = 0.0;
-    var ringMax = 0.0;
-    var ringN = 0.0;
-    for (var ry = -1; ry <= 1; ry++) {
-      for (var rx = -1; rx <= 1; rx++) {
-        let q = px + vec2i(rx, ry);
-        if (any(q < vec2i(0)) || any(q > maxH) || lampEdge(q, geom.xyz, geom.w, curTag) <= 0.0) { continue; }
-        let lum = dot(max(textureLoad(lampRawIn, q, 0).rgb, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
-        ringSum += lum;
-        ringMax = max(ringMax, lum);
-        ringN += 1.0;
-      }
-    }
-    let most = select(65000.0, (ringSum - ringMax) / max(ringN - 1.0, 1.0) * 5.0 + 1.0, ringN >= 3.0);
-
-    let kern = array<f32, 3>(1.0, 0.85, 0.55);
-    var sum = vec3f(0.0);
-    var sum2 = vec3f(0.0);
-    var sumW = 0.0;
-    for (var dy = -2; dy <= 2; dy++) {
-      for (var dx = -2; dx <= 2; dx++) {
-        let q = px + vec2i(dx, dy);
-        if (any(q < vec2i(0)) || any(q > maxH)) { continue; }
-        let w = kern[abs(dx)] * kern[abs(dy)] * lampEdge(q, geom.xyz, geom.w, curTag);
-        if (w <= 1e-5) { continue; }
-        let raw = max(textureLoad(lampRawIn, q, 0).rgb, vec3f(0.0));
-        let lum = dot(raw, vec3f(0.2126, 0.7152, 0.0722));
-        let c = raw * min(1.0, most / max(lum, 1e-4));
-        sum += c * w;
-        sum2 += c * c * w;
-        sumW += w;
-      }
-    }
-    let mean = sum / max(sumW, 1e-4);
-    outSpec = mean;
-
-    let keep = lampFold.cfg.x > 0.5 && textureLoad(lampRawIn, px, 0).a >= 0.5;
-    if (keep && shadeExtra.info.x >= 0.5 && rp.prevDims.x >= 1.0 && rp.prevDims.y >= 1.0) {
-      // The half-res tile's first pixel is the one the half G-buffer and ReSTIR shaded. Last frame's clip w is the
-      // linear depth this point had then, so a camera closing on a still wall keeps its history.
-      let fpx = hpx * 2u;
-      let rd = reflRayAt(fpx);
-      let clip = shadeExtra.prevViewProj * vec4f(g.eye + rd * (geom.w / max(dot(rd, g.forward), 1e-3)), 1.0);
-      if (clip.w > 1e-4) {
-        let ndc = clip.xy / clip.w;
-        let jitUV = (vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy) / g.res;
-        let moved = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) - jitUV;
-        let prevUV = (vec2f(px) + vec2f(0.5)) / vec2f(rp.dims.zw) + moved;
-        let prevPos = prevUV * rp.prevDims.xy - vec2f(0.5);
-        let base = vec2i(floor(prevPos));
-        let f = prevPos - vec2f(base);
-        let prevMax = vec2i(rp.prevDims.xy) - vec2i(1);
-        var histSum = vec3f(0.0);
-        var histW = 0.0;
-        for (var i = 0; i < 4; i++) {
-          let o = vec2i(i & 1, i >> 1u);
-          let tc = base + o;
-          if (any(tc < vec2i(0)) || any(tc > prevMax)) { continue; }
-          let h = textureLoad(lampHistIn, tc, 0);
-          if (h.a <= 0.0 || abs(h.a - clip.w) > clip.w * 0.05) { continue; }
-          let w = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
-          histSum += max(h.rgb, vec3f(0.0)) * w;
-          histW += w;
-        }
-        if (histW > 0.01) {
-          // Depth alone validates the history, so it is also held to the range of this frame's neighbourhood.
-          let sigma = sqrt(max(sum2 / max(sumW, 1e-4) - mean * mean, vec3f(0.0)));
-          let pad = sigma * 2.4 + mean * 0.04 + vec3f(0.025);
-          let hist = clamp(histSum / histW, max(mean - pad, vec3f(0.0)), mean + pad);
-          outSpec = mix(hist, mean, lampFold.cfg.y);
-        }
-      }
-    }
-  }
-  outSpec = min(outSpec, vec3f(65000.0));
-  textureStore(lampHistOut, px, vec4f(outSpec, min(geom.w, 65000.0)));
-  textureStore(lampSpecOut, px, vec4f(outSpec, 1.0));
-}
-
-// Stage 3 with the lamps: every half-res pixel has lamp light, so theirs runs before the reflections' early exit.
-@compute @workgroup_size(8, 8, 1)
-fn cs_refl_denoise_lamps(@builtin(global_invocation_id) gid: vec3u) {
-  if (gid.x < rp.dims.z && gid.y < rp.dims.w) { denoiseLampSpec(gid.xy); }
-${REFL_DENOISE_BODY}
-}
-`
-
-/** The shade's gain on the sun (`shadePbrAo` in march/wgsl-lib.ts). */
-const SHADE_SUN_GAIN = 3.6
-
-/**
- * A rough ray's hit lit by the GI clipmap (#2646, slice R5). The hit is shaded as `reflLitHit` shades it but in the shade
- * of everything, which looks nothing up. What the clipmap holds over the open sky's share is added: the sun where it
- * falls, and the light of lamps and signs. That stands in for the sun map, the neon and the local lights' loop.
- */
-const roughHitWgsl = (world: World) => /* wgsl */ `
-${giSpecularBindings(3, 0)}
-${GI_ALBEDO_LIFT_WGSL}${RADIANCE_AT_WGSL}
-// Whether this pixel's ray takes the clipmap's light this frame: more of them do from one roughness to the other, and the
-// denoiser blends the two, so no edge shows where the roughness crosses the band and no ray pays for both. A pool fades
-// it out the same way.
-fn roughHitShare(effRough: f32, wetPool: f32, hpx: vec2u, frame: u32) -> bool {
-  let share = smoothstep(${wgslF32(ROUGH_REFL_FROM)}, ${wgslF32(ROUGH_REFL_FULL)}, effRough) * (1.0 - smoothstep(0.0, ${wgslF32(ROUGH_REFL_POOL)}, wetPool));
-  return share > reflHash3i(vec3i(vec2i(hpx), i32(frame & 63u)), 97u);
-}
-// .a = 0: shade this hit in full. The clipmap holds nothing there, or the hit is itself a light, which it holds dimmed.
-fn roughHitLight(ro: vec3f, rd: vec3f, hit: Hit) -> vec4f {
-  let stuff = hit.kind & 15u;
-  let p = ro + rd * hit.t;
-  var n = hit.n;
-  if (dot(n, n) < 0.5) { n = -rd; }
-  var res = vec4f(0.0);
-  if (stuff != 15u && !(NIGHT && g.weather.z > 0.0 && windowGlass(hit.kind))) { res = radianceAt(p + shadeExtra.anchorInfo.xyz, n); }
-  if (res.a > 0.0) {
-    let m = looks.material[stuff];
-    let ci = (hit.kind >> 8u) & 255u;
-    var albedo = m.colour;
-    if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb; }
-    let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
-    let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
-    ${STYLE_C ? `nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), '0.14')};
-    ` : ''}var col = shadePbr(albedo, n, rd, g.sun, 0.0, 1.0, surfRough, m.glow, surfMet);${STYLE_C ? ' nightGlowW = vec2f(0.0);' : ''}
-    // From the voxel's lifted paint to this cell's own, less what an open sky alone would have put there: \`col\` has that.
-    let paint = clamp(albedo, vec3f(0.0), vec3f(1.0));
-    let unlift = min(paint / max(giLiftAlbedo(paint), vec3f(1e-3)), vec3f(1.0));
-    let sky = g.lightFill.rgb * ((${wgslF32(GI_SKY_GAIN.base)} + ${wgslF32(GI_SKY_GAIN.day)} * g.day) * ${wgslF32(GI_BOUNCE_FEEDBACK)} * (0.75 + 0.25 * n.y));
-    let over = max(res.rgb * unlift - paint * sky, vec3f(0.0));
-    // By day that is the sun, brighter in the clipmap than in the shade. By night it is lamps and signs, as they are.
-    let sunGain = ${wgslF32(SHADE_SUN_GAIN)} / (${wgslF32(GI_SUN_GAIN.base)} + ${wgslF32(GI_SUN_GAIN.day)} * g.day);
-    col += over * mix(1.0, sunGain, smoothstep(0.0, 0.25, g.day));
-    if (NIGHT && g.weather.z > 0.0) {
-      // Landmarks and bridges light themselves, and the clipmap does not know them.
-      let dark = g.weather.z;
-      col += (landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1) + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0) + spanLight(p, n, albedo, 0.0) * clamp(dark * 1.25, 0.0, 1.0);
-    }
-    res = vec4f(col, 1.0);
-  }
-  return res;
-}
-`
 
 /**
  * Generates Pass 1.6 — Compacted Material-Split Reflection Indirect Worklist + 2x2 Bayer Temporal Rough GGX Denoiser (#601).
@@ -373,13 +41,8 @@ fn roughHitLight(ro: vec3f, rd: vec3f, hit: Hit) -> vec4f {
  *      exact mirror or R2-rotated GGX lobe rays and shading via `litReflect` + Hillaire `skyBasePhys`.
  *   3. `cs_refl_denoise`: 3x3 `visSurfTag` plane-ID bilateral filter + virtual reflection path (`hit.t + reflT`)
  *      temporal reprojection with plane-ID validation and variance clamping into ping-pong `reflHistOut` / `reflMetaOut`.
- *
- * `lampFold` adds `cs_refl_denoise_lamps` (#2646, slice R3a): the third stage with ReSTIR's raw lamp specular filtered
- * beside the reflections. `roughClipmap` (slice R5) lights the hits of rough rays from the GI clipmap (`roughHitWgsl`),
- * which only `cs_refl_trace` binds, as group 3. Without either the text is the shipped module.
  */
-export function reflCode(world: World, deps: ReflCodeDeps, useF16: boolean, lampFold = false, roughClipmap = false): string {
-  const rough = (wgsl: string) => (roughClipmap ? wgsl : '')
+export function reflCode(world: World, deps: ReflCodeDeps, useF16: boolean): string {
   const fine = fineCellWgsl(deps.TRIES)
   const marchedRefl = `var hit = reflMarch(ro, rd, t0, level0, most, wide, spread, rough, eyed);${
     world.options.bricks ? `\n  if ((hit.kind & 64u) != 0u) { hit = refine(ro, rd, hit, most, wide, spread, rough, eyed); }` : ''
@@ -1006,7 +669,7 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, given: f32) -> vec3f
   }
   return col;
 }
-${rough(roughHitWgsl(world))}
+
 fn reflRayAt(fpx: vec2u) -> vec3f {
   let at = vec2f(fpx) + vec2f(0.5) + shadeExtra.jitter.xy;
   let uv = (at / g.res) * 2.0 - 1.0;
@@ -1428,7 +1091,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let isWater = stuff == 5u && faceIdx == 3u && waterFace(packed, p.y - g.sea);
   let isGlass = windowGlass(packed);
 
-  var wetNight = 0.0;${rough('\n  var wetPool = 0.0;')}
+  var wetNight = 0.0;
   var effRough = looks.material[stuff].rough;
   if (polished) { effRough = min(effRough, 0.22); }
   if (isGlass) { effRough = 0.045; }
@@ -1444,7 +1107,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   } else if (g.weather.y > 0.01 && canWet(stuff, faceIdx)) {
     let wp = surfaceWet(p, n, packed, stuff, v1.yz, wide, effRough, WET_TRACE, 0.0);
     n = wp.rippleN;
-    wetNight = wp.night;${rough('\n    wetPool = wp.puddle;')}
+    wetNight = wp.night;
     effRough = wp.rough;
   }
 
@@ -1477,13 +1140,9 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   if (hitR.t >= 0.0) {
     outReflT = min(hitR.t, 59000.0);
     let spillFade = 1.0 - smoothstep(200.0, 320.0, hitR.t);
-    ${roughClipmap ? `// Glass, water and pools show a picture of what they reflect: they always shade the hit.
-    var cached = vec4f(0.0);
-    if (!isGlass && !isWater && roughHitShare(effRough, wetPool, hpx, rp.state.x)) { cached = roughHitLight(startR, safe, hitR); }
-    var hitCol = cached.rgb;
-    if (cached.a <= 0.0) { hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u, spillFade); }` : 'var hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u, spillFade);'}
+    var hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u, spillFade);
     // Distance-capped (< 32 m) dynamic local-light spill in split reflections (localLights is bound in reflTraceLayout1, #2095).
-    if (${rough('cached.a <= 0.0 && ')}NIGHT && g.weather.z > 0.0 && hitR.t < 320.0) {
+    if (NIGHT && g.weather.z > 0.0 && hitR.t < 320.0) {
       let hStuff = hitR.kind & 15u;
       let hCi = (hitR.kind >> 8u) & 255u;
       let hMat = looks.material[hStuff];
@@ -1516,9 +1175,147 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
 // Stage 3: 3x3 visSurfTag plane-ID bilateral spatial filter + virtual-path (hit.t + reflT) temporal accumulation.
 @compute @workgroup_size(8, 8, 1)
 fn cs_refl_denoise(@builtin(global_invocation_id) gid: vec3u) {
-${REFL_DENOISE_BODY}
+  let hpx = gid.xy;
+  if (hpx.x >= rp.dims.z || hpx.y >= rp.dims.w) { return; }
+  let rawC = textureLoad(reflRawIn, vec2i(hpx), 0);
+  if (rawC.a < 0.0) {
+    textureStore(reflHistOut, vec2i(hpx), vec4f(0.0, 0.0, 0.0, -1.0));
+    textureStore(reflMetaOut, vec2i(hpx), vec4f(0.0));
+    return;
+  }
+
+  let bayerStart = rp.state.x & 3u;
+  let maxFull = vec2u(rp.dims.x - 1u, rp.dims.y - 1u);
+  var fpx = min(hpx * 2u + bayerSubOffset(bayerStart), maxFull);
+  var v0C = textureLoad(vis0Tex, vec2i(fpx), 0);
+  var v1C = textureLoad(vis1Tex, vec2i(fpx), 0);
+  var clsC = classifyPixel(fpx, v0C, v1C, false);
+  if (!clsC.hitRefl) {
+    for (var s = 1u; s < 4u; s++) {
+      let sub = (bayerStart + s) & 3u;
+      let candPx = min(hpx * 2u + bayerSubOffset(sub), maxFull);
+      let cv0 = textureLoad(vis0Tex, vec2i(candPx), 0);
+      let cv1 = textureLoad(vis1Tex, vec2i(candPx), 0);
+      let ccls = classifyPixel(candPx, cv0, cv1, false);
+      if (ccls.hitRefl) {
+        fpx = candPx; v0C = cv0; v1C = cv1; clsC = ccls;
+        break;
+      }
+    }
+  }
+  let rdC = reflRayAt(fpx);
+  let hitT = max(v1C.x, 0.0);
+  let linZ = max(hitT * dot(rdC, g.forward), 1.0);
+  let curTag = f32(visSurfTag(v0C, true));
+  let effRough = clamp(clsC.effRough, 0.045, 1.0);
+  let isSharp = effRough < 0.08;
+
+  // 3x3 visSurfTag plane-ID + depth spatial filter & variance moments.
+  let maxH = vec2i(i32(rp.dims.z) - 1, i32(rp.dims.w) - 1);
+  let invZSig = 1.0 / max(linZ * 0.08, 1.5);
+  let neighborGain = select(1.0, 0.14, isSharp);
+  var sumCol = rawC.rgb;
+  var sumW = 1.0;
+  var m1 = rawC.rgb;
+  var m2 = rawC.rgb * rawC.rgb;
+  var mW = 1.0;
+
+  for (var oy = -1; oy <= 1; oy++) {
+    for (var ox = -1; ox <= 1; ox++) {
+      if (ox == 0 && oy == 0) { continue; }
+      let nCoord = clamp(vec2i(hpx) + vec2i(ox, oy), vec2i(0), maxH);
+      let nRaw = textureLoad(reflRawIn, nCoord, 0);
+      if (nRaw.a < 0.0) { continue; }
+      let nfpx = min(vec2u(nCoord) * 2u + bayerSubOffset(bayerStart), maxFull);
+      let v0N = textureLoad(vis0Tex, vec2i(nfpx), 0);
+      let planeW = sameVoxelPlane(v0C, v0N);
+      if (planeW <= 0.1) { continue; }
+      let v1N = textureLoad(vis1Tex, vec2i(nfpx), 0);
+      if (v1N.x < 0.0) { continue; }
+      let nLinZ = max(v1N.x * dot(reflRayAt(nfpx), g.forward), 1.0);
+      let dzW = exp(-abs(nLinZ - linZ) * invZSig);
+      let kern = select(0.55, 0.80, ox == 0 || oy == 0);
+      let w = kern * planeW * dzW * neighborGain;
+      sumCol += nRaw.rgb * w;
+      sumW += w;
+      let mw = planeW * dzW;
+      m1 += nRaw.rgb * mw;
+      m2 += (nRaw.rgb * nRaw.rgb) * mw;
+      mW += mw;
+    }
+  }
+  let spatCol = sumCol / max(sumW, 1e-4);
+  let meanCol = m1 / max(mW, 1e-4);
+  let variance = max(m2 / max(mW, 1e-4) - meanCol * meanCol, vec3f(0.0));
+  let sigma = sqrt(variance);
+
+  // Temporal reprojection using virtual reflection path (hit.t + reflT) with surface-point fallback and plane-ID validation.
+  var outCol = spatCol;
+  var outReflT = rawC.a;
+  var outLen = 1.0;
+  if (rp.state.y != 0u && shadeExtra.info.x >= 0.5 && rp.prevDims.x >= 1.0 && rp.prevDims.y >= 1.0) {
+    let prevMax = max(vec2i(rp.prevDims.xy) - vec2i(1), vec2i(0));
+    var histValid = false;
+    var prevHist = vec4f(0.0);
+    var prevMeta = vec4f(0.0);
+
+    // 1. Virtual reflection path (hit.t + reflT) tracks reflected parallax across smooth & moderately glossy planes.
+    let useVirt = rawC.a >= 0.0 && effRough < 0.30;
+    if (useVirt) {
+      let virtDist = select(hitT + 20000.0, hitT + min(rawC.a, 20000.0), rawC.a < 59000.0);
+      let vClip = shadeExtra.prevViewProj * vec4f(g.eye + rdC * virtDist, 1.0);
+      if (vClip.w > 1e-4) {
+        let vNdc = vClip.xy / vClip.w;
+        let vUV = vec2f(vNdc.x * 0.5 + 0.5, 0.5 - vNdc.y * 0.5);
+        if (all(vUV >= vec2f(0.0)) && all(vUV < vec2f(1.0))) {
+          let pCoord = clamp(vec2i(floor(vUV * rp.prevDims.xy)), vec2i(0), prevMax);
+          let hTap = textureLoad(reflHistIn, pCoord, 0);
+          let mTap = textureLoad(reflMetaIn, pCoord, 0);
+          if (hTap.a >= 0.0 && mTap.b > 0.5 && abs(mTap.r - curTag) < 0.5 && abs(mTap.g - linZ) < max(linZ * 0.14, 2.5)) {
+            histValid = true;
+            prevHist = hTap;
+            prevMeta = mTap;
+          }
+        }
+      }
+    }
+    // 2. Fallback to surface-point reprojection for rough GGX lobes or window-edge parallax clips.
+    if (!histValid) {
+      let sClip = shadeExtra.prevViewProj * vec4f(g.eye + rdC * hitT, 1.0);
+      if (sClip.w > 1e-4) {
+        let sNdc = sClip.xy / sClip.w;
+        let sUV = vec2f(sNdc.x * 0.5 + 0.5, 0.5 - sNdc.y * 0.5);
+        if (all(sUV >= vec2f(0.0)) && all(sUV < vec2f(1.0))) {
+          let pCoord = clamp(vec2i(floor(sUV * rp.prevDims.xy)), vec2i(0), prevMax);
+          let hTap = textureLoad(reflHistIn, pCoord, 0);
+          let mTap = textureLoad(reflMetaIn, pCoord, 0);
+          if (hTap.a >= 0.0 && mTap.b > 0.5 && abs(mTap.r - curTag) < 0.5 && abs(mTap.g - linZ) < max(linZ * 0.14, 2.5)) {
+            histValid = true;
+            prevHist = hTap;
+            prevMeta = mTap;
+          }
+        }
+      }
+    }
+
+    if (histValid) {
+      let gamma = mix(1.35, 2.4, smoothstep(0.06, 0.35, effRough));
+      let pad = vec3f(0.025) + meanCol * 0.04;
+      let clamped = clamp(prevHist.rgb, max(meanCol - sigma * gamma - pad, vec3f(0.0)), meanCol + sigma * gamma + pad);
+      let maxLen = mix(4.0, 12.0, smoothstep(0.05, 0.35, effRough));
+      outLen = min(prevMeta.b + 1.0, maxLen);
+      let alpha = 1.0 / outLen;
+      outCol = mix(clamped, spatCol, alpha);
+      if (prevHist.a >= 0.0 && prevHist.a < 59000.0 && rawC.a < 59000.0) {
+        outReflT = mix(prevHist.a, rawC.a, 0.25);
+      }
+    }
+  }
+
+  textureStore(reflHistOut, vec2i(hpx), vec4f(min(max(outCol, vec3f(0.0)), vec3f(60000.0)), outReflT));
+  textureStore(reflMetaOut, vec2i(hpx), vec4f(curTag, min(linZ, 65000.0), outLen, effRough));
 }
-${lampFold ? LAMP_SPEC_DENOISE_WGSL : ''}
+
 ${CUBE_FACE_DIR_WGSL}
 
 // Stage 4: tiered (64/128/256) HDR City Environment Reflection Cubemap raytracer (#584).

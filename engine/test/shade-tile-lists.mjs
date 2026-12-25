@@ -1,6 +1,6 @@
 // CPU + stub-device tests for WS1 Slice S5 (#2646): 16x16 disjoint shade-class tile lists & drawIndirect args in cs_surface.
 // Verifies:
-//   1. Naga WGSL validation of reflCode across day/night, f32/f16, EMIT_TILE_LISTS true/false, bricks, lampFold & roughClipmap.
+//   1. Naga WGSL validation of reflCode across day/night, f32/f16, EMIT_TILE_LISTS true/false & bricks.
 //   2. Exact 5-bucket disjoint partitioning (pure sky/ground/wall/soft -> 1..4; pure clear or any mixed tile -> 0 fallback),
 //      out-of-bounds edge handling, mirrors toggle, pack/unpack round-trip, and early-out equivalence over 500 seeded tiles.
 //   3. Core WebGPU limits (<= 8 storage buffers, <= 4 storage textures, core formats only), zero new march-shade bindings,
@@ -44,11 +44,11 @@ const worldOptions = (bricks = false, surveyedWalls = true) => ({
   stride: 332,
   options: { grid: [8, 4, 8], fine: 0, bricks, fineSun: false, surveyedWalls },
 })
-const refl = ({ f16 = false, lamps = false, clipmap = false, bricks = false, surveyedWalls = true } = {}) =>
+const refl = ({ f16 = false, bricks = false, surveyedWalls = true } = {}) =>
   reflCode(worldOptions(bricks, surveyedWalls), {
     GLOBALS, LIGHT: lightWgsl(f16), GLASS, AIR, NOISE, LANDMARK_LIGHT, sunlitText,
     PANE_LIGHT, LIT_LETTERS, EDITS, TRIES,
-  }, f16, lamps, clipmap)
+  }, f16)
 
 function extractWgslFn(wgsl, fnName) {
   const start = wgsl.indexOf(`fn ${fnName}(`)
@@ -73,30 +73,26 @@ const PANE = 1 << 24
 const packSurf = (stuff, { hit = true, pane = false, face = 3, ci = 0, level = 0 } = {}) =>
   ((stuff & 15) | ((ci & 255) << 8) | ((level & 15) << 16) | ((face & 7) << 20) | (hit ? HIT : 0) | (pane ? PANE : 0)) >>> 0
 
-test('naga validates cs_surface WGSL across day/night, f32/f16, with/without tile lists, bricks, lampFold and roughClipmap', () => {
+test('naga validates cs_surface WGSL across day/night, f32/f16, with/without tile lists and bricks', () => {
   const naga = findNaga()
   assert.ok(naga, 'expected naga CLI at $NAGA, ~/.cargo/bin/naga, or PATH')
   const dir = mkdtempSync(join(tmpdir(), 'shade-tile-lists-naga-'))
   try {
     for (const f16 of [false, true]) {
       for (const bricks of [false, true]) {
-        for (const lamps of [false, true]) {
-          for (const clipmap of [false, true]) {
-            const base = refl({ f16, bricks, lamps, clipmap })
-            assert.ok(base.includes('override NIGHT: bool = false;'))
-            assert.ok(base.includes('override EMIT_TILE_LISTS: bool = true;'))
-            for (const night of [false, true]) {
-              for (const emitTiles of [true, false]) {
-                const name = `refl-${f16 ? 'f16' : 'f32'}-b${+bricks}-l${+lamps}-c${+clipmap}-n${+night}-t${+emitTiles}`
-                const code = base
-                  .replace('override NIGHT: bool = false;', `const NIGHT: bool = ${night};`)
-                  .replace('override EMIT_TILE_LISTS: bool = true;', `const EMIT_TILE_LISTS: bool = ${emitTiles};`)
-                const file = join(dir, `${name}.wgsl`)
-                writeFileSync(file, code, 'utf8')
-                const res = spawnSync(naga, [file], { encoding: 'utf8' })
-                assert.equal(res.status, 0, `naga failed on ${name}:\n${res.stderr || res.stdout}`)
-              }
-            }
+        const base = refl({ f16, bricks })
+        assert.ok(base.includes('override NIGHT: bool = false;'))
+        assert.ok(base.includes('override EMIT_TILE_LISTS: bool = true;'))
+        for (const night of [false, true]) {
+          for (const emitTiles of [true, false]) {
+            const name = `refl-${f16 ? 'f16' : 'f32'}-b${+bricks}-n${+night}-t${+emitTiles}`
+            const code = base
+              .replace('override NIGHT: bool = false;', `const NIGHT: bool = ${night};`)
+              .replace('override EMIT_TILE_LISTS: bool = true;', `const EMIT_TILE_LISTS: bool = ${emitTiles};`)
+            const file = join(dir, `${name}.wgsl`)
+            writeFileSync(file, code, 'utf8')
+            const res = spawnSync(naga, [file], { encoding: 'utf8' })
+            assert.equal(res.status, 0, `naga failed on ${name}:\n${res.stderr || res.stdout}`)
           }
         }
       }

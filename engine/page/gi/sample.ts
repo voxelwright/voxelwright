@@ -83,8 +83,8 @@ fn giSpecEnvBrdf(f0: vec3f, roughness: f32, nDotV: f32) -> vec3f {
 }
 `
 
-// What the clipmap's light is made with, shared by the pass that fills it (march/draw-lighting.ts), the voxelizer
-// (gi-world.ts) and whoever turns a cached radiance back into the shade's scale (march-trace/refl.ts).
+// What the clipmap's light is made with, shared by the pass that fills it (march/draw-lighting.ts) and the voxelizer
+// (gi-world.ts).
 /** The sun's and the zenith's gain in the clipmap, `base + day * day-part`, over `lightSun` and `lightFill`. */
 export const GI_SUN_GAIN = { base: 7.2, day: 4.8 } as const
 export const GI_SKY_GAIN = { base: 1.08, day: 0.92 } as const
@@ -98,11 +98,12 @@ fn giLiftAlbedo(albedo: vec3f) -> vec3f {
 `
 
 /**
- * The world radiance cache, asked at one place: `radianceAt(p, n)`. This is the single seam: another cache (hashed cells,
- * radiance cascades) replaces this function and `giSpecularBindings()`, and no caller changes. Expects
- * `giSpecularBindings()`.
+ * Glossy reflections from the same radiance cache the diffuse bounce uses. Expects
+ * `giSpecularBindings()`. Reads only the cascade textures (no storage buffer), so a fragment
+ * shader can use it. Mip 0 holds a voxel's radiance averaged over its exposed faces, so a wall one
+ * voxel thick reflects the mean of its two sides.
  */
-export const RADIANCE_AT_WGSL = /* wgsl */ `
+export const GI_SPECULAR_WGSL = /* wgsl */ `
 fn giSpecTap(c: u32, uvw: vec3f, lod: f32) -> vec4f {
   if (c == 0u) {
     return textureSampleLevel(giSpecCas0, giSpecSampler, uvw, lod);
@@ -113,38 +114,6 @@ fn giSpecTap(c: u32, uvw: vec3f, lod: f32) -> vec4f {
   return textureSampleLevel(giSpecCas2, giSpecSampler, uvw, lod);
 }
 
-// The light leaving the surface at p (world cells) with unit normal n, from the finest cascade that holds one there.
-// .rgb = radiance in the clipmap's scale (its own sun and sky gains, lifted paint), .a = 1, or all 0 where none does.
-fn radianceAt(p: vec3f, n: vec3f) -> vec4f {
-  let voxSizes = array<f32, 3>(giSpec.cascadeVoxels.x, giSpec.cascadeVoxels.y, giSpec.cascadeVoxels.z);
-  let dimF = giSpec.cascadeDim.xyz;
-  var res = vec4f(0.0);
-  for (var c = 0u; c < 3u; c++) {
-    let s = voxSizes[c];
-    // A quarter voxel into the solid, so a wall is not read as the air before it.
-    let v = p / s - n * 0.25;
-    let rel = v - vec3f(giSpec.cascadeOrigins[c].xyz);
-    // The origins may be one step (4 voxels) ahead of the texels, so the outer 5 are not trusted.
-    if (giSpec.cascadeOrigins[c].w != 0 && all(rel >= vec3f(5.0)) && all(rel <= dimF - vec3f(5.0))) {
-      let tap = giSpecTap(c, v / dimF, 0.0);
-      // Written so that a NaN fails it.
-      if (tap.a > 0.2 && all(tap.rgb >= vec3f(0.0))) {
-        res = vec4f(min(tap.rgb / min(tap.a, 1.0), vec3f(65000.0)), 1.0);
-        break;
-      }
-    }
-  }
-  return res;
-}
-`
-
-/**
- * Glossy reflections from the same radiance cache the diffuse bounce uses. Expects
- * `giSpecularBindings()`. Reads only the cascade textures (no storage buffer), so a fragment
- * shader can use it. Mip 0 holds a voxel's radiance averaged over its exposed faces, so a wall one
- * voxel thick reflects the mean of its two sides.
- */
-export const GI_SPECULAR_WGSL = /* wgsl */ `${RADIANCE_AT_WGSL}
 fn giSpecSky(rd: vec3f) -> vec3f {
   let up = clamp(rd.y, 0.0, 1.0);
   let down = clamp(-rd.y, 0.0, 1.0);
