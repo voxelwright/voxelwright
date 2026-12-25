@@ -189,6 +189,39 @@ class Fusion(unittest.TestCase):
         views = [view("a", centres=[400]), view("b", centres=[430], skin="brick"), view("c", centres=[470], sockets=[])]
         self.assertEqual(json.dumps(ho.fuse_observations(views)), json.dumps(ho.fuse_observations(views[::-1])))
 
+    def test_min_views_one_accepts_single_clean_view_while_keeping_all_safety_rejections(self):
+        one = [view("a", floors=3, ground="shop", bay="none", count=0, centres=[250, 750], sockets=["fire_escape"])]
+        # Default min_views=2 still abstains strictly.
+        strict = ho.fuse_observations(one, building(1, eave_m=10.5))
+        self.assertEqual((strict["status"], strict["fields"], set(strict["abstained"].values())), ("abstained", {}, {"single_view"}))
+
+        # Opt-in min_views=1 accepts clean non-doubtful, non-occluded, height-checked fields.
+        tier_b = ho.fuse_observations(one, building(1, eave_m=10.5), min_views=1)
+        self.assertEqual((tier_b["status"], tier_b["abstained"]), ("full", {}))
+        self.assertEqual(tier_b["fields"]["floors"], 3)
+        self.assertEqual(tier_b["fields"]["bay"], "none")
+        self.assertEqual(tier_b["fields"]["sockets"], ["fire_escape"])
+        self.assertEqual(tier_b["support"]["skin"], ["a"])
+
+        # Doubtful pose, refused schema, occluded parts, and height mismatch are STILL rejected under min_views=1.
+        self.assertEqual(set(ho.fuse_observations([view("a", doubtful=True)], min_views=1)["abstained"].values()), {"doubtful_pose"})
+        self.assertEqual(set(ho.fuse_observations([{**view("a"), "observation": None}], min_views=1)["abstained"].values()), {"schema_invalid"})
+        occ = ho.fuse_observations([view("a", occluded=["ground"], sockets=[])], building(1, eave_m=9.5), min_views=1)
+        self.assertEqual((occ["abstained"]["floors"], occ["abstained"]["ground"], occ["abstained"]["sockets"]), ("occluded", "occluded", "occluded"))
+        self.assertIn("bay", occ["fields"])
+        hm = ho.fuse_observations([view("a", floors=6)], building(1, eave_m=6.0), min_views=1)
+        self.assertEqual(hm["abstained"], {"floors": "height_mismatch"})
+
+        # Multi-view disagreements STILL abstain under min_views=1 (never weaken multi-view rigor).
+        dis = ho.fuse_observations([view("a", ground="stoop", centres=[200], sockets=["awning"]), view("b", ground="garage", centres=[600], sockets=[])], min_views=1)
+        self.assertEqual((dis["abstained"]["ground"], dis["abstained"]["centres"], dis["abstained"]["sockets.awning"]), ("disagreed", "disagreed", "disagreed"))
+        self.assertNotIn("sockets", dis["fields"])
+        self.assertEqual(dis["fields"]["skin"], "clapboard")
+
+        for bad in (0, -1, True, 1.5):
+            with self.assertRaises(ValueError):
+                ho.fuse_observations(one, min_views=bad)
+
 
 class Runs(unittest.TestCase):
     def setUp(self):

@@ -203,8 +203,15 @@ def lost(view, building_meta):
     return out
 
 
-def agreed(field, said):
-    """(value, the views behind it), or None where no two views agree or as many say something else. `said` is [(view, value)]."""
+def agreed(field, said, min_views=2):
+    """(value, the views behind it), or None where fewer than `min_views` agree or as many say something else. `said` is [(view, value)]."""
+    if type(min_views) is not int or min_views < 1:
+        raise ValueError(f"min_views must be an integer >= 1, not {min_views!r}")
+    if len(said) < min_views:
+        return None
+    if len(said) == 1:
+        name, val = said[0]
+        return (list(val) if isinstance(val, list) else val), [name]
     if field == "centres":
         near = lambda a, b: len(a) == len(b) and all(abs(p - q) <= AGREE for p, q in zip(a, b))
         groups = [[(n, v) for n, v in said if near(v, own)] for _, own in said]
@@ -212,25 +219,32 @@ def agreed(field, said):
     else:
         groups = [[(n, v) for n, v in said if v == own] for own in dict.fromkeys(v for _, v in said)]
     groups.sort(key=len, reverse=True)
-    if not groups or len(groups[0]) < 2 or len(groups) > 1 and len(groups[1]) == len(groups[0]):
+    # Multi-view inputs always require >=max(2, min_views) agreeing views with no tie, even when min_views=1 (never weaken disagreement checks).
+    if not groups or len(groups[0]) < max(2, min_views) or len(groups) > 1 and len(groups[1]) == len(groups[0]):
         return None
     best = groups[0]
     value = best[0][1] if field != "centres" else [(2 * sum(c) + len(c)) // (2 * len(c)) for c in zip(*(v for _, v in best))]
     return value, [n for n, _ in best]
 
 
-def fuse_observations(views_obs, building_meta=None):
+def fuse_observations(views_obs, building_meta=None, min_views=2):
     """One front's views into the fields that may override its open-data rule. The order of the views does not matter.
 
     views_obs      rows with `name`, `observation` (checked, or None where the answer was refused), `doubtful`, and
                    `independent_pass` and `role` as house_views.py has them
     building_meta  the building's census row, for the measured eave
+    min_views      minimum clean views required per field (default 2 for strict Tier-A multi-view agreement; 1 opts into
+                   Tier-B single-view acceptance for non-doubtful, non-occluded, height-checked observations while still
+                   requiring agreement whenever >=2 clean views speak)
 
-    Every field needs two views that see it and agree, structure and surface alike. A `doubtful` view shows part of
-    another building, so it counts for nothing. `sockets` is judged thing by thing: `sockets.awning` in `abstained` is one
-    that a single view saw. `seen` keeps what each view said of a field that was left out, for a person to look at.
-    `independent` is whether views of two drives are behind the result: two photographs of one drive share their errors.
+    Every field needs `min_views` clean views that see it and agree, structure and surface alike. A `doubtful` view shows
+    part of another building, so it counts for nothing. `sockets` is judged thing by thing: `sockets.awning` in `abstained`
+    is one that a single view saw when multiple views spoke. `seen` keeps what each view said of a field that was left out,
+    for a person to look at. `independent` is whether views of two drives are behind the result: two photographs of one
+    drive share their errors.
     """
+    if type(min_views) is not int or min_views < 1:
+        raise ValueError(f"min_views must be an integer >= 1, not {min_views!r}")
     views = sorted(views_obs, key=lambda v: v["name"])
     gone = {v["name"]: lost(v, building_meta) for v in views}
     fields, support, abstained, seen = {}, {}, {}, {}
@@ -242,20 +256,24 @@ def fuse_observations(views_obs, building_meta=None):
 
     for field in FIELDS:
         said = [(v["name"], v["observation"][field]) for v in views if field not in gone[v["name"]]]
-        if len(said) < 2:
+        if len(said) < min_views:
             reasons = [gone[v["name"]][field] for v in views if field in gone[v["name"]]]
             leave(field, max(reasons, key=REASONS.index) if reasons else "single_view" if views else "no_view")
         elif field == "sockets":
-            times = Counter(s for _, v in said for s in v)
-            both = [s for s in SOCKETS if times[s] >= 2]
-            for s in SOCKETS:
-                if times[s] == 1:
-                    leave(field, "disagreed", f"sockets.{s}")
-            if both or not times:
-                fields[field], support[field] = both, [n for n, v in said if not both or set(v) & set(both)]
+            if len(said) == 1:
+                fields[field], support[field] = list(said[0][1]), [said[0][0]]
             else:
-                leave(field, "disagreed")
-        elif found := agreed(field, said):
+                times = Counter(s for _, v in said for s in v)
+                need = max(2, min_views)
+                both = [s for s in SOCKETS if times[s] >= need]
+                for s in SOCKETS:
+                    if 0 < times[s] < need:
+                        leave(field, "disagreed", f"sockets.{s}")
+                if both or not times:
+                    fields[field], support[field] = both, [n for n, v in said if not both or set(v) & set(both)]
+                else:
+                    leave(field, "disagreed")
+        elif found := agreed(field, said, min_views=min_views):
             fields[field], support[field] = found
         else:
             leave(field, "disagreed")

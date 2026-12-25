@@ -1,0 +1,901 @@
+"""Deterministic ARC1 compositional building-trait baker (#2580).
+
+Turns DataSF/lidar open-data priors (`house_priors.py`) and — in `calibrated` mode only — verified non-doubtful
+vision-model observations (`house_observe.py`) plus rectified crop colours (`house_views.py`) into `ARC1`
+`BuildingTrait` packs consumed directly by `engine/sf/build.mjs --traits`.
+
+Two strict modes:
+
+    priors-only   Reads ZERO photographs or observations of target buildings. Uses DataSF/lidar open data plus an
+                  optional learned cross-neighbourhood model (`--priors-model`), verifying that zero held-out or
+                  excluded buildings entered `trained_on`.
+    calibrated    For non-holdout buildings with verified non-doubtful observations (and optional rectified crop
+                  colour sampling via `--views-dir`), emits observed structure/surface traits and nearest engine
+                  palette Lab colours, falling back field-by-field to `priors-only` for any occluded or unseen field.
+
+Holdout isolation is enforced on every path: `noe_holdout`, any `--exclude-split`, and any `--holdout-neighbourhood`
+(always including `Noe Valley`) raise `ValueError` if leaked via observations, views, or a learned model's `trained_on`.
+Because output records key real SF footprints, `--out` inside a git repository is always refused.
+
+    PY=~/.village/engine/bay/venv/bin/python
+    $PY engine/bay/bake_traits.py --manifest ~/.village/ws4/census/pilot-manifest.json \
+        --priors-model ~/.village/ws4/priors/learned-gemma4-31b.json \
+        --split clay_powell --exclude-split clay_powell --mode priors-only \
+        --out ~/.village/ws4/traits/clay_powell_blind.json
+"""
+
+import argparse
+import hashlib
+import json
+import struct
+from collections import Counter
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+import house_census as hc
+import house_observe as ho
+import house_priors as hp
+import house_views as hv
+
+# ── Exact Rust `engine/core/src/kinds.rs` & `engine/core/src/place_rules.rs` constants ──
+CONCRETE = 7
+BRICK = 8
+PLASTER = 9
+WOOD = 10
+GLASS = 11
+
+ARC1_MAGIC = 0x31435241  # 'ARC1'
+ARC1_RECORD_BYTES = 20
+
+BAY_FORMS = {
+    "inherit": 0,
+    "none": 1,
+    "recessed": 2,
+    "canted": 3,
+    "round": 4,
+    "square": 5,
+    "turret": 6,
+}
+
+GROUND_STYLES = {
+    "inherit": 0,
+    "plain": 1,
+    "shop": 2,
+    "garage": 3,
+    "lobby_portal": 4,
+    "arcade": 5,
+    "stoop": 6,
+    "garage_stoop": 7,
+}
+
+ROOF_EDGES = {
+    "inherit": 0,
+    "flat": 1,
+    "parapet": 2,
+    "cornice": 3,
+    "gable": 4,
+    "mansard": 5,
+}
+
+WINDOW_STYLES = {
+    "inherit": 0,
+    "sash": 1,
+    "grouped": 2,
+    "arched": 3,
+    "ribbon": 4,
+    "full_height": 5,
+}
+
+TRAIT_SOCKETS = {
+    "awning": 1,
+    "fire_escape": 2,
+    "two_fire_escapes": 4,
+    "garages": 8,
+    "central_portal": 16,
+    "dark_base": 32,
+    "authoritative": 64,
+}
+SOCKET_ORDER = ("awning", "fire_escape", "two_fire_escapes", "garages", "central_portal", "dark_base", "authoritative")
+
+# Cladding mapping matches `engine/page/wall-surface.ts` (#2648):
+# BRICK (8) -> running-bond brick; PLASTER (9) -> hand-troweled stucco; WOOD (10, ci!=0) -> painted clapboard;
+# CONCRETE (7) -> architectural concrete/cut stone panels; GLASS (11) -> glazing.
+SKIN_MATERIAL = {
+    "brick": BRICK,
+    "stucco": PLASTER,
+    "clapboard": WOOD,
+    "slats": WOOD,
+    "concrete": CONCRETE,
+    "stone": CONCRETE,
+    "glass": GLASS,
+}
+
+ROOF_MAP = {
+    "flat": "flat",
+    "slab": "flat",
+    "parapet": "parapet",
+    "cornice": "cornice",
+    "pediment": "cornice",
+    "gable": "gable",
+    "mansard": "mansard",
+}
+
+MIN_SAMPLE_PIXELS = 80
+VIVID_CHROMA_THRESHOLD = 28.0
+
+
+def grey(step):
+    """Palette index 1..15 matching `kinds::grey` (white to charcoal)."""
+    return 1 + min(max(int(step), 0), 14)
+
+
+def colour(hue, tone):
+    """Palette index 16..255 matching `kinds::colour(hue, tone)`."""
+    return 16 + (int(hue) % 24) * 10 + (int(tone) % 10)
+
+
+def kind(material, palette_byte):
+    """Packed u16 voxel Kind matching `kinds::kind(material, colour)`."""
+    mat = int(material) & 15
+    ci = int(palette_byte) & 255
+    return mat | (ci << 8)
+
+
+# ── Exact `engine/page/palette.ts` GPU palette in sRGB [0..1] and CIELAB ──
+@lru_cache(maxsize=1)
+def engine_palette_srgb():
+    """Exact 256x3 sRGB [0, 1] table matching `engine/page/palette.ts` before its `** 2.2` linear curve."""
+    out = np.zeros((256, 3), dtype="f4")
+    for i in range(1, 16):
+        v = 0.86 - ((i - 1) / 14.0) * 0.8
+        out[i] = (v, v, v * 0.99)
+    tones = (
+        (0.14, 0.97),
+        (0.26, 0.94),
+        (0.4, 0.88),
+        (0.55, 0.8),
+        (0.78, 0.86),
+        (0.7, 0.55),
+        (0.6, 0.32),
+        (0.16, 0.8),
+        (0.26, 0.62),
+        (0.3, 0.42),
+    )
+    holds = (0.95, 0.95, 0.55, 0.55, 0.7, 0.5)
+    painted = {0: (0.14, 0.93), 1: (0.26, 0.88), 2: (0.4, 0.8), 7: (0.16, 0.76)}
+    for hue in range(24):
+        for tone in range(10):
+            h = hue / 4.0
+            at = int(h)
+            hold = holds[at] + (holds[(at + 1) % 6] - holds[at]) * (h - at)
+            s, bright = (painted[tone][0] * hold, painted[tone][1]) if tone in painted else tones[tone]
+            v = bright * 0.84
+            f = lambda n: v - v * s * max(0.0, min((n + h) % 6.0, 4.0 - (n + h) % 6.0, 1.0))
+            out[16 + hue * 10 + tone] = (f(5), f(3), f(1))
+    return out
+
+
+@lru_cache(maxsize=1)
+def engine_palette_lab():
+    """Exact CIELAB of the linear RGB uploaded to `looks.palette` (`palette.ts`: `c ** 2.2`)."""
+    return hv.lab(engine_palette_srgb() ** 2.2)
+
+
+def nearest_palette_index(target_lab, *, allow_vivid=False):
+    """Perceptually nearest engine palette byte (1..=255) in CIELAB (`Delta E76`).
+
+    Tone 4 (vivid saturation 0.78) is excluded for muted architectural walls unless `allow_vivid` or target chroma > 28,
+    preventing neon/plastic snaps while preserving genuine saturated accents.
+    """
+    target = np.asarray(target_lab, dtype="f4")
+    if target.shape != (3,) or not np.all(np.isfinite(target)):
+        raise ValueError(f"target_lab must be a finite 3-vector, got {target_lab!r}")
+    chroma = float(np.hypot(target[1], target[2]))
+    use_vivid = allow_vivid or chroma > VIVID_CHROMA_THRESHOLD
+    allowed = [i for i in range(1, 256) if use_vivid or i < 16 or (i - 16) % 10 != 4]
+    table = engine_palette_lab()[allowed]
+    dists = np.linalg.norm(table - target[None, :], axis=1)
+    return int(allowed[int(np.argmin(dists))])
+
+
+def srgb_to_kind(rgb, skin="stucco", *, allow_vivid=False):
+    """Map an 8-bit sRGB triple [0..255] + skin name to an exact packed engine voxel `Kind`."""
+    mat = SKIN_MATERIAL.get(skin, PLASTER)
+    target_lab = hv.lab(hv.linear(np.asarray(rgb, dtype="f4")))
+    return kind(mat, nearest_palette_index(target_lab, allow_vivid=allow_vivid))
+
+
+def lab_to_kind(target_lab, skin="stucco", *, allow_vivid=False):
+    """Map a CIELAB triple + skin name to an exact packed engine voxel `Kind`."""
+    mat = SKIN_MATERIAL.get(skin, PLASTER)
+    return kind(mat, nearest_palette_index(target_lab, allow_vivid=allow_vivid))
+
+
+# ── Honest Plaster & Chrome architectural palettes for priors-only mode (zero mauve/pink/loud hues) ──
+PRIOR_WALL_SWATCHES = {
+    # Warm SF terracotta, burnt sienna, deep brick red, warm brown-brick, sand-buff brick.
+    "brick": (colour(1, 9), colour(2, 9), colour(1, 8), colour(2, 8), colour(0, 9), colour(1, 5)),
+    # Quiet warm SF stucco: sand, cream, taupe, warm stone, light neutral grey.
+    "stucco": (colour(2, 7), colour(3, 7), grey(4), grey(5), colour(2, 0), colour(3, 0), colour(2, 8), colour(3, 8)),
+    # Classic SF painted clapboard: muted warm cream, sandstone, soft slate, sage, light warm grey.
+    "clapboard": (colour(3, 0), colour(2, 7), colour(3, 7), colour(14, 7), colour(8, 7), grey(3)),
+    # Warm cedar / umber / dark wood siding.
+    "slats": (colour(2, 8), colour(2, 9), grey(10), grey(8)),
+    # Cast architectural concrete greys & warm concrete.
+    "concrete": (grey(5), grey(6), grey(7), grey(4), colour(3, 7)),
+    # Dressed limestone / granite / sandstone.
+    "stone": (colour(2, 7), colour(3, 7), grey(5), grey(6), colour(2, 8)),
+    # Curtain-wall glass.
+    "glass": (grey(9), colour(14, 8)),
+}
+
+
+def deterministic_slot(key_hex, salt, count):
+    """Order-independent deterministic index `0..count-1` derived from a building's key hex."""
+    digest = hashlib.sha256(f"{key_hex}:{salt}".encode()).digest()
+    return int.from_bytes(digest[:4], "little") % count
+
+
+def prior_colour_kinds(building, skin, ground, floors):
+    """Truthful Plaster & Chrome `(wall, trim, base_kind)` for priors-only mode (reads zero photographs)."""
+    key_hex = hp.key_of(building["id"])
+    f = hp.features(building)
+    mat = SKIN_MATERIAL.get(skin, PLASTER)
+    swatches = PRIOR_WALL_SWATCHES.get(skin, PRIOR_WALL_SWATCHES["stucco"])
+    wall_ci = swatches[deterministic_slot(key_hex, f"wall:{skin}", len(swatches))]
+    wall_L = float(engine_palette_lab()[wall_ci, 0])
+
+    if skin == "brick":
+        trim_ci = colour(3, 0) if deterministic_slot(key_hex, "trim:brick", 2) == 0 else grey(2)
+    elif skin in ("concrete", "slats", "glass"):
+        trim_ci = grey(10) if wall_L >= 40.0 else grey(3)
+    elif skin == "stone":
+        trim_ci = grey(2) if wall_L < 65.0 else grey(10)
+    elif skin == "clapboard":
+        trim_ci = grey(1) if wall_L < 74.0 else grey(10)
+    else:
+        # Stucco: crisp warm off-white on mid-tone walls; muted dark bronze/charcoal on pale modern/commercial walls.
+        modern_or_comm = f["period"] in ("1946-1979", "1980-on") or f["use"] in ("office", "shops", "industry")
+        if modern_or_comm and wall_L >= 62.0:
+            trim_ci = grey(10)
+        elif wall_L < 64.0:
+            trim_ci = colour(3, 0) if wall_ci >= 16 else grey(2)
+        else:
+            trim_ci = colour(2, 9) if wall_ci >= 16 else grey(10)
+
+    if trim_ci == wall_ci:
+        trim_ci = grey(1) if wall_L < 65.0 else grey(10)
+
+    base_k = 0
+    if ground == "shop" and (floors or 0) >= 2:
+        base_mat = CONCRETE if skin in ("brick", "concrete", "stone") else PLASTER
+        base_k = kind(base_mat, grey(10))
+
+    return kind(mat, wall_ci), kind(PLASTER, trim_ci), base_k
+
+
+# ── Calibrated rectified crop colour sampling (non-doubtful, non-holdout crops only) ──
+def apply_occlusion_bands(mask, occluded_parts):
+    """Trim mask bands corresponding to occluded facade parts so trees/cars/scaffolding never pollute colours."""
+    out = mask.copy()
+    ys, xs = np.where(out)
+    if len(ys) == 0:
+        return out
+    y0, y1 = int(ys.min()), int(ys.max())
+    x0, x1 = int(xs.min()), int(xs.max())
+    h, w = max(1, y1 - y0 + 1), max(1, x1 - x0 + 1)
+    parts = set(occluded_parts or ())
+    if "ground" in parts:
+        out[y0 + int(0.65 * h) :, :] = False
+    if "roof" in parts:
+        out[: y0 + int(0.15 * h), :] = False
+    if "left" in parts:
+        out[:, : x0 + int(0.20 * w)] = False
+    if "right" in parts:
+        out[:, x1 - int(0.20 * w) + 1 :] = False
+    return out
+
+
+def sample_view_colours(img_rgb, mask_bool, occluded=(), trim_hint=None):
+    """Extract robust `(wall_lab, trim_lab, base_lab)` medians from one non-doubtful rectified crop.
+
+    Excludes sky, foliage, blown highlights, deep shadow/glass black, and any occluded facade band.
+    """
+    img = np.asarray(img_rgb, dtype="u1")
+    msk = np.asarray(mask_bool, dtype=bool)
+    if img.ndim != 3 or img.shape[2] != 3 or msk.shape != img.shape[:2]:
+        raise ValueError(f"mismatched crop/mask shapes: {img.shape}, {msk.shape}")
+    losses = hv.photo_losses(img)
+    r, g, b = (img[..., c].astype("f4") for c in range(3))
+    peak = np.maximum(np.maximum(r, g), b)
+    clean_all = msk & ~losses["sky"] & ~losses["leaves"] & (peak > 25) & (peak < 248)
+    clean = apply_occlusion_bands(clean_all, occluded)
+    if int(clean.sum()) < MIN_SAMPLE_PIXELS:
+        return None
+    lab_img = hv.lab(hv.linear(img))
+    med = np.median(lab_img[clean], axis=0)
+    body = clean & (np.linalg.norm(lab_img - med, axis=-1) <= hv.TRIM_APART)
+    if int(body.sum()) < MIN_SAMPLE_PIXELS // 2:
+        body = clean
+    wall_lab = np.median(lab_img[body], axis=0).astype("f4")
+
+    non_body = clean & ~body
+    trim_lab = None
+    if trim_hint == "matched":
+        trim_lab = wall_lab.copy()
+    elif trim_hint == "light":
+        cand = non_body & (lab_img[..., 0] > wall_lab[0] + 8.0)
+        if int(cand.sum()) >= MIN_SAMPLE_PIXELS // 2:
+            trim_lab = np.median(lab_img[cand], axis=0).astype("f4")
+    elif trim_hint == "dark":
+        cand = non_body & (lab_img[..., 0] < wall_lab[0] - 8.0) & (lab_img[..., 0] > 15.0)
+        if int(cand.sum()) >= MIN_SAMPLE_PIXELS // 2:
+            trim_lab = np.median(lab_img[cand], axis=0).astype("f4")
+    else:
+        cand = non_body & (lab_img[..., 0] > 18.0) & (lab_img[..., 0] < 92.0)
+        if int(cand.sum()) >= MIN_SAMPLE_PIXELS // 2:
+            trim_lab = np.median(lab_img[cand], axis=0).astype("f4")
+
+    base_lab = None
+    base_checked = False
+    if "ground" not in set(occluded or ()):
+        ys = np.where(msk.any(1))[0]
+        if len(ys) >= 10:
+            y0, y1 = int(ys[0]), int(ys[-1])
+            y_split = y0 + int(0.70 * (y1 - y0))
+            low_clean = clean_all.copy()
+            low_clean[:y_split, :] = False
+            if int(low_clean.sum()) >= MIN_SAMPLE_PIXELS:
+                base_checked = True
+                cand_base = np.median(lab_img[low_clean], axis=0).astype("f4")
+                if cand_base[0] < wall_lab[0] - 8.0:
+                    base_lab = cand_base
+
+    return {"wall_lab": wall_lab, "trim_lab": trim_lab, "base_lab": base_lab, "base_checked": base_checked}
+
+
+def sample_front_colours(view_obs_rows, view_files, trim_hint=None):
+    """Aggregate robust wall/trim/base CIELAB medians across non-doubtful views of a front."""
+    walls, trims, bases = [], [], []
+    base_checked = False
+    for v in sorted(view_obs_rows, key=lambda r: r["name"]):
+        if v.get("doubtful") or v.get("observation") is None:
+            continue
+        pair = view_files.get(v["name"])
+        if pair is None:
+            continue
+        rect_path, mask_path = pair
+        if not (rect_path.is_file() and mask_path.is_file()):
+            continue
+        with Image.open(rect_path) as im:
+            rgb = np.asarray(im.convert("RGB"))
+        with Image.open(mask_path) as im:
+            msk = np.asarray(im.convert("L")) > 127
+        got = sample_view_colours(rgb, msk, occluded=v["observation"].get("occluded", ()), trim_hint=trim_hint)
+        if got is None:
+            continue
+        walls.append(got["wall_lab"])
+        if got["trim_lab"] is not None:
+            trims.append(got["trim_lab"])
+        if got["base_checked"]:
+            base_checked = True
+        if got["base_lab"] is not None:
+            bases.append(got["base_lab"])
+    if not walls:
+        return None
+    return {
+        "wall_lab": np.median(np.stack(walls, axis=0), axis=0).astype("f4"),
+        "trim_lab": np.median(np.stack(trims, axis=0), axis=0).astype("f4") if trims else None,
+        "base_lab": np.median(np.stack(bases, axis=0), axis=0).astype("f4") if bases else None,
+        "base_checked": base_checked,
+    }
+
+
+def trim_from_hint(wall_ci, trim_hint):
+    """Fallback trim Kind from VLM `trim` word when crop non-wall pixels are sparse."""
+    wall_L = float(engine_palette_lab()[wall_ci, 0])
+    if trim_hint == "matched":
+        return kind(PLASTER, wall_ci)
+    if trim_hint == "light":
+        return kind(PLASTER, colour(3, 0) if wall_ci >= 16 and wall_L < 72.0 else grey(1))
+    if trim_hint == "dark":
+        return kind(PLASTER, grey(11))
+    if trim_hint == "accent":
+        return kind(PLASTER, colour(2, 9) if wall_L >= 55.0 else colour(3, 7))
+    return kind(PLASTER, grey(2) if wall_L < 60.0 else grey(10))
+
+
+# ── Building -> ARC1 BuildingTrait conversion ──
+def map_ground(ground_word, building, floors):
+    """Map house_observe/house_priors ground word to ARC1 `GroundStyle`."""
+    if ground_word is None:
+        return "inherit"
+    if ground_word == "court":
+        return "lobby_portal"
+    if ground_word == "plain":
+        f = hp.features(building)
+        width = building["facts"].get("width_m") or 0.0
+        if f["use"] in ("apartments", "hotel", "office", "civic") and (floors or 0) >= 4 and width >= 14.0:
+            return "lobby_portal"
+        return "plain"
+    if ground_word in GROUND_STYLES:
+        return ground_word
+    raise ValueError(f"unknown ground word: {ground_word!r}")
+
+
+def map_bay_count(bay_form, obs_count, obs_centres, building):
+    """Compute ARC1 `bayCount` (0..=15) for projecting bays or observed flat-wall window column rhythms."""
+    if bay_form in ("canted", "round", "square", "turret"):
+        if obs_count is not None and obs_count > 0:
+            return min(15, int(obs_count))
+        width = building["facts"].get("width_m") or 8.0
+        if width < 9.5:
+            return 1
+        if width < 16.0:
+            return 2
+        return min(6, max(2, round(width / 6.0)))
+    if bay_form in ("none", "recessed") and obs_centres:
+        n = len(obs_centres)
+        width = building["facts"].get("width_m") or 0.0
+        # Only override module rhythm from flat-wall centres when multiple columns were observed or spacing is plausible.
+        if n >= 2 or (n == 1 and 0 < width <= 6.5):
+            return min(15, n)
+    return 0
+
+
+def map_sockets(socket_words, ground, floors, building, base_kind, authoritative=True):
+    """Map house_observe/house_priors sockets + ground to ARC1 `TRAIT_SOCKETS` name list."""
+    words = set(socket_words or ())
+    out = set()
+    if "awning" in words:
+        out.add("awning")
+    if "fire_escape" in words:
+        width = building["facts"].get("width_m") or 0.0
+        if width >= 24.0 and (floors or 0) >= 4:
+            out.add("two_fire_escapes")
+        else:
+            out.add("fire_escape")
+    if ground in ("garage", "garage_stoop"):
+        out.add("garages")
+    if ground == "lobby_portal":
+        out.add("central_portal")
+    if base_kind != 0 and float(engine_palette_lab()[(base_kind >> 8) & 255, 0]) < 45.0:
+        out.add("dark_base")
+    if authoritative:
+        out.add("authoritative")
+    return [name for name in SOCKET_ORDER if name in out]
+
+
+def building_key_int(building):
+    """Exact u64 key matching `houses::record::key(low, high)` and `place-rules.mjs` `buildingKey`."""
+    if "bounds" in building and building["bounds"] is not None:
+        packed = hc.pack_key(building["bounds"])
+        if "id" in building and building["id"] is not None:
+            given = int(hp.key_of(building["id"]), 16)
+            if given != packed:
+                raise ValueError(f"building {building['id']} bounds pack to {packed:016x}, mismatch")
+        return packed
+    return int(hp.key_of(building["id"]), 16)
+
+
+def select_front_observation(obs_row, building, min_views=1):
+    """Select the primary front's fused observation, falling back to the first non-doubtful secondary front if primary has none."""
+    fronts = obs_row.get("fronts") or []
+    ordered = sorted(fronts, key=lambda f: (not f.get("primary", False), f.get("front", 0)))
+    for front in ordered:
+        views = front.get("views")
+        if views is not None:
+            fused = ho.fuse_observations(views, building, min_views=min_views)
+        else:
+            fused = front.get("fused") or {"fields": {}, "abstained": {}, "status": "abstained"}
+        if fused.get("fields"):
+            return fused, views or []
+    return None, []
+
+
+def bake_building_trait(building, *, priors_model=None, obs_row=None, view_files=None, mode="priors-only", min_views=1):
+    """Bake one building into an `ARC1` `BuildingTrait` JSON dict (pure and deterministic)."""
+    if mode not in ("priors-only", "calibrated"):
+        raise ValueError(f"unknown mode {mode!r}, expected 'priors-only' or 'calibrated'")
+    if mode == "priors-only" and (obs_row is not None or view_files):
+        raise ValueError("priors-only mode must never receive observations or photographs")
+
+    prior_pred = hp.predict_rules(priors_model, building) if priors_model is not None else hp.predict_prior(building)
+    prior_rules = prior_pred["rules"]
+    prior_floors = hp.estimate_floors(building)
+
+    obs_fields = {}
+    front_views = []
+    if mode == "calibrated" and obs_row is not None:
+        fused, front_views = select_front_observation(obs_row, building, min_views=min_views)
+        if fused is not None:
+            obs_fields = fused.get("fields") or {}
+
+    floors_val = obs_fields.get("floors")
+    if floors_val is None:
+        floors_val = prior_floors
+    floors = int(floors_val) if floors_val is not None and 1 <= int(floors_val) <= 255 else 0
+
+    ground_word = obs_fields.get("ground") or prior_rules["ground"]
+    ground = map_ground(ground_word, building, floors)
+
+    bay_word = obs_fields.get("bay") or prior_rules["bay"]
+    bay_form = bay_word if bay_word in BAY_FORMS else "inherit"
+    bay_count = map_bay_count(bay_form, obs_fields.get("count"), obs_fields.get("centres"), building)
+
+    roof_word = obs_fields.get("roofEdge") or prior_rules["roofEdge"]
+    roof_edge = ROOF_MAP.get(roof_word, "inherit")
+
+    win_word = obs_fields.get("windows") or prior_rules["windows"]
+    window_style = win_word if win_word in WINDOW_STYLES else "inherit"
+
+    skin = obs_fields.get("skin") or prior_rules["skin"]
+    trim_hint = obs_fields.get("trim")
+    socket_words = obs_fields["sockets"] if "sockets" in obs_fields else prior_rules["sockets"]
+
+    wall_k, trim_k, base_k = prior_colour_kinds(building, skin, ground, floors)
+    colour_source = "prior"
+    if mode == "calibrated" and front_views and view_files:
+        sampled = sample_front_colours(front_views, view_files, trim_hint=trim_hint)
+        if sampled is not None:
+            wall_k = lab_to_kind(sampled["wall_lab"], skin)
+            wall_ci = (wall_k >> 8) & 255
+            if sampled["trim_lab"] is not None:
+                trim_k = lab_to_kind(sampled["trim_lab"], "stucco")
+            else:
+                trim_k = trim_from_hint(wall_ci, trim_hint)
+            if sampled["base_lab"] is not None:
+                base_mat = CONCRETE if skin in ("brick", "concrete", "stone") else PLASTER
+                base_k = kind(base_mat, nearest_palette_index(sampled["base_lab"]))
+            elif sampled.get("base_checked"):
+                base_k = 0
+            colour_source = "crop"
+    elif mode == "calibrated" and trim_hint is not None:
+        trim_k = trim_from_hint((wall_k >> 8) & 255, trim_hint)
+
+    sockets = map_sockets(socket_words, ground, floors, building, base_k, authoritative=(bay_form != "inherit"))
+    key_int = building_key_int(building)
+    record = {
+        "key": f"0x{key_int:016x}",
+        "wall": wall_k,
+        "trim": trim_k,
+        "floors": floors,
+        "bayForm": bay_form,
+        "bayCount": bay_count,
+        "ground": ground,
+        "roofEdge": roof_edge,
+        "sockets": sockets,
+        "baseKind": base_k,
+        "windowStyle": window_style,
+    }
+    meta = {
+        "calibrated_fields": sorted(obs_fields),
+        "colour_source": colour_source,
+        "skin": skin,
+    }
+    return record, meta
+
+
+# ── Binary ARC1 codec matching `engine/sf/place-rules.mjs` & `engine/core/src/place_rules.rs` ──
+def encode_arc1_bytes(records):
+    """Encode trait records into exact little-endian `ARC1` binary bytes (20 bytes/record, sorted unique keys)."""
+    if not records:
+        return b""
+    packed = []
+    for rec in records:
+        k = rec["key"]
+        key_int = k if isinstance(k, int) else int(str(k), 0)
+        if not (0 <= key_int <= 0xFFFF_FFFF_FFFF_FFFF):
+            raise ValueError(f"out-of-range key: {k!r}")
+        wall = int(rec.get("wall", 0))
+        trim = int(rec.get("trim", 0))
+        floors = int(rec.get("floors", 0))
+        bay_form = rec.get("bayForm", "inherit")
+        bay_form_code = BAY_FORMS[bay_form] if isinstance(bay_form, str) else int(bay_form)
+        bay_count = int(rec.get("bayCount", 0))
+        ground = rec.get("ground", "inherit")
+        ground_code = GROUND_STYLES[ground] if isinstance(ground, str) else int(ground)
+        roof_edge = rec.get("roofEdge", "inherit")
+        roof_code = ROOF_EDGES[roof_edge] if isinstance(roof_edge, str) else int(roof_edge)
+        win = rec.get("windowStyle", "inherit")
+        win_code = WINDOW_STYLES[win] if isinstance(win, str) else int(win)
+        base_kind = int(rec.get("baseKind", 0))
+        raw_socks = rec.get("sockets", 0)
+        if isinstance(raw_socks, int):
+            sock_mask = raw_socks
+        else:
+            sock_mask = 0
+            for item in raw_socks:
+                sock_mask |= item if isinstance(item, int) else TRAIT_SOCKETS[item]
+        if not (0 <= wall <= 0xFFFF and 0 <= trim <= 0xFFFF and 0 <= base_kind <= 0xFFFF):
+            raise ValueError(f"invalid u16 kind in record {rec['key']}")
+        if not (0 <= floors <= 255 and 0 <= bay_form_code <= 6 and 0 <= bay_count <= 15):
+            raise ValueError(f"invalid floors/bay in record {rec['key']}")
+        if not (0 <= ground_code <= 7 and 0 <= roof_code <= 5 and 0 <= win_code <= 5 and 0 <= sock_mask <= 0x7F):
+            raise ValueError(f"invalid ground/roof/window/sockets in record {rec['key']}")
+        bay_byte = (bay_form_code & 0x0F) | ((bay_count & 0x0F) << 4)
+        gr_byte = (ground_code & 0x0F) | ((roof_code & 0x0F) << 4)
+        packed.append((key_int, wall, trim, floors, bay_byte, gr_byte, sock_mask, base_kind, win_code))
+
+    packed.sort(key=lambda r: r[0])
+    for prev, curr in zip(packed, packed[1:]):
+        if prev[0] == curr[0]:
+            raise ValueError(f"duplicate ARC1 key: 0x{curr[0]:016x}")
+
+    out = bytearray(8 + len(packed) * ARC1_RECORD_BYTES)
+    struct.pack_into("<II", out, 0, ARC1_MAGIC, len(packed))
+    off = 8
+    for row in packed:
+        struct.pack_into("<QHHBBBBHH", out, off, *row)
+        off += ARC1_RECORD_BYTES
+    return bytes(out)
+
+
+# ── Manifest, holdout checks, and batch baking ──
+def outside_git(path):
+    """Refuse any output path inside a git repository (trait packs key real SF footprints)."""
+    full = Path(path).expanduser().resolve()
+    if any((p / ".git").exists() for p in (full, *full.parents)):
+        raise ValueError(f"{full} is inside a git repository. Write trait packs under ~/.village/ws4/traits.")
+    return full
+
+
+def load_priors_model(path):
+    """Load a learned model dict from either `house_priors.py` output (`{model: ...}`) or a bare model JSON."""
+    raw = json.loads(Path(path).expanduser().read_text())
+    model = raw["model"] if isinstance(raw, dict) and "model" in raw and isinstance(raw["model"], dict) else raw
+    if not isinstance(model, dict) or "tables" not in model or "contexts" not in model:
+        raise ValueError(f"{path} is not a house_priors learned model")
+    return model
+
+
+def manifest_splits(census):
+    """Return `{split_name: [buildings...]}` from either a pilot manifest (`splits`) or a flat city census (`buildings`)."""
+    if "splits" in census:
+        if all(s in census["splits"] for s in hc.SPLITS):
+            return {name: hv.check_isolated(census, name) for name in census["splits"]}
+        return {name: data["buildings"] for name, data in census["splits"].items()}
+    if "buildings" in census:
+        return {"all": census["buildings"]}
+    raise ValueError("census manifest must contain 'splits' or 'buildings'")
+
+
+def load_views_index(views_dirs, *, release=None, protected_splits=(), protected_ids=(), protected_hoods=()):
+    """Map `{view_name: (rectified_path, rectified_mask_path)}` across views dirs, strictly refusing holdouts."""
+    index = {}
+    prot_splits = set(protected_splits)
+    prot_ids = {hp.key_of(i) for i in protected_ids}
+    prot_hoods = set(protected_hoods)
+    for folder in views_dirs or ():
+        root = Path(folder).expanduser()
+        manifest_path = root if root.is_file() else root / "views-manifest.json"
+        root_dir = manifest_path.parent
+        data = json.loads(manifest_path.read_text())
+        if release and data.get("release") and data["release"] != release:
+            raise ValueError(f"{manifest_path} release {data['release']} differs from census release {release}")
+        if data.get("split") in prot_splits:
+            raise ValueError(f"{manifest_path} is of held-out/excluded split {data['split']!r}")
+        for b in data.get("buildings", ()):
+            if hp.key_of(b["id"]) in prot_ids or b.get("neighbourhood") in prot_hoods:
+                raise ValueError(f"{manifest_path} contains held-out building {b['id']} ({b.get('neighbourhood')})")
+            for f in b.get("fronts", ()):
+                for v in f.get("views", ()):
+                    files = v.get("files") or {}
+                    if "rectified" in files and "rectified_mask" in files:
+                        index[v["name"]] = (root_dir / files["rectified"], root_dir / files["rectified_mask"])
+    return index
+
+
+def load_calibrated_observations(paths, *, release=None, protected_splits=(), protected_ids=(), protected_hoods=()):
+    """Load `{building_id_key: obs_row}` across observation manifests, strictly refusing holdouts and mocks."""
+    out = {}
+    prot_splits = set(protected_splits)
+    prot_ids = {hp.key_of(i) for i in protected_ids}
+    prot_hoods = set(protected_hoods)
+    for path in paths or ():
+        p = Path(path).expanduser()
+        data = json.loads(p.read_text())
+        if data.get("synthetic"):
+            raise ValueError(f"{p} was made by the mock backend: refused for trait baking")
+        if release and data.get("release") and data["release"] != release:
+            raise ValueError(f"{p} release {data['release']} differs from census release {release}")
+        if data.get("split") in prot_splits:
+            raise ValueError(f"{p} is of held-out/excluded split {data['split']!r}")
+        for b in data.get("buildings", ()):
+            bk = hp.key_of(b["id"])
+            if bk in prot_ids or b.get("neighbourhood") in prot_hoods:
+                raise ValueError(f"{p} contains held-out building {b['id']} ({b.get('neighbourhood')})")
+            out[bk] = b
+    return out
+
+
+def bake_traits(
+    census,
+    *,
+    mode="priors-only",
+    splits=None,
+    priors_model=None,
+    observations_paths=(),
+    views_dirs=(),
+    holdout_splits=(hp.HOLDOUT,),
+    exclude_splits=(),
+    holdout_neighbourhoods=(hc.HELD_OUT,),
+    min_views=1,
+):
+    """Bake sorted deterministic `ARC1` trait records for target splits while enforcing ironclad holdout isolation."""
+    if mode not in ("priors-only", "calibrated"):
+        raise ValueError(f"unknown mode {mode!r}")
+    if mode == "priors-only" and (observations_paths or views_dirs):
+        raise ValueError("priors-only mode refuses --observations and --views-dir")
+
+    all_splits = manifest_splits(census)
+    target_splits = list(splits) if splits else list(all_splits)
+    for name in target_splits:
+        if name not in all_splits:
+            raise ValueError(f"census has no split {name!r}, only {sorted(all_splits)}")
+
+    prot_splits = sorted({hp.HOLDOUT, *(holdout_splits or ()), *(exclude_splits or ())})
+    prot_hoods = sorted({hc.HELD_OUT, *(holdout_neighbourhoods or ())})
+    prot_ids = sorted(
+        {
+            hp.key_of(b["id"])
+            for sname, rows in all_splits.items()
+            for b in rows
+            if sname in prot_splits or b.get("neighbourhood") in prot_hoods
+        }
+    )
+    by_key = {hp.key_of(b["id"]): b for rows in all_splits.values() for b in rows}
+
+    # Verify the learned priors model never trained on any held-out or excluded building/neighbourhood.
+    if priors_model is not None:
+        trained = priors_model.get("trained_on") or []
+        split_prot_ids = sorted({hp.key_of(b["id"]) for sname in prot_splits for b in all_splits.get(sname, ())})
+        if trained and split_prot_ids:
+            hp.refuse_holdout(trained, split_prot_ids, doing="baking")
+        for tid in trained:
+            tb = by_key.get(hp.key_of(tid))
+            if tb is not None and tb.get("neighbourhood") in prot_hoods:
+                raise ValueError(f"priors model trained_on includes {tid} in held-out neighbourhood {tb['neighbourhood']}")
+
+    release = census.get("release")
+    obs_by_key = {}
+    view_files = {}
+    if mode == "calibrated":
+        obs_by_key = load_calibrated_observations(
+            observations_paths,
+            release=release,
+            protected_splits=prot_splits,
+            protected_ids=prot_ids,
+            protected_hoods=prot_hoods,
+        )
+        view_files = load_views_index(
+            views_dirs,
+            release=release,
+            protected_splits=prot_splits,
+            protected_ids=prot_ids,
+            protected_hoods=prot_hoods,
+        )
+
+    prot_id_set = set(prot_ids)
+    prot_hood_set = set(prot_hoods)
+    selected = []
+    seen_keys = set()
+    for sname in target_splits:
+        for b in all_splits[sname]:
+            bk = hp.key_of(b["id"])
+            if bk in seen_keys:
+                raise ValueError(f"duplicate building key in selected splits: {b['id']}")
+            seen_keys.add(bk)
+            selected.append((sname, b))
+
+    records = []
+    stats = {
+        "buildings": 0,
+        "calibrated_buildings": 0,
+        "crop_coloured_buildings": 0,
+        "bayForm": Counter(),
+        "ground": Counter(),
+        "roofEdge": Counter(),
+        "windowStyle": Counter(),
+        "skin": Counter(),
+    }
+    for sname, b in selected:
+        bk = hp.key_of(b["id"])
+        is_protected = sname in prot_splits or bk in prot_id_set or b.get("neighbourhood") in prot_hood_set
+        b_mode = "priors-only" if (mode == "priors-only" or is_protected) else "calibrated"
+        rec, meta = bake_building_trait(
+            b,
+            priors_model=priors_model,
+            obs_row=obs_by_key.get(bk) if b_mode == "calibrated" else None,
+            view_files=view_files if b_mode == "calibrated" else None,
+            mode=b_mode,
+            min_views=min_views,
+        )
+        records.append(rec)
+        stats["buildings"] += 1
+        if meta["calibrated_fields"]:
+            stats["calibrated_buildings"] += 1
+        if meta["colour_source"] == "crop":
+            stats["crop_coloured_buildings"] += 1
+        for k in ("bayForm", "ground", "roofEdge", "windowStyle"):
+            stats[k][rec[k]] += 1
+        stats["skin"][meta["skin"]] += 1
+
+    records.sort(key=lambda r: int(r["key"], 16))
+    # Validate binary ARC1 encoding unconditionally (checks uniqueness, ascending order, enum bounds, u16/u8 ranges).
+    arc1_bytes = encode_arc1_bytes(records)
+    counts = {
+        "buildings": stats["buildings"],
+        "calibrated_buildings": stats["calibrated_buildings"],
+        "crop_coloured_buildings": stats["crop_coloured_buildings"],
+        "arc1_bytes": len(arc1_bytes),
+        **{k: dict(sorted(stats[k].items(), key=lambda kv: (-kv[1], kv[0]))) for k in ("bayForm", "ground", "roofEdge", "windowStyle", "skin")},
+    }
+    payload = {
+        "version": 1,
+        "release": release,
+        "mode": mode,
+        "splits": target_splits,
+        "holdout_splits": sorted({hp.HOLDOUT, *(holdout_splits or ())}),
+        "exclude_splits": sorted(set(exclude_splits or ())),
+        "holdout_neighbourhoods": prot_hoods,
+        "counts": counts,
+        "traits": records,
+    }
+    return payload, arc1_bytes
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    home = Path.home() / ".village/ws4"
+    parser.add_argument("--manifest", type=Path, default=home / "census/pilot-manifest.json", help="census manifest JSON")
+    parser.add_argument("--split", action="append", default=[], help="target split(s) to bake (default: all splits in manifest)")
+    parser.add_argument("--priors-model", type=Path, help="learned priors JSON from house_priors.py")
+    parser.add_argument("--observations", type=Path, nargs="+", default=[], help="house_observe.py observations.json files (calibrated mode only)")
+    parser.add_argument("--views-dir", type=Path, nargs="+", default=[], help="house_views.py view directories for crop Lab colour sampling (calibrated mode only)")
+    parser.add_argument("--holdout-split", action="append", default=[], help="holdout split(s) strictly excluded from observations/priors (noe_holdout is always protected)")
+    parser.add_argument("--exclude-split", action="append", default=[], help="additional split(s) to exclude from observations/priors (e.g. clay_powell for blind tests)")
+    parser.add_argument("--holdout-neighbourhood", action="append", default=[], help="additional neighbourhood(s) to hold out (Noe Valley is always protected)")
+    parser.add_argument("--min-views", type=int, choices=(1, 2), default=1, help="minimum clean views per field in calibrated mode (default: 1)")
+    parser.add_argument("--mode", choices=("priors-only", "calibrated"), default="priors-only")
+    parser.add_argument("--out", type=Path, required=True, help="output .json or .arc1/.bin file outside git")
+    args = parser.parse_args(argv)
+
+    try:
+        out = outside_git(args.out)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+
+    census = json.loads(args.manifest.expanduser().read_text())
+    model = load_priors_model(args.priors_model) if args.priors_model else None
+    payload, arc1_bytes = bake_traits(
+        census,
+        mode=args.mode,
+        splits=args.split or None,
+        priors_model=model,
+        observations_paths=args.observations,
+        views_dirs=args.views_dir,
+        holdout_splits=[hp.HOLDOUT, *args.holdout_split],
+        exclude_splits=args.exclude_split,
+        holdout_neighbourhoods=[hc.HELD_OUT, *args.holdout_neighbourhood],
+        min_views=args.min_views,
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    part = out.with_suffix(out.suffix + ".part")
+    if out.suffix.lower() in (".arc1", ".bin"):
+        part.write_bytes(arc1_bytes)
+        digest_hex = ho.digest(arc1_bytes)[:16]
+    else:
+        raw = hc.encoded(payload)
+        part.write_bytes(raw)
+        digest_hex = ho.digest(raw)[:16]
+    part.replace(out)
+    print(json.dumps(payload["counts"], indent=1))
+    print(f"{out}  sha256 {digest_hex}")
+
+
+if __name__ == "__main__":
+    main()
