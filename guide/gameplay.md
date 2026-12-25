@@ -329,7 +329,7 @@ In solo SF (`games/voxels-world/src/police.ts`, `police-ui.ts`, `?police=0` disa
 
 You have 100 HP on foot and in vehicles (regenerating 6 s after the last hit). Seated crashes scale by velocity lost with a 0.85 s cooldown and per-hit cap so ordinary collisions never instant-kill a healthy driver. In multiplayer, PvP is on unless either player enables **Passive mode** ([Who can hurt whom](/multiplayer#who-can-hurt-whom)).
 
-At 0 HP, **Wasted** clears wanted stars and respawns you on foot at full health at the nearest hospital facing `>= 8 m` of clear walkable street (in shared cities you lie knocked out up to 45 s unless you press Jump / **Give up**).
+At 0 HP, **Wasted** clears wanted stars and respawns you on foot at full health on open sidewalk/street frontage at the nearest hospital, with horizontal player clearance (`>= 1.2 m`), `>= 8 m` of clear walkable street ahead, and an unobstructed follow-camera sightline (`>= 2 m` clear behind, never wedged between walls; in shared cities you lie knocked out up to 45 s unless you press Jump / **Give up**).
 
 ## Getting back to dry ground
 
