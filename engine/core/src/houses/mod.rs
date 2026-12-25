@@ -25,9 +25,11 @@ mod modern_flat;
 pub mod record;
 mod rooms;
 mod stucco_apartment;
+pub mod tuning;
 mod victorian_flat;
 
-pub use record::{BayOverride, HouseStyle, HouseTrade, RoofOverride, Site, WindowOverride};
+pub use record::{BayOverride, HouseExtras, HouseStyle, HouseTrade, RoofExtra, RoofOverride, Site, WindowOverride};
+pub use tuning::HouseTuning;
 
 use crate::fittings::{self as registry, Fitting, PlacedFitting};
 use crate::tree::Kind;
@@ -279,6 +281,8 @@ pub struct House {
     hi: [i32; 3],
     /// The surveyed outline it stands in for (`Site::key`).
     pub key: u64,
+    /// Collision-free fitting registry key (`key` for single-wing buildings, salted per wing for multi-wing lots).
+    pub fitting_key: u64,
     /// Its lot's four sides, which its neighbours keep to as well.
     pub lot_lines: Option<[record::LotLine; 4]>,
     /// Where `(a, o) = (0, 0)` is in its landmark's metres.
@@ -380,11 +384,12 @@ impl House {
         let (s, c) = turn.sin_cos();
         // (A fitting's own yaw runs against the site's turn, which is from east to south.)
         let yaw = registry::radians_to_yaw16(-turn as f32);
+        let fkey = if self.fitting_key != 0 { self.fitting_key } else { site.key };
         self.fittings.iter().zip(0..).filter_map(move |(f, n)| {
             let [a, y, o] = f.at.map(|v| f64::from(v) * 0.25);
             let [x, z] = site.corner.map(|v| f64::from(v) * 0.1);
             let at = registry::cells_to_pos32([x + a * c - o * s, f64::from(site.foot) + y, z + a * s + o * c])?;
-            Some(PlacedFitting::from_fitting(site.key, n, f, at, yaw))
+            Some(PlacedFitting::from_fitting(fkey, n, f, at, yaw))
         })
     }
 

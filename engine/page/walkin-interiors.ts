@@ -670,8 +670,8 @@ export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand): Walk
     if (sampleLoadedGroundCells(land, cx / M, cz / M) === null) return null
     pave.push(sidewalkFloor(land, cx / M, cz / M, land.ground_at(cx, cz)) - f.ground)
   }
-  // Steeper than that and there is no front to stand at, only a wall going into the hill.
-  if (Math.min(...pave) < FRONT_LOW + 3 || Math.max(...pave) > 5) return null
+  // Steeper than that and there is no front to stand at, only a wall going into the hill (allow up to 14% SF grades).
+  if (Math.min(...pave) < FRONT_LOW + 1 || Math.max(...pave) > 8) return null
   for (const u of [-W / 2 + 1, -W / 4, 0, W / 4, W / 2 - 1]) for (const depth of [3, FRONT_DEPTH / 2, FRONT_DEPTH + 1]) {
     if (land.feet_at(...at(u, -depth)) - 1 < f.ground + FRONT_TOP + 1) return null
   }
@@ -1121,8 +1121,10 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     for (const f of fronts.list) {
       if (!frontTrade(f)) continue
       const old = known.find(p => sameFront(p.front!, f))
-      // A shop of the directory has its own wall, also when its sign found no room.
+      // Only defer to directory shops that actually build a walk-in room (`hasStoreInterior`); non-food named shops
+      // (salons, offices, boutiques, bookstores) still get real carved 3D voxel storefronts instead of flat stickers.
       if (!old && named.some(p => {
+        if (!hasStoreInterior(p.category)) return false
         const dx = p.x * M - f.x, dz = p.z * M - f.z
         return Math.abs(dx * f.nx + dz * f.nz) < 40 && Math.abs(dz * f.nx - dx * f.nz) < f.width / 2 + (p.widthM ?? 6) * M / 2
       })) continue

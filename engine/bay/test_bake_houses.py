@@ -478,7 +478,19 @@ class HoldoutAndSafetyTests(unittest.TestCase):
             by_id = {r["id"]: r for r in recs}
             self.assertEqual(by_id[b_noe["id"]]["wallCi"], 37)  # untouched tile survey colour
             self.assertEqual(by_id[b_noe["id"]]["style"], "VictorianFlat")
-            self.assertEqual(len(raw), 8 + 2 * bh.HOUSE_BYTES)
+            self.assertIn(
+                len(raw),
+                (8 + 2 * bh.HOUSE_BYTES, 8 + 2 * bh.HOUSE_BYTES + 8 + 2 * bh.HOUSE_EXTRAS_BYTES),
+            )
+            self.assertEqual(len(bh.decode_hse1_bytes(raw)), 2)
+
+            # grammar_v2 containing holdout split or building must be refused.
+            noe_g2 = root / "noe_g2.json"
+            noe_g2.write_text(json.dumps({"version": 2, "release": "rel-test", "split": "noe_holdout", "buildings": {b_noe["id"]: {"consensus": {"pilasters": True}}}}))
+            with self.assertRaises(ValueError):
+                bh.bake_houses(census, outlines, ground, mode="calibrated", grammar_v2_paths=[noe_g2])
+            with self.assertRaises(ValueError):
+                bh.bake_houses(census, outlines, ground, mode="priors-only", grammar_v2_paths=[noe_g2])
 
     def test_cli_refuses_out_or_summary_inside_git_and_reads_synthetic_bay1_tile(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -714,6 +726,99 @@ class WireParityTests(unittest.TestCase):
                 "}"
             )
             subprocess.run(["node", "--input-type=module", "-e", bad_script], cwd=REPO, check=True)
+
+    def test_hsx1_extras_and_secondary_wing_match_node_byte_for_byte_and_decompose_l_shape(self):
+        # 1. L-shaped courtyard polygon decomposes into 2 disjoint abutting wings with seams.
+        l_verts = [
+            [0, 0, 3],
+            [200, 0, 3],
+            [200, 80, 0],
+            [80, 80, 0],
+            [80, 200, 0],
+            [0, 200, hc.RING_END],
+        ]
+        o_l = make_outline_row(l_verts)
+        wings, reason = bh.fit_lot_wings(make_building_from_outline(99, o_l), o_l)
+        self.assertIsNone(reason)
+        self.assertEqual(len(wings), 2)
+        self.assertEqual(sum(1 for w in wings if not w["is_secondary"]), 1)
+        self.assertTrue(any(w["wing_seams"] != 0 for w in wings))
+
+        # 2. Triangle is still rejected by fit_lot_wings (max inscribed rect area <= 50%).
+        tri_verts = [[0, 0, 3], [160, 0, 0], [80, 160, hc.RING_END]]
+        o_t = make_outline_row(tri_verts)
+        self.assertIsNone(bh.fit_lot_wings(make_building_from_outline(100, o_t), o_t)[0])
+
+        # 3. HSX1 trailing section + secondary wing (streets=[]) matches Node `houses.mjs` byte-for-byte.
+        records = [
+            {
+                "id": "primary_wing",
+                "replaces": [518450, 668855, 518650, 669055],
+                "corner": [518450.0, 668855.0],
+                "toward": [518650.0, 668855.0],
+                "depth": 80.0,
+                "style": "BrickCommercial",
+                "floors": 2,
+                "streets": ["front"],
+                "trade": "grocery",
+                "scheme": 255,
+                "wallCi": 25,
+                "eave2dm": 56,
+                "detailFlags": bh.pack_detail_flags("none", "cornice", "sash", ["fire_escape"]),
+                "roofExtra": bh.ROOF_EXTRA_AUTO,
+                "ornament": bh.ORN_PILASTERS | bh.ORN_SPANDREL_PANELS | bh.ORN_RECESSED_ENTRY | bh.ORN_WARM_TRIM,
+                "bayCols": 4,
+                "trimCi": 44,
+                "wingSeams": bh.SIDE_BITS["back"],
+                "shopBays": 3,
+                "seed": 12345,
+                "foot": 540,
+                "ground": {s: [0] * 9 for s in bh.SIDES},
+            },
+            {
+                "id": "secondary_courtyard_wing",
+                "replaces": [518450, 668855, 518650, 669055],
+                "corner": [518450.0, 668935.0],
+                "toward": [518530.0, 668935.0],
+                "depth": 120.0,
+                "style": "BrickCommercial",
+                "floors": 2,
+                "streets": [],
+                "trade": "lobby",
+                "scheme": 255,
+                "wallCi": 25,
+                "eave2dm": 56,
+                "detailFlags": 0,
+                "roofExtra": bh.ROOF_EXTRA_GABLE_PEAK,
+                "ornament": bh.ORN_SECONDARY_WING | bh.ORN_PILASTERS,
+                "bayCols": 0,
+                "trimCi": 44,
+                "wingSeams": bh.SIDE_BITS["front"],
+                "shopBays": 0,
+                "seed": 67890,
+                "foot": 540,
+                "ground": {s: [0] * 9 for s in bh.SIDES},
+            },
+        ]
+        py_bytes = bh.encode_hse1_bytes(records)
+        self.assertEqual(len(py_bytes), 8 + 2 * bh.HOUSE_BYTES + 8 + 2 * bh.HOUSE_EXTRAS_BYTES)
+        decoded = bh.decode_hse1_bytes(py_bytes)
+        self.assertEqual(decoded[0]["ornament"], records[0]["ornament"])
+        self.assertEqual(decoded[0]["bayCols"], 4)
+        self.assertEqual(decoded[0]["trimCi"], 44)
+        self.assertEqual(decoded[0]["wingSeams"], bh.SIDE_BITS["back"])
+        self.assertEqual(decoded[0]["shopBays"], 3)
+        self.assertEqual(decoded[1]["streets"], [])
+        self.assertEqual(decoded[1]["roofExtra"], bh.ROOF_EXTRA_GABLE_PEAK)
+        with tempfile.TemporaryDirectory() as folder:
+            jp = Path(folder) / "wings.json"
+            jp.write_text(json.dumps(records))
+            script = (
+                "import { encodeHouses, readHouses } from './engine/sf/houses.mjs';"
+                f"process.stdout.write(encodeHouses(readHouses({json.dumps(str(jp))})).toString('hex'));"
+            )
+            res = subprocess.run(["node", "--input-type=module", "-e", script], cwd=REPO, check=True, capture_output=True, text=True)
+            self.assertEqual(bytes.fromhex(res.stdout), py_bytes)
 
 
 if __name__ == "__main__":

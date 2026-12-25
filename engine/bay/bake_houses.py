@@ -41,16 +41,33 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 import bake_traits as bt
 import house_census as hc
 import house_observe as ho
 import house_priors as hp
 
-# ── Locked HSE1 wire format constants (matching `engine/core/src/houses/record.rs` & `engine/sf/houses.mjs`) ──
+# ── Locked HSE1 + optional HSX1 wire format constants (matching `engine/core/src/houses/record.rs` & `engine/sf/houses.mjs`) ──
 HSE1_MAGIC = 0x31455348  # 'HSE1'
+HSX1_MAGIC = 0x31585348  # 'HSX1'
 KNOTS = 9
 HOUSE_BYTES = 40 + 2 * 4 * KNOTS  # 112 bytes/record
+HOUSE_EXTRAS_BYTES = 8  # 8 bytes/record in optional trailing HSX1 section
+
+ROOF_EXTRA_AUTO = 0
+ROOF_EXTRA_GABLE_PEAK = 1
+ROOF_EXTRA_PEDIMENT = 2
+ROOF_EXTRA_MANSARD = 3
+
+ORN_PILASTERS = 1 << 0
+ORN_ARCHED_LINTELS = 1 << 1
+ORN_SPANDREL_PANELS = 1 << 2
+ORN_AWNING = 1 << 3
+ORN_TWIN_BAYS = 1 << 4
+ORN_RECESSED_ENTRY = 1 << 5
+ORN_SECONDARY_WING = 1 << 6
+ORN_WARM_TRIM = 1 << 7
 
 STYLES = ("Edwardian", "BrickCommercial", "StuccoApartment", "VictorianFlat", "ModernFlat")
 STYLE_CODES = {name: idx for idx, name in enumerate(STYLES)}
@@ -74,8 +91,9 @@ SIDE_BITS = {"front": 1, "left": 2, "right": 4, "back": 8}
 
 MAX_WALL_CI = 247
 MAX_FLOORS = 10
-MIN_WIDTH_CM, MAX_WIDTH_CM = 400, 6000
-MIN_DEPTH_CM, MAX_DEPTH_CM = 600, 8000
+MIN_STANDALONE_WIDTH_CM, MIN_STANDALONE_DEPTH_CM = 400, 600
+MIN_WIDTH_CM, MAX_WIDTH_CM = 280, 6000
+MIN_DEPTH_CM, MAX_DEPTH_CM = 400, 8000
 GROUND_MIN_CM, GROUND_MAX_CM = -1000, 3000
 
 DETAIL_BAY_SHIFT = 0
@@ -164,9 +182,70 @@ def deterministic_seed(key_int):
     return int(hashlib.sha256(f"{int(key_int):016x}".encode("ascii")).hexdigest()[:8], 16)
 
 
-# ── Tile reading with raw wall palette preservation ──
+def _points_in_ring(xs, zs, ring):
+    """Vectorized even-odd point-in-polygon test for 1D arrays `(xs, zs)` against a closed ring."""
+    pts = np.asarray(ring, dtype=np.float64)
+    if len(pts) < 3:
+        return np.zeros(len(xs), dtype=bool)
+    x0 = pts[:, 0]
+    z0 = pts[:, 1]
+    x1 = np.roll(x0, -1)
+    z1 = np.roll(z0, -1)
+    inside = np.zeros(len(xs), dtype=bool)
+    for ax, az, bx, bz in zip(x0, z0, x1, z1):
+        if az == bz:
+            continue
+        cond = (az > zs) != (bz > zs)
+        x_int = ax + (zs - az) * (bx - ax) / (bz - az)
+        inside ^= cond & (xs < x_int)
+    return inside
+
+
+def _sample_roof_stats(vs_list, base, top_grid, tstep, tw, tx0, tz0):
+    """Sample interior `BAY1` lidar `top_grid` height percentiles `(p20, p50, p90)` in metres above `base`."""
+    if top_grid is None or tstep <= 0 or len(vs_list) < 3:
+        return None
+    rings = hc.rings_of(vs_list)
+    if not rings or len(rings[0]) < 3:
+        return None
+    outer = np.asarray(rings[0], dtype=np.float64)
+    min_x, max_x = float(outer[:, 0].min()), float(outer[:, 0].max())
+    min_z, max_z = float(outer[:, 1].min()), float(outer[:, 1].max())
+    i0 = max(0, int((min_x - tx0) // tstep))
+    i1 = min(tw - 1, int((max_x - tx0) // tstep))
+    j0 = max(0, int((min_z - tz0) // tstep))
+    j1 = min(tw - 1, int((max_z - tz0) // tstep))
+    if i1 < i0 or j1 < j0:
+        return None
+    span_i = i1 - i0 + 1
+    span_j = j1 - j0 + 1
+    stride = max(1, int(math.sqrt(max(1, span_i * span_j) / 400.0)))
+    ii = np.arange(i0, i1 + 1, stride, dtype=np.int32)
+    jj = np.arange(j0, j1 + 1, stride, dtype=np.int32)
+    gi, gj = np.meshgrid(ii, jj)
+    px = tx0 + (gi.ravel() + 0.5) * tstep
+    pz = tz0 + (gj.ravel() + 0.5) * tstep
+    inside = _points_in_ring(px, pz, rings[0])
+    for hole in rings[1:]:
+        if len(hole) >= 3:
+            inside &= ~_points_in_ring(px, pz, hole)
+    if int(inside.sum()) < 6:
+        return None
+    vals = top_grid[gj.ravel()[inside], gi.ravel()[inside]].astype(np.float64)
+    vals = vals[vals > float(base) + 15.0]
+    if len(vals) < 6:
+        return None
+    p20, p50, p90 = np.percentile(vals, [20, 50, 90])
+    return (
+        round((float(p20) - float(base)) / 10.0, 2),
+        round((float(p50) - float(base)) / 10.0, 2),
+        round((float(p90) - float(base)) / 10.0, 2),
+    )
+
+
+# ── Tile reading with raw wall palette & roof pitch preservation ──
 def read_tile_outlines(release_root, pin, *, target_bounds=None):
-    """Read raw `BAY1` L0 tiles covering `target_bounds` (or all tiles), preserving raw `wall`/`trim` and ground grids."""
+    """Read raw `BAY1` L0 tiles covering `target_bounds` (or all tiles), preserving raw `wall`/`trim`, lidar roof stats, and ground grids."""
     root = Path(release_root).expanduser()
     pin_path = Path(pin).expanduser()
     manifest_path = root / json.loads(pin_path.read_text())["manifest"]
@@ -237,10 +316,12 @@ def read_tile_outlines(release_root, pin, *, target_bounds=None):
                 rank = (name != owner, name, style, base)
                 prev = wall_by_row.get((bid, style, base))
                 if prev is None or rank < prev[0]:
-                    wall_by_row[(bid, style, base)] = (rank, wall_u32, trim_u32)
+                    roof_stats = _sample_roof_stats(vs_list, base, top_grid, tstep, tw, tx0, tz0)
+                    wall_by_row[(bid, style, base)] = (rank, wall_u32, trim_u32, roof_stats)
                 prev_fb = wall_fallback.get(bid)
                 if prev_fb is None or rank < prev_fb[0]:
-                    wall_fallback[bid] = (rank, wall_u32, trim_u32)
+                    rs = wall_by_row[(bid, style, base)][3] if (bid, style, base) in wall_by_row else _sample_roof_stats(vs_list, base, top_grid, tstep, tw, tx0, tz0)
+                    wall_fallback[bid] = (rank, wall_u32, trim_u32, rs)
 
     outlines, key_report = hc.audit(raw)
     by_id = {}
@@ -248,6 +329,7 @@ def read_tile_outlines(release_root, pin, *, target_bounds=None):
         hit = wall_by_row.get((o["id"], o["style"], o["base"])) or wall_fallback.get(o["id"])
         o["wall"] = hit[1] if hit is not None else 0
         o["trim"] = hit[2] if hit is not None else 0
+        o["roof_stats"] = hit[3] if hit is not None else None
         by_id[o["id"]] = o
     return by_id, ground, key_report
 
@@ -279,51 +361,74 @@ def _dominant_front_normal(walls, front):
     return (nx / norm, nz / norm)
 
 
-def fit_lot_rect(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTANGULARITY):
-    """Fit a street-aligned oriented rectangle to a building polygon, matching `houses::record::Site::lot_lines`.
+def _dominant_polygon_front_normal(outer_ring, fronts):
+    """Find the dominant orthogonal axis (`mod 90°`) of the building's outer walls, aligned with `fronts[0]`."""
+    pts = np.asarray(outer_ring, dtype=np.float64)
+    if len(pts) < 3 or not fronts:
+        return None
+    bins = {}
+    for i in range(len(pts)):
+        x0, z0 = pts[i]
+        x1, z1 = pts[(i + 1) % len(pts)]
+        length = math.hypot(x1 - x0, z1 - z0)
+        if length < 5.0:
+            continue
+        ang = math.degrees(math.atan2(z1 - z0, x1 - x0)) % 90.0
+        bkt = round(ang / 2.0) * 2.0 % 90.0
+        prev_len, prev_sin, prev_cos = bins.get(bkt, (0.0, 0.0, 0.0))
+        rad4 = math.radians(ang * 4.0)
+        bins[bkt] = (prev_len + length, prev_sin + length * math.sin(rad4), prev_cos + length * math.cos(rad4))
+    if not bins:
+        return None
+    _, sin_s, cos_s = max(bins.values(), key=lambda item: item[0])
+    axis_rad = (math.atan2(sin_s, cos_s) / 4.0) % (math.pi * 0.5)
+    c0, s0 = math.cos(axis_rad), math.sin(axis_rad)
+    fnx, fnz = fronts[0]["normal"]
+    fnorm = math.hypot(fnx, fnz) or 1.0
+    fnx, fnz = fnx / fnorm, fnz / fnorm
+    candidates = ((c0, s0), (-c0, -s0), (-s0, c0), (s0, -c0))
+    return max(candidates, key=lambda v: v[0] * fnx + v[1] * fnz)
 
-    Frame convention (`record.rs:138-150`):
-        `along = (c, s)` runs along the primary street front from `corner` to `toward`.
-        `back  = (-s, c)` points strictly INWARD into the building (right-hand side of `along` in `(x, z)`).
-        `at(a, o) = corner + a * along + o * back` maps every outer polygon vertex into
-        `a in [0, width_cells]`, `o in [0, depth_cells]`.
 
-    Returns `(lot_dict, None)` when the building qualifies as a rectangular whole-building lot, or
-    `(None, reason_str)` when skipped (leaving irregular/special/saturated footprints on `BAY1` + `ARC1`).
-    """
-    if outline_row is None:
-        return None, "missing_outline"
-
-    verts = outline_row.get("verts") or ()
-    bounds = tuple(int(v) for v in (outline_row.get("bounds") or building.get("bounds") or hc.bounds_of(verts)))
-    if building.get("saturated") or outline_row.get("saturated") or hc.saturated(bounds):
-        return None, "saturated"
-    if building.get("special") or bool((int(outline_row.get("style", 0)) >> 17) & 3):
-        return None, "special"
-
-    rings = hc.rings_of(verts)
-    if not rings or len(rings[0]) < 3:
-        return None, "degenerate_polygon"
-    poly = hc.polygon(verts)
-    area = float(poly.area)
-    if area <= 0.0:
-        return None, "zero_area"
-
-    walls = hc.street_walls(verts)
-    fronts = hc.fronts_of(walls)
-    if not fronts:
-        return None, "no_street_front"
-
-    # Primary street outward normal (nx, nz); inward = (-nx, -nz) = back = (-s, c) => c = -nz, s = nx.
-    nx, nz = _dominant_front_normal(walls, fronts[0])
+def _fit_single_rect_in_frame(bounds, outer, area, walls, nx, nz, *, min_rectangularity, min_w_cm, min_d_cm):
+    """Fit one street-aligned oriented rectangle in outward-front normal `(nx, nz)`."""
     c, s = -nz, nx
     bx, bz = -s, c  # == (-nx, -nz), strictly inward
 
-    outer = np.asarray(rings[0], dtype=np.float64)
     a_proj = outer[:, 0] * c + outer[:, 1] * s
     o_proj = outer[:, 0] * bx + outer[:, 1] * bz
     a0, a1 = float(a_proj.min()), float(a_proj.max())
     o0, o1 = float(o_proj.min()), float(o_proj.max())
+
+    # Snap street-facing sides to the main facade wall plane instead of protruding bay-window tips (<= 12 cells),
+    # keeping whole-building main walls flush with neighbouring street lines and clear of sidewalk cameras.
+    def _snap_bay_protrusion(side_out_n, edge_inward_coord, outer_bound, sign_inward):
+        bins = {}
+        for x0, z0, x1, z1, wnx, wnz, length in walls:
+            if length < 3.0 or (wnx * side_out_n[0] + wnz * side_out_n[1]) < ALIGN_COS_10DEG:
+                continue
+            mid_coord = edge_inward_coord(0.5 * (x0 + x1), 0.5 * (z0 + z1))
+            dist = (mid_coord - outer_bound) * sign_inward
+            if -0.5 <= dist <= 12.0:
+                bucket = round(dist / 2.0) * 2.0
+                prev_len, prev_sum = bins.get(bucket, (0.0, 0.0))
+                bins[bucket] = (prev_len + length, prev_sum + dist * length)
+        if not bins:
+            return outer_bound
+        tip_len = sum(v[0] for b, v in bins.items() if b <= 1.0)
+        recessed = [(v[0], v[1] / v[0]) for b, v in bins.items() if 1.5 <= b <= 10.5]
+        if recessed:
+            best_len, best_dist = max(recessed, key=lambda item: item[0])
+            if best_len > tip_len and best_dist <= 10.5:
+                return outer_bound + sign_inward * best_dist
+        return outer_bound
+
+    o0_snapped = _snap_bay_protrusion((s, -c), lambda x, z: x * bx + z * bz, o0, 1.0)
+    a0_snapped = _snap_bay_protrusion((-c, -s), lambda x, z: x * c + z * s, a0, 1.0)
+    a1_snapped = _snap_bay_protrusion((c, s), lambda x, z: x * c + z * s, a1, -1.0)
+    if (a1_snapped - a0_snapped) * 10.0 >= min_w_cm and (o1 - o0_snapped) * 10.0 >= min_d_cm:
+        a0, a1, o0 = a0_snapped, a1_snapped, o0_snapped
+
     width_cells = a1 - a0
     depth_cells = o1 - o0
     if width_cells <= 0.0 or depth_cells <= 0.0:
@@ -331,7 +436,7 @@ def fit_lot_rect(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTAN
 
     width_cm = js_round(width_cells * 10.0)
     depth_cm = js_round(depth_cells * 10.0)
-    if not (MIN_WIDTH_CM <= width_cm <= MAX_WIDTH_CM and MIN_DEPTH_CM <= depth_cm <= MAX_DEPTH_CM):
+    if not (min_w_cm <= width_cm <= MAX_WIDTH_CM and min_d_cm <= depth_cm <= MAX_DEPTH_CM):
         return None, "out_of_bounds"
 
     rectangularity = area / (width_cells * depth_cells)
@@ -356,7 +461,7 @@ def fit_lot_rect(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTAN
         for name, (onx, onz), (tx, tz), _span, perp in side_specs:
             dot = wnx * onx + wnz * onz
             band = min(25.0, max(20.0, 0.15 * perp))
-            if dot >= best_dot and -1.0 <= dists[name] <= band:
+            if dot >= best_dot and -12.0 <= dists[name] <= band:
                 best_dot = dot
                 best_side = (name, tx, tz)
         if best_side is not None:
@@ -408,11 +513,481 @@ def fit_lot_rect(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTAN
             "turn": js_round(math.atan2(s_exact, c_exact) * 1e6),
             "streets": streets,
             "streets_mask": streets_mask,
+            "wing_seams": 0,
+            "is_secondary": False,
             "rectangularity": round(rectangularity, 4),
             "side_coverage": side_coverage,
         },
         None,
     )
+
+
+def fit_lot_rect(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTANGULARITY):
+    """Fit a street-aligned oriented rectangle to a building polygon, matching `houses::record::Site::lot_lines`.
+
+    Frame convention (`record.rs:138-150`):
+        `along = (c, s)` runs along the primary street front from `corner` to `toward`.
+        `back  = (-s, c)` points strictly INWARD into the building (right-hand side of `along` in `(x, z)`).
+        `at(a, o) = corner + a * along + o * back` maps every outer polygon vertex into
+        `a in [0, width_cells]`, `o in [0, depth_cells]`.
+
+    Returns `(lot_dict, None)` when the building qualifies as a rectangular whole-building lot, or
+    `(None, reason_str)` when skipped.
+    """
+    if outline_row is None:
+        return None, "missing_outline"
+
+    verts = outline_row.get("verts") or ()
+    bounds = tuple(int(v) for v in (outline_row.get("bounds") or building.get("bounds") or hc.bounds_of(verts)))
+    if building.get("saturated") or outline_row.get("saturated") or hc.saturated(bounds):
+        return None, "saturated"
+    if building.get("special") or bool((int(outline_row.get("style", 0)) >> 17) & 3):
+        return None, "special"
+
+    rings = hc.rings_of(verts)
+    if not rings or len(rings[0]) < 3:
+        return None, "degenerate_polygon"
+    poly = hc.polygon(verts)
+    area = float(poly.area)
+    if area <= 0.0:
+        return None, "zero_area"
+
+    walls = hc.street_walls(verts)
+    fronts = hc.fronts_of(walls)
+    if not fronts:
+        return None, "no_street_front"
+
+    outer = np.asarray(rings[0], dtype=np.float64)
+    nx, nz = _dominant_front_normal(walls, fronts[0])
+    lot, reason = _fit_single_rect_in_frame(
+        bounds,
+        outer,
+        area,
+        walls,
+        nx,
+        nz,
+        min_rectangularity=min_rectangularity,
+        min_w_cm=MIN_STANDALONE_WIDTH_CM,
+        min_d_cm=MIN_STANDALONE_DEPTH_CM,
+    )
+    if lot is not None:
+        return lot, None
+
+    # Fallback: if a small angled front bay tilted the primary street normal away from the building's
+    # true orthogonal side walls, try the dominant orthogonal polygon axis.
+    if reason in ("low_rectangularity", "no_front_street"):
+        pn = _dominant_polygon_front_normal(rings[0], fronts)
+        if pn is not None:
+            alt_lot, alt_reason = _fit_single_rect_in_frame(
+                bounds,
+                outer,
+                area,
+                walls,
+                pn[0],
+                pn[1],
+                min_rectangularity=min_rectangularity,
+                min_w_cm=MIN_STANDALONE_WIDTH_CM,
+                min_d_cm=MIN_STANDALONE_DEPTH_CM,
+            )
+            if alt_lot is not None:
+                return alt_lot, None
+            if reason == "no_front_street" and alt_reason != "no_front_street":
+                reason = alt_reason
+    return None, reason
+
+
+def _rasterize_poly_local(rings, a0, o0, width_cells, depth_cells, c, s, step=5.0):
+    """Rasterize outer ring minus interior holes in local `(a, o)` coordinates onto a `(no, na)` boolean grid."""
+    bx, bz = -s, c
+    na = max(1, int(math.ceil(width_cells / step)))
+    no = max(1, int(math.ceil(depth_cells / step)))
+    aa = a0 + (np.arange(na, dtype=np.float64) + 0.5) * step
+    oo = o0 + (np.arange(no, dtype=np.float64) + 0.5) * step
+    ga, go = np.meshgrid(aa, oo)
+    px = (ga * c + go * bx).ravel()
+    pz = (ga * s + go * bz).ravel()
+    inside = _points_in_ring(px, pz, rings[0])
+    for hole in rings[1:]:
+        if len(hole) >= 3:
+            inside &= ~_points_in_ring(px, pz, hole)
+    return inside.reshape(no, na), step
+
+
+def _has_deep_notch_or_hole(rings, poly, lot):
+    """True when an apparently rectangular lot hides an interior courtyard hole or deep front/side lightwell."""
+    if len(rings) > 1:
+        outer_area = abs(
+            0.5
+            * sum(
+                rings[0][i][0] * rings[0][(i + 1) % len(rings[0])][1]
+                - rings[0][(i + 1) % len(rings[0])][0] * rings[0][i][1]
+                for i in range(len(rings[0]))
+            )
+        )
+        if outer_area - float(poly.area) >= 2000.0:
+            return True
+    c, s = lot["along"]
+    bx, bz = lot["back"]
+    cx, cz = lot["corner"]
+    a0 = cx * c + cz * s
+    o0 = cx * bx + cz * bz
+    mask, step = _rasterize_poly_local(rings, a0, o0, lot["width_cells"], lot["depth_cells"], c, s, step=5.0)
+    no, na = mask.shape
+    # Check deep front lightwell notch: >= 1.5 m wide (3 cols) where >= 55% of front 70% depth is empty,
+    # flanked on both left and right by >= 4.5 m (9 cols) solid wings.
+    front_rows = max(4, int(round(no * 0.70)))
+    if na >= 21 and front_rows >= 12:
+        col_empty = (~mask[:front_rows, :]).mean(axis=0)
+        run = 0
+        for ia in range(na):
+            if col_empty[ia] >= 0.55:
+                run += 1
+            else:
+                if run >= 3 and (ia - run) >= 9 and (na - ia) >= 9:
+                    return True
+                run = 0
+    return False
+
+
+def _largest_rect_in_mask(mask, min_cells_short, min_cells_long):
+    """Exact O(H*W) maximal 100%-filled axis-aligned rectangle in binary `mask` meeting wing size bounds."""
+    no, na = mask.shape
+    heights = [0] * (na + 1)
+    best = (0, 0, 0, 0, 0)
+    for r in range(no):
+        row = mask[r]
+        for c in range(na):
+            heights[c] = heights[c] + 1 if row[c] else 0
+        stack = []
+        for c in range(na + 1):
+            h = heights[c]
+            start = c
+            while stack and stack[-1][1] > h:
+                idx, sh = stack.pop()
+                sw = c - idx
+                if (sw >= min_cells_short and sh >= min_cells_long) or (sw >= min_cells_long and sh >= min_cells_short):
+                    area = sw * sh
+                    if area > best[0]:
+                        best = (area, r + 1 - sh, r + 1, idx, c)
+                start = idx
+            stack.append((start, h))
+    return best
+
+
+def _decompose_rectilinear_wings(poly, rings, walls, bounds, nx, nz):
+    """Decompose an L/U/T/courtyard/lightwell rectilinear footprint into 1..4 disjoint abutting `HSE1` wings."""
+    c, s = -nz, nx
+    bx, bz = -s, c
+    outer = np.asarray(rings[0], dtype=np.float64)
+    # Refuse genuinely non-rectilinear footprints (triangles, Flatiron wedges, round pavilions):
+    # at least 72% of the outer perimeter must align within ~12° of the orthogonal frame axes.
+    total_perim = 0.0
+    ortho_perim = 0.0
+    for i in range(len(outer)):
+        dx = float(outer[(i + 1) % len(outer), 0] - outer[i, 0])
+        dz = float(outer[(i + 1) % len(outer), 1] - outer[i, 1])
+        seg_len = math.hypot(dx, dz)
+        if seg_len < 1e-6:
+            continue
+        total_perim += seg_len
+        dot_a = abs(dx * c + dz * s) / seg_len
+        dot_o = abs(dx * bx + dz * bz) / seg_len
+        if max(dot_a, dot_o) >= 0.978:
+            ortho_perim += seg_len
+    if total_perim <= 0.0 or (ortho_perim / total_perim) < 0.72:
+        return None
+    a_proj = outer[:, 0] * c + outer[:, 1] * s
+    o_proj = outer[:, 0] * bx + outer[:, 1] * bz
+    a0, a1 = float(a_proj.min()), float(a_proj.max())
+    o0, o1 = float(o_proj.min()), float(o_proj.max())
+    span_a, span_o = a1 - a0, o1 - o0
+    if span_a <= 0.0 or span_o <= 0.0:
+        return None
+
+    step = 5.0  # 0.5 m raster cell
+    full_mask, step = _rasterize_poly_local(rings, a0, o0, span_a, span_o, c, s, step=step)
+    no, na = full_mask.shape
+    rem = full_mask.copy()
+    used = np.zeros_like(full_mask, dtype=bool)
+    min_short = max(1, int(math.ceil((MIN_WIDTH_CM / 10.0) / step)))  # 2.8 m -> 6 cells = 3.0 m
+    min_long = max(1, int(math.ceil((MIN_DEPTH_CM / 10.0) / step)))  # 4.0 m -> 8 cells = 4.0 m
+
+    raw_boxes = []
+    for _ in range(4):
+        area_cells, r0, r1, c0, c1 = _largest_rect_in_mask(rem, min_short, min_long)
+        if area_cells <= 0:
+            break
+        # Expand each edge greedily one 0.5 m strip at a time while zero sibling overlap and high polygon fill
+        # (absorbs minor facade steps/bays cleanly while strictly refusing to bridge courtyards or lightwells).
+        changed = True
+        while changed:
+            changed = False
+            for dr0, dr1, dc0, dc1 in ((-1, 0, 0, 0), (0, 1, 0, 0), (0, 0, -1, 0), (0, 0, 0, 1)):
+                nr0, nr1, nc0, nc1 = r0 + dr0, r1 + dr1, c0 + dc0, c1 + dc1
+                if nr0 < 0 or nr1 > no or nc0 < 0 or nc1 > na:
+                    continue
+                if dr0 == -1:
+                    strip_u, strip_f = used[nr0, nc0:nc1], full_mask[nr0, nc0:nc1]
+                elif dr1 == 1:
+                    strip_u, strip_f = used[r1, nc0:nc1], full_mask[r1, nc0:nc1]
+                elif dc0 == -1:
+                    strip_u, strip_f = used[nr0:nr1, nc0], full_mask[nr0:nr1, nc0]
+                else:
+                    strip_u, strip_f = used[nr0:nr1, c1], full_mask[nr0:nr1, c1]
+                if bool(strip_u.any()):
+                    continue
+                if float(strip_f.mean()) < 0.72:
+                    continue
+                new_fill = float(full_mask[nr0:nr1, nc0:nc1].mean())
+                if new_fill < 0.85:
+                    continue
+                r0, r1, c0, c1 = nr0, nr1, nc0, nc1
+                changed = True
+        used[r0:r1, c0:c1] = True
+        rem[r0:r1, c0:c1] = False
+        wa0 = a0 + c0 * step
+        wa1 = min(a1, a0 + c1 * step)
+        wo0 = o0 + r0 * step
+        wo1 = min(o1, o0 + r1 * step)
+        raw_boxes.append([wa0, wa1, wo0, wo1])
+
+    if not raw_boxes:
+        return None
+
+    # Snap abutting wing seams within <= 6 cells (0.6 m) flush so wings connect cleanly without narrow cracks.
+    for i in range(len(raw_boxes)):
+        for j in range(i + 1, len(raw_boxes)):
+            bi, bj = raw_boxes[i], raw_boxes[j]
+            # Vertical seam along a (bi.a1 ~ bj.a0 or bj.a1 ~ bi.a0) with o-overlap >= 18 cells
+            o_ov = min(bi[3], bj[3]) - max(bi[2], bj[2])
+            if o_ov >= 18.0:
+                if 0.0 < bj[0] - bi[1] <= 6.0:
+                    mid = 0.5 * (bi[1] + bj[0])
+                    bi[1] = bj[0] = mid
+                elif 0.0 < bi[0] - bj[1] <= 6.0:
+                    mid = 0.5 * (bj[1] + bi[0])
+                    bj[1] = bi[0] = mid
+            # Horizontal seam along o (bi.o1 ~ bj.o0 or bj.o1 ~ bi.o0) with a-overlap >= 18 cells
+            a_ov = min(bi[1], bj[1]) - max(bi[0], bj[0])
+            if a_ov >= 18.0:
+                if 0.0 < bj[2] - bi[3] <= 6.0:
+                    mid = 0.5 * (bi[3] + bj[2])
+                    bi[3] = bj[2] = mid
+                elif 0.0 < bi[2] - bj[3] <= 6.0:
+                    mid = 0.5 * (bj[3] + bi[2])
+                    bj[3] = bi[2] = mid
+
+    # Evaluate coverage and excess void strictly on the raster grid.
+    covered_poly = int((full_mask & used).sum())
+    total_poly = max(1, int(full_mask.sum()))
+    total_used = max(1, int(used.sum()))
+    poly_coverage = covered_poly / total_poly
+    wings_rect = covered_poly / total_used
+    if len(raw_boxes) == 1:
+        # Single dominant rectangular body with minor rear porch/side notches: accept only with high coverage + crisp fill.
+        if poly_coverage < 0.78 or wings_rect < 0.85:
+            return None
+    elif poly_coverage < 0.78 or wings_rect < 0.78:
+        return None
+
+    # Build per-wing street-side and abutting-seam masks, then rotate each wing in 90° steps so its
+    # longest exterior street side (or longest non-seam exterior wall for courtyard wings) is `front`.
+    base_sides = (
+        ("front", (s, -c), (c, s)),
+        ("left", (-c, -s), (bx, bz)),
+        ("right", (c, s), (bx, bz)),
+        ("back", (-s, c), (c, s)),
+    )
+    wings = []
+    for idx, (wa0, wa1, wo0, wo1) in enumerate(raw_boxes):
+        w_cells = wa1 - wa0
+        d_cells = wo1 - wo0
+        if w_cells <= 0.0 or d_cells <= 0.0:
+            continue
+
+        # Detect abutting seams in base `(c, s)` frame.
+        seams_base = {"front": False, "left": False, "right": False, "back": False}
+        for jdx, (oa0, oa1, oo0, oo1) in enumerate(raw_boxes):
+            if jdx == idx:
+                continue
+            a_ov = min(wa1, oa1) - max(wa0, oa0)
+            o_ov = min(wo1, oo1) - max(wo0, oo0)
+            if a_ov >= 18.0:
+                if abs(wo0 - oo1) <= 8.0:
+                    seams_base["front"] = True
+                if abs(wo1 - oo0) <= 8.0:
+                    seams_base["back"] = True
+            if o_ov >= 18.0:
+                if abs(wa0 - oa1) <= 8.0:
+                    seams_base["left"] = True
+                if abs(wa1 - oa0) <= 8.0:
+                    seams_base["right"] = True
+
+        # Measure street frontage on each non-seam side of this wing.
+        side_len = {name: 0.0 for name in SIDES}
+        spans = {"front": w_cells, "back": w_cells, "left": d_cells, "right": d_cells}
+        perps = {"front": d_cells, "back": d_cells, "left": w_cells, "right": w_cells}
+        for x0, z0, x1, z1, wnx, wnz, _length in walls:
+            mx, mz = 0.5 * (x0 + x1), 0.5 * (z0 + z1)
+            ma = mx * c + mz * s
+            mo = mx * bx + mz * bz
+            # Wall segment must overlap this wing along its parallel axis.
+            a_seg0, a_seg1 = sorted((x0 * c + z0 * s, x1 * c + z1 * s))
+            o_seg0, o_seg1 = sorted((x0 * bx + z0 * bz, x1 * bx + z1 * bz))
+            dists = {"front": mo - wo0, "back": wo1 - mo, "left": ma - wa0, "right": wa1 - ma}
+            overlaps = {
+                "front": max(0.0, min(wa1, a_seg1) - max(wa0, a_seg0)),
+                "back": max(0.0, min(wa1, a_seg1) - max(wa0, a_seg0)),
+                "left": max(0.0, min(wo1, o_seg1) - max(wo0, o_seg0)),
+                "right": max(0.0, min(wo1, o_seg1) - max(wo0, o_seg0)),
+            }
+            best_side = None
+            best_dot = STREET_SIDE_COS
+            for name, (onx, onz), _tan in base_sides:
+                if seams_base[name] or overlaps[name] <= 2.0:
+                    continue
+                dot = wnx * onx + wnz * onz
+                band = min(22.0, max(16.0, 0.18 * perps[name]))
+                if dot >= best_dot and -12.0 <= dists[name] <= band:
+                    best_dot = dot
+                    best_side = name
+            if best_side is not None:
+                side_len[best_side] += overlaps[best_side]
+
+        street_flags = {
+            name: (not seams_base[name]) and side_len[name] >= min(STREET_SIDE_MIN_CELLS, 0.35 * spans[name])
+            for name in SIDES
+        }
+
+        # Evaluate 4 right-handed 90° orientations of this wing box:
+        # rot=0: front=base.front (along=+c,+s; back=-s,+c)
+        # rot=1: front=base.right (along=+bx,+bz; back=-c,-s)
+        # rot=2: front=base.back  (along=-c,-s; back=+s,-c)
+        # rot=3: front=base.left  (along=-bx,-bz; back=+c,+s)
+        rot_specs = (
+            (0, (c, s), (bx, bz), (wa0, wo0), w_cells, d_cells, ("front", "left", "right", "back")),
+            (1, (bx, bz), (-c, -s), (wa1, wo0), d_cells, w_cells, ("right", "front", "back", "left")),
+            (2, (-c, -s), (-bx, -bz), (wa1, wo1), w_cells, d_cells, ("back", "right", "left", "front")),
+            (3, (-bx, -bz), (c, s), (wa0, wo1), d_cells, w_cells, ("left", "back", "front", "right")),
+        )
+        best_rot = None
+        for rot_id, r_along, r_back, (ca, co), rw, rd, mapping in rot_specs:
+            rw_cm = js_round(rw * 10.0)
+            rd_cm = js_round(rd * 10.0)
+            if not (MIN_WIDTH_CM <= rw_cm <= MAX_WIDTH_CM and MIN_DEPTH_CM <= rd_cm <= MAX_DEPTH_CM):
+                continue
+            front_src = mapping[0]
+            has_st = street_flags[front_src]
+            # Prefer a street-facing front with maximal street frontage; when a wing already fronts the
+            # building's primary street cleanly (`rot_id == 0`, >= 55% coverage), keep twin lightwell/courtyard
+            # wings aligned to that primary street so their ground storefronts and bays match across the lot.
+            keep_primary_front = 1 if (rot_id == 0 and has_st and side_len[front_src] >= 0.55 * spans[front_src]) else 0
+            score = (
+                1 if has_st else 0,
+                keep_primary_front,
+                round(side_len[front_src], 2) if has_st else 0.0,
+                0 if seams_base[front_src] else 1,
+                round(rw, 2),
+                -rot_id,
+            )
+            if best_rot is None or score > best_rot[0]:
+                best_rot = (score, r_along, r_back, ca, co, rw_cm, rd_cm, mapping)
+        if best_rot is None:
+            return None
+
+        _, (rc, rs), (rbx, rbz), ca, co, rw_cm, rd_cm, mapping = best_rot
+        new_streets = []
+        new_seams_mask = 0
+        for new_idx, src_name in enumerate(mapping):
+            new_name = SIDES[new_idx]
+            if seams_base[src_name]:
+                new_seams_mask |= SIDE_BITS[new_name]
+            elif street_flags[src_name]:
+                new_streets.append(new_name)
+        new_streets_mask = sum(SIDE_BITS[name] for name in new_streets)
+
+        raw_cx = ca * c + co * bx
+        raw_cz = ca * s + co * bz
+        corner = [round(js_round(raw_cx * 10.0) / 10.0, 1), round(js_round(raw_cz * 10.0) / 10.0, 1)]
+        w_q = rw_cm / 10.0
+        d_q = round(rd_cm / 10.0, 1)
+        toward = [round(corner[0] + w_q * rc, 4), round(corner[1] + w_q * rs, 4)]
+        dx, dz = toward[0] - corner[0], toward[1] - corner[1]
+        w_ex = math.hypot(dx, dz)
+        c_ex, s_ex = dx / w_ex, dz / w_ex
+
+        wings.append(
+            {
+                "replaces": list(bounds),
+                "corner": corner,
+                "toward": toward,
+                "depth": d_q,
+                "width_cells": w_q,
+                "depth_cells": d_q,
+                "width_m": round(rw_cm / 100.0, 2),
+                "depth_m": round(rd_cm / 100.0, 2),
+                "along": (c_ex, s_ex),
+                "back": (-s_ex, c_ex),
+                "turn": js_round(math.atan2(s_ex, c_ex) * 1e6),
+                "streets": new_streets,
+                "streets_mask": new_streets_mask,
+                "wing_seams": new_seams_mask,
+                "is_secondary": True,
+                "rectangularity": round(wings_rect, 4),
+                "wing_index": idx,
+                "wing_count": len(raw_boxes),
+                "side_coverage": {SIDES[k]: round(side_len[mapping[k]] / max(spans[mapping[k]], 1e-6), 3) for k in range(4)},
+            }
+        )
+
+    street_wings = [w for w in wings if (w["streets_mask"] & 1) != 0]
+    if not wings or not street_wings:
+        return None
+    primary = max(street_wings, key=lambda w: (w["side_coverage"]["front"] * w["width_m"], w["width_m"] * w["depth_m"]))
+    primary["is_secondary"] = False
+    # Put primary wing first, then sort secondary wings deterministically by (corner_x, corner_z).
+    wings.sort(key=lambda w: (0 if not w["is_secondary"] else 1, w["corner"][0], w["corner"][1]))
+    for idx, w in enumerate(wings):
+        w["wing_index"] = idx
+        w["wing_count"] = len(wings)
+    return wings
+
+
+def fit_lot_wings(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTANGULARITY, allow_multi_wing=True):
+    """Fit either 1 clean oriented rectangle OR 2..4 rectilinear wings (for L/U/T/courtyard/lightwell lots)."""
+    lot, reason = fit_lot_rect(building, outline_row, min_rectangularity=min_rectangularity)
+    if not allow_multi_wing:
+        return ([lot], None) if lot is not None else (None, reason)
+
+    if outline_row is None:
+        return None, reason
+    verts = outline_row.get("verts") or ()
+    bounds = tuple(int(v) for v in (outline_row.get("bounds") or building.get("bounds") or hc.bounds_of(verts)))
+    rings = hc.rings_of(verts)
+    if not rings or len(rings[0]) < 3:
+        return ([lot], None) if lot is not None else (None, reason)
+    poly = hc.polygon(verts)
+    walls = hc.street_walls(verts)
+    fronts = hc.fronts_of(walls)
+
+    need_decompose = (lot is None and reason == "low_rectangularity") or (
+        lot is not None and _has_deep_notch_or_hole(rings, poly, lot)
+    )
+    if need_decompose and fronts:
+        pn = _dominant_polygon_front_normal(rings[0], fronts) or _dominant_front_normal(walls, fronts[0])
+        wings = _decompose_rectilinear_wings(poly, rings, walls, bounds, pn[0], pn[1])
+        if wings is not None:
+            return wings, None
+        # Also try the primary street front normal if polygon axis didn't decompose cleanly.
+        fn = _dominant_front_normal(walls, fronts[0])
+        if abs(fn[0] * pn[0] + fn[1] * pn[1]) < 0.99:
+            wings = _decompose_rectilinear_wings(poly, rings, walls, bounds, fn[0], fn[1])
+            if wings is not None:
+                return wings, None
+
+    if lot is not None:
+        return [lot], None
+    return None, reason
 
 
 # ── Step B: Real 9-Knot Ground Profile Sampling ──
@@ -566,6 +1141,234 @@ def sample_lot_ground(
 
 
 # ── Step C: General Architectural Mapping ──
+def _extract_view_consensus(obs_row):
+    """Extract a clean per-field consensus from non-refused Gemma 4 31B view observations (calibrated mode only).
+
+    Prefers non-doubtful views when present; falls back to views whose only doubt is framing (`neighbour_strip` /
+    `ends_not_seen`), always ignoring any field listed in a view's `occluded` array.
+    """
+    if not obs_row:
+        return {}
+    views = []
+    for front in obs_row.get("fronts") or ():
+        for v in front.get("views") or ():
+            obs = v.get("observation")
+            if obs and not v.get("refused"):
+                views.append(
+                    (
+                        bool(v.get("doubtful")),
+                        int(front.get("front", 0)),
+                        str(v.get("name", "")),
+                        obs,
+                        tuple(v.get("doubtful_reasons") or ()),
+                    )
+                )
+    if not views:
+        return {}
+    trusted = [item for item in views if not item[0]]
+    pool = trusted if trusted else views
+    # Sort deterministically (primary front first, then view name).
+    pool.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    def pick_mode(key, valid=None, skip_if_occluded=()):
+        counts = Counter()
+        for _, _, _, obs, _ in pool:
+            occ = set(obs.get("occluded") or ())
+            if any(tag in occ for tag in skip_if_occluded):
+                continue
+            val = obs.get(key)
+            if val is None or (valid is not None and val not in valid):
+                continue
+            counts[val] += 1
+        if not counts:
+            return None
+        return sorted(counts.items(), key=lambda kv: (-kv[1], str(kv[0])))[0][0]
+
+    out = {}
+    skin = pick_mode("skin", {"brick", "stucco", "clapboard", "concrete", "glass", "stone"})
+    if skin:
+        out["skin"] = skin
+    bay = pick_mode("bay", {"none", "recessed", "canted", "round", "turret", "square"}, skip_if_occluded=("upper",))
+    if bay:
+        out["bay"] = bay
+    roof = pick_mode("roofEdge", {"flat", "parapet", "cornice", "gable", "mansard", "slab"}, skip_if_occluded=("roof",))
+    if roof:
+        out["roofEdge"] = "flat" if roof == "slab" else roof
+    windows = pick_mode("windows", {"sash", "grouped", "ribbon", "arched", "full_height"}, skip_if_occluded=("upper",))
+    if windows:
+        out["windows"] = windows
+    ground = pick_mode("ground", {"shop", "garage", "garage_stoop", "lobby_portal", "stoop", "plain"}, skip_if_occluded=("ground",))
+    if ground:
+        out["ground"] = ground
+    trim = pick_mode("trim", {"light", "dark", "matched", "accent"})
+    if trim:
+        out["trim"] = trim
+    floor_vals = []
+    for _, _, _, obs, _ in pool:
+        occ = set(obs.get("occluded") or ())
+        if "upper" in occ or "roof" in occ:
+            continue
+        fv = obs.get("floors")
+        if isinstance(fv, int) and 1 <= fv <= 20:
+            floor_vals.append(fv)
+    if floor_vals:
+        floor_vals.sort()
+        out["floors"] = floor_vals[len(floor_vals) // 2]
+    sock_counts = Counter()
+    for _, _, _, obs, _ in pool:
+        for s in obs.get("sockets") or ():
+            sock_counts[str(s)] += 1
+    out["sockets"] = sorted(s for s, cnt in sock_counts.items() if cnt >= max(1, (len(pool) + 1) // 2))
+    col_vals = []
+    for _, _, _, obs, _ in pool:
+        occ = set(obs.get("occluded") or ())
+        if "upper" in occ or "left" in occ or "right" in occ:
+            continue
+        centres = obs.get("centres") or ()
+        if isinstance(centres, list) and 1 <= len(centres) <= 8:
+            col_vals.append(len(centres))
+    if col_vals:
+        col_vals.sort()
+        out["bay_cols"] = col_vals[len(col_vals) // 2]
+    out["views_used"] = [item[2] for item in pool]
+    out["obs_list"] = [(item[2], item[3], item[0], item[4]) for item in pool]
+    return out
+
+
+def _sample_calibrated_crop_colours(obs_consensus, view_files, trim_hint=None):
+    """Sample median Lab wall/trim/base colour from rectified street-photo crops, quantizing strictly within `1..=MAX_WALL_CI`.
+
+    Applies a center-54% horizontal core crop only when a view is soft-doubtful (e.g. `neighbour_strip`), keeping
+    clean full-facade masks intact so dark brick and warm stucco sample their true primary wall body.
+    """
+    if not obs_consensus or not view_files:
+        return None
+    walls = []
+    trims = []
+    bases = []
+    base_checked = False
+    for entry in obs_consensus.get("obs_list") or ():
+        vname, obs = entry[0], entry[1]
+        reasons = set(entry[3]) if len(entry) > 3 else set()
+        pair = view_files.get(vname)
+        if pair is None:
+            continue
+        rect_path, mask_path = pair
+        if not (rect_path.is_file() and mask_path.is_file()):
+            continue
+        with Image.open(rect_path) as im:
+            rgb = np.asarray(im.convert("RGB"))
+        with Image.open(mask_path) as im:
+            msk = np.asarray(im.convert("L")) > 127
+        use_mask = msk
+        if "neighbour_strip" in reasons:
+            xs = np.where(msk.any(0))[0]
+            if len(xs) < 16:
+                continue
+            x0, x1 = int(xs[0]), int(xs[-1])
+            # Trim 15% off each edge only when a view actually flags a neighbouring strip.
+            pad = int(0.15 * (x1 - x0 + 1))
+            if pad > 0:
+                core_mask = msk.copy()
+                core_mask[:, : x0 + pad] = False
+                core_mask[:, x1 - pad + 1 :] = False
+                use_mask = core_mask
+        got = bt.sample_view_colours(rgb, use_mask, occluded=obs.get("occluded", ()), trim_hint=trim_hint)
+        if got is None and use_mask is not msk:
+            got = bt.sample_view_colours(rgb, msk, occluded=obs.get("occluded", ()), trim_hint=trim_hint)
+        if got is None:
+            continue
+        walls.append(got["wall_lab"])
+        if got.get("trim_lab") is not None:
+            trims.append(got["trim_lab"])
+        if got["base_checked"]:
+            base_checked = True
+        if got["base_lab"] is not None:
+            bases.append(got["base_lab"])
+    if not walls:
+        return None
+    wall_lab = np.median(np.stack(walls, axis=0), axis=0).astype("f4")
+    # Quantize strictly within `1..=MAX_WALL_CI` (247) so dark red/burgundy brick (`248..255`) maps to true
+    # dark brick (`ci = 25` etc.) instead of clamping to pastel pink `247` (`hue=23, tone=1`).
+    wall_ci = int(bt.nearest_palette_index(wall_lab, max_index=MAX_WALL_CI))
+    trim_ci = 0
+    if trims:
+        trim_lab = np.median(np.stack(trims, axis=0), axis=0).astype("f4")
+        # Only emit an explicit trim colour override when trim visibly differs from the main wall body
+        # and does not reflect sky-blue window glazing or tree-canopy green.
+        if float(np.linalg.norm(trim_lab - wall_lab)) >= 7.0:
+            cand_ci = min(max(int(bt.nearest_palette_index(trim_lab, max_index=MAX_WALL_CI)), 1), MAX_WALL_CI)
+            if cand_ci < 16:
+                trim_ci = cand_ci
+            else:
+                thue = (cand_ci - 16) // 10
+                ttone = (cand_ci - 16) % 10
+                # Reject sky/glass cyan-blue-violet (hues 12..21, tone >= 1) and foliage green (hues 7..11).
+                if not ((7 <= thue <= 11) or (12 <= thue <= 21 and ttone >= 1)):
+                    trim_ci = cand_ci
+    return {
+        "wall_ci": min(max(wall_ci, 1), MAX_WALL_CI),
+        "trim_ci": trim_ci,
+        "has_dark_base": bool(bases),
+        "base_checked": base_checked,
+    }
+
+
+def _sanitize_tile_wall_ci(tile_ci, style_name):
+    """Reject physically implausible aerial-survey wall palette artifacts (canopy green / sky-shadow violet / mauve bias).
+
+    General physical guard across both calibrated and blind `priors-only` builds: falls back to `0` (authentic
+    style masonry/stucco scheme) or warm neutral taupe-grey (`4`) for aerial purple-mauve bias (`hue >= 21`).
+    """
+    if not (1 <= int(tile_ci) <= MAX_WALL_CI):
+        return 0
+    if tile_ci < 16:
+        return int(tile_ci)
+    hue = (int(tile_ci) - 16) // 10
+    tone = (int(tile_ci) - 16) % 10
+    if style_name == "BrickCommercial":
+        # Authentic brick spans reds, terracotta, browns, warm tans, ochres, and greys (hues 0..5, 22..23).
+        if 6 <= hue <= 21:
+            return 0
+    else:
+        # Aerial orthophotos frequently bias pale grey/taupe walls into dusty mauve-purple (`hue >= 21`, e.g. ci=243).
+        if hue >= 21 and tone in (0, 1, 2, 7):
+            return 4
+        if style_name in ("StuccoApartment", "ModernFlat"):
+            # Reject aerial tree-canopy green (hues 7..10) and saturated sky-shadow blue/violet (hues 14..20, tone >= 2).
+            if 7 <= hue <= 10:
+                return 0
+            if 14 <= hue <= 20 and tone >= 2:
+                return 0
+    return int(tile_ci)
+
+
+def load_grammar_v2(paths, *, release=None, protected_splits=(hp.HOLDOUT,), protected_ids=(), protected_hoods=(hc.HELD_OUT,)):
+    """Load calibrated Gemma 4 31B v2 grammar files with the same ironclad holdout refusal as observations."""
+    prot_splits = set(protected_splits or ())
+    prot_ids = {hp.key_of(v) for v in (protected_ids or ())}
+    prot_hoods = set(protected_hoods or ())
+    by_key = {}
+    for raw_path in paths or ():
+        path = Path(raw_path).expanduser()
+        doc = json.loads(path.read_text())
+        if release and doc.get("release") and doc["release"] != release:
+            raise ValueError(f"grammar_v2 {path} release {doc['release']!r} != census release {release!r}")
+        split = doc.get("split")
+        if split in prot_splits:
+            raise ValueError(f"refusing holdout grammar_v2 split {split!r} from {path}")
+        buildings = doc.get("buildings") or {}
+        for bid, row in buildings.items():
+            bk = hp.key_of(bid)
+            if bk in prot_ids:
+                raise ValueError(f"refusing holdout building {bid} in grammar_v2 {path}")
+            hood = row.get("neighbourhood") if isinstance(row, dict) else None
+            if hood in prot_hoods:
+                raise ValueError(f"refusing held-out neighbourhood {hood!r} in grammar_v2 {path}")
+            by_key[bk] = row
+    return by_key
+
+
 def is_cafe_storefront(place_categories, registered_naics):
     """True when general DataSF/Overture place categories or NAICS codes indicate food/drink/cafe trade."""
     for cat in place_categories or ():
@@ -663,103 +1466,287 @@ def map_house_record(
     priors_model=None,
     obs_row=None,
     view_files=None,
+    grammar_v2_row=None,
     mode="priors-only",
     min_views=1,
+    shared_building=None,
 ):
-    """Map one fitted building lot + open data (+ calibrated observations in non-holdout mode) to an `HSE1` record dict."""
+    """Map one fitted building lot + open data (+ calibrated observations/grammar_v2 in non-holdout mode) to an `HSE1`/`HSX1` record dict."""
     if mode not in ("priors-only", "calibrated"):
         raise ValueError(f"unknown mode {mode!r}, expected 'priors-only' or 'calibrated'")
-    if mode == "priors-only" and (obs_row is not None or view_files):
-        raise ValueError("priors-only mode must never receive observations or photographs")
+    if mode == "priors-only" and (obs_row is not None or view_files or grammar_v2_row is not None):
+        raise ValueError("priors-only mode must never receive observations, grammar_v2, or photographs")
 
-    b_enriched = _enrich_building(building, outline_row)
-    trait_rec, trait_meta = bt.bake_building_trait(
-        b_enriched,
-        priors_model=priors_model,
-        obs_row=obs_row if mode == "calibrated" else None,
-        view_files=view_files if mode == "calibrated" else None,
-        mode=mode,
-        min_views=min_views,
-    )
-
-    feat = hp.features(b_enriched)
-    facts = b_enriched["facts"]
-    period = feat["period"]
-    use = feat["use"]
-    skin = trait_meta["skin"]
-    bay_form = trait_rec["bayForm"]
-    ground_style = trait_rec["ground"]
-    roof_edge = trait_rec["roofEdge"]
-    window_style = trait_rec["windowStyle"]
-    wall_kind = int(trait_rec["wall"])
-    sockets = trait_rec["sockets"]
-    tile_shop = bt.building_has_tile_shop(b_enriched)
-
-    # Resolve total storey count (trait_rec['floors'] == 0 means ARC1 inherit on 1-storey or unestimated fronts).
-    trait_floors = int(trait_rec["floors"])
-    if trait_floors >= 1:
-        total_floors = trait_floors
-    else:
-        est = hp.estimate_floors(b_enriched)
-        if est is not None and est >= 1:
-            total_floors = int(est)
-        elif facts.get("storeys_measured"):
-            total_floors = int(facts["storeys_measured"])
-        elif facts.get("eave_m"):
-            total_floors = max(1, js_round(float(facts["eave_m"]) / 3.3))
+    if shared_building is not None:
+        style_name = shared_building["style_name"]
+        trade_name = shared_building["trade_name"]
+        hse_floors = shared_building["hse_floors"]
+        total_floors = shared_building["total_floors"]
+        wall_ci = shared_building["wall_ci"]
+        wall_ci_source = shared_building["wall_ci_source"]
+        detail_flags = shared_building["detail_flags"]
+        roof_extra = shared_building["roof_extra"]
+        ornament = shared_building["ornament"]
+        bay_cols = 0 if lot.get("is_secondary") else shared_building["bay_cols"]
+        trim_ci = shared_building["trim_ci"]
+        shop_bays = 0 if lot.get("is_secondary") else shared_building["shop_bays"]
+        eave_abs_cells = shared_building["eave_abs_cells"]
+        if eave_abs_cells is not None:
+            delta_cells = eave_abs_cells - int(foot)
+            eave_2dm = max(1, min(255, js_round(delta_cells / 2.0))) if delta_cells > 0 else 0
         else:
-            total_floors = 2
-
-    # HSE1 byte 29 holds upper floors OVER the street storey (0 = 1-storey, 2 = 3-storey, 10 = 11-storey).
-    hse_floors = max(0, min(MAX_FLOORS, total_floors - 1))
-
-    style_name = classify_house_style(
-        skin=skin,
-        wall_kind=wall_kind,
-        period=period,
-        bay_form=bay_form,
-        roof_edge=roof_edge,
-        window_style=window_style,
-        ground_style=ground_style,
-        total_floors=total_floors,
-    )
-    trade_name = classify_house_trade(
-        ground_style=ground_style,
-        place_categories=facts.get("place_categories"),
-        registered_naics=facts.get("registered_naics"),
-        use=use,
-        total_floors=total_floors,
-        tile_shop=tile_shop,
-    )
-
-    # Byte 33 (`wall_ci`): calibrated crop Lab palette byte first, else raw BAY1 tile survey wall palette byte.
-    cal_ci = (wall_kind >> 8) & 0xFF
-    tile_ci = (int(outline_row.get("wall", 0)) >> 8) & 0xFF if outline_row is not None else 0
-    if cal_ci > 0:
-        wall_ci = min(cal_ci, MAX_WALL_CI)
-        wall_ci_source = "calibrated_crop"
-    elif 1 <= tile_ci <= MAX_WALL_CI:
-        wall_ci = tile_ci
-        wall_ci_source = "tile_survey"
+            eave_2dm = 0
+        calibrated_fields = list(shared_building["calibrated_fields"])
+        colour_source = shared_building["colour_source"]
+        skin = shared_building["skin"]
+        eave_m = shared_building["eave_m"]
     else:
-        wall_ci = 0
-        wall_ci_source = "scheme"
+        b_enriched = _enrich_building(building, outline_row)
+        trait_rec, trait_meta = bt.bake_building_trait(
+            b_enriched,
+            priors_model=priors_model,
+            obs_row=obs_row if mode == "calibrated" else None,
+            view_files=view_files if mode == "calibrated" else None,
+            mode=mode,
+            min_views=min_views,
+        )
 
-    # Byte 34 (`eave_2dm`): measured lidar eave above `foot` in 20 cm steps (1..=255), or 0 if unknown.
-    eave_m = facts.get("eave_m")
-    base_cells = outline_row.get("base") if outline_row is not None else None
-    if eave_m is not None and base_cells is not None:
-        eave_abs_cells = int(base_cells) + js_round(float(eave_m) * 10.0)
-        delta_cells = eave_abs_cells - int(foot)
-        eave_2dm = max(1, min(255, js_round(delta_cells / 2.0))) if delta_cells > 0 else 0
-    else:
-        eave_2dm = 0
+        feat = hp.features(b_enriched)
+        facts = b_enriched["facts"]
+        period = feat["period"]
+        use = feat["use"]
+        skin = trait_meta["skin"]
+        bay_form = trait_rec["bayForm"]
+        ground_style = trait_rec["ground"]
+        roof_edge = trait_rec["roofEdge"]
+        window_style = trait_rec["windowStyle"]
+        wall_kind = int(trait_rec["wall"])
+        sockets = list(trait_rec["sockets"])
+        tile_shop = bt.building_has_tile_shop(b_enriched)
+        calibrated_fields = list(trait_meta["calibrated_fields"])
+        colour_source = trait_meta["colour_source"]
 
-    # Byte 35 (`detail_flags`): bay, roof, window, fire_escape, dark_base overrides.
-    detail_flags = pack_detail_flags(bay_form, roof_edge, window_style, sockets)
+        # In calibrated (non-holdout) mode, incorporate per-view Gemma 4 31B consensus & center-crop colours
+        # whenever fused traits abstained solely on single-view / framing-doubtful views.
+        obs_consensus = _extract_view_consensus(obs_row) if mode == "calibrated" else {}
+        g2 = (grammar_v2_row.get("consensus") or {}) if (mode == "calibrated" and isinstance(grammar_v2_row, dict)) else {}
+        if obs_consensus:
+            if "skin" not in calibrated_fields and "skin" in obs_consensus:
+                skin = obs_consensus["skin"]
+                calibrated_fields.append("skin")
+            if "bay" not in calibrated_fields and "bay" in obs_consensus:
+                bay_form = obs_consensus["bay"]
+                calibrated_fields.append("bay")
+            if "roofEdge" not in calibrated_fields and "roofEdge" in obs_consensus:
+                roof_edge = obs_consensus["roofEdge"]
+                calibrated_fields.append("roofEdge")
+            if "windows" not in calibrated_fields and "windows" in obs_consensus:
+                window_style = obs_consensus["windows"]
+                calibrated_fields.append("windows")
+            if "ground" not in calibrated_fields and "ground" in obs_consensus:
+                ground_style = obs_consensus["ground"]
+                calibrated_fields.append("ground")
+            if "fire_escape" in obs_consensus.get("sockets", ()) and "fire_escape" not in sockets:
+                sockets.append("fire_escape")
+                if "sockets" not in calibrated_fields:
+                    calibrated_fields.append("sockets")
+
+        # Compute true lidar eave height above BOTH `foot` (wire `eave_2dm`) AND front-street median grade (`street_eave_m`).
+        eave_m = facts.get("eave_m")
+        base_cells = outline_row.get("base") if outline_row is not None else None
+        front_knots = ground.get("front") or [0]
+        front_med_cm = float(np.median(front_knots))
+        front_med_cells = float(foot) + front_med_cm / 10.0
+        street_eave_m = None
+        eave_abs_cells = None
+        if eave_m is not None and base_cells is not None:
+            eave_abs_cells = int(base_cells) + js_round(float(eave_m) * 10.0)
+            delta_cells = eave_abs_cells - int(foot)
+            eave_2dm = max(1, min(255, js_round(delta_cells / 2.0))) if delta_cells > 0 else 0
+            street_eave_m = (eave_abs_cells - front_med_cells) / 10.0
+        else:
+            eave_2dm = 0
+
+        # Resolve total storey count, guarded against steep-hillside backyard drop inflation (`street_eave_m`).
+        trait_floors = int(trait_rec["floors"])
+        if trait_floors >= 1:
+            total_floors = trait_floors
+        else:
+            est = hp.estimate_floors(b_enriched)
+            if est is not None and est >= 1:
+                total_floors = int(est)
+            elif facts.get("storeys_measured"):
+                total_floors = int(facts["storeys_measured"])
+            elif facts.get("eave_m"):
+                total_floors = max(1, js_round(float(facts["eave_m"]) / 3.3))
+            else:
+                total_floors = 2
+
+        obs_floors = obs_consensus.get("floors")
+        if obs_floors is not None and "floors" not in calibrated_fields:
+            # Honor VLM floor count when geometrically plausible against street eave height.
+            if street_eave_m is None or (obs_floors == 1 and street_eave_m <= 7.2) or abs(obs_floors * 3.3 - street_eave_m) <= 4.2:
+                total_floors = int(obs_floors)
+                calibrated_fields.append("floors")
+
+        # Universal hillside storey cap: never stack more storeys than physically fit between street pavement and lidar roof.
+        if street_eave_m is not None and street_eave_m >= 1.5:
+            if street_eave_m < 5.4:
+                total_floors = 1
+            else:
+                max_by_street = max(1, js_round(street_eave_m / 2.75))
+                if total_floors > max_by_street:
+                    total_floors = max_by_street
+
+        style_name = classify_house_style(
+            skin=skin,
+            wall_kind=wall_kind,
+            period=period,
+            bay_form=bay_form,
+            roof_edge=roof_edge,
+            window_style=window_style,
+            ground_style=ground_style,
+            total_floors=total_floors,
+        )
+
+        # General physics-based lidar pitched-gable detection (zero photos):
+        # True pitched front gables on Victorian residential lots show a continuous vertical ramp across the
+        # interior `top_grid` (`p50 - p20 >= 0.6 m` AND `p90 - p50 >= 0.8 m`), whereas flat roofs + stair
+        # bulkheads have `p50 - p20 <= 0.3 m`. Anchor the vertical wall eave to the real pitched eave (`p20`)
+        # rather than the ridge so the 3D triangular gable + attic window rises cleanly above the upper bays.
+        roof_extra = ROOF_EXTRA_AUTO
+        roof_stats = outline_row.get("roof_stats") if outline_row is not None else None
+        is_lidar_gable = (
+            roof_stats is not None
+            and style_name == "VictorianFlat"
+            and lot["width_m"] <= 12.0
+            and total_floors <= 3
+            and (roof_stats[1] - roof_stats[0]) >= 0.6
+            and (roof_stats[2] - roof_stats[1]) >= 0.8
+        )
+        if is_lidar_gable or roof_edge == "gable" or g2.get("gable_roof"):
+            if style_name in ("VictorianFlat", "Edwardian") and lot["width_m"] <= 13.0 and total_floors <= 3:
+                roof_extra = ROOF_EXTRA_GABLE_PEAK
+                if is_lidar_gable and base_cells is not None:
+                    # True vertical eave sits below the lower roof slope (`p20 - 1.4 m`), clamped >= 6.8 m for 2-storey.
+                    p20_m = float(roof_stats[0])
+                    if total_floors >= 3 and facts.get("storeys_assessor") in (1, 2):
+                        total_floors = 2
+                    target_eave_m = max(6.8 if total_floors >= 2 else 3.6, p20_m - 1.4)
+                    eave_abs_cells = int(base_cells) + js_round(target_eave_m * 10.0)
+                    delta_cells = eave_abs_cells - int(foot)
+                    eave_2dm = max(1, min(255, js_round(delta_cells / 2.0))) if delta_cells > 0 else 0
+        elif roof_edge == "pediment":
+            roof_extra = ROOF_EXTRA_PEDIMENT
+        elif roof_edge == "mansard":
+            roof_extra = ROOF_EXTRA_MANSARD
+
+        # HSE1 byte 29 holds upper floors OVER the street storey (0 = 1-storey, 2 = 3-storey, 10 = 11-storey).
+        hse_floors = max(0, min(MAX_FLOORS, total_floors - 1))
+
+        if total_floors == 1 and ground_style == "plain":
+            trade_name = "garages" if use not in ("civic", "office", "hotel") else "lobby"
+        else:
+            trade_name = classify_house_trade(
+                ground_style=ground_style,
+                place_categories=facts.get("place_categories"),
+                registered_naics=facts.get("registered_naics"),
+                use=use,
+                total_floors=total_floors,
+                tile_shop=tile_shop,
+            )
+
+        # Byte 33 (`wall_ci`): calibrated street-photo Lab colour first (re-quantizing if > MAX_WALL_CI so dark red/burgundy
+        # brick never clamps to pastel pink `247`), else sanitized raw BAY1 tile survey wall byte, else 0 (style scheme).
+        cal_ci = (wall_kind >> 8) & 0xFF
+        tile_ci = (int(outline_row.get("wall", 0)) >> 8) & 0xFF if outline_row is not None else 0
+        crop_info = None
+        trim_ci = 0
+        if mode == "calibrated" and obs_consensus and view_files:
+            crop_info = _sample_calibrated_crop_colours(obs_consensus, view_files, trim_hint=obs_consensus.get("trim"))
+            if crop_info is not None:
+                if cal_ci == 0 or cal_ci > MAX_WALL_CI:
+                    cal_ci = crop_info["wall_ci"]
+                    colour_source = "crop"
+                trim_ci = int(crop_info.get("trim_ci") or 0)
+                if crop_info["base_checked"]:
+                    if crop_info["has_dark_base"] and "dark_base" not in sockets:
+                        sockets.append("dark_base")
+                    elif not crop_info["has_dark_base"] and "dark_base" in sockets:
+                        sockets = [s for s in sockets if s != "dark_base"]
+        if cal_ci > 0:
+            wall_ci = min(cal_ci, MAX_WALL_CI)
+            wall_ci_source = "calibrated_crop"
+        else:
+            clean_tile = _sanitize_tile_wall_ci(tile_ci, style_name)
+            if clean_tile > 0:
+                wall_ci = clean_tile
+                wall_ci_source = "tile_survey"
+            else:
+                wall_ci = 0
+                wall_ci_source = "scheme"
+
+        # Never emit blind dark_base on light-stucco apartments unless verified by crop/observation.
+        if style_name in ("StuccoApartment", "ModernFlat") and "dark_base" in sockets and colour_source != "crop":
+            sockets = [s for s in sockets if s != "dark_base"]
+
+        # Byte 35 (`detail_flags`): bay, roof, window, fire_escape, dark_base overrides.
+        detail_flags = pack_detail_flags(bay_form, roof_edge, window_style, sockets)
+
+        # Expanded `HSX1` architectural grammar (ornament flags, explicit column/shop counts, trim colour).
+        ornament = 0
+        if g2.get("pilasters"):
+            ornament |= ORN_PILASTERS
+        if g2.get("arched_windows") or window_style == "arched":
+            ornament |= ORN_ARCHED_LINTELS
+        if g2.get("spandrel_panels"):
+            ornament |= ORN_SPANDREL_PANELS
+        if g2.get("awning") or "awning" in obs_consensus.get("sockets", ()):
+            ornament |= ORN_AWNING
+        if g2.get("twin_bays"):
+            ornament |= ORN_TWIN_BAYS
+        if g2.get("recessed_entry") or (
+            mode == "calibrated"
+            and style_name == "BrickCommercial"
+            and period in ("to-1906", "1907-1929")
+            and trade_name in ("grocery", "cafe")
+            and lot["width_m"] >= 10.0
+        ):
+            ornament |= ORN_RECESSED_ENTRY
+        if g2.get("warm_trim"):
+            ornament |= ORN_WARM_TRIM
+        # When VLM confirms light or warm stone trim, reject dark shadow/mullion crop samples (`trim_ci`)
+        # so warm cream/buff cornices and pilasters never turn dark charcoal.
+        if trim_ci > 0 and (g2.get("warm_trim") or obs_consensus.get("trim") == "light"):
+            is_dark_grey = trim_ci < 16 and trim_ci >= 7
+            is_dark_tone = trim_ci >= 16 and ((trim_ci - 16) % 10) in (3, 5, 6, 8, 9)
+            if is_dark_grey or is_dark_tone:
+                trim_ci = 0
+
+        bay_cols = 0
+        if g2.get("upper_cols"):
+            bay_cols = max(0, min(8, int(g2["upper_cols"])))
+        elif obs_consensus.get("bay_cols"):
+            bay_cols = max(0, min(8, int(obs_consensus["bay_cols"])))
+        # Guard against both impossible crowding (< 1.75 m/col) and tight-crop undercounting (> 5.2 m/col).
+        if bay_cols > 0:
+            if lot["width_m"] / bay_cols < 1.75:
+                bay_cols = max(1, int(lot["width_m"] // 2.0))
+            elif lot["width_m"] / bay_cols > 5.2:
+                bay_cols = 0
+        shop_bays = max(0, min(6, int(g2.get("shop_bays") or 0)))
+
+    wing_seams = int(lot.get("wing_seams") or 0)
+    if lot.get("is_secondary"):
+        ornament |= ORN_SECONDARY_WING
+        # Secondary rear/courtyard wings without street frontage default to residential lobby/stoop interior.
+        if (lot["streets_mask"] & 1) == 0 and trade_name in ("grocery", "cafe"):
+            trade_name = "lobby"
 
     key_int = hc.pack_key(lot["replaces"])
-    bid = f"{key_int:016x}"
+    wing_idx = int(lot.get("wing_index") or 0)
+    bid = f"{key_int:016x}" if wing_idx == 0 else f"{key_int:016x}_w{wing_idx}"
+    seed = deterministic_seed(key_int) if wing_idx == 0 else deterministic_seed(key_int ^ (wing_idx * 0x9E37_79B9_7F4A_7C15))
     record = {
         "id": bid,
         "replaces": list(lot["replaces"]),
@@ -774,13 +1761,45 @@ def map_house_record(
         "wallCi": wall_ci,
         "eave2dm": eave_2dm,
         "detailFlags": detail_flags,
-        "seed": deterministic_seed(key_int),
+        "seed": seed,
         "foot": int(foot),
         "ground": {side: [int(v) for v in ground[side]] for side in SIDES},
     }
+    if roof_extra:
+        record["roofExtra"] = roof_extra
+    if ornament:
+        record["ornament"] = ornament
+    if bay_cols:
+        record["bayCols"] = bay_cols
+    if trim_ci:
+        record["trimCi"] = trim_ci
+    if wing_seams:
+        record["wingSeams"] = wing_seams
+    if shop_bays:
+        record["shopBays"] = shop_bays
+
+    shared_out = {
+        "style_name": style_name,
+        "trade_name": trade_name,
+        "hse_floors": hse_floors,
+        "total_floors": total_floors,
+        "wall_ci": wall_ci,
+        "wall_ci_source": wall_ci_source,
+        "detail_flags": detail_flags,
+        "roof_extra": roof_extra,
+        "ornament": ornament & ~ORN_SECONDARY_WING,
+        "bay_cols": bay_cols,
+        "trim_ci": trim_ci,
+        "shop_bays": shop_bays,
+        "eave_abs_cells": eave_abs_cells,
+        "calibrated_fields": calibrated_fields,
+        "colour_source": colour_source,
+        "skin": skin,
+        "eave_m": eave_m,
+    }
     meta = {
-        "calibrated_fields": trait_meta["calibrated_fields"],
-        "colour_source": trait_meta["colour_source"],
+        "calibrated_fields": calibrated_fields,
+        "colour_source": colour_source,
         "wall_ci_source": wall_ci_source,
         "skin": skin,
         "total_floors": total_floors,
@@ -788,6 +1807,9 @@ def map_house_record(
         "width_m": lot["width_m"],
         "depth_m": lot["depth_m"],
         "eave_m": eave_m,
+        "roof_extra": roof_extra,
+        "ornament": ornament,
+        "shared": shared_out,
     }
     return record, meta
 
@@ -815,9 +1837,9 @@ def _resolve_trade_code(value):
     raise ValueError(f"unknown house trade: {value!r}")
 
 
-def _resolve_streets_mask(streets):
+def _resolve_streets_mask(streets, *, allow_no_front=False):
     if isinstance(streets, int) and not isinstance(streets, bool):
-        if not (1 <= streets <= 15 and (streets & 1) != 0):
+        if not (0 <= streets <= 15 and (allow_no_front or (streets & 1) != 0)):
             raise ValueError(f"invalid streets bitmask: {streets!r}")
         return streets
     mask = 0
@@ -825,15 +1847,32 @@ def _resolve_streets_mask(streets):
         if side not in SIDE_BITS:
             raise ValueError(f"unknown street side: {side!r}")
         mask |= SIDE_BITS[side]
-    if (mask & 1) == 0:
+    if not allow_no_front and (mask & 1) == 0:
         raise ValueError("streets must include 'front'")
     return mask
 
 
+def _resolve_wing_seams(seams):
+    if seams is None:
+        return 0
+    if isinstance(seams, int) and not isinstance(seams, bool):
+        if not (0 <= seams <= 15):
+            raise ValueError(f"invalid wingSeams bitmask: {seams!r}")
+        return seams
+    mask = 0
+    for side in seams:
+        if side not in SIDE_BITS:
+            raise ValueError(f"unknown wing seam side: {side!r}")
+        mask |= SIDE_BITS[side]
+    return mask
+
+
 def encode_hse1_bytes(records):
-    """Encode house records into exact little-endian `HSE1` binary bytes (112 bytes/record)."""
+    """Encode house records into exact little-endian `HSE1` (+ optional trailing `HSX1`) binary bytes."""
     out = bytearray(8 + len(records) * HOUSE_BYTES)
     struct.pack_into("<II", out, 0, HSE1_MAGIC, len(records))
+    extras_rows = []
+    any_extras = False
     for i, r in enumerate(records):
         at = 8 + i * HOUSE_BYTES
         key_int = hc.pack_key(r["replaces"])
@@ -856,7 +1895,26 @@ def encode_hse1_bytes(records):
         floors = int(r["floors"])
         if not (0 <= floors <= MAX_FLOORS):
             raise ValueError(f"{r.get('id')}: floors {floors} out of range 0..={MAX_FLOORS}")
-        streets_mask = _resolve_streets_mask(r["streets"])
+        roof_extra = int(r.get("roofExtra", r.get("roof_extra", 0)))
+        ornament = int(r.get("ornament", 0))
+        bay_cols = int(r.get("bayCols", r.get("bay_cols", 0)))
+        trim_ci = int(r.get("trimCi", r.get("trim_ci", 0)))
+        wing_seams = _resolve_wing_seams(r.get("wingSeams", r.get("wing_seams", 0)))
+        shop_bays = int(r.get("shopBays", r.get("shop_bays", 0)))
+        if not (
+            0 <= roof_extra <= 255
+            and 0 <= ornament <= 255
+            and 0 <= bay_cols <= 255
+            and 0 <= trim_ci <= MAX_WALL_CI
+            and 0 <= wing_seams <= 15
+            and 0 <= shop_bays <= 255
+        ):
+            raise ValueError(f"{r.get('id')}: invalid HSX1 extras")
+        if roof_extra or ornament or bay_cols or trim_ci or wing_seams or shop_bays:
+            any_extras = True
+        extras_rows.append((roof_extra, ornament, bay_cols, trim_ci, wing_seams, shop_bays, 0, 0))
+
+        streets_mask = _resolve_streets_mask(r["streets"], allow_no_front=bool(ornament & ORN_SECONDARY_WING))
         trade_code = _resolve_trade_code(r["trade"])
         scheme = int(r.get("scheme", 255))
         wall_ci = int(r.get("wallCi", r.get("wall_ci", 0)))
@@ -899,20 +1957,36 @@ def encode_hse1_bytes(records):
                     raise ValueError(f"{r.get('id')}: ground.{side} value {iv} out of range")
                 struct.pack_into("<h", out, off, iv)
                 off += 2
-    return bytes(out)
+    if not any_extras:
+        return bytes(out)
+    hsx = bytearray(8 + len(records) * HOUSE_EXTRAS_BYTES)
+    struct.pack_into("<II", hsx, 0, HSX1_MAGIC, len(records))
+    for i, row in enumerate(extras_rows):
+        struct.pack_into("<8B", hsx, 8 + i * HOUSE_EXTRAS_BYTES, *row)
+    return bytes(out + hsx)
 
 
 def decode_hse1_bytes(raw):
-    """Decode validated little-endian `HSE1` binary bytes back into record field dicts."""
+    """Decode validated little-endian `HSE1` (+ optional trailing `HSX1`) binary bytes back into record field dicts."""
     buf = memoryview(raw)
     if len(buf) < 8:
         raise ValueError("HSE1 buffer truncated")
     magic, count = struct.unpack_from("<II", buf, 0)
     if magic != HSE1_MAGIC:
         raise ValueError(f"invalid HSE1 magic: 0x{magic:08x}")
-    expected = 8 + count * HOUSE_BYTES
-    if len(buf) != expected:
-        raise ValueError(f"HSE1 length mismatch: expected {expected}, got {len(buf)}")
+    hse_end = 8 + count * HOUSE_BYTES
+    extras_rows = None
+    if len(buf) == hse_end:
+        pass
+    elif len(buf) == hse_end + 8 + count * HOUSE_EXTRAS_BYTES:
+        xmagic, xcount = struct.unpack_from("<II", buf, hse_end)
+        if xmagic != HSX1_MAGIC or xcount != count:
+            raise ValueError(f"invalid HSX1 header: magic=0x{xmagic:08x}, count={xcount} (expected {count})")
+        extras_rows = [
+            struct.unpack_from("<8B", buf, hse_end + 8 + i * HOUSE_EXTRAS_BYTES) for i in range(count)
+        ]
+    else:
+        raise ValueError(f"HSE1 length mismatch: expected {hse_end}, got {len(buf)}")
     out = []
     for i in range(count):
         at = 8 + i * HOUSE_BYTES
@@ -934,42 +2008,53 @@ def decode_hse1_bytes(raw):
             detail_flags,
             seed,
         ) = struct.unpack_from("<QiiiiHHBBBBBBBBI", buf, at)
+        ex = extras_rows[i] if extras_rows is not None else (0, 0, 0, 0, 0, 0, 0, 0)
+        allow_no_front = bool(ex[1] & ORN_SECONDARY_WING)
         if not (
             MIN_WIDTH_CM <= width_cm <= MAX_WIDTH_CM
             and MIN_DEPTH_CM <= depth_cm <= MAX_DEPTH_CM
             and 0 <= style_code < len(STYLES)
             and 0 <= floors <= MAX_FLOORS
-            and (streets_mask & 1) != 0
+            and (allow_no_front or (streets_mask & 1) != 0)
+            and streets_mask <= 15
             and 0 <= trade_code < len(TRADES)
             and 0 <= wall_ci <= MAX_WALL_CI
+            and ex[3] <= MAX_WALL_CI
+            and ex[4] <= 15
         ):
             raise ValueError(f"invalid HSE1 record at index {i}")
         knots = struct.unpack_from(f"<{4 * KNOTS}h", buf, at + 40)
         if any(not (GROUND_MIN_CM <= v <= GROUND_MAX_CM) for v in knots):
             raise ValueError(f"out-of-range HSE1 ground knot at index {i}")
         ground = {side: list(knots[j * KNOTS : (j + 1) * KNOTS]) for j, side in enumerate(SIDES)}
-        out.append(
-            {
-                "key": key_int,
-                "id": f"{key_int:016x}",
-                "corner_cm": [corner_x_cm, corner_z_cm],
-                "turn": turn,
-                "foot": foot,
-                "width_cm": width_cm,
-                "depth_cm": depth_cm,
-                "style": STYLES[style_code],
-                "floors": floors,
-                "streets": [side for side in SIDES if streets_mask & SIDE_BITS[side]],
-                "streets_mask": streets_mask,
-                "trade": TRADES[trade_code],
-                "scheme": scheme,
-                "wallCi": wall_ci,
-                "eave2dm": eave_2dm,
-                "detailFlags": detail_flags,
-                "seed": seed,
-                "ground": ground,
-            }
-        )
+        item = {
+            "key": key_int,
+            "id": f"{key_int:016x}",
+            "corner_cm": [corner_x_cm, corner_z_cm],
+            "turn": turn,
+            "foot": foot,
+            "width_cm": width_cm,
+            "depth_cm": depth_cm,
+            "style": STYLES[style_code],
+            "floors": floors,
+            "streets": [side for side in SIDES if streets_mask & SIDE_BITS[side]],
+            "streets_mask": streets_mask,
+            "trade": TRADES[trade_code],
+            "scheme": scheme,
+            "wallCi": wall_ci,
+            "eave2dm": eave_2dm,
+            "detailFlags": detail_flags,
+            "seed": seed,
+            "ground": ground,
+        }
+        if extras_rows is not None:
+            item["roofExtra"] = ex[0]
+            item["ornament"] = ex[1]
+            item["bayCols"] = ex[2]
+            item["trimCi"] = ex[3]
+            item["wingSeams"] = ex[4]
+            item["shopBays"] = ex[5]
+        out.append(item)
     return out
 
 
@@ -984,17 +2069,19 @@ def bake_houses(
     priors_model=None,
     observations_paths=(),
     views_dirs=(),
+    grammar_v2_paths=(),
     holdout_splits=(hp.HOLDOUT,),
     exclude_splits=(),
     holdout_neighbourhoods=(hc.HELD_OUT,),
     min_views=1,
     min_rectangularity=DEFAULT_MIN_RECTANGULARITY,
+    allow_multi_wing=True,
 ):
-    """Bake sorted deterministic `HSE1` whole-building records for target splits with ironclad holdout isolation."""
+    """Bake sorted deterministic `HSE1` (+ optional `HSX1`) whole-building records for target splits with ironclad holdout isolation."""
     if mode not in ("priors-only", "calibrated"):
         raise ValueError(f"unknown mode {mode!r}, expected 'priors-only' or 'calibrated'")
-    if mode == "priors-only" and (observations_paths or views_dirs):
-        raise ValueError("priors-only mode refuses --observations and --views-dir")
+    if mode == "priors-only" and (observations_paths or views_dirs or grammar_v2_paths):
+        raise ValueError("priors-only mode refuses --observations, --views-dir, and --grammar-v2")
 
     all_splits = bt.manifest_splits(census)
     target_splits = list(splits) if splits else list(all_splits)
@@ -1028,6 +2115,7 @@ def bake_houses(
     release = census.get("release")
     obs_by_key = {}
     view_files = {}
+    grammar_v2_by_key = {}
     if mode == "calibrated":
         obs_by_key = bt.load_calibrated_observations(
             observations_paths,
@@ -1038,6 +2126,13 @@ def bake_houses(
         )
         view_files = bt.load_views_index(
             views_dirs,
+            release=release,
+            protected_splits=prot_splits,
+            protected_ids=prot_ids,
+            protected_hoods=prot_hoods,
+        )
+        grammar_v2_by_key = load_grammar_v2(
+            grammar_v2_paths,
             release=release,
             protected_splits=prot_splits,
             protected_ids=prot_ids,
@@ -1069,67 +2164,85 @@ def bake_houses(
     holdout_fitted = 0
     holdout_photo_hits = 0
     eaves_present = 0
+    fitted_buildings = 0
+    multi_wing_buildings = 0
+    gable_roof_buildings = 0
     eave_vals = []
     rect_vals = []
 
     for sname, b in selected:
         bk = hp.key_of(b["id"])
         outline_row = outlines_by_id.get(bk) or outlines_by_id.get(b["id"])
-        lot, skip_reason = fit_lot_rect(b, outline_row, min_rectangularity=min_rectangularity)
-        if skip_reason is not None:
-            skipped[skip_reason] += 1
-            skipped_ids[bk] = skip_reason
-            continue
-
-        foot, ground = sample_lot_ground(
-            lot["corner"],
-            lot["along"],
-            lot["back"],
-            lot["width_cells"],
-            lot["depth_cells"],
-            ground_grids,
-            streets=lot["streets"],
-            fallback_base=outline_row.get("base"),
+        lots, skip_reason = fit_lot_wings(
+            b, outline_row, min_rectangularity=min_rectangularity, allow_multi_wing=allow_multi_wing
         )
+        if skip_reason is not None or not lots:
+            skipped[skip_reason or "low_rectangularity"] += 1
+            skipped_ids[bk] = skip_reason or "low_rectangularity"
+            continue
 
         is_protected = sname in prot_splits or bk in prot_id_set or b.get("neighbourhood") in prot_hood_set
         b_mode = "priors-only" if (mode == "priors-only" or is_protected) else "calibrated"
-        rec, meta = map_house_record(
-            b,
-            outline_row,
-            lot,
-            foot,
-            ground,
-            priors_model=priors_model,
-            obs_row=obs_by_key.get(bk) if b_mode == "calibrated" else None,
-            view_files=view_files if b_mode == "calibrated" else None,
-            mode=b_mode,
-            min_views=min_views,
-        )
-        if is_protected and (meta["calibrated_fields"] or meta["colour_source"] == "crop"):
-            raise RuntimeError(f"holdout isolation invariant violated on {b['id']}")
 
-        records.append(rec)
+        shared_state = None
+        first_meta = None
+        for lot in lots:
+            foot, ground = sample_lot_ground(
+                lot["corner"],
+                lot["along"],
+                lot["back"],
+                lot["width_cells"],
+                lot["depth_cells"],
+                ground_grids,
+                streets=lot["streets"],
+                fallback_base=outline_row.get("base"),
+            )
+            rec, meta = map_house_record(
+                b,
+                outline_row,
+                lot,
+                foot,
+                ground,
+                priors_model=priors_model,
+                obs_row=obs_by_key.get(bk) if b_mode == "calibrated" else None,
+                view_files=view_files if b_mode == "calibrated" else None,
+                grammar_v2_row=grammar_v2_by_key.get(bk) if b_mode == "calibrated" else None,
+                mode=b_mode,
+                min_views=min_views,
+                shared_building=shared_state,
+            )
+            if is_protected and (meta["calibrated_fields"] or meta["colour_source"] == "crop"):
+                raise RuntimeError(f"holdout isolation invariant violated on {b['id']}")
+            if shared_state is None:
+                shared_state = meta["shared"]
+                first_meta = meta
+            records.append(rec)
+            street_sides_counts["+".join(rec["streets"]) or "courtyard"] += 1
+            if rec["eave2dm"] > 0:
+                eaves_present += 1
+                eave_vals.append(rec["eave2dm"])
+
+        fitted_buildings += 1
+        if len(lots) > 1:
+            multi_wing_buildings += 1
+        if first_meta["roof_extra"] == ROOF_EXTRA_GABLE_PEAK:
+            gable_roof_buildings += 1
         if is_protected:
             holdout_fitted += 1
-            if meta["calibrated_fields"] or meta["colour_source"] == "crop":
+            if first_meta["calibrated_fields"] or first_meta["colour_source"] == "crop":
                 holdout_photo_hits += 1
-        if meta["calibrated_fields"]:
+        if first_meta["calibrated_fields"]:
             calibrated_buildings += 1
-        if meta["colour_source"] == "crop":
+        if first_meta["colour_source"] == "crop":
             crop_coloured_buildings += 1
 
-        style_counts[rec["style"]] += 1
-        trade_counts[rec["trade"]] += 1
-        floors_counts[str(rec["floors"])] += 1
-        wall_ci_sources[meta["wall_ci_source"]] += 1
-        street_sides_counts["+".join(rec["streets"])] += 1
-        if rec["eave2dm"] > 0:
-            eaves_present += 1
-            eave_vals.append(rec["eave2dm"])
-        rect_vals.append(meta["rectangularity"])
+        style_counts[shared_state["style_name"]] += 1
+        trade_counts[shared_state["trade_name"]] += 1
+        floors_counts[str(shared_state["hse_floors"])] += 1
+        wall_ci_sources[first_meta["wall_ci_source"]] += 1
+        rect_vals.append(first_meta["rectangularity"])
 
-    records.sort(key=lambda r: int(r["id"], 16))
+    records.sort(key=lambda r: (hc.pack_key(r["replaces"]), r["id"]))
     hse1_bytes = encode_hse1_bytes(records)
     sorted_dist = lambda c: dict(sorted(c.items(), key=lambda kv: (-kv[1], kv[0])))
 
@@ -1144,7 +2257,10 @@ def bake_houses(
         "holdout_neighbourhoods": prot_hoods,
         "counts": {
             "candidates": len(selected),
-            "fitted": len(records),
+            "fitted": fitted_buildings,
+            "wing_records": len(records),
+            "multi_wing_buildings": multi_wing_buildings,
+            "gable_roof_buildings": gable_roof_buildings,
             "skipped_total": sum(skipped.values()),
             "skipped_reasons": sorted_dist(skipped),
             "calibrated_buildings": calibrated_buildings,
@@ -1188,11 +2304,13 @@ def main(argv=None):
     parser.add_argument("--priors-model", type=Path, help="learned priors JSON from house_priors.py")
     parser.add_argument("--observations", type=Path, nargs="+", action="extend", default=[], help="house_observe.py observations.json files (calibrated mode only)")
     parser.add_argument("--views-dir", type=Path, nargs="+", action="extend", default=[], help="house_views.py view directories for crop Lab colour sampling (calibrated mode only)")
+    parser.add_argument("--grammar-v2", type=Path, nargs="+", action="extend", default=[], help="house_grammar_vlm.py grammar v2 JSON files (calibrated mode only)")
     parser.add_argument("--holdout-split", action="append", default=[], help="holdout split(s) strictly excluded from observations/priors (noe_holdout is always protected)")
     parser.add_argument("--exclude-split", action="append", default=[], help="additional split(s) to exclude from observations/priors")
     parser.add_argument("--holdout-neighbourhood", action="append", default=[], help="additional neighbourhood(s) to hold out (Noe Valley is always protected)")
     parser.add_argument("--min-views", type=int, choices=(1, 2), default=1, help="minimum clean views per field in calibrated mode (default: 1)")
     parser.add_argument("--min-rectangularity", type=float, default=DEFAULT_MIN_RECTANGULARITY, help="minimum polygon-area / fitted-rect-area ratio (default: 0.78)")
+    parser.add_argument("--no-multi-wing", action="store_true", help="disable multi-wing rectilinear footprint decomposition")
     parser.add_argument("--mode", choices=("priors-only", "calibrated"), default="priors-only")
     parser.add_argument("--out", type=Path, required=True, help="output .json or .hse1/.bin file outside git")
     parser.add_argument("--summary", type=Path, help="optional companion aggregate summary JSON outside git")
@@ -1204,8 +2322,8 @@ def main(argv=None):
     except ValueError as e:
         raise SystemExit(str(e)) from None
 
-    if args.mode == "priors-only" and (args.observations or args.views_dir):
-        raise SystemExit("priors-only mode refuses --observations and --views-dir")
+    if args.mode == "priors-only" and (args.observations or args.views_dir or args.grammar_v2):
+        raise SystemExit("priors-only mode refuses --observations, --views-dir, and --grammar-v2")
 
     census = json.loads(args.manifest.expanduser().read_text())
     all_splits = bt.manifest_splits(census)
@@ -1231,11 +2349,13 @@ def main(argv=None):
         priors_model=model,
         observations_paths=args.observations,
         views_dirs=args.views_dir,
+        grammar_v2_paths=args.grammar_v2,
         holdout_splits=[hp.HOLDOUT, *args.holdout_split],
         exclude_splits=args.exclude_split,
         holdout_neighbourhoods=[hc.HELD_OUT, *args.holdout_neighbourhood],
         min_views=args.min_views,
         min_rectangularity=args.min_rectangularity,
+        allow_multi_wing=not args.no_multi_wing,
     )
 
     if out.suffix.lower() in (".hse1", ".bin"):

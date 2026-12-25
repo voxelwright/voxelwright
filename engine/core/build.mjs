@@ -4,9 +4,10 @@
 // the same bytes), so a build is kept by that pair in ~/.village/engine/core-cache and copied (cloned on APFS, never
 // linked) into a checkout whose core/ is committed and clean. A core/ with changes is always built and never kept.
 //
-// Two profiles (Cargo.toml): `--fast` (`fast-wasm`: opt-level 2, no LTO, 16 codegen units, incremental) is the default
-// for local work and rebuilds in a fraction of the time; `--release` (LTO, one codegen unit) is what a production
-// deploy ships. With neither flag, CI (the `CI` environment variable) builds release and everything else builds fast.
+// Three profiles (Cargo.toml): `--dev` (`dev-wasm`: opt-level 1, no LTO, no strip, 16 codegen units, incremental,
+// skips rebuilding unchanged brotli/engine-sound helper crates) for fastest save-to-pixels loops; `--fast` (`fast-wasm`:
+// opt-level 2, no LTO, 16 codegen units, incremental) is the default for local work; `--release` (LTO, one codegen unit)
+// is what a production deploy ships. With no profile flag, CI (`CI`) builds release and everything else builds fast.
 // `--browser` builds the slim browser wasm (`--no-default-features`, omitting offline-tools and test-ffi, #1489).
 // `--out <path>` writes `core.wasm` to an explicit path instead of `page/core.wasm`.
 //
@@ -14,7 +15,7 @@
 // deploy, fails without it). Every build is stamped with its compiler and optimiser (page/core-meta.ts), which a flight
 // recorder report carries as `meta.coreBuild` with the file's size and hash (#1924).
 //
-//   npm run core                     (node core/build.mjs [--fast | --release] [--browser] [--out <path>] [--no-cache])
+//   npm run core                     (node core/build.mjs [--dev | --fast | --release] [--browser] [--out <path>] [--no-cache])
 //   npm --prefix engine run core -- --release
 //   npm --prefix engine run core:browser
 import { execFileSync } from 'node:child_process'
@@ -26,8 +27,9 @@ import { largestFunction, stampCore } from '../page/core-meta.ts'
 
 const engine = new URL('..', import.meta.url).pathname, core = join(engine, 'core')
 const args = process.argv.slice(2)
-if (args.includes('--fast') && args.includes('--release')) { console.error('core: pass --fast or --release, not both'); process.exit(2) }
-const profile = args.includes('--release') ? 'release' : args.includes('--fast') ? 'fast-wasm' : process.env.CI ? 'release' : 'fast-wasm'
+const profileFlags = ['--dev', '--fast', '--release'].filter((flag) => args.includes(flag))
+if (profileFlags.length > 1) { console.error(`core: pass at most one of --dev, --fast, --release (got ${profileFlags.join(', ')})`); process.exit(2) }
+const profile = args.includes('--release') ? 'release' : args.includes('--dev') ? 'dev-wasm' : args.includes('--fast') ? 'fast-wasm' : process.env.CI ? 'release' : 'fast-wasm'
 const browser = args.includes('--browser')
 const outIdx = args.indexOf('--out')
 if (outIdx !== -1 && !args[outIdx + 1]) { console.error('core: --out requires a file path'); process.exit(2) }
@@ -134,6 +136,7 @@ if (kept && existsSync(kept)) {
 // build; always the release profile.
 for (const [folder, lib, name] of [['brotli', 'village_brotli', 'brotli'], ['engine-sound', 'village_engine_sound', 'engine-sound']]) {
   const crate = join(core, folder), wasm = join(engine, 'page', `${name}.wasm`)
+  if (profile === 'dev-wasm' && existsSync(wasm)) continue
   const keptSmall = k && join(cache, `${k}.${name}.wasm`)
   if (keptSmall && existsSync(keptSmall)) {
     place(keptSmall, wasm)

@@ -5,7 +5,7 @@
 //! cornice, and walkable/crashable ground floors across all five [`HouseTrade`] variants.
 
 use super::build::Builder;
-use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, SHOP_STOREY, ShellOpts, UpperLayout, layout_stair, pick_scheme, round4};
+use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, SHOP_STOREY, ShellOpts, UpperLayout, pick_scheme, round4};
 use super::fittings::*;
 use super::record::*;
 use super::rooms;
@@ -56,7 +56,7 @@ struct CommPlan {
 fn plan_of(site: &Site) -> CommPlan {
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
-    let (door, stair) = layout_stair(w, corner, false);
+    let (door, stair) = common::layout_stair_for(w, corner, false, site.house_trade());
     let ground = common::plan_ground(site, HouseStyle::BrickCommercial, w, stair, door);
     let upper = common::plan_upper_layout(site, HouseStyle::BrickCommercial, w, d, corner, stair, door);
 
@@ -73,6 +73,8 @@ fn plan_of(site: &Site) -> CommPlan {
         w,
         d,
         corner,
+        right_street: site.on_street(RIGHT),
+        back_street: site.on_street(BACK),
         shop,
         hall,
         low: None,
@@ -84,6 +86,7 @@ fn plan_of(site: &Site) -> CommPlan {
         bay: upper.bay,
         garages: ground.garages.clone(),
         parapet: common::effective_parapet(COMM_PARAPET, site),
+        wing_seams: site.extras.wing_seams,
     };
     CommPlan { plan, ground, upper }
 }
@@ -98,9 +101,14 @@ pub fn house(site: &Site) -> House {
     let all = |b: &mut Builder| {
         let steps = common::ground_halls(plan, &cp.ground, HouseStyle::BrickCommercial);
         let base_top = plan.first() - 18;
-        let base_band = (site.dark_base() || matches!(cp.ground.trade, HouseTrade::Lobby | HouseTrade::Stoop))
-            .then_some((p.base, if cp.ground.trade == HouseTrade::Stoop && !site.dark_base() { cp.ground.lobby } else { base_top }));
-        common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: None });
+        let base_band = if site.dark_base() {
+            Some((p.base, base_top))
+        } else if cp.ground.trade == HouseTrade::Stoop {
+            Some((p.base, cp.ground.lobby))
+        } else {
+            None
+        };
+        common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: None, legacy_shell: false });
         common::build_ground_facade(b, &p, plan, &cp.ground, site, HouseStyle::BrickCommercial, base_top);
         common::build_upper_layout(b, &p, plan, site, &cp.upper, HouseStyle::BrickCommercial, p.body, 90);
         common::build_roofline(b, &p, plan, site, cp.upper.bay_mode, cp.upper.square_bay, p.body, HouseStyle::BrickCommercial, |b, p, plan| {
@@ -108,6 +116,12 @@ pub fn house(site: &Site) -> House {
             heavy_cornice(b, p, [0, plan.w], top);
             if plan.corner {
                 b.at(0.0, 0.0, 0.0, 6, |b| heavy_cornice(b, p, [-plan.d, 0], top));
+            }
+            if plan.right_street {
+                b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| heavy_cornice(b, p, [0, plan.d], top));
+            }
+            if plan.back_street {
+                b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| heavy_cornice(b, p, [0, plan.w], top));
             }
             common::party_coping(b, plan, kind(CONCRETE, grey(5)));
         });
@@ -121,7 +135,8 @@ pub fn house(site: &Site) -> House {
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
     common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
     let lowest = cp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(cp.ground.street_y);
+    let dig_y = common::dig_level(site, lowest);
     let front_clear = if cp.upper.bay_mode != EffectiveBay::None || cp.ground.trade == HouseTrade::Stoop { 100 } else { 80 };
     let side_clear = if cp.upper.bay_mode != EffectiveBay::None { 72 } else { 48 };
-    common::finish_house(b, site, plan, right, lowest, front_clear, side_clear)
+    common::finish_house(b, site, plan, right, dig_y, front_clear, side_clear)
 }

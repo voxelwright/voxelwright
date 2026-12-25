@@ -5,7 +5,7 @@
 //! across wall colour, lidar eave height, architectural details, and all five [`HouseTrade`] ground uses.
 
 use super::build::Builder;
-use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, ShellOpts, UpperLayout, layout_stair, pick_scheme, round4};
+use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, ShellOpts, UpperLayout, pick_scheme, round4};
 use super::fittings::*;
 use super::record::*;
 use super::rooms;
@@ -56,7 +56,7 @@ struct StuccoPlan {
 fn plan_of(site: &Site) -> StuccoPlan {
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
-    let (door, stair) = layout_stair(w, corner, false);
+    let (door, stair) = common::layout_stair_for(w, corner, false, site.house_trade());
     let ground = common::plan_ground(site, HouseStyle::StuccoApartment, w, stair, door);
     let upper = common::plan_upper_layout(site, HouseStyle::StuccoApartment, w, d, corner, stair, door);
 
@@ -73,6 +73,8 @@ fn plan_of(site: &Site) -> StuccoPlan {
         w,
         d,
         corner,
+        right_street: site.on_street(RIGHT),
+        back_street: site.on_street(BACK),
         shop,
         hall,
         low: None,
@@ -84,6 +86,7 @@ fn plan_of(site: &Site) -> StuccoPlan {
         bay: upper.bay,
         garages: ground.garages.clone(),
         parapet: common::effective_parapet(STUCCO_PARAPET, site),
+        wing_seams: site.extras.wing_seams,
     };
     StuccoPlan { plan, ground, upper }
 }
@@ -98,13 +101,20 @@ pub fn house(site: &Site) -> House {
     let all = |b: &mut Builder| {
         let steps = common::ground_halls(plan, &sp.ground, HouseStyle::StuccoApartment);
         let base_top = plan.first() - 16;
-        common::shell(b, &p, plan, &steps, ShellOpts { base_band: Some((p.base, base_top)), clapboard: None });
+        let base_band = (site.dark_base() || !site.has_data_overrides()).then_some((p.base, base_top));
+        common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: None, legacy_shell: false });
         common::build_ground_facade(b, &p, plan, &sp.ground, site, HouseStyle::StuccoApartment, base_top);
         common::build_upper_layout(b, &p, plan, site, &sp.upper, HouseStyle::StuccoApartment, p.body, 130);
         common::build_roofline(b, &p, plan, site, sp.upper.bay_mode, sp.upper.square_bay, p.body, HouseStyle::StuccoApartment, |b, p, plan| {
             stepped_parapet(b, p, [0, plan.w], plan.roof(), plan.parapet, STUCCO_STEP);
             if plan.corner {
                 b.at(0.0, 0.0, 0.0, 6, |b| stepped_parapet(b, p, [-plan.d, 0], plan.roof(), plan.parapet, 0));
+            }
+            if plan.right_street {
+                b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| stepped_parapet(b, p, [0, plan.d], plan.roof(), plan.parapet, 0));
+            }
+            if plan.back_street {
+                b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| stepped_parapet(b, p, [0, plan.w], plan.roof(), plan.parapet, 0));
             }
             common::party_coping(b, plan, kind(CONCRETE, grey(3)));
         });
@@ -117,7 +127,8 @@ pub fn house(site: &Site) -> House {
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
     let lowest = sp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(sp.ground.street_y);
+    let dig_y = common::dig_level(site, lowest);
     let front_clear = if sp.upper.bay_mode != EffectiveBay::None || sp.ground.trade == HouseTrade::Stoop { 100 } else { 80 };
     let side_clear = if sp.upper.bay_mode != EffectiveBay::None { 72 } else { 48 };
-    common::finish_house(b, site, plan, right, lowest, front_clear, side_clear)
+    common::finish_house(b, site, plan, right, dig_y, front_clear, side_clear)
 }

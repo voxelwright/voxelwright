@@ -121,9 +121,12 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   // With the eye between the steps and the plane there is no surface ahead to draw: the step itself is.
   if (won == 0u || abs(shift) > 40.0 || t + shift * ROAD_UNIT < 0.05) { return none; }
   // The corrected point must still have wall behind it: it may have slid past a jamb or into a hole.
+  // Interior room partitions are 5 quarter-cells (1.25 cells) thick, so probe 0.56 cells behind indoor faces
+  // instead of 0.75 (which can step through the back of a rotated 1.25-cell partition and leave vertical seam ticks).
+  let indoor = (u32(roadField[won + 9u]) >> 10u) & 1u;
   let n = vec3f(roadField[won + 3u], 0.0, roadField[won + 4u]);
   let q = p + rd * shift;
-  let behind = vec3i(floor(q - n * 0.75)) + vec3i(corner.x, 0, corner.y);
+  let behind = vec3i(floor(q - n * select(0.75, 0.56, indoor == 1u))) + vec3i(corner.x, 0, corner.y);
   if (any(behind != cell)) {
     let live = kindExactAt(behind * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
     if (live == 0u || live == 5u || live == 11u) { return none; }
@@ -139,7 +142,6 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   if ((trim & 65536u) != 0u) { shade = min(shade, wallUnder(eave - 5.7 - q.y, 6.6, n)); }
   let turn = u32(round(atan2(n.x, n.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
   // The 24th and last bit an f32 holds whole tells a wall that looks into a room.
-  let indoor = (u32(roadField[won + 9u]) >> 10u) & 1u;
   return vec2f(t + shift * ROAD_UNIT, f32(1u + turn + (u32(round(shade.x * 31.0)) << 12u) + (u32(round(shade.y * 63.0)) << 17u) + (indoor << 23u)));
 }
 fn wallBits(metaValue: f32) -> u32 {

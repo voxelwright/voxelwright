@@ -6,7 +6,7 @@
 //! detail flags, and all five [`HouseTrade`] ground uses.
 
 use super::build::Builder;
-use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, STOOP_RISE, ShellOpts, UpperLayout, layout_stair, pick_scheme, round4};
+use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, STOOP_RISE, ShellOpts, UpperLayout, pick_scheme, round4};
 use super::fittings::*;
 use super::record::*;
 use super::rooms;
@@ -57,7 +57,7 @@ struct VicPlan {
 fn plan_of(site: &Site) -> VicPlan {
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
-    let (door, stair) = layout_stair(w, corner, false);
+    let (door, stair) = common::layout_stair_for(w, corner, false, site.house_trade());
     let ground = common::plan_ground(site, HouseStyle::VictorianFlat, w, stair, door);
     let upper = common::plan_upper_layout(site, HouseStyle::VictorianFlat, w, d, corner, stair, door);
 
@@ -85,6 +85,8 @@ fn plan_of(site: &Site) -> VicPlan {
         w,
         d,
         corner,
+        right_street: site.on_street(RIGHT),
+        back_street: site.on_street(BACK),
         shop,
         hall,
         low: None,
@@ -96,6 +98,7 @@ fn plan_of(site: &Site) -> VicPlan {
         bay: upper.bay,
         garages: ground.garages.clone(),
         parapet: common::effective_parapet(VIC_PARAPET, site),
+        wing_seams: site.extras.wing_seams,
     };
     VicPlan { plan, ground, upper }
 }
@@ -125,6 +128,7 @@ pub fn house(site: &Site) -> House {
             ShellOpts {
                 base_band: Some((p.base, band_top)),
                 clapboard: Some((p.shade, 8)),
+                legacy_shell: false,
             },
         );
         common::build_ground_facade(b, &p, plan, &vp.ground, site, HouseStyle::VictorianFlat, base_top);
@@ -155,6 +159,12 @@ pub fn house(site: &Site) -> House {
                     }
                 }
             }
+            if plan.right_street {
+                b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| cornice(b, p, [0, plan.d], top));
+            }
+            if plan.back_street {
+                b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| cornice(b, p, [0, plan.w], top));
+            }
             common::party_coping(b, plan, kind(CONCRETE, grey(5)));
         });
         rooms::light_courts(b, &p, plan);
@@ -166,7 +176,8 @@ pub fn house(site: &Site) -> House {
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
     let lowest = vp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(vp.ground.street_y);
+    let dig_y = common::dig_level(site, lowest);
     let front_clear = if vp.upper.bay_mode != EffectiveBay::None || vp.ground.trade == HouseTrade::Stoop { 100 } else { 80 };
     let side_clear = if vp.upper.bay_mode != EffectiveBay::None { 72 } else { 48 };
-    common::finish_house(b, site, plan, right, lowest, front_clear, side_clear)
+    common::finish_house(b, site, plan, right, dig_y, front_clear, side_clear)
 }

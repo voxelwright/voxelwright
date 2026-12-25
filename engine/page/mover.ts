@@ -143,6 +143,7 @@ type Core = DisplayCore & CoreSubset<
   | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_bail' | 'ragdoll_remove' | 'bodies_drawn_cars' | 'ragdoll_spawn_drawn'
   | 'bay_furniture' | 'bay_furniture_told'
   | 'bay_furniture_lockstep' | 'bay_furniture_tile_ready'
+  | 'bay_room' | 'world_rules_load'
   | 'paged_predict_blast' | 'paged_predict_ack' | 'paged_predict_rollback'
   | 'bodies_sbv_sync' | 'bodies_sbv_ptr' | 'bodies_sbv_count' | 'bodies_sbv_pos_f64_ptr'
   | 'bodies_set_sbv_rubble_batched' | 'bodies_sbv_tier_budget'
@@ -1016,7 +1017,7 @@ const unsupported = (core: Core): Pick<Answer, 'asleepUnsupported'> => {
   return { asleepUnsupported: { count, id: count && at ? at(0) : 0, at: count && at ? [at(1), at(2), at(3)] : [0, 0, 0], unjudged: core.bodies_asleep_unjudged?.() ?? 0 } }
 }
 
-type WorkerMessage = MoverMessage | { roadMarks: Uint8Array } | { prepareLanding: LandingGroundAsk } | { finishLanding: number } | { furnitureLockstep: { on: boolean; tileSize: number } } | { furnitureReady: { tiles: [number, number, number][] } }
+type WorkerMessage = MoverMessage | { roadMarks: Uint8Array } | { rules: ArrayBuffer } | { prepareLanding: LandingGroundAsk } | { finishLanding: number } | { furnitureLockstep: { on: boolean; tileSize: number } } | { furnitureReady: { tiles: [number, number, number][] } }
 
 self.onmessage = (e) => {
   const data = e.data
@@ -1029,6 +1030,16 @@ self.onmessage = (e) => {
     if ('roadMarks' in data) {
       roadMarks = data.roadMarks
       ready = watched(ready.then(loadRoadMarks))
+    } else if ('rules' in data) {
+      const core = await ready
+      if (core.bay_room && core.world_rules_load) {
+        const bytes = new Uint8Array(data.rules)
+        const at = core.bay_room(bytes.byteLength)
+        if (at) {
+          wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(bytes)
+          if (core.world_rules_load() < 0) console.warn('mover: live place rules pack rejected by core')
+        }
+      }
     } else if ('furnitureLockstep' in data) {
       lockstepCfg = data.furnitureLockstep
       if (!lockstepCfg.on) readyFurnitureTiles.clear()

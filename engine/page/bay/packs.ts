@@ -177,6 +177,12 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
       : !env.owns ? portReady.then(() => (packs.rules !== undefined ? packs.rules : fetchRules()))
         : fetchRules()
   ))
+  /** Replaces the cached rules pack so newly spawned or rehired workers receive live reloaded rules without refetching. */
+  const setRulesPack = (bytes: ArrayBuffer) => {
+    const copy = bytes.slice(0)
+    packs.rules = copy
+    rulesPack = Promise.resolve(copy)
+  }
   /**
    * The marks themselves (marks.bin, 1.5 MB, 0.4 MB as Brotli), for the march (marks.ts): asked for once the place is
    * shown round the eye (main.ts), not before, so they cost the first picture nothing. The cores have stopped drawing
@@ -259,7 +265,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   return {
     prefetch, heroes, markedSquares, surveyedKerbs, surveyedBridges, surveyedBridgesOrWarn,
     streamedLandmarks, landmarkDemandBoxes, getLandmarkPack,
-    streamedTunnels, streamedRules, marks, mapData, placesData, releasePlacesData,
+    streamedTunnels, streamedRules, setRulesPack, marks, mapData, placesData, releasePlacesData,
     mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
     get contactMarks() { return contactMarks },
   }

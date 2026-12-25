@@ -474,6 +474,12 @@ export class BrickPages {
 
   showFurniture() { this.commands.push({ type: 'furniture' }) }
 
+  reloadRules(bytes: Uint8Array) {
+    if (this.stopped) return
+    this.commands.push({ type: 'rules', bytes: bytes.slice() })
+    if (!this.opening) this.send(this.lastBudget)
+  }
+
   resetRooms() {
     this.rooms.clear()
     this.commands.push({ type: 'resetRooms' })
@@ -548,6 +554,7 @@ export class BrickPages {
       if (cmd.type === 'seed' && cmd.data.length) transfer.push(cmd.data.buffer)
       if (cmd.type === 'edit') transfer.push(cmd.edit.words.buffer)
       if (cmd.type === 'rubbleStamp') transfer.push(cmd.words.buffer)
+      if (cmd.type === 'rules' && cmd.bytes.byteLength) transfer.push(cmd.bytes.buffer)
     }
     try {
       this.worker.postMessage({ type: 'paged', commands, budget, open: this.opening, road: this.road?.size ? this.road : undefined, eyeY: this.eyeY } satisfies Turn, transfer)

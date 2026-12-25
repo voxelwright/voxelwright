@@ -1203,7 +1203,7 @@ fn eave_2dm_produces_accurate_building_heights_and_equal_upper_storeys() {
 
 #[test]
 fn detail_flags_visibly_override_bays_roofs_windows_fire_escapes_and_dark_base() {
-    use crate::kinds::{ROCK, STEEL, grey, material};
+    use crate::kinds::{CONCRETE, STEEL, grey, material};
     use record::{BayOverride, RoofOverride, WindowOverride, pack_detail_flags};
 
     let sample_bay = |h: &House| -> usize {
@@ -1336,16 +1336,16 @@ fn detail_flags_visibly_override_bays_roofs_windows_fire_escapes_and_dark_base()
     assert_eq!(fe_steel(&stucco_no_fe), 0, "StuccoApartment default must have zero fire-escape steel");
     assert!(fe_steel(&stucco_fe) > 40, "DETAIL_FIRE_ESCAPE must emit wrought-iron fire escape steel on StuccoApartment");
 
-    // 5. `dark_base`: emits dark ROCK (grey(11)) masonry plinth band on ground storey.
+    // 5. `dark_base`: emits matte dark charcoal CONCRETE (grey(10)) plinth band on ground storey.
     let ed_dark = &make(&data_site(
         HouseStyle::Edwardian, [1000, 1800], 3, 0b1, HouseTrade::Lobby, 0, 0, 0,
         record::DETAIL_DARK_BASE, 5010, level_ground(40),
     ));
-    let dark_rock = (4..96)
+    let dark_plinth = (4..96)
         .flat_map(|xi| (8..34).map(move |yi| ed_dark.kind_at((xi as f32 * 0.1, 0.05), yi as f32 * 0.1 + 0.05, 0.025)))
-        .filter(|&k| material(k) == ROCK && common::material_colour(k) == grey(11))
+        .filter(|&k| material(k) == CONCRETE && common::material_colour(k) == grey(10))
         .count();
-    assert!(dark_rock > 150, "DETAIL_DARK_BASE must emit dark stone plinth voxels on ground storey, got {dark_rock}");
+    assert!(dark_plinth > 150, "DETAIL_DARK_BASE must emit dark plinth voxels on ground storey, got {dark_plinth}");
 }
 
 #[test]
@@ -1508,4 +1508,64 @@ fn all_five_trades_across_styles_and_sloped_corners_are_walkable_and_light_built
             assert!(all > 0 && held * 10 >= all * 9, "{label} fitting {:?} {:?}: {held} of {all} backed", f.sort, f.text);
         }
     }
+}
+
+#[test]
+fn htun_codec_roundtrip_and_live_tuning_effect() {
+    use super::tuning::{self, HTUN_BYTES, HouseTuning};
+
+    let custom = HouseTuning {
+        storey_scale: 1.15,
+        ground_scale: 0.90,
+        win_w_scale: 1.20,
+        win_h_scale: 0.85,
+        sill_offset_q: 6.0,
+        bay_w_scale: 1.10,
+        bay_out_scale: 1.35,
+        cornice_out_scale: 1.50,
+        parapet_offset_q: 12.0,
+        brick_wear_pct: 32.0,
+        win_trim_scale: 1.40,
+        floor_belt_scale: 0.0,
+    };
+    let encoded = custom.encode();
+    assert_eq!(encoded.len(), HTUN_BYTES);
+    let (decoded, rest) = HouseTuning::decode_prefix(&encoded).expect("valid HTUN v1");
+    assert!(rest.is_empty());
+    assert_eq!(decoded, custom);
+    assert!(!decoded.is_default());
+
+    // Invalid magic, version, or flags must be rejected cleanly.
+    let mut bad = encoded;
+    bad[0] = b'X';
+    assert!(HouseTuning::decode_prefix(&bad).is_none());
+    bad = encoded;
+    bad[4] = 9;
+    assert!(HouseTuning::decode_prefix(&bad).is_none());
+    bad = encoded;
+    bad[8] = 1;
+    assert!(HouseTuning::decode_prefix(&bad).is_none());
+
+    // NaN / extreme values clamp safely.
+    let clamped = HouseTuning { storey_scale: f32::NAN, bay_out_scale: 99.0, brick_wear_pct: -5.0, ..HouseTuning::DEFAULT }.clamped();
+    assert_eq!(clamped.storey_scale, 1.0);
+    assert_eq!(clamped.bay_out_scale, 1.60);
+    assert_eq!(clamped.brick_wear_pct, -1.0);
+
+    // Neutral default must leave data-driven buildings 100% identical, while active tuning alters proportions cleanly.
+    tuning::reset();
+    let site = data_site(HouseStyle::BrickCommercial, [2100, 1500], 3, 0b1, HouseTrade::Grocery, 0, 32, 68, 0, 0x101, level_ground(40));
+    let base = make(&site);
+    tuning::set(HouseTuning::DEFAULT);
+    let def = make(&site);
+    assert_eq!(base.solids, def.solids);
+    assert_eq!(base.places.len(), def.places.len());
+    assert_eq!(base.hi, def.hi);
+
+    tuning::set(custom);
+    let tuned = make(&site);
+    tuning::reset();
+    assert!(tuned.hi[1] > base.hi[1], "expected taller tuned building ({} > {})", tuned.hi[1], base.hi[1]);
+    assert_ne!(tuned.solids, base.solids, "expected tuned geometry solids to change");
+    assert!(tuned.skins.iter().any(|s| s.chance[0] == 32), "expected brick_wear_pct=32 override in skins");
 }

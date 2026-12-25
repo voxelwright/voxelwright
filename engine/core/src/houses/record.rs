@@ -30,6 +30,148 @@ pub const DETAIL_WINDOW_SHIFT: u8 = 4;
 pub const DETAIL_FIRE_ESCAPE: u8 = 1 << 6;
 pub const DETAIL_DARK_BASE: u8 = 1 << 7;
 pub const HOUSE_BYTES: usize = 40 + 2 * 4 * KNOTS;
+/// Byte width of one per-house grammar extension record in optional trailing `HSX1` sections.
+pub const HOUSE_EXTRAS_BYTES: usize = 8;
+
+/// Extended architectural ornament bitflags in `HouseExtras::ornament` (`HSX1`).
+pub const ORN_PILASTERS: u8 = 1 << 0;
+pub const ORN_ARCHED_LINTELS: u8 = 1 << 1;
+pub const ORN_SPANDREL_PANELS: u8 = 1 << 2;
+pub const ORN_AWNING: u8 = 1 << 3;
+pub const ORN_TWIN_BAYS: u8 = 1 << 4;
+pub const ORN_RECESSED_ENTRY: u8 = 1 << 5;
+pub const ORN_SECONDARY_WING: u8 = 1 << 6;
+pub const ORN_WARM_TRIM: u8 = 1 << 7;
+
+/// Extended roofline geometry encoded in `HouseExtras::roof_extra` (`HSX1`).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RoofExtra {
+    #[default]
+    Auto = 0,
+    /// Full-width triangular front gable wall, raking bracketed eaves, pitched roof planes, and attic window.
+    GablePeak = 1,
+    /// Ornate classical central pediment crest.
+    Pediment = 2,
+    /// Steep mansard upper attic storey.
+    Mansard = 3,
+}
+
+impl RoofExtra {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::GablePeak,
+            2 => Self::Pediment,
+            3 => Self::Mansard,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Optional per-house extended architectural grammar (`HSX1` section, 8 bytes/house, aligned 1:1 with `HSE1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HouseExtras {
+    /// Extended roofline override (`0 = Auto`, `1 = GablePeak`, `2 = Pediment`, `3 = Mansard`).
+    pub roof_extra: u8,
+    /// Facade ornament bitmask (`ORN_*`).
+    pub ornament: u8,
+    /// Explicit upper window/bay column count (`0 = auto`, `1..=8`).
+    pub bay_cols: u8,
+    /// Sampled trim/pilaster colour palette index (`0 = auto`, `1..=247`).
+    pub trim_ci: u8,
+    /// Bitmask of sides (`FRONT=1, LEFT=2, RIGHT=4, BACK=8`) abutting a sibling wing of the same building.
+    pub wing_seams: u8,
+    /// Ground-floor storefront bay count hint (`0 = auto`, `1..=6`).
+    pub shop_bays: u8,
+    /// Reserved for future grammar expansion.
+    pub pad: [u8; 2],
+}
+
+impl HouseExtras {
+    pub const DEFAULT: Self = Self {
+        roof_extra: 0,
+        ornament: 0,
+        bay_cols: 0,
+        trim_ci: 0,
+        wing_seams: 0,
+        shop_bays: 0,
+        pad: [0, 0],
+    };
+
+    #[inline]
+    pub const fn is_default(&self) -> bool {
+        self.roof_extra == 0
+            && self.ornament == 0
+            && self.bay_cols == 0
+            && self.trim_ci == 0
+            && self.wing_seams == 0
+            && self.shop_bays == 0
+    }
+
+    #[inline]
+    pub const fn has(&self, flag: u8) -> bool {
+        self.ornament & flag != 0
+    }
+
+    #[inline]
+    pub const fn roof_kind(&self) -> RoofExtra {
+        RoofExtra::from_u8(self.roof_extra)
+    }
+
+    #[inline]
+    pub const fn seam_on(&self, side: usize) -> bool {
+        (self.wing_seams >> side) & 1 != 0
+    }
+
+    #[inline]
+    pub const fn trim_colour(&self) -> Option<u8> {
+        if self.trim_ci == 0 {
+            None
+        } else if self.trim_ci <= MAX_WALL_CI {
+            Some(self.trim_ci)
+        } else {
+            Some(MAX_WALL_CI)
+        }
+    }
+
+    #[inline]
+    pub const fn mirrored(&self) -> Self {
+        let s = self.wing_seams;
+        let wing_seams = (s & 0b1001) | ((s & 0b10) << 1) | ((s & 0b100) >> 1);
+        Self { wing_seams, ..*self }
+    }
+
+    #[inline]
+    pub const fn encode_bytes(&self) -> [u8; HOUSE_EXTRAS_BYTES] {
+        [
+            self.roof_extra,
+            self.ornament,
+            self.bay_cols,
+            self.trim_ci,
+            self.wing_seams,
+            self.shop_bays,
+            self.pad[0],
+            self.pad[1],
+        ]
+    }
+
+    #[inline]
+    pub fn read(b: &[u8; HOUSE_EXTRAS_BYTES]) -> Option<Self> {
+        if b[3] > MAX_WALL_CI || b[4] > 15 {
+            return None;
+        }
+        Some(Self {
+            roof_extra: b[0],
+            ornament: b[1],
+            bay_cols: b[2],
+            trim_ci: b[3],
+            wing_seams: b[4],
+            shop_bays: b[5],
+            pad: [b[6], b[7]],
+        })
+    }
+}
 
 pub const FRONT: usize = 0;
 pub const LEFT: usize = 1;
@@ -262,6 +404,8 @@ pub struct Site {
     pub detail_flags: u8,
     pub seed: u32,
     ground: [[i16; KNOTS]; 4],
+    /// Optional extended architectural grammar from trailing `HSX1` section (all zeros when absent).
+    pub extras: HouseExtras,
 }
 
 impl Site {
@@ -271,6 +415,7 @@ impl Site {
         Self {
             key: 1, corner, turn, foot, width: 720, depth: 840, style: 0, floors: 3, streets: 0b11, trade: 0,
             scheme: 255, wall_ci: 0, eave_2dm: 0, detail_flags: 0, seed: 1909, ground: [[0; KNOTS]; 4],
+            extras: HouseExtras::DEFAULT,
         }
     }
 
@@ -339,13 +484,13 @@ impl Site {
         self.detail_flags & DETAIL_DARK_BASE != 0
     }
 
-    /// Whether any of the `HSE1` bytes `33..=35` carry non-zero architectural data.
+    /// Whether any of the `HSE1` bytes `33..=35` or `HSX1` extras carry non-zero architectural data.
     #[inline]
     pub const fn has_data_overrides(&self) -> bool {
-        self.wall_ci != 0 || self.eave_2dm != 0 || self.detail_flags != 0
+        self.wall_ci != 0 || self.eave_2dm != 0 || self.detail_flags != 0 || !self.extras.is_default()
     }
 
-    /// Whether this record matches the legacy Edwardian bit-identical contract (`bytes 33..35 == 0`, `floors >= 1`, `trade <= 1`).
+    /// Whether this record matches the legacy Edwardian bit-identical contract (`bytes 33..35 == 0`, `HSX1` default, `floors >= 1`, `trade <= 1`).
     #[inline]
     pub const fn is_legacy_edwardian(&self) -> bool {
         matches!(self.house_style(), HouseStyle::Edwardian)
@@ -360,7 +505,7 @@ impl Site {
         ground[FRONT].reverse();
         ground[BACK].reverse();
         let streets = self.streets & 0b1001 | (self.streets & 0b10) << 1 | (self.streets & 0b100) >> 1;
-        Self { streets, ground, ..self.clone() }
+        Self { streets, ground, extras: self.extras.mirrored(), ..self.clone() }
     }
 
     /// The four sides of its lot in cells of the world, numbered as `FRONT` and the others are.
@@ -451,12 +596,13 @@ impl Site {
             scheme, wall_ci, eave_2dm, detail_flags,
             seed: i32_at(36)? as u32,
             ground,
+            extras: HouseExtras::DEFAULT,
         };
-        let sound = (160..=2400).contains(&site.width)
-            && (240..=3200).contains(&site.depth)
+        let sound = (112..=2400).contains(&site.width)
+            && (160..=3200).contains(&site.depth)
             && HouseStyle::from_u8(site.style).is_some()
             && site.floors <= MAX_FLOORS
-            && site.streets & 1 != 0
+            && site.streets <= 15
             && HouseTrade::from_u8(site.trade).is_some()
             && site.wall_ci <= MAX_WALL_CI
             && site.ground.iter().flatten().all(|v| (-1000..=3000).contains(v));
@@ -477,6 +623,33 @@ pub fn encode(sites: &[Site]) -> Vec<u8> {
         out.extend_from_slice(&site.encode_record());
     }
     out
+}
+
+/// Encodes per-house [`HouseExtras`] into a trailing `HSX1` section (8 bytes per house).
+pub fn encode_extras(extras: &[HouseExtras]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + extras.len().saturating_mul(HOUSE_EXTRAS_BYTES));
+    out.extend_from_slice(b"HSX1");
+    out.extend_from_slice(&(extras.len() as u32).to_le_bytes());
+    for ex in extras {
+        out.extend_from_slice(&ex.encode_bytes());
+    }
+    out
+}
+
+/// Decodes a leading `HSX1` house-extras section, returning `(extras, trailing_bytes)`.
+pub fn decode_extras_prefix(bytes: &[u8]) -> Option<(Vec<HouseExtras>, &[u8])> {
+    if !bytes.starts_with(b"HSX1") {
+        return None;
+    }
+    let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    if n > 65_536 {
+        return None;
+    }
+    let end = 8usize.checked_add(n.checked_mul(HOUSE_EXTRAS_BYTES)?)?;
+    let body = bytes.get(8..end)?;
+    let rest = bytes.get(end..)?;
+    let extras = body.as_chunks::<HOUSE_EXTRAS_BYTES>().0.iter().map(HouseExtras::read).collect::<Option<Vec<_>>>()?;
+    Some((extras, rest))
 }
 
 /// Every house of a section at the start of `bytes`, returning the remaining trailing slice.

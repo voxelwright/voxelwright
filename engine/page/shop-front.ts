@@ -102,33 +102,34 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
   // What the house had standing out from its own wall goes, down to the pavement.
   for (let x = 0; x < W; x++) box(x, x + 1, high(x) + 1, f.canopy ? 26 : HEAD + 1, f.canopy ? -3 : -13, 0, 0)
 
-  // The face: a stall riser to the sill, the sill, two piers, a bar over the panes and a head over all.
+  // The face: a stall riser to the sill (adapted above uphill SF grades), two piers, a bar over the panes and a head.
   const alcove = [3, 15], from = 17, to = W - 3
-  box(0, W, FRONT_LOW, SILL, 0, 1, paint)
-  box(0, W, SILL, HEAD + 1, 0, 1, paint)
+  const sill = Math.max(SILL, Math.min(BAR - 8, Math.max(...pave) + 2))
+  box(0, W, FRONT_LOW, sill, 0, 1, paint)
+  box(0, W, sill, HEAD + 1, 0, 1, paint)
   const count = Math.max(1, Math.round((to - from) / 15))
   const edges = Array.from({ length: count + 1 }, (_, i) => from + Math.round(i * (to - from + 2) / count))
   for (let i = 0; i < count; i++) {
     const lo = edges[i], hi = edges[i + 1] - 2
-    glass(lo, hi, SILL + 1, BAR, 0, 1)
+    glass(lo, hi, sill + 1, BAR, 0, 1)
     glass(lo, hi, BAR + 1, HEAD, 0, 1)
     // A sunk field in the riser under each pane, below a pale bead.
-    box(lo + 1, hi - 1, Math.min(...pave) - 2, SILL - 1, 0, 1, dark)
-    box(lo + 1, hi - 1, SILL - 2, SILL - 1, 0, 1, light)
+    box(lo + 1, hi - 1, Math.min(...pave) - 2, sill - 1, 0, 1, dark)
+    box(lo + 1, hi - 1, sill - 2, sill - 1, 0, 1, light)
     if (i) stand(lo - 2, lo, 0, HEAD + 1, -1, paint)
   }
-  box(from, to, SILL, SILL + 1, -2, 1, stone)
+  box(from, to, sill, sill + 1, -2, 1, stone)
   box(from, to, BAR, BAR + 1, -1, 1, light)
   for (const [x0, x1] of [[0, 3], [W - 3, W]]) {
     stand(x0, x1, 0, HEAD + 1, -2, paint)
     stand(x0 + 1, x1 - 1, 5, 27, -2, light)
-    stand(x0, x1, 0, Math.max(SILL, high(x0) + 6), -3, dark)
+    stand(x0, x1, 0, Math.max(sill, high(x0) + 6), -3, dark)
     box(x0, x1, 27, 29, -3, 0, light)
   }
 
   // The recess: a tiled floor level with the pavement before it, panelled on one hand, glazed on the other.
   const [a0, a1] = alcove
-  const step = Math.max(-5, Math.min(5, Math.round((high(a0 + 3) + high(a1 - 4)) / 2)))
+  const step = Math.max(FRONT_LOW + 2, Math.min(8, Math.round((high(a0 + 3) + high(a1 - 4)) / 2)))
   box(a0, a1, step + 1, HEAD, 0, DOOR_AT, 0)
   box(a0, a1, FRONT_LOW, step, 0, DOOR_AT, iron)
   for (let x = a0; x < a1; x += 3) for (let z = 0; z < DOOR_AT; z += 2) {
@@ -139,8 +140,8 @@ export function planFront(f: StreetFront, pave: readonly number[]): FrontPlan {
   box(a0 - 1, a0, step + 3, 12, 2, DOOR_AT - 1, paint)
   box(a0 - 1, a0, 14, HEAD - 2, 2, DOOR_AT - 1, paint)
   box(a1, a1 + 1, FRONT_LOW, HEAD, 1, DOOR_AT + 1, paint)
-  box(a1, a1 + 1, SILL, SILL + 1, 1, DOOR_AT, stone)
-  glass(a1, a1 + 1, SILL + 1, BAR, 1, DOOR_AT)
+  box(a1, a1 + 1, sill, sill + 1, 1, DOOR_AT, stone)
+  glass(a1, a1 + 1, sill + 1, BAR, 1, DOOR_AT)
   glass(a1, a1 + 1, BAR + 1, HEAD - 1, 1, DOOR_AT)
   stand(a1, from, 0, HEAD + 1, -1, paint)
   // The door: closed, glazed over a panel, with a bar to pull it by and its own light over it.

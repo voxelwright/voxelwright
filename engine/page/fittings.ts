@@ -105,6 +105,21 @@ export class Fittings {
     this.uints = new Uint32Array(this.floats.buffer)
   }
 
+  /** Drops cached tiles and in-flight requests so the next frame re-lists fittings after a live rules reload. */
+  reset(): void {
+    this.tiles = []
+    this.pending = undefined
+    this.serial++
+    this.gridX = NaN
+    this.gridZ = NaN
+    this.count = 0
+    this.dirty = true
+    this.revision++
+    this.lettering = []
+    this.letteringKey = ''
+    this.signRevision++
+  }
+
   private depthAt(near: number): number {
     return Math.max(1, Math.min(DEEPEST, Math.floor(this.budget.reach / Math.max(1, near))))
   }

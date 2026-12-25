@@ -33,6 +33,16 @@ lto = false
 codegen-units = 16
 incremental = true
 
+# Ultra-fast local iteration build (`node core/build.mjs --dev`): opt-level 1, no LTO, no strip, 16 codegen units, incremental.
+# Keeps panic = "abort" and identical semantics while cutting incremental Rust->Wasm compile latency in half.
+[profile.dev-wasm]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
+
 [profile.test]
 opt-level = 2
 
