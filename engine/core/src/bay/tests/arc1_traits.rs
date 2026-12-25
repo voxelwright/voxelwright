@@ -1367,3 +1367,384 @@ fn sloped_lobby_portal_grouped_windows_never_slice_mid_pane() {
     reset();
     fittings::clear();
 }
+
+#[test]
+fn hillside_shopfront_through_lot_preserves_downhill_upper_floors_and_clears_uphill_belt() {
+    // Regression for #2580 (0xbfcd8e884247b9b9 on Broadway/Telegraph Hill):
+    // A 4-storey (13 m) hillside `ground=shop` through-lot/corner building has a flat downhill front
+    // (`ground = base = 100`, `eave = 230`) and an uphill rear street `+8 m` higher (`ground = 180`).
+    // Taking `max_shop_belt` globally across all street edges previously pushed `raw_upper_y0` to `117`,
+    // leaving `upper_span = 13 < 24` and collapsing `b.traits.floors` to `1` globally — wiping all
+    // upper-floor windows on the 13 m downhill facade.
+    let brick_wall = kind(BRICK, colour(2, 7));
+    let cream_trim = kind(PLASTER, colour(3, 1));
+    let spec = RawBuildingSpec {
+        bx0: 200,
+        bx1: 360, // 16 m wide downhill North front (z=200) & uphill South rear (z=320)
+        bz0: 200,
+        bz1: 320, // 12 m deep East/West sides
+        eave: 230, // 13.0 m above downhill Broadway front, 5.0 m above uphill rear street
+        wall: kind(PLASTER, colour(3, 1)),
+        trim: kind(PLASTER, WHITE),
+        home: true,
+        ground_floor: 1,
+        storey: 32,
+        module: 40,
+        seed: 2580,
+        // North (downhill), East (sloping side street), and South (uphill rear street) are street edges.
+        edge_looks: [3 | (2 << 24), 3 | (2 << 24), 3 | (2 << 24), 1],
+    };
+    // Ground rises smoothly southward from 100 at z=200 (downhill Broadway) to 180 at z=320 (uphill rear street).
+    let raw = make_bay1_pack(&spec, |_, z| {
+        let t = (z - 200).clamp(0, 120);
+        (100 + (t * 80) / 120) as i16
+    });
+    let trait_rec = BuildingTrait {
+        key: record::key([spec.bx0, spec.bz0], [spec.bx1, spec.bz1]),
+        wall: brick_wall,
+        trim: cream_trim,
+        floors: 4,
+        bay_form_count: (BayForm::None as u8) | (4 << 4),
+        ground_roof: (GroundStyle::Shop as u8) | ((RoofEdge::Cornice as u8) << 4),
+        sockets: trait_sockets::SOCKETS_AUTHORITATIVE,
+        base_kind: 0,
+        win_flags: WindowStyle::Sash as u16,
+    };
+    let mut wire = PlaceRules::default().encode_wrl1();
+    wire.extend_from_slice(&encode_arc1(&[trait_rec]));
+
+    for cooked in [false, true] {
+        install_rules_and_pack(&wire, &raw, cooked);
+
+        STATE.with(|s| {
+            let b = &s.packs.borrow()[0].buildings[0];
+            assert_eq!(
+                b.traits.floors, 4,
+                "cooked={cooked}: uphill rear street must not collapse downhill 4-storey shop building (got floors={}, storey={}, upper_base={})",
+                b.traits.floors, b.storey, b.traits.upper_base
+            );
+            assert!(
+                (28..=34).contains(&b.storey),
+                "cooked={cooked}: expected downhill upper storey ~30 cells, got {}",
+                b.storey
+            );
+            assert!(
+                b.traits.upper_base >= 37 && b.traits.upper_base <= 42,
+                "cooked={cooked}: expected upper_base just above downhill shop belt (~38), got {}",
+                b.traits.upper_base
+            );
+        });
+
+        // 1. Downhill North front (z=200 outer, z=201 glass) must render 3 equal-height upper-floor window bands above shop belt (y=136).
+        for (label, bx) in [("bay 0", 220), ("bay 3", 340)] {
+            let mut spans = Vec::new();
+            let mut start: Option<i32> = None;
+            for y in 138..spec.eave {
+                let is_win = material(kind_single(bx, y, 201)) == GLASS
+                    || (kind_single(bx, y, 200) == 0 && kind_single(bx, y, 201) == cream_trim);
+                match (start, is_win) {
+                    (None, true) => start = Some(y),
+                    (Some(s), false) => {
+                        spans.push((s, y));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s) = start {
+                spans.push((s, spec.eave));
+            }
+            assert_eq!(
+                spans.len(),
+                3,
+                "cooked={cooked} downhill {label}: expected 3 equal-height upper-floor window bands above shopfront, got {spans:?}"
+            );
+            let heights: Vec<i32> = spans.iter().map(|&(a, b)| b - a).collect();
+            let min_h = *heights.iter().min().unwrap();
+            let max_h = *heights.iter().max().unwrap();
+            assert!(
+                min_h >= 14 && max_h - min_h <= 2,
+                "cooked={cooked} downhill {label}: upper window heights must be full and equal, got {heights:?} ({spans:?})"
+            );
+        }
+
+        // Downhill North StreetFace sashes (form == 10.0): 4 bays x 3 upper storeys = 12 frames.
+        let north_faces = street_faces_near(280, 195);
+        let north_sashes: Vec<&street_faces::StreetFace> = north_faces
+            .iter()
+            .filter(|f| f.form == 10.0 && f.nz < -0.5)
+            .collect();
+        assert_eq!(
+            north_sashes.len(),
+            12,
+            "cooked={cooked}: expected 4 bays x 3 upper floors = 12 downhill sash StreetFaces, got {}",
+            north_sashes.len()
+        );
+
+        // 2. Uphill South rear street (z=319 outer wall, z=318 glass, ground=180, shop belt y=216):
+        //    0 buried/clipped upper windows below or above the uphill shopfront belt (`eave - belt = 14 < 24`).
+        let mut uphill_above_belt_glass = 0usize;
+        let mut uphill_stray_proj_belt = 0usize;
+        for x in 204..356 {
+            for y in 217..(spec.eave - 3) {
+                if material(kind_single(x, y, 318)) == GLASS {
+                    uphill_above_belt_glass += 1;
+                }
+                // Strictly below the `top - 4` cornice overhang (`RoofEdge::Cornice`).
+                if y < spec.eave - 4 && (kind_single(x, y, 320) == cream_trim || kind_single(x, y, 321) == cream_trim) {
+                    uphill_stray_proj_belt += 1;
+                }
+            }
+        }
+        assert_eq!(
+            uphill_above_belt_glass, 0,
+            "cooked={cooked}: uphill rear street (only 1.4 m above shop belt) must emit 0 clipped upper windows"
+        );
+        assert_eq!(
+            uphill_stray_proj_belt, 0,
+            "cooked={cooked}: uphill rear street with no upper band must emit 0 stray projecting floor belts"
+        );
+        let south_faces = street_faces_near(280, 325);
+        let south_sashes = south_faces
+            .iter()
+            .filter(|f| f.form == 10.0 && f.nz > 0.5)
+            .count();
+        assert_eq!(
+            south_sashes, 0,
+            "cooked={cooked}: uphill rear street must emit 0 sash StreetFaces above/below its shop belt"
+        );
+
+        // 3. Sloping East side street (x=359 outer, x=358 glass): 0 upper-window glass clipped below its
+        //    section shopfront belt (each section anchors horizontally to its midpoint grade, `frontage.rs`).
+        let east_secs = frontage::sections((spec.bz1 - spec.bz0) as f32);
+        let east_sec_w = (spec.bz1 - spec.bz0) as f32 / east_secs;
+        let east_max_belt = (0..east_secs as i32)
+            .map(|sec| {
+                let mid_z = spec.bz0 + (((sec as f32 + 0.5) * east_sec_w).round() as i32);
+                ground(359, mid_z) + 36
+            })
+            .max()
+            .unwrap();
+        let mut east_clipped_glass = 0usize;
+        for z in 204..316 {
+            let sec = (((z - spec.bz0) as f32 / east_sec_w).floor() as i32).clamp(0, east_secs as i32 - 1);
+            let mid_z = spec.bz0 + (((sec as f32 + 0.5) * east_sec_w).round() as i32);
+            let sec_belt = ground(359, mid_z) + 36;
+            for y in (sec_belt + 1)..=(east_max_belt + 3).min(spec.eave - 1) {
+                if material(kind_single(358, y, z)) == GLASS {
+                    east_clipped_glass += 1;
+                }
+            }
+        }
+        assert_eq!(
+            east_clipped_glass, 0,
+            "cooked={cooked}: sloping East side street must emit 0 upper glass clipped against or below its shopfront belts"
+        );
+    }
+
+    reset();
+    fittings::clear();
+}
+
+#[test]
+fn three_storey_sloped_corner_shopfront_keeps_two_upper_rows_not_one_stretched() {
+    // Regression for #2580 (0xbfcc7688ed44389f on Broadway):
+    // A 3-storey `9.0 m` corner `ground=shop` building (`eave - gs_front = 90` cells, e.g. `gs = 207`,
+    // `eave = 297`, `RoofEdge::Cornice`) has an uphill side street `+15` cells higher (`gs = 222`).
+    // Previously the side edge's `max_shop_belt` ate `upper_span` from `50` down to `< 48`, clamping
+    // `eff_upper` from `2 -> 1` and stretching a single giant ~4.7 m upper window across Broadway.
+    let stucco_wall = kind(PLASTER, colour(3, 2));
+    let cream_trim = kind(PLASTER, colour(3, 0));
+    let spec = RawBuildingSpec {
+        bx0: 200,
+        bx1: 360, // 16 m Broadway front (North, z=200)
+        bz0: 200,
+        bz1: 320, // 12 m side street (East, x=360)
+        eave: 297, // 9.0 m above Broadway gs=207
+        wall: stucco_wall,
+        trim: cream_trim,
+        home: true,
+        ground_floor: 1,
+        storey: 30,
+        module: 40,
+        seed: 389,
+        // North (Broadway downhill front) and East (side street rising +15 cells uphill).
+        edge_looks: [3 | (2 << 24), 3 | (2 << 24), 1, 1],
+    };
+    let raw = make_bay1_pack(&spec, |_, z| {
+        // Broadway north edge (z=200) sits flat at gs=207; east side rises +15 cells southward to 222.
+        let t = (z - 200).clamp(0, 120);
+        (207 + (t * 15) / 120) as i16
+    });
+    let trait_rec = BuildingTrait {
+        key: record::key([spec.bx0, spec.bz0], [spec.bx1, spec.bz1]),
+        wall: stucco_wall,
+        trim: cream_trim,
+        floors: 3,
+        bay_form_count: (BayForm::None as u8) | (4 << 4),
+        ground_roof: (GroundStyle::Shop as u8) | ((RoofEdge::Cornice as u8) << 4),
+        sockets: trait_sockets::SOCKETS_AUTHORITATIVE,
+        base_kind: 0,
+        win_flags: WindowStyle::Sash as u16,
+    };
+    let mut wire = PlaceRules::default().encode_wrl1();
+    wire.extend_from_slice(&encode_arc1(&[trait_rec]));
+
+    for cooked in [false, true] {
+        install_rules_and_pack(&wire, &raw, cooked);
+
+        STATE.with(|s| {
+            let b = &s.packs.borrow()[0].buildings[0];
+            assert_eq!(
+                b.traits.floors, 3,
+                "cooked={cooked}: 9 m 3-storey corner shop must keep floors=3 (not clamp 2->1 upper row), got floors={}, storey={}, upper_base={}",
+                b.traits.floors, b.storey, b.traits.upper_base
+            );
+            assert!(
+                (24..=28).contains(&b.storey),
+                "cooked={cooked}: upper storey height must be ~25 cells (not a stretched 36-47 cell storey), got {}",
+                b.storey
+            );
+        });
+
+        // Broadway North front (z=200 outer, z=201 glass): must render 2 distinct equal-height upper window rows.
+        for (label, bx) in [("bay 0", 220), ("bay 3", 340)] {
+            let mut spans = Vec::new();
+            let mut start: Option<i32> = None;
+            for y in 245..spec.eave {
+                let is_win = material(kind_single(bx, y, 201)) == GLASS
+                    || (kind_single(bx, y, 200) == 0 && kind_single(bx, y, 201) == cream_trim);
+                match (start, is_win) {
+                    (None, true) => start = Some(y),
+                    (Some(s), false) => {
+                        spans.push((s, y));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s) = start {
+                spans.push((s, spec.eave));
+            }
+            assert_eq!(
+                spans.len(),
+                2,
+                "cooked={cooked} Broadway {label}: expected 2 distinct upper-storey window rows (not 1 giant stretched window), got {spans:?}"
+            );
+            let h1 = spans[0].1 - spans[0].0;
+            let h2 = spans[1].1 - spans[1].0;
+            assert!(
+                h1 >= 10 && h2 >= 10 && (h1 - h2).abs() <= 2,
+                "cooked={cooked} Broadway {label}: both upper rows must be equal-height (~12 cells), got h1={h1}, h2={h2} ({spans:?})"
+            );
+        }
+
+        // Broadway North StreetFace sashes (form == 10.0): 4 bays x 2 upper storeys = 8 frames.
+        let north_faces = street_faces_near(280, 195);
+        let north_sashes: Vec<&street_faces::StreetFace> = north_faces
+            .iter()
+            .filter(|f| f.form == 10.0 && f.nz < -0.5)
+            .collect();
+        assert_eq!(
+            north_sashes.len(),
+            8,
+            "cooked={cooked}: expected 4 bays x 2 upper storeys = 8 Broadway sash StreetFaces, got {}",
+            north_sashes.len()
+        );
+    }
+
+    reset();
+    fittings::clear();
+}
+
+#[test]
+fn shifted_arc1_canted_bay_emits_aligned_street_face_sash_frames() {
+    // Regression for #2580 (bcb5bebb5742809c Toastry Kitchen):
+    // When `ARC1` sets `floors` + shifted `upper_base` (`upper_base % b.storey != 0`) on a canted-bay
+    // shopfront building, `frontage::bay` renders the 3D bay windows on `upper_storey_band`, so
+    // `street_faces.rs` must anchor its `form == 11.0 / 26.0` frames to the exact same `upper_storey_band`
+    // rather than looping unshifted `floor * b.storey` (which previously skipped or misaligned frames).
+    let wall_k = kind(PLASTER, colour(3, 2));
+    let trim_k = kind(PLASTER, WHITE);
+    // Single sloped street front rising 20 cells eastward (100..120) with eave=218 (top=118, upper_y1=116):
+    // max_shop_belt ≈ 53 -> raw_upper_y0 = 54, upper_span = 62 -> eff_upper = 2, storey = 31, upper_base = 54!
+    // Notice `54 % 31 = 23 != 0`: unshifted `floor = 1` (`bottom = 31`) gave `head = 57 < sill = 58`, skipping row 1!
+    let spec = RawBuildingSpec {
+        bx0: 200,
+        bx1: 320, // 12 m wide -> 3 bays of module 40
+        bz0: 200,
+        bz1: 300,
+        eave: 218,
+        wall: wall_k,
+        trim: trim_k,
+        home: true,
+        ground_floor: 1,
+        storey: 32,
+        module: 40,
+        seed: 742,
+        edge_looks: [3 | ((1 | 2) << 24), 1, 1, 1],
+    };
+    let raw = make_bay1_pack(&spec, |x, _| {
+        let t = (x - 200).clamp(0, 120);
+        (100 + (t * 20) / 120) as i16
+    });
+    let trait_rec = BuildingTrait {
+        key: record::key([spec.bx0, spec.bz0], [spec.bx1, spec.bz1]),
+        wall: wall_k,
+        trim: trim_k,
+        floors: 3,
+        bay_form_count: (BayForm::Canted as u8) | (3 << 4),
+        ground_roof: (GroundStyle::Shop as u8) | ((RoofEdge::Cornice as u8) << 4),
+        sockets: trait_sockets::SOCKETS_AUTHORITATIVE,
+        base_kind: 0,
+        win_flags: WindowStyle::Sash as u16,
+    };
+    let mut wire = PlaceRules::default().encode_wrl1();
+    wire.extend_from_slice(&encode_arc1(&[trait_rec]));
+
+    for cooked in [false, true] {
+        install_rules_and_pack(&wire, &raw, cooked);
+
+        let (base, storey, upper_base) = STATE.with(|s| {
+            let b = &s.packs.borrow()[0].buildings[0];
+            assert_eq!(b.traits.floors, 3, "cooked={cooked}: expected 3 floors");
+            assert!(
+                b.traits.upper_base > 0 && i32::from(b.traits.upper_base) % b.storey != 0,
+                "cooked={cooked}: precondition requires shifted upper_base (upper_base={}, storey={})",
+                b.traits.upper_base, b.storey
+            );
+            (b.base, b.storey, i32::from(b.traits.upper_base))
+        });
+
+        let faces = street_faces_near(260, 195);
+        let bay_clad: Vec<&street_faces::StreetFace> = faces.iter().filter(|f| f.form == 26.0).collect();
+        let bay_sashes: Vec<&street_faces::StreetFace> = faces.iter().filter(|f| f.form == 11.0).collect();
+        // 3 authored canted bays x 3 facets each = 9 clad planes, and 2 upper storeys x 9 facets = 18 bay sashes.
+        assert_eq!(
+            bay_clad.len(),
+            9,
+            "cooked={cooked}: expected 3 canted bays x 3 clad facets = 9 form 26.0 faces, got {}",
+            bay_clad.len()
+        );
+        assert_eq!(
+            bay_sashes.len(),
+            18,
+            "cooked={cooked}: expected 3 canted bays x 3 facets x 2 upper storeys = 18 form 11.0 sash frames, got {}",
+            bay_sashes.len()
+        );
+
+        let mut sill_ys: Vec<i32> = bay_sashes.iter().map(|f| f.ground.round() as i32).collect();
+        sill_ys.sort_unstable();
+        sill_ys.dedup();
+        let expected_sill_1 = base + upper_base + 8;
+        let expected_sill_2 = base + upper_base + storey + 8;
+        assert_eq!(
+            sill_ys,
+            vec![expected_sill_1, expected_sill_2],
+            "cooked={cooked}: canted bay StreetFace sills must align exactly to upper_storey_band ({expected_sill_1}, {expected_sill_2}), got {sill_ys:?}"
+        );
+    }
+
+    reset();
+    fittings::clear();
+}
