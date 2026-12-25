@@ -188,10 +188,12 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     var sunny = -1.0;
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
     sunBlock = 1e9;
+    sunBlockLevel = hit.level;
+    var sunReceiver = at;
     if (g.sunMaps != 0u) {
-      let receiver = roadSunPoint(at, v0Center.w, roadMeta, geomN, f32(hit.cell.y + 1) + g.sea, ROAD_UNIT);
-      if (FAST_SHADE) { sunny = sunlit(receiver, geomN, hit.level); }
-      else { sunny = sunlitSoft(receiver, geomN, hit.level, px, v0Center); }
+      sunReceiver = roadSunPoint(at, v0Center.w, roadMeta, geomN, f32(hit.cell.y + 1) + g.sea, ROAD_UNIT);
+      if (FAST_SHADE) { sunny = sunlit(sunReceiver, geomN, hit.level); }
+      else { sunny = sunlitSoft(sunReceiver, geomN, hit.level, px, v0Center); }
     }
     // No map holds this point yet (a tile not drawn since the sun turned or the eye jumped): lit until one does.
     if ((!SUN_SHADOW_TRACE || (SHADE_CUT & 512u) != 0u) && sunny < 0.0) { sunny = 1.0; }
@@ -212,6 +214,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     // next terrace towards the sun is all that is there (terraceUpSun), is lit. No second query: nothing to unroll.
     if (TERRACE_SUN && tread && sunny >= 0.0 && sunny < 0.999 && sunBlock * g.sun.y <= 2.5 * lvInvScale && terraceUpSun(hit.cell - lvCells, hit.level, rawStuff)) { sunny = 1.0; }
     var sunVis = max(sunny, 0.0);
+    if (HAS_TREADS && !FAST_SHADE && (SHADE_CUT & 256u) == 0u && !onWall && g.day > 0.05 && g.sun.y > 0.08 && abs(geomN.y) > 0.5 && geomN.y > 0.0 && sunVis < 0.85 && hit.t < 800.0 && (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || stuff == 7u)) {
+      sunVis = canopyLeafDapple(sunReceiver, geomN, hit.level, lvCells, sunVis, hit.t, stuff);
+    }
     if (sunVis > 0.001 && shadeExtra.atmoInfo.z > 0.5) {
       let dynVis = sampleDynamicSunShadow(select(p, at, bwSmooth) + shadeExtra.anchorInfo.xyz, geomN);
       sunVis = min(sunVis, dynVis);
