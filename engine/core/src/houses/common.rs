@@ -5,6 +5,7 @@
 //! `victorian_flat`, `modern_flat`) focuses on its own massing, openings, materials, and ground storey.
 
 use super::build::Builder;
+use super::choices::{BayCapStyle, HouseChoices, PartyCoping, PodiumBelt, RoofCrown, Stringcourse};
 use super::fittings::*;
 use super::record::*;
 use super::rooms::Display;
@@ -66,7 +67,35 @@ fn darken_palette(ci: u8) -> u8 {
     if candidate <= u16::from(MAX_WALL_CI) {
         candidate as u8
     } else {
-        grey(9)
+        // Hue 23 only has tones 0..=1 within `1..=247`: wrap cleanly to hue 0 (warm red) instead of black `grey(9)`.
+        16 + next_tone
+    }
+}
+
+/// Subtle 1-step adjacent masonry tone (`1..=247`) for brick tonal wear without stark black speckles.
+fn subtle_brick_alt(ci: u8) -> u8 {
+    if ci < 16 {
+        return ci.saturating_add(1).clamp(1, 15);
+    }
+    let hue = (ci - 16) / 10;
+    let tone = (ci - 16) % 10;
+    let next_tone: u8 = match tone {
+        0 => 1,
+        1 => 2,
+        2 => 7,
+        3 => 8,
+        4 => 3,
+        5 => 8,
+        6 => 9,
+        7 => 8,
+        8 => 9,
+        _ => 6,
+    };
+    let candidate = 16u16 + u16::from(hue) * 10 + u16::from(next_tone);
+    if candidate <= u16::from(MAX_WALL_CI) {
+        candidate as u8
+    } else {
+        16 + next_tone
     }
 }
 
@@ -78,19 +107,33 @@ fn is_dark_palette(ci: u8) -> bool {
     }
 }
 
-/// Applies `HSE1` `wall_ci` colour truth (preserving the style's cladding material) and `dark_base` overrides.
-/// When `wall_ci == 0 && !site.dark_base()`, `p` is left 100% untouched.
+/// Applies `HSX2` cladding material, `HSE1` `wall_ci` colour truth, `trim_ci`/`base_ci`, and `dark_base` overrides.
+/// When `cladding == Auto && wall_ci == 0 && trim_ci == 0 && base_ci == 0 && !site.dark_base()`, `p` is left 100% untouched.
 pub fn apply_paint_overrides(p: &mut Paint, site: &Site) {
+    let target_mat = match site.extras.cladding_kind() {
+        Cladding::Auto => None,
+        Cladding::Brick => Some(BRICK),
+        Cladding::Stucco => Some(PLASTER),
+        Cladding::Clapboard | Cladding::Slats => Some(WOOD),
+        Cladding::Concrete => Some(CONCRETE),
+        Cladding::Stone => Some(ROCK),
+    };
+    if let Some(mat) = target_mat {
+        p.body = kind(mat, material_colour(p.body));
+        p.shade = kind(mat, material_colour(p.shade));
+    }
     if let Some(ci) = site.wall_colour() {
         let mat = material(p.body);
+        let dark = is_dark_palette(ci);
+        let shade_ci = darken_palette(ci);
         p.body = kind(mat, ci);
-        p.shade = kind(material(p.shade), darken_palette(ci));
+        p.shade = kind(material(p.shade), shade_ci);
         let trim_mat = material(p.trim);
         if trim_mat == STEEL {
-            p.trim = kind(STEEL, if is_dark_palette(ci) { grey(4) } else { grey(12) });
+            p.trim = kind(STEEL, if dark { grey(4) } else { grey(12) });
             p.sash = p.trim;
         } else {
-            let trim_ci = if is_dark_palette(ci) {
+            let trim_ci = if dark {
                 colour(3, 0)
             } else if ci == WHITE || (ci >= 16 && (ci - 16) % 10 == 0) {
                 colour(3, 1)
@@ -99,9 +142,27 @@ pub fn apply_paint_overrides(p: &mut Paint, site: &Site) {
             };
             p.trim = kind(trim_mat, trim_ci);
         }
+        // Harmonise wood-clad accents/sashes/shop doors with real surveyed `wall_ci` instead of clashing unused schemes.
+        if mat == WOOD {
+            p.accent = kind(WOOD, shade_ci);
+            p.sash = kind(WOOD, if dark { colour(3, 0) } else { grey(11) });
+            p.shop = kind(WOOD, if dark { grey(11) } else { grey(2) });
+            p.shop_light = p.trim;
+        }
     }
-    if site.dark_base() {
-        p.base = kind(ROCK, grey(11));
+    if let Some(tci) = site.extras.trim_colour() {
+        let trim_mat = material(p.trim);
+        p.trim = kind(trim_mat, tci);
+        p.shop_light = p.trim;
+    } else if site.extras.has(ORN_WARM_TRIM) {
+        let trim_mat = material(p.trim);
+        p.trim = kind(trim_mat, colour(3, 1));
+        p.shop_light = p.trim;
+    }
+    if let Some(bci) = site.extras.base_colour() {
+        p.base = kind(material(p.base), bci);
+    } else if site.dark_base() {
+        p.base = kind(CONCRETE, grey(10));
     }
 }
 
@@ -134,18 +195,33 @@ pub fn ground_clear_y(site: &Site, front_max: i16, side_max: i16, floor_max: i16
 /// When `site.eave_2dm > 0`, allocates ground headroom above `min_ground_y` and divides remaining height evenly
 /// across `site.floors` upper storeys within realistic bounds `[MIN_UPPER_Q..=MAX_UPPER_Q]` (`2.7..=4.2 m`).
 pub fn allocate_floors(site: &Site, min_ground_y: i16, default_ground_h: i16) -> Vec<i16> {
+    let t = super::tuning::active();
     let n = i32::from(site.floors);
     if site.eave_2dm == 0 {
-        let first = i32::from(min_ground_y) + i32::from(default_ground_h);
-        return (0..=n).map(|i| (first + i * i32::from(STOREY)) as i16).collect();
+        let gh = if t.is_default() {
+            default_ground_h
+        } else {
+            HouseTuning::scale_q4(default_ground_h, t.ground_scale, MIN_GROUND_H, 280)
+        };
+        let st = if t.is_default() {
+            STOREY
+        } else {
+            HouseTuning::scale_q4(STOREY, t.storey_scale, 96, 200)
+        };
+        let first = i32::from(min_ground_y) + i32::from(gh);
+        return (0..=n).map(|i| (first + i * i32::from(st)) as i16).collect();
     }
     let target = i32::from(site.eave_2dm) * 8;
     let min_first = i32::from(min_ground_y) + i32::from(MIN_GROUND_H.min(default_ground_h));
     let default_first = i32::from(min_ground_y) + i32::from(default_ground_h);
     let max_first = i32::from(min_ground_y) + i32::from(MAX_GROUND_H.max(default_ground_h));
     if n == 0 {
-        let roof = round4_i32(target).clamp(min_first, i32::from(min_ground_y) + 320);
-        return vec![roof as i16];
+        let base_roof = round4_i32(target).clamp(min_first, i32::from(min_ground_y) + 320);
+        if t.is_default() || (t.ground_scale - 1.0).abs() < 1e-4 {
+            return vec![base_roof as i16];
+        }
+        let gh = HouseTuning::scale_q4((base_roof - i32::from(min_ground_y)) as i16, t.ground_scale, MIN_GROUND_H, 320);
+        return vec![min_ground_y + gh];
     }
     let mut best = (i32::MAX, i32::MAX, default_first, i32::from(STOREY));
     let mut h = i32::from(MIN_UPPER_Q);
@@ -158,7 +234,16 @@ pub fn allocate_floors(site: &Site, min_ground_y: i16, default_ground_h: i16) ->
         }
         h += 4;
     }
-    let (_, _, first, step) = best;
+    let (_, _, mut first, mut step) = best;
+    if !t.is_default() {
+        if (t.ground_scale - 1.0).abs() >= 1e-4 {
+            let gh = HouseTuning::scale_q4((first - i32::from(min_ground_y)) as i16, t.ground_scale, MIN_GROUND_H, 280);
+            first = i32::from(min_ground_y) + i32::from(gh);
+        }
+        if (t.storey_scale - 1.0).abs() >= 1e-4 {
+            step = i32::from(HouseTuning::scale_q4(step as i16, t.storey_scale, 96, 200));
+        }
+    }
     (0..=n).map(|i| (first + i * step) as i16).collect()
 }
 
@@ -193,12 +278,13 @@ pub fn top_flight_params(plan: &Plan) -> Option<(i16, i16, i16, i16)> {
     Some(flight_params(up, max_end))
 }
 
-/// Effective projecting bay form after combining style defaults with `Site::bay_override`.
+/// Effective projecting bay form after combining style defaults with `Site::bay_override` and `HSX2::bay_extra`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectiveBay {
     None,
     Canted,
     Square,
+    Round,
 }
 
 /// Effective upper-storey window style after combining style defaults with `Site::window_override`.
@@ -211,51 +297,33 @@ pub enum EffectiveWin {
     Ribbon,
 }
 
-pub const fn effective_bay(style: HouseStyle, site: &Site) -> EffectiveBay {
-    match site.bay_override() {
-        BayOverride::StyleDefault => match style {
-            HouseStyle::Edwardian | HouseStyle::VictorianFlat => EffectiveBay::Canted,
-            HouseStyle::BrickCommercial | HouseStyle::StuccoApartment | HouseStyle::ModernFlat => EffectiveBay::None,
-        },
-        BayOverride::None => EffectiveBay::None,
-        BayOverride::Canted => EffectiveBay::Canted,
-        BayOverride::Square => EffectiveBay::Square,
+pub fn effective_parapet(choices: &HouseChoices, site: &Site) -> i16 {
+    match choices.roofline.crown {
+        RoofCrown::GablePeak => return 4,
+        RoofCrown::Mansard => return 8,
+        RoofCrown::Pediment => return 28,
+        RoofCrown::TileEave => return 32,
+        RoofCrown::ShapedParapet => return 34,
+        _ => {}
     }
-}
-
-pub const fn effective_window(style: HouseStyle, site: &Site) -> EffectiveWin {
-    match site.window_override() {
-        WindowOverride::StyleDefault => match style {
-            HouseStyle::Edwardian => EffectiveWin::EdwardianSash,
-            HouseStyle::BrickCommercial => EffectiveWin::RecessedSash,
-            HouseStyle::StuccoApartment => EffectiveWin::Grouped,
-            HouseStyle::VictorianFlat => EffectiveWin::VictorianSash,
-            HouseStyle::ModernFlat => EffectiveWin::Ribbon,
-        },
-        WindowOverride::Sash => match style {
-            HouseStyle::VictorianFlat => EffectiveWin::VictorianSash,
-            HouseStyle::BrickCommercial => EffectiveWin::RecessedSash,
-            _ => EffectiveWin::EdwardianSash,
-        },
-        WindowOverride::Grouped => EffectiveWin::Grouped,
-        WindowOverride::Ribbon => EffectiveWin::Ribbon,
-    }
-}
-
-pub const fn effective_parapet(style_default: i16, site: &Site) -> i16 {
-    match site.roof_override() {
-        RoofOverride::StyleDefault => style_default,
+    let base = match site.roof_override() {
+        RoofOverride::StyleDefault => choices.roofline.parapet_default,
         RoofOverride::Flat => 14,
         RoofOverride::Parapet => 36,
         RoofOverride::Cornice => 28,
+    };
+    let t = super::tuning::active();
+    if t.parapet_offset_q.abs() < 1e-4 {
+        return base;
     }
+    (base + t.parapet_offset_q.round() as i16).clamp(6, 80)
 }
 
-pub const fn has_fire_escape(style: HouseStyle, site: &Site, w: i16) -> bool {
+pub const fn has_fire_escape(choices: &HouseChoices, site: &Site, w: i16) -> bool {
     if w < 360 || site.floors < 2 {
         return false;
     }
-    site.fire_escape() || (matches!(style, HouseStyle::BrickCommercial) && site.detail_flags == 0)
+    choices.trim.fire_escape
 }
 
 /// Picks a palette row deterministically from `site.scheme` (or `site.choice(what)` when `scheme == 255`).
@@ -289,6 +357,8 @@ pub struct Plan {
     pub w: i16,
     pub d: i16,
     pub corner: bool,
+    pub right_street: bool,
+    pub back_street: bool,
     /// The shop's floor at the corner, and its second hall's.
     pub shop: i16,
     pub hall: i16,
@@ -308,12 +378,27 @@ pub struct Plan {
     pub garages: Vec<Garage>,
     /// Parapet height above `roof()`.
     pub parapet: i16,
+    /// Bitmask of sides (`FRONT=1, LEFT=2, RIGHT=4, BACK=8`) abutting a sibling wing of the same composite building.
+    pub wing_seams: u8,
 }
 
 impl Plan {
     /// The same house from its other side: what is told of the flats to the right of the stair holds for those to the left.
     pub fn mirrored(&self) -> Self {
-        Self { stair: [self.w - self.stair[1], self.w - self.stair[0]], ..self.clone() }
+        let s = self.wing_seams;
+        let wing_seams = (s & 0b1001) | ((s & 0b10) << 1) | ((s & 0b100) >> 1);
+        Self {
+            stair: [self.w - self.stair[1], self.w - self.stair[0]],
+            corner: self.right_street,
+            right_street: self.corner,
+            wing_seams,
+            ..self.clone()
+        }
+    }
+
+    #[inline]
+    pub const fn seam_on(&self, side: usize) -> bool {
+        (self.wing_seams >> side) & 1 != 0
     }
 
     pub fn first(&self) -> i16 {
@@ -349,6 +434,8 @@ pub struct ShellOpts {
     pub base_band: Option<(Kind, i16)>,
     /// Optional horizontal wood clapboard shadow grooves (`(shade_kind, course_height_q)`).
     pub clapboard: Option<(Kind, i16)>,
+    /// Preserves exact legacy Edwardian shell byte layout (`Site::is_legacy_edwardian()`).
+    pub legacy_shell: bool,
 }
 
 /// Builds the structural shell: outer walls, ground fill/floors, interior plaster, floor slabs, and roof deck.
@@ -363,34 +450,65 @@ pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, steps: &[Hall], opts: Shel
     }
     // The walls, exterior cladding outside and plaster within, on a base of concrete.
     let plaster = p.room[0];
-    for (at, turn, long, street) in [((0, 0), 0, w, true), ((0, d), 6, d, plan.corner), ((w, 0), 2, d, false), ((w, d), 4, w, false)] {
-        b.at(f32::from(at.0), 0.0, f32::from(at.1), turn, |b| {
-            b.put(Solid::new(plaster, [4, long - 4], [foot, roof], [4, WALL]).seen(NEAR));
-            b.wall(if street { p.body } else { kind(CONCRETE, grey(8)) }, [0, long], [foot, top], [0, 4], ALL, 1);
-            if street {
-                if let Some((base_kind, band_top)) = opts.base_band {
-                    b.put(Solid::new(base_kind, [0, long], [foot, band_top], [0, 4]).seen(ALL));
+    if opts.legacy_shell {
+        for (at, turn, long, street) in [((0, 0), 0, w, true), ((0, d), 6, d, plan.corner), ((w, 0), 2, d, false), ((w, d), 4, w, false)] {
+            b.at(f32::from(at.0), 0.0, f32::from(at.1), turn, |b| {
+                b.put(Solid::new(plaster, [4, long - 4], [foot, roof], [4, WALL]).seen(NEAR));
+                b.wall(if street { p.body } else { kind(CONCRETE, grey(8)) }, [0, long], [foot, top], [0, 4], ALL, 1);
+                let within = b.face([4, long - 4], [foot, roof], WALL, 1.0);
+                b.house.faces.push(within);
+                for &y in &plan.floors[..plan.floors.len() - 1] {
+                    b.put(Solid::new(kind(PLASTER, WHITE), [WALL, long - WALL], [y, y + 4], [WALL, WALL + 1]).fine().seen(NEAR));
                 }
-                if let Some((groove, step)) = opts.clapboard {
-                    let y0 = opts.base_band.map_or(plan.lobby, |(_, bt)| bt);
-                    let courses = ((top - y0).max(0) / step.max(4)).min(140);
-                    let clap = b.part(format!("clapboard {long} {courses} {step} {groove}"), |b| {
-                        for i in 0..courses {
-                            let y = i * step;
-                            b.put(Solid::new(groove, [0, long], [y, y + 1], [-1, 0]).fine().seen(NEAREST));
-                        }
-                    });
-                    b.stand(clap, 0.0, f32::from(y0), 0.0, 0, false);
+                b.put(Solid::new(p.body, [0, long], [roof, top], [4, WALL]));
+            });
+        }
+    } else {
+        // Warm neutral architectural party-wall stucco (never dark prison grey) for non-street lot lines.
+        // Shared internal wing-to-wing seams keep `p.body` cladding so multi-wing L/U buildings read seamlessly.
+        let party = kind(PLASTER, grey(3));
+        for (side_idx, at, turn, long, street) in [
+            (FRONT, (0, 0), 0, w, true),
+            (LEFT, (0, d), 6, d, plan.corner),
+            (RIGHT, (w, 0), 2, d, plan.right_street),
+            (BACK, (w, d), 4, w, plan.back_street),
+        ] {
+            let seam = plan.seam_on(side_idx);
+            let outer = if street || seam { p.body } else { party };
+            b.at(f32::from(at.0), 0.0, f32::from(at.1), turn, |b| {
+                // Interior plaster strictly at NEAREST (10 cm) so Level 1+ (20 cm = 8 q) never bleeds plaster through rotated walls.
+                b.put(Solid::new(plaster, [4, long - 4], [foot, roof], [4, WALL]).seen(NEAREST));
+                b.wall(outer, [0, long], [foot, top], [0, 4], NEAREST, 1);
+                b.put(Solid::new(outer, [0, long], [foot, top], [0, WALL]).seen(0b11110));
+                if street && !seam {
+                    if let Some((base_kind, band_top)) = opts.base_band {
+                        b.put(Solid::new(base_kind, [0, long], [foot, band_top], [0, 4]).seen(NEAREST));
+                        b.put(Solid::new(base_kind, [0, long], [foot, band_top], [0, WALL]).seen(0b11110));
+                    }
+                    if let Some((groove, step)) = opts.clapboard {
+                        let y0 = opts.base_band.map_or(plan.lobby, |(_, bt)| bt);
+                        let courses = ((top - y0).max(0) / step.max(4)).min(140);
+                        let clap = b.part(format!("clapboard {long} {courses} {step} {groove}"), |b| {
+                            for i in 0..courses {
+                                let y = i * step;
+                                b.put(Solid::new(groove, [0, long], [y, y + 1], [-1, 0]).fine().seen(NEAREST));
+                            }
+                        });
+                        b.stand(clap, 0.0, f32::from(y0), 0.0, 0, false);
+                    }
                 }
-            }
-            let within = b.face([4, long - 4], [foot, roof], WALL, 1.0);
-            b.house.faces.push(within);
-            // A skirting, within one cell, and no cove, as on the partitions.
-            for &y in &plan.floors[..plan.floors.len() - 1] {
-                b.put(Solid::new(kind(PLASTER, WHITE), [WALL, long - WALL], [y, y + 4], [WALL, WALL + 1]).fine().seen(NEAR));
-            }
-            b.put(Solid::new(p.body, [0, long], [roof, top], [4, WALL]));
-        });
+                let within = b.face([4, long - 4], [foot, roof], WALL, 1.0);
+                b.house.faces.push(within);
+                // Flush skirting tucked cleanly into interior plaster (avoids rotated-grid floor cracks).
+                for &y in &plan.floors[..plan.floors.len() - 1] {
+                    b.put(Solid::new(kind(PLASTER, WHITE), [WALL, long - WALL], [y, y + 4], [WALL - 1, WALL + 1]).fine().seen(NEAREST));
+                }
+                // Uniform parapet core matching outer wall (omitted on internal wing seams so decks merge cleanly).
+                if !seam {
+                    b.put(Solid::new(outer, [0, long], [roof, top], [4, WALL]));
+                }
+            });
+        }
     }
     for (i, &y) in plan.floors.iter().enumerate() {
         let last = i + 1 == plan.floors.len();
@@ -404,13 +522,18 @@ pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, steps: &[Hall], opts: Shel
 
 /// A belt of trim over the street storey where there is no shop front under it.
 pub fn belt(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
+    let t = super::tuning::active();
+    if t.floor_belt_scale < 0.05 {
+        return;
+    }
     for (y, e, levels) in [([-14, -10], 3, 0b11), ([-10, -3], 6, ALL), ([-3, 0], 9, 0b111)] {
-        b.put(Solid::new(p.trim, a, [top + y[0], top + y[1]], [-e, INTO]).fine().seen(levels));
+        let out = HouseTuning::scale_i16(e, t.floor_belt_scale, 1, 20);
+        b.put(Solid::new(p.trim, a, [top + y[0], top + y[1]], [-out, INTO]).fine().seen(levels));
     }
 }
 
-/// Slim coping along the non-street party walls (and side wall when mid-block).
-pub fn party_coping(b: &mut Builder, plan: &Plan, stone: Kind) {
+/// Legacy 3-side coping preserved strictly for `edwardian::legacy_house` bit-identity.
+pub fn legacy_party_coping(b: &mut Builder, plan: &Plan, stone: Kind) {
     let top = plan.top();
     for (at, turn, long) in [((0, plan.d), 6, plan.d), ((plan.w, 0), 2, plan.d), ((plan.w, plan.d), 4, plan.w)] {
         b.at(f32::from(at.0), 0.0, f32::from(at.1), turn, |b| {
@@ -419,7 +542,24 @@ pub fn party_coping(b: &mut Builder, plan: &Plan, stone: Kind) {
     }
 }
 
-/// A sectional door of wood, a row of lights in its third course.
+/// Slim coping along the non-street party walls (skipping street rooflines and internal wing seams).
+pub fn party_coping(b: &mut Builder, plan: &Plan, stone: Kind) {
+    let top = plan.top();
+    for (side_idx, at, turn, long, is_street) in [
+        (LEFT, (0, plan.d), 6, plan.d, plan.corner),
+        (RIGHT, (plan.w, 0), 2, plan.d, plan.right_street),
+        (BACK, (plan.w, plan.d), 4, plan.w, plan.back_street),
+    ] {
+        if is_street || plan.seam_on(side_idx) {
+            continue;
+        }
+        b.at(f32::from(at.0), 0.0, f32::from(at.1), turn, |b| {
+            b.put(Solid::new(stone, [0, long], [top - 2, top], [-1, WALL + 1]).fine().seen(0b111));
+        });
+    }
+}
+
+/// A sectional door of wood, a row of lights in its third course (preserved bit-identical for legacy Edwardian).
 pub fn garage_door(b: &mut Builder, p: &Paint, w: i16, h: i16) -> u16 {
     let p = *p;
     b.part(format!("garage {w} {h}"), |b| {
@@ -435,6 +575,43 @@ pub fn garage_door(b: &mut Builder, p: &Paint, w: i16, h: i16) -> u16 {
             b.put(Solid::new(p.shop_light, [x + 3, x + each - 3], [y + 3, y + row - 3], [1, 3]).fine().seen(0b11).row(n, each, 0));
             b.put(Solid::new(if j == 2 { DARK } else { p.shop }, [x + 5, x + each - 5], [y + 5, y + row - 5], [1, 3]).fine().seen(0b11).row(n, each, 0));
         }
+    })
+}
+
+/// Clean architectural sectional garage door for data-driven buildings: cohesive painted panel face with subtle
+/// horizontal slat grooves and a single top row of recessed transom lites (zero checkerboard contrast).
+pub fn sectional_garage_door(b: &mut Builder, p: &Paint, w: i16, h: i16, dark_plinth: bool) -> u16 {
+    let p = *p;
+    let face_kind = if dark_plinth {
+        kind(WOOD, grey(9))
+    } else if material(p.body) == WOOD {
+        p.shop
+    } else {
+        kind(WOOD, grey(3))
+    };
+    let groove_kind = kind(WOOD, darken_palette(material_colour(face_kind)));
+    b.part(format!("sect garage {w} {h} {face_kind} {}", p.trim), |b| {
+        let s = w / 2;
+        // Clean jamb & lintel surround flush down to garage floor (`y = 0`, zero sidewalk trench).
+        b.put(Solid::new(p.trim, [-s - 4, s + 4], [0, h + 4], [-2, 4]).fine());
+        b.put(Solid::new(0, [-s, s], [0, h], [-3, WALL + 1]).fine());
+        b.put(Solid::new(face_kind, [-s, s], [0, h], [2, 6]).fine());
+        // Four horizontal sectional rails with subtle tonal recess grooves.
+        let row = (h - 4) / 4;
+        for j in 1..4 {
+            let y = j * row;
+            b.put(Solid::new(groove_kind, [-s + 2, s - 2], [y, y + 1], [1, 3]).fine().seen(0b11));
+        }
+        // Subtle vertical recessed panels on the lower 3 rows, and clean dark glass lites on the top row (`j == 3`).
+        let (n, each) = ((w / 32).clamp(2, 6), w / (w / 32).clamp(2, 6));
+        let x0 = -(n * each) / 2;
+        for j in 0..3 {
+            let y = 2 + j * row;
+            b.put(Solid::new(groove_kind, [x0 + 4, x0 + each - 4], [y + 3, y + row - 4], [1, 2]).fine().seen(NEAREST).row(n, each, 0));
+            b.put(Solid::new(face_kind, [x0 + 5, x0 + each - 5], [y + 4, y + row - 5], [1, 2]).fine().seen(NEAREST).row(n, each, 0));
+        }
+        let top_y = 2 + 3 * row;
+        b.put(Solid::new(DARK, [x0 + 4, x0 + each - 4], [top_y + 3, (top_y + row - 4).min(h - 3)], [1, 4]).fine().seen(0b11).row(n, each, 0));
     })
 }
 
@@ -456,47 +633,60 @@ impl RoofOpts {
 
 /// What stands on a flat roof: the head of the stair, skylights, vents, mechanical penthouses on tall blocks,
 /// and style-appropriate chimneys/tank/HVAC.
-pub fn roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, opts: RoofOpts) {
+pub fn roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, choices: &HouseChoices, opts: RoofOpts) {
     if site.is_legacy_edwardian() {
         legacy_roof(b, p, plan, site, opts);
         return;
     }
     let y = plan.roof();
+    // Pitched front-gable roofs (`RoofCrown::GablePeak`) enclose the attic cleanly without flat-roof clutter.
+    if choices.roofline.crown == RoofCrown::GablePeak {
+        let peak = (plan.w / 3).clamp(64, 112);
+        if opts.chimneys && plan.d >= 300 {
+            let chimney = b.part("gable chimney".into(), |b| {
+                b.put(Solid::new(kind(BRICK, colour(1, 5)), [-8, 8], [0, 48], [-12, 12]));
+                b.put(Solid::new(kind(CONCRETE, grey(6)), [-10, 10], [46, 50], [-14, 14]).fine());
+            });
+            b.stand(chimney, f32::from(plan.w * 2 / 3), f32::from(y + peak / 2), f32::from(plan.d) * 0.55, 0, false);
+        }
+        return;
+    }
     let [s0, s1] = plan.stair;
-    let is_wood = matches!(site.house_style(), HouseStyle::Edwardian | HouseStyle::VictorianFlat);
-    let bulkhead_wall = if is_wood { kind(WOOD, material_colour(p.trim)) } else { p.body };
+    let bulkhead_wall = if choices.cladding.wood_bulkhead { kind(WOOD, material_colour(p.trim)) } else { p.body };
     let mut bulkhead_o = [0i16, 0i16];
 
     // Enclosed stair bulkhead with walkable flush roof-access door matching the real interior top flight.
-    // Single-storey (`floors == 0`) buildings have no stairwell and no stair-to-nowhere bulkhead.
-    if let Some((_, _, flight_end, opening_from)) = top_flight_params(plan) {
-        let o0 = (opening_from - 10).max(WALL + 2);
-        let o1 = (flight_end + 42).min(plan.d - WALL - 28).max(flight_end + 26).min(plan.d - WALL - 8);
-        bulkhead_o = [o0, o1];
-        let bh = 96;
-        // Enclosed bulkhead walls and overhanging roof cap.
-        b.put(Solid::new(bulkhead_wall, [s0 - 6, s1 + 6], [y, y + bh], [o0, o1]));
-        b.put(Solid::new(p.roof, [s0 - 10, s1 + 10], [y + bh - 2, y + bh + 4], [o0 - 4, o1 + 4]).fine());
-        b.put(Solid::new(p.trim, [s0 - 11, s1 + 11], [y + bh + 2, y + bh + 5], [o0 - 5, o1 + 5]).fine().seen(0b111));
-        // Hollow interior giving full >= 2.2 m headroom above roof deck and stairwell opening.
-        b.put(Solid::new(0, [s0, s1], [y, y + bh - 8], [o0 + 6, o1 - 6]));
-        // Exact slab opening matching the interior top stair flight.
-        b.cut([s0, s0 + 40], [y - SLAB, y], [opening_from, flight_end]);
-        // Safety rail along the side of the stairwell opening inside the bulkhead.
-        let rail_len = (flight_end - opening_from).max(0);
-        if rail_len >= 8 {
-            b.put(Solid::new(p.door, [s0 + 39, s0 + 42], [y + 33, y + 36], [opening_from, flight_end]).fine().seen(NEAR));
-            b.put(Solid::new(p.trim, [s0 + 40, s0 + 41], [y, y + 33], [opening_from + 2, opening_from + 3]).fine().seen(NEAREST).row((rail_len / 6).max(1), 6, 0));
+    // Single-storey (`floors == 0`) buildings and secondary multi-wing sections omit redundant roof bulkheads.
+    if !site.extras.has(ORN_SECONDARY_WING) {
+        if let Some((_, _, flight_end, opening_from)) = top_flight_params(plan) {
+            let o0 = (opening_from - 10).max(WALL + 2);
+            let o1 = (flight_end + 42).min(plan.d - WALL - 28).max(flight_end + 26).min(plan.d - WALL - 8);
+            bulkhead_o = [o0, o1];
+            let bh = 96;
+            // Enclosed bulkhead walls and overhanging roof cap.
+            b.put(Solid::new(bulkhead_wall, [s0 - 6, s1 + 6], [y, y + bh], [o0, o1]));
+            b.put(Solid::new(p.roof, [s0 - 10, s1 + 10], [y + bh - 2, y + bh + 4], [o0 - 4, o1 + 4]).fine());
+            b.put(Solid::new(p.trim, [s0 - 11, s1 + 11], [y + bh + 2, y + bh + 5], [o0 - 5, o1 + 5]).fine().seen(0b111));
+            // Hollow interior giving full >= 2.2 m headroom above roof deck and stairwell opening.
+            b.put(Solid::new(0, [s0, s1], [y, y + bh - 8], [o0 + 6, o1 - 6]));
+            // Exact slab opening matching the interior top stair flight.
+            b.cut([s0, s0 + 40], [y - SLAB, y], [opening_from, flight_end]);
+            // Safety rail along the side of the stairwell opening inside the bulkhead.
+            let rail_len = (flight_end - opening_from).max(0);
+            if rail_len >= 8 {
+                b.put(Solid::new(p.door, [s0 + 39, s0 + 42], [y + 33, y + 36], [opening_from, flight_end]).fine().seen(NEAR));
+                b.put(Solid::new(p.trim, [s0 + 40, s0 + 41], [y, y + 33], [opening_from + 2, opening_from + 3]).fine().seen(NEAREST).row((rail_len / 6).max(1), 6, 0));
+            }
+            // Flush walkable roof-access door at the back face `o1`, standing open against the outside wall.
+            let door = b.part(format!("roof door v2 {} {}", p.trim, p.accent), |b| {
+                b.put(Solid::new(p.trim, [-22, 22], [0, 86], [-1, 1]).fine().seen(0b11));
+                b.put(Solid::new(0, [-19, 19], [0, 84], [-4, WALL + 6]).fine().seen(NEAR));
+                b.put(Solid::new(p.accent, [-19, 19], [0, 84], [0, 4]).fine().seen(FAR));
+                b.put(Solid::new(p.accent, [-57, -20], [0, 82], [-4, -1]).fine().seen(NEAR));
+                b.put(Solid::new(p.gold, [-54, -52], [36, 42], [-6, -4]).fine().seen(NEAREST));
+            });
+            b.at(f32::from(plan.door()), f32::from(y), f32::from(o1), 4, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
         }
-        // Flush walkable roof-access door at the back face `o1`, standing open against the outside wall.
-        let door = b.part(format!("roof door v2 {} {}", p.trim, p.accent), |b| {
-            b.put(Solid::new(p.trim, [-22, 22], [0, 86], [-1, 1]).fine().seen(0b11));
-            b.put(Solid::new(0, [-19, 19], [0, 84], [-4, WALL + 6]).fine().seen(NEAR));
-            b.put(Solid::new(p.accent, [-19, 19], [0, 84], [0, 4]).fine().seen(FAR));
-            b.put(Solid::new(p.accent, [-57, -20], [0, 82], [-4, -1]).fine().seen(NEAR));
-            b.put(Solid::new(p.gold, [-54, -52], [36, 42], [-6, -4]).fine().seen(NEAREST));
-        });
-        b.at(f32::from(plan.door()), f32::from(y), f32::from(o1), 4, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
     }
 
     // Reserve non-overlapping roof zones clear of the stair bulkhead and any interior light courts.
@@ -595,7 +785,7 @@ pub fn roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, opts: RoofOpts
         }
     }
 
-    let want_chimneys = opts.chimneys || matches!(site.roof_override(), RoofOverride::Cornice) && is_wood;
+    let want_chimneys = opts.chimneys || matches!(site.roof_override(), RoofOverride::Cornice) && choices.cladding.wood_bulkhead;
     if want_chimneys && plan.d >= 360 {
         let chimney = b.part("chimney".into(), |b| {
             b.put(Solid::new(kind(BRICK, colour(1, 5)), [-10, 10], [0, 58], [-16, 16]));
@@ -744,37 +934,92 @@ fn legacy_roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, opts: RoofO
 /// Handles greyscale brick (`own < 16`) without underflow and keeps surveyed `wall_ci` dominant (`<= 247`).
 pub fn push_brick_skin(house: &mut House, body: Kind, custom_wall_ci: bool) {
     if body & 15 == Kind::from(BRICK) {
+        let t = super::tuning::active();
+        let wear_override = if t.brick_wear_pct >= 0.0 {
+            Some(t.brick_wear_pct.round().clamp(0.0, 80.0) as u8)
+        } else {
+            None
+        };
         let own = material_colour(body);
         if own < 16 {
             let d1 = kind(BRICK, own.saturating_add(1).clamp(1, 15));
             let d2 = kind(BRICK, own.saturating_sub(1).max(1));
-            house.skins.push(Skin { of: body, to: [d1, d2, d1], chance: [24, 8, 0] });
+            let c0 = wear_override.unwrap_or(24);
+            let c1 = wear_override.map(|w| w / 3).unwrap_or(8);
+            house.skins.push(Skin { of: body, to: [d1, d2, d1], chance: [c0, c1, 0] });
             return;
         }
-        let hue_base = own - (own - 16) % 10;
-        if !custom_wall_ci {
+        let hue = (own - 16) / 10;
+        let step = (own - 16) % 10;
+        let hue_base = own - step;
+        if !custom_wall_ci && hue <= 2 && step <= 6 {
             let tone = |t: u8| kind(BRICK, (u16::from(hue_base) + u16::from(t)).min(u16::from(MAX_WALL_CI)) as u8);
-            house.skins.push(Skin { of: body, to: [tone(4), tone(5), tone(4)], chance: [40, 3, 0] });
+            let c0 = wear_override.unwrap_or(40);
+            let c1 = wear_override.map(|w| w / 8).unwrap_or(3);
+            house.skins.push(Skin { of: body, to: [tone(4), tone(5), tone(4)], chance: [c0, c1, 0] });
+        } else if !custom_wall_ci {
+            // Muted or buff brick schemes (`step >= 7` or ochre/buff `hue >= 3`): keep brick variation within
+            // adjacent desaturated tones so buff masonry never speckles with saturated yellow/gold (`tone(4)`).
+            let alt1 = kind(BRICK, subtle_brick_alt(own));
+            let alt2_step = match step {
+                7 => 9,
+                8 | 9 => 7,
+                _ => (step + 1).min(9),
+            };
+            let alt2 = kind(BRICK, (u16::from(hue_base) + u16::from(alt2_step)).min(u16::from(MAX_WALL_CI)) as u8);
+            let c0 = wear_override.unwrap_or(18);
+            let c1 = wear_override.map(|w| w / 3).unwrap_or(6);
+            house.skins.push(Skin { of: body, to: [alt1, alt2, alt1], chance: [c0, c1, 0] });
         } else {
-            let alt = kind(BRICK, darken_palette(own));
-            house.skins.push(Skin { of: body, to: [alt, alt, alt], chance: [22, 0, 0] });
+            let alt = kind(BRICK, subtle_brick_alt(own));
+            let c0 = wear_override.unwrap_or(12);
+            house.skins.push(Skin { of: body, to: [alt, alt, alt], chance: [c0, 0, 0] });
         }
     }
+}
+
+/// Computes the lot excavation elevation strictly below both every interior ground floor AND the lowest sidewalk knot
+/// around all four sides of the lot (and safely above `shell`'s `foot = -80`). Keeps `bay/query.rs::tread_ground`
+/// strictly underground on sloped hills so raw terrain/subsurface never overwrites downhill exterior walls or creates
+/// alternating curb stripes under sloped shopfronts.
+pub fn dig_level(site: &Site, lowest_floor: i16) -> i16 {
+    let min_site_q = [
+        site.ground_between(FRONT, 0.0, f32::from(site.width))[0],
+        site.ground_between(BACK, 0.0, f32::from(site.width))[0],
+        site.ground_between(LEFT, 0.0, f32::from(site.depth))[0],
+        site.ground_between(RIGHT, 0.0, f32::from(site.depth))[0],
+    ]
+    .into_iter()
+    .fold(f32::INFINITY, f32::min)
+    .floor() as i16;
+    lowest_floor.min(min_site_q).min(0).clamp(-56, 0)
 }
 
 /// Digs the lot footprint and finalises the [`House`].
 pub fn finish_house(mut b: Builder, site: &Site, plan: &Plan, right: bool, lowest_floor: i16, front_clear: i16, side_clear: i16) -> House {
     let (w, d) = (plan.w, plan.d);
     b.house.digs.push(Dig { lo: [0, 0], hi: [w, d], y: lowest_floor - 8 });
-    let side = if plan.corner { side_clear } else { 8 };
-    b.done(site, if right { [0, front_clear, side, 0] } else { [side, front_clear, 0, 0] })
+    let front_c = if site.on_street(FRONT) && !plan.seam_on(FRONT) { front_clear } else { 0 };
+    let left_c = if plan.seam_on(LEFT) { 0 } else if plan.corner { side_clear } else { 8 };
+    let right_c = if plan.seam_on(RIGHT) { 0 } else if plan.right_street { side_clear } else { 0 };
+    let back_c = if plan.seam_on(BACK) { 0 } else if plan.back_street { 48 } else { 0 };
+    // `site` was mirrored when `right == true`; restore unmirrored lot coordinates for `House::apron_ground/streets`.
+    let orig = if right { site.mirrored() } else { site.clone() };
+    b.done(
+        &orig,
+        if right { [right_c, front_c, left_c, back_c] } else { [left_c, front_c, right_c, back_c] },
+    )
 }
 
-/// Clips anything that would project sideways past party walls on a mid-block lot.
+/// Clips anything that would project sideways past non-street party walls (preserving sibling wing seams).
 pub fn clip_party_overhangs(b: &mut Builder, plan: &Plan, top_margin: i16) {
-    if !plan.corner {
-        let y = [plan.first() - 60, plan.top() + top_margin];
+    let y = [plan.first() - 60, plan.top() + top_margin];
+    if !plan.corner && !plan.seam_on(LEFT) {
         b.cut([-60, 0], y, [-90, 4]);
+        if !plan.right_street && !plan.seam_on(RIGHT) {
+            b.cut([plan.w, plan.w + 60], y, [-90, 4]);
+        }
+    } else if plan.wing_seams != 0 && !plan.right_street && !plan.seam_on(RIGHT) {
         b.cut([plan.w, plan.w + 60], y, [-90, 4]);
     }
 }
@@ -820,9 +1065,19 @@ pub fn garage_at(plan: &Plan, site: &Site) -> Option<[i16; 2]> {
     (h >= 72).then_some([floor, h])
 }
 
-/// Computes standard stair door center and `[s0, s1]` bounds that leave usable room widths across narrow, medium, and wide lots.
-pub fn layout_stair(w: i16, corner: bool, side_entry: bool) -> (i16, [i16; 2]) {
-    let door = if w < 310 || (side_entry && w < 520) {
+/// Whether a corner lot qualifies for an octagonal projecting corner turret (`BayExtra::Turret`).
+pub const fn wants_corner_turret(site: &Site, choices: &HouseChoices, w: i16, d: i16, corner: bool) -> bool {
+    matches!(choices.bay.extra, BayExtra::Turret) && corner && site.floors >= 1 && w >= 260 && d >= 260
+}
+
+/// Trade-aware stair layout: puts the residential stair hall cleanly at one edge on narrow retail/café lots (`w < 360`)
+/// so the remaining frontage forms one unified storefront with real display glass instead of 3 adjacent doorways.
+/// Also keeps the stair hall clear of a corner turret (`[0..116]`) when `BayExtra::Turret` is active on a corner lot.
+pub fn layout_stair_for(site: &Site, choices: &HouseChoices, w: i16, d: i16, corner: bool) -> (i16, [i16; 2]) {
+    let side_entry = choices.ground.prefer_side_stair;
+    let trade = choices.ground.trade;
+    let commercial = matches!(trade, HouseTrade::Grocery | HouseTrade::Cafe);
+    let mut door = if w < 310 || (commercial && w < 360) || (side_entry && w < 520) {
         52.min(w / 2)
     } else if corner && w >= 560 {
         // Leave > 330 q on the left for `corner_flat` and >= 100 q on the right for `through_flat`.
@@ -833,6 +1088,9 @@ pub fn layout_stair(w: i16, corner: bool, side_entry: bool) -> (i16, [i16; 2]) {
     } else {
         w / 2
     };
+    if wants_corner_turret(site, choices, w, d, corner) && door < 168 {
+        door = (w - 56).max(168).min(w - WALL - 42);
+    }
     let s0 = (door - 40).max(WALL + 2);
     let s1 = (s0 + 80).min(w - WALL - 2);
     ((s0 + s1) / 2, [s0, s1])
@@ -847,7 +1105,7 @@ pub struct UpperWinSpec {
     pub paired: bool,
 }
 
-/// Planned upper-storey rhythm, window openings, and optional projecting bays (canted or square).
+/// Planned upper-storey rhythm, window openings, and optional projecting bays (canted, square, round, or corner turret).
 #[derive(Clone)]
 pub struct UpperLayout {
     pub front: Rhythm,
@@ -856,8 +1114,10 @@ pub struct UpperLayout {
     pub side_wins: Vec<UpperWinSpec>,
     pub bay: Bay,
     pub square_bay: SquareBay,
+    pub round_bay: RoundBay,
     pub bay_mode: EffectiveBay,
     pub win_mode: EffectiveWin,
+    pub has_turret: bool,
 }
 
 fn grouped_wing_specs(span: [i16; 2], split_corner: bool) -> Vec<UpperWinSpec> {
@@ -905,7 +1165,8 @@ fn ribbon_wing_specs(span: [i16; 2], split_corner: bool) -> Vec<UpperWinSpec> {
 }
 
 fn sash_wing_specs(span: [i16; 2], allow_paired: bool) -> Vec<UpperWinSpec> {
-    let centers = window_centers_in(span[0] + 8, span[1] - 8, 128);
+    let spacing = if allow_paired { 156 } else { 128 };
+    let centers = window_centers_in(span[0] + 8, span[1] - 8, spacing);
     if centers.is_empty() {
         return Vec::new();
     }
@@ -971,44 +1232,88 @@ fn win_markers(wins: &[UpperWinSpec], win_mode: EffectiveWin) -> Vec<i16> {
     out
 }
 
-/// Plans upper-storey bays and window openings honoring `(style, bay_override, window_override)`.
-pub fn plan_upper_layout(site: &Site, style: HouseStyle, w: i16, d: i16, corner: bool, stair: [i16; 2], door: i16) -> UpperLayout {
-    let bay_mode = effective_bay(style, site);
-    let win_mode = effective_window(style, site);
-    let left_span = [WALL, stair[0] - PARTITION];
+/// Plans upper-storey bays and window openings honoring resolved per-slot [`HouseChoices`].
+pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, corner: bool, stair: [i16; 2], door: i16) -> UpperLayout {
+    let bay_mode = choices.bay.mode;
+    let win_mode = choices.window.mode;
+    let has_turret = wants_corner_turret(site, choices, w, d, corner) && stair[0] >= 120;
+    let turret_clear = if has_turret { 116 } else { WALL };
+    let left_span = [turret_clear, stair[0] - PARTITION];
     let right_span = [stair[1] + PARTITION, w - WALL];
 
     if bay_mode == EffectiveBay::None {
         let mut front_wins = Vec::new();
-        for (span, is_corner_wing) in [(left_span, corner), (right_span, false)] {
-            if span[1] - span[0] >= 80 {
-                match win_mode {
-                    EffectiveWin::Ribbon => front_wins.extend(ribbon_wing_specs(span, is_corner_wing)),
-                    EffectiveWin::Grouped => front_wins.extend(grouped_wing_specs(span, is_corner_wing)),
-                    EffectiveWin::RecessedSash => front_wins.extend(sash_wing_specs(span, true)),
-                    EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => front_wins.extend(sash_wing_specs(span, false)),
+        if site.extras.bay_cols > 0 && w >= 160 {
+            // Explicit VLM / data-driven window column rhythm across the full front facade.
+            let n = i16::from(site.extras.bay_cols.clamp(1, 8));
+            let lo = turret_clear.max(WALL + 18);
+            let hi = w - WALL - 18;
+            let span = (hi - lo).max(40);
+            let cell = span / n;
+            for i in 0..n {
+                let at = lo + (i32::from(span) * i32::from(2 * i + 1) / i32::from(2 * n)) as i16;
+                let spec = if choices.window.extra == WindowExtra::Tripartite {
+                    let ww = (cell - 22).clamp(64, 108) & !1;
+                    UpperWinSpec { at, w: ww, panes: 3, paired: false }
+                } else {
+                    match win_mode {
+                        EffectiveWin::Ribbon => {
+                            let ww = (cell - 20).clamp(64, 200) & !1;
+                            UpperWinSpec { at, w: ww, panes: (ww / 44).clamp(2, 5), paired: false }
+                        }
+                        EffectiveWin::Grouped => {
+                            let ww = (cell - 28).clamp(52, 104) & !1;
+                            UpperWinSpec { at, w: ww, panes: if ww >= 82 { 3 } else { 2 }, paired: false }
+                        }
+                        EffectiveWin::RecessedSash => {
+                            let paired = cell >= 116;
+                            let ww = if paired { 66.min(cell - 28) } else { 40.min((cell - 20).max(28)) } & !1;
+                            UpperWinSpec { at, w: ww, panes: 1, paired }
+                        }
+                        EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => {
+                            let ww = 38.min((cell - 20).max(26)) & !1;
+                            UpperWinSpec { at, w: ww, panes: 1, paired: false }
+                        }
+                    }
+                };
+                front_wins.push(spec);
+            }
+        } else {
+            for (span, is_corner_wing) in [(left_span, corner && !has_turret), (right_span, false)] {
+                if span[1] - span[0] >= 80 {
+                    if choices.window.extra == WindowExtra::Tripartite {
+                        front_wins.extend(grouped_wing_specs(span, is_corner_wing));
+                    } else {
+                        match win_mode {
+                            EffectiveWin::Ribbon => front_wins.extend(ribbon_wing_specs(span, is_corner_wing)),
+                            EffectiveWin::Grouped => front_wins.extend(grouped_wing_specs(span, is_corner_wing)),
+                            EffectiveWin::RecessedSash => front_wins.extend(sash_wing_specs(span, true)),
+                            EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => front_wins.extend(sash_wing_specs(span, false)),
+                        }
+                    }
                 }
             }
+            let door_spec = match win_mode {
+                EffectiveWin::Ribbon => UpperWinSpec { at: door, w: 56, panes: 2, paired: false },
+                EffectiveWin::Grouped => UpperWinSpec { at: door, w: 54, panes: 2, paired: false },
+                EffectiveWin::VictorianSash => UpperWinSpec { at: door, w: 32, panes: 1, paired: false },
+                EffectiveWin::EdwardianSash => UpperWinSpec { at: door, w: 40, panes: 1, paired: false },
+                EffectiveWin::RecessedSash => UpperWinSpec { at: door, w: 38, panes: 1, paired: false },
+            };
+            front_wins.push(door_spec);
+            front_wins.sort_unstable_by_key(|s| s.at);
         }
-        let door_spec = match win_mode {
-            EffectiveWin::Ribbon => UpperWinSpec { at: door, w: 56, panes: 2, paired: false },
-            EffectiveWin::Grouped => UpperWinSpec { at: door, w: 54, panes: 2, paired: false },
-            EffectiveWin::VictorianSash => UpperWinSpec { at: door, w: 32, panes: 1, paired: false },
-            EffectiveWin::EdwardianSash => UpperWinSpec { at: door, w: 40, panes: 1, paired: false },
-            EffectiveWin::RecessedSash => UpperWinSpec { at: door, w: 38, panes: 1, paired: false },
-        };
-        front_wins.push(door_spec);
-        front_wins.sort_unstable_by_key(|s| s.at);
 
+        let side_lo = if has_turret { 116 } else { 24 };
         let side_wins = if corner {
             match win_mode {
-                EffectiveWin::Ribbon => ribbon_wing_specs([24, d - 24], false),
-                EffectiveWin::Grouped => grouped_wing_specs([24, d - 24], false),
-                EffectiveWin::RecessedSash => window_centers_in(28, d - 28, 132)
+                EffectiveWin::Ribbon => ribbon_wing_specs([side_lo, d - 24], false),
+                EffectiveWin::Grouped => grouped_wing_specs([side_lo, d - 24], false),
+                EffectiveWin::RecessedSash => window_centers_in(side_lo.max(28), d - 28, 132)
                     .into_iter()
                     .map(|at| UpperWinSpec { at, w: 42, panes: 1, paired: false })
                     .collect(),
-                EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => window_centers_in(28, d - 28, 132)
+                EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => window_centers_in(side_lo.max(28), d - 28, 132)
                     .into_iter()
                     .map(|at| UpperWinSpec { at, w: 36, panes: 1, paired: false })
                     .collect(),
@@ -1026,29 +1331,65 @@ pub fn plan_upper_layout(site: &Site, style: HouseStyle, w: i16, d: i16, corner:
             side_wins,
             bay: BAY,
             square_bay: SquareBay { w: BAY.w, out: 34 },
+            round_bay: RoundBay { w: BAY.w, out: BAY.out },
             bay_mode,
             win_mode,
+            has_turret,
         };
     }
 
-    // Canted or Square bay facade rhythm across the flanks, keeping a flat window over the stair door.
-    let (mut front_bays, mut flat_a) = (Vec::new(), vec![door]);
-    let mut min_bay_wing = 124i16;
-    for (span, is_corner_wing) in [(left_span, corner), (right_span, false)] {
-        if span[1] - span[0] >= 100 {
-            let (wb, ww) = wing_bays(span, is_corner_wing);
-            if !wb.is_empty() {
-                min_bay_wing = min_bay_wing.min((span[1] - span[0]) / wb.len() as i16);
+    // Full-width twin side-by-side bays (`ORN_TWIN_BAYS` or classic 6..10 m San Francisco Victorian flats):
+    // upper bays span cleanly over both the parlor and side stair entrance hall, matching real twin-bay fronts.
+    let want_twin = !has_turret
+        && (choices.bay.twin_bays || (choices.bay.auto_twin_narrow && !corner && (232..=390).contains(&w)))
+        && w >= 220
+        && w <= 420;
+    let (mut front_bays, mut flat_a, min_bay_wing) = if want_twin {
+        let span = w - 2 * WALL - 16;
+        let each = span / 2;
+        let left_b = WALL + 8 + each / 2;
+        let right_b = w - WALL - 8 - each / 2;
+        (vec![left_b, right_b], Vec::new(), each)
+    } else {
+        // Canted, Square, or Round bay facade rhythm across the flanks, keeping a flat window over the stair door.
+        let (mut fb, mut fa) = (Vec::new(), vec![door]);
+        let mut mbw = 124i16;
+        for (span, is_corner_wing) in [(left_span, corner && !has_turret), (right_span, false)] {
+            if span[1] - span[0] >= 100 {
+                let (wb, ww) = wing_bays(span, is_corner_wing);
+                if !wb.is_empty() {
+                    mbw = mbw.min((span[1] - span[0]) / wb.len() as i16);
+                }
+                fb.extend(wb);
+                fa.extend(ww);
             }
-            front_bays.extend(wb);
-            flat_a.extend(ww);
         }
-    }
+        (fb, fa, mbw)
+    };
     front_bays.sort_unstable();
     flat_a.sort_unstable();
-    let bay_w = (min_bay_wing - 12).clamp(104, 124) & !3;
-    let bay = Bay { w: bay_w, out: if bay_w < 114 { 32 } else { 36 } };
-    let square_bay = SquareBay { w: bay_w, out: if bay_w < 114 { 28 } else { 34 } };
+    let base_bay_w = (min_bay_wing - 12).clamp(96, 124) & !3;
+    let base_bay_out = if base_bay_w < 106 { 26 } else if base_bay_w < 114 { 32 } else { 36 };
+    let base_sq_out = if base_bay_w < 106 { 24 } else if base_bay_w < 114 { 28 } else { 34 };
+    let t = super::tuning::active();
+    let (bay, square_bay, round_bay) = if t.is_default() {
+        (
+            Bay { w: base_bay_w, out: base_bay_out },
+            SquareBay { w: base_bay_w, out: base_sq_out },
+            RoundBay { w: base_bay_w, out: base_bay_out },
+        )
+    } else {
+        let max_w = (min_bay_wing - 8).clamp(96, 156) & !3;
+        let bay_w = HouseTuning::scale_q4(base_bay_w, t.bay_w_scale, 84, max_w.max(84));
+        let max_out = (bay_w / 2 - 14).clamp(16, 56);
+        let bay_out = HouseTuning::scale_i16(base_bay_out, t.bay_out_scale, 16, max_out);
+        let sq_out = HouseTuning::scale_i16(base_sq_out, t.bay_out_scale, 14, max_out);
+        (
+            Bay { w: bay_w, out: bay_out },
+            SquareBay { w: bay_w, out: sq_out },
+            RoundBay { w: bay_w, out: bay_out },
+        )
+    };
     let flat_spec = |at: i16| match win_mode {
         EffectiveWin::Ribbon => UpperWinSpec { at, w: 56, panes: 2, paired: false },
         EffectiveWin::Grouped => UpperWinSpec { at, w: 52, panes: 2, paired: false },
@@ -1059,18 +1400,36 @@ pub fn plan_upper_layout(site: &Site, style: HouseStyle, w: i16, d: i16, corner:
     let front_wins: Vec<UpperWinSpec> = flat_a.iter().copied().map(flat_spec).collect();
 
     let (side_bays, side_wins) = if corner {
-        let (sb, sw) = wing_bays([60, d - 60], false);
+        let (sb, sw) = wing_bays([if has_turret { 116 } else { 60 }, d - 60], false);
         (sb, sw.into_iter().map(flat_spec).collect())
     } else {
         (Vec::new(), Vec::new())
     };
     let front = Rhythm { windows: win_markers(&front_wins, win_mode), bays: front_bays };
     let side = Rhythm { windows: win_markers(&side_wins, win_mode), bays: side_bays };
-    UpperLayout { front, side, front_wins, side_wins, bay, square_bay, bay_mode, win_mode }
+    UpperLayout { front, side, front_wins, side_wins, bay, square_bay, round_bay, bay_mode, win_mode, has_turret }
 }
 
-/// Emits one upper-storey window part according to [`EffectiveWin`].
-pub fn build_window_part(b: &mut Builder, p: &Paint, mode: EffectiveWin, w: i16, h: i16, panes: i16, paired: bool, dress: u8) -> u16 {
+/// Emits one upper-storey window part according to [`EffectiveWin`] and optional `arched` / `tripartite` ornament.
+#[allow(clippy::too_many_arguments)]
+pub fn build_window_part_orn(
+    b: &mut Builder,
+    p: &Paint,
+    mode: EffectiveWin,
+    w: i16,
+    h: i16,
+    panes: i16,
+    paired: bool,
+    arched: bool,
+    tripartite: bool,
+    dress: u8,
+) -> u16 {
+    if tripartite && w >= 60 {
+        return tripartite_window(b, p, w, h, arched, dress);
+    }
+    if arched && matches!(mode, EffectiveWin::RecessedSash | EffectiveWin::EdwardianSash | EffectiveWin::Grouped) {
+        return arched_sash_window(b, p, w, h, paired, dress);
+    }
     match mode {
         EffectiveWin::EdwardianSash => window(b, p, w, h, dress),
         EffectiveWin::RecessedSash => recessed_sash_window(b, p, w, h, paired, dress),
@@ -1089,7 +1448,7 @@ pub fn build_upper_layout(
     plan: &Plan,
     site: &Site,
     layout: &UpperLayout,
-    style: HouseStyle,
+    choices: &HouseChoices,
     bay_wall: Kind,
     seed_base: u32,
 ) {
@@ -1097,20 +1456,39 @@ pub fn build_upper_layout(
     if floors.len() < 2 {
         return;
     }
-    let (sill, high) = match layout.win_mode {
+    let (base_sill, base_high) = match layout.win_mode {
         EffectiveWin::Ribbon => (36, 52),
         EffectiveWin::Grouped => (28, 64),
         EffectiveWin::VictorianSash => (22, 74),
         EffectiveWin::RecessedSash => (24, 72),
         EffectiveWin::EdwardianSash => (26, 68),
     };
+    let t = super::tuning::active();
+    let (sill, high) = if t.is_default() {
+        (base_sill, base_high)
+    } else {
+        (
+            (base_sill + t.sill_offset_q.round() as i16).clamp(12, 52),
+            HouseTuning::scale_i16(base_high, t.win_h_scale, 32, 96),
+        )
+    };
     let dress = |side: usize, k: usize, n: usize, i: usize| {
         (site.choice((side * 1000 + k * 79 + n * 19 + i * 7) as u32 + seed_base) * 32.0) as u8
     };
     let win_mode = layout.win_mode;
+    let arched = choices.window.arched_lintels;
+    let tripartite = choices.window.extra == WindowExtra::Tripartite;
+    let has_balconies = choices.trim.balconies;
+    let fe_pos = fire_escape_pos(plan, site, choices, layout);
+    let has_pilasters = choices.trim.pilasters;
+    let has_spandrels = choices.trim.spandrel_panels;
+    let secondary_courtyard = site.extras.has(ORN_SECONDARY_WING) && site.streets == 0;
 
     for (side, rhythm, wins) in [(0usize, &layout.front, &layout.front_wins), (1, &layout.side, &layout.side_wins)] {
-        if side == 1 && !plan.corner {
+        if side == 0 && plan.seam_on(FRONT) {
+            continue;
+        }
+        if side == 1 && ((!plan.corner && !secondary_courtyard) || plan.seam_on(LEFT)) {
             continue;
         }
         let turn = [0, 6][side];
@@ -1120,7 +1498,7 @@ pub fn build_upper_layout(
             let (a, o) = place(v);
             match layout.bay_mode {
                 EffectiveBay::Canted => {
-                    if matches!(style, HouseStyle::VictorianFlat) && site.window_override() == WindowOverride::StyleDefault {
+                    if choices.bay.victorian_bay_trim {
                         b.at(a, 0.0, o, turn, |b| {
                             build_victorian_bay(&layout.bay, b, p, floors, sill, high, |n, i| dress(side, k, n, i));
                         });
@@ -1133,7 +1511,7 @@ pub fn build_upper_layout(
                                 sill,
                                 high,
                                 bay_wall,
-                                |b, p, w, h, d| build_window_part(b, p, win_mode, w, h, 2, false, d),
+                                |b, p, w, h, d| build_window_part_orn(b, p, win_mode, w, h, 2, false, arched, false, d),
                                 |n, i| dress(side, k, n, i),
                             );
                         });
@@ -1155,9 +1533,23 @@ pub fn build_upper_layout(
                             bay_wall,
                             |b, p, w, h, d| {
                                 let panes = if w >= 80 { 3 } else { 2 };
-                                build_window_part(b, p, win_mode, w, h, panes, w >= 60, d)
+                                build_window_part_orn(b, p, win_mode, w, h, panes, w >= 60, arched, tripartite, d)
                             },
-                            |b, p, w, h, d| build_window_part(b, p, side_mode, w, h, 1, false, d),
+                            |b, p, w, h, d| build_window_part_orn(b, p, side_mode, w, h, 1, false, false, false, d),
+                            |n, i| dress(side, k, n, i),
+                        );
+                    });
+                }
+                EffectiveBay::Round => {
+                    b.at(a, 0.0, o, turn, |b| {
+                        layout.round_bay.build(
+                            b,
+                            p,
+                            floors,
+                            sill,
+                            high,
+                            bay_wall,
+                            |b, p, w, h, d| build_window_part_orn(b, p, win_mode, w, h, 2, false, arched, false, d),
                             |n, i| dress(side, k, n, i),
                         );
                     });
@@ -1168,50 +1560,248 @@ pub fn build_upper_layout(
 
         for (k, spec) in wins.iter().enumerate() {
             let (a, o) = place(spec.at);
+            let win_w = if t.is_default() || (t.win_w_scale - 1.0).abs() < 1e-4 {
+                spec.w
+            } else {
+                // Clamp scaled width to half the clearance to nearest neighbor so windows never overlap.
+                let mut max_w = 112i16;
+                if k > 0 {
+                    max_w = max_w.min((spec.at - wins[k - 1].at - 14).max(20));
+                }
+                if k + 1 < wins.len() {
+                    max_w = max_w.min((wins[k + 1].at - spec.at - 14).max(20));
+                }
+                HouseTuning::scale_i16(spec.w, t.win_w_scale, 20, max_w) & !1
+            };
             for (n, pair) in floors.windows(2).enumerate() {
                 let y = pair[0];
                 let clear = (pair[1] - SLAB - y).max(56);
                 let eff_sill = sill.min((clear - 44).max(16));
                 let eff_high = high.min((clear - eff_sill - 10).max(28));
-                let win = build_window_part(b, p, win_mode, spec.w, eff_high, spec.panes, spec.paired, dress(side, 20 + k, n, 0));
+                let win = build_window_part_orn(b, p, win_mode, win_w, eff_high, spec.panes, spec.paired, arched, tripartite, dress(side, 20 + k, n, 0));
                 b.at(a, f32::from(y + eff_sill), o, turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                // Shallow wrought-iron Juliet balcony (`ORN2_BALCONY`) on flat upper windows clear of fire escapes.
+                let clear_of_fe = side != 0 || fe_pos.is_none_or(|fp| (spec.at - fp).abs() > 54);
+                if has_balconies && clear_of_fe && win_w >= 32 {
+                    let balc = juliet_balcony(b, p, win_w);
+                    b.at(a, f32::from(y + eff_sill), o, turn, |b| b.stand(balc, 0.0, 0.0, 0.0, 0, false));
+                }
+                // Ornamental stone/terracotta spandrel panels between vertically stacked upper windows.
+                if has_spandrels && n + 2 < floors.len() {
+                    let sp_y = pair[1] - 12;
+                    let sp = panel(b, p.trim, p.shade, (win_w + 6).min(88), 22);
+                    b.at(a, f32::from(sp_y), o, turn, |b| b.stand(sp, 0.0, 0.0, 0.0, 0, false));
+                }
             }
         }
 
-        // Style-appropriate floor stringcourses on multi-storey walls.
-        let long = if side == 0 { [0, plan.w] } else { [-plan.d, 0] };
-        match style {
-            HouseStyle::Edwardian | HouseStyle::VictorianFlat => {
-                if floors.len() >= 3 {
-                    let h_band = if matches!(style, HouseStyle::Edwardian) { 6 } else { 5 };
-                    let out = if matches!(style, HouseStyle::Edwardian) { 2 } else { 3 };
-                    for &y in &floors[1..floors.len() - 1] {
-                        b.at(0.0, 0.0, 0.0, turn, |b| b.put(Solid::new(p.trim, long, [y - h_band, y], [-out, 3]).fine().seen(0b111)));
+        // Full-height stone/terracotta classical pilasters framing brick/stucco window columns (`ORN_PILASTERS`).
+        if has_pilasters && layout.bay_mode == EffectiveBay::None && !wins.is_empty() {
+            let y0 = plan.first() - 18;
+            let y1 = plan.top() - 28;
+            if y1 - y0 >= 80 {
+                let face_len = if side == 0 { plan.w } else { plan.d };
+                let mut pil_pos: Vec<i16> = Vec::with_capacity(wins.len() + 2);
+                pil_pos.push(8);
+                for pair in wins.windows(2) {
+                    let mid = (pair[0].at + pair[1].at) / 2;
+                    let gap = pair[1].at - pair[0].at - (pair[0].w + pair[1].w) / 2;
+                    if gap >= 22 {
+                        pil_pos.push(mid);
                     }
                 }
-            }
-            HouseStyle::BrickCommercial => {
-                if floors.len() >= 3 {
-                    let y = floors[floors.len() - 2];
-                    b.at(0.0, 0.0, 0.0, turn, |b| b.put(Solid::new(p.trim, long, [y - 4, y], [-2, INTO]).fine().seen(0b111)));
+                pil_pos.push(face_len - 8);
+                for pos in pil_pos {
+                    let (pa, po) = place(pos);
+                    b.at(pa, 0.0, po, turn, |b| {
+                        // Pilaster shaft (`14 q` wide), plinth base, and capital block under the cornice.
+                        b.put(Solid::new(p.trim, [-7, 7], [y0, y1], [-3, INTO]).fine().seen(ALL));
+                        b.put(Solid::new(p.trim, [-9, 9], [y0, y0 + 12], [-5, INTO]).fine().seen(0b111));
+                        b.put(Solid::new(p.trim, [-9, 9], [y1 - 12, y1], [-5, INTO]).fine().seen(0b111));
+                        b.put(Solid::new(p.shade, [-4, 4], [y0 + 14, y1 - 14], [-4, -3]).fine().seen(NEAREST));
+                    });
                 }
             }
-            HouseStyle::StuccoApartment | HouseStyle::ModernFlat => {}
+        }
+
+        // Slot-resolved floor stringcourses on multi-storey walls.
+        let long = if side == 0 { [0, plan.w] } else { [-plan.d, 0] };
+        if t.floor_belt_scale >= 0.05 {
+            match choices.trim.stringcourse {
+                Stringcourse::EveryUpperFloor { h: h_band, out: base_out } => {
+                    if floors.len() >= 3 {
+                        let out = HouseTuning::scale_i16(base_out, t.floor_belt_scale, 1, 10);
+                        for &y in &floors[1..floors.len() - 1] {
+                            b.at(0.0, 0.0, 0.0, turn, |b| b.put(Solid::new(p.trim, long, [y - h_band, y], [-out, 3]).fine().seen(0b111)));
+                        }
+                    }
+                }
+                Stringcourse::TopFloorOnly => {
+                    if floors.len() >= 3 {
+                        let y = floors[floors.len() - 2];
+                        let out = HouseTuning::scale_i16(2, t.floor_belt_scale, 1, 10);
+                        b.at(0.0, 0.0, 0.0, turn, |b| b.put(Solid::new(p.trim, long, [y - 4, y], [-out, INTO]).fine().seen(0b111)));
+                    }
+                }
+                Stringcourse::None => {}
+            }
         }
     }
 
-    build_fire_escape_if_needed(b, p, plan, site, style, layout);
+    // Secondary street sides (`RIGHT` when a 3-street corner, `BACK` on through-block / alley streets):
+    // give every real street-facing wall authentic windows & stringcourses instead of blank bunker walls.
+    let secondary_specs = |span_len: i16| -> Vec<UpperWinSpec> {
+        match win_mode {
+            EffectiveWin::Ribbon => ribbon_wing_specs([24, span_len - 24], false),
+            EffectiveWin::Grouped => grouped_wing_specs([24, span_len - 24], false),
+            EffectiveWin::RecessedSash => window_centers_in(28, span_len - 28, 148)
+                .into_iter()
+                .map(|at| UpperWinSpec { at, w: 42, panes: 1, paired: false })
+                .collect(),
+            EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => window_centers_in(28, span_len - 28, 136)
+                .into_iter()
+                .map(|at| UpperWinSpec { at, w: 36, panes: 1, paired: false })
+                .collect(),
+        }
+    };
+    if (plan.right_street || secondary_courtyard) && !plan.seam_on(RIGHT) {
+        let right_wins = secondary_specs(plan.d);
+        for (k, spec) in right_wins.iter().enumerate() {
+            for (n, pair) in floors.windows(2).enumerate() {
+                let y = pair[0];
+                let clear = (pair[1] - SLAB - y).max(56);
+                let eff_sill = sill.min((clear - 44).max(16));
+                let eff_high = high.min((clear - eff_sill - 10).max(28));
+                let win = build_window_part_orn(b, p, win_mode, spec.w, eff_high, spec.panes, spec.paired, arched, tripartite, dress(2, 20 + k, n, 0));
+                b.at(f32::from(plan.w), f32::from(y + eff_sill), f32::from(spec.at), 2, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                if has_balconies && plan.right_street && spec.w >= 32 {
+                    let balc = juliet_balcony(b, p, spec.w);
+                    b.at(f32::from(plan.w), f32::from(y + eff_sill), f32::from(spec.at), 2, |b| b.stand(balc, 0.0, 0.0, 0.0, 0, false));
+                }
+            }
+        }
+        if choices.trim.stringcourse == Stringcourse::TopFloorOnly && floors.len() >= 3 && plan.right_street {
+            let y = floors[floors.len() - 2];
+            b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| b.put(Solid::new(p.trim, [0, plan.d], [y - 4, y], [-2, INTO]).fine().seen(0b111)));
+        }
+    }
+    if (plan.back_street || secondary_courtyard) && !plan.seam_on(BACK) {
+        let back_wins = secondary_specs(plan.w);
+        for (k, spec) in back_wins.iter().enumerate() {
+            for (n, pair) in floors.windows(2).enumerate() {
+                let y = pair[0];
+                let clear = (pair[1] - SLAB - y).max(56);
+                let eff_sill = sill.min((clear - 44).max(16));
+                let eff_high = high.min((clear - eff_sill - 10).max(28));
+                let win = build_window_part_orn(b, p, win_mode, spec.w, eff_high, spec.panes, spec.paired, arched, tripartite, dress(3, 20 + k, n, 0));
+                b.at(f32::from(spec.at), f32::from(y + eff_sill), f32::from(plan.d), 4, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+            }
+        }
+        if choices.trim.stringcourse == Stringcourse::TopFloorOnly && floors.len() >= 3 && plan.back_street {
+            let y = floors[floors.len() - 2];
+            b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| b.put(Solid::new(p.trim, [0, plan.w], [y - 4, y], [-2, INTO]).fine().seen(0b111)));
+        }
+    }
+
+    if layout.has_turret && !plan.seam_on(FRONT) && !plan.seam_on(LEFT) {
+        build_corner_turret(b, p, plan, site, choices, bay_wall, sill, high);
+    }
+
+    build_fire_escape_if_needed(b, p, plan, site, choices, layout);
 }
 
-/// Emits a wrought-iron street fire escape on qualifying multi-storey fronts (`w >= 9 m`, `floors >= 2`),
-/// placed strictly at a flat window bay clear of any projecting bay windows.
-pub fn build_fire_escape_if_needed(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, style: HouseStyle, layout: &UpperLayout) {
-    if !has_fire_escape(style, site, plan.w) || plan.floors.len() < 3 {
+/// Octagonal projecting corner turret (`BayExtra::Turret`) for any multi-storey corner building,
+/// honoring per-slot wall cladding, window mode, cornice crown, and capped by a conical slate spire.
+#[allow(clippy::too_many_arguments)]
+fn build_corner_turret(
+    b: &mut Builder,
+    p: &Paint,
+    plan: &Plan,
+    site: &Site,
+    choices: &HouseChoices,
+    bay_wall: Kind,
+    sill: i16,
+    high: i16,
+) {
+    let floors = &plan.floors;
+    if floors.len() < 2 {
         return;
+    }
+    let (mid, ap) = TURRET;
+    let c = f32::from(mid);
+    let (first, top) = (plan.first(), plan.top());
+    let ring = |kind: Kind, y: [i16; 2], e: i16| Solid::new(kind, [mid - ap - e, mid + ap + e], y, [mid - ap - e, mid + ap + e]).form(OCT, 0, 0);
+    let sides: [(u8, [i16; 2]); 5] = [(0, [-32, 32]), (7, [-32, 32]), (6, [-32, 32]), (1, [-32, 26]), (5, [-26, 32])];
+    b.put(ring(bay_wall, [first - SLAB, top + 6], 0).seen(FAR));
+    for (turn, x) in sides.into_iter().filter(|(turn, _)| turn & 1 != 0) {
+        b.at(c, 0.0, c, turn, |b| b.lattice(x, [-ap - 28, -ap + WALL + 2], [first - SLAB - 10, top + 6]));
+    }
+    b.cut([0, mid + 40], [first, plan.roof() - SLAB], [0, mid + 40]);
+    let win_mode = choices.window.mode;
+    let arched = choices.window.arched_lintels;
+    for n in 0..floors.len() - 1 {
+        let (low, ceiling) = (floors[n], floors[n + 1] - SLAB);
+        let clear = (ceiling - low).max(60);
+        let eff_sill = sill.min((clear - 44).max(16));
+        let eff_high = high.min((clear - eff_sill - 10).max(28));
+        b.put(ring(p.floor, [low - SLAB, low], 0).seen(NEAR));
+        b.put(ring(kind(PLASTER, WHITE), [low - SLAB, low - SLAB + 4], 0).seen(NEAR));
+        b.put(ring(0, [low, ceiling], -WALL).seen(NEAR));
+        for (i, (turn, x)) in sides.into_iter().enumerate() {
+            b.at(c, 0.0, c, turn, |b| {
+                b.wall(bay_wall, x, [low, ceiling], [-ap, -ap + WALL], NEAR, 3);
+                let dress = (site.choice((n * 10 + i) as u32 + 900) * 32.0) as u8;
+                let (wide, a) = if i < 3 { (36, 0.0) } else { (24, if i == 3 { -10.0 } else { 10.0 }) };
+                let win = build_window_part_orn(b, p, win_mode, wide, eff_high, 1, false, arched, false, dress);
+                b.stand(win, a, f32::from(low + eff_sill), -f32::from(ap), 0, false);
+                if eff_sill >= 16 {
+                    let apron = panel(b, p.trim, p.accent, wide, (eff_sill - 11).max(8));
+                    b.stand(apron, a, f32::from(low + 3), -f32::from(ap), 0, false);
+                }
+            });
+        }
+    }
+    b.put(ring(bay_wall, [plan.roof() - SLAB, plan.roof()], 0).seen(NEAR));
+    for &y in &floors[..floors.len() - 1] {
+        b.put(ring(p.trim, [y - 8, y + 1], 2).form(OCT, 0, WALL + 2).fine());
+        b.put(ring(p.trim, [y - 1, y + 2], 5).form(OCT, 0, WALL + 5).fine().seen(0b111));
+        b.put(ring(p.shade, [y - 5, y - 3], 3).form(OCT, 0, WALL + 3).fine().seen(NEAREST));
+        b.put(Solid::new(0, [WALL, mid + ap + 8], [y, y + 2], [WALL, mid + ap + 8]).fine().seen(NEAR));
+        b.put(ring(p.floor, [y - 4, y], -WALL).seen(NEAR));
+        b.put(Solid::new(p.floor, [CUT / 2, mid + ap + 8], [y - 4, y], [CUT / 2, mid + ap + 8]).seen(NEAR));
+    }
+    // Corbeled underside bowl cleanly transitioning into the street corner below.
+    for (i, e) in [-2, -5, -9].into_iter().enumerate() {
+        let y = first - SLAB - 3 * (i as i16 + 1);
+        b.put(ring(if i == 0 { p.trim } else { p.shade }, [y, y + 3], e).fine().seen(0b111));
+    }
+    b.cut([CUT - 4, mid + ap + 8], [first - SLAB - 9, first - SLAB], [CUT - 4, mid + ap + 8]);
+    // Drum, bracketed cornice crown, octagonal slate spire, and gold finial.
+    b.put(ring(bay_wall, [plan.roof(), top], 0));
+    for (kind, y, e, levels) in profile(p) {
+        b.put(ring(kind, [top + y[0], top + y[1]], e).fine().seen(levels));
+    }
+    let br = bracket(b, p);
+    for (turn, _) in sides {
+        for x in [-20.0, 0.0, 20.0] {
+            b.at(c, f32::from(top), c, turn, |b| b.stand(br, x, 0.0, -f32::from(ap), 0, false));
+        }
+    }
+    let slate = kind(ROOFING, colour(10, 9));
+    b.put(ring(slate, [top, top + 16], 22).form(OCT, 60, 0).fine());
+    b.put(Solid::new(slate, [mid - 62, mid + 62], [top + 14, top + 92], [mid - 62, mid + 62]).form(OCT, 3, 0).fine());
+    b.put(Solid::new(p.gold, [mid - 4, mid + 4], [top + 88, top + 96], [mid - 4, mid + 4]).form(ROUND, 0, 0).fine().seen(0b111));
+    b.put(Solid::new(p.gold, [mid - 2, mid + 2], [top + 94, top + 122], [mid - 2, mid + 2]).form(ROUND, 0, 10).fine().seen(0b111));
+}
+
+/// Resolves the horizontal center of a front fire escape when enabled (`None` when disabled or blocked by bays).
+fn fire_escape_pos(plan: &Plan, site: &Site, choices: &HouseChoices, layout: &UpperLayout) -> Option<i16> {
+    if !has_fire_escape(choices, site, plan.w) || plan.floors.len() < 3 {
+        return None;
     }
     let bay_half = layout.bay.w / 2 + 44;
     let clear_of_bays = |c: i16| layout.front.bays.iter().all(|&bay_a| (c - bay_a).abs() >= bay_half);
-    let at = layout
+    layout
         .front_wins
         .iter()
         .map(|s| s.at)
@@ -1220,129 +1810,177 @@ pub fn build_fire_escape_if_needed(b: &mut Builder, p: &Paint, plan: &Plan, site
         .or_else(|| {
             let d = plan.door();
             (d >= 52 && d <= plan.w - 52 && clear_of_bays(d)).then_some(d)
-        });
-    if let Some(pos) = at {
+        })
+}
+
+/// Emits a wrought-iron street fire escape on qualifying multi-storey fronts (`w >= 9 m`, `floors >= 2`),
+/// placed strictly at a flat window bay clear of any projecting bay windows.
+pub fn build_fire_escape_if_needed(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, choices: &HouseChoices, layout: &UpperLayout) {
+    if let Some(pos) = fire_escape_pos(plan, site, choices, layout) {
         b.at(f32::from(pos), 0.0, 0.0, 0, |b| fire_escape(b, p, &plan.floors, 84));
     }
 }
 
-/// Builds the street roofline honoring `RoofOverride` across flat facades, canted bays, and square bays.
-#[allow(clippy::too_many_arguments)]
+/// Builds the street roofline purely from resolved [`HouseChoices::roofline`] and [`HouseChoices::bay`].
 pub fn build_roofline(
     b: &mut Builder,
     p: &Paint,
     plan: &Plan,
-    site: &Site,
-    bay_mode: EffectiveBay,
-    square_bay: SquareBay,
+    layout: &UpperLayout,
+    choices: &HouseChoices,
     bay_wall: Kind,
-    style: HouseStyle,
-    default_fn: impl FnOnce(&mut Builder, &Paint, &Plan),
 ) {
     let roof = plan.roof();
     let top = plan.top();
+    let bay_mode = layout.bay_mode;
+    let square_bay = layout.square_bay;
+    let round_bay = layout.round_bay;
     let has_bays = plan.floors.len() >= 2 && bay_mode != EffectiveBay::None;
-    match site.roof_override() {
-        RoofOverride::StyleDefault => {
-            default_fn(b, p, plan);
-            // If `bay_override` added projecting bays onto a normally-flat style, cap those bays cleanly too.
-            if has_bays && matches!(style, HouseStyle::BrickCommercial | HouseStyle::StuccoApartment | HouseStyle::ModernFlat) {
-                for (side, bays) in [(0usize, &plan.front.bays), (1, &plan.side.bays)] {
-                    if side == 1 && !plan.corner {
-                        continue;
-                    }
-                    let turn = [0, 6][side];
-                    for &pos in bays {
-                        let (a, o) = if side == 0 { (f32::from(pos), 0.0) } else { (0.0, f32::from(pos)) };
-                        b.at(a, 0.0, o, turn, |b| match (style, bay_mode) {
-                            (HouseStyle::BrickCommercial, EffectiveBay::Canted) => plan.bay.cornice(b, p, top),
-                            (HouseStyle::BrickCommercial, EffectiveBay::Square) => square_bay.cornice(b, p, bay_wall, roof, top),
-                            (HouseStyle::StuccoApartment, EffectiveBay::Canted) => plan.bay.parapet_cap(b, p, bay_wall, roof, top),
-                            (HouseStyle::StuccoApartment, EffectiveBay::Square) => square_bay.parapet_cap(b, p, bay_wall, roof, top),
-                            (HouseStyle::ModernFlat, EffectiveBay::Canted) => plan.bay.flat_coping(b, p, bay_wall, roof, top),
-                            (HouseStyle::ModernFlat, EffectiveBay::Square) => square_bay.flat_coping(b, p, bay_wall, roof, top),
-                            _ => {}
-                        });
-                    }
-                }
+    let rl = choices.roofline;
+    let crown_from = if layout.has_turret { TURRET.0 + 40 } else { 0 };
+
+    let cap_bay = |b: &mut Builder, cap: BayCapStyle| match (cap, bay_mode) {
+        (BayCapStyle::Cornice, EffectiveBay::Canted) => plan.bay.cornice(b, p, top),
+        (BayCapStyle::Cornice, EffectiveBay::Square) => square_bay.cornice(b, p, bay_wall, roof, top),
+        (BayCapStyle::Cornice, EffectiveBay::Round) => round_bay.cornice(b, p, bay_wall, roof, top),
+        (BayCapStyle::Parapet, EffectiveBay::Canted) => plan.bay.parapet_cap(b, p, bay_wall, roof, top),
+        (BayCapStyle::Parapet, EffectiveBay::Square) => square_bay.parapet_cap(b, p, bay_wall, roof, top),
+        (BayCapStyle::Parapet, EffectiveBay::Round) => round_bay.parapet_cap(b, p, bay_wall, roof, top),
+        (BayCapStyle::FlatCoping, EffectiveBay::Canted) => plan.bay.flat_coping(b, p, bay_wall, roof, top),
+        (BayCapStyle::FlatCoping, EffectiveBay::Square) => square_bay.flat_coping(b, p, bay_wall, roof, top),
+        (BayCapStyle::FlatCoping, EffectiveBay::Round) => round_bay.flat_coping(b, p, bay_wall, roof, top),
+        (_, EffectiveBay::None) => {}
+    };
+
+    let emit_all_bays = |b: &mut Builder, cap: BayCapStyle| {
+        if !has_bays {
+            return;
+        }
+        for (side, bays) in [(0usize, &plan.front.bays), (1, &plan.side.bays)] {
+            if side == 1 && !plan.corner {
+                continue;
+            }
+            let turn = [0, 6][side];
+            for &pos in bays {
+                let (a, o) = if side == 0 { (f32::from(pos), 0.0) } else { (0.0, f32::from(pos)) };
+                b.at(a, 0.0, o, turn, |b| cap_bay(b, cap));
             }
         }
-        RoofOverride::Flat => {
-            flat_coping(b, p, [0, plan.w], top);
-            if plan.corner {
-                b.at(0.0, 0.0, 0.0, 6, |b| flat_coping(b, p, [-plan.d, 0], top));
+    };
+
+    let emit_extra_brackets = |b: &mut Builder, span: [i16; 2], has_cornice: bool| {
+        if !choices.trim.brackets {
+            return;
+        }
+        if has_cornice {
+            let corb = corbel_bracket(b, p);
+            if span[1] - span[0] >= 80 {
+                b.stand(corb, f32::from(span[0] + 10), f32::from(top), 0.0, 0, false);
+                b.stand(corb, f32::from(span[1] - 10), f32::from(top), 0.0, 0, false);
             }
+        } else {
+            eave_brackets(b, p, span, top);
+        }
+    };
+
+    let party_kind = match rl.party_coping {
+        PartyCoping::Trim => p.trim,
+        PartyCoping::ConcreteGrey(g) => kind(CONCRETE, grey(g)),
+    };
+
+    if rl.crown == RoofCrown::GablePeak {
+        let peak = (plan.w * 2 / 5).clamp(72, 120);
+        peaked_gable_roof(b, p, plan.w, plan.d, roof, peak);
+        if has_bays {
+            for &pos in &plan.front.bays {
+                b.at(f32::from(pos), 0.0, 0.0, 0, |b| match bay_mode {
+                    EffectiveBay::Canted => plan.bay.flat_coping(b, p, bay_wall, roof - 2, roof + 4),
+                    EffectiveBay::Square => square_bay.flat_coping(b, p, bay_wall, roof - 2, roof + 4),
+                    EffectiveBay::Round => round_bay.flat_coping(b, p, bay_wall, roof - 2, roof + 4),
+                    EffectiveBay::None => {}
+                });
+            }
+        }
+        return;
+    }
+
+    if rl.crown == RoofCrown::Mansard {
+        mansard_roof(b, p, plan.w, plan.d, roof, plan.corner, plan.right_street, plan.back_street, plan.wing_seams);
+        emit_all_bays(b, BayCapStyle::FlatCoping);
+        party_coping(b, plan, party_kind);
+        return;
+    }
+
+    if rl.inline_bay_caps {
+        cornice(b, p, [crown_from, plan.w], top);
+        emit_extra_brackets(b, [crown_from, plan.w], true);
+        if has_bays {
+            for &a in &plan.front.bays {
+                b.at(f32::from(a), 0.0, 0.0, 0, |b| cap_bay(b, choices.bay.cap));
+            }
+        }
+        if matches!(rl.crown, RoofCrown::Cornice { gabled_crest: true }) && !layout.has_turret {
+            let crest_w = (plan.w / 2).clamp(112, 220);
+            gabled_crest(b, p, f32::from(plan.w) * 0.5, crest_w, top, rl.crest_peak);
+        }
+        if plan.corner {
+            b.at(0.0, 0.0, 0.0, 6, |b| {
+                cornice(b, p, [-plan.d, -crown_from], top);
+                emit_extra_brackets(b, [-plan.d, -crown_from], true);
+            });
             if has_bays {
-                for (side, bays) in [(0usize, &plan.front.bays), (1, &plan.side.bays)] {
-                    if side == 1 && !plan.corner {
-                        continue;
-                    }
-                    let turn = [0, 6][side];
-                    for &pos in bays {
-                        let (a, o) = if side == 0 { (f32::from(pos), 0.0) } else { (0.0, f32::from(pos)) };
-                        b.at(a, 0.0, o, turn, |b| match bay_mode {
-                            EffectiveBay::Canted => plan.bay.flat_coping(b, p, bay_wall, roof, top),
-                            EffectiveBay::Square => square_bay.flat_coping(b, p, bay_wall, roof, top),
-                            EffectiveBay::None => {}
-                        });
-                    }
+                for &o in &plan.side.bays {
+                    b.at(0.0, 0.0, f32::from(o), 6, |b| cap_bay(b, choices.bay.cap));
                 }
             }
-            party_coping(b, plan, p.trim);
         }
-        RoofOverride::Parapet => {
-            stepped_parapet(b, p, [0, plan.w], roof, plan.parapet, 20);
-            if plan.corner {
-                b.at(0.0, 0.0, 0.0, 6, |b| stepped_parapet(b, p, [-plan.d, 0], roof, plan.parapet, 0));
-            }
-            if has_bays {
-                for (side, bays) in [(0usize, &plan.front.bays), (1, &plan.side.bays)] {
-                    if side == 1 && !plan.corner {
-                        continue;
-                    }
-                    let turn = [0, 6][side];
-                    for &pos in bays {
-                        let (a, o) = if side == 0 { (f32::from(pos), 0.0) } else { (0.0, f32::from(pos)) };
-                        b.at(a, 0.0, o, turn, |b| match bay_mode {
-                            EffectiveBay::Canted => plan.bay.parapet_cap(b, p, bay_wall, roof, top),
-                            EffectiveBay::Square => square_bay.parapet_cap(b, p, bay_wall, roof, top),
-                            EffectiveBay::None => {}
-                        });
-                    }
-                }
-            }
-            party_coping(b, plan, kind(CONCRETE, grey(3)));
+        if plan.right_street {
+            b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| cornice(b, p, [0, plan.d], top));
         }
-        RoofOverride::Cornice => {
-            if matches!(style, HouseStyle::BrickCommercial) {
-                heavy_cornice(b, p, [0, plan.w], top);
-                if plan.corner {
-                    b.at(0.0, 0.0, 0.0, 6, |b| heavy_cornice(b, p, [-plan.d, 0], top));
-                }
-            } else {
-                cornice(b, p, [0, plan.w], top);
-                if plan.corner {
-                    b.at(0.0, 0.0, 0.0, 6, |b| cornice(b, p, [-plan.d, 0], top));
-                }
-            }
-            if has_bays {
-                for (side, bays) in [(0usize, &plan.front.bays), (1, &plan.side.bays)] {
-                    if side == 1 && !plan.corner {
-                        continue;
-                    }
-                    let turn = [0, 6][side];
-                    for &pos in bays {
-                        let (a, o) = if side == 0 { (f32::from(pos), 0.0) } else { (0.0, f32::from(pos)) };
-                        b.at(a, 0.0, o, turn, |b| match bay_mode {
-                            EffectiveBay::Canted => plan.bay.cornice(b, p, top),
-                            EffectiveBay::Square => square_bay.cornice(b, p, bay_wall, roof, top),
-                            EffectiveBay::None => {}
-                        });
-                    }
-                }
-            }
-            party_coping(b, plan, kind(CONCRETE, grey(5)));
+        if plan.back_street {
+            b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| cornice(b, p, [0, plan.w], top));
         }
+        party_coping(b, plan, party_kind);
+        return;
+    }
+
+    let is_cornice_crown = matches!(rl.crown, RoofCrown::HeavyCornice | RoofCrown::Cornice { .. } | RoofCrown::Pediment);
+    let emit_wall_crown = |b: &mut Builder, span: [i16; 2], front: bool| {
+        match rl.crown {
+            RoofCrown::FlatCoping => flat_coping(b, p, span, top),
+            RoofCrown::SteppedParapet { step } => stepped_parapet(b, p, span, roof, plan.parapet, if front { step } else { 0 }),
+            RoofCrown::HeavyCornice => heavy_cornice(b, p, span, top),
+            RoofCrown::Pediment => {
+                cornice(b, p, span, top);
+                if front && !layout.has_turret && span[1] - span[0] >= 160 {
+                    let ped_w = ((span[1] - span[0]) * 2 / 5).clamp(112, 224);
+                    pediment_crown(b, p, f32::from(span[0] + span[1]) * 0.5, ped_w, top, 36);
+                }
+            }
+            RoofCrown::TileEave => tile_eave(b, p, span, roof, plan.parapet),
+            RoofCrown::ShapedParapet => shaped_parapet(b, p, span, roof, plan.parapet, front),
+            RoofCrown::Cornice { .. } | RoofCrown::GablePeak | RoofCrown::Mansard => cornice(b, p, span, top),
+        }
+        if !matches!(rl.crown, RoofCrown::TileEave) {
+            emit_extra_brackets(b, span, is_cornice_crown);
+        }
+    };
+    emit_wall_crown(b, [crown_from, plan.w], true);
+    if plan.corner {
+        b.at(0.0, 0.0, 0.0, 6, |b| emit_wall_crown(b, [-plan.d, -crown_from], false));
+    }
+    if plan.right_street {
+        b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| emit_wall_crown(b, [0, plan.d], false));
+    }
+    if plan.back_street {
+        b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| emit_wall_crown(b, [0, plan.w], false));
+    }
+    if rl.explicit_override {
+        emit_all_bays(b, choices.bay.cap);
+        party_coping(b, plan, party_kind);
+    } else {
+        party_coping(b, plan, party_kind);
+        emit_all_bays(b, choices.bay.cap);
     }
 }
 
@@ -1363,15 +2001,18 @@ pub struct GroundPlan {
     pub zones: Vec<GroundZone>,
     pub garages: Vec<Garage>,
     pub single_storey: bool,
+    /// Composite San Francisco garage-plus-raised-stoop front (`GroundPattern::GarageStoop` on multi-storey `Garages`).
+    pub garage_stoop: bool,
 }
 
-/// Plans the ground-floor zones, elevations, and garage bays for any `(style, trade, floors)` combination.
-pub fn plan_ground(site: &Site, style: HouseStyle, w: i16, stair: [i16; 2], door: i16) -> GroundPlan {
-    let trade = site.house_trade();
+/// Plans the ground-floor zones, elevations, and garage bays from resolved [`HouseChoices`].
+pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2], door: i16) -> GroundPlan {
+    let trade = choices.ground.trade;
     let single_storey = site.floors == 0;
+    let garage_stoop = trade == HouseTrade::Garages && choices.ground.pattern == GroundPattern::GarageStoop && !single_storey;
     let ground = |a: i16| round4(site.ground(FRONT, f32::from(a)) + 1.0);
     let street_y = ground(door);
-    let lobby = if trade == HouseTrade::Stoop { street_y + STOOP_RISE } else { street_y };
+    let lobby = if trade == HouseTrade::Stoop || garage_stoop { street_y + STOOP_RISE } else { street_y };
 
     let mut zones = Vec::new();
     let mut garages = Vec::new();
@@ -1411,7 +2052,7 @@ pub fn plan_ground(site: &Site, style: HouseStyle, w: i16, stair: [i16; 2], door
         }
         let lobby_eff = zones.first().map_or(lobby, |z| z.floor);
         let street_eff = if trade == HouseTrade::Stoop { lobby_eff - STOOP_RISE } else { lobby_eff };
-        return GroundPlan { trade, street_y: street_eff, lobby: lobby_eff, zones, garages, single_storey };
+        return GroundPlan { trade, street_y: street_eff, lobby: lobby_eff, zones, garages, single_storey, garage_stoop: false };
     }
 
     // Multi-storey building (`floors >= 1`): flanking zones beside the central/side stair hall `[stair[0], stair[1]]`.
@@ -1431,17 +2072,17 @@ pub fn plan_ground(site: &Site, style: HouseStyle, w: i16, stair: [i16; 2], door
         };
         zones.push(GroundZone { a: span, floor, door_mid });
         if trade == HouseTrade::Garages {
-            let max_dw = if matches!(style, HouseStyle::ModernFlat) { 196 } else { 116 };
+            let max_dw = choices.ground.garage_max_w;
             let door_w = (wide - 24).clamp(76, max_dw) & !1;
-            let door_h = if matches!(style, HouseStyle::ModernFlat) { 88 } else { 86 };
+            let door_h = choices.ground.garage_h;
             garages.push(Garage { a: span, floor, door: [door_w, door_h] });
         }
     }
-    GroundPlan { trade, street_y, lobby, zones, garages, single_storey }
+    GroundPlan { trade, street_y, lobby, zones, garages, single_storey, garage_stoop }
 }
 
 /// Ground-floor slabs for `common::shell` across all 5 trades and `floors == 0..=10`.
-pub fn ground_halls(plan: &Plan, gp: &GroundPlan, style: HouseStyle) -> Vec<Hall> {
+pub fn ground_halls(plan: &Plan, gp: &GroundPlan, choices: &HouseChoices) -> Vec<Hall> {
     let back = plan.d - WALL;
     let [s0, s1] = plan.stair;
     let zone_floor = match gp.trade {
@@ -1451,17 +2092,14 @@ pub fn ground_halls(plan: &Plan, gp: &GroundPlan, style: HouseStyle) -> Vec<Hall
         HouseTrade::Lobby => kind(CONCRETE, colour(3, 1)),
         HouseTrade::Stoop => kind(WOOD, colour(2, 8)),
     };
-    let lobby_floor = match (gp.trade, style) {
-        (HouseTrade::Lobby, _) => kind(CONCRETE, colour(3, 1)),
-        (HouseTrade::Garages, HouseStyle::ModernFlat) => kind(CONCRETE, grey(5)),
-        _ => kind(CONCRETE, colour(3, 7)),
-    };
+    let lobby_floor = choices.ground.lobby_floor;
     let mut out = Vec::new();
     for z in &gp.zones {
-        out.push(Hall { a: z.a, o: [0, back], y: z.floor, floor: zone_floor });
+        // Inset interior floor slabs past outer cladding `[0, 4]` so rotated street walls never bleed floor concrete.
+        out.push(Hall { a: z.a, o: [4, back], y: z.floor, floor: zone_floor });
     }
     if !gp.single_storey {
-        out.push(Hall { a: [(s0 - PARTITION).max(WALL), (s1 + PARTITION).min(plan.w - WALL)], o: [0, back], y: gp.lobby, floor: lobby_floor });
+        out.push(Hall { a: [(s0 - PARTITION).max(WALL), (s1 + PARTITION).min(plan.w - WALL)], o: [4, back], y: gp.lobby, floor: lobby_floor });
     }
     out
 }
@@ -1478,7 +2116,7 @@ pub fn ground_lobby_doors(plan: &Plan, gp: &GroundPlan) -> (Vec<(i16, i16)>, Vec
     }
     let (mut left, mut right) = (Vec::new(), Vec::new());
     for z in &gp.zones {
-        let door_y = gp.lobby.min(z.floor);
+        let door_y = if gp.garage_stoop { gp.lobby } else { gp.lobby.min(z.floor) };
         if z.a[1] <= plan.stair[0] {
             left.push((74, door_y));
         } else if z.a[0] >= plan.stair[1] {
@@ -1488,40 +2126,85 @@ pub fn ground_lobby_doors(plan: &Plan, gp: &GroundPlan) -> (Vec<(i16, i16)>, Vec
     (left, right)
 }
 
-/// Builds the street-facing ground elevation for all five [`HouseTrade`] variants across all styles.
+/// Builds the street-facing ground elevation from resolved [`HouseChoices`].
 #[allow(clippy::too_many_arguments)]
-pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site, style: HouseStyle, base_top: i16) {
+pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site, choices: &HouseChoices, base_top: i16) {
     let belt_top = base_top.min(plan.first() - 12);
-    // Horizontal belt / water-table separating ground podium from upper storeys.
-    match style {
-        HouseStyle::BrickCommercial => {
-            for (dy, e, levels) in [([-14, -8], 4, ALL), ([-8, -2], 7, 0b111), ([-2, 0], 10, 0b111)] {
-                b.put(Solid::new(p.trim, [0, plan.w], [belt_top + dy[0], belt_top + dy[1]], [-e, INTO]).fine().seen(levels));
+    // Secondary rear/courtyard wings with no exterior streets get clean residential courtyard windows instead of street shopfronts.
+    if site.extras.has(ORN_SECONDARY_WING) && site.streets == 0 {
+        for (side_idx, span_len, turn) in [(FRONT, plan.w, 0u8), (LEFT, plan.d, 6), (RIGHT, plan.d, 2), (BACK, plan.w, 4)] {
+            if plan.seam_on(side_idx) || span_len < 120 {
+                continue;
             }
-            if plan.corner {
-                b.at(0.0, 0.0, 0.0, 6, |b| {
-                    for (dy, e, levels) in [([-14, -8], 4, ALL), ([-8, -2], 7, 0b111), ([-2, 0], 10, 0b111)] {
-                        b.put(Solid::new(p.trim, [-plan.d, 0], [belt_top + dy[0], belt_top + dy[1]], [-e, INTO]).fine().seen(levels));
-                    }
-                });
+            for (k, pos) in window_centers_in(36, span_len - 36, 140).into_iter().enumerate() {
+                let g_hi = round4(site.ground_between(side_idx, f32::from(pos - 24), f32::from(pos + 24))[1]);
+                let sill = (gp.lobby + 32).max(g_hi + 24);
+                let h = (belt_top - 16 - sill).clamp(28, 52);
+                if belt_top - 16 - sill >= 28 {
+                    let win = grouped_window(b, p, 48, h, 2, (k as u8 * 3) + 2);
+                    let (ax, az) = match side_idx {
+                        FRONT => (f32::from(pos), 0.0),
+                        LEFT => (0.0, f32::from(pos)),
+                        RIGHT => (f32::from(plan.w), f32::from(pos)),
+                        _ => (f32::from(pos), f32::from(plan.d)),
+                    };
+                    b.at(ax, f32::from(sill), az, turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                }
             }
         }
-        HouseStyle::ModernFlat => {
+        return;
+    }
+    // Horizontal belt / water-table separating ground podium from upper storeys.
+    match choices.trim.podium_belt {
+        PodiumBelt::HeavyMoulded => {
+            let draw_belt = |b: &mut Builder, span: [i16; 2]| {
+                for (dy, e, levels) in [([-14, -8], 4, ALL), ([-8, -2], 7, 0b111), ([-2, 0], 10, 0b111)] {
+                    b.put(Solid::new(p.trim, span, [belt_top + dy[0], belt_top + dy[1]], [-e, INTO]).fine().seen(levels));
+                }
+            };
+            draw_belt(b, [0, plan.w]);
+            if plan.corner {
+                b.at(0.0, 0.0, 0.0, 6, |b| draw_belt(b, [-plan.d, 0]));
+            }
+            if plan.right_street {
+                b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| draw_belt(b, [0, plan.d]));
+            }
+            if plan.back_street {
+                b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| draw_belt(b, [0, plan.w]));
+            }
+        }
+        PodiumBelt::Slim => {
             b.put(Solid::new(p.trim, [0, plan.w], [belt_top - 2, belt_top + 1], [-1, INTO]).fine().seen(ALL));
             if plan.corner {
                 b.at(0.0, 0.0, 0.0, 6, |b| {
                     b.put(Solid::new(p.trim, [-plan.d, 0], [belt_top - 2, belt_top + 1], [-1, INTO]).fine().seen(ALL));
                 });
             }
+            if plan.right_street {
+                b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| {
+                    b.put(Solid::new(p.trim, [0, plan.d], [belt_top - 2, belt_top + 1], [-1, INTO]).fine().seen(ALL));
+                });
+            }
+            if plan.back_street {
+                b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| {
+                    b.put(Solid::new(p.trim, [0, plan.w], [belt_top - 2, belt_top + 1], [-1, INTO]).fine().seen(ALL));
+                });
+            }
         }
-        HouseStyle::Edwardian => {
+        PodiumBelt::EdwardianBelt => {
             belt(b, p, [0, plan.w], belt_top);
             if plan.corner {
                 b.at(0.0, 0.0, 0.0, 6, |b| belt(b, p, [-plan.d, 0], belt_top));
             }
+            if plan.right_street {
+                b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| belt(b, p, [0, plan.d], belt_top));
+            }
+            if plan.back_street {
+                b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| belt(b, p, [0, plan.w], belt_top));
+            }
         }
-        HouseStyle::StuccoApartment | HouseStyle::VictorianFlat => {
-            let wt = if gp.trade == HouseTrade::Stoop && matches!(style, HouseStyle::VictorianFlat) && !site.dark_base() {
+        PodiumBelt::WaterTable { stoop_at_lobby } => {
+            let wt = if gp.trade == HouseTrade::Stoop && stoop_at_lobby && !site.dark_base() {
                 gp.lobby
             } else {
                 belt_top
@@ -1532,26 +2215,36 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                     b.put(Solid::new(p.trim, [-plan.d, 0], [wt - 4, wt + 2], [-4, INTO]).fine().seen(ALL));
                 });
             }
+            if plan.right_street {
+                b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| {
+                    b.put(Solid::new(p.trim, [0, plan.d], [wt - 4, wt + 2], [-4, INTO]).fine().seen(ALL));
+                });
+            }
+            if plan.back_street {
+                b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| {
+                    b.put(Solid::new(p.trim, [0, plan.w], [wt - 4, wt + 2], [-4, INTO]).fine().seen(ALL));
+                });
+            }
         }
     }
 
     match gp.trade {
         HouseTrade::Grocery | HouseTrade::Cafe => {
             let is_cafe = gp.trade == HouseTrade::Cafe;
-            let head = (belt_top - 22).max(gp.lobby + 92);
-            let front_foot = round4(site.ground_between(FRONT, 0.0, f32::from(plan.w))[0]) - 16;
-            if matches!(style, HouseStyle::BrickCommercial) || site.dark_base() {
-                b.put(Solid::new(p.base, [0, plan.w], [front_foot, front_foot + 24], [-1, 4]).fine().seen(0b111));
-            }
+            let head_cap = belt_top - 20;
+            let want_recessed = choices.entry.recessed_shop_entry;
+            let want_awning = choices.trim.awning;
 
-            // Residential stair entry portal for multi-storey buildings.
-            if !gp.single_storey {
+            // Residential stair entry portal for multi-storey buildings (skipped if front is an internal wing seam).
+            if !gp.single_storey && !plan.seam_on(FRONT) {
                 let door_at = f32::from(plan.door());
                 let ly = gp.lobby;
-                let max_h = (head - ly - 18).clamp(74, 86);
-                match style {
-                    HouseStyle::ModernFlat => modern_side_entry(b, p, door_at, f32::from(ly), 46, max_h),
-                    HouseStyle::StuccoApartment => deco_lobby_portal(b, p, door_at, f32::from(ly), 50, max_h),
+                let max_h = (head_cap - ly - 18).clamp(74, 86);
+                match choices.entry.portal {
+                    EntryStyle::ModernSide => modern_side_entry(b, p, door_at, f32::from(ly), 46, max_h),
+                    EntryStyle::DecoPortal => deco_lobby_portal(b, p, door_at, f32::from(ly), 50, max_h),
+                    EntryStyle::ArchedPortal => arched_portal(b, p, door_at, f32::from(ly), 50, max_h),
+                    EntryStyle::RecessedAlcove => recessed_alcove_entry(b, p, door_at, f32::from(ly), 48, max_h),
                     _ => {
                         let lobby_door = street_door(b, p, 46, max_h, 1);
                         b.put(Solid::new(p.base, [plan.door() - 30, plan.door() + 30], [ly - 20, ly], [-8, 4]).fine());
@@ -1567,149 +2260,284 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
             }
 
             // Shopfront / Café display glass bays & open street entrances across every ground zone.
+            // Every bay's head is anchored strictly to human street scale (`~2.85..3.1 m` above local sidewalk/floor,
+            // NEVER ballooning to 4.5..5.5 m downhill!), separated by solid 40..50 cm masonry piers so wide commercial
+            // fronts read as authentic stepped SF storefronts with solid spandrel masonry above downhill bays.
             let signs: &[&str] = if is_cafe {
                 &["CAFE", "COFFEE", "BAKERY", "BISTRO"]
             } else {
                 &["DRY GOODS", "MERCHANT", "GROCERY", "MARKET"]
             };
-            for (idx, z) in gp.zones.iter().enumerate() {
-                let wide = z.a[1] - z.a[0];
-                let inner = [z.a[0] + 10, z.a[1] - 10];
-                let avail = inner[1] - inner[0];
-                if avail < 60 {
-                    continue;
-                }
-                let door_w = 46.min(avail - 14);
-                let door_h = (head - z.floor - 18).clamp(76, 88);
-                let shop_entry = street_door(b, p, door_w, door_h, 1);
-                b.put(Solid::new(p.base, [z.door_mid - door_w / 2 - 4, z.door_mid + door_w / 2 + 4], [z.floor - 20, z.floor], [-8, 4]).fine());
-                b.stand(shop_entry, f32::from(z.door_mid), f32::from(z.floor), 0.0, 0, false);
-
-                // Glazing spans on either/both sides of the open entrance door.
-                let spans = [
-                    [inner[0], z.door_mid - door_w / 2 - 8],
-                    [z.door_mid + door_w / 2 + 8, inner[1]],
-                ];
-                let bar = (head - 30).max(z.floor + 70);
-                for gspan in spans {
-                    let gw = gspan[1] - gspan[0];
-                    if gw < 40 {
+            if !plan.seam_on(FRONT) {
+                for (idx, z) in gp.zones.iter().enumerate() {
+                    let wide = z.a[1] - z.a[0];
+                    let inner = [z.a[0] + 12, z.a[1] - 12];
+                    let avail = inner[1] - inner[0];
+                    if avail < 60 {
                         continue;
                     }
-                    let n_bays = (gw / 110).clamp(1, 3);
-                    let step = gw / n_bays;
-                    for k in 0..n_bays {
-                        let b0 = gspan[0] + k * step;
-                        let b1 = b0 + step - 8;
-                        let bw = (b1 - b0).max(32);
-                        let [low, high] = site.ground_between(FRONT, f32::from(b0), f32::from(b1));
-                        let min_sill = if is_cafe { z.floor + 14 } else { z.floor + 16 };
-                        let sill = min_sill.max(round4(high) + 12).min(bar - 22);
-                        if bar - sill < 18 {
+                    // On wide commercial zones (`>= 280 q` = `7.0 m`), subdivide into 2 human-scale storefronts
+                    // (each with its own recessed entrance + 1..2 framed display bays) instead of one giant glass wall.
+                    let sub_zones: Vec<([i16; 2], i16)> = if wide >= 280 {
+                        let mid = (inner[0] + inner[1]) / 2;
+                        let s0 = [inner[0], mid - 10];
+                        let s1 = [mid + 10, inner[1]];
+                        let d0 = if z.door_mid < mid { z.door_mid.clamp(s0[0] + 28, s0[1] - 28) } else { (s0[0] + s0[1]) / 2 };
+                        let d1 = if z.door_mid >= mid { z.door_mid.clamp(s1[0] + 28, s1[1] - 28) } else { (s1[0] + s1[1]) / 2 };
+                        vec![(s0, d0), (s1, d1)]
+                    } else {
+                        vec![(inner, z.door_mid.clamp(inner[0] + 26, inner[1] - 26))]
+                    };
+
+                    for (sub_i, (span, door_mid)) in sub_zones.into_iter().enumerate() {
+                        let sub_w = span[1] - span[0];
+                        if sub_w < 56 {
                             continue;
                         }
-                        let win = if is_cafe {
-                            cafe_shopfront(b, p, bw, round4(low) - 16, sill, bar, head)
+                        let door_grade = round4(site.ground(FRONT, f32::from(door_mid)) + 1.0);
+                        let entry_y = if sub_i == 0 && (door_grade - z.floor).abs() <= 24 { z.floor } else { z.floor.min(door_grade + 12).max(door_grade - 12) };
+                        let door_w = 44.min(sub_w - 16);
+                        let door_h = (head_cap - entry_y - 18).clamp(76, 84);
+                        if want_recessed && sub_w >= 88 {
+                            recessed_shop_entry(b, p, f32::from(door_mid), f32::from(entry_y), door_w, door_h);
                         } else {
-                            commercial_shopfront(b, p, bw, round4(low) - 16, sill, bar, head)
-                        };
-                        b.stand(win, f32::from((b0 + b1) / 2), 0.0, 0.0, 0, false);
-                    }
-                }
-                // Fascia sign mounted strictly on solid masonry/wood entablature above both transoms and door head.
-                let door_clear_top = z.floor + door_h + 18;
-                if wide >= 130 && belt_top - head >= 22 && door_clear_top <= belt_top - 18 {
-                    let name = signs[(site.seed as usize + idx) % signs.len()];
-                    let bw = board_width(name, 14).min(wide - 24);
-                    if bw >= 36 {
-                        let mid = (z.a[0] + z.a[1]) / 2;
-                        // Architectural signboard frieze backing behind the fascia sign (ensures solid anchor at any turn).
-                        b.put(Solid::new(p.base, [mid - bw / 2 - 4, mid + bw / 2 + 4], [belt_top - 19, belt_top - 2], [-2, INTO]).fine().seen(ALL));
-                        name_board(b, [mid, belt_top - 4, -1], [bw, 14], [p.shop, p.gold, p.trim], name, [false, true], site.seed ^ (idx as u32 + 17));
+                            let shop_entry = street_door(b, p, door_w, door_h, 1);
+                            b.put(Solid::new(p.base, [door_mid - door_w / 2 - 4, door_mid + door_w / 2 + 4], [entry_y - 20, entry_y], [-8, 4]).fine());
+                            b.stand(shop_entry, f32::from(door_mid), f32::from(entry_y), 0.0, 0, false);
+                        }
+
+                        // Glazing spans flanking the shop entrance, separated by real 40..50 cm (`16..20 q`) masonry piers.
+                        let spans = [
+                            [span[0], door_mid - door_w / 2 - 14],
+                            [door_mid + door_w / 2 + 14, span[1]],
+                        ];
+                        let mut zone_head_max = entry_y + door_h + 22;
+                        for gspan in spans {
+                            let gw = gspan[1] - gspan[0];
+                            if gw < 38 {
+                                continue;
+                            }
+                            let target_bay = if site.extras.shop_bays > 0 {
+                                (gw / i16::from(site.extras.shop_bays.clamp(1, 4))).clamp(50, 90)
+                            } else {
+                                80
+                            };
+                            let n_bays = ((gw + 16) / target_bay).clamp(1, 4);
+                            let pier = if n_bays >= 2 && gw >= 116 { 16 } else { 8 };
+                            let bw = ((gw - (n_bays - 1) * pier) / n_bays).max(32);
+                            for k in 0..n_bays {
+                                let b0 = gspan[0] + k * (bw + pier);
+                                let b1 = (b0 + bw).min(gspan[1]);
+                                let cur_w = b1 - b0;
+                                if cur_w < 30 {
+                                    continue;
+                                }
+                                let [low, high] = site.ground_between(FRONT, f32::from(b0), f32::from(b1));
+                                let local_high = round4(high);
+                                let local_grade = local_high.max(entry_y);
+                                let min_sill = if is_cafe { entry_y + 16 } else { entry_y + 22 };
+                                let sill = min_sill.max(local_high + if is_cafe { 12 } else { 16 });
+                                // Human-scale storefront head (`~2.85..3.05 m` over local floor/sidewalk), capped cleanly below `belt_top`.
+                                let target_head = (entry_y + 112).max(local_grade + 102).min(local_grade + 120);
+                                let bay_head = target_head.min(head_cap).max(sill + 44);
+                                if bay_head > belt_top - 10 {
+                                    continue;
+                                }
+                                let bar = (entry_y + door_h).clamp(sill + 42, bay_head - 18);
+                                if bar - sill < 24 {
+                                    continue;
+                                }
+                                zone_head_max = zone_head_max.max(bay_head);
+                                let win = if is_cafe {
+                                    cafe_shopfront(b, p, cur_w, round4(low) - 16, sill, bar, bay_head)
+                                } else {
+                                    commercial_shopfront(b, p, cur_w, round4(low) - 16, sill, bar, bay_head)
+                                };
+                                let mid_x = f32::from((b0 + b1) / 2);
+                                b.stand(win, mid_x, 0.0, 0.0, 0, false);
+                                if want_awning && cur_w >= 48 && bay_head - local_high >= 96 {
+                                    b.at(mid_x, f32::from(bay_head + 2), 0.0, 0, |b| {
+                                        awning(b, p, cur_w + 4, site.seed ^ ((idx as u32) * 19 + (sub_i as u32) * 7 + k as u32));
+                                    });
+                                }
+                            }
+                        }
+                        // Storefront fascia signboard mounted directly on the storefront entablature above `zone_head_max`
+                        // (leaves clean solid brick/stucco spandrel masonry above downhill storefronts up to `belt_top`).
+                        let sign_top = (zone_head_max + 20).min(belt_top - 4);
+                        if choices.trim.fascia_sign && sub_w >= 64 && sign_top - zone_head_max >= 14 {
+                            // Full-width framed commercial fascia entablature band (`ORN2_FASCIA`).
+                            let fa = [span[0] - 4, span[1] + 4];
+                            b.put(Solid::new(p.shop, fa, [sign_top - 18, sign_top + 1], [-2, INTO]).fine().seen(ALL));
+                            b.put(Solid::new(p.trim, fa, [sign_top, sign_top + 3], [-5, INTO]).fine().seen(0b111));
+                            b.put(Solid::new(p.trim, fa, [sign_top - 20, sign_top - 18], [-4, INTO]).fine().seen(0b111));
+                            b.put(Solid::new(p.gilt, fa, [sign_top - 17, sign_top - 16], [-3, 0]).fine().seen(0b11));
+                        }
+                        if sub_w >= 104 && sign_top - zone_head_max >= 14 {
+                            let name = signs[(site.seed as usize + idx + sub_i) % signs.len()];
+                            let bw = board_width(name, 12).min(sub_w - 20);
+                            if bw >= 36 {
+                                let mid = (span[0] + span[1]) / 2;
+                                let sign_o = if choices.trim.fascia_sign { -2 } else { -1 };
+                                if !choices.trim.fascia_sign {
+                                    b.put(Solid::new(p.base, [mid - bw / 2 - 4, mid + bw / 2 + 4], [sign_top - 16, sign_top + 1], [-2, INTO]).fine().seen(ALL));
+                                }
+                                name_board(b, [mid, sign_top, sign_o], [bw, 12], [p.shop, p.gold, p.trim], name, [false, true], site.seed ^ ((idx * 3 + sub_i) as u32 + 17));
+                            }
+                        }
                     }
                 }
             }
 
-            // Corner side-street glazing bays stepping along the side slope.
-            if plan.corner {
-                let side_len = (plan.d - 80).max(0);
-                let n_side = (side_len / 130).clamp(1, 4);
-                let step = side_len / n_side.max(1);
-                let ref_floor = gp.zones.first().map_or(gp.lobby, |z| z.floor);
-                for k in 0..n_side {
-                    let o0 = 40 + k * step;
-                    let o1 = o0 + step - 18;
-                    if o1 - o0 < 40 {
+            if choices.ground.side_ground == SideGround::Auto {
+                // Side-street shopfront bays: keep a solid structural masonry corner pier (`>= 64..96 q`) so diagonal
+                // views through front corner windows never see empty blue sky out the side glass, cap every bay's head
+                // at human street scale (`~2.8 m`), and switch to clean framed masonry windows on steep uphill/downhill slopes.
+                let shop_back = (plan.d - 200).clamp(220.min(plan.d - 80), 460.min(plan.d - 80));
+                let corner_pier = (plan.d / 4).clamp(64, 96);
+                for (side_idx, active, wall_x, turn) in [(LEFT, plan.corner, 0.0f32, 6u8), (RIGHT, plan.right_street, f32::from(plan.w), 2u8)] {
+                    if !active || plan.seam_on(side_idx) {
                         continue;
                     }
-                    let [low, high] = site.ground_between(LEFT, f32::from(o0), f32::from(o1));
-                    let bar = (head - 30).max(ref_floor + 70);
-                    let sill = (ref_floor + 16).max(round4(high) + 14).min(bar - 20);
-                    if bar - sill >= 20 {
-                        let win = if is_cafe {
-                            cafe_shopfront(b, p, o1 - o0, round4(low) - 16, sill, bar, head)
-                        } else {
-                            commercial_shopfront(b, p, o1 - o0, round4(low) - 16, sill, bar, head)
-                        };
-                        b.at(0.0, 0.0, f32::from((o0 + o1) / 2), 6, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                    let ref_floor = if side_idx == LEFT {
+                        gp.zones.first().map_or(gp.lobby, |z| z.floor)
+                    } else {
+                        gp.zones.last().map_or(gp.lobby, |z| z.floor)
+                    };
+                    let front_span = (shop_back - corner_pier - 20).max(0);
+                    let n_front = ((front_span + 18) / 94).clamp(1, 3);
+                    let pier = if n_front >= 2 { 18 } else { 12 };
+                    let bw = if n_front > 0 { (front_span - (n_front - 1) * pier) / n_front } else { 0 };
+                    let mut last_o1 = corner_pier;
+                    for k in 0..n_front {
+                        let o0 = corner_pier + k * (bw + pier);
+                        let o1 = (o0 + bw).min(shop_back - 16);
+                        if o1 - o0 < 40 {
+                            continue;
+                        }
+                        last_o1 = o1;
+                        let [low, high] = site.ground_between(side_idx, f32::from(o0), f32::from(o1));
+                        let local_high = round4(high);
+                        let local_grade = local_high.max(ref_floor);
+                        let side_head = (ref_floor + 112).max(local_grade + 100).min(local_grade + 118).min(head_cap);
+                        let bar = (side_head - 26).max(ref_floor + 68);
+                        let sill = (ref_floor + if is_cafe { 16 } else { 22 }).max(local_high + if is_cafe { 12 } else { 16 }).min(bar - 24);
+                        let uphill_sill = sill - ref_floor > 48;
+                        let steep_drop = sill - round4(low) > 84;
+                        if !uphill_sill && !steep_drop && bar - sill >= 26 && side_head - sill >= 48 {
+                            let win = if is_cafe {
+                                cafe_shopfront(b, p, o1 - o0, round4(low) - 16, sill, bar, side_head)
+                            } else {
+                                commercial_shopfront(b, p, o1 - o0, round4(low) - 16, sill, bar, side_head)
+                            };
+                            b.at(wall_x, 0.0, f32::from((o0 + o1) / 2), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                        } else if side_head - sill >= 30 {
+                            let win = grouped_window(b, p, (o1 - o0).clamp(48, 80) & !1, (side_head - sill).clamp(30, 56), 2, 4);
+                            b.at(wall_x, f32::from(sill), f32::from((o0 + o1) / 2), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                        }
+                    }
+                    // Rear side-street stockroom/shop windows behind the front bay so no street-facing flank sits blank.
+                    let rear_start = shop_back.max(last_o1 + 28);
+                    if plan.d - rear_start >= 84 {
+                        for o in window_centers_in(rear_start + 16, plan.d - 36, 148) {
+                            let g_hi = round4(site.ground_between(side_idx, f32::from(o - 24), f32::from(o + 24))[1]);
+                            let sill = (ref_floor + 36).max(g_hi + 28);
+                            let h = (head_cap - sill).clamp(26, 48);
+                            if head_cap - sill >= 26 {
+                                let win = grouped_window(b, p, 52, h, 2, 16);
+                                b.at(wall_x, f32::from(sill), f32::from(o), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                            }
+                        }
+                    }
+                }
+            }
+            if plan.back_street && !plan.seam_on(BACK) {
+                let ref_floor = gp.lobby;
+                for a in window_centers_in(44, plan.w - 44, 156) {
+                    let g_hi = round4(site.ground_between(BACK, f32::from(a - 24), f32::from(a + 24))[1]);
+                    let sill = (ref_floor + 40).max(g_hi + 28);
+                    let h = (head_cap - sill).clamp(26, 48);
+                    if head_cap - sill >= 26 {
+                        let win = window(b, p, 44, h, 12);
+                        b.at(f32::from(a), f32::from(sill), f32::from(plan.d), 4, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
                     }
                 }
             }
         }
         HouseTrade::Garages => {
+            let dark_plinth = site.dark_base();
             for g in &gp.garages {
                 let span = g.a[1] - g.a[0];
                 if span >= 340 {
                     let each_w = ((span - 44) / 2).clamp(112, 180) & !1;
                     for mid in [g.a[0] + span / 4, g.a[1] - span / 4] {
                         let g_y = round4(site.ground(FRONT, f32::from(mid)) + 1.0).clamp(g.floor - 8, g.floor + 8);
-                        let door = if matches!(style, HouseStyle::ModernFlat) {
+                        let door = if choices.ground.modern_garage_door {
                             modern_garage_door(b, p, each_w, g.door[1])
                         } else {
-                            garage_door(b, p, each_w, g.door[1])
+                            sectional_garage_door(b, p, each_w, g.door[1], dark_plinth)
                         };
                         b.stand(door, f32::from(mid), f32::from(g_y), 0.0, 0, false);
                     }
                 } else {
                     let mid = f32::from(g.a[0] + g.a[1]) * 0.5;
-                    let door = if matches!(style, HouseStyle::ModernFlat) {
+                    let door = if choices.ground.modern_garage_door {
                         modern_garage_door(b, p, g.door[0], g.door[1])
                     } else {
-                        garage_door(b, p, g.door[0], g.door[1])
+                        sectional_garage_door(b, p, g.door[0], g.door[1], dark_plinth)
                     };
                     b.stand(door, mid, f32::from(g.floor), 0.0, 0, false);
                 }
             }
-            // Open walkable pedestrian entry beside/between the garages.
+            // Open walkable pedestrian entry beside/between the garages (`GarageStoop` elevates a real stoop!).
             let entry_a = if gp.single_storey {
                 f32::from(gp.zones.first().map_or(plan.door(), |z| z.door_mid))
             } else {
                 f32::from(plan.door())
             };
-            let max_h = (belt_top - gp.lobby - 18).clamp(74, 88);
-            match style {
-                HouseStyle::ModernFlat => modern_side_entry(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
-                HouseStyle::StuccoApartment => deco_lobby_portal(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
-                _ => {
-                    let door = street_door(b, p, 46, max_h, 1);
-                    let da = entry_a as i16;
-                    b.put(Solid::new(p.base, [da - 28, da + 28], [gp.lobby - 20, gp.lobby], [-8, 4]).fine());
-                    b.stand(door, entry_a, f32::from(gp.lobby), 0.0, 0, false);
-                    b.lamp(entry_a, f32::from(gp.lobby + max_h + 6), -8.0, 0.7);
+            if gp.garage_stoop {
+                let door_h = (belt_top - gp.lobby - 36).clamp(72, 82);
+                raised_stoop(b, p, entry_a, gp.street_y, STOOP_RISE, 46, door_h);
+            } else {
+                let max_h = (belt_top - gp.lobby - 18).clamp(74, 88);
+                match choices.entry.portal {
+                    EntryStyle::ModernSide => modern_side_entry(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
+                    EntryStyle::DecoPortal => deco_lobby_portal(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
+                    EntryStyle::ArchedPortal => arched_portal(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
+                    EntryStyle::RecessedAlcove => recessed_alcove_entry(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
+                    _ => {
+                        let door = street_door(b, p, 46, max_h, 1);
+                        let da = entry_a as i16;
+                        b.put(Solid::new(p.base, [da - 28, da + 28], [gp.lobby - 20, gp.lobby], [-8, 4]).fine());
+                        b.stand(door, entry_a, f32::from(gp.lobby), 0.0, 0, false);
+                        b.lamp(entry_a, f32::from(gp.lobby + max_h + 6), -8.0, 0.7);
+                    }
                 }
             }
-            if plan.corner {
-                // High clerestory windows along side street above garage bay.
-                let n = ((plan.d - 120) / 140).clamp(1, 3);
-                let step = (plan.d - 120) / n.max(1);
-                for k in 0..n {
-                    let o = 60 + k * step + step / 2;
-                    let g_hi = round4(site.ground(LEFT, f32::from(o)));
-                    let sill = (gp.lobby + 44).max(g_hi + 32);
-                    let h = (belt_top - 14 - sill).min(40);
-                    if h >= 22 {
-                        let win = window(b, p, 36, h, 16);
-                        b.at(0.0, f32::from(sill), f32::from(o), 6, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+            if choices.trim.fascia_sign && !plan.seam_on(FRONT) && !gp.garage_stoop && belt_top - gp.street_y >= 110 && plan.w >= 140 {
+                // Commercial garage/service fascia frieze band above openings (`ORN2_FASCIA`).
+                let fa = [12, plan.w - 12];
+                b.put(Solid::new(p.shop, fa, [belt_top - 20, belt_top - 4], [-2, INTO]).fine().seen(ALL));
+                b.put(Solid::new(p.trim, fa, [belt_top - 4, belt_top - 1], [-5, INTO]).fine().seen(0b111));
+                b.put(Solid::new(p.trim, fa, [belt_top - 22, belt_top - 20], [-4, INTO]).fine().seen(0b111));
+            }
+            if choices.ground.side_ground == SideGround::Auto {
+                for (side_idx, active, wall_x, turn) in [(LEFT, plan.corner, 0.0f32, 6u8), (RIGHT, plan.right_street, f32::from(plan.w), 2u8)] {
+                    if !active {
+                        continue;
+                    }
+                    // High clerestory windows along side street above garage bay.
+                    let n = ((plan.d - 120) / 140).clamp(1, 3);
+                    let step = (plan.d - 120) / n.max(1);
+                    for k in 0..n {
+                        let o = 60 + k * step + step / 2;
+                        let g_hi = round4(site.ground(side_idx, f32::from(o)));
+                        let sill = (gp.lobby + 44).max(g_hi + 32);
+                        let h = (belt_top - 14 - sill).min(40);
+                        if h >= 22 {
+                            let win = window(b, p, 36, h, 16);
+                            b.at(wall_x, f32::from(sill), f32::from(o), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                        }
                     }
                 }
             }
@@ -1721,7 +2549,16 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                 f32::from(plan.door())
             };
             let max_h = (belt_top - gp.lobby - 22).clamp(76, 90);
-            deco_lobby_portal(b, p, portal_a, f32::from(gp.lobby), 54, max_h);
+            if choices.entry.explicit_portal {
+                match choices.entry.portal {
+                    EntryStyle::ArchedPortal => arched_portal(b, p, portal_a, f32::from(gp.lobby), 54, max_h),
+                    EntryStyle::RecessedAlcove => recessed_alcove_entry(b, p, portal_a, f32::from(gp.lobby), 52, max_h),
+                    EntryStyle::ModernSide => modern_side_entry(b, p, portal_a, f32::from(gp.lobby), 50, max_h),
+                    _ => deco_lobby_portal(b, p, portal_a, f32::from(gp.lobby), 54, max_h),
+                }
+            } else {
+                deco_lobby_portal(b, p, portal_a, f32::from(gp.lobby), 54, max_h);
+            }
             // Flanking ground-floor lobby/office windows clear of the portal and street slope.
             for z in &gp.zones {
                 let centers = if gp.single_storey {
@@ -1739,22 +2576,38 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                     let ww = (span_w - 32).clamp(46, 92) & !1;
                     let panes = if ww >= 76 { 3 } else { 2 };
                     let g_hi = round4(site.ground_between(FRONT, f32::from(mid - ww / 2), f32::from(mid + ww / 2))[1]);
-                    let sill = (gp.lobby + 28).max(g_hi + 20);
-                    let h = (belt_top - 14 - sill).min(56);
-                    if h >= 26 {
+                    let sill = (gp.lobby + 34).max(g_hi + 28);
+                    let h = (belt_top - 16 - sill).min(56);
+                    if h >= 32 {
                         let win = grouped_window(b, p, ww, h, panes, 2);
                         b.stand(win, f32::from(mid), f32::from(sill), 0.0, 0, false);
                     }
                 }
             }
-            if plan.corner {
-                for pos in window_centers_in(36, plan.d - 36, 152) {
-                    let g_hi = round4(site.ground_between(LEFT, f32::from(pos - 36), f32::from(pos + 36))[1]);
-                    let sill = (gp.lobby + 28).max(g_hi + 20);
-                    let h = (belt_top - 14 - sill).min(54);
-                    if h >= 26 {
-                        let win = grouped_window(b, p, 72, h, 3, 4);
-                        b.at(0.0, f32::from(sill), f32::from(pos), 6, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+            if choices.ground.side_ground == SideGround::Auto {
+                for (side_idx, active, wall_x, turn) in [(LEFT, plan.corner, 0.0f32, 6u8), (RIGHT, plan.right_street, f32::from(plan.w), 2u8)] {
+                    if !active {
+                        continue;
+                    }
+                    for pos in window_centers_in(36, plan.d - 36, 152) {
+                        let g_hi = round4(site.ground_between(side_idx, f32::from(pos - 36), f32::from(pos + 36))[1]);
+                        let sill = (gp.lobby + 34).max(g_hi + 28);
+                        let h = (belt_top - 16 - sill).min(54);
+                        if h >= 32 {
+                            let win = grouped_window(b, p, 72, h, 3, 4);
+                            b.at(wall_x, f32::from(sill), f32::from(pos), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                        }
+                    }
+                }
+            }
+            if plan.back_street {
+                for pos in window_centers_in(44, plan.w - 44, 156) {
+                    let g_hi = round4(site.ground_between(BACK, f32::from(pos - 32), f32::from(pos + 32))[1]);
+                    let sill = (gp.lobby + 34).max(g_hi + 28);
+                    let h = (belt_top - 16 - sill).min(54);
+                    if h >= 32 {
+                        let win = grouped_window(b, p, 64, h, 2, 6);
+                        b.at(f32::from(pos), f32::from(sill), f32::from(plan.d), 4, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
                     }
                 }
             }
@@ -1797,14 +2650,193 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                     }
                 }
             }
-            if plan.corner {
-                for (k, o) in window_centers_in(44, plan.d - 44, 136).into_iter().enumerate() {
-                    let g_hi = round4(site.ground_between(LEFT, f32::from(o - 18), f32::from(o + 18))[1]);
-                    let sill = (gp.lobby + 20).max(g_hi + 16);
-                    let h = (plan.first() - SLAB - 16 - sill).min(72);
+            if choices.ground.side_ground == SideGround::Auto {
+                for (side_idx, active, wall_x, turn) in [(LEFT, plan.corner, 0.0f32, 6u8), (RIGHT, plan.right_street, f32::from(plan.w), 2u8)] {
+                    if !active {
+                        continue;
+                    }
+                    for (k, o) in window_centers_in(44, plan.d - 44, 136).into_iter().enumerate() {
+                        let g_hi = round4(site.ground_between(side_idx, f32::from(o - 18), f32::from(o + 18))[1]);
+                        let sill = (gp.lobby + 20).max(g_hi + 16);
+                        let h = (plan.first() - SLAB - 16 - sill).min(72);
+                        if h >= 28 {
+                            let win = victorian_sash_window(b, p, 32, h, (k as u8 * 3) + 5);
+                            b.at(wall_x, f32::from(sill), f32::from(o), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Explicit side-street ground treatment (`HSX2::side_ground != Auto`): decouples corner flanks from front trade.
+    if choices.ground.side_ground != SideGround::Auto {
+        build_explicit_side_ground(b, p, plan, gp, site, choices, belt_top);
+    }
+
+    // Sidewalk / stoop entry planter boxes (`ORN2_PLANT`), strictly outside doorways, garage aprons, and lot edges.
+    if choices.trim.plants && !plan.seam_on(FRONT) {
+        let entry_a = if gp.single_storey {
+            gp.zones.first().map_or(plan.door(), |z| z.door_mid)
+        } else {
+            plan.door()
+        };
+        let is_stoop = gp.trade == HouseTrade::Stoop || gp.garage_stoop;
+        let dx = if is_stoop { 42 } else { 38 };
+        let o = if is_stoop { -12.0 } else { -10.0 };
+        for (idx, pa) in [entry_a - dx, entry_a + dx].into_iter().enumerate() {
+            if pa < 14 || pa > plan.w - 14 {
+                continue;
+            }
+            let hits_garage = gp.garages.iter().any(|g| {
+                let mid = (g.a[0] + g.a[1]) / 2;
+                let half = g.door[0] / 2 + 12;
+                (pa - mid).abs() < half
+            });
+            if hits_garage {
+                continue;
+            }
+            let py = round4(site.ground(FRONT, f32::from(pa)));
+            let planter = entry_planter(b, p, site.seed ^ (idx as u32 + 1));
+            b.stand(planter, f32::from(pa), f32::from(py), o, 0, false);
+        }
+    }
+}
+
+/// Independent side-street ground-floor treatment (`SideGround::Plain | Windows | Garages | Shop`) so corner
+/// side walls stop blindly mirroring front-street retail or sitting blank on residential/industrial corners.
+fn build_explicit_side_ground(
+    b: &mut Builder,
+    p: &Paint,
+    plan: &Plan,
+    gp: &GroundPlan,
+    site: &Site,
+    choices: &HouseChoices,
+    belt_top: i16,
+) {
+    let head_cap = belt_top - 20;
+    let is_cafe = gp.trade == HouseTrade::Cafe;
+    let dark_plinth = site.dark_base();
+    for (side_idx, active, wall_x, turn) in [(LEFT, plan.corner, 0.0f32, 6u8), (RIGHT, plan.right_street, f32::from(plan.w), 2u8)] {
+        if !active || plan.seam_on(side_idx) {
+            continue;
+        }
+        let ref_floor = if side_idx == LEFT {
+            gp.zones.first().map_or(gp.lobby, |z| z.floor)
+        } else {
+            gp.zones.last().map_or(gp.lobby, |z| z.floor)
+        };
+        match choices.ground.side_ground {
+            SideGround::Auto => {}
+            SideGround::Plain => {
+                // Solid masonry/plinth wall with small high louvered ventilation grilles near the belt.
+                let vent = b.part(format!("side vent grille {} {}", p.trim, p.iron), |b| {
+                    b.put(Solid::new(p.trim, [-14, 14], [-2, 16], [-2, 2]).fine().seen(0b111));
+                    b.put(Solid::new(p.iron, [-12, 12], [0, 14], [-1, 3]).fine().seen(0b11));
+                    b.put(Solid::new(0, [-10, 10], [2, 3], [-1, 2]).fine().seen(NEAREST).row(4, 0, 3));
+                });
+                for o in window_centers_in(64, plan.d - 64, 180) {
+                    let g_hi = round4(site.ground(side_idx, f32::from(o)));
+                    let vy = (belt_top - 28).max(g_hi + 48);
+                    if vy + 18 <= belt_top - 4 {
+                        b.at(wall_x, f32::from(vy), f32::from(o), turn, |b| b.stand(vent, 0.0, 0.0, 0.0, 0, false));
+                    }
+                }
+            }
+            SideGround::Windows => {
+                // Clean evenly spaced framed ground-floor residential/office windows honoring slope clearance.
+                for (k, o) in window_centers_in(44, plan.d - 44, 140).into_iter().enumerate() {
+                    let g_hi = round4(site.ground_between(side_idx, f32::from(o - 28), f32::from(o + 28))[1]);
+                    let sill = (ref_floor + 28).max(g_hi + 22);
+                    let h = (belt_top - 16 - sill).min(56);
                     if h >= 28 {
-                        let win = victorian_sash_window(b, p, 32, h, (k as u8 * 3) + 5);
-                        b.at(0.0, f32::from(sill), f32::from(o), 6, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                        let win = match choices.window.mode {
+                            EffectiveWin::VictorianSash => victorian_sash_window(b, p, 34, h, (k as u8 * 3) + 5),
+                            EffectiveWin::EdwardianSash | EffectiveWin::RecessedSash => window(b, p, 42, h, (k as u8 * 3) + 3),
+                            EffectiveWin::Grouped | EffectiveWin::Ribbon => grouped_window(b, p, 64, h, 2, (k as u8 * 3) + 4),
+                        };
+                        b.at(wall_x, f32::from(sill), f32::from(o), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                    }
+                }
+            }
+            SideGround::Garages => {
+                // 1..2 side-street residential/service garage doors placed in the rear two-thirds clear of the corner,
+                // plus framed ground windows on the front corner span.
+                let rear_lo = (plan.d / 3).clamp(112, plan.d - 120);
+                let rear_hi = (plan.d - 28).max(rear_lo);
+                let rear_span = rear_hi - rear_lo;
+                let n_gar = if rear_span >= 320 { 2 } else if rear_span >= 120 { 1 } else { 0 };
+                for i in 0..n_gar {
+                    let mid = rear_lo + (i32::from(rear_span) * i32::from(2 * i + 1) / i32::from(2 * n_gar)) as i16;
+                    let gw = ((rear_span / n_gar) - 36).clamp(88, choices.ground.garage_max_w) & !1;
+                    let gy = round4(site.ground(side_idx, f32::from(mid)) + 1.0);
+                    let gh = (belt_top - 14 - gy).min(choices.ground.garage_h);
+                    if gh >= 72 {
+                        let door = if choices.ground.modern_garage_door {
+                            modern_garage_door(b, p, gw, gh)
+                        } else {
+                            sectional_garage_door(b, p, gw, gh, dark_plinth)
+                        };
+                        b.at(wall_x, f32::from(gy), f32::from(mid), turn, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
+                    }
+                }
+                // Framed side windows on the front corner span ahead of the garage doors.
+                for (k, o) in window_centers_in(44, (rear_lo - 24).max(44), 120).into_iter().enumerate() {
+                    let g_hi = round4(site.ground_between(side_idx, f32::from(o - 22), f32::from(o + 22))[1]);
+                    let sill = (ref_floor + 30).max(g_hi + 24);
+                    let h = (belt_top - 16 - sill).min(52);
+                    if h >= 28 {
+                        let win = grouped_window(b, p, 48, h, 2, (k as u8 * 3) + 2);
+                        b.at(wall_x, f32::from(sill), f32::from(o), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                    }
+                }
+            }
+            SideGround::Shop => {
+                // Corner wrap-around commercial display glazing bays with solid masonry corner pier & rear windows.
+                let shop_back = (plan.d - 200).clamp(220.min(plan.d - 80), 460.min(plan.d - 80));
+                let corner_pier = (plan.d / 4).clamp(64, 96);
+                let front_span = (shop_back - corner_pier - 20).max(0);
+                let n_front = ((front_span + 18) / 94).clamp(1, 3);
+                let pier = if n_front >= 2 { 18 } else { 12 };
+                let bw = if n_front > 0 { (front_span - (n_front - 1) * pier) / n_front } else { 0 };
+                let mut last_o1 = corner_pier;
+                for k in 0..n_front {
+                    let o0 = corner_pier + k * (bw + pier);
+                    let o1 = (o0 + bw).min(shop_back - 16);
+                    if o1 - o0 < 40 {
+                        continue;
+                    }
+                    last_o1 = o1;
+                    let [low, high] = site.ground_between(side_idx, f32::from(o0), f32::from(o1));
+                    let local_high = round4(high);
+                    let local_grade = local_high.max(ref_floor);
+                    let side_head = (ref_floor + 112).max(local_grade + 100).min(local_grade + 118).min(head_cap);
+                    let bar = (side_head - 26).max(ref_floor + 68);
+                    let sill = (ref_floor + if is_cafe { 16 } else { 22 }).max(local_high + if is_cafe { 12 } else { 16 }).min(bar - 24);
+                    let uphill_sill = sill - ref_floor > 48;
+                    let steep_drop = sill - round4(low) > 84;
+                    if !uphill_sill && !steep_drop && bar - sill >= 26 && side_head - sill >= 48 {
+                        let win = if is_cafe {
+                            cafe_shopfront(b, p, o1 - o0, round4(low) - 16, sill, bar, side_head)
+                        } else {
+                            commercial_shopfront(b, p, o1 - o0, round4(low) - 16, sill, bar, side_head)
+                        };
+                        b.at(wall_x, 0.0, f32::from((o0 + o1) / 2), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                    } else if side_head - sill >= 30 {
+                        let win = grouped_window(b, p, (o1 - o0).clamp(48, 80) & !1, (side_head - sill).clamp(30, 56), 2, 4);
+                        b.at(wall_x, f32::from(sill), f32::from((o0 + o1) / 2), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                    }
+                }
+                let rear_start = shop_back.max(last_o1 + 28);
+                if plan.d - rear_start >= 84 {
+                    for o in window_centers_in(rear_start + 16, plan.d - 36, 148) {
+                        let g_hi = round4(site.ground_between(side_idx, f32::from(o - 24), f32::from(o + 24))[1]);
+                        let sill = (ref_floor + 36).max(g_hi + 28);
+                        let h = (head_cap - sill).clamp(26, 48);
+                        if head_cap - sill >= 26 {
+                            let win = grouped_window(b, p, 52, h, 2, 16);
+                            b.at(wall_x, f32::from(sill), f32::from(o), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                        }
                     }
                 }
             }

@@ -923,6 +923,11 @@ impl LandmarkPack {
     }
 
     #[inline]
+    pub fn apron_cap_at(&self, u: f32, w: f32) -> Option<f32> {
+        self.house.as_ref().and_then(|house| house.apron_cap(u, w))
+    }
+
+    #[inline]
     pub fn mask_at(&self, u: f32, w: f32) -> u8 {
         if self.house.as_ref().is_some_and(|h| h.in_lot(u, w)) {
             return MASK_ERASE_TREE_STEM | MASK_ERASE_TREE_RETURN;
@@ -1835,6 +1840,13 @@ pub fn tread_at(id: u32, u: f32, w: f32) -> Option<f32> {
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.tread_at(u, w)))
 }
 
+pub fn apron_cap_at(id: u32, u: f32, w: f32) -> Option<f32> {
+    if id < HOUSES {
+        return None;
+    }
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.apron_cap_at(u, w)))
+}
+
 pub fn erases_tree(id: u32, u: f32, w: f32) -> bool {
     REGISTRY.with(|r| {
         r.borrow()
@@ -1958,11 +1970,13 @@ pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
     REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
         for old in reg.packs.iter().filter(|(id, _)| **id >= HOUSES).filter_map(|(_, p)| p.house.as_ref()) {
+            let fkey = if old.fitting_key != 0 { old.fitting_key } else { old.key };
             for n in 0..old.fittings.len() as u32 {
-                crate::fittings::remove(crate::fittings::fitting_id(old.key, n));
+                crate::fittings::remove(crate::fittings::fitting_id(fkey, n));
             }
         }
         reg.packs.retain(|id, _| *id < HOUSES);
+        let mut key_counts: HashMap<u64, u32> = HashMap::new();
         for (id, site) in (HOUSES..).zip(sites) {
             let mut house = crate::houses::make(site);
             let cell = site.corner.map(|v| v.div_euclid(10));
@@ -1971,6 +1985,17 @@ pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
             let (c, s) = (turn.cos(), turn.sin());
             house.origin = [dx * c + dz * s, dz * c - dx * s];
             house.key = site.key;
+            let wing_idx = {
+                let entry = key_counts.entry(site.key).or_insert(0);
+                let cur = *entry;
+                *entry += 1;
+                cur
+            };
+            house.fitting_key = if wing_idx == 0 {
+                site.key
+            } else {
+                site.key ^ u64::from(wing_idx).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            };
             house.lot_lines = Some(site.lot_lines());
             for fitting in house.hung(site) {
                 crate::fittings::register(fitting);

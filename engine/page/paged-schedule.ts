@@ -6,7 +6,7 @@ import type { Command, Drop, Seed, Write } from './paged-runtime.ts'
 import { columnKey } from './world-types.ts'
 
 type Box = Edit['box']
-type Op = Exclude<Command, Seed | Drop | { type: 'furniture' | 'resetRooms' }>
+type Op = Exclude<Command, Seed | Drop | { type: 'furniture' | 'resetRooms' | 'rules' }>
 export const sectorKey = (s: Seed | Drop) => `${s.level}/${s.x}/${s.y}/${s.z}`
 
 // Solver batches of rows (1) and boxes (5) also reach the page as ordinary
@@ -105,7 +105,7 @@ export function evict(queue: Command[], release: (drop: Drop) => void) {
   let kept = 0, switched = false
   for (let i = end; i < queue.length; i++) {
     const cmd = queue[i]
-    if (cmd.type === 'furniture') switched = true
+    if (cmd.type === 'furniture' || cmd.type === 'rules') switched = true
     if (!switched && cmd.type === 'drop' && !reads.some(b => touches(cmd, b))) {
       release(cmd)
       continue
@@ -217,7 +217,7 @@ export function prioritizeRoad(queue: Command[], road: Map<number, number>, eyeY
   let end = queue.length
   for (let i = 0; i < end; i++) {
     const cmd = queue[i]
-    if (cmd.type === 'furniture') { end = i; break }
+    if (cmd.type === 'furniture' || cmd.type === 'rules') { end = i; break }
     if (cmd.type === 'drop') drops.add(sectorKey(cmd))
     if (cmd.type === 'edit' || cmd.type === 'rubbleStamp' || cmd.type === 'smoke') prior.push(footprint(cmd))
     if (cmd.type !== 'seed' || cmd.level || !road.has(columnKey(0, cmd.x, cmd.z))) continue

@@ -217,6 +217,8 @@ impl Builder {
     pub fn done(mut self, site: &Site, clears: [i16; 4]) -> House {
         self.house.lot = [site.width, site.depth];
         self.house.clears = clears;
+        self.house.apron_ground = site.ground_knots();
+        self.house.apron_streets = site.streets & !site.extras.wing_seams;
         // A partition that stands on each floor in one place is one face to the page.
         let mut faces: Vec<Face> = Vec::with_capacity(self.house.faces.len());
         for f in self.house.faces.drain(..) {

@@ -40,7 +40,7 @@ export interface RubbleStamp {
   intent: number
   words: Int32Array<ArrayBuffer>
 }
-export type Command = Drop | Seed | Write | RubbleStamp | { type: 'smoke'; region: SmokeRegion } | { type: 'furniture' } | { type: 'resetRooms' }
+export type Command = Drop | Seed | Write | RubbleStamp | { type: 'smoke'; region: SmokeRegion } | { type: 'furniture' } | { type: 'rules'; bytes: Uint8Array<ArrayBuffer> } | { type: 'resetRooms' }
 
 export interface Turn {
   type: 'paged'
@@ -248,6 +248,13 @@ export class PagedRuntime {
       } else if (cmd.type === 'furniture') {
         c.bay_furniture_drawn(1)
         c.paged_invalidate()
+      } else if (cmd.type === 'rules') {
+        const at = c.bay_room(cmd.bytes.byteLength)
+        if (at) {
+          wasmView(Uint8Array, c.memory, at, cmd.bytes.byteLength).set(cmd.bytes)
+          if (c.world_rules_load() < 0) console.warn('paged: live place rules pack rejected by core')
+        }
+        c.paged_invalidate()
       } else if (cmd.type === 'resetRooms') {
         this.effects.resetRooms()
       } else if (cmd.type === 'rubbleStamp') {
@@ -333,8 +340,8 @@ export class PagedRuntime {
           continue
         }
         c.paged_drop(cmd.x, cmd.y, cmd.z, cmd.level)
-      } else if (cmd.type === 'furniture' && (seedsHeld || opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs))) {
-        // Seeds behind a furniture switch were made in the new style.
+      } else if ((cmd.type === 'furniture' || cmd.type === 'rules') && (seedsHeld || opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs))) {
+        // Seeds behind a furniture or rules switch were made in the new style.
         barrier = i
         break
       } else if (opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs) || (hadImpact && !hasImpactFrom(i))) {
@@ -343,7 +350,7 @@ export class PagedRuntime {
         // once a blast finishes (with no further blast waiting behind it) reply
         // immediately instead of burning the turn budget on trailing debris (#2443).
         opsHeld = true
-        if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture') heldBoxes.push(footprint(cmd))
+        if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture' && cmd.type !== 'rules') heldBoxes.push(footprint(cmd))
         kept.push(cmd)
       } else {
         ran++
@@ -354,7 +361,7 @@ export class PagedRuntime {
         if (result === 'done' && cmd.type === 'edit' && cmd.request?.impact) hadImpact = true
         if (result === 'held') {
           opsHeld = true
-          if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture') heldBoxes.push(footprint(cmd))
+          if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture' && cmd.type !== 'rules') heldBoxes.push(footprint(cmd))
           kept.push(cmd)
         }
       }

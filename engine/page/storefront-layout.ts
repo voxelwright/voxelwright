@@ -1,8 +1,8 @@
 import type { StorePlaceMeta } from './interior-blueprint.ts'
 import type { RawShop, PlacesPayload } from './places-data.ts'
 
-/** Real shopfronts made of cells where there is a recipe for one (#1443, shop-front.ts). Every other shop keeps its paint. */
-export const SHOP_WINDOWS = new URLSearchParams(globalThis.location?.search ?? '').get('shopWindows') === '1'
+/** Real shopfronts made of cells where there is a recipe for one (#1443, shop-front.ts), on by default (`?shopWindows=0` disables). */
+export const SHOP_WINDOWS = new URLSearchParams(globalThis.location?.search ?? '').get('shopWindows') !== '0'
 export const DOOR_HALF_WIDTH_CELLS = 9
 
 /** A shopfront with no name in the directory, as shop-joinery.ts paints it on the core's list of street faces. World cells. */

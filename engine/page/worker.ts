@@ -105,6 +105,7 @@ type Core = PillarWasmCore & CoreSubset<
   | 'bay_trees' | 'bay_trees_told' | 'tree_trunks_drawn'
   | 'fittings_drawn' | 'fittings' | 'fittings_told' | 'fittings_text' | 'fittings_text_len'
   | 'bay_lean_recycle' | 'bay_trim_lean'
+  | 'bay_room' | 'world_rules_load'
   | 'world_budget'
 >
 
@@ -331,6 +332,21 @@ async function handle(data: WorkerAsk): Promise<void> {
   }
   const forgotten = (data as unknown as { furnitureForgotten?: string }).furnitureForgotten
   if (forgotten !== undefined) { furnitureTold.delete(forgotten); return }
+  // Live rules reload (#2580): updates the worker core's place rules / HSE1 houses / ARC1 traits / HTUN tuning in place.
+  const rulesMsg = (data as unknown as { rules?: ArrayBuffer }).rules
+  if (rulesMsg instanceof ArrayBuffer) {
+    const core = await ready
+    if (core.bay_room && core.world_rules_load) {
+      const bytes = new Uint8Array(rulesMsg)
+      const at = core.bay_room(bytes.byteLength)
+      if (at) {
+        wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(bytes)
+        if (core.world_rules_load() < 0) console.warn('worker: live place rules pack rejected by core')
+        else furnitureTold.clear()
+      }
+    }
+    return
+  }
   // In-place scratch & lean-tile trim requested by World when approaching soft Wasm headroom mid-drive (#1617).
   const trimMsg = (data as unknown as { trim?: boolean }).trim
   if (trimMsg === true) {

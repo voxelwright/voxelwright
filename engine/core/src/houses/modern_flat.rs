@@ -5,7 +5,7 @@
 //! lidar eave height, architectural details, and all five [`HouseTrade`] ground uses.
 
 use super::build::Builder;
-use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, ShellOpts, UpperLayout, layout_stair, pick_scheme, round4};
+use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, ShellOpts, UpperLayout, pick_scheme, round4};
 use super::fittings::*;
 use super::record::*;
 use super::rooms;
@@ -13,7 +13,6 @@ use super::*;
 use crate::kinds::*;
 
 const MODERN_GROUND: i16 = 136;
-const MODERN_PARAPET: i16 = 14;
 
 fn paint(site: &Site) -> Paint {
     let conc = |c| kind(CONCRETE, c);
@@ -50,14 +49,16 @@ struct ModernPlan {
     plan: Plan,
     ground: GroundPlan,
     upper: UpperLayout,
+    choices: HouseChoices,
 }
 
 fn plan_of(site: &Site) -> ModernPlan {
+    let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
-    let (door, stair) = layout_stair(w, corner, true);
-    let ground = common::plan_ground(site, HouseStyle::ModernFlat, w, stair, door);
-    let upper = common::plan_upper_layout(site, HouseStyle::ModernFlat, w, d, corner, stair, door);
+    let (door, stair) = common::layout_stair_for(site, &choices, w, d, corner);
+    let ground = common::plan_ground(site, &choices, w, stair, door);
+    let upper = common::plan_upper_layout(site, &choices, w, d, corner, stair, door);
 
     let max_front = round4(site.ground_between(FRONT, 0.0, f32::from(w))[1]);
     let max_side = if corner { round4(site.ground_between(LEFT, 0.0, f32::from(d))[1]) } else { i16::MIN };
@@ -72,6 +73,8 @@ fn plan_of(site: &Site) -> ModernPlan {
         w,
         d,
         corner,
+        right_street: site.on_street(RIGHT),
+        back_street: site.on_street(BACK),
         shop,
         hall,
         low: None,
@@ -82,9 +85,10 @@ fn plan_of(site: &Site) -> ModernPlan {
         stair,
         bay: upper.bay,
         garages: ground.garages.clone(),
-        parapet: common::effective_parapet(MODERN_PARAPET, site),
+        parapet: common::effective_parapet(&choices, site),
+        wing_seams: site.extras.wing_seams,
     };
-    ModernPlan { plan, ground, upper }
+    ModernPlan { plan, ground, upper, choices }
 }
 
 pub fn house(site: &Site) -> House {
@@ -93,30 +97,30 @@ pub fn house(site: &Site) -> House {
     let site = &if right { site.mirrored() } else { site.clone() };
     let mp = plan_of(site);
     let plan = &mp.plan;
+    let choices = &mp.choices;
     let mut b = Builder::default();
     let all = |b: &mut Builder| {
-        let steps = common::ground_halls(plan, &mp.ground, HouseStyle::ModernFlat);
+        let steps = common::ground_halls(plan, &mp.ground, choices);
         let base_top = plan.first() - 12;
-        common::shell(b, &p, plan, &steps, ShellOpts { base_band: Some((p.base, base_top)), clapboard: None });
-        common::build_ground_facade(b, &p, plan, &mp.ground, site, HouseStyle::ModernFlat, base_top);
-        common::build_upper_layout(b, &p, plan, site, &mp.upper, HouseStyle::ModernFlat, p.body, 210);
-        common::build_roofline(b, &p, plan, site, mp.upper.bay_mode, mp.upper.square_bay, p.body, HouseStyle::ModernFlat, |b, p, plan| {
-            flat_coping(b, p, [0, plan.w], plan.top());
-            if plan.corner {
-                b.at(0.0, 0.0, 0.0, 6, |b| flat_coping(b, p, [-plan.d, 0], plan.top()));
-            }
-            common::party_coping(b, plan, p.trim);
-        });
+        let base_band = site.dark_base().then_some((p.base, base_top));
+        common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false });
+        common::build_ground_facade(b, &p, plan, &mp.ground, site, choices, base_top);
+        common::build_upper_layout(b, &p, plan, site, &mp.upper, choices, p.body, 210);
+        common::build_roofline(b, &p, plan, &mp.upper, choices, p.body);
         rooms::light_courts(b, &p, plan);
-        common::roof(b, &p, plan, site, RoofOpts::MODERN);
+        common::roof(b, &p, plan, site, choices, RoofOpts::MODERN);
         let (left_doors, right_doors) = common::ground_lobby_doors(plan, &mp.ground);
         rooms::stairs_and_flats(b, &p, plan, site, &left_doors, &right_doors);
         rooms::ground_for_trade(b, &p, plan, &mp.ground, site);
         common::clip_party_overhangs(b, plan, 24);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
+    if choices.cladding.brick_wear {
+        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
+    }
     let lowest = mp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(mp.ground.street_y);
-    let front_clear = if mp.upper.bay_mode != EffectiveBay::None || mp.ground.trade == HouseTrade::Stoop { 100 } else { 60 };
-    let side_clear = if mp.upper.bay_mode != EffectiveBay::None { 72 } else { 40 };
-    common::finish_house(b, site, plan, right, lowest, front_clear, side_clear)
+    let dig_y = common::dig_level(site, lowest);
+    let front_clear = if mp.upper.bay_mode != EffectiveBay::None || mp.upper.has_turret || mp.ground.trade == HouseTrade::Stoop || mp.ground.garage_stoop { 100 } else { 60 };
+    let side_clear = if mp.upper.bay_mode != EffectiveBay::None || mp.upper.has_turret { 72 } else { 40 };
+    common::finish_house(b, site, plan, right, dig_y, front_clear, side_clear)
 }

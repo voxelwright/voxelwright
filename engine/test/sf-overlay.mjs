@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
-import { extname, join, resolve } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { pageImports } from '../build/page-paths.mjs'
 import { plain } from '../player/serve.mjs'
 
@@ -24,8 +24,238 @@ const STATIC_ASSET_TYPES = {
 }
 /** The figures and how they move, which a build copies from `sf/characters/`. */
 const PACK = /^characters\/[a-z0-9-]+\.(chr|mot)$/
+const RULES_PATH = /^bay\/rules(?:-[0-9a-f]{64})?\.bin$/
 // What a build makes from the checkout's sources: one of these served from `dist` may be older than the checkout.
 const CODE = /\.(m?js|ts|wasm|css|html)$/
+
+function loadDistTiles(distDir) {
+  try {
+    const pointerPath = join(distDir, 'sf', 'current.json')
+    if (!existsSync(pointerPath)) return undefined
+    const pointer = JSON.parse(readFileSync(pointerPath, 'utf8'))
+    if (!pointer?.manifest) return undefined
+    const manifestPath = join(distDir, 'sf', pointer.manifest)
+    if (!existsSync(manifestPath)) return undefined
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    return manifest?.levels?.[0]?.tiles
+  } catch {
+    return undefined
+  }
+}
+
+function injectLiveReloadHtml(html, extraScript = '') {
+  const snippet = `<script type="module">
+(() => {
+  const POSE_KEY = 'vw.livePose';
+  const showBadge = (text, bg = 'rgba(18,22,28,0.88)') => {
+    let el = document.getElementById('vw-live-badge');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'vw-live-badge';
+      el.style.cssText = 'position:fixed;top:10px;right:10px;z-index:99999;padding:6px 10px;border-radius:8px;font:600 12px/1.3 system-ui,sans-serif;color:#eef3f8;box-shadow:0 4px 14px rgba(0,0,0,0.35);pointer-events:none;transition:opacity 0.25s ease';
+      document.body.appendChild(el);
+    }
+    el.style.background = bg;
+    el.style.opacity = '1';
+    el.textContent = text;
+    clearTimeout(el._hideTimer);
+    el._hideTimer = setTimeout(() => { el.style.opacity = '0'; }, 2800);
+  };
+  const savedRaw = sessionStorage.getItem(POSE_KEY);
+  if (savedRaw) {
+    sessionStorage.removeItem(POSE_KEY);
+    try {
+      const saved = JSON.parse(savedRaw);
+      const restore = () => {
+        const e = globalThis.engine;
+        if (!e?.pose) { setTimeout(restore, 80); return; }
+        if (typeof saved.x === 'number') e.pose.x = saved.x;
+        if (typeof saved.y === 'number') e.pose.y = saved.y;
+        if (typeof saved.z === 'number') e.pose.z = saved.z;
+        if (typeof saved.yaw === 'number') e.pose.yaw = saved.yaw;
+        if (typeof saved.pitch === 'number') e.pose.pitch = saved.pitch;
+        if (typeof saved.hour === 'number') e.hour = saved.hour;
+        if (typeof saved.rain === 'number') e.rain = saved.rain;
+        if (typeof saved.fog === 'number') e.fog = saved.fog;
+        e.world?.noteTeleport?.();
+        showBadge('Live reload restored pose');
+      };
+      restore();
+    } catch {}
+  }
+  const savePose = () => {
+    const e = globalThis.engine;
+    if (!e?.pose) return;
+    try {
+      sessionStorage.setItem(POSE_KEY, JSON.stringify({
+        x: e.pose.x, y: e.pose.y, z: e.pose.z, yaw: e.pose.yaw, pitch: e.pose.pitch,
+        hour: typeof e.hour === 'number' ? e.hour : null,
+        rain: typeof e.rain === 'number' ? e.rain : 0,
+        fog: typeof e.fog === 'number' ? e.fog : 0,
+      }));
+    } catch {}
+  };
+  let busy = false, queued = null;
+  const applyRules = async (msg) => {
+    const e = globalThis.engine;
+    if (!e?.reloadRules) { savePose(); location.reload(); return; }
+    if (busy) { queued = msg; return; }
+    busy = true;
+    try {
+      const res = await e.reloadRules('/__vw-live/rules.bin?v=' + encodeURIComponent(String(msg.version ?? Date.now())));
+      const note = msg.note ? ' · ' + msg.note : '';
+      showBadge('Rules hot-reloaded · ' + res.houses + ' houses · ' + res.ms + ' ms' + note, 'rgba(18,84,48,0.92)');
+    } catch (err) {
+      console.error('vw-live reloadRules failed:', err);
+      showBadge('Rules reload failed: ' + String(err?.message ?? err), 'rgba(130,28,28,0.94)');
+    } finally {
+      busy = false;
+      if (queued) { const next = queued; queued = null; void applyRules(next); }
+    }
+  };
+  const es = new EventSource('/__vw-live/events');
+  es.addEventListener('live', (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.kind === 'rules') void applyRules(msg);
+      else if (msg.kind === 'wasm' || msg.kind === 'code') {
+        showBadge('Reloading (' + msg.kind + ')…', 'rgba(30,64,120,0.92)');
+        savePose();
+        location.reload();
+      }
+    } catch {}
+  });
+
+  // Live Architect proportion sliders drawer (dev-only, F9 or bottom-right pill, zero page reload).
+  const SLIDERS = [
+    { key: 'storeyScale', label: 'Storey height', min: 0.75, max: 1.35, step: 0.01, def: 1.0, fmt: (v) => v.toFixed(2) + 'x' },
+    { key: 'groundScale', label: 'Ground height', min: 0.75, max: 1.40, step: 0.01, def: 1.0, fmt: (v) => v.toFixed(2) + 'x' },
+    { key: 'parapetOffsetQ', label: 'Parapet height', min: -16, max: 40, step: 1, def: 0, fmt: (v) => (v >= 0 ? '+' : '') + (v * 2.5).toFixed(0) + ' cm' },
+    { key: 'winWScale', label: 'Window width', min: 0.65, max: 1.45, step: 0.01, def: 1.0, fmt: (v) => v.toFixed(2) + 'x' },
+    { key: 'winHScale', label: 'Window height', min: 0.65, max: 1.35, step: 0.01, def: 1.0, fmt: (v) => v.toFixed(2) + 'x' },
+    { key: 'sillOffsetQ', label: 'Window sill', min: -14, max: 18, step: 1, def: 0, fmt: (v) => (v >= 0 ? '+' : '') + (v * 2.5).toFixed(0) + ' cm' },
+    { key: 'winTrimScale', label: 'Window trim', min: 0.50, max: 1.80, step: 0.05, def: 1.0, fmt: (v) => v.toFixed(2) + 'x' },
+    { key: 'bayWScale', label: 'Bay width', min: 0.75, max: 1.30, step: 0.01, def: 1.0, fmt: (v) => v.toFixed(2) + 'x' },
+    { key: 'bayOutScale', label: 'Bay depth', min: 0.50, max: 1.60, step: 0.02, def: 1.0, fmt: (v) => v.toFixed(2) + 'x' },
+    { key: 'corniceOutScale', label: 'Cornice overhang', min: 0.40, max: 2.00, step: 0.05, def: 1.0, fmt: (v) => v.toFixed(2) + 'x' },
+    { key: 'floorBeltScale', label: 'Floor belt relief', min: 0.0, max: 2.0, step: 0.05, def: 1.0, fmt: (v) => v < 0.05 ? 'off' : v.toFixed(2) + 'x' },
+    { key: 'brickWearPct', label: 'Brick wear %', min: -1, max: 80, step: 1, def: -1, fmt: (v) => v < 0 ? 'auto' : Math.round(v) + '%' },
+  ];
+  const mountArchitect = () => {
+    if (!document.body || document.getElementById('vw-architect-root')) return;
+    const root = document.createElement('div');
+    root.id = 'vw-architect-root';
+    root.style.cssText = 'position:fixed;bottom:14px;right:14px;z-index:99998;font:500 12px/1.35 system-ui,sans-serif;color:#edf2f7';
+    const toggle = document.createElement('button');
+    toggle.textContent = 'Architect (F9)';
+    toggle.style.cssText = 'cursor:pointer;padding:6px 11px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:rgba(16,20,27,0.88);color:#edf2f7;font:600 12px/1.2 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,0.35)';
+    const panel = document.createElement('div');
+    panel.style.cssText = 'display:none;width:270px;max-height:76vh;overflow:auto;margin-bottom:8px;padding:10px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.16);background:rgba(14,18,25,0.92);backdrop-filter:blur(8px);box-shadow:0 8px 28px rgba(0,0,0,0.5)';
+    const header = document.createElement('div');
+    header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px';
+    const title = document.createElement('strong');
+    title.textContent = 'Live Proportions';
+    const btns = document.createElement('div');
+    btns.style.cssText = 'display:flex;gap:5px';
+    const mkBtn = (label, onClick) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.style.cssText = 'cursor:pointer;padding:3px 7px;border-radius:5px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);color:#edf2f7;font:600 11px/1.2 system-ui,sans-serif';
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    const state = Object.fromEntries(SLIDERS.map((s) => [s.key, s.def]));
+    const inputs = new Map();
+    const labels = new Map();
+    let timer = null, inflight = false, dirty = false;
+    const pushTuning = async () => {
+      const e = globalThis.engine;
+      if (!e?.setHouseTuning) return;
+      if (inflight) { dirty = true; return; }
+      inflight = true;
+      try {
+        const res = await e.setHouseTuning({ ...state });
+        showBadge('Tuned · ' + res.houses + ' houses · ' + res.ms + ' ms', 'rgba(30,72,110,0.9)');
+      } catch (err) {
+        console.error('setHouseTuning failed:', err);
+        showBadge('Tuning error: ' + String(err?.message ?? err), 'rgba(130,28,28,0.94)');
+      } finally {
+        inflight = false;
+        if (dirty) { dirty = false; void pushTuning(); }
+      }
+    };
+    const schedule = () => { clearTimeout(timer); timer = setTimeout(() => void pushTuning(), 70); };
+    const syncDom = () => {
+      for (const s of SLIDERS) {
+        const inp = inputs.get(s.key), lbl = labels.get(s.key);
+        if (inp) inp.value = String(state[s.key]);
+        if (lbl) lbl.textContent = s.fmt(state[s.key]);
+      }
+    };
+    btns.append(
+      mkBtn('Copy', () => {
+        const changed = Object.fromEntries(SLIDERS.filter((s) => Math.abs(state[s.key] - s.def) > 1e-5).map((s) => [s.key, Number(state[s.key].toFixed(3))]));
+        const text = JSON.stringify(changed, null, 2);
+        navigator.clipboard?.writeText(text).catch(() => {});
+        console.log('HouseTuning:', text);
+        showBadge('Copied tuning JSON to clipboard');
+      }),
+      mkBtn('Reset', () => {
+        for (const s of SLIDERS) state[s.key] = s.def;
+        syncDom();
+        void pushTuning();
+      }),
+    );
+    header.append(title, btns);
+    panel.append(header);
+    for (const s of SLIDERS) {
+      const row = document.createElement('div');
+      row.style.cssText = 'margin:5px 0';
+      const top = document.createElement('div');
+      top.style.cssText = 'display:flex;justify-content:space-between;font-size:11px;opacity:0.92;margin-bottom:2px';
+      const nameEl = document.createElement('span');
+      nameEl.textContent = s.label;
+      const valEl = document.createElement('span');
+      valEl.style.cssText = 'font-variant-numeric:tabular-nums;color:#93c5fd';
+      valEl.textContent = s.fmt(s.def);
+      labels.set(s.key, valEl);
+      top.append(nameEl, valEl);
+      const inp = document.createElement('input');
+      inp.type = 'range';
+      inp.min = String(s.min); inp.max = String(s.max); inp.step = String(s.step); inp.value = String(s.def);
+      inp.style.cssText = 'width:100%;margin:0;accent-color:#60a5fa;cursor:pointer';
+      inp.addEventListener('input', () => {
+        state[s.key] = Number(inp.value);
+        valEl.textContent = s.fmt(state[s.key]);
+        schedule();
+      });
+      inputs.set(s.key, inp);
+      row.append(top, inp);
+      panel.append(row);
+    }
+    const flip = () => {
+      const show = panel.style.display === 'none';
+      panel.style.display = show ? 'block' : 'none';
+      if (show && globalThis.engine?.getHouseTuning) {
+        Object.assign(state, globalThis.engine.getHouseTuning());
+        syncDom();
+      }
+    };
+    toggle.addEventListener('click', flip);
+    window.addEventListener('keydown', (e) => { if (e.code === 'F9') { e.preventDefault(); flip(); } });
+    // Keep pointer & wheel events inside the panel from driving the game camera.
+    for (const ev of ['pointerdown', 'mousedown', 'wheel', 'keydown']) {
+      panel.addEventListener(ev, (e) => e.stopPropagation());
+    }
+    root.append(panel, toggle);
+    document.body.appendChild(root);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountArchitect);
+  else mountArchitect();
+})();
+</script>${extraScript ? `\n${extraScript}` : ''}`
+  return html.includes('</body>') ? html.replace('</body>', `${snippet}\n</body>`) : `${html}\n${snippet}`
+}
 
 function detectCommit(codeDir) {
   try {
@@ -80,6 +310,78 @@ export async function overlay(dist, code, opts = {}) {
   const entry = clients.find(client => existsSync(join(repo, client + '.ts'))) ?? 'page/main'
   const commit = detectCommit(codeDir)
   const made = new Map()
+  // Dynamic in-memory rules pack (`WRL1` + optional `HSE1` houses + optional `ARC1` traits) for zero-sf-build iteration.
+  const liveReloadOn = Boolean(opts?.liveReload)
+  let housesPath = opts?.houses ? resolve(opts.houses) : null
+  let traitsPath = opts?.traits ? resolve(opts.traits) : null
+  const distTiles = loadDistTiles(distDir)
+  // Lazily load SF rules packers only when live rules/reload is requested so frozen snapshots without `engine/sf/` still load cleanly.
+  const rulesTools = (housesPath || traitsPath || liveReloadOn)
+    ? { ...(await import('../sf/houses.mjs')), ...(await import('../sf/place-rules.mjs')) }
+    : null
+  const wrl1Base = rulesTools ? rulesTools.placeRulesBin(distTiles) : null
+  let rulesCache = null // { key, bytes, houses, ms }
+  const statKey = (p) => {
+    if (!p) return 'none'
+    try { const s = statSync(p); return `${p}:${s.mtimeMs}:${s.size}` } catch { return `${p}:missing` }
+  }
+  const buildLiveRules = (force = false) => {
+    if (!rulesTools) return { key: 'disabled', bytes: Buffer.alloc(0), houses: 0, ms: 0 }
+    const key = `${statKey(housesPath)}|${statKey(traitsPath)}`
+    if (!force && rulesCache && rulesCache.key === key) return rulesCache
+    const t0 = performance.now()
+    try {
+      let housesBuf = Buffer.alloc(0)
+      let houseCount = 0
+      if (housesPath && existsSync(housesPath)) {
+        housesBuf = rulesTools.encodeHouses(rulesTools.readHouses(housesPath))
+        houseCount = housesBuf.length >= 8 ? housesBuf.readUInt32LE(4) : 0
+      }
+      let traitsBuf = Buffer.alloc(0)
+      if (traitsPath && existsSync(traitsPath)) {
+        traitsBuf = rulesTools.readBuildingTraits(traitsPath)
+      }
+      const base = wrl1Base ?? rulesTools.placeRulesBin(distTiles)
+      const bytes = Buffer.concat([base, housesBuf, traitsBuf])
+      rulesCache = { key, bytes, houses: houseCount, ms: Math.round(performance.now() - t0) }
+      return rulesCache
+    } catch (err) {
+      console.warn(`sf-overlay: live rules pack failed (${err?.message ?? err}); keeping last good pack`)
+      if (rulesCache) return rulesCache
+      const base = wrl1Base ?? rulesTools.placeRulesBin(distTiles)
+      return { key: 'fallback', bytes: base, houses: 0, ms: Math.round(performance.now() - t0) }
+    }
+  }
+  const hasLiveRules = () => Boolean(housesPath || traitsPath || liveReloadOn)
+
+  // SSE live-reload hub (`/__vw-live/events`) + control endpoints.
+  const sseClients = new Set()
+  let liveVersion = 0
+  const notify = (kind, note = '') => {
+    liveVersion++
+    const payload = `event: live\ndata: ${JSON.stringify({ kind, version: liveVersion, ts: Date.now(), note })}\n\n`
+    for (const res of sseClients) {
+      try { res.write(payload) } catch { sseClients.delete(res) }
+    }
+    return liveVersion
+  }
+  const heartbeat = liveReloadOn ? setInterval(() => {
+    for (const res of sseClients) {
+      try { res.write(': ping\n\n') } catch { sseClients.delete(res) }
+    }
+  }, 20_000) : null
+  heartbeat?.unref?.()
+
+  const readJsonBody = (req) => new Promise((resolveBody, rejectBody) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim()
+      if (!raw) return resolveBody({})
+      try { resolveBody(JSON.parse(raw)) } catch (e) { rejectBody(e) }
+    })
+    req.on('error', rejectBody)
+  })
   const source = (rel) => {
     if (rel === 'page/core.wasm') {
       return existsSync(wasmPath) ? { file: wasmPath, type: 'application/wasm', strip: false, rewrite: false } : null
@@ -166,7 +468,78 @@ export async function overlay(dist, code, opts = {}) {
   const site = await plain(distDir, '127.0.0.1', opts?.port ?? 0, {
     extra: (req, res) => {
       if (opts?.extraHandler?.(req, res)) return true
-      const rel = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname).replace(/^\/+/, '')
+      const parsedUrl = new URL(req.url ?? '/', 'http://x')
+      const rel = decodeURIComponent(parsedUrl.pathname).replace(/^\/+/, '')
+      if (rel === '__vw-live/events' && liveReloadOn) {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Connection': 'keep-alive',
+        })
+        res.write(`event: ready\ndata: ${JSON.stringify({ version: liveVersion })}\n\n`)
+        sseClients.add(res)
+        req.on('close', () => sseClients.delete(res))
+        return true
+      }
+      if (rel === '__vw-live/rules.bin' && hasLiveRules()) {
+        const packed = buildLiveRules()
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': packed.bytes.length })
+        res.end(packed.bytes)
+        return true
+      }
+      if (rel === '__vw-live/status' && hasLiveRules()) {
+        const packed = buildLiveRules()
+        const body = Buffer.from(JSON.stringify({
+          dist: distDir, code: codeDir, houses: housesPath, traits: traitsPath,
+          rulesBytes: packed.bytes.length, housesCount: packed.houses, version: liveVersion, clients: sseClients.size,
+        }))
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length })
+        res.end(body)
+        return true
+      }
+      if (rel === '__vw-live/reload-rules' && req.method === 'POST' && hasLiveRules()) {
+        void readJsonBody(req).then((body) => {
+          const packed = buildLiveRules(true)
+          const version = notify('rules', body?.note ?? '')
+          const out = Buffer.from(JSON.stringify({ ok: true, version, houses: packed.houses, bytes: packed.bytes.length, ms: packed.ms }))
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': out.length })
+          res.end(out)
+        }).catch((err) => {
+          const out = Buffer.from(JSON.stringify({ ok: false, error: String(err?.message ?? err) }))
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': out.length })
+          res.end(out)
+        })
+        return true
+      }
+      if (rel === '__vw-live/reload-page' && req.method === 'POST' && liveReloadOn) {
+        void readJsonBody(req).then((body) => {
+          const version = notify(body?.kind === 'wasm' ? 'wasm' : 'code', body?.note ?? '')
+          const out = Buffer.from(JSON.stringify({ ok: true, version }))
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': out.length })
+          res.end(out)
+        }).catch((err) => {
+          const out = Buffer.from(JSON.stringify({ ok: false, error: String(err?.message ?? err) }))
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': out.length })
+          res.end(out)
+        })
+        return true
+      }
+      if (rel === '__vw-live/set-files' && req.method === 'POST' && hasLiveRules()) {
+        void readJsonBody(req).then((body) => {
+          if ('houses' in body) housesPath = body.houses ? resolve(body.houses) : null
+          if ('traits' in body) traitsPath = body.traits ? resolve(body.traits) : null
+          const packed = buildLiveRules(true)
+          const version = notify('rules', body?.note ?? 'files updated')
+          const out = Buffer.from(JSON.stringify({ ok: true, version, houses: packed.houses, bytes: packed.bytes.length, ms: packed.ms, housesPath, traitsPath }))
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': out.length })
+          res.end(out)
+        }).catch((err) => {
+          const out = Buffer.from(JSON.stringify({ ok: false, error: String(err?.message ?? err) }))
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': out.length })
+          res.end(out)
+        })
+        return true
+      }
       if (!live(rel, res)) {
         // Counted when the static server answers with it, not before: it refuses types it does not know.
         const writeHead = res.writeHead
@@ -193,11 +566,18 @@ export async function overlay(dist, code, opts = {}) {
       res.end(body)
       return true
     }
+    if (RULES_PATH.test(rel) && (housesPath || traitsPath)) {
+      const packed = buildLiveRules()
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': packed.bytes.length })
+      res.end(packed.bytes)
+      return true
+    }
     if (rel === 'sf/index.html') {
       let status = 200, type = 'text/html; charset=utf-8', html
       try {
         html = sfIndex()
         if (opts?.injectStudio) html = injectStudioHtml(html, opts.injectStudio)
+        if (liveReloadOn) html = injectLiveReloadHtml(html, opts?.liveClientExtra ?? '')
       } catch (error) {
         console.error('sf-overlay:', error)
         status = 500; type = 'text/plain; charset=utf-8'; html = String(error)
@@ -229,13 +609,29 @@ export async function overlay(dist, code, opts = {}) {
     return true
   }
 
+  const baseStop = site.stop
+  const stop = () => {
+    if (heartbeat) clearInterval(heartbeat)
+    for (const res of sseClients) { try { res.end() } catch {} }
+    sseClients.clear()
+    return baseStop()
+  }
+
   return {
     ...site,
+    stop,
     port: Number(new URL(site.url).port),
     dist: distDir,
     code: codeDir,
     commit,
     served,
     report,
+    notify,
+    rebuildRules: () => buildLiveRules(true),
+    setRulesFiles: ({ houses, traits } = {}) => {
+      if (houses !== undefined) housesPath = houses ? resolve(houses) : null
+      if (traits !== undefined) traitsPath = traits ? resolve(traits) : null
+      return buildLiveRules(true)
+    },
   }
 }

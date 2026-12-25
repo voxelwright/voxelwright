@@ -186,8 +186,8 @@ def engine_palette_lab():
     return hv.lab(engine_palette_srgb() ** 2.2)
 
 
-def nearest_palette_index(target_lab, *, allow_vivid=False):
-    """Perceptually nearest engine palette byte (1..=255) in CIELAB (`CIE94` with chromatic grey guard).
+def nearest_palette_index(target_lab, *, allow_vivid=False, max_index=255):
+    """Perceptually nearest engine palette byte (1..=max_index) in CIELAB (`CIE94` with chromatic grey guard).
 
     - Tone 4 (vivid saturation 0.78) is excluded for muted architectural walls unless `allow_vivid` or target chroma
       exceeds 28, preventing neon/plastic snaps while preserving genuine saturated accents.
@@ -198,12 +198,13 @@ def nearest_palette_index(target_lab, *, allow_vivid=False):
     target = np.asarray(target_lab, dtype="f4")
     if target.shape != (3,) or not np.all(np.isfinite(target)):
         raise ValueError(f"target_lab must be a finite 3-vector, got {target_lab!r}")
+    top_index = min(max(int(max_index), 1), 255)
     c1 = float(np.hypot(target[1], target[2]))
     use_vivid = allow_vivid or c1 > VIVID_CHROMA_THRESHOLD
     allow_grey = c1 < CHROMA_GREY_THRESHOLD
     allowed = [
         i
-        for i in range(1, 256)
+        for i in range(1, top_index + 1)
         if (i < 16 and allow_grey) or (i >= 16 and (use_vivid or (i - 16) % 10 != 4))
     ]
     table = engine_palette_lab()[allowed]
@@ -312,21 +313,38 @@ def sample_view_colours(img_rgb, mask_bool, occluded=(), trim_hint=None):
         ys = np.where(msk.any(1))[0]
         if len(ys) >= 10:
             y0, y1 = int(ys[0]), int(ys[-1])
-            y_split = y0 + int(0.70 * (y1 - y0))
+            # Sample the bottom 22% of the facade mask (trimmed 18% on left/right to dodge sloped sidewalk corners
+            # and parked cars at lot edges) so tall 5-6 storey buildings read their true ground plinth cleanly.
+            y_split = y0 + int(0.78 * (y1 - y0))
             low_clean = clean_all.copy()
             low_clean[:y_split, :] = False
+            lxs = np.where(msk.any(0))[0]
+            if len(lxs) >= 20:
+                lx0, lx1 = int(lxs[0]), int(lxs[-1])
+                lpad = int(0.18 * (lx1 - lx0 + 1))
+                if lpad > 0:
+                    low_clean[:, : lx0 + lpad] = False
+                    low_clean[:, lx1 - lpad + 1 :] = False
             if int(low_clean.sum()) >= MIN_SAMPLE_PIXELS:
                 base_checked = True
                 low_L = lab_img[low_clean, 0]
                 cand_base = np.median(lab_img[low_clean], axis=0).astype("f4")
                 low_p75 = float(np.percentile(low_L, 75))
-                # Require a genuinely dark plinth (median AND 75th-percentile L* at least 12 points darker than upper
-                # wall, and median L* < 45) so sidewalk shade on a light stucco ground floor never emits a dark base.
-                if (
+                # Require a genuinely dark plinth (median AND 75th-percentile L* significantly darker than upper wall).
+                # Under direct bright sunlight (wall L* >= 75), a dark slate/olive ground plinth photographs around L* 48..68
+                # while still sitting >= 16 L* below the sunlit upper stucco; in shade keep the stricter BASE_DARK_MAX_L bound.
+                shaded_dark = (
                     cand_base[0] <= wall_lab[0] - BASE_DARK_DELTA_L
                     and cand_base[0] < BASE_DARK_MAX_L
                     and low_p75 <= wall_lab[0] - BASE_DARK_DELTA_L
-                ):
+                )
+                sunlit_dark = (
+                    wall_lab[0] >= 75.0
+                    and cand_base[0] <= wall_lab[0] - 16.0
+                    and cand_base[0] < 68.0
+                    and low_p75 <= wall_lab[0] - 14.0
+                )
+                if shaded_dark or sunlit_dark:
                     base_lab = cand_base
 
     return {"wall_lab": wall_lab, "trim_lab": trim_lab, "base_lab": base_lab, "base_checked": base_checked}

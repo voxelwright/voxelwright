@@ -787,6 +787,34 @@ export class World {
     this.invalidateCoreSectors()
   }
 
+  /** Applies an updated place rules pack in-place across all makers and the paged writer, then invalidates resident sectors so buildings regenerate without a page reload. */
+  reloadRules(bytes: Uint8Array) {
+    this.dropPendingTakes()
+    this.arrivals.fill(0)
+    this.fadeUntil = 1
+    this.jobs.newBuild()
+    for (const w of this.workers) {
+      const copy = bytes.slice()
+      w.worker.postMessage({ rules: copy.buffer }, [copy.buffer])
+    }
+    this.paged?.reloadRules(bytes)
+    this.invalidateCoreSectors()
+  }
+
+  /** True once invalidated near-camera sectors (L0/L1) and pending paged uploads have finished regenerating. */
+  rulesSettled(): boolean {
+    if (this.pendingTakeCount > 0) return false
+    if ((this.paged?.stats.pending ?? 0) > 0) return false
+    const upto = Math.min(2, this.levels.length)
+    for (let li = 0; li < upto; li++) {
+      const st = this.levels[li].state
+      for (let i = 0; i < st.length; i++) {
+        if (st[i] === STALE || st[i] === STALE_FLYING) return false
+      }
+    }
+    return true
+  }
+
   private invalidateCoreSectors() { invalidateCoreSectorsOp(this.host) }
 
   private openPages(replayPodium = false) {

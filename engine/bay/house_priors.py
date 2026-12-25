@@ -72,9 +72,11 @@ def features(building):
         use = "assumed_flats"
     trades = own and any(code.startswith(SHOPFRONT_TRADES) for code in facts["registered_naics"])
     places = facts["place_categories"]
-    shopfront = "place" if places else "land_use" if use in ("shops", "mixed") else "trade" if trades and use != "house" else "none"
+    period = era if dated else COHORT.get(building["neighbourhood"], USUAL_ERA)
+    small_modern_mixed = use == "mixed" and period in ("1946-1979", "1980-on") and (units is not None and units <= 4)
+    shopfront = "place" if places else "land_use" if (use == "shops" or (use == "mixed" and not small_modern_mixed)) else "trade" if trades and use != "house" else "none"
     return {
-        "era": era, "year_status": facts["year_status"] if own else f"parcel_{parcel}", "period": era if dated else COHORT.get(building["neighbourhood"], USUAL_ERA),
+        "era": era, "year_status": facts["year_status"] if own else f"parcel_{parcel}", "period": period,
         "use": use, "home": use in HOMES or use in ("mixed", "assumed_flats"), "units": units, "storeys": floors,
         "width": "unknown" if width is None else "narrow" if width < NARROW_M else "medium" if width < WIDE_M else "wide",
         "steep": (facts["front_slope"] or 0) >= 0.1, "shopfront": shopfront, "places": places, "neighbourhood": building["neighbourhood"], "corner": building["corner"],
@@ -97,7 +99,7 @@ def estimate_floors(building):
         return floors
 
     relief = float(facts["site_relief_m"] if facts.get("site_relief_m") is not None else (facts.get("front_rise_m") or 0.0))
-    eff_eave = eave - min(max(relief, 0.0), 3.0) * 0.5
+    eff_eave = eave - min(max(relief, 0.0), 4.5) * 0.5
     eave_source = facts.get("eave_source") or "street"
     prior_rules = predict_prior(building)["rules"]
     is_shop = f["shopfront"] != "none" or prior_rules["ground"] == "shop"
@@ -114,6 +116,11 @@ def estimate_floors(building):
     # Discount gable attic pitch (1.8 m) when assessor does not already confirm >= 3 storeys.
     usable = (eff_eave - 1.8) if (is_gable and (not assessor or assessor < 3)) else eff_eave
 
+    # High-bay 1-storey commercial/industrial/mixed retail strips (6.0..7.2 m roof/parapet) exceed the generic 6.0 m
+    # single-storey check_height cap in features(), so restore the trusted single-parcel assessor count (#2580).
+    if assessor == 1 and f["use"] in ("shops", "industry", "mixed") and usable < 7.2:
+        floors = 1
+
     if assessor and measured > assessor:
         if f["use"] in ("house", "flats") and (usable / assessor) >= 4.4:
             floors = min(measured, assessor + 1)
@@ -124,7 +131,8 @@ def estimate_floors(building):
     if floors and measured > floors:
         est = 1 + round((usable - ground_h) / 3.2)
         min_upper_2f = 5.8 if is_shop else 5.6
-        if floors == 1 and usable >= ground_h + 2.7 and measured >= 2:
+        min_1f_promote = 7.2 if (assessor == 1 and f["use"] in ("shops", "industry", "mixed")) else (ground_h + 2.7)
+        if floors == 1 and usable >= min_1f_promote and measured >= 2:
             floors = max(2, min(measured, est))
         elif floors == 2 and (usable - ground_h) >= min_upper_2f:
             floors = min(measured, max(floors + 1, est))
@@ -168,12 +176,23 @@ def predict_prior(building):
     else:
         say("ground", "garage", when, "parking_at_the_street")
 
+    width_m = building["facts"].get("width_m") or 99.0
     if not home:
         say("bay", "none", f"use:{use}")
     elif floors == 1:
         say("bay", "none", "one_storey")
-    elif period in ("to-1906", "1907-1929") and small and f["width"] != "wide":
-        say("bay", "canted", when, "narrow_pre_1930_home")
+    elif period in ("to-1906", "1907-1929") and (
+        (small and f["width"] != "wide")
+        or (
+            use in ("apartments", "mixed")
+            and (floors or 3) <= 4
+            and (
+                (f["width"] != "wide" and (f["units"] or 0) <= 12)
+                or (period == "to-1906" and width_m <= 20.0 and (f["units"] or 0) <= 8)
+            )
+        )
+    ):
+        say("bay", "canted", when, "pre_1930_sf_bays")
     else:
         say("bay", "none", when)
 
@@ -195,9 +214,9 @@ def predict_prior(building):
 
     if use == "industry" and period in ("1946-1979", "1980-on"):
         say("skin", "concrete", when, f"use:{use}")
-    elif period == "to-1906" and small and home:
+    elif period == "to-1906" and home and (floors or 2) <= 4:
         say("skin", "clapboard", when, "wood_frame")
-    elif period in ("to-1906", "1907-1929") and use in ("hotel", "mixed") and not small:
+    elif (period == "1907-1929" and use in ("hotel", "mixed") and not small) or (period == "to-1906" and use == "hotel"):
         say("skin", "brick", when, f"use:{use}")
     else:
         say("skin", "stucco", when)

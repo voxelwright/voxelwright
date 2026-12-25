@@ -234,17 +234,21 @@ pub fn tunnels_count() -> usize {
 }
 
 /// Takes streamed place palette & facade override rules (`WRL1`) plus optional trailing sections
-/// (`HSE1`, `ARC1`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
+/// (`HSE1`, `ARC1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
-    // Trailing 4-byte magic sections (`HSE1` whole buildings, `ARC1` compositional traits) ride behind `WRL1`
-    // in the same file in any order so every core holds one coherent rule pack before reading tiles.
+    // Trailing 4-byte magic sections (`HSE1` whole buildings, `ARC1` compositional traits, `HTUN` live tuning)
+    // ride behind `WRL1` in the same file in any order so every core holds one coherent rule pack before reading tiles.
     let Some((mut parsed, mut rest)) = PlaceRules::decode_wrl1_prefix(&bytes) else {
         return -1;
     };
     let mut sites = Vec::new();
+    let mut extras: Option<Vec<crate::houses::HouseExtras>> = None;
+    let mut tuning = crate::houses::tuning::HouseTuning::DEFAULT;
     let mut seen_hse1 = false;
+    let mut seen_hsx = false;
     let mut seen_arc1 = false;
+    let mut seen_htun = false;
     while !rest.is_empty() {
         let Some(magic) = rest.get(..4) else {
             return -1;
@@ -258,6 +262,14 @@ pub fn load_rules() -> i32 {
                 seen_hse1 = true;
                 rest = next;
             }
+            b"HSX1" | b"HSX2" if !seen_hsx => {
+                let Some((decoded, next)) = crate::houses::record::decode_extras_prefix(rest) else {
+                    return -1;
+                };
+                extras = Some(decoded);
+                seen_hsx = true;
+                rest = next;
+            }
             b"ARC1" if !seen_arc1 => {
                 let Some((decoded, next)) = crate::place_rules::decode_arc1_prefix(rest) else {
                     return -1;
@@ -266,9 +278,26 @@ pub fn load_rules() -> i32 {
                 seen_arc1 = true;
                 rest = next;
             }
+            b"HTUN" if !seen_htun => {
+                let Some((decoded, next)) = crate::houses::tuning::HouseTuning::decode_prefix(rest) else {
+                    return -1;
+                };
+                tuning = decoded;
+                seen_htun = true;
+                rest = next;
+            }
             _ => return -1,
         }
     }
+    if let Some(ex_list) = extras {
+        if ex_list.len() != sites.len() {
+            return -1;
+        }
+        for (site, ex) in sites.iter_mut().zip(ex_list) {
+            site.extras = ex;
+        }
+    }
+    crate::houses::tuning::set(tuning);
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));
     for (id, [x, z], foot, turn) in crate::landmarks::raise(&sites) {
         super::hero(id, x, z, foot, turn);

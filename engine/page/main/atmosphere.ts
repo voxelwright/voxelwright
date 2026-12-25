@@ -94,6 +94,8 @@ export interface Atmosphere {
   easeMood(dt: number, own?: readonly [number, number]): void
   setMood(m: MoodInput | null): void
   setRealmLook(look: { grade?: readonly [number, number] | null; tint?: readonly [number, number, number] | null } | null | undefined): void
+  /** Re-reads whole-house interior/exterior lights from the core after an in-place rules reload. */
+  refreshLandmarkLamps(): void
 }
 
 const smoothstep = (lo: number, hi: number, v: number): number => {
@@ -311,6 +313,11 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
   }
 
   // The landmarks as the night knows them (#450, heroes.rs `night`): where each stands, and its rule's numbers from the core.
+  let cachedStands: { sort: number; foot: readonly [number, number, number]; turn: number }[] = []
+  const refreshLandmarkLamps = () => {
+    if (!bayOn) return
+    landmarkLamps.read(core, query.get('heroes') === '0' ? [] : [...cachedStands, ...houseStands(core)])
+  }
   if (bayOn) {
     void loadLandmarks().then((list) => {
       march.beacons = list.flatMap((h) => {
@@ -326,9 +333,10 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
         const at = placeAt(h.at[0], h.at[1]), toward = placeAt(h.toward[0], h.toward[1])
         return { sort: h.sort, foot: [at.x, h.foot * 10, at.z] as const, turn: Math.atan2(toward.z - at.z, toward.x - at.x) }
       })
+      cachedStands = stands
       for (const { sort, foot, turn } of stands) march.span ??= spanOf(core, sort, foot, turn, spanLightsOf(core, sort))
       // (`?heroes=0` leaves the landmarks out of the world, prepare.ts.)
-      landmarkLamps.read(core, query.get('heroes') === '0' ? [] : [...stands, ...houseStands(core)])
+      refreshLandmarkLamps()
     }).catch((e: unknown) => {
       console.warn('night landmarks failed:', e)
     })
@@ -438,5 +446,6 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     easeMood,
     setMood,
     setRealmLook,
+    refreshLandmarkLamps,
   }
 }

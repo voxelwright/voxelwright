@@ -15,6 +15,7 @@
 
 pub mod build;
 mod brick_commercial;
+pub mod choices;
 mod common;
 mod edwardian;
 mod fittings;
@@ -25,9 +26,15 @@ mod modern_flat;
 pub mod record;
 mod rooms;
 mod stucco_apartment;
+pub mod tuning;
 mod victorian_flat;
 
-pub use record::{BayOverride, HouseStyle, HouseTrade, RoofOverride, Site, WindowOverride};
+pub use choices::HouseChoices;
+pub use record::{
+    BayExtra, BayOverride, Cladding, EntryStyle, GroundPattern, HouseExtras, HouseStyle, HouseTrade, RoofExtra, RoofOverride, SideGround, Site,
+    WindowExtra, WindowOverride,
+};
+pub use tuning::HouseTuning;
 
 use crate::fittings::{self as registry, Fitting, PlacedFitting};
 use crate::tree::Kind;
@@ -51,6 +58,8 @@ pub const CANT: u8 = 6;
 pub const OCT: u8 = 7;
 /// A box with a round head `p[0]` high.
 pub const ARCH: u8 = 8;
+/// A half-ellipse projecting toward low `o` from `hi.o`, `p[0]` thick (0: solid). Used for curved bow bay windows.
+pub const BOW: u8 = 9;
 
 /// Which cell sizes a solid is drawn in: bit k is cells of `1 << k`.
 pub const NEAREST: u8 = 1;
@@ -134,6 +143,14 @@ impl Solid {
             ARCH => {
                 let x = da / half_a;
                 (y0, y1 - p + p * (1.0 - x * x).max(0.0).sqrt())
+            }
+            BOW => {
+                let span_o = (o1 - o0).max(1.0);
+                let r = (da / half_a).hypot((o1 - o) / span_o);
+                if r > 1.0 || (p > 0.0 && r < 1.0 - p / half_a.min(span_o)) {
+                    return None;
+                }
+                (y0, y1)
             }
             _ => (y0, y1),
         };
@@ -279,6 +296,8 @@ pub struct House {
     hi: [i32; 3],
     /// The surveyed outline it stands in for (`Site::key`).
     pub key: u64,
+    /// Collision-free fitting registry key (`key` for single-wing buildings, salted per wing for multi-wing lots).
+    pub fitting_key: u64,
     /// Its lot's four sides, which its neighbours keep to as well.
     pub lot_lines: Option<[record::LotLine; 4]>,
     /// Where `(a, o) = (0, 0)` is in its landmark's metres.
@@ -286,6 +305,10 @@ pub struct House {
     /// The lot, and how far out over the street the house has cleared what was surveyed there.
     pub lot: [i16; 2],
     pub clears: [i16; 4],
+    /// Street-edge ground knots (cm over `foot`) and street bitmask (excluding sibling wing seams) used to cap
+    /// raw DEM embankment mounds inside recessed street aprons without ever raising lower sidewalks.
+    pub apron_ground: [[i16; record::KNOTS]; 4],
+    pub apron_streets: u8,
     pub digs: Vec<Dig>,
     pub faces: Vec<Face>,
     pub lamps: Vec<Lamp>,
@@ -380,11 +403,12 @@ impl House {
         let (s, c) = turn.sin_cos();
         // (A fitting's own yaw runs against the site's turn, which is from east to south.)
         let yaw = registry::radians_to_yaw16(-turn as f32);
+        let fkey = if self.fitting_key != 0 { self.fitting_key } else { site.key };
         self.fittings.iter().zip(0..).filter_map(move |(f, n)| {
             let [a, y, o] = f.at.map(|v| f64::from(v) * 0.25);
             let [x, z] = site.corner.map(|v| f64::from(v) * 0.1);
             let at = registry::cells_to_pos32([x + a * c - o * s, f64::from(site.foot) + y, z + a * s + o * c])?;
-            Some(PlacedFitting::from_fitting(site.key, n, f, at, yaw))
+            Some(PlacedFitting::from_fitting(fkey, n, f, at, yaw))
         })
     }
 
@@ -541,6 +565,57 @@ impl House {
     pub fn dug(&self, u: f32, w: f32) -> Option<f32> {
         let (a, o) = self.at(u, w);
         self.digs.iter().find(|d| a >= f32::from(d.lo[0]) && a < f32::from(d.hi[0]) && o >= f32::from(d.lo[1]) && o < f32::from(d.hi[1])).map(|d| f32::from(d.y) / Q)
+    }
+
+    /// Upper elevation cap (metres over `foot`) for terrain inside the paved street apron strip around the lot.
+    /// Shaves raw hillside embankment mounds on recessed setbacks cleanly down to the building's street grade
+    /// without ever raising lower sidewalks or cutting across party walls / sibling wing seams.
+    pub fn apron_cap(&self, u: f32, w: f32) -> Option<f32> {
+        if self.apron_streets == 0 {
+            return None;
+        }
+        let (a, o) = self.at(u, w);
+        let [lw, ld] = self.lot.map(f32::from);
+        if a >= 0.0 && o >= 0.0 && a < lw && o < ld {
+            return None;
+        }
+        let [left_c, front_c, right_c, back_c] = self.clears.map(f32::from);
+        let interp = |side: usize, span: f32, along: f32| -> f32 {
+            let t = (along / span.max(1.0)).clamp(0.0, 1.0) * (record::KNOTS - 1) as f32;
+            let i = (t.floor() as usize).min(record::KNOTS - 2);
+            let f = t - i as f32;
+            let g = &self.apron_ground[side];
+            (f32::from(g[i]) * (1.0 - f) + f32::from(g[i + 1]) * f) * 0.01
+        };
+        let has_front = self.apron_streets & (1 << record::FRONT) != 0 && front_c > 0.0;
+        let has_left = self.apron_streets & (1 << record::LEFT) != 0 && left_c > 0.0;
+        let has_right = self.apron_streets & (1 << record::RIGHT) != 0 && right_c > 0.0;
+        let has_back = self.apron_streets & (1 << record::BACK) != 0 && back_c > 0.0;
+        if has_front && o < 0.0 && o >= -front_c && a >= 0.0 && a < lw {
+            return Some(interp(record::FRONT, lw, a));
+        }
+        if has_left && a < 0.0 && a >= -left_c && o >= 0.0 && o < ld {
+            return Some(interp(record::LEFT, ld, o));
+        }
+        if has_right && a >= lw && a < lw + right_c && o >= 0.0 && o < ld {
+            return Some(interp(record::RIGHT, ld, o));
+        }
+        if has_back && o >= ld && o < ld + back_c && a >= 0.0 && a < lw {
+            return Some(interp(record::BACK, lw, a));
+        }
+        if has_front && has_left && a < 0.0 && a >= -left_c && o < 0.0 && o >= -front_c {
+            return Some(interp(record::FRONT, lw, 0.0).min(interp(record::LEFT, ld, 0.0)));
+        }
+        if has_front && has_right && a >= lw && a < lw + right_c && o < 0.0 && o >= -front_c {
+            return Some(interp(record::FRONT, lw, lw).min(interp(record::RIGHT, ld, 0.0)));
+        }
+        if has_back && has_left && a < 0.0 && a >= -left_c && o >= ld && o < ld + back_c {
+            return Some(interp(record::BACK, lw, 0.0).min(interp(record::LEFT, ld, ld)));
+        }
+        if has_back && has_right && a >= lw && a < lw + right_c && o >= ld && o < ld + back_c {
+            return Some(interp(record::BACK, lw, lw).min(interp(record::RIGHT, ld, ld)));
+        }
+        None
     }
 
     pub fn in_lot(&self, u: f32, w: f32) -> bool {

@@ -1203,7 +1203,7 @@ fn eave_2dm_produces_accurate_building_heights_and_equal_upper_storeys() {
 
 #[test]
 fn detail_flags_visibly_override_bays_roofs_windows_fire_escapes_and_dark_base() {
-    use crate::kinds::{ROCK, STEEL, grey, material};
+    use crate::kinds::{CONCRETE, STEEL, grey, material};
     use record::{BayOverride, RoofOverride, WindowOverride, pack_detail_flags};
 
     let sample_bay = |h: &House| -> usize {
@@ -1336,16 +1336,16 @@ fn detail_flags_visibly_override_bays_roofs_windows_fire_escapes_and_dark_base()
     assert_eq!(fe_steel(&stucco_no_fe), 0, "StuccoApartment default must have zero fire-escape steel");
     assert!(fe_steel(&stucco_fe) > 40, "DETAIL_FIRE_ESCAPE must emit wrought-iron fire escape steel on StuccoApartment");
 
-    // 5. `dark_base`: emits dark ROCK (grey(11)) masonry plinth band on ground storey.
+    // 5. `dark_base`: emits matte dark charcoal CONCRETE (grey(10)) plinth band on ground storey.
     let ed_dark = &make(&data_site(
         HouseStyle::Edwardian, [1000, 1800], 3, 0b1, HouseTrade::Lobby, 0, 0, 0,
         record::DETAIL_DARK_BASE, 5010, level_ground(40),
     ));
-    let dark_rock = (4..96)
+    let dark_plinth = (4..96)
         .flat_map(|xi| (8..34).map(move |yi| ed_dark.kind_at((xi as f32 * 0.1, 0.05), yi as f32 * 0.1 + 0.05, 0.025)))
-        .filter(|&k| material(k) == ROCK && common::material_colour(k) == grey(11))
+        .filter(|&k| material(k) == CONCRETE && common::material_colour(k) == grey(10))
         .count();
-    assert!(dark_rock > 150, "DETAIL_DARK_BASE must emit dark stone plinth voxels on ground storey, got {dark_rock}");
+    assert!(dark_plinth > 150, "DETAIL_DARK_BASE must emit dark plinth voxels on ground storey, got {dark_plinth}");
 }
 
 #[test]
@@ -1508,4 +1508,522 @@ fn all_five_trades_across_styles_and_sloped_corners_are_walkable_and_light_built
             assert!(all > 0 && held * 10 >= all * 9, "{label} fitting {:?} {:?}: {held} of {all} backed", f.sort, f.text);
         }
     }
+}
+
+#[test]
+fn htun_codec_roundtrip_and_live_tuning_effect() {
+    use super::tuning::{self, HTUN_BYTES, HouseTuning};
+
+    let custom = HouseTuning {
+        storey_scale: 1.15,
+        ground_scale: 0.90,
+        win_w_scale: 1.20,
+        win_h_scale: 0.85,
+        sill_offset_q: 6.0,
+        bay_w_scale: 1.10,
+        bay_out_scale: 1.35,
+        cornice_out_scale: 1.50,
+        parapet_offset_q: 12.0,
+        brick_wear_pct: 32.0,
+        win_trim_scale: 1.40,
+        floor_belt_scale: 0.0,
+    };
+    let encoded = custom.encode();
+    assert_eq!(encoded.len(), HTUN_BYTES);
+    let (decoded, rest) = HouseTuning::decode_prefix(&encoded).expect("valid HTUN v1");
+    assert!(rest.is_empty());
+    assert_eq!(decoded, custom);
+    assert!(!decoded.is_default());
+
+    // Invalid magic, version, or flags must be rejected cleanly.
+    let mut bad = encoded;
+    bad[0] = b'X';
+    assert!(HouseTuning::decode_prefix(&bad).is_none());
+    bad = encoded;
+    bad[4] = 9;
+    assert!(HouseTuning::decode_prefix(&bad).is_none());
+    bad = encoded;
+    bad[8] = 1;
+    assert!(HouseTuning::decode_prefix(&bad).is_none());
+
+    // NaN / extreme values clamp safely.
+    let clamped = HouseTuning { storey_scale: f32::NAN, bay_out_scale: 99.0, brick_wear_pct: -5.0, ..HouseTuning::DEFAULT }.clamped();
+    assert_eq!(clamped.storey_scale, 1.0);
+    assert_eq!(clamped.bay_out_scale, 1.60);
+    assert_eq!(clamped.brick_wear_pct, -1.0);
+
+    // Neutral default must leave data-driven buildings 100% identical, while active tuning alters proportions cleanly.
+    tuning::reset();
+    let site = data_site(HouseStyle::BrickCommercial, [2100, 1500], 3, 0b1, HouseTrade::Grocery, 0, 32, 68, 0, 0x101, level_ground(40));
+    let base = make(&site);
+    tuning::set(HouseTuning::DEFAULT);
+    let def = make(&site);
+    assert_eq!(base.solids, def.solids);
+    assert_eq!(base.places.len(), def.places.len());
+    assert_eq!(base.hi, def.hi);
+
+    tuning::set(custom);
+    let tuned = make(&site);
+    tuning::reset();
+    assert!(tuned.hi[1] > base.hi[1], "expected taller tuned building ({} > {})", tuned.hi[1], base.hi[1]);
+    assert_ne!(tuned.solids, base.solids, "expected tuned geometry solids to change");
+    assert!(tuned.skins.iter().any(|s| s.chance[0] == 32), "expected brick_wear_pct=32 override in skins");
+}
+
+fn deep_house_fingerprint(h: &House) -> u64 {
+    let mut hsh: u64 = house_fingerprint(h);
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hsh ^= u64::from(b);
+            hsh = hsh.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    mix(&h.key.to_le_bytes());
+    mix(&h.fitting_key.to_le_bytes());
+    for v in h.lot { mix(&v.to_le_bytes()); }
+    for v in h.clears { mix(&v.to_le_bytes()); }
+    mix(&(h.digs.len() as u32).to_le_bytes());
+    for d in &h.digs {
+        for v in d.lo { mix(&v.to_le_bytes()); }
+        for v in d.hi { mix(&v.to_le_bytes()); }
+        mix(&d.y.to_le_bytes());
+    }
+    mix(&(h.faces.len() as u32).to_le_bytes());
+    for f in &h.faces {
+        for v in f.from { mix(&v.to_bits().to_le_bytes()); }
+        for v in f.to { mix(&v.to_bits().to_le_bytes()); }
+        for v in f.n { mix(&v.to_bits().to_le_bytes()); }
+        for v in f.y { mix(&v.to_bits().to_le_bytes()); }
+        mix(&[u8::from(f.indoors)]);
+    }
+    mix(&(h.lamps.len() as u32).to_le_bytes());
+    for l in &h.lamps {
+        for v in l.at { mix(&v.to_bits().to_le_bytes()); }
+        mix(&l.warm.to_bits().to_le_bytes());
+        mix(&[u8::from(l.out)]);
+    }
+    mix(&(h.fittings.len() as u32).to_le_bytes());
+    for fit in &h.fittings {
+        mix(&[fit.sort as u8, fit.turn]);
+        for v in fit.at { mix(&v.to_bits().to_le_bytes()); }
+        for v in fit.size { mix(&v.to_le_bytes()); }
+        for v in fit.anchor { mix(&v.to_le_bytes()); }
+        if let Some(txt) = &fit.text {
+            mix(txt.as_bytes());
+        }
+        mix(&fit.seed.to_le_bytes());
+    }
+    mix(&(h.lattices.len() as u32).to_le_bytes());
+    for lat in &h.lattices {
+        for v in lat.at { mix(&v.to_bits().to_le_bytes()); }
+        mix(&[lat.turn]);
+        for v in lat.a { mix(&v.to_le_bytes()); }
+        for v in lat.o { mix(&v.to_le_bytes()); }
+        for v in lat.y { mix(&v.to_le_bytes()); }
+    }
+    mix(&(h.skins.len() as u32).to_le_bytes());
+    for sk in &h.skins {
+        mix(&sk.of.to_le_bytes());
+        for t in sk.to { mix(&t.to_le_bytes()); }
+        mix(&sk.chance);
+    }
+    hsh
+}
+
+fn synthetic_parity_sites() -> Vec<(String, Site)> {
+    use record::{ORN_ARCHED_LINTELS, ORN_AWNING, ORN_PILASTERS, ORN_RECESSED_ENTRY, ORN_SPANDREL_PANELS, ORN_WARM_TRIM, pack_detail_flags};
+    let mut out = Vec::new();
+    let slope_ground = |lo: i16, hi: i16| -> [[i16; KNOTS]; 4] {
+        let mut ramp = [0i16; KNOTS];
+        for (i, v) in ramp.iter_mut().enumerate() {
+            *v = lo + (hi - lo) * i as i16 / (KNOTS as i16 - 1);
+        }
+        [ramp, [lo; KNOTS], [hi; KNOTS], ramp]
+    };
+    for (si, &style) in HouseStyle::ALL.iter().enumerate() {
+        for (ti, &trade) in HouseTrade::ALL.iter().enumerate() {
+            let streets = match (si + ti) % 4 {
+                0 => 0b0001,
+                1 => 0b0011,
+                2 => 0b0101,
+                _ => 0b1111,
+            };
+            let df = match ti % 4 {
+                0 => 0,
+                1 => pack_detail_flags(BayOverride::Canted, RoofOverride::Cornice, WindowOverride::Sash, true, true),
+                2 => pack_detail_flags(BayOverride::Square, RoofOverride::Parapet, WindowOverride::Grouped, false, false),
+                _ => pack_detail_flags(BayOverride::None, RoofOverride::Flat, WindowOverride::Ribbon, true, false),
+            };
+            let mut s = data_site(
+                style,
+                [1400 + (si as u16) * 150, 1500 + (ti as u16) * 120],
+                ((si + ti) % 4) as u8,
+                streets,
+                trade,
+                255,
+                if ti == 0 { 0 } else { 22 + (si * 10 + ti) as u8 },
+                if ti == 0 { 0 } else { 52 + (ti as u8) * 12 },
+                df,
+                (si as u32) * 100 + ti as u32 + 7,
+                if streets == 0b0011 { slope_ground(20, 120) } else { level_ground(20) },
+            );
+            if si == 3 && ti == 3 {
+                s.extras.roof_extra = RoofExtra::GablePeak as u8;
+                s.width = 320;
+            } else if si == 1 && ti == 0 {
+                s.extras.ornament = ORN_PILASTERS | ORN_ARCHED_LINTELS | ORN_SPANDREL_PANELS | ORN_AWNING | ORN_RECESSED_ENTRY | ORN_WARM_TRIM;
+                s.extras.bay_cols = 4;
+                s.extras.shop_bays = 3;
+            } else if si == 0 && ti == 2 {
+                s.extras.wing_seams = 0b0100;
+            }
+            out.push((format!("{style:?}_{trade:?}_s{streets}"), s));
+        }
+    }
+    out
+}
+
+#[test]
+fn v7_step1_bit_identical_fingerprint_harness() {
+    use std::fmt::Write as _;
+    super::tuning::reset();
+    let mut rows = String::new();
+    for (label, site) in synthetic_parity_sites() {
+        let h = make(&site);
+        let _ = writeln!(rows, "syn\t{label}\t{:016x}\t{}\t{}", deep_house_fingerprint(&h), h.solids.len(), h.places.len());
+    }
+    if let Ok(path) = std::env::var("VW_HSE1_PACK") {
+        let raw = std::fs::read(&path).expect("read VW_HSE1_PACK");
+        let (mut sites, rest) = record::decode_prefix(&raw).expect("decode HSE1");
+        if !rest.is_empty() {
+            let (extras, tail) = record::decode_extras_prefix(rest).expect("decode HSX");
+            assert!(tail.is_empty(), "unexpected trailing bytes");
+            assert_eq!(extras.len(), sites.len());
+            for (s, ex) in sites.iter_mut().zip(extras) {
+                s.extras = ex;
+            }
+        }
+        for (i, site) in sites.iter().enumerate() {
+            let h = make(site);
+            let _ = writeln!(
+                rows,
+                "pack\t{i:03}_{:016x}\t{:016x}\t{}\t{}",
+                site.key,
+                deep_house_fingerprint(&h),
+                h.solids.len(),
+                h.places.len()
+            );
+        }
+    }
+    if let Ok(out_path) = std::env::var("VW_WRITE_BASELINE") {
+        std::fs::write(&out_path, &rows).expect("write baseline");
+    }
+    if let Ok(ref_path) = std::env::var("VW_CHECK_BASELINE") {
+        let expected = std::fs::read_to_string(&ref_path).expect("read baseline");
+        if rows != expected {
+            for (a, b) in expected.lines().zip(rows.lines()) {
+                if a != b {
+                    panic!("House fingerprint drift!\n  baseline: {a}\n  current : {b}");
+                }
+            }
+            panic!("House fingerprint count mismatch!");
+        }
+    }
+}
+
+#[test]
+fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
+    use record::*;
+    let full = HouseExtras {
+        roof_extra: RoofExtra::GablePeak as u8,
+        ornament: ORN_PILASTERS | ORN_ARCHED_LINTELS | ORN_WARM_TRIM,
+        bay_cols: 5,
+        trim_ci: 44,
+        wing_seams: 0b0101,
+        shop_bays: 3,
+        ground_pattern: GroundPattern::GarageStoop as u8,
+        side_ground: SideGround::Plain as u8,
+        cladding: Cladding::Stucco as u8,
+        bay_extra: BayExtra::Round as u8,
+        ornament2: ORN2_RAILING | ORN2_FASCIA | ORN2_BLADE | ORN2_BALCONY,
+        entry_style: EntryStyle::ArchedPortal as u8,
+        base_ci: 12,
+        win_extra: WindowExtra::Tripartite as u8,
+        pad: [0, 0],
+    };
+    let encoded = encode_extras(&[HouseExtras::DEFAULT, full]);
+    assert!(encoded.starts_with(b"HSX2"));
+    assert_eq!(encoded.len(), 8 + 2 * HOUSE_EXTRAS_BYTES);
+    let (decoded, rest) = decode_extras_prefix(&encoded).expect("decode HSX2");
+    assert!(rest.is_empty());
+    assert_eq!(decoded, vec![HouseExtras::DEFAULT, full]);
+
+    // Legacy 8-byte HSX1 section still loads cleanly and zero-extends bytes 6..16.
+    let mut legacy = Vec::with_capacity(8 + HSX1_BYTES);
+    legacy.extend_from_slice(b"HSX1");
+    legacy.extend_from_slice(&1u32.to_le_bytes());
+    legacy.extend_from_slice(&[RoofExtra::GablePeak as u8, ORN_PILASTERS, 4, 33, 0b0010, 2, 0, 0]);
+    let (leg_dec, leg_rest) = decode_extras_prefix(&legacy).expect("decode legacy HSX1");
+    assert!(leg_rest.is_empty());
+    assert_eq!(leg_dec.len(), 1);
+    assert_eq!(leg_dec[0].roof_extra, RoofExtra::GablePeak as u8);
+    assert_eq!(leg_dec[0].ornament, ORN_PILASTERS);
+    assert_eq!(leg_dec[0].bay_cols, 4);
+    assert_eq!(leg_dec[0].trim_ci, 33);
+    assert_eq!(leg_dec[0].wing_seams, 0b0010);
+    assert_eq!(leg_dec[0].shop_bays, 2);
+    assert_eq!(leg_dec[0].ground_pattern, 0);
+    assert_eq!(leg_dec[0].ornament2, 0);
+
+    // Reject non-zero reserved padding in HSX1, out-of-range base_ci / trim_ci / pad in HSX2, or bad magic/length.
+    let mut bad_leg = legacy.clone();
+    bad_leg[8 + 6] = 1;
+    assert!(decode_extras_prefix(&bad_leg).is_none());
+
+    let mut bad_base = encoded.clone();
+    bad_base[8 + HOUSE_EXTRAS_BYTES + 12] = MAX_WALL_CI + 1;
+    assert!(decode_extras_prefix(&bad_base).is_none());
+
+    let mut bad_pad = encoded.clone();
+    bad_pad[8 + HOUSE_EXTRAS_BYTES + 14] = 1;
+    assert!(decode_extras_prefix(&bad_pad).is_none());
+
+    assert!(decode_extras_prefix(&encoded[..encoded.len() - 1]).is_none());
+    assert!(decode_extras_prefix(b"HSX9\x00\x00\x00\x00").is_none());
+
+    // HouseChoices::resolve translates style + overrides cleanly.
+    let mut s = data_site(HouseStyle::VictorianFlat, [1200, 1400], 2, 0b0001, HouseTrade::Garages, 255, 0, 0, 0, 42, level_ground(0));
+    s.extras = full;
+    let ch = HouseChoices::resolve(&s);
+    assert_eq!(ch.cladding.kind, Cladding::Stucco);
+    assert_eq!(ch.ground.pattern, GroundPattern::GarageStoop);
+    assert_eq!(ch.ground.side_ground, SideGround::Plain);
+    assert_eq!(ch.bay.extra, BayExtra::Round);
+    assert_eq!(ch.entry.portal, EntryStyle::ArchedPortal);
+    assert!(ch.trim.railings && ch.trim.fascia_sign && ch.trim.blade_sign && ch.trim.balconies);
+}
+
+#[test]
+fn step2_garage_stoop_cladding_round_turret_and_sockets() {
+    use crate::kinds::{BRICK, LEAVES, PLASTER, WOOD, material};
+    use record::*;
+
+    // 1. Composite GarageStoop: emits BOTH street-level sectional garage door AND raised exterior stoop + walkable elevated stair hall.
+    let mut base_gar = data_site(HouseStyle::VictorianFlat, [900, 1200], 2, 0b0001, HouseTrade::Garages, 0, 26, 56, 0, 77, level_ground(0));
+    let h_gar = make(&base_gar);
+    base_gar.extras.ground_pattern = GroundPattern::GarageStoop as u8;
+    let h_gs = make(&base_gar);
+    assert_ne!(deep_house_fingerprint(&h_gar), deep_house_fingerprint(&h_gs), "GarageStoop must produce distinct composite geometry");
+    // Verify stoop steps project cleanly into front apron (`o <= -30`) at sidewalk grade, while raised front doorway sits at y = STOOP_RISE (32 q = 0.8 m).
+    let has_stoop_proj = h_gs.places.iter().any(|pl| {
+        let pt = &h_gs.parts[usize::from(pl.part)];
+        let slice = &h_gs.solids[pt.first as usize..(pt.first + pt.count) as usize];
+        slice.iter().any(|s| pl.at[2] + s.lo[2] <= -30 && pl.at[1] <= 4)
+    });
+    assert!(has_stoop_proj, "GarageStoop must project exterior stoop steps onto front apron");
+    // Verify open walkable doorway air at stoop threshold (`y = 1.0..2.0 m` above street grade at door mid `w/2 = 4.5 m`, `o = 0.15 m`).
+    let at = world(&h_gs, 45, 1);
+    let mut col = [0u16; 64];
+    h_gs.column(at, 0.05, 0.1, 0..32, &mut col);
+    assert!(col[10..20].iter().all(|&k| k == 0), "GarageStoop raised doorway must have clear walkable air at y=1.0..2.0 m, got {:?}", &col[8..22]);
+
+    // 2. Decoupled cladding switches exterior wall material truthfully across styles (Brick -> Stucco, Stucco -> Clapboard + Brick).
+    let mut s_bc = data_site(HouseStyle::BrickCommercial, [900, 1050], 2, 0b0001, HouseTrade::Grocery, 0, 36, 54, 0, 11, level_ground(0));
+    let h_bc_brick = make(&s_bc);
+    assert!(h_bc_brick.solids.iter().any(|s| material(s.kind) == BRICK));
+    s_bc.extras.cladding = Cladding::Stucco as u8;
+    let h_bc_stucco = make(&s_bc);
+    assert!(h_bc_stucco.solids.iter().any(|s| material(s.kind) == PLASTER), "Cladding::Stucco on BrickCommercial must emit PLASTER wall");
+    assert!(h_bc_stucco.skins.is_empty(), "Cladding::Stucco must disable brick tonal wear skin");
+
+    let mut s_sa = data_site(HouseStyle::StuccoApartment, [900, 1050], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 12, level_ground(0));
+    s_sa.extras.cladding = Cladding::Clapboard as u8;
+    let h_sa_wood = make(&s_sa);
+    assert!(h_sa_wood.solids.iter().any(|s| material(s.kind) == WOOD), "Cladding::Clapboard on StuccoApartment must emit WOOD wall");
+    s_sa.extras.cladding = Cladding::Brick as u8;
+    let h_sa_brick = make(&s_sa);
+    assert!(!h_sa_brick.skins.is_empty(), "Cladding::Brick on StuccoApartment must enable brick tonal wear skin");
+
+    // 3. BayExtra::Round emits curved BOW solids cleanly inside `o <= INTO` without leaking into interior rooms.
+    let mut s_round = data_site(HouseStyle::StuccoApartment, [950, 1100], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 21, level_ground(0));
+    let h_flat = make(&s_round);
+    s_round.extras.bay_extra = BayExtra::Round as u8;
+    let h_round = make(&s_round);
+    assert_ne!(deep_house_fingerprint(&h_flat), deep_house_fingerprint(&h_round));
+    assert!(h_round.solids.iter().any(|s| s.form == BOW), "BayExtra::Round must emit BOW half-ellipse geometry");
+
+    // 4. BayExtra::Turret on a 2-street corner emits an octagonal corner turret with spire cleanly clear of the stair hall.
+    let mut s_tur = data_site(HouseStyle::VictorianFlat, [1100, 1100], 2, 0b0011, HouseTrade::Grocery, 0, 36, 58, 0, 31, level_ground(0));
+    let h_notur = make(&s_tur);
+    s_tur.extras.bay_extra = BayExtra::Turret as u8;
+    let h_tur = make(&s_tur);
+    assert_ne!(deep_house_fingerprint(&h_notur), deep_house_fingerprint(&h_tur));
+    assert!(h_tur.solids.iter().any(|s| s.form == OCT), "BayExtra::Turret on corner must emit OCT turret geometry");
+
+    // 5. Verified sockets: ORN2_FASCIA, ORN2_BRACKET, ORN2_PLANT each produce distinct, clean facade geometry.
+    let mut s_sock = data_site(HouseStyle::StuccoApartment, [1000, 1050], 2, 0b0001, HouseTrade::Grocery, 0, 36, 54, 0, 41, level_ground(0));
+    let h_plain = make(&s_sock);
+    s_sock.extras.ornament2 = ORN2_FASCIA;
+    let h_fascia = make(&s_sock);
+    assert_ne!(deep_house_fingerprint(&h_plain), deep_house_fingerprint(&h_fascia), "ORN2_FASCIA must emit commercial fascia entablature");
+
+    s_sock.extras.ornament2 = ORN2_BRACKET;
+    let h_br = make(&s_sock);
+    assert_ne!(deep_house_fingerprint(&h_plain), deep_house_fingerprint(&h_br), "ORN2_BRACKET must emit eave brackets on parapet rooflines");
+
+    s_sock.extras.ornament2 = ORN2_PLANT;
+    let h_plant = make(&s_sock);
+    assert_ne!(deep_house_fingerprint(&h_plain), deep_house_fingerprint(&h_plant), "ORN2_PLANT must emit flanking entry planters");
+    let has_leaves = h_plant.solids.iter().any(|s| material(s.kind) == LEAVES);
+    assert!(has_leaves, "ORN2_PLANT planter must include LEAVES greenery");
+}
+
+#[test]
+fn step3_side_ground_balconies_richer_roofs_entries_and_tripartite() {
+    use crate::kinds::{BRICK, ROOFING, STEEL, material};
+    use record::*;
+
+    // 1. Side-street ground treatments (`Plain | Windows | Garages | Shop`) each produce distinct side geometry.
+    let mut s_side = data_site(HouseStyle::BrickCommercial, [1100, 1400], 2, 0b0011, HouseTrade::Grocery, 0, 36, 56, 0, 81, level_ground(0));
+    let mut side_fps = Vec::new();
+    for sg in [SideGround::Auto, SideGround::Plain, SideGround::Windows, SideGround::Garages, SideGround::Shop] {
+        s_side.extras.side_ground = sg as u8;
+        let h = make(&s_side);
+        side_fps.push((sg, deep_house_fingerprint(&h)));
+    }
+    assert_ne!(side_fps[1].1, side_fps[2].1, "SideGround::Plain and Windows must differ");
+    assert_ne!(side_fps[2].1, side_fps[3].1, "SideGround::Windows and Garages must differ");
+    assert_ne!(side_fps[3].1, side_fps[4].1, "SideGround::Garages and Shop must differ");
+    assert_ne!(side_fps[1].1, side_fps[4].1, "SideGround::Plain and Shop must differ");
+
+    // 2. Balconies (`ORN2_BALCONY`) emit projecting wrought-iron steel in front of upper flat windows.
+    let mut s_balc = data_site(HouseStyle::StuccoApartment, [1000, 1100], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 82, level_ground(0));
+    let h_no_balc = make(&s_balc);
+    s_balc.extras.ornament2 = ORN2_BALCONY;
+    let h_balc = make(&s_balc);
+    assert_ne!(deep_house_fingerprint(&h_no_balc), deep_house_fingerprint(&h_balc), "ORN2_BALCONY must alter upper facade");
+    let balc_steel = (10..90)
+        .flat_map(|xi| (42..102).map(move |yi| (xi, yi)))
+        .filter(|&(xi, yi)| material(h_balc.kind_at((xi as f32 * 0.1, -0.275), yi as f32 * 0.1 + 0.05, 0.025)) == STEEL)
+        .count();
+    assert!(balc_steel > 20, "ORN2_BALCONY must emit wrought-iron steel railing at o ~ -0.28 m, got {balc_steel}");
+
+    // 3. Richer roof forms (`Pediment`, `Mansard`, `TileEave`, `ShapedParapet`) are marked drawn, distinct, and walkable.
+    for extra in [RoofExtra::Pediment, RoofExtra::Mansard, RoofExtra::TileEave, RoofExtra::ShapedParapet] {
+        assert!(extra.is_drawn(), "{extra:?} must report is_drawn() == true");
+    }
+    assert!(!RoofExtra::Hipped.is_drawn() && !RoofExtra::PagodaEave.is_drawn());
+
+    let mut s_roof = data_site(HouseStyle::StuccoApartment, [1200, 1800], 2, 0b0011, HouseTrade::Lobby, 0, 36, 0, 0, 83, level_ground(40));
+    let h_base_roof = make(&s_roof);
+    let mut roof_fps = vec![deep_house_fingerprint(&h_base_roof)];
+    for extra in [RoofExtra::Pediment, RoofExtra::Mansard, RoofExtra::TileEave, RoofExtra::ShapedParapet] {
+        s_roof.extras.roof_extra = extra as u8;
+        let h = make(&s_roof);
+        let fp = deep_house_fingerprint(&h);
+        assert!(!roof_fps.contains(&fp), "{extra:?} must produce unique roof geometry");
+        roof_fps.push(fp);
+        if extra == RoofExtra::Mansard {
+            assert!(h.solids.iter().any(|s| material(s.kind) == ROOFING && s.form == SLOPE_O), "Mansard must emit sloped ROOFING");
+        }
+        if matches!(extra, RoofExtra::TileEave | RoofExtra::ShapedParapet) {
+            assert!(h.solids.iter().any(|s| material(s.kind) == BRICK), "{extra:?} must emit terracotta clay coping/tiles");
+        }
+        // Verify full sidewalk -> rooms -> roof deck walkability on every roof form.
+        let cells = Cells::of(&h, &s_roof);
+        let walked = cells.walked(cell([6.0, 0.4, -1.2]));
+        let dark = dark_rooms(&h, &walked);
+        assert!(dark.is_empty(), "{extra:?}: unreachable lit rooms {dark:?}");
+    }
+
+    // 4. Richer entry portals (`ArchedPortal`, `RecessedAlcove`) are distinct and 100% walkable from street into all rooms.
+    let mut s_ent = data_site(HouseStyle::StuccoApartment, [1200, 1800], 2, 0b0001, HouseTrade::Lobby, 0, 36, 0, 0, 84, level_ground(40));
+    let h_deco = make(&s_ent);
+    for ent in [EntryStyle::ArchedPortal, EntryStyle::RecessedAlcove] {
+        s_ent.extras.entry_style = ent as u8;
+        let h = make(&s_ent);
+        assert_ne!(deep_house_fingerprint(&h_deco), deep_house_fingerprint(&h), "{ent:?} must differ from DecoPortal");
+        let cells = Cells::of(&h, &s_ent);
+        let walked = cells.walked(cell([6.0, 0.4, -1.2]));
+        let dark = dark_rooms(&h, &walked);
+        assert!(dark.is_empty(), "{ent:?}: unreachable lit rooms {dark:?}");
+    }
+
+    // 5. Tripartite windows (`WindowExtra::Tripartite`) produce distinct 3-part window geometry.
+    let mut s_tri = data_site(HouseStyle::StuccoApartment, [1000, 1100], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 85, level_ground(0));
+    let h_std_win = make(&s_tri);
+    s_tri.extras.win_extra = WindowExtra::Tripartite as u8;
+    let h_tri = make(&s_tri);
+    assert_ne!(deep_house_fingerprint(&h_std_win), deep_house_fingerprint(&h_tri), "WindowExtra::Tripartite must alter upper windows");
+}
+
+#[test]
+fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
+    use crate::kinds::{BRICK, colour, material};
+    let material_colour = |k: Kind| ((k >> 4) & 0xFF) as u8;
+
+    // 1. Shallow corner wing (`w = 20.4 m`, `d = 9.5 m`, `streets = FRONT | RIGHT`): previously routed into
+    // `corner_flat` which assumed `d >= 16 m` and emitted partitions/lamps up to 5 m past the rear wall.
+    let shallow_corner = data_site(HouseStyle::ModernFlat, [2040, 950], 2, 0b0101, HouseTrade::Garages, 0, 36, 48, 0, 1234, level_ground(40));
+    let h_sc = make(&shallow_corner);
+    let max_o_q = i32::from(shallow_corner.depth) + 8;
+    assert!(
+        h_sc.hi[2] <= max_o_q,
+        "shallow corner house geometry overflowed rear wall: hi.o={} > max {} (lot.d={})",
+        h_sc.hi[2],
+        max_o_q,
+        shallow_corner.depth
+    );
+    for lamp in &h_sc.lamps {
+        assert!(
+            lamp.at[2] <= f32::from(shallow_corner.depth) + 4.0,
+            "shallow corner house lamp floated outside rear wall: o={} > lot.d={}",
+            lamp.at[2],
+            shallow_corner.depth
+        );
+    }
+    let cells = Cells::of(&h_sc, &shallow_corner);
+    let walked = cells.walked(cell([10.2, 0.4, -1.2]));
+    let max_wy = walked.iter().map(|p| p[1]).max().unwrap_or(0);
+    let dark = dark_rooms(&h_sc, &walked);
+    assert!(dark.is_empty(), "shallow corner house (max_wy={max_wy}, walked={}) has unreachable lit rooms: {dark:?}", walked.len());
+
+    // 2. Buff brick fallback scheme (`BrickCommercial`, scheme #3 `brick(3, 7)`, `wall_ci == 0`) must never
+    // speckle with bright saturated yellow/gold (`colour(3, 4)` or `colour(3, 5)`).
+    let buff_site = data_site(HouseStyle::BrickCommercial, [1200, 1400], 2, 0b0001, HouseTrade::Grocery, 3, 0, 56, 0, 99, level_ground(0));
+    let h_buff = make(&buff_site);
+    assert!(!h_buff.skins.is_empty(), "buff BrickCommercial must still apply subtle brick tonal wear");
+    let bright_gold = colour(3, 4);
+    let bright_amber = colour(3, 5);
+    for sk in &h_buff.skins {
+        assert_eq!(material(sk.of), BRICK);
+        for &to in &sk.to {
+            let ci = material_colour(to);
+            assert!(
+                ci != bright_gold && ci != bright_amber,
+                "buff brick skin must not jump to bright yellow/gold (got ci={ci}, own={})",
+                material_colour(sk.of)
+            );
+        }
+    }
+
+    // 3. Recessed hillside apron cap: caps protruding raw DEM terrain strictly inside street aprons (`o < 0`),
+    // stays None inside the lot (`o >= 0`), outside `clears`, and along wing seams / non-street walls.
+    let mut apron_site = data_site(HouseStyle::ModernFlat, [1200, 950], 2, 0b0011, HouseTrade::Garages, 0, 36, 48, 0, 7, [
+        [0, 10, 20, 30, 40, 50, 60, 70, 80],
+        [0; KNOTS],
+        [80; KNOTS],
+        [0; KNOTS],
+    ]);
+    apron_site.extras.wing_seams = 0b0010; // LEFT is a sibling wing seam, only FRONT is an open street apron.
+    let h_apron = make(&apron_site);
+    let mid_front = h_apron.apron_cap(h_apron.origin[0] + 6.0, h_apron.origin[1] - 0.8);
+    assert!(
+        mid_front.is_some_and(|v| (v - 0.40).abs() < 1e-3),
+        "expected mid-front apron cap ~0.40 m, got {mid_front:?}"
+    );
+    assert!(h_apron.apron_cap(h_apron.origin[0] + 6.0, h_apron.origin[1] + 0.5).is_none(), "must not cap inside lot");
+    assert!(h_apron.apron_cap(h_apron.origin[0] + 6.0, h_apron.origin[1] - 4.0).is_none(), "must not cap outside front_clear");
+    assert!(h_apron.apron_cap(h_apron.origin[0] - 0.5, h_apron.origin[1] + 4.0).is_none(), "must not cap across wing seam");
+    assert!(h_apron.apron_cap(h_apron.origin[0] + 12.5, h_apron.origin[1] + 4.0).is_none(), "must not cap non-street wall");
 }

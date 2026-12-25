@@ -9,7 +9,7 @@
 //! skylights, vents, chimneys, a tank.
 
 use super::build::Builder;
-use super::common::{self, BAY, CORBEL, CUT, EffectiveBay, GARAGE_STOREY, Garage, HIGH, Hall, PARAPET, Plan, Rhythm, RoofOpts, SHOP_STOREY, SILL, STOREY, ShellOpts, TURRET, belt, displays, garage_at, garage_door, layout_stair, material_colour, pick_scheme, round4, shop_bar, split};
+use super::common::{self, BAY, CORBEL, CUT, EffectiveBay, GARAGE_STOREY, Garage, HIGH, Hall, PARAPET, Plan, Rhythm, RoofOpts, SHOP_STOREY, SILL, STOREY, ShellOpts, TURRET, belt, displays, garage_at, garage_door, material_colour, pick_scheme, round4, shop_bar, split};
 use super::fittings::*;
 use super::record::*;
 use super::rooms::{self, Display};
@@ -35,12 +35,13 @@ pub fn plan_of(site: &Site) -> Plan {
     let low = (shop - end >= 72).then(|| [end, end + 120]);
     let floors = (0..=i16::from(site.floors)).map(|i| first + i * STOREY).collect();
     Plan {
-        w, d, corner, shop, hall, low,
+        w, d, corner, right_street: false, back_street: false, shop, hall, low,
         lobby: round4(site.ground(FRONT, f32::from(door)) + 1.0),
         floors, front, side, stair,
         bay: BAY,
         garages: Vec::new(),
         parapet: PARAPET,
+        wing_seams: 0,
     }
 }
 
@@ -61,6 +62,8 @@ fn over_garages(site: &Site) -> Plan {
     Plan {
         w, d, lobby, stair, garages,
         corner: false,
+        right_street: false,
+        back_street: false,
         shop: lobby,
         hall: rooms.iter().map(|r| ground((r[0] + r[1]) / 2)).min().unwrap_or(lobby),
         low: None,
@@ -69,6 +72,7 @@ fn over_garages(site: &Site) -> Plan {
         side: Rhythm::default(),
         bay: Bay { w: wide, out: if wide < 116 { 30 } else { 36 } },
         parapet: PARAPET,
+        wing_seams: 0,
     }
 }
 
@@ -142,7 +146,7 @@ fn legacy_house(site: &Site) -> House {
     b.legacy_lights = true;
     let all = |b: &mut Builder| {
         let steps = halls(&plan);
-        common::shell(b, &p, &plan, &steps, ShellOpts::default());
+        common::shell(b, &p, &plan, &steps, ShellOpts { legacy_shell: true, ..ShellOpts::default() });
         if plan.garages.is_empty() {
             street_storey(b, &p, &plan, site);
         } else {
@@ -154,7 +158,8 @@ fn legacy_house(site: &Site) -> House {
         }
         crown(b, &p, &plan);
         rooms::light_courts(b, &p, &plan);
-        common::roof(b, &p, &plan, site, RoofOpts::EDWARDIAN);
+        let choices = HouseChoices::resolve(site);
+        common::roof(b, &p, &plan, site, &choices, RoofOpts::EDWARDIAN);
         rooms::inside(b, &p, &plan, site);
         common::clip_party_overhangs(b, &plan, 8);
     };
@@ -171,11 +176,12 @@ fn data_driven_house(site: &Site) -> House {
     common::apply_paint_overrides(&mut p, site);
     let right = site.on_street(RIGHT) && !site.on_street(LEFT);
     let site = &if right { site.mirrored() } else { site.clone() };
+    let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
-    let (door, stair) = layout_stair(w, corner, false);
-    let gp = common::plan_ground(site, HouseStyle::Edwardian, w, stair, door);
-    let upper = common::plan_upper_layout(site, HouseStyle::Edwardian, w, d, corner, stair, door);
+    let (door, stair) = common::layout_stair_for(site, &choices, w, d, corner);
+    let gp = common::plan_ground(site, &choices, w, stair, door);
+    let upper = common::plan_upper_layout(site, &choices, w, d, corner, stair, door);
 
     let max_front = round4(site.ground_between(FRONT, 0.0, f32::from(w))[1]);
     let max_side = if corner { round4(site.ground_between(LEFT, 0.0, f32::from(d))[1]) } else { i16::MIN };
@@ -194,6 +200,8 @@ fn data_driven_house(site: &Site) -> House {
         w,
         d,
         corner,
+        right_street: site.on_street(RIGHT),
+        back_street: site.on_street(BACK),
         shop,
         hall,
         low: None,
@@ -204,57 +212,48 @@ fn data_driven_house(site: &Site) -> House {
         stair,
         bay: upper.bay,
         garages: gp.garages.clone(),
-        parapet: common::effective_parapet(PARAPET, site),
+        parapet: common::effective_parapet(&choices, site),
+        wing_seams: site.extras.wing_seams,
     };
 
     let mut b = Builder::default();
-    let bay_wall = if site.wall_ci > 0 { p.body } else { p.trim };
+    let bay_wall = if site.wall_ci > 0 || site.extras.cladding_kind() != Cladding::Auto { p.body } else { p.trim };
     let all = |b: &mut Builder| {
-        let steps = common::ground_halls(&plan, &gp, HouseStyle::Edwardian);
+        let steps = common::ground_halls(&plan, &gp, &choices);
         let base_top = plan.first() - 18;
-        let base_band = (site.dark_base() || matches!(gp.trade, HouseTrade::Lobby | HouseTrade::Stoop)).then_some((p.base, if gp.trade == HouseTrade::Stoop && !site.dark_base() { gp.lobby } else { base_top }));
-        common::shell(b, &p, &plan, &steps, ShellOpts { base_band, clapboard: None });
-        common::build_ground_facade(b, &p, &plan, &gp, site, HouseStyle::Edwardian, base_top);
-        common::build_upper_layout(b, &p, &plan, site, &upper, HouseStyle::Edwardian, bay_wall, 50);
-        common::build_roofline(b, &p, &plan, site, upper.bay_mode, upper.square_bay, bay_wall, HouseStyle::Edwardian, |b, p, plan| {
-            let top = plan.top();
-            cornice(b, p, [0, plan.w], top);
-            if plan.floors.len() >= 2 {
-                for &a in &plan.front.bays {
-                    b.at(f32::from(a), 0.0, 0.0, 0, |b| match upper.bay_mode {
-                        EffectiveBay::Canted => plan.bay.cornice(b, p, top),
-                        EffectiveBay::Square => upper.square_bay.cornice(b, p, bay_wall, plan.roof(), top),
-                        EffectiveBay::None => {}
-                    });
-                }
-                if plan.corner {
-                    b.at(0.0, 0.0, 0.0, 6, |b| cornice(b, p, [-plan.d, 0], top));
-                    for &o in &plan.side.bays {
-                        b.at(0.0, 0.0, f32::from(o), 6, |b| match upper.bay_mode {
-                            EffectiveBay::Canted => plan.bay.cornice(b, p, top),
-                            EffectiveBay::Square => upper.square_bay.cornice(b, p, bay_wall, plan.roof(), top),
-                            EffectiveBay::None => {}
-                        });
-                    }
-                }
-            } else if plan.corner {
-                b.at(0.0, 0.0, 0.0, 6, |b| cornice(b, p, [-plan.d, 0], top));
-            }
-            common::party_coping(b, plan, kind(CONCRETE, grey(5)));
-        });
+        let base_band = if site.dark_base() {
+            Some((p.base, base_top))
+        } else if gp.trade == HouseTrade::Stoop || gp.garage_stoop {
+            Some((p.base, gp.lobby))
+        } else {
+            None
+        };
+        common::shell(
+            b,
+            &p,
+            &plan,
+            &steps,
+            ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false },
+        );
+        common::build_ground_facade(b, &p, &plan, &gp, site, &choices, base_top);
+        common::build_upper_layout(b, &p, &plan, site, &upper, &choices, bay_wall, 50);
+        common::build_roofline(b, &p, &plan, &upper, &choices, bay_wall);
         rooms::light_courts(b, &p, &plan);
-        common::roof(b, &p, &plan, site, RoofOpts::EDWARDIAN);
+        common::roof(b, &p, &plan, site, &choices, RoofOpts::EDWARDIAN);
         let (left_doors, right_doors) = common::ground_lobby_doors(&plan, &gp);
         rooms::stairs_and_flats(b, &p, &plan, site, &left_doors, &right_doors);
         rooms::ground_for_trade(b, &p, &plan, &gp, site);
         common::clip_party_overhangs(b, &plan, 24);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
+    if choices.cladding.brick_wear {
+        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
+    }
     let lowest = gp.zones.iter().map(|z| z.floor).min().unwrap_or(gp.lobby).min(gp.lobby).min(gp.street_y);
-    let front_clear = if upper.bay_mode != EffectiveBay::None || gp.trade == HouseTrade::Stoop { 100 } else { 80 };
-    let side_clear = if upper.bay_mode != EffectiveBay::None { 72 } else { 48 };
-    common::finish_house(b, site, &plan, right, lowest, front_clear, side_clear)
+    let dig_y = common::dig_level(site, lowest);
+    let front_clear = if upper.bay_mode != EffectiveBay::None || upper.has_turret || gp.trade == HouseTrade::Stoop || gp.garage_stoop { 100 } else { 80 };
+    let side_clear = if upper.bay_mode != EffectiveBay::None || upper.has_turret { 72 } else { 48 };
+    common::finish_house(b, site, &plan, right, dig_y, front_clear, side_clear)
 }
 
 fn p_garage() -> Kind {
@@ -634,5 +633,5 @@ fn crown(b: &mut Builder, p: &Paint, plan: &Plan) {
             b.at(0.0, 0.0, f32::from(o), 6, |b| plan.bay.cornice(b, p, top));
         }
     }
-    common::party_coping(b, plan, kind(CONCRETE, grey(5)));
+    common::legacy_party_coping(b, plan, kind(CONCRETE, grey(5)));
 }

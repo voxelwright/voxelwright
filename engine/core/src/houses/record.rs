@@ -30,6 +30,444 @@ pub const DETAIL_WINDOW_SHIFT: u8 = 4;
 pub const DETAIL_FIRE_ESCAPE: u8 = 1 << 6;
 pub const DETAIL_DARK_BASE: u8 = 1 << 7;
 pub const HOUSE_BYTES: usize = 40 + 2 * 4 * KNOTS;
+/// Byte width of one legacy `HSX1` extension record (8 bytes/house, decoded cleanly for backward compatibility).
+pub const HSX1_BYTES: usize = 8;
+/// Byte width of one enlarged `HSX2` extension record (16 bytes/house, aligned 1:1 with `HSE1`).
+pub const HOUSE_EXTRAS_BYTES: usize = 16;
+
+/// Extended architectural ornament bitflags in `HouseExtras::ornament` (`HSX1`/`HSX2` byte 1).
+pub const ORN_PILASTERS: u8 = 1 << 0;
+pub const ORN_ARCHED_LINTELS: u8 = 1 << 1;
+pub const ORN_SPANDREL_PANELS: u8 = 1 << 2;
+pub const ORN_AWNING: u8 = 1 << 3;
+pub const ORN_TWIN_BAYS: u8 = 1 << 4;
+pub const ORN_RECESSED_ENTRY: u8 = 1 << 5;
+pub const ORN_SECONDARY_WING: u8 = 1 << 6;
+pub const ORN_WARM_TRIM: u8 = 1 << 7;
+
+/// Second architectural ornament / socket bitflags in `HouseExtras::ornament2` (`HSX2` byte 10).
+pub const ORN2_RAILING: u8 = 1 << 0;
+pub const ORN2_FASCIA: u8 = 1 << 1;
+pub const ORN2_BLADE: u8 = 1 << 2;
+pub const ORN2_BRACKET: u8 = 1 << 3;
+pub const ORN2_PLANT: u8 = 1 << 4;
+pub const ORN2_BALCONY: u8 = 1 << 5;
+pub const ORN2_SHUTTERS: u8 = 1 << 6;
+
+/// Extended roofline geometry encoded in `HouseExtras::roof_extra` (`HSX1`/`HSX2` byte 0).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RoofExtra {
+    #[default]
+    Auto = 0,
+    /// Full-width triangular front gable wall, raking bracketed eaves, pitched roof planes, and attic window.
+    GablePeak = 1,
+    /// Classical centered triangular pediment crest rising above a bracketed cornice.
+    Pediment = 2,
+    /// Steep dark-slate mansard attic roof skirt with dormers and iron cresting.
+    Mansard = 3,
+    /// Four-sided hipped roof (reserved).
+    Hipped = 4,
+    /// Spanish / Mediterranean overhanging terracotta barrel-tile eave skirt.
+    TileEave = 5,
+    /// Spanish / Mission Revival curved scalloped central parapet with terracotta coping.
+    ShapedParapet = 6,
+    /// Upturned corner eave / pagoda trim (reserved).
+    PagodaEave = 7,
+}
+
+impl RoofExtra {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::GablePeak,
+            2 => Self::Pediment,
+            3 => Self::Mansard,
+            4 => Self::Hipped,
+            5 => Self::TileEave,
+            6 => Self::ShapedParapet,
+            7 => Self::PagodaEave,
+            _ => Self::Auto,
+        }
+    }
+
+    /// Whether this roofline extra currently has dedicated 3D voxel geometry implemented.
+    #[inline]
+    pub const fn is_drawn(self) -> bool {
+        matches!(self, Self::Auto | Self::GablePeak | Self::Pediment | Self::Mansard | Self::TileEave | Self::ShapedParapet)
+    }
+}
+
+/// Composite ground-floor bay pattern encoded in `HouseExtras::ground_pattern` (`HSX2` byte 6).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GroundPattern {
+    #[default]
+    Auto = 0,
+    /// Split ground floor: street-level garage bay(s) beside a raised residential stair stoop entry.
+    GarageStoop = 1,
+    /// Open recessed entrance courtyard / archway portal.
+    Court = 2,
+    /// Commercial storefront bay(s) paired with a wide residential stair entrance.
+    ShopStair = 3,
+}
+
+impl GroundPattern {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::GarageStoop,
+            2 => Self::Court,
+            3 => Self::ShopStair,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Independent side-street ground treatment encoded in `HouseExtras::side_ground` (`HSX2` byte 7).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SideGround {
+    #[default]
+    Auto = 0,
+    /// Solid masonry plinth wall with high clerestory openings only.
+    Plain = 1,
+    /// Residential framed ground windows along the side street.
+    Windows = 2,
+    /// Side-street garage bay(s).
+    Garages = 3,
+    /// Commercial storefront bays wrapping the side street.
+    Shop = 4,
+}
+
+impl SideGround {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Plain,
+            2 => Self::Windows,
+            3 => Self::Garages,
+            4 => Self::Shop,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Decoupled exterior wall cladding material encoded in `HouseExtras::cladding` (`HSX2` byte 8).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Cladding {
+    #[default]
+    Auto = 0,
+    Brick = 1,
+    Stucco = 2,
+    Clapboard = 3,
+    Slats = 4,
+    Concrete = 5,
+    Stone = 6,
+}
+
+impl Cladding {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Brick,
+            2 => Self::Stucco,
+            3 => Self::Clapboard,
+            4 => Self::Slats,
+            5 => Self::Concrete,
+            6 => Self::Stone,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Extended projecting bay shape encoded in `HouseExtras::bay_extra` (`HSX2` byte 9).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BayExtra {
+    #[default]
+    Auto = 0,
+    Round = 1,
+    Turret = 2,
+    Recessed = 3,
+}
+
+impl BayExtra {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Round,
+            2 => Self::Turret,
+            3 => Self::Recessed,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Pedestrian entry portal override encoded in `HouseExtras::entry_style` (`HSX2` byte 11).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EntryStyle {
+    #[default]
+    Auto = 0,
+    Standard = 1,
+    DecoPortal = 2,
+    ModernSide = 3,
+    ArchedPortal = 4,
+    RecessedAlcove = 5,
+}
+
+impl EntryStyle {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Standard,
+            2 => Self::DecoPortal,
+            3 => Self::ModernSide,
+            4 => Self::ArchedPortal,
+            5 => Self::RecessedAlcove,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Extended upper-storey window style encoded in `HouseExtras::win_extra` (`HSX2` byte 13).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WindowExtra {
+    #[default]
+    Auto = 0,
+    FullHeight = 1,
+    Tripartite = 2,
+    Arched = 3,
+}
+
+impl WindowExtra {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::FullHeight,
+            2 => Self::Tripartite,
+            3 => Self::Arched,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Optional per-house extended architectural grammar (`HSX2` section: 16 bytes/house, backward-compatible with 8-byte `HSX1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HouseExtras {
+    /// Byte 0: Extended roofline override (`RoofExtra`: `0 = Auto`, `1 = GablePeak`, `2 = Pediment`, `3 = Mansard`, ...).
+    pub roof_extra: u8,
+    /// Byte 1: Facade ornament bitmask (`ORN_*`).
+    pub ornament: u8,
+    /// Byte 2: Explicit upper window/bay column count (`0 = auto`, `1..=8`).
+    pub bay_cols: u8,
+    /// Byte 3: Sampled trim/pilaster colour palette index (`0 = auto`, `1..=247`).
+    pub trim_ci: u8,
+    /// Byte 4: Bitmask of sides (`FRONT=1, LEFT=2, RIGHT=4, BACK=8`) abutting a sibling wing of the same building.
+    pub wing_seams: u8,
+    /// Byte 5: Ground-floor storefront bay count hint (`0 = auto`, `1..=6`).
+    pub shop_bays: u8,
+    /// Byte 6: Composite ground-floor pattern (`GroundPattern`: `0 = Auto`, `1 = GarageStoop`, `2 = Court`, `3 = ShopStair`).
+    pub ground_pattern: u8,
+    /// Byte 7: Independent side-street ground treatment (`SideGround`).
+    pub side_ground: u8,
+    /// Byte 8: Decoupled exterior wall cladding material (`Cladding`).
+    pub cladding: u8,
+    /// Byte 9: Extended bay shape (`BayExtra`: `0 = Auto`, `1 = Round`, `2 = Turret`, `3 = Recessed`).
+    pub bay_extra: u8,
+    /// Byte 10: Second facade ornament / socket bitmask (`ORN2_*`: railings, fascia, blade, brackets, plants, balconies, shutters).
+    pub ornament2: u8,
+    /// Byte 11: Independent entry portal override (`EntryStyle`).
+    pub entry_style: u8,
+    /// Byte 12: Ground plinth/base colour palette index (`0 = auto`, `1..=247`).
+    pub base_ci: u8,
+    /// Byte 13: Extended upper window override (`WindowExtra`).
+    pub win_extra: u8,
+    /// Bytes 14..16: Reserved for future grammar expansion (must be zero).
+    pub pad: [u8; 2],
+}
+
+impl HouseExtras {
+    pub const DEFAULT: Self = Self {
+        roof_extra: 0,
+        ornament: 0,
+        bay_cols: 0,
+        trim_ci: 0,
+        wing_seams: 0,
+        shop_bays: 0,
+        ground_pattern: 0,
+        side_ground: 0,
+        cladding: 0,
+        bay_extra: 0,
+        ornament2: 0,
+        entry_style: 0,
+        base_ci: 0,
+        win_extra: 0,
+        pad: [0, 0],
+    };
+
+    #[inline]
+    pub const fn is_default(&self) -> bool {
+        self.roof_extra == 0
+            && self.ornament == 0
+            && self.bay_cols == 0
+            && self.trim_ci == 0
+            && self.wing_seams == 0
+            && self.shop_bays == 0
+            && self.ground_pattern == 0
+            && self.side_ground == 0
+            && self.cladding == 0
+            && self.bay_extra == 0
+            && self.ornament2 == 0
+            && self.entry_style == 0
+            && self.base_ci == 0
+            && self.win_extra == 0
+    }
+
+    #[inline]
+    pub const fn has(&self, flag: u8) -> bool {
+        self.ornament & flag != 0
+    }
+
+    #[inline]
+    pub const fn has2(&self, flag: u8) -> bool {
+        self.ornament2 & flag != 0
+    }
+
+    #[inline]
+    pub const fn roof_kind(&self) -> RoofExtra {
+        RoofExtra::from_u8(self.roof_extra)
+    }
+
+    #[inline]
+    pub const fn ground_pattern_kind(&self) -> GroundPattern {
+        GroundPattern::from_u8(self.ground_pattern)
+    }
+
+    #[inline]
+    pub const fn side_ground_kind(&self) -> SideGround {
+        SideGround::from_u8(self.side_ground)
+    }
+
+    #[inline]
+    pub const fn cladding_kind(&self) -> Cladding {
+        Cladding::from_u8(self.cladding)
+    }
+
+    #[inline]
+    pub const fn bay_extra_kind(&self) -> BayExtra {
+        BayExtra::from_u8(self.bay_extra)
+    }
+
+    #[inline]
+    pub const fn entry_style_kind(&self) -> EntryStyle {
+        EntryStyle::from_u8(self.entry_style)
+    }
+
+    #[inline]
+    pub const fn win_extra_kind(&self) -> WindowExtra {
+        WindowExtra::from_u8(self.win_extra)
+    }
+
+    #[inline]
+    pub const fn seam_on(&self, side: usize) -> bool {
+        (self.wing_seams >> side) & 1 != 0
+    }
+
+    #[inline]
+    pub const fn trim_colour(&self) -> Option<u8> {
+        if self.trim_ci == 0 {
+            None
+        } else if self.trim_ci <= MAX_WALL_CI {
+            Some(self.trim_ci)
+        } else {
+            Some(MAX_WALL_CI)
+        }
+    }
+
+    #[inline]
+    pub const fn base_colour(&self) -> Option<u8> {
+        if self.base_ci == 0 {
+            None
+        } else if self.base_ci <= MAX_WALL_CI {
+            Some(self.base_ci)
+        } else {
+            Some(MAX_WALL_CI)
+        }
+    }
+
+    #[inline]
+    pub const fn mirrored(&self) -> Self {
+        let s = self.wing_seams;
+        let wing_seams = (s & 0b1001) | ((s & 0b10) << 1) | ((s & 0b100) >> 1);
+        Self { wing_seams, ..*self }
+    }
+
+    #[inline]
+    pub const fn encode_bytes(&self) -> [u8; HOUSE_EXTRAS_BYTES] {
+        [
+            self.roof_extra,
+            self.ornament,
+            self.bay_cols,
+            self.trim_ci,
+            self.wing_seams,
+            self.shop_bays,
+            self.ground_pattern,
+            self.side_ground,
+            self.cladding,
+            self.bay_extra,
+            self.ornament2,
+            self.entry_style,
+            self.base_ci,
+            self.win_extra,
+            self.pad[0],
+            self.pad[1],
+        ]
+    }
+
+    #[inline]
+    pub fn read_hsx1(b: &[u8; HSX1_BYTES]) -> Option<Self> {
+        if b[3] > MAX_WALL_CI || b[4] > 15 || b[6] != 0 || b[7] != 0 {
+            return None;
+        }
+        Some(Self {
+            roof_extra: b[0],
+            ornament: b[1],
+            bay_cols: b[2],
+            trim_ci: b[3],
+            wing_seams: b[4],
+            shop_bays: b[5],
+            ..Self::DEFAULT
+        })
+    }
+
+    #[inline]
+    pub fn read(b: &[u8; HOUSE_EXTRAS_BYTES]) -> Option<Self> {
+        if b[3] > MAX_WALL_CI || b[4] > 15 || b[12] > MAX_WALL_CI || b[14] != 0 || b[15] != 0 {
+            return None;
+        }
+        Some(Self {
+            roof_extra: b[0],
+            ornament: b[1],
+            bay_cols: b[2],
+            trim_ci: b[3],
+            wing_seams: b[4],
+            shop_bays: b[5],
+            ground_pattern: b[6],
+            side_ground: b[7],
+            cladding: b[8],
+            bay_extra: b[9],
+            ornament2: b[10],
+            entry_style: b[11],
+            base_ci: b[12],
+            win_extra: b[13],
+            pad: [b[14], b[15]],
+        })
+    }
+}
 
 pub const FRONT: usize = 0;
 pub const LEFT: usize = 1;
@@ -262,6 +700,8 @@ pub struct Site {
     pub detail_flags: u8,
     pub seed: u32,
     ground: [[i16; KNOTS]; 4],
+    /// Optional extended architectural grammar from trailing `HSX1` section (all zeros when absent).
+    pub extras: HouseExtras,
 }
 
 impl Site {
@@ -271,6 +711,7 @@ impl Site {
         Self {
             key: 1, corner, turn, foot, width: 720, depth: 840, style: 0, floors: 3, streets: 0b11, trade: 0,
             scheme: 255, wall_ci: 0, eave_2dm: 0, detail_flags: 0, seed: 1909, ground: [[0; KNOTS]; 4],
+            extras: HouseExtras::DEFAULT,
         }
     }
 
@@ -339,13 +780,13 @@ impl Site {
         self.detail_flags & DETAIL_DARK_BASE != 0
     }
 
-    /// Whether any of the `HSE1` bytes `33..=35` carry non-zero architectural data.
+    /// Whether any of the `HSE1` bytes `33..=35` or `HSX1` extras carry non-zero architectural data.
     #[inline]
     pub const fn has_data_overrides(&self) -> bool {
-        self.wall_ci != 0 || self.eave_2dm != 0 || self.detail_flags != 0
+        self.wall_ci != 0 || self.eave_2dm != 0 || self.detail_flags != 0 || !self.extras.is_default()
     }
 
-    /// Whether this record matches the legacy Edwardian bit-identical contract (`bytes 33..35 == 0`, `floors >= 1`, `trade <= 1`).
+    /// Whether this record matches the legacy Edwardian bit-identical contract (`bytes 33..35 == 0`, `HSX1` default, `floors >= 1`, `trade <= 1`).
     #[inline]
     pub const fn is_legacy_edwardian(&self) -> bool {
         matches!(self.house_style(), HouseStyle::Edwardian)
@@ -360,7 +801,7 @@ impl Site {
         ground[FRONT].reverse();
         ground[BACK].reverse();
         let streets = self.streets & 0b1001 | (self.streets & 0b10) << 1 | (self.streets & 0b100) >> 1;
-        Self { streets, ground, ..self.clone() }
+        Self { streets, ground, extras: self.extras.mirrored(), ..self.clone() }
     }
 
     /// The four sides of its lot in cells of the world, numbered as `FRONT` and the others are.
@@ -389,6 +830,12 @@ impl Site {
         let i = (f as usize).min(KNOTS - 2);
         let Some(&[a, b]) = self.ground.get(side).and_then(|g| g.get(i..i + 2)).and_then(|g| g.first_chunk::<2>()) else { return 0.0 };
         (f32::from(a) + f32::from(b - a) * (f - i as f32)) * 0.4
+    }
+
+    /// Raw 9-knot ground profile (cm over `foot`) along all four sides.
+    #[inline]
+    pub(crate) const fn ground_knots(&self) -> [[i16; KNOTS]; 4] {
+        self.ground
     }
 
     /// The highest and the lowest ground along part of a side.
@@ -451,12 +898,13 @@ impl Site {
             scheme, wall_ci, eave_2dm, detail_flags,
             seed: i32_at(36)? as u32,
             ground,
+            extras: HouseExtras::DEFAULT,
         };
-        let sound = (160..=2400).contains(&site.width)
-            && (240..=3200).contains(&site.depth)
+        let sound = (112..=2400).contains(&site.width)
+            && (160..=3200).contains(&site.depth)
             && HouseStyle::from_u8(site.style).is_some()
             && site.floors <= MAX_FLOORS
-            && site.streets & 1 != 0
+            && site.streets <= 15
             && HouseTrade::from_u8(site.trade).is_some()
             && site.wall_ci <= MAX_WALL_CI
             && site.ground.iter().flatten().all(|v| (-1000..=3000).contains(v));
@@ -477,6 +925,43 @@ pub fn encode(sites: &[Site]) -> Vec<u8> {
         out.extend_from_slice(&site.encode_record());
     }
     out
+}
+
+/// Encodes per-house [`HouseExtras`] into a trailing `HSX2` section (16 bytes per house).
+pub fn encode_extras(extras: &[HouseExtras]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + extras.len().saturating_mul(HOUSE_EXTRAS_BYTES));
+    out.extend_from_slice(b"HSX2");
+    out.extend_from_slice(&(extras.len() as u32).to_le_bytes());
+    for ex in extras {
+        out.extend_from_slice(&ex.encode_bytes());
+    }
+    out
+}
+
+/// Decodes a leading `HSX2` (16 B/house) or legacy `HSX1` (8 B/house) house-extras section, returning `(extras, trailing_bytes)`.
+pub fn decode_extras_prefix(bytes: &[u8]) -> Option<(Vec<HouseExtras>, &[u8])> {
+    let magic = bytes.get(..4)?;
+    let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    if n > 65_536 {
+        return None;
+    }
+    match magic {
+        b"HSX2" => {
+            let end = 8usize.checked_add(n.checked_mul(HOUSE_EXTRAS_BYTES)?)?;
+            let body = bytes.get(8..end)?;
+            let rest = bytes.get(end..)?;
+            let extras = body.as_chunks::<HOUSE_EXTRAS_BYTES>().0.iter().map(HouseExtras::read).collect::<Option<Vec<_>>>()?;
+            Some((extras, rest))
+        }
+        b"HSX1" => {
+            let end = 8usize.checked_add(n.checked_mul(HSX1_BYTES)?)?;
+            let body = bytes.get(8..end)?;
+            let rest = bytes.get(end..)?;
+            let extras = body.as_chunks::<HSX1_BYTES>().0.iter().map(HouseExtras::read_hsx1).collect::<Option<Vec<_>>>()?;
+            Some((extras, rest))
+        }
+        _ => None,
+    }
 }
 
 /// Every house of a section at the start of `bytes`, returning the remaining trailing slice.
