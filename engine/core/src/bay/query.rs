@@ -783,7 +783,7 @@ impl Pack {
             if p.inside {
                 return Some((bi, p));
             }
-            if p.far < (if p.looks >> 24 != 0 || (is_style_c() && b.home && p.looks & 2 != 0) { OUT } else { 8 }) as f32 && best.as_ref().is_none_or(|(_, q)| p.far < q.far) {
+            if p.far < (if p.looks >> 24 != 0 || ((b.home || b.traits.has_any()) && is_style_c() && p.looks & 2 != 0) { OUT } else { 8 }) as f32 && best.as_ref().is_none_or(|(_, q)| p.far < q.far) {
                 best = Some((bi, p));
             }
         }
@@ -3244,14 +3244,14 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 } else if p.far < 3.0 * size as f32 {
                     front(b, p, mid - b.base, *roof - b.base, mid - c.g, p.far, size, *pitched)
                 } else {
-                    b.wall
+                    wall_at(b, mid - c.g)
                 }
             } else if (p.far < 3.0 * size as f32 && size <= 8) || p.shop.is_some_and(|shop| mid - b.base <= shop.belt) {
                 front(b, p, mid - b.base, *roof - b.base, mid - c.g, p.far, size, *pitched)
             } else if mid >= b.base + b.storey && mid > step_below.saturating_add(4) && *step_far < 3.0 * size as f32 && size <= 4 {
                 front(b, p, mid - b.base, *roof - b.base, (mid - c.g).max(32), *step_far, size, *pitched)
             } else {
-                b.wall
+                wall_at(b, mid - c.g)
             };
             // Place-supplied coordinate wall overrides (streamed `WRL1` rules pack; empty by default).
             if cell == b.wall {
@@ -3324,7 +3324,7 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 if up <= shop.belt {
                     return if on_road || shop.belt >= top - 3 { foliage() } else { shop.outside(b, p, up, street_y).unwrap_or_else(foliage) };
                 }
-            } else if detail & 16 != 0 && !on_road && p.along > 2.0 && p.along < p.long - 2.0 && p.far < 14.0 {
+            } else if detail & 16 != 0 && !b.traits.forbids_awning() && !on_road && p.along > 2.0 && p.along < p.long - 2.0 && p.far < 14.0 {
                 // Anchor awnings horizontally to the building's solid floor belt between storeys so a sloped hill
                 // never drags a diagonal tent across upper-floor windows, and ensure 2.3 m+ sidewalk headroom.
                 let storey = b.storey.max(20);
@@ -3355,11 +3355,15 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                         }
                     }
                 } else if p.far <= 10.0 {
-                    let along = p.along - p.long * 0.5;
+                    let (stacks, sn) = frontage::fire_escape_stacks(b, p.long, false);
                     let fy = (up + 2).rem_euclid(b.storey);
-                    if along.abs() <= 12.0 && (fy < 2 || ((fy == 11 || (along as i32 % 5 == 0 && fy < 11)) && p.far >= 9.0))
-                        || (along + 8.0).abs() < 3.0 && p.far >= 7.0 && ((along + 8.0).abs() >= 2.0 || fy % 4 == 0) {
-                        return kind(STEEL, grey(13));
+                    for &(ec, eh) in stacks[..sn].iter().flatten() {
+                        let along = p.along - ec;
+                        if along.abs() <= eh && (fy < 2 || ((fy == 11 || (along as i32 % 5 == 0 && fy < 11)) && p.far >= 9.0))
+                            || (along + eh * 0.66).abs() < 3.0 && p.far >= 7.0 && ((along + eh * 0.66).abs() >= 2.0 || fy % 4 == 0)
+                        {
+                            return kind(STEEL, grey(13));
+                        }
                     }
                 }
             }

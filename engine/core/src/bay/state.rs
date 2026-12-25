@@ -236,18 +236,42 @@ pub fn tunnels_count() -> usize {
     STATE.with(|st| st.tunnels.borrow().specs.len())
 }
 
-/// Takes streamed place palette & facade override rules (`WRL1`) in the staging room (`room`).
-/// Returns total wall overrides loaded, or `-1` on invalid bytes.
+/// Takes streamed place palette & facade override rules (`WRL1`) plus optional trailing sections
+/// (`HSE1`, `ARC1`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
-    // The buildings made whole from rules follow the place's rules in the same file, so no core can hold one without the
-    // other. They are read before any tile, for a tile's own building gives way to one.
-    let Some((parsed, rest)) = PlaceRules::decode_wrl1_prefix(&bytes) else {
+    // Trailing 4-byte magic sections (`HSE1` whole buildings, `ARC1` compositional traits) ride behind `WRL1`
+    // in the same file in any order so every core holds one coherent rule pack before reading tiles.
+    let Some((mut parsed, mut rest)) = PlaceRules::decode_wrl1_prefix(&bytes) else {
         return -1;
     };
-    let Some(sites) = (if rest.is_empty() { Some(Vec::new()) } else { crate::houses::record::decode(rest) }) else {
-        return -1;
-    };
+    let mut sites = Vec::new();
+    let mut seen_hse1 = false;
+    let mut seen_arc1 = false;
+    while !rest.is_empty() {
+        let Some(magic) = rest.get(..4) else {
+            return -1;
+        };
+        match magic {
+            b"HSE1" if !seen_hse1 => {
+                let Some((decoded, next)) = crate::houses::record::decode_prefix(rest) else {
+                    return -1;
+                };
+                sites = decoded;
+                seen_hse1 = true;
+                rest = next;
+            }
+            b"ARC1" if !seen_arc1 => {
+                let Some((decoded, next)) = crate::place_rules::decode_arc1_prefix(rest) else {
+                    return -1;
+                };
+                parsed.building_traits = decoded;
+                seen_arc1 = true;
+                rest = next;
+            }
+            _ => return -1,
+        }
+    }
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));
     for (id, [x, z], foot, turn) in crate::landmarks::raise(&sites) {
         super::hero(id, x, z, foot, turn);

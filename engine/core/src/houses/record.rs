@@ -150,11 +150,20 @@ pub fn starts(bytes: &[u8]) -> bool {
     bytes.starts_with(b"HSE1")
 }
 
-/// Every house of a section, or None where any of it is unsound.
-pub fn decode(bytes: &[u8]) -> Option<Vec<Site>> {
+/// Every house of a section at the start of `bytes`, returning the remaining trailing slice.
+pub fn decode_prefix(bytes: &[u8]) -> Option<(Vec<Site>, &[u8])> {
     let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
-    if !starts(bytes) || n > 65_536 || bytes.len() != 8 + n * HOUSE_BYTES {
+    if !starts(bytes) || n > 65_536 {
         return None;
     }
-    bytes[8..].as_chunks::<HOUSE_BYTES>().0.iter().map(Site::read).collect()
+    let end = 8usize.checked_add(n.checked_mul(HOUSE_BYTES)?)?;
+    let body = bytes.get(8..end)?;
+    let rest = bytes.get(end..)?;
+    let sites = body.as_chunks::<HOUSE_BYTES>().0.iter().map(Site::read).collect::<Option<Vec<_>>>()?;
+    Some((sites, rest))
+}
+
+/// Every house of a section, or None where any of it is unsound.
+pub fn decode(bytes: &[u8]) -> Option<Vec<Site>> {
+    decode_prefix(bytes).and_then(|(sites, rest)| rest.is_empty().then_some(sites))
 }

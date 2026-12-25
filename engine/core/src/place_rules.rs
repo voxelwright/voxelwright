@@ -9,9 +9,285 @@ use crate::tree::Kind;
 /// Wire magic `'WRL1'` (`0x314C_5257`).
 pub const MAGIC_WRL1: u32 = 0x314C_5257;
 pub const WRL1_VERSION: u32 = 1;
+/// Wire magic `'ARC1'` (`0x3143_5241`) for trailing per-building compositional traits (#2580).
+pub const MAGIC_ARC1: u32 = 0x3143_5241;
+/// Byte size of one `BuildingTrait` record in an `ARC1` trailer.
+pub const BUILDING_TRAIT_BYTES: usize = 20;
 
 const MAX_ROOF_PAIRS: usize = 64;
 const MAX_WALL_OVERRIDES: usize = 4096;
+const MAX_BUILDING_TRAITS: usize = 524_288;
+
+/// Bay window projection form for compositional building traits (`ARC1`, #2580).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BayForm {
+    #[default]
+    Inherit = 0,
+    None = 1,
+    Recessed = 2,
+    Canted = 3,
+    Round = 4,
+    Square = 5,
+    Turret = 6,
+}
+
+impl BayForm {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Inherit),
+            1 => Some(Self::None),
+            2 => Some(Self::Recessed),
+            3 => Some(Self::Canted),
+            4 => Some(Self::Round),
+            5 => Some(Self::Square),
+            6 => Some(Self::Turret),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn is_projecting(self) -> bool {
+        matches!(self, Self::Canted | Self::Round | Self::Square | Self::Turret)
+    }
+}
+
+/// Ground-storey architectural configuration (`ARC1`, #2580).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroundStyle {
+    #[default]
+    Inherit = 0,
+    Plain = 1,
+    Shop = 2,
+    Garage = 3,
+    LobbyPortal = 4,
+    Arcade = 5,
+    Stoop = 6,
+    GarageStoop = 7,
+}
+
+impl GroundStyle {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Inherit),
+            1 => Some(Self::Plain),
+            2 => Some(Self::Shop),
+            3 => Some(Self::Garage),
+            4 => Some(Self::LobbyPortal),
+            5 => Some(Self::Arcade),
+            6 => Some(Self::Stoop),
+            7 => Some(Self::GarageStoop),
+            _ => None,
+        }
+    }
+}
+
+/// Roofline edge / cornice termination (`ARC1`, #2580).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoofEdge {
+    #[default]
+    Inherit = 0,
+    Flat = 1,
+    Parapet = 2,
+    Cornice = 3,
+    Gable = 4,
+    Mansard = 5,
+}
+
+impl RoofEdge {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Inherit),
+            1 => Some(Self::Flat),
+            2 => Some(Self::Parapet),
+            3 => Some(Self::Cornice),
+            4 => Some(Self::Gable),
+            5 => Some(Self::Mansard),
+            _ => None,
+        }
+    }
+}
+
+/// Upper-storey window proportion and mullion style (`ARC1`, #2580).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowStyle {
+    #[default]
+    Inherit = 0,
+    Sash = 1,
+    Grouped = 2,
+    Arched = 3,
+    Ribbon = 4,
+    FullHeight = 5,
+}
+
+impl WindowStyle {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Inherit),
+            1 => Some(Self::Sash),
+            2 => Some(Self::Grouped),
+            3 => Some(Self::Arched),
+            4 => Some(Self::Ribbon),
+            5 => Some(Self::FullHeight),
+            _ => None,
+        }
+    }
+}
+
+/// Socket bitflags for [`BuildingTrait::sockets`] (`ARC1`, #2580).
+pub mod trait_sockets {
+    pub const AWNING: u8 = 1;
+    pub const FIRE_ESCAPE: u8 = 2;
+    pub const TWO_FIRE_ESCAPES: u8 = 4;
+    pub const GARAGES: u8 = 8;
+    pub const CENTRAL_PORTAL: u8 = 16;
+    pub const DARK_BASE: u8 = 32;
+    pub const SOCKETS_AUTHORITATIVE: u8 = 64;
+    pub const VALID_MASK: u8 = 0x7F;
+}
+
+/// Per-building compositional facade override streamed in an `ARC1` trailer (`20` bytes wire layout,
+/// sorted strictly ascending by `key = houses::record::key(low, high)`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BuildingTrait {
+    /// Building footprint key (`houses::record::key(low, high)`).
+    pub key: u64,
+    /// Palette `Kind` for wall masonry; `0` keeps packed wall. Non-zero clears `guessed_wall`.
+    pub wall: u16,
+    /// Palette `Kind` for trim/pilasters; `0` keeps packed trim.
+    pub trim: u16,
+    /// Truthful storey count; `0` keeps packed `storey`.
+    pub floors: u8,
+    /// Low 4 bits: `BayForm` (`0..=6`); high 4 bits: `bay_count` (`0..=15`).
+    pub bay_form_count: u8,
+    /// Low 4 bits: `GroundStyle` (`0..=7`); high 4 bits: `RoofEdge` (`0..=5`).
+    pub ground_roof: u8,
+    /// Bitmask over [`trait_sockets`] (`0..=0x7F`).
+    pub sockets: u8,
+    /// Optional dark shop/plinth `Kind`; `0` inherits.
+    pub base_kind: u16,
+    /// Low 4 bits: `WindowStyle` (`0..=5`); upper bits reserved `0`.
+    pub win_flags: u16,
+}
+
+impl BuildingTrait {
+    #[inline]
+    pub const fn pack_bay(bay_form: BayForm, bay_count: u8) -> u8 {
+        (bay_form as u8 & 0x0F) | ((bay_count & 0x0F) << 4)
+    }
+
+    #[inline]
+    pub const fn pack_ground_roof(ground: GroundStyle, roof_edge: RoofEdge) -> u8 {
+        (ground as u8 & 0x0F) | ((roof_edge as u8 & 0x0F) << 4)
+    }
+
+    #[inline]
+    pub const fn pack_win_flags(window_style: WindowStyle) -> u16 {
+        window_style as u16 & 0x000F
+    }
+
+    #[inline]
+    pub const fn bay_form(self) -> Option<BayForm> {
+        BayForm::from_u8(self.bay_form_count & 0x0F)
+    }
+
+    #[inline]
+    pub const fn bay_count(self) -> u8 {
+        self.bay_form_count >> 4
+    }
+
+    #[inline]
+    pub const fn ground(self) -> Option<GroundStyle> {
+        GroundStyle::from_u8(self.ground_roof & 0x0F)
+    }
+
+    #[inline]
+    pub const fn roof_edge(self) -> Option<RoofEdge> {
+        RoofEdge::from_u8(self.ground_roof >> 4)
+    }
+
+    #[inline]
+    pub const fn window_style(self) -> Option<WindowStyle> {
+        if self.win_flags & !0x000F != 0 {
+            return None;
+        }
+        WindowStyle::from_u8((self.win_flags & 0x000F) as u8)
+    }
+
+    #[inline]
+    pub const fn is_valid(self) -> bool {
+        self.bay_form().is_some()
+            && self.ground().is_some()
+            && self.roof_edge().is_some()
+            && self.window_style().is_some()
+            && (self.sockets & !trait_sockets::VALID_MASK == 0)
+    }
+}
+
+/// Encodes sorted `BuildingTrait` records into a little-endian `ARC1` binary section.
+pub fn encode_arc1(traits: &[BuildingTrait]) -> Vec<u8> {
+    let n = traits.len().min(MAX_BUILDING_TRAITS);
+    let mut out = Vec::with_capacity(8 + n * BUILDING_TRAIT_BYTES);
+    out.extend_from_slice(&MAGIC_ARC1.to_le_bytes());
+    out.extend_from_slice(&(n as u32).to_le_bytes());
+    for t in &traits[..n] {
+        out.extend_from_slice(&t.key.to_le_bytes());
+        out.extend_from_slice(&t.wall.to_le_bytes());
+        out.extend_from_slice(&t.trim.to_le_bytes());
+        out.push(t.floors);
+        out.push(t.bay_form_count);
+        out.push(t.ground_roof);
+        out.push(t.sockets);
+        out.extend_from_slice(&t.base_kind.to_le_bytes());
+        out.extend_from_slice(&t.win_flags.to_le_bytes());
+    }
+    out
+}
+
+/// Decodes one `ARC1` section at the start of `bytes` and returns the remaining slice.
+/// Rejects truncated buffers, invalid enum/reserved bits, and unsorted or duplicate keys.
+pub fn decode_arc1_prefix(bytes: &[u8]) -> Option<(Vec<BuildingTrait>, &[u8])> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let magic = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?);
+    if magic != MAGIC_ARC1 {
+        return None;
+    }
+    let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    if n > MAX_BUILDING_TRAITS {
+        return None;
+    }
+    let end = 8usize.checked_add(n.checked_mul(BUILDING_TRAIT_BYTES)?)?;
+    let body = bytes.get(8..end)?;
+    let rest = bytes.get(end..)?;
+    let mut out = Vec::with_capacity(n);
+    for c in body.as_chunks::<BUILDING_TRAIT_BYTES>().0 {
+        let t = BuildingTrait {
+            key: u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]),
+            wall: u16::from_le_bytes([c[8], c[9]]),
+            trim: u16::from_le_bytes([c[10], c[11]]),
+            floors: c[12],
+            bay_form_count: c[13],
+            ground_roof: c[14],
+            sockets: c[15],
+            base_kind: u16::from_le_bytes([c[16], c[17]]),
+            win_flags: u16::from_le_bytes([c[18], c[19]]),
+        };
+        if !t.is_valid() || out.last().is_some_and(|p: &BuildingTrait| p.key >= t.key) {
+            return None;
+        }
+        out.push(t);
+    }
+    Some((out, rest))
+}
 
 /// A surveyed building the release bakes with shop fronts that no evidence supports (#2319).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +363,9 @@ pub struct PlaceRules {
     pub cleared_lots: Vec<[i32; 4]>,
     /// Sorted by `low`, then `size`.
     pub no_shops: Vec<NoShop>,
+    /// Per-building compositional facade overrides loaded from an optional `ARC1` trailer,
+    /// sorted strictly ascending by `key = houses::record::key(low, high)` (#2580).
+    pub building_traits: Vec<BuildingTrait>,
 }
 
 impl Default for PlaceRules {
@@ -144,6 +423,7 @@ impl Default for PlaceRules {
             wall_overrides: Vec::new(),
             cleared_lots: Vec::new(),
             no_shops: Vec::new(),
+            building_traits: Vec::new(),
         }
     }
 }
@@ -212,6 +492,12 @@ impl PlaceRules {
     pub fn no_shop(&self, low: [i32; 2], high: [i32; 2]) -> Option<&NoShop> {
         let size = [u16::try_from(high[0] - low[0]).ok()?, u16::try_from(high[1] - low[1]).ok()?];
         self.no_shops.binary_search_by_key(&(low, size), |n| (n.low, n.size)).ok().map(|i| &self.no_shops[i])
+    }
+
+    /// Looks up a building's compositional traits (`ARC1`) by its `houses::record::key`.
+    #[inline]
+    pub fn building_trait_by_key(&self, key: u64) -> Option<&BuildingTrait> {
+        self.building_traits.binary_search_by_key(&key, |t| t.key).ok().map(|i| &self.building_traits[i])
     }
 
     /// Shifts all loaded wall override coordinates by `-origin` when converting to a Place-local `(0,0,0)` frame.
@@ -420,6 +706,7 @@ impl PlaceRules {
         let rules = Self {
             cleared_lots,
             no_shops,
+            building_traits: Vec::new(),
             roof_pairs,
             loud_hue_mask,
             off_plate_mask,
@@ -517,5 +804,108 @@ mod tests {
         assert!(PlaceRules::decode_wrl1(&pack(vec![entry(0, 60, 1)])).is_none(), "a shop");
         let wire = pack(list);
         assert!(PlaceRules::decode_wrl1(&wire[..wire.len() - 16]).is_none(), "cut short");
+    }
+
+    #[test]
+    fn arc1_roundtrip_lookup_and_validation() {
+        let empty = encode_arc1(&[]);
+        assert_eq!(empty.len(), 8);
+        let (decoded_empty, rest_empty) = decode_arc1_prefix(&empty).expect("empty ARC1 decodes");
+        assert!(decoded_empty.is_empty());
+        assert!(rest_empty.is_empty());
+
+        let t1 = BuildingTrait {
+            key: crate::houses::record::key([100, 200], [260, 300]),
+            wall: crate::kinds::kind(crate::kinds::BRICK, crate::kinds::colour(1, 7)),
+            trim: crate::kinds::kind(crate::kinds::PLASTER, crate::kinds::colour(3, 1)),
+            floors: 3,
+            bay_form_count: (BayForm::Recessed as u8) | (4 << 4),
+            ground_roof: (GroundStyle::Shop as u8) | ((RoofEdge::Parapet as u8) << 4),
+            sockets: trait_sockets::SOCKETS_AUTHORITATIVE | trait_sockets::FIRE_ESCAPE,
+            base_kind: crate::kinds::kind(crate::kinds::PLASTER, crate::kinds::colour(2, 9)),
+            win_flags: WindowStyle::Grouped as u16,
+        };
+        let t2 = BuildingTrait {
+            key: crate::houses::record::key([500, 200], [680, 320]),
+            wall: crate::kinds::kind(crate::kinds::PLASTER, crate::kinds::colour(14, 7)),
+            trim: crate::kinds::kind(crate::kinds::PLASTER, grey(2)),
+            floors: 6,
+            bay_form_count: (BayForm::Canted as u8) | (3 << 4),
+            ground_roof: (GroundStyle::LobbyPortal as u8) | ((RoofEdge::Cornice as u8) << 4),
+            sockets: trait_sockets::CENTRAL_PORTAL | trait_sockets::GARAGES | trait_sockets::TWO_FIRE_ESCAPES | trait_sockets::DARK_BASE,
+            base_kind: crate::kinds::kind(crate::kinds::PLASTER, grey(12)),
+            win_flags: WindowStyle::Arched as u16,
+        };
+        let mut records = vec![t1, t2];
+        records.sort_by_key(|r| r.key);
+        let mut wire = encode_arc1(&records);
+        assert_eq!(wire.len(), 8 + 2 * BUILDING_TRAIT_BYTES);
+        wire.extend_from_slice(b"TAIL");
+
+        let (decoded, rest) = decode_arc1_prefix(&wire).expect("ARC1 prefix decodes");
+        assert_eq!(decoded, records);
+        assert_eq!(rest, b"TAIL");
+
+        let rules = PlaceRules { building_traits: decoded, ..PlaceRules::default() };
+        assert_eq!(rules.building_trait_by_key(t1.key), Some(&t1));
+        assert_eq!(rules.building_trait_by_key(t2.key), Some(&t2));
+        assert_eq!(rules.building_trait_by_key(t1.key ^ 1), None);
+
+        // Corrupt headers & trailers rejected cleanly without panicking.
+        assert!(decode_arc1_prefix(&[]).is_none());
+        assert!(decode_arc1_prefix(&wire[..7]).is_none());
+        assert!(decode_arc1_prefix(&wire[..8 + BUILDING_TRAIT_BYTES]).is_none());
+        let mut bad_magic = wire.clone();
+        bad_magic[0] ^= 1;
+        assert!(decode_arc1_prefix(&bad_magic).is_none());
+
+        // Unsorted and duplicate keys rejected.
+        let unsorted = encode_arc1(&[records[1], records[0]]);
+        assert!(decode_arc1_prefix(&unsorted).is_none(), "unsorted keys rejected");
+        let duplicate = encode_arc1(&[records[0], records[0]]);
+        assert!(decode_arc1_prefix(&duplicate).is_none(), "duplicate keys rejected");
+
+        // Out-of-range enum nibbles and reserved bits rejected.
+        let bad_cases = [
+            BuildingTrait { bay_form_count: 7, ..t1 },
+            BuildingTrait { ground_roof: 8, ..t1 },
+            BuildingTrait { ground_roof: 6 << 4, ..t1 },
+            BuildingTrait { sockets: 0x80, ..t1 },
+            BuildingTrait { win_flags: 6, ..t1 },
+            BuildingTrait { win_flags: 0x0010, ..t1 },
+        ];
+        for bad in bad_cases {
+            let encoded = encode_arc1(&[bad]);
+            assert!(decode_arc1_prefix(&encoded).is_none(), "invalid trait must fail decode: {bad:?}");
+        }
+
+        // Seeded property round-trip across 64 deterministic records.
+        let mut rng = 0x51a7_2580_9e37_79b9u64;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let mut prop = Vec::with_capacity(64);
+        for i in 0..64u64 {
+            let v = next();
+            prop.push(BuildingTrait {
+                key: (i + 1) * 1009 + (v & 511),
+                wall: (v & 0xffff) as u16,
+                trim: ((v >> 16) & 0xffff) as u16,
+                floors: ((v >> 32) & 0xff) as u8,
+                bay_form_count: ((v >> 40) as u8 % 7) | (((v >> 44) as u8 & 0x0f) << 4),
+                ground_roof: ((v >> 48) as u8 % 8) | (((v >> 52) as u8 % 6) << 4),
+                sockets: ((v >> 56) as u8) & trait_sockets::VALID_MASK,
+                base_kind: (next() & 0xffff) as u16,
+                win_flags: (next() % 6) as u16,
+            });
+        }
+        prop.sort_by_key(|r| r.key);
+        let prop_wire = encode_arc1(&prop);
+        let (prop_dec, prop_rest) = decode_arc1_prefix(&prop_wire).expect("property ARC1 decodes");
+        assert_eq!(prop_dec, prop);
+        assert!(prop_rest.is_empty());
     }
 }

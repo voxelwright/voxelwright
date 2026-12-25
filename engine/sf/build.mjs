@@ -44,7 +44,7 @@ import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
 import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
-import { placeRulesBin, reviewedLots, rulesFile } from './place-rules.mjs'
+import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
 import { encodeHouses, readHouses } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
@@ -498,8 +498,14 @@ const tunnelsPack = tunnelsBin()
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
 // `--houses <records>` stands buildings made whole from rules (#2580) in the places of outlines, for a trial: they ride behind
 // the rules, so every core of a page and its server has the same. No release has any yet.
+// `--traits <json-or-bin>` appends optional `ARC1` per-building compositional facade overrides (#2580); omitted emits zero bytes.
 const housesAt = process.argv.indexOf('--houses')
-const rulesPack = Buffer.concat([placeRulesBin(manifest.levels[0].tiles), housesAt < 0 ? Buffer.alloc(0) : encodeHouses(readHouses(process.argv[housesAt + 1]))])
+const traitsFile = arg('traits', null)
+const rulesPack = Buffer.concat([
+  placeRulesBin(manifest.levels[0].tiles),
+  housesAt < 0 ? Buffer.alloc(0) : encodeHouses(readHouses(process.argv[housesAt + 1])),
+  traitsFile ? readBuildingTraits(resolve(traitsFile)) : Buffer.alloc(0),
+])
 // Keep the original length for older cores. The new shell and server
 // request an immutable pack, even on a previously visited deployment.
 pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')

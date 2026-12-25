@@ -28,7 +28,7 @@ use crate::bridges::{self, BridgePier, BridgeSegEval, Bridges, ColumnBridges};
 use crate::hash::{hash, hash3};
 use crate::kinds::*;
 use crate::landmarks;
-use crate::place_rules::PlaceRules;
+use crate::place_rules::{BayForm, BuildingTrait, GroundStyle, PlaceRules, RoofEdge, WindowStyle, trait_sockets};
 use crate::roofs::{self, FitInput, FittedRoof, RoofBox, RoofEval, RoofFitScratch, RoofKind, FITTED_ROOF_BAYC_BYTES, ROOF_BOX_BAYC_BYTES};
 use crate::scratch::{Run, Scratch};
 use crate::tree::{Kind, SIDE, at};
@@ -89,3 +89,6 @@ mod style_c_roofs;
 #[cfg(test)]
 #[path = "tests/style_c_census.rs"]
 mod style_c_census;
+#[cfg(test)]
+#[path = "tests/arc1_traits.rs"]
+mod arc1_traits;
