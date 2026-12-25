@@ -365,7 +365,7 @@ export interface CharacterAnimInstance {
   lastSidearmCarry: boolean
   /** How the arms have hold of what is carried (weapon-hold.ts). */
   readonly hold: WeaponHold
-  /** How far a player has looked about with a long gun lowered (seconds into the recording of it), and whether the look is on its way back (`carried`). */
+  /** How far a figure has looked about with a long gun lowered (seconds into the recording of it), and whether the look is on its way back (`carried`). */
   looks: number
   looksBack: boolean
   /** Last sampled per-foot ground deltas and fitted target ankle heights (model cells) for LOD & post-inertialization floor checks. */
@@ -980,15 +980,16 @@ function evalClipTrs(
 
 /**
  * The recording of a lowered long gun (`Rifle Hold`, 10.6 s) is of somebody on guard, who looks far to the right, then as far
- * to the left, the chest up to 73 degrees round. Played over a sprint it ran the player along sideways, and turned the stock
- * into the ribs (#2590). So a player looks to the right and back, up to where the recording stands still (seconds), and only
- * standing: on the move the look comes back to straight ahead, so many times as fast, and stays there.
+ * to the left, the chest up to 73 degrees round. Played over a sprint it ran the bearer along sideways, and turned the stock
+ * into the ribs (#2590). So every figure looks to the right and back, up to where the recording stands still (seconds), and
+ * only standing: on the move the look comes back to straight ahead, so many times as fast, and stays there.
  */
 const LOOKS = { till: 3.6, back: 2.5, moves: 3 } as const
 function carried(inst: CharacterAnimInstance, p: Person, plan: GraphEvaluation, dt: number, shown: boolean): GraphEvaluation {
   const hold = inst.asset.clipAliases.rifleHold, is = (c: ClipChoice | null | undefined): c is ClipChoice => !!c && c.clip === hold && c.loop && c.drivenTime === undefined
-  if (shown || hold === undefined || !(p.own || p.avatar) || !is(plan.upper) && !is(plan.base)) { inst.looks = 0; inst.looksBack = false; return plan }
-  const till = Math.min(LOOKS.till, inst.asset.clips[hold].duration), moves = Math.hypot(inst.velX, inst.velZ) > LOOKS.moves
+  if (shown || hold === undefined || !is(plan.upper) && !is(plan.base)) { inst.looks = 0; inst.looksBack = false; return plan }
+  const till = Math.min(LOOKS.till, inst.asset.clips[hold].duration)
+  const moves = Math.hypot(inst.velX, inst.velZ) > LOOKS.moves || !p.footMotion && (p.walking ?? 0) > 0.12 && (p.pace ?? 0) > LOOKS.moves
   if (moves) inst.looksBack = true
   inst.looks = Math.max(0, Math.min(till, inst.looks + (inst.looksBack ? -dt * (moves ? LOOKS.back : 1) : dt)))
   if (inst.looks >= till) inst.looksBack = true
