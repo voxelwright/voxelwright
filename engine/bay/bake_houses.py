@@ -1349,11 +1349,13 @@ def _sample_calibrated_crop_colours(obs_consensus, view_files, trim_hint=None):
     }
 
 
-def _sanitize_tile_wall_ci(tile_ci, style_name):
-    """Reject physically implausible aerial-survey wall palette artifacts (canopy green / sky-shadow violet / mauve bias).
+def _sanitize_tile_wall_ci(tile_ci, style_name, cladding=None):
+    """Reject physically implausible aerial-survey wall palette artifacts (canopy lime/green, sky-shadow violet, mauve bias).
 
     General physical guard across both calibrated and blind `priors-only` builds: falls back to `0` (authentic
     style masonry/stucco scheme) or warm neutral taupe-grey (`4`) for aerial purple-mauve bias (`hue >= 21`).
+    In the 24-hue palette, hues 5..11 have `G > R` (chartreuse lime-green through teal), which aerial orthophotos
+    pick up whenever street tree canopies overhang a light stucco or brick facade.
     """
     if not (1 <= int(tile_ci) <= MAX_WALL_CI):
         return 0
@@ -1361,19 +1363,24 @@ def _sanitize_tile_wall_ci(tile_ci, style_name):
         return int(tile_ci)
     hue = (int(tile_ci) - 16) // 10
     tone = (int(tile_ci) - 16) % 10
-    if style_name == "BrickCommercial":
-        # Authentic brick spans reds, terracotta, browns, warm tans, ochres, and greys (hues 0..5, 22..23).
-        if 6 <= hue <= 21:
+    eff_clad = cladding if cladding and cladding != "auto" else STYLE_DEFAULT_CLADDING.get(style_name, "stucco")
+    if eff_clad == "brick" or style_name == "BrickCommercial":
+        # Authentic brick spans reds, terracotta, browns, warm tans, ochres, and greys (hues 0..4, 22..23).
+        if 5 <= hue <= 21:
             return 0
     else:
         # Aerial orthophotos frequently bias pale grey/taupe walls into dusty mauve-purple (`hue >= 21`, e.g. ci=243).
         if hue >= 21 and tone in (0, 1, 2, 7):
             return 4
-        if style_name in ("StuccoApartment", "ModernFlat"):
-            # Reject aerial tree-canopy green (hues 7..10) and saturated sky-shadow blue/violet (hues 14..20, tone >= 2).
-            if 7 <= hue <= 10:
+        if eff_clad in ("stucco", "concrete", "stone") or style_name in ("StuccoApartment", "ModernFlat"):
+            # Reject aerial tree-canopy chartreuse/lime-green (hues 5..11, G > R) and sky-shadow blue/violet (hues 14..20, tone >= 2).
+            if 5 <= hue <= 11:
                 return 0
             if 14 <= hue <= 20 and tone >= 2:
+                return 0
+        else:
+            # Painted wood clapboard can legitimately be muted sage/olive (`hue 7..9, tone >= 2`), never neon lime (`5..6`).
+            if 5 <= hue <= 6:
                 return 0
     return int(tile_ci)
 
@@ -1486,6 +1493,15 @@ def _enrich_building(building, outline_row):
                 facts["eave_m"] = eave_m
                 facts["storeys_measured"] = storeys_m
                 facts["eave_source"] = src
+        # Neighbor lidar-bleed guard: when a low building's perimeter EAVE vertex samples a taller adjacent
+        # neighbor (`eave_m > interior roof p90 + 1.5 m`), trust the interior median roof grid (`p50`) instead.
+        roof_stats = outline_row.get("roof_stats")
+        if roof_stats is not None and facts.get("eave_m") is not None:
+            p20, p50, p90 = (float(roof_stats[0]), float(roof_stats[1]), float(roof_stats[2]))
+            if p50 >= 2.4 and float(facts["eave_m"]) > p90 + 1.5:
+                facts["eave_m"] = round(p50, 2)
+                facts["storeys_measured"] = max(1, js_round(p50 / 3.3))
+                facts["eave_clamped_from_roof"] = True
         if "tile_shop" not in out and "style" in outline_row and "verts" in outline_row:
             out["tile_shop"] = hc.has_tile_shop(outline_row)
     return out
@@ -1728,7 +1744,7 @@ def map_house_record(
             wall_ci = min(cal_ci, MAX_WALL_CI)
             wall_ci_source = "calibrated_crop"
         else:
-            clean_tile = _sanitize_tile_wall_ci(tile_ci, style_name)
+            clean_tile = _sanitize_tile_wall_ci(tile_ci, style_name, cladding=skin)
             if clean_tile > 0:
                 wall_ci = clean_tile
                 wall_ci_source = "tile_survey"

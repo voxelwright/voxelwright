@@ -972,6 +972,35 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             # Pre-1930 Edwardian/Victorian in blind priors-only mode gets brackets (and stucco cladding decoupled if stucco skin).
             self.assertTrue(nb_recs[0].get("ornament2", 0) & bh.ORN2_BRACKET)
 
+    def test_blind_fixes_lime_green_canopy_neighbor_eave_bleed_and_pre1930_bays(self):
+        # 1. Aerial lime-green tree-canopy bleed (hue 5..6, ci=66/67/77) is rejected on stucco, brick, and Edwardian.
+        for style, clad in (("StuccoApartment", "stucco"), ("BrickCommercial", "brick"), ("Edwardian", "stucco"), ("VictorianFlat", "clapboard")):
+            self.assertEqual(bh._sanitize_tile_wall_ci(66, style, cladding=clad), 0)
+            self.assertEqual(bh._sanitize_tile_wall_ci(67, style, cladding=clad), 0)
+            self.assertEqual(bh._sanitize_tile_wall_ci(77, style, cladding=clad), 0)
+        # Authentic warm cream/buff (`hue 3`, ci=47) and terracotta brick (`hue 1`, ci=27) stay preserved.
+        self.assertEqual(bh._sanitize_tile_wall_ci(47, "StuccoApartment", cladding="stucco"), 47)
+        self.assertEqual(bh._sanitize_tile_wall_ci(27, "BrickCommercial", cladding="brick"), 27)
+
+        # 2. Neighbor lidar-bleed guard: low 1-storey warehouse (`st_ass=1`, interior roof p50=6.6, p90=7.2)
+        #    with perimeter EAVE bleeding to 12.7 m from a tall neighbor clamps to interior p50 and stays 1 storey!
+        v = make_rect_verts(518400, 668800, 140, 140, street_sides=("front",), eave_abs=627)
+        o = make_outline_row(v, base=500, wall=bt.PLASTER | (67 << 8))
+        o["roof_stats"] = (6.0, 6.6, 7.2)
+        b_low = make_building_from_outline(20, o, hood="Pacific Heights", year_built=1901, era="to-1906", use="shops", units=1, storeys_assessor=1, storeys_measured=4, eave_m=12.7, width_m=14.0)
+        enr = bh._enrich_building(b_low, o)
+        self.assertTrue(enr["facts"].get("eave_clamped_from_roof"))
+        self.assertAlmostEqual(enr["facts"]["eave_m"], 6.6, places=1)
+        self.assertEqual(hp.estimate_floors(enr), 1)
+
+        # 3. Pre-1930 medium apartment (10 units, 11 m wide) gets canted bays, and post-1945 3-unit mixed building
+        #    with no retail places gets garage ground + 3 storeys (not fake 2-storey grocery).
+        b_apt = make_building_from_outline(21, o, hood="Pacific Heights", year_built=1929, era="1907-1929", use="apartments", units=10, storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=11.1)
+        self.assertEqual(hp.predict_prior(b_apt)["rules"]["bay"], "canted")
+        b_mix55 = make_building_from_outline(22, o, hood="Pacific Heights", year_built=1955, era="1946-1979", use="mixed", units=3, storeys_assessor=2, storeys_measured=3, eave_m=10.3, width_m=14.0)
+        self.assertEqual(hp.predict_prior(b_mix55)["rules"]["ground"], "garage")
+        self.assertEqual(hp.estimate_floors(b_mix55), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
