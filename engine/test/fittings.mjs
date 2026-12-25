@@ -4,13 +4,14 @@
 //   node --test engine/test/fittings.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fallenFittings, FITTING_BUDGETS, FITTING_STRIDE, FITTING_TILE, fittingWire, Fittings, INSTANCE_WORDS, SORT } from '../page/fittings.ts'
 import { awningMesh, NOMINAL, railingMesh, signMesh, VERTEX_WORDS } from '../page/fittings-mesh.ts'
-import { buildFittingTemplates, createFittingLayout, createFittingsView, fittingsWgsl, warmFittingPipelines } from '../page/fittings-view.ts'
+import { buildFittingTemplates, createFittingLayout, createFittingsView, FITTINGS_FINISH, fittingsWgsl, fittingWetCover, warmFittingPipelines } from '../page/fittings-view.ts'
+import { PagedRuntime } from '../page/paged-runtime.ts'
 import { getPipelineRegistrySnapshot, initPipelineRegistry, markLoaderDismissed } from '../page/pipeline-registry.ts'
 import { signLight } from '../page/sign-light.ts'
 import { createStorefrontSigns } from '../page/storefront-signs.ts'
@@ -429,7 +430,7 @@ function naga() {
 test('the shader passes naga, and each of its functions has one way out', () => {
   const wgsl = fittingsWgsl()
   assert.equal(wgsl, fittingsWgsl(), 'the same text every time')
-  for (const name of ['fitBayer4x4', 'fitCorner', 'fitSway', 'vs', 'fitColour', 'fitVelocity', 'fs', 'fs_vel', 'shopDepthGate', 'sampleShopLight', 'shopIndirectFill']) {
+  for (const name of ['fitBayer4x4', 'fitCorner', 'fitSway', 'fitWetCover', 'vs', 'fitColour', 'fitVelocity', 'fs', 'fs_vel', 'shopDepthGate', 'sampleShopLight', 'shopIndirectFill']) {
     const start = wgsl.search(new RegExp(`\\bfn ${name}\\(`))
     assert.ok(start >= 0, name)
     const body = wgsl.slice(start, wgsl.indexOf('\n}', start) + 2)
@@ -437,11 +438,58 @@ test('the shader passes naga, and each of its functions has one way out', () => 
     const text = body.split('\n')[0].endsWith('}') ? body.split('\n')[0] : body
     assert.equal(text.match(/\breturn\b/g)?.length, 1, `${name} returns once`)
   }
-  for (const used of [/surfaceSkySH\(n\)/, /sunlit\(receiver/, /sampleShopLight\(vec2i/, /surfaceAir\(/, /inFog\(/, /localIrradiance\(/, /windInfo/]) assert.match(wgsl, used)
+  for (const used of [/surfaceSkySH\(n\)/, /sunlit\(receiver/, /sampleShopLight\(vec2i/, /surfaceAir\(/, /inFog\(/, /localIrradiance\(/, /windInfo/, /g\.weather\.x/, /fitWetCover\(/, /unlitFloor/]) assert.match(wgsl, used)
   const tool = naga()
   assert.ok(tool, 'naga must be installed to validate the shader')
   const run = spawnSync(tool, ['--stdin-file-path', 'fittings.wgsl'], { input: wgsl, encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr + run.stdout)
+})
+
+test('rain wetness, roughness matrix, default-ON switch, paged core wiring and nearFittings hold', () => {
+  assert.deepEqual(FITTINGS_FINISH.awning, { dryRough: 0.86, wetRough: 0.45, wetDarken: 0.62 })
+  assert.deepEqual(FITTINGS_FINISH.enamel, { dryRough: 0.32, wetRough: 0.12, wetDarken: 1.0 })
+  assert.deepEqual(FITTINGS_FINISH.ironwork, { dryRough: 0.52, wetRough: 0.25, wetDarken: 1.0, metallic: 0.24 })
+  assert.equal(FITTINGS_FINISH.trim.woodDryRough, 0.62)
+  assert.equal(FITTINGS_FINISH.trim.plasterDryRough, 0.78)
+  assert.equal(FITTINGS_FINISH.unlitSignAmbientFloor, 0.22)
+
+  assert.equal(fittingWetCover(0, 1, true), 0)
+  assert.equal(fittingWetCover(0.85, 0.9, true), 1)
+  assert.equal(fittingWetCover(0.85, -0.3, true), 0, 'awning underside stays dry')
+  assert.equal(fittingWetCover(1.0, -1.0, false), 0, 'ironwork underside stays dry')
+  assert.ok(fittingWetCover(0.85, 0, true) > 0.85, 'awning valance dampens')
+  assert.ok(fittingWetCover(0.85, 0, false) > 0.75, 'vertical enamel and ironwork pick up wet film')
+
+  // Default-ON switch in bay.ts (`?fittings=0` disables for A/B) and paged-core forwarding in world.ts.
+  const baySrc = readFileSync(new URL('../page/bay.ts', import.meta.url), 'utf8')
+  assert.match(baySrc, /export const FITTINGS_ON = query\.get\('fittings'\) !== '0'/)
+  const worldSrc = readFileSync(new URL('../page/world.ts', import.meta.url), 'utf8')
+  assert.match(worldSrc, /fittings:\s*BAY_ON && FITTINGS_ON/)
+
+  // PagedRuntime propagates fittings_drawn(1) only when options.fittings is true.
+  const calls = []
+  const makeCore = () => ({
+    paged_open: () => 1,
+    paged_levels() {},
+    fine_cells() {},
+    bay_furniture_drawn() {},
+    tree_trunks_drawn() {},
+    fittings_drawn(on) { calls.push(on) },
+  })
+  new PagedRuntime(makeCore(), { levels: 3, words: 1024, furniture: true, podium: false, fine: true, fittings: false }, async () => true)
+  assert.deepEqual(calls, [])
+  new PagedRuntime(makeCore(), { levels: 3, words: 1024, furniture: true, podium: false, fine: true, fittings: true }, async () => true)
+  assert.deepEqual(calls, [1])
+
+  // nearFittings returns sorted packed records within radius.
+  const store = standing('desktop', [
+    fitting(SORT.FireEscape, 140, 100, { size: [30, 30, 11] }),
+    fitting(SORT.Fascia, 110, 100, { flags: 0, text: 'LAUNDRY' }),
+    fitting(SORT.Bracket, 600, 100),
+  ], 100, 100)
+  const near = store.nearFittings(100, 100, 100)
+  assert.deepEqual(near.map(f => f.sortName), ['Fascia', 'FireEscape'])
+  assert.equal(near[0].lit, false)
 })
 
 class Pass {

@@ -2070,3 +2070,142 @@ fn blast_sphere_pruning_matches_full_cube_and_skips_unreachable_corners() {
         "out-of-sphere corner brick should not be dirtied",
     );
 }
+
+/// Builds a fine `BAY1` pack with one Victorian residential building carrying a fire escape
+/// (`detail = 2 | 32`) and bracketed cornice for Contract S paged-edit verification (#2647).
+fn make_ironwork_bay_pack(ox: i32, oz: i32) -> Vec<u8> {
+    use crate::kinds::{PLASTER, WHITE, grey, kind};
+    const NONE: i16 = i16::MIN;
+    const ROAD: u8 = 0;
+    const PAVEMENT: u8 = 1;
+    const YARD: u8 = 6;
+    let (gw, tw, bw, eave) = (65i32, 128i32, 120i32, 260i32);
+    let mut b: Vec<u8> = Vec::new();
+    for v in [0x3159_4142i32, 0, 0, 640, 10, gw, ox, oz, 5, tw, ox, oz, 1, 4, 0, 0] {
+        b.extend(v.to_le_bytes());
+    }
+    for _ in 0..(gw * gw) {
+        b.extend(140i16.to_le_bytes());
+    }
+    let (x0, z0) = (ox + 200, oz + 200);
+    let (x1, z1) = (x0 + bw, z0 + 160);
+    let (tx_lo, tx_hi) = ((x0 - ox) / 5, (x1 - ox) / 5);
+    let (tz_lo, tz_hi) = ((z0 - oz) / 5, (z1 - oz) / 5);
+    for j in 0..tw {
+        for i in 0..tw {
+            let top = if (tx_lo..tx_hi).contains(&i) && (tz_lo..tz_hi).contains(&j) { eave as i16 } else { NONE };
+            b.extend(top.to_le_bytes());
+        }
+    }
+    for j in 0..tw {
+        let cls = if j < 14 { ROAD } else if j < 44 { PAVEMENT } else { YARD };
+        b.extend(std::iter::repeat_n(cls, tw as usize));
+    }
+    b.extend(std::iter::repeat_n(3u8, (tw * tw) as usize));
+    let style = 32u32 | (36 << 8) | (1 << 16) | (6 << 24);
+    for v in [0i32, 4, kind(PLASTER, WHITE) as i32, kind(PLASTER, grey(3)) as i32, style as i32, 140] {
+        b.extend(v.to_le_bytes());
+    }
+    let front_flags = 3u32 | 128 | ((eave as u32 & 0xFFFF) << 8) | ((2u32 | 32u32) << 24);
+    for v in [[x0, z0, front_flags as i32], [x1, z0, 1], [x1, z1, 1], [x0, z1, 1 | 4]] {
+        for n in v {
+            b.extend(n.to_le_bytes());
+        }
+    }
+    b.extend(b"SFF1");
+    b.extend(1u32.to_le_bytes());
+    for w in [0i32, 42, 0, bw, -1, 140, 0, 0, 1895, 1, eave - 140, 1] {
+        b.extend(w.to_le_bytes());
+    }
+    b
+}
+
+#[test]
+fn fittings_drawn_suppresses_ironwork_in_edited_paged_sectors() {
+    struct FittingsResetGuard;
+    impl Drop for FittingsResetGuard {
+        fn drop(&mut self) {
+            crate::ffi::fittings_drawn(0);
+            crate::fittings::clear();
+        }
+    }
+
+    let _bay = crate::bodies::tests::streaming::BayClearGuard;
+    let _fittings = FittingsResetGuard;
+    crate::podium::set(false);
+    crate::bay::clear();
+    crate::fittings::clear();
+    crate::ffi::fittings_drawn(0);
+    crate::bay::begin();
+    let bytes = make_ironwork_bay_pack(0, 0);
+    let ptr = crate::bay::room(bytes.len());
+    // SAFETY: `bytes.len()` bytes were just reserved in `bay::room` and `ptr` is valid for that length.
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    let _ = crate::bay::came();
+
+    pristine::open(16 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+
+    // 1. Default / solver core (`fittings_drawn(0)`): paged store sees fire-escape steel & cornice brackets.
+    let solver_store = Store::new(8 << 20);
+    let count_escape_steel = |store: &Store| -> usize {
+        let mut n = 0;
+        for y in 200..224 {
+            for z in 188..200 {
+                for x in 244..276 {
+                    if crate::kinds::material(store.kind(x, y, z)) == crate::kinds::STEEL {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
+    };
+    let count_brackets = |store: &Store| -> usize {
+        (204..316).filter(|&x| store.kind(x, 258, 195) != 0).count()
+    };
+    let solver_steel = count_escape_steel(&solver_store);
+    let solver_brackets = count_brackets(&solver_store);
+    assert!(solver_steel > 0, "solver core must retain fire-escape steel cells");
+    assert!(solver_brackets > 10, "solver core must retain cornice bracket cells");
+
+    // Warm the pristine cache in the same sector before enabling `fittings_drawn(1)` so we also prove
+    // `pack_gen` invalidates stale pristine sectors instead of respawning cached ironwork.
+    let mut warm_store = Store::new(8 << 20);
+    warm_store.mutate(1, 0, &mut scratch, &[0, 260, 210, 204, 6, 0], &mut packet).unwrap();
+
+    // 2. Drawn paged core (`fittings_drawn(1)`): pristine reads and edited/rebuilt sectors must omit
+    // suppressed fire-escape steel and cornice brackets while keeping wall & cornice masonry intact.
+    crate::ffi::fittings_drawn(1);
+    let mut drawn_store = Store::new(8 << 20);
+    assert_eq!(count_escape_steel(&drawn_store), 0, "drawn paged store must omit fire-escape steel before edits");
+    assert_eq!(count_brackets(&drawn_store), 0, "drawn paged store must omit cornice brackets before edits");
+
+    // Blast into the masonry wall right behind the fire escape (sector x=4, y=3, z=3) and near the cornice.
+    let blast_wall = [0, 258, 212, 202, 8, 0];
+    drawn_store.mutate(1, 0, &mut scratch, &blast_wall, &mut packet).unwrap();
+    let blast_cornice = [0, 260, 256, 202, 6, 0];
+    drawn_store.mutate(2, 0, &mut scratch, &blast_cornice, &mut packet).unwrap();
+
+    assert_eq!(
+        count_escape_steel(&drawn_store),
+        0,
+        "editing a sector beside a fire escape must not respawn suppressed ironwork steel cells",
+    );
+    assert_eq!(
+        count_brackets(&drawn_store),
+        0,
+        "editing a sector beside a cornice must not respawn suppressed bracket cells",
+    );
+    // Unblasted cornice crown & wall masonry outside the blast sphere remain intact.
+    assert_ne!(drawn_store.kind(212, 260, 195), 0, "unblasted cornice crown masonry must remain");
+    assert_ne!(drawn_store.kind(212, 212, 202), 0, "unblasted wall masonry must remain");
+
+    // 3. Disabling `fittings_drawn(0)` restores solver cells cleanly.
+    crate::ffi::fittings_drawn(0);
+    let restored_store = Store::new(8 << 20);
+    assert_eq!(count_escape_steel(&restored_store), solver_steel);
+    assert_eq!(count_brackets(&restored_store), solver_brackets);
+}
