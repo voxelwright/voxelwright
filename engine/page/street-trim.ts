@@ -12,6 +12,21 @@ export const packPavement = (left: number, right: number): number => {
   return quarters(left) + 1024 * quarters(right)
 }
 
+/** Sidewalk-contact plinth patina on drawn stone foundations (material 24), shared by WGSL and CPU checks (#2648). */
+export const PLINTH_FOOT = {
+  min: 0.72,
+  loCells: 4.0,
+  hiCells: 9.0,
+} as const
+
+/** CPU mirror of WGSL `plinthFootGrade`: grounded sidewalk-contact attenuation on the lowest stone courses (0..90 cm). */
+export function plinthFootGrade(overCells: number): number {
+  const h = Number.isFinite(overCells) ? Math.max(0, overCells) : 0
+  const t = Math.max(0, Math.min(1, (h - PLINTH_FOOT.loCells) / (PLINTH_FOOT.hiCells - PLINTH_FOOT.loCells)))
+  const s = t * t * (3 - 2 * t)
+  return PLINTH_FOOT.min + (1 - PLINTH_FOOT.min) * s
+}
+
 // Close detail along the real wall and the angled cheeks of projecting bays.
 // The march supplies the wall's sun visibility and draws the voxel backing.
 export const STREET_TRIM = /* wgsl */ `
@@ -19,6 +34,10 @@ export const STREET_TRIM = /* wgsl */ `
 fn trimOverPavement(packed: f32, u: f32, y: f32) -> f32 {
   let right = floor(packed / 1024.0);
   return max(y - mix(packed - 1024.0 * right, right, u) * 0.25, 0.0);
+}
+// Grounded sidewalk-contact patina on the lowest stone courses (0..90 cm), holding across noon, fog, rain, dusk, and night (#2648).
+fn plinthFootGrade(over: f32) -> f32 {
+  return mix(${PLINTH_FOOT.min.toFixed(2)}, 1.0, smoothstep(${PLINTH_FOOT.loCells.toFixed(1)}, ${PLINTH_FOOT.hiCells.toFixed(1)}, max(over, 0.0)));
 }
 fn streetTrim(i: Out, mat: f32, sun: vec3f, sky: vec3f) -> vec3f {
   let uv = i.uv;
@@ -70,7 +89,8 @@ fn streetTrim(i: Out, mat: f32, sun: vec3f, sky: vec3f) -> vec3f {
     let cover = shopRainCover(shopRain, i.norm.y, false, trimOverPavement(pane, uv.x, y));
     let stone = shopWetPaint(tint * (0.34 + 0.10 * ashlar), ${CONCRETE.porosity.toFixed(2)}, cover);
     shopFilm = shopWetFilm(${CONCRETE.baseRough.toFixed(2)}, cover);
-    return stone * light * select(1.0,0.56,joint < 0.025 || fract(y/3.5)<0.073);
+    let foot = plinthFootGrade(trimOverPavement(pane, uv.x, y));
+    return stone * light * foot * select(1.0,0.56,joint < 0.025 || fract(y/3.5)<0.073);
   }
   if (mat == 21.0) { return trim * 0.72; }
   if (mat == 20.0) {

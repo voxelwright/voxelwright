@@ -4,6 +4,9 @@ import { SURFACE_CLASSES } from './material/surface-class.ts'
 
 const { canvas: CANVAS, painted: PAINTED } = SURFACE_CLASSES
 
+/** Roughness-attenuated grazing sheen scale for wet storefront trim/plinths (irradiance -> specular lobe, #2648). */
+export const SHOP_SHEEN_SCALE = 0.35
+
 /**
  * Rain on an awning or a shopfront (#2648). `shopRain` is the rain falling, set by the street's pass (0 where a pass has
  * no weather); `shopFilm` is what it leaves on the face for that pass to shine: x water film, y roughness, z F0.
@@ -24,11 +27,13 @@ fn shopWetFilm(rough: f32, cover: f32) -> vec3f {
   let film = fn_wet_film(cover);
   return vec3f(film, fn_wet_roughness(rough, fn_wet_damp(cover), film, 0.0, 0.0), fn_wet_f0(0.04, film, 0.0));
 }
-// The sky and lamps a wet face gives back to an eye along rd. Nothing is traced for it.
+// The sky and lamps a wet face gives back to an eye along rd. Uses Lagarde rough-Fresnel + smoothness^2 so
+// rough wet stone/concrete keeps its grounded splash darkening at grazing street angles (#2648).
 fn shopSheen(sky: vec3f, ndv: f32, film: vec3f) -> vec3f {
   let om = 1.0 - clamp(ndv, 0.0, 1.0);
-  let fresnel = film.z + (1.0 - film.z) * om * om * om * om * om;
-  return sky * (film.x * fresnel * (1.0 - film.y));
+  let gloss = 1.0 - clamp(film.y, 0.0, 1.0);
+  let fresnel = film.z + max(gloss - film.z, 0.0) * om * om * om * om * om;
+  return sky * (film.x * fresnel * gloss * gloss * ${SHOP_SHEEN_SCALE.toFixed(2)});
 }
 `
 // Style C joinery. The local ray in the glass crosses the display, counter
