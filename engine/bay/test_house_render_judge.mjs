@@ -10,7 +10,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { camera } from '../probe/gpu.ts'
 import { cappedVerticalFovDeg } from '../page/fov.ts'
-import { cameraProblem, drawnOff, engineCamera, facing, frontMiddle, options, privateFolder, projectCells, renderPlan, scorecard, scorecardMarkdown } from './house_render_judge.mjs'
+import { cameraProblem, drawView, drawnOff, engineCamera, facing, frontMiddle, options, privateFolder, projectCells, renderPlan, scorecard, scorecardMarkdown, sunReady } from './house_render_judge.mjs'
 
 const JUDGE = fileURLToPath(new URL('./house_render_judge.mjs', import.meta.url))
 const CLAY = join(homedir(), '.village/ws4/views/clay_powell/views-manifest.json')
@@ -213,4 +213,85 @@ test('a frame drawn from another place, way, lens, size or hour is refused', () 
   for (const [change, says] of [[{ eye: [0, 0, 0] }, /the eye is at/], [{ forward: [0, 0, 1] }, /looks along/], [{ fov: 70 }, /the lens/], [{ canvas: [512, 410] }, /drew 512x410/], [{ scale: 0.25 }, /at scale/], [{ hour: 18 }, /it is 18 h/], [{ ground_m: 3 }, /under the ground/]]) {
     assert.match(drawnOff({ ...live, ...change }, want), says)
   }
+})
+
+test('sun settle wait ignores non-zero engine.dropping and never uses kit still()', async (t) => {
+  const source = readFileSync(JUDGE, 'utf8').replace(/\/\/.*|\/\*[\s\S]*?\*\//g, '')
+  assert.doesNotMatch(source, /\bstill\s*\(/, 'house_render_judge must not call still()')
+  assert.doesNotMatch(source, /\bimport\b[^;\n]*kit\.mjs[^;\n]*\bstill\b|\bstill\b[^;\n]*kit\.mjs/, 'house_render_judge must not import still from kit.mjs')
+  assert.doesNotMatch(source, /\.dropping\b/, 'house_render_judge must not gate on engine.dropping')
+
+  const settled = (over = {}) => ({
+    world: { stats: { wanted: 0, stale: 0, ready: 12, ...over.stats } },
+    settling: over.settling ?? false,
+    dropping: over.dropping ?? 48,
+    march: { glassReady: true, sun: { undrawn: 0, spoiled: 0, ...over.sun } },
+    far: { whole: true },
+  })
+  assert.equal(sunReady(settled()), true, 'non-zero dropping must not block sunReady')
+  for (const bad of [{ stats: { wanted: 1 } }, { stats: { stale: 1 } }, { stats: { ready: 0 } }, { settling: true }, { sun: { undrawn: 1 } }, { sun: { spoiled: 1 } }]) {
+    assert.equal(sunReady(settled(bad)), false, JSON.stringify(bad))
+  }
+
+  // Serialized as Playwright runs it (`waitForFunction(sunReady, null)`), `sunReady` reads `globalThis.engine` and resolves with dropping === 48.
+  const [v] = renderPlan(manifest()).views
+  const prevEngine = globalThis.engine, prevDocument = globalThis.document, prevRaf = globalThis.requestAnimationFrame, prevSince = globalThis.__judgeSince
+  t.after(() => {
+    globalThis.engine = prevEngine
+    globalThis.document = prevDocument
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.__judgeSince = prevSince
+  })
+  const engine = {
+    ...settled({ sun: { undrawn: 2, spoiled: 0 } }),
+    scale: 1,
+    pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+    fov: 60,
+    hour: 13,
+    fog: 0,
+    rain: 0,
+    off: new Set(),
+    realmControls: { sky: { set() {} } },
+    gi: { enabled: true, active: true, reset() {} },
+    taa: { reset() {} },
+    restir: { reset() {} },
+    tiles: { tally: { failed: 0 } },
+    ground: () => 0,
+    view: () => ({ eye: v.engine.eye_cells, forward: v.engine.forward, tanHalf: Math.tan((v.engine.fov * Math.PI) / 360) }),
+  }
+  globalThis.engine = engine
+  globalThis.document = { querySelector: () => ({ width: v.engine.viewport.width, height: v.engine.viewport.height }) }
+  globalThis.requestAnimationFrame = (cb) => { queueMicrotask(cb); return 1 }
+
+  const waits = []
+  const page = {
+    setViewportSize: async () => {},
+    evaluate: async (fn, arg) => fn(arg),
+    waitForFunction: async (fn, arg) => {
+      // Run the serialized function source as Playwright does in the browser.
+      const runInPage = new Function('arg', `return (${fn.toString()})(arg)`)
+      waits.push(fn.name || 'anonymous')
+      if (fn === sunReady) {
+        assert.equal(runInPage(arg), false, 'sun wait must block while sun maps are undrawn')
+        engine.march.sun.undrawn = 0
+        engine.march.sun.spoiled = 1
+        assert.equal(runInPage(arg), false, 'sun wait must block while sun maps are spoiled')
+        engine.march.sun.spoiled = 0
+        assert.equal(engine.dropping, 48)
+        assert.equal(runInPage(arg), true, 'sun wait must pass with dropping === 48 once sun maps settle')
+        return
+      }
+      if (!runInPage(arg) && globalThis.__judgeSince !== undefined) {
+        globalThis.__judgeSince -= 1500
+      }
+      assert.equal(Boolean(runInPage(arg)), true)
+    },
+  }
+  const live = await drawView(page, v, { hour: 13, rain: 0 }, { frames: 2 })
+  assert.equal(live.scale, 1)
+  assert.ok(waits.includes('sunReady'), 'daytime drawView must run sunReady wait')
+
+  waits.length = 0
+  await drawView(page, v, { hour: 22, rain: 0 }, { frames: 2 })
+  assert.ok(!waits.includes('sunReady'), 'nighttime drawView skips sunReady wait')
 })
