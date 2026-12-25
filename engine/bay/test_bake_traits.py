@@ -383,6 +383,8 @@ class BakingAndSafety(unittest.TestCase):
             """
             ran = subprocess.run(["node", "--input-type=module", "-e", js_check, str(man_path), str(json_out), str(bin_out)], cwd=REPO, capture_output=True, text=True)
             self.assertEqual(ran.returncode, 0, f"stdout:\n{ran.stdout}\nstderr:\n{ran.stderr}")
+            self.assertEqual(bt.decode_arc1_bytes(bin_out.read_bytes()), json.loads(json_out.read_text())["traits"])
+            self.assertEqual(bt.decode_arc1_bytes(b""), [])
 
 
 if __name__ == "__main__":

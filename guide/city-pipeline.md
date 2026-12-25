@@ -249,6 +249,21 @@ $PY engine/bay/bake_traits.py --manifest ~/.village/ws4/census/pilot-manifest.js
 
 `--mode priors-only` refuses `--observations` and `--views-dir`, verifies that `--priors-model`'s `trained_on` contains zero buildings from `noe_holdout`, `--exclude-split`, or `--holdout-neighbourhood`, and emits open-data traits (`estimate_floors`, width-matched projecting `bayCount` for narrow `< 7.5 m`, double-bay `7.5..13.5 m`, and wide `>= 13.5 m` lots, ground style, roof edge, window style, and authoritative sockets without speculative blind `awning` flags) with material-only wall overrides (`kind(mat, 0)`, `trim = 0`, `baseKind = 0`) so `pack.rs` applies the predicted cladding while preserving each tile's real survey/baked wall and trim palette colours. `--mode calibrated` samples non-occluded wall/trim/base CIELAB medians from non-doubtful rectified crops using CIE94 (`k_H = 0.8`) with a chromatic grey guard (`C* >= 4.5` excludes achromatic greys so warm cream stucco never snaps to cool grey), emits a contrasting dark `baseKind` only when the unoccluded lower crop band is genuinely dark (`ΔL* <= -12`, median `L* < 45`, and 75th-percentile `L* <= wall_L - 12`) or `dark_base` is explicitly observed, and falls back field-by-field to `priors-only` for occluded or unseen fields while refusing holdouts and outputs inside a git repository.
 
+`engine/bay/city_traits.py` (#2580) scales the same `ARC1` baker across every unique, non-saturated building outline in the pinned San Francisco release directly on CPU (no panorama pose matching or GPU needed). It reads the near tiles (`house_census.read_tiles`), DataSF/OSM/assessor square archives (`house_census.read_records`), neighbourhood polygons (`nhoods.geojson`), and storefront categories (`house_census.read_shops`), performs vectorized `STRtree` spatial joins (`join_city_outlines`), skips saturated keys, special landmarks, and zero-area slivers, prunes pure-inherit no-op records (`is_noop_trait`), and emits compact `.arc1` binary or `.json` packs alongside an optional aggregate `--summary` JSON (zero addresses, photos, or building keys).
+
+```sh
+$PY engine/bay/city_traits.py --mode calibrated \
+  --priors-model ~/.village/ws4/priors/learned-gemma4-31b.json \
+  --observations ~/.village/ws4/priors/observations/clay_powell_gemma4_31b/observations.json \
+                 ~/.village/ws4/priors/observations/multi_unmarked_gemma4_31b/observations.json \
+  --views-dir ~/.village/ws4/views/clay_powell \
+              ~/.village/ws4/views/multi_neighbourhood_sample \
+  --out ~/.village/ws4/traits/sf_city_calibrated_v1.arc1 \
+  --summary ~/.village/ws4/traits/sf_city_calibrated_v1_summary.json
+```
+
+`Noe Valley` (matched via both neighbourhood polygons and DataSF street `areas`) and every repeatable `--holdout-neighbourhood` are unconditionally protected from `--priors-model` `trained_on`, `--observations`, and `--views-dir` leakage: even under `--mode calibrated`, held-out buildings receive strictly open-data `priors-only` traits with survey-colour preservation (`wall_ci == 0`), or are omitted altogether when `--omit-holdouts` is passed. Both `--out` and `--summary` refuse paths inside a git repository.
+
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.
