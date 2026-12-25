@@ -1143,3 +1143,97 @@ fn material_only_wall_override_preserves_survey_palette_colour() {
     reset();
     fittings::clear();
 }
+
+#[test]
+fn ribbon_and_grouped_windows_align_under_rooftop_parapet_with_zero_dangling_mullions() {
+    // Regression for #2580 (WS4 Slice 3): fitted flat-roof parapets raise `*roof` (`top`) by ~6-8 cells
+    // on the outer wall column (`deep < 1.0`) relative to the recessed glazing column (`deep = 1..2`).
+    // `upper_storey_band` must anchor to the edge's constant eave datum (`p.looks` / `b.eave_med`), never
+    // per-column `top`, so outer recessed air and inner glazing/mullions stay in exact lockstep with zero
+    // glass/mullion cells leaking below `win_y0` (or below `upper_base`) behind solid wall.
+    for style in [WindowStyle::Ribbon, WindowStyle::Grouped] {
+        let base = 414;
+        let eave = 595; // top_inner = 181 = 46 + 5 * 27
+        let top_inner = eave - base;
+        let top_outer = top_inner + 8; // 8-cell parapet wall at deep < 1.0
+        let b = Building {
+            first: 0,
+            count: 4,
+            wall: kind(PLASTER, colour(2, 7)),
+            trim: kind(PLASTER, colour(2, 9)),
+            glass: None,
+            storey: 27,
+            module: 34,
+            home: false,
+            has_surveyed_bays: false,
+            guessed_wall: false,
+            special: 0,
+            ground_floor: 4,
+            seed: 237,
+            base,
+            eave_med: eave,
+            low: [0, 0],
+            high: [240, 180],
+            traits: BuildingTraits {
+                bay_form: BayForm::None,
+                bay_count: 0,
+                ground: GroundStyle::LobbyPortal,
+                roof_edge: RoofEdge::Flat,
+                window_style: style,
+                sockets: trait_sockets::SOCKETS_AUTHORITATIVE | trait_sockets::CENTRAL_PORTAL,
+                base_kind: 0,
+                floors: 6,
+                upper_base: 46,
+            },
+        };
+        let looks = 3 | 128 | ((eave & 0xffff) << 8);
+        let p_glass = Probe { inside: true, far: 0.5, along: 60.0, round: 60.0, long: 211.0, looks, side: 1, ..Probe::default() };
+        let p_mullion = Probe {
+            along: if style == WindowStyle::Ribbon { 60.2 } else { 57.5 },
+            ..p_glass
+        };
+        let band = upper_storey_band(&b, &p_glass, top_inner).expect("upper band");
+        assert_eq!(band.y0, 46, "{style:?}: band.y0 must match upper_base");
+        assert_eq!(
+            upper_storey_band(&b, &p_glass, top_outer).map(|u| (u.y0, u.storey, u.count)),
+            Some((band.y0, band.storey, band.count)),
+            "{style:?}: parapet lip must not shift upper_storey_band between outer and inner columns"
+        );
+
+        let mut opening_cells = 0usize;
+        for up in 30..top_outer {
+            let over_ground = up;
+            for p in [&p_glass, &p_mullion] {
+                let outer = front(&b, p, up, top_outer, over_ground, 0.5, 1, false);
+                let inner = front(&b, p, up, top_inner, over_ground, 1.5, 1, false);
+                if outer == 0 {
+                    opening_cells += 1;
+                    assert_ne!(
+                        inner, b.wall,
+                        "{style:?} at up={up} along={}: recessed outer air must back onto glass/mullion, never solid wall",
+                        p.along
+                    );
+                } else {
+                    assert_eq!(
+                        inner, b.wall,
+                        "{style:?} at up={up} along={}: non-opening outer cell (outer={outer}) must never hide dangling inner glass/mullion (inner={inner})",
+                        p.along
+                    );
+                }
+            }
+            if up < band.y0 {
+                let inner = front(&b, &p_mullion, up, top_inner, over_ground, 1.5, 1, false);
+                assert_eq!(
+                    inner, b.wall,
+                    "{style:?} at up={up} < upper_base={}: zero mullions/glass may extend below upper_base",
+                    band.y0
+                );
+            }
+            if up >= top_inner {
+                let outer = front(&b, &p_glass, up, top_outer, over_ground, 0.5, 1, false);
+                assert_eq!(outer, b.wall, "{style:?} at up={up}: parapet above eave must stay solid wall");
+            }
+        }
+        assert!(opening_cells >= 40, "{style:?}: expected multi-storey upper window openings, got {opening_cells}");
+    }
+}
