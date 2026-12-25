@@ -698,6 +698,8 @@
     "engine/bay/house_priors.py": "lines:^(AXES|JOINT|FITTING|HOLDOUT|MIN_SUPPORT|MIN_SHARE|GAIN_PP|CONTEXTS)\\b|^def (features|estimate_floors|predict_prior|refuse_holdout|fit_rule_predictor|predict_rules|evaluate_holdout|read_observations)|add_argument\\(",
     "engine/bay/bake_traits.py": "lines:^(ARC1_MAGIC|ARC1_RECORD_BYTES|SKIN_MATERIAL|BAY_FORMS|GROUND_STYLES|ROOF_EDGES|WINDOW_STYLES|TRAIT_SOCKETS)\\b|^def (nearest_palette_index|bake_building_trait|bake_traits|is_noop_trait|decode_arc1_bytes|encode_arc1_bytes|outside_git)|add_argument\\(",
     "engine/bay/city_traits.py": "lines:^(DEFAULT_RELEASE|DEFAULT_INPUTS|DEFAULT_NHOODS)\\b|^def (load_neighbourhoods|join_city_outlines|bake_city_traits|write_atomic)|add_argument\\(",
+    "engine/bay/bake_houses.py": "lines:^(HSE1_MAGIC|HOUSE_BYTES|STYLES|TRADES|SIDES|MAX_WALL_CI|MAX_FLOORS|DEFAULT_MIN_RECTANGULARITY)\\b|^def (read_tile_outlines|fit_lot_rect|sample_lot_ground|classify_house_style|classify_house_trade|pack_detail_flags|map_house_record|encode_hse1_bytes|decode_hse1_bytes|bake_houses)|add_argument\\(",
+    "engine/sf/houses.mjs": "lines:^export (const (STYLES|TRADES|SIDES|MAX_WALL_CI|MAX_FLOORS|HOUSE_BYTES)|function (encodeHouses|readHouses|measure))\\b",
     "engine/bay/street_surface.py": "lines:^[A-Z][A-Z, ]+ = |^class |^def |^    def ",
     "engine/bay/street_width.py": "lines:^[A-Z]+ = |^def |raw/city",
     "engine/sf/release.py": "lines:cli.add_argument|from panel_gate import check|panel-floors.json",
