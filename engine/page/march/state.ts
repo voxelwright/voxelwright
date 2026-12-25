@@ -68,6 +68,7 @@ export class MarchState {
   sparseVisInit!: boolean
   splitReflOn!: boolean
   csSurfaceHalfGbuf!: boolean
+  tileListsOn!: boolean
   restirFoldDenoise!: boolean
   roughReflClipmap!: boolean
   brickSurfaceEnabled!: boolean
@@ -294,6 +295,15 @@ export class MarchState {
   reflListCap!: number
   /** Bound as the worklist when only the half G-buffer is asked for, so reflections off allocate no list. */
   reflNoListBuf!: GPUBuffer | null
+  tileArgsResetBuf!: GPUBuffer | null
+  tileArgsBuf!: GPUBuffer | null
+  tileArgsReadBuf!: GPUBuffer | null
+  tileListsBuf!: GPUBuffer | null
+  /** Bound as the shade tile list when tile-list emission is off, so off allocates no screen-sized tile list. */
+  tileNoListBuf!: GPUBuffer | null
+  tileMaxTiles!: number
+  tileGrid!: [number, number]
+  lastTileListsRan!: boolean
   reflAllocW!: number
   reflAllocH!: number
   reflReallocs!: number

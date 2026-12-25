@@ -6,9 +6,10 @@ import { marchView, tell, lightsNow, wrap2048 } from './globals.ts'
 import { PICK, COUNT, UNDER, PLAIN, HEAT, FLAT, GLOBALS_LIGHT_SUN_F32, MIRRORS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_PAGED_MIP_F32, SHADE_EXTRA_DEFERRED_PARAMS_F32, BEAM_ON, VIS_NORMAL_FORMAT, CS_SURFACE_GBUF_OFF } from './config.ts'
 import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
 import { selectShade } from './select-shade.ts'
-import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf } from './pipelines.ts'
+import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf, tileListsWanted } from './pipelines.ts'
 import { DEFAULT_SKY_EXPOSURE, getSkyControls, nightWeight } from '../style.ts'
-import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, restirPackedLayers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, ensureTileListBuffers, restirPackedLayers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+import { SHADE_TILE_ARGS_BYTES, shadeTileGrid } from '../march-shade/tile-lists.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
 import { lightBudget } from '../light-budget.ts'
 import { type RgPassId, type RgTextureHandle, RG_TRANSIENT_RGBA16F_USAGE } from '../render-graph.ts'
@@ -448,6 +449,8 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   st.lastLegacyGiRan = false
   st.lastRestirRan = false
   st.lastReflRan = false
+  st.lastTileListsRan = false
+  if (!isReadback) { st.tileGrid[0] = 0; st.tileGrid[1] = 0 }
 
   if (runCompute) {
     paceRan(PACE_GPU_VIS_TRACE)
@@ -718,14 +721,27 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       st.halfGeomView = view
       rebuildShadeBind1(st)
     }
-    // Pass 1.6 stage 1 (#2646): one read of vis0/vis1 fills the reflection worklist, the half G-buffer, or both.
+    // Pass 1.6 stage 1 (#2646): one read of vis0/vis1 fills the reflection worklist, the half G-buffer, and 16x16 shade tile lists.
     const recordSurface = (enc: GPUCommandEncoder, geomView: GPUTextureView | null, reflect: boolean) => {
       if (geomView) bindHalfGeom(geomView)
+      const emitTiles = tileListsWanted(st)
+      const [tilesX, tilesY] = shadeTileGrid(w, h)
+      if (emitTiles) ensureTileListBuffers(st, Math.max(st.visAllocW, w), Math.max(st.visAllocH, h))
       ensureSurfaceBind(st, geomView && { geomView, velView: st.halfVelView, matAlbedoView: st.halfMatAlbedoView!, depthView: st.halfDepthView })
+      if (emitTiles) {
+        enc.copyBufferToBuffer(st.tileArgsResetBuf!, 0, st.tileArgsBuf!, 0, SHADE_TILE_ARGS_BYTES)
+        st.tileGrid[0] = tilesX
+        st.tileGrid[1] = tilesY
+        if (!isReadback) st.lastTileListsRan = true
+      }
       st.reflParamsU32[0] = w; st.reflParamsU32[1] = h; st.reflParamsU32[2] = halfW; st.reflParamsU32[3] = halfH
       st.reflParamsU32[4] = reflFrame; st.reflParamsU32[5] = reflTemporalValid; st.reflParamsU32[6] = (flags & SHADOWS) !== 0 ? 1 : 0
       st.reflParamsU32[7] = (geomView ? 1 : 0) | (reflect ? 2 : 0) // SURFACE_HALF_GBUF, SURFACE_REFL
       st.reflParamsF32[8] = st.prevReflW; st.reflParamsF32[9] = st.prevReflH; st.reflParamsF32[10] = st.prevFullW; st.reflParamsF32[11] = st.prevFullH
+      st.reflParamsU32[12] = emitTiles ? tilesX : 0
+      st.reflParamsU32[13] = emitTiles ? tilesY : 0
+      st.reflParamsU32[14] = emitTiles ? st.tileMaxTiles : 0
+      st.reflParamsU32[15] = emitTiles ? (1 | (mirrors ? 2 : 0)) : 0
       st.device.queue.writeBuffer(st.reflParamsBuf!, 0, st.reflParamsRaw)
       const pass = enc.beginComputePass({ label: 'march-refl-classify' })
       pass.setPipeline(st.reflClassifyPipe!)

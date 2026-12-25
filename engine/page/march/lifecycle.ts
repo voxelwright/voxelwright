@@ -206,7 +206,8 @@ export function destroyMarcher(st: MarchState) {
     st.clusterFallbackParams, st.clusterFallbackLights, st.clusterFallbackGrid, st.clusterFallbackIndices, st.clusterFallbackGobos,
     st.dynShadowFallbackUniform, st.waterCausticsFallbackBuf, st.wireShadowFallbackUniform, st.brickSurfaceFallbackBuf, st.windFallbackUniform,
     st.skyShFallbackBuf, st.edgeArgsResetBuf, st.edgeArgsBuf, st.edgeListBuf, st.edgeArgsReadBuf,
-    st.reflParamsBuf, st.reflArgsResetBuf, st.reflArgsBuf, st.reflListBuf, st.reflNoListBuf, st.reflArgsReadBuf, st.lampFold.params, st.pointRead,
+    st.reflParamsBuf, st.reflArgsResetBuf, st.reflArgsBuf, st.reflListBuf, st.reflNoListBuf, st.reflArgsReadBuf,
+    st.tileArgsResetBuf, st.tileArgsBuf, st.tileArgsReadBuf, st.tileListsBuf, st.tileNoListBuf, st.lampFold.params, st.pointRead,
   ]) {
     if (buf) safe(() => buf.destroy())
   }
