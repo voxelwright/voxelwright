@@ -81,6 +81,21 @@ def features(building):
     }
 
 
+def estimate_floors(building):
+    """Truthful storey estimate from open records (`assessor2025` + measured eave), accounting for SF assessor rows that
+    omit the street-level garage/basement storey on small residential buildings (house/flats)."""
+    f = features(building)
+    facts = building["facts"]
+    own = building["parcel"]["status"] == "single"
+    assessor = facts["storeys_assessor"] if own else None
+    measured = facts["storeys_measured"]
+    eave = facts["eave_m"]
+    floors = f["storeys"]
+    if assessor and eave and f["use"] in ("house", "flats") and (eave / assessor) >= 4.4 and measured and measured > assessor:
+        floors = min(measured, assessor + 1)
+    return floors
+
+
 # ── The prior
 def predict_prior(building):
     """{"rules": a value for each of AXES, "why": the statements behind each, "uncertain": what the records left open}."""
@@ -93,8 +108,10 @@ def predict_prior(building):
     def say(axis, value, *tags):
         rules[axis], why[axis] = value, list(tags)
 
-    if f["shopfront"] != "none":
+    if f["shopfront"] != "none" and (f["shopfront"] != "place" or use not in ("apartments", "civic", "office")):
         say("ground", "shop", f"shopfront:{f['shopfront']}")
+    elif use == "industry":
+        say("ground", "garage", f"use:{use}", "loading_and_service_bays")
     elif not home:
         say("ground", "plain", f"use:{use}")
     elif period in ("to-1906", "1907-1929"):
@@ -104,19 +121,15 @@ def predict_prior(building):
             say("ground", "stoop", when, "older_than_the_car")
         else:
             say("ground", "garage_stoop", when, "garage_beside_the_stair")
-    elif period == "1930-1945" and small:
-        say("ground", "garage_stoop", when, "garage_beside_the_stair")
     else:
         say("ground", "garage", when, "parking_at_the_street")
 
-    if not home and use != "hotel":
+    if not home:
         say("bay", "none", f"use:{use}")
     elif floors == 1:
         say("bay", "none", "one_storey")
-    elif period in ("to-1906", "1907-1929") or period == "1930-1945" and use != "house":
-        say("bay", "canted", when)
-    elif period == "1980-on":
-        say("bay", "square", when)
+    elif period in ("to-1906", "1907-1929") and small and f["width"] != "wide":
+        say("bay", "canted", when, "narrow_pre_1930_home")
     else:
         say("bay", "none", when)
 
@@ -124,27 +137,24 @@ def predict_prior(building):
         say("roofEdge", "gable", when, f"use:{use}")
     elif period in ("to-1906", "1907-1929") and use != "industry":
         say("roofEdge", "cornice", when)
-    elif period == "1930-1945" or use == "industry":
-        say("roofEdge", "parapet", when, f"use:{use}")
     else:
-        say("roofEdge", "flat", when)
+        say("roofEdge", "flat", when, f"use:{use}")
 
-    if use == "industry" or period == "1930-1945":
+    if use == "industry":
         say("windows", "grouped", when, f"use:{use}")
+    elif period == "to-1906" and use == "civic":
+        say("windows", "arched", when, f"use:{use}")
     elif period in ("to-1906", "1907-1929"):
         say("windows", "sash", when)
-    elif small:
-        say("windows", "grouped", when, f"use:{use}")
     else:
-        say("windows", "ribbon" if period == "1946-1979" else "full_height", when, f"use:{use}")
+        say("windows", "grouped", when, f"use:{use}")
 
-    if use == "industry" or not home and period in ("1946-1979", "1980-on"):
+    if use == "industry" and period in ("1946-1979", "1980-on"):
         say("skin", "concrete", when, f"use:{use}")
-    elif period in ("to-1906", "1907-1929"):
-        if small and home:
-            say("skin", "clapboard", when, "wood_frame")
-        else:
-            say("skin", "brick", when, f"use:{use}")
+    elif period == "to-1906" and small and home:
+        say("skin", "clapboard", when, "wood_frame")
+    elif period in ("to-1906", "1907-1929") and use in ("hotel", "mixed") and not small:
+        say("skin", "brick", when, f"use:{use}")
     else:
         say("skin", "stucco", when)
 
@@ -204,17 +214,21 @@ def contexts(building, prior_label):
     return [json.dumps([f[k] for k in names]) for names in CONTEXTS]
 
 
-def fit_rule_predictor(buildings, observations, holdout_ids, min_support=MIN_SUPPORT, min_share=MIN_SHARE):
+def fit_rule_predictor(buildings, observations, holdout_ids, min_support=MIN_SUPPORT, min_share=MIN_SHARE, holdout_neighbourhoods=(hc.HELD_OUT,)):
     """Count what the photographs show for each kind of record. The result is plain JSON.
 
-    buildings     census rows, none of them held out
-    observations  {building id: `fuse_observations` of its main front}. Only accepted fields are counted.
-    holdout_ids   the keys of `noe_holdout`. A row with one of them, or from its neighbourhood, is an error, not skipped.
+    buildings               census rows, none of them held out
+    observations            {building id: `fuse_observations` of its main front}. Only accepted fields are counted.
+    holdout_ids             the keys of `noe_holdout` (plus any extra excluded splits). A row with one of them, or from
+                            a held-out neighbourhood, is an error, not skipped.
+    holdout_neighbourhoods  neighbourhoods refused during fitting (always includes `Noe Valley`).
     """
     refuse_holdout([b["id"] for b in buildings], holdout_ids)
     refuse_holdout(observations, holdout_ids)
-    if near := [b["id"] for b in buildings if b["neighbourhood"] == hc.HELD_OUT]:
-        raise ValueError(f"{near[:3]} are in {hc.HELD_OUT}, which is held out")
+    held_hoods = {hc.HELD_OUT, *(holdout_neighbourhoods or ())}
+    if near := [b["id"] for b in buildings if b["neighbourhood"] in held_hoods]:
+        bad_hoods = sorted({b["neighbourhood"] for b in buildings if b["neighbourhood"] in held_hoods})
+        raise ValueError(f"{near[:3]} are in {', '.join(bad_hoods)}, which is held out")
     by_id = {b["id"]: b for b in buildings}
     if strange := sorted(set(observations) - set(by_id)):
         raise ValueError(f"observations of buildings without records: {strange[:3]}")
@@ -229,7 +243,7 @@ def fit_rule_predictor(buildings, observations, holdout_ids, min_support=MIN_SUP
         if seen:
             used.append(id)
     return {"version": 1, "min_support": min_support, "min_share": min_share, "contexts": [list(c) for c in CONTEXTS], "trained_on": used,
-            "holdout_sha256": ho.digest(sorted(map(key_of, holdout_ids))),
+            "holdout_neighbourhoods": sorted(held_hoods), "holdout_sha256": ho.digest(sorted(map(key_of, holdout_ids))),
             "tables": {a: [{k: dict(sorted(c.items())) for k, c in sorted(t.items())} for t in rows] for a, rows in tables.items()}}
 
 
@@ -306,26 +320,46 @@ def distribution(rows):
     return {a: dict(sorted(c.items(), key=lambda v: (-v[1], v[0]))) for a, c in out.items()}
 
 
-def read_observations(paths, census):
-    """{building id: the fused main front} of the fitting splits' runs. Refuses answers that no model gave."""
+def read_observations(paths, census, min_views=2, exclude_splits=(), holdout_neighbourhoods=(hc.HELD_OUT,)):
+    """{building id: the fused main front} of the fitting splits' runs. Refuses answers that no model gave, holdouts,
+    excluded splits, and held-out neighbourhoods. When `min_views != 2`, re-fuses raw views with `house_observe.fuse_observations`."""
+    if type(min_views) is not int or min_views < 1:
+        raise ValueError(f"min_views must be an integer >= 1, not {min_views!r}")
+    excluded = {HOLDOUT, *(exclude_splits or ())}
+    allowed = tuple(s for s in FITTING if s not in excluded)
+    held_hoods = {hc.HELD_OUT, *(holdout_neighbourhoods or ())}
+    by_id = {b["id"]: b for s in census.get("splits", {}).values() for b in s.get("buildings", ())}
     out = {}
     for path in paths:
         told = json.loads(path.expanduser().read_text())
-        if told["split"] not in FITTING:
-            raise ValueError(f"{path} is of {told['split']}: only {FITTING} may be fitted on")
+        if told["split"] in excluded or told["split"] not in allowed:
+            raise ValueError(f"{path} is of {told['split']}: only {allowed} may be fitted on")
         if told["synthetic"]:
             raise ValueError(f"{path} was made by the mock backend: it says nothing about any building")
         if told["release"] != census["release"]:
             raise ValueError(f"{path} is of another release than the census")
-        out |= {b["id"]: f["fused"] for b in told["buildings"] for f in b["fronts"] if f["primary"]}
+        for b in told["buildings"]:
+            hood = b.get("neighbourhood") or (by_id.get(b["id"]) or {}).get("neighbourhood")
+            if hood in held_hoods:
+                raise ValueError(f"{path} contains building {b['id']} in held-out neighbourhood {hood}")
+            for f in b["fronts"]:
+                if not f["primary"]:
+                    continue
+                if min_views != 2 and "views" in f:
+                    out[b["id"]] = ho.fuse_observations(f["views"], by_id.get(b["id"]), min_views=min_views)
+                else:
+                    out[b["id"]] = f["fused"]
     return out
 
 
-def pilot(census, observations=None, truth=None):
+def pilot(census, observations=None, truth=None, exclude_splits=(), holdout_neighbourhoods=(hc.HELD_OUT,)):
     """The value written to --out: a prior for every building of the census, the learned rules where there are observations, and
     how both do where there is truth."""
     splits = {name: hv.check_isolated(census, name) for name in hc.SPLITS}
+    excluded = {HOLDOUT, *(exclude_splits or ())}
+    held_hoods = {hc.HELD_OUT, *(holdout_neighbourhoods or ())}
     held = [b["id"] for b in splits[HOLDOUT]]
+    fit_holdout_ids = sorted({b["id"] for name in hc.SPLITS for b in splits[name] if name in excluded or b["neighbourhood"] in held_hoods})
     rows = [{"id": b["id"], "split": name, **predict_prior(b)} for name in hc.SPLITS for b in splits[name]]
     out = {"version": 1, "release": census["release"], "counts": {"buildings": len(rows), "all": distribution(rows)}, "buildings": rows}
     for name in hc.SPLITS:
@@ -334,7 +368,8 @@ def pilot(census, observations=None, truth=None):
     out["counts"]["uncertain"] = dict(sorted(Counter(u for r in rows for u in r["uncertain"]).items()))
     if observations is None:
         return out
-    model = fit_rule_predictor([b for name in FITTING for b in splits[name]], observations, held)
+    fit_buildings = [b for name in FITTING if name not in excluded for b in splits[name] if b["neighbourhood"] not in held_hoods]
+    model = fit_rule_predictor(fit_buildings, observations, fit_holdout_ids, holdout_neighbourhoods=held_hoods)
     learned = {b["id"]: predict_rules(model, b) for own in splits.values() for b in own}
     out["model"] = model
     out["learned"] = learned
@@ -352,13 +387,18 @@ def main():
     parser.add_argument("--manifest", type=Path, default=home / "census/pilot-manifest.json", help="what house_census.py wrote")
     parser.add_argument("--out", type=Path, default=home / "priors/priors-pilot.json", help="a file outside git")
     parser.add_argument("--observations", type=Path, nargs="+", help="what house_observe.py wrote for the fitting splits, to learn rules from")
+    parser.add_argument("--min-views", type=int, choices=(1, 2), default=2, help="minimum clean views per field when reading observations (default: 2; 1 enables Tier-B single-view fitting)")
+    parser.add_argument("--exclude-split", action="append", default=[], help="split to exclude from fitting (repeatable, e.g. clay_powell for blind Clay & Powell tests)")
+    parser.add_argument("--holdout-neighbourhood", action="append", default=[], help="additional neighbourhood to hold out from fitting (repeatable; Noe Valley is always held out)")
     parser.add_argument("--truth", type=Path, help="hand labels of the held-out block, {id: {axis: value or null}}, to judge the learned rules by")
     args = parser.parse_args()
     if args.truth and not args.observations:
         parser.error("--truth judges the learned rules: give --observations too")
     out = hc.outside_git(args.out)
     census = json.loads(args.manifest.expanduser().read_text())
-    value = pilot(census, args.observations and read_observations(args.observations, census), args.truth and json.loads(args.truth.expanduser().read_text()))
+    held_hoods = tuple(dict.fromkeys([hc.HELD_OUT, *args.holdout_neighbourhood]))
+    obs = args.observations and read_observations(args.observations, census, min_views=args.min_views, exclude_splits=args.exclude_split, holdout_neighbourhoods=held_hoods)
+    value = pilot(census, obs, args.truth and json.loads(args.truth.expanduser().read_text()), exclude_splits=args.exclude_split, holdout_neighbourhoods=held_hoods)
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_suffix(".part")
     part.write_bytes(hc.encoded(value))

@@ -216,7 +216,7 @@ $PY engine/bay/house_observe.py --views-manifest ~/.village/ws4/views/clay_powel
   --out ~/.village/ws4/priors/observations/clay_powell --backend mock
 ```
 
-A field is kept only where two views see it and agree, with window columns within 8% of the front's width. Otherwise it is left out, by itself, with a reason: `no_view`, `single_view`, `schema_invalid`, `doubtful_pose`, `occluded`, `unseen`, `height_mismatch` or `disagreed`. A `doubtful` view counts for nothing. `height_mismatch` is a floor count that does not fit under the measured eave.
+A field is kept only where two views see it and agree (`min_views=2`, the strict Tier-A default), with window columns within 8% of the front's width. Callers may opt into `min_views=1` (Tier-B single-view fusion) for fitting cross-neighbourhood priors or calibrating single-view fronts while still rejecting `doubtful_pose`, `occluded`, `height_mismatch`, `schema_invalid`, and any multi-view `disagreed` field. Otherwise a field is left out, by itself, with a reason: `no_view`, `single_view`, `schema_invalid`, `doubtful_pose`, `occluded`, `unseen`, `height_mismatch` or `disagreed`. A `doubtful` view counts for nothing. `height_mismatch` is a floor count that does not fit under the measured eave.
 
 The model's first answer is frozen under the digests of the crop, the model, the prompt and the schema, so a rerun gives the same bytes and asks nothing twice. `--limit` caps how many buildings a run asks about, `--resume` goes on from there, and `--shard 0/4` takes a fixed quarter of the buildings.
 
@@ -232,9 +232,22 @@ $PY engine/bay/house_priors.py --manifest ~/.village/ws4/census/pilot-manifest.j
 
 A year that is missing or 1900 is replaced by the neighbourhood's usual period and marked uncertain. Records of a parcel with several buildings are not used, because they may describe another of them.
 
-With `--observations`, it also counts what the photographs show for buildings with similar records. A count replaces the prior only when at least five buildings stand behind it and 60% agree, with one dissenter added. The fit stops if a building of `noe_holdout` reaches it, or if the observations came from the mock.
+With `--observations`, it also counts what the photographs show for buildings with similar records (`--min-views 1` opts into Tier-B clean single-view re-fusion while keeping multi-view disagreement rejection). A count replaces the prior only when at least five buildings stand behind it and 60% agree, with one dissenter added. The fit stops if a building of `noe_holdout`, any `--exclude-split` (for blind block testing such as `clay_powell`), or any `--holdout-neighbourhood` (always including `Noe Valley`) reaches it, or if the observations came from the mock.
 
 `--truth` takes hand labels of the held-out block and compares the learned rules with the priors on the same fronts. An abstention counts as a front that was not answered correctly. The learned rules go on only if they get ground floor, bay and windows all right on at least 10 percentage points more fronts than the priors, over 12 fronts or more.
+
+### Baking ARC1 building traits
+
+`engine/bay/bake_traits.py` (#2580) compiles census records, an optional learned priors model (`--priors-model`), and — in `calibrated` mode only — verified non-doubtful vision-model observations (`--observations`) plus rectified crop colours (`--views-dir`) into deterministic `ARC1` `BuildingTrait` packs (`.json` or `.arc1`) consumed by `engine/sf/build.mjs --traits`.
+
+```sh
+$PY engine/bay/bake_traits.py --manifest ~/.village/ws4/census/pilot-manifest.json \
+  --priors-model ~/.village/ws4/priors/learned-gemma4-31b.json \
+  --split clay_powell --exclude-split clay_powell --mode priors-only \
+  --out ~/.village/ws4/traits/clay_powell_blind.json
+```
+
+`--mode priors-only` refuses `--observations` and `--views-dir`, verifies that `--priors-model`'s `trained_on` contains zero buildings from `noe_holdout`, `--exclude-split`, or `--holdout-neighbourhood`, and maps each building's skin and open-data traits (`estimate_floors`, bay form/count, ground style, roof edge, window style, authoritative sockets) onto Plaster & Chrome engine palette `Kind`s. `--mode calibrated` samples non-occluded wall/trim/base CIELAB medians from non-doubtful rectified crops onto the nearest engine palette entry (`engine/page/palette.ts`) and falls back field-by-field to `priors-only` for occluded or unseen fields while refusing holdouts and outputs inside a git repository.
 
 ## Promotion
 
