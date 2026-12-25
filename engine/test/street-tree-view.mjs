@@ -1,4 +1,7 @@
-// Layer 1 CPU & Naga verification for engine/page/street-tree-view.ts (#2647, Slice A4).
+// Layer 1 CPU & Naga verification for engine/page/street-tree-view.ts (#2647).
+// Validates dual-pipeline PBR street trees (opaque branched trunks + concrete wells & double-sided
+// alpha-clipped botanical leaf-card crowns), procedural PBR texture atlas bindings, species bark/foliage
+// shading, FLAG_PLANTED tree-well gating, single-exit WGSL helpers, budgets, warmup, and teardown.
 // Strictly zero imports from games/ or kits/.
 //
 //   node --test engine/test/street-tree-view.mjs
@@ -19,7 +22,7 @@ import {
 } from '../page/street-tree-view.ts'
 import { VERTEX_WORDS } from '../page/street-tree-mesh.ts'
 import { FallenTrees, FELL_TREE, MAX_DOWN } from '../page/fallen-trees.ts'
-import { INSTANCE_WORDS, POSE_FLOATS, StreetTrees, TREE_STRIDE } from '../page/street-trees.ts'
+import { FLAG_PLANTED, INSTANCE_WORDS, POSE_FLOATS, StreetTrees, TREE_STRIDE } from '../page/street-trees.ts'
 import {
   getPipelineRegistrySnapshot,
   initPipelineRegistry,
@@ -68,6 +71,7 @@ function countReturnsInWgslFn(wgsl, fnName) {
 
 function createStubDevice() {
   const buffers = []
+  const textures = []
   const writes = []
   const compiled = []
   let failInstWrite = false
@@ -76,6 +80,7 @@ function createStubDevice() {
     features: new Set(),
     limits: { maxTextureDimension2D: 8192 },
     buffers,
+    textures,
     writes,
     compiled,
     setFailInstWrite(flag) { failInstWrite = flag },
@@ -98,10 +103,19 @@ function createStubDevice() {
       return buf
     },
     createTexture(desc) {
-      return { label: desc?.label ?? '', createView: () => ({ label: desc?.label ?? '' }), destroy() {} }
+      const tex = {
+        label: desc?.label ?? '',
+        size: desc?.size ?? [1, 1],
+        mipLevelCount: desc?.mipLevelCount ?? 1,
+        destroyed: false,
+        createView: () => ({ label: desc?.label ?? '' }),
+        destroy() { this.destroyed = true },
+      }
+      textures.push(tex)
+      return tex
     },
     async createRenderPipelineAsync(desc) {
-      compiled.push({ label: desc?.label ?? '' })
+      compiled.push({ label: desc?.label ?? '', cullMode: desc?.primitive?.cullMode ?? 'none' })
       return { label: desc?.label ?? '', getBindGroupLayout: () => ({}) }
     },
     queue: {
@@ -169,15 +183,21 @@ class RecordingPass {
   setBindGroup(slot, group) { this.bindGroups.set(slot, group) }
   setVertexBuffer(slot, buf) { this.vertexBuffers.set(slot, buf) }
   draw(vertexCount, instanceCount = 1, firstVertex = 0, firstInstance = 0) {
-    this.draws.push({ vertexCount, instanceCount, firstVertex, firstInstance })
+    this.draws.push({
+      pipeline: this.pipelines.at(-1)?.label ?? '',
+      vertexCount,
+      instanceCount,
+      firstVertex,
+      firstInstance,
+    })
   }
   end() {}
 }
 
-function makeRecord(id, x, z, part, form, partIndex = 0) {
+function makeRecord(id, x, z, part, form, partIndex = 0, flags = FLAG_PLANTED) {
   return [
     id,
-    part | (form << 8) | (partIndex << 16),
+    part | (form << 8) | (partIndex << 16) | flags,
     Math.round(x * 32),
     100 * 32,
     Math.round(z * 32),
@@ -227,11 +247,19 @@ function populateAllFamiliesAcrossLods(tier, fallen) {
   return trees
 }
 
-test('streetTreeWgsl validates cleanly with naga and keeps all custom helpers strictly single-exit', () => {
+test('streetTreeWgsl validates cleanly with naga, keeps all helpers single-exit, and encodes species PBR + tree wells', () => {
   const wgsl = streetTreeWgsl()
   assert.match(wgsl, /@vertex\s+fn\s+vs\b/)
-  assert.match(wgsl, /@fragment\s+fn\s+fs\b/)
-  assert.match(wgsl, /@fragment\s+fn\s+fs_vel\b/)
+  assert.match(wgsl, /@fragment\s+fn\s+fs_opaque\b/)
+  assert.match(wgsl, /@fragment\s+fn\s+fs_opaque_vel\b/)
+  assert.match(wgsl, /@fragment\s+fn\s+fs_foliage\b/)
+  assert.match(wgsl, /@fragment\s+fn\s+fs_foliage_vel\b/)
+  assert.match(wgsl, /treeAlbedoTex/)
+  assert.match(wgsl, /treeNormRoughTex/)
+  assert.match(wgsl, /treeAtlasSampler/)
+  assert.match(wgsl, /textureSampleGrad\(/)
+  assert.match(wgsl, /dpdx\(/)
+  assert.match(wgsl, /dpdy\(/)
   assert.match(wgsl, /clumpMask\s*&\s*\(1u\s*<<\s*clumpId\)/)
   assert.match(wgsl, /shadeExtra\.windInfo/)
   assert.match(wgsl, /shadeExtra\.windState/)
@@ -241,17 +269,30 @@ test('streetTreeWgsl validates cleanly with naga and keeps all custom helpers st
   assert.match(wgsl, /inFog\(/)
   assert.match(wgsl, /localIrradiance\(/)
   assert.match(wgsl, /leafNight\(/)
+  assert.match(wgsl, /shadePbrAo\(/)
+  // Species-authentic bark & tree-well gating
+  assert.match(wgsl, /let\s+planted\s*=.*67108864u/)
+  assert.match(wgsl, /let\s+hasWell\s*=/)
+  assert.match(wgsl, /mottle/)
+  assert.match(wgsl, /strip/)
+  assert.match(wgsl, /diam/)
+  assert.match(wgsl, /backlit/)
 
   for (const fn of [
+    'treeTurned',
     'treeHash',
+    'treeSrgbToLinear',
     'treeBayer4x4',
     'treeDecodeBaseColor',
+    'treeCotangentFrame',
     'treeWindSway',
     'vs',
     'evalTreeColor',
     'evalTreeVelocity',
-    'fs',
-    'fs_vel',
+    'fs_opaque',
+    'fs_opaque_vel',
+    'fs_foliage',
+    'fs_foliage_vel',
   ]) {
     assert.equal(countReturnsInWgslFn(wgsl, fn), 1, `WGSL helper ${fn} must remain strictly single-exit`)
   }
@@ -265,13 +306,16 @@ test('streetTreeWgsl validates cleanly with naga and keeps all custom helpers st
   assert.equal(res.status, 0, `naga validation failed:\n${res.stderr}\n${res.stdout}`)
 })
 
-test('static templates cover all 20 LOD buckets and desktop/phone buffer & draw budgets hold', async () => {
+test('static templates cover all 22 ranges and desktop/phone buffer, atlas & draw budgets hold', async () => {
   const templates = buildStreetTreeTemplates()
-  assert.equal(templates.ranges.length, 20)
+  assert.equal(templates.ranges.length, 22)
   assert.equal(templates.words.length % VERTEX_WORDS, 0)
-  for (const r of templates.ranges) {
-    assert.ok(r.vertexCount > 0 && r.vertexCount % 3 === 0, 'each template bucket holds whole triangles')
+  for (let i = 0; i < templates.ranges.length; i++) {
+    const r = templates.ranges[i]
+    assert.ok(r.vertexCount > 0 && r.vertexCount % 3 === 0, 'each template range holds whole triangles')
+    assert.equal(r.opaque, i < 5, `range ${i} opaque flag matches opaque/foliage split`)
   }
+  const wellLeafFirstVertex = templates.ranges[21].firstVertex
 
   for (const tier of ['desktop', 'phone']) {
     const device = createStubDevice()
@@ -284,9 +328,17 @@ test('static templates cover all 20 LOD buckets and desktop/phone buffer & draw 
       view.stats.totalBufferBytes <= budget.maxBufferBytes,
       `${tier} buffer bytes ${view.stats.totalBufferBytes} exceeds cap ${budget.maxBufferBytes}`,
     )
+    assert.ok(view.stats.atlasBytes > 0, `${tier} reports procedural PBR atlas GPU bytes`)
+    if (tier === 'phone') {
+      const phoneTotalGpu = view.stats.totalBufferBytes + view.stats.veilBytes + view.stats.atlasBytes
+      assert.ok(
+        phoneTotalGpu <= 1_600_000,
+        `phone total tree GPU bytes ${phoneTotalGpu} exceeds 1.6 MB cap (buf=${view.stats.totalBufferBytes}, veil=${view.stats.veilBytes}, atlas=${view.stats.atlasBytes})`,
+      )
+    }
 
     const snap = getPipelineRegistrySnapshot(device)
-    assert.equal(snap.byPhase.first5m, 2)
+    assert.equal(snap.byPhase.first5m, 4)
     assert.equal(snap.byPhase.lazy, 0)
 
     const trees = populateAllFamiliesAcrossLods(tier)
@@ -304,16 +356,25 @@ test('static templates cover all 20 LOD buckets and desktop/phone buffer & draw 
 
     const pass = new RecordingPass()
     view.record(pass)
-    assert.equal(pass.pipelines.length, 1)
-    assert.equal(pass.pipelines[0].label, 'street-trees-vel')
+    assert.deepEqual(
+      pass.pipelines.map((p) => p.label),
+      ['street-trees-opaque-vel', 'street-trees-foliage-vel'],
+    )
     assert.equal(pass.draws.length, view.stats.draws)
-    assert.ok(pass.draws.length > 0 && pass.draws.length <= budget.maxDraws,
-      `${tier} draw count ${pass.draws.length} exceeds cap ${budget.maxDraws}`)
+    assert.ok(
+      pass.draws.length > 0 && pass.draws.length <= budget.maxDraws,
+      `${tier} draw count ${pass.draws.length} exceeds cap ${budget.maxDraws}`,
+    )
 
-    const drawnInstances = pass.draws.reduce((sum, d) => sum + d.instanceCount, 0)
-    assert.equal(drawnInstances, trees.count)
+    // Primary draws cover every packed instance once; companion wellLeaf draws reuse L0 stem instances.
+    const primaryInstances = pass.draws
+      .filter((d) => d.firstVertex !== wellLeafFirstVertex)
+      .reduce((sum, d) => sum + d.instanceCount, 0)
+    const wellLeafDraws = pass.draws.filter((d) => d.firstVertex === wellLeafFirstVertex)
+    assert.equal(primaryInstances, trees.count)
+    assert.ok(wellLeafDraws.length >= 1, `${tier}: companion scattered fallen well-leaf draw emitted for L0 stems`)
 
-    // Color-only path selects non-velocity pipeline.
+    // Color-only path selects non-velocity opaque + foliage pipelines.
     view.prepare(target, cam, trees, world, 1.016, {
       prevView: cam,
       prevAspect: 1280 / 720,
@@ -322,10 +383,14 @@ test('static templates cover all 20 LOD buckets and desktop/phone buffer & draw 
     })
     const colorPass = new RecordingPass()
     view.record(colorPass)
-    assert.equal(colorPass.pipelines[0].label, 'street-trees')
+    assert.deepEqual(
+      colorPass.pipelines.map((p) => p.label),
+      ['street-trees-opaque', 'street-trees-foliage'],
+    )
 
     view.destroy()
     assert.ok(device.buffers.every((b) => b.destroyed), `${tier}: destroy() releases every GPU buffer`)
+    assert.ok(device.textures.every((t) => t.destroyed), `${tier}: destroy() releases atlas & veil textures`)
   }
 })
 
@@ -394,7 +459,7 @@ test('zero instance uploads when revision unchanged and markUploaded fires stric
   view.destroy()
 })
 
-test('warmStreetTreePipelines + warmDraw prewarm both pipelines with zero late compiles or cold draws', async (t) => {
+test('warmStreetTreePipelines + warmDraw prewarm all four pipelines with zero late compiles or cold draws', async (t) => {
   const prevPass = globalThis.GPURenderPassEncoder
   const seenPipelines = []
   class WarmPass {
@@ -410,10 +475,19 @@ test('warmStreetTreePipelines + warmDraw prewarm both pipelines with zero late c
   const device = createStubDevice()
   await warmStreetTreePipelines(device, 'rg11b10ufloat')
   assert.equal(device.buffers.length, 0, 'pipeline-only warmup allocates zero GPU buffers')
-  assert.equal(device.compiled.length, 2)
+  assert.equal(device.compiled.length, 4)
+  assert.deepEqual(
+    device.compiled.map((c) => [c.label, c.cullMode]),
+    [
+      ['street-trees-opaque', 'back'],
+      ['street-trees-opaque-vel', 'back'],
+      ['street-trees-foliage', 'none'],
+      ['street-trees-foliage-vel', 'none'],
+    ],
+  )
 
   const view = await createStreetTreeView(device, 'rg11b10ufloat', { tier: 'phone' })
-  assert.equal(device.compiled.length, 2, 'view reuses memoized pipelines')
+  assert.equal(device.compiled.length, 4, 'view reuses memoized pipelines')
 
   const encoder = { beginRenderPass: () => new WarmPass() }
   const ctx = { colorView: {}, velocityView: {}, depthView: {} }
@@ -422,13 +496,13 @@ test('warmStreetTreePipelines + warmDraw prewarm both pipelines with zero late c
   assert.equal(view.stats.drawn, 0)
   assert.deepEqual(
     new Set(seenPipelines.map((p) => p.label)),
-    new Set(['street-trees', 'street-trees-vel']),
+    new Set(['street-trees-opaque', 'street-trees-opaque-vel', 'street-trees-foliage', 'street-trees-foliage-vel']),
   )
 
   markLoaderDismissed(device)
   // Recreating a view after loader dismiss compiles zero late pipelines.
   const view2 = await createStreetTreeView(device, 'rg11b10ufloat', { tier: 'phone' })
-  assert.equal(device.compiled.length, 2)
+  assert.equal(device.compiled.length, 4)
   const postPass = new WarmPass()
   for (const p of seenPipelines.slice()) postPass.setPipeline(p)
   const snap = getPipelineRegistrySnapshot(device)
@@ -443,9 +517,9 @@ test('warmStreetTreePipelines + warmDraw prewarm both pipelines with zero late c
   view2.destroy()
 })
 
-test('instance stride matches StreetTrees 48-byte layout', () => {
+test('vertex and instance strides match 48-byte PBR layout', () => {
   assert.equal(INSTANCE_WORDS * 4, 48)
-  assert.equal(VERTEX_WORDS * 4, 32)
+  assert.equal(VERTEX_WORDS * 4, 48)
 })
 
 test('a felled tree costs one upload as it falls and one uniform row a frame as it rolls, and no pipeline', async () => {
@@ -481,7 +555,7 @@ test('a felled tree costs one upload as it falls and one uniform row a frame as 
     u = frame(0.1 + i / 60)
   }
   assert.equal(u.length, 40 + POSE_FLOATS)
-  assert.deepEqual([u[40], u[48], u[46], u[54]], [1120, 1070, ...[20, 19].map(i => Math.fround(Math.sin(i / 40)))], 'where it is, and where it was')
+  assert.deepEqual([u[40], u[48], u[46], u[54]], [1120, 1070, ...[20, 19].map((i) => Math.fround(Math.sin(i / 40)))], 'where it is, and where it was')
   assert.equal(view.stats.instanceUploads, 2)
   assert.deepEqual([device.compiled.length, device.buffers.length], [compiled, buffers])
   // As the eye moves on and the trees are packed again, how near it is counts, not its place in its own axes.
@@ -496,32 +570,36 @@ test('a felled tree costs one upload as it falls and one uniform row a frame as 
   view.destroy()
 })
 
-test('Plaster & Chrome vegetation finish & shared rain wetness use existing g.weather.x with zero new bindings', async () => {
-  assert.equal(STREET_TREE_FINISH.dryRough.broadleaf, 0.65)
-  assert.equal(STREET_TREE_FINISH.dryRough.palm, 0.55)
+test('PBR surface finish, shared rain wetness, and compact 5+7 bind-group layouts hold', async () => {
+  assert.equal(STREET_TREE_FINISH.dryRough.broadleaf, 0.62)
+  assert.equal(STREET_TREE_FINISH.dryRough.ficus, 0.50)
+  assert.equal(STREET_TREE_FINISH.dryRough.gum, 0.64)
+  assert.equal(STREET_TREE_FINISH.dryRough.cypress, 0.76)
+  assert.equal(STREET_TREE_FINISH.dryRough.palm, 0.54)
   assert.equal(STREET_TREE_FINISH.dryRough.bark, 0.88)
-  assert.equal(STREET_TREE_FINISH.wetRough.broadleaf, 0.42)
-  assert.equal(STREET_TREE_FINISH.wetRough.palm, 0.36)
-  assert.equal(STREET_TREE_FINISH.wetRough.bark, 0.52)
-  assert.equal(STREET_TREE_FINISH.wetDarken.leaf, 0.88)
-  assert.equal(STREET_TREE_FINISH.wetDarken.bark, 0.65)
+  assert.equal(STREET_TREE_FINISH.dryRough.soil, 0.90)
+  assert.equal(STREET_TREE_FINISH.dryRough.concrete, 0.80)
+  assert.equal(STREET_TREE_FINISH.wetRough.broadleaf, 0.34)
+  assert.equal(STREET_TREE_FINISH.wetRough.palm, 0.32)
+  assert.equal(STREET_TREE_FINISH.wetRough.bark, 0.46)
+  assert.equal(STREET_TREE_FINISH.wetRough.soil, 0.48)
+  assert.equal(STREET_TREE_FINISH.wetRough.concrete, 0.42)
+  assert.equal(STREET_TREE_FINISH.wetDarken.leaf, 0.86)
+  assert.equal(STREET_TREE_FINISH.wetDarken.bark, 0.62)
+  assert.equal(STREET_TREE_FINISH.wetDarken.soil, 0.55)
+  assert.equal(STREET_TREE_FINISH.wetDarken.concrete, 0.72)
   assert.equal(STREET_TREE_FINISH.wetWindDamp, 0.85)
+  assert.equal(STREET_TREE_FINISH.alphaCutoff, 0.45)
 
   const wgsl = streetTreeWgsl()
   assert.match(wgsl, /g\.weather\.x/)
   assert.match(wgsl, /let\s+wet\s*=\s*smoothstep\(0\.02,\s*0\.85,\s*rain\)/)
-  assert.match(wgsl, /let\s+isPalm\s*=\s*in\.partKind\s*==\s*3u/)
-  assert.match(wgsl, /0\.65/)
-  assert.match(wgsl, /0\.55/)
-  assert.match(wgsl, /0\.88/)
-  assert.match(wgsl, /0\.42/)
-  assert.match(wgsl, /0\.36/)
-  assert.match(wgsl, /0\.52/)
   assert.match(wgsl, /skyGlint/)
-  assert.match(wgsl, /warmBounce/)
+  assert.match(wgsl, /lampGlint/)
   assert.match(wgsl, /rainDamp/)
+  assert.match(wgsl, /0\.45/)
 
-  // Verify zero extra bind-group entries were added (still bgl0: 2 entries, bgl1: 7 entries).
+  // Verify compact bind-group layouts: bgl0 = 5 (u, looks, albedoTex, normRoughTex, atlasSampler), bgl1 = 7 (unchanged).
   const layouts = []
   const device = createStubDevice()
   device.createBindGroupLayout = (desc) => {
@@ -530,7 +608,7 @@ test('Plaster & Chrome vegetation finish & shared rain wetness use existing g.we
   }
   await warmStreetTreePipelines(device, 'rg11b10ufloat')
   assert.deepEqual(layouts, [
-    { label: 'street-trees-own', count: 2 },
+    { label: 'street-trees-own', count: 5 },
     { label: 'street-trees-world', count: 7 },
   ])
 })
@@ -552,7 +630,7 @@ test('inViewTriangles frustum-culls uploaded instances accurately', async () => 
   view.destroy()
 })
 
-test('broadleaf wind sway depends only on continuous localPos + seed (never clumpId) to prevent seam cracks', () => {
+test('broadleaf wind sway is continuous on localPos + seed, adds leaf-tip flutter, and keeps concrete wells static', () => {
   const wgsl = streetTreeWgsl()
   const start = wgsl.indexOf('fn treeWindSway(')
   assert.ok(start >= 0, 'missing treeWindSway')
@@ -564,16 +642,15 @@ test('broadleaf wind sway depends only on continuous localPos + seed (never clum
   }
   assert.ok(end > braceStart)
   const body = wgsl.slice(braceStart, end + 1)
-  // Continuous localPos wave used for broadleaf lobes & stems; clumpId phase gated strictly to disconnected palm fronds (part == 3u).
+  // Continuous localPos wave used for broadleaf lobes & stems; clumpId phase gated strictly to palm fronds (part == 3u).
   assert.match(body, /let\s+posWave\s*=\s*seedPhase\s*\+\s*dot\(localPos,/)
   assert.match(body, /let\s+phase\s*=\s*select\(posWave,\s*frondPhase,\s*part\s*==\s*3u\)/)
-  // Strip comments and ensure clumpId is referenced ONLY inside frondPhase (never directly in gust/flutter/part==2u).
   const codeOnly = body.replace(/\/\/[^\n]*/g, '')
   const clumpRefs = codeOnly.match(/\bclumpId\b/g) ?? []
   assert.equal(clumpRefs.length, 1, `clumpId must appear only once in treeWindSway (inside palm-only frondPhase), found ${clumpRefs.length}`)
   assert.doesNotMatch(codeOnly, /\bclumpPhase\b/)
-  // Vertex dappled sunlit tuft variety present for non-stems.
-  assert.match(wgsl, /outerTuft/)
-  assert.match(wgsl, /oliveSun/)
-  assert.match(wgsl, /tuftLum/)
+  // Leaf-tip flutter weighted by UV distance from twig stem.
+  assert.match(codeOnly, /tipWeight/)
+  // Concrete tree wells & soil remain 100% static (zero wind sway).
+  assert.match(codeOnly, /if\s*\(subKind\s*>=\s*6u\)\s*\{\s*weight\s*=\s*0\.0;\s*flutterAmt\s*=\s*0\.0;/)
 })

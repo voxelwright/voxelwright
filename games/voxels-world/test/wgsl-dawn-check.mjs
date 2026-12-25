@@ -174,7 +174,7 @@ try {
       // Street lamps, stop signs, poles and the sparks of a fallen one (#1450).
       STREET_FURNITURE_WGSL,
       STREET_SPARKS_WGSL,
-      // Faceted SF street trees, palms, hedges, rain wetness & TAA velocity (#2647).
+      // Realistic PBR SF street trees, palms, branches, concrete tree wells, rain wetness & TAA velocity (#2647).
       STREET_TREE_WGSL: streetTreeWgsl(),
       CLUSTER_GOBO_WGSL: CLUSTER_LIGHTS_WGSL + clusterLightsBindings(0) + CLUSTER_GOBO_WGSL + clusterGoboBindings(0),
       DECAL_WGSL: DECAL_WGSL + '\n@group(0) @binding(0) var<storage, read> worldDecals: WorldDecalBuffer;',
@@ -752,7 +752,7 @@ try {
         sampler: device.createSampler({ compare: 'less-equal' }) }
       const march = { dynShadowSource: () => dyn, globals: uniform(GLOBALS_BYTES), shadeExtra: uniform(1024), skySh: createSkyShFallback(device), localLights: { buffer: uniform(LIGHTS_BYTES) }, aerialView: sky.createView(), direct: 0, fineScale: 1, sun }
       const signs = await createStorefrontSigns(device, 'rgba8unorm', { rows: 1, slotW: 32, slotH: 16, painter: {}, march })
-      // Validate both street-tree render pipelines (colour + TAA velocity) under Style C & SUN_SIDE=512 (#2647).
+      // Validate all four PBR street-tree render pipelines (opaque trunks/wells + alpha-clipped foliage, colour + TAA velocity) under Style C & SUN_SIDE=512 (#2647).
       await warmStreetTreePipelines(device, 'rgba8unorm')
       const streetTreesWarmed = true
       const size = [1, 1]
@@ -1069,7 +1069,7 @@ try {
   })
   const { trim, back, room, side, lit, fog } = street
   check(!street.error, street.error ?? 'Style C storefront colour and velocity passes validate')
-  check(street.streetTreesWarmed === true, 'Style C street-tree colour and velocity pipelines validate at SUN_SIDE=512')
+  check(street.streetTreesWarmed === true, 'Style C PBR street-tree opaque and foliage colour/velocity pipelines validate at SUN_SIDE=512')
   check(street.before === 1 && street.swapped === 2, 'A core replacement at equal revision refreshes stationary trim once')
   check(street.fitted && !street.reverted && !street.waiting && street.restored && street.reads === 3, 'Worker fallback removes fitted trim until matching sectors are visible')
   check(street.signReady, 'The retained fascia is synced, painted and prepared before the fallback is measured')

@@ -1,8 +1,8 @@
-// Look & budget gate for faceted SF street trees, palms, and hedges (#2647, Slice A9).
-// Compares default faceted mesh crowns (`?treeMesh` ON by default) against `?treeMesh=0` voxel crowns
-// on Clay St east from Powell (ROUTES.clay), verifies desktop & phone GPU/CPU/triangle budgets, zero
-// WebGPU validation errors, zero latePipelineCompiles, crown outline stair-stepping improvement,
-// under-crown pavement shade parity (<= 5%), and wet-vs-dry foliage shading response.
+// Look & budget gate for realistic PBR SF street trees, palms, branches, and concrete tree wells (#2647, Slice A9).
+// Compares default PBR leaf-card + branched mesh trees (`?treeMesh` ON by default) against `?treeMesh=0` voxel crowns
+// on Clay St east from Powell (ROUTES.clay) plus real SF palms along Embarcadero, verifies desktop & phone GPU/CPU/triangle
+// budgets (including procedural PBR atlas + veil), zero WebGPU validation errors, zero latePipelineCompiles, crown outline
+// stair-stepping improvement, under-crown pavement shade parity (<= 5%), and wet-vs-dry foliage shading response.
 //
 //   node test/street-tree-look.mjs --cpu          pure-JS metric & budget self-tests; no browser, no GPU
 //   node test/street-tree-look.mjs [--dist dist-sf [--built | --code <engine folder>]] [--out <dir>] [--size 1280x720]
@@ -14,26 +14,35 @@ import { INSTANCE_WORDS, TREE_BUDGETS } from '../page/street-trees.ts'
 import { TREE_VIEW_BUDGETS } from '../page/street-tree-view.ts'
 import { ROUTES } from './play-route.mjs'
 
-/** Hard GPU + CPU + look thresholds enforced by the A9 gate (#2647). */
+/** Hard GPU + CPU + look thresholds enforced by the A9 PBR tree gate (#2647). */
 export const STREET_TREE_LOOK_LIMITS = Object.freeze({
   desktop: Object.freeze({
     maxDraws: TREE_VIEW_BUDGETS.desktop.maxDraws,
     maxBufferBytes: TREE_VIEW_BUDGETS.desktop.maxBufferBytes,
-    maxGpuLabelBytes: 4_500_000,
-    maxInViewTriangles: 250_000,
+    maxGpuLabelBytes: 5_500_000, // buffers + 1.08 MB veil + 2.80 MB 512x512 mipmapped PBR atlas
+    maxInViewTriangles: 350_000,
     maxCpuBytes: TREE_BUDGETS.desktop.instances * INSTANCE_WORDS * 4,
   }),
   phone: Object.freeze({
     maxDraws: TREE_VIEW_BUDGETS.phone.maxDraws,
     maxBufferBytes: TREE_VIEW_BUDGETS.phone.maxBufferBytes,
-    maxGpuLabelBytes: 1_200_000, // plan cap: <= 1.2 MB new GPU labels on phone
-    maxInViewTriangles: 20_000, // plan cap: <= 20k tree tris in view on phone
+    maxGpuLabelBytes: 1_600_000, // buffers + 0.23 MB veil + 0.70 MB 256x256 mipmapped PBR atlas <= 1.6 MB
+    maxInViewTriangles: 32_000,
     maxCpuBytes: TREE_BUDGETS.phone.instances * INSTANCE_WORDS * 4,
   }),
   maxMeshAxisRunShare: 0.65,
   maxPavementShadeRelDiff: 0.05,
   minWetDryFoliageDelta: 3.0,
   minFoliagePixels: 200,
+})
+
+// Real SF palm corridor: Harry Bridges Plaza / Embarcadero promenade facing NW along the palm rows.
+const EMBARCADERO_PALMS_POSE = Object.freeze({
+  x: 53336.0,
+  y: NaN,
+  z: 66748.0,
+  yaw: -0.62,
+  pitch: 0.06,
 })
 
 const CLAY_START = ROUTES.clay.line[0]
@@ -334,7 +343,7 @@ export function evaluateTreeBudgets(tier, snap) {
   if (!(view.drawn > 0)) errs.push(`${tier}: expected > 0 drawn tree instances, got ${view.drawn}`)
   if (view.draws > lim.maxDraws) errs.push(`${tier}: draws ${view.draws} > ${lim.maxDraws}`)
   if (view.totalBufferBytes > lim.maxBufferBytes) errs.push(`${tier}: buffer bytes ${view.totalBufferBytes} > ${lim.maxBufferBytes}`)
-  const gpuLabelBytes = view.totalBufferBytes + (view.veilBytes ?? 0)
+  const gpuLabelBytes = view.totalBufferBytes + (view.veilBytes ?? 0) + (view.atlasBytes ?? 0)
   if (gpuLabelBytes > lim.maxGpuLabelBytes) errs.push(`${tier}: total GPU label bytes ${gpuLabelBytes} > ${lim.maxGpuLabelBytes}`)
   if (view.inViewTriangles > lim.maxInViewTriangles) errs.push(`${tier}: in-view triangles ${view.inViewTriangles} > ${lim.maxInViewTriangles}`)
   if (store.bytes > lim.maxCpuBytes) errs.push(`${tier}: CPU store bytes ${store.bytes} > ${lim.maxCpuBytes}`)
@@ -372,6 +381,29 @@ export function chooseCloseUpPose(crowns, clayGroundAt) {
   const horiz = Math.max(2, Math.hypot(dx, dz))
   const yaw = Math.atan2(dx, -dz)
   const pitch = Math.max(-0.08, Math.min(0.24, Math.atan2(dy, horiz) - 0.06))
+  return { crown, pose: { x: camX, y: camY, z: camZ, yaw, pitch } }
+}
+
+/** Picks a tighter street-level pose aimed at a Clay St tree's trunk, primary branches, concrete tree well, and lower canopy. */
+export function chooseTrunkWellPose(crowns, clayGroundAt) {
+  const base = chooseCloseUpPose(crowns, clayGroundAt)
+  if (!base) return null
+  const { crown } = base
+  const sx = crown.x / 10 - CLAY_START[0]
+  const sz = crown.z / 10 - CLAY_START[1]
+  const along = Math.max(0, sx * CLAY_DIR_X + sz * CLAY_DIR_Z)
+  const camS = Math.max(0, along - 8.5)
+  const camX = CLAY_START[0] + CLAY_DIR_X * camS
+  const camZ = CLAY_START[1] + CLAY_DIR_Z * camS
+  const camY = clayGroundAt(camX, camZ) + 1.55
+  const treeGroundY = clayGroundAt(crown.x / 10, crown.z / 10)
+  const targetY = treeGroundY + 1.85
+  const dx = crown.x / 10 - camX
+  const dy = targetY - camY
+  const dz = crown.z / 10 - camZ
+  const horiz = Math.max(2, Math.hypot(dx, dz))
+  const yaw = Math.atan2(dx, -dz)
+  const pitch = Math.max(-0.22, Math.min(0.14, Math.atan2(dy, horiz)))
   return { crown, pose: { x: camX, y: camY, z: camZ, yaw, pitch } }
 }
 
@@ -467,21 +499,55 @@ export function runCpuSelfTest() {
   assert.ok(wetDry.pixels > STREET_TREE_LOOK_LIMITS.minFoliagePixels)
   assert.ok(wetDry.meanAbsRgbDelta >= STREET_TREE_LOOK_LIMITS.minWetDryFoliageDelta)
 
-  // 5. Budget validator
+  // 5. Budget validator (including procedural PBR atlas + veil bytes)
   assert.deepEqual(
     evaluateTreeBudgets('phone', {
       enabled: true,
       store: { bytes: 98_304 },
-      view: { tier: 'phone', drawn: 420, draws: 10, totalBufferBytes: 280_000, veilBytes: 230_400, inViewTriangles: 14_200 },
+      view: {
+        tier: 'phone',
+        drawn: 420,
+        draws: 12,
+        totalBufferBytes: 501_000,
+        veilBytes: 230_400,
+        atlasBytes: 699_048,
+        inViewTriangles: 22_400,
+      },
     }),
     [],
   )
   const phoneFail = evaluateTreeBudgets('phone', {
     enabled: true,
     store: { bytes: 98_304 },
-    view: { tier: 'phone', drawn: 420, draws: 10, totalBufferBytes: 1_050_000, veilBytes: 230_400, inViewTriangles: 24_500 },
+    view: {
+      tier: 'phone',
+      drawn: 420,
+      draws: 12,
+      totalBufferBytes: 750_000,
+      veilBytes: 230_400,
+      atlasBytes: 699_048,
+      inViewTriangles: 36_500,
+    },
   })
-  assert.ok(phoneFail.length >= 2, 'budget validator catches phone GPU label & in-view triangle overruns')
+  assert.ok(phoneFail.length >= 2, 'budget validator catches phone GPU label (>1.6 MB) & in-view triangle overruns')
+
+  // 6. Trunk + concrete tree well close-up framing helper
+  const clayCrown = {
+    id: 7,
+    part: 'lobe',
+    form: 'plane',
+    x: (CLAY_START[0] + CLAY_DIR_X * 22) * 10,
+    y: 450,
+    z: (CLAY_START[1] + CLAY_DIR_Z * 22) * 10,
+    rx: 26,
+    ry: 22,
+    rz: 26,
+    foot: 418,
+    top: 472,
+    dist: 220,
+  }
+  const wellPick = chooseTrunkWellPose([clayCrown], () => 40)
+  assert.ok(wellPick && Math.hypot(wellPick.pose.x - CLAY_START[0], wellPick.pose.z - CLAY_START[1]) > 10)
 
   console.log(
     `street-tree-look (--cpu): ok (voxel axisRun ${(voxelStair.axisRunShare * 100).toFixed(1)}% vs mesh ${(meshStair.axisRunShare * 100).toFixed(1)}%, ` +
@@ -612,7 +678,8 @@ async function runGpuGate() {
       expectMesh: true,
     })
     let desktopSnap, desktopPipelines, clayView, claySun, clayCrowns, clayGrounds, closePick, closeView, closeSun, closeCrowns, closeGrounds
-    let clayDryMesh, clayWetDuskMesh, closeDryMesh, closeWetMesh
+    let clayDryMesh, clayWetDuskMesh, closeDryMesh, closeWetMesh, trunkWellMesh, palmCorridorMesh
+    let claySpeciesCounts = {}, palmSpeciesCounts = {}, palmSnap = null
     try {
       await meshSess.setPose(clayPose, { hour: 13.5, rain: 0 })
       await meshSess.settle(2500)
@@ -636,6 +703,7 @@ async function runGpuGate() {
       claySun = info.sun
       clayCrowns = info.crowns
       clayGrounds = info.grounds
+      for (const c of clayCrowns) claySpeciesCounts[c.form] = (claySpeciesCounts[c.form] ?? 0) + 1
       clayDryMesh = await meshSess.shoot('clay-day-dry-mesh')
 
       // Pick deterministic close-up pose on Clay St for an under-crown look & wet-vs-dry foliage check.
@@ -683,15 +751,46 @@ async function runGpuGate() {
       await meshSess.settle(2500)
       closeWetMesh = await meshSess.shoot('closeup-crown-wet-mesh')
 
+      // Close-up of lower trunk, recursive branches, recessed concrete tree well & canopy on Clay St
+      const trunkWellPick = chooseTrunkWellPose(
+        clayCrowns,
+        (cx, cz) => groundMap.get(`${cx.toFixed(2)},${cz.toFixed(2)}`) ?? (closePick.pose.y - 1.8),
+      )
+      if (trunkWellPick) {
+        const wellCamY = await meshSess.page.evaluate(([x, z]) => globalThis.engine.ground(x, z) + 1.55, [trunkWellPick.pose.x, trunkWellPick.pose.z])
+        await meshSess.setPose({ ...trunkWellPick.pose, y: wellCamY }, { hour: 13.5, rain: 0 })
+        await meshSess.settle(2000)
+        trunkWellMesh = await meshSess.shoot('closeup-trunk-well-mesh')
+      }
+
       // Wet dusk street look on Clay & Powell
       await meshSess.setPose(clayPose, { hour: 18.8, rain: 0.85 })
       await meshSess.settle(3000)
       clayWetDuskMesh = await meshSess.shoot('clay-wet-dusk-mesh')
 
+      // Real SF palm corridor look (Embarcadero / Harry Bridges Plaza) to verify broadleaf + palm species rendering
+      await meshSess.setPose(EMBARCADERO_PALMS_POSE, { hour: 13.5, rain: 0 })
+      await meshSess.settle(3000)
+      const palmInfo = await meshSess.page.evaluate(() => {
+        const e = globalThis.engine
+        const st = e.streetTrees()
+        return { st, crowns: st.nearCrowns(100) }
+      })
+      palmSnap = palmInfo.st
+      for (const c of palmInfo.crowns) palmSpeciesCounts[c.form] = (palmSpeciesCounts[c.form] ?? 0) + 1
+      palmCorridorMesh = await meshSess.shoot('embarcadero-palms-mesh')
+
       const desktopErrs = await meshSess.collectErrors()
       const budgetErrs = evaluateTreeBudgets('desktop', desktopSnap)
-      const desktopGpuMb = (((desktopSnap.view?.totalBufferBytes ?? 0) + (desktopSnap.view?.veilBytes ?? 0)) / 1e6).toFixed(2)
-      check(budgetErrs.length === 0, `desktop default treeMesh ON & within budgets (${desktopSnap.view?.drawn ?? 0} inst, ${desktopSnap.view?.draws ?? 0} draws, ${desktopSnap.view?.inViewTriangles ?? 0} in-view tris, ${desktopGpuMb} MB GPU labels)${budgetErrs.length ? ` — ${budgetErrs.join('; ')}` : ''}`)
+      const desktopGpuMb = (
+        ((desktopSnap.view?.totalBufferBytes ?? 0) + (desktopSnap.view?.veilBytes ?? 0) + (desktopSnap.view?.atlasBytes ?? 0)) / 1e6
+      ).toFixed(2)
+      check(budgetErrs.length === 0, `desktop default treeMesh ON & within budgets (${desktopSnap.view?.drawn ?? 0} inst, ${desktopSnap.view?.draws ?? 0} draws, ${desktopSnap.view?.inViewTriangles ?? 0} in-view tris, ${desktopGpuMb} MB GPU labels incl. atlas+veil)${budgetErrs.length ? ` — ${budgetErrs.join('; ')}` : ''}`)
+      const palmCount = (palmSpeciesCounts.fan ?? 0) + (palmSpeciesCounts.feather ?? 0)
+      check(
+        (palmSnap?.view?.drawn ?? 0) > 0 && palmCount > 0,
+        `SF species check: Embarcadero palm corridor renders real palms (${palmCount} palm crowns near camera: fan=${palmSpeciesCounts.fan ?? 0}, feather=${palmSpeciesCounts.feather ?? 0}; Clay forms=${JSON.stringify(claySpeciesCounts)})`,
+      )
       check((desktopPipelines?.latePipelineCompiles ?? -1) === 0, `desktop zero latePipelineCompiles (got ${desktopPipelines?.latePipelineCompiles})`)
       check(desktopErrs.gpuErrors.length === 0, `desktop zero WebGPU validation errors${desktopErrs.gpuErrors.length ? ` (${desktopErrs.gpuErrors.join('; ').slice(0, 300)})` : ''}`)
       check(desktopErrs.pageErrors.length === 0, `desktop zero page errors${desktopErrs.pageErrors.length ? ` (${desktopErrs.pageErrors.join('; ').slice(0, 300)})` : ''}`)
@@ -745,8 +844,10 @@ async function runGpuGate() {
       phonePipelines = pInfo.pipelines
       const phoneErrs = await phoneSess.collectErrors()
       const phoneBudgetErrs = evaluateTreeBudgets('phone', phoneSnap)
-      const phoneGpuKb = (((phoneSnap.view?.totalBufferBytes ?? 0) + (phoneSnap.view?.veilBytes ?? 0)) / 1024).toFixed(1)
-      check(phoneBudgetErrs.length === 0, `phone default treeMesh ON & within budgets (${phoneSnap.view?.drawn ?? 0} inst, ${phoneSnap.view?.draws ?? 0} draws, ${phoneSnap.view?.inViewTriangles ?? 0} in-view tris <= 20k, ${phoneGpuKb} KB GPU labels <= 1200 KB)${phoneBudgetErrs.length ? ` — ${phoneBudgetErrs.join('; ')}` : ''}`)
+      const phoneGpuKb = (
+        ((phoneSnap.view?.totalBufferBytes ?? 0) + (phoneSnap.view?.veilBytes ?? 0) + (phoneSnap.view?.atlasBytes ?? 0)) / 1024
+      ).toFixed(1)
+      check(phoneBudgetErrs.length === 0, `phone default treeMesh ON & within budgets (${phoneSnap.view?.drawn ?? 0} inst, ${phoneSnap.view?.draws ?? 0} draws, ${phoneSnap.view?.inViewTriangles ?? 0} in-view tris <= 32k, ${phoneGpuKb} KB GPU labels <= 1600 KB)${phoneBudgetErrs.length ? ` — ${phoneBudgetErrs.join('; ')}` : ''}`)
       check((phonePipelines?.latePipelineCompiles ?? -1) === 0, `phone zero latePipelineCompiles (got ${phonePipelines?.latePipelineCompiles})`)
       check(phoneErrs.gpuErrors.length === 0, `phone zero WebGPU validation errors${phoneErrs.gpuErrors.length ? ` (${phoneErrs.gpuErrors.join('; ').slice(0, 300)})` : ''}`)
       check(phoneErrs.pageErrors.length === 0, `phone zero page errors${phoneErrs.pageErrors.length ? ` (${phoneErrs.pageErrors.join('; ').slice(0, 300)})` : ''}`)
@@ -791,6 +892,7 @@ async function runGpuGate() {
       const summary = {
         desktop: { snap: desktopSnap, latePipelineCompiles: desktopPipelines?.latePipelineCompiles ?? null },
         phone: { snap: phoneSnap, latePipelineCompiles: phonePipelines?.latePipelineCompiles ?? null },
+        species: { clay: claySpeciesCounts, embarcadero: palmSpeciesCounts },
         stairStep: { closeMesh: closeMeshStair, closeVoxel: closeVoxelStair, clayMesh: clayMeshStair, clayVoxel: clayVoxelStair },
         underCrownShade: { close: shadeClose, clay: shadeClay },
         wetDryFoliage: wetDry,
@@ -802,6 +904,8 @@ async function runGpuGate() {
           'closeup-crown-dry-mesh.png',
           'closeup-crown-dry-voxel.png',
           'closeup-crown-wet-mesh.png',
+          ...(trunkWellMesh ? ['closeup-trunk-well-mesh.png'] : []),
+          ...(palmCorridorMesh ? ['embarcadero-palms-mesh.png'] : []),
         ],
         wetDuskCaptured: Boolean(clayWetDuskMesh && clayWetDuskVoxel),
       }

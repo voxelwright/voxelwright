@@ -59,6 +59,7 @@ let checks = [
   ['hw-ui-owner', 'node', ['--test', '../games/voxels-world/test/hw-ui-owner.mjs'], false, here, { noCore: true }],
   ['highway-grades-options', 'node', ['--test', 'test/highway-grades-options.mjs'], false, here, { noCore: true }],
   ['street-mounds-options', 'node', ['--test', 'test/street-mounds-options.mjs'], false, here, { noCore: true }],
+  ['street-tree-atlas', 'node', ['--test', 'test/street-tree-atlas.mjs'], false, here, { noCore: true }],
   ['street-tree-mesh', 'node', ['--test', 'test/street-tree-mesh.mjs'], false, here, { noCore: true }],
   ['street-trees', 'node', ['--test', 'test/street-trees.mjs'], false, here, { noCore: true }],
   ['street-tree-view', 'node', ['--test', 'test/street-tree-view.mjs'], false, here, { noCore: true }],

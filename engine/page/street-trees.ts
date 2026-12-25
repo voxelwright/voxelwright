@@ -20,6 +20,8 @@ export const TREE_FADE = 220
 export const TRUNK_SHADOWS = { reach: 1100, desktop: 128, phone: 0 } as const
 /** Floats of one box: middle xyz, half extents xyz, then its turn as a quaternion xyzw. */
 export const TRUNK_BOX_FLOATS = 10
+/** Set in the flags of a planted sidewalk street tree (`bay/trees.rs` `FLAG_PLANTED = 1 << 2` packed at `flags << 24`). */
+export const FLAG_PLANTED = 1 << 26
 /** Set in the flags of an instance that lies: its place is counted from its body's middle, in the body's own axes, and
  * its ID word is the row of `writePoses` that says where the body is. */
 export const POSED = 1 << 27
