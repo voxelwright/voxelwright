@@ -470,6 +470,7 @@ let checks = [
   ['road-marks', 'node', ['--test', 'sf/road-marks-test.mjs'], false, here, { noCore: true }],
   ['kerbs', 'node', ['--test', 'test/kerbs.mjs'], false, here, { noCore: true }],
   ['cs-surface-gbuf', 'node', ['--test', 'test/cs-surface-gbuf.mjs'], false, here, { noCore: true }],
+  ['march-vis-opt', 'node', ['--test', 'test/march-vis-opt.mjs'], false, here, { noCore: true }],
   ['shared-upsample', 'node', ['--test', 'test/shared-upsample.mjs'], false, here, { noCore: true }],
   // The classes' rule and tile count without a GPU, and the count itself on Clay St (#2646).
   ['shade-class', 'node', ['test/shade-class-census.mjs', '--cpu'], false, here, { noCore: true }],

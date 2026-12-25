@@ -345,7 +345,7 @@ const EDGE_WG_X: u32 = 32768u;
 
 var<workgroup> shVis0: array<vec4u, 25>;
 var<workgroup> shVis1: array<vec4f, 25>;
-var<workgroup> wgEdgeCount: atomic<u32>;
+var<workgroup> wgEdgeMask: array<atomic<u32>, 2>;
 var<workgroup> wgBase: u32;
 
 override MIRRORS: bool = true;
@@ -399,6 +399,12 @@ ${world.options.surveyedWalls ? roadCutWgsl(Boolean(world.options.bricks)) + ROA
 // The flat fill (cs_vis_flat) goes by how far off a cell's own flat top is, so what it goes by keeps a bridge's steps as
 // they are met (and a step is no wall to smooth).
 var<private> deckAsMet: bool = false;
+// Optional verification gate for cs_vis_flat sloped-road (1) and angled-wall (2) fast paths so storeOpaque remains
+// the sole call site for roadHit/wallHit/upperWindowPlane/houseHit/deckHit (#2646).
+var<private> flatRefinedReq: u32 = 0u;
+var<private> flatWallTurn: u32 = 0u;
+var<private> flatWallT: f32 = 0.0;
+var<private> flatStored: bool = true;
 fn roadKind(cell: vec3i) -> u32 {
   return kindExactAt(cell - g.level[0].cells, 0u);
 }
@@ -412,6 +418,7 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
   var bits = 0u;
   var visY = -1.0;
   var visZ = 0.0;
+  var doStore = true;
   if (stuff == 13u) {
     visZ = select(0.0, foliageMeta, foliageMeta > 0.0);
   } else {
@@ -422,6 +429,7 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
         hit = roadHit(rd, t, cell, face, kind);
         side = select(face, 3u, hit.y > 0.0);
       }
+      var fromWall = false;
       if (hit.y == 0.0 && (g.flags & 16u) == 0u) {
         if (isSealedUpperWindow(kind)) {
           let up = upperWindowPlane(rd, t, cell, kind);
@@ -429,7 +437,7 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
           visZ = up.y;
         } else if ((kind & 80u) == 0u && face != 0u && face != 3u && face != 4u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) {
           let wall = wallHit(rd, t, cell, kind, face);
-          if (wall.y > 0.0) { hit = vec3f(wall, 0.0); bits = wallBits(wall.y); }
+          if (wall.y > 0.0) { hit = vec3f(wall, 0.0); bits = wallBits(wall.y); fromWall = true; }
         }
         ${world.options.bricks ? `// (A whole cell too: where a wall of whole cells ends in quarter ones, it has a side no plane was told for.)
         if (hit.y == 0.0 && visY == -1.0 && (kind & 16u) == 0u && stuff != 6u && stuff != 15u) {
@@ -437,15 +445,28 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
           if (fitted.y > 0.0) { hit = vec3f(fitted, 0.0); bits = wallBits(fitted.y); }
         }` : ''}
       }
+      if (flatRefinedReq != 0u) {
+        if (flatRefinedReq == 1u) {
+          doStore = hit.y > 0.0 && bits == 0u && abs(hit.x - t) < 0.75 * ROAD_UNIT;
+        } else {
+          doStore = fromWall && (((u32(hit.y) - 1u) & 4095u) == flatWallTurn) && abs(hit.x - flatWallT) < 0.15 * ROAD_UNIT;
+        }
+        flatStored = doStore;
+      }
+    } else if (flatRefinedReq != 0u) {
+      doStore = false;
+      flatStored = false;
     }` : ''}
     if (visZ == 0.0 && visY == -1.0) {
       visY = hit.z - 1.0;
       visZ = hit.y;
     }
   }
-  textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(ofCell), packVis0W(ofKind, level, side, true, false, 0u) | bits));
-  // Opaque hits leave pane distance negative, carrying a signed water bias (or packed upper-window parallax frame).
-  textureStore(vis1Out, dest, vec4f(hit.x, visY, visZ, visWVal(hit.x, rd)));
+  if (doStore) {
+    textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(ofCell), packVis0W(ofKind, level, side, true, false, 0u) | bits));
+    // Opaque hits leave pane distance negative, carrying a signed water bias (or packed upper-window parallax frame).
+    textureStore(vis1Out, dest, vec4f(hit.x, visY, visZ, visWVal(hit.x, rd)));
+  }
 }
 
 fn visRay(px: vec2u) -> vec3f {
@@ -643,8 +664,106 @@ fn cs_vis_coarse(@builtin(global_invocation_id) gid: vec3u) {
   tracePixel(px, vec2i(gid.xy));
 }
 
+// Sealed upper-story windows and glassStock are single-hit opaque in tracePixel and never enter multi-pane traversal (#2646).
+fn flatNeedsGlassTrace(kind: u32, level: u32) -> bool {
+  return MIRRORS && level <= 1u && windowGlass(kind) && !isSealedUpperWindow(kind);
+}
+
+// Combined exact kind(hitCell) + solid(frontCell) sharing sector/mid/leaf lookups when adjacent cells fall in the same node (#2646).
+fn flatProbePair(hitCell: vec3i, frontCell: vec3i, L: u32) -> vec2u {
+  var hitKind = 0u;
+  var frontSolid = 0u;
+  let entry = sectorOf(hitCell, L);
+  let sameSec = all((hitCell >> vec3u(6u)) == (frontCell >> vec3u(6u)));
+  if (entry != 0u) {
+    if ((entry & UNIFORM) != 0u) {
+      hitKind = entry & 0xffffu;
+      if (hitKind != 0u) {
+        frontSolid = u32(select(solidAt(frontCell, L), true, sameSec));
+      }
+    } else {
+      let rootLo = pool[entry];
+      let rootHi = pool[entry + 1u];
+      let rootChild = pool[entry + 2u];
+      let cm = vec3u(hitCell >> vec3u(4u)) & vec3u(3u);
+      let rbit = cm.x + 4u * cm.z + 16u * cm.y;
+      if (has(rootLo, rootHi, rbit)) {
+        let mid = entry + (rootChild & 0xfffffu) + 4u * before(rootLo, rootHi, rbit);
+        let mInfo = pool[mid + 3u];
+        if ((mInfo & UNIFORM) != 0u) {
+          hitKind = mInfo & 0xffffu;
+          if (hitKind != 0u) {
+            let sameMid = all((hitCell >> vec3u(4u)) == (frontCell >> vec3u(4u)));
+            if (sameMid) {
+              frontSolid = 1u;
+            } else if (sameSec) {
+              frontSolid = u32(solidIn(entry, rootLo, rootHi, rootChild, frontCell));
+            } else {
+              frontSolid = u32(solidAt(frontCell, L));
+            }
+          }
+        } else {
+          let midLo = pool[mid];
+          let midHi = pool[mid + 1u];
+          let cl = vec3u(hitCell >> vec3u(2u)) & vec3u(3u);
+          let mbit = cl.x + 4u * cl.z + 16u * cl.y;
+          if (has(midLo, midHi, mbit)) {
+            let midChild = entry + (pool[mid + 2u] & 0xfffffu);
+            let leaf = leafNode(midChild, before(midLo, midHi, mbit));
+            let lInfo = pool[leaf + 3u];
+            var gotLeaf = false;
+            var leafLo = 0u;
+            var leafHi = 0u;
+            if ((lInfo & UNIFORM) != 0u) {
+              hitKind = lInfo & 0xffffu;
+            } else {
+              leafLo = pool[leaf];
+              leafHi = pool[leaf + 1u];
+              let cc = vec3u(hitCell) & vec3u(3u);
+              let bit = cc.x + 4u * cc.z + 16u * cc.y;
+              if (has(leafLo, leafHi, bit)) {
+                hitKind = pagedKind(leaf, bit);
+                gotLeaf = true;
+              }
+            }
+            if (hitKind != 0u) {
+              let sameLeaf = all((hitCell >> vec3u(2u)) == (frontCell >> vec3u(2u)));
+              if (sameLeaf) {
+                if (gotLeaf) {
+                  let fcc = vec3u(frontCell) & vec3u(3u);
+                  frontSolid = u32(has(leafLo, leafHi, fcc.x + 4u * fcc.z + 16u * fcc.y));
+                } else {
+                  frontSolid = 1u;
+                }
+              } else if (all((hitCell >> vec3u(4u)) == (frontCell >> vec3u(4u)))) {
+                let fcl = vec3u(frontCell >> vec3u(2u)) & vec3u(3u);
+                let fmbit = fcl.x + 4u * fcl.z + 16u * fcl.y;
+                if (has(midLo, midHi, fmbit)) {
+                  let fleaf = leafNode(midChild, before(midLo, midHi, fmbit));
+                  let flInfo = pool[fleaf + 3u];
+                  if ((flInfo & UNIFORM) != 0u) {
+                    frontSolid = u32((flInfo & 0xffffu) != 0u);
+                  } else {
+                    let fcc = vec3u(frontCell) & vec3u(3u);
+                    frontSolid = u32(has(pool[fleaf], pool[fleaf + 1u], fcc.x + 4u * fcc.z + 16u * fcc.y));
+                  }
+                }
+              } else if (sameSec) {
+                frontSolid = u32(solidIn(entry, rootLo, rootHi, rootChild, frontCell));
+              } else {
+                frontSolid = u32(solidAt(frontCell, L));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return vec2u(hitKind, frontSolid);
+}
+
 // Stage 2: Workgroup-cached coarse texel fetch (25 reads / 64 pixels), uniform analytic plane fill,
-// and compacted per-workgroup edge pixel emission (zero early returns before barriers).
+// surveyed road/wall projective fill, open-sea plane fill, and Morton-ordered edge compaction (zero early returns before barriers).
 @compute @workgroup_size(8, 8)
 fn cs_vis_flat(
   @builtin(global_invocation_id) gid: vec3u,
@@ -656,8 +775,8 @@ fn cs_vis_flat(
   let inBounds = lpx.x < tp.onlyRect.z && lpx.y < tp.onlyRect.w;
   let cw = (tp.onlyRect.z + 1u) >> 1u;
   let ch = (tp.onlyRect.w + 1u) >> 1u;
-  if (lidx == 0u) {
-    atomicStore(&wgEdgeCount, 0u);
+  if (lidx < 2u) {
+    atomicStore(&wgEdgeMask[lidx], 0u);
   }
   if (lidx < 25u && cw > 0u && ch > 0u) {
     let ox = lidx % 5u;
@@ -708,9 +827,9 @@ fn cs_vis_flat(
         // Defer beamMinAt(px) (4 beamIn textureLoads) until after checking workgroup-cached coarse vis0 (#1597).
         if (!allHit) {
           if (tp.beamFull.z != 0u && beamMinAt(px) >= 1e29) {
-            let rd = visRay(px);
+            let skyW = select(0.0, visWVal(-1.0, visRay(px)), UNDERWATER || (g.flags & 12u) != 0u);
             textureStore(vis0Out, vec2i(px), vec4u(0u, 0u, 0u, 0u));
-            textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
+            textureStore(vis1Out, vec2i(px), vec4f(-1.0, -1.0, 0.0, skyW));
             resolved = true;
           }
         } else if (!anyPane && !anyFine) {
@@ -751,83 +870,267 @@ fn cs_vis_flat(
               resolved = true;
             }
           }
-          if (!resolved && f00 != 0u && f00 == f10 && f00 == f01 && f00 == f11 && l00 == l10 && l00 == l01 && l00 == l11) {
-            let t00 = shVis1[idx00].x;
-            let t10 = shVis1[idx00 + 1u].x;
-            let t01 = shVis1[idx00 + 5u].x;
-            let t11 = shVis1[idx00 + 6u].x;
-            let glassBlocked = MIRRORS && l00 <= 1u && (((v00.w & 15u) == 11u) || ((v10.w & 15u) == 11u) || ((v01.w & 15u) == 11u) || ((v11.w & 15u) == 11u));
-            let axis = (f00 - 1u) >> 1u;
+          if (!resolved && l00 == l10 && l00 == l01 && l00 == l11) {
+            let s00 = shVis1[idx00];
+            let s10 = shVis1[idx00 + 1u];
+            let s01 = shVis1[idx00 + 5u];
+            let s11 = shVis1[idx00 + 6u];
+            let t00 = s00.x;
+            let t10 = s10.x;
+            let t01 = s01.x;
+            let t11 = s11.x;
+            let minT4 = min(min(t00, t10), min(t01, t11));
+            let maxT4 = max(max(t00, t10), max(t01, t11));
             let g00 = bitcast<vec3i>(v00.xyz);
             let g10 = bitcast<vec3i>(v10.xyz);
             let g01 = bitcast<vec3i>(v01.xyz);
             let g11 = bitcast<vec3i>(v11.xyz);
-            let p00 = select(select(g00.z, g00.y, axis == 1u), g00.x, axis == 0u);
-            let p10 = select(select(g10.z, g10.y, axis == 1u), g10.x, axis == 0u);
-            let p01 = select(select(g01.z, g01.y, axis == 1u), g01.x, axis == 0u);
-            let p11 = select(select(g11.z, g11.y, axis == 1u), g11.x, axis == 0u);
+            var doFlatStore = false;
+            var flatCell = vec3i(0);
+            var flatKind = 0u;
+            var flatFace = 0u;
+            var flatT = 0.0;
+            var flatMeta = 0.0;
+            var flatRd = vec3f(0.0);
 
-            if (!glassBlocked && p00 == p10 && p00 == p01 && p00 == p11) {
-              let rd = visRay(px);
-              ${behind ? `let toward = dot(rd, g.starts.xyz);
-              let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
-              let n = unpackFace(f00);
-              let rdAx = select(select(rd.z, rd.y, axis == 1u), rd.x, axis == 0u);
-              if (dot(rd, n) < -1e-4 && abs(rdAx) > 1e-4) {
-                let lv = g.level[l00];
-                let eyeAx = select(select(g.eye.z, g.eye.y, axis == 1u), g.eye.x, axis == 0u);
-                let bMinAx = select(select(lv.boxMin.z, lv.boxMin.y, axis == 1u), lv.boxMin.x, axis == 0u);
-                let cCellAx = select(select(lv.cells.z, lv.cells.y, axis == 1u), lv.cells.x, axis == 0u);
-                let localPlane = p00 - cCellAx;
-                let planeW = bMinAx + (f32(localPlane) + select(0.0, 1.0, (f00 & 1u) != 0u)) / lv.scale;
-                let tPlane = (planeW - eyeAx) / rdAx;
-                let minT4 = min(min(t00, t10), min(t01, t11));
-                let maxT4 = max(max(t00, t10), max(t01, t11));
-                if (tPlane > begins && tPlane >= minT4 * 0.99 - 0.05 && tPlane <= maxT4 * 1.01 + 0.05) {
-                  let slopeSlack = 4.5 * max(maxT4 - minT4, 0.0);
-                  let coneSlack = max(4.0 / lv.scale, 8.0 * g.pixel * max(g.detail, 1.0) * tPlane);
-                  let width = g.pixel * g.detail * tPlane * lv.scale;
-                  var ok = width <= 3.5;
-                  if (ok && tp.beamFull.z != 0u) {
-                    ok = beamMinAt(px) >= minT4 - slopeSlack - coneSlack;
-                  }
-                  let pHit = g.eye + rd * tPlane;
-                  if (ok && l00 > 0u) {
-                    let lvPrev = g.level[l00 - 1u];
-                    let qPrev = (pHit - lvPrev.boxMin) * lvPrev.scale;
-                    if (all(qPrev >= vec3f(-1.0)) && all(qPrev < lvPrev.boxSize + vec3f(1.0))) {
-                      ok = false;
+            if (f00 != 0u && f00 == f10 && f00 == f01 && f00 == f11) {
+              let allNeedGlass = flatNeedsGlassTrace(v00.w, l00) && flatNeedsGlassTrace(v10.w, l00) && flatNeedsGlassTrace(v01.w, l00) && flatNeedsGlassTrace(v11.w, l00);
+              let axis = (f00 - 1u) >> 1u;
+              let p00 = select(select(g00.z, g00.y, axis == 1u), g00.x, axis == 0u);
+              let p10 = select(select(g10.z, g10.y, axis == 1u), g10.x, axis == 0u);
+              let p01 = select(select(g01.z, g01.y, axis == 1u), g01.x, axis == 0u);
+              let p11 = select(select(g11.z, g11.y, axis == 1u), g11.x, axis == 0u);
+
+              if (!allNeedGlass && p00 == p10 && p00 == p01 && p00 == p11) {
+                let rd = visRay(px);
+                ${behind ? `let toward = dot(rd, g.starts.xyz);
+                let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
+                let n = unpackFace(f00);
+                let rdAx = select(select(rd.z, rd.y, axis == 1u), rd.x, axis == 0u);
+                if (dot(rd, n) < -1e-4 && abs(rdAx) > 1e-4) {
+                  let lv = g.level[l00];
+                  let eyeAx = select(select(g.eye.z, g.eye.y, axis == 1u), g.eye.x, axis == 0u);
+                  let bMinAx = select(select(lv.boxMin.z, lv.boxMin.y, axis == 1u), lv.boxMin.x, axis == 0u);
+                  let cCellAx = select(select(lv.cells.z, lv.cells.y, axis == 1u), lv.cells.x, axis == 0u);
+                  let localPlane = p00 - cCellAx;
+                  let planeW = bMinAx + (f32(localPlane) + select(0.0, 1.0, (f00 & 1u) != 0u)) / lv.scale;
+                  let tPlane = (planeW - eyeAx) / rdAx;
+                  // Coarse corners of L0 surveyed roads/walls store post-projected t shifted up to ~3 cells from the raw voxel face.
+                  let anyRefined = l00 == 0u && (s00.z > 0.0 || s10.z > 0.0 || s01.z > 0.0 || s11.z > 0.0)
+                    && ((maskAny & 0x20000000u) != 0u || refinedRoad(v00.w, s00.z) || refinedRoad(v10.w, s10.z) || refinedRoad(v01.w, s01.z) || refinedRoad(v11.w, s11.z));
+                  let refinePad = select(0.05, 4.0 * ROAD_UNIT, anyRefined);
+                  if (tPlane > begins && tPlane >= minT4 * 0.99 - refinePad && tPlane <= maxT4 * 1.01 + refinePad) {
+                    let slopeSlack = 4.5 * max(maxT4 - minT4, 0.0);
+                    let coneSlack = max(4.0 / lv.scale, 8.0 * g.pixel * max(g.detail, 1.0) * tPlane);
+                    let width = g.pixel * g.detail * tPlane * lv.scale;
+                    var ok = width <= 3.5;
+                    if (ok && tp.beamFull.z != 0u) {
+                      let refMinT = select(minT4, min(minT4, tPlane), anyRefined);
+                      ok = beamMinAt(px) >= refMinT - slopeSlack - coneSlack;
                     }
-                  }
-                  if (ok && FAR_MODEL && looks.far.w > 0.0) {
-                    let pFar = g.eye + rd * (tPlane + 0.25 * (0.002 / lv.scale));
-                    let baseReach = select(reachAt(pFar, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
-                    let farMargin = select(0.0, max(handoverBand(baseReach), min(250.0, baseReach * 0.05)), baseReach >= 500.0 && (g.flags & (64u | 256u)) == 0u);
-                    if (tPlane > baseReach - farMargin && farHeld(pFar) && !edited(pFar)) {
-                      ok = false;
+                    let pHit = g.eye + rd * tPlane;
+                    if (ok && l00 > 0u) {
+                      let lvPrev = g.level[l00 - 1u];
+                      let qPrev = (pHit - lvPrev.boxMin) * lvPrev.scale;
+                      if (all(qPrev >= vec3f(-1.0)) && all(qPrev < lvPrev.boxSize + vec3f(1.0))) {
+                        ok = false;
+                      }
                     }
-                  }
-                  if (ok) {
-                    let qHit = (pHit - lv.boxMin) * lv.scale;
-                    var localCell = vec3i(floor(qHit));
-                    if (axis == 0u) { localCell.x = localPlane; }
-                    else if (axis == 1u) { localCell.y = localPlane; }
-                    else { localCell.z = localPlane; }
-                    let frontCell = localCell + vec3i(n);
-                    let boxI = vec3i(lv.boxSize);
-                    if (all(localCell >= vec3i(0)) && all(localCell < boxI) && all(frontCell >= vec3i(0)) && all(frontCell < boxI)) {
-                      let hitKind = kindExactAt(localCell, l00);
-                      let passed = tPlane < f32(tp.veil.w) && (hitKind & ${VEIL_KIND_MASK}u) == ${VEIL_KIND}u && veiled(localCell + lv.cells, l00);
-                      if (hitKind != 0u && !passed && (hitKind & 64u) == 0u && !(MIRRORS && (hitKind & 15u) == 11u && l00 <= 1u) && !solidAt(frontCell, l00)) {
-                        work = 1u;
-                        let flatMeta = select(0.0, shVis1[idx00].z, USE_FOLIAGE_WARP && (hitKind & 15u) == 13u && l00 == 0u);
-                        storeOpaque(vec2i(px), rd, localCell + lv.cells, l00, hitKind, f00, tPlane, flatMeta);
-                        resolved = true;
+                    if (ok && FAR_MODEL && looks.far.w > 0.0) {
+                      let pFar = g.eye + rd * (tPlane + 0.25 * (0.002 / lv.scale));
+                      let baseReach = select(reachAt(pFar, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+                      let farMargin = select(0.0, max(handoverBand(baseReach), min(250.0, baseReach * 0.05)), baseReach >= 500.0 && (g.flags & (64u | 256u)) == 0u);
+                      if (tPlane > baseReach - farMargin && farHeld(pFar) && !edited(pFar)) {
+                        ok = false;
+                      }
+                    }
+                    if (ok) {
+                      let qHit = (pHit - lv.boxMin) * lv.scale;
+                      var localCell = vec3i(floor(qHit));
+                      if (axis == 0u) { localCell.x = localPlane; }
+                      else if (axis == 1u) { localCell.y = localPlane; }
+                      else { localCell.z = localPlane; }
+                      let frontCell = localCell + vec3i(n);
+                      let boxI = vec3i(lv.boxSize);
+                      if (all(localCell >= vec3i(0)) && all(localCell < boxI) && all(frontCell >= vec3i(0)) && all(frontCell < boxI)) {
+                        let probe = flatProbePair(localCell, frontCell, l00);
+                        let hitKind = probe.x;
+                        let passed = tPlane < f32(tp.veil.w) && (hitKind & ${VEIL_KIND_MASK}u) == ${VEIL_KIND}u && veiled(localCell + lv.cells, l00);
+                        if (hitKind != 0u && !passed && (hitKind & 64u) == 0u && !flatNeedsGlassTrace(hitKind, l00) && probe.y == 0u) {
+                          doFlatStore = true;
+                          flatCell = localCell + lv.cells;
+                          flatKind = hitKind;
+                          flatFace = f00;
+                          flatT = tPlane;
+                          flatMeta = select(0.0, s00.z, USE_FOLIAGE_WARP && (hitKind & 15u) == 13u && l00 == 0u);
+                          flatRd = rd;
+                        } else if (hitKind == 0u && f00 == 3u && g.eye.y > g.sea && ((v00.w & 0xffffu) == 5u) && ((v10.w & 0xffffu) == 5u) && ((v01.w & 0xffffu) == 5u) && ((v11.w & 0xffffu) == 5u) && abs(planeW - g.sea) < 0.01 / lv.scale && !solidAt(frontCell, l00)) {
+                          // Open Bay water synthesized analytically by orSea() has no voxel in pool[]; match orSea() bit-for-bit.
+                          let seaT = (g.sea - g.eye.y) / rd.y;
+                          let seaP = g.eye + rd * seaT;
+                          let seaCell = vec3i(floor((seaP - lv.boxMin) * lv.scale - vec3f(0.0, 0.5, 0.0))) + lv.cells;
+                          work = 1u;
+                          textureStore(vis0Out, vec2i(px), vec4u(bitcast<vec3u>(seaCell), packVis0W(5u, l00, 3u, true, false, 0u)));
+                          textureStore(vis1Out, vec2i(px), vec4f(seaT, -1.0, 0.0, visWVal(seaT, rd)));
+                          resolved = true;
+                        }
                       }
                     }
                   }
                 }
               }
+            }
+            ${world.options.surveyedWalls ? `// Sloped surveyed L0 roads/sidewalks (1-2 cell height step across the 2x2 coarse quad) and angled surveyed walls:
+            // projective 1/z interpolation from shVis1[].w recovers exact plane depth, verified by storeOpaque's roadHit/wallHit.
+            if (!resolved && !doFlatStore && l00 == 0u && (g.flags & 12u) == 0u && minT4 > 2.0) {
+              let w00 = s00.w;
+              let w10 = s10.w;
+              let w01 = s01.w;
+              let w11 = s11.w;
+              let minW4 = min(min(w00, w10), min(w01, w11));
+              let wDiag = abs((w00 + w11) - (w10 + w01));
+              let allRoad = maxT4 < 355.0 * ROAD_UNIT && refinedRoad(v00.w, s00.z) && refinedRoad(v10.w, s10.z) && refinedRoad(v01.w, s01.z) && refinedRoad(v11.w, s11.z);
+              let rMat0 = v00.w & 15u;
+              let sameRoadMat = allRoad && (v10.w & 15u) == rMat0 && (v01.w & 15u) == rMat0 && (v11.w & 15u) == rMat0
+                && (rMat0 == 6u || (((v00.w & 0xff1fu) == 0x0607u) && ((v10.w & 0xff1fu) == 0x0607u) && ((v01.w & 0xff1fu) == 0x0607u) && ((v11.w & 0xff1fu) == 0x0607u)));
+              let minY = min(min(g00.y, g10.y), min(g01.y, g11.y));
+              let maxY = max(max(g00.y, g10.y), max(g01.y, g11.y));
+              let ySpan = maxY - minY;
+              if (sameRoadMat && ySpan >= 1 && ySpan <= 2 && minW4 > 0.0 && wDiag <= 0.004 * minW4) {
+                let rd = visRay(px);
+                ${behind ? `let toward = dot(rd, g.starts.xyz);
+                let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
+                let rCode0 = u32(s00.z) - 1u;
+                let rGrade0 = (vec2f(f32(rCode0 & 2047u), f32(rCode0 >> 11u)) - 1024.0) / 1800.0;
+                let toward0 = dot(rGrade0, rd.xz) - rd.y;
+                let fx = f32(lpx.x & 1u) * 0.5;
+                let fy = f32(lpx.y & 1u) * 0.5;
+                let invZ = mix(mix(w00, w10, fx), mix(w01, w11, fx), fy);
+                let fwdDot = dot(rd, g.forward);
+                // Restrict sloped projective fill to full-fade range (t < 355, toward >= 0.14) where roadHit's fade == 1.0 and spline projection is exact.
+                if (rd.y < -0.02 && toward0 >= 0.14 && invZ > 0.0 && fwdDot > 1e-4) {
+                  let tEst = 1.0 / (invZ * fwdDot);
+                  let lv = g.level[0u];
+                  let slopeSlack = 4.5 * max(maxT4 - minT4, 0.0);
+                  let coneSlack = max(4.0 / lv.scale, 8.0 * g.pixel * max(g.detail, 1.0) * tEst);
+                  var ok = tEst > begins && tEst >= minT4 * 0.98 && tEst <= maxT4 * 1.02 && g.pixel * g.detail * tEst * lv.scale <= 3.5;
+                  if (ok && tp.beamFull.z != 0u) {
+                    ok = beamMinAt(px) >= minT4 - slopeSlack - coneSlack;
+                  }
+                  if (ok && FAR_MODEL && looks.far.w > 0.0) {
+                    let pFar = g.eye + rd * (tEst + 0.25 * (0.002 / lv.scale));
+                    let baseReach = select(reachAt(pFar, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+                    let farMargin = select(0.0, max(handoverBand(baseReach), min(250.0, baseReach * 0.05)), baseReach >= 500.0 && (g.flags & (64u | 256u)) == 0u);
+                    if (tEst > baseReach - farMargin && farHeld(pFar) && !edited(pFar)) { ok = false; }
+                  }
+                  if (ok) {
+                    let pEst = g.eye + rd * tEst;
+                    let colXZ = vec2i(floor((pEst.xz - lv.boxMin.xz) * lv.scale));
+                    let localMaxY = maxY - lv.cells.y;
+                    let localMinY = minY - lv.cells.y;
+                    let boxI = vec3i(lv.boxSize);
+                    if (all(colXZ >= vec2i(0)) && all(colXZ < boxI.xz) && localMinY >= 0 && localMaxY + 1 < boxI.y) {
+                      let airCell = vec3i(colXZ.x, localMaxY + 1, colXZ.y);
+                      var hitY = localMaxY;
+                      var probe = flatProbePair(vec3i(colXZ.x, localMaxY, colXZ.y), airCell, 0u);
+                      if (probe.x == 0u) {
+                        hitY = localMaxY - 1;
+                        probe = flatProbePair(vec3i(colXZ.x, hitY, colXZ.y), airCell, 0u);
+                      }
+                      if (probe.x == 0u && ySpan == 2) {
+                        hitY = localMaxY - 2;
+                        probe = flatProbePair(vec3i(colXZ.x, hitY, colXZ.y), airCell, 0u);
+                      }
+                      let hitKind = probe.x;
+                      let roadCell = vec3i(colXZ.x, hitY, colXZ.y) + lv.cells;
+                      if (hitKind != 0u && probe.y == 0u && (hitKind & 64u) == 0u && (hitKind & 15u) == rMat0 && (rMat0 == 6u || (hitKind & 0xff1fu) == 0x0607u) && !deckMayBe(roadCell, 0u, hitKind)) {
+                        flatRefinedReq = 1u;
+                        flatStored = false;
+                        doFlatStore = true;
+                        flatCell = roadCell;
+                        flatKind = hitKind;
+                        flatFace = 3u;
+                        flatT = tEst;
+                        flatRd = rd;
+                      }
+                    }
+                  }
+                }
+              } else if ((g.flags & 16u) == 0u && (maskAll & 0x20000000u) != 0u && s00.z > 0.0 && s10.z > 0.0 && s01.z > 0.0 && s11.z > 0.0 && minW4 > 0.0 && wDiag <= 0.002 * minW4) {
+                let wTag0 = (u32(s00.z) - 1u) & 0x800fffu;
+                let sameWallPlane = (((u32(s10.z) - 1u) & 0x800fffu) == wTag0) && (((u32(s01.z) - 1u) & 0x800fffu) == wTag0) && (((u32(s11.z) - 1u) & 0x800fffu) == wTag0);
+                let k00 = v00.w & 0xffffu;
+                let k01 = v01.w & 0xffffu;
+                let rowKindOk = (v10.w & 0xffffu) == k00 && (v11.w & 0xffffu) == k01 && (k00 & 80u) == 0u && (k01 & 80u) == 0u && (k00 & 0xff1fu) != 0x0607u && (k01 & 0xff1fu) != 0x0607u;
+                let s0 = k00 & 15u;
+                let s1 = k01 & 15u;
+                let matOk = (s0 == 7u || s0 == 8u || s0 == 9u || s0 == 10u || s0 == 14u) && (s1 == 7u || s1 == 8u || s1 == 9u || s1 == 10u || s1 == 14u);
+                if (sameWallPlane && rowKindOk && matOk) {
+                  let rd = visRay(px);
+                  ${behind ? `let toward = dot(rd, g.starts.xyz);
+                  let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
+                  let nW = wallNormal(s00.z);
+                  let fx = f32(lpx.x & 1u) * 0.5;
+                  let fy = f32(lpx.y & 1u) * 0.5;
+                  let invZ = mix(mix(w00, w10, fx), mix(w01, w11, fx), fy);
+                  let fwdDot = dot(rd, g.forward);
+                  if (dot(rd, nW) < -0.15 && invZ > 0.0 && fwdDot > 1e-4) {
+                    let tEst = 1.0 / (invZ * fwdDot);
+                    let lv = g.level[0u];
+                    let slopeSlack = 4.5 * max(maxT4 - minT4, 0.0);
+                    let coneSlack = max(4.0 / lv.scale, 8.0 * g.pixel * max(g.detail, 1.0) * tEst);
+                    var ok = tEst > begins && tEst >= minT4 * 0.98 && tEst <= maxT4 * 1.02 && g.pixel * g.detail * tEst * lv.scale <= 3.5;
+                    if (ok && tp.beamFull.z != 0u) {
+                      ok = beamMinAt(px) >= minT4 - slopeSlack - coneSlack;
+                    }
+                    if (ok && FAR_MODEL && looks.far.w > 0.0) {
+                      let pFar = g.eye + rd * (tEst + 0.25 * (0.002 / lv.scale));
+                      let baseReach = select(reachAt(pFar, looks.far.w, looks.wedge, looks.bear, looks.keep0, looks.keep1), looks.far.w, (g.flags & 256u) != 0u);
+                      let farMargin = select(0.0, max(handoverBand(baseReach), min(250.0, baseReach * 0.05)), baseReach >= 500.0 && (g.flags & (64u | 256u)) == 0u);
+                      if (tEst > baseReach - farMargin && farHeld(pFar) && !edited(pFar)) { ok = false; }
+                    }
+                    if (ok) {
+                      let domFace = select(select(6u, 5u, nW.z > 0.0), select(2u, 1u, nW.x > 0.0), abs(nW.x) >= abs(nW.z));
+                      let nDom = vec3i(unpackFace(domFace));
+                      let pEst = g.eye + rd * tEst;
+                      let c0 = vec3i(floor((pEst - lv.boxMin) * lv.scale));
+                      let cFront = c0 + nDom;
+                      let cBack = c0 - nDom;
+                      let cOut = vec3i(floor((pEst + nW * (0.85 * ROAD_UNIT) - lv.boxMin) * lv.scale));
+                      let boxI = vec3i(lv.boxSize);
+                      if (all(c0 >= vec3i(0)) && all(c0 < boxI) && all(cFront >= vec3i(0)) && all(cFront < boxI) && all(cBack >= vec3i(0)) && all(cBack < boxI) && all(cOut >= vec3i(0)) && all(cOut < boxI)) {
+                        let p0 = flatProbePair(c0, cFront, 0u);
+                        var wCell = c0;
+                        var wKind = 0u;
+                        if (p0.x != 0u) {
+                          if (p0.y == 0u) { wKind = p0.x; }
+                        } else {
+                          wCell = cBack;
+                          wKind = kindExactAt(cBack, 0u);
+                        }
+                        let clearOut = select(all(cOut == cFront), all(cOut == c0), p0.x == 0u) || !solidAt(cOut, 0u);
+                        if (wKind != 0u && clearOut && (wKind == k00 || wKind == k01)) {
+                          flatRefinedReq = 2u;
+                          flatWallTurn = wTag0 & 4095u;
+                          flatWallT = tEst;
+                          flatStored = false;
+                          doFlatStore = true;
+                          flatCell = wCell + lv.cells;
+                          flatKind = wKind;
+                          flatFace = domFace;
+                          flatT = tEst;
+                          flatRd = rd;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }` : ''}
+            if (doFlatStore) {
+              work = 1u;
+              storeOpaque(vec2i(px), flatRd, flatCell, l00, flatKind, flatFace, flatT, flatMeta);
+              ${world.options.surveyedWalls ? 'resolved = select(flatStored, true, flatRefinedReq == 0u); flatRefinedReq = 0u;' : 'resolved = true;'}
             }
           }
         }
@@ -839,13 +1142,17 @@ fn cs_vis_flat(
   }
 
   var localSlot = 0u;
+  // 2D Morton (Z-order) bitmask compaction keeps 2x2 and 4x4 sub-tile edge pixels contiguous inside each 32-thread warp (#2646).
+  let mx = (lid.x & 1u) | ((lid.x & 2u) << 1u) | ((lid.x & 4u) << 2u);
+  let my = (lid.y & 1u) | ((lid.y & 2u) << 1u) | ((lid.y & 4u) << 2u);
+  let mIdx = mx | (my << 1u);
   if (needEdge) {
-    localSlot = atomicAdd(&wgEdgeCount, 1u);
+    atomicOr(&wgEdgeMask[mIdx >> 5u], 1u << (mIdx & 31u));
   }
   workgroupBarrier();
 
   if (lidx == 0u) {
-    let n = atomicLoad(&wgEdgeCount);
+    let n = countOneBits(atomicLoad(&wgEdgeMask[0])) + countOneBits(atomicLoad(&wgEdgeMask[1]));
     if (n > 0u) {
       let base = atomicAdd(&edgeArgsRW.count, n);
       wgBase = base;
@@ -865,6 +1172,10 @@ fn cs_vis_flat(
   workgroupBarrier();
 
   if (needEdge) {
+    let m0 = atomicLoad(&wgEdgeMask[0]);
+    let m1 = atomicLoad(&wgEdgeMask[1]);
+    let loMask = (1u << (mIdx & 31u)) - 1u;
+    localSlot = select(countOneBits(m0 & loMask), countOneBits(m0) + countOneBits(m1 & loMask), mIdx >= 32u);
     let px = tp.onlyRect.xy + lpx;
     let outIdx = wgBase + localSlot;
     if (outIdx < arrayLength(&edgeListRW)) {
