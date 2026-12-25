@@ -56,7 +56,7 @@ fn plan_of(site: &Site) -> CommPlan {
     let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
-    let (door, stair) = common::layout_stair_for(w, corner, choices.ground.prefer_side_stair, choices.ground.trade);
+    let (door, stair) = common::layout_stair_for(site, &choices, w, d, corner);
     let ground = common::plan_ground(site, &choices, w, stair, door);
     let upper = common::plan_upper_layout(site, &choices, w, d, corner, stair, door);
 
@@ -104,7 +104,7 @@ pub fn house(site: &Site) -> House {
         let base_top = plan.first() - 18;
         let base_band = if site.dark_base() {
             Some((p.base, base_top))
-        } else if cp.ground.trade == HouseTrade::Stoop {
+        } else if cp.ground.trade == HouseTrade::Stoop || cp.ground.garage_stoop {
             Some((p.base, cp.ground.lobby))
         } else {
             None
@@ -126,7 +126,7 @@ pub fn house(site: &Site) -> House {
     }
     let lowest = cp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(cp.ground.street_y);
     let dig_y = common::dig_level(site, lowest);
-    let front_clear = if cp.upper.bay_mode != EffectiveBay::None || cp.ground.trade == HouseTrade::Stoop { 100 } else { 80 };
-    let side_clear = if cp.upper.bay_mode != EffectiveBay::None { 72 } else { 48 };
+    let front_clear = if cp.upper.bay_mode != EffectiveBay::None || cp.upper.has_turret || cp.ground.trade == HouseTrade::Stoop || cp.ground.garage_stoop { 100 } else { 80 };
+    let side_clear = if cp.upper.bay_mode != EffectiveBay::None || cp.upper.has_turret { 72 } else { 48 };
     common::finish_house(b, site, plan, right, dig_y, front_clear, side_clear)
 }

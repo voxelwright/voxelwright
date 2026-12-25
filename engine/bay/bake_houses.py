@@ -98,6 +98,14 @@ WIN_EXTRA_CODES = {name: idx for idx, name in enumerate(WIN_EXTRAS)}
 
 STYLES = ("Edwardian", "BrickCommercial", "StuccoApartment", "VictorianFlat", "ModernFlat")
 STYLE_CODES = {name: idx for idx, name in enumerate(STYLES)}
+STYLE_DEFAULT_CLADDING = {
+    "Edwardian": "brick",
+    "BrickCommercial": "brick",
+    "StuccoApartment": "stucco",
+    "VictorianFlat": "clapboard",
+    "ModernFlat": "concrete",
+}
+AUDITED_LOW_PRECISION_SOCKETS = ("railing", "blade")
 STYLE_ALIASES = {
     "edwardian": 0,
     "brickcommercial": 1,
@@ -1212,19 +1220,19 @@ def _extract_view_consensus(obs_row):
         return sorted(counts.items(), key=lambda kv: (-kv[1], str(kv[0])))[0][0]
 
     out = {}
-    skin = pick_mode("skin", {"brick", "stucco", "clapboard", "concrete", "glass", "stone"})
+    skin = pick_mode("skin", {"brick", "stucco", "clapboard", "slats", "concrete", "glass", "stone"})
     if skin:
         out["skin"] = skin
     bay = pick_mode("bay", {"none", "recessed", "canted", "round", "turret", "square"}, skip_if_occluded=("upper",))
     if bay:
         out["bay"] = bay
-    roof = pick_mode("roofEdge", {"flat", "parapet", "cornice", "gable", "mansard", "slab"}, skip_if_occluded=("roof",))
+    roof = pick_mode("roofEdge", {"flat", "parapet", "cornice", "gable", "mansard", "pediment", "slab"}, skip_if_occluded=("roof",))
     if roof:
         out["roofEdge"] = "flat" if roof == "slab" else roof
     windows = pick_mode("windows", {"sash", "grouped", "ribbon", "arched", "full_height"}, skip_if_occluded=("upper",))
     if windows:
         out["windows"] = windows
-    ground = pick_mode("ground", {"shop", "garage", "garage_stoop", "lobby_portal", "stoop", "plain"}, skip_if_occluded=("ground",))
+    ground = pick_mode("ground", {"shop", "garage", "garage_stoop", "court", "lobby_portal", "stoop", "plain"}, skip_if_occluded=("ground",))
     if ground:
         out["ground"] = ground
     trim = pick_mode("trim", {"light", "dark", "matched", "accent"})
@@ -1517,6 +1525,16 @@ def map_house_record(
         bay_cols = 0 if lot.get("is_secondary") else shared_building["bay_cols"]
         trim_ci = shared_building["trim_ci"]
         shop_bays = 0 if lot.get("is_secondary") else shared_building["shop_bays"]
+        ground_pattern = "auto" if lot.get("is_secondary") else shared_building["ground_pattern"]
+        cladding = shared_building["cladding"]
+        bay_extra = "auto" if (lot.get("is_secondary") and shared_building["bay_extra"] == "turret") else shared_building["bay_extra"]
+        ornament2 = (
+            shared_building["ornament2"] & ORN2_BRACKET
+            if lot.get("is_secondary")
+            else shared_building["ornament2"]
+        )
+        undrawn_grammar = list(shared_building["undrawn_grammar"])
+        skipped_low_precision = list(shared_building["skipped_low_precision"])
         eave_abs_cells = shared_building["eave_abs_cells"]
         if eave_abs_cells is not None:
             delta_cells = eave_abs_cells - int(foot)
@@ -1558,21 +1576,26 @@ def map_house_record(
         obs_consensus = _extract_view_consensus(obs_row) if mode == "calibrated" else {}
         g2 = (grammar_v2_row.get("consensus") or {}) if (mode == "calibrated" and isinstance(grammar_v2_row, dict)) else {}
         if obs_consensus:
-            if "skin" not in calibrated_fields and "skin" in obs_consensus:
+            if ("skin" not in calibrated_fields or obs_consensus.get("skin") == "slats") and "skin" in obs_consensus:
                 skin = obs_consensus["skin"]
-                calibrated_fields.append("skin")
-            if "bay" not in calibrated_fields and "bay" in obs_consensus:
+                if "skin" not in calibrated_fields:
+                    calibrated_fields.append("skin")
+            if ("bay" not in calibrated_fields or obs_consensus.get("bay") in ("round", "turret", "recessed")) and "bay" in obs_consensus:
                 bay_form = obs_consensus["bay"]
-                calibrated_fields.append("bay")
-            if "roofEdge" not in calibrated_fields and "roofEdge" in obs_consensus:
+                if "bay" not in calibrated_fields:
+                    calibrated_fields.append("bay")
+            if ("roofEdge" not in calibrated_fields or obs_consensus.get("roofEdge") in ("pediment", "mansard")) and "roofEdge" in obs_consensus:
                 roof_edge = obs_consensus["roofEdge"]
-                calibrated_fields.append("roofEdge")
-            if "windows" not in calibrated_fields and "windows" in obs_consensus:
+                if "roofEdge" not in calibrated_fields:
+                    calibrated_fields.append("roofEdge")
+            if ("windows" not in calibrated_fields or obs_consensus.get("windows") == "full_height") and "windows" in obs_consensus:
                 window_style = obs_consensus["windows"]
-                calibrated_fields.append("windows")
-            if "ground" not in calibrated_fields and "ground" in obs_consensus:
+                if "windows" not in calibrated_fields:
+                    calibrated_fields.append("windows")
+            if ("ground" not in calibrated_fields or obs_consensus.get("ground") in ("garage_stoop", "court")) and "ground" in obs_consensus:
                 ground_style = obs_consensus["ground"]
-                calibrated_fields.append("ground")
+                if "ground" not in calibrated_fields:
+                    calibrated_fields.append("ground")
             if "fire_escape" in obs_consensus.get("sockets", ()) and "fire_escape" not in sockets:
                 sockets.append("fire_escape")
                 if "sockets" not in calibrated_fields:
@@ -1763,6 +1786,110 @@ def map_house_record(
                 bay_cols = 0
         shop_bays = max(0, min(6, int(g2.get("shop_bays") or 0)))
 
+        # ── Step 2 HSX2 carried traits + blind no-photo rules + explicit undrawn tracking ──
+        obs_sockets = set(obs_consensus.get("sockets") or ())
+        if obs_sockets and "sockets" not in calibrated_fields:
+            calibrated_fields.append("sockets")
+        skipped_low_precision = sorted(s for s in obs_sockets if s in AUDITED_LOW_PRECISION_SOCKETS)
+        undrawn_grammar = []
+        primary_seed = deterministic_seed(hc.pack_key(lot["replaces"]))
+        has_corner = (
+            "front" in lot["streets"]
+            and ("left" in lot["streets"] or "right" in lot["streets"])
+        )
+
+        # 1. Ground pattern (`garage_stoop` priority #1; `court` stored & flagged undrawn).
+        #    No-photo blind rule: pre-1946 residential garage lots (2+ storeys, 5.8..11.8 m wide, non-shopfront)
+        #    get `garage_stoop` (classic SF raised stoop beside street-level garage).
+        ground_pattern = "auto"
+        if ground_style == "garage_stoop" and total_floors >= 2:
+            trade_name = "garages"
+            ground_pattern = "garage_stoop"
+        elif ground_style == "court":
+            ground_pattern = "court"
+            undrawn_grammar.append("ground_court")
+        elif (
+            "ground" not in calibrated_fields
+            and trade_name == "garages"
+            and total_floors >= 2
+            and use in ("house", "flats", "assumed_flats", "apartments")
+            and period in ("to-1906", "1907-1929", "1930-1945")
+            and style_name in ("VictorianFlat", "Edwardian", "StuccoApartment")
+            and 5.8 <= lot["width_m"] <= 11.8
+            and not tile_shop
+        ):
+            ground_pattern = "garage_stoop"
+
+        # 2. Decoupled exterior cladding (`skin` audited at 89.4% accuracy on Gemma 4 31B;
+        #    blind no-photo rule comes directly from `house_priors` `skin` prediction).
+        cladding = "auto"
+        if skin in CLADDING_CODES and skin != "auto" and skin != STYLE_DEFAULT_CLADDING.get(style_name):
+            cladding = skin
+
+        # 3. Bay extra (`round` 100% P / 100% R; `turret` on 2-street corners; `recessed` flagged undrawn).
+        #    Blind no-photo rules:
+        #    - `turret`: pre-1906 2-street Victorian/Edwardian corners >= 7x7 m, 2+ storeys (~35% cadence).
+        #    - `round`: intentionally NO blind rule (2D footprints + 0.5 m lidar cannot distinguish curved bow
+        #      bays from 45-deg canted upper bays without imagery, so blind bay lots stay `canted`).
+        bay_extra = "auto"
+        if bay_form == "round":
+            bay_extra = "round"
+        elif bay_form == "turret":
+            if total_floors >= 2 and has_corner and lot["width_m"] >= 6.5 and lot["depth_m"] >= 6.5:
+                bay_extra = "turret"
+            else:
+                undrawn_grammar.append("turret_non_corner")
+        elif bay_form == "recessed":
+            bay_extra = "recessed"
+            undrawn_grammar.append("bay_recessed")
+        elif (
+            "bay" not in calibrated_fields
+            and period == "to-1906"
+            and style_name in ("VictorianFlat", "Edwardian")
+            and total_floors >= 2
+            and has_corner
+            and lot["width_m"] >= 7.0
+            and lot["depth_m"] >= 7.0
+            and (primary_seed % 20) < 7
+        ):
+            bay_extra = "turret"
+
+        # 4. Verified high-precision sockets into `ornament2` (`fascia` 100% P, `bracket` 100% P, `plant` 85.7% P).
+        #    Deliberately DO NOT carry `railing` (55.6% P) or `blade` (50.0% P).
+        ornament2 = 0
+        sockets_calibrated = mode == "calibrated" and bool(obs_consensus)
+        if "fascia" in obs_sockets or (
+            not sockets_calibrated
+            and trade_name in ("grocery", "cafe")
+            and lot["width_m"] >= 6.5
+        ):
+            ornament2 |= ORN2_FASCIA
+        if "bracket" in obs_sockets or (
+            not sockets_calibrated
+            and period in ("to-1906", "1907-1929")
+            and roof_extra != ROOF_EXTRA_GABLE_PEAK
+            and (
+                roof_edge == "cornice"
+                or (roof_edge == "inherit" and style_name in ("Edwardian", "VictorianFlat", "BrickCommercial"))
+            )
+        ):
+            ornament2 |= ORN2_BRACKET
+        if "plant" in obs_sockets or (
+            not sockets_calibrated
+            and (trade_name == "stoop" or ground_pattern == "garage_stoop")
+            and (primary_seed % 10) < 4
+        ):
+            ornament2 |= ORN2_PLANT
+
+        # 5. Track all undrawn grammar values explicitly so nothing is ever dropped silently.
+        if roof_extra == ROOF_EXTRA_PEDIMENT:
+            undrawn_grammar.append("roof_pediment")
+        elif roof_extra == ROOF_EXTRA_MANSARD:
+            undrawn_grammar.append("roof_mansard")
+        if window_style == "full_height":
+            undrawn_grammar.append("win_full_height")
+        undrawn_grammar = sorted(set(undrawn_grammar))
+
     wing_seams = int(lot.get("wing_seams") or 0)
     if lot.get("is_secondary"):
         ornament |= ORN_SECONDARY_WING
@@ -1804,6 +1931,14 @@ def map_house_record(
         record["wingSeams"] = wing_seams
     if shop_bays:
         record["shopBays"] = shop_bays
+    if ground_pattern != "auto":
+        record["groundPattern"] = ground_pattern
+    if cladding != "auto":
+        record["cladding"] = cladding
+    if bay_extra != "auto":
+        record["bayExtra"] = bay_extra
+    if ornament2:
+        record["ornament2"] = ornament2
 
     shared_out = {
         "style_name": style_name,
@@ -1818,6 +1953,12 @@ def map_house_record(
         "bay_cols": bay_cols,
         "trim_ci": trim_ci,
         "shop_bays": shop_bays,
+        "ground_pattern": ground_pattern,
+        "cladding": cladding,
+        "bay_extra": bay_extra,
+        "ornament2": ornament2,
+        "undrawn_grammar": undrawn_grammar,
+        "skipped_low_precision": skipped_low_precision,
         "eave_abs_cells": eave_abs_cells,
         "calibrated_fields": calibrated_fields,
         "colour_source": colour_source,
@@ -1836,6 +1977,12 @@ def map_house_record(
         "eave_m": eave_m,
         "roof_extra": roof_extra,
         "ornament": ornament,
+        "ground_pattern": ground_pattern,
+        "cladding": cladding,
+        "bay_extra": bay_extra,
+        "ornament2": ornament2,
+        "undrawn_grammar": undrawn_grammar,
+        "skipped_low_precision": skipped_low_precision,
         "shared": shared_out,
     }
     return record, meta
@@ -2170,6 +2317,7 @@ def bake_houses(
     *,
     mode="priors-only",
     splits=None,
+    neighbourhoods=None,
     priors_model=None,
     observations_paths=(),
     views_dirs=(),
@@ -2245,10 +2393,13 @@ def bake_houses(
 
     prot_id_set = set(prot_ids)
     prot_hood_set = set(prot_hoods)
+    hood_filter = set(neighbourhoods or ())
     selected = []
     seen_keys = set()
     for sname in target_splits:
         for b in all_splits[sname]:
+            if hood_filter and b.get("neighbourhood") not in hood_filter:
+                continue
             bk = hp.key_of(b["id"])
             if bk in seen_keys:
                 raise ValueError(f"duplicate building key in selected splits: {b['id']}")
@@ -2263,6 +2414,12 @@ def bake_houses(
     floors_counts = Counter()
     wall_ci_sources = Counter()
     street_sides_counts = Counter()
+    ground_pattern_counts = Counter()
+    cladding_counts = Counter()
+    bay_extra_counts = Counter()
+    ornament2_flag_counts = Counter()
+    skipped_low_precision_counts = Counter()
+    undrawn_by_kind = {}
     calibrated_buildings = 0
     crop_coloured_buildings = 0
     holdout_fitted = 0
@@ -2344,6 +2501,20 @@ def bake_houses(
         trade_counts[shared_state["trade_name"]] += 1
         floors_counts[str(shared_state["hse_floors"])] += 1
         wall_ci_sources[first_meta["wall_ci_source"]] += 1
+        ground_pattern_counts[shared_state["ground_pattern"]] += 1
+        cladding_counts[shared_state["cladding"]] += 1
+        bay_extra_counts[shared_state["bay_extra"]] += 1
+        orn2 = shared_state["ornament2"]
+        for bit, label in ((ORN2_FASCIA, "fascia"), (ORN2_BRACKET, "bracket"), (ORN2_PLANT, "plant")):
+            if orn2 & bit:
+                ornament2_flag_counts[label] += 1
+        for lp in shared_state["skipped_low_precision"]:
+            skipped_low_precision_counts[lp] += 1
+        for uk in shared_state["undrawn_grammar"]:
+            slot = undrawn_by_kind.setdefault(uk, {"count": 0, "sample_ids": []})
+            slot["count"] += 1
+            if len(slot["sample_ids"]) < 8:
+                slot["sample_ids"].append(b["id"])
         rect_vals.append(first_meta["rectangularity"])
 
     records.sort(key=lambda r: (hc.pack_key(r["replaces"]), r["id"]))
@@ -2355,6 +2526,7 @@ def bake_houses(
         "release": release,
         "mode": mode,
         "splits": target_splits,
+        "neighbourhoods": sorted(hood_filter) if hood_filter else None,
         "min_rectangularity": float(min_rectangularity),
         "holdout_splits": sorted({hp.HOLDOUT, *(holdout_splits or ())}),
         "exclude_splits": sorted(set(exclude_splits or ())),
@@ -2384,6 +2556,17 @@ def bake_houses(
             "floors": sorted_dist(floors_counts),
             "wall_ci_source": sorted_dist(wall_ci_sources),
             "streets": sorted_dist(street_sides_counts),
+            "hsx2_traits": {
+                "ground_pattern": sorted_dist(ground_pattern_counts),
+                "cladding": sorted_dist(cladding_counts),
+                "bay_extra": sorted_dist(bay_extra_counts),
+                "ornament2_flags": sorted_dist(ornament2_flag_counts),
+                "skipped_low_precision_fields": sorted_dist(skipped_low_precision_counts),
+            },
+            "undrawn_grammar": {
+                "total": sum(v["count"] for v in undrawn_by_kind.values()),
+                "by_kind": dict(sorted(undrawn_by_kind.items(), key=lambda kv: (-kv[1]["count"], kv[0]))),
+            },
         },
         "skipped_by_id": dict(sorted(skipped_ids.items())),
     }
@@ -2405,6 +2588,7 @@ def main(argv=None):
     parser.add_argument("--release", type=Path, default=DEFAULT_RELEASE, help="folder holding releases/<pin>/tiles")
     parser.add_argument("--pin", type=Path, default=hc.PIN, help="pinned release pointer JSON")
     parser.add_argument("--split", action="append", default=[], help="target split(s) to bake (default: all splits in manifest)")
+    parser.add_argument("--neighbourhood", action="append", default=[], help="optional neighbourhood filter within target splits")
     parser.add_argument("--priors-model", type=Path, help="learned priors JSON from house_priors.py")
     parser.add_argument("--observations", type=Path, nargs="+", action="extend", default=[], help="house_observe.py observations.json files (calibrated mode only)")
     parser.add_argument("--views-dir", type=Path, nargs="+", action="extend", default=[], help="house_views.py view directories for crop Lab colour sampling (calibrated mode only)")
@@ -2436,7 +2620,13 @@ def main(argv=None):
         if name not in all_splits:
             raise SystemExit(f"census has no split {name!r}, only {sorted(all_splits)}")
 
-    target_bounds = [b["bounds"] for name in target_splits for b in all_splits[name]]
+    hood_filter = set(args.neighbourhood or ())
+    target_bounds = [
+        b["bounds"]
+        for name in target_splits
+        for b in all_splits[name]
+        if not hood_filter or b.get("neighbourhood") in hood_filter
+    ]
     outlines_by_id, ground_grids, _key_report = read_tile_outlines(
         args.release,
         args.pin,
@@ -2450,6 +2640,7 @@ def main(argv=None):
         ground_grids,
         mode=args.mode,
         splits=target_splits,
+        neighbourhoods=args.neighbourhood,
         priors_model=model,
         observations_paths=args.observations,
         views_dirs=args.views_dir,

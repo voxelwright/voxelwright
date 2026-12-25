@@ -57,7 +57,7 @@ fn plan_of(site: &Site) -> StuccoPlan {
     let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
-    let (door, stair) = common::layout_stair_for(w, corner, choices.ground.prefer_side_stair, choices.ground.trade);
+    let (door, stair) = common::layout_stair_for(site, &choices, w, d, corner);
     let ground = common::plan_ground(site, &choices, w, stair, door);
     let upper = common::plan_upper_layout(site, &choices, w, d, corner, stair, door);
 
@@ -103,7 +103,13 @@ pub fn house(site: &Site) -> House {
     let all = |b: &mut Builder| {
         let steps = common::ground_halls(plan, &sp.ground, choices);
         let base_top = plan.first() - 16;
-        let base_band = (site.dark_base() || !site.has_data_overrides()).then_some((p.base, base_top));
+        let base_band = if site.dark_base() || !site.has_data_overrides() {
+            Some((p.base, base_top))
+        } else if sp.ground.garage_stoop {
+            Some((p.base, sp.ground.lobby))
+        } else {
+            None
+        };
         common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false });
         common::build_ground_facade(b, &p, plan, &sp.ground, site, choices, base_top);
         common::build_upper_layout(b, &p, plan, site, &sp.upper, choices, p.body, 130);
@@ -116,9 +122,12 @@ pub fn house(site: &Site) -> House {
         common::clip_party_overhangs(b, plan, STUCCO_STEP + 14);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
+    if choices.cladding.brick_wear {
+        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
+    }
     let lowest = sp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(sp.ground.street_y);
     let dig_y = common::dig_level(site, lowest);
-    let front_clear = if sp.upper.bay_mode != EffectiveBay::None || sp.ground.trade == HouseTrade::Stoop { 100 } else { 80 };
-    let side_clear = if sp.upper.bay_mode != EffectiveBay::None { 72 } else { 48 };
+    let front_clear = if sp.upper.bay_mode != EffectiveBay::None || sp.upper.has_turret || sp.ground.trade == HouseTrade::Stoop || sp.ground.garage_stoop { 100 } else { 80 };
+    let side_clear = if sp.upper.bay_mode != EffectiveBay::None || sp.upper.has_turret { 72 } else { 48 };
     common::finish_house(b, site, plan, right, dig_y, front_clear, side_clear)
 }

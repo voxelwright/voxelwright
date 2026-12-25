@@ -58,6 +58,8 @@ pub const CANT: u8 = 6;
 pub const OCT: u8 = 7;
 /// A box with a round head `p[0]` high.
 pub const ARCH: u8 = 8;
+/// A half-ellipse projecting toward low `o` from `hi.o`, `p[0]` thick (0: solid). Used for curved bow bay windows.
+pub const BOW: u8 = 9;
 
 /// Which cell sizes a solid is drawn in: bit k is cells of `1 << k`.
 pub const NEAREST: u8 = 1;
@@ -141,6 +143,14 @@ impl Solid {
             ARCH => {
                 let x = da / half_a;
                 (y0, y1 - p + p * (1.0 - x * x).max(0.0).sqrt())
+            }
+            BOW => {
+                let span_o = (o1 - o0).max(1.0);
+                let r = (da / half_a).hypot((o1 - o) / span_o);
+                if r > 1.0 || (p > 0.0 && r < 1.0 - p / half_a.min(span_o)) {
+                    return None;
+                }
+                (y0, y1)
             }
             _ => (y0, y1),
         };

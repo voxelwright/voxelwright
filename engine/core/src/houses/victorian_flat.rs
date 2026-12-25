@@ -58,7 +58,7 @@ fn plan_of(site: &Site) -> VicPlan {
     let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
-    let (door, stair) = common::layout_stair_for(w, corner, choices.ground.prefer_side_stair, choices.ground.trade);
+    let (door, stair) = common::layout_stair_for(site, &choices, w, d, corner);
     let ground = common::plan_ground(site, &choices, w, stair, door);
     let upper = common::plan_upper_layout(site, &choices, w, d, corner, stair, door);
 
@@ -117,7 +117,7 @@ pub fn house(site: &Site) -> House {
         let base_top = plan.first() - 16;
         let band_top = if site.dark_base() {
             base_top
-        } else if vp.ground.trade == HouseTrade::Stoop {
+        } else if vp.ground.trade == HouseTrade::Stoop || vp.ground.garage_stoop {
             vp.ground.lobby
         } else {
             vp.ground.lobby + 20
@@ -144,9 +144,12 @@ pub fn house(site: &Site) -> House {
         common::clip_party_overhangs(b, plan, GABLE_PEAK + 32);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
+    if choices.cladding.brick_wear {
+        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
+    }
     let lowest = vp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(vp.ground.street_y);
     let dig_y = common::dig_level(site, lowest);
-    let front_clear = if vp.upper.bay_mode != EffectiveBay::None || vp.ground.trade == HouseTrade::Stoop { 100 } else { 80 };
-    let side_clear = if vp.upper.bay_mode != EffectiveBay::None { 72 } else { 48 };
+    let front_clear = if vp.upper.bay_mode != EffectiveBay::None || vp.upper.has_turret || vp.ground.trade == HouseTrade::Stoop || vp.ground.garage_stoop { 100 } else { 80 };
+    let side_clear = if vp.upper.bay_mode != EffectiveBay::None || vp.upper.has_turret { 72 } else { 48 };
     common::finish_house(b, site, plan, right, dig_y, front_clear, side_clear)
 }

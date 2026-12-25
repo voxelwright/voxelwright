@@ -1802,3 +1802,78 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
     assert_eq!(ch.entry.portal, EntryStyle::ArchedPortal);
     assert!(ch.trim.railings && ch.trim.fascia_sign && ch.trim.blade_sign && ch.trim.balconies);
 }
+
+#[test]
+fn step2_garage_stoop_cladding_round_turret_and_sockets() {
+    use crate::kinds::{BRICK, LEAVES, PLASTER, WOOD, material};
+    use record::*;
+
+    // 1. Composite GarageStoop: emits BOTH street-level sectional garage door AND raised exterior stoop + walkable elevated stair hall.
+    let mut base_gar = data_site(HouseStyle::VictorianFlat, [900, 1200], 2, 0b0001, HouseTrade::Garages, 0, 26, 56, 0, 77, level_ground(0));
+    let h_gar = make(&base_gar);
+    base_gar.extras.ground_pattern = GroundPattern::GarageStoop as u8;
+    let h_gs = make(&base_gar);
+    assert_ne!(deep_house_fingerprint(&h_gar), deep_house_fingerprint(&h_gs), "GarageStoop must produce distinct composite geometry");
+    // Verify stoop steps project cleanly into front apron (`o <= -30`) at sidewalk grade, while raised front doorway sits at y = STOOP_RISE (32 q = 0.8 m).
+    let has_stoop_proj = h_gs.places.iter().any(|pl| {
+        let pt = &h_gs.parts[usize::from(pl.part)];
+        let slice = &h_gs.solids[pt.first as usize..(pt.first + pt.count) as usize];
+        slice.iter().any(|s| pl.at[2] + s.lo[2] <= -30 && pl.at[1] <= 4)
+    });
+    assert!(has_stoop_proj, "GarageStoop must project exterior stoop steps onto front apron");
+    // Verify open walkable doorway air at stoop threshold (`y = 1.0..2.0 m` above street grade at door mid `w/2 = 4.5 m`, `o = 0.15 m`).
+    let at = world(&h_gs, 45, 1);
+    let mut col = [0u16; 64];
+    h_gs.column(at, 0.05, 0.1, 0..32, &mut col);
+    assert!(col[10..20].iter().all(|&k| k == 0), "GarageStoop raised doorway must have clear walkable air at y=1.0..2.0 m, got {:?}", &col[8..22]);
+
+    // 2. Decoupled cladding switches exterior wall material truthfully across styles (Brick -> Stucco, Stucco -> Clapboard + Brick).
+    let mut s_bc = data_site(HouseStyle::BrickCommercial, [900, 1050], 2, 0b0001, HouseTrade::Grocery, 0, 36, 54, 0, 11, level_ground(0));
+    let h_bc_brick = make(&s_bc);
+    assert!(h_bc_brick.solids.iter().any(|s| material(s.kind) == BRICK));
+    s_bc.extras.cladding = Cladding::Stucco as u8;
+    let h_bc_stucco = make(&s_bc);
+    assert!(h_bc_stucco.solids.iter().any(|s| material(s.kind) == PLASTER), "Cladding::Stucco on BrickCommercial must emit PLASTER wall");
+    assert!(h_bc_stucco.skins.is_empty(), "Cladding::Stucco must disable brick tonal wear skin");
+
+    let mut s_sa = data_site(HouseStyle::StuccoApartment, [900, 1050], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 12, level_ground(0));
+    s_sa.extras.cladding = Cladding::Clapboard as u8;
+    let h_sa_wood = make(&s_sa);
+    assert!(h_sa_wood.solids.iter().any(|s| material(s.kind) == WOOD), "Cladding::Clapboard on StuccoApartment must emit WOOD wall");
+    s_sa.extras.cladding = Cladding::Brick as u8;
+    let h_sa_brick = make(&s_sa);
+    assert!(!h_sa_brick.skins.is_empty(), "Cladding::Brick on StuccoApartment must enable brick tonal wear skin");
+
+    // 3. BayExtra::Round emits curved BOW solids cleanly inside `o <= INTO` without leaking into interior rooms.
+    let mut s_round = data_site(HouseStyle::StuccoApartment, [950, 1100], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 21, level_ground(0));
+    let h_flat = make(&s_round);
+    s_round.extras.bay_extra = BayExtra::Round as u8;
+    let h_round = make(&s_round);
+    assert_ne!(deep_house_fingerprint(&h_flat), deep_house_fingerprint(&h_round));
+    assert!(h_round.solids.iter().any(|s| s.form == BOW), "BayExtra::Round must emit BOW half-ellipse geometry");
+
+    // 4. BayExtra::Turret on a 2-street corner emits an octagonal corner turret with spire cleanly clear of the stair hall.
+    let mut s_tur = data_site(HouseStyle::VictorianFlat, [1100, 1100], 2, 0b0011, HouseTrade::Grocery, 0, 36, 58, 0, 31, level_ground(0));
+    let h_notur = make(&s_tur);
+    s_tur.extras.bay_extra = BayExtra::Turret as u8;
+    let h_tur = make(&s_tur);
+    assert_ne!(deep_house_fingerprint(&h_notur), deep_house_fingerprint(&h_tur));
+    assert!(h_tur.solids.iter().any(|s| s.form == OCT), "BayExtra::Turret on corner must emit OCT turret geometry");
+
+    // 5. Verified sockets: ORN2_FASCIA, ORN2_BRACKET, ORN2_PLANT each produce distinct, clean facade geometry.
+    let mut s_sock = data_site(HouseStyle::StuccoApartment, [1000, 1050], 2, 0b0001, HouseTrade::Grocery, 0, 36, 54, 0, 41, level_ground(0));
+    let h_plain = make(&s_sock);
+    s_sock.extras.ornament2 = ORN2_FASCIA;
+    let h_fascia = make(&s_sock);
+    assert_ne!(deep_house_fingerprint(&h_plain), deep_house_fingerprint(&h_fascia), "ORN2_FASCIA must emit commercial fascia entablature");
+
+    s_sock.extras.ornament2 = ORN2_BRACKET;
+    let h_br = make(&s_sock);
+    assert_ne!(deep_house_fingerprint(&h_plain), deep_house_fingerprint(&h_br), "ORN2_BRACKET must emit eave brackets on parapet rooflines");
+
+    s_sock.extras.ornament2 = ORN2_PLANT;
+    let h_plant = make(&s_sock);
+    assert_ne!(deep_house_fingerprint(&h_plain), deep_house_fingerprint(&h_plant), "ORN2_PLANT must emit flanking entry planters");
+    let has_leaves = h_plant.solids.iter().any(|s| material(s.kind) == LEAVES);
+    assert!(has_leaves, "ORN2_PLANT planter must include LEAVES greenery");
+}

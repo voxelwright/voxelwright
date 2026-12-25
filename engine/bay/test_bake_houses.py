@@ -854,5 +854,124 @@ class WireParityTests(unittest.TestCase):
             self.assertEqual(bytes.fromhex(res.stdout), py_bytes)
 
 
+class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
+    def test_consensus_extracts_pediment_court_slats_and_carried_traits_with_undrawn_visibility(self):
+        # Verify `_extract_view_consensus` preserves pediment, court, slats, garage_stoop, round, turret, and sockets.
+        obs_row = {
+            "fronts": [
+                {
+                    "front": 0,
+                    "primary": True,
+                    "views": [
+                        view(
+                            "v0",
+                            floors=3,
+                            ground="garage_stoop",
+                            bay="round",
+                            count=2,
+                            roofEdge="pediment",
+                            windows="sash",
+                            skin="slats",
+                            trim="light",
+                            sockets=["fascia", "bracket", "plant", "railing", "blade"],
+                        )
+                    ],
+                }
+            ]
+        }
+        cons = bh._extract_view_consensus(obs_row)
+        self.assertEqual(cons["skin"], "slats")
+        self.assertEqual(cons["roofEdge"], "pediment")
+        self.assertEqual(cons["ground"], "garage_stoop")
+        self.assertEqual(cons["bay"], "round")
+        self.assertIn("fascia", cons["sockets"])
+        self.assertIn("railing", cons["sockets"])
+
+        # Verify court extraction too.
+        obs_court = {"fronts": [{"front": 0, "views": [view("c0", ground="court", roofEdge="mansard", bay="recessed", windows="full_height")]}]}
+        cons_c = bh._extract_view_consensus(obs_court)
+        self.assertEqual(cons_c["ground"], "court")
+        self.assertEqual(cons_c["roofEdge"], "mansard")
+        self.assertEqual(cons_c["bay"], "recessed")
+
+        # Full calibrated bake: carries garage_stoop, slats cladding, round bay, fascia/bracket/plant;
+        # deliberately SKIPS low-precision railing/blade; makes pediment undrawn explicitly visible in summary!
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            v1 = make_rect_verts(518400, 668800, 80, 150, street_sides=("front",), eave_abs=610)
+            o1 = make_outline_row(v1, base=500, wall=bt.WOOD | (37 << 8))
+            b1 = make_building_from_outline(10, o1, hood="Chinatown", year_built=1915, era="1907-1929", use="flats", units=2, storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=8.0)
+
+            v2 = make_rect_verts(518600, 668800, 100, 160, street_sides=("front",), eave_abs=620)
+            o2 = make_outline_row(v2, base=500, wall=bt.PLASTER | (44 << 8))
+            b2 = make_building_from_outline(11, o2, hood="North Beach", year_built=1912, era="1907-1929", use="flats", units=2, storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=10.0)
+
+            census = {
+                "version": 1,
+                "release": "rel-s2",
+                "splits": {
+                    "clay_powell": {"buildings": [b1]},
+                    "multi_neighbourhood_sample": {"buildings": [b2]},
+                },
+            }
+            outlines = {o1["id"]: o1, o2["id"]: o2}
+            obs_path = root / "obs.json"
+            obs_path.write_text(json.dumps({"release": "rel-s2", "split": "clay_powell", "synthetic": False, "buildings": [{"id": b1["id"], "neighbourhood": "Chinatown", "fronts": obs_row["fronts"]}]}))
+
+            recs, raw, summary = bh.bake_houses(
+                census,
+                outlines,
+                lambda x, z: 500.0,
+                mode="calibrated",
+                splits=["clay_powell"],
+                observations_paths=[obs_path],
+                holdout_neighbourhoods=("Noe Valley", "North Beach"),
+            )
+            self.assertEqual(len(recs), 1)
+            r1 = recs[0]
+            self.assertEqual(r1["trade"], "garages")
+            self.assertEqual(r1.get("groundPattern"), "garage_stoop")
+            self.assertEqual(r1.get("cladding"), "slats")
+            self.assertEqual(r1.get("bayExtra"), "round")
+            self.assertEqual(r1.get("roofExtra"), bh.ROOF_EXTRA_PEDIMENT)
+            orn2 = r1.get("ornament2", 0)
+            self.assertTrue(orn2 & bh.ORN2_FASCIA)
+            self.assertTrue(orn2 & bh.ORN2_BRACKET)
+            self.assertTrue(orn2 & bh.ORN2_PLANT)
+            self.assertFalse(orn2 & bh.ORN2_RAILING, "low-precision railing (55.6% P) must NOT be carried")
+            self.assertFalse(orn2 & bh.ORN2_BLADE, "low-precision blade (50.0% P) must NOT be carried")
+
+            # Summary explicitly exposes skipped low-precision fields AND undrawn grammar (pediment).
+            hsx2_sum = summary["counts"]["hsx2_traits"]
+            self.assertEqual(hsx2_sum["ground_pattern"].get("garage_stoop"), 1)
+            self.assertEqual(hsx2_sum["skipped_low_precision_fields"].get("railing"), 1)
+            self.assertEqual(hsx2_sum["skipped_low_precision_fields"].get("blade"), 1)
+            undrawn = summary["counts"]["undrawn_grammar"]
+            self.assertGreaterEqual(undrawn["total"], 1)
+            self.assertIn("roof_pediment", undrawn["by_kind"])
+
+            # North Beach holdout isolation refuses leaked observations and filters cleanly via `neighbourhoods`.
+            nb_leak = root / "nb_leak.json"
+            nb_leak.write_text(json.dumps({"release": "rel-s2", "split": "multi_neighbourhood_sample", "synthetic": False, "buildings": [{"id": b2["id"], "neighbourhood": "North Beach", "fronts": []}]}))
+            with self.assertRaises(ValueError):
+                bh.bake_houses(census, outlines, lambda x, z: 500.0, mode="calibrated", observations_paths=[nb_leak], holdout_neighbourhoods=("Noe Valley", "North Beach"))
+
+            nb_recs, _, nb_sum = bh.bake_houses(
+                census,
+                outlines,
+                lambda x, z: 500.0,
+                mode="priors-only",
+                splits=["multi_neighbourhood_sample"],
+                neighbourhoods=["North Beach"],
+                holdout_neighbourhoods=("Noe Valley", "North Beach"),
+            )
+            self.assertEqual(len(nb_recs), 1)
+            self.assertEqual(nb_sum["counts"]["holdout_fitted"], 1)
+            self.assertEqual(nb_sum["counts"]["holdout_photo_hits"], 0)
+            self.assertEqual(nb_sum["neighbourhoods"], ["North Beach"])
+            # Pre-1930 Edwardian/Victorian in blind priors-only mode gets brackets (and stucco cladding decoupled if stucco skin).
+            self.assertTrue(nb_recs[0].get("ornament2", 0) & bh.ORN2_BRACKET)
+
+
 if __name__ == "__main__":
     unittest.main()

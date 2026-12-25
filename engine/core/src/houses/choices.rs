@@ -182,19 +182,28 @@ impl HouseChoices {
         let cladding = CladdingSlot {
             kind: cladding_kind,
             wood_bulkhead: matches!(style, HouseStyle::Edwardian | HouseStyle::VictorianFlat),
-            clapboard_groove: if cladding_kind == Cladding::Clapboard { Some(8) } else { None },
+            clapboard_groove: match cladding_kind {
+                Cladding::Clapboard => Some(8),
+                Cladding::Slats => Some(6),
+                _ => None,
+            },
             brick_wear: cladding_kind == Cladding::Brick,
         };
 
         // 2. Bay slot.
-        let bay_mode = match site.bay_override() {
-            BayOverride::StyleDefault => match style {
-                HouseStyle::Edwardian | HouseStyle::VictorianFlat => EffectiveBay::Canted,
-                HouseStyle::BrickCommercial | HouseStyle::StuccoApartment | HouseStyle::ModernFlat => EffectiveBay::None,
-            },
-            BayOverride::None => EffectiveBay::None,
-            BayOverride::Canted => EffectiveBay::Canted,
-            BayOverride::Square => EffectiveBay::Square,
+        let bay_extra = ex.bay_extra_kind();
+        let bay_mode = if bay_extra == BayExtra::Round {
+            EffectiveBay::Round
+        } else {
+            match site.bay_override() {
+                BayOverride::StyleDefault => match style {
+                    HouseStyle::Edwardian | HouseStyle::VictorianFlat => EffectiveBay::Canted,
+                    HouseStyle::BrickCommercial | HouseStyle::StuccoApartment | HouseStyle::ModernFlat => EffectiveBay::None,
+                },
+                BayOverride::None => EffectiveBay::None,
+                BayOverride::Canted => EffectiveBay::Canted,
+                BayOverride::Square => EffectiveBay::Square,
+            }
         };
         let default_bay_cap = match style {
             HouseStyle::Edwardian | HouseStyle::BrickCommercial | HouseStyle::VictorianFlat => BayCapStyle::Cornice,
@@ -209,7 +218,7 @@ impl HouseChoices {
         };
         let bay = BaySlot {
             mode: bay_mode,
-            extra: ex.bay_extra_kind(),
+            extra: bay_extra,
             twin_bays: ex.has(ORN_TWIN_BAYS),
             auto_twin_narrow: matches!(style, HouseStyle::VictorianFlat),
             victorian_bay_trim: matches!(style, HouseStyle::VictorianFlat) && site.window_override() == WindowOverride::StyleDefault,

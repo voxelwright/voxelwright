@@ -179,7 +179,7 @@ fn data_driven_house(site: &Site) -> House {
     let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
-    let (door, stair) = common::layout_stair_for(w, corner, choices.ground.prefer_side_stair, choices.ground.trade);
+    let (door, stair) = common::layout_stair_for(site, &choices, w, d, corner);
     let gp = common::plan_ground(site, &choices, w, stair, door);
     let upper = common::plan_upper_layout(site, &choices, w, d, corner, stair, door);
 
@@ -217,18 +217,24 @@ fn data_driven_house(site: &Site) -> House {
     };
 
     let mut b = Builder::default();
-    let bay_wall = if site.wall_ci > 0 { p.body } else { p.trim };
+    let bay_wall = if site.wall_ci > 0 || site.extras.cladding_kind() != Cladding::Auto { p.body } else { p.trim };
     let all = |b: &mut Builder| {
         let steps = common::ground_halls(&plan, &gp, &choices);
         let base_top = plan.first() - 18;
         let base_band = if site.dark_base() {
             Some((p.base, base_top))
-        } else if gp.trade == HouseTrade::Stoop {
+        } else if gp.trade == HouseTrade::Stoop || gp.garage_stoop {
             Some((p.base, gp.lobby))
         } else {
             None
         };
-        common::shell(b, &p, &plan, &steps, ShellOpts { base_band, clapboard: None, legacy_shell: false });
+        common::shell(
+            b,
+            &p,
+            &plan,
+            &steps,
+            ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false },
+        );
         common::build_ground_facade(b, &p, &plan, &gp, site, &choices, base_top);
         common::build_upper_layout(b, &p, &plan, site, &upper, &choices, bay_wall, 50);
         common::build_roofline(b, &p, &plan, &upper, &choices, bay_wall);
@@ -240,11 +246,13 @@ fn data_driven_house(site: &Site) -> House {
         common::clip_party_overhangs(b, &plan, 24);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
+    if choices.cladding.brick_wear {
+        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
+    }
     let lowest = gp.zones.iter().map(|z| z.floor).min().unwrap_or(gp.lobby).min(gp.lobby).min(gp.street_y);
     let dig_y = common::dig_level(site, lowest);
-    let front_clear = if upper.bay_mode != EffectiveBay::None || gp.trade == HouseTrade::Stoop { 100 } else { 80 };
-    let side_clear = if upper.bay_mode != EffectiveBay::None { 72 } else { 48 };
+    let front_clear = if upper.bay_mode != EffectiveBay::None || upper.has_turret || gp.trade == HouseTrade::Stoop || gp.garage_stoop { 100 } else { 80 };
+    let side_clear = if upper.bay_mode != EffectiveBay::None || upper.has_turret { 72 } else { 48 };
     common::finish_house(b, site, &plan, right, dig_y, front_clear, side_clear)
 }
 

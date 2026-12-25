@@ -430,6 +430,122 @@ impl SquareBay {
     }
 }
 
+/// Curved semicircular/elliptical San Francisco bow bay window (`BayExtra::Round`), built strictly in `o <= INTO`
+/// via the [`BOW`] half-ellipse primitive with curved floor slabs, mouldings, and three arc-arranged windows.
+#[derive(Clone, Copy)]
+pub struct RoundBay {
+    pub w: i16,
+    pub out: i16,
+}
+
+impl RoundBay {
+    fn band(&self, kind: Kind, y: [i16; 2], e: i16) -> Solid {
+        let s = (self.w / 2 + e).max(12);
+        let out = (self.out + e).max(8);
+        Solid::new(kind, [-s, s], y, [-out, INTO]).form(BOW, 0, 0)
+    }
+
+    fn shell(&self, kind: Kind, y: [i16; 2]) -> Solid {
+        let s = (self.w / 2).max(16);
+        Solid::new(kind, [-s, s], y, [-self.out, INTO]).form(BOW, WALL, 0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build(
+        &self,
+        b: &mut Builder,
+        p: &Paint,
+        floors: &[i16],
+        sill: i16,
+        high: i16,
+        wall_kind: Kind,
+        win_fn: impl Fn(&mut Builder, &Paint, i16, i16, u8) -> u16,
+        dress: impl Fn(usize, usize) -> u8,
+    ) {
+        if floors.len() < 2 {
+            return;
+        }
+        let s = self.w / 2;
+        let [Some(&first), Some(&last)] = [floors.first(), floors.last()] else { return };
+        b.put(self.band(wall_kind, [first - SLAB, last], 0).seen(FAR));
+        // Angled lattices for the curved shoulder windows so diagonal sash bars render crisply.
+        let side_a = f32::from(s) * 0.62;
+        let side_o = -f32::from(self.out) * 0.62;
+        let cheek_half = (self.out * 3 / 4).clamp(18, 28);
+        for (a, turn) in [(-side_a, 7u8), (side_a, 1)] {
+            b.at(a, 0.0, side_o, turn, |b| {
+                b.lattice([-cheek_half, cheek_half], [-18, WALL + 4], [first - SLAB - 18, last + 30]);
+            });
+        }
+        // Stepped curved corbel bowl supporting the bow bay from beneath.
+        for (i, e) in [-4, -14, -24].into_iter().enumerate() {
+            let y = first - SLAB - 6 * (i as i16 + 1);
+            b.put(self.band(p.trim, [y, y + 6], e).fine().seen(0b111));
+        }
+        for (n, pair) in floors.windows(2).enumerate() {
+            let [low, top] = [pair[0], pair[1]];
+            let ceiling = top - SLAB;
+            let clear = (ceiling - low).max(60);
+            let eff_sill = sill.min((clear - 44).max(16));
+            let eff_high = high.min((clear - eff_sill - 10).max(28));
+            b.put(self.band(p.trim, [low - SLAB, low], 0).seen(NEAR));
+            b.put(self.band(p.trim, [low - 7, low + 1], 2).fine());
+            b.put(self.band(p.trim, [low - 1, low + 2], 4).fine().seen(0b111));
+            b.put(self.band(p.shade, [low - 5, low - 3], 3).fine().seen(NEAREST));
+            // Extend interior hardwood floor into the bow and open the main wall cleanly.
+            b.put(Solid::new(p.floor, [-s, s], [low - 4, low], [-self.out, WALL]).form(BOW, 0, 0).seen(NEAR));
+            b.cut([-s + 10, s - 10], [low, ceiling], [-2, WALL + 1]);
+            for (x, room) in [(-s + 10, -s + 5), (s - 12, s - 10)] {
+                b.put(Solid::new(p.trim, [x, x + 2], [low, ceiling], [-6, WALL + 1]).fine().seen(NEAR));
+                b.put(Solid::new(p.trim, [room, room + 5], [low, ceiling], [WALL, WALL + 2]).fine().seen(NEAREST));
+            }
+            // Curved hollow masonry/wood shell (`WALL` thick) + three arc-arranged windows.
+            b.put(self.shell(wall_kind, [low, ceiling]).seen(NEAR));
+            let front_w = (self.w / 3 - 4).clamp(24, 38) & !1;
+            let side_w = (self.w / 4 - 4).clamp(20, 28) & !1;
+            let front = win_fn(b, p, front_w, eff_high, dress(n, 0));
+            b.stand(front, 0.0, f32::from(low + eff_sill), -f32::from(self.out), 0, false);
+            for (i, (a, turn)) in [(-side_a, 7u8), (side_a, 1)].into_iter().enumerate() {
+                let side = win_fn(b, p, side_w, eff_high, dress(n, 1 + i));
+                b.stand(side, a, f32::from(low + eff_sill), side_o, turn, false);
+            }
+        }
+    }
+
+    pub fn cornice(&self, b: &mut Builder, p: &Paint, wall_kind: Kind, roof: i16, top: i16) {
+        if top > roof {
+            b.put(self.band(wall_kind, [roof, top], 0).seen(ALL));
+        }
+        for (kind, y, e, levels) in profile(p) {
+            b.put(self.band(kind, [top + y[0], top + y[1]], e).fine().seen(levels));
+        }
+        let br = bracket(b, p);
+        b.stand(br, 0.0, f32::from(top), -f32::from(self.out), 0, false);
+        let side_a = f32::from(self.w / 2) * 0.62;
+        let side_o = -f32::from(self.out) * 0.62;
+        for (a, turn) in [(-side_a, 7u8), (side_a, 1)] {
+            b.stand(br, a, f32::from(top), side_o, turn, false);
+        }
+    }
+
+    pub fn parapet_cap(&self, b: &mut Builder, p: &Paint, wall_kind: Kind, roof: i16, top: i16) {
+        let coping = kind(CONCRETE, grey(3));
+        if top > roof + 3 {
+            b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
+        }
+        b.put(self.band(p.trim, [top - 10, top - 7], 2).fine().seen(0b111));
+        b.put(self.band(coping, [top - 3, top], 3).fine().seen(ALL));
+    }
+
+    pub fn flat_coping(&self, b: &mut Builder, p: &Paint, wall_kind: Kind, roof: i16, top: i16) {
+        if top > roof + 3 {
+            b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
+        }
+        b.put(self.band(p.trim, [top - 3, top], 2).fine().seen(ALL));
+        b.put(self.band(p.shade, [top - 5, top - 3], 1).fine().seen(0b11));
+    }
+}
+
 /// The main cornice's bands, from its foot up: kind, heights from its top, how far out, and in which cell sizes.
 pub fn profile(p: &Paint) -> [(Kind, [i16; 2], i16, u8); 8] {
     let cs = super::tuning::active().cornice_out_scale;
@@ -455,6 +571,58 @@ pub fn bracket(b: &mut Builder, p: &Paint) -> u16 {
         b.put(Solid::new(p.trim, [-3, 3], [-38, -30], [-6, 0]).fine().seen(0b11));
         b.put(Solid::new(p.shade, [-1, 1], [-36, -17], [-19, 0]).fine().seen(NEAREST));
         b.put(Solid::new(p.trim, [-4, 4], [-17, -15], [-19, 0]).fine().seen(NEAREST));
+    })
+}
+
+/// A prominent deep scrolled corner/bay-framing corbel bracket (`ORN2_BRACKET`).
+pub fn corbel_bracket(b: &mut Builder, p: &Paint) -> u16 {
+    let p = *p;
+    b.part(format!("corbel {} {}", p.trim, p.shade), |b| {
+        b.put(Solid::new(p.trim, [-5, 5], [-24, -14], [-22, 0]).fine().seen(0b111));
+        b.put(Solid::new(p.trim, [-4, 4], [-34, -24], [-14, 0]).fine().seen(0b111));
+        b.put(Solid::new(p.trim, [-4, 4], [-44, -34], [-8, 0]).fine().seen(0b11));
+        b.put(Solid::new(p.shade, [-2, 2], [-42, -16], [-23, 0]).fine().seen(NEAREST));
+        b.put(Solid::new(p.trim, [-6, 6], [-16, -13], [-24, 0]).fine().seen(0b111));
+    })
+}
+
+/// Bracketed eave frieze band under a flat or parapet roofline (`ORN2_BRACKET`).
+pub fn eave_brackets(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
+    let long = a[1] - a[0];
+    if long < 36 {
+        return;
+    }
+    b.put(Solid::new(p.trim, a, [top - 14, top - 8], [-12, INTO]).fine().seen(0b111));
+    b.put(Solid::new(p.shade, a, [top - 16, top - 14], [-9, INTO]).fine().seen(0b11));
+    let br = bracket(b, p);
+    let n = (long / 32).max(2);
+    for i in 0..n {
+        let x = f32::from(a[0]) + (f32::from(i) + 0.5) * f32::from(long) / f32::from(n);
+        b.stand(br, x, f32::from(top + 2), 0.0, 0, false);
+    }
+}
+
+/// Sidewalk / entry masonry planter box with trimmed greenery (`ORN2_PLANT`, strictly outside doorway walk path).
+pub fn entry_planter(b: &mut Builder, p: &Paint, seed: u32) -> u16 {
+    let pot = kind(CONCRETE, grey(5));
+    let rim = p.trim;
+    let soil = kind(ROCK, colour(1, 9));
+    let g0 = kind(LEAVES, colour(7, 5));
+    let g1 = kind(LEAVES, colour(7, 7));
+    let variant = seed & 1;
+    b.thing(format!("entry planter {variant} {rim}"), |b| {
+        b.put(Solid::new(pot, [-7, 7], [-12, 16], [-7, 7]).fine().seen(0b111));
+        b.put(Solid::new(rim, [-8, 8], [14, 17], [-8, 8]).fine().seen(0b111));
+        b.put(Solid::new(soil, [-6, 6], [15, 17], [-6, 6]).fine().seen(NEAREST));
+        // Sculpted boxwood / bay-laurel shrub clusters above the planter rim.
+        if variant == 0 {
+            b.put(Solid::new(g0, [-9, 9], [17, 34], [-9, 9]).form(ROUND, 0, 20).fine().seen(0b111));
+            b.put(Solid::new(g1, [-7, 7], [28, 42], [-7, 7]).form(ROUND, 0, 40).fine().seen(0b111));
+        } else {
+            b.put(Solid::new(g1, [-8, 8], [17, 31], [-8, 8]).form(ROUND, 0, 15).fine().seen(0b111));
+            b.put(Solid::new(g0, [-10, 4], [24, 38], [-6, 8]).form(ROUND, 0, 35).fine().seen(0b111));
+            b.put(Solid::new(g0, [-3, 10], [26, 40], [-8, 6]).form(ROUND, 0, 35).fine().seen(0b111));
+        }
     })
 }
 
