@@ -111,12 +111,12 @@ const PARTS = {
   ] },
   HAS_TREADS: { stuff: [1, 3, 4, 6, 7], marks: [['litPrimary', 'let ground =']] },
   HAS_MASONRY: { stuff: [8, 9, 14], marks: [
-    ['wallDetail', 'let across = u / 2.2'], ['wallDetail', 'SURFACE_STONE'], ['wallDetail', 'SURFACE_PAINTED'], ['wallDetail', 'SURFACE_STUCCO'],
+    ['wallDetail', 'let across = u / 2.2'], ['wallDetail', 'SURFACE_STONE'], ['wallDetail', 'SURFACE_STUCCO'],
     ['litPrimary', 'cellThickness(cLocal, g.sun, hit.level, 9u, 3)'], ['litPrimary', 'mortarM = max('], ['surfaceOf', 'evalAwningWindNormal('],
   ] },
   HAS_SOFT: { stuff: [1, 2, 3, 4, 10, 13], marks: [
     ['surfaceOf', 'let hillDetail ='], ['surfaceOf', 'evalLeafClusterDetail('], ['litPrimary', 'cellThickness(cLocal, g.sun, hit.level, 13u, 5)'],
-    ['litPrimary', 'leafNight('], ['fs', 'let isSwayLeaf ='], ['wallDetail', 'SURFACE_WOOD'],
+    ['litPrimary', 'leafNight('], ['fs', 'let isSwayLeaf ='], ['wallDetail', 'SURFACE_PAINTED'], ['wallDetail', 'SURFACE_WOOD'],
   ] },
   HAS_OPAQUE: { stuff: [7, 8, 9, 10, 12, 14], marks: [['surfaceOf', 'wallDetail('], ['litPrimary', 'stepWall(']] },
   HAS_CLEAR: { stuff: [5, 11], marks: [

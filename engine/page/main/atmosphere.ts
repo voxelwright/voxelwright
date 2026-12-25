@@ -205,9 +205,9 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
     shown.direct = direct
     march.light(sun, day, low, direct)
     march.moon = effMoon
-    // Full day is 1, dusk and night 0. Keep night saturation natural (1.05) and contrast gentler (0.22 vs 0.35) so dark car paint stays readable without oversaturating red cars.
-    grade[0] = own ? own[0] : 1.05
-    grade[1] = own ? own[1] : 0.22
+    // Plaster & Chrome (#2648): neutral saturation (1.00) and gentle contrast (0.16) so shadows stay open and materials read truthfully across all hours.
+    grade[0] = own ? own[0] : 1.00
+    grade[1] = own ? own[1] : 0.16
     deps.getSmoke?.()?.light(sun, day)
     deps.getDebris?.()?.light(sun, day, direct)
     deps.getWater?.()?.light(sun, day)

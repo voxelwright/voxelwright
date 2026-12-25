@@ -1,5 +1,5 @@
 // The shade pass WGSL, split from march-shade.ts (#1603). `shadeCode` joins the chunks back into one module.
-import { STYLE_C, LIT_PANE_SURFACE, styleCWallWgsl } from '../style.ts'
+import { STYLE_C, LIT_PANE_SURFACE } from '../style.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { wgslF32, STYLE_C_WATER_REFL } from '../march-shade-wgsl.ts'
@@ -85,7 +85,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     let ps = pagedUnpackSurface(sh.x);
     if (ps.valid && ps.materialClass == stuff) {
       if (!(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) {
-        albedo = ps.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''};
+        albedo = ps.albedo;
       }
       surfRough = ps.roughness;
       surfMet = ps.metallic;
@@ -95,7 +95,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
       if (hit.level >= 1u && shadeExtra.pagedMipInfo.y >= 16u && shadeExtra.pagedMipInfo.z > 0u) {
         let dm = sampleDirectionalMip(hit.cell, hit.level, n, shadeExtra.pagedMipInfo.x, shadeExtra.pagedMipInfo.y, shadeExtra.pagedMipInfo.w);
         if (dm.valid) {
-          albedo = dm.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''};
+          albedo = dm.albedo;
           if (shadeExtra.pagedMipInfo.z >= 2u) { surfRough = max(surfRough, dm.sggxRough); }
           if (dm.emissive > 0.005) {
             surfGlow = max(surfGlow, dm.emissive);
@@ -106,7 +106,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
       }
     }
   } else if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) {
-    albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''};
+    albedo = looks.palette[ci].rgb;
   }
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {

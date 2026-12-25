@@ -1,7 +1,6 @@
 // Track C half-resolution inputs: the half G-buffer, ReSTIR occlusion rays and patched velocity (#1603: split from march-trace.ts).
 import { type TraceCodeDeps, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL, treeCommonWgsl } from './common.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
-import { STYLE_C, styleCWallWgsl } from '../style.ts'
 import type { World } from '../world.ts'
 
 /**
@@ -109,7 +108,7 @@ struct HalfGbufOut {
   // Pack 1-based cascade LOD level (1..16 -> 1/255..16/255; 0/255 = untagged) into albedo.a for LOD-aware ReSTIR (#1768).
   let lodCodeNorm = f32(min(lodLevel + 1u, 16u)) / 255.0;
   var baseAlb = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { baseAlb = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { baseAlb = looks.palette[ci].rgb; }
   baseAlb = clamp(baseAlb, vec3f(0.04), vec3f(1.0));
   return HalfGbufOut(vec4f(n, min(linZ, 65000.0)), vec4f(vel, 0.0, 0.0), vec4f(surfRough, surfMet, wetSurf, surfTagNorm), vec4f(baseAlb, lodCodeNorm), d);
 }
