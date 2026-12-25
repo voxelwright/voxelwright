@@ -771,6 +771,14 @@ class WireParityTests(unittest.TestCase):
                 "trimCi": 44,
                 "wingSeams": bh.SIDE_BITS["back"],
                 "shopBays": 3,
+                "groundPattern": "garage_stoop",
+                "sideGround": "plain",
+                "cladding": "brick",
+                "bayExtra": "round",
+                "ornament2": bh.ORN2_RAILING | bh.ORN2_FASCIA | bh.ORN2_BLADE,
+                "entryStyle": "arched_portal",
+                "baseCi": 11,
+                "winExtra": "tripartite",
                 "seed": 12345,
                 "foot": 540,
                 "ground": {s: [0] * 9 for s in bh.SIDES},
@@ -802,14 +810,39 @@ class WireParityTests(unittest.TestCase):
         ]
         py_bytes = bh.encode_hse1_bytes(records)
         self.assertEqual(len(py_bytes), 8 + 2 * bh.HOUSE_BYTES + 8 + 2 * bh.HOUSE_EXTRAS_BYTES)
+        self.assertEqual(py_bytes[8 + 2 * bh.HOUSE_BYTES : 8 + 2 * bh.HOUSE_BYTES + 4], b"HSX2")
         decoded = bh.decode_hse1_bytes(py_bytes)
         self.assertEqual(decoded[0]["ornament"], records[0]["ornament"])
         self.assertEqual(decoded[0]["bayCols"], 4)
         self.assertEqual(decoded[0]["trimCi"], 44)
         self.assertEqual(decoded[0]["wingSeams"], bh.SIDE_BITS["back"])
         self.assertEqual(decoded[0]["shopBays"], 3)
+        self.assertEqual(decoded[0]["groundPattern"], bh.GROUND_PATTERN_CODES["garage_stoop"])
+        self.assertEqual(decoded[0]["sideGround"], bh.SIDE_GROUND_CODES["plain"])
+        self.assertEqual(decoded[0]["cladding"], bh.CLADDING_CODES["brick"])
+        self.assertEqual(decoded[0]["bayExtra"], bh.BAY_EXTRA_CODES["round"])
+        self.assertEqual(decoded[0]["ornament2"], bh.ORN2_RAILING | bh.ORN2_FASCIA | bh.ORN2_BLADE)
+        self.assertEqual(decoded[0]["entryStyle"], bh.ENTRY_STYLE_CODES["arched_portal"])
+        self.assertEqual(decoded[0]["baseCi"], 11)
+        self.assertEqual(decoded[0]["winExtra"], bh.WIN_EXTRA_CODES["tripartite"])
         self.assertEqual(decoded[1]["streets"], [])
         self.assertEqual(decoded[1]["roofExtra"], bh.ROOF_EXTRA_GABLE_PEAK)
+
+        # Legacy 8-byte HSX1 binary still decodes cleanly and zero-extends the new slots.
+        hse_only = py_bytes[: 8 + 2 * bh.HOUSE_BYTES]
+        hsx1 = bytearray(8 + 2 * bh.HSX1_BYTES)
+        struct.pack_into("<II", hsx1, 0, bh.HSX1_MAGIC, 2)
+        struct.pack_into("<8B", hsx1, 8, 0, records[0]["ornament"], 4, 44, bh.SIDE_BITS["back"], 3, 0, 0)
+        struct.pack_into("<8B", hsx1, 16, bh.ROOF_EXTRA_GABLE_PEAK, records[1]["ornament"], 0, 44, bh.SIDE_BITS["front"], 0, 0, 0)
+        leg_dec = bh.decode_hse1_bytes(hse_only + bytes(hsx1))
+        self.assertEqual(leg_dec[0]["bayCols"], 4)
+        self.assertEqual(leg_dec[0]["groundPattern"], 0)
+        self.assertEqual(leg_dec[1]["roofExtra"], bh.ROOF_EXTRA_GABLE_PEAK)
+        # Non-zero reserved byte in legacy HSX1 is rejected clearly.
+        bad_hsx1 = bytearray(hsx1)
+        bad_hsx1[14] = 1
+        with self.assertRaises(ValueError):
+            bh.decode_hse1_bytes(hse_only + bytes(bad_hsx1))
         with tempfile.TemporaryDirectory() as folder:
             jp = Path(folder) / "wings.json"
             jp.write_text(json.dumps(records))

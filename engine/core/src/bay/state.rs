@@ -246,7 +246,7 @@ pub fn load_rules() -> i32 {
     let mut extras: Option<Vec<crate::houses::HouseExtras>> = None;
     let mut tuning = crate::houses::tuning::HouseTuning::DEFAULT;
     let mut seen_hse1 = false;
-    let mut seen_hsx1 = false;
+    let mut seen_hsx = false;
     let mut seen_arc1 = false;
     let mut seen_htun = false;
     while !rest.is_empty() {
@@ -262,12 +262,12 @@ pub fn load_rules() -> i32 {
                 seen_hse1 = true;
                 rest = next;
             }
-            b"HSX1" if !seen_hsx1 => {
+            b"HSX1" | b"HSX2" if !seen_hsx => {
                 let Some((decoded, next)) = crate::houses::record::decode_extras_prefix(rest) else {
                     return -1;
                 };
                 extras = Some(decoded);
-                seen_hsx1 = true;
+                seen_hsx = true;
                 rest = next;
             }
             b"ARC1" if !seen_arc1 => {

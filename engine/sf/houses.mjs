@@ -24,8 +24,29 @@ export const MAX_WALL_CI = 247
 export const MAX_FLOORS = 10
 const KNOTS = 9
 export const HOUSE_BYTES = 40 + 2 * 4 * KNOTS
-export const HOUSE_EXTRAS_BYTES = 8
+export const HSX1_BYTES = 8
+export const HOUSE_EXTRAS_BYTES = 16
 const ORN_SECONDARY_WING = 1 << 6
+
+export const GROUND_PATTERNS = ['auto', 'garage_stoop', 'court', 'shop_stair']
+export const SIDE_GROUNDS = ['auto', 'plain', 'windows', 'garages', 'shop']
+export const CLADDINGS = ['auto', 'brick', 'stucco', 'clapboard', 'slats', 'concrete', 'stone']
+export const BAY_EXTRAS = ['auto', 'round', 'turret', 'recessed']
+export const ENTRY_STYLES = ['auto', 'standard', 'deco_portal', 'modern_side', 'arched_portal', 'recessed_alcove']
+export const WIN_EXTRAS = ['auto', 'full_height', 'tripartite', 'arched']
+
+function resolveEnumByte(value, names, label, id) {
+  if (value == null) return 0
+  if (Number.isInteger(value)) {
+    if (value < 0 || value > 255) throw new Error(`${id}: invalid ${label} ${value}`)
+    return value
+  }
+  if (typeof value === 'string') {
+    const idx = names.indexOf(value.trim().toLowerCase())
+    if (idx >= 0) return idx
+  }
+  throw new Error(`${id}: unknown ${label} ${JSON.stringify(value)}`)
+}
 
 const STYLE_ALIASES = new Map([
   ['edwardian', 0],
@@ -101,12 +122,17 @@ function validateHse1Buffer(buf, label = 'HSE1') {
   const count = bytes.readUInt32LE(4)
   const hseEnd = 8 + count * HOUSE_BYTES
   if (bytes.length === hseEnd) return bytes
-  if (bytes.length === hseEnd + 8 + count * HOUSE_EXTRAS_BYTES
-    && bytes.subarray(hseEnd, hseEnd + 4).toString('latin1') === 'HSX1'
-    && bytes.readUInt32LE(hseEnd + 4) === count) {
-    return bytes
+  if (bytes.length >= hseEnd + 8) {
+    const xMagic = bytes.subarray(hseEnd, hseEnd + 4).toString('latin1')
+    const xCount = bytes.readUInt32LE(hseEnd + 4)
+    if (xMagic === 'HSX2' && xCount === count && bytes.length === hseEnd + 8 + count * HOUSE_EXTRAS_BYTES) {
+      return bytes
+    }
+    if (xMagic === 'HSX1' && xCount === count && bytes.length === hseEnd + 8 + count * HSX1_BYTES) {
+      return bytes
+    }
   }
-  throw new Error(`${label}: expected ${hseEnd} bytes for ${count} houses, got ${bytes.length}`)
+  throw new Error(`${label}: expected ${hseEnd} bytes (or trailing HSX1/HSX2) for ${count} houses, got ${bytes.length}`)
 }
 
 /** An outline's bounds as `houses::record::key` has them. */
@@ -143,13 +169,30 @@ export function encodeHouses(records) {
     const trimCi = r.trimCi ?? r.trim_ci ?? 0
     const wingSeams = resolveWingSeams(r.wingSeams ?? r.wing_seams ?? 0, r.id)
     const shopBays = r.shopBays ?? r.shop_bays ?? 0
+    const groundPattern = resolveEnumByte(r.groundPattern ?? r.ground_pattern, GROUND_PATTERNS, 'groundPattern', r.id)
+    const sideGround = resolveEnumByte(r.sideGround ?? r.side_ground, SIDE_GROUNDS, 'sideGround', r.id)
+    const cladding = resolveEnumByte(r.cladding, CLADDINGS, 'cladding', r.id)
+    const bayExtra = resolveEnumByte(r.bayExtra ?? r.bay_extra, BAY_EXTRAS, 'bayExtra', r.id)
+    const ornament2 = r.ornament2 ?? 0
+    const entryStyle = resolveEnumByte(r.entryStyle ?? r.entry_style, ENTRY_STYLES, 'entryStyle', r.id)
+    const baseCi = r.baseCi ?? r.base_ci ?? 0
+    const winExtra = resolveEnumByte(r.winExtra ?? r.win_extra, WIN_EXTRAS, 'winExtra', r.id)
     if (!Number.isInteger(roofExtra) || roofExtra < 0 || roofExtra > 255) throw new Error(`${r.id}: invalid roofExtra ${roofExtra}`)
     if (!Number.isInteger(ornament) || ornament < 0 || ornament > 255) throw new Error(`${r.id}: invalid ornament ${ornament}`)
     if (!Number.isInteger(bayCols) || bayCols < 0 || bayCols > 255) throw new Error(`${r.id}: invalid bayCols ${bayCols}`)
     if (!Number.isInteger(trimCi) || trimCi < 0 || trimCi > MAX_WALL_CI) throw new Error(`${r.id}: trimCi must be in 0..=${MAX_WALL_CI}, got ${trimCi}`)
     if (!Number.isInteger(shopBays) || shopBays < 0 || shopBays > 255) throw new Error(`${r.id}: invalid shopBays ${shopBays}`)
-    if (roofExtra || ornament || bayCols || trimCi || wingSeams || shopBays) anyExtras = true
-    extrasRows[i] = [roofExtra, ornament, bayCols, trimCi, wingSeams, shopBays, 0, 0]
+    if (!Number.isInteger(ornament2) || ornament2 < 0 || ornament2 > 255) throw new Error(`${r.id}: invalid ornament2 ${ornament2}`)
+    if (!Number.isInteger(baseCi) || baseCi < 0 || baseCi > MAX_WALL_CI) throw new Error(`${r.id}: baseCi must be in 0..=${MAX_WALL_CI}, got ${baseCi}`)
+    if (roofExtra || ornament || bayCols || trimCi || wingSeams || shopBays
+      || groundPattern || sideGround || cladding || bayExtra || ornament2 || entryStyle || baseCi || winExtra) {
+      anyExtras = true
+    }
+    extrasRows[i] = [
+      roofExtra, ornament, bayCols, trimCi, wingSeams, shopBays,
+      groundPattern, sideGround, cladding, bayExtra, ornament2, entryStyle, baseCi, winExtra,
+      0, 0,
+    ]
 
     const streets = resolveStreets(r.streets, r.id, (ornament & ORN_SECONDARY_WING) !== 0)
     const scheme = r.scheme ?? 255
@@ -192,7 +235,7 @@ export function encodeHouses(records) {
   })
   if (!anyExtras) return out
   const hsx = Buffer.alloc(8 + list.length * HOUSE_EXTRAS_BYTES)
-  hsx.write('HSX1', 'latin1')
+  hsx.write('HSX2', 'latin1')
   hsx.writeUInt32LE(list.length, 4)
   for (let i = 0; i < list.length; i++) {
     const row = extrasRows[i], at = 8 + i * HOUSE_EXTRAS_BYTES

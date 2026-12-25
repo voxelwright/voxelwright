@@ -48,17 +48,23 @@ import house_census as hc
 import house_observe as ho
 import house_priors as hp
 
-# ── Locked HSE1 + optional HSX1 wire format constants (matching `engine/core/src/houses/record.rs` & `engine/sf/houses.mjs`) ──
+# ── Locked HSE1 + optional HSX2 (and legacy HSX1) wire format constants (matching `record.rs` & `houses.mjs`) ──
 HSE1_MAGIC = 0x31455348  # 'HSE1'
-HSX1_MAGIC = 0x31585348  # 'HSX1'
+HSX1_MAGIC = 0x31585348  # 'HSX1' (legacy 8 B/record)
+HSX2_MAGIC = 0x32585348  # 'HSX2' (enlarged 16 B/record)
 KNOTS = 9
 HOUSE_BYTES = 40 + 2 * 4 * KNOTS  # 112 bytes/record
-HOUSE_EXTRAS_BYTES = 8  # 8 bytes/record in optional trailing HSX1 section
+HSX1_BYTES = 8  # legacy 8 bytes/record
+HOUSE_EXTRAS_BYTES = 16  # enlarged 16 bytes/record in trailing HSX2 section
 
 ROOF_EXTRA_AUTO = 0
 ROOF_EXTRA_GABLE_PEAK = 1
 ROOF_EXTRA_PEDIMENT = 2
 ROOF_EXTRA_MANSARD = 3
+ROOF_EXTRA_HIPPED = 4
+ROOF_EXTRA_TILE_EAVE = 5
+ROOF_EXTRA_SHAPED_PARAPET = 6
+ROOF_EXTRA_PAGODA_EAVE = 7
 
 ORN_PILASTERS = 1 << 0
 ORN_ARCHED_LINTELS = 1 << 1
@@ -68,6 +74,27 @@ ORN_TWIN_BAYS = 1 << 4
 ORN_RECESSED_ENTRY = 1 << 5
 ORN_SECONDARY_WING = 1 << 6
 ORN_WARM_TRIM = 1 << 7
+
+ORN2_RAILING = 1 << 0
+ORN2_FASCIA = 1 << 1
+ORN2_BLADE = 1 << 2
+ORN2_BRACKET = 1 << 3
+ORN2_PLANT = 1 << 4
+ORN2_BALCONY = 1 << 5
+ORN2_SHUTTERS = 1 << 6
+
+GROUND_PATTERNS = ("auto", "garage_stoop", "court", "shop_stair")
+GROUND_PATTERN_CODES = {name: idx for idx, name in enumerate(GROUND_PATTERNS)}
+SIDE_GROUNDS = ("auto", "plain", "windows", "garages", "shop")
+SIDE_GROUND_CODES = {name: idx for idx, name in enumerate(SIDE_GROUNDS)}
+CLADDINGS = ("auto", "brick", "stucco", "clapboard", "slats", "concrete", "stone")
+CLADDING_CODES = {name: idx for idx, name in enumerate(CLADDINGS)}
+BAY_EXTRAS = ("auto", "round", "turret", "recessed")
+BAY_EXTRA_CODES = {name: idx for idx, name in enumerate(BAY_EXTRAS)}
+ENTRY_STYLES = ("auto", "standard", "deco_portal", "modern_side", "arched_portal", "recessed_alcove")
+ENTRY_STYLE_CODES = {name: idx for idx, name in enumerate(ENTRY_STYLES)}
+WIN_EXTRAS = ("auto", "full_height", "tripartite", "arched")
+WIN_EXTRA_CODES = {name: idx for idx, name in enumerate(WIN_EXTRAS)}
 
 STYLES = ("Edwardian", "BrickCommercial", "StuccoApartment", "VictorianFlat", "ModernFlat")
 STYLE_CODES = {name: idx for idx, name in enumerate(STYLES)}
@@ -1867,8 +1894,22 @@ def _resolve_wing_seams(seams):
     return mask
 
 
+def _resolve_enum_byte(val, code_map, label):
+    if val is None:
+        return 0
+    if isinstance(val, int) and not isinstance(val, bool):
+        if not (0 <= val <= 255):
+            raise ValueError(f"invalid {label}: {val}")
+        return val
+    if isinstance(val, str):
+        key = val.strip().lower()
+        if key in code_map:
+            return code_map[key]
+    raise ValueError(f"unknown {label}: {val!r}")
+
+
 def encode_hse1_bytes(records):
-    """Encode house records into exact little-endian `HSE1` (+ optional trailing `HSX1`) binary bytes."""
+    """Encode house records into exact little-endian `HSE1` (+ optional trailing `HSX2`) binary bytes."""
     out = bytearray(8 + len(records) * HOUSE_BYTES)
     struct.pack_into("<II", out, 0, HSE1_MAGIC, len(records))
     extras_rows = []
@@ -1901,6 +1942,14 @@ def encode_hse1_bytes(records):
         trim_ci = int(r.get("trimCi", r.get("trim_ci", 0)))
         wing_seams = _resolve_wing_seams(r.get("wingSeams", r.get("wing_seams", 0)))
         shop_bays = int(r.get("shopBays", r.get("shop_bays", 0)))
+        ground_pattern = _resolve_enum_byte(r.get("groundPattern", r.get("ground_pattern")), GROUND_PATTERN_CODES, "groundPattern")
+        side_ground = _resolve_enum_byte(r.get("sideGround", r.get("side_ground")), SIDE_GROUND_CODES, "sideGround")
+        cladding = _resolve_enum_byte(r.get("cladding"), CLADDING_CODES, "cladding")
+        bay_extra = _resolve_enum_byte(r.get("bayExtra", r.get("bay_extra")), BAY_EXTRA_CODES, "bayExtra")
+        ornament2 = int(r.get("ornament2", 0))
+        entry_style = _resolve_enum_byte(r.get("entryStyle", r.get("entry_style")), ENTRY_STYLE_CODES, "entryStyle")
+        base_ci = int(r.get("baseCi", r.get("base_ci", 0)))
+        win_extra = _resolve_enum_byte(r.get("winExtra", r.get("win_extra")), WIN_EXTRA_CODES, "winExtra")
         if not (
             0 <= roof_extra <= 255
             and 0 <= ornament <= 255
@@ -1908,11 +1957,47 @@ def encode_hse1_bytes(records):
             and 0 <= trim_ci <= MAX_WALL_CI
             and 0 <= wing_seams <= 15
             and 0 <= shop_bays <= 255
+            and 0 <= ornament2 <= 255
+            and 0 <= base_ci <= MAX_WALL_CI
         ):
-            raise ValueError(f"{r.get('id')}: invalid HSX1 extras")
-        if roof_extra or ornament or bay_cols or trim_ci or wing_seams or shop_bays:
+            raise ValueError(f"{r.get('id')}: invalid HSX2 extras")
+        if (
+            roof_extra
+            or ornament
+            or bay_cols
+            or trim_ci
+            or wing_seams
+            or shop_bays
+            or ground_pattern
+            or side_ground
+            or cladding
+            or bay_extra
+            or ornament2
+            or entry_style
+            or base_ci
+            or win_extra
+        ):
             any_extras = True
-        extras_rows.append((roof_extra, ornament, bay_cols, trim_ci, wing_seams, shop_bays, 0, 0))
+        extras_rows.append(
+            (
+                roof_extra,
+                ornament,
+                bay_cols,
+                trim_ci,
+                wing_seams,
+                shop_bays,
+                ground_pattern,
+                side_ground,
+                cladding,
+                bay_extra,
+                ornament2,
+                entry_style,
+                base_ci,
+                win_extra,
+                0,
+                0,
+            )
+        )
 
         streets_mask = _resolve_streets_mask(r["streets"], allow_no_front=bool(ornament & ORN_SECONDARY_WING))
         trade_code = _resolve_trade_code(r["trade"])
@@ -1960,14 +2045,14 @@ def encode_hse1_bytes(records):
     if not any_extras:
         return bytes(out)
     hsx = bytearray(8 + len(records) * HOUSE_EXTRAS_BYTES)
-    struct.pack_into("<II", hsx, 0, HSX1_MAGIC, len(records))
+    struct.pack_into("<II", hsx, 0, HSX2_MAGIC, len(records))
     for i, row in enumerate(extras_rows):
-        struct.pack_into("<8B", hsx, 8 + i * HOUSE_EXTRAS_BYTES, *row)
+        struct.pack_into("<16B", hsx, 8 + i * HOUSE_EXTRAS_BYTES, *row)
     return bytes(out + hsx)
 
 
 def decode_hse1_bytes(raw):
-    """Decode validated little-endian `HSE1` (+ optional trailing `HSX1`) binary bytes back into record field dicts."""
+    """Decode validated little-endian `HSE1` (+ optional trailing `HSX2` or legacy `HSX1`) binary bytes back into record field dicts."""
     buf = memoryview(raw)
     if len(buf) < 8:
         raise ValueError("HSE1 buffer truncated")
@@ -1978,13 +2063,21 @@ def decode_hse1_bytes(raw):
     extras_rows = None
     if len(buf) == hse_end:
         pass
-    elif len(buf) == hse_end + 8 + count * HOUSE_EXTRAS_BYTES:
+    elif len(buf) >= hse_end + 8:
         xmagic, xcount = struct.unpack_from("<II", buf, hse_end)
-        if xmagic != HSX1_MAGIC or xcount != count:
-            raise ValueError(f"invalid HSX1 header: magic=0x{xmagic:08x}, count={xcount} (expected {count})")
-        extras_rows = [
-            struct.unpack_from("<8B", buf, hse_end + 8 + i * HOUSE_EXTRAS_BYTES) for i in range(count)
-        ]
+        if xmagic == HSX2_MAGIC and xcount == count and len(buf) == hse_end + 8 + count * HOUSE_EXTRAS_BYTES:
+            extras_rows = [
+                struct.unpack_from("<16B", buf, hse_end + 8 + i * HOUSE_EXTRAS_BYTES) for i in range(count)
+            ]
+        elif xmagic == HSX1_MAGIC and xcount == count and len(buf) == hse_end + 8 + count * HSX1_BYTES:
+            extras_rows = []
+            for i in range(count):
+                r1 = struct.unpack_from("<8B", buf, hse_end + 8 + i * HSX1_BYTES)
+                if r1[6] != 0 or r1[7] != 0:
+                    raise ValueError(f"non-zero reserved bytes in legacy HSX1 at index {i}")
+                extras_rows.append((*r1[:6], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        else:
+            raise ValueError(f"invalid HSX header/length: magic=0x{xmagic:08x}, count={xcount} (expected {count}), len={len(buf)}")
     else:
         raise ValueError(f"HSE1 length mismatch: expected {hse_end}, got {len(buf)}")
     out = []
@@ -2008,7 +2101,7 @@ def decode_hse1_bytes(raw):
             detail_flags,
             seed,
         ) = struct.unpack_from("<QiiiiHHBBBBBBBBI", buf, at)
-        ex = extras_rows[i] if extras_rows is not None else (0, 0, 0, 0, 0, 0, 0, 0)
+        ex = extras_rows[i] if extras_rows is not None else (0,) * 16
         allow_no_front = bool(ex[1] & ORN_SECONDARY_WING)
         if not (
             MIN_WIDTH_CM <= width_cm <= MAX_WIDTH_CM
@@ -2021,6 +2114,9 @@ def decode_hse1_bytes(raw):
             and 0 <= wall_ci <= MAX_WALL_CI
             and ex[3] <= MAX_WALL_CI
             and ex[4] <= 15
+            and ex[12] <= MAX_WALL_CI
+            and ex[14] == 0
+            and ex[15] == 0
         ):
             raise ValueError(f"invalid HSE1 record at index {i}")
         knots = struct.unpack_from(f"<{4 * KNOTS}h", buf, at + 40)
@@ -2054,6 +2150,14 @@ def decode_hse1_bytes(raw):
             item["trimCi"] = ex[3]
             item["wingSeams"] = ex[4]
             item["shopBays"] = ex[5]
+            item["groundPattern"] = ex[6]
+            item["sideGround"] = ex[7]
+            item["cladding"] = ex[8]
+            item["bayExtra"] = ex[9]
+            item["ornament2"] = ex[10]
+            item["entryStyle"] = ex[11]
+            item["baseCi"] = ex[12]
+            item["winExtra"] = ex[13]
         out.append(item)
     return out
 

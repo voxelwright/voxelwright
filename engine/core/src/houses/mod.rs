@@ -15,6 +15,7 @@
 
 pub mod build;
 mod brick_commercial;
+pub mod choices;
 mod common;
 mod edwardian;
 mod fittings;
@@ -28,7 +29,11 @@ mod stucco_apartment;
 pub mod tuning;
 mod victorian_flat;
 
-pub use record::{BayOverride, HouseExtras, HouseStyle, HouseTrade, RoofExtra, RoofOverride, Site, WindowOverride};
+pub use choices::HouseChoices;
+pub use record::{
+    BayExtra, BayOverride, Cladding, EntryStyle, GroundPattern, HouseExtras, HouseStyle, HouseTrade, RoofExtra, RoofOverride, SideGround, Site,
+    WindowExtra, WindowOverride,
+};
 pub use tuning::HouseTuning;
 
 use crate::fittings::{self as registry, Fitting, PlacedFitting};

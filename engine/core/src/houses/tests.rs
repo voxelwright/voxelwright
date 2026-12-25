@@ -1569,3 +1569,236 @@ fn htun_codec_roundtrip_and_live_tuning_effect() {
     assert_ne!(tuned.solids, base.solids, "expected tuned geometry solids to change");
     assert!(tuned.skins.iter().any(|s| s.chance[0] == 32), "expected brick_wear_pct=32 override in skins");
 }
+
+fn deep_house_fingerprint(h: &House) -> u64 {
+    let mut hsh: u64 = house_fingerprint(h);
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hsh ^= u64::from(b);
+            hsh = hsh.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    mix(&h.key.to_le_bytes());
+    mix(&h.fitting_key.to_le_bytes());
+    for v in h.lot { mix(&v.to_le_bytes()); }
+    for v in h.clears { mix(&v.to_le_bytes()); }
+    mix(&(h.digs.len() as u32).to_le_bytes());
+    for d in &h.digs {
+        for v in d.lo { mix(&v.to_le_bytes()); }
+        for v in d.hi { mix(&v.to_le_bytes()); }
+        mix(&d.y.to_le_bytes());
+    }
+    mix(&(h.faces.len() as u32).to_le_bytes());
+    for f in &h.faces {
+        for v in f.from { mix(&v.to_bits().to_le_bytes()); }
+        for v in f.to { mix(&v.to_bits().to_le_bytes()); }
+        for v in f.n { mix(&v.to_bits().to_le_bytes()); }
+        for v in f.y { mix(&v.to_bits().to_le_bytes()); }
+        mix(&[u8::from(f.indoors)]);
+    }
+    mix(&(h.lamps.len() as u32).to_le_bytes());
+    for l in &h.lamps {
+        for v in l.at { mix(&v.to_bits().to_le_bytes()); }
+        mix(&l.warm.to_bits().to_le_bytes());
+        mix(&[u8::from(l.out)]);
+    }
+    mix(&(h.fittings.len() as u32).to_le_bytes());
+    for fit in &h.fittings {
+        mix(&[fit.sort as u8, fit.turn]);
+        for v in fit.at { mix(&v.to_bits().to_le_bytes()); }
+        for v in fit.size { mix(&v.to_le_bytes()); }
+        for v in fit.anchor { mix(&v.to_le_bytes()); }
+        if let Some(txt) = &fit.text {
+            mix(txt.as_bytes());
+        }
+        mix(&fit.seed.to_le_bytes());
+    }
+    mix(&(h.lattices.len() as u32).to_le_bytes());
+    for lat in &h.lattices {
+        for v in lat.at { mix(&v.to_bits().to_le_bytes()); }
+        mix(&[lat.turn]);
+        for v in lat.a { mix(&v.to_le_bytes()); }
+        for v in lat.o { mix(&v.to_le_bytes()); }
+        for v in lat.y { mix(&v.to_le_bytes()); }
+    }
+    mix(&(h.skins.len() as u32).to_le_bytes());
+    for sk in &h.skins {
+        mix(&sk.of.to_le_bytes());
+        for t in sk.to { mix(&t.to_le_bytes()); }
+        mix(&sk.chance);
+    }
+    hsh
+}
+
+fn synthetic_parity_sites() -> Vec<(String, Site)> {
+    use record::{ORN_ARCHED_LINTELS, ORN_AWNING, ORN_PILASTERS, ORN_RECESSED_ENTRY, ORN_SPANDREL_PANELS, ORN_WARM_TRIM, pack_detail_flags};
+    let mut out = Vec::new();
+    let slope_ground = |lo: i16, hi: i16| -> [[i16; KNOTS]; 4] {
+        let mut ramp = [0i16; KNOTS];
+        for (i, v) in ramp.iter_mut().enumerate() {
+            *v = lo + (hi - lo) * i as i16 / (KNOTS as i16 - 1);
+        }
+        [ramp, [lo; KNOTS], [hi; KNOTS], ramp]
+    };
+    for (si, &style) in HouseStyle::ALL.iter().enumerate() {
+        for (ti, &trade) in HouseTrade::ALL.iter().enumerate() {
+            let streets = match (si + ti) % 4 {
+                0 => 0b0001,
+                1 => 0b0011,
+                2 => 0b0101,
+                _ => 0b1111,
+            };
+            let df = match ti % 4 {
+                0 => 0,
+                1 => pack_detail_flags(BayOverride::Canted, RoofOverride::Cornice, WindowOverride::Sash, true, true),
+                2 => pack_detail_flags(BayOverride::Square, RoofOverride::Parapet, WindowOverride::Grouped, false, false),
+                _ => pack_detail_flags(BayOverride::None, RoofOverride::Flat, WindowOverride::Ribbon, true, false),
+            };
+            let mut s = data_site(
+                style,
+                [1400 + (si as u16) * 150, 1500 + (ti as u16) * 120],
+                ((si + ti) % 4) as u8,
+                streets,
+                trade,
+                255,
+                if ti == 0 { 0 } else { 22 + (si * 10 + ti) as u8 },
+                if ti == 0 { 0 } else { 52 + (ti as u8) * 12 },
+                df,
+                (si as u32) * 100 + ti as u32 + 7,
+                if streets == 0b0011 { slope_ground(20, 120) } else { level_ground(20) },
+            );
+            if si == 3 && ti == 3 {
+                s.extras.roof_extra = RoofExtra::GablePeak as u8;
+                s.width = 320;
+            } else if si == 1 && ti == 0 {
+                s.extras.ornament = ORN_PILASTERS | ORN_ARCHED_LINTELS | ORN_SPANDREL_PANELS | ORN_AWNING | ORN_RECESSED_ENTRY | ORN_WARM_TRIM;
+                s.extras.bay_cols = 4;
+                s.extras.shop_bays = 3;
+            } else if si == 0 && ti == 2 {
+                s.extras.wing_seams = 0b0100;
+            }
+            out.push((format!("{style:?}_{trade:?}_s{streets}"), s));
+        }
+    }
+    out
+}
+
+#[test]
+fn v7_step1_bit_identical_fingerprint_harness() {
+    use std::fmt::Write as _;
+    super::tuning::reset();
+    let mut rows = String::new();
+    for (label, site) in synthetic_parity_sites() {
+        let h = make(&site);
+        let _ = writeln!(rows, "syn\t{label}\t{:016x}\t{}\t{}", deep_house_fingerprint(&h), h.solids.len(), h.places.len());
+    }
+    if let Ok(path) = std::env::var("VW_HSE1_PACK") {
+        let raw = std::fs::read(&path).expect("read VW_HSE1_PACK");
+        let (mut sites, rest) = record::decode_prefix(&raw).expect("decode HSE1");
+        if !rest.is_empty() {
+            let (extras, tail) = record::decode_extras_prefix(rest).expect("decode HSX");
+            assert!(tail.is_empty(), "unexpected trailing bytes");
+            assert_eq!(extras.len(), sites.len());
+            for (s, ex) in sites.iter_mut().zip(extras) {
+                s.extras = ex;
+            }
+        }
+        for (i, site) in sites.iter().enumerate() {
+            let h = make(site);
+            let _ = writeln!(
+                rows,
+                "pack\t{i:03}_{:016x}\t{:016x}\t{}\t{}",
+                site.key,
+                deep_house_fingerprint(&h),
+                h.solids.len(),
+                h.places.len()
+            );
+        }
+    }
+    if let Ok(out_path) = std::env::var("VW_WRITE_BASELINE") {
+        std::fs::write(&out_path, &rows).expect("write baseline");
+    }
+    if let Ok(ref_path) = std::env::var("VW_CHECK_BASELINE") {
+        let expected = std::fs::read_to_string(&ref_path).expect("read baseline");
+        if rows != expected {
+            for (a, b) in expected.lines().zip(rows.lines()) {
+                if a != b {
+                    panic!("House fingerprint drift!\n  baseline: {a}\n  current : {b}");
+                }
+            }
+            panic!("House fingerprint count mismatch!");
+        }
+    }
+}
+
+#[test]
+fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
+    use record::*;
+    let full = HouseExtras {
+        roof_extra: RoofExtra::GablePeak as u8,
+        ornament: ORN_PILASTERS | ORN_ARCHED_LINTELS | ORN_WARM_TRIM,
+        bay_cols: 5,
+        trim_ci: 44,
+        wing_seams: 0b0101,
+        shop_bays: 3,
+        ground_pattern: GroundPattern::GarageStoop as u8,
+        side_ground: SideGround::Plain as u8,
+        cladding: Cladding::Stucco as u8,
+        bay_extra: BayExtra::Round as u8,
+        ornament2: ORN2_RAILING | ORN2_FASCIA | ORN2_BLADE | ORN2_BALCONY,
+        entry_style: EntryStyle::ArchedPortal as u8,
+        base_ci: 12,
+        win_extra: WindowExtra::Tripartite as u8,
+        pad: [0, 0],
+    };
+    let encoded = encode_extras(&[HouseExtras::DEFAULT, full]);
+    assert!(encoded.starts_with(b"HSX2"));
+    assert_eq!(encoded.len(), 8 + 2 * HOUSE_EXTRAS_BYTES);
+    let (decoded, rest) = decode_extras_prefix(&encoded).expect("decode HSX2");
+    assert!(rest.is_empty());
+    assert_eq!(decoded, vec![HouseExtras::DEFAULT, full]);
+
+    // Legacy 8-byte HSX1 section still loads cleanly and zero-extends bytes 6..16.
+    let mut legacy = Vec::with_capacity(8 + HSX1_BYTES);
+    legacy.extend_from_slice(b"HSX1");
+    legacy.extend_from_slice(&1u32.to_le_bytes());
+    legacy.extend_from_slice(&[RoofExtra::GablePeak as u8, ORN_PILASTERS, 4, 33, 0b0010, 2, 0, 0]);
+    let (leg_dec, leg_rest) = decode_extras_prefix(&legacy).expect("decode legacy HSX1");
+    assert!(leg_rest.is_empty());
+    assert_eq!(leg_dec.len(), 1);
+    assert_eq!(leg_dec[0].roof_extra, RoofExtra::GablePeak as u8);
+    assert_eq!(leg_dec[0].ornament, ORN_PILASTERS);
+    assert_eq!(leg_dec[0].bay_cols, 4);
+    assert_eq!(leg_dec[0].trim_ci, 33);
+    assert_eq!(leg_dec[0].wing_seams, 0b0010);
+    assert_eq!(leg_dec[0].shop_bays, 2);
+    assert_eq!(leg_dec[0].ground_pattern, 0);
+    assert_eq!(leg_dec[0].ornament2, 0);
+
+    // Reject non-zero reserved padding in HSX1, out-of-range base_ci / trim_ci / pad in HSX2, or bad magic/length.
+    let mut bad_leg = legacy.clone();
+    bad_leg[8 + 6] = 1;
+    assert!(decode_extras_prefix(&bad_leg).is_none());
+
+    let mut bad_base = encoded.clone();
+    bad_base[8 + HOUSE_EXTRAS_BYTES + 12] = MAX_WALL_CI + 1;
+    assert!(decode_extras_prefix(&bad_base).is_none());
+
+    let mut bad_pad = encoded.clone();
+    bad_pad[8 + HOUSE_EXTRAS_BYTES + 14] = 1;
+    assert!(decode_extras_prefix(&bad_pad).is_none());
+
+    assert!(decode_extras_prefix(&encoded[..encoded.len() - 1]).is_none());
+    assert!(decode_extras_prefix(b"HSX9\x00\x00\x00\x00").is_none());
+
+    // HouseChoices::resolve translates style + overrides cleanly.
+    let mut s = data_site(HouseStyle::VictorianFlat, [1200, 1400], 2, 0b0001, HouseTrade::Garages, 255, 0, 0, 0, 42, level_ground(0));
+    s.extras = full;
+    let ch = HouseChoices::resolve(&s);
+    assert_eq!(ch.cladding.kind, Cladding::Stucco);
+    assert_eq!(ch.ground.pattern, GroundPattern::GarageStoop);
+    assert_eq!(ch.ground.side_ground, SideGround::Plain);
+    assert_eq!(ch.bay.extra, BayExtra::Round);
+    assert_eq!(ch.entry.portal, EntryStyle::ArchedPortal);
+    assert!(ch.trim.railings && ch.trim.fascia_sign && ch.trim.blade_sign && ch.trim.balconies);
+}

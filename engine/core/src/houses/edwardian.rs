@@ -158,7 +158,8 @@ fn legacy_house(site: &Site) -> House {
         }
         crown(b, &p, &plan);
         rooms::light_courts(b, &p, &plan);
-        common::roof(b, &p, &plan, site, RoofOpts::EDWARDIAN);
+        let choices = HouseChoices::resolve(site);
+        common::roof(b, &p, &plan, site, &choices, RoofOpts::EDWARDIAN);
         rooms::inside(b, &p, &plan, site);
         common::clip_party_overhangs(b, &plan, 8);
     };
@@ -175,11 +176,12 @@ fn data_driven_house(site: &Site) -> House {
     common::apply_paint_overrides(&mut p, site);
     let right = site.on_street(RIGHT) && !site.on_street(LEFT);
     let site = &if right { site.mirrored() } else { site.clone() };
+    let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
-    let (door, stair) = common::layout_stair_for(w, corner, false, site.house_trade());
-    let gp = common::plan_ground(site, HouseStyle::Edwardian, w, stair, door);
-    let upper = common::plan_upper_layout(site, HouseStyle::Edwardian, w, d, corner, stair, door);
+    let (door, stair) = common::layout_stair_for(w, corner, choices.ground.prefer_side_stair, choices.ground.trade);
+    let gp = common::plan_ground(site, &choices, w, stair, door);
+    let upper = common::plan_upper_layout(site, &choices, w, d, corner, stair, door);
 
     let max_front = round4(site.ground_between(FRONT, 0.0, f32::from(w))[1]);
     let max_side = if corner { round4(site.ground_between(LEFT, 0.0, f32::from(d))[1]) } else { i16::MIN };
@@ -210,14 +212,14 @@ fn data_driven_house(site: &Site) -> House {
         stair,
         bay: upper.bay,
         garages: gp.garages.clone(),
-        parapet: common::effective_parapet(PARAPET, site),
+        parapet: common::effective_parapet(&choices, site),
         wing_seams: site.extras.wing_seams,
     };
 
     let mut b = Builder::default();
     let bay_wall = if site.wall_ci > 0 { p.body } else { p.trim };
     let all = |b: &mut Builder| {
-        let steps = common::ground_halls(&plan, &gp, HouseStyle::Edwardian);
+        let steps = common::ground_halls(&plan, &gp, &choices);
         let base_top = plan.first() - 18;
         let base_band = if site.dark_base() {
             Some((p.base, base_top))
@@ -227,42 +229,11 @@ fn data_driven_house(site: &Site) -> House {
             None
         };
         common::shell(b, &p, &plan, &steps, ShellOpts { base_band, clapboard: None, legacy_shell: false });
-        common::build_ground_facade(b, &p, &plan, &gp, site, HouseStyle::Edwardian, base_top);
-        common::build_upper_layout(b, &p, &plan, site, &upper, HouseStyle::Edwardian, bay_wall, 50);
-        common::build_roofline(b, &p, &plan, site, upper.bay_mode, upper.square_bay, bay_wall, HouseStyle::Edwardian, |b, p, plan| {
-            let top = plan.top();
-            cornice(b, p, [0, plan.w], top);
-            if plan.floors.len() >= 2 {
-                for &a in &plan.front.bays {
-                    b.at(f32::from(a), 0.0, 0.0, 0, |b| match upper.bay_mode {
-                        EffectiveBay::Canted => plan.bay.cornice(b, p, top),
-                        EffectiveBay::Square => upper.square_bay.cornice(b, p, bay_wall, plan.roof(), top),
-                        EffectiveBay::None => {}
-                    });
-                }
-                if plan.corner {
-                    b.at(0.0, 0.0, 0.0, 6, |b| cornice(b, p, [-plan.d, 0], top));
-                    for &o in &plan.side.bays {
-                        b.at(0.0, 0.0, f32::from(o), 6, |b| match upper.bay_mode {
-                            EffectiveBay::Canted => plan.bay.cornice(b, p, top),
-                            EffectiveBay::Square => upper.square_bay.cornice(b, p, bay_wall, plan.roof(), top),
-                            EffectiveBay::None => {}
-                        });
-                    }
-                }
-            } else if plan.corner {
-                b.at(0.0, 0.0, 0.0, 6, |b| cornice(b, p, [-plan.d, 0], top));
-            }
-            if plan.right_street {
-                b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| cornice(b, p, [0, plan.d], top));
-            }
-            if plan.back_street {
-                b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| cornice(b, p, [0, plan.w], top));
-            }
-            common::party_coping(b, plan, kind(CONCRETE, grey(5)));
-        });
+        common::build_ground_facade(b, &p, &plan, &gp, site, &choices, base_top);
+        common::build_upper_layout(b, &p, &plan, site, &upper, &choices, bay_wall, 50);
+        common::build_roofline(b, &p, &plan, &upper, &choices, bay_wall);
         rooms::light_courts(b, &p, &plan);
-        common::roof(b, &p, &plan, site, RoofOpts::EDWARDIAN);
+        common::roof(b, &p, &plan, site, &choices, RoofOpts::EDWARDIAN);
         let (left_doors, right_doors) = common::ground_lobby_doors(&plan, &gp);
         rooms::stairs_and_flats(b, &p, &plan, site, &left_doors, &right_doors);
         rooms::ground_for_trade(b, &p, &plan, &gp, site);
