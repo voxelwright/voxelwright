@@ -554,7 +554,17 @@ async function check() {
   const lin = (c) => [pal[c * 4], pal[c * 4 + 1], pal[c * 4 + 2]]
   const srgb = (rgb) => rgb.map((x) => Math.max(0, x) ** (1 / 2.2))
 
-  // The march's lift for Style C's mid-tone plaster, read from the shader text as it ships.
+  // Linear sRGB -> OKLab chroma (Ottosson 2020) for Plaster & Chrome truthful-chroma checks (#2648).
+  const oklabChroma = ([r, g, b]) => {
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    const a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+    const bk = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    return Math.hypot(a, bk)
+  }
+
+  // Plaster & Chrome (#2648): no daytime wall-value lift hack in PAINT (walls keep their truthful tones).
   const paint = (search) => {
     const r = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', `for (const [k, v] of Object.entries({ location: { search: ${JSON.stringify(search)} }, navigator: { maxTouchPoints: 0, userAgent: 'node' }, screen: { width: 1728, height: 924 }, GPUBufferUsage: {}, GPUTextureUsage: {}, GPUShaderStage: {}, GPUMapMode: {} })) Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true }); process.stdout.write((await import(${JSON.stringify(new URL('../page/march.ts', import.meta.url).href)})).PAINT)`], { encoding: 'utf8', maxBuffer: 1 << 24 })
     if (r.status !== 0) throw new Error(`building the march's PAINT failed: ${r.stderr}`)
@@ -562,12 +572,8 @@ async function check() {
   }
   const liftAt = (wgsl) => { const m = wgsl.match(/base = looks\.palette\[ci\]\.rgb \* select\(1\.0, 1\.0 \+ ([\d.]+) \* \(1\.0 - clamp\(g\.weather\.z \* 3\.0, 0\.0, 1\.0\)\), stuff == 9u && ci >= 16u && \(ci - 16u\) % 10u >= 2u && \(ci - 16u\) % 10u <= 3u\)/); return m ? 1 + Number(m[1]) : 1 }
   const lift = liftAt(paint(''))
-  if (lift !== liftAt(paint('?style=c'))) fail('the launch shader must have the Style C wall lift')
-  if (liftAt(paint('?style=default')) !== 1) fail('style off: the march paints walls with Style C\'s lift')
-  // The value a mid tone is drawn at by day under Style C: the pale tone's, as the palette has it.
-  const wantLift = Math.max(...lin(colour(3, 0))) / Math.max(...lin(colour(3, 2)))
-  if (Math.abs(lift - wantLift) > 1e-3) fail(`the march lifts Style C's mid-tone plaster by ${lift.toFixed(4)}, not the pale tone's value (${wantLift.toFixed(4)})`)
-  const drawn = (k) => { const c = (k >> 8) & 255, t = (c - 16) % 10, l = lin(c), up = (k & 15) === PLASTER && c >= 16 && t >= 2 && t <= 3 ? lift : 1; return srgb(l.map((x) => x * up)) }
+  if (lift !== 1 || liftAt(paint('?style=c')) !== 1 || liftAt(paint('?style=default')) !== 1) fail(`the march must not apply the removed Style C wall lift (got ${lift.toFixed(4)})`)
+  const drawn = (k) => srgb(lin((k >> 8) & 255))
 
   // The near: each wall of a guess, alone on a pack (no neighbours to move it), and a surveyed or photographed one.
   const wasm = resolve(here, arg('--wasm', 'page/core.wasm'))
@@ -578,8 +584,8 @@ async function check() {
   const lone = (wall, trim = kind(PLASTER, WHITE)) => bay1([{ lo: [100, 100], hi: [176, 300], wall, trim, seed: 7 }])
   const near = new Map(), offPlateHue = (h) => h === 4 || h === 5 || (h >= 15 && h <= 22)
   const guessed = [...new Set(guess.hues)].flatMap((h) => [...new Set(guess.tones)].map((t) => kind(PLASTER, colour(h, t))))
-  // A fresh Wasm instance must also style raw packs before any call to bay_style.
-  const probe = lone(kind(PLASTER, colour(3, 0)))
+  // A fresh Wasm instance must also style raw packs before any call to bay_style (off-plate guess remaps hue while keeping tone).
+  const probe = lone(kind(PLASTER, colour(4, 0)))
   const initial = cook(core, probe).walls[0]
   if (initial !== cook(core, probe, true).walls[0] || initial === cook(core, probe, false).walls[0]) fail('a fresh core must cook Style C walls')
   // A replacement reads raw tiles. Its paint must match the page even when the core defaults to the other look.
@@ -594,45 +600,51 @@ async function check() {
     near.set(k, on)
     if (off !== k) fail(`style off: a guessed wall ${hueOf(k)}/${toneOf(k)} came out ${off} (want it as baked)`)
     if (offPlateHue(hueOf(on))) fail(`a guessed hue ${hueOf(k)} wall stays off the plates as hue ${hueOf(on)}`)
+    if (toneOf(on) !== toneOf(k)) fail(`a guessed ${hueOf(k)}/${toneOf(k)} wall changed tone to ${toneOf(on)}`)
+    const cOn = oklabChroma(lin((on >> 8) & 255))
+    if (cOn > 0.07) fail(`a guessed ${hueOf(k)}/${toneOf(k)} wall exceeds real SF pale chroma (C=${cOn.toFixed(4)} > 0.07)`)
     const [, , vOn] = hsv(drawn(on)), [, , vOff] = hsv(drawn(k))
     if (vOn < vOff - 1e-4) fail(`a guessed ${hueOf(k)}/${toneOf(k)} wall is drawn darker under Style C (value ${vOn.toFixed(3)} against ${vOff.toFixed(3)})`)
   }
-  // Measured walls keep their hue; photographs say so by the evidence bit over the trim.
+  // Measured walls keep both their exact hue and exact truthful tone; photographs say so by the evidence bit over the trim.
   let measured = 0
   for (let h = 0; h < 24; h++) for (const t of [0, 1, 2, 7]) {
     const k = kind(PLASTER, colour(h, t)), on = cook(core, lone(k, kind(PLASTER, WHITE) | (1 << 16)), true).walls[0]
     measured++
-    if (hueOf(on) !== h) fail(`a measured wall of hue ${h} (tone ${t}) came out hue ${hueOf(on)}`)
+    if (on !== k) fail(`a measured wall of hue ${h} (tone ${t}) came out hue ${hueOf(on)} (tone ${toneOf(on)})`)
     const [, , vOn] = hsv(drawn(on)), [, , vOff] = hsv(drawn(k))
     if (vOn < vOff - 1e-4) fail(`a measured ${h}/${t} wall is drawn darker under Style C (value ${vOn.toFixed(3)} against ${vOff.toFixed(3)})`)
   }
   // A guess that moves to a hue its trim already has: the trim goes white, so the two still part.
-  const lemon = cook(core, lone(kind(PLASTER, colour(4, 0)), kind(PLASTER, colour(13, 3))), true)
-  if (lemon.walls[0] !== kind(PLASTER, colour(13, 3)) || lemon.trims[0] !== kind(PLASTER, WHITE)) fail(`a lemon guess with cerulean trim came out wall ${lemon.walls[0] >> 8}, trim ${lemon.trims[0] >> 8} (want cerulean ${colour(13, 3)} and white trim)`)
-  // A street of guesses wall to wall: moved apart by the nudge, never back off the plates.
+  const lemon = cook(core, lone(kind(PLASTER, colour(4, 0)), kind(PLASTER, colour(13, 0))), true)
+  if (lemon.walls[0] !== kind(PLASTER, colour(13, 0)) || lemon.trims[0] !== kind(PLASTER, WHITE)) fail(`a lemon guess with cerulean trim came out wall ${lemon.walls[0] >> 8}, trim ${lemon.trims[0] >> 8} (want cerulean ${colour(13, 0)} and white trim)`)
+  // A street of guesses wall to wall: moved apart by the nudge, never back off the plates, keeping truthful tones.
   const street = Array.from({ length: 12 }, (_, i) => ({ lo: [i * 30, 100], hi: [i * 30 + 30, 300], wall: guessed[(i * 5) % guessed.length], trim: kind(PLASTER, WHITE), seed: i * 37 }))
   const moved = cook(core, bay1(street), true).walls
-  for (const [i, k] of moved.entries()) if (offPlateHue(hueOf(k))) fail(`on a street, guessed wall ${i} is hue ${hueOf(k)}, off the plates`)
+  for (const [i, k] of moved.entries()) {
+    if (offPlateHue(hueOf(k))) fail(`on a street, guessed wall ${i} is hue ${hueOf(k)}, off the plates`)
+    if (toneOf(k) !== toneOf(street[i].wall)) fail(`on a street, guessed wall ${i} changed tone from ${toneOf(street[i].wall)} to ${toneOf(k)}`)
+  }
   // The coarse wall layer (what far cells of the pack draw) takes each wall as the near does.
   const coarse = cook(core, bay1([{ lo: [100, 100], hi: [176, 300], wall: guessed[0], trim: kind(PLASTER, WHITE), seed: 1 }], guessed), true).coarse
   coarse.forEach((k, i) => { const want = near.get(guessed[i % guessed.length]); if (k !== want) fail(`the coarse layer draws a ${hueOf(guessed[i % guessed.length])}/${toneOf(guessed[i % guessed.length])} wall as ${k}, the near as ${want}`) })
 
-  // The neutral share of guessed walls, over twenty thousand city numbers.
+  // Truthful SF chroma distribution of guessed walls, over twenty thousand city numbers (#2648).
   const N = 20000, seeds = Array.from({ length: N }, (_, i) => crc32(String(100000 + i)) >>> 0)
-  let neutral = 0
+  const chromas = []
   for (const s of seeds) {
     const k = guess.wall(s), out = (k >> 8) < 16 ? k : near.get(k)
-    if ((out >> 8) < 16 || classify(drawn(out)).kind !== 'colour') neutral++
+    chromas.push(oklabChroma(lin((out >> 8) & 255)))
   }
   // The mix of the guesses alone (no neighbours to nudge them): no hue over MIX_MAX_SHARE, none off the plates, warm,
   // blue and ochre all there. Before #1103's spread, gold was half of the coloured guesses.
   const mix = seeds.map((s) => guess.wall(s)).filter((k) => (k >> 8) >= 16).map((k) => hueOf(near.get(k)))
   for (const f of judgeMix(mix, 'guessed walls over the city numbers', true)) fail(f)
   { const c = new Array(24).fill(0); mix.forEach((h) => c[h]++); notes.push(`guessed walls over ${mix.length} city numbers by hue: ${c.map((n, h) => (n ? `${h}:${(100 * n / mix.length).toFixed(1)}%` : '')).filter(Boolean).join(' ')}`) }
-  const share = neutral / N, slack = 3 * Math.sqrt((share * (1 - share)) / N), max = Math.max(BOUNDS.neutralMax, KEPT_GREYS)
-  if (share > max + slack || share < BOUNDS.neutralMin - slack) fail(`${(share * 100).toFixed(1)}% of guessed walls white, grey or cream (plates ${(BOUNDS.neutralMin * 100).toFixed(1)} to ${(BOUNDS.neutralMax * 100).toFixed(1)}%, the kept greys ${(KEPT_GREYS * 100).toFixed(0)}%)`)
-  notes.push(`neutral share of guessed walls ${(share * 100).toFixed(1)}% (plates ${(BOUNDS.neutralMin * 100).toFixed(1)} to ${(BOUNDS.neutralMax * 100).toFixed(1)}%)`)
-  if (share > BOUNDS.neutralMax + slack) notes.push(`EXCEPTION KEPT_GREYS: the bake's one-in-five grey guesses, kept by #1103, put the neutral share over the plates' bound`)
+  chromas.sort((a, b) => a - b)
+  const medChroma = chromas[chromas.length >> 1], maxChroma = chromas[chromas.length - 1]
+  if (maxChroma > 0.07 || medChroma > 0.035) fail(`guessed walls OKLab chroma out of real SF plaster bounds (median ${medChroma.toFixed(4)} <= 0.035, max ${maxChroma.toFixed(4)} <= 0.07)`)
+  notes.push(`guessed walls OKLab chroma: median ${medChroma.toFixed(4)}, max ${maxChroma.toFixed(4)}`)
 
   // The far: its tables against looks.py, bake.py and core.wasm; then the shader's own slot finder over the seeds.
   const looks = farLooks(), on = farShader(true), off = farShader(false)
@@ -652,8 +664,9 @@ async function check() {
       if (!far || far.some((x, i) => Math.abs(x - l[i] / top) > 2e-4)) fail(`far slot ${slot} draws (${far}), the near's colour ${(want >> 8) & 255} is (${l.map((x) => (x / top).toFixed(5))})`)
     }
     // Every house of the census as both bakes colour it, alone (not nudged): the far's slot, and whether it draws the
-    // near's colour. The near's grey guesses cannot match (the far cannot tell them); they are counted, not failed.
-    let found = 0, agree = 0, coloured = 0, greys = 0, split = 0
+    // near's colour. Tone-0 guesses match to <2e-4 per channel; tone-1/7 guesses keep the exact same hue and close pale
+    // chroma (|dC| <= 0.04) since the far knows the slot (hue), not the tone. Greys and the coral split are counted.
+    let found = 0, exact = 0, toneMatch = 0, coloured = 0, greys = 0, split = 0
     for (const s of seeds) {
       const slot = slotOf(looks.face(s, 'house'))
       // (LOW's first two are one colour, and both are the bake's hue 3: either slot is the guess.)
@@ -662,14 +675,23 @@ async function check() {
       if ((k >> 8) < 16) { greys++; continue }
       coloured++
       const n = lin((near.get(k) >> 8) & 255), top = Math.max(...n), far = FAR_C_WALL[slot]
-      if (far && far.every((x, i) => Math.abs(x - n[i] / top) < 2e-4)) agree++
-      // The near draws the dusty pale gold guesses (hue 3, tone 7) coral by their tone, which the far cannot know.
-      else if (hueOf(k) === 3 && toneOf(k) === 7) split++
+      if (far && far.every((x, i) => Math.abs(x - n[i] / top) < 2e-4)) {
+        exact++
+      } else if (hueOf(k) === 3 && toneOf(k) === 7) {
+        // The near draws the dusty pale gold guesses (hue 3, tone 7) coral by their tone, which the far cannot know.
+        split++
+      } else if (far) {
+        const [hFar] = hsv(srgb(far)), [hNear] = hsv(srgb(n.map((x) => x / top)))
+        const dh = Math.min(Math.abs(hFar - hNear), 360 - Math.abs(hFar - hNear))
+        const dc = Math.abs(oklabChroma(far.map((x) => x * top)) - oklabChroma(n))
+        if (dh <= 1 && dc <= 0.04) toneMatch++
+      }
     }
+    const agree = exact + toneMatch
     if (found !== N) fail(`the far finds the bake's guessed hue for ${found} of ${N} houses from their LOW colour`)
     if (agree + split !== coloured) fail(`far and near agree on ${agree} of ${coloured} coloured guessed houses, and ${coloured - agree - split} of the rest are not the coral third of the gold guesses`)
     if (agree < 0.65 * N) fail(`far and near agree on only ${agree} of ${N} guessed houses (min 65%)`)
-    notes.push(`far finds the guessed hue of ${found}/${N} houses; far and near agree on ${agree}/${N} guessed houses (${(100 * agree / N).toFixed(1)}%): ${agree} of ${coloured} coloured ones (the ${split} others are gold guesses the near draws coral by their tone), none of the ${greys} grey ones; nudged ones are not counted here`)
+    notes.push(`far finds the guessed hue of ${found}/${N} houses; far and near agree on ${agree}/${N} guessed houses (${(100 * agree / N).toFixed(1)}%): ${exact} exact tone-0 + ${toneMatch} same-hue pale tone-1/7 (the ${split} others are gold guesses the near draws coral by their tone), none of the ${greys} grey ones; nudged ones are not counted here`)
   }
   notes.push(`${guessed.length} guessed and ${measured} measured walls through core.wasm; march lift ${lift.toFixed(4)}`)
   if (many('--tiles').length) await tiles(core, resolve(arg('--tiles')), fail, notes)

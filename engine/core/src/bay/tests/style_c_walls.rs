@@ -59,27 +59,52 @@ fn tone_of(k: Kind) -> (u8, u8) {
     ((c - 16) / 10, (c - 16) % 10)
 }
 
-/// The saturation the palette draws a colour byte at (engine/page/palette.ts: a pale tone's saturation is
-/// scaled by what paint holds in that hue). Greys, white and a material's own colour have none to speak of.
-fn saturation(c: u8) -> f32 {
-    if c < 16 { return 0.0; }
-    let (hue, tone) = ((c - 16) / 10, (c - 16) % 10);
-    let holds = [0.95f32, 0.95, 0.55, 0.55, 0.7, 0.5];
-    let h = hue as f32 / 4.0;
-    let at = h.floor() as usize;
-    let hold = holds[at % 6] + (holds[(at + 1) % 6] - holds[at % 6]) * (h - at as f32);
-    match tone {
-        0 => 0.14 * hold,
-        1 => 0.26 * hold,
-        2 => 0.40 * hold,
-        7 => 0.16 * hold,
-        3 => 0.55,
-        4 => 0.78,
-        5 => 0.70,
-        6 => 0.60,
-        8 => 0.26,
-        _ => 0.30,
+/// Exact linear sRGB palette mirror of `engine/page/palette.ts` for colour byte `c` (`1..=255`).
+fn palette_linear_rgb(c: u8) -> [f32; 3] {
+    if c == 0 {
+        return [0.0, 0.0, 0.0];
     }
+    if c < 16 {
+        let v = 0.86 - ((c - 1) as f32 / 14.0) * 0.8;
+        return [v.powf(2.2), v.powf(2.2), (v * 0.99).powf(2.2)];
+    }
+    let hue = ((c - 16) / 10) as f32;
+    let tone = (c - 16) % 10;
+    const TONES: [(f32, f32); 10] = [
+        (0.14, 0.97), (0.26, 0.94), (0.40, 0.88), (0.55, 0.80), (0.78, 0.86),
+        (0.70, 0.55), (0.60, 0.32), (0.16, 0.80), (0.26, 0.62), (0.30, 0.42),
+    ];
+    const HOLDS: [f32; 6] = [0.95, 0.95, 0.55, 0.55, 0.70, 0.50];
+    let h = hue / 4.0;
+    let at = h.floor() as usize;
+    let holds = HOLDS[at % 6] + (HOLDS[(at + 1) % 6] - HOLDS[at % 6]) * (h - at as f32);
+    let (s, bright) = match tone {
+        0 => (0.14 * holds, 0.93),
+        1 => (0.26 * holds, 0.88),
+        2 => (0.40 * holds, 0.80),
+        7 => (0.16 * holds, 0.76),
+        _ => TONES[tone as usize],
+    };
+    let v = bright * 0.84;
+    let chan = |n: f32| {
+        let k = (n + h) % 6.0;
+        (v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)).powf(2.2)
+    };
+    [chan(5.0), chan(3.0), chan(1.0)]
+}
+
+/// OKLab `(L, C, hue_deg)` of palette colour byte `c` (Ottosson 2020 linear sRGB -> OKLab).
+fn palette_oklab_lch(c: u8) -> (f32, f32, f32) {
+    let [r, g, b] = palette_linear_rgb(c);
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+    let big_l = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+    let a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+    let b_ok = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+    let chroma = a.hypot(b_ok);
+    let hue = b_ok.atan2(a).to_degrees().rem_euclid(360.0);
+    (big_l, chroma, hue)
 }
 
 /// A street of `n` lots whose walls take every hue and tone the bake can give a plaster wall, a grey and the
@@ -145,7 +170,7 @@ fn only_guessed_plaster_can_change_between_adjacent_rows_of_bays() {
 }
 
 #[test]
-fn style_on_boosts_measured_walls_too_and_leaves_masonry() {
+fn style_on_keeps_measured_walls_truthful_and_leaves_masonry() {
     let mut rows = street(12, 0, 2);
     rows[4].wall = kind(BRICK, colour(2, 1)) as i32;
     rows[7].wall = kind(PLASTER, colour(18, 0)) as i32;
@@ -153,7 +178,7 @@ fn style_on_boosts_measured_walls_too_and_leaves_masonry() {
     let bytes = pack(&rows);
     let (off, on) = (walls(&bytes, false), walls(&bytes, true));
     assert_eq!(on[4], off[4], "a brick wall keeps its kind");
-    assert_eq!(on[7].0, kind(PLASTER, colour(18, 2)), "a measured wall keeps its hue and is made more vivid (soft, in a loud hue)");
+    assert_eq!(on[7].0, kind(PLASTER, colour(18, 0)), "a measured pale wall keeps its exact hue and truthful tone 0");
 }
 
 /// Round the 24-hue wheel, how many steps apart two hues are.
@@ -162,15 +187,13 @@ fn hue_gap(a: u8, b: u8) -> u8 {
     d.min(24 - d)
 }
 
-/// The detector (#1057, #1103): Style C makes the city's own colours more vivid and never repaints them. A wall the
-/// bake guessed moves onto the plates' spread of hues (`style_c_in_family`), then at most two steps round
-/// the wheel to keep a neighbour's colour apart, and never into an off-plate hue; any other wall keeps its hue
-/// exactly. None loses saturation (but in a loud hue, which is drawn soft, tone 2); a grey, white or the material's
-/// own colour is not changed; and none is darkened (a deep, dark or dusty dark tone is never chosen, nor taken from
-/// a wall that was not one).
+/// Plaster & Chrome (#2648): Style C keeps every wall at its truthful tone instead of lifting pale SF walls up to
+/// tone 3. A wall the bake guessed moves onto the plates' spread of hues (`style_c_in_family`), then at most two steps
+/// round the wheel to keep a neighbour's colour apart, and never into an off-plate hue, while preserving its tone; any
+/// other wall keeps both its hue and tone exactly. Greys, white, and own colours never change, and no wall is darkened.
 #[test]
-fn style_on_keeps_each_walls_colour_family_and_never_loses_saturation() {
-    let (mut changed, mut moved) = (0, 0);
+fn style_on_keeps_each_walls_colour_family_and_truthful_tone() {
+    let mut moved = 0;
     for salt in 0..8 {
         let rows = varied(78, salt);
         let bytes = pack(&rows);
@@ -182,7 +205,6 @@ fn style_on_keeps_each_walls_colour_family_and_never_loses_saturation() {
                 assert_eq!(now, was, "building {i}: a grey or own colour ({was}) is not changed, got {now}");
                 continue;
             }
-            changed += usize::from(was != now);
             let ((h0, t0), (h1, t1)) = (tone_of(a.0), tone_of(b.0));
             moved += usize::from(h0 != h1);
             if style_c_guessed(a.0) {
@@ -191,23 +213,15 @@ fn style_on_keeps_each_walls_colour_family_and_never_loses_saturation() {
             } else {
                 assert_eq!(h1, h0, "building {i}: a wall the bake did not guess keeps its hue");
             }
-            if matches!(t0, 0 | 1 | 2 | 7) {
-                assert_eq!(t1, if style_c_loud(h1) { 2 } else { 3 }, "building {i}: pale hue {h0} tone {t0} became hue {h1} tone {t1}");
-            } else {
-                assert_eq!(t1, t0, "building {i}: tone {t0} became {t1}");
-            }
-            if !style_c_loud(h1) {
-                assert!(saturation(now) >= saturation(was), "building {i}: colour {was} became {now}, less saturated");
-            }
-            assert!(t1 == t0 || !matches!(t1, 5 | 6 | 9), "building {i}: tone {t0} became the dark tone {t1}");
+            assert_eq!(t1, t0, "building {i}: hue {h0} tone {t0} became hue {h1} tone {t1} (truthful tone must hold)");
         }
     }
-    assert!(changed > 100, "only {changed} walls changed");
-    println!("changed {changed}, hue moved {moved}");
+    assert!(moved >= 32, "only {moved} guessed walls remapped/nudged");
+    println!("hue moved {moved}");
 }
 
 #[test]
-fn style_on_pale_walls_take_mid_and_other_tones_are_left() {
+fn style_on_pale_walls_keep_truthful_tone_and_other_tones_are_left() {
     for hue in [0u8, 2, 13, 22] {
         for tone in [0u8, 1, 2, 7] {
             let mut rows = street(2, 0, 4);
@@ -218,12 +232,12 @@ fn style_on_pale_walls_take_mid_and_other_tones_are_left() {
             let guessed = style_c_guessed(rows[0].wall as Kind);
             let to = if guessed { style_c_in_family(hue, tone) } else { hue };
             // The two lots share a hue and touch: a guessed pair, the one that outranks keeps it and the other is
-            // nudged; a pair the bake did not guess both keep theirs (#1103).
-            let kept = got.iter().filter(|w| tone_of(w.0) == (to, 3)).count();
-            assert_eq!(kept, if guessed { 1 } else { 2 }, "hue {hue} pale tone {tone}: lots that keep their hue at mid");
+            // nudged; a pair the bake did not guess both keep theirs (#1103). Both keep their truthful tone (#2648).
+            let kept = got.iter().filter(|w| tone_of(w.0) == (to, tone)).count();
+            assert_eq!(kept, if guessed { 1 } else { 2 }, "hue {hue} pale tone {tone}: lots keeping hue and tone");
             for w in &got {
                 let (h, t) = tone_of(w.0);
-                assert_eq!(t, if style_c_loud(h) { 2 } else { 3 }, "hue {hue} pale tone {tone}");
+                assert_eq!(t, tone, "hue {hue} pale tone {tone} must not be lifted to tone {t}");
                 assert!(hue_gap(h, to) <= 2);
             }
         }
@@ -235,24 +249,100 @@ fn style_on_pale_walls_take_mid_and_other_tones_are_left() {
     }
 }
 
-/// Loud hues (yellow-green to mint, lavender) take the soft tone 2 where every other hue takes mid, and a wall
-/// already at mid or stronger is left. (A lone building, so that no neighbour nudges it.)
+/// Plaster & Chrome (#2648): known/surveyed pale SF walls stay within real SF plaster chroma (`C <= 0.07`, typical
+/// median `<= 0.035`), never artificially boosted to tone 3 (`C > 0.08`, median `> 0.12`).
 #[test]
-fn style_on_loud_hues_take_the_soft_tone() {
+fn style_on_known_pale_walls_stay_in_real_sf_chroma_and_never_boost_to_tone_3() {
+    // Prove the old tone-3 boost would fail this gate on every hue.
+    let mut tone3_chromas: Vec<f32> = (0..24u8).map(|h| palette_oklab_lch(colour(h, 3)).1).collect();
+    tone3_chromas.sort_by(f32::total_cmp);
+    assert!(tone3_chromas[0] > 0.08, "tone 3 minimum chroma should exceed real pale plaster bound");
+    assert!(tone3_chromas[tone3_chromas.len() / 2] > 0.12, "tone 3 median chroma should be inflated");
+
+    // Known/photographed pale walls (tones 0, 1, 7) keep their truthful tone and stay within C <= 0.07.
+    let mut known_chromas = Vec::new();
     for hue in 0..24u8 {
-        for tone in [0u8, 1, 2, 7] {
+        for &tone in &[0u8, 1, 7] {
             let mut rows = street(1, 0, 4);
             rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
-            let to = if style_c_guessed(rows[0].wall as Kind) { style_c_in_family(hue, tone) } else { hue };
-            let want = if style_c_loud(to) { 2 } else { 3 };
-            assert_eq!(tone_of(walls(&pack(&rows), true)[0].0), (to, want), "hue {hue} tone {tone}");
+            rows[0].trim |= 1 << 16; // measured by photographs
+            let out = walls(&pack(&rows), true)[0].0;
+            assert_eq!(tone_of(out), (hue, tone), "measured hue {hue} tone {tone} must stay truthful");
+            let (_, chroma, _) = palette_oklab_lch((out >> 8) as u8);
+            assert!(chroma <= 0.07, "measured pale wall hue {hue} tone {tone} chroma {chroma:.4} > 0.07");
         }
-        let mut rows = street(1, 0, 4);
-        rows[0].wall = kind(PLASTER, colour(hue, 4)) as i32;
-        assert_eq!(tone_of(walls(&pack(&rows), true)[0].0), (hue, 4), "hue {hue} vivid is left");
+        // Weight tones by SF's typical pale plaster distribution (mostly tone 0 / dusty pale 7, some pastel 1).
+        for &tone in &STYLE_C_GUESS_TONES {
+            let mut rows = street(1, 0, 4);
+            rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
+            rows[0].trim |= 1 << 16;
+            let out = walls(&pack(&rows), true)[0].0;
+            known_chromas.push(palette_oklab_lch((out >> 8) as u8).1);
+        }
     }
-    let loud: Vec<u8> = (0..24).filter(|&h| style_c_loud(h)).collect();
-    assert_eq!(loud, [4, 5, 6, 7, 8, 9, 10, 11, 17, 18, 19]);
+    known_chromas.sort_by(f32::total_cmp);
+    let median = known_chromas[known_chromas.len() / 2];
+    assert!(median <= 0.035, "typical known pale SF wall median chroma {median:.4} > 0.035");
+
+    // Guessed pale walls also preserve tone (never bumped to tone 3) and stay within C <= 0.07.
+    let mut guessed_chromas = Vec::new();
+    for &hue in &STYLE_C_GUESS_HUES {
+        for &tone in &STYLE_C_GUESS_TONES {
+            let mut rows = street(1, 0, 4);
+            rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
+            let out = walls(&pack(&rows), true)[0].0;
+            let (out_hue, out_tone) = tone_of(out);
+            assert_eq!(out_tone, tone, "guessed hue {hue} tone {tone} must not boost to tone {out_tone}");
+            assert_ne!(out_tone, 3, "guessed wall must never be lifted to tone 3");
+            assert!(!style_c_off_plate(out_hue), "guessed wall must stay on balanced hues");
+            let (_, chroma, _) = palette_oklab_lch((out >> 8) as u8);
+            assert!(chroma <= 0.07, "guessed pale wall hue {hue} tone {tone} chroma {chroma:.4} > 0.07");
+            guessed_chromas.push(chroma);
+        }
+    }
+    guessed_chromas.sort_by(f32::total_cmp);
+    let guessed_median = guessed_chromas[guessed_chromas.len() / 2];
+    assert!(guessed_median <= 0.035, "guessed pale SF wall median chroma {guessed_median:.4} > 0.035");
+}
+
+/// Plaster & Chrome (#2648): photographed strong accents (e.g., teal Mission storefront, red trim/wall, terracotta,
+/// cobalt) keep their exact hue and high chroma intact without collapsing to grey.
+#[test]
+fn style_on_vibrant_photographed_accents_preserve_hue_and_chroma() {
+    let accents = [
+        ("teal Mission storefront", colour(11, 4)),
+        ("red storefront/trim", colour(0, 4)),
+        ("terracotta mid", colour(1, 3)),
+        ("cobalt storefront", colour(15, 4)),
+        ("coral accent", colour(23, 3)),
+        ("ochre accent", colour(3, 4)),
+    ];
+    for (label, c) in accents {
+        let mut rows = street(1, 0, 4);
+        rows[0].wall = kind(PLASTER, c) as i32;
+        rows[0].trim = (kind(PLASTER, colour(0, 4)) as i32) | (1 << 16); // measured + red trim
+        let (wall_out, trim_out) = walls(&pack(&rows), true)[0];
+        assert_eq!(wall_out, kind(PLASTER, c), "{label}: photographed accent wall must stay exact");
+        let (_, c_in, h_in) = palette_oklab_lch(c);
+        let (_, c_out, h_out) = palette_oklab_lch((wall_out >> 8) as u8);
+        assert!(c_out >= 0.08, "{label}: accent collapsed to grey (C={c_out:.4})");
+        assert!((c_out - c_in).abs() < 1e-6 && (h_out - h_in).abs() < 1e-4, "{label}: hue/chroma shifted");
+        if c != colour(0, 4) {
+            assert_eq!(trim_out, kind(PLASTER, colour(0, 4)), "{label}: red trim must stay intact");
+        }
+    }
+    for hue in 0..24u8 {
+        for tone in [3u8, 4, 5] {
+            let mut rows = street(1, 0, 4);
+            rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
+            rows[0].trim |= 1 << 16;
+            let out = walls(&pack(&rows), true)[0].0;
+            assert_eq!(tone_of(out), (hue, tone), "vibrant hue {hue} tone {tone} must stay exact");
+            let (_, c_out, _) = palette_oklab_lch((out >> 8) as u8);
+            let min_c = if tone == 5 { 0.06 } else { 0.08 };
+            assert!(c_out >= min_c, "hue {hue} tone {tone} stayed vivid (C={c_out:.4} < {min_c})");
+        }
+    }
 }
 
 /// Pairs of side-by-side buildings, plaster with a hue, that share one.
@@ -279,6 +369,7 @@ fn style_on_neighbours_that_shared_a_hue_now_differ() {
         before += b;
         after += a;
         for (x, y) in off.iter().zip(&on) {
+            assert_eq!(tone_of(y.0).1, 0, "hue {hue} nudged lot must keep tone 0");
             assert!(hue_gap(style_c_in_family(tone_of(x.0).0, tone_of(x.0).1), tone_of(y.0).0) <= 2);
             assert!(!style_c_off_plate(tone_of(y.0).0), "hue {hue} nudged off the plates");
         }
@@ -324,7 +415,7 @@ fn style_on_measured_walls_keep_their_hue_and_guesses_leave_the_off_plate_hues()
                 assert!(!style_c_off_plate(h), "lot {i}: guessed hue {hue} drawn in the off-plate {h}");
                 assert!(hue_gap(h, style_c_in_family(hue, [0, 1, 7][i % 3])) <= 2, "lot {i}: guessed hue {hue} became {h}");
             }
-            assert_eq!(tone_of(w.0).1, if style_c_loud(h) { 2 } else { 3 }, "lot {i}: wall {}", r.wall);
+            assert_eq!(tone_of(w.0).1, [0, 1, 7][i % 3], "lot {i}: wall {} must keep its truthful tone", r.wall);
         }
     }
 }
@@ -379,8 +470,8 @@ fn style_on_nudge_leaves_greys_and_masonry_where_they_are() {
 #[test]
 fn style_on_trim_stays_unless_it_would_match_the_wall() {
     let mut rows = street(3, 0, 6);
-    rows[0].wall = kind(PLASTER, colour(2, 1)) as i32;
-    rows[0].trim = kind(PLASTER, colour(2, 3)) as i32; // the colour the wall is about to take
+    rows[0].wall = kind(PLASTER, colour(4, 0)) as i32; // remaps to cerulean tone 0
+    rows[0].trim = kind(PLASTER, colour(13, 0)) as i32; // the colour the wall is about to take
     rows[1].wall = kind(PLASTER, colour(2, 1)) as i32;
     rows[1].trim = kind(PLASTER, colour(10, 2)) as i32;
     rows[2].wall = kind(PLASTER, grey(3)) as i32;

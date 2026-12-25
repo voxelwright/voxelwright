@@ -3,7 +3,6 @@ import { NEON_LIGHTS } from './config.ts'
 import { SPAN_LINE } from './span.ts'
 import { SPAN_LIGHT } from './span-light.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
-import { STYLE_C, styleCWallWgsl } from '../style.ts'
 
 /**
  * The landmarks' own lights by night (#450, heroes.rs `night`): the crown of lamps on Salesforce Tower, the Pyramid's
@@ -276,7 +275,7 @@ fn paintBase(kind: u32) -> vec3f {
   let m = looks.material[stuff];
   let ci = (kind >> 8u) & 255u;
   var base = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { base = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { base = looks.palette[ci].rgb; }
   return base;
 }
 fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> vec3f {

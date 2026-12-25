@@ -19,17 +19,6 @@ impl Evidence {
     }
 }
 
-/// The hues Style C draws softer (kinds.rs `colour`, 24 round the wheel, 15 degrees apiece): lemon through yellow-green
-/// and green to mint (4 to 11: 60 to 165 degrees) and lavender (17 to 19: 255 to 285 degrees). At the mid tone
-/// (sRGB before light) these come out lemon (171, 171, 77 at hue 4, the acid yellow the first frames showed), lime
-/// (148, 171, 77 at 5), lawn green (77, 171, 77 at 8) and grape (124, 77, 171 at 18); at the soft one (tone 2) they
-/// are (171, 171, 106), (157, 171, 113), (134, 171, 134) and (151, 130, 171): butter, sage, mint and lilac, as the
-/// plates paint them. Every other hue, gold (3, 171, 148, 77 at mid) and orange and coral, cyan and blue and pink,
-/// stays at mid.
-pub(super) fn style_c_loud(hue: u8) -> bool {
-    STATE.with(|st| st.rules.borrow().is_loud(hue))
-}
-
 /// Style C's roofs: a deck colour and the lighter step its edge takes (the lip, `style_c_deck`, and the roofline trim,
 /// `style_c_cap`), one pair per building. Seven of the twelve are mid greys and five are warm (sand, tan, terracotta,
 /// brown, red-brown), about the mix the roofs and copings in day plates C-00 and DR-02 show. A flat top under a high
@@ -136,7 +125,7 @@ pub(super) fn style_c_cap(k: Kind, b: &Building, dy: i32, size: i32) -> Kind {
     if paper { kind(material(k), style_c_roof(style_c_key(b)).1) } else { k }
 }
 
-/// Whether a wall's colour is a pale painted tone, which Style C makes more vivid (`style_c_boost`).
+/// Whether a wall's colour is a pale painted tone (tones 0, 1, 2 and 7: palest, pastel, soft, dusty pale).
 pub(super) fn style_c_pale(k: Kind) -> bool {
     let c = (k >> 8) as u8;
     material(k) == PLASTER && c >= 16 && matches!((c - 16) % 10, 0 | 1 | 2 | 7)
@@ -176,20 +165,17 @@ pub(super) fn style_c_in_family(hue: u8, tone: u8) -> u8 {
     STATE.with(|st| st.rules.borrow().remap_hue(hue, tone))
 }
 
-/// Style C (#1057, #1103): a plaster wall is made more vivid. A pale painted tone (kinds.rs tones 0, 1, 2 and 7: cream,
-/// pastel, soft, dusty pale) becomes the mid one (3), or the soft one (2) in a loud hue (`style_c_loud`); the page
-/// draws both of those on plaster at the cream's value (march.ts `styleCWall`, far.ts `farStyleCWall`), so a wall gains
-/// colour without going darker. A `guessed` wall (the bake's guess, nothing known of it) also moves onto the plates'
-/// hues and is spread over them (`style_c_in_family`); any other wall keeps its hue exactly. Mid, vivid, deep, dark and dusty tones
-/// are left. Greys and white (a fifth of the guess: the plates' few neutral fronts), a material's own colour and every
-/// other material are returned as they are. It reads only the kind and the flag, and it is its own fixed point.
+/// Plaster & Chrome (#2648): keep every plaster wall at its truthful tone instead of lifting pale SF walls up to
+/// tone 3. Known/surveyed/photographed walls (`guessed == false`), all non-pale tones (mid, vivid, deep, dark, dusty),
+/// greys, white, a material's own colour and every other material are returned as they are, preserving both quiet
+/// pastel stucco and vibrant photographed accents. A `guessed` pale plaster wall keeps its truthful tone (`0, 1, 2, 7`)
+/// while moving off-plate hues onto the city's balanced hue family (`style_c_in_family`). Fixed point of itself.
 pub(super) fn style_c_wall(k: Kind, guessed: bool) -> Kind {
-    if !style_c_pale(k) {
+    if !guessed || !style_c_pale(k) {
         return k;
     }
     let (own, tone) = (((k >> 8) as u8 - 16) / 10, ((k >> 8) as u8 - 16) % 10);
-    let hue = if guessed { style_c_in_family(own, tone) } else { own };
-    kind(PLASTER, colour(hue, if style_c_loud(hue) { 2 } else { 3 }))
+    kind(PLASTER, colour(style_c_in_family(own, tone), tone))
 }
 
 /// Style C on a wall known only by its kind (a coarse pack's sample, `read_bay1` and `read_bayc`): a kind the bake's
@@ -252,11 +238,11 @@ pub(super) fn style_c_settle(own: &[u8], keys: &[u32], lows: &[[i32; 2]], near: 
     hue
 }
 
-/// Style C (#1057): where buildings that touch (or stand within a metre of) one another share a hue, all but one of
-/// them are nudged round the wheel (`style_c_settle`), and a trim that matches its wall's new colour goes white. Only a
-/// `guessed` wall moves (the bake's guess, `style_c_wall`), taking the tone its new hue is drawn at; a surveyed,
-/// photographed or landmark wall keeps its hue exactly and counts as a neighbour (#1103). Only plaster walls with a
-/// hue take part; greys, white, own colours and other materials neither move nor count.
+/// Style C (#1057, #2648): where buildings that touch (or stand within a metre of) one another share a hue, all but
+/// one of them are nudged round the wheel (`style_c_settle`), and a trim that matches its wall's new colour goes white.
+/// Only a `guessed` wall moves (the bake's guess, `style_c_wall`), keeping its truthful tone; a surveyed, photographed
+/// or landmark wall keeps its hue and tone exactly and counts as a neighbour (#1103). Only plaster walls with a hue
+/// take part; greys, white, own colours and other materials neither move nor count.
 pub(super) fn style_c_nudge(buildings: &mut [Building], guessed: &[bool]) {
     let hued = |b: &Building| material(b.wall) == PLASTER && (b.wall >> 8) as u8 >= 16;
     let open: Vec<usize> = (0..buildings.len()).filter(|&i| hued(&buildings[i])).collect();
@@ -306,7 +292,8 @@ pub(super) fn style_c_nudge(buildings: &mut [Building], guessed: &[bool]) {
             continue;
         }
         let b = &mut buildings[i];
-        b.wall = kind(PLASTER, colour(settled[j], if style_c_loud(settled[j]) { 2 } else { 3 }));
+        let tone = ((b.wall >> 8) as u8 - 16) % 10;
+        b.wall = kind(PLASTER, colour(settled[j], tone));
         b.trim = style_c_trim(b.trim, b.wall);
     }
 }
