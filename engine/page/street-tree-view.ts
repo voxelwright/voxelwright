@@ -63,6 +63,14 @@ export const TREE_VIEW_BUDGETS = {
   phone: { maxDraws: 12, maxBufferBytes: 800_000 },
 } as const
 
+/** Plaster & Chrome dry/wet vegetation surface finish parameters shared by WGSL and CPU tests (#2647, Slice A9). */
+export const STREET_TREE_FINISH = {
+  dryRough: { broadleaf: 0.65, palm: 0.55, bark: 0.88 },
+  wetRough: { broadleaf: 0.32, palm: 0.28, bark: 0.50 },
+  wetDarken: { leaf: 0.88, bark: 0.65 },
+  wetWindDamp: 0.85,
+} as const
+
 /** Distance cutoffs (cells) from the 5 m tree anchor for LOD selection. Phone uses L0 + L2 (<= 12 draws). */
 const LOD_DISTANCES: Record<StreetTreeTier, readonly [number, number]> = {
   desktop: [700, 1500],
@@ -194,6 +202,8 @@ export interface StreetTreeView {
     ctx: { readonly colorView: GPUTextureView; readonly velocityView: GPUTextureView; readonly depthView: GPUTextureView },
     world: StreetTreeWorld,
   ): boolean
+  /** Exact frustum-culled triangle count for uploaded instances in the given camera view (zero per-frame cost; diagnostic only). */
+  inViewTriangles(view: View, trees: StreetTrees, aspect: number): number
   destroy(): void
 }
 
@@ -342,9 +352,11 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, localPos: vec3f, ext: vec3f,
     flutterAmt = outer * 0.14;
   }
 
-  let amp = weight * speed;
-  let dxz = windDir * (gust * amp) + crossDir * (flutter * flutterAmt * speed);
-  let dy = select(0.0, -abs(gust) * amp * 0.22 + flutter * flutterAmt * speed * 0.28, part == 3u);
+  let rainDamp = mix(1.0, 0.85, clamp(g.weather.x, 0.0, 1.0));
+  let amp = weight * speed * rainDamp;
+  let flutterScale = flutterAmt * speed * rainDamp;
+  let dxz = windDir * (gust * amp) + crossDir * (flutter * flutterScale);
+  let dy = select(0.0, -abs(gust) * amp * 0.22 + flutter * flutterScale * 0.28, part == 3u);
   return vec3f(dxz.x, dy, dxz.y);
 }
 
@@ -455,6 +467,7 @@ fn evalTreeColor(in: TreeOut) -> vec4f {
   }
 
   let isStem = in.partKind == 1u;
+  let isPalm = in.partKind == 3u;
   let n = normalize(in.normal);
   let receiver = g.eye + in.receiver;
 
@@ -467,10 +480,30 @@ fn evalTreeColor(in: TreeOut) -> vec4f {
   let direct = ndl * sunVis;
 
   skyShIrr = surfaceSkySH(n);
-  let rough = select(0.94, 0.86, isStem);
+  let rain = clamp(g.weather.x, 0.0, 1.0);
+  let wet = smoothstep(0.02, 0.85, rain);
+  let dryRough = select(select(0.65, 0.55, isPalm), 0.88, isStem);
+  let wetRough = select(select(0.32, 0.28, isPalm), 0.50, isStem);
+  let rough = mix(dryRough, wetRough, wet);
+  let wetDarken = mix(1.0, select(0.88, 0.65, isStem), wet);
+  let albedo = in.albedo * wetDarken;
   let crownGrad = select(mix(0.62, 1.0, smoothstep(-0.85, 0.85, in.localY)), 1.0, isStem);
   let ao = select(clamp(in.localAo * crownGrad, 0.48, 1.0), clamp(in.localAo, 0.55, 1.0), isStem);
-  var col = shadePbrAo(in.albedo, n, rd, g.sun, direct, ao, vec3f(ao), ao, rough, 0.0, 0.0);
+  let specAo = select(mix(ao, 1.0, wet * 0.35), ao, isStem);
+  var col = shadePbrAo(albedo, n, rd, g.sun, direct, ao, vec3f(ao), specAo, rough, 0.0, 0.0);
+
+  if (!isStem && wet > 0.001) {
+    let ndv = max(dot(n, -rd), 0.001);
+    let omNdv = 1.0 - ndv;
+    let omNdv2 = omNdv * omNdv;
+    let fres = 0.04 + 0.96 * (omNdv2 * omNdv2 * omNdv);
+    let refl = reflect(rd, n);
+    let skyUp = smoothstep(-0.25, 0.75, refl.y);
+    let wetSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
+    let skyGlint = mix(g.lightFill.rgb, wetSky, 0.65) * skyUp * (0.14 + 0.28 * fres) * select(1.0, 1.18, isPalm);
+    let lampGlint = in.lamp * (0.08 + 0.22 * fres);
+    col += (skyGlint + lampGlint) * wet * specAo;
+  }
 
   if (!isStem && g.day > 0.02) {
     let vds = clamp(dot(rd, g.sun), 0.0, 1.0);
@@ -478,16 +511,16 @@ fn evalTreeColor(in: TreeOut) -> vec4f {
     let backEdge = 0.25 + 0.75 * smoothstep(0.35, 0.95, in.localAo);
     let backLobe = viewBack * 0.85 + 0.16 * max(-dot(n, g.sun), 0.0);
     let sssTint = mix(vec3f(1.32, 1.56, 0.42), vec3f(1.18, 1.34, 0.66), shadeExtra.skyReflect.z);
-    col += g.lightSun.rgb * (in.albedo * sssTint) * backLobe * backEdge * sunVis * g.day * 0.34;
+    col += g.lightSun.rgb * (albedo * sssTint) * backLobe * backEdge * sunVis * g.day * 0.34;
   }
 
   let lampScale = select(${LEAF_LAMP.toFixed(2)}, 0.85, isStem);
-  col += in.albedo * in.lamp * lampScale;
+  col += albedo * in.lamp * lampScale;
 
   let nightAmt = nightT2();
   if (!isStem && nightAmt > 0.001) {
     let standIn = smoothstep(580.0, 1200.0, dist);
-    col += leafNight(in.albedo, n, receiver, standIn) * clamp(nightAmt * 1.4, 0.0, 1.0) * 0.55;
+    col += leafNight(albedo, n, receiver, standIn) * clamp(nightAmt * 1.4, 0.0, 1.0) * 0.55;
   }
 
   let uv = ndc * vec2f(0.5, -0.5) + 0.5;
@@ -749,6 +782,7 @@ export async function createStreetTreeView(
 
   // Pre-allocated CPU scratch buffers for zero per-frame heap allocations.
   const staging = new Uint32Array(maxInstances * INSTANCE_WORDS)
+  const stagingF32 = new Float32Array(staging.buffer)
   const instanceBuckets = new Uint8Array(maxInstances)
   const bucketCounts = new Uint32Array(BUCKET_COUNT)
   const bucketOffsets = new Uint32Array(BUCKET_COUNT)
@@ -1029,6 +1063,59 @@ export async function createStreetTreeView(
       colPass.draw(3, 1)
       colPass.end()
       return true
+    },
+    inViewTriangles(view, trees, aspect) {
+      if (destroyed || activeDrawCount <= 0 || uploadedCount <= 0) return 0
+      const fx = view.forward[0], fy = view.forward[1], fz = view.forward[2]
+      const rxv = view.right[0], ryv = view.right[1], rzv = view.right[2]
+      const ux = view.up[0], uy = view.up[1], uz = view.up[2]
+      const tanY = view.tanHalf
+      const tanX = tanY * Math.max(0.25, aspect)
+      const secX = Math.hypot(1, tanX)
+      const secY = Math.hypot(1, tanY)
+      const shiftX = trees.anchorX - view.eye[0]
+      const shiftY = -view.eye[1]
+      const shiftZ = trees.anchorZ - view.eye[2]
+      const reach = trees.budget.reach
+      let tris = 0
+      for (let di = 0; di < activeDrawCount; di++) {
+        const batch = draws[di]
+        const batchTris = batch.vertexCount / 3
+        const end = batch.instanceFirst + batch.instanceCount
+        for (let inst = batch.instanceFirst; inst < end; inst++) {
+          const j = inst * INSTANCE_WORDS
+          const meta = staging[j + 9]
+          const isStem = (meta & 255) === 1
+          let px: number, py: number, pz: number
+          if ((meta & POSED) !== 0) {
+            const pose = trees.poseAt(staging[j + 8])
+            if (!pose) continue
+            px = pose[0] - view.eye[0]
+            py = pose[1] - view.eye[1]
+            pz = pose[2] - view.eye[2]
+          } else {
+            px = stagingF32[j] + shiftX
+            py = stagingF32[j + 1] + shiftY
+            pz = stagingF32[j + 2] + shiftZ
+          }
+          let rad: number
+          if (isStem) {
+            const halfH = stagingF32[j + 5] * 0.5
+            py += halfH
+            rad = Math.hypot(stagingF32[j + 4] + Math.abs(stagingF32[j + 6]), halfH)
+          } else {
+            rad = Math.max(stagingF32[j + 4], stagingF32[j + 5], stagingF32[j + 6]) * 1.25
+          }
+          const fwd = px * fx + py * fy + pz * fz
+          if (fwd + rad < 1 || fwd - rad > reach) continue
+          const rightProj = px * rxv + py * ryv + pz * rzv
+          if (Math.abs(rightProj) > fwd * tanX + rad * secX) continue
+          const upProj = px * ux + py * uy + pz * uz
+          if (Math.abs(upProj) > fwd * tanY + rad * secY) continue
+          tris += batchTris
+        }
+      }
+      return Math.round(tris)
     },
     destroy() {
       if (destroyed) return

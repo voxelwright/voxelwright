@@ -11,6 +11,7 @@ import test from 'node:test'
 import {
   buildStreetTreeTemplates,
   createStreetTreeView,
+  STREET_TREE_FINISH,
   STREET_TREE_UNIFORM_BYTES,
   streetTreeWgsl,
   TREE_VIEW_BUDGETS,
@@ -492,5 +493,59 @@ test('a felled tree costs one upload as it falls and one uniform row a frame as 
   assert.equal(view.stats.drawn, drawn - 1)
   const { own } = STREET_TREE_UNIFORM_BYTES
   assert.equal(own, 160 + MAX_DOWN * 64)
+  view.destroy()
+})
+
+test('Plaster & Chrome vegetation finish & shared rain wetness use existing g.weather.x with zero new bindings', async () => {
+  assert.equal(STREET_TREE_FINISH.dryRough.broadleaf, 0.65)
+  assert.equal(STREET_TREE_FINISH.dryRough.palm, 0.55)
+  assert.equal(STREET_TREE_FINISH.dryRough.bark, 0.88)
+  assert.ok(STREET_TREE_FINISH.wetRough.broadleaf >= 0.28 && STREET_TREE_FINISH.wetRough.broadleaf <= 0.35)
+  assert.ok(STREET_TREE_FINISH.wetRough.palm >= 0.28 && STREET_TREE_FINISH.wetRough.palm <= 0.35)
+  assert.equal(STREET_TREE_FINISH.wetRough.bark, 0.50)
+  assert.equal(STREET_TREE_FINISH.wetDarken.leaf, 0.88)
+  assert.equal(STREET_TREE_FINISH.wetDarken.bark, 0.65)
+  assert.equal(STREET_TREE_FINISH.wetWindDamp, 0.85)
+
+  const wgsl = streetTreeWgsl()
+  assert.match(wgsl, /g\.weather\.x/)
+  assert.match(wgsl, /let\s+wet\s*=\s*smoothstep\(0\.02,\s*0\.85,\s*rain\)/)
+  assert.match(wgsl, /let\s+isPalm\s*=\s*in\.partKind\s*==\s*3u/)
+  assert.match(wgsl, /0\.65/)
+  assert.match(wgsl, /0\.55/)
+  assert.match(wgsl, /0\.88/)
+  assert.match(wgsl, /0\.50/)
+  assert.match(wgsl, /0\.65/)
+  assert.match(wgsl, /skyGlint/)
+  assert.match(wgsl, /rainDamp/)
+
+  // Verify zero extra bind-group entries were added (still bgl0: 2 entries, bgl1: 7 entries).
+  const layouts = []
+  const device = createStubDevice()
+  device.createBindGroupLayout = (desc) => {
+    layouts.push({ label: desc?.label ?? '', count: desc?.entries?.length ?? 0 })
+    return { label: desc?.label ?? '' }
+  }
+  await warmStreetTreePipelines(device, 'rg11b10ufloat')
+  assert.deepEqual(layouts, [
+    { label: 'street-trees-own', count: 2 },
+    { label: 'street-trees-world', count: 7 },
+  ])
+})
+
+test('inViewTriangles frustum-culls uploaded instances accurately', async () => {
+  const device = createStubDevice()
+  const view = await createStreetTreeView(device, 'rg11b10ufloat', { tier: 'phone' })
+  const trees = populateAllFamiliesAcrossLods('phone')
+  const world = createStubWorld(), target = createStubTarget()
+  // All populated trees lie along +X (x = 250 + dist, z ~= 250).
+  const lookEast = { eye: [250, 100, 250], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.55 }
+  const lookWest = { eye: [250, 100, 250], forward: [-1, 0, 0], right: [0, 0, -1], up: [0, 1, 0], tanHalf: 0.55 }
+  assert.equal(view.prepare(target, lookEast, trees, world, 0), true)
+  const totalTris = Math.round(view.stats.vertices / 3)
+  const eastTris = view.inViewTriangles(lookEast, trees, 16 / 9)
+  const westTris = view.inViewTriangles(lookWest, trees, 16 / 9)
+  assert.ok(eastTris > 0 && eastTris <= totalTris, `looking east sees trees (${eastTris}/${totalTris})`)
+  assert.equal(westTris, 0, `looking west culls all +X trees (got ${westTris})`)
   view.destroy()
 })

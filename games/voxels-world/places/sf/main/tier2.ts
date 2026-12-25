@@ -421,6 +421,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getCleave: () => combatSpells?.cleave ?? null, getRewind: () => combatSpells?.rewind ?? null,
     getRubble: () => combatSpells?.rubble ?? null, getPillars: () => combatSpells?.pillars ?? null,
     getEars: () => pipelines.ears, getStreetLife: () => streetKept?.streetLife ?? null,
+    getStreetTrees: () => pipelines.streetTrees,
     getPoliceFeat: () => playFeat?.police ?? null, getLocalRagdolls: () => combatSpells?.localRagdolls ?? false,
     getThrown: () => ragdolls.middles(),
     getKnockByVehicle: () => combatSpells ? combatSpells.knockByVehicle : () => {},

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
+import { ball, boxes, fineRows, rows } from '../page/edits.ts'
 import { FallenTrees, FELL_TREE, MAX_DOWN } from '../page/fallen-trees.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
 import { collapseMeshByMask, lobeMesh, palmMesh, VERTEX_WORDS } from '../page/street-tree-mesh.ts'
@@ -718,4 +719,141 @@ test('a thousand falls leave no more behind than sixteen', () => {
   pieces.forEach((piece, k) => many.felled(fall(k + 1, k + 1, [100 + 10 * k, 100, 250]), piece))
   wood.pack()
   assert.deepEqual([pieces.filter(p => p.meshDrawn).length, lyingInstances(wood).length], [MAX_DOWN, MAX_DOWN])
+})
+
+// ── Slice A9: default-on flag, live editLeaf clump damage wiring, and nearCrowns ──
+test('TREE_MESH_ON defaults on and ?treeMesh=0 opts out for A/B comparison', async t => {
+  const prev = globalThis.location
+  t.after(() => { globalThis.location = prev })
+  for (const [search, expected] of [['', true], ['?treeMesh=1', true], ['?treeMesh=0', false]]) {
+    globalThis.location = { search, href: `http://test/${search}` }
+    const mod = await import(`../page/bay.ts?a9flag=${encodeURIComponent(search)}`)
+    assert.equal(mod.TREE_MESH_ON, expected, `TREE_MESH_ON for "${search}"`)
+  }
+})
+
+test('applyEdit and followEdits route blasts, row/box/fine cuts, and restores through editLeaf for standing, felled, and late-loaded trees', t => {
+  const fallen = new FallenTrees()
+  const store = new StreetTrees('desktop', fallen)
+  store.update(250, 250)
+  const tileData = words(
+    stem(1, 260, 250),
+    record(1, 260, 250, 2, 0, 1), // broadleaf lobe centred at (260, 100.5, 250), rx=40, ry=32, rz=40
+    stem(2, 320, 250, { form: 5 }),
+    record(2, 320, 250, 3, 5, 1), // fan palm
+    hedge(3, 255, 250),
+  )
+  assert.ok(accept(store, store.nextRequest(), tileData))
+  store.pack()
+  const maskOf = (id, part = 2) => {
+    for (let i = 0; i < store.count; i++) {
+      const j = i * INSTANCE_WORDS
+      if (store.uints[j + 8] === id && (store.uints[j + 9] & 255) === part) return store.uints[j + 7] >>> 0
+    }
+    return null
+  }
+  assert.equal(maskOf(1, 2), intact)
+
+  const spy = t.mock.method(store, 'editLeaf')
+
+  // Distant edit misses every resident lobe and never calls editLeaf.
+  store.applyEdit(ball(490, 100, 490, 6, 0))
+  assert.equal(spy.mock.callCount(), 0)
+
+  // Blast intersecting tree 1's crown reaches editLeaf and clears clumps.
+  store.applyEdit(ball(260, 110, 250, 16, 0))
+  assert.ok(spy.mock.callCount() > 0, 'blast routes affected leaf cells through editLeaf')
+  assert.ok(spy.mock.calls.every(c => c.arguments[3] === true), 'blast passes erase=true')
+  store.pack()
+  const tornMask = maskOf(1, 2)
+  assert.notEqual(tornMask, intact, 'blast clears clumps on standing crown')
+
+  // Felling tree 1 right after the blast preserves its torn clump mask on the lying mesh.
+  const piece = pieceAt([240, 100, 230], [20, 30, 20])
+  fallen.felled(fall(1, 9, [260, 100, 250]), piece)
+  store.pack()
+  const lyingLobe = lyingInstances(store).find(p => p.part === 2)
+  assert.ok(lyingLobe && lyingLobe.mask === tornMask, 'lying mesh inherits live torn clump mask')
+  fallen.clear()
+  store.pack()
+
+  // Leaf restore ball passes erase=false and restores torn clumps.
+  const callsBeforeRestore = spy.mock.callCount()
+  store.applyEdit(ball(260, 110, 250, 45, 13))
+  assert.ok(spy.mock.callCount() > callsBeforeRestore)
+  assert.ok(spy.mock.calls.slice(callsBeforeRestore).every(c => c.arguments[3] === false))
+  store.pack()
+  assert.equal(maskOf(1, 2), intact, 'leaf restore recovers full clump mask')
+
+  // Box cut, row cut, and fineRows cut all reach editLeaf and tear clumps.
+  store.applyEdit(boxes(Int32Array.of(220, 300, 70, 135, 210, 290, 0), [220, 70, 210, 300, 135, 290]))
+  store.pack()
+  assert.notEqual(maskOf(1, 2), intact, 'box cut clears clumps')
+  store.applyEdit(boxes(Int32Array.of(220, 300, 70, 135, 210, 290, 13), [220, 70, 210, 300, 135, 290]))
+  store.pack()
+  assert.equal(maskOf(1, 2), intact, 'box restore recovers clumps')
+
+  const rowCut = []
+  for (let y = 80; y < 125; y++) for (let z = 225; z < 275; z++) rowCut.push(230, 290, y, z, 0)
+  store.applyEdit(rows(rowCut, [230, 80, 225, 290, 125, 275]))
+  store.pack()
+  assert.notEqual(maskOf(1, 2), intact, 'row cut clears clumps')
+
+  // Fine-grain (4x) cut reaches editLeaf on palm crown (tree 2).
+  const fineCut = []
+  for (let y = 90 * 4; y < 115 * 4; y += 4) for (let z = 230 * 4; z < 270 * 4; z += 4) fineCut.push(300 * 4, 340 * 4, y, z, 0)
+  store.applyEdit(fineRows(Int32Array.from(fineCut), [300, 90, 230, 340, 115, 270], 4))
+  store.pack()
+  assert.notEqual(maskOf(2, 3), intact, 'fineRows cut clears palm clumps')
+
+  // followEdits replays historical edits onto late-loaded tiles, incrementally applies new edits, and clears on world swap.
+  const late = new StreetTrees('desktop')
+  late.update(250, 250)
+  const lateSpy = t.mock.method(late, 'editLeaf')
+  const history = [ball(260, 110, 250, 16, 0)]
+  const log = {
+    get editCount() { return history.length },
+    done: () => history,
+    editsSince: seq => history.slice(seq),
+  }
+  late.followEdits(log)
+  const lateAsk = late.nextRequest()
+  assert.ok(accept(late, lateAsk, tileData))
+  late.followEdits(log)
+  late.pack()
+  const lateMask = (id, part = 2) => {
+    for (let i = 0; i < late.count; i++) {
+      const j = i * INSTANCE_WORDS
+      if (late.uints[j + 8] === id && (late.uints[j + 9] & 255) === part) return late.uints[j + 7] >>> 0
+    }
+    return null
+  }
+  assert.notEqual(lateMask(1, 2), intact, 'late-loaded tile replays historical blast')
+
+  // Incremental edit appended to log reaches editLeaf on next followEdits.
+  const beforeInc = lateSpy.mock.callCount()
+  history.push(ball(320, 100, 250, 18, 0))
+  late.followEdits(log)
+  late.pack()
+  assert.ok(lateSpy.mock.callCount() > beforeInc)
+  assert.notEqual(lateMask(2, 3), intact, 'incremental edit tears palm crown')
+
+  // World reset / swap clears tears back to intact.
+  const freshHistory = []
+  late.followEdits({ editCount: 0, done: () => freshHistory, editsSince: () => [] })
+  late.pack()
+  assert.equal(lateMask(1, 2), intact)
+  assert.equal(lateMask(2, 3), intact)
+})
+
+test('nearCrowns returns nearby standing crowns sorted by distance, skipping stems and hedges', () => {
+  const store = planted('desktop', [
+    stem(1, 260, 250), record(1, 260, 250, 2, 0, 1),
+    stem(2, 295, 250, { form: 5 }), record(2, 295, 250, 3, 5, 1),
+    hedge(3, 252, 250),
+    record(4, 950, 250, 2, 0, 1), // 700 cells away > 600 cell cutoff
+  ])
+  const near = store.nearCrowns(250, 250, 600)
+  assert.deepEqual(near.map(c => [c.id, c.part]), [[1, 'lobe'], [2, 'palm']])
+  assert.ok(near[0].dist < near[1].dist)
 })

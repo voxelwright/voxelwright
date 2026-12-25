@@ -1,6 +1,7 @@
 // Surveyed trees, hedges, shrubs and planter plants (#2647). World units here and at the worker boundary are
 // 10 cm cells. A hedge lobe is a lobe of the `shrub` form with its own reach and cap.
 import type { DynamicShadows } from './dynamic-shadows.ts'
+import type { Edit } from './edits.ts'
 import { type DownTree, FallenTrees, MAX_DOWN } from './fallen-trees.ts'
 import { lobeMesh, palmMesh, VERTEX_WORDS, type LobeForm, type PalmForm } from './street-tree-mesh.ts'
 
@@ -38,6 +39,12 @@ const forms = ['broadleaf', 'plane', 'ficus', 'gum', 'cypress', 'fan', 'feather'
 const parts = ['stem', 'lobe', 'palm'] as const
 const SCALE = 32, TURN = 65536, INTACT = 0xffffffff
 const SHRUB = 7 // forms.indexOf('shrub')
+const LEAF_KIND = 13
+const LEAF_KIND_MASK = 15
+const LEAF_BLAST_GIVE = 28 // engine/core/src/kinds.rs gives(LEAVES) = 28/16
+const FACE_NEIGHBORS: readonly (readonly [number, number, number])[] = [
+  [0, 0, 0], [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1],
+]
 const isHedge = (meta: number) => ((meta >>> 8) & 255) === SHRUB
 /** A hedge lobe swells past its leaves to hold their corners (`HEDGE_SWELL` in bay/trees.rs), so its clumps
  * sample this far in, where the cells a car tears are. */
@@ -97,6 +104,29 @@ type Lying = {
   /** Where its body was drawn last: place and turn. */
   was: Float64Array; drawn: boolean
 }
+/** The part of `World` that `StreetTrees.followEdits` reads to replay leaf-cell edits onto loaded tiles. */
+export interface TreeEditLog {
+  readonly editCount: number
+  done(): readonly Edit[]
+  editsSince(seq: number): readonly Edit[]
+}
+
+/** Diagnostic snapshot of a nearby selected tree crown for look/silhouette/shade checks (#2647, Slice A9). */
+export interface NearCrown {
+  readonly id: number
+  readonly part: 'lobe' | 'palm'
+  readonly form: typeof forms[number]
+  readonly x: number
+  readonly y: number
+  readonly z: number
+  readonly rx: number
+  readonly ry: number
+  readonly rz: number
+  readonly foot: number
+  readonly top: number
+  readonly dist: number
+}
+
 /** Only slots >= 0 are uploaded. A5 can read the original veil bounds with treeWire(words, i). */
 export type ReadyTreeTile = { x: number; z: number; words: Int32Array; slots: Int32Array }
 type Loaded = ReadyTreeTile & {
@@ -108,6 +138,8 @@ type Loaded = ReadyTreeTile & {
   bins: Map<number, number[]>
   tears: Map<number, Tear>
   minX: number; minZ: number; maxX: number; maxZ: number
+  /** World edit sequence already replayed onto this tile's records. */
+  replayedSeq: number
 }
 type Tile = {
   x: number; z: number; key: string; distance: number
@@ -158,6 +190,144 @@ function editCrown(tile: Loaded, i: number, x: number, y: number, z: number, era
 }
 
 const binKey = (x: number, z: number) => (x & 0xffff) | (z & 0xffff) << 16
+
+function editTileLeaf(tile: Loaded, x: number, y: number, z: number, erase: boolean): boolean {
+  if (x < tile.minX || x > tile.maxX || z < tile.minZ || z > tile.maxZ) return false
+  let changed = false
+  const w = tile.words
+  for (let i = 0; i < tile.treeWords; i += TREE_STRIDE) {
+    if ((w[i + 1] & 255) !== 1 && editCrown(tile, i, x, y, z, erase)) changed = true
+  }
+  // A tile can hold thousands of small hedge lobes: ask only those over this cell.
+  for (const i of tile.bins.get(binKey(Math.floor(x / HEDGE_BIN), Math.floor(z / HEDGE_BIN))) ?? []) {
+    if (editCrown(tile, i, x, y, z, erase)) changed = true
+  }
+  return changed
+}
+
+function lobeOverlapsBox(w: Int32Array, i: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): boolean {
+  const x = w[i + 2] / SCALE, y = w[i + 3] / SCALE, z = w[i + 4] / SCALE
+  const rx = w[i + 5] / SCALE, ry = w[i + 6] / SCALE, rz = w[i + 7] / SCALE
+  const r = Math.max(rx, rz) + 2, hy = ry + 2
+  return x1 - 1 >= x - r && x0 <= x + r && y1 - 1 >= y - hy && y0 <= y + hy && z1 - 1 >= z - r && z0 <= z + r
+}
+
+function lobeClumpCells(w: Int32Array, i: number): Int32Array {
+  const out = new Int32Array(96)
+  const ox = w[i + 2] / SCALE, oy = w[i + 3] / SCALE, oz = w[i + 4] / SCALE
+  const rx = w[i + 5] / SCALE, ry = w[i + 6] / SCALE, rz = w[i + 7] / SCALE
+  const form = forms[(w[i + 1] >>> 8) & 255]
+  const xyz = clumpCentres(form === 'shrub' ? 'broadleaf' : form)
+  const pull = form === 'shrub' ? HEDGE_TEAR : 1
+  const angle = (w[i + 8] & 65535) * (2 * Math.PI / TURN), cos = Math.cos(angle), sin = Math.sin(angle)
+  for (let c = 0; c < 32; c++) {
+    const u = pull * rx * xyz[3 * c], v = pull * rz * xyz[3 * c + 2]
+    out[3 * c] = Math.floor(ox + u * cos - v * sin)
+    out[3 * c + 1] = Math.floor(oy + pull * ry * xyz[3 * c + 1])
+    out[3 * c + 2] = Math.floor(oz + u * sin + v * cos)
+  }
+  return out
+}
+
+/**
+ * Tests only the 32 clump centres and their 6 face neighbours of lobes overlapping `edit.box`, routing affected
+ * integer leaf cells to `visit`. Runs in O(overlapping lobes × 224) even for large building cuts or blasts.
+ */
+function applyEditToTile(
+  tile: Loaded,
+  edit: Edit,
+  visit: (x: number, y: number, z: number, erase: boolean) => void,
+): void {
+  const [bx0, by0, bz0, bx1, by1, bz1] = edit.box
+  if (bx1 <= bx0 || by1 <= by0 || bz1 <= bz0) return
+  if (bx1 - 1 < tile.minX || bx0 > tile.maxX || bz1 - 1 < tile.minZ || bz0 > tile.maxZ) return
+  const w = tile.words
+  const hits: { i: number; clumps: Int32Array }[] = []
+  for (let i = 0; i < tile.treeWords; i += TREE_STRIDE) {
+    if ((w[i + 1] & 255) !== 1 && lobeOverlapsBox(w, i, bx0, by0, bz0, bx1, by1, bz1)) {
+      hits.push({ i, clumps: lobeClumpCells(w, i) })
+    }
+  }
+  if (tile.bins.size) {
+    const seen = new Set<number>()
+    const bMinX = Math.floor(Math.max(bx0, tile.minX) / HEDGE_BIN)
+    const bMaxX = Math.floor(Math.min(bx1 - 1, tile.maxX) / HEDGE_BIN)
+    const bMinZ = Math.floor(Math.max(bz0, tile.minZ) / HEDGE_BIN)
+    const bMaxZ = Math.floor(Math.min(bz1 - 1, tile.maxZ) / HEDGE_BIN)
+    for (let bz = bMinZ; bz <= bMaxZ; bz++) {
+      for (let bx = bMinX; bx <= bMaxX; bx++) {
+        for (const i of tile.bins.get(binKey(bx, bz)) ?? []) {
+          if (seen.has(i)) continue
+          seen.add(i)
+          if (lobeOverlapsBox(w, i, bx0, by0, bz0, bx1, by1, bz1)) {
+            hits.push({ i, clumps: lobeClumpCells(w, i) })
+          }
+        }
+      }
+    }
+  }
+  if (!hits.length) return
+
+  const words = edit.words
+  for (let p = 0; p < words.length;) {
+    const tag = words[p]
+    if (tag === 0) {
+      if (p + 6 > words.length) return
+      const cx = words[p + 1], cy = words[p + 2], cz = words[p + 3], r = words[p + 4], kind = words[p + 5]
+      const erase = (kind & LEAF_KIND_MASK) !== LEAF_KIND
+      const rad = kind === 0 && r > 0 ? Math.max(1, Math.floor((r * LEAF_BLAST_GIVE) / 16)) : r
+      if (rad >= 0) {
+        const rad2 = rad * rad
+        for (const hit of hits) {
+          if (!lobeOverlapsBox(w, hit.i, cx - rad, cy - rad, cz - rad, cx + rad + 1, cy + rad + 1, cz + rad + 1)) continue
+          const cl = hit.clumps
+          for (let c = 0; c < 96; c += 3) {
+            const clx = cl[c], cly = cl[c + 1], clz = cl[c + 2]
+            if (Math.abs(clx - cx) > rad + 1 || Math.abs(cly - cy) > rad + 1 || Math.abs(clz - cz) > rad + 1) continue
+            for (const [ox, oy, oz] of FACE_NEIGHBORS) {
+              const px = clx + ox, py = cly + oy, pz = clz + oz
+              if ((px - cx) ** 2 + (py - cy) ** 2 + (pz - cz) ** 2 <= rad2) visit(px, py, pz, erase)
+            }
+          }
+        }
+      }
+      p += 6
+      continue
+    }
+    if (tag < 1 || tag > 5 || p + 1 >= words.length) return
+    const each = tag === 5 ? 7 : 5, count = words[p + 1], end = p + 2 + count * each
+    if (!(count >= 0) || end > words.length) return
+    const grain = tag === 3 ? 4 : tag === 4 ? 8 : 1
+    for (let r = p + 2; r < end; r += each) {
+      let x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, kind: number
+      if (tag === 5) {
+        x0 = words[r]; x1 = words[r + 1]; y0 = words[r + 2]; y1 = words[r + 3]; z0 = words[r + 4]; z1 = words[r + 5]; kind = words[r + 6]
+      } else if (grain === 1) {
+        x0 = words[r]; x1 = words[r + 1]; y0 = words[r + 2]; y1 = y0 + 1; z0 = words[r + 3]; z1 = z0 + 1; kind = words[r + 4]
+      } else {
+        x0 = Math.floor(words[r] / grain); x1 = Math.ceil(words[r + 1] / grain)
+        y0 = Math.floor(words[r + 2] / grain); y1 = y0 + 1
+        z0 = Math.floor(words[r + 3] / grain); z1 = z0 + 1
+        kind = words[r + 4]
+      }
+      if (x0 >= x1 || y0 >= y1 || z0 >= z1) continue
+      const erase = (kind & LEAF_KIND_MASK) !== LEAF_KIND
+      for (const hit of hits) {
+        if (!lobeOverlapsBox(w, hit.i, x0, y0, z0, x1, y1, z1)) continue
+        const cl = hit.clumps
+        for (let c = 0; c < 96; c += 3) {
+          const clx = cl[c], cly = cl[c + 1], clz = cl[c + 2]
+          if (clx + 1 < x0 || clx - 1 >= x1 || cly + 1 < y0 || cly - 1 >= y1 || clz + 1 < z0 || clz - 1 >= z1) continue
+          for (const [ox, oy, oz] of FACE_NEIGHBORS) {
+            const px = clx + ox, py = cly + oy, pz = clz + oz
+            if (px >= x0 && px < x1 && py >= y0 && py < y1 && pz >= z0 && pz < z1) visit(px, py, pz, erase)
+          }
+        }
+      }
+    }
+    p = end
+  }
+}
 
 // Tree records first, whatever order the reply has, so hedges can be dropped and fetched again while the tree
 // records, their tears and their hides stay where they are.
@@ -223,7 +393,7 @@ function load(tile: Tile, reply: Int32Array): Loaded {
   tile.hedges = (words.length - treeWords) / TREE_STRIDE
   return {
     x: tile.x, z: tile.z, words, trees, treeWords, hedged: true, bins, minX, minZ, maxX, maxZ,
-    slots: new Int32Array(words.length / TREE_STRIDE), tears: new Map(),
+    slots: new Int32Array(words.length / TREE_STRIDE), tears: new Map(), replayedSeq: 0,
   }
 }
 
@@ -276,6 +446,9 @@ export class StreetTrees {
   private readonly lying = new Map<number, Lying>()
   /** Those of them that are packed, by their rows in `writePoses`. */
   private readonly posed: Lying[] = []
+  private editLog: readonly Edit[] | null = null
+  private editSeq = 0
+  private needsReplay = false
   anchorX = 0
   anchorZ = 0
   count = 0
@@ -408,6 +581,7 @@ export class StreetTrees {
     const next = load(tile, answer.words)
     if (tile.loaded) carry(tile.loaded, next)
     tile.loaded = next
+    this.needsReplay = true
     this.trim()
     if (this.fallen.trees.size) this.hearFallen()
     else this.select()
@@ -530,16 +704,90 @@ export class StreetTrees {
   editLeaf(x: number, y: number, z: number, erase = true) {
     if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z)) throw new RangeError('Leaf cell')
     for (const { loaded } of this.tiles) {
-      if (!loaded || x < loaded.minX || x > loaded.maxX || z < loaded.minZ || z > loaded.maxZ) continue
-      const w = loaded.words
-      for (let i = 0; i < loaded.treeWords; i += TREE_STRIDE) {
-        if ((w[i + 1] & 255) !== 1 && editCrown(loaded, i, x, y, z, erase)) this.invalidate()
+      if (loaded && editTileLeaf(loaded, x, y, z, erase)) this.invalidate()
+    }
+  }
+
+  /**
+   * Routes a live world `Edit` (blast, shot, carve, box cut, or leaf restore) into `editLeaf` for any overlapping
+   * resident tree or hedge lobe. Calling this on `showEdit` tears clumps immediately before a tree falls.
+   */
+  applyEdit(edit: Edit): void {
+    for (const { loaded } of this.tiles) {
+      if (!loaded) continue
+      applyEditToTile(loaded, edit, (x, y, z, erase) => this.editLeaf(x, y, z, erase))
+    }
+  }
+
+  /**
+   * Replays authoritative world edits onto resident tiles (including late-arriving tiles and refetched hedges)
+   * and resets tears if the world edit log is swapped or rewound. Costs three comparisons while the log is idle.
+   */
+  followEdits(world: TreeEditLog): void {
+    const seq = world.editCount, now = world.done()
+    if (now === this.editLog && seq === this.editSeq && !this.needsReplay) return
+    if (now !== this.editLog || seq < this.editSeq) {
+      let hadTears = false
+      for (const { loaded } of this.tiles) {
+        if (!loaded) continue
+        if (loaded.tears.size) { loaded.tears.clear(); hadTears = true }
+        loaded.replayedSeq = 0
       }
-      // A tile can hold thousands of small hedge lobes: ask only those over this cell.
-      for (const i of loaded.bins.get(binKey(Math.floor(x / HEDGE_BIN), Math.floor(z / HEDGE_BIN))) ?? []) {
-        if (editCrown(loaded, i, x, y, z, erase)) this.invalidate()
+      if (hadTears) this.invalidate()
+      this.editLog = now
+      this.editSeq = 0
+    }
+    if (this.needsReplay) {
+      for (const { loaded } of this.tiles) {
+        if (!loaded || loaded.replayedSeq >= this.editSeq) continue
+        const history = world.editsSince(loaded.replayedSeq)
+        for (const edit of history) {
+          applyEditToTile(loaded, edit, (x, y, z, erase) => {
+            if (editTileLeaf(loaded, x, y, z, erase)) this.invalidate()
+          })
+        }
+        loaded.replayedSeq = seq
+      }
+      this.needsReplay = false
+    }
+    if (seq > this.editSeq) {
+      for (const edit of world.editsSince(this.editSeq)) this.applyEdit(edit)
+      for (const { loaded } of this.tiles) if (loaded) loaded.replayedSeq = seq
+      this.editSeq = seq
+    }
+  }
+
+  /** Returns the nearest selected standing tree/palm crowns within `maxDistCells` (10 cm cells), sorted nearest first. */
+  nearCrowns(eyeX: number, eyeZ: number, maxDistCells = 600, limit = 64): NearCrown[] {
+    const maxD2 = maxDistCells * maxDistCells
+    const found: NearCrown[] = []
+    for (const { loaded } of this.tiles) {
+      if (!loaded || eyeX < loaded.x - maxDistCells || eyeX > loaded.x + TREE_TILE + maxDistCells ||
+        eyeZ < loaded.z - maxDistCells || eyeZ > loaded.z + TREE_TILE + maxDistCells) continue
+      const w = loaded.words
+      for (const tree of loaded.trees) {
+        if (tree.hedge || !tree.selected) continue
+        for (let i = tree.start; i < tree.end; i += TREE_STRIDE) {
+          const partCode = w[i + 1] & 255
+          if (partCode !== 2 && partCode !== 3) continue
+          const x = w[i + 2] / SCALE, y = w[i + 3] / SCALE, z = w[i + 4] / SCALE
+          const d2 = (x - eyeX) ** 2 + (z - eyeZ) ** 2
+          if (d2 > maxD2) continue
+          found.push({
+            id: w[i] >>> 0,
+            part: partCode === 3 ? 'palm' : 'lobe',
+            form: forms[(w[i + 1] >>> 8) & 255],
+            x, y, z,
+            rx: w[i + 5] / SCALE, ry: w[i + 6] / SCALE, rz: w[i + 7] / SCALE,
+            foot: (w[i + 11] << 16) >> 16,
+            top: w[i + 11] >> 16,
+            dist: Math.sqrt(d2),
+          })
+        }
       }
     }
+    found.sort((a, b) => a.dist - b.dist || a.id - b.id)
+    return found.length > limit ? found.slice(0, limit) : found
   }
 
   /** Three vec4s per instance: relative xyz + yaw in turns, extents + u32

@@ -62,6 +62,8 @@ let checks = [
   ['street-tree-mesh', 'node', ['--test', 'test/street-tree-mesh.mjs'], false, here, { noCore: true }],
   ['street-trees', 'node', ['--test', 'test/street-trees.mjs'], false, here, { noCore: true }],
   ['street-tree-view', 'node', ['--test', 'test/street-tree-view.mjs'], false, here, { noCore: true }],
+  ['street-tree-look-unit', 'node', ['test/street-tree-look.mjs', '--cpu'], false, here, { noCore: true }],
+  ['street-tree-look', 'node', ['test/street-tree-look.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it compares faceted street-tree crowns on Clay St and needs the built SF release' }],
   ['tree-veil', 'node', ['--test', 'test/tree-veil.mjs'], false, here, { noCore: true }],
   ['acoustics', 'node', ['test/acoustics.mjs'], false],
   ['wasm-pillars-ffi', 'node', ['test/wasm-pillars-ffi.mjs'], false],

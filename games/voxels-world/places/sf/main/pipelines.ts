@@ -712,7 +712,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     () => destroyed,
     deps.getLost,
   )
-  /** Surveyed SF street trees, palms, and stems (#2647), strictly opt-in behind `?treeMesh=1` until A9 look gate passes. */
+  /** Surveyed SF street trees, palms, and stems (#2647), enabled by default (`?treeMesh=0` restores voxel crowns for A/B). */
   const ensureStreetTrees = streetTreesOwner.ensure
 
   const fittingsWanted = !stageWorkbench && !getPodiumActive() && BAY_ON && FITTINGS_ON
