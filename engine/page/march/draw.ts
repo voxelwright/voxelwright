@@ -16,6 +16,7 @@ import { warmMarchNeon, warmSdfClay } from './overlays.ts'
 import { addGiPasses, addLampDenoisePass, addRestirPasses, type HalfGbuffer, type RawLamps } from './draw-lighting.ts'
 import { bindLampFold, ensureLampFold, lampFoldAsked, lampFoldReady } from './lamp-fold.ts'
 import { LAMP_SPEC_ALPHA_GAIN } from '../lamp-fold.ts'
+import { roughReflBind, roughReflPipe } from './rough-refl.ts'
 
 export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target, rawView: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, only?: readonly [number, number, number, number], starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra) {
   const view = marchView(st, rawView)
@@ -201,6 +202,9 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     ? (useNight ? st.reflTraceNightPipe : st.reflTraceDayPipe)
     : null
   const runSplitRefl = reflTracePipe !== null
+  // The same trace with the rough rays' hits lit by the GI clipmap (#2646, slice R5), or null: the shipped one.
+  const roughPipe = runSplitRefl ? roughReflPipe(st, runGi, useNight) : null
+  if (!isReadback) st.roughRefl.live = roughPipe !== null
 
   if (extra?.resetHistory) { st.hasPrevView = false; st.reflNeedsReset = true }
   if (!isReadback) {
@@ -777,10 +781,11 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
           enc.beginRenderPass({ label: 'march-refl-raw-clear', colorAttachments: [{ view: rawView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, -1] }] }).end()
 
           const trPass = enc.beginComputePass({ label: 'march-refl-trace' })
-          trPass.setPipeline(reflTracePipe!)
+          trPass.setPipeline(roughPipe ?? reflTracePipe!)
           trPass.setBindGroup(0, st.reflWorldBind0!)
           trPass.setBindGroup(1, st.reflTraceBind1!)
           trPass.setBindGroup(2, st.reflSkyBind2!)
+          if (roughPipe) trPass.setBindGroup(3, roughReflBind(st))
           trPass.dispatchWorkgroupsIndirect(st.reflArgsBuf!, 0)
           trPass.end()
 

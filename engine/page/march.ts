@@ -33,7 +33,9 @@ import { grid as marksGrid } from './marks.ts'
 import { releaseBuffer } from './wasm.ts'
 import { drawMarch } from './march/draw.ts'
 import { newLampFold } from './march/lamp-fold.ts'
+import { newRoughRefl } from './march/rough-refl.ts'
 import { restirFoldAsked } from './lamp-fold.ts'
+import { roughReflAsked } from './rough-refl.ts'
 export { bounded, FINE_ASKED, MAX_LEVELS, PANE_LIGHT, LIT_LETTERS, NEON_LIGHTS, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, GLOBALS_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_TRAIL_ORIGIN_F32, SHADE_EXTRA_TRAIL_PARAMS_F32, SHADE_EXTRA_VOL_CLOUDS_F32, SHADE_EXTRA_WIND_INFO_F32, SHADE_EXTRA_WIND_STATE_F32, SHADE_EXTRA_CLOUD_SHADOW0_F32, SHADE_EXTRA_CLOUD_SHADOW1_F32, SHADE_EXTRA_BYTES, SCREEN_SIZE, EDITS, AUTOTILE_ON, TERRACE_SUN_ON, SHADOWS, MIRRORS, HEAT, COUNT, PICK, FLAT, PLAIN, UNDER, CELLS, PANES_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, VIS_NORMAL_FORMAT, SUN_TILES_A_FRAME, WHOLE_MOON, MOON_DIRECT, MOON_DIRECT_SHARE } from './march/config.ts'
 export { LANDMARK_LIGHT, NEON_LIGHT, LEAF_NIGHT, NIGHT_WALL, materials, PAINT, AUTOTILE } from './march/materials.ts'
 export { GLOBALS, SCREEN, NOISE, FOG, sunlitText, SUNLIT, GLASS, HANDOVER, EDITED, AIR, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, LIGHT } from './march/wgsl-lib.ts'
@@ -83,6 +85,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.csSurfaceHalfGbuf = Boolean(options?.csSurfaceHalfGbuf ?? CS_SURFACE_GBUF_ON) && st.hasCompute && !st.behind
   st.restirFoldDenoise = options?.restirFoldDenoise ?? restirFoldAsked(globalThis.location?.search ?? '')
   st.lampFold = newLampFold()
+  st.roughReflClipmap = options?.roughReflClipmap ?? roughReflAsked(globalThis.location?.search ?? '')
+  st.roughRefl = newRoughRefl()
   st.brickSurfaceEnabled = (options?.brickSurface ?? !isPhone) && st.hasCompute
   st.groundTrailsEnabled = (options?.groundTrails ?? !isPhone) && st.hasCompute
   st.foliageShadeEnabled = options?.foliageShade ?? !isPhone
@@ -591,6 +595,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     get restirFoldDenoise() { return st.restirFoldDenoise },
     set restirFoldDenoise(v: boolean) { st.restirFoldDenoise = Boolean(v) },
     get restirFolded() { return st.lampFold.live },
+    // Its pipeline too.
+    get roughReflClipmap() { return st.roughReflClipmap },
+    set roughReflClipmap(v: boolean) { st.roughReflClipmap = Boolean(v) },
+    get roughReflRan() { return st.roughRefl.live },
     get halfGbufBy() { return st.halfGbufBy },
     get fastShade() { return st.fastShadeOn },
     set fastShade(v: boolean) {
@@ -1166,6 +1174,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
           ...(st.reflLoading ? [st.reflLoading] : []),
           ...(st.reflNightLoading ? [st.reflNightLoading] : []),
           ...(st.lampFold.loading ? [st.lampFold.loading] : []),
+          ...(st.roughRefl.loading ? [st.roughRefl.loading] : []),
         ]
         if (!pending.length) break
         await Promise.allSettled(pending)
