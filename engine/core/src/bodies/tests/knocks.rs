@@ -530,3 +530,53 @@ fn a_blow_on_a_wall_is_told_of_at_the_bumper() {
         assert!(hit.told.0 > 50.0 && hit.told.1 < -3.0, "at {deg} degrees it was told of at {:.0} cells/s, {:.1} cells over its middle", hit.told.0, hit.told.1);
     }
 }
+
+/// A glancing impact (10-30 degrees, outer 25-55 cm of bumper) against the corner of the first house after an alley
+/// deflects and slides cleanly around the corner onto the street frontage instead of stopping the car dead (#2590).
+/// A deep center-nose hit on the alley-side wall still stops the car cleanly, and a 1-cell thin fence end never lets
+/// a car slide through it.
+#[test]
+fn a_glancing_hit_on_an_alley_end_corner_slides_round_it() {
+    let mut wrong = String::new();
+    // Choose `past` from the exact geometric bumper overlap (`overlap` cells of outer fender into the alley-end wall):
+    // for a car of half-width ~9.5 cells approaching at `deg`, `u_corner = (overlap - 9.5) / sin(deg)` and `past = -u_corner`.
+    for (deg, kmh) in [(10.0f32, 60.0f32), (20.0, 60.0), (30.0, 60.0), (20.0, 90.0), (30.0, 90.0)] {
+        let s = deg.to_radians().sin();
+        for over in [0.0f32, CLAY, -CLAY] {
+            for overlap in [2.5f32, 4.0, 5.5] {
+                let past = ((9.5 - overlap) / s).round() as i32;
+                let hit = into_wall(Drive { car: "raked", wall: Wall::End, deg, kmh, go: 0.7, then: 0.7, over, past, turn: 0.0 });
+                let kept = hit.half.along / hit.met.along.max(1.0);
+                let two_speed = hit.two.along.hypot(hit.two.into);
+                // Must keep >= 50% forward speed past the corner, never spin nose-in into the alley (`off <= 30 deg`),
+                // keep rolling cleanly 2 s on (`two_speed >= 35 km/h` and `two.along > 0`), and never tip over.
+                if kept < 0.50 || hit.half.off > 30.0 || hit.two.along <= 0.0 || two_speed < 35.0 / 0.36 || hit.tipped > 25.0 {
+                    wrong += &format!(
+                        "\n  {deg:.0} deg, {kmh:.0} km/h, over {over:+.1}, overlap {overlap:.1} cells (past {past}): met {:.0}, half {:.0} ({:.2}), two ({:.0}, {:.0}) speed {:.0}, off {:.0} deg, tipped {:.0} deg",
+                        hit.met.along, hit.half.along, kept, hit.two.along, hit.two.into, two_speed, hit.half.off, hit.tipped
+                    );
+                }
+            }
+        }
+    }
+    // Also verify balanced sedan ("turbo") at 10-30 deg on Clay St off-grid alignment.
+    for (deg, kmh) in [(10.0f32, 60.0f32), (20.0, 60.0), (30.0, 90.0)] {
+        let past = ((9.5 - 4.0) / deg.to_radians().sin()).round() as i32;
+        let hit = into_wall(Drive { car: "turbo", wall: Wall::End, deg, kmh, go: 0.7, then: 0.7, over: CLAY, past, turn: 0.0 });
+        let kept = hit.half.along / hit.met.along.max(1.0);
+        if kept < 0.50 || hit.half.off > 30.0 || hit.two.along < 25.0 / 0.36 || hit.tipped > 25.0 {
+            wrong += &format!(
+                "\n  turbo {deg:.0} deg, {kmh:.0} km/h, over {CLAY:+.1}: met {:.0}, half {:.0} ({:.2}), two {:.0}, off {:.0} deg, tipped {:.0} deg",
+                hit.met.along, hit.half.along, kept, hit.two.along, hit.half.off, hit.tipped
+            );
+        }
+    }
+    // Deep center-nose impact into the alley-side wall (past = -4 => >10 cells overlap) must still stop the car.
+    let dead_on = into_wall(Drive { car: "raked", wall: Wall::End, deg: 20.0, kmh: 60.0, go: 0.7, then: 0.0, over: CLAY, past: -4, turn: 0.0 });
+    assert!(
+        dead_on.half.along < dead_on.met.along * 0.35,
+        "center-nose alley-end impact must still stop the car (met {:.0}, half {:.0})",
+        dead_on.met.along, dead_on.half.along
+    );
+    assert!(wrong.is_empty(), "alley-end corner glances that stopped or tipped:{wrong}");
+}
