@@ -309,7 +309,8 @@ check(results.every((r) => { for (let i = 0; i < r.length; i += 12) if (r[i + 5]
 }
 // Rules of the pass around the function, read from its text.
 const trace = readSource(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
-check(/hit\.y == 0\.0 && \(g\.flags & 16u\) == 0u\) \{\n\s*let wall = wallHit/.test(trace), 'a pick keeps the cell it met, so damage and edits land on it')
+// (Between the two stands only the upper windows' own plane, in the same block.)
+check(/hit\.y == 0\.0 && \(g\.flags & 16u\) == 0u\) \{\n(?: {8,}.*\n)*? {10}let wall = wallHit/.test(trace), 'a pick keeps the cell it met, so damage and edits land on it')
 check((0x20000607 & 0x210f000f) !== 6 && (0x20000607 & 0x210fff1f) !== 0x0607 && /0x210f000fu\) == 6u \|\| \(packed & 0x210fff1fu\) == 0x0607u/.test(trace), 'a smooth concrete wall is never a road')
 
 const dir = args.includes('--png') ? args[args.indexOf('--png') + 1] : null

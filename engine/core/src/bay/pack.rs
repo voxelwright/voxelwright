@@ -604,6 +604,14 @@ pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
     1
 }
 
+/// Where a landmark stands: its foot in the world (x, y, z: cells) and how its `u` is turned from east to south, radians.
+pub fn stand(sort: u32) -> Option<[f64; 4]> {
+    STATE.with(|st| state_with_ref(&st.heroes, |all| {
+        let h = all.iter().find(|h| h.sort == sort)?;
+        Some([f64::from(h.at[0]), f64::from(h.at[1]), f64::from(h.at[2]), f64::from(h.along[1].atan2(h.along[0]))])
+    }))
+}
+
 pub fn roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
     let (Ok(pi), Ok(bi)) = (usize::try_from(pack_idx), usize::try_from(bldg_idx)) else {
         return -1;
@@ -942,6 +950,20 @@ pub fn load() -> i32 {
         let rules = st.rules.borrow();
         pack.apply_cleared_lots(&rules.cleared_lots);
         pack.apply_no_shops(&rules);
+        // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580),
+        // and those beside it on the same line.
+        let mut gone = Vec::new();
+        for (i, b) in pack.buildings.iter_mut().enumerate() {
+            if landmarks::built_over(crate::houses::record::key(b.low, b.high)) {
+                b.eave_med = i32::from(NONE);
+                gone.push(i);
+            }
+        }
+        let lots = landmarks::lot_lines();
+        pack.line_up(&lots);
+        for i in gone {
+            pack.clear_outline(i, &lots);
+        }
     });
     // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
     // Keep its row in the spatial index for kerb projections, but suppress its

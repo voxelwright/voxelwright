@@ -381,6 +381,7 @@ fn main() {
             mask_grid: None,
             decks: vec![],
             shapes: None,
+            house: None,
         };
         verify(&LandmarkPack::decode_lnd1(&pack.encode_lnd1()).unwrap(), &r);
         assert!(!packs.iter().any(|p| p.id == pack.id));
@@ -424,6 +425,7 @@ mod tests {
             mask_grid: None,
             decks: vec![],
             shapes: None,
+            house: None,
         };
         (r, pack)
     }

@@ -67,6 +67,7 @@ Before adding new gameplay features, the first 30–60 seconds of ordinary free 
   - *Tier 1 — Bespoke `LND1` landmarks (`engine/sf/landmark-baker/`):* civic and architectural icons (City Hall, bridges, museums, major towers, churches, libraries — never procedural, never overlaid with generated shops).
   - *Tier 2 — Real-photo & mural overrides:* photographed high-character fronts and architectural murals (architecture, not ads).
   - *Tier 3 — Everyday SF fabric (~180K buildings):* 6-axis compositional Rust grammar + local VLM (zero API spend) + DataSF/lidar priors, starting at Clay & Powell.
+  - *Whole buildings:* one plan makes a building's rooms, floors, stairs, shopfront, sides, and roof, so what the street shows is what a player walks into. The inside has parametric sizes, and a car breaks in wherever it could in real life. Unlike landmarks, houses of one style are "different but similar".
   - *Real voxel shopfronts (`#1443`, `#2504`):* recessed doors, breakable glass panes, and destructible tenant stock extending into walk-in interiors (deep enough to crash through; no fake parallax swaps on street-level or enterable shops).
   - *Real advertising faces (`#1867`, `#2450`, `#2475`):* keep real SF billboard and shelter frames with stable IDs and separately stored swappable artwork (private media only; destroying all AI billboards unlocks a golden RPG).
 - **Temporal clarity (`#1844`):** Analytical TSR keeps thin wires, lettering, and markings sharp in motion and clears stale history promptly on reveals and lighting shifts.

@@ -1,0 +1,155 @@
+import { WALL_AT, WALL_SIDE, WALL_WORDS } from './wall-surface.ts'
+
+// The quarter cells of a whole building (#2580) drawn on the grid they were told in. The world holds them on its own grid,
+// so on a lot that lies at any other bearing each moulding, sash and shelf is a flight of 2.5 cm steps, one to 15 cm at
+// 9 degrees, and each step took its own light: upright ribs on every bay and pane. In the building's own grid every upright
+// face lies on a whole quarter cell. So where the true face is follows from the middle of the cell that was met: it is the
+// next whole line out from it, and no list of planes has to be searched.
+//
+// A step's riser is told from a real corner by the same rounding: the cell in front of a face holds a middle past that face.
+// Where both of the cell's sides could be one (a cell in six), the cell behind the riser says which.
+//
+// The grids lie in the wall field (core/src/bay/wall_planes.rs, `grids`), before the planes, their count last: a house's own
+// grid, then the slanted ones of its bays.
+export const HOUSE_GRID = 12
+
+export const HOUSE_SURFACE = /* wgsl */ `
+// Whether a quarter of a cell of level \`L\` holds anything. \`q\` counts quarters from the corner of the level's box.
+fn quarterIn(q: vec3i, L: u32) -> bool {
+  let c = q >> vec3u(2u);
+  let whole = kindExactAt(c, L);
+  if (whole == 0u) { return false; }
+  if ((whole & 64u) == 0u) { return true; }
+  let word = fineWord(sectorOf(c, L), c);
+  if (word == 0u) { return true; }
+  let side = select(4, 8, (word >> 31u) != 0u);
+  let sub = (q & vec3i(3)) * (side / 4);
+  let bit = u32(sub.x + side * (sub.z + side * sub.y));
+  return ((pool[leafFineBlock(word) + (bit >> 5u)] >> (bit & 31u)) & 1u) != 0u;
+}
+fn quarterHeld(q: vec3i) -> bool { return quarterIn(q - g.level[0].cells * 4, 0u); }
+// What it holds, 0 for air.
+fn quarterKind(q: vec3i, L: u32) -> u32 {
+  let c = q >> vec3u(2u);
+  let whole = kindExactAt(c, L);
+  if ((whole & 64u) == 0u) { return whole; }
+  let word = fineWord(sectorOf(c, L), c);
+  if (word == 0u) { return whole; }
+  let block = leafFineBlock(word);
+  let side = select(4, 8, (word >> 31u) != 0u);
+  let sub = (q & vec3i(3)) * (side / 4);
+  let bit = u32(sub.x + side * (sub.z + side * sub.y));
+  let held = pool[block + (bit >> 5u)];
+  if (((held >> (bit & 31u)) & 1u) == 0u) { return 0u; }
+  let kinds = block + (u32(side * side * side) >> 5u);
+  let one = pool[kinds];
+  if ((one & UNIFORM) != 0u) { return (one & 0xffffu) | 64u; }
+  var i = countOneBits(held & ((1u << (bit & 31u)) - 1u));
+  for (var w = 0u; w < (bit >> 5u); w++) { i += countOneBits(pool[block + w]); }
+  return ((pool[kinds + 1u + (i >> 1u)] >> (16u * (i & 1u))) & 0xffffu) | 64u;
+}
+// Where a ray is through a pane cut in quarter cells, which leaves the first of them at \`leave\`. At a slant a sheet set
+// askew is ten cells of glass one behind the other with air at its steps. As a walk each they ran out of panes to look
+// through, and the last one was drawn as a mirror: a dash of sky on the room behind.
+fn paneOut(rd: vec3f, leave: f32, L: u32) -> f32 {
+  let by = g.level[L].scale * 4.0;
+  let q0 = (g.eye - g.level[L].boxMin) * by;
+  let ahead = max(sign(rd), vec3f(0.0));
+  let k = 1.0 / (rd * by);
+  var at = leave;
+  var out = leave;
+  var air = 0;
+  for (var i = 0; i < 20; i++) {
+    let q = floor(q0 + rd * (at * by));
+    let kind = quarterKind(vec3i(q), L);
+    let side = (q + ahead - q0) * k;
+    at = max(min(side.x, min(side.y, side.z)), at) + 0.002 / by;
+    if (windowGlass(kind)) { out = at; air = 0; continue; }
+    air++;
+    if (kind != 0u || air > 4) { break; }
+  }
+  return out;
+}
+// Which of the world's upright faces a pane cut in quarter cells looks to, met at \`t\` on a face \`n\`. One sheet set
+// askew is a flight of steps, and their short sides are no mirrors set across it: it looks the way it is thin.
+fn paneFace(rd: vec3f, t: f32, n: vec3f, L: u32) -> vec3f {
+  let q = vec3i(floor(((g.eye - g.level[L].boxMin + rd * t) * g.level[L].scale - n * 0.02) * 4.0));
+  // (Met from over or under, where two cells of a sheet join, it is still the sheet: only its own edge looks up or down.)
+  if (abs(n.y) > 0.5 && !quarterIn(q + vec3i(0, i32(sign(n.y)), 0), L)) { return n; }
+  var run = vec2i(0);
+  for (var i = -1; i < 2; i++) {
+    run.x += i32(quarterIn(q + vec3i(2, 0, i), L)) + i32(quarterIn(q + vec3i(-2, 0, i), L));
+    run.y += i32(quarterIn(q + vec3i(i, 0, 2), L)) + i32(quarterIn(q + vec3i(i, 0, -2), L));
+  }
+  if (run.x == run.y && abs(n.y) < 0.5) { return n; }
+  return select(vec3f(-sign(rd.x), 0.0, 0.0), vec3f(0.0, 0.0, -sign(rd.z)), run.x > run.y);
+}
+// As wallHit: the corrected distance, and the packed surface or 0 where the cell keeps its own face.
+fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
+  let none = vec2f(t, 0.0);
+  if (face == 0u || face == 3u || face == 4u) { return none; }
+  if (arrayLength(&roadField) < ${WALL_AT + WALL_WORDS}u || roadField[${WALL_AT + 2}] != ${WALL_SIDE}.0) { return none; }
+  let planes = ${WALL_AT}u + u32(roadField[${WALL_AT + 3}]);
+  let count = u32(roadField[planes - 1u]);
+  if (count == 0u) { return none; }
+  let first = planes - 1u - count * ${HOUSE_GRID}u;
+  let corner = vec2i(i32(roadField[${WALL_AT}]), i32(roadField[${WALL_AT + 1}]));
+  let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a));
+  let world = g.eye + rd * t;
+  let p = vec3f(world.x + f32(anchor.x - corner.x), world.y - g.sea, world.z + f32(anchor.y - corner.y));
+  let faceN = unpackFace(face);
+  let quarter = vec3i(floor((p - faceN * 0.02) * 4.0));
+  let middle = (vec2f(quarter.xz) + 0.5) * 0.25;
+  let high = p.y - faceN.y * 0.02;
+  // The house it is in, then the slanted side of a bay, if it is in one.
+  var k = 0u;
+  for (var i = 0u; i < count; ) {
+    let at = first + i * ${HOUSE_GRID}u;
+    let more = u32(roadField[at + 10u]);
+    var held = 0u;
+    for (var j = 0u; j <= more; j++) {
+      let a = at + j * ${HOUSE_GRID}u;
+      let along = vec2f(roadField[a + 2u], roadField[a + 3u]);
+      let d = (middle - vec2f(roadField[a], roadField[a + 1u])) * 4.0;
+      let u = dot(d, along);
+      let w = d.y * along.x - d.x * along.y;
+      let inside = u >= roadField[a + 4u] && u <= roadField[a + 5u] && w >= roadField[a + 6u] && w <= roadField[a + 7u]
+        && high >= roadField[a + 8u] && high <= roadField[a + 9u];
+      if (inside) { held = a; if (j > 0u) { break; } } else if (j == 0u) { break; }
+    }
+    if (held != 0u) { k = held; break; }
+    i += more + 1u;
+  }
+  if (k == 0u) { return none; }
+  let along = vec2f(roadField[k + 2u], roadField[k + 3u]);
+  let across = vec2f(-along.y, along.x);
+  let origin = vec2f(roadField[k], roadField[k + 1u]);
+  let d = (middle - origin) * 4.0;
+  let lean = vec2f(dot(faceN.xz, along), dot(faceN.xz, across));
+  let along0 = abs(lean.x) >= abs(lean.y);
+  // Each way of the grid with its sign turned to the face that was met.
+  let toMain = select(across * sign(lean.y), along * sign(lean.x), along0);
+  let toOther = select(along * sign(lean.x), across * sign(lean.y), along0);
+  let otherLean = min(abs(lean.x), abs(lean.y));
+  var n = toMain;
+  // (Past here the trace meets whole cells, and a riser is a step of those.)
+  let seen = t * g.pixel < 0.25;
+  if (dot(rd.xz, toOther) < -0.015) {
+    // Behind a riser, past the met face, lies the cell one in from the other way's side.
+    let behind = vec3i(faceN) - select(vec3i(i32(sign(toOther.x)), 0, 0), vec3i(0, 0, i32(sign(toOther.y))), abs(faceN.x) > 0.5);
+    let into = quarter + vec3i(corner.x, 0, corner.y) * 4;
+    if (seen) {
+      let out = dot(d, toOther);
+      if (ceil(out) - out <= otherLean && quarterHeld(into + behind)) { n = toOther; }
+    } else if (kindExactAt((into >> vec3u(2u)) + behind - g.level[0].cells, 0u) != 0u) { n = toOther; }
+  }
+  let toward = -dot(rd.xz, n);
+  if (toward < 0.004) { return none; }
+  let turn = u32(round(atan2(n.x, n.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
+  let packed = f32(1u + turn + (31u << 12u) + (63u << 17u));
+  if (!seen) { return vec2f(t, packed); }
+  let shift = (dot((p.xz - origin) * 4.0, n) - ceil(dot(d, n) - 0.002)) * 0.25 / toward;
+  // At a glance along a face the true one may lie far ahead: the light is right there, the place is the cell's.
+  return vec2f(select(t, t + shift, abs(shift) < 1.0 && t + shift > 0.05), packed);
+}
+`

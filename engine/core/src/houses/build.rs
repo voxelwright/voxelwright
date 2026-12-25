@@ -1,0 +1,230 @@
+//! What a style's rules put a house together with: solids and parts, in a frame that can be moved and turned.
+
+use super::*;
+use std::collections::HashMap;
+
+/// How a thing is told: in quarter cells or whole ones, and in which cell sizes.
+impl Solid {
+    pub fn new(kind: Kind, a: [i16; 2], y: [i16; 2], o: [i16; 2]) -> Self {
+        Self { kind, form: BOX, flags: ALL, lo: [a[0], y[0], o[0]], hi: [a[1], y[1], o[1]], p: [0; 2], count: 1, step: [0; 2] }
+    }
+
+    pub fn form(self, form: u8, p: i16, q: i16) -> Self {
+        Self { form, p: [p, q], ..self }
+    }
+
+    pub fn fine(self) -> Self {
+        Self { flags: self.flags | FINE, ..self }
+    }
+
+    pub fn seen(self, levels: u8) -> Self {
+        Self { flags: self.flags & (FINE | LIGHT_BUILT) | levels, ..self }
+    }
+
+    pub fn row(self, count: i16, step: i16, climb: i16) -> Self {
+        Self { count: count.max(1), step: [step, climb], ..self }
+    }
+}
+
+/// A wall's faces: to low `o`, to high `o`, or both and each to a room.
+pub const OUTSIDE: u8 = 1;
+pub const INSIDE: u8 = 2;
+pub const ROOMS: u8 = 7;
+
+#[derive(Clone, Copy)]
+struct Frame {
+    at: [f32; 3],
+    turn: u8,
+    /// Whether `a` runs the other way: the right-hand half of a pair of flats is the left one mirrored.
+    mirrored: bool,
+}
+
+impl Frame {
+    /// A turn told in this frame, in the house's.
+    fn turned(&self, turn: u8) -> u8 {
+        (self.turn + if self.mirrored { 8 - (turn & 7) } else { turn }) & 7
+    }
+
+    fn world(&self, a: f32, o: f32) -> [f32; 2] {
+        let a = if self.mirrored { -a } else { a };
+        let [c, s] = EIGHTHS[usize::from(self.turn & 7)];
+        [self.at[0] + a * c - o * s, self.at[2] + a * s + o * c]
+    }
+}
+
+pub struct Builder {
+    pub house: House,
+    frame: Frame,
+    known: HashMap<String, u16>,
+    /// The part being told, while one is, and whether it is light built.
+    telling: bool,
+    light: bool,
+    /// Whether the lamps hung now are out of an evening.
+    pub out: bool,
+}
+
+impl Default for Builder {
+    fn default() -> Self {
+        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0, mirrored: false }, known: HashMap::new(), telling: false, light: false, out: false }
+    }
+}
+
+impl Builder {
+    /// All that `within` puts stands on (a, y, o) of the present frame, turned by eighths of a turn.
+    pub fn at<R>(&mut self, a: f32, y: f32, o: f32, turn: u8, within: impl FnOnce(&mut Self) -> R) -> R {
+        let was = self.frame;
+        let [x, z] = was.world(a, o);
+        self.frame = Frame { at: [x, was.at[1] + y, z], turn: was.turned(turn), mirrored: was.mirrored };
+        let out = within(self);
+        self.frame = was;
+        out
+    }
+
+    /// All that `within` puts is mirrored: its `a` counts back from `a` of the present frame.
+    pub fn flip<R>(&mut self, a: f32, within: impl FnOnce(&mut Self) -> R) -> R {
+        let was = self.frame;
+        let [x, z] = was.world(a, 0.0);
+        self.frame = Frame { at: [x, was.at[1], z], turn: was.turn, mirrored: !was.mirrored };
+        let out = within(self);
+        self.frame = was;
+        out
+    }
+
+    pub fn is_mirrored(&self) -> bool {
+        self.frame.mirrored
+    }
+
+    /// Stands one solid in the present frame, or adds it to the part being told.
+    pub fn put(&mut self, solid: Solid) {
+        if solid.lo[0] >= solid.hi[0] || solid.lo[2] >= solid.hi[2] {
+            return;
+        }
+        self.house.solids.push(Solid { flags: solid.flags | if self.light { LIGHT_BUILT } else { 0 }, ..solid });
+        if self.telling {
+            return;
+        }
+        let first = self.house.solids.len() as u32 - 1;
+        self.house.parts.push(Part { first, count: 1, flags: solid.flags });
+        self.stand(self.house.parts.len() as u16 - 1, 0.0, 0.0, 0.0, 0, false);
+    }
+
+    pub fn cut(&mut self, a: [i16; 2], y: [i16; 2], o: [i16; 2]) {
+        self.put(Solid::new(0, a, y, o));
+    }
+
+    /// The part called `name`, told by `tell` the first time it is asked for. A name holds every number it is made by.
+    pub fn part(&mut self, name: String, tell: impl FnOnce(&mut Self)) -> u16 {
+        if let Some(&known) = self.known.get(&name) {
+            return known;
+        }
+        assert!(!self.telling, "a part within a part");
+        let first = self.house.solids.len() as u32;
+        self.telling = true;
+        tell(self);
+        self.telling = false;
+        let solids = &self.house.solids[first as usize..];
+        let flags = solids.iter().fold(0, |f, s| f | s.flags);
+        self.house.parts.push(Part { first, count: solids.len() as u32, flags });
+        let id = self.house.parts.len() as u16 - 1;
+        self.known.insert(name, id);
+        id
+    }
+
+    /// The same for a thing that stands in a room or an opening and is no wall: `LIGHT_BUILT`.
+    pub fn thing(&mut self, name: String, tell: impl FnOnce(&mut Self)) -> u16 {
+        self.light = true;
+        let id = self.part(name, tell);
+        self.light = false;
+        id
+    }
+
+    /// Stands a part at (a, y, o) of the present frame.
+    pub fn stand(&mut self, part: u16, a: f32, y: f32, o: f32, turn: u8, mirrored: bool) {
+        let told = self.house.parts[usize::from(part)];
+        let [x, z] = self.frame.world(a, o);
+        let mut frame = Frame { at: [x, self.frame.at[1] + y, z], turn: self.frame.turned(turn), mirrored: self.frame.mirrored != mirrored };
+        // On the house's own grid, whole quarter cells: what the page draws its faces on (`Lattice`).
+        if frame.turn & 1 == 0 {
+            frame.at = frame.at.map(f32::round);
+        }
+        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        for solid in &self.house.solids[told.first as usize..(told.first + told.count) as usize] {
+            let (from, to) = solid.reach();
+            for a in [from[0], to[0]] {
+                for o in [from[2], to[2]] {
+                    let [x, z] = frame.world(a as f32, o as f32);
+                    (lo[0], hi[0]) = (lo[0].min(x), hi[0].max(x));
+                    (lo[2], hi[2]) = (lo[2].min(z), hi[2].max(z));
+                }
+            }
+            (lo[1], hi[1]) = (lo[1].min(from[1] as f32 + frame.at[1]), hi[1].max(to[1] as f32 + frame.at[1]));
+        }
+        if told.count == 0 {
+            return;
+        }
+        self.house.places.push(Place {
+            part,
+            turn: frame.turn | u8::from(frame.mirrored) << 3,
+            at: frame.at.map(|v| (v * PLACED).round() as i16),
+            lo: lo.map(|v| (v - 0.1).floor() as i16),
+            hi: hi.map(|v| (v + 0.1).ceil() as i16),
+        });
+    }
+
+    /// An upright wall along the present frame's `a`, its outside at low `o`, with a flat face on each side of it that is
+    /// named in `faces`.
+    pub fn wall(&mut self, kind: Kind, a: [i16; 2], y: [i16; 2], o: [i16; 2], levels: u8, faces: u8) {
+        self.put(Solid::new(kind, a, y, o).seen(levels));
+        for (bit, at, out) in [(OUTSIDE, o[0], -1.0f32), (INSIDE, o[1], 1.0)] {
+            if faces & bit == 0 {
+                continue;
+            }
+            let face = Face { indoors: faces & ROOMS == ROOMS || out > 0.0, ..self.face(a, y, at, out) };
+            self.house.faces.push(face);
+        }
+    }
+
+    /// The face of something at `o` of the present frame, looking to high `o` (`out` 1) or to the street (-1).
+    pub fn face(&self, a: [i16; 2], y: [i16; 2], o: i16, out: f32) -> Face {
+        let a = if self.frame.mirrored { [a[1], a[0]] } else { a };
+        let (from, to) = (self.frame.world(f32::from(a[0]), f32::from(o)), self.frame.world(f32::from(a[1]), f32::from(o)));
+        let [c, s] = EIGHTHS[usize::from(self.frame.turn & 7)];
+        Face { from, to, n: [-s * out, c * out], y: [f32::from(y[0]) + self.frame.at[1], f32::from(y[1]) + self.frame.at[1]], indoors: out > 0.0 }
+    }
+
+    /// The present frame has a grid of its own: over `a`, `o` and the heights `y`, all of which are its own.
+    pub fn lattice(&mut self, a: [i16; 2], o: [i16; 2], y: [i16; 2]) {
+        let foot = self.frame.at[1] as i16;
+        let a = if self.frame.mirrored { [-a[1], -a[0]] } else { a };
+        self.house.lattices.push(Lattice { at: [self.frame.at[0], self.frame.at[2]], turn: self.frame.turn, a, o, y: y.map(|v| v + foot) });
+    }
+
+    pub fn lamp(&mut self, a: f32, y: f32, o: f32, warm: f32) {
+        let [x, z] = self.frame.world(a, o);
+        self.house.lamps.push(Lamp { at: [x, self.frame.at[1] + y, z], warm, out: self.out });
+    }
+
+    /// Hangs a fitting on the wall at (a, y, o) of the present frame, the middle of its top line there: it looks to low `o`,
+    /// as the wall does. Whoever sees it has it the right way round in a mirrored house too.
+    pub fn fitting(&mut self, a: f32, y: f32, o: f32, fitting: Fitting) {
+        let [x, z] = self.frame.world(a, o);
+        // Its own `along` is to the right of who looks at it and its `out` is to them: the frame's `a` and `o` turned about.
+        self.house.fittings.push(Fitting { at: [x, self.frame.at[1] + y, z], turn: (12 - self.frame.turn) & 7, ..fitting });
+    }
+
+    pub fn done(mut self, site: &Site, clears: [i16; 4]) -> House {
+        self.house.lot = [site.width, site.depth];
+        self.house.clears = clears;
+        // A partition that stands on each floor in one place is one face to the page.
+        let mut faces: Vec<Face> = Vec::with_capacity(self.house.faces.len());
+        for f in self.house.faces.drain(..) {
+            match faces.iter_mut().find(|k| k.from == f.from && k.to == f.to && k.n == f.n && k.indoors == f.indoors) {
+                Some(k) => k.y = [k.y[0].min(f.y[0]), k.y[1].max(f.y[1])],
+                None => faces.push(f),
+            }
+        }
+        self.house.faces = faces;
+        self.house.settle();
+        self.house
+    }
+}
