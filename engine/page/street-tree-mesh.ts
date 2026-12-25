@@ -18,6 +18,17 @@ export const TRIANGLE_CAPS = {
 /** Triangle cap for the companion alpha-clipped scattered fallen leaf cards in L0 tree wells. */
 export const WELL_LEAF_TRI_CAP = 20
 
+/**
+ * Physical 10 cm cell Y geometry of the concrete tree well relative to `base_g`, shared between
+ * `emitConcreteTreeWell` and `StreetTrees.probeStemWell` so slope lift matches exact rendered bounds.
+ */
+export const TREE_WELL_Y = {
+  soilMin: 2.22,
+  soil: 2.24,
+  rimTop: 2.68,
+  skirtMin: -4.0,
+} as const
+
 /** Material / atlas sub-kind stored in vertex word 10 (`uvMeta.z`). Matches `TREE_ATLAS_TILE` for 0..7. */
 export const TREE_SUB_KIND = {
   leafBroadleaf: TREE_ATLAS_TILE.broadleaf,
@@ -530,16 +541,18 @@ export function palmMesh(form: PalmForm, lod: TreeLod): TreeMesh {
         const s1R = mk(ptAt(stalkT, stalkW, 0), 0.53, 0.40, upHint)
         b.quad(s0L, s0R, s1R, s1L, upHint, id, subKind, cardSeed)
 
-        // 2. Full radial pleated palmate fan rosette from t = 0.34 -> 1.0 (lush on small & tall palms alike)
+        // 2. Full radial pleated palmate fan rosette from t = 0.34 -> 1.0 (lush on small & tall palms alike).
+        // UVs stay strictly inset inside [0.06, 0.94] x [0.08, 0.96] so outer frond edges land inside
+        // Tile 4's transparent tip margin across mips 0..2 (zero horizontal cut-end band).
         const fanW = 0.41 * (1 + lod * 0.18)
         const hub = mk(ptAt(0.34, 0, 0), 0.50, 0.14, upHint)
         if (lod === 0) {
           // 3 symmetric pleated fan-wedge quads (6 tris) forming a ribbed circular palmate fan silhouette
           const leftBase = mk(ptAt(0.46, -fanW * 0.62, -0.025), 0.10, 0.24, upHint)
-          const leftWing = mk(ptAt(0.74, -fanW, -0.045), 0.04, 0.64, upHint)
-          const leftMid = mk(ptAt(0.94, -fanW * 0.46, 0.035), 0.25, 0.94, upHint)
-          const rightMid = mk(ptAt(0.94, fanW * 0.46, 0.035), 0.75, 0.94, upHint)
-          const rightWing = mk(ptAt(0.74, fanW, -0.045), 0.96, 0.64, upHint)
+          const leftWing = mk(ptAt(0.74, -fanW, -0.045), 0.06, 0.62, upHint)
+          const leftMid = mk(ptAt(0.94, -fanW * 0.46, 0.035), 0.26, 0.955, upHint)
+          const rightMid = mk(ptAt(0.94, fanW * 0.46, 0.035), 0.74, 0.955, upHint)
+          const rightWing = mk(ptAt(0.74, fanW, -0.045), 0.94, 0.62, upHint)
           const rightBase = mk(ptAt(0.46, fanW * 0.62, -0.025), 0.90, 0.24, upHint)
           const tip = mk(ptAt(1.0, 0, -0.02), 0.50, 0.96, upHint)
           b.quad(hub, leftMid, leftWing, leftBase, upHint, id, subKind, cardSeed)
@@ -547,9 +560,9 @@ export function palmMesh(form: PalmForm, lod: TreeLod): TreeMesh {
           b.quad(hub, rightBase, rightWing, rightMid, upHint, id, subKind, cardSeed)
         } else if (lod === 1) {
           // 2 pleated fan halves (4 tris) + 2-tri stalk = 6 tris/frond
-          const leftEdge = mk(ptAt(0.78, -fanW, -0.035), 0.05, 0.72, upHint)
+          const leftEdge = mk(ptAt(0.78, -fanW, -0.035), 0.06, 0.70, upHint)
           const tip = mk(ptAt(1.0, 0, 0.02), 0.50, 0.96, upHint)
-          const rightEdge = mk(ptAt(0.78, fanW, -0.035), 0.95, 0.72, upHint)
+          const rightEdge = mk(ptAt(0.78, fanW, -0.035), 0.94, 0.70, upHint)
           const leftBase = mk(ptAt(0.46, -fanW * 0.56, -0.02), 0.12, 0.26, upHint)
           const rightBase = mk(ptAt(0.46, fanW * 0.56, -0.02), 0.88, 0.26, upHint)
           b.quad(hub, tip, leftEdge, leftBase, upHint, id, subKind, cardSeed)
@@ -563,25 +576,26 @@ export function palmMesh(form: PalmForm, lod: TreeLod): TreeMesh {
           b.quad(bL, bR, tR, tL, upHint, id, subKind, cardSeed)
         }
       } else {
-        // Feather palm: lush smoothly arching segmented pinnate ribbon (4/3/2 segments = 8/6/4 tris/frond)
+        // Feather palm: lush smoothly arching segmented pinnate ribbon (4/3/2 segments = 8/6/4 tris/frond).
+        // UVs inset strictly inside [0.06, 0.94] x [0.06, 0.96] so t=1.0 lands inside Tile 4's transparent tip margin.
         const segs = lod === 0 ? 4 : lod === 1 ? 3 : 2
         const maxW = (lod === 0 ? 0.24 : lod === 1 ? 0.28 : 0.34) * (0.92 + 0.16 * variation(id * 9 + 1))
         for (let s = 0; s < segs; s++) {
           const t0 = s / segs
           const t1 = (s + 1) / segs
           const w0 = s === 0 ? 0.0 : maxW * (0.45 + 0.55 * Math.sin(t0 * Math.PI))
-          const w1 = maxW * (0.35 + 0.65 * Math.sin(Math.min(0.95, t1) * Math.PI))
-          const v0 = 0.06 + t0 * 0.88
-          const v1 = 0.06 + t1 * 0.88
+          const w1 = maxW * (0.28 + 0.72 * Math.sin(Math.min(0.95, t1) * Math.PI))
+          const v0 = 0.06 + t0 * 0.90
+          const v1 = 0.06 + t1 * 0.90
           const p0L = s === 0 ? ([0, 0, 0] as V3) : ptAt(t0, -w0, -w0 * 0.18)
           const p0R = s === 0 ? ptAt(0.03, maxW * 0.18, 0) : ptAt(t0, w0, -w0 * 0.18)
           const p1L = ptAt(t1, -w1, -w1 * 0.18)
           const p1R = ptAt(t1, w1, -w1 * 0.18)
           b.quad(
-            mk(p0L, 0.05, v0, upHint),
-            mk(p0R, 0.95, v0, upHint),
-            mk(p1R, 0.95, v1, upHint),
-            mk(p1L, 0.05, v1, upHint),
+            mk(p0L, 0.06, v0, upHint),
+            mk(p0R, 0.94, v0, upHint),
+            mk(p1R, 0.94, v1, upHint),
+            mk(p1L, 0.06, v1, upHint),
             upHint,
             id,
             subKind,
@@ -722,16 +736,16 @@ function emitBarkTube(
  * Emits the recessed urban concrete sidewalk tree well in normalized well-half XZ (`[-1..+1]`) and
  * physical 10 cm cell Y coordinates relative to `base_g`. Sidewalks (`PAVEMENT`, `kerb = 1` in `bay/query.rs`)
  * sit at `base_g + 2.0` cells (+ `wellLift` to clear discrete sloped sidewalk steps), so the dark soil pan sits
- * cleanly visible above the voxel sidewalk depth buffer at `+2.20` (+2.0 cm above the sloped pavement plane),
- * the crisp concrete curb lip rises proud to `+2.60` (+6.0 cm, stepping 4.0 cm down to the dirt bed), and the
- * deep outer concrete foundation skirt drops to `-2.2` (-48 cm below rim) so no downhill corner floats on hills.
+ * cleanly visible above the voxel sidewalk depth buffer at `+2.24` (core `+2.22`), the crisp concrete curb lip
+ * rises proud to `+2.68` (stepping 4.4 cm down to the dirt bed), and the deep outer concrete foundation skirt
+ * drops to `-4.0` (-66.8 cm below rim) so downhill corners never float on steep 25% SF hills or beside kerbs.
  */
 function emitConcreteTreeWell(b: Build, lod: TreeLod): void {
   const outer = 1.0
-  const inner = 0.74    // crisp 18-20 cm sculpted light-concrete sidewalk curb border
-  const topY = 2.60     // +6.0 cm proud curb rim framing the recessed dirt bed
-  const soilY = 2.20    // +2.0 cm above sloped sidewalk depth plane, recessed 4.0 cm below curb lip
-  const skirtY = -2.2   // -48 cm deep concrete retaining skirt for steep SF hills (Clay St / Nob Hill)
+  const inner = 0.74               // crisp 18-20 cm sculpted light-concrete sidewalk curb border
+  const topY = TREE_WELL_Y.rimTop  // +6.8 cm proud curb rim framing the recessed dirt bed
+  const soilY = TREE_WELL_Y.soil   // +2.4 cm above sloped sidewalk depth plane, recessed 4.4 cm below curb lip
+  const skirtY = TREE_WELL_Y.skirtMin // -66.8 cm deep concrete retaining skirt for steep SF hills (Clay St / Nob Hill)
 
   const up: V3 = [0, 1, 0]
   const mk = (x: number, y: number, z: number, n: V3, ao: number, u: number, v: number): Vert => ({
@@ -770,12 +784,12 @@ function emitConcreteTreeWell(b: Build, lod: TreeLod): void {
       mk(s.aIn[0], soilY - 0.10, s.aIn[1], s.inN, 0.48, 0, 0.38),
       s.inN, 0, TREE_SUB_KIND.wellConcrete, 0,
     )
-    // Outer deep concrete foundation skirt (-4.8 cells down into sloped SF sidewalk)
+    // Outer deep concrete foundation skirt (-6.68 cells down into steep sloped SF sidewalk / kerb)
     b.quad(
       mk(s.aOut[0], topY, s.aOut[1], s.outN, 0.90, 0, 0),
       mk(s.bOut[0], topY, s.bOut[1], s.outN, 0.90, 1.4, 0),
-      mk(s.bOut[0], skirtY, s.bOut[1], s.outN, 0.62, 1.4, 1.5),
-      mk(s.aOut[0], skirtY, s.aOut[1], s.outN, 0.62, 0, 1.5),
+      mk(s.bOut[0], skirtY, s.bOut[1], s.outN, 0.58, 1.4, 2.0),
+      mk(s.aOut[0], skirtY, s.aOut[1], s.outN, 0.58, 0, 2.0),
       s.outN, 0, TREE_SUB_KIND.wellConcrete, 0,
     )
   }
@@ -817,7 +831,7 @@ function emitConcreteTreeWell(b: Build, lod: TreeLod): void {
 
 /**
  * Companion alpha-clipped fallen leaf cards (10 tiny flat cards = 20 tris) resting right on top of the
- * recessed L0 tree-well soil pan (`y = 2.25..2.29` cells). Drawn on the foliage pipeline for L0 stems.
+ * recessed L0 tree-well soil pan (`y = 2.28..2.31` cells). Drawn on the foliage pipeline for L0 stems.
  */
 export function wellLeafMesh(): TreeMesh {
   const b = new Build(WELL_LEAF_TRI_CAP)
@@ -836,7 +850,7 @@ export function wellLeafMesh(): TreeMesh {
   ]
   for (let i = 0; i < placements.length; i++) {
     const [cx, cz, ang, sz] = placements[i]
-    const y = 2.25 + (i % 3) * 0.015
+    const y = 2.28 + (i % 3) * 0.015
     const ca = Math.cos(ang), sa = Math.sin(ang)
     const rx = ca * sz, rz = sa * sz
     const fx = -sa * sz * 1.15, fz = ca * sz * 1.15

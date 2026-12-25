@@ -4,7 +4,7 @@ import test from 'node:test'
 import { ball, boxes, fineRows, rows } from '../page/edits.ts'
 import { FallenTrees, FELL_TREE, MAX_DOWN } from '../page/fallen-trees.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
-import { collapseMeshByMask, lobeMesh, palmMesh, VERTEX_WORDS } from '../page/street-tree-mesh.ts'
+import { collapseMeshByMask, lobeMesh, palmMesh, stemMesh, TREE_SUB_KIND, VERTEX_WORDS } from '../page/street-tree-mesh.ts'
 import { DOWN_SLOT, packStemWellData, POSE_FLOATS, POSED, StreetTrees, treeWire, TREE_BUDGETS, TREE_FADE, TREE_STRIDE, TREE_TILE, TRUNK_BOX_FLOATS, TRUNK_SHADOWS, INSTANCE_WORDS } from '../page/street-trees.ts'
 
 const intact = 0xffffffff, fullId = 0xfee10bad
@@ -927,4 +927,147 @@ test('groundProbe encodes sloped sidewalk grade, surface lift, concrete vs park 
   }
   const steppedLift = ((steppedWord << 3) >> 23) / 32
   assert.ok(steppedLift >= 0.35, `stepped/kerb-edge Clay St well must lift above perimeter pavement steps (got ${steppedLift.toFixed(3)})`)
+})
+
+test('sloped stepped Clay St 18-22% sidewalk wells clear every discrete voxel step beneath rim and soil pan while skirt anchors below lowest step', () => {
+  // Read actual soil pan, concrete rim, and retaining skirt local Y bounds directly from the L0 stem mesh.
+  const mesh = stemMesh('plane', 0)
+  let soilMinY = Infinity, rimTopY = -Infinity, skirtMinY = Infinity
+  for (let i = 0; i < mesh.length; i += VERTEX_WORDS) {
+    const y = mesh[i + 1], sk = mesh[i + 10]
+    if (sk === TREE_SUB_KIND.wellSoil) soilMinY = Math.min(soilMinY, y)
+    if (sk === TREE_SUB_KIND.wellConcrete) {
+      rimTopY = Math.max(rimTopY, y)
+      skirtMinY = Math.min(skirtMinY, y)
+    }
+  }
+  assert.ok(Number.isFinite(soilMinY) && Number.isFinite(rimTopY) && Number.isFinite(skirtMinY))
+
+  // Mirror street-tree-view.ts WGSL well sizing so CPU regression checks exact rendered vertices.
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v)
+  const wellHalfOf = (rBase, height, form) => {
+    const minR = form < 5 ? clamp(height * 0.021, 1.40, 2.75) : clamp(height * 0.020, 1.35, 2.55)
+    const effR = Math.max(Math.max(rBase, 0.05), minR)
+    return clamp(Math.max(effR * 2.5, effR + 3.0), 6.2, 8.2)
+  }
+
+  const cases = [
+    // Steep Clay St east-west grades: uphill-aligned & downhill-offset foot phases, axis-aligned & rotated large wells,
+    // both discrete 10 cm stepped surfaceAt and SF graded road_top4 surfaceAt where uncarved voxels sit at g + 2.
+    { name: 'clay-18-uphill-discrete', sx: -0.18, sz: 0.02, h0: 100.0, r: 2.0, high: 55, yaw: 0.0, form: 1, graded: false, kerbZ: Infinity },
+    { name: 'clay-20-downhill-offset-discrete', sx: -0.20, sz: -0.04, h0: 100.46, r: 2.6, high: 115, yaw: 0.125, form: 1, graded: false, kerbZ: Infinity },
+    { name: 'clay-22-downhill-offset-45deg-large', sx: -0.22, sz: 0.05, h0: 100.48, r: 3.1, high: 135, yaw: 0.37, form: 0, graded: false, kerbZ: Infinity },
+    { name: 'clay-20-downhill-graded-with-uncarved-voxels', sx: -0.20, sz: -0.03, h0: 100.45, r: 2.5, high: 105, yaw: 0.14, form: 1, graded: true, kerbZ: Infinity },
+    { name: 'clay-25-steep-with-road-kerb', sx: -0.25, sz: -0.05, h0: 100.42, r: 2.4, high: 95, yaw: 0.08, form: 1, graded: false, kerbZ: 254 },
+  ]
+
+  for (const tc of cases) {
+    const tx = 260, tz = 250
+    const stemX = tx + 0.5, stemZ = tz + 0.5 // real SF bay/trees.rs fractional cell center
+    const hAt = (x, z) => tc.h0 + tc.sx * (x - tx) + tc.sz * (z - tz)
+    const groundAt = (x, z) => Math.floor(hAt(x, z) + 0.5)
+    const kerbAt = (_x, z) => (z >= tc.kerbZ ? 0 : 1)
+    const surfaceAt = (x, z) => {
+      const k = kerbAt(x, z)
+      return tc.graded
+        ? Math.round((hAt(x, z) + 1 + k) * 4) / 4
+        : groundAt(x, z) + 1 + k
+    }
+    const baseY = groundAt(tx, tz)
+    const stemRec = [
+      1, 1 | (tc.form << 8),
+      Math.round(stemX * 32), Math.round(baseY * 32), Math.round(stemZ * 32),
+      Math.round(tc.r * 32), Math.round(tc.high * 32), 0,
+      Math.round(tc.yaw * 65536), 42, 0, ((baseY + Math.round(tc.high)) << 16) | (baseY & 0xffff),
+    ]
+    const store = new StreetTrees('desktop', new FallenTrees(), {
+      groundAt,
+      surfaceAt,
+      worldKind: () => 7,
+    })
+    store.update(250, 250)
+    accept(store, store.nextRequest(), words(stemRec))
+    store.pack()
+    let packed = 0
+    for (let i = 0; i < store.count; i++) {
+      const j = i * INSTANCE_WORDS
+      if (store.uints[j + 8] === 1 && (store.uints[j + 9] & 255) === 1) packed = store.uints[j + 7] >>> 0
+    }
+    assert.equal((packed & 0x80000000) >>> 0, 0, `${tc.name}: packed well word has bit 31 clear`)
+    assert.equal((packed & (1 << 30)) !== 0, true, `${tc.name}: probedValid set`)
+    assert.equal((packed & (1 << 29)) !== 0, true, `${tc.name}: probedConcrete set`)
+
+    const qSx = ((packed << 22) >> 22) / 1024
+    const qSz = ((packed << 12) >> 22) / 1024
+    const wellLift = ((packed << 3) >> 23) / 32
+    const wellHalf = wellHalfOf(tc.r, tc.high, tc.form)
+    const ang = ((stemRec[8] & 65535) / 65536) * 2 * Math.PI
+    const cosA = Math.cos(ang), sinA = Math.sin(ang)
+
+    // Evaluate EVERY integer voxel overlapping the rotated concrete tree well (including downhill voxel corners).
+    const reach = Math.ceil(wellHalf * Math.SQRT2) + 1
+    let checkedSoil = 0, checkedRim = 0
+    for (let iz = tz - reach; iz <= tz + reach; iz++) {
+      for (let ix = tx - reach; ix <= tx + reach; ix++) {
+        const voxelTop = kerbAt(ix, iz) === 1 ? Math.max(surfaceAt(ix, iz), groundAt(ix, iz) + 2) : surfaceAt(ix, iz)
+        const samplePts = [
+          [ix, iz], [ix + 1, iz], [ix, iz + 1], [ix + 1, iz + 1], [ix + 0.5, iz + 0.5],
+        ]
+        for (const [px, pz] of samplePts) {
+          const dx = px - stemX, dz = pz - stemZ
+          const lx = (dx * cosA + dz * sinA) / wellHalf
+          const lz = (-dx * sinA + dz * cosA) / wellHalf
+          const maxL = Math.max(Math.abs(lx), Math.abs(lz))
+          if (maxL > 1.0001) continue
+          const slopeLift = dx * qSx + dz * qSz + wellLift
+          if (maxL <= 0.77) {
+            checkedSoil++
+            const soilY = baseY + soilMinY + slopeLift
+            assert.ok(
+              soilY >= voxelTop + 0.08,
+              `${tc.name}: soil pan clipped by stepped voxel (${ix},${iz}) at (${px.toFixed(2)},${pz.toFixed(2)}): soilY=${soilY.toFixed(3)} < voxelTop=${voxelTop.toFixed(3)} + 0.08`,
+            )
+          } else {
+            checkedRim++
+            const rimY = baseY + rimTopY + slopeLift
+            assert.ok(
+              rimY >= voxelTop + 0.25,
+              `${tc.name}: concrete rim clipped by stepped voxel (${ix},${iz}) at (${px.toFixed(2)},${pz.toFixed(2)}): rimY=${rimY.toFixed(3)} < voxelTop=${voxelTop.toFixed(3)} + 0.25`,
+            )
+          }
+        }
+      }
+    }
+    assert.ok(checkedSoil > 20 && checkedRim > 20, `${tc.name}: verified both soil pan and rim cells`)
+
+    // Verify all 4 outer concrete rim corners clear the sidewalk beneath them AND their retaining skirts reach below the lowest step.
+    for (const [lx, lz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const dx = (lx * cosA - lz * sinA) * wellHalf
+      const dz = (lx * sinA + lz * cosA) * wellHalf
+      const wx = stemX + dx, wz = stemZ + dz
+      const ix = Math.floor(wx), iz = Math.floor(wz)
+      const slopeLift = dx * qSx + dz * qSz + wellLift
+      const rimY = baseY + rimTopY + slopeLift
+      const skirtY = baseY + skirtMinY + slopeLift
+      const highestStep = kerbAt(ix, iz) === 1 ? Math.max(surfaceAt(ix, iz), groundAt(ix, iz) + 2) : surfaceAt(ix, iz)
+      const lowestNeighbor = Math.min(
+        surfaceAt(ix, iz),
+        groundAt(ix, iz) + 1, // adjacent road / dropped kerb floor
+        groundAt(ix + 1, iz) + 1,
+        groundAt(ix, iz + 1) + 1,
+      )
+      assert.ok(
+        rimY >= highestStep + 0.25,
+        `${tc.name}: corner (${lx},${lz}) rim clipped: rimY=${rimY.toFixed(3)} < ${highestStep.toFixed(3)} + 0.25`,
+      )
+      assert.ok(
+        skirtY <= lowestNeighbor - 1.5,
+        `${tc.name}: corner (${lx},${lz}) retaining skirt floats: skirtY=${skirtY.toFixed(3)} > lowestNeighbor-1.5=${(lowestNeighbor - 1.5).toFixed(3)}`,
+      )
+      assert.ok(
+        rimY <= highestStep + 2.4,
+        `${tc.name}: corner (${lx},${lz}) over-lifted unrealistically high: rimY=${rimY.toFixed(3)} vs step=${highestStep.toFixed(3)}`,
+      )
+    }
+  }
 })

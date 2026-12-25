@@ -218,3 +218,89 @@ test('createStreetTreeAtlas uploads every mip level of both textures and destroy
   atlas.destroy()
   assert.ok(textures.every((tex) => tex.destroyed))
 })
+
+test('palm tile tapers cleanly inside the gutter with zero opaque tip-border band and no pale tip highlight across mips 0..2', () => {
+  for (const tier of ['desktop', 'phone']) {
+    const size = TREE_ATLAS_SIZES[tier]
+    const data = buildStreetTreeAtlasData(size)
+    const tileIdx = TREE_ATLAS_TILE.palm
+
+    for (let m = 0; m <= 2; m++) {
+      const mip = data.mips[m]
+      const tw = mip.width / TREE_ATLAS_COLS
+      const th = mip.height / TREE_ATLAS_ROWS
+      const x0 = (tileIdx & 3) * tw
+      const y0 = (tileIdx >> 2) * th
+      const gx = Math.floor(tw * TREE_ATLAS_GUTTER_FRAC)
+      const gy = Math.floor(th * TREE_ATLAS_GUTTER_FRAC)
+
+      // Strict transparent margin inside the gutter on all 4 sides (>= 2 texels at mip 0, >= 1 texel at mip 1..2).
+      const marginY = m === 0 ? 2 : (tier === 'desktop' && m === 1 ? 2 : 1)
+      const marginX = m === 0 ? 2 : 1
+      for (let dy = 0; dy < marginY; dy++) {
+        for (let lx = 0; lx < tw; lx++) {
+          const topA = mip.albedo[((y0 + gy + dy) * mip.width + (x0 + lx)) * 4 + 3]
+          const botA = mip.albedo[((y0 + th - 1 - gy - dy) * mip.width + (x0 + lx)) * 4 + 3]
+          assert.equal(topA, 0, `${tier} mip ${m}: palm top inner margin row ${gy + dy} must have alpha === 0 (got ${topA} at lx=${lx})`)
+          assert.equal(botA, 0, `${tier} mip ${m}: palm tip inner margin row ${th - 1 - gy - dy} must have alpha === 0 (got ${botA} at lx=${lx})`)
+        }
+      }
+      for (let dx = 0; dx < marginX; dx++) {
+        for (let ly = 0; ly < th; ly++) {
+          const leftA = mip.albedo[((y0 + ly) * mip.width + (x0 + gx + dx)) * 4 + 3]
+          const rightA = mip.albedo[((y0 + ly) * mip.width + (x0 + tw - 1 - gx - dx)) * 4 + 3]
+          assert.equal(leftA, 0, `${tier} mip ${m}: palm left inner margin col ${gx + dx} must have alpha === 0 (got ${leftA} at ly=${ly})`)
+          assert.equal(rightA, 0, `${tier} mip ${m}: palm right inner margin col ${tw - 1 - gx - dx} must have alpha === 0 (got ${rightA} at ly=${ly})`)
+        }
+      }
+
+      // Inspect the outer tip band (localV >= 0.78): no bleached pale band and clean pointed taper.
+      const innerH = th - 2 * gy
+      const tipStartY = gy + Math.floor(innerH * 0.78)
+      const midStartY = gy + Math.floor(innerH * 0.35)
+      const midEndY = gy + Math.floor(innerH * 0.65)
+      const thresh = TREE_ALPHA_CUTOFF * 255
+      let maxTipLum = 0
+      let sumTipLum = 0
+      let tipCount = 0
+      let maxMidRowWidth = 0
+      let lastOccupiedWidth = 0
+      for (let ly = midStartY; ly < midEndY; ly++) {
+        let rowPass = 0
+        for (let lx = gx; lx < tw - gx; lx++) {
+          if (mip.albedo[((y0 + ly) * mip.width + (x0 + lx)) * 4 + 3] >= thresh) rowPass++
+        }
+        if (rowPass > maxMidRowWidth) maxMidRowWidth = rowPass
+      }
+      for (let ly = tipStartY; ly < th - gy; ly++) {
+        let rowPass = 0
+        for (let lx = gx; lx < tw - gx; lx++) {
+          const o = ((y0 + ly) * mip.width + (x0 + lx)) * 4
+          if (mip.albedo[o + 3] < thresh) continue
+          rowPass++
+          const lum = 0.2126 * mip.albedo[o] + 0.7152 * mip.albedo[o + 1] + 0.0722 * mip.albedo[o + 2]
+          if (lum > maxTipLum) maxTipLum = lum
+          sumTipLum += lum
+          tipCount++
+        }
+        if (rowPass > 0) lastOccupiedWidth = rowPass
+      }
+      assert.ok(tipCount > 0, `${tier} mip ${m}: palm tip region must contain real foliage`)
+      const meanTipLum = sumTipLum / tipCount
+      assert.ok(
+        maxTipLum <= 228,
+        `${tier} mip ${m}: palm tip must have zero pale cut-end band (maxTipLum=${maxTipLum.toFixed(1)} > 228)`,
+      )
+      assert.ok(
+        meanTipLum <= 212,
+        `${tier} mip ${m}: palm tip mean luminance should stay deep botanical green (meanTipLum=${meanTipLum.toFixed(1)} > 212)`,
+      )
+      if (m <= 1) {
+        assert.ok(
+          lastOccupiedWidth <= Math.max(4, Math.floor(maxMidRowWidth * 0.38)),
+          `${tier} mip ${m}: palm tip must taper to crisp pointed tips, not a flat horizontal slab (lastRow=${lastOccupiedWidth}, midMax=${maxMidRowWidth})`,
+        )
+      }
+    }
+  }
+})

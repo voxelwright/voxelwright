@@ -243,8 +243,8 @@ function drawPalmRachis(
       const perp = (cx * -ty + cy * tx) / Math.max(rad, 0.5)
       const nx = -ty * perp * 0.65
       const ny = tx * perp * 0.65
-      const light = 0.74 + 0.26 * Math.sqrt(Math.max(0, 1 - perp * perp))
-      // Natural olive-green fibrous palm stalk (never bright reddish-brown)
+      const light = (0.74 + 0.26 * Math.sqrt(Math.max(0, 1 - perp * perp))) * (1 - 0.22 * t * t)
+      // Natural olive-green fibrous palm stalk tapering smoothly into darker frond tip (never bright reddish-brown)
       blendPixel(tc, x, y, 0.44 * light, 0.52 * light, 0.26 * light, alpha, nx, ny, 0.68, 0.24)
     }
   }
@@ -327,8 +327,8 @@ function drawLeaf(tc: TileCanvas, lf: LeafStamp): void {
         const notch = 0.72 + 0.30 * (1 - 2 * Math.abs(nFrac - 0.5))
         halfW = archSoft * (0.72 + 0.42 * t) * notch
       } else {
-        // Crisp serrated palm leaflet (pinna)
-        halfW = (0.34 + 0.66 * arch) * (1 - 0.44 * t * t)
+        // Crisp tapered palm leaflet (pinna): smooth spear tapering cleanly to a fine pointed tip (halfW(1) = 0).
+        halfW = (0.46 + 0.82 * arch) * (1 - t * t)
       }
 
       if (along < 0) halfW *= Math.max(0, 1 + along * 20)
@@ -353,9 +353,10 @@ function drawLeaf(tc: TileCanvas, lf: LeafStamp): void {
       const nx = localNx * ca - localNy * sa
       const ny = localNx * sa + localNy * ca
 
-      const baseAo = 0.76 + 0.24 * (t > 0.55 ? 1 : t / 0.55)
+      const tipDark = kind === 4 ? 1 - 0.16 * smoothstep(0.55, 1.0, t) : 1
+      const baseAo = (0.76 + 0.24 * (t > 0.55 ? 1 : t / 0.55)) * tipDark
       const shade = baseAo * (1 + 0.08 * vNormC - 0.06 * midrib)
-      const veinWarm = (vein > 1 ? 1 : vein) * 0.08
+      const veinWarm = (vein > 1 ? 1 : vein) * (kind === 4 ? 0.05 * (1 - 0.75 * t) : 0.08)
       const linR = clamp01(lf.tintR * shade + veinWarm * 0.9)
       const linG = clamp01(lf.tintG * shade + veinWarm * 1.1)
       const linB = clamp01(lf.tintB * shade + veinWarm * 0.3)
@@ -594,31 +595,35 @@ function paintCypressTile(tc: TileCanvas): void {
 }
 
 function paintPalmTile(tc: TileCanvas): void {
-  drawPalmRachis(tc, 0.50, 0.07, 0.50, 0.92, 0.024, 0.006)
+  // Keep rachis and all pointed pinnae strictly inside the tile interior (uy in [0.105, 0.868]) so alpha hits
+  // 0.0 well inside the gutter on all 4 sides across mips 0..2, eliminating any pale horizontal cut-end band.
+  drawPalmRachis(tc, 0.50, 0.112, 0.50, 0.805, 0.024, 0.003)
 
   const pairs = 24
   for (let i = 0; i < pairs; i++) {
     const t = i / (pairs - 1)
-    const cy = 0.09 + t * 0.80
-    const env = Math.sqrt(Math.max(0.05, 4 * (0.08 + 0.84 * t) * (1 - (0.08 + 0.84 * t))))
-    const len = (0.20 + 0.26 * env) * (1 - 0.10 * t)
-    const wid = 0.030 + 0.011 * env
-    const splayDeg = 46 + 18 * t
-    const shade = 0.78 + 0.22 * t
+    const cy = 0.125 + t * 0.670
+    const env = Math.sqrt(Math.max(0.04, 4 * (0.06 + 0.88 * t) * (1 - (0.06 + 0.88 * t))))
+    const tipShrink = 1 - 0.62 * t * t
+    const len = (0.22 + 0.30 * env) * tipShrink
+    const wid = (0.032 + 0.012 * env) * (1 - 0.30 * t * t)
+    const splayDeg = 44 + 24 * t
+    // Lush sunlit mid-frond tapering to deeper botanical green at the outer drooping tip (zero pale highlight band).
+    const shade = 0.76 + 0.14 * env - 0.14 * t * t
     for (const side of [-1, 1] as const) {
       const h = hash2(i, side + 2, 505)
       const angleDeg = side > 0 ? splayDeg + (h - 0.5) * 5 : 180 - splayDeg + (h - 0.5) * 5
       drawLeaf(tc, {
-        cx: 0.50 + side * 0.011, cy, angle: (angleDeg * Math.PI) / 180, len, wid, kind: 4,
-        tintR: shade * (0.82 + (h - 0.5) * 0.07), tintG: shade * (0.93 + (h - 0.5) * 0.05), tintB: shade * (0.74 - (h - 0.5) * 0.04),
-        rough: 0.56, trans: 0.82, serration: 0, curve: side * -0.14 * (0.6 + 0.4 * env),
+        cx: 0.50 + side * 0.010, cy, angle: (angleDeg * Math.PI) / 180, len, wid, kind: 4,
+        tintR: shade * (0.78 + (h - 0.5) * 0.06), tintG: shade * (0.90 + (h - 0.5) * 0.05), tintB: shade * (0.70 - (h - 0.5) * 0.04),
+        rough: 0.56, trans: 0.82 * (1 - 0.15 * t), serration: 0, curve: side * -0.12 * (0.6 + 0.4 * env),
       })
     }
   }
-  for (const deg of [76, 90, 104]) {
+  for (const [deg, len, wid] of [[78, 0.112, 0.021], [90, 0.128, 0.022], [102, 0.112, 0.021]] as const) {
     drawLeaf(tc, {
-      cx: 0.50, cy: 0.86, angle: (deg * Math.PI) / 180, len: 0.17, wid: 0.027, kind: 4,
-      tintR: 0.86, tintG: 0.94, tintB: 0.76, rough: 0.56, trans: 0.84, serration: 0, curve: 0,
+      cx: 0.50, cy: 0.790, angle: (deg * Math.PI) / 180, len, wid, kind: 4,
+      tintR: 0.60, tintG: 0.74, tintB: 0.54, rough: 0.58, trans: 0.72, serration: 0, curve: 0,
     })
   }
   dilateFoliageRgb(tc)

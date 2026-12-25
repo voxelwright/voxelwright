@@ -7,6 +7,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  buildStreetTreeAtlasData,
+  TREE_ATLAS_COLS,
+  TREE_ATLAS_GUTTER_FRAC,
+  TREE_ATLAS_ROWS,
+  TREE_ATLAS_TILE,
+} from '../page/street-tree-atlas.ts'
+import {
   collapseMeshByMask,
   lobeMesh,
   palmMesh,
@@ -179,7 +186,7 @@ function checkGeometry(mesh, kind, form, lod) {
     if (lod === 0 || lod === 1) {
       assert.ok(subKinds.has(TREE_SUB_KIND.wellConcrete), `${form} L${lod}: includes recessed concrete tree well`)
       assert.ok(subKinds.has(TREE_SUB_KIND.wellSoil), `${form} L${lod}: includes recessed tree-well soil pan`)
-      assert.ok(wellConcreteMinY < -1.8, `${form} L${lod}: tree well retaining skirt anchors into sloped hills (minY=${wellConcreteMinY})`)
+      assert.ok(wellConcreteMinY <= -3.5, `${form} L${lod}: tree well retaining skirt anchors deeply into steep 25% SF hills (minY=${wellConcreteMinY})`)
       assert.ok(wellSoilMaxY >= 2.18, `${form} L${lod}: soil pan sits cleanly above sloped sidewalk plane (maxY=${wellSoilMaxY})`)
       assert.ok(wellConcreteMaxY > wellSoilMaxY + 0.35, `${form} L${lod}: concrete curb stands proud around recessed soil`)
     }
@@ -285,5 +292,45 @@ test('shared PBR templates fit static mesh budgets with zero icosphere legacy la
     assert.ok(unique.size <= maxUnique, `unique templates ${unique.size} > ${maxUnique}`)
     const totalBytes = [...unique.values()].reduce((a, b) => a + b, 0)
     assert.ok(totalBytes <= maxBytes, `unique template bytes ${totalBytes} > ${maxBytes}`)
+  }
+})
+
+test('palmMesh insets frond UVs inside tile interior so outer frond tips sample transparent margin on fan and feather', () => {
+  const atlases = [buildStreetTreeAtlasData(512), buildStreetTreeAtlasData(256)]
+  for (const form of palms) {
+    for (const lod of [0, 1, 2]) {
+      const mesh = palmMesh(form, lod)
+      let maxV = -Infinity
+      for (let i = 0; i < mesh.length; i += VERTEX_WORDS) {
+        const u = mesh[i + 8], v = mesh[i + 9]
+        assert.ok(u >= 0.05 && u <= 0.95, `${form} L${lod}: palm U=${u.toFixed(3)} must stay inset within [0.05, 0.95]`)
+        assert.ok(v >= 0.04 && v <= 0.97, `${form} L${lod}: palm V=${v.toFixed(3)} must stay inset within [0.04, 0.97]`)
+        if (v > maxV) maxV = v
+      }
+      // Every outer tip vertex (v at the frond's outer edge) must land inside Tile 4's transparent margin across mips 0..2.
+      for (let i = 0; i < mesh.length; i += VERTEX_WORDS) {
+        const u = mesh[i + 8], v = mesh[i + 9]
+        if (v < maxV - 0.015) continue
+        for (const atlas of atlases) {
+          for (let m = 0; m <= 2; m++) {
+            const mip = atlas.mips[m]
+            const tw = mip.width / TREE_ATLAS_COLS
+            const th = mip.height / TREE_ATLAS_ROWS
+            const x0 = (TREE_ATLAS_TILE.palm & 3) * tw
+            const y0 = (TREE_ATLAS_TILE.palm >> 2) * th
+            const gx = Math.floor(tw * TREE_ATLAS_GUTTER_FRAC)
+            const gy = Math.floor(th * TREE_ATLAS_GUTTER_FRAC)
+            const lx = Math.min(tw - 1, Math.max(0, Math.floor(gx + u * (tw - 2 * gx))))
+            const ly = Math.min(th - 1, Math.max(0, Math.floor(gy + v * (th - 2 * gy))))
+            const alpha = mip.albedo[((y0 + ly) * mip.width + (x0 + lx)) * 4 + 3]
+            assert.equal(
+              alpha,
+              0,
+              `${form} L${lod} size=${atlas.size} mip=${m}: outer tip UV (${u.toFixed(3)},${v.toFixed(3)}) hit opaque texel alpha=${alpha} at (${lx},${ly})`,
+            )
+          }
+        }
+      }
+    }
   }
 })
