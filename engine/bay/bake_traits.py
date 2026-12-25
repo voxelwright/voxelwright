@@ -25,7 +25,6 @@ Because output records key real SF footprints, `--out` inside a git repository i
 """
 
 import argparse
-import hashlib
 import json
 import struct
 from collections import Counter
@@ -125,6 +124,9 @@ ROOF_MAP = {
 
 MIN_SAMPLE_PIXELS = 80
 VIVID_CHROMA_THRESHOLD = 28.0
+CHROMA_GREY_THRESHOLD = 4.5
+BASE_DARK_DELTA_L = 12.0
+BASE_DARK_MAX_L = 45.0
 
 
 def grey(step):
@@ -185,19 +187,35 @@ def engine_palette_lab():
 
 
 def nearest_palette_index(target_lab, *, allow_vivid=False):
-    """Perceptually nearest engine palette byte (1..=255) in CIELAB (`Delta E76`).
+    """Perceptually nearest engine palette byte (1..=255) in CIELAB (`CIE94` with chromatic grey guard).
 
-    Tone 4 (vivid saturation 0.78) is excluded for muted architectural walls unless `allow_vivid` or target chroma > 28,
-    preventing neon/plastic snaps while preserving genuine saturated accents.
+    - Tone 4 (vivid saturation 0.78) is excluded for muted architectural walls unless `allow_vivid` or target chroma
+      exceeds 28, preventing neon/plastic snaps while preserving genuine saturated accents.
+    - Achromatic greys (`1..=15`) are excluded once target chroma >= 4.5 so warm cream/ivory/buff stucco walls never
+      collapse into cool medium grey.
+    - `CIE94` (`k_H = 0.8`) preserves hue fidelity for pale warm walls while keeping lightness honest for dark brick.
     """
     target = np.asarray(target_lab, dtype="f4")
     if target.shape != (3,) or not np.all(np.isfinite(target)):
         raise ValueError(f"target_lab must be a finite 3-vector, got {target_lab!r}")
-    chroma = float(np.hypot(target[1], target[2]))
-    use_vivid = allow_vivid or chroma > VIVID_CHROMA_THRESHOLD
-    allowed = [i for i in range(1, 256) if use_vivid or i < 16 or (i - 16) % 10 != 4]
+    c1 = float(np.hypot(target[1], target[2]))
+    use_vivid = allow_vivid or c1 > VIVID_CHROMA_THRESHOLD
+    allow_grey = c1 < CHROMA_GREY_THRESHOLD
+    allowed = [
+        i
+        for i in range(1, 256)
+        if (i < 16 and allow_grey) or (i >= 16 and (use_vivid or (i - 16) % 10 != 4))
+    ]
     table = engine_palette_lab()[allowed]
-    dists = np.linalg.norm(table - target[None, :], axis=1)
+    dL = table[:, 0] - target[0]
+    da = table[:, 1] - target[1]
+    db = table[:, 2] - target[2]
+    c2 = np.hypot(table[:, 1], table[:, 2])
+    dC = c2 - c1
+    dH2 = np.maximum(0.0, da * da + db * db - dC * dC)
+    sC = 1.0 + 0.045 * c1
+    sH = 1.0 + 0.015 * c1
+    dists = np.sqrt(dL * dL + (dC / sC) ** 2 + dH2 / ((0.8 * sH) ** 2))
     return int(allowed[int(np.argmin(dists))])
 
 
@@ -214,67 +232,16 @@ def lab_to_kind(target_lab, skin="stucco", *, allow_vivid=False):
     return kind(mat, nearest_palette_index(target_lab, allow_vivid=allow_vivid))
 
 
-# ── Honest Plaster & Chrome architectural palettes for priors-only mode (zero mauve/pink/loud hues) ──
-PRIOR_WALL_SWATCHES = {
-    # Warm SF terracotta, burnt sienna, deep brick red, warm brown-brick, sand-buff brick.
-    "brick": (colour(1, 9), colour(2, 9), colour(1, 8), colour(2, 8), colour(0, 9), colour(1, 5)),
-    # Quiet warm SF stucco: sand, cream, taupe, warm stone, light neutral grey.
-    "stucco": (colour(2, 7), colour(3, 7), grey(4), grey(5), colour(2, 0), colour(3, 0), colour(2, 8), colour(3, 8)),
-    # Classic SF painted clapboard: muted warm cream, sandstone, soft slate, sage, light warm grey.
-    "clapboard": (colour(3, 0), colour(2, 7), colour(3, 7), colour(14, 7), colour(8, 7), grey(3)),
-    # Warm cedar / umber / dark wood siding.
-    "slats": (colour(2, 8), colour(2, 9), grey(10), grey(8)),
-    # Cast architectural concrete greys & warm concrete.
-    "concrete": (grey(5), grey(6), grey(7), grey(4), colour(3, 7)),
-    # Dressed limestone / granite / sandstone.
-    "stone": (colour(2, 7), colour(3, 7), grey(5), grey(6), colour(2, 8)),
-    # Curtain-wall glass.
-    "glass": (grey(9), colour(14, 8)),
-}
-
-
-def deterministic_slot(key_hex, salt, count):
-    """Order-independent deterministic index `0..count-1` derived from a building's key hex."""
-    digest = hashlib.sha256(f"{key_hex}:{salt}".encode()).digest()
-    return int.from_bytes(digest[:4], "little") % count
-
-
 def prior_colour_kinds(building, skin, ground, floors):
-    """Truthful Plaster & Chrome `(wall, trim, base_kind)` for priors-only mode (reads zero photographs)."""
-    key_hex = hp.key_of(building["id"])
-    f = hp.features(building)
+    """Survey-colour-preserving `(wall, trim, base_kind)` for `priors-only` mode (reads zero photographs).
+
+    Emits a material-only wall override `kind(mat, 0)` (`ci == 0`) with `trim = 0` and `baseKind = 0` so `pack.rs`
+    applies the predicted cladding texture (`PLASTER`/`WOOD`/`BRICK`/`CONCRETE`/`GLASS`) while keeping the tile's
+    real aerial/survey baked wall and trim palette bytes intact (eliminating arbitrary blind dark-brown shifts).
+    """
+    _ = (building, ground, floors)
     mat = SKIN_MATERIAL.get(skin, PLASTER)
-    swatches = PRIOR_WALL_SWATCHES.get(skin, PRIOR_WALL_SWATCHES["stucco"])
-    wall_ci = swatches[deterministic_slot(key_hex, f"wall:{skin}", len(swatches))]
-    wall_L = float(engine_palette_lab()[wall_ci, 0])
-
-    if skin == "brick":
-        trim_ci = colour(3, 0) if deterministic_slot(key_hex, "trim:brick", 2) == 0 else grey(2)
-    elif skin in ("concrete", "slats", "glass"):
-        trim_ci = grey(10) if wall_L >= 40.0 else grey(3)
-    elif skin == "stone":
-        trim_ci = grey(2) if wall_L < 65.0 else grey(10)
-    elif skin == "clapboard":
-        trim_ci = grey(1) if wall_L < 74.0 else grey(10)
-    else:
-        # Stucco: crisp warm off-white on mid-tone walls; muted dark bronze/charcoal on pale modern/commercial walls.
-        modern_or_comm = f["period"] in ("1946-1979", "1980-on") or f["use"] in ("office", "shops", "industry")
-        if modern_or_comm and wall_L >= 62.0:
-            trim_ci = grey(10)
-        elif wall_L < 64.0:
-            trim_ci = colour(3, 0) if wall_ci >= 16 else grey(2)
-        else:
-            trim_ci = colour(2, 9) if wall_ci >= 16 else grey(10)
-
-    if trim_ci == wall_ci:
-        trim_ci = grey(1) if wall_L < 65.0 else grey(10)
-
-    base_k = 0
-    if ground == "shop" and (floors or 0) >= 2:
-        base_mat = CONCRETE if skin in ("brick", "concrete", "stone") else PLASTER
-        base_k = kind(base_mat, grey(10))
-
-    return kind(mat, wall_ci), kind(PLASTER, trim_ci), base_k
+    return kind(mat, 0), 0, 0
 
 
 # ── Calibrated rectified crop colour sampling (non-doubtful, non-holdout crops only) ──
@@ -350,8 +317,16 @@ def sample_view_colours(img_rgb, mask_bool, occluded=(), trim_hint=None):
             low_clean[:y_split, :] = False
             if int(low_clean.sum()) >= MIN_SAMPLE_PIXELS:
                 base_checked = True
+                low_L = lab_img[low_clean, 0]
                 cand_base = np.median(lab_img[low_clean], axis=0).astype("f4")
-                if cand_base[0] < wall_lab[0] - 8.0:
+                low_p75 = float(np.percentile(low_L, 75))
+                # Require a genuinely dark plinth (median AND 75th-percentile L* at least 12 points darker than upper
+                # wall, and median L* < 45) so sidewalk shade on a light stucco ground floor never emits a dark base.
+                if (
+                    cand_base[0] <= wall_lab[0] - BASE_DARK_DELTA_L
+                    and cand_base[0] < BASE_DARK_MAX_L
+                    and low_p75 <= wall_lab[0] - BASE_DARK_DELTA_L
+                ):
                     base_lab = cand_base
 
     return {"wall_lab": wall_lab, "trim_lab": trim_lab, "base_lab": base_lab, "base_checked": base_checked}
@@ -396,6 +371,12 @@ def sample_front_colours(view_obs_rows, view_files, trim_hint=None):
 
 def trim_from_hint(wall_ci, trim_hint):
     """Fallback trim Kind from VLM `trim` word when crop non-wall pixels are sparse."""
+    if wall_ci == 0:
+        if trim_hint == "light":
+            return kind(PLASTER, grey(1))
+        if trim_hint == "dark":
+            return kind(PLASTER, grey(11))
+        return 0
     wall_L = float(engine_palette_lab()[wall_ci, 0])
     if trim_hint == "matched":
         return kind(PLASTER, wall_ci)
@@ -431,12 +412,14 @@ def map_bay_count(bay_form, obs_count, obs_centres, building):
     if bay_form in ("canted", "round", "square", "turret"):
         if obs_count is not None and obs_count > 0:
             return min(15, int(obs_count))
-        width = building["facts"].get("width_m") or 8.0
-        if width < 9.5:
+        if bay_form == "turret":
             return 1
-        if width < 16.0:
+        width = building["facts"].get("width_m") or 8.0
+        if width < 7.5:
+            return 1
+        if width < 13.5:
             return 2
-        return min(6, max(2, round(width / 6.0)))
+        return min(6, max(3, round(width / 5.5)))
     if bay_form in ("none", "recessed") and obs_centres:
         n = len(obs_centres)
         width = building["facts"].get("width_m") or 0.0
@@ -446,11 +429,15 @@ def map_bay_count(bay_form, obs_count, obs_centres, building):
     return 0
 
 
-def map_sockets(socket_words, ground, floors, building, base_kind, authoritative=True):
-    """Map house_observe/house_priors sockets + ground to ARC1 `TRAIT_SOCKETS` name list."""
+def map_sockets(socket_words, ground, floors, building, base_kind, authoritative=True, *, sockets_observed=False):
+    """Map house_observe/house_priors sockets + ground to ARC1 `TRAIT_SOCKETS` name list.
+
+    Unobserved/blind priors never emit speculative `awning` (`sockets_observed=False`) so awning-free storefronts stay
+    clean; observed `calibrated` fronts pass `sockets_observed=True` when `sockets` was seen without occlusion.
+    """
     words = set(socket_words or ())
     out = set()
-    if "awning" in words:
+    if sockets_observed and "awning" in words:
         out.add("awning")
     if "fire_escape" in words:
         width = building["facts"].get("width_m") or 0.0
@@ -462,7 +449,9 @@ def map_sockets(socket_words, ground, floors, building, base_kind, authoritative
         out.add("garages")
     if ground == "lobby_portal":
         out.add("central_portal")
-    if base_kind != 0 and float(engine_palette_lab()[(base_kind >> 8) & 255, 0]) < 45.0:
+    if (sockets_observed and "dark_base" in words) or (
+        base_kind != 0 and float(engine_palette_lab()[(base_kind >> 8) & 255, 0]) < BASE_DARK_MAX_L
+    ):
         out.add("dark_base")
     if authoritative:
         out.add("authoritative")
@@ -534,7 +523,8 @@ def bake_building_trait(building, *, priors_model=None, obs_row=None, view_files
 
     skin = obs_fields.get("skin") or prior_rules["skin"]
     trim_hint = obs_fields.get("trim")
-    socket_words = obs_fields["sockets"] if "sockets" in obs_fields else prior_rules["sockets"]
+    sockets_observed = "sockets" in obs_fields
+    socket_words = obs_fields["sockets"] if sockets_observed else prior_rules["sockets"]
 
     wall_k, trim_k, base_k = prior_colour_kinds(building, skin, ground, floors)
     colour_source = "prior"
@@ -556,7 +546,19 @@ def bake_building_trait(building, *, priors_model=None, obs_row=None, view_files
     elif mode == "calibrated" and trim_hint is not None:
         trim_k = trim_from_hint((wall_k >> 8) & 255, trim_hint)
 
-    sockets = map_sockets(socket_words, ground, floors, building, base_k, authoritative=(bay_form != "inherit"))
+    if base_k == 0 and sockets_observed and "dark_base" in (socket_words or ()):
+        base_mat = CONCRETE if skin in ("brick", "concrete", "stone") else PLASTER
+        base_k = kind(base_mat, grey(10))
+
+    sockets = map_sockets(
+        socket_words,
+        ground,
+        floors,
+        building,
+        base_k,
+        authoritative=(bay_form != "inherit"),
+        sockets_observed=sockets_observed,
+    )
     key_int = building_key_int(building)
     record = {
         "key": f"0x{key_int:016x}",

@@ -109,6 +109,31 @@ class ColourMapping(unittest.TestCase):
             self.assertFalse(got_occ["base_checked"])
             np.testing.assert_allclose(got_occ["trim_lab"], got_occ["wall_lab"])
 
+            # Mildly shaded lower stucco (L* ~ 49 vs upper wall L* ~ 62, delta ~ -13) must NOT emit a dark charcoal base.
+            files_shaded = make_crop_files(root, "b-shaded", wall_rgb=(156, 150, 140), base_rgb=(122, 118, 112))
+            img_s = np.asarray(Image.open(root / files_shaded["rectified"]))
+            msk_s = np.asarray(Image.open(root / files_shaded["rectified_mask"])) > 127
+            got_shaded = bt.sample_view_colours(img_s, msk_s)
+            self.assertTrue(got_shaded["base_checked"])
+            self.assertIsNone(got_shaded["base_lab"], "lightly shaded cream lower wall must not be flagged as a dark plinth")
+
+    def test_warm_cream_stucco_never_quantizes_to_cool_grey(self):
+        pal_lab = bt.engine_palette_lab()
+        # Both mid-tone shaded warm cream (`L* ~ 57, a* > 0, b* > 5`) and bright warm ivory (`L* ~ 82, a* > 0, b* > 5`)
+        # must land on a warm hued cream/sandstone entry (`ci >= 16`, positive b*), never an achromatic grey (`ci < 16`).
+        for warm_lab in (
+            np.array([56.65, 1.03, 5.60], dtype="f4"),
+            np.array([78.0, 1.2, 5.5], dtype="f4"),
+            np.array([84.0, 1.5, 6.2], dtype="f4"),
+        ):
+            ci = bt.nearest_palette_index(warm_lab)
+            self.assertGreaterEqual(ci, 16, f"warm cream {warm_lab} collapsed into achromatic grey ci={ci}")
+            self.assertGreater(float(pal_lab[ci, 2]), 2.5, f"warm cream {warm_lab} picked non-warm ci={ci} ({pal_lab[ci]})")
+
+        # Pure neutral concrete still lands on an achromatic grey (`1..=15`).
+        neutral_ci = bt.nearest_palette_index(np.array([55.0, 0.0, 0.4], dtype="f4"))
+        self.assertTrue(1 <= neutral_ci < 16, f"neutral grey should stay achromatic, got ci={neutral_ci}")
+
 
 class BakingAndSafety(unittest.TestCase):
     def setUp(self):
@@ -276,6 +301,51 @@ class BakingAndSafety(unittest.TestCase):
             rev_census = {**self.census, "splits": {**self.census["splits"], "clay_powell": {"buildings": [self.b_cp2, self.b_cp1]}}}
             _, rev_bin = bt.bake_traits(rev_census, mode="calibrated", splits=["clay_powell"], observations_paths=[obs_path], views_dirs=[views_dir], min_views=1)
             self.assertEqual(rev_bin, cal_bin)
+
+    def test_priors_only_preserves_survey_colours_matches_wide_bay_count_and_suppresses_blind_awnings(self):
+        # Double-bay 1908 flats over a restaurant (7.8 m wide): priors-only must preserve survey colour (ci == 0),
+        # keep trim/baseKind == 0, size bayCount = 2 for 7.5..13.5 m lots, and emit NO speculative blind awning.
+        double_bay = sited_building(
+            31,
+            519_000,
+            668_000,
+            w=78,
+            d=150,
+            hood="Mission",
+            year_built=1908,
+            use="flats",
+            units=2,
+            storeys_assessor=2,
+            storeys_measured=3,
+            eave_m=10.3,
+            width_m=7.8,
+            place_categories=["restaurant"],
+        )
+        rec, _ = bt.bake_building_trait(double_bay, mode="priors-only")
+        self.assertEqual(rec["wall"] >> 8, 0, "priors-only must emit material-only wall (ci == 0) to preserve survey colour")
+        self.assertEqual(rec["trim"], 0, "priors-only must leave tile trim intact")
+        self.assertEqual(rec["baseKind"], 0, "priors-only must not invent a dark base")
+        self.assertEqual((rec["bayForm"], rec["bayCount"]), ("canted", 2))
+        self.assertNotIn("awning", rec["sockets"], "priors-only must never guess striped awnings blindly")
+        self.assertNotIn("dark_base", rec["sockets"])
+        self.assertIn("authoritative", rec["sockets"])
+
+        # Width-based unobserved projecting bayCount thresholds: < 7.5 -> 1, 7.5..13.5 -> 2, >= 13.5 -> >= 3.
+        self.assertEqual(bt.map_bay_count("canted", None, None, sited_building(32, 0, 0, width_m=6.4)), 1)
+        self.assertEqual(bt.map_bay_count("canted", None, None, sited_building(33, 0, 0, width_m=7.8)), 2)
+        self.assertEqual(bt.map_bay_count("round", None, None, sited_building(34, 0, 0, width_m=14.2)), 3)
+
+        # Observed calibrated fronts honour observed awnings and suppress unobserved awnings authoritatively.
+        v_with = view(f"{double_bay['id']}-0-0", ground="shop", bay="canted", count=2, centres=[250, 750], sockets=["awning"])
+        obs_with = {"id": double_bay["id"], "fronts": [{"front": 0, "primary": True, "views": [v_with]}]}
+        rec_with, _ = bt.bake_building_trait(double_bay, obs_row=obs_with, mode="calibrated", min_views=1)
+        self.assertIn("awning", rec_with["sockets"])
+
+        v_without = view(f"{double_bay['id']}-0-0", ground="shop", bay="canted", count=2, centres=[250, 750], sockets=[])
+        obs_without = {"id": double_bay["id"], "fronts": [{"front": 0, "primary": True, "views": [v_without]}]}
+        rec_without, _ = bt.bake_building_trait(double_bay, obs_row=obs_without, mode="calibrated", min_views=1)
+        self.assertNotIn("awning", rec_without["sockets"])
+        self.assertIn("authoritative", rec_without["sockets"])
 
     def test_bit_for_bit_parity_with_js_place_rules_buildingKey_and_readBuildingTraits(self):
         with tempfile.TemporaryDirectory() as folder:

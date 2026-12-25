@@ -198,6 +198,7 @@ await ok('WGSL compiles cleanly in both atmosphere=false and atmosphere=true mod
   assert.ok(fillBody.includes(`${SHOP_LIGHT_CONSTANTS.underSkyScale}`), 'underSkyScale matches')
   assert.ok(fillBody.includes(`${SHOP_LIGHT_CONSTANTS.canvasTransSide}, ${SHOP_LIGHT_CONSTANTS.canvasTransUnder}`), 'canvasTrans matches')
   assert.ok(fillBody.includes(`${SHOP_LIGHT_CONSTANTS.underGiBounce}`), 'underGiBounce matches')
+  assert.ok(fillBody.includes(`mix(${SHOP_LIGHT_CONSTANTS.lampAoFloor.toFixed(2)}, 1.0, aoEff)`), 'lampAoFloor matches')
 
   // Validate both shader modules with naga when available on this host.
   const naga = findNagaBinary()
@@ -407,6 +408,15 @@ await ok('awning underside (n.y < -0.1) is <= 0.45x of sunlit/open top lip while
     baseFill: [0.05, 0.06, 0.09], oppFill: [0.06, 0.07, 0.11], lamp: [0.85, 0.48, 0.18], dusk: 1.0, ny: -0.966, isCanvas: true, ao: 0.25, giMix: 0.0,
   })
   assert.ok(underNightWithLamp[0] > underNightNoLamp[0] + 0.5, 'dusk local lamp warmly illuminates awning underside')
+
+  // 6. Vertical wall/plinth faces keep grounded sidewalk-crease AO attenuation on dusk/night local lamps (#2648 S2).
+  const wallFootDusk = shopIndirectFill({
+    baseFill: [0.16, 0.16, 0.16], lamp: [0.28, 0.28, 0.28], dusk: 1.0, ny: 0, isCanvas: false, ao: 0.55, giMix: 0.8,
+  })
+  const wallMidDusk = shopIndirectFill({
+    baseFill: [0.16, 0.16, 0.16], lamp: [0.28, 0.28, 0.28], dusk: 1.0, ny: 0, isCanvas: false, ao: 0.96, giMix: 0.8,
+  })
+  assert.ok(luma(wallFootDusk) / luma(wallMidDusk) < 0.88, `vertical plinth crease keeps dusk AO contrast (${(luma(wallFootDusk) / luma(wallMidDusk)).toFixed(3)})`)
 })
 
 await ok('an underside keeps the whole of its measured shade, with or without GI, while wall faces keep their softening', () => {

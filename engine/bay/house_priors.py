@@ -83,7 +83,8 @@ def features(building):
 
 def estimate_floors(building):
     """Truthful storey estimate from open records (`assessor2025` + measured eave), accounting for SF assessor rows that
-    omit the street-level garage/basement storey on small residential buildings (house/flats)."""
+    omit the street-level garage/basement storey on small residential buildings (house/flats) and 2-story-over-garage
+    midcentury flats/apartments."""
     f = features(building)
     facts = building["facts"]
     own = building["parcel"]["status"] == "single"
@@ -91,8 +92,12 @@ def estimate_floors(building):
     measured = facts["storeys_measured"]
     eave = facts["eave_m"]
     floors = f["storeys"]
-    if assessor and eave and f["use"] in ("house", "flats") and (eave / assessor) >= 4.4 and measured and measured > assessor:
-        floors = min(measured, assessor + 1)
+    if assessor and eave and measured and measured > assessor:
+        if f["use"] in ("house", "flats") and (eave / assessor) >= 4.4:
+            floors = min(measured, assessor + 1)
+        elif f["use"] in ("house", "flats", "apartments") and assessor == 2 and eave >= 8.4:
+            if predict_prior(building)["rules"]["ground"] in ("garage", "garage_stoop"):
+                floors = min(measured, assessor + 1)
     return floors
 
 

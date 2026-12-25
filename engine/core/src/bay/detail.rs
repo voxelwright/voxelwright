@@ -471,6 +471,9 @@ pub(super) fn stoop_alcove(b: &Building, p: &Probe, wall_h_over_ground: i32, ove
 pub(super) struct WindowBay {
     pub(super) floor: i32,
     pub(super) fy: i32,
+    /// Offset within the current storey band (`0..band_storey`), matching `fy` on legacy buildings and
+    /// staying aligned to the equal-height upper-storey slab lines on `ARC1` `floors` buildings (#2580).
+    pub(super) band_fy: i32,
     pub(super) bay: i32,
     pub(super) mu: f32,
     pub(super) half: f32,
@@ -480,6 +483,88 @@ pub(super) struct WindowBay {
     pub(super) door: u8,
     pub(super) window_side: u32,
     pub(super) has_opening: bool,
+}
+
+/// Equal-height upper-storey vertical allocation `[y0 .. y0 + count * storey)` relative to `b.base`
+/// when `ARC1` specifies `floors >= 2` (#2580).
+#[derive(Clone, Copy)]
+pub(super) struct UpperBand {
+    pub(super) y0: i32,
+    pub(super) storey: i32,
+    pub(super) count: i32,
+}
+
+impl UpperBand {
+    /// Resolves `up` inside `[y0, y0 + count * storey)` to `(logical_floor >= 1, band_fy, band_y0)`.
+    #[inline]
+    pub(super) fn resolve(self, up: i32) -> Option<(i32, i32, i32)> {
+        if up < self.y0 || up >= self.y0 + self.count * self.storey {
+            return None;
+        }
+        let k = (up - self.y0) / self.storey;
+        let band_y0 = self.y0 + k * self.storey;
+        Some((k + 1, up - band_y0, band_y0))
+    }
+}
+
+/// Computes the equal-height upper-storey band for an `ARC1` multi-storey building (`floors >= 2`)
+/// above the ground floor / highest sloped shopfront lintel and cleanly below the cornice/eave cap (#2580).
+///
+/// Anchors to the edge's constant eave datum (`p.looks` surveyed eave, else `b.eave_med`), never per-column
+/// `*roof` (`top`), so a fitted flat-roof parapet lip (`deep < 1.0`) never shifts the outer wall's window
+/// openings above the recessed glazing/mullion columns (`deep >= 1.0`).
+#[inline]
+pub(super) fn upper_storey_band(b: &Building, p: &Probe, top: i32) -> Option<UpperBand> {
+    if b.traits.floors < 2 || b.special != 0 || b.storey > 60 {
+        return None;
+    }
+    let want_upper = i32::from(b.traits.floors) - 1;
+    let top_margin = match b.traits.roof_edge {
+        RoofEdge::Cornice | RoofEdge::Mansard => 2,
+        RoofEdge::Inherit | RoofEdge::Flat | RoofEdge::Parapet | RoofEdge::Gable => 0,
+    };
+    let ref_top = if p.looks & 128 != 0 {
+        ((p.looks >> 8) as i16 as i32) - b.base
+    } else if b.eave_med > b.base {
+        b.eave_med - b.base
+    } else {
+        top
+    };
+    let upper_y1 = ref_top - top_margin;
+    let mut y0 = if b.traits.upper_base > 0 {
+        i32::from(b.traits.upper_base)
+    } else {
+        b.storey
+    };
+    if let Some(shop) = p.shop {
+        y0 = y0.max(shop.max_belt + 1);
+    }
+    if let Some(lintel) = p.house.lintel {
+        y0 = y0.max(lintel + 1);
+    }
+    let span = upper_y1 - y0;
+    if span < 24 {
+        return None;
+    }
+    let eff_upper = want_upper.min((span / 24).max(1));
+    // Prefer `pack.rs`'s precomputed `b.storey` when it fits cleanly so `street_faces.rs` steps in exact lockstep.
+    let storey_h = if b.traits.upper_base > 0
+        && b.storey >= 24
+        && b.storey * eff_upper <= span
+        && span - b.storey * eff_upper < eff_upper + 4
+    {
+        b.storey
+    } else {
+        (span / eff_upper).clamp(24, 52)
+    };
+    let aligned_y0 = (upper_y1 - storey_h * eff_upper).max(y0);
+    Some(UpperBand { y0: aligned_y0, storey: storey_h, count: eff_upper })
+}
+
+/// True for blank/clean flat-roofed non-bayed `ARC1` walls that should never carry Victorian stringcourse belts.
+#[inline]
+pub(super) fn suppresses_floor_belts(b: &Building) -> bool {
+    b.traits.roof_edge == RoofEdge::Flat && b.traits.bay_form == BayForm::None
 }
 
 /// Half the width of the slimmest window Style C cuts, on a narrow surveyed facet. The fitted joinery
@@ -493,16 +578,43 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
         return None;
     }
     let (raw_floor, raw_fy) = (up.div_euclid(storey), up.rem_euclid(storey));
-    // Hillside ground-floor fix (#2580): detect street-level ground storey relative to local street
-    // grade (`0 <= over_ground < storey`) rather than only `floor == 0` relative to footprint min `b.base`.
-    let on_ground_storey = p.looks & 2 != 0 && over_ground >= 0 && over_ground < storey && storey <= 60;
+    // Hillside ground-floor fix (#2580): detect street-level ground storey relative to bay-level uphill
+    // street grade (`bay_over < storey - 1` so an intact upper bay's sill row at `win_y0 - 1 == bay_g + storey - 1`
+    // is never clipped) rather than per-column `over_ground`. Cells above a shopfront lintel are already upper storeys.
+    let bay_g = p.house.bay_ground.unwrap_or(up - over_ground);
+    let bay_over = up - bay_g;
+    let above_shop = p.shop.is_some_and(|shop| up > shop.belt)
+        || p.house.lintel.is_some_and(|belt| up > belt);
+    let on_ground_storey = !above_shop && p.looks & 2 != 0 && over_ground >= 0 && bay_over < storey - 1 && storey <= 60;
     if on_ground_storey && b.traits.suppresses_ground_sashes() {
         return None;
     }
     let use_grade_ground = on_ground_storey
         && (raw_floor == 0 || b.ground_floor != 0 || b.traits.ground != GroundStyle::Inherit);
     let shifted_ground = use_grade_ground && raw_floor > 0;
-    let (floor, fy) = if shifted_ground { (0, over_ground) } else { (raw_floor, raw_fy) };
+
+    // Equal-height upper-storey vertical allocation when `ARC1` specifies `floors` (#2580).
+    // Divides `[upper_y0, upper_y1)` above the ground/shopfront band and below the cornice into
+    // `floors - 1` uniform upper stories so sloped facades never stretch floor 2 or squish floor 3.
+    let equal_upper = if !use_grade_ground && b.traits.floors > 0 && b.special == 0 && storey <= 60 {
+        if b.traits.floors == 1 {
+            return None;
+        }
+        let band = upper_storey_band(b, p, top)?;
+        let band_top = band.y0 + band.count * band.storey;
+        let (logical_floor, band_fy, band_y0) = band.resolve(up)?;
+        Some((logical_floor, band_fy, band_y0, band.storey, band_top))
+    } else {
+        None
+    };
+
+    let (floor, fy, band_fy, eff_storey) = if let Some((lf, bfy, _, b_storey, _)) = equal_upper {
+        (lf, raw_fy, bfy, b_storey)
+    } else if shifted_ground {
+        (0, over_ground, over_ground, storey)
+    } else {
+        (raw_floor, raw_fy, raw_fy, storey)
+    };
     // A surveyed faceted bay edge (0.8 m to 1 module wide on a street front) centers one sash window cleanly on that
     // facet rather than risking falling entirely inside a solid pier between continuous ring bays (#60).
     // Very short returns separate the windows of a surveyed bay. A sash
@@ -552,16 +664,16 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
         }
     } else if b.home {
         // A home's front is mostly glass: its window spans the bay but for a pier of 0.6 m, in sashes (#450).
-        (measured_half(b, 8, storey - 5).unwrap_or((module / 2.0 - 3.0).max(6.0)), 8, storey - 5, 0)
-    } else if storey > 60 {
-        (4.5, 14, storey - 12, 0) // a church's windows: tall and narrow
+        (measured_half(b, 8, eff_storey - 5).unwrap_or((module / 2.0 - 3.0).max(6.0)), 8, eff_storey - 5, 0)
+    } else if eff_storey > 60 {
+        (4.5, 14, eff_storey - 12, 0) // a church's windows: tall and narrow
     } else {
-        (measured_half(b, 8, storey - 6).unwrap_or((module / 2.0 - 5.0).min(8.0)), 8, storey - 6, 0)
+        (measured_half(b, 8, eff_storey - 6).unwrap_or((module / 2.0 - 5.0).min(8.0)), 8, eff_storey - 6, 0)
     };
     let (mut half, mut foot, mut head, door) = if !use_grade_ground && floor > 0 && p.looks & 2 != 0
         && let Some((width, sill, lintel)) = p.house.family.opening(b, bay_half_cap)
     {
-        (width, sill, lintel, 0)
+        (width, sill, lintel.min(eff_storey - 3), 0)
     } else { (half, foot, head, door) };
     // Authoritative compositional `WindowStyle` proportions on upper storeys (`ARC1`, #2580).
     let authored_window = !use_grade_ground && floor > 0 && door == 0 && b.traits.window_style != WindowStyle::Inherit;
@@ -571,27 +683,27 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
             WindowStyle::Sash => {
                 half = (bay_half_cap * 0.60).clamp(SLIMMEST_SASH, 7.0);
                 foot = 8;
-                head = storey - 5;
+                head = eff_storey - 5;
             }
             WindowStyle::Grouped => {
                 half = (bay_half_cap - 0.5).clamp(7.0, (module * 0.5 - 2.0).max(7.0));
                 foot = 7;
-                head = storey - 5;
+                head = eff_storey - 5;
             }
             WindowStyle::Arched => {
                 half = (bay_half_cap * 0.65).clamp(4.5, 8.0);
                 foot = 7;
-                head = storey - 4;
+                head = eff_storey - 4;
             }
             WindowStyle::Ribbon => {
                 half = if facet { bay_half_cap } else { (module * 0.5).max(bay_half_cap + 2.0) };
-                foot = (storey * 3 / 8).max(9);
-                head = (storey * 4 / 5).min(storey - 4);
+                foot = (eff_storey * 3 / 8).max(9);
+                head = (eff_storey * 4 / 5).min(eff_storey - 4);
             }
             WindowStyle::FullHeight => {
                 half = if facet { bay_half_cap } else { (module * 0.5 - 1.0).max(bay_half_cap) };
                 foot = 2;
-                head = storey - 2;
+                head = eff_storey - 2;
             }
         }
     }
@@ -617,6 +729,51 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
     }
     if facet {
         half = half.min(bay_half_cap);
+    }
+    if let Some((_, _, band_y0, _, band_top)) = equal_upper {
+        // Uniform window sill and head heights across all equal-height upper stories (#2580),
+        // expressed relative to `grid_bottom = raw_floor * storey` so `front()`, `window_surround_at()`,
+        // and `street_faces.rs` (`sill = bottom + wb.eff_foot`) share one exact vertical frame.
+        // Clamp `win_y1` against the edge-constant `band_top` (never per-column `top`) so a fitted
+        // parapet lip at `deep < 1.0` never shifts outer openings above recessed glass/mullions.
+        let grid_bottom = raw_floor * storey;
+        let mut win_y0 = band_y0 + foot;
+        let top_pad = if b.traits.window_style == WindowStyle::FullHeight { 2 } else { 4 };
+        let win_y1 = (band_y0 + head).min(band_top - top_pad);
+        if let Some(belt) = p.house.lintel.or_else(|| p.shop.map(|shop| shop.belt)) {
+            win_y0 = win_y0.max(belt + 4);
+        }
+        if door == 0 && p.house.sill > 0 {
+            win_y0 = win_y0.max(p.house.sill);
+        }
+        let eff_foot = win_y0 - grid_bottom;
+        let eff_head = win_y1 - grid_bottom;
+        let min_sill = if above_shop {
+            storey.min(36)
+        } else if b.ground_floor != 0
+            || b.traits.suppresses_ground_sashes()
+            || b.traits.effective_base_kind().is_some()
+        {
+            storey
+        } else {
+            3
+        };
+        let sill_clear = win_y0 - bay_g >= min_sill;
+        let has_opening = eff_head - eff_foot >= 8 && sill_clear;
+        return Some(WindowBay {
+            floor,
+            fy,
+            band_fy,
+            bay,
+            mu,
+            half,
+            bay_half_cap,
+            eff_foot,
+            eff_head,
+            door,
+            window_side,
+            has_opening,
+        });
     }
     // Clamp the top floor's window head cleanly below the cornice instead of deleting the entire floor of windows
     // whenever a 2-story house sits slightly under `2 * storey` tall (#60: fixed blank 2nd floors across Outer Sunset).
@@ -669,12 +826,25 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
     if door != 0 && b.ground_floor == 0 && p.house.sill > 0 && eff_head < p.house.sill - 5 + 18 {
         return None;
     }
-    let has_opening = eff_head - eff_foot >= if door == 0 {
-        if p.looks & 128 == 0 && floor > 0 { 10 } else { 8 }
+    let upper_min_sill = if above_shop {
+        storey.min(36)
+    } else if b.ground_floor != 0
+        || b.traits.suppresses_ground_sashes()
+        || b.traits.effective_base_kind().is_some()
+    {
+        storey
     } else {
-        14
-    } && !(door == 0 && floor > 0 && p.looks & 128 == 0 && (eff_head - eff_foot < 12 || (p.looks & 2 == 0 && eff_head < head - 4)));
-    Some(WindowBay { floor, fy, bay, mu, half, bay_half_cap, eff_foot, eff_head, door, window_side, has_opening })
+        3
+    };
+    let upper_sill_clear = door != 0 || floor <= 0 || ((floor * storey + eff_foot) - bay_g >= upper_min_sill);
+    let has_opening = upper_sill_clear
+        && eff_head - eff_foot >= if door == 0 {
+            if p.looks & 128 == 0 && floor > 0 { 10 } else { 8 }
+        } else {
+            14
+        }
+        && !(door == 0 && floor > 0 && p.looks & 128 == 0 && (eff_head - eff_foot < 12 || (p.looks & 2 == 0 && eff_head < head - 4)));
+    Some(WindowBay { floor, fy, band_fy, bay, mu, half, bay_half_cap, eff_foot, eff_head, door, window_side, has_opening })
 }
 
 /// Multi-step roofline cornice and eave trim in `What::By` (#834), preserving all #60 guards against
@@ -932,13 +1102,19 @@ pub(super) fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, stree
         return None;
     }
     let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
-    let fy = up.rem_euclid(b.storey);
-    let floor = up.div_euclid(b.storey);
+    let (floor, fy, band_storey, band_y0) = if let Some(band) = upper_storey_band(b, p, top)
+        && let Some((lf, bfy, by0)) = band.resolve(up)
+    {
+        (lf, bfy, band.storey, by0)
+    } else {
+        let f = up.div_euclid(b.storey);
+        (f, up.rem_euclid(b.storey), b.storey, f * b.storey)
+    };
     // Stepped corbel support at the foot of the lowest bay storey so the bay never floats flat off the wall.
     let corbel_sub = if up == base { 2.0 } else if up == base + 1 { 1.0 } else { 0.0 };
-    let eff_foot = 8.max(base + 3 - floor * b.storey);
-    let max_fy = top - 5 - floor * b.storey;
-    let eff_head = (b.storey - 5).min(max_fy);
+    let eff_foot = 8.max(base + 3 - band_y0);
+    let max_fy = top - 5 - band_y0;
+    let eff_head = (band_storey - 5).min(max_fy);
     let has_win = eff_head - eff_foot >= 8;
     // Stepped bay crown cap with dentils/frieze at top of bay and projecting window sill/header mouldings.
     let (out, trim_band) = if up >= top - 4 {
@@ -1033,7 +1209,7 @@ pub(super) fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, str
         if p.far < 1.4 && wb.mu.abs() >= pilaster_u {
             return Some(b.trim);
         }
-        if wb.fy == 0 && wb.floor > 0 && p.far < 1.6 {
+        if wb.band_fy == 0 && wb.floor > 0 && p.far < 1.6 {
             return Some(b.trim);
         }
         if wb.has_opening && wb.door == 0 && street_y - (wb.fy - wb.eff_foot) >= b.storey {
@@ -1049,18 +1225,30 @@ pub(super) fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, str
     if detail & 16 != 0 && street_y < 36 {
         return None;
     }
-    if (up < b.storey || street_y < b.storey) && (detail & 12 != 0 || b.traits.suppresses_ground_sashes()) {
+    let above_shop = p.shop.is_some_and(|shop| up > shop.belt)
+        || p.house.lintel.is_some_and(|belt| up > belt);
+    let bay_street_y = p.house.bay_ground.map_or(street_y, |g| up - g);
+    if !above_shop && (up < b.storey || bay_street_y < b.storey - 1) && (detail & 12 != 0 || b.traits.suppresses_ground_sashes()) {
         return None;
     }
-    let min_sill_street = if b.ground_floor != 0 || b.traits.suppresses_ground_sashes() || b.traits.effective_base_kind().is_some() {
+    let min_sill_street = if above_shop {
+        b.storey.min(36)
+    } else if b.ground_floor != 0 || b.traits.suppresses_ground_sashes() || b.traits.effective_base_kind().is_some() {
         b.storey
     } else {
         3
     };
-    if is_style_c() && b.storey <= 60 && up >= b.storey && street_y >= min_sill_street && up < top - 6 && p.shop.is_none_or(|shop| up > shop.belt + 5) {
-        // Run the stringcourse even through the margins left at each end of a wall.
-        let fy = up.rem_euclid(b.storey);
-        if (fy == 0 && p.far <= 2.4) || (fy == 1 && p.far <= 1.4) {
+    if is_style_c() && !suppresses_floor_belts(b) && b.storey <= 60 && up >= b.storey && street_y >= min_sill_street && up < top - 6 && p.shop.is_none_or(|shop| up > shop.belt + 5) {
+        // Run the stringcourse even through the margins left at each end of a wall,
+        // aligned to equal-height upper-storey slab lines when `ARC1` `floors` is set (#2580).
+        let belt_fy = if let Some(band) = upper_storey_band(b, p, top) {
+            band.resolve(up).map(|(_, bfy, _)| bfy)
+        } else if b.traits.floors == 1 {
+            None
+        } else {
+            Some(up.rem_euclid(b.storey))
+        };
+        if let Some(fy) = belt_fy && ((fy == 0 && p.far <= 2.4) || (fy == 1 && p.far <= 1.4)) {
             return Some(b.trim);
         }
     }
@@ -1075,16 +1263,17 @@ pub(super) fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, str
     }
     let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
     // Classic SF water-table / belt stringcourse with heritage frieze band dividing Floor 0 from upper storeys.
-    if p.shop.is_none() && wb.fy == 0 && wb.floor == 1 && street_y >= min_sill_street && up < top - 5 && p.far < 1.8 {
+    if !suppresses_floor_belts(b) && p.shop.is_none() && wb.band_fy == 0 && wb.floor == 1 && street_y >= min_sill_street && up < top - 5 && p.far < 1.8 {
         return Some(pal.trim);
     }
-    if p.shop.is_none() && wb.floor == 0 && wb.fy == b.storey - 1 && up < top - 6 && p.far < 1.1 {
+    if !suppresses_floor_belts(b) && p.shop.is_none() && wb.floor == 0 && wb.band_fy == b.storey - 1 && up < top - 6 && p.far < 1.1 {
         return Some(pal.accent);
     }
-    if !wb.has_opening || wb.door != 0 || (street_y - (wb.fy - wb.eff_foot) < min_sill_street) {
+    let sill_street = bay_street_y - (wb.fy - wb.eff_foot);
+    if !wb.has_opening || wb.door != 0 || sill_street < min_sill_street {
         return None;
     }
-    if is_style_c() && wb.floor > 0 && street_y - (wb.fy - wb.eff_foot) >= 24 && p.far < 0.85 && wb.fy >= wb.eff_foot && wb.fy < wb.eff_head
+    if is_style_c() && wb.floor > 0 && bay_street_y - (wb.fy - wb.eff_foot) >= 24 && p.far < 0.85 && wb.fy >= wb.eff_foot && wb.fy < wb.eff_head
         && (wb.half..wb.half + 1.65).contains(&wb.mu.abs())
     {
         return Some(pal.trim);
@@ -1212,13 +1401,14 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
             }
         }
     }
-    // The cornice / roof cap: slim 1-cell verge on flat/gable eaves, 2-cell coping on parapets, 3-cell cornice band.
+    // The cornice / roof cap: flush wall on flat roofs (0-cell trim), 1-cell gable verge, 2-cell parapet coping, 3-cell cornice band.
     let cap_h = match b.traits.roof_edge {
-        RoofEdge::Flat | RoofEdge::Gable => 1,
+        RoofEdge::Flat => 0,
+        RoofEdge::Gable => 1,
         RoofEdge::Parapet => 2,
         RoofEdge::Inherit | RoofEdge::Cornice | RoofEdge::Mansard => if pitched { 1 } else { 3 },
     };
-    if size <= 2 && up >= top - cap_h {
+    if size <= 2 && cap_h > 0 && up >= top - cap_h {
         return b.trim;
     }
     let Some(wb) = bay_window_layout(b, p, up, top, over_ground) else {
@@ -1238,7 +1428,11 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
     } else {
         None
     };
-    let min_sill = if wb.floor > 0
+    let above_shop = p.shop.is_some_and(|shop| up > shop.belt)
+        || p.house.lintel.is_some_and(|belt| up > belt);
+    let min_sill = if wb.floor > 0 && above_shop {
+        storey.min(36)
+    } else if wb.floor > 0
         && (b.ground_floor != 0 || b.traits.suppresses_ground_sashes() || b.traits.effective_base_kind().is_some())
     {
         storey
@@ -1258,21 +1452,26 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
             return b.trim;
         }
     }
+    let bay_over = p.house.bay_ground.map_or(over_ground, |g| up - g);
+    let sill_over = bay_over - (wb.fy - wb.eff_foot);
     // Floor belt, sill, header lintel, framed spandrel apron, and flush jamb casing on the outer wall skin.
     // Preserved at size <= 2 (20 cm) so residential houses retain crisp architectural trim from 50-100 m away.
     if size <= 2 && deep < size as f32 {
-        if wb.fy == 0 && wb.floor > 0 && over_ground >= storey
+        if !suppresses_floor_belts(b)
+            && wb.band_fy == 0
+            && wb.floor > 0
+            && over_ground >= storey
             && (crafted || !b.home || (wb.floor == 1 && p.looks & 2 != 0 && p.long >= 8.0))
             && p.shop.is_none_or(|shop| up > shop.belt + 5)
         {
             return b.trim;
         }
-        if wb.has_opening && wb.door == 0 && over_ground - (wb.fy - wb.eff_foot) >= min_sill {
+        if wb.has_opening && wb.door == 0 && sill_over >= min_sill {
             if wb.fy == wb.eff_foot - 1 && wb.mu.abs() < wb.half + 1.0 {
                 return b.trim;
             }
             if let Some(pal) = pal {
-                if !crafted && size == 1 && p.looks & 2 != 0 && p.long >= 8.0 && wb.fy >= 2 && wb.fy < wb.eff_foot - 1 {
+                if !crafted && b.traits.floors == 0 && size == 1 && p.looks & 2 != 0 && p.long >= 8.0 && wb.fy >= 2 && wb.fy < wb.eff_foot - 1 {
                     if let Some(sp) = arch::spandrel_panel(wb.mu, wb.half, wb.eff_foot - 1 - wb.fy, wb.eff_foot - 3, pal) {
                         return sp;
                     }
@@ -1294,7 +1493,7 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
             }
         }
     }
-    if !wb.has_opening || wb.mu.abs() >= wb.half || wb.fy < wb.eff_foot || wb.fy >= wb.eff_head || (over_ground - (wb.fy - wb.eff_foot) < min_sill && wb.door == 0) {
+    if !wb.has_opening || wb.mu.abs() >= wb.half || wb.fy < wb.eff_foot || wb.fy >= wb.eff_head || (sill_over < min_sill && wb.door == 0) {
         return wall;
     }
     // Semicircular arched head mask for `WindowStyle::Arched` (#2580).

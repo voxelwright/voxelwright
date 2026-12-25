@@ -707,6 +707,10 @@ pub(super) struct BuildingTraits {
     pub(super) window_style: WindowStyle,
     pub(super) sockets: u8,
     pub(super) base_kind: Kind,
+    /// Authoritative storey count from `ARC1` (`0` = inherit legacy modulus).
+    pub(super) floors: u8,
+    /// Precomputed first upper-storey height above `b.base` in cells (`0` = default).
+    pub(super) upper_base: u8,
 }
 
 impl BuildingTraits {
@@ -719,6 +723,7 @@ impl BuildingTraits {
             || !matches!(self.window_style, WindowStyle::Inherit)
             || self.sockets != 0
             || self.base_kind != 0
+            || self.floors != 0
     }
 
     #[inline]
@@ -783,8 +788,15 @@ impl BuildingTraits {
     }
 
     #[inline]
+    pub(super) const fn pack_base_u32(self) -> u32 {
+        (self.base_kind as u32)
+            | ((self.floors as u32) << 16)
+            | ((self.upper_base as u32) << 24)
+    }
+
+    #[inline]
     pub(super) fn unpack(word: u32, base_word: u32) -> Option<Self> {
-        if (word >> 27) != 0 || (base_word >> 16) != 0 {
+        if (word >> 27) != 0 {
             return None;
         }
         Some(Self {
@@ -795,6 +807,8 @@ impl BuildingTraits {
             window_style: WindowStyle::from_u8(((word >> 16) & 0x0F) as u8)?,
             sockets: ((word >> 20) & 0x7F) as u8,
             base_kind: (base_word & 0xFFFF) as Kind,
+            floors: ((base_word >> 16) & 0xFF) as u8,
+            upper_base: ((base_word >> 24) & 0xFF) as u8,
         })
     }
 }
@@ -1203,9 +1217,21 @@ impl Pack {
         let mut changed = false;
         let mut grade_samples = Vec::new();
         for bi in 0..self.buildings.len() {
-            let (first, count, special, stands, low, high, eave_med, base) = {
+            let (first, count, special, stands, low, high, eave_med, base, old_storey, old_gf, old_roof_edge) = {
                 let b = &self.buildings[bi];
-                (b.first, b.count, b.special, b.stands(), b.low, b.high, b.eave_med, b.base)
+                (
+                    b.first,
+                    b.count,
+                    b.special,
+                    b.stands(),
+                    b.low,
+                    b.high,
+                    b.eave_med,
+                    b.base,
+                    b.storey,
+                    b.ground_floor,
+                    b.traits.roof_edge,
+                )
             };
             if !stands || special != 0 || count == 0 || first.checked_add(count).is_none_or(|e| e > self.verts.len() || e > self.edge_len.len()) {
                 continue;
@@ -1220,12 +1246,16 @@ impl Pack {
             let ground = t.ground().unwrap_or(GroundStyle::Inherit);
             let roof_edge = t.roof_edge().unwrap_or(RoofEdge::Inherit);
             let window_style = t.window_style().unwrap_or(WindowStyle::Inherit);
+            let is_shop = ground == GroundStyle::Shop || (ground == GroundStyle::Inherit && old_gf == 1);
+            let eff_roof_edge = if roof_edge != RoofEdge::Inherit { roof_edge } else { old_roof_edge };
 
-            // Find primary (longest) street edge and compute street-edge median ground (not footprint min `b.base`).
+            // Find primary (longest) street edge, street-edge median ground (not footprint min `b.base`),
+            // and highest sloped shopfront lintel along street edges so upper stories allocate evenly (#2580).
             let own = first..first + count;
             let mut main_street: Option<usize> = None;
             let mut primary_street_len = 0.0f32;
             let mut max_any_len = 0.0f32;
+            let mut max_shop_belt = i32::MIN;
             grade_samples.clear();
             let mut ring_start = 0usize;
             for rel in 0..count {
@@ -1251,12 +1281,21 @@ impl Pack {
                                 let sz = a[1] + ((c[1] - a[1]) as f32 * frac).round() as i32;
                                 grade_samples.push(self.ground(sx, sz));
                             }
+                            if is_shop && len >= 12.0 {
+                                let sec_count = frontage::sections(len);
+                                for sec in 0..sec_count as i32 {
+                                    let frac = (sec as f32 + 0.5) / sec_count;
+                                    let sx = a[0] + ((c[0] - a[0]) as f32 * frac).round() as i32;
+                                    let sz = a[1] + ((c[1] - a[1]) as f32 * frac).round() as i32;
+                                    max_shop_belt = max_shop_belt.max(self.ground(sx, sz) - base + 36);
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            let new_storey = if t.floors > 0 {
+            let floor_alloc = if t.floors > 0 {
                 let street_grade_med = if !grade_samples.is_empty() {
                     grade_samples.sort_unstable();
                     grade_samples[grade_samples.len() / 2]
@@ -1269,15 +1308,59 @@ impl Pack {
                 } else {
                     base
                 };
-                Some(((eave_med - street_grade_med) / i32::from(t.floors)).clamp(24, 52))
+                let span = eave_med - street_grade_med;
+                let max_fit_floors = (span / 24).max(1);
+                let eff_floors = i32::from(t.floors).min(max_fit_floors);
+                if eff_floors <= 1 {
+                    // Physically too short for >1 storey above street grade: keep single-storey datum
+                    // without artificially compressing `b.storey` down to 24 cells (#2580).
+                    Some((span.max(old_storey).clamp(24, 52), 1u8, 0u8))
+                } else {
+                    let natural_storey = (span / eff_floors).clamp(24, 52);
+                    let top_est = eave_med - base;
+                    let top_margin = match eff_roof_edge {
+                        RoofEdge::Cornice | RoofEdge::Mansard => 2,
+                        RoofEdge::Inherit | RoofEdge::Flat | RoofEdge::Parapet | RoofEdge::Gable => 0,
+                    };
+                    let upper_y1 = top_est - top_margin;
+                    let ground_top = (street_grade_med - base) + natural_storey;
+                    let raw_upper_y0 = if is_shop && max_shop_belt > i32::MIN {
+                        (max_shop_belt + 1).max(ground_top)
+                    } else {
+                        ground_top
+                    };
+                    let upper_span = upper_y1 - raw_upper_y0;
+                    if upper_span >= 24 {
+                        let want_upper = eff_floors - 1;
+                        let eff_upper = want_upper.min((upper_span / 24).max(1));
+                        let storey_h = (upper_span / eff_upper).clamp(24, 52);
+                        let aligned_y0 = (upper_y1 - storey_h * eff_upper).max(raw_upper_y0);
+                        Some((storey_h, (eff_upper + 1).clamp(1, 255) as u8, aligned_y0.clamp(0, 255) as u8))
+                    } else {
+                        Some((natural_storey, 1u8, 0u8))
+                    }
+                }
             } else {
                 None
             };
 
             let b = &mut self.buildings[bi];
             if t.wall != 0 {
-                b.wall = t.wall as Kind;
-                b.guessed_wall = false;
+                let ci = (t.wall >> 8) as u8;
+                if ci != 0 {
+                    b.wall = t.wall as Kind;
+                    b.guessed_wall = false;
+                } else {
+                    // Material-only skin override (#2580): apply predicted cladding (stucco/clapboard/brick/concrete)
+                    // while preserving the tile's baked/survey wall palette byte. Painted clapboard (`WOOD`) needs a
+                    // non-zero palette byte (`wall-surface.ts` uses `ci == 0` for unpainted planks), while bare brick /
+                    // plaster / concrete keep `ci == 0` when the tile's baked wall already used the material's own tone.
+                    let new_mat = material(t.wall as Kind);
+                    let existing_ci = (b.wall >> 8) as u8;
+                    let keep_ci = if existing_ci != 0 || new_mat != WOOD { existing_ci } else { grey(2) };
+                    b.wall = kind(new_mat, keep_ci);
+                    b.guessed_wall = false;
+                }
             }
             if t.trim != 0 {
                 b.trim = t.trim as Kind;
@@ -1285,8 +1368,10 @@ impl Pack {
             if t.base_kind != 0 {
                 b.traits.base_kind = t.base_kind as Kind;
             }
-            if let Some(storey) = new_storey {
+            if let Some((storey, eff_floors, upper_base)) = floor_alloc {
                 b.storey = storey;
+                b.traits.floors = eff_floors;
+                b.traits.upper_base = upper_base;
             }
             if bay_form != BayForm::Inherit {
                 b.traits.bay_form = bay_form;
@@ -1619,7 +1704,7 @@ pub(super) fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         push_i32(out, b.high[0]);
         push_i32(out, b.high[1]);
         push_u32(out, b.traits.pack_u32());
-        push_u32(out, u32::from(b.traits.base_kind));
+        push_u32(out, b.traits.pack_base_u32());
     }
     for s in &p.skybridges {
         push_u32(out, s.bldg as u32);

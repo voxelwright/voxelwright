@@ -14,12 +14,17 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fittingsWgsl } from '../page/fittings-view.ts'
 import { GT7_WGSL } from '../page/glow/tonemap.ts'
-import { createAtmosphere } from '../page/main/atmosphere.ts'
+import { createAtmosphere, sunOf } from '../page/main/atmosphere.ts'
 import { EDITS, LIT_LETTERS, PANE_LIGHT, THROUGH, TRIES } from '../page/march/config.ts'
+import { lampsLit } from '../page/march/globals.ts'
 import { AUTOTILE, LANDMARK_LIGHT, LEAF_NIGHT, NIGHT_WALL, PAINT } from '../page/march/materials.ts'
 import { AIR, FOG, GLASS, GLOBALS, NOISE, SCREEN, lightWgsl, sunlitText } from '../page/march/wgsl-lib.ts'
 import { shadeCode } from '../page/march-shade.ts'
 import { SURFACE_CLASSES } from '../page/material/surface-class.ts'
+import { wallRainCover, wetAlbedo, wetDamp, wetF0, wetFilm, wetRoughness } from '../page/material/wetness.ts'
+import { SHOP_RAIN_WGSL } from '../page/shop-shading.ts'
+import { shopIndirectFill, storefrontSignShaderCode } from '../page/storefront-signs.ts'
+import { STREET_TRIM } from '../page/street-trim.ts'
 import * as styleMod from '../page/style.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE } from '../page/sun.ts'
 import { WALL_DETAIL_WGSL } from '../page/wall-surface.ts'
@@ -205,10 +210,164 @@ test('day/dusk sky controls, GT7 toe, and atmosphere grade match Plaster & Chrom
   }
 })
 
+test('daytime coastal fog keeps lampsLit at 0 while dusk ramps smoothly to full night (#2648 S2)', () => {
+  // Bright daytime coastal fog (Karl the Fog, fog <= 0.65) must NOT light streetlamps or fire ReSTIR.
+  for (const hour of [10, 12.5, 13.5, 14.0, 16.0, 17.5]) {
+    const { day } = sunOf(hour)
+    assert.equal(day, 1, `hour ${hour} is full daylight`)
+    for (const fog of [0, 0.1, 0.35, 0.55, 0.65]) {
+      assert.equal(lampsLit(day, 0, fog, 0), 0, `hour ${hour}, fog ${fog} must keep lampsLit === 0`)
+    }
+  }
+  // Extreme near-zero-visibility whiteout fog still ramps smoothly up to 0.45 at fog = 1.0.
+  assert.ok(Math.abs(lampsLit(1, 0, 1, 0) - 0.45) < 1e-9, 'whiteout fog=1 reaches 0.45')
+  let prevFog = 0
+  for (let i = 1; i <= 1000; i++) {
+    const v = lampsLit(1, 0, i / 1000, 0)
+    assert.ok(v >= prevFog && v - prevFog < 0.004, `smooth fog ramp at ${i / 1000}: ${prevFog} -> ${v}`)
+    prevFog = v
+  }
+  // Genuine dusk/twilight/night (17.5..21.0) ramps smoothly and monotonically from 0 to 1, clear or foggy.
+  for (const fog of [0, 0.55]) {
+    let prev = lampsLit(sunOf(17.5).day, 0, fog, 0)
+    assert.equal(prev, 0, `hour 17.5, fog ${fog}: lamps still off before sunset`)
+    for (let h = 17.55; h <= 19.501; h += 0.05) {
+      const cur = lampsLit(sunOf(h).day, 0, fog, 0)
+      assert.ok(cur >= prev - 1e-12, `dusk ramp monotonic at hour ${h.toFixed(2)}, fog ${fog}: ${prev} -> ${cur}`)
+      assert.ok(cur - prev < 0.35, `dusk ramp pop-free at hour ${h.toFixed(2)}, fog ${fog}: step ${cur - prev}`)
+      prev = cur
+    }
+    for (const hour of [18.4, 19.5, 21.0]) {
+      assert.equal(lampsLit(sunOf(hour).day, 0, fog, 0), 1, `hour ${hour}, fog ${fog}: full dusk/night lamps`)
+    }
+  }
+})
+
+test('stone plinth and voxel wall-foot contrast stay grounded (<= 0.75) across noon, fog, rain, dusk, and night (#2648 S2)', () => {
+  const smoothstep = (a, b, x) => {
+    const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
+    return t * t * (3 - 2 * t)
+  }
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x))
+  const mix = (a, b, t) => a + (b - a) * t
+  const gt7Display = (x) => {
+    const mid = 0.538, linearEnd = 0.444, k = (1 - linearEnd) / (1 - 0.25)
+    const toeX = Math.min(Math.max(x, 0), mid)
+    const toe = mix(mid * Math.pow(toeX / mid, 1.20), toeX, smoothstep(0, mid, toeX))
+    const shoulder = linearEnd + k * (1 - Math.exp((linearEnd - x) / k))
+    const y = clamp(x >= linearEnd ? shoulder : toe, 0, 1)
+    const srgb = y > 0.0031308 ? 1.055 * Math.pow(y, 1 / 2.4) - 0.055 : 12.92 * y
+    return srgb + (srgb * srgb * (3 - 2 * srgb) - srgb) * 0.16
+  }
+
+  // 1. Compile and execute real WGSL `plinthFootGrade` and `shopSheen` directly from STREET_TRIM & SHOP_RAIN_WGSL.
+  const footFn = fnBody(STREET_TRIM, 'plinthFootGrade')
+  assert.equal(footFn.match(/\breturn\b/g)?.length, 1, 'plinthFootGrade is single-exit')
+  const footBody = footFn.slice(footFn.indexOf('{') + 1, footFn.lastIndexOf('}')).replace(/\blet\b/g, 'const')
+  const evalFootGrade = new Function('over', 'mix', 'smoothstep', 'max', footBody)
+  const plinthFoot = (over) => evalFootGrade(over, mix, smoothstep, Math.max)
+  assert.ok(plinthFoot(0) < 0.85 && plinthFoot(0) > 0.55, `plinthFootGrade(0) grounded (${plinthFoot(0).toFixed(3)})`)
+  assert.equal(plinthFoot(15), 1, 'plinthFootGrade(15 cells / 1.5 m) leaves wallMid untouched')
+
+  const sheenFn = fnBody(SHOP_RAIN_WGSL, 'shopSheen')
+  assert.equal(sheenFn.match(/\breturn\b/g)?.length, 1, 'shopSheen is single-exit')
+  const sheenBody = sheenFn
+    .slice(sheenFn.indexOf('{') + 1, sheenFn.lastIndexOf('}'))
+    .replace(/\/\/[^\n]*/g, '')
+    .replace(/\blet\b/g, 'const')
+  const evalSheen = new Function('sky', 'ndv', 'film', 'clamp', 'max', sheenBody)
+  const shopSheenScalar = (sky, ndv, film) => evalSheen(sky, ndv, film, clamp, Math.max)
+
+  // Rough wet stone at Clay St grazing angle (ndv=0.32, rain=1.0) must not add a mirror washout over splash darkening.
+  const wetFootCover = wallRainCover(1.0, 2.5, 0, 1)
+  const wetFootFilm = wetFilm(wetFootCover)
+  const wetFootRough = wetRoughness(SURFACE_CLASSES.concrete.baseRough, wetDamp(wetFootCover), wetFootFilm, 0, 0)
+  const wetFootF0 = wetF0(0.04, wetFootFilm, 0)
+  const sheenOverFill = shopSheenScalar(1, 0.32, { x: wetFootFilm, y: wetFootRough, z: wetFootF0 })
+  assert.ok(sheenOverFill > 0 && sheenOverFill < 0.025, `wet rough stone grazing sheen bounded (${sheenOverFill.toFixed(4)})`)
+
+  // 2. Full Clay & Powell stone plinth display-space oracle across noon, fog, rain, dusk, and night.
+  const dry = 1.48 * 0.39
+  const por = SURFACE_CLASSES.concrete.porosity
+  const baseR = SURFACE_CLASSES.concrete.baseRough
+  const aoAt = (h) => 0.60 + 0.36 * smoothstep(0.5, 9.0, h)
+  const measureBoxLuma = (hLo, hHi, sc) => {
+    let sum = 0, n = 0
+    for (let h = hLo; h <= hHi; h += 0.25) {
+      const fill = shopIndirectFill({
+        baseFill: [sc.baseFill, sc.baseFill, sc.baseFill],
+        lamp: [sc.lamp, sc.lamp, sc.lamp],
+        dusk: sc.dusk,
+        ny: 0,
+        isCanvas: false,
+        ao: aoAt(h),
+        giMix: 0.8,
+      })[0]
+      const cover = wallRainCover(sc.rain, h, 0, 1)
+      const wetStone = wetAlbedo([dry, dry, dry], por, wetDamp(cover), 0, wetFilm(cover))[0] * plinthFoot(h)
+      const f = wetFilm(cover)
+      const r = wetRoughness(baseR, wetDamp(cover), f, 0, 0)
+      const f0 = wetF0(0.04, f, 0)
+      const sheen = shopSheenScalar(fill, 0.32, { x: f, y: r, z: f0 })
+      const own = (wetStone * fill + sheen + sc.fogAdd) * sc.exposure
+      sum += gt7Display(own) * 255
+      n++
+    }
+    return sum / n
+  }
+  const scenes = [
+    ['day-clear', { dusk: 0, rain: 0.0, baseFill: 0.72, lamp: 0.00, exposure: 1.00, fogAdd: 0.002 }],
+    ['day-fog',   { dusk: 0, rain: 0.0, baseFill: 0.35, lamp: 0.00, exposure: 1.00, fogAdd: 0.005 }],
+    ['dusk-dry',  { dusk: 1, rain: 0.0, baseFill: 0.16, lamp: 0.28, exposure: 0.65, fogAdd: 0.004 }],
+    ['dusk-rain', { dusk: 1, rain: 0.7, baseFill: 0.16, lamp: 0.28, exposure: 0.65, fogAdd: 0.004 }],
+    ['dusk-wet',  { dusk: 1, rain: 1.0, baseFill: 0.16, lamp: 0.28, exposure: 0.65, fogAdd: 0.004 }],
+    ['night-wet', { dusk: 1, rain: 1.0, baseFill: 0.15, lamp: 0.29, exposure: 0.65, fogAdd: 0.004 }],
+  ]
+  for (const [name, sc] of scenes) {
+    const foot = measureBoxLuma(1, 6, sc)
+    const mid = measureBoxLuma(12, 18, sc)
+    const ratio = foot / mid
+    assert.ok(ratio <= 0.75, `${name}: wallFoot/wallMid=${ratio.toFixed(3)} must stay <= 0.75 (foot=${foot.toFixed(1)}, mid=${mid.toFixed(1)})`)
+    assert.ok(foot >= 35, `${name}: wallFoot=${foot.toFixed(1)} must stay open and legible (not crushed)`)
+  }
+  const noonRatio = measureBoxLuma(1, 6, scenes[0][1]) / measureBoxLuma(12, 18, scenes[0][1])
+  assert.ok(noonRatio >= 0.62, `day-clear plinth must not be over-darkened (ratio=${noonRatio.toFixed(3)})`)
+
+  // 3. Voxel wall dusk/night invariance: `shadePbrAo` uses dry upright-wall luminance (`nightAlbedoRef`) so rain splash
+  //    darkening is never cancelled or inverted by `1 / (1 + 40 * nightAlbedo^2)` in `nightLift` / `nightGlow`.
+  for (const f16 of [false, true]) {
+    const mod = shade(f16)
+    assert.match(mod, /var<private> nightAlbedoRef: f32 = -1\.0;/, `f16=${f16}: nightAlbedoRef declared`)
+    const sp = plain(fnBody(mod, 'shadePbrAo'))
+    assert.match(sp, /nightAlbedo = select\(rawNightAlb, nightAlbedoRef, nightAlbedoRef >= 0\.0\);/, `f16=${f16}: shadePbrAo reads nightAlbedoRef`)
+    const lp = plain(fnBody(mod, 'litPrimary'))
+    assert.match(lp, /nightAlbedoRef = surface\.dryLuma;/, `f16=${f16}: litPrimary sets nightAlbedoRef from surface.dryLuma`)
+    assert.match(lp, /nightAlbedoRef = -1\.0;/, `f16=${f16}: litPrimary resets nightAlbedoRef`)
+    const sf = plain(fnBody(mod, 'surfaceOf'))
+    assert.match(sf, /result\.dryLuma = dryLuma;/, `f16=${f16}: surfaceOf writes dryLuma`)
+  }
+  // Verify the numerical inversion bug stays fixed for pale plaster/stucco/concrete walls at dusk/night.
+  for (const dryAlb of [0.35, 0.45, 0.55]) {
+    const footAlb = wetAlbedo([dryAlb, dryAlb, dryAlb], SURFACE_CLASSES.concrete.porosity, wetDamp(0.85), 0, wetFilm(0.85))[0]
+    const midAlb = wetAlbedo([dryAlb, dryAlb, dryAlb], SURFACE_CLASSES.concrete.porosity, wetDamp(0.25), 0, wetFilm(0.25))[0]
+    const evalNight = (alb, ref, ao = 1) => {
+      const lift = styleMod.NIGHT_LIFT[1] * styleMod.NIGHT_LIFT_WALL / (1 + styleMod.NIGHT_LIFT_FALLOFF * ref * ref)
+      const glow = styleMod.NIGHT_GLOW[1] * (1 - smoothstep(styleMod.NIGHT_GLOW_PALE[0], styleMod.NIGHT_GLOW_PALE[1], ref)) / (1 + styleMod.NIGHT_LIFT_FALLOFF * ref * ref)
+      return gt7Display(alb * (0.12 + lift + glow) * ao * 0.65)
+    }
+    const fixedRatio = evalNight(footAlb, dryAlb) / evalNight(midAlb, dryAlb)
+    const brokenRatio = evalNight(footAlb, footAlb) / evalNight(midAlb, midAlb)
+    assert.ok(brokenRatio > 0.88, `sanity: unfixed wet nightAlbedo inverted ratio (${brokenRatio.toFixed(3)})`)
+    assert.ok(fixedRatio < brokenRatio - 0.15, `dry=${dryAlb}: dry nightAlbedoRef removes nightLift/nightGlow inversion (${brokenRatio.toFixed(3)} -> ${fixedRatio.toFixed(3)})`)
+    const groundedRatio = evalNight(footAlb * 0.94, dryAlb, 0.78) / evalNight(midAlb, dryAlb, 0.96)
+    assert.ok(groundedRatio <= 0.75, `dry=${dryAlb}: wet voxel wall foot stays <= 0.75 at dusk/night (${groundedRatio.toFixed(3)})`)
+  }
+})
+
 const NAGA = [process.env.NAGA, join(homedir(), '.cargo/bin/naga')].find((p) => p && existsSync(p))
   ?? (spawnSync('naga', ['--version']).status === 0 ? 'naga' : null)
 
-test('naga validates day and night shade shaders (f32 and f16) and fittings shader', { skip: NAGA ? false : 'naga binary not installed' }, () => {
+test('naga validates day and night shade shaders (f32 and f16), storefront signs, and fittings shader', { skip: NAGA ? false : 'naga binary not installed' }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-plaster-chrome-naga-'))
   const checkWgsl = (name, wgsl) => {
     const file = join(dir, `${name}.wgsl`)
@@ -225,6 +384,8 @@ test('naga validates day and night shade shaders (f32 and f16) and fittings shad
         checkWgsl(`shade-${f16 ? 'f16' : 'f32'}-${night ? 'night' : 'day'}`, specialized)
       }
     }
+    checkWgsl('storefront-signs-plain', storefrontSignShaderCode(false))
+    checkWgsl('storefront-signs-atmo', storefrontSignShaderCode(true))
     checkWgsl('fittings', fittingsWgsl())
   } finally {
     rmSync(dir, { recursive: true, force: true })
