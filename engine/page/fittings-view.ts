@@ -81,7 +81,7 @@ export function buildFittingTemplates() {
   }
   for (const lod of lods) rigid(signMesh('Fascia', lod), NOMINAL.Fascia)
   for (const lod of lods) rigid(signMesh('Blade', lod), NOMINAL.Blade)
-  for (const lod of lods) rigid(fireEscapeMesh(lod), NOMINAL.FireEscape)
+  for (const form of [0, 1] as const) for (const lod of lods) rigid(fireEscapeMesh(lod, form), NOMINAL.FireEscape)
   // A railing's record says how far it stands out, not how thick its bars are.
   for (const form of [0, 1, 2] as const) for (const lod of lods) rigid(railingMesh(form, lod), NOMINAL.Railing, true)
   for (const lod of lods) rigid(bracketMesh(lod), NOMINAL.Bracket)
@@ -92,9 +92,9 @@ function templateOf(sort: number, form: number, lod: FittingLod): number {
   if (sort === SORT.Awning) return three * 2 + lod
   if (sort === SORT.Fascia) return 6 + lod
   if (sort === SORT.Blade) return 8 + lod
-  if (sort === SORT.FireEscape) return 10 + lod
-  if (sort === SORT.Railing) return 12 + three * 2 + lod
-  return 18 + lod
+  if (sort === SORT.FireEscape) return 10 + (form === 1 ? 2 : 0) + lod
+  if (sort === SORT.Railing) return 14 + three * 2 + lod
+  return 20 + lod
 }
 
 /** Which levels of detail a tier's kinds use, and which draw each goes in. Sharing a draw costs the shorter template
@@ -166,9 +166,11 @@ export function createFittingLayout(tier: FittingTier, ranges: readonly Template
 
     for (let i = 0; i < n; i++) {
       const o = i * INSTANCE_WORDS, meta = u[o + 3], sort = (meta >>> 20) & 15, form = (meta >>> 17) & 3
+      // Lowest fire-escape balconies (`form === 1`) or non-storey drop heights (`< 2 m`) draw balcony-only with no hanging stair.
+      const templateForm = sort === SORT.FireEscape && (form === 1 || f[o + 5] < 20) ? 1 : form
       const levels = GROUPS[tier][kindAt(i)]
       const put = (at: { group: number; lod: FittingLod }, turn: number, dx = 0, dz = 0, wide = f[o + 4]) => {
-        const to = cursor[at.group]++ * INSTANCE_WORDS, { first, count } = ranges[templateOf(sort, form, at.lod)]
+        const to = cursor[at.group]++ * INSTANCE_WORDS, { first, count } = ranges[templateOf(sort, templateForm, at.lod)]
         uints.set(u.subarray(o, o + INSTANCE_WORDS), to)
         floats[to] += dx; floats[to + 2] += dz; floats[to + 4] = wide
         // (A turned run is one of a pair or stands alone, and is the same either way round.)
@@ -282,12 +284,8 @@ fn fitBayer4x4(px: vec2f) -> f32 {
 }
 
 // A corner in the fitting's own wall frame: x along, y up, z out from the wall.
-fn fitCorner(c: FitCorner, size: vec3f, sort: u32, form: u32) -> vec3f {
-  var p = c.base.xyz + c.slope.xyz * size;
-  // The lowest escape has no landing under it. Its ladder is drawn up clear of the street.
-  let deck = -10.0 * size.y / 32.0;
-  if (sort == 4u && form == 1u && p.y < deck) { p.y = deck + (p.y - deck) * 0.4; }
-  return p;
+fn fitCorner(c: FitCorner, size: vec3f) -> vec3f {
+  return c.base.xyz + c.slope.xyz * size;
 }
 
 // The nose of an awning lifts a few centimetres in the wind. Its fixing at the wall never moves.
@@ -317,13 +315,12 @@ fn fitWetCover(rain: f32, ny: f32, isCloth: bool) -> f32 {
     let mirrored = (in.turn & 0x10000u) != 0u;
     // Mirroring turns a triangle over, so its corners are taken the other way round.
     let corner = select(vertex % 3u, (3u - vertex % 3u) % 3u, mirrored);
-    let form = (in.turn >> 17u) & 3u;
     let sort = (in.turn >> 20u) & 15u;
     let size = in.size.xyz;
     let ca = corners[face];
-    let a = fitCorner(ca, size, sort, form);
-    let b = fitCorner(corners[face + 1u], size, sort, form);
-    let c = fitCorner(corners[face + 2u], size, sort, form);
+    let a = fitCorner(ca, size);
+    let b = fitCorner(corners[face + 1u], size);
+    let c = fitCorner(corners[face + 2u], size);
     let mine = corners[face + corner];
     var p = a;
     if (corner == 1u) { p = b; }

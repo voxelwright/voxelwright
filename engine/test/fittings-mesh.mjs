@@ -9,7 +9,7 @@ const builders = [
   ['Awning', forms, (lod, form) => awningMesh(form, lod, 36, 8, 12)],
   ['Fascia', [0], lod => signMesh('Fascia', lod)],
   ['Blade', [0], lod => signMesh('Blade', lod)],
-  ['FireEscape', [0], fireEscapeMesh],
+  ['FireEscape', [0, 1], (lod, form) => fireEscapeMesh(lod, form)],
   ['Railing', forms, (lod, form) => railingMesh(form, lod)],
   ['Bracket', [0], bracketMesh],
 ]
@@ -71,7 +71,7 @@ test('shared library and a full instance pool fit the desktop and phone budgets'
     for (const form of variants) total += build(lod, form).byteLength
   }
   t.diagnostic(`${total} bytes including every form and both LODs`)
-  assert.ok(total < 280_000)
+  assert.ok(total < 330_000)
   // Conservative instance allowance of twice the 64-byte fitting record.
   // Even a pool entirely of the most expensive sort can keep some near.
   const worst = lods.map(lod => Math.max(...Object.values(TRIANGLE_CAPS).map(caps => caps[lod])))
@@ -195,10 +195,46 @@ test('ironwork has a repeatable metre, three patterns, and a stair between landi
       assert.equal(Math.max(...xs), 5)
     }
     if (lod === 0) for (const form of forms) assert.notDeepEqual(rails[form], rails[(form + 1) % 3])
-    const escape = fireEscapeMesh(lod), stringers = new Set()
+    const escape = fireEscapeMesh(lod, 0), stringers = new Set()
     for (let i = 0; i < escape.length; i += VERTEX_WORDS) {
       if (escape[i + 1] < -41) stringers.add(Math.round(escape[i + 2]))
     }
     assert.deepEqual([...stringers].sort(), [3, 9])
+  }
+})
+
+test('fire-escape brackets stay compact below deck, lowest balconies omit downward stairs, and upper stringers meet the deck edge', () => {
+  const deck = -10, end = 30 / 2 - 0.4 // NOMINAL.FireEscape width=30
+  for (const lod of lods) {
+    // 1. Lowest balcony-only module (`form = 1`) has zero downward diagonal stair geometry, and its support brackets
+    // drop <= 4.0 cells (0.40 m) below deck even when scaled to a tall 48-cell SF storey (1.5x nominal height).
+    const bottom = fireEscapeMesh(lod, 1)
+    let minBottomY = Infinity
+    for (let i = 0; i < bottom.length; i += VERTEX_WORDS) {
+      minBottomY = Math.min(minBottomY, bottom[i + 1])
+    }
+    const dropCellsNominal = deck - minBottomY
+    assert.ok(dropCellsNominal > 1.5 && dropCellsNominal <= 2.5, `LOD ${lod} compact bracket drop ${dropCellsNominal.toFixed(2)} cells`)
+    assert.ok(dropCellsNominal * (48 / 32) <= 4.0, `LOD ${lod} tall-storey bracket drop ${(dropCellsNominal * 1.5).toFixed(2)} cells <= 4.0 (0.40 m)`)
+
+    // 2. Upper landing (`form = 0`) connects storey-to-storey cleanly: brackets stay compact on the outer ends,
+    // while stair stringer bars span directly from the left end deck beam (`x = -end`, `y = deck`) to `deck - rise`.
+    const upper = fireEscapeMesh(lod, 0)
+    let minBracketY = Infinity, stringerTopMinX = Infinity, stringerMinY = Infinity
+    for (let i = 0; i < upper.length; i += stride) {
+      const pts = [0, VERTEX_WORDS, 2 * VERTEX_WORDS].map(o => [upper[i + o], upper[i + o + 1], upper[i + o + 2]])
+      const ys = pts.map(p => p[1]), minY = Math.min(...ys), maxY = Math.max(...ys)
+      if (maxY - minY > 20) {
+        stringerMinY = Math.min(stringerMinY, minY)
+        for (const [x, y] of pts) if (y > deck - 1.0) stringerTopMinX = Math.min(stringerTopMinX, x)
+      } else {
+        for (const [x, y, z] of pts) {
+          if (Math.abs(x) > end - 0.6 && z < 2.5 && y < deck) minBracketY = Math.min(minBracketY, y)
+        }
+      }
+    }
+    assert.ok(deck - minBracketY <= 2.5, `LOD ${lod} upper bracket drop ${(deck - minBracketY).toFixed(2)} cells`)
+    assert.ok(stringerTopMinX <= -end + 0.5, `LOD ${lod} top stringer meets left deck beam at x=${stringerTopMinX.toFixed(2)} (deck beam x=-${end})`)
+    assert.ok(stringerMinY <= deck - 31.5, `LOD ${lod} stair descends full storey to y=${stringerMinY.toFixed(2)}`)
   }
 })

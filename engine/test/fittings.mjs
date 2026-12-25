@@ -272,7 +272,7 @@ function pulled({ first, count }, size) {
 const near = (a, b, why) => assert.ok(a.every((v, k) => Math.abs(v - b[k]) < 1e-3), `${why}: ${a} is not ${b}`)
 
 test('one template grows into every awning the mesh maker can cut, without stretching its trim', () => {
-  assert.equal(ranges.length, 20)
+  assert.equal(ranges.length, 22)
   for (const form of [0, 1, 2]) for (const lod of [0, 1]) for (const size of [[6, 3, 4], [23.5, 8, 14], [90, 20, 9]]) {
     const mesh = awningMesh(form, lod, ...size), at = pulled(ranges[form * 2 + lod], size)
     assert.equal(at.length * VERTEX_WORDS, mesh.length)
@@ -309,7 +309,21 @@ test('a balcony\'s railing runs its width and returns to the wall, and a stoop\'
     const turned = drawn(standing('desktop', [fitting(SORT.Railing, 100, 100, { size: [20, 8, 3], yaw: 16384, mirrored })], 100, 100))
     near(box(turned.out), [0, 3, 52, 60, -10, 10], 'balcony on a wall that faces +x')
   }
-  assert.equal(railingMesh(0, 0).length / VERTEX_WORDS, ranges[12].count)
+  assert.equal(railingMesh(0, 0).length / VERTEX_WORDS, ranges[14].count)
+})
+
+test('lowest and short-drop fire escapes draw balcony-only while upper landings connect storey-to-storey', () => {
+  const upper = drawn(standing('desktop', [fitting(SORT.FireEscape, 100, 100, { form: 0, size: [30, 32, 11] })], 100, 100))
+  const bottom = drawn(standing('desktop', [fitting(SORT.FireEscape, 100, 100, { form: 1, size: [30, 32, 11] })], 100, 100))
+  const squashed = drawn(standing('desktop', [fitting(SORT.FireEscape, 100, 100, { form: 0, size: [30, 14, 11] })], 100, 100))
+  const [, , upperMinY] = box(upper.out)
+  const [, , bottomMinY] = box(bottom.out)
+  const [, , squashedMinY] = box(squashed.out)
+  // Upper landing drops a full storey (32 cells) below its deck at y=50 (60 - 10).
+  assert.ok(upperMinY < 20, `upper landing stair reaches lower storey (minY=${upperMinY.toFixed(2)})`)
+  // Bottom (`form=1`) and squashed (`size.y < 20`) balconies stay above y = deck - 3.0 (zero hanging drop-stair).
+  assert.ok(bottomMinY >= 47.5, `lowest balcony omits downward stair (minY=${bottomMinY.toFixed(2)})`)
+  assert.ok(squashedMinY >= 54.0, `short-drop fire escape falls back to balcony-only (minY=${squashedMinY.toFixed(2)})`)
 })
 
 test('no mixture of fittings breaks a tier\'s triangles, instances or draws', () => {

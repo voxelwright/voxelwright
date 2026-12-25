@@ -152,7 +152,12 @@ export function measureWetDryFitting(dryImg, wetImg, rects) {
 export function evaluateMaterialProbe(probe) {
   const errs = []
   if (!probe) return ['GPU material probe did not run']
-  const { awningTopDry, awningTopWet, awningUnderDry, awningUnderWet, ironDry, ironWet, enamelDry, enamelWet, unlitNight, unlitNightLamp, litNight, signAlbedoLum } = probe
+  const {
+    awningTopDry, awningTopWet, awningUnderDry, awningUnderWet,
+    ironDry, ironWet,
+    enamelDiffuseDry, enamelDiffuseWet, enamelGrazingDry, enamelGrazingWet,
+    unlitNight, unlitNightLamp, litNight, signAlbedoLum,
+  } = probe
 
   if (!(awningTopDry > 0.02)) errs.push(`awning top dry too dark (${awningTopDry})`)
   const awningRatio = awningTopWet / Math.max(awningTopDry, 1e-6)
@@ -172,11 +177,14 @@ export function evaluateMaterialProbe(probe) {
     errs.push(`wet painted ironwork lacks crisp specular glint (${ironDry.toFixed(4)} -> ${ironWet.toFixed(4)})`)
   }
 
-  if (enamelWet < enamelDry * 0.95) {
-    errs.push(`wet enamel sign lost colour (${enamelDry.toFixed(4)} -> ${enamelWet.toFixed(4)})`)
+  if (!(enamelDiffuseDry > 0.02)) errs.push(`enamel diffuse dry too dark (${enamelDiffuseDry})`)
+  const enamelDiffRatio = enamelDiffuseWet / Math.max(enamelDiffuseDry, 1e-6)
+  if (enamelDiffRatio < 0.95 || enamelDiffRatio > 1.15) {
+    errs.push(`wet enamel off-specular albedo shifted (${enamelDiffuseDry.toFixed(4)} -> ${enamelDiffuseWet.toFixed(4)}, ratio ${enamelDiffRatio.toFixed(3)})`)
   }
-  if (!(enamelWet > enamelDry * 1.02)) {
-    errs.push(`wet enamel sign lacks grazing sheen (${enamelDry.toFixed(4)} -> ${enamelWet.toFixed(4)})`)
+  if (!(enamelGrazingDry > 0.01)) errs.push(`enamel grazing dry too dark (${enamelGrazingDry})`)
+  if (!(enamelGrazingWet > enamelGrazingDry * 1.02)) {
+    errs.push(`wet enamel sign lacks grazing sky sheen (${enamelGrazingDry.toFixed(4)} -> ${enamelGrazingWet.toFixed(4)})`)
   }
 
   const unlitRatio = unlitNight / Math.max(signAlbedoLum, 1e-6)
@@ -288,18 +296,21 @@ function runCpuSelfTest() {
     awningTopDry: 0.42, awningTopWet: 0.26,
     awningUnderDry: 0.14, awningUnderWet: 0.14,
     ironDry: 0.18, ironWet: 0.24,
-    enamelDry: 0.30, enamelWet: 0.34,
+    enamelDiffuseDry: 0.36, enamelDiffuseWet: 0.36,
+    enamelGrazingDry: 0.14, enamelGrazingWet: 0.16,
     unlitNight: 0.112, unlitNightLamp: 0.28, litNight: 0.52, signAlbedoLum: 0.50,
   }
   assert.deepEqual(evaluateMaterialProbe(goodProbe), [])
   const badProbe = {
     ...goodProbe,
-    awningUnderWet: 0.08, // wet underside regression
-    ironWet: 0.12,        // porous iron darkening regression
-    unlitNight: 0.02,     // crushed black unlit sign regression
-    unlitNightLamp: 0.02, // missing street-lamp irradiance
+    awningUnderWet: 0.08,   // wet underside regression
+    ironWet: 0.12,          // porous iron darkening regression
+    enamelDiffuseWet: 0.22, // porous enamel darkening regression
+    enamelGrazingWet: 0.14, // missing grazing sky sheen
+    unlitNight: 0.02,       // crushed black unlit sign regression
+    unlitNightLamp: 0.02,   // missing street-lamp irradiance
   }
-  assert.ok(evaluateMaterialProbe(badProbe).length >= 4, 'material probe catches underside, iron, unlit floor & lamp regressions')
+  assert.ok(evaluateMaterialProbe(badProbe).length >= 6, 'material probe catches underside, iron, enamel albedo/sheen, unlit floor & lamp regressions')
 
   // 5. Desktop & phone budget validator
   assert.deepEqual(
@@ -581,13 +592,16 @@ async function runGpuGate() {
       const ironDry = await renderMeanLuma({ rec: iron, cam: ironCam, sunDir: [0, 0.544, -0.839], day: 1, rain: 0, nightZ: 0, lightSun: daySun, lightFill: dayFill, skyHoriz: daySky })
       const ironWet = await renderMeanLuma({ rec: iron, cam: ironCam, sunDir: [0, 0.544, -0.839], day: 1, rain: 0.85, nightZ: 0, lightSun: daySun, lightFill: dayFill, skyHoriz: daySky })
 
-      // 3. Enamel sign board: dry vs wet at grazing angle (no colour washout + subtle sheen)
+      // 3. Enamel sign board: (a) off-specular daylight diffuse preserves albedo (`wetDarken = 1.0`),
+      // and (b) grazing angle under overcast sky IBL increases sheen cleanly as roughness tightens `0.32 -> 0.12`.
       const unlitSign = { id: 103, sort: SORT.Fascia, form: 0, flags: 0, x: 50, y: 60, z: 50, yaw: 0, size: [36, 7, 1.5], kinds: [PLASTER_KIND, PLASTER_KIND, IRON_KIND], seed: SEED_NEUTRAL }
       const litSign = { ...unlitSign, id: 104, flags: 1 }
-      const signGrazing = lookAt([68, 56.5, 57], [50, 56.5, 51.5])
+      const signGrazing = lookAt([70, 52.5, 56], [50, 56.5, 51.5])
       const signFront = lookAt([50, 56.5, 65], [50, 56.5, 51.5])
-      const enamelDry = await renderMeanLuma({ rec: unlitSign, cam: signGrazing, sunDir: [-0.94, 0, 0.34], day: 1, rain: 0, nightZ: 0, lightSun: daySun, lightFill: dayFill, skyHoriz: daySky })
-      const enamelWet = await renderMeanLuma({ rec: unlitSign, cam: signGrazing, sunDir: [-0.94, 0, 0.34], day: 1, rain: 0.85, nightZ: 0, lightSun: daySun, lightFill: dayFill, skyHoriz: daySky })
+      const enamelDiffuseDry = await renderMeanLuma({ rec: unlitSign, cam: signFront, sunDir: [0, 0.85, 0.52], day: 1, rain: 0, nightZ: 0, lightSun: daySun, lightFill: dayFill, skyHoriz: daySky })
+      const enamelDiffuseWet = await renderMeanLuma({ rec: unlitSign, cam: signFront, sunDir: [0, 0.85, 0.52], day: 1, rain: 0.85, nightZ: 0, lightSun: daySun, lightFill: dayFill, skyHoriz: daySky })
+      const enamelGrazingDry = await renderMeanLuma({ rec: unlitSign, cam: signGrazing, sunDir: [0, 1, 0], day: 1, rain: 0, nightZ: 0, lightSun: [0, 0, 0], lightFill: dayFill, skyHoriz: daySky })
+      const enamelGrazingWet = await renderMeanLuma({ rec: unlitSign, cam: signGrazing, sunDir: [0, 1, 0], day: 1, rain: 0.85, nightZ: 0, lightSun: [0, 0, 0], lightFill: dayFill, skyHoriz: daySky })
 
       // 4. Night unlit sign readability floor (>= 0.22), street-lamp lift, and lit vs unlit contrast
       const unlitNight = await renderMeanLuma({ rec: unlitSign, cam: signFront, sunDir: [0, -1, 0], day: 0, rain: 0, nightZ: 1, lightSun: [0, 0, 0], lightFill: nightFill, skyHoriz: nightSky })
@@ -603,7 +617,8 @@ async function runGpuGate() {
       globals.destroy(); shadeExtra.destroy()
       return {
         awningTopDry, awningTopWet, awningUnderDry, awningUnderWet,
-        ironDry, ironWet, enamelDry, enamelWet,
+        ironDry, ironWet,
+        enamelDiffuseDry, enamelDiffuseWet, enamelGrazingDry, enamelGrazingWet,
         unlitNight, unlitNightLamp, litNight, signAlbedoLum: plasterLum,
         validationError: valErr,
       }
@@ -702,7 +717,7 @@ async function runGpuGate() {
         const probeErrs = evaluateMaterialProbe(materialProbe)
         check(
           probeErrs.length === 0,
-          `Dawn GPU wetness & night unlit sign probe (awning wet/dry ${(materialProbe ? materialProbe.awningTopWet / Math.max(materialProbe.awningTopDry, 1e-6) : 0).toFixed(2)}, iron ${(materialProbe?.ironDry ?? 0).toFixed(3)}->${(materialProbe?.ironWet ?? 0).toFixed(3)}, unlit/albedo ${(materialProbe ? materialProbe.unlitNight / Math.max(materialProbe.signAlbedoLum, 1e-6) : 0).toFixed(2)}, lamp ${(materialProbe?.unlitNightLamp ?? 0).toFixed(3)})${probeErrs.length ? ` — ${probeErrs.join('; ')}` : ''}`,
+          `Dawn GPU wetness & night unlit sign probe (awning wet/dry ${(materialProbe ? materialProbe.awningTopWet / Math.max(materialProbe.awningTopDry, 1e-6) : 0).toFixed(2)}, iron ${(materialProbe?.ironDry ?? 0).toFixed(3)}->${(materialProbe?.ironWet ?? 0).toFixed(3)}, enamel diff ${(materialProbe?.enamelDiffuseDry ?? 0).toFixed(3)}->${(materialProbe?.enamelDiffuseWet ?? 0).toFixed(3)} graz ${(materialProbe?.enamelGrazingDry ?? 0).toFixed(3)}->${(materialProbe?.enamelGrazingWet ?? 0).toFixed(3)}, unlit/albedo ${(materialProbe ? materialProbe.unlitNight / Math.max(materialProbe.signAlbedoLum, 1e-6) : 0).toFixed(2)}, lamp ${(materialProbe?.unlitNightLamp ?? 0).toFixed(3)})${probeErrs.length ? ` — ${probeErrs.join('; ')}` : ''}`,
         )
       }
     } finally {
