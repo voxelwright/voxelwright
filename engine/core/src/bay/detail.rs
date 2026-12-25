@@ -248,14 +248,52 @@ pub(super) struct StoopSpec {
     pub(super) landing_y: i32,
 }
 
-/// Computes the Voronoi-safe recessed entry stoop geometry for a residential `detail & 8` street front.
+/// Ground-storey plinth/shop base paint override (`base_kind` or `DARK_BASE` when `over_ground < b.storey`).
+#[inline]
+pub(super) fn wall_at(b: &Building, over_ground: i32) -> Kind {
+    if over_ground < b.storey {
+        b.traits.effective_base_kind().unwrap_or(b.wall)
+    } else {
+        b.wall
+    }
+}
+
+/// Computes the Voronoi-safe recessed entry stoop geometry for a residential `detail & 8` street front,
+/// or a centered grand masonry/arched lobby portal when `CENTRAL_PORTAL` / `GroundStyle::LobbyPortal` is set.
 /// Keeping `depth < min(left_margin, right_margin) - 0.5` ensures every carved cell inside `What::In`
 /// still probes to this street edge rather than clipping an adjacent party wall or garage bay.
 #[inline]
 pub(super) fn stoop_spec(b: &Building, p: &Probe, wall_h_over_ground: i32) -> Option<StoopSpec> {
     let detail = p.looks >> 24;
-    if !b.home || b.special != 0 || p.looks & 2 == 0 || detail & 8 == 0 || p.long < 25.0 || b.storey < 26 || wall_h_over_ground < frontage::STOOP_CLEARANCE {
+    let central_portal = b.traits.has_central_portal();
+    let eligible = b.home
+        || central_portal
+        || matches!(b.traits.ground, GroundStyle::Stoop | GroundStyle::GarageStoop);
+    let min_storey = if central_portal { 24 } else { 26 };
+    if !eligible
+        || b.special != 0
+        || p.looks & 2 == 0
+        || detail & 8 == 0
+        || p.long < 25.0
+        || b.storey < min_storey
+        || wall_h_over_ground < frontage::STOOP_CLEARANCE
+    {
         return None;
+    }
+    if central_portal {
+        let center = p.long * 0.5;
+        let half_w = if p.long >= 80.0 {
+            9.0f32
+        } else if p.long >= 50.0 {
+            7.5f32
+        } else {
+            6.0f32
+        };
+        let margin = (center - half_w).min(p.long - (center + half_w));
+        let safe_depth = (margin - 0.5).clamp(0.0, 5.0);
+        let depth = safe_depth.clamp(2.5, 4.0);
+        let portal_h = (b.storey - 4).clamp(22, 29);
+        return Some(StoopSpec { center, half_w, depth, portal_h, landing_y: 2 });
     }
     let has_garage = detail & 4 != 0;
     let center = if has_garage {
@@ -308,6 +346,53 @@ pub(super) fn stoop_alcove(b: &Building, p: &Probe, wall_h_over_ground: i32, ove
         return None;
     }
     let dx = (p.along - spec.center).abs();
+    if b.traits.has_central_portal() {
+        if dx > spec.half_w + 2.4 {
+            return None;
+        }
+        let arch_r = (spec.half_w - 0.9).max(3.5);
+        let arch_spring = (spec.portal_h - (arch_r.round() as i32).min(7)).max(spec.landing_y + 12);
+        // Outer masonry pilasters & arched entablature surround.
+        if deep < 1.8 {
+            if over_ground >= spec.portal_h && over_ground <= spec.portal_h + 2 {
+                return Some(b.trim);
+            }
+            if dx >= spec.half_w - 0.6 && dx <= spec.half_w + 2.2 && over_ground >= 0 && over_ground < spec.portal_h {
+                return Some(b.trim);
+            }
+        }
+        if dx > spec.half_w + 0.8 || over_ground >= spec.portal_h {
+            return None;
+        }
+        // Semicircular arched masonry spandrel at the crown of the lobby opening.
+        if over_ground > arch_spring {
+            let dy = (over_ground - arch_spring) as f32;
+            if dx * dx + dy * dy >= arch_r * arch_r {
+                return Some(b.trim);
+            }
+        }
+        // Stone/masonry vestibule side cheeks.
+        if dx >= spec.half_w - 0.8 {
+            return (deep < spec.depth + 1.0).then_some(b.trim);
+        }
+        // Granite/concrete lobby threshold.
+        if over_ground <= spec.landing_y {
+            return Some(kind(CONCRETE, if deep >= spec.depth - 1.5 { grey(3) } else { grey(4) }));
+        }
+        // Open-air recessed vestibule chamber.
+        if deep < spec.depth - 0.2 {
+            return Some(0);
+        }
+        // Double glazed steel-framed apartment lobby doors & arched fanlight.
+        let frame = kind(STEEL, grey(11));
+        if dx < 0.65 || over_ground <= spec.landing_y + 3 || over_ground == arch_spring {
+            return Some(frame);
+        }
+        if deep < spec.depth + 1.0 {
+            return Some(window_glass(b.seed, p.side, 0, -1, true));
+        }
+        return Some(kind(PLASTER, grey(13)));
+    }
     if dx > spec.half_w + 1.8 {
         return None;
     }
@@ -407,7 +492,17 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
     if p.looks & 1 == 0 || (p.long < module && p.looks & 2 == 0) {
         return None;
     }
-    let (floor, fy) = (up.div_euclid(storey), up.rem_euclid(storey));
+    let (raw_floor, raw_fy) = (up.div_euclid(storey), up.rem_euclid(storey));
+    // Hillside ground-floor fix (#2580): detect street-level ground storey relative to local street
+    // grade (`0 <= over_ground < storey`) rather than only `floor == 0` relative to footprint min `b.base`.
+    let on_ground_storey = p.looks & 2 != 0 && over_ground >= 0 && over_ground < storey && storey <= 60;
+    if on_ground_storey && b.traits.suppresses_ground_sashes() {
+        return None;
+    }
+    let use_grade_ground = on_ground_storey
+        && (raw_floor == 0 || b.ground_floor != 0 || b.traits.ground != GroundStyle::Inherit);
+    let shifted_ground = use_grade_ground && raw_floor > 0;
+    let (floor, fy) = if shifted_ground { (0, over_ground) } else { (raw_floor, raw_fy) };
     // A surveyed faceted bay edge (0.8 m to 1 module wide on a street front) centers one sash window cleanly on that
     // facet rather than risking falling entirely inside a solid pier between continuous ring bays (#60).
     // Very short returns separate the windows of a surveyed bay. A sash
@@ -431,13 +526,13 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
         }
         ((within / module) as i32, within % module - module / 2.0, module / 2.0 - 2.0, p.side)
     };
-    let window_side = if floor > 0 && p.looks & 2 != 0 {
+    let window_side = if !use_grade_ground && floor > 0 && p.looks & 2 != 0 {
         p.house.family.light_side(b, window_side)
     } else {
         window_side
     };
     let chance = hash(bay, window_side as i32, b.seed);
-    let (half, foot, head, door) = if floor == 0 && p.looks & 2 != 0 && over_ground < storey && storey <= 60 {
+    let (half, foot, head, door) = if use_grade_ground {
         if b.ground_floor == 2 || b.ground_floor == 3 {
             (module / 2.0 - 2.0, 0, if b.ground_floor == 3 { storey - 3 } else { 24 }, 2u8)
         } else if b.ground_floor == 4 {
@@ -463,11 +558,43 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
     } else {
         (measured_half(b, 8, storey - 6).unwrap_or((module / 2.0 - 5.0).min(8.0)), 8, storey - 6, 0)
     };
-    let (mut half, foot, head, door) = if floor > 0 && p.looks & 2 != 0
+    let (mut half, mut foot, mut head, door) = if !use_grade_ground && floor > 0 && p.looks & 2 != 0
         && let Some((width, sill, lintel)) = p.house.family.opening(b, bay_half_cap)
     {
         (width, sill, lintel, 0)
     } else { (half, foot, head, door) };
+    // Authoritative compositional `WindowStyle` proportions on upper storeys (`ARC1`, #2580).
+    let authored_window = !use_grade_ground && floor > 0 && door == 0 && b.traits.window_style != WindowStyle::Inherit;
+    if authored_window {
+        match b.traits.window_style {
+            WindowStyle::Inherit => {}
+            WindowStyle::Sash => {
+                half = (bay_half_cap * 0.60).clamp(SLIMMEST_SASH, 7.0);
+                foot = 8;
+                head = storey - 5;
+            }
+            WindowStyle::Grouped => {
+                half = (bay_half_cap - 0.5).clamp(7.0, (module * 0.5 - 2.0).max(7.0));
+                foot = 7;
+                head = storey - 5;
+            }
+            WindowStyle::Arched => {
+                half = (bay_half_cap * 0.65).clamp(4.5, 8.0);
+                foot = 7;
+                head = storey - 4;
+            }
+            WindowStyle::Ribbon => {
+                half = if facet { bay_half_cap } else { (module * 0.5).max(bay_half_cap + 2.0) };
+                foot = (storey * 3 / 8).max(9);
+                head = (storey * 4 / 5).min(storey - 4);
+            }
+            WindowStyle::FullHeight => {
+                half = if facet { bay_half_cap } else { (module * 0.5 - 1.0).max(bay_half_cap) };
+                foot = 2;
+                head = storey - 2;
+            }
+        }
+    }
     // Where the grade leaves too little headroom for a generated door,
     // fit a garden-level light above the high end of the same module.
     let (foot, head, door) = if p.house.family != Family::Legacy && b.home
@@ -477,7 +604,7 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
         half = bay_half_cap.min(7.);
         (p.house.sill, storey - 5, 0)
     } else { (foot, head, door) };
-    if p.house.family == Family::Legacy && is_style_c() && floor > 0 && b.special == 0 && p.looks & 2 != 0 && b.glass.is_none() && storey <= 60 {
+    if !authored_window && p.house.family == Family::Legacy && is_style_c() && !use_grade_ground && floor > 0 && b.special == 0 && p.looks & 2 != 0 && b.glass.is_none() && storey <= 60 {
         // One tall sash on a narrow facet, a pair on a wider front. Leave painted
         // piers between openings and preserve measured glass shares.
         half = if facet {
@@ -495,13 +622,23 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
     // whenever a 2-story house sits slightly under `2 * storey` tall (#60: fixed blank 2nd floors across Outer Sunset).
     // On an unsurveyed/dipping roofline (`looks & 128 == 0`), refuse to force-shift the sill down and carve a
     // half-sliced partial window under a dropping parapet (#868).
-    let max_fy = top - 4 - floor * storey;
+    let max_fy = if shifted_ground {
+        (top - up + over_ground) - 4
+    } else {
+        top - 4 - floor * storey
+    };
     // Spend part of the header on daylight above a raised shop fascia,
     // leaving at least three cells for the lintel and the floor above.
     // A trial fascia can cross a module boundary. Only the storey whose
     // opening it actually shortens needs extra headroom, across the whole bay.
-    let lintel = p.house.lintel.filter(|_| floor > 0).or_else(|| p.shop.map(|shop| shop.belt));
-    let raised = if p.house.lintel.is_some() {
+    let lintel = if shifted_ground {
+        None
+    } else {
+        p.house.lintel.filter(|_| floor > 0).or_else(|| p.shop.map(|shop| shop.belt))
+    };
+    let raised = if shifted_ground {
+        false
+    } else if p.house.lintel.is_some() {
         lintel.is_some_and(|belt| belt + 4 > floor * storey + foot)
     } else {
         p.shop.is_some()
@@ -509,7 +646,7 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
     let eff_head = if raised && floor > 0 && head - foot >= 12 && b.glass.is_none() {
         (storey - 3).min(max_fy)
     } else { head.min(max_fy) };
-    let eff_foot = if door == 0 && floor > 0 && eff_head < foot + 10 {
+    let eff_foot = if door == 0 && !use_grade_ground && floor > 0 && eff_head < foot + 10 {
         if p.looks & 128 != 0 {
             (eff_head - 14).max(3)
         } else {
@@ -519,7 +656,7 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
         foot
     };
     let eff_foot = lintel.map_or(eff_foot, |belt| eff_foot.max(belt + 4 - floor * storey));
-    let eff_foot = if door == 0 && p.house.sill > 0 {
+    let eff_foot = if !shifted_ground && door == 0 && p.house.sill > 0 {
         eff_foot.max(p.house.sill - floor * storey)
     } else { eff_foot };
     if raised && floor > 0 && b.glass.is_none() && eff_head - eff_foot < 15 {
@@ -553,6 +690,37 @@ pub(super) fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bo
     let flat_eave = p.looks & 128 != 0;
     let eave_level = flat_eave && ((p.looks >> 8) as i16 as i32 - b.eave_med).abs() <= 2;
     let min_len = if b.has_surveyed_bays && eave_level { 7.0 } else { 18.0 };
+    match b.traits.roof_edge {
+        RoofEdge::Flat | RoofEdge::Gable => return None,
+        RoofEdge::Parapet => {
+            if !flat_eave || p.long < min_len || top < 44 {
+                return None;
+            }
+            let dy = up - top;
+            return ((-1..=0).contains(&dy) && p.far < 1.5).then_some(b.trim);
+        }
+        RoofEdge::Mansard => {
+            if !flat_eave || p.long < min_len || top < 44 {
+                return None;
+            }
+            return match up - top {
+                1 if p.far < 1.5 => Some(kind(ROOFING, grey(11))),
+                -1 | 0 if p.far < 2.8 => Some(b.trim),
+                _ => None,
+            };
+        }
+        RoofEdge::Cornice => {
+            if p.looks & 2 == 0 || !flat_eave || p.long < min_len || top < 44 {
+                return None;
+            }
+            if is_style_c() && b.special == 0 && b.storey <= 60 {
+                return frontage::cornice(b, p, top - up, size);
+            }
+            let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
+            return arch::ornate_cornice(up - top, p.along, p.far, pal, b.seed, size);
+        }
+        RoofEdge::Inherit => {}
+    }
     if p.house.family != Family::Legacy {
         if !flat_eave || p.long < min_len || top < 44 { return None; }
         return p.house.family.coping(b, p, top - up, size);
@@ -596,35 +764,59 @@ pub(super) fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bo
 }
 
 pub(super) fn projected_module(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32) -> Option<(i32, f32, f32, bool, bool)> {
+    // Decoupled bay-form control (`ARC1`, #2580): `None`, `Recessed`, and `Turret` (handled separately at corners)
+    // never emit standard bay extrusions.
+    match b.traits.bay_form {
+        BayForm::None | BayForm::Recessed | BayForm::Turret => return None,
+        BayForm::Inherit | BayForm::Canted | BayForm::Round | BayForm::Square => {}
+    }
     let detail = p.looks >> 24;
     let base = p.shop.map_or(b.storey.max(p.house.bay_base), |shop| shop.bay_base);
-    // An outline can have bay facets on one side and a long, flat wall on
-    // another. Only use that wall if there is room for complete modules.
-    if !matches!(p.house.family, Family::Legacy | Family::Victorian)
-        || (p.house.family == Family::Victorian && (b.has_surveyed_bays || b.module < 25 || b.glass.is_some()))
+    let authored = b.traits.bay_form != BayForm::Inherit;
+    if !authored
+        && (!matches!(p.house.family, Family::Legacy | Family::Victorian)
+            || (p.house.family == Family::Victorian && (b.has_surveyed_bays || b.module < 25 || b.glass.is_some())))
     {
         return None;
     }
-    let canted = is_style_c() && b.glass.is_none() && b.module >= 25 && b.storey <= 60;
+    let canted = match b.traits.bay_form {
+        BayForm::Canted => b.module >= 18 && b.storey <= 60,
+        BayForm::Round | BayForm::Square => false,
+        BayForm::Inherit => is_style_c() && b.glass.is_none() && b.module >= 25 && b.storey <= 60,
+        BayForm::None | BayForm::Recessed | BayForm::Turret => unreachable!(),
+    };
     let long_wall = canted && p.long >= (if b.ground_floor == 0 { 2.0 } else { 3.0 }) * b.module as f32;
-    if (b.has_surveyed_bays && !long_wall)
+    let min_street_y = if authored || b.traits.effective_base_kind().is_some() || b.traits.suppresses_ground_sashes() {
+        b.storey
+    } else {
+        26
+    };
+    if (!authored && b.has_surveyed_bays && !long_wall)
         || b.special != 0
-        || !b.home
+        || (!b.home && !authored)
         || p.looks & 2 == 0
         || up < base
         || ((canted || p.shop.is_some()) && !frontage::fits_sash(b.storey, base, top, canted))
         || up > top - 3
-        || street_y < 26
+        || street_y < min_street_y
     {
         return None;
     }
-    // Avoid colliding with centered exterior fire-escape balconies.
-    if !canted && detail & 32 != 0 && (p.along - p.long * 0.5).abs() <= 13.0 {
-        return None;
+    let (esc_stacks, esc_n) = frontage::fire_escape_stacks(b, p.long, is_style_c());
+    // Avoid colliding with exterior fire-escape balconies.
+    if !canted && detail & 32 != 0 {
+        for &(ec, eh) in esc_stacks[..esc_n].iter().flatten() {
+            let guard = if b.traits.has_two_fire_escapes() && p.long >= 140.0 { eh + 1.0 } else { 13.0 };
+            if (p.along - ec).abs() <= guard {
+                return None;
+            }
+        }
     }
     let module = b.module as f32;
     let wide_front = p.long >= (module * 1.4).max(40.0);
-    let eligible = if p.house.family == Family::Victorian {
+    let eligible = if authored {
+        p.long >= module.min(26.0)
+    } else if p.house.family == Family::Victorian {
         p.long >= b.module as f32 && p.long >= 32.0
     } else if detail != 0 {
         detail & 1 != 0 || (!wide_front && p.long >= 26.0 && b.ground_floor != 1)
@@ -635,28 +827,107 @@ pub(super) fn projected_module(b: &Building, p: &Probe, up: i32, top: i32, stree
         return None;
     }
     let (bay, centre, half) = frontage::bay_module(b, p)?;
-    if canted {
-        if detail & 32 != 0 && (centre - p.long * 0.5).abs() < 15.0 + half.min(18.0) {
-            return None;
+    if canted && detail & 32 != 0 {
+        let two_esc = b.traits.has_two_fire_escapes() && p.long >= 140.0;
+        for &(ec, eh) in esc_stacks[..esc_n].iter().flatten() {
+            let clear = if two_esc { eh + 4.0 } else { 15.0 + half.min(18.0) };
+            if (centre - ec).abs() < clear {
+                return None;
+            }
         }
     }
     Some((bay, centre, half, canted, wide_front))
 }
 
-/// Synthetic 3D Victorian bay-window projection in `What::By` for flat-fronted residential street walls
-/// (#834, #1407). Style C uses deep canted bays on long flat walls. The original 36–40 cm bays have a stepped base,
-/// projecting sill/header trim, dentil crown cap, framed spandrel aprons, stained transoms, slim sash mullions,
-/// and 3D interior curtains/shutters behind glass.
+/// Corner turret projection (`BayForm::Turret`, #2580) where a street edge meets another street corner.
+fn corner_turret_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, size: i32) -> Option<Kind> {
+    if b.traits.bay_form != BayForm::Turret || b.special != 0 || p.looks & 2 == 0 || p.long < 24.0 || b.storey > 60 {
+        return None;
+    }
+    let base = p.shop.map_or(b.storey.max(p.house.bay_base), |shop| shop.bay_base);
+    if up < base || up > top + 4 || street_y < b.storey {
+        return None;
+    }
+    let r = 12.0f32;
+    let corners = p.house.turret_corners;
+    let u = if (corners & 1 != 0 || corners == 0) && p.along <= r {
+        p.along
+    } else if corners & 2 != 0 && p.long - p.along <= r {
+        p.long - p.along
+    } else {
+        return None;
+    };
+    let frac = (u / r).clamp(0.0, 1.0);
+    let base_out = 7.5 * (1.0 - frac * frac).max(0.0).sqrt();
+    if base_out <= 0.1 {
+        return None;
+    }
+    let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
+    if up > top - 2 {
+        // Stepped conical slate turret cap rising slightly above the eave.
+        let cone_frac = ((up - (top - 2)) as f32 / 7.0).clamp(0.0, 1.0);
+        let cap_out = base_out * (1.0 - cone_frac * 0.75);
+        return (p.far < cap_out).then_some(if up == top - 1 { pal.trim } else { kind(ROOFING, grey(11)) });
+    }
+    let corbel_sub = if up == base { 2.5 } else if up == base + 1 { 1.2 } else { 0.0 };
+    let out = (base_out - corbel_sub).max(0.0);
+    if out <= 0.1 || p.far >= out {
+        return None;
+    }
+    if up < base + 2 {
+        return Some(if up == base { pal.accent } else { pal.trim });
+    }
+    let fy = up.rem_euclid(b.storey);
+    let floor = up.div_euclid(b.storey);
+    if fy == 0 || fy == b.storey - 5 {
+        return Some(pal.trim);
+    }
+    if fy >= 8 && fy < b.storey - 5 && u < r * 0.72 {
+        let recess = if size == 1 { 1.0 } else { 0.0 };
+        if recess > 0.0 && p.far >= out - recess {
+            return Some(0);
+        }
+        if p.far >= out - 2.0 {
+            if size == 1 && (fy == (8 + b.storey - 5) / 2 || (u - r * 0.36).abs() < 0.6) {
+                return Some(b.trim);
+            }
+            return Some(window_glass(b.seed, p.side, floor, -3, false));
+        }
+        return Some(kind(PLASTER, grey(13)));
+    }
+    Some(b.wall)
+}
+
+/// Synthetic 3D bay-window projection in `What::By` for flat-fronted street walls (#834, #1407, #2580).
+/// Dispatches cleanly across `Canted`, `Square`, `Round`, and `Turret` bay forms.
 pub(super) fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, size: i32) -> Option<Kind> {
+    if b.traits.bay_form == BayForm::Turret {
+        return corner_turret_at(b, p, up, top, street_y, size);
+    }
     let (bay, centre, half, canted, wide_front) = projected_module(b, p, up, top, street_y)?;
     let base = p.shop.map_or(b.storey.max(p.house.bay_base), |shop| shop.bay_base);
     let mu = p.along - centre;
     if canted {
         return frontage::bay(b, p, up, top, size, bay, mu, half);
     }
-    let bay_half_w = if wide_front { (half - 2.5).clamp(7.5, 11.5) } else { (half - 3.5).clamp(7.0, 11.0) };
-    let (proj, front_half) = (4.0f32, (bay_half_w - 3.8).clamp(4.5, 6.5));
-    let base_out = (proj - (mu.abs() - front_half).max(0.0)).max(0.0);
+    let (base_out, front_half, is_round) = match b.traits.bay_form {
+        BayForm::Square => {
+            let bw = (half - 2.5).clamp(7.0, 12.0);
+            let out = if mu.abs() <= bw { 5.0 } else { 0.0 };
+            (out, (bw - 1.5).max(4.5), false)
+        }
+        BayForm::Round => {
+            let bw = (half - 2.0).clamp(7.5, 13.0);
+            let u = (mu.abs() / bw).min(1.0);
+            let out = 5.5 * (1.0 - u * u).max(0.0).sqrt();
+            (out, (bw * 0.78).max(4.5), true)
+        }
+        _ => {
+            let bay_half_w = if wide_front { (half - 2.5).clamp(7.5, 11.5) } else { (half - 3.5).clamp(7.0, 11.0) };
+            let (proj, fh) = (4.0f32, (bay_half_w - 3.8).clamp(4.5, 6.5));
+            ((proj - (mu.abs() - fh).max(0.0)).max(0.0), fh, false)
+        }
+    };
     if base_out <= 0.1 {
         return None;
     }
@@ -701,7 +972,7 @@ pub(super) fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, stree
     // Window opening with 1-cell recessed glazing, stained transom, slim sash mullions, and 3D interior backing.
     if has_win && fy >= eff_foot && fy < eff_head {
         let on_front_pane = mu.abs() < front_half - 0.8;
-        let on_cheek_pane = mu.abs() > front_half + 0.6 && base_out >= 1.6;
+        let on_cheek_pane = !is_round && b.traits.bay_form != BayForm::Square && mu.abs() > front_half + 0.6 && base_out >= 1.6;
         if on_front_pane || on_cheek_pane {
             let recess = if size == 1 { 1.0 } else { 0.0 };
             let glass_depth = if size == 1 { 2.0 } else { 1.9 };
@@ -750,16 +1021,43 @@ pub(super) fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, str
         return (w.has_opening && (w.fy == w.eff_head || w.fy == w.eff_foot - 1) && p.far < 1.5)
             .then_some(kind(CONCRETE, grey(4)));
     }
+    if b.traits.bay_form == BayForm::Recessed {
+        if b.special != 0 || p.looks & 2 == 0 || p.long < 8.0 || up >= top - 3 || street_y < b.storey || p.far >= 2.2 {
+            return None;
+        }
+        if p.shop.is_some_and(|shop| up <= shop.belt + 2) {
+            return None;
+        }
+        let wb = bay_window_layout(b, p, up, top, street_y)?;
+        let pilaster_u = (b.module as f32 * 0.5 - 2.2).max(wb.half + 1.0);
+        if p.far < 1.4 && wb.mu.abs() >= pilaster_u {
+            return Some(b.trim);
+        }
+        if wb.fy == 0 && wb.floor > 0 && p.far < 1.6 {
+            return Some(b.trim);
+        }
+        if wb.has_opening && wb.door == 0 && street_y - (wb.fy - wb.eff_foot) >= b.storey {
+            if (wb.fy == wb.eff_head || wb.fy == wb.eff_foot - 1) && wb.mu.abs() <= wb.half + 1.1 && p.far < 1.4 {
+                return Some(b.trim);
+            }
+        }
+        return None;
+    }
     if (!b.home && p.shop.is_none()) || b.special != 0 || p.looks & 2 == 0 || p.long < 8.0 || up >= top - 3 || street_y < 24 || p.far >= 3.0 {
         return None;
     }
     if detail & 16 != 0 && street_y < 36 {
         return None;
     }
-    if up < b.storey && detail & 12 != 0 {
+    if (up < b.storey || street_y < b.storey) && (detail & 12 != 0 || b.traits.suppresses_ground_sashes()) {
         return None;
     }
-    if is_style_c() && b.storey <= 60 && up >= b.storey && up < top - 6 && p.shop.is_none_or(|shop| up > shop.belt + 5) {
+    let min_sill_street = if b.ground_floor != 0 || b.traits.suppresses_ground_sashes() || b.traits.effective_base_kind().is_some() {
+        b.storey
+    } else {
+        3
+    };
+    if is_style_c() && b.storey <= 60 && up >= b.storey && street_y >= min_sill_street && up < top - 6 && p.shop.is_none_or(|shop| up > shop.belt + 5) {
         // Run the stringcourse even through the margins left at each end of a wall.
         let fy = up.rem_euclid(b.storey);
         if (fy == 0 && p.far <= 2.4) || (fy == 1 && p.far <= 1.4) {
@@ -777,13 +1075,13 @@ pub(super) fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, str
     }
     let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
     // Classic SF water-table / belt stringcourse with heritage frieze band dividing Floor 0 from upper storeys.
-    if p.shop.is_none() && wb.fy == 0 && wb.floor == 1 && up < top - 5 && p.far < 1.8 {
+    if p.shop.is_none() && wb.fy == 0 && wb.floor == 1 && street_y >= min_sill_street && up < top - 5 && p.far < 1.8 {
         return Some(pal.trim);
     }
     if p.shop.is_none() && wb.floor == 0 && wb.fy == b.storey - 1 && up < top - 6 && p.far < 1.1 {
         return Some(pal.accent);
     }
-    if !wb.has_opening || wb.door != 0 || (street_y - (wb.fy - wb.eff_foot) < 3) {
+    if !wb.has_opening || wb.door != 0 || (street_y - (wb.fy - wb.eff_foot) < min_sill_street) {
         return None;
     }
     if is_style_c() && wb.floor > 0 && street_y - (wb.fy - wb.eff_foot) >= 24 && p.far < 0.85 && wb.fy >= wb.eff_foot && wb.fy < wb.eff_head
@@ -811,6 +1109,7 @@ pub(super) fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, str
 pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32, size: i32, pitched: bool) -> Kind {
     let dark = kind(PLASTER, grey(13));
     let storey = b.storey;
+    let wall = wall_at(b, over_ground);
     if b.special == 1 {
         // The tower: flutes up its shaft, and under its top an arcade of open arches with the dark behind.
         let round = p.round as i32;
@@ -840,22 +1139,28 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
             }
             return if dy % 5 == 1 { kind(WOOD, grey(10)) } else { victorian_door_kind(b.seed) };
         }
-        if dy < 28 { return b.wall; }
+        if dy < 28 { return wall; }
     }
     let over_ground = p.house.threshold.map_or(over_ground, |g| up - g);
+    let wall = wall_at(b, over_ground);
     let wall_h_over_ground = top - up + over_ground;
     if let Some(k) = stoop_alcove(b, p, wall_h_over_ground, over_ground, deep, size) {
         return k;
     }
-    // Place the entry beside the garage, recessed cleanly inside trim jambs & lintels; never fall through to cut a
-    // Floor-0 window straight across the top of a garage door or front entry door (#60).
-    if detail != 0 && over_ground < storey {
+    // Place the entry beside (or centered between) garage bays, recessed cleanly inside trim jambs & lintels;
+    // never fall through to cut a ground-storey window straight across the top of a garage or entry door (#60, #2580).
+    if detail != 0 && over_ground >= 0 && over_ground < storey {
         let spec = stoop_spec(b, p, wall_h_over_ground);
-        let entry = spec.map_or_else(|| frontage::paired_entry(p.long), |s| s.center);
-        let entry_half = spec.map_or(5.0, |s| s.half_w);
+        let central_portal = b.traits.has_central_portal();
+        let entry = spec.map_or_else(
+            || if central_portal { p.long * 0.5 } else { frontage::paired_entry(p.long) },
+            |s| s.center,
+        );
+        let entry_half = spec.map_or(if central_portal { 7.5 } else { 5.0 }, |s| s.half_w);
+        let entry_guard = if central_portal { entry_half + 2.4 } else { frontage::ENTRY_HALF };
         let entry_top = spec.map_or(27, |s| s.portal_h);
-        if detail & 8 != 0 && (p.along - entry).abs() <= frontage::ENTRY_HALF {
-            if (4..=entry_top).contains(&over_ground) && (size > 2 || spec.is_none()) {
+        if detail & 8 != 0 && (p.along - entry).abs() <= entry_guard {
+            if (if central_portal { 0 } else { 4 }..=entry_top).contains(&over_ground) && (size > 2 || spec.is_none()) {
                 let jamb = (p.along - entry).abs() > entry_half - 0.8;
                 if over_ground >= entry_top - 1 || jamb {
                     return b.trim;
@@ -863,47 +1168,68 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
                 if deep < 1.1 && size == 1 {
                     return 0;
                 }
+                if central_portal {
+                    return if over_ground <= 3 || (p.along - entry).abs() < 0.7 {
+                        kind(STEEL, grey(11))
+                    } else {
+                        window_glass(b.seed, p.side, 0, -1, true)
+                    };
+                }
                 return if over_ground > entry_top - 6 { window_glass(b.seed, p.side, 0, -1, false) } else { victorian_door_kind(b.seed) };
             }
-            return b.wall;
+            return wall;
         }
-        let (garage, half_g) = frontage::garage_span(p.long);
-        if detail & 4 != 0 && (p.along - garage).abs() <= half_g {
-            if over_ground <= 23 {
-                let jamb = (p.along - garage).abs() > half_g - 1.2;
-                if over_ground == 23 || jamb {
-                    return b.trim;
+        if detail & 4 != 0 {
+            let dark_garages = b.traits.has_garages() || central_portal;
+            let (gspans, gn) = frontage::garage_spans(b, p);
+            for &(garage, half_g) in gspans[..gn].iter().flatten() {
+                if (p.along - garage).abs() <= half_g {
+                    if over_ground <= 23 {
+                        let jamb = (p.along - garage).abs() > half_g - 1.2;
+                        if over_ground == 23 || jamb {
+                            return b.trim;
+                        }
+                        if deep < (if dark_garages { 1.2 } else { 1.0 }) && size == 1 {
+                            return 0;
+                        }
+                        if dark_garages {
+                            return if over_ground % 5 == 0 { kind(STEEL, grey(11)) } else { kind(WOOD, grey(12)) };
+                        }
+                        return if over_ground % 5 == 0 { b.trim } else { kind(WOOD, grey(5)) };
+                    }
+                    return wall;
                 }
-                if deep < 1.0 && size == 1 {
-                    return 0;
-                }
-                return if over_ground % 5 == 0 { b.trim } else { kind(WOOD, grey(5)) };
             }
-            return b.wall;
-        }
-        // On a residential garage+entry ground floor, never squeeze a broken narrow window sliver into the small
-        // pier between the entry door and garage door (or beside them when < 1.2 m of wall remains) (#60).
-        if detail & 12 == 12 {
-            let lo = (entry - 6.8).min(garage - half_g) - 4.0;
-            let hi = (entry + 6.8).max(garage + half_g) + 4.0;
-            if p.along >= lo && p.along <= hi {
-                return b.wall;
+            // On a residential garage+entry ground floor, never squeeze a broken narrow window sliver into the small
+            // pier between the entry door and garage door (or beside them when < 1.2 m of wall remains) (#60).
+            if detail & 12 == 12 && !central_portal {
+                let (garage, half_g) = frontage::garage_span(p.long);
+                let lo = (entry - 6.8).min(garage - half_g) - 4.0;
+                let hi = (entry + 6.8).max(garage + half_g) + 4.0;
+                if p.along >= lo && p.along <= hi {
+                    return wall;
+                }
             }
         }
     }
-    // The cornice: the wall's last cells are trim (slim 1-cell verge on pitched gables so gable slopes stay clean).
-    if size <= 2 && up >= top - if pitched { 1 } else { 3 } {
+    // The cornice / roof cap: slim 1-cell verge on flat/gable eaves, 2-cell coping on parapets, 3-cell cornice band.
+    let cap_h = match b.traits.roof_edge {
+        RoofEdge::Flat | RoofEdge::Gable => 1,
+        RoofEdge::Parapet => 2,
+        RoofEdge::Inherit | RoofEdge::Cornice | RoofEdge::Mansard => if pitched { 1 } else { 3 },
+    };
+    if size <= 2 && up >= top - cap_h {
         return b.trim;
     }
     let Some(wb) = bay_window_layout(b, p, up, top, over_ground) else {
-        return b.wall;
+        return wall;
     };
     let chance = hash(wb.bay, wb.window_side as i32, b.seed);
     let crafted = is_style_c() && b.special == 0 && p.looks & 2 != 0 && p.long >= 8.0 && storey <= 60;
     if crafted && detail & 8 != 0 && over_ground < storey && wb.door == 0 {
         if let Some(spec) = stoop_spec(b, p, wall_h_over_ground) {
             if (p.along - wb.mu - spec.center).abs() < spec.half_w + wb.half + 3.5 {
-                return b.wall;
+                return wall;
             }
         }
     }
@@ -912,15 +1238,36 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
     } else {
         None
     };
+    let min_sill = if wb.floor > 0
+        && (b.ground_floor != 0 || b.traits.suppresses_ground_sashes() || b.traits.effective_base_kind().is_some())
+    {
+        storey
+    } else {
+        3
+    };
+    // Recessed-bay vertical trim pilasters on the outer wall skin (`BayForm::Recessed`, #2580).
+    if b.traits.bay_form == BayForm::Recessed
+        && size <= 2
+        && deep < size as f32
+        && p.looks & 2 != 0
+        && over_ground >= storey
+        && p.shop.is_none_or(|shop| up > shop.belt + 2)
+    {
+        let pilaster_u = (b.module as f32 * 0.5 - 2.0).max(wb.half + 1.0);
+        if wb.mu.abs() >= pilaster_u {
+            return b.trim;
+        }
+    }
     // Floor belt, sill, header lintel, framed spandrel apron, and flush jamb casing on the outer wall skin.
     // Preserved at size <= 2 (20 cm) so residential houses retain crisp architectural trim from 50-100 m away.
     if size <= 2 && deep < size as f32 {
-        if wb.fy == 0 && wb.floor > 0 && (crafted || !b.home || (wb.floor == 1 && p.looks & 2 != 0 && p.long >= 8.0))
+        if wb.fy == 0 && wb.floor > 0 && over_ground >= storey
+            && (crafted || !b.home || (wb.floor == 1 && p.looks & 2 != 0 && p.long >= 8.0))
             && p.shop.is_none_or(|shop| up > shop.belt + 5)
         {
             return b.trim;
         }
-        if wb.has_opening && wb.door == 0 && over_ground - (wb.fy - wb.eff_foot) >= 3 {
+        if wb.has_opening && wb.door == 0 && over_ground - (wb.fy - wb.eff_foot) >= min_sill {
             if wb.fy == wb.eff_foot - 1 && wb.mu.abs() < wb.half + 1.0 {
                 return b.trim;
             }
@@ -931,7 +1278,7 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
                     }
                 }
             }
-            if (b.home || crafted) && p.looks & 2 != 0 && p.long >= 8.0 {
+            if (b.home || crafted || b.traits.bay_form == BayForm::Recessed) && p.looks & 2 != 0 && p.long >= 8.0 {
                 if wb.fy == wb.eff_head && wb.mu.abs() < wb.half + 1.2 {
                     return b.trim;
                 }
@@ -947,10 +1294,28 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
             }
         }
     }
-    if !wb.has_opening || wb.mu.abs() >= wb.half || wb.fy < wb.eff_foot || wb.fy >= wb.eff_head || (over_ground - (wb.fy - wb.eff_foot) < 3 && wb.door == 0) {
-        return b.wall;
+    if !wb.has_opening || wb.mu.abs() >= wb.half || wb.fy < wb.eff_foot || wb.fy >= wb.eff_head || (over_ground - (wb.fy - wb.eff_foot) < min_sill && wb.door == 0) {
+        return wall;
     }
-    let storefront = wb.floor == 0 && p.looks & 2 != 0 && over_ground < storey && (b.ground_floor == 1 || b.ground_floor == 4 || !b.home);
+    // Semicircular arched head mask for `WindowStyle::Arched` (#2580).
+    let arch_spring = if b.traits.window_style == WindowStyle::Arched && wb.door == 0 && wb.floor > 0 {
+        let arch_r = wb.half.max(2.0);
+        let spring = (wb.eff_head - (arch_r.round() as i32).min((wb.eff_head - wb.eff_foot) / 3)).max(wb.eff_foot + 4);
+        if wb.fy > spring {
+            let dy = (wb.fy - spring) as f32;
+            let r2 = wb.mu * wb.mu + dy * dy;
+            if r2 >= (arch_r + 1.0) * (arch_r + 1.0) {
+                return wall;
+            }
+            if r2 >= (arch_r - 0.35) * (arch_r - 0.35) {
+                return b.trim;
+            }
+        }
+        Some(spring)
+    } else {
+        None
+    };
+    let storefront = wb.floor == 0 && p.looks & 2 != 0 && over_ground >= 0 && over_ground < storey && (b.ground_floor == 1 || b.ground_floor == 4 || !b.home);
     let upper_eligible = is_upper_parallax_eligible(b, p, wb.floor, up, over_ground, wb.door, storefront);
     let glass = if upper_eligible {
         window_glass_upper(b.seed, wb.window_side, wb.floor, wb.bay)
@@ -967,14 +1332,47 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
         dark
     };
     let sash_kind = b.trim;
+    let recessed_air = if b.traits.bay_form == BayForm::Recessed { 1.8 } else { 1.0 };
+    let recessed_glass = if b.traits.bay_form == BayForm::Recessed { 2.8 } else { 2.0 };
     match wb.door {
         4 => if deep < 2.0 * size as f32 { 0 } else { dark },
         3 => if deep < 1.0 { 0 } else { glass },
         2 => if deep < 1.0 && size == 1 { 0 } else { kind(WOOD, grey(4 + (chance >> 4) as u8 % 6)) },
         1 => if deep < 1.0 && size == 1 { 0 } else if wb.fy >= wb.eff_head - 4 { glass } else { kind(WOOD, colour((chance >> 6) as u8 % 24, 5 + (chance >> 12) as u8 % 2)) },
-        // A window sits a cell back in its wall, with 3D curtains/shutters or dark interior behind it.
+        // A window sits a cell back in its wall (deeper on `BayForm::Recessed`), with 3D curtains/shutters or dark interior behind it.
         _ if size > 1 => if deep < size as f32 { glass } else { room_backing },
-        _ => if deep < 1.0 { 0 } else if deep < 2.0 {
+        _ => if deep < recessed_air { 0 } else if deep < recessed_glass {
+            if wb.floor > 0 && b.traits.window_style != WindowStyle::Inherit {
+                let rel_y = wb.fy - wb.eff_foot;
+                let height = wb.eff_head - wb.eff_foot;
+                let steel = kind(STEEL, grey(11));
+                return match b.traits.window_style {
+                    WindowStyle::Inherit => unreachable!(),
+                    WindowStyle::Sash => {
+                        let center_m = wb.half >= 6.5 && wb.mu.abs() < 0.6;
+                        if center_m || rel_y == height / 2 { sash_kind } else { glass }
+                    }
+                    WindowStyle::Grouped => {
+                        let lights = if 2.0 * wb.half >= 18.0 { 3.0 } else { 2.0 };
+                        let across = (wb.mu + wb.half) / (2.0 * wb.half) * lights;
+                        let mullion = (across - across.round()).abs() * 2.0 * wb.half / lights < 0.7
+                            && across.round() > 0.0
+                            && across.round() < lights;
+                        if mullion || rel_y == (height * 3) / 5 { sash_kind } else { glass }
+                    }
+                    WindowStyle::Arched => {
+                        let spring = arch_spring.unwrap_or(wb.eff_head);
+                        let mid = (spring - wb.eff_foot) / 2;
+                        if wb.fy == spring || rel_y == mid { sash_kind } else { glass }
+                    }
+                    WindowStyle::Ribbon => {
+                        if p.along.rem_euclid(12.0) < 0.9 { steel } else { glass }
+                    }
+                    WindowStyle::FullHeight => {
+                        if p.along.rem_euclid(12.0) < 0.9 || rel_y == height / 3 { steel } else { glass }
+                    }
+                };
+            }
             if wb.floor > 0 && p.looks & 2 != 0
                 && let Some(pane) = p.house.family.glazing(&wb, glass, sash_kind) {
                 return pane;

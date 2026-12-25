@@ -73,6 +73,7 @@ let checks = [
   ['wasm-pillars-ffi', 'node', ['test/wasm-pillars-ffi.mjs'], false],
   ['ffi-abi', 'node', ['test/ffi-abi.mjs'], false],
   ['core-decoupling', 'node', ['test/core-decoupling.mjs'], false],
+  ['place-rules-arc1', 'node', ['test/place-rules-arc1.mjs'], false],
   ['style-flag', 'node', ['test/style-flag.mjs'], false],
   ['buffer-qa', 'node', ['--test', 'test/buffer-qa.mjs'], false, here, { noCore: true }],
   ['fov', 'node', ['test/fov.mjs'], false, here, { noCore: true }],

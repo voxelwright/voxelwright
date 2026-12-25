@@ -125,6 +125,7 @@ export const RULES = [
   [/^engine\/sf\/standing-out\.mjs$/, 'shared mirror protrusion scan (car-detail, sculpt-cars)', ['car-detail', 'sculpt-cars']],
   [/^engine\/sf\/wheel-rim\.mjs$/, 'shared alloy rim centre baker and triangle-soup reduction (wheel-pack)', ['wheel-pack']],
   [/^engine\/sf\/(road-surface(-fetch)?\.mjs|road-surface-data\.json|road-marks-test\.mjs)$/, 'SF street markings, lane geometry and source data', ['road-marks', 'street', ...REALM]],
+  [/^engine\/sf\/place-rules\.mjs$/, 'streamed WRL1/ARC1 place rules and compositional building traits (#1505, #2580)', ['core', 'place-rules-arc1', 'core-decoupling', 'ffi-abi']],
   [/^engine\/sf\//, "the SF realm's build and data", ['street', ...REALM]],
   [/^engine\/player\//, 'the static host and player', ['types', ...REALM]],
   [/^engine\/(blocks|kit)\//, 'the Voxelmorphism kit and its stage, which the SF realm carries', ['types', 'blocks', ...REALM]],

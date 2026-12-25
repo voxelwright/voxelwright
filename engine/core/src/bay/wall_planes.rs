@@ -2,7 +2,7 @@
 //! bearing but the grid's is a flight of 10 cm steps. The primary pass still
 //! finds the cell, so holes, openings and collision stay the tree's own, and
 //! then draws an intact outermost cell on the plane it was cut from.
-use super::{STATE, is_style_c, landmark_near, landmark_on_wall, street_faces};
+use super::{RoofEdge, STATE, is_style_c, landmark_near, landmark_on_wall, street_faces};
 use std::cell::RefCell;
 
 /// Cells a bin, bins a side, and words a plane. The page's shader shares them
@@ -74,12 +74,19 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                     if landmark && landmark_on_wall(p, mid, n, long, (b.base + eave) / 2) { continue; }
                     let storey = b.storey.clamp(1, 255);
                     let street = a[2] & 2 != 0 && long <= 480.0 && (39..=260).contains(&(eave - b.base))
-                        && (b.home || b.ground_floor == 1) && b.storey >= 20 && b.module >= 10;
+                        && (b.home || b.ground_floor == 1 || b.traits.has_any()) && b.storey >= 20 && b.module >= 10;
                     let uphill = p.ground(a[0], a[1]).max(p.ground(c[0], c[1]));
                     let shop = p.segments_for(i, 1).iter().filter(|s| s.display.is_some()).map(|s| s.grade + 42).max();
                     let clear = (uphill + if b.ground_floor == 1 { 42 } else { 24 }).max(shop.unwrap_or(i32::MIN));
                     let first = if street && family.belted() { ((clear - b.base + storey - 1).div_euclid(storey)).clamp(1, 255) } else { 255 };
-                    let cornice = street && family.bracketed() && long >= 10.0 && a[2] & 131 == 131;
+                    let cornice = street
+                        && long >= 10.0
+                        && a[2] & 131 == 131
+                        && match b.traits.roof_edge {
+                            RoofEdge::Flat | RoofEdge::Parapet | RoofEdge::Gable | RoofEdge::Mansard => false,
+                            RoofEdge::Cornice => true,
+                            RoofEdge::Inherit => family.bracketed(),
+                        };
                     let main_upper_host = long >= b.module as f32;
                     planes.push(Plane {
                         x: mid[0] - corner[0] as f32, z: mid[1] - corner[1] as f32, half: long * 0.5, n,

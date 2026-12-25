@@ -697,6 +697,108 @@ pub(super) fn lidar_pole(flags: i32, height: i32) -> bool {
 /// How far out of its outline a building may put cells: a bay window, a cornice.
 pub(super) const OUT: i32 = 15;
 
+/// Parsed compositional facade traits attached to a [`Building`] (`ARC1`, #2580).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct BuildingTraits {
+    pub(super) bay_form: BayForm,
+    pub(super) bay_count: u8,
+    pub(super) ground: GroundStyle,
+    pub(super) roof_edge: RoofEdge,
+    pub(super) window_style: WindowStyle,
+    pub(super) sockets: u8,
+    pub(super) base_kind: Kind,
+}
+
+impl BuildingTraits {
+    #[inline]
+    pub(super) const fn has_any(self) -> bool {
+        !matches!(self.bay_form, BayForm::Inherit)
+            || self.bay_count != 0
+            || !matches!(self.ground, GroundStyle::Inherit)
+            || !matches!(self.roof_edge, RoofEdge::Inherit)
+            || !matches!(self.window_style, WindowStyle::Inherit)
+            || self.sockets != 0
+            || self.base_kind != 0
+    }
+
+    #[inline]
+    pub(super) const fn is_authoritative(self) -> bool {
+        self.sockets & trait_sockets::SOCKETS_AUTHORITATIVE != 0
+    }
+
+    #[inline]
+    pub(super) const fn forbids_awning(self) -> bool {
+        self.is_authoritative() && (self.sockets & trait_sockets::AWNING == 0)
+    }
+
+    #[inline]
+    pub(super) const fn has_two_fire_escapes(self) -> bool {
+        self.sockets & trait_sockets::TWO_FIRE_ESCAPES != 0
+    }
+
+    #[inline]
+    pub(super) const fn has_central_portal(self) -> bool {
+        (self.sockets & trait_sockets::CENTRAL_PORTAL != 0)
+            || matches!(self.ground, GroundStyle::LobbyPortal)
+    }
+
+    #[inline]
+    pub(super) const fn has_garages(self) -> bool {
+        (self.sockets & trait_sockets::GARAGES != 0)
+            || matches!(self.ground, GroundStyle::Garage | GroundStyle::GarageStoop)
+    }
+
+    #[inline]
+    pub(super) const fn effective_base_kind(self) -> Option<Kind> {
+        if self.base_kind != 0 {
+            Some(self.base_kind)
+        } else if self.sockets & trait_sockets::DARK_BASE != 0 {
+            Some(kind(PLASTER, grey(11)))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) const fn suppresses_ground_sashes(self) -> bool {
+        self.has_central_portal()
+            || self.has_garages()
+            || matches!(
+                self.ground,
+                GroundStyle::Plain
+                    | GroundStyle::Garage
+                    | GroundStyle::LobbyPortal
+                    | GroundStyle::GarageStoop
+            )
+    }
+
+    #[inline]
+    pub(super) const fn pack_u32(self) -> u32 {
+        (self.bay_form as u32 & 0x0F)
+            | ((self.bay_count as u32 & 0x0F) << 4)
+            | ((self.ground as u32 & 0x0F) << 8)
+            | ((self.roof_edge as u32 & 0x0F) << 12)
+            | ((self.window_style as u32 & 0x0F) << 16)
+            | ((self.sockets as u32 & 0x7F) << 20)
+    }
+
+    #[inline]
+    pub(super) fn unpack(word: u32, base_word: u32) -> Option<Self> {
+        if (word >> 27) != 0 || (base_word >> 16) != 0 {
+            return None;
+        }
+        Some(Self {
+            bay_form: BayForm::from_u8((word & 0x0F) as u8)?,
+            bay_count: ((word >> 4) & 0x0F) as u8,
+            ground: GroundStyle::from_u8(((word >> 8) & 0x0F) as u8)?,
+            roof_edge: RoofEdge::from_u8(((word >> 12) & 0x0F) as u8)?,
+            window_style: WindowStyle::from_u8(((word >> 16) & 0x0F) as u8)?,
+            sockets: ((word >> 20) & 0x7F) as u8,
+            base_kind: (base_word & 0xFFFF) as Kind,
+        })
+    }
+}
+
 pub(super) struct Building {
     pub(super) first: usize,
     pub(super) count: usize,
@@ -722,6 +824,8 @@ pub(super) struct Building {
     pub(super) eave_med: i32,
     pub(super) low: [i32; 2],
     pub(super) high: [i32; 2],
+    /// Compositional facade overrides from streamed `ARC1` traits (#2580).
+    pub(super) traits: BuildingTraits,
 }
 
 impl Building {
@@ -950,6 +1054,7 @@ pub fn load() -> i32 {
         let rules = st.rules.borrow();
         pack.apply_cleared_lots(&rules.cleared_lots);
         pack.apply_no_shops(&rules);
+        pack.apply_building_traits(&rules.building_traits);
         // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580),
         // and those beside it on the same line.
         let mut gone = Vec::new();
@@ -1090,6 +1195,234 @@ impl Pack {
         }
     }
 
+    /// Applies zero-rebake `ARC1` compositional building traits on tile ingest (both raw `BAY1` and cooked `BAYC`, #2580).
+    pub(super) fn apply_building_traits(&mut self, traits: &[BuildingTrait]) {
+        if traits.is_empty() || self.buildings.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        let mut grade_samples = Vec::new();
+        for bi in 0..self.buildings.len() {
+            let (first, count, special, stands, low, high, eave_med, base) = {
+                let b = &self.buildings[bi];
+                (b.first, b.count, b.special, b.stands(), b.low, b.high, b.eave_med, b.base)
+            };
+            if !stands || special != 0 || count == 0 || first.checked_add(count).is_none_or(|e| e > self.verts.len() || e > self.edge_len.len()) {
+                continue;
+            }
+            let key = crate::houses::record::key(low, high);
+            let Ok(idx) = traits.binary_search_by_key(&key, |t| t.key) else {
+                continue;
+            };
+            let t = traits[idx];
+            let bay_form = t.bay_form().unwrap_or(BayForm::Inherit);
+            let bay_count = t.bay_count();
+            let ground = t.ground().unwrap_or(GroundStyle::Inherit);
+            let roof_edge = t.roof_edge().unwrap_or(RoofEdge::Inherit);
+            let window_style = t.window_style().unwrap_or(WindowStyle::Inherit);
+
+            // Find primary (longest) street edge and compute street-edge median ground (not footprint min `b.base`).
+            let own = first..first + count;
+            let mut main_street: Option<usize> = None;
+            let mut primary_street_len = 0.0f32;
+            let mut max_any_len = 0.0f32;
+            grade_samples.clear();
+            let mut ring_start = 0usize;
+            for rel in 0..count {
+                let a = self.verts[first + rel];
+                let last = a[2] & 4 != 0 || rel + 1 == count;
+                let c = self.verts[first + if last { ring_start } else { rel + 1 }];
+                if last {
+                    ring_start = rel + 1;
+                }
+                let len = self.edge_len[first + rel];
+                if len.is_finite() {
+                    max_any_len = max_any_len.max(len);
+                    if a[2] & 2 != 0 {
+                        if main_street.is_none() || len > primary_street_len {
+                            main_street = Some(rel);
+                            primary_street_len = len;
+                        }
+                        if t.floors > 0 && len >= 1.0 && !self.ground.is_empty() {
+                            let steps = ((len / 20.0).ceil() as usize).clamp(1, 16);
+                            for s in 0..steps {
+                                let frac = (s as f32 + 0.5) / steps as f32;
+                                let sx = a[0] + ((c[0] - a[0]) as f32 * frac).round() as i32;
+                                let sz = a[1] + ((c[1] - a[1]) as f32 * frac).round() as i32;
+                                grade_samples.push(self.ground(sx, sz));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let new_storey = if t.floors > 0 {
+                let street_grade_med = if !grade_samples.is_empty() {
+                    grade_samples.sort_unstable();
+                    grade_samples[grade_samples.len() / 2]
+                } else if !self.ground.is_empty() {
+                    for v in &self.verts[own.clone()] {
+                        grade_samples.push(self.ground(v[0], v[1]));
+                    }
+                    grade_samples.sort_unstable();
+                    grade_samples[grade_samples.len() / 2]
+                } else {
+                    base
+                };
+                Some(((eave_med - street_grade_med) / i32::from(t.floors)).clamp(24, 52))
+            } else {
+                None
+            };
+
+            let b = &mut self.buildings[bi];
+            if t.wall != 0 {
+                b.wall = t.wall as Kind;
+                b.guessed_wall = false;
+            }
+            if t.trim != 0 {
+                b.trim = t.trim as Kind;
+            }
+            if t.base_kind != 0 {
+                b.traits.base_kind = t.base_kind as Kind;
+            }
+            if let Some(storey) = new_storey {
+                b.storey = storey;
+            }
+            if bay_form != BayForm::Inherit {
+                b.traits.bay_form = bay_form;
+            }
+            if bay_count > 0 {
+                b.traits.bay_count = bay_count;
+                let span = if primary_street_len >= 1.0 { primary_street_len } else { max_any_len };
+                if span >= 1.0 {
+                    b.module = ((span / f32::from(bay_count)).floor() as i32).clamp(18, 52);
+                }
+            }
+            if ground != GroundStyle::Inherit {
+                b.traits.ground = ground;
+                b.ground_floor = match ground {
+                    GroundStyle::Inherit => b.ground_floor,
+                    GroundStyle::Plain | GroundStyle::Stoop | GroundStyle::GarageStoop => 0,
+                    GroundStyle::Shop => 1,
+                    GroundStyle::Garage => 2,
+                    GroundStyle::LobbyPortal => 4,
+                    GroundStyle::Arcade => 5,
+                };
+            }
+            if roof_edge != RoofEdge::Inherit {
+                b.traits.roof_edge = roof_edge;
+            }
+            if window_style != WindowStyle::Inherit {
+                b.traits.window_style = window_style;
+            }
+            b.traits.sockets = t.sockets;
+
+            // Update street-edge vertex `detail` bits (high byte of `v[2]`).
+            let auth = t.sockets & trait_sockets::SOCKETS_AUTHORITATIVE != 0;
+            let want_awning = t.sockets & trait_sockets::AWNING != 0;
+            let want_fire_escape = t.sockets & (trait_sockets::FIRE_ESCAPE | trait_sockets::TWO_FIRE_ESCAPES) != 0;
+            let want_garage = (t.sockets & trait_sockets::GARAGES != 0)
+                || matches!(ground, GroundStyle::Garage | GroundStyle::GarageStoop);
+            let want_side_garage = (t.sockets & trait_sockets::GARAGES != 0) || ground == GroundStyle::Garage;
+            let want_stoop = (t.sockets & trait_sockets::CENTRAL_PORTAL != 0)
+                || matches!(ground, GroundStyle::LobbyPortal | GroundStyle::Stoop | GroundStyle::GarageStoop);
+            let effective_bay_form = b.traits.bay_form;
+            let effective_roof_edge = b.traits.roof_edge;
+
+            for rel in 0..count {
+                let v = &mut self.verts[first + rel];
+                let len = self.edge_len[first + rel];
+                let is_street = v[2] & 2 != 0;
+                let is_main = main_street == Some(rel);
+
+                // Cornice bit (2): disable on Flat/Parapet/Gable, enable on explicit Cornice street edges.
+                match effective_roof_edge {
+                    RoofEdge::Flat | RoofEdge::Parapet | RoofEdge::Gable => {
+                        v[2] &= !(2 << 24);
+                    }
+                    RoofEdge::Cornice if is_street => {
+                        v[2] |= 2 << 24;
+                    }
+                    RoofEdge::Inherit | RoofEdge::Cornice | RoofEdge::Mansard => {}
+                }
+
+                // Bay bit (1)
+                match effective_bay_form {
+                    BayForm::None | BayForm::Recessed => {
+                        v[2] &= !(1 << 24);
+                    }
+                    BayForm::Canted | BayForm::Round | BayForm::Square | BayForm::Turret => {
+                        if is_street && len >= 18.0 {
+                            v[2] |= 1 << 24;
+                        } else if auth {
+                            v[2] &= !(1 << 24);
+                        }
+                    }
+                    BayForm::Inherit => {
+                        if auth {
+                            v[2] &= !(1 << 24);
+                        }
+                    }
+                }
+
+                // Awning bit (16)
+                if auth {
+                    if want_awning && is_street && len >= 12.0 {
+                        v[2] |= 16 << 24;
+                    } else {
+                        v[2] &= !(16 << 24);
+                    }
+                } else if want_awning && is_street && len >= 12.0 {
+                    v[2] |= 16 << 24;
+                }
+
+                // Fire escape bit (32)
+                if auth {
+                    if want_fire_escape && is_main && len >= 20.0 {
+                        v[2] |= 32 << 24;
+                    } else {
+                        v[2] &= !(32 << 24);
+                    }
+                } else if want_fire_escape && is_main && len >= 20.0 {
+                    v[2] |= 32 << 24;
+                }
+
+                // Garage bit (4)
+                let edge_garage = (want_garage && is_main && len >= 28.0)
+                    || (want_side_garage && is_street && !is_main && len >= 45.0);
+                if auth {
+                    if edge_garage {
+                        v[2] |= 4 << 24;
+                    } else {
+                        v[2] &= !(4 << 24);
+                    }
+                } else if edge_garage {
+                    v[2] |= 4 << 24;
+                } else if ground == GroundStyle::Shop && !want_garage {
+                    v[2] &= !(4 << 24);
+                }
+
+                // Stoop / portal bit (8)
+                let edge_stoop = want_stoop && is_main && len >= 25.0;
+                if auth {
+                    if edge_stoop {
+                        v[2] |= 8 << 24;
+                    } else {
+                        v[2] &= !(8 << 24);
+                    }
+                } else if edge_stoop {
+                    v[2] |= 8 << 24;
+                } else if ground == GroundStyle::Shop && !want_stoop {
+                    v[2] &= !(8 << 24);
+                }
+            }
+            changed = true;
+        }
+        if changed && !self.segments.is_empty() {
+            self.fit_segments();
+        }
+    }
+
     pub(super) fn heap_bytes(&self) -> usize {
         self.ground.capacity() * 2
             + self.top.capacity() * 2
@@ -1181,7 +1514,7 @@ pub fn least_step(size: i32) -> i32 {
 
 pub(super) const MAGIC_BAY1: u32 = 0x3159_4142; // 'BAY1'
 pub(super) const MAGIC_BAYC: u32 = 0x4359_4142; // 'BAYC'
-pub(super) const BAYC_VERSION: u32 = 2;
+pub(super) const BAYC_VERSION: u32 = 3;
 pub(super) const WIRE_DARK_KIND: i32 = 12 | (14 << 8);
 pub(super) const WIRE_MAX_RADIUS: i32 = 3;
 
@@ -1202,7 +1535,7 @@ pub(super) fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
     let stored_lows = if omit_lows { 0 } else { p.lows.len() };
     let total = 128usize
         + p.restored_sidewalk.len() * 8
-        + p.buildings.len() * 56
+        + p.buildings.len() * 64
         + p.skybridges.len() * 44
         + p.verts.len() * 12
         + p.edge_len.len() * 4
@@ -1285,6 +1618,8 @@ pub(super) fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         push_i32(out, b.low[1]);
         push_i32(out, b.high[0]);
         push_i32(out, b.high[1]);
+        push_u32(out, b.traits.pack_u32());
+        push_u32(out, u32::from(b.traits.base_kind));
     }
     for s in &p.skybridges {
         push_u32(out, s.bldg as u32);
@@ -1476,9 +1811,9 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
     refill(&mut pack.restored_sidewalk, take(n_restored.checked_mul(8)?)?
         .as_chunks::<8>().0.iter()
         .map(|w| u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]])));
-    let bldg_bytes = take(n_buildings.checked_mul(56)?)?;
+    let bldg_bytes = take(n_buildings.checked_mul(64)?)?;
     reset_vec(&mut pack.buildings, n_buildings);
-    for c in bldg_bytes.as_chunks::<56>().0 {
+    for c in bldg_bytes.as_chunks::<64>().0 {
         let first = u32_at(c, 0) as usize;
         let count = u32_at(c, 4) as usize;
         if count == 0 || first.checked_add(count)? > n_verts {
@@ -1489,6 +1824,7 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
         let storey = i32_at(c, 16);
         let module = i32_at(c, 20);
         let flags = u32_at(c, 24);
+        let traits = BuildingTraits::unpack(u32_at(c, 56), u32_at(c, 60))?;
         pack.buildings.push(Building {
             first,
             count,
@@ -1507,6 +1843,7 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
             eave_med: i32_at(c, 36),
             low: [i32_at(c, 40), i32_at(c, 44)],
             high: [i32_at(c, 48), i32_at(c, 52)],
+            traits,
         });
     }
     let sb_bytes = take(n_skybridges.checked_mul(44)?)?;
@@ -1907,6 +2244,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             eave_med: r[5] + 2 * ((style & 255).max(20) as i32 * if style >> 19 & 1 == 1 { 3 } else { 1 }),
             low: [own.iter().map(|v| v[0]).min()?, own.iter().map(|v| v[1]).min()?],
             high: [own.iter().map(|v| v[0]).max()?, own.iter().map(|v| v[1]).max()?],
+            traits: BuildingTraits::default(),
         });
     }
     if style_c {

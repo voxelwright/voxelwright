@@ -3,7 +3,7 @@
 //! line up with the rest of the building, even where a hill buries the first storey.
 
 use super::segments::{self, Family, Use};
-use super::{Building, Pack, Probe, STATE, window_glass};
+use super::{BayForm, Building, Pack, Probe, RoofEdge, STATE, window_glass};
 use crate::arch::{self, VictorianPalette};
 use crate::fittings::{self, PlacedFitting, Proxy, Sort};
 use crate::kinds::*;
@@ -68,10 +68,112 @@ pub(super) fn garage_span(length: f32) -> (f32, f32) {
     (length * 0.66, (length * 0.23).min(19.0))
 }
 
+/// Returns up to 2 `(center_along, half_width)` garage bay spans on a street front.
+/// Multi-unit apartment buildings with `CENTRAL_PORTAL` + `GARAGES` place 1–2 recessed garage bays
+/// flanking the centered portal; standalone `GARAGES` without a portal place 1–2 balanced bays;
+/// legacy buildings keep the single `garage_span`.
+pub(super) fn garage_spans(b: &Building, p: &Probe) -> ([Option<(f32, f32)>; 2], usize) {
+    let has_portal = b.traits.has_central_portal() && (p.looks >> 24) & 8 != 0;
+    if has_portal {
+        let portal_half = if p.long >= 80.0 { 9.0 } else if p.long >= 50.0 { 7.5 } else { 6.0 };
+        let portal_outer = portal_half + 3.0;
+        let wing = p.long * 0.5 - portal_outer - 8.0;
+        if wing >= 24.0 {
+            let half_g = (wing * 0.42).clamp(11.0, 18.0);
+            let left_c = 4.0 + wing * 0.5;
+            let right_c = p.long - 4.0 - wing * 0.5;
+            return ([Some((left_c, half_g)), Some((right_c, half_g))], 2);
+        }
+        let right_lo = p.long * 0.5 + portal_outer + 2.0;
+        let right_hi = p.long - 3.0;
+        if right_hi - right_lo >= 20.0 {
+            let half_g = ((right_hi - right_lo) * 0.44).clamp(9.0, 15.0);
+            return ([Some(((right_lo + right_hi) * 0.5, half_g)), None], 1);
+        }
+        return ([None, None], 0);
+    }
+    if b.traits.has_garages() && (p.looks >> 24) & 8 == 0 {
+        if p.long >= 100.0 {
+            let half_g = (p.long * 0.16).clamp(12.0, 19.0);
+            return ([Some((p.long * 0.28, half_g)), Some((p.long * 0.72, half_g))], 2);
+        }
+        if p.long >= 28.0 {
+            let half_g = (p.long * 0.36).clamp(10.0, 18.0);
+            return ([Some((p.long * 0.5, half_g)), None], 1);
+        }
+        return ([None, None], 0);
+    }
+    let (u, half) = garage_span(p.long);
+    ([Some((u, half)), None], 1)
+}
+
+/// Returns `(center_along, half_width)` for each fire-escape stack on a street edge:
+/// 2 symmetric stacks at `0.28 * long` and `0.72 * long` when `TWO_FIRE_ESCAPES` is set on a wide
+/// front (`long >= 140` cells), otherwise 1 centered stack at `0.5 * long`.
+#[inline]
+pub(super) fn fire_escape_stacks(b: &Building, long: f32, style_c: bool) -> ([Option<(f32, f32)>; 2], usize) {
+    if b.traits.has_two_fire_escapes() && long >= 140.0 {
+        let half = if style_c {
+            (long * 0.14).clamp(9.0, 12.0)
+        } else {
+            (long * 0.12).clamp(6.0, 11.0)
+        };
+        ([Some((long * 0.28, half)), Some((long * 0.72, half))], 2)
+    } else {
+        let centre = long * 0.5;
+        let half = if style_c {
+            (centre - 1.0).min(15.0)
+        } else {
+            (centre - 1.0).min(12.0)
+        };
+        let min_half = if style_c { 9.0 } else { 6.0 };
+        if half >= min_half {
+            ([Some((centre, half)), None], 1)
+        } else {
+            ([None, None], 0)
+        }
+    }
+}
+
+/// Finds which corners (`1` = start `along == 0`, `2` = end `along == long`) of edge `p.side`
+/// meet another street-facing edge on the same footprint ring, for `BayForm::Turret`.
+fn street_corner_mask(pack: &Pack, b: &Building, p: &Probe) -> u8 {
+    let side = p.side as usize;
+    if side < b.first || side >= b.first + b.count || b.first + b.count > pack.verts.len() {
+        return 0;
+    }
+    let end_all = b.first + b.count;
+    let ring_start = if side > b.first {
+        b.first + pack.verts[b.first..side].iter().rposition(|v| v[2] & 4 != 0).map_or(0, |i| i + 1)
+    } else {
+        b.first
+    };
+    let ring_end = (side..end_all)
+        .find(|&i| pack.verts[i][2] & 4 != 0)
+        .map_or(end_all, |i| i + 1);
+    let ring_len = ring_end - ring_start;
+    if ring_len < 3 {
+        return 0;
+    }
+    let prev = if side > ring_start { side - 1 } else { ring_end - 1 };
+    let next = if side + 1 < ring_end { side + 1 } else { ring_start };
+    let mut mask = 0u8;
+    if pack.verts[prev][2] & 2 != 0 {
+        mask |= 1;
+    }
+    if pack.verts[next][2] & 2 != 0 {
+        mask |= 2;
+    }
+    mask
+}
+
 // One layout for a sampled wall column and the nearby street planes. Keep
 // the residential layout intact underneath the local tenant override.
 pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
     p.house = house(pack, b, p);
+    if b.traits.bay_form == BayForm::Turret && p.looks & 2 != 0 {
+        p.house.turret_corners = street_corner_mask(pack, b, p);
+    }
     if !pack.segments.is_empty() {
         if let Some(first) = pack.segments_for(b.first, b.count).first() {
             p.house.family = first.family;
@@ -117,7 +219,7 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
                     p.house.lintel = Some(p.house.lintel.map_or(belt, |h| h.max(belt)));
                 }
                 if (display.lo..display.hi).contains(&p.along) {
-                    if display.canopy {
+                    if display.canopy && !b.traits.forbids_awning() {
                         p.looks |= 16 << 24;
                     }
                     p.shop = Some(Shop {
@@ -232,7 +334,7 @@ impl Shop {
             return b.trim;
         }
         if edge < 1.5 {
-            return b.wall;
+            return super::wall_at(b, street_y);
         }
         if edge < 3.0 || cap <= 5 || cap == 11 {
             return frame;
@@ -262,6 +364,9 @@ impl Shop {
             }
         } else {
             if up <= self.sill {
+                if let Some(base_k) = b.traits.effective_base_kind() {
+                    return if up == self.sill { frame } else { base_k };
+                }
                 return if up == self.sill { frame } else { kind(CONCRETE, (frame >> 8) as u8) };
             }
             let span = end - start;
@@ -325,7 +430,7 @@ impl Shop {
             return Some(b.trim);
         }
         let edge = self.u.min(self.width - self.u);
-        if p.looks >> 24 & 16 == 0 || edge < 2.0 || p.far >= 12.0 {
+        if p.looks >> 24 & 16 == 0 || b.traits.forbids_awning() || edge < 2.0 || p.far >= 12.0 {
             return None;
         }
         // The voxel soffit carries the shadow and collision. Keep it level and
@@ -338,11 +443,18 @@ impl Shop {
 // Every column of a landing needs the same start height, even when it
 // crosses an uphill lintel. Check both the ground and the shop sections under it.
 pub(super) fn escape_min(pack: &Pack, b: &Building, p: &Probe) -> i32 {
-    let centre = p.long * 0.5;
-    let half = (centre - 1.0).min(15.0);
-    if p.inside || p.looks >> 24 & 32 == 0 || p.far >= 11.0 || half < 9.0 || (p.along - centre).abs() > half {
+    if p.inside || p.looks >> 24 & 32 == 0 || p.far >= 11.0 {
         return 0;
     }
+    let (stacks, n) = fire_escape_stacks(b, p.long, true);
+    let Some((centre, half)) = stacks[..n]
+        .iter()
+        .flatten()
+        .copied()
+        .find(|&(c, h)| (p.along - c).abs() <= h)
+    else {
+        return 0;
+    };
     let (a, c) = wall_edge(pack, b, p);
     let dx = (c[0] - a[0]) as f32 / p.long;
     let dz = (c[1] - a[1]) as f32 / p.long;
@@ -425,11 +537,16 @@ pub(super) fn fits_sash(storey: i32, base: i32, top: i32, canted: bool) -> bool 
 /// Open ironwork. The stair treads recede behind the front railing, with a
 /// continuous sloping stringer connecting them to the next landing.
 pub(super) fn fire_escape(b: &Building, p: &Probe, up: i32, top: i32, size: i32) -> Option<Kind> {
-    let half = (p.long * 0.5 - 1.0).min(15.0);
-    let x = p.along - p.long * 0.5;
-    if half < 9.0 || x.abs() > half || p.far >= 11.0 {
+    if p.far >= 11.0 {
         return None;
     }
+    let (stacks, n) = fire_escape_stacks(b, p.long, true);
+    let (centre, half) = stacks[..n]
+        .iter()
+        .flatten()
+        .copied()
+        .find(|&(c, h)| (p.along - c).abs() <= h)?;
+    let x = p.along - centre;
     let y = (up + 2).rem_euclid(b.storey);
     let landing = up - y;
     if landing < p.escape_min || landing + 10 >= top - 5 {
@@ -503,7 +620,8 @@ pub(super) fn bay_module(b: &Building, p: &Probe) -> Option<(i32, f32, f32)> {
     let count = (p.long / module).floor();
     let start = (p.long - count * module) * 0.5;
     let index = ((p.along - start) / module).floor();
-    if index < 0.0 || index >= count || (count > 1.0 && (index as i32 + b.seed as i32) % 2 == 1) {
+    let authored_all = b.traits.bay_form.is_projecting() && b.traits.bay_count > 0;
+    if index < 0.0 || index >= count || (!authored_all && count > 1.0 && (index as i32 + b.seed as i32) % 2 == 1) {
         return None;
     }
     Some((index as i32, start + (index + 0.5) * module, module * 0.5))
@@ -579,6 +697,8 @@ pub(super) struct House {
     pub(super) steps: Option<i32>,
     pub(super) garage: Option<i32>,
     pub(super) bay_base: i32,
+    /// Bit 0 = start corner (`along == 0`) meets a street edge; bit 1 = end corner (`along == long`) meets a street edge.
+    pub(super) turret_corners: u8,
 }
 
 pub(super) fn house(pack: &Pack, b: &Building, p: &Probe) -> House {
@@ -911,36 +1031,33 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
 
                 // 1. Fire escapes (one independent fitting per storey so losing one storey leaves others standing).
                 if detail & 32 != 0 && top > b.storey + 15 {
-                    let centre = long * 0.5;
-                    let (half, esc_min, width_cells, out_cells, kinds) = if style_c {
-                        let half = (centre - 1.0).min(15.0);
-                        let esc_min = if half >= 9.0 && !is_on_road(f64::from(centre), 5.0) {
-                            escape_min(pack, b, &mid_p).max(b.storey - 2)
-                        } else {
-                            i32::MAX
-                        };
-                        (
-                            half,
-                            esc_min,
-                            (2.0 * half).round().clamp(18.0, 30.0) as i16,
-                            11i16,
-                            [kind(STEEL, grey(5)), kind(STEEL, grey(7)), kind(STEEL, grey(9))],
-                        )
+                    let (stacks, stack_n) = fire_escape_stacks(b, long, style_c);
+                    let (out_cells, kinds) = if style_c {
+                        (11i16, [kind(STEEL, grey(5)), kind(STEEL, grey(7)), kind(STEEL, grey(9))])
                     } else {
-                        let half = (centre - 1.0).min(12.0);
-                        let esc_min = if half >= 6.0 { b.storey - 2 } else { i32::MAX };
-                        (
-                            half,
-                            esc_min,
-                            (2.0 * half).round().clamp(12.0, 24.0) as i16,
-                            10i16,
-                            [kind(STEEL, grey(13)), 0, kind(STEEL, grey(13))],
-                        )
+                        (10i16, [kind(STEEL, grey(13)), 0, kind(STEEL, grey(13))])
                     };
-                    if esc_min < i32::MAX {
+                    for (stack_idx, &(centre, half)) in stacks[..stack_n].iter().flatten().enumerate() {
+                        let stack_p = probe_at(centre);
+                        let (esc_min, width_cells) = if style_c {
+                            let esc_min = if half >= 9.0 && !is_on_road(f64::from(centre), 5.0) {
+                                escape_min(pack, b, &stack_p).max(b.storey - 2)
+                            } else {
+                                i32::MAX
+                            };
+                            (esc_min, (2.0 * half).round().clamp(18.0, 30.0) as i16)
+                        } else {
+                            let esc_min = if half >= 6.0 { b.storey - 2 } else { i32::MAX };
+                            (esc_min, (2.0 * half).round().clamp(12.0, 24.0) as i16)
+                        };
+                        if esc_min == i32::MAX {
+                            continue;
+                        }
+                        let sx = f64::from(a[0]) + dx * f64::from(centre);
+                        let sz = f64::from(a[1]) + dz * f64::from(centre);
                         let street_g = pack.ground(
-                            (mx + nx * 5.0).floor() as i32,
-                            (mz + nz * 5.0).floor() as i32,
+                            (sx + nx * 5.0).floor() as i32,
+                            (sz + nz * 5.0).floor() as i32,
                         );
                         let anchor_half = (half.floor() as i16 - 1).clamp(2, 14);
                         let rise_q = (b.storey.min(60) * 4) as i16;
@@ -955,8 +1072,9 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
                                 if let Some(pos32) = pos_on_wall(f64::from(centre), f64::from(b.base + landing + 10)) {
                                     let has_lower = landing - b.storey >= esc_min
                                         && (!style_c || b.base + landing - b.storey - street_g >= 23);
+                                    let sub = ((stack_idx as u32) << 8) | (k as u32 & 0xFF);
                                     out.push(PlacedFitting {
-                                        id: fittings::fitting_id(bkey, city_ordinal(0, edge_rel, k as u32)),
+                                        id: fittings::fitting_id(bkey, city_ordinal(0, edge_rel, sub)),
                                         sort: Sort::FireEscape,
                                         form: u8::from(!has_lower),
                                         proxy: Proxy::SolverOnly,
@@ -971,7 +1089,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
                                         mass,
                                         lit: false,
                                         fallen: false,
-                                        seed: crate::hash::hash3(b.low[0], b.low[1], k, b.seed ^ 0x4645_5343),
+                                        seed: crate::hash::hash3(b.low[0], b.low[1], k ^ ((stack_idx as i32) << 16), b.seed ^ 0x4645_5343),
                                     });
                                 }
                             }
@@ -982,7 +1100,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
 
                 // 2. Stoop / porch railings (`frontage::stair` iron handrails flanking projecting residential steps)
                 // and stoop hood corbel brackets (`bay/query.rs` portal hood supports).
-                if style_c && b.home && detail & 8 != 0 && long >= 25.0 {
+                if style_c && b.home && !b.traits.has_central_portal() && detail & 8 != 0 && long >= 25.0 {
                     if let Some(mid_spec) = super::stoop_spec(b, &mid_p, top) {
                         let entry_p = probe_at(mid_spec.center);
                         let g = pack.ground(entry_p.on[0].floor() as i32, entry_p.on[1].floor() as i32);
@@ -1073,7 +1191,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
                         let count = (long / module).floor() as i32;
                         (count, (long - count as f32 * module) * 0.5)
                     };
-                    let esc_half = (long * 0.5 - 1.0).min(15.0);
+                    let (esc_stacks, esc_n) = fire_escape_stacks(b, long, style_c);
                     for bi in 0..bay_count {
                         let u = if long < module {
                             long * 0.5
@@ -1083,7 +1201,9 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
                         if u < 4.0 || u > long - 4.0 {
                             continue;
                         }
-                        if detail & 32 != 0 && (u - long * 0.5).abs() <= esc_half + 4.0 {
+                        if detail & 32 != 0
+                            && esc_stacks[..esc_n].iter().flatten().any(|&(c, h)| (u - c).abs() <= h + 4.0)
+                        {
                             continue;
                         }
                         let p = probe_at(u);
@@ -1144,10 +1264,14 @@ pub(super) fn emit_pack_fittings(pack: &Pack, style_c: bool, out: &mut Vec<Place
                 let uses_frontage_cornice = flat_eave
                     && long >= min_len
                     && !pack.stepped_eave(b, mid_p.on, [-nx as f32, -nz as f32], eave)
-                    && match mid_p.house.family {
-                        Family::Victorian => a[2] & 2 != 0 && top >= 44,
-                        Family::Legacy => style_c && top >= 50 && (b.home || mid_p.shop.is_some()),
-                        _ => false,
+                    && match b.traits.roof_edge {
+                        RoofEdge::Flat | RoofEdge::Parapet | RoofEdge::Gable | RoofEdge::Mansard => false,
+                        RoofEdge::Cornice => a[2] & 2 != 0 && top >= 44,
+                        RoofEdge::Inherit => match mid_p.house.family {
+                            Family::Victorian => a[2] & 2 != 0 && top >= 44,
+                            Family::Legacy => style_c && top >= 50 && (b.home || mid_p.shop.is_some()),
+                            _ => false,
+                        },
                     };
                 if uses_frontage_cornice {
                     let rhythm = (long / 10.0).round().max(1.0) as i32;

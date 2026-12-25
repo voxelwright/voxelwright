@@ -1,7 +1,7 @@
 //! Nearby joinery is drawn on the actual wall planes. A row of surveyed bays can
 //! have a dozen short returns at the parapet but just one shop at street level.
 use super::segments::{Family, Use};
-use super::{Building, Pack, STATE, is_style_c, landmark_near, landmark_on_wall, pick};
+use super::{Building, Pack, RoofEdge, STATE, WindowStyle, is_style_c, landmark_near, landmark_on_wall, pick};
 use std::cell::RefCell;
 
 #[repr(C)]
@@ -248,9 +248,10 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
                 .iter()
                 .map(|v| (v[0] - a[0]) as f32 * nx + (v[1] - a[1]) as f32 * nz)
                 .fold(0.0, f32::max);
-            let covered = faces[..faces.len() - 1]
-                .iter()
-                .any(|v| v[2] >> 24 & 16 != 0);
+            let covered = !b.traits.forbids_awning()
+                && faces[..faces.len() - 1]
+                    .iter()
+                    .any(|v| v[2] >> 24 & 16 != 0);
             let segments = pack.segments_for(original, 1);
             let clipped = segments.first().is_some_and(|s| s.clipped);
             let count = super::frontage::sections(len);
@@ -381,7 +382,7 @@ pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
                         if b.ground_floor == 1 {
                             runs(p, b, [x, z], out);
                         }
-                        if b.home || b.ground_floor == 1 || !p.segments_for(b.first, b.count).is_empty() {
+                        if b.home || b.ground_floor == 1 || b.traits.has_any() || !p.segments_for(b.first, b.count).is_empty() {
                             joinery(p, b, [x, z], out);
                         }
                         let landmark = landmark_near(b);
@@ -512,7 +513,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
             let seed = b.seed + s.lo as u32;
             out.push(StreetFace {
                 x, z, nx, nz, width: display.hi - display.lo, ground: s.grade as f32,
-                seed: seed as f32, canopy: display.canopy as u8 as f32,
+                seed: seed as f32, canopy: (display.canopy && !b.traits.forbids_awning()) as u8 as f32,
                 edited: if display.entrance.is_some() { 4.0 } else { 0.0 },
                 form: 0.0, height: 39.0, glass: seed as f32,
             });
@@ -743,9 +744,19 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 stone(start, long);
             }
         }
+        let plain_coping = match b.traits.roof_edge {
+            RoofEdge::Flat | RoofEdge::Gable | RoofEdge::Cornice => false,
+            RoofEdge::Parapet | RoofEdge::Mansard => true,
+            RoofEdge::Inherit => !mid.house.family.bracketed(),
+        };
+        let bracketed_cornice = match b.traits.roof_edge {
+            RoofEdge::Flat | RoofEdge::Parapet | RoofEdge::Gable | RoofEdge::Mansard => false,
+            RoofEdge::Cornice => true,
+            RoofEdge::Inherit => mid.house.family.bracketed(),
+        };
         // Plain coping uses the same mitred lip as a stringcourse. Keep a
         // clear edge around short facets without adding Victorian brackets.
-        if !mid.house.family.bracketed()
+        if plain_coping
             && a[2] & 131 == 131 && long <= 480.0
             && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
         {
@@ -757,7 +768,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
         if long < 10.0 || a[2] & 3 != 3 {
             continue;
         }
-        if mid.house.family.bracketed()
+        if bracketed_cornice
             && a[2] & 128 != 0 && long <= 480.0
             && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
         {
@@ -781,7 +792,9 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 });
             }
         }
-        if let Some(spec) = stoop_spec(b, &mid, top) {
+        if !b.traits.has_central_portal()
+            && let Some(spec) = stoop_spec(b, &mid, top)
+        {
             let p = sample(spec.center);
             let (x, z) = at(spec.center);
             let grade = p
@@ -919,9 +932,12 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     clad = true;
                     continue;
                 }
-                // Keep the actual steel grid and picture windows visible.
+                // Keep the actual steel grid, picture windows, and authored non-sash window styles visible.
                 // The generic near-plane sash would draw a meeting rail over them.
-                if floor > 0 && matches!(p.house.family, Family::Masonry | Family::Modern | Family::Stucco) {
+                if floor > 0
+                    && (matches!(p.house.family, Family::Masonry | Family::Modern | Family::Stucco)
+                        || !matches!(b.traits.window_style, WindowStyle::Inherit | WindowStyle::Sash))
+                {
                     continue;
                 }
                 let sill = bottom + wb.eff_foot;
@@ -936,6 +952,9 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     || wb.half < super::SLIMMEST_SASH
                     || (sill - grade < b.storey
                         && (a[2] >> 24 & 4 != 0
+                            || b.ground_floor != 0
+                            || b.traits.suppresses_ground_sashes()
+                            || b.traits.effective_base_kind().is_some()
                             || entry.is_some_and(|(centre, half)| {
                                 (along - centre).abs() < half + wb.half
                             })))

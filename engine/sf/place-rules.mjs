@@ -6,6 +6,68 @@ import { readFileSync } from 'node:fs'
 
 const MAGIC_WRL1 = 0x314c5257 // 'WRL1'
 const WRL1_VERSION = 1
+export const MAGIC_ARC1 = 0x31435241 // 'ARC1'
+export const ARC1_RECORD_BYTES = 20
+
+export const BAY_FORMS = Object.freeze({
+  inherit: 0,
+  none: 1,
+  flat: 1,
+  recessed: 2,
+  canted: 3,
+  round: 4,
+  square: 5,
+  turret: 6,
+})
+
+export const GROUND_STYLES = Object.freeze({
+  inherit: 0,
+  plain: 1,
+  shop: 2,
+  garage: 3,
+  lobbyPortal: 4,
+  lobby_portal: 4,
+  lobby: 4,
+  arcade: 5,
+  stoop: 6,
+  garageStoop: 7,
+  garage_stoop: 7,
+})
+
+export const ROOF_EDGES = Object.freeze({
+  inherit: 0,
+  flat: 1,
+  parapet: 2,
+  cornice: 3,
+  gable: 4,
+  mansard: 5,
+})
+
+export const WINDOW_STYLES = Object.freeze({
+  inherit: 0,
+  sash: 1,
+  grouped: 2,
+  arched: 3,
+  ribbon: 4,
+  fullHeight: 5,
+  full_height: 5,
+})
+
+export const TRAIT_SOCKETS = Object.freeze({
+  awning: 1,
+  fireEscape: 2,
+  fire_escape: 2,
+  twoFireEscapes: 4,
+  two_fire_escapes: 4,
+  garages: 8,
+  centralPortal: 16,
+  central_portal: 16,
+  darkBase: 32,
+  dark_base: 32,
+  authoritative: 64,
+  socketsAuthoritative: 64,
+  sockets_authoritative: 64,
+})
 
 const grey = (step) => 1 + Math.min(step, 14)
 const colour = (hue, tone) => 16 + (hue % 24) * 10 + (tone % 10)
@@ -160,4 +222,199 @@ export function loadPlaceRulesInto(core) {
   const n = core.world_rules_load()
   if (n < 0) throw new Error('world_rules_load rejected SF WRL1 pack')
   return n
+}
+
+/** Building footprint key matching `houses::record::key(low, high)` bit-for-bit. */
+export function buildingKey(low, high) {
+  const [x0, z0, x1, z1] = high ? [low[0], low[1], high[0], high[1]] : low
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v)
+  const corner = (v) => BigInt(clamp(Math.trunc(v) + (1 << 20), 0, (1 << 21) - 1))
+  const size = (a, b) => BigInt(clamp(Math.trunc(b) - Math.trunc(a), 0, 2047))
+  return (corner(x0) << 43n) | (corner(z0) << 22n) | (size(x0, x1) << 11n) | size(z0, z1)
+}
+
+function parseEnum(value, table, max, label) {
+  if (value == null) return 0
+  if (typeof value === 'string') {
+    const code = table[value] ?? table[value.toLowerCase()]
+    if (code === undefined) throw new RangeError(`unknown ${label}: ${value}`)
+    return code
+  }
+  if (!Number.isInteger(value) || value < 0 || value > max) {
+    throw new RangeError(`invalid ${label}: ${value}`)
+  }
+  return value
+}
+
+function parseSockets(value) {
+  if (value == null) return 0
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < 0 || value > 0x7f) {
+      throw new RangeError(`invalid sockets bitmask: ${value}`)
+    }
+    return value
+  }
+  if (Array.isArray(value)) {
+    let mask = 0
+    for (const item of value) {
+      const bit = typeof item === 'number' ? item : (TRAIT_SOCKETS[item] ?? TRAIT_SOCKETS[String(item).toLowerCase()])
+      if (!Number.isInteger(bit) || bit < 0 || bit > 0x7f) {
+        throw new RangeError(`unknown trait socket flag: ${item}`)
+      }
+      mask |= bit
+    }
+    return mask
+  }
+  throw new RangeError(`invalid sockets value: ${value}`)
+}
+
+function parseKey(rec) {
+  if (rec.key != null) {
+    const k = typeof rec.key === 'bigint' ? rec.key : BigInt(rec.key)
+    if (k < 0n || k > 0xffff_ffff_ffff_ffffn) throw new RangeError(`out-of-range trait key: ${rec.key}`)
+    return k
+  }
+  if (Array.isArray(rec.bounds) && rec.bounds.length === 4) return buildingKey(rec.bounds)
+  if (Array.isArray(rec.low) && Array.isArray(rec.high) && rec.low.length === 2 && rec.high.length === 2) {
+    return buildingKey(rec.low, rec.high)
+  }
+  throw new RangeError('building trait record requires key, bounds [x0,z0,x1,z1], or low/high')
+}
+
+function parseU16(v, label) {
+  const n = v ?? 0
+  if (!Number.isInteger(n) || n < 0 || n > 0xffff) throw new RangeError(`invalid ${label}: ${v}`)
+  return n
+}
+
+function parseU8(v, max, label) {
+  const n = v ?? 0
+  if (!Number.isInteger(n) || n < 0 || n > max) throw new RangeError(`invalid ${label}: ${v}`)
+  return n
+}
+
+/**
+ * Encodes per-building compositional trait records into a sorted `ARC1` binary trailer (`20` bytes/record).
+ * Returns an empty `Uint8Array` when `records` is empty so omitted traits add zero bytes.
+ */
+export function encodeBuildingTraits(records) {
+  if (!records || records.length === 0) return new Uint8Array(0)
+  const normalized = records.map((rec) => {
+    const key = parseKey(rec)
+    const wall = parseU16(rec.wall, 'wall')
+    const trim = parseU16(rec.trim, 'trim')
+    const floors = parseU8(rec.floors, 255, 'floors')
+    let bayFormCount
+    if (rec.bayFormCount != null || rec.bay_form_count != null) {
+      bayFormCount = parseU8(rec.bayFormCount ?? rec.bay_form_count, 255, 'bayFormCount')
+      if ((bayFormCount & 0x0f) > 6) throw new RangeError(`invalid bayForm in bayFormCount: ${bayFormCount & 0x0f}`)
+    } else {
+      const bayForm = parseEnum(rec.bayForm ?? rec.bay_form, BAY_FORMS, 6, 'bayForm')
+      const bayCount = parseU8(rec.bayCount ?? rec.bay_count, 15, 'bayCount')
+      bayFormCount = (bayForm & 0x0f) | ((bayCount & 0x0f) << 4)
+    }
+    let groundRoof
+    if (rec.groundRoof != null || rec.ground_roof != null) {
+      groundRoof = parseU8(rec.groundRoof ?? rec.ground_roof, 255, 'groundRoof')
+      if ((groundRoof & 0x0f) > 7 || (groundRoof >> 4) > 5) {
+        throw new RangeError(`invalid groundRoof byte: ${groundRoof}`)
+      }
+    } else {
+      const ground = parseEnum(rec.ground, GROUND_STYLES, 7, 'ground')
+      const roofEdge = parseEnum(rec.roofEdge ?? rec.roof_edge, ROOF_EDGES, 5, 'roofEdge')
+      groundRoof = (ground & 0x0f) | ((roofEdge & 0x0f) << 4)
+    }
+    const sockets = parseSockets(rec.sockets)
+    const baseKind = parseU16(rec.baseKind ?? rec.base_kind, 'baseKind')
+    let winFlags
+    if (rec.winFlags != null || rec.win_flags != null) {
+      winFlags = parseU16(rec.winFlags ?? rec.win_flags, 'winFlags')
+      if ((winFlags & ~0x000f) !== 0 || (winFlags & 0x000f) > 5) {
+        throw new RangeError(`invalid winFlags: ${winFlags}`)
+      }
+    } else {
+      winFlags = parseEnum(rec.windowStyle ?? rec.window_style, WINDOW_STYLES, 5, 'windowStyle')
+    }
+    return { key, wall, trim, floors, bayFormCount, groundRoof, sockets, baseKind, winFlags }
+  })
+  normalized.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+  for (let i = 1; i < normalized.length; i++) {
+    if (normalized[i].key === normalized[i - 1].key) {
+      throw new RangeError(`duplicate ARC1 building trait key: ${normalized[i].key}`)
+    }
+  }
+  const buf = new ArrayBuffer(8 + normalized.length * ARC1_RECORD_BYTES)
+  const u8 = new Uint8Array(buf)
+  const dv = new DataView(buf)
+  dv.setUint32(0, MAGIC_ARC1, true)
+  dv.setUint32(4, normalized.length, true)
+  let off = 8
+  for (const r of normalized) {
+    dv.setBigUint64(off, r.key, true)
+    dv.setUint16(off + 8, r.wall, true)
+    dv.setUint16(off + 10, r.trim, true)
+    u8[off + 12] = r.floors
+    u8[off + 13] = r.bayFormCount
+    u8[off + 14] = r.groundRoof
+    u8[off + 15] = r.sockets
+    dv.setUint16(off + 16, r.baseKind, true)
+    dv.setUint16(off + 18, r.winFlags, true)
+    off += ARC1_RECORD_BYTES
+  }
+  return u8
+}
+
+/** Decodes an `ARC1` binary buffer back into normalized trait objects (validating magic, length, and key order). */
+export function decodeBuildingTraits(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  if (u8.byteLength === 0) return []
+  if (u8.byteLength < 8) throw new RangeError('ARC1 buffer truncated')
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength)
+  if (dv.getUint32(0, true) !== MAGIC_ARC1) throw new RangeError('invalid ARC1 magic')
+  const count = dv.getUint32(4, true)
+  if (u8.byteLength !== 8 + count * ARC1_RECORD_BYTES) {
+    throw new RangeError(`ARC1 length mismatch: expected ${8 + count * ARC1_RECORD_BYTES}, got ${u8.byteLength}`)
+  }
+  const out = []
+  let prevKey = null
+  for (let i = 0; i < count; i++) {
+    const off = 8 + i * ARC1_RECORD_BYTES
+    const key = dv.getBigUint64(off, true)
+    if (prevKey !== null && key <= prevKey) throw new RangeError('ARC1 keys must be strictly ascending')
+    prevKey = key
+    const bayFormCount = u8[off + 13]
+    const groundRoof = u8[off + 14]
+    const sockets = u8[off + 15]
+    const winFlags = dv.getUint16(off + 18, true)
+    if ((bayFormCount & 0x0f) > 6 || (groundRoof & 0x0f) > 7 || (groundRoof >> 4) > 5 || (sockets & ~0x7f) !== 0 || (winFlags & ~0x000f) !== 0 || (winFlags & 0x000f) > 5) {
+      throw new RangeError(`invalid ARC1 record at index ${i}`)
+    }
+    out.push({
+      key,
+      wall: dv.getUint16(off + 8, true),
+      trim: dv.getUint16(off + 10, true),
+      floors: u8[off + 12],
+      bayForm: bayFormCount & 0x0f,
+      bayCount: bayFormCount >> 4,
+      ground: groundRoof & 0x0f,
+      roofEdge: groundRoof >> 4,
+      sockets,
+      baseKind: dv.getUint16(off + 16, true),
+      windowStyle: winFlags & 0x000f,
+    })
+  }
+  return out
+}
+
+/** Reads an `ARC1` binary file or JSON trait list (`[...]` or `{ traits: [...] }`) into validated `ARC1` bytes. */
+export function readBuildingTraits(file) {
+  const raw = readFileSync(file)
+  if (raw.byteLength >= 4 && raw.readUInt32LE(0) === MAGIC_ARC1) {
+    decodeBuildingTraits(raw)
+    return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+  }
+  const parsed = JSON.parse(raw.toString('utf8'))
+  const list = Array.isArray(parsed) ? parsed : parsed?.traits
+  if (!Array.isArray(list)) throw new Error(`${file}: expected JSON array or { traits: [...] }`)
+  return encodeBuildingTraits(list)
 }
