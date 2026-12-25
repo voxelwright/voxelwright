@@ -43,7 +43,8 @@ import { createWalkBack, poseToLimbTransforms } from '../../engine/page/ragdoll-
 import { NAMED } from '../../engine/page/moves.ts'
 import { createPlayClock } from '../../engine/page/play-clock.ts'
 import { createWeaponAnimTracker, packWeaponFrame } from '../../engine/page/people.ts'
-import { WEAPON_MESHES } from '../../engine/page/weapon-mesh.ts'
+import { WEAPON_MESHES, parseWeaponGlb } from '../../engine/page/weapon-mesh.ts'
+import { bodySolid } from './motion/solid.mjs'
 import { plain } from '../../engine/player/serve.mjs'
 import { importCharacterGlb, listPackedCharacters, SHIPPED_CHARACTERS_DIR, slugifyCharacterName } from '../../engine/sf/character-pack.mjs'
 import { bakeFacetNormalMap, shadingNormalField } from '../../engine/sf/character-facets.mjs'
@@ -1250,6 +1251,123 @@ if (existsSync(shippedManifest)) {
     if (floorGap < worstCastGap) worstCastGap = floorGap
   }
   ok(`seated skinned drivers stay above every sculpted car floorpan upright & overturned (min gap +${worstFloorGap.toFixed(2)} cells across ${enclosedCars.length} vehicles; +${worstCastGap.toFixed(2)} across ${allPacks.length} packs after mesh disposal)`)
+}
+
+// ── #2590: bystanders and police cut the lowered long-gun look-around recording just like the player ──
+{
+  const loadPack = (file) => {
+    const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, file))
+    return parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
+  }
+  const donor = loadPack('style-c.chr')
+  const withClips = (file) => {
+    const a = loadPack(file)
+    return a.clipAliases.rifleHold !== undefined ? a : borrowClips(a, [donor])
+  }
+  const chestYawDeg = (asset, inst) => {
+    const c = asset.bones.chest * 16, w = inst.worldMats
+    return Math.atan2(w[c + 8], -w[c + 10]) * 180 / Math.PI
+  }
+  const wrapDeg = (d) => { let a = d; while (a > 180) a -= 360; while (a < -180) a += 360; return a }
+
+  for (const [slug, tool] of [
+    [`${SF_SPECIALIST_SKINS.patrol}.chr`, 'rifle'],
+    [`${SF_SPECIALIST_SKINS.pursuit}.chr`, 'rifle'],
+    ['player-one.chr', 'ak47'],
+  ]) {
+    const asset = withClips(slug)
+    // Standing: cycles 0 -> 3.6 s -> 0, never enters the late 70 deg twist (t = 3.6..10.6 s).
+    const stand = createAnimInstance(asset)
+    let baseYaw = 0, maxYawDelta = 0, maxStandT = 0, maxLooks = 0
+    for (let i = 0; i < 660; i++) {
+      const t = i / 60
+      stepCharacterAnim(stand, {
+        at: [0, 0, 0], yaw: 0, seed: 900000001,
+        walking: 0, running: 0, pace: 0,
+        weaponAnim: { tool, ads: false, fireAge: Infinity },
+        handR: new Float64Array(12),
+      }, [0, 0, 0], t)
+      if (i === 0) baseYaw = chestYawDeg(asset, stand)
+      maxStandT = Math.max(maxStandT, stand.activeTime)
+      maxLooks = Math.max(maxLooks, stand.looks)
+      if (t > 0.25) maxYawDelta = Math.max(maxYawDelta, Math.abs(wrapDeg(chestYawDeg(asset, stand) - baseYaw)))
+    }
+    assert.ok(maxLooks >= 3.5 && maxStandT <= 3.65, `${slug} standing NPC rifle hold must cut at 3.6 s (maxT=${maxStandT.toFixed(2)} s, maxLooks=${maxLooks.toFixed(2)} s)`)
+    assert.ok(maxYawDelta < 56, `${slug} standing NPC rifle hold must not twist into late look-around (max chest yaw delta=${maxYawDelta.toFixed(1)} deg)`)
+
+    // Moving: returns to straight ahead (0 s) and stays there while running, never playing the guard look-around.
+    const move = createAnimInstance(asset)
+    let z = 0, maxMoveT = 0
+    for (let i = 0; i < 660; i++) {
+      const t = i / 60
+      // Stand for 2.5 s so inst.looks advances, then run forward for 8.5 s.
+      const running = t >= 2.5
+      if (running) z -= 42 / 60
+      stepCharacterAnim(move, {
+        at: [0, 0, z], yaw: 0, seed: 900000002,
+        walking: running ? 1 : 0, running: running ? 1 : 0, pace: running ? 42 : 0,
+        weaponAnim: { tool, ads: false, fireAge: Infinity },
+        handR: new Float64Array(12),
+      }, [0, 0, 0], t)
+      if (t > 4.0) maxMoveT = Math.max(maxMoveT, move.upperTime)
+    }
+    assert.ok(maxMoveT <= 0.15 && move.looks === 0, `${slug} moving NPC rifle hold must settle back to 0 s (maxMoveT=${maxMoveT.toFixed(2)} s, looks=${move.looks.toFixed(2)} s)`)
+  }
+  ok('#2590 bystanders and police cut lowered long-gun look-around at 3.6 s standing and return to 0 s on the move')
+}
+
+// ── #2590: lowered pistols clear the right forearm across diverse shipped character packs ──
+{
+  const loadPack = (file) => {
+    const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, file))
+    return parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
+  }
+  const donor = loadPack('style-c.chr')
+  const withClips = (file) => {
+    const a = loadPack(file)
+    return a.clipAliases.rifleHold !== undefined ? a : borrowClips(a, [donor])
+  }
+  const loadWeaponPts = (name) => {
+    const glb = parseWeaponGlb(new Uint8Array(readFileSync(join(SHIPPED_CHARACTERS_DIR, '..', 'weapons', `${name}.glb`))))
+    const pts = []
+    for (const p of glb.primitives) for (let i = 0; i < p.vertices.length; i += 8) pts.push([p.vertices[i], p.vertices[i + 1], p.vertices[i + 2]])
+    return pts
+  }
+  const out = (h, p) => [0, 1, 2].map((k) => h[9 + k] + h[k] * p[0] + h[3 + k] * p[1] + h[6 + k] * p[2])
+  const ownArm = (part) => part === 'right forearm' || part === 'right upper arm'
+  const weapons = [['sixSeven', loadWeaponPts('sixSeven')], ['deagle', loadWeaponPts('deagle')]]
+  const packs = ['player-one.chr', 'style-c.chr', 'resident-12-streetwear-sneakerhead.chr', 'npc-s03-doorsmash-rider.chr']
+  let worstCm = 0
+  for (const slug of packs) {
+    const asset = withClips(slug), body = bodySolid(asset)
+    for (const [tool, pts] of weapons) {
+      for (const [mode, spd, run, crouch] of [['stand', 0, 0, false], ['jog', 28, 0.5, false], ['sprint', 48, 1, false], ['crouch', 12, 0, true]]) {
+        const inst = createAnimInstance(asset), handR = new Float64Array(12)
+        let z = 0
+        for (let i = 0; i < 180; i++) {
+          const t = i / 60, v = crouch && t < 1.2 ? 0 : spd
+          z -= v / 60
+          stepCharacterAnim(inst, {
+            at: [0, 0, z], yaw: 0, seed: 1, own: true,
+            walking: v > 0 ? 1 : 0, running: run, pace: v, crouching: crouch,
+            weaponAnim: { tool, ads: false, fireAge: Infinity },
+            weaponMesh: WEAPON_MESHES[tool], handR,
+          }, [0, 0, 0], t)
+          if (i < 60 || i % 10 !== 0) continue
+          body.pose(inst.currJoints, inst.outModel, [0, 0, 0])
+          for (const p of pts) {
+            const o = body.into(out(handR, p), ownArm)
+            if (o.part) {
+              const cm = o.deep * 10
+              if (cm > worstCm) worstCm = cm
+              assert.ok(cm <= 0.5, `${slug} ${tool} (${mode} @${t.toFixed(2)} s): lowered pistol clipped ${o.part} by ${cm.toFixed(2)} cm (max 0.5 cm)`)
+            }
+          }
+        }
+      }
+    }
+  }
+  ok(`#2590 lowered pistols (sixSeven, deagle) clear the forearm across ${packs.length} shipped packs (worst ${worstCm.toFixed(2)} cm, max 0.50 cm)`)
 }
 
 console.log(`character-skin: ${passed} checks passed`)

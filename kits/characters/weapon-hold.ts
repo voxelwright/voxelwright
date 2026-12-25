@@ -69,14 +69,14 @@ interface Hold {
   readonly mag?: { readonly at: Vec; readonly out: Vec; readonly hand: Hand; readonly way?: Vec }
 }
 /** A long gun lowered: down and across, clear of the knees; a longer one more across, for the other arm to get to its fore-end. One on the shoulder: ahead. */
-const LOW = { way: [-0.35, -0.6, -0.72], from: [-1, -0.4, 1.35] } as const, LONG = { way: [-0.46, -0.52, -0.76], from: [-1.1, -0.15, 1.4] } as const, OVER = { way: [0, 0.1, -0.995], from: [-0.35, 1.28, 0.6] } as const, HIP = { way: [0.03, -0.77, -0.47], from: [1.22, -2.55, 2.45], runs: { way: [0.25, -0.5, -0.82], from: [1.2, -1.75, 3.2] } } as const
+const LOW = { way: [-0.35, -0.6, -0.72], from: [-1, -0.4, 1.35] } as const, LONG = { way: [-0.46, -0.52, -0.76], from: [-1.1, -0.15, 1.4] } as const, OVER = { way: [0, 0.1, -0.995], from: [-0.35, 1.28, 0.6] } as const, HIP = { way: [0.03, -0.77, -0.47], from: [1.22, -2.55, 2.45], runs: { way: [0.25, -0.5, -0.82], from: [1.2, -1.75, 3.2] } } as const, SIDE = { way: [0.04, -0.85, -0.52], from: [1.15, -2.95, 2.25], runs: { way: [0.10, -0.49, -0.865], from: [1.5, -2.25, 2.85] } } as const
 const AK: Hold = { grip: [0, 0.05, 0.12], thick: 0.16, right: BESIDE, fore: [[0, -2.55, -0.56], [0, -3.9, -0.6]], left: UNDER, butt: [0, 2.98, -0.45], low: LOW, ends: [[0, 2.95, -0.9], [0, 2.95, 0.05], [0, -2.3, 1.3], [0, 0.3, 0.6]], stock: [[0, 0.9, -0.45], [0, 2.9, -0.4], 0.25], mag: { at: [-0.15, -1.95, 0.75], out: [0, -0.3, 0.95], hand: BOX } }
 /** How much of the way a lowered gun goes round with the shoulders. */
 const TURNS = 0.8
 /** By tool (`WeaponToolName`). */
 const HOLDS: Readonly<Record<string, Hold>> = {
-  sixSeven: { grip: [0, 0.2, 0.05], thick: 0.16, fore: [[-0.2, -0.05, 0.1], [-0.2, -0.05, 0.1]], left: ROUND, ends: [[0, -1.9, -0.7], [0, -0.9, -0.65], [0, 0.1, -0.75], [0, 0.45, 0.5], [0, -0.35, 0.45]], mag: { at: [0, 0.35, 0.72], out: [0, 0.25, 0.97], hand: UNDER } },
-  deagle: { grip: [0, 0.1, 0.05], thick: 0.18, fore: [[-0.22, -0.1, 0.1], [-0.22, -0.1, 0.1]], left: ROUND, ends: [[0, -2.4, -0.75], [0, -1.2, -0.7], [0, 0, -0.75], [0, 0.35, 0.5], [0, -0.35, 0.45]], mag: { at: [0, 0.4, 0.72], out: [0, 0.25, 0.97], hand: UNDER } },
+  sixSeven: { grip: [0, 0.2, 0.05], thick: 0.16, fore: [[-0.2, -0.05, 0.1], [-0.2, -0.05, 0.1]], left: ROUND, low: SIDE, ends: [[0, -1.9, -0.7], [0, -0.9, -0.65], [0, 0.1, -0.75], [0, 0.45, 0.5], [0, -0.35, 0.45]], mag: { at: [0, 0.35, 0.72], out: [0, 0.25, 0.97], hand: UNDER } },
+  deagle: { grip: [0, 0.1, 0.05], thick: 0.18, fore: [[-0.22, -0.1, 0.1], [-0.22, -0.1, 0.1]], left: ROUND, low: SIDE, ends: [[0, -2.4, -0.75], [0, -1.2, -0.7], [0, 0, -0.75], [0, 0.35, 0.5], [0, -0.35, 0.45]], mag: { at: [0, 0.4, 0.72], out: [0, 0.25, 0.97], hand: UNDER } },
   mac10: { grip: [0, -0.15, 0.05], thick: 0.2, low: HIP, ends: [[0, -2.3, -0.75], [0, -1.2, -0.7], [0, 0.3, -0.8], [0, -0.3, 1.5], [0, -0.2, 0.9], [0, 2.75, -0.4], [0, 2.7, -1.3], [0, 1.6, -0.45], [0, 2.2, -0.4], [0, -1.1, -0.2]], stock: [[0, 0.9, -0.45], [0, 2.8, -0.35], 0.2], mag: { at: [-0.12, -0.25, 1.4], out: [0, 0, 1], hand: BOX } },
   ak47: AK, rifle: AK,
   awp: { grip: [0, 0.3, 0.08], thick: 0.18, right: BESIDE, fore: [[0, -1.75, -0.2], [0, -4.2, -0.42]], left: UNDER, butt: [0, 3.55, -0.3], low: LONG, scope: [-0.07, 0.76, -1.46], aimed: [-0.72, 0.56, 1.3], ends: [[0, 3.55, -0.85], [0, 3.55, 0.45], [0, 0.4, 0.55], [0, 0.7, -1.4]], stock: [[0, 1.4, -0.2], [0, 3.4, -0.2], 0.35], mag: { at: [0, -1, 0.15], out: [0, 0, 1], hand: UNDER, way: [-0.25, 0.28, -0.93] } },
@@ -87,7 +87,7 @@ const HOLDS: Readonly<Record<string, Hold>> = {
 
 /** Where a butt stands from the shoulder joint, along the chest (right, up, ahead): aimed. On the shoulder: a tube's underside. */
 const POCKET = { aimed: [-1.0, 0.3, 0.95] as Vec, over: [-0.35, 1.28, 0.6] as Vec }, LIFTS = 1, AHEAD = 0.5
-/** Which way the elbow goes of an arm that carries a stocked gun in one fist (right, up, ahead), and how much of the clip's swing is left in it. */
+/** Which way the elbow goes of an arm that carries a lowered gun in one fist (right, up, ahead), and how much of the clip's swing is left in it. */
 const BENT: Vec = [0.35, -0.4, -1], SWINGS = 0.15
 /** Which way a hilt lies in a hand that hangs or swings, as near as the forearm lets it. */
 const HANGS: Vec = [0.12, 0.3, -0.95]
@@ -712,8 +712,8 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     axes = blendAxes(low ? pointing(unit(low.way)) : clip, aimedAxes, raised)
     const pitch = Math.asin(Math.max(-1, Math.min(1, hold.way[1]))) * raised - leant, mid = mix(shoulder, bone(inst, rig.armL[0]), 0.5), d = sub(held, mid), c = Math.cos(pitch), t = Math.sin(pitch)
     let turned: V3 = add(mid, [d[0], d[1] * c - d[2] * t, d[2] * c + d[1] * t])
-    // (One with a stock is carried with the arm bent: on an arm that hangs, the stock lies in the sleeve. A part of the swing is left.)
-    if (low && bent > 0) turned = mix(turned, mix(add(shoulder, fromStance(low.from)), wrist, SWINGS), bent)
+    // (One with a lowered carry is held on a bent arm: hanging straight down, a stock or slide cuts into the forearm. A part of the swing is left.)
+    if (low && bent > 0) turned = mix(turned, mix(add(shoulder, fromBody(low.from)), wrist, SWINGS), bent)
     if (hold.drawn) { turned = mix(add(shoulder, fromBody(DRAWN.from)), turned, raised); axes = blendAxes(pointing(unit(DRAWN.way)), axes, raised) }
     if (hold.leaves > 0) { const w = smooth(hold.leaves) * (1 - raised); turned = mix(turned, add(shoulder, hold.hung), w); axes = blendAxes(axes, pointing(hold.hungWay), w) }
     if (hold.leaves <= 0 || hold.leaves === 1) for (let k = 0; k < 3; k++) { hold.hung[k] = turned[k] - shoulder[k]; hold.hungWay[k] = -axes[1][k] }
@@ -731,7 +731,7 @@ export function holdWeapon(inst: CharacterAnimInstance, p: Person, anchor: reado
     at = sub(turned, wristFrom(axes, FIST))
     if (tipped > 0) { at = inReach(at); turned = add(at, wristFrom(axes, FIST)) }
     // (The elbow goes along by half; off to a reload or the hip it is where the arm will bend.)
-    const e = mix(mix(add(elbow, sub(turned, wrist), 0.5), add(mix(shoulder, turned, 0.5), fromStance(unit(BENT)), 1.5), bent), add(mix(shoulder, turned, 0.5), unit(tipped > 0 ? OUT : stowed > 0 ? [0.45, 0, 0.9] : [0.3, 0, 1]), Math.sqrt(Math.max(0, reachR ** 2 - len(sub(turned, shoulder)) ** 2)) / 2), Math.max(stowed, tipped, hold.drawn ? 1 : hold.leaves))
+    const e = mix(mix(add(elbow, sub(turned, wrist), 0.5), add(mix(shoulder, turned, 0.5), fromBody(unit(BENT)), 1.5), bent), add(mix(shoulder, turned, 0.5), unit(tipped > 0 ? OUT : stowed > 0 ? [0.45, 0, 0.9] : [0.3, 0, 1]), Math.sqrt(Math.max(0, reachR ** 2 - len(sub(turned, shoulder)) ** 2)) / 2), Math.max(stowed, tipped, hold.drawn ? 1 : hold.leaves))
     const by = pushed(shape, [...forearm(e, turned), [add(turned, way(axes, FIST.along), 0.9), 0.32, 1], ...spec.ends.map((q) => [place(axes, at, q), 0.36, 1] as const)], 'arm', 1)
     at = add(at, by)
     for (let k = 0; k < 3; k++) pole[k] = mix(add(e, shoulder, -1), OUT, tipped)[k] + 0.6 * by[k]
