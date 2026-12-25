@@ -78,7 +78,13 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                     let uphill = p.ground(a[0], a[1]).max(p.ground(c[0], c[1]));
                     let shop = p.segments_for(i, 1).iter().filter(|s| s.display.is_some()).map(|s| s.grade + 42).max();
                     let clear = (uphill + if b.ground_floor == 1 { 42 } else { 24 }).max(shop.unwrap_or(i32::MIN));
-                    let first = if street && family.belted() { ((clear - b.base + storey - 1).div_euclid(storey)).clamp(1, 255) } else { 255 };
+                    let plane_base = if b.traits.floors >= 2 && b.traits.upper_base > 0 {
+                        b.base + i32::from(b.traits.upper_base) - storey
+                    } else {
+                        b.base
+                    };
+                    let belted = family.belted() && !super::suppresses_floor_belts(b);
+                    let first = if street && belted { ((clear - plane_base + storey - 1).div_euclid(storey)).clamp(1, 255) } else { 255 };
                     let cornice = street
                         && long >= 10.0
                         && a[2] & 131 == 131
@@ -90,7 +96,7 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                     let main_upper_host = long >= b.module as f32;
                     planes.push(Plane {
                         x: mid[0] - corner[0] as f32, z: mid[1] - corner[1] as f32, half: long * 0.5, n,
-                        base: b.base, eave, trim: storey | first << 8 | (cornice as i32) << 16,
+                        base: plane_base, eave, trim: storey | first << 8 | (cornice as i32) << 16,
                         seed: if main_upper_host { b.seed & 0x007f_ffff } else { 0 },
                         mod_flip: b.module.clamp(1, 255) | ((!inside as i32) << 8) | (((!main_upper_host) as i32) << 9),
                     });
