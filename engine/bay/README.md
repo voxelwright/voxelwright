@@ -42,7 +42,7 @@ Active everyday San Francisco building fidelity runs through the `#2580` Option 
 | --- | --- |
 | `house_census.py` | Joins near tiles, solved panoramas, assessor/parcel records, and storefront categories into disjoint `clay_powell`, `multi_neighbourhood_sample`, and `noe_holdout` splits (zero network fetches; refuses to write inside a git checkout). |
 | `house_views.py` | Cuts rectified wall crops, perspective context views, masks, and exact `?at=&look=&fov=` cameras per front, with drive-slip correction and `doubtful` pose tagging. |
-| `house_observe.py` | Queries a local vision model (`Qwen3-VL-8B-Instruct` via `vllm`/`transformers`, or `--backend mock` for plumbing tests) against rectified crops into strict schema forms with multi-view agreement and content-addressed caching. |
+| `house_observe.py` | Queries a local image-text model (`unsloth/gemma-4-31B-it-unsloth-bnb-4bit` by default via `--model`, with `vllm`/`transformers`, or `--backend mock` for plumbing tests) against rectified crops into strict schema forms with multi-view agreement and content-addressed caching. |
 | `house_priors.py` | Fits and evaluates building priors from parcel/assessor records and multi-view photo observations, enforcing holdout isolation (`noe_holdout`) and `>= +10` percentage point accuracy lift before promotion. |
 | `house_render_judge.mjs` | Renders the live game from each photograph's exact camera (via `engine/heavy.mjs gpu`), unrolls onto each wall, and ranks fronts in **scorecard.md** / **scorecard.json** for side-by-side human inspection. |
 
