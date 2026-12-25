@@ -141,6 +141,11 @@ async function waitPageBoot(page, timeoutMs = 180_000) {
 
 async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain = 0, defaultFog = 0 }) {
   if (outDir) mkdirSync(outDir, { recursive: true })
+  // Re-ensure settings drawer is dismissed and HUD overlays stay hidden even after an SSE `wasm`/`code` auto-reload.
+  if (await dismissPausedMenu(page)) {
+    throw new Error('live-snap: page remained menuPaused before captureShots')
+  }
+  await page.addStyleTag({ content: 'body > :not(canvas) { visibility: hidden !important }' }).catch(() => {})
   const results = []
   for (let i = 0; i < shots.length; i++) {
     const shot = shots[i]

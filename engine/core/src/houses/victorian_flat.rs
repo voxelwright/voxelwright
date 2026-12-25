@@ -129,7 +129,7 @@ pub fn house(site: &Site) -> House {
             &steps,
             ShellOpts {
                 base_band: Some((p.base, band_top)),
-                clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)),
+                clapboard: common::clapboard_opt(site, choices, p.shade),
                 legacy_shell: false,
             },
         );

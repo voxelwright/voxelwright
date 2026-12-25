@@ -73,21 +73,58 @@ class ImprovedPriors(unittest.TestCase):
 
     def test_single_storey_count_shared_by_estimate_floors_predict_prior_and_contexts_without_cycle(self):
         # estimate_floors must never recurse into predict_prior.
-        house_over_garage = building(
-            54, year_built=1923, use="house", units=1, storeys_assessor=1, storeys_measured=2,
+        house_1915 = building(
+            54, year_built=1915, use="house", units=1, storeys_assessor=1, storeys_measured=2,
             eave_m=5.6, site_relief_m=0.8, width_m=8.1,
         )
         with mock.patch.object(hp, "predict_prior", side_effect=AssertionError("cycle in estimate_floors")):
-            floors = hp.estimate_floors(house_over_garage)
+            floors = hp.estimate_floors(house_1915)
         self.assertEqual(floors, 2)
-        self.assertEqual(hp.features(house_over_garage)["storeys"], 1)  # raw record contract preserved
+        self.assertEqual(hp.features(house_1915)["storeys"], 1)  # raw record contract preserved
 
         # predict_prior and contexts() both consume estimate_floors (2), not stale features()["storeys"] (1).
-        prior = hp.predict_prior(house_over_garage)["rules"]
+        prior = hp.predict_prior(house_1915)["rules"]
         self.assertEqual(prior["ground"], "garage_stoop")
         self.assertEqual(prior["bay"], "canted")
-        ctx = hp.contexts(house_over_garage, prior["ground"])
+        ctx = hp.contexts(house_1915, prior["ground"])
         self.assertEqual(json.loads(ctx[1]), ["1907-1929", "house", 2, "narrow"])
+
+        # 1920s SF single-family stucco tract house (1920-1929): garage_stoop, flat front (no Edwardian twin bays), grouped windows, flat/parapet roof.
+        house_1923 = building(
+            57, year_built=1923, use="house", units=1, storeys_assessor=1, storeys_measured=2,
+            eave_m=5.6, site_relief_m=0.8, width_m=8.1,
+        )
+        prior_1923 = hp.predict_prior(house_1923)["rules"]
+        self.assertEqual(prior_1923["ground"], "garage_stoop")
+        self.assertEqual(prior_1923["bay"], "none")
+        self.assertEqual(prior_1923["windows"], "grouped")
+        self.assertEqual(prior_1923["roofEdge"], "flat")
+
+        # Pre-1906 2-unit flat promoted 2 -> 3 storeys for an uncounted ground garage gets garage_stoop, not stoop.
+        pre1906_garage_flat = building(
+            58, hood="Mission", year_built=None, year_status="unknown", use="flats", units=2,
+            storeys_assessor=2, storeys_measured=3, eave_m=9.7, site_relief_m=0.3, width_m=7.8,
+        )
+        self.assertEqual(hp.estimate_floors(pre1906_garage_flat), 3)
+        self.assertEqual(hp.predict_prior(pre1906_garage_flat)["rules"]["ground"], "garage_stoop")
+
+        # Wholesale NAICS 42* warehouse with no retail/food NAICS gets garage, not grocery shop; drifted residential pin
+        # on flats with non-retail NAICS (811110) does not invent a shop; e-commerce 454110 does not create a shop.
+        wholesale = building(
+            59, hood="South of Market", year_built=1979, use="shops", units=1, storeys_assessor=1, storeys_measured=2,
+            eave_m=6.5, width_m=23.1, registered_naics=["423830"], place_categories=["hardware"],
+        )
+        self.assertEqual(hp.predict_prior(wholesale)["rules"]["ground"], "garage")
+        drifted_flat = building(
+            60, hood="Tenderloin", year_built=1922, use="flats", units=2, storeys_assessor=2, storeys_measured=2,
+            eave_m=7.5, width_m=14.9, registered_naics=["811110"], place_categories=["boutique"],
+        )
+        self.assertEqual(hp.predict_prior(drifted_flat)["rules"]["ground"], "garage_stoop")
+        ecom_apt = building(
+            61, hood="Twin Peaks", year_built=1965, use="apartments", units=8, storeys_assessor=3, storeys_measured=3,
+            eave_m=9.5, width_m=14.0, registered_naics=["454110"], place_categories=[],
+        )
+        self.assertEqual(hp.predict_prior(ecom_apt)["rules"]["ground"], "garage")
 
         # 1920s apartment promoted from assessor=2 to 3 storeys gets fire_escape from the same unified count.
         apt_3f = building(
@@ -247,14 +284,14 @@ class ImprovedPriors(unittest.TestCase):
         )
         self.assertEqual(hp.estimate_floors(normal_apt_3f), 3)
 
-        # Tall 2-storey civic hall (assessor=1, eave=12.0 m, relief=3.7 m -> usable=10.15 m) resolves to 2 civic storeys (~4.5 m/storey), not 3.
-        civic_hall_2f = building(
+        # Stale assessor=1 on a tall 12.0 m 3-storey civic hall promotes cleanly to 3 storeys (matching photo).
+        civic_hall_3f = building(
             49, year_built=1947, use="civic", units=2, storeys_assessor=1, storeys_measured=3,
             eave_m=12.0, front_rise_m=2.0, site_relief_m=3.7, width_m=37.6,
         )
-        self.assertEqual(hp.estimate_floors(civic_hall_2f), 2)
+        self.assertEqual(hp.estimate_floors(civic_hall_3f), 3)
 
-        # Tall 1-storey civic sanctuary (<7.5 m usable) stays 1, and high-ceiling 2-storey civic hall (8.9 m usable) stays 2.
+        # Tall 1-storey civic sanctuary (<7.5 m usable) stays 1, and high-ceiling 2-storey civic hall (assessor=2, 8.9 m usable) stays 2.
         civic_1f = building(
             50, year_built=1961, use="civic", units=0, storeys_assessor=1, storeys_measured=2,
             eave_m=7.7, site_relief_m=4.8, width_m=40.0,

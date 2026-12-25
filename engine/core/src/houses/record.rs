@@ -819,6 +819,14 @@ impl Site {
         ]
     }
 
+    /// True when the lot's front lies within ~4.6 degrees of a world cardinal axis (X or Z).
+    /// Off-axis rotated lots skip protruding 2.5 cm fine clapboard groove bars that otherwise alias into comb/waffle gaps.
+    #[inline]
+    pub fn is_axis_aligned(&self) -> bool {
+        let (s, c) = (self.turn as f32 * 1e-6).sin_cos();
+        s.abs().min(c.abs()) <= 0.08
+    }
+
     pub fn on_street(&self, side: usize) -> bool {
         self.streets >> side & 1 != 0
     }

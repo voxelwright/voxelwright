@@ -204,7 +204,10 @@ DEFAULT_MEASURED_COLOURS = hc.BAY / "facade-colours/colours.jsonl"
 DEFAULT_NHOODS_GEOJSON = hc.BAY / "facade-colours/nhoods.geojson"
 DEFAULT_MIN_COLOUR_TRUST = 1
 DEFAULT_MIN_HOOD_COLOUR_SUPPORT = 10
-DEFAULT_COLOUR_CORE_FRACTION = 0.40
+DEFAULT_COLOUR_CORE_FRACTION = 1.0
+BRICK_ALLOWED_HUES = frozenset({0, 1, 2, 3, 4, 5, 22, 23})
+CONCRETE_EXCLUDED_HUES = frozenset({18, 19, 20, 21, 22, 23})
+CONCRETE_NEUTRAL_TONES = frozenset({0, 1, 7, 8, 9})
 SF_UTM_E0, SF_UTM_N0 = 500_000.0, 4_250_000.0
 WALL_COLOUR_SEED_SALT = 0x517CC1B727220A95
 BAY_NONE = -32768
@@ -1540,13 +1543,51 @@ def _validate_measured_colours_isolation(measured_colours, prot_hoods, prot_ids)
         raise ValueError(f"measured_colours by_key contains held-out building keys: {leaked_keys[:3]}")
 
 
-def select_measured_wall_ci(key_int, neighbourhood, measured_colours, *, allow_direct_photo=False, is_protected=False):
+def _colour_allowed_for_cladding(ci, cladding):
+    """True when palette byte `ci` is architecturally authentic for `cladding` (e.g. no mint-teal bare brick)."""
+    ci = int(ci)
+    if not (1 <= ci <= MAX_WALL_CI):
+        return False
+    clad = (cladding or "").strip().lower()
+    if clad == "brick":
+        if ci < 16:
+            return True
+        return ((ci - 16) // 10) in BRICK_ALLOWED_HUES
+    if clad in ("concrete", "stone"):
+        if ci < 16:
+            return True
+        hue = (ci - 16) // 10
+        tone = (ci - 16) % 10
+        return (tone in CONCRETE_NEUTRAL_TONES) and (hue not in CONCRETE_EXCLUDED_HUES)
+    return True
+
+
+def _filter_pool_for_cladding(pool, cladding):
+    """Filter a measured palette pool by `cladding`; return the filtered list when non-empty."""
+    if not pool:
+        return []
+    clad = (cladding or "").strip().lower()
+    if clad not in ("brick", "concrete", "stone"):
+        return list(pool)
+    return [int(ci) for ci in pool if _colour_allowed_for_cladding(ci, clad)]
+
+
+def select_measured_wall_ci(
+    key_int,
+    neighbourhood,
+    measured_colours,
+    *,
+    allow_direct_photo=False,
+    is_protected=False,
+    cladding=None,
+):
     """Select wall palette byte `wall_ci` (`0..=MAX_WALL_CI`) and source tag from a holdout-isolated measured table.
 
     - Direct per-building photo colour (`measured_photo`) is permitted ONLY when `allow_direct_photo=True` and
       `is_protected=False`.
-    - Otherwise draws deterministically from the neighbourhood's measured palette pool (when non-protected and
-      supported), falling back to the citywide measured pool, or `0` (`scheme`) when no table is provided.
+    - Otherwise draws deterministically from the neighbourhood's full-range measured palette pool (when non-protected
+      and supported, filtered for cladding plausibility on brick/concrete/stone), falling back to the citywide
+      measured pool, or `0` (`scheme`) when no compatible pool is available.
     """
     if not measured_colours:
         return 0, "scheme"
@@ -1557,10 +1598,10 @@ def select_measured_wall_ci(key_int, neighbourhood, measured_colours, *, allow_d
             return int(direct), "measured_photo"
     draw_seed = deterministic_seed(int(key_int) ^ WALL_COLOUR_SEED_SALT)
     if not is_protected and neighbourhood:
-        hood_pool = (measured_colours.get("by_hood") or {}).get(neighbourhood)
-        if hood_pool:
+        hood_pool = _filter_pool_for_cladding((measured_colours.get("by_hood") or {}).get(neighbourhood), cladding)
+        if len(hood_pool) >= (3 if (cladding or "").strip().lower() in ("brick", "concrete", "stone") else 1):
             return int(hood_pool[draw_seed % len(hood_pool)]), "measured_neighbourhood"
-    city_pool = measured_colours.get("citywide") or ()
+    city_pool = _filter_pool_for_cladding(measured_colours.get("citywide") or (), cladding)
     if city_pool:
         return int(city_pool[draw_seed % len(city_pool)]), "measured_citywide"
     return 0, "scheme"
@@ -1941,12 +1982,14 @@ def map_house_record(
             wall_ci = min(cal_ci, MAX_WALL_CI)
             wall_ci_source = "calibrated_crop"
         else:
+            eff_cladding = skin if (skin in CLADDING_CODES and skin != "auto") else STYLE_DEFAULT_CLADDING.get(style_name, "stucco")
             wall_ci, wall_ci_source = select_measured_wall_ci(
                 hc.pack_key(lot["replaces"]),
                 building.get("neighbourhood"),
                 measured_colours,
                 allow_direct_photo=(mode == "calibrated" and not is_protected),
                 is_protected=is_protected,
+                cladding=eff_cladding,
             )
 
         # Never emit blind dark_base on light-stucco apartments unless verified by crop/observation.
@@ -2100,7 +2143,7 @@ def map_house_record(
         if roof_extra == ROOF_EXTRA_AUTO and "roofEdge" not in calibrated_fields and total_floors >= 2:
             if (
                 period in ("to-1906", "1907-1929")
-                and use in ("civic", "hotel")
+                and use == "civic"
                 and style_name in ("Edwardian", "BrickCommercial", "StuccoApartment")
                 and roof_edge in ("cornice", "inherit")
                 and lot["width_m"] >= 12.0

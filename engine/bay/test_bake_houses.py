@@ -1257,8 +1257,8 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertEqual(meta_apt["wall_ci_source"], "scheme")
         self.assertEqual((rec_apt["detailFlags"] >> bh.DETAIL_BAY_SHIFT) & 3, bh.BAY_OVERRIDE_BITS["none"])
 
-        # 2. Tall 1947 corner civic hall with assessor=1, eave=12.0 m, relief=3.7 m:
-        #    resolves to 2 storeys (floors=1), lobby, and ignores appearance.py dark tile wallCi=11.
+        # 2. Tall 1947 corner civic hall with stale assessor=1, eave=12.0 m, relief=3.7 m:
+        #    promotes cleanly to 3 storeys (floors=2), lobby, and ignores appearance.py dark tile wallCi=11.
         v_civ = make_rect_verts(519000, 668800, 376, 309, street_sides=("front", "left"), eave_abs=620)
         o_civ = make_outline_row(v_civ, base=500, wall=bt.PLASTER | (11 << 8))
         b_civ = make_building_from_outline(
@@ -1271,7 +1271,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         foot_civ, g_civ = bh.sample_lot_ground(lot_civ["corner"], lot_civ["along"], lot_civ["back"], lot_civ["width_cells"], lot_civ["depth_cells"], lambda x, z: 500.0, streets=lot_civ["streets"])
         rec_civ, meta_civ = bh.map_house_record(b_civ, o_civ, lot_civ, foot_civ, g_civ, mode="priors-only")
         self.assertEqual(rec_civ["trade"], "lobby")
-        self.assertEqual(rec_civ["floors"], 1)
+        self.assertEqual(rec_civ["floors"], 2)
         self.assertEqual(rec_civ["wallCi"], 0)
         self.assertEqual(meta_civ["wall_ci_source"], "scheme")
 
@@ -1291,6 +1291,52 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertEqual(rec_ind["trade"], "garages")
         self.assertEqual(rec_ind["wallCi"], 0)
         self.assertEqual(meta_ind["wall_ci_source"], "scheme")
+
+    def test_full_range_cladding_aware_colour_pools_and_no_hotel_pediments(self):
+        # Default core_fraction preserves full empirical range (including dark L<50 and saturated facades).
+        self.assertEqual(bh.DEFAULT_COLOUR_CORE_FRACTION, 1.0)
+        # Mixed neighbourhood pool containing mint-teal (126, hue=11) + warm terracotta/buff brick colours (25, 36, 46).
+        measured = {
+            "protected_hoods": [hc.HELD_OUT],
+            "by_key": {},
+            "by_hood": {"Mission": [126, 126, 126, 147, 25, 36, 46]},
+            "citywide": [126, 147, 25, 36, 46, 8],
+        }
+        # Brick cladding never draws mint-teal (126) or sky-blue (147), while stucco keeps the full empirical pool.
+        for key_i in range(1, 30):
+            ci_brick, _ = bh.select_measured_wall_ci(key_i, "Mission", measured, cladding="brick")
+            self.assertIn(ci_brick, (25, 36, 46, 8))
+        stucco_draws = {bh.select_measured_wall_ci(key_i, "Mission", measured, cladding="stucco")[0] for key_i in range(1, 60)}
+        self.assertIn(126, stucco_draws)
+        self.assertIn(147, stucco_draws)
+
+        # Pre-1930 SF hotels do NOT get invented blind triangular pediments (unlike pre-1930 civic halls).
+        v_hot = make_rect_verts(511500, 705900, 157, 200, street_sides=("front",), eave_abs=600)
+        o_hot = make_outline_row(v_hot, base=500, wall=bt.PLASTER | (1 << 8))
+        b_hot = make_building_from_outline(
+            53, o_hot, hood="Mission", year_built=1908, era="1907-1929",
+            use="hotel", units=12, storeys_assessor=3, storeys_measured=3,
+            eave_m=10.0, width_m=15.7, registered_naics=["721110", "722511"], place_categories=["restaurant"],
+        )
+        lot_hot, reason = bh.fit_lot_rect(b_hot, o_hot)
+        self.assertIsNone(reason)
+        foot_hot, g_hot = bh.sample_lot_ground(lot_hot["corner"], lot_hot["along"], lot_hot["back"], lot_hot["width_cells"], lot_hot["depth_cells"], lambda x, z: 500.0, streets=lot_hot["streets"])
+        rec_hot, _ = bh.map_house_record(b_hot, o_hot, lot_hot, foot_hot, g_hot, mode="priors-only", measured_colours=measured)
+        self.assertNotEqual(rec_hot.get("roofExtra", 0), bh.ROOF_EXTRA_PEDIMENT)
+        self.assertIn(rec_hot["wallCi"], (25, 36, 46, 8))
+
+        # Pre-1930 civic hall still keeps its genuine blind pediment.
+        v_ch = make_rect_verts(516500, 682100, 150, 200, street_sides=("front",), eave_abs=640)
+        o_ch = make_outline_row(v_ch, base=500, wall=bt.PLASTER | (2 << 8))
+        b_ch = make_building_from_outline(
+            54, o_ch, hood="Tenderloin", year_built=1899, era="to-1906",
+            use="civic", units=0, storeys_assessor=4, storeys_measured=4, eave_m=14.0, width_m=15.0,
+        )
+        lot_ch, reason = bh.fit_lot_rect(b_ch, o_ch)
+        self.assertIsNone(reason)
+        foot_ch, g_ch = bh.sample_lot_ground(lot_ch["corner"], lot_ch["along"], lot_ch["back"], lot_ch["width_cells"], lot_ch["depth_cells"], lambda x, z: 500.0, streets=lot_ch["streets"])
+        rec_ch, _ = bh.map_house_record(b_ch, o_ch, lot_ch, foot_ch, g_ch, mode="priors-only", measured_colours=measured)
+        self.assertEqual(rec_ch.get("roofExtra", 0), bh.ROOF_EXTRA_PEDIMENT)
 
 
 if __name__ == "__main__":

@@ -21,9 +21,10 @@ pub const STOREY: i16 = 120;
 pub const GARAGE_STOREY: i16 = 140;
 /// Raised parlor stoop climb (`0.8 m`).
 pub const STOOP_RISE: i16 = 32;
-/// Architectural upper-storey height bounds when `eave_2dm > 0` (`2.7 m..=4.2 m`).
+/// Architectural upper-storey height bounds when `eave_2dm > 0` (`2.7 m..=4.2 m` standard, up to `5.0 m` on tall low-storey halls).
 pub const MIN_UPPER_Q: i16 = 108;
 pub const MAX_UPPER_Q: i16 = 168;
+pub const MAX_TALL_UPPER_Q: i16 = 200;
 /// Architectural ground-storey height bounds when `eave_2dm > 0` (`3.2 m..=5.6 m`).
 pub const MIN_GROUND_H: i16 = 128;
 pub const MAX_GROUND_H: i16 = 224;
@@ -223,9 +224,17 @@ pub fn allocate_floors(site: &Site, min_ground_y: i16, default_ground_h: i16) ->
         let gh = HouseTuning::scale_q4((base_roof - i32::from(min_ground_y)) as i16, t.ground_scale, MIN_GROUND_H, 320);
         return vec![min_ground_y + gh];
     }
+    let is_tall_lobby_hall = site.house_trade() == HouseTrade::Lobby
+        && target > default_first + 48 + n * i32::from(MAX_UPPER_Q)
+        && target <= max_first + n * (i32::from(MAX_TALL_UPPER_Q) + 16);
+    let max_upper = if is_tall_lobby_hall {
+        i32::from(MAX_TALL_UPPER_Q)
+    } else {
+        i32::from(MAX_UPPER_Q)
+    };
     let mut best = (i32::MAX, i32::MAX, default_first, i32::from(STOREY));
     let mut h = i32::from(MIN_UPPER_Q);
-    while h <= i32::from(MAX_UPPER_Q) {
+    while h <= max_upper {
         let first = round4_i32(target - n * h).clamp(min_first, max_first);
         let err = (first + n * h - target).abs();
         let dev = (first - default_first).abs();
@@ -425,6 +434,28 @@ pub struct Hall {
     pub o: [i16; 2],
     pub y: i16,
     pub floor: Kind,
+}
+
+/// Resolves optional horizontal clapboard shadow grooves, suppressing 2.5 cm protruding bars on off-axis
+/// diagonally rotated lots where fine bars cross 10 cm staircase steps and alias into perforated waffle gaps (#2580).
+#[inline]
+pub fn clapboard_opt(site: &Site, choices: &HouseChoices, shade: Kind) -> Option<(Kind, i16)> {
+    if !site.is_axis_aligned() {
+        return None;
+    }
+    choices.cladding.clapboard_groove.map(|g| (shade, g))
+}
+
+/// Computes upper-storey `(eff_sill, eff_high)` from clear floor-to-ceiling height, stretching windows
+/// proportionally on tall high-ceiling storeys (`clear > 116 q` = `2.9 m`) while leaving normal storeys unchanged.
+#[inline]
+pub fn stretch_upper_window(clear: i16, sill: i16, high: i16) -> (i16, i16) {
+    let extra_clear = (clear - 116).max(0);
+    let sill_nudge = (extra_clear / 6).min(10);
+    let high_stretch = (extra_clear * 2 / 3).min(48);
+    let eff_sill = (sill + sill_nudge).min((clear - 44).max(16));
+    let eff_high = (high + high_stretch).min((clear - eff_sill - 10).max(28));
+    (eff_sill, eff_high)
 }
 
 /// Per-style customisations applied while framing the structural shell.
@@ -1077,7 +1108,8 @@ pub fn layout_stair_for(site: &Site, choices: &HouseChoices, w: i16, d: i16, cor
     let side_entry = choices.ground.prefer_side_stair;
     let trade = choices.ground.trade;
     let commercial = matches!(trade, HouseTrade::Grocery | HouseTrade::Cafe);
-    let mut door = if w < 310 || (commercial && w < 360) || (side_entry && w < 520) {
+    let garage_stoop = trade == HouseTrade::Garages && choices.ground.pattern == GroundPattern::GarageStoop && site.floors > 0;
+    let mut door = if w < 310 || (commercial && w < 360) || (garage_stoop && w < 350) || (side_entry && w < 520) {
         52.min(w / 2)
     } else if corner && w >= 560 {
         // Leave > 330 q on the left for `corner_flat` and >= 100 q on the right for `through_flat`.
@@ -1576,8 +1608,7 @@ pub fn build_upper_layout(
             for (n, pair) in floors.windows(2).enumerate() {
                 let y = pair[0];
                 let clear = (pair[1] - SLAB - y).max(56);
-                let eff_sill = sill.min((clear - 44).max(16));
-                let eff_high = high.min((clear - eff_sill - 10).max(28));
+                let (eff_sill, eff_high) = stretch_upper_window(clear, sill, high);
                 let win = build_window_part_orn(b, p, win_mode, win_w, eff_high, spec.panes, spec.paired, arched, tripartite, dress(side, 20 + k, n, 0));
                 b.at(a, f32::from(y + eff_sill), o, turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
                 // Shallow wrought-iron Juliet balcony (`ORN2_BALCONY`) on flat upper windows clear of fire escapes.
@@ -1670,8 +1701,7 @@ pub fn build_upper_layout(
             for (n, pair) in floors.windows(2).enumerate() {
                 let y = pair[0];
                 let clear = (pair[1] - SLAB - y).max(56);
-                let eff_sill = sill.min((clear - 44).max(16));
-                let eff_high = high.min((clear - eff_sill - 10).max(28));
+                let (eff_sill, eff_high) = stretch_upper_window(clear, sill, high);
                 let win = build_window_part_orn(b, p, win_mode, spec.w, eff_high, spec.panes, spec.paired, arched, tripartite, dress(2, 20 + k, n, 0));
                 b.at(f32::from(plan.w), f32::from(y + eff_sill), f32::from(spec.at), 2, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
                 if has_balconies && plan.right_street && spec.w >= 32 {
@@ -1691,8 +1721,7 @@ pub fn build_upper_layout(
             for (n, pair) in floors.windows(2).enumerate() {
                 let y = pair[0];
                 let clear = (pair[1] - SLAB - y).max(56);
-                let eff_sill = sill.min((clear - 44).max(16));
-                let eff_high = high.min((clear - eff_sill - 10).max(28));
+                let (eff_sill, eff_high) = stretch_upper_window(clear, sill, high);
                 let win = build_window_part_orn(b, p, win_mode, spec.w, eff_high, spec.panes, spec.paired, arched, tripartite, dress(3, 20 + k, n, 0));
                 b.at(f32::from(spec.at), f32::from(y + eff_sill), f32::from(plan.d), 4, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
             }
@@ -1742,8 +1771,7 @@ fn build_corner_turret(
     for n in 0..floors.len() - 1 {
         let (low, ceiling) = (floors[n], floors[n + 1] - SLAB);
         let clear = (ceiling - low).max(60);
-        let eff_sill = sill.min((clear - 44).max(16));
-        let eff_high = high.min((clear - eff_sill - 10).max(28));
+        let (eff_sill, eff_high) = stretch_upper_window(clear, sill, high);
         b.put(ring(p.floor, [low - SLAB, low], 0).seen(NEAR));
         b.put(ring(kind(PLASTER, WHITE), [low - SLAB, low - SLAB + 4], 0).seen(NEAR));
         b.put(ring(0, [low, ceiling], -WALL).seen(NEAR));
@@ -2548,7 +2576,7 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
             } else {
                 f32::from(plan.door())
             };
-            let max_h = (belt_top - gp.lobby - 22).clamp(76, 90);
+            let max_h = (belt_top - gp.lobby - 22).clamp(76, 108);
             if choices.entry.explicit_portal {
                 match choices.entry.portal {
                     EntryStyle::ArchedPortal => arched_portal(b, p, portal_a, f32::from(gp.lobby), 54, max_h),
@@ -2559,7 +2587,10 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
             } else {
                 deco_lobby_portal(b, p, portal_a, f32::from(gp.lobby), 54, max_h);
             }
-            // Flanking ground-floor lobby/office windows clear of the portal and street slope.
+            // Flanking ground-floor lobby/office windows clear of the portal and street slope; stretch height
+            // proportionally on tall high-ceiling civic/commercial lobbies (`avail > 64 q`).
+            let lobby_arched = choices.window.arched_lintels;
+            let lobby_win_h = |avail: i16, base_cap: i16| avail.min(base_cap + ((avail - 64).max(0) * 3 / 4).min(48));
             for z in &gp.zones {
                 let centers = if gp.single_storey {
                     let mut c = window_centers_in(z.a[0] + 12, (portal_a as i16 - 44).max(z.a[0] + 12), 140);
@@ -2577,9 +2608,13 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                     let panes = if ww >= 76 { 3 } else { 2 };
                     let g_hi = round4(site.ground_between(FRONT, f32::from(mid - ww / 2), f32::from(mid + ww / 2))[1]);
                     let sill = (gp.lobby + 34).max(g_hi + 28);
-                    let h = (belt_top - 16 - sill).min(56);
+                    let h = lobby_win_h(belt_top - 16 - sill, 56);
                     if h >= 32 {
-                        let win = grouped_window(b, p, ww, h, panes, 2);
+                        let win = if lobby_arched {
+                            build_window_part_orn(b, p, EffectiveWin::Grouped, ww, h, panes, false, true, false, 2)
+                        } else {
+                            grouped_window(b, p, ww, h, panes, 2)
+                        };
                         b.stand(win, f32::from(mid), f32::from(sill), 0.0, 0, false);
                     }
                 }
@@ -2592,9 +2627,13 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                     for pos in window_centers_in(36, plan.d - 36, 152) {
                         let g_hi = round4(site.ground_between(side_idx, f32::from(pos - 36), f32::from(pos + 36))[1]);
                         let sill = (gp.lobby + 34).max(g_hi + 28);
-                        let h = (belt_top - 16 - sill).min(54);
+                        let h = lobby_win_h(belt_top - 16 - sill, 54);
                         if h >= 32 {
-                            let win = grouped_window(b, p, 72, h, 3, 4);
+                            let win = if lobby_arched {
+                                build_window_part_orn(b, p, EffectiveWin::Grouped, 72, h, 3, false, true, false, 4)
+                            } else {
+                                grouped_window(b, p, 72, h, 3, 4)
+                            };
                             b.at(wall_x, f32::from(sill), f32::from(pos), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
                         }
                     }
@@ -2604,9 +2643,13 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                 for pos in window_centers_in(44, plan.w - 44, 156) {
                     let g_hi = round4(site.ground_between(BACK, f32::from(pos - 32), f32::from(pos + 32))[1]);
                     let sill = (gp.lobby + 34).max(g_hi + 28);
-                    let h = (belt_top - 16 - sill).min(54);
+                    let h = lobby_win_h(belt_top - 16 - sill, 54);
                     if h >= 32 {
-                        let win = grouped_window(b, p, 64, h, 2, 6);
+                        let win = if lobby_arched {
+                            build_window_part_orn(b, p, EffectiveWin::Grouped, 64, h, 2, false, true, false, 6)
+                        } else {
+                            grouped_window(b, p, 64, h, 2, 6)
+                        };
                         b.at(f32::from(pos), f32::from(sill), f32::from(plan.d), 4, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
                     }
                 }

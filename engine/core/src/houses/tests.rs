@@ -2027,3 +2027,55 @@ fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
     assert!(h_apron.apron_cap(h_apron.origin[0] - 0.5, h_apron.origin[1] + 4.0).is_none(), "must not cap across wing seam");
     assert!(h_apron.apron_cap(h_apron.origin[0] + 12.5, h_apron.origin[1] + 4.0).is_none(), "must not cap non-street wall");
 }
+
+#[test]
+fn round1_diagonal_clapboard_guard_tall_window_stretch_and_narrow_garage_stoop() {
+    // 1. Axis-aligned VictorianFlat emits fine clapboard groove bars; 45-degree rotated VictorianFlat suppresses them
+    //    so diagonal SoMa/Mission walls never rasterize with perforated comb/waffle gaps (#2580).
+    let mut aligned = data_site(HouseStyle::VictorianFlat, [750, 1250], 2, 0b0001, HouseTrade::Stoop, 0, 76, 39, 0, 11, level_ground(0));
+    aligned.turn = 0;
+    let mut rotated = aligned.clone();
+    rotated.turn = 785_398; // ~45 deg in microradians
+    assert!(aligned.is_axis_aligned());
+    assert!(!rotated.is_axis_aligned());
+    let h_aligned = make(&aligned);
+    let h_rotated = make(&rotated);
+    let has_clap = |h: &House| {
+        h.parts.iter().any(|p| {
+            let ss = &h.solids[p.first as usize..(p.first + p.count) as usize];
+            ss.len() >= 15 && ss.iter().all(|s| (s.flags & 0b1000_0000) != 0 && s.lo[2] == -1 && s.hi[2] == 0 && s.hi[1] - s.lo[1] == 1)
+        })
+    };
+    assert!(has_clap(&h_aligned), "axis-aligned VictorianFlat must retain fine clapboard grooves");
+    assert!(!has_clap(&h_rotated), "45-deg rotated VictorianFlat must suppress protruding clapboard groove bars");
+
+    // 2. Tall 2-storey civic building (9.6 m eave, floors=1) splits storeys evenly up to 5.0 m and stretches windows
+    //    above the normal 1.6 m cap instead of leaving a wide blank wall band.
+    let tall_civic = data_site(HouseStyle::StuccoApartment, [1110, 1500], 1, 0b0001, HouseTrade::Lobby, 0, 4, 48, 0, 22, level_ground(0));
+    let floors_tall = common::allocate_floors(&tall_civic, 0, 140);
+    assert_eq!(floors_tall.len(), 2);
+    let upper_h = floors_tall[1] - floors_tall[0];
+    assert!(upper_h >= 180, "expected tall 2-storey civic upper height >= 4.5 m (180 q), got {upper_h}");
+    let (_, normal_wh) = common::stretch_upper_window(108, 28, 64);
+    let (_, tall_wh) = common::stretch_upper_window(upper_h - fittings::SLAB, 28, 64);
+    assert_eq!(normal_wh, 64, "normal 2.7 m storey window height must stay unchanged");
+    assert!(tall_wh >= 90, "tall high-ceiling storey must stretch upper window height, got {tall_wh}");
+
+    // 3. Narrow SF 25-27 ft garage_stoop rowhouse (w = 8.1 m = 810 cm = 324 q) places the stair on one side with ONE
+    //    wide garage instead of two cramped garages flanking a centered stoop.
+    let mut rowhouse = data_site(HouseStyle::StuccoApartment, [810, 1300], 1, 0b0001, HouseTrade::Garages, 0, 2, 28, 0, 33, level_ground(40));
+    rowhouse.extras.ground_pattern = GroundPattern::GarageStoop as u8;
+    let choices = choices::HouseChoices::resolve(&rowhouse);
+    let (door, stair) = common::layout_stair_for(&rowhouse, &choices, rowhouse.width, rowhouse.depth, false);
+    let gp = common::plan_ground(&rowhouse, &choices, rowhouse.width, stair, door);
+    assert_eq!(gp.garages.len(), 1, "8.1 m garage_stoop rowhouse should have 1 wide garage + side stoop, got {}", gp.garages.len());
+    assert!(door < 100, "narrow garage_stoop entry should sit on the side, got door={door}");
+    // Verify the house still compiles and is 100% walkable from the sidewalk in front of the stoop steps with zero dark rooms!
+    let h_row = make(&rowhouse);
+    let cells = Cells::of(&h_row, &rowhouse);
+    let start_a = f32::from(rowhouse.width) / Q * 0.5;
+    let start_y = rowhouse.ground(0, start_a * Q) / Q;
+    let walked = cells.walked(cell([start_a, start_y, -1.3]));
+    let dark = dark_rooms(&h_row, &walked);
+    assert!(dark.is_empty(), "narrow side-stair garage_stoop rowhouse has unreachable lit rooms: {dark:?}");
+}

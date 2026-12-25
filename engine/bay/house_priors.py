@@ -35,6 +35,10 @@ HOLDOUT = hc.SPLITS[2]
 HOMES = ("house", "flats", "apartments")
 # Trades that need a display window: shops, food and drink, hair and laundry. Most registrations at a home are its landlord.
 SHOPFRONT_TRADES = ("44", "45", "722", "8121", "8123")
+# Non-storefront NAICS prefixes: wholesale distributors (42*) and online/mail-order sellers (454110).
+WHOLESALE_TRADES = ("42",)
+NON_STOREFRONT_RETAIL_TRADES = ("454110",)
+RETAIL_FOOD_TRADES = ("44", "45", "722")
 # Personal-care NAICS codes (e.g., beauty/nail/skin salons) commonly registered by a resident inside a multi-unit apartment.
 HOME_SERVICE_TRADES = ("8121",)
 AWNINGS = {"bakery", "burger", "coffee", "corner_store", "florist", "grocery", "ice_cream", "pizza", "restaurant", "salon"}
@@ -72,7 +76,14 @@ def features(building):
     width = facts["width_m"]
     if use == "unknown" and (width or 99) <= NARROW_M and (floors or 1) <= 4:
         use = "assumed_flats"
-    matching_trades = [code for code in facts["registered_naics"] if code.startswith(SHOPFRONT_TRADES)] if own else []
+    naics = [str(code) for code in facts["registered_naics"]] if own else []
+    matching_trades = [
+        code for code in naics if code.startswith(SHOPFRONT_TRADES) and not code.startswith(NON_STOREFRONT_RETAIL_TRADES)
+    ]
+    retail_food_trades = [
+        code for code in naics if code.startswith(RETAIL_FOOD_TRADES) and not code.startswith(NON_STOREFRONT_RETAIL_TRADES)
+    ]
+    wholesale_only = bool(naics) and any(code.startswith(WHOLESALE_TRADES) for code in naics) and not retail_food_trades
     places = facts["place_categories"]
     # A single resident-registered personal-service NAICS (8121) on a multi-unit apartment (>=8 units) without
     # street-level place categories is a home business, not a retail shopfront (#2580).
@@ -86,12 +97,25 @@ def features(building):
     trades = bool(matching_trades) and not home_service_only
     period = era if dated else COHORT.get(building["neighbourhood"], USUAL_ERA)
     small_modern_mixed = use == "mixed" and period in ("1946-1979", "1980-on") and (units is not None and units <= 4)
-    shopfront = "place" if places else "land_use" if (use == "shops" or (use == "mixed" and not small_modern_mixed)) else "trade" if trades and use != "house" else "none"
+    # On pure residential houses/flats where parcel NAICS registrations exist but contain zero storefront trades,
+    # a single uncorroborated map pin frequently reflects a drifted adjacent-parcel pin (#2580).
+    drifted_residential_pin = use in ("house", "flats") and len(places) == 1 and bool(naics) and not matching_trades
+    if use == "shops" and wholesale_only:
+        shopfront = "none"
+    elif places and not drifted_residential_pin:
+        shopfront = "place"
+    elif use == "shops" or (use == "mixed" and not small_modern_mixed):
+        shopfront = "land_use"
+    elif trades and use != "house":
+        shopfront = "trade"
+    else:
+        shopfront = "none"
     return {
         "era": era, "year_status": facts["year_status"] if own else f"parcel_{parcel}", "period": period,
         "use": use, "home": use in HOMES or use in ("mixed", "assumed_flats"), "units": units, "storeys": floors,
         "width": "unknown" if width is None else "narrow" if width < NARROW_M else "medium" if width < WIDE_M else "wide",
         "steep": (facts["front_slope"] or 0) >= 0.1, "shopfront": shopfront, "places": places, "neighbourhood": building["neighbourhood"], "corner": building["corner"],
+        "wholesale_only": wholesale_only,
     }
 
 
@@ -162,18 +186,19 @@ def estimate_floors(building):
     # Discount gable attic pitch (1.8 m) when assessor does not already confirm >= 3 storeys.
     usable = (eff_eave - 1.8) if (is_gable and (not assessor or assessor < 3)) else eff_eave
 
-    # Civic halls, churches, schools, and community centers have high-ceiling storeys (~4.5 m/storey, up to 6.0 m
-    # for sanctuaries/auditoriums): avoid residential 3.2 m over-counting on tall civic eaves (#2580).
+    # Civic halls, churches, schools, and community centers have high-ceiling storeys (up to ~6.0 m for sanctuaries/
+    # auditoriums): respect confirmed multi-storey assessor counts (`assessor >= 2`) and single-storey pavilions
+    # (`usable < 7.5 m`), while allowing stale `assessor == 1` records on tall (`>= 7.5 m`) multi-storey halls to
+    # promote normally via measured eave height (#2580).
     if f["use"] == "civic" and assessor:
-        if assessor == 1:
-            if usable < 7.5:
-                return 1
-            return max(2, min(measured, round(usable / 4.5))) if measured > 1 else 1
-        if measured > assessor:
-            if (usable / assessor) > 6.0:
-                return min(measured, max(assessor + 1, round(usable / 4.5)))
-            return assessor
-        return floors
+        if assessor == 1 and usable < 7.5:
+            return 1
+        if assessor >= 2:
+            if measured > assessor:
+                if (usable / assessor) > 6.0:
+                    return min(measured, max(assessor + 1, round(usable / 4.5)))
+                return assessor
+            return floors
 
     # High-bay 1-storey commercial/industrial/mixed retail strips (6.0..7.2 m roof/parapet) exceed the generic 6.0 m
     # single-storey check_height cap in features(), so restore the trusted single-parcel assessor count (#2580).
@@ -222,27 +247,40 @@ def predict_prior(building):
     def say(axis, value, *tags):
         rules[axis], why[axis] = value, list(tags)
 
+    own = building["parcel"]["status"] == "single"
+    facts = building["facts"]
+    assessor = facts["storeys_assessor"] if own else None
+    year_built = facts.get("year_built") if (own and facts.get("year_status") == "known") else None
+    # 1920s SF single-family stucco tract houses (Marina / Spanish Revival / Mediterranean) are predominantly
+    # flat-fronted with grouped windows and shaped parapets rather than 1907-1919 Edwardian canted wood bays.
+    is_1920s_stucco_house = use == "house" and year_built is not None and 1920 <= int(year_built) <= 1929
+    # When `estimate_floors` promoted a pre-1906 house/flat above its assessor storey count (`floors > assessor`),
+    # the uncounted ground level is almost always a dug-out street-level garage beside a raised stoop.
+    promoted_garage_storey = bool(assessor and floors and floors > assessor)
+
     if _has_shopfront_ground(f):
         say("ground", "shop", f"shopfront:{f['shopfront']}")
-    elif use == "industry":
+    elif use == "industry" or (use == "shops" and f.get("wholesale_only")):
         say("ground", "garage", f"use:{use}", "loading_and_service_bays")
     elif not home:
         say("ground", "plain", f"use:{use}")
     elif period in ("to-1906", "1907-1929"):
         if not small:
             say("ground", "plain", when, "apartments_have_a_lobby")
-        elif period == "to-1906" or floors == 1:
+        elif floors == 1 or (period == "to-1906" and not promoted_garage_storey):
             say("ground", "stoop", when, "older_than_the_car")
         else:
             say("ground", "garage_stoop", when, "garage_beside_the_stair")
     else:
         say("ground", "garage", when, "parking_at_the_street")
 
-    width_m = building["facts"].get("width_m") or 99.0
+    width_m = facts.get("width_m") or 99.0
     if not home:
         say("bay", "none", f"use:{use}")
     elif floors == 1:
         say("bay", "none", "one_storey")
+    elif is_1920s_stucco_house:
+        say("bay", "none", when, "1920s_stucco_house")
     elif period in ("to-1906", "1907-1929") and (
         (small and f["width"] != "wide")
         or (
@@ -260,12 +298,14 @@ def predict_prior(building):
 
     if period == "to-1906" and use == "house":
         say("roofEdge", "gable", when, f"use:{use}")
+    elif is_1920s_stucco_house:
+        say("roofEdge", "flat", when, "1920s_stucco_house")
     elif period in ("to-1906", "1907-1929") and use != "industry":
         say("roofEdge", "cornice", when)
     else:
         say("roofEdge", "flat", when, f"use:{use}")
 
-    if use == "industry":
+    if use == "industry" or is_1920s_stucco_house:
         say("windows", "grouped", when, f"use:{use}")
     elif period == "to-1906" and use == "civic":
         say("windows", "arched", when, f"use:{use}")

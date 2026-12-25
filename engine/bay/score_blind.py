@@ -42,6 +42,9 @@ DEFAULT_OBSERVATIONS = (
     Path.home() / ".village/ws4/priors/observations/multi_unmarked_gemma4_31b/observations.json",
 )
 DEFAULT_COLOURS = bh.DEFAULT_MEASURED_COLOURS
+# Untouched confirmation neighbourhoods excluded from default practice scoring and measured colour pools (#2580).
+RESERVED_CONFIRMATION_HOODS = ("Portola", "Japantown", "Russian Hill", "Sunset/Parkside", "Inner Richmond")
+DEFAULT_RESERVED_HOODS = (hc.HELD_OUT, *RESERVED_CONFIRMATION_HOODS)
 # StuccoApartment fallback body palette bytes (`stucco_apartment.rs:22-25`: colour(3,0), colour(2,1), colour(3,1), colour(1,2))
 LEGACY_SCHEME_FALLBACK_CIS = (46, 37, 47, 28)
 
@@ -386,17 +389,36 @@ def score_blind(
     pin_path=hc.PIN,
     captures_paths=(),
     exclude_hoods=(),
+    reserved_hoods=DEFAULT_RESERVED_HOODS,
     bay_dir=None,
     min_trust=bh.DEFAULT_MIN_COLOUR_TRUST,
     min_hood_support=bh.DEFAULT_MIN_HOOD_COLOUR_SUPPORT,
-    core_fraction=bh.DEFAULT_COLOUR_CORE_FRACTION,
+    core_fraction=None,
 ):
-    """Compute full blind generalization scorecard (overall, out-of-sample, and per-neighbourhood)."""
+    """Compute full blind generalization scorecard (overall, out-of-sample, and per-neighbourhood).
+
+    Reserved confirmation neighbourhoods (`reserved_hoods`, defaulting to `DEFAULT_RESERVED_HOODS`) are excluded
+    from BOTH structural scoring and measured colour pools so unseen neighbourhoods never leak into totals or pools.
+    """
     hp_mod, bh_mod = load_bay_modules(bay_dir)
+    if core_fraction is None:
+        core_fraction = float(getattr(bh_mod, "DEFAULT_COLOUR_CORE_FRACTION", bh.DEFAULT_COLOUR_CORE_FRACTION))
+    reserved_set = set(reserved_hoods or ())
     all_splits = bt.manifest_splits(census)
     buildings_by_id = {hp.key_of(b["id"]): b for rows in all_splits.values() for b in rows}
     unsettled_ids = load_unsettled_capture_ids(captures_paths)
-    fused_by_id, obs_stats = _read_observations_rows(observation_paths, buildings_by_id, unsettled_ids=unsettled_ids)
+    raw_fused_by_id, obs_stats = _read_observations_rows(observation_paths, buildings_by_id, unsettled_ids=unsettled_ids)
+    fused_by_id = {}
+    skipped_reserved_obs = 0
+    for bk, item in raw_fused_by_id.items():
+        b = item[0]
+        if (b.get("neighbourhood") or "") in reserved_set:
+            skipped_reserved_obs += 1
+            continue
+        fused_by_id[bk] = item
+    obs_stats["skipped_reserved_buildings"] = skipped_reserved_obs
+    obs_stats["scored_buildings"] = len(fused_by_id)
+    obs_stats["reserved_neighbourhoods"] = sorted(reserved_set)
 
     structural_rows = []
     for bk in sorted(fused_by_id):
@@ -419,13 +441,26 @@ def score_blind(
             }
         )
 
-    # Colour evaluation on measured `colours.jsonl` (trust >= min_trust).
+    # Colour evaluation on measured `colours.jsonl` (trust >= min_trust), excluding `reserved_set` from pools & totals.
     colour_eval_rows = []
-    colour_meta = {"method": None, "trusted_rows": 0, "skipped_unsettled": 0, "tile_matched": 0}
+    colour_meta = {
+        "method": None,
+        "trusted_rows": 0,
+        "skipped_unsettled": 0,
+        "skipped_reserved": 0,
+        "tile_matched": 0,
+        "core_fraction": float(core_fraction),
+        "raw_dark_pct": None,
+        "raw_sat_pct": None,
+        "pred_dark_pct": None,
+        "pred_sat_pct": None,
+    }
     if colours_path is not None and Path(colours_path).expanduser().is_file():
-        crows, c_unsettled = _load_trusted_colour_rows(
+        all_crows, c_unsettled = _load_trusted_colour_rows(
             colours_path, nhoods_path=nhoods_path, min_trust=min_trust, unsettled_ids=unsettled_ids
         )
+        crows = [r for r in all_crows if r["neighbourhood"] not in reserved_set]
+        colour_meta["skipped_reserved"] = len(all_crows) - len(crows)
         colour_meta["trusted_rows"] = len(crows)
         colour_meta["skipped_unsettled"] = c_unsettled
         tile_walls = _read_tile_wall_bytes_for_keys(crows, release_root, pin_path)
@@ -433,6 +468,10 @@ def score_blind(
         pal_lab = bt.engine_palette_lab()
         uses_measured = hasattr(bh_mod, "select_measured_wall_ci") and hasattr(bh_mod, "_trim_colour_pool")
         colour_meta["method"] = "measured_pools" if uses_measured else "legacy_tile_sanitizer"
+        if crows:
+            raw_labs = np.stack([r["lab"] for r in crows], axis=0)
+            colour_meta["raw_dark_pct"] = round(float(np.mean(raw_labs[:, 0] < 50.0)) * 100.0, 1)
+            colour_meta["raw_sat_pct"] = round(float(np.mean(np.hypot(raw_labs[:, 1], raw_labs[:, 2]) > 15.0)) * 100.0, 1)
 
         by_hood = defaultdict(list)
         for r in crows:
@@ -451,6 +490,11 @@ def score_blind(
             if uses_measured:
                 lono_city_pool[hood] = bh_mod._trim_colour_pool(outside_items, core_fraction)
 
+        supports_cladding = False
+        if uses_measured:
+            import inspect
+            supports_cladding = "cladding" in inspect.signature(bh_mod.select_measured_wall_ci).parameters
+        pred_loo_cis = []
         for r in crows:
             hood = r["neighbourhood"]
             truth_lab = r["lab"]
@@ -463,11 +507,15 @@ def score_blind(
                 else None
             )
 
+            cladding_kw = {}
+            if supports_cladding and r["bk"] in buildings_by_id:
+                cladding_kw["cladding"] = hp_mod.predict_prior(buildings_by_id[r["bk"]])["rules"].get("skin")
+
             if uses_measured:
                 # 1. Strict blind holdout (LONO): neighbourhood excluded completely from both hood and citywide pools.
                 table_lono = {"by_key": {}, "by_hood": {}, "citywide": lono_city_pool[hood]}
                 ci_blind, _ = bh_mod.select_measured_wall_ci(
-                    r["key_int"], hood, table_lono, allow_direct_photo=False, is_protected=True
+                    r["key_int"], hood, table_lono, allow_direct_photo=False, is_protected=True, **cladding_kw
                 )
                 de_blind = float(np.linalg.norm(pal_lab[ci_blind] - truth_lab)) if ci_blind else None
 
@@ -479,9 +527,11 @@ def score_blind(
                 else:
                     table_loo = {"by_key": {}, "by_hood": {}, "citywide": lono_city_pool[hood]}
                 ci_loo, _ = bh_mod.select_measured_wall_ci(
-                    r["key_int"], hood, table_loo, allow_direct_photo=False, is_protected=False
+                    r["key_int"], hood, table_loo, allow_direct_photo=False, is_protected=False, **cladding_kw
                 )
                 de_loo = float(np.linalg.norm(pal_lab[ci_loo] - truth_lab)) if ci_loo else None
+                if ci_loo:
+                    pred_loo_cis.append(ci_loo)
             else:
                 # Legacy baseline (`68d55febd`): tile wall byte passed through `_sanitize_tile_wall_ci`, with 0 -> scheme body.
                 if raw_tile_ci is not None:
@@ -489,6 +539,7 @@ def score_blind(
                     eff_ci = clean_ci if clean_ci > 0 else LEGACY_SCHEME_FALLBACK_CIS[bh_mod.deterministic_seed(r["key_int"]) % len(LEGACY_SCHEME_FALLBACK_CIS)]
                     de_blind = float(np.linalg.norm(pal_lab[eff_ci] - truth_lab))
                     de_loo = de_blind
+                    pred_loo_cis.append(eff_ci)
                 else:
                     de_blind = de_loo = None
 
@@ -502,6 +553,10 @@ def score_blind(
                     "de_tile": de_tile,
                 }
             )
+        if pred_loo_cis:
+            pred_labs = pal_lab[pred_loo_cis]
+            colour_meta["pred_dark_pct"] = round(float(np.mean(pred_labs[:, 0] < 50.0)) * 100.0, 1)
+            colour_meta["pred_sat_pct"] = round(float(np.mean(np.hypot(pred_labs[:, 1], pred_labs[:, 2]) > 15.0)) * 100.0, 1)
 
     all_hoods = sorted({r["neighbourhood"] for r in structural_rows} | {r["neighbourhood"] for r in colour_eval_rows})
     by_neighbourhood = {}
@@ -545,13 +600,20 @@ def format_report(report):
     lines.append(f"Blind Scorecard  ({report['bay_dir']})")
     lines.append(
         f"  Observations : {obs['scored_buildings']} scored / {obs['photographed_buildings']} photographed "
-        f"(unscored: {obs['skipped_doubtful_buildings']} all-doubtful, {obs['skipped_unsettled_buildings']} unsettled)"
+        f"(unscored: {obs['skipped_doubtful_buildings']} all-doubtful, {obs['skipped_unsettled_buildings']} unsettled, "
+        f"{obs.get('skipped_reserved_buildings', 0)} reserved)"
     )
     if cm["trusted_rows"]:
         lines.append(
             f"  Colour rows  : {cm['trusted_rows']} trust>=1 ({cm['tile_matched']} matched in BAY1 tiles, "
-            f"unscored unsettled: {cm['skipped_unsettled']}, method: {cm['method']})"
+            f"unscored: {cm['skipped_unsettled']} unsettled, {cm.get('skipped_reserved', 0)} reserved, "
+            f"method: {cm['method']}, core={cm.get('core_fraction', 1.0):.2f})"
         )
+        if cm.get("raw_dark_pct") is not None and cm.get("pred_dark_pct") is not None:
+            lines.append(
+                f"  Colour gamut : raw dark(L<50)={cm['raw_dark_pct']:.1f}% sat(C>15)={cm['raw_sat_pct']:.1f}%  |  "
+                f"pred dark={cm['pred_dark_pct']:.1f}% sat={cm['pred_sat_pct']:.1f}%"
+            )
 
     def _fmt_block(title, block):
         lines.append(f"\n{title}")
@@ -631,10 +693,12 @@ def main(argv=None):
     parser.add_argument("--pin", type=Path, default=hc.PIN, help="BAY1 release pin JSON")
     parser.add_argument("--captures", type=Path, nargs="+", action="extend", default=[], help="optional capture logs whose unsettled/timeout buildings are excluded as unscored")
     parser.add_argument("--exclude-hood", action="append", default=[], help="neighbourhood(s) to exclude in the out-of-sample summary (repeatable)")
+    parser.add_argument("--reserved-hood", action="append", default=None, help="override reserved confirmation neighbourhoods excluded from pools and totals (repeatable)")
+    parser.add_argument("--include-reserved", action="store_true", help="include reserved confirmation neighbourhoods (confirmation rounds only)")
     parser.add_argument("--bay-dir", type=Path, default=None, help="alternate engine/bay directory to score (e.g. a baseline commit copy)")
     parser.add_argument("--min-trust", type=int, default=bh.DEFAULT_MIN_COLOUR_TRUST, help="minimum trust level in colours.jsonl (default: 1)")
     parser.add_argument("--min-hood-support", type=int, default=bh.DEFAULT_MIN_HOOD_COLOUR_SUPPORT, help="minimum trusted rows per neighbourhood pool (default: 10)")
-    parser.add_argument("--core-fraction", type=float, default=bh.DEFAULT_COLOUR_CORE_FRACTION, help="central Lab core fraction for measured pools (default: 0.40)")
+    parser.add_argument("--core-fraction", type=float, default=None, help="central Lab core fraction for measured pools (default: bay module default, 1.0)")
     parser.add_argument("--json-out", type=Path, default=None, help="optional JSON report output path outside git")
     args = parser.parse_args(argv)
 
@@ -649,6 +713,7 @@ def main(argv=None):
     if not obs_paths:
         raise SystemExit("no observations.json files found; pass --observations")
     census = json.loads(args.manifest.expanduser().read_text())
+    reserved_hoods = () if args.include_reserved else (tuple(args.reserved_hood) if args.reserved_hood is not None else DEFAULT_RESERVED_HOODS)
     report = score_blind(
         census,
         obs_paths,
@@ -658,6 +723,7 @@ def main(argv=None):
         pin_path=args.pin,
         captures_paths=args.captures,
         exclude_hoods=args.exclude_hood,
+        reserved_hoods=reserved_hoods,
         bay_dir=args.bay_dir,
         min_trust=args.min_trust,
         min_hood_support=args.min_hood_support,

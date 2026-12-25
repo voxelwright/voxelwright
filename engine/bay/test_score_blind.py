@@ -194,6 +194,60 @@ class ScoreBlindTests(unittest.TestCase):
             self.assertIsNot(hp_mod, current_hp)
             self.assertIs(sys.modules.get("house_priors"), current_hp)
 
+    def test_excludes_reserved_confirmation_neighbourhoods_from_totals_and_colour_pools_by_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            census, obs_path, captures_path, col_path = self._synthetic_fixture(root)
+            # Add a reserved confirmation building (Sunset/Parkside) to census, observations, and colours.jsonl.
+            res_b = building(
+                99, hood="Sunset/Parkside", year_built=1938, use="house", units=1,
+                storeys_assessor=2, storeys_measured=2, eave_m=7.0, width_m=7.6,
+            )
+            census["splits"]["multi_neighbourhood_sample"]["buildings"].append(res_b)
+            obs_doc = json.loads(obs_path.read_text())
+            obs_doc["buildings"].append(
+                {
+                    "id": res_b["id"],
+                    "neighbourhood": "Sunset/Parkside",
+                    "fronts": [{"front": 0, "primary": True, "views": [view("v99", floors=2, ground="garage", bay="none", roofEdge="flat", count=0, centres=[])]}],
+                }
+            )
+            obs_path.write_text(json.dumps(obs_doc))
+            with col_path.open("a") as fh:
+                for i in range(12):
+                    fh.write(json.dumps({"id": f"{0x900 + i:016x}", "neighbourhood": "Sunset/Parkside", "body": {"lab": [35.0, 25.0, -20.0], "trust": 1}}) + "\n")
+
+            # Default call excludes Sunset/Parkside from BOTH structural totals and colour pools.
+            rep_default = sb.score_blind(
+                census,
+                [obs_path],
+                colours_path=col_path,
+                release_root=root / "no-tiles",
+                pin_path=root / "no-pin.json",
+                captures_paths=[captures_path],
+                min_hood_support=10,
+            )
+            self.assertNotIn("Sunset/Parkside", rep_default["by_neighbourhood"])
+            self.assertEqual(rep_default["observations"]["scored_buildings"], 2)
+            self.assertEqual(rep_default["observations"]["skipped_reserved_buildings"], 1)
+            self.assertEqual(rep_default["colour_meta"]["trusted_rows"], 22)
+            self.assertEqual(rep_default["colour_meta"]["skipped_reserved"], 12)
+
+            # Passing reserved_hoods=() (confirmation opt-in) includes Sunset/Parkside cleanly.
+            rep_all = sb.score_blind(
+                census,
+                [obs_path],
+                colours_path=col_path,
+                release_root=root / "no-tiles",
+                pin_path=root / "no-pin.json",
+                captures_paths=[captures_path],
+                reserved_hoods=(),
+                min_hood_support=10,
+            )
+            self.assertIn("Sunset/Parkside", rep_all["by_neighbourhood"])
+            self.assertEqual(rep_all["observations"]["scored_buildings"], 3)
+            self.assertEqual(rep_all["colour_meta"]["trusted_rows"], 34)
+
 
 if __name__ == "__main__":
     unittest.main()
