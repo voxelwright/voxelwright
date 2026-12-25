@@ -124,10 +124,10 @@ test('the same centred grain moves colour and roughness across adjacent units', 
   }
 })
 
-test('all seven wall finishes give a class, and two lips for every joint', () => {
+test('all six material-driven wall finishes give a class, and two lips for every joint', () => {
   assert.match(WALL_DETAIL_WGSL, /fn wallDetail\(.*\) -> WallDetail/)
   const classes = [...WALL_DETAIL_WGSL.matchAll(/result = wallDetailResult\(.*, SURFACE_(\w+), tone, bed, seam, seen, (true|false)\);/g)].map(m => `${m[1]} ${m[2]}`)
-  assert.deepEqual(classes, ['BRICK true', 'STONE false', 'WOOD false', 'CONCRETE false', 'BRICK true', 'PAINTED false', 'STUCCO false'])
+  assert.deepEqual(classes, ['BRICK true', 'STONE false', 'PAINTED false', 'WOOD false', 'CONCRETE false', 'STUCCO false'])
   assert.match(WALL_DETAIL_WGSL, /wallLine\(x, size, px\), wallLine\(x \+ w, size, px\), wallLine\(x - w, size, px\)/)
   assert.match(WALL_DETAIL_WGSL, /max\(bed.x, seam.x\) \* seen/)
 })

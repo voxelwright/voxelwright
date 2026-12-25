@@ -1,6 +1,5 @@
 // Primary material and shading normal, starting from the geometry fitted by litPrimary (#2646).
 import { STYLE_C_HILL } from './common.ts'
-import { STYLE_C, styleCWallWgsl } from '../style.ts'
 import { wgslF32 } from '../march-shade-wgsl.ts'
 import { BRICK_SURF_TUNE } from '../brick-surface-wgsl.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
@@ -89,7 +88,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   }
   ${world.options.surveyedWalls ? `if (onWall && !FAST_SHADE) {
     let tint = (paintKind >> 8u) & 255u;
-    let plain = select(select(m.colour, looks.palette[tint].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, tint != 0u), pagedSurf.albedo${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, pagedSurf.valid);
+    let plain = select(select(m.colour, looks.palette[tint].rgb, tint != 0u), pagedSurf.albedo, pagedSurf.valid);
     if (!HAS_OPAQUE || quarterCell || wallIndoor(roadMeta)) {
       // Trim cut in quarter cells, and a wall that looks into a room: plain paint, with no cladding or weather.
       albedo = plain;
@@ -112,7 +111,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   } else if (pagedSurf.valid) {
     let tint = (paintKind >> 8u) & 255u;
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
-    albedo = select(richBase${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
+    albedo = select(richBase, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
   } else if (FAST_SHADE) {
     // Palette fallback for cells without an authored surface. Leave out procedural grain.
     albedo = paintBase(paintKind);
@@ -121,7 +120,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   }` : `if (pagedSurf.valid) {
     let tint = (paintKind >> 8u) & 255u;
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
-    albedo = select(richBase${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
+    albedo = select(richBase, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
   } else {
     albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced && !quarterTrim), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
   }`}

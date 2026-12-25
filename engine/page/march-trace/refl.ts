@@ -7,7 +7,7 @@ import { WET_LAMP_WGSL } from '../lamp-reflections.ts'
 import { SKY_LUT_WGSL, skyLutBindings, STYLE_C_WATER_NORMAL_WGSL, wgslF32, STYLE_C_WATER_REFL } from '../march-shade-wgsl.ts'
 import { ASPHALT_WET_WGSL } from '../asphalt-look.ts'
 import { RAIN_PUDDLE_WGSL } from './sky.ts'
-import { STYLE_C, warmWindowWgsl, styleCWallWgsl, nightGlowAtWgsl } from '../style.ts'
+import { STYLE_C, warmWindowWgsl, nightGlowAtWgsl } from '../style.ts'
 import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from '../env-probe.ts'
 import { GI_ALBEDO_LIFT_WGSL, GI_BOUNCE_FEEDBACK, GI_SKY_GAIN, GI_SUN_GAIN, giSpecularBindings, RADIANCE_AT_WGSL } from '../gi/sample.ts'
@@ -335,7 +335,7 @@ fn roughHitLight(ro: vec3f, rd: vec3f, hit: Hit) -> vec4f {
     let m = looks.material[stuff];
     let ci = (hit.kind >> 8u) & 255u;
     var albedo = m.colour;
-    if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+    if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb; }
     let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
     let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
     ${STYLE_C ? `nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), '0.14')};
@@ -949,7 +949,7 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, given: f32) -> vec3f
   if (dot(n, n) < 0.5) { n = -rd; }
   let ci = (hit.kind >> 8u) & 255u;
   var albedo = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb; }
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, hit.level);
@@ -1089,7 +1089,7 @@ fn encodeHalfGbuf(fpx: vec2u, v0: vec4u, v1: vec4f) -> HalfGbufEncoded {
     let lodLevel = (v0.w >> 16u) & 15u;
     let lodCodeNorm = f32(min(lodLevel + 1u, 16u)) / 255.0;
     var baseAlb = m.colour;
-    if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { baseAlb = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+    if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { baseAlb = looks.palette[ci].rgb; }
     baseAlb = clamp(baseAlb, vec3f(0.04), vec3f(1.0));
     res = HalfGbufEncoded(
       vec4f(n, min(linZ, 65000.0)),
@@ -1387,7 +1387,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
       let hCi = (hitR.kind >> 8u) & 255u;
       let hMat = looks.material[hStuff];
       var hAlb = hMat.colour;
-      if (hCi != 0u && !(hStuff == 11u && hCi >= ${UPPER_WINDOW_CI_MIN}u)) { hAlb = looks.palette[hCi].rgb${STYLE_C ? ` * ${styleCWallWgsl('hStuff', 'hCi')}` : ''}; }
+      if (hCi != 0u && !(hStuff == 11u && hCi >= ${UPPER_WINDOW_CI_MIN}u)) { hAlb = looks.palette[hCi].rgb; }
       let hN = select(-safe, hitR.n, dot(hitR.n, hitR.n) >= 0.5);
       let hRough = select(hMat.rough, min(hMat.rough, 0.22), (hitR.kind & 128u) != 0u);
       hitCol += evalLocalLights(startR + safe * hitR.t, hN, safe, hAlb, hRough, 0.0, 0.0) * (g.weather.z * spillFade);

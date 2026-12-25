@@ -276,88 +276,79 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
   // the city an f32 still holds a hundredth of a cell.
   let u = dot(p.xz, tangent) + dot(vec2f(g.fog.w, g.fogTint.a) / ROAD_UNIT, tangent);
   let y = p.y;
-  // Weather on a scale of metres, the same on every step of the wall: broad fading, and dirt that ran down it.
+  // Weather on a scale of metres, the same on every step of the wall: broad fading (±0.07), and subtle rain runs.
   let broad = soft(vec2f(u, y) / 31.0, 3u) - 0.5;
   let runs = soft(vec2f(u / 5.0, y / 47.0), 5u);
-  let worn = broad * 0.20 - smoothstep(0.52, 0.86, runs) * 0.17;
+  let worn = broad * 0.14 - smoothstep(0.52, 0.86, runs) * 0.12;
+  // Attenuate masonry/board/stucco joints smoothly over 12..25 m so mid/far buildings stay clean beside vehicles (#2648).
+  let dist = length(p - vec3f(g.eye.x, g.eye.y - g.sea, g.eye.z) / ROAD_UNIT);
+  let distFade = 1.0 - smoothstep(120.0, 250.0, dist);
   var v = 1.0 + worn;
+  // Cladding is chosen strictly from material metadata (never inferred from paint hue, #2648).
   if (HAS_MASONRY && stuff == 8u) {
     let row = y / 0.75;
     let across = u / 2.2 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
-    let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 2.2, px.y / 0.75));
+    let seen = (1.0 - smoothstep(0.35, 1.0, max(px.x / 2.2, px.y / 0.75))) * distFade;
     let tone = wallGrain(floor(across), floor(row), 4u);
-    v += tone * 0.30 * seen;
+    v += tone * 0.15 * seen;
     let bed = wallJoint(row, 0.14, px.y / 0.75);
     let seam = wallJoint(across, 0.05, px.x / 2.2);
     let joint = max(bed.x, seam.x);
-    ${finish('mix(base * v, vec3f(0.50, 0.48, 0.44), joint * 0.62)', 'BRICK')}
+    let bareBrick = mix(base * max(v, 0.2), vec3f(0.50, 0.48, 0.44), joint * 0.32 * seen);
+    let paintedBrick = base * max(v - joint * 0.20 * seen, 0.2);
+    ${finish('select(paintedBrick, bareBrick, ci == 0u)', 'BRICK')}
   } else if (HAS_MASONRY && stuff == 14u) {
     let row = y / 1.7;
     let jitter = wallGrain(0.0, floor(row), 8u);
     let across = u / 1.5 + jitter * 2.0;
-    let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 1.5, px.y / 1.7));
+    let seen = (1.0 - smoothstep(0.35, 1.0, max(px.x / 1.5, px.y / 1.7))) * distFade;
     let tone = wallGrain(floor(across), floor(row), 7u);
-    v += tone * 0.15 * seen;
+    v += tone * 0.10 * seen;
     let bed = wallJoint(row, 0.10, px.y / 1.7);
     let seam = wallJoint(across, 0.05, px.x / 1.5);
-    v -= bed.x * 0.34 + seam.x * 0.18;
+    v -= (bed.x * 0.18 + seam.x * 0.10) * seen;
     ${finish('base * max(v, 0.2)', 'STONE')}
   } else if (HAS_SOFT && stuff == 10u) {
-    let across = u / 1.4;
-    let tone = wallGrain(floor(across), 0.0, 5u);
-    let seen = 1.0 - smoothstep(0.35, 1.0, px.x / 1.4);
-    v += tone * 0.10 * seen;
-    let bed = vec3f(0.0);
-    let seam = wallJoint(across, 0.07, px.x / 1.4);
-    ${finish('base * max(v - seam.x * 0.3, 0.2)', 'WOOD')}
+    if (ci != 0u) {
+      // Painted wood siding: 14 cm lapped clapboards, calmed to subtle hand-finished relief.
+      let row = y / 1.4;
+      let seen = (1.0 - smoothstep(0.35, 1.0, px.y / 1.4)) * distFade;
+      let butt = u / 23.0 + wallGrain(0.0, floor(row), 11u) * 7.0;
+      let tone = wallGrain(floor(butt), floor(row), 12u);
+      v += (tone * 0.10 + (fract(row) - 0.5) * 0.05) * seen;
+      let bed = wallJoint(row, 0.15, px.y / 1.4);
+      let seam = wallJoint(butt, 0.006, px.x / 23.0);
+      v -= (bed.x * 0.20 + seam.x * 0.12) * seen;
+      ${finish('base * max(v, 0.2)', 'PAINTED')}
+    } else {
+      let across = u / 1.4;
+      let tone = wallGrain(floor(across), 0.0, 5u);
+      let seen = (1.0 - smoothstep(0.35, 1.0, px.x / 1.4)) * distFade;
+      v += tone * 0.08 * seen;
+      let bed = vec3f(0.0);
+      let seam = wallJoint(across, 0.07, px.x / 1.4);
+      ${finish('base * max(v - seam.x * 0.18 * seen, 0.2)', 'WOOD')}
+    }
   } else if (HAS_ROAD && stuff == 7u) {
     let row = y / 6.0;
     let across = u / 12.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
+    let seen = (1.0 - smoothstep(0.35, 1.0, max(px.x / 12.0, px.y / 6.0))) * distFade;
     let tone = wallGrain(floor(across), floor(row), 9u);
-    v += tone * 0.06;
-    let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 12.0, px.y / 6.0));
+    v += tone * 0.05 * seen;
     let bed = wallJoint(row, 0.03, px.y / 6.0);
     let seam = wallJoint(across, 0.016, px.x / 12.0);
-    ${finish('base * max(v - max(bed.x, seam.x) * 0.22, 0.2)', 'CONCRETE')}
-  } else if (HAS_MASONRY && ci >= 16u && (ci - 16u) % 10u >= 2u) {
-    // Sun takes the colour out of paint before it takes the paint.
-    let paint = mix(base, vec3f(dot(base, vec3f(0.2126, 0.7152, 0.0722))) * vec3f(1.06, 1.0, 0.92), 0.10 + 0.26 * smoothstep(0.0, 0.34, broad));
-    let hue = (ci - 16u) / 10u;
-    if (hue < 6u || hue >= 20u) {
-      // The warm houses are painted brick: 40 by 20 cm blocks, each its own tone, a dark bed and a lit top edge.
-      let row = y / 2.0;
-      let across = u / 4.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
-      let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 4.0, px.y / 2.0));
-      let tone = wallGrain(floor(across), floor(row), 4u);
-      v += (tone * 0.30 + step(0.40, tone) * 0.10) * seen;
-      let bed = wallJoint(row, 0.10, px.y / 2.0);
-      let seam = wallJoint(across, 0.045, px.x / 4.0);
-      let joint = max(bed.x, seam.x);
-      v += (wallLine(row + 0.16, 0.14, px.y / 2.0) * 0.12 - joint * 0.42) * seen - joint * 0.20 * (1.0 - seen);
-      ${finish('paint * max(v, 0.2)', 'BRICK')}
-    } else {
-      // The cool ones are the town's painted timber: 14 cm lapped boards, some newer than others, a shadow under each lap.
-      let row = y / 1.4;
-      let seen = 1.0 - smoothstep(0.35, 1.0, px.y / 1.4);
-      let butt = u / 23.0 + wallGrain(0.0, floor(row), 11u) * 7.0;
-      let tone = wallGrain(floor(butt), floor(row), 12u);
-      v += (tone * 0.19 + (fract(row) - 0.5) * 0.10) * seen;
-      let bed = wallJoint(row, 0.15, px.y / 1.4);
-      let seam = wallJoint(butt, 0.006, px.x / 23.0);
-      v -= bed.x * 0.38 + seam.x * 0.25 * seen;
-      ${finish('paint * max(v, 0.2)', 'PAINTED')}
-    }
+    ${finish('base * max(v - max(bed.x, seam.x) * 0.12 * seen, 0.2)', 'CONCRETE')}
   } else if (HAS_MASONRY) {
-    // The pale tone is stucco, scored into courses of stone as the city's plasterers did it.
+    // Plain and painted plaster walls are hand-troweled stucco regardless of paint hue.
     let row = y / 4.0;
     let across = u / 9.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
-    let seen = 1.0 - smoothstep(0.35, 1.0, px.y / 4.0);
+    let seen = (1.0 - smoothstep(0.35, 1.0, px.y / 4.0)) * distFade;
     let tone = wallGrain(floor(across), floor(row), 9u);
-    v += tone * 0.10 * seen;
+    v += tone * 0.06 * seen;
     let bed = wallJoint(row, 0.035, px.y / 4.0);
     let seam = wallJoint(across, 0.016, px.x / 9.0);
-    v -= max(bed.x, seam.x) * 0.30;
-    let grain = (soft(vec2f(u, y) * 1.9, 13u) - 0.5) * 0.10 * (1.0 - smoothstep(0.2, 0.7, max(px.x, px.y)));
+    v -= max(bed.x, seam.x) * 0.10 * seen;
+    let grain = (soft(vec2f(u, y) * 1.9, 13u) - 0.5) * 0.06 * (1.0 - smoothstep(0.2, 0.7, max(px.x, px.y))) * distFade;
     ${finish('base * max(v + grain, 0.2)', 'STUCCO')}
   }
   return result;
