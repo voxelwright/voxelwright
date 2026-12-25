@@ -115,7 +115,7 @@ function watchFar() {
   globalThis.__device = () => device
   globalThis.__bothWays = (walls) => new Promise((done, fail) => {
     const far = engine.far, draw = far.draw
-    far.draw = function (encoder, to, view, velocity) {
+    far.draw = function (encoder, to, view, velocity, ndcJitter) {
       far.draw = draw
       try {
         const [w, h] = to.size, alloc = to.allocSize ?? to.size, format = formats.get(to.color), depthFormat = formats.get(to.depth), bytes = format === 'rgba16float' ? 8 : 4
@@ -131,7 +131,7 @@ function watchFar() {
             q.setPipeline(wall); q.setScissorRect(Math.round(x0 * w), Math.round(y0 * h), Math.round((x1 - x0) * w), Math.round((y1 - y0) * h)); q.draw(3, 1, 0, off); q.end()
           }
           far.culls = culls
-          draw.call(far, e, { ...to, color: color.createView(), depth: depth.createView(), allocSize: alloc }, view, null)
+          draw.call(far, e, { ...to, color: color.createView(), depth: depth.createView(), allocSize: alloc }, view, null, ndcJitter)
           how.push(far.stats.cull)
           const read = device.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
           e.copyTextureToBuffer({ texture: color }, { buffer: read, bytesPerRow: row }, [w, h]); out.push(read)
@@ -145,7 +145,7 @@ function watchFar() {
           done({ how, drawn, off })
         }, fail)
       } catch (error) { fail(error) }
-      return draw.call(far, encoder, to, view, velocity)
+      return draw.call(far, encoder, to, view, velocity, ndcJitter)
     }
   })
 }

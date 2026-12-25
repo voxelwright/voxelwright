@@ -87,7 +87,7 @@ recovers in-place from `device.lost` without reloading the page (`?gpuRecover=0`
 ## Time and history
 
 - Jitter (8–64 Halton points via a `createUpscaleJitter` cursor per view in `taa-config.ts`) is applied to
-  the march and to `grass.ts`, `pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `catenary-wires.ts`, `under.ts`, `tracks.ts`,
+  the march and to `far.ts` (including `far-cull.ts` and Bay horizon), `grass.ts`, `pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `catenary-wires.ts`, `under.ts`, `tracks.ts`,
   `crumbs.ts`, `screens.ts`, and `billows.ts` when `upscaleMode === 'tsr'`.
 - Motion vectors: `march-shade.ts` computes analytic camera + virtual-reflection motion vectors (`hit.t + reflT` when
   `!hasPane` on mirror-dominant glass or smooth wet puddles) into `march.velocityView`, plus `surfaceAux` (`visNormalView` repurposed

@@ -15,8 +15,8 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
 
 - Karis (2014): "Want a low discrepancy progressive sequence – No clustering in either space or time"; "Halton
   (2,3) worked well enough", shown with 8 samples. Ours: scale-adaptive 8–64 Halton(2, 3) (`jitterPhaseCount`).
-- The march AND opaque/tracked overlays (`pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`, `grass.ts`,
-  `under.ts`, `tracks.ts`, `crumbs.ts`, `screens.ts`, `billows.ts`) apply the same `ndcJitter` when `upscaleMode === 'tsr'`.
+- The march AND opaque/tracked overlays (`far.ts`, `grass.ts`, `pieces.ts`, `wheels.ts`, `people.ts`, `storefront-signs.ts`,
+  `under.ts`, `tracks.ts`, `crumbs.ts`, `screens.ts`, `billows.ts`) apply the same `ndcJitter` when `upscaleMode === 'tsr'`. (`water.ts` stays unjittered while it emits the `(2, 2)` sentinel, since TAA reconstructs sentinel pixels unjittered without history.)
   The live `createUpscaleJitter` cursor in `taa-config.ts` wraps at the active phase count and resets on a cut.
   It swaps the middle phases of each quartet to break repeated coverage on a pan. Keep the ordered photo sequence
   separate. Tracked mipmapped albedo uses `textureScale = min(1, renderWidth / outputWidth)` on texture gradients
