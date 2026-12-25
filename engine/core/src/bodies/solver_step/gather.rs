@@ -243,6 +243,11 @@ impl Bodies {
             let (mut give, mut brushed, mut brush_at, mut brush_kind) = (0.0f32, 0u32, [0.0f32; 3], 0);
             let tears = self.list[i].live.as_ref().is_some_and(|live| live.rides() && !live.figure) && dot(self.list[i].vel, self.list[i].vel) > TEARS * TEARS;
             let rides_body = self.list[i].live.as_ref().is_some_and(|live| live.climbs_steps());
+            let veh_fwd = self.list[i]
+                .live
+                .as_ref()
+                .filter(|live| live.rides())
+                .map_or([0.0; 3], |live| turn(rot, living::FRONTS[live.front as usize]));
             let felled_body = self.list[i].felled.is_some();
             let body_upright = turn(rot, [0.0, 1.0, 0.0])[1] > 0.5;
             let felled_upright = felled_body && body_upright;
@@ -272,6 +277,7 @@ impl Bodies {
                                 disp,
                                 r,
                                 rides_body,
+                                veh_fwd,
                                 felled_body,
                                 ploughs_rubble,
                                 origin,
@@ -315,6 +321,7 @@ impl Bodies {
                                 disp,
                                 r,
                                 rides_body,
+                                veh_fwd,
                                 felled_body,
                                 ploughs_rubble,
                                 origin,
@@ -342,6 +349,7 @@ impl Bodies {
                                 disp,
                                 r,
                                 rides_body,
+                                veh_fwd,
                                 felled_body,
                                 ploughs_rubble,
                                 origin,
@@ -414,62 +422,91 @@ impl Bodies {
                     });
                 found.push((r, [0.0; 3], n, deep));
             }
-            // High-speed rolling-vehicle dense leading-bumper sweep (#1778): sparse corner sampling
-            // (`POINTS = 160`) can leave 3-5 cell gaps across a bumper, letting a 20-40 cm (2-4 cell)
-            // support leg slip between corner rays at 120-150 mph. Sweep an additional 1.5-cell-spaced
-            // front-bumper probe strip along the vehicle's velocity vector so thin pillars never tunnel.
-            if rides_body && do_sweep && dot(v_pred, v_pred) >= 200.0 * 200.0 {
+            // High-speed rolling-vehicle dense velocity-oriented leading-face sweep (#1778): sparse corner sampling
+            // (`POINTS = 160`) can leave 3-5 cell gaps across a bumper or flank, letting a 1-4 cell bollard or
+            // support leg slip between corner rays at speed or during sideways drifts. Sweep an additional
+            // 0.95-cell-spaced probe strip across whichever horizontal faces (bumper and/or flank) lead along
+            // the velocity vector from 36 km/h (100 cells/s) upward, anchored to `hull.bounds()` and filtered
+            // by `hull.holds` + actual solid cells so tapered noses/wheel arches never sweep phantom corners.
+            let v_horiz_sq = v_pred[0] * v_pred[0] + v_pred[2] * v_pred[2];
+            if rides_body && do_sweep && v_horiz_sq >= 100.0 * 100.0 {
                 let b_ref = &self.list[i];
-                let fwd_local = match b_ref.live.as_ref().map_or(0, |l| l.front) & 3 {
-                    0 => [1.0f32, 0.0, 0.0],
-                    1 => [-1.0, 0.0, 0.0],
-                    2 => [0.0, 0.0, 1.0],
-                    _ => [0.0, 0.0, -1.0],
-                };
-                let fwd_w = turn(rot, fwd_local);
-                let move_sign = if dot(v_pred, fwd_w) >= 0.0 { 1.0f32 } else { -1.0 };
-                let front_axis = if fwd_local[0] != 0.0 { 0usize } else { 2usize };
-                let lat_axis = 2 - front_axis;
-                let lead_coord = if fwd_local[front_axis] * move_sign > 0.0 {
-                    b_ref.size[front_axis] as f32 - b_ref.com[front_axis]
-                } else {
-                    -b_ref.com[front_axis]
-                };
-                let lat_min = -b_ref.com[lat_axis] + 0.5;
-                let lat_max = b_ref.size[lat_axis] as f32 - b_ref.com[lat_axis] - 0.5;
-                let lat_span = (lat_max - lat_min).max(0.0);
-                let lat_steps = ((lat_span / 1.5).ceil() as usize).clamp(1, 14);
-                let y_low = (-b_ref.com[1] + 2.0).min(b_ref.size[1] as f32 - b_ref.com[1] - 0.5);
-                let y_mid = (-b_ref.com[1] + (b_ref.size[1] as f32 * 0.45)).min(b_ref.size[1] as f32 - b_ref.com[1] - 0.5);
+                let hull_ref = b_ref.live.as_ref().and_then(|l| l.hull.as_ref());
+                let (h_lo, h_hi) = hull_ref.map_or(
+                    (scale(b_ref.com, -1.0), sub(b_ref.size.map(|v| v as f32), b_ref.com)),
+                    |hl| hl.bounds(),
+                );
+                let v_horiz_len = v_horiz_sq.sqrt();
+                let y_low = (h_lo[1] + 1.5).min(h_hi[1] - 0.5);
+                let y_mid = (h_lo[1] + (h_hi[1] - h_lo[1]) * 0.45).min(h_hi[1] - 0.5);
                 let heights = [y_low, y_mid];
-                for &ly in &heights {
-                    for s in 0..=lat_steps {
-                        let frac = s as f32 / lat_steps as f32;
-                        let lat = lat_min + lat_span * frac;
-                        let mut local_r = [0.0f32; 3];
-                        local_r[front_axis] = lead_coord;
-                        local_r[1] = ly;
-                        local_r[lat_axis] = lat;
-                        let r = turn(rot, local_r);
-                        let p = add(pos, r);
-                        let cell = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
-                        let at = origin.out(cell);
-                        if !self.ground.solid(at[0], at[1], at[2]) {
-                            let v_pt = add(v_pred, cross(spin_cur, r));
-                            let disp = scale(v_pt, h);
-                            if dot(disp, disp) >= 1.05 * 1.05 {
-                                if let Some((n, sep, cell)) = sweep_world_point(
-                                    p,
-                                    cell,
-                                    disp,
-                                    r,
-                                    true,
-                                    false,
-                                    ploughs_rubble,
-                                    origin,
-                                    &mut self.ground,
-                                ) {
-                                    found.push((r, sub(cell, pos), n, -sep));
+                for axis in [0usize, 2usize] {
+                    let mut local_axis = [0.0f32; 3];
+                    local_axis[axis] = 1.0;
+                    let axis_w = turn(rot, local_axis);
+                    let proj = v_pred[0] * axis_w[0] + v_pred[2] * axis_w[2];
+                    if proj.abs() < v_horiz_len * 0.25 {
+                        continue;
+                    }
+                    let other_axis = 2 - axis;
+                    let sign = if proj > 0.0 { 1.0f32 } else { -1.0 };
+                    let lead_coord = if sign > 0.0 { h_hi[axis] } else { h_lo[axis] };
+                    let span_min = h_lo[other_axis] + 0.5;
+                    let span_max = h_hi[other_axis] - 0.5;
+                    let span = (span_max - span_min).max(0.0);
+                    let steps = ((span / 0.95).ceil() as usize).clamp(1, 96);
+                    for &ly in &heights {
+                        for s in 0..=steps {
+                            let frac = s as f32 / steps as f32;
+                            let along = span_min + span * frac;
+                            let mut local_r = [0.0f32; 3];
+                            local_r[axis] = lead_coord;
+                            local_r[1] = ly;
+                            local_r[other_axis] = along;
+                            // Fast `hull.holds` reject before the 6 `b.solid` voxel lookups.
+                            if let Some(hull) = hull_ref {
+                                let mut inset = local_r;
+                                inset[axis] -= sign * 0.5;
+                                if !hull.holds(b_ref, inset) {
+                                    continue;
+                                }
+                            }
+                            let gx = (local_r[0] - if axis == 0 { sign * 0.5 } else { 0.0 } + b_ref.com[0]).floor() as i32;
+                            let gy = (local_r[1] + b_ref.com[1]).floor() as i32;
+                            let gz = (local_r[2] - if axis == 2 { sign * 0.5 } else { 0.0 } + b_ref.com[2]).floor() as i32;
+                            let has_cell = (-1..=1).any(|dy| {
+                                b_ref.solid([gx, gy + dy, gz])
+                                    || b_ref.solid([
+                                        gx - if axis == 0 { sign as i32 } else { 0 },
+                                        gy + dy,
+                                        gz - if axis == 2 { sign as i32 } else { 0 },
+                                    ])
+                            });
+                            if !has_cell {
+                                continue;
+                            }
+                            let r = turn(rot, local_r);
+                            let p = add(pos, r);
+                            let cell = [p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32];
+                            let at = origin.out(cell);
+                            if !self.ground.solid(at[0], at[1], at[2]) {
+                                let v_pt = add(v_pred, cross(spin_cur, r));
+                                let disp = scale(v_pt, h);
+                                if dot(disp, disp) >= 1.05 * 1.05 {
+                                    if let Some((n, sep, cell)) = sweep_world_point(
+                                        p,
+                                        cell,
+                                        disp,
+                                        r,
+                                        true,
+                                        veh_fwd,
+                                        false,
+                                        ploughs_rubble,
+                                        origin,
+                                        &mut self.ground,
+                                    ) {
+                                        found.push((r, sub(cell, pos), n, -sep));
+                                    }
                                 }
                             }
                         }
@@ -484,9 +521,10 @@ impl Bodies {
                 let front = Front::round(eye, found, origin, &mut self.ground);
                 front.slide(found, pos, scale(v_pred, h), scale(spin_cur, h), origin, &mut self.ground);
                 slide_alley_corner(found, pos, v_pred, scale(v_pred, h), scale(spin_cur, h), origin, &mut self.ground);
-                let low = meet_whole(&self.list[i], found, origin, &mut self.ground);
+                let (low, push_y) = meet_whole(&self.list[i], found, origin, &mut self.ground);
                 if let Some(live) = self.list[i].live.as_mut() {
                     live.came_low = low;
+                    live.came_push_y = push_y;
                 }
             }
             self.held_off(i, found);
@@ -617,20 +655,32 @@ impl Bodies {
                 if b.live.is_some() {
                     self.paired += (a.points.len() + b.points.len()) as u32;
                     hull::meet_body(a, ha, b, true, found);
+                    if found.is_empty() {
+                        let _ = hull::meet_body_speculative(a, ha, b, h, true, found);
+                    }
                     skip_cells = true;
                 } else if b.felled.is_some() {
                     self.paired += b.points.len() as u32;
                     hull::meet_post(a, ha, b, true, found);
+                    if found.is_empty() {
+                        let _ = hull::meet_post_speculative(a, ha, b, h, true, found);
+                    }
                     skip_cells = true;
                 }
             } else if let Some(hb) = hull_b {
                 if a.live.is_some() {
                     self.paired += (a.points.len() + b.points.len()) as u32;
                     hull::meet_body(b, hb, a, false, found);
+                    if found.is_empty() {
+                        let _ = hull::meet_body_speculative(b, hb, a, h, false, found);
+                    }
                     skip_cells = true;
                 } else if a.felled.is_some() {
                     self.paired += a.points.len() as u32;
                     hull::meet_post(b, hb, a, false, found);
+                    if found.is_empty() {
+                        let _ = hull::meet_post_speculative(b, hb, a, h, false, found);
+                    }
                     skip_cells = true;
                 }
             }

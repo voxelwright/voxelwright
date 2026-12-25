@@ -766,6 +766,7 @@ pub(super) fn sweep_world_point(
     disp: V,
     r: V,
     rides: bool,
+    veh_fwd: V,
     felled: bool,
     ploughs_rubble: bool,
     origin: Origin,
@@ -828,18 +829,55 @@ pub(super) fn sweep_world_point(
         }
         // Only emit a swept speculative contact when the trajectory risks tunneling through a thin obstacle
         // (1..=4 cell wall, fence, glass pane, 20-40 cm support leg, or thin floor — open air within 4 cells
-        // behind the struck cell AND at `end_cell`) or on very high-speed impacts (`>= 2.5 cells/step` =
-        // `300+ cells/s` = `108+ km/h` at 120 Hz) where discrete entry would bury multiple cells deep.
-        // Moderate-speed arrivals into solid hillsides/roads/stair treads use discrete contacts for exact
-        // masonry break thresholds and origin invariance.
+        // behind the struck cell AND at `end_cell`, or a standalone non-breachable pillar open at ±2 cells
+        // laterally), when a rolling vehicle approaches a thick non-breachable flat wall head-on/tail-on
+        // (`|veh_fwd[a]| >= 0.85`, preventing broadside sweep rollovers) at >= 1.45 cells/step (~63 km/h
+        // normal speed at 120 Hz, closing the 63-108 km/h thick-wall discrete-pop blind spot while keeping
+        // 45-60 km/h alley glances on discrete frontage), or on very high-speed impacts (`>= 2.5 cells/step`
+        // = `300+ cells/s` = `108+ km/h`) on any body/axis.
         let thin_wall = (1..=4).any(|k| {
             let mut behind = at;
             behind[a] += step[a] * k;
             !ground.stops(behind[0], behind[1], behind[2])
         });
         let end_at = origin.out(end_cell);
-        let tunnels_through = thin_wall && !ground.stops(end_at[0], end_at[1], end_at[2]);
-        let fast_impact = dot(disp, disp) >= 2.5 * 2.5;
+        let disp_sq = dot(disp, disp);
+        let (tunnels_through, vehicle_thick_sweep) = if rides && a != 1 {
+            let nose_thick_cand = disp_sq < 2.5 * 2.5 && disp[a].abs() >= 1.45 && veh_fwd[a].abs() >= 0.85;
+            let need_breachable = thin_wall || nose_thick_cand;
+            let breachable = need_breachable && {
+                let mat = material(ground.kind(at[0], at[1], at[2]));
+                matches!(mat, crate::kinds::GLASS | crate::kinds::WOOD)
+                    || crate::bay::light_built(at[0], at[1], at[2]) != 0
+            };
+            let thin_pillar = thin_wall && !breachable && {
+                let tan_axis = 2 - a;
+                [-2i32, 2].into_iter().all(|s| {
+                    let mut side = at;
+                    side[tan_axis] += s;
+                    !ground.stops(side[0], side[1], side[2])
+                })
+            };
+            let tunnels = thin_wall && (!ground.stops(end_at[0], end_at[1], end_at[2]) || thin_pillar);
+            // Continuous solid non-breachable wall face sampled at ±4 cells laterally (wider than Clay St's
+            // 6-cell 9.4 deg staircase tread) with open air in front, gated to nose/tail hits (`|veh_fwd[a]| >= 0.85`)
+            // so broadside hits stay on balanced discrete `meet_whole`, off-grid risers/alley corners stay on
+            // `Front::slide` / `slide_alley_corner`, and shopfronts stay on `breach.rs`.
+            let thick = nose_thick_cand && !breachable && {
+                let tan_axis = 2 - a;
+                [-4i32, 4].into_iter().all(|s| {
+                    let mut side = at;
+                    side[tan_axis] += s;
+                    let mut in_front = side;
+                    in_front[a] -= step[a];
+                    ground.stops(side[0], side[1], side[2]) && !ground.stops(in_front[0], in_front[1], in_front[2])
+                })
+            };
+            (tunnels, thick)
+        } else {
+            (thin_wall && !ground.stops(end_at[0], end_at[1], end_at[2]), false)
+        };
+        let fast_impact = disp_sq >= 2.5 * 2.5 || vehicle_thick_sweep;
         if !tunnels_through && !fast_impact {
             return None;
         }
@@ -912,32 +950,86 @@ pub(super) fn sweep_world_point(
     None
 }
 
-/// Where a wall that is as high pushes a vehicle, from its middle up (cells).
+/// Where a wall that is as high pushes a vehicle on oblique/broadside contacts, from its middle up (cells).
 pub(super) const WALL_PUSHES: f32 = -1.0;
+/// Lower push height allowed on balanced moderate-speed square frontal wall hits so nose impacts visibly load
+/// the front springs without restoring roll-axis flip torque on oblique strikes or endo flips at high speed (cells).
+pub(super) const WALL_PUSHES_FRONT: f32 = -1.9;
+/// Push height on swept-only speculative arrival steps (before the raked hood/fender has reached the wall to
+/// counter-balance lower bumper contacts), preventing protruding-nose sports cars from endo-pitching (cells).
+const WALL_PUSHES_SWEPT_ONLY: f32 = -0.35;
 
 /// Has a wall that stands at the height of a vehicle's middle too push it there, and not where it came first. The bumper of
 /// a drawn car is half a metre under its middle and ahead of all else, so the side of a house took 54 km/h off it down there
 /// in one step and threw it on its side (Clay St at 740 m, 45 degrees and 90 km/h: 372 degrees/s of roll, #2590). A car's
-/// front gives until the whole height of it is on the wall. What is lower than the middle still trips it. Returns how far
-/// under that the lowest of them came (cells), 0 for none.
-pub(super) fn meet_whole(b: &Body, found: &mut [(V, V, V, f32)], origin: Origin, ground: &mut Ground) -> f32 {
+/// front gives until the whole height of it is on the wall, while balanced moderate-speed square frontal hits preserve
+/// enough vertical lever arm (`WALL_PUSHES_FRONT`, fading out as closing speed rises over 72-119 km/h) to pitch the nose
+/// into its springs. Returns `(low, push_y)`: how far under the single per-step `push_y` the lowest raised touch came,
+/// and that exact `push_y` so `struck_at` only un-shifts raised contacts.
+pub(super) fn meet_whole(b: &Body, found: &mut [(V, V, V, f32)], origin: Origin, ground: &mut Ground) -> (f32, f32) {
     let mut low = 0.0f32;
     if turn(b.rot, [0.0, 1.0, 0.0])[1] < 0.8 {
-        return low;
+        return (low, WALL_PUSHES);
     }
-    for (r, ahead, n, _) in found.iter_mut().filter(|f| f.2[1].abs() <= 0.3 && f.0[1] < WALL_PUSHES) {
-        // (A swept touch says by itself where the wall will be met.)
+    let fwd_local = match b.live.as_ref().map_or(0, |l| l.front) & 3 {
+        0 => [1.0f32, 0.0, 0.0],
+        1 => [-1.0, 0.0, 0.0],
+        2 => [0.0, 0.0, 1.0],
+        _ => [0.0, 0.0, -1.0],
+    };
+    let fwd_w = turn(b.rot, fwd_local);
+    let fwd_len = (fwd_w[0] * fwd_w[0] + fwd_w[2] * fwd_w[2]).sqrt();
+    let fwd_h = if fwd_len > 1e-4 { [fwd_w[0] / fwd_len, fwd_w[2] / fwd_len] } else { [1.0, 0.0] };
+    let right_h = [-fwd_h[1], fwd_h[0]];
+    // Compute one per-step push height from the aggregate wall-contact geometry so `came_low` / `came_push_y`
+    // match every raised touch identically and unraised touches are never mis-shifted in `struck_at`.
+    let (mut lat_sum, mut n_sum, mut cnt, mut any_discrete, mut any_upper) = (0.0f32, [0.0f32; 3], 0u32, false, false);
+    for &(r, ahead, n, _) in found.iter().filter(|f| f.2[1].abs() <= 0.3) {
+        if ahead == [0.0; 3] {
+            any_discrete = true;
+        }
+        if r[1] >= 0.0 {
+            any_upper = true;
+        }
+        if r[1] < WALL_PUSHES {
+            lat_sum += r[0] * right_h[0] + r[2] * right_h[1];
+            n_sum = add(n_sum, n);
+            cnt += 1;
+        }
+    }
+    if cnt == 0 {
+        return (0.0, WALL_PUSHES);
+    }
+    let avg_lat = (lat_sum / cnt as f32).abs();
+    let lat_half = if fwd_local[0] != 0.0 { b.size[2] as f32 * 0.5 } else { b.size[0] as f32 * 0.5 };
+    let balanced = (1.0 - ((avg_lat - lat_half * 0.20) / (lat_half * 0.30).max(1.0)).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let n_len = (n_sum[0] * n_sum[0] + n_sum[2] * n_sum[2]).sqrt();
+    let avg_n = if n_len > 1e-4 { [n_sum[0] / n_len, 0.0, n_sum[2] / n_len] } else { [0.0; 3] };
+    let frontal = (avg_n[0] * fwd_h[0] + avg_n[2] * fwd_h[1]).abs();
+    let into = (-dot(b.vel, avg_n)).max(0.0);
+    let speed_fade = 1.0 - ((into - 200.0) / 130.0).clamp(0.0, 1.0);
+    let front_t = ((frontal - 0.88) / 0.10).clamp(0.0, 1.0) * balanced * speed_fade;
+    let push_y = if !any_discrete && !any_upper && frontal >= 0.85 {
+        // Pure speculative arrival on protruding lower bumper before upper hood reaches wall: push near CoM
+        // so raked-nose cars don't endo-pitch on the arrival step.
+        WALL_PUSHES_SWEPT_ONLY
+    } else {
+        WALL_PUSHES + (WALL_PUSHES_FRONT - WALL_PUSHES) * front_t
+    };
+    let wall_check_y = push_y.max(WALL_PUSHES);
+    for (r, ahead, n, _) in found.iter_mut().filter(|f| f.2[1].abs() <= 0.3 && f.0[1] < push_y) {
         let swept = *ahead != [0.0; 3];
+        // (A swept touch says by itself where the wall will be met.)
         let p = sub(if swept { *ahead } else { *r }, scale(*n, 0.6));
-        let c = origin.cell(add(b.pos, [p[0], WALL_PUSHES, p[2]]));
+        let c = origin.cell(add(b.pos, [p[0], wall_check_y, p[2]]));
         if !ground.stops(c[0], c[1], c[2]) {
             continue;
         }
         if swept {
-            ahead[1] += WALL_PUSHES - r[1];
+            ahead[1] += push_y - r[1];
         }
-        low = low.max(WALL_PUSHES - r[1]);
-        r[1] = WALL_PUSHES;
+        low = low.max(push_y - r[1]);
+        r[1] = push_y;
     }
-    low
+    (low, push_y)
 }

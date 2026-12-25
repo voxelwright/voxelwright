@@ -31,14 +31,13 @@ impl Bodies {
         let hulled = |i: usize| i != NONE && self.list[i].live.as_ref().is_some_and(|live| live.hull.is_some());
         sc.hulls.clear();
         sc.hulls.extend(self.touches.iter().map(|t| hulled(t.a) && hulled(t.b)));
-        sc.rubs.clear();
-        sc.rubs.extend(self.touches.iter().enumerate().map(|(i, t)|
-            if person(t.a) || person(t.b) { 0.03 } else if sc.vehicles[i] { 0.24 } else { 0.7 }));
         // Store approach speeds before any contact is solved (including one step of gravity & spin damping
-        // so impact speed & restitution match full-step arrival identically).
+        // so impact speed & restitution match full-step arrival identically), and compute speed-tapered
+        // kinetic scrape friction for vehicle wall/car/belly contacts.
+        sc.rubs.clear();
         let g_step = [0.0, -G * h, 0.0];
         let spin_keep = 1.0 - 0.4 * h;
-        for t in &mut self.touches {
+        for (i, t) in self.touches.iter_mut().enumerate() {
             let ba = &self.list[t.a];
             let va = if !ba.asleep && !ba.ghostly() {
                 add(add(ba.vel, g_step), cross(scale(ba.spin, spin_keep), t.ra))
@@ -55,7 +54,36 @@ impl Bodies {
                     bb.speed_at(t.rb)
                 }
             };
-            t.closing = dot(sub(va, vb), t.n);
+            let v_rel = sub(va, vb);
+            t.closing = dot(v_rel, t.n);
+            let rub = if person(t.a) || person(t.b) {
+                0.03
+            } else if sc.vehicles[i] {
+                if t.b == NONE && t.n[1] > 0.7 {
+                    if turn(self.list[t.a].rot, [0.0, 1.0, 0.0])[1] > 0.7 {
+                        // Keep resting underbody friction (0.24) when stationary/slow; taper to 0.12 when skimming
+                        // crests upright.
+                        let v_tan = sub(v_rel, scale(t.n, t.closing));
+                        let v_tan_speed = dot(v_tan, v_tan).sqrt();
+                        let slide_t = ((v_tan_speed - 25.0) / 65.0).clamp(0.0, 1.0);
+                        0.24 - 0.12 * slide_t
+                    } else {
+                        // Overturned roofs and fallen bikes keep full 0.24 drag at all speeds.
+                        0.24
+                    }
+                } else if t.b == NONE {
+                    // Smooth quadratic speed taper on static walls: 0.24 city/corner bite (<= 43 km/h) -> 0.12 high-speed kinetic glide.
+                    let v_tan = sub(v_rel, scale(t.n, t.closing));
+                    let v_tan_speed = dot(v_tan, v_tan).sqrt();
+                    let slide_t = ((v_tan_speed - 120.0) / 180.0).clamp(0.0, 1.0);
+                    0.24 - 0.12 * slide_t * slide_t
+                } else {
+                    0.24
+                }
+            } else {
+                0.7
+            };
+            sc.rubs.push(rub);
         }
         // Restitution target computed once from pre-solve approach speed (rigid-bodies Rule 7).
         // Heavy non-living masonry/structural slabs (>= 3x mass) striking a vehicle crush inelastically

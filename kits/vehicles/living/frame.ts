@@ -648,7 +648,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         ls.boostEnergyPunch += (motion * (boosting ? 0.35 : 0) - ls.boostEnergyPunch) * Math.min(1, dt * 5.5)
         ls.updateDriveHud(kmh, ls.gear, ls.rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric')
         ls.telemetryNow = { kmh, gear: ls.gear, rpm: ls.rpm, slip: slipAmt, drifting, cam: ls.cam.mode, fovAdd: ls.cam.fovAdd + ls.boostFovPunch, boost: boostFuel, boosting, burnout: burnoutCharge, surface: offroad ? 'offroad' : wet ? 'wet' : 'paved' }
-        ls.wheelDriveNow = { id: ls.riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc), ...(tyres ? { rims: tyres.now.rim } : {}) }
+        ls.wheelDriveNow = { id: ls.riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc), ...(tyres ? { rims: tyres.now.rim, press: tyres.now.press, down: tyres.now.down } : {}) }
         // Populate zero-GC hero chassis OBB, wheel spheres, mirror/spoiler aero anchors & exhaust tips (#1567).
         {
           const ey1 = ey0 + ls.riding.size[1]

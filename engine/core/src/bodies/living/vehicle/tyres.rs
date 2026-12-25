@@ -160,8 +160,13 @@ pub(super) fn prepare(
             1.0
         };
 
+        let impact_lat_mul = if live.upright == 0.0 && veh.impact_slip_loss > 0.0 {
+            1.0 - 0.50 * veh.impact_slip_loss
+        } else {
+            1.0
+        };
         w.long_cap = long_cap_peak * breakaway_scale;
-        w.lat_cap = lat_cap_peak * breakaway_scale * lock_lat_loss;
+        w.lat_cap = lat_cap_peak * breakaway_scale * lock_lat_loss * impact_lat_mul;
         w.lat_curve_cap = w.lat_cap;
 
         // Coupled longitudinal tyre impulse demand:
