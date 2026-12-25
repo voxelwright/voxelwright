@@ -91,6 +91,7 @@ ${TUBE_LIGHTS_STRUCT}
 @group(0) @binding(8) var<uniform> tubeLights: TubeLights;
 ${WORKBENCH_KNOBS_STRUCT}
 @group(0) @binding(9) var<uniform> wbKnobs: WorkbenchKnobs;
+@group(0) @binding(11) var<storage, read> shadeTileLists: array<u32>;
 ${TUBE_LIGHTS_EVAL_WGSL}
 @group(1) @binding(0) var vis0Tex: texture_2d<u32>;
 @group(1) @binding(1) var vis1Tex: texture_2d<f32>;
@@ -180,7 +181,9 @@ override CLASS: u32 = 0u;
 // monolith's code and with CLASS the same number the class's own, on the same pixels.
 const SHADE_ONLY: u32 = 0u;
 // A class also keeps the parts its own pixels reach only here and there (shade-class.ts \`reached\`).
-const CLASS_EXACT: bool = false;
+override CLASS_EXACT: bool = false;
+// Per-pixel class discard gate: true for full-screen CLASS != 0 draws (S6); false for disjoint tiled pure buckets (S7a/S7b).
+override CLASS_CHECK_DISCARD: bool = true;
 override FAST_SHADE: bool = false;
 
 const INDOORS = 0.45;

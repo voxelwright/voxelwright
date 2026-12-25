@@ -7,6 +7,9 @@ type Entry<T> =
 export class PipelineVariants<T> {
   private readonly entries = new Map<string, Entry<T>>()
 
+  get size() { return this.entries.size }
+  keys() { return this.entries.keys() }
+  hasKey(key: string) { return this.entries.has(key) }
   status(key: string) { return this.entries.get(key)?.state ?? 'cold' }
   has(key: string) { return this.status(key) === 'ready' }
   get(key: string) {
@@ -14,6 +17,7 @@ export class PipelineVariants<T> {
     return entry?.state === 'ready' ? entry.value : undefined
   }
   set(key: string, value: T) { this.entries.set(key, { state: 'ready', value }) }
+  delete(key: string) { return this.entries.delete(key) }
   clear() { this.entries.clear() }
   /** What a caller waits for. An upgrade has a stand-in, so nothing waits for it. */
   *pending() {

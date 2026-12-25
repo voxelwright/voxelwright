@@ -114,7 +114,7 @@ test('adds zero new bindings or overrides to shadeCode', () => {
     'MIRRORS', 'GLASS_THROUGH', 'SPLIT_REFL', 'INLINE_REFL', 'SUN_SHADOW_TRACE', 'FOGGY', 'NIGHT', 'UNDERWATER',
     'LOCAL_OCCLUDE', 'USE_GTAO', 'USE_CLUSTER_LIGHTS', 'USE_CLUSTER_GOBO', 'USE_GI', 'USE_RESTIR', 'USE_WATER_CAUSTICS',
     'USE_VOL_CLOUDS', 'USE_BRICK_SURFACE', 'USE_GROUND_TRAILS', 'USE_FOLIAGE_SHADE', 'USE_LAYERED_ASPHALT',
-    'USE_UPPER_WINDOW', 'USE_STUDIO_PODIUM', 'AUTOTILE', 'TERRACE_SUN', 'CLASS', 'FAST_SHADE',
+    'USE_UPPER_WINDOW', 'USE_STUDIO_PODIUM', 'AUTOTILE', 'TERRACE_SUN', 'CLASS', 'CLASS_EXACT', 'CLASS_CHECK_DISCARD', 'FAST_SHADE',
   ]
   assert.deepEqual(new Set(overrides), new Set([...expectedCoreOverrides, ...gateOverrides]), 'shadeCode override set must be unchanged')
   assert.equal(overrides.length, expectedCoreOverrides.length + gateOverrides.length)
@@ -217,10 +217,9 @@ test('naga compiles day & night (f32 and f16) shade WGSL with canopyLeafDapple a
       for (const [time, on] of Object.entries(times)) {
         for (const cls of classes) {
           for (const exact of cls === CLASS_ALL ? [false] : [false, true]) {
-            const set = { CLASS: `${cls}u`, ...Object.fromEntries(on.map((name) => [name, 'true'])) }
+            const set = { CLASS: `${cls}u`, CLASS_EXACT: `${exact}`, ...Object.fromEntries(on.map((name) => [name, 'true'])) }
             const wgsl = mod
               .replace(/override (\w+): (\w+) = ([^;]+);/g, (_, name, type, value) => `const ${name}: ${type} = ${set[name] ?? value};`)
-              .replace('const CLASS_EXACT: bool = false;', `const CLASS_EXACT: bool = ${exact};`)
             const name = `${f16 ? 'f16' : 'f32'}-${time}-c${cls}-ex${exact ? 1 : 0}`
             const file = join(dir, `${name}.wgsl`)
             writeFileSync(file, wgsl)

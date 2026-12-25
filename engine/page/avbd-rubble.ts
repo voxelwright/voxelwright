@@ -25,6 +25,7 @@
 // depth-tested against `to.depth`, lit via Voxelwright's `LIGHT`/`SUNLIT` plus hot ember tint.
 import type { Floor, FloorImage } from './paged-effects.ts'
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
+import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { GLOBALS, GLOBALS_BYTES, LIGHT, SUNLIT, type Marcher, type View } from './march.ts'
 import { warmupBuffer, warmupGroup, warmupPass, warmupTexture, type WarmDraw, createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
@@ -1038,11 +1039,14 @@ struct DrawU {
 }
 @group(0) @binding(0) var<uniform> u: DrawU;
 @group(0) @binding(1) var<storage, read> bodies: array<AvbdBody>;
+${LOCAL_LIGHTS_STRUCT}
+@group(0) @binding(2) var<uniform> localLights: LocalLights;
 ${GLOBALS}
 @group(1) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(1) var sunMap: texture_2d_array<f32>;
 ${SUNLIT}
 ${LIGHT}
+${localLightsEval()}
 
 const NEAR_Z = ${NEAR.toFixed(1)};
 const FAR_Z = ${FAR.toFixed(1)};
@@ -1105,7 +1109,11 @@ fn rubbleHash(c: vec3i) -> f32 {
   }
 
   let R = quatMat(body.quat);
-  let worldPos = body.pos.xyz + R * (localPos * body.halfExt.xyz);
+  // Each corner is knocked in by its own share, so what flies is a broken piece and not a box. What collides stays the box.
+  let corner = vec3i(localPos) + vec3i(i32(inst % 1024u) * 7);
+  let knocked = vec3f(rubbleHash(corner), rubbleHash(corner + vec3i(101, 0, 0)), rubbleHash(corner + vec3i(0, 211, 0)));
+  let chipped = localPos * (vec3f(1.0) - 0.46 * knocked);
+  let worldPos = body.pos.xyz + R * (chipped * body.halfExt.xyz);
   let anchor = vec3f(u.anchorX, u.anchorY, u.anchorZ);
   let worldRel = worldPos - anchor;
   let seen = worldRel - u.eye;
@@ -1147,7 +1155,10 @@ fn shadeRubble(in: RubbleOut) -> vec4f {
     rubbleHash(sub + vec3i(0, 17, 0) + seedOff) - 0.5,
     rubbleHash(sub + vec3i(0, 0, 23) + seedOff) - 0.5
   ) * 0.22;
-  let n = normalize(normalize(in.norm) + facet * (0.45 + 0.55 * (1.0 - mortarMask)));
+  // (the face as it is drawn, turned to the eye: its corners are knocked in, so the box's own normal is not it)
+  let drawn = cross(dpdx(in.worldRel), dpdy(in.worldRel));
+  let face = select(normalize(in.norm), normalize(drawn) * select(1.0, -1.0, dot(drawn, rd) > 0.0), dot(drawn, drawn) > 1e-12);
+  let n = normalize(face + facet * (0.45 + 0.55 * (1.0 - mortarMask)));
 
   let e = vec3f(1.0) - abs(in.localUvw);
   let edgeDist = max(min(e.x, e.y), min(max(e.x, e.y), e.z));
@@ -1169,12 +1180,20 @@ fn shadeRubble(in: RubbleOut) -> vec4f {
     let skyCol = mix(vec3f(0.10, 0.10, 0.11), vec3f(0.24, 0.30, 0.42), above) * mix(0.08, 1.0, u.day);
     col = albedo * (sunCol * direct * 1.45 + skyCol);
   }
+  // The street's lamps light a chunk as they light a shard (debris-shards-wgsl.ts), by the same share: without them it was a
+  // dark block on a lit pavement (#2590).
+  col += evalLocalLights(in.worldRel + u.eye, n, rd, albedo, 0.88, 0.0, 0.0) * 0.4;
 
-  // Optional hot ember glow concentrated along edges of freshly blasted chunks.
+  // Heat holds in patches of the chunk, which shrink as it cools. (A line of light along every edge drew each chunk as a
+  // box of bright wire, #2590.)
   if (in.ember > 0.005) {
-    let edgeGlow = 1.0 - smoothstep(0.0, 0.26, edgeDist);
-    let emberCol = mix(vec3f(2.4, 0.42, 0.03), vec3f(4.2, 1.7, 0.25), edgeGlow);
-    col += emberCol * (in.ember * (0.28 + 0.72 * edgeGlow));
+    let p = (in.localUvw * 0.5 + 0.5) * 3.3 + vec3f(seedOff);
+    let c = vec3i(floor(p));
+    let f = smoothstep(vec3f(0.0), vec3f(1.0), fract(p));
+    let low = mix(mix(rubbleHash(c), rubbleHash(c + vec3i(1, 0, 0)), f.x), mix(rubbleHash(c + vec3i(0, 1, 0)), rubbleHash(c + vec3i(1, 1, 0)), f.x), f.y);
+    let high = mix(mix(rubbleHash(c + vec3i(0, 0, 1)), rubbleHash(c + vec3i(1, 0, 1)), f.x), mix(rubbleHash(c + vec3i(0, 1, 1)), rubbleHash(c + vec3i(1, 1, 1)), f.x), f.y);
+    let hot = smoothstep(1.02 - in.ember * 0.5, 1.3 - in.ember * 0.5, mix(low, high, f.z) + (grain - 0.94) * 1.6);
+    col += mix(vec3f(0.9, 0.12, 0.01), vec3f(3.0, 0.95, 0.12), hot) * (hot * min(1.0, in.ember * 2.0));
   }
   return vec4f(max(col, vec3f(0.0)), 1.0);
 }
@@ -1402,6 +1421,7 @@ async function buildAvbdPipelines(device: GPUDevice, format: GPUTextureFormat): 
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
     ],
   })
   const sunLayout = device.createBindGroupLayout({
@@ -1533,11 +1553,14 @@ export async function createAvbdRubble(
 
   const drawUniformBuf = device.createBuffer({ label: 'avbd-draw-u', size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const drawF32 = new Float32Array(new ArrayBuffer(96))
+  // (no lamps without a march: a zeroed buffer counts none)
+  const noLights = march ? null : device.createBuffer({ label: 'avbd-no-lights', size: LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const drawBind = device.createBindGroup({
     layout: rendLayout0,
     entries: [
       { binding: 0, resource: { buffer: drawUniformBuf } },
       { binding: 1, resource: { buffer: bodiesA } },
+      { binding: 2, resource: { buffer: march?.localLights.buffer ?? noLights! } },
     ],
   })
 
@@ -1917,6 +1940,7 @@ export async function createAvbdRubble(
       cubeVB.destroy()
       floors.destroy()
       drawUniformBuf.destroy()
+      noLights?.destroy()
       dummyGlobals.destroy(); dummySun.destroy()
     },
   }

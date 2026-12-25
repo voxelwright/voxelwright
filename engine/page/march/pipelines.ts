@@ -2,6 +2,9 @@
 import type { MarchState } from './state.ts'
 import { type EnvProbeSize, createEnvProbe, ENV_PROBE_PARAMS_BYTES, type EnvProbe } from '../env-probe.ts'
 import { type ShadeCodeDeps, shadeCode } from '../march-shade.ts'
+import { shadeTiledClassConstants } from '../march-shade/shade-class.ts'
+import { SHADE_TILE_BUCKET_NAMES, SHADE_TILE_BUCKETS } from '../march-shade/tile-lists.ts'
+import type { ShadeClassCompileMs, ShadeClassCompileRecord, TiledShadePipelines } from './types.ts'
 import { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText } from './wgsl-lib.ts'
 import { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT, materials } from './materials.ts'
 import { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH, VIS_NORMAL_FORMAT, VELOCITY_FORMAT, HALF_VEL_FORMAT, HALF_DEPTH_FLOAT_FORMAT, CS_SURFACE_GBUF_OFF, TILE_LISTS_OFF, PANES_FORMAT, TERRACE_SUN_ON, BEAM_ON, GLOBALS_BYTES, EDITS_AT, SUN_COMPUTE_ON } from './config.ts'
@@ -249,6 +252,15 @@ export function shadeVariant(st: MarchState, r: ShadeRequest) {
 export type ShadeVariant = ReturnType<typeof shadeVariant>
 export type CompiledShade = ShadeVariant & { key: string; pipeline: GPURenderPipeline }
 
+/** Strict live cap on tiled class pipeline sets: active on-screen variant + its day/night neighbour (<= 10 pipelines). */
+export const MAX_LIVE_CLASS_VARIANTS = 2
+
+export type CompiledTiledShade = ShadeVariant & {
+  readonly key: string
+  readonly pipelines: TiledShadePipelines
+  readonly compile: ShadeClassCompileRecord
+}
+
 export function shadeKeyOf(s: ShadeVariant) {
   // One underwater specialization per target, independent of surface settings (#1820).
   if (s.isUnder) return `${s.format}:under`
@@ -319,6 +331,176 @@ function shadeDesc(st: MarchState, mod: GPUShaderModule, s: ShadeVariant): GPURe
   }
 }
 
+/**
+ * Descriptor for one disjoint 16x16 tiled shade bucket (`0..4`, WS1 slice S7a, #2646).
+ * Shares `st.shadeLayout` with the full-screen monolith (`vs` + `fs`): bucket `0` draws mixed/clear tiles with `CLASS=0`,
+ * while pure buckets `1..4` specialize with `CLASS=1..4`, `CLASS_EXACT=1`, and `CLASS_CHECK_DISCARD=0`.
+ */
+export function tiledShadeDesc(st: MarchState, mod: GPUShaderModule, s: ShadeVariant, bucket: number): GPURenderPipelineDescriptor {
+  const bucketName = SHADE_TILE_BUCKET_NAMES[bucket]
+  if (!bucketName) throw new RangeError(`${bucket} is no tiled shading bucket`)
+  return {
+    label: `${shadeLabel(st, s)} tile:${bucketName}`,
+    layout: st.shadeLayout,
+    vertex: { module: mod, entryPoint: 'vsTile', constants: { CLASS: bucket } },
+    fragment: {
+      module: mod,
+      entryPoint: 'fs',
+      constants: { ...shadeConstants(st, s), ...shadeTiledClassConstants(bucket) },
+      targets: shadeTargets(st, s.mirrors, s.format, s.readback),
+    },
+    depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'always' },
+  }
+}
+
+/** Returns the day/night neighbour of an interactive on-screen shade variant (preserving active tier features). */
+export function dayNightNeighbour(st: MarchState, s: ShadeVariant): ShadeVariant {
+  if (s.night) {
+    return shadeVariant(st, {
+      format: s.format,
+      mirrors: s.mirrors,
+      foggy: s.foggy,
+      night: false,
+      occ: false,
+      useGtao: s.useGtao,
+      useCluster: false,
+      useClusterGobo: false,
+      useGi: s.useGi,
+      useRestir: false,
+      useSplitRefl: s.useSplitRefl,
+      useCaustics: s.useCaustics,
+      useStudioPodium: s.useStudioPodium,
+    })
+  }
+  const useCluster = preferClusteredLights(st)
+  const useRestir = !s.useFastShade && useCluster && st.restirExpected
+  const occ = useRestir ? s.useGi : expectLocalOcc(st)
+  return shadeVariant(st, {
+    format: s.format,
+    mirrors: s.mirrors,
+    foggy: s.foggy,
+    night: true,
+    occ,
+    useGtao: s.useGtao,
+    useCluster,
+    useClusterGobo: false,
+    useGi: s.useGi,
+    useRestir,
+    useSplitRefl: s.useSplitRefl,
+    useCaustics: s.useCaustics,
+    useStudioPodium: s.useStudioPodium,
+  })
+}
+
+function canWarmTiledClass(st: MarchState, s: ShadeVariant): boolean {
+  return Boolean(
+    !st.marchDestroyed && st.hasCompute && !st.behind && !st.podiumBoot && st.tileListsOn && st.shadeModNow
+    && !s.isUnder && !s.readback && !s.useStudioPodium && !s.useFastShade,
+  )
+}
+
+/**
+ * True when `s` is missing a lighting/reflection feature configured ON for the active quality tier
+ * (GI while `voxelizer`/`halfMaker`/`giActive` ramp up, ReSTIR or clustered lights at night while ramping up,
+ * GTAO before `gtaoPass`, or split reflections before `reflPipesReady`). Transient boot frames must never
+ * evict or thrash the already-queued steady-state tiled class pair (#2646, S7a).
+ */
+export function isTransientClassVariant(st: MarchState, s: ShadeVariant): boolean {
+  if (st.fastShadeOn || s.useFastShade) return false
+  if (st.giOn && !s.useGi) return true
+  if (s.night && st.restirExpected && !s.useRestir) return true
+  if (s.night && preferClusteredLights(st) && !s.useCluster) return true
+  if (st.gtaoWanted && st.hasCompute && !st.behind && !s.useGtao) return true
+  if (st.splitReflOn && s.mirrors && !s.useSplitRefl) return true
+  return false
+}
+
+async function compileTiledShadeSet(st: MarchState, mod: GPUShaderModule, s: ShadeVariant): Promise<CompiledTiledShade | null> {
+  const key = shadeKeyOf(s)
+  const gen = st.reshadeGen
+  const bucketMs: [number, number, number, number, number] = [0, 0, 0, 0, 0]
+  let firstDoneStart = Infinity
+  let lastDoneEnd = 0
+  const round2 = (v: number) => Math.round(v * 100) / 100
+  const pipelines = await Promise.all(
+    Array.from({ length: SHADE_TILE_BUCKETS }, (_, bucket) =>
+      createRenderPipelineAsync(st.device, tiledShadeDesc(st, mod, s, bucket), {
+        warmPhase: 'upgrade',
+        heavy: true,
+        onCompiled: (compileMs) => {
+          const end = performance.now()
+          const start = end - compileMs
+          if (start < firstDoneStart) firstDoneStart = start
+          if (end > lastDoneEnd) lastDoneEnd = end
+          bucketMs[bucket] = round2(compileMs)
+        },
+      })),
+  )
+  if (st.marchDestroyed || gen !== st.reshadeGen || !st.shadeClassPipelines.hasKey(key)) return null
+  const total = round2(bucketMs[0] + bucketMs[1] + bucketMs[2] + bucketMs[3] + bucketMs[4])
+  const wall = Number.isFinite(firstDoneStart) ? round2(Math.max(0, lastDoneEnd - firstDoneStart)) : total
+  const compile: ShadeClassCompileRecord = { buckets: bucketMs, total, wall }
+  st.shadeClassCompileByVariant.set(key, compile)
+  st.lastClassCompileKey = key
+  return {
+    ...s,
+    key,
+    pipelines: pipelines as unknown as TiledShadePipelines,
+    compile,
+  }
+}
+
+/**
+ * Queues the 5 disjoint tiled class pipelines (`buckets 0..4`) strictly as `warmPhase: 'upgrade'` (`heavy: true`)
+ * when `takesUpgrades(device)` is true. Caps live tiled sets strictly to at most 2 variants (the active on-screen
+ * variant and its day/night neighbour -> `<= 10` pipelines alive; never 5 x 8 = 40).
+ */
+export function warmClassPipelines(st: MarchState, active: ShadeVariant, includeNeighbour = true): void {
+  if (!takesUpgrades(st.device) || !canWarmTiledClass(st, active) || isTransientClassVariant(st, active)) return
+  const activeKey = shadeKeyOf(active)
+  const neighbour = dayNightNeighbour(st, active)
+  const neighbourKey = shadeKeyOf(neighbour)
+  const keep = new Set<string>([activeKey, neighbourKey])
+  for (const existing of [...st.shadeClassPipelines.keys()]) {
+    if (!keep.has(existing)) st.shadeClassPipelines.delete(existing)
+  }
+  const mod = st.shadeModNow
+  st.shadeClassPipelines.warm(activeKey, 'march-shade-tile', () => compileTiledShadeSet(st, mod, active), true)
+  if (includeNeighbour && neighbourKey !== activeKey && canWarmTiledClass(st, neighbour) && !isTransientClassVariant(st, neighbour) && st.shadeClassPipelines.size < MAX_LIVE_CLASS_VARIANTS) {
+    st.shadeClassPipelines.warm(neighbourKey, 'march-shade-tile', () => compileTiledShadeSet(st, mod, neighbour), true)
+  }
+}
+
+/**
+ * Returns the 5 disjoint tiled shade pipelines (`[fallback, sky, ground, wall, soft]`) for `variantKey`
+ * (defaulting to the current active shade variant) ONLY when ALL 5 are compiled and ready; `null` otherwise.
+ */
+export function classPipelinesReady(st: MarchState, variantKey?: string): TiledShadePipelines | null {
+  const key = variantKey ?? (st.requestedShadeKey || st.lastDrawnShade?.key || '')
+  if (!key) return null
+  const ready = st.shadeClassPipelines.get(key)
+  return ready && ready.pipelines.length === SHADE_TILE_BUCKETS ? ready.pipelines : null
+}
+
+/** Snapshot of per-class tiled pipeline compile timings (ms) recorded on `st`, or `null` until one set completes. */
+export function classCompileMsSnapshot(st: MarchState): ShadeClassCompileMs | null {
+  if (!st.shadeClassCompileByVariant || st.shadeClassCompileByVariant.size === 0) return null
+  const key = st.lastClassCompileKey || [...st.shadeClassCompileByVariant.keys()].at(-1) || ''
+  const latest = st.shadeClassCompileByVariant.get(key)
+  if (!latest) return null
+  const byVariant: Record<string, ShadeClassCompileRecord> = {}
+  for (const [k, rec] of st.shadeClassCompileByVariant) {
+    byVariant[k] = { buckets: [...rec.buckets] as unknown as readonly [number, number, number, number, number], total: rec.total, wall: rec.wall }
+  }
+  return {
+    key,
+    buckets: [...latest.buckets] as unknown as readonly [number, number, number, number, number],
+    total: latest.total,
+    wall: latest.wall,
+    byVariant,
+  }
+}
+
 async function shadingAs(st: MarchState, mod: GPUShaderModule, s: ShadeVariant, upgrade = false): Promise<CompiledShade> {
   const pipeline = await createRenderPipelineAsync(st.device, shadeDesc(st, mod, s), { warmPhase: upgrade ? 'upgrade' : 'boot', heavy: true })
   return { ...s, key: shadeKeyOf(s), pipeline }
@@ -333,6 +515,7 @@ export function shading(st: MarchState, mod: GPUShaderModule, defer: boolean, us
 
 export function installShadePair(st: MarchState, mirrors: CompiledShade | null, plain: CompiledShade | null) {
   st.shadePipelines.clear()
+  st.shadeClassPipelines.clear()
   st.initMirrors = mirrors
   st.initPlain = plain
   if (mirrors) st.shadePipelines.set(mirrors.key, mirrors)
@@ -611,6 +794,30 @@ export function warmActiveShadeVariants(st: MarchState, slice: 'all' | 'current'
   }
   if (slice !== 'alternate') warm(nightNow)
   if (slice === 'alternate' || slice === 'all') warm(!nightNow)
+  // Upgrade-only tiled class pipelines (WS1 S7a, #2646): strictly behind takesUpgrades(), capped to the active
+  // on-screen variant and its day/night neighbour (<= 2 variants, <= 10 pipelines), +0 boot / +0 loader pipelines.
+  if (st.fastShadeOn) {
+    st.shadeClassPipelines.clear()
+  } else if (takesUpgrades(st.device)) {
+    const classWantGi = st.giOn
+    const classWantRestir = st.restirExpected
+    const includeNeighbour = slice === 'all' || slice === 'alternate'
+    const shouldQueueActive = includeNeighbour || slice === 'lighting' || (slice === 'current' && !classWantGi && !classWantRestir)
+    if (shouldQueueActive) {
+      const activeCluster = nightNow && preferClusteredLights(st)
+      const activeRestir = nightNow && classWantRestir && activeCluster
+      const activeTarget = shadeVariant(st, {
+        ...base,
+        night: nightNow,
+        useCluster: activeCluster,
+        occ: nightNow ? (activeRestir ? classWantGi : expectLocalOcc(st)) : false,
+        useGi: classWantGi,
+        useRestir: activeRestir,
+        useSplitRefl: defaultSplitRefl(st, base.mirrors),
+      })
+      warmClassPipelines(st, activeTarget, includeNeighbour)
+    }
+  }
 }
 
 // While the loader attaches clustered lights and ReSTIR, a frame, sun change or far-map
@@ -674,6 +881,7 @@ export function createLayouts(st: MarchState): void {
 
   st.F = GPUShaderStage.FRAGMENT
   const C = GPUShaderStage.COMPUTE
+  const V = GPUShaderStage.VERTEX
 
   // Explicit layouts so dead-code elimination from override constants never invalidates shared bind groups.
   st.beamLayout0 = st.device.createBindGroupLayout({
@@ -765,7 +973,7 @@ export function createLayouts(st: MarchState): void {
 
   st.shadeLayout0 = st.device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: st.F, buffer: {} },
+      { binding: 0, visibility: st.F | V, buffer: {} },
       { binding: 1, visibility: st.F, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: st.F, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: st.F, buffer: {} },
@@ -776,6 +984,7 @@ export function createLayouts(st: MarchState): void {
       { binding: 8, visibility: st.F, buffer: {} },
       { binding: 9, visibility: st.F, buffer: {} },
       { binding: 10, visibility: st.F, buffer: {} },
+      { binding: 11, visibility: V, buffer: { type: 'read-only-storage' } },
     ],
   })
   st.shadeLayout1 = st.device.createBindGroupLayout({
@@ -885,10 +1094,9 @@ export function createLayouts(st: MarchState): void {
     ],
   })
   // @group(3): Dynamic-object directional shadows (0..2) + physically based Sky LUTs (3..7; skySh as uniform) + water caustics uniforms (8) + analytic catenary wire shadows (9..11) + volumetric clouds texture/sampler (12..13; params inlined in ShadeExtra) + brickmap-v2 smooth/bent normals, crevice AO & weathering cache (14, #1560) + rolling toroidal ground trails (15..16, #1559).
-  // Totals across groups 0..3: 16 sampled textures, 8 read-only storage buffers, 11 uniform buffers (12 with probe=true) — all within WebGPU core minimums.
-  // All of them are the fragment stage's, which has none left. Both limits are per stage, and the vertex stage binds nothing
-  // here: 0 of its 8 storage buffers. So the tile list a class pipeline's vertices read (#2646, S7a) fits as one read-only
-  // storage binding with VERTEX visibility alone. Such a pipeline is this layout with `shadeClassConstants` (shade-class.ts).
+  // Fragment totals across groups 0..3: 16 sampled textures, 8 read-only storage buffers, 11 uniform buffers (12 with probe=true) — all within WebGPU core minimums.
+  // Vertex stage binds 1 uniform (`g` @group(0) @binding(0)) and 1 read-only storage buffer (`shadeTileLists` @group(0) @binding(11),
+  // #2646 S7a; 4-byte dummy bound when inactive) so the monolith (`vs`) and all 5 tiled class pipelines (`vsTile`) share one layout with +0 fragment bindings.
   st.canGroundTrails = true
   st.shadeLayout3 = st.device.createBindGroupLayout({
     label: 'march-shade-atmo-shadow-bgl',
