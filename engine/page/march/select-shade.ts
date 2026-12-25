@@ -3,7 +3,7 @@
 import type { MarchState } from './state.ts'
 import { lightsNow } from './globals.ts'
 import { takesUpgrades } from '../pipeline-registry.ts'
-import { type CompiledShade, type ShadeVariant, requireShade, shadeCanWait, shadeKeyOf, visKeyOf, warmClassPipelines, warmVariant, warmVis } from './pipelines.ts'
+import { type CompiledShade, type ShadeVariant, isTransientClassVariant, requireShade, shadeCanWait, shadeKeyOf, visKeyOf, warmClassPipelines, warmVariant, warmVis } from './pipelines.ts'
 
 function sameSurface(a: ShadeVariant, b: ShadeVariant) {
   return a.useFastShade === b.useFastShade && a.useAutotile === b.useAutotile
@@ -99,10 +99,7 @@ export function selectShade(st: MarchState, request: ShadeVariant, compute: bool
       }
     }
   }
-  const waitingForLighting = !st.fastShadeOn && (
-    (st.giOn && !request.useGi && !st.extGi)
-    || (st.restirExpected && request.night && !request.useRestir && !st.extRestir)
-  )
+  const waitingForLighting = isTransientClassVariant(st, request)
   if (!defer && !waitingForSplit && !intermediate && !waitingForLighting && takesUpgrades(st.device)) {
     warmClassPipelines(st, request, true)
   }

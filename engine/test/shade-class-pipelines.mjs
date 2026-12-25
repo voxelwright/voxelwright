@@ -702,3 +702,125 @@ test('governor shed steps giOff and restirOff keep the active shade pipeline key
 
   m.destroy()
 })
+
+// ── 5. Regression: boot frames while GI/ReSTIR ramp up NEVER thrash or evict Wave 1's steady-state tiled pair ──
+test('boot frames with transient useGi=false/useRestir=false (even after extGi/extRestir attach) do not evict Wave 1 or exceed 10 tiled compiles', async () => {
+  const stub = makeStubDevice({ holdTiledPipelines: true })
+  // Allow all 10 Wave-1 tiled compiles to enter createRenderPipelineAsync immediately behind the loader so any
+  // spurious Wave-2/Wave-3 eviction & recompile is immediately visible in renderCreates.
+  initPipelineRegistry(stub.device, {
+    activeTier: 'ultra', mode: 'play', upgrades: true, maxConcurrentCompiles: 16, maxHeavyCompiles: 16,
+  })
+  const m = await marcher(stub.device, 'rg11b10ufloat', makeFakeWorld(stub.device), false, true, [320, 180], {
+    deferNonCritical: true, bootMirrors: true, clusterExpected: true, restirExpected: true,
+    gtao: true, gi: true, sparseVis: true, splitRefl: true, tileLists: true, fastShade: false, phone: false,
+  })
+  const tiledCreates = () => stub.renderCreates.filter((p) => p.desc?.vertex?.entryPoint === 'vsTile')
+  assert.equal(tiledCreates().length, 0, '+0 tiled compiles at boot')
+
+  // Wave 1: warmActiveShadeVariants (via warmSecondary) queues the exact steady-state Day+GI and Night+GI+ReSTIR pair.
+  m.warmSecondary()
+  await m.whenWarm()
+  const wave1Keys = [...m.liveClassVariants]
+  assert.equal(wave1Keys.length, MAX_LIVE_CLASS_VARIANTS, `Wave 1 queues 2 steady-state variants (got ${JSON.stringify(wave1Keys)})`)
+  assert.equal(tiledCreates().length, MAX_LIVE_CLASS_VARIANTS * SHADE_TILE_BUCKETS, `Wave 1 queues exactly 10 tiled compiles (got ${tiledCreates().length})`)
+  assert.ok(tiledCreates().every((p) => p.desc.fragment.constants.USE_GI === 1), 'all 10 Wave 1 tiled compiles target USE_GI=1')
+  assert.equal(tiledCreates().filter((p) => p.desc.fragment.constants.NIGHT === 1 && p.desc.fragment.constants.USE_RESTIR === 1).length, 5, 'Wave 1 night set targets USE_RESTIR=1')
+
+  // Attach extGi + extRestir (exact verify-2733-live trigger where st.extGi is non-null before voxelizer/halfMaker/giActive are ready).
+  const dummyGiView = stub.device.createTexture({ label: 'gi-out', size: [160, 90], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView()
+  const dummyRestirTex = stub.device.createTexture({ label: 'restir-out', size: [160, 90], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  m.setExternalPasses({
+    gi: { lit: true, giView: dummyGiView, inject() {}, traceAndDenoise: () => dummyGiView, reset() {}, destroy() {} },
+    restir: { outputTexture: dummyRestirTex, specOutputTexture: dummyRestirTex, dispatch: () => dummyRestirTex.createView(), reset() {}, destroy() {} },
+  })
+  await m.localLights.initClustered()
+  await m.whenWarm()
+
+  const target = makeTarget(stub.device, [320, 180], 'rg11b10ufloat')
+  const seedNightLamp = () => {
+    m.light([0, -0.3, 0.95], 0, 1)
+    m.localLights.clear()
+    m.localLights.beginFrame(sampleView, 0, 0, 0, 'high', 1.0, 0.0)
+    m.localLights.addStreetLamps(new Float32Array([120, 42, 100]), undefined, 1, false)
+    m.localLights.finishFrame()
+    m.localLights.dispatchCluster(stub.device.createCommandEncoder(), sampleView, 320 / 180)
+  }
+
+  // Transient boot frames (Wave 2 trigger): st.giOn=true, st.extGi!=null, st.restirExpected=true, st.extRestir!=null,
+  // while request.useGi / request.useRestir are still false!
+  m.light([0.3, 0.9, 0.3], 1, 0)
+  m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 1, undefined, undefined, undefined, {
+    giActive: false, restirActive: false,
+  })
+  assert.deepEqual(m.liveClassVariants, wave1Keys, 'day transient useGi=false frame must NOT evict Wave 1')
+  assert.equal(tiledCreates().length, 10, 'day transient useGi=false frame triggers +0 tiled compiles')
+
+  seedNightLamp()
+  m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 2, undefined, undefined, undefined, {
+    clusterActive: true, giActive: false, restirActive: false,
+  })
+  assert.deepEqual(m.liveClassVariants, wave1Keys, 'night transient useGi=false/useRestir=false frame must NOT evict Wave 1')
+  assert.equal(tiledCreates().length, 10, 'night transient useGi=false/useRestir=false frame triggers +0 tiled compiles')
+
+  seedNightLamp()
+  m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 3, undefined, undefined, undefined, {
+    clusterActive: true, giActive: true, restirActive: false,
+  })
+  assert.deepEqual(m.liveClassVariants, wave1Keys, 'night transient useRestir=false frame must NOT evict Wave 1')
+  assert.equal(tiledCreates().length, 10, 'night transient useRestir=false frame triggers +0 tiled compiles')
+
+  // Lighting finishes ramping up: request.useGi and request.useRestir flip to true (old Wave 3 trigger).
+  m.light([0.3, 0.9, 0.3], 1, 0)
+  m.localLights.clear()
+  m.localLights.beginFrame(sampleView, 0, 0, 0, 'high', 1.0, 0.0)
+  m.localLights.finishFrame()
+  m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 4, undefined, undefined, undefined, {
+    giActive: true,
+  })
+  const steadyDayKey = m.shadeDrawn.requestedKey
+  assert.ok(wave1Keys.includes(steadyDayKey), `steady-state day key ${steadyDayKey} matches Wave 1 (${JSON.stringify(wave1Keys)})`)
+
+  seedNightLamp()
+  m.draw(stub.device.createCommandEncoder(), target, sampleView, SHADOWS | MIRRORS, 5, undefined, undefined, undefined, {
+    clusterActive: true, giActive: true, restirActive: true,
+  })
+  const steadyNightKey = m.shadeDrawn.requestedKey
+  assert.ok(wave1Keys.includes(steadyNightKey), `steady-state night key ${steadyNightKey} matches Wave 1 (${JSON.stringify(wave1Keys)})`)
+
+  // Resolve all Wave 1 promises: total tiled compiles across the entire boot sequence MUST stay <= 10 with 0 discards!
+  assert.equal(tiledCreates().length, 10, 'total tiled compiles across entire boot ramp-up sequence stays at 10 (<= 10, 0 evictions)')
+  for (const h of stub.heldTiled) h.resolve()
+  await new Promise((r) => setTimeout(r, 25))
+  assert.deepEqual(m.liveClassVariants, wave1Keys, 'Wave 1 pair remains intact after settlement')
+  assert.equal(m.classPipelinesReady(steadyDayKey)?.length, SHADE_TILE_BUCKETS, 'Wave 1 steady-state day tiled set resolves 5/5')
+  assert.equal(m.classPipelinesReady(steadyNightKey)?.length, SHADE_TILE_BUCKETS, 'Wave 1 steady-state night tiled set resolves 5/5')
+  assert.equal(tiledCreates().length, 10, 'zero extra tiled compiles after settlement')
+
+  // Genuine mode change 1: disabling GI/ReSTIR via applyQualityFlags (even with extGi/extRestir still attached) updates liveClassVariants cleanly (<= 2).
+  m.applyQualityFlags({ gi: false, restir: false })
+  assert.equal(m.liveClassVariants.length, MAX_LIVE_CLASS_VARIANTS, 'GI/ReSTIR toggle off keeps liveClassVariants capped at 2')
+  assert.ok(m.liveClassVariants.every((k) => !wave1Keys.includes(k)), 'GI/ReSTIR toggle off replaces the old GI+ReSTIR keys cleanly')
+  for (let pass = 0; pass < 4 && stub.heldTiled.length > 0; pass++) {
+    for (const h of stub.heldTiled) h.resolve()
+    await new Promise((r) => setTimeout(r, 15))
+  }
+  assert.equal(m.liveClassVariants.length, MAX_LIVE_CLASS_VARIANTS, 'liveClassVariants stays <= 2 after non-GI settlement')
+
+  // Genuine mode change 2: switching target render format (rg11b10ufloat -> rgba16float) updates liveClassVariants cleanly (<= 2).
+  const hdrTarget = makeTarget(stub.device, [320, 180], 'rgba16float')
+  m.light([0.3, 0.9, 0.3], 1, 0)
+  m.localLights.clear()
+  m.localLights.beginFrame(sampleView, 0, 0, 0, 'high', 1.0, 0.0)
+  m.localLights.finishFrame()
+  m.draw(stub.device.createCommandEncoder(), hdrTarget, sampleView, SHADOWS | MIRRORS, 6)
+  assert.equal(m.liveClassVariants.length, MAX_LIVE_CLASS_VARIANTS, 'format change keeps liveClassVariants capped at 2')
+  assert.ok(m.liveClassVariants.every((k) => k.startsWith('rgba16float:')), `format change moves liveClassVariants to rgba16float (got ${JSON.stringify(m.liveClassVariants)})`)
+  for (let pass = 0; pass < 4; pass++) {
+    for (const h of stub.heldTiled) h.resolve()
+    await new Promise((r) => setTimeout(r, 15))
+  }
+  assert.equal(m.classPipelinesReady(m.shadeDrawn.requestedKey)?.length, SHADE_TILE_BUCKETS, 'new rgba16float tiled set resolves 5/5')
+
+  m.destroy()
+})

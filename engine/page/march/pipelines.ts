@@ -373,7 +373,7 @@ export function dayNightNeighbour(st: MarchState, s: ShadeVariant): ShadeVariant
     })
   }
   const useCluster = preferClusteredLights(st)
-  const useRestir = !s.useFastShade && useCluster && Boolean(st.extRestir || st.restirExpected)
+  const useRestir = !s.useFastShade && useCluster && st.restirExpected
   const occ = useRestir ? s.useGi : expectLocalOcc(st)
   return shadeVariant(st, {
     format: s.format,
@@ -395,8 +395,24 @@ export function dayNightNeighbour(st: MarchState, s: ShadeVariant): ShadeVariant
 function canWarmTiledClass(st: MarchState, s: ShadeVariant): boolean {
   return Boolean(
     !st.marchDestroyed && st.hasCompute && !st.behind && !st.podiumBoot && st.tileListsOn && st.shadeModNow
-    && !s.isUnder && !s.readback && !s.useStudioPodium && !s.useFastShade && s.format === st.format,
+    && !s.isUnder && !s.readback && !s.useStudioPodium && !s.useFastShade,
   )
+}
+
+/**
+ * True when `s` is missing a lighting/reflection feature configured ON for the active quality tier
+ * (GI while `voxelizer`/`halfMaker`/`giActive` ramp up, ReSTIR or clustered lights at night while ramping up,
+ * GTAO before `gtaoPass`, or split reflections before `reflPipesReady`). Transient boot frames must never
+ * evict or thrash the already-queued steady-state tiled class pair (#2646, S7a).
+ */
+export function isTransientClassVariant(st: MarchState, s: ShadeVariant): boolean {
+  if (st.fastShadeOn || s.useFastShade) return false
+  if (st.giOn && !s.useGi) return true
+  if (s.night && st.restirExpected && !s.useRestir) return true
+  if (s.night && preferClusteredLights(st) && !s.useCluster) return true
+  if (st.gtaoWanted && st.hasCompute && !st.behind && !s.useGtao) return true
+  if (st.splitReflOn && s.mirrors && !s.useSplitRefl) return true
+  return false
 }
 
 async function compileTiledShadeSet(st: MarchState, mod: GPUShaderModule, s: ShadeVariant): Promise<CompiledTiledShade | null> {
@@ -440,7 +456,7 @@ async function compileTiledShadeSet(st: MarchState, mod: GPUShaderModule, s: Sha
  * variant and its day/night neighbour -> `<= 10` pipelines alive; never 5 x 8 = 40).
  */
 export function warmClassPipelines(st: MarchState, active: ShadeVariant, includeNeighbour = true): void {
-  if (!takesUpgrades(st.device) || !canWarmTiledClass(st, active)) return
+  if (!takesUpgrades(st.device) || !canWarmTiledClass(st, active) || isTransientClassVariant(st, active)) return
   const activeKey = shadeKeyOf(active)
   const neighbour = dayNightNeighbour(st, active)
   const neighbourKey = shadeKeyOf(neighbour)
@@ -450,7 +466,7 @@ export function warmClassPipelines(st: MarchState, active: ShadeVariant, include
   }
   const mod = st.shadeModNow
   st.shadeClassPipelines.warm(activeKey, 'march-shade-tile', () => compileTiledShadeSet(st, mod, active), true)
-  if (includeNeighbour && neighbourKey !== activeKey && canWarmTiledClass(st, neighbour) && st.shadeClassPipelines.size < MAX_LIVE_CLASS_VARIANTS) {
+  if (includeNeighbour && neighbourKey !== activeKey && canWarmTiledClass(st, neighbour) && !isTransientClassVariant(st, neighbour) && st.shadeClassPipelines.size < MAX_LIVE_CLASS_VARIANTS) {
     st.shadeClassPipelines.warm(neighbourKey, 'march-shade-tile', () => compileTiledShadeSet(st, mod, neighbour), true)
   }
 }
@@ -780,18 +796,22 @@ export function warmActiveShadeVariants(st: MarchState, slice: 'all' | 'current'
   if (slice === 'alternate' || slice === 'all') warm(!nightNow)
   // Upgrade-only tiled class pipelines (WS1 S7a, #2646): strictly behind takesUpgrades(), capped to the active
   // on-screen variant and its day/night neighbour (<= 2 variants, <= 10 pipelines), +0 boot / +0 loader pipelines.
-  if (takesUpgrades(st.device) && !st.fastShadeOn) {
+  if (st.fastShadeOn) {
+    st.shadeClassPipelines.clear()
+  } else if (takesUpgrades(st.device)) {
+    const classWantGi = st.giOn
+    const classWantRestir = st.restirExpected
     const includeNeighbour = slice === 'all' || slice === 'alternate'
-    const shouldQueueActive = includeNeighbour || slice === 'lighting' || (slice === 'current' && !wantGi && !wantRestir)
+    const shouldQueueActive = includeNeighbour || slice === 'lighting' || (slice === 'current' && !classWantGi && !classWantRestir)
     if (shouldQueueActive) {
       const activeCluster = nightNow && preferClusteredLights(st)
-      const activeRestir = nightNow && wantRestir && activeCluster
+      const activeRestir = nightNow && classWantRestir && activeCluster
       const activeTarget = shadeVariant(st, {
         ...base,
         night: nightNow,
         useCluster: activeCluster,
-        occ: nightNow ? (activeRestir ? wantGi : expectLocalOcc(st)) : false,
-        useGi: wantGi,
+        occ: nightNow ? (activeRestir ? classWantGi : expectLocalOcc(st)) : false,
+        useGi: classWantGi,
         useRestir: activeRestir,
         useSplitRefl: defaultSplitRefl(st, base.mirrors),
       })
