@@ -142,7 +142,7 @@ ${HOUSE_SURFACE}
   outs[k + 2u] = vec4f(cells, left, gap, 0.0);
 }`
 
-const scenes = [-9.45, 9.45, 31, 3].flatMap((d) => [scene(d, 0), scene(d, -1), scene(d, 1), scene(d, 0.3, true), ...[1, 2].flatMap((thick) => [scene(d, 0.5, true, thick), scene(d, 1.4, false, thick)])])
+const scenes = [-9.45, 9.45, 31, 3, 45, -45].flatMap((d) => [scene(d, 0), scene(d, -1), scene(d, 1), scene(d, 0.3, true), ...[1, 2].flatMap((thick) => [scene(d, 0.5, true, thick), scene(d, 1.4, false, thick)])])
 const server = createServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>house</title>') })
 await new Promise((done) => server.listen(0, '127.0.0.1', done))
 const browser = await launchChrome({ ...CHROME, args: [...(CHROME.args ?? []), '--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader'], headless: true })

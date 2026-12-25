@@ -54,17 +54,22 @@ fn quarterKind(q: vec3i, L: u32) -> u32 {
 fn paneOut(rd: vec3f, leave: f32, L: u32) -> f32 {
   let by = g.level[L].scale * 4.0;
   let q0 = (g.eye - g.level[L].boxMin) * by;
-  let ahead = max(sign(rd), vec3f(0.0));
-  let k = 1.0 / (rd * by);
-  var at = leave;
+  let safeRd = select(rd, vec3f(1e-7), abs(rd) < vec3f(1e-7));
+  let way = select(vec3i(-1), vec3i(1), safeRd > vec3f(0.0));
+  let ahead = select(vec3f(0.0), vec3f(1.0), safeRd > vec3f(0.0));
+  let k = 1.0 / (safeRd * by);
+  let per = abs(k);
+  var q = vec3i(floor(q0 + rd * (leave * by)));
+  var side = (vec3f(q) + ahead - q0) * k;
   var out = leave;
   var air = 0;
-  for (var i = 0; i < 20; i++) {
-    let q = floor(q0 + rd * (at * by));
-    let kind = quarterKind(vec3i(q), L);
-    let side = (q + ahead - q0) * k;
-    at = max(min(side.x, min(side.y, side.z)), at) + 0.002 / by;
-    if (windowGlass(kind)) { out = at; air = 0; continue; }
+  for (var i = 0; i < 28; i++) {
+    let kind = quarterKind(q, L);
+    let stepT = max(min(side.x, min(side.y, side.z)), leave);
+    if (side.x <= side.y && side.x <= side.z) { side.x += per.x; q.x += way.x; }
+    else if (side.y <= side.z) { side.y += per.y; q.y += way.y; }
+    else { side.z += per.z; q.z += way.z; }
+    if (windowGlass(kind)) { out = stepT + 0.002 / by; air = 0; continue; }
     air++;
     if (kind != 0u || air > 4) { break; }
   }
@@ -81,7 +86,16 @@ fn paneFace(rd: vec3f, t: f32, n: vec3f, L: u32) -> vec3f {
     run.x += i32(quarterIn(q + vec3i(2, 0, i), L)) + i32(quarterIn(q + vec3i(-2, 0, i), L));
     run.y += i32(quarterIn(q + vec3i(i, 0, 2), L)) + i32(quarterIn(q + vec3i(i, 0, -2), L));
   }
-  if (run.x == run.y && abs(n.y) < 0.5) { return n; }
+  if (abs(run.x - run.y) <= 2 && abs(n.y) < 0.5) {
+    // A 45-degree sheet runs equally along X and Z: check diagonals at d=2..3 (past 2-thick span) and pick one consistent sheet face.
+    var diag = vec2i(0);
+    for (var d = 2; d <= 3; d++) {
+      diag.x += i32(quarterIn(q + vec3i(d, 0, d), L)) + i32(quarterIn(q + vec3i(-d, 0, -d), L));
+      diag.y += i32(quarterIn(q + vec3i(d, 0, -d), L)) + i32(quarterIn(q + vec3i(-d, 0, d), L));
+    }
+    if (abs(diag.x - diag.y) >= 2) { return vec3f(0.0, 0.0, -sign(rd.z)); }
+    if (run.x == run.y) { return n; }
+  }
   return select(vec3f(-sign(rd.x), 0.0, 0.0), vec3f(0.0, 0.0, -sign(rd.z)), run.x > run.y);
 }
 // As wallHit: the corrected distance, and the packed surface or 0 where the cell keeps its own face.
@@ -130,6 +144,7 @@ fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
   // Each way of the grid with its sign turned to the face that was met.
   let toMain = select(across * sign(lean.y), along * sign(lean.x), along0);
   let toOther = select(along * sign(lean.x), across * sign(lean.y), along0);
+  let mainLean = max(abs(lean.x), abs(lean.y));
   let otherLean = min(abs(lean.x), abs(lean.y));
   var n = toMain;
   // (Past here the trace meets whole cells, and a riser is a step of those.)
@@ -138,10 +153,41 @@ fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
     // Behind a riser, past the met face, lies the cell one in from the other way's side.
     let behind = vec3i(faceN) - select(vec3i(i32(sign(toOther.x)), 0, 0), vec3i(0, 0, i32(sign(toOther.y))), abs(faceN.x) > 0.5);
     let into = quarter + vec3i(corner.x, 0, corner.y) * 4;
+    let near45 = abs(mainLean - otherLean) < 0.02;
     if (seen) {
       let out = dot(d, toOther);
-      if (ceil(out) - out <= otherLean && quarterHeld(into + behind)) { n = toOther; }
-    } else if (kindExactAt((into >> vec3u(2u)) + behind - g.level[0].cells, 0u) != 0u) { n = toOther; }
+      let nearOther = ceil(out - 0.002) - out <= otherLean + 0.002;
+      let heldOther = quarterHeld(into + behind);
+      if (near45) {
+        // At ~45 degrees both grid axes lean equally onto the cube face: step perpendicular to faceN
+        // (±0.707 along each candidate normal, immune to ±0 diagonal rounding) to see which side is open air.
+        let stepOtherOut = select(vec3i(i32(sign(toOther.x)), 0, 0), vec3i(0, 0, i32(sign(toOther.y))), abs(faceN.x) > 0.5);
+        let outOpen = !quarterHeld(into + stepOtherOut);
+        let inSolid = quarterHeld(into - stepOtherOut);
+        if (outOpen && inSolid) {
+          n = toOther;
+        } else if (outOpen != inSolid) {
+          let behindMain = vec3i(faceN) - select(vec3i(i32(sign(toMain.x)), 0, 0), vec3i(0, 0, i32(sign(toMain.y))), abs(faceN.x) > 0.5);
+          let outMain = dot(d, toMain);
+          let nearMain = ceil(outMain - 0.002) - outMain <= mainLean + 0.002;
+          let heldMain = quarterHeld(into + behindMain);
+          if ((heldOther && !heldMain) || (nearOther && !nearMain && (heldOther || !heldMain))) {
+            n = toOther;
+          }
+        }
+      } else if (nearOther && heldOther) {
+        n = toOther;
+      }
+    } else {
+      let heldOther = kindExactAt((into >> vec3u(2u)) + behind - g.level[0].cells, 0u) != 0u;
+      if (near45) {
+        let behindMain = vec3i(faceN) - select(vec3i(i32(sign(toMain.x)), 0, 0), vec3i(0, 0, i32(sign(toMain.y))), abs(faceN.x) > 0.5);
+        let heldMain = kindExactAt((into >> vec3u(2u)) + behindMain - g.level[0].cells, 0u) != 0u;
+        if (heldOther && !heldMain) { n = toOther; }
+      } else if (heldOther) {
+        n = toOther;
+      }
+    }
   }
   let toward = -dot(rd.xz, n);
   if (toward < 0.004) { return none; }

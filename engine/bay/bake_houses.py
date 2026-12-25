@@ -201,9 +201,11 @@ DEFAULT_MIN_RECTANGULARITY = 0.78
 DEFAULT_STREET_OUT_CELLS = 5.0  # 0.5 m onto the sidewalk
 DEFAULT_RELEASE = hc.BAY / "450-city-paint/sf"
 DEFAULT_MEASURED_COLOURS = hc.BAY / "facade-colours/colours.jsonl"
+DEFAULT_COLOUR_TRAITS = Path.home() / ".village/ws4/traits/sf_city_priors_v1.arc1"
 DEFAULT_NHOODS_GEOJSON = hc.BAY / "facade-colours/nhoods.geojson"
 DEFAULT_MIN_COLOUR_TRUST = 1
 DEFAULT_MIN_HOOD_COLOUR_SUPPORT = 10
+DEFAULT_MIN_GROUP_COLOUR_SUPPORT = 12
 DEFAULT_COLOUR_CORE_FRACTION = 1.0
 BRICK_ALLOWED_HUES = frozenset({0, 1, 2, 3, 4, 5, 22, 23})
 CONCRETE_EXCLUDED_HUES = frozenset({18, 19, 20, 21, 22, 23})
@@ -1421,12 +1423,40 @@ def _trim_colour_pool(rows, core_fraction):
     return [int(r[2]) for r in scored[:keep]]
 
 
+def colour_group_for(floors, ground):
+    """3-way architectural colour class separating tall/lobby blocks, low residential homes, and low commercial/civic.
+
+    Conditioning the full-range empirical colour pool on this coarse class keeps dark/warm masonry tones on tall
+    downtown/Nob Hill blocks (`floors >= 5` or `lobby_portal`) while keeping low residential streets (`garage`,
+    `garage_stoop`, `stoop`) authentically lighter and reducing strict LONO Lab error without median collapse (#2580).
+    """
+    g = (ground or "").strip().lower()
+    if (floors or 0) >= 5 or g == "lobby_portal":
+        return "tall_lobby"
+    if g in ("garage", "garage_stoop", "stoop"):
+        return "res_low"
+    return "other"
+
+
+def load_colour_groups_from_arc1(traits_path):
+    """Decode a priors-only `ARC1` trait file into `{key_hex: colour_group}` for measured colour conditioning."""
+    raw = Path(traits_path).expanduser().read_bytes()
+    out = {}
+    for rec in bt.decode_arc1_bytes(raw):
+        key_hex = hp.key_of(rec["key"])
+        out[key_hex] = colour_group_for(rec.get("floors"), rec.get("ground"))
+    return out
+
+
 def load_measured_colours(
     path,
     *,
     nhoods_path=None,
+    colour_traits_path=None,
+    colour_groups_by_key=None,
     min_trust=DEFAULT_MIN_COLOUR_TRUST,
     min_hood_support=DEFAULT_MIN_HOOD_COLOUR_SUPPORT,
+    min_group_support=DEFAULT_MIN_GROUP_COLOUR_SUPPORT,
     core_fraction=DEFAULT_COLOUR_CORE_FRACTION,
     protected_ids=(),
     protected_hoods=(hc.HELD_OUT,),
@@ -1435,10 +1465,11 @@ def load_measured_colours(
 
     Raw `BAY1` tile wall bytes come overwhelmingly from a deterministic `crc32(sf16_bldgid)` hash in `bake.py`
     (98.9% of SF outlines) with the small remainder from low-elevation RGB samples in `appearance.py`; neither is
-    an aerial facade survey. Instead, unobserved walls draw deterministically from real street-measured colours in
-    the building's neighbourhood (when supported by >= `min_hood_support` trusted rows), falling back to a citywide
-    measured pool. Any building matching `protected_ids` or `protected_hoods` (always including `Noe Valley`) is
-    strictly excluded from `by_key`, `by_hood`, and `citywide`.
+    an aerial facade survey. Instead, unobserved walls draw deterministically from real street-measured colours
+    conditioned on architectural class (`tall_lobby` / `res_low` / `other`) and neighbourhood (when non-protected
+    and supported by >= `min_hood_support` trusted rows), falling back to holdout-excluded citywide class/full
+    pools. Any building matching `protected_ids` or `protected_hoods` (always including `Noe Valley`) is strictly
+    excluded from `by_key`, `by_hood`, `by_hood_group`, `by_group`, and `citywide`.
     """
     src_path = Path(path).expanduser()
     prot_ids = {hp.key_of(v) for v in (protected_ids or ())}
@@ -1453,8 +1484,18 @@ def load_measured_colours(
             resolved_nhoods = sibling
     nhoods_index = None
 
+    groups_map = None
+    if colour_groups_by_key is not None:
+        groups_map = {hp.key_of(k): str(v) for k, v in colour_groups_by_key.items() if v}
+    elif colour_traits_path is not None:
+        groups_map = load_colour_groups_from_arc1(colour_traits_path)
+    elif src_path.resolve() == DEFAULT_MEASURED_COLOURS.expanduser().resolve() and DEFAULT_COLOUR_TRAITS.is_file():
+        groups_map = load_colour_groups_from_arc1(DEFAULT_COLOUR_TRAITS)
+
     by_key = {}
     hood_rows = {}
+    hood_group_rows = {}
+    group_rows = {}
     all_rows = []
     skipped_protected = 0
     for raw_line in src_path.read_text().splitlines():
@@ -1504,19 +1545,35 @@ def load_measured_colours(
         by_key[bk] = ci
         item = (key_int, lab, ci)
         all_rows.append(item)
+        grp = groups_map.get(bk) if groups_map is not None else row.get("colour_group")
+        if grp:
+            group_rows.setdefault(grp, []).append(item)
         if hood:
             hood_rows.setdefault(hood, []).append(item)
+            if grp:
+                hood_group_rows.setdefault((hood, grp), []).append(item)
 
     by_hood = {
         h: _trim_colour_pool(rs, core_fraction)
         for h, rs in sorted(hood_rows.items())
         if len(rs) >= int(min_hood_support)
     }
+    by_hood_group = {
+        k: _trim_colour_pool(rs, core_fraction)
+        for k, rs in sorted(hood_group_rows.items())
+        if len(rs) >= int(min_group_support)
+    }
+    by_group = {
+        g: _trim_colour_pool(rs, core_fraction)
+        for g, rs in sorted(group_rows.items())
+        if len(rs) >= int(min_group_support)
+    }
     citywide = _trim_colour_pool(all_rows, core_fraction)
     return {
-        "version": 1,
+        "version": 2,
         "min_trust": int(min_trust),
         "min_hood_support": int(min_hood_support),
+        "min_group_support": int(min_group_support),
         "core_fraction": float(core_fraction),
         "protected_hoods": sorted(prot_hoods),
         "protected_ids_sha256": ho.digest(sorted(prot_ids)),
@@ -1524,7 +1581,10 @@ def load_measured_colours(
         "source_rows_skipped_protected": skipped_protected,
         "by_key": by_key,
         "by_hood": by_hood,
+        "by_hood_group": by_hood_group,
+        "by_group": by_group,
         "hood_support": {h: len(rs) for h, rs in sorted(hood_rows.items())},
+        "group_support": {g: len(rs) for g, rs in sorted(group_rows.items())},
         "citywide": citywide,
     }
 
@@ -1538,6 +1598,9 @@ def _validate_measured_colours_isolation(measured_colours, prot_hoods, prot_ids)
     leaked_hoods = sorted(set(measured_colours.get("by_hood") or ()) & set(prot_hoods))
     if leaked_hoods:
         raise ValueError(f"measured_colours by_hood contains held-out neighbourhoods: {leaked_hoods}")
+    leaked_hg = sorted({k[0] for k in (measured_colours.get("by_hood_group") or ()) if isinstance(k, tuple) and k} & set(prot_hoods))
+    if leaked_hg:
+        raise ValueError(f"measured_colours by_hood_group contains held-out neighbourhoods: {leaked_hg}")
     leaked_keys = sorted(set(measured_colours.get("by_key") or ()) & set(prot_ids))
     if leaked_keys:
         raise ValueError(f"measured_colours by_key contains held-out building keys: {leaked_keys[:3]}")
@@ -1580,14 +1643,15 @@ def select_measured_wall_ci(
     allow_direct_photo=False,
     is_protected=False,
     cladding=None,
+    colour_group=None,
 ):
     """Select wall palette byte `wall_ci` (`0..=MAX_WALL_CI`) and source tag from a holdout-isolated measured table.
 
     - Direct per-building photo colour (`measured_photo`) is permitted ONLY when `allow_direct_photo=True` and
       `is_protected=False`.
-    - Otherwise draws deterministically from the neighbourhood's full-range measured palette pool (when non-protected
-      and supported, filtered for cladding plausibility on brick/concrete/stone), falling back to the citywide
-      measured pool, or `0` (`scheme`) when no compatible pool is available.
+    - Otherwise draws deterministically from the narrowest supported pool conditioned on neighbourhood (when
+      non-protected) and 3-way architectural class (`tall_lobby` / `res_low` / `other`), filtered for cladding
+      plausibility on brick/concrete/stone, falling back cleanly to the full citywide measured pool or `0` (`scheme`).
     """
     if not measured_colours:
         return 0, "scheme"
@@ -1597,10 +1661,21 @@ def select_measured_wall_ci(
         if direct is not None and 1 <= int(direct) <= MAX_WALL_CI:
             return int(direct), "measured_photo"
     draw_seed = deterministic_seed(int(key_int) ^ WALL_COLOUR_SEED_SALT)
+    min_clad = 3 if (cladding or "").strip().lower() in ("brick", "concrete", "stone") else 1
     if not is_protected and neighbourhood:
+        if colour_group:
+            hg_pool = _filter_pool_for_cladding(
+                (measured_colours.get("by_hood_group") or {}).get((neighbourhood, colour_group)), cladding
+            )
+            if len(hg_pool) >= min_clad:
+                return int(hg_pool[draw_seed % len(hg_pool)]), "measured_neighbourhood_group"
         hood_pool = _filter_pool_for_cladding((measured_colours.get("by_hood") or {}).get(neighbourhood), cladding)
-        if len(hood_pool) >= (3 if (cladding or "").strip().lower() in ("brick", "concrete", "stone") else 1):
+        if len(hood_pool) >= min_clad:
             return int(hood_pool[draw_seed % len(hood_pool)]), "measured_neighbourhood"
+    if colour_group:
+        grp_pool = _filter_pool_for_cladding((measured_colours.get("by_group") or {}).get(colour_group), cladding)
+        if len(grp_pool) >= min_clad:
+            return int(grp_pool[draw_seed % len(grp_pool)]), "measured_citywide_group"
     city_pool = _filter_pool_for_cladding(measured_colours.get("citywide") or (), cladding)
     if city_pool:
         return int(city_pool[draw_seed % len(city_pool)]), "measured_citywide"
@@ -1990,6 +2065,7 @@ def map_house_record(
                 allow_direct_photo=(mode == "calibrated" and not is_protected),
                 is_protected=is_protected,
                 cladding=eff_cladding,
+                colour_group=colour_group_for(total_floors, ground_style),
             )
 
         # Never emit blind dark_base on light-stucco apartments unless verified by crop/observation.
@@ -2673,6 +2749,7 @@ def bake_houses(
     grammar_v2_paths=(),
     measured_colours=None,
     nhoods_path=None,
+    colour_traits_path=None,
     holdout_splits=(hp.HOLDOUT,),
     exclude_splits=(),
     holdout_neighbourhoods=(hc.HELD_OUT,),
@@ -2748,6 +2825,7 @@ def bake_houses(
             measured_table = load_measured_colours(
                 measured_colours,
                 nhoods_path=nhoods_path,
+                colour_traits_path=colour_traits_path,
                 protected_ids=prot_ids,
                 protected_hoods=prot_hoods,
             )
@@ -2847,7 +2925,8 @@ def bake_houses(
             if is_protected and (
                 meta["calibrated_fields"]
                 or meta["colour_source"] == "crop"
-                or meta["wall_ci_source"] in ("calibrated_crop", "measured_photo", "measured_neighbourhood")
+                or meta["wall_ci_source"]
+                in ("calibrated_crop", "measured_photo", "measured_neighbourhood", "measured_neighbourhood_group")
             ):
                 raise RuntimeError(f"holdout isolation invariant violated on {b['id']}")
             if shared_state is None:
@@ -2993,6 +3072,7 @@ def main(argv=None):
     parser.add_argument("--grammar-v2", type=Path, nargs="+", action="extend", default=[], help="house_grammar_vlm.py grammar v2 JSON files (calibrated mode only)")
     parser.add_argument("--measured-colours", type=Path, default=None, help="measured facade colours JSONL (e.g. ~/.village/engine/bay/facade-colours/colours.jsonl) for holdout-isolated wall colour draws")
     parser.add_argument("--nhoods", type=Path, default=None, help="SF neighbourhood GeoJSON for spatial join of --measured-colours (default: sibling nhoods.geojson)")
+    parser.add_argument("--colour-traits", type=Path, default=None, help="optional priors-only ARC1 traits file for 3-way architectural colour conditioning")
     parser.add_argument("--holdout-split", action="append", default=[], help="holdout split(s) strictly excluded from observations/priors (noe_holdout is always protected)")
     parser.add_argument("--exclude-split", action="append", default=[], help="additional split(s) to exclude from observations/priors")
     parser.add_argument("--holdout-neighbourhood", action="append", default=[], help="additional neighbourhood(s) to hold out (Noe Valley is always protected)")
@@ -3047,6 +3127,7 @@ def main(argv=None):
         grammar_v2_paths=args.grammar_v2,
         measured_colours=args.measured_colours,
         nhoods_path=args.nhoods,
+        colour_traits_path=args.colour_traits,
         holdout_splits=[hp.HOLDOUT, *args.holdout_split],
         exclude_splits=args.exclude_split,
         holdout_neighbourhoods=[hc.HELD_OUT, *args.holdout_neighbourhood],

@@ -271,6 +271,10 @@ def predict_prior(building):
             say("ground", "stoop", when, "older_than_the_car")
         else:
             say("ground", "garage_stoop", when, "garage_beside_the_stair")
+    elif use == "apartments" and ((floors or 0) >= 5 or (f["units"] or 0) >= 45):
+        # Tall (>= 5 storeys) or large (>= 45 units) multi-family apartment blocks have a formal masonry/stucco
+        # lobby frontage rather than a street row of residential garage doors (#2580).
+        say("ground", "plain", when, "apartments_have_a_lobby")
     else:
         say("ground", "garage", when, "parking_at_the_street")
 

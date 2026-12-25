@@ -147,8 +147,13 @@ test('wall-surface uses calmed Plaster & Chrome craft values and smooth 25 m dis
   assert.match(wd, /joint \* 0\.20 \* seen/, 'painted brick joint 0.20')
   assert.match(wd, /v \+= \(tone \* 0\.10 \+ \(fract\(row\) - 0\.5\) \* 0\.05\) \* seen;/, 'board unit tone 0.10')
   assert.match(wd, /v -= \(bed\.x \* 0\.20 \+ seam\.x \* 0\.12\) \* seen;/, 'board bed 0.20')
-  assert.match(wd, /v \+= tone \* 0\.06 \* seen;/, 'stucco unit tone 0.06')
-  assert.match(wd, /v -= max\(bed\.x, seam\.x\) \* 0\.10 \* seen;/, 'stucco joint 0.10')
+  // Smooth stucco (PLASTER) carries fine grain and broad weathering, with zero periodic masonry block joints.
+  const stuccoBranch = wd.slice(wd.lastIndexOf('else if (HAS_MASONRY)'))
+  assert.match(stuccoBranch, /SURFACE_STUCCO/, 'final masonry branch is SURFACE_STUCCO')
+  assert.doesNotMatch(stuccoBranch, /\bwallJoint\s*\(/, 'stucco branch must not draw periodic block joints')
+  assert.doesNotMatch(stuccoBranch, /\bwallGrain\s*\(\s*floor\(/, 'stucco branch must not draw per-block tone patches')
+  assert.match(stuccoBranch, /let bed = vec3f\(0\.0\);/, 'stucco bed joint is zero')
+  assert.match(stuccoBranch, /let seam = vec3f\(0\.0\);/, 'stucco seam joint is zero')
 
   const fadeM = wd.match(/let distFade = 1\.0 - smoothstep\(([\d.]+), ([\d.]+), dist\);/)
   assert.ok(fadeM, 'wallDetail defines distFade')

@@ -1338,6 +1338,56 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         rec_ch, _ = bh.map_house_record(b_ch, o_ch, lot_ch, foot_ch, g_ch, mode="priors-only", measured_colours=measured)
         self.assertEqual(rec_ch.get("roofExtra", 0), bh.ROOF_EXTRA_PEDIMENT)
 
+    def test_colour_group_conditioning_separates_tall_lobby_and_res_low_with_holdout_isolation(self):
+        self.assertEqual(bh.colour_group_for(7, "plain"), "tall_lobby")
+        self.assertEqual(bh.colour_group_for(3, "lobby_portal"), "tall_lobby")
+        self.assertEqual(bh.colour_group_for(2, "garage"), "res_low")
+        self.assertEqual(bh.colour_group_for(3, "garage_stoop"), "res_low")
+        self.assertEqual(bh.colour_group_for(2, "stoop"), "res_low")
+        self.assertEqual(bh.colour_group_for(2, "shop"), "other")
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            col_path = root / "colours.jsonl"
+            groups = {}
+            lines = []
+            # 14 light residential stucco rows (L~82) and 14 dark tall/lobby rows (L~32) outside holdout,
+            # plus 14 bright-magenta rows inside protected Portola that must NEVER leak.
+            for i in range(14):
+                bid_r = f"{0x100 + i:016x}"
+                groups[bid_r] = "res_low"
+                lines.append(json.dumps({"id": bid_r, "neighbourhood": "Outer Richmond", "body": {"lab": [82.0, 0.0, 4.0], "trust": 1}}))
+                bid_t = f"{0x200 + i:016x}"
+                groups[bid_t] = "tall_lobby"
+                lines.append(json.dumps({"id": bid_t, "neighbourhood": "Nob Hill", "body": {"lab": [32.0, 2.0, 5.0], "trust": 1}}))
+                bid_p = f"{0x300 + i:016x}"
+                groups[bid_p] = "res_low"
+                lines.append(json.dumps({"id": bid_p, "neighbourhood": "Portola", "body": {"lab": [50.0, 60.0, -40.0], "trust": 1}}))
+            col_path.write_text("\n".join(lines) + "\n")
+
+            tbl = bh.load_measured_colours(
+                col_path,
+                colour_groups_by_key=groups,
+                protected_hoods=("Noe Valley", "Portola"),
+                min_group_support=12,
+            )
+            self.assertNotIn("Portola", tbl["by_hood"])
+            self.assertNotIn(("Portola", "res_low"), tbl["by_hood_group"])
+            self.assertIn("res_low", tbl["by_group"])
+            self.assertIn("tall_lobby", tbl["by_group"])
+            # Blind holdout residential house draws from `measured_citywide_group` (`res_low`), never tall/lobby dark!
+            ci_res, src_res = bh.select_measured_wall_ci(
+                0x999, "Portola", tbl, allow_direct_photo=False, is_protected=True, cladding="stucco", colour_group="res_low"
+            )
+            ci_tall, src_tall = bh.select_measured_wall_ci(
+                0x999, "Portola", tbl, allow_direct_photo=False, is_protected=True, cladding="stucco", colour_group="tall_lobby"
+            )
+            self.assertEqual(src_res, "measured_citywide_group")
+            self.assertEqual(src_tall, "measured_citywide_group")
+            pal_lab = bt.engine_palette_lab()
+            self.assertGreater(float(pal_lab[ci_res][0]), 70.0)
+            self.assertLess(float(pal_lab[ci_tall][0]), 45.0)
+
 
 if __name__ == "__main__":
     unittest.main()

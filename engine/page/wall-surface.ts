@@ -106,7 +106,34 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
     // That test rounds x to 1/256 of a cell this far from the city's corner, so the tie is as wide as that looks along n.
     let lean = dot(faceN, n);
     let tie = 0.0003 + 0.004 * abs(n.x);
-    if (out <= -1.02 || out > 1.75 || toward < 0.015 || lean < 0.01 || out + lean < select(-tie, tie, n.x < 0.0)) { continue; }
+    if (out <= -1.02 || out > 1.75 || toward < 0.015 || lean < 0.01 || out + lean < -tie) { continue; }
+    // Inside the ±tie sliver (exact-45° walls passing within 0.3 mm of a cell diagonal), bay.rs and whole buildings
+    // can disagree on whether the out≈0 diagonal row is solid or air. Probe around the in-front cell along the wall
+    // plane so intact walls (air in front) smooth cleanly while local nicks (solid in front around the nick) stay open.
+    if (out + lean < tie) {
+      let frontXZ = cell.xz + vec2i(faceN);
+      let stepT = vec2i(i32(sign(n.y)), -i32(sign(n.x)));
+      let bY = i32(roadField[k + 5u]);
+      let eY = i32(roadField[k + 6u]);
+      let loY = max(cell.y - 8, bY + 1);
+      let hiY = min(cell.y + 8, eY - 2);
+      var solidFront = 0u;
+      if (hiY > cell.y + 1) {
+        let m = kindExactAt(vec3i(frontXZ.x, hiY, frontXZ.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
+        if (m != 0u && m != 5u && m != 11u) { solidFront += 1u; }
+      }
+      if (loY < cell.y - 1) {
+        let m = kindExactAt(vec3i(frontXZ.x, loY, frontXZ.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
+        if (m != 0u && m != 5u && m != 11u) { solidFront += 1u; }
+      }
+      let pPos = frontXZ + stepT * 6;
+      let mPos = kindExactAt(vec3i(pPos.x, cell.y, pPos.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
+      if (mPos != 0u && mPos != 5u && mPos != 11u) { solidFront += 1u; }
+      let pNeg = frontXZ - stepT * 6;
+      let mNeg = kindExactAt(vec3i(pNeg.x, cell.y, pNeg.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
+      if (mNeg != 0u && mNeg != 5u && mNeg != 11u) { solidFront += 1u; }
+      if (solidFront >= 3u) { continue; }
+    }
     if (abs(dot(away, vec2f(n.y, -n.x))) > roadField[k + 2u] + 0.75 + max(out, 0.0)) { continue; }
     if (f32(cell.y) > roadField[k + 6u] + 1.0) { continue; }
     let proud = select(0.0, 1.0, out > 0.02);
@@ -341,17 +368,14 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
     let seam = wallJoint(across, 0.016, px.x / 12.0);
     ${finish('base * max(v - max(bed.x, seam.x) * 0.12 * seen, 0.2)', 'CONCRETE')}
   } else if (HAS_MASONRY) {
-    // Plain and painted plaster walls are hand-troweled stucco regardless of paint hue.
-    let row = y / 4.0;
-    let across = u / 9.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
-    let seen = (1.0 - smoothstep(0.35, 1.0, px.y / 4.0)) * distFade;
-    let tone = wallGrain(floor(across), floor(row), 9u);
-    v += tone * 0.06 * seen;
-    let bed = wallJoint(row, 0.035, px.y / 4.0);
-    let seam = wallJoint(across, 0.016, px.x / 9.0);
-    v -= max(bed.x, seam.x) * 0.10 * seen;
-    let grain = (soft(vec2f(u, y) * 1.9, 13u) - 0.5) * 0.06 * (1.0 - smoothstep(0.2, 0.7, max(px.x, px.y))) * distFade;
-    ${finish('base * max(v + grain, 0.2)', 'STUCCO')}
+    // Plain and painted plaster walls are smooth hand-troweled stucco (no masonry block joints).
+    let seen = (1.0 - smoothstep(0.2, 0.7, max(px.x, px.y))) * distFade;
+    let tone = 0.0;
+    let bed = vec3f(0.0);
+    let seam = vec3f(0.0);
+    let grain = (soft(vec2f(u, y) * 1.9, 13u) - 0.5) * 0.06 * seen;
+    let trowel = (soft(vec2f(u, y) * 0.45, 17u) - 0.5) * 0.04 * distFade;
+    ${finish('base * max(v + grain + trowel, 0.2)', 'STUCCO')}
   }
   return result;
 }

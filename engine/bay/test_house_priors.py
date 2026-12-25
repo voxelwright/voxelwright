@@ -160,6 +160,20 @@ class ImprovedPriors(unittest.TestCase):
             self.assertEqual(got["ground"], expected, (year, use))
         self.assertEqual(hp.predict_prior(building(15, year_built=1925, use="shops", units=0, place_categories=["coffee"]))["rules"]["ground"], "shop")
 
+        # Tall (>= 5 storeys) or large (>= 45 units) post-1930 apartment blocks get a formal lobby (`plain`), not residential garages.
+        tall_apt = hp.predict_prior(
+            building(16, year_built=1932, use="apartments", units=97, storeys_assessor=8, storeys_measured=10, eave_m=34.5, width_m=42.0)
+        )["rules"]
+        self.assertEqual(tall_apt["ground"], "plain")
+        tall_6f = hp.predict_prior(
+            building(17, year_built=1986, use="apartments", units=11, storeys_assessor=6, storeys_measured=6, eave_m=19.0, width_m=16.0)
+        )["rules"]
+        self.assertEqual(tall_6f["ground"], "plain")
+        large_4f = hp.predict_prior(
+            building(18, year_built=1988, use="apartments", units=104, storeys_assessor=4, storeys_measured=4, eave_m=15.0, width_m=30.0)
+        )["rules"]
+        self.assertEqual(large_4f["ground"], "plain")
+
     def test_estimate_floors_accounts_for_sf_assessor_uncounted_residential_garage_storey(self):
         # SF assessor omits the ground-level garage on small flats/houses (2 assessor storeys under a 9.5 m eave -> 3 visible storeys).
         flat_over_garage = building(20, use="flats", storeys_assessor=2, storeys_measured=3, eave_m=9.5)

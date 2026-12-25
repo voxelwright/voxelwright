@@ -385,6 +385,7 @@ def score_blind(
     *,
     colours_path=None,
     nhoods_path=None,
+    colour_traits_path=None,
     release_root=bh.DEFAULT_RELEASE,
     pin_path=hc.PIN,
     captures_paths=(),
@@ -477,8 +478,26 @@ def score_blind(
         for r in crows:
             by_hood[r["neighbourhood"]].append(r)
 
-        # Precompute per-neighbourhood holdout-excluded citywide pools & LOO constant colour.
+        supports_cladding = False
+        supports_group = False
+        colour_groups = {}
+        if uses_measured:
+            import inspect
+            sig_params = inspect.signature(bh_mod.select_measured_wall_ci).parameters
+            supports_cladding = "cladding" in sig_params
+            supports_group = "colour_group" in sig_params and hasattr(bh_mod, "load_colour_groups_from_arc1")
+            if supports_group:
+                ct_path = colour_traits_path
+                if ct_path is None and Path(colours_path).expanduser().resolve() == bh.DEFAULT_MEASURED_COLOURS.expanduser().resolve():
+                    if bh.DEFAULT_COLOUR_TRAITS.is_file():
+                        ct_path = bh.DEFAULT_COLOUR_TRAITS
+                if ct_path is not None and Path(ct_path).expanduser().is_file():
+                    colour_groups = bh_mod.load_colour_groups_from_arc1(ct_path)
+
+        # Precompute per-neighbourhood holdout-excluded citywide pools (and group pools) & LOO constant colour.
+        min_grp_support = getattr(bh_mod, "DEFAULT_MIN_GROUP_COLOUR_SUPPORT", 12)
         lono_city_pool = {}
+        lono_group_pools = {}
         lono_const_ci = {}
         for hood in sorted(by_hood):
             outside = [r for r in crows if r["neighbourhood"] != hood]
@@ -489,11 +508,18 @@ def score_blind(
             lono_const_ci[hood] = int(bt.nearest_palette_index(med_lab, max_index=bh.MAX_WALL_CI))
             if uses_measured:
                 lono_city_pool[hood] = bh_mod._trim_colour_pool(outside_items, core_fraction)
+                if supports_group and colour_groups:
+                    by_g = defaultdict(list)
+                    for x in outside:
+                        g = colour_groups.get(x["bk"])
+                        if g:
+                            by_g[g].append((x["key_int"], x["lab"], x["truth_ci"]))
+                    lono_group_pools[hood] = {
+                        g: bh_mod._trim_colour_pool(rs, core_fraction)
+                        for g, rs in by_g.items()
+                        if len(rs) >= int(min_grp_support)
+                    }
 
-        supports_cladding = False
-        if uses_measured:
-            import inspect
-            supports_cladding = "cladding" in inspect.signature(bh_mod.select_measured_wall_ci).parameters
         pred_loo_cis = []
         for r in crows:
             hood = r["neighbourhood"]
@@ -507,27 +533,57 @@ def score_blind(
                 else None
             )
 
-            cladding_kw = {}
+            extra_kw = {}
             if supports_cladding and r["bk"] in buildings_by_id:
-                cladding_kw["cladding"] = hp_mod.predict_prior(buildings_by_id[r["bk"]])["rules"].get("skin")
+                extra_kw["cladding"] = hp_mod.predict_prior(buildings_by_id[r["bk"]])["rules"].get("skin")
+            row_grp = colour_groups.get(r["bk"]) if (supports_group and colour_groups) else None
+            if supports_group and row_grp:
+                extra_kw["colour_group"] = row_grp
 
             if uses_measured:
-                # 1. Strict blind holdout (LONO): neighbourhood excluded completely from both hood and citywide pools.
-                table_lono = {"by_key": {}, "by_hood": {}, "citywide": lono_city_pool[hood]}
+                # 1. Strict blind holdout (LONO): neighbourhood excluded completely from hood, group, and citywide pools.
+                table_lono = {
+                    "by_key": {},
+                    "by_hood": {},
+                    "by_hood_group": {},
+                    "by_group": lono_group_pools.get(hood, {}),
+                    "citywide": lono_city_pool[hood],
+                }
                 ci_blind, _ = bh_mod.select_measured_wall_ci(
-                    r["key_int"], hood, table_lono, allow_direct_photo=False, is_protected=True, **cladding_kw
+                    r["key_int"], hood, table_lono, allow_direct_photo=False, is_protected=True, **extra_kw
                 )
                 de_blind = float(np.linalg.norm(pal_lab[ci_blind] - truth_lab)) if ci_blind else None
 
-                # 2. Non-holdout leave-one-building-out: neighbourhood pool if supported (>= min_hood_support) else citywide.
+                # 2. Non-holdout leave-one-building-out: neighbourhood(+group) pool if supported else citywide(+group).
                 same_hood_other = [(x["key_int"], x["lab"], x["truth_ci"]) for x in by_hood[hood] if x["bk"] != r["bk"]]
+                hood_group_pools = {}
+                if supports_group and row_grp and colour_groups:
+                    same_hg = [
+                        (x["key_int"], x["lab"], x["truth_ci"])
+                        for x in by_hood[hood]
+                        if x["bk"] != r["bk"] and colour_groups.get(x["bk"]) == row_grp
+                    ]
+                    if len(same_hg) >= int(min_grp_support):
+                        hood_group_pools[(hood, row_grp)] = bh_mod._trim_colour_pool(same_hg, core_fraction)
                 if len(same_hood_other) >= int(min_hood_support):
                     hood_pool = bh_mod._trim_colour_pool(same_hood_other, core_fraction)
-                    table_loo = {"by_key": {}, "by_hood": {hood: hood_pool}, "citywide": lono_city_pool[hood]}
+                    table_loo = {
+                        "by_key": {},
+                        "by_hood": {hood: hood_pool},
+                        "by_hood_group": hood_group_pools,
+                        "by_group": lono_group_pools.get(hood, {}),
+                        "citywide": lono_city_pool[hood],
+                    }
                 else:
-                    table_loo = {"by_key": {}, "by_hood": {}, "citywide": lono_city_pool[hood]}
+                    table_loo = {
+                        "by_key": {},
+                        "by_hood": {},
+                        "by_hood_group": hood_group_pools,
+                        "by_group": lono_group_pools.get(hood, {}),
+                        "citywide": lono_city_pool[hood],
+                    }
                 ci_loo, _ = bh_mod.select_measured_wall_ci(
-                    r["key_int"], hood, table_loo, allow_direct_photo=False, is_protected=False, **cladding_kw
+                    r["key_int"], hood, table_loo, allow_direct_photo=False, is_protected=False, **extra_kw
                 )
                 de_loo = float(np.linalg.norm(pal_lab[ci_loo] - truth_lab)) if ci_loo else None
                 if ci_loo:

@@ -87,16 +87,17 @@ const outside = (out, n) => (n[0] < 0 ? out > 1e-6 : out > -1e-6)
 /** One wall on a bearing with a room's back wall behind it, a hole through it, a chip
  * 2 cells deep, a nick of the outermost cells alone and a pane; `n` faces
  * out of it, toward the eye. */
-function scene(degrees, mid = [48.3, 48.7]) {
+function scene(degrees, mid = [48.3, 48.7], houseCut = false) {
   const a = degrees * Math.PI / 180, n = [Math.sin(a), Math.cos(a)], half = 34
+  const isOut = houseCut ? (out) => out > 1e-6 : (out) => outside(out, n)
   const cells = new Uint32Array(N * N * TALL)
   for (let y = 0; y < EAVE; y++) for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     const d = [x + 0.5 - mid[0], z + 0.5 - mid[1]], out = d[0] * n[0] + d[1] * n[1], u = d[0] * n[1] - d[1] * n[0]
     const back = out < -10 && out > -13
-    if (outside(out, n) || (out < -DEEP && !back) || Math.abs(u) > half) continue
+    if (isOut(out) || (out < -DEEP && !back) || Math.abs(u) > half) continue
     if (back) { cells[x + N * (z + N * y)] = PLASTER; continue }
     // The outermost: the cell before it, along the axis the wall faces most, is already outside.
-    if (outside(out + Math.max(Math.abs(n[0]), Math.abs(n[1])), n) && Math.abs(u - NICK.u) < NICK.half && Math.abs(y - NICK.y) < NICK.half) continue
+    if (isOut(out + Math.max(Math.abs(n[0]), Math.abs(n[1]))) && Math.abs(u - NICK.u) < NICK.half && Math.abs(y - NICK.y) < NICK.half) continue
     if (out > -2 && Math.abs(u - CHIP.u) < CHIP.half && Math.abs(y - CHIP.y) < CHIP.half) continue
     if (Math.abs(u - HOLE.u) < HOLE.half && Math.abs(y - HOLE.y) < HOLE.half) continue
     cells[x + N * (z + N * y)] = Math.abs(u - PANE.u) < PANE.half && Math.abs(y - PANE.y) < PANE.half ? GLASS : PLASTER
@@ -140,7 +141,10 @@ function nose(degrees, back) {
 }
 // A wall a hair off the grid, whose nick takes out a cell with its middle 0.0015 inside the plane.
 const HAIR = Math.atan(1 / 200) * 180 / Math.PI
-const scenes = [...[0, 8, 27, 45, 63, 81, 135, 200].map((d) => scene(d)), scene(HAIR, [48.3, 48.5875]), ...[8, 27, 63].flatMap((d) => [0.05, 0.15, 0.3, 0.45].map((b) => nose(d, b))).filter(Boolean), ...[[0, 45], [17, 45], [90, 45], [122, 45], [0, 90], [0, -45], [33, -45], [200, -45], [9, 4],
+const scenes = [...[0, 8, 27, 45, 63, 81, 135, 200].map((d) => scene(d)),
+  // Exact-45° walls whose plane lands within 0.001 cells of a half-integer diagonal (whole-building cut, #2580).
+  scene(225, [48.5, 48.501], true), scene(315, [48.5, 48.499], true), scene(45, [48.5, 48.5], true),
+  scene(HAIR, [48.3, 48.5875]), ...[8, 27, 63].flatMap((d) => [0.05, 0.15, 0.3, 0.45].map((b) => nose(d, b))).filter(Boolean), ...[[0, 45], [17, 45], [90, 45], [122, 45], [0, 90], [0, -45], [33, -45], [200, -45], [9, 4],
   // As they are seen from down the street.
   [0, 45, 70], [17, 45, 70], [90, 45, -70], [0, 90, 35], [0, -45, 35], [33, -45, -35]].map((c) => corner(...c))]
 const RAYS = 160
