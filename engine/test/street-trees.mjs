@@ -5,7 +5,7 @@ import { ball, boxes, fineRows, rows } from '../page/edits.ts'
 import { FallenTrees, FELL_TREE, MAX_DOWN } from '../page/fallen-trees.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
 import { collapseMeshByMask, lobeMesh, palmMesh, VERTEX_WORDS } from '../page/street-tree-mesh.ts'
-import { DOWN_SLOT, POSE_FLOATS, POSED, StreetTrees, treeWire, TREE_BUDGETS, TREE_FADE, TREE_STRIDE, TREE_TILE, TRUNK_BOX_FLOATS, TRUNK_SHADOWS, INSTANCE_WORDS } from '../page/street-trees.ts'
+import { DOWN_SLOT, packStemWellData, POSE_FLOATS, POSED, StreetTrees, treeWire, TREE_BUDGETS, TREE_FADE, TREE_STRIDE, TREE_TILE, TRUNK_BOX_FLOATS, TRUNK_SHADOWS, INSTANCE_WORDS } from '../page/street-trees.ts'
 
 const intact = 0xffffffff, fullId = 0xfee10bad
 const record = (id, x, z, part = 2, form = 0, index = 0) => [
@@ -856,4 +856,52 @@ test('nearCrowns returns nearby standing crowns sorted by distance, skipping ste
   const near = store.nearCrowns(250, 250, 600)
   assert.deepEqual(near.map(c => [c.id, c.part]), [[1, 'lobe'], [2, 'palm']])
   assert.ok(near[0].dist < near[1].dist)
+})
+
+test('groundProbe encodes sloped sidewalk grade, surface lift, concrete vs park ground, and retries unloaded packs', () => {
+  // Verify bit-level signed round-trip matching WGSL arithmetic shift decoding.
+  const packed = packStemWellData(-0.15, 0.08, -1.0, true, true)
+  assert.equal((packed & 0x80000000) >>> 0, 0, 'bit 31 stays 0 to distinguish from 0xffffffff')
+  const sx = ((packed << 22) >> 22) / 1024
+  const sz = ((packed << 12) >> 22) / 1024
+  const ly = ((packed << 3) >> 23) / 32
+  assert.ok(Math.abs(sx - (-0.15)) < 0.002)
+  assert.ok(Math.abs(sz - 0.08) < 0.002)
+  assert.ok(Math.abs(ly - (-1.0)) < 0.04)
+  assert.equal((packed & (1 << 29)) !== 0, true)
+  assert.equal((packed & (1 << 30)) !== 0, true)
+
+  // Live probe on a 15% Clay St downhill slope with concrete at tree 1 and park grass at tree 2;
+  // initially unloaded (< -4) to verify stationary update() invalidates once the pack becomes resident.
+  let loaded = false
+  const probe = {
+    groundAt: (x, z) => (loaded ? Math.round(100 - 0.15 * (x - 260) + 0.06 * (z - 250)) : -1000),
+    surfaceAt: (x, z) => (loaded ? 100 - 0.15 * (x - 260) + 0.06 * (z - 250) + (x < 280 ? 2.0 : 1.0) : -1000),
+    worldKind: (x) => (x < 280 ? 7 : 3), // 7 = CONCRETE sidewalk, 3 = GRASS park
+  }
+  const store = new StreetTrees('desktop', new FallenTrees(), probe)
+  store.update(250, 250)
+  const ask = store.nextRequest()
+  accept(store, ask, words(stem(1, 260, 250), stem(2, 290, 250)))
+  const rev0 = store.pack()
+  const stemWord = (id) => {
+    for (let i = 0; i < store.count; i++) {
+      const j = i * INSTANCE_WORDS
+      if (store.uints[j + 8] === id && (store.uints[j + 9] & 255) === 1) return store.uints[j + 7] >>> 0
+    }
+    return null
+  }
+  // Unloaded pack records valid=0 (bit 30 clear) without breaking bit 31 sentinel.
+  assert.equal((stemWord(1) & (1 << 30)) !== 0, false)
+
+  // Once the Bay pack streams in, stationary update(250, 250) invalidates and re-packs exact slopes + concrete flags.
+  loaded = true
+  store.update(250, 250)
+  const rev1 = store.pack()
+  assert.ok(rev1 > rev0, 'stationary update invalidates pending slope probe once pack loads')
+  const w1 = stemWord(1), w2 = stemWord(2)
+  assert.ok(Math.abs(((w1 << 22) >> 22) / 1024 - (-0.15)) < 0.025, 'Clay St X slope encoded cleanly')
+  assert.ok(Math.abs(((w1 << 12) >> 22) / 1024 - 0.06) < 0.025, 'Clay St Z slope encoded cleanly')
+  assert.equal((w1 & (1 << 29)) !== 0, true, 'concrete sidewalk stem gets tree well')
+  assert.equal((w2 & (1 << 29)) !== 0, false, 'grass park stem keeps natural roots without concrete well')
 })

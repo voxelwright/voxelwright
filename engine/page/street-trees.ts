@@ -417,6 +417,46 @@ function dropHedges(tile: Loaded) {
   tile.hedged = false
 }
 
+/** Optional synchronous terrain/sidewalk probe used to slope-align concrete tree wells and detect paved sidewalks (#2647). */
+export interface TreeGroundProbe {
+  /** Bare terrain elevation in 10 cm cells (`core.ground_at`); values `< -4` indicate an unloaded Bay pack. */
+  groundAt(x: number, z: number): number
+  /** Rendered pavement/surface top in 10 cm cells (`core.surface4_at(x, z) / 4` when available). */
+  surfaceAt?(x: number, z: number): number
+  /** Voxel kind word (`core.world_kind(x, y, z)`) whose low 4 bits give material ID (`7 = CONCRETE`, `6 = ASPHALT`). */
+  worldKind?(x: number, y: number, z: number): number
+}
+
+const CONCRETE_MAT = 7
+const ASPHALT_MAT = 6
+const GRASS_MAT = 3
+const EARTH_MAT = 1
+const MAX_WELL_SLOPE = 0.30
+
+/**
+ * Packs local sidewalk slope (`slopeX`, `slopeZ` in `[-0.30, +0.30]`), vertical sidewalk lift offset (`wellLift`),
+ * and probed concrete sidewalk residency into the unused `clumpMask` word (`u[j + 7]`) of a standing stem instance.
+ * Bit 31 is strictly `0` so `0xffffffff` remains the legacy unpacked sentinel for tests without a ground probe.
+ */
+export function packStemWellData(
+  slopeX: number,
+  slopeZ: number,
+  wellLift: number,
+  probedConcrete: boolean,
+  probedValid: boolean,
+): number {
+  const sx = Math.max(-307, Math.min(307, Math.round(Math.max(-MAX_WELL_SLOPE, Math.min(MAX_WELL_SLOPE, slopeX)) * 1024)))
+  const sz = Math.max(-307, Math.min(307, Math.round(Math.max(-MAX_WELL_SLOPE, Math.min(MAX_WELL_SLOPE, slopeZ)) * 1024)))
+  const ly = Math.max(-112, Math.min(112, Math.round(Math.max(-3.5, Math.min(3.5, wellLift)) * 32)))
+  return (
+    (sx & 0x3ff) |
+    ((sz & 0x3ff) << 10) |
+    ((ly & 0x1ff) << 20) |
+    (probedConcrete ? (1 << 29) : 0) |
+    (probedValid ? (1 << 30) : 0)
+  ) >>> 0
+}
+
 /** Pull one tile at a time on an idle maker. Deliver its reply to hear(), then
  * replay persistent world edits for that tile before pack(). All local state
  * (including hides and damage) belongs to the tile and dies on eviction. A held
@@ -445,6 +485,8 @@ export class StreetTrees {
   private readonly trunkFar: Float64Array
   private readonly trunkBoxes: Float32Array
   private readonly fallen: FallenTrees
+  private readonly ground?: TreeGroundProbe
+  private pendingSlopeProbe: [number, number] | null = null
   private readonly lying = new Map<number, Lying>()
   /** Those of them that are packed, by their rows in `writePoses`. */
   private readonly posed: Lying[] = []
@@ -455,9 +497,10 @@ export class StreetTrees {
   anchorZ = 0
   count = 0
 
-  constructor(tier: keyof typeof TREE_BUDGETS, fallen = new FallenTrees()) {
+  constructor(tier: keyof typeof TREE_BUDGETS, fallen = new FallenTrees(), ground?: TreeGroundProbe) {
     this.budget = TREE_BUDGETS[tier]
     this.fallen = fallen
+    this.ground = ground
     fallen.heard = () => this.hearFallen()
     this.trunkShadows = TRUNK_SHADOWS[tier]
     this.trunkFar = new Float64Array(this.trunkShadows)
@@ -476,6 +519,13 @@ export class StreetTrees {
   // then test actual tree origins against the exact camera reach in select().
   update(x: number, z: number) {
     if (Math.abs(x) > 2 ** 31 || Math.abs(z) > 2 ** 31 || !Number.isFinite(x + z)) throw new RangeError('Tree camera')
+    if (this.pendingSlopeProbe && this.ground) {
+      const [px, pz] = this.pendingSlopeProbe
+      if (this.ground.groundAt(px, pz) >= -4) {
+        this.pendingSlopeProbe = null
+        this.invalidate()
+      }
+    }
     if (x === this.eyeX && z === this.eyeZ) return
     this.eyeX = x
     this.eyeZ = z
@@ -817,6 +867,7 @@ export class StreetTrees {
       this.count += group.count
       group.count = 0
     }
+    this.pendingSlopeProbe = null
     const f = this.floats
     for (const { loaded } of this.tiles) {
       if (!loaded) continue
@@ -859,6 +910,65 @@ export class StreetTrees {
     return ++this.revision
   }
 
+  /** Samples kerb-free terrain slope, rendered sidewalk top, and concrete/grass ground material around a standing stem. */
+  private probeStemWell(w: Int32Array, i: number): number {
+    const probe = this.ground
+    if (!probe) return INTACT
+    const cx = Math.round(w[i + 2] / SCALE)
+    const baseY = w[i + 3] / SCALE
+    const cz = Math.round(w[i + 4] / SCALE)
+    const g0 = probe.groundAt(cx, cz)
+    if (g0 < -4 || !Number.isFinite(g0)) {
+      if (!this.pendingSlopeProbe) this.pendingSlopeProbe = [cx, cz]
+      return packStemWellData(0, 0, 0, false, false)
+    }
+    const gxp12 = probe.groundAt(cx + 12, cz), gxn12 = probe.groundAt(cx - 12, cz)
+    const gxp6 = probe.groundAt(cx + 6, cz), gxn6 = probe.groundAt(cx - 6, cz)
+    const gzp12 = probe.groundAt(cx, cz + 12), gzn12 = probe.groundAt(cx, cz - 12)
+    const gzp6 = probe.groundAt(cx, cz + 6), gzn6 = probe.groundAt(cx, cz - 6)
+
+    let slopeX = 0
+    if (gxp12 >= -4 && gxn12 >= -4 && Math.abs(gxp12 - gxn12) <= 10) {
+      const farX = (gxp12 - gxn12) / 24
+      const nearX = (gxp6 >= -4 && gxn6 >= -4 && Math.abs(gxp6 - gxn6) <= 6) ? (gxp6 - gxn6) / 12 : farX
+      slopeX = 0.65 * farX + 0.35 * nearX
+    }
+    let slopeZ = 0
+    if (gzp12 >= -4 && gzn12 >= -4 && Math.abs(gzp12 - gzn12) <= 10) {
+      const farZ = (gzp12 - gzn12) / 24
+      const nearZ = (gzp6 >= -4 && gzn6 >= -4 && Math.abs(gzp6 - gzn6) <= 6) ? (gzp6 - gzn6) / 12 : farZ
+      slopeZ = 0.65 * farZ + 0.35 * nearZ
+    }
+
+    const surfY = probe.surfaceAt ? probe.surfaceAt(cx, cz) : baseY + 2.0
+    const wellLift = Number.isFinite(surfY) && surfY > -4 ? surfY - baseY - 2.0 : 0
+
+    let probedConcrete = false
+    let probedValid = false
+    if (probe.worldKind) {
+      let concreteHits = 0, naturalHits = 0, validHits = 0
+      const offsets: readonly [number, number][] = [[8, 0], [-8, 0], [0, 8], [0, -8]]
+      for (const [ox, oz] of offsets) {
+        const sx = cx + ox, sz = cz + oz
+        const ng = probe.groundAt(sx, sz)
+        if (ng < -4) continue
+        const sy = Math.floor(probe.surfaceAt ? probe.surfaceAt(sx, sz) : ng + 2) - 1
+        // Probe top solid ground cell (and one below if flush curb) to distinguish paved sidewalk vs park grass/earth
+        let mat = probe.worldKind(sx, sy, sz) & 15
+        if (mat === 0) mat = probe.worldKind(sx, sy - 1, sz) & 15
+        if (mat === 0) continue
+        validHits++
+        if (mat === CONCRETE_MAT || mat === ASPHALT_MAT) concreteHits++
+        else if (mat === GRASS_MAT || mat === EARTH_MAT) naturalHits++
+      }
+      if (validHits > 0) {
+        probedValid = true
+        probedConcrete = concreteHits >= 2 || (concreteHits >= 1 && naturalHits === 0)
+      }
+    }
+    return packStemWellData(slopeX, slopeZ, wellLift, probedConcrete, probedValid)
+  }
+
   /** Writes a record as the next instance of its group, its place counted from here, and returns its slot. */
   private put(w: Int32Array, i: number, id: number, mask: number, fromX: number, fromY: number, fromZ: number): number {
     const f = this.floats, u = this.uints, group = this.groups[family(w[i + 1])]
@@ -870,7 +980,7 @@ export class StreetTrees {
     f[j + 4] = w[i + 5] / SCALE
     f[j + 5] = w[i + 6] / SCALE
     f[j + 6] = w[i + 7] / SCALE
-    u[j + 7] = mask
+    u[j + 7] = (w[i + 1] & 255) === 1 && fromY === 0 && this.ground ? this.probeStemWell(w, i) : mask
     u[j + 8] = id
     u[j + 9] = w[i + 1]
     u[j + 10] = w[i + 9]

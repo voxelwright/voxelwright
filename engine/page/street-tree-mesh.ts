@@ -10,9 +10,9 @@ export type LobeForm = 'broadleaf' | 'plane' | 'ficus' | 'gum' | 'cypress'
 export type PalmForm = 'fan' | 'feather'
 
 export const TRIANGLE_CAPS = {
-  lobe: [220, 96, 32],
-  palm: [260, 112, 40],
-  stem: [320, 112, 32],
+  lobe: [280, 108, 36],
+  palm: [288, 120, 44],
+  stem: [360, 128, 36],
 } as const
 
 /** Triangle cap for the companion alpha-clipped scattered fallen leaf cards in L0 tree wells. */
@@ -229,8 +229,8 @@ function emitLeafCard(
 
 /**
  * Dense layered 3D botanical leaf-card canopy inside the unit ellipsoid (zero icospheres).
- * L0 = 48 V-cupped 4-tri sprig cards (192 tris, all 32 clump IDs);
- * L1 = 44 flat 2-tri cards (88 tris); L2 = 16 flat 2-tri cards (32 tris, shared across forms).
+ * L0 = 64 V-cupped 4-tri finely scaled botanical sprig cards (256 tris, all 32 clump IDs, wrapped underside collar);
+ * L1 = 48 flat 2-tri cards (96 tris); L2 = 16 flat 2-tri cards (32 tris, shared across forms).
  */
 export function lobeMesh(form: LobeForm, lod: TreeLod): TreeMesh {
   const b = new Build(TRIANGLE_CAPS.lobe[lod])
@@ -245,12 +245,12 @@ export function lobeMesh(form: LobeForm, lod: TreeLod): TreeMesh {
   const isGum = effForm === 'gum'
   const isCypress = effForm === 'cypress'
 
-  // Interior-to-exterior + bottom-to-top canopy AO gradient (deep inner foliage shadows -> sunlit outer top).
+  // Interior-to-exterior + bottom-to-top canopy AO gradient (deep inner/underside shadows -> sunlit outer crown top).
   const aoFn = (p: V3): number => {
     const r = Math.hypot(p[0], p[1], p[2])
     const up = clamp(p[1] * 0.5 + 0.5, 0, 1)
-    const outer = clamp((r - 0.30) / 0.65, 0, 1)
-    return clamp(0.36 + 0.34 * up + 0.30 * outer - (isFicus ? 0.03 : 0), 0.36, 1.0)
+    const outer = clamp((r - 0.28) / 0.66, 0, 1)
+    return clamp(0.34 + 0.40 * up + 0.26 * outer - (isFicus ? 0.03 : 0), 0.34, 1.0)
   }
 
   interface CardPlacement {
@@ -265,73 +265,95 @@ export function lobeMesh(form: LobeForm, lod: TreeLod): TreeMesh {
   const placements: CardPlacement[] = []
 
   if (lod === 0) {
-    // 32 primary mid+outer cards (1-to-1 with L0_CLUMP_DIRS so every bit 0..31 is guaranteed occupied)
-    // + 16 inner/lower filler cards = 48 cupped 4-tri cards = 192 tris.
+    // 32 primary outer+mid shell cards (1-to-1 with L0_CLUMP_DIRS so every clump bit 0..31 is occupied)
+    // + 18 inner depth body cards + 14 tangentially wrapped lower-canopy collar cards = 64 cards = 256 tris.
     for (let i = 0; i < 32; i++) {
       const baseDir = L0_CLUMP_DIRS[i]
       const jx = (variation(i * 11 + formSalt + 1) - 0.5) * 0.14
-      const jy = (variation(i * 11 + formSalt + 2) - 0.5) * 0.14
+      const jy = (variation(i * 11 + formSalt + 2) - 0.5) * 0.12
       const jz = (variation(i * 11 + formSalt + 3) - 0.5) * 0.14
       const dir = unit([baseDir[0] + jx, baseDir[1] + jy, baseDir[2] + jz])
-      const isOuter = i % 3 !== 0 // 21 outer shell cards + 11 mid body cards
-      const rad = isOuter
-        ? 0.64 + 0.16 * variation(i * 17 + formSalt + 5)
-        : 0.44 + 0.16 * variation(i * 17 + formSalt + 6)
-      const sz = (isOuter ? 0.30 : 0.34) * (0.90 + 0.22 * variation(i * 23 + formSalt + 7))
+      const isOuter = i % 3 !== 0
+      const isLower = dir[1] < -0.22
+      const rad = isLower
+        ? 0.54 + 0.15 * variation(i * 17 + formSalt + 5)
+        : isOuter
+          ? 0.62 + 0.15 * variation(i * 17 + formSalt + 5)
+          : 0.42 + 0.16 * variation(i * 17 + formSalt + 6)
+      // Moderately sized cards keep painted leaves finely scaled (~10-15 cm) and tuck cleanly at the lower collar.
+      const sz = (isLower ? 0.245 : isOuter ? 0.275 : 0.305) * (0.90 + 0.20 * variation(i * 23 + formSalt + 7))
       placements.push({
         dir,
         radius: rad,
-        halfW: sz * (isFicus ? 1.12 : isPlane ? 1.08 : isGum ? 0.88 : isCypress ? 1.06 : 1.02),
-        halfL: sz * (isGum ? 1.38 : isPlane ? 1.16 : isCypress ? 1.08 : 1.18),
-        tiltBias: isOuter ? 0.65 : 0.35,
+        halfW: sz * (isFicus ? 1.10 : isPlane ? 1.06 : isGum ? 0.90 : isCypress ? 1.06 : 1.02),
+        halfL: sz * (isGum ? 1.32 : isPlane ? 1.12 : isCypress ? 1.06 : 1.14),
+        tiltBias: isLower ? 0.84 : isOuter ? 0.70 : 0.36,
         seedIdx: i,
         forcedClump: i,
       })
     }
-    const innerDirs = fibonacciDirs(16, 1.83)
-    for (let i = 0; i < 16; i++) {
+    const innerDirs = fibonacciDirs(18, 1.83)
+    for (let i = 0; i < 18; i++) {
       const d = innerDirs[i]
-      const rad = 0.18 + 0.26 * variation(i * 29 + formSalt + 13)
-      const sz = 0.35 * (0.92 + 0.20 * variation(i * 31 + formSalt + 17))
+      const rad = 0.20 + 0.28 * variation(i * 29 + formSalt + 13)
+      const sz = 0.31 * (0.92 + 0.18 * variation(i * 31 + formSalt + 17))
       placements.push({
         dir: d,
         radius: rad,
-        halfW: sz * (isFicus ? 1.10 : isGum ? 0.90 : 1.04),
-        halfL: sz * (isGum ? 1.30 : 1.16),
-        tiltBias: 0.15,
+        halfW: sz * (isFicus ? 1.08 : isGum ? 0.90 : 1.02),
+        halfL: sz * (isGum ? 1.26 : 1.12),
+        tiltBias: 0.22,
         seedIdx: 32 + i,
         forcedClump: nearestClumpDir(d),
       })
     }
+    // 14 tangentially wrapped lower-collar cards eliminate stark jutting edges along the dark crown underside.
+    for (let i = 0; i < 14; i++) {
+      const az = (i / 14) * Math.PI * 2 + 0.21 + variation(i * 19 + formSalt) * 0.24
+      const elev = -0.56 + 0.44 * variation(i * 23 + formSalt + 4)
+      const ch = Math.sqrt(Math.max(0.05, 1 - elev * elev))
+      const d = unit([Math.cos(az) * ch, elev, Math.sin(az) * ch])
+      const rad = 0.50 + 0.16 * variation(i * 37 + formSalt + 9)
+      const sz = 0.255 * (0.92 + 0.18 * variation(i * 41 + formSalt + 11))
+      placements.push({
+        dir: d,
+        radius: rad,
+        halfW: sz * (isFicus ? 1.08 : isGum ? 0.92 : 1.04),
+        halfL: sz * (isGum ? 1.22 : 1.10),
+        tiltBias: 0.86,
+        seedIdx: 50 + i,
+        forcedClump: nearestClumpDir(d),
+      })
+    }
   } else if (lod === 1) {
-    // 44 flat 2-tri cards (88 tris <= 96 cap), scaled 1.24x to match L0 volume seamlessly.
-    const outerDirs = fibonacciDirs(30, 0.51)
-    for (let i = 0; i < 30; i++) {
+    // 48 flat 2-tri cards (96 tris <= 108 cap), scaled to match L0 volume seamlessly.
+    const outerDirs = fibonacciDirs(32, 0.51)
+    for (let i = 0; i < 32; i++) {
       const d = outerDirs[i]
-      const rad = 0.50 + 0.22 * variation(i * 19 + formSalt + 3)
-      const sz = 0.39 * (0.90 + 0.20 * variation(i * 23 + formSalt + 9))
+      const rad = 0.50 + 0.20 * variation(i * 19 + formSalt + 3)
+      const sz = 0.36 * (0.90 + 0.20 * variation(i * 23 + formSalt + 9))
       placements.push({
         dir: d,
         radius: rad,
         halfW: sz * (isFicus ? 1.10 : isGum ? 0.90 : 1.02),
-        halfL: sz * (isGum ? 1.34 : 1.16),
-        tiltBias: 0.55,
+        halfL: sz * (isGum ? 1.32 : 1.14),
+        tiltBias: d[1] < -0.2 ? 0.80 : 0.60,
         seedIdx: i,
         forcedClump: nearestClumpDir(d),
       })
     }
-    const coreDirs = fibonacciDirs(14, 2.17)
-    for (let i = 0; i < 14; i++) {
+    const coreDirs = fibonacciDirs(16, 2.17)
+    for (let i = 0; i < 16; i++) {
       const d = coreDirs[i]
-      const rad = 0.16 + 0.24 * variation(i * 37 + formSalt + 11)
-      const sz = 0.42
+      const rad = 0.16 + 0.26 * variation(i * 37 + formSalt + 11)
+      const sz = 0.39
       placements.push({
         dir: d,
         radius: rad,
         halfW: sz,
-        halfL: sz * 1.14,
-        tiltBias: 0.15,
-        seedIdx: 30 + i,
+        halfL: sz * 1.12,
+        tiltBias: 0.18,
+        seedIdx: 32 + i,
         forcedClump: nearestClumpDir(d),
       })
     }
@@ -488,8 +510,8 @@ export function palmMesh(form: PalmForm, lod: TreeLod): TreeMesh {
         const s1R = mk(ptAt(stalkT, stalkW, 0), 0.53, 0.48, upHint)
         b.quad(s0L, s0R, s1R, s1L, upHint, id, subKind, cardSeed)
 
-        // 2. Broad radial pleated palmate fan rosette from t = 0.50 -> 1.0
-        const fanW = 0.27 * (1 + lod * 0.22)
+        // 2. Broad radial pleated palmate fan rosette from t = 0.50 -> 1.0 (fuller on smaller palms too)
+        const fanW = 0.33 * (1 + lod * 0.20)
         const hub = mk(ptAt(0.50, 0, 0), 0.50, 0.18, upHint)
         if (lod === 0) {
           // 3 symmetric pleated fan-wedge quads (6 tris) forming a ribbed circular palmate fan silhouette
@@ -521,9 +543,9 @@ export function palmMesh(form: PalmForm, lod: TreeLod): TreeMesh {
           b.quad(bL, bR, tR, tL, upHint, id, subKind, cardSeed)
         }
       } else {
-        // Feather palm: smoothly arching segmented pinnate ribbon (4/3/2 segments = 8/6/4 tris/frond)
+        // Feather palm: lush smoothly arching segmented pinnate ribbon (4/3/2 segments = 8/6/4 tris/frond)
         const segs = lod === 0 ? 4 : lod === 1 ? 3 : 2
-        const maxW = (lod === 0 ? 0.165 : lod === 1 ? 0.21 : 0.27) * (0.92 + 0.16 * variation(id * 9 + 1))
+        const maxW = (lod === 0 ? 0.205 : lod === 1 ? 0.25 : 0.31) * (0.92 + 0.16 * variation(id * 9 + 1))
         for (let s = 0; s < segs; s++) {
           const t0 = s / segs
           const t1 = (s + 1) / segs
@@ -685,8 +707,8 @@ function emitBarkTube(
  */
 function emitConcreteTreeWell(b: Build, lod: TreeLod): void {
   const outer = 1.0
-  const inner = 0.80
-  const topY = 2.52     // +5.2 cm beveled sidewalk curb rim above base_g + 2.0 sidewalk slab
+  const inner = 0.74    // crisp 18-20 cm sculpted light-concrete sidewalk curb border
+  const topY = 2.52     // +5.2 cm sidewalk curb rim above base_g + 2.0 sidewalk slab
   const soilY = 2.16    // recessed 3.6 cm below curb lip, cleanly above sidewalk depth buffer
   const skirtY = -1.8   // -43 cm deep concrete retaining skirt for steep SF hills (Clay St / Nob Hill)
 
@@ -713,90 +735,91 @@ function emitConcreteTreeWell(b: Build, lod: TreeLod): void {
   for (const s of sides) {
     // Top horizontal concrete rim
     b.quad(
-      mk(s.aOut[0], topY, s.aOut[1], up, 0.90, 0, 0),
-      mk(s.bOut[0], topY, s.bOut[1], up, 0.90, 1.4, 0),
-      mk(s.bIn[0], topY, s.bIn[1], up, 0.84, 1.25, 0.25),
-      mk(s.aIn[0], topY, s.aIn[1], up, 0.84, 0.15, 0.25),
+      mk(s.aOut[0], topY, s.aOut[1], up, 0.94, 0, 0),
+      mk(s.bOut[0], topY, s.bOut[1], up, 0.94, 1.4, 0),
+      mk(s.bIn[0], topY, s.bIn[1], up, 0.88, 1.22, 0.28),
+      mk(s.aIn[0], topY, s.aIn[1], up, 0.88, 0.18, 0.28),
       up, 0, TREE_SUB_KIND.wellConcrete, 0,
     )
     // Inner vertical curb wall dropping down into recessed soil
     b.quad(
-      mk(s.aIn[0], topY, s.aIn[1], s.inN, 0.82, 0, 0),
-      mk(s.bIn[0], topY, s.bIn[1], s.inN, 0.82, 1.2, 0),
-      mk(s.bIn[0], soilY - 0.12, s.bIn[1], s.inN, 0.42, 1.2, 0.35),
-      mk(s.aIn[0], soilY - 0.12, s.aIn[1], s.inN, 0.42, 0, 0.35),
+      mk(s.aIn[0], topY, s.aIn[1], s.inN, 0.86, 0, 0),
+      mk(s.bIn[0], topY, s.bIn[1], s.inN, 0.86, 1.2, 0),
+      mk(s.bIn[0], soilY - 0.12, s.bIn[1], s.inN, 0.50, 1.2, 0.35),
+      mk(s.aIn[0], soilY - 0.12, s.aIn[1], s.inN, 0.50, 0, 0.35),
       s.inN, 0, TREE_SUB_KIND.wellConcrete, 0,
     )
     // Outer deep concrete foundation skirt (-3.8 cells down into sloped SF sidewalk)
     b.quad(
-      mk(s.aOut[0], topY, s.aOut[1], s.outN, 0.88, 0, 0),
-      mk(s.bOut[0], topY, s.bOut[1], s.outN, 0.88, 1.4, 0),
-      mk(s.bOut[0], skirtY, s.bOut[1], s.outN, 0.56, 1.4, 1.4),
-      mk(s.aOut[0], skirtY, s.aOut[1], s.outN, 0.56, 0, 1.4),
+      mk(s.aOut[0], topY, s.aOut[1], s.outN, 0.90, 0, 0),
+      mk(s.bOut[0], topY, s.bOut[1], s.outN, 0.90, 1.4, 0),
+      mk(s.bOut[0], skirtY, s.bOut[1], s.outN, 0.62, 1.4, 1.4),
+      mk(s.aOut[0], skirtY, s.aOut[1], s.outN, 0.62, 0, 1.4),
       s.outN, 0, TREE_SUB_KIND.wellConcrete, 0,
     )
   }
 
-  // Recessed dark urban soil pan with strong dark root-contact AO around trunk base
+  // Recessed dark urban soil pan with crisp radial root-contact AO around the flared trunk base
   const pan = inner + 0.03
   if (lod === 0) {
-    // 4 trapezoidal quads + center root disc (10 tris) for crisp radial root-contact AO falloff
-    const core = 0.26
+    // 4 trapezoidal quads + center root disc (10 tris) for natural root-contact shadow falloff
+    const core = 0.28
     const ring: readonly [number, number][] = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
     for (let i = 0; i < 4; i++) {
       const a = ring[i], c = ring[(i + 1) % 4]
       b.quad(
-        mk(a[0] * pan, soilY, a[1] * pan, up, 0.72, a[0] * 0.7 + 0.7, a[1] * 0.7 + 0.7),
-        mk(c[0] * pan, soilY, c[1] * pan, up, 0.72, c[0] * 0.7 + 0.7, c[1] * 0.7 + 0.7),
-        mk(c[0] * core, soilY - 0.03, c[1] * core, up, 0.20, c[0] * 0.22 + 0.7, c[1] * 0.22 + 0.7),
-        mk(a[0] * core, soilY - 0.03, a[1] * core, up, 0.20, a[0] * 0.22 + 0.7, a[1] * 0.22 + 0.7),
+        mk(a[0] * pan, soilY, a[1] * pan, up, 0.84, a[0] * 0.7 + 0.7, a[1] * 0.7 + 0.7),
+        mk(c[0] * pan, soilY, c[1] * pan, up, 0.84, c[0] * 0.7 + 0.7, c[1] * 0.7 + 0.7),
+        mk(c[0] * core, soilY - 0.03, c[1] * core, up, 0.36, c[0] * 0.24 + 0.7, c[1] * 0.24 + 0.7),
+        mk(a[0] * core, soilY - 0.03, a[1] * core, up, 0.36, a[0] * 0.24 + 0.7, a[1] * 0.24 + 0.7),
         up, 0, TREE_SUB_KIND.wellSoil, 0,
       )
     }
     b.quad(
-      mk(-core, soilY - 0.03, -core, up, 0.18, 0.48, 0.48),
-      mk(core, soilY - 0.03, -core, up, 0.18, 0.92, 0.48),
-      mk(core, soilY - 0.03, core, up, 0.18, 0.92, 0.92),
-      mk(-core, soilY - 0.03, core, up, 0.18, 0.48, 0.92),
+      mk(-core, soilY - 0.03, -core, up, 0.32, 0.46, 0.46),
+      mk(core, soilY - 0.03, -core, up, 0.32, 0.94, 0.46),
+      mk(core, soilY - 0.03, core, up, 0.32, 0.94, 0.94),
+      mk(-core, soilY - 0.03, core, up, 0.32, 0.46, 0.94),
       up, 0, TREE_SUB_KIND.wellSoil, 0,
     )
   } else {
     // L1: simple 2-tri recessed soil pan
     b.quad(
-      mk(-pan, soilY, -pan, up, 0.54, 0, 0),
-      mk(pan, soilY, -pan, up, 0.54, 1.4, 0),
-      mk(pan, soilY, pan, up, 0.54, 1.4, 1.4),
-      mk(-pan, soilY, pan, up, 0.54, 0, 1.4),
+      mk(-pan, soilY, -pan, up, 0.68, 0, 0),
+      mk(pan, soilY, -pan, up, 0.68, 1.4, 0),
+      mk(pan, soilY, pan, up, 0.68, 1.4, 1.4),
+      mk(-pan, soilY, pan, up, 0.68, 0, 1.4),
       up, 0, TREE_SUB_KIND.wellSoil, 0,
     )
   }
 }
 
 /**
- * Companion alpha-clipped fallen leaf cards (9 tiny flat cards = 18 tris) resting right above the
- * recessed L0 tree-well soil pan (`y = 2.22..2.25` cells). Drawn on the foliage pipeline for L0 stems.
+ * Companion alpha-clipped fallen leaf cards (10 tiny flat cards = 20 tris) resting right above the
+ * recessed L0 tree-well soil pan (`y = 2.21..2.25` cells). Drawn on the foliage pipeline for L0 stems.
  */
 export function wellLeafMesh(): TreeMesh {
   const b = new Build(WELL_LEAF_TRI_CAP)
   const up: V3 = [0, 1, 0]
   const placements: readonly [number, number, number, number][] = [
-    [-0.56, -0.48, 0.40, 0.17],
-    [0.50, -0.54, 1.35, 0.15],
-    [0.60, 0.36, 2.20, 0.16],
-    [-0.48, 0.55, 3.05, 0.17],
-    [0.14, -0.64, 4.10, 0.14],
-    [-0.64, 0.08, 5.05, 0.15],
-    [0.34, 0.62, 0.85, 0.15],
-    [-0.22, -0.58, 2.65, 0.14],
-    [0.62, -0.12, 3.80, 0.15],
+    [-0.50, -0.44, 0.40, 0.16],
+    [0.46, -0.48, 1.35, 0.14],
+    [0.52, 0.34, 2.20, 0.15],
+    [-0.44, 0.48, 3.05, 0.16],
+    [0.12, -0.56, 4.10, 0.14],
+    [-0.56, 0.08, 5.05, 0.14],
+    [0.32, 0.54, 0.85, 0.14],
+    [-0.20, -0.52, 2.65, 0.13],
+    [0.54, -0.10, 3.80, 0.14],
+    [-0.08, 0.54, 1.90, 0.14],
   ]
   for (let i = 0; i < placements.length; i++) {
     const [cx, cz, ang, sz] = placements[i]
-    const y = 2.22 + (i % 3) * 0.015
+    const y = 2.21 + (i % 3) * 0.015
     const ca = Math.cos(ang), sa = Math.sin(ang)
     const rx = ca * sz, rz = sa * sz
     const fx = -sa * sz * 1.15, fz = ca * sz * 1.15
-    const ao = 0.58 + 0.20 * variation(i * 11 + 3)
+    const ao = 0.66 + 0.22 * variation(i * 11 + 3)
     const seed = variation(i * 19 + 7)
     const n: V3 = unit([sa * 0.08, 0.99, -ca * 0.08])
     const v0: Vert = { p: [cx - rx - fx, y, cz - rz - fz], ao, n, u: 0, v: 0 }
@@ -809,23 +832,24 @@ export function wellLeafMesh(): TreeMesh {
 }
 
 /**
- * S-curved tapered trunk with recursive 2-level branching (non-palm) + recessed concrete sidewalk tree well.
- *   - Broadleaf/plane/ficus/gum/cypress L0: curved flared trunk + 4 primary boughs + 8 secondary twigs + well (302 tris <= 320).
- *   - Palms L0: ringed/scarred curved tapered trunk with crownshaft collar + well (138 tris <= 320).
- *   - L1: curved trunk + 3 primary boughs + well (104 tris <= 112); L2: tapered trunk (25 tris <= 32).
+ * S-curved tapered trunk with pronounced root flare, lower visible 3D scaffold branching (non-palm),
+ * and slope-ready recessed concrete sidewalk tree well.
+ *   - Broadleaf/plane/ficus/gum/cypress L0: curved flared 5-seg trunk + 4 lower curved scaffold boughs + 8 secondary twigs + well (318 tris <= 360).
+ *   - Palms L0: ringed/scarred organically curved tapered trunk with crownshaft collar + well (138 tris <= 360).
+ *   - L1: curved trunk + 3 lower scaffold boughs + well (104 tris <= 128); L2: tapered trunk (25 tris <= 36).
  */
 export function stemMesh(form: LobeForm | PalmForm, lod: TreeLod): TreeMesh {
   const b = new Build(TRIANGLE_CAPS.stem[lod])
   const palm = lod !== 2 && (form === 'fan' || form === 'feather')
 
   if (lod === 2) {
-    // Distant simplified tapered trunk (25 tris <= 32)
+    // Distant simplified tapered trunk (25 tris <= 36)
     emitBarkTube(
       b,
       [
-        { center: [0, -0.05, 0], radius: 1.05, vCoord: 0.0, ao: 0.32, flute: 0 },
-        { center: [0.06, 0.48, -0.03], radius: 0.78, vCoord: 1.5, ao: 0.68, flute: 0 },
-        { center: [-0.03, 1.0, 0.02], radius: 0.54, vCoord: 3.0, ao: 0.84, flute: 0 },
+        { center: [0, -0.05, 0], radius: 1.12, vCoord: 0.0, ao: 0.34, flute: 0 },
+        { center: [0.22, 0.48, 0.08], radius: 0.78, vCoord: 1.5, ao: 0.68, flute: 0 },
+        { center: [-0.14, 1.0, 0.04], radius: 0.52, vCoord: 3.0, ao: 0.84, flute: 0 },
       ],
       5,
       1.5,
@@ -840,19 +864,20 @@ export function stemMesh(form: LobeForm | PalmForm, lod: TreeLod): TreeMesh {
     const stations: TubeStation[] = []
     for (let i = 0; i <= segs; i++) {
       const t = i / segs
-      const y = i === 0 ? -0.05 : t
-      // Subtle natural organic bend & ringed palm taper with fibrous crownshaft collar near top
-      const bendX = Math.sin(t * Math.PI) * 0.14
-      const bendZ = Math.sin(t * Math.PI * 1.5) * 0.06
-      const ringWave = lod === 0 && i > 0 && i < segs ? (i % 2 === 0 ? 0.04 : -0.03) : 0
-      const collar = t > 0.82 ? 0.06 * Math.sin(((t - 0.82) / 0.18) * Math.PI) : 0
-      const r = (1.0 - 0.16 * t) + ringWave + collar + (i === 0 ? 0.12 : 0)
+      const y = i === 0 ? -0.06 : t
+      // Genuine organic urban palm curve & ringed taper with flared root base and fibrous crownshaft collar
+      const bendX = Math.sin(t * Math.PI) * 0.42
+      const bendZ = Math.sin(t * Math.PI * 1.4) * 0.18
+      const ringWave = lod === 0 && i > 0 && i < segs ? (i % 2 === 0 ? 0.045 : -0.03) : 0
+      const collar = t > 0.82 ? 0.07 * Math.sin(((t - 0.82) / 0.18) * Math.PI) : 0
+      const rootFlare = i === 0 ? 0.24 : i === 1 ? 0.08 : 0
+      const r = (1.02 - 0.16 * t) + ringWave + collar + rootFlare
       stations.push({
         center: [bendX, y, bendZ],
         radius: r,
         vCoord: t * 5.0,
-        ao: clamp(0.28 + 0.62 * t, 0.26, 0.92),
-        flute: i === 0 ? 0.08 : 0,
+        ao: clamp(0.28 + 0.64 * t, 0.26, 0.92),
+        flute: i === 0 ? 0.12 : 0,
       })
     }
     emitBarkTube(b, stations, sides, 2.0, 0)
@@ -860,44 +885,50 @@ export function stemMesh(form: LobeForm | PalmForm, lod: TreeLod): TreeMesh {
     return b.done()
   }
 
-  // Broadleaf / Plane / Ficus / Gum / Cypress: S-curved flared trunk + recursive curved boughs + tree well
+  // Broadleaf / Plane / Ficus / Gum / Cypress: genuinely S-curved trunk + pronounced root flare + lower scaffold boughs
   const trunkSides = lod === 0 ? 8 : 6
   const trunkStations: TubeStation[] = lod === 0
     ? [
-        { center: [0.0, -0.05, 0.0], radius: 1.32, vCoord: 0.0, ao: 0.20, flute: 0.24 },
-        { center: [0.02, 0.06, 0.0], radius: 1.14, vCoord: 0.45, ao: 0.28, flute: 0.20 },
-        { center: [0.13, 0.34, 0.06], radius: 0.84, vCoord: 1.55, ao: 0.62, flute: 0.04 },
-        { center: [0.04, 0.68, -0.05], radius: 0.66, vCoord: 2.70, ao: 0.76, flute: 0.0 },
-        { center: [-0.06, 1.00, 0.02], radius: 0.44, vCoord: 3.80, ao: 0.85, flute: 0.0 },
+        { center: [0.00, -0.08, 0.00], radius: 1.46, vCoord: 0.00, ao: 0.22, flute: 0.26 },
+        { center: [0.05, 0.06, 0.02], radius: 1.32, vCoord: 0.50, ao: 0.30, flute: 0.22 },
+        { center: [0.18, 0.17, 0.08], radius: 1.02, vCoord: 0.95, ao: 0.54, flute: 0.08 },
+        { center: [0.54, 0.42, 0.20], radius: 0.84, vCoord: 1.90, ao: 0.72, flute: 0.02 },
+        { center: [0.22, 0.70, -0.14], radius: 0.62, vCoord: 2.95, ao: 0.80, flute: 0.0 },
+        { center: [-0.24, 1.00, 0.08], radius: 0.38, vCoord: 4.00, ao: 0.86, flute: 0.0 },
       ]
     : [
-        { center: [0.0, -0.06, 0.0], radius: 1.18, vCoord: 0.0, ao: 0.25, flute: 0.16 },
-        { center: [0.12, 0.36, 0.05], radius: 0.82, vCoord: 1.5, ao: 0.62, flute: 0.0 },
-        { center: [0.02, 0.70, -0.04], radius: 0.64, vCoord: 2.6, ao: 0.76, flute: 0.0 },
-        { center: [-0.05, 1.00, 0.02], radius: 0.46, vCoord: 3.6, ao: 0.85, flute: 0.0 },
+        { center: [0.00, -0.06, 0.00], radius: 1.36, vCoord: 0.0, ao: 0.26, flute: 0.18 },
+        { center: [0.46, 0.38, 0.16], radius: 0.84, vCoord: 1.5, ao: 0.66, flute: 0.0 },
+        { center: [0.16, 0.70, -0.12], radius: 0.62, vCoord: 2.6, ao: 0.78, flute: 0.0 },
+        { center: [-0.20, 1.00, 0.06], radius: 0.42, vCoord: 3.6, ao: 0.86, flute: 0.0 },
       ]
   emitBarkTube(b, trunkStations, trunkSides, 2.0, 0)
 
-  // Sample approximate trunk centerline along y in [0..1] so primary boughs root seamlessly inside the trunk.
-  const trunkAt = (y: number): V3 => [
-    Math.sin(y * Math.PI * 1.15) * 0.12 - y * 0.04,
-    y,
-    Math.sin(y * Math.PI * 1.7) * 0.05,
-  ]
+  // Exact piecewise-linear interpolation along `trunkStations` so primary scaffold boughs root cleanly inside the curved trunk.
+  const trunkAt = (y: number): V3 => {
+    for (let i = 0; i + 1 < trunkStations.length; i++) {
+      const a = trunkStations[i].center, c = trunkStations[i + 1].center
+      if (y <= c[1] || i + 2 === trunkStations.length) {
+        const t = clamp((y - a[1]) / Math.max(c[1] - a[1], 1e-4), 0, 1)
+        return [a[0] + (c[0] - a[0]) * t, y, a[2] + (c[2] - a[2]) * t]
+      }
+    }
+    return [0, y, 0]
+  }
 
-  // Primary curved tapered boughs angling naturally upward and outward into the canopy zone (35..48 deg)
+  // Lower, clearly visible 3D curved dark-bark scaffold boughs forking out at y0 = 0.42..0.59 into the lower canopy collar
   const boughs: readonly { readonly y0: number; readonly az: number; readonly reach: number; readonly rise: number; readonly r0: number }[] =
     lod === 0
       ? [
-          { y0: 0.56, az: 0.22, reach: 5.2, rise: 0.28, r0: 0.44 },
-          { y0: 0.65, az: 1.84, reach: 5.6, rise: 0.27, r0: 0.42 },
-          { y0: 0.74, az: 3.42, reach: 5.0, rise: 0.28, r0: 0.40 },
-          { y0: 0.82, az: 5.02, reach: 4.5, rise: 0.26, r0: 0.36 },
+          { y0: 0.42, az: 0.25, reach: 6.2, rise: 0.29, r0: 0.48 },
+          { y0: 0.48, az: 1.82, reach: 6.6, rise: 0.28, r0: 0.46 },
+          { y0: 0.53, az: 3.40, reach: 5.9, rise: 0.29, r0: 0.44 },
+          { y0: 0.59, az: 4.98, reach: 5.4, rise: 0.27, r0: 0.40 },
         ]
       : [
-          { y0: 0.58, az: 0.35, reach: 4.8, rise: 0.27, r0: 0.42 },
-          { y0: 0.70, az: 2.45, reach: 5.1, rise: 0.26, r0: 0.39 },
-          { y0: 0.81, az: 4.55, reach: 4.4, rise: 0.25, r0: 0.35 },
+          { y0: 0.44, az: 0.35, reach: 5.6, rise: 0.28, r0: 0.46 },
+          { y0: 0.52, az: 2.45, reach: 6.0, rise: 0.27, r0: 0.43 },
+          { y0: 0.59, az: 4.55, reach: 5.2, rise: 0.26, r0: 0.39 },
         ]
 
   for (let bi = 0; bi < boughs.length; bi++) {
@@ -906,9 +937,9 @@ export function stemMesh(form: LobeForm | PalmForm, lod: TreeLod): TreeMesh {
     const dx = Math.cos(bg.az), dz = Math.sin(bg.az)
     const perpX = -dz, perpZ = dx
     const mid: V3 = [
-      root[0] + dx * bg.reach * 0.52 + perpX * 0.28 * (bi % 2 === 0 ? 1 : -1),
-      root[1] + bg.rise * 0.58,
-      root[2] + dz * bg.reach * 0.52 + perpZ * 0.28 * (bi % 2 === 0 ? 1 : -1),
+      root[0] + dx * bg.reach * 0.52 + perpX * 0.42 * (bi % 2 === 0 ? 1 : -1),
+      root[1] + bg.rise * 0.54,
+      root[2] + dz * bg.reach * 0.52 + perpZ * 0.42 * (bi % 2 === 0 ? 1 : -1),
     ]
     const tip: V3 = [
       root[0] + dx * bg.reach,
@@ -920,19 +951,19 @@ export function stemMesh(form: LobeForm | PalmForm, lod: TreeLod): TreeMesh {
         b,
         [
           { center: root, radius: bg.r0, vCoord: 0.0, ao: 0.36, flute: 0 },
-          { center: mid, radius: bg.r0 * 0.64, vCoord: 1.1, ao: 0.60, flute: 0 },
-          { center: tip, radius: bg.r0 * 0.36, vCoord: 2.2, ao: 0.76, flute: 0 },
+          { center: mid, radius: bg.r0 * 0.64, vCoord: 1.2, ao: 0.60, flute: 0 },
+          { center: tip, radius: bg.r0 * 0.34, vCoord: 2.4, ao: 0.78, flute: 0 },
         ],
         5,
         1.25,
         1,
       )
-      // Recursive Level-2 secondary branches/twigs (2 diverging sub-branches per primary bough = 8 total)
+      // Recursive Level-2 secondary branches/twigs (2 diverging curved sub-branches per primary bough = 8 total)
       for (const side of [-1, 1] as const) {
-        const subOrigin = side < 0 ? mid : add(scale(mid, 0.45), scale(tip, 0.55))
-        const subAz = bg.az + side * (0.56 + 0.14 * variation(bi * 7 + side + 5))
-        const subReach = 2.3 + 0.55 * variation(bi * 11 + side + 9)
-        const subRise = 0.14 + 0.05 * variation(bi * 13 + side + 3)
+        const subOrigin = side < 0 ? mid : add(scale(mid, 0.42), scale(tip, 0.58))
+        const subAz = bg.az + side * (0.54 + 0.16 * variation(bi * 7 + side + 5))
+        const subReach = 2.6 + 0.65 * variation(bi * 11 + side + 9)
+        const subRise = 0.15 + 0.06 * variation(bi * 13 + side + 3)
         const sdx = Math.cos(subAz), sdz = Math.sin(subAz)
         const subTip: V3 = [
           subOrigin[0] + sdx * subReach,
@@ -942,8 +973,8 @@ export function stemMesh(form: LobeForm | PalmForm, lod: TreeLod): TreeMesh {
         emitBarkTube(
           b,
           [
-            { center: subOrigin, radius: bg.r0 * 0.40, vCoord: 0.0, ao: 0.54, flute: 0 },
-            { center: subTip, radius: bg.r0 * 0.16, vCoord: 1.2, ao: 0.78, flute: 0 },
+            { center: subOrigin, radius: bg.r0 * 0.42, vCoord: 0.0, ao: 0.54, flute: 0 },
+            { center: subTip, radius: bg.r0 * 0.16, vCoord: 1.3, ao: 0.80, flute: 0 },
           ],
           4,
           1.0,
@@ -956,7 +987,7 @@ export function stemMesh(form: LobeForm | PalmForm, lod: TreeLod): TreeMesh {
         b,
         [
           { center: root, radius: bg.r0, vCoord: 0.0, ao: 0.40, flute: 0 },
-          { center: tip, radius: bg.r0 * 0.38, vCoord: 1.8, ao: 0.74, flute: 0 },
+          { center: tip, radius: bg.r0 * 0.36, vCoord: 1.9, ao: 0.74, flute: 0 },
         ],
         4,
         1.0,

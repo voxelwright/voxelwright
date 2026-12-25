@@ -384,26 +384,33 @@ export function chooseCloseUpPose(crowns, clayGroundAt) {
   return { crown, pose: { x: camX, y: camY, z: camZ, yaw, pitch } }
 }
 
-/** Picks a tighter street-level pose aimed at a Clay St tree's trunk, primary branches, concrete tree well, and lower canopy. */
+/** Picks a clear sidewalk-level close-up pose keeping the sloped concrete well, soil/fallen leaves, flared curved trunk, lower 3D scaffold branches, and lower leaf canopy all cleanly in frame. */
 export function chooseTrunkWellPose(crowns, clayGroundAt) {
   const base = chooseCloseUpPose(crowns, clayGroundAt)
   if (!base) return null
   const { crown } = base
-  const sx = crown.x / 10 - CLAY_START[0]
-  const sz = crown.z / 10 - CLAY_START[1]
+  const tx = crown.x / 10
+  const tz = crown.z / 10
+  const sx = tx - CLAY_START[0]
+  const sz = tz - CLAY_START[1]
   const along = Math.max(0, sx * CLAY_DIR_X + sz * CLAY_DIR_Z)
-  const camS = Math.max(0, along - 8.5)
-  const camX = CLAY_START[0] + CLAY_DIR_X * camS
-  const camZ = CLAY_START[1] + CLAY_DIR_Z * camS
-  const camY = clayGroundAt(camX, camZ) + 1.55
-  const treeGroundY = clayGroundAt(crown.x / 10, crown.z / 10)
-  const targetY = treeGroundY + 1.85
-  const dx = crown.x / 10 - camX
+  const acrossSigned = -sx * CLAY_DIR_Z + sz * CLAY_DIR_X
+  // Stand ~6.8 m uphill along Clay St, shifted slightly toward the tree's sidewalk side so the well isn't occluded by curb/cars.
+  const camS = Math.max(0, along - 6.8)
+  const sideBias = Math.max(-2.4, Math.min(2.4, acrossSigned * 0.35))
+  const camX = CLAY_START[0] + CLAY_DIR_X * camS - CLAY_DIR_Z * sideBias
+  const camZ = CLAY_START[1] + CLAY_DIR_Z * camS + CLAY_DIR_X * sideBias
+  const camY = clayGroundAt(camX, camZ) + 1.50
+  const treeGroundY = clayGroundAt(tx, tz)
+  // Aim squarely at mid-trunk (~1.55 m above tree ground) so bottom third frames sidewalk+well+soil+root flare,
+  // middle frames curved trunk+lower scaffold boughs, and upper third frames the fine-leaf canopy collar.
+  const targetY = treeGroundY + 1.55
+  const dx = tx - camX
   const dy = targetY - camY
-  const dz = crown.z / 10 - camZ
+  const dz = tz - camZ
   const horiz = Math.max(2, Math.hypot(dx, dz))
   const yaw = Math.atan2(dx, -dz)
-  const pitch = Math.max(-0.22, Math.min(0.14, Math.atan2(dy, horiz)))
+  const pitch = Math.max(-0.24, Math.min(0.06, Math.atan2(dy, horiz)))
   return { crown, pose: { x: camX, y: camY, z: camZ, yaw, pitch } }
 }
 
@@ -751,14 +758,20 @@ async function runGpuGate() {
       await meshSess.settle(2500)
       closeWetMesh = await meshSess.shoot('closeup-crown-wet-mesh')
 
-      // Close-up of lower trunk, recursive branches, recessed concrete tree well & canopy on Clay St
+      // Close-up of sloped concrete tree well, soil & fallen leaves, flared curved trunk, lower 3D scaffold branches & canopy on Clay St
       const trunkWellPick = chooseTrunkWellPose(
         clayCrowns,
         (cx, cz) => groundMap.get(`${cx.toFixed(2)},${cz.toFixed(2)}`) ?? (closePick.pose.y - 1.8),
       )
       if (trunkWellPick) {
-        const wellCamY = await meshSess.page.evaluate(([x, z]) => globalThis.engine.ground(x, z) + 1.55, [trunkWellPick.pose.x, trunkWellPick.pose.z])
-        await meshSess.setPose({ ...trunkWellPick.pose, y: wellCamY }, { hour: 13.5, rain: 0 })
+        const { wellCamY, treeGroundY } = await meshSess.page.evaluate(([cx, cz, tx, tz]) => ({
+          wellCamY: globalThis.engine.ground(cx, cz) + 1.50,
+          treeGroundY: globalThis.engine.ground(tx, tz),
+        }), [trunkWellPick.pose.x, trunkWellPick.pose.z, trunkWellPick.crown.x / 10, trunkWellPick.crown.z / 10])
+        const dxW = trunkWellPick.crown.x / 10 - trunkWellPick.pose.x
+        const dzW = trunkWellPick.crown.z / 10 - trunkWellPick.pose.z
+        const exactPitch = Math.max(-0.26, Math.min(0.06, Math.atan2(treeGroundY + 1.55 - wellCamY, Math.max(2, Math.hypot(dxW, dzW)))))
+        await meshSess.setPose({ ...trunkWellPick.pose, y: wellCamY, pitch: exactPitch }, { hour: 13.5, rain: 0 })
         await meshSess.settle(2000)
         trunkWellMesh = await meshSess.shoot('closeup-trunk-well-mesh')
       }

@@ -119,6 +119,20 @@ test('deterministic 512 and 256 PBR tree atlases build cleanly with valid normal
           `${tier} ${name} mip ${m} coverage ${covM.toFixed(3)} drifted from mip0 ${cov0.toFixed(3)}`,
         )
       }
+
+      // Regression guard: foliage tiles 0..3 must have ZERO painted bright reddish-brown twig stickers.
+      if (idx <= TREE_ATLAS_TILE.cypress) {
+        let brownPixels = 0
+        for (let ly = 0; ly < th0; ly++) {
+          for (let lx = 0; lx < tw0; lx++) {
+            const o = ((y0 + ly) * size + (x0 + lx)) * 4
+            if (mip0.albedo[o + 3] < 115) continue
+            const r = mip0.albedo[o], g = mip0.albedo[o + 1], b = mip0.albedo[o + 2]
+            if (r > g * 1.15 && g > b * 1.15) brownPixels++
+          }
+        }
+        assert.equal(brownPixels, 0, `${tier} ${name} must contain zero reddish-brown painted twigs (found ${brownPixels} px)`)
+      }
     }
 
     // Opaque repeating tiles 5..7 (bark, soil, concrete): full alpha == 255, real normal relief, and periodic wrapped gutter.
@@ -131,14 +145,22 @@ test('deterministic 512 and 256 PBR tree atlases build cleanly with valid normal
       const iw = tw0 - 2 * gx
       const ih = th0 - 2 * gy
       let maxNormalSlope = 0
+      let sumLum = 0
       for (let ly = 0; ly < th0; ly++) {
         for (let lx = 0; lx < tw0; lx++) {
           const o = ((y0 + ly) * size + (x0 + lx)) * 4
           assert.equal(mip0.albedo[o + 3], 255, `${tier} ${name} opaque tile must have alpha == 255`)
+          sumLum += 0.2126 * mip0.albedo[o] + 0.7152 * mip0.albedo[o + 1] + 0.0722 * mip0.albedo[o + 2]
           const nx = mip0.normRough[o] / 127.5 - 1
           const ny = mip0.normRough[o + 1] / 127.5 - 1
           maxNormalSlope = Math.max(maxNormalSlope, Math.hypot(nx, ny))
         }
+      }
+      const meanLum = sumLum / (tw0 * th0)
+      if (name === 'concrete') {
+        assert.ok(meanLum >= 145 && meanLum <= 185, `${tier} concrete rim should read light weathered concrete (mean sRGB=${meanLum.toFixed(1)})`)
+      } else if (name === 'soil') {
+        assert.ok(meanLum >= 82 && meanLum <= 135, `${tier} tree-well soil should read rich dark loam, not crushed black (mean sRGB=${meanLum.toFixed(1)})`)
       }
       assert.ok(maxNormalSlope > 0.12, `${tier} ${name} normal map should have tactile relief (maxSlope=${maxNormalSlope.toFixed(3)})`)
 

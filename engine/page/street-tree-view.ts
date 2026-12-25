@@ -86,16 +86,16 @@ export const STREET_TREE_FINISH = {
     concrete: 0.80,
   },
   wetRough: {
-    broadleaf: 0.34,
-    ficus: 0.30,
-    gum: 0.38,
-    cypress: 0.44,
-    palm: 0.32,
+    broadleaf: 0.46,
+    ficus: 0.42,
+    gum: 0.48,
+    cypress: 0.54,
+    palm: 0.44,
     bark: 0.46,
     soil: 0.48,
     concrete: 0.42,
   },
-  wetDarken: { leaf: 0.86, bark: 0.62, soil: 0.55, concrete: 0.72 },
+  wetDarken: { leaf: 0.84, bark: 0.62, soil: 0.55, concrete: 0.68 },
   wetWindDamp: 0.85,
   alphaCutoff: TREE_ALPHA_CUTOFF,
 } as const
@@ -451,11 +451,20 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, subKind: u32, localPos: vec3
   let planted = (in.info.y & ${FLAG_PLANTED}u) != 0u;
   let rBase = max(in.extents.x, 0.05);
   let height = max(in.extents.y, 0.1);
-  // Concrete tree wells appear on planted sidewalk trees and urban SF street-tree species (plane, ficus, palms,
-  // sidewalk-sized broadleaf), while park/hillside eucalyptus, cypress, huge unplanted park trunks, and felled
-  // (POSED) trees keep natural roots or collapse the well cleanly.
-  let urbanSidewalk = (form == 1u || form == 2u || form == 5u || form == 6u) || (form == 0u && rBase <= 3.0 && height <= 75.0);
-  let hasWell = !posed && (planted || urbanSidewalk);
+  // Decode stem sidewalk slope & concrete probe packed in in.clumpMask (bit 31 == 0 when packed; 0xffffffff = legacy).
+  let wellPacked = isStem && ((in.clumpMask & 0x80000000u) == 0u);
+  let rawSx = (i32(in.clumpMask << 22u)) >> 22;
+  let rawSz = (i32(in.clumpMask << 12u)) >> 22;
+  let rawLy = (i32(in.clumpMask << 3u)) >> 23;
+  let wellSlope = select(vec2f(0.0), vec2f(f32(rawSx), f32(rawSz)) * (1.0 / 1024.0), wellPacked);
+  let wellLift = select(0.0, f32(rawLy) * (1.0 / 32.0), wellPacked);
+  let probedValid = wellPacked && ((in.clumpMask & (1u << 30u)) != 0u);
+  let probedConcrete = wellPacked && ((in.clumpMask & (1u << 29u)) != 0u);
+  // Every FLAG_PLANTED tree and every sidewalk/plaza-concrete street tree gets a slope-aligned recessed concrete
+  // tree well (never disabled by height/radius caps), while unplanted grass/earth park & hillside trees keep natural roots.
+  let urbanSpecies = form == 1u || form == 2u || form == 5u || form == 6u;
+  let onSidewalk = select(planted || urbanSpecies, planted || probedConcrete, probedValid);
+  let hasWell = !posed && onSidewalk;
   let isBranch = isStem && !isWell && aux > 0.5;
   let clumpId = u32(in.normClump.w + 0.5) & 31u;
   let alive = (isStem || ((in.clumpMask & (1u << clumpId)) != 0u)) && (!isWell || hasWell) && (!isBranch || height >= 14.0);
@@ -467,22 +476,29 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, subKind: u32, localPos: vec3
     let cosA = cos(angle);
     let sinA = sin(angle);
     let treeRand = treeHash(in.info.z);
+    let treeVal = treeHash(in.info.z ^ 0x51f15e5u);
 
     var rotPos = vec3f(0.0);
     var rotN = vec3f(0.0, 1.0, 0.0);
     if (isWell) {
-      // Tree wells use physical 10 cm cell height (independent of trunk height) and clamped sidewalk basin width.
-      let wellHalf = clamp(max(rBase * 2.5, rBase + 2.4), 5.8, 7.6);
+      // Slope-aligned urban tree well: shear Y along the local sidewalk grade so all 4 curb edges sit 100% flush.
+      let effWellR = max(rBase, select(clamp(height * 0.022, 1.4, 3.0), clamp(height * 0.036, 1.6, 4.2), form < 5u));
+      let wellHalf = clamp(max(effWellR * 2.4, effWellR + 2.6), 6.2, 8.2);
       let sx = localPos.x * wellHalf;
-      let sy = localPos.y;
       let sz = localPos.z * wellHalf;
-      rotPos = vec3f(sx * cosA - sz * sinA, sy, sx * sinA + sz * cosA);
-      rotN = normalize(vec3f(localN.x * cosA - localN.z * sinA, localN.y, localN.x * sinA + localN.z * cosA));
+      let wx = sx * cosA - sz * sinA;
+      let wz = sx * sinA + sz * cosA;
+      let slopeLift = wx * wellSlope.x + wz * wellSlope.y + wellLift;
+      rotPos = vec3f(wx, localPos.y + slopeLift, wz);
+      let rnx = localN.x * cosA - localN.z * sinA;
+      let rnz = localN.x * sinA + localN.z * cosA;
+      let tiltedN = vec3f(rnx - localN.y * wellSlope.x, localN.y, rnz - localN.y * wellSlope.y);
+      rotN = normalize(tiltedN);
     } else if (isStem) {
-      // Species-distinct trunk girth & recursive branching architecture across all 7 real SF species:
+      // Species-distinct trunk girth & lower visible recursive scaffold branching across all 7 real SF species:
       //   0 broadleaf: balanced urban | 1 plane: wide architectural | 2 ficus: gnarled spreading
       //   3 gum: tall open-then-weeping | 4 cypress: windswept horizontal | 5 fan: slender | 6 feather: stout
-      let palmGirth = select(select(1.0, 1.26, form == 6u), 0.86, form == 5u);
+      let palmGirth = select(select(1.0, 1.26, form == 6u), 0.88, form == 5u);
       var branchSpread = 1.0;
       var branchRise = 1.0;
       var branchDroop = 0.0;
@@ -491,7 +507,7 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, subKind: u32, localPos: vec3
         let radialDist = length(localPos.xz);
         let outBlend = smoothstep(0.55, 2.35, radialDist);
         if (form == 1u) {
-          branchSpread = 1.30;
+          branchSpread = 1.28;
           branchRise = 0.92;
         } else if (form == 2u) {
           branchSpread = 1.14;
@@ -501,22 +517,24 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, subKind: u32, localPos: vec3
           localPos.z -= gnarl * 0.7;
         } else if (form == 3u) {
           branchSpread = 1.08;
-          branchRise = 1.18;
+          branchRise = 1.16;
           // Continuous radial droop along outer eucalyptus boughs and twigs (zero crack at branch forks).
           branchDroop = -0.018 * max(radialDist - 2.6, 0.0);
         } else if (form == 4u) {
-          branchSpread = 1.34;
-          branchRise = 0.64;
-          windDrift = 0.95 * outBlend * clamp(localPos.y - 0.52, 0.0, 0.65);
+          branchSpread = 1.32;
+          branchRise = 0.66;
+          windDrift = 0.95 * outBlend * clamp(localPos.y - 0.42, 0.0, 0.65);
         }
-        let yDelta = localPos.y - 0.58;
+        let yDelta = localPos.y - 0.44;
         localPos = vec3f(
           localPos.x * branchSpread + windDrift,
-          0.58 + yDelta * branchRise + branchDroop,
+          0.44 + yDelta * branchRise + branchDroop,
           localPos.z * branchSpread,
         );
       }
-      let effR = rBase * palmGirth;
+      // Enforce realistic minimum trunk thickness so tall Embarcadero/park broadleaf trunks never look like toothpicks.
+      let minTrunkR = select(clamp(height * 0.022, 1.4, 3.0), clamp(height * 0.036, 1.6, 4.2), form < 5u);
+      let effR = max(rBase, minTrunkR) * palmGirth;
       let lean = in.extents.z;
       let sx = localPos.x * effR;
       let sy = localPos.y * height;
@@ -530,7 +548,7 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, subKind: u32, localPos: vec3
       let slope = (2.0 * lean * uY) / height;
       rotN = normalize(vec3f(rnX, invN.y - slope * (rnX * cosA + rnZ * sinA), rnZ));
     } else {
-      let ext = max(in.extents, vec3f(0.05));
+      let ext = select(max(in.extents, vec3f(0.05)), max(in.extents, vec3f(17.0, 13.0, 17.0)), part == 3u);
       let sp = localPos * ext;
       rotPos = vec3f(sp.x * cosA - sp.z * sinA, sp.y, sp.x * sinA + sp.z * cosA);
       let invN = localN / ext;
@@ -579,28 +597,38 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, subKind: u32, localPos: vec3
       let rootShade = mix(0.68, 1.0, smoothstep(-0.04, 0.24, localPos.y));
       out.albedo = baseCol * ((0.90 + 0.18 * treeRand) * rootShade);
     } else {
-      // Per-tree realistic SF urban canopy hue variety + species foliage calibration + sunlit crown depth.
+      // Naturalistic SF urban botanical greens (deep forest / olive / sage — never harsh neon lime)
+      // with rich neighbour-to-neighbour tree hue & luminance variety across the same street.
       let crownH = clamp(localPos.y * 0.5 + 0.5, 0.0, 1.0);
-      let outerTuft = smoothstep(0.45, 0.96, length(localPos)) * crownH;
-      let treeHue = mix(vec3f(1.07, 1.02, 0.87), vec3f(0.89, 1.04, 0.95), treeRand);
+      let outerTuft = smoothstep(0.42, 0.94, length(localPos)) * crownH;
+      let sfNatural = vec3f(0.84, 0.90, 0.78);
+      let warmOlive = vec3f(1.06, 0.96, 0.80);
+      let deepForest = vec3f(0.82, 0.94, 0.84);
+      let coolSage = vec3f(0.84, 0.95, 0.98);
+      let treeHue = select(
+        mix(warmOlive, deepForest, treeRand * 2.0),
+        mix(deepForest, coolSage, (treeRand - 0.5) * 2.0),
+        treeRand > 0.5,
+      );
+      let treeValue = 0.84 + 0.30 * treeVal;
       var speciesTint = vec3f(1.0);
       if (form == 1u) {
-        speciesTint = vec3f(1.06, 1.08, 0.91); // London plane: warm bright broad leaves
+        speciesTint = vec3f(1.02, 1.01, 0.88); // London plane: warm naturalistic sycamore olive-green
       } else if (form == 2u) {
-        speciesTint = vec3f(0.84, 0.96, 0.82); // Ficus: lush deep emerald
+        speciesTint = vec3f(0.80, 0.93, 0.80); // Ficus: lush deep glossy emerald
       } else if (form == 3u) {
-        speciesTint = vec3f(0.86, 0.99, 1.09); // Eucalyptus: silvery blue-green sage
+        speciesTint = vec3f(0.84, 0.97, 1.08); // Eucalyptus: silvery coastal blue-green sage
       } else if (form == 4u) {
-        speciesTint = vec3f(0.75, 0.89, 0.86); // Monterey cypress: deep coastal blue-green
+        speciesTint = vec3f(0.72, 0.87, 0.85); // Monterey cypress: dark coastal blue-green
       } else if (form == 5u) {
-        speciesTint = vec3f(1.04, 1.02, 0.85); // Fan palm: sun-warm olive
+        speciesTint = vec3f(1.04, 1.00, 0.84); // Fan palm: sun-warm olive fronds
       } else if (form == 6u) {
-        speciesTint = vec3f(0.93, 1.05, 0.86); // Feather date palm: rich tropical green
+        speciesTint = vec3f(0.90, 1.02, 0.84); // Feather date palm: rich botanical emerald
       }
-      let chloroShift = mix(vec3f(0.90, 0.95, 0.89), vec3f(1.10, 1.07, 0.88), crownH);
-      let oliveSun = mix(vec3f(1.0), vec3f(1.08, 1.05, 0.86), outerTuft * (0.4 + 0.6 * clumpRand));
+      let chloroShift = mix(vec3f(0.88, 0.94, 0.89), vec3f(1.08, 1.04, 0.86), crownH);
+      let oliveSun = mix(vec3f(1.0), vec3f(1.07, 1.03, 0.84), outerTuft * (0.4 + 0.6 * clumpRand));
       let tuftLum = 0.88 + 0.24 * mix(clumpRand, aux, 0.55);
-      out.albedo = baseCol * treeHue * speciesTint * chloroShift * oliveSun * tuftLum;
+      out.albedo = baseCol * sfNatural * treeHue * treeValue * speciesTint * chloroShift * oliveSun * tuftLum;
     }
 
     var lampIrr = vec3f(0.0);
@@ -737,58 +765,57 @@ fn evalTreeColor(in: TreeOut, frontFacing: bool, alphaClip: bool) -> vec4f {
     ao = clamp(in.uvAoY.z * mix(0.48, 1.0, texNr.a), 0.20, 1.0);
     specAo = ao;
   } else if (isConcrete) {
-    // Weathered SF sidewalk concrete tree-well border matching urban pavement PBR.
-    let cTn = normalize(vec3f(tnXY * 0.72, sqrt(max(1.0 - dot(tnXY, tnXY), 0.12))));
+    // Light weathered SF sidewalk concrete tree-well curb matching urban pavement PBR (~0.58-0.65 sRGB dry).
+    let cTn = normalize(vec3f(tnXY * 0.68, sqrt(max(1.0 - dot(tnXY, tnXY), 0.12))));
     n = normalize(tbn * cTn);
-    albedo = texLin * mix(1.0, 0.72, wet);
-    rough = mix(clamp(texNr.b, 0.76, 0.88), 0.42, wet);
-    ao = clamp(in.uvAoY.z * mix(0.74, 1.0, texNr.a), 0.36, 1.0);
-    specAo = mix(ao, 1.0, wet * 0.22);
+    albedo = texLin * 1.06 * mix(1.0, 0.68, wet);
+    rough = mix(clamp(texNr.b, 0.76, 0.86), 0.42, wet);
+    ao = clamp(in.uvAoY.z * mix(0.78, 1.0, texNr.a), 0.42, 1.0);
+    specAo = mix(ao, 1.0, wet * 0.18);
   } else if (isSoil) {
-    // Dark recessed urban tree-well soil + embedded fallen leaf fragments with strong root-contact AO.
-    let sTn = normalize(vec3f(tnXY * 0.85, sqrt(max(1.0 - dot(tnXY, tnXY), 0.12))));
+    // Rich dark organic tree-well soil + scattered fallen leaf flecks with grounded root-contact AO (never black plate).
+    let sTn = normalize(vec3f(tnXY * 0.82, sqrt(max(1.0 - dot(tnXY, tnXY), 0.12))));
     n = normalize(tbn * sTn);
-    albedo = texLin * mix(1.0, 0.55, wet);
+    albedo = texLin * 1.12 * mix(1.0, 0.55, wet);
     rough = mix(clamp(texNr.b, 0.86, 0.95), 0.48, wet);
-    ao = clamp(in.uvAoY.z * mix(0.48, 1.0, texNr.a), 0.16, 1.0);
-    specAo = mix(ao, 1.0, wet * 0.16);
+    ao = clamp(in.uvAoY.z * mix(0.58, 1.0, texNr.a), 0.28, 1.0);
+    specAo = mix(ao, 1.0, wet * 0.12);
   } else if (isWellLeaf) {
     // Scattered alpha-clipped fallen leaves resting on the recessed soil pan.
     let flipSign = select(-1.0, 1.0, frontFacing);
-    let lTn = normalize(vec3f(tnXY * (0.25 * flipSign), 1.0));
+    let lTn = normalize(vec3f(tnXY * (0.20 * flipSign), 1.0));
     n = normalize(tbn * lTn);
     albedo = in.albedo * (texLin * 1.25) * mix(1.0, 0.76, wet);
-    rough = mix(0.68, 0.36, wet);
-    ao = clamp(in.uvAoY.z * 0.85, 0.32, 0.92);
-    specAo = mix(ao, 1.0, wet * 0.18);
+    rough = mix(0.68, 0.44, wet);
+    ao = clamp(in.uvAoY.z * 0.88, 0.38, 0.94);
+    specAo = ao * 0.80;
   } else {
-    // Botanical double-sided leaf cards & palm fronds:
-    // Keep spherical crown normal facing outward on back-faces (never turn black!), flipping ONLY subtle vein detail.
+    // Botanical double-sided fine-leaf cards & palm fronds (zero painted brown twigs):
+    // Keep volumetric spherical crown normal dominant so wet & dry foliage NEVER blows out flat card planes!
     let flipSign = select(-1.0, 1.0, frontFacing);
-    let leafTn = normalize(vec3f(tnXY * (0.22 * flipSign), 1.0));
-    n = normalize(tbn * leafTn);
-    let isBlade = smoothstep(0.12, 0.28, texNr.a);
-    let twigCol = treeLooks.woodBase.rgb * (texLin * 1.25);
-    let bladeCol = in.albedo * (texLin * 1.18);
-    albedo = mix(twigCol, bladeCol, isBlade) * mix(1.0, 0.86, wet);
+    let leafTn = normalize(vec3f(tnXY * (0.14 * flipSign), 1.0));
+    let nDetail = normalize(tbn * leafTn);
+    n = normalize(mix(nBase, nDetail, 0.55));
+    albedo = in.albedo * (texLin * 1.14) * mix(1.0, 0.84, wet);
     var dryLeafR = select(0.62, 0.54, isPalm);
-    var wetLeafR = select(0.34, 0.32, isPalm);
+    var wetLeafR = select(0.46, 0.44, isPalm);
     if (form == 2u) {
       dryLeafR = 0.50;
-      wetLeafR = 0.30;
+      wetLeafR = 0.42;
     } else if (form == 3u) {
       dryLeafR = 0.64;
-      wetLeafR = 0.38;
+      wetLeafR = 0.48;
     } else if (form == 4u) {
       dryLeafR = 0.76;
-      wetLeafR = 0.44;
+      wetLeafR = 0.54;
     }
-    let texRoughBias = clamp(texNr.b, 0.40, 0.90) - 0.60;
-    rough = mix(clamp(dryLeafR + texRoughBias * 0.35, 0.42, 0.88), wetLeafR, wet);
+    let texRoughBias = clamp(texNr.b, 0.42, 0.90) - 0.60;
+    rough = mix(clamp(dryLeafR + texRoughBias * 0.30, 0.46, 0.88), wetLeafR, wet);
     let crownGrad = mix(0.64, 1.0, smoothstep(-0.85, 0.85, in.uvAoY.w));
     ao = clamp(in.uvAoY.z * crownGrad, 0.38, 1.0);
-    specAo = mix(ao, 1.0, wet * 0.22);
-    translucency = texNr.a * isBlade * select(1.0, 0.55, form == 4u);
+    // Keep rain-wet underside foliage strictly shaded (never lift dark underside specAo into chalky slate-grey).
+    specAo = ao * mix(0.88, 0.70, wet);
+    translucency = texNr.a * select(1.0, 0.58, form == 4u);
   }
 
   let receiver = g.eye + in.receiver;
@@ -801,32 +828,37 @@ fn evalTreeColor(in: TreeOut, frontFacing: bool, alphaClip: bool) -> vec4f {
   let direct = ndl * sunVis;
 
   skyShIrr = surfaceSkySH(n);
-  var col = shadePbrAo(albedo, n, rd, g.sun, direct, ao, vec3f(ao), specAo, rough, 0.0, 0.0);
+  // Shade wet foliage with smooth spherical crown normal so GGX highlights wrap organically across the crown (zero white card blobs).
+  let nShade = select(n, normalize(mix(nBase, n, 0.35)), isFoliage && !isWellLeaf && wet > 0.05);
+  var col = shadePbrAo(albedo, nShade, rd, g.sun, direct, ao, vec3f(ao), specAo, rough, 0.0, 0.0);
 
-  // Rain wetness cuticle sheen on leaves (matching wet car & wet street reflections).
+  // Restrained satin rain sheen on upward-facing outer leaf clusters (capped <= 0.04, strictly spherical crown normal).
   if (isFoliage && !isWellLeaf && wet > 0.001) {
-    let ndv = max(dot(n, -rd), 0.001);
+    let nCrown = normalize(mix(nBase, n, 0.30));
+    let ndv = max(dot(nCrown, -rd), 0.05);
     let omNdv = 1.0 - ndv;
     let omNdv2 = omNdv * omNdv;
-    let fres = 0.04 + 0.96 * (omNdv2 * omNdv2 * omNdv);
-    let refl = reflect(rd, n);
-    let skyUp = smoothstep(-0.35, 0.85, refl.y);
+    let fres = min(0.04 + 0.96 * (omNdv2 * omNdv2 * omNdv), 0.35);
+    let refl = reflect(rd, nCrown);
+    let skyExposure = smoothstep(0.08, 0.75, nCrown.y) * smoothstep(0.45, 0.95, in.uvAoY.z);
+    let skyUp = smoothstep(0.0, 0.85, refl.y);
     let wetSky = mix(g.skyHorizon.rgb, g.skyZenith.rgb, pow(max(refl.y, 0.0), max(g.skyZenith.a, 0.25))) * g.skyGain.y;
-    let skyGlint = mix(g.lightFill.rgb, wetSky, 0.45) * skyUp * (0.05 + 0.10 * fres) * select(1.0, 1.15, isPalm);
-    let lampGlint = in.lamp * (0.03 + 0.08 * fres);
+    let rawSkyGlint = mix(g.lightFill.rgb, wetSky, 0.40) * skyUp * skyExposure * (0.015 + 0.055 * fres) * select(1.0, 1.10, isPalm);
+    let skyGlint = min(rawSkyGlint, vec3f(0.04));
+    let lampGlint = min(in.lamp * (0.02 + 0.05 * fres) * skyExposure, vec3f(0.05));
     col += (skyGlint + lampGlint) * wet * specAo;
   }
 
-  // Warm backlit subsurface translucency & sunlit canopy leaf glow.
+  // Warm backlit subsurface translucency & sunlit outer-leaf glow.
   if (isFoliage && !isWellLeaf && g.day > 0.02) {
     let vds = clamp(dot(rd, g.sun), 0.0, 1.0);
-    let backTrans = (vds * vds * vds) * 0.45 + max(dot(-n, g.sun), 0.0) * 0.25;
-    let backEdge = 0.30 + 0.70 * smoothstep(0.35, 0.95, in.uvAoY.z);
-    let sssTint = mix(vec3f(1.35, 1.45, 0.55), vec3f(1.22, 1.32, 0.68), shadeExtra.skyReflect.z);
-    let sunTop = smoothstep(-0.35, 0.85, in.uvAoY.w) * (0.35 + 0.65 * smoothstep(0.35, 0.95, in.uvAoY.z));
-    let warmBounce = direct * sunTop * (1.0 - 0.50 * wet) * 0.28 * translucency;
-    let warmTint = vec3f(1.24, 1.32, 0.58);
-    col += g.lightSun.rgb * albedo * (sssTint * backTrans * backEdge * sunVis * translucency * 0.58 + warmTint * warmBounce) * g.day;
+    let backTrans = (vds * vds * sqrt(vds)) * 0.62 + max(dot(-nBase, g.sun), 0.0) * 0.32;
+    let backEdge = 0.35 + 0.65 * smoothstep(0.32, 0.92, in.uvAoY.z);
+    let sssTint = mix(vec3f(1.42, 1.50, 0.52), vec3f(1.28, 1.38, 0.64), shadeExtra.skyReflect.z);
+    let sunTop = smoothstep(-0.35, 0.85, in.uvAoY.w) * (0.35 + 0.65 * smoothstep(0.32, 0.92, in.uvAoY.z));
+    let warmBounce = direct * sunTop * (1.0 - 0.50 * wet) * 0.34 * translucency;
+    let warmTint = vec3f(1.30, 1.36, 0.54);
+    col += g.lightSun.rgb * albedo * (sssTint * backTrans * backEdge * sunVis * translucency * 0.78 + warmTint * warmBounce) * g.day;
   }
 
   let lampScale = select(${LEAF_LAMP.toFixed(2)}, 0.85, !isFoliage || isWellLeaf);

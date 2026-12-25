@@ -202,8 +202,8 @@ function blendPixel(
   nr[o + 3] = clampByte((trans * wNew + nr[o + 3] * (1 / 255) * wOld) * 255)
 }
 
-/** Draws a tapered woody twig segment from (ux0,uy0) to (ux1,uy1) inside the tile gutter. */
-function drawTwig(
+/** Draws a tapered olive-green palm rachis midrib segment inside the tile gutter (used strictly on palm fronds). */
+function drawPalmRachis(
   tc: TileCanvas,
   ux0: number,
   uy0: number,
@@ -211,7 +211,6 @@ function drawTwig(
   uy1: number,
   r0: number,
   r1: number,
-  shade = 1,
 ): void {
   const px0 = ux0 * tc.tw, py0 = uy0 * tc.th
   const px1 = ux1 * tc.tw, py1 = uy1 * tc.th
@@ -242,10 +241,11 @@ function drawTwig(
       const alpha = 1 - smoothstep(rad - 0.6, rad + 0.9, dist)
       if (alpha <= 0.004) continue
       const perp = (cx * -ty + cy * tx) / Math.max(rad, 0.5)
-      const nx = -ty * perp * 0.72
-      const ny = tx * perp * 0.72
-      const light = (0.72 + 0.28 * Math.sqrt(Math.max(0, 1 - perp * perp))) * shade
-      blendPixel(tc, x, y, 0.24 * light, 0.17 * light, 0.11 * light, alpha, nx, ny, 0.86, 0.06)
+      const nx = -ty * perp * 0.65
+      const ny = tx * perp * 0.65
+      const light = 0.74 + 0.26 * Math.sqrt(Math.max(0, 1 - perp * perp))
+      // Natural olive-green fibrous palm stalk (never bright reddish-brown)
+      blendPixel(tc, x, y, 0.44 * light, 0.52 * light, 0.26 * light, alpha, nx, ny, 0.68, 0.24)
     }
   }
 }
@@ -421,179 +421,204 @@ function dilateFoliageRgb(tc: TileCanvas): void {
   }
 }
 
-function paintBroadleafTile(tc: TileCanvas): void {
-  drawTwig(tc, 0.50, 0.08, 0.50, 0.72, 0.022, 0.008, 0.92)
-  drawTwig(tc, 0.50, 0.24, 0.26, 0.44, 0.014, 0.006, 0.86)
-  drawTwig(tc, 0.50, 0.30, 0.75, 0.48, 0.014, 0.006, 0.88)
-  drawTwig(tc, 0.50, 0.50, 0.28, 0.68, 0.011, 0.005, 0.94)
-  drawTwig(tc, 0.50, 0.54, 0.72, 0.71, 0.011, 0.005, 0.94)
-
-  // 13 overlapping lobed/serrated broadleaf & London plane leaves
-  const leaves: readonly [number, number, number, number, number, number][] = [
-    [0.44, 0.16, 152, 0.34, 0.16, 0.74],
-    [0.56, 0.17, 26, 0.34, 0.16, 0.76],
-    [0.34, 0.28, 168, 0.38, 0.18, 0.80],
-    [0.66, 0.29, 12, 0.37, 0.18, 0.82],
-    [0.47, 0.34, 124, 0.38, 0.19, 0.85],
-    [0.53, 0.36, 56, 0.38, 0.19, 0.86],
-    [0.27, 0.46, 138, 0.36, 0.17, 0.89],
-    [0.73, 0.48, 40, 0.36, 0.17, 0.90],
-    [0.48, 0.52, 108, 0.39, 0.19, 0.93],
-    [0.53, 0.54, 72, 0.39, 0.19, 0.94],
-    [0.33, 0.64, 118, 0.34, 0.16, 0.97],
-    [0.67, 0.65, 62, 0.34, 0.16, 0.98],
-    [0.50, 0.68, 90, 0.36, 0.17, 1.00],
+/**
+ * Paints a dense, organically clustered botanical leaf spray of `count` fine individual leaves (~8-15 cm real-world
+ * scale) layered back-to-front with zero painted brown twigs (3D dark-bark boughs supply all visible woody limbs).
+ */
+function paintFineLeafCluster(
+  tc: TileCanvas,
+  cfg: {
+    readonly count: number
+    readonly kind: 0 | 1 | 2 | 3
+    readonly seed: number
+    readonly lenMin: number
+    readonly lenMax: number
+    readonly widMin: number
+    readonly widMax: number
+    readonly baseR: number
+    readonly baseG: number
+    readonly baseB: number
+    readonly rough: number
+    readonly trans: number
+    readonly serration: number
+    readonly droopBias: number // 0 = radial outward rosette, 1 = hanging eucalyptus spray
+    readonly curveAmt: number
+  },
+): void {
+  // 5 organic sub-cluster focal nodes arranged cleanly inside the inner tile region for natural leafy clumps
+  const hubs: readonly [number, number, number][] = [
+    [0.50, 0.52, 0.24],
+    [0.33, 0.42, 0.18],
+    [0.67, 0.44, 0.18],
+    [0.38, 0.67, 0.17],
+    [0.62, 0.66, 0.17],
   ]
-  for (let i = 0; i < leaves.length; i++) {
-    const [cx, cy, deg, len, wid, shade] = leaves[i]
-    const h = hash2(i, 11, 101)
-    const warm = (h - 0.5) * 0.10
+
+  // Sort strictly back-to-front by layer index so deeper shadowed interior leaves sit beneath sunlit outer blades.
+  for (let i = 0; i < cfg.count; i++) {
+    const layer = i / Math.max(1, cfg.count - 1) // 0 = deep interior shadow, 1 = front sunlit outer foliage
+    const h0 = hash2(i, 1, cfg.seed)
+    const h1 = hash2(i, 2, cfg.seed)
+    const h2 = hash2(i, 3, cfg.seed)
+    const h3 = hash2(i, 4, cfg.seed)
+    const h4 = hash2(i, 5, cfg.seed)
+    const h5 = hash2(i, 6, cfg.seed)
+
+    const hub = hubs[i % hubs.length]
+    const theta = (i * 2.399963229728653) + (h0 - 0.5) * 0.65
+    // Keep outer leaves well inside tile gutters so silhouettes stay organically feathery with zero clipped boxes
+    const radialFrac = Math.sqrt(0.08 + 0.88 * h1)
+    const spreadR = hub[2] * (0.72 + 0.36 * layer)
+    const cx = clamp01(hub[0] + Math.cos(theta) * spreadR * radialFrac)
+    const cy = clamp01(hub[1] + Math.sin(theta) * spreadR * radialFrac * (cfg.droopBias > 0.5 ? 1.18 : 0.96))
+
+    // Outward leaf pointing angle relative to tile center (or gracefully drooping downward for eucalyptus)
+    const outAngle = Math.atan2(cy - 0.48, cx - 0.50) + (h2 - 0.5) * 1.15
+    const droopAngle = Math.PI * 0.5 + (cx - 0.50) * 1.15 + (h2 - 0.5) * 0.68
+    const angle = outAngle * (1 - cfg.droopBias) + droopAngle * cfg.droopBias
+
+    const len = cfg.lenMin + (cfg.lenMax - cfg.lenMin) * (0.35 + 0.65 * h3)
+    const wid = cfg.widMin + (cfg.widMax - cfg.widMin) * (0.35 + 0.65 * h4)
+
+    // Back-to-front micro-AO & natural leaf-to-leaf olive/forest/sage botanical variation
+    const depthShade = 0.50 + 0.50 * (0.35 * layer + 0.65 * Math.sqrt(layer))
+    const warmShift = (h5 - 0.5) * 0.14
+    const valShift = 0.90 + 0.20 * h0
+    const shade = depthShade * valShift
+
+    const curve = cfg.droopBias > 0.5
+      ? (cx < 0.5 ? -1 : 1) * cfg.curveAmt * (0.6 + 0.6 * h3)
+      : (h3 - 0.5) * 2 * cfg.curveAmt
+
     drawLeaf(tc, {
-      cx, cy, angle: (deg * Math.PI) / 180, len, wid, kind: 0,
-      tintR: shade * (0.86 + warm), tintG: shade * (0.94 + warm * 0.6), tintB: shade * (0.76 - warm * 0.5),
-      rough: 0.62, trans: 0.82, serration: 0.08, curve: (h - 0.5) * 0.08,
+      cx,
+      cy,
+      angle,
+      len,
+      wid,
+      kind: cfg.kind,
+      tintR: clamp01(shade * (cfg.baseR + warmShift * 0.85)),
+      tintG: clamp01(shade * (cfg.baseG + warmShift * 0.45)),
+      tintB: clamp01(shade * (cfg.baseB - warmShift * 0.55)),
+      rough: cfg.rough,
+      trans: clamp01(cfg.trans * (0.72 + 0.28 * layer)),
+      serration: cfg.serration,
+      curve,
     })
   }
   dilateFoliageRgb(tc)
+}
+
+function paintBroadleafTile(tc: TileCanvas): void {
+  // 56 finely scaled overlapping lobed/serrated broadleaf & London plane leaves (~10-15 cm real-world scale, zero brown twigs)
+  paintFineLeafCluster(tc, {
+    count: 56,
+    kind: 0,
+    seed: 101,
+    lenMin: 0.145,
+    lenMax: 0.215,
+    widMin: 0.072,
+    widMax: 0.104,
+    baseR: 0.80,
+    baseG: 0.90,
+    baseB: 0.72,
+    rough: 0.64,
+    trans: 0.88,
+    serration: 0.09,
+    droopBias: 0.0,
+    curveAmt: 0.08,
+  })
 }
 
 function paintFicusTile(tc: TileCanvas): void {
-  drawTwig(tc, 0.50, 0.08, 0.50, 0.78, 0.020, 0.007, 0.90)
-  drawTwig(tc, 0.50, 0.22, 0.24, 0.40, 0.013, 0.005, 0.86)
-  drawTwig(tc, 0.50, 0.26, 0.76, 0.42, 0.013, 0.005, 0.86)
-  drawTwig(tc, 0.50, 0.48, 0.26, 0.66, 0.011, 0.005, 0.92)
-  drawTwig(tc, 0.50, 0.50, 0.74, 0.68, 0.011, 0.005, 0.92)
-
-  // 17 dense overlapping glossy oval ficus/magnolia leaves
-  const leaves: readonly [number, number, number, number, number, number][] = [
-    [0.45, 0.14, 158, 0.30, 0.12, 0.72],
-    [0.55, 0.15, 22, 0.30, 0.12, 0.74],
-    [0.32, 0.24, 166, 0.33, 0.13, 0.78],
-    [0.68, 0.25, 14, 0.33, 0.13, 0.79],
-    [0.48, 0.28, 132, 0.34, 0.14, 0.82],
-    [0.52, 0.30, 48, 0.34, 0.14, 0.83],
-    [0.24, 0.39, 145, 0.33, 0.13, 0.86],
-    [0.76, 0.40, 35, 0.33, 0.13, 0.87],
-    [0.44, 0.44, 118, 0.35, 0.14, 0.89],
-    [0.56, 0.45, 62, 0.35, 0.14, 0.90],
-    [0.28, 0.56, 130, 0.33, 0.13, 0.92],
-    [0.72, 0.57, 50, 0.33, 0.13, 0.93],
-    [0.46, 0.60, 106, 0.34, 0.14, 0.95],
-    [0.54, 0.61, 74, 0.34, 0.14, 0.96],
-    [0.37, 0.70, 114, 0.30, 0.12, 0.98],
-    [0.63, 0.70, 66, 0.30, 0.12, 0.99],
-    [0.50, 0.73, 90, 0.32, 0.13, 1.00],
-  ]
-  for (let i = 0; i < leaves.length; i++) {
-    const [cx, cy, deg, len, wid, shade] = leaves[i]
-    const h = hash2(i, 23, 202)
-    const tint = (h - 0.5) * 0.08
-    drawLeaf(tc, {
-      cx, cy, angle: (deg * Math.PI) / 180, len, wid, kind: 1,
-      tintR: shade * (0.78 + tint), tintG: shade * (0.94 + tint * 0.5), tintB: shade * (0.74 - tint * 0.3),
-      rough: 0.50, trans: 0.72, serration: 0, curve: (h - 0.5) * 0.06,
-    })
-  }
-  dilateFoliageRgb(tc)
+  // 68 dense overlapping fine glossy oval ficus/magnolia leaves (zero brown twigs)
+  paintFineLeafCluster(tc, {
+    count: 68,
+    kind: 1,
+    seed: 202,
+    lenMin: 0.120,
+    lenMax: 0.180,
+    widMin: 0.056,
+    widMax: 0.082,
+    baseR: 0.72,
+    baseG: 0.89,
+    baseB: 0.70,
+    rough: 0.52,
+    trans: 0.76,
+    serration: 0.0,
+    droopBias: 0.0,
+    curveAmt: 0.06,
+  })
 }
 
 function paintGumTile(tc: TileCanvas): void {
-  drawTwig(tc, 0.50, 0.08, 0.50, 0.80, 0.015, 0.005, 0.95)
-  drawTwig(tc, 0.50, 0.28, 0.28, 0.52, 0.009, 0.004, 0.92)
-  drawTwig(tc, 0.50, 0.34, 0.72, 0.56, 0.009, 0.004, 0.92)
-  drawTwig(tc, 0.50, 0.58, 0.32, 0.76, 0.008, 0.004, 0.95)
-  drawTwig(tc, 0.50, 0.60, 0.68, 0.78, 0.008, 0.004, 0.95)
-
-  // 14 narrow sickle-curved eucalyptus leaves hanging in airy wispy sprays
-  const leaves: readonly [number, number, number, number, number, number, number][] = [
-    [0.48, 0.14, 148, 0.42, 0.075, 0.76, -0.22],
-    [0.52, 0.16, 32, 0.42, 0.075, 0.78, 0.22],
-    [0.42, 0.26, 134, 0.46, 0.080, 0.81, -0.26],
-    [0.58, 0.28, 46, 0.46, 0.080, 0.82, 0.26],
-    [0.32, 0.38, 122, 0.44, 0.075, 0.85, -0.28],
-    [0.68, 0.40, 58, 0.44, 0.075, 0.86, 0.28],
-    [0.48, 0.42, 108, 0.48, 0.080, 0.88, -0.18],
-    [0.52, 0.44, 72, 0.48, 0.080, 0.89, 0.18],
-    [0.30, 0.54, 114, 0.44, 0.074, 0.92, -0.24],
-    [0.70, 0.56, 66, 0.44, 0.074, 0.93, 0.24],
-    [0.46, 0.60, 102, 0.46, 0.076, 0.95, -0.16],
-    [0.54, 0.62, 78, 0.46, 0.076, 0.96, 0.16],
-    [0.38, 0.70, 104, 0.40, 0.068, 0.98, -0.14],
-    [0.62, 0.70, 76, 0.40, 0.068, 0.99, 0.14],
-  ]
-  for (let i = 0; i < leaves.length; i++) {
-    const [cx, cy, deg, len, wid, shade, curve] = leaves[i]
-    const h = hash2(i, 37, 303)
-    const cool = (h - 0.5) * 0.08
-    drawLeaf(tc, {
-      cx, cy, angle: (deg * Math.PI) / 180, len, wid, kind: 2,
-      tintR: shade * (0.78 + cool), tintG: shade * (0.93 + cool * 0.4), tintB: shade * (0.86 - cool * 0.4),
-      rough: 0.64, trans: 0.78, serration: 0, curve,
-    })
-  }
-  dilateFoliageRgb(tc)
+  // 58 fine narrow sickle-curved drooping eucalyptus willow leaves in airy silvery blue-green sprays
+  paintFineLeafCluster(tc, {
+    count: 58,
+    kind: 2,
+    seed: 303,
+    lenMin: 0.175,
+    lenMax: 0.275,
+    widMin: 0.036,
+    widMax: 0.052,
+    baseR: 0.74,
+    baseG: 0.90,
+    baseB: 0.84,
+    rough: 0.66,
+    trans: 0.82,
+    serration: 0.0,
+    droopBias: 0.84,
+    curveAmt: 0.24,
+  })
 }
 
 function paintCypressTile(tc: TileCanvas): void {
-  drawTwig(tc, 0.50, 0.08, 0.50, 0.76, 0.022, 0.008, 0.82)
-  drawTwig(tc, 0.50, 0.24, 0.24, 0.48, 0.015, 0.006, 0.80)
-  drawTwig(tc, 0.50, 0.26, 0.76, 0.50, 0.015, 0.006, 0.80)
-  drawTwig(tc, 0.50, 0.46, 0.26, 0.68, 0.012, 0.005, 0.84)
-  drawTwig(tc, 0.50, 0.48, 0.74, 0.70, 0.012, 0.005, 0.84)
-
-  const sprays: readonly [number, number, number, number, number, number][] = [
-    [0.44, 0.16, 146, 0.34, 0.15, 0.70],
-    [0.56, 0.17, 34, 0.34, 0.15, 0.72],
-    [0.30, 0.28, 152, 0.38, 0.16, 0.76],
-    [0.70, 0.29, 28, 0.38, 0.16, 0.77],
-    [0.46, 0.32, 118, 0.38, 0.17, 0.80],
-    [0.54, 0.33, 62, 0.38, 0.17, 0.81],
-    [0.26, 0.46, 134, 0.38, 0.16, 0.85],
-    [0.74, 0.47, 46, 0.38, 0.16, 0.86],
-    [0.47, 0.50, 108, 0.40, 0.17, 0.90],
-    [0.53, 0.51, 72, 0.40, 0.17, 0.91],
-    [0.32, 0.64, 118, 0.36, 0.15, 0.95],
-    [0.68, 0.65, 62, 0.36, 0.15, 0.96],
-    [0.50, 0.68, 90, 0.38, 0.16, 1.00],
-  ]
-  for (let i = 0; i < sprays.length; i++) {
-    const [cx, cy, deg, len, wid, shade] = sprays[i]
-    const h = hash2(i, 53, 404)
-    drawLeaf(tc, {
-      cx, cy, angle: (deg * Math.PI) / 180, len, wid, kind: 3,
-      tintR: shade * (0.72 + (h - 0.5) * 0.08), tintG: shade * (0.89 + (h - 0.5) * 0.06), tintB: shade * (0.82 - (h - 0.5) * 0.05),
-      rough: 0.76, trans: 0.48, serration: 0, curve: (h - 0.5) * 0.06,
-    })
-  }
-  dilateFoliageRgb(tc)
+  // 62 layered feathery coastal Monterey cypress needle fan clusters (zero brown twigs)
+  paintFineLeafCluster(tc, {
+    count: 62,
+    kind: 3,
+    seed: 404,
+    lenMin: 0.135,
+    lenMax: 0.205,
+    widMin: 0.064,
+    widMax: 0.092,
+    baseR: 0.68,
+    baseG: 0.86,
+    baseB: 0.80,
+    rough: 0.76,
+    trans: 0.56,
+    serration: 0.0,
+    droopBias: 0.10,
+    curveAmt: 0.06,
+  })
 }
 
 function paintPalmTile(tc: TileCanvas): void {
-  drawTwig(tc, 0.50, 0.07, 0.50, 0.92, 0.028, 0.007, 1.05)
+  drawPalmRachis(tc, 0.50, 0.07, 0.50, 0.92, 0.024, 0.006)
 
-  const pairs = 20
+  const pairs = 24
   for (let i = 0; i < pairs; i++) {
     const t = i / (pairs - 1)
-    const cy = 0.10 + t * 0.79
+    const cy = 0.09 + t * 0.80
     const env = Math.sqrt(Math.max(0.05, 4 * (0.08 + 0.84 * t) * (1 - (0.08 + 0.84 * t))))
-    const len = (0.19 + 0.25 * env) * (1 - 0.12 * t)
-    const wid = 0.032 + 0.011 * env
+    const len = (0.20 + 0.26 * env) * (1 - 0.10 * t)
+    const wid = 0.030 + 0.011 * env
     const splayDeg = 46 + 18 * t
     const shade = 0.78 + 0.22 * t
     for (const side of [-1, 1] as const) {
       const h = hash2(i, side + 2, 505)
       const angleDeg = side > 0 ? splayDeg + (h - 0.5) * 5 : 180 - splayDeg + (h - 0.5) * 5
       drawLeaf(tc, {
-        cx: 0.50 + side * 0.012, cy, angle: (angleDeg * Math.PI) / 180, len, wid, kind: 4,
-        tintR: shade * (0.84 + (h - 0.5) * 0.07), tintG: shade * (0.95 + (h - 0.5) * 0.05), tintB: shade * (0.76 - (h - 0.5) * 0.04),
-        rough: 0.54, trans: 0.76, serration: 0, curve: side * -0.14 * (0.6 + 0.4 * env),
+        cx: 0.50 + side * 0.011, cy, angle: (angleDeg * Math.PI) / 180, len, wid, kind: 4,
+        tintR: shade * (0.82 + (h - 0.5) * 0.07), tintG: shade * (0.93 + (h - 0.5) * 0.05), tintB: shade * (0.74 - (h - 0.5) * 0.04),
+        rough: 0.56, trans: 0.82, serration: 0, curve: side * -0.14 * (0.6 + 0.4 * env),
       })
     }
   }
   for (const deg of [76, 90, 104]) {
     drawLeaf(tc, {
-      cx: 0.50, cy: 0.86, angle: (deg * Math.PI) / 180, len: 0.17, wid: 0.028, kind: 4,
-      tintR: 0.88, tintG: 0.96, tintB: 0.78, rough: 0.54, trans: 0.80, serration: 0, curve: 0,
+      cx: 0.50, cy: 0.86, angle: (deg * Math.PI) / 180, len: 0.17, wid: 0.027, kind: 4,
+      tintR: 0.86, tintG: 0.94, tintB: 0.76, rough: 0.56, trans: 0.84, serration: 0, curve: 0,
     })
   }
   dilateFoliageRgb(tc)
@@ -707,26 +732,27 @@ function paintSoilTile(tc: TileCanvas): void {
       const h = clamp01(coarse * 0.52 + grain * 0.28 + pebble * 0.20)
       const k = row + ix
       heightBuf[k] = h
-      colR[k] = 0.056 + 0.046 * coarse + 0.020 * pebble
-      colG[k] = 0.044 + 0.036 * coarse + 0.018 * pebble
-      colB[k] = 0.033 + 0.028 * coarse + 0.016 * pebble
-      roughBuf[k] = clamp01(0.93 - 0.06 * pebble + (grain - 0.5) * 0.04)
-      aoBuf[k] = clamp01(0.54 + 0.44 * h)
+      // Rich dark urban loam / organic mulch (~0.10-0.16 linear -> ~0.35-0.44 sRGB, never charcoal black!)
+      colR[k] = 0.092 + 0.064 * coarse + 0.034 * pebble
+      colG[k] = 0.072 + 0.050 * coarse + 0.030 * pebble
+      colB[k] = 0.052 + 0.036 * coarse + 0.026 * pebble
+      roughBuf[k] = clamp01(0.92 - 0.06 * pebble + (grain - 0.5) * 0.04)
+      aoBuf[k] = clamp01(0.62 + 0.36 * h)
     }
   }
 
-  // Stamp 18 small scattered fallen leaf flecks directly into their tight periodic bounding boxes (O(fleckArea)).
-  for (let i = 0; i < 18; i++) {
+  // Stamp 28 crisp small scattered fallen leaf flecks directly into their tight periodic bounding boxes.
+  for (let i = 0; i < 28; i++) {
     const fu = hash2(i, 1, 709)
     const fv = hash2(i, 2, 719)
-    const rad = 0.030 + 0.026 * hash2(i, 3, 727)
+    const rad = 0.026 + 0.024 * hash2(i, 3, 727)
     const ang = hash2(i, 4, 733) * Math.PI * 2
     const dry = hash2(i, 5, 739)
     const ca = Math.cos(ang), sa = Math.sin(ang)
     const radPxX = Math.ceil(rad * iw * 1.2)
     const radPxY = Math.ceil(rad * ih * 0.65)
     const cx = Math.floor(fu * iw), cy = Math.floor(fv * ih)
-    const lr = 0.14 + 0.12 * dry, lg = 0.11 + 0.07 * (1 - dry * 0.4), lb = 0.045 + 0.025 * dry
+    const lr = 0.19 + 0.15 * dry, lg = 0.15 + 0.09 * (1 - dry * 0.35), lb = 0.060 + 0.035 * dry
     for (let oy = -radPxY; oy <= radPxY; oy++) {
       const iy = (((cy + oy) % ih) + ih) % ih
       const dv = (oy / ih) * 2
@@ -781,14 +807,15 @@ function paintConcreteTile(tc: TileCanvas): void {
       const agg = periodicNoise(u, v, 32, 64, 163)
       const darkSpeck = smoothstep(0.80, 0.96, periodicNoise(u, v, 16, 32, 211))
       const h = clamp01(0.45 + (macro - 0.5) * 0.25 + (broom - 0.5) * 0.18 + (agg - 0.5) * 0.22 - darkSpeck * 0.12)
-      const base = 0.275 + (macro - 0.5) * 0.055 + (agg - 0.5) * 0.032 - darkSpeck * 0.045
+      // Light weathered SF sidewalk concrete (~0.36 linear -> ~0.63 sRGB dry, cleanly framing recessed dark soil)
+      const base = 0.365 + (macro - 0.5) * 0.065 + (agg - 0.5) * 0.036 - darkSpeck * 0.048
       const k = row + ix
       heightBuf[k] = h
       rByte[k] = linToSrgbByte(base * 1.01)
       gByte[k] = linToSrgbByte(base * 1.00)
-      bByte[k] = linToSrgbByte(base * 0.97)
-      roughByte[k] = clampByte(clamp01(0.82 + (agg - 0.5) * 0.08 + darkSpeck * 0.05) * 255)
-      aoByte[k] = clampByte(clamp01(0.84 + 0.16 * h) * 255)
+      bByte[k] = linToSrgbByte(base * 0.96)
+      roughByte[k] = clampByte(clamp01(0.80 + (agg - 0.5) * 0.08 + darkSpeck * 0.05) * 255)
+      aoByte[k] = clampByte(clamp01(0.86 + 0.14 * h) * 255)
     }
   }
   finalizeSeamlessTile(tc, gx, gy, iw, ih, heightBuf, rByte, gByte, bByte, roughByte, aoByte, 2.4)

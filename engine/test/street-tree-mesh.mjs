@@ -175,6 +175,14 @@ function checkGeometry(mesh, kind, form, lod) {
     if (!isPalm && lod === 0) {
       assert.ok(branchTiers.has(1), `${form} L0: includes primary boughs (tier 1)`)
       assert.ok(branchTiers.has(2), `${form} L0: includes recursive secondary branches/twigs (tier 2)`)
+      // Regression guards: genuine S-curve trunk bend, pronounced root flare, and lower visible 3D scaffold boughs (y0 <= 0.48).
+      const trunkVerts = vertices.filter((v) => v.sk === TREE_SUB_KIND.bark && v.aux === 0)
+      const maxTrunkBendX = Math.max(...trunkVerts.map((v) => Math.abs(v.p[0])))
+      const maxRootFlareR = Math.max(...trunkVerts.filter((v) => v.p[1] <= 0.08).map((v) => Math.hypot(v.p[0], v.p[2])))
+      const minBoughY = Math.min(...vertices.filter((v) => v.sk === TREE_SUB_KIND.bark && v.aux === 1).map((v) => v.p[1]))
+      assert.ok(maxTrunkBendX >= 0.45, `${form} L0: trunk must show genuine organic S-curve (max |x|=${maxTrunkBendX.toFixed(2)})`)
+      assert.ok(maxRootFlareR >= 1.40, `${form} L0: trunk must include pronounced root flare (maxR=${maxRootFlareR.toFixed(2)})`)
+      assert.ok(minBoughY <= 0.48, `${form} L0: primary scaffold boughs must fork visibly below canopy collar (minY=${minBoughY.toFixed(2)})`)
     } else if (!isPalm && lod === 1) {
       assert.ok(branchTiers.has(1), `${form} L1: includes primary boughs (tier 1)`)
     } else if (isPalm && lod !== 2) {
@@ -249,8 +257,9 @@ test('wellLeafMesh emits alpha-clipped scattered fallen leaves cleanly above rec
 
 test('shared PBR templates fit static mesh budgets with zero icosphere legacy layout', () => {
   assert.equal(VERTEX_WORDS, 12)
-  assert.deepEqual(TRIANGLE_CAPS, { lobe: [220, 96, 32], palm: [260, 112, 40], stem: [320, 112, 32] })
-  for (const [levels, maxBytes, maxUnique] of [[[0, 1, 2], 700_000, 22], [[0, 2], 450_000, 15]]) {
+  assert.deepEqual(TRIANGLE_CAPS, { lobe: [280, 108, 36], palm: [288, 120, 44], stem: [360, 128, 36] })
+  assert.ok(lobeMesh('broadleaf', 0).length / stride >= 240, 'L0 broadleaf canopy packs >= 60 cupped fine-leaf cards')
+  for (const [levels, maxBytes, maxUnique] of [[[0, 1, 2], 700_000, 22], [[0, 2], 500_000, 15]]) {
     const unique = new Map()
     for (const [, build, forms] of builders) {
       for (const form of forms) {
