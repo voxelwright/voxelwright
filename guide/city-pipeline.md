@@ -220,7 +220,7 @@ A field is kept only where two views see it and agree, with window columns withi
 
 The model's first answer is frozen under the digests of the crop, the model, the prompt and the schema, so a rerun gives the same bytes and asks nothing twice. `--limit` caps how many buildings a run asks about, `--resume` goes on from there, and `--shard 0/4` takes a fixed quarter of the buildings.
 
-`--backend mock` invents answers to test the plumbing. `vllm` and `transformers` run Qwen3-VL-8B-Instruct. They need a Python environment that has the runtime as well as `numpy`, `shapely` and `pillow` (`transformers` also needs `xgrammar`), and weights already on disk: the program never downloads them. Neither has run on a GPU yet. Queue such a run through `engine/heavy.mjs`.
+`--backend mock` invents answers to test the plumbing. `vllm` and `transformers` load a local image-text model (`unsloth/gemma-4-31B-it-unsloth-bnb-4bit` by default, overridable via `--model`; `transformers` uses `AutoModelForImageTextToText` with `xgrammar`). They need a Python environment that has the runtime as well as `numpy`, `shapely` and `pillow`, and weights already on disk: the program never downloads them. Queue such a run through `engine/heavy.mjs`.
 
 ### Rules for buildings without a photograph
 
