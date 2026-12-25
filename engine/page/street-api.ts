@@ -757,6 +757,8 @@ export interface Street {
   /** Once a frame, after `frame`: which cars the mesh pass draws and the wheels drawn under them. */
   meshFrame(): void
   meshWheels(): readonly WheelVehicle[]
+  /** Ground contact shades for drawn non-living street cars (parked & sleeping traffic; skips any car already in `alive.things`). */
+  meshShades?(): readonly import('./under.ts').Shade[]
   huskCars(id: string, out: HuskCarPose[]): HuskCarPose[]
   /** Writes each car model's nearest need (cells from `eye`) into `out`, for husk-residency.ts. */
   huskNeeds(eye: readonly number[], out: Map<string, number>): void

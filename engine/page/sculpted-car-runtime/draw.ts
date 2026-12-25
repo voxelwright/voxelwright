@@ -278,28 +278,33 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
     }
   }
 
-  function draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux'): void {
+  function draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux', withReactive = false): void {
     if (state.unloaded || !frame.worldGroup) return
     const wantGlass = kind === 'glass'
+    const useReact = wantGlass && Boolean(frame.velocityFlag) && withReactive
     const settledKey: SculptedPipeKey =
-      kind === 'aux' ? 'aux' : wantGlass ? (frame.velocityFlag ? 'glass1' : 'glass0') : (frame.velocityFlag ? 'solid1' : 'solid0')
+      kind === 'aux'
+        ? 'aux'
+        : wantGlass
+          ? (frame.velocityFlag ? (useReact ? 'glass1React' : 'glass1') : 'glass0')
+          : (frame.velocityFlag ? 'solid1' : 'solid0')
     const damagedSettledKey: SculptedPipeKey =
       kind === 'aux'
         ? 'auxDamaged'
         : wantGlass
-          ? (frame.velocityFlag ? 'glassDamaged1' : 'glassDamaged0')
+          ? (frame.velocityFlag ? (useReact ? 'glassDamaged1React' : 'glassDamaged1') : 'glassDamaged0')
           : (frame.velocityFlag ? 'solidDamaged1' : 'solidDamaged0')
     const ditherKey: SculptedPipeKey =
       kind === 'aux'
         ? 'auxDither'
         : wantGlass
-          ? (frame.velocityFlag ? 'glassDither1' : 'glassDither0')
+          ? (frame.velocityFlag ? (useReact ? 'glassDither1React' : 'glassDither1') : 'glassDither0')
           : (frame.velocityFlag ? 'solidDither1' : 'solidDither0')
     const damagedDitherKey: SculptedPipeKey =
       kind === 'aux'
         ? 'auxDamagedDither'
         : wantGlass
-          ? (frame.velocityFlag ? 'glassDamagedDither1' : 'glassDamagedDither0')
+          ? (frame.velocityFlag ? (useReact ? 'glassDamagedDither1React' : 'glassDamagedDither1') : 'glassDamagedDither0')
           : (frame.velocityFlag ? 'solidDamagedDither1' : 'solidDamagedDither0')
 
     // A damaged or cross-fading pipeline still compiling (`later`, pipelines.ts) is stood in for by the settled intact one.

@@ -98,6 +98,8 @@ export interface HuskEnvProbe {
   readonly maxMip: number
   readonly exposureScale?: number
   readonly softboxGain?: number
+  /** Smoothed voxel sky/horizon cover `[0, 0.99]` at the active envProbe origin so cars near the probe are never double-darkened. */
+  readonly skyCover?: number
 }
 
 /** Diffuse L2 Spherical Harmonics sky irradiance input supplied to `HuskWorld` (mirrors `hero-mesh.ts` `HeroView.sky`). */
@@ -225,7 +227,7 @@ export const HUSK_ENV_STRUCT_WGSL = /* wgsl */ `
 struct HuskEnv {
   // x: probe weight (0..1, >0.01 enables envProbeTex sampling), y: maxMip, z: exposureScale, w: softboxGain
   probe: vec4f,
-  // x: sky SH exposure (hero-mesh scale), y: sky SH blend (0..1), z: sceneColorEnabled (1.0 when opaque snapshot is valid, 0.0 on fallback), w: reserved
+  // x: sky SH exposure (hero-mesh scale), y: sky SH blend (0..1), z: sceneColorEnabled (1.0 when opaque snapshot is valid, 0.0 on fallback), w: probeSkyCover (0..0.99 at active envProbe origin)
   sky: vec4f,
   // xy: active viewport UV scale (size / allocSize), zw: half-texel-inset max UV ((size - 0.5) / allocSize) for dynamic-res linear sampling (#2181)
   sceneColor: vec4f,
@@ -399,7 +401,8 @@ export function createHuskMaterialDefaults(device: GPUDevice): HuskMaterialDefau
       envWords[4] = 0; envWords[5] = 0
     }
     envWords[6] = sceneColorEnabled ? 1 : 0
-    envWords[7] = 0
+    const probeW = probe ? Math.max(0, Math.min(1, probe.weight ?? 1)) : 0
+    envWords[7] = probe && probeW > 0.01 ? Math.max(0, Math.min(0.99, probe.skyCover ?? 0)) : 0
     if (sceneColorEnabled && sceneColorUvScale) {
       envWords[8] = Math.max(0, Math.min(1, sceneColorUvScale[0]))
       envWords[9] = Math.max(0, Math.min(1, sceneColorUvScale[1]))

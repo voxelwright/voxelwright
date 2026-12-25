@@ -245,8 +245,23 @@ console.log('vehicle glass refraction copy split (#2181)')
   )
   const opaqueAt = src.indexOf('if (drawHusk && husk) husk.record(pass)')
   const copySplitAt = src.indexOf('overlayPass.glass(encoder, tail, to.size')
-  const glassAt = src.indexOf('if (drawHusk && husk) husk.recordGlass(tail)')
+  const glassAt = src.indexOf('husk.recordGlass(tail')
   check(opaqueAt > 0 && copySplitAt > opaqueAt && glassAt > copySplitAt, 'frame-overlays.ts schedules opaque -> overlayPass.glass copy -> husk.recordGlass in order')
+  // Inline reactive attachment on overlay-tbdr-glass when TAA + sculpted glass are active (zero extra pass).
+  {
+    const opR = createOverlayPass(), encR = standIn()
+    const pR = opR.begin(encR, 'colour', 'velocity', 'depth', [1280, 720])
+    opR.setGlassReactive('reactive')
+    const gR = opR.glass(encR, pR, [1280, 720], () => { encR.order.push('copy scene-color') })
+    gR.draw('husk-glass-react')
+    gR.end()
+    const [, glassReactPass] = encR.passes
+    check(
+      glassReactPass && JSON.stringify(glassReactPass.colors.map((c) => c.view)) === JSON.stringify(['colour', 'velocity', 'reactive'])
+      && glassReactPass.colors[0].loadOp === 'load' && glassReactPass.colors[1].loadOp === 'load' && glassReactPass.colors[2].loadOp === 'clear',
+      'overlay-tbdr-glass attaches cleared reactive mask inline for sculpted car glass with zero extra pass',
+    )
+  }
   const ghostsAt = src.indexOf('drawGhosts(pass, ghosts)')
   check(['husk.record(pass)', 'furnishing?.record(pass)', 'folk.record(pass)', 'catenaryWires.record(pass)', 'clothBanners.record(pass)', 'husk.ghosts(ghosts)', 'folk.ghosts(ghosts)'].every((c) => src.indexOf(c) > 0 && src.indexOf(c) < ghostsAt) && ghostsAt < copySplitAt,
     'people in passive mode and their cars are blended after all that is solid, and before the glass (#2447)')
@@ -262,6 +277,108 @@ console.log('vehicle glass refraction copy split (#2181)')
     && /sceneColorCopy\.destroy\(\)/.test(src),
     'frame-overlays.ts tier-gates sceneColorCopy on to.allocSize, exposes HuskWorld bindings with zero-alloc callback, and destroys on teardown',
   )
+}
+
+console.log('vehicle contact shade handover & exact world_los sky-cover wiring')
+{
+  const opticsSrc = readFileSync(new URL('../places/sf/main/frame-optics.ts', import.meta.url), 'utf8')
+  const overlayWiringSrc = readFileSync(new URL('../places/sf/main/overlay-wiring.ts', import.meta.url), 'utf8')
+  check(
+    /scratch\.dynShadowRan = sceneOut\.dynShadowRan/.test(opticsSrc)
+    && /shade\.prepare\([^\n]*, dynShadowRan, shadeEditSeq, shadeRoadEpoch\)/.test(src),
+    'the game passes dynShadowRan, editCount, and bay_road_epoch to shade.prepare',
+  )
+  check(
+    !/\(ph\.alive\.things\.length > 0 \|\| ph\.alive\.chunks\(\)\.length > 0\)[\s\S]{0,60}shade\.prepare/.test(src)
+    && /shadeList\.length > 0 && shade\.prepare\(/.test(src),
+    'frame-overlays.ts draw gate allows parked-only streets with 0 living things and 0 chunks',
+  )
+  check(
+    overlayWiringSrc.includes('shell.core.world_los') && !overlayWiringSrc.includes('createCoarseSkyLos'),
+    'SF overlay-wiring uses exact core.world_los with no coarse stepper',
+  )
+
+  // Behavioral zero-doubling parked↔landing↔living↔parked transition test using REAL `createModelsRender.meshShades()`:
+  const { createModelsRender } = await import('../../../kits/open-world/street/models-render.ts')
+  const { VehicleTable } = await import('../../../kits/open-world/street/vehicles.ts')
+  const vehicles = new VehicleTable()
+  const aliveThings = []
+  const livePoses = new Map()
+  const aliveMock = {
+    things: aliveThings,
+    riding: null,
+    where: (t) => livePoses.get(t) ?? null,
+    pieces: () => ({ body: null, worn: [] }),
+  }
+  const model = {
+    id: 'hoshi_wrt',
+    kind: 'car',
+    size: [44, 14, 19],
+    front: 0,
+    long: 44,
+    wide: 19,
+    variants: [],
+    motor: {
+      front: 0, steer: 0.55, top: 200,
+      feet: [
+        { at: [8, 3.2, 1.4], reach: 6 },
+        { at: [8, 3.2, 17.6], reach: 6 },
+        { at: [36, 3.2, 1.4], reach: 6 },
+        { at: [36, 3.2, 17.6], reach: 6 },
+      ],
+    },
+  }
+  const streetCar = {
+    id: 42, seed: 7, kind: 'parked', model, paint: -1,
+    x: 100, y: 12, z: 200, heading: 0.4, pitch: 0, roll: 0,
+    piece: null, shown: 'mesh', drawnAs: 'full',
+    lifecycle: { kind: 'parked' },
+  }
+  const mr = createModelsRender(
+    {
+      cars: new URL('https://example.invalid/cars/'),
+      hour: () => 13,
+      pieces: { add() { throw new Error('unexpected piece') }, detail: () => 0 },
+      alive: aliveMock,
+    },
+    vehicles,
+    { changedNear: () => false, hasLoadedGround: () => true, wheelAt: () => 12, roadAt: () => 12 },
+    { getSimTime: () => 1, getPendingCars: () => [], getParkedCars: () => [streetCar], getTrafficCars: () => [], getLivingCars: () => [] },
+  )
+  mr.drawn.add(streetCar)
+  const combinedShades = () => {
+    const out = []
+    for (const t of aliveThings) {
+      const w = aliveMock.where(t)
+      if (!w) continue
+      out.push({ at: w.at, yaw: 0, half: [22, 9.5], high: 14, lift: 0, cacheKey: t.id })
+    }
+    for (const s of mr.meshShades()) out.push(s)
+    return out
+  }
+  const sParked = combinedShades()
+  check(sParked.length === 1 && sParked[0].cacheKey === -43 && sParked[0].wheels?.length === 4, 'real meshShades() emits 1 parked car shade with 4 real wheels (0 living things)')
+  const thing = { id: 901, alive: true, size: [44, 14, 19] }
+  streetCar.lifecycle = { kind: 'waking' }
+  check(combinedShades().length === 1, 'real meshShades() keeps 1 shade during waking')
+  streetCar.lifecycle = { kind: 'landing', thing }
+  aliveThings.push(thing)
+  const sLanding = combinedShades()
+  check(sLanding.length === 1 && sLanding[0].cacheKey === -43, 'real meshShades() keeps 1 shade through landing before alive.where is live (no gap)')
+  livePoses.set(thing, { at: [100, 19, 200], rot: [0, 0, 0, 1] })
+  streetCar.lifecycle = { kind: 'living_idle', thing }
+  const sLivingOverlap = combinedShades()
+  check(sLivingOverlap.length === 1 && sLivingOverlap[0].cacheKey === 901, 'real meshShades() drops parked shade the instant alive.where is live (no doubling)')
+  streetCar.lifecycle = { kind: 'driven', thing }
+  check(combinedShades().length === 1 && combinedShades()[0].cacheKey === 901, 'real meshShades() stays deduplicated when driven')
+  mr.drawn.delete(streetCar)
+  check(combinedShades().length === 1, 'steady living car keeps 1 shade')
+  aliveThings.length = 0; livePoses.delete(thing)
+  streetCar.lifecycle = { kind: 'parked' }; streetCar.drawnAs = 'full'; mr.drawn.add(streetCar)
+  const sBack = combinedShades()
+  check(sBack.length === 1 && sBack[0].cacheKey === -43, 'real meshShades() restores parked shade cleanly on return to sleep')
+  streetCar.drawnAs = 'none'
+  check(mr.meshShades().length === 0, 'unloaded street car (drawnAs=none) emits 0 orphan shadows')
 }
 
 if (failures.length) { console.log(`\noverlay-pass: ${failures.length} failed`); process.exit(1) }

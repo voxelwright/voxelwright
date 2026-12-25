@@ -68,6 +68,7 @@ const ZERO_V3: readonly [number, number, number] = [0, 0, 0]
 const NDC_ZERO: readonly [number, number] = [0, 0]
 const NOOP_TREE_RECEIVE = (): void => {}
 const NO_SIGNS: readonly SignSpec[] = []
+const EMPTY_SHADES: readonly import('../../../../../engine/page/under.ts').Shade[] = []
 
 /** The pyramid's view is chosen during build (or reused from `far-cull` via `sharedSnapshot`). Only the indirect draws outside this graph are roots. */
 export function addOverlayCulling(
@@ -210,6 +211,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     sceneColorUvClamp: null,
   }
   const huskDriverScratch = { carKey: 0, rpm: 0, kmh: 0, gear: 0, throttle: 0 }
+  const probeSizeScratch: [number, number, number] = [44, 15, 20]
+  const probeOffScratch: [number, number, number] = [0, 7, 0]
   const huskDetachedPiecesScratch: Piece[] = []
   let huskWheelSparkAcc = 0
   const huskWheelSparkOptsScratch = { speed: 70, lasts: 0.45, size: 0.16, spread: 0.65 }
@@ -485,12 +488,14 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const huskOwns = huskActive && !off.has('husk') && !podiumActive ? huskActive : null
       const fallingList = falling ? falling.list() : null
       let probePos: readonly [number, number, number] | undefined
+      let probeAnchorPiece: Piece | undefined
       // Anchor the city envProbe to the player's ridden car or the nearest mesh-drawn car piece with 20% distance
       // hysteresis (0.64 on d^2) so equidistant cars never flicker the rolling cubemap origin. When no mesh car
       // is active, leave probePos undefined so envProbe incurs zero idle tracing cost (#961).
       if (probePos === undefined && huskActive && huskActive.hasVisible && !podiumActive && !off.has('husk')) {
         const ridden = ph?.alive.riding !== null && ph?.alive.riding !== undefined ? ph.alive.where(ph.alive.riding)?.at : undefined
         let bestPiece: Piece | undefined
+        let riddenPiece: Piece | undefined
         let riddenMesh = false
         if (fallingList) {
           let bestD2 = Infinity
@@ -500,7 +505,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             if (!p.meshDrawn || p.cellsCast) continue
             if (ridden) {
               const rdx = p.pos[0] - ridden[0], rdy = p.pos[1] - ridden[1], rdz = p.pos[2] - ridden[2]
-              if (rdx * rdx + rdy * rdy + rdz * rdz < 1600) riddenMesh = true
+              if (rdx * rdx + rdy * rdy + rdz * rdz < 1600) { riddenMesh = true; riddenPiece = p }
             }
             const dx = p.pos[0] - v.eye[0], dy = p.pos[1] - v.eye[1], dz = p.pos[2] - v.eye[2]
             const d2 = dx * dx + dy * dy + dz * dz
@@ -513,10 +518,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
         if (ridden && riddenMesh) {
           probePos = ridden
+          probeAnchorPiece = riddenPiece
           lastHuskProbePiece = undefined
         } else if (bestPiece) {
           lastHuskProbePiece = bestPiece
           probePos = bestPiece.pos
+          probeAnchorPiece = bestPiece
         } else {
           lastHuskProbePiece = undefined
         }
@@ -659,7 +666,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       // Shared TBDR overlay pass (#165): run all CPU prep, queue.writeBuffer uploads, and crumbs-compute BEFORE
       // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) (plus velocityView when TSR is active).
       const shadeLight = Math.max(march.day, march.tubeLights.active ? 0.94 : 0.52)
-      const drawShade = Boolean(shade && ph && !off.has('under') && (ph.alive.things.length > 0 || ph.alive.chunks().length > 0) && shade.prepare(to, v, ph.shades(), ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain, dynShadowRan))
+      const shadeList = shade && ph && !off.has('under') ? ph.shades() : EMPTY_SHADES
+      const shadeEditSeq = deps.getWorld?.()?.editCount ?? 0
+      const shadeRoadEpoch = deps.getRoadEpoch?.() ?? 0
+      const drawShade = Boolean(shade && ph && shadeList.length > 0 && shade.prepare(to, v, shadeList, ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain, dynShadowRan, shadeEditSeq, shadeRoadEpoch))
       const drawTracks = Boolean(roadTracks && ph && !off.has('under') && roadTracks.prepare(to, v, ph.groundUnder, overlayTemporal))
       const drawWheels = Boolean(!hideWheels && carWheels && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal, true, 0))
       if (falling) falling.farCut = off.has('fineFar') ? 600 : Infinity
@@ -720,6 +730,23 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         h.rain = march.rain
         h.simTimeSec = seconds
         h.dtSec = dt
+        h.skyLos = deps.skyLos
+        h.probePos = envProbeNow ? probePos : null
+        if (envProbeNow && probeAnchorPiece) {
+          const pCell = probeAnchorPiece.cell
+          const bSize = probeAnchorPiece.born.size
+          const bCom = probeAnchorPiece.born.com
+          probeSizeScratch[0] = bSize[0] * pCell; probeSizeScratch[1] = bSize[1] * pCell; probeSizeScratch[2] = bSize[2] * pCell
+          probeOffScratch[0] = bCom[0] * pCell; probeOffScratch[1] = bCom[1] * pCell; probeOffScratch[2] = bCom[2] * pCell
+          h.probeSize = probeSizeScratch
+          h.probeOff = probeOffScratch
+        } else {
+          h.probeSize = null
+          h.probeOff = null
+        }
+        h.probeCut = Boolean(envProbeOptsScratch.cameraCut)
+        h.worldEditSeq = shadeEditSeq
+        h.worldRoadEpoch = shadeRoadEpoch
         h.reducedMotion = Boolean(huskReducedMotion?.matches)
         huskDetachedPiecesScratch.length = 0
         if (husk.sculptedModels?.length && ph?.moving.size) {
@@ -917,6 +944,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         )
         accumOverlayFrameStats(overlayGraph.execute(encoder))
       }
+      let glassWroteReactive = false
       if (overlayMask) {
         paceRan(PACE_GPU_PIECES_HERO)
         const pass = overlayPass.begin(encoder, to.color, taaActive ? march.velocityView : null, to.depth, to.size)
@@ -951,18 +979,30 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawTubes) march.tubeLights.record(tail)
         if (drawBeacons) racing?.recordBeacons(tail)
         if (drawGlow) glowing?.record(tail)
+        const taaPassForGlass = getTaaPass()
+        const glassReactiveView =
+          drawHusk && husk && taaActive && taaPassForGlass && husk.glassReactiveReady?.()
+            ? taaPassForGlass.reactiveTarget(to.allocSize ?? to.size)
+            : null
+        const glassInlineReactive = Boolean(copySceneColorForGlass && glassReactiveView && !drawSource && !drawVoxelGlass)
         // Opaque -> scene-color snapshot copy -> transparent vehicle glass split (#2181, tier >= med, 0 copy cost on min/low).
         if (copySceneColorForGlass) {
           sceneColorCopyEncoder = encoder
           sceneColorCopySrc = to.texture
           sceneColorCopySize = to.size
+          overlayPass.setGlassReactive(glassInlineReactive ? glassReactiveView : null)
           tail = overlayPass.glass(encoder, tail, to.size, runSceneColorCopy)
           sceneColorCopyEncoder = null
           sceneColorCopySrc = null
         }
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(tail)
-        if (drawHusk && husk) husk.recordGlass(tail)
+        if (drawHusk && husk) {
+          if (glassReactiveView && !glassInlineReactive) tail = overlayPass.carGlass(encoder, tail, to.size, glassReactiveView)
+          husk.recordGlass(tail, Boolean(glassReactiveView))
+          glassWroteReactive = Boolean(glassReactiveView)
+          if (glassReactiveView && !glassInlineReactive && drawVoxelGlass && falling) tail = overlayPass.tail(encoder, tail, to.size, false)
+        }
         if (drawVoxelGlass && falling) falling.recordGlass(tail)
         tail.end()
         if (anyOverlayAux) {
@@ -1031,6 +1071,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         census.pieceFaces = drawPieces ? ps.faces : 0
       }
       // Froxel fog, contact grounding and the effects that only read depth follow the shared overlay pass.
+      resultScratch.glassWroteReactive = glassWroteReactive
       postFx.record(frameInput, resultScratch)
 
       // What the engine's plugins draw (plugins.ts `passes`): after the world and whoever is in it, before the wand's marker.

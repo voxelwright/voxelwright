@@ -54,6 +54,12 @@ export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: Ret
     getGpuSdfSculpt: () => gpuSvc.pipelines!.gpuSdfSculpt,
     getVolClouds: () => gpuSvc.pipelines!.volClouds,
     getWorld: () => gpuSvc.world,
+    getRoadEpoch: () => shell.core.bay_road_epoch?.() ?? 0,
+    skyLos: shell.core.world_los
+      ? (ax, ay, az, bx, by, bz) => shell.core.world_los!(ax, ay, az, bx, by, bz)
+      : (shell.core.world_clear_way
+        ? (ax, ay, az, bx, by, bz) => (shell.core.world_clear_way!(ax, ay, az, bx - ax, by - ay, bz - az) >= 0.99 ? 1 : 0)
+        : undefined),
     groundAtM: (xM, zM) => { const g = shell.core.ground_at(Math.round(xM * 10), Math.round(zM * 10)); return g > -25 ? g / 10 : null },
     getCombat: () => worldUi.combat,
     getStaff: () => gpuSvc.pipelines!.staff,

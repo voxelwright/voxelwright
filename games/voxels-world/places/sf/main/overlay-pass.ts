@@ -19,13 +19,17 @@ export interface OverlayPass {
    * `crumbsInline`, for a paired trace) `pass` goes on.
    */
   tail(encoder: GPUCommandEncoder, pass: GPURenderPassEncoder, size: readonly [number, number], inline: boolean): GPURenderPassEncoder
+  /** Sets optional cleared TAA reactive view for the next `glass()` pass (null restores colour+velocity only). */
+  setGlassReactive(reactive: GPUTextureView | null): void
   /**
    * Clean opaque -> scene-color snapshot copy -> transparent vehicle glass boundary (#2181):
    * ends `pass`, invokes `beforeGlass()` outside any render pass (e.g. `copyTextureToTexture` from the scene target
-   * into the read-only refraction snapshot), and begins `overlay-tbdr-glass` with colour, optional velocity, and depth
-   * all loaded over the same viewport/scissor.
+   * into the read-only refraction snapshot), and begins `overlay-tbdr-glass` with colour, optional velocity, optional
+   * TAA reactive mask (cleared to 0 when bound), and depth all loaded over the same viewport/scissor.
    */
-  glass(encoder: GPUCommandEncoder, pass: GPURenderPassEncoder, size: readonly [number, number], beforeGlass: () => void): GPURenderPassEncoder
+  glass(encoder: GPUCommandEncoder, pass: GPURenderPassEncoder, size: readonly [number, number], beforeGlass: () => void, reactive?: GPUTextureView | null): GPURenderPassEncoder
+  /** Switches to a 3-target pass (`color`, `velocity`, cleared `reactive`) for sculpted vehicle glass when other glass passes share the frame. */
+  carGlass(encoder: GPUCommandEncoder, pass: GPURenderPassEncoder, size: readonly [number, number], reactive: GPUTextureView): GPURenderPassEncoder
   /** What lies in the air over all that is solid (span-fog.ts): ends `pass`, has `draw` read its depth and lay itself over its colour, and begins a pass for what shines through it. */
   air(encoder: GPUCommandEncoder, pass: GPURenderPassEncoder, size: readonly [number, number], draw: () => void): GPURenderPassEncoder
 }
@@ -37,11 +41,19 @@ export function createOverlayPass(): OverlayPass {
     { view: NO_VIEW, loadOp: 'load', storeOp: 'store' },
     { view: NO_VIEW, loadOp: 'load', storeOp: 'store' },
   ]
+  const color3: [GPURenderPassColorAttachment, GPURenderPassColorAttachment, GPURenderPassColorAttachment] = [
+    { view: NO_VIEW, loadOp: 'load', storeOp: 'store' },
+    { view: NO_VIEW, loadOp: 'load', storeOp: 'store' },
+    { view: NO_VIEW, loadOp: 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store' },
+  ]
   const depthFirst: GPURenderPassDepthStencilAttachment = { view: NO_VIEW, depthLoadOp: 'load', depthStoreOp: 'store' }
   const depthTail: GPURenderPassDepthStencilAttachment = { view: NO_VIEW, depthLoadOp: 'load', depthStoreOp: 'store' }
   const first: GPURenderPassDescriptor = { label: 'overlay-tbdr', colorAttachments: color1, depthStencilAttachment: depthFirst }
   const tailDesc: GPURenderPassDescriptor = { label: 'overlay-tbdr-crumbs', colorAttachments: color1, depthStencilAttachment: depthTail }
   const glassDesc: GPURenderPassDescriptor = { label: 'overlay-tbdr-glass', colorAttachments: color1, depthStencilAttachment: depthTail }
+  const carGlassDesc: GPURenderPassDescriptor = { label: 'overlay-tbdr-car-glass', colorAttachments: color3, depthStencilAttachment: depthTail }
+  let hasVelocity = false
+  let nextGlassReactive: GPUTextureView | null = null
   const frame = (pass: GPURenderPassEncoder, size: readonly [number, number]) => {
     pass.setViewport(0, 0, size[0], size[1], 0, 1)
     pass.setScissorRect(0, 0, size[0], size[1])
@@ -49,8 +61,16 @@ export function createOverlayPass(): OverlayPass {
   }
   return {
     begin(encoder, color, velocity, depth, size) {
-      if (velocity) { color2[0].view = color; color2[1].view = velocity; first.colorAttachments = color2 }
-      else { color1[0].view = color; first.colorAttachments = color1 }
+      hasVelocity = Boolean(velocity)
+      nextGlassReactive = null
+      if (velocity) {
+        color2[0].view = color; color2[1].view = velocity
+        color3[0].view = color; color3[1].view = velocity
+        first.colorAttachments = color2
+      } else {
+        color1[0].view = color
+        first.colorAttachments = color1
+      }
       depthFirst.view = depth
       depthTail.view = depth
       tailDesc.colorAttachments = first.colorAttachments
@@ -62,10 +82,26 @@ export function createOverlayPass(): OverlayPass {
       pass.end()
       return frame(encoder.beginRenderPass(tailDesc), size)
     },
-    glass(encoder, pass, size, beforeGlass) {
+    setGlassReactive(reactive) {
+      nextGlassReactive = reactive
+    },
+    glass(encoder, pass, size, beforeGlass, reactive = null) {
       pass.end()
       beforeGlass()
+      const reactView = reactive ?? nextGlassReactive
+      nextGlassReactive = null
+      if (reactView && hasVelocity) {
+        color3[2].view = reactView
+        glassDesc.colorAttachments = color3
+      } else {
+        glassDesc.colorAttachments = first.colorAttachments
+      }
       return frame(encoder.beginRenderPass(glassDesc), size)
+    },
+    carGlass(encoder, pass, size, reactive) {
+      pass.end()
+      color3[2].view = reactive
+      return frame(encoder.beginRenderPass(carGlassDesc), size)
     },
     air(encoder, pass, size, draw) {
       pass.end()

@@ -197,6 +197,12 @@ function schlickF(c, f0) {
   return f0 + (1 - f0) * (x2 * x2 * x)
 }
 
+function schlickRoughF(c, f0, rough) {
+  const x = 1 - clamp(c, 0, 1)
+  const x2 = x * x
+  return f0 + (Math.max(1 - rough, f0) - f0) * (x2 * x2 * x)
+}
+
 function evalNormalSlope(panel, fw, m, coatKnob = 1.0) {
   const fSafe = Math.max(fw, 0)
   if (!(m.flags[0] > 0.5 && m.flags[1] < 0.5 && m.optics[1] <= 0.001 && fSafe < 0.5)) {
@@ -388,7 +394,7 @@ function evalPaintRadiance({
   if (isPaint) {
     const repaintW = clamp(paintColorA, 0, 1)
     const fin = decodeFinish(m, surf, paintFinish, repaintW)
-    const clearF = schlickF(nv, 0.04) * surf.coat
+    const clearF = schlickRoughF(nv, 0.04, surf.coatR) * surf.coat
     const trans = 1 - clearF
     const directTrans = trans * (1 - surf.coat * schlickF(nl, 0.04))
 
@@ -428,7 +434,7 @@ function evalPaintRadiance({
     }
 
     if (surf.coat > 0.001) {
-      const deltaCoatF = Math.max(schlickF(nv, 0.046) - schlickF(nv, 0.04), 0) * surf.coat
+      const deltaCoatF = Math.max(schlickRoughF(nv, 0.046, surf.coatR) - schlickRoughF(nv, 0.04, surf.coatR), 0) * surf.coat
       for (let c = 0; c < 3; c++) {
         const rawPolish = lacquer[c] * (deltaCoatF * reflGain)
         outLit[c] += rawPolish / (1 + rawPolish * 0.35)
@@ -515,9 +521,27 @@ function evalPaintRadiance({
 
   // Verify settled Early-Z entry points remain zero-discard after composition.
   const composed = composeSculptedCarShaders()
-  for (const fn of ['fs_sculpted', 'fs_sculpted_vel', 'fs_sculpted_glass', 'fs_sculpted_glass_vel', 'fs_sculpted_aux']) {
+  for (const fn of ['fs_sculpted', 'fs_sculpted_vel', 'fs_sculpted_glass', 'fs_sculpted_glass_vel', 'fs_sculpted_glass_vel_react', 'fs_sculpted_aux']) {
     assert.equal(extractFnBody(composed.color, fn).includes('discard'), false, `settled entry point ${fn} must remain zero-discard`)
   }
+
+  // Step 1 specular stability checks: Kaplanyan-Hill specular AA variance and roughness-aware clearcoat IBL Fresnel.
+  assert.ok(
+    composed.color.includes('let variance = min(0.015, (dot(dx, dx) + dot(dy, dy)) * 0.12);'),
+    'sculptedLitCore must apply Kaplanyan-Hill geometric specular AA variance (scale 0.12, cap 0.015)',
+  )
+  assert.ok(
+    composed.color.includes('let clearF = schlickRoughF(nv, vec3f(0.04), surf.coatR).r * surf.coat;'),
+    'clearcoat IBL Fresnel must use roughness-aware schlickRoughF',
+  )
+  assert.ok(
+    bodies.vehiclePbrPaintRadiance.includes('let clearF = schlickRoughF(litEnv.nv, vec3f(0.04), surf.coatR).r * surf.coat;'),
+    'vehiclePbrPaintRadiance clearF must use roughness-aware schlickRoughF',
+  )
+  assert.ok(
+    schlickRoughF(0.05, 0.04, 0.75) < schlickRoughF(0.05, 0.04, 0.065) * 0.35,
+    'rough clearcoat must strongly damp grazing IBL Fresnel vs glossy clearcoat',
+  )
 
   // Verify zero WGSL reserved keywords used as variable or parameter identifiers.
   const reserved = ['patch', 'half', 'far', 'filter', 'sample', 'cast', 'pass', 'from']

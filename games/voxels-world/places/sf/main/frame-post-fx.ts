@@ -292,7 +292,7 @@ export function createPostOverlayFx(
 
       // Before the fog: smoke's solid flames write depth, and the fog's composite finds its depth edges in `prepareApply`.
       const reactiveView = taaActive && taaPass ? taaPass.reactiveTarget(to.allocSize ?? to.size) : null
-      let reactiveWritten = false
+      let reactiveWritten = Boolean(result.glassWroteReactive && reactiveView)
       let drawPuffs = false
       // The driven car's boost flame is the Mach-diamond pass's whenever it can draw it; the puffs' jet is the
       // fallback for when it cannot: off on this tier, or not loaded yet (#2095).
@@ -424,7 +424,7 @@ export function createPostOverlayFx(
         smoke.billowsEnabled = billowsAsked && !off.has('billows')
         // Smoke, steam and flames are effects, not surfaces: debug views leave them out (#584).
         if (!off.has('puffs') && (falling?.debugView ?? 'beauty') === 'beauty') {
-          drawPuffs = smoke.prepare(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal, reactiveView, true)
+          drawPuffs = smoke.prepare(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal, reactiveView, !reactiveWritten)
           if (smoke.billowsWroteReactive) reactiveWritten = true
         }
       }

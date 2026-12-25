@@ -381,6 +381,33 @@ console.log('vehicle-pbr-glass: verifying Wave 2.1b glass PBR & cockpit rain cli
     assert.equal(violations.length, 0, `${rel} pipeline-registry-lint violations: ${JSON.stringify(violations)}`)
   }
   ok('WGSL composition, single-exit anchors, exact formula pins, zero-discard & pipeline-registry-lint')
+
+  // Step 1 glass TSR checks: settled glass entry points stay zero-discard, preserve background/interior velocity
+  // on transparent glass (velWeight = 0.0), write rigid velocity on mirrors/frit (velWeight = 1.0), and emit a
+  // Fresnel/glint-weighted TAA reactive mask in `fs_sculpted_glass_vel_react`.
+  for (const fn of ['fs_sculpted_glass_vel', 'fs_sculpted_glass_vel_react']) {
+    const body = extractFnBody(a.color, fn)
+    assert.ok(!/\bdiscard\b/.test(body), `${fn} must stay zero-discard`)
+  }
+  assert.ok(a.color.includes('struct SculptedGlassVelOut'), 'glass velocity output struct present')
+  assert.ok(a.color.includes('struct SculptedGlassVelReactOut'), 'glass velocity+reactive output struct present')
+  assert.ok(
+    a.color.includes('let opaqueGlass = (isMirror || fritMask >= 0.75) && outColor.a > 0.001;'),
+    'glass velocity gating restricts rigid velocity writes to opaque mirrors & ceramic frit',
+  )
+  assert.ok(
+    a.color.includes('velWeight = select(0.0, 1.0, opaqueGlass);'),
+    'transparent glass emits velWeight = 0.0 so background/cabin velocity is preserved',
+  )
+  assert.ok(
+    a.color.includes('let reflOnly = (litEnvState.lacquer * fOuter + reflSun + reflTube) * (litEnvState.reflGain * cabinGlassOcc * holeReflKeep * exposure);'),
+    'glass reactive weight evaluates reflection-only radiance without background refraction',
+  )
+  assert.ok(
+    a.color.includes('reactive = select(0.0, clamp(reflDom * 0.80, 0.0, 0.80), reflDom > 0.025) * alphaGate;'),
+    'clear glass outputs exact 0.0 reactive weight unless reflection dominates',
+  )
+  ok('sculpted glass TSR velocity gating (mirrors/frit vs transparent) & reflection-only reactive mask pins')
 }
 
 // ── 2. Screen-space refraction UV clamping within huskEnv.sceneColor ─────────
@@ -878,14 +905,16 @@ if (RUN_GPU) {
 
     const gpuReport = await page.evaluate(async () => {
       const [
-        { openGpu },
-        { SCULPTED_CAR_COLOR_WGSL },
+        { openGpu, shader, camera },
+        { SCULPTED_BINDINGS, SCULPTED_CAR_COLOR_WGSL },
         { LIT_WORDS },
-        { GLOBALS_BYTES },
+        { GLOBALS_BYTES, VELOCITY_FORMAT },
         { TUBE_LIGHTS_BYTES },
         { packWorkbenchKnobs, defaultWorkbenchKnobs, WORKBENCH_KNOBS_BYTES },
         { HUSK_ENV_WORDS },
         { LIGHTS_BYTES },
+        { SCULPTED_POSE_WORDS },
+        { createTaa, REACTIVE_FORMAT, upscaleJitter },
       ] = await Promise.all([
         import('/probe/gpu.ts'),
         import('/page/sculpted-car-shader.ts'),
@@ -895,6 +924,8 @@ if (RUN_GPU) {
         import('/page/workbench-knobs.ts'),
         import('/page/husk-materials.ts'),
         import('/page/lights.ts'),
+        import('/page/sculpted-car-rig.ts'),
+        import('/page/taa.ts'),
       ])
       const gpu = await openGpu()
       const device = gpu.device
@@ -1000,6 +1031,36 @@ struct GlassProbeV {
     inV, m, surf, litEnvState, 0.01, envF,
     vec3f(0.0), vec3f(0.0), lac * envF, lac * 0.04,
     bulbs, VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0), VehicleGlassBulletHoleMod(0.0, 0.0, 0.0, vec2f(0.0)), lampDmg,
+  );
+}
+
+// Drives the unmodified composed fs_sculpted_glass_vel_react entry point directly with controlled normal, view & motion.
+struct GlassTsrCase {
+  normalAndMat: vec4f, // xyz: normal, w: matIdx
+  velAndBaseA: vec4f,  // xy: car velocity in UV space, z: base alpha, w: metal override
+}
+@group(2) @binding(0) var<uniform> tsrCase: GlassTsrCase;
+
+@vertex fn vs_glass_tsr_probe(@builtin(vertex_index) vid: u32) -> SculptedV {
+  let x = select(-1.0, 1.0, vid == 1u || vid == 2u || vid == 4u);
+  let y = select(-1.0, 1.0, vid == 2u || vid == 4u || vid == 5u);
+  let cur = vec4f(0.0, 0.0, 0.5, 1.0);
+  // sculptedVelocity = (prev.xy/prev.w - cur.xy/cur.w) * vec2f(0.5, -0.5) => prev = cur + vel * (2, -2)
+  let prev = vec4f(tsrCase.velAndBaseA.x * 2.0, tsrCase.velAndBaseA.y * -2.0, 0.5, 1.0);
+  let matIdx = u32(tsrCase.normalAndMat.w + 0.5);
+  return SculptedV(
+    vec4f(x, y, 0.5, 1.0),
+    vec3f(0.0, 0.0, 0.0),
+    normalize(tsrCase.normalAndMat.xyz),
+    vec4f(1.0, 0.0, 0.0, 1.0),
+    vec2f(0.5, 0.5),
+    vec4f(1.0, 1.0, 1.0, tsrCase.velAndBaseA.z),
+    vec4u(0u, matIdx, 0u, 0u),
+    cur,
+    prev,
+    vec3f(0.0, 20.0, 0.0),
+    0u,
+    0.0,
   );
 }
 `
@@ -1174,6 +1235,13 @@ struct GlassProbeV {
       setMat(4, { optics: [0.04, 0.05, 0, 0], flags: [0, 0, 0, 0] })
       const matBuf = device.createBuffer({ size: matData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(matBuf, 0, matData)
+      const poseData = new Float32Array(SCULPTED_POSE_WORDS)
+      for (let b = 0; b < 28; b++) {
+        const o = b * 16
+        poseData[o] = 1; poseData[o + 5] = 1; poseData[o + 10] = 1; poseData[o + 15] = 1
+      }
+      const poseBuf = device.createBuffer({ size: poseData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(poseBuf, 0, poseData)
 
       const runCase = async ({
         blended = false,
@@ -1215,6 +1283,7 @@ struct GlassProbeV {
             { binding: 0, resource: { buffer: uBuf } },
             { binding: 3, resource: { buffer: tubeBuf } },
             { binding: 4, resource: { buffer: knobsBuf } },
+            { binding: 15, resource: { buffer: poseBuf } },
             { binding: 16, resource: { buffer: matBuf } },
           ],
         })
@@ -1409,6 +1478,329 @@ struct GlassProbeV {
         draws: [{ n: [0, 0, 1], v: [0, 0, 1], matIdx: 4, metal: 0.96, lacquer: 0.5 }],
       })
 
+      // G8: Behavioral GPU check of unmodified `fs_sculpted_glass_vel_react` + real `TaaPass`!
+      const oneWhiteTex = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      device.queue.writeTexture({ texture: oneWhiteTex }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1])
+      const oneNormTex = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      device.queue.writeTexture({ texture: oneNormTex }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, [1, 1])
+      const oneSunMap = device.createTexture({ size: [1, 1, 2], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      device.queue.writeTexture({ texture: oneSunMap, origin: [0, 0, 0] }, makeHalfData(1, 1, () => [1, 1, 1, 1]), { bytesPerRow: 8 }, [1, 1, 1])
+      device.queue.writeTexture({ texture: oneSunMap, origin: [0, 0, 1] }, makeHalfData(1, 1, () => [1, 1, 1, 1]), { bytesPerRow: 8 }, [1, 1, 1])
+      const skyShBuf = device.createBuffer({ size: 9 * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const modelParamsBuf = device.createBuffer({ size: 7 * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const crashMetaBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      const flatSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+
+      // 8x8 bright sunlit sceneColorTex (rgb = [8.0, 7.5, 6.5]) to verify background radiance NEVER triggers glass reactive!
+      const brightBgTex = device.createTexture({ size: [8, 8], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      device.queue.writeTexture({ texture: brightBgTex }, makeHalfData(8, 8, () => [8.0, 7.5, 6.5, 1.0]), { bytesPerRow: 8 * 8 }, [8, 8])
+
+      // 1x1x6 calm vs bright env cubemaps for clear-window vs mirror/reflection tests.
+      const calmCube = device.createTexture({ size: [1, 1, 6], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      const calmFace = makeHalfData(1, 1, () => [0.20, 0.25, 0.35, 1.0])
+      for (let face = 0; face < 6; face++) device.queue.writeTexture({ texture: calmCube, origin: [0, 0, face] }, calmFace, { bytesPerRow: 8 }, [1, 1, 1])
+
+      // Materials for G8: 0 = clear solar window, 2 = ceramic frit (role 7), 4 = mirror (metal 0.96, role 6).
+      const tsrMatData = new Float32Array(32 * 5)
+      const setTsrMat = (idx, { mr, optics, flags }) => {
+        const o = idx * 32
+        tsrMatData.set([0.05, 0.07, 0.09, 1.0], o)
+        tsrMatData.set(mr, o + 4)
+        tsrMatData.set(optics, o + 12)
+        tsrMatData.set(flags, o + 20)
+      }
+      setTsrMat(0, { mr: [0.06, 0.0, 1.0, 0.065], optics: [0.04, 0.92, 0, 0], flags: [0, 0, 0, 1] })
+      setTsrMat(1, { mr: [0.06, 0.0, 1.0, 0.065], optics: [0.04, 0.94, 0, 0], flags: [0, 1, 0, 0] })
+      setTsrMat(2, { mr: [0.10, 0.0, 1.0, 0.065], optics: [0.04, 0.92, 0, 0], flags: [0, 0, 0, 7] })
+      setTsrMat(3, { mr: [0.06, 0.0, 1.0, 0.065], optics: [0.05, 0.96, 0, 0], flags: [0, 0, 0, 2] })
+      setTsrMat(4, { mr: [0.05, 0.96, 1.0, 0.065], optics: [0.04, 0.05, 0, 0], flags: [0, 0, 0, 6] })
+      const tsrMatBuf = device.createBuffer({ size: tsrMatData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(tsrMatBuf, 0, tsrMatData)
+
+      const glassVelBlend = {
+        color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+        alpha: { srcFactor: 'one', dstFactor: 'zero' },
+      }
+      const glassReactBlend = {
+        color: { srcFactor: 'one', dstFactor: 'one', operation: 'max' },
+        alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'max' },
+      }
+      const tsrGlassPipe = await device.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module: mod, entryPoint: 'vs_glass_tsr_probe' },
+        fragment: {
+          module: mod,
+          entryPoint: 'fs_sculpted_glass_vel_react',
+          constants: { SCULPTED_CRASH_DEFORM: 0 },
+          targets: [
+            { format: 'rgba16float', blend: blendState },
+            { format: VELOCITY_FORMAT, blend: glassVelBlend },
+            { format: REACTIVE_FORMAT, blend: glassReactBlend },
+          ],
+        },
+      })
+
+      const BG_VEL = [-0.25, 0.125]
+      const CAR_VEL = [0.5, -0.25]
+      const runTsrGlass = async ({ n, matIdx, sunDir, sunIntensity = 0.0, baseA = 1.0, skyZ = 1.0, probeCube = calmCube }) => {
+        const uTsr = new Float32Array(LIT_WORDS)
+        uTsr.set(uData.subarray(0, 16), 0)
+        uTsr.set([0, 0, 5, 1.0], 68) // eye.w = 1 enables sculptedVelocity
+        uTsr.set([sunDir[0], sunDir[1], sunDir[2], sunIntensity], 72)
+        uTsr.set([1.0, 0.98, 0.95, 1.0], 76)
+        uTsr.set([0.08, 0.10, 0.12, 1.0], 80) // ambient.w = 1.0 exposure
+        const uTsrBuf = device.createBuffer({ size: uTsr.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+        device.queue.writeBuffer(uTsrBuf, 0, uTsr)
+
+        const gTsr = new Float32Array(GLOBALS_BYTES / 4)
+        gTsr[26] = 1.0
+        device.queue.writeBuffer(globalsBuf, 0, gTsr)
+        const envW = new Float32Array(HUSK_ENV_WORDS)
+        envW.set([1.0, 0.0, 1.0, 1.0], 0)
+        envW.set([1.0, 0.0, skyZ, 0.0], 4)
+        envW.set([1.0, 1.0, 7.5 / 8, 7.5 / 8], 8)
+        device.queue.writeBuffer(huskEnvBuf, 0, envW)
+
+        const tsrCaseBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+        device.queue.writeBuffer(tsrCaseBuf, 0, new Float32Array([n[0], n[1], n[2], matIdx, CAR_VEL[0], CAR_VEL[1], baseA, 0]))
+
+        const tsrBg0 = device.createBindGroup({
+          layout: tsrGlassPipe.getBindGroupLayout(0),
+          entries: [
+            { binding: SCULPTED_BINDINGS.UNIFORM, resource: { buffer: uTsrBuf } },
+            { binding: SCULPTED_BINDINGS.ALBEDO_TEX, resource: oneWhiteTex.createView() },
+            { binding: SCULPTED_BINDINGS.ALBEDO_SAMPLER, resource: flatSampler },
+            { binding: SCULPTED_BINDINGS.TUBE_LIGHTS, resource: { buffer: tubeBuf } },
+            { binding: SCULPTED_BINDINGS.KNOBS, resource: { buffer: knobsBuf } },
+            { binding: SCULPTED_BINDINGS.NORMAL_TEX, resource: oneNormTex.createView() },
+            { binding: SCULPTED_BINDINGS.MATERIAL_TEX, resource: oneWhiteTex.createView() },
+            { binding: SCULPTED_BINDINGS.POSE_STORAGE, resource: { buffer: poseBuf } },
+            { binding: SCULPTED_BINDINGS.MATERIAL_STORAGE, resource: { buffer: tsrMatBuf } },
+            { binding: SCULPTED_BINDINGS.EMISSIVE_TEX, resource: oneWhiteTex.createView() },
+            { binding: SCULPTED_BINDINGS.COAT_ROUGH_TEX, resource: oneWhiteTex.createView() },
+            { binding: SCULPTED_BINDINGS.SHEEN_TEX, resource: oneWhiteTex.createView() },
+            { binding: SCULPTED_BINDINGS.PALETTE_SAMPLER, resource: flatSampler },
+            { binding: SCULPTED_BINDINGS.MODEL_PARAMS, resource: { buffer: modelParamsBuf } },
+            { binding: SCULPTED_BINDINGS.CRASH_META_STORAGE, resource: { buffer: crashMetaBuf } },
+          ],
+        })
+        const tsrBg1 = device.createBindGroup({
+          layout: tsrGlassPipe.getBindGroupLayout(1),
+          entries: [
+            { binding: 0, resource: { buffer: globalsBuf } },
+            { binding: 1, resource: oneSunMap.createView({ dimension: '2d-array' }) },
+            { binding: 2, resource: { buffer: localLightsBuf } },
+            { binding: 3, resource: probeCube.createView({ dimension: 'cube' }) },
+            { binding: 4, resource: envSamp },
+            { binding: 5, resource: { buffer: skyShBuf } },
+            { binding: 6, resource: { buffer: huskEnvBuf } },
+            { binding: 7, resource: brightBgTex.createView() },
+            { binding: 8, resource: scSampler },
+          ],
+        })
+        const tsrBg2 = device.createBindGroup({
+          layout: tsrGlassPipe.getBindGroupLayout(2),
+          entries: [{ binding: 0, resource: { buffer: tsrCaseBuf } }],
+        })
+
+        const colT = device.createTexture({ size: [4, 4], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+        const velT = device.createTexture({ size: [4, 4], format: VELOCITY_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+        const rctT = device.createTexture({ size: [4, 4], format: REACTIVE_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+        const velRead = device.createBuffer({ size: 256 * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+        const rctRead = device.createBuffer({ size: 256 * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+
+        const enc = device.createCommandEncoder()
+        const pass = enc.beginRenderPass({
+          colorAttachments: [
+            { view: colT.createView(), loadOp: 'clear', clearValue: { r: 8.0, g: 7.5, b: 6.5, a: 1.0 }, storeOp: 'store' },
+            { view: velT.createView(), loadOp: 'clear', clearValue: { r: BG_VEL[0], g: BG_VEL[1], b: 0, a: 0 }, storeOp: 'store' },
+            { view: rctT.createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' },
+          ],
+        })
+        pass.setPipeline(tsrGlassPipe)
+        pass.setBindGroup(0, tsrBg0)
+        pass.setBindGroup(1, tsrBg1)
+        pass.setBindGroup(2, tsrBg2)
+        pass.draw(6)
+        pass.end()
+        enc.copyTextureToBuffer({ texture: velT }, { buffer: velRead, bytesPerRow: 256 }, [4, 4])
+        enc.copyTextureToBuffer({ texture: rctT }, { buffer: rctRead, bytesPerRow: 256 }, [4, 4])
+        device.queue.submit([enc.finish()])
+
+        await Promise.all([velRead.mapAsync(GPUMapMode.READ), rctRead.mapAsync(GPUMapMode.READ)])
+        const vHalf = new Uint16Array(velRead.getMappedRange())
+        const velOut = [unpackF16(vHalf[0]), unpackF16(vHalf[1])]
+        const reactOut = new Uint8Array(rctRead.getMappedRange())[0] / 255
+        velRead.unmap(); rctRead.unmap()
+        colT.destroy(); velT.destroy(); rctT.destroy()
+        velRead.destroy(); rctRead.destroy(); uTsrBuf.destroy(); tsrCaseBuf.destroy()
+        return { velOut, reactOut }
+      }
+
+      const tsrClearSunlit = await runTsrGlass({ n: [0, 0, 1], matIdx: 0, sunDir: [0, 1, 0], sunIntensity: 3.0, skyZ: 1.0 })
+      const tsrGrazing = await runTsrGlass({ n: [0.995, 0, 0.100], matIdx: 0, sunDir: [0, 1, 0], sunIntensity: 1.0, skyZ: 1.0 })
+      const tsrSunGlint = await runTsrGlass({ n: [0, 0, 1], matIdx: 0, sunDir: [0, 0, 1], sunIntensity: 4.0, skyZ: 1.0 })
+      const tsrMirror = await runTsrGlass({ n: [0, 0, 1], matIdx: 4, sunDir: [0, 1, 0], sunIntensity: 2.0, skyZ: 1.0, probeCube: envCube })
+      const tsrFrit = await runTsrGlass({ n: [0, 0, 1], matIdx: 2, sunDir: [0, 1, 0], sunIntensity: 2.0, skyZ: 1.0 })
+
+      // Real TaaPass behavioral check:
+      //  1) Fine wire detail behind clear sunlit glass (using `tsrClearSunlit.reactOut`) matches baseline (<= 1.02x RMSE, <= 1.05x shimmer).
+      //  2) Moving specular reflection glint (using `tsrSunGlint.reactOut`) cuts ghost trail >= 50% vs zero reactive mask.
+      const TW = 160, TH = 80, tSize = [TW, TH]
+      const mkT = (format) => device.createTexture({
+        format, size: tSize,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+      })
+      const tCol = mkT('rgba16float'), tVel = mkT(VELOCITY_FORMAT), tDep = mkT('depth32float'), tRct = mkT(REACTIVE_FORMAT), tRef = mkT('rgba16float')
+      const tUni = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const tMod = await shader(device, 'glass-tsr-behavior', /* wgsl */ `
+struct U { size: vec2f, jitter: vec2f, mode: f32, reactVal: f32, frame: f32, pad: f32, stepPx: vec2f, pad2: vec2f }
+@group(0) @binding(0) var<uniform> u: U;
+const OUT = vec2f(160.0, 80.0);
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.5, 1.0);
+}
+fn wires(p: vec2f) -> vec3f {
+  let h = abs(fract((p.y + p.x * 0.13) / 11.0) - 0.5) * 11.0;
+  let v = abs(fract((p.x - p.y * 0.28) / 17.0) - 0.5) * 17.0;
+  let a = select(vec3f(0.18, 0.24, 0.31), vec3f(0.95, 0.91, 0.80), h < 0.47 || abs(h - 2.3) < 0.31);
+  return select(a, vec3f(0.035, 0.045, 0.06), v < 0.55);
+}
+struct Out { @location(0) col: vec4f, @location(1) vel: vec2f, @location(2) react: f32 }
+@fragment fn fs(@builtin(position) px: vec4f) -> Out {
+  let uv = (px.xy + u.jitter) / u.size;
+  if (u.mode < 0.5) {
+    let p = uv * OUT + u.stepPx * u.frame;
+    return Out(vec4f(wires(p), 1.0), u.stepPx / OUT, u.reactVal);
+  }
+  // Mode 1: static dark interior behind glass (vel = 0) with a bright moving reflection glint crossing horizontally.
+  let p = uv * OUT;
+  let cx = 128.0 - u.frame * 6.0;
+  let d = abs(p - vec2f(cx, 40.0));
+  let hit = d.x < 2.5 && d.y < 3.0;
+  let col = select(vec3f(0.10, 0.14, 0.22), vec3f(2.4, 2.3, 2.2), hit);
+  return Out(vec4f(col, 1.0), vec2f(0.0), select(0.0, u.reactVal, hit));
+}
+@fragment fn fs_ref(@builtin(position) px: vec4f) -> @location(0) vec4f {
+  var sum = vec3f(0.0);
+  for (var y = 0; y < 8; y++) {
+    for (var x = 0; x < 8; x++) {
+      let p = floor(px.xy) + (vec2f(f32(x), f32(y)) + 0.5) / 8.0 + u.stepPx * u.frame;
+      sum += wires(p);
+    }
+  }
+  return vec4f(sum / 64.0, 1.0);
+}
+`)
+      const tBgl = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} }] })
+      const tBg = device.createBindGroup({ layout: tBgl, entries: [{ binding: 0, resource: { buffer: tUni } }] })
+      const tPipe = await device.createRenderPipelineAsync({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [tBgl] }),
+        vertex: { module: tMod, entryPoint: 'vs' },
+        fragment: { module: tMod, entryPoint: 'fs', targets: [{ format: 'rgba16float' }, { format: VELOCITY_FORMAT }, { format: REACTIVE_FORMAT }] },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
+      })
+      const tRefPipe = await device.createRenderPipelineAsync({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [tBgl] }),
+        vertex: { module: tMod, entryPoint: 'vs' },
+        fragment: { module: tMod, entryPoint: 'fs_ref', targets: [{ format: 'rgba16float' }] },
+      })
+      const tRead = device.createBuffer({ size: TW * TH * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      const tView = camera([516000.0, 13.0, 664028.0], [516000.0, 13.0, 663998.0], 70)
+
+      const runTaaWires = async (scale, stepX, reactVal) => {
+        const taa = await createTaa(device, tSize, { prepared: true, depthHistory: true })
+        const rSize = [Math.round(TW * scale), Math.round(TH * scale)]
+        let sq = 0, n = 0, ch = 0, cn = 0, prev = null
+        for (let f = 0; f < 32; f++) {
+          const jit = upscaleJitter(f, rSize[0], TW)
+          device.queue.writeBuffer(tUni, 0, new Float32Array([rSize[0], rSize[1], jit[0], jit[1], 0, reactVal ?? 0, f, 0, stepX, 0, 0, 0]))
+          const enc = device.createCommandEncoder()
+          const p = enc.beginRenderPass({
+            colorAttachments: [
+              { view: tCol.createView(), loadOp: 'clear', storeOp: 'store' },
+              { view: tVel.createView(), loadOp: 'clear', storeOp: 'store' },
+              { view: tRct.createView(), loadOp: 'clear', storeOp: 'store' },
+            ],
+            depthStencilAttachment: { view: tDep.createView(), depthClearValue: 1 / 30, depthLoadOp: 'clear', depthStoreOp: 'store' },
+          })
+          p.setPipeline(tPipe); p.setBindGroup(0, tBg); p.setViewport(0, 0, rSize[0], rSize[1], 0, 1); p.draw(3); p.end()
+          if (f >= 16) {
+            const rp = enc.beginRenderPass({ colorAttachments: [{ view: tRef.createView(), loadOp: 'clear', storeOp: 'store' }] })
+            rp.setPipeline(tRefPipe); rp.setBindGroup(0, tBg); rp.draw(3); rp.end()
+          }
+          taa.resolve(enc, {
+            color: tCol.createView(), velocity: tVel.createView(), depth: tDep.createView(),
+            reactive: reactVal !== null ? tRct.createView() : null,
+            allocSize: tSize, outputSize: tSize, renderSize: rSize, jitter: jit, sharpness: 0,
+            reset: f === 0, view: tView, prevView: tView, prevAspect: TW / TH,
+          })
+          if (f >= 16) {
+            enc.copyTextureToBuffer({ texture: taa.texture }, { buffer: tRead, bytesPerRow: TW * 8, offset: 0 }, tSize)
+            enc.copyTextureToBuffer({ texture: tRef }, { buffer: tRead, bytesPerRow: TW * 8, offset: TW * TH * 8 }, tSize)
+          }
+          device.queue.submit([enc.finish()])
+          if (f < 16) continue
+          await tRead.mapAsync(GPUMapMode.READ)
+          const d = new Float16Array(tRead.getMappedRange().slice(0, TW * TH * 16))
+          tRead.unmap()
+          for (let y = 8; y < TH - 8; y++) for (let x = 12; x < TW - 12; x++) {
+            const k = (y * TW + x) * 4
+            sq += (Math.sqrt(Math.max(d[k], 0)) - Math.sqrt(Math.max(d[k + TW * TH * 4], 0))) ** 2; n++
+            if (stepX === 0 && prev) { ch += (Math.sqrt(Math.max(d[k], 0)) - Math.sqrt(Math.max(prev[k], 0))) ** 2; cn++ }
+          }
+          prev = d
+        }
+        taa.destroy()
+        return { err: Math.sqrt(sq / n), shimmer: cn ? Math.sqrt(ch / cn) : 0 }
+      }
+
+      const runTaaGlintTrail = async (reactVal) => {
+        const taa = await createTaa(device, tSize, { prepared: true, depthHistory: true })
+        const bgSqrt = [0.10, 0.14, 0.22].map(Math.sqrt)
+        let worst = 0
+        for (let f = 0; f < 16; f++) {
+          const jit = upscaleJitter(f, TW, TW)
+          device.queue.writeBuffer(tUni, 0, new Float32Array([TW, TH, jit[0], jit[1], 1, reactVal, f, 0, 0, 0, 0, 0]))
+          const enc = device.createCommandEncoder()
+          const p = enc.beginRenderPass({
+            colorAttachments: [
+              { view: tCol.createView(), loadOp: 'clear', storeOp: 'store' },
+              { view: tVel.createView(), loadOp: 'clear', storeOp: 'store' },
+              { view: tRct.createView(), loadOp: 'clear', storeOp: 'store' },
+            ],
+            depthStencilAttachment: { view: tDep.createView(), depthClearValue: 1 / 30, depthLoadOp: 'clear', depthStoreOp: 'store' },
+          })
+          p.setPipeline(tPipe); p.setBindGroup(0, tBg); p.draw(3); p.end()
+          taa.resolve(enc, {
+            color: tCol.createView(), velocity: tVel.createView(), depth: tDep.createView(),
+            reactive: reactVal > 0 ? tRct.createView() : null,
+            allocSize: tSize, outputSize: tSize, renderSize: tSize, jitter: jit, sharpness: 0,
+            reset: f === 0, view: tView, prevView: tView, prevAspect: TW / TH,
+          })
+          enc.copyTextureToBuffer({ texture: taa.texture }, { buffer: tRead, bytesPerRow: TW * 8, offset: 0 }, tSize)
+          device.queue.submit([enc.finish()])
+          await tRead.mapAsync(GPUMapMode.READ)
+          const d = new Float16Array(tRead.getMappedRange().slice(0, TW * TH * 8))
+          tRead.unmap()
+          if (f < 4) continue
+          const cx = 128 - f * 6
+          for (let y = 37; y <= 43; y++) for (let x = Math.ceil(cx + 4); x < Math.min(TW - 4, cx + 22); x++) {
+            const k = (y * TW + x) * 4
+            for (let c = 0; c < 3; c++) worst = Math.max(worst, Math.abs(Math.sqrt(Math.max(d[k + c], 0)) - bgSqrt[c]))
+          }
+        }
+        taa.destroy()
+        return worst
+      }
+
+      const wiresBase067Still = await runTaaWires(0.67, 0, null)
+      const wiresGlass067Still = await runTaaWires(0.67, 0, tsrClearSunlit.reactOut)
+      const wiresBase067Pan = await runTaaWires(0.67, 1.375, null)
+      const wiresGlass067Pan = await runTaaWires(0.67, 1.375, tsrClearSunlit.reactOut)
+      const glintTrailZero = await runTaaGlintTrail(0.0)
+      const glintTrailReact = await runTaaGlintTrail(tsrSunGlint.reactOut)
+
       return {
         compileErrors: [],
         blendFormat,
@@ -1428,6 +1820,21 @@ struct GlassProbeV {
         gLensBroken,
         gMirrorDay,
         gMirrorNight,
+        g8: {
+          bgVel: BG_VEL,
+          carVel: CAR_VEL,
+          tsrClearSunlit,
+          tsrGrazing,
+          tsrSunGlint,
+          tsrMirror,
+          tsrFrit,
+          wiresBase067Still,
+          wiresGlass067Still,
+          wiresBase067Pan,
+          wiresGlass067Pan,
+          glintTrailZero,
+          glintTrailReact,
+        },
       }
     })
 
@@ -1488,7 +1895,42 @@ struct GlassProbeV {
     check(dayLum > 2.5 && nightLum < dayLum * 0.65, `GPU electrochromic mirror dims night glare (${nightLum.toFixed(2)} vs day ${dayLum.toFixed(2)})`)
     check(nightBR > dayBR * 1.30 && nightGR > dayGR * 1.20, `GPU electrochromic night mirror shifts blue-green (B/R ${nightBR.toFixed(2)} vs ${dayBR.toFixed(2)}, G/R ${nightGR.toFixed(2)} vs ${dayGR.toFixed(2)})`)
 
-    ok(`Dawn WebGPU fragment & ${r.blendFormat} blend readback executed unmodified VEHICLE_PBR_GLASS_WGSL (7/7 suites)`)
+    // G8: Behavioral GPU check of unmodified `fs_sculpted_glass_vel_react` + real `TaaPass`
+    const g8 = r.g8
+    const velClose = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.01
+    check(
+      velClose(g8.tsrClearSunlit.velOut, g8.bgVel) && g8.tsrClearSunlit.reactOut === 0,
+      `GPU clear sunlit windshield preserves bg velocity [${g8.tsrClearSunlit.velOut.map((v) => v.toFixed(3))}] & emits exact 0 reactive (${g8.tsrClearSunlit.reactOut.toFixed(3)})`,
+    )
+    check(
+      velClose(g8.tsrGrazing.velOut, g8.bgVel) && g8.tsrGrazing.reactOut >= 0.35,
+      `GPU grazing reflective windshield preserves bg velocity & raises reactive (${g8.tsrGrazing.reactOut.toFixed(3)})`,
+    )
+    check(
+      velClose(g8.tsrSunGlint.velOut, g8.bgVel) && g8.tsrSunGlint.reactOut >= 0.45,
+      `GPU specular sun glint on windshield preserves bg velocity & raises reactive (${g8.tsrSunGlint.reactOut.toFixed(3)})`,
+    )
+    check(
+      velClose(g8.tsrMirror.velOut, g8.carVel) && g8.tsrMirror.reactOut === 0,
+      `GPU opaque mirror writes car velocity [${g8.tsrMirror.velOut.map((v) => v.toFixed(3))}] & emits 0 reactive (${g8.tsrMirror.reactOut.toFixed(3)})`,
+    )
+    check(
+      velClose(g8.tsrFrit.velOut, g8.carVel) && g8.tsrFrit.reactOut === 0,
+      `GPU opaque ceramic frit writes car velocity [${g8.tsrFrit.velOut.map((v) => v.toFixed(3))}] & emits 0 reactive (${g8.tsrFrit.reactOut.toFixed(3)})`,
+    )
+    const stillErrRatio = g8.wiresGlass067Still.err / Math.max(g8.wiresBase067Still.err, 1e-6)
+    const stillShimRatio = g8.wiresGlass067Still.shimmer / Math.max(g8.wiresBase067Still.shimmer, 1e-6)
+    const panErrRatio = g8.wiresGlass067Pan.err / Math.max(g8.wiresBase067Pan.err, 1e-6)
+    check(
+      stillErrRatio <= 1.02 && stillShimRatio <= 1.05 && panErrRatio <= 1.02,
+      `GPU TaaPass fine detail behind clear sunlit glass stays clean (still err x${stillErrRatio.toFixed(2)}, shimmer x${stillShimRatio.toFixed(2)}, pan err x${panErrRatio.toFixed(2)})`,
+    )
+    check(
+      g8.glintTrailReact < g8.glintTrailZero * 0.50,
+      `GPU TaaPass moving reflection glint trail reduced >= 50% (${g8.glintTrailZero.toFixed(3)} -> ${g8.glintTrailReact.toFixed(3)})`,
+    )
+
+    ok(`Dawn WebGPU fragment, rg11b10ufloat blend & behavioral glass TSR readback executed unmodified WGSL (8/8 suites)`)
     await finish('vehicle-pbr-glass-gpu')
   } catch (err) {
     console.error('GPU harness error:', err)

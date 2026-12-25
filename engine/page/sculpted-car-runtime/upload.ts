@@ -8,7 +8,14 @@ import {
   type SculptedVlodDecoded,
 } from '../sculpted-car-decode.ts'
 import { sculptedCarFit, type SculptedCarManifest, type Vec3 } from '../sculpted-car-manifest.ts'
-import { sculptedDriverDoor, sculptedRearDoor, SCULPTED_BONE } from '../sculpted-car-rig.ts'
+import {
+  SCULPTED_BONE,
+  SCULPTED_MODEL_PARAMS_WORDS,
+  sculptedDriverDoor,
+  sculptedRearDoor,
+  sculptedWheelHubHeightMeters,
+  writeSculptedModelParams,
+} from '../sculpted-car-rig.ts'
 import type { Measured, SculptedRearEdges } from '../sculpted-car-measure.ts'
 import { compressedMipChainBytes, getTextureCompressor } from '../tex-compress.ts'
 import type { RuntimeBatch, TierTiming, SculptedTierMesh, SculptedModelSlot } from './model.ts'
@@ -138,6 +145,13 @@ export function createTierStorage(
   ): Promise<SculptedTierMesh> {
     const stageStart = performance.now()
     const { info, images, geo, indices, rig, batches, shadowCount } = decoded
+    if (sculptedWheelHubHeightMeters(rig) > 0.05) {
+      device.queue.writeBuffer(
+        slot.modelParamsBuf,
+        0,
+        writeSculptedModelParams(new Float32Array(SCULPTED_MODEL_PARAMS_WORDS), slot.manifest, rig),
+      )
+    }
     const mats = renderMaterials(slot.manifest, decoded)
     const tierTag = tierIdx === 0 ? '' : tierIdx === 1 ? 'traffic-' : `lod${tierIdx}-`
     const prefix = `sculpted-${slot.id}-${tierTag}`
@@ -338,6 +352,13 @@ export function createTierStorage(
     slot.paneGeometry = decoded.measured.panes
     primary.model.levels = levelSummaries
     slot.baseRig = decoded.rig
+    if (sculptedWheelHubHeightMeters(decoded.rig) > 0.05) {
+      device.queue.writeBuffer(
+        slot.modelParamsBuf,
+        0,
+        writeSculptedModelParams(new Float32Array(SCULPTED_MODEL_PARAMS_WORDS), slot.manifest, decoded.rig),
+      )
+    }
     slot.baseGpuBytes = totalGeomBytes + textureBytes + matBuf.size
     return { primary, allTiers }
   }

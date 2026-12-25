@@ -965,8 +965,8 @@ function buildSyntheticCarGlb({
     assert.deepEqual(street.sculptedModels, ['valor_duelist'])
     await street.warm('rgba16float')
     const sculptedPipes = mock.pipelinesCreated.filter((l) => l.startsWith('sculpted-car-'))
-    const variants = ['solid0', 'solid1', 'glass0', 'glass1', 'aux', 'shadow',
-      'solidDamaged0', 'solidDamaged1', 'glassDamaged0', 'glassDamaged1', 'auxDamaged', 'shadowDamaged']
+    const variants = ['solid0', 'solid1', 'glass0', 'glass1', 'glass1React', 'aux', 'shadow',
+      'solidDamaged0', 'solidDamaged1', 'glassDamaged0', 'glassDamaged1', 'glassDamaged1React', 'auxDamaged', 'shadowDamaged']
     assert.deepEqual(sculptedPipes.sort(), variants.map(name => 'sculpted-car-' + name).sort())
 
     const loadRes = await street.loadModel('valor_duelist', ['unused-hsk.bin'])

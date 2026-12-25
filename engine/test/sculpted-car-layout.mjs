@@ -877,25 +877,36 @@ function assertPartRangesValid(decoded, label) {
     assert.equal(poseBuf?.size, expectedPoseBytes, 'dynamic pose buffer sized for 256 instances')
     assert.equal(shadowPoseBuf?.size, expectedPoseBytes, 'shadow pose buffer sized for 256 instances')
 
-    // Default warm() prewarms all 10 zero-discard Early-Z color pipelines (5 intact + 5 damaged) + 2 shadow pipelines (intact + damaged).
+    // Default warm() prewarms all 12 zero-discard Early-Z color pipelines (6 intact + 6 damaged) + 2 shadow pipelines (intact + damaged).
     await runtime.warm('rgba16float', true, false)
-    assert.equal(pipelineDescs.size, 12, 'default warm builds 5 intact + 5 damaged Early-Z + 2 shadow pipelines')
+    assert.equal(pipelineDescs.size, 14, 'default warm builds 6 intact + 6 damaged Early-Z + 2 shadow pipelines')
     for (const [k, entry] of [
       ['solid0', 'fs_sculpted'],
       ['solid1', 'fs_sculpted_vel'],
       ['glass0', 'fs_sculpted_glass'],
       ['glass1', 'fs_sculpted_glass_vel'],
+      ['glass1React', 'fs_sculpted_glass_vel_react'],
       ['aux', 'fs_sculpted_aux'],
       ['solidDamaged0', 'fs_sculpted'],
       ['solidDamaged1', 'fs_sculpted_vel'],
       ['glassDamaged0', 'fs_sculpted_glass'],
       ['glassDamaged1', 'fs_sculpted_glass_vel'],
+      ['glassDamaged1React', 'fs_sculpted_glass_vel_react'],
       ['auxDamaged', 'fs_sculpted_aux'],
     ]) {
       const desc = pipelineDescs.get(`sculpted-car-${k}`)
       assert.ok(desc, `missing settled Early-Z pipeline sculpted-car-${k}`)
       assert.equal(desc.fragment.entryPoint, entry, `settled pipeline ${k} uses zero-discard ${entry}`)
     }
+    const glassVelTargets = pipelineDescs.get('sculpted-car-glass1').fragment.targets
+    assert.equal(glassVelTargets.length, 2, 'glass1 binds color + velocity')
+    assert.equal(glassVelTargets[1].blend?.color?.srcFactor, 'src-alpha', 'glass1 velocity gates writes via src-alpha')
+    assert.equal(glassVelTargets[1].blend?.color?.dstFactor, 'one-minus-src-alpha', 'glass1 velocity preserves dst when velWeight=0')
+    const glassReactTargets = pipelineDescs.get('sculpted-car-glass1React').fragment.targets
+    assert.equal(glassReactTargets.length, 3, 'glass1React binds color + velocity + reactive')
+    assert.equal(glassReactTargets[2].format, 'r8unorm', 'glass1React reactive target uses r8unorm')
+    assert.equal(glassReactTargets[2].blend?.color?.operation, 'max', 'glass1React reactive target max-blends')
+    assert.ok(runtime.glassReactiveReady(), 'runtime reports glassReactiveReady() once glass1React is warmed')
     assert.ok(pipelineDescs.has('sculpted-car-shadow'), 'missing intact shadow pipeline')
     assert.ok(pipelineDescs.has('sculpted-car-shadowDamaged'), 'missing damaged shadow pipeline')
 
@@ -907,13 +918,13 @@ function assertPartRangesValid(decoded, label) {
       lateDevice.createRenderPipelineAsync = (desc) => (/Damaged|Dither/.test(desc.label) && !/shadow/.test(desc.label)
         ? new Promise((resolve) => { held.push(() => resolve({ label: `${desc.label} ${desc.fragment.targets[0].format}`, getBindGroupLayout: () => ({}) })) })
         : device.createRenderPipelineAsync(desc).then((p) => { arrived.add(desc.label); return p }))
-      initPipelineRegistry(lateDevice, { mode: 'play', maxConcurrentCompiles: 32, upgrades: true })
+      initPipelineRegistry(lateDevice, { mode: 'play', maxConcurrentCompiles: 40, upgrades: true })
       const late = createSculptedCarRuntime(lateDevice, fakeGpu, uniformBuf, ['valor_duelist'])
       await late.warm('rgba16float', true, true)
-      assert.equal(arrived.size, 7, 'the loader waits for 5 intact and 2 shadow pipelines')
-      assert.equal(held.length, 15, 'the other 15 are on their way')
+      assert.equal(arrived.size, 8, 'the loader waits for 6 intact and 2 shadow pipelines')
+      assert.equal(held.length, 18, 'the other 18 are on their way')
       await late.warm('rgba16float', true, true)
-      assert.equal(held.length, 15, 'and are not asked for twice')
+      assert.equal(held.length, 18, 'and are not asked for twice')
       await late.loadModel('valor_duelist')
       const dummy = device.createBuffer({ label: 'dummy', size: 64 })
       const input = { tubeLights: dummy, knobs: dummy, writeVelocity: false, cameraCut: false, rain: 0 }
@@ -927,9 +938,9 @@ function assertPartRangesValid(decoded, label) {
       assert.ok(drawCalls.length >= 2 && boundPipes.every((label) => label === 'sculpted-car-solid0'), `cars that need the late ones are drawn intact meanwhile (${boundPipes})`)
       // The colour format changes while they compile: the ones for the old format must never be drawn into the new.
       await late.warm('rg11b10ufloat', true, true)
-      assert.equal(held.length, 30)
+      assert.equal(held.length, 36)
       const drawnAs = () => { boundPipes.length = 0; late.draw(pass, 'solid'); return [...boundPipes] }
-      for (const open of held.splice(0, 15)) open()
+      for (const open of held.splice(0, 18)) open()
       await new Promise((r) => setTimeout(r, 5))
       assert.ok(drawnAs().every((label) => label === 'sculpted-car-solid0'), 'late cars of the old format are dropped')
       for (const open of held.splice(0)) open()
@@ -939,19 +950,21 @@ function assertPartRangesValid(decoded, label) {
       late.unload()
     }
 
-    // Opt-in warmDither = true adds the 10 dedicated *_dither cross-fade pipelines (5 intact + 5 damaged) cleanly.
+    // Opt-in warmDither = true adds the 12 dedicated *_dither cross-fade pipelines (6 intact + 6 damaged) cleanly.
     await runtime.warm('rgba16float', true, true)
-    assert.equal(pipelineDescs.size, 22, 'warmDither adds 5 intact + 5 damaged cross-fade pipelines')
+    assert.equal(pipelineDescs.size, 26, 'warmDither adds 6 intact + 6 damaged cross-fade pipelines')
     for (const [k, entry] of [
       ['solidDither0', 'fs_sculpted_dither'],
       ['solidDither1', 'fs_sculpted_vel_dither'],
       ['glassDither0', 'fs_sculpted_glass_dither'],
       ['glassDither1', 'fs_sculpted_glass_vel_dither'],
+      ['glassDither1React', 'fs_sculpted_glass_vel_react_dither'],
       ['auxDither', 'fs_sculpted_aux_dither'],
       ['solidDamagedDither0', 'fs_sculpted_dither'],
       ['solidDamagedDither1', 'fs_sculpted_vel_dither'],
       ['glassDamagedDither0', 'fs_sculpted_glass_dither'],
       ['glassDamagedDither1', 'fs_sculpted_glass_vel_dither'],
+      ['glassDamagedDither1React', 'fs_sculpted_glass_vel_react_dither'],
       ['auxDamagedDither', 'fs_sculpted_aux_dither'],
     ]) {
       const desc = pipelineDescs.get(`sculpted-car-${k}`)

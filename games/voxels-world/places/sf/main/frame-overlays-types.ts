@@ -136,6 +136,8 @@ export interface OverlayDrawResult {
   /** The fog shown was made by an earlier frame (its passes wrote no timestamps). */
   fogCarried: boolean
   deferredFroxelSkyWeight: number | null
+  /** True when sculpted vehicle glass wrote TAA reactive weights before post-overlay FX. */
+  glassWroteReactive?: boolean
 }
 
 export interface OverlayRendererDeps {
@@ -181,6 +183,8 @@ export interface OverlayRendererDeps {
   readonly getGpuSdfSculpt?: () => GpuSdfSculpt | null
   readonly getVolClouds?: () => VolumetricClouds | null
   readonly getWorld?: () => World | null
+  readonly getRoadEpoch?: () => number
+  readonly skyLos?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => number | boolean
   readonly groundAtM?: (xM: number, zM: number) => number | null
   readonly getCombat: () => CombatTools | null
   readonly getStaff: () => Wand | null
