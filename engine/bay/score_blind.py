@@ -61,15 +61,24 @@ def load_bay_modules(bay_dir=None):
         spec.loader.exec_module(mod)
         return mod
 
-    # Temporarily place `bay_dir` first on sys.path while loading so sibling imports resolve consistently.
+    # Isolate sibling bay module cache while importing from `bay_dir` so old `bake_houses` / `bake_traits`
+    # never accidentally bind to the current repo's `sys.modules["house_priors"]`.
     root_str = str(root)
+    sibling_names = ("house_census", "house_views", "house_observe", "house_priors", "bake_traits", "bake_houses")
+    saved_mods = {name: sys.modules.pop(name) for name in sibling_names if name in sys.modules}
     sys.path.insert(0, root_str)
     try:
         hp_mod = _load("_score_bay_house_priors", "house_priors.py")
+        sys.modules["house_priors"] = hp_mod
+        if (root / "bake_traits.py").is_file():
+            sys.modules["bake_traits"] = _load("_score_bay_bake_traits", "bake_traits.py")
         bh_mod = _load("_score_bay_bake_houses", "bake_houses.py")
     finally:
         if sys.path and sys.path[0] == root_str:
             sys.path.pop(0)
+        for name in sibling_names:
+            sys.modules.pop(name, None)
+        sys.modules.update(saved_mods)
     return hp_mod, bh_mod
 
 

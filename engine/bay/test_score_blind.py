@@ -5,6 +5,7 @@ No model runs, and nothing outside the repository is read."""
 import contextlib
 import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -178,6 +179,20 @@ class ScoreBlindTests(unittest.TestCase):
             written = json.loads(out_json.read_text())
             self.assertEqual(written["observations"]["scored_buildings"], 2)
             self.assertEqual(written["overall"]["colour"]["n"], 22)
+
+    def test_load_bay_modules_isolates_sibling_sys_modules(self):
+        import house_priors as current_hp
+
+        with tempfile.TemporaryDirectory() as folder:
+            alt = Path(folder)
+            (alt / "house_priors.py").write_text("MARKER = 'alt-priors'\n")
+            (alt / "bake_houses.py").write_text("import house_priors\nSEEN = house_priors.MARKER\n")
+
+            hp_mod, bh_mod = sb.load_bay_modules(alt)
+            self.assertEqual(hp_mod.MARKER, "alt-priors")
+            self.assertEqual(bh_mod.SEEN, "alt-priors")
+            self.assertIsNot(hp_mod, current_hp)
+            self.assertIs(sys.modules.get("house_priors"), current_hp)
 
 
 if __name__ == "__main__":

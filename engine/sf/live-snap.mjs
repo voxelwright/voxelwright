@@ -35,7 +35,7 @@
 //     "out": "/tmp/custom.png"          // optional explicit output file path
 //   }
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -104,30 +104,37 @@ function resolveShotPose(shot) {
     rain: shot.rain ?? null,
     fog: shot.fog ?? null,
     settleFrames: Math.max(2, Number(shot.settleFrames ?? 6)),
-    timeoutMs: Math.max(3000, Number(shot.timeoutMs ?? 25_000)),
+    timeoutMs: Math.max(3000, Number(shot.timeoutMs ?? 60_000)),
   }
 }
 
-async function waitPageBoot(page, timeoutMs = 180_000) {
-  await page.waitForFunction(
-    () => document.documentElement.dataset.failed === '1'
-      || Boolean(globalThis.engine?.pose && globalThis.engine?.world?.stats && globalThis.engine?.seen?.first > 0),
-    null,
-    { timeout: timeoutMs },
-  )
-  if (await page.evaluate(() => document.documentElement.dataset.failed === '1')) {
-    throw new Error('live-snap: page failed to initialize WebGPU/engine')
-  }
-  // Dismiss auto-opened realm settings menu if present so `menuPaused` is false.
-  for (let i = 0; i < 6; i++) {
+async function dismissPausedMenu(page) {
+  for (let i = 0; i < 12; i++) {
     const paused = await page.evaluate(() => {
       const sky = document.querySelector('#realm-sky, #realm .sky')
       const open = Boolean(sky && !sky.hasAttribute('hidden') && getComputedStyle(sky).display !== 'none')
       if (open) document.querySelector('#realm .fold')?.click()
       return open || Boolean(globalThis.engine?.menuPaused)
     })
-    if (!paused) break
-    await page.waitForTimeout(150)
+    if (!paused) return false
+    await page.waitForTimeout(200)
+  }
+  return Boolean(await page.evaluate(() => globalThis.engine?.menuPaused))
+}
+
+async function waitPageBoot(page, timeoutMs = 180_000) {
+  await page.waitForFunction(
+    () => document.documentElement.dataset.failed === '1'
+      || Boolean(globalThis.engine?.pose && globalThis.engine?.world?.stats && globalThis.engine?.realmControls && globalThis.engine?.seen?.whole > 0),
+    null,
+    { timeout: timeoutMs },
+  )
+  if (await page.evaluate(() => document.documentElement.dataset.failed === '1')) {
+    const why = await page.evaluate(() => document.body?.innerText?.trim()?.slice(0, 600) ?? '')
+    throw new Error(`live-snap: page failed to initialize WebGPU/engine${why ? `: ${why}` : ''}`)
+  }
+  if (await dismissPausedMenu(page)) {
+    throw new Error('live-snap: page remained menuPaused behind settings drawer after boot')
   }
   await page.addStyleTag({ content: 'body > :not(canvas) { visibility: hidden !important }' }).catch(() => {})
 }
@@ -150,7 +157,9 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
     const fog = target.fog ?? defaultFog
     await page.evaluate(({ x, y, z, yaw, pitch, fov, hour, rain, fog, groundEye }) => {
       const e = globalThis.engine
+      globalThis.__vwSnapReadySince = 0
       e.scale = 0.25
+      if (e.sunRoom) e.sunRoom.fixed = 64
       if (e.me?.on) e.me.walk(false)
       if (e.street) e.street.enabled = false
       e.off?.add?.('people')
@@ -170,16 +179,22 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
     const settled = await page.waitForFunction(() => {
       const e = globalThis.engine, s = e?.world?.stats
       if (!s) return false
-      const ok = s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0
+      const ok = s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && !e.menuPaused && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0
       const now = performance.now()
       if (!ok) { globalThis.__vwSnapReadySince = 0; return false }
       globalThis.__vwSnapReadySince ||= now
       return now - globalThis.__vwSnapReadySince >= 250
-    }, null, { timeout: target.timeoutMs }).then(() => true).catch(() => false)
+    }, null, { timeout: target.timeoutMs, polling: 100 }).then(() => true).catch(() => false)
+
+    const diag = settled ? null : await page.evaluate(() => {
+      const e = globalThis.engine, s = e?.world?.stats
+      return { wanted: s?.wanted, stale: s?.stale, ready: s?.ready, settling: e?.settling, menuPaused: e?.menuPaused, undrawn: e?.march?.sun?.undrawn, spoiled: e?.march?.sun?.spoiled }
+    })
 
     // Switch back to native scale=1 and let TAA + GI + ReSTIR + sun settle cleanly for `settleFrames` frames.
     await page.evaluate(async (frames) => {
       const e = globalThis.engine
+      if (e.sunRoom) e.sunRoom.fixed = null
       e.scale = 1
       e.taa?.reset?.()
       e.gi?.reset?.()
@@ -192,7 +207,8 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
     const buf = await shotBuffer(page, { requireCanvas: true })
     writeFileSync(outFile, buf)
     const ms = Date.now() - t0
-    results.push({ name, out: outFile, bytes: buf.length, ms, settled })
+    console.log(`live-snap: [${i + 1}/${shots.length}] ${name}  ${(ms / 1000).toFixed(2)} s  ${settled ? 'settled' : 'timeout'}${diag ? ' ' + JSON.stringify(diag) : ''}`)
+    results.push({ name, out: outFile, bytes: buf.length, ms, settled, ...(diag ? { diag } : {}) })
   }
   return results
 }
@@ -381,16 +397,30 @@ function loadShotsFromArgs() {
   }]
 }
 
-async function postJson(url, payload) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+function postJson(url, payload) {
+  return new Promise((resolveReq, rejectReq) => {
+    const body = Buffer.from(JSON.stringify(payload))
+    const req = httpRequest(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': body.length },
+      timeout: 0,
+    }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        let json = {}
+        try { json = text ? JSON.parse(text) : {} } catch { /* handled below */ }
+        if ((res.statusCode ?? 500) >= 400 || json.ok === false) {
+          rejectReq(new Error(json.error ?? `HTTP ${res.statusCode}: ${text}`))
+        } else {
+          resolveReq(json)
+        }
+      })
+    })
+    req.on('error', rejectReq)
+    req.end(body)
   })
-  const text = await res.text()
-  const json = text ? JSON.parse(text) : {}
-  if (!res.ok || json.ok === false) throw new Error(json.error ?? `HTTP ${res.status}: ${text}`)
-  return json
 }
 
 async function runClientOrStandalone() {
@@ -438,7 +468,7 @@ async function runClientOrStandalone() {
     })
     if (res.reload) console.log(`live-snap: reloaded (${res.reload.kind}) in ${res.reload.ms} ms`)
     for (const s of res.shots) {
-      console.log(`  ${s.name}  ${(s.ms / 1000).toFixed(2)} s  ${s.settled ? 'settled' : 'timeout'}  -> ${s.out}`)
+      console.log(`  ${s.name}  ${(s.ms / 1000).toFixed(2)} s  ${s.settled ? 'settled' : 'timeout'}${s.diag ? ' ' + JSON.stringify(s.diag) : ''}  -> ${s.out}`)
     }
     console.log(`live-snap: ${res.shots.length} shot(s) in ${(res.totalMs / 1000).toFixed(2)} s`)
     return
