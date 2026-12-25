@@ -237,20 +237,31 @@ def has_tile_shop(o):
     return False
 
 
-def measured(o):
-    """Eave height and storeys as the tile has them: street-wall EAVE vertices, falling back to any ring EAVE, then tile `top`."""
+def measured_with_source(o):
+    """Eave height, storeys, and height source (`street` | `ring` | `top` | `none`) as the tile has them."""
     storey = max(20, o["style"] & 255)
     high = 0
-    for mask in (STREET | EAVE, EAVE):
+    source = "none"
+    for mask, name in ((STREET | EAVE, "street"), (EAVE, "ring")):
         eaves = sorted((int(v[2]) >> 8 & 0xFFFF ^ 0x8000) - 0x8000 for v in o["verts"] if (v[2] & mask) == mask)
         if eaves:
             cand = eaves[len(eaves) // 2] - o["base"]
             if cand > 0:
                 high = cand
+                source = name
                 break
     if high <= 0 and o.get("top") is not None:
-        high = int(o["top"]) - o["base"]
-    return (round(high / 10, 1), max(1, round(high / storey))) if high > 0 else (None, None)
+        cand = int(o["top"]) - o["base"]
+        if cand > 0:
+            high = cand
+            source = "top"
+    return (round(high / 10, 1), max(1, round(high / storey)), source) if high > 0 else (None, None, "none")
+
+
+def measured(o):
+    """Eave height and storeys as the tile has them: street-wall EAVE vertices, falling back to any ring EAVE, then tile `top`."""
+    eave_m, storeys, _ = measured_with_source(o)
+    return eave_m, storeys
 
 
 # ── Panoramas ──
@@ -389,7 +400,7 @@ def describe(o, ground):
     out = {"year_built": year, "year_status": year_status, "era": era_of(year), "use": use_of(lot),
            "units": lot and lot["units"], "storeys_assessor": (lot and lot["storeys"]) or None,
            "registered_naics": sorted(lot["naics"]) if lot else [], "place_categories": o["categories"], "osm": o["osm"]}
-    out["eave_m"], out["storeys_measured"] = measured(o)
+    out["eave_m"], out["storeys_measured"], out["eave_source"] = measured_with_source(o)
     outer = np.array(rings_of(o["verts"])[0], float)
     if o["fronts"]:
         nx, nz = o["fronts"][0]["normal"]

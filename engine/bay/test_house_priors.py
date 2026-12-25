@@ -104,6 +104,58 @@ class ImprovedPriors(unittest.TestCase):
         unknown_h = building(32, use="unknown", storeys_assessor=None, storeys_measured=None, eave_m=None)
         self.assertIsNone(hp.estimate_floors(unknown_h))
 
+    def test_estimate_floors_avoids_sloped_victorian_shop_and_gable_fallback_overpromotions(self):
+        # Sloped 2-storey Victorian mixed shopfront (Salon Mio Mio: eave=10.2 m over downhill base, relief=1.5 m -> eff_eave=9.45 m < 9.6 m) stays 2.
+        salon_shop = building(
+            33, hood=hc.HELD_OUT, year_built=None, year_status="uncertain_1900", use="mixed", units=8,
+            storeys_assessor=2, storeys_measured=3, eave_m=10.2, front_rise_m=1.3, site_relief_m=1.5,
+            width_m=26.1, place_categories=["salon"],
+        )
+        self.assertEqual(hp.estimate_floors(salon_shop), 2)
+
+        # Flat-eave 3-storey commercial buildings (11.0-11.2 m) still promote 2 -> 3 even with hillside relief.
+        broadway_sloped = building(
+            34, year_built=1907, use="mixed", units=5, storeys_assessor=2, storeys_measured=3,
+            eave_m=11.0, front_rise_m=1.5, site_relief_m=1.7, width_m=24.9, place_categories=["books"],
+        )
+        self.assertEqual(hp.estimate_floors(broadway_sloped), 3)
+        noe_blue_sloped = building(
+            35, hood=hc.HELD_OUT, year_built=1938, use="shops", units=0, storeys_assessor=2, storeys_measured=3,
+            eave_m=11.2, front_rise_m=0.5, site_relief_m=2.5, width_m=7.4,
+        )
+        self.assertEqual(hp.estimate_floors(noe_blue_sloped), 3)
+
+        # Pitched-gable / canted Victorian shopfront on a multi_building parcel whose eave came from non-street ring fallback
+        # (Toastry Kitchen: eave=10.5 m, eave_source='ring', no single-parcel assessor) returns None (floors=0 inherit), NOT 3!
+        toastry = building(
+            36, hood=hc.HELD_OUT, parcel="multi_building", year_built=1903, use="shops", units=1,
+            storeys_assessor=1, storeys_measured=3, eave_m=10.5, front_rise_m=0.6, site_relief_m=0.9,
+            width_m=7.7, place_categories=["restaurant"], eave_source="ring",
+        )
+        self.assertIsNone(hp.estimate_floors(toastry))
+
+        # Single-parcel pre-1906 gable house discounts 1.8 m attic pitch so a 10.0 m 2-storey house does not become 3 storeys,
+        # and a 5.3 m 1-storey sloped gable house does not become 2 storeys.
+        gable_2f = building(
+            37, hood=hc.HELD_OUT, year_built=1900, year_status="uncertain_1900", use="house", units=1,
+            storeys_assessor=2, storeys_measured=3, eave_m=10.0, site_relief_m=0.6, width_m=7.6, eave_source="ring",
+        )
+        self.assertEqual(hp.estimate_floors(gable_2f), 2)
+        gable_1f = building(
+            38, hood=hc.HELD_OUT, year_built=1902, use="house", units=1,
+            storeys_assessor=1, storeys_measured=2, eave_m=5.3, front_rise_m=0.8, site_relief_m=2.2,
+            width_m=7.8, eave_source="ring",
+        )
+        self.assertEqual(hp.estimate_floors(gable_1f), 1)
+
+        # Unconfirmed measured-only shop with eave=8.5 m (< 9.6 m) never over-promotes to 3 storeys.
+        short_multi_shop = building(
+            39, hood="Mission", parcel="multi_building", year_built=1950, use="shops", units=0,
+            storeys_assessor=None, storeys_measured=3, eave_m=8.5, site_relief_m=0.5,
+            width_m=14.0, place_categories=["coffee"], eave_source="street",
+        )
+        self.assertEqual(hp.estimate_floors(short_multi_shop), 2)
+
 
 class TierBAndHoldoutGuards(unittest.TestCase):
     def setUp(self):

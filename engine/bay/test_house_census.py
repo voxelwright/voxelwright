@@ -145,6 +145,7 @@ class Records(unittest.TestCase):
         # 1. Street EAVE still wins when present.
         with_street = house(0, 0, 80, 160, streets=(0,), style=34)
         self.assertEqual(hc.measured(with_street), (9.0, 3))
+        self.assertEqual(hc.measured_with_source(with_street), (9.0, 3, "street"))
 
         # 2. Street edge lacks EAVE bit, but non-street ring vertices carry EAVE (8.0 m above base=100).
         non_street_eave = {
@@ -159,6 +160,7 @@ class Records(unittest.TestCase):
             ],
         }
         self.assertEqual(hc.measured(non_street_eave), (8.0, 2))
+        self.assertEqual(hc.measured_with_source(non_street_eave), (8.0, 2, "ring"))
 
         # 3. No EAVE bit on any vertex -> falls back to tile `top` height (carried through `audit`).
         no_eave = {
@@ -171,10 +173,11 @@ class Records(unittest.TestCase):
         (audited,), _ = hc.audit([no_eave])
         self.assertEqual(audited["top"], 242)
         self.assertEqual(hc.measured(audited), (14.2, 4))
+        self.assertEqual(hc.measured_with_source(audited), (14.2, 4, "top"))
 
         # 4. Neither EAVE nor top > base -> still returns (None, None).
         self.assertEqual(hc.measured({**no_eave, "top": 100}), (None, None))
-        self.assertEqual(hc.measured({k: v for k, v in no_eave.items() if k != "top"}), (None, None))
+        self.assertEqual(hc.measured_with_source({k: v for k, v in no_eave.items() if k != "top"}), (None, None, "none"))
 
     def test_has_tile_shop_checks_ground_floor_and_open_street_wall(self):
         shop_style = 34 | (1 << 20)
