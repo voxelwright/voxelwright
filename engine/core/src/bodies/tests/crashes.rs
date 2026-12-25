@@ -1358,9 +1358,9 @@ fn overturned_car_keeps_roof_friction_while_fast_wall_scrape_tapers() {
             bodies.advance(1.0 / 60.0);
         }
         let vx = living::tests::the(&bodies, id).vel[0];
-        // At 310 cells/s with 80 cells/s into the wall, flat 0.24 friction scrubs ~19+ cells/s more than the
-        // tapered 0.12 kinetic scrape (flat 0.24 drops below ~255; tapered 0.12 stays > 265).
-        assert!(vx > 265.0, "high-speed parallel wall scrape must glide with reduced kinetic friction (vx={vx:.1})");
+        // At 310 cells/s with 80 cells/s into the wall, flat 0.24 friction scrubs down to ~265.1 cells/s after
+        // 0.3 s while the tapered kinetic scrape stays ~273.2 cells/s (a modest ~0.5-2 km/h gain after 1 s).
+        assert!(vx > 270.0, "high-speed parallel wall scrape must glide with reduced kinetic friction (vx={vx:.2})");
     }
 }
 

@@ -2232,9 +2232,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             // drawn tyre's rest bottom (`restHubY - radius`) so mismatched profiles never float above asphalt.
             const restOffset = (foot.at[1] - 0.6 * foot.reach) - (restHubY - radius)
             const physDelta = isDown ? (v.press![i] - 0.4) * foot.reach + restOffset : minDroop
-            rawDelta = isDown && groundDelta > physDelta && groundDelta - physDelta < 1.25
-              ? groundDelta
-              : physDelta
+            // Never let a grounded wheel sink below static ground; `maxBump` caps upward travel smoothly in the arch.
+            rawDelta = isDown ? Math.max(physDelta, groundDelta) : physDelta
           }
           const clampedDelta = Math.max(minDroop, Math.min(maxBump, rawDelta))
           if (!ws.init) {

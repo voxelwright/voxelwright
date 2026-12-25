@@ -5,8 +5,8 @@ import { STRUCK_AGAIN, STRUCK_FIGURE_MASK, STRUCK_ROAD_LOAD, type Struck } from 
 
 type V3 = readonly [number, number, number]
 
-/** The least a blow takes of a car's speed to be answered (cells a second): less is a rub. */
-export const BLOW_FROM = 8
+/** The least a blow takes of a car's speed to be answered (cells a second): catches light rounded-corner car clips (#2510) while keeping sub-threshold rubs quiet. */
+export const BLOW_FROM = 4
 /** The loudest a thing too light to slow a car is heard against it (cells a second): a sign knocks, it does not crash. */
 const KNOCKS = 40
 
