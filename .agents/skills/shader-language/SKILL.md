@@ -5,97 +5,60 @@ description: "Bespoke .vxshader language, deterministic WGSL compiler, host stru
 
 # Voxelwright shader language
 
-Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript compiler under `engine/shader/`, executed directly by Node's native TS stripper (`Node >= 24`, verified on Node 26.13.1) and checked by `engine/tsconfig.json` (`strict`, `erasableSyntaxOnly`, `verbatimModuleSyntax`). Primary references: the WGSL specification (struct alignment §13.3.1, reserved words §15.2), `engine/page/husk-materials.ts`, and `raw-webgpu` / `code-craft`.
+Zero-dependency strict TypeScript compiler under `engine/shader/`, executed directly by Node's native TS stripper (`Node >= 24`) and checked by `engine/tsconfig.json` (`strict`, `erasableSyntaxOnly`, `verbatimModuleSyntax`). Primary references: the WGSL specification (struct alignment §13.3.1, reserved words §15.2), `engine/page/husk-materials.ts`, `raw-webgpu`, and `code-craft`.
 
 ## Compiler modules (one owner per stage)
 
 - `engine/shader/types.ts` — `Span`, `Diagnostic`, `ShaderType`, AST, `ShaderIr`, `ShaderGraph`, `StructLayout`, `CompileResult`.
 - `engine/shader/lexer.ts` — deterministic tokenizer with exact line/col/offset spans; explicitly rejects `@group`/`@binding` (`E004`) and WGSL numeric suffixes like `1.0f` (`E003`).
-- `engine/shader/parser.ts` — recursive-descent parser for `shader`, `input`, `param`, `output`, `fn`, `layer ... [when ...]`, `when`, `let`, output assignment, `if ... then ... else ...`; rejects raw WGSL top-level declarations (`struct`, `var`, `override`, `E109`) and gives hints on raw WGSL types (`f32`, `vec3f`, `E103`).
+- `engine/shader/parser.ts` — recursive-descent parser for `shader`, `input`, `param`, `output`, `fn`, `layer ... [when ...]`, `when`, `let`, output assignment, `if ... then ... else ...`; rejects raw WGSL top-level declarations (`struct`, `var`, `override`, `E109`) and hints on raw WGSL types (`f32`, `vec3f`, `E103`).
 - `engine/shader/check.ts` — static type & semantic domain checker, definite-initialization checker, WGSL std140/storage layout planner (`computeStructLayout`), and dataflow graph builder (`toGraph`).
 - `engine/shader/emit-wgsl.ts` — deterministic single-exit WGSL emitter (`emitWgsl`), compute benchmark/parity wrapper (`emitComputeHarness`), and layout-driven CPU buffer packers (`packParams`, `packInputs`, `unpackOutputs`).
-- `engine/shader/compile.ts` — one compilation path for all views. `engine/shader/edit.ts` exposes `openShaderEditor(source, protectedTargets)`. Capture `editor.current` at selection time as the base for `apply({ base, target, replacement })` or `undo(base)`. Target a param default, named layer, guard or unique layer expression. Keep embedded comments in order and report failed edits against the unchanged source. See the shader language guide for examples.
+- `engine/shader/compile.ts` — one compilation path for all views. `engine/shader/edit.ts` exposes `openShaderEditor(source, protectedTargets)`: capture `editor.current` at selection time as the base for `apply({ base, target, replacement })` or `undo(base)`. Target a param default, named layer, guard, or unique layer expression; preserve comment order and report failed edits against unchanged source.
 - `engine/shader/index.ts` — public API (`compileShader`, `formatDiagnostic`, packing & emission exports).
-- `engine/shader/examples/` — `body-coat.vxshader` (automotive paint tint + metallic flop), `wet-surface.vxshader` (non-car wet darkening + sheen preserving markings), `printed-tile.vxshader` (sampled ink and stencil), and `regressions.ts` (`NEGATIVE_CASES` replay corpus).
-- `engine/shader/material.ts` — `materialLibrary(storage, assets)` stores a versioned seed, scoped edits and history cursor per material. Replay checks protected targets through `openShaderEditor` and controls through `packParams`. Run `npm --prefix engine run check -- --only shader-material` for offline reload, competing writers and interrupted saves.
+- `engine/shader/examples/` — `body-coat.vxshader` (automotive paint tint + metallic flop), `wet-surface.vxshader` (non-car wet darkening + sheen preserving markings), `printed-tile.vxshader` (sampled ink and stencil), `blur.vxshader`/`blur.json`, `curves.vxshader`, and `regressions.ts` (`NEGATIVE_CASES` replay corpus).
+- `engine/shader/material.ts` — `materialLibrary(storage, assets)` stores a versioned seed, scoped edits, and history cursor per material. Replay checks protected targets through `openShaderEditor` and controls through `packParams`. Verify with `npm --prefix engine run check -- --only shader-material`.
 
-## Offline function imports (#1542)
+## Offline function imports (`#1542`)
 
-- Use `shaderBundle(files).compile(entry, stage)` for named imports. Keep the bundle and update its map of canonical paths to source strings between builds. Never resolve shader-supplied paths on disk or via network. The linker in `engine/shader/bundle.ts` follows calls from layers and checks visibility separately in each file before combining helpers.
-- Inspect `dependencies`, function node spans and edge `callSite` spans on that build. Pass the map to `formatDiagnostic`. Use the checked `standalone` snapshot to seed the editor, Studio and saved material. A snapshot has its own single-file offsets.
-- Run `node --test --test-name-pattern=bundle engine/test/shader-compiler.mjs`. The paint and wet stone examples share `curves.vxshader`. Narrowing the response changes one generated line in each and reuses the printed tile. Test stage changes, deletions, transitive edits and graph locations separately from WGSL equality.
+- Use `shaderBundle(files).compile(entry, stage)` for named imports. Keep the bundle and update its map of canonical paths to source strings between builds; never resolve shader-supplied paths on disk or via network. `engine/shader/bundle.ts` follows calls from layers and checks visibility per file before combining helpers.
+- Inspect `dependencies`, function node spans, and edge `callSite` spans on that build; pass the map to `formatDiagnostic`. Use the checked `standalone` snapshot (with its own single-file offsets) to seed the editor, Studio, and saved material.
+- Verify with `node --test --test-name-pattern=bundle engine/test/shader-compiler.mjs` (test stage changes, deletions, transitive edits, and graph locations separately from WGSL equality).
 
 ## Load-bearing language & WGSL rules
 
-1. **Semantic types cost zero at runtime and catch real shader bugs at compile time:**
-   - `color` and `vec3` both lower to `vec3f`, but cannot be mixed or combined without explicit conversion (`E211`). `color` exposes `.r`, `.g`, `.b`; `vec3` exposes `.x`, `.y`, `.z`.
-   - `unit` lowers to `f32`, is assignable to `float`, and is required by `mix(..., weight)` and `invert(u)` (`E210`). `saturate`, `smoothstep`, `step`, `unit * unit`, and `pow(unit, positive)` produce `unit`.
+1. **Zero-cost semantic types:**
+   - `color` (`.r`, `.g`, `.b`) and `vec3` (`.x`, `.y`, `.z`) both lower to `vec3f` and cannot mix without explicit conversion (`E211`).
+   - `unit` lowers to `f32`, assigns to `float`, and is required by `mix(..., weight)` and `invert(u)` (`E210`). `saturate`, `smoothstep`, `step`, `unit * unit`, and `pow(unit, positive)` produce `unit`.
    - `smoothstep(lo, hi, x)` rejects constant `lo >= hi` (`E209`) because WGSL `smoothstep` is undefined when `edge0 >= edge1`.
-   - `if cond then a else b` lowers to WGSL `select(b, a, cond)`, eliminating the reversed-argument `select` footgun (`E219` redirects authors who write `select(...)`).
+   - `if cond then a else b` lowers to WGSL `select(b, a, cond)`, preventing the reversed-argument `select` footgun (`E219`).
 2. **Cache-stable, single-exit WGSL:**
-   - A masked write implicitly reads the incoming channel. Track assignments along each path so a total overwrite cuts this edge and later local reads do not revive it.
+   - Masked writes implicitly read the incoming channel; track path assignments so total overwrites cut this edge and later local reads do not revive it.
    - Never embed volatile source line numbers inside emitted WGSL comments; keep `Span`s on `ShaderIr` and `ShaderGraph` so comment edits produce byte-identical WGSL.
    - Keep generated `fn` helpers and `<name>_eval` single-exit (one trailing `return`) to avoid WebKit Metal AGX multi-exit compile cliffs (`raw-webgpu`).
-   - Disjoint emitter prefixes (`l_` locals, `a_` fn params, `fn_` helper functions, `out_` output vars) plus `_v` suffixing on struct fields colliding with WGSL reserved words and rejecting leading `__` (`E006`) prevent shadowing WGSL builtins (`dot`, `clamp`, `select`), types (`f32`, `vec3f`), or harness globals (`main`, `u_params`).
-   - Parenthesize mixed `&&`/`||`, chained relational/equality ops, and nested unary ops (`-(-x)`), and reduce vector/color `==`/`!=` with `all(...)`/`any(...)` so every type-checked shader emits grammar-valid WGSL.
+   - Disjoint emitter prefixes (`l_`, `a_`, `fn_`, `out_`), `_v` suffixing on WGSL reserved words, and rejecting leading `__` (`E006`) prevent shadowing WGSL builtins, types, or harness globals.
+   - Parenthesize mixed `&&`/`||`, chained relational/equality ops, and nested unary ops (`-(-x)`), and reduce vector/color `==`/`!=` with `all(...)`/`any(...)`.
 3. **One owner of GPU struct layouts:**
-   - `computeStructLayout` follows WGSL spec §13.3.1 (`offset = roundUp(align, prevEnd)`, `structSize = roundUp(maxAlign, end)`), encoding `bool` as `u32` (`4` bytes). `packParams` enforces `unit` `[0, 1]` and declared `in min..max` range bounds at the host boundary and pads uniform buffers to a 16-byte multiple; `packInputs`/`unpackOutputs` use the exact storage array stride `layout.byteSize`.
+   - `computeStructLayout` follows WGSL spec §13.3.1 (`offset = roundUp(align, prevEnd)`, `structSize = roundUp(maxAlign, end)`), encoding `bool` as `u32` (4 bytes). `packParams` enforces `unit` `[0, 1]` and declared `in min..max` bounds at the host boundary and pads uniforms to 16-byte multiples; `packInputs`/`unpackOutputs` use `layout.byteSize`.
 
-## Verified probes & measurements (Steam Deck, 2026-12-13)
+## Parity, fragment, textures, effects & world materials
 
-- **Checks:**
-  - Pure Node compiler + 21 negative/domain regressions + grammar probes + graph dependencies and revision edits: `npm --prefix engine run check -- --only shader-compiler` (59/59 passing, ~0.1 s).
-  - Real WebGPU parity + broken control + scoped edit + non-default flop params + 5 WGSL grammar/namespace probes + paired timing: `node engine/test/shader-gpu-parity.mjs` (24/24 passing; acquires GPU turn lease via `engine/test/kit.mjs`).
-- **Hardware measured:** AMD Phoenix1 (`vendor=amd`, `architecture=rdna-3`, `fallback=false`, `timestampQuery=true`, Playwright Chromium 1.65 Vulkan).
-- **Parity:** `body-coat.vxshader` vs verbatim `HUSK_PBR_WGSL` (`huskApplyPaintTint` + `huskMetallicFlop`) across 5 parameter profiles × 1,152 surface combinations (5,760 GPU evaluations covering mask boundaries `0.499/0.5/0.501/0.575/0.65`, oblique angles, dark/light albedos, `refLum` fallback): max abs error `1.192e-7` (1 float32 ULP), unmasked (`paint_mask < 0.5`) drift `0`.
-- **Cold compile (separate from warm):** TS compiler `~3.4 ms`; WebGPU shader module + compute pipeline `~4.2 ms` (generated) vs `~3.8 ms` (reference).
-- **Warm execution (16 alternating AB/BA paired rounds × 2,097,152 pixel evals/sample, 4 warmup):** GPU timestamp median `1.725 ms` (generated) vs `1.724 ms` (reference), ratio `1.001x` (paced wall median `2.287 ms` vs `2.283 ms`, `1.002x`). Note: this compute kernel is memory-bandwidth-bound, so `~1.00x` confirms generated WGSL adds no measurable overhead over hand-written WGSL on this workload rather than isolating ALU throughput.
-
-## Fragment parity (#1534)
-
-- `SHADER_FRAMES=/tmp/shader-frames node engine/test/shader-fragment.mjs` runs the offscreen raster fixture through the GPU turn queue. Inspect the matched untreated, generated and independent reference frames for each pose. The broken control drops only the metallic mask multiplier.
-- `engine/shader/fragment.ts` adapts the three example contracts. Keep `huskApplyPaintTint` and `huskMetallicFlop` as the paint oracle. At exactly 0.5 tint must be absent, while the metallic response can darken grazing pixels. Markings at 0.5 retain their original colour and roughness.
-- `engine/shader/offscreen.ts` reads back linear RGBA (roughness in A), half-float masks and angles, and sRGB bytes. Check protected linear values exactly. Measure the first pipeline creation separately from paired warm passes. Timestamp queries cover the whole pass, including lighting and attachments.
-
-## Sampled fragment materials (#1537)
-
-- Declare `texture ink: color linear` for hardware-decoded sRGB or `texture stencil: unit nearest` for a linear mask. The filter applies to magnification, minification and mips. The example uses both. Read the declaration from `ir.textures` or the graph node's `texture` field. Use `await bindTextures(device, ir.textures, { ink, stencil })` from `engine/shader/textures.ts` and pass the result as the third argument to fixture compilation. Keep untextured paths free of texture groups.
-- Only fragment layers can sample. Use `sample(map, uv)` before a varying guard and `sample_level(map, uv, level)` inside. Check short-circuit operands as well as nested guards. The WGSL `select` behind conditional expressions evaluates both arms.
-- Run `node engine/test/shader-fragment.mjs` for the 2 × 2 clamp, filter, mip and mask comparisons. Its analytic reference interpolates decoded texels without a sampler. The double-decode control must fail. Compare whole-pass timestamps separately from pipeline compilation.
-
-## Live mesh preview (#1538, retired)
-
-- Retired: the Workbench car target (preview, Shader Studio editor, Compare and Budget panels) was retired with the HSK1 car view in #2239. Porting it to `engine/page/sculpted-view.ts` is a follow-up on #2239; see [the guide](../../../guide/shader-language.md#workbench-car-target-retired).
-
-## Studio proposals (#1539)
-
-- Use `bridge.shaders.request` with the selected session control and a checked template or an exact document revision and target. See [the host example](../../../guide/shader-language.md#ask-a-studio-agent-for-a-shader). Only the host can approve and save. The connected agent gets `game_shader_inspect` and `game_shader_propose`. Send raw source or a replacement, and repair once only if offered.
-- Run `npm --prefix engine run check -- --only shader-studio` for captured Astra answers and failure controls. Report live trials separately from replay. Keep the first answer and distinguish source guards from measured pixel drift.
+- **Compiler & compute parity:**
+  - `npm --prefix engine run check -- --only shader-compiler` runs compiler unit tests, negative/domain regressions, grammar probes, graph dependencies, and revision edits.
+  - `node engine/test/shader-gpu-parity.mjs` runs real WebGPU compute parity (`body-coat.vxshader` vs `HUSK_PBR_WGSL` across parameter profiles and mask boundaries, max error `<= 1` float32 ULP, zero unmasked drift), broken controls, scoped edits, and paired timing via the GPU turn queue (`engine/test/kit.mjs`). Always report cold pipeline compilation separately from warm paired execution.
+- **Fragment parity & textures (`#1534`, `#1537`):**
+  - `engine/shader/fragment.ts` adapts the example contracts (`huskApplyPaintTint`/`huskMetallicFlop` oracle; at `0.5` tint is absent and markings keep original colour/roughness); `engine/shader/offscreen.ts` reads back linear RGBA, half-float masks/angles, and sRGB bytes.
+  - Declare `texture ink: color linear` (hardware-decoded sRGB) or `texture stencil: unit nearest` (linear mask); bind via `await bindTextures(device, ir.textures, { ink, stencil })` (`engine/shader/textures.ts`), keeping untextured paths free of texture groups.
+  - Only fragment layers can sample: `sample(map, uv)` before varying guards and `sample_level(map, uv, level)` inside (including short-circuit operands and conditional expressions, since WGSL `select` evaluates both arms).
+  - Verify with `SHADER_FRAMES=/tmp/shader-frames node engine/test/shader-fragment.mjs` (inspect untreated, generated, and reference frames; double-decode control must fail).
+- **Two-pass image preview (`#1543`):** Use `compileEffect(files, definition)` and `createEffectPreview(device)` (`engine/shader/effect.ts`; see `examples/blur.json` and `blur.vxshader`). Preserve named intermediate edges, keep full-image imports distinct, and verify with `SHADER_FRAMES=/tmp/blur node engine/test/shader-effect.mjs` and `node games/voxels-world/test/render-graph.mjs`.
+- **World materials (`#1544`):** Publish linked documents from `kits/weather/publish.mjs` (see `guide/shader-language.md#rain-on-two-surfaces`), keeping game uniforms/mask selection in the games and protecting partial paint coverage. Verify with `node scripts/shader-weather.mjs`.
+- **Studio proposals, selection & budgets (`#1539`, `#1547`):**
+  - Use `bridge.shaders.request` with the selected session control and either a checked template or an exact document revision and target; only the host approves and saves. Connected agents receive `game_shader_inspect` and `game_shader_propose`.
+  - For one-line offline proposals, use `shaderSelection(input)` (`engine/shader/selection.ts`) and `candidate(currentSource, answer)` (keep original source for retry; verify with `npm --prefix engine run check -- --only shader-authoring` and `node engine/test/shader-trials.mjs`).
+  - `engine/shader/budget.ts` (`budgetVerdict`, `pairedCost`) and Studio proposal replays are covered by `npm --prefix engine run check -- --only shader-studio`. Keep both compared variants on the same device and report the GPU model separately from host labels.
 
 ## Known limits & refresh triggers
 
-- **Still outside the fixture:** general-purpose stage IO, full Studio graph drag-wiring UI, and Steam Deck wet-road timing (Apple M1 Pro Chromium + WebKit Metal-3 and mobile `390 × 844` / `440 × 755` viewports were verified in #1672).
-- **Apple M1 Pro Chromium + WebKit Metal-3 (2026-12-14, #1672):** `shader-gpu-parity.mjs` and the since-retired Shader Studio editor check also exercised the macOS `WKWebView` host automatically when `webkit.mjs` `available() === null` (skipping cleanly off macOS), plus mobile `390 × 844` layout fit, `selectRegion` `pointercancel` / uncaptured-pointer recovery, and interactive untimed-device Budget/Compare UI behavior. True cold WebKit Metal compile (with literal perturbation) measured `155 ms` (`body-coat` compute), `1,217 ms` (uncached 2-pass blur), and `547 ms` (`road-runoff`, confirming why `road-runoff` stays `warmPhase: 'lazy'`); warm WebKit GPU medians were `0.514–0.714 ms` (`0.991–1.014×` vs reference), `0.211–0.216 ms` (`4 px` blur, `15–16/16` wins vs `8 px`), and `0.069–0.095 ms` (`road-runoff`, inside the `0.45 ms` budget).
-- **Refresh when:** adding texture/sampler types, fragment stage emission, live renderer integration, or measuring Steam Deck / new hardware or model edit benchmarks.
-
-## Workbench editor and Compare (#1540, #1541, retired)
-
-- Retired with the car target; see above. `shaderSelection`, `bridge.shaders.request` and the Studio proposal replay still work without a car.
-
-## Two-pass image preview (#1543)
-
-- Use `compileEffect(files, definition)` and `createEffectPreview(device)` in `engine/shader/effect.ts`. See `engine/shader/examples/blur.json` and `engine/shader/examples/blur.vxshader`. Preserve the named intermediate edge and let the graph order the passes. Keep full-image imports distinct and use default views. Reapply after an edit, schedule each frame and use the returned handle for bypass.
-- Run `SHADER_FRAMES=/tmp/blur node engine/test/shader-effect.mjs` and `node games/voxels-world/test/render-graph.mjs`. Inspect both radii against the square convolution and the horizontal-only control. Check GPU rejection and retry, idle commands, dispatch counts and transient bytes. Compare first pipeline creation separately from paired timestamps.
-
-## World materials (#1544)
-
-- Follow the [rain example](../../../guide/shader-language.md#rain-on-two-surfaces). Publish the linked document from `kits/weather/publish.mjs` and keep game uniforms and mask selection in the games. Use the same instance controls for every tile. Reuse the rebased puddle phases and protect even partial paint coverage.
-- Run `node scripts/shader-weather.mjs` and the packaged road test. Compare wet and dry poses with matching light. Measure pipeline setup separately from repeated draws.
-
-For matched editing trials run `node engine/test/shader-trials.mjs`. Preserve v1 inputs and full answers, including whitespace. Compare each replay with the handwritten oracle and untreated pixels. See the shader language guide for the reserved trial protocol and timing limits.
-
-For a one-line offline proposal use `shaderSelection(input)` from `engine/shader/selection.ts`. Give the author only `prompt` and call `candidate(currentSource, answer)` with literal replacement text. Keep the original source for a retry. This works before parsing and cannot enforce Studio locks. Compare raw captures in `replacements.json` against the unchanged v1 scorer. Run `npm --prefix engine run check -- --only shader-authoring` and `node engine/test/shader-trials.mjs`. The relative WGSL edit dropped the amount multiplier and only failed at half strength. Keep both readbacks.
-
-## Studio GPU budgets (#1547)
-
-- The Budget and Blur panels were retired with the car target (#2239). `engine/shader/budget.ts` (`budgetVerdict`, `pairedCost`) stays covered by `npm --prefix engine run check -- --only shader-studio`. Keep both variants on the same device when measuring, and report the hardware model separately from the host label.
+- **Still outside the fixture:** general-purpose stage IO, full Studio graph drag-wiring UI, and live sculpted-car preview (`engine/page/sculpted-view.ts` follow-up).
+- **Refresh when:** adding general-purpose stage IO, live sculpted-car preview integration, or Studio graph drag-wiring.

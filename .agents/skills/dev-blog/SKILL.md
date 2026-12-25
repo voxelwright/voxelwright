@@ -38,7 +38,7 @@ The model's words, in Markdown.
 
 ## Where the media library lives
 
-- **Storage:** the `dev-blog/` folder of the owner's private cloud backup (AGENTS.md "Backups"). Scripts reach it through the rclone remote named in `$VW_BACKUP_REMOTE` or in the one-line file `~/.village/backup-remote` (for example `name:`), which stays out of the repository. A machine with neither has no backup access: ask the owner, never copy rclone config.
+- **Storage:** the `dev-blog/` folder of the owner's private cloud backup (`guide/backups.md`). Scripts reach it through the rclone remote named in `$VW_BACKUP_REMOTE` or in the one-line file `~/.village/backup-remote` (for example `name:`), which stays out of the repository. A machine with neither has no backup access: ask the owner, never copy rclone config.
 - **Local catalog cache:** `~/.village/devblog-cache/catalog.json` and the human index markdown beside it
 - **CLI tool:** `scripts/devblog-media.mjs`
 
@@ -49,8 +49,8 @@ Topic folders inside `dev-blog/` (every milestone subfolder is named `YYYY-MM-DD
 | `00-highlights-and-trailers` | Trailers, hero postcards, storyboards, top gameplay reels |
 | `01-world-and-buildings` | SF neighborhoods, facades, walk-in shops, landmarks, hills & steps |
 | `02-rendering-and-lighting` | Day/night lighting, sky & fog, headlights, reflections, shaders, neural experiments |
-| `03-vehicles-and-damage` | Crash deformation, cleave/slicing, PBR materials, car assembler 5-views, wheels, seams, brands |
-| `04-characters-and-animation` | Style C Art Bible, rigging, NPC turnarounds, facets, skinned shadows, retargeting & playtest clips |
+| `03-vehicles-and-damage` | Crash deformation, cleave/slicing, PBR materials, sculpted VLOD1 vehicle renders, wheels, seams, brands |
+| `04-characters-and-animation` | Plaster & Chrome Art Direction, rigging, NPC turnarounds, facets, skinned shadows, retargeting & playtest clips |
 | `05-gameplay-physics-and-combat` | Weapons, cameras, rubble physics, chaos-soak bugs, stunts, recovery loop, QA sweeps |
 | `06-ui-hud-and-mobile` | HUD layouts, arrival, iPhone playtests, touch controls, BayOS phone apps, V1 hardware UI |
 | `07-studio-and-tools` | All-surfaces snapshot packs and T3 Studio capture timelines |
@@ -103,7 +103,7 @@ Topic folders inside `dev-blog/` (every milestone subfolder is named `YYYY-MM-DD
      --tags devlog,buildings \
      --upload
    ```
-   This creates `services/site/posts/<slug>/index.md` (`draft: true`, matching `site/README.md` conventions; git ignores the folder, never commit it: the repository is public) with post-ready images/clips copied beside it, factual commit notes, and an **outline only** (zero generated prose), and mirrors the pack to `dev-blog/drafts/<date>_<slug>/`.
+   This creates `services/site/posts/<slug>/index.md` (`draft: true`, matching `services/site/README.md` conventions; git ignores the folder, never commit it: the repository is public) with post-ready images/clips copied beside it, factual commit notes, and an **outline only** (zero generated prose), and mirrors the pack to `dev-blog/drafts/<date>_<slug>/`.
 
    Then save it as a draft on zahynailo.dev with `npm --prefix services/site run blog -- push <slug>` (needs `BLOG_ACCESS_CLIENT_ID` and `BLOG_ACCESS_CLIENT_SECRET`; without them, leave the folder and say so). `pull <slug>` first when the post is already there. Only the owner can publish.
 6. **Report back concisely.**
@@ -128,7 +128,3 @@ Rules, all in the script and its test (`scripts/devblog-harvest.test.mjs`):
 - **State:** `~/.village/devblog-cache/harvest-ledger.json` remembers what went up (and what was deliberately left out), so reruns upload only new captures.
 
 It runs nightly on the always-on desktop (a systemd user timer, `vw-devblog-harvest.timer`, from the main checkout). Curating from the inbox into the topic folders stays with `devblog-media.mjs ingest` when a post is being prepared. When adding a new place where captures land, add it to `defaultRoots()` and a case to the test.
-
-## Machines without `rclone`
-
-The always-on desktop has the backup remote configured. On other linked machines (such as `steamdeck` / ROG Ally when `rclone` is not configured), bundle curated files and transfer to `knz-omarchy` via Tailscale Taildrop (`tailscale file cp <archive.tar.gz> knz-omarchy:`), then ingest from `knz-omarchy`. Never copy `rclone.conf` credentials across machines.

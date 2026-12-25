@@ -7,8 +7,7 @@ owner's living-city ideas stay design talk until he says otherwise.
 
 - A rule asks `world.think` or `world.read` on an event. The world checks it (`engine/mind/think.mjs`) and
   passes it to whichever helper voices the world (`door.mjs`); the helper runs the model on its owner's machine
-  (`voice.mjs`, `model.mjs`, Sonnet by default) and streams the first sentence back. The world never runs a
-  model. How the binary is run, its flags and measured times are in `claude-code-headless`.
+  (`voice.mjs`, `model.mjs`) and streams the first sentence back. The world never runs a model directly.
 - Limits: 20 s a thought; 8 at once and 40 a minute per rule; the helper answers 40 a minute, 3 at once, and
   kills a run after 30 s. Tokens are totalled; each reply's `total_cost_usd` is returned but never added up; neither is capped.
 - The fast path: `talk.rule.js` and `barks.mjs` answer greetings and small talk at once; greeting step 3,
@@ -28,10 +27,10 @@ owner's living-city ideas stay design talk until he says otherwise.
 - **Project Sid** (Altera 2024). Ten modules running at once behind one controller that keeps speech and action
   coherent. The problem: "slow mental processes, such as self-reflection or planning, should not block agents
   from responding to immediate threats"; the answer: "reflex modules use small, fast non-LLM neural networks".
-  Above 1 000 agents the Minecraft server could not keep up; single societies used 30 to 100 agents, and the
+  Above 1 000 agents the voxel sandbox benchmark server could not keep up; single societies used 30 to 100 agents, and the
   cultural-transmission analysis one 500-agent run of over two hours. Weakness: "lack of vision and
   spatial reasoning".
-- **Voyager** (Wang et al. 2023). The model writes code against Minecraft control primitives instead of
+- **Voyager** (Wang et al. 2023). The model writes code against voxel sandbox control primitives instead of
   emitting motor commands; "The GPT-4 API incurs significant costs. It is 15× more expensive than GPT-3.5."
 - **Mapping study** (Mian et al. 2026, 42 papers). World-state grounding in 69 %, short-term memory 60 %,
   reflection 38 %, long-term memory 31 %, retrieval 14 %. "32 of 42 papers treat real-time feasibility as a
