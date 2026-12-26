@@ -43,8 +43,8 @@ DEFAULT_OBSERVATIONS = (
 )
 DEFAULT_COLOURS = bh.DEFAULT_MEASURED_COLOURS
 # Untouched confirmation neighbourhoods excluded from default practice scoring and measured colour pools (#2580).
-# Portola (`2f5912a59`) and Japantown (`9c9bacf65`) were confirmed and moved to practice; next locked hood is Russian Hill.
-RESERVED_CONFIRMATION_HOODS = ("Russian Hill", "Sunset/Parkside", "Inner Richmond")
+# Portola (`2f5912a59`), Japantown (`9c9bacf65`), and Russian Hill (`33af64fbf`) were confirmed and moved to practice.
+RESERVED_CONFIRMATION_HOODS = ("Sunset/Parkside", "Inner Richmond")
 DEFAULT_RESERVED_HOODS = (hc.HELD_OUT, *RESERVED_CONFIRMATION_HOODS)
 # StuccoApartment fallback body palette bytes (`stucco_apartment.rs:22-25`: colour(3,0), colour(2,1), colour(3,1), colour(1,2))
 LEGACY_SCHEME_FALLBACK_CIS = (46, 37, 47, 28)
@@ -499,12 +499,27 @@ def score_blind(
     obs_stats["scored_buildings"] = len(fused_by_id)
     obs_stats["reserved_neighbourhoods"] = sorted(reserved_set)
 
+    outline_bay_fn = getattr(bh_mod, "outline_bay_form_for_building", None)
+    scored_outlines = {}
+    if outline_bay_fn is not None and release_root is not None and pin_path is not None:
+        r_root = Path(release_root).expanduser()
+        p_path = Path(pin_path).expanduser()
+        if r_root.is_dir() and p_path.is_file():
+            targets = [item[0]["bounds"] for item in fused_by_id.values() if item[0].get("bounds")]
+            if targets:
+                scored_outlines, _, _ = bh_mod.read_tile_outlines(r_root, p_path, target_bounds=targets)
+
     structural_rows = []
     for bk in sorted(fused_by_id):
         b, fused = fused_by_id[bk]
         fields = fused["fields"]
         pred_floors = hp_mod.estimate_floors(b)
         pred_rules = hp_mod.predict_prior(b)["rules"]
+        pred_bay = pred_rules.get("bay")
+        if outline_bay_fn is not None and bk in scored_outlines:
+            ob = outline_bay_fn(b, scored_outlines[bk], total_floors=pred_floors)
+            if ob is not None:
+                pred_bay = ob
         centres = fields.get("centres")
         truth_win_count = len(centres) if isinstance(centres, list) and len(centres) > 0 else None
         pred_win_count = predict_flat_window_count(b, pred_rules, pred_floors) if truth_win_count is not None else None
@@ -517,7 +532,7 @@ def score_blind(
                 "truth_ground": fields.get("ground"),
                 "pred_ground": pred_rules.get("ground"),
                 "truth_bay": fields.get("bay"),
-                "pred_bay": pred_rules.get("bay"),
+                "pred_bay": pred_bay,
                 "truth_roof": fields.get("roofEdge"),
                 "pred_roof": pred_rules.get("roofEdge"),
                 "truth_win_count": truth_win_count,

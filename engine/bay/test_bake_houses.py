@@ -1727,6 +1727,115 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertEqual(by_dec_id[b_house3["id"]]["roofAccess"], bh.ROOF_ACCESS_CODES["hatch"])
         self.assertEqual(by_dec_id[b_tall4["id"]]["roofAccess"], bh.ROOF_ACCESS_CODES["auto"])
 
+    def test_round5a_outline_bay_detection_wall_snap_both_directions_and_hsb1_parity(self):
+        # 1. 4-canted-bay apartment footprint (bec31687 shape): bays project 1.15 m past the recessed wall.
+        #    Must detect all 4 canted bays, snap main wall plane back by ~1.15 m, and override StuccoApartment prior `none`.
+        x0, z0 = 522000, 668000
+        st_f = hc.STREET | (620 << 2)
+        canted_verts = [
+            [x0, z0 + 11, st_f],
+            [x0 + 15, z0 + 11, st_f],
+            [x0 + 28, z0, st_f], [x0 + 39, z0, st_f], [x0 + 51, z0 + 11, st_f],
+            [x0 + 66, z0 + 11, st_f],
+            [x0 + 80, z0, st_f], [x0 + 91, z0, st_f], [x0 + 104, z0 + 11, st_f],
+            [x0 + 116, z0 + 11, st_f],
+            [x0 + 129, z0, st_f], [x0 + 139, z0, st_f], [x0 + 151, z0 + 11, st_f],
+            [x0 + 168, z0 + 11, st_f],
+            [x0 + 181, z0, st_f], [x0 + 194, z0, st_f], [x0 + 204, z0 + 11, st_f],
+            [x0 + 210, z0 + 11, 0],
+            [x0 + 210, z0 + 150, 0],
+            [x0, z0 + 150, hc.RING_END],
+        ]
+        o_bec = make_outline_row(canted_verts, base=500, wall=bt.PLASTER | (46 << 8))
+        b_bec = make_building_from_outline(
+            950, o_bec, hood="Russian Hill", year_built=1935, era="1930-1945",
+            use="apartments", units=12, storeys_assessor=3, storeys_measured=4, eave_m=12.0, width_m=21.0,
+        )
+
+        # 2. Flush-left square bay on a 1955 ModernFlat (b4df669b shape): must detect 1 square bay on left half!
+        sq_x = 522400
+        sq_verts = [
+            [sq_x, z0, st_f], [sq_x + 38, z0, st_f], [sq_x + 38, z0 + 9, st_f],
+            [sq_x + 80, z0 + 9, 0], [sq_x + 80, z0 + 150, 0], [sq_x, z0 + 150, hc.RING_END],
+        ]
+        o_sq = make_outline_row(sq_verts, base=500, wall=bt.PLASTER | (46 << 8))
+        b_sq = make_building_from_outline(
+            951, o_sq, hood="Lincoln Park", year_built=1955, era="1946-1979",
+            use="flats", units=2, storeys_assessor=3, storeys_measured=3, eave_m=9.5, width_m=8.0,
+        )
+
+        # 3. Straight slanted wall (1.5 deg skew, bf78be8d) + shallow 0.20 m jog (bf0ca69a): MUST stay flat (0 bays),
+        #    AND smooth to-1906 Victorian/Edwardian must beat its prior `canted` -> `none` (both directions!).
+        sl_x = 522700
+        slant_verts = [
+            [sl_x, z0 + 3, st_f], [sl_x + 200, z0, st_f],
+            [sl_x + 200, z0 + 160, 0], [sl_x, z0 + 160, hc.RING_END],
+        ]
+        o_slant = make_outline_row(slant_verts, base=500, wall=bt.BRICK | (26 << 8))
+        b_slant = make_building_from_outline(
+            952, o_slant, hood="Chinatown", year_built=1915, era="1907-1929",
+            use="mixed", units=8, storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=20.0,
+        )
+        sm_x = 523000
+        o_smooth_vic = make_outline_row(
+            make_rect_verts(sm_x, z0, 80, 150, street_sides=("front",), eave_abs=600),
+            base=500, wall=bt.WOOD | (46 << 8),
+        )
+        b_smooth_vic = make_building_from_outline(
+            953, o_smooth_vic, hood="Mission", year_built=1900, era="to-1906",
+            use="flats", units=2, storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=8.0,
+        )
+
+        census_stub = {"splits": {"s": {"buildings": [b_bec, b_sq, b_slant, b_smooth_vic]}}}
+        o_map = {
+            hp.key_of(b_bec["id"]): o_bec,
+            hp.key_of(b_sq["id"]): o_sq,
+            hp.key_of(b_slant["id"]): o_slant,
+            hp.key_of(b_smooth_vic["id"]): o_smooth_vic,
+        }
+        recs, raw_hse1, _ = bh.bake_houses(census_stub, o_map, lambda x, z: 500.0, splits=("s",), mode="priors-only")
+        by_id = {r["id"]: r for r in recs}
+
+        # Check 4 canted bays + wall plane snapped inward to ~z0+11 (not stuck at bay tips z0!).
+        r_bec = by_id[b_bec["id"]]
+        self.assertEqual(r_bec["style"], "StuccoApartment")
+        self.assertEqual(len(r_bec.get("bays", [])), 4)
+        self.assertTrue(all(b["shape"] == "canted" and b["side"] == "front" for b in r_bec["bays"]))
+        self.assertGreaterEqual(r_bec["corner"][1], z0 + 8.0, "main wall must snap back behind projecting bay tips")
+        self.assertEqual((r_bec["detailFlags"] >> bh.DETAIL_BAY_SHIFT) & 3, bh.BAY_OVERRIDE_BITS["canted"])
+
+        # Check 1 flush-left square bay on ModernFlat.
+        r_sq = by_id[b_sq["id"]]
+        self.assertEqual(len(r_sq.get("bays", [])), 1)
+        self.assertEqual(r_sq["bays"][0]["shape"], "square")
+        self.assertLess(r_sq["bays"][0]["at"], 30.0)
+        self.assertEqual((r_sq["detailFlags"] >> bh.DETAIL_BAY_SHIFT) & 3, bh.BAY_OVERRIDE_BITS["square"])
+
+        # Check slanted wall stays flat AND smooth to-1906 flat beats learned prior -> `none`.
+        r_sl = by_id[b_slant["id"]]
+        self.assertNotIn("bays", r_sl)
+        self.assertEqual((r_sl["detailFlags"] >> bh.DETAIL_BAY_SHIFT) & 3, bh.BAY_OVERRIDE_BITS["none"])
+        r_vic = by_id[b_smooth_vic["id"]]
+        self.assertNotIn("bays", r_vic)
+        self.assertEqual((r_vic["detailFlags"] >> bh.DETAIL_BAY_SHIFT) & 3, bh.BAY_OVERRIDE_BITS["none"])
+
+        # Check Python HSB1 roundtrip AND exact Python <-> Node `houses.mjs` byte-for-byte parity!
+        decoded = bh.decode_hse1_bytes(raw_hse1)
+        dec_by_id = {d["id"]: d for d in decoded}
+        self.assertEqual(len(dec_by_id[b_bec["id"]].get("bays", [])), 4)
+        self.assertEqual(dec_by_id[b_sq["id"]]["bays"][0]["shape"], "square")
+        self.assertNotIn("bays", dec_by_id[b_slant["id"]])
+
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "r5a.json"
+            p.write_text(json.dumps(recs))
+            js_script = (
+                "import { encodeHouses, readHouses } from './engine/sf/houses.mjs';"
+                f"process.stdout.write(encodeHouses(readHouses({json.dumps(str(p))})).toString('hex'));"
+            )
+            res = subprocess.run(["node", "--input-type=module", "-e", js_script], cwd=REPO, check=True, capture_output=True, text=True)
+            self.assertEqual(bytes.fromhex(res.stdout), raw_hse1, "Python and Node HSB1 wire bytes must match bit-for-bit")
+
 
 if __name__ == "__main__":
     unittest.main()

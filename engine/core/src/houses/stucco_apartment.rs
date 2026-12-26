@@ -127,7 +127,9 @@ pub fn house(site: &Site) -> House {
     }
     let lowest = sp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(sp.ground.street_y);
     let dig_y = common::dig_level(site, lowest);
-    let front_clear = if sp.upper.bay_mode != EffectiveBay::None || sp.upper.has_turret || sp.ground.trade == HouseTrade::Stoop || sp.ground.garage_stoop { 100 } else { 80 };
-    let side_clear = if sp.upper.bay_mode != EffectiveBay::None || sp.upper.has_turret { 72 } else { 48 };
+    let front_clear = (if sp.upper.bay_mode != EffectiveBay::None || sp.upper.has_turret || sp.ground.trade == HouseTrade::Stoop || sp.ground.garage_stoop { 100 } else { 80 })
+        .max(sp.upper.max_bay_out(FRONT) + 28);
+    let side_clear = (if sp.upper.bay_mode != EffectiveBay::None || sp.upper.has_turret { 72 } else { 48 })
+        .max(sp.upper.max_bay_out(LEFT).max(sp.upper.max_bay_out(RIGHT)) + 28);
     common::finish_house(b, site, plan, right, dig_y, front_clear, side_clear)
 }

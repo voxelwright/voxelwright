@@ -244,9 +244,11 @@ pub fn load_rules() -> i32 {
     };
     let mut sites = Vec::new();
     let mut extras: Option<Vec<crate::houses::HouseExtras>> = None;
+    let mut bays: Option<Vec<(u32, crate::houses::BaySpec)>> = None;
     let mut tuning = crate::houses::tuning::HouseTuning::DEFAULT;
     let mut seen_hse1 = false;
     let mut seen_hsx = false;
+    let mut seen_hsb1 = false;
     let mut seen_arc1 = false;
     let mut seen_htun = false;
     while !rest.is_empty() {
@@ -268,6 +270,14 @@ pub fn load_rules() -> i32 {
                 };
                 extras = Some(decoded);
                 seen_hsx = true;
+                rest = next;
+            }
+            b"HSB1" if !seen_hsb1 => {
+                let Some((decoded, next)) = crate::houses::record::decode_bays_prefix(rest) else {
+                    return -1;
+                };
+                bays = Some(decoded);
+                seen_hsb1 = true;
                 rest = next;
             }
             b"ARC1" if !seen_arc1 => {
@@ -295,6 +305,14 @@ pub fn load_rules() -> i32 {
         }
         for (site, ex) in sites.iter_mut().zip(ex_list) {
             site.extras = ex;
+        }
+    }
+    if let Some(bay_list) = bays {
+        for (house_idx, spec) in bay_list {
+            let Some(site) = sites.get_mut(house_idx as usize) else {
+                return -1;
+            };
+            site.bays.push(spec);
         }
     }
     crate::houses::tuning::set(tuning);

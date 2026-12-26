@@ -1187,6 +1187,16 @@ pub struct UpperWinSpec {
     pub paired: bool,
 }
 
+/// One resolved projecting bay placed along a street wall (either footprint-measured `HSB1` or rule-placed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedBay {
+    pub side: u8,
+    pub at: i16,
+    pub w: i16,
+    pub out: i16,
+    pub mode: EffectiveBay,
+}
+
 /// Planned upper-storey rhythm, window openings, and optional projecting bays (canted, square, round, or corner turret).
 #[derive(Clone)]
 pub struct UpperLayout {
@@ -1194,12 +1204,26 @@ pub struct UpperLayout {
     pub side: Rhythm,
     pub front_wins: Vec<UpperWinSpec>,
     pub side_wins: Vec<UpperWinSpec>,
+    pub right_wins: Option<Vec<UpperWinSpec>>,
+    pub back_wins: Option<Vec<UpperWinSpec>>,
+    pub placed_bays: Vec<PlacedBay>,
     pub bay: Bay,
-    pub square_bay: SquareBay,
-    pub round_bay: RoundBay,
     pub bay_mode: EffectiveBay,
     pub win_mode: EffectiveWin,
     pub has_turret: bool,
+}
+
+impl UpperLayout {
+    /// Deepest projecting bay depth on `side` (`FRONT`, `LEFT`, `RIGHT`, `BACK`) in quarter cells, or `0`.
+    #[inline]
+    pub fn max_bay_out(&self, side: usize) -> i16 {
+        self.placed_bays
+            .iter()
+            .filter(|pb| usize::from(pb.side) == side && pb.mode != EffectiveBay::None)
+            .map(|pb| pb.out)
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 fn grouped_wing_specs(span: [i16; 2], split_corner: bool) -> Vec<UpperWinSpec> {
@@ -1314,6 +1338,65 @@ fn win_markers(wins: &[UpperWinSpec], win_mode: EffectiveWin) -> Vec<i16> {
     out
 }
 
+/// Fills an open flat wall stretch `[lo, hi]` between or beside footprint-measured projecting bays with windows.
+fn fill_flat_gap(lo: i16, hi: i16, win_mode: EffectiveWin, arched_narrow: bool, tripartite: bool) -> Vec<UpperWinSpec> {
+    let span = hi - lo;
+    if span < 52 {
+        return Vec::new();
+    }
+    let pitch = if arched_narrow {
+        124.0
+    } else if tripartite {
+        152.0
+    } else {
+        match win_mode {
+            EffectiveWin::Ribbon => 168.0,
+            EffectiveWin::Grouped => 140.0,
+            EffectiveWin::RecessedSash => 136.0,
+            EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => 128.0,
+        }
+    };
+    let n = ((f32::from(span) / pitch).round() as i16).clamp(1, 8);
+    let cell = span / n;
+    (0..n)
+        .map(|i| {
+            let at = lo + (i32::from(span) * i32::from(2 * i + 1) / i32::from(2 * n)) as i16;
+            if arched_narrow {
+                let ww = 42.min((cell - 20).max(26)) & !1;
+                UpperWinSpec { at, w: ww, panes: 1, paired: false }
+            } else if tripartite && cell >= 88 {
+                let ww = (cell - 24).clamp(60, 108) & !1;
+                UpperWinSpec { at, w: ww, panes: 3, paired: false }
+            } else {
+                match win_mode {
+                    EffectiveWin::Ribbon => {
+                        let ww = (cell - 24).clamp(44, 152) & !1;
+                        UpperWinSpec { at, w: ww, panes: (ww / 44).clamp(2, 4), paired: false }
+                    }
+                    EffectiveWin::Grouped => {
+                        if cell < 86 {
+                            let ww = (cell - 22).clamp(28, 44) & !1;
+                            UpperWinSpec { at, w: ww, panes: 1, paired: false }
+                        } else {
+                            let ww = (cell - 28).clamp(52, 104) & !1;
+                            UpperWinSpec { at, w: ww, panes: if ww >= 82 { 3 } else { 2 }, paired: false }
+                        }
+                    }
+                    EffectiveWin::RecessedSash => {
+                        let paired = cell >= 116;
+                        let ww = if paired { 72.min(cell - 32) } else { 40.min((cell - 20).max(26)) } & !1;
+                        UpperWinSpec { at, w: ww, panes: 1, paired }
+                    }
+                    EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => {
+                        let ww = 40.min((cell - 20).max(26)) & !1;
+                        UpperWinSpec { at, w: ww, panes: 1, paired: false }
+                    }
+                }
+            }
+        })
+        .collect()
+}
+
 /// Plans upper-storey bays and window openings honoring resolved per-slot [`HouseChoices`].
 pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, corner: bool, stair: [i16; 2], door: i16) -> UpperLayout {
     let bay_mode = choices.bay.mode;
@@ -1322,6 +1405,133 @@ pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, co
     let turret_clear = if has_turret { 116 } else { WALL };
     let left_span = [turret_clear, stair[0] - PARTITION];
     let right_span = [stair[1] + PARTITION, w - WALL];
+
+    // Footprint-measured outline bays (`HSB1`): exact per-side position, width, projection depth, and shape
+    // across every architectural style, filling open flat wall gaps with windows without colliding into bays.
+    if !site.bays.is_empty() && site.floors >= 1 {
+        let t = super::tuning::active();
+        let arched_narrow = choices.window.arched_lintels && choices.window.extra != WindowExtra::Tripartite;
+        let tripartite = choices.window.extra == WindowExtra::Tripartite;
+        let mut placed_bays: Vec<PlacedBay> = Vec::new();
+        let mut side_wins_all: [Option<Vec<UpperWinSpec>>; 4] = [None, None, None, None];
+
+        for side in [FRONT, LEFT, RIGHT, BACK] {
+            let side_len = if matches!(side, FRONT | BACK) { w } else { d };
+            let on_street = match side {
+                FRONT => site.on_street(FRONT),
+                LEFT => corner,
+                RIGHT => site.on_street(RIGHT),
+                BACK => site.on_street(BACK),
+                _ => false,
+            };
+            if !on_street || site.extras.seam_on(side) {
+                continue;
+            }
+            let min_edge = if (side == FRONT || side == LEFT) && has_turret { 116 } else { 4 };
+            let max_edge = (side_len - 4).max(min_edge);
+            let mut raw: Vec<BaySpec> = site.bays.iter().copied().filter(|b| usize::from(b.side) == side).collect();
+            if raw.is_empty() {
+                continue;
+            }
+            raw.sort_unstable_by_key(|b| b.at);
+            let mut side_placed: Vec<PlacedBay> = Vec::new();
+            for spec in raw {
+                if max_edge - min_edge < 76 {
+                    break;
+                }
+                let mode = match spec.shape {
+                    BAY_SHAPE_SQUARE => EffectiveBay::Square,
+                    BAY_SHAPE_ROUND => EffectiveBay::Round,
+                    _ => EffectiveBay::Canted,
+                };
+                let max_bw = (max_edge - min_edge).min(200) & !3;
+                let mut bw = (spec.w.clamp(76, max_bw.max(76))) & !3;
+                if !t.is_default() {
+                    bw = HouseTuning::scale_q4(bw, t.bay_w_scale, 76, max_bw.max(76));
+                }
+                let at = spec.at.clamp(min_edge + bw / 2, max_edge - bw / 2);
+                let max_out = match mode {
+                    EffectiveBay::Square => 64,
+                    EffectiveBay::Round => (bw / 2 - 12).clamp(16, 56),
+                    _ => (bw / 2 - 14).clamp(16, 56),
+                };
+                let mut out = spec.out.clamp(16, max_out);
+                if !t.is_default() {
+                    out = HouseTuning::scale_i16(out, t.bay_out_scale, 16, max_out);
+                }
+                side_placed.push(PlacedBay { side: side as u8, at, w: bw, out, mode });
+            }
+            // De-overlap adjacent bays on the same side so walls keep at least 20 cm (`8 q`) between shells.
+            for i in 1..side_placed.len() {
+                let prev_hi = side_placed[i - 1].at + side_placed[i - 1].w / 2;
+                let cur_lo = side_placed[i].at - side_placed[i].w / 2;
+                let overlap = prev_hi + 8 - cur_lo;
+                if overlap > 0 {
+                    let trim = ((overlap + 1) / 2 + 3) & !3;
+                    for idx in [i - 1, i] {
+                        let nw = (side_placed[idx].w - trim * 2).max(76) & !3;
+                        side_placed[idx].w = nw;
+                        let mo = match side_placed[idx].mode {
+                            EffectiveBay::Square => 64,
+                            EffectiveBay::Round => (nw / 2 - 12).clamp(16, 56),
+                            _ => (nw / 2 - 14).clamp(16, 56),
+                        };
+                        side_placed[idx].out = side_placed[idx].out.min(mo);
+                    }
+                }
+            }
+            // Fill open flat wall spans between and beside the placed bays on this side.
+            let win_lo = if (side == FRONT || side == LEFT) && has_turret { 116 } else { WALL + 12 };
+            let win_hi = (side_len - WALL - 12).max(win_lo);
+            let mut wins = Vec::new();
+            let mut cursor = win_lo;
+            for pb in &side_placed {
+                let bay_lo = (pb.at - pb.w / 2 - 8).max(win_lo);
+                if bay_lo > cursor {
+                    wins.extend(fill_flat_gap(cursor, bay_lo, win_mode, arched_narrow, tripartite));
+                }
+                cursor = cursor.max((pb.at + pb.w / 2 + 8).min(win_hi));
+            }
+            if win_hi > cursor {
+                wins.extend(fill_flat_gap(cursor, win_hi, win_mode, arched_narrow, tripartite));
+            }
+            side_wins_all[side] = Some(wins);
+            placed_bays.extend(side_placed);
+        }
+
+        if !placed_bays.is_empty() {
+            let front_wins = side_wins_all[FRONT].take().unwrap_or_else(|| {
+                fill_flat_gap(turret_clear.max(WALL + 18), (w - WALL - 18).max(turret_clear + 40), win_mode, arched_narrow, tripartite)
+            });
+            let side_wins = side_wins_all[LEFT].take().unwrap_or_else(|| {
+                if corner {
+                    let side_lo = if has_turret { 116 } else { 24 };
+                    fill_flat_gap(side_lo, (d - 24).max(side_lo), win_mode, arched_narrow, tripartite)
+                } else {
+                    Vec::new()
+                }
+            });
+            let front_bays: Vec<i16> = placed_bays.iter().filter(|b| usize::from(b.side) == FRONT).map(|b| b.at).collect();
+            let side_bays: Vec<i16> = placed_bays.iter().filter(|b| usize::from(b.side) == LEFT).map(|b| b.at).collect();
+            let first = placed_bays[0];
+            let bay = Bay { w: first.w, out: first.out.min((first.w / 2 - 14).max(16)) };
+            let front = Rhythm { windows: win_markers(&front_wins, win_mode), bays: front_bays };
+            let side = Rhythm { windows: win_markers(&side_wins, win_mode), bays: side_bays };
+            return UpperLayout {
+                front,
+                side,
+                front_wins,
+                side_wins,
+                right_wins: side_wins_all[RIGHT].take(),
+                back_wins: side_wins_all[BACK].take(),
+                placed_bays,
+                bay,
+                bay_mode: first.mode,
+                win_mode,
+                has_turret,
+            };
+        }
+    }
 
     if bay_mode == EffectiveBay::None {
         let mut front_wins = Vec::new();
@@ -1455,9 +1665,10 @@ pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, co
             side,
             front_wins,
             side_wins,
+            right_wins: None,
+            back_wins: None,
+            placed_bays: Vec::new(),
             bay: BAY,
-            square_bay: SquareBay { w: BAY.w, out: 34 },
-            round_bay: RoundBay { w: BAY.w, out: BAY.out },
             bay_mode,
             win_mode,
             has_turret,
@@ -1531,9 +1742,33 @@ pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, co
     } else {
         (Vec::new(), Vec::new())
     };
+    let (pb_w, pb_out) = match bay_mode {
+        EffectiveBay::Square => (square_bay.w, square_bay.out),
+        EffectiveBay::Round => (round_bay.w, round_bay.out),
+        _ => (bay.w, bay.out),
+    };
+    let mut placed_bays = Vec::with_capacity(front_bays.len() + side_bays.len());
+    for &at in &front_bays {
+        placed_bays.push(PlacedBay { side: FRONT as u8, at, w: pb_w, out: pb_out, mode: bay_mode });
+    }
+    for &at in &side_bays {
+        placed_bays.push(PlacedBay { side: LEFT as u8, at, w: pb_w, out: pb_out, mode: bay_mode });
+    }
     let front = Rhythm { windows: win_markers(&front_wins, win_mode), bays: front_bays };
     let side = Rhythm { windows: win_markers(&side_wins, win_mode), bays: side_bays };
-    UpperLayout { front, side, front_wins, side_wins, bay, square_bay, round_bay, bay_mode, win_mode, has_turret }
+    UpperLayout {
+        front,
+        side,
+        front_wins,
+        side_wins,
+        right_wins: None,
+        back_wins: None,
+        placed_bays,
+        bay,
+        bay_mode,
+        win_mode,
+        has_turret,
+    }
 }
 
 /// Emits one upper-storey window part according to [`EffectiveWin`] and optional `arched` / `tripartite` ornament.
@@ -1610,27 +1845,28 @@ pub fn build_upper_layout(
     let has_spandrels = choices.trim.spandrel_panels;
     let secondary_courtyard = site.extras.has(ORN_SECONDARY_WING) && site.streets == 0;
 
-    for (side, rhythm, wins) in [(0usize, &layout.front, &layout.front_wins), (1, &layout.side, &layout.side_wins)] {
-        if side == 0 && plan.seam_on(FRONT) {
-            continue;
+    let place_bay_side = |side: usize, v: i16| -> (f32, f32, u8) {
+        match side {
+            FRONT => (f32::from(v), 0.0, 0),
+            LEFT => (0.0, f32::from(v), 6),
+            RIGHT => (f32::from(plan.w), f32::from(v), 2),
+            BACK => (f32::from(v), f32::from(plan.d), 4),
+            _ => (f32::from(v), 0.0, 0),
         }
-        if side == 1 && ((!plan.corner && !secondary_courtyard) || plan.seam_on(LEFT)) {
-            continue;
-        }
-        let turn = [0, 6][side];
-        let place = |v: i16| if side == 0 { (f32::from(v), 0.0) } else { (0.0, f32::from(v)) };
-
-        for (k, &v) in rhythm.bays.iter().enumerate() {
-            let (a, o) = place(v);
-            match layout.bay_mode {
+    };
+    let emit_placed_bays = |b: &mut Builder, target_side: usize| {
+        for (k, pb) in layout.placed_bays.iter().filter(|pb| usize::from(pb.side) == target_side).enumerate() {
+            let (a, o, turn) = place_bay_side(target_side, pb.at);
+            match pb.mode {
                 EffectiveBay::Canted => {
+                    let bay = Bay { w: pb.w, out: pb.out.min((pb.w / 2 - 14).max(16)) };
                     if choices.bay.victorian_bay_trim {
                         b.at(a, 0.0, o, turn, |b| {
-                            build_victorian_bay(&layout.bay, b, p, floors, sill, high, |n, i| dress(side, k, n, i));
+                            build_victorian_bay(&bay, b, p, floors, sill, high, |n, i| dress(target_side, k, n, i));
                         });
                     } else {
                         b.at(a, 0.0, o, turn, |b| {
-                            layout.bay.build_custom(
+                            bay.build_custom(
                                 b,
                                 p,
                                 floors,
@@ -1638,19 +1874,20 @@ pub fn build_upper_layout(
                                 high,
                                 bay_wall,
                                 |b, p, w, h, d| build_window_part_orn(b, p, win_mode, w, h, 2, false, arched, false, d),
-                                |n, i| dress(side, k, n, i),
+                                |n, i| dress(target_side, k, n, i),
                             );
                         });
                     }
                 }
                 EffectiveBay::Square => {
+                    let sq = SquareBay { w: pb.w, out: pb.out };
                     b.at(a, 0.0, o, turn, |b| {
                         let side_mode = match win_mode {
                             EffectiveWin::VictorianSash => EffectiveWin::VictorianSash,
                             EffectiveWin::RecessedSash => EffectiveWin::RecessedSash,
                             _ => EffectiveWin::EdwardianSash,
                         };
-                        layout.square_bay.build(
+                        sq.build(
                             b,
                             p,
                             floors,
@@ -1662,13 +1899,14 @@ pub fn build_upper_layout(
                                 build_window_part_orn(b, p, win_mode, w, h, panes, w >= 60, arched, tripartite, d)
                             },
                             |b, p, w, h, d| build_window_part_orn(b, p, side_mode, w, h, 1, false, false, false, d),
-                            |n, i| dress(side, k, n, i),
+                            |n, i| dress(target_side, k, n, i),
                         );
                     });
                 }
                 EffectiveBay::Round => {
+                    let rb = RoundBay { w: pb.w, out: pb.out.min((pb.w / 2 - 12).max(16)) };
                     b.at(a, 0.0, o, turn, |b| {
-                        layout.round_bay.build(
+                        rb.build(
                             b,
                             p,
                             floors,
@@ -1676,13 +1914,25 @@ pub fn build_upper_layout(
                             high,
                             bay_wall,
                             |b, p, w, h, d| build_window_part_orn(b, p, win_mode, w, h, 2, false, arched, false, d),
-                            |n, i| dress(side, k, n, i),
+                            |n, i| dress(target_side, k, n, i),
                         );
                     });
                 }
                 EffectiveBay::None => {}
             }
         }
+    };
+
+    for (side, wins) in [(0usize, &layout.front_wins), (1, &layout.side_wins)] {
+        if side == 0 && plan.seam_on(FRONT) {
+            continue;
+        }
+        if side == 1 && ((!plan.corner && !secondary_courtyard) || plan.seam_on(LEFT)) {
+            continue;
+        }
+        let turn = [0, 6][side];
+        let place = |v: i16| if side == 0 { (f32::from(v), 0.0) } else { (0.0, f32::from(v)) };
+        emit_placed_bays(b, side);
 
         for (k, spec) in wins.iter().enumerate() {
             let (a, o) = place(spec.at);
@@ -1796,7 +2046,10 @@ pub fn build_upper_layout(
         }
     };
     if (plan.right_street || secondary_courtyard) && !plan.seam_on(RIGHT) {
-        let right_wins = secondary_specs(plan.d);
+        if plan.right_street {
+            emit_placed_bays(b, RIGHT);
+        }
+        let right_wins = layout.right_wins.clone().unwrap_or_else(|| secondary_specs(plan.d));
         for (k, spec) in right_wins.iter().enumerate() {
             for (n, pair) in floors.windows(2).enumerate() {
                 let y = pair[0];
@@ -1816,7 +2069,10 @@ pub fn build_upper_layout(
         }
     }
     if (plan.back_street || secondary_courtyard) && !plan.seam_on(BACK) {
-        let back_wins = secondary_specs(plan.w);
+        if plan.back_street {
+            emit_placed_bays(b, BACK);
+        }
+        let back_wins = layout.back_wins.clone().unwrap_or_else(|| secondary_specs(plan.w));
         for (k, spec) in back_wins.iter().enumerate() {
             for (n, pair) in floors.windows(2).enumerate() {
                 let y = pair[0];
@@ -1927,8 +2183,13 @@ fn fire_escape_pos(plan: &Plan, site: &Site, choices: &HouseChoices, layout: &Up
     if !has_fire_escape(choices, site, plan.w) || plan.floors.len() < 3 {
         return None;
     }
-    let bay_half = layout.bay.w / 2 + 44;
-    let clear_of_bays = |c: i16| layout.front.bays.iter().all(|&bay_a| (c - bay_a).abs() >= bay_half);
+    let clear_of_bays = |c: i16| {
+        layout
+            .placed_bays
+            .iter()
+            .filter(|pb| usize::from(pb.side) == FRONT && pb.mode != EffectiveBay::None)
+            .all(|pb| (c - pb.at).abs() >= pb.w / 2 + 44)
+    };
     layout
         .front_wins
         .iter()
@@ -1960,39 +2221,64 @@ pub fn build_roofline(
 ) {
     let roof = plan.roof();
     let top = plan.top();
-    let bay_mode = layout.bay_mode;
-    let square_bay = layout.square_bay;
-    let round_bay = layout.round_bay;
-    let has_bays = plan.floors.len() >= 2 && bay_mode != EffectiveBay::None;
+    let has_bays = plan.floors.len() >= 2 && !layout.placed_bays.is_empty();
     let rl = choices.roofline;
     let crown_from = if layout.has_turret { TURRET.0 + 40 } else { 0 };
 
-    let cap_bay = |b: &mut Builder, cap: BayCapStyle| match (cap, bay_mode) {
-        (BayCapStyle::Cornice, EffectiveBay::Canted) => plan.bay.cornice(b, p, top),
-        (BayCapStyle::Cornice, EffectiveBay::Square) => square_bay.cornice(b, p, bay_wall, roof, top),
-        (BayCapStyle::Cornice, EffectiveBay::Round) => round_bay.cornice(b, p, bay_wall, roof, top),
-        (BayCapStyle::Parapet, EffectiveBay::Canted) => plan.bay.parapet_cap(b, p, bay_wall, roof, top),
-        (BayCapStyle::Parapet, EffectiveBay::Square) => square_bay.parapet_cap(b, p, bay_wall, roof, top),
-        (BayCapStyle::Parapet, EffectiveBay::Round) => round_bay.parapet_cap(b, p, bay_wall, roof, top),
-        (BayCapStyle::FlatCoping, EffectiveBay::Canted) => plan.bay.flat_coping(b, p, bay_wall, roof, top),
-        (BayCapStyle::FlatCoping, EffectiveBay::Square) => square_bay.flat_coping(b, p, bay_wall, roof, top),
-        (BayCapStyle::FlatCoping, EffectiveBay::Round) => round_bay.flat_coping(b, p, bay_wall, roof, top),
+    let cap_placed = |b: &mut Builder, pb: PlacedBay, cap: BayCapStyle, r_lo: i16, r_hi: i16| match (cap, pb.mode) {
+        (BayCapStyle::Cornice, EffectiveBay::Canted) => {
+            Bay { w: pb.w, out: pb.out.min((pb.w / 2 - 14).max(16)) }.cornice(b, p, r_hi);
+        }
+        (BayCapStyle::Cornice, EffectiveBay::Square) => SquareBay { w: pb.w, out: pb.out }.cornice(b, p, bay_wall, r_lo, r_hi),
+        (BayCapStyle::Cornice, EffectiveBay::Round) => {
+            RoundBay { w: pb.w, out: pb.out.min((pb.w / 2 - 12).max(16)) }.cornice(b, p, bay_wall, r_lo, r_hi);
+        }
+        (BayCapStyle::Parapet, EffectiveBay::Canted) => {
+            Bay { w: pb.w, out: pb.out.min((pb.w / 2 - 14).max(16)) }.parapet_cap(b, p, bay_wall, r_lo, r_hi);
+        }
+        (BayCapStyle::Parapet, EffectiveBay::Square) => SquareBay { w: pb.w, out: pb.out }.parapet_cap(b, p, bay_wall, r_lo, r_hi),
+        (BayCapStyle::Parapet, EffectiveBay::Round) => {
+            RoundBay { w: pb.w, out: pb.out.min((pb.w / 2 - 12).max(16)) }.parapet_cap(b, p, bay_wall, r_lo, r_hi);
+        }
+        (BayCapStyle::FlatCoping, EffectiveBay::Canted) => {
+            Bay { w: pb.w, out: pb.out.min((pb.w / 2 - 14).max(16)) }.flat_coping(b, p, bay_wall, r_lo, r_hi);
+        }
+        (BayCapStyle::FlatCoping, EffectiveBay::Square) => SquareBay { w: pb.w, out: pb.out }.flat_coping(b, p, bay_wall, r_lo, r_hi),
+        (BayCapStyle::FlatCoping, EffectiveBay::Round) => {
+            RoundBay { w: pb.w, out: pb.out.min((pb.w / 2 - 12).max(16)) }.flat_coping(b, p, bay_wall, r_lo, r_hi);
+        }
         (_, EffectiveBay::None) => {}
     };
 
-    let emit_all_bays = |b: &mut Builder, cap: BayCapStyle| {
-        if !has_bays {
+    let emit_side_bays = |b: &mut Builder, target_side: usize, cap: BayCapStyle, r_lo: i16, r_hi: i16| {
+        if !has_bays || plan.seam_on(target_side) {
             return;
         }
-        for (side, bays) in [(0usize, &plan.front.bays), (1, &plan.side.bays)] {
-            if side == 1 && !plan.corner {
-                continue;
-            }
-            let turn = [0, 6][side];
-            for &pos in bays {
-                let (a, o) = if side == 0 { (f32::from(pos), 0.0) } else { (0.0, f32::from(pos)) };
-                b.at(a, 0.0, o, turn, |b| cap_bay(b, cap));
-            }
+        let ok = match target_side {
+            FRONT => true,
+            LEFT => plan.corner,
+            RIGHT => plan.right_street,
+            BACK => plan.back_street,
+            _ => false,
+        };
+        if !ok {
+            return;
+        }
+        for &pb in layout.placed_bays.iter().filter(|pb| usize::from(pb.side) == target_side) {
+            let (a, o, turn) = match target_side {
+                FRONT => (f32::from(pb.at), 0.0, 0),
+                LEFT => (0.0, f32::from(pb.at), 6),
+                RIGHT => (f32::from(plan.w), f32::from(pb.at), 2),
+                BACK => (f32::from(pb.at), f32::from(plan.d), 4),
+                _ => continue,
+            };
+            b.at(a, 0.0, o, turn, |b| cap_placed(b, pb, cap, r_lo, r_hi));
+        }
+    };
+
+    let emit_all_bays = |b: &mut Builder, cap: BayCapStyle| {
+        for side in [FRONT, LEFT, RIGHT, BACK] {
+            emit_side_bays(b, side, cap, roof, top);
         }
     };
 
@@ -2019,15 +2305,8 @@ pub fn build_roofline(
     if rl.crown == RoofCrown::GablePeak {
         let peak = (plan.w * 2 / 5).clamp(72, 120);
         peaked_gable_roof(b, p, plan.w, plan.d, roof, peak);
-        if has_bays {
-            for &pos in &plan.front.bays {
-                b.at(f32::from(pos), 0.0, 0.0, 0, |b| match bay_mode {
-                    EffectiveBay::Canted => plan.bay.flat_coping(b, p, bay_wall, roof - 2, roof + 4),
-                    EffectiveBay::Square => square_bay.flat_coping(b, p, bay_wall, roof - 2, roof + 4),
-                    EffectiveBay::Round => round_bay.flat_coping(b, p, bay_wall, roof - 2, roof + 4),
-                    EffectiveBay::None => {}
-                });
-            }
+        for side in [FRONT, LEFT, RIGHT, BACK] {
+            emit_side_bays(b, side, BayCapStyle::FlatCoping, roof - 2, roof + 4);
         }
         return;
     }
@@ -2042,11 +2321,7 @@ pub fn build_roofline(
     if rl.inline_bay_caps {
         cornice(b, p, [crown_from, plan.w], top);
         emit_extra_brackets(b, [crown_from, plan.w], true);
-        if has_bays {
-            for &a in &plan.front.bays {
-                b.at(f32::from(a), 0.0, 0.0, 0, |b| cap_bay(b, choices.bay.cap));
-            }
-        }
+        emit_side_bays(b, FRONT, choices.bay.cap, roof, top);
         if matches!(rl.crown, RoofCrown::Cornice { gabled_crest: true }) && !layout.has_turret {
             let crest_w = (plan.w / 2).clamp(112, 220);
             gabled_crest(b, p, f32::from(plan.w) * 0.5, crest_w, top, rl.crest_peak);
@@ -2056,17 +2331,15 @@ pub fn build_roofline(
                 cornice(b, p, [-plan.d, -crown_from], top);
                 emit_extra_brackets(b, [-plan.d, -crown_from], true);
             });
-            if has_bays {
-                for &o in &plan.side.bays {
-                    b.at(0.0, 0.0, f32::from(o), 6, |b| cap_bay(b, choices.bay.cap));
-                }
-            }
+            emit_side_bays(b, LEFT, choices.bay.cap, roof, top);
         }
         if plan.right_street {
             b.at(f32::from(plan.w), 0.0, 0.0, 2, |b| cornice(b, p, [0, plan.d], top));
+            emit_side_bays(b, RIGHT, choices.bay.cap, roof, top);
         }
         if plan.back_street {
             b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| cornice(b, p, [0, plan.w], top));
+            emit_side_bays(b, BACK, choices.bay.cap, roof, top);
         }
         party_coping(b, plan, party_kind);
         return;

@@ -203,7 +203,13 @@ impl HouseChoices {
 
         // 2. Bay slot.
         let bay_extra = ex.bay_extra_kind();
-        let bay_mode = if bay_extra == BayExtra::Round {
+        let bay_mode = if let Some(first) = site.bays.first() {
+            match first.shape {
+                BAY_SHAPE_SQUARE => EffectiveBay::Square,
+                BAY_SHAPE_ROUND => EffectiveBay::Round,
+                _ => EffectiveBay::Canted,
+            }
+        } else if bay_extra == BayExtra::Round {
             EffectiveBay::Round
         } else {
             match site.bay_override() {

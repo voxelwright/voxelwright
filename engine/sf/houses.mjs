@@ -26,7 +26,9 @@ const KNOTS = 9
 export const HOUSE_BYTES = 40 + 2 * 4 * KNOTS
 export const HSX1_BYTES = 8
 export const HOUSE_EXTRAS_BYTES = 16
+export const HOUSE_BAY_BYTES = 12
 const ORN_SECONDARY_WING = 1 << 6
+export const BAY_SHAPES = ['canted', 'square', 'round']
 
 export const GROUND_PATTERNS = ['auto', 'garage_stoop', 'court', 'shop_stair']
 export const SIDE_GROUNDS = ['auto', 'plain', 'windows', 'garages', 'shop']
@@ -121,19 +123,31 @@ function validateHse1Buffer(buf, label = 'HSE1') {
     throw new Error(`${label}: invalid HSE1 magic`)
   }
   const count = bytes.readUInt32LE(4)
-  const hseEnd = 8 + count * HOUSE_BYTES
-  if (bytes.length === hseEnd) return bytes
-  if (bytes.length >= hseEnd + 8) {
-    const xMagic = bytes.subarray(hseEnd, hseEnd + 4).toString('latin1')
-    const xCount = bytes.readUInt32LE(hseEnd + 4)
-    if (xMagic === 'HSX2' && xCount === count && bytes.length === hseEnd + 8 + count * HOUSE_EXTRAS_BYTES) {
-      return bytes
-    }
-    if (xMagic === 'HSX1' && xCount === count && bytes.length === hseEnd + 8 + count * HSX1_BYTES) {
-      return bytes
+  let pos = 8 + count * HOUSE_BYTES
+  if (bytes.length < pos) {
+    throw new Error(`${label}: expected at least ${pos} bytes for ${count} houses, got ${bytes.length}`)
+  }
+  let seenHsx = false, seenHsb = false
+  while (pos < bytes.length) {
+    if (pos + 8 > bytes.length) throw new Error(`${label}: truncated trailing section at offset ${pos}`)
+    const magic = bytes.subarray(pos, pos + 4).toString('latin1')
+    const n = bytes.readUInt32LE(pos + 4)
+    if ((magic === 'HSX2' || magic === 'HSX1') && !seenHsx) {
+      if (n !== count) throw new Error(`${label}: ${magic} count ${n} != HSE1 count ${count}`)
+      const stride = magic === 'HSX2' ? HOUSE_EXTRAS_BYTES : HSX1_BYTES
+      pos += 8 + n * stride
+      seenHsx = true
+    } else if (magic === 'HSB1' && !seenHsb) {
+      pos += 8 + n * HOUSE_BAY_BYTES
+      seenHsb = true
+    } else {
+      throw new Error(`${label}: unexpected trailing section ${JSON.stringify(magic)} at offset ${pos}`)
     }
   }
-  throw new Error(`${label}: expected ${hseEnd} bytes (or trailing HSX1/HSX2) for ${count} houses, got ${bytes.length}`)
+  if (pos !== bytes.length) {
+    throw new Error(`${label}: trailing section length mismatch (expected ${pos}, got ${bytes.length})`)
+  }
+  return bytes
 }
 
 /** An outline's bounds as `houses::record::key` has them. */
@@ -241,6 +255,7 @@ export function encodeHouses(records) {
   out.writeUInt32LE(list.length, 4)
   let anyExtras = false
   const extrasRows = new Array(list.length)
+  const bayRows = []
   list.forEach((r, i) => {
     const at = 8 + i * HOUSE_BYTES, { width, c, s } = frame(r)
     const [style, trade] = [resolveStyle(r.style), resolveTrade(r.trade)]
@@ -320,16 +335,50 @@ export function encodeHouses(records) {
         out.writeInt16LE(v, at + 40 + 2 * (j * KNOTS + k))
       })
     })
+    if (Array.isArray(r.bays) && r.bays.length > 0) {
+      for (const b of r.bays) {
+        const sideIdx = typeof b.side === 'number' ? b.side : SIDES.indexOf(String(b.side ?? '').toLowerCase())
+        const shapeIdx = typeof b.shape === 'number' ? b.shape : BAY_SHAPES.indexOf(String(b.shape ?? '').toLowerCase())
+        const atCm = Math.round(Number(b.at) * 10)
+        const wCm = Math.round(Number(b.w) * 10)
+        const outCm = Math.round(Number(b.out) * 10)
+        if (sideIdx < 0 || sideIdx > 3) throw new Error(`${r.id}: invalid bay side ${JSON.stringify(b.side)}`)
+        if (shapeIdx < 0 || shapeIdx > 2) throw new Error(`${r.id}: invalid bay shape ${JSON.stringify(b.shape)}`)
+        if (!Number.isFinite(atCm) || atCm < 0 || atCm > 8000 || wCm < 80 || wCm > 600 || outCm < 30 || outCm > 200) {
+          throw new Error(`${r.id}: bay dimensions out of range (${atCm}, ${wCm}, ${outCm} cm)`)
+        }
+        bayRows.push([i, sideIdx, shapeIdx, atCm, wCm, outCm])
+      }
+    }
   })
-  if (!anyExtras) return out
-  const hsx = Buffer.alloc(8 + list.length * HOUSE_EXTRAS_BYTES)
-  hsx.write('HSX2', 'latin1')
-  hsx.writeUInt32LE(list.length, 4)
-  for (let i = 0; i < list.length; i++) {
-    const row = extrasRows[i], at = 8 + i * HOUSE_EXTRAS_BYTES
-    for (let j = 0; j < HOUSE_EXTRAS_BYTES; j++) hsx.writeUInt8(row[j], at + j)
+  const parts = [out]
+  if (anyExtras) {
+    const hsx = Buffer.alloc(8 + list.length * HOUSE_EXTRAS_BYTES)
+    hsx.write('HSX2', 'latin1')
+    hsx.writeUInt32LE(list.length, 4)
+    for (let i = 0; i < list.length; i++) {
+      const row = extrasRows[i], at = 8 + i * HOUSE_EXTRAS_BYTES
+      for (let j = 0; j < HOUSE_EXTRAS_BYTES; j++) hsx.writeUInt8(row[j], at + j)
+    }
+    parts.push(hsx)
   }
-  return Buffer.concat([out, hsx])
+  if (bayRows.length > 0) {
+    const hsb = Buffer.alloc(8 + bayRows.length * HOUSE_BAY_BYTES)
+    hsb.write('HSB1', 'latin1')
+    hsb.writeUInt32LE(bayRows.length, 4)
+    for (let k = 0; k < bayRows.length; k++) {
+      const [houseIdx, sideIdx, shapeIdx, atCm, wCm, outCm] = bayRows[k]
+      const at = 8 + k * HOUSE_BAY_BYTES
+      hsb.writeUInt32LE(houseIdx, at)
+      hsb.writeUInt8(sideIdx, at + 4)
+      hsb.writeUInt8(shapeIdx, at + 5)
+      hsb.writeUInt16LE(atCm, at + 6)
+      hsb.writeUInt16LE(wCm, at + 8)
+      hsb.writeUInt16LE(outCm, at + 10)
+    }
+    parts.push(hsb)
+  }
+  return parts.length === 1 ? out : Buffer.concat(parts)
 }
 
 export function readHouses(file) {

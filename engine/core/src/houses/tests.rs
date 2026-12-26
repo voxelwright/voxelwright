@@ -2477,3 +2477,137 @@ fn round4_low_roof_hatch_shrinks_house_stairbox_and_stays_walkable() {
         .count();
     assert!(apt_bulkhead > 25, "3-storey apartment (RoofAccess::Auto) must keep full stair bulkhead (got {apt_bulkhead})");
 }
+
+#[test]
+fn round5a_hsb1_codec_roundtrip_and_rejections() {
+    use record::{BAY_SHAPE_CANTED, BAY_SHAPE_ROUND, BAY_SHAPE_SQUARE, BaySpec, FRONT, LEFT, RIGHT, decode_bays_prefix, encode_bays};
+    let rows = vec![
+        (0u32, BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 134, w: 142, out: 46 }),
+        (0u32, BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 346, w: 142, out: 48 }),
+        (1u32, BaySpec { side: RIGHT as u8, shape: BAY_SHAPE_SQUARE, at: 88, w: 130, out: 36 }),
+        (2u32, BaySpec { side: LEFT as u8, shape: BAY_SHAPE_ROUND, at: 160, w: 120, out: 32 }),
+    ];
+    let encoded = encode_bays(&rows);
+    let (decoded, rest) = decode_bays_prefix(&encoded).expect("decode HSB1");
+    assert!(rest.is_empty());
+    assert_eq!(decoded, rows);
+
+    // Trailing bytes after HSB1 are preserved for order-independent section decoding.
+    let mut with_tail = encoded.clone();
+    with_tail.extend_from_slice(b"TAIL");
+    let (dec2, rest2) = decode_bays_prefix(&with_tail).expect("decode HSB1 with tail");
+    assert_eq!(dec2, rows);
+    assert_eq!(rest2, b"TAIL");
+
+    // Reject invalid side, invalid shape, out-of-range width/depth, bad magic, and truncated buffers.
+    let mut bad_side = encoded.clone();
+    bad_side[8 + 4] = 4;
+    assert!(decode_bays_prefix(&bad_side).is_none());
+
+    let mut bad_shape = encoded.clone();
+    bad_shape[8 + 5] = 3;
+    assert!(decode_bays_prefix(&bad_shape).is_none());
+
+    let mut bad_w = encoded.clone();
+    bad_w[8 + 8..8 + 10].copy_from_slice(&40u16.to_le_bytes());
+    assert!(decode_bays_prefix(&bad_w).is_none());
+
+    let mut bad_out = encoded.clone();
+    bad_out[8 + 10..8 + 12].copy_from_slice(&250u16.to_le_bytes());
+    assert!(decode_bays_prefix(&bad_out).is_none());
+
+    assert!(decode_bays_prefix(&encoded[..encoded.len() - 1]).is_none());
+    assert!(decode_bays_prefix(b"HSB9\x00\x00\x00\x00").is_none());
+}
+
+#[test]
+fn round5a_outline_bays_exact_positions_shapes_mirroring_and_all_five_styles() {
+    use record::{BAY_SHAPE_CANTED, BAY_SHAPE_SQUARE, BaySpec, FRONT, RIGHT};
+
+    // 1. 21 m StuccoApartment with 4 canted outline bays (`bec31687` geometry):
+    //    upper walls MUST project into `o < -0.5 m` at all 4 bay centers and remain flat (`o = -0.5 m` empty) in the gaps!
+    let mut bec = data_site(HouseStyle::StuccoApartment, [2100, 1500], 3, 0b0001, HouseTrade::Lobby, 0, 46, 62, 37, 501, level_ground(40));
+    bec.bays = vec![
+        BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 134, w: 142, out: 46 },
+        BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 346, w: 142, out: 48 },
+        BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 538, w: 134, out: 44 },
+        BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 748, w: 138, out: 46 },
+    ];
+    let h_bec = make(&bec);
+    // Sample across the 1st upper floor slab + sill spandrel + window height (`y = 4.2..6.6 m`) at `o = -0.3..-1.2 m`:
+    // the projecting bay shell (floor slab, spandrel wall, window frame) must sit outward at all 4 exact centers while
+    // the flat gaps between them stay completely empty past `o = -0.3 m`!
+    let proj_at = |h: &House, a_m: f32, o_from: i32, o_to: i32| -> usize {
+        (o_from..=o_to)
+            .flat_map(|oi| (42..=66).step_by(2).map(move |yi| h.kind_at((a_m, -(oi as f32) * 0.1), yi as f32 * 0.1, 0.1)))
+            .filter(|&k| k != 0)
+            .count()
+    };
+    for at_m in [3.35f32, 8.65, 13.45, 18.70] {
+        let proj = proj_at(&h_bec, at_m, 3, 12);
+        assert!(proj >= 10, "bec31687 canted bay at a={at_m} m must project outward (got {proj} voxels)");
+    }
+    for gap_m in [6.0f32, 11.1, 16.0] {
+        let proj = proj_at(&h_bec, gap_m, 3, 12);
+        assert_eq!(proj, 0, "flat gap at a={gap_m} m between outline bays must not project (got {proj} voxels)");
+    }
+
+    // 2. 7.9 m ModernFlat with 1 flush-left square bay (`b4df669b` geometry):
+    //    left half projects (`o = -0.3..-1.0 m`), right half stays flat, and nothing protrudes past left party wall (`a < 0`).
+    let mut sq_left = data_site(HouseStyle::ModernFlat, [790, 1500], 2, 0b0001, HouseTrade::Garages, 0, 46, 48, 37, 502, level_ground(40));
+    sq_left.bays = vec![BaySpec { side: FRONT as u8, shape: BAY_SHAPE_SQUARE, at: 76, w: 150, out: 37 }];
+    let h_sq = &make(&sq_left);
+    let left_proj = proj_at(h_sq, 1.9, 3, 10);
+    let right_proj = proj_at(h_sq, 5.8, 3, 10);
+    let past_party = (1..=6)
+        .flat_map(|ai| (42..=66).step_by(2).map(move |yi| h_sq.kind_at((-(ai as f32) * 0.1, -0.5), yi as f32 * 0.1, 0.1)))
+        .filter(|&k| k != 0)
+        .count();
+    assert!(left_proj >= 10, "flush-left square bay must project on left half (got {left_proj})");
+    assert_eq!(right_proj, 0, "flat right half must remain flush (got {right_proj})");
+    assert_eq!(past_party, 0, "flush-left bay must not protrude past left party wall (got {past_party})");
+
+    // 3. Right-corner BrickCommercial (`streets = FRONT | RIGHT`, triggers `site.mirrored()`) with 1 front + 2 right bays:
+    //    verifies mirrored coordinate mapping puts the front bay at its exact unmirrored `a` AND right bays past `a > w`!
+    let mut rc = data_site(HouseStyle::BrickCommercial, [1600, 1200], 3, 0b0101, HouseTrade::Grocery, 0, 26, 60, 0, 503, level_ground(40));
+    rc.bays = vec![
+        BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 140, w: 128, out: 38 }, // a = 3.5 m (left side!)
+        BaySpec { side: RIGHT as u8, shape: BAY_SHAPE_CANTED, at: 100, w: 124, out: 38 }, // o = 2.5 m
+        BaySpec { side: RIGHT as u8, shape: BAY_SHAPE_CANTED, at: 350, w: 124, out: 38 }, // o = 8.75 m
+    ];
+    let h_rc = &make(&rc);
+    let front_left_hit = proj_at(h_rc, 3.5, 3, 10);
+    let front_right_hit = proj_at(h_rc, 12.5, 3, 10);
+    let right_proj = |o_m: f32| -> usize {
+        (3..=10)
+            .flat_map(|ai| (42..=66).step_by(2).map(move |yi| h_rc.kind_at((16.0 + ai as f32 * 0.1, o_m), yi as f32 * 0.1, 0.1)))
+            .filter(|&k| k != 0)
+            .count()
+    };
+    let right_bay1 = right_proj(2.5);
+    let right_bay2 = right_proj(8.75);
+    let right_gap = right_proj(5.6);
+    assert!(front_left_hit >= 10, "mirrored right-corner must preserve front bay at exact a=3.5 m (got {front_left_hit})");
+    assert_eq!(front_right_hit, 0, "mirrored right-corner must not flip front bay to a=12.5 m (got {front_right_hit})");
+    assert!(right_bay1 >= 10 && right_bay2 >= 10, "right-side outline bays must project past a=16 m ({right_bay1}, {right_bay2})");
+    assert_eq!(right_gap, 0, "flat gap on right side must stay flush (got {right_gap})");
+
+    // 4. Every architectural style supports outline bays cleanly and remains walkable from the street.
+    for style in HouseStyle::ALL {
+        let mut s = data_site(style, [1200, 1500], 2, 0b0001, HouseTrade::Lobby, 0, 46, 52, 0, 510 + style as u32, level_ground(40));
+        s.bays = vec![
+            BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 120, w: 120, out: 36 },
+            BaySpec { side: FRONT as u8, shape: BAY_SHAPE_SQUARE, at: 360, w: 132, out: 32 },
+        ];
+        let h = &make(&s);
+        let b0 = proj_at(h, 3.0, 3, 9);
+        let b1 = proj_at(h, 9.0, 3, 9);
+        // Check masonry/wall flatness in the middle gap (excluding optional wrought-iron `STEEL` fire escape).
+        let mid_gap_wall = (4..=9)
+            .flat_map(|oi| (50..=66).step_by(2).map(move |yi| h.kind_at((6.0, -(oi as f32) * 0.1), yi as f32 * 0.1, 0.1)))
+            .filter(|&k| k != 0 && crate::kinds::material(k) != crate::kinds::STEEL)
+            .count();
+        assert!(b0 >= 10 && b1 >= 10, "{style:?}: both outline bays must project (got {b0}, {b1})");
+        assert_eq!(mid_gap_wall, 0, "{style:?}: middle flat gap wall must stay flush (got {mid_gap_wall})");
+    }
+}

@@ -49,14 +49,18 @@ import house_census as hc
 import house_observe as ho
 import house_priors as hp
 
-# ── Locked HSE1 + optional HSX2 (and legacy HSX1) wire format constants (matching `record.rs` & `houses.mjs`) ──
+# ── Locked HSE1 + optional HSX2/HSX1 + optional HSB1 wire format constants (matching `record.rs` & `houses.mjs`) ──
 HSE1_MAGIC = 0x31455348  # 'HSE1'
 HSX1_MAGIC = 0x31585348  # 'HSX1' (legacy 8 B/record)
 HSX2_MAGIC = 0x32585348  # 'HSX2' (enlarged 16 B/record)
+HSB1_MAGIC = 0x31425348  # 'HSB1' (footprint-measured projecting bays, 12 B/bay)
 KNOTS = 9
 HOUSE_BYTES = 40 + 2 * 4 * KNOTS  # 112 bytes/record
 HSX1_BYTES = 8  # legacy 8 bytes/record
 HOUSE_EXTRAS_BYTES = 16  # enlarged 16 bytes/record in trailing HSX2 section
+HOUSE_BAY_BYTES = 12  # 12 bytes/bay in trailing HSB1 section
+BAY_SHAPES = ("canted", "square", "round")
+BAY_SHAPE_CODES = {name: idx for idx, name in enumerate(BAY_SHAPES)}
 
 ROOF_EXTRA_AUTO = 0
 ROOF_EXTRA_GABLE_PEAK = 1
@@ -458,6 +462,196 @@ def _dominant_polygon_front_normal(outer_ring, fronts, primary_index=0):
     return max(candidates, key=lambda v: v[0] * fnx + v[1] * fnz)
 
 
+def _detect_side_bays_in_frame(outer_pts, corner, along, back, width_cells, depth_cells, side):
+    """Detect discrete projecting bay windows on one street side directly from the building footprint polygon (#2580).
+
+    Uses mild linear detrending on wide walls (>= 16 m) to remove survey polygon skew (`<= 2.3 deg`),
+    monotone cheek descent to the local wall plane, local shoulder prominence (`>= 0.35 m`), and cheek
+    bevel geometry (`square` vs `canted`) so straight slanted walls and shallow jogs stay flat while
+    genuine projecting bays recover their exact position, width, projection depth, and shape.
+
+    Returns `(bays, wall_v_cells)` where `wall_v_cells` is the median recessed wall offset relative to the
+    fitted rectangle side (`< 0` means the fitted box still sits forward at bay tips).
+    """
+    if side not in ("front", "left", "right"):
+        return [], 0.0
+    c0, s0 = along
+    bx, bz = back
+    X, Z = corner
+    p = np.asarray(outer_pts, dtype=np.float64)
+    if len(p) < 3:
+        return [], 0.0
+    a = (p[:, 0] - X) * c0 + (p[:, 1] - Z) * s0
+    o = (p[:, 0] - X) * bx + (p[:, 1] - Z) * bz
+    if side == "front":
+        u, v, L = a, -o, float(width_cells)
+    elif side == "left":
+        u, v, L = o, -a, float(depth_cells)
+    else:
+        u, v, L = o, a - float(width_cells), float(depth_cells)
+    if L < 25.0:
+        return [], 0.0
+
+    step = 0.5  # 5 cm profile sampling
+    xs = np.arange(0.5, L - 0.5, step)
+    if len(xs) < 20:
+        return [], 0.0
+    u2, v2 = np.roll(u, -1), np.roll(v, -1)
+    prof = np.full(len(xs), -1e9, dtype=np.float64)
+    for a0, a1, o0, o1 in zip(u, u2, v, v2):
+        if abs(a1 - a0) < 1e-6:
+            continue
+        t = (xs - a0) / (a1 - a0)
+        m = (t >= 0.0) & (t <= 1.0)
+        if m.any():
+            prof[m] = np.maximum(prof[m], (o0 + t * (o1 - o0))[m])
+    valid = prof > -1e8
+    if int(valid.sum()) < 20:
+        return [], 0.0
+    top = float(prof[valid].max())
+    near_mask = valid & (prof > top - 22.0)
+    if int(near_mask.sum()) < 16:
+        return [], 0.0
+
+    mid_u = 0.5 * L
+    left_nm = near_mask & (xs < mid_u)
+    right_nm = near_mask & (xs >= mid_u)
+    if L >= 160.0 and int(left_nm.sum()) >= 8 and int(right_nm.sum()) >= 8:
+        v_l = float(np.percentile(prof[left_nm], 15))
+        v_r = float(np.percentile(prof[right_nm], 15))
+        u_l = float(np.median(xs[left_nm]))
+        u_r = float(np.median(xs[right_nm]))
+        slope = float(np.clip((v_r - v_l) / max(u_r - u_l, 1.0), -0.04, 0.04))
+        base = v_l + slope * (xs - u_l)
+        wall_v_med = float(np.median(base))
+    else:
+        wall_v_med = float(np.percentile(prof[near_mask], 15))
+        base = np.full(len(xs), wall_v_med, dtype=np.float64)
+
+    rel = prof - base
+    out_mask = valid & (rel >= 3.5)
+    bays = []
+    st = None
+    n = len(xs)
+    for k in range(n + 1):
+        flag = bool(out_mask[k]) if k < n else False
+        if flag and st is None:
+            st = k
+        elif not flag and st is not None:
+            peak_rel = float(rel[st:k].max())
+            foot_thr = max(0.8, 0.10 * peak_rel)
+            f0 = st
+            while f0 > 0 and valid[f0 - 1] and rel[f0 - 1] > foot_thr and rel[f0 - 1] < rel[f0] - 0.02:
+                f0 -= 1
+            f1 = k
+            while f1 < n and valid[f1] and rel[f1] > foot_thr and rel[f1] < rel[f1 - 1] - 0.02:
+                f1 += 1
+            touch_l = f0 <= 2
+            touch_r = f1 >= n - 2
+            if touch_l and touch_r:
+                st = None
+                continue
+            l_near = rel[max(0, f0 - 30) : f0]
+            l_near = l_near[l_near > -12.0]
+            r_near = rel[f1 : min(n, f1 + 30)]
+            r_near = r_near[r_near > -12.0]
+            l_sh = float(np.median(l_near)) if len(l_near) >= 2 else None
+            r_sh = float(np.median(r_near)) if len(r_near) >= 2 else None
+            steps = []
+            if not touch_l and l_sh is not None:
+                steps.append(peak_rel - l_sh)
+            if not touch_r and r_sh is not None:
+                steps.append(peak_rel - r_sh)
+            if not steps:
+                st = None
+                continue
+            min_step = min(steps)
+            ref_sh = max(s for s in (l_sh if not touch_l else None, r_sh if not touch_r else None) if s is not None)
+            seg_full = rel[f0:f1] - ref_sh
+            prom = peak_rel - ref_sh
+            if prom < 3.5:
+                st = None
+                continue
+            plateau = np.flatnonzero(seg_full >= 0.78 * prom)
+            base_idx = np.flatnonzero(seg_full >= 0.12 * prom)
+            if len(plateau) == 0 or len(base_idx) == 0:
+                st = None
+                continue
+            u_lo = float(xs[f0 + base_idx[0]])
+            u_hi = float(xs[f0 + base_idx[-1]])
+            w_cells = u_hi - u_lo + step
+            l_bevel = float(plateau[0] - base_idx[0]) * step
+            r_bevel = float(base_idx[-1] - plateau[-1]) * step
+            cheek_slopes = []
+            bevels = []
+            if not touch_l and l_sh is not None:
+                cheek_slopes.append((peak_rel - l_sh) / max(l_bevel, 0.5))
+                bevels.append(l_bevel)
+            if not touch_r and r_sh is not None:
+                cheek_slopes.append((peak_rel - r_sh) / max(r_bevel, 0.5))
+                bevels.append(r_bevel)
+            min_slope = min(cheek_slopes) if cheek_slopes else 0.0
+            mean_bevel = sum(bevels) / len(bevels) if bevels else 0.0
+            if 12.0 <= w_cells <= 55.0 and 3.5 <= min_step <= 17.5 and peak_rel <= 18.5 and min_slope >= 0.40:
+                shape = "square" if (mean_bevel < 3.0 and mean_bevel / max(min_step, 1.0) < 0.35) else "canted"
+                at_cells = round(js_round(0.5 * (u_lo + u_hi) * 10.0) / 10.0, 1)
+                w_q = round(js_round(w_cells * 10.0) / 10.0, 1)
+                out_q = round(js_round(min(max(min_step, 3.5), 18.0) * 10.0) / 10.0, 1)
+                bays.append({"side": side, "shape": shape, "at": at_cells, "w": w_q, "out": out_q})
+            st = None
+    return bays, wall_v_med
+
+
+def detect_outline_bays(outer_ring, lot):
+    """Return sorted footprint-measured bay dicts across all non-seam street sides (`front`, `left`, `right`) of `lot`."""
+    wing_seams = int(lot.get("wing_seams") or 0)
+    bays = []
+    for side in ("front", "left", "right"):
+        if side not in lot["streets"] or (wing_seams & SIDE_BITS[side]):
+            continue
+        side_bays, _ = _detect_side_bays_in_frame(
+            outer_ring,
+            lot["corner"],
+            lot["along"],
+            lot["back"],
+            lot["width_cells"],
+            lot["depth_cells"],
+            side,
+        )
+        bays.extend(side_bays)
+    return bays
+
+
+def dominant_bay_shape(bays):
+    """Return dominant bay shape (`'canted'` or `'square'`) for a non-empty list of outline bays, else `'none'`."""
+    if not bays:
+        return "none"
+    counts = Counter(b["shape"] for b in bays)
+    return "square" if counts.get("square", 0) > counts.get("canted", 0) else "canted"
+
+
+def outline_bay_form_for_building(building, outline_row, *, total_floors=None):
+    """Predict bay form (`'canted'`, `'square'`, or `'none'`) strictly from a building's `BAY1` footprint outline.
+
+    Returns `None` only when `outline_row` is missing or cannot be fitted into whole-building wings.
+    """
+    if outline_row is None or not outline_row.get("verts"):
+        return None
+    floors = total_floors if total_floors is not None else (hp.estimate_floors(building) or 2)
+    if int(floors) < 2:
+        return "none"
+    lots, _ = fit_lot_wings(building, outline_row)
+    if not lots:
+        return None
+    rings = hc.rings_of(outline_row["verts"])
+    if not rings or len(rings[0]) < 3:
+        return None
+    all_bays = []
+    for lot in lots:
+        all_bays.extend(detect_outline_bays(rings[0], lot))
+    return dominant_bay_shape(all_bays)
+
+
 def _fit_single_rect_in_frame(bounds, outer, area, walls, nx, nz, *, min_rectangularity, min_w_cm, min_d_cm):
     """Fit one street-aligned oriented rectangle in outward-front normal `(nx, nz)`."""
     c, s = -nz, nx
@@ -543,6 +737,40 @@ def _fit_single_rect_in_frame(bounds, outer, area, walls, nx, nz, *, min_rectang
     for name, _out_n, _tan, span, _perp in side_specs[1:]:
         if side_len[name] >= max(STREET_SIDE_MIN_CELLS, STREET_SIDE_MIN_SHARE * span):
             streets.append(name)
+
+    # Secondary wall-plane snap for bay-heavy facades where bay tips exceed 50% of wall width or project > 1.05 m:
+    # if a street side still sits forward at bay tips (`wall_v <= -3.5` cells) with discrete bays, pull that side
+    # back to the true recessed wall plane so projecting bays terminate at the real footprint tips instead of protruding
+    # past the lot into the sidewalk (#2580).
+    snap_a0, snap_a1, snap_o0 = a0, a1, o0
+    cur_corner = (a0 * c + o0 * bx, a0 * s + o0 * bz)
+    for name in ("front", "left", "right"):
+        if name not in streets:
+            continue
+        sbays, wv = _detect_side_bays_in_frame(outer, cur_corner, (c, s), (bx, bz), width_cells, depth_cells, name)
+        if sbays and -15.0 <= wv <= -3.5:
+            if name == "front":
+                snap_o0 = o0 - wv
+            elif name == "left":
+                snap_a0 = a0 - wv
+            elif name == "right":
+                snap_a1 = a1 + wv
+    if (snap_a0, snap_a1, snap_o0) != (a0, a1, o0):
+        nw_cells = snap_a1 - snap_a0
+        nd_cells = o1 - snap_o0
+        nw_cm = js_round(nw_cells * 10.0)
+        nd_cm = js_round(nd_cells * 10.0)
+        if (
+            nw_cells > 0.0
+            and nd_cells > 0.0
+            and min_w_cm <= nw_cm <= MAX_WIDTH_CM
+            and min_d_cm <= nd_cm <= MAX_DEPTH_CM
+            and (area / (nw_cells * nd_cells)) >= float(min_rectangularity)
+        ):
+            a0, a1, o0 = snap_a0, snap_a1, snap_o0
+            width_cells, depth_cells = nw_cells, nd_cells
+            width_cm, depth_cm = nw_cm, nd_cm
+            rectangularity = area / (width_cells * depth_cells)
 
     streets_mask = 0
     for name in streets:
@@ -2589,6 +2817,30 @@ def map_house_record(
         if (lot["streets_mask"] & 1) == 0 and trade_name in ("grocery", "cafe"):
             trade_name = "lobby"
 
+    # Footprint-measured outline bays (`HSB1`): overrides the learned guess & style defaults in BOTH directions
+    # across all 5 styles when no calibrated photo bay read is active (#2580).
+    outline_bays = []
+    if outline_row is not None and outline_row.get("verts") and "bay" not in calibrated_fields:
+        rings = hc.rings_of(outline_row["verts"])
+        if rings and len(rings[0]) >= 3 and total_floors >= 2:
+            outline_bays = detect_outline_bays(rings[0], lot)
+        if outline_bays:
+            dom_shape = dominant_bay_shape(outline_bays)
+            bay_bits = BAY_OVERRIDE_BITS.get(dom_shape, 0) & 0x03
+            detail_flags = (detail_flags & ~(0x03 << DETAIL_BAY_SHIFT)) | (bay_bits << DETAIL_BAY_SHIFT)
+            ornament &= ~ORN_TWIN_BAYS
+            # Keep blind corner turrets clear of footprint bays occupying the front-left corner.
+            if bay_extra == "turret" and any(
+                b["side"] in ("front", "left") and (b["at"] - 0.5 * b["w"]) < 30.0 for b in outline_bays
+            ):
+                bay_extra = "auto"
+        else:
+            bay_bits = BAY_OVERRIDE_BITS["none"] & 0x03
+            detail_flags = (detail_flags & ~(0x03 << DETAIL_BAY_SHIFT)) | (bay_bits << DETAIL_BAY_SHIFT)
+            ornament &= ~ORN_TWIN_BAYS
+            if bay_extra in ("round", "turret"):
+                bay_extra = "auto"
+
     key_int = hc.pack_key(lot["replaces"])
     wing_idx = int(lot.get("wing_index") or 0)
     bid = f"{key_int:016x}" if wing_idx == 0 else f"{key_int:016x}_w{wing_idx}"
@@ -2642,6 +2894,8 @@ def map_house_record(
     wing_count = int(lot.get("wing_count") or 1)
     if wing_count > 1:
         record["wingCount"] = wing_count
+    if outline_bays:
+        record["bays"] = outline_bays
 
     shared_out = {
         "style_name": style_name,
@@ -2763,10 +3017,11 @@ def _resolve_enum_byte(val, code_map, label):
 
 
 def encode_hse1_bytes(records):
-    """Encode house records into exact little-endian `HSE1` (+ optional trailing `HSX2`) binary bytes."""
+    """Encode house records into exact little-endian `HSE1` (+ optional trailing `HSX2` and `HSB1`) binary bytes."""
     out = bytearray(8 + len(records) * HOUSE_BYTES)
     struct.pack_into("<II", out, 0, HSE1_MAGIC, len(records))
     extras_rows = []
+    bay_rows = []
     any_extras = False
     for i, r in enumerate(records):
         at = 8 + i * HOUSE_BYTES
@@ -2899,44 +3154,87 @@ def encode_hse1_bytes(records):
                     raise ValueError(f"{r.get('id')}: ground.{side} value {iv} out of range")
                 struct.pack_into("<h", out, off, iv)
                 off += 2
-    if not any_extras:
-        return bytes(out)
-    hsx = bytearray(8 + len(records) * HOUSE_EXTRAS_BYTES)
-    struct.pack_into("<II", hsx, 0, HSX2_MAGIC, len(records))
-    for i, row in enumerate(extras_rows):
-        struct.pack_into("<16B", hsx, 8 + i * HOUSE_EXTRAS_BYTES, *row)
-    return bytes(out + hsx)
+        for b in r.get("bays") or ():
+            side_raw = b.get("side")
+            side_idx = side_raw if isinstance(side_raw, int) and not isinstance(side_raw, bool) else SIDES.index(str(side_raw).lower())
+            shape_raw = b.get("shape")
+            shape_idx = shape_raw if isinstance(shape_raw, int) and not isinstance(shape_raw, bool) else BAY_SHAPE_CODES[str(shape_raw).lower()]
+            at_cm = js_round(float(b["at"]) * 10.0)
+            w_cm = js_round(float(b["w"]) * 10.0)
+            out_cm = js_round(float(b["out"]) * 10.0)
+            if not (0 <= side_idx <= 3 and 0 <= shape_idx <= 2 and 0 <= at_cm <= 8000 and 80 <= w_cm <= 600 and 30 <= out_cm <= 200):
+                raise ValueError(f"{r.get('id')}: invalid HSB1 bay spec {b!r}")
+            bay_rows.append((i, side_idx, shape_idx, at_cm, w_cm, out_cm))
+    parts = [out]
+    if any_extras:
+        hsx = bytearray(8 + len(records) * HOUSE_EXTRAS_BYTES)
+        struct.pack_into("<II", hsx, 0, HSX2_MAGIC, len(records))
+        for i, row in enumerate(extras_rows):
+            struct.pack_into("<16B", hsx, 8 + i * HOUSE_EXTRAS_BYTES, *row)
+        parts.append(hsx)
+    if bay_rows:
+        hsb = bytearray(8 + len(bay_rows) * HOUSE_BAY_BYTES)
+        struct.pack_into("<II", hsb, 0, HSB1_MAGIC, len(bay_rows))
+        for k, row in enumerate(bay_rows):
+            struct.pack_into("<IBBHHH", hsb, 8 + k * HOUSE_BAY_BYTES, *row)
+        parts.append(hsb)
+    return b"".join(bytes(p) for p in parts)
 
 
 def decode_hse1_bytes(raw):
-    """Decode validated little-endian `HSE1` (+ optional trailing `HSX2` or legacy `HSX1`) binary bytes back into record field dicts."""
+    """Decode validated little-endian `HSE1` (+ optional trailing `HSX2`/`HSX1` and `HSB1`) binary bytes back into record field dicts."""
     buf = memoryview(raw)
     if len(buf) < 8:
         raise ValueError("HSE1 buffer truncated")
     magic, count = struct.unpack_from("<II", buf, 0)
     if magic != HSE1_MAGIC:
         raise ValueError(f"invalid HSE1 magic: 0x{magic:08x}")
-    hse_end = 8 + count * HOUSE_BYTES
+    pos = 8 + count * HOUSE_BYTES
+    if len(buf) < pos:
+        raise ValueError(f"HSE1 length mismatch: expected at least {pos}, got {len(buf)}")
     extras_rows = None
-    if len(buf) == hse_end:
-        pass
-    elif len(buf) >= hse_end + 8:
-        xmagic, xcount = struct.unpack_from("<II", buf, hse_end)
-        if xmagic == HSX2_MAGIC and xcount == count and len(buf) == hse_end + 8 + count * HOUSE_EXTRAS_BYTES:
-            extras_rows = [
-                struct.unpack_from("<16B", buf, hse_end + 8 + i * HOUSE_EXTRAS_BYTES) for i in range(count)
-            ]
-        elif xmagic == HSX1_MAGIC and xcount == count and len(buf) == hse_end + 8 + count * HSX1_BYTES:
+    bays_by_house = {}
+    while pos < len(buf):
+        if pos + 8 > len(buf):
+            raise ValueError(f"truncated trailing HSE1 section at offset {pos}")
+        tmagic, tcount = struct.unpack_from("<II", buf, pos)
+        if tmagic == HSX2_MAGIC and extras_rows is None:
+            end = pos + 8 + tcount * HOUSE_EXTRAS_BYTES
+            if tcount != count or end > len(buf):
+                raise ValueError(f"invalid HSX2 header/length: count={tcount} (expected {count}), end={end}, len={len(buf)}")
+            extras_rows = [struct.unpack_from("<16B", buf, pos + 8 + i * HOUSE_EXTRAS_BYTES) for i in range(count)]
+            pos = end
+        elif tmagic == HSX1_MAGIC and extras_rows is None:
+            end = pos + 8 + tcount * HSX1_BYTES
+            if tcount != count or end > len(buf):
+                raise ValueError(f"invalid HSX1 header/length: count={tcount} (expected {count}), end={end}, len={len(buf)}")
             extras_rows = []
             for i in range(count):
-                r1 = struct.unpack_from("<8B", buf, hse_end + 8 + i * HSX1_BYTES)
+                r1 = struct.unpack_from("<8B", buf, pos + 8 + i * HSX1_BYTES)
                 if r1[6] != 0 or r1[7] != 0:
                     raise ValueError(f"non-zero reserved bytes in legacy HSX1 at index {i}")
                 extras_rows.append((*r1[:6], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+            pos = end
+        elif tmagic == HSB1_MAGIC and not bays_by_house:
+            end = pos + 8 + tcount * HOUSE_BAY_BYTES
+            if end > len(buf):
+                raise ValueError(f"invalid HSB1 length: count={tcount}, end={end}, len={len(buf)}")
+            for k in range(tcount):
+                hidx, sidx, shidx, at_cm, w_cm, out_cm = struct.unpack_from("<IBBHHH", buf, pos + 8 + k * HOUSE_BAY_BYTES)
+                if not (hidx < count and sidx <= 3 and shidx <= 2 and at_cm <= 8000 and 80 <= w_cm <= 600 and 30 <= out_cm <= 200):
+                    raise ValueError(f"invalid HSB1 bay record at index {k}")
+                bays_by_house.setdefault(hidx, []).append(
+                    {
+                        "side": SIDES[sidx],
+                        "shape": BAY_SHAPES[shidx],
+                        "at": round(at_cm / 10.0, 1),
+                        "w": round(w_cm / 10.0, 1),
+                        "out": round(out_cm / 10.0, 1),
+                    }
+                )
+            pos = end
         else:
-            raise ValueError(f"invalid HSX header/length: magic=0x{xmagic:08x}, count={xcount} (expected {count}), len={len(buf)}")
-    else:
-        raise ValueError(f"HSE1 length mismatch: expected {hse_end}, got {len(buf)}")
+            raise ValueError(f"invalid trailing HSE1 section magic=0x{tmagic:08x} at offset {pos}")
     out = []
     for i in range(count):
         at = 8 + i * HOUSE_BYTES
@@ -3016,6 +3314,8 @@ def decode_hse1_bytes(raw):
             item["baseCi"] = ex[12]
             item["winExtra"] = ex[13]
             item["roofAccess"] = ex[14]
+        if i in bays_by_house:
+            item["bays"] = bays_by_house[i]
         out.append(item)
     return out
 

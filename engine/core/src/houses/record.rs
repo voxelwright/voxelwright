@@ -34,6 +34,80 @@ pub const HOUSE_BYTES: usize = 40 + 2 * 4 * KNOTS;
 pub const HSX1_BYTES: usize = 8;
 /// Byte width of one enlarged `HSX2` extension record (16 bytes/house, aligned 1:1 with `HSE1`).
 pub const HOUSE_EXTRAS_BYTES: usize = 16;
+/// Byte width of one footprint-measured outline bay record in an `HSB1` section (12 bytes/bay).
+pub const HOUSE_BAY_BYTES: usize = 12;
+/// Maximum number of outline bays accepted in a single `HSB1` section.
+pub const MAX_HOUSE_BAYS: usize = 524_288;
+
+/// Bay window shape code encoded in `HSB1` byte 5 (`BaySpec::shape`).
+pub const BAY_SHAPE_CANTED: u8 = 0;
+pub const BAY_SHAPE_SQUARE: u8 = 1;
+pub const BAY_SHAPE_ROUND: u8 = 2;
+
+/// One footprint-measured projecting bay on a building street side (`HSB1`, #2580).
+/// All geometric lengths are stored in quarter cells (`2.5 cm`, matching [`Site::width`] and [`Site::depth`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BaySpec {
+    /// Street side index (`FRONT = 0`, `LEFT = 1`, `RIGHT = 2`, `BACK = 3`).
+    pub side: u8,
+    /// Bay shape (`BAY_SHAPE_CANTED = 0`, `BAY_SHAPE_SQUARE = 1`, `BAY_SHAPE_ROUND = 2`).
+    pub shape: u8,
+    /// Bay center along the side (`a` on `FRONT`/`BACK`, `o` on `LEFT`/`RIGHT`) in quarter cells.
+    pub at: i16,
+    /// Bay base width along the wall in quarter cells.
+    pub w: i16,
+    /// Bay outward projection depth in quarter cells.
+    pub out: i16,
+}
+
+impl BaySpec {
+    #[inline]
+    pub const fn mirrored(self, width_q: i16) -> Self {
+        match self.side as usize {
+            FRONT | BACK => Self { at: width_q.saturating_sub(self.at), ..self },
+            LEFT => Self { side: RIGHT as u8, ..self },
+            RIGHT => Self { side: LEFT as u8, ..self },
+            _ => self,
+        }
+    }
+
+    #[inline]
+    pub fn encode_bytes(self, house_index: u32) -> [u8; HOUSE_BAY_BYTES] {
+        let cm = |q: i16| ((u32::from(q.max(0) as u16) * 5) / 2).min(u32::from(u16::MAX)) as u16;
+        let mut b = [0u8; HOUSE_BAY_BYTES];
+        b[0..4].copy_from_slice(&house_index.to_le_bytes());
+        b[4] = self.side;
+        b[5] = self.shape;
+        b[6..8].copy_from_slice(&cm(self.at).to_le_bytes());
+        b[8..10].copy_from_slice(&cm(self.w).to_le_bytes());
+        b[10..12].copy_from_slice(&cm(self.out).to_le_bytes());
+        b
+    }
+
+    #[inline]
+    pub fn read(b: &[u8; HOUSE_BAY_BYTES]) -> Option<(u32, Self)> {
+        let house_index = u32::from_le_bytes(*b.get(0..4)?.first_chunk::<4>()?);
+        let side = b[4];
+        let shape = b[5];
+        let at_cm = u16::from_le_bytes(*b.get(6..8)?.first_chunk::<2>()?);
+        let w_cm = u16::from_le_bytes(*b.get(8..10)?.first_chunk::<2>()?);
+        let out_cm = u16::from_le_bytes(*b.get(10..12)?.first_chunk::<2>()?);
+        if side > 3 || shape > BAY_SHAPE_ROUND || at_cm > 8000 || !(80..=600).contains(&w_cm) || !(30..=200).contains(&out_cm) {
+            return None;
+        }
+        let quarter = |cm: u16| i16::try_from((u32::from(cm) * 2 + 2) / 5).ok();
+        Some((
+            house_index,
+            Self {
+                side,
+                shape,
+                at: quarter(at_cm)?,
+                w: quarter(w_cm)?,
+                out: quarter(out_cm)?,
+            },
+        ))
+    }
+}
 
 /// Extended architectural ornament bitflags in `HouseExtras::ornament` (`HSX1`/`HSX2` byte 1).
 pub const ORN_PILASTERS: u8 = 1 << 0;
@@ -737,6 +811,8 @@ pub struct Site {
     ground: [[i16; KNOTS]; 4],
     /// Optional extended architectural grammar from trailing `HSX1` section (all zeros when absent).
     pub extras: HouseExtras,
+    /// Optional footprint-measured projecting bays from trailing `HSB1` section (empty when absent).
+    pub bays: Vec<BaySpec>,
 }
 
 impl Site {
@@ -747,6 +823,7 @@ impl Site {
             key: 1, corner, turn, foot, width: 720, depth: 840, style: 0, floors: 3, streets: 0b11, trade: 0,
             scheme: 255, wall_ci: 0, eave_2dm: 0, detail_flags: 0, seed: 1909, ground: [[0; KNOTS]; 4],
             extras: HouseExtras::DEFAULT,
+            bays: Vec::new(),
         }
     }
 
@@ -815,15 +892,15 @@ impl Site {
         self.detail_flags & DETAIL_DARK_BASE != 0
     }
 
-    /// Whether any of the `HSE1` bytes `33..=35` or `HSX1` extras carry non-zero architectural data.
+    /// Whether any of the `HSE1` bytes `33..=35`, `HSX2` extras, or `HSB1` outline bays carry architectural data.
     #[inline]
-    pub const fn has_data_overrides(&self) -> bool {
-        self.wall_ci != 0 || self.eave_2dm != 0 || self.detail_flags != 0 || !self.extras.is_default()
+    pub fn has_data_overrides(&self) -> bool {
+        self.wall_ci != 0 || self.eave_2dm != 0 || self.detail_flags != 0 || !self.extras.is_default() || !self.bays.is_empty()
     }
 
-    /// Whether this record matches the legacy Edwardian bit-identical contract (`bytes 33..35 == 0`, `HSX1` default, `floors >= 1`, `trade <= 1`).
+    /// Whether this record matches the legacy Edwardian bit-identical contract (`bytes 33..35 == 0`, `HSX1` default, no `HSB1`, `floors >= 1`, `trade <= 1`).
     #[inline]
-    pub const fn is_legacy_edwardian(&self) -> bool {
+    pub fn is_legacy_edwardian(&self) -> bool {
         matches!(self.house_style(), HouseStyle::Edwardian)
             && !self.has_data_overrides()
             && self.floors >= 1
@@ -836,7 +913,8 @@ impl Site {
         ground[FRONT].reverse();
         ground[BACK].reverse();
         let streets = self.streets & 0b1001 | (self.streets & 0b10) << 1 | (self.streets & 0b100) >> 1;
-        Self { streets, ground, extras: self.extras.mirrored(), ..self.clone() }
+        let bays = self.bays.iter().map(|b| b.mirrored(self.width)).collect();
+        Self { streets, ground, extras: self.extras.mirrored(), bays, ..self.clone() }
     }
 
     /// The four sides of its lot in cells of the world, numbered as `FRONT` and the others are.
@@ -942,6 +1020,7 @@ impl Site {
             seed: i32_at(36)? as u32,
             ground,
             extras: HouseExtras::DEFAULT,
+            bays: Vec::new(),
         };
         let sound = (112..=2400).contains(&site.width)
             && (160..=3200).contains(&site.depth)
@@ -1005,6 +1084,34 @@ pub fn decode_extras_prefix(bytes: &[u8]) -> Option<(Vec<HouseExtras>, &[u8])> {
         }
         _ => None,
     }
+}
+
+/// Encodes per-house [`BaySpec`] entries into a trailing `HSB1` section (12 bytes per bay).
+pub fn encode_bays(bays: &[(u32, BaySpec)]) -> Vec<u8> {
+    let n = bays.len().min(MAX_HOUSE_BAYS);
+    let mut out = Vec::with_capacity(8 + n.saturating_mul(HOUSE_BAY_BYTES));
+    out.extend_from_slice(b"HSB1");
+    out.extend_from_slice(&(n as u32).to_le_bytes());
+    for &(house_index, spec) in &bays[..n] {
+        out.extend_from_slice(&spec.encode_bytes(house_index));
+    }
+    out
+}
+
+/// Decodes a leading `HSB1` footprint-bay section (12 bytes/bay), returning `((house_index, BaySpec) list, trailing_bytes)`.
+pub fn decode_bays_prefix(bytes: &[u8]) -> Option<(Vec<(u32, BaySpec)>, &[u8])> {
+    if bytes.get(..4)? != b"HSB1" {
+        return None;
+    }
+    let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    if n > MAX_HOUSE_BAYS {
+        return None;
+    }
+    let end = 8usize.checked_add(n.checked_mul(HOUSE_BAY_BYTES)?)?;
+    let body = bytes.get(8..end)?;
+    let rest = bytes.get(end..)?;
+    let bays = body.as_chunks::<HOUSE_BAY_BYTES>().0.iter().map(BaySpec::read).collect::<Option<Vec<_>>>()?;
+    Some((bays, rest))
 }
 
 /// Every house of a section at the start of `bytes`, returning the remaining trailing slice.

@@ -172,6 +172,9 @@ impl Bay {
         }
         // The corbel it stands on, drawn in to the wall in a curve.
         for (i, e) in [-6, -20].into_iter().enumerate() {
+            if self.out + e < 4 {
+                continue;
+            }
             let y = first - SLAB - 8 * (i as i16 + 1);
             b.put(self.band(p.trim, [y, y + 8], e).fine().seen(0b111));
         }
@@ -273,6 +276,9 @@ impl Bay {
             });
         }
         for (i, e) in [-6, -20].into_iter().enumerate() {
+            if self.out + e < 4 {
+                continue;
+            }
             let y = first - SLAB - 8 * (i as i16 + 1);
             b.put(self.band(p.trim, [y, y + 8], e).fine().seen(0b111));
         }
@@ -300,7 +306,7 @@ impl Bay {
                     b.wall(wall_kind, [-half, half], [low, ceiling], [0, WALL], NEAR, 3);
                 });
             }
-            let (wide, narrow) = ((flat * 2 - 14).clamp(24, 42), (self.cheek() - 22).clamp(20, 30));
+            let (wide, narrow) = ((flat * 2 - 14).clamp(24, 64), (self.cheek() - 22).clamp(20, 34));
             let front = win_fn(b, p, wide, eff_high, dress(n, 0));
             b.stand(front, 0.0, f32::from(low + eff_sill), -f32::from(self.out), 0, false);
             if eff_sill >= 16 {
@@ -354,6 +360,9 @@ impl SquareBay {
         b.put(self.band(wall_kind, [first - SLAB, last], 0).seen(FAR));
         // Stepped rectangular corbel base beneath the first bay floor.
         for (i, e) in [-4, -14].into_iter().enumerate() {
+            if self.out + e < 4 {
+                continue;
+            }
             let y = first - SLAB - 7 * (i as i16 + 1);
             b.put(self.band(p.trim, [y, y + 7], e).fine().seen(0b111));
         }
@@ -1133,12 +1142,18 @@ pub fn build_victorian_bay(bay: &Bay, b: &mut Builder, p: &Paint, floors: &[i16]
     }
     // Ornate corbelled bracket base under the canted bay.
     for (i, e) in [-4, -14, -24].into_iter().enumerate() {
+        if bay.out + e < 4 {
+            continue;
+        }
         let y = first - SLAB - 6 * (i as i16 + 1);
         b.put(bay.band(p.trim, [y, y + 6], e).fine().seen(0b111));
     }
     for (n, pair) in floors.windows(2).enumerate() {
         let [low, top] = [pair[0], pair[1]];
         let ceiling = top - SLAB;
+        let clear = (ceiling - low).max(60);
+        let eff_sill = sill.min((clear - 44).max(16));
+        let eff_high = high.min((clear - eff_sill - 10).max(28));
         b.put(bay.band(p.trim, [low - SLAB, low], 0).seen(NEAR));
         b.put(bay.band(p.trim, [low - 8, low + 1], 2).fine());
         b.put(bay.band(p.trim, [low - 1, low + 2], 5).fine().seen(0b111));
@@ -1157,15 +1172,15 @@ pub fn build_victorian_bay(bay: &Bay, b: &mut Builder, p: &Paint, floors: &[i16]
                 b.wall(p.body, [-half, half], [low, ceiling], [0, WALL], NEAR, 3);
             });
         }
-        let (wide, narrow) = ((flat * 2 - 14).clamp(24, 34), (bay.cheek() - 22).clamp(20, 26));
-        let front = victorian_sash_window(b, p, wide, high, dress(n, 0));
-        b.stand(front, 0.0, f32::from(low + sill), -f32::from(bay.out), 0, false);
-        let apron = panel(b, p.trim, p.accent, wide + 6, (sill - 10).max(10));
+        let (wide, narrow) = ((flat * 2 - 14).clamp(24, 52), (bay.cheek() - 22).clamp(20, 32));
+        let front = victorian_sash_window(b, p, wide, eff_high, dress(n, 0));
+        b.stand(front, 0.0, f32::from(low + eff_sill), -f32::from(bay.out), 0, false);
+        let apron = panel(b, p.trim, p.accent, wide + 6, (eff_sill - 10).max(10));
         b.stand(apron, 0.0, f32::from(low + 2), -f32::from(bay.out), 0, false);
         for (i, (a, turn)) in [(-mid, 7), (mid, 1)].into_iter().enumerate() {
-            let side = victorian_sash_window(b, p, narrow, high, dress(n, 1 + i));
-            b.stand(side, a, f32::from(low + sill), -f32::from(bay.out) * 0.5, turn, false);
-            let apron = panel(b, p.trim, p.accent, narrow + 4, (sill - 10).max(10));
+            let side = victorian_sash_window(b, p, narrow, eff_high, dress(n, 1 + i));
+            b.stand(side, a, f32::from(low + eff_sill), -f32::from(bay.out) * 0.5, turn, false);
+            let apron = panel(b, p.trim, p.accent, narrow + 4, (eff_sill - 10).max(10));
             b.stand(apron, a, f32::from(low + 2), -f32::from(bay.out) * 0.5, turn, false);
         }
     }
