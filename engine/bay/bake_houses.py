@@ -228,6 +228,7 @@ CONCRETE_NEUTRAL_TONES = frozenset({0, 1, 7, 8, 9})
 SF_UTM_E0, SF_UTM_N0 = 500_000.0, 4_250_000.0
 WALL_COLOUR_SEED_SALT = 0x517CC1B727220A95
 WALL_COLOUR_ACCEPT_SALT = 0x9E3779B97F4A7C15
+WALL_COLOUR_EXCESS_SALT = 0xBF58476D1CE4E5B9
 BAY_NONE = -32768
 ALIGN_COS_10DEG = 0.9848  # cos(10°) for grouping collinear primary-front walls
 STREET_SIDE_COS = 0.80
@@ -1475,16 +1476,16 @@ def _sample_calibrated_crop_colours(obs_consensus, view_files, trim_hint=None):
     if not walls:
         return None
     wall_lab = np.median(np.stack(walls, axis=0), axis=0).astype("f4")
-    # Quantize strictly within `1..=MAX_WALL_CI` (247) so dark red/burgundy brick (`248..255`) maps to true
-    # dark brick (`ci = 25` etc.) instead of clamping to pastel pink `247` (`hue=23, tone=1`).
-    wall_ci = int(bt.nearest_palette_index(wall_lab, max_index=MAX_WALL_CI))
+    # Undo midpoint rendering light shift before quantizing exposure-normalized photo Lab, strictly within
+    # `1..=MAX_WALL_CI` (247) so dark red/burgundy brick (`248..255`) maps to true dark brick (`ci = 25` etc.).
+    wall_ci = int(bt.match_photo_palette_index(wall_lab, max_index=MAX_WALL_CI))
     trim_ci = 0
     if trims:
         trim_lab = np.median(np.stack(trims, axis=0), axis=0).astype("f4")
         # Only emit an explicit trim colour override when trim visibly differs from the main wall body
         # and does not reflect sky-blue window glazing or tree-canopy green.
         if float(np.linalg.norm(trim_lab - wall_lab)) >= 7.0:
-            cand_ci = min(max(int(bt.nearest_palette_index(trim_lab, max_index=MAX_WALL_CI)), 1), MAX_WALL_CI)
+            cand_ci = min(max(int(bt.match_photo_palette_index(trim_lab, max_index=MAX_WALL_CI)), 1), MAX_WALL_CI)
             if cand_ci < 16:
                 trim_ci = cand_ci
             else:
@@ -1669,7 +1670,7 @@ def load_measured_colours(
             skipped_protected += 1
             continue
 
-        ci = int(bt.nearest_palette_index(lab, max_index=MAX_WALL_CI))
+        ci = int(bt.match_photo_palette_index(lab, max_index=MAX_WALL_CI))
         by_key[bk] = ci
         item = (key_int, lab, ci)
         all_rows.append(item)
@@ -1775,14 +1776,14 @@ def _quantile_pick(pool, q):
     return int(ordered[min(len(ordered) - 1, int(q * len(ordered)))])
 
 
-def _draw_from_pool_stable(raw_pool, cladding, draw_seed, min_clad, *, base_pool=None, accept_u=None):
+def _draw_from_pool_stable(raw_pool, cladding, draw_seed, min_clad, *, base_pool=None, accept_u=None, excess_u=None):
     """Draw deterministically from `raw_pool` with maximal stability across both group and cladding changes.
 
     1. When `base_pool` (e.g. unconditioned neighbourhood or citywide pool) is supplied, draws a group-invariant
        base colour `base_ci` by Lab-sorted quantile, then applies exact maximal coupling (`accept_u * P_base < P_target`,
-       redrawing from Lab-sorted excess `max(0, P_target - P_base)` only when rejected). That preserves exact `P_target`
-       marginals while keeping every plausible colour unchanged when `colour_group` changes (e.g. adding `use` or
-       flipping storeys).
+       redrawing from Lab-sorted excess `max(0, P_target - P_base)` using independent `excess_u` only when rejected).
+       That preserves exact `P_target` marginals while keeping every plausible colour unchanged when `colour_group`
+       changes (e.g. adding `use` or flipping storeys).
     2. Keeps the resulting colour whenever it already satisfies `_colour_allowed_for_cladding`, redrawing from the
        cladding-filtered Lab-sorted subset only when disallowed.
     """
@@ -1807,14 +1808,15 @@ def _draw_from_pool_stable(raw_pool, cladding, draw_seed, min_clad, *, base_pool
                 uniq = sorted(ct.keys(), key=_palette_sort_key)
                 excess = [(ci, max(0.0, ct[ci] / nt - cb[ci] / nb)) for ci in uniq]
                 tot = sum(w for _, w in excess)
+                eq = q if excess_u is None else float(excess_u)
                 if tot <= 1e-12:
-                    group_ci = _quantile_pick(raw_pool, q)
+                    group_ci = _quantile_pick(raw_pool, eq)
                 else:
                     acc = 0.0
                     group_ci = int(excess[-1][0])
                     for ci, w in excess:
                         acc += w / tot
-                        if q < acc:
+                        if eq < acc:
                             group_ci = int(ci)
                             break
     else:
@@ -1856,6 +1858,7 @@ def select_measured_wall_ci(
             return int(direct), "measured_photo"
     draw_seed = deterministic_seed(int(key_int) ^ WALL_COLOUR_SEED_SALT)
     accept_u = float(deterministic_seed(int(key_int) ^ WALL_COLOUR_ACCEPT_SALT)) / float(1 << 32)
+    excess_u = float(deterministic_seed(int(key_int) ^ WALL_COLOUR_EXCESS_SALT)) / float(1 << 32)
     min_clad = 3 if (cladding or "").strip().lower() in ("brick", "concrete", "stone") else 1
     city_base = measured_colours.get("citywide") or ()
     hood_base = None if (is_protected or not neighbourhood) else (measured_colours.get("by_hood") or {}).get(neighbourhood)
@@ -1868,6 +1871,7 @@ def select_measured_wall_ci(
                 min_clad,
                 base_pool=hood_base or city_base,
                 accept_u=accept_u,
+                excess_u=excess_u,
             )
             if ci is not None:
                 return ci, "measured_neighbourhood_group"
@@ -1878,6 +1882,7 @@ def select_measured_wall_ci(
             min_clad,
             base_pool=hood_base or city_base,
             accept_u=accept_u,
+            excess_u=excess_u,
         )
         if ci is not None:
             return ci, "measured_neighbourhood"
@@ -1889,10 +1894,13 @@ def select_measured_wall_ci(
             min_clad,
             base_pool=city_base,
             accept_u=accept_u,
+            excess_u=excess_u,
         )
         if ci is not None:
             return ci, "measured_citywide_group"
-    ci = _draw_from_pool_stable(city_base, cladding, draw_seed, 1, base_pool=city_base, accept_u=accept_u)
+    ci = _draw_from_pool_stable(
+        city_base, cladding, draw_seed, 1, base_pool=city_base, accept_u=accept_u, excess_u=excess_u
+    )
     if ci is not None:
         return ci, "measured_citywide"
     return 0, "scheme"

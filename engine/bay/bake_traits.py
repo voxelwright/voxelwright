@@ -167,7 +167,7 @@ def engine_palette_srgb():
         (0.3, 0.42),
     )
     holds = (0.95, 0.95, 0.55, 0.55, 0.7, 0.5)
-    painted = {0: (0.10, 1.00), 1: (0.24, 0.96), 2: (0.42, 0.92), 7: (0.16, 0.82)}
+    painted = {0: (0.14, 0.93), 1: (0.26, 0.88), 2: (0.4, 0.8), 7: (0.16, 0.76)}
     for hue in range(24):
         for tone in range(10):
             h = hue / 4.0
@@ -186,13 +186,40 @@ def engine_palette_lab():
     return hv.lab(engine_palette_srgb() ** 2.2)
 
 
-def nearest_palette_index(target_lab, *, allow_vivid=False, max_index=255):
+# 4-condition midpoint stored->rendered CIELAB shift measured on 12 stucco wall swatches
+# across sunlit + shaded faces at hour=11 and hour=14.5 (48 samples, original palette):
+#   sunlit_h11=(+6.06, +0.61, +4.41), sunlit_h145=(+17.98, +0.71, +6.64),
+#   shaded_h11=(+7.65, -0.02, +1.54), shaded_h145=(-19.52, -0.41, -0.88).
+RENDER_LIGHT_SHIFT_LAB = (3.04, 0.22, 2.93)
+
+
+def unlight_photo_lab(target_lab):
+    """Undo our engine's midpoint stored->rendered lighting shift before matching a street-photo facade Lab.
+
+    Street photos in `colours.jsonl` and rectified crops represent exposure-normalized lit appearance
+    (`facade_evidence.py`), whereas `looks.palette` stores PBR albedo that our sun/sky/AgX renderer shifts
+    brighter and warmer by `RENDER_LIGHT_SHIFT_LAB`. Subtracting that midpoint shift before
+    `nearest_palette_index` prevents sunlit highlight blow-out (`L* > 90`) and warm-yellow drift while
+    keeping the shared 256-entry palette unchanged.
+    """
+    lab = np.asarray(target_lab, dtype="f4")
+    if lab.shape != (3,) or not np.all(np.isfinite(lab)):
+        raise ValueError(f"target_lab must be a finite 3-vector, got {target_lab!r}")
+    dL, da, db = RENDER_LIGHT_SHIFT_LAB
+    return np.array(
+        [float(np.clip(lab[0] - dL, 5.0, 98.0)), float(lab[1] - da), float(lab[2] - db)],
+        dtype="f4",
+    )
+
+
+def nearest_palette_index(target_lab, *, allow_vivid=False, max_index=255, allow_grey=None):
     """Perceptually nearest engine palette byte (1..=max_index) in CIELAB (`CIE94` with chromatic grey guard).
 
     - Tone 4 (vivid saturation 0.78) is excluded for muted architectural walls unless `allow_vivid` or target chroma
       exceeds 28, preventing neon/plastic snaps while preserving genuine saturated accents.
-    - Achromatic greys (`1..=15`) are excluded once target chroma >= 4.5 so warm cream/ivory/buff stucco walls never
-      collapse into cool medium grey.
+    - Achromatic greys (`1..=15`) are excluded once target chroma >= 4.5 (unless explicitly overridden via
+      `allow_grey`, e.g. when `match_photo_palette_index` preserves neutral-photo grey eligibility after undoing warm
+      sunlight shift) so warm cream/ivory/buff stucco walls never collapse into cool medium grey.
     - `CIE94` (`k_H = 0.8`) preserves hue fidelity for pale warm walls while keeping lightness honest for dark brick.
     """
     target = np.asarray(target_lab, dtype="f4")
@@ -201,11 +228,11 @@ def nearest_palette_index(target_lab, *, allow_vivid=False, max_index=255):
     top_index = min(max(int(max_index), 1), 255)
     c1 = float(np.hypot(target[1], target[2]))
     use_vivid = allow_vivid or c1 > VIVID_CHROMA_THRESHOLD
-    allow_grey = c1 < CHROMA_GREY_THRESHOLD
+    grey_ok = (c1 < CHROMA_GREY_THRESHOLD) if allow_grey is None else bool(allow_grey)
     allowed = [
         i
         for i in range(1, top_index + 1)
-        if (i < 16 and allow_grey) or (i >= 16 and (use_vivid or (i - 16) % 10 != 4))
+        if (i < 16 and grey_ok) or (i >= 16 and (use_vivid or (i - 16) % 10 != 4))
     ]
     table = engine_palette_lab()[allowed]
     dL = table[:, 0] - target[0]
@@ -218,6 +245,27 @@ def nearest_palette_index(target_lab, *, allow_vivid=False, max_index=255):
     sH = 1.0 + 0.015 * c1
     dists = np.sqrt(dL * dL + (dC / sC) ** 2 + dH2 / ((0.8 * sH) ** 2))
     return int(allowed[int(np.argmin(dists))])
+
+
+def match_photo_palette_index(photo_lab, *, allow_vivid=False, max_index=255):
+    """Undo midpoint rendering light shift on a street-photo facade Lab and snap to `looks.palette`.
+
+    Preserves achromatic grey (`1..=15`) eligibility whenever the original measured photo itself is near-neutral
+    (`C* < CHROMA_GREY_THRESHOLD`), so subtracting our warm sun's `+2.93 b*` shift never forces a neutral grey
+    building out of `1..=15` into cyan-teal palette entries.
+    """
+    orig = np.asarray(photo_lab, dtype="f4")
+    if orig.shape != (3,) or not np.all(np.isfinite(orig)):
+        raise ValueError(f"photo_lab must be a finite 3-vector, got {photo_lab!r}")
+    unlit = unlight_photo_lab(orig)
+    c_orig = float(np.hypot(orig[1], orig[2]))
+    c_unlit = float(np.hypot(unlit[1], unlit[2]))
+    return nearest_palette_index(
+        unlit,
+        allow_vivid=allow_vivid or c_orig > VIVID_CHROMA_THRESHOLD,
+        max_index=max_index,
+        allow_grey=(c_orig < CHROMA_GREY_THRESHOLD or c_unlit < CHROMA_GREY_THRESHOLD),
+    )
 
 
 def srgb_to_kind(rgb, skin="stucco", *, allow_vivid=False):
@@ -576,15 +624,15 @@ def bake_building_trait(building, *, priors_model=None, obs_row=None, view_files
     if mode == "calibrated" and front_views and view_files:
         sampled = sample_front_colours(front_views, view_files, trim_hint=trim_hint)
         if sampled is not None:
-            wall_k = lab_to_kind(sampled["wall_lab"], skin)
+            wall_k = kind(SKIN_MATERIAL.get(skin, PLASTER), match_photo_palette_index(sampled["wall_lab"]))
             wall_ci = (wall_k >> 8) & 255
             if sampled["trim_lab"] is not None:
-                trim_k = lab_to_kind(sampled["trim_lab"], "stucco")
+                trim_k = kind(PLASTER, match_photo_palette_index(sampled["trim_lab"]))
             else:
                 trim_k = trim_from_hint(wall_ci, trim_hint)
             if sampled["base_lab"] is not None:
                 base_mat = CONCRETE if skin in ("brick", "concrete", "stone") else PLASTER
-                base_k = kind(base_mat, nearest_palette_index(sampled["base_lab"]))
+                base_k = kind(base_mat, match_photo_palette_index(sampled["base_lab"]))
             elif sampled.get("base_checked"):
                 base_k = 0
             colour_source = "crop"

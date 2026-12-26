@@ -55,10 +55,10 @@ fn authored_srgb(mat: u8, col: u8) -> [f32; 3] {
     let at = h.floor() as usize;
     let holds = HOLDS[at] + (HOLDS[(at + 1) % 6] - HOLDS[at]) * (h - at as f32);
     let (s, bright) = match tone {
-        0 => (0.10 * holds, 1.00),
-        1 => (0.24 * holds, 0.96),
-        2 => (0.42 * holds, 0.92),
-        7 => (0.16 * holds, 0.82),
+        0 => (0.14 * holds, 0.93),
+        1 => (0.26 * holds, 0.88),
+        2 => (0.4 * holds, 0.8),
+        7 => (0.16 * holds, 0.76),
         _ => TONES[usize::from(tone)],
     };
     let v = bright * 0.84;

@@ -1530,33 +1530,36 @@ fn main() {
       }
       return s / Math.max(c, 1)
     }
-    // Just below the y=14 ledge (wy in 12..13.5 VOX = 96..108) vs open wall at the same height
-    const rotOpenUnder = sampleBandY(rotRead.data, 12 * VOX, 13.5 * VOX)
-    const rotLedgeUnder = sampleBandY(rotLedgeRead.data, 12 * VOX, 13.5 * VOX)
+    // Directly below the y=14 ledge (wy in 13.0..13.9 VOX = 104..111.2, 8-80 cm under the overhang)
+    // vs open wall at the same height, where real cornice shade drops indirect light by ~10-14%.
+    const rotOpenUnder = sampleBandY(rotRead.data, 13.0 * VOX, 13.9 * VOX)
+    const rotLedgeUnder = sampleBandY(rotLedgeRead.data, 13.0 * VOX, 13.9 * VOX)
     rotLedgeScene.destroy()
 
-    // Test 5C: Oblique 18.4-deg rotated wall meeting a protruding sloped-sidewalk voxel at y=6 with a sealed dark
-    // interior room immediately behind it must escape upward into open street air rather than stepping downward into
-    // earth or backward behind the thin oblique wall into the dark room (prevents dark blotches at sloped wall bases).
+    // Test 5C: Real Cascade-0 wall-base pocket observed on sloped sidewalks / projecting window sills
+    // (bf79fe8d3eccf9d3, bee4c6a3574798f3, be4b06a7c1c9c0b5): at street eye level (y=11, V.y ~ +0.05),
+    // startPos = worldPos + n*1.0 sits in an AIR Cascade-0 voxel (solidN < 3), while the immediately
+    // adjacent voxel ahead along +n is a protruding 1-voxel solid sloped-sidewalk lip (y=11) and +Y
+    // right against the wall is a solid projecting window sill (y=12). Without blocked-front upward
+    // escape (candUpFront), rays trap behind the buried sidewalk back face and plunge near 0.
     const rotBaseScene = (() => {
       const s = createVoxelScene()
       const { nx, nz, p0x, p0z } = rotScene
-      s.box(8, 5, 8, 55, 5, 55, 0.25, 0.26, 0.28)
+      s.box(8, 10, 8, 55, 10, 55, 0.25, 0.26, 0.28)
       const halfSpan = 0.5 * VOX * (Math.abs(nx) + Math.abs(nz))
       for (let z = 12; z < 52; z++) {
         for (let x = 12; x < 52; x++) {
           const dist = ((x + 0.5) * VOX - p0x) * nx + ((z + 0.5) * VOX - p0z) * nz
-          if (dist <= halfSpan && dist >= -halfSpan - 2.0) {
-            s.box(x, 6, z, x, 20, z, 0.78, 0.80, 0.82)
-          } else if (dist > halfSpan && dist <= halfSpan + 3 * VOX) {
-            // Protruding 1-voxel sloped sidewalk step right in front of the wall base (y=6).
-            s.box(x, 6, z, x, 6, z, 0.28, 0.28, 0.28)
-          } else if (dist < -halfSpan - 2.0 && dist >= -halfSpan - 7 * VOX) {
-            // Sealed dark interior room behind the wall (roof at y=20, back wall at -7*VOX).
-            s.box(x, 20, z, x, 20, z, 0.40, 0.40, 0.40)
-            if (dist < -halfSpan - 6 * VOX) {
-              s.box(x, 6, z, x, 20, z, 0.40, 0.40, 0.40)
-            }
+          if (dist < 0 && dist >= -halfSpan - 2.0) {
+            // Solid wall immediately behind the fine facade plane (y=11..20).
+            s.box(x, 11, z, x, 20, z, 0.78, 0.80, 0.82)
+          } else if (dist >= 0 && dist <= halfSpan) {
+            // Leave y=11 AIR at startPos (solidN < 3 odd-corner gap); put solid projecting sill at y=12
+            // and wall voxels above y=12 so both c0=air and +Y=solid match the X-ray 3B layout.
+            s.box(x, 12, z, x, 20, z, 0.78, 0.80, 0.82)
+          } else if (dist > halfSpan && dist <= halfSpan + 2.5 * VOX) {
+            // Protruding 1-voxel sloped sidewalk step directly in front of the wall base (y=11).
+            s.box(x, 11, z, x, 11, z, 0.28, 0.28, 0.28)
           }
         }
       }
@@ -1578,13 +1581,13 @@ fn main() {
       device.queue.submit([enc.finish()])
     }
     const rotBaseRead = await readRgba16f2D(rotGi.giTexture, rotW, rotH)
-    // Sample wall pixels inside the y=6..6.85*VOX band right behind the protruding sidewalk step (min across columns).
+    // Sample wall pixels inside the y=11.1..11.85*VOX pocket right behind the protruding sidewalk lip.
     const rotBaseCols = []
     for (let x = Math.floor(rotW * 0.25); x < Math.floor(rotW * 0.75); x++) {
       let s = 0, c = 0
       for (let y = 0; y < rotH; y++) {
         const wy = 12 * VOX + 90 * rotCam.tanHalf * (1 - 2 * (y + 0.5) / rotH)
-        if (wy < 6.05 * VOX || wy > 6.85 * VOX) continue
+        if (wy < 11.1 * VOX || wy > 11.85 * VOX) continue
         const i = (y * rotW + x) * 4
         s += luma(rotBaseRead.data[i], rotBaseRead.data[i + 1], rotBaseRead.data[i + 2]); c++
       }
@@ -1771,12 +1774,12 @@ fn main() {
     `Test 5 (oblique 18.4-deg rotated wall, zero Cascade-0 staircase bands): ripple=${(t5.rotRippleRatio * 100).toFixed(2)}% (min=${t5.rotMin.toFixed(3)}, max=${t5.rotMax.toFixed(3)}, avg=${t5.rotAvg.toFixed(3)})`,
   )
   check(
-    ledgeShadeDrop > 0.06 && ledgeShadeDrop < 0.35 && t5.rotLedgeUnder > 0.3,
+    ledgeShadeDrop > 0.08 && ledgeShadeDrop < 0.35 && t5.rotLedgeUnder > 0.3,
     `Test 5B (oblique 18.4-deg rotated wall preserves 1.6 m cornice ledge shade): under-ledge=${t5.rotLedgeUnder.toFixed(3)} vs open=${t5.rotOpenUnder.toFixed(3)} (-${(ledgeShadeDrop * 100).toFixed(1)}%)`,
   )
   check(
-    t5.rotBaseMin > 0.30 && t5.rotBaseAvg > 0.40 && t5.nonFinite === 0 && t5.negatives === 0,
-    `Test 5C (oblique 18.4-deg rotated wall base over protruding sidewalk stays bright, zero interior/earth escape): min=${t5.rotBaseMin.toFixed(3)}, avg=${t5.rotBaseAvg.toFixed(3)}`,
+    t5.rotBaseMin > 0.45 && t5.rotBaseAvg > 0.50 && t5.nonFinite === 0 && t5.negatives === 0,
+    `Test 5C (vertical wall base trapped behind protruding sidewalk + sill lip escapes into open air): min=${t5.rotBaseMin.toFixed(3)}, avg=${t5.rotBaseAvg.toFixed(3)}`,
   )
   check(
     report.faults.length === 0,

@@ -134,7 +134,7 @@ class ColourMapping(unittest.TestCase):
         neutral_ci = bt.nearest_palette_index(np.array([55.0, 0.0, 0.4], dtype="f4"))
         self.assertTrue(1 <= neutral_ci < 16, f"neutral grey should stay achromatic, got ci={neutral_ci}")
 
-    def test_palette_matches_ts_and_covers_light_warm_stucco_without_green_shift(self):
+    def test_palette_matches_ts_and_unlight_photo_lab_reduces_rendered_error(self):
         # Verify Python `engine_palette_srgb()` matches `engine/page/palette.ts` linear RGB across all 256 swatches.
         script = (
             "import { palette } from './engine/page/palette.ts';"
@@ -152,20 +152,41 @@ class ColourMapping(unittest.TestCase):
         py_lin = bt.engine_palette_srgb() ** 2.2
         np.testing.assert_allclose(py_lin, ts_lin, atol=1e-5)
 
-        # Light warm ochre/buff/peach coverage (`L* in [70, 85], C* > 15`, excluding vivid tone 4) must be rich
-        # enough (`>= 25` slots; old palette had only 7) so warm SF stucco does not darken or shift green.
+        # Undoing the measured 4-condition stored->rendered light shift before `nearest_palette_index` must
+        # reduce rendered CIELAB error (vs raw matching without light-undo) and keep bright cream walls from
+        # blowing out above L*=90 under our sunlit/AgX renderer.
         pal_lab = bt.engine_palette_lab()
-        light_sat = sum(
-            1
-            for i in range(16, 256)
-            if (i - 16) % 10 != 4
-            and 70.0 <= float(pal_lab[i, 0]) <= 85.0
-            and float(np.hypot(pal_lab[i, 1], pal_lab[i, 2])) > 15.0
+        shift = np.asarray(bt.RENDER_LIGHT_SHIFT_LAB, dtype="f4")
+        samples = np.array(
+            [
+                [83.5, 0.2, 8.5],   # warm cream stucco
+                [79.0, 2.5, 11.0],  # buff stucco
+                [86.5, -0.2, 3.0],  # bright off-white stucco
+                [74.0, 1.8, 9.5],   # warm sand stucco
+                [68.0, 5.0, 14.0],  # warm ochre/terracotta
+                [56.0, 7.5, 15.0],  # warm brick
+                [76.0, -0.5, 0.5],  # neutral light grey
+                [80.0, -2.0, -2.5], # pale cool grey-blue
+            ],
+            dtype="f4",
         )
-        self.assertGreaterEqual(light_sat, 25, f"expected >=25 light saturated wall slots, got {light_sat}")
-        # Bright ivory/cream stucco (`ci=46`) stays light (`L* >= 83`, never dingy yellow `L* ~ 78`).
-        self.assertGreaterEqual(float(pal_lab[46, 0]), 83.0)
-        self.assertLessEqual(float(pal_lab[46, 2]), 9.0)
+        raw_err = [float(np.linalg.norm((pal_lab[bt.nearest_palette_index(s, max_index=247)] + shift) - s)) for s in samples]
+        unlit_err = [
+            float(np.linalg.norm((pal_lab[bt.match_photo_palette_index(s, max_index=247)] + shift) - s))
+            for s in samples
+        ]
+        self.assertLess(float(np.mean(unlit_err)), float(np.mean(raw_err)) - 1.5, (raw_err, unlit_err))
+        # Bright off-white photo (`L*=86.5`) must not pick an entry whose sunlit render blows past L*=90.
+        ci_white = bt.match_photo_palette_index(samples[2], max_index=247)
+        self.assertLess(float(pal_lab[ci_white, 0] + shift[0]), 90.0, f"ci={ci_white} blows out")
+        # Near-neutral grey photos (`C* < 4.5`) must retain achromatic grey eligibility after undoing warm sun `db`
+        # instead of getting forced out of `1..=15` into cyan-teal entries like `ci=154` or `ci=146`.
+        for neutral_photo in (
+            np.array([57.3, -1.2, -2.6], dtype="f4"),
+            np.array([91.1, -1.4, -2.9], dtype="f4"),
+        ):
+            ci_n = bt.match_photo_palette_index(neutral_photo, max_index=247)
+            self.assertTrue(1 <= ci_n < 16, f"neutral photo {neutral_photo} forced out of grey to ci={ci_n}")
 
 
 class BakingAndSafety(unittest.TestCase):

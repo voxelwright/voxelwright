@@ -179,17 +179,11 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
       let stepNear = select(axB * (dirB * distB), axA * (dirA * distA), distA <= distB);
       let stepFar = select(axA * (dirA * distA), axB * (dirB * distB), distA <= distB);
       let stepBoth = stepNear + stepFar;
-      // On vertical walls meeting a protruding sloped sidewalk/curb voxel, allow stepping upward (+Y)
-      // above the ground voxel when not looking steeply up at a ceiling (V.y > -0.25).
-      let allowUp = an.y < 0.5 && V.y > -0.25;
-      let stepUpBase = vec3f(0.0, (1.06 - fBase.y) * activeVox, 0.0);
-      let stepUpC0 = vec3f(0.0, (1.06 - fC0.y) * activeVox, 0.0);
       var escaped = false;
       if (sameCell) {
-        let sameCands = array<vec3f, 10>(
+        let sameCands = array<vec3f, 9>(
           nClearPos,
           nClearPos + V * min(activeVox * 0.30, maxDistV),
-          select(nClearPos + stepNear, nClearPos + stepUpBase, allowUp),
           nClearPos + stepNear,
           nClearPos + stepFar,
           nClearPos + stepBoth,
@@ -198,7 +192,7 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
           worldPos + V * min(activeVox * 1.35, maxDistV),
           worldPos + V * min(activeVox * 1.95, maxDistV),
         );
-        for (var ci = 0u; ci < 10u; ci++) {
+        for (var ci = 0u; ci < 9u; ci++) {
           let candPos = sameCands[ci];
           if (dot(candPos - worldPos, n) <= 0.0) { continue; }
           let relCand = vec3i(floor((candPos - activeOrigin) / activeVox));
@@ -211,20 +205,19 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
           }
         }
         if (!escaped) {
-          startPos = sameCands[7];
+          startPos = sameCands[6];
         }
       } else {
-        let diffCands = array<vec3f, 8>(
+        let diffCands = array<vec3f, 7>(
           worldPos + dBlend * min(activeVox * 0.55, maxDistV),
           worldPos + V * min(activeVox * 0.75, maxDistV),
-          select(startPos + stepNear, startPos + stepUpC0, allowUp),
           startPos + stepNear,
           startPos + stepFar,
           startPos + stepBoth,
           worldPos + V * min(activeVox * 1.35, maxDistV),
           worldPos + V * min(activeVox * 1.95, maxDistV),
         );
-        for (var ci = 0u; ci < 8u; ci++) {
+        for (var ci = 0u; ci < 7u; ci++) {
           let candPos = diffCands[ci];
           if (dot(candPos - worldPos, n) <= 0.0) { continue; }
           let relCand = vec3i(floor((candPos - activeOrigin) / activeVox));
@@ -241,21 +234,39 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
         }
       }
     }
-    // On oblique vertical walls slicing diagonally across axis-aligned Cascade voxels, neighbouring voxels of
-    // the same flat plane protrude up to activeVox * (|nx| + |ny| + |nz|) ahead of worldPos, creating
-    // periodic sawtooth self-occlusion bands every activeVox / min(|nx|, |nz|). Clear past that staircase
-    // envelope along +n only when the destination cell is open air strictly between the wall plane and the
-    // camera plane (dot(toEye, n) - 0.5), keeping narrow corridors and sealed rooms leak-free while leaving
-    // axis-aligned walls, floors, and ceilings completely untouched.
+    // On vertical walls, clear two Cascade-0 voxel traps while keeping sealed rooms, overhangs, and tall
+    // opposing alley walls intact:
+    //   1. Oblique vertical walls slicing diagonally across axis-aligned Cascade voxels suffer periodic
+    //      sawtooth self-occlusion bands every activeVox / min(|nx|, |nz|): clear past the staircase
+    //      envelope along +n when candFront is open street air strictly in front of the camera plane.
+    //   2. At a sloped sidewalk, curb, or recessed garage base, startPos itself can sit in Cascade-0 air
+    //      while the voxel directly ahead along +n (candFront) is a protruding 1-voxel solid lip (and +Y
+    //      right at the wall may also be a projecting sill), trapping hemisphere rays behind its dark back
+    //      face. When candFront is solid and V.y > -0.25, step 1 voxel above that lip (candUpFront) ONLY
+    //      if candUpFront is open air — so tall opposing alley walls stay blocked and sealed rooms (where
+    //      candFront is air, and +1 voxel in Y cannot skip a 1-voxel roof) keep 0.00000 light leak.
     let anRot = abs(n);
-    if (anRot.y < 0.5 && min(anRot.x, anRot.z) > 0.04) {
-      let rotClear = activeVox * (anRot.x + anRot.y + anRot.z + 0.08);
-      if (rotClear < dot(toEye, n) - 0.5 && dot(startPos - worldPos, n) < rotClear) {
-        let candRot = vec3f(worldPos.x + n.x * rotClear, max(worldPos.y, startPos.y), worldPos.z + n.z * rotClear);
-        let relRot = vec3i(floor((candRot - activeOrigin) / activeVox));
-        if (all(relRot >= vec3i(1)) && all(relRot < dimI - vec3i(1))) {
-          if (loadCascadeMip(startC, vec3i(toroidalCoord(origA.xyz + relRot, dimU)), 0).a < 0.5) {
-            startPos = candRot;
+    if (anRot.y < 0.5) {
+      let isOblique = min(anRot.x, anRot.z) > 0.04;
+      let clearN = select(activeVox * 1.125, activeVox * (anRot.x + anRot.y + anRot.z + 0.08), isOblique);
+      if (clearN < dot(toEye, n) - 0.5 && dot(startPos - worldPos, n) < clearN) {
+        let baseY = max(worldPos.y, startPos.y);
+        let candFront = vec3f(worldPos.x + n.x * clearN, baseY, worldPos.z + n.z * clearN);
+        let relFront = vec3i(floor((candFront - activeOrigin) / activeVox));
+        if (all(relFront >= vec3i(1)) && all(relFront < dimI - vec3i(1))) {
+          let frontSolid = loadCascadeMip(startC, vec3i(toroidalCoord(origA.xyz + relFront, dimU)), 0).a >= 0.5;
+          if (!frontSolid) {
+            if (isOblique) {
+              startPos = candFront;
+            }
+          } else if (V.y > -0.25) {
+            let candUpFront = candFront + vec3f(0.0, activeVox, 0.0);
+            let relUpFront = vec3i(floor((candUpFront - activeOrigin) / activeVox));
+            if (all(relUpFront >= vec3i(1)) && all(relUpFront < dimI - vec3i(1))) {
+              if (loadCascadeMip(startC, vec3i(toroidalCoord(origA.xyz + relUpFront, dimU)), 0).a < 0.5) {
+                startPos = candUpFront;
+              }
+            }
           }
         }
       }

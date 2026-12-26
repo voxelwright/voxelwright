@@ -1006,9 +1006,9 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             col_path = root / "colours.jsonl"
             col_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
 
-            red_ci = bt.nearest_palette_index([42.0, 55.0, 38.0], max_index=bh.MAX_WALL_CI)
-            terracotta_ci = bt.nearest_palette_index([52.0, 24.0, 18.0], max_index=bh.MAX_WALL_CI)
-            lime_ci = bt.nearest_palette_index([70.0, -45.0, 50.0], max_index=bh.MAX_WALL_CI)
+            red_ci = bt.match_photo_palette_index([42.0, 55.0, 38.0], max_index=bh.MAX_WALL_CI)
+            terracotta_ci = bt.match_photo_palette_index([52.0, 24.0, 18.0], max_index=bh.MAX_WALL_CI)
+            lime_ci = bt.match_photo_palette_index([70.0, -45.0, 50.0], max_index=bh.MAX_WALL_CI)
 
             table = bh.load_measured_colours(col_path, protected_ids=[b_noe["id"]], protected_hoods=("Noe Valley",))
             self.assertNotIn("Noe Valley", table["by_hood"])
@@ -1551,6 +1551,27 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in recs], [b_ok["id"]])
         self.assertEqual(summary["counts"]["skipped_reasons"].get("too_tall"), 1)
         self.assertEqual(summary["skipped_by_id"].get(hp.key_of(b_tall["id"])), "too_tall")
+
+    def test_maximal_coupling_preserves_exact_target_marginals(self):
+        # Independent `excess_u` in `_draw_from_pool_stable` prevents q-reuse bias when rejections occur at high
+        # quantiles of `base_pool` (which previously inflated rare dark/teal excess entries by >2x).
+        from collections import Counter
+
+        base_pool = [1] * 60 + [2] * 25 + [36] * 10 + [145] * 1 + [12] * 4
+        target_pool = [1] * 10 + [2] * 20 + [36] * 50 + [145] * 2 + [12] * 18
+        table = {"by_key": {}, "by_hood": {}, "by_hood_group": {}, "by_group": {"g": target_pool}, "citywide": base_pool}
+        counts = Counter()
+        n = 10000
+        for i in range(n):
+            ci, _ = bh.select_measured_wall_ci(0x900000 + i, "Mission", table, is_protected=True, colour_group="g")
+            counts[ci] += 1
+        # Empirical frequencies across all 5 entries must track target_pool probabilities closely (max abs err < 1.5%),
+        # and rare excess entry `145` (want=2.0%) must stay within 0.5% (q-reuse inflated it >2x).
+        for ci, cnt in Counter(target_pool).items():
+            want = cnt / len(target_pool)
+            got = counts[ci] / n
+            tol = 0.006 if want < 0.05 else 0.018
+            self.assertAlmostEqual(got, want, delta=tol, msg=f"ci={ci}: got={got:.4f} want={want:.4f}")
 
 
 if __name__ == "__main__":

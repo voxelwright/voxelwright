@@ -262,7 +262,7 @@ def _load_trusted_colour_rows(colours_path, *, nhoods_path=None, min_trust=1, un
             if nhoods_index is None:
                 nhoods_index = bh._load_nhoods_index(resolved_nhoods)
             hood = bh._lookup_nhood_for_key(key_quad, nhoods_index)
-        ci = int(bt.nearest_palette_index(lab, max_index=bh.MAX_WALL_CI))
+        ci = int(bt.match_photo_palette_index(lab, max_index=bh.MAX_WALL_CI))
         rows.append(
             {
                 "bk": bk,
@@ -550,6 +550,11 @@ def score_blind(
         tile_walls = _read_tile_wall_bytes_for_keys(crows, release_root, pin_path)
         colour_meta["tile_matched"] = len(tile_walls)
         pal_lab = bt.engine_palette_lab()
+        # Compare stored palette entries after applying our measured 4-condition midpoint rendering light shift
+        # (`RENDER_LIGHT_SHIFT_LAB`) against the exposure-normalized photo Lab, so model, constant, and tile
+        # baselines are evaluated in the rendered appearance space the player actually sees.
+        rend_shift = np.asarray(bt.RENDER_LIGHT_SHIFT_LAB, dtype="f4")
+        rend_pal_lab = pal_lab + rend_shift
         uses_measured = hasattr(bh_mod, "select_measured_wall_ci") and hasattr(bh_mod, "_trim_colour_pool")
         colour_meta["method"] = "measured_pools" if uses_measured else "legacy_tile_sanitizer"
         if crows:
@@ -589,7 +594,7 @@ def score_blind(
                 outside = crows
             outside_items = [(r["key_int"], r["lab"], r["truth_ci"]) for r in outside]
             med_lab = np.median(np.stack([r["lab"] for r in outside], axis=0), axis=0)
-            lono_const_ci[hood] = int(bt.nearest_palette_index(med_lab, max_index=bh.MAX_WALL_CI))
+            lono_const_ci[hood] = int(bt.match_photo_palette_index(med_lab, max_index=bh.MAX_WALL_CI))
             if uses_measured:
                 lono_city_pool[hood] = bh_mod._trim_colour_pool(outside_items, core_fraction)
                 if supports_group and colour_groups:
@@ -608,11 +613,11 @@ def score_blind(
         for r in crows:
             hood = r["neighbourhood"]
             truth_lab = r["lab"]
-            de_const = float(np.linalg.norm(pal_lab[lono_const_ci[hood]] - truth_lab))
+            de_const = float(np.linalg.norm(rend_pal_lab[lono_const_ci[hood]] - truth_lab))
 
             raw_tile_ci = tile_walls.get(r["bk"])
             de_tile = (
-                float(np.linalg.norm(pal_lab[raw_tile_ci] - truth_lab))
+                float(np.linalg.norm(rend_pal_lab[raw_tile_ci] - truth_lab))
                 if raw_tile_ci is not None and 1 <= raw_tile_ci <= bh.MAX_WALL_CI
                 else None
             )
@@ -636,7 +641,7 @@ def score_blind(
                 ci_blind, _ = bh_mod.select_measured_wall_ci(
                     r["key_int"], hood, table_lono, allow_direct_photo=False, is_protected=True, **extra_kw
                 )
-                de_blind = float(np.linalg.norm(pal_lab[ci_blind] - truth_lab)) if ci_blind else None
+                de_blind = float(np.linalg.norm(rend_pal_lab[ci_blind] - truth_lab)) if ci_blind else None
 
                 # 2. Non-holdout leave-one-building-out: neighbourhood(+group) pool if supported else citywide(+group).
                 same_hood_other = [(x["key_int"], x["lab"], x["truth_ci"]) for x in by_hood[hood] if x["bk"] != r["bk"]]
@@ -669,7 +674,7 @@ def score_blind(
                 ci_loo, _ = bh_mod.select_measured_wall_ci(
                     r["key_int"], hood, table_loo, allow_direct_photo=False, is_protected=False, **extra_kw
                 )
-                de_loo = float(np.linalg.norm(pal_lab[ci_loo] - truth_lab)) if ci_loo else None
+                de_loo = float(np.linalg.norm(rend_pal_lab[ci_loo] - truth_lab)) if ci_loo else None
                 if ci_loo:
                     pred_loo_cis.append(ci_loo)
             else:
@@ -677,7 +682,7 @@ def score_blind(
                 if raw_tile_ci is not None:
                     clean_ci = bh_mod._sanitize_tile_wall_ci(raw_tile_ci, "StuccoApartment", cladding="stucco")
                     eff_ci = clean_ci if clean_ci > 0 else LEGACY_SCHEME_FALLBACK_CIS[bh_mod.deterministic_seed(r["key_int"]) % len(LEGACY_SCHEME_FALLBACK_CIS)]
-                    de_blind = float(np.linalg.norm(pal_lab[eff_ci] - truth_lab))
+                    de_blind = float(np.linalg.norm(rend_pal_lab[eff_ci] - truth_lab))
                     de_loo = de_blind
                     pred_loo_cis.append(eff_ci)
                 else:
@@ -694,7 +699,7 @@ def score_blind(
                 }
             )
         if pred_loo_cis:
-            pred_labs = pal_lab[pred_loo_cis]
+            pred_labs = rend_pal_lab[pred_loo_cis]
             colour_meta["pred_dark_pct"] = round(float(np.mean(pred_labs[:, 0] < 50.0)) * 100.0, 1)
             colour_meta["pred_sat_pct"] = round(float(np.mean(np.hypot(pred_labs[:, 1], pred_labs[:, 2]) > 15.0)) * 100.0, 1)
 
