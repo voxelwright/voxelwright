@@ -121,8 +121,7 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
         }
         });
         // The walls of the buildings made whole from rules, inside and out.
-        for h in s.heroes.borrow().iter().filter(|h| h.sort >= crate::landmarks::HOUSES) {
-            if x + REACH < h.low[0] || z + REACH < h.low[1] || x - REACH > h.high[0] || z - REACH > h.high[1] { continue; }
+        for h in s.heroes.borrow().overlapping([x - REACH, z - REACH], [x + REACH, z + REACH]).filter(|h| h.sort >= crate::landmarks::HOUSES) {
             let turned = |[u, w]: [f32; 2]| [u * h.along[0] - w * h.along[1], u * h.along[1] + w * h.along[0]];
             crate::landmarks::house_faces(h.sort, |from, to, n, y, indoors| {
                 let [a, c] = [from, to].map(turned);
@@ -164,8 +163,7 @@ fn bins(p: &Plane, mut visit: impl FnMut(usize)) {
 fn grids(x: i32, z: i32) -> Vec<[f32; GRID]> {
     let mut houses: Vec<(i64, Vec<[f32; GRID]>)> = Vec::new();
     STATE.with(|s| {
-        for h in s.heroes.borrow().iter().filter(|h| h.sort >= crate::landmarks::HOUSES) {
-            if x + REACH < h.low[0] || z + REACH < h.low[1] || x - REACH > h.high[0] || z - REACH > h.high[1] { continue; }
+        for h in s.heroes.borrow().overlapping([x - REACH, z - REACH], [x + REACH, z + REACH]).filter(|h| h.sort >= crate::landmarks::HOUSES) {
             let mut of = Vec::new();
             crate::landmarks::house_grids(h.sort, |g| {
                 let (c, s) = (h.along[0], h.along[1]);
@@ -245,6 +243,17 @@ pub extern "C" fn bay_wall_field(x: i32, z: i32) -> *const f32 {
 pub extern "C" fn bay_wall_field_words() -> usize { FIELD.with_borrow(Vec::len) }
 
 #[cfg(test)]
+pub(super) fn measure_houses(x: i32, z: i32, walls: bool) -> usize {
+    if walls { std::hint::black_box(gather(x, z)).len() } else { std::hint::black_box(grids(x, z)).len() }
+}
+
+#[cfg(test)]
+pub(super) fn field_bits(x: i32, z: i32) -> Vec<u32> {
+    bay_wall_field(x, z);
+    FIELD.with_borrow(|field| field.iter().map(|v| v.to_bits()).collect())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -290,9 +299,4 @@ mod tests {
         let codes = &field[HEAD..HEAD + (SIDE * SIDE) as usize];
         assert!(codes.iter().all(|&c| c as usize / SLOTS + c as usize % SLOTS <= field[3] as usize));
     }
-}
-
-#[cfg(test)]
-pub(super) fn measure_houses(x: i32, z: i32, walls: bool) -> usize {
-    if walls { std::hint::black_box(gather(x, z)).len() } else { std::hint::black_box(grids(x, z)).len() }
 }

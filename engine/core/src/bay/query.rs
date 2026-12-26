@@ -1751,6 +1751,11 @@ pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> (
     if heroes.is_empty() {
         return ([None, None], 0);
     }
+    hero_hits(heroes.iter(), x, z, size)
+}
+
+#[inline]
+fn hero_hits<'a>(heroes: impl Iterator<Item = &'a Hero>, x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
     let mut out = [None, None];
     let mut n = 0u8;
     let half = to_middle(size);
@@ -2834,24 +2839,7 @@ pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>
     if size > landmarks::REALM_MOST || !STATE.with(|st| st.landmarks.get()) {
         return ([None, None], 0);
     }
-    STATE.with(|st| state_with_ref(&st.heroes, |all| {
-        let mut out = [None, None];
-        let mut n = 0u8;
-        let half = to_middle(size);
-        for h in all.iter().filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1]) {
-            let (u, w) = h.local(x, z, half);
-            if let Some(r) = landmarks::reach(h.sort) {
-                if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
-                    out[n as usize] = Some((*h, u, w));
-                    n += 1;
-                    if n == 2 {
-                        break;
-                    }
-                }
-            }
-        }
-        (out, n)
-    }))
+    STATE.with(|st| hero_hits(st.heroes.borrow().at(x, z), x, z, size))
 }
 
 /// What a whole building (`houses`) has in this cell that is light built: goods, furniture, joinery. 0 for a wall, a floor
@@ -2876,9 +2864,8 @@ fn surveyed_deck(x: i32, z: i32, size: i32, g: i32, roof: i32) -> bool {
     // not where the deck's own towers do.
     let (beside, tower) = (4.0 + size as f32 * 0.25, 3.0 + size as f32 * 0.05);
     let (reach, half) = ((beside * 10.0) as i32, to_middle(size));
-    STATE.with(|st| st.landmarks.get() && state_with_ref(&st.heroes, |all| all.iter()
-        .filter(|h| x >= h.low[0] - reach && z >= h.low[1] - reach && x <= h.high[0] + reach && z <= h.high[1] + reach)
-        .any(|h| {
+    STATE.with(|st| st.landmarks.get() && state_with_ref(&st.heroes, |all| all
+        .any_in([x.saturating_sub(reach), z.saturating_sub(reach)], [x.saturating_add(reach), z.saturating_add(reach)], |h| {
             let (u, w) = h.local(x, z, half);
             landmarks::deck_beside(h.sort, u, w, beside).is_some_and(|(deck, past)| {
                 let deck = h.at[1] + (deck * 10.0) as i32;
@@ -2889,9 +2876,7 @@ fn surveyed_deck(x: i32, z: i32, size: i32, g: i32, roof: i32) -> bool {
 
 /// Whether a landmark comes anywhere near a building, before asking wall by wall.
 pub(super) fn landmark_near(b: &Building) -> bool {
-    STATE.with(|st| st.landmarks.get() && state_with_ref(&st.heroes, |all| all.iter().any(|h| {
-        b.low[0] <= h.high[0] && b.low[1] <= h.high[1] && b.high[0] >= h.low[0] && b.high[1] >= h.low[1]
-    })))
+    STATE.with(|st| st.landmarks.get() && state_with_ref(&st.heroes, |all| all.any_in(b.low, b.high, |_| true)))
 }
 
 /// Whether a landmark decides the cell at (x, y, z), solid or air, as `kind_outside_tunnels` has it. What is drawn
@@ -3915,7 +3900,7 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
     let has_bridges = !bridge_segs.is_empty() || !bridge_piers.is_empty();
     let tile_heroes: Vec<Hero> = if STATE.with(|st| st.landmarks.get()) {
         STATE.with(|st| state_with_ref(&st.heroes, |all| {
-            all.iter().copied().filter(|h| h.high[0] >= x0 && h.low[0] <= x1 && h.high[1] >= z0 && h.low[1] <= z1).collect()
+            all.overlapping([x0, z0], [x1, z1]).copied().collect()
         }))
     } else {
         Vec::new()
@@ -4120,7 +4105,7 @@ pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bo
             return false;
         }
         if STATE.with(|st| state_with_ref(&st.heroes, |all| {
-            all.iter().any(|h| x1 > h.low[0] && z1 > h.low[1] && x0 <= h.high[0] && z0 <= h.high[1])
+            all.any_in([x0, z0], [x1 - 1, z1 - 1], |_| true)
         })) {
             return false;
         }
@@ -4149,7 +4134,7 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
         }
         // A landmark stands higher than what the map has under it: its sectors are worth making too.
         STATE.with(|st| state_with_ref(&st.heroes, |all| {
-            for h in all.iter().filter(|h| x1 > h.low[0] && z1 > h.low[1] && x0 <= h.high[0] && z0 <= h.high[1]) {
+            for h in all.overlapping([x0, z0], [x1 - 1, z1 - 1]) {
                 if let Some(r) = landmarks::reach(h.sort) {
                     lo = lo.min(h.at[1] + (r[1] * 10.0) as i32);
                     hi = hi.max(h.at[1] + (r[4] * 10.0) as i32);

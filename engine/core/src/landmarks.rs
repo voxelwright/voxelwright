@@ -1683,11 +1683,111 @@ pub fn decode_any_filtered(bytes: &[u8], min_step_dm: u16) -> Option<Vec<Landmar
 
 // ── Thread-local streamed landmark registry ──────────────────────────────────
 
+/// Insertion indices in 32 m squares. A long bridge may cover many squares.
+/// Keep exceptional extents separately so malformed bounds can't fill the heap.
+#[derive(Default)]
+pub(crate) struct SpatialGrid {
+    cells: crate::hash::FastMap<[i32; 2], Vec<usize>>,
+    large: Vec<usize>,
+}
+
+impl SpatialGrid {
+    fn cell(v: i32) -> i32 { v.div_euclid(320) }
+
+    fn buckets(low: [i32; 2], high: [i32; 2]) -> Option<impl Iterator<Item = [i32; 2]>> {
+        let [x, z] = low.map(Self::cell);
+        let [u, w] = high.map(Self::cell);
+        if x > u || z > w || i64::from(u - x + 1) * i64::from(w - z + 1) > 4096 {
+            return None;
+        }
+        Some((z..=w).flat_map(move |j| (x..=u).map(move |i| [i, j])))
+    }
+
+    pub(crate) fn insert(&mut self, index: usize, low: [i32; 2], high: [i32; 2]) {
+        if let Some(cells) = Self::buckets(low, high) {
+            for cell in cells {
+                self.cells.entry(cell).or_default().push(index);
+            }
+        } else {
+            self.large.push(index);
+        }
+    }
+
+    /// Merge the two ordered lists without allocating on the column path.
+    pub(crate) fn at(&self, x: i32, z: i32) -> impl Iterator<Item = usize> + '_ {
+        let mut local = self.cells.get(&[x, z].map(Self::cell)).map_or(&[][..], Vec::as_slice);
+        let mut large = self.large.as_slice();
+        std::iter::from_fn(move || {
+            let list = if large.is_empty() || (!local.is_empty() && local[0] < large[0]) { &mut local } else { &mut large };
+            let (first, rest) = list.split_first()?;
+            *list = rest;
+            Some(*first)
+        })
+    }
+
+    /// Existence queries need neither order nor deduplication. Keep deck and
+    /// building probes allocation-free, even across a bucket boundary.
+    pub(crate) fn any(&self, low: [i32; 2], high: [i32; 2], count: usize, mut test: impl FnMut(usize) -> bool) -> bool {
+        if count == 0 { return false; }
+        let Some(mut cells) = Self::buckets(low, high) else { return (0..count).any(test) };
+        self.large.iter().copied().any(&mut test) || cells.any(|cell|
+            self.cells.get(&cell).is_some_and(|ids| ids.iter().copied().any(&mut test)))
+    }
+
+    pub(crate) fn area(&self, low: [i32; 2], high: [i32; 2], count: usize) -> Vec<usize> {
+        if count == 0 { return Vec::new(); }
+        let Some(cells) = Self::buckets(low, high) else { return (0..count).collect() };
+        let mut found = self.large.clone();
+        for cell in cells {
+            if let Some(ids) = self.cells.get(&cell) { found.extend_from_slice(ids); }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.cells.capacity() * size_of::<([i32; 2], Vec<usize>)>()
+            + (self.large.capacity() + self.cells.values().map(Vec::capacity).sum::<usize>()) * size_of::<usize>()
+    }
+}
+
+type Lot = [crate::houses::record::LotLine; 4];
+
 #[derive(Default)]
 struct Registry {
+    keys: crate::hash::FastSet<u64>,
+    lots: Vec<u32>,
+    grid: SpatialGrid,
     packs: HashMap<u32, LandmarkPack>,
     loaded_min_step: HashMap<u32, u16>,
     faces: Vec<u32>,
+}
+
+impl Registry {
+    // line_up applies lots sequentially. Rebuild in packs.values() order, even
+    // after a streamed pack insertion which may have rehashed unrelated houses.
+    fn index_houses(&mut self) {
+        self.keys.clear();
+        self.lots.clear();
+        self.grid = SpatialGrid::default();
+        for p in self.packs.values() {
+            let Some(h) = &p.house else { continue };
+            self.keys.insert(h.key);
+            let Some(lines) = &h.lot_lines else { continue };
+            let mut low = [i32::MAX; 2];
+            let mut high = [i32::MIN; 2];
+            for l in lines {
+                for a in 0..2 {
+                    let end = l.from[a] + l.way[a] * l.long;
+                    low[a] = low[a].min(l.from[a].min(end).floor() as i32);
+                    high[a] = high[a].max(l.from[a].max(end).ceil() as i32);
+                }
+            }
+            self.grid.insert(self.lots.len(), low, high);
+            self.lots.push(p.id);
+        }
+    }
 }
 
 thread_local! {
@@ -1710,10 +1810,13 @@ pub fn load_min_step(bytes: &[u8], min_step_dm: u16) -> i32 {
     let n = decoded.len() as i32;
     REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
+        // Even replacing a volume in a full table may trigger a rehash.
+        let mut changed = reg.packs.len() == reg.packs.capacity();
         for p in decoded {
             reg.loaded_min_step.insert(p.id, eff);
-            reg.packs.insert(p.id, p);
+            changed |= reg.packs.insert(p.id, p).is_none_or(|old| old.house.is_some());
         }
+        if changed && !reg.keys.is_empty() { reg.index_houses(); }
     });
     // What the Bay told of the cells a landmark stands in is told again (`bay::kind_single`'s kept cells, #1924).
     crate::bay::bump_public_gen();
@@ -1759,7 +1862,9 @@ pub fn drop_pack(id: u32) -> i32 {
     let dropped = REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
         reg.loaded_min_step.remove(&id);
-        reg.packs.remove(&id).is_some()
+        let old = reg.packs.remove(&id);
+        if old.as_ref().is_some_and(|p| p.house.is_some()) { reg.index_houses(); }
+        old.is_some()
     });
     if dropped {
         crate::bay::bump_public_gen();
@@ -1772,6 +1877,7 @@ pub fn clear() {
     REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
         reg.packs.clear();
+        reg.index_houses();
         reg.loaded_min_step.clear();
         reg.faces.clear();
     });
@@ -1785,6 +1891,7 @@ pub fn heap_bytes() -> usize {
     REGISTRY.with(|r| {
         let reg = r.borrow();
         reg.packs.values().map(LandmarkPack::heap_bytes).sum::<usize>() + reg.faces.capacity() * 4
+            + reg.grid.heap_bytes() + reg.lots.capacity() * 4 + reg.keys.capacity() * 8
     })
 }
 
@@ -2006,18 +2113,63 @@ pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
             });
             stood.push((id, cell, site.foot, site.turn));
         }
+        reg.index_houses();
     });
     stood
 }
 
 /// Whether a whole building stands in the world instead of the surveyed outline of these bounds (`houses::record::key`).
 pub(crate) fn built_over(key: u64) -> bool {
-    REGISTRY.with(|r| r.borrow().packs.values().any(|p| p.house.as_ref().is_some_and(|h| h.key == key)))
+    REGISTRY.with(|r| r.borrow().keys.contains(&key))
 }
 
 /// The four sides of every whole building's lot (`houses::Site::lot_lines`).
-pub(crate) fn lot_lines() -> Vec<[crate::houses::record::LotLine; 4]> {
+#[cfg(test)]
+pub(crate) fn lot_lines() -> Vec<Lot> {
     REGISTRY.with(|r| r.borrow().packs.values().filter_map(|p| p.house.as_ref()?.lot_lines).collect())
+}
+
+/// The lot sides needed for a tile, in the same order as a full registry scan.
+/// In bay/lot_lines.rs, even a street extending ON=600 cells needs a vertex
+/// within 20 cells each way of an endpoint. Non-streets need 20 along and
+/// 25 across. 33 cells covers both diagonals and clear_outline's 8-cell skirt.
+/// A vertex can move again before the final clamp. Track its possible bounds
+/// in line order and retry with a wider halo if they approach the search edge.
+pub(crate) fn lot_lines_in(low: [i32; 2], high: [i32; 2]) -> Vec<Lot> {
+    REGISTRY.with_borrow(|reg| {
+        if reg.lots.is_empty() { return Vec::new(); }
+        const NEAR: i32 = 33;
+        let mut halo = 320i32;
+        loop {
+            let min = low.map(|v| v.saturating_sub(halo));
+            let max = high.map(|v| v.saturating_add(halo));
+            let ids = reg.grid.area(min, max, reg.lots.len());
+            let mut lots = Vec::with_capacity(ids.len());
+            let (mut lo, mut hi) = (low, high);
+            for i in ids {
+                let Some(lot) = reg.packs.get(&reg.lots[i]).and_then(|p| p.house.as_ref()?.lot_lines) else { continue };
+                for l in &lot {
+                    let end = [0, 1].map(|a| l.from[a] + l.way[a] * l.long);
+                    let a = [0, 1].map(|i| l.from[i].min(end[i]));
+                    let b = [0, 1].map(|i| l.from[i].max(end[i]));
+                    if (0..2).any(|i| a[i] > hi[i] as f32 + NEAR as f32 || b[i] < lo[i] as f32 - NEAR as f32) { continue; }
+                    // Final position is on the line (extended at both ends),
+                    // at most 25 cells plus rounding from the previous position.
+                    for i in 0..2 {
+                        let extension = if l.street { 600.0 } else { 20.0 } * l.way[i].abs() + 1.0;
+                        let shift = (25.0 * l.inward[i].abs()).ceil() as i32 + 1;
+                        lo[i] = lo[i].min(lo[i].saturating_sub(shift).max((a[i] - extension).floor() as i32));
+                        hi[i] = hi[i].max(hi[i].saturating_add(shift).min((b[i] + extension).ceil() as i32));
+                    }
+                }
+                lots.push(lot);
+            }
+            if halo == i32::MAX || lots.len() == reg.lots.len() || (0..2).all(|i| lo[i].saturating_sub(NEAR) >= min[i] && hi[i].saturating_add(NEAR) <= max[i]) {
+                return lots;
+            }
+            halo = halo.saturating_mul(2);
+        }
+    })
 }
 
 /// How wide and deep a whole building's lot is, cells.

@@ -579,6 +579,10 @@ pub(super) struct Hero {
 }
 
 impl Hero {
+    pub(super) fn overlaps(&self, low: [i32; 2], high: [i32; 2]) -> bool {
+        low[0] <= self.high[0] && low[1] <= self.high[1] && high[0] >= self.low[0] && high[1] >= self.low[1]
+    }
+
     pub(super) fn local(&self, x: i32, z: i32, half: f32) -> (f32, f32) {
         let (dx, dz) = ((x - self.at[0]) as f32 + half, (z - self.at[2]) as f32 + half);
         ((dx * self.along[0] + dz * self.along[1]) * 0.1, (dz * self.along[0] - dx * self.along[1]) * 0.1)
@@ -607,7 +611,7 @@ pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
 /// Where a landmark stands: its foot in the world (x, y, z: cells) and how its `u` is turned from east to south, radians.
 pub fn stand(sort: u32) -> Option<[f64; 4]> {
     STATE.with(|st| state_with_ref(&st.heroes, |all| {
-        let h = all.iter().find(|h| h.sort == sort)?;
+        let h = all.get(sort)?;
         Some([f64::from(h.at[0]), f64::from(h.at[1]), f64::from(h.at[2]), f64::from(h.along[1].atan2(h.along[0]))])
     }))
 }
@@ -1078,7 +1082,18 @@ pub fn load() -> i32 {
                 gone.push(i);
             }
         }
-        let lots = landmarks::lot_lines();
+        // Include complete survey outlines crossing a tile edge. A corner
+        // outside the terrain grid can still move the rest of its ring.
+        let wide = (pack.gw - 1).saturating_mul(pack.gstep);
+        let mut low = [pack.gx0, pack.gz0];
+        let mut high = low.map(|v| v.saturating_add(wide));
+        for b in &pack.buildings {
+            for i in 0..2 {
+                low[i] = low[i].min(b.low[i]);
+                high[i] = high[i].max(b.high[i]);
+            }
+        }
+        let lots = landmarks::lot_lines_in(low, high);
         pack.line_up(&lots);
         for i in gone {
             pack.clear_outline(i, &lots);

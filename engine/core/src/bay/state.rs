@@ -71,6 +71,58 @@ pub(super) struct SectorColCache {
     pub(super) piers: Vec<BridgePier>,
 }
 
+/// Keep the registration order for overlapping landmarks, including repeated IDs.
+#[derive(Default)]
+pub(super) struct Heroes {
+    entries: Vec<Hero>,
+    first: crate::hash::FastMap<u32, usize>,
+    grid: landmarks::SpatialGrid,
+    #[cfg(test)]
+    pub(super) linear: bool,
+}
+
+impl Heroes {
+    pub(super) fn push(&mut self, hero: Hero) {
+        let i = self.entries.len();
+        self.first.entry(hero.sort).or_insert(i);
+        self.grid.insert(i, hero.low, hero.high);
+        self.entries.push(hero);
+    }
+
+    pub(super) fn clear(&mut self) { *self = Self::default(); }
+
+    pub(super) fn retain(&mut self, keep: impl Fn(&Hero) -> bool) {
+        let old = std::mem::take(self);
+        for h in old.entries.into_iter().filter(keep) { self.push(h); }
+    }
+
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, Hero> { self.entries.iter() }
+
+    pub(super) fn get(&self, id: u32) -> Option<&Hero> { self.entries.get(*self.first.get(&id)?) }
+
+    pub(super) fn at(&self, x: i32, z: i32) -> impl Iterator<Item = &Hero> {
+        self.grid.at(x, z).map(|i| &self.entries[i])
+    }
+
+    pub(super) fn overlapping(&self, low: [i32; 2], high: [i32; 2]) -> impl Iterator<Item = &Hero> {
+        let ids = self.grid.area(low, high, self.entries.len());
+        #[cfg(test)]
+        let ids = if self.linear { (0..self.entries.len()).collect() } else { ids };
+        ids.into_iter().map(|i| &self.entries[i]).filter(move |h| h.overlaps(low, high))
+    }
+
+    pub(super) fn any_in(&self, low: [i32; 2], high: [i32; 2], test: impl Fn(&Hero) -> bool) -> bool {
+        self.grid.any(low, high, self.entries.len(), |i| {
+            let h = &self.entries[i];
+            h.overlaps(low, high) && test(h)
+        })
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.entries.capacity() * size_of::<Hero>() + self.first.capacity() * size_of::<(u32, usize)>() + self.grid.heap_bytes()
+    }
+}
+
 /// Consolidated per-thread state for the voxel-pack world source (`bay/`).
 pub(super) struct BayState {
     pub(super) on: Cell<bool>,
@@ -83,7 +135,7 @@ pub(super) struct BayState {
     pub(super) cooked: RefCell<Vec<u8>>,
     /// The pack `load` last took, until it is asked after (`came`): where its columns start and end, and its `gstep`.
     pub(super) came: Cell<Option<([i32; 2], [i32; 2], i32)>>,
-    pub(super) heroes: RefCell<Vec<Hero>>,
+    pub(super) heroes: RefCell<Heroes>,
     pub(super) landmarks: Cell<bool>,
     pub(super) fit_roofs: Cell<bool>,
     pub(super) marks: RefCell<Marks>,
@@ -112,7 +164,7 @@ impl BayState {
             room: RefCell::new(Vec::new()),
             cooked: RefCell::new(Vec::new()),
             came: Cell::new(None),
-            heroes: RefCell::new(Vec::new()),
+            heroes: RefCell::new(Heroes::default()),
             landmarks: Cell::new(true),
             fit_roofs: Cell::new(true),
             marks: RefCell::new(Marks::default()),
@@ -426,7 +478,7 @@ pub fn extra_mem_bytes() -> usize {
     STATE.with(|s| {
         let room = s.room.borrow().capacity();
         let cooked = s.cooked.borrow().capacity();
-        let heroes = s.heroes.borrow().capacity() * std::mem::size_of::<Hero>();
+        let heroes = s.heroes.borrow().heap_bytes();
         let marks = {
             let m = s.marks.borrow();
             m.covers.capacity() * 16 + m.lines.bytes()

@@ -65,7 +65,7 @@ fn district() -> Vec<Site> {
         s.streets = if col % 5 == 0 { 3 } else { 1 };
         s.floors = 1 + ((seed >> 18) % 4) as u8;
         let mut record = s.encode_record();
-        for (n, knot) in record[40..].chunks_exact_mut(2).enumerate() {
+        for (n, knot) in record[40..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let t = (n % 9) as i16;
             let (a, o) = [(t, 0), (0, t), (8, t), (t, 8)][n / 9];
             let ground = (col as i16 % 7 - 3) * 4 * a + (row as i16 % 9 - 4) * 6 * o;
@@ -190,6 +190,10 @@ fn citywide_cost() {
         landmarks::built_over((i % 2000) as u64)
     });
     time("lot_lines", 500, |_| landmarks::lot_lines());
+    time("lot_lines_in", 500, |i| {
+        let x = (i as i32 * 137) % 6000 - 3000;
+        landmarks::lot_lines_in([x, -320], [x + 640, 320])
+    });
     time("stand", 10000, |i| {
         stand(landmarks::HOUSES + (i % 1100) as u32)
     });
@@ -200,6 +204,32 @@ fn citywide_cost() {
             1 << (i % 5),
         )
     });
+    for linear in [true, false] {
+        time(
+            if linear {
+                "wall scan linear"
+            } else {
+                "wall scan indexed"
+            },
+            5000,
+            |i| {
+                let x = (i % 200) as i32 * 30 - 3000;
+                let (low, high) = ([x - 640, -640], [x + 640, 640]);
+                STATE.with(|s| {
+                    let all = s.heroes.borrow();
+                    if linear {
+                        all.iter()
+                            .filter(|h| h.sort >= landmarks::HOUSES && h.overlaps(low, high))
+                            .count()
+                    } else {
+                        all.overlapping(low, high)
+                            .filter(|h| h.sort >= landmarks::HOUSES)
+                            .count()
+                    }
+                })
+            },
+        );
+    }
     for walls in [true, false] {
         time(if walls { "gather" } else { "grids" }, 200, |i| {
             wall_planes::measure_houses(i as i32 * 30 - 3000, 0, walls)
@@ -256,4 +286,166 @@ fn citywide_cost() {
         );
     }
     reset();
+}
+
+#[test]
+fn indexes_follow_wings_overwrite_drop_and_reset() {
+    reset();
+    let a = Site::level([0, 0], 0, 0);
+    let b = Site::level([2000, 0], 0, 0);
+    let id = landmarks::HOUSES;
+    landmarks::raise(&[a.clone(), b]);
+    assert!(landmarks::built_over(a.key));
+    assert_eq!(landmarks::load(&landmarks::a_bridge(id).encode_lnd1()), 1);
+    assert!(landmarks::built_over(a.key));
+    assert_eq!(landmarks::lot_lines_in([-500; 2], [500; 2]).len(), 1);
+    assert_eq!(landmarks::drop_pack(id + 1), 1);
+    assert!(!landmarks::built_over(a.key));
+    assert!(landmarks::lot_lines_in([-500; 2], [500; 2]).is_empty());
+    landmarks::raise(std::slice::from_ref(&a));
+    landmarks::raise(&[]);
+    assert!(!landmarks::built_over(a.key));
+    landmarks::raise(std::slice::from_ref(&a));
+    reset();
+    assert!(!landmarks::built_over(a.key));
+}
+
+#[test]
+fn bounded_lots_match_full_tile_bytes() {
+    reset();
+    let mut sites = district();
+    let mut neighbour = Site::level([4080, 2010], 0, 0);
+    neighbour.streets = 1;
+    sites.push(neighbour);
+    landmarks::raise(&sites);
+    let full = landmarks::lot_lines();
+    let local = landmarks::lot_lines_in([0; 2], [640; 2]);
+    assert!(local.len() < full.len() / 4);
+    let render = |lots: &[[houses::record::LotLine; 4]], clear: bool| {
+        let mut p = read(&pack()).unwrap();
+        p.buildings[0].high[0] = 420;
+        if clear {
+            p.buildings[0].eave_med = i32::from(NONE);
+            p.clear_outline(0, lots);
+        } else {
+            p.line_up(lots);
+        }
+        let mut bytes = Vec::new();
+        write_bayc(&p, &mut bytes);
+        (
+            bytes,
+            p.edge_len.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+        )
+    };
+    for clear in [true, false] {
+        let expected = render(&full, clear);
+        assert!(expected != render(&[], clear));
+        assert!(expected == render(&local, clear));
+    }
+    reset();
+}
+
+#[test]
+fn dense_hero_queries_match_linear_scans() {
+    reset();
+    let sites = district();
+    for (i, (id, [x, z], foot, turn)) in landmarks::raise(&sites).into_iter().enumerate() {
+        let (x, z) = if i < 4 { (-320, -320) } else { (x / 3, z / 3) };
+        assert_eq!(hero(id, x, z, foot, turn), 1);
+    }
+    assert_eq!(hero(landmarks::HOUSES, 5000, 5000, 0, 0), 1);
+    let all: Vec<_> = STATE.with(|s| s.heroes.borrow().iter().copied().collect());
+    for id in landmarks::HOUSES..=landmarks::HOUSES + 1000 {
+        let expected = all.iter().find(|h| h.sort == id).map(|h| {
+            [
+                h.at[0] as f64,
+                h.at[1] as f64,
+                h.at[2] as f64,
+                h.along[1].atan2(h.along[0]) as f64,
+            ]
+        });
+        assert_eq!(
+            stand(id).map(|v| v.map(f64::to_bits)),
+            expected.map(|v| v.map(f64::to_bits))
+        );
+    }
+    let mut double = 0;
+    for i in 0..12000 {
+        let [x, z] = if i < 1000 {
+            all[i].low
+        } else if i < 2000 {
+            all[i - 1000].high
+        } else {
+            [0, 1].map(|j| (hash(i as i32, j, 2580) % 3600) as i32 - 1800)
+        };
+        let size = 1 << (i % 5);
+        let (got, n) = heroes_at(x, z, size);
+        let (want, m) = heroes_from_slice(&all, x, z, size);
+        assert_eq!(n, m);
+        double += usize::from(n == 2);
+        for j in 0..usize::from(n) {
+            let (g, u, w) = got[j].unwrap();
+            let (h, a, b) = want[j].unwrap();
+            assert_eq!(
+                (
+                    g.sort,
+                    g.at,
+                    g.low,
+                    g.high,
+                    g.along.map(f32::to_bits),
+                    u.to_bits(),
+                    w.to_bits()
+                ),
+                (
+                    h.sort,
+                    h.at,
+                    h.low,
+                    h.high,
+                    h.along.map(f32::to_bits),
+                    a.to_bits(),
+                    b.to_bits()
+                )
+            );
+        }
+    }
+    assert!(double > 500);
+    for [x, z] in [
+        [0, 0],
+        [-320, -320],
+        [640, -640],
+        [-1100, 925],
+        [2200, 1700],
+    ] {
+        let field = |linear| {
+            STATE.with(|s| s.heroes.borrow_mut().linear = linear);
+            wall_planes::field_bits(x, z)
+        };
+        assert!(
+            field(true) == field(false),
+            "wall planes or grids differed at {x},{z}"
+        );
+    }
+    STATE.with(|s| s.heroes.borrow_mut().retain(|h| h.sort % 2 == 1));
+    assert!(stand(landmarks::HOUSES).is_none());
+    assert!(stand(landmarks::HOUSES + 1).is_some());
+    reset();
+    assert!(stand(landmarks::HOUSES + 1).is_none());
+}
+
+#[test]
+fn oversized_bounds_merge_in_order_and_do_not_fill_the_grid() {
+    let mut grid = landmarks::SpatialGrid::default();
+    for i in 0..5 {
+        if i % 2 == 0 {
+            grid.insert(i, [i32::MIN; 2], [i32::MAX; 2]);
+        } else {
+            grid.insert(i, [-320; 2], [320; 2]);
+        }
+    }
+    assert_eq!(grid.at(-320, 320).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+    assert_eq!(grid.at(-321, 320).collect::<Vec<_>>(), [0, 2, 4]);
+    assert_eq!(grid.area([-320; 2], [320; 2], 5), [0, 1, 2, 3, 4]);
+    assert_eq!(grid.area([i32::MIN; 2], [i32::MAX; 2], 5), [0, 1, 2, 3, 4]);
+    assert!(grid.any([-320; 2], [320; 2], 5, |i| i == 3));
+    assert!(!grid.any([-321; 2], [-321; 2], 5, |i| i == 3));
 }
