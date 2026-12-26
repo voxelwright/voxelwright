@@ -232,9 +232,10 @@ const ordinary = Buffer.concat([placeRulesBin(), lot])
 const fitted = Buffer.concat([ordinary, Buffer.from('HSU1\x03\x02\x01\x01'), lot.subarray(8, 120), lot.subarray(128)])
 const sent = []
 const worker = name => () => ({ postMessage: ({ rules }) => sent.push([name, Buffer.from(rules)]) })
-const live = createLiveRules({
+const controller = () => createLiveRules({
   getInner: () => core, getMoverWorker: worker('mover'), getTileWorker: worker('tile'), resetTaa() {},
 }, () => ({ reloadRules: bytes => sent.push(['world', Buffer.from(bytes)]) }), () => {})
+const live = controller()
 for (const bytes of [fitted, ordinary]) {
   const res = await live.reloadRules(bytes)
   assert.equal(res.houses, 1)
@@ -260,5 +261,34 @@ for (const bytes of [fitted, ordinary]) {
 }
 passed++
 console.log('  ok  live rules commit and forward only accepted packs and tuning')
+
+// Reopening a saved pack must keep its embedded proportions across later edits.
+const { attachHouseTuning, HOUSE_TUNING_DEFAULTS } = await import('../page/house-tuning.ts')
+const savedTuning = { ...HOUSE_TUNING_DEFAULTS, groundScale: 1.125 }
+const saved = Buffer.from(attachHouseTuning(fitted, savedTuning))
+await live.reloadRules(saved)
+assert.deepEqual(live.getHouseTuning(), savedTuning)
+assert.deepEqual(Buffer.from(await live.getRulesBytes()), fitted)
+assert.deepEqual(sent.splice(0), [['world', saved], ['tile', saved], ['mover', saved]])
+const late = controller()
+assert.deepEqual(Buffer.from(await late.getRulesBytes()), fitted)
+assert.deepEqual(late.getHouseTuning(), savedTuning)
+await assert.rejects(live.reloadRules(fitted.subarray(0, -1), { preserveTuning: false }), /core rejected/)
+assert.deepEqual(live.getHouseTuning(), savedTuning)
+assert.deepEqual(sent, [])
+await live.setHouseTuning({ bayWScale: 1.25 })
+const updated = Buffer.from(attachHouseTuning(fitted, { ...savedTuning, bayWScale: 1.25 }))
+assert.deepEqual(Buffer.from(await streamedRules()), updated)
+await live.reloadRules(ordinary, { preserveTuning: false })
+assert.deepEqual(live.getHouseTuning(), HOUSE_TUNING_DEFAULTS)
+await live.reloadRules(fitted)
+assert.deepEqual(Buffer.from(await streamedRules()), fitted)
+const starting = controller()
+const pending = starting.getRulesBytes()
+await starting.reloadRules(ordinary)
+assert.deepEqual(Buffer.from(await pending), ordinary)
+assert.deepEqual(Buffer.from(await starting.getRulesBytes()), ordinary)
+passed++
+console.log('  ok  saved shop tuning survives edits and clears on an explicit reset')
 
 console.log(`place-rules-arc1 OK: ${passed}/${passed} checks passed`)

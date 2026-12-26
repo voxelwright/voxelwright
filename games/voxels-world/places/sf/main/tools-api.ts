@@ -23,7 +23,7 @@ import type { FrameCost, GpuPassBreakdown } from '../../../../../engine/page/gpu
 import type { restedRows as restedRowsFn, rowsOf as rowsOfFn, thing as thingFn } from '../../../../../engine/page/fine.ts'
 import { useFineCore } from '../../../../../engine/page/fine-core.ts'
 import type { Fittings } from '../../../../../engine/page/fittings.ts'
-import { attachHouseTuning, clampHouseTuning, HOUSE_TUNING_DEFAULTS, hasTrailingHtun, isDefaultHouseTuning, stripTrailingHtun, type HouseTuning } from '../../../../../engine/page/house-tuning.ts'
+import { attachHouseTuning, clampHouseTuning, HOUSE_TUNING_DEFAULTS, hasTrailingHtun, isDefaultHouseTuning, readHouseTuning, stripTrailingHtun, type HouseTuning } from '../../../../../engine/page/house-tuning.ts'
 import type { Fog } from '../../../../../engine/page/fog.ts'
 import type { FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
 import type { Gather } from '../../../../../engine/page/gather.ts'
@@ -1392,14 +1392,18 @@ export function createLiveRules(
   let baseRulesBytes: Uint8Array<ArrayBuffer> | null = null
   let activeHouseTuning: HouseTuning = { ...HOUSE_TUNING_DEFAULTS }
   const getRulesBytes = async (): Promise<Uint8Array<ArrayBuffer> | null> => {
-    if (baseRulesBytes) return baseRulesBytes.slice()
-    const loaded = await streamedRules()
-    if (!loaded) return null
-    const raw = new Uint8Array(loaded)
-    baseRulesBytes = stripTrailingHtun(raw)
-    return baseRulesBytes.slice()
+    if (!baseRulesBytes) {
+      const loaded = await streamedRules()
+      // A live reload may already have installed newer bytes while we waited.
+      if (loaded && !baseRulesBytes) {
+        const raw = new Uint8Array(loaded)
+        baseRulesBytes = stripTrailingHtun(raw)
+        activeHouseTuning = readHouseTuning(raw)
+      }
+    }
+    return baseRulesBytes?.slice() ?? null
   }
-  /** Live in-place rules pack reload (WRL1 + optional HSE1/ARC1/HTUN) across main core, makers, paged writer, tile worker, mover, fittings, lamps, and sun maps without reloading the page. */
+  /** Reload a complete place rules pack across the main core, workers, fittings, lamps and sun maps. */
   const reloadRules = async (
     source: string | ArrayBuffer | Uint8Array,
     opts?: { wait?: boolean; timeoutMs?: number; preserveTuning?: boolean },
@@ -1417,16 +1421,9 @@ export function createLiveRules(
     } else {
       incoming = new Uint8Array(source.slice(0))
     }
-    return installRules(incoming, t0, opts)
-  }
-  const installRules = async (
-    incoming: Uint8Array<ArrayBuffer>, t0: number,
-    opts?: { wait?: boolean; timeoutMs?: number; preserveTuning?: boolean },
-    tuning = activeHouseTuning,
-  ) => {
     const bare = stripTrailingHtun(incoming)
-    const bytes = (opts?.preserveTuning !== false && !hasTrailingHtun(incoming) && !isDefaultHouseTuning(tuning))
-      ? attachHouseTuning(bare, tuning)
+    const bytes = (opts?.preserveTuning !== false && !hasTrailingHtun(incoming) && !isDefaultHouseTuning(activeHouseTuning))
+      ? attachHouseTuning(bare, activeHouseTuning)
       : incoming
     const inner = deps.getInner()
     if (!inner.bay_room || !inner.world_rules_load) throw new Error('reloadRules: core does not export bay_room/world_rules_load')
@@ -1437,7 +1434,7 @@ export function createLiveRules(
     if (rc < 0) throw new Error(`reloadRules: core rejected rules pack (code ${rc})`)
     // A rejected pack must never become the base of a later tuning change.
     baseRulesBytes = bare
-    activeHouseTuning = tuning
+    activeHouseTuning = readHouseTuning(bytes)
     setRulesPack(bytes.buffer.slice(0))
     getWorld().reloadRules(bytes)
     const tileWorker = getTileWorker?.() ?? null
@@ -1482,7 +1479,7 @@ export function createLiveRules(
     if (!base) throw new Error('setHouseTuning: no streamed place rules pack is loaded')
     const tuning = clampHouseTuning(patch, activeHouseTuning)
     const packed = attachHouseTuning(base, tuning)
-    const res = await installRules(packed, performance.now(), { ...opts, preserveTuning: false }, tuning)
+    const res = await reloadRules(packed, { ...opts, preserveTuning: false })
     return { ...res, tuning: { ...activeHouseTuning } }
   }
   const resetHouseTuning = async (opts?: { wait?: boolean; timeoutMs?: number }) => {
