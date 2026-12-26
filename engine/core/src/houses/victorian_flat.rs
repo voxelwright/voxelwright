@@ -120,12 +120,24 @@ pub fn house(site: &Site) -> House {
     let all = |b: &mut Builder| {
         let steps = common::ground_halls(plan, &vp.ground, choices);
         let base_top = plan.first() - 16;
-        let band_top = if site.dark_base() {
-            base_top
-        } else if vp.ground.trade == HouseTrade::Stoop || vp.ground.garage_stoop {
-            vp.ground.lobby
+        let base_band = if site.dark_base() {
+            Some((p.base, base_top))
+        } else if site.extras.base_colour().is_some() {
+            let band_top = if vp.ground.trade == HouseTrade::Stoop || vp.ground.garage_stoop {
+                vp.ground.lobby
+            } else {
+                base_top
+            };
+            Some((p.base, band_top))
+        } else if material(p.body) != PLASTER {
+            let band_top = if vp.ground.trade == HouseTrade::Stoop || vp.ground.garage_stoop {
+                vp.ground.lobby
+            } else {
+                vp.ground.lobby + 20
+            };
+            Some((p.base, band_top))
         } else {
-            vp.ground.lobby + 20
+            None
         };
         common::shell(
             b,
@@ -133,7 +145,7 @@ pub fn house(site: &Site) -> House {
             plan,
             &steps,
             ShellOpts {
-                base_band: Some((p.base, band_top)),
+                base_band,
                 clapboard: common::clapboard_opt(site, choices, p.shade),
                 legacy_shell: false,
             },

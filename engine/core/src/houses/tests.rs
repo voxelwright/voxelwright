@@ -3806,3 +3806,61 @@ fn r6c2_back_street_ground_floor_is_never_blank() {
         .count();
     assert_eq!(seam_non_wall, 0, "BACK wing seam must not emit street openings (got {seam_non_wall})");
 }
+
+#[test]
+fn r6b1_stucco_garage_stoop_has_no_uncalibrated_black_base_band() {
+    use crate::kinds::{CONCRETE, PLASTER, ROCK, material};
+
+    // 1. Exact Sheet 11 (`b67966c9`) sloped corner StuccoApartment `garage_stoop` with `!dark_base` and `base_ci == 0`:
+    //    Side street wall down to pavement must remain continuous smooth stucco (`PLASTER`), NEVER near-black `ROCK`/`CONCRETE`!
+    let slope_11 = [
+        [20, 20, 20, 20, 20, 20, 20, 20, 20],
+        [20, 30, 42, 54, 68, 82, 96, 110, 124],
+        [20, 30, 42, 54, 68, 82, 96, 110, 124],
+        [124, 124, 124, 124, 124, 124, 124, 124, 124],
+    ];
+    let mut s11 = data_site(HouseStyle::StuccoApartment, [820, 1750], 1, 0b0011, HouseTrade::Garages, 0, 6, 36, 0, 966, slope_11);
+    s11.extras.ground_pattern = record::GroundPattern::GarageStoop as u8;
+    s11.extras.side_ground = record::SideGround::Windows as u8;
+    let h11 = make(&s11);
+    let body_11 = crate::kinds::kind(PLASTER, 6);
+    // Sample side-street outer face (`a = 0.05`, `o = 1.0..15.0 m`, `y = 0.25..0.95 m` right above pavement):
+    let mut dark_side_cells = 0usize;
+    let mut stucco_side_cells = 0usize;
+    for oi in 10..=150 {
+        let o_m = oi as f32 * 0.1;
+        let gy = s11.ground(record::LEFT, o_m * Q) / Q;
+        let k = h11.kind_at((0.05, o_m), gy + 0.25, 0.1);
+        if matches!(material(k), ROCK | CONCRETE) {
+            dark_side_cells += 1;
+        } else if k == body_11 {
+            stucco_side_cells += 1;
+        }
+    }
+    assert_eq!(dark_side_cells, 0, "sloped stucco garage_stoop side wall must have ZERO black rock/concrete plinth cells (got {dark_side_cells})");
+    assert!(stucco_side_cells >= 80, "sloped stucco garage_stoop side wall must stay continuous stucco down to pavement (got {stucco_side_cells})");
+
+    // 2. Flat-front StuccoApartment `garage_stoop` (Sheet 22 `b5124ec7`) pier beside garage stays stucco, not black rock!
+    let mut s22 = data_site(HouseStyle::StuccoApartment, [790, 1450], 1, 0b0001, HouseTrade::Garages, 0, 83, 32, 0, 967, level_ground(20));
+    s22.extras.ground_pattern = record::GroundPattern::GarageStoop as u8;
+    let h22 = make(&s22);
+    let k_pier = h22.kind_at((0.25, 0.05), 0.45, 0.1);
+    assert_eq!(k_pier, crate::kinds::kind(PLASTER, 83), "stucco garage_stoop front pier must stay stucco (got {k_pier})");
+
+    // 3. Stucco-clad VictorianFlat / Edwardian / BrickCommercial with `garage_stoop` also emit zero uncalibrated dark base band.
+    for style in [HouseStyle::VictorianFlat, HouseStyle::Edwardian, HouseStyle::BrickCommercial] {
+        let mut s = data_site(style, [820, 1450], 1, 0b0011, HouseTrade::Garages, 0, 6, 36, 0, 968, slope_11);
+        s.extras.ground_pattern = record::GroundPattern::GarageStoop as u8;
+        s.extras.cladding = record::Cladding::Stucco as u8;
+        let h = make(&s);
+        let k = h.kind_at((0.05, 3.0), 0.65, 0.1);
+        assert_eq!(k, body_11, "{style:?} stucco-clad garage_stoop must stay continuous stucco (got {k})");
+    }
+
+    // 4. Positive control: explicit `DETAIL_DARK_BASE` STILL emits dark concrete plinth!
+    let mut s_dark = s11.clone();
+    s_dark.detail_flags |= record::DETAIL_DARK_BASE;
+    let h_dark = make(&s_dark);
+    let k_dark = h_dark.kind_at((0.05, 3.0), 0.65, 0.1);
+    assert_eq!(material(k_dark), CONCRETE, "explicit DETAIL_DARK_BASE must still emit concrete plinth");
+}

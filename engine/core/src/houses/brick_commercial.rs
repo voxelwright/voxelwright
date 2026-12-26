@@ -109,7 +109,9 @@ pub fn house(site: &Site) -> House {
         let base_top = plan.first() - 18;
         let base_band = if site.dark_base() {
             Some((p.base, base_top))
-        } else if cp.ground.trade == HouseTrade::Stoop || cp.ground.garage_stoop {
+        } else if site.extras.base_colour().is_some() {
+            Some((p.base, if cp.ground.trade == HouseTrade::Stoop || cp.ground.garage_stoop { cp.ground.lobby } else { base_top }))
+        } else if (cp.ground.trade == HouseTrade::Stoop || cp.ground.garage_stoop) && material(p.body) != PLASTER {
             Some((p.base, cp.ground.lobby))
         } else {
             None

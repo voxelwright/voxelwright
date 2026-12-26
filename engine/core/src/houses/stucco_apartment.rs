@@ -110,8 +110,8 @@ pub fn house(site: &Site) -> House {
         let base_top = plan.first() - 16;
         let base_band = if site.dark_base() || !site.has_data_overrides() {
             Some((p.base, base_top))
-        } else if sp.ground.garage_stoop {
-            Some((p.base, sp.ground.lobby))
+        } else if site.extras.base_colour().is_some() {
+            Some((p.base, if sp.ground.garage_stoop { sp.ground.lobby } else { base_top }))
         } else {
             None
         };

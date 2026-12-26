@@ -245,7 +245,9 @@ fn data_driven_house(site: &Site) -> House {
         let base_top = plan.first() - 18;
         let base_band = if site.dark_base() {
             Some((p.base, base_top))
-        } else if gp.trade == HouseTrade::Stoop || gp.garage_stoop {
+        } else if site.extras.base_colour().is_some() {
+            Some((p.base, if gp.trade == HouseTrade::Stoop || gp.garage_stoop { gp.lobby } else { base_top }))
+        } else if (gp.trade == HouseTrade::Stoop || gp.garage_stoop) && material(p.body) != PLASTER {
             Some((p.base, gp.lobby))
         } else {
             None
