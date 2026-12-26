@@ -230,7 +230,10 @@ def estimate_floors(building, *, street_eave_min_m=None):
     eff_eave = eave - min(max(relief, 0.0), 4.5) * 0.5
     eave_source = facts.get("eave_source") or "street"
     is_shop = _has_shopfront_ground(f)
-    ground_h = 3.8 if is_shop else 3.0
+    # Confirmed street shopfronts (`place` or corroborated commercial `land_use`) have taller ~3.8 m ground floors;
+    # a NAICS-only `trade` guess on a residential/non-commercial building must never lower census storey counts (#2580).
+    confirmed_shop = is_shop and f["shopfront"] != "trade"
+    ground_h = 3.8 if confirmed_shop else 3.0
     is_gable = _is_gable_prior(f)
     is_canted_shop = (
         is_shop
@@ -316,7 +319,7 @@ def estimate_floors(building, *, street_eave_min_m=None):
 
     if floors and measured > floors:
         est = 1 + round((usable - ground_h) / 3.2)
-        min_upper_2f = 5.8 if is_shop else 5.6
+        min_upper_2f = 5.8 if confirmed_shop else 5.6
         min_1f_promote = 7.2 if (assessor == 1 and f["use"] in ("shops", "industry", "mixed")) else (ground_h + 2.7)
         if floors == 1 and usable >= min_1f_promote and measured >= 2:
             floors = max(2, min(measured, est))
@@ -324,13 +327,13 @@ def estimate_floors(building, *, street_eave_min_m=None):
             floors = min(measured, max(floors + 1, est))
         elif floors >= 3 and (usable / floors) > 5.2:
             floors = min(measured, max(floors + 1, est))
-        elif floors >= 3 and not is_shop and (usable / floors) >= 4.75:
+        elif floors >= 3 and not confirmed_shop and (usable / floors) >= 4.75:
             floors = min(measured, floors + 1)
 
-    # Cap unconfirmed measured-only overcounts on shops where street-adjusted height cannot fit 2 upper storeys over
-    # a 3.8 m shopfront (`eff_eave < 9.6 m`).
+    # Cap unconfirmed measured-only overcounts on confirmed shops where street-adjusted height cannot fit 2 upper
+    # storeys over a 3.8 m shopfront (`eff_eave < 9.6 m`). Never lower storeys from a NAICS-only `trade` guess.
     if floors and floors >= 3 and (not assessor or floors > assessor):
-        if is_shop and (usable - ground_h) < 5.8:
+        if confirmed_shop and (usable - ground_h) < 5.8:
             floors = 2 if base_eave >= ground_h + 2.7 else 1
 
     return floors

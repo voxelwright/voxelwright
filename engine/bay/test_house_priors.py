@@ -667,6 +667,42 @@ class TierBAndHoldoutGuards(unittest.TestCase):
             got = hp.read_observations([p], census, min_views=1)
             self.assertEqual(got[narrow_flats["id"]]["fields"]["bay"], "canted")
 
+    def test_round6c_guessed_shop_does_not_lower_census_storeys(self):
+        # 1. Exact `b4f4fec0` geometry: 1963 4-unit residential flats, no assessor storeys, measured=3, eave=9.5 m,
+        #    no street map pins, only NAICS `4445` (`shopfront == "trade"`). A guessed trade shop must NEVER cut 3 -> 2!
+        guessed_flat = building(
+            840, year_built=1963, use="flats", units=4,
+            storeys_assessor=None, storeys_measured=3, eave_m=9.5, site_relief_m=0.1,
+            width_m=7.8, place_categories=[], registered_naics=["4445"],
+        )
+        self.assertEqual(hp.features(guessed_flat)["shopfront"], "trade")
+        self.assertEqual(hp.estimate_floors(guessed_flat), 3)
+
+        # 2. Same guessed trade shop with hidden rear drop: must use 3.0 m residential ground height, not 3.8 m commercial!
+        guessed_flat_drop = building(
+            841, year_built=1963, use="flats", units=4,
+            storeys_assessor=None, storeys_measured=4, eave_m=12.5, site_relief_m=3.2,
+            width_m=7.8, place_categories=[], registered_naics=["4445"],
+        )
+        self.assertEqual(hp.estimate_floors(guessed_flat_drop, street_eave_min_m=9.0), 3)
+
+        # 3. Positive controls: confirmed commercial shopfronts (`place` or corroborated `land_use`) keep the 2f shop cap.
+        confirmed_place_shop = building(
+            842, year_built=1950, use="shops", units=0,
+            storeys_assessor=1, storeys_measured=3, eave_m=9.6, site_relief_m=4.5,
+            width_m=12.0, place_categories=["salon"], registered_naics=["812112"],
+        )
+        self.assertEqual(hp.features(confirmed_place_shop)["shopfront"], "place")
+        self.assertEqual(hp.estimate_floors(confirmed_place_shop), 2)
+
+        confirmed_landuse_shop = building(
+            843, year_built=1950, use="shops", units=0,
+            storeys_assessor=None, storeys_measured=3, eave_m=8.5, site_relief_m=0.5,
+            width_m=12.0, place_categories=[], registered_naics=["722511"],
+        )
+        self.assertEqual(hp.features(confirmed_landuse_shop)["shopfront"], "land_use")
+        self.assertEqual(hp.estimate_floors(confirmed_landuse_shop), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
