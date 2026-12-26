@@ -267,6 +267,107 @@ class RoofLidarTests(unittest.TestCase):
         self.assertEqual(by_on[id_by_tag["mission_band"]], by_off[id_by_tag["mission_band"]])
         self.assertEqual(by_on[id_by_tag["mission_band"]].get("roofExtra", 0), 0)
 
+    def test_streetless_rear_wing_stays_flat_at_pre_lidar_gutter(self):
+        # L-shaped Sunset/Parkside house: primary front wing (`streets=["front"]`) gets `HipBand`,
+        # while the streetless rear wing (`_w1`, `streets=[]`) MUST stay flat (`roofExtra=0`) at its
+        # exact pre-lidar gutter (`eave2dm` identical to `top_tiles={}`).
+        tx0, tz0, tstep, tw = 12800, 12800, 5, 256
+        tg = np.full((tw, tw), 560, dtype=np.int16)
+        x0, z0 = 13000, 13000
+        for gj in range(tw):
+            pz = tz0 + gj * tstep
+            for gi in range(tw):
+                px = tx0 + gi * tstep
+                if x0 - 10 <= px <= x0 + 210 and z0 - 10 <= pz <= z0 + 210:
+                    o_m = (pz - z0) / 10.0
+                    if 0.5 <= o_m <= 2.0:
+                        val = 6.0 + 1.4 * (o_m - 0.5) / 1.5
+                    elif 2.0 < o_m <= 3.5:
+                        val = 7.4 - 1.4 * (o_m - 2.0) / 1.5
+                    else:
+                        val = 6.0
+                    tg[gj, gi] = int(round(500 + val * 10.0))
+
+        l_verts = [
+            [x0, z0, 3],
+            [x0 + 200, z0, 3],
+            [x0 + 200, z0 + 80, 0],
+            [x0 + 80, z0 + 80, 0],
+            [x0 + 80, z0 + 200, 0],
+            [x0, z0 + 200, bh.hc.RING_END],
+        ]
+        orow = make_outline_row(l_verts, base=500)
+        b = make_building_from_outline(
+            1,
+            orow,
+            hood="Sunset/Parkside",
+            year_built=1941,
+            year_status="known",
+            use="house",
+            storeys_assessor=2,
+            storeys_measured=2,
+            eave_m=6.6,
+            units=1,
+        )
+        b["parcel"]["status"] = "single"
+        top_tiles = {f"{x0 // bh.hc.TILE}_{z0 // bh.hc.TILE}": (tstep, tw, tx0, tz0, tg)}
+        manifest = {"version": 1, "release": "test", "config": {}, "splits": {"test": {"buildings": [b]}}}
+        ground_grids = bh.hc.Ground()
+
+        rec_on, _, _ = bh.bake_houses(
+            manifest, {orow["id"]: orow}, ground_grids, mode="priors-only", splits=["test"], top_tiles=top_tiles
+        )
+        rec_off, _, _ = bh.bake_houses(
+            manifest, {orow["id"]: orow}, ground_grids, mode="priors-only", splits=["test"], top_tiles={}
+        )
+        by_on = {r["id"]: r for r in rec_on}
+        by_off = {r["id"]: r for r in rec_off}
+
+        prim_id = orow["id"]
+        wing_id = f"{prim_id}_w1"
+        self.assertIn(wing_id, by_on)
+        self.assertEqual(by_on[wing_id]["streets"], [])
+        self.assertEqual(by_on[prim_id].get("roofExtra", 0) & 0x0F, rl.ROOF_EXTRA_HIP_BAND)
+        self.assertEqual(by_on[wing_id].get("roofExtra", 0), 0)
+        self.assertEqual(by_on[wing_id]["eave2dm"], by_off[wing_id]["eave2dm"])
+        self.assertEqual(by_on[wing_id], by_off[wing_id])
+
+    def test_garage_stoop_door_and_rise_matches_rust_parity_matrix(self):
+        # Exact 13-case parity matrix mirrored in
+        # `engine/core/src/houses/tests.rs::garage_stoop_door_and_rise_matches_python_roof_lidar_parity_matrix`:
+        # (width_cm, hse_floors, eave_2dm, front_knots, bay_at_cells_or_None, expected_door_q, expected_stoop_rise_q).
+        slope_up_right = [0, 8, 16, 24, 32, 40, 48, 56, 64]
+        slope_mid = [0, 5, 10, 15, 20, 25, 30, 35, 40]
+        cases = [
+            (780, 1, 31, [0] * 9, None, 52, 32),
+            (780, 1, 31, [10] * 9, None, 52, 32),
+            (780, 1, 31, [18] * 9, None, 52, 24),
+            (780, 1, 31, [28] * 9, None, 52, 24),
+            (780, 1, 31, [38] * 9, None, 52, 16),
+            (780, 1, 31, [48] * 9, None, 52, 16),
+            (780, 1, 31, [58] * 9, None, 52, 0),
+            (1000, 1, 31, slope_mid, None, 200, 24),
+            (780, 1, 32, slope_up_right, 20.0, 260, 16),
+            (780, 1, 32, slope_up_right, 58.0, 52, 32),
+            (780, 1, 32, slope_up_right, 39.0, 52, 32),
+            (800, 2, 46, [25] * 9, None, 52, 32),
+            (800, 2, 45, [25] * 9, None, 52, 24),
+        ]
+        for w_cm, fl, e2, knots, bay_at, want_door, want_rise in cases:
+            bays = [{"side": "front", "at": bay_at, "w": 32.0, "out": 7.0, "shape": "square"}] if bay_at is not None else []
+            door_q, _avail_gh, rise_q = rl.garage_stoop_door_and_rise_q(
+                hse_floors=fl,
+                width_m=w_cm / 100.0,
+                eave_2dm=e2,
+                front_knots=knots,
+                outline_bays=bays,
+            )
+            self.assertEqual(
+                (door_q, rise_q),
+                (want_door, want_rise),
+                f"Python/Rust stoop drift for w_cm={w_cm} fl={fl} e2={e2} knots0={knots[0]} bay_at={bay_at}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

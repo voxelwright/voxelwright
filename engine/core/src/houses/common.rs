@@ -2689,6 +2689,7 @@ pub fn build_roofline(
     }
 
     if rl.crown == RoofCrown::Hipped {
+        b.clamp_lattices_top(roof - 4);
         hipped_roof(
             b,
             p,
@@ -2706,6 +2707,9 @@ pub fn build_roofline(
     }
 
     if rl.crown == RoofCrown::HipBand {
+        // Stop slanted canted/round bay lattices right below the axis-aligned fascia `[roof - 4, roof + 2]`
+        // so they cannot overwrite normals on the fascia or sloping `HIP` shingles above the bay.
+        b.clamp_lattices_top(roof - 4);
         // Seal every active projecting bay cleanly up to gutter height `roof` (no parapet above the shingle eave).
         let active_bays: Vec<PlacedBay> = layout
             .placed_bays

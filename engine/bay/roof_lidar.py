@@ -453,6 +453,41 @@ def _round4(v: float) -> int:
     return int(round(v / 4.0) * 4)
 
 
+def garage_stoop_door_and_rise_q(
+    *,
+    hse_floors: int,
+    width_m: float,
+    eave_2dm: int,
+    front_knots,
+    outline_bays=(),
+) -> tuple[int, int, int]:
+    """Return `(door_q, avail_gh, stoop_rise_q)` matching `common::layout_stair_for` + `common::plan_ground`
+    for `HouseTrade::Garages` + `GroundPattern::GarageStoop` (guarded by the shared Rust/Python parity matrix).
+    """
+    w_q = max(1, int(round(float(width_m) * 40.0)))
+    door_q = min(52, w_q // 2) if w_q < 350 else (w_q // 2)
+    # Match `common::layout_stair_for` single-bay handedness on narrow garage houses (`w <= 12 m`).
+    if w_q <= 480 and outline_bays:
+        front_bays = [b for b in outline_bays if b.get("side") == "front"]
+        if len(front_bays) == 1:
+            bay_at_q = float(front_bays[0]["at"]) * 4.0
+            mid_q = w_q / 2.0
+            if abs(bay_at_q - mid_q) >= 24.0:
+                door_q = max(w_q - 52, w_q // 2) if bay_at_q < mid_q else min(52, w_q // 2)
+
+    street_y = _round4(_sample_front_ground_q(front_knots, w_q, door_q) + 1.0)
+    avail_gh = int(eave_2dm) * 8 - int(hse_floors) * MIN_UPPER_Q - street_y
+    if avail_gh >= 136:
+        stoop_rise = 32
+    elif avail_gh >= 128:
+        stoop_rise = 24
+    elif avail_gh >= 120:
+        stoop_rise = 16
+    else:
+        stoop_rise = 0
+    return door_q, avail_gh, stoop_rise
+
+
 def adjust_gutter_for_stoop(
     roof_extra: int,
     eave_2dm: int,
@@ -482,20 +517,20 @@ def adjust_gutter_for_stoop(
     ):
         return roof_extra, eave_2dm, 0
 
-    w_q = max(1, int(round(float(width_m) * 40.0)))
-    door_q = min(52, w_q // 2) if w_q < 350 else (w_q // 2)
-    # Match `common::layout_stair_for` single-bay handedness on narrow garage houses (`w <= 12 m`).
-    if w_q <= 480 and outline_bays:
-        front_bays = [b for b in outline_bays if b.get("side") == "front"]
-        if len(front_bays) == 1:
-            bay_at_q = float(front_bays[0]["at"]) * 4.0
-            mid_q = w_q / 2.0
-            if abs(bay_at_q - mid_q) >= 24.0:
-                door_q = max(w_q - 52, w_q // 2) if bay_at_q < mid_q else min(52, w_q // 2)
-
-    street_y = _round4(_sample_front_ground_q(front_knots, w_q, door_q) + 1.0)
-    avail_gh = eave_2dm * 8 - hse_floors * MIN_UPPER_Q - street_y
-    flat_avail_gh = flat_eave_2dm * 8 - hse_floors * MIN_UPPER_Q - street_y
+    _door_q, avail_gh, _rise_q = garage_stoop_door_and_rise_q(
+        hse_floors=hse_floors,
+        width_m=width_m,
+        eave_2dm=eave_2dm,
+        front_knots=front_knots,
+        outline_bays=outline_bays,
+    )
+    _door_f, flat_avail_gh, _rise_f = garage_stoop_door_and_rise_q(
+        hse_floors=hse_floors,
+        width_m=width_m,
+        eave_2dm=flat_eave_2dm,
+        front_knots=front_knots,
+        outline_bays=outline_bays,
+    )
     if avail_gh >= 136 or flat_avail_gh <= avail_gh:
         return roof_extra, eave_2dm, 0
 

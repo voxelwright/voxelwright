@@ -2739,7 +2739,10 @@ def map_house_record(
         wall_ci = shared_building["wall_ci"]
         wall_ci_source = shared_building["wall_ci_source"]
         detail_flags = shared_building["detail_flags"]
-        roof_extra = shared_building["roof_extra"]
+        # Streetless rear wings were not part of the blind lidar roof validation: keep them flat at the
+        # primary wing's pre-lidar gutter height rather than inheriting an untested pitched roof band.
+        skip_wing_lidar_roof = bool(shared_building.get("lidar_roof_applied")) and not lot.get("streets")
+        roof_extra = ROOF_EXTRA_AUTO if skip_wing_lidar_roof else shared_building["roof_extra"]
         ornament = shared_building["ornament"]
         bay_cols = 0 if lot.get("is_secondary") else shared_building["bay_cols"]
         trim_ci = shared_building["trim_ci"]
@@ -2759,7 +2762,9 @@ def map_house_record(
         shop_units = 0 if lot.get("is_secondary") else int(shared_building.get("shop_units") or 0)
         undrawn_grammar = list(shared_building["undrawn_grammar"])
         skipped_low_precision = list(shared_building["skipped_low_precision"])
-        eave_abs_cells = shared_building["eave_abs_cells"]
+        flat_eave_abs_cells = shared_building.get("flat_eave_abs_cells", shared_building["eave_abs_cells"])
+        lidar_roof_applied = bool(shared_building.get("lidar_roof_applied"))
+        eave_abs_cells = flat_eave_abs_cells if skip_wing_lidar_roof else shared_building["eave_abs_cells"]
         if eave_abs_cells is not None:
             delta_cells = eave_abs_cells - int(foot)
             eave_2dm = max(1, min(255, js_round(delta_cells / 2.0))) if delta_cells > 0 else 0
@@ -3326,6 +3331,9 @@ def map_house_record(
 
     # Validated post-1930 Sunset/Parkside lidar roofs (`HipBand` + v1&v2 `Hipped`, #2580).
     # Scoped strictly to Sunset/Parkside primary wings with no calibrated roofEdge override; zero effect elsewhere.
+    if shared_building is None:
+        flat_eave_abs_cells = eave_abs_cells
+        lidar_roof_applied = False
     if (
         shared_building is None
         and not lot.get("is_secondary")
@@ -3346,6 +3354,7 @@ def map_house_record(
                     foot=foot,
                 )
                 if rres["roof_extra"] > 0:
+                    lidar_roof_applied = True
                     flat_e2 = eave_2dm
                     target_e2 = int(rres.get("eave2dm") or flat_e2)
                     if flat_e2 > 0:
@@ -3447,6 +3456,8 @@ def map_house_record(
         "undrawn_grammar": undrawn_grammar,
         "skipped_low_precision": skipped_low_precision,
         "eave_abs_cells": eave_abs_cells,
+        "flat_eave_abs_cells": flat_eave_abs_cells,
+        "lidar_roof_applied": lidar_roof_applied,
         "calibrated_fields": calibrated_fields,
         "colour_source": colour_source,
         "skin": skin,

@@ -201,6 +201,17 @@ impl Builder {
         self.house.lattices.push(Lattice { at: [self.frame.at[0], self.frame.at[2]], turn: self.frame.turn, a, o, y: y.map(|v| v + foot) });
     }
 
+    /// Caps the upper `y` bound of all slanted lattices already registered on this house so angled bay grids
+    /// stop cleanly below an axis-aligned overhanging fascia / pitched shingle roof (`HipBand`, `Hipped`).
+    pub fn clamp_lattices_top(&mut self, max_y: i16) {
+        let top = max_y + self.frame.at[1] as i16;
+        for lat in &mut self.house.lattices {
+            if lat.y[1] > top {
+                lat.y[1] = top.max(lat.y[0]);
+            }
+        }
+    }
+
     pub fn lamp(&mut self, a: f32, y: f32, o: f32, warm: f32) {
         let [x, z] = self.frame.world(a, o);
         self.house.lamps.push(Lamp { at: [x, self.frame.at[1] + y, z], warm, out: self.out });

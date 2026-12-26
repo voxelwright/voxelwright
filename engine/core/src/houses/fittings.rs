@@ -1884,11 +1884,12 @@ pub fn hip_band_roof(
     let left_ov = if left_open { -ov } else { 0 };
     let right_ov = if right_open { w + ov } else { w };
 
-    // 1. Main street front sloping shingle band (45-deg miter at exposed corners, straight at party walls).
+    // 1. Main street front sloping shingle band: slope both ends whenever not a wing seam (45-deg hip back from
+    //    party walls with zero neighbour overhang; straight only along internal wing seams).
     if front_open {
         b.put(Solid::new(p.trim, [left_ov, right_ov], [roof_y - 4, roof_y + 2], [-ov, 2]).fine().seen(ALL));
         b.put(Solid::new(p.shade, [left_ov, right_ov], [roof_y - 6, roof_y - 4], [-ov + 2, 0]).fine().seen(0b11));
-        let front_mask = 1u8 | if left_open { 2 } else { 0 } | if right_open { 4 } else { 0 };
+        let front_mask = 1u8 | if !seam(LEFT) { 2 } else { 0 } | if !seam(RIGHT) { 4 } else { 0 };
         b.put(
             Solid::new(shingle, [left_ov, right_ov], [roof_y, roof_y + 4], [-ov, band_run])
                 .form(HIP, rise, pack_hip_param(band_run, front_mask))
@@ -1897,13 +1898,14 @@ pub fn hip_band_roof(
         );
     }
 
-    // 2. Exposed side-street shingle returns seamlessly overlapping the 45-deg corner hip triangle.
+    // 2. Exposed side-street shingle returns seamlessly overlapping the 45-deg corner hip triangle,
+    //    sloping down at non-seam FRONT/BACK edges with zero overhang past non-street lot lines.
     if left_open {
         let side_o_lo = if front_open { -ov } else { 0 };
         let side_o_hi = if back_open { d + ov } else { d };
         b.put(Solid::new(p.trim, [-ov, 2], [roof_y - 4, roof_y + 2], [side_o_lo, side_o_hi]).fine().seen(ALL));
         b.put(Solid::new(p.shade, [-ov + 2, 0], [roof_y - 6, roof_y - 4], [side_o_lo, side_o_hi]).fine().seen(0b11));
-        let side_mask = 2u8 | if front_open { 1 } else { 0 } | if !seam(BACK) { 8 } else { 0 };
+        let side_mask = 2u8 | if !seam(FRONT) { 1 } else { 0 } | if !seam(BACK) { 8 } else { 0 };
         b.put(
             Solid::new(shingle, [-ov, band_run], [roof_y, roof_y + 4], [side_o_lo, side_o_hi])
                 .form(HIP, rise, pack_hip_param(band_run, side_mask))
@@ -1916,7 +1918,7 @@ pub fn hip_band_roof(
         let side_o_hi = if back_open { d + ov } else { d };
         b.put(Solid::new(p.trim, [w - 2, w + ov], [roof_y - 4, roof_y + 2], [side_o_lo, side_o_hi]).fine().seen(ALL));
         b.put(Solid::new(p.shade, [w, w + ov - 2], [roof_y - 6, roof_y - 4], [side_o_lo, side_o_hi]).fine().seen(0b11));
-        let side_mask = 4u8 | if front_open { 1 } else { 0 } | if !seam(BACK) { 8 } else { 0 };
+        let side_mask = 4u8 | if !seam(FRONT) { 1 } else { 0 } | if !seam(BACK) { 8 } else { 0 };
         b.put(
             Solid::new(shingle, [w - band_run, w + ov], [roof_y, roof_y + 4], [side_o_lo, side_o_hi])
                 .form(HIP, rise, pack_hip_param(band_run, side_mask))
@@ -1925,8 +1927,8 @@ pub fn hip_band_roof(
         );
     }
 
-    // 3. Projecting bays / projecting halves: union hipped bay extensions directly into the main shingle band
-    //    so flush lot-edge halves stay straight at the party wall and inner cheeks form crisp 45-deg hips & valleys.
+    // 3. Projecting bays / projecting halves: union hipped bay extensions directly into the main shingle band;
+    //    slope back at non-seam party walls with zero overhang into neighbours, keeping only wing seams straight.
     for pb in bays {
         if pb.mode == super::common::EffectiveBay::None || pb.out < 8 {
             continue;
@@ -1953,7 +1955,9 @@ pub fn hip_band_roof(
                 if !flush_r {
                     b.put(Solid::new(p.trim, [(bay_a1 - 10).max(bay_a0), bay_a1], [roof_y - 4, roof_y + 2], [bay_o0, 0]).fine().seen(ALL));
                 }
-                let bay_mask = 1u8 | if !flush_l { 2 } else { 0 } | if !flush_r { 4 } else { 0 };
+                let hip_l = !(flush_l && seam(LEFT));
+                let hip_r = !(flush_r && seam(RIGHT));
+                let bay_mask = 1u8 | if hip_l { 2 } else { 0 } | if hip_r { 4 } else { 0 };
                 b.put(
                     Solid::new(shingle, [bay_a0, bay_a1], [roof_y, roof_y + 4], [bay_o0, bay_o1])
                         .form(HIP, rise, pack_hip_param(band_run, bay_mask))
@@ -1973,7 +1977,16 @@ pub fn hip_band_roof(
                 let bay_o1 = if flush_b { d } else if back_open { (b1 + ov).min(d + ov) } else { (b1 + ov).min(d) };
                 let bay_a0 = -pb.out - ov;
                 b.put(Solid::new(p.trim, [bay_a0, bay_a0 + 10], [roof_y - 4, roof_y + 2], [bay_o0, bay_o1]).fine().seen(ALL));
-                let bay_mask = 2u8 | if !flush_f { 1 } else { 0 } | if !flush_b { 8 } else { 0 };
+                b.put(Solid::new(p.shade, [bay_a0 + 2, -pb.out + 2], [roof_y - 6, roof_y - 4], [bay_o0, bay_o1]).fine().seen(0b11));
+                if !flush_f {
+                    b.put(Solid::new(p.trim, [bay_a0, 0], [roof_y - 4, roof_y + 2], [bay_o0, (bay_o0 + 10).min(bay_o1)]).fine().seen(ALL));
+                }
+                if !flush_b {
+                    b.put(Solid::new(p.trim, [bay_a0, 0], [roof_y - 4, roof_y + 2], [(bay_o1 - 10).max(bay_o0), bay_o1]).fine().seen(ALL));
+                }
+                let hip_f = !(flush_f && seam(FRONT));
+                let hip_b = !(flush_b && seam(BACK));
+                let bay_mask = 2u8 | if hip_f { 1 } else { 0 } | if hip_b { 8 } else { 0 };
                 b.put(
                     Solid::new(shingle, [bay_a0, band_run], [roof_y, roof_y + 4], [bay_o0, bay_o1])
                         .form(HIP, rise, pack_hip_param(band_run, bay_mask))
@@ -1993,7 +2006,16 @@ pub fn hip_band_roof(
                 let bay_o1 = if flush_b { d } else if back_open { (b1 + ov).min(d + ov) } else { (b1 + ov).min(d) };
                 let bay_a1 = w + pb.out + ov;
                 b.put(Solid::new(p.trim, [bay_a1 - 10, bay_a1], [roof_y - 4, roof_y + 2], [bay_o0, bay_o1]).fine().seen(ALL));
-                let bay_mask = 4u8 | if !flush_f { 1 } else { 0 } | if !flush_b { 8 } else { 0 };
+                b.put(Solid::new(p.shade, [w + pb.out - 2, bay_a1 - 2], [roof_y - 6, roof_y - 4], [bay_o0, bay_o1]).fine().seen(0b11));
+                if !flush_f {
+                    b.put(Solid::new(p.trim, [w, bay_a1], [roof_y - 4, roof_y + 2], [bay_o0, (bay_o0 + 10).min(bay_o1)]).fine().seen(ALL));
+                }
+                if !flush_b {
+                    b.put(Solid::new(p.trim, [w, bay_a1], [roof_y - 4, roof_y + 2], [(bay_o1 - 10).max(bay_o0), bay_o1]).fine().seen(ALL));
+                }
+                let hip_f = !(flush_f && seam(FRONT));
+                let hip_b = !(flush_b && seam(BACK));
+                let bay_mask = 4u8 | if hip_f { 1 } else { 0 } | if hip_b { 8 } else { 0 };
                 b.put(
                     Solid::new(shingle, [w - band_run, bay_a1], [roof_y, roof_y + 4], [bay_o0, bay_o1])
                         .form(HIP, rise, pack_hip_param(band_run, bay_mask))

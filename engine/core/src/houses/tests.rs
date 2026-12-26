@@ -4127,3 +4127,186 @@ fn garage_stoop_steps_down_one_step_at_a_time_and_shingle_palette_matches_sf_spl
     assert_eq!(muted_browns, 5, "expected 25% muted weathered brown shingles");
     assert_eq!(warm_browns, 1, "expected 5% warm brown shingles");
 }
+
+#[test]
+fn hip_band_party_ends_slope_down_without_overhang_and_wing_seams_stay_straight() {
+    use crate::kinds::{ROOFING, material};
+
+    let rise_m = 1.6f32;
+    let hi_probe = 0.8 * rise_m; // 1.28 m above gutter: sheer vertical triangle hits ROOFING here; sloped hip is air.
+
+    // 1. Mid-row house (`streets = FRONT`, `wing_seams = 0`): both party walls slope down, full rise inboard, zero overhang.
+    let mut s_mid = data_site(HouseStyle::ModernFlat, [790, 1230], 1, 0b0001, HouseTrade::Garages, 0, 46, 32, 0, 6201, level_ground(10));
+    s_mid.extras.roof_extra = 8 | (8 << 4); // HipBand + 1.6 m rise
+    let h_mid = make(&s_mid);
+    let [_, mid_roof, _] = CoarseShell::new(&s_mid).heights();
+    assert_eq!(h_mid.kind_at((0.15, 1.30), mid_roof + hi_probe, 0.025), 0, "mid-row LEFT party wall must slope down (no vertical triangle)");
+    assert_eq!(h_mid.kind_at((7.75, 1.30), mid_roof + hi_probe, 0.025), 0, "mid-row RIGHT party wall must slope down (no vertical triangle)");
+    assert_eq!(material(h_mid.kind_at((3.95, 1.30), mid_roof + 1.55, 0.025)), ROOFING, "mid-row HipBand must still reach full rise inboard");
+    assert_eq!(h_mid.kind_at((-0.15, 0.50), mid_roof + 0.05, 0.025), 0, "LEFT party wall must have zero overhang into neighbour lot");
+    assert_eq!(h_mid.kind_at((8.05, 0.50), mid_roof + 0.05, 0.025), 0, "RIGHT party wall must have zero overhang into neighbour lot");
+
+    // 2. Flush-left projecting half (`b0 = 0`, `wing_seams = 0`): hips cleanly down at party wall with zero overhang.
+    let mut s_fl = s_mid.clone();
+    s_fl.bays = vec![BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_SQUARE, at: 80, w: 160, out: 28 }];
+    let h_fl = make(&s_fl);
+    let [_, fl_roof, _] = CoarseShell::new(&s_fl).heights();
+    assert_eq!(h_fl.kind_at((0.15, 0.40), fl_roof + hi_probe, 0.025), 0, "flush-left bay party end must slope down");
+    assert_eq!(h_fl.kind_at((0.15, -0.35), fl_roof + 0.50, 0.025), 0, "flush-left projecting overhang party end must slope down");
+    assert_eq!(h_fl.kind_at((-0.15, -0.35), fl_roof + 0.05, 0.025), 0, "flush-left bay must have zero overhang into left neighbour");
+    assert_eq!(material(h_fl.kind_at((2.00, 0.80), fl_roof + 1.50, 0.025)), ROOFING, "flush-left bay must reach full rise inboard");
+
+    // 3. Flush-right projecting half (`b1 = w`, `wing_seams = 0`): hips cleanly down at party wall with zero overhang.
+    let mut s_fr = s_mid.clone();
+    s_fr.bays = vec![BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_SQUARE, at: 236, w: 156, out: 28 }];
+    let h_fr = make(&s_fr);
+    let [_, fr_roof, _] = CoarseShell::new(&s_fr).heights();
+    assert_eq!(h_fr.kind_at((7.75, 0.40), fr_roof + hi_probe, 0.025), 0, "flush-right bay party end must slope down");
+    assert_eq!(h_fr.kind_at((8.05, -0.35), fr_roof + 0.05, 0.025), 0, "flush-right bay must have zero overhang into right neighbour");
+    assert_eq!(material(h_fr.kind_at((5.80, 0.80), fr_roof + 1.50, 0.025)), ROOFING, "flush-right bay must reach full rise inboard");
+
+    // 4. Wing seam on LEFT (`wing_seams = 1 << LEFT`): main band AND flush-left half stay straight at full rise along the seam,
+    //    while the non-seam RIGHT party end still slopes cleanly down.
+    let mut s_seam = s_fl.clone();
+    s_seam.extras.wing_seams = 1 << record::LEFT;
+    let h_seam = make(&s_seam);
+    let [_, seam_roof, _] = CoarseShell::new(&s_seam).heights();
+    assert_eq!(material(h_seam.kind_at((0.15, 1.30), seam_roof + 1.45, 0.025)), ROOFING, "LEFT wing seam must stay straight at full rise");
+    assert_eq!(material(h_seam.kind_at((0.15, 0.40), seam_roof + 1.25, 0.025)), ROOFING, "flush-left half on LEFT wing seam must stay straight");
+    assert_eq!(h_seam.kind_at((7.75, 1.30), seam_roof + hi_probe, 0.025), 0, "non-seam RIGHT party wall must still slope down");
+
+    // 5. Corner side-street band (`streets = FRONT | LEFT`): open BACK party end slopes down, BACK wing seam stays straight.
+    let mut s_corner_seam = data_site(HouseStyle::ModernFlat, [910, 2030], 1, 0b0011, HouseTrade::Garages, 0, 46, 32, 0, 6202, level_ground(10));
+    s_corner_seam.extras.roof_extra = 8 | (7 << 4); // HipBand + 1.4 m rise
+    s_corner_seam.extras.wing_seams = 1 << record::BACK;
+    let h_cseam = make(&s_corner_seam);
+    let [_, cs_roof, _] = CoarseShell::new(&s_corner_seam).heights();
+    assert_eq!(material(h_cseam.kind_at((1.15, 20.15), cs_roof + 1.20, 0.05)), ROOFING, "corner side band on BACK wing seam must stay straight");
+}
+
+#[test]
+fn hip_band_and_hipped_clamp_canted_bay_lattices_below_fascia_and_shingles() {
+    // R068 (`b569aeaf`) archetype: corner StuccoApartment with canted bay on LEFT and HipBand roof.
+    let mut s_r068 = data_site(HouseStyle::StuccoApartment, [770, 1809], 1, 0b0011, HouseTrade::Garages, 0, 47, 36, 38, 4061383951, level_ground(75));
+    s_r068.extras.ground_pattern = record::GroundPattern::GarageStoop as u8;
+    s_r068.extras.roof_extra = 8 | (8 << 4); // HipBand + 1.6 m rise
+    s_r068.bays = vec![BaySpec { side: record::LEFT as u8, shape: record::BAY_SHAPE_CANTED, at: 608, w: 126, out: 34 }];
+    let h_r068 = make(&s_r068);
+    let [_, roof_m, _] = CoarseShell::new(&s_r068).heights();
+    let roof_q = (roof_m * Q).round() as i16;
+    assert!(h_r068.lattices.len() >= 2, "canted bay must still register angled cheek lattices below eave");
+    for lat in &h_r068.lattices {
+        assert!(
+            lat.y[1] <= roof_q - 4,
+            "HipBand must cap slanted bay lattice top below fascia/shingles (roof_q={roof_q}, got lat.y={:?})",
+            lat.y
+        );
+    }
+
+    // Full `Hipped` roof with a front canted bay also caps bay lattices below fascia/shingles.
+    let mut s_hip = data_site(HouseStyle::StuccoApartment, [820, 1400], 1, 0b0001, HouseTrade::Garages, 0, 47, 34, 0, 6203, level_ground(20));
+    s_hip.extras.roof_extra = 4 | (8 << 4); // Hipped + 1.6 m rise
+    s_hip.bays = vec![BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_CANTED, at: 164, w: 132, out: 32 }];
+    let h_hip = make(&s_hip);
+    let [_, hip_roof_m, _] = CoarseShell::new(&s_hip).heights();
+    let hip_roof_q = (hip_roof_m * Q).round() as i16;
+    assert!(h_hip.lattices.len() >= 2, "Hipped canted bay must still register angled cheek lattices");
+    for lat in &h_hip.lattices {
+        assert!(
+            lat.y[1] <= hip_roof_q - 4,
+            "Hipped must cap slanted bay lattice top below fascia/shingles (roof_q={hip_roof_q}, got lat.y={:?})",
+            lat.y
+        );
+    }
+
+    // Control: flat/corniced canted bay keeps its bay-cornice lattice above `roof_q`.
+    let mut s_flat = s_r068.clone();
+    s_flat.extras.roof_extra = 0;
+    let h_flat = make(&s_flat);
+    let [_, flat_roof_m, _] = CoarseShell::new(&s_flat).heights();
+    let flat_roof_q = (flat_roof_m * Q).round() as i16;
+    assert!(
+        h_flat.lattices.iter().any(|lat| lat.y[1] > flat_roof_q),
+        "flat/corniced canted bay must retain lattice coverage over its bay cornice/parapet"
+    );
+}
+
+#[test]
+fn garage_stoop_door_and_rise_matches_python_roof_lidar_parity_matrix() {
+    // Exact 13-case parity matrix mirrored in
+    // `engine/bay/test_roof_lidar.py::RoofLidarTests::test_garage_stoop_door_and_rise_matches_rust_parity_matrix`:
+    // (width_cm, hse_floors, eave_2dm, front_knots, bay_at_q_or_None, expected_door_q, expected_stoop_rise_q).
+    let slope_up_right: [i16; 9] = [0, 8, 16, 24, 32, 40, 48, 56, 64];
+    let slope_mid: [i16; 9] = [0, 5, 10, 15, 20, 25, 30, 35, 40];
+    let cases: &[(u16, u8, u8, [i16; 9], Option<i16>, i16, i16)] = &[
+        (780, 1, 31, [0; 9], None, 52, 32),
+        (780, 1, 31, [10; 9], None, 52, 32),
+        (780, 1, 31, [18; 9], None, 52, 24),
+        (780, 1, 31, [28; 9], None, 52, 24),
+        (780, 1, 31, [38; 9], None, 52, 16),
+        (780, 1, 31, [48; 9], None, 52, 16),
+        (780, 1, 31, [58; 9], None, 52, 0),
+        (1000, 1, 31, slope_mid, None, 200, 24),
+        (780, 1, 32, slope_up_right, Some(80), 260, 16),
+        (780, 1, 32, slope_up_right, Some(232), 52, 32),
+        (780, 1, 32, slope_up_right, Some(156), 52, 32),
+        (800, 2, 46, [25; 9], None, 52, 32),
+        (800, 2, 45, [25; 9], None, 52, 24),
+    ];
+    for &(w_cm, fl, e2, front_knots, bay_at_q, want_door, want_rise) in cases {
+        let mut ground = level_ground(0);
+        ground[0] = front_knots;
+        let mut s = data_site(HouseStyle::StuccoApartment, [w_cm, 1400], fl, 0b0001, HouseTrade::Garages, 0, 46, e2, 0, 7201, ground);
+        s.extras.ground_pattern = record::GroundPattern::GarageStoop as u8;
+        if let Some(at_q) = bay_at_q {
+            s.bays = vec![BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_SQUARE, at: at_q, w: 128, out: 28 }];
+        }
+        let ch = choices::HouseChoices::resolve(&s);
+        let (door, stair) = common::layout_stair_for(&s, &ch, s.width, s.depth, false);
+        let gp = common::plan_ground(&s, &ch, s.width, stair, door);
+        assert_eq!(
+            (door, gp.stoop_rise),
+            (want_door, want_rise),
+            "Rust/Python stoop drift for w_cm={w_cm} (w_q={}) fl={fl} e2={e2} knots0={} bay_at_q={bay_at_q:?}",
+            s.width,
+            front_knots[0]
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn r6_audit_pack_stoop_steps() {
+    let path = std::env::var("R6_AUDIT_PACK").expect("set R6_AUDIT_PACK to an encoded .hse1 file");
+    let raw = std::fs::read(&path).expect("read R6_AUDIT_PACK");
+    let (mut sites, mut rest) = record::decode_prefix(&raw).expect("decode HSE1");
+    while !rest.is_empty() {
+        if let Some((extras, tail)) = record::decode_extras_prefix(rest) {
+            for (s, ex) in sites.iter_mut().zip(extras) {
+                s.extras = ex;
+            }
+            rest = tail;
+        } else if let Some((bays, tail)) = record::decode_bays_prefix(rest) {
+            for (hi, b) in bays {
+                if let Some(s) = sites.get_mut(hi as usize) {
+                    s.bays.push(b);
+                }
+            }
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    for (i, s) in sites.iter().enumerate() {
+        let right = s.on_street(record::RIGHT) && !s.on_street(record::LEFT);
+        let flipped = right.then(|| s.mirrored());
+        let o = flipped.as_ref().unwrap_or(s);
+        let ch = choices::HouseChoices::resolve(o);
+        let (w, d) = (o.width, o.depth);
+        let corner = o.on_street(record::LEFT);
+        let (door, stair) = common::layout_stair_for(o, &ch, w, d, corner);
+        let gp = common::plan_ground(o, &ch, w, stair, door);
+        let avail_gh = i32::from(o.eave_2dm) * 8 - i32::from(o.floors) * i32::from(common::MIN_UPPER_Q) - i32::from(gp.street_y);
+        println!("STOOP\t{i}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", o.eave_2dm, o.extras.roof_extra, door, gp.street_y, avail_gh, gp.garage_stoop as u8, gp.stoop_rise);
+    }
+}
