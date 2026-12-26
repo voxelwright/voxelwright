@@ -95,13 +95,17 @@ impl Cells {
 
     /// Everywhere they come to from a place, up and down 40 cm at a step.
     fn walked(&self, from: [i32; 3]) -> std::collections::HashSet<[i32; 3]> {
+        self.walked_within(from, |_, _, _| true)
+    }
+
+    fn walked_within(&self, from: [i32; 3], within: impl Fn(i32, i32, i32) -> bool) -> std::collections::HashSet<[i32; 3]> {
         let mut seen = std::collections::HashSet::from([from]);
         let mut next = VecDeque::from([from]);
         while let Some([x, y, z]) = next.pop_front() {
             for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let (x, z) = (x + i, z + j);
                 let Some(to) = (y - 4..=y + 4).rev().find(|&t| self.held(x, t - 1, z) && !self.held(x, t, z)) else { continue };
-                if self.stands(x, to, z) && seen.insert([x, to, z]) {
+                if within(x, to, z) && self.stands(x, to, z) && seen.insert([x, to, z]) {
                     next.push_back([x, to, z]);
                 }
             }
@@ -2027,3 +2031,6 @@ fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
     assert!(h_apron.apron_cap(h_apron.origin[0] - 0.5, h_apron.origin[1] + 4.0).is_none(), "must not cap across wing seam");
     assert!(h_apron.apron_cap(h_apron.origin[0] + 12.5, h_apron.origin[1] + 4.0).is_none(), "must not cap non-street wall");
 }
+
+#[path = "shop_tests.rs"]
+mod shops;
