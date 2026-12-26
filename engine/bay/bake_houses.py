@@ -2763,6 +2763,7 @@ def map_house_record(
         skin = shared_building["skin"]
         eave_m = shared_building["eave_m"]
         period = shared_building["period"]
+        known_era = shared_building["known_era"]
     else:
         b_enriched = _enrich_building(building, outline_row, foot=foot, ground=ground)
         trait_rec, trait_meta = bt.bake_building_trait(
@@ -2777,6 +2778,7 @@ def map_house_record(
         feat = hp.features(b_enriched)
         facts = b_enriched["facts"]
         period = feat["period"]
+        known_era = feat["era"]
         use = feat["use"]
         skin = trait_meta["skin"]
         bay_form = trait_rec["bayForm"]
@@ -3303,10 +3305,11 @@ def map_house_record(
             if bay_extra in ("round", "turret"):
                 bay_extra = "auto"
 
-    # Post-1930 square bays are plain wall-coloured boxes in 23/24 readable SF photos (vs 6/7 trimmed <1930; #2580).
+    # Post-1930 square bays with their own recorded year (`known_era`, never neighbourhood-imputed fallback or shared
+    # parcels) are plain wall-coloured boxes in 23/24 readable SF photos (vs 6/7 trimmed <1930; #2580).
     if (
         bay_extra == "auto"
-        and period in ("1930-1945", "1946-1979", "1980-on")
+        and known_era in ("1930-1945", "1946-1979", "1980-on")
         and (
             (detail_flags >> DETAIL_BAY_SHIFT) & 0x03 == BAY_OVERRIDE_BITS["square"]
             or any(b.get("shape") == "square" for b in outline_bays)
@@ -3402,6 +3405,7 @@ def map_house_record(
         "skin": skin,
         "eave_m": eave_m,
         "period": period,
+        "known_era": known_era,
     }
     meta = {
         "calibrated_fields": calibrated_fields,

@@ -251,7 +251,7 @@ impl HouseChoices {
             twin_bays: ex.has(ORN_TWIN_BAYS),
             auto_twin_narrow: matches!(style, HouseStyle::VictorianFlat),
             victorian_bay_trim: matches!(style, HouseStyle::VictorianFlat) && site.window_override() == WindowOverride::StyleDefault,
-            plain_square: bay_extra == BayExtra::PlainSquare || matches!(style, HouseStyle::ModernFlat),
+            plain_square: bay_extra == BayExtra::PlainSquare,
             cap: bay_cap,
         };
 

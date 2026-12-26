@@ -2396,6 +2396,8 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             ]
         o_old = make_outline_row(bay_verts(520000, 668000), base=500, wall=bt.PLASTER | (46 << 8))
         o_new = make_outline_row(bay_verts(520200, 668000), base=500, wall=bt.PLASTER | (46 << 8))
+        o_miss = make_outline_row(bay_verts(520400, 668000), base=500, wall=bt.PLASTER | (46 << 8))
+        o_multi = make_outline_row(bay_verts(520600, 668000), base=500, wall=bt.PLASTER | (46 << 8))
         b_old = make_building_from_outline(
             991, o_old, hood="Russian Hill", year_built=1924, era="1907-1929",
             use="flats", units=2, storeys_assessor=2, storeys_measured=2, eave_m=7.4, width_m=8.0,
@@ -2404,14 +2406,35 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             992, o_new, hood="Sunset/Parkside", year_built=1941, era="1930-1945",
             use="house", units=1, storeys_assessor=2, storeys_measured=2, eave_m=7.0, width_m=8.0,
         )
-        outlines = {hp.key_of(b_old["id"]): o_old, hp.key_of(b_new["id"]): o_new}
-        census = {"version": 1, "release": "rel-6i", "splits": {"multi": {"buildings": [b_old, b_new]}}}
+        # Missing own year (`bdca2695` Japantown archetype) and shared multi-building parcel must NOT get plain_square
+        # even when neighbourhood-imputed period is 1946-1979.
+        b_miss = make_building_from_outline(
+            998, o_miss, hood="Japantown", year_built=None, era="unknown",
+            use="house", units=1, storeys_assessor=3, storeys_measured=3, eave_m=10.5, width_m=8.0,
+        )
+        b_miss["facts"]["year_status"] = "uncertain_1900"
+        b_multi = make_building_from_outline(
+            999, o_multi, hood="Sunset/Parkside", year_built=1950, era="1946-1979",
+            use="house", units=1, storeys_assessor=2, storeys_measured=2, eave_m=7.0, width_m=8.0,
+        )
+        b_multi["parcel"] = {"status": "multi_building", "id": "p-shared"}
+        outlines = {
+            hp.key_of(b_old["id"]): o_old,
+            hp.key_of(b_new["id"]): o_new,
+            hp.key_of(b_miss["id"]): o_miss,
+            hp.key_of(b_multi["id"]): o_multi,
+        }
+        census = {"version": 1, "release": "rel-6i", "splits": {"multi": {"buildings": [b_old, b_new, b_miss, b_multi]}}}
         recs, raw, _ = bh.bake_houses(census, outlines, lambda x, z: 500.0, splits=("multi",), mode="priors-only")
         by_id = {r["id"]: r for r in recs}
         self.assertTrue(any(b["shape"] == "square" for b in (by_id[b_old["id"]].get("bays") or ())))
         self.assertTrue(any(b["shape"] == "square" for b in (by_id[b_new["id"]].get("bays") or ())))
+        self.assertTrue(any(b["shape"] == "square" for b in (by_id[b_miss["id"]].get("bays") or ())))
+        self.assertTrue(any(b["shape"] == "square" for b in (by_id[b_multi["id"]].get("bays") or ())))
         self.assertNotEqual(by_id[b_old["id"]].get("bayExtra"), "plain_square", "<1930 square bay must remain trimmed")
-        self.assertEqual(by_id[b_new["id"]].get("bayExtra"), "plain_square", ">=1930 square bay must emit plain_square")
+        self.assertEqual(by_id[b_new["id"]].get("bayExtra"), "plain_square", ">=1930 known-year square bay must emit plain_square")
+        self.assertNotEqual(by_id[b_miss["id"]].get("bayExtra"), "plain_square", "missing-year square bay must keep previous bay")
+        self.assertNotEqual(by_id[b_multi["id"]].get("bayExtra"), "plain_square", "shared-parcel unowned year must keep previous bay")
         # HSX2 binary wire roundtrip check
         dec = bh.decode_hse1_bytes(raw)
         dec_by_id = {d["id"]: d for d in dec}

@@ -3872,10 +3872,11 @@ fn r6i_plain_square_bay_for_post_1930_and_trimmed_pre_1930() {
 
     // 1. Post-1930 ModernFlat (`b53fe6c7` Sheet 03 / `b55676b5` Sheet 06) and post-1930 StuccoApartment (`bay_extra = 4`):
     //    SquareBay must render as a plain wall-coloured box: ZERO stepped corbel base beneath `first - SLAB`,
-    //    ZERO dark under-window apron panel, and ZERO projecting trim floor belt!
+    // 1. Known-year >= 1930 ModernFlat with explicit `bay_extra = 4` (`PlainSquare`) renders a plain wall-coloured box:
     let body_mod = crate::kinds::kind(crate::kinds::PLASTER, 136);
     let mut s_mod = data_site(HouseStyle::ModernFlat, [770, 1400], 1, 0b0001, HouseTrade::Garages, 0, 136, 33, 0, 970, level_ground(30));
     s_mod.extras.cladding = record::Cladding::Stucco as u8;
+    s_mod.extras.bay_extra = record::BayExtra::PlainSquare as u8;
     s_mod.bays = vec![BaySpec { side: FRONT as u8, shape: BAY_SHAPE_SQUARE, at: 78, w: 140, out: 28 }];
     let h_mod = make(&s_mod);
     let [first_m, _roof_m, _] = CoarseShell::new(&s_mod).heights();
@@ -3893,6 +3894,16 @@ fn r6i_plain_square_bay_for_post_1930_and_trimmed_pre_1930() {
     // Front floor-belt projection lip (`o = bay_o - 0.04 m`, `y = first_m - 0.05 m`): NO projecting trim belt!
     let k_belt = h_mod.kind_at((bay_a, bay_o - 0.04), first_m - 0.05, 0.05);
     assert_eq!(k_belt, 0, "ModernFlat plain SquareBay must NOT emit projecting trim belt (got kind={k_belt})");
+
+    // 1b. Missing-year fallback `ModernFlat` (`bay_extra = 0`, e.g. `bdca2695`) must KEEP its previous trimmed bay!
+    let mut s_mod_auto = s_mod.clone();
+    s_mod_auto.extras.bay_extra = 0;
+    let h_mod_auto = make(&s_mod_auto);
+    assert_ne!(
+        h_mod_auto.kind_at((bay_a, bay_o + 0.12), first_m - 0.32, 0.05),
+        0,
+        "ModernFlat with bay_extra = 0 (missing recorded year) must keep previous trimmed square bay"
+    );
 
     // 2. Post-1930 StuccoApartment with `bay_extra = 4` (`PlainSquare`) also renders plain wall-coloured box!
     let body_st = crate::kinds::kind(crate::kinds::PLASTER, 83);
