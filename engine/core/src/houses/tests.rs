@@ -3738,3 +3738,71 @@ fn r6f_square_bay_return_walls_and_flush_edges() {
         assert!(dark.is_empty(), "{label}: unreachable rooms: {dark:?}");
     }
 }
+
+#[test]
+fn r6c2_back_street_ground_floor_is_never_blank() {
+    use fittings::{DARK, PANE};
+
+    // 1. Exact `b4f16ebf` (Sheet 05) geometry: 3-storey ModernFlat, 8.3 x 25.4 m, streets = FRONT | BACK, Garages.
+    let s_b4f = data_site(HouseStyle::ModernFlat, [830, 2540], 2, 0b1001, HouseTrade::Garages, 0, 1, 44, 0, 962, level_ground(40));
+    let h_b4f = make(&s_b4f);
+    let d_m = f32::from(s_b4f.depth) / Q;
+    let body_b4f = crate::kinds::kind(crate::kinds::PLASTER, 1);
+    // Sample along the BACK street ground floor (`o = d - 0.12 m` door panel plane, `y = 0.8..2.6 m`):
+    let non_wall_back = (10..73)
+        .filter(|&ai| (8..=25).any(|yi| h_b4f.kind_at((ai as f32 * 0.1, d_m - 0.12), yi as f32 * 0.1, 0.1) != body_b4f))
+        .count();
+    let back_gar_lites = (24..76)
+        .filter(|&ai| (18..=26).any(|yi| h_b4f.kind_at((ai as f32 * 0.1, d_m - 0.10), yi as f32 * 0.1, 0.025) == DARK))
+        .count();
+    let back_win_panes = (4..24)
+        .filter(|&ai| (8..=26).any(|yi| h_b4f.kind_at((ai as f32 * 0.1, d_m - 0.10), yi as f32 * 0.1, 0.1) == PANE))
+        .count();
+    assert!(
+        non_wall_back >= 30 && back_gar_lites >= 12,
+        "b4f16ebf BACK street ground floor must emit a real garage door (non_wall={non_wall_back}, lites={back_gar_lites})"
+    );
+    assert!(
+        back_win_panes >= 4,
+        "b4f16ebf BACK street entry bay beside garage must emit a framed window (panes={back_win_panes})"
+    );
+    let cells_b4f = Cells::of(&h_b4f, &s_b4f);
+    let walked_b4f = cells_b4f.walked(cell([1.3, 0.4, -1.3]));
+    let dark_b4f = dark_rooms(&h_b4f, &walked_b4f);
+    assert!(dark_b4f.is_empty(), "b4f16ebf BACK street must keep 100% walkability: {dark_b4f:?}");
+
+    // 2. StuccoApartment Garages + BACK street emits a sectional WOOD garage door on BACK.
+    let s_st = data_site(HouseStyle::StuccoApartment, [900, 1600], 1, 0b1001, HouseTrade::Garages, 0, 46, 36, 0, 963, level_ground(40));
+    let h_st = make(&s_st);
+    let d_st = f32::from(s_st.depth) / Q;
+    let back_wood = (10..80)
+        .filter(|&ai| (8..=22).any(|yi| crate::kinds::material(h_st.kind_at((ai as f32 * 0.1, d_st - 0.10), yi as f32 * 0.1, 0.025)) == crate::kinds::WOOD))
+        .count();
+    assert!(back_wood >= 18, "StuccoApartment BACK street Garages must emit sectional WOOD door (wood_dm={back_wood})");
+
+    // 3. VictorianFlat Stoop + BACK street emits ground-floor sash windows on BACK.
+    let s_vic = data_site(HouseStyle::VictorianFlat, [900, 1600], 1, 0b1001, HouseTrade::Stoop, 0, 46, 40, 0, 964, level_ground(40));
+    let h_vic = make(&s_vic);
+    let d_vic = f32::from(s_vic.depth) / Q;
+    let vic_panes = (10..80)
+        .filter(|&ai| (12..=32).any(|yi| h_vic.kind_at((ai as f32 * 0.1, d_vic - 0.10), yi as f32 * 0.1, 0.1) == PANE))
+        .count();
+    assert!(vic_panes >= 6, "VictorianFlat BACK street Stoop must emit ground sash windows (panes={vic_panes})");
+
+    // 4. Negative controls: non-street BACK (`0b0001`) and BACK wing seam stay completely solid at ground level.
+    let s_mid = data_site(HouseStyle::ModernFlat, [830, 1600], 2, 0b0001, HouseTrade::Garages, 0, 1, 44, 0, 965, level_ground(40));
+    let h_mid = make(&s_mid);
+    let d_mid = f32::from(s_mid.depth) / Q;
+    let mid_panes = (6..78)
+        .filter(|&ai| (8..=26).any(|yi| h_mid.kind_at((ai as f32 * 0.1, d_mid - 0.10), yi as f32 * 0.1, 0.1) == PANE))
+        .count();
+    assert_eq!(mid_panes, 0, "non-street BACK wall must remain solid");
+
+    let mut s_seam = s_b4f.clone();
+    s_seam.extras.wing_seams = 1 << record::BACK;
+    let h_seam = make(&s_seam);
+    let seam_non_wall = (10..73)
+        .filter(|&ai| (8..=25).any(|yi| h_seam.kind_at((ai as f32 * 0.1, d_m - 0.12), yi as f32 * 0.1, 0.1) != body_b4f))
+        .count();
+    assert_eq!(seam_non_wall, 0, "BACK wing seam must not emit street openings (got {seam_non_wall})");
+}

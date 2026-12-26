@@ -3700,6 +3700,95 @@ pub fn build_ground_facade(
                     }
                 }
             }
+            // Through-block `BACK` street front (`streets` includes `BACK`, not a sibling wing seam):
+            // never leave a flagged back street front blank at ground level (#2580).
+            if plan.back_street && !plan.seam_on(BACK) {
+                let place_back_garage = |b: &mut Builder, mid: i16, g_y: i16, gw: i16, base_h: i16| -> bool {
+                    let clear_h = belt_top - 4 - g_y;
+                    if clear_h < 72 {
+                        return false;
+                    }
+                    let gh = base_h.min(clear_h);
+                    let door = if choices.ground.modern_garage_door {
+                        modern_garage_door(b, p, gw, gh)
+                    } else {
+                        sectional_garage_door(b, p, gw, gh, dark_plinth)
+                    };
+                    b.at(f32::from(mid), f32::from(g_y), f32::from(plan.d), 4, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
+                    true
+                };
+                let mut placed_any_back = false;
+                for g in &gp.garages {
+                    let span = g.a[1] - g.a[0];
+                    let mut span_placed = false;
+                    if span >= 340 {
+                        let each_w = ((span - 44) / 2).clamp(112, 180) & !1;
+                        for mid in [g.a[0] + span / 4, g.a[1] - span / 4] {
+                            let g_y = round4(site.ground(BACK, f32::from(mid)) + 1.0);
+                            if place_back_garage(b, mid, g_y, each_w, g.door[1]) {
+                                span_placed = true;
+                            }
+                        }
+                    } else {
+                        let mid = (g.a[0] + g.a[1]) / 2;
+                        let g_mid = round4(site.ground(BACK, f32::from(mid)) + 1.0);
+                        if belt_top - 4 - g_mid >= 72 {
+                            span_placed = place_back_garage(b, mid, g_mid, g.door[0], g.door[1]);
+                        } else if span >= 112 {
+                            let slide_w = g.door[0].min(96) & !1;
+                            let lo = g.a[0] + slide_w / 2 + 8;
+                            let hi = g.a[1] - slide_w / 2 - 8;
+                            if hi >= lo {
+                                let g_lo = round4(site.ground(BACK, f32::from(lo)) + 1.0);
+                                let g_hi = round4(site.ground(BACK, f32::from(hi)) + 1.0);
+                                let (best_m, best_y) = if g_lo <= g_hi { (lo, g_lo) } else { (hi, g_hi) };
+                                span_placed = place_back_garage(b, best_m, best_y, slide_w, g.door[1]);
+                            }
+                        }
+                    }
+                    if !span_placed {
+                        for pos in window_centers_in(g.a[0] + 16, g.a[1] - 16, 136) {
+                            let g_hi = round4(site.ground_between(BACK, f32::from(pos - 22), f32::from(pos + 22))[1]);
+                            let sill = (gp.lobby + 36).max(g_hi + 24);
+                            let h = (belt_top - 14 - sill).min(44);
+                            if h >= 24 {
+                                let win = window(b, p, 40, h, 14);
+                                b.at(f32::from(pos), f32::from(sill), f32::from(plan.d), 4, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                                span_placed = true;
+                            }
+                        }
+                    }
+                    placed_any_back |= span_placed;
+                }
+                if !gp.single_storey && plan.w >= 180 {
+                    // Framed ground-floor sidelight/entry window at the stair bay beside the rear garage(s).
+                    let back_win_a = plan.door();
+                    let back_win_w = (plan.stair[1] - plan.stair[0] - 28).clamp(32, 52) & !1;
+                    let g_hi = round4(site.ground_between(BACK, f32::from(back_win_a - back_win_w / 2), f32::from(back_win_a + back_win_w / 2))[1]);
+                    let sill = (gp.lobby + 22).max(g_hi + 16);
+                    let h = (belt_top - 16 - sill).min(64);
+                    if h >= 26 {
+                        let win = match choices.window.mode {
+                            EffectiveWin::VictorianSash => victorian_sash_window(b, p, back_win_w.min(36), h, 4),
+                            EffectiveWin::Grouped | EffectiveWin::Ribbon => grouped_window(b, p, back_win_w, h, if back_win_w >= 48 { 2 } else { 1 }, 4),
+                            EffectiveWin::EdwardianSash | EffectiveWin::RecessedSash => window(b, p, back_win_w.min(42), h, 4),
+                        };
+                        b.at(f32::from(back_win_a), f32::from(sill), f32::from(plan.d), 4, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                        placed_any_back = true;
+                    }
+                }
+                if !placed_any_back {
+                    for pos in window_centers_in(44, plan.w - 44, 144) {
+                        let g_hi = round4(site.ground_between(BACK, f32::from(pos - 22), f32::from(pos + 22))[1]);
+                        let sill = (gp.lobby + 32).max(g_hi + 24);
+                        let h = (belt_top - 14 - sill).min(48);
+                        if h >= 24 {
+                            let win = window(b, p, 40, h, 14);
+                            b.at(f32::from(pos), f32::from(sill), f32::from(plan.d), 4, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                        }
+                    }
+                }
+            }
         }
         HouseTrade::Lobby => {
             let portal_a = if gp.single_storey {
@@ -3770,7 +3859,7 @@ pub fn build_ground_facade(
                     }
                 }
             }
-            if plan.back_street {
+            if plan.back_street && !plan.seam_on(BACK) {
                 for pos in window_centers_in(44, plan.w - 44, 156) {
                     let g_hi = round4(site.ground_between(BACK, f32::from(pos - 32), f32::from(pos + 32))[1]);
                     let sill = (gp.lobby + 34).max(g_hi + 28);
@@ -3837,6 +3926,17 @@ pub fn build_ground_facade(
                             let win = victorian_sash_window(b, p, 32, h, (k as u8 * 3) + 5);
                             b.at(wall_x, f32::from(sill), f32::from(o), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
                         }
+                    }
+                }
+            }
+            if plan.back_street && !plan.seam_on(BACK) {
+                for (k, pos) in window_centers_in(44, plan.w - 44, 136).into_iter().enumerate() {
+                    let g_hi = round4(site.ground_between(BACK, f32::from(pos - 18), f32::from(pos + 18))[1]);
+                    let sill = (gp.lobby + 20).max(g_hi + 16);
+                    let h = (plan.first() - SLAB - 16 - sill).min(72);
+                    if h >= 28 {
+                        let win = victorian_sash_window(b, p, 32, h, (k as u8 * 3) + 7);
+                        b.at(f32::from(pos), f32::from(sill), f32::from(plan.d), 4, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
                     }
                 }
             }
