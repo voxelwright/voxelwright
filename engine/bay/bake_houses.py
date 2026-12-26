@@ -207,7 +207,16 @@ DEFAULT_MIN_RECTANGULARITY = 0.78
 DEFAULT_STREET_OUT_CELLS = 5.0  # 0.5 m onto the sidewalk
 DEFAULT_RELEASE = hc.BAY / "450-city-paint/sf"
 DEFAULT_MEASURED_COLOURS = hc.BAY / "facade-colours/colours.jsonl"
+DEFAULT_COLOUR_TRAITS_V2 = Path.home() / ".village/ws4/traits/sf_city_priors_v2.arc1"
 DEFAULT_COLOUR_TRAITS = Path.home() / ".village/ws4/traits/sf_city_priors_v1.arc1"
+
+
+def default_colour_traits_path():
+    """Return the newest local priors-only `ARC1` trait file (`v2` if present, else `v1`), or `None`."""
+    for cand in (DEFAULT_COLOUR_TRAITS_V2, DEFAULT_COLOUR_TRAITS):
+        if cand.is_file():
+            return cand
+    return None
 DEFAULT_NHOODS_GEOJSON = hc.BAY / "facade-colours/nhoods.geojson"
 DEFAULT_MIN_COLOUR_TRUST = 1
 DEFAULT_MIN_HOOD_COLOUR_SUPPORT = 10
@@ -218,6 +227,7 @@ CONCRETE_EXCLUDED_HUES = frozenset({18, 19, 20, 21, 22, 23})
 CONCRETE_NEUTRAL_TONES = frozenset({0, 1, 7, 8, 9})
 SF_UTM_E0, SF_UTM_N0 = 500_000.0, 4_250_000.0
 WALL_COLOUR_SEED_SALT = 0x517CC1B727220A95
+WALL_COLOUR_ACCEPT_SALT = 0x9E3779B97F4A7C15
 BAY_NONE = -32768
 ALIGN_COS_10DEG = 0.9848  # cos(10°) for grouping collinear primary-front walls
 STREET_SIDE_COS = 0.80
@@ -1605,8 +1615,10 @@ def load_measured_colours(
         groups_map = {hp.key_of(k): str(v) for k, v in colour_groups_by_key.items() if v}
     elif colour_traits_path is not None:
         groups_map = load_colour_groups_from_arc1(colour_traits_path)
-    elif src_path.resolve() == DEFAULT_MEASURED_COLOURS.expanduser().resolve() and DEFAULT_COLOUR_TRAITS.is_file():
-        groups_map = load_colour_groups_from_arc1(DEFAULT_COLOUR_TRAITS)
+    elif src_path.resolve() == DEFAULT_MEASURED_COLOURS.expanduser().resolve():
+        default_traits = default_colour_traits_path()
+        if default_traits is not None:
+            groups_map = load_colour_groups_from_arc1(default_traits)
 
     by_key = {}
     hood_rows = {}
@@ -1751,20 +1763,68 @@ def _filter_pool_for_cladding(pool, cladding):
     return [int(ci) for ci in pool if _colour_allowed_for_cladding(ci, clad)]
 
 
-def _draw_from_pool_stable(raw_pool, cladding, draw_seed, min_clad):
-    """Draw deterministically from `raw_pool` without shifting colour when cladding changes between compatible finishes.
+def _palette_sort_key(ci):
+    """Deterministic perceptual sort key `(L*, a*, b*, ci)` so quantile draws stay visually stable under pool edits."""
+    lab = bt.engine_palette_lab()[int(ci)]
+    return (round(float(lab[0]), 2), round(float(lab[1]), 2), round(float(lab[2]), 2), int(ci))
 
-    Draws from the unfiltered pool first and keeps that colour whenever it already satisfies the cladding's
-    plausibility rule, redrawing from the filtered subset only when the base colour is disallowed for `cladding`.
+
+def _quantile_pick(pool, q):
+    """Pick deterministically from `pool` sorted perceptually by Lab using continuous quantile `q in [0, 1)`."""
+    ordered = sorted((int(ci) for ci in pool), key=_palette_sort_key)
+    return int(ordered[min(len(ordered) - 1, int(q * len(ordered)))])
+
+
+def _draw_from_pool_stable(raw_pool, cladding, draw_seed, min_clad, *, base_pool=None, accept_u=None):
+    """Draw deterministically from `raw_pool` with maximal stability across both group and cladding changes.
+
+    1. When `base_pool` (e.g. unconditioned neighbourhood or citywide pool) is supplied, draws a group-invariant
+       base colour `base_ci` by Lab-sorted quantile, then applies exact maximal coupling (`accept_u * P_base < P_target`,
+       redrawing from Lab-sorted excess `max(0, P_target - P_base)` only when rejected). That preserves exact `P_target`
+       marginals while keeping every plausible colour unchanged when `colour_group` changes (e.g. adding `use` or
+       flipping storeys).
+    2. Keeps the resulting colour whenever it already satisfies `_colour_allowed_for_cladding`, redrawing from the
+       cladding-filtered Lab-sorted subset only when disallowed.
     """
     if not raw_pool:
         return None
-    base_ci = int(raw_pool[draw_seed % len(raw_pool)])
-    if _colour_allowed_for_cladding(base_ci, cladding):
-        return base_ci
+    q = float(int(draw_seed) & 0xFFFF_FFFF) / float(1 << 32)
+    if base_pool and len(base_pool) > 0:
+        base_ci = _quantile_pick(base_pool, q)
+        if base_pool is raw_pool:
+            group_ci = base_ci
+        else:
+            cb = Counter(int(ci) for ci in base_pool)
+            ct = Counter(int(ci) for ci in raw_pool)
+            nb = float(len(base_pool))
+            nt = float(len(raw_pool))
+            pb = cb[base_ci] / nb
+            pt = ct[base_ci] / nt
+            u = q if accept_u is None else float(accept_u)
+            if pt > 0.0 and u * pb < pt:
+                group_ci = base_ci
+            else:
+                uniq = sorted(ct.keys(), key=_palette_sort_key)
+                excess = [(ci, max(0.0, ct[ci] / nt - cb[ci] / nb)) for ci in uniq]
+                tot = sum(w for _, w in excess)
+                if tot <= 1e-12:
+                    group_ci = _quantile_pick(raw_pool, q)
+                else:
+                    acc = 0.0
+                    group_ci = int(excess[-1][0])
+                    for ci, w in excess:
+                        acc += w / tot
+                        if q < acc:
+                            group_ci = int(ci)
+                            break
+    else:
+        group_ci = _quantile_pick(raw_pool, q)
+
+    if _colour_allowed_for_cladding(group_ci, cladding):
+        return group_ci
     filtered = _filter_pool_for_cladding(raw_pool, cladding)
     if len(filtered) >= min_clad:
-        return int(filtered[draw_seed % len(filtered)])
+        return _quantile_pick(filtered, q)
     return None
 
 
@@ -1783,8 +1843,9 @@ def select_measured_wall_ci(
     - Direct per-building photo colour (`measured_photo`) is permitted ONLY when `allow_direct_photo=True` and
       `is_protected=False`.
     - Otherwise draws deterministically from the narrowest supported pool conditioned on neighbourhood (when
-      non-protected) and 3-way architectural class (`tall_lobby` / `res_low` / `other`), preserving the base
-      pool draw whenever it is already valid for `cladding` so cladding changes never scramble compatible colours.
+      non-protected) and 3-way architectural class (`tall_lobby` / `res_low` / `other`), coupled against the
+      unconditioned base pool (`by_hood` or `citywide`) so adding or refining group/cladding fields never repaints
+      a building whose existing colour is already plausible in the new group and cladding.
     """
     if not measured_colours:
         return 0, "scheme"
@@ -1794,7 +1855,10 @@ def select_measured_wall_ci(
         if direct is not None and 1 <= int(direct) <= MAX_WALL_CI:
             return int(direct), "measured_photo"
     draw_seed = deterministic_seed(int(key_int) ^ WALL_COLOUR_SEED_SALT)
+    accept_u = float(deterministic_seed(int(key_int) ^ WALL_COLOUR_ACCEPT_SALT)) / float(1 << 32)
     min_clad = 3 if (cladding or "").strip().lower() in ("brick", "concrete", "stone") else 1
+    city_base = measured_colours.get("citywide") or ()
+    hood_base = None if (is_protected or not neighbourhood) else (measured_colours.get("by_hood") or {}).get(neighbourhood)
     if not is_protected and neighbourhood:
         if colour_group:
             ci = _draw_from_pool_stable(
@@ -1802,21 +1866,33 @@ def select_measured_wall_ci(
                 cladding,
                 draw_seed,
                 min_clad,
+                base_pool=hood_base or city_base,
+                accept_u=accept_u,
             )
             if ci is not None:
                 return ci, "measured_neighbourhood_group"
         ci = _draw_from_pool_stable(
-            (measured_colours.get("by_hood") or {}).get(neighbourhood), cladding, draw_seed, min_clad
+            hood_base,
+            cladding,
+            draw_seed,
+            min_clad,
+            base_pool=hood_base or city_base,
+            accept_u=accept_u,
         )
         if ci is not None:
             return ci, "measured_neighbourhood"
     if colour_group:
         ci = _draw_from_pool_stable(
-            (measured_colours.get("by_group") or {}).get(colour_group), cladding, draw_seed, min_clad
+            (measured_colours.get("by_group") or {}).get(colour_group),
+            cladding,
+            draw_seed,
+            min_clad,
+            base_pool=city_base,
+            accept_u=accept_u,
         )
         if ci is not None:
             return ci, "measured_citywide_group"
-    ci = _draw_from_pool_stable(measured_colours.get("citywide") or (), cladding, draw_seed, 1)
+    ci = _draw_from_pool_stable(city_base, cladding, draw_seed, 1, base_pool=city_base, accept_u=accept_u)
     if ci is not None:
         return ci, "measured_citywide"
     return 0, "scheme"
@@ -2397,10 +2473,10 @@ def map_house_record(
         if g2.get("balconies") or "balcony" in obs_sockets or "balconies" in obs_sockets:
             ornament2 |= ORN2_BALCONY
 
-        # 7b. Era/use/cladding window sash colour (`ORN2_DARK_SASH`) grounded in direct sash inspection of
-        #     non-reserved SF street photos (clapboard 0% dark, pre-1946 stucco ~15% dark, 1946-1979 residential
-        #     stucco ~25% dark, 1946-1979 commercial/civic/industry stucco 100% dark, 1980-on stucco ~70% dark,
-        #     brick ~25% dark, concrete/1f-garage/arched-historic 100% dark).
+        # 7b. Provisional era/use/cladding window sash colour (`ORN2_DARK_SASH`) estimated from readable
+        #     non-reserved SF street photos (modest per-cell sample sizes; clapboard 0% dark, pre-1946 stucco
+        #     ~15% dark, 1946-1979 residential stucco ~25% dark, 1946-1979 commercial/civic/industry stucco dark,
+        #     1980-on stucco ~70% dark, brick ~25% dark, concrete/1f-garage/arched-historic dark).
         eff_skin_sash = skin if (skin in CLADDING_CODES and skin != "auto") else STYLE_DEFAULT_CLADDING.get(style_name, "stucco")
         sash_seed = deterministic_seed(int(primary_seed) ^ 0x5A54_C010)
         want_dark_sash = False

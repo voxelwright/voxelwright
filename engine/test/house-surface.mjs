@@ -117,6 +117,82 @@ function seamScene(degrees, lookUp) {
     along: [c, 0, s],
   }
 }
+/**
+ * Realistic rotated facade combining whole-cell wall rows with fine-cell projecting belt, sill, lintel,
+ * vertical jamb casings, and a deep 6-quarter recessed window opening (#2580). Verifies:
+ * 1. Real projecting belt/sill/lintel undersides and tops keep horizontal faces (<= 1% corrupted),
+ * 2. Vertical jamb edges beside recessed whole-cell walls resolve onto the upright front normal (>= 96%),
+ * 3. Deep recessed window reveals keep their sideways reveal normal (>= 95%, never flattened).
+ */
+function facadeScene(degrees, lookUp) {
+  const turn = (degrees * Math.PI) / 180, origin = [6.3 + (degrees > 0 ? 5 : 0), degrees > 0 ? 5.2 : 13.1]
+  const c = Math.cos(turn), s = Math.sin(turn)
+  const point = (a, o, y) => [origin[0] + (a * c - o * s) / 4, y / 4, origin[1] + (a * s + o * c) / 4]
+  const grids = [{ from: origin, turn, a: [0, 72], o: [-24, 40], y: [8, 96] }]
+  const boxes = [
+    [0, [0, 48], [0, 40], [8, 44]],
+    [0, [0, 48], [0, 40], [68, 96]],
+    [0, [0, 18], [0, 40], [44, 68]],
+    [0, [30, 48], [0, 40], [44, 68]],
+    [0, [18, 30], [6, 40], [44, 68]],
+    [0, [0, 48], [-3, 0], [24, 28]],
+    [0, [15, 33], [-3, 0], [40, 44]],
+    [0, [15, 33], [-2, 0], [68, 72]],
+    [0, [15, 18], [-2, 2], [44, 68]],
+    [0, [30, 33], [-2, 2], [44, 68]],
+  ]
+  const pool = new Uint32Array(N ** 3 * 3)
+  const isFine = new Uint8Array(N ** 3)
+  const fineTouch = (u, w, y) =>
+    (y >= 24 && y < 28 && u >= 0 && u < 48 && w >= -3 && w < 2) ||
+    (y >= 40 && y < 44 && u >= 15 && u < 33 && w >= -3 && w < 2) ||
+    (y >= 68 && y < 72 && u >= 15 && u < 33 && w >= -2 && w < 2) ||
+    (y >= 44 && y < 68 && ((u >= 15 && u < 18) || (u >= 30 && u < 33)) && w >= -2 && w < 2) ||
+    (y >= 44 && y < 68 && u >= 18 && u < 30 && w >= -3 && w < 6)
+  for (let y = 8; y < 96; y++) for (let z = 0; z < Q; z++) for (let x = 0; x < Q; x++) {
+    const [u, w] = local(grids[0], (x + 0.5) / 4, (z + 0.5) / 4)
+    if (fineTouch(u, w, y)) isFine[(x >> 2) + N * ((z >> 2) + N * (y >> 2))] = 1
+  }
+  for (let cy = 2; cy < 24; cy++) for (let cz = 0; cz < N; cz++) for (let cx = 0; cx < N; cx++) {
+    const cell = cx + N * (cz + N * cy)
+    if (isFine[cell]) continue
+    const [u, w] = local(grids[0], cx + 0.5, cz + 0.5)
+    if (u >= 0 && u < 48 && w >= 0 && w < 40) {
+      pool[cell * 3] = 0xffffffff
+      pool[cell * 3 + 1] = 0xffffffff
+      pool[cell * 3 + 2] = UNIFORM | WHOLE | BRICK
+    }
+  }
+  const heldQ = (u, w, y) => {
+    if (y >= 44 && y < 68 && u >= 18 && u < 30 && w >= -3 && w < 6) return false
+    if (u >= 0 && u < 48 && w >= 0 && w < 40 && y >= 8 && y < 96) return true
+    if (y >= 24 && y < 28 && u >= 0 && u < 48 && w >= -3 && w < 0) return true
+    if (y >= 40 && y < 44 && u >= 15 && u < 33 && w >= -3 && w < 0) return true
+    if (y >= 68 && y < 72 && u >= 15 && u < 33 && w >= -2 && w < 0) return true
+    if (y >= 44 && y < 68 && ((u >= 15 && u < 18) || (u >= 30 && u < 33)) && w >= -2 && w < 2) return true
+    return false
+  }
+  for (let y = 8; y < 96; y++) for (let z = 0; z < Q; z++) for (let x = 0; x < Q; x++) {
+    const cell = (x >> 2) + N * ((z >> 2) + N * (y >> 2))
+    if (!isFine[cell]) continue
+    const [u, w] = local(grids[0], (x + 0.5) / 4, (z + 0.5) / 4)
+    if (!heldQ(u, w, y)) continue
+    const bit = (x & 3) + 4 * ((z & 3) + 4 * (y & 3))
+    pool[cell * 3 + (bit >> 5)] |= 1 << (bit & 31)
+    pool[cell * 3 + 2] = UNIFORM | BRICK
+  }
+  const words = [origin[0], origin[1], c, s, 0, 72, -24, 40, 2, 24, 0, 0, 1]
+  const mid = point(24, 0, 0)
+  const plane = [mid[0], mid[2], 6.0, s, -c, 2.0, 24.0, 0, 0, 0]
+  return {
+    facade: true,
+    name: `facade belt/sill/jamb at ${degrees} degrees (${lookUp ? 'looking up' : 'looking down'})`,
+    grids, boxes, pool, words, plane,
+    eye: point(24 + (lookUp ? 12 : -12), -52, lookUp ? 16 : 82),
+    aim: point(24, 0, 50),
+    along: [c, 0, s],
+  }
+}
 /** Where a ray meets the solids themselves: how far, and which way the face looks. */
 function truth({ grids, boxes }, eye, rd) {
   let best = { t: Infinity }
@@ -223,6 +299,7 @@ ${HOUSE_SURFACE}
 const scenes = [
   ...[-9.45, 9.45, 31, 3, 45, -45].flatMap((d) => [scene(d, 0), scene(d, -1), scene(d, 1), scene(d, 0.3, true), ...[1, 2].flatMap((thick) => [scene(d, 0.5, true, thick), scene(d, 1.4, false, thick)])]),
   ...[9.45, 31].flatMap((d) => [seamScene(d, true), seamScene(d, false)]),
+  ...[9.45, 31].flatMap((d) => [facadeScene(d, true), facadeScene(d, false)]),
 ]
 const server = createServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>house</title>') })
 await new Promise((done) => server.listen(0, '127.0.0.1', done))
@@ -297,6 +374,43 @@ try {
       if (!s.lookUp) {
         check(seam.paveAll >= 100 && seam.paveTouched === 0, `${s.name}: ${seam.paveTouched}/${seam.paveAll} sidewalk pavement pixels touched (must be 0)`)
       }
+      continue
+    }
+    if (s.facade) {
+      const f = { projAll: 0, projBad: 0, jambAll: 0, jambOk: 0, revAll: 0, revOk: 0 }
+      const frontN = [Math.sin(s.grids[0].turn), -Math.cos(s.grids[0].turn)]
+      for (let i = 0; i < outs.length; i += 12) {
+        const rd = outs.slice(i, i + 3), t = outs[i + 3], [, packed, face] = outs.slice(i + 4, i + 7)
+        if (!t) continue
+        const p = [s.eye[0] + rd[0] * t, s.eye[1] + rd[1] * t, s.eye[2] + rd[2] * t]
+        const [u, w] = local(s.grids[0], p[0], p[2])
+        const yq = p[1] * 4
+        const real = truth(s, s.eye, rd)
+        if (!isFinite(real.t)) continue
+        const angle = packed > 0 ? ((packed - 1) & 4095) * 2 * Math.PI / 4096 : 0
+        const gotN = packed > 0 ? [Math.sin(angle), Math.cos(angle)] : null
+        if (!real.upright && (face === 3 || face === 4) && w < -0.3) {
+          f.projAll++
+          if (packed > 0) f.projBad++
+        }
+        if (real.upright && face !== 3 && face !== 4 && yq >= 45 && yq <= 67) {
+          const dFront = Math.abs(real.n[0] * frontN[0] + real.n[1] * frontN[1])
+          if (dFront < 0.05 && w > 0.4 && w < 5.5 && (Math.abs(u - 18) < 1.2 || Math.abs(u - 30) < 1.2)) {
+            f.revAll++
+            if (gotN && gotN[0] * real.n[0] + gotN[1] * real.n[1] > 0.99) f.revOk++
+          } else if (dFront > 0.99 && (Math.abs(u - 15) < 2.5 || Math.abs(u - 33) < 2.5) && Math.abs(u - 15) > 0.3 && Math.abs(u - 33) > 0.3) {
+            f.jambAll++
+            if (gotN && gotN[0] * real.n[0] + gotN[1] * real.n[1] > 0.99) f.jambOk++
+          }
+        }
+      }
+      const pct = (v, n) => `${n ? (100 * v / n).toFixed(1) : '0.0'}%`
+      check(f.projAll >= 300 && f.projBad <= 0.01 * f.projAll,
+        `${s.name}: ${pct(f.projBad, f.projAll)} (${f.projBad}/${f.projAll}) real projecting ledge undersides/tops corrupted (max 1%)`)
+      check(f.jambAll >= 1500 && f.jambOk >= 0.96 * f.jambAll,
+        `${s.name}: ${pct(f.jambOk, f.jambAll)} of ${f.jambAll} vertical jamb-edge rays face upright front (min 96%)`)
+      check(f.revAll >= 200 && f.revOk >= 0.95 * f.revAll,
+        `${s.name}: ${pct(f.revOk, f.revAll)} of ${f.revAll} deep recessed window reveal rays keep reveal normal (min 95%)`)
       continue
     }
     if (s.pane) {

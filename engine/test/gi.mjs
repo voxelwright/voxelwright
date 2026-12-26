@@ -1482,6 +1482,117 @@ fn main() {
     const rotMin = Math.min(...rotCols), rotMax = Math.max(...rotCols)
     const rotAvg = rotCols.reduce((a, b) => a + b, 0) / rotCols.length
     const rotRippleRatio = (rotMax - rotMin) / Math.max(rotAvg, 1e-5)
+
+    // Test 5B: Adding a 1.6 m (2-voxel) projecting cornice ledge at y=14 on the same 18.4-deg rotated wall
+    // must preserve authentic under-ledge shade (proving `rotClear` does not skip past real architectural overhangs).
+    const rotLedgeScene = (() => {
+      const s = createVoxelScene()
+      const { nx, nz, p0x, p0z } = rotScene
+      s.box(8, 5, 8, 55, 5, 55, 0.25, 0.26, 0.28)
+      const halfSpan = 0.5 * VOX * (Math.abs(nx) + Math.abs(nz))
+      for (let z = 12; z < 52; z++) {
+        for (let x = 12; x < 52; x++) {
+          const dist = ((x + 0.5) * VOX - p0x) * nx + ((z + 0.5) * VOX - p0z) * nz
+          if (dist <= halfSpan && dist >= -halfSpan - 2.0) {
+            s.box(x, 6, z, x, 20, z, 0.78, 0.80, 0.82)
+          } else if (dist > halfSpan && dist <= halfSpan + 2 * VOX) {
+            s.box(x, 14, z, x, 14, z, 0.78, 0.80, 0.82)
+          }
+        }
+      }
+      return s.upload()
+    })()
+    for (let i = 0; i < 6; i++) {
+      const enc = device.createCommandEncoder()
+      rotGi.inject(enc, { cameraPosCells: rotCam.eye, source: rotLedgeScene.source, sunDir: rotSun, sunIrradiance: [3.2, 3.0, 2.7], sky: rotSky, reset: i === 0 })
+      device.queue.submit([enc.finish()])
+    }
+    for (let f = 0; f < 20; f++) {
+      const enc = device.createCommandEncoder()
+      rotGi.traceAndDenoise(enc, {
+        depth: rotDepth.createView(), normal: rotNorm.createView(), velocity: rotVel.createView(),
+        renderSize: [rotW, rotH], allocSize: [rotW, rotH],
+        camera: { ...rotCam, aspect: rotW / rotH, near: rotNear, far: rotFar },
+        sunDir: rotSun, sky: rotSky, mode: giMod.GI_MODE_STOCHASTIC, spp: 2, reset: f === 0,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const rotLedgeRead = await readRgba16f2D(rotGi.giTexture, rotW, rotH)
+    const sampleBandY = (buf, loY, hiY) => {
+      let s = 0, c = 0
+      for (let y = 0; y < rotH; y++) {
+        const wy = 12 * VOX + 90 * rotCam.tanHalf * (1 - 2 * (y + 0.5) / rotH)
+        if (wy < loY || wy > hiY) continue
+        for (let x = Math.floor(rotW * 0.35); x < Math.floor(rotW * 0.65); x++) {
+          const i = (y * rotW + x) * 4
+          s += luma(buf[i], buf[i + 1], buf[i + 2]); c++
+        }
+      }
+      return s / Math.max(c, 1)
+    }
+    // Just below the y=14 ledge (wy in 12..13.5 VOX = 96..108) vs open wall at the same height
+    const rotOpenUnder = sampleBandY(rotRead.data, 12 * VOX, 13.5 * VOX)
+    const rotLedgeUnder = sampleBandY(rotLedgeRead.data, 12 * VOX, 13.5 * VOX)
+    rotLedgeScene.destroy()
+
+    // Test 5C: Oblique 18.4-deg rotated wall meeting a protruding sloped-sidewalk voxel at y=6 with a sealed dark
+    // interior room immediately behind it must escape upward into open street air rather than stepping downward into
+    // earth or backward behind the thin oblique wall into the dark room (prevents dark blotches at sloped wall bases).
+    const rotBaseScene = (() => {
+      const s = createVoxelScene()
+      const { nx, nz, p0x, p0z } = rotScene
+      s.box(8, 5, 8, 55, 5, 55, 0.25, 0.26, 0.28)
+      const halfSpan = 0.5 * VOX * (Math.abs(nx) + Math.abs(nz))
+      for (let z = 12; z < 52; z++) {
+        for (let x = 12; x < 52; x++) {
+          const dist = ((x + 0.5) * VOX - p0x) * nx + ((z + 0.5) * VOX - p0z) * nz
+          if (dist <= halfSpan && dist >= -halfSpan - 2.0) {
+            s.box(x, 6, z, x, 20, z, 0.78, 0.80, 0.82)
+          } else if (dist > halfSpan && dist <= halfSpan + 3 * VOX) {
+            // Protruding 1-voxel sloped sidewalk step right in front of the wall base (y=6).
+            s.box(x, 6, z, x, 6, z, 0.28, 0.28, 0.28)
+          } else if (dist < -halfSpan - 2.0 && dist >= -halfSpan - 7 * VOX) {
+            // Sealed dark interior room behind the wall (roof at y=20, back wall at -7*VOX).
+            s.box(x, 20, z, x, 20, z, 0.40, 0.40, 0.40)
+            if (dist < -halfSpan - 6 * VOX) {
+              s.box(x, 6, z, x, 20, z, 0.40, 0.40, 0.40)
+            }
+          }
+        }
+      }
+      return s.upload()
+    })()
+    for (let i = 0; i < 6; i++) {
+      const enc = device.createCommandEncoder()
+      rotGi.inject(enc, { cameraPosCells: rotCam.eye, source: rotBaseScene.source, sunDir: rotSun, sunIrradiance: [3.2, 3.0, 2.7], sky: rotSky, reset: i === 0 })
+      device.queue.submit([enc.finish()])
+    }
+    for (let f = 0; f < 20; f++) {
+      const enc = device.createCommandEncoder()
+      rotGi.traceAndDenoise(enc, {
+        depth: rotDepth.createView(), normal: rotNorm.createView(), velocity: rotVel.createView(),
+        renderSize: [rotW, rotH], allocSize: [rotW, rotH],
+        camera: { ...rotCam, aspect: rotW / rotH, near: rotNear, far: rotFar },
+        sunDir: rotSun, sky: rotSky, mode: giMod.GI_MODE_STOCHASTIC, spp: 2, reset: f === 0,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const rotBaseRead = await readRgba16f2D(rotGi.giTexture, rotW, rotH)
+    // Sample wall pixels inside the y=6..6.85*VOX band right behind the protruding sidewalk step (min across columns).
+    const rotBaseCols = []
+    for (let x = Math.floor(rotW * 0.25); x < Math.floor(rotW * 0.75); x++) {
+      let s = 0, c = 0
+      for (let y = 0; y < rotH; y++) {
+        const wy = 12 * VOX + 90 * rotCam.tanHalf * (1 - 2 * (y + 0.5) / rotH)
+        if (wy < 6.05 * VOX || wy > 6.85 * VOX) continue
+        const i = (y * rotW + x) * 4
+        s += luma(rotBaseRead.data[i], rotBaseRead.data[i + 1], rotBaseRead.data[i + 2]); c++
+      }
+      if (c > 0) rotBaseCols.push(s / c)
+    }
+    const rotBaseMin = rotBaseCols.length ? Math.min(...rotBaseCols) : 0
+    const rotBaseAvg = rotBaseCols.length ? rotBaseCols.reduce((a, b) => a + b, 0) / rotBaseCols.length : 0
+    rotBaseScene.destroy()
     rotGi.destroy(); rotScene.destroy(); rotDepth.destroy(); rotNorm.destroy(); rotVel.destroy(); rotUbo.destroy()
 
     await device.queue.onSubmittedWorkDone()
@@ -1565,8 +1676,12 @@ fn main() {
         rotMax,
         rotAvg,
         rotRippleRatio,
-        nonFinite: rotRead.nonFinite,
-        negatives: rotRead.negatives,
+        rotOpenUnder,
+        rotLedgeUnder,
+        rotBaseMin,
+        rotBaseAvg,
+        nonFinite: rotRead.nonFinite + rotLedgeRead.nonFinite + rotBaseRead.nonFinite,
+        negatives: rotRead.negatives + rotLedgeRead.negatives + rotBaseRead.negatives,
       },
       faults: [...gpu.faults],
     }
@@ -1650,9 +1765,18 @@ fn main() {
     `Test 4 (dynamic res 0.50x/0.75x/1.0x & GI_WGSL probe): reallocs=${t4.statsAfterDyn.reallocs}, frames=${t4.statsAfterDyn.frames}, nonFinite=${t4.dynNonFinite}, GI_WGSL=${t4.wgslProbeOk}`,
   )
   const t5 = report.test5
+  const ledgeShadeDrop = (t5.rotOpenUnder - t5.rotLedgeUnder) / Math.max(t5.rotOpenUnder, 1e-5)
   check(
     t5.rotRippleRatio < 0.05 && t5.rotAvg > 0.3 && t5.nonFinite === 0 && t5.negatives === 0,
     `Test 5 (oblique 18.4-deg rotated wall, zero Cascade-0 staircase bands): ripple=${(t5.rotRippleRatio * 100).toFixed(2)}% (min=${t5.rotMin.toFixed(3)}, max=${t5.rotMax.toFixed(3)}, avg=${t5.rotAvg.toFixed(3)})`,
+  )
+  check(
+    ledgeShadeDrop > 0.06 && ledgeShadeDrop < 0.35 && t5.rotLedgeUnder > 0.3,
+    `Test 5B (oblique 18.4-deg rotated wall preserves 1.6 m cornice ledge shade): under-ledge=${t5.rotLedgeUnder.toFixed(3)} vs open=${t5.rotOpenUnder.toFixed(3)} (-${(ledgeShadeDrop * 100).toFixed(1)}%)`,
+  )
+  check(
+    t5.rotBaseMin > 0.30 && t5.rotBaseAvg > 0.40 && t5.nonFinite === 0 && t5.negatives === 0,
+    `Test 5C (oblique 18.4-deg rotated wall base over protruding sidewalk stays bright, zero interior/earth escape): min=${t5.rotBaseMin.toFixed(3)}, avg=${t5.rotBaseAvg.toFixed(3)}`,
   )
   check(
     report.faults.length === 0,

@@ -307,6 +307,38 @@ class ScoreBlindTests(unittest.TestCase):
         self.assertEqual(sb.predict_flat_window_count(b_narrow, {"bay": "none", "windows": "grouped", "skin": "stucco"}, 3), 2)
         self.assertEqual(sb.predict_flat_window_count(b_wide, {"bay": "none", "windows": "sash", "skin": "brick"}, 3), 4)
 
+    def test_window_count_matches_rust_parity_matrix(self):
+        # Exact 24-case parity matrix mirrored in `engine/core/src/houses/tests.rs::flat_window_count_matches_python_score_blind_parity_matrix`.
+        cases = [
+            (200, 2, "grouped", False, False, 1),
+            (304, 3, "grouped", False, False, 2),
+            (440, 3, "grouped", False, False, 3),
+            (600, 3, "grouped", False, False, 3),
+            (824, 3, "grouped", False, False, 4),
+            (1120, 4, "grouped", False, False, 6),
+            (240, 2, "ribbon", False, False, 1),
+            (480, 2, "ribbon", False, False, 2),
+            (736, 3, "ribbon", False, False, 3),
+            (1040, 4, "ribbon", False, False, 5),
+            (240, 3, "sash", False, False, 2),
+            (480, 3, "sash", False, False, 3),
+            (800, 4, "sash", False, False, 4),
+            (240, 3, "sash", False, True, 1),
+            (520, 3, "sash", False, True, 3),
+            (824, 3, "sash", False, True, 4),
+            (1120, 5, "sash", False, True, 6),
+            (160, 2, "sash", True, False, 1),
+            (416, 2, "sash", True, False, 3),
+            (680, 2, "sash", True, False, 5),
+            (200, 4, "sash", True, False, 2),
+            (360, 4, "sash", True, False, 4),
+            (560, 4, "sash", True, False, 6),
+            (840, 4, "sash", True, False, 10),
+        ]
+        for w_q, total_floors, win_mode, arched, brick, want in cases:
+            got = sb.flat_window_count_for_width(w_q, total_floors, win_mode=win_mode, arched=arched, brick=brick)
+            self.assertEqual(got, want, f"drift on w_q={w_q} floors={total_floors} mode={win_mode} arched={arched} brick={brick}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -289,6 +289,34 @@ def _pct(ok, n):
     return round(100.0 * ok / n, 1) if n else None
 
 
+def flat_window_count_for_width(w_q, total_floors, *, win_mode="grouped", arched=False, brick=False):
+    """Exact mirror of `engine/core/src/houses/common.rs::plan_upper_layout` flat-front upper window count.
+
+    Verified bit-for-bit against Rust `plan_upper_layout` across widths, styles, and floor counts in both
+    `engine/core/src/houses/tests.rs` and `engine/bay/test_score_blind.py`.
+    """
+    min_sym_w = 140 if arched else 160
+    if int(total_floors or 0) < 2 or int(w_q) < min_sym_w:
+        return None
+    # WALL (8) + 18 on each side => lo = 26, hi = w - 26 => span = max(40, w - 52).
+    span = max(40, int(w_q) - 52)
+    rust_round = lambda v: int(v + 0.5)  # f32::round() for positive spans
+    if arched:
+        if int(total_floors) >= 3 and span >= 96:
+            return max(1, min(6, rust_round(span / 160.0))) * 2
+        return max(1, min(8, rust_round(span / 124.0)))
+    wide_t = max(0.0, min(1.0, (span - 260.0) / 340.0))
+    if brick:
+        pitch = 132.0 + 60.0 * wide_t
+    elif win_mode == "ribbon":
+        pitch = 168.0 + 28.0 * wide_t
+    elif win_mode == "sash":
+        pitch = 120.0 + 48.0 * wide_t
+    else:
+        pitch = 132.0 + 52.0 * wide_t
+    return max(1, min(10, rust_round(span / pitch)))
+
+
 def predict_flat_window_count(building, pred_rules, pred_floors):
     """Mirror `engine/core/src/houses/common.rs::plan_upper_layout` flat-front upper window count for supporting score."""
     if (pred_floors or 0) < 2 or pred_rules.get("bay") not in ("none", None):
@@ -302,28 +330,18 @@ def predict_flat_window_count(building, pred_rules, pred_floors):
         frs = building.get("fronts") or ()
         if frs:
             w_m = frs[0].get("length_m")
-    if not w_m or float(w_m) < 3.5:
+    if not w_m:
         return None
-    w_q = int(round(float(w_m) * 40.0))
-    span = max(40, w_q - 52)
+    w_q = int(float(w_m) * 40.0 + 0.5)
     f = hp.features(building)
     arched = f["use"] == "civic" and f["period"] in ("to-1906", "1907-1929")
-    if arched:
-        if pred_floors >= 3 and span >= 96:
-            return max(1, min(6, int(round(span / 160.0)))) * 2
-        return max(1, min(8, int(round(span / 124.0))))
-    ws = pred_rules.get("windows") or "grouped"
-    skin = pred_rules.get("skin")
-    wide_t = max(0.0, min(1.0, (span - 260.0) / 340.0))
-    if skin == "brick":
-        pitch = 132.0 + 60.0 * wide_t
-    elif ws == "ribbon":
-        pitch = 168.0 + 28.0 * wide_t
-    elif ws == "sash":
-        pitch = 120.0 + 48.0 * wide_t
-    else:
-        pitch = 132.0 + 52.0 * wide_t
-    return max(1, min(10, int(round(span / pitch))))
+    return flat_window_count_for_width(
+        w_q,
+        pred_floors,
+        win_mode=pred_rules.get("windows") or "grouped",
+        arched=arched,
+        brick=(pred_rules.get("skin") == "brick"),
+    )
 
 
 def _summarize_structural(records):
@@ -554,8 +572,9 @@ def score_blind(
             if supports_group:
                 ct_path = colour_traits_path
                 if ct_path is None and Path(colours_path).expanduser().resolve() == bh.DEFAULT_MEASURED_COLOURS.expanduser().resolve():
-                    if bh.DEFAULT_COLOUR_TRAITS.is_file():
-                        ct_path = bh.DEFAULT_COLOUR_TRAITS
+                    ct_path = bh.default_colour_traits_path() if hasattr(bh, "default_colour_traits_path") else (
+                        bh.DEFAULT_COLOUR_TRAITS if bh.DEFAULT_COLOUR_TRAITS.is_file() else None
+                    )
                 if ct_path is not None and Path(ct_path).expanduser().is_file():
                     colour_groups = bh_mod.load_colour_groups_from_arc1(ct_path)
 

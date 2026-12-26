@@ -1,4 +1,4 @@
-import { WALL_AT, WALL_SIDE, WALL_WORDS } from './wall-surface.ts'
+import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_WORDS } from './wall-surface.ts'
 
 // The quarter cells of a whole building (#2580) drawn on the grid they were told in. The world holds them on its own grid,
 // so on a lot that lies at any other bearing each moulding, sash and shelf is a flight of 2.5 cm steps, one to 15 cm at
@@ -150,37 +150,54 @@ fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
   var n = toMain;
   // (Past here the trace meets whole cells, and a riser is a step of those.)
   let seen = t * g.pixel < 0.25;
+  var capShift = 0.0;
+  var hasCapShift = false;
   if (capFace) {
     // At a 10 cm seam between a quarter-cell trim/window row and a whole-cell wall row below/above,
-    // a rotated facade's quarter cells can project 2.5-5 cm past the recessed whole cell, exposing a thin
-    // horizontal lip (face 3/4) that renders as dark dashes across the wall. Project ONLY those exact
-    // whole-cell-boundary lips where a solid whole wall continues immediately inward across the seam.
+    // a recessed whole cell exposes a horizontal lip (face 3/4) BEHIND the true wall plane. Real projecting
+    // ledges (sills, belts, lintels, parapets) sit IN FRONT of the wall plane (bestOut > 0.0) and stay horizontal.
     let into = quarter + vec3i(corner.x, 0, corner.y) * 4;
     let onSeam = (face == 4u && (into.y & 3) == 0) || (face == 3u && (into.y & 3) == 3);
     if (!onSeam || !seen) { return none; }
     let cAdj = (into >> vec3u(2u)) + vec3i(0, select(-1, 1, face == 3u), 0) - g.level[0].cells;
     if (kindExactAt(cAdj, 0u) != 0u) { return none; }
-    let nA = along * select(1.0, -1.0, dot(rd.xz, along) > 0.0);
-    let nB = across * select(1.0, -1.0, dot(rd.xz, across) > 0.0);
-    let tA = -dot(rd.xz, nA);
-    let tB = -dot(rd.xz, nB);
-    let stepA1 = vec3i(i32(round(nA.x * 1.2)), 0, i32(round(nA.y * 1.2)));
-    let stepA2 = vec3i(i32(round(nA.x * 2.4)), 0, i32(round(nA.y * 2.4)));
-    let stepB1 = vec3i(i32(round(nB.x * 1.2)), 0, i32(round(nB.y * 1.2)));
-    let stepB2 = vec3i(i32(round(nB.x * 2.4)), 0, i32(round(nB.y * 2.4)));
-    let openA = tA > 0.05 && (!quarterHeld(into + stepA1) || !quarterHeld(into + stepA2));
-    let openB = tB > 0.05 && (!quarterHeld(into + stepB1) || !quarterHeld(into + stepB2));
-    if (!openA && !openB) { return none; }
-    let pickA = openA && (!openB || tA >= tB);
-    let cand = select(nB, nA, pickA);
-    // Confirm a solid whole-cell wall continues immediately inward across the 10 cm seam (never flatten real roofs/overhangs).
-    let inXZ = vec2i(floor(middle - cand * 0.9)) + corner - g.level[0].cells.xz;
+    let localCell = vec2i(floor(middle));
+    if (any(localCell < vec2i(0)) || any(localCell >= vec2i(${WALL_BIN * WALL_SIDE}))) { return none; }
+    let bin = localCell / ${WALL_BIN};
+    let list = u32(roadField[${WALL_AT + 4} + bin.y * ${WALL_SIDE} + bin.x]);
+    let pFirst = ${WALL_AT}u + list / ${WALL_SLOTS}u;
+    let pCount = list % ${WALL_SLOTS}u;
+    if (pCount == 0u) { return none; }
+    var bestCost = 1e9;
+    var bestOut = 1e9;
+    var bestN = vec2f(0.0);
+    var bestOrig = vec2f(0.0);
+    for (var pi = 0u; pi < pCount; pi++) {
+      let pk = planes + u32(roadField[pFirst + pi]) * ${WALL_PLANE}u;
+      if (((u32(roadField[pk + 9u]) >> 10u) & 1u) != 0u) { continue; }
+      let pn = vec2f(roadField[pk + 3u], roadField[pk + 4u]);
+      let pTow = -dot(rd.xz, pn);
+      if (pTow < 0.05) { continue; }
+      let pOrig = vec2f(roadField[pk], roadField[pk + 1u]);
+      let away = middle - pOrig;
+      let pOut = dot(away, pn);
+      if (pOut < -0.85 || pOut > 3.0) { continue; }
+      if (abs(dot(away, vec2f(pn.y, -pn.x))) > roadField[pk + 2u] + 0.75) { continue; }
+      if (high < roadField[pk + 5u] - 0.5 || high > roadField[pk + 6u] + 0.5) { continue; }
+      let cost = abs(pOut);
+      if (cost < bestCost) { bestCost = cost; bestOut = pOut; bestN = pn; bestOrig = pOrig; }
+    }
+    if (bestCost >= 1e8 || bestOut > 0.0) { return none; }
+    let inXZ = vec2i(floor(middle - bestN * 0.85)) + corner - g.level[0].cells.xz;
     let kIn = kindExactAt(vec3i(inXZ.x, cAdj.y, inXZ.y), 0u);
     if (kIn == 0u || (kIn & 64u) != 0u) { return none; }
-    n = cand;
+    n = bestN;
+    capShift = dot(p.xz - bestOrig, bestN) / (-dot(rd.xz, bestN));
+    hasCapShift = true;
   } else if (dot(rd.xz, toOther) < -0.015) {
     // Behind a riser, past the met face, lies the cell one in from the other way's side.
-    let behind = vec3i(faceN) - select(vec3i(i32(sign(toOther.x)), 0, 0), vec3i(0, 0, i32(sign(toOther.y))), abs(faceN.x) > 0.5);
+    let stepOtherOut = select(vec3i(i32(sign(toOther.x)), 0, 0), vec3i(0, 0, i32(sign(toOther.y))), abs(faceN.x) > 0.5);
+    let behind = vec3i(faceN) - stepOtherOut;
     let into = quarter + vec3i(corner.x, 0, corner.y) * 4;
     let near45 = abs(mainLean - otherLean) < 0.02;
     if (seen) {
@@ -190,7 +207,6 @@ fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
       if (near45) {
         // At ~45 degrees both grid axes lean equally onto the cube face: step perpendicular to faceN
         // (±0.707 along each candidate normal, immune to ±0 diagonal rounding) to see which side is open air.
-        let stepOtherOut = select(vec3i(i32(sign(toOther.x)), 0, 0), vec3i(0, 0, i32(sign(toOther.y))), abs(faceN.x) > 0.5);
         let outOpen = !quarterHeld(into + stepOtherOut);
         let inSolid = quarterHeld(into - stepOtherOut);
         if (outOpen && inSolid) {
@@ -206,6 +222,29 @@ fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
         }
       } else if (nearOther && heldOther) {
         n = toOther;
+      } else if (!quarterHeld(into + stepOtherOut)) {
+        // 1. toMain is backfacing (a real toMain face cannot be hit from behind): must be a toOther step riser.
+        let mainBack = nearOther && dot(rd.xz, toMain) >= -0.004;
+        // 2. Fine-to-whole vertical wall seam: the cell at \`into + behind\` is an empty recessed whole-cell column,
+        //    while solid whole-cell wall continues immediately inward along -toOther (never flattens deep window reveals).
+        var wholeWallSeam = false;
+        if (!mainBack) {
+          let cNext = ((into + vec3i(faceN)) >> vec3u(2u)) - g.level[0].cells;
+          let cBehind = ((into + behind) >> vec3u(2u)) - g.level[0].cells;
+          if (kindExactAt(cNext, 0u) == 0u || kindExactAt(cBehind, 0u) == 0u) {
+            let inXZ = vec2i(floor(middle + faceN.xz * 0.25 - toOther * 0.85)) + corner - g.level[0].cells.xz;
+            let kWhole = kindExactAt(vec3i(inXZ.x, (into.y >> 2) - g.level[0].cells.y, inXZ.y), 0u);
+            wholeWallSeam = kWhole != 0u && (kWhole & 64u) == 0u;
+          }
+        }
+        // 3. Narrow projecting trim front-face riser near its corner (where \`into + behind\` steps past the trim edge).
+        let outMain = dot(d, toMain);
+        let gapOther = ceil(out - 0.002) - out;
+        let gapMain = ceil(outMain - 0.002) - outMain;
+        let cornerRiser = nearOther && quarterHeld(into - stepOtherOut) && (gapOther / max(otherLean, 0.01) < gapMain / max(mainLean, 0.01));
+        if (mainBack || wholeWallSeam || cornerRiser) {
+          n = toOther;
+        }
       }
     } else {
       let heldOther = kindExactAt((into >> vec3u(2u)) + behind - g.level[0].cells, 0u) != 0u;
@@ -223,7 +262,7 @@ fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
   let turn = u32(round(atan2(n.x, n.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
   let packed = f32(1u + turn + (31u << 12u) + (63u << 17u));
   if (!seen) { return vec2f(t, packed); }
-  let shift = (dot((p.xz - origin) * 4.0, n) - ceil(dot(d, n) - 0.002)) * 0.25 / toward;
+  let shift = select((dot((p.xz - origin) * 4.0, n) - ceil(dot(d, n) - 0.002)) * 0.25 / toward, capShift, hasCapShift);
   // At a glance along a face the true one may lie far ahead: the light is right there, the place is the cell's.
   return vec2f(select(t, t + shift, abs(shift) < 1.0 && t + shift > 0.05), packed);
 }

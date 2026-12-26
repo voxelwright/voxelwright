@@ -134,6 +134,39 @@ class ColourMapping(unittest.TestCase):
         neutral_ci = bt.nearest_palette_index(np.array([55.0, 0.0, 0.4], dtype="f4"))
         self.assertTrue(1 <= neutral_ci < 16, f"neutral grey should stay achromatic, got ci={neutral_ci}")
 
+    def test_palette_matches_ts_and_covers_light_warm_stucco_without_green_shift(self):
+        # Verify Python `engine_palette_srgb()` matches `engine/page/palette.ts` linear RGB across all 256 swatches.
+        script = (
+            "import { palette } from './engine/page/palette.ts';"
+            "const p = palette();"
+            "console.log(JSON.stringify(Array.from({length:256},(_,i)=>[p[i*4],p[i*4+1],p[i*4+2]])));"
+        )
+        res = subprocess.run(
+            ["node", "--no-warnings", "--input-type=module", "-e", script],
+            cwd=REPO,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        ts_lin = np.asarray(json.loads(res.stdout), dtype="f4")
+        py_lin = bt.engine_palette_srgb() ** 2.2
+        np.testing.assert_allclose(py_lin, ts_lin, atol=1e-5)
+
+        # Light warm ochre/buff/peach coverage (`L* in [70, 85], C* > 15`, excluding vivid tone 4) must be rich
+        # enough (`>= 25` slots; old palette had only 7) so warm SF stucco does not darken or shift green.
+        pal_lab = bt.engine_palette_lab()
+        light_sat = sum(
+            1
+            for i in range(16, 256)
+            if (i - 16) % 10 != 4
+            and 70.0 <= float(pal_lab[i, 0]) <= 85.0
+            and float(np.hypot(pal_lab[i, 1], pal_lab[i, 2])) > 15.0
+        )
+        self.assertGreaterEqual(light_sat, 25, f"expected >=25 light saturated wall slots, got {light_sat}")
+        # Bright ivory/cream stucco (`ci=46`) stays light (`L* >= 83`, never dingy yellow `L* ~ 78`).
+        self.assertGreaterEqual(float(pal_lab[46, 0]), 83.0)
+        self.assertLessEqual(float(pal_lab[46, 2]), 9.0)
+
 
 class BakingAndSafety(unittest.TestCase):
     def setUp(self):

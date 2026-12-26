@@ -180,12 +180,15 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
       e.envProbe?.invalidate?.()
     }, { ...target, hour, rain, fog, groundEye: Boolean(shot.groundEye) })
 
-    // Wait for sectors, sun maps, and far/grass readiness to settle at the new camera position.
+    // Wait for sectors, sun maps, GI warmup, and far/grass readiness to settle at the new camera position.
     const settled = await page.waitForFunction(() => {
       const e = globalThis.engine, s = e?.world?.stats
       if (!s) return false
       const farOk = !e.made || e.made()?.whole !== false
-      const ok = s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && !e.menuPaused && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0 && farOk
+      const giParam = new URLSearchParams(location.search).get('gi')
+      const giWant = !(giParam && /^(0|false|off)$/i.test(giParam)) && !e.off?.has?.('gi') && !e.march?.fastShadeOn
+      const giOk = !giWant || !e.gi || Boolean(e.march?.giRan)
+      const ok = s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && !e.menuPaused && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0 && farOk && giOk
       const now = performance.now()
       if (!ok) { globalThis.__vwSnapReadySince = 0; return false }
       globalThis.__vwSnapReadySince ||= now
@@ -194,7 +197,7 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
 
     const diag = settled ? null : await page.evaluate(() => {
       const e = globalThis.engine, s = e?.world?.stats
-      return { wanted: s?.wanted, stale: s?.stale, ready: s?.ready, settling: e?.settling, menuPaused: e?.menuPaused, undrawn: e?.march?.sun?.undrawn, spoiled: e?.march?.sun?.spoiled, farWhole: e?.made?.()?.whole }
+      return { wanted: s?.wanted, stale: s?.stale, ready: s?.ready, settling: e?.settling, menuPaused: e?.menuPaused, undrawn: e?.march?.sun?.undrawn, spoiled: e?.march?.sun?.spoiled, farWhole: e?.made?.()?.whole, giRan: e?.march?.giRan }
     })
 
     // Switch back to native scale=1 and let TAA + GI + ReSTIR + grass + sun settle cleanly for `settleFrames` frames.

@@ -166,7 +166,8 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   let indoor = (u32(roadField[won + 9u]) >> 10u) & 1u;
   let n = vec3f(roadField[won + 3u], 0.0, roadField[won + 4u]);
   let q = p + rd * shift;
-  let behind = vec3i(floor(q - n * select(0.75, 0.56, indoor == 1u))) + vec3i(corner.x, 0, corner.y);
+  let behindPos = q - n * select(0.75, 0.56, indoor == 1u);
+  let behind = vec3i(i32(floor(behindPos.x)) + corner.x, select(i32(floor(behindPos.y)), cell.y, seamCap), i32(floor(behindPos.z)) + corner.y);
   if (any(behind != cell)) {
     let live = kindExactAt(behind * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
     if (live == 0u || live == 5u || live == 11u) { return none; }

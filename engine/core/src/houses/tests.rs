@@ -2178,3 +2178,52 @@ fn round3c_symmetric_flat_windows_light_stucco_frames_dark_brick_control_and_nar
     );
     assert!(make(&flat_stucco).solids.len() > 100 && make(&civic).solids.len() > 100 && make(&tall_arched).solids.len() > 100);
 }
+
+#[test]
+fn flat_window_count_matches_python_score_blind_parity_matrix() {
+    use super::record::{ORN_ARCHED_LINTELS, pack_detail_flags};
+    // Exact 24-case parity matrix shared with `engine/bay/test_score_blind.py::test_window_count_matches_rust_parity_matrix`:
+    // (width_cm, total_floors, style, win_override, arched, expected_count).
+    let cases = [
+        (500u16, 2u8, HouseStyle::ModernFlat, WindowOverride::Grouped, false, 1usize),
+        (760, 3, HouseStyle::ModernFlat, WindowOverride::Grouped, false, 2),
+        (1100, 3, HouseStyle::ModernFlat, WindowOverride::Grouped, false, 3),
+        (1500, 3, HouseStyle::ModernFlat, WindowOverride::Grouped, false, 3),
+        (2060, 3, HouseStyle::ModernFlat, WindowOverride::Grouped, false, 4),
+        (2800, 4, HouseStyle::ModernFlat, WindowOverride::Grouped, false, 6),
+        (600, 2, HouseStyle::ModernFlat, WindowOverride::Ribbon, false, 1),
+        (1200, 2, HouseStyle::ModernFlat, WindowOverride::Ribbon, false, 2),
+        (1840, 3, HouseStyle::ModernFlat, WindowOverride::Ribbon, false, 3),
+        (2600, 4, HouseStyle::ModernFlat, WindowOverride::Ribbon, false, 5),
+        (600, 3, HouseStyle::StuccoApartment, WindowOverride::Sash, false, 2),
+        (1200, 3, HouseStyle::StuccoApartment, WindowOverride::Sash, false, 3),
+        (2000, 4, HouseStyle::StuccoApartment, WindowOverride::Sash, false, 4),
+        (600, 3, HouseStyle::BrickCommercial, WindowOverride::Sash, false, 1),
+        (1300, 3, HouseStyle::BrickCommercial, WindowOverride::Sash, false, 3),
+        (2060, 3, HouseStyle::BrickCommercial, WindowOverride::Sash, false, 4),
+        (2800, 5, HouseStyle::BrickCommercial, WindowOverride::Sash, false, 6),
+        (400, 2, HouseStyle::StuccoApartment, WindowOverride::Sash, true, 1),
+        (1040, 2, HouseStyle::StuccoApartment, WindowOverride::Sash, true, 3),
+        (1700, 2, HouseStyle::StuccoApartment, WindowOverride::Sash, true, 5),
+        (500, 4, HouseStyle::StuccoApartment, WindowOverride::Sash, true, 2),
+        (900, 4, HouseStyle::StuccoApartment, WindowOverride::Sash, true, 4),
+        (1400, 4, HouseStyle::StuccoApartment, WindowOverride::Sash, true, 6),
+        (2100, 4, HouseStyle::StuccoApartment, WindowOverride::Sash, true, 10),
+    ];
+    for (w_cm, total_floors, style, win_ov, arched, want) in cases {
+        let df = pack_detail_flags(BayOverride::None, RoofOverride::Flat, win_ov, false, false);
+        let mut s = data_site(style, [w_cm, 1500], total_floors - 1, 0b0001, HouseTrade::Garages, 0, 4, 45, df, 777, level_ground(0));
+        if arched {
+            s.extras.ornament = ORN_ARCHED_LINTELS;
+        }
+        let ch = choices::HouseChoices::resolve(&s);
+        let (door, stair) = common::layout_stair_for(&s, &ch, s.width, s.depth, false);
+        let up = common::plan_upper_layout(&s, &ch, s.width, s.depth, false, stair, door);
+        assert_eq!(
+            up.front_wins.len(),
+            want,
+            "Rust/Python window-count drift for w_cm={w_cm} (w_q={}) floors={total_floors} style={style:?} win={win_ov:?} arched={arched}",
+            s.width
+        );
+    }
+}

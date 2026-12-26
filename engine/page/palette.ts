@@ -12,7 +12,7 @@ export function palette(): Float32Array<ArrayBuffer> {
   // The pale tones are what walls are painted: paint holds less colour in green, blue and pink than in cream, ochre
   // and brick red, and a wall at full strength in those reads as plastic.
   const HOLDS = [0.95, 0.95, 0.55, 0.55, 0.7, 0.5]
-  const PAINTED: Record<number, [number, number]> = { 0: [0.14, 0.93], 1: [0.26, 0.88], 2: [0.4, 0.8], 7: [0.16, 0.76] }
+  const PAINTED: Record<number, [number, number]> = { 0: [0.1, 1.0], 1: [0.24, 0.96], 2: [0.42, 0.92], 7: [0.16, 0.82] }
   for (let hue = 0; hue < 24; hue++) for (let tone = 0; tone < 10; tone++) {
     const h = hue / 4, at = Math.floor(h), holds = HOLDS[at] + (HOLDS[(at + 1) % 6] - HOLDS[at]) * (h - at)
     const [s, bright] = PAINTED[tone] ? [PAINTED[tone][0] * holds, PAINTED[tone][1]] : TONES[tone], v = bright * 0.84

@@ -1475,6 +1475,37 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertEqual(bh.colour_group_for(1, "garage", use="industry"), "other")
         self.assertEqual(bh.colour_group_for(2, "garage", use="house"), "res_low")
 
+    def test_colour_draw_stays_stable_when_colour_group_changes_for_plausible_colours(self):
+        # Moving a building between overlapping colour groups (`res_low` <-> `other`) via maximal coupling
+        # must keep any colour that is equally/more common in both groups (avoiding 95% modulo scrambles).
+        common = [1, 3, 4, 36, 37, 46]
+        res_low = common * 4 + [146, 156]
+        other = common * 4 + [44, 164]
+        city = res_low + other
+        tbl = {
+            "by_key": {},
+            "by_hood": {},
+            "by_hood_group": {},
+            "by_group": {"res_low": res_low, "other": other},
+            "citywide": city,
+        }
+        unchanged = 0
+        common_kept = 0
+        common_total = 0
+        for key in range(1000, 1200):
+            c_res, _ = bh.select_measured_wall_ci(key, "Portola", tbl, is_protected=True, cladding="stucco", colour_group="res_low")
+            c_oth, _ = bh.select_measured_wall_ci(key, "Portola", tbl, is_protected=True, cladding="stucco", colour_group="other")
+            if c_res == c_oth:
+                unchanged += 1
+            if c_res in common:
+                common_total += 1
+                if c_res == c_oth:
+                    common_kept += 1
+        # Every shared colour present at equal density in both groups must stay 100% invariant.
+        self.assertGreater(common_total, 120)
+        self.assertEqual(common_kept, common_total)
+        self.assertGreater(unchanged, 160)
+
     def test_era_cladding_dark_sash_flags_and_hse1_height_limit(self):
         o = make_outline_row(make_rect_verts(520000, 668000, 120, 200, street_sides=("front",), eave_abs=600), base=500, wall=bt.PLASTER | (46 << 8))
         # Concrete 2f industrial must carry ORN2_DARK_SASH; clapboard must stay light; 1980-on stucco is majority dark.

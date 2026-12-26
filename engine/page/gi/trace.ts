@@ -179,11 +179,17 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
       let stepNear = select(axB * (dirB * distB), axA * (dirA * distA), distA <= distB);
       let stepFar = select(axA * (dirA * distA), axB * (dirB * distB), distA <= distB);
       let stepBoth = stepNear + stepFar;
+      // On vertical walls meeting a protruding sloped sidewalk/curb voxel, allow stepping upward (+Y)
+      // above the ground voxel when not looking steeply up at a ceiling (V.y > -0.25).
+      let allowUp = an.y < 0.5 && V.y > -0.25;
+      let stepUpBase = vec3f(0.0, (1.06 - fBase.y) * activeVox, 0.0);
+      let stepUpC0 = vec3f(0.0, (1.06 - fC0.y) * activeVox, 0.0);
       var escaped = false;
       if (sameCell) {
-        let sameCands = array<vec3f, 9>(
+        let sameCands = array<vec3f, 10>(
           nClearPos,
           nClearPos + V * min(activeVox * 0.30, maxDistV),
+          select(nClearPos + stepNear, nClearPos + stepUpBase, allowUp),
           nClearPos + stepNear,
           nClearPos + stepFar,
           nClearPos + stepBoth,
@@ -192,8 +198,9 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
           worldPos + V * min(activeVox * 1.35, maxDistV),
           worldPos + V * min(activeVox * 1.95, maxDistV),
         );
-        for (var ci = 0u; ci < 9u; ci++) {
+        for (var ci = 0u; ci < 10u; ci++) {
           let candPos = sameCands[ci];
+          if (dot(candPos - worldPos, n) <= 0.0) { continue; }
           let relCand = vec3i(floor((candPos - activeOrigin) / activeVox));
           if (any(relCand < vec3i(1)) || any(relCand >= dimI - vec3i(1))) { continue; }
           let vCand = origA.xyz + relCand;
@@ -204,20 +211,22 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
           }
         }
         if (!escaped) {
-          startPos = sameCands[6];
+          startPos = sameCands[7];
         }
       } else {
-        let diffCands = array<vec3f, 7>(
+        let diffCands = array<vec3f, 8>(
           worldPos + dBlend * min(activeVox * 0.55, maxDistV),
           worldPos + V * min(activeVox * 0.75, maxDistV),
+          select(startPos + stepNear, startPos + stepUpC0, allowUp),
           startPos + stepNear,
           startPos + stepFar,
           startPos + stepBoth,
           worldPos + V * min(activeVox * 1.35, maxDistV),
           worldPos + V * min(activeVox * 1.95, maxDistV),
         );
-        for (var ci = 0u; ci < 7u; ci++) {
+        for (var ci = 0u; ci < 8u; ci++) {
           let candPos = diffCands[ci];
+          if (dot(candPos - worldPos, n) <= 0.0) { continue; }
           let relCand = vec3i(floor((candPos - activeOrigin) / activeVox));
           if (any(relCand < vec3i(1)) || any(relCand >= dimI - vec3i(1))) { continue; }
           let vCand = origA.xyz + relCand;
@@ -242,7 +251,7 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
     if (anRot.y < 0.5 && min(anRot.x, anRot.z) > 0.04) {
       let rotClear = activeVox * (anRot.x + anRot.y + anRot.z + 0.08);
       if (rotClear < dot(toEye, n) - 0.5 && dot(startPos - worldPos, n) < rotClear) {
-        let candRot = worldPos + n * rotClear;
+        let candRot = vec3f(worldPos.x + n.x * rotClear, max(worldPos.y, startPos.y), worldPos.z + n.z * rotClear);
         let relRot = vec3i(floor((candRot - activeOrigin) / activeVox));
         if (all(relRot >= vec3i(1)) && all(relRot < dimI - vec3i(1))) {
           if (loadCascadeMip(startC, vec3i(toroidalCoord(origA.xyz + relRot, dimU)), 0).a < 0.5) {
