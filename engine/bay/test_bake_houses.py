@@ -1388,6 +1388,59 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             self.assertGreater(float(pal_lab[ci_res][0]), 70.0)
             self.assertLess(float(pal_lab[ci_tall][0]), 45.0)
 
+    def test_multi_wing_partial_seam_preserves_open_street_and_rejects_skewed_front(self):
+        # Wing Bug B: a U-shaped courtyard building whose back bar touches two side arms at its ends
+        # must subtract only the touching seam spans and keep its open middle street wall flagged as street.
+        x0, z0 = 520000, 668000
+        # Outer U opening toward -Z (street at z=z0 along inner courtyard bar z=z0+180 and front ends of arms):
+        # Left arm x=[0,80] z=[0,260], right arm x=[320,400] z=[0,260], back bar x=[0,400] z=[180,260].
+        u_pts = [
+            (x0, z0, 3),               # left arm front street (0..80, z=0) -> OPEN|STREET (3)
+            (x0 + 80, z0, 3),          # left arm inner court street (x=80, z=0..180)
+            (x0 + 80, z0 + 180, 3),    # middle open courtyard street wall (x=80..320, z=180)
+            (x0 + 320, z0 + 180, 3),   # right arm inner court street (x=320, z=180..0)
+            (x0 + 320, z0, 3),         # right arm front street (320..400, z=0)
+            (x0 + 400, z0, 0),         # right party wall
+            (x0 + 400, z0 + 260, 0),   # rear wall
+            (x0, z0 + 260, 0),         # left party wall
+        ]
+        u_verts = [
+            [px, pz, st | ((600 & 0xFFFF) << 8) | hc.EAVE | (hc.RING_END if i == len(u_pts) - 1 else 0)]
+            for i, (px, pz, st) in enumerate(u_pts)
+        ]
+        o_u = make_outline_row(u_verts, base=500, wall=bt.PLASTER | (46 << 8))
+        b_u = make_building_from_outline(401, o_u, hood="Chinatown", year_built=1925, era="1907-1929", use="apartments", units=24, storeys_assessor=4, storeys_measured=4, eave_m=14.0, width_m=40.0)
+        wings_u, why_u = bh.fit_lot_wings(b_u, o_u)
+        self.assertIsNotNone(wings_u, f"expected valid U-wing fit, got {why_u}")
+        self.assertGreaterEqual(len(wings_u), 3)
+        # The wide (~40 m) back bar wing MUST have its open middle courtyard street wall flagged as street (not blank!).
+        wide_bar = max(wings_u, key=lambda w: max(w["width_m"], w["depth_m"]))
+        self.assertTrue(wide_bar["streets"], f"wide U-bar lost its open street frontage: {wide_bar}")
+
+        # Wing Bug A: a skewed trapezoidal lot whose street wall slices ~35 degrees off the wing axes
+        # must be rejected rather than emitting orthogonal sawtooth boxes with blank walls on the street.
+        skew_pts = [
+            (x0, z0, 3),               # slanted street front edge (~36 deg off vertical!)
+            (x0 + 75, z0 + 100, 0),    # bottom wall
+            (x0 + 260, z0 + 100, 0),   # right rear wall
+            (x0 + 260, z0 + 30, 0),    # step-in rear notch
+            (x0 + 140, z0 + 30, 0),
+            (x0 + 140, z0, 0),
+        ]
+        skew_verts = [
+            [px, pz, st | ((600 & 0xFFFF) << 8) | hc.EAVE | (hc.RING_END if i == len(skew_pts) - 1 else 0)]
+            for i, (px, pz, st) in enumerate(skew_pts)
+        ]
+        o_sk = make_outline_row(skew_verts, base=500, wall=bt.PLASTER | (46 << 8))
+        b_sk = make_building_from_outline(402, o_sk, hood="Portola", year_built=2011, era="1980-on", use="flats", units=2, storeys_assessor=2, storeys_measured=3, eave_m=10.7, width_m=12.6)
+        wings_sk, _ = bh.fit_lot_wings(b_sk, o_sk)
+        if wings_sk is not None and len(wings_sk) > 1:
+            walls_sk = hc.street_walls(skew_verts)
+            fronts_sk = hc.fronts_of(walls_sk)
+            self.assertTrue(bh._multi_wing_front_ok(wings_sk, walls_sk, fronts_sk))
+        else:
+            self.assertIsNone(wings_sk)
+
 
 if __name__ == "__main__":
     unittest.main()

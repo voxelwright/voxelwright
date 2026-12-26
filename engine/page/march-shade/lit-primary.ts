@@ -339,7 +339,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     let roadMark = ${world.options.surveyedWalls ? 'select(0.0, max(markProtected, markFinish.beads), !FAST_SHADE && stuff == 6u && hit.out >= 0.0)' : '0.0'};
     let needWetAsph = HAS_ROAD && !FAST_SHADE && dp0.z > 0.0 && stuff == 6u && n.y > 0.5 && dsWet > 0.03 && roadMark < 0.5;
     let needGlass = dp0.w > 0.0 && (flags.translucent || stuff == 11u);
-    let needWeather = !FAST_SHADE && dp0.y > 0.0 && !flags.translucent && USE_BRICK_SURFACE && brickPacked.x != 0u;
+    let needWeather = !FAST_SHADE && dp0.y > 0.0 && !flags.translucent && !onWall && USE_BRICK_SURFACE && brickPacked.x != 0u;
     let needRecess = !FAST_SHADE && dp1.x > 0.0 && dirRecess > 0.01;
     let needEmi = dirEmissive > 0.001;
     if (needMicro || needWetAsph || needGlass || needWeather || needRecess || needEmi) {
@@ -411,7 +411,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       authoredEmi = false;
       surfGlow = max(select(dirEmissive, 0.0, sign), bwEmit);
     }
-  } else if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth) {
+  } else if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth && !onWall) {
     let weathered = applyBrickWeatheringPacked(albedo, surfRough, brickPacked, stuff);
     albedo = weathered.rgb;
     surfRough = weathered.a;

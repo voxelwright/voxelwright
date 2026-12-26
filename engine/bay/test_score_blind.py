@@ -248,6 +248,53 @@ class ScoreBlindTests(unittest.TestCase):
             self.assertEqual(rep_all["observations"]["scored_buildings"], 3)
             self.assertEqual(rep_all["colour_meta"]["trusted_rows"], 34)
 
+    def test_unlock_hood_scores_only_named_confirmation_area_and_keeps_others_and_noe_locked(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            census, obs_path, captures_path, col_path = self._synthetic_fixture(root)
+            jp = building(101, hood="Japantown", year_built=1935, use="flats", units=2, storeys_assessor=2, storeys_measured=2, eave_m=7.0, width_m=7.6)
+            rh = building(102, hood="Russian Hill", year_built=1935, use="flats", units=2, storeys_assessor=2, storeys_measured=2, eave_m=7.0, width_m=7.6)
+            census["splits"]["multi_neighbourhood_sample"]["buildings"].extend([jp, rh])
+            obs_doc = json.loads(obs_path.read_text())
+            obs_doc["buildings"].extend(
+                [
+                    {"id": jp["id"], "neighbourhood": "Japantown", "fronts": [{"front": 0, "primary": True, "views": [view("v101", floors=2, ground="garage", bay="none", roofEdge="flat", count=0, centres=[])]}]},
+                    {"id": rh["id"], "neighbourhood": "Russian Hill", "fronts": [{"front": 0, "primary": True, "views": [view("v102", floors=2, ground="garage", bay="none", roofEdge="flat", count=0, centres=[])]}]},
+                ]
+            )
+            obs_path.write_text(json.dumps(obs_doc))
+            with col_path.open("a") as fh:
+                for i in range(10):
+                    fh.write(json.dumps({"id": f"{0xa00 + i:016x}", "neighbourhood": "Japantown", "body": {"lab": [70.0, 2.0, 8.0], "trust": 1}}) + "\n")
+                    fh.write(json.dumps({"id": f"{0xb00 + i:016x}", "neighbourhood": "Russian Hill", "body": {"lab": [40.0, 15.0, -15.0], "trust": 1}}) + "\n")
+
+            rep = sb.score_blind(
+                census,
+                [obs_path],
+                colours_path=col_path,
+                release_root=root / "no-tiles",
+                pin_path=root / "no-pin.json",
+                captures_paths=[captures_path],
+                unlock_hoods=("Japantown",),
+                min_hood_support=10,
+            )
+            self.assertIn("Japantown", rep["by_neighbourhood"])
+            self.assertNotIn("Russian Hill", rep["by_neighbourhood"])
+            self.assertEqual(rep["observations"]["scored_buildings"], 3)
+            self.assertEqual(rep["observations"]["skipped_reserved_buildings"], 1)
+            self.assertEqual(rep["colour_meta"]["trusted_rows"], 32)
+            self.assertEqual(rep["colour_meta"]["skipped_reserved"], 10)
+
+            with self.assertRaises(ValueError):
+                sb.score_blind(
+                    census,
+                    [obs_path],
+                    colours_path=col_path,
+                    release_root=root / "no-tiles",
+                    pin_path=root / "no-pin.json",
+                    unlock_hoods=("Noe Valley",),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

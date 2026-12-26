@@ -721,6 +721,105 @@ def _largest_rect_in_mask(mask, min_cells_short, min_cells_long):
     return best
 
 
+def _merge_intervals(spans):
+    """Merge overlapping 1D `(lo, hi)` intervals into sorted disjoint ranges."""
+    clean = sorted((float(lo), float(hi)) for lo, hi in spans if hi > lo)
+    merged = []
+    for lo, hi in clean:
+        if merged and lo <= merged[-1][1] + 1e-6:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _open_interval_overlap(seg0, seg1, box0, box1, seam_spans):
+    """Overlap of `[seg0, seg1]` with the open (non-seam-covered) portion of `[box0, box1]`."""
+    lo = max(float(seg0), float(box0))
+    hi = min(float(seg1), float(box1))
+    if hi <= lo:
+        return 0.0
+    total = hi - lo
+    for s0, s1 in seam_spans:
+        ov = min(hi, s1) - max(lo, s0)
+        if ov > 0.0:
+            total -= ov
+    return max(0.0, total)
+
+
+def _multi_wing_front_ok(wings, walls, fronts, *, max_skew_deg=15.0, min_front_cov=0.70):
+    """Verify a multi-wing decomposition aligns with and covers the building's primary street front (#2580).
+
+    1. Primary street normal must sit within `max_skew_deg` of the wings' orthogonal axes (rejecting sawtooth fits on
+       slanted/trapezoidal lots so the surveyed `BAY1` + `ARC1` outline follows the true street line).
+    2. At least `min_front_cov` of the primary street wall length must be covered by a side marked in `streets` on some
+       wing (preventing blank party/rear walls facing the primary street).
+    """
+    if not wings or not fronts:
+        return False
+    f0 = fronts[0]
+    fn = f0["normal"]
+    w0 = wings[0]
+    axis_cos = max(
+        abs(fn[0] * w0["along"][0] + fn[1] * w0["along"][1]),
+        abs(fn[0] * w0["back"][0] + fn[1] * w0["back"][1]),
+    )
+    if axis_cos < math.cos(math.radians(max_skew_deg)):
+        return False
+
+    wing_sides = []
+    for w in wings:
+        wc, ws = w["along"]
+        wbx, wbz = w["back"]
+        wx, wz = w["corner"]
+        W, D = float(w["width_cells"]), float(w["depth_cells"])
+        p00 = (wx, wz)
+        p10 = (wx + W * wc, wz + W * ws)
+        p01 = (wx + D * wbx, wz + D * wbz)
+        p11 = (wx + W * wc + D * wbx, wz + W * ws + D * wbz)
+        st = set(w["streets"])
+        wing_sides.extend(
+            (
+                ((-wbx, -wbz), p00, p10, "front" in st),
+                ((-wc, -ws), p00, p01, "left" in st),
+                ((wc, ws), p10, p11, "right" in st),
+                ((wbx, wbz), p01, p11, "back" in st),
+            )
+        )
+
+    tot = 0.0
+    cov = 0.0
+    for wi in f0["walls"]:
+        x0, z0, x1, z1, _nx, _nz, length = walls[wi]
+        steps = max(2, int(length / 2.0))
+        step_len = length / steps
+        for k in range(steps):
+            t = (k + 0.5) / steps
+            px = x0 + t * (x1 - x0)
+            pz = z0 + t * (z1 - z0)
+            best = None
+            for sn, a, q, is_st in wing_sides:
+                if sn[0] * fn[0] + sn[1] * fn[1] < 0.70:
+                    continue
+                dx, dz = q[0] - a[0], q[1] - a[1]
+                slen = math.hypot(dx, dz)
+                if slen <= 1e-6:
+                    continue
+                u = ((px - a[0]) * dx + (pz - a[1]) * dz) / slen
+                if not (-5.0 <= u <= slen + 5.0):
+                    continue
+                # Inward depth of the sample point behind the wing side plane.
+                d = -((a[0] + dx * (u / slen) - px) * fn[0] + (a[1] + dz * (u / slen) - pz) * fn[1])
+                if d < -30.0:
+                    continue
+                if best is None or d < best[0]:
+                    best = (d, is_st)
+            tot += step_len
+            if best is not None and best[1]:
+                cov += step_len
+    return tot > 0.0 and (cov / tot) >= min_front_cov
+
+
 def _decompose_rectilinear_wings(poly, rings, walls, bounds, nx, nz):
     """Decompose an L/U/T/courtyard/lightwell rectilinear footprint into 1..4 disjoint abutting `HSE1` wings."""
     c, s = -nz, nx
@@ -852,49 +951,54 @@ def _decompose_rectilinear_wings(poly, rings, walls, bounds, nx, nz):
         if w_cells <= 0.0 or d_cells <= 0.0:
             continue
 
-        # Detect abutting seams in base `(c, s)` frame.
-        seams_base = {"front": False, "left": False, "right": False, "back": False}
+        # Detect abutting seam intervals in base `(c, s)` frame. Subtracting only the touching stretch keeps
+        # partially-abutted sides open to the street instead of blanking an entire facade (#2580).
+        raw_seams = {"front": [], "left": [], "right": [], "back": []}
         for jdx, (oa0, oa1, oo0, oo1) in enumerate(raw_boxes):
             if jdx == idx:
                 continue
-            a_ov = min(wa1, oa1) - max(wa0, oa0)
-            o_ov = min(wo1, oo1) - max(wo0, oo0)
-            if a_ov >= 18.0:
+            a_lo, a_hi = max(wa0, oa0), min(wa1, oa1)
+            o_lo, o_hi = max(wo0, oo0), min(wo1, oo1)
+            if a_hi - a_lo >= 18.0:
                 if abs(wo0 - oo1) <= 8.0:
-                    seams_base["front"] = True
+                    raw_seams["front"].append((a_lo, a_hi))
                 if abs(wo1 - oo0) <= 8.0:
-                    seams_base["back"] = True
-            if o_ov >= 18.0:
+                    raw_seams["back"].append((a_lo, a_hi))
+            if o_hi - o_lo >= 18.0:
                 if abs(wa0 - oa1) <= 8.0:
-                    seams_base["left"] = True
+                    raw_seams["left"].append((o_lo, o_hi))
                 if abs(wa1 - oa0) <= 8.0:
-                    seams_base["right"] = True
+                    raw_seams["right"].append((o_lo, o_hi))
 
-        # Measure street frontage on each non-seam side of this wing.
-        side_len = {name: 0.0 for name in SIDES}
+        seam_spans = {name: _merge_intervals(raw_seams[name]) for name in SIDES}
+        seam_len = {name: sum(hi - lo for lo, hi in seam_spans[name]) for name in SIDES}
         spans = {"front": w_cells, "back": w_cells, "left": d_cells, "right": d_cells}
         perps = {"front": d_cells, "back": d_cells, "left": w_cells, "right": w_cells}
+        open_len = {name: max(0.0, spans[name] - seam_len[name]) for name in SIDES}
+        seams_base = {name: seam_len[name] >= 18.0 for name in SIDES}
+
+        # Measure street frontage along the open (non-seam-covered) stretches of each side.
+        side_len = {name: 0.0 for name in SIDES}
         for x0, z0, x1, z1, wnx, wnz, _length in walls:
             mx, mz = 0.5 * (x0 + x1), 0.5 * (z0 + z1)
             ma = mx * c + mz * s
             mo = mx * bx + mz * bz
-            # Wall segment must overlap this wing along its parallel axis.
             a_seg0, a_seg1 = sorted((x0 * c + z0 * s, x1 * c + z1 * s))
             o_seg0, o_seg1 = sorted((x0 * bx + z0 * bz, x1 * bx + z1 * bz))
             dists = {"front": mo - wo0, "back": wo1 - mo, "left": ma - wa0, "right": wa1 - ma}
             overlaps = {
-                "front": max(0.0, min(wa1, a_seg1) - max(wa0, a_seg0)),
-                "back": max(0.0, min(wa1, a_seg1) - max(wa0, a_seg0)),
-                "left": max(0.0, min(wo1, o_seg1) - max(wo0, o_seg0)),
-                "right": max(0.0, min(wo1, o_seg1) - max(wo0, o_seg0)),
+                "front": _open_interval_overlap(a_seg0, a_seg1, wa0, wa1, seam_spans["front"]),
+                "back": _open_interval_overlap(a_seg0, a_seg1, wa0, wa1, seam_spans["back"]),
+                "left": _open_interval_overlap(o_seg0, o_seg1, wo0, wo1, seam_spans["left"]),
+                "right": _open_interval_overlap(o_seg0, o_seg1, wo0, wo1, seam_spans["right"]),
             }
             best_side = None
             best_dot = STREET_SIDE_COS
             for name, (onx, onz), _tan in base_sides:
-                if seams_base[name] or overlaps[name] <= 2.0:
+                if open_len[name] < 20.0 or overlaps[name] <= 2.0:
                     continue
                 dot = wnx * onx + wnz * onz
-                band = min(22.0, max(16.0, 0.18 * perps[name]))
+                band = min(34.0, max(16.0, 0.18 * perps[name]))
                 if dot >= best_dot and -12.0 <= dists[name] <= band:
                     best_dot = dot
                     best_side = name
@@ -902,9 +1006,11 @@ def _decompose_rectilinear_wings(poly, rings, walls, bounds, nx, nz):
                 side_len[best_side] += overlaps[best_side]
 
         street_flags = {
-            name: (not seams_base[name]) and side_len[name] >= min(STREET_SIDE_MIN_CELLS, 0.35 * spans[name])
+            name: (open_len[name] >= 25.0) and side_len[name] >= min(STREET_SIDE_MIN_CELLS, 0.35 * open_len[name])
             for name in SIDES
         }
+        # Only treat a side as a closed internal party seam when it does not carry an open street facade.
+        closed_seam = {name: seams_base[name] and not street_flags[name] for name in SIDES}
 
         # Evaluate 4 right-handed 90° orientations of this wing box:
         # rot=0: front=base.front (along=+c,+s; back=-s,+c)
@@ -926,14 +1032,14 @@ def _decompose_rectilinear_wings(poly, rings, walls, bounds, nx, nz):
             front_src = mapping[0]
             has_st = street_flags[front_src]
             # Prefer a street-facing front with maximal street frontage; when a wing already fronts the
-            # building's primary street cleanly (`rot_id == 0`, >= 55% coverage), keep twin lightwell/courtyard
+            # building's primary street cleanly (`rot_id == 0`, >= 55% of open span), keep twin lightwell/courtyard
             # wings aligned to that primary street so their ground storefronts and bays match across the lot.
-            keep_primary_front = 1 if (rot_id == 0 and has_st and side_len[front_src] >= 0.55 * spans[front_src]) else 0
+            keep_primary_front = 1 if (rot_id == 0 and has_st and side_len[front_src] >= 0.55 * max(open_len[front_src], 1e-6)) else 0
             score = (
                 1 if has_st else 0,
                 keep_primary_front,
                 round(side_len[front_src], 2) if has_st else 0.0,
-                0 if seams_base[front_src] else 1,
+                0 if closed_seam[front_src] else 1,
                 round(rw, 2),
                 -rot_id,
             )
@@ -947,7 +1053,7 @@ def _decompose_rectilinear_wings(poly, rings, walls, bounds, nx, nz):
         new_seams_mask = 0
         for new_idx, src_name in enumerate(mapping):
             new_name = SIDES[new_idx]
-            if seams_base[src_name]:
+            if closed_seam[src_name]:
                 new_seams_mask |= SIDE_BITS[new_name]
             elif street_flags[src_name]:
                 new_streets.append(new_name)
@@ -1023,14 +1129,16 @@ def fit_lot_wings(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTA
     if need_decompose and fronts:
         pn = _dominant_polygon_front_normal(rings[0], fronts) or _dominant_front_normal(walls, fronts[0])
         wings = _decompose_rectilinear_wings(poly, rings, walls, bounds, pn[0], pn[1])
-        if wings is not None:
+        if wings is not None and (len(wings) == 1 or _multi_wing_front_ok(wings, walls, fronts)):
             return wings, None
         # Also try the primary street front normal if polygon axis didn't decompose cleanly.
         fn = _dominant_front_normal(walls, fronts[0])
         if abs(fn[0] * pn[0] + fn[1] * pn[1]) < 0.99:
             wings = _decompose_rectilinear_wings(poly, rings, walls, bounds, fn[0], fn[1])
-            if wings is not None:
+            if wings is not None and (len(wings) == 1 or _multi_wing_front_ok(wings, walls, fronts)):
                 return wings, None
+        if lot is None:
+            return None, "multi_wing_front_uncovered" if wings is not None else reason
 
     if lot is not None:
         return [lot], None

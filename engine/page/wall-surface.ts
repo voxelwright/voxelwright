@@ -74,8 +74,15 @@ fn wallUnder(gap: f32, reach: f32, n: vec3f) -> vec2f {
 fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   let none = vec2f(t, 0.0);
   let stuff = kind & 15u;
-  if ((kind & 80u) != 0u || face == 0u || face == 3u || face == 4u
+  if ((kind & 80u) != 0u || face == 0u
       || !(stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) { return none; }
+  let seamCap = face == 3u || face == 4u;
+  if (seamCap) {
+    // Only project a horizontal whole-cell ledge onto the wall plane when it directly abuts a quarter-cell
+    // trim/window row (eliminating 10 cm vs 2.5 cm step dashes under sills and stringcourses without touching roofs).
+    let adjKind = kindExactAt(fineCell + vec3i(0, select(-1, 1, face == 3u), 0) - g.level[0].cells, 0u);
+    if ((adjKind & 64u) == 0u) { return none; }
+  }
   if (arrayLength(&roadField) < ${WALL_AT + WALL_WORDS}u || roadField[${WALL_AT + 2}] != ${WALL_SIDE}.0) { return none; }
   let corner = vec2i(i32(roadField[${WALL_AT}]), i32(roadField[${WALL_AT + 1}]));
   let cell = vec3i(floor(vec3f(fineCell) / ROAD_UNIT));
@@ -106,37 +113,42 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
     // That test rounds x to 1/256 of a cell this far from the city's corner, so the tie is as wide as that looks along n.
     let lean = dot(faceN, n);
     let tie = 0.0003 + 0.004 * abs(n.x);
-    if (out <= -1.02 || out > 1.75 || toward < 0.015 || lean < 0.01 || out + lean < -tie) { continue; }
-    // Inside the ±tie sliver (exact-45° walls passing within 0.3 mm of a cell diagonal), bay.rs and whole buildings
-    // can disagree on whether the out≈0 diagonal row is solid or air. Probe around the in-front cell along the wall
-    // plane so intact walls (air in front) smooth cleanly while local nicks (solid in front around the nick) stay open.
-    if (out + lean < tie) {
-      let frontXZ = cell.xz + vec2i(faceN);
-      let stepT = vec2i(i32(sign(n.y)), -i32(sign(n.x)));
-      let bY = i32(roadField[k + 5u]);
-      let eY = i32(roadField[k + 6u]);
-      let loY = max(cell.y - 8, bY + 1);
-      let hiY = min(cell.y + 8, eY - 2);
-      var solidFront = 0u;
-      if (hiY > cell.y + 1) {
-        let m = kindExactAt(vec3i(frontXZ.x, hiY, frontXZ.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
-        if (m != 0u && m != 5u && m != 11u) { solidFront += 1u; }
+    if (seamCap) {
+      if (out <= -0.60 || out > 0.60 || toward < 0.05) { continue; }
+      if (f32(cell.y) <= roadField[k + 5u] + 0.5 || f32(cell.y) >= roadField[k + 6u] - 0.5) { continue; }
+    } else {
+      if (out <= -1.02 || out > 1.75 || toward < 0.015 || lean < 0.01 || out + lean < -tie) { continue; }
+      // Inside the ±tie sliver (exact-45° walls passing within 0.3 mm of a cell diagonal), bay.rs and whole buildings
+      // can disagree on whether the out≈0 diagonal row is solid or air. Probe around the in-front cell along the wall
+      // plane so intact walls (air in front) smooth cleanly while local nicks (solid in front around the nick) stay open.
+      if (out + lean < tie) {
+        let frontXZ = cell.xz + vec2i(faceN);
+        let stepT = vec2i(i32(sign(n.y)), -i32(sign(n.x)));
+        let bY = i32(roadField[k + 5u]);
+        let eY = i32(roadField[k + 6u]);
+        let loY = max(cell.y - 8, bY + 1);
+        let hiY = min(cell.y + 8, eY - 2);
+        var solidFront = 0u;
+        if (hiY > cell.y + 1) {
+          let m = kindExactAt(vec3i(frontXZ.x, hiY, frontXZ.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
+          if (m != 0u && m != 5u && m != 11u) { solidFront += 1u; }
+        }
+        if (loY < cell.y - 1) {
+          let m = kindExactAt(vec3i(frontXZ.x, loY, frontXZ.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
+          if (m != 0u && m != 5u && m != 11u) { solidFront += 1u; }
+        }
+        let pPos = frontXZ + stepT * 6;
+        let mPos = kindExactAt(vec3i(pPos.x, cell.y, pPos.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
+        if (mPos != 0u && mPos != 5u && mPos != 11u) { solidFront += 1u; }
+        let pNeg = frontXZ - stepT * 6;
+        let mNeg = kindExactAt(vec3i(pNeg.x, cell.y, pNeg.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
+        if (mNeg != 0u && mNeg != 5u && mNeg != 11u) { solidFront += 1u; }
+        if (solidFront >= 3u) { continue; }
       }
-      if (loY < cell.y - 1) {
-        let m = kindExactAt(vec3i(frontXZ.x, loY, frontXZ.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
-        if (m != 0u && m != 5u && m != 11u) { solidFront += 1u; }
-      }
-      let pPos = frontXZ + stepT * 6;
-      let mPos = kindExactAt(vec3i(pPos.x, cell.y, pPos.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
-      if (mPos != 0u && mPos != 5u && mPos != 11u) { solidFront += 1u; }
-      let pNeg = frontXZ - stepT * 6;
-      let mNeg = kindExactAt(vec3i(pNeg.x, cell.y, pNeg.y) * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
-      if (mNeg != 0u && mNeg != 5u && mNeg != 11u) { solidFront += 1u; }
-      if (solidFront >= 3u) { continue; }
     }
     if (abs(dot(away, vec2f(n.y, -n.x))) > roadField[k + 2u] + 0.75 + max(out, 0.0)) { continue; }
     if (f32(cell.y) > roadField[k + 6u] + 1.0) { continue; }
-    let proud = select(0.0, 1.0, out > 0.02);
+    let proud = select(select(0.0, 1.0, out > 0.02), 0.0, seamCap);
     let slide = (dot(p.xz - vec2f(roadField[k], roadField[k + 1u]), n) - proud) / toward;
     // Inside its own wall a cell may stand proud of the next one round a corner: its own always wins.
     // At a corner the ray may meet this plane past its own end, in front of the other wall.
@@ -305,10 +317,14 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
   // the city an f32 still holds a hundredth of a cell.
   let u = dot(p.xz, tangent) + dot(vec2f(g.fog.w, g.fogTint.a) / ROAD_UNIT, tangent);
   let y = p.y;
-  // Weather on a scale of metres, the same on every step of the wall: broad fading (±0.07), and subtle rain runs.
+  // Weather on a scale of metres, the same on every step of the wall: broad fading, and subtle rain runs
+  // scaled down on smooth painted stucco and concrete so clean walls do not pick up heavy grime stripes.
   let broad = soft(vec2f(u, y) / 31.0, 3u) - 0.5;
   let runs = soft(vec2f(u / 5.0, y / 47.0), 5u);
-  let worn = broad * 0.14 - smoothstep(0.52, 0.86, runs) * 0.12;
+  let roughWall = stuff == 8u || stuff == 14u || (stuff == 10u && ci == 0u);
+  let broadGain = select(select(0.08, 0.10, stuff == 7u || stuff == 10u), 0.14, roughWall);
+  let runGain = select(select(0.025, 0.04, stuff == 7u || stuff == 10u), 0.12, roughWall);
+  let worn = broad * broadGain - smoothstep(0.52, 0.86, runs) * runGain;
   // Attenuate masonry/board/stucco joints smoothly over 12..25 m so mid/far buildings stay clean beside vehicles (#2648).
   let dist = length(p - vec3f(g.eye.x, g.eye.y - g.sea, g.eye.z) / ROAD_UNIT);
   let distFade = 1.0 - smoothstep(120.0, 250.0, dist);

@@ -142,7 +142,8 @@ test('wall-surface cladding depends strictly on material metadata and never on p
 test('wall-surface uses calmed Plaster & Chrome craft values and smooth 25 m distance attenuation', () => {
   assert.equal(SURFACE_CLASSES.stucco.baseRough, 0.78, 'stucco roughness calmed to 0.78')
   const wd = plain(fnBody(WALL_DETAIL_WGSL, 'wallDetail'))
-  assert.match(wd, /let worn = broad \* 0\.14 - smoothstep\(0\.52, 0\.86, runs\) \* 0\.12;/, 'broad weathering ±0.07')
+  assert.match(wd, /let runGain = select\(select\(0\.025, 0\.04, stuff == 7u \|\| stuff == 10u\), 0\.12, roughWall\);/, 'stucco rain runs calmed to 0.025 (rough masonry stays 0.12)')
+  assert.match(wd, /let worn = broad \* broadGain - smoothstep\(0\.52, 0\.86, runs\) \* runGain;/, 'material-scaled broad weathering and rain runs')
   assert.match(wd, /v \+= tone \* 0\.15 \* seen;/, 'brick unit tone 0.15')
   assert.match(wd, /joint \* 0\.20 \* seen/, 'painted brick joint 0.20')
   assert.match(wd, /v \+= \(tone \* 0\.10 \+ \(fract\(row\) - 0\.5\) \* 0\.05\) \* seen;/, 'board unit tone 0.10')

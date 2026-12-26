@@ -43,7 +43,8 @@ DEFAULT_OBSERVATIONS = (
 )
 DEFAULT_COLOURS = bh.DEFAULT_MEASURED_COLOURS
 # Untouched confirmation neighbourhoods excluded from default practice scoring and measured colour pools (#2580).
-RESERVED_CONFIRMATION_HOODS = ("Portola", "Japantown", "Russian Hill", "Sunset/Parkside", "Inner Richmond")
+# Portola was confirmed on frozen `2f5912a59` and moved to practice; next locked confirmation hood is Japantown.
+RESERVED_CONFIRMATION_HOODS = ("Japantown", "Russian Hill", "Sunset/Parkside", "Inner Richmond")
 DEFAULT_RESERVED_HOODS = (hc.HELD_OUT, *RESERVED_CONFIRMATION_HOODS)
 # StuccoApartment fallback body palette bytes (`stucco_apartment.rs:22-25`: colour(3,0), colour(2,1), colour(3,1), colour(1,2))
 LEGACY_SCHEME_FALLBACK_CIS = (46, 37, 47, 28)
@@ -391,6 +392,7 @@ def score_blind(
     captures_paths=(),
     exclude_hoods=(),
     reserved_hoods=DEFAULT_RESERVED_HOODS,
+    unlock_hoods=(),
     bay_dir=None,
     min_trust=bh.DEFAULT_MIN_COLOUR_TRUST,
     min_hood_support=bh.DEFAULT_MIN_HOOD_COLOUR_SUPPORT,
@@ -401,6 +403,11 @@ def score_blind(
     Reserved confirmation neighbourhoods (`reserved_hoods`, defaulting to `DEFAULT_RESERVED_HOODS`) are excluded
     from BOTH structural scoring and measured colour pools so unseen neighbourhoods never leak into totals or pools.
     """
+    if unlock_hoods:
+        unlock_set = set(unlock_hoods)
+        if hc.HELD_OUT in unlock_set:
+            raise ValueError(f"cannot unlock permanent holdout neighbourhood {hc.HELD_OUT!r}")
+        reserved_hoods = tuple(h for h in reserved_hoods if h not in unlock_set)
     hp_mod, bh_mod = load_bay_modules(bay_dir)
     if core_fraction is None:
         core_fraction = float(getattr(bh_mod, "DEFAULT_COLOUR_CORE_FRACTION", bh.DEFAULT_COLOUR_CORE_FRACTION))
@@ -750,7 +757,8 @@ def main(argv=None):
     parser.add_argument("--captures", type=Path, nargs="+", action="extend", default=[], help="optional capture logs whose unsettled/timeout buildings are excluded as unscored")
     parser.add_argument("--exclude-hood", action="append", default=[], help="neighbourhood(s) to exclude in the out-of-sample summary (repeatable)")
     parser.add_argument("--reserved-hood", action="append", default=None, help="override reserved confirmation neighbourhoods excluded from pools and totals (repeatable)")
-    parser.add_argument("--include-reserved", action="store_true", help="include reserved confirmation neighbourhoods (confirmation rounds only)")
+    parser.add_argument("--unlock-hood", action="append", default=[], help="unlock one named confirmation neighbourhood while keeping all other reserved hoods excluded (repeatable; refuses Noe Valley)")
+    parser.add_argument("--include-reserved", action="store_true", help="include all reserved confirmation neighbourhoods (avoid during single-hood confirmation; prefer --unlock-hood)")
     parser.add_argument("--bay-dir", type=Path, default=None, help="alternate engine/bay directory to score (e.g. a baseline commit copy)")
     parser.add_argument("--min-trust", type=int, default=bh.DEFAULT_MIN_COLOUR_TRUST, help="minimum trust level in colours.jsonl (default: 1)")
     parser.add_argument("--min-hood-support", type=int, default=bh.DEFAULT_MIN_HOOD_COLOUR_SUPPORT, help="minimum trusted rows per neighbourhood pool (default: 10)")
@@ -780,6 +788,7 @@ def main(argv=None):
         captures_paths=args.captures,
         exclude_hoods=args.exclude_hood,
         reserved_hoods=reserved_hoods,
+        unlock_hoods=tuple(args.unlock_hood),
         bay_dir=args.bay_dir,
         min_trust=args.min_trust,
         min_hood_support=args.min_hood_support,

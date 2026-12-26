@@ -101,7 +101,8 @@ fn paneFace(rd: vec3f, t: f32, n: vec3f, L: u32) -> vec3f {
 // As wallHit: the corrected distance, and the packed surface or 0 where the cell keeps its own face.
 fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
   let none = vec2f(t, 0.0);
-  if (face == 0u || face == 3u || face == 4u) { return none; }
+  if (face == 0u) { return none; }
+  let capFace = face == 3u || face == 4u;
   if (arrayLength(&roadField) < ${WALL_AT + WALL_WORDS}u || roadField[${WALL_AT + 2}] != ${WALL_SIDE}.0) { return none; }
   let planes = ${WALL_AT}u + u32(roadField[${WALL_AT + 3}]);
   let count = u32(roadField[planes - 1u]);
@@ -149,7 +150,32 @@ fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
   var n = toMain;
   // (Past here the trace meets whole cells, and a riser is a step of those.)
   let seen = t * g.pixel < 0.25;
-  if (dot(rd.xz, toOther) < -0.015) {
+  if (capFace) {
+    // At a 10 cm seam between a quarter-cell trim/window row and a whole-cell wall row below/above,
+    // a rotated facade's quarter cells can project 2.5-5 cm past the recessed whole cell, exposing a thin
+    // horizontal lip (face 3/4) that renders as dark dashes across the wall. Project ONLY those exact
+    // whole-cell-boundary lips where a solid whole wall continues immediately inward across the seam.
+    let into = quarter + vec3i(corner.x, 0, corner.y) * 4;
+    let onSeam = (face == 4u && (into.y & 3) == 0) || (face == 3u && (into.y & 3) == 3);
+    if (!onSeam || !seen) { return none; }
+    let cAdj = (into >> vec3u(2u)) + vec3i(0, select(-1, 1, face == 3u), 0) - g.level[0].cells;
+    if (kindExactAt(cAdj, 0u) != 0u) { return none; }
+    let nA = along * select(1.0, -1.0, dot(rd.xz, along) > 0.0);
+    let nB = across * select(1.0, -1.0, dot(rd.xz, across) > 0.0);
+    let dA = ceil(dot(d, nA) - 0.002) - dot(d, nA);
+    let dB = ceil(dot(d, nB) - 0.002) - dot(d, nB);
+    let pickA = -dot(rd.xz, nA) > 0.05 && dA <= 0.72 && (dA <= dB || -dot(rd.xz, nB) <= 0.05);
+    let cand = select(nB, nA, pickA);
+    let candD = select(dB, dA, pickA);
+    if (-dot(rd.xz, cand) <= 0.05 || candD > 0.72) { return none; }
+    let inX = vec3i(select(0, i32(sign(-cand.x)), abs(cand.x) > 0.05), 0, 0);
+    let inZ = vec3i(0, 0, select(0, i32(sign(-cand.y)), abs(cand.y) > 0.05));
+    let kX = kindExactAt(cAdj + inX, 0u);
+    let kZ = kindExactAt(cAdj + inZ, 0u);
+    let wholeBehind = (kX != 0u && (kX & 64u) == 0u) || (kZ != 0u && (kZ & 64u) == 0u);
+    if (!wholeBehind) { return none; }
+    n = cand;
+  } else if (dot(rd.xz, toOther) < -0.015) {
     // Behind a riser, past the met face, lies the cell one in from the other way's side.
     let behind = vec3i(faceN) - select(vec3i(i32(sign(toOther.x)), 0, 0), vec3i(0, 0, i32(sign(toOther.y))), abs(faceN.x) > 0.5);
     let into = quarter + vec3i(corner.x, 0, corner.y) * 4;
