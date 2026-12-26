@@ -193,6 +193,12 @@ Whole buildings are generated inside and out from a single rule plan (rooms, sta
 - Blasts, bullets, and vehicles carve cells like the rest of the city; orphaned thin trim (`> 2` cells from solid support) drops automatically on sector edit (`Scratch::drop_thin`).
 - Awnings and shop signs emit `Fitting` records rendered as meshes by default (`?fittings=0` disables for A/B), collapsing when half their backing rail breaks. Evening room lights match city window warmth (`engine/page/landmark-lamps.ts`).
 
+#### Explicit corner fit-out
+
+A caller can supply one anonymous three-shop order in a complete `WRL1` blob to `world_rules_load` or live `engine.reloadRules(bytes)`. Use Rust `houses::record::encode_shop_uses` with the original 112-byte house record, its extras and three uses in increasing order along the original front. The optional 136-byte `HSU1` section contains the magic, one count byte (`3`), three category bytes (`1` salon, `2` boutique), then the exact `HSE1` and `HSX2` record bodies without their headers. Keep this section separate from the house file. The ordinary baker and live `--houses` input do not add it.
+
+The survey key and front corner must identify one wing. Two keys cannot claim the same front corner and orientation. The complete record pair must still match and the brick ShopStair plan must fit under the incoming tuning. A failed request rejects the entire load before replacing any houses. Older cores reject the section as unknown. Supply the same rules bytes to each core before loading tiles. For live tuning, put `HSU1` before the final `HTUN`. To change or remove an order, start with the original pack. A subsequent valid pack without the section restores ordinary construction, including a live-dev houses or traits reload. No category is inferred and the section carries no tenant identity.
+
 ### Local frontage trial
 
 Private level-0 tiles can append an `SFF1` trailer after `SFST`/`SFPT` (copied by the cooker into `BAYC`, never pinned in a public release) to test explicit frontage intervals: `4B` magic `SFF1`, positive `u32` count, and `count × 12 i32` sorted non-overlapping records (`edge`, `parent`, `lo`, `hi`, `entrance`, `grade`, `use`, `category`, `year`, `land`, `height`, `confidence`). Both raw and cooked readers enforce strict bounds, valid codes, and a total fitting-work cap (`surface grid cells + vertex count`), fitting proposed displays against eaves, repaired sidewalks, stoops, piers, and garages. Verify with `cargo test --manifest-path engine/core/Cargo.toml --lib bay::tests::period`.

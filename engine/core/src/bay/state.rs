@@ -234,18 +234,18 @@ pub fn tunnels_count() -> usize {
 }
 
 /// Takes streamed place palette & facade override rules (`WRL1`) plus optional trailing sections
-/// (`HSE1`, `ARC1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
+/// (`HSE1`, `HSX1/2`, `HSU1`, `ARC1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
-    // Trailing 4-byte magic sections (`HSE1` whole buildings, `ARC1` compositional traits, `HTUN` live tuning)
-    // ride behind `WRL1` in the same file in any order so every core holds one coherent rule pack before reading tiles.
+    // Sections can follow WRL1 in any order. Resolve requests only after attaching all extras.
     let Some((mut parsed, mut rest)) = PlaceRules::decode_wrl1_prefix(&bytes) else {
         return -1;
     };
     let mut sites = Vec::new();
     let mut extras: Option<Vec<crate::houses::HouseExtras>> = None;
     let mut tuning = crate::houses::tuning::HouseTuning::DEFAULT;
-    let mut seen_hse1 = false;
+    let mut records = None;
+    let mut shops = None;
     let mut seen_hsx = false;
     let mut seen_arc1 = false;
     let mut seen_htun = false;
@@ -254,12 +254,12 @@ pub fn load_rules() -> i32 {
             return -1;
         };
         match magic {
-            b"HSE1" if !seen_hse1 => {
-                let Some((decoded, next)) = crate::houses::record::decode_prefix(rest) else {
+            b"HSE1" if records.is_none() => {
+                let Some((decoded, raw, next)) = crate::houses::record::decode_with_records(rest) else {
                     return -1;
                 };
                 sites = decoded;
-                seen_hse1 = true;
+                records = Some(raw);
                 rest = next;
             }
             b"HSX1" | b"HSX2" if !seen_hsx => {
@@ -268,6 +268,13 @@ pub fn load_rules() -> i32 {
                 };
                 extras = Some(decoded);
                 seen_hsx = true;
+                rest = next;
+            }
+            b"HSU1" if shops.is_none() => {
+                let Some((request, next)) = crate::houses::record::ShopRequest::decode_prefix(rest) else {
+                    return -1;
+                };
+                shops = Some(request);
                 rest = next;
             }
             b"ARC1" if !seen_arc1 => {
@@ -297,9 +304,24 @@ pub fn load_rules() -> i32 {
             site.extras = ex;
         }
     }
+    // Only the explicit constructor can reject a plan. Finish it before replacing
+    // any active rules, placements, outline suppression or registered fittings.
+    let fitted = if let Some(request) = shops {
+        let Some(i) = request.resolve(records.unwrap_or_default(), &sites) else { return -1 };
+        let site = &sites[i];
+        let Some(house) = crate::houses::tuning::preview(tuning, || {
+            crate::houses::House::brick_with_corner_shops(site, request.uses)
+        }) else { return -1 };
+        if house.hung(site).count() != house.fittings.len() {
+            return -1;
+        }
+        Some((i, house))
+    } else {
+        None
+    };
     crate::houses::tuning::set(tuning);
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));
-    for (id, [x, z], foot, turn) in crate::landmarks::raise(&sites) {
+    for (id, [x, z], foot, turn) in crate::landmarks::raise_with_fitted(&sites, fitted) {
         super::hero(id, x, z, foot, turn);
     }
     let n = parsed.wall_overrides.len() as i32;
