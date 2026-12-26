@@ -43,8 +43,8 @@ DEFAULT_OBSERVATIONS = (
 )
 DEFAULT_COLOURS = bh.DEFAULT_MEASURED_COLOURS
 # Untouched confirmation neighbourhoods excluded from default practice scoring and measured colour pools (#2580).
-# Portola was confirmed on frozen `2f5912a59` and moved to practice; next locked confirmation hood is Japantown.
-RESERVED_CONFIRMATION_HOODS = ("Japantown", "Russian Hill", "Sunset/Parkside", "Inner Richmond")
+# Portola (`2f5912a59`) and Japantown (`9c9bacf65`) were confirmed and moved to practice; next locked hood is Russian Hill.
+RESERVED_CONFIRMATION_HOODS = ("Russian Hill", "Sunset/Parkside", "Inner Richmond")
 DEFAULT_RESERVED_HOODS = (hc.HELD_OUT, *RESERVED_CONFIRMATION_HOODS)
 # StuccoApartment fallback body palette bytes (`stucco_apartment.rs:22-25`: colour(3,0), colour(2,1), colour(3,1), colour(1,2))
 LEGACY_SCHEME_FALLBACK_CIS = (46, 37, 47, 28)

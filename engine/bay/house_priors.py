@@ -58,6 +58,60 @@ NARROW_M, WIDE_M = 9.0, 16.0  # one 25-foot lot, and two
 
 
 # ── Records
+NARROW_CORNER_FRONT_MIN_M = 6.0
+NARROW_CORNER_FRONT_MAX_M = 10.0
+NARROW_CORNER_ASPECT_MIN = 1.5
+
+
+def _front_length_m(front):
+    """Street-front length in meters from either a manifest front (`length_m`) or raw `hc.fronts_of` (`length` in cells)."""
+    if "length_m" in front and front["length_m"] is not None:
+        return float(front["length_m"])
+    if "length" in front and front["length"] is not None:
+        return float(front["length"]) * 0.1
+    return 0.0
+
+
+def primary_front_index(building, fronts=None):
+    """Architectural primary street front index (`0` or `1`) in `fronts` without reordering physical wall indices (#2580).
+
+    `house_census.fronts_of` orders street walls longest-first, so on narrow SF corner residential lots (`house`/`flats`,
+    orthogonal secondary front in `6.0..10.0 m`, `long/short >= 1.5`), `fronts[0]` is the long side flank and `fronts[1]`
+    is the true 20–33 ft entrance/bay front. Broadside houses (`> 10 m`), ultra-narrow alleys (`< 6 m`), three-street
+    freestanding houses (`fronts[1] > 10 m`), apartments, and mixed/commercial lots stay on `0`.
+    """
+    if building is None:
+        return 0
+    parcel = (building.get("parcel") or {}).get("status")
+    facts = building.get("facts") or {}
+    if parcel != "single" or facts.get("use") not in ("house", "flats"):
+        return 0
+    if fronts is None and not building.get("corner"):
+        return 0
+    frs = fronts if fronts is not None else (building.get("fronts") or ())
+    if len(frs) < 2:
+        return 0
+    f0, f1 = frs[0], frs[1]
+    if (int(f1["turn"]) - int(f0["turn"])) % 2 != 1:
+        return 0
+    l0 = _front_length_m(f0)
+    l1 = _front_length_m(f1)
+    if NARROW_CORNER_FRONT_MIN_M <= l1 <= NARROW_CORNER_FRONT_MAX_M and l0 >= NARROW_CORNER_ASPECT_MIN * l1:
+        return 1
+    return 0
+
+
+def primary_width_m(building, fronts=None):
+    """Street-front width in meters along `primary_front_index(building)` (unchanged `facts['width_m']` when not flipped)."""
+    facts = building["facts"]
+    pidx = primary_front_index(building, fronts)
+    if pidx != 0:
+        frs = fronts if fronts is not None else (building.get("fronts") or ())
+        if pidx < len(frs):
+            return round(_front_length_m(frs[pidx]), 1)
+    return facts["width_m"]
+
+
 def features(building):
     """What the records and the measured outline say of a census building, and nothing about its photographs.
 
@@ -73,7 +127,7 @@ def features(building):
     # The measured count divides the eave by a usual storey, so a recorded one that fits under the eave is better.
     if told and (floors is None or ho.check_height(told, building)):
         floors = told
-    width = facts["width_m"]
+    width = primary_width_m(building)
     if use == "unknown" and (width or 99) <= NARROW_M and (floors or 1) <= 4:
         use = "assumed_flats"
     naics = [str(code) for code in facts["registered_naics"]] if own else []
@@ -97,16 +151,24 @@ def features(building):
     trades = bool(matching_trades) and not home_service_only
     period = era if dated else COHORT.get(building["neighbourhood"], USUAL_ERA)
     small_modern_mixed = use == "mixed" and period in ("1946-1979", "1980-on") and (units is not None and units <= 4)
-    # On pure residential houses/flats where parcel NAICS registrations exist but contain zero storefront trades,
-    # a single uncorroborated map pin frequently reflects a drifted adjacent-parcel pin (#2580).
-    drifted_residential_pin = use in ("house", "flats") and len(places) == 1 and bool(naics) and not matching_trades
+    # On pure residential houses with zero storefront NAICS trades (judgement call: catches empty-NAICS parcels such as
+    # bd671e96), or flats where parcel NAICS exist with zero storefront trades, a single map pin is treated as drifted (#2580).
+    drifted_residential_pin = (
+        len(places) == 1
+        and not matching_trades
+        and (use == "house" or (use == "flats" and bool(naics)))
+    )
+    # Commercial/mixed land-use labels with NEITHER street map pins NOR any registered NAICS business are typically
+    # residential garages or closed/converted storefronts, not active trading shops (#2580).
+    uncorroborated_land_use = use in ("shops", "mixed") and not places and not naics
     if use == "shops" and wholesale_only:
         shopfront = "none"
     elif places and not drifted_residential_pin:
         shopfront = "place"
-    elif use == "shops" or (use == "mixed" and not small_modern_mixed):
+    elif (use == "shops" or (use == "mixed" and not small_modern_mixed)) and not uncorroborated_land_use:
         shopfront = "land_use"
-    elif trades and use != "house":
+    elif trades and use not in ("house", "apartments"):
+        # Resident-registered retail/food LLCs at multi-unit `apartments` with zero street map pins do not create shops (#2580).
         shopfront = "trade"
     else:
         shopfront = "none"
@@ -278,7 +340,7 @@ def predict_prior(building):
     else:
         say("ground", "garage", when, "parking_at_the_street")
 
-    width_m = facts.get("width_m") or 99.0
+    width_m = primary_width_m(building) or 99.0
     if not home:
         say("bay", "none", f"use:{use}")
     elif floors == 1:
@@ -320,7 +382,9 @@ def predict_prior(building):
 
     if use == "industry" and (period == "1980-on" or (period == "1946-1979" and (floors or 1) >= 2)):
         say("skin", "concrete", when, f"use:{use}")
-    elif period == "to-1906" and home and (floors or 2) <= 4:
+    elif f["era"] == "to-1906" and use in HOMES and (floors or 2) <= 4:
+        # Direct 15-photo audit (#2580): known-era pre-1906 house/flats/apartments remain mostly wood siding/shingle,
+        # whereas pre-1906 `mixed` and cohort-guessed unknown-era fronts are mostly smooth stucco.
         say("skin", "clapboard", when, "wood_frame")
     elif (period == "1907-1929" and use in ("hotel", "mixed") and not small) or (period == "to-1906" and use == "hotel"):
         say("skin", "brick", when, f"use:{use}")
@@ -407,6 +471,10 @@ def fit_rule_predictor(buildings, observations, holdout_ids, min_support=MIN_SUP
         seen = {a: v for a, v in as_labels(observations[id]["fields"]).items() if a not in observations[id]["abstained"]}
         prior = as_labels(predict_prior(by_id[id])["rules"])
         for axis, label in seen.items():
+            # Machine skin reads miss wood siding/clapboard on known-era pre-1906 homes (#2580); do not feed them
+            # into the learned `skin` table for `prior == "clapboard"` until reads are visually verified.
+            if axis == "skin" and prior.get("skin") == "clapboard":
+                continue
             for table, context in zip(tables[axis], contexts(by_id[id], prior[axis])):
                 table[context][label] += 1
         if seen:
@@ -511,13 +579,23 @@ def read_observations(paths, census, min_views=2, exclude_splits=(), holdout_nei
             hood = b.get("neighbourhood") or (by_id.get(b["id"]) or {}).get("neighbourhood")
             if hood in held_hoods:
                 raise ValueError(f"{path} contains building {b['id']} in held-out neighbourhood {hood}")
+            census_b = by_id.get(b["id"])
+            target_front = primary_front_index(census_b)
+            chosen = None
             for f in b["fronts"]:
-                if not f["primary"]:
-                    continue
-                if min_views != 2 and "views" in f:
-                    out[b["id"]] = ho.fuse_observations(f["views"], by_id.get(b["id"]), min_views=min_views)
+                if f.get("front") == target_front:
+                    chosen = f
+                    break
+            if chosen is None:
+                for f in b["fronts"]:
+                    if f.get("primary"):
+                        chosen = f
+                        break
+            if chosen is not None:
+                if min_views != 2 and "views" in chosen:
+                    out[b["id"]] = ho.fuse_observations(chosen["views"], census_b, min_views=min_views)
                 else:
-                    out[b["id"]] = f["fused"]
+                    out[b["id"]] = chosen["fused"]
     return out
 
 

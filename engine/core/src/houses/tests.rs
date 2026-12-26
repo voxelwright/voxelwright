@@ -2227,3 +2227,65 @@ fn flat_window_count_matches_python_score_blind_parity_matrix() {
         );
     }
 }
+
+#[test]
+fn round4_narrow_side_ground_shop_places_door_and_full_frontage() {
+    use crate::kinds::{GLASS, material};
+    use record::{ORN2_FASCIA, SideGround};
+
+    // 1-storey narrow side-street cafe (7.6 m depth, matching bcdd269759d220a7) with explicit SideGround::Shop
+    // must place a centered street-level doorway reaching near grade AND flank it with storefront glazing
+    // spanning >55% of the 7.6 m side street (instead of a single 3.1 m window with no doorway).
+    let mut s = data_site(
+        HouseStyle::StuccoApartment,
+        [2400, 760],
+        0,
+        0b0111, // front + left + right streets
+        HouseTrade::Cafe,
+        0,
+        4,
+        45,
+        0,
+        904,
+        level_ground(0),
+    );
+    s.extras.side_ground = SideGround::Shop as u8;
+    s.extras.ornament2 = ORN2_FASCIA;
+    let h = make(&s);
+
+    // Sample the LEFT side street plane (`a_m` near 0, `o_m` across 0.0..7.6 m in 10 cm steps) in landmark meters.
+    let mut low_door_cols = 0usize;
+    let mut shop_cols = 0usize;
+    for oi in 0..76 {
+        let o_m = (oi as f32 + 0.5) * 0.1;
+        let mut has_low_door = false;
+        let mut has_glass = false;
+        for yi in 2..28 {
+            let y_m = (yi as f32 + 0.5) * 0.1;
+            // Sample outer LEFT wall skin (`a_m = 0.05..0.25 m`) for glass or recessed doorway air opening.
+            for ai in 0..=2 {
+                let a_m = (ai as f32 + 0.5) * 0.1;
+                let k = h.kind_at((a_m, o_m), y_m, 0.1);
+                let m = material(k);
+                if m == GLASS {
+                    has_glass = true;
+                    if yi <= 10 && (24..=52).contains(&oi) {
+                        has_low_door = true;
+                    }
+                }
+                if k == 0 && ai == 0 && yi <= 10 && (28..=48).contains(&oi) {
+                    has_low_door = true;
+                }
+            }
+        }
+        if has_low_door {
+            low_door_cols += 1;
+        }
+        if has_glass || has_low_door {
+            shop_cols += 1;
+        }
+    }
+    assert!(low_door_cols >= 6, "narrow SideGround::Shop must place a street-level doorway (got {low_door_cols} low door cols)");
+    assert!(shop_cols >= 42, "narrow SideGround::Shop must span >55% of 7.6 m side frontage (got {shop_cols}/76 cols)");
+    assert!(!h.fittings.is_empty(), "narrow SideGround::Shop cafe must emit doorway awning fitting");
+}

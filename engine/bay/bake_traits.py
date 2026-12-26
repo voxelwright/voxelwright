@@ -537,9 +537,10 @@ def building_key_int(building):
 
 
 def select_front_observation(obs_row, building, min_views=1):
-    """Select the primary front's fused observation, falling back to the first non-doubtful secondary front if primary has none."""
+    """Select the architectural primary front's fused observation (following `hp.primary_front_index`), falling back cleanly."""
     fronts = obs_row.get("fronts") or []
-    ordered = sorted(fronts, key=lambda f: (not f.get("primary", False), f.get("front", 0)))
+    primary_idx = hp.primary_front_index(building)
+    ordered = sorted(fronts, key=lambda f: (f.get("front", 0) != primary_idx, not f.get("primary", False), f.get("front", 0)))
     for front in ordered:
         views = front.get("views")
         if views is not None:

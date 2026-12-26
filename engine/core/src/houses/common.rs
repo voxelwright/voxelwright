@@ -2909,21 +2909,78 @@ fn build_explicit_side_ground(
                 }
             }
             SideGround::Shop => {
-                // Corner wrap-around commercial display glazing bays with solid masonry corner pier & rear windows.
-                let shop_back = (plan.d - 200).clamp(220.min(plan.d - 80), 460.min(plan.d - 80));
-                let corner_pier = (plan.d / 4).clamp(64, 96);
-                let front_span = (shop_back - corner_pier - 20).max(0);
-                let n_front = ((front_span + 18) / 94).clamp(1, 3);
-                let pier = if n_front >= 2 { 18 } else { 12 };
-                let bw = if n_front > 0 { (front_span - (n_front - 1) * pier) / n_front } else { 0 };
+                // Narrow/medium side-street commercial frontages (`<= 11.0 m`, e.g. corner cafes & clubs) use a compact
+                // solid corner pier, span the full street side, and place a centered street entrance flanked by display
+                // glazing (+ doorway awning when enabled). Deeper corner flanks keep the wider corner pier + rear windows.
+                let is_narrow_side = plan.d <= 440;
+                let corner_pier = if is_narrow_side {
+                    (plan.d / 8).clamp(28, 48)
+                } else {
+                    (plan.d / 4).clamp(64, 96)
+                };
+                let shop_back = if is_narrow_side {
+                    (plan.d - 28).max(corner_pier + 40)
+                } else {
+                    (plan.d - 200).clamp(220.min(plan.d - 80), 460.min(plan.d - 80))
+                };
+                let mut bay_spans: Vec<[i16; 2]> = Vec::new();
                 let mut last_o1 = corner_pier;
-                for k in 0..n_front {
-                    let o0 = corner_pier + k * (bw + pier);
-                    let o1 = (o0 + bw).min(shop_back - 16);
-                    if o1 - o0 < 40 {
-                        continue;
+                let side_span = shop_back - corner_pier;
+                if is_narrow_side && side_span >= 140 {
+                    let door_mid = (corner_pier + shop_back) / 2;
+                    let door_grade = round4(site.ground(side_idx, f32::from(door_mid)) + 1.0);
+                    let entry_y = if (door_grade - ref_floor).abs() <= 24 {
+                        ref_floor
+                    } else {
+                        ref_floor.min(door_grade + 12).max(door_grade - 12)
+                    };
+                    let door_w = 44.min(side_span - 80);
+                    let door_h = (head_cap - entry_y - 18).clamp(76, 84);
+                    let uphill_door = entry_y - ref_floor > 48;
+                    if !uphill_door && door_w >= 34 && entry_y + door_h + 18 <= head_cap {
+                        if choices.entry.recessed_shop_entry && side_span >= 160 {
+                            b.at(wall_x, 0.0, f32::from(door_mid), turn, |b| {
+                                recessed_shop_entry(b, p, 0.0, f32::from(entry_y), door_w, door_h);
+                            });
+                        } else {
+                            let shop_entry = street_door(b, p, door_w, door_h, 1);
+                            b.at(wall_x, 0.0, f32::from(door_mid), turn, |b| {
+                                b.put(Solid::new(p.base, [-door_w / 2 - 4, door_w / 2 + 4], [entry_y - 20, entry_y], [-8, 4]).fine());
+                                b.stand(shop_entry, 0.0, f32::from(entry_y), 0.0, 0, false);
+                            });
+                        }
+                        if (choices.trim.awning || is_cafe) && entry_y + door_h + 18 - door_grade >= 88 {
+                            let aw_y = (entry_y + door_h + 18).min(head_cap);
+                            b.at(wall_x, f32::from(aw_y), f32::from(door_mid), turn, |b| {
+                                awning(b, p, door_w + 16, site.seed ^ ((side_idx as u32) * 29 + 7));
+                            });
+                        }
+                        let left_span = [corner_pier, door_mid - door_w / 2 - 12];
+                        let right_span = [door_mid + door_w / 2 + 12, shop_back];
+                        if left_span[1] - left_span[0] >= 36 {
+                            bay_spans.push(left_span);
+                        }
+                        if right_span[1] - right_span[0] >= 36 {
+                            bay_spans.push(right_span);
+                        }
+                        last_o1 = shop_back;
                     }
-                    last_o1 = o1;
+                }
+                if bay_spans.is_empty() {
+                    let front_span = (shop_back - corner_pier - 20).max(0);
+                    let n_front = ((front_span + 18) / 94).clamp(1, 3);
+                    let pier = if n_front >= 2 { 18 } else { 12 };
+                    let bw = if n_front > 0 { (front_span - (n_front - 1) * pier) / n_front } else { 0 };
+                    for k in 0..n_front {
+                        let o0 = corner_pier + k * (bw + pier);
+                        let o1 = (o0 + bw).min(shop_back - 16);
+                        if o1 - o0 >= 40 {
+                            bay_spans.push([o0, o1]);
+                            last_o1 = o1;
+                        }
+                    }
+                }
+                for [o0, o1] in bay_spans {
                     let [low, high] = site.ground_between(side_idx, f32::from(o0), f32::from(o1));
                     let local_high = round4(high);
                     let local_grade = local_high.max(ref_floor);
@@ -2945,7 +3002,7 @@ fn build_explicit_side_ground(
                     }
                 }
                 let rear_start = shop_back.max(last_o1 + 28);
-                if plan.d - rear_start >= 84 {
+                if !is_narrow_side && plan.d - rear_start >= 84 {
                     for o in window_centers_in(rear_start + 16, plan.d - 36, 148) {
                         let g_hi = round4(site.ground_between(side_idx, f32::from(o - 24), f32::from(o + 24))[1]);
                         let sill = (ref_floor + 36).max(g_hi + 28);

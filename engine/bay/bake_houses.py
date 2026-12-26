@@ -425,8 +425,8 @@ def _dominant_front_normal(walls, front):
     return (nx / norm, nz / norm)
 
 
-def _dominant_polygon_front_normal(outer_ring, fronts):
-    """Find the dominant orthogonal axis (`mod 90°`) of the building's outer walls, aligned with `fronts[0]`."""
+def _dominant_polygon_front_normal(outer_ring, fronts, primary_index=0):
+    """Find the dominant orthogonal axis (`mod 90°`) of the building's outer walls, aligned with `fronts[primary_index]`."""
     pts = np.asarray(outer_ring, dtype=np.float64)
     if len(pts) < 3 or not fronts:
         return None
@@ -447,7 +447,8 @@ def _dominant_polygon_front_normal(outer_ring, fronts):
     _, sin_s, cos_s = max(bins.values(), key=lambda item: item[0])
     axis_rad = (math.atan2(sin_s, cos_s) / 4.0) % (math.pi * 0.5)
     c0, s0 = math.cos(axis_rad), math.sin(axis_rad)
-    fnx, fnz = fronts[0]["normal"]
+    pidx = primary_index if 0 <= primary_index < len(fronts) else 0
+    fnx, fnz = fronts[pidx]["normal"]
     fnorm = math.hypot(fnx, fnz) or 1.0
     fnx, fnz = fnx / fnorm, fnz / fnorm
     candidates = ((c0, s0), (-c0, -s0), (-s0, c0), (s0, -c0))
@@ -621,8 +622,10 @@ def fit_lot_rect(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTAN
     if not fronts:
         return None, "no_street_front"
 
+    pidx = hp.primary_front_index(building, fronts)
+    primary_front = fronts[pidx]
     outer = np.asarray(rings[0], dtype=np.float64)
-    nx, nz = _dominant_front_normal(walls, fronts[0])
+    nx, nz = _dominant_front_normal(walls, primary_front)
     lot, reason = _fit_single_rect_in_frame(
         bounds,
         outer,
@@ -635,12 +638,14 @@ def fit_lot_rect(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTAN
         min_d_cm=MIN_STANDALONE_DEPTH_CM,
     )
     if lot is not None:
+        lot["primary_front_index"] = pidx
+        lot["front_flipped"] = pidx != 0
         return lot, None
 
     # Fallback: if a small angled front bay tilted the primary street normal away from the building's
     # true orthogonal side walls, try the dominant orthogonal polygon axis.
     if reason in ("low_rectangularity", "no_front_street"):
-        pn = _dominant_polygon_front_normal(rings[0], fronts)
+        pn = _dominant_polygon_front_normal(rings[0], fronts, primary_index=pidx)
         if pn is not None:
             alt_lot, alt_reason = _fit_single_rect_in_frame(
                 bounds,
@@ -654,6 +659,8 @@ def fit_lot_rect(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTAN
                 min_d_cm=MIN_STANDALONE_DEPTH_CM,
             )
             if alt_lot is not None:
+                alt_lot["primary_front_index"] = pidx
+                alt_lot["front_flipped"] = pidx != 0
                 return alt_lot, None
             if reason == "no_front_street" and alt_reason != "no_front_street":
                 reason = alt_reason
@@ -764,7 +771,7 @@ def _open_interval_overlap(seg0, seg1, box0, box1, seam_spans):
     return max(0.0, total)
 
 
-def _multi_wing_front_ok(wings, walls, fronts, *, max_skew_deg=15.0, min_front_cov=0.70):
+def _multi_wing_front_ok(wings, walls, fronts, *, max_skew_deg=15.0, min_front_cov=0.70, primary_index=0):
     """Verify a multi-wing decomposition aligns with and covers the building's primary street front (#2580).
 
     1. Primary street normal must sit within `max_skew_deg` of the wings' orthogonal axes (rejecting sawtooth fits on
@@ -774,7 +781,8 @@ def _multi_wing_front_ok(wings, walls, fronts, *, max_skew_deg=15.0, min_front_c
     """
     if not wings or not fronts:
         return False
-    f0 = fronts[0]
+    pidx = primary_index if 0 <= primary_index < len(fronts) else 0
+    f0 = fronts[pidx]
     fn = f0["normal"]
     w0 = wings[0]
     axis_cos = max(
@@ -1140,19 +1148,26 @@ def fit_lot_wings(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTA
     walls = hc.street_walls(verts)
     fronts = hc.fronts_of(walls)
 
-    need_decompose = (lot is None and reason == "low_rectangularity") or (
+    need_decompose = (lot is None and reason in ("low_rectangularity", "no_front_street")) or (
         lot is not None and _has_deep_notch_or_hole(rings, poly, lot)
     )
     if need_decompose and fronts:
-        pn = _dominant_polygon_front_normal(rings[0], fronts) or _dominant_front_normal(walls, fronts[0])
+        pidx = hp.primary_front_index(building, fronts)
+        pn = _dominant_polygon_front_normal(rings[0], fronts, primary_index=pidx) or _dominant_front_normal(walls, fronts[pidx])
         wings = _decompose_rectilinear_wings(poly, rings, walls, bounds, pn[0], pn[1])
-        if wings is not None and (len(wings) == 1 or _multi_wing_front_ok(wings, walls, fronts)):
+        if wings is not None and (len(wings) == 1 or _multi_wing_front_ok(wings, walls, fronts, primary_index=pidx)):
+            for w in wings:
+                w["primary_front_index"] = pidx
+                w["front_flipped"] = pidx != 0
             return wings, None
         # Also try the primary street front normal if polygon axis didn't decompose cleanly.
-        fn = _dominant_front_normal(walls, fronts[0])
+        fn = _dominant_front_normal(walls, fronts[pidx])
         if abs(fn[0] * pn[0] + fn[1] * pn[1]) < 0.99:
             wings = _decompose_rectilinear_wings(poly, rings, walls, bounds, fn[0], fn[1])
-            if wings is not None and (len(wings) == 1 or _multi_wing_front_ok(wings, walls, fronts)):
+            if wings is not None and (len(wings) == 1 or _multi_wing_front_ok(wings, walls, fronts, primary_index=pidx)):
+                for w in wings:
+                    w["primary_front_index"] = pidx
+                    w["front_flipped"] = pidx != 0
                 return wings, None
         if lot is None:
             return None, "multi_wing_front_uncovered" if wings is not None else reason
@@ -1979,8 +1994,6 @@ def classify_house_trade(ground_style, place_categories, registered_naics, use, 
             return "garages"
         if use in ("house", "flats", "assumed_flats") and int(total_floors) < 4:
             return "stoop"
-        if use in ("shops", "mixed") and tile_shop is True:
-            return "cafe" if cafe else "grocery"
         return "lobby"
     if ground_style in ("garage", "garage_stoop"):
         return "garages"
@@ -1989,8 +2002,11 @@ def classify_house_trade(ground_style, place_categories, registered_naics, use, 
     # Fallback for `"inherit"` residential / mixed uses.
     if int(total_floors) >= 4:
         return "lobby"
-    if use in ("shops", "mixed") and tile_shop is not False:
-        return "cafe" if cafe else "grocery"
+    if use in ("shops", "mixed"):
+        if not place_categories and not registered_naics:
+            return "garages" if int(total_floors) == 1 else "lobby"
+        if tile_shop is not False:
+            return "cafe" if cafe else "grocery"
     if use in ("house", "flats", "assumed_flats"):
         return "stoop"
     return "lobby" if tile_shop is False else "grocery"
@@ -2469,6 +2485,10 @@ def map_house_record(
         if has_corner:
             if use == "industry" or (total_floors == 1 and use == "shops" and not tile_shop):
                 side_ground = "plain"
+            elif lot.get("front_flipped") and trade_name in ("garages", "stoop", "lobby"):
+                # Narrow residential corner lots whose entrance sits on the short end have plain windowed long side
+                # flanks rather than a secondary row of side-street garages (#2580).
+                side_ground = "windows"
             elif trade_name == "lobby" and total_floors <= 3:
                 side_ground = "windows"
             elif trade_name in ("garages", "stoop") and total_floors >= 2:

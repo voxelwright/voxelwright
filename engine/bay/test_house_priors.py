@@ -49,12 +49,16 @@ class ImprovedPriors(unittest.TestCase):
         self.assertEqual(prior_1929["bay"], "none")
         self.assertNotIn("fascia", prior_1929["sockets"])
 
-        # Real food/retail registrations, multiple shopfront NAICS, smaller (<8 unit) buildings, or mixed/shop parcels keep shopfront="trade".
+        # Apartments with trade-only NAICS and zero street map pins do not invent street storefronts (#2580),
+        # while mixed-use parcels and flats with storefront NAICS still keep shopfronts.
         apt_food = building(42, year_built=1925, use="apartments", units=12, registered_naics=["531110", "722513"], place_categories=[])
         apt_multi = building(43, year_built=1925, use="apartments", units=12, registered_naics=["812112", "445110"], place_categories=[])
         small_apt = building(44, year_built=1925, use="apartments", units=6, registered_naics=["812112"], place_categories=[])
+        for row in (apt_food, apt_multi, small_apt):
+            self.assertNotEqual(hp.predict_prior(row)["rules"]["ground"], "shop", row["facts"])
         mixed_salon = building(45, year_built=1925, use="mixed", units=12, registered_naics=["812112"], place_categories=[])
-        for row in (apt_food, apt_multi, small_apt, mixed_salon):
+        flats_food = building(46, year_built=1925, use="flats", units=2, registered_naics=["722513"], place_categories=[])
+        for row in (mixed_salon, flats_food):
             self.assertEqual(hp.predict_prior(row)["rules"]["ground"], "shop", row["facts"])
 
         # Map pins alone on industrial buildings must never manufacture fictional street storefronts.
@@ -429,6 +433,152 @@ class TierBAndHoldoutGuards(unittest.TestCase):
             with mock.patch.object(sys, "argv", [*argv[:-1], str(Path(__file__).parent / "leak.json")]):
                 with self.assertRaisesRegex(SystemExit, "git repository"):
                     hp.main()
+
+    def test_round4_fake_shop_guards(self):
+        # 1. Apartments with resident-registered retail NAICS and zero street map pins must not get shops.
+        apt_trade = building(801, hood="Western Addition", year_built=1964, use="apartments", units=39,
+                             storeys_assessor=4, storeys_measured=4, eave_m=13.0, width_m=36.9,
+                             registered_naics=["455000", "53110"], place_categories=[])
+        self.assertNotEqual(hp.predict_prior(apt_trade)["rules"]["ground"], "shop")
+
+        # Control: flats with a storefront NAICS trade are unaffected by the apartment-only guard.
+        flats_trade = building(802, hood="Mission", year_built=1925, use="flats", units=2,
+                               storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=8.0,
+                               registered_naics=["722511"], place_categories=[])
+        self.assertEqual(hp.predict_prior(flats_trade)["rules"]["ground"], "shop")
+
+        # 2. `shops` and `mixed` parcels with BOTH empty places and empty NAICS must not get shops.
+        empty_shops = building(803, hood="Hayes Valley", year_built=1932, use="shops", units=4,
+                               storeys_assessor=3, storeys_measured=3, eave_m=10.5, width_m=14.9,
+                               registered_naics=[], place_categories=[])
+        empty_mixed = building(804, hood="South of Market", year_built=1906, use="mixed", units=2,
+                               storeys_assessor=2, storeys_measured=2, eave_m=7.5, width_m=11.0,
+                               registered_naics=[], place_categories=[])
+        self.assertNotEqual(hp.predict_prior(empty_shops)["rules"]["ground"], "shop")
+        self.assertNotEqual(hp.predict_prior(empty_mixed)["rules"]["ground"], "shop")
+
+        # Control: `shops`/`mixed` with registered NAICS (even without map pins) keeps its shopfront.
+        corroborated_mixed = building(805, hood="Portola", year_built=1978, use="mixed", units=15,
+                                      storeys_assessor=3, storeys_measured=3, eave_m=10.5, width_m=22.0,
+                                      registered_naics=["531110"], place_categories=[])
+        self.assertEqual(hp.predict_prior(corroborated_mixed)["rules"]["ground"], "shop")
+
+        # 3. Single uncorroborated map pin on pure house/flats with empty NAICS (judgement call: bd671e96).
+        drifted_empty = building(806, hood="Japantown", year_built=1971, use="house", units=1,
+                                 storeys_assessor=1, storeys_measured=3, eave_m=8.4, width_m=31.7,
+                                 registered_naics=[], place_categories=["restaurant"])
+        self.assertNotEqual(hp.predict_prior(drifted_empty)["rules"]["ground"], "shop")
+
+    def test_round4_to1906_cladding_and_learned_guard(self):
+        # Mixed pre-1906 and cohort-guessed unknown-era flats default to stucco.
+        mix_1906 = building(811, hood="Outer Richmond", year_built=1905, use="mixed", units=2,
+                            storeys_assessor=2, storeys_measured=2, eave_m=7.2, width_m=8.8)
+        unk_miss = building(812, hood="Mission", year_built=None, year_status="uncertain_1900", use="flats", units=2,
+                            storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=7.8)
+        self.assertEqual(hp.predict_prior(mix_1906)["rules"]["skin"], "stucco")
+        self.assertEqual(hp.predict_prior(unk_miss)["rules"]["skin"], "stucco")
+
+        # Known-era to-1906 house/flats/apartments keep clapboard.
+        known_house = building(813, hood="Visitacion Valley", year_built=1904, use="house", units=1,
+                               storeys_assessor=2, storeys_measured=2, eave_m=6.6, width_m=8.1)
+        known_flats = building(814, hood="Nob Hill", year_built=1905, use="flats", units=3,
+                               storeys_assessor=3, storeys_measured=3, eave_m=12.9, width_m=8.3)
+        known_apt = building(815, hood="Inner Sunset", year_built=1904, use="apartments", units=8,
+                             storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=14.0)
+        for b in (known_house, known_flats, known_apt):
+            self.assertEqual(hp.predict_prior(b)["rules"]["skin"], "clapboard")
+
+        # Noisy machine `skin` reads must NOT feed the learned table for `prior == "clapboard"` or outvote it.
+        train = [building(820 + i, hood="Mission", year_built=1904, use="flats", units=2,
+                          storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=8.0) for i in range(6)]
+        obs = {b["id"]: {"fields": {"skin": "stucco", "roofEdge": "cornice"}, "abstained": {}, "status": "ok"} for b in train}
+        model = hp.fit_rule_predictor(train, obs, [self.noe[0]["id"]])
+        self.assertEqual(hp.predict_rules(model, known_flats)["rules"]["skin"], "clapboard")
+        self.assertEqual(hp.predict_rules(model, known_flats)["source"]["skin"], "prior")
+
+    def test_round4_corner_primary_front_choice_and_counterexamples(self):
+        def with_fronts(b, lengths_turns):
+            b = json.loads(json.dumps(b))
+            b["corner"] = len(lengths_turns) >= 2
+            b["fronts"] = [{"length_m": L, "turn": t, "normal": [1.0, 0.0]} for L, t in lengths_turns]
+            return b
+
+        # Narrow orthogonal house/flats corner (20.9 x 8.3 m) flips to front 1 and unlocks pre-1930 canted bays.
+        narrow_flats = with_fronts(
+            building(831, hood="Nob Hill", year_built=1905, use="flats", units=3,
+                     storeys_assessor=3, storeys_measured=3, eave_m=12.9, width_m=20.9),
+            [(20.9, 0), (8.3, 1)],
+        )
+        self.assertEqual(hp.primary_front_index(narrow_flats), 1)
+        self.assertEqual(hp.features(narrow_flats)["width"], "narrow")
+        self.assertEqual(hp.predict_prior(narrow_flats)["rules"]["bay"], "canted")
+
+        # Counter-examples MUST NOT flip:
+        # 1. Broadside house (27.5 x 10.8 m, like bfc26edd)
+        broad_house = with_fronts(
+            building(832, hood="McLaren Park", year_built=1965, use="house", units=1,
+                     storeys_assessor=2, storeys_measured=2, eave_m=11.3, width_m=27.5),
+            [(27.5, 0), (10.8, 1)],
+        )
+        # 2. Very narrow side flats (13.3 x 5.3 m, like c07a36de)
+        tiny_side = with_fronts(
+            building(833, hood="Visitacion Valley", year_built=1965, use="flats", units=4,
+                     storeys_assessor=2, storeys_measured=2, eave_m=9.6, width_m=13.3),
+            [(13.3, 0), (5.3, 1)],
+        )
+        # 3. Apartments & mixed corners (like bbdac6d9, be446691)
+        apt_corner = with_fronts(
+            building(834, hood="Outer Mission", year_built=1960, use="apartments", units=8,
+                     storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=23.6),
+            [(23.6, 0), (8.6, 1)],
+        )
+        mix_corner = with_fronts(
+            building(835, hood="Nob Hill", year_built=1914, use="mixed", units=4,
+                     storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=23.0),
+            [(23.0, 0), (6.2, 1)],
+        )
+        # 4. Three-street freestanding house (17.1 x 17.0 x 11.8 m, like bb5dc68f)
+        three_st = with_fronts(
+            building(836, hood="Presidio", year_built=1905, use="house", units=1,
+                     storeys_assessor=2, storeys_measured=2, eave_m=9.5, width_m=17.1),
+            [(17.1, 0), (17.0, 2), (11.8, 1)],
+        )
+        for counter in (broad_house, tiny_side, apt_corner, mix_corner, three_st):
+            self.assertEqual(hp.primary_front_index(counter), 0, f"counter-example {counter['id']} must not flip")
+
+        # Observations must follow physical wall index (`front == 1`) on flipped corners.
+        census = {
+            "version": 1,
+            "release": "r1",
+            "splits": {
+                "clay_powell": {"buildings": [narrow_flats]},
+                "multi_neighbourhood_sample": {"buildings": []},
+                "noe_holdout": {"buildings": [self.noe[0]]},
+            },
+        }
+        v0 = view(f"{narrow_flats['id']}-0-0", bay="none", count=0, centres=[])
+        v1 = view(f"{narrow_flats['id']}-1-0", bay="canted", count=1, centres=[500])
+        obs_payload = {
+            "version": 1,
+            "split": "clay_powell",
+            "release": "r1",
+            "synthetic": False,
+            "buildings": [
+                {
+                    "id": narrow_flats["id"],
+                    "neighbourhood": "Nob Hill",
+                    "fronts": [
+                        {"front": 0, "primary": True, "views": [v0], "fused": ho.fuse_observations([v0], narrow_flats, min_views=1)},
+                        {"front": 1, "primary": False, "views": [v1], "fused": ho.fuse_observations([v1], narrow_flats, min_views=1)},
+                    ],
+                }
+            ],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "obs.json"
+            p.write_text(json.dumps(obs_payload))
+            got = hp.read_observations([p], census, min_views=1)
+            self.assertEqual(got[narrow_flats["id"]]["fields"]["bay"], "canted")
 
 
 if __name__ == "__main__":

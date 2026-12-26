@@ -191,7 +191,7 @@ class ColourMapping(unittest.TestCase):
 
 class BakingAndSafety(unittest.TestCase):
     def setUp(self):
-        self.b_cp1 = sited_building(1, 521_000, 663_000, w=210, d=180, hood="Chinatown", year_built=1914, use="mixed", units=12, storeys_assessor=3, storeys_measured=4, eave_m=15.0, width_m=21.0)
+        self.b_cp1 = sited_building(1, 521_000, 663_000, w=210, d=180, hood="Chinatown", year_built=1914, use="mixed", units=12, storeys_assessor=3, storeys_measured=4, eave_m=15.0, width_m=21.0, registered_naics=["531110"])
         self.b_cp2 = sited_building(2, 521_300, 663_000, w=180, d=160, hood="Nob Hill", year_built=1986, use="apartments", units=16, storeys_assessor=6, storeys_measured=6, eave_m=18.5, width_m=18.0)
         self.b_multi = [
             sited_building(10 + i, 522_000 + i * 120, 664_000, w=90, d=150, hood="Mission", year_built=1922, use="flats", units=2, storeys_assessor=3, storeys_measured=3, eave_m=9.6, width_m=9.0)

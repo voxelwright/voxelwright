@@ -1573,6 +1573,65 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             tol = 0.006 if want < 0.05 else 0.018
             self.assertAlmostEqual(got, want, delta=tol, msg=f"ci={ci}: got={got:.4f} want={want:.4f}")
 
+    def test_round4_corner_front_flip_rotates_box_and_keeps_counterexamples(self):
+        # 20.9 m long street wall + 8.3 m short street end (`front` + `right`): narrow corner flats must flip
+        # so the 8.3 m end becomes FRONT (`width_m ~ 8.3`, `depth_m ~ 20.9`), bays unlock, and long side gets windows.
+        o_narrow = make_outline_row(
+            make_rect_verts(520000, 668000, 209, 83, street_sides=("front", "right"), eave_abs=629),
+            base=500,
+            wall=bt.PLASTER | (46 << 8),
+        )
+        b_flats = make_building_from_outline(
+            901, o_narrow, hood="Nob Hill", year_built=1905, era="to-1906",
+            use="flats", units=3, storeys_assessor=3, storeys_measured=3, eave_m=12.9, width_m=20.9,
+        )
+        lot_f, why_f = bh.fit_lot_rect(b_flats, o_narrow)
+        self.assertIsNone(why_f)
+        self.assertTrue(lot_f.get("front_flipped"))
+        self.assertAlmostEqual(lot_f["width_m"], 8.3, delta=0.3)
+        self.assertAlmostEqual(lot_f["depth_m"], 20.9, delta=0.3)
+        self.assertIn("front", lot_f["streets"])
+        self.assertTrue("left" in lot_f["streets"] or "right" in lot_f["streets"])
+        foot_f, grd_f = bh.sample_lot_ground(lot_f["corner"], lot_f["along"], lot_f["back"], lot_f["width_cells"], lot_f["depth_cells"], lambda x, z: 500.0, streets=lot_f["streets"])
+        rec_f, _ = bh.map_house_record(b_flats, o_narrow, lot_f, foot_f, grd_f, mode="priors-only")
+        self.assertNotEqual(rec_f.get("sideGround"), "garages")
+
+        # Counter-example 1: broadside house 27.5 x 10.8 m (like bfc26edd) MUST NOT flip.
+        o_broad = make_outline_row(
+            make_rect_verts(520500, 668000, 275, 108, street_sides=("front", "right"), eave_abs=613),
+            base=500,
+            wall=bt.PLASTER | (46 << 8),
+        )
+        b_broad = make_building_from_outline(
+            902, o_broad, hood="McLaren Park", year_built=1965, era="1946-1979",
+            use="house", units=1, storeys_assessor=2, storeys_measured=2, eave_m=11.3, width_m=27.5,
+        )
+        lot_b, why_b = bh.fit_lot_rect(b_broad, o_broad)
+        self.assertIsNone(why_b)
+        self.assertFalse(lot_b.get("front_flipped", False))
+        self.assertAlmostEqual(lot_b["width_m"], 27.5, delta=0.3)
+
+        # Counter-example 2: apartments 20.9 x 8.3 m MUST NOT flip.
+        b_apt = make_building_from_outline(
+            903, o_narrow, hood="Outer Mission", year_built=1960, era="1946-1979",
+            use="apartments", units=8, storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=20.9,
+        )
+        lot_a, why_a = bh.fit_lot_rect(b_apt, o_narrow)
+        self.assertIsNone(why_a)
+        self.assertFalse(lot_a.get("front_flipped", False))
+        self.assertAlmostEqual(lot_a["width_m"], 20.9, delta=0.3)
+
+        # Explicit `ground="plain"` or 1-storey `"inherit"` on uncorroborated `shops` with empty places & NAICS
+        # must NOT be overridden back to `"grocery"` by the legacy `tile_shop=True` flag on the survey tile.
+        self.assertEqual(
+            bh.classify_house_trade("plain", [], [], "shops", 3, tile_shop=True),
+            "lobby",
+        )
+        self.assertEqual(
+            bh.classify_house_trade("inherit", [], [], "shops", 1, tile_shop=True),
+            "garages",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

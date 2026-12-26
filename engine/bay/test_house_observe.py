@@ -578,7 +578,7 @@ class Priors(unittest.TestCase):
         self.assertEqual(hp.features(building(1, parcel="multi_building", place_categories=["bakery"]))["shopfront"], "place")
 
     def test_shops_come_from_places_floor_area_or_trades_but_not_from_landlords(self):
-        for facts, ground in (({"place_categories": ["coffee"]}, "shop"), ({"use": "mixed"}, "shop"), ({"registered_naics": ["722511"]}, "shop"),
+        for facts, ground in (({"place_categories": ["coffee"]}, "shop"), ({"use": "mixed", "registered_naics": ["531110"]}, "shop"), ({"registered_naics": ["722511"]}, "shop"),
                               ({"registered_naics": ["531110"]}, "garage_stoop"), ({"use": "house", "registered_naics": ["445110"]}, "garage_stoop")):
             self.assertEqual(hp.predict_prior(building(1, **facts))["rules"]["ground"], ground, facts)
         self.assertEqual(hp.predict_prior(building(1, place_categories=["bar", "coffee"]))["rules"]["sockets"], ["awning", "fascia", "blade"])
