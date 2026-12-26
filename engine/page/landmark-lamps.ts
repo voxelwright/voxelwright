@@ -27,7 +27,7 @@ const WARM = [1, 0.74, 0.44] as const
  *  to be for it to be lit by day, cells. */
 const ROOM_RANGE = 62, ROOM_HALF = 21, ROOM_POWER = 1.5, ROOM_NIGHT = 1.35, ROOM_NEAR = 130, ROOM_FAR = 260, ROOM_REACH = 900
 /** The same in a home by night, seen from the street, and how near one that is out has to have somebody for it to come on. */
-const STREET_NIGHT = 3, HERE_NEAR = 60, HERE_FAR = 85
+const STREET_NIGHT = 3, STREET_HALF = 31, HERE_NEAR = 60, HERE_FAR = 85
 /** By day a home's lamps are lit only to somebody nearer than a shop's window is looked into from, cells. */
 const HOME_NEAR = 70, HOME_FAR = 110
 /** How far over and under somebody's eyes the lamps of their own floor hang, a shop's (to somebody lower down a hill) and a
@@ -65,6 +65,8 @@ export function createLandmarkLamps(): LandmarkLamps {
     },
     lights(sink) {
       const night = sink.dark <= 0.02 ? 0 : POWER * Math.min(1, sink.dark * 1.25)
+      // A surveyed sash gives way to the room at 3 * weather.z (march-shade/finish.ts).
+      const windows = Math.min(1, sink.dark * 3)
       for (let i = 0; i < at.length; i += 4) {
         const dx = at[i] - sink.eyeX, dz = at[i + 2] - sink.eyeZ
         if (Math.abs(dx) > REACH || Math.abs(dz) > REACH) continue
@@ -75,17 +77,20 @@ export function createLandmarkLamps(): LandmarkLamps {
           const home = warm > 0.55, over = home ? HOME_OVER : SHOP_OVER, under = home ? HOME_UNDER : SHOP_UNDER
           const within = (near: number, far: number) => Math.min(1, Math.max(0, (far - off) / (far - near)))
           const near = within(ROOM_NEAR, ROOM_FAR), level = Math.min(1, Math.max(0, 1 - Math.max(high - over, -high - under) / OFF))
-          // How much a home's window is one of the street's: not to somebody on that floor.
-          const street = home ? dark * (1 - near * level) : 0
-          const evening = out ? level * within(HERE_NEAR, HERE_FAR) : ROOM_NIGHT + (STREET_NIGHT - ROOM_NIGHT) * street
-          // (By day the rooms over the street are lit by it: only those on somebody's own floor need theirs.)
+          // Keep the walk-in and shop lighting on the ordinary lamp curve. Only occupied homes
+          // seen from outside follow the windows. Give their light enough throw to reach the
+          // return wall through the sash, without increasing peak radiance or crossing walls.
+          const outside = home && !out ? 1 - near * level : 0
+          const street = windows * outside
+          const evening = out ? level * within(HERE_NEAR, HERE_FAR) : ROOM_NIGHT
           const day = level * (home ? within(HOME_NEAR, HOME_FAR) : near)
-          const power = ROOM_POWER * (day * (1 - dark) + evening * dark)
+          const power = ROOM_POWER * (day * (1 - dark) + evening * dark * (1 - outside) + STREET_NIGHT * street)
+          const half = ROOM_HALF + (STREET_HALF - ROOM_HALF) * street
           if (power <= 0) continue
           const [r, g, b] = COOL.map((c, k) => power * (c + (COSY[k] + (AMBER[k] - COSY[k]) * street - c) * warm))
           // (A lamp all round, told as a spot because only those can say that a wall stops them: through it a room lit the
           // tops of the mouldings outside, in dashes.)
-          sink.addSpot(at[i], at[i + 1], at[i + 2], 0, -1, 0, r, g, b, ROOM_RANGE, ROOM_HALF, -2, -1, 0, 1, 0.5, 40, LIGHT_EXTRA, true)
+          sink.addSpot(at[i], at[i + 1], at[i + 2], 0, -1, 0, r, g, b, ROOM_RANGE, half, -2, -1, 0, 1, 0.5, 40, LIGHT_EXTRA, true)
           continue
         }
         let power = night

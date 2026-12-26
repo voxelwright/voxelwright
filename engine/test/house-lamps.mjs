@@ -6,7 +6,10 @@
 // Seen from a dark street a lit home is as amber as the city's other windows, and one where nobody is in stays dark, also
 // to somebody on the pavement under it. On its floor the lamps come on. By day only the near rooms are lit, as before.
 import { createLandmarkLamps } from '../page/landmark-lamps.ts'
-import { WINDOW_AMBER } from '../page/style.ts'
+import { sunOf } from '../page/main/atmosphere.ts'
+import { lampsLit } from '../page/march/globals.ts'
+import { decodeUpperRoom } from '../page/upper-window.ts'
+import { WINDOW_AMBER, WINDOW_GAIN } from '../page/style.ts'
 import { houseStands } from '../page/whole-houses.ts'
 import { encodeHouses, give, openCore } from '../sf/houses.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
@@ -39,6 +42,27 @@ check(r > within[0][0] * 1.8, `and ${(r / within[0][0]).toFixed(1)} times as str
 check(across[2][2] / across[2][0] > b / r + 0.2, 'a shop\'s light is whiter than a home\'s')
 check(day.every((l) => l === null) && looking[2] !== null && upstairs[0] !== null && upstairs[1] !== null, 'by day a room is lit to somebody on its floor who is near enough to look in')
 check(looking[0] === null && looking[1] === null, 'and those over the street cost nothing to somebody down there')
+// A pale return wall 3.5 m from the lamp, seen through a clear sash. Compare diffuse irradiance
+// after transmission to the dimmest warm surveyed room (upperRoomParallax, bottom of the wall).
+// localLightAttenuation uses a windowed inverse square, with half-distance squared baked into RGB.
+const dusk = lampsLit(sunOf(18.4).day, 0.7, 0, 0)
+const surveyed = decodeUpperRoom(0, 1).lampPower * WINDOW_GAIN * dusk * 1.08
+const returns = []
+lamps.lights({
+  dark: dusk, eyeX: 0, eyeY: 17, eyeZ: 300,
+  addSpot(x, y, _z, _dx, _dy, _dz, r, g, b, range, half) {
+    if (y !== 90) return
+    const attenuation = Math.max(0, 1 - (35 / range) ** 4) ** 2 / (1 + (35 / half) ** 2)
+    // Oblique return (N.L = 0.6), 75% transmission including mirror and glass tint.
+    returns.push({ x, rgb: [r, g, b].map(c => c * attenuation * 0.6 ** 0.72 * 0.75) })
+  },
+})
+check(returns.length === 1 && returns[0].x === 0, 'rainy dusk lights only the occupied upper room from the street')
+const [red, green, blue] = returns[0].rgb
+check(red >= surveyed && red < 2 * surveyed && green / red >= 0.5 && blue / red < 0.35,
+  `warm return through glass at 18.4, rain 0.7 (red ${red.toFixed(2)}, surveyed ${surveyed.toFixed(2)})`)
+check(seen(1 / 3, 0, 1.7, 30)[0][0] >= r * 0.95, 'the street sees the lamp at full strength when surveyed panes finish fading in')
+check(Math.abs(within[0][0] - 2.025) < 1e-5, 'the walk-in lamp retains its interior power')
 let jump = 0
 for (let z = 1; z < 40; z += 0.1) {
   const [a, c] = [seen(1, 0, 9, z)[0], seen(1, 0, 9, z + 0.1)[0]]
