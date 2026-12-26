@@ -1727,11 +1727,11 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             self.assertNotEqual(bad_res.returncode, 0, "Node encodeHouses must reject missing wing")
             self.assertIn("incomplete multi-wing", bad_res.stderr)
 
-        # 2. Roof access hatch applies ONLY to 2-3 storey houses & flats, NOT apartments or 4+ storey buildings.
+        # 2. Roof access hatch applies to all 1-3 storey primary buildings (Round 6J), NOT 4+ storey buildings.
         self.assertEqual(by_base[b_house3["id"]][0].get("roofAccess"), "hatch")
         self.assertEqual(by_base[b_flats2["id"]][0].get("roofAccess"), "hatch")
         self.assertNotIn("roofAccess", by_base[b_tall4["id"]][0])
-        self.assertNotIn("roofAccess", by_base[b_l["id"]][0])
+        self.assertEqual(by_base[b_l["id"]][0].get("roofAccess"), "hatch")
         decoded = bh.decode_hse1_bytes(raw_hse1)
         by_dec_id = {d["id"]: d for d in decoded}
         self.assertEqual(by_dec_id[b_house3["id"]]["roofAccess"], bh.ROOF_ACCESS_CODES["hatch"])
@@ -2417,6 +2417,36 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         dec_by_id = {d["id"]: d for d in dec}
         self.assertEqual(dec_by_id[b_new["id"]]["bayExtra"], bh.BAY_EXTRA_CODES["plain_square"])
         self.assertEqual(dec_by_id[b_old["id"]]["bayExtra"], bh.BAY_EXTRA_CODES["auto"])
+
+    def test_round6j_roof_hatch_on_all_1_to_3_storey_buildings(self):
+        # Round 6J: 0/88 readable 1-3 storey SF photos show a roof stair box -> all 1-3f primary buildings
+        # (including apartments, shops, industry, unknown) get compact `roofAccess="hatch"`, while 4+f keep `auto`.
+        specs = [
+            (993, "shops", 1, 4.5, True),
+            (994, "unknown", 2, 6.8, True),
+            (995, "industry", 2, 6.6, True),
+            (996, "apartments", 3, 10.0, True),
+            (997, "apartments", 4, 13.5, False),
+        ]
+        buildings, outlines = [], {}
+        for idx, (seq, use, fl, eave, _) in enumerate(specs):
+            v = make_rect_verts(520000 + idx * 250, 668500, 100, 150, street_sides=("front",), eave_abs=500 + int(eave * 10))
+            o = make_outline_row(v, base=500, wall=bt.PLASTER | (46 << 8))
+            b = make_building_from_outline(
+                seq, o, hood="Mission", year_built=1944, era="1930-1945",
+                use=use, units=6 if use == "apartments" else 0, storeys_assessor=fl, storeys_measured=fl, eave_m=eave, width_m=10.0,
+            )
+            outlines[hp.key_of(b["id"])] = o
+            buildings.append(b)
+        census = {"version": 1, "release": "rel-6j", "splits": {"multi": {"buildings": buildings}}}
+        recs, _, _ = bh.bake_houses(census, outlines, lambda x, z: 500.0, splits=("multi",), mode="priors-only")
+        by_id = {r["id"]: r for r in recs}
+        for b, (_, use, fl, _, want_hatch) in zip(buildings, specs):
+            got = by_id[b["id"]].get("roofAccess")
+            if want_hatch:
+                self.assertEqual(got, "hatch", f"{fl}f {use} must get roofAccess='hatch' (got {got!r})")
+            else:
+                self.assertIsNone(got, f"{fl}f {use} must keep default bulkhead (got {got!r})")
 
 
 def _write_ok_quality(col_path, rows):

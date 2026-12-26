@@ -3247,10 +3247,10 @@ def map_house_record(
         ):
             win_extra = "tripartite"
 
-        # 9b. Compact rooftop access hatch (`roof_access = "hatch"`, <= 0.5 m) for 2-3 storey houses and flats
-        #     across every flat-roofed style, keeping full 2.4 m bulkheads on taller buildings and apartments (#2580).
+        # 9b. Compact rooftop access hatch (`roof_access = "hatch"`, <= 0.5 m) for all 1-3 storey buildings
+        #     (0/88 readable 1-3f SF photos show a roof stair box), keeping full 2.4 m bulkheads on 4+ storey blocks (#2580).
         roof_access = "auto"
-        if use in ("house", "flats", "assumed_flats") and 2 <= total_floors <= 3:
+        if 1 <= total_floors <= 3:
             roof_access = "hatch"
 
         # 10. Track remaining undrawn grammar values explicitly so nothing is ever dropped silently.
