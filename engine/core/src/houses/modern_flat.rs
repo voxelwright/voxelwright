@@ -111,7 +111,7 @@ pub fn house(site: &Site) -> House {
         common::roof(b, &p, plan, site, choices, RoofOpts::MODERN);
         let (left_doors, right_doors) = common::ground_lobby_doors(plan, &mp.ground);
         rooms::stairs_and_flats(b, &p, plan, site, &left_doors, &right_doors);
-        rooms::ground_for_trade(b, &p, plan, &mp.ground, site);
+        rooms::ground_for_trade(b, &p, plan, &mp.ground, site, choices);
         common::clip_party_overhangs(b, plan, 24);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }

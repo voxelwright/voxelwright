@@ -34,6 +34,7 @@ export const CLADDINGS = ['auto', 'brick', 'stucco', 'clapboard', 'slats', 'conc
 export const BAY_EXTRAS = ['auto', 'round', 'turret', 'recessed']
 export const ENTRY_STYLES = ['auto', 'standard', 'deco_portal', 'modern_side', 'arched_portal', 'recessed_alcove']
 export const WIN_EXTRAS = ['auto', 'full_height', 'tripartite', 'arched']
+export const ROOF_ACCESSES = ['auto', 'hatch', 'bulkhead']
 
 function resolveEnumByte(value, names, label, id) {
   if (value == null) return 0
@@ -146,10 +147,95 @@ const frame = (r) => {
   return { width, c: along[0] / width, s: along[1] / width }
 }
 
+/** Strip `_w<N>` wing suffix from a house record ID to obtain its base building ID. */
+export function baseHouseId(id) {
+  return String(id ?? '').replace(/_w\d+$/, '')
+}
+
+/**
+ * Reject JSON house packs that dropped sibling wings of a multi-part building (#2580).
+ * Catches missing wings via explicit `wingCount`, `wingSeams`/`ORN_SECONDARY_WING`, `_wN` suffix gaps,
+ * and (when `sourceRecords` is supplied) exact comparison against the source bake's wing sets.
+ */
+export function validateHouseWings(list, sourceRecords = null) {
+  const byKey = new Map()
+  for (const r of list) {
+    const k = key(r.replaces)
+    let group = byKey.get(k)
+    if (!group) {
+      group = []
+      byKey.set(k, group)
+    }
+    group.push(r)
+  }
+  for (const [k, group] of byKey.entries()) {
+    const label = baseHouseId(group[0]?.id) || k.toString(16).padStart(16, '0')
+    const declaredCounts = new Set()
+    let hasMultiSignal = false
+    const wingIndices = []
+    for (const r of group) {
+      const wc = r.wingCount ?? r.wing_count
+      if (wc != null) {
+        if (!Number.isInteger(wc) || wc < 1) throw new Error(`${r.id}: invalid wingCount ${wc}`)
+        declaredCounts.add(wc)
+        if (wc > 1) hasMultiSignal = true
+      }
+      const seams = resolveWingSeams(r.wingSeams ?? r.wing_seams ?? 0, r.id)
+      const orn = r.ornament ?? 0
+      if (seams !== 0 || (orn & ORN_SECONDARY_WING) !== 0) hasMultiSignal = true
+      const m = String(r.id ?? '').match(/_w(\d+)$/)
+      wingIndices.push(m ? Number(m[1]) : 0)
+    }
+    if (declaredCounts.size > 1) {
+      throw new Error(`${label}: inconsistent wingCount values across sibling wings (${[...declaredCounts].join(', ')})`)
+    }
+    if (declaredCounts.size === 1) {
+      const expected = [...declaredCounts][0]
+      if (group.length !== expected) {
+        throw new Error(`${label}: incomplete multi-wing building (expected ${expected} wings, found ${group.length}: ${group.map((r) => r.id).join(', ')})`)
+      }
+    }
+    if (hasMultiSignal && group.length < 2) {
+      throw new Error(`${label}: incomplete multi-wing building (only 1 wing present with wingSeams/secondary/wingCount flag)`)
+    }
+    if (wingIndices.some((idx) => idx > 0)) {
+      const sorted = [...wingIndices].sort((a, b) => a - b)
+      for (let i = 0; i < sorted.length; i++) {
+        if (sorted[i] !== i) {
+          throw new Error(`${label}: non-contiguous or missing wing index (have [${sorted.join(', ')}] for ${group.map((r) => r.id).join(', ')})`)
+        }
+      }
+    }
+  }
+  if (sourceRecords) {
+    const srcByKey = new Map()
+    for (const r of sourceRecords) {
+      const k = key(r.replaces)
+      let ids = srcByKey.get(k)
+      if (!ids) {
+        ids = new Set()
+        srcByKey.set(k, ids)
+      }
+      ids.add(String(r.id))
+    }
+    for (const [k, group] of byKey.entries()) {
+      const want = srcByKey.get(k)
+      if (!want) continue
+      const have = new Set(group.map((r) => String(r.id)))
+      const missing = [...want].filter((id) => !have.has(id))
+      if (missing.length > 0) {
+        const label = baseHouseId(group[0]?.id) || k.toString(16).padStart(16, '0')
+        throw new Error(`${label}: missing ${missing.length} wing(s) vs source bake (${missing.join(', ')})`)
+      }
+    }
+  }
+}
+
 export function encodeHouses(records) {
   if (isHse1Buffer(records)) return Buffer.from(validateHse1Buffer(records))
   const list = Array.isArray(records) ? records : (Array.isArray(records?.houses) ? records.houses : null)
   if (!list) throw new Error('encodeHouses expects a JSON array of records or a pre-encoded HSE1 buffer')
+  validateHouseWings(list)
   const out = Buffer.alloc(8 + list.length * HOUSE_BYTES)
   out.write('HSE1', 'latin1')
   out.writeUInt32LE(list.length, 4)
@@ -177,6 +263,7 @@ export function encodeHouses(records) {
     const entryStyle = resolveEnumByte(r.entryStyle ?? r.entry_style, ENTRY_STYLES, 'entryStyle', r.id)
     const baseCi = r.baseCi ?? r.base_ci ?? 0
     const winExtra = resolveEnumByte(r.winExtra ?? r.win_extra, WIN_EXTRAS, 'winExtra', r.id)
+    const roofAccess = resolveEnumByte(r.roofAccess ?? r.roof_access, ROOF_ACCESSES, 'roofAccess', r.id)
     if (!Number.isInteger(roofExtra) || roofExtra < 0 || roofExtra > 255) throw new Error(`${r.id}: invalid roofExtra ${roofExtra}`)
     if (!Number.isInteger(ornament) || ornament < 0 || ornament > 255) throw new Error(`${r.id}: invalid ornament ${ornament}`)
     if (!Number.isInteger(bayCols) || bayCols < 0 || bayCols > 255) throw new Error(`${r.id}: invalid bayCols ${bayCols}`)
@@ -184,14 +271,15 @@ export function encodeHouses(records) {
     if (!Number.isInteger(shopBays) || shopBays < 0 || shopBays > 255) throw new Error(`${r.id}: invalid shopBays ${shopBays}`)
     if (!Number.isInteger(ornament2) || ornament2 < 0 || ornament2 > 255) throw new Error(`${r.id}: invalid ornament2 ${ornament2}`)
     if (!Number.isInteger(baseCi) || baseCi < 0 || baseCi > MAX_WALL_CI) throw new Error(`${r.id}: baseCi must be in 0..=${MAX_WALL_CI}, got ${baseCi}`)
+    if (roofAccess > 2) throw new Error(`${r.id}: invalid roofAccess ${roofAccess}`)
     if (roofExtra || ornament || bayCols || trimCi || wingSeams || shopBays
-      || groundPattern || sideGround || cladding || bayExtra || ornament2 || entryStyle || baseCi || winExtra) {
+      || groundPattern || sideGround || cladding || bayExtra || ornament2 || entryStyle || baseCi || winExtra || roofAccess) {
       anyExtras = true
     }
     extrasRows[i] = [
       roofExtra, ornament, bayCols, trimCi, wingSeams, shopBays,
-      groundPattern, sideGround, cladding, bayExtra, ornament2, entryStyle, baseCi, winExtra,
-      0, 0,
+      groundPattern, sideGround, cladding, bayExtra, ornament2, entryStyle, baseCi, winExtra, roofAccess,
+      0,
     ]
 
     const streets = resolveStreets(r.streets, r.id, (ornament & ORN_SECONDARY_WING) !== 0)

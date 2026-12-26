@@ -710,37 +710,63 @@ pub fn roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, choices: &Hous
     let bulkhead_wall = if choices.cladding.wood_bulkhead { kind(WOOD, material_colour(p.trim)) } else { p.body };
     let mut bulkhead_o = [0i16, 0i16];
 
-    // Enclosed stair bulkhead with walkable flush roof-access door matching the real interior top flight.
+    // Enclosed stair bulkhead with walkable flush roof-access door matching the real interior top flight,
+    // or a compact waterproof roof access hatch (`<= 0.45 m`) on 2–3 storey houses and flats (`RoofAccess::Hatch`).
     // Single-storey (`floors == 0`) buildings and secondary multi-wing sections omit redundant roof bulkheads.
+    let low_hatch = choices.roofline.roof_access == RoofAccess::Hatch && site.floors <= 2;
     if !site.extras.has(ORN_SECONDARY_WING) {
         if let Some((_, _, flight_end, opening_from)) = top_flight_params(plan) {
-            let o0 = (opening_from - 10).max(WALL + 2);
-            let o1 = (flight_end + 42).min(plan.d - WALL - 28).max(flight_end + 26).min(plan.d - WALL - 8);
-            bulkhead_o = [o0, o1];
-            let bh = 96;
-            // Enclosed bulkhead walls and overhanging roof cap.
-            b.put(Solid::new(bulkhead_wall, [s0 - 6, s1 + 6], [y, y + bh], [o0, o1]));
-            b.put(Solid::new(p.roof, [s0 - 10, s1 + 10], [y + bh - 2, y + bh + 4], [o0 - 4, o1 + 4]).fine());
-            b.put(Solid::new(p.trim, [s0 - 11, s1 + 11], [y + bh + 2, y + bh + 5], [o0 - 5, o1 + 5]).fine().seen(0b111));
-            // Hollow interior giving full >= 2.2 m headroom above roof deck and stairwell opening.
-            b.put(Solid::new(0, [s0, s1], [y, y + bh - 8], [o0 + 6, o1 - 6]));
-            // Exact slab opening matching the interior top stair flight.
-            b.cut([s0, s0 + 40], [y - SLAB, y], [opening_from, flight_end]);
-            // Safety rail along the side of the stairwell opening inside the bulkhead.
-            let rail_len = (flight_end - opening_from).max(0);
-            if rail_len >= 8 {
-                b.put(Solid::new(p.door, [s0 + 39, s0 + 42], [y + 33, y + 36], [opening_from, flight_end]).fine().seen(NEAR));
-                b.put(Solid::new(p.trim, [s0 + 40, s0 + 41], [y, y + 33], [opening_from + 2, opening_from + 3]).fine().seen(NEAREST).row((rail_len / 6).max(1), 6, 0));
+            if low_hatch {
+                let o0 = (opening_from - 4).max(WALL + 2);
+                let o1 = flight_end.min(plan.d - WALL - 8);
+                let lid_o0 = (o0 - 28).max(WALL + 2);
+                bulkhead_o = [lid_o0, (flight_end + 28).min(plan.d - WALL - 8)];
+                let curb_h = 14i16; // 0.35 m curb + 0.05 m flashing (0.45 m max with folded lid <= 0.50 m)
+                let metal = kind(STEEL, grey(6));
+                let flashing = kind(STEEL, grey(9));
+                // Three-sided waterproof curb around the stair opening; exit edge at `flight_end` stays flush & open.
+                b.put(Solid::new(p.body, [s0 - 4, s0], [y, y + curb_h], [o0, o1]).fine().seen(0b111));
+                b.put(Solid::new(p.body, [s0 + 40, s0 + 44], [y, y + curb_h], [o0, o1]).fine().seen(0b111));
+                b.put(Solid::new(p.body, [s0 - 4, s0 + 44], [y, y + curb_h], [o0, opening_from]).fine().seen(0b111));
+                b.put(Solid::new(flashing, [s0 - 5, s0 + 1], [y + curb_h, y + curb_h + 2], [o0 - 1, o1 + 1]).fine().seen(0b111));
+                b.put(Solid::new(flashing, [s0 + 39, s0 + 45], [y + curb_h, y + curb_h + 2], [o0 - 1, o1 + 1]).fine().seen(0b111));
+                b.put(Solid::new(flashing, [s0 - 5, s0 + 45], [y + curb_h, y + curb_h + 2], [o0 - 1, opening_from + 1]).fine().seen(0b111));
+                // Propped/folded-open low metal hatch lid resting flat ahead of the front curb (`<= 18 q = 0.45 m`).
+                if o0 - lid_o0 >= 12 {
+                    b.put(Solid::new(metal, [s0 - 2, s0 + 42], [y + curb_h - 4, y + curb_h + 2], [lid_o0, o0]).fine().seen(0b111));
+                    b.put(Solid::new(flashing, [s0 - 3, s0 + 43], [y + curb_h + 2, y + curb_h + 4], [lid_o0 - 1, o0 + 1]).fine().seen(0b111));
+                }
+                // Exact slab opening matching the interior top stair flight so the roof deck stays walkable on foot.
+                b.cut([s0, s0 + 40], [y - SLAB, y], [opening_from, flight_end]);
+            } else {
+                let o0 = (opening_from - 10).max(WALL + 2);
+                let o1 = (flight_end + 42).min(plan.d - WALL - 28).max(flight_end + 26).min(plan.d - WALL - 8);
+                bulkhead_o = [o0, o1];
+                let bh = 96;
+                // Enclosed bulkhead walls and overhanging roof cap.
+                b.put(Solid::new(bulkhead_wall, [s0 - 6, s1 + 6], [y, y + bh], [o0, o1]));
+                b.put(Solid::new(p.roof, [s0 - 10, s1 + 10], [y + bh - 2, y + bh + 4], [o0 - 4, o1 + 4]).fine());
+                b.put(Solid::new(p.trim, [s0 - 11, s1 + 11], [y + bh + 2, y + bh + 5], [o0 - 5, o1 + 5]).fine().seen(0b111));
+                // Hollow interior giving full >= 2.2 m headroom above roof deck and stairwell opening.
+                b.put(Solid::new(0, [s0, s1], [y, y + bh - 8], [o0 + 6, o1 - 6]));
+                // Exact slab opening matching the interior top stair flight.
+                b.cut([s0, s0 + 40], [y - SLAB, y], [opening_from, flight_end]);
+                // Safety rail along the side of the stairwell opening inside the bulkhead.
+                let rail_len = (flight_end - opening_from).max(0);
+                if rail_len >= 8 {
+                    b.put(Solid::new(p.door, [s0 + 39, s0 + 42], [y + 33, y + 36], [opening_from, flight_end]).fine().seen(NEAR));
+                    b.put(Solid::new(p.trim, [s0 + 40, s0 + 41], [y, y + 33], [opening_from + 2, opening_from + 3]).fine().seen(NEAREST).row((rail_len / 6).max(1), 6, 0));
+                }
+                // Flush walkable roof-access door at the back face `o1`, standing open against the outside wall.
+                let door = b.part(format!("roof door v2 {} {}", p.trim, p.accent), |b| {
+                    b.put(Solid::new(p.trim, [-22, 22], [0, 86], [-1, 1]).fine().seen(0b11));
+                    b.put(Solid::new(0, [-19, 19], [0, 84], [-4, WALL + 6]).fine().seen(NEAR));
+                    b.put(Solid::new(p.accent, [-19, 19], [0, 84], [0, 4]).fine().seen(FAR));
+                    b.put(Solid::new(p.accent, [-57, -20], [0, 82], [-4, -1]).fine().seen(NEAR));
+                    b.put(Solid::new(p.gold, [-54, -52], [36, 42], [-6, -4]).fine().seen(NEAREST));
+                });
+                b.at(f32::from(plan.door()), f32::from(y), f32::from(o1), 4, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
             }
-            // Flush walkable roof-access door at the back face `o1`, standing open against the outside wall.
-            let door = b.part(format!("roof door v2 {} {}", p.trim, p.accent), |b| {
-                b.put(Solid::new(p.trim, [-22, 22], [0, 86], [-1, 1]).fine().seen(0b11));
-                b.put(Solid::new(0, [-19, 19], [0, 84], [-4, WALL + 6]).fine().seen(NEAR));
-                b.put(Solid::new(p.accent, [-19, 19], [0, 84], [0, 4]).fine().seen(FAR));
-                b.put(Solid::new(p.accent, [-57, -20], [0, 82], [-4, -1]).fine().seen(NEAR));
-                b.put(Solid::new(p.gold, [-54, -52], [36, 42], [-6, -4]).fine().seen(NEAREST));
-            });
-            b.at(f32::from(plan.door()), f32::from(y), f32::from(o1), 4, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
         }
     }
 
@@ -872,7 +898,7 @@ pub fn roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, choices: &Hous
         b.stand(vent, va, f32::from(y), vo, 0, false);
     }
 
-    if opts.tank && site.floors >= 2 && plan.w >= 320 && plan.d >= 460 {
+    if opts.tank && !low_hatch && site.floors >= 2 && plan.w >= 320 && plan.d >= 460 {
         let tank = b.part("tank".into(), |b| {
             let (staves, timber) = (kind(WOOD, colour(1, 9)), kind(WOOD, grey(11)));
             for (a, o) in [(-26, -26), (20, -26), (-26, 20), (20, 20)] {
@@ -2820,6 +2846,24 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
     }
 }
 
+/// Plan span `(corner_pier, shop_back, door_mid, door_w)` for an explicit narrow/medium `SideGround::Shop`
+/// side-street storefront (`plan.d <= 440` q = `11.0 m`), shared between `build_explicit_side_ground` and
+/// `rooms.rs` so interior partitions, counters, wall art, screens, and tables stay cleanly clear of the side door.
+pub fn narrow_side_shop_spec(plan: &Plan, choices: &HouseChoices) -> Option<(i16, i16, i16, i16)> {
+    if choices.ground.side_ground != SideGround::Shop || plan.d > 440 {
+        return None;
+    }
+    let corner_pier = (plan.d / 8).clamp(28, 48);
+    let shop_back = (plan.d - 28).max(corner_pier + 40);
+    let side_span = shop_back - corner_pier;
+    let door_w = 44.min(side_span - 80);
+    if side_span < 140 || door_w < 34 {
+        return None;
+    }
+    let door_mid = (corner_pier + shop_back) / 2;
+    Some((corner_pier, shop_back, door_mid, door_w))
+}
+
 /// Independent side-street ground-floor treatment (`SideGround::Plain | Windows | Garages | Shop`) so corner
 /// side walls stop blindly mirroring front-street retail or sitting blank on residential/industrial corners.
 fn build_explicit_side_ground(
@@ -2913,31 +2957,39 @@ fn build_explicit_side_ground(
                 // solid corner pier, span the full street side, and place a centered street entrance flanked by display
                 // glazing (+ doorway awning when enabled). Deeper corner flanks keep the wider corner pier + rear windows.
                 let is_narrow_side = plan.d <= 440;
-                let corner_pier = if is_narrow_side {
+                let narrow_spec = narrow_side_shop_spec(plan, choices);
+                let corner_pier = if let Some((cp, _, _, _)) = narrow_spec {
+                    cp
+                } else if is_narrow_side {
                     (plan.d / 8).clamp(28, 48)
                 } else {
                     (plan.d / 4).clamp(64, 96)
                 };
-                let shop_back = if is_narrow_side {
+                let shop_back = if let Some((_, sb, _, _)) = narrow_spec {
+                    sb
+                } else if is_narrow_side {
                     (plan.d - 28).max(corner_pier + 40)
                 } else {
                     (plan.d - 200).clamp(220.min(plan.d - 80), 460.min(plan.d - 80))
                 };
+                let has_shop_zone = if side_idx == LEFT {
+                    gp.zones.first().is_some_and(|z| z.a[0] <= WALL + 4)
+                } else {
+                    gp.zones.last().is_some_and(|z| z.a[1] >= plan.w - WALL - 4)
+                };
                 let mut bay_spans: Vec<[i16; 2]> = Vec::new();
                 let mut last_o1 = corner_pier;
                 let side_span = shop_back - corner_pier;
-                if is_narrow_side && side_span >= 140 {
-                    let door_mid = (corner_pier + shop_back) / 2;
+                if let Some((_, _, door_mid, door_w)) = narrow_spec.filter(|_| has_shop_zone) {
                     let door_grade = round4(site.ground(side_idx, f32::from(door_mid)) + 1.0);
-                    let entry_y = if (door_grade - ref_floor).abs() <= 24 {
+                    let entry_y = if (door_grade - ref_floor).abs() <= 16 {
                         ref_floor
                     } else {
                         ref_floor.min(door_grade + 12).max(door_grade - 12)
                     };
-                    let door_w = 44.min(side_span - 80);
                     let door_h = (head_cap - entry_y - 18).clamp(76, 84);
-                    let uphill_door = entry_y - ref_floor > 48;
-                    if !uphill_door && door_w >= 34 && entry_y + door_h + 18 <= head_cap {
+                    let walkable_step = (entry_y - ref_floor).abs() <= 16 && (entry_y - door_grade).abs() <= 16;
+                    if walkable_step && entry_y + door_h + 18 <= head_cap {
                         if choices.entry.recessed_shop_entry && side_span >= 160 {
                             b.at(wall_x, 0.0, f32::from(door_mid), turn, |b| {
                                 recessed_shop_entry(b, p, 0.0, f32::from(entry_y), door_w, door_h);
@@ -2945,7 +2997,7 @@ fn build_explicit_side_ground(
                         } else {
                             let shop_entry = street_door(b, p, door_w, door_h, 1);
                             b.at(wall_x, 0.0, f32::from(door_mid), turn, |b| {
-                                b.put(Solid::new(p.base, [-door_w / 2 - 4, door_w / 2 + 4], [entry_y - 20, entry_y], [-8, 4]).fine());
+                                b.put(Solid::new(p.base, [-door_w / 2 - 4, door_w / 2 + 4], [entry_y - 20, entry_y], [-8, WALL + 2]).fine());
                                 b.stand(shop_entry, 0.0, f32::from(entry_y), 0.0, 0, false);
                             });
                         }

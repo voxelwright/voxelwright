@@ -1632,6 +1632,101 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             "garages",
         )
 
+    def test_round4_pack_wing_completeness_base_id_merge_and_roof_access(self):
+        # 1. Multi-wing building without `wingSeams` on its primary record (like bdcb7e92):
+        #    dropping `_w1` MUST fail `validate_pack_completeness` (both via `wingCount` AND vs source bake
+        #    even when `wingCount` is stripped!), AND MUST fail Node `houses.mjs` `encodeHouses`.
+        o_l = make_outline_row([
+            [521000, 668000, 3], [521200, 668000, 0], [521200, 668090, 0],
+            [521100, 668090, 0], [521100, 668200, 0], [521000, 668200, hc.RING_END],
+        ], base=500, wall=bt.PLASTER | (46 << 8))
+        b_l = make_building_from_outline(
+            910, o_l, hood="Western Addition", year_built=1928, era="1907-1929",
+            use="apartments", units=12, storeys_assessor=3, storeys_measured=3, eave_m=10.5, width_m=20.0,
+        )
+        o_house = make_outline_row(
+            make_rect_verts(521500, 668000, 80, 150, street_sides=("front", "left"), eave_abs=596),
+            base=500, wall=bt.PLASTER | (46 << 8),
+        )
+        b_house3 = make_building_from_outline(
+            911, o_house, hood="McLaren Park", year_built=1962, era="1946-1979",
+            use="house", units=1, storeys_assessor=3, storeys_measured=3, eave_m=9.6, width_m=8.0,
+        )
+        b_flats2 = make_building_from_outline(
+            912, make_outline_row(make_rect_verts(521700, 668000, 80, 150, street_sides=("front",), eave_abs=572), base=500, wall=bt.PLASTER | (46 << 8)),
+            hood="Nob Hill", year_built=1915, era="1907-1929",
+            use="flats", units=2, storeys_assessor=2, storeys_measured=2, eave_m=7.2, width_m=8.0,
+        )
+        b_tall4 = make_building_from_outline(
+            913, make_outline_row(make_rect_verts(521900, 668000, 80, 150, street_sides=("front",), eave_abs=630), base=500, wall=bt.PLASTER | (46 << 8)),
+            hood="Nob Hill", year_built=1960, era="1946-1979",
+            use="flats", units=4, storeys_assessor=4, storeys_measured=4, eave_m=13.0, width_m=8.0,
+        )
+        o_map = {
+            hp.key_of(b_l["id"]): o_l,
+            hp.key_of(b_house3["id"]): o_house,
+            hp.key_of(b_flats2["id"]): make_outline_row(make_rect_verts(521700, 668000, 80, 150, street_sides=("front",), eave_abs=572), base=500, wall=bt.PLASTER | (46 << 8)),
+            hp.key_of(b_tall4["id"]): make_outline_row(make_rect_verts(521900, 668000, 80, 150, street_sides=("front",), eave_abs=630), base=500, wall=bt.PLASTER | (46 << 8)),
+        }
+        census_stub = {"splits": {"s": {"buildings": [b_l, b_house3, b_flats2, b_tall4]}}}
+        recs, raw_hse1, _ = bh.bake_houses(census_stub, o_map, lambda x, z: 500.0, splits=("s",), mode="priors-only")
+
+        by_base = {}
+        for r in recs:
+            by_base.setdefault(bh.base_house_id(r["id"]), []).append(r)
+
+        # Multi-wing building carries `wingCount` on every wing record.
+        l_wings = by_base[b_l["id"]]
+        self.assertGreaterEqual(len(l_wings), 2)
+        for w in l_wings:
+            self.assertEqual(w.get("wingCount"), len(l_wings))
+
+        # Merging by base ID retains EVERY sibling wing!
+        merged = bh.merge_house_packs([recs], target_ids=[b_l["id"], b_house3["id"]])
+        self.assertEqual(len([r for r in merged if bh.base_house_id(r["id"]) == b_l["id"]]), len(l_wings))
+
+        # Dropping `_w1` fails completeness check (with wingCount AND even with wingCount + wingSeams stripped vs source!).
+        broken_with_wc = [r for r in merged if r["id"] != f"{b_l['id']}_w1"]
+        with self.assertRaises(ValueError):
+            bh.validate_pack_completeness(broken_with_wc)
+
+        stripped_primary = dict(l_wings[0])
+        stripped_primary.pop("wingCount", None)
+        stripped_primary.pop("wingSeams", None)
+        with self.assertRaises(ValueError):
+            bh.validate_pack_completeness([stripped_primary], source_packs=[recs])
+
+        # Node `houses.mjs` `encodeHouses` also rejects the incomplete wing pack AND matches Python HSX2 bytes on valid pack!
+        with tempfile.TemporaryDirectory() as folder:
+            valid_p = Path(folder) / "valid.json"
+            broken_p = Path(folder) / "broken.json"
+            valid_p.write_text(json.dumps(recs))
+            broken_p.write_text(json.dumps(broken_with_wc))
+            ok_script = (
+                "import { encodeHouses, readHouses } from './engine/sf/houses.mjs';"
+                f"process.stdout.write(encodeHouses(readHouses({json.dumps(str(valid_p))})).toString('hex'));"
+            )
+            ok_res = subprocess.run(["node", "--input-type=module", "-e", ok_script], cwd=REPO, check=True, capture_output=True, text=True)
+            self.assertEqual(bytes.fromhex(ok_res.stdout), raw_hse1)
+
+            bad_script = (
+                "import { encodeHouses, readHouses } from './engine/sf/houses.mjs';"
+                f"encodeHouses(readHouses({json.dumps(str(broken_p))}));"
+            )
+            bad_res = subprocess.run(["node", "--input-type=module", "-e", bad_script], cwd=REPO, capture_output=True, text=True)
+            self.assertNotEqual(bad_res.returncode, 0, "Node encodeHouses must reject missing wing")
+            self.assertIn("incomplete multi-wing", bad_res.stderr)
+
+        # 2. Roof access hatch applies ONLY to 2-3 storey houses & flats, NOT apartments or 4+ storey buildings.
+        self.assertEqual(by_base[b_house3["id"]][0].get("roofAccess"), "hatch")
+        self.assertEqual(by_base[b_flats2["id"]][0].get("roofAccess"), "hatch")
+        self.assertNotIn("roofAccess", by_base[b_tall4["id"]][0])
+        self.assertNotIn("roofAccess", by_base[b_l["id"]][0])
+        decoded = bh.decode_hse1_bytes(raw_hse1)
+        by_dec_id = {d["id"]: d for d in decoded}
+        self.assertEqual(by_dec_id[b_house3["id"]]["roofAccess"], bh.ROOF_ACCESS_CODES["hatch"])
+        self.assertEqual(by_dec_id[b_tall4["id"]]["roofAccess"], bh.ROOF_ACCESS_CODES["auto"])
+
 
 if __name__ == "__main__":
     unittest.main()

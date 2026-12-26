@@ -140,7 +140,7 @@ pub fn house(site: &Site) -> House {
         common::roof(b, &p, plan, site, choices, RoofOpts::VICTORIAN);
         let (left_doors, right_doors) = common::ground_lobby_doors(plan, &vp.ground);
         rooms::stairs_and_flats(b, &p, plan, site, &left_doors, &right_doors);
-        rooms::ground_for_trade(b, &p, plan, &vp.ground, site);
+        rooms::ground_for_trade(b, &p, plan, &vp.ground, site, choices);
         common::clip_party_overhangs(b, plan, GABLE_PEAK + 32);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }

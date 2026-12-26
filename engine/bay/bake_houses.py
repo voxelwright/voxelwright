@@ -36,6 +36,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import struct
 from collections import Counter
 from pathlib import Path
@@ -101,6 +102,8 @@ ENTRY_STYLES = ("auto", "standard", "deco_portal", "modern_side", "arched_portal
 ENTRY_STYLE_CODES = {name: idx for idx, name in enumerate(ENTRY_STYLES)}
 WIN_EXTRAS = ("auto", "full_height", "tripartite", "arched")
 WIN_EXTRA_CODES = {name: idx for idx, name in enumerate(WIN_EXTRAS)}
+ROOF_ACCESSES = ("auto", "hatch", "bulkhead")
+ROOF_ACCESS_CODES = {name: idx for idx, name in enumerate(ROOF_ACCESSES)}
 
 STYLES = ("Edwardian", "BrickCommercial", "StuccoApartment", "VictorianFlat", "ModernFlat")
 STYLE_CODES = {name: idx for idx, name in enumerate(STYLES)}
@@ -2102,6 +2105,7 @@ def map_house_record(
         )
         entry_style = "auto" if lot.get("is_secondary") else shared_building["entry_style"]
         win_extra = shared_building["win_extra"]
+        roof_access = "auto" if lot.get("is_secondary") else shared_building.get("roof_access", "auto")
         undrawn_grammar = list(shared_building["undrawn_grammar"])
         skipped_low_precision = list(shared_building["skipped_low_precision"])
         eave_abs_cells = shared_building["eave_abs_cells"]
@@ -2566,6 +2570,12 @@ def map_house_record(
         ):
             win_extra = "tripartite"
 
+        # 9b. Compact rooftop access hatch (`roof_access = "hatch"`, <= 0.5 m) for 2-3 storey houses and flats
+        #     across every flat-roofed style, keeping full 2.4 m bulkheads on taller buildings and apartments (#2580).
+        roof_access = "auto"
+        if use in ("house", "flats", "assumed_flats") and 2 <= total_floors <= 3:
+            roof_access = "hatch"
+
         # 10. Track remaining undrawn grammar values explicitly so nothing is ever dropped silently.
         #     (`roof_pediment` and `roof_mansard` are now drawn in Rust geometry as of Step 3!)
         if window_style == "full_height":
@@ -2627,6 +2637,11 @@ def map_house_record(
         record["entryStyle"] = entry_style
     if win_extra != "auto":
         record["winExtra"] = win_extra
+    if roof_access != "auto":
+        record["roofAccess"] = roof_access
+    wing_count = int(lot.get("wing_count") or 1)
+    if wing_count > 1:
+        record["wingCount"] = wing_count
 
     shared_out = {
         "style_name": style_name,
@@ -2648,6 +2663,7 @@ def map_house_record(
         "ornament2": ornament2,
         "entry_style": entry_style,
         "win_extra": win_extra,
+        "roof_access": roof_access,
         "undrawn_grammar": undrawn_grammar,
         "skipped_low_precision": skipped_low_precision,
         "eave_abs_cells": eave_abs_cells,
@@ -2788,6 +2804,7 @@ def encode_hse1_bytes(records):
         entry_style = _resolve_enum_byte(r.get("entryStyle", r.get("entry_style")), ENTRY_STYLE_CODES, "entryStyle")
         base_ci = int(r.get("baseCi", r.get("base_ci", 0)))
         win_extra = _resolve_enum_byte(r.get("winExtra", r.get("win_extra")), WIN_EXTRA_CODES, "winExtra")
+        roof_access = _resolve_enum_byte(r.get("roofAccess", r.get("roof_access")), ROOF_ACCESS_CODES, "roofAccess")
         if not (
             0 <= roof_extra <= 255
             and 0 <= ornament <= 255
@@ -2797,6 +2814,7 @@ def encode_hse1_bytes(records):
             and 0 <= shop_bays <= 255
             and 0 <= ornament2 <= 255
             and 0 <= base_ci <= MAX_WALL_CI
+            and 0 <= roof_access <= 2
         ):
             raise ValueError(f"{r.get('id')}: invalid HSX2 extras")
         if (
@@ -2814,6 +2832,7 @@ def encode_hse1_bytes(records):
             or entry_style
             or base_ci
             or win_extra
+            or roof_access
         ):
             any_extras = True
         extras_rows.append(
@@ -2832,7 +2851,7 @@ def encode_hse1_bytes(records):
                 entry_style,
                 base_ci,
                 win_extra,
-                0,
+                roof_access,
                 0,
             )
         )
@@ -2953,7 +2972,7 @@ def decode_hse1_bytes(raw):
             and ex[3] <= MAX_WALL_CI
             and ex[4] <= 15
             and ex[12] <= MAX_WALL_CI
-            and ex[14] == 0
+            and ex[14] <= 2
             and ex[15] == 0
         ):
             raise ValueError(f"invalid HSE1 record at index {i}")
@@ -2996,7 +3015,122 @@ def decode_hse1_bytes(raw):
             item["entryStyle"] = ex[11]
             item["baseCi"] = ex[12]
             item["winExtra"] = ex[13]
+            item["roofAccess"] = ex[14]
         out.append(item)
+    return out
+
+
+_WING_SUFFIX_RE = re.compile(r"_w(\d+)$")
+
+
+def base_house_id(rec_id):
+    """Strip any `_w<N>` multi-wing suffix to return the base 16-hex building ID."""
+    return _WING_SUFFIX_RE.sub("", str(rec_id))
+
+
+def _load_pack_records(pack_or_path):
+    if isinstance(pack_or_path, (str, Path)):
+        raw = json.loads(Path(pack_or_path).expanduser().read_text())
+        return raw["houses"] if isinstance(raw, dict) and "houses" in raw else raw
+    return list(pack_or_path)
+
+
+def validate_pack_completeness(records, source_packs=None):
+    """Verify no multi-wing building lost sibling parts (`_w1`, `_w2`, ...).
+
+    Checks internal wing consistency (`wingCount`, `wingSeams`, `ORN_SECONDARY_WING`, contiguous `_wN` indices)
+    AND, when `source_packs` is given, compares every building's wing IDs directly against the source bake(s)
+    so even multi-wing buildings without `wingSeams` or `wingCount` fail loudly if any wing is dropped.
+    """
+    by_key = {}
+    for r in records:
+        by_key.setdefault(hc.pack_key(r["replaces"]), []).append(r)
+
+    for k, group in by_key.items():
+        label = base_house_id(group[0].get("id") or f"{k:016x}")
+        declared = set()
+        multi_signal = False
+        indices = []
+        for r in group:
+            wc = r.get("wingCount", r.get("wing_count"))
+            if wc is not None:
+                wc_i = int(wc)
+                if wc_i < 1:
+                    raise ValueError(f"{r.get('id')}: invalid wingCount {wc}")
+                declared.add(wc_i)
+                if wc_i > 1:
+                    multi_signal = True
+            seams = _resolve_wing_seams(r.get("wingSeams", r.get("wing_seams", 0)))
+            orn = int(r.get("ornament", 0))
+            if seams != 0 or (orn & ORN_SECONDARY_WING) != 0:
+                multi_signal = True
+            m = _WING_SUFFIX_RE.search(str(r.get("id", "")))
+            indices.append(int(m.group(1)) if m else 0)
+        if len(declared) > 1:
+            raise ValueError(f"{label}: inconsistent wingCount values across sibling wings: {sorted(declared)}")
+        if len(declared) == 1:
+            want_n = next(iter(declared))
+            if len(group) != want_n:
+                raise ValueError(
+                    f"{label}: incomplete multi-wing building (expected {want_n} wings, found {len(group)}: "
+                    f"{[r.get('id') for r in group]})"
+                )
+        if multi_signal and len(group) < 2:
+            raise ValueError(f"{label}: incomplete multi-wing building (only 1 wing present with multi-wing flag)")
+        if any(idx > 0 for idx in indices):
+            s_idx = sorted(indices)
+            if s_idx != list(range(len(s_idx))):
+                raise ValueError(
+                    f"{label}: non-contiguous or missing wing index (have {s_idx} for {[r.get('id') for r in group]})"
+                )
+
+    if source_packs is not None:
+        src_by_key = {}
+        for sp in source_packs:
+            for r in _load_pack_records(sp):
+                src_by_key.setdefault(hc.pack_key(r["replaces"]), set()).add(str(r["id"]))
+        for k, group in by_key.items():
+            want_ids = src_by_key.get(k)
+            if not want_ids:
+                continue
+            have_ids = {str(r["id"]) for r in group}
+            missing = sorted(want_ids - have_ids)
+            if missing:
+                label = base_house_id(group[0].get("id") or f"{k:016x}")
+                raise ValueError(f"{label}: missing {len(missing)} wing(s) vs source bake: {missing}")
+
+
+def merge_house_packs(source_packs, target_ids=None):
+    """Merge one or more baked house packs by base building ID, always retaining ALL wings of each building."""
+    loaded = [_load_pack_records(sp) for sp in source_packs]
+    for pack in loaded:
+        validate_pack_completeness(pack)
+
+    want_bases = {base_house_id(bid) for bid in target_ids} if target_ids is not None else None
+    merged_by_base = {}
+    for pack in loaded:
+        pack_groups = {}
+        for r in pack:
+            pack_groups.setdefault(base_house_id(r["id"]), []).append(r)
+        for bid, wings in pack_groups.items():
+            if want_bases is not None and bid not in want_bases:
+                continue
+            if bid in merged_by_base:
+                prev_ids = {r["id"] for r in merged_by_base[bid]}
+                cur_ids = {r["id"] for r in wings}
+                if prev_ids != cur_ids:
+                    raise ValueError(f"{bid}: conflicting wing sets across merged packs ({sorted(prev_ids)} vs {sorted(cur_ids)})")
+                continue
+            merged_by_base[bid] = list(wings)
+
+    if want_bases is not None:
+        missing_targets = sorted(want_bases - set(merged_by_base))
+        if missing_targets:
+            raise ValueError(f"requested building ID(s) not found in source packs: {missing_targets}")
+
+    out = [r for wings in merged_by_base.values() for r in wings]
+    out.sort(key=lambda r: (hc.pack_key(r["replaces"]), r["id"]))
+    validate_pack_completeness(out, source_packs=loaded)
     return out
 
 
@@ -3364,6 +3498,8 @@ def main(argv=None):
     parser.add_argument("--min-views", type=int, choices=(1, 2), default=1, help="minimum clean views per field in calibrated mode (default: 1)")
     parser.add_argument("--min-rectangularity", type=float, default=DEFAULT_MIN_RECTANGULARITY, help="minimum polygon-area / fitted-rect-area ratio (default: 0.78)")
     parser.add_argument("--no-multi-wing", action="store_true", help="disable multi-wing rectilinear footprint decomposition")
+    parser.add_argument("--merge-packs", type=Path, nargs="+", default=None, help="merge one or more baked house JSON packs by base ID (retaining all sibling wings) instead of baking")
+    parser.add_argument("--ids", action="append", default=[], help="base building ID(s) to keep when using --merge-packs (comma-separated or repeated)")
     parser.add_argument("--mode", choices=("priors-only", "calibrated"), default="priors-only")
     parser.add_argument("--out", type=Path, required=True, help="output .json or .hse1/.bin file outside git")
     parser.add_argument("--summary", type=Path, help="optional companion aggregate summary JSON outside git")
@@ -3374,6 +3510,15 @@ def main(argv=None):
         summary_out = bt.outside_git(args.summary) if args.summary else None
     except ValueError as e:
         raise SystemExit(str(e)) from None
+
+    if args.merge_packs:
+        raw_ids = [tok.strip() for item in args.ids for tok in item.split(",") if tok.strip()]
+        merged = merge_house_packs(args.merge_packs, target_ids=raw_ids or None)
+        out_bytes = encode_hse1_bytes(merged) if out.suffix.lower() in (".hse1", ".bin") else hc.encoded(merged)
+        write_atomic(out, out_bytes)
+        out_sha = ho.digest(out_bytes)
+        print(f"merged {len(merged)} wing record(s) across {len({base_house_id(r['id']) for r in merged})} building(s) -> {out}  sha256 {out_sha[:16]}")
+        return
 
     if args.mode == "priors-only" and (args.observations or args.views_dir or args.grammar_v2):
         raise SystemExit("priors-only mode refuses --observations, --views-dir, and --grammar-v2")

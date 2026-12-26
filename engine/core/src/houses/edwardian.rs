@@ -242,7 +242,7 @@ fn data_driven_house(site: &Site) -> House {
         common::roof(b, &p, &plan, site, &choices, RoofOpts::EDWARDIAN);
         let (left_doors, right_doors) = common::ground_lobby_doors(&plan, &gp);
         rooms::stairs_and_flats(b, &p, &plan, site, &left_doors, &right_doors);
-        rooms::ground_for_trade(b, &p, &plan, &gp, site);
+        rooms::ground_for_trade(b, &p, &plan, &gp, site, &choices);
         common::clip_party_overhangs(b, &plan, 24);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }

@@ -63,11 +63,22 @@ impl Cells {
             for x in 0..n[0] {
                 let at = world(h, x + from[0], z + from[1]);
                 let (a, o) = h.at(at.0, at.1);
-                let pavement = match (a < 0.0, o < 0.0) {
-                    (true, true) => site.ground(0, 0.0).max(site.ground(1, 0.0)),
-                    (false, true) => site.ground(0, a),
-                    (true, false) => site.ground(1, o),
-                    _ => 0.0,
+                let w = f32::from(site.width);
+                let d = f32::from(site.depth);
+                let pavement = if o < 0.0 {
+                    if a < 0.0 {
+                        site.ground(0, 0.0).max(site.ground(1, 0.0))
+                    } else if a > w {
+                        site.ground(0, w).max(site.ground(2, 0.0))
+                    } else {
+                        site.ground(0, a)
+                    }
+                } else if a < 0.0 {
+                    site.ground(1, o)
+                } else if a > w && o < d {
+                    site.ground(2, o)
+                } else {
+                    0.0
                 };
                 for part in 0..5usize {
                     let mut out = [0; 64];
@@ -1749,7 +1760,8 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
         entry_style: EntryStyle::ArchedPortal as u8,
         base_ci: 12,
         win_extra: WindowExtra::Tripartite as u8,
-        pad: [0, 0],
+        roof_access: RoofAccess::Hatch as u8,
+        pad: 0,
     };
     let encoded = encode_extras(&[HouseExtras::DEFAULT, full]);
     assert!(encoded.starts_with(b"HSX2"));
@@ -1784,8 +1796,12 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
     bad_base[8 + HOUSE_EXTRAS_BYTES + 12] = MAX_WALL_CI + 1;
     assert!(decode_extras_prefix(&bad_base).is_none());
 
+    let mut bad_ra = encoded.clone();
+    bad_ra[8 + HOUSE_EXTRAS_BYTES + 14] = 9;
+    assert!(decode_extras_prefix(&bad_ra).is_none());
+
     let mut bad_pad = encoded.clone();
-    bad_pad[8 + HOUSE_EXTRAS_BYTES + 14] = 1;
+    bad_pad[8 + HOUSE_EXTRAS_BYTES + 15] = 1;
     assert!(decode_extras_prefix(&bad_pad).is_none());
 
     assert!(decode_extras_prefix(&encoded[..encoded.len() - 1]).is_none());
@@ -2288,4 +2304,176 @@ fn round4_narrow_side_ground_shop_places_door_and_full_frontage() {
     assert!(low_door_cols >= 6, "narrow SideGround::Shop must place a street-level doorway (got {low_door_cols} low door cols)");
     assert!(shop_cols >= 42, "narrow SideGround::Shop must span >55% of 7.6 m side frontage (got {shop_cols}/76 cols)");
     assert!(!h.fittings.is_empty(), "narrow SideGround::Shop cafe must emit doorway awning fitting");
+}
+
+#[test]
+fn round4_side_shop_doors_are_walkable_all_five_shapes_both_sides() {
+    use record::{ORN2_FASCIA, ORN_RECESSED_ENTRY, SideGround};
+    // Every narrow/medium SideGround::Shop archetype (both Cafe and Grocery, 1..3 storeys, 6.2..10.2 m depth,
+    // including 3-street lots `0b0111` and recessed shop entries) must admit a 1.8 m x 0.5 m walker straight
+    // from the side pavement into the shop floor on BOTH left and right sides (never rounding the corner).
+    let shapes = [
+        ("bcdd cafe 7.6m 1f", HouseStyle::StuccoApartment, [1800u16, 760u16], 0u8, HouseTrade::Cafe, 0b0111u8, 0u8),
+        ("be44 cafe 6.24m 2f", HouseStyle::StuccoApartment, [1800, 624], 1, HouseTrade::Cafe, 0b0011, 0),
+        ("bf6b grocery 8.35m 2f", HouseStyle::StuccoApartment, [1800, 835], 1, HouseTrade::Grocery, 0b0111, 0),
+        ("bf6b vic grocery 8.35m 2f", HouseStyle::VictorianFlat, [1800, 835], 1, HouseTrade::Grocery, 0b0011, 0),
+        ("bfa8 grocery 9.5m 3f", HouseStyle::Edwardian, [1800, 950], 2, HouseTrade::Grocery, 0b0011, ORN_RECESSED_ENTRY),
+        ("bd59 grocery 10.24m 2f", HouseStyle::StuccoApartment, [1800, 1024], 1, HouseTrade::Grocery, 0b0011, 0),
+        ("bd59 vic grocery 10.24m 2f", HouseStyle::VictorianFlat, [1800, 1024], 1, HouseTrade::Grocery, 0b0011, 0),
+    ];
+    for (label, style, size, floors, trade, base_streets, orn) in shapes {
+        for left in [true, false] {
+            let streets = if base_streets == 0b0111 {
+                0b0111
+            } else if left {
+                0b0011
+            } else {
+                0b0101
+            };
+            let side_idx = if left { record::LEFT } else { record::RIGHT };
+            let (w, d) = (f32::from(size[0]) / 100.0, f32::from(size[1]) / 100.0);
+            for seed in 0..4u32 {
+                let mut s = data_site(style, size, floors, streets, trade, 0, 4, 0, 0, 900 + seed * 7919, level_ground(40));
+                s.extras.side_ground = SideGround::Shop as u8;
+                s.extras.ornament = orn;
+                s.extras.ornament2 = ORN2_FASCIA;
+                let h = make(&s);
+                let cells = Cells::of(&h, &s);
+                let a0 = if left { -1.2 } else { w + 1.2 };
+                // Restrict flood strictly to the side pavement + interior behind o > 0.45 m so walker cannot enter via front door.
+                let ok = |p: &[i32; 3]| {
+                    let (u, z) = world(&h, p[0], p[2]);
+                    let (a, o) = h.at(u, z);
+                    let (a, o) = (a / Q, o / Q);
+                    o > 0.45 && o < d - 0.1 && a > -1.6 && a < w + 1.6 && p[1] < 25
+                };
+                let from = cell([a0, s.ground(side_idx, d * 0.5 * Q) / Q, d * 0.5]);
+                let mut seen = std::collections::HashSet::from([from]);
+                let mut next = VecDeque::from([from]);
+                while let Some([x, y, z]) = next.pop_front() {
+                    for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        let (x, z) = (x + i, z + j);
+                        let Some(to) = (y - 4..=y + 4).rev().find(|&t| cells.held(x, t - 1, z) && !cells.held(x, t, z)) else {
+                            continue;
+                        };
+                        if ok(&[x, to, z]) && cells.stands(x, to, z) && seen.insert([x, to, z]) {
+                            next.push_back([x, to, z]);
+                        }
+                    }
+                }
+                let depth_in = seen
+                    .iter()
+                    .map(|p| {
+                        let (u, z) = world(&h, p[0], p[2]);
+                        let a = h.at(u, z).0 / Q;
+                        if left { a } else { w - a }
+                    })
+                    .fold(-9.0f32, f32::max);
+                let inside = seen
+                    .iter()
+                    .filter(|p| {
+                        let (u, z) = world(&h, p[0], p[2]);
+                        let a = h.at(u, z).0 / Q;
+                        (if left { a } else { w - a }) > 0.6
+                    })
+                    .count();
+                assert!(
+                    depth_in >= 1.5 && inside >= 25,
+                    "{label} (left={left}, seed={seed}): side-shop door blocked — reached {depth_in:.2} m in, {inside} interior cells"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn round4_low_roof_hatch_shrinks_house_stairbox_and_stays_walkable() {
+    use record::RoofAccess;
+    // 1. Every flat-roofed style for 2-3 storey houses/flats (`RoofAccess::Hatch`, `floors <= 2`) must keep the
+    //    stairway exit <= 0.50 m above the roof deck (zero bulkhead voxels at `roof + 0.6..2.5 m`) while keeping
+    //    the roof deck broadly reachable on foot from the street sidewalk!
+    let low_cases = [
+        ("ModernFlat 2f house", HouseStyle::ModernFlat, [770u16, 1490u16], 1u8, 0b0011u8, 32u8, 37u8),
+        ("ModernFlat 3f house", HouseStyle::ModernFlat, [780, 1280], 2, 0b0101, 50, 37),
+        ("Edwardian 3f flats", HouseStyle::Edwardian, [806, 2056], 2, 0b1101, 72, 46),
+        ("StuccoApartment 3f house", HouseStyle::StuccoApartment, [820, 1450], 2, 0b0001, 50, 37),
+        ("VictorianFlat 2f flats", HouseStyle::VictorianFlat, [800, 1500], 1, 0b0001, 44, 0),
+        ("BrickCommercial 3f flats", HouseStyle::BrickCommercial, [850, 1500], 2, 0b0001, 54, 0),
+    ];
+    for (label, style, size, floors, streets, eave_2dm, df) in low_cases {
+        let mut s = data_site(style, size, floors, streets, HouseTrade::Garages, 0, 4, eave_2dm, df, 404, level_ground(40));
+        s.extras.roof_access = RoofAccess::Hatch as u8;
+        let h = make(&s);
+        let choices = choices::HouseChoices::resolve(&s);
+        let floor_qs = common::allocate_floors(&s, 40, common::effective_parapet(&choices, &s));
+        let roof_m = f32::from(*floor_qs.last().unwrap()) / Q;
+        let (door, stair) = common::layout_stair_for(&s, &choices, s.width, s.depth, (streets & 0b10) != 0);
+        let top_up = floor_qs[floor_qs.len() - 1] - floor_qs[floor_qs.len() - 2];
+        let max_end = (306 - 42).min(s.depth - fittings::WALL - 52).max(160);
+        let (_, _, flight_end, opening_from) = common::flight_params(top_up, max_end);
+        // Check over the entire stair-hatch footprint (`s0 - 6 .. s1 + 6`, `opening_from - 32 .. flight_end + 8`)
+        // that NOTHING rises above `roof + 0.50 m` (0.55..2.55 m), AND nothing in the stair band rises above `roof + 1.0 m`.
+        let a_lo = ((f32::from(stair[0] - 6) / Q) * 10.0).floor() as i32;
+        let a_hi = ((f32::from(stair[1] + 6) / Q) * 10.0).ceil() as i32;
+        let o_lo = ((f32::from((opening_from - 32).max(fittings::WALL + 2)) / Q) * 10.0).floor() as i32;
+        let o_hi = ((f32::from((flight_end + 8).min(s.depth - fittings::WALL - 4)) / Q) * 10.0).ceil() as i32;
+        let mut high_voxels = 0usize;
+        for ai in a_lo.max(4)..a_hi.min((i32::from(size[0]) / 10) - 4) {
+            for oi in o_lo..o_hi {
+                for yi in 0..20 {
+                    let y_m = roof_m + 0.55 + yi as f32 * 0.1;
+                    let a_m = if (streets & 0b0110) == 0b0100 {
+                        f32::from(size[0]) / 100.0 - (ai as f32 + 0.5) * 0.1
+                    } else {
+                        (ai as f32 + 0.5) * 0.1
+                    };
+                    if h.kind_at((a_m, (oi as f32 + 0.5) * 0.1), y_m, 0.1) != 0 {
+                        high_voxels += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(high_voxels, 0, "{label}: low roof hatch must have 0 stairwell voxels above roof+0.55 m (got {high_voxels})");
+
+        // Verify roof stays reachable on foot from the street front door!
+        let cells = Cells::of(&h, &s);
+        let entry_a = if (streets & 0b0110) == 0b0100 {
+            f32::from(s.width - door) / Q
+        } else {
+            f32::from(door) / Q
+        };
+        let walked = cells.walked(cell([entry_a, s.ground(0, entry_a * Q) / Q, -1.2]));
+        let roof_walk = walked
+            .iter()
+            .filter(|p| {
+                let ym = p[1] as f32 * 0.1;
+                (ym - roof_m).abs() <= 0.3
+            })
+            .count();
+        assert!(roof_walk >= 200, "{label}: roof deck must remain walkable on foot via low hatch (got {roof_walk} roof cells)");
+    }
+
+    // 2. Taller buildings (`floors >= 3`, i.e. 4+ storeys) and apartments (`RoofAccess::Auto`) MUST keep the full bulkhead!
+    let mut tall_even_if_flag = data_site(HouseStyle::ModernFlat, [1000, 1500], 3, 0b0001, HouseTrade::Garages, 0, 4, 0, 37, 405, level_ground(40));
+    tall_even_if_flag.extras.roof_access = RoofAccess::Hatch as u8;
+    let h_tall = &make(&tall_even_if_flag);
+    let ch_t = choices::HouseChoices::resolve(&tall_even_if_flag);
+    let roof_t = f32::from(*common::allocate_floors(&tall_even_if_flag, 40, common::effective_parapet(&ch_t, &tall_even_if_flag)).last().unwrap()) / Q;
+    let (_, st_t) = common::layout_stair_for(&tall_even_if_flag, &ch_t, tall_even_if_flag.width, tall_even_if_flag.depth, false);
+    let tall_bulkhead = ((st_t[0] / 4 - 2)..(st_t[1] / 4 + 2))
+        .flat_map(|ai| (15..75).map(move |oi| h_tall.kind_at(((ai as f32 + 0.5) * 0.1, (oi as f32 + 0.5) * 0.1), roof_t + 1.5, 0.1)))
+        .filter(|&k| k != 0)
+        .count();
+    assert!(tall_bulkhead > 25, "4+ storey building must keep full stair bulkhead even if hatch flag set (got {tall_bulkhead})");
+
+    let apt_3f = data_site(HouseStyle::StuccoApartment, [1200, 1600], 2, 0b0001, HouseTrade::Garages, 0, 4, 0, 37, 406, level_ground(40));
+    let h_apt = &make(&apt_3f);
+    let ch_a = choices::HouseChoices::resolve(&apt_3f);
+    let roof_a = f32::from(*common::allocate_floors(&apt_3f, 40, common::effective_parapet(&ch_a, &apt_3f)).last().unwrap()) / Q;
+    let (_, st_a) = common::layout_stair_for(&apt_3f, &ch_a, apt_3f.width, apt_3f.depth, false);
+    let apt_bulkhead = ((st_a[0] / 4 - 2)..(st_a[1] / 4 + 2))
+        .flat_map(|ai| (15..75).map(move |oi| h_apt.kind_at(((ai as f32 + 0.5) * 0.1, (oi as f32 + 0.5) * 0.1), roof_a + 1.5, 0.1)))
+        .filter(|&k| k != 0)
+        .count();
+    assert!(apt_bulkhead > 25, "3-storey apartment (RoofAccess::Auto) must keep full stair bulkhead (got {apt_bulkhead})");
 }

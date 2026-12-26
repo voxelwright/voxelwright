@@ -31,8 +31,8 @@ mod victorian_flat;
 
 pub use choices::HouseChoices;
 pub use record::{
-    BayExtra, BayOverride, Cladding, EntryStyle, GroundPattern, HouseExtras, HouseStyle, HouseTrade, RoofExtra, RoofOverride, SideGround, Site,
-    WindowExtra, WindowOverride,
+    BayExtra, BayOverride, Cladding, EntryStyle, GroundPattern, HouseExtras, HouseStyle, HouseTrade, RoofAccess, RoofExtra, RoofOverride,
+    SideGround, Site, WindowExtra, WindowOverride,
 };
 pub use tuning::HouseTuning;
 

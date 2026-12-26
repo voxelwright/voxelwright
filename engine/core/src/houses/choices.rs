@@ -108,6 +108,7 @@ pub struct WindowSlot {
 pub struct RooflineSlot {
     pub crown: RoofCrown,
     pub requested_extra: RoofExtra,
+    pub roof_access: RoofAccess,
     pub parapet_default: i16,
     pub crest_peak: i16,
     pub party_coping: PartyCoping,
@@ -294,6 +295,7 @@ impl HouseChoices {
         let roofline = RooflineSlot {
             crown,
             requested_extra,
+            roof_access: ex.roof_access_kind(),
             parapet_default,
             crest_peak: 36,
             party_coping,

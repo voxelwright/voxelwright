@@ -257,6 +257,29 @@ impl WindowExtra {
     }
 }
 
+/// Rooftop stair-access form encoded in `HouseExtras::roof_access` (`HSX2` byte 14).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RoofAccess {
+    #[default]
+    Auto = 0,
+    /// Compact low waterproof roof hatch (`<= 0.5 m` high) for 2–3 storey houses and flats.
+    Hatch = 1,
+    /// Full walk-in rooftop stair bulkhead (`2.4 m` high) for taller blocks and apartments.
+    Bulkhead = 2,
+}
+
+impl RoofAccess {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Hatch,
+            2 => Self::Bulkhead,
+            _ => Self::Auto,
+        }
+    }
+}
+
 /// Optional per-house extended architectural grammar (`HSX2` section: 16 bytes/house, backward-compatible with 8-byte `HSX1`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HouseExtras {
@@ -288,8 +311,10 @@ pub struct HouseExtras {
     pub base_ci: u8,
     /// Byte 13: Extended upper window override (`WindowExtra`).
     pub win_extra: u8,
-    /// Bytes 14..16: Reserved for future grammar expansion (must be zero).
-    pub pad: [u8; 2],
+    /// Byte 14: Rooftop stair-access form (`RoofAccess`: `0 = Auto`, `1 = Hatch`, `2 = Bulkhead`).
+    pub roof_access: u8,
+    /// Byte 15: Reserved for future grammar expansion (must be zero).
+    pub pad: u8,
 }
 
 impl HouseExtras {
@@ -308,7 +333,8 @@ impl HouseExtras {
         entry_style: 0,
         base_ci: 0,
         win_extra: 0,
-        pad: [0, 0],
+        roof_access: 0,
+        pad: 0,
     };
 
     #[inline]
@@ -327,6 +353,7 @@ impl HouseExtras {
             && self.entry_style == 0
             && self.base_ci == 0
             && self.win_extra == 0
+            && self.roof_access == 0
     }
 
     #[inline]
@@ -372,6 +399,11 @@ impl HouseExtras {
     #[inline]
     pub const fn win_extra_kind(&self) -> WindowExtra {
         WindowExtra::from_u8(self.win_extra)
+    }
+
+    #[inline]
+    pub const fn roof_access_kind(&self) -> RoofAccess {
+        RoofAccess::from_u8(self.roof_access)
     }
 
     #[inline]
@@ -425,8 +457,8 @@ impl HouseExtras {
             self.entry_style,
             self.base_ci,
             self.win_extra,
-            self.pad[0],
-            self.pad[1],
+            self.roof_access,
+            self.pad,
         ]
     }
 
@@ -448,7 +480,7 @@ impl HouseExtras {
 
     #[inline]
     pub fn read(b: &[u8; HOUSE_EXTRAS_BYTES]) -> Option<Self> {
-        if b[3] > MAX_WALL_CI || b[4] > 15 || b[12] > MAX_WALL_CI || b[14] != 0 || b[15] != 0 {
+        if b[3] > MAX_WALL_CI || b[4] > 15 || b[12] > MAX_WALL_CI || b[14] > 2 || b[15] != 0 {
             return None;
         }
         Some(Self {
@@ -466,7 +498,8 @@ impl HouseExtras {
             entry_style: b[11],
             base_ci: b[12],
             win_extra: b[13],
-            pad: [b[14], b[15]],
+            roof_access: b[14],
+            pad: b[15],
         })
     }
 }
