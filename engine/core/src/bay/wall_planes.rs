@@ -291,3 +291,8 @@ mod tests {
         assert!(codes.iter().all(|&c| c as usize / SLOTS + c as usize % SLOTS <= field[3] as usize));
     }
 }
+
+#[cfg(test)]
+pub(super) fn measure_houses(x: i32, z: i32, walls: bool) -> usize {
+    if walls { std::hint::black_box(gather(x, z)).len() } else { std::hint::black_box(grids(x, z)).len() }
+}
