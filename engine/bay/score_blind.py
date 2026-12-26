@@ -710,8 +710,16 @@ def score_blind(
 
         # Precompute per-neighbourhood holdout-excluded citywide pools (and group pools) & LOO constant colour.
         min_grp_support = getattr(bh_mod, "DEFAULT_MIN_GROUP_COLOUR_SUPPORT", 12)
+        fb_tone_spec = (
+            bh_mod.load_fallback_wall_tones()
+            if hasattr(bh_mod, "load_fallback_wall_tones") and hasattr(bh_mod, "_reweight_fallback_pool")
+            and Path(colours_path).expanduser().resolve() == bh.DEFAULT_MEASURED_COLOURS.expanduser().resolve()
+            else None
+        )
         lono_city_pool = {}
         lono_group_pools = {}
+        lono_fb_city_pool = {}
+        lono_fb_group_pools = {}
         lono_const_ci = {}
         for hood in sorted(by_hood):
             outside = [r for r in crows if r["neighbourhood"] != hood]
@@ -722,6 +730,8 @@ def score_blind(
             lono_const_ci[hood] = int(bt.match_photo_palette_index(med_lab, max_index=bh.MAX_WALL_CI))
             if uses_measured:
                 lono_city_pool[hood] = bh_mod._trim_colour_pool(outside_items, core_fraction)
+                if fb_tone_spec is not None:
+                    lono_fb_city_pool[hood] = bh_mod._reweight_fallback_pool(lono_city_pool[hood], fb_tone_spec)
                 if supports_group and colour_groups:
                     by_g = defaultdict(list)
                     for x in outside:
@@ -733,6 +743,11 @@ def score_blind(
                         for g, rs in by_g.items()
                         if len(rs) >= int(min_grp_support)
                     }
+                    if fb_tone_spec is not None:
+                        lono_fb_group_pools[hood] = {
+                            g: bh_mod._reweight_fallback_pool(rs, fb_tone_spec)
+                            for g, rs in lono_group_pools[hood].items()
+                        }
 
         pred_loo_cis = []
         for r in crows:
@@ -762,6 +777,8 @@ def score_blind(
                     "by_hood_group": {},
                     "by_group": lono_group_pools.get(hood, {}),
                     "citywide": lono_city_pool[hood],
+                    "fallback_by_group": lono_fb_group_pools.get(hood),
+                    "fallback_citywide": lono_fb_city_pool.get(hood),
                 }
                 ci_blind, _ = bh_mod.select_measured_wall_ci(
                     r["key_int"], hood, table_lono, allow_direct_photo=False, is_protected=True, **extra_kw
@@ -787,6 +804,8 @@ def score_blind(
                         "by_hood_group": hood_group_pools,
                         "by_group": lono_group_pools.get(hood, {}),
                         "citywide": lono_city_pool[hood],
+                        "fallback_by_group": lono_fb_group_pools.get(hood),
+                        "fallback_citywide": lono_fb_city_pool.get(hood),
                     }
                 else:
                     table_loo = {
@@ -795,6 +814,8 @@ def score_blind(
                         "by_hood_group": hood_group_pools,
                         "by_group": lono_group_pools.get(hood, {}),
                         "citywide": lono_city_pool[hood],
+                        "fallback_by_group": lono_fb_group_pools.get(hood),
+                        "fallback_citywide": lono_fb_city_pool.get(hood),
                     }
                 ci_loo, _ = bh_mod.select_measured_wall_ci(
                     r["key_int"], hood, table_loo, allow_direct_photo=False, is_protected=False, **extra_kw

@@ -218,6 +218,9 @@ DEFAULT_RELEASE = hc.BAY / "450-city-paint/sf"
 DEFAULT_MEASURED_COLOURS = hc.BAY / "facade-colours/colours.jsonl"
 DEFAULT_MEASURED_COLOUR_QUALITY = hc.BAY / "facade-colours/quality.json"
 DEFAULT_COLOUR_AUDIT_EXCLUSIONS = Path(__file__).resolve().parent / "colour_audit_exclusions.json"
+DEFAULT_FALLBACK_WALL_TONES = Path(__file__).resolve().parent / "fallback_wall_tones.json"
+VALID_WALL_TONES = ("warm", "neutral", "cool", "dark")
+NON_DARK_WALL_TONES = ("warm", "neutral", "cool")
 RESERVED_CONFIRMATION_HOODS = ("Sunset/Parkside", "Inner Richmond")
 DEFAULT_PROTECTED_HOODS = (hc.HELD_OUT, *RESERVED_CONFIRMATION_HOODS)
 COLOUR_MAX_EXP_RATIO = 1.50
@@ -2043,6 +2046,80 @@ def load_colour_audit_exclusions(exclusions_path=DEFAULT_COLOUR_AUDIT_EXCLUSIONS
     return out
 
 
+def load_fallback_wall_tones(tones_path=DEFAULT_FALLBACK_WALL_TONES):
+    """Load repo-tracked blind eye-tone labels and fallback non-dark target weights; return `None` only when `None`."""
+    if tones_path is None:
+        return None
+    tpath = Path(tones_path).expanduser()
+    if not tpath.is_file():
+        raise FileNotFoundError(f"missing fallback wall tones file: {tpath}")
+    doc = json.loads(tpath.read_text())
+    if not isinstance(doc, dict) or doc.get("schema") != "fallback_wall_tones_v1":
+        raise ValueError(f"invalid fallback wall tones schema in {tpath}")
+    raw_tones = doc.get("tones")
+    if not isinstance(raw_tones, dict) or not raw_tones:
+        raise ValueError(f"missing tones map in {tpath}")
+    tones = {}
+    for raw_ci, raw_tone in raw_tones.items():
+        ci = int(raw_ci)
+        tone = str(raw_tone).strip().lower()
+        if not (1 <= ci <= MAX_WALL_CI) or tone not in VALID_WALL_TONES:
+            raise ValueError(f"invalid tone mapping {raw_ci!r}: {raw_tone!r} in {tpath}")
+        tones[ci] = tone
+    raw_target = doc.get("target_non_dark_counts")
+    if not isinstance(raw_target, dict):
+        raise ValueError(f"missing target_non_dark_counts in {tpath}")
+    target = {}
+    for tone in NON_DARK_WALL_TONES:
+        val = float(raw_target.get(tone, -1.0))
+        if val <= 0.0:
+            raise ValueError(f"target_non_dark_counts[{tone!r}] must be > 0 in {tpath}")
+        target[tone] = val
+    return {
+        "tones": tones,
+        "target_non_dark_counts": target,
+        "keep_measured_dark_share": bool(doc.get("keep_measured_dark_share", True)),
+        "path": str(tpath),
+    }
+
+
+def _reweight_fallback_pool(pool, tone_spec):
+    """Re-weight a citywide fallback pool so non-dark eye-tone shares match `tone_spec` while keeping measured dark share.
+
+    Within each eye tone (`warm`/`neutral`/`cool`/`dark`), measured relative weights between palette entries are
+    preserved exactly. Fails loudly with `ValueError` if any palette byte in `pool` has no eye-tone label.
+    Returns a Lab-sorted list of `(ci, weight, raw_count)` tuples summing to `1.0`.
+    """
+    if not pool:
+        return []
+    tones = tone_spec["tones"]
+    target = tone_spec["target_non_dark_counts"]
+    cnt = Counter(int(ci) for ci in pool)
+    missing = sorted(ci for ci in cnt if ci not in tones)
+    if missing:
+        raise ValueError(
+            f"fallback pool palette index(es) {missing} have no eye-tone label in {tone_spec['path']}"
+        )
+    total = float(len(pool))
+    tone_counts = Counter()
+    for ci, k in cnt.items():
+        tone_counts[tones[ci]] += k
+    p_dark = float(tone_counts["dark"]) / total
+    p_nondark = 1.0 - p_dark
+    present_nd = [t for t in NON_DARK_WALL_TONES if tone_counts[t] > 0]
+    p_tone = {"dark": p_dark}
+    if present_nd and p_nondark > 0.0:
+        tgt_sum = sum(target[t] for t in present_nd)
+        for t in present_nd:
+            p_tone[t] = p_nondark * (target[t] / tgt_sum)
+    weighted = []
+    for ci in sorted(cnt.keys(), key=_palette_sort_key):
+        t = tones[ci]
+        w = p_tone[t] * (float(cnt[ci]) / float(tone_counts[t]))
+        weighted.append((int(ci), float(w), int(cnt[ci])))
+    return weighted
+
+
 def load_measured_colours(
     path,
     *,
@@ -2051,6 +2128,7 @@ def load_measured_colours(
     colour_groups_by_key=None,
     quality_path=None,
     exclusions_path=DEFAULT_COLOUR_AUDIT_EXCLUSIONS,
+    fallback_tones_path=DEFAULT_FALLBACK_WALL_TONES,
     require_quality=True,
     min_trust=DEFAULT_MIN_COLOUR_TRUST,
     min_hood_support=DEFAULT_MIN_HOOD_COLOUR_SUPPORT,
@@ -2185,6 +2263,13 @@ def load_measured_colours(
         if len(rs) >= int(min_group_support)
     }
     citywide = _trim_colour_pool(all_rows, core_fraction)
+    tone_spec = load_fallback_wall_tones(fallback_tones_path)
+    fallback_citywide = _reweight_fallback_pool(citywide, tone_spec) if tone_spec is not None else None
+    fallback_by_group = (
+        {g: _reweight_fallback_pool(rs, tone_spec) for g, rs in sorted(by_group.items())}
+        if tone_spec is not None
+        else None
+    )
     return {
         "version": 3,
         "min_trust": int(min_trust),
@@ -2198,14 +2283,17 @@ def load_measured_colours(
         "source_rows_skipped_quality": skipped_quality,
         "source_rows_skipped_audited": skipped_audited,
         "quality_sidecar": str(resolved_quality) if resolved_quality is not None else None,
+        "fallback_wall_tones": tone_spec["path"] if tone_spec is not None else None,
         "by_key": by_key,
         "by_hood": by_hood,
         "by_hood_group": by_hood_group,
         "by_group": by_group,
+        "fallback_by_group": fallback_by_group,
         "hood_support": {h: len(rs) for h, rs in sorted(hood_rows.items())},
         "hood_group_support": {f"{h}:{g}": len(rs) for (h, g), rs in sorted(hood_group_rows.items())},
         "group_support": {g: len(rs) for g, rs in sorted(group_rows.items())},
         "citywide": citywide,
+        "fallback_citywide": fallback_citywide,
     }
 
 
@@ -2245,13 +2333,41 @@ def _colour_allowed_for_cladding(ci, cladding):
     return True
 
 
+def _is_weighted_pool(pool):
+    return bool(pool) and isinstance(pool[0], tuple)
+
+
+def _pool_support_count(pool):
+    if not pool:
+        return 0
+    if _is_weighted_pool(pool):
+        return sum(int(entry[2]) for entry in pool)
+    return len(pool)
+
+
+def _pool_prob_map(pool):
+    if _is_weighted_pool(pool):
+        tot = sum(float(w) for _, w, _ in pool)
+        if tot <= 0.0:
+            return {}
+        out = {}
+        for ci, w, _ in pool:
+            out[int(ci)] = out.get(int(ci), 0.0) + float(w) / tot
+        return out
+    cnt = Counter(int(ci) for ci in pool)
+    n = float(len(pool))
+    return {ci: float(k) / n for ci, k in cnt.items()} if n > 0.0 else {}
+
+
 def _filter_pool_for_cladding(pool, cladding):
-    """Filter a measured palette pool by `cladding`; return the filtered list when non-empty."""
+    """Filter a measured palette pool (unweighted or weighted) by `cladding`; return the filtered list when non-empty."""
     if not pool:
         return []
     clad = (cladding or "").strip().lower()
     if clad not in ("brick", "concrete", "stone"):
         return list(pool)
+    if _is_weighted_pool(pool):
+        return [(int(ci), float(w), int(k)) for ci, w, k in pool if _colour_allowed_for_cladding(ci, clad)]
     return [int(ci) for ci in pool if _colour_allowed_for_cladding(ci, clad)]
 
 
@@ -2263,6 +2379,17 @@ def _palette_sort_key(ci):
 
 def _quantile_pick(pool, q):
     """Pick deterministically from `pool` sorted perceptually by Lab using continuous quantile `q in [0, 1)`."""
+    if _is_weighted_pool(pool):
+        ordered = sorted(((int(ci), float(w)) for ci, w, _ in pool), key=lambda item: _palette_sort_key(item[0]))
+        tot = sum(w for _, w in ordered)
+        acc = 0.0
+        picked = int(ordered[-1][0])
+        for ci, w in ordered:
+            acc += w / tot
+            if q < acc:
+                picked = int(ci)
+                break
+        return picked
     ordered = sorted((int(ci) for ci in pool), key=_palette_sort_key)
     return int(ordered[min(len(ordered) - 1, int(q * len(ordered)))])
 
@@ -2286,18 +2413,16 @@ def _draw_from_pool_stable(raw_pool, cladding, draw_seed, min_clad, *, base_pool
         if base_pool is raw_pool:
             group_ci = base_ci
         else:
-            cb = Counter(int(ci) for ci in base_pool)
-            ct = Counter(int(ci) for ci in raw_pool)
-            nb = float(len(base_pool))
-            nt = float(len(raw_pool))
-            pb = cb[base_ci] / nb
-            pt = ct[base_ci] / nt
+            pb_map = _pool_prob_map(base_pool)
+            pt_map = _pool_prob_map(raw_pool)
+            pb = pb_map.get(base_ci, 0.0)
+            pt = pt_map.get(base_ci, 0.0)
             u = q if accept_u is None else float(accept_u)
             if pt > 0.0 and u * pb < pt:
                 group_ci = base_ci
             else:
-                uniq = sorted(ct.keys(), key=_palette_sort_key)
-                excess = [(ci, max(0.0, ct[ci] / nt - cb[ci] / nb)) for ci in uniq]
+                uniq = sorted(pt_map.keys(), key=_palette_sort_key)
+                excess = [(ci, max(0.0, pt_map[ci] - pb_map.get(ci, 0.0))) for ci in uniq]
                 tot = sum(w for _, w in excess)
                 eq = q if excess_u is None else float(excess_u)
                 if tot <= 1e-12:
@@ -2316,7 +2441,7 @@ def _draw_from_pool_stable(raw_pool, cladding, draw_seed, min_clad, *, base_pool
     if _colour_allowed_for_cladding(group_ci, cladding):
         return group_ci
     filtered = _filter_pool_for_cladding(raw_pool, cladding)
-    if len(filtered) >= min_clad:
+    if _pool_support_count(filtered) >= min_clad:
         return _quantile_pick(filtered, q)
     return None
 
@@ -2352,6 +2477,8 @@ def select_measured_wall_ci(
     excess_u = float(deterministic_seed(int(key_int) ^ WALL_COLOUR_EXCESS_SALT)) / float(1 << 32)
     min_clad = 3 if (cladding or "").strip().lower() in ("brick", "concrete", "stone") else 1
     city_base = measured_colours.get("citywide") or ()
+    fb_city_base = measured_colours.get("fallback_citywide") or city_base
+    fb_by_group = measured_colours.get("fallback_by_group") or measured_colours.get("by_group") or {}
     hood_base = None if (is_protected or not neighbourhood) else (measured_colours.get("by_hood") or {}).get(neighbourhood)
     if not is_protected and neighbourhood:
         if colour_group:
@@ -2379,18 +2506,18 @@ def select_measured_wall_ci(
             return ci, "measured_neighbourhood"
     if colour_group:
         ci = _draw_from_pool_stable(
-            (measured_colours.get("by_group") or {}).get(colour_group),
+            fb_by_group.get(colour_group),
             cladding,
             draw_seed,
             min_clad,
-            base_pool=city_base,
+            base_pool=fb_city_base,
             accept_u=accept_u,
             excess_u=excess_u,
         )
         if ci is not None:
             return ci, "measured_citywide_group"
     ci = _draw_from_pool_stable(
-        city_base, cladding, draw_seed, 1, base_pool=city_base, accept_u=accept_u, excess_u=excess_u
+        fb_city_base, cladding, draw_seed, 1, base_pool=fb_city_base, accept_u=accept_u, excess_u=excess_u
     )
     if ci is not None:
         return ci, "measured_citywide"
@@ -3792,6 +3919,7 @@ def bake_houses(
     measured_colours=None,
     colour_quality_path=None,
     colour_exclusions_path=DEFAULT_COLOUR_AUDIT_EXCLUSIONS,
+    fallback_tones_path=DEFAULT_FALLBACK_WALL_TONES,
     nhoods_path=None,
     colour_traits_path=None,
     holdout_splits=(hp.HOLDOUT,),
@@ -3872,6 +4000,7 @@ def bake_houses(
                 colour_traits_path=colour_traits_path,
                 quality_path=colour_quality_path,
                 exclusions_path=colour_exclusions_path,
+                fallback_tones_path=fallback_tones_path,
                 protected_ids=prot_ids,
                 protected_hoods=prot_hoods,
             )
@@ -4138,6 +4267,7 @@ def main(argv=None):
     parser.add_argument("--measured-colours", type=Path, default=None, help="measured facade colours JSONL (e.g. ~/.village/engine/bay/facade-colours/colours.jsonl) for holdout-isolated wall colour draws")
     parser.add_argument("--colour-quality", type=Path, default=None, help="facade colour quality sidecar JSON (default: sibling quality.json next to --measured-colours)")
     parser.add_argument("--colour-exclusions", type=Path, default=DEFAULT_COLOUR_AUDIT_EXCLUSIONS, help="audited sub-60 colour exclusions JSON (default: engine/bay/colour_audit_exclusions.json)")
+    parser.add_argument("--fallback-wall-tones", type=Path, default=DEFAULT_FALLBACK_WALL_TONES, help="blind eye-labeled palette tones JSON for fallback pool non-dark re-weighting (default: engine/bay/fallback_wall_tones.json)")
     parser.add_argument("--build-colour-quality", action="store_true", help="compute quality.json sidecar from --measured-colours (default facade-colours/colours.jsonl) and sibling views/*.jsonl.gz into --out")
     parser.add_argument("--views-quality-dir", type=Path, default=None, help="override views/*.jsonl.gz directory for --build-colour-quality")
     parser.add_argument("--nhoods", type=Path, default=None, help="SF neighbourhood GeoJSON for spatial join of --measured-colours (default: sibling nhoods.geojson)")
@@ -4226,6 +4356,7 @@ def main(argv=None):
         measured_colours=args.measured_colours,
         colour_quality_path=args.colour_quality,
         colour_exclusions_path=args.colour_exclusions,
+        fallback_tones_path=args.fallback_wall_tones,
         nhoods_path=args.nhoods,
         colour_traits_path=args.colour_traits,
         holdout_splits=[hp.HOLDOUT, *args.holdout_split],

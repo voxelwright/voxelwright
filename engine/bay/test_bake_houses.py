@@ -1011,7 +1011,9 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             terracotta_ci = bt.match_photo_palette_index([52.0, 24.0, 18.0], max_index=bh.MAX_WALL_CI)
             lime_ci = bt.match_photo_palette_index([70.0, -45.0, 50.0], max_index=bh.MAX_WALL_CI)
 
-            table = bh.load_measured_colours(col_path, protected_ids=[b_noe["id"]], protected_hoods=("Noe Valley",))
+            table = bh.load_measured_colours(
+                col_path, protected_ids=[b_noe["id"]], protected_hoods=("Noe Valley",), fallback_tones_path=None,
+            )
             self.assertNotIn("Noe Valley", table["by_hood"])
             self.assertNotIn(b_noe["id"], table["by_key"])
             self.assertNotIn(red_ci, table["citywide"])
@@ -1036,6 +1038,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             #    b_low falls back to citywide, b_noe draws ONLY from Noe-excluded citywide (holdout_photo_hits == 0).
             recs_blind, _, sum_blind = bh.bake_houses(
                 census, outlines, lambda x, z: 500.0, mode="priors-only", measured_colours=col_path,
+                fallback_tones_path=None,
             )
             by_id_blind = {r["id"]: r for r in recs_blind}
             self.assertEqual(sum_blind["counts"]["holdout_photo_hits"], 0)
@@ -1051,6 +1054,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             # 2. calibrated: b_cp gets its exact measured_photo terracotta colour, while held-out b_noe stays citywide.
             recs_cal, _, sum_cal = bh.bake_houses(
                 census, outlines, lambda x, z: 500.0, mode="calibrated", measured_colours=col_path,
+                fallback_tones_path=None,
             )
             by_id_cal = {r["id"]: r for r in recs_cal}
             self.assertEqual(by_id_cal[b_cp["id"]]["wallCi"], terracotta_ci)
@@ -1375,6 +1379,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
                 colour_groups_by_key=groups,
                 protected_hoods=("Noe Valley", "Portola"),
                 min_group_support=12,
+                fallback_tones_path=None,
             )
             self.assertNotIn("Portola", tbl["by_hood"])
             self.assertNotIn(("Portola", "res_low"), tbl["by_hood_group"])
@@ -2243,6 +2248,115 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         closed = set(bh.DEFAULT_PROTECTED_HOODS)
         for entry in excl_doc["exclusions"]:
             self.assertNotIn(entry.get("neighbourhood"), closed)
+
+    def test_round5g_fallback_wall_tone_reweighting(self):
+        from collections import Counter
+
+        # 1. Shipped fallback_wall_tones.json has valid schema, 66 blind-labeled open entries, and 36:13:5 target.
+        spec = bh.load_fallback_wall_tones()
+        self.assertEqual(len(spec["tones"]), 66)
+        self.assertEqual(spec["target_non_dark_counts"], {"warm": 36.0, "neutral": 13.0, "cool": 5.0})
+        self.assertTrue(spec["keep_measured_dark_share"])
+
+        # 2. Build a synthetic measured colour table using real labeled palette entries (cool-heavy like Outer Richmond/Mission):
+        #    Mission (own pool: 16 rows) + Richmond (own pool: 14 rows) -> fallback citywide/group is 50% cool, 10% dark.
+        pal_lab = bt.engine_palette_lab()
+        rend_shift = np.asarray(bt.RENDER_LIGHT_SHIFT_LAB, dtype="f4")
+
+        def photo_lab_for(ci):
+            # Shift forward by RENDER_LIGHT_SHIFT_LAB so match_photo_palette_index round-trips to exact `ci`.
+            return (pal_lab[int(ci)] + rend_shift).tolist()
+
+        # Verify our chosen labeled entries round-trip cleanly:
+        # warm: 46 (sand), 36 (peach); neutral: 2 (white); cool: 146 (sky), 136 (mint); dark: 165 (dark slate).
+        for ci, want_tone in ((46, "warm"), (36, "warm"), (2, "neutral"), (146, "cool"), (136, "cool"), (165, "dark")):
+            self.assertEqual(spec["tones"][ci], want_tone)
+            self.assertEqual(bt.match_photo_palette_index(photo_lab_for(ci), max_index=bh.MAX_WALL_CI), ci)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 30 rows total (all res_low):
+            #   warm: 46 x 6, 36 x 2 (total 8 -> ratio 3:1 inside warm)
+            #   neutral: 2 x 4 (total 4)
+            #   cool: 146 x 10, 136 x 5 (total 15 -> ratio 2:1 inside cool)
+            #   dark: 165 x 3 (total 3 -> measured dark share = 3/30 = 10.0%)
+            plan = [
+                ("Mission", 46, 4), ("Mission", 36, 1), ("Mission", 2, 2), ("Mission", 146, 5), ("Mission", 136, 3), ("Mission", 165, 1),
+                ("Outer Richmond", 46, 2), ("Outer Richmond", 36, 1), ("Outer Richmond", 2, 2), ("Outer Richmond", 146, 5), ("Outer Richmond", 136, 2), ("Outer Richmond", 165, 2),
+            ]
+            rows = []
+            groups = {}
+            idx = 1
+            for hood, ci, n in plan:
+                for _ in range(n):
+                    bid = f"{0x5000 + idx:016x}"
+                    idx += 1
+                    rows.append({"id": bid, "neighbourhood": hood, "body": {"lab": photo_lab_for(ci), "trust": 2}})
+                    groups[bid] = "res_low"
+            col_path = root / "colours.jsonl"
+            col_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+            _write_ok_quality(col_path, rows)
+
+            tbl_off = bh.load_measured_colours(
+                col_path, colour_groups_by_key=groups, exclusions_path=None, fallback_tones_path=None,
+            )
+            tbl_on = bh.load_measured_colours(
+                col_path, colour_groups_by_key=groups, exclusions_path=None, fallback_tones_path=bh.DEFAULT_FALLBACK_WALL_TONES,
+            )
+
+            # A. Re-weighted fallback pools hit exact 36:13:5 non-dark shares, keep exact 10.0% measured dark share,
+            #    and preserve exact measured within-tone relative weights (46:36 == 3:1, 146:136 == 2:1).
+            for pool_name, wpool in (("citywide", tbl_on["fallback_citywide"]), ("res_low", tbl_on["fallback_by_group"]["res_low"])):
+                self.assertIsNotNone(wpool, pool_name)
+                by_tone = Counter()
+                by_ci = {}
+                for ci, w, _cnt in wpool:
+                    by_tone[spec["tones"][ci]] += w
+                    by_ci[ci] = w
+                self.assertAlmostEqual(sum(by_tone.values()), 1.0, places=9)
+                self.assertAlmostEqual(by_tone["dark"], 3.0 / 30.0, places=9)
+                nd = 1.0 - by_tone["dark"]
+                self.assertAlmostEqual(by_tone["warm"] / nd, 36.0 / 54.0, places=9)
+                self.assertAlmostEqual(by_tone["neutral"] / nd, 13.0 / 54.0, places=9)
+                self.assertAlmostEqual(by_tone["cool"] / nd, 5.0 / 54.0, places=9)
+                self.assertAlmostEqual(by_ci[46] / by_ci[36], 6.0 / 2.0, places=9)
+                self.assertAlmostEqual(by_ci[146] / by_ci[136], 10.0 / 5.0, places=9)
+
+            # B. Own-pool areas (`Mission`, `Outer Richmond`) produce 100% identical wallCi across 500 keys & all claddings.
+            for hood in ("Mission", "Outer Richmond"):
+                for clad in ("stucco", "brick", "concrete"):
+                    for k in range(1, 201):
+                        a = bh.select_measured_wall_ci(k, hood, tbl_off, cladding=clad, colour_group="res_low")
+                        b = bh.select_measured_wall_ci(k, hood, tbl_on, cladding=clad, colour_group="res_low")
+                        self.assertEqual(a, b, f"own-pool {hood}/{clad} changed on key {k}: {a} -> {b}")
+
+            # C. Full bake_houses() HSE1 bytes for an own-pool Mission building are byte-identical with vs without reweighting,
+            #    while fallback draws (`Pacific Heights`) reflect the 36:13:5 warm/neutral/cool shares over 2000 deterministic keys.
+            o_m = make_outline_row(make_rect_verts(522000, 668000, 80, 150, street_sides=("front",), eave_abs=590), base=500, wall=bt.PLASTER | (146 << 8))
+            b_m = make_building_from_outline(961, o_m, hood="Mission", year_built=1925, era="1907-1929", use="flats", units=2, storeys_assessor=2, storeys_measured=2, eave_m=9.0, width_m=8.0)
+            census_m = {"splits": {"multi": {"buildings": [b_m]}}}
+            _, bytes_off, _ = bh.bake_houses(census_m, {hp.key_of(b_m["id"]): o_m}, lambda x, z: 500.0, splits=("multi",), mode="priors-only", measured_colours=tbl_off)
+            _, bytes_on, _ = bh.bake_houses(census_m, {hp.key_of(b_m["id"]): o_m}, lambda x, z: 500.0, splits=("multi",), mode="priors-only", measured_colours=tbl_on)
+            self.assertEqual(bytes_off, bytes_on)
+
+            fb_tones = Counter()
+            for k in range(1, 2001):
+                ci, src = bh.select_measured_wall_ci(k, "Pacific Heights", tbl_on, cladding="stucco", colour_group="res_low")
+                self.assertEqual(src, "measured_citywide_group")
+                fb_tones[spec["tones"][ci]] += 1
+            nd_draws = 2000 - fb_tones["dark"]
+            self.assertAlmostEqual(fb_tones["dark"] / 2000.0, 0.10, delta=0.02)
+            self.assertAlmostEqual(fb_tones["warm"] / nd_draws, 36.0 / 54.0, delta=0.03)
+            self.assertAlmostEqual(fb_tones["neutral"] / nd_draws, 13.0 / 54.0, delta=0.03)
+            self.assertAlmostEqual(fb_tones["cool"] / nd_draws, 5.0 / 54.0, delta=0.02)
+
+            # D. Missing palette label in fallback_wall_tones.json MUST raise ValueError loudly!
+            bad_tones = json.loads(bh.DEFAULT_FALLBACK_WALL_TONES.read_text())
+            del bad_tones["tones"]["146"]
+            bad_path = root / "bad_tones.json"
+            bad_path.write_text(json.dumps(bad_tones))
+            with self.assertRaisesRegex(ValueError, "146.*no eye-tone label"):
+                bh.load_measured_colours(col_path, colour_groups_by_key=groups, exclusions_path=None, fallback_tones_path=bad_path)
 
 
 def _write_ok_quality(col_path, rows):
