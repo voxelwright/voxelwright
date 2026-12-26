@@ -349,6 +349,7 @@ def _summarize_structural(records):
     fl_truth, fl_ok, fl_abs_err = [], 0, []
     gr_truth, gr_ok, fake_shops = [], 0, 0
     bay_truth, bay_ok = [], 0
+    bay_any_tp, bay_any_fp, bay_any_fn, bay_any_tn = 0, 0, 0, 0
     rf_truth, rf_ok = [], 0
     win_abs_err, win_signed_err, win_exact, win_within1 = [], [], 0, 0
 
@@ -369,6 +370,16 @@ def _summarize_structural(records):
             bay_truth.append(r["truth_bay"])
             if r["pred_bay"] == r["truth_bay"]:
                 bay_ok += 1
+            t_has = r["truth_bay"] != "none"
+            p_has = r["pred_bay"] not in ("none", None)
+            if t_has and p_has:
+                bay_any_tp += 1
+            elif (not t_has) and p_has:
+                bay_any_fp += 1
+            elif t_has and (not p_has):
+                bay_any_fn += 1
+            else:
+                bay_any_tn += 1
         if r["truth_roof"] is not None:
             rf_truth.append(r["truth_roof"])
             if r["pred_roof"] == r["truth_roof"]:
@@ -412,6 +423,16 @@ def _summarize_structural(records):
             "baseline_correct": bay_base_ok,
             "baseline_pct": _pct(bay_base_ok, bay_n),
             "baseline_label": bay_mode,
+        },
+        "bay_any": {
+            "tp": bay_any_tp,
+            "fp": bay_any_fp,
+            "fn": bay_any_fn,
+            "tn": bay_any_tn,
+            "actual_bays": bay_any_tp + bay_any_fn,
+            "correct": bay_any_tp + bay_any_tn,
+            "total": bay_n,
+            "pct": _pct(bay_any_tp + bay_any_tn, bay_n),
         },
         "roofEdge": {
             "correct": rf_ok,
@@ -791,6 +812,12 @@ def format_report(report):
             f"  Bays    : {ba['correct']:2d}/{ba['total']:2d} ({ba['pct'] or 0:5.1f}%)  "
             f"vs always-commonest ({ba['baseline_label']}): {ba['baseline_correct']}/{ba['total']} ({ba['baseline_pct'] or 0:5.1f}%)"
         )
+        ba_any = s.get("bay_any") or {}
+        if ba_any.get("total"):
+            lines.append(
+                f"  BaysAny : found {ba_any['tp']}/{ba_any['actual_bays']} bay buildings, "
+                f"{ba_any['fp']} false positives ({ba_any['correct']}/{ba_any['total']} = {ba_any['pct'] or 0:5.1f}% binary)"
+            )
         lines.append(
             f"  RoofEdge: {rf['correct']:2d}/{rf['total']:2d} ({rf['pct'] or 0:5.1f}%)  "
             f"vs always-commonest ({rf['baseline_label']}): {rf['baseline_correct']}/{rf['total']} ({rf['baseline_pct'] or 0:5.1f}%)"

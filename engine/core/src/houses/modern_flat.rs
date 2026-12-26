@@ -104,7 +104,7 @@ pub fn house(site: &Site) -> House {
         let base_top = plan.first() - 12;
         let base_band = site.dark_base().then_some((p.base, base_top));
         common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: common::clapboard_opt(site, choices, p.shade), legacy_shell: false });
-        common::build_ground_facade(b, &p, plan, &mp.ground, site, choices, base_top);
+        common::build_ground_facade(b, &p, plan, &mp.ground, &mp.upper, site, choices, base_top);
         common::build_upper_layout(b, &p, plan, site, &mp.upper, choices, p.body, 210);
         common::build_roofline(b, &p, plan, &mp.upper, choices, p.body);
         rooms::light_courts(b, &p, plan);

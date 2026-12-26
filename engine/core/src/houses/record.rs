@@ -387,8 +387,8 @@ pub struct HouseExtras {
     pub win_extra: u8,
     /// Byte 14: Rooftop stair-access form (`RoofAccess`: `0 = Auto`, `1 = Hatch`, `2 = Bulkhead`).
     pub roof_access: u8,
-    /// Byte 15: Reserved for future grammar expansion (must be zero).
-    pub pad: u8,
+    /// Byte 15: Whole-front ground-floor distinct shop unit count (`0 = auto`, `1..=8`, used for 1-storey commercial strips).
+    pub shop_units: u8,
 }
 
 impl HouseExtras {
@@ -408,7 +408,7 @@ impl HouseExtras {
         base_ci: 0,
         win_extra: 0,
         roof_access: 0,
-        pad: 0,
+        shop_units: 0,
     };
 
     #[inline]
@@ -428,6 +428,7 @@ impl HouseExtras {
             && self.base_ci == 0
             && self.win_extra == 0
             && self.roof_access == 0
+            && self.shop_units == 0
     }
 
     #[inline]
@@ -532,7 +533,7 @@ impl HouseExtras {
             self.base_ci,
             self.win_extra,
             self.roof_access,
-            self.pad,
+            self.shop_units,
         ]
     }
 
@@ -554,7 +555,7 @@ impl HouseExtras {
 
     #[inline]
     pub fn read(b: &[u8; HOUSE_EXTRAS_BYTES]) -> Option<Self> {
-        if b[3] > MAX_WALL_CI || b[4] > 15 || b[12] > MAX_WALL_CI || b[14] > 2 || b[15] != 0 {
+        if b[3] > MAX_WALL_CI || b[4] > 15 || b[12] > MAX_WALL_CI || b[14] > 2 || b[15] > 8 {
             return None;
         }
         Some(Self {
@@ -573,7 +574,7 @@ impl HouseExtras {
             base_ci: b[12],
             win_extra: b[13],
             roof_access: b[14],
-            pad: b[15],
+            shop_units: b[15],
         })
     }
 }

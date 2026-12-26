@@ -1761,7 +1761,7 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
         base_ci: 12,
         win_extra: WindowExtra::Tripartite as u8,
         roof_access: RoofAccess::Hatch as u8,
-        pad: 0,
+        shop_units: 2,
     };
     let encoded = encode_extras(&[HouseExtras::DEFAULT, full]);
     assert!(encoded.starts_with(b"HSX2"));
@@ -1800,9 +1800,9 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
     bad_ra[8 + HOUSE_EXTRAS_BYTES + 14] = 9;
     assert!(decode_extras_prefix(&bad_ra).is_none());
 
-    let mut bad_pad = encoded.clone();
-    bad_pad[8 + HOUSE_EXTRAS_BYTES + 15] = 1;
-    assert!(decode_extras_prefix(&bad_pad).is_none());
+    let mut bad_shop_units = encoded.clone();
+    bad_shop_units[8 + HOUSE_EXTRAS_BYTES + 15] = 9;
+    assert!(decode_extras_prefix(&bad_shop_units).is_none());
 
     assert!(decode_extras_prefix(&encoded[..encoded.len() - 1]).is_none());
     assert!(decode_extras_prefix(b"HSX9\x00\x00\x00\x00").is_none());
@@ -2610,4 +2610,166 @@ fn round5a_outline_bays_exact_positions_shapes_mirroring_and_all_five_styles() {
         assert!(b0 >= 10 && b1 >= 10, "{style:?}: both outline bays must project (got {b0}, {b1})");
         assert_eq!(mid_gap_wall, 0, "{style:?}: middle flat gap wall must stay flush (got {mid_gap_wall})");
     }
+}
+
+#[test]
+fn round5b_one_storey_shop_height_narrow_door_slope_count_sides_and_bay_sign() {
+    use fittings::{DARK, PANE, SLAB};
+    use record::{BAY_SHAPE_SQUARE, BaySpec, FRONT, HouseExtras, ORN2_FASCIA, SideGround};
+
+    // 1. Tall single-storey shop (`eave = 5.4 m`, `be805ebf` geometry, `shop_units = 1`):
+    //    display + transom glazing MUST rise well past 3.0 m (>= 55% of wall height above street, with continuous
+    //    over-door transom glazing), while a multi-storey shop keeps its ~3.0 m podium cap!
+    let mut s_tall = data_site(HouseStyle::StuccoApartment, [820, 2500], 0, 0b0001, HouseTrade::Cafe, 0, 5, 27, 0, 601, level_ground(20));
+    s_tall.extras.ornament2 = ORN2_FASCIA;
+    s_tall.extras.shop_units = 1;
+    let h_tall = &make(&s_tall);
+    let mut glass_y_max = 0.0f32;
+    let mut high_transom_cols = 0usize;
+    for ai in 8..74 {
+        let a_m = ai as f32 * 0.1;
+        let mut saw_high = false;
+        for yi in 5..54 {
+            let y_m = yi as f32 * 0.1;
+            let k = h_tall.kind_at((a_m, 0.12), y_m, 0.1);
+            if k == PANE || k == 0 {
+                if y_m >= 3.2 && y_m <= 4.3 {
+                    saw_high = true;
+                }
+                if y_m > glass_y_max && y_m <= 4.5 {
+                    glass_y_max = y_m;
+                }
+            }
+        }
+        if saw_high {
+            high_transom_cols += 1;
+        }
+    }
+    let wall_h_m = 5.4 - 0.2;
+    let glass_share = (glass_y_max - 0.5) / wall_h_m;
+    assert!(
+        glass_y_max >= 3.7 && glass_share >= 0.55 && high_transom_cols >= 48,
+        "tall 1-storey shop must fill wall height with tall transoms (max_y={glass_y_max:.2} m, share={glass_share:.2}, transom_cols={high_transom_cols})"
+    );
+    // Tall 1-storey transoms MUST have opaque DARK interior backing behind PANE (zero see-through corner sky),
+    // while lower display glazing stays crystal clear into the interior, and a dropped ceiling closes tall shops!
+    let backed_transom_cols = (10..34)
+        .filter(|&ai| h_tall.kind_at((ai as f32 * 0.1, 0.175), 3.3, 0.025) == DARK)
+        .count();
+    assert!(backed_transom_cols >= 14, "1-storey tall transom must have DARK backing at o=0.175 m (got {backed_transom_cols})");
+    let clear_display_cols = (10..34)
+        .filter(|&ai| h_tall.kind_at((ai as f32 * 0.1, 0.175), 1.8, 0.025) == 0)
+        .count();
+    assert!(clear_display_cols >= 14, "1-storey lower display window must stay clear into the room (got {clear_display_cols})");
+    assert!(
+        (32..=36).any(|yi| h_tall.kind_at((4.0, 3.0), yi as f32 * 0.1, 0.1) != 0),
+        "tall 1-storey shop must place a dropped interior ceiling slab at y~3.3 m"
+    );
+    // Multi-storey shop stays below the 3.2 m podium cap (regression control).
+    let mut s_multi = data_site(HouseStyle::StuccoApartment, [920, 1600], 2, 0b0001, HouseTrade::Grocery, 0, 46, 56, 0, 602, level_ground(20));
+    s_multi.extras.ornament2 = ORN2_FASCIA;
+    let h_multi = &make(&s_multi);
+    let multi_high_glass = (10..82)
+        .filter(|&ai| h_multi.kind_at((ai as f32 * 0.1, 0.12), 3.4, 0.1) == PANE)
+        .count();
+    assert_eq!(multi_high_glass, 0, "multi-storey shopfront must keep its ~3 m cap (got {multi_high_glass} panes at 3.4 m)");
+
+    // 2. Narrow 8.2 m twin shop (`be39ee8e` width with `shop_units = 2`):
+    //    BOTH left (`0.3..3.9 m`) and right (`4.3..7.9 m`) sub-zones MUST have wide display glass (>= 1.8 m each),
+    //    eliminating the bare-door blank-wall bug!
+    let mut s_twin = data_site(HouseStyle::StuccoApartment, [820, 2400], 0, 0b0001, HouseTrade::Cafe, 0, 146, 29, 0, 603, level_ground(10));
+    s_twin.extras.ornament2 = ORN2_FASCIA;
+    s_twin.extras.shop_units = 2;
+    let h_twin = &make(&s_twin);
+    let glass_cols_in = |h: &House, a0: usize, a1: usize| -> usize {
+        (a0..a1)
+            .filter(|&ai| (10..=22).any(|yi| h.kind_at((ai as f32 * 0.1, 0.12), yi as f32 * 0.1, 0.1) == PANE))
+            .count()
+    };
+    let left_glass = glass_cols_in(h_twin, 4, 40);
+    let right_glass = glass_cols_in(h_twin, 42, 78);
+    assert!(
+        left_glass >= 18 && right_glass >= 18,
+        "8.2 m twin shop must place wide display glazing in BOTH sub-zones (left={left_glass} dm, right={right_glass} dm)"
+    );
+
+    // 3. Whole-front shop count on a stepped slope (`bb712e93` 30.8 m with 3.1 m drop, `shop_units = 1`,
+    //    and `bc73bea1` 26.6 m with 1.2 m drop, `shop_units = 2`):
+    //    fascia name boards MUST match the whole-front shop count (1 and 2, NEVER 4!).
+    let slope_bb = [
+        [104, 144, 172, 220, 260, 296, 348, 384, 416],
+        [96, 92, 64, 64, 48, 28, 16, 12, 0],
+        [416, 416, 396, 360, 336, 312, 280, 248, 224],
+        [8, 48, 84, 120, 144, 204, 248, 224, 224],
+    ];
+    let mut s_bb = data_site(HouseStyle::StuccoApartment, [3080, 1130], 0, 0b0011, HouseTrade::Grocery, 0, 36, 37, 0, 604, slope_bb);
+    s_bb.extras.ornament2 = ORN2_FASCIA;
+    s_bb.extras.side_ground = SideGround::Shop as u8;
+    s_bb.extras.shop_units = 1;
+    let h_bb = &make(&s_bb);
+    let bb_signs = h_bb.fittings.iter().filter(|f| f.sort == crate::fittings::Sort::Fascia).count();
+    assert_eq!(bb_signs, 1, "30.8 m sloped 1-shop building must emit exactly 1 front signboard, got {bb_signs}");
+
+    let slope_bc = [
+        [48, 64, 80, 96, 112, 128, 144, 156, 168],
+        [48, 48, 48, 48, 48, 48, 48, 48, 48],
+        [168, 168, 168, 168, 168, 168, 168, 168, 168],
+        [48, 64, 80, 96, 112, 128, 144, 156, 168],
+    ];
+    let mut s_bc = data_site(HouseStyle::StuccoApartment, [2660, 2290], 0, 0b0011, HouseTrade::Cafe, 0, 1, 36, 0, 605, slope_bc);
+    s_bc.extras.ornament2 = ORN2_FASCIA;
+    s_bc.extras.side_ground = SideGround::Shop as u8;
+    s_bc.extras.shop_units = 2;
+    let h_bc = &make(&s_bc);
+    let bc_signs = h_bc.fittings.iter().filter(|f| f.sort == crate::fittings::Sort::Fascia).count();
+    assert_eq!(bc_signs, 2, "26.6 m sloped 2-shop building must emit exactly 2 front signboards, got {bc_signs}");
+
+    // 4. Long 1-storey shop side (`d = 31.0 m`, single-tenant `shop_units = 1`):
+    //    glazes 12–14 m from the corner and keeps the rear stretch commercial (ZERO small residential windows at y = 1.4..2.4 m!).
+    let mut s_side1 = data_site(HouseStyle::StuccoApartment, [3000, 3100], 0, 0b0011, HouseTrade::Grocery, 0, 146, 32, 0, 606, level_ground(20));
+    s_side1.extras.ornament2 = ORN2_FASCIA;
+    s_side1.extras.side_ground = SideGround::Shop as u8;
+    s_side1.extras.shop_units = 1;
+    let h_side1 = &make(&s_side1);
+    let rear_side_panes = (160..295)
+        .filter(|&oi| (12..=28).any(|yi| h_side1.kind_at((0.12, oi as f32 * 0.1), yi as f32 * 0.1, 0.1) == PANE))
+        .count();
+    assert_eq!(rear_side_panes, 0, "single-tenant 1-storey shop rear side must have zero residential windows (got {rear_side_panes})");
+
+    // 5. Bay-underside sign clearance (`bd4e6ed1` geometry: SquareBay overhanging front shopfront):
+    //    front signboard Y must sit cleanly below the SquareBay corbel bottom (`first - SLAB - 14 = first - 22`).
+    let mut s_bay_sign = data_site(HouseStyle::StuccoApartment, [780, 1896], 2, 0b0001, HouseTrade::Grocery, 0, 148, 72, 0, 607, level_ground(40));
+    s_bay_sign.extras.ornament2 = ORN2_FASCIA;
+    s_bay_sign.bays = vec![BaySpec { side: FRONT as u8, shape: BAY_SHAPE_SQUARE, at: 242, w: 154, out: 27 }];
+    let h_bs = &make(&s_bay_sign);
+    let ch_bs = choices::HouseChoices::resolve(&s_bay_sign);
+    let first_bs = common::allocate_floors(&s_bay_sign, 40, common::effective_parapet(&ch_bs, &s_bay_sign))[0];
+    let corbel_bottom_m = f32::from(first_bs - SLAB - 14) / Q;
+    for f in h_bs.fittings.iter().filter(|f| f.sort == crate::fittings::Sort::Fascia) {
+        let sign_top_m = f.at[1] / Q;
+        assert!(
+            sign_top_m <= corbel_bottom_m - 0.05,
+            "front shop signboard (y={sign_top_m:.2} m) must sit cleanly below overhanging bay corbel ({corbel_bottom_m:.2} m)",
+        );
+    }
+
+    // 6. Narrow side-shop interior follows real placed door:
+    //    - Level `bcdd2697` (57.7 m x 7.6 m) places a walkable side door AND places an inboard backdrop screen at `a ~ 3.1 m`.
+    //    - Sloped `bd597e89` (78 cm drop) cancels the side door AND keeps its interior counter/screen intact.
+    let mut s_bcdd = data_site(HouseStyle::StuccoApartment, [2400, 760], 0, 0b0011, HouseTrade::Cafe, 0, 136, 26, 0, 608, level_ground(20));
+    s_bcdd.extras.side_ground = SideGround::Shop as u8;
+    s_bcdd.extras.shop_units = 4;
+    let h_bcdd = &make(&s_bcdd);
+    let backdrop_solid = (12..=56)
+        .filter(|&oi| h_bcdd.kind_at((3.3, oi as f32 * 0.1), 1.6, 0.1) != 0)
+        .count();
+    assert!(backdrop_solid >= 20, "bcdd2697 narrow side cafe must place inboard backdrop partition at a~3.3 m (got {backdrop_solid})");
+
+    // 7. HSX2 byte 15 (`shop_units`) roundtrips 0..=8 and rejects >8.
+    let mut ex = HouseExtras { shop_units: 7, ..HouseExtras::DEFAULT };
+    let enc = ex.encode_bytes();
+    assert_eq!(enc[15], 7);
+    assert_eq!(HouseExtras::read(&enc).unwrap().shop_units, 7);
+    ex.shop_units = 9;
+    assert!(HouseExtras::read(&ex.encode_bytes()).is_none());
 }

@@ -1836,6 +1836,76 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             res = subprocess.run(["node", "--input-type=module", "-e", js_script], cwd=REPO, check=True, capture_output=True, text=True)
             self.assertEqual(bytes.fromhex(res.stdout), raw_hse1, "Python and Node HSB1 wire bytes must match bit-for-bit")
 
+    def test_round5b_one_storey_shop_roof_units_and_hsx2_parity(self):
+        # 1. Pre-1930 1-storey shops predict `roofEdge="flat"` with no heavy bracketed cornice (`ORN2_BRACKET`).
+        # 2. Distinct trading NAICS + long-row units drive whole-front `shopUnits` (filtering 53*/65*/00*), while
+        #    multi-storey shops keep `shopUnits` omitted (0) so existing podiums stay unchanged.
+        z0 = 669200
+        v_narrow = make_rect_verts(518200, z0, 82, 240, street_sides=("front",), eave_abs=554)
+        o_narrow = make_outline_row(v_narrow, base=500, wall=bt.PLASTER | (146 << 8))
+        b_single = make_building_from_outline(
+            960, o_narrow, hood="Bernal Heights", year_built=1955, era="1946-1979",
+            use="shops", units=None, storeys_assessor=1, storeys_measured=1, eave_m=5.4, width_m=8.2,
+            registered_naics=["722515", "531120"], place_categories=["cafe"],
+        )
+        v_twin = make_rect_verts(518400, z0, 99, 180, street_sides=("front",), eave_abs=558)
+        o_twin = make_outline_row(v_twin, base=500, wall=bt.PLASTER | (44 << 8))
+        b_twin = make_building_from_outline(
+            961, o_twin, hood="Russian Hill", year_built=1915, era="1907-1929",
+            use="shops", units=None, storeys_assessor=1, storeys_measured=1, eave_m=5.8, width_m=9.9,
+            registered_naics=["6519", "7699", "812111"], place_categories=["shop"],
+        )
+        v_strip = make_rect_verts(518700, z0, 420, 127, street_sides=("front", "left"), eave_abs=574)
+        o_strip = make_outline_row(v_strip, base=500, wall=bt.PLASTER | (136 << 8))
+        b_strip = make_building_from_outline(
+            962, o_strip, hood="Mission Bay", year_built=1990, era="1980-on",
+            use="mixed", units=7, storeys_assessor=1, storeys_measured=1, eave_m=7.4, width_m=42.0,
+            registered_naics=["451120", "72251", "722513"], place_categories=["restaurant"],
+        )
+        v_multi = make_rect_verts(519300, z0, 150, 180, street_sides=("front",), eave_abs=610)
+        o_multi = make_outline_row(v_multi, base=500, wall=bt.PLASTER | (46 << 8))
+        b_multi = make_building_from_outline(
+            963, o_multi, hood="Portola", year_built=1920, era="1907-1929",
+            use="mixed", units=4, storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=15.0,
+            registered_naics=["445110", "722511"], place_categories=["grocery"],
+        )
+        for bx in (b_single, b_twin, b_strip, b_multi):
+            bx["tile_shop"] = True
+        self.assertEqual(hp.predict_prior(b_twin)["rules"]["roofEdge"], "flat")
+        self.assertNotIn("bracket", hp.predict_prior(b_twin)["rules"]["sockets"])
+        self.assertEqual(hp.predict_prior(b_multi)["rules"]["roofEdge"], "cornice")
+
+        census_stub = {"splits": {"s": {"buildings": [b_single, b_twin, b_strip, b_multi]}}}
+        o_map = {
+            hp.key_of(b_single["id"]): o_narrow,
+            hp.key_of(b_twin["id"]): o_twin,
+            hp.key_of(b_strip["id"]): o_strip,
+            hp.key_of(b_multi["id"]): o_multi,
+        }
+        recs, raw_hse1, _ = bh.bake_houses(census_stub, o_map, lambda x, z: 500.0, splits=("s",), mode="priors-only")
+        by_id = {r["id"]: r for r in recs}
+
+        self.assertEqual(by_id[b_single["id"]].get("shopUnits"), 1)
+        self.assertEqual(by_id[b_twin["id"]].get("shopUnits"), 2)
+        self.assertEqual(by_id[b_twin["id"]].get("ornament2", 0) & bh.ORN2_BRACKET, 0)
+        self.assertEqual(by_id[b_strip["id"]].get("shopUnits"), 7)
+        self.assertNotIn("shopUnits", by_id[b_multi["id"]])
+
+        decoded = bh.decode_hse1_bytes(raw_hse1)
+        dec_by_id = {d["id"]: d for d in decoded}
+        self.assertEqual(dec_by_id[b_strip["id"]].get("shopUnits"), 7)
+        self.assertEqual(dec_by_id[b_twin["id"]].get("shopUnits"), 2)
+
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / "r5b.json"
+            p.write_text(json.dumps(recs))
+            js_script = (
+                "import { encodeHouses, readHouses } from './engine/sf/houses.mjs';"
+                f"process.stdout.write(encodeHouses(readHouses({json.dumps(str(p))})).toString('hex'));"
+            )
+            res = subprocess.run(["node", "--input-type=module", "-e", js_script], cwd=REPO, check=True, capture_output=True, text=True)
+            self.assertEqual(bytes.fromhex(res.stdout), raw_hse1, "Python and Node HSX2 shopUnits bytes must match bit-for-bit")
+
 
 if __name__ == "__main__":
     unittest.main()

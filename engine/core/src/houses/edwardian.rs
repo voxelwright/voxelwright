@@ -235,7 +235,7 @@ fn data_driven_house(site: &Site) -> House {
             &steps,
             ShellOpts { base_band, clapboard: common::clapboard_opt(site, &choices, p.shade), legacy_shell: false },
         );
-        common::build_ground_facade(b, &p, &plan, &gp, site, &choices, base_top);
+        common::build_ground_facade(b, &p, &plan, &gp, &upper, site, &choices, base_top);
         common::build_upper_layout(b, &p, &plan, site, &upper, &choices, bay_wall, 50);
         common::build_roofline(b, &p, &plan, &upper, &choices, bay_wall);
         rooms::light_courts(b, &p, &plan);

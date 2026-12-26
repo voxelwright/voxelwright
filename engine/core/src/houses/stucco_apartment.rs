@@ -111,7 +111,7 @@ pub fn house(site: &Site) -> House {
             None
         };
         common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: common::clapboard_opt(site, choices, p.shade), legacy_shell: false });
-        common::build_ground_facade(b, &p, plan, &sp.ground, site, choices, base_top);
+        common::build_ground_facade(b, &p, plan, &sp.ground, &sp.upper, site, choices, base_top);
         common::build_upper_layout(b, &p, plan, site, &sp.upper, choices, p.body, 130);
         common::build_roofline(b, &p, plan, &sp.upper, choices, p.body);
         rooms::light_courts(b, &p, plan);

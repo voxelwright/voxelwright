@@ -133,7 +133,7 @@ pub fn house(site: &Site) -> House {
                 legacy_shell: false,
             },
         );
-        common::build_ground_facade(b, &p, plan, &vp.ground, site, choices, base_top);
+        common::build_ground_facade(b, &p, plan, &vp.ground, &vp.upper, site, choices, base_top);
         common::build_upper_layout(b, &p, plan, site, &vp.upper, choices, p.body, 170);
         common::build_roofline(b, &p, plan, &vp.upper, choices, p.body);
         rooms::light_courts(b, &p, plan);

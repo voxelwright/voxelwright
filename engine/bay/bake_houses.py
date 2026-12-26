@@ -2334,6 +2334,7 @@ def map_house_record(
         entry_style = "auto" if lot.get("is_secondary") else shared_building["entry_style"]
         win_extra = shared_building["win_extra"]
         roof_access = "auto" if lot.get("is_secondary") else shared_building.get("roof_access", "auto")
+        shop_units = 0 if lot.get("is_secondary") else int(shared_building.get("shop_units") or 0)
         undrawn_grammar = list(shared_building["undrawn_grammar"])
         skipped_low_precision = list(shared_building["skipped_low_precision"])
         eave_abs_cells = shared_building["eave_abs_cells"]
@@ -2589,6 +2590,25 @@ def map_house_record(
             elif lot["width_m"] / bay_cols > 5.2:
                 bay_cols = 0
         shop_bays = max(0, min(6, int(g2.get("shop_bays") or 0)))
+        shop_units = 0
+        if total_floors == 1 and trade_name in ("grocery", "cafe"):
+            # Distinct ground-floor shop unit count for single-storey commercial fronts (#2580):
+            # count trading registered NAICS (excluding real-estate/lessor 53*/65* and junk 00*),
+            # and for long commercial rows (>= 20 m with >= 4 units) allow multi-tenant units capped by width/6 m.
+            trading_naics = {
+                str(c).strip()
+                for c in (facts.get("registered_naics") or ())
+                if str(c).strip() and not str(c).strip().startswith(("00", "53", "65"))
+            }
+            n_naics = len(trading_naics)
+            raw_units = facts.get("units")
+            n_units = int(raw_units) if isinstance(raw_units, (int, float)) and int(raw_units) > 0 else 0
+            count = 1
+            if n_naics >= 2 and lot["width_m"] >= 7.0:
+                count = max(count, min(n_naics, max(2, int(lot["width_m"] // 4.5))))
+            if n_units >= 4 and lot["width_m"] >= 20.0:
+                count = max(count, min(n_units, max(2, int(lot["width_m"] // 6.0))))
+            shop_units = max(1, min(8, count))
 
         # ── Step 2 HSX2 carried traits + blind no-photo rules + explicit undrawn tracking ──
         obs_sockets = set(obs_consensus.get("sockets") or ())
@@ -2672,6 +2692,7 @@ def map_house_record(
             not sockets_calibrated
             and period in ("to-1906", "1907-1929")
             and roof_extra != ROOF_EXTRA_GABLE_PEAK
+            and not (total_floors == 1 and trade_name in ("grocery", "cafe"))
             and (
                 roof_edge == "cornice"
                 or (roof_edge == "inherit" and style_name in ("Edwardian", "VictorianFlat", "BrickCommercial"))
@@ -2891,6 +2912,8 @@ def map_house_record(
         record["winExtra"] = win_extra
     if roof_access != "auto":
         record["roofAccess"] = roof_access
+    if shop_units:
+        record["shopUnits"] = shop_units
     wing_count = int(lot.get("wing_count") or 1)
     if wing_count > 1:
         record["wingCount"] = wing_count
@@ -2918,6 +2941,7 @@ def map_house_record(
         "entry_style": entry_style,
         "win_extra": win_extra,
         "roof_access": roof_access,
+        "shop_units": shop_units,
         "undrawn_grammar": undrawn_grammar,
         "skipped_low_precision": skipped_low_precision,
         "eave_abs_cells": eave_abs_cells,
@@ -3060,6 +3084,7 @@ def encode_hse1_bytes(records):
         base_ci = int(r.get("baseCi", r.get("base_ci", 0)))
         win_extra = _resolve_enum_byte(r.get("winExtra", r.get("win_extra")), WIN_EXTRA_CODES, "winExtra")
         roof_access = _resolve_enum_byte(r.get("roofAccess", r.get("roof_access")), ROOF_ACCESS_CODES, "roofAccess")
+        shop_units = int(r.get("shopUnits", r.get("shop_units", 0)))
         if not (
             0 <= roof_extra <= 255
             and 0 <= ornament <= 255
@@ -3070,6 +3095,7 @@ def encode_hse1_bytes(records):
             and 0 <= ornament2 <= 255
             and 0 <= base_ci <= MAX_WALL_CI
             and 0 <= roof_access <= 2
+            and 0 <= shop_units <= 8
         ):
             raise ValueError(f"{r.get('id')}: invalid HSX2 extras")
         if (
@@ -3088,6 +3114,7 @@ def encode_hse1_bytes(records):
             or base_ci
             or win_extra
             or roof_access
+            or shop_units
         ):
             any_extras = True
         extras_rows.append(
@@ -3107,7 +3134,7 @@ def encode_hse1_bytes(records):
                 base_ci,
                 win_extra,
                 roof_access,
-                0,
+                shop_units,
             )
         )
 
@@ -3271,7 +3298,7 @@ def decode_hse1_bytes(raw):
             and ex[4] <= 15
             and ex[12] <= MAX_WALL_CI
             and ex[14] <= 2
-            and ex[15] == 0
+            and ex[15] <= 8
         ):
             raise ValueError(f"invalid HSE1 record at index {i}")
         knots = struct.unpack_from(f"<{4 * KNOTS}h", buf, at + 40)
@@ -3314,6 +3341,8 @@ def decode_hse1_bytes(raw):
             item["baseCi"] = ex[12]
             item["winExtra"] = ex[13]
             item["roofAccess"] = ex[14]
+            if ex[15]:
+                item["shopUnits"] = ex[15]
         if i in bays_by_house:
             item["bays"] = bays_by_house[i]
         out.append(item)

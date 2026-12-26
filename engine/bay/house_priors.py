@@ -366,6 +366,10 @@ def predict_prior(building):
         say("roofEdge", "gable", when, f"use:{use}")
     elif is_1920s_stucco_house:
         say("roofEdge", "flat", when, "1920s_stucco_house")
+    elif floors == 1 and rules["ground"] == "shop":
+        # Open-area photo sheet audit (#2580): pre-1930 single-storey commercial storefronts carry flat/stepped
+        # parapets rather than deep multi-storey projecting Victorian/Edwardian bracketed cornices.
+        say("roofEdge", "flat", when, "one_storey_shop")
     elif period in ("to-1906", "1907-1929") and use != "industry":
         say("roofEdge", "cornice", when)
     else:

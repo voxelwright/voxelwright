@@ -886,8 +886,21 @@ pub fn heavy_cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
 
 /// Wide plate-glass commercial shopfront with tall multi-light transom band and stone bulkhead (`BrickCommercial`).
 pub fn commercial_shopfront(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, bar: i16, head: i16) -> u16 {
+    commercial_shopfront_ex(b, p, w, foot, sill, bar, head, false)
+}
+
+pub fn commercial_shopfront_ex(
+    b: &mut Builder,
+    p: &Paint,
+    w: i16,
+    foot: i16,
+    sill: i16,
+    bar: i16,
+    head: i16,
+    backed_transom: bool,
+) -> u16 {
     let p = *p;
-    b.thing(format!("comm shop {w} {foot} {sill} {bar} {head} {} {}", p.base, p.shop), |b| {
+    b.thing(format!("comm shop {w} {foot} {sill} {bar} {head} {backed_transom} {} {}", p.base, p.shop), |b| {
         let s = w / 2;
         // Flush bulkhead (`[0, WALL]`) matching the wall plane with clean 5 cm (`[-2, 0]`) recessed stone/wood wainscot panels.
         b.put(Solid::new(p.base, [-s, s], [foot, sill], [0, WALL]).fine());
@@ -905,10 +918,13 @@ pub fn commercial_shopfront(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill:
         // Cast-iron lintel beam over the transom.
         b.put(Solid::new(p.iron, [-s - 2, s + 2], [head, head + 6], [-2, WALL]).fine());
         // Plate glass and transom glazing recessed cleanly in metal/timber mullions.
-        for (from, to) in [(sill, bar), (bar + 4, head)] {
+        for (is_transom, (from, to)) in [(false, (sill, bar)), (true, (bar + 4, head))] {
             b.put(Solid::new(p.shop, [-s, s], [from, to], [3, 6]).fine().seen(NEAREST));
             if w > 8 && to - from > 6 {
                 b.put(Solid::new(0, [-s + 2, s - 2], [from + 2, to - 2], [3, 6]).fine().seen(NEAREST));
+                if is_transom && backed_transom {
+                    b.put(Solid::new(DARK, [-s + 2, s - 2], [from + 2, to - 2], [6, 8]).fine().seen(NEAR));
+                }
                 b.put(Solid::new(PANE, [-s + 2, s - 2], [from + 2, to - 2], [4, 6]).fine().seen(NEAREST));
             }
             b.put(Solid::new(p.shop, [-s, s], [from, to], [3, 6]).fine().seen(0b10));
@@ -1354,8 +1370,21 @@ pub fn modern_side_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h:
 /// Wide low-sill breakable glass café/restaurant shopfront (`HouseTrade::Cafe`): large clear `PANE` glazing
 /// in slim dark mullions so dining tables inside are visible from the street and crashable by a car.
 pub fn cafe_shopfront(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, bar: i16, head: i16) -> u16 {
+    cafe_shopfront_ex(b, p, w, foot, sill, bar, head, false)
+}
+
+pub fn cafe_shopfront_ex(
+    b: &mut Builder,
+    p: &Paint,
+    w: i16,
+    foot: i16,
+    sill: i16,
+    bar: i16,
+    head: i16,
+    backed_transom: bool,
+) -> u16 {
     let p = *p;
-    b.thing(format!("cafe shop {w} {foot} {sill} {bar} {head} {} {}", p.base, p.sash), |b| {
+    b.thing(format!("cafe shop {w} {foot} {sill} {bar} {head} {backed_transom} {} {}", p.base, p.sash), |b| {
         let s = w / 2;
         // Flush low masonry/wood knee bulkhead matching the wall plane (zero 1 q grazing moiré).
         b.put(Solid::new(p.base, [-s, s], [foot, sill], [0, WALL]).fine());
@@ -1363,18 +1392,25 @@ pub fn cafe_shopfront(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, 
         b.put(Solid::new(0, [-s, s], [sill, head], [-4, WALL + 1]).fine());
         // Slim outer perimeter frame & lintel.
         b.put(Solid::new(p.sash, [-s - 2, s + 2], [head, head + 5], [-2, WALL]).fine());
-        for (from, to) in [(sill, bar), (bar + 3, head)] {
+        for (is_transom, (from, to)) in [(false, (sill, bar)), (true, (bar + 3, head))] {
             b.put(Solid::new(p.sash, [-s, s], [from, to], [3, 6]).fine().seen(NEAREST));
             if w > 8 && to - from > 6 {
                 b.put(Solid::new(0, [-s + 2, s - 2], [from + 2, to - 2], [3, 6]).fine().seen(NEAREST));
+                if is_transom && backed_transom {
+                    b.put(Solid::new(DARK, [-s + 2, s - 2], [from + 2, to - 2], [6, 8]).fine().seen(NEAR));
+                }
                 b.put(Solid::new(PANE, [-s + 2, s - 2], [from + 2, to - 2], [4, 6]).fine().seen(NEAREST));
             }
             b.put(Solid::new(p.sash, [-s, s], [from, to], [3, 6]).fine().seen(0b10));
             b.put(Solid::new(PANE, [-s + 3, s - 3], [from + 2, to - 2], [3, 6]).fine().seen(0b10));
             b.put(Solid::new(DARK, [-s + 3, s - 3], [from + 2, to - 2], [3, WALL + 24]).fine().seen(FAR));
         }
-        // Slim vertical café glazing mullions (2..4 tall bays) + warm bar rail.
+        // Slim vertical café glazing mullions (2..4 tall bays) + warm bar rail (+ mid transom muntin only if very tall).
         b.put(Solid::new(p.sash, [-s, s], [bar, bar + 3], [-1, 8]).fine());
+        if head - bar >= 64 {
+            let mid = (bar + 3 + head) / 2;
+            b.put(Solid::new(p.sash, [-s + 2, s - 2], [mid, mid + 2], [3, 6]).fine().seen(NEAREST));
+        }
         let panes = (w / 46).clamp(1, 4);
         if panes > 1 {
             let step = w / panes;

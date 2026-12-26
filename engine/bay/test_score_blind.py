@@ -339,6 +339,20 @@ class ScoreBlindTests(unittest.TestCase):
             got = sb.flat_window_count_for_width(w_q, total_floors, win_mode=win_mode, arched=arched, brick=brick)
             self.assertEqual(got, want, f"drift on w_q={w_q} floors={total_floors} mode={win_mode} arched={arched} brick={brick}")
 
+    def test_binary_bay_summary_and_report_line(self):
+        rows = [
+            {"truth_floors": None, "pred_floors": None, "truth_ground": None, "pred_ground": None, "truth_bay": "square", "pred_bay": "canted", "truth_roof": None, "pred_roof": None},
+            {"truth_floors": None, "pred_floors": None, "truth_ground": None, "pred_ground": None, "truth_bay": "canted", "pred_bay": "none", "truth_roof": None, "pred_roof": None},
+            {"truth_floors": None, "pred_floors": None, "truth_ground": None, "pred_ground": None, "truth_bay": "none", "pred_bay": "square", "truth_roof": None, "pred_roof": None},
+            {"truth_floors": None, "pred_floors": None, "truth_ground": None, "pred_ground": None, "truth_bay": "none", "pred_bay": "none", "truth_roof": None, "pred_roof": None},
+        ]
+        s = sb._summarize_structural(rows)
+        self.assertEqual(s["bay"]["correct"], 1)  # exact 4-class: only none==none
+        self.assertEqual(s["bay_any"]["tp"], 1)   # square vs canted counts as real bay found!
+        self.assertEqual(s["bay_any"]["fp"], 1)
+        self.assertEqual(s["bay_any"]["actual_bays"], 2)
+        self.assertEqual(s["bay_any"]["correct"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

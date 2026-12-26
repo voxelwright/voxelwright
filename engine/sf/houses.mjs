@@ -279,6 +279,7 @@ export function encodeHouses(records) {
     const baseCi = r.baseCi ?? r.base_ci ?? 0
     const winExtra = resolveEnumByte(r.winExtra ?? r.win_extra, WIN_EXTRAS, 'winExtra', r.id)
     const roofAccess = resolveEnumByte(r.roofAccess ?? r.roof_access, ROOF_ACCESSES, 'roofAccess', r.id)
+    const shopUnits = r.shopUnits ?? r.shop_units ?? 0
     if (!Number.isInteger(roofExtra) || roofExtra < 0 || roofExtra > 255) throw new Error(`${r.id}: invalid roofExtra ${roofExtra}`)
     if (!Number.isInteger(ornament) || ornament < 0 || ornament > 255) throw new Error(`${r.id}: invalid ornament ${ornament}`)
     if (!Number.isInteger(bayCols) || bayCols < 0 || bayCols > 255) throw new Error(`${r.id}: invalid bayCols ${bayCols}`)
@@ -287,14 +288,15 @@ export function encodeHouses(records) {
     if (!Number.isInteger(ornament2) || ornament2 < 0 || ornament2 > 255) throw new Error(`${r.id}: invalid ornament2 ${ornament2}`)
     if (!Number.isInteger(baseCi) || baseCi < 0 || baseCi > MAX_WALL_CI) throw new Error(`${r.id}: baseCi must be in 0..=${MAX_WALL_CI}, got ${baseCi}`)
     if (roofAccess > 2) throw new Error(`${r.id}: invalid roofAccess ${roofAccess}`)
+    if (!Number.isInteger(shopUnits) || shopUnits < 0 || shopUnits > 8) throw new Error(`${r.id}: invalid shopUnits ${shopUnits}`)
     if (roofExtra || ornament || bayCols || trimCi || wingSeams || shopBays
-      || groundPattern || sideGround || cladding || bayExtra || ornament2 || entryStyle || baseCi || winExtra || roofAccess) {
+      || groundPattern || sideGround || cladding || bayExtra || ornament2 || entryStyle || baseCi || winExtra || roofAccess || shopUnits) {
       anyExtras = true
     }
     extrasRows[i] = [
       roofExtra, ornament, bayCols, trimCi, wingSeams, shopBays,
       groundPattern, sideGround, cladding, bayExtra, ornament2, entryStyle, baseCi, winExtra, roofAccess,
-      0,
+      shopUnits,
     ]
 
     const streets = resolveStreets(r.streets, r.id, (ornament & ORN_SECONDARY_WING) !== 0)
