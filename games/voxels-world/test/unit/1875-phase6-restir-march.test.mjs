@@ -379,6 +379,7 @@ test('march/draw.ts calls syncCascadeMips before snapshotting cascadeMipLayout.s
   const st = {
     device,
     format: 'rgba16float',
+    tileGrid: [0, 0],
     hasCompute: false,
     behind: false,
     isPhone: false,
