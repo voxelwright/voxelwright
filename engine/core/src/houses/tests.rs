@@ -3020,6 +3020,101 @@ fn r5d_bays_tall_shop_and_second_fronts() {
         .filter(|&oi| h_2f.kind_at((0.12, oi as f32 * 0.1), 0.9, 0.1) == PANE)
         .count();
     assert_eq!(low_display_far, 0, "2-storey bc89fed8-like shop must keep 11.5 m stop (got {low_display_far} low panes past 14 m)");
+
+    // 4. Rule A zero-loss + zero-front-drift regression (`be32968d050af9ba` + full width/mode sweep):
+    //    `be32968d` (w=39 m, d=16 m, streets=front+right, HSB1 front bay) must keep 4 columns on its RIGHT street side!
+    let mut s_be32 = data_site(HouseStyle::StuccoApartment, [3900, 1600], 4, 0b0101, HouseTrade::Cafe, 0, 3, 85, 38, 2511539046, level_ground(10));
+    s_be32.extras.side_ground = SideGround::Shop as u8;
+    s_be32.extras.ornament2 = ORN2_FASCIA;
+    s_be32.extras.wing_seams = 1 << record::BACK;
+    s_be32.bays.push(BaySpec {
+        side: record::FRONT as u8,
+        shape: BAY_SHAPE_CANTED,
+        at: 121,
+        w: 128,
+        out: 27,
+    });
+    let o_be32 = s_be32.mirrored();
+    let ch_be32 = choices::HouseChoices::resolve(&o_be32);
+    let (d_be32, st_be32) = common::layout_stair_for(&o_be32, &ch_be32, o_be32.width, o_be32.depth, true);
+    let up_be32 = common::plan_upper_layout(&o_be32, &ch_be32, o_be32.width, o_be32.depth, true, st_be32, d_be32);
+    assert_eq!(
+        up_be32.side_wins.len(),
+        4,
+        "be32968d 16 m RIGHT street side must keep all 4 window columns (got {})",
+        up_be32.side_wins.len()
+    );
+    // HSB1 site with a bay on LEFT only must keep unchanged front fallback columns (`fill_flat_gap`, not `flat_street_win_specs`).
+    let mut s_hsb_side = data_site(HouseStyle::StuccoApartment, [2000, 1400], 3, 0b0011, HouseTrade::Garages, 0, 3, 60, 0, 901, level_ground(10));
+    s_hsb_side.bays.push(BaySpec {
+        side: record::LEFT as u8,
+        shape: BAY_SHAPE_CANTED,
+        at: 280,
+        w: 120,
+        out: 28,
+    });
+    let ch_hs = choices::HouseChoices::resolve(&s_hsb_side);
+    let (d_hs, st_hs) = common::layout_stair_for(&s_hsb_side, &ch_hs, s_hsb_side.width, s_hsb_side.depth, true);
+    let up_hs = common::plan_upper_layout(&s_hsb_side, &ch_hs, s_hsb_side.width, s_hsb_side.depth, true, st_hs, d_hs);
+    assert_eq!(up_hs.front_wins.len(), 5, "HSB1 front fallback on 20 m front must keep 5 fill_flat_gap columns (got {})", up_hs.front_wins.len());
+
+    // Sweep 6 m..50 m street sides across all window modes (Grouped/Ribbon/Sash/Arched): Rule A must NEVER lose columns!
+    for &(style, detail_flags, ornament) in &[
+        (HouseStyle::StuccoApartment, 0u8, 0u8),
+        (HouseStyle::ModernFlat, 0u8, 0u8),
+        (HouseStyle::Edwardian, 0u8, 0u8),
+        (HouseStyle::VictorianFlat, 0u8, 0u8),
+        (HouseStyle::BrickCommercial, 0u8, 0u8),
+        (HouseStyle::StuccoApartment, 0u8, record::ORN_ARCHED_LINTELS),
+    ] {
+        for d_dm in (600..=5000).step_by(200) {
+            let mut s = data_site(style, [1400, d_dm], 3, 0b0111, HouseTrade::Garages, 0, 3, 60, detail_flags, 902, level_ground(10));
+            s.extras.ornament = ornament;
+            let ch = choices::HouseChoices::resolve(&s);
+            let (door, stair) = common::layout_stair_for(&s, &ch, s.width, s.depth, true);
+            let up = common::plan_upper_layout(&s, &ch, s.width, s.depth, true, stair, door);
+            let arched_narrow = ch.window.arched_lintels && ch.window.extra != record::WindowExtra::Tripartite;
+            let d = s.depth;
+            let wide = d - 48;
+            let old_left = if arched_narrow {
+                common::window_centers_in(28, d - 28, 108).len()
+            } else {
+                match up.win_mode {
+                    common::EffectiveWin::Ribbon => if wide < 72 { 0 } else if wide >= 340 { 2 } else { 1 },
+                    common::EffectiveWin::Grouped => if wide < 76 { 0 } else { ((f32::from(wide) / 168.0).round() as usize).clamp(1, 3) },
+                    common::EffectiveWin::RecessedSash
+                    | common::EffectiveWin::EdwardianSash
+                    | common::EffectiveWin::VictorianSash => common::window_centers_in(28, d - 28, 132).len(),
+                }
+            };
+            if up.placed_bays.is_empty() {
+                assert!(
+                    up.side_wins.len() >= old_left,
+                    "Rule A lost LEFT columns for style={style:?} df={detail_flags} d_dm={d_dm}: {} < {old_left}",
+                    up.side_wins.len()
+                );
+            }
+            if let Some(rw) = &up.right_wins {
+                let old_right = if arched_narrow {
+                    common::window_centers_in(28, d - 28, 108).len()
+                } else {
+                    match up.win_mode {
+                        common::EffectiveWin::Ribbon => if wide < 72 { 0 } else if wide >= 340 { 2 } else { 1 },
+                        common::EffectiveWin::Grouped => if wide < 76 { 0 } else { ((f32::from(wide) / 168.0).round() as usize).clamp(1, 3) },
+                        common::EffectiveWin::RecessedSash => common::window_centers_in(28, d - 28, 148).len(),
+                        common::EffectiveWin::EdwardianSash | common::EffectiveWin::VictorianSash => {
+                            common::window_centers_in(28, d - 28, 136).len()
+                        }
+                    }
+                };
+                assert!(
+                    rw.len() >= old_right,
+                    "Rule A lost RIGHT columns for style={style:?} df={detail_flags} d_dm={d_dm}: {} < {old_right}",
+                    rw.len()
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -3171,4 +3266,198 @@ fn audit_pack_bays_and_cost() {
         corner_max_bytes,
         (corner_us as f64 / cn as f64) / 1000.0,
     );
+}
+
+#[test]
+#[ignore]
+fn audit_rule_a_window_counts() {
+    let path = std::env::var("AUDIT_HSE").expect("set AUDIT_HSE=<path.hse>");
+    let bytes = std::fs::read(&path).expect("read hse");
+    let (mut sites, mut rest) = record::decode_prefix(&bytes).expect("decode HSE1");
+    while !rest.is_empty() {
+        if let Some((extras, tail)) = record::decode_extras_prefix(rest) {
+            for (s, ex) in sites.iter_mut().zip(extras) {
+                s.extras = ex;
+            }
+            rest = tail;
+        } else if let Some((bays, tail)) = record::decode_bays_prefix(rest) {
+            for (hi, b) in bays {
+                if let Some(s) = sites.get_mut(hi as usize) {
+                    s.bays.push(b);
+                }
+            }
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    let old_secondary = |span_len: i16, win_mode: common::EffectiveWin, arched: bool, tripartite: bool| -> usize {
+        if arched && !tripartite {
+            return common::window_centers_in(28, span_len - 28, 108).len();
+        }
+        let wide = span_len - 48;
+        match win_mode {
+            common::EffectiveWin::Ribbon => if wide < 72 { 0 } else if wide >= 340 { 2 } else { 1 },
+            common::EffectiveWin::Grouped => if wide < 76 { 0 } else { ((f32::from(wide) / 168.0).round() as usize).clamp(1, 3) },
+            common::EffectiveWin::RecessedSash => common::window_centers_in(28, span_len - 28, 148).len(),
+            common::EffectiveWin::EdwardianSash | common::EffectiveWin::VictorianSash => common::window_centers_in(28, span_len - 28, 136).len(),
+        }
+    };
+    let old_left_none = |side_lo: i16, d: i16, win_mode: common::EffectiveWin, arched_narrow: bool| -> usize {
+        if arched_narrow {
+            return common::window_centers_in(side_lo.max(28), d - 28, 108).len();
+        }
+        let wide = d - 24 - side_lo;
+        match win_mode {
+            common::EffectiveWin::Ribbon => if wide < 72 { 0 } else if wide >= 340 { 2 } else { 1 },
+            common::EffectiveWin::Grouped => if wide < 76 { 0 } else { ((f32::from(wide) / 168.0).round() as usize).clamp(1, 3) },
+            common::EffectiveWin::RecessedSash
+            | common::EffectiveWin::EdwardianSash
+            | common::EffectiveWin::VictorianSash => common::window_centers_in(side_lo.max(28), d - 28, 132).len(),
+        }
+    };
+    let old_fill_gap = |lo: i16, hi: i16, win_mode: common::EffectiveWin, arched_narrow: bool, tripartite: bool| -> usize {
+        let span = hi - lo;
+        if span < 52 {
+            return 0;
+        }
+        let pitch = if arched_narrow {
+            124.0
+        } else if tripartite {
+            152.0
+        } else {
+            match win_mode {
+                common::EffectiveWin::Ribbon => 168.0,
+                common::EffectiveWin::Grouped => 140.0,
+                common::EffectiveWin::RecessedSash => 136.0,
+                common::EffectiveWin::EdwardianSash | common::EffectiveWin::VictorianSash => 128.0,
+            }
+        };
+        ((f32::from(span) / pitch).round() as usize).clamp(1, 8)
+    };
+
+    let mut changed = 0usize;
+    let mut lost = 0usize;
+    let mut front_changed = 0usize;
+    for (i, s) in sites.iter().enumerate() {
+        if s.floors == 0 || s.is_legacy_edwardian() {
+            continue;
+        }
+        let right = s.on_street(record::RIGHT) && !s.on_street(record::LEFT);
+        let flipped = right.then(|| s.mirrored());
+        let o = flipped.as_ref().unwrap_or(s);
+        let ch = choices::HouseChoices::resolve(o);
+        let (w, d) = (o.width, o.depth);
+        let corner = o.on_street(record::LEFT);
+        let (door, stair) = common::layout_stair_for(o, &ch, w, d, corner);
+        let up = common::plan_upper_layout(o, &ch, w, d, corner, stair, door);
+        let win_mode = up.win_mode;
+        let arched = ch.window.arched_lintels;
+        let tripartite = ch.window.extra == record::WindowExtra::Tripartite;
+        let arched_narrow = arched && !tripartite;
+        let has_turret = up.has_turret;
+        let turret_clear = if has_turret { 116 } else { fittings::WALL };
+
+        // Compute exact AFTER column counts for each flagged non-seam side (FRONT=0, LEFT=1, RIGHT=2, BACK=3)
+        let after_counts = [
+            up.front_wins.len(),
+            if corner && !o.extras.seam_on(record::LEFT) { up.side_wins.len() } else { 0 },
+            if o.on_street(record::RIGHT) && !o.extras.seam_on(record::RIGHT) {
+                up.right_wins.as_ref().map_or_else(|| old_secondary(d, win_mode, arched, tripartite), Vec::len)
+            } else { 0 },
+            if o.on_street(record::BACK) && !o.extras.seam_on(record::BACK) {
+                up.back_wins.as_ref().map_or_else(|| old_secondary(w, win_mode, arched, tripartite), Vec::len)
+            } else { 0 },
+        ];
+        // Compute exact BEFORE (c29a01a8c) column counts
+        let has_hsb1 = !o.bays.is_empty() && !up.placed_bays.is_empty();
+        let branch = if has_hsb1 {
+            "HSB1"
+        } else if ch.bay.mode == common::EffectiveBay::None {
+            "NONE"
+        } else {
+            "RULE_BAY"
+        };
+        let bay_on = |side: usize| up.placed_bays.iter().any(|pb| usize::from(pb.side) == side);
+        let before_counts = if has_hsb1 {
+            [
+                if bay_on(record::FRONT) {
+                    up.front_wins.len() // gap-fill max 8 vs 16 check
+                } else {
+                    old_fill_gap(turret_clear.max(fittings::WALL + 18), (w - fittings::WALL - 18).max(turret_clear + 40), win_mode, arched_narrow, tripartite)
+                },
+                if corner && !o.extras.seam_on(record::LEFT) {
+                    if bay_on(record::LEFT) {
+                        up.side_wins.len()
+                    } else {
+                        let slo = if has_turret { 116 } else { 24 };
+                        old_fill_gap(slo, (d - 24).max(slo), win_mode, arched_narrow, tripartite)
+                    }
+                } else { 0 },
+                if o.on_street(record::RIGHT) && !o.extras.seam_on(record::RIGHT) {
+                    if bay_on(record::RIGHT) { up.right_wins.as_ref().map_or(0, Vec::len) } else { old_secondary(d, win_mode, arched, tripartite) }
+                } else { 0 },
+                if o.on_street(record::BACK) && !o.extras.seam_on(record::BACK) {
+                    if bay_on(record::BACK) { up.back_wins.as_ref().map_or(0, Vec::len) } else { old_secondary(w, win_mode, arched, tripartite) }
+                } else { 0 },
+            ]
+        } else if ch.bay.mode == common::EffectiveBay::None {
+            [
+                after_counts[0], // FRONT logic identical in NONE branch
+                if corner && !o.extras.seam_on(record::LEFT) {
+                    old_left_none(if has_turret { 116 } else { 24 }, d, win_mode, arched_narrow)
+                } else { 0 },
+                if o.on_street(record::RIGHT) && !o.extras.seam_on(record::RIGHT) {
+                    old_secondary(d, win_mode, arched, tripartite)
+                } else { 0 },
+                if o.on_street(record::BACK) && !o.extras.seam_on(record::BACK) {
+                    old_secondary(w, win_mode, arched, tripartite)
+                } else { 0 },
+            ]
+        } else {
+            [
+                after_counts[0],
+                after_counts[1],
+                if o.on_street(record::RIGHT) && !o.extras.seam_on(record::RIGHT) {
+                    old_secondary(d, win_mode, arched, tripartite)
+                } else { 0 },
+                if o.on_street(record::BACK) && !o.extras.seam_on(record::BACK) {
+                    old_secondary(w, win_mode, arched, tripartite)
+                } else { 0 },
+            ]
+        };
+
+        let side_names = ["FRONT", if right { "RIGHT(mir)" } else { "LEFT" }, if right { "LEFT(mir)" } else { "RIGHT" }, "BACK"];
+        let side_lens = [w, d, d, w];
+        for sd in 0..4 {
+            let b_n = before_counts[sd];
+            let a_n = after_counts[sd];
+            if b_n != a_n {
+                changed += 1;
+                if a_n < b_n {
+                    lost += 1;
+                }
+                if sd == 0 {
+                    front_changed += 1;
+                }
+                let len_m = f32::from(side_lens[sd]) / Q;
+                let sp_m = if a_n > 0 { len_m / a_n as f32 } else { 0.0 };
+                println!(
+                    "DIFF row={i:3} key={:016x} side={:10} len={:5.1}m before={:2} after={:2} ({:+2}) pitch={:4.2}m branch={:8} win={:?} arch={} tri={}",
+                    s.key,
+                    side_names[sd],
+                    len_m,
+                    b_n,
+                    a_n,
+                    a_n as i32 - b_n as i32,
+                    sp_m,
+                    branch,
+                    win_mode,
+                    u8::from(arched),
+                    u8::from(tripartite),
+                );
+            }
+        }
+    }
+    println!("RULE_A_SUMMARY path={path} changed_sides={changed} lost_sides={lost} front_changed={front_changed}");
 }

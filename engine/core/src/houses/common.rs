@@ -1481,7 +1481,7 @@ pub fn bay_start_floor(site: &Site, floors: &[i16], pb: PlacedBay) -> Option<usi
 }
 
 /// Fills an open flat wall stretch `[lo, hi]` between or beside footprint-measured projecting bays with windows.
-fn fill_flat_gap(lo: i16, hi: i16, win_mode: EffectiveWin, arched_narrow: bool, tripartite: bool) -> Vec<UpperWinSpec> {
+fn fill_flat_gap(lo: i16, hi: i16, win_mode: EffectiveWin, arched_narrow: bool, tripartite: bool, max_cols: i16) -> Vec<UpperWinSpec> {
     let span = hi - lo;
     if span < 52 {
         return Vec::new();
@@ -1498,7 +1498,7 @@ fn fill_flat_gap(lo: i16, hi: i16, win_mode: EffectiveWin, arched_narrow: bool, 
             EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => 128.0,
         }
     };
-    let n = ((f32::from(span) / pitch).round() as i16).clamp(1, 16);
+    let n = ((f32::from(span) / pitch).round() as i16).clamp(1, max_cols);
     let cell = span / n;
     (0..n)
         .map(|i| {
@@ -1713,12 +1713,12 @@ pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, co
             for pb in &side_placed {
                 let bay_lo = (pb.at - pb.w / 2 - 8).max(win_lo);
                 if bay_lo > cursor {
-                    wins.extend(fill_flat_gap(cursor, bay_lo, win_mode, arched_narrow, tripartite));
+                    wins.extend(fill_flat_gap(cursor, bay_lo, win_mode, arched_narrow, tripartite, 8));
                 }
                 cursor = cursor.max((pb.at + pb.w / 2 + 8).min(win_hi));
             }
             if win_hi > cursor {
-                wins.extend(fill_flat_gap(cursor, win_hi, win_mode, arched_narrow, tripartite));
+                wins.extend(fill_flat_gap(cursor, win_hi, win_mode, arched_narrow, tripartite, 8));
             }
             side_wins_all[side] = Some(wins);
             placed_bays.extend(side_placed);
@@ -1726,22 +1726,23 @@ pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, co
 
         if !placed_bays.is_empty() {
             let front_wins = side_wins_all[FRONT].take().unwrap_or_else(|| {
-                flat_street_win_specs(turret_clear.max(WALL + 18), (w - WALL - 18).max(turret_clear + 40), site.floors, choices, win_mode, 0, 10)
+                fill_flat_gap(turret_clear.max(WALL + 18), (w - WALL - 18).max(turret_clear + 40), win_mode, arched_narrow, tripartite, 8)
             });
             let side_wins = side_wins_all[LEFT].take().unwrap_or_else(|| {
                 if corner && !site.extras.seam_on(LEFT) {
-                    let side_lo = if has_turret { 116 } else { WALL + 18 };
-                    flat_street_win_specs(side_lo, (d - WALL - 18).max(side_lo), site.floors, choices, win_mode, 0, 16)
+                    let side_lo = if has_turret { 116 } else { 24 };
+                    fill_flat_gap(side_lo, (d - 24).max(side_lo), win_mode, arched_narrow, tripartite, 16)
                 } else {
                     Vec::new()
                 }
             });
+            let uncap_side = !arched_narrow && matches!(win_mode, EffectiveWin::Grouped | EffectiveWin::Ribbon);
             let right_wins = side_wins_all[RIGHT].take().or_else(|| {
-                (site.on_street(RIGHT) && !site.extras.seam_on(RIGHT))
+                (uncap_side && site.on_street(RIGHT) && !site.extras.seam_on(RIGHT))
                     .then(|| flat_street_win_specs(WALL + 18, (d - WALL - 18).max(WALL + 18), site.floors, choices, win_mode, 0, 16))
             });
             let back_wins = side_wins_all[BACK].take().or_else(|| {
-                (site.on_street(BACK) && !site.extras.seam_on(BACK))
+                (uncap_side && site.on_street(BACK) && !site.extras.seam_on(BACK))
                     .then(|| flat_street_win_specs(WALL + 18, (w - WALL - 18).max(WALL + 18), site.floors, choices, win_mode, 0, 16))
             });
             let front_bays: Vec<i16> = placed_bays.iter().filter(|b| usize::from(b.side) == FRONT).map(|b| b.at).collect();
@@ -1800,9 +1801,12 @@ pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, co
             front_wins.sort_unstable_by_key(|s| s.at);
         }
 
+        // Rule A (#2580): only Grouped (old cap <= 3) and Ribbon (old cap <= 2) street sides need uncapped width-scaled
+        // rhythm; Sash and Arched street sides already scale via `window_centers_in` without losing columns.
+        let uncap_side = site.has_data_overrides() && !arched_narrow && matches!(win_mode, EffectiveWin::Grouped | EffectiveWin::Ribbon);
         let side_lo = if has_turret { 116 } else { WALL + 18 };
         let side_wins = if corner {
-            if site.has_data_overrides() && !site.extras.seam_on(LEFT) {
+            if uncap_side && !site.extras.seam_on(LEFT) {
                 flat_street_win_specs(side_lo, (d - WALL - 18).max(side_lo), site.floors, choices, win_mode, 0, 16)
             } else if arched_narrow {
                 window_centers_in(side_lo.max(28), d - 28, 108)
@@ -1826,9 +1830,9 @@ pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, co
         } else {
             Vec::new()
         };
-        let right_wins = (site.has_data_overrides() && site.on_street(RIGHT) && !site.extras.seam_on(RIGHT))
+        let right_wins = (uncap_side && site.on_street(RIGHT) && !site.extras.seam_on(RIGHT))
             .then(|| flat_street_win_specs(WALL + 18, (d - WALL - 18).max(WALL + 18), site.floors, choices, win_mode, 0, 16));
-        let back_wins = (site.has_data_overrides() && site.on_street(BACK) && !site.extras.seam_on(BACK))
+        let back_wins = (uncap_side && site.on_street(BACK) && !site.extras.seam_on(BACK))
             .then(|| flat_street_win_specs(WALL + 18, (w - WALL - 18).max(WALL + 18), site.floors, choices, win_mode, 0, 16));
 
         let front = Rhythm { windows: win_markers(&front_wins, win_mode), bays: Vec::new() };
@@ -1927,9 +1931,11 @@ pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, co
     for &at in &side_bays {
         placed_bays.push(PlacedBay { side: LEFT as u8, at, w: pb_w, out: pb_out, mode: bay_mode });
     }
-    let right_wins = (site.has_data_overrides() && site.on_street(RIGHT) && !site.extras.seam_on(RIGHT))
+    let arched_narrow = choices.window.arched_lintels && choices.window.extra != WindowExtra::Tripartite;
+    let uncap_side = site.has_data_overrides() && !arched_narrow && matches!(win_mode, EffectiveWin::Grouped | EffectiveWin::Ribbon);
+    let right_wins = (uncap_side && site.on_street(RIGHT) && !site.extras.seam_on(RIGHT))
         .then(|| flat_street_win_specs(WALL + 18, (d - WALL - 18).max(WALL + 18), site.floors, choices, win_mode, 0, 16));
-    let back_wins = (site.has_data_overrides() && site.on_street(BACK) && !site.extras.seam_on(BACK))
+    let back_wins = (uncap_side && site.on_street(BACK) && !site.extras.seam_on(BACK))
         .then(|| flat_street_win_specs(WALL + 18, (w - WALL - 18).max(WALL + 18), site.floors, choices, win_mode, 0, 16));
     let front = Rhythm { windows: win_markers(&front_wins, win_mode), bays: front_bays };
     let side = Rhythm { windows: win_markers(&side_wins, win_mode), bays: side_bays };
