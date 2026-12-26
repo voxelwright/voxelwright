@@ -189,7 +189,7 @@ The building `style` word packs cells per storey (bits 0–7), cells per bay (8�
 
 Whole buildings are generated inside and out from a single rule plan (rooms, stairs, shopfront, sides, roof) so what the street shows is what a player walks or crashes into. A `HSE1` section appended to `bay/rules-<sha256>.bin` lists whole-building records (112 bytes each; layout in `engine/core/src/houses/record.rs`, written by `engine/sf/houses.mjs`, tested with `node engine/sf/build.mjs --houses <records>` or `cargo run --release --example house` in `engine/core/`).
 
-- The core indexes lots at rules load and constructs exact houses on demand within a [24 MiB cache per instance](/engine-core#whole-building-residency). Rooms are open in the two finest levels. The 80 and 160 cm levels use shells with per-floor window bands.
+- The core indexes lots at rules load and constructs exact houses on demand within a [shared cache target](/engine-core#whole-building-residency) of 144 MiB on phones or 192 MiB on desktop divided among live cores. The 80 and 160 cm shells retain measured bays, exterior paint, roof decks and parapets. Party walls and internal wing seams stay blank.
 - Blasts, bullets, and vehicles carve cells like the rest of the city; orphaned thin trim (`> 2` cells from solid support) drops automatically on sector edit (`Scratch::drop_thin`).
 - Awnings and shop signs emit `Fitting` records rendered as meshes by default (`?fittings=0` disables for A/B), collapsing when half their backing rail breaks. The camera gathers nearby room lamps while distant window bands use the city’s night palette.
 

@@ -311,6 +311,8 @@ pub struct House {
     /// raw DEM embankment mounds inside recessed street aprons without ever raising lower sidewalks.
     pub apron_ground: [[i16; record::KNOTS]; 4],
     pub apron_streets: u8,
+    // Site seed and floor datums for the distant sash colour, in quarter cells.
+    window_grid: (u32, i16, i16),
     pub digs: Vec<Dig>,
     pub faces: Vec<Face>,
     pub lamps: Vec<Lamp>,
@@ -375,6 +377,23 @@ impl House {
         }
     }
 
+    /// A sash uses a clear pane at 20 cm and dark infill at 40 cm. Both levels
+    /// can extend beyond room lights. Use the placement, never the sample cell,
+    /// so both halves of each sash agree across whole and quarter reads.
+    fn sash_glass(&self, place: &Place) -> Option<Kind> {
+        let [x, foot, z] = place.at.map(|v| f32::from(v) / PLACED);
+        let distances = [z, x, self.lot[0] as f32 - x, self.lot[1] as f32 - z];
+        let mut side = 0;
+        for i in 1..4 {
+            if distances[i] < distances[side] { side = i; }
+        }
+        let (seed, first, height) = self.window_grid;
+        if self.apron_streets & (1 << side) == 0 || foot < first as f32 || height == 0 { return None; }
+        let along = if side == record::FRONT || side == record::BACK { x } else { z };
+        let floor = 1 + ((foot - first as f32) / height as f32).floor() as i32;
+        Some(coarse::distant_glass(seed, side, floor, along / Q))
+    }
+
     /// Every solid that holds something over (a, o) between the heights `y`, in painting order.
     #[inline]
     fn each(&self, some: &[u16], (a, o): (f32, f32), y: [f32; 2], bit: u8, whole: bool, mut take: impl FnMut(&Solid, f32, f32)) {
@@ -392,7 +411,18 @@ impl House {
                 if solid.flags & bit == 0 {
                     continue;
                 }
-                if let Some((from, to)) = if whole { solid.whole().rows(la, lo) } else { solid.rows(la, lo) } {
+                // A 40 cm column can miss the entire 7.5 cm sash on an axis-aligned street.
+                // Give its infill one sample in depth, preserving the real head, jambs and sill.
+                let far_sash = bit == 4 && solid.flags & ALL == 4 && solid.kind == fittings::DARK;
+                let mid_sash = bit == 2 && solid.flags & ALL == 2 && solid.kind == fittings::PANE;
+                let rows = if far_sash && (0.0..16.0).contains(&lo) {
+                    solid.rows(la, f32::from(solid.lo[2]))
+                } else if whole { solid.whole().rows(la, lo) } else { solid.rows(la, lo) };
+                if let Some((from, to)) = rows {
+                    if (far_sash || mid_sash) && let Some(kind) = self.sash_glass(place) {
+                        take(&Solid { kind, ..*solid }, from + foot, to + foot);
+                        continue;
+                    }
                     take(solid, from + foot, to + foot);
                 }
             }

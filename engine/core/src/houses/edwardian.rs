@@ -169,13 +169,24 @@ fn legacy_house(site: &Site) -> House {
     common::finish_house(b, site, &plan, right, lowest, 100, 72)
 }
 
-/// Data-driven Edwardian generator used whenever `HSE1` carries non-zero `wall_ci`, `eave_2dm`, `detail_flags`,
-/// `floors == 0`, expanded trades (`Lobby`, `Cafe`, `Stoop`), or corner `Garages`.
-fn data_driven_house(site: &Site) -> House {
+pub(super) fn shell_plan(site: &Site, oriented: &Site) -> (Paint, Plan, Vec<common::PlacedBay>) {
     let mut p = paint(site);
+    if site.is_legacy_edwardian() {
+        let plan = plan_of(oriented);
+        let mut bays = Vec::new();
+        for (side, rhythm) in [(FRONT, &plan.front), (LEFT, &plan.side)] {
+            for &at in &rhythm.bays {
+                bays.push(common::PlacedBay { side: side as u8, at, w: plan.bay.w, out: plan.bay.out, mode: EffectiveBay::Canted });
+            }
+        }
+        return (p, plan, bays);
+    }
     common::apply_paint_overrides(&mut p, site);
-    let right = site.on_street(RIGHT) && !site.on_street(LEFT);
-    let site = &if right { site.mirrored() } else { site.clone() };
+    let (plan, _, upper, _) = data_plan(oriented);
+    (p, plan, upper.placed_bays)
+}
+
+fn data_plan(site: &Site) -> (Plan, common::GroundPlan, common::UpperLayout, HouseChoices) {
     let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
@@ -216,6 +227,17 @@ fn data_driven_house(site: &Site) -> House {
         wing_seams: site.extras.wing_seams,
     };
 
+    (plan, gp, upper, choices)
+}
+
+/// Data-driven Edwardian generator used whenever `HSE1` carries non-zero `wall_ci`, `eave_2dm`, `detail_flags`,
+/// `floors == 0`, expanded trades (`Lobby`, `Cafe`, `Stoop`), or corner `Garages`.
+fn data_driven_house(site: &Site) -> House {
+    let mut p = paint(site);
+    common::apply_paint_overrides(&mut p, site);
+    let right = site.on_street(RIGHT) && !site.on_street(LEFT);
+    let site = &if right { site.mirrored() } else { site.clone() };
+    let (plan, gp, upper, choices) = data_plan(site);
     let mut b = Builder::default();
     let bay_wall = if site.wall_ci > 0 || site.extras.cladding_kind() != Cladding::Auto { p.body } else { p.trim };
     let all = |b: &mut Builder| {

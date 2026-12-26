@@ -13,7 +13,7 @@ export type Core = CoreSubset<
   | 'bay_drop' | 'bay_hero' | 'bay_landmarks',
   'bay_cook' | 'bay_cooked' | 'bay_kerbs' | 'bay_bridges' | 'bay_trim_lean'
   | 'world_landmark_load' | 'world_landmark_load_min_step' | 'world_landmark_min_step' | 'world_landmark_evict'
-  | 'world_tunnel_load' | 'world_rules_load'
+  | 'world_tunnel_load' | 'world_rules_load' | 'bay_house_cache_budget'
 >
 
 /** A level of the tiles: `size` cells a side, with a ground sample every `gstep`. */

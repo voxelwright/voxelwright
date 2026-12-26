@@ -16,6 +16,8 @@ import { getLatePipelineCompiles, getPipelineRegistrySnapshot, onLatePipelineCom
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { car as carFn, fineCar as fineCarFn, Living, Thing } from '../../../../../engine/page/living.ts'
+import { houseStats } from '../../../../../engine/page/whole-houses.ts'
+import { landmarkLamps } from '../../../../../engine/page/landmark-lamps.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { MapSystem } from '../../../../../engine/page/minimap.ts'
@@ -392,6 +394,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
     gpuLedger: () => gpu.ledger.snapshot(),
     pipelineRegistry: () => getPipelineRegistrySnapshot(activeDevice()),
     latePipelineCompiles: () => getLatePipelineCompiles(activeDevice()),
+    houseStats: () => ({ ...houseStats(deps.getInner()), warmBuilds: landmarkLamps.builds, warmBuildMs: landmarkLamps.buildMs }),
     coreMem: () => {
       const inner = deps.getInner()
       return typeof inner.core_mem_stat === 'function'

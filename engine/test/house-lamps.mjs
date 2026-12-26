@@ -120,5 +120,24 @@ check(visit(3000).join() === '3000' && reads.every(id => id === 2), 'moving to t
 moving.read(spatial, [])
 check(!visit(3000).length, 'disabling landmarks clears the moving light source')
 
+// Register far to near. A stationary view must finish the queue, and the
+// nearest light must stay active on every intervening frame.
+const queue = [], frames = []
+const dense = {
+  whole_house(i, k) { return i < 5 ? [i + 1, 720 - i * 180, 0, 0, 0, 120, 180, -50, -50, 170, 230][k] : NaN },
+  hero_lamp(id, i, k) { if (!i && !k) queue.push(id); return i ? NaN : LIT[k] },
+  bay_house_warm(id) { frames.push(id); return 1 },
+}
+moving.read(dense, [], nearbyHouses(dense))
+check(visit(0).join() === '0,180' && queue.join() === '5,4', 'two nearest houses first, regardless of wire order')
+check(visit(0).join() === '0,180,360,540' && queue.join() === '5,4,3,2', 'previous lights stay on while new rooms arrive')
+check(visit(0).length === 5 && frames.join() === '5,4,3,2,1,0', 'the last room shares its frame with one fitting build')
+check(moving.builds === 6 && moving.buildMs >= 0, 'lamp and fitting cache misses count toward the same timed budget')
+moving.read(dense, [], nearbyHouses(dense))
+visit(0)
+queue.length = 0
+visit(5000)
+check(!queue.length && !moving.at.length, 'a camera jump cancels the obsolete queue and releases old rooms')
+
 console.log(failures.length ? `house-lamps: ${failures.length} FAILED` : 'house-lamps: ok')
 process.exit(failures.length ? 1 : 0)

@@ -91,6 +91,11 @@ fn plan_of(site: &Site) -> CommPlan {
     CommPlan { plan, ground, upper, choices }
 }
 
+pub(super) fn shell_plan(site: &Site, oriented: &Site) -> (Paint, Plan, Vec<common::PlacedBay>) {
+    let layout = plan_of(oriented);
+    (paint(site), layout.plan, layout.upper.placed_bays)
+}
+
 pub fn house(site: &Site) -> House {
     let p = paint(site);
     let right = site.on_street(RIGHT) && !site.on_street(LEFT);

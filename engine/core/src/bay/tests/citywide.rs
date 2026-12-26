@@ -716,7 +716,8 @@ fn coarse_windows_and_blast_do_not_depend_on_residency() {
     for size in [8, 16] {
         let s = size as f32 * 0.1;
         let mut lit = 0;
-        for y in [5., 8., 11.] {
+        // Midpoints of the legacy 4.4 m shop plus three 3 m upper storeys.
+        for y in [5.9, 8.9, 11.9] {
             let mut panes = 0;
             for x in 0..(180 / size) {
                 let k = landmarks::kind_at_world(id, (x as f32 + 0.5) * s, y, y, 0.2, s, [1., 0.]);
@@ -837,5 +838,74 @@ fn fine_tile_can_ask_for_fittings_before_geometry_and_after_eviction() {
     assert_eq!(crate::fittings::tell(0, 0, 640), nearby);
     assert_eq!(super::super::drop(0, 0, 10), 0);
     assert_eq!(crate::fittings::tell(0, 0, 640), 0);
+    reset();
+}
+
+#[test]
+fn fine_fittings_are_incremental_nearest_first_and_cancel_on_drop() {
+    let a = Site::level([20000, 0], 0, 0);
+    let b = Site::level([0, 0], 0, 0);
+    install(&[a, b]);
+    landmarks::fine_houses(std::iter::once(([-200; 2], [2500; 2])));
+    assert_eq!(landmarks::house_stats().builds, 0);
+    assert!(landmarks::warm_house(0, 0., 0.));
+    assert_eq!(landmarks::house_stats().builds, 1);
+    assert!(!landmarks::warm_house(landmarks::HOUSES + 1, 0., 0.));
+    landmarks::fine_houses(std::iter::empty());
+    assert!(!landmarks::warm_house(0, 0., 0.));
+    assert!(landmarks::exact(landmarks::HOUSES).is_some());
+    assert_eq!(landmarks::house_stats().builds, 2);
+    reset();
+}
+
+#[test]
+fn dense_wings_fit_desktop_share_and_distinguish_recent_evictions() {
+    let mut sites = district();
+    sites.extend_from_within(0..5);
+    install(&sites);
+    let budget = (192 << 20) / 16;
+    landmarks::house_limit(budget);
+    let visit = |i| {
+        landmarks::exact(landmarks::HOUSES + i).unwrap();
+    };
+    for i in 0..1005 {
+        visit(i);
+        assert!(landmarks::house_stats().resident_bytes <= budget);
+    }
+    let full = landmarks::house_stats();
+    assert_eq!(full.builds, 1005);
+    assert!(full.evictions > 0 && full.resident_houses > 32);
+    for i in 973..1005 {
+        visit(i);
+    }
+    assert_eq!(landmarks::house_stats().builds, 1005);
+    visit(0);
+    assert_eq!(landmarks::house_stats().recent_eviction_rebuilds, 0);
+    let next = full.evictions as u32;
+    visit(next);
+    assert_eq!(landmarks::house_stats().recent_eviction_rebuilds, 1);
+    assert!(landmarks::house_stats().resident_bytes <= budget);
+    reset();
+}
+
+#[test]
+fn projected_bay_crosses_a_tile_boundary_without_loading_the_lot() {
+    let mut site = Site::level([0, 3200], 0, 0);
+    site.bays.push(houses::BaySpec {
+        side: 0,
+        shape: houses::record::BAY_SHAPE_SQUARE,
+        at: 320,
+        w: 144,
+        out: 48,
+    });
+    install(&[site]);
+    let (hits, n) = heroes_at(80, 310, 8);
+    assert_eq!(n, 1);
+    let (hero, u, w) = hits[0].unwrap();
+    assert_ne!(landmarks::kind_at_world(hero.sort, u, 6., 6., w, 0.8, hero.along), 0);
+    assert_eq!(landmarks::house_stats().builds, 0);
+    landmarks::fine_houses(std::iter::once(([0, 0], [319, 319])));
+    assert!(landmarks::warm_house(0, 80., 310.));
+    assert_eq!(landmarks::house_stats().builds, 1);
     reset();
 }

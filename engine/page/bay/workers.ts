@@ -4,6 +4,7 @@ import type { LandmarkBox } from './landmark-demand.ts'
 import type { ManifestSource } from './manifest.ts'
 import type { StaticPacks } from './packs.ts'
 import type { Tiles } from './tiles.ts'
+import { houseCacheBudget } from '../whole-houses.ts'
 import type { Said } from './worker-port.ts'
 
 export function createWorkers(
@@ -124,11 +125,12 @@ export function createWorkers(
       void runHandoff()
     }
     sharing.set(worker, entry)
+    shareHouseBudget()
     workersChanged()
     // Let go of with the worker.
     const end = worker.terminate.bind(worker)
     ending.set(worker, end)
-    worker.terminate = () => { terminated = true; resolvePacks(); if (ping !== null) { clearInterval(ping); ping = null } sharing.delete(worker); movers.delete(worker); port1.close(); end(); workersChanged() }
+    worker.terminate = () => { terminated = true; resolvePacks(); if (ping !== null) { clearInterval(ping); ping = null } sharing.delete(worker); movers.delete(worker); port1.close(); end(); shareHouseBudget(); workersChanged() }
     return worker
   }
   const ending = new WeakMap<Worker, () => void>()
@@ -138,6 +140,11 @@ export function createWorkers(
   // Defer until the caller has installed or removed the worker in its pool.
   const workerBuilds = new EventTarget()
   let queuedBuildNotice = false
+  function shareHouseBudget() {
+    const bytes = houseCacheBudget(env.DEVICE, sharing.size + Math.max(opened.length, 1))
+    for (const core of opened) core.bay_house_cache_budget?.(bytes)
+    for (const { port } of sharing.values()) port.postMessage({ houseBudget: bytes })
+  }
   function workersChanged() {
     if (queuedBuildNotice || !WORLD) return
     queuedBuildNotice = true
@@ -155,5 +162,5 @@ export function createWorkers(
     return { page: opened.reduce((n, c) => n + c.memory.buffer.byteLength, 0), workers: [...sharing.values()].map((s) => s.memory.bytes), tiles: tiles.total }
   }
 
-  return { share, end, workerBuilds, workerBuild, silent, memory }
+  return { shareHouseBudget, share, end, workerBuilds, workerBuild, silent, memory }
 }

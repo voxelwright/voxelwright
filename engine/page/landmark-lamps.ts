@@ -10,6 +10,7 @@
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 
 interface LampCore {
+  bay_house_warm?(id: number, x: number, z: number): number
   hero_lamp(sort: number, i: number, which: number): number
 }
 
@@ -45,6 +46,8 @@ export interface LandmarkLamps {
   /** Where each hangs, world cells, and whether under a roof (2 and up to 1 more: in a room, and how warm, and
    *  2 more yet: out of an evening): `[x, y, z, roofed, ...]`. */
   readonly at: readonly number[]
+  readonly buildMs: number
+  readonly builds: number
   /** Reads those of the landmarks that stand, in place of what it had: a page that lost its GPU reads them again. */
   read(core: LampCore, stands: readonly LampStand[], nearby?: Nearby): void
   lights(sink: Pick<LocalLightSink, 'dark' | 'eyeX' | 'eyeY' | 'eyeZ' | 'addPoint' | 'addSpot'>): void
@@ -52,6 +55,7 @@ export interface LandmarkLamps {
 
 export function createLandmarkLamps(): LandmarkLamps {
   const at: number[] = []
+  let builds = 0, buildMs = 0
   let move: ((x: number, z: number) => void) | undefined
   function collect(core: LampCore, { sort, foot: [x, y, z], turn }: LampStand, into: number[]) {
     const cos = Math.cos(turn) * 10, sin = Math.sin(turn) * 10
@@ -64,24 +68,56 @@ export function createLandmarkLamps(): LandmarkLamps {
   }
   return {
     at,
+    get builds() { return builds },
+    get buildMs() { return buildMs },
     read(core, stands, nearby) {
+      builds = buildMs = 0
       at.length = 0
       for (const stand of stands) collect(core, stand, at)
       const fixed = at.length, margin = 60
-      let cx = Infinity, cz = Infinity, rooms = new Map<number, number[]>()
-      move = nearby && ((x, z) => {
-        if (Math.hypot(x - cx, z - cz) < margin) return
-        cx = x
-        cz = z
+      let cx = Infinity, cz = Infinity, cursor = 0
+      const rooms = new Map<number, number[]>()
+      let pending: LampStand[] = [], wanted = new Set<number>()
+      function retirePrevious() {
+        if (rooms.size === 0) return
         at.length = fixed
-        const next = new Map<number, number[]>()
-        for (const stand of nearby(x, z, ROOM_REACH + margin)) {
-          let lamps = rooms.get(stand.sort)
-          if (!lamps) collect(core, stand, lamps = [])
-          next.set(stand.sort, lamps)
-          at.push(...lamps)
+        for (const [id, lamps] of rooms) {
+          if (wanted.has(id)) at.push(...lamps)
+          else rooms.delete(id)
         }
-        rooms = next
+      }
+      move = nearby && ((x, z) => {
+        if (Math.hypot(x - cx, z - cz) >= margin) {
+          cx = x
+          cz = z
+          // A fast drive may supersede a queue before it drains. Keep at
+          // most the last two neighbourhoods even in continuous motion.
+          if (cursor < pending.length) retirePrevious()
+          const next = nearby(x, z, ROOM_REACH + margin)
+          wanted = new Set(next.map(stand => stand.sort))
+          pending = next.filter(stand => !rooms.has(stand.sort))
+          cursor = 0
+        }
+        // Share two slots between room reads and fitting prefetch. Time only
+        // cache misses, before the individual lamp component reads.
+        for (let slot = 0; slot < 2; slot++) {
+          const stand = pending[cursor]
+          const start = performance.now()
+          const built = core.bay_house_warm?.(stand?.sort ?? 0, x, z)
+          if (built) { builds++; buildMs += performance.now() - start }
+          if (!stand) {
+            if (!built) break
+            continue
+          }
+          const lamps: number[] = []
+          collect(core, stand, lamps)
+          rooms.set(stand.sort, lamps)
+          at.push(...lamps)
+          cursor++
+        }
+        // Keep the previous lamps until replacements arrive. Distance culling
+        // below keeps them dark outside the actual room reach.
+        if (cursor === pending.length && rooms.size > wanted.size) retirePrevious()
       })
     },
     lights(sink) {

@@ -61,7 +61,7 @@ type PrepareOptions = { signal?: AbortSignal; deferSurvey?: boolean; roadMarks?:
 
 export function createPreparation(
   env: StreamContext, packs: StaticPacks, { dropped }: Residency, { whole }: Tiles, opened: Core[],
-  bridgesWait: WeakMap<object, Promise<void>>, query: URLSearchParams,
+  bridgesWait: WeakMap<object, Promise<void>>, query: URLSearchParams, updateHouseBudget: () => void,
 ) {
   const { BASE, FRAME, SQUARES } = env
   const { heroes, markedSquares, surveyedBridges, surveyedKerbs, streamedLandmarks, landmarkDemandBoxes,
@@ -135,6 +135,7 @@ export function createPreparation(
     if (env.owns) { mainPackReleaseGuard.beginPrepare(); prepareTracked = true }
     try {
       if (env.STREAM) core.bay_begin()
+      updateHouseBudget()
       // Landmarks by rule (#450, core/src/heroes.rs): every core is told where each stands before it makes a sector.
       // `?heroes=0` leaves them out (as the tiles have the place), for what they cost.
       if (query.get('heroes') === '0') core.bay_landmarks(0)

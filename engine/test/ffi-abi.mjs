@@ -24,6 +24,7 @@ import { POSE_PACKED_WORDS, POSE_RECORD_WORDS, POSE_TAG, POSE_WIRE_BYTES, RAGDOL
 import { PASSING, SKIN_CLIP_TAG, read as readTold } from '../page/told.ts'
 import { createWheels, readWheels, WHEELS_WORDS } from '../page/living/tyres.ts'
 import { DISPLAY_CUT } from '../page/wasm.ts'
+import { HOUSE_STATS } from '../page/whole-houses.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
 import { fineCoreStatus, useFineCore } from '../page/fine-core.ts'
 import { generateCoreAbiDts, scanRustExports } from '../core/gen-abi.mjs'
@@ -467,6 +468,10 @@ const upperWin = S('UpperWindowInfo')
 eq('UpperWindowInfo size', upperWin.size, UPPER_WINDOW_WORDS * 4)
 eq('UpperWindowInfo stride', upperWin.floats, UPPER_WINDOW_WORDS)
 for (const [field, lane] of Object.entries(UPPER_WINDOW_LANES)) eq('UpperWindowInfo.' + field, upperWin.offsets[field], lane * 4)
+eq('HouseStats bytes', S('HouseStats').size, 48)
+for (const [field, offset] of Object.entries(HOUSE_STATS)) eq('HouseStats.' + field, S('HouseStats').offsets[field], offset)
+eq('bay_house_cache_budget arity', core.bay_house_cache_budget.length, 1)
+
 // ── The step's stage counts: `StepStats` against the names the mover reads them by (#1924) ──
 {
   const camel = (name) => name.replace(/_(\w)/g, (_, c) => c.toUpperCase())

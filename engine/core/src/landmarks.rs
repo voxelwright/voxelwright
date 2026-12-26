@@ -1759,11 +1759,14 @@ type Lot = [crate::houses::record::LotLine; 4];
 /// At 80 cm and coarser, draw a solid shell. Solver queries use 10 cm.
 pub(crate) const SHELL_STEP: i32 = 8;
 const SHELL_METRES: f32 = SHELL_STEP as f32 * 0.1;
+/// Include the 2.5 m street apron, setbacks, trim, fitting anchors and the
+/// broadest party-wall cut beyond the measured facade, even on rotated lots.
+const SITE_MARGIN: f32 = 5.;
 
-/// Exact geometry per Wasm instance. The Clay & Powell sample occupies 5.63 MiB
-/// for 67 wings. Allow four such districts, including overlap while travelling.
+/// Default for standalone cores. A page divides its own budget over live instances.
 pub const HOUSE_CACHE_BYTES: usize = 24 << 20;
 
+#[repr(C)]
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HouseStats {
     pub resident_bytes: usize,
@@ -1773,23 +1776,54 @@ pub struct HouseStats {
     /// A second or subsequent construction of a site in the same rules generation.
     pub thrash_rebuilds: u64,
     pub coarse_hits: u64,
+    /// Rebuilt within the next 32 misses, excluding long trips back to an old neighbourhood.
+    pub recent_eviction_rebuilds: u64,
 }
 
 pub fn house_stats() -> HouseStats {
     REGISTRY.with_borrow(|r| r.stats)
 }
 
+pub(crate) fn stats_ptr() -> *const HouseStats {
+    REGISTRY.with_borrow(|r| &raw const r.stats)
+}
+
 #[derive(Clone)]
 struct SiteEntry {
     site: Site,
     fitting_key: u64,
-    shell: CoarseShell,
+    shell: Rc<CoarseShell>,
     // Even when geometry is gone, keep the exact rejection box. Otherwise
     // repeatedly grazing a loose corner can displace genuinely visible houses.
     reach: Option<[f32; 6]>,
+    evicted_at: Option<u64>,
+    // Conservative rotated world envelope in cells, including aprons and fittings.
+    low: [i32; 2],
+    high: [i32; 2],
 }
 
 impl SiteEntry {
+    fn new(site: &Site, fitting_key: u64) -> Self {
+        let shell = Rc::new(CoarseShell::new(site));
+        let [u0, _, w0, u1, _, w1] = shell.bounds(SITE_MARGIN);
+        let (s, c) = (site.turn as f32 * 1e-6).sin_cos();
+        let [x, z] = site.corner.map(|v| v.div_euclid(10));
+        let mut low = [i32::MAX; 2];
+        let mut high = [i32::MIN; 2];
+        for (u, w) in [(u0, w0), (u0, w1), (u1, w0), (u1, w1)] {
+            let point = [x as f64 + f64::from((u * c - w * s) * 10.), z as f64 + f64::from((w * c + u * s) * 10.)];
+            for i in 0..2 {
+                low[i] = low[i].min(point[i].floor() as i32);
+                high[i] = high[i].max(point[i].ceil() as i32);
+            }
+        }
+        Self { site: site.clone(), fitting_key, shell, reach: None, evicted_at: None, low, high }
+    }
+
+    fn overlaps(&self, lo: [i32; 2], hi: [i32; 2]) -> bool {
+        (0..2).all(|i| self.low[i] <= hi[i] && self.high[i] >= lo[i])
+    }
+
     fn build(&self) -> House {
         let mut h = crate::houses::make(&self.site);
         h.origin = self.shell.origin;
@@ -1822,6 +1856,7 @@ struct Registry {
     // Fittings can be requested by a worker before its first sector. Keep
     // their registrations while either the fine tile or geometry is held.
     fine: FastSet<u32>,
+    pending: FastSet<u32>,
     hung: FastMap<u32, Vec<u32>>,
     fallen: FastSet<u32>,
 }
@@ -1838,16 +1873,7 @@ impl Registry {
         for (i, entry) in self.sites.iter().enumerate() {
             let Some(h) = entry else { continue };
             self.keys.insert(h.site.key);
-            let mut low = [i32::MAX; 2];
-            let mut high = [i32::MIN; 2];
-            for l in h.site.lot_lines() {
-                for a in 0..2 {
-                    let end = l.from[a] + l.way[a] * l.long;
-                    low[a] = low[a].min(l.from[a].min(end).floor() as i32);
-                    high[a] = high[a].max(l.from[a].max(end).ceil() as i32);
-                }
-            }
-            self.grid.insert(self.lots.len(), low, high);
+            self.grid.insert(self.lots.len(), h.low, h.high);
             self.lots.push(HOUSES + i as u32);
         }
     }
@@ -1868,6 +1894,9 @@ impl Registry {
             self.stats.resident_bytes -= old.bytes;
             self.stats.resident_houses -= 1;
             self.stats.evictions += 1;
+            if let Some(entry) = self.sites[(id - HOUSES) as usize].as_mut() {
+                entry.evicted_at = Some(self.stats.builds);
+            }
         }
         if !self.fine.contains(&id) { self.unhang(id); }
     }
@@ -1875,6 +1904,7 @@ impl Registry {
     fn forget(&mut self, id: u32) -> bool {
         if self.sites.get_mut(id.wrapping_sub(HOUSES) as usize).and_then(Option::take).is_none() { return false; }
         self.fine.remove(&id);
+        self.pending.remove(&id);
         self.evict(id);
         true
     }
@@ -1882,6 +1912,7 @@ impl Registry {
     fn flush(&mut self) {
         for id in self.hung.keys().copied().collect::<Vec<_>>() { self.unhang(id); }
         self.fine.clear();
+        self.pending.clear();
         self.cache.clear();
         self.stats = HouseStats::default();
         self.clock = 0;
@@ -1896,7 +1927,6 @@ impl Registry {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn house_limit(limit: usize) {
     REGISTRY.with_borrow_mut(|r| { r.limit = Some(limit); r.trim(0); });
 }
@@ -1917,6 +1947,10 @@ pub(crate) fn exact(id: u32) -> Option<Rc<House>> {
     REGISTRY.with_borrow_mut(|r| {
         let entry = r.sites[(id - HOUSES) as usize].as_mut().unwrap();
         r.stats.builds += 1;
+        if entry.evicted_at.take().is_some_and(|then| r.stats.builds - then <= 32) {
+            r.stats.recent_eviction_rebuilds += 1;
+        }
+        r.pending.remove(&id);
         if entry.reach.replace(reach).is_some() { r.stats.thrash_rebuilds += 1; }
         let fits = bytes <= r.limit.unwrap_or(HOUSE_CACHE_BYTES);
         if (fits || r.fine.contains(&id))
@@ -1939,25 +1973,53 @@ pub(crate) fn exact(id: u32) -> Option<Rc<House>> {
 }
 
 pub(crate) fn fine_houses(tiles: impl Iterator<Item = ([i32; 2], [i32; 2])>) {
-    let mut added = REGISTRY.with_borrow_mut(|r| {
-        if r.lots.is_empty() { return Vec::new(); }
+    REGISTRY.with_borrow_mut(|r| {
+        if r.lots.is_empty() { return; }
         let mut fine = FastSet::default();
         for (lo, hi) in tiles {
-            for i in r.grid.area(lo, hi, r.lots.len()) { fine.insert(r.lots[i]); }
+            for i in r.grid.area(lo, hi, r.lots.len()) {
+                let id = r.lots[i];
+                if r.site(id).unwrap().overlaps(lo, hi) { fine.insert(id); }
+            }
         }
         let old = std::mem::replace(&mut r.fine, fine);
         for id in old.difference(&r.fine).copied().collect::<Vec<_>>() {
             if !r.cache.contains_key(&id) { r.unhang(id); }
         }
-        r.fine.difference(&old).copied().collect::<Vec<_>>()
+        r.pending = r.fine.iter().copied().filter(|id| !r.hung.contains_key(id)).collect();
     });
-    added.sort_unstable();
-    for id in added { exact(id); }
+}
+
+/// A worker can be asked for a complete tile before drawing any sectors. Only
+/// drain the part of the fine set intersecting that request.
+pub(crate) fn fit_tile(lo: [i32; 2], size: i32) {
+    if size <= 0 { return; }
+    let hi = lo.map(|v| v.saturating_add(size));
+    let ids = REGISTRY.with_borrow(|r| {
+        if r.pending.is_empty() { return Vec::new(); }
+        r.grid.area(lo, hi, r.lots.len()).into_iter().map(|i| r.lots[i])
+            .filter(|id| r.pending.contains(id) && r.site(*id).unwrap().overlaps(lo, hi)).collect()
+    });
+    for id in ids { exact(id); }
+}
+
+/// One optional draw-time build. Lamp reads take priority. Otherwise hang the
+/// nearest pending fittings. Collision, sector and damage queries bypass this.
+pub(crate) fn warm_house(id: u32, x: f64, z: f64) -> bool {
+    let Some(next) = REGISTRY.with_borrow(|r| {
+        if id != 0 { return (!r.cache.contains_key(&id)).then_some(id); }
+        r.pending.iter().copied().min_by_key(|id| {
+            let site = r.site(*id).unwrap();
+            let d = |i: usize, p: f64| p - p.clamp(site.low[i] as f64, site.high[i] as f64);
+            ((d(0, x).powi(2) + d(1, z).powi(2)) as u64, *id)
+        })
+    }) else { return false };
+    exact(next).is_some()
 }
 
 pub(crate) fn bounds(id: u32) -> Option<[f32; 6]> {
     REGISTRY.with_borrow(|r| {
-        if let Some(h) = r.site(id) { return Some(h.shell.bounds(5.0)); }
+        if let Some(h) = r.site(id) { return Some(h.shell.bounds(SITE_MARGIN)); }
         r.packs.get(&id).map(|p| p.reach)
     })
 }
@@ -1967,8 +2029,8 @@ pub(crate) fn hit_reach(id: u32, size: i32) -> Option<[f32; 6]> {
     reach(id)
 }
 
-fn shell(id: u32) -> Option<CoarseShell> {
-    REGISTRY.with_borrow(|r| r.site(id).map(|h| h.shell))
+fn shell(id: u32) -> Option<Rc<CoarseShell>> {
+    REGISTRY.with_borrow(|r| r.site(id).map(|h| h.shell.clone()))
 }
 
 thread_local! {
@@ -2070,9 +2132,10 @@ pub fn heap_bytes() -> usize {
         let reg = r.borrow();
         reg.packs.values().map(LandmarkPack::heap_bytes).sum::<usize>() + reg.faces.capacity() * 4
             + reg.stats.resident_bytes + reg.sites.capacity() * size_of::<Option<SiteEntry>>()
+            + reg.sites.iter().flatten().map(|h| h.shell.heap_bytes() + h.site.bays.capacity() * size_of::<crate::houses::BaySpec>()).sum::<usize>()
             + reg.cache.capacity() * size_of::<(u32, Resident)>()
             + reg.hung.capacity() * size_of::<(u32, Vec<u32>)>()
-            + (reg.hung.values().map(Vec::capacity).sum::<usize>() + reg.fallen.capacity() + reg.fine.capacity()) * 4
+            + (reg.hung.values().map(Vec::capacity).sum::<usize>() + reg.fallen.capacity() + reg.fine.capacity() + reg.pending.capacity()) * 4
             + reg.grid.heap_bytes() + reg.lots.capacity() * 4 + reg.keys.capacity() * 8
     })
 }
@@ -2269,7 +2332,7 @@ pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
             let fitting_key = site.key ^ u64::from(*wing).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             *wing += 1;
             stood.push((id, site.corner.map(|v| v.div_euclid(10)), site.foot, site.turn));
-            Some(SiteEntry { site: site.clone(), fitting_key, shell: CoarseShell::new(site), reach: None })
+            Some(SiteEntry::new(site, fitting_key))
         }).collect();
         reg.index_houses();
     });

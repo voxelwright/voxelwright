@@ -49,7 +49,7 @@ export interface DirectLightTarget {
 
 export interface AtmosphereDeps {
   march: Pick<Marcher, 'light' | 'liveSun' | 'sunFollows' | 'moon' | 'beacons' | 'span' | 'air' | 'rain'>
-  core: Pick<Core, 'hero_night' | 'hero_reach' | 'hero_line' | 'hero_mark' | 'hero_light' | 'hero_lamp' | 'whole_house'>
+  core: Pick<Core, 'hero_night' | 'hero_reach' | 'hero_line' | 'hero_mark' | 'hero_light' | 'hero_lamp' | 'whole_house' | 'bay_house_warm'>
   query: Pick<URLSearchParams, 'get' | 'has'>
   resetTaa: () => void
   stageWorkbench: boolean

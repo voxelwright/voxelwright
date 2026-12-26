@@ -21,6 +21,7 @@ use crate::bay::street_faces::StreetFace;
 use crate::bay::trees::{TREE_STRIDE, TreeWire};
 use crate::bay::upper_rooms::UpperWindowInfo;
 use crate::bodies::StepStats;
+use crate::landmarks::HouseStats;
 use crate::fittings::{FITTING_STRIDE, FittingWire};
 use crate::paged::{Bmd2Header, BrickRecord, Key, Publication, Upload};
 use crate::sbv::DynamicSbvDesc;
@@ -349,6 +350,7 @@ pub fn layout_json() -> String {
     layout!(s, DynamicSbvDesc, body_id, region_handle, pool_root, flags_lod, pos_x, pos_y, pos_z, voxel_scale, quat_x, quat_y, quat_z, quat_w, local_origin_x, local_origin_y, local_origin_z, extents_packed);
     layout!(s, FittingWire, id, meta, x32, y32, z32, yaw_mirror, width_height, out_mass, kinds01, kind2_pad, text_offset, text_len, anchor01, anchor23, seed, reserved);
     layout!(s, TreeWire, tree_id, meta, x32, y32, z32, rx32, ry32, rz32, yaw, seed, kinds, veil_y);
+    layout!(s, HouseStats, resident_bytes, resident_houses, builds, evictions, thrash_rebuilds, coarse_hits, recent_eviction_rebuilds);
     layout!(s, StepStats, substeps, slices, bodies, awake, ragdolls, projectiles, shock_waves, shrapnel, detonations, ballistic_events, born, rested, fractures, contacts, voxel_queries, pair_points, sector_builds, edits, support_jobs, support_left, support_done, gather_slices, solve_slices, cold_sectors, solve_cells, sync_releases, sync_cells, forced_jobs, forced_cells, far_sectors, far_solves, far_gathered, far_releases, far_cells, tall_columns, tall_solves, fuses_fired, far_left, rubble_cells, rubble_left, fire_cells, body_flames, water_cells, bay_columns, contact_builds, support_builds, far_builds, tall_builds, break_builds, rest_builds, tall_cells);
     s.pop(); // the last comma
     s.push_str("},\"streams\":{");

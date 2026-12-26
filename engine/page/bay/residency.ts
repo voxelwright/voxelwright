@@ -33,6 +33,7 @@ export function createResidency(
   { acquireTile, tileCache: { isBreadcrumbTile } }: Tiles, tally: Tally, opened: Core[],
   bridgesReady: (core: object) => Promise<void>,
   packs: Pick<StaticPacks, 'landmarkDemandBoxes' | 'getLandmarkPack'>,
+  updateHouseBudget: () => void,
 ) {
   const { HOLD } = env
   const { fromPage } = worker
@@ -432,7 +433,7 @@ export function createResidency(
   const retired = new WeakSet<object>()
   function dropped(core: object) {
     const at = opened.indexOf(core as Core)
-    if (at >= 0) opened.splice(at, 1)
+    if (at >= 0) { opened.splice(at, 1); updateHouseBudget() }
     // Invalidate every queued ingest before the shared fetch can settle.
     // A late manifest must not create a fresh map for this instance.
     retired.add(core)

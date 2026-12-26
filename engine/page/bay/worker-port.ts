@@ -28,6 +28,7 @@ export function createWorkerPort({ HOLD }: StreamContext, opened: Core[], clampW
   const levels = (): readonly Level[] => toldLevels
   const packs: WorkerPacks = {}
   const waiting = new Map<number, (s: Said) => void>()
+  let houseBudget = 0
   let asks = 0
   if (typeof document === 'undefined' && typeof self !== 'undefined') {
     // The page's first messages to a worker that streams the Bay (`{ wasm }` then `{ tiles, ... }`).
@@ -51,8 +52,13 @@ export function createWorkerPort({ HOLD }: StreamContext, opened: Core[], clampW
       packs.ackPacks = Boolean(told.ackPacks)
       packs.heroes = told.heroes; packs.squares = told.squares; packs.kerbs = told.kerbs; packs.bridges = told.bridges
       packs.landmarks = told.landmarks; packs.landmarkBoxes = told.landmarkBoxes; packs.tunnels = told.tunnels; packs.rules = told.rules
-      port.onmessage = (m: MessageEvent<Said | { memory: true } | { ping: number }>) => {
+      port.onmessage = (m: MessageEvent<Said | { houseBudget: number } | { memory: true } | { ping: number }>) => {
         // Answered at once, whatever this worker is waiting on: the page knows it is there (`silent`).
+        if ('houseBudget' in m.data) {
+          houseBudget = m.data.houseBudget
+          for (const core of opened) core.bay_house_cache_budget?.(houseBudget)
+          return
+        }
         if ('ping' in m.data) return port!.postMessage({ pong: m.data.ping })
         if ('memory' in m.data) return port!.postMessage({ memory: opened.reduce((n, c) => n + c.memory.buffer.byteLength, 0) })
         const s = m.data as Said
@@ -86,6 +92,7 @@ export function createWorkerPort({ HOLD }: StreamContext, opened: Core[], clampW
     fromPage, landmarkFromPage, portReady, wasmReady, levels, packs, acknowledgePacks,
     get initialBuild() { return initialBuild },
     get toldKeep() { return toldKeep },
+    get houseBudget() { return houseBudget },
     setKeep(keep: readonly number[]) { toldKeep = clampWorkerKeep(keep) },
     setLevels(levels: Level[]) { toldLevels = levels },
   }

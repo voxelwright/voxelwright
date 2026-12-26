@@ -722,7 +722,7 @@ pub fn post(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, head: i16)
 }
 
 /// How far an awning stands out and its hem hangs under its top line. Whole cells both, or its soffit is no cell thick.
-const OUT: i16 = 40;
+pub(super) const OUT: i16 = 40;
 pub const DROP: i16 = 24;
 /// Cloth on a light frame.
 const AWNING_KG: u16 = 12;

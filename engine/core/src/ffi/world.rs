@@ -730,6 +730,24 @@ pub extern "C" fn hero_light(sort: u32, which: usize) -> f32 {
     landmarks::light(sort, which).unwrap_or(f32::NAN)
 }
 
+/// Set this instance's share of the page's retained exact geometry.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_house_cache_budget(bytes: usize) {
+    landmarks::house_limit(bytes);
+}
+
+/// Live counters, reset on rule replacement. Read the buffer after this call.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_house_stats() -> *const landmarks::HouseStats {
+    landmarks::stats_ptr()
+}
+
+/// Warm one lamp source or, with id zero, one nearby fine tile fitting source.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_house_warm(id: u32, x: f64, z: f64) -> i32 {
+    i32::from(landmarks::warm_house(id, x, z))
+}
+
 /// Where the `i`th lamp of a landmark hangs that lights what is round it (`landmark_shapes::LandmarkShapes::lamp`), its own
 /// metres: 0 to 2 for u, y, w, and 3 for whether there is a roof over it. NaN past the last.
 #[unsafe(no_mangle)]
@@ -739,10 +757,13 @@ pub extern "C" fn hero_lamp(sort: u32, i: usize, which: usize) -> f32 {
 
 /// One number of the `i`th building that is made whole from rules (`houses`): 0 its landmark's number, 1 to 3 its foot in
 /// the world (x, y, z: cells), 4 how its `u` is turned from east to south, 5 and 6 how
-/// wide and deep its lot is (cells). NaN past the last.
+/// wide and deep its lot is (cells), 7..10 the padded local bounds (cells). NaN past the last.
 #[unsafe(no_mangle)]
 pub extern "C" fn whole_house(i: usize, which: usize) -> f64 {
     let sort = landmarks::HOUSES + i as u32;
+    if (7..=10).contains(&which) {
+        return landmarks::bounds(sort).map_or(f64::NAN, |r| f64::from(r[[0, 2, 3, 5][which - 7]]) * 10.);
+    }
     let all = || {
         let ([x, y, z, turn], [wide, deep]) = (crate::bay::stand(sort)?, landmarks::house_lot(sort)?);
         [f64::from(sort), x, y, z, turn, wide, deep].get(which).copied()

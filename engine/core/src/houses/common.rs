@@ -1079,6 +1079,7 @@ pub fn dig_level(site: &Site, lowest_floor: i16) -> i16 {
 /// Digs the lot footprint and finalises the [`House`].
 pub fn finish_house(mut b: Builder, site: &Site, plan: &Plan, right: bool, lowest_floor: i16, front_clear: i16, side_clear: i16) -> House {
     let (w, d) = (plan.w, plan.d);
+    b.house.window_grid = (site.seed, plan.first(), (plan.roof() - plan.first()) / i16::from(site.floors.max(1)));
     b.house.digs.push(Dig { lo: [0, 0], hi: [w, d], y: lowest_floor - 8 });
     let front_c = if site.on_street(FRONT) && !plan.seam_on(FRONT) { front_clear } else { 0 };
     let left_c = if plan.seam_on(LEFT) { 0 } else if plan.corner { side_clear } else { 8 };

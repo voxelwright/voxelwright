@@ -211,6 +211,7 @@ export function setBudgetTier(tier: BudgetTier, keepMode?: 'worker' | 'page'): B
   HOLD.pageKeep = [...BUDGET.pageKeep]
   HOLD.bytes = BUDGET.bytes
   worker.setKeep(BUDGET.keep)
+  if (owns && typeof document !== 'undefined') workers.shareHouseBudget()
   return BUDGET
 }
 /** What a tier's lookahead is asked for: the tier's seconds of travel, capped by its metres. */
@@ -262,12 +263,19 @@ const packs = createStaticPacks(env, requests, worker)
 export const tally = createTally()
 const tiles = createTiles(env, requests, manifest, worker, cache, packs, tally, streamCentre)
 const { tileCache, fixtures } = tiles
-const residency = createResidency(env, manifest, worker, cache, tiles, tally, opened, bridgesReady, packs)
-const preparation = createPreparation(env, packs, residency, tiles, opened, bridgesWait, query)
 const workers = createWorkers(env, cache, manifest, packs, tiles, opened, {
   get url() { return bootCoreURL },
   get module() { return bootCoreModule },
 })
+
+function updateHouseBudget() {
+  if (owns && typeof document !== 'undefined') workers.shareHouseBudget()
+  else if (worker.houseBudget) {
+    for (const core of opened) core.bay_house_cache_budget?.(worker.houseBudget)
+  }
+}
+const residency = createResidency(env, manifest, worker, cache, tiles, tally, opened, bridgesReady, packs, updateHouseBudget)
+const preparation = createPreparation(env, packs, residency, tiles, opened, bridgesWait, query, updateHouseBudget)
 
 export const { setFetchTimeout } = requests
 export const { where, water, lists, keepRaceCorridor, releasePointer, offlineTier } = manifest
