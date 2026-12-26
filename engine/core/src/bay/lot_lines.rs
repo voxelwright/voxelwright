@@ -106,15 +106,22 @@ impl Pack {
     /// Takes away what the survey has of building `i`, that a whole one stands in for: the half-metre cells of it that are
     /// neither on a whole building's lot nor another's. One of them left behind is a post as high as its roof.
     pub(super) fn clear_outline(&mut self, i: usize, lots: &[[LotLine; 4]]) {
-        // (A cell on the lot's edge has a part outside it.)
-        let on_lot = |x: i32, z: i32| lots.iter().any(|lot| lot.iter().all(|l| dot(sub([x as f32 + 0.5, z as f32 + 0.5], l.from), l.inward) > 4.0));
+        let cells = self.cells_about(i);
+        let (Some(&(_, low)), Some(&(_, high))) = (cells.first(), cells.last()) else { return };
+        // Reject a lot if even the furthest cell in the inward direction of one side falls short.
+        // Use the same half-cell offset and dot product at the extreme as at each cell, including on rotated lots.
+        let inside = |l: &LotLine, [x, z]: [i32; 2]| dot(sub([x as f32 + 0.5, z as f32 + 0.5], l.from), l.inward) > 4.0;
+        let local: Vec<_> = lots.iter().filter(|lot| lot.iter().all(|l| {
+            inside(l, [0, 1].map(|a| if l.inward[a] < 0.0 { low[a] } else { high[a] }))
+        })).collect();
+        let on_lot = |p| local.iter().any(|lot| lot.iter().all(|l| inside(l, p)));
         let gone = &self.buildings[i];
         let was = self.verts[gone.first..gone.first + gone.count].to_vec();
         let near: Vec<&Building> = self.buildings.iter()
             .filter(|b| b.stands() && (0..2).all(|a| b.low[a] < gone.high[a] + 8 && b.high[a] > gone.low[a] - 8))
             .collect();
-        let left = self.cells_about(i).into_iter()
-            .filter(|&(_, [x, z])| within(&was, x, z) && !on_lot(x, z) && !near.iter().any(|b| self.point_inside(b, x, z)))
+        let left = cells.into_iter()
+            .filter(|&(_, [x, z])| within(&was, x, z) && !on_lot([x, z]) && !near.iter().any(|b| self.point_inside(b, x, z)))
             .map(|(cell, _)| cell).collect();
         self.uncover(left, &was);
     }
@@ -175,13 +182,29 @@ impl Pack {
         let tw = self.tw;
         let at = |[k, j]: [i32; 2]| (j * tw + k) as usize;
         let middle = |[k, j]: [i32; 2]| [self.tx0 + k * self.tstep + self.tstep / 2, self.tz0 + j * self.tstep + self.tstep / 2];
-        let ground: Vec<(usize, Option<usize>)> = left.iter().map(|&[k, j]| {
-            let from = (1..=6i32).flat_map(|r| (-r..=r).flat_map(move |a| [[a, -r], [a, r], [-r, a], [r, a]])).map(|d| (d[0] * d[0] + d[1] * d[1], [k + d[0], j + d[1]]))
-                .filter(|(_, c)| c.iter().all(|v| (0..tw).contains(v)))
-                .filter(|&(_, c)| self.class[at(c)] & BUILT == 0 && { let [x, z] = middle(c); !within(was, x, z) })
-                .min_by_key(|e| e.0);
-            (at([k, j]), from.map(|(_, c)| at(c)))
-        }).collect();
+        let Some(&first) = left.first() else { return };
+        // Neighbouring searches share most of their samples. Test each unbuilt cell against this outline at most once.
+        let (mut low, mut high) = (first, first);
+        for cell in &left {
+            for a in 0..2 {
+                low[a] = low[a].min(cell[a]);
+                high[a] = high[a].max(cell[a]);
+            }
+        }
+        let [k0, j0] = low.map(|v| v - SEARCH);
+        let [width, height] = [0, 1].map(|a| high[a] - low[a] + 2 * SEARCH + 1);
+        let mut outside = vec![None; (width * height) as usize];
+        let mut eligible = |c @ [k, j]: [i32; 2]| {
+            if !(0..tw).contains(&k) || !(0..tw).contains(&j) || self.class[at(c)] & BUILT != 0 {
+                return false;
+            }
+            *outside[((j - j0) * width + k - k0) as usize].get_or_insert_with(|| {
+                let [x, z] = middle(c);
+                !within(was, x, z)
+            })
+        };
+        // Finish choosing sources before changing any ground.
+        let ground: Vec<_> = left.iter().map(|&c| (at(c), nearest_ground(c, &mut eligible).map(at))).collect();
         for (to, from) in ground {
             if let Some(from) = from {
                 (self.class[to], self.tint[to], self.top[to]) = (self.class[from], self.tint[from], self.top[from]);
@@ -190,6 +213,32 @@ impl Pack {
             }
         }
     }
+}
+
+const SEARCH: i32 = 6;
+
+/// Keep the first sample at equal distance, in ring order. A later ring can still beat an earlier corner.
+fn nearest_ground([k, j]: [i32; 2], mut eligible: impl FnMut([i32; 2]) -> bool) -> Option<[i32; 2]> {
+    let (mut best, mut from) = (i32::MAX, None);
+    for r in 1..=SEARCH {
+        if r * r >= best {
+            break;
+        }
+        for a in -r..=r {
+            let distance = r * r + a * a;
+            if distance >= best {
+                continue;
+            }
+            for [dx, dz] in [[a, -r], [a, r], [-r, a], [r, a]] {
+                let c = [k + dx, j + dz];
+                if eligible(c) {
+                    (best, from) = (distance, Some(c));
+                    break;
+                }
+            }
+        }
+    }
+    from
 }
 
 /// Whether the middle of a cell is inside an outline. A ring inside a ring is a yard.
