@@ -348,6 +348,7 @@ impl SquareBay {
         sill: i16,
         high: i16,
         wall_kind: Kind,
+        side_wins: [bool; 2],
         front_win: impl Fn(&mut Builder, &Paint, i16, i16, u8) -> u16,
         side_win: impl Fn(&mut Builder, &Paint, i16, i16, u8) -> u16,
         dress: impl Fn(usize, usize) -> u8,
@@ -382,12 +383,14 @@ impl SquareBay {
                 b.put(Solid::new(p.trim, [x, x + 2], [low, ceiling], [-4, WALL + 1]).fine().seen(NEAR));
                 b.put(Solid::new(p.trim, [room, room + 5], [low, ceiling], [WALL, WALL + 2]).fine().seen(NEAREST));
             }
-            // Crisp front wall and left/right 90-degree return walls.
+            // Crisp front wall and left/right 90-degree return walls spanning `o in [-self.out, 0]`:
+            // turn=6 maps `(la, lo) -> (-s + lo, -la)` so `la in [0, self.out]` covers `o in [-self.out, 0]`;
+            // turn=2 maps `(la, lo) -> (+s - lo, +la)` so `la in [-self.out, 0]` covers `o in [-self.out, 0]`.
             b.wall(wall_kind, [-s, s], [low, ceiling], [-self.out, -self.out + WALL], NEAR, 3);
             b.at(-f32::from(s), 0.0, 0.0, 6, |b| {
-                b.wall(wall_kind, [-self.out, 0], [low, ceiling], [0, WALL], NEAR, 3);
+                b.wall(wall_kind, [0, self.out], [low, ceiling], [0, WALL], NEAR, 3);
             });
-            b.at(f32::from(s), 0.0, -f32::from(self.out), 2, |b| {
+            b.at(f32::from(s), 0.0, 0.0, 2, |b| {
                 b.wall(wall_kind, [-self.out, 0], [low, ceiling], [0, WALL], NEAR, 3);
             });
             // Front bay window (can be wide grouped/ribbon or paired sash).
@@ -398,17 +401,21 @@ impl SquareBay {
                 let apron = panel(b, p.trim, p.accent, fw.min(self.w - 24), (eff_sill - 11).max(8));
                 b.stand(apron, 0.0, f32::from(low + 3), -f32::from(self.out), 0, false);
             }
-            // Side return sash windows when projection depth leaves clean piers.
+            // Side return sash windows when projection depth leaves clean piers and the cheek is clear of a party wall.
             if self.out >= 28 {
                 let sw = (self.out - 14).clamp(16, 24) & !1;
-                let left_w = side_win(b, p, sw, eff_high, dress(n, 1));
-                b.at(-f32::from(s), f32::from(low + eff_sill), -f32::from(self.out) * 0.5, 6, |b| {
-                    b.stand(left_w, 0.0, 0.0, 0.0, 0, false);
-                });
-                let right_w = side_win(b, p, sw, eff_high, dress(n, 2));
-                b.at(f32::from(s), f32::from(low + eff_sill), -f32::from(self.out) * 0.5, 2, |b| {
-                    b.stand(right_w, 0.0, 0.0, 0.0, 0, false);
-                });
+                if side_wins[0] {
+                    let left_w = side_win(b, p, sw, eff_high, dress(n, 1));
+                    b.at(-f32::from(s), f32::from(low + eff_sill), -f32::from(self.out) * 0.5, 6, |b| {
+                        b.stand(left_w, 0.0, 0.0, 0.0, 0, false);
+                    });
+                }
+                if side_wins[1] {
+                    let right_w = side_win(b, p, sw, eff_high, dress(n, 2));
+                    b.at(f32::from(s), f32::from(low + eff_sill), -f32::from(self.out) * 0.5, 2, |b| {
+                        b.stand(right_w, 0.0, 0.0, 0.0, 0, false);
+                    });
+                }
             }
         }
     }

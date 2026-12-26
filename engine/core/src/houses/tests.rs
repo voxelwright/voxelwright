@@ -3650,3 +3650,91 @@ fn r5f_audit_pack_door_changes() {
     println!("R5F_SUMMARY path={path} total={} changed={changed} unchanged={unchanged} dark_fail={dark_fail}", sites.len());
     assert_eq!(dark_fail, 0, "changed narrow 1-bay garage houses must have zero unreachable dark rooms");
 }
+
+#[test]
+fn r6f_square_bay_return_walls_and_flush_edges() {
+    use fittings::PANE;
+    use record::{BAY_SHAPE_SQUARE, FRONT};
+
+    // Reproduce exact Sunset/Parkside 6F geometries:
+    //  1. Flush-left mid-block (`b55676b5`: w=7.6 m, bay at=226q, w=144q, out=28q -> +s at 298q = 6q from w=304q)
+    //  2. Flush-right mid-block mirror (w=7.6 m, bay at=78q, w=144q, out=28q -> -s at 6q from 0)
+    //  3. Corner lot (`b7550ec0`: w=7.9 m, streets=front+left, bay at=220q, w=164q, out=24q -> +s at 302q)
+    //  4. Corner lot flush-left (`streets=front+left`, bay right against RIGHT party wall at w-4)
+    //  5. Mirrored right-corner lot (`streets=front+right`, bay flush near a=4)
+    let cases: [(&str, u16, u8, i16, i16, i16, bool, bool); 5] = [
+        ("flush_left_midblock", 760, 0b0001, 226, 144, 28, false, true),
+        ("flush_right_midblock", 760, 0b0001, 78, 144, 28, true, false),
+        ("corner_b7550ec0", 790, 0b0011, 220, 164, 24, false, false),
+        ("corner_flush_party", 790, 0b0011, 240, 144, 28, false, true),
+        ("mirrored_right_corner", 760, 0b0101, 76, 144, 28, true, false),
+    ];
+
+    for (label, w_cm, streets, bay_at, bay_w, bay_out, lo_is_party_flush, hi_is_party_flush) in cases {
+        let mut s = data_site(HouseStyle::ModernFlat, [w_cm, 1400], 1, streets, HouseTrade::Garages, 0, 136, 35, 0, 960, level_ground(40));
+        s.bays = vec![BaySpec { side: FRONT as u8, shape: BAY_SHAPE_SQUARE, at: bay_at, w: bay_w, out: bay_out }];
+        let h = make(&s);
+        let [first_m, roof_m, _] = CoarseShell::new(&s).heights();
+        let y_mid = first_m + 1.3;
+        let y_low = first_m + 0.35; // Below window sill (solid wall band on both cheeks even when out >= 28)
+        let w_m = f32::from(s.width) / Q;
+        let out_m = f32::from(bay_out) / Q;
+        let lo_a = f32::from(bay_at - bay_w / 2) / Q;
+        let hi_a = f32::from(bay_at + bay_w / 2) / Q;
+
+        // 1. ZERO floating fin in front of the bay (`o` from `-2*out` to `-out - 0.15 m`)!
+        let fin_o = -(out_m * 1.5);
+        for check_a in [lo_a + 0.05, (lo_a + hi_a) * 0.5, hi_a - 0.05] {
+            let k = h.kind_at((check_a, fin_o), y_mid, 0.1);
+            assert_eq!(k, 0, "{label}: floating fin in front of SquareBay at a={check_a:.2} o={fin_o:.2} y={y_mid:.2} (kind={k})");
+        }
+
+        // 2. BOTH return walls MUST be solid between main wall (`o = 0`) and bay front (`o = -out`)!
+        let cheek_o = -(out_m * 0.5);
+        let k_lo = h.kind_at((lo_a + 0.08, cheek_o), y_low, 0.1);
+        let k_hi = h.kind_at((hi_a - 0.08, cheek_o), y_low, 0.1);
+        assert_ne!(k_lo, 0, "{label}: missing -s return wall at a={:.2} o={cheek_o:.2} y={y_low:.2}", lo_a + 0.08);
+        assert_ne!(k_hi, 0, "{label}: missing +s return wall at a={:.2} o={cheek_o:.2} y={y_low:.2}", hi_a - 0.08);
+
+        // 3. ZERO backwards interior return wall protruding into the room at `o = +0.45 m` behind either cheek!
+        let wall_kind = crate::kinds::kind(crate::kinds::PLASTER, 136);
+        for (side_name, check_a) in [("-s", lo_a + 0.08), ("+s", hi_a - 0.08)] {
+            let k_in = h.kind_at((check_a, 0.45), y_mid, 0.1);
+            assert_ne!(k_in, wall_kind, "{label}: {side_name} cheek protrudes backwards into room at a={check_a:.2} o=0.45 y={y_mid:.2}");
+        }
+
+        // 4. ZERO overhang past a non-street party wall (`a < -0.05` when !LEFT street, `a > w + 0.05` when !RIGHT street)!
+        if streets & (1 << record::LEFT) == 0 {
+            for yi in [y_low, y_mid, roof_m - 0.15] {
+                let k = h.kind_at((-0.08, cheek_o), yi, 0.1);
+                assert_eq!(k, 0, "{label}: bay overhangs LEFT party wall at a=-0.08 y={yi:.2} (kind={k})");
+            }
+        }
+        if streets & (1 << record::RIGHT) == 0 {
+            for yi in [y_low, y_mid, roof_m - 0.15] {
+                let k = h.kind_at((w_m + 0.08, cheek_o), yi, 0.1);
+                assert_eq!(k, 0, "{label}: bay overhangs RIGHT party wall at a={:.2} y={yi:.2} (kind={k})", w_m + 0.08);
+            }
+        }
+
+        // 5. Flush party-wall cheeks must NOT punch a window facing straight into the neighbour!
+        if lo_is_party_flush {
+            let k = h.kind_at((lo_a + 0.08, cheek_o), y_mid, 0.1);
+            assert_ne!(k, PANE, "{label}: flush -s party cheek must not have a window pane");
+            assert_ne!(k, 0, "{label}: flush -s party cheek must remain solid wall at mid height");
+        }
+        if hi_is_party_flush {
+            let k = h.kind_at((hi_a - 0.08, cheek_o), y_mid, 0.1);
+            assert_ne!(k, PANE, "{label}: flush +s party cheek must not have a window pane");
+            assert_ne!(k, 0, "{label}: flush +s party cheek must remain solid wall at mid height");
+        }
+
+        // 6. Walkability preserved (zero unreachable rooms).
+        let cells = Cells::of(&h, &s);
+        let sa = w_m * 0.5;
+        let sy = s.ground(0, sa * Q) / Q;
+        let walked = cells.walked(cell([sa, sy, -1.3]));
+        let dark = dark_rooms(&h, &walked);
+        assert!(dark.is_empty(), "{label}: unreachable rooms: {dark:?}");
+    }
+}

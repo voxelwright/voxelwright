@@ -1154,10 +1154,10 @@ pub fn clip_party_overhangs(b: &mut Builder, plan: &Plan, top_margin: i16) {
     let y = [plan.first() - 60, plan.top() + top_margin];
     if !plan.corner && !plan.seam_on(LEFT) {
         b.cut([-60, 0], y, [-90, 4]);
-        if !plan.right_street && !plan.seam_on(RIGHT) {
-            b.cut([plan.w, plan.w + 60], y, [-90, 4]);
-        }
-    } else if plan.wing_seams != 0 && !plan.right_street && !plan.seam_on(RIGHT) {
+    }
+    // Preserve legacy Edwardian's corner fingerprint (`top_margin == 8`, `wing_seams == 0`) while clipping
+    // flush-edge bays/cornices on every data-driven or multi-wing party wall (#2580).
+    if !plan.right_street && !plan.seam_on(RIGHT) && (!plan.corner || plan.wing_seams != 0 || top_margin > 8) {
         b.cut([plan.w, plan.w + 60], y, [-90, 4]);
     }
 }
@@ -2118,6 +2118,25 @@ pub fn build_upper_layout(
                 }
                 EffectiveBay::Square => {
                     let sq = SquareBay { w: pb.w, out: pb.out };
+                    let (lo_open, hi_open) = match target_side {
+                        FRONT => (
+                            (plan.corner && !plan.seam_on(LEFT)) || (pb.at - pb.w / 2 >= 20),
+                            (plan.right_street && !plan.seam_on(RIGHT)) || (plan.w - (pb.at + pb.w / 2) >= 20),
+                        ),
+                        LEFT => (
+                            (plan.back_street && !plan.seam_on(BACK)) || (plan.d - (pb.at + pb.w / 2) >= 20),
+                            (site.on_street(FRONT) && !plan.seam_on(FRONT)) || (pb.at - pb.w / 2 >= 20),
+                        ),
+                        RIGHT => (
+                            (site.on_street(FRONT) && !plan.seam_on(FRONT)) || (pb.at - pb.w / 2 >= 20),
+                            (plan.back_street && !plan.seam_on(BACK)) || (plan.d - (pb.at + pb.w / 2) >= 20),
+                        ),
+                        BACK => (
+                            (plan.right_street && !plan.seam_on(RIGHT)) || (plan.w - (pb.at + pb.w / 2) >= 20),
+                            (plan.corner && !plan.seam_on(LEFT)) || (pb.at - pb.w / 2 >= 20),
+                        ),
+                        _ => (true, true),
+                    };
                     b.at(a, 0.0, o, turn, |b| {
                         let side_mode = match win_mode {
                             EffectiveWin::VictorianSash => EffectiveWin::VictorianSash,
@@ -2131,6 +2150,7 @@ pub fn build_upper_layout(
                             sill,
                             high,
                             bay_wall,
+                            [lo_open, hi_open],
                             |b, p, w, h, d| {
                                 let panes = if w >= 80 { 3 } else { 2 };
                                 build_window_part_orn(b, p, win_mode, w, h, panes, w >= 60, arched, tripartite, d)
