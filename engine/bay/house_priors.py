@@ -167,10 +167,9 @@ def features(building):
         shopfront = "place"
     elif (use == "shops" or (use == "mixed" and not small_modern_mixed)) and not uncorroborated_land_use:
         shopfront = "land_use"
-    elif trades and use not in ("house", "apartments"):
-        # Resident-registered retail/food LLCs at multi-unit `apartments` with zero street map pins do not create shops (#2580).
-        shopfront = "trade"
     else:
+        # Round 6K: NAICS business registration alone (without map pins or commercial `shops`/`mixed` land-use)
+        # had 0/9 real street shopfronts across flats, apartments, industry, office, and unknown buildings (#2580).
         shopfront = "none"
     return {
         "era": era, "year_status": facts["year_status"] if own else f"parcel_{parcel}", "period": period,

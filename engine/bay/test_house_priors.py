@@ -49,17 +49,16 @@ class ImprovedPriors(unittest.TestCase):
         self.assertEqual(prior_1929["bay"], "none")
         self.assertNotIn("fascia", prior_1929["sockets"])
 
-        # Apartments with trade-only NAICS and zero street map pins do not invent street storefronts (#2580),
-        # while mixed-use parcels and flats with storefront NAICS still keep shopfronts.
+        # Apartments and flats with trade-only NAICS and zero street map pins do not invent street storefronts
+        # (Round 4 + Round 6K), while mixed-use parcels with storefront NAICS still keep shopfronts.
         apt_food = building(42, year_built=1925, use="apartments", units=12, registered_naics=["531110", "722513"], place_categories=[])
         apt_multi = building(43, year_built=1925, use="apartments", units=12, registered_naics=["812112", "445110"], place_categories=[])
         small_apt = building(44, year_built=1925, use="apartments", units=6, registered_naics=["812112"], place_categories=[])
-        for row in (apt_food, apt_multi, small_apt):
+        flats_food = building(46, year_built=1925, use="flats", units=2, registered_naics=["722513"], place_categories=[])
+        for row in (apt_food, apt_multi, small_apt, flats_food):
             self.assertNotEqual(hp.predict_prior(row)["rules"]["ground"], "shop", row["facts"])
         mixed_salon = building(45, year_built=1925, use="mixed", units=12, registered_naics=["812112"], place_categories=[])
-        flats_food = building(46, year_built=1925, use="flats", units=2, registered_naics=["722513"], place_categories=[])
-        for row in (mixed_salon, flats_food):
-            self.assertEqual(hp.predict_prior(row)["rules"]["ground"], "shop", row["facts"])
+        self.assertEqual(hp.predict_prior(mixed_salon)["rules"]["ground"], "shop", mixed_salon["facts"])
 
         # Map pins alone on industrial buildings must never manufacture fictional street storefronts.
         ind_pin_lab = building(
@@ -528,11 +527,11 @@ class TierBAndHoldoutGuards(unittest.TestCase):
                              registered_naics=["455000", "53110"], place_categories=[])
         self.assertNotEqual(hp.predict_prior(apt_trade)["rules"]["ground"], "shop")
 
-        # Control: flats with a storefront NAICS trade are unaffected by the apartment-only guard.
+        # Round 6K: flats with NAICS registration alone and zero street map pins also stay non-shop.
         flats_trade = building(802, hood="Mission", year_built=1925, use="flats", units=2,
                                storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=8.0,
                                registered_naics=["722511"], place_categories=[])
-        self.assertEqual(hp.predict_prior(flats_trade)["rules"]["ground"], "shop")
+        self.assertNotEqual(hp.predict_prior(flats_trade)["rules"]["ground"], "shop")
 
         # 2. `shops` and `mixed` parcels with BOTH empty places and empty NAICS must not get shops.
         empty_shops = building(803, hood="Hayes Valley", year_built=1932, use="shops", units=4,
@@ -669,13 +668,13 @@ class TierBAndHoldoutGuards(unittest.TestCase):
 
     def test_round6c_guessed_shop_does_not_lower_census_storeys(self):
         # 1. Exact `b4f4fec0` geometry: 1963 4-unit residential flats, no assessor storeys, measured=3, eave=9.5 m,
-        #    no street map pins, only NAICS `4445` (`shopfront == "trade"`). A guessed trade shop must NEVER cut 3 -> 2!
+        #    no street map pins, only NAICS `4445`. Registration alone neither invents a shop (6K) nor cuts 3 -> 2 (6C)!
         guessed_flat = building(
             840, year_built=1963, use="flats", units=4,
             storeys_assessor=None, storeys_measured=3, eave_m=9.5, site_relief_m=0.1,
             width_m=7.8, place_categories=[], registered_naics=["4445"],
         )
-        self.assertEqual(hp.features(guessed_flat)["shopfront"], "trade")
+        self.assertEqual(hp.features(guessed_flat)["shopfront"], "none")
         self.assertEqual(hp.estimate_floors(guessed_flat), 3)
 
         # 2. Same guessed trade shop with hidden rear drop: must use 3.0 m residential ground height, not 3.8 m commercial!
@@ -702,6 +701,38 @@ class TierBAndHoldoutGuards(unittest.TestCase):
         )
         self.assertEqual(hp.features(confirmed_landuse_shop)["shopfront"], "land_use")
         self.assertEqual(hp.estimate_floors(confirmed_landuse_shop), 2)
+
+    def test_round6k_no_shopfront_from_naics_registration_alone_outside_shops_mixed(self):
+        # Round 6K: 0/9 readable trade-only non-shops/mixed buildings show a street shopfront
+        # (flats b4f4fec0, R4 apartments, industry/office/unknown). NAICS registration alone never invents a shop.
+        for idx, (use, naics) in enumerate([
+            ("flats", ["4445"]),
+            ("flats", ["531110", "722513"]),
+            ("industry", ["202253", "44"]),
+            ("office", ["449110"]),
+            ("unknown", ["722515"]),
+            ("apartments", ["722511"]),
+            ("house", ["4445"]),
+        ]):
+            b = building(
+                850 + idx, year_built=1961, use=use, units=4 if use == "flats" else 1,
+                storeys_assessor=2, storeys_measured=2, eave_m=7.5, width_m=8.0,
+                place_categories=[], registered_naics=naics,
+            )
+            f = hp.features(b)
+            self.assertEqual(f["shopfront"], "none", f"trade-only {use} ({naics}) must not invent shopfront (got {f['shopfront']})")
+            self.assertFalse(hp._has_shopfront_ground(f), f"trade-only {use} must not force shop ground")
+
+        # Positive control: commercial `shops` and `mixed` corroborated by NAICS keep `shopfront == "land_use"`.
+        for idx, use in enumerate(("shops", "mixed")):
+            b = building(
+                860 + idx, year_built=1935, use=use, units=6,
+                storeys_assessor=2, storeys_measured=2, eave_m=7.5, width_m=14.0,
+                place_categories=[], registered_naics=["722511"],
+            )
+            f = hp.features(b)
+            self.assertEqual(f["shopfront"], "land_use", f"{use} corroborated by NAICS must keep shopfront='land_use'")
+            self.assertTrue(hp._has_shopfront_ground(f))
 
 
 if __name__ == "__main__":
