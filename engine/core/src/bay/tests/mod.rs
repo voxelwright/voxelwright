@@ -7344,3 +7344,77 @@ fn kept_columns_answer_as_fresh_ones() {
     assert!(built <= 2 * places.len(), "{built} columns worked out for {} places", places.len());
     clear();
 }
+
+/// Whole-building street aprons (`landmarks::paves` / `apron_cap_ground`) must stop strictly at the real kerb:
+/// they pave leftover yard/earth setbacks between the facade and sidewalk, but NEVER overwrite `ROAD` asphalt
+/// past the kerb with stepped concrete pavement or shave roadway elevation when a sidewalk is narrower than `front_clear` (#2580).
+#[test]
+fn whole_house_apron_never_paves_or_shaves_road_past_kerb() {
+    clear();
+    // Site 1: corner at (x=240, z=112 cells -> 2400, 1120 cm), 1.2 m south of the ROAD/PAVEMENT kerb at z=100
+    // in `pack()`, so its 2.0 m front_clear extends 0.8 m into ROAD (`z = 92..99`). Its foot (140) is below the
+    // raw terrain height at x=300 (160 cells), exercising both `landmarks::paves` and `apron_cap_ground`.
+    let mut s1 = crate::houses::Site::level([2400, 1120], 0, 140);
+    s1.key = 101;
+    s1.width = 480;
+    s1.depth = 480;
+    s1.style = 3; // StuccoApartment
+    s1.floors = 0;
+    s1.streets = 1 << crate::houses::record::FRONT;
+    s1.trade = crate::houses::record::CAFE;
+    s1.eave_2dm = 27;
+    s1.seed = 55;
+
+    // Site 2: recessed into YARD (`z = 160` cells = 1600 cm, `x = 400` cells = 4000 cm) with foot 180 below raw
+    // terrain at x=460 (192 cells), so `z = 154` (YARD) MUST still be paved CONCRETE (`kerb == 1`) and capped.
+    let mut s2 = s1.clone();
+    s2.key = 102;
+    s2.corner = [4000, 1600];
+    s2.foot = 180;
+
+    let mut wrl = PlaceRules::default().encode_wrl1();
+    wrl.extend_from_slice(&crate::houses::record::encode(&[s1, s2]));
+
+    STATE.with(|st| *st.room.borrow_mut() = wrl);
+    assert_eq!(load_rules(), 0);
+    STATE.with(|st| *st.room.borrow_mut() = pack());
+    assert_eq!(load(), 1);
+
+    let heroes_copy: Vec<Hero> = STATE.with(|st| st.heroes.borrow().clone());
+    assert!(!heroes_copy.is_empty(), "HSE1 sites must register heroes");
+
+    STATE.with(|st| {
+        state_with_ref(&st.packs, |packs| {
+            // 1. Inside front_clear on ROAD past the kerb (`x=300, z=96`, 40 cm into ROAD): MUST stay ASPHALT (`kerb == 0`) and unshaved (g == 160)!
+            let raw_road_g = packs[0].ground(300, 96);
+            assert_eq!(raw_road_g, 160);
+            let road_col = column(packs, 300, 96, 1);
+            assert_eq!(
+                crate::kinds::material(road_col.ground),
+                crate::kinds::ASPHALT,
+                "whole-house front_clear overhanging a narrow sidewalk must never overwrite ROAD with concrete (got ground={}, kerb={})",
+                road_col.ground,
+                road_col.kerb,
+            );
+            assert_eq!(road_col.kerb, 0, "ROAD cell past kerb must stay flush (kerb == 0)");
+            assert_eq!(road_col.g, raw_road_g, "ROAD cell past kerb must not be shaved by apron_cap_ground");
+            let road_owned = owned_column(packs, &[0], &heroes_copy, &[], &[], &[], &[], false, 300, 96, 1, 1);
+            assert_eq!(crate::kinds::material(road_owned.ground), crate::kinds::ASPHALT, "owned_column ROAD cell must stay ASPHALT");
+            assert_eq!(road_owned.kerb, 0, "owned_column ROAD cell must stay kerb == 0");
+            assert_eq!(road_owned.g, raw_road_g, "owned_column ROAD cell must not be shaved by apron_cap_ground");
+            let (road_y, _) = footing_uncached(packs, 300, 96);
+            assert_eq!(road_y, raw_road_g + 1, "footing_uncached on ROAD must stay flush without kerb step or apron shave");
+
+            // 2. Inside front_clear on YARD setback (`x=460, z=154`, between facade z=160 and sidewalk z=150): MUST still pave concrete & cap DEM mound!
+            let raw_yard_g = packs[0].ground(460, 154);
+            assert_eq!(raw_yard_g, 192);
+            let yard_col = column(packs, 460, 154, 1);
+            assert_eq!(crate::kinds::material(yard_col.ground), crate::kinds::CONCRETE, "YARD setback inside front_clear must still be paved concrete");
+            assert_eq!(yard_col.kerb, 1, "paved YARD setback must carry sidewalk kerb height");
+            assert!(yard_col.g < raw_yard_g, "YARD setback mound must still be shaved by apron_cap_ground (got {} vs raw {})", yard_col.g, raw_yard_g);
+        })
+    });
+    assert_eq!(ground(300, 96), 160, "bay::ground on ROAD past kerb must stay unshaved");
+    assert!(ground(460, 154) < 192, "bay::ground on YARD setback must still be shaved by apron_cap_ground");
+    reset();
+}
