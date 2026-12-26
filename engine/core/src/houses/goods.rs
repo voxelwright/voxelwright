@@ -468,22 +468,30 @@ pub fn salon_waiting(b: &mut Builder, leather: Kind) -> u16 {
     })
 }
 
-/// A face-out rail with three hanging outfits. Each neck joins a hanger
+/// A face-out rail with one hanger every 27 q. Each neck joins a hanger
 /// on the crossbar. The sleeves, hems and air below remain distinct.
-pub fn clothes_rail(b: &mut Builder) -> u16 {
-    b.thing("clothes rail".into(), |b| {
+pub fn clothes_rail(b: &mut Builder, outfits: i16) -> u16 {
+    b.thing(format!("clothes rail {outfits}"), |b| {
+        let half = ((outfits - 1) * 27 + 1) / 2 + 18;
         let iron = kind(STEEL, grey(11));
         // A 4 q bar can become diagonally disconnected on the rotated 10 cm
         // collision grid. Keep the section wider than one cell diagonal.
-        for x in [-45, 39] {
+        for x in [-half, half - 6] {
             put(b, iron, [x, x + 6], [0, 4], [0, 22]);
             put(b, iron, [x, x + 6], [4, 74], [8, 14]);
         }
-        put(b, iron, [-45, 45], [68, 74], [8, 14]);
+        put(b, iron, [-half, half], [68, 74], [8, 14]);
         // A lower rail behind the clothes ties the uprights together and
         // supports the longer hems within the cloth's hanging span.
-        put(b, iron, [-45, 45], [24, 32], [3, 10]);
-        for (x, hue, hem) in [(-27, 14, 29), (0, 0, 12), (27, 3, 24)] {
+        put(b, iron, [-half, half], [24, 32], [3, 10]);
+        // Support the longer span under the brace, behind the hems.
+        if outfits > 3 {
+            put(b, iron, [-4, 4], [0, 4], [0, 22]);
+            put(b, iron, [-4, 4], [4, 24], [2, 8]);
+        }
+        for i in 0..outfits {
+            let x = i * 27 - half + 18;
+            let (hue, hem) = [(14, 29), (0, 12), (3, 24)][i as usize % 3];
             let cloth = kind(PLASTER, colour(hue, 5));
             put(b, iron, [x - 3, x + 3], [63, 68], [8, 14]);
             put(b, kind(WOOD, colour(2, 6)), [x - 7, x + 7], [60, 63], [8, 14]);

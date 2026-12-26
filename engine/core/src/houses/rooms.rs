@@ -502,6 +502,26 @@ fn retail_rooms(b: &mut Builder, p: &Paint, plan: &Plan, z: &GroundZone) -> (Roo
     (shop, stock)
 }
 
+/// Centre a station on a real front pane, even when a pier splits the
+/// display in half. The facade is placed but the house is not tiled yet.
+fn front_station(b: &Builder, plan: &Plan, shop: Room, centre: i16) -> i16 {
+    let h = &b.house;
+    h.places.iter().filter_map(|place| {
+        if place.at[2] != 0 || place.lo[1] > shop.y + 60 || place.hi[1] < shop.y + 60 {
+            return None;
+        }
+        let a = place.at[0] / PLACED as i16;
+        let a = if b.is_mirrored() { plan.w - a } else { a };
+        // Keep both sides of the chair accessible, including at a split pane.
+        if a < shop.a[0] + 48 || a > shop.a[1] - 48 {
+            return None;
+        }
+        let part = &h.parts[usize::from(place.part)];
+        let solids = &h.solids[part.first as usize..(part.first + part.count) as usize];
+        solids.iter().any(|s| s.kind == PANE).then_some(a)
+    }).min_by_key(|&a| (a - centre).abs()).unwrap_or(centre)
+}
+
 /// The wide plan guarantees at least 200 q clear width, 272 q sales depth
 /// and a stockroom. Keep the through aisle on the entrance side of each room.
 fn fitted_shop(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZone, usage: ShopUse) {
@@ -509,41 +529,57 @@ fn fitted_shop(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZo
     let stock = stock.expect("divided shops have a staff room");
     let back = shop.o[1];
     let door_right = z.door_mid > shop.mid().0;
-    let side = if door_right { Side::Left } else { Side::Right };
+    let (side, entry) = if door_right { (Side::Left, Side::Right) } else { (Side::Right, Side::Left) };
     let across = |offset| if door_right { z.a[0] + offset } else { z.a[1] - offset };
     let glass = (door_right && plan.corner && z.a[0] == WALL) || (!door_right && plan.right_street && z.a[1] == plan.w - WALL);
+    // From the end pier to the door surround (22 q half-door and 14 q pier).
+    let span = (z.door_mid - across(12)).abs() - 36;
+    let centre = across(12 + span / 2);
     let shade = kind(PLASTER, WHITE);
     match usage {
         ShopUse::Salon => {
             let counter = styling_counter(b);
             let leather = kind(PLASTER, colour([0, 10, 15][idx], 8));
             let chair = styling_chair(b, leather);
-            let inset = if glass { 36 } else { 0 };
             let waiting = salon_waiting(b, leather);
-            shop.set(b, Side::Front, across(72), 8, waiting);
-            // Leave space at both ends and between stations for working from the side.
-            let count = if back >= 380 { 4 } else { 3 };
-            for i in 0..count {
-                let o = 104 + (back - 164) * i / (count - 1);
-                shop.set(b, side, o, inset, counter);
-                shop.set(b, side, o, inset + 50, chair);
+            shop.set(b, entry, 130, 0, waiting);
+            let front = front_station(b, plan, shop, centre);
+            shop.set(b, Side::Back, front, back - 100, counter);
+            shop.set(b, Side::Back, front, back - 50, chair);
+            shop.ground_light(b, (front, 64), shade, 0.7);
+
+            // At a return window the mirrors face out across a working aisle.
+            // A solid side wall can carry the cabinets directly.
+            let (wall, inset) = if glass { (entry, shop.wide() - 110) } else { (side, 0) };
+            let rows = if back >= 380 { 3 } else { 2 };
+            for i in 0..rows {
+                // Leave 35 q between the last worktop and the stock wall for the turn.
+                let o = 144 + (back - 204) * i / (rows - 1);
+                shop.set(b, wall, o, inset, counter);
+                shop.set(b, wall, o, inset + 50, chair);
             }
         }
         ShopUse::Boutique => {
-            let rail = clothes_rail(b);
-            // Face the window and leave clear floor on both sides of the inner rails.
-            let rows = if back >= 380 { 3 } else { 2 };
-            for i in 0..rows {
-                let o = 36 + (back - 200) * i / (rows - 1);
-                b.stand(rail, f32::from(across(78)), f32::from(shop.y), f32::from(o), 4, false);
+            // Size the first rail to the glazed span. Customers browse it
+            // from inside, with an uninterrupted path beside the door.
+            let front = clothes_rail(b, (span + 4) / 27);
+            shop.set(b, Side::Back, centre, back - 36, front);
+            shop.ground_light(b, (centre, 24), shade, 0.7);
+            let rail = clothes_rail(b, 3);
+            if glass {
+                shop.set(b, entry, 141, shop.wide() - 126, rail);
+            } else {
+                let gap = if back >= 380 { (back - 200) / 2 } else { back - 200 };
+                shop.set(b, Side::Back, across(78), back - 36 - gap, rail);
+            }
+            if back >= 380 {
+                shop.set(b, Side::Back, across(78), 144, rail);
             }
             let desk = wrap_desk(b);
             shop.set(b, side, back - 76, 40, desk);
         }
     }
-    for o in [back / 4, back * 3 / 4] {
-        shop.ground_light(b, (shop.mid().0, o), shade, 0.7);
-    }
+    shop.ground_light(b, (shop.mid().0, back * 3 / 4), shade, 0.7);
     let rack = linen_rack(b, usage == ShopUse::Salon);
     stock.set(b, Side::Back, stock.mid().0, 0, rack);
     stock.ground_light(b, stock.mid(), shade, 0.7);

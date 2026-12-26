@@ -290,7 +290,7 @@ fn check_output(site: &Site, h: &House, uses: Option<[ShopUse; 3]>) {
         let (a, o) = local(i, j);
         (a / Q, o / Q)
     });
-    let reach = |door, lo, hi, hall| {
+    let reach = |door, lo, hi, hall: bool| {
         let y = floor(door);
         let [i, j] = grid(x(door), -32);
         let py = (y / 4 - 3..=y / 4 + 3).find(|&t| cells.held(i, t - 1, j) && cells.stands(i, t, j)).expect("pavement");
@@ -314,7 +314,12 @@ fn check_output(site: &Site, h: &House, uses: Option<[ShopUse; 3]>) {
         cells
             .walked_within(start, |i, t, j| {
                 let (a, o) = position(i, j);
-                if o < 24.0 {
+                // At the display the inner face is at 8 q. A standing
+                // centre 10 q beyond it can work behind a front chair.
+                // Keep the recessed entrance and all controls confined as before.
+                let display = uses.is_some() && !hall && (a - door as f32).abs() >= 36.0;
+                let inside = if display { 18.0 } else { 24.0 };
+                if o < inside {
                     return o >= -40.0 && (a - door as f32).abs() <= 10.0 && (4 * t - y).abs() <= 12;
                 }
                 if o >= (d - 8) as f32 {
@@ -409,54 +414,99 @@ fn check_output(site: &Site, h: &House, uses: Option<[ShopUse; 3]>) {
             supported(mid, d - 20);
             fitting(mid + 16, d - 20, 5, kind(PLASTER, if usage == ShopUse::Salon { WHITE } else { colour(14, 3) }));
             approach(mid, d - 48);
-            for o in [back / 4, back * 3 / 4, (back + 5 + d - 8) / 2] {
-                assert!(h.lamps.iter().any(|l| l.at == [x(mid) as f32, (y + 92) as f32, o as f32]));
+            let span = hi - lo - 86;
+            let centre = across(12 + span / 2);
+            let lamp = |a, o| assert!(h.lamps.iter().any(|l| l.at == [x(a) as f32, (y + 92) as f32, o as f32]));
+            lamp(mid, back * 3 / 4);
+            lamp(mid, (back + 5 + d - 8) / 2);
+            // A straight, standing route beside the fittings before turning
+            // across the clear rear aisle to the central stock door.
+            for o in (80..back - 24).step_by(8) {
+                approach(across(hi - lo - 52), o);
+            }
+            // Cross behind the last fixture into the stock doorway, including
+            // the 200 q corner room where the mirror stands in line with it.
+            for offset in ((hi - lo) / 2..=hi - lo - 52).step_by(4) {
+                approach(across(offset), back - 17);
             }
             match usage {
                 ShopUse::Salon => {
-                    let inset = if corner { 36 } else { 0 };
-                    let a = |v| across(inset + v);
                     let leather = kind(PLASTER, colour([0, 10, 15][idx], 8));
-                    supported(across(72), 32);
-                    fitting(across(72), 32, 16, leather);
-                    fitting(across(72) + 28, 28, 52, kind(STEEL, grey(12)));
-                    approach(across(72), 68);
-                    let n = if back >= 380 { 4 } else { 3 };
-                    for i in 0..n {
-                        let o = 104 + (back - 164) * i / (n - 1);
-                        // Mirror, backing, worktop and product, then footrest, pedestal, seat and back in order.
-                        supported(a(8), o);
-                        fitting(a(2), o, 60, kind(WOOD, colour(2, 8)));
-                        fitting(a(7), o, 60, kind(GLASS, grey(1)));
-                        fitting(a(12), o, 37, kind(STEEL, grey(1)));
-                        fitting(a(12), o + if right { 18 } else { -18 }, 44, kind(PLASTER, colour(14, 4)));
-                        supported(a(50), o);
-                        fitting(a(27), o, 7, kind(STEEL, grey(4)));
-                        fitting(a(50), o, 10, kind(STEEL, grey(4)));
-                        fitting(a(50), o, 20, leather);
-                        fitting(a(60), o, 36, leather);
-                        assert_eq!(solid(a(42), o, y + 36), 0);
-                        approach(a(80), o);
-                        approach(a(46), o + 28);
+                    let sign = if right { 1 } else { -1 };
+                    let width = hi - lo;
+                    supported(across(width - 12), 130);
+                    fitting(across(width - 12), 130, 16, leather);
+                    fitting(across(width - 12), 130 - 28 * sign, 52, kind(STEEL, grey(12)));
+                    approach(across(width - 48), 130);
+                    // Use the lamp as the datum, then verify the whole station below it.
+                    let front = h.lamps.iter().find_map(|l| {
+                        let [a, _, o] = l.at;
+                        let a = x(a as i32);
+                        (o == 64.0 && (lo..hi).contains(&a) && l.at[1] == (y + 92) as f32).then_some(a)
+                    }).expect("lamp over the front chair");
+                    let station = |a, o, da, do_| {
+                        let point = |out, along| (a + da * out + do_ * along, o + do_ * out - da * along);
+                        let sample = |out, along, dy, k| {
+                            let (a, o) = point(out, along);
+                            fitting(a, o, dy, k);
+                        };
+                        let visit = |out, along| {
+                            let (a, o) = point(out, along);
+                            approach(a, o);
+                        };
+                        for out in [8, 50] {
+                            let (a, o) = point(out, 0);
+                            supported(a, o);
+                        }
+                        sample(2, 0, 60, kind(WOOD, colour(2, 8)));
+                        sample(7, 0, 60, kind(GLASS, grey(1)));
+                        sample(12, 0, 37, kind(STEEL, grey(1)));
+                        sample(12, 18, 44, kind(PLASTER, colour(14, 4)));
+                        sample(27, 0, 7, kind(STEEL, grey(4)));
+                        sample(50, 0, 10, kind(STEEL, grey(4)));
+                        sample(50, 0, 20, leather);
+                        sample(60, 0, 36, leather);
+                        let (clear_a, clear_o) = point(42, 0);
+                        assert_eq!(solid(clear_a, clear_o, y + 36), 0);
+                        visit(80, 0);
+                        visit(46, 30);
+                        visit(46, -30);
+                    };
+                    station(front, 100, 0, -1);
+                    let rows = if back >= 380 { 3 } else { 2 };
+                    for i in 0..rows {
+                        let o = 144 + (back - 204) * i / (rows - 1);
+                        station(across(if corner { 110 } else { 0 }), o, if corner { sign } else { -sign }, 0);
                     }
                 }
                 ShopUse::Boutique => {
-                    let n = if back >= 380 { 3 } else { 2 };
-                    for i in 0..n {
-                        let o = 25 + (back - 200) * i / (n - 1);
-                        for a in [across(36), across(120)] {
-                            supported(a, o);
-                            fitting(a, o, 42, kind(STEEL, grey(11)));
+                    lamp(centre, 24);
+                    let rail = |a, o, da, do_, count| {
+                        let half = ((count - 1) * 27 + 1) / 2 + 18;
+                        for end in [3 - half, half - 3] {
+                            supported(a + da * end, o + do_ * end);
+                            fitting(a + da * end, o + do_ * end, 42, kind(STEEL, grey(11)));
                         }
-                        for (offset, hue) in [(-27, 14), (0, 0), (27, 3)] {
-                            let a = across(78) - offset;
+                        for i in 0..count {
+                            let offset = i * 27 - half + 18;
+                            let (a, o) = (a + da * offset, o + do_ * offset);
+                            let cloth = kind(PLASTER, colour([14, 0, 3][i as usize % 3], 5));
                             fitting(a, o, 71, kind(STEEL, grey(11)));
                             fitting(a, o, 65, kind(STEEL, grey(11)));
-                            fitting(a, o, 38, kind(PLASTER, colour(hue, 5)));
-                            fitting(a + 10, o, 54, kind(PLASTER, colour(hue, 5)));
+                            fitting(a, o, 38, cloth);
+                            fitting(a + da * 10, o + do_ * 10, 54, cloth);
                             assert_eq!(solid(a, o, y + 8), 0);
-                            approach(a, o + 24);
+                            approach(a + do_ * 28, o - da * 28);
                         }
+                    };
+                    rail(centre, 25, -1, 0, (span + 4) / 27);
+                    if corner {
+                        rail(across(115), 141, 0, if right { -1 } else { 1 }, 3);
+                    } else {
+                        rail(across(78), 25 + (back - 200) / if back >= 380 { 2 } else { 1 }, -1, 0, 3);
+                    }
+                    if back >= 380 {
+                        rail(across(78), back - 155, -1, 0, 3);
                     }
                     let till_o = back - 76 + if right { -17 } else { 17 };
                     supported(across(52), till_o);
@@ -634,6 +684,70 @@ fn wide_grade_and_stair_clearance() {
     assert_held(lot(level_ground(-20)));
 }
 
+// Look squarely through the finished lower panes. Count only the first solid
+// beyond each window, so a mirror or a seat hidden by a cabinet cannot pass.
+#[test]
+fn fittings_visible_through_shop_windows() {
+    use ShopUse::{Boutique, Salon};
+    let mut misses = Vec::new();
+    for (width, depth, bays) in [(733, 480, 2), (800, 580, 3), (885, 720, 4)] {
+        let mut site = wide_lot();
+        site.width = width;
+        site.depth = depth;
+        site.extras.shop_bays = bays;
+        let mut both = site.clone();
+        both.streets = 7;
+        both.extras.side_ground = SideGround::Shop as u8;
+        for s in [site.clone(), site.mirrored(), both] {
+            for order in [[Boutique, Salon, Salon], [Salon, Salon, Boutique]] {
+                let h = House::brick_with_corner_shops(&s, order).unwrap();
+                let reflected = !s.on_street(record::LEFT);
+                let w = i32::from(width);
+                let x = |a| if reflected { w - a } else { a };
+                let stair = w * 5 / 8;
+                let wall = 8 + (stair - 58) / 2;
+                for (idx, (lo, hi, door)) in [(8, wall, wall - 38), (wall + 5, stair - 45, stair - 83),
+                    (stair + 45, w - 8, stair + 83)].into_iter().enumerate()
+                {
+                    let usage = order[if reflected { 2 - idx } else { idx }];
+                    let floor = i32::from(common::round4(s.ground(0, x(door) as f32) + 1.0));
+                    let leather = kind(PLASTER, colour([0, 10, 15][idx], 8));
+                    for side in [false, true] {
+                        if side && idx != 0 && !(idx == 2 && s.streets == 7) { continue; }
+                        let range = if side { 96..(i32::from(depth) - 200).min(460) } else { lo..hi };
+                        let ray = |t, height| {
+                            let sample = |inward| {
+                                let (a, o) = if !side { (t, inward) } else if idx == 0 { (inward, t) } else { (w - inward, t) };
+                                h.kind_at(at(x(a), o), (floor + height) as f32 / Q, 0.1)
+                            };
+                            if sample(5) != fittings::PANE { return None; }
+                            Some((9..136).map(sample).find(|&k| k != 0).unwrap_or(0))
+                        };
+                        let visible = |height, target| range.clone().filter(|&t| ray(t, height) == Some(target)).count();
+                        let clear = match usage {
+                            Salon => visible(60, kind(GLASS, grey(1))) >= 12 && visible(34, leather) >= 12,
+                            Boutique => {
+                                let clothes = [14, 0, 3].map(|hue| kind(PLASTER, colour(hue, 5)));
+                                let mut panes = Vec::new();
+                                let mut in_glass = false;
+                                for t in range {
+                                    let hit = ray(t, 54);
+                                    if hit.is_some() && !in_glass { panes.push(0); }
+                                    in_glass = hit.is_some();
+                                    if hit.is_some_and(|k| clothes.contains(&k)) { *panes.last_mut().unwrap() += 1; }
+                                }
+                                !panes.is_empty() && if side { panes.iter().sum::<usize>() >= 32 } else { panes.iter().all(|&n| n >= 12) }
+                            }
+                        };
+                        if !clear { misses.push((width, reflected, idx, usage, side)); }
+                    }
+                }
+            }
+        }
+    }
+    assert!(misses.is_empty(), "blocked views (width, reflected, room, use, side): {misses:?}");
+}
+
 #[test]
 fn ordered_corner_uses() {
     use ShopUse::{Boutique, Salon};
@@ -687,7 +801,11 @@ fn replay_fitted_corner() {
 fn rails_and_stations_stand_until_cut() {
     use crate::support::{BrickGraph, Region};
     for (name, part) in [
-        ("garment rail", goods::clothes_rail as fn(&mut build::Builder) -> u16),
+        ("garment rail", (|b| goods::clothes_rail(b, 3)) as fn(&mut build::Builder) -> u16),
+        ("window rail 4", |b| goods::clothes_rail(b, 4)),
+        ("window rail 5", |b| goods::clothes_rail(b, 5)),
+        ("window rail 6", |b| goods::clothes_rail(b, 6)),
+        ("window rail 7", |b| goods::clothes_rail(b, 7)),
         ("styling counter", goods::styling_counter),
         ("styling chair", |b| goods::styling_chair(b, kind(PLASTER, colour(0, 8)))),
         ("waiting seats", |b| goods::salon_waiting(b, kind(PLASTER, colour(10, 8)))),
@@ -703,10 +821,10 @@ fn rails_and_stations_stand_until_cut() {
         for angle in [0.0_f32, 0.16, 0.54, std::f32::consts::FRAC_PI_4] {
             let (s, c) = angle.sin_cos();
             for offset in [0.0, 0.3, 0.5] {
-                let mut region = Region::new([0; 3], [32, 24, 32]);
-                for z in 0..32 {
-                    for x in 0..32 {
-                        let (u, v) = ((x as f32 - 15.5 + offset) * 0.1, (z as f32 - 15.5 - offset) * 0.1);
+                let mut region = Region::new([0; 3], [56, 24, 56]);
+                for z in 0..56 {
+                    for x in 0..56 {
+                        let (u, v) = ((x as f32 - 27.5 + offset) * 0.1, (z as f32 - 27.5 - offset) * 0.1);
                         let pos = (u * c + v * s, v * c - u * s);
                         for y in 0..24 {
                             let k = b.house.light_built(pos, (y as f32 + 0.5) * 0.1);
@@ -716,8 +834,8 @@ fn rails_and_stations_stand_until_cut() {
                     }
                 }
                 let intact = BrickGraph::from_region(&region, true).evaluate();
-                assert!(intact.detached.is_empty(), "{name} at {angle} +{offset}: {:?}", intact.detached);
-                region.cells[..32 * 32 * 6].fill(0);
+                assert!(intact.detached.is_empty(), "{name} at {angle} +{offset}: {:?}", intact.detached[0].reason);
+                region.cells[..56 * 56 * 6].fill(0);
                 let cut = BrickGraph::from_region(&region, true).evaluate();
                 let loose = cut.detached.iter().map(|d| d.cell_count).sum::<usize>();
                 assert!(loose > 0);
