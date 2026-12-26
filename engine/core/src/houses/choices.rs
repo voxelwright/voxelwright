@@ -91,6 +91,8 @@ pub struct BaySlot {
     pub auto_twin_narrow: bool,
     /// Whether canted bays use ornate Victorian trim wraps (`build_victorian_bay`).
     pub victorian_bay_trim: bool,
+    /// Post-1930 plain wall-coloured square bay (no stepped corbel base, dark panel, or heavy cornice).
+    pub plain_square: bool,
     /// How projecting bay tops terminate under the roofline.
     pub cap: BayCapStyle,
 }
@@ -245,6 +247,7 @@ impl HouseChoices {
             twin_bays: ex.has(ORN_TWIN_BAYS),
             auto_twin_narrow: matches!(style, HouseStyle::VictorianFlat),
             victorian_bay_trim: matches!(style, HouseStyle::VictorianFlat) && site.window_override() == WindowOverride::StyleDefault,
+            plain_square: bay_extra == BayExtra::PlainSquare || matches!(style, HouseStyle::ModernFlat),
             cap: bay_cap,
         };
 

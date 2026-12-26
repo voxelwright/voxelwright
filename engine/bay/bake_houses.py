@@ -102,7 +102,7 @@ SIDE_GROUNDS = ("auto", "plain", "windows", "garages", "shop")
 SIDE_GROUND_CODES = {name: idx for idx, name in enumerate(SIDE_GROUNDS)}
 CLADDINGS = ("auto", "brick", "stucco", "clapboard", "slats", "concrete", "stone")
 CLADDING_CODES = {name: idx for idx, name in enumerate(CLADDINGS)}
-BAY_EXTRAS = ("auto", "round", "turret", "recessed")
+BAY_EXTRAS = ("auto", "round", "turret", "recessed", "plain_square")
 BAY_EXTRA_CODES = {name: idx for idx, name in enumerate(BAY_EXTRAS)}
 ENTRY_STYLES = ("auto", "standard", "deco_portal", "modern_side", "arched_portal", "recessed_alcove")
 ENTRY_STYLE_CODES = {name: idx for idx, name in enumerate(ENTRY_STYLES)}
@@ -2761,6 +2761,7 @@ def map_house_record(
         colour_source = shared_building["colour_source"]
         skin = shared_building["skin"]
         eave_m = shared_building["eave_m"]
+        period = shared_building["period"]
     else:
         b_enriched = _enrich_building(building, outline_row, foot=foot, ground=ground)
         trait_rec, trait_meta = bt.bake_building_trait(
@@ -3289,6 +3290,17 @@ def map_house_record(
             if bay_extra in ("round", "turret"):
                 bay_extra = "auto"
 
+    # Post-1930 square bays are plain wall-coloured boxes in 23/24 readable SF photos (vs 6/7 trimmed <1930; #2580).
+    if (
+        bay_extra == "auto"
+        and period in ("1930-1945", "1946-1979", "1980-on")
+        and (
+            (detail_flags >> DETAIL_BAY_SHIFT) & 0x03 == BAY_OVERRIDE_BITS["square"]
+            or any(b.get("shape") == "square" for b in outline_bays)
+        )
+    ):
+        bay_extra = "plain_square"
+
     key_int = hc.pack_key(lot["replaces"])
     wing_idx = int(lot.get("wing_index") or 0)
     bid = f"{key_int:016x}" if wing_idx == 0 else f"{key_int:016x}_w{wing_idx}"
@@ -3376,6 +3388,7 @@ def map_house_record(
         "colour_source": colour_source,
         "skin": skin,
         "eave_m": eave_m,
+        "period": period,
     }
     meta = {
         "calibrated_fields": calibrated_fields,

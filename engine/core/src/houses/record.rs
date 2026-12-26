@@ -267,6 +267,8 @@ pub enum BayExtra {
     Round = 1,
     Turret = 2,
     Recessed = 3,
+    /// Post-1930 plain wall-coloured rectangular bay box (no stepped corbel base, no dark apron panel, no heavy top cornice).
+    PlainSquare = 4,
 }
 
 impl BayExtra {
@@ -276,6 +278,7 @@ impl BayExtra {
             1 => Self::Round,
             2 => Self::Turret,
             3 => Self::Recessed,
+            4 => Self::PlainSquare,
             _ => Self::Auto,
         }
     }

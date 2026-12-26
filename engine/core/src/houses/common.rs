@@ -2151,6 +2151,7 @@ pub fn build_upper_layout(
                             high,
                             bay_wall,
                             [lo_open, hi_open],
+                            choices.bay.plain_square,
                             |b, p, w, h, d| {
                                 let panes = if w >= 80 { 3 } else { 2 };
                                 build_window_part_orn(b, p, win_mode, w, h, panes, w >= 60, arched, tripartite, d)
@@ -2555,21 +2556,39 @@ pub fn build_roofline(
         (BayCapStyle::Cornice, EffectiveBay::Canted) => {
             Bay { w: pb.w, out: pb.out.min((pb.w / 2 - 14).max(16)) }.cornice(b, p, r_hi);
         }
-        (BayCapStyle::Cornice, EffectiveBay::Square) => SquareBay { w: pb.w, out: pb.out }.cornice(b, p, bay_wall, r_lo, r_hi),
+        (BayCapStyle::Cornice, EffectiveBay::Square) => {
+            if choices.bay.plain_square {
+                SquareBay { w: pb.w, out: pb.out }.plain_cap(b, bay_wall, r_lo, r_hi);
+            } else {
+                SquareBay { w: pb.w, out: pb.out }.cornice(b, p, bay_wall, r_lo, r_hi);
+            }
+        }
         (BayCapStyle::Cornice, EffectiveBay::Round) => {
             RoundBay { w: pb.w, out: pb.out.min((pb.w / 2 - 12).max(16)) }.cornice(b, p, bay_wall, r_lo, r_hi);
         }
         (BayCapStyle::Parapet, EffectiveBay::Canted) => {
             Bay { w: pb.w, out: pb.out.min((pb.w / 2 - 14).max(16)) }.parapet_cap(b, p, bay_wall, r_lo, r_hi);
         }
-        (BayCapStyle::Parapet, EffectiveBay::Square) => SquareBay { w: pb.w, out: pb.out }.parapet_cap(b, p, bay_wall, r_lo, r_hi),
+        (BayCapStyle::Parapet, EffectiveBay::Square) => {
+            if choices.bay.plain_square {
+                SquareBay { w: pb.w, out: pb.out }.plain_cap(b, bay_wall, r_lo, r_hi);
+            } else {
+                SquareBay { w: pb.w, out: pb.out }.parapet_cap(b, p, bay_wall, r_lo, r_hi);
+            }
+        }
         (BayCapStyle::Parapet, EffectiveBay::Round) => {
             RoundBay { w: pb.w, out: pb.out.min((pb.w / 2 - 12).max(16)) }.parapet_cap(b, p, bay_wall, r_lo, r_hi);
         }
         (BayCapStyle::FlatCoping, EffectiveBay::Canted) => {
             Bay { w: pb.w, out: pb.out.min((pb.w / 2 - 14).max(16)) }.flat_coping(b, p, bay_wall, r_lo, r_hi);
         }
-        (BayCapStyle::FlatCoping, EffectiveBay::Square) => SquareBay { w: pb.w, out: pb.out }.flat_coping(b, p, bay_wall, r_lo, r_hi),
+        (BayCapStyle::FlatCoping, EffectiveBay::Square) => {
+            if choices.bay.plain_square {
+                SquareBay { w: pb.w, out: pb.out }.plain_cap(b, bay_wall, r_lo, r_hi);
+            } else {
+                SquareBay { w: pb.w, out: pb.out }.flat_coping(b, p, bay_wall, r_lo, r_hi);
+            }
+        }
         (BayCapStyle::FlatCoping, EffectiveBay::Round) => {
             RoundBay { w: pb.w, out: pb.out.min((pb.w / 2 - 12).max(16)) }.flat_coping(b, p, bay_wall, r_lo, r_hi);
         }

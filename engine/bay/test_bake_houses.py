@@ -2384,6 +2384,40 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
                 f"blind priors-only stucco house {rec['id']} invented coin-flip roofExtra={rec.get('roofExtra')}",
             )
 
+    def test_round6i_plain_square_bay_split_at_1930(self):
+        # Round 6I: >=1930 square-bay buildings emit `bayExtra="plain_square"`, while <1930 stay trimmed ("auto").
+        # Make an L-protruding front outline whose front bay detects as `square` (`w=3.5m, out=0.7m`).
+        def bay_verts(x0, z0):
+            # 8.0 m wide x 15.0 m deep; left 3.6 m sticks out 0.7 m toward z0 - 7 (front street at z0)
+            st_f = hc.STREET | (572 << 2)
+            return [
+                [x0, z0 - 7, st_f], [x0 + 36, z0 - 7, st_f], [x0 + 36, z0, st_f],
+                [x0 + 80, z0, 0], [x0 + 80, z0 + 150, 0], [x0, z0 + 150, hc.RING_END],
+            ]
+        o_old = make_outline_row(bay_verts(520000, 668000), base=500, wall=bt.PLASTER | (46 << 8))
+        o_new = make_outline_row(bay_verts(520200, 668000), base=500, wall=bt.PLASTER | (46 << 8))
+        b_old = make_building_from_outline(
+            991, o_old, hood="Russian Hill", year_built=1924, era="1907-1929",
+            use="flats", units=2, storeys_assessor=2, storeys_measured=2, eave_m=7.4, width_m=8.0,
+        )
+        b_new = make_building_from_outline(
+            992, o_new, hood="Sunset/Parkside", year_built=1941, era="1930-1945",
+            use="house", units=1, storeys_assessor=2, storeys_measured=2, eave_m=7.0, width_m=8.0,
+        )
+        outlines = {hp.key_of(b_old["id"]): o_old, hp.key_of(b_new["id"]): o_new}
+        census = {"version": 1, "release": "rel-6i", "splits": {"multi": {"buildings": [b_old, b_new]}}}
+        recs, raw, _ = bh.bake_houses(census, outlines, lambda x, z: 500.0, splits=("multi",), mode="priors-only")
+        by_id = {r["id"]: r for r in recs}
+        self.assertTrue(any(b["shape"] == "square" for b in (by_id[b_old["id"]].get("bays") or ())))
+        self.assertTrue(any(b["shape"] == "square" for b in (by_id[b_new["id"]].get("bays") or ())))
+        self.assertNotEqual(by_id[b_old["id"]].get("bayExtra"), "plain_square", "<1930 square bay must remain trimmed")
+        self.assertEqual(by_id[b_new["id"]].get("bayExtra"), "plain_square", ">=1930 square bay must emit plain_square")
+        # HSX2 binary wire roundtrip check
+        dec = bh.decode_hse1_bytes(raw)
+        dec_by_id = {d["id"]: d for d in dec}
+        self.assertEqual(dec_by_id[b_new["id"]]["bayExtra"], bh.BAY_EXTRA_CODES["plain_square"])
+        self.assertEqual(dec_by_id[b_old["id"]]["bayExtra"], bh.BAY_EXTRA_CODES["auto"])
+
 
 def _write_ok_quality(col_path, rows):
     """Write a clean passing sibling `quality.json` for synthetic `colours.jsonl` test fixtures."""

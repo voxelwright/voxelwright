@@ -3864,3 +3864,52 @@ fn r6b1_stucco_garage_stoop_has_no_uncalibrated_black_base_band() {
     let k_dark = h_dark.kind_at((0.05, 3.0), 0.65, 0.1);
     assert_eq!(material(k_dark), CONCRETE, "explicit DETAIL_DARK_BASE must still emit concrete plinth");
 }
+
+#[test]
+fn r6i_plain_square_bay_for_post_1930_and_trimmed_pre_1930() {
+    use record::{BAY_SHAPE_SQUARE, FRONT};
+
+    // 1. Post-1930 ModernFlat (`b53fe6c7` Sheet 03 / `b55676b5` Sheet 06) and post-1930 StuccoApartment (`bay_extra = 4`):
+    //    SquareBay must render as a plain wall-coloured box: ZERO stepped corbel base beneath `first - SLAB`,
+    //    ZERO dark under-window apron panel, and ZERO projecting trim floor belt!
+    let body_mod = crate::kinds::kind(crate::kinds::PLASTER, 136);
+    let mut s_mod = data_site(HouseStyle::ModernFlat, [770, 1400], 1, 0b0001, HouseTrade::Garages, 0, 136, 33, 0, 970, level_ground(30));
+    s_mod.extras.cladding = record::Cladding::Stucco as u8;
+    s_mod.bays = vec![BaySpec { side: FRONT as u8, shape: BAY_SHAPE_SQUARE, at: 78, w: 140, out: 28 }];
+    let h_mod = make(&s_mod);
+    let [first_m, _roof_m, _] = CoarseShell::new(&s_mod).heights();
+    let bay_a = 78.0 / Q;
+    let bay_o = -28.0 / Q;
+
+    // Below `first - SLAB` (`first_m - 0.30 m`): stepped corbel base MUST be absent (air = 0)!
+    let k_corbel = h_mod.kind_at((bay_a, bay_o + 0.12), first_m - 0.32, 0.05);
+    assert_eq!(k_corbel, 0, "ModernFlat plain SquareBay must NOT emit stepped corbel beneath bay (got kind={k_corbel})");
+
+    // Below the front window sill (`first_m + 0.25 m`, `o = bay_o + 0.02 m`): solid wall_kind, NOT dark accent panel!
+    let k_apron = h_mod.kind_at((bay_a, bay_o + 0.02), first_m + 0.25, 0.05);
+    assert_eq!(k_apron, body_mod, "ModernFlat plain SquareBay under-window apron must stay wall_kind, not dark panel (got kind={k_apron})");
+
+    // Front floor-belt projection lip (`o = bay_o - 0.04 m`, `y = first_m - 0.05 m`): NO projecting trim belt!
+    let k_belt = h_mod.kind_at((bay_a, bay_o - 0.04), first_m - 0.05, 0.05);
+    assert_eq!(k_belt, 0, "ModernFlat plain SquareBay must NOT emit projecting trim belt (got kind={k_belt})");
+
+    // 2. Post-1930 StuccoApartment with `bay_extra = 4` (`PlainSquare`) also renders plain wall-coloured box!
+    let body_st = crate::kinds::kind(crate::kinds::PLASTER, 83);
+    let mut s_st = data_site(HouseStyle::StuccoApartment, [790, 1450], 1, 0b0001, HouseTrade::Garages, 0, 83, 32, 0, 971, level_ground(20));
+    s_st.extras.bay_extra = 4; // BayExtra::PlainSquare
+    s_st.bays = vec![BaySpec { side: FRONT as u8, shape: BAY_SHAPE_SQUARE, at: 236, w: 152, out: 28 }];
+    let h_st = make(&s_st);
+    let [first_st, _, _] = CoarseShell::new(&s_st).heights();
+    let st_a = 236.0 / Q;
+    let st_o = -28.0 / Q;
+    assert_eq!(h_st.kind_at((st_a, st_o + 0.12), first_st - 0.32, 0.05), 0, "PlainSquare StuccoApartment must have no corbel");
+    assert_eq!(h_st.kind_at((st_a, st_o + 0.02), first_st + 0.25, 0.05), body_st, "PlainSquare StuccoApartment apron must be wall_kind");
+
+    // 3. Pre-1930 control (`Edwardian` & pre-1930 `StuccoApartment` with `bay_extra = 0`): STILL keeps corbel & trim!
+    let mut s_old = data_site(HouseStyle::Edwardian, [790, 1450], 1, 0b0001, HouseTrade::Garages, 0, 83, 36, 0, 972, level_ground(20));
+    s_old.bays = vec![BaySpec { side: FRONT as u8, shape: BAY_SHAPE_SQUARE, at: 236, w: 152, out: 28 }];
+    let h_old = make(&s_old);
+    let [first_old, _, _] = CoarseShell::new(&s_old).heights();
+    let k_old_corbel = h_old.kind_at((st_a, st_o + 0.12), first_old - 0.32, 0.05);
+    assert_ne!(k_old_corbel, 0, "Pre-1930 Edwardian SquareBay must KEEP its corbel base");
+}

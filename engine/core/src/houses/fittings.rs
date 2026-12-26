@@ -349,6 +349,7 @@ impl SquareBay {
         high: i16,
         wall_kind: Kind,
         side_wins: [bool; 2],
+        plain: bool,
         front_win: impl Fn(&mut Builder, &Paint, i16, i16, u8) -> u16,
         side_win: impl Fn(&mut Builder, &Paint, i16, i16, u8) -> u16,
         dress: impl Fn(usize, usize) -> u8,
@@ -359,13 +360,15 @@ impl SquareBay {
         let s = self.w / 2;
         let [Some(&first), Some(&last)] = [floors.first(), floors.last()] else { return };
         b.put(self.band(wall_kind, [first - SLAB, last], 0).seen(FAR));
-        // Stepped rectangular corbel base beneath the first bay floor.
-        for (i, e) in [-4, -14].into_iter().enumerate() {
-            if self.out + e < 4 {
-                continue;
+        if !plain {
+            // Stepped rectangular corbel base beneath the first bay floor (pre-1930 styles only).
+            for (i, e) in [-4, -14].into_iter().enumerate() {
+                if self.out + e < 4 {
+                    continue;
+                }
+                let y = first - SLAB - 7 * (i as i16 + 1);
+                b.put(self.band(p.trim, [y, y + 7], e).fine().seen(0b111));
             }
-            let y = first - SLAB - 7 * (i as i16 + 1);
-            b.put(self.band(p.trim, [y, y + 7], e).fine().seen(0b111));
         }
         for (n, pair) in floors.windows(2).enumerate() {
             let [low, top] = [pair[0], pair[1]];
@@ -373,9 +376,14 @@ impl SquareBay {
             let clear = (ceiling - low).max(60);
             let eff_sill = sill.min((clear - 44).max(16));
             let eff_high = high.min((clear - eff_sill - 10).max(28));
-            b.put(self.band(p.trim, [low - SLAB, low], 0).seen(NEAR));
-            b.put(self.band(p.trim, [low - 6, low + 1], 2).fine());
-            b.put(self.band(p.shade, [low - 4, low - 2], 3).fine().seen(NEAREST));
+            if plain {
+                // Clean flush wall-coloured floor slab & soffit with zero projecting trim belts.
+                b.put(self.band(wall_kind, [low - SLAB, low], 0).seen(NEAR));
+            } else {
+                b.put(self.band(p.trim, [low - SLAB, low], 0).seen(NEAR));
+                b.put(self.band(p.trim, [low - 6, low + 1], 2).fine());
+                b.put(self.band(p.shade, [low - 4, low - 2], 3).fine().seen(NEAREST));
+            }
             // Extend interior room floor cleanly into the rectangular bay.
             b.put(Solid::new(p.floor, [-s, s], [low - 4, low], [-self.out, WALL]).seen(NEAR));
             b.cut([-s + WALL, s - WALL], [low, ceiling], [-self.out + WALL, WALL + 1]);
@@ -397,7 +405,7 @@ impl SquareBay {
             let fw = (self.w - 22).clamp(36, 96) & !1;
             let front = front_win(b, p, fw, eff_high, dress(n, 0));
             b.stand(front, 0.0, f32::from(low + eff_sill), -f32::from(self.out), 0, false);
-            if eff_sill >= 16 {
+            if !plain && eff_sill >= 16 {
                 let apron = panel(b, p.trim, p.accent, fw.min(self.w - 24), (eff_sill - 11).max(8));
                 b.stand(apron, 0.0, f32::from(low + 3), -f32::from(self.out), 0, false);
             }
@@ -449,6 +457,12 @@ impl SquareBay {
         }
         b.put(self.band(p.trim, [top - 3, top], 2).fine().seen(ALL));
         b.put(self.band(p.shade, [top - 5, top - 3], 1).fine().seen(0b11));
+    }
+
+    /// Plain flush wall-coloured parapet cap for post-1930 square bays (zero heavy cornice or protruding trim lip).
+    pub fn plain_cap(&self, b: &mut Builder, wall_kind: Kind, roof: i16, top: i16) {
+        let cap_top = top.max(roof + 4);
+        b.put(self.band(wall_kind, [roof, cap_top], 0).seen(ALL));
     }
 }
 
