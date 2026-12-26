@@ -1139,7 +1139,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             o_med = make_outline_row(v_med, base=500, wall=bt.PLASTER | (47 << 8))
             b_med = make_building_from_outline(30, o_med, hood="Pacific Heights", year_built=1925, era="1907-1929", use="apartments", units=18, storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=14.0)
 
-            # 2. Corner 1988 modern residential apartment -> ORN2_BALCONY + sideGround="garages" or "windows".
+            # 2. Corner 1988 modern residential apartment -> blind mode must NOT invent ORN2_BALCONY without photo evidence.
             v_mod = make_rect_verts(518600, 668800, 120, 150, street_sides=("front", "left"), eave_abs=615)
             o_mod = make_outline_row(v_mod, base=500, wall=bt.PLASTER | (44 << 8))
             b_mod = make_building_from_outline(31, o_mod, hood="Pacific Heights", year_built=1988, era="1980-on", use="apartments", units=8, storeys_assessor=3, storeys_measured=3, eave_m=11.5, width_m=12.0)
@@ -1175,7 +1175,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             by_id = {r["id"]: r for r in recs}
 
             self.assertEqual(by_id[b_med["id"]].get("sideGround"), "windows")
-            self.assertTrue(by_id[b_mod["id"]].get("ornament2", 0) & bh.ORN2_BALCONY)
+            self.assertFalse(by_id[b_mod["id"]].get("ornament2", 0) & bh.ORN2_BALCONY)
             self.assertEqual(by_id[b_civ["id"]].get("roofExtra"), bh.ROOF_EXTRA_PEDIMENT)
             self.assertEqual(by_id[b_ind["id"]].get("sideGround"), "plain")
             self.assertEqual(by_id[b_gar["id"]].get("entryStyle"), "recessed_alcove")
@@ -1440,6 +1440,22 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             self.assertTrue(bh._multi_wing_front_ok(wings_sk, walls_sk, fronts_sk))
         else:
             self.assertIsNone(wings_sk)
+
+    def test_arched_lintels_not_overridden_to_tripartite(self):
+        # Pre-1930 flat-wall stucco civic buildings with arched lintels must keep narrow rhythmic arched sashes
+        # instead of being coin-flipped into wide tripartite window boxes.
+        o = make_outline_row(make_rect_verts(520000, 668000, 110, 240, street_sides=("front",), eave_abs=605), base=500, wall=bt.PLASTER | (46 << 8))
+        for key in (410, 411, 412, 413):
+            b = make_building_from_outline(
+                key, o, hood="South of Market", year_built=1906, era="to-1906",
+                use="civic", units=0, storeys_assessor=2, storeys_measured=2, eave_m=10.5, width_m=11.0,
+            )
+            lot, why = bh.fit_lot_rect(b, o)
+            self.assertIsNone(why)
+            foot, ground = bh.sample_lot_ground(lot["corner"], lot["along"], lot["back"], lot["width_cells"], lot["depth_cells"], lambda x, z: 500.0, streets=lot["streets"])
+            rec, _ = bh.map_house_record(b, o, lot, foot, ground, mode="priors-only")
+            self.assertTrue(rec.get("ornament", 0) & bh.ORN_ARCHED_LINTELS)
+            self.assertNotEqual(rec.get("winExtra"), "tripartite")
 
 
 if __name__ == "__main__":

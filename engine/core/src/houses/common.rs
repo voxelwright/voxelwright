@@ -130,8 +130,12 @@ pub fn apply_paint_overrides(p: &mut Paint, site: &Site) {
         p.body = kind(mat, ci);
         p.shade = kind(material(p.shade), shade_ci);
         let trim_mat = material(p.trim);
+        let garage_only = site.floors == 0 && site.house_trade() == HouseTrade::Garages;
         if trim_mat == STEEL {
-            p.trim = kind(STEEL, if dark { grey(4) } else { grey(12) });
+            // Stucco-clad multi-storey modern flats carry light off-white frames (matching 84% of SF stucco),
+            // while raw concrete walls and single-storey commercial garages keep dark steel trim/frames.
+            let light_stucco_frame = mat == PLASTER && !garage_only;
+            p.trim = kind(STEEL, if light_stucco_frame { grey(2) } else if dark { grey(4) } else { grey(12) });
             p.sash = p.trim;
         } else {
             let trim_ci = if dark {
@@ -142,11 +146,15 @@ pub fn apply_paint_overrides(p: &mut Paint, site: &Site) {
                 colour(3, 0)
             };
             p.trim = kind(trim_mat, trim_ci);
+            if mat == PLASTER && !garage_only && !site.extras.has(ORN_ARCHED_LINTELS) {
+                p.sash = kind(WOOD, colour(3, 0));
+            }
         }
-        // Harmonise wood-clad accents/sashes/shop doors with real surveyed `wall_ci` instead of clashing unused schemes.
+        // Harmonise wood-clad accents/sashes/shop doors with real surveyed `wall_ci`: painted SF clapboard
+        // carries crisp cream/white wood window sashes instead of black frames.
         if mat == WOOD {
             p.accent = kind(WOOD, shade_ci);
-            p.sash = kind(WOOD, if dark { colour(3, 0) } else { grey(11) });
+            p.sash = kind(WOOD, colour(3, 0));
             p.shop = kind(WOOD, if dark { grey(11) } else { grey(2) });
             p.shop_light = p.trim;
         }
@@ -155,6 +163,9 @@ pub fn apply_paint_overrides(p: &mut Paint, site: &Site) {
         let trim_mat = material(p.trim);
         p.trim = kind(trim_mat, tci);
         p.shop_light = p.trim;
+        if trim_mat == STEEL {
+            p.sash = p.trim;
+        }
     } else if site.extras.has(ORN_WARM_TRIM) {
         let trim_mat = material(p.trim);
         p.trim = kind(trim_mat, colour(3, 1));
@@ -1275,26 +1286,44 @@ pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, co
 
     if bay_mode == EffectiveBay::None {
         let mut front_wins = Vec::new();
-        if site.extras.bay_cols > 0 && w >= 160 {
-            // Explicit VLM / data-driven window column rhythm across the full front facade.
-            let n = i16::from(site.extras.bay_cols.clamp(1, 8));
+        let arched_narrow = choices.window.arched_lintels && choices.window.extra != WindowExtra::Tripartite;
+        if w >= 160 && (site.extras.bay_cols > 0 || (site.has_data_overrides() && !has_turret)) {
+            // Symmetric, equal-width window column rhythm across the full flat front facade (either explicit
+            // VLM `bay_cols` or data-driven equal columns so side-entry stairs never create lopsided fronts).
             let lo = turret_clear.max(WALL + 18);
             let hi = w - WALL - 18;
             let span = (hi - lo).max(40);
+            let n = if site.extras.bay_cols > 0 {
+                i16::from(site.extras.bay_cols.clamp(1, 8))
+            } else if arched_narrow {
+                ((f32::from(span) / 104.0).round() as i16).clamp(1, 10)
+            } else if choices.window.extra == WindowExtra::Tripartite {
+                ((f32::from(span) / 148.0).round() as i16).clamp(1, 8)
+            } else {
+                match win_mode {
+                    EffectiveWin::Grouped => ((f32::from(span) / 132.0).round() as i16).clamp(1, 10),
+                    EffectiveWin::Ribbon => ((f32::from(span) / 168.0).round() as i16).clamp(1, 8),
+                    EffectiveWin::RecessedSash => ((f32::from(span) / 124.0).round() as i16).clamp(1, 12),
+                    EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => ((f32::from(span) / 112.0).round() as i16).clamp(1, 12),
+                }
+            };
             let cell = span / n;
             for i in 0..n {
                 let at = lo + (i32::from(span) * i32::from(2 * i + 1) / i32::from(2 * n)) as i16;
-                let spec = if choices.window.extra == WindowExtra::Tripartite {
+                let spec = if arched_narrow {
+                    let ww = 42.min((cell - 20).max(28)) & !1;
+                    UpperWinSpec { at, w: ww, panes: 1, paired: false }
+                } else if choices.window.extra == WindowExtra::Tripartite {
                     let ww = (cell - 22).clamp(64, 108) & !1;
                     UpperWinSpec { at, w: ww, panes: 3, paired: false }
                 } else {
                     match win_mode {
                         EffectiveWin::Ribbon => {
-                            let ww = (cell - 20).clamp(64, 200) & !1;
+                            let ww = (cell - 20).clamp(64, 180) & !1;
                             UpperWinSpec { at, w: ww, panes: (ww / 44).clamp(2, 5), paired: false }
                         }
                         EffectiveWin::Grouped => {
-                            let ww = (cell - 28).clamp(52, 104) & !1;
+                            let ww = (cell - 26).clamp(54, 108) & !1;
                             UpperWinSpec { at, w: ww, panes: if ww >= 82 { 3 } else { 2 }, paired: false }
                         }
                         EffectiveWin::RecessedSash => {
@@ -1338,17 +1367,24 @@ pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, co
 
         let side_lo = if has_turret { 116 } else { 24 };
         let side_wins = if corner {
-            match win_mode {
-                EffectiveWin::Ribbon => ribbon_wing_specs([side_lo, d - 24], false),
-                EffectiveWin::Grouped => grouped_wing_specs([side_lo, d - 24], false),
-                EffectiveWin::RecessedSash => window_centers_in(side_lo.max(28), d - 28, 132)
+            if arched_narrow {
+                window_centers_in(side_lo.max(28), d - 28, 108)
                     .into_iter()
                     .map(|at| UpperWinSpec { at, w: 42, panes: 1, paired: false })
-                    .collect(),
-                EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => window_centers_in(side_lo.max(28), d - 28, 132)
-                    .into_iter()
-                    .map(|at| UpperWinSpec { at, w: 36, panes: 1, paired: false })
-                    .collect(),
+                    .collect()
+            } else {
+                match win_mode {
+                    EffectiveWin::Ribbon => ribbon_wing_specs([side_lo, d - 24], false),
+                    EffectiveWin::Grouped => grouped_wing_specs([side_lo, d - 24], false),
+                    EffectiveWin::RecessedSash => window_centers_in(side_lo.max(28), d - 28, 132)
+                        .into_iter()
+                        .map(|at| UpperWinSpec { at, w: 42, panes: 1, paired: false })
+                        .collect(),
+                    EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => window_centers_in(side_lo.max(28), d - 28, 132)
+                        .into_iter()
+                        .map(|at| UpperWinSpec { at, w: 36, panes: 1, paired: false })
+                        .collect(),
+                }
             }
         } else {
             Vec::new()
@@ -1682,6 +1718,12 @@ pub fn build_upper_layout(
     // Secondary street sides (`RIGHT` when a 3-street corner, `BACK` on through-block / alley streets):
     // give every real street-facing wall authentic windows & stringcourses instead of blank bunker walls.
     let secondary_specs = |span_len: i16| -> Vec<UpperWinSpec> {
+        if arched && !tripartite {
+            return window_centers_in(28, span_len - 28, 108)
+                .into_iter()
+                .map(|at| UpperWinSpec { at, w: 42, panes: 1, paired: false })
+                .collect();
+        }
         match win_mode {
             EffectiveWin::Ribbon => ribbon_wing_specs([24, span_len - 24], false),
             EffectiveWin::Grouped => grouped_wing_specs([24, span_len - 24], false),

@@ -316,6 +316,7 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
             let base = if n == 0 { end } else { HALL_END };
             base.max(up_end + 42).min(d - WALL - 12)
         };
+        let hits_front_win = |wall_a: i16| !edwardian_lobby && plan.front.windows.iter().any(|&wa| (wa - wall_a).abs() < 36);
         if left {
             // (Where the way up from the street comes out before the door, that is past its head.)
             let door = if !edwardian_lobby && !use_corner_flat && behind < ENTRY + 20 {
@@ -326,13 +327,15 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
                 let raw = if n == 0 && from < ENTRY + 20 && top > ENTRY - 20 { top + 22 } else { ENTRY };
                 if edwardian_lobby { raw.min(d - WALL - 30) } else { raw.min(close - 22).min(d - WALL - 30).max(WALL + 24) }
             };
-            partition(b, p, 0, Way::O, s0 - PARTITION, [WALL, d - WALL], [y, ceiling], &[], None);
+            let o0 = if hits_front_win(s0 - PARTITION / 2) { (door - DOOR.0 / 2 - 6).min(WALL + 64).max(WALL) } else { WALL };
+            partition(b, p, 0, Way::O, s0 - PARTITION, [o0, d - WALL], [y, ceiling], &[], None);
             entry(b, p, Way::O, s0 - PARTITION, (door, y));
         }
         if right {
             let door = if edwardian_lobby { ENTRY.min(behind - 24).max(WALL + 24) } else { ENTRY.min(behind - 24).min(close - 22).max(WALL + 24) };
             let right_wall_end = if behind >= close { behind } else { d - WALL };
-            partition(b, p, 0, Way::Back, s1, [WALL, right_wall_end], [y, ceiling], &[], None);
+            let o0 = if hits_front_win(s1 + PARTITION / 2) { (door - DOOR.0 / 2 - 6).min(WALL + 64).max(WALL) } else { WALL };
+            partition(b, p, 0, Way::Back, s1, [o0, right_wall_end], [y, ceiling], &[], None);
             entry(b, p, Way::Back, s1, (door, y));
         }
         partition(b, p, 0, Way::A, close, [s0, s1], [y, ceiling], &[], None);

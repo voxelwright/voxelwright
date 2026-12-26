@@ -96,6 +96,10 @@ pub fn window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: u8) -> u16 {
 
 /// What hangs and stands in a window.
 fn dressing(b: &mut Builder, p: &Paint, s: i16, h: i16, dress: u8) {
+    dressing_with_curtain(b, p, s, h, dress, 12);
+}
+
+fn dressing_with_curtain(b: &mut Builder, p: &Paint, s: i16, h: i16, dress: u8, cw: i16) {
     let cloth = p.cloth[usize::from(dress & 1)];
     match dress >> 1 & 3 {
         // A blind, drawn part of the way, with its cord.
@@ -106,9 +110,10 @@ fn dressing(b: &mut Builder, p: &Paint, s: i16, h: i16, dress: u8) {
         }
         // Curtains to each side, in folds.
         1 | 2 => {
-            for (x, step) in [(-s - 2, 3), (s - 10, 3)] {
-                b.put(Solid::new(cloth, [x, x + 12], [2, h + 4], [WALL + 2, WALL + 3]).fine().seen(NEAREST));
-                b.put(Solid::new(cloth, [x, x + 1], [2, h + 4], [WALL + 1, WALL + 4]).fine().seen(NEAREST).row(4, step, 0));
+            let folds = (cw / 3).max(2);
+            for (x, step) in [(-s - 2, 3), (s - cw + 2, 3)] {
+                b.put(Solid::new(cloth, [x, x + cw], [2, h + 4], [WALL + 2, WALL + 3]).fine().seen(NEAREST));
+                b.put(Solid::new(cloth, [x, x + 1], [2, h + 4], [WALL + 1, WALL + 4]).fine().seen(NEAREST).row(folds, step, 0));
             }
             b.put(Solid::new(p.sash, [-s - 4, s + 4], [h + 4, h + 6], [WALL + 2, WALL + 4]).fine().seen(NEAREST));
         }
@@ -839,7 +844,7 @@ pub fn recessed_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, paired: 
             }
         }
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [4, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing_with_curtain(b, &p, s, h, dress, (s / 3).clamp(5, 12));
     })
 }
 
@@ -990,7 +995,7 @@ pub fn grouped_window(b: &mut Builder, p: &Paint, w: i16, h: i16, panes: i16, dr
         b.put(Solid::new(PANE, [-s + 3, s - 3], [3, h - 3], [3, 6]).fine().seen(0b10));
         b.put(Solid::new(DARK, [-s + 3, s - 3], [3, h - 3], [2, 6]).fine().seen(0b100));
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing_with_curtain(b, &p, s, h, dress, (s / 3).clamp(5, 12));
     })
 }
 
@@ -1111,7 +1116,7 @@ pub fn victorian_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: 
             b.put(Solid::new(DARK, [-s + 3, s - 3], [from, to], [2, 6]).fine().seen(0b100));
         }
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing_with_curtain(b, &p, s, h, dress, (s / 3).clamp(5, 12));
     })
 }
 
@@ -1265,7 +1270,7 @@ pub fn ribbon_window(b: &mut Builder, p: &Paint, w: i16, h: i16, panes: i16, dre
         b.put(Solid::new(PANE, [-s + 2, s - 2], [2, h - 2], [2, 5]).fine().seen(0b10));
         b.put(Solid::new(DARK, [-s + 2, s - 2], [2, h - 2], [1, 5]).fine().seen(0b100));
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [1, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing_with_curtain(b, &p, s, h, dress, (s / 3).clamp(5, 12));
     })
 }
 
@@ -1372,11 +1377,11 @@ pub fn arched_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, paired: bo
     b.thing(format!("arched sash {w} {h} {paired} {dress} {} {}", p.trim, p.sash), |b| {
         let s = w / 2;
         let half = h / 2;
-        let rise = (w / 5).clamp(8, 16);
+        let rise = (w / 4).clamp(10, 18);
         // Cut masonry reveal with segmental arched head cleanly through the exterior face, keeping
         // the interior room plaster opening strictly rectangular (`[0, h]`) so no arch pokes indoors.
         b.put(Solid::new(0, [-s, s], [0, h], [-4, WALL + 1]).fine());
-        b.put(Solid::new(0, [-s, s], [h - 2, h + rise / 2], [-4, 6]).form(ARCH, rise, 0).fine());
+        b.put(Solid::new(0, [-s, s], [h - 2, h + rise / 2], [-4, 7]).form(ARCH, rise, 0).fine());
         // Projecting segmental stone arch hood + keystone strictly on exterior facade face (`o = -5..3`).
         b.put(Solid::new(p.trim, [-s - 6, s + 6], [h - 2, h + rise + 7], [-3, 3]).form(ARCH, rise + 3, 0).fine());
         b.put(Solid::new(0, [-s, s], [h - 2, h + rise / 2], [-4, 4]).form(ARCH, rise, 0).fine());
@@ -1391,8 +1396,9 @@ pub fn arched_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, paired: bo
         }
         b.put(Solid::new(p.sash, [-s, s], [h - 2, h], [4, WALL]).fine().seen(NEAREST));
         b.put(Solid::new(p.sash, [-s, s], [0, 2], [4, WALL]).fine().seen(NEAREST));
-        // Glazed upper arched fanlight.
-        b.put(Solid::new(PANE, [-s + 2, s - 2], [h - 2, h + rise / 2 - 1], [5, 7]).form(ARCH, rise - 1, 0).fine().seen(NEAR));
+        // Glazed upper arched fanlight with dark interior shadow backing so exterior wall body never flecks through.
+        b.put(Solid::new(DARK, [-s + 2, s - 2], [h - 2, h + rise / 2], [6, 8]).form(ARCH, rise, 0).fine().seen(NEAR));
+        b.put(Solid::new(PANE, [-s + 2, s - 2], [h - 2, h + rise / 2], [4, 6]).form(ARCH, rise, 0).fine().seen(NEAR));
         let draw_pane = |b: &mut Builder, x0: i16, x1: i16| {
             for (from, to, o) in [(half, h - 2, 5), (2, half + 2, 6)] {
                 b.put(Solid::new(p.sash, [x0, x1], [from, to], [o, o + 2]).fine().seen(NEAREST));
@@ -1413,7 +1419,7 @@ pub fn arched_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, paired: bo
         b.put(Solid::new(PANE, [-s + 4, s - 4], [4, h - 4], [5, 7]).fine().seen(0b10));
         b.put(Solid::new(DARK, [-s + 4, s - 4], [4, h - 4], [4, 7]).fine().seen(0b100));
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [4, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing_with_curtain(b, &p, s, h, dress, (s / 3).clamp(5, 12));
     })
 }
 
@@ -1579,7 +1585,7 @@ pub fn tripartite_window(b: &mut Builder, p: &Paint, w: i16, h: i16, arched: boo
             }
         }
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [3, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing_with_curtain(b, &p, s, h, dress, (s / 3).clamp(5, 12));
     })
 }
 

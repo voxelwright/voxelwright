@@ -2360,15 +2360,9 @@ def map_house_record(
             elif trade_name in ("grocery", "cafe") and (tile_shop or bool(facts.get("place_categories"))):
                 side_ground = "shop"
 
-        # 7. Shallow wrought-iron balconies (`ORN2_BALCONY`) on flat-wall residential fronts:
-        #    post-1980 modern/stucco residential flats & ~25% of 1946-1979 flat stucco/modern residential buildings.
-        if g2.get("balconies") or (
-            total_floors >= 2
-            and bay_form in ("none", "recessed", "inherit")
-            and style_name in ("ModernFlat", "StuccoApartment")
-            and use in ("apartments", "flats", "mixed", "assumed_flats")
-            and (period == "1980-on" or (period == "1946-1979" and (primary_seed % 4) == 0))
-        ):
+        # 7. Shallow wrought-iron balconies (`ORN2_BALCONY`) only when observed/calibrated evidence confirms balconies
+        #    (blind era/hash guesses invented balconies on 8/9 photographed flats without balconies).
+        if g2.get("balconies") or "balcony" in obs_sockets or "balconies" in obs_sockets:
             ornament2 |= ORN2_BALCONY
 
         # 8. Richer entry portals (`arched_portal`, `recessed_alcove`).
@@ -2391,7 +2385,8 @@ def map_house_record(
         ):
             entry_style = "recessed_alcove"
 
-        # 9. Tripartite upper windows (`win_extra = "tripartite"`): pre-1930 flat-wall stucco/Edwardian buildings.
+        # 9. Tripartite upper windows (`win_extra = "tripartite"`): pre-1930 flat-wall stucco/Edwardian buildings
+        #    without arched lintels (arched-lintel civic/historic buildings keep narrow rhythmic arched sashes).
         win_extra = "auto"
         if (
             total_floors >= 2
@@ -2401,6 +2396,7 @@ def map_house_record(
                 ("windows" in calibrated_fields and window_style == "grouped")
                 or (
                     "windows" not in calibrated_fields
+                    and (ornament & ORN_ARCHED_LINTELS) == 0
                     and style_name in ("StuccoApartment", "Edwardian")
                     and (primary_seed % 2) == 0
                 )

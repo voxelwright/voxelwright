@@ -318,7 +318,7 @@ def predict_prior(building):
     else:
         say("windows", "grouped", when, f"use:{use}")
 
-    if use == "industry" and period in ("1946-1979", "1980-on"):
+    if use == "industry" and (period == "1980-on" or (period == "1946-1979" and (floors or 1) >= 2)):
         say("skin", "concrete", when, f"use:{use}")
     elif period == "to-1906" and home and (floors or 2) <= 4:
         say("skin", "clapboard", when, "wood_frame")

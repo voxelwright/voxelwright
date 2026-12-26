@@ -153,6 +153,8 @@ class ImprovedPriors(unittest.TestCase):
         self.assertEqual((civic["windows"], civic["roofEdge"]), ("arched", "cornice"))
         ind = hp.predict_prior(building(13, year_built=1955, use="industry", units=0, width_m=20.0))["rules"]
         self.assertEqual((ind["ground"], ind["roofEdge"], ind["windows"], ind["skin"]), ("garage", "flat", "grouped", "concrete"))
+        ind_1f = hp.predict_prior(building(130, year_built=1957, use="industry", units=1, storeys_assessor=1, storeys_measured=1, eave_m=4.3, width_m=18.0))["rules"]
+        self.assertEqual(ind_1f["skin"], "stucco")
 
         # Overture place pins on apartment/office/civic/industry footprints do not force fake shopfronts, while retail/mixed/flats keep shop.
         for year, use, expected in ((1915, "apartments", "plain"), (1965, "apartments", "garage"), (1965, "civic", "plain"), (1965, "office", "plain"), (1955, "industry", "garage")):
