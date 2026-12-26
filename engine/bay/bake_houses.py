@@ -3163,18 +3163,17 @@ def map_house_record(
 
         # 6. Side-street ground treatments (`side_ground`: `plain | windows | garages | shop`) on 2+ street corners
         #    so corner flanks stop blindly mirroring front retail or sitting blank.
-        #    Measured residential corner side fronts are 40-44% garages / 56-60% windows (houses 6/15, all res 14/32,
-        #    #2580 Round 6H), so all residential corners (flipped or unflipped, 1f or multi-storey) share one seeded
-        #    40% garages / 60% windows rule.
+        #    Three-way per-building audit on 32 readable residential corners (24 eligible) confirmed `front_flipped`
+        #    is a real geometric signal (old rule 22/32 = 68.8%, 16/24 = 66.7% vs always-windows 56.2%/50.0% and
+        #    seeded 40/60 E=56.2%/50.0%; #2580).
         is_residential_use = use in ("house", "flats", "apartments", "assumed_flats")
         side_ground = "auto"
         if has_corner:
             if use == "industry" or (total_floors == 1 and use == "shops" and not tile_shop):
                 side_ground = "plain"
-            elif is_residential_use and trade_name in ("garages", "stoop"):
-                side_seed = deterministic_seed(int(primary_seed) ^ 0x51DE_6A2A)
-                side_ground = "garages" if (side_seed % 5) < 2 else "windows"
-            elif lot.get("front_flipped") and trade_name == "lobby":
+            elif lot.get("front_flipped") and trade_name in ("garages", "stoop", "lobby"):
+                # Narrow residential corner lots whose entrance sits on the short end keep plain windowed long side
+                # flanks rather than a secondary row of side-street garages (#2580).
                 side_ground = "windows"
             elif trade_name == "lobby" and total_floors <= 3:
                 side_ground = "windows"

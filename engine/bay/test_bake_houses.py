@@ -1604,7 +1604,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertTrue("left" in lot_f["streets"] or "right" in lot_f["streets"])
         foot_f, grd_f = bh.sample_lot_ground(lot_f["corner"], lot_f["along"], lot_f["back"], lot_f["width_cells"], lot_f["depth_cells"], lambda x, z: 500.0, streets=lot_f["streets"])
         rec_f, _ = bh.map_house_record(b_flats, o_narrow, lot_f, foot_f, grd_f, mode="priors-only")
-        self.assertIn(rec_f.get("sideGround"), ("windows", "garages"))
+        self.assertEqual(rec_f.get("sideGround"), "windows")
 
         # Counter-example 1: broadside house 27.5 x 10.8 m (like bfc26edd) MUST NOT flip.
         o_broad = make_outline_row(
@@ -2487,64 +2487,34 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertGreaterEqual(dark_late / len(late_recs), 0.50, f"1980-on ModernFlat keeps majority dark anodized frames (got {dark_late}/{len(late_recs)})")
         self.assertTrue((by_id[b_ind["id"]].get("ornament2") or 0) & bh.ORN2_DARK_SASH, "1f industrial garage keeps dark sash")
 
-    def test_round6h_seeded_40_60_residential_corner_side_garages(self):
-        # Round 6H (#2580): ALL residential corners (houses, flats, apartments; 1f and multi-storey; flipped and
-        # unflipped) share one seeded 40% `garages` / 60% `windows` side-street rule instead of 100% side garages
-        # on unflipped multi-storey lots or 0% on 1f / flipped lots.
-        buildings = []
-        outlines = {}
-        # 30 unflipped multi-storey residential corners (15 apartments + 15 broad houses/flats),
-        # 10 1-storey corner houses, and 10 narrow flipped corner flats -> 50 residential corners total.
-        for i in range(50):
-            if i < 15:
-                w_c, d_c, use, units, fl, eave = 140, 200, "apartments", 8, 3, 10.5
-            elif i < 30:
-                w_c, d_c, use, units, fl, eave = 180, 110, "house", 1, 2, 7.0
-            elif i < 40:
-                w_c, d_c, use, units, fl, eave = 160, 110, "house", 1, 1, 4.6
-            else:
-                w_c, d_c, use, units, fl, eave = 200, 82, "flats", 2, 3, 10.2
-            v = make_rect_verts(520000 + i * 260, 670000, w_c, d_c, street_sides=("front", "right"), eave_abs=500 + int(eave * 10))
-            o = make_outline_row(v, base=500, wall=bt.PLASTER | (46 << 8))
-            b = make_building_from_outline(
-                2000 + i, o, hood="Sunset/Parkside", year_built=1952 if i < 40 else 1922,
-                era="1946-1979" if i < 40 else "1907-1929",
-                use=use, units=units, storeys_assessor=fl, storeys_measured=fl, eave_m=eave, width_m=w_c / 10.0,
-            )
-            outlines[hp.key_of(b["id"])] = o
-            buildings.append(b)
-        # Commercial corner control: corroborated shop keeps `sideGround == "shop"`, industry keeps `"plain"`.
-        v_ind = make_rect_verts(535000, 670000, 140, 180, street_sides=("front", "right"), eave_abs=560)
+    def test_round6h_corner_side_ground_preserves_front_flip_signal(self):
+        # Round 6H three-way audit (#2580): `front_flipped -> windows` vs unflipped 2f+ `garages` scored
+        # 22/32 (68.8%) overall and 16/24 (66.7%) on eligible corners, beating both always-windows (56.2%/50.0%)
+        # and seeded 40/60 (E=56.2%/50.0%). Lock in that geometric split cleanly.
+        v_apt = make_rect_verts(520000, 670000, 140, 200, street_sides=("front", "right"), eave_abs=605)
+        o_apt = make_outline_row(v_apt, base=500, wall=bt.PLASTER | (46 << 8))
+        b_apt = make_building_from_outline(
+            2001, o_apt, hood="Haight Ashbury", year_built=1930, era="1930-1945",
+            use="apartments", units=8, storeys_assessor=3, storeys_measured=3, eave_m=10.5, width_m=14.0,
+        )
+        v_flip = make_rect_verts(520500, 670000, 200, 82, street_sides=("front", "right"), eave_abs=602)
+        o_flip = make_outline_row(v_flip, base=500, wall=bt.PLASTER | (46 << 8))
+        b_flip = make_building_from_outline(
+            2002, o_flip, hood="McLaren Park", year_built=1965, era="1946-1979",
+            use="house", units=1, storeys_assessor=3, storeys_measured=3, eave_m=10.2, width_m=20.0,
+        )
+        v_ind = make_rect_verts(521000, 670000, 140, 180, street_sides=("front", "right"), eave_abs=560)
         o_ind = make_outline_row(v_ind, base=500, wall=bt.PLASTER | (46 << 8))
         b_ind = make_building_from_outline(
             2100, o_ind, hood="Portola", year_built=1955, era="1946-1979",
             use="industry", units=0, storeys_assessor=1, storeys_measured=1, eave_m=6.0, width_m=14.0,
         )
-        outlines[hp.key_of(b_ind["id"])] = o_ind
-        buildings.append(b_ind)
-
-        census = {"version": 1, "release": "rel-6h", "splits": {"multi": {"buildings": buildings}}}
+        census = {"version": 1, "release": "rel-6h", "splits": {"multi": {"buildings": [b_apt, b_flip, b_ind]}}}
+        outlines = {hp.key_of(b["id"]): o for b, o in ((b_apt, o_apt), (b_flip, o_flip), (b_ind, o_ind))}
         recs, _, _ = bh.bake_houses(census, outlines, lambda x, z: 500.0, splits=("multi",), mode="priors-only")
         by_id = {r["id"]: r for r in recs}
-
-        unflipped_multi = [by_id[b["id"]] for b in buildings[:30] if by_id[b["id"]]["trade"] in ("garages", "stoop")]
-        one_f = [by_id[b["id"]] for b in buildings[30:40] if by_id[b["id"]]["trade"] in ("garages", "stoop")]
-        flipped = [by_id[b["id"]] for b in buildings[40:50] if by_id[b["id"]]["trade"] in ("garages", "stoop")]
-        all_res = unflipped_multi + one_f + flipped
-        self.assertGreaterEqual(len(unflipped_multi), 20)
-        self.assertGreaterEqual(len(one_f), 8)
-        self.assertGreaterEqual(len(flipped), 8)
-        for r in all_res:
-            self.assertIn(r.get("sideGround"), ("garages", "windows"), f"residential corner must emit garages or windows, got {r.get('sideGround')}")
-        unflipped_gar = sum(1 for r in unflipped_multi if r.get("sideGround") == "garages")
-        one_f_gar = sum(1 for r in one_f if r.get("sideGround") == "garages")
-        flipped_gar = sum(1 for r in flipped if r.get("sideGround") == "garages")
-        total_gar = unflipped_gar + one_f_gar + flipped_gar
-        self.assertLess(unflipped_gar, len(unflipped_multi), f"unflipped residential corners must not default 100% to garages ({unflipped_gar}/{len(unflipped_multi)})")
-        self.assertGreater(one_f_gar, 0, "1f residential corners should share the 40% side-garage rule")
-        self.assertGreater(flipped_gar, 0, "flipped residential corners should share the 40% side-garage rule")
-        share = total_gar / len(all_res)
-        self.assertTrue(0.24 <= share <= 0.56, f"residential corner side-garage share must be ~40% (got {total_gar}/{len(all_res)} = {share:.2f})")
+        self.assertEqual(by_id[b_apt["id"]].get("sideGround"), "garages")
+        self.assertEqual(by_id[b_flip["id"]].get("sideGround"), "windows")
         self.assertEqual(by_id[b_ind["id"]].get("sideGround"), "plain")
 
     def test_round6a_hip_roofs_not_emitted_by_baker_yet(self):
