@@ -758,7 +758,6 @@ def main(argv=None):
     parser.add_argument("--exclude-hood", action="append", default=[], help="neighbourhood(s) to exclude in the out-of-sample summary (repeatable)")
     parser.add_argument("--reserved-hood", action="append", default=None, help="override reserved confirmation neighbourhoods excluded from pools and totals (repeatable)")
     parser.add_argument("--unlock-hood", action="append", default=[], help="unlock one named confirmation neighbourhood while keeping all other reserved hoods excluded (repeatable; refuses Noe Valley)")
-    parser.add_argument("--include-reserved", action="store_true", help="include all reserved confirmation neighbourhoods (avoid during single-hood confirmation; prefer --unlock-hood)")
     parser.add_argument("--bay-dir", type=Path, default=None, help="alternate engine/bay directory to score (e.g. a baseline commit copy)")
     parser.add_argument("--min-trust", type=int, default=bh.DEFAULT_MIN_COLOUR_TRUST, help="minimum trust level in colours.jsonl (default: 1)")
     parser.add_argument("--min-hood-support", type=int, default=bh.DEFAULT_MIN_HOOD_COLOUR_SUPPORT, help="minimum trusted rows per neighbourhood pool (default: 10)")
@@ -777,7 +776,7 @@ def main(argv=None):
     if not obs_paths:
         raise SystemExit("no observations.json files found; pass --observations")
     census = json.loads(args.manifest.expanduser().read_text())
-    reserved_hoods = () if args.include_reserved else (tuple(args.reserved_hood) if args.reserved_hood is not None else DEFAULT_RESERVED_HOODS)
+    reserved_hoods = tuple(args.reserved_hood) if args.reserved_hood is not None else DEFAULT_RESERVED_HOODS
     report = score_blind(
         census,
         obs_paths,

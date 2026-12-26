@@ -10,14 +10,14 @@
 import { createServer } from 'node:http'
 import { CHROME, launchChrome } from './kit.mjs'
 import { HOUSE_GRID, HOUSE_SURFACE } from '../page/house-surface.ts'
-import { WALL_AT, WALL_SIDE, WALL_WORDS } from '../page/wall-surface.ts'
+import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_WORDS } from '../page/wall-surface.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 /** Of the rays that meet an upright face clear of its edges: how many must be drawn facing as it does, and within a centimetre of it. */
 const BOUNDS = { facing: 0.95, place: 0.95 }
-const BRICK = 8, GLASS = 11, UNIFORM = 0x80000000
+const CONCRETE = 7, BRICK = 8, GLASS = 11, UNIFORM = 0x80000000, WHOLE = 0x40000000
 const N = 28, Q = N * 4, RAYS = 160
 
 /** Two grids: the front's own, and one turned a further eighth where a bay's side slants. Boxes: [grid, a, o, y] in quarter cells. */
@@ -56,6 +56,67 @@ function scene(degrees, side, near, pane = 0) {
   const words = [...grids.flatMap((l, i) => [l.from[0], l.from[1], Math.cos(l.turn), Math.sin(l.turn), ...l.a, ...l.o, l.y[0] / 4, l.y[1] / 4, i ? 0 : grids.length - 1, 0]), grids.length]
   return { pane, name: `${pane ? `a pane ${pane} thick at ` : ''}${degrees} degrees, seen from ${side < 0 ? 'the left' : side > 0 ? 'the right' : 'the front'}${near ? ' up close' : ''}`, grids, boxes, pool, words, eye: point(30 + side * 90, near ? -40 : -90, 36), aim: point(30, 0, 40), along: [c, 0, s] }
 }
+/**
+ * Mixed whole-cell wall + quarter-cell sill/belt-course seam scene (#2580):
+ * whole 10 cm wall rows (y = 8..39 q and 48..95 q) meet a quarter-cell trim/window band (y = 40..47 q) on a
+ * rotated wall, with a flat whole-cell CONCRETE sidewalk in front (y = 4..7 q). Verifies both `wallHit` (`seamCap`)
+ * and `houseHit` (`capFace`) project exposed 10 cm horizontal step dashes onto the upright wall normal while keeping
+ * flat sidewalks and projecting sill ledges horizontal.
+ */
+function seamScene(degrees, lookUp) {
+  const turn = (degrees * Math.PI) / 180, origin = [6.3 + (degrees > 0 ? 5 : 0), degrees > 0 ? 5.2 : 13.1]
+  const c = Math.cos(turn), s = Math.sin(turn)
+  const point = (a, o, y) => [origin[0] + (a * c - o * s) / 4, y / 4, origin[1] + (a * s + o * c) / 4]
+  const grids = [{ from: origin, turn, a: [0, 72], o: [-24, 40], y: [8, 96] }]
+  // Ground-truth solids: main wall [0,48]x[0,40]x[8,96], projecting belt/sill [16,32]x[-3,0]x[40,44], sidewalk [0,48]x[-24,0]x[4,8].
+  const boxes = [
+    [0, [0, 48], [0, 40], [8, 96]],
+    [0, [16, 32], [-3, 0], [40, 44]],
+    [0, [0, 48], [-24, 0], [4, 8]],
+  ]
+  const pool = new Uint32Array(N ** 3 * 3)
+  const setWhole = (cx, cy, cz, mat) => {
+    const cell = cx + N * (cz + N * cy)
+    pool[cell * 3] = 0xffffffff
+    pool[cell * 3 + 1] = 0xffffffff
+    pool[cell * 3 + 2] = UNIFORM | WHOLE | mat
+  }
+  // 1. Whole-cell rows (10 cm grid, exact match to bay.rs / houses/build.rs): wall below/above seam + sidewalk at cy=1.
+  for (let cy = 1; cy < 24; cy++) {
+    if (cy === 10 || cy === 11) continue
+    for (let cz = 0; cz < N; cz++) for (let cx = 0; cx < N; cx++) {
+      const [u, w] = local(grids[0], cx + 0.5, cz + 0.5)
+      if (cy === 1) {
+        if (u >= 0 && u < 48 && w >= -24 && w < 0) setWhole(cx, cy, cz, CONCRETE)
+      } else if (u >= 0 && u < 48 && w >= 0 && w < 40) {
+        setWhole(cx, cy, cz, BRICK)
+      }
+    }
+  }
+  // 2. Quarter-cell rows (2.5 cm grid, cy=10..11 => y=40..47 q): flush wall + projecting sill/belt at [16,32]x[-3,0]x[40,44].
+  for (let y = 40; y < 48; y++) for (let z = 0; z < Q; z++) for (let x = 0; x < Q; x++) {
+    const [u, w] = local(grids[0], (x + 0.5) / 4, (z + 0.5) / 4)
+    const inWall = u >= 0 && u < 48 && w >= 0 && w < 40
+    const inSill = y < 44 && u >= 16 && u < 32 && w >= -3 && w < 0
+    if (!inWall && !inSill) continue
+    const cell = (x >> 2) + N * ((z >> 2) + N * (y >> 2)), bit = (x & 3) + 4 * ((z & 3) + 4 * (y & 3))
+    pool[cell * 3 + (bit >> 5)] |= 1 << (bit & 31)
+    pool[cell * 3 + 2] = UNIFORM | BRICK
+  }
+  const words = [origin[0], origin[1], c, s, 0, 72, -24, 40, 2, 24, 0, 0, 1]
+  const mid = point(24, 0, 0)
+  // Front wall plane (outward normal = (s, -c), half-length = 6 cells, base = 2, eave = 24).
+  const plane = [mid[0], mid[2], 6.0, s, -c, 2.0, 24.0, 0, 0, 0]
+  return {
+    seam: true,
+    lookUp,
+    name: `whole-vs-quarter seam at ${degrees} degrees (${lookUp ? 'looking up' : 'looking down'})`,
+    grids, boxes, pool, words, plane,
+    eye: point(24, -44, lookUp ? 18 : 58),
+    aim: point(24, 0, lookUp ? 44 : 29),
+    along: [c, 0, s],
+  }
+}
 /** Where a ray meets the solids themselves: how far, and which way the face looks. */
 function truth({ grids, boxes }, eye, rd) {
   let best = { t: Infinity }
@@ -77,12 +138,14 @@ function truth({ grids, boxes }, eye, rd) {
 
 const shader = /* wgsl */ `
 struct Level { boxMin: vec3f, scale: f32, cells: vec3i, pad: i32 }
-struct G { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, to: vec3f, pixel: f32, right: vec4f, level: array<Level, 1> }
+struct G { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, to: vec3f, pixel: f32, right: vec4f, sun: vec4f, level: array<Level, 1> }
 @group(0) @binding(0) var<uniform> g: G;
 @group(0) @binding(1) var<storage, read> roadField: array<f32>;
 @group(0) @binding(2) var<storage, read> pool: array<u32>;
 @group(0) @binding(3) var<storage, read_write> outs: array<vec4f>;
 const UNIFORM = 0x80000000u;
+const WHOLE = 0x40000000u;
+const ROAD_UNIT = 1.0;
 fn windowGlass(kind: u32) -> bool { return (kind & 15u) == ${GLASS}u; }
 fn cellAt(c: vec3i) -> u32 { return u32(c.x + ${N} * (c.z + ${N} * c.y)); }
 fn sectorOf(c: vec3i, L: u32) -> u32 { return 0u; }
@@ -91,13 +154,17 @@ fn leafFineBlock(w: u32) -> u32 { return (w - 1u) * 3u; }
 fn kindExactAt(c: vec3i, L: u32) -> u32 {
   if (any(c < vec3i(0)) || any(c >= vec3i(${N}))) { return 0u; }
   let k = cellAt(c) * 3u;
-  return select(0u, 64u | (pool[k + 2u] & 0xffffu), (pool[k] | pool[k + 1u]) != 0u);
+  if ((pool[k] | pool[k + 1u]) == 0u) { return 0u; }
+  let word = pool[k + 2u];
+  let fine = select(64u, 0u, (word & WHOLE) != 0u);
+  return fine | (word & 0xffffu);
 }
 fn unpackFace(i: u32) -> vec3f {
   if (i == 1u) { return vec3f(1, 0, 0); } if (i == 2u) { return vec3f(-1, 0, 0); }
   if (i == 3u) { return vec3f(0, 1, 0); } if (i == 4u) { return vec3f(0, -1, 0); }
   if (i == 5u) { return vec3f(0, 0, 1); } return vec3f(0, 0, -1);
 }
+${WALL_SURFACE}
 ${HOUSE_SURFACE}
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
   let at = (vec2f(id.xy) + 0.5) / ${RAYS}.0 * 2.0 - 1.0;
@@ -118,7 +185,18 @@ ${HOUSE_SURFACE}
   let k = (id.x + id.y * ${RAYS}u) * 3u;
   outs[k] = vec4f(rd, select(0.0, t, met));
   let looks = paneFace(rd, t, unpackFace(face), 0u);
-  outs[k + 1u] = vec4f(houseHit(rd, t, face), f32(face), abs(looks.x) + 2.0 * abs(looks.z));
+  let hitCell = c >> vec3u(2u);
+  let hitKind = kindExactAt(hitCell, 0u);
+  var res = vec2f(t, 0.0);
+  if (met) {
+    if ((hitKind & 64u) == 0u) {
+      res = wallHit(rd, t, hitCell, hitKind, face);
+    }
+    if (res.y == 0.0) {
+      res = houseHit(rd, t, face);
+    }
+  }
+  outs[k + 1u] = vec4f(res, f32(face), abs(looks.x) + 2.0 * abs(looks.z));
   // Through the pane: how many cells of glass a ray has before it on the way, and how many are left past \`paneOut\`.
   let first = min(next.x, min(next.y, next.z)) + 0.0003;
   let past = paneOut(rd, first, 0u);
@@ -139,10 +217,13 @@ ${HOUSE_SURFACE}
     else if (next.y < next.z) { next.y += per.y; c.y += way.y; }
     else { next.z += per.z; c.z += way.z; }
   }
-  outs[k + 2u] = vec4f(cells, left, gap, 0.0);
+  outs[k + 2u] = vec4f(cells, left, gap, f32(hitKind));
 }`
 
-const scenes = [-9.45, 9.45, 31, 3, 45, -45].flatMap((d) => [scene(d, 0), scene(d, -1), scene(d, 1), scene(d, 0.3, true), ...[1, 2].flatMap((thick) => [scene(d, 0.5, true, thick), scene(d, 1.4, false, thick)])])
+const scenes = [
+  ...[-9.45, 9.45, 31, 3, 45, -45].flatMap((d) => [scene(d, 0), scene(d, -1), scene(d, 1), scene(d, 0.3, true), ...[1, 2].flatMap((thick) => [scene(d, 0.5, true, thick), scene(d, 1.4, false, thick)])]),
+  ...[9.45, 31].flatMap((d) => [seamScene(d, true), seamScene(d, false)]),
+]
 const server = createServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>house</title>') })
 await new Promise((done) => server.listen(0, '127.0.0.1', done))
 const browser = await launchChrome({ ...CHROME, args: [...(CHROME.args ?? []), '--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader'], headless: true })
@@ -150,15 +231,24 @@ try {
   const page = await browser.newPage()
   await page.goto(`http://127.0.0.1:${server.address().port}/`)
   for (const s of scenes) {
-    const outs = await page.evaluate(async ({ shader, pool, words, first, head, eye, aim, along, rays }) => {
+    const outs = await page.evaluate(async ({ shader, pool, words, plane, first, head, eye, aim, along, rays, binStride, wallSlots, wallSide }) => {
       const device = globalThis.device ??= await (await navigator.gpu.requestAdapter()).requestDevice()
       const module = device.createShaderModule({ code: shader })
       const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
       if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}: ${m.message}`).join('\n'))
       const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } })
       const make = (data, usage) => { const b = device.createBuffer({ size: data.byteLength, usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data); return b }
-      const g = new Float32Array(28); g[23] = 1; g.set(eye); g.set([...aim, 1e-4], 12); g.set(along, 16)
+      const g = new Float32Array(32); g[27] = 1; g.set(eye); g.set([...aim, 1e-4], 12); g.set(along, 16); g.set([0.4, 0.8, 0.4, 0], 20)
       const field = new Float32Array(head[4]); field.set(head.slice(0, 4), head[5]); field.set(words, first)
+      if (plane) {
+        const planesAt = head[5] + head[3]
+        const listRel = head[3] + plane.length
+        field.set(plane, planesAt)
+        field[head[5] + listRel] = 0
+        for (let bz = 0; bz < 3; bz++) for (let bx = 0; bx < 3; bx++) {
+          field[head[5] + 4 + bz * wallSide + bx] = listRel * wallSlots + 1
+        }
+      }
       const size = rays * rays * 48
       const out = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
@@ -173,10 +263,42 @@ try {
       for (const b of [...buffers, read]) b.destroy()
       return got
     }, {
-      shader, pool: Array.from(s.pool), words: s.words, eye: s.eye, aim: s.aim, along: s.along, rays: RAYS,
-      // The planes start 5,000 words in; the grids and their count lie just before them.
-      first: WALL_AT + 5000 - s.words.length, head: [0, 0, WALL_SIDE, 5000, WALL_AT + WALL_WORDS, WALL_AT],
+      shader, pool: Array.from(s.pool), words: s.words, plane: s.plane ?? null, eye: s.eye, aim: s.aim, along: s.along, rays: RAYS,
+      binStride: WALL_BIN, wallSlots: WALL_SLOTS, wallSide: WALL_SIDE,
+      // The planes start 7,000 words in (past the 80x80 bin table = 6,404 words); the grids and their count lie just before them.
+      first: WALL_AT + 7000 - s.words.length, head: [0, 0, WALL_SIDE, 7000, WALL_AT + WALL_WORDS, WALL_AT],
     })
+    if (s.seam) {
+      // Whole-vs-quarter 10 cm seam dashes: rays hitting face 3/4 right at y=10 or y=12 on the flush upright wall
+      // must resolve onto the upright wall normal, while flat CONCRETE sidewalk hits (y=2) must stay horizontal.
+      const seam = { all: 0, fixed: 0, paveAll: 0, paveTouched: 0 }
+      for (let i = 0; i < outs.length; i += 12) {
+        const rd = outs.slice(i, i + 3), t = outs[i + 3], [drawn, packed, face] = outs.slice(i + 4, i + 7), hitKind = outs[i + 11]
+        if (!t || (face !== 3 && face !== 4)) continue
+        const p = [s.eye[0] + rd[0] * t, s.eye[1] + rd[1] * t, s.eye[2] + rd[2] * t]
+        const real = truth(s, s.eye, rd)
+        if ((hitKind & 15) === CONCRETE && face === 3 && Math.abs(p[1] - 2.0) < 0.05) {
+          seam.paveAll++
+          if (packed > 0) seam.paveTouched++
+          continue
+        }
+        const atSeam = Math.abs(p[1] - 10.0) < 0.06 || Math.abs(p[1] - 12.0) < 0.06
+        const [u] = local(s.grids[0], p[0], p[2])
+        if (!atSeam || !real.upright || (u > 14.5 && u < 33.5)) continue
+        seam.all++
+        if (packed > 0) {
+          const angle = ((packed - 1) & 4095) * 2 * Math.PI / 4096
+          if (Math.sin(angle) * real.n[0] + Math.cos(angle) * real.n[1] > 0.999) seam.fixed++
+        }
+      }
+      const pct = (v, n) => `${n ? (100 * v / n).toFixed(1) : '0.0'}%`
+      check(seam.all >= 20 && seam.fixed >= 0.95 * seam.all,
+        `${s.name}: ${pct(seam.fixed, seam.all)} of ${seam.all} horizontal seam lips project onto upright wall (min 95%)`)
+      if (!s.lookUp) {
+        check(seam.paveAll >= 100 && seam.paveTouched === 0, `${s.name}: ${seam.paveTouched}/${seam.paveAll} sidewalk pavement pixels touched (must be 0)`)
+      }
+      continue
+    }
     if (s.pane) {
       // One sheet: every ray that meets it finds it looking the one way, and not at its steps' short sides.
       const met = { all: 0, sheet: 0, raw: 0, more: 0, stuck: 0 }

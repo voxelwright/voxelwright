@@ -77,12 +77,6 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   if ((kind & 80u) != 0u || face == 0u
       || !(stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) { return none; }
   let seamCap = face == 3u || face == 4u;
-  if (seamCap) {
-    // Only project a horizontal whole-cell ledge onto the wall plane when it directly abuts a quarter-cell
-    // trim/window row (eliminating 10 cm vs 2.5 cm step dashes under sills and stringcourses without touching roofs).
-    let adjKind = kindExactAt(fineCell + vec3i(0, select(-1, 1, face == 3u), 0) - g.level[0].cells, 0u);
-    if ((adjKind & 64u) == 0u) { return none; }
-  }
   if (arrayLength(&roadField) < ${WALL_AT + WALL_WORDS}u || roadField[${WALL_AT + 2}] != ${WALL_SIDE}.0) { return none; }
   let corner = vec2i(i32(roadField[${WALL_AT}]), i32(roadField[${WALL_AT + 1}]));
   let cell = vec3i(floor(vec3f(fineCell) / ROAD_UNIT));
@@ -92,6 +86,7 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   let list = u32(roadField[${WALL_AT + 4} + bin.y * ${WALL_SIDE} + bin.x]);
   let first = ${WALL_AT}u + list / ${WALL_SLOTS}u;
   let count = list % ${WALL_SLOTS}u;
+  if (count == 0u) { return none; }
   let planes = ${WALL_AT}u + u32(roadField[${WALL_AT + 3}]);
   let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT);
   let world = (g.eye + rd * t) / ROAD_UNIT;
@@ -159,6 +154,12 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   }
   // With the eye between the steps and the plane there is no surface ahead to draw: the step itself is.
   if (won == 0u || abs(shift) > 40.0 || t + shift * ROAD_UNIT < 0.05) { return none; }
+  if (seamCap) {
+    // Deferred past the plane filter so sidewalks and flat roofs exit with zero SVO lookups: only project a
+    // horizontal whole-cell ledge on an active wall plane when it directly abuts a quarter-cell trim/window row.
+    let adjKind = kindExactAt(fineCell + vec3i(0, select(-1, 1, face == 3u), 0) - g.level[0].cells, 0u);
+    if ((adjKind & 64u) == 0u) { return none; }
+  }
   // The corrected point must still have wall behind it: it may have slid past a jamb or into a hole.
   // Interior room partitions are 5 quarter-cells (1.25 cells) thick, so probe 0.56 cells behind indoor faces
   // instead of 0.75 (which can step through the back of a rotated 1.25-cell partition and leave vertical seam ticks).

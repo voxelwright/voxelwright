@@ -295,6 +295,12 @@ class ScoreBlindTests(unittest.TestCase):
                     unlock_hoods=("Noe Valley",),
                 )
 
+            man_path = root / "manifest.json"
+            man_path.write_text(json.dumps(census))
+            with self.assertRaises(SystemExit):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    sb.main(["--manifest", str(man_path), "--observations", str(obs_path), "--include-reserved"])
+
 
 if __name__ == "__main__":
     unittest.main()

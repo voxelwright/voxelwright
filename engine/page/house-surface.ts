@@ -162,18 +162,21 @@ fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
     if (kindExactAt(cAdj, 0u) != 0u) { return none; }
     let nA = along * select(1.0, -1.0, dot(rd.xz, along) > 0.0);
     let nB = across * select(1.0, -1.0, dot(rd.xz, across) > 0.0);
-    let dA = ceil(dot(d, nA) - 0.002) - dot(d, nA);
-    let dB = ceil(dot(d, nB) - 0.002) - dot(d, nB);
-    let pickA = -dot(rd.xz, nA) > 0.05 && dA <= 0.72 && (dA <= dB || -dot(rd.xz, nB) <= 0.05);
+    let tA = -dot(rd.xz, nA);
+    let tB = -dot(rd.xz, nB);
+    let stepA1 = vec3i(i32(round(nA.x * 1.2)), 0, i32(round(nA.y * 1.2)));
+    let stepA2 = vec3i(i32(round(nA.x * 2.4)), 0, i32(round(nA.y * 2.4)));
+    let stepB1 = vec3i(i32(round(nB.x * 1.2)), 0, i32(round(nB.y * 1.2)));
+    let stepB2 = vec3i(i32(round(nB.x * 2.4)), 0, i32(round(nB.y * 2.4)));
+    let openA = tA > 0.05 && (!quarterHeld(into + stepA1) || !quarterHeld(into + stepA2));
+    let openB = tB > 0.05 && (!quarterHeld(into + stepB1) || !quarterHeld(into + stepB2));
+    if (!openA && !openB) { return none; }
+    let pickA = openA && (!openB || tA >= tB);
     let cand = select(nB, nA, pickA);
-    let candD = select(dB, dA, pickA);
-    if (-dot(rd.xz, cand) <= 0.05 || candD > 0.72) { return none; }
-    let inX = vec3i(select(0, i32(sign(-cand.x)), abs(cand.x) > 0.05), 0, 0);
-    let inZ = vec3i(0, 0, select(0, i32(sign(-cand.y)), abs(cand.y) > 0.05));
-    let kX = kindExactAt(cAdj + inX, 0u);
-    let kZ = kindExactAt(cAdj + inZ, 0u);
-    let wholeBehind = (kX != 0u && (kX & 64u) == 0u) || (kZ != 0u && (kZ & 64u) == 0u);
-    if (!wholeBehind) { return none; }
+    // Confirm a solid whole-cell wall continues immediately inward across the 10 cm seam (never flatten real roofs/overhangs).
+    let inXZ = vec2i(floor(middle - cand * 0.9)) + corner - g.level[0].cells.xz;
+    let kIn = kindExactAt(vec3i(inXZ.x, cAdj.y, inXZ.y), 0u);
+    if (kIn == 0u || (kIn & 64u) != 0u) { return none; }
     n = cand;
   } else if (dot(rd.xz, toOther) < -0.015) {
     // Behind a riser, past the met face, lies the cell one in from the other way's side.
