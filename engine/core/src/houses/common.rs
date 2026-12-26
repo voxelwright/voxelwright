@@ -2859,6 +2859,8 @@ pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2],
             let avail_gh = i32::from(site.eave_2dm) * 8 - i32::from(site.floors) * i32::from(MIN_UPPER_Q) - i32::from(street_y);
             if avail_gh >= 136 {
                 STOOP_RISE
+            } else if avail_gh >= 128 {
+                24
             } else if avail_gh >= 120 {
                 16
             } else {
@@ -2873,8 +2875,10 @@ pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2],
     };
     if trade == HouseTrade::Stoop && site.eave_2dm > 0 && !single_storey {
         let avail_gh = i32::from(site.eave_2dm) * 8 - i32::from(site.floors) * i32::from(MIN_UPPER_Q) - i32::from(street_y);
-        if avail_gh < 132 {
+        if avail_gh < 124 {
             stoop_rise = 16;
+        } else if avail_gh < 132 {
+            stoop_rise = 24;
         }
     }
     let lobby = street_y + stoop_rise;

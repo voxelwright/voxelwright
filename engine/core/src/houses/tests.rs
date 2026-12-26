@@ -4058,4 +4058,72 @@ fn r6a_hip_band_and_full_hip_roof_geometry() {
     // Non-street party edge (`left` when `streets = FRONT | RIGHT`) must not overhang into neighbour lot (`a < -0.05 m`).
     assert_eq!(h_hip.kind_at((-0.15, 10.5), hip_roof + 0.05, 0.05), 0, "Hipped party edge must not overhang neighbour");
     assert!(shell_hip.bounds(0.0)[4] >= hip_roof + 1.95, "CoarseShell bounds must enclose Hipped peak");
+
+    // 3. Corner `HipBand` (`streets = FRONT | LEFT`, open backyard on `BACK`) must hip cleanly down at `o = d`
+    //    instead of terminating in a full-height vertical fin over the backyard (`Sh17`/`Sh11` regression guard).
+    let mut s_corner = data_site(HouseStyle::ModernFlat, [910, 2030], 1, 0b0011, HouseTrade::Garages, 0, 46, 32, 0, 6103, level_ground(10));
+    s_corner.extras.roof_extra = 8 | (7 << 4); // HipBand + 1.4 m rise
+    let h_corner = make(&s_corner);
+    let [_, c_roof, _] = CoarseShell::new(&s_corner).heights();
+    // Mid-side at `o = 10.0 m` reaches full 1.4 m rise inboard at `a = 1.15 m`, while open back corner `o = 20.15 m` slopes cleanly down.
+    assert_eq!(material(h_corner.kind_at((1.15, 10.0), c_roof + 1.25, 0.05)), ROOFING, "Corner HipBand mid-side must reach full rise");
+    assert_eq!(h_corner.kind_at((1.15, 20.15), c_roof + 0.80, 0.05), 0, "Corner HipBand must hip down cleanly at open backyard (no vertical fin)");
+}
+
+#[test]
+fn garage_stoop_steps_down_one_step_at_a_time_and_shingle_palette_matches_sf_split() {
+    use crate::kinds::{ROOFING, colour, grey, material};
+
+    // 1. Tight 2-storey `GarageStoop` with `avail_gh = 128..135` keeps a 3-step stoop (`stoop_rise = 24`)
+    //    rather than halving directly from 4 steps (`32`) to 2 steps (`16`).
+    let mut s = data_site(HouseStyle::ModernFlat, [790, 1230], 1, 0b0001, HouseTrade::Garages, 0, 46, 31, 0, 7101, level_ground(16));
+    s.extras.ground_pattern = record::GroundPattern::GarageStoop as u8;
+    let choices = choices::HouseChoices::resolve(&s);
+    let (door, stair) = common::layout_stair_for(&s, &choices, s.width, s.depth, false);
+    let gp = common::plan_ground(&s, &choices, s.width, stair, door);
+    // eave_2dm=31 -> 248 q, floors=1 -> -108 q, street_y=round4(16*0.4+1)=8 q -> avail_gh = 132 q in [128, 136).
+    assert!(gp.garage_stoop, "avail_gh=132 must keep GarageStoop active");
+    assert_eq!(gp.stoop_rise, 24, "avail_gh=132 must step down 4->3 steps (stoop_rise=24), not halve to 16");
+    let h = make(&s);
+    let cells = Cells::of(&h, &s);
+    let walked = cells.walked(cell([f32::from(door) / Q, f32::from(gp.street_y) / Q + 0.15, -1.2]));
+    assert!(dark_rooms(&h, &walked).is_empty(), "3-step GarageStoop must remain 100% walkable");
+
+    // `avail_gh = 124` (`street_y = 16`) steps down to 2 steps (`stoop_rise = 16`), and `>= 136` keeps 4 steps (`32`).
+    let mut s2 = data_site(HouseStyle::ModernFlat, [790, 1230], 1, 0b0001, HouseTrade::Garages, 0, 46, 31, 0, 7101, level_ground(36));
+    s2.extras.ground_pattern = record::GroundPattern::GarageStoop as u8;
+    let gp2 = common::plan_ground(&s2, &choices, s2.width, stair, door);
+    assert_eq!(gp2.stoop_rise, 16, "avail_gh=124 must use 2-step stoop (16)");
+    let mut s4 = s.clone();
+    s4.eave_2dm = 33;
+    let gp4 = common::plan_ground(&s4, &choices, s4.width, stair, door);
+    assert_eq!(gp4.stoop_rise, 32, "avail_gh=148 must keep full 4-step stoop (32)");
+
+    // 2. Shingle palette across 20 consecutive seeds: 70% grey (including lighter weathered grey(8)),
+    //    25% muted brown (`colour(2|3, 9)`), 5% warm chestnut (`colour(1, 9)`).
+    let mut greys = 0usize;
+    let mut light_greys = 0usize;
+    let mut muted_browns = 0usize;
+    let mut warm_browns = 0usize;
+    for seed in 0..20u32 {
+        let k = fittings::hip_shingle_kind(seed);
+        assert_eq!(material(k), ROOFING);
+        let ci = common::material_colour(k);
+        if ci == grey(11) || ci == grey(10) {
+            greys += 1;
+        } else if ci == grey(8) {
+            greys += 1;
+            light_greys += 1;
+        } else if ci == colour(2, 9) || ci == colour(3, 9) {
+            muted_browns += 1;
+        } else if ci == colour(1, 9) {
+            warm_browns += 1;
+        } else {
+            panic!("unexpected shingle palette byte {ci} for seed {seed}");
+        }
+    }
+    assert_eq!(greys, 14, "expected 70% grey/charcoal shingles");
+    assert_eq!(light_greys, 3, "expected 15% lighter weathered grey shingles");
+    assert_eq!(muted_browns, 5, "expected 25% muted weathered brown shingles");
+    assert_eq!(warm_browns, 1, "expected 5% warm brown shingles");
 }

@@ -50,6 +50,7 @@ import bake_traits as bt
 import house_census as hc
 import house_observe as ho
 import house_priors as hp
+import roof_lidar as rl
 
 # ── Locked HSE1 + optional HSX2/HSX1 + optional HSB1 wire format constants (matching `record.rs` & `houses.mjs`) ──
 HSE1_MAGIC = 0x31455348  # 'HSE1'
@@ -331,7 +332,7 @@ def _sample_roof_stats(vs_list, base, top_grid, tstep, tw, tx0, tz0):
 
 
 # ── Tile reading with raw wall palette & roof pitch preservation ──
-def read_tile_outlines(release_root, pin, *, target_bounds=None):
+def read_tile_outlines(release_root, pin, *, target_bounds=None, include_top_tiles=False):
     """Read raw `BAY1` L0 tiles covering `target_bounds` (or all tiles), preserving raw `wall`/`trim`, lidar roof stats, and ground grids."""
     root = Path(release_root).expanduser()
     pin_path = Path(pin).expanduser()
@@ -354,6 +355,7 @@ def read_tile_outlines(release_root, pin, *, target_bounds=None):
 
     raw = []
     ground = hc.Ground()
+    top_tiles = {} if include_top_tiles else None
     wall_by_row = {}
     wall_fallback = {}
     for name in tile_names:
@@ -372,6 +374,8 @@ def read_tile_outlines(release_root, pin, *, target_bounds=None):
             continue
         tstep, tw, tx0, tz0 = h[8], h[9], h[10], h[11]
         top_grid = np.frombuffer(data, "<i2", tw * tw, 64 + 2 * h[5] ** 2).reshape(tw, tw) if tw > 0 else None
+        if top_tiles is not None and top_grid is not None and tstep > 0:
+            top_tiles[name] = (tstep, tw, tx0, tz0, top_grid.copy())
         at = 64 + 2 * h[5] ** 2 + (4 + 2 * (h[15] & 1)) * h[9] ** 2
         rows = np.frombuffer(data, "<i4", 6 * h[12], at).reshape(-1, 6)
         verts = np.frombuffer(data, "<i4", 3 * h[13], at + 24 * h[12]).reshape(-1, 3)
@@ -418,6 +422,8 @@ def read_tile_outlines(release_root, pin, *, target_bounds=None):
         o["trim"] = hit[2] if hit is not None else 0
         o["roof_stats"] = hit[3] if hit is not None else None
         by_id[o["id"]] = o
+    if top_tiles is not None:
+        ground.top_tiles = top_tiles
     return by_id, ground, key_report
 
 
@@ -2717,6 +2723,7 @@ def map_house_record(
     mode="priors-only",
     min_views=1,
     shared_building=None,
+    top_tiles=None,
 ):
     """Map one fitted building lot + open data (+ calibrated observations/grammar_v2 in non-holdout mode) to an `HSE1`/`HSX1` record dict."""
     if mode not in ("priors-only", "calibrated"):
@@ -3316,6 +3323,46 @@ def map_house_record(
         )
     ):
         bay_extra = "plain_square"
+
+    # Validated post-1930 Sunset/Parkside lidar roofs (`HipBand` + v1&v2 `Hipped`, #2580).
+    # Scoped strictly to Sunset/Parkside primary wings with no calibrated roofEdge override; zero effect elsewhere.
+    if (
+        shared_building is None
+        and not lot.get("is_secondary")
+        and roof_extra == ROOF_EXTRA_AUTO
+        and "roofEdge" not in calibrated_fields
+        and top_tiles
+        and outline_row is not None
+    ):
+        ok_roof, rmeta = rl.is_eligible_post1930_sunset(building)
+        if ok_roof:
+            rgrid = rl.sample_lot_grid(outline_row, lot, top_tiles)
+            if rgrid is not None:
+                raw_eave_m = rmeta["eave_m"] if rmeta["eave_m"] is not None else eave_m
+                rres = rl.classify_post1930_roof(
+                    rgrid,
+                    est_floors=rmeta["est_floors"],
+                    eave_m=raw_eave_m,
+                    foot=foot,
+                )
+                if rres["roof_extra"] > 0:
+                    flat_e2 = eave_2dm
+                    target_e2 = int(rres.get("eave2dm") or flat_e2)
+                    if flat_e2 > 0:
+                        target_e2 = min(target_e2, flat_e2)
+                    roof_extra, eave_2dm, _bump = rl.adjust_gutter_for_stoop(
+                        rres["roof_extra"],
+                        target_e2,
+                        flat_e2,
+                        trade=trade_name,
+                        ground_pattern=ground_pattern,
+                        hse_floors=hse_floors,
+                        width_m=lot["width_m"],
+                        front_knots=ground.get("front") or (),
+                        outline_bays=outline_bays,
+                    )
+                    if eave_2dm > 0:
+                        eave_abs_cells = int(foot) + eave_2dm * 2
 
     key_int = hc.pack_key(lot["replaces"])
     wing_idx = int(lot.get("wing_index") or 0)
@@ -3945,6 +3992,7 @@ def bake_houses(
     min_views=1,
     min_rectangularity=DEFAULT_MIN_RECTANGULARITY,
     allow_multi_wing=True,
+    top_tiles=None,
 ):
     """Bake sorted deterministic `HSE1` (+ optional `HSX1`) whole-building records for target splits with ironclad holdout isolation."""
     if mode not in ("priors-only", "calibrated"):
@@ -4071,6 +4119,7 @@ def bake_houses(
     eave_vals = []
     rect_vals = []
 
+    eff_top_tiles = top_tiles if top_tiles is not None else getattr(ground_grids, "top_tiles", None)
     for sname, b in selected:
         bk = hp.key_of(b["id"])
         outline_row = outlines_by_id.get(bk) or outlines_by_id.get(b["id"])
@@ -4132,6 +4181,7 @@ def bake_houses(
                 mode=b_mode,
                 min_views=min_views,
                 shared_building=shared_state,
+                top_tiles=eff_top_tiles,
             )
             if is_protected and (
                 meta["calibrated_fields"]
@@ -4348,10 +4398,17 @@ def main(argv=None):
         for b in all_splits[name]
         if not hood_filter or b.get("neighbourhood") in hood_filter
     ]
+    has_sunset = any(
+        b.get("neighbourhood") == rl.SUNSET_HOOD
+        for name in target_splits
+        for b in all_splits[name]
+        if not hood_filter or b.get("neighbourhood") in hood_filter
+    )
     outlines_by_id, ground_grids, _key_report = read_tile_outlines(
         args.release,
         args.pin,
         target_bounds=target_bounds,
+        include_top_tiles=has_sunset,
     )
 
     unlock_set = set(args.unlock_neighbourhood or ())

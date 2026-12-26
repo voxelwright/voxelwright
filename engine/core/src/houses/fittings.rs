@@ -1746,13 +1746,19 @@ pub fn mansard_roof(b: &mut Builder, p: &Paint, w: i16, d: i16, roof_y: i16, cor
     }
 }
 
-/// Realistic SF composition-shingle tone for hipped roofs and front hip bands (charcoal / weathered brown).
+/// Realistic SF composition-shingle tone for hipped roofs and front hip bands (#2580).
+/// Distribution calibrated from 69 spent Sunset roofs: 70% charcoal/slate/weathered grey
+/// (`grey(11)` 30%, `grey(10)` 25%, lighter weathered `grey(8)` 15%), 25% muted weathered
+/// taupe-brown (`colour(2, 9)` 15%, `colour(3, 9)` 10%), and 5% warm chestnut brown (`colour(1, 9)`).
 #[inline]
-fn hip_shingle_kind(seed: u32) -> Kind {
-    match seed % 3 {
-        0 => kind(ROOFING, grey(10)),
-        1 => kind(ROOFING, colour(1, 9)),
-        _ => kind(ROOFING, grey(11)),
+pub(crate) fn hip_shingle_kind(seed: u32) -> Kind {
+    match seed % 20 {
+        0..=5 => kind(ROOFING, grey(11)),
+        6..=10 => kind(ROOFING, grey(10)),
+        11..=13 => kind(ROOFING, grey(8)),
+        14..=16 => kind(ROOFING, colour(2, 9)),
+        17..=18 => kind(ROOFING, colour(3, 9)),
+        _ => kind(ROOFING, colour(1, 9)),
     }
 }
 
@@ -1829,10 +1835,10 @@ pub fn hipped_roof(
     // Main 4-sided pitched shingle hipped volume (`HIP`, uniform 4-way pitch meeting at central ridge).
     b.put(Solid::new(shingle, [lo_a, hi_a], [roof_y, roof_y + 4], [lo_o, hi_o]).form(HIP, rise, 0).fine().seen(ALL));
 
-    // Subtle ridge cap shingle course along the central horizontal crest.
+    // Subtle ridge cap shingle course along the central horizontal crest (harmonised with roof tone).
     let span_a = hi_a - lo_a;
     let span_o = hi_o - lo_o;
-    let cap_k = kind(ROOFING, grey(11));
+    let cap_k = shingle;
     if span_a >= span_o {
         let half_o = span_o / 2;
         let o_mid = (lo_o + hi_o) / 2;
@@ -1897,7 +1903,7 @@ pub fn hip_band_roof(
         let side_o_hi = if back_open { d + ov } else { d };
         b.put(Solid::new(p.trim, [-ov, 2], [roof_y - 4, roof_y + 2], [side_o_lo, side_o_hi]).fine().seen(ALL));
         b.put(Solid::new(p.shade, [-ov + 2, 0], [roof_y - 6, roof_y - 4], [side_o_lo, side_o_hi]).fine().seen(0b11));
-        let side_mask = 2u8 | if front_open { 1 } else { 0 } | if back_open { 8 } else { 0 };
+        let side_mask = 2u8 | if front_open { 1 } else { 0 } | if !seam(BACK) { 8 } else { 0 };
         b.put(
             Solid::new(shingle, [-ov, band_run], [roof_y, roof_y + 4], [side_o_lo, side_o_hi])
                 .form(HIP, rise, pack_hip_param(band_run, side_mask))
@@ -1910,7 +1916,7 @@ pub fn hip_band_roof(
         let side_o_hi = if back_open { d + ov } else { d };
         b.put(Solid::new(p.trim, [w - 2, w + ov], [roof_y - 4, roof_y + 2], [side_o_lo, side_o_hi]).fine().seen(ALL));
         b.put(Solid::new(p.shade, [w, w + ov - 2], [roof_y - 6, roof_y - 4], [side_o_lo, side_o_hi]).fine().seen(0b11));
-        let side_mask = 4u8 | if front_open { 1 } else { 0 } | if back_open { 8 } else { 0 };
+        let side_mask = 4u8 | if front_open { 1 } else { 0 } | if !seam(BACK) { 8 } else { 0 };
         b.put(
             Solid::new(shingle, [w - band_run, w + ov], [roof_y, roof_y + 4], [side_o_lo, side_o_hi])
                 .form(HIP, rise, pack_hip_param(band_run, side_mask))
