@@ -259,7 +259,7 @@ fn data_driven_house(site: &Site) -> House {
         );
         common::build_ground_facade(b, &p, &plan, &gp, &upper, site, &choices, base_top);
         common::build_upper_layout(b, &p, &plan, site, &upper, &choices, bay_wall, 50);
-        common::build_roofline(b, &p, &plan, &upper, &choices, bay_wall);
+        common::build_roofline(b, &p, &plan, site, &upper, &choices, bay_wall);
         rooms::light_courts(b, &p, &plan);
         common::roof(b, &p, &plan, site, &choices, RoofOpts::EDWARDIAN);
         let (left_doors, right_doors) = common::ground_lobby_doors(site, &plan, &gp);

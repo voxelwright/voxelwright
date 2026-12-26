@@ -140,7 +140,7 @@ pub fn house(site: &Site) -> House {
         );
         common::build_ground_facade(b, &p, plan, &vp.ground, &vp.upper, site, choices, base_top);
         common::build_upper_layout(b, &p, plan, site, &vp.upper, choices, p.body, 170);
-        common::build_roofline(b, &p, plan, &vp.upper, choices, p.body);
+        common::build_roofline(b, &p, plan, site, &vp.upper, choices, p.body);
         rooms::light_courts(b, &p, plan);
         common::roof(b, &p, plan, site, choices, RoofOpts::VICTORIAN);
         let (left_doors, right_doors) = common::ground_lobby_doors(site, plan, &vp.ground);

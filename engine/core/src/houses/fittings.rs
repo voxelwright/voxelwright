@@ -885,10 +885,6 @@ pub fn heavy_cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
 }
 
 /// Wide plate-glass commercial shopfront with tall multi-light transom band and stone bulkhead (`BrickCommercial`).
-pub fn commercial_shopfront(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, bar: i16, head: i16) -> u16 {
-    commercial_shopfront_ex(b, p, w, foot, sill, bar, head, false)
-}
-
 pub fn commercial_shopfront_ex(
     b: &mut Builder,
     p: &Paint,
@@ -1369,10 +1365,6 @@ pub fn modern_side_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h:
 
 /// Wide low-sill breakable glass café/restaurant shopfront (`HouseTrade::Cafe`): large clear `PANE` glazing
 /// in slim dark mullions so dining tables inside are visible from the street and crashable by a car.
-pub fn cafe_shopfront(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, bar: i16, head: i16) -> u16 {
-    cafe_shopfront_ex(b, p, w, foot, sill, bar, head, false)
-}
-
 pub fn cafe_shopfront_ex(
     b: &mut Builder,
     p: &Paint,

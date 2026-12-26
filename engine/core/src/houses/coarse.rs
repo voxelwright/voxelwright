@@ -23,7 +23,7 @@ pub(crate) struct CoarseShell {
     side_ground: SideGround,
     shop: bool,
     projection: [f32; 4],
-    bays: Vec<PlacedBay>,
+    bays: Vec<(PlacedBay, f32)>,
 }
 
 // The same occupancy roll as the surveyed streets. Limit bright panes to the
@@ -40,7 +40,7 @@ impl CoarseShell {
         let right = site.on_street(RIGHT) && !site.on_street(LEFT);
         let flipped = right.then(|| site.mirrored());
         let oriented = flipped.as_ref().unwrap_or(site);
-        let (paint, plan, mut bays) = match site.house_style() {
+        let (paint, plan, raw_bays) = match site.house_style() {
             HouseStyle::BrickCommercial => super::brick_commercial::shell_plan(site, oriented),
             HouseStyle::VictorianFlat => super::victorian_flat::shell_plan(site, oriented),
             HouseStyle::Edwardian => super::edwardian::shell_plan(site, oriented),
@@ -68,7 +68,12 @@ impl CoarseShell {
                 *p = p.max(b.out as f32 / Q);
             }
         }
-        bays.retain_mut(|b| {
+        let mut bays = Vec::with_capacity(raw_bays.len());
+        for mut b in raw_bays {
+            let Some(start_idx) = common::bay_start_floor(oriented, &plan.floors, b) else {
+                continue;
+            };
+            let start_y = plan.floors[start_idx] as f32 / Q;
             if right {
                 match b.side as usize {
                     FRONT | BACK => b.at = site.width - b.at,
@@ -77,12 +82,12 @@ impl CoarseShell {
                 }
             }
             if site.floors == 0 || streets & (1 << b.side) == 0 || b.mode == EffectiveBay::None {
-                return false;
+                continue;
             }
             let p = &mut projection[b.side as usize];
             *p = p.max(b.out as f32 / Q);
-            true
-        });
+            bays.push((b, start_y));
+        }
         let first = plan.first() as f32 / Q;
         let roof = plan.roof() as f32 / Q;
         let access = common::top_flight_params(&plan)
@@ -126,7 +131,7 @@ impl CoarseShell {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        size_of::<Self>() + 2 * size_of::<usize>() + self.bays.capacity() * size_of::<PlacedBay>()
+        size_of::<Self>() + 2 * size_of::<usize>() + self.bays.capacity() * size_of::<(PlacedBay, f32)>()
     }
 
     /// Returns `[first_m, roof_m, rim_m]` in metres above `foot`.
@@ -163,7 +168,10 @@ impl CoarseShell {
         let mut sides = [o, a, self.lot[0] as f32 / Q - a, self.lot[1] as f32 / Q - o];
         let along = [a, o, o, a];
         if y >= self.first {
-            for b in &self.bays {
+            for &(b, start_y) in &self.bays {
+                if y < start_y {
+                    continue;
+                }
                 let i = b.side as usize;
                 if sides[i] >= step {
                     continue;

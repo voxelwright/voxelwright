@@ -487,6 +487,8 @@ def _detect_side_bays_in_frame(outer_pts, corner, along, back, width_cells, dept
         u, v, L = a, -o, float(width_cells)
     elif side == "left":
         u, v, L = o, -a, float(depth_cells)
+    elif side == "back":
+        u, v, L = a, o - float(depth_cells), float(width_cells)
     else:
         u, v, L = o, a - float(width_cells), float(depth_cells)
     if L < 25.0:
@@ -603,10 +605,10 @@ def _detect_side_bays_in_frame(outer_pts, corner, along, back, width_cells, dept
 
 
 def detect_outline_bays(outer_ring, lot):
-    """Return sorted footprint-measured bay dicts across all non-seam street sides (`front`, `left`, `right`) of `lot`."""
+    """Return sorted footprint-measured bay dicts across all non-seam street sides (`front`, `left`, `right`, `back`) of `lot`."""
     wing_seams = int(lot.get("wing_seams") or 0)
     bays = []
-    for side in ("front", "left", "right"):
+    for side in ("front", "left", "right", "back"):
         if side not in lot["streets"] or (wing_seams & SIDE_BITS[side]):
             continue
         side_bays, _ = _detect_side_bays_in_frame(
@@ -706,6 +708,10 @@ def _fit_single_rect_in_frame(bounds, outer, area, walls, nx, nz, *, min_rectang
         return None, "low_rectangularity"
 
     # Determine which of the 4 fitted rectangle sides coincide with STREET-flagged polygon walls.
+    # Straight aligned segments (`dot >= STREET_SIDE_COS`) accumulate in `side_len`; short angled canted-bay
+    # cheek segments (`L <= 3.5 m`, `0.60 <= dot < STREET_SIDE_COS`) lying within the side's span and band
+    # accumulate in `side_cheek_len` so a 100%-street bay-fronted side (e.g. `bec31687` left, `bd3ac6d2` back)
+    # is not dropped below `STREET_SIDE_MIN_SHARE` while oblique walls without >= 3 m of straight wall stay rejected.
     side_specs = (
         ("front", (s, -c), (c, s), width_cells, depth_cells),
         ("left", (-c, -s), (bx, bz), depth_cells, width_cells),
@@ -713,7 +719,8 @@ def _fit_single_rect_in_frame(bounds, outer, area, walls, nx, nz, *, min_rectang
         ("back", (-s, c), (c, s), width_cells, depth_cells),
     )
     side_len = {name: 0.0 for name in SIDES}
-    for x0, z0, x1, z1, wnx, wnz, _length in walls:
+    side_cheek_len = {name: 0.0 for name in SIDES}
+    for x0, z0, x1, z1, wnx, wnz, length in walls:
         mx, mz = 0.5 * (x0 + x1), 0.5 * (z0 + z1)
         ma = (mx * c + mz * s) - a0
         mo = (mx * bx + mz * bz) - o0
@@ -729,22 +736,38 @@ def _fit_single_rect_in_frame(bounds, outer, area, walls, nx, nz, *, min_rectang
         if best_side is not None:
             name, tx, tz = best_side
             side_len[name] += abs((x1 - x0) * tx + (z1 - z0) * tz)
+        elif length <= 35.0:
+            best_cheek = None
+            best_cdot = 0.60
+            for name, (onx, onz), (tx, tz), span, perp in side_specs:
+                dot = wnx * onx + wnz * onz
+                band = min(25.0, max(20.0, 0.15 * perp))
+                along_m = ma if name in ("front", "back") else mo
+                if dot >= best_cdot and -12.0 <= dists[name] <= band and -5.0 <= along_m <= span + 5.0:
+                    best_cdot = dot
+                    best_cheek = (name, tx, tz)
+            if best_cheek is not None:
+                name, tx, tz = best_cheek
+                side_cheek_len[name] += abs((x1 - x0) * tx + (z1 - z0) * tz)
 
     if side_len["front"] < min(STREET_SIDE_MIN_CELLS, 0.35 * width_cells):
         return None, "no_front_street"
 
     streets = ["front"]
     for name, _out_n, _tan, span, _perp in side_specs[1:]:
-        if side_len[name] >= max(STREET_SIDE_MIN_CELLS, STREET_SIDE_MIN_SHARE * span):
+        need = max(STREET_SIDE_MIN_CELLS, STREET_SIDE_MIN_SHARE * span)
+        if side_len[name] >= need or (
+            side_len[name] >= STREET_SIDE_MIN_CELLS and (side_len[name] + side_cheek_len[name]) >= need
+        ):
             streets.append(name)
 
     # Secondary wall-plane snap for bay-heavy facades where bay tips exceed 50% of wall width or project > 1.05 m:
     # if a street side still sits forward at bay tips (`wall_v <= -3.5` cells) with discrete bays, pull that side
     # back to the true recessed wall plane so projecting bays terminate at the real footprint tips instead of protruding
     # past the lot into the sidewalk (#2580).
-    snap_a0, snap_a1, snap_o0 = a0, a1, o0
+    snap_a0, snap_a1, snap_o0, snap_o1 = a0, a1, o0, o1
     cur_corner = (a0 * c + o0 * bx, a0 * s + o0 * bz)
-    for name in ("front", "left", "right"):
+    for name in ("front", "left", "right", "back"):
         if name not in streets:
             continue
         sbays, wv = _detect_side_bays_in_frame(outer, cur_corner, (c, s), (bx, bz), width_cells, depth_cells, name)
@@ -755,9 +778,11 @@ def _fit_single_rect_in_frame(bounds, outer, area, walls, nx, nz, *, min_rectang
                 snap_a0 = a0 - wv
             elif name == "right":
                 snap_a1 = a1 + wv
-    if (snap_a0, snap_a1, snap_o0) != (a0, a1, o0):
+            elif name == "back":
+                snap_o1 = o1 + wv
+    if (snap_a0, snap_a1, snap_o0, snap_o1) != (a0, a1, o0, o1):
         nw_cells = snap_a1 - snap_a0
-        nd_cells = o1 - snap_o0
+        nd_cells = snap_o1 - snap_o0
         nw_cm = js_round(nw_cells * 10.0)
         nd_cm = js_round(nd_cells * 10.0)
         if (
@@ -767,7 +792,7 @@ def _fit_single_rect_in_frame(bounds, outer, area, walls, nx, nz, *, min_rectang
             and min_d_cm <= nd_cm <= MAX_DEPTH_CM
             and (area / (nw_cells * nd_cells)) >= float(min_rectangularity)
         ):
-            a0, a1, o0 = snap_a0, snap_a1, snap_o0
+            a0, a1, o0, o1 = snap_a0, snap_a1, snap_o0, snap_o1
             width_cells, depth_cells = nw_cells, nd_cells
             width_cm, depth_cm = nw_cm, nd_cm
             rectangularity = area / (width_cells * depth_cells)
@@ -2665,6 +2690,18 @@ def map_house_record(
                     u_count = min(u_count, len(place_cats))
                 count = max(count, u_count)
             shop_units = max(1, min(8, count))
+        elif total_floors >= 2 and trade_name in ("grocery", "cafe"):
+            # Provisional multi-storey side-street retail density signal (`HSX2::shop_units`):
+            # count distinct retail/food/personal-service NAICS (`44*`, `45*`, `722*`, `812*`).
+            # When >= 3 distinct street-facing tenant codes exist, Rust continues side-street shop
+            # glazing past the default 11.5 m stop (#2580).
+            rfs_naics = {
+                str(c).strip()
+                for c in (facts.get("registered_naics") or ())
+                if str(c).strip().startswith(("44", "45", "722", "812"))
+            }
+            if len(rfs_naics) >= 3:
+                shop_units = min(8, len(rfs_naics))
 
         # ── Step 2 HSX2 carried traits + blind no-photo rules + explicit undrawn tracking ──
         obs_sockets = set(obs_consensus.get("sockets") or ())

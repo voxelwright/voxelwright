@@ -2735,6 +2735,18 @@ fn round5b_one_storey_shop_height_narrow_door_slope_count_sides_and_bay_sign() {
         .filter(|&oi| (12..=28).any(|yi| h_side1.kind_at((0.12, oi as f32 * 0.1), yi as f32 * 0.1, 0.1) == PANE))
         .count();
     assert_eq!(rear_side_panes, 0, "single-tenant 1-storey shop rear side must have zero residential windows (got {rear_side_panes})");
+    // Provisional Rule C1: single-tenant 1-storey shop side > 15 m glazes only ~6 m from the corner (1.0..7.0 m),
+    // leaving 8.0..29.5 m solid with zero glazing panes.
+    let mid_side_panes = (80..160)
+        .filter(|&oi| (12..=34).any(|yi| h_side1.kind_at((0.12, oi as f32 * 0.1), yi as f32 * 0.1, 0.1) == PANE))
+        .count();
+    let corner_side_panes = (12..68)
+        .filter(|&oi| (12..=34).any(|yi| h_side1.kind_at((0.12, oi as f32 * 0.1), yi as f32 * 0.1, 0.1) == PANE))
+        .count();
+    assert!(
+        corner_side_panes >= 24 && mid_side_panes == 0,
+        "single-tenant 1-storey side > 15 m must glaze first ~6 m only (corner={corner_side_panes}, 8..16m={mid_side_panes})"
+    );
 
     // 5. Bay-underside sign clearance (`bd4e6ed1` geometry: SquareBay overhanging front shopfront):
     //    front signboard Y must sit cleanly below the SquareBay corbel bottom (`first - SLAB - 14 = first - 22`).
@@ -2899,6 +2911,118 @@ fn round5c_sloped_roofs_land_on_measured_eave_and_tall_shops_stretch_cleanly() {
 }
 
 #[test]
+fn r5d_bays_tall_shop_and_second_fronts() {
+    use fittings::PANE;
+    use record::{BAY_SHAPE_CANTED, FRONT, ORN2_FASCIA};
+
+    // 1. Uphill bay slope clearance (`bec31687` exact geometry: 21 m steep front rising 0.07 -> 5.06 m, 4 canted bays):
+    //    downhill bays (3.35 m, 8.65 m) start at floor 0 (5.70 m); uphill bays (13.45 m, 18.70 m) clear < 2.4 m at
+    //    floor 0 so they start at floor 1 (8.40 m) with flat windows on floor 0. CoarseShell matches exact!
+    let bec_ground = [
+        [7, 36, 105, 184, 245, 301, 373, 436, 506],
+        [10, 18, 32, 46, 60, 80, 93, 112, 126],
+        [488, 428, 392, 389, 381, 376, 375, 384, 400],
+        [126, 152, 175, 200, 224, 259, 290, 321, 400],
+    ];
+    let mut s_bec = data_site(HouseStyle::StuccoApartment, [2100, 962], 3, 0b0011, HouseTrade::Garages, 0, 46, 69, 0, 801, bec_ground);
+    s_bec.bays = vec![
+        BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 134, w: 142, out: 46 },
+        BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 346, w: 142, out: 48 },
+        BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 538, w: 134, out: 44 },
+        BaySpec { side: FRONT as u8, shape: BAY_SHAPE_CANTED, at: 748, w: 138, out: 46 },
+    ];
+    let (_, plan_bec, bays_bec) = super::stucco_apartment::shell_plan(&s_bec, &s_bec);
+    let floors_bec = &plan_bec.floors;
+    let front_starts: Vec<Option<usize>> = bays_bec
+        .iter()
+        .filter(|pb| usize::from(pb.side) == FRONT)
+        .map(|pb| common::bay_start_floor(&s_bec, floors_bec, *pb))
+        .collect();
+    assert_eq!(front_starts, vec![Some(0), Some(0), Some(1), Some(1)], "bec31687 uphill bays must step up to floor 1 while downhill bays start at floor 0");
+    let h_bec = make(&s_bec);
+    let shell_bec = CoarseShell::new(&s_bec);
+    let f0_slab = (f32::from(floors_bec[0]) - 2.0) / Q;
+    let f1_slab = (f32::from(floors_bec[1]) - 2.0) / Q;
+    let f0_mid = (f32::from(floors_bec[0]) + 40.0) / Q;
+    let f1_mid = (f32::from(floors_bec[1]) + 40.0) / Q;
+    // Downhill bay (3.35 m) projects at floor 0 AND floor 1; uphill bay (18.70 m) projects ONLY at floor 1+!
+    assert_ne!(h_bec.kind_at((3.35, -0.6), f0_slab, 0.2), 0, "downhill bay floor slab must project at floor 0");
+    assert_eq!(h_bec.kind_at((18.70, -0.6), f0_slab, 0.2), 0, "uphill bay must NOT project into pavement at floor 0");
+    assert_ne!(h_bec.kind_at((18.70, -0.6), f1_slab, 0.2), 0, "uphill bay floor slab must project at floor 1");
+    assert_eq!(shell_bec.kind_at((18.70, -0.5), f0_mid, 0.8), 0, "CoarseShell uphill bay must stay recessed at floor 0");
+    assert_ne!(shell_bec.kind_at((18.70, -0.5), f1_mid, 0.8), 0, "CoarseShell uphill bay must project at floor 1");
+    // Uphill floor-0 wall directly beneath the lifted bay gets a real flat window!
+    let uphill_f0_glass = (176..198)
+        .filter(|&ai| ((floors_bec[0] + 16)..(floors_bec[1] - 12)).any(|yi| h_bec.kind_at((ai as f32 * 0.1, 0.12), yi as f32 / Q, 0.1) == PANE))
+        .count();
+    assert!(uphill_f0_glass >= 6, "lifted uphill bay must draw a flat window on floor 0 (got {uphill_f0_glass} dm)");
+
+    // 2. Tall multi-storey commercial shopfront + Rule A street-side rhythm + Rule C2 side glazing (`bfa39e95`):
+    //    43 m x 42.9 m, 4 storeys, eave 27 m, fg 4.6..5.0 m.
+    let bfa_ground = [
+        [500, 499, 490, 481, 480, 471, 470, 460, 460],
+        [500, 475, 450, 425, 400, 370, 340, 315, 289],
+        [460, 440, 420, 400, 380, 360, 340, 320, 300],
+        [289, 290, 292, 294, 295, 296, 298, 299, 300],
+    ];
+    let mut s_bfa = data_site(HouseStyle::StuccoApartment, [4300, 4290], 3, 0b0011, HouseTrade::Grocery, 0, 46, 135, 0, 802, bfa_ground);
+    s_bfa.extras.side_ground = SideGround::Shop as u8;
+    s_bfa.extras.ornament2 = ORN2_FASCIA;
+    let ch_bfa = choices::HouseChoices::resolve(&s_bfa);
+    let (door_bfa, stair_bfa) = common::layout_stair_for(&s_bfa, &ch_bfa, s_bfa.width, s_bfa.depth, true);
+    let upper_bfa = common::plan_upper_layout(&s_bfa, &ch_bfa, s_bfa.width, s_bfa.depth, true, stair_bfa, door_bfa);
+    // Rule A: 42.9 m flagged street side must scale smoothly like the main front (>= 8 columns, NOT capped at 3!).
+    assert!(
+        upper_bfa.side_wins.len() >= 8,
+        "42.9 m flagged street side must scale to >= 8 columns like front (got {})",
+        upper_bfa.side_wins.len()
+    );
+    let h_bfa = make(&s_bfa);
+    // Tall front shopfront transoms grow >= 3.8 m above grade (y >= 8.8 m over 5.0 m grade) with DARK backing!
+    let front_tall_panes = (40..390)
+        .filter(|&ai| h_bfa.kind_at((ai as f32 * 0.1, 0.12), 8.6, 0.1) == PANE)
+        .count();
+    assert!(front_tall_panes >= 80, "bfa39e95 tall multi-storey front shopfront must grow glass+transoms past 3.6 m above grade (got {front_tall_panes} dm)");
+    // Rule C2: tall downtown side shop continues past 15 m all the way along the 42.9 m side street!
+    let far_side_shop_panes = (160..390)
+        .filter(|&oi| (55..90).any(|yi| h_bfa.kind_at((0.12, oi as f32 * 0.1), yi as f32 * 0.1, 0.1) == PANE))
+        .count();
+    assert!(far_side_shop_panes >= 80, "bfa39e95 tall downtown side shop must glaze past 15 m (got {far_side_shop_panes} dm)");
+
+    // Rule A negative control: unflagged party wall / non-street rear stays blank (zero windows)!
+    let mut s_party = data_site(HouseStyle::StuccoApartment, [1800, 3200], 3, 0b0001, HouseTrade::Garages, 0, 46, 70, 0, 803, level_ground(20));
+    let ch_p = choices::HouseChoices::resolve(&s_party);
+    let (dp, sp) = common::layout_stair_for(&s_party, &ch_p, s_party.width, s_party.depth, false);
+    let up_p = common::plan_upper_layout(&s_party, &ch_p, s_party.width, s_party.depth, false, sp, dp);
+    assert!(up_p.side_wins.is_empty() && up_p.right_wins.is_none() && up_p.back_wins.is_none(), "non-street walls must remain blank");
+    // Flagging BACK + RIGHT scales smoothly too!
+    s_party.streets = 0b1111;
+    let up_all = common::plan_upper_layout(&s_party, &ch_p, s_party.width, s_party.depth, true, sp, dp);
+    assert!(up_all.side_wins.len() >= 6 && up_all.right_wins.as_ref().is_some_and(|v| v.len() >= 6) && up_all.back_wins.as_ref().is_some_and(|v| v.len() >= 4));
+
+    // 3. Rule C2 multi-storey side shop controls:
+    //    - `b619a6a0` (`shop_units = 4`, d = 29.9 m): full-side shop glazing past 15 m!
+    //    - `be32968d` (`shop_units = 0`, normal height, d = 16.0 m) & `bc89fed8` (`floors = 1`, 2 storeys, tall): keep 11.5 m stop!
+    let mut s_rfs = data_site(HouseStyle::StuccoApartment, [3000, 2990], 4, 0b0011, HouseTrade::Grocery, 0, 46, 80, 0, 804, level_ground(20));
+    s_rfs.extras.side_ground = SideGround::Shop as u8;
+    s_rfs.extras.shop_units = 4;
+    let h_rfs = make(&s_rfs);
+    let rfs_far_panes = (150..275)
+        .filter(|&oi| (10..=26).any(|yi| h_rfs.kind_at((0.12, oi as f32 * 0.1), yi as f32 * 0.1, 0.1) == PANE))
+        .count();
+    assert!(rfs_far_panes >= 60, "multi-storey shop with >=3 retail/food/service NAICS must glaze past 15 m (got {rfs_far_panes} dm)");
+
+    let mut s_2f = data_site(HouseStyle::StuccoApartment, [3000, 2480], 1, 0b0011, HouseTrade::Grocery, 0, 46, 51, 0, 805, level_ground(20));
+    s_2f.extras.side_ground = SideGround::Shop as u8;
+    let h_2f = make(&s_2f);
+    // Past 11.5 m, 2-storey non-multi-tenant building does NOT emit floor-to-sill shopfronts (only small upper rear windows >= 1.2 m).
+    let low_display_far = (140..220)
+        .filter(|&oi| h_2f.kind_at((0.12, oi as f32 * 0.1), 0.9, 0.1) == PANE)
+        .count();
+    assert_eq!(low_display_far, 0, "2-storey bc89fed8-like shop must keep 11.5 m stop (got {low_display_far} low panes past 14 m)");
+}
+
+#[test]
 #[ignore]
 fn audit_pack_roof_heights() {
     let path = std::env::var("ROOF_AUDIT_HSE").expect("set ROOF_AUDIT_HSE=<path.hse>");
@@ -2945,4 +3069,106 @@ fn audit_pack_roof_heights() {
             s.streets,
         );
     }
+}
+
+#[test]
+#[ignore]
+fn audit_pack_bays_and_cost() {
+    let path = std::env::var("AUDIT_HSE").expect("set AUDIT_HSE=<path.hse>");
+    let bytes = std::fs::read(&path).expect("read hse");
+    let (mut sites, mut rest) = record::decode_prefix(&bytes).expect("decode HSE1");
+    while !rest.is_empty() {
+        if let Some((extras, tail)) = record::decode_extras_prefix(rest) {
+            for (s, ex) in sites.iter_mut().zip(extras) {
+                s.extras = ex;
+            }
+            rest = tail;
+        } else if let Some((bays, tail)) = record::decode_bays_prefix(rest) {
+            for (hi, b) in bays {
+                if let Some(s) = sites.get_mut(hi as usize) {
+                    s.bays.push(b);
+                }
+            }
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    let mut total_bays = 0usize;
+    let mut low_bays = 0usize;
+    let mut all_bytes = 0usize;
+    let mut all_us = 0u128;
+    let mut corner_n = 0usize;
+    let mut corner_bytes = 0usize;
+    let mut corner_us = 0u128;
+    let mut corner_max_bytes = 0usize;
+    for (i, s) in sites.iter().enumerate() {
+        let right = s.on_street(record::RIGHT) && !s.on_street(record::LEFT);
+        let flipped = right.then(|| s.mirrored());
+        let oriented = flipped.as_ref().unwrap_or(s);
+        let (_, plan, bays) = match s.house_style() {
+            HouseStyle::BrickCommercial => super::brick_commercial::shell_plan(s, oriented),
+            HouseStyle::VictorianFlat => super::victorian_flat::shell_plan(s, oriented),
+            HouseStyle::Edwardian => super::edwardian::shell_plan(s, oriented),
+            HouseStyle::StuccoApartment => super::stucco_apartment::shell_plan(s, oriented),
+            HouseStyle::ModernFlat => super::modern_flat::shell_plan(s, oriented),
+        };
+        let open_st = oriented.streets & !oriented.extras.wing_seams;
+        for pb in &bays {
+            if oriented.floors == 0 || open_st & (1 << pb.side) == 0 || pb.mode == common::EffectiveBay::None {
+                continue;
+            }
+            total_bays += 1;
+            let g_hi = common::round4(oriented.ground_between(usize::from(pb.side), f32::from(pb.at - pb.w / 2), f32::from(pb.at + pb.w / 2))[1]);
+            let raw_clear_q = plan.first() - fittings::SLAB - g_hi;
+            let start_opt = common::bay_start_floor(oriented, &plan.floors, *pb);
+            if raw_clear_q < common::BAY_MIN_CLEAR_Q {
+                println!(
+                    "SLOPE_BAY row={i} key={:016x} side={} at={:.1}m w={:.1}m first={:.2}m g_hi={:.2}m raw_soffit={:.2}m -> start={:?} fl={}",
+                    s.key,
+                    pb.side,
+                    f32::from(pb.at) / Q,
+                    f32::from(pb.w) / Q,
+                    f32::from(plan.first()) / Q,
+                    f32::from(g_hi) / Q,
+                    f32::from(raw_clear_q) / Q,
+                    start_opt,
+                    s.floors,
+                );
+            }
+            if let Some(si) = start_opt {
+                let eff_clear_q = plan.floors[si] - fittings::SLAB - g_hi;
+                if eff_clear_q < common::BAY_MIN_CLEAR_Q {
+                    low_bays += 1;
+                }
+            }
+        }
+        let t0 = std::time::Instant::now();
+        let h = make(s);
+        let dt_us = t0.elapsed().as_micros();
+        let hb = h.heap_bytes();
+        all_bytes += hb;
+        all_us += dt_us;
+        let is_multi_street = (s.streets & !s.extras.wing_seams).count_ones() >= 2;
+        if is_multi_street {
+            corner_n += 1;
+            corner_bytes += hb;
+            corner_us += dt_us;
+            corner_max_bytes = corner_max_bytes.max(hb);
+        }
+    }
+    let n = sites.len().max(1);
+    let cn = corner_n.max(1);
+    println!(
+        "SUMMARY path={path} wings={} total_bays={} low_bays(<2.4m)={} | all: avg_bytes={} avg_ms={:.3} | multi_street({}): avg_bytes={} max_bytes={} avg_ms={:.3}",
+        sites.len(),
+        total_bays,
+        low_bays,
+        all_bytes / n,
+        (all_us as f64 / n as f64) / 1000.0,
+        corner_n,
+        corner_bytes / cn,
+        corner_max_bytes,
+        (corner_us as f64 / cn as f64) / 1000.0,
+    );
 }

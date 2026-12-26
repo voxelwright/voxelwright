@@ -2015,6 +2015,89 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertEqual(len(recs3), 1)
         self.assertEqual(recs3[0]["floors"], 0, "cross-sloped non-house/flats building must cap on median front knot (1 storey, floors=0)")
 
+    def test_round5d_bay_cheek_street_sides_and_multistorey_retail_density(self):
+        # 1. Rule B (bay-cheek coverage): a 10 m side covered end-to-end by two canted bay windows has
+        #    straight aligned wall < 45% (4.2 m / 9.6 m) because 45° cheeks drop below cos=0.80, yet
+        #    aligned >= 3.0 m and aligned+cheeks >= 45% flags the street side and detects its canted bays.
+        x0, z0 = 521000, 670000
+        # Front along z = z0 (length 20 m, x0..x0+200); left side along x = x0 (depth 10 m, z0..z0+100)
+        # with two canted bays protruding -10 cells outward (-x) on z=[12..46] and z=[54..88].
+        pts = [
+            (x0, z0, hc.STREET | hc.EAVE),
+            (x0 + 200, z0, hc.EAVE),
+            (x0 + 200, z0 + 100, hc.EAVE),
+            (x0, z0 + 100, hc.STREET | hc.EAVE),
+            (x0, z0 + 88, hc.STREET | hc.EAVE),
+            (x0 - 10, z0 + 78, hc.STREET | hc.EAVE),
+            (x0 - 10, z0 + 64, hc.STREET | hc.EAVE),
+            (x0, z0 + 54, hc.STREET | hc.EAVE),
+            (x0, z0 + 46, hc.STREET | hc.EAVE),
+            (x0 - 10, z0 + 36, hc.STREET | hc.EAVE),
+            (x0 - 10, z0 + 22, hc.STREET | hc.EAVE),
+            (x0, z0 + 12, hc.STREET | hc.EAVE),
+        ]
+        verts = [[x, z, fl | (hc.RING_END if i == len(pts) - 1 else 0)] for i, (x, z, fl) in enumerate(pts)]
+        o_bay = make_outline_row(verts, base=500, wall=bt.PLASTER | (46 << 8))
+        b_bay = make_building_from_outline(
+            970, o_bay, hood="Russian Hill", year_built=1920, era="1907-1929",
+            use="apartments", units=10, storeys_assessor=4, storeys_measured=4, eave_m=14.0, width_m=20.0,
+        )
+        lot, reason = bh.fit_lot_rect(b_bay, o_bay)
+        self.assertIsNotNone(lot, f"expected clean single-rect fit, got {reason}")
+        self.assertIn("left", lot["streets"], f"bay-fronted left street must be flagged: {lot['streets']}")
+        left_bays = [b for b in bh.detect_outline_bays(hc.rings_of(verts)[0], lot) if b["side"] == "left"]
+        self.assertEqual(len(left_bays), 2, f"expected 2 canted bays on left street, got {left_bays}")
+
+        # Negative control: an oblique 45° cut corner with NO >= 3.0 m aligned wall on the left side stays unflagged.
+        pts_oblique = [
+            (x0, z0, hc.STREET | hc.EAVE),
+            (x0 + 200, z0, hc.EAVE),
+            (x0 + 200, z0 + 100, hc.EAVE),
+            (x0 + 10, z0 + 100, hc.EAVE),
+            (x0 + 10, z0 + 30, hc.STREET | hc.EAVE),
+            (x0 - 10, z0 + 15, hc.STREET | hc.EAVE),
+        ]
+        verts_ob = [[x, z, fl | (hc.RING_END if i == len(pts_oblique) - 1 else 0)] for i, (x, z, fl) in enumerate(pts_oblique)]
+        o_ob = make_outline_row(verts_ob, base=500, wall=bt.PLASTER | (46 << 8))
+        b_ob = make_building_from_outline(
+            971, o_ob, hood="Hayes Valley", year_built=1920, era="1907-1929",
+            use="apartments", units=8, storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=20.0,
+        )
+        lot_ob, _ = bh.fit_lot_rect(b_ob, o_ob)
+        self.assertIsNotNone(lot_ob)
+        self.assertNotIn("left", lot_ob["streets"], "oblique corner without >= 3 m straight wall must stay unflagged")
+
+        # 2. Rule C2 (provisional multi-storey retail density): >= 3 distinct retail/food/service NAICS
+        #    (44*/45*/722*/812*) sets `shopUnits`, while office/tech codes (`541*`) + 1 food code stay 0.
+        v_rfs = make_rect_verts(521400, z0, 200, 260, street_sides=("front", "left"), eave_abs=650)
+        o_rfs = make_outline_row(v_rfs, base=500, wall=bt.PLASTER | (46 << 8))
+        b_rfs = make_building_from_outline(
+            972, o_rfs, hood="Outer Richmond", year_built=1925, era="1907-1929",
+            use="mixed", units=12, storeys_assessor=4, storeys_measured=4, eave_m=15.0, width_m=20.0,
+            registered_naics=["456130", "722513", "722515", "812110"], place_categories=["restaurant"],
+        )
+        b_rfs["tile_shop"] = True
+
+        v_ctrl = make_rect_verts(521700, z0, 200, 180, street_sides=("front", "left"), eave_abs=650)
+        o_ctrl = make_outline_row(v_ctrl, base=500, wall=bt.PLASTER | (46 << 8))
+        b_ctrl = make_building_from_outline(
+            973, o_ctrl, hood="Chinatown", year_built=1925, era="1907-1929",
+            use="mixed", units=12, storeys_assessor=4, storeys_measured=4, eave_m=15.0, width_m=20.0,
+            registered_naics=["541511", "541512", "541940", "722515"], place_categories=["restaurant"],
+        )
+        b_ctrl["tile_shop"] = True
+
+        recs, _, _ = bh.bake_houses(
+            {"splits": {"s": {"buildings": [b_rfs, b_ctrl]}}},
+            {hp.key_of(b_rfs["id"]): o_rfs, hp.key_of(b_ctrl["id"]): o_ctrl},
+            lambda x, z: 500.0,
+            splits=("s",),
+            mode="priors-only",
+        )
+        by_id = {r["id"]: r for r in recs}
+        self.assertEqual(by_id[b_rfs["id"]].get("shopUnits"), 4, ">=3 retail/food/service NAICS sets multi-storey shopUnits=4")
+        self.assertNotIn("shopUnits", by_id[b_ctrl["id"]], "1 food + 3 tech NAICS must NOT set multi-storey shopUnits")
+
 
 if __name__ == "__main__":
     unittest.main()
