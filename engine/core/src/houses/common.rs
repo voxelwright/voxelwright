@@ -2858,21 +2858,8 @@ pub fn build_ground_facade(
                         }
                         let shop_seq = global_shop_i;
                         global_shop_i += 1;
-                        let narrow_sub = gp.single_storey && sub_w < 196;
-                        let door_w = if narrow_sub {
-                            40.min(sub_w - 40).max(32)
-                        } else {
-                            44.min(sub_w - 16)
-                        };
-                        // On narrow 1-storey storefronts (`< 4.9 m`, e.g. 8.2 m twin shops), place the door at one edge
-                        // so the entire remaining span becomes wide display glass instead of starving both flanks.
-                        let door_mid = if narrow_sub {
-                            if shop_seq % 2 == 0 {
-                                span[0] + door_w / 2 + 6
-                            } else {
-                                span[1] - door_w / 2 - 6
-                            }
-                        } else if gp.single_storey && n_zone_shops == 1 {
+                        let base_door_w = 44.min(sub_w - 16);
+                        let base_door_mid = if gp.single_storey && n_zone_shops == 1 {
                             if sub_w <= 360 {
                                 (span[0] + span[1]) / 2
                             } else {
@@ -2882,6 +2869,29 @@ pub fn build_ground_facade(
                             pd.clamp(span[0] + 26, span[1] - 26)
                         } else {
                             (span[0] + span[1]) / 2
+                        };
+                        let base_jamb = if gp.single_storey { 8 } else { 14 };
+                        let base_min_gw = if gp.single_storey { 28 } else { 38 };
+                        let both_flanks_blank = (base_door_mid - base_door_w / 2 - base_jamb - span[0]) < base_min_gw
+                            && (span[1] - (base_door_mid + base_door_w / 2 + base_jamb)) < base_min_gw;
+                        // On narrow 1-storey storefronts (`< 4.9 m`, e.g. 8.2 m twin shops), OR on any multi-storey
+                        // shop sub-zone (`sub_w = 80..146 q`) where a centered door would leave BOTH flanks under
+                        // `min_gw` (a bare door in a blank wall), place the door at one edge so the other side opens
+                        // into real display glazing while leaving every wider multi-storey shop untouched.
+                        let narrow_sub = (gp.single_storey && sub_w < 196) || (!gp.single_storey && both_flanks_blank && sub_w >= 80);
+                        let door_w = if narrow_sub {
+                            40.min(sub_w - 40).max(32)
+                        } else {
+                            base_door_w
+                        };
+                        let door_mid = if narrow_sub {
+                            if shop_seq % 2 == 0 {
+                                span[0] + door_w / 2 + 6
+                            } else {
+                                span[1] - door_w / 2 - 6
+                            }
+                        } else {
+                            base_door_mid
                         };
                         let door_grade = round4(site.ground(FRONT, f32::from(door_mid)) + 1.0);
                         let entry_y = if sub_i == 0 && (door_grade - z.floor).abs() <= 24 { z.floor } else { z.floor.min(door_grade + 12).max(door_grade - 12) };
@@ -2917,7 +2927,7 @@ pub fn build_ground_facade(
 
                         // Glazing spans flanking the shop entrance, with slim jambs on narrow/1-storey storefronts.
                         let jamb = if narrow_sub { 6 } else if gp.single_storey { 8 } else { 14 };
-                        let min_gw = if gp.single_storey { 28 } else { 38 };
+                        let min_gw = if narrow_sub || gp.single_storey { 28 } else { 38 };
                         let spans = [
                             [span[0], door_mid - door_w / 2 - jamb],
                             [door_mid + door_w / 2 + jamb, span[1]],
@@ -2987,7 +2997,7 @@ pub fn build_ground_facade(
                                 };
                                 let mid_x = f32::from((b0 + b1) / 2);
                                 b.stand(win, mid_x, 0.0, 0.0, 0, false);
-                                if want_awning && cur_w >= 44 && bay_head - local_high >= 96 {
+                                if want_awning && cur_w >= if gp.single_storey { 44 } else { 48 } && bay_head - local_high >= 96 {
                                     let aw_y = if gp.single_storey && bay_head - bar >= 36 { bar + 6 } else { bay_head + 2 };
                                     b.at(mid_x, f32::from(aw_y), 0.0, 0, |b| {
                                         awning(b, p, cur_w + 4, site.seed ^ ((idx as u32) * 19 + (sub_i as u32) * 7 + k as u32));
@@ -3020,7 +3030,12 @@ pub fn build_ground_facade(
                                 if !choices.trim.fascia_sign {
                                     b.put(Solid::new(p.base, [mid - bw / 2 - 4, mid + bw / 2 + 4], [sign_top - 16, sign_top + 1], [-2, INTO]).fine().seen(ALL));
                                 }
-                                name_board(b, [mid, sign_top, sign_o], [bw, 12], [p.shop, p.gold, p.trim], name, [false, true], site.seed ^ ((sign_i as u32) * 7 + 17));
+                                let board_seed = if gp.single_storey {
+                                    site.seed ^ ((shop_seq as u32) * 7 + 17)
+                                } else {
+                                    site.seed ^ ((idx * 3 + sub_i) as u32 + 17)
+                                };
+                                name_board(b, [mid, sign_top, sign_o], [bw, 12], [p.shop, p.gold, p.trim], name, [false, true], board_seed);
                             }
                         }
                     }

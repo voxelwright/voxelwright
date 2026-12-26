@@ -2772,4 +2772,41 @@ fn round5b_one_storey_shop_height_narrow_door_slope_count_sides_and_bay_sign() {
     assert_eq!(HouseExtras::read(&enc).unwrap().shop_units, 7);
     ex.shop_units = 9;
     assert!(HouseExtras::read(&ex.encode_bytes()).is_none());
+
+    // 8. Multi-storey & single-storey narrow sub-shops (`sub_w = 80..146 q`, e.g. be446691 & c0aea69c):
+    //    NEVER emit a bare shop door in a blank wall when both centered flanks fall under 38 q;
+    //    sweep widths 6.5..28.5 m across 1f..4f Cafe/Grocery fronts and verify EVERY front shop has display glass!
+    for &(style, fl, trade, streets) in &[
+        (HouseStyle::StuccoApartment, 1u8, HouseTrade::Cafe, 0b0011u8),
+        (HouseStyle::BrickCommercial, 3, HouseTrade::Cafe, 0b0011),
+        (HouseStyle::StuccoApartment, 1, HouseTrade::Grocery, 0b0001),
+        (HouseStyle::Edwardian, 2, HouseTrade::Grocery, 0b0011),
+        (HouseStyle::StuccoApartment, 0, HouseTrade::Cafe, 0b0001),
+    ] {
+        for w_cm in (660u16..=2860).step_by(200) {
+            let eave = if fl == 0 { 28 } else { 32 + fl * 16 };
+            let mut s = data_site(style, [w_cm, 1500], fl, streets, trade, 0, 36, eave, 0, 610 + u32::from(w_cm) + u32::from(fl), level_ground(20));
+            s.extras.ornament2 = ORN2_FASCIA;
+            if fl == 0 && w_cm <= 900 {
+                s.extras.shop_units = 2;
+            }
+            let h = &make(&s);
+            let front_signs: Vec<_> = h.fittings.iter().filter(|f| f.sort == crate::fittings::Sort::Fascia && f.at[2] <= 8.0).collect();
+            assert!(!front_signs.is_empty(), "{style:?} fl={fl} w={w_cm}: expected front shop signs");
+            for f in front_signs {
+                let cx_dm = (f.at[0] / 4.0).round() as i32;
+                let lo = (cx_dm - 24).max(2);
+                let hi = (cx_dm + 24).min(i32::from(w_cm) / 10 - 2);
+                let panes = (lo..=hi)
+                    .filter(|&ai| (8..=26).any(|yi| h.kind_at((ai as f32 * 0.1, 0.12), yi as f32 * 0.1, 0.1) == PANE))
+                    .count();
+                assert!(
+                    panes >= 6,
+                    "{style:?} fl={fl} w={w_cm}: shop {:?} at x={:.2} m has bare door with no display glass (panes={panes})",
+                    f.text,
+                    f.at[0] / Q,
+                );
+            }
+        }
+    }
 }
