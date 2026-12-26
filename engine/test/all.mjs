@@ -75,6 +75,7 @@ let checks = [
   ['ffi-abi', 'node', ['test/ffi-abi.mjs'], false],
   ['core-decoupling', 'node', ['test/core-decoupling.mjs'], false],
   ['place-rules-arc1', 'node', ['test/place-rules-arc1.mjs'], false],
+  ['sf-live-rules', 'node', ['../games/voxels-world/test/sf-live-rules.mjs'], false],
   ['style-flag', 'node', ['test/style-flag.mjs'], false],
   ['buffer-qa', 'node', ['--test', 'test/buffer-qa.mjs'], false, here, { noCore: true }],
   ['fov', 'node', ['test/fov.mjs'], false, here, { noCore: true }],
