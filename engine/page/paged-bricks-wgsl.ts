@@ -94,15 +94,7 @@ fn pagedSide(node: u32) -> u32 {
 // The current visibility buffer carries a Kind. Preserve its exact color
 // index, including the default swatch, until rich shading consumes RGB565.
 fn pagedKind(node: u32, bit: u32) -> u32 {
-  let side = pagedSide(node);
-  if (side == 0u && ${pool}[node + 2u] == 0u) { return ${pool}[node + 3u] & 0xffffu; }
-  let attr = pagedAttr(node, bit);
-  let rgb = attr & 65535u;
-  var color = (${pool}[rgb >> 2u] >> ((rgb & 3u) * 8u)) & 255u;
-  let s = pagedExtra(side, bit);
-  if ((s >> 31u) == 0u && (s & 255u) != 0u) { color = s & 255u; }
-  return ((attr >> 16u) & 15u) | ((attr >> 26u) & 16u) | (color << 8u)
-    | ((s >> 24u) & 32u) | ((s >> 21u) & 128u) | ((s >> 25u) & 64u);
+${pagedKindBody(pool, false)}
 }
 `
 }
@@ -125,10 +117,29 @@ fn leafOpaque(info: u32) -> bool {
 fn leafFineWord(node: u32, bit: u32) -> u32 {
   let s = pagedExtra(pagedSide(node), bit);
   if ((s & 0x80000000u) == 0u) { return 0u; }
-  return 0x40000000u | (s & 0xfffffffu) | ((s & 0x40000000u) << 1u);
+  return ${FINE_WORD};
 }
 fn leafFineBlock(word: u32) -> u32 {
   return word & 0xfffffffu;
 }
 `
+}
+
+// Both decoders consume the same side record. Only the quarter probe also needs its fine address.
+// Keep ordinary pagedKind callers on the scalar path, with no extra result or live values.
+const FINE_WORD = '0x40000000u | (s & 0xfffffffu) | ((s & 0x40000000u) << 1u)'
+export function pagedKindBody(pool: string, paired: boolean) {
+  const node = paired ? 'leaf' : 'node', bit = paired ? 'cell' : 'bit'
+  const direct = `${pool}[${node} + 3u] & 0xffffu`
+  const result = paired ? `
+  return vec2u(whole, select(0u, ${FINE_WORD}, (s & 0x80000000u) != 0u));` : ''
+  return /* wgsl */ `  let side = pagedSide(${node});
+  if (side == 0u && ${pool}[${node} + 2u] == 0u) { return ${paired ? `vec2u(${direct}, 0u)` : direct}; }
+  let attr = pagedAttr(${node}, ${bit});
+  let rgb = attr & 65535u;
+  var color = (${pool}[rgb >> 2u] >> ((rgb & 3u) * 8u)) & 255u;
+  let s = pagedExtra(side, ${bit});
+  if ((s >> 31u) == 0u && (s & 255u) != 0u) { color = s & 255u; }
+  ${paired ? 'let whole =' : 'return'} ((attr >> 16u) & 15u) | ((attr >> 26u) & 16u) | (color << 8u)
+    | ((s >> 24u) & 32u) | ((s >> 21u) & 128u) | ((s >> 25u) & 64u);${result}`
 }
