@@ -1005,6 +1005,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
 
             col_path = root / "colours.jsonl"
             col_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+            _write_ok_quality(col_path, rows)
 
             red_ci = bt.match_photo_palette_index([42.0, 55.0, 38.0], max_index=bh.MAX_WALL_CI)
             terracotta_ci = bt.match_photo_palette_index([52.0, 24.0, 18.0], max_index=bh.MAX_WALL_CI)
@@ -1066,7 +1067,9 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
 
             # 4. File without neighbourhood labels or nhoods.geojson refuses to silently bypass holdout isolation.
             nolabel_path = root / "nolabel.jsonl"
-            nolabel_path.write_text(json.dumps({"id": f"{0x9999:016x}", "body": {"lab": [78.0, 0.0, 4.0], "trust": 1}}) + "\n")
+            nolabel_rows = [{"id": f"{0x9999:016x}", "body": {"lab": [78.0, 0.0, 4.0], "trust": 1}}]
+            nolabel_path.write_text(json.dumps(nolabel_rows[0]) + "\n")
+            _write_ok_quality(nolabel_path, nolabel_rows)
             with self.assertRaisesRegex(ValueError, "holdout neighbourhood isolation"):
                 bh.load_measured_colours(nolabel_path, protected_hoods=("Noe Valley",))
 
@@ -1105,6 +1108,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             ]
             sp_path = geo_dir / "colours.jsonl"
             sp_path.write_text("\n".join(json.dumps(r) for r in spatial_rows) + "\n")
+            _write_ok_quality(sp_path, spatial_rows)
             sp_table = bh.load_measured_colours(sp_path, protected_hoods=("Noe Valley",))
             self.assertIn("Chinatown", sp_table["by_hood"])
             self.assertNotIn("Noe Valley", sp_table["by_hood"])
@@ -1364,6 +1368,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
                 groups[bid_p] = "res_low"
                 lines.append(json.dumps({"id": bid_p, "neighbourhood": "Portola", "body": {"lab": [50.0, 60.0, -40.0], "trust": 1}}))
             col_path.write_text("\n".join(lines) + "\n")
+            _write_ok_quality(col_path, [json.loads(ln) for ln in lines])
 
             tbl = bh.load_measured_colours(
                 col_path,
@@ -2097,6 +2102,129 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         by_id = {r["id"]: r for r in recs}
         self.assertEqual(by_id[b_rfs["id"]].get("shopUnits"), 4, ">=3 retail/food/service NAICS sets multi-storey shopUnits=4")
         self.assertNotIn("shopUnits", by_id[b_ctrl["id"]], "1 food + 3 tech NAICS must NOT set multi-storey shopUnits")
+
+    def test_round5e_colour_quality_sidecar_dropped_brighter_exp_ratio_exclusions_and_closed_area_defaults(self):
+        import gzip
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            views_dir = root / "views"
+            views_dir.mkdir()
+            col_path = root / "colours.jsonl"
+
+            # 1. Synthetic trusted rows covering:
+            #    - id_drop_bright: dark voted colour (L=24) with 2 dark kept views + 1 clean bright view dropped ONLY for sun<0.5 (L~72) -> MUST distrust!
+            #    - id_drop_dirty: dark voted colour (L=24) with 2 dark kept views + 1 bright view dropped for sun<0.5 AND veg>0.4 (dirty) -> MUST KEEP!
+            #    - id_exp_bad: 2 lit views with exposure 1.0 and 1.8 (exp_ratio=1.80 > 1.50) -> MUST distrust!
+            #    - id_audit_rej: passes both quality rules (exp_ratio=1.10) but listed in audit exclusions -> MUST exclude!
+            #    - id_clean_*: 10 clean Mission rows (exp_ratio=1.10) -> MUST keep!
+            #    - id_sunset / id_ir: closed confirmation areas (Sunset/Parkside & Inner Richmond) -> MUST exclude by default!
+            id_drop_bright = f"{0x5001:016x}"
+            id_drop_dirty = f"{0x5002:016x}"
+            id_exp_bad = f"{0x5003:016x}"
+            id_audit_rej = f"{0x5004:016x}"
+            id_sunset = f"{0x5005:016x}"
+            id_ir = f"{0x5006:016x}"
+            clean_ids = [f"{0x5100 + i:016x}" for i in range(10)]
+
+            col_rows = [
+                {"id": id_drop_bright, "neighbourhood": "Mission", "body": {"lab": [24.0, 0.5, 1.0], "trust": 1}},
+                {"id": id_drop_dirty, "neighbourhood": "Mission", "body": {"lab": [24.0, 0.5, 1.0], "trust": 1}},
+                {"id": id_exp_bad, "neighbourhood": "Mission", "body": {"lab": [75.0, 1.0, 5.0], "trust": 1}},
+                {"id": id_audit_rej, "neighbourhood": "Mission", "body": {"lab": [38.0, 0.0, 2.0], "trust": 1}},
+                {"id": id_sunset, "neighbourhood": "Sunset/Parkside", "body": {"lab": [40.0, 45.0, -35.0], "trust": 2}},
+                {"id": id_ir, "neighbourhood": "Inner Richmond", "body": {"lab": [40.0, -45.0, 35.0], "trust": 2}},
+            ] + [
+                {"id": cid, "neighbourhood": "Mission", "body": {"lab": [80.0 + i * 0.1, 1.0, 6.0], "trust": 1}}
+                for i, cid in enumerate(clean_ids)
+            ]
+            col_path.write_text("\n".join(json.dumps(r) for r in col_rows) + "\n")
+
+            # Corresponding views/*.jsonl.gz records:
+            # linear RGB [0.44, 0.44, 0.44] has L* ~ 72.2; [0.04, 0.04, 0.04] has L* ~ 23.7.
+            view_lines = [
+                # id_drop_bright: two dark kept views (sun=None, exp=1.2/1.3) + one clean bright view dropped ONLY for sun=0.0!
+                {"id": id_drop_bright, "sun": None, "exposure": 1.2, "veg": 0.0, "body": [0.04, 0.04, 0.04, 4000, 0.0, 1.0]},
+                {"id": id_drop_bright, "sun": None, "exposure": 1.3, "veg": 0.0, "body": [0.04, 0.04, 0.04, 4000, 0.0, 1.0]},
+                {"id": id_drop_bright, "sun": 0.0,  "exposure": 1.5, "veg": 0.1, "body": [0.44, 0.44, 0.44, 1200, 0.05, 0.8]},
+                # id_drop_dirty: bright view dropped for sun=0.0 ALSO has veg=0.55 (>0.4), another has clip=0.35 (>0.2), another has bpx=300 (<500), another has exp=5.8 (>=5.7)
+                {"id": id_drop_dirty, "sun": None, "exposure": 1.2, "veg": 0.0, "body": [0.04, 0.04, 0.04, 4000, 0.0, 1.0]},
+                {"id": id_drop_dirty, "sun": None, "exposure": 1.3, "veg": 0.0, "body": [0.04, 0.04, 0.04, 4000, 0.0, 1.0]},
+                {"id": id_drop_dirty, "sun": 0.0,  "exposure": 1.5, "veg": 0.55, "body": [0.44, 0.44, 0.44, 1200, 0.05, 0.8]},
+                {"id": id_drop_dirty, "sun": 0.0,  "exposure": 1.5, "veg": 0.0, "body": [0.44, 0.44, 0.44, 1200, 0.35, 0.8]},
+                {"id": id_drop_dirty, "sun": 0.0,  "exposure": 1.5, "veg": 0.0, "body": [0.44, 0.44, 0.44, 300,  0.0,  0.2]},
+                {"id": id_drop_dirty, "sun": 0.0,  "exposure": 5.8, "veg": 0.0, "body": [0.44, 0.44, 0.44, 1200, 0.0,  0.8]},
+                # id_exp_bad: exp_ratio = 1.80 > 1.50
+                {"id": id_exp_bad, "sun": 1.0, "exposure": 1.0, "veg": 0.0, "body": [0.5, 0.5, 0.45, 5000, 0.0, 1.0]},
+                {"id": id_exp_bad, "sun": 1.0, "exposure": 1.8, "veg": 0.0, "body": [0.5, 0.5, 0.45, 5000, 0.0, 1.0]},
+                # id_audit_rej + closed + clean: all pass exp_ratio <= 1.50
+                {"id": id_audit_rej, "sun": None, "exposure": 1.1, "veg": 0.0, "body": [0.1, 0.1, 0.1, 5000, 0.0, 1.0]},
+                {"id": id_audit_rej, "sun": None, "exposure": 1.2, "veg": 0.0, "body": [0.1, 0.1, 0.1, 5000, 0.0, 1.0]},
+                {"id": id_sunset, "sun": 1.0, "exposure": 1.1, "veg": 0.0, "body": [0.15, 0.05, 0.3, 5000, 0.0, 1.0]},
+                {"id": id_sunset, "sun": 1.0, "exposure": 1.2, "veg": 0.0, "body": [0.15, 0.05, 0.3, 5000, 0.0, 1.0]},
+                {"id": id_ir, "sun": 1.0, "exposure": 1.1, "veg": 0.0, "body": [0.05, 0.3, 0.05, 5000, 0.0, 1.0]},
+                {"id": id_ir, "sun": 1.0, "exposure": 1.2, "veg": 0.0, "body": [0.05, 0.3, 0.05, 5000, 0.0, 1.0]},
+            ]
+            for cid in clean_ids:
+                view_lines.append({"id": cid, "sun": 1.0, "exposure": 1.1, "veg": 0.0, "body": [0.55, 0.55, 0.50, 5000, 0.0, 1.0]})
+                view_lines.append({"id": cid, "sun": 1.0, "exposure": 1.25, "veg": 0.0, "body": [0.55, 0.55, 0.50, 5000, 0.0, 1.0]})
+            with gzip.open(views_dir / "test.jsonl.gz", "wt") as fh:
+                for vl in view_lines:
+                    fh.write(json.dumps(vl) + "\n")
+
+            # Missing quality.json MUST fail loudly!
+            with self.assertRaises(FileNotFoundError):
+                bh.load_measured_colours(col_path, exclusions_path=None)
+
+            # Build quality.json sidecar from views/*.jsonl.gz
+            qdoc = bh.build_colour_quality_sidecar(col_path, views_dir=views_dir)
+            self.assertEqual(qdoc["trusted_rows"], 16)
+            self.assertEqual(qdoc["distrusted_rows"], 2)
+            self.assertTrue(qdoc["rows"][id_drop_bright]["distrust"])
+            self.assertIn("dropped_brighter", qdoc["rows"][id_drop_bright]["reasons"])
+            self.assertFalse(qdoc["rows"][id_drop_dirty]["distrust"])
+            self.assertTrue(qdoc["rows"][id_exp_bad]["distrust"])
+            self.assertIn("exp_ratio", qdoc["rows"][id_exp_bad]["reasons"])
+            qpath = root / "quality.json"
+            qpath.write_text(json.dumps(qdoc))
+
+            # Write audited exclusion file rejecting id_audit_rej
+            ex_path = root / "exclusions.json"
+            ex_path.write_text(json.dumps({"exclusions": [{"id": id_audit_rej, "reason": "deep canyon shadow"}]}))
+
+            # Load with default protected_hoods -> excludes Sunset/Parkside & Inner Richmond, filters quality + exclusions!
+            tbl = bh.load_measured_colours(col_path, exclusions_path=ex_path)
+            self.assertNotIn(id_drop_bright, tbl["by_key"])
+            self.assertIn(id_drop_dirty, tbl["by_key"])
+            self.assertNotIn(id_exp_bad, tbl["by_key"])
+            self.assertNotIn(id_audit_rej, tbl["by_key"])
+            self.assertNotIn(id_sunset, tbl["by_key"])
+            self.assertNotIn(id_ir, tbl["by_key"])
+            self.assertNotIn("Sunset/Parkside", tbl["by_hood"])
+            self.assertNotIn("Inner Richmond", tbl["by_hood"])
+            self.assertEqual(tbl["source_rows_skipped_protected"], 2)
+            self.assertEqual(tbl["source_rows_skipped_quality"], 2)
+            self.assertEqual(tbl["source_rows_skipped_audited"], 1)
+            self.assertEqual(tbl["source_rows_used"], 11)
+
+            # A partial quality.json missing a trusted row MUST fail loudly!
+            bad_q = dict(qdoc, rows={k: v for k, v in qdoc["rows"].items() if k != clean_ids[0]})
+            qpath.write_text(json.dumps(bad_q))
+            with self.assertRaisesRegex(ValueError, "missing from quality sidecar"):
+                bh.load_measured_colours(col_path, exclusions_path=ex_path)
+
+
+def _write_ok_quality(col_path, rows):
+    """Write a clean passing sibling `quality.json` for synthetic `colours.jsonl` test fixtures."""
+    qrows = {}
+    for r in rows:
+        body = r.get("body")
+        if not isinstance(body, dict) or int(body.get("trust") or 0) < 1:
+            continue
+        bk, _, _ = bh._colour_row_key_hex(r, col_path)
+        qrows[bk] = {"distrust": False, "reasons": [], "exp_ratio": 1.1, "dropped_brighter_dl": None}
+    qpath = Path(col_path).with_name("quality.json")
+    qpath.write_text(json.dumps({"schema": "facade-colours-quality-v1", "rows": qrows}))
 
 
 if __name__ == "__main__":

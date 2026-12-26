@@ -33,6 +33,7 @@ refuse any path inside a git repository.
 """
 
 import argparse
+import gzip
 import hashlib
 import json
 import math
@@ -214,6 +215,16 @@ DEFAULT_MIN_RECTANGULARITY = 0.78
 DEFAULT_STREET_OUT_CELLS = 5.0  # 0.5 m onto the sidewalk
 DEFAULT_RELEASE = hc.BAY / "450-city-paint/sf"
 DEFAULT_MEASURED_COLOURS = hc.BAY / "facade-colours/colours.jsonl"
+DEFAULT_MEASURED_COLOUR_QUALITY = hc.BAY / "facade-colours/quality.json"
+DEFAULT_COLOUR_AUDIT_EXCLUSIONS = Path(__file__).resolve().parent / "colour_audit_exclusions.json"
+RESERVED_CONFIRMATION_HOODS = ("Sunset/Parkside", "Inner Richmond")
+DEFAULT_PROTECTED_HOODS = (hc.HELD_OUT, *RESERVED_CONFIRMATION_HOODS)
+COLOUR_MAX_EXP_RATIO = 1.50
+COLOUR_DROPPED_BRIGHTER_DL = 12.0
+COLOUR_DROPPED_MIN_BODY_PX = 500
+COLOUR_DROPPED_MAX_CLIPPED = 0.2
+COLOUR_DROPPED_MAX_VEG = 0.4
+COLOUR_EXPOSURE_CEILING = 0.95 * 6.0
 DEFAULT_COLOUR_TRAITS_V2 = Path.home() / ".village/ws4/traits/sf_city_priors_v2.arc1"
 DEFAULT_COLOUR_TRAITS = Path.home() / ".village/ws4/traits/sf_city_priors_v1.arc1"
 
@@ -1846,18 +1857,204 @@ def load_colour_groups_from_arc1(traits_path):
     return out
 
 
+def _view_is_shaded(view):
+    """True when `facade_colours.combine()` excludes `view` as shaded/ceiling/leaves."""
+    sun = view.get("sun")
+    return (
+        (sun is not None and float(sun) < 0.5)
+        or float(view.get("exposure") or 0.0) >= COLOUR_EXPOSURE_CEILING
+        or float(view.get("veg") or 0.0) > COLOUR_DROPPED_MAX_VEG
+    )
+
+
+def _linear_rgb_to_lab_l(rgb):
+    """CIELAB lightness `L*` of linear sRGB `[r, g, b]` (exact match to `facade_evidence.lab`)."""
+    y = 0.2126 * float(rgb[0]) + 0.7152 * float(rgb[1]) + 0.0722 * float(rgb[2])
+    fy = y ** (1.0 / 3.0) if y > 0.008856 else 7.787 * y + 16.0 / 116.0
+    return float(116.0 * fy - 16.0)
+
+
+def evaluate_colour_row_quality(row_lab_l, views):
+    """Evaluate a measured `colours.jsonl` row against its per-panorama `views/*.jsonl.gz` records (#2580).
+
+    Distrusts a row when either:
+    1. `dropped_brighter`: a view dropped *only* for `sun < 0.5` (with clipping <= 0.2, >= 500 body pixels,
+       veg <= 0.4, and exposure below the ceiling) reads > 12 L* brighter than the row's voted colour, OR
+    2. `exp_ratio`: the ratio of max to min face exposure across lit voting views exceeds 1.50.
+    """
+    ev = [v for v in (views or ()) if isinstance(v, dict)]
+    lit = [v for v in ev if not _view_is_shaded(v)]
+    exps = [float(v["exposure"]) for v in lit if v.get("body") and float(v.get("exposure") or 0.0) > 0.0]
+    exp_ratio = (max(exps) / min(exps)) if exps else 9.0
+    dropped_only_sun = [
+        v
+        for v in ev
+        if _view_is_shaded(v)
+        and isinstance(v.get("body"), (list, tuple))
+        and len(v["body"]) >= 5
+        and float(v["body"][4]) <= COLOUR_DROPPED_MAX_CLIPPED
+        and int(v["body"][3]) >= COLOUR_DROPPED_MIN_BODY_PX
+        and float(v.get("exposure") or 0.0) < COLOUR_EXPOSURE_CEILING
+        and float(v.get("veg") or 0.0) <= COLOUR_DROPPED_MAX_VEG
+    ]
+    hi_drop_l = max((_linear_rgb_to_lab_l(v["body"][:3]) for v in dropped_only_sun), default=None)
+    dropped_dl = round(hi_drop_l - float(row_lab_l), 2) if hi_drop_l is not None else None
+    reasons = []
+    if dropped_dl is not None and dropped_dl > COLOUR_DROPPED_BRIGHTER_DL:
+        reasons.append("dropped_brighter")
+    if exp_ratio > COLOUR_MAX_EXP_RATIO:
+        reasons.append("exp_ratio")
+    return {
+        "distrust": bool(reasons),
+        "reasons": reasons,
+        "exp_ratio": round(float(exp_ratio), 4),
+        "dropped_brighter_dl": dropped_dl,
+    }
+
+
+def _colour_row_key_hex(row, src_path="<colours>"):
+    """Extract `(bk, key_int, key_quad)` from a `colours.jsonl` row."""
+    key_quad = row.get("key")
+    if isinstance(key_quad, (list, tuple)) and len(key_quad) == 4:
+        x, z, w, d = (int(v) for v in key_quad)
+        key_int = hc.pack_key((x, z, x + w, z + d))
+        return f"{key_int:016x}", key_int, (x, z, w, d)
+    if row.get("id") is not None:
+        bk = hp.key_of(row["id"])
+        return bk, int(bk, 16), None
+    raise ValueError(f"measured colour row in {src_path} lacks 'key' or 'id'")
+
+
+def build_colour_quality_sidecar(colours_path, views_dir=None, *, min_trust=DEFAULT_MIN_COLOUR_TRUST):
+    """Compute per-building quality flags from raw `colours.jsonl` + `views/*.jsonl.gz` without editing `colours.jsonl`."""
+    src_path = Path(colours_path).expanduser()
+    vdir = Path(views_dir).expanduser() if views_dir is not None else (src_path.parent / "views")
+    if not src_path.is_file():
+        raise FileNotFoundError(f"measured colours file not found: {src_path}")
+    if not vdir.is_dir():
+        raise FileNotFoundError(f"facade views directory not found: {vdir}")
+
+    trusted = {}
+    for raw_line in src_path.read_text().splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        row = json.loads(line)
+        body = row.get("body")
+        if not isinstance(body, dict) or int(body.get("trust") or 0) < int(min_trust):
+            continue
+        raw_lab = body.get("lab")
+        if not isinstance(raw_lab, (list, tuple)) or len(raw_lab) != 3:
+            continue
+        lab = np.asarray(raw_lab, dtype="f4")
+        if not np.all(np.isfinite(lab)):
+            continue
+        bk, _, quad = _colour_row_key_hex(row, src_path)
+        trusted[bk] = (float(lab[0]), quad)
+
+    views_by_bk = {}
+    view_files = sorted(list(vdir.glob("*.jsonl.gz")) + list(vdir.glob("*.jsonl")))
+    if not view_files:
+        raise FileNotFoundError(f"no view files (*.jsonl.gz / *.jsonl) found in {vdir}")
+    for vf in view_files:
+        if vf.stat().st_size == 0:
+            continue
+        opener = gzip.open if vf.suffix == ".gz" else open
+        with opener(vf, "rt") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                v = json.loads(line)
+                q = v.get("key")
+                if isinstance(q, (list, tuple)) and len(q) == 4:
+                    x, z, w, d = (int(c) for c in q)
+                    vbk = f"{hc.pack_key((x, z, x + w, z + d)):016x}"
+                elif v.get("id") is not None:
+                    vbk = hp.key_of(v["id"])
+                else:
+                    continue
+                if vbk in trusted:
+                    views_by_bk.setdefault(vbk, []).append(v)
+
+    rows_out = {}
+    reason_counts = Counter()
+    distrusted = 0
+    for bk in sorted(trusted):
+        row_l, _ = trusted[bk]
+        info = evaluate_colour_row_quality(row_l, views_by_bk.get(bk, ()))
+        rows_out[bk] = info
+        if info["distrust"]:
+            distrusted += 1
+            for r in info["reasons"]:
+                reason_counts[r] += 1
+    return {
+        "schema": "facade-colours-quality-v1",
+        "source": src_path.name,
+        "min_trust": int(min_trust),
+        "rules": {
+            "max_exp_ratio": COLOUR_MAX_EXP_RATIO,
+            "dropped_brighter_dl": COLOUR_DROPPED_BRIGHTER_DL,
+            "dropped_min_body_px": COLOUR_DROPPED_MIN_BODY_PX,
+            "dropped_max_clipped": COLOUR_DROPPED_MAX_CLIPPED,
+            "dropped_max_veg": COLOUR_DROPPED_MAX_VEG,
+            "exposure_ceiling": COLOUR_EXPOSURE_CEILING,
+        },
+        "trusted_rows": len(rows_out),
+        "distrusted_rows": distrusted,
+        "distrusted_by_reason": dict(sorted(reason_counts.items())),
+        "rows": rows_out,
+    }
+
+
+def load_colour_quality_sidecar(quality_path):
+    """Load `quality.json` sidecar flags; fail loudly if missing or malformed."""
+    qpath = Path(quality_path).expanduser()
+    if not qpath.is_file():
+        raise FileNotFoundError(
+            f"missing facade colour quality sidecar: {qpath} "
+            f"(build it with `bake_houses.py --build-colour-quality --out {qpath}`)"
+        )
+    doc = json.loads(qpath.read_text())
+    if not isinstance(doc, dict) or doc.get("schema") != "facade-colours-quality-v1" or not isinstance(doc.get("rows"), dict):
+        raise ValueError(f"invalid facade colour quality sidecar schema in {qpath}")
+    return {hp.key_of(k): v for k, v in doc["rows"].items() if isinstance(v, dict)}
+
+
+def load_colour_audit_exclusions(exclusions_path=DEFAULT_COLOUR_AUDIT_EXCLUSIONS):
+    """Load repo-tracked manual sub-60 audit exclusions (`{id_hex: reason}`); return `{}` only when `None`."""
+    if exclusions_path is None:
+        return {}
+    epath = Path(exclusions_path).expanduser()
+    if not epath.is_file():
+        raise FileNotFoundError(f"missing facade colour audit exclusions file: {epath}")
+    doc = json.loads(epath.read_text())
+    items = doc.get("exclusions") if isinstance(doc, dict) else None
+    if not isinstance(items, list):
+        raise ValueError(f"invalid facade colour audit exclusions file: {epath}")
+    out = {}
+    for entry in items:
+        if not isinstance(entry, dict) or not entry.get("id") or not entry.get("reason"):
+            raise ValueError(f"malformed exclusion entry in {epath}: {entry!r}")
+        out[hp.key_of(entry["id"])] = str(entry["reason"])
+    return out
+
+
 def load_measured_colours(
     path,
     *,
     nhoods_path=None,
     colour_traits_path=None,
     colour_groups_by_key=None,
+    quality_path=None,
+    exclusions_path=DEFAULT_COLOUR_AUDIT_EXCLUSIONS,
+    require_quality=True,
     min_trust=DEFAULT_MIN_COLOUR_TRUST,
     min_hood_support=DEFAULT_MIN_HOOD_COLOUR_SUPPORT,
     min_group_support=DEFAULT_MIN_GROUP_COLOUR_SUPPORT,
     core_fraction=DEFAULT_COLOUR_CORE_FRACTION,
     protected_ids=(),
-    protected_hoods=(hc.HELD_OUT,),
+    protected_hoods=DEFAULT_PROTECTED_HOODS,
 ):
     """Load measured facade colours (`colours.jsonl`, trust >= `min_trust`) into holdout-isolated pools.
 
@@ -1866,12 +2063,23 @@ def load_measured_colours(
     an aerial facade survey. Instead, unobserved walls draw deterministically from real street-measured colours
     conditioned on architectural class (`tall_lobby` / `res_low` / `other`) and neighbourhood (when non-protected
     and supported by >= `min_hood_support` trusted rows), falling back to holdout-excluded citywide class/full
-    pools. Any building matching `protected_ids` or `protected_hoods` (always including `Noe Valley`) is strictly
-    excluded from `by_key`, `by_hood`, `by_hood_group`, `by_group`, and `citywide`.
+    pools. Any building matching `protected_ids` or `protected_hoods` (defaulting to `Noe Valley` plus reserved
+    confirmation areas `Sunset/Parkside` and `Inner Richmond`) is strictly excluded from every pool.
+
+    By default (`require_quality=True`), fails loudly unless the sibling `quality.json` sidecar computed from
+    `views/*.jsonl.gz` exists and covers every trusted row, filtering out rows distrusted by `dropped_brighter`
+    (> 12 L*) or `exp_ratio` (> 1.50), plus audited sub-60 rejections from `exclusions_path`.
     """
     src_path = Path(path).expanduser()
     prot_ids = {hp.key_of(v) for v in (protected_ids or ())}
     prot_hoods = {hc.HELD_OUT, *(protected_hoods or ())}
+
+    quality_rows = None
+    resolved_quality = None
+    if require_quality or quality_path is not None:
+        resolved_quality = Path(quality_path).expanduser() if quality_path is not None else src_path.with_name("quality.json")
+        quality_rows = load_colour_quality_sidecar(resolved_quality)
+    audit_exclusions = load_colour_audit_exclusions(exclusions_path)
 
     resolved_nhoods = None
     if nhoods_path is not None:
@@ -1898,6 +2106,8 @@ def load_measured_colours(
     group_rows = {}
     all_rows = []
     skipped_protected = 0
+    skipped_quality = 0
+    skipped_audited = 0
     for raw_line in src_path.read_text().splitlines():
         line = raw_line.strip()
         if not line:
@@ -1915,20 +2125,11 @@ def load_measured_colours(
         if not np.all(np.isfinite(lab)):
             continue
 
-        key_quad = row.get("key")
-        if isinstance(key_quad, (list, tuple)) and len(key_quad) == 4:
-            x, z, w, d = (int(v) for v in key_quad)
-            key_int = hc.pack_key((x, z, x + w, z + d))
-            bk = f"{key_int:016x}"
-        elif row.get("id") is not None:
-            bk = hp.key_of(row["id"])
-            key_int = int(bk, 16)
-        else:
-            raise ValueError(f"measured colour row in {src_path} lacks 'key' or 'id'")
+        bk, key_int, key_quad = _colour_row_key_hex(row, src_path)
 
         hood = row.get("neighbourhood")
         if hood is None:
-            if isinstance(key_quad, (list, tuple)) and len(key_quad) == 4 and resolved_nhoods is not None:
+            if key_quad is not None and resolved_nhoods is not None:
                 if nhoods_index is None:
                     nhoods_index = _load_nhoods_index(resolved_nhoods)
                 hood = _lookup_nhood_for_key(key_quad, nhoods_index)
@@ -1939,6 +2140,18 @@ def load_measured_colours(
 
         if bk in prot_ids or (hood is not None and hood in prot_hoods):
             skipped_protected += 1
+            continue
+
+        if quality_rows is not None:
+            qentry = quality_rows.get(bk)
+            if qentry is None:
+                raise ValueError(f"measured colour row {bk} missing from quality sidecar {resolved_quality}")
+            if qentry.get("distrust"):
+                skipped_quality += 1
+                continue
+
+        if bk in audit_exclusions:
+            skipped_audited += 1
             continue
 
         ci = int(bt.match_photo_palette_index(lab, max_index=MAX_WALL_CI))
@@ -1970,7 +2183,7 @@ def load_measured_colours(
     }
     citywide = _trim_colour_pool(all_rows, core_fraction)
     return {
-        "version": 2,
+        "version": 3,
         "min_trust": int(min_trust),
         "min_hood_support": int(min_hood_support),
         "min_group_support": int(min_group_support),
@@ -1979,11 +2192,15 @@ def load_measured_colours(
         "protected_ids_sha256": ho.digest(sorted(prot_ids)),
         "source_rows_used": len(all_rows),
         "source_rows_skipped_protected": skipped_protected,
+        "source_rows_skipped_quality": skipped_quality,
+        "source_rows_skipped_audited": skipped_audited,
+        "quality_sidecar": str(resolved_quality) if resolved_quality is not None else None,
         "by_key": by_key,
         "by_hood": by_hood,
         "by_hood_group": by_hood_group,
         "by_group": by_group,
         "hood_support": {h: len(rs) for h, rs in sorted(hood_rows.items())},
+        "hood_group_support": {f"{h}:{g}": len(rs) for (h, g), rs in sorted(hood_group_rows.items())},
         "group_support": {g: len(rs) for g, rs in sorted(group_rows.items())},
         "citywide": citywide,
     }
@@ -3570,11 +3787,13 @@ def bake_houses(
     views_dirs=(),
     grammar_v2_paths=(),
     measured_colours=None,
+    colour_quality_path=None,
+    colour_exclusions_path=DEFAULT_COLOUR_AUDIT_EXCLUSIONS,
     nhoods_path=None,
     colour_traits_path=None,
     holdout_splits=(hp.HOLDOUT,),
     exclude_splits=(),
-    holdout_neighbourhoods=(hc.HELD_OUT,),
+    holdout_neighbourhoods=DEFAULT_PROTECTED_HOODS,
     min_views=1,
     min_rectangularity=DEFAULT_MIN_RECTANGULARITY,
     allow_multi_wing=True,
@@ -3648,6 +3867,8 @@ def bake_houses(
                 measured_colours,
                 nhoods_path=nhoods_path,
                 colour_traits_path=colour_traits_path,
+                quality_path=colour_quality_path,
+                exclusions_path=colour_exclusions_path,
                 protected_ids=prot_ids,
                 protected_hoods=prot_hoods,
             )
@@ -3912,11 +4133,16 @@ def main(argv=None):
     parser.add_argument("--views-dir", type=Path, nargs="+", action="extend", default=[], help="house_views.py view directories for crop Lab colour sampling (calibrated mode only)")
     parser.add_argument("--grammar-v2", type=Path, nargs="+", action="extend", default=[], help="house_grammar_vlm.py grammar v2 JSON files (calibrated mode only)")
     parser.add_argument("--measured-colours", type=Path, default=None, help="measured facade colours JSONL (e.g. ~/.village/engine/bay/facade-colours/colours.jsonl) for holdout-isolated wall colour draws")
+    parser.add_argument("--colour-quality", type=Path, default=None, help="facade colour quality sidecar JSON (default: sibling quality.json next to --measured-colours)")
+    parser.add_argument("--colour-exclusions", type=Path, default=DEFAULT_COLOUR_AUDIT_EXCLUSIONS, help="audited sub-60 colour exclusions JSON (default: engine/bay/colour_audit_exclusions.json)")
+    parser.add_argument("--build-colour-quality", action="store_true", help="compute quality.json sidecar from --measured-colours (default facade-colours/colours.jsonl) and sibling views/*.jsonl.gz into --out")
+    parser.add_argument("--views-quality-dir", type=Path, default=None, help="override views/*.jsonl.gz directory for --build-colour-quality")
     parser.add_argument("--nhoods", type=Path, default=None, help="SF neighbourhood GeoJSON for spatial join of --measured-colours (default: sibling nhoods.geojson)")
     parser.add_argument("--colour-traits", type=Path, default=None, help="optional priors-only ARC1 traits file for 3-way architectural colour conditioning")
     parser.add_argument("--holdout-split", action="append", default=[], help="holdout split(s) strictly excluded from observations/priors (noe_holdout is always protected)")
     parser.add_argument("--exclude-split", action="append", default=[], help="additional split(s) to exclude from observations/priors")
-    parser.add_argument("--holdout-neighbourhood", action="append", default=[], help="additional neighbourhood(s) to hold out (Noe Valley is always protected)")
+    parser.add_argument("--holdout-neighbourhood", action="append", default=[], help="additional neighbourhood(s) to hold out (Noe Valley + reserved confirmation areas are always protected by default)")
+    parser.add_argument("--unlock-neighbourhood", action="append", default=[], help="explicitly unlock a reserved confirmation neighbourhood (never Noe Valley)")
     parser.add_argument("--min-views", type=int, choices=(1, 2), default=1, help="minimum clean views per field in calibrated mode (default: 1)")
     parser.add_argument("--min-rectangularity", type=float, default=DEFAULT_MIN_RECTANGULARITY, help="minimum polygon-area / fitted-rect-area ratio (default: 0.78)")
     parser.add_argument("--no-multi-wing", action="store_true", help="disable multi-wing rectilinear footprint decomposition")
@@ -3932,6 +4158,18 @@ def main(argv=None):
         summary_out = bt.outside_git(args.summary) if args.summary else None
     except ValueError as e:
         raise SystemExit(str(e)) from None
+
+    if args.build_colour_quality:
+        col_src = args.measured_colours or DEFAULT_MEASURED_COLOURS
+        doc = build_colour_quality_sidecar(col_src, views_dir=args.views_quality_dir)
+        out_bytes = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        write_atomic(out, out_bytes)
+        out_sha = ho.digest(out_bytes)
+        print(
+            f"built colour quality sidecar: {doc['trusted_rows']} trusted, "
+            f"{doc['distrusted_rows']} distrusted ({doc['distrusted_by_reason']}) -> {out}  sha256 {out_sha[:16]}"
+        )
+        return
 
     if args.merge_packs:
         raw_ids = [tok.strip() for item in args.ids for tok in item.split(",") if tok.strip()]
@@ -3965,6 +4203,11 @@ def main(argv=None):
         target_bounds=target_bounds,
     )
 
+    unlock_set = set(args.unlock_neighbourhood or ())
+    if hc.HELD_OUT in unlock_set:
+        raise SystemExit(f"cannot unlock permanent holdout neighbourhood {hc.HELD_OUT!r}")
+    holdout_hoods = sorted((set(DEFAULT_PROTECTED_HOODS) - unlock_set) | set(args.holdout_neighbourhood or ()) | {hc.HELD_OUT})
+
     model = bt.load_priors_model(args.priors_model) if args.priors_model else None
     records, hse1_bytes, summary = bake_houses(
         census,
@@ -3978,11 +4221,13 @@ def main(argv=None):
         views_dirs=args.views_dir,
         grammar_v2_paths=args.grammar_v2,
         measured_colours=args.measured_colours,
+        colour_quality_path=args.colour_quality,
+        colour_exclusions_path=args.colour_exclusions,
         nhoods_path=args.nhoods,
         colour_traits_path=args.colour_traits,
         holdout_splits=[hp.HOLDOUT, *args.holdout_split],
         exclude_splits=args.exclude_split,
-        holdout_neighbourhoods=[hc.HELD_OUT, *args.holdout_neighbourhood],
+        holdout_neighbourhoods=holdout_hoods,
         min_views=args.min_views,
         min_rectangularity=args.min_rectangularity,
         allow_multi_wing=not args.no_multi_wing,

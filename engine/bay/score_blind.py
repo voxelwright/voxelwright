@@ -45,8 +45,8 @@ DEFAULT_COLOURS = bh.DEFAULT_MEASURED_COLOURS
 DEFAULT_PHOTO_STOREYS_CORRECTIONS = Path(__file__).resolve().parent / "photo_storeys_corrections.json"
 # Untouched confirmation neighbourhoods excluded from default practice scoring and measured colour pools (#2580).
 # Portola (`2f5912a59`), Japantown (`9c9bacf65`), and Russian Hill (`33af64fbf`) were confirmed and moved to practice.
-RESERVED_CONFIRMATION_HOODS = ("Sunset/Parkside", "Inner Richmond")
-DEFAULT_RESERVED_HOODS = (hc.HELD_OUT, *RESERVED_CONFIRMATION_HOODS)
+RESERVED_CONFIRMATION_HOODS = bh.RESERVED_CONFIRMATION_HOODS
+DEFAULT_RESERVED_HOODS = bh.DEFAULT_PROTECTED_HOODS
 # StuccoApartment fallback body palette bytes (`stucco_apartment.rs:22-25`: colour(3,0), colour(2,1), colour(3,1), colour(1,2))
 LEGACY_SCHEME_FALLBACK_CIS = (46, 37, 47, 28)
 
@@ -218,10 +218,25 @@ def _read_tile_wall_bytes_for_keys(colour_rows, release_root, pin_path):
     return found
 
 
-def _load_trusted_colour_rows(colours_path, *, nhoods_path=None, min_trust=1, unsettled_ids=()):
-    """Load `trust >= min_trust` rows from `colours.jsonl` with resolved neighbourhood and ground-truth Lab."""
+def _load_trusted_colour_rows(
+    colours_path,
+    *,
+    nhoods_path=None,
+    quality_path=None,
+    exclusions_path=bh.DEFAULT_COLOUR_AUDIT_EXCLUSIONS,
+    require_quality=True,
+    min_trust=1,
+    unsettled_ids=(),
+):
+    """Load `trust >= min_trust` rows from `colours.jsonl` with resolved neighbourhood, quality sidecar, and audit exclusions."""
     src_path = Path(colours_path).expanduser()
     unsettled = {hp.key_of(v) for v in (unsettled_ids or ())}
+    quality_rows = None
+    resolved_quality = None
+    if require_quality or quality_path is not None:
+        resolved_quality = Path(quality_path).expanduser() if quality_path is not None else src_path.with_name("quality.json")
+        quality_rows = bh.load_colour_quality_sidecar(resolved_quality)
+    audit_exclusions = bh.load_colour_audit_exclusions(exclusions_path)
     resolved_nhoods = Path(nhoods_path).expanduser() if nhoods_path is not None else (src_path.parent / "nhoods.geojson")
     if not resolved_nhoods.is_file():
         resolved_nhoods = None
@@ -257,6 +272,14 @@ def _load_trusted_colour_rows(colours_path, *, nhoods_path=None, min_trust=1, un
             continue
         if bk in unsettled:
             skipped_unsettled += 1
+            continue
+        if quality_rows is not None:
+            qentry = quality_rows.get(bk)
+            if qentry is None:
+                raise ValueError(f"measured colour row {bk} missing from quality sidecar {resolved_quality}")
+            if qentry.get("distrust"):
+                continue
+        if bk in audit_exclusions:
             continue
         hood = row.get("neighbourhood")
         if hood is None and key_quad is not None and resolved_nhoods is not None:

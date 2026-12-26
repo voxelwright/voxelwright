@@ -95,6 +95,7 @@ class ScoreBlindTests(unittest.TestCase):
         col_rows.append({"id": b4["id"], "neighbourhood": "North Beach", "body": {"lab": [50.0, 20.0, 20.0], "trust": 1}})
         col_path = root / "colours.jsonl"
         col_path.write_text("\n".join(json.dumps(r) for r in col_rows) + "\n")
+        _write_ok_quality(col_path)
         return census, obs_path, captures_path, col_path
 
     def test_excludes_doubtful_views_unsettled_captures_and_splits_by_neighbourhood_and_out_of_sample(self):
@@ -216,6 +217,7 @@ class ScoreBlindTests(unittest.TestCase):
             with col_path.open("a") as fh:
                 for i in range(12):
                     fh.write(json.dumps({"id": f"{0x900 + i:016x}", "neighbourhood": "Sunset/Parkside", "body": {"lab": [35.0, 25.0, -20.0], "trust": 1}}) + "\n")
+            _write_ok_quality(col_path)
 
             # Default call excludes Sunset/Parkside from BOTH structural totals and colour pools.
             rep_default = sb.score_blind(
@@ -267,6 +269,7 @@ class ScoreBlindTests(unittest.TestCase):
                 for i in range(10):
                     fh.write(json.dumps({"id": f"{0xa00 + i:016x}", "neighbourhood": "Sunset/Parkside", "body": {"lab": [70.0, 2.0, 8.0], "trust": 1}}) + "\n")
                     fh.write(json.dumps({"id": f"{0xb00 + i:016x}", "neighbourhood": "Inner Richmond", "body": {"lab": [40.0, 15.0, -15.0], "trust": 1}}) + "\n")
+            _write_ok_quality(col_path)
 
             rep = sb.score_blind(
                 census,
@@ -380,6 +383,25 @@ class ScoreBlindTests(unittest.TestCase):
         self.assertEqual(s["storeys"]["correct"], 0)
         self.assertEqual(s["storeys_photo_checked"]["total"], 2)
         self.assertEqual(s["storeys_photo_checked"]["correct"], 2)
+
+
+def _write_ok_quality(col_path):
+    """Write a passing sibling `quality.json` covering every trusted row in synthetic `col_path`."""
+    import bake_houses as bh
+
+    qrows = {}
+    for line in Path(col_path).read_text().splitlines():
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        body = r.get("body")
+        if not isinstance(body, dict) or int(body.get("trust") or 0) < 1:
+            continue
+        bk, _, _ = bh._colour_row_key_hex(r, col_path)
+        qrows[bk] = {"distrust": False, "reasons": [], "exp_ratio": 1.1, "dropped_brighter_dl": None}
+    Path(col_path).with_name("quality.json").write_text(
+        json.dumps({"schema": "facade-colours-quality-v1", "rows": qrows})
+    )
 
 
 if __name__ == "__main__":
