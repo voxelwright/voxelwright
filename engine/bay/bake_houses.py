@@ -47,6 +47,7 @@ import bake_traits as bt
 import house_census as hc
 import house_observe as ho
 import house_priors as hp
+from house_protection import photo_wall_starts
 
 # ── Locked HSE1 + optional HSX2 (and legacy HSX1) wire format constants (matching `record.rs` & `houses.mjs`) ──
 HSE1_MAGIC = 0x31455348  # 'HSE1'
@@ -304,6 +305,7 @@ def read_tile_outlines(release_root, pin, *, target_bounds=None):
     ground = hc.Ground()
     wall_by_row = {}
     wall_fallback = {}
+    photo_paint = set()
     for name in tile_names:
         tile = tiles_map[name]
         data = (manifest_path.parent / tile["path"]).read_bytes()
@@ -323,7 +325,9 @@ def read_tile_outlines(release_root, pin, *, target_bounds=None):
         at = 64 + 2 * h[5] ** 2 + (4 + 2 * (h[15] & 1)) * h[9] ** 2
         rows = np.frombuffer(data, "<i4", 6 * h[12], at).reshape(-1, 6)
         verts = np.frombuffer(data, "<i4", 3 * h[13], at + 24 * h[12]).reshape(-1, 3)
-        for start, count, wall, trim, style, base in rows.tolist():
+        rows = rows.tolist()
+        painted = photo_wall_starts(data, rows)
+        for start, count, wall, trim, style, base in rows:
             vs = verts[start : start + count]
             vs_list = vs.tolist()
             row = {"tile": name, "verts": vs_list, "style": style, "base": base}
@@ -345,6 +349,9 @@ def read_tile_outlines(release_root, pin, *, target_bounds=None):
             if len(vs_list) >= 3:
                 bounds = hc.bounds_of(vs_list)
                 bid = f"{hc.pack_key(bounds):016x}"
+                # A seam copy can carry the only accepted paint. Keep the entire lot before fitting wings.
+                if start in painted:
+                    photo_paint.add(bid)
                 wall_u32 = int(wall) & 0xFFFF_FFFF
                 trim_u32 = int(trim) & 0xFFFF_FFFF
                 owner = f"{(bounds[0] + bounds[2]) // 2 // hc.TILE}_{(bounds[1] + bounds[3]) // 2 // hc.TILE}"
@@ -365,6 +372,8 @@ def read_tile_outlines(release_root, pin, *, target_bounds=None):
         o["wall"] = hit[1] if hit is not None else 0
         o["trim"] = hit[2] if hit is not None else 0
         o["roof_stats"] = hit[3] if hit is not None else None
+        if o["id"] in photo_paint:
+            o["photo_paint"] = True
         by_id[o["id"]] = o
     return by_id, ground, key_report
 
@@ -578,6 +587,8 @@ def fit_lot_rect(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTAN
         return None, "saturated"
     if building.get("special") or bool((int(outline_row.get("style", 0)) >> 17) & 3):
         return None, "special"
+    if outline_row.get("photo_paint"):
+        return None, "photo_paint"
 
     rings = hc.rings_of(verts)
     if not rings or len(rings[0]) < 3:
