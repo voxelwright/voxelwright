@@ -3905,6 +3905,11 @@ fn r6i_plain_square_bay_for_post_1930_and_trimmed_pre_1930() {
     let st_o = -28.0 / Q;
     assert_eq!(h_st.kind_at((st_a, st_o + 0.12), first_st - 0.32, 0.05), 0, "PlainSquare StuccoApartment must have no corbel");
     assert_eq!(h_st.kind_at((st_a, st_o + 0.02), first_st + 0.25, 0.05), body_st, "PlainSquare StuccoApartment apron must be wall_kind");
+    assert_eq!(
+        h_st.kind_at((st_a, st_o + 0.02), first_st - 0.05, 0.025),
+        body_st,
+        "PlainSquare interior wood floor slab must stay inset behind the outer bay wall"
+    );
 
     // 3. Pre-1930 control (`Edwardian` & pre-1930 `StuccoApartment` with `bay_extra = 0`): STILL keeps corbel & trim!
     let mut s_old = data_site(HouseStyle::Edwardian, [790, 1450], 1, 0b0001, HouseTrade::Garages, 0, 83, 36, 0, 972, level_ground(20));
@@ -4002,8 +4007,8 @@ fn r6a_hip_band_and_full_hip_roof_geometry() {
     assert_eq!(h_band.kind_at((flat_a, -0.55), roof_m + 0.15, 0.025), 0, "HipBand must stay clear ahead of recessed half");
     // Main front band rises smoothly from gutter to `roof_m + 1.6 m` over depth, with NO dormers and NO iron cresting.
     assert_eq!(material(h_band.kind_at((flat_a, 0.45), roof_m + 0.35, 0.025)), ROOFING, "HipBand front slope must rise in ROOFING");
-    assert_eq!(material(h_band.kind_at((flat_a, 2.20), roof_m + 1.55, 0.025)), ROOFING, "HipBand must reach coded 1.6 m rise");
-    assert_eq!(h_band.kind_at((flat_a, 2.20), roof_m + 2.05, 0.025), 0, "HipBand must not exceed rise + trim");
+    assert_eq!(material(h_band.kind_at((flat_a, 1.30), roof_m + 1.55, 0.025)), ROOFING, "HipBand must reach coded 1.6 m rise");
+    assert_eq!(h_band.kind_at((flat_a, 1.30), roof_m + 2.05, 0.025), 0, "HipBand must not exceed rise + trim");
     // Rear flat deck behind band stays open and lower than the front shingle ridge.
     assert_eq!(h_band.kind_at((flat_a, 6.0), roof_m + 0.60, 0.025), 0, "HipBand must keep flat rear deck clear");
     for ai in 6..74 {

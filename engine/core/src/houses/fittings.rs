@@ -384,8 +384,9 @@ impl SquareBay {
                 b.put(self.band(p.trim, [low - 6, low + 1], 2).fine());
                 b.put(self.band(p.shade, [low - 4, low - 2], 3).fine().seen(NEAREST));
             }
-            // Extend interior room floor cleanly into the rectangular bay.
-            b.put(Solid::new(p.floor, [-s, s], [low - 4, low], [-self.out, WALL]).seen(NEAR));
+            // Extend interior room floor cleanly into the rectangular bay, inset behind the outer wall cladding
+            // so hardwood floor never bleeds a brown stripe across flush `PlainSquare` bay exteriors.
+            b.put(Solid::new(p.floor, [-s + WALL, s - WALL], [low - 4, low], [-self.out + WALL, WALL]).seen(NEAR));
             b.cut([-s + WALL, s - WALL], [low, ceiling], [-self.out + WALL, WALL + 1]);
             for (x, room) in [(-s + WALL, -s + 3), (s - WALL - 2, s - WALL)] {
                 b.put(Solid::new(p.trim, [x, x + 2], [low, ceiling], [-4, WALL + 1]).fine().seen(NEAR));
@@ -1745,13 +1746,13 @@ pub fn mansard_roof(b: &mut Builder, p: &Paint, w: i16, d: i16, roof_y: i16, cor
     }
 }
 
-/// Realistic SF composition-shingle tone for hipped roofs and front hip bands.
+/// Realistic SF composition-shingle tone for hipped roofs and front hip bands (charcoal / weathered brown).
 #[inline]
 fn hip_shingle_kind(seed: u32) -> Kind {
     match seed % 3 {
         0 => kind(ROOFING, grey(10)),
         1 => kind(ROOFING, colour(1, 9)),
-        _ => kind(ROOFING, colour(10, 9)),
+        _ => kind(ROOFING, grey(11)),
     }
 }
 
@@ -1762,10 +1763,11 @@ pub fn hip_band_rise(raw_rise_q: i16) -> i16 {
     base.clamp(24, 108)
 }
 
-/// Horizontal run (depth in quarter cells) of a plain front/side shingle [`RoofExtra::HipBand`].
+/// Horizontal run (depth in quarter cells) of a plain front/side shingle [`RoofExtra::HipBand`]
+/// (~50-degree SF hip-skirt slope so front shingle bands read crisply from street level).
 #[inline]
 pub fn hip_band_run(rise: i16, depth: i16) -> i16 {
-    (rise * 3 / 2).clamp(44, 104).min((depth - 80).max(44))
+    (rise * 85 / 100).clamp(28, 60).min((depth - 80).max(28))
 }
 
 /// Resolved rise in quarter cells for a 4-sided full [`RoofExtra::Hipped`] roof.
