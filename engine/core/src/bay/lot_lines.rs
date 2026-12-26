@@ -31,7 +31,7 @@ const LAP: f32 = 25.0;
 
 /// Moves a neighbour's walls to one line of a lot beside it: back to a street's, or up to the side they share. Returns
 /// whether any moved.
-fn draw_back(verts: &mut [[i32; 3]], line: &LotLine) -> bool {
+fn draw_back(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]>) -> bool {
     let at = |v: &[i32; 3]| {
         let d = sub([v[0] as f32, v[1] as f32], line.from);
         (dot(d, line.way), dot(d, line.inward))
@@ -49,9 +49,18 @@ fn draw_back(verts: &mut [[i32; 3]], line: &LotLine) -> bool {
             continue;
         }
         let ring = &mut verts[start..=end];
+        let lengths = shop_lengths.map(|all| &all[start..=end]);
         start = end + 1;
         let n = ring.len();
         let over = |v: &[i32; 3]| { let (t, off) = at(v); (-OVER..-1.0).contains(&off) && (-ON..line.long + ON).contains(&t) };
+        // Directory signs need the surveyed shop wall behind them. Keep its returns with it, but a single
+        // corner over a crossing street must not pin that street's garage or stoop. See Shop::layout.
+        if line.street && let Some(lengths) = lengths && (0..n).any(|i| {
+            let a = &ring[i];
+            a[2] & 3 == 3 && a[2] >> 24 & 12 == 0 && lengths[i] >= 12.0 && over(a) && over(&ring[(i + 1) % n])
+        }) {
+            continue;
+        }
         // (A corner is of the wall that begins there, and of the one that ends there. Where one of them is over the street,
         // a blank return beside it goes too: left alone it would stand there by itself.)
         let street = (0..n).any(|i| over(&ring[i]) && [i, (i + n - 1) % n].iter().any(|&k| ring[k][2] & 3 == 3));
@@ -87,10 +96,10 @@ impl Pack {
             }
             let own = b.first..b.first + b.count;
             let was = self.verts[own.clone()].to_vec();
-            // (Every line has its turn: one that moved a wall does not spare it the next.)
+            let shop_lengths = (b.ground_floor == 1 && b.storey <= 60).then(|| &self.edge_len[own.clone()]);
             let mut moved = false;
             for line in lots.iter().flatten() {
-                moved |= draw_back(&mut self.verts[own.clone()], line);
+                moved |= draw_back(&mut self.verts[own.clone()], line, shop_lengths);
             }
             if moved {
                 // (Its bounds are its name to the rest of the city, so it stays in them.)
