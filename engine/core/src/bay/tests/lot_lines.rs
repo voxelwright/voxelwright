@@ -15,7 +15,7 @@ fn a_neighbour_goes_back_to_the_line_of_a_lot_beside_it() {
         (-12.3, 361.1, STREET), (-12.9, 243.4, STREET), (2.3, 194.2, 1), (180.1, 186.3, 4),
     ]);
     let mut now = was.clone();
-    let moved = lines.iter().filter(|line| draw_back(&mut now, line)).count();
+    let moved = lines.iter().filter(|line| draw_back(&mut now, line, None)).count();
     assert!(moved > 0);
     for (i, (v, w)) in now.iter().zip(&was).enumerate() {
         let d = [v[0] as f32 - front.from[0], v[1] as f32 - front.from[1]];
@@ -36,7 +36,49 @@ fn a_neighbour_goes_back_to_the_line_of_a_lot_beside_it() {
         ring(&[(320.0, -12.0, STREET), (420.0, -12.0, STREET), (420.0, 200.0, 1), (320.0, 200.0, 1 | 4)]),
     ] {
         let mut same = other.clone();
-        assert!(!lines.iter().any(|line| draw_back(&mut same, line)));
+        assert!(!lines.iter().any(|line| draw_back(&mut same, line, None)));
         assert_eq!(same, other);
+    }
+}
+
+/// The directory still names this shop's surveyed front. The party walls on either side must still meet the new lots.
+#[test]
+fn a_shop_keeps_its_front_when_the_lots_beside_it_change() {
+    let lot = |x| {
+        let mut site = crate::houses::Site::level([x * 10, 0], 0, 0);
+        site.streets = 1;
+        site.lot_lines()
+    };
+    let (left, right) = (lot(-180), lot(200));
+    for lots in [[left, right], [right, left]] {
+        for ground_floor in [0, 1, 2] {
+            let verts = vec![[-8, -12, STREET], [208, -12, 0], [208, 150, 0], [-8, 150, 4]];
+            let b = Building {
+                first: 0, count: verts.len(), low: [-8, -12], high: [208, 150], ground_floor,
+                wall: 0, trim: 0, glass: None, storey: 32, module: 40, home: true, special: 0,
+                seed: 0, base: 0, has_surveyed_bays: false, guessed_wall: true, eave_med: 100,
+                traits: BuildingTraits::default(),
+            };
+            let edge_len = wall_lengths(&verts).collect();
+            let mut pack = Pack { buildings: vec![b], verts, edge_len, ..Pack::default() };
+            pack.line_up(&lots);
+            let front = if ground_floor == 1 { -12 } else { 0 };
+            assert_eq!(pack.verts, [[0, front, STREET], [200, front, 0], [200, 150, 0], [0, 150, 4]]);
+            assert_eq!(pack.edge_len[0], 200.0);
+        }
+    }
+}
+
+#[test]
+fn a_shop_on_one_street_does_not_pin_the_garage_on_the_other() {
+    let [front, side, ..] = crate::houses::Site::level([0, 0], 0, 0).lot_lines();
+    let garage = STREET | (4 << 24);
+    for lines in [[front, side], [side, front]] {
+        let mut ring = [[-12, -10, STREET], [140, -10, 0], [140, 150, 0], [-12, 150, garage | 4]];
+        let lengths = wall_lengths(&ring).collect::<Vec<_>>();
+        for line in lines {
+            draw_back(&mut ring, &line, Some(&lengths));
+        }
+        assert_eq!(ring, [[0, -10, STREET], [140, -10, 0], [140, 150, 0], [0, 150, garage | 4]]);
     }
 }
