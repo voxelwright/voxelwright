@@ -1581,7 +1581,7 @@ fn htun_codec_roundtrip_and_live_tuning_effect() {
     assert!(tuned.skins.iter().any(|s| s.chance[0] == 32), "expected brick_wear_pct=32 override in skins");
 }
 
-fn deep_house_fingerprint(h: &House) -> u64 {
+pub(crate) fn deep_house_fingerprint(h: &House) -> u64 {
     let mut hsh: u64 = house_fingerprint(h);
     let mut mix = |bytes: &[u8]| {
         for &b in bytes {

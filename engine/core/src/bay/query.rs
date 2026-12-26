@@ -1764,7 +1764,7 @@ fn hero_hits<'a>(heroes: impl Iterator<Item = &'a Hero>, x: i32, z: i32, size: i
             continue;
         }
         let (u, w) = h.local(x, z, half);
-        let Some(r) = landmarks::reach(h.sort) else { continue };
+        let Some(r) = landmarks::hit_reach(h.sort, size) else { continue };
         if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
             out[n as usize] = Some((*h, u, w));
             n += 1;
@@ -1859,7 +1859,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         return OwnedColumn { g: BED, road_top4: None, ground: kind(SAND, OWN), kerb: 0, curb: None, graded: None, fixtures: Vec::new(), what: OwnedWhat::Open, heroes, hero_n, bridges };
     };
     let p = &packs[pi];
-    let tread = tread_ground(&heroes[..hero_n as usize]);
+    let tread = tread_ground(&heroes[..hero_n as usize], size);
     let raw_sdf = p.resolve_kerb_slice(kerbs, x, z);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     let ground_height = tread.unwrap_or_else(|| {
@@ -1867,7 +1867,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         if class & 7 == ROAD {
             base
         } else {
-            apron_cap_ground(&heroes[..hero_n as usize]).map_or(base, |cap| base.min(cap))
+            apron_cap_ground(&heroes[..hero_n as usize], size).map_or(base, |cap| base.min(cap))
         }
     });
     let g = p.ground_cells(x, z, ground_height);
@@ -1881,7 +1881,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     }
     // A whole building's own lot may end short of the outline the survey has: what is left over is the street's,
     // clamped behind the surveyed kerb so overhanging front_clear never paves over ROAD asphalt (#2580).
-    if class & 7 != ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
+    if size < landmarks::SHELL_STEP && class & 7 != ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
         class = PAVEMENT;
     }
     let graphed = class & 7 == ROAD && marks.iter().any(|c| x >= c[0] && z >= c[1] && x < c[2] && z < c[3]);
@@ -2931,15 +2931,17 @@ pub(super) fn landmark_on_wall(p: &Pack, mid: [f32; 2], n: [f32; 2], width: f32,
 }
 
 /// The top solid cell of a measured stair tread. Its upper face is the walking height.
-pub(super) fn tread_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
+pub(super) fn tread_ground(places: &[Option<(Hero, f32, f32)>], size: i32) -> Option<f32> {
     places.iter().flatten().find_map(|(h, u, w)| {
+        if size >= landmarks::SHELL_STEP && h.sort >= landmarks::HOUSES { return None; }
         landmarks::tread_at(h.sort, *u, *w).map(|height| h.at[1] as f32 + height * 10.0 - 1.0)
     })
 }
 
 /// Upper elevation cap (cells) for raw terrain inside a whole building's recessed street apron strip, shaving
 /// DEM hillside mounds down to the building's street grade while leaving lower sidewalks untouched.
-pub(super) fn apron_cap_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
+pub(super) fn apron_cap_ground(places: &[Option<(Hero, f32, f32)>], size: i32) -> Option<f32> {
+    if size >= landmarks::SHELL_STEP { return None; }
     places
         .iter()
         .flatten()
@@ -2961,7 +2963,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     let Some(p) = pick(packs, x, z, size) else {
         return (Column { g: BED, road_top4: None, ground: kind(SAND, OWN), kerb: 0, fixtures: Vec::new(), what: What::Open, heroes, hero_n, bridges }, false);
     };
-    let tread = tread_ground(&heroes[..hero_n as usize]);
+    let tread = tread_ground(&heroes[..hero_n as usize], size);
     let base_height = p.ground_height(x, z);
     // Apron capping can only lower raw ground (`base.min(cap)`), so `base_g` is a safe upper bound for `need_kerbs`.
     let base_g = p.ground_cells(x, z, tread.unwrap_or(base_height));
@@ -2983,7 +2985,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         if class & 7 == ROAD {
             base_height
         } else {
-            apron_cap_ground(&heroes[..hero_n as usize]).map_or(base_height, |cap| base_height.min(cap))
+            apron_cap_ground(&heroes[..hero_n as usize], size).map_or(base_height, |cap| base_height.min(cap))
         }
     });
     let g = p.ground_cells(x, z, ground_height);
@@ -2997,7 +2999,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     }
     // A whole building's own lot may end short of the outline the survey has: what is left over is the street's,
     // clamped behind the surveyed kerb so overhanging front_clear never paves over ROAD asphalt (#2580).
-    if class & 7 != ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
+    if size < landmarks::SHELL_STEP && class & 7 != ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
         class = PAVEMENT;
     }
     // Where the graph's marks are drawn, the bake's paint and rails are not (`Marks`).
@@ -3461,10 +3463,10 @@ pub(super) fn tree_cell(tree: &TreeWhat, c: &Column, x: i32, z: i32, mid: i32, s
 pub fn ground(x: i32, z: i32) -> i32 {
     STATE.with(|st| state_with_ref(&st.packs, |packs| packs.iter().find(|p| p.holds(x, z)).map_or(BED, |p| {
         let (places, n) = heroes_at(x, z, 1);
-        tread_ground(&places[..n as usize]).map_or_else(
+        tread_ground(&places[..n as usize], 1).map_or_else(
             || {
                 let base = p.ground_height(x, z);
-                let capped = apron_cap_ground(&places[..n as usize]).map_or(base, |cap| {
+                let capped = apron_cap_ground(&places[..n as usize], 1).map_or(base, |cap| {
                     let raw_sdf = if p.cell(x, z).is_some_and(|here| matches!(p.class[here] & 7, ROAD | PAVEMENT)) {
                         state_with_ref(&st.kerbs, |kb| p.resolve_kerb_global(kb, x, z))
                     } else {
@@ -3505,7 +3507,7 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     let Some(p) = pick(packs, x, z, 1) else {
         return (BED + 1, false);
     };
-    let tread = tread_ground(&heroes[..hero_n as usize]);
+    let tread = tread_ground(&heroes[..hero_n as usize], 1);
     let resolve_surface = || {
         let raw_sdf = if p.cell(x, z).is_some_and(|here| matches!(p.class[here] & 7, ROAD | PAVEMENT)) {
             STATE.with(|st| state_with_ref(&st.kerbs, |kb| p.resolve_kerb_global(kb, x, z)))
@@ -3517,7 +3519,7 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     let mut cached_surface: Option<(u8, u8, Option<f32>)> = None;
     let ground_height = tread.unwrap_or_else(|| {
         let base = p.ground_height(x, z);
-        apron_cap_ground(&heroes[..hero_n as usize]).map_or(base, |cap| {
+        apron_cap_ground(&heroes[..hero_n as usize], 1).map_or(base, |cap| {
             let surf = resolve_surface();
             cached_surface = Some(surf);
             if surf.0 & 7 == ROAD { base } else { base.min(cap) }
@@ -4006,10 +4008,10 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                     if !tile_heroes.is_empty() {
                         let (heroes, hero_n) = heroes_from_slice(&tile_heroes, x, z, 1);
                         if hero_n > 0 {
-                            if let Some(tg) = tread_ground(&heroes[..hero_n as usize]) {
+                            if let Some(tg) = tread_ground(&heroes[..hero_n as usize], 1) {
                                 col.ground_top = (tg + 0.5).floor() as i32 + 1;
                             } else if cls != ROAD {
-                                if let Some(cap) = apron_cap_ground(&heroes[..hero_n as usize]) {
+                                if let Some(cap) = apron_cap_ground(&heroes[..hero_n as usize], 1) {
                                     col.ground_top = col.ground_top.min((cap + 0.5).floor() as i32 + 1);
                                 }
                             }

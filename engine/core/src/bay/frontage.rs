@@ -986,14 +986,21 @@ const fn city_ordinal(category: u32, edge_rel: u32, sub: u32) -> u32 {
     (category << 28) | ((edge_rel & 0x0FFF) << 16) | (sub & 0xFFFF)
 }
 
+/// Fitting tiles ask for fine Bay coverage first, even on a maker that
+/// hasn't drawn a single sector. The same tiles may survive live rules reload.
+pub(super) fn sync_house_fittings(packs: &[Pack]) {
+    crate::landmarks::fine_houses(packs.iter().filter(|p| p.gstep <= 10).map(|p| {
+        let width = (p.gw - 1) * p.gstep;
+        ([p.gx0, p.gz0], [p.gx0 + width, p.gz0 + width])
+    }));
+}
+
 /// Synchronizes all city-wide SF frontage fittings (fire escapes, balconets, stoop railings,
 /// and architectural brackets) from currently loaded fine Bay packs into `fittings::STORE`.
 pub(crate) fn sync_fittings() {
     let emitted = STATE.with(|st| {
         let packs = st.packs.borrow();
-        if packs.is_empty() {
-            return Vec::new();
-        }
+        sync_house_fittings(&packs);
         let mut out = Vec::new();
         for pack in packs.iter().filter(|p| p.gstep <= 10 && !p.buildings.is_empty()) {
             emit_pack_fittings(pack, &mut out);

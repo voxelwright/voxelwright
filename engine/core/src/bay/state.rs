@@ -209,6 +209,7 @@ impl BayState {
         self.kept_columns.borrow_mut().clear();
         self.on.set(false);
         crate::fittings::sync_city(Vec::new());
+        crate::landmarks::fine_houses(std::iter::empty());
         self.bump_gen();
     }
 
@@ -372,6 +373,7 @@ pub fn load_rules() -> i32 {
     for (id, [x, z], foot, turn) in crate::landmarks::raise(&sites) {
         super::hero(id, x, z, foot, turn);
     }
+    STATE.with(|st| frontage::sync_house_fittings(&st.packs.borrow()));
     let n = parsed.wall_overrides.len() as i32;
     STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
     bump_gen();
@@ -503,7 +505,8 @@ pub fn extra_mem_bytes() -> usize {
             + s.kept_columns.borrow().capacity() * std::mem::size_of::<Option<KeptColumn>>();
         let spare: usize = s.spare_packs.borrow().iter().map(Pack::heap_bytes).sum();
         let tunnels = s.tunnels.borrow().heap_bytes();
-        room + cooked + heroes + marks + kerbs + sector_cols + caches + spare + tunnels + landmarks::heap_bytes()
+        let traits = s.rules.borrow().building_traits.capacity() * size_of::<BuildingTrait>();
+        room + cooked + heroes + traits + marks + kerbs + sector_cols + caches + spare + tunnels + landmarks::heap_bytes()
     })
 }
 

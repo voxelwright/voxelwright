@@ -228,7 +228,7 @@ pub(super) fn window_glass_style(seed: u32, side: u32, floor: i32, bay: i32, sto
 }
 
 #[inline]
-pub(super) fn window_glass(seed: u32, side: u32, floor: i32, bay: i32, storefront: bool) -> Kind {
+pub(crate) fn window_glass(seed: u32, side: u32, floor: i32, bay: i32, storefront: bool) -> Kind {
     kind(GLASS, WINDOW_UNLIT + window_glass_style(seed, side, floor, bay, storefront))
 }
 

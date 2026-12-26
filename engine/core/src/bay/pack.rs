@@ -592,7 +592,7 @@ impl Hero {
 /// A landmark stands at (x, z) in cells, its foot at height `foot`, its `u` turned `turn` millionths of a radian from
 /// the world's x towards z. 0 where no rule has that sort.
 pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
-    let Some(r) = landmarks::reach(sort) else { return 0 };
+    let Some(r) = landmarks::bounds(sort) else { return 0 };
     let t = turn as f32 * 1e-6;
     let along = [t.cos(), t.sin()];
     let (mut low, mut high) = ([i32::MAX; 2], [i32::MIN; 2]);

@@ -10,7 +10,7 @@ import { sunOf } from '../page/main/atmosphere.ts'
 import { lampsLit } from '../page/march/globals.ts'
 import { decodeUpperRoom } from '../page/upper-window.ts'
 import { WINDOW_AMBER, WINDOW_GAIN } from '../page/style.ts'
-import { houseStands } from '../page/whole-houses.ts'
+import { houseStands, nearbyHouses } from '../page/whole-houses.ts'
 import { encodeHouses, give, openCore } from '../sf/houses.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 
@@ -97,6 +97,28 @@ const walk = []
 for (const y of [1.7, 2.7, 3.9, 5, 7.3, 8.6, 10, 11.7, 13.3, 15]) for (let a = -10; a < 28; a += 2) for (let o = -10; o < 28; o += 2) walk.push(lit(0, a, y, o))
 check(house.at.length / 4 > 50 && stands.length === 1, `it hangs ${house.at.length / 4} lamps`)
 check(Math.max(...walk) > 5 && Math.max(...walk) <= 24, `and by day ${Math.max(...walk)} of them are lit at most, wherever one stands`)
+
+// The same rules are loaded on every core. Only the page requests room lights.
+const reads = []
+const spatial = {
+  whole_house(i, k) { return i < 1000 ? [i + 1, 3000 * i, 0, 0, 0, 120, 180][k] : NaN },
+  hero_lamp(id, i, k) { reads.push(id); return i ? NaN : LIT[k] },
+}
+const moving = createLandmarkLamps()
+moving.read(spatial, [], nearbyHouses(spatial))
+check(!reads.length, 'reading 1,000 lots at boot constructs no rooms')
+const visit = (eyeX) => {
+  const lit = []
+  moving.lights({ dark: dusk, eyeX, eyeY: 17, eyeZ: 0, addSpot: (x) => lit.push(x) })
+  return lit
+}
+check(visit(0).join() === '0' && reads.every(id => id === 1), 'only the nearby house supplies its occupied upper lamp at dusk')
+reads.length = 0
+visit(80)
+check(!reads.length, 'overlapping windows reuse collected lamps')
+check(visit(3000).join() === '3000' && reads.every(id => id === 2), 'moving to the next district drops old lamps and reads only new rooms')
+moving.read(spatial, [])
+check(!visit(3000).length, 'disabling landmarks clears the moving light source')
 
 console.log(failures.length ? `house-lamps: ${failures.length} FAILED` : 'house-lamps: ok')
 process.exit(failures.length ? 1 : 0)

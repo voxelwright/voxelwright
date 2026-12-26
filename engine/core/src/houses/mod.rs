@@ -7,7 +7,7 @@
 //!
 //! What a rule makes is a [`House`]: *parts* (a window, a shelf: a few plain solids, each told once) and *places* (where a
 //! part stands, and how it is turned). Nothing of it is a stored cell. A house stands in the world as a landmark does
-//! (`landmarks::LandmarkPack::house`): the core asks it a column at a time at whatever cell size it draws, and every solid
+//! (`landmarks::raise`): the core asks it a column at a time at whatever cell size it draws, and every solid
 //! says in which sizes it is drawn. Rooms are open in the two finest and solid from there on.
 //!
 //! Lengths are quarter cells, 2.5 cm: about an inch, which is what a carpenter's window is measured in. A house's own frame
@@ -17,6 +17,8 @@ pub mod build;
 mod brick_commercial;
 pub mod choices;
 mod common;
+mod coarse;
+pub(crate) use coarse::CoarseShell;
 mod edwardian;
 mod fittings;
 mod furniture;
@@ -659,6 +661,8 @@ impl House {
             + self.lamps.capacity() * size_of::<Lamp>()
             + self.lattices.capacity() * size_of::<Lattice>()
             + self.skins.capacity() * size_of::<Skin>()
+            + self.fittings.capacity() * size_of::<Fitting>()
+            + self.fittings.iter().filter_map(|f| f.text.as_ref()).map(String::capacity).sum::<usize>()
     }
 
     /// How many solids, parts and places it is told by.

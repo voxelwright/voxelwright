@@ -67,6 +67,7 @@ pub use state::{
 
 // Internal re-exports so sibling submodules resolve shared types cleanly.
 use boundary::*;
+pub(crate) use detail::window_glass;
 use detail::*;
 use marks::*;
 use pack::*;

@@ -39,31 +39,53 @@ const COOL = [1, 0.93, 0.8] as const, COSY = [1, 0.72, 0.42] as const, AMBER = [
 /** A landmark: its foot's middle in world cells, and how its `u` is turned from east to south. */
 export interface LampStand { readonly sort: number; readonly foot: readonly [number, number, number]; readonly turn: number }
 
+type Nearby = (x: number, z: number, reach: number) => LampStand[]
+
 export interface LandmarkLamps {
   /** Where each hangs, world cells, and whether under a roof (2 and up to 1 more: in a room, and how warm, and
    *  2 more yet: out of an evening): `[x, y, z, roofed, ...]`. */
   readonly at: readonly number[]
   /** Reads those of the landmarks that stand, in place of what it had: a page that lost its GPU reads them again. */
-  read(core: LampCore, stands: readonly LampStand[]): void
+  read(core: LampCore, stands: readonly LampStand[], nearby?: Nearby): void
   lights(sink: Pick<LocalLightSink, 'dark' | 'eyeX' | 'eyeY' | 'eyeZ' | 'addPoint' | 'addSpot'>): void
 }
 
 export function createLandmarkLamps(): LandmarkLamps {
   const at: number[] = []
+  let move: ((x: number, z: number) => void) | undefined
+  function collect(core: LampCore, { sort, foot: [x, y, z], turn }: LampStand, into: number[]) {
+    const cos = Math.cos(turn) * 10, sin = Math.sin(turn) * 10
+    for (let i = 0; i < MOST; i++) {
+      const u = core.hero_lamp(sort, i, 0)
+      if (Number.isNaN(u)) break
+      const up = core.hero_lamp(sort, i, 1), w = core.hero_lamp(sort, i, 2)
+      into.push(x + u * cos - w * sin, y + up * 10, z + u * sin + w * cos, core.hero_lamp(sort, i, 3))
+    }
+  }
   return {
     at,
-    read(core, stands) {
+    read(core, stands, nearby) {
       at.length = 0
-      for (const { sort, foot: [x, y, z], turn } of stands) {
-        const cos = Math.cos(turn) * 10, sin = Math.sin(turn) * 10
-        for (let i = 0; i < MOST; i++) {
-          const u = core.hero_lamp(sort, i, 0), up = core.hero_lamp(sort, i, 1), w = core.hero_lamp(sort, i, 2)
-          if (Number.isNaN(u)) break
-          at.push(x + u * cos - w * sin, y + up * 10, z + u * sin + w * cos, core.hero_lamp(sort, i, 3))
+      for (const stand of stands) collect(core, stand, at)
+      const fixed = at.length, margin = 60
+      let cx = Infinity, cz = Infinity, rooms = new Map<number, number[]>()
+      move = nearby && ((x, z) => {
+        if (Math.hypot(x - cx, z - cz) < margin) return
+        cx = x
+        cz = z
+        at.length = fixed
+        const next = new Map<number, number[]>()
+        for (const stand of nearby(x, z, ROOM_REACH + margin)) {
+          let lamps = rooms.get(stand.sort)
+          if (!lamps) collect(core, stand, lamps = [])
+          next.set(stand.sort, lamps)
+          at.push(...lamps)
         }
-      }
+        rooms = next
+      })
     },
     lights(sink) {
+      move?.(sink.eyeX, sink.eyeZ)
       const night = sink.dark <= 0.02 ? 0 : POWER * Math.min(1, sink.dark * 1.25)
       // A surveyed sash gives way to the room at 3 * weather.z (march-shade/finish.ts).
       const windows = Math.min(1, sink.dark * 3)

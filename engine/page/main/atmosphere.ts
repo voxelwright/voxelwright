@@ -4,7 +4,7 @@ import { heroes as landmarksOf, ON as BAY_ON, place as placeOf, type Landmark } 
 import { LOCAL, type Local } from '../local.ts'
 import { WHOLE_MOON, type Marcher, type Moon } from '../march.ts'
 import { landmarkLamps } from '../landmark-lamps.ts'
-import { houseStands } from '../whole-houses.ts'
+import { nearbyHouses } from '../whole-houses.ts'
 import { spanOf } from '../march/span.ts'
 import { spanLightsOf } from '../march/span-light.ts'
 import type { Core } from './types.ts'
@@ -316,7 +316,8 @@ export function createAtmosphere(deps: AtmosphereDeps): Atmosphere {
   let cachedStands: { sort: number; foot: readonly [number, number, number]; turn: number }[] = []
   const refreshLandmarkLamps = () => {
     if (!bayOn) return
-    landmarkLamps.read(core, query.get('heroes') === '0' ? [] : [...cachedStands, ...houseStands(core)])
+    if (query.get('heroes') === '0') landmarkLamps.read(core, [])
+    else landmarkLamps.read(core, cachedStands, nearbyHouses(core))
   }
   if (bayOn) {
     void loadLandmarks().then((list) => {
