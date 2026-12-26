@@ -2358,6 +2358,32 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "146.*no eye-tone label"):
                 bh.load_measured_colours(col_path, colour_groups_by_key=groups, exclusions_path=None, fallback_tones_path=bad_path)
 
+    def test_round6b2_no_blind_coin_flip_tile_eave_or_shaped_parapet(self):
+        # Blind `priors-only` 1907-1945 flat stucco houses/flats across 20 seeds must NEVER invent coin-flip
+        # `ROOF_EXTRA_TILE_EAVE` (5) or `ROOF_EXTRA_SHAPED_PARAPET` (6) without photo/calibrated evidence (#2580).
+        outlines = {}
+        buildings = []
+        for i in range(20):
+            yr = 1924 if i < 10 else 1938
+            era = "1907-1929" if i < 10 else "1930-1945"
+            v = make_rect_verts(520000 + i * 200, 668000, 80, 150, street_sides=("front",), eave_abs=572)
+            o = make_outline_row(v, base=500, wall=bt.PLASTER | (46 << 8))
+            b = make_building_from_outline(
+                980 + i, o, hood="Pacific Heights", year_built=yr, era=era,
+                use="house", units=1, storeys_assessor=2, storeys_measured=2, eave_m=7.2, width_m=8.0,
+            )
+            outlines[hp.key_of(b["id"])] = o
+            buildings.append(b)
+        census = {"version": 1, "release": "rel-6b2", "splits": {"multi": {"buildings": buildings}}}
+        recs, _, _ = bh.bake_houses(census, outlines, lambda x, z: 500.0, splits=("multi",), mode="priors-only")
+        self.assertEqual(len(recs), 20)
+        for rec in recs:
+            self.assertNotIn(
+                rec.get("roofExtra", 0),
+                (bh.ROOF_EXTRA_TILE_EAVE, bh.ROOF_EXTRA_SHAPED_PARAPET),
+                f"blind priors-only stucco house {rec['id']} invented coin-flip roofExtra={rec.get('roofExtra')}",
+            )
+
 
 def _write_ok_quality(col_path, rows):
     """Write a clean passing sibling `quality.json` for synthetic `colours.jsonl` test fixtures."""

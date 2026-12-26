@@ -3147,8 +3147,8 @@ def map_house_record(
             ornament2 |= ORN2_PLANT
 
         # ── Step 3 HSX2 rules: richer roofs, side-street ground, balconies, entry portals, tripartite windows ──
-        # 5. Blind no-photo roof rules (`Pediment`, `TileEave`, `ShapedParapet`; `Mansard` stays calibrated-only
-        #    because footprints + 0.5 m lidar cannot separate steep mansard skirts from flat/gable roofs).
+        # 5. Blind no-photo roof rules (`Pediment` on wide pre-1930 civic halls; `Mansard`, `TileEave`, and
+        #    `ShapedParapet` stay calibrated/evidence-only rather than coin-flipping on seed hashes, #2580).
         if roof_extra == ROOF_EXTRA_AUTO and "roofEdge" not in calibrated_fields and total_floors >= 2:
             if (
                 period in ("to-1906", "1907-1929")
@@ -3158,19 +3158,6 @@ def map_house_record(
                 and lot["width_m"] >= 12.0
             ):
                 roof_extra = ROOF_EXTRA_PEDIMENT
-            elif (
-                skin == "stucco"
-                and style_name == "StuccoApartment"
-                and period in ("1907-1929", "1930-1945")
-                and bay_form in ("none", "inherit")
-                and roof_edge in ("flat", "parapet", "inherit")
-                and total_floors <= 5
-            ):
-                bucket = primary_seed % 10
-                if bucket < 3:
-                    roof_extra = ROOF_EXTRA_TILE_EAVE
-                elif bucket < 5:
-                    roof_extra = ROOF_EXTRA_SHAPED_PARAPET
 
         # 6. Side-street ground treatments (`side_ground`: `plain | windows | garages | shop`) on 2+ street corners
         #    so corner flanks stop blindly mirroring front retail or sitting blank.
