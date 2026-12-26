@@ -859,6 +859,45 @@ fn fine_fittings_are_incremental_nearest_first_and_cancel_on_drop() {
 }
 
 #[test]
+fn pending_fittings_leave_the_near_wall_field_warm() {
+    let mut sites = district();
+    let fine = sites.len() as u64;
+    // A later demand read outside the fine tiles will need cache space.
+    sites.push(Site::level([120000, 0], 0, 0));
+    let budget = (192 << 20) / 16;
+    let load = || {
+        install(&sites);
+        landmarks::house_limit(budget);
+        landmarks::fine_houses(std::iter::once(([-9000; 2], [9000; 2])));
+    };
+    let fittings = || crate::fittings::tell(-4000, -4000, 8000);
+    load();
+    let expected = fittings();
+    assert!(expected > 0);
+
+    load();
+    let walls = wall_planes::field_bits(0, 0);
+    let near = landmarks::house_stats().builds;
+    assert!(near > 0 && near < fine);
+
+    // After room reads the page drains the remaining fine fittings, two per
+    // frame. A pack arrival can then ask for the same walls and grids again.
+    for _ in near..fine {
+        assert!(landmarks::warm_house(0, 0., 0.));
+        assert!(landmarks::house_stats().resident_bytes <= budget);
+    }
+    assert!(!landmarks::warm_house(0, 0., 0.));
+    assert_eq!(fittings(), expected);
+    assert_eq!(landmarks::house_stats().builds, fine);
+    assert_eq!(landmarks::house_stats().evictions, 0);
+    landmarks::exact(landmarks::HOUSES + fine as u32).unwrap();
+    assert!(landmarks::house_stats().evictions > 0);
+    assert!(wall_planes::field_bits(0, 0) == walls);
+    assert_eq!(landmarks::house_stats().thrash_rebuilds, 0);
+    reset();
+}
+
+#[test]
 fn dense_wings_fit_desktop_share_and_distinguish_recent_evictions() {
     let mut sites = district();
     sites.extend_from_within(0..5);

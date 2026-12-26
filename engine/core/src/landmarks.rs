@@ -1932,6 +1932,10 @@ pub(crate) fn house_limit(limit: usize) {
 }
 
 pub(crate) fn exact(id: u32) -> Option<Rc<House>> {
+    get_house(id, false)
+}
+
+fn get_house(id: u32, fittings_only: bool) -> Option<Rc<House>> {
     if id < HOUSES { return None; }
     if let Some(h) = REGISTRY.with_borrow_mut(|r| {
         r.clock += 1;
@@ -1952,7 +1956,11 @@ pub(crate) fn exact(id: u32) -> Option<Rc<House>> {
         }
         r.pending.remove(&id);
         if entry.reach.replace(reach).is_some() { r.stats.thrash_rebuilds += 1; }
-        let fits = bytes <= r.limit.unwrap_or(HOUSE_CACHE_BYTES);
+        // A pending fine tile keeps its fittings even without the geometry.
+        // Use spare room for that geometry, but don't evict nearby walls or
+        // rooms as the fitting queue walks out to the edge of the fine tiles.
+        let limit = r.limit.unwrap_or(HOUSE_CACHE_BYTES);
+        let fits = bytes <= limit && (!fittings_only || r.stats.resident_bytes <= limit - bytes);
         if (fits || r.fine.contains(&id))
             && let std::collections::hash_map::Entry::Vacant(slot) = r.hung.entry(id)
         {
@@ -1964,7 +1972,9 @@ pub(crate) fn exact(id: u32) -> Option<Rc<House>> {
         }
         if fits {
             r.trim(bytes);
-            r.cache.insert(id, Resident { house: house.clone(), used: r.clock, bytes });
+            // Reclaim speculative entries first until an exact read promotes them.
+            let used = if fittings_only { 0 } else { r.clock };
+            r.cache.insert(id, Resident { house: house.clone(), used, bytes });
             r.stats.resident_houses += 1;
             r.stats.resident_bytes += bytes;
         }
@@ -2014,7 +2024,7 @@ pub(crate) fn warm_house(id: u32, x: f64, z: f64) -> bool {
             ((d(0, x).powi(2) + d(1, z).powi(2)) as u64, *id)
         })
     }) else { return false };
-    exact(next).is_some()
+    get_house(next, id == 0).is_some()
 }
 
 pub(crate) fn bounds(id: u32) -> Option<[f32; 6]> {
