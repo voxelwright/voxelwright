@@ -221,3 +221,322 @@ fn only_two_separate_commercial_flanks_are_supported() {
         assert!(House::brick_with_shops(&site, shops).is_none());
     }
 }
+
+fn packed(bytes: &[u8]) -> Vec<Site> {
+    let (mut sites, rest) = record::decode_prefix(bytes).unwrap();
+    let (extra, tail) = record::decode_extras_prefix(rest).unwrap();
+    assert!(tail.is_empty());
+    assert_eq!(sites.len(), extra.len());
+    for (site, ex) in sites.iter_mut().zip(extra) {
+        site.extras = ex;
+    }
+    sites
+}
+
+fn wide_lot() -> Site {
+    let mut site = lot(Grocery);
+    site.width = 800;
+    site.streets = 3;
+    site.extras.ground_pattern = GroundPattern::ShopStair as u8;
+    let mut bytes = record::encode(std::slice::from_ref(&site));
+    bytes.extend(record::encode_extras(&[site.extras]));
+    packed(&bytes).remove(0)
+}
+
+#[test]
+fn wide_shops_are_separate() {
+    let h = make(&wide_lot());
+    assert_eq!(h.fittings.iter().filter(|f| f.sort == Sort::Fascia).count(), 3);
+    // Left flank [8,455) has two rooms with a 5 q party wall between them.
+    assert_eq!(material(h.kind_at(at(231, 90), 2.0, 0.1)), PLASTER, "two doors share one room");
+}
+
+// Evaluate the finished house in site order, even when the builder flips it.
+// In particular, the game grid is anchored to the world, not to the corner.
+fn check_wide(site: &Site) {
+    let h = make(site);
+    let (w, d) = (i32::from(site.width), i32::from(site.depth));
+    let mirror = site.on_street(record::RIGHT) && !site.on_street(record::LEFT);
+    let x = |a| if mirror { w - a } else { a };
+    let stair = w * 5 / 8;
+    let wall = 8 + (stair - 45 - 8 - 5) / 2;
+    let floor = |a| i32::from(common::round4(site.ground(0, x(a) as f32) + 1.0));
+    let lobby = floor(stair);
+    let rooms = [(8, wall, wall - 38), (wall + 5, stair - 45, stair - 83), (stair + 45, w - 8, stair + 83)];
+    let max_front = common::round4(site.ground_between(0, 0.0, w as f32)[1]);
+    let side = if mirror { record::RIGHT } else { record::LEFT };
+    let max_side = common::round4(site.ground_between(side, 0.0, d as f32)[1]);
+    let high = rooms.map(|(_, _, door)| floor(door)).into_iter().max().unwrap().max(lobby);
+    let base = common::ground_clear_y(site, max_front, max_side, high as i16, common::SHOP_STOREY);
+    let levels = common::allocate_floors(site, base, common::SHOP_STOREY);
+    let first = i32::from(levels[0]);
+    let (s, c) = (site.turn as f32 * 1e-6).sin_cos();
+    let [dx, dz] = site.corner.map(|v| v.rem_euclid(10) as f32 / 10.0);
+    let grid = |a: i32, o: i32| {
+        let (a, o) = (a as f32 / 4.0, o as f32 / 4.0);
+        [(a * c - o * s + dx).floor() as i32, (a * s + o * c + dz).floor() as i32]
+    };
+    let local = |i: i32, j: i32| {
+        let (i, j) = (i as f32 + 0.5 - dx, j as f32 + 0.5 - dz);
+        ((i * c + j * s) * 4.0, (j * c - i * s) * 4.0)
+    };
+    let corners = [grid(0, 0), grid(w, 0), grid(w, d), grid(0, d)];
+    let from = [0, 1].map(|i| corners.iter().map(|p| p[i]).min().unwrap() - 16);
+    let n = [0, 1].map(|i| corners.iter().map(|p| p[i]).max().unwrap() + 16 - from[i]);
+    let cells = Cells::on_grid(&h, site, from, n, |i, j| {
+        let (a, o) = local(i, j);
+        (a / Q, o / Q)
+    });
+    let reach = |door, lo, hi, hall| {
+        let y = floor(door);
+        let [i, j] = grid(x(door), -32);
+        let py = (y / 4 - 3..=y / 4 + 3).find(|&t| cells.held(i, t - 1, j) && cells.stands(i, t, j)).expect("pavement");
+        let position = |i, j| {
+            let (a, o) = local(i, j);
+            (if mirror { w as f32 - a } else { a }, o)
+        };
+        // First let the walker roam on either side of every partition, at
+        // any elevation. Only the outside pavement is confined to this door.
+        let start = [i, py, j];
+        let flood = cells.walked_within(start, |i, _, j| {
+            let (a, o) = position(i, j);
+            o >= 8.0 || (a - door as f32).abs() <= 10.0
+        });
+        for &[i, t, j] in &flood {
+            let (a, o) = position(i, j);
+            if o >= 8.0 && 4 * t < first {
+                assert!((lo as f32..hi as f32).contains(&a), "leak from {door} to {a},{o}");
+            }
+        }
+        cells
+            .walked_within(start, |i, t, j| {
+                let (a, o) = position(i, j);
+                if o < 24.0 {
+                    return o >= -40.0 && (a - door as f32).abs() <= 10.0 && (4 * t - y).abs() <= 12;
+                }
+                if o >= (d - 8) as f32 {
+                    return false;
+                }
+                if hall && t * 4 >= first {
+                    return (8.0..(w - 8) as f32).contains(&a);
+                }
+                a >= lo as f32 && a < hi as f32 && (hall || t * 4 == y)
+            })
+            .into_iter()
+            .map(|[i, t, j]| {
+                let (a, o) = position(i, j);
+                (a, 4 * t, o)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Count through openings in the actual masonry, independently of signs and bay metadata.
+    let solid = |a, o, y| h.kind_at(at(x(a), o), y as f32 / Q, 0.1);
+    let open = |a| (1..8).all(|o| solid(a, o, floor(a) + 42) == 0);
+    let cuts: Vec<_> = (1..w).filter(|&a| open(a) && !open(a - 1)).collect();
+    eprintln!("width={w} depth={d} turn={} cuts={cuts:?} stair={} lobby={lobby} levels={levels:?}", site.turn, x(stair));
+    assert_eq!(cuts.len(), 4);
+    let boards: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Fascia).collect();
+    assert_eq!(boards.len(), 3);
+    let back = (d - 200).min(460);
+    for (lo, hi, door) in rooms {
+        let y = floor(door);
+        let mid = (lo + hi) / 2;
+        eprintln!("shop [{},{}] door={} grade={} floor={y}", x(lo), x(hi), x(door), site.ground(0, x(door) as f32));
+        assert!(cuts.contains(&(door - 21)) || cuts.contains(&(door - 22)));
+        for jamb in [door - 19, door + 19] {
+            assert_ne!(solid(jamb, 18, y + 30), 0);
+        }
+        assert_eq!(material(solid(door, 18, y + 90)), GLASS);
+        assert_eq!(material(solid(door, 18, y - 2)), CONCRETE);
+        assert_eq!(solid(door, 18, y + 40), 0);
+        assert_eq!(solid(door, 80, y - 2), kind(CONCRETE, colour(3, 7)));
+        assert!((lo..hi).filter(|&a| material(solid(a, 5, y + 60)) == GLASS).count() >= 40);
+        let board = boards.iter().find(|f| (f.at[0] - x(mid) as f32).abs() <= 1.0).expect("shop board");
+        for da in -board.size[0] / 2..board.size[0] / 2 {
+            assert_ne!(h.kind_at(((board.at[0] + f32::from(da)) / Q, 0.05), (board.at[1] - 6.0) / Q, 0.1), 0);
+        }
+        let reached = reach(door, lo, hi, false);
+        let depth = reached.iter().map(|&(_, _, o)| o).fold(0.0, f32::max);
+        assert!(depth > (back + 48) as f32, "shop {door} blocked at {depth}, stock wall {back}");
+        let right = door < mid;
+        let corner = lo == 8 || (hi == w - 8 && site.on_street(record::RIGHT) && !mirror);
+        if corner {
+            let side_a = if lo == 8 { 5 } else { w - 5 };
+            // The display sill rises with the side street. A steep uphill bay
+            // may be replaced with a framed window above shoulder height.
+            let glazed = |&o: &i32| (y + 24..first - 30).step_by(4).any(|v| material(solid(side_a, o, v)) == GLASS);
+            assert!((96..back).filter(glazed).count() > 32, "side glazing");
+            assert_ne!(solid(side_a, 50, y + 60), 0, "corner pier");
+            assert_ne!(solid(side_a, back + 2, y + 60), 0, "pier behind stock wall");
+        }
+        assert_eq!(h.kind_at(at(x(door), 18), (y + 40) as f32 / Q, 0.2), 0);
+        assert_ne!(h.kind_at(at(x(door), 80), (y + 40) as f32 / Q, 0.4), 0);
+        let left_counter = if corner { lo == 8 } else { right };
+        let inset = if corner { 24 } else { 4 };
+        let till = if left_counter { lo + inset + 12 } else { hi - inset - 12 };
+        let pay = if left_counter { till + 26 } else { till - 26 };
+        let till_o = (back + 8) / 2 + 12 + if left_counter { 30 } else { -30 };
+        let fruit = if right { (door + 34 + hi - 12) / 2 } else { (lo + 12 + door - 34) / 2 };
+        for (a, o, height, k, near, depth) in
+            [(fruit, 25, 12, kind(WOOD, colour(1, 9)), fruit, 60), (till, till_o, 44, kind(STEEL, grey(12)), pay, till_o)]
+        {
+            assert_eq!(h.light_built(at(x(a), o), (y + height) as f32 / Q), k, "missing fitting {a} {o}");
+            assert_eq!(solid(a, o, y - 2), kind(CONCRETE, colour(3, 7)), "floor under fitting {a} {o}");
+            assert_ne!(solid(a, o, y + 2), 0, "floating fitting {a} {o}");
+            assert!(reached.iter().any(|&(u, _, v)| (u - near as f32).hypot(v - depth as f32) < 6.0), "no approach {near} {depth}");
+        }
+    }
+    for (a, base) in [
+        (wall + 2, floor(wall - 38).min(floor(stair - 83))),
+        (stair - 43, lobby.min(floor(stair - 83))),
+        (stair + 42, lobby.min(floor(stair + 83))),
+    ] {
+        for o in (10..d - 8).step_by(4) {
+            for y in (base + 2..first - 12).step_by(4) {
+                assert_eq!(material(solid(a, o, y)), PLASTER, "wall {a} {o} {y}");
+            }
+        }
+    }
+    // The new partition has a foundation even beneath the lower slab.
+    let low = floor(wall - 38).min(floor(stair - 83));
+    for o in (10..d - 8).step_by(4) {
+        assert_ne!(solid(wall + 2, o, low - 6), 0, "unsupported wall at {o}");
+    }
+    let above = reach(stair, stair - 40, stair + 40, true);
+    assert!(above.iter().any(|&(_, y, _)| y == i32::from(*levels.last().unwrap())), "no roof landing");
+    // Same 1.2 m reach as dark_rooms, on this site's world grid, with
+    // the additional requirement of standing on the lamp's own storey.
+    let mut missed = Vec::new();
+    let mut checked = 0;
+    for lamp in &h.lamps {
+        let [a, y, o] = lamp.at;
+        let Some(pair) = levels.windows(2).find(|p| y > f32::from(p[0]) && y < f32::from(p[1])) else { continue };
+        if o < 8.0 || o > (d - 8) as f32 { continue; }
+        checked += 1;
+        let u = if mirror { w as f32 - a } else { a };
+        if !above.iter().any(|&(v, t, z)| t == i32::from(pair[0]) && (u - v).hypot(o - z) < 1.2 * Q) {
+            missed.push((u, y, o));
+        }
+    }
+    eprintln!("checked {checked} upper lamps, missed {}", missed.len());
+    assert!(checked >= 2 * usize::from(site.floors));
+    assert!(missed.is_empty(), "unreachable upper lamps {missed:?}");
+    for &level in &levels[..levels.len() - 1] {
+        for dir in [-1.0, 1.0] {
+            assert!(
+                above.iter().any(|&(a, y, _)| y == i32::from(level) && (a - stair as f32) * dir > 86.0),
+                "flat {dir} at {level}"
+            );
+        }
+    }
+}
+
+#[test]
+fn packed_corners() {
+    let site = wide_lot();
+    let mut both = site.clone();
+    both.streets = 7;
+    both.depth = 500;
+    both.extras.side_ground = SideGround::Shop as u8;
+    // Independent site-coordinate controls, including the order on a right corner.
+    let right = site.mirrored();
+    for (s, walls, entries) in [
+        (site, [231, 457, 542], [(191, 28), (417, 44), (583, 52)]),
+        (right, [258, 343, 569], [(217, 52), (383, 44), (609, 28)]),
+        (both, [231, 457, 542], [(191, 28), (417, 44), (583, 52)]),
+    ] {
+        check_wide(&s);
+        let h = make(&s);
+        for a in walls {
+            assert_eq!(material(h.kind_at(at(a, 90), 2.0, 0.1)), PLASTER);
+        }
+        for (door, y) in entries {
+            assert_eq!(material(h.kind_at(at(door, 18), (y + 90) as f32 / Q, 0.1)), GLASS);
+            assert_eq!(h.kind_at(at(door, 80), (y - 2) as f32 / Q, 0.1), kind(CONCRETE, colour(3, 7)));
+            assert_eq!(h.kind_at(at(door, 80), (y + 2) as f32 / Q, 0.1), 0);
+        }
+    }
+}
+
+#[test]
+#[ignore = "supply an opt-in HSE1 + HSX2 pack"]
+fn replay_shop_stair_pack() {
+    let bytes = std::fs::read(std::env::var("VW_SHOP_STAIR_PACK").unwrap()).unwrap();
+    let mut count = 0;
+    for (index, site) in packed(&bytes).iter().enumerate().rev() {
+        if site.extras.ground_pattern_kind() == GroundPattern::ShopStair {
+            eprintln!("record {index}");
+            check_wide(site);
+            count += 1;
+        }
+    }
+    assert!(count > 0);
+}
+
+#[test]
+fn wide_layout_bounds_and_holdbacks() {
+    // At these lot widths the smallest and largest room respectively
+    // measure 200 and 279 quarter cells after all walls are subtracted.
+    for (width, depth, bays) in [(733, 480, 1), (885, 720, 4)] {
+        let mut s = wide_lot();
+        s.width = width;
+        s.depth = depth;
+        s.extras.shop_bays = bays;
+        check_wide(&s);
+    }
+    for change in [
+        (|s: &mut Site| s.width = 732) as fn(&mut Site),
+        |s| s.width = 886,
+        |s| s.depth = 479,
+        |s| s.streets = 1,
+        |s| s.streets = 2,
+        |s| s.streets = 11,
+        |s| s.streets = 15,
+        |s| s.extras.entry_style = EntryStyle::DecoPortal as u8,
+        |s| s.extras.side_ground = SideGround::Windows as u8,
+        |s| s.extras.side_ground = SideGround::Plain as u8,
+        |s| s.floors = 0,
+        |s| s.trade = Cafe as u8,
+        |s| s.extras.side_ground = SideGround::Garages as u8,
+        |s| s.extras.wing_seams = 1,
+        |s| s.eave_2dm = 48,
+    ] {
+        let mut s = wide_lot();
+        change(&mut s);
+        assert_held(s.mirrored());
+        assert_held(s);
+    }
+}
+
+fn assert_held(mut site: Site) {
+    let held = deep_house_fingerprint(&make(&site));
+    site.extras.ground_pattern = 0;
+    assert_eq!(held, deep_house_fingerprint(&make(&site)));
+}
+
+#[test]
+fn wide_grade_and_stair_clearance() {
+    let lot = |ground| {
+        let mut site = data_site(HouseStyle::BrickCommercial, [2000, 1200], 2, 3, Grocery, 0, 0, 0, 0, 38, ground);
+        site.extras.ground_pattern = GroundPattern::ShopStair as u8;
+        site
+    };
+    let mut ground = level_ground(40);
+    // The second shop rounds to 40 at the cut (417), 44 at the old desired
+    // centre (418). The highest frontage leaves exactly 148 q below the flats.
+    ground[0] = [40, 55, 70, 85, 100, 114, 130, 145, 170];
+    let mut edge = lot(ground);
+    edge.eave_2dm = 54;
+    check_wide(&edge);
+    edge.eave_2dm = 53;
+    assert_held(edge);
+    // Too much crossfall at the entrance, then insufficient run for the
+    // first flight up to a storey raised by the side street.
+    ground[0][5] = 300;
+    assert_held(lot(ground));
+    let mut uphill = level_ground(40);
+    uphill[1] = [550; KNOTS];
+    assert_held(lot(uphill));
+    assert_held(lot(level_ground(-20)));
+}

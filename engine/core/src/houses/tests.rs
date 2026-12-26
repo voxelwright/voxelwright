@@ -57,11 +57,14 @@ fn world(h: &House, x: i32, z: i32) -> (f32, f32) {
 impl Cells {
     /// The house, and the pavement round it.
     fn of(h: &House, site: &Site) -> Self {
-        let (from, n) = ([-30, -70], [260, 340]);
+        Self::on_grid(h, site, [-30, -70], [260, 340], |x, z| world(h, x, z))
+    }
+
+    fn on_grid(h: &House, site: &Site, from: [i32; 2], n: [i32; 2], sample: impl Fn(i32, i32) -> (f32, f32)) -> Self {
         let mut solid = vec![[0u64; 5]; (n[0] * n[1]) as usize];
         for z in 0..n[1] {
             for x in 0..n[0] {
-                let at = world(h, x + from[0], z + from[1]);
+                let at = sample(x + from[0], z + from[1]);
                 let (a, o) = h.at(at.0, at.1);
                 let pavement = match (a < 0.0, o < 0.0) {
                     (true, true) => site.ground(0, 0.0).max(site.ground(1, 0.0)),
