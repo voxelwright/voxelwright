@@ -7382,7 +7382,7 @@ fn whole_house_apron_never_paves_or_shaves_road_past_kerb() {
     STATE.with(|st| *st.room.borrow_mut() = pack());
     assert_eq!(load(), 1);
 
-    let heroes_copy: Vec<Hero> = STATE.with(|st| st.heroes.borrow().clone());
+    let heroes_copy: Vec<Hero> = STATE.with(|st| st.heroes.borrow().iter().cloned().collect());
     assert!(!heroes_copy.is_empty(), "HSE1 sites must register heroes");
 
     STATE.with(|st| {

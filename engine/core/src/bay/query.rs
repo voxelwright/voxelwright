@@ -4010,8 +4010,14 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                         if hero_n > 0 {
                             if let Some(tg) = tread_ground(&heroes[..hero_n as usize], 1) {
                                 col.ground_top = (tg + 0.5).floor() as i32 + 1;
-                            } else if cls != ROAD {
-                                if let Some(cap) = apron_cap_ground(&heroes[..hero_n as usize], 1) {
+                            } else if let Some(cap) = apron_cap_ground(&heroes[..hero_n as usize], 1) {
+                                let raw_sdf = if matches!(cls, ROAD | PAVEMENT) {
+                                    state_with_ref(&st.kerbs, |kb| p.resolve_kerb_global(kb, x, z))
+                                } else {
+                                    None
+                                };
+                                let (resolved_cls, _, _) = p.surface_with_kerbs(x, z, raw_sdf);
+                                if resolved_cls & 7 != ROAD {
                                     col.ground_top = col.ground_top.min((cap + 0.5).floor() as i32 + 1);
                                 }
                             }
