@@ -74,7 +74,13 @@ impl Room {
 
     /// A lamp from the ceiling's middle, or beside it.
     fn light(&self, b: &mut Builder, (a, o): (i16, i16), shade: Kind) {
-        let drop = if !b.legacy_lights && self.high < 106 { (self.high - 82).max(6) } else { 22 };
+        let drop = if !b.legacy_lights && self.high < 106 {
+            (self.high - 82).max(6)
+        } else if !b.legacy_lights && self.high > 160 {
+            (self.high - 128).clamp(22, 120)
+        } else {
+            22
+        };
         let lamp = pendant(b, drop, 14, shade);
         b.stand(lamp, f32::from(a), f32::from(self.y + self.high), f32::from(o), 0, false);
         b.lamp(f32::from(a), f32::from(self.y + self.high - drop - 12), f32::from(o), 1.0);
@@ -384,8 +390,15 @@ fn stairs_with_doors(
             b.put(Solid::new(brass, [-18, -13], [y + 1, y + 10], [2, 4]).fine().seen(NEAREST).row(5, 8, 0));
         }
     });
-    let boxes_at = if edwardian_lobby || right_doors.is_empty() { 50 } else { 124.min(mid - 20).max(40) };
-    lobby.set(b, Side::Right, boxes_at, 0, boxes);
+    if edwardian_lobby || right_doors.is_empty() {
+        lobby.set(b, Side::Right, 50, 0, boxes);
+    } else if mid >= 134 {
+        lobby.set(b, Side::Right, 124.min(mid - 20), 0, boxes);
+    } else if left_doors.is_empty() {
+        lobby.set(b, Side::Left, 50, 0, boxes);
+    } else {
+        lobby.set(b, Side::Right, 36, 0, boxes);
+    }
     if edwardian_lobby {
         let hung = pendant(b, 60, 18, kind(PLASTER, WHITE));
         b.stand(hung, f32::from(plan.door()), f32::from(first - SLAB), 60.0, 0, false);
@@ -477,6 +490,9 @@ fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site
     let left_spec = side_shop_door_spec(plan, gp, site, choices, LEFT);
     let right_spec = side_shop_door_spec(plan, gp, site, choices, RIGHT);
     for (idx, z) in gp.zones.iter().enumerate() {
+        if !gp.single_storey && zone_street_buried(site, plan, z) {
+            connect_zone_step(b, plan, z, gp.lobby);
+        }
         let a = z.a;
         let floor_y = z.floor;
         let wide = a[1] - a[0];
@@ -662,6 +678,9 @@ fn cafe_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &
     let left_spec = side_shop_door_spec(plan, gp, site, choices, LEFT);
     let right_spec = side_shop_door_spec(plan, gp, site, choices, RIGHT);
     for (idx, z) in gp.zones.iter().enumerate() {
+        if !gp.single_storey && zone_street_buried(site, plan, z) {
+            connect_zone_step(b, plan, z, gp.lobby);
+        }
         let a = z.a;
         let floor_y = z.floor;
         let wide = a[1] - a[0];

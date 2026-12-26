@@ -21,13 +21,30 @@ pub const STOREY: i16 = 120;
 pub const GARAGE_STOREY: i16 = 140;
 /// Raised parlor stoop climb (`0.8 m`).
 pub const STOOP_RISE: i16 = 32;
-/// Architectural upper-storey height bounds when `eave_2dm > 0` (`2.7 m..=4.2 m` standard, up to `5.0 m` on tall low-storey halls).
+/// Architectural upper-storey height bounds when `eave_2dm > 0` (`2.7 m..=4.2 m` standard, up to `6.0 m` on tall commercial/civic halls).
 pub const MIN_UPPER_Q: i16 = 108;
 pub const MAX_UPPER_Q: i16 = 168;
-pub const MAX_TALL_UPPER_Q: i16 = 200;
-/// Architectural ground-storey height bounds when `eave_2dm > 0` (`3.2 m..=5.6 m`).
+pub const MAX_TALL_UPPER_Q: i16 = 240;
+/// Architectural ground-storey height bounds when `eave_2dm > 0` (`3.2 m..=5.6 m` standard, up to `6.4 m` on tall halls).
 pub const MIN_GROUND_H: i16 = 128;
 pub const MAX_GROUND_H: i16 = 224;
+pub const MAX_TALL_GROUND_H: i16 = 256;
+
+/// Minimum physically walkable ground-storey floor-to-floor height (quarter cells) when `eave_2dm > 0`.
+/// Keeps standard defaults (`SHOP_STOREY`, `GARAGE_STOREY`, `LOBBY_STOREY`) whenever `eave_2dm` has room,
+/// and compresses smoothly on tight 2-storey houses and sloped lots without forcing roofs past measured lidar eaves.
+#[inline]
+pub const fn min_ground_h_for(trade: HouseTrade, single_storey: bool) -> i16 {
+    if single_storey {
+        96
+    } else {
+        match trade {
+            HouseTrade::Garages => 104,
+            HouseTrade::Stoop => 100,
+            HouseTrade::Grocery | HouseTrade::Cafe | HouseTrade::Lobby => 112,
+        }
+    }
+}
 pub const PARAPET: i16 = 26;
 pub const SILL: i16 = 26;
 pub const HIGH: i16 = 68;
@@ -192,33 +209,62 @@ pub fn apply_paint_overrides(p: &mut Paint, site: &Site) {
 }
 
 /// Resolves the street-grade clearance datum `min_ground_y` under `first`.
-/// Preserves full side-street clearance when `eave_2dm == 0` or when `target_eave` accommodates it; on steep
-/// hillside corners with tight lidar eaves, gracefully steps rear side bays into masonry retaining base so front
-/// doors stay clear and the building hits its true lidar height.
-pub fn ground_clear_y(site: &Site, front_max: i16, side_max: i16, floor_max: i16, default_ground_h: i16) -> i16 {
+/// Preserves full front + side clearance when `eave_2dm == 0` or when `target_eave` accommodates it; on steep
+/// hillsides with tight lidar eaves, relaxes rear side slopes first and then measures front clearance where
+/// the entry door and downhill garages/shops actually stand so the uphill end sinks cleanly into the slope.
+pub fn ground_clear_y(site: &Site, gp: &GroundPlan, front_max: i16, side_max: i16, default_ground_h: i16) -> i16 {
+    let zone_max = gp.zones.iter().map(|z| z.floor).max().unwrap_or(gp.lobby);
+    let floor_max = zone_max.max(gp.lobby);
     let base_front = floor_max.max(front_max);
-    if site.eave_2dm == 0 || side_max <= base_front {
+    if site.eave_2dm == 0 {
         return base_front.max(side_max);
     }
     let target = i32::from(site.eave_2dm) * 8;
     let min_stack = i32::from(site.floors) * i32::from(MIN_UPPER_Q);
-    let min_gh = i32::from(MIN_GROUND_H.min(default_ground_h));
-    if i32::from(base_front.max(side_max)) + min_gh + min_stack <= target {
-        return base_front.max(side_max);
+    let min_gh = i32::from(min_ground_h_for(gp.trade, gp.single_storey).min(default_ground_h));
+    let fits = |datum: i16| i32::from(datum) + min_gh + min_stack <= target;
+    let full = base_front.max(side_max);
+    if fits(full) {
+        return full;
     }
-    if site.on_street(LEFT) {
-        let front_half = round4(site.ground_between(LEFT, 0.0, f32::from(site.depth) * 0.5)[1]);
-        if i32::from(base_front.max(front_half)) + min_gh + min_stack <= target {
-            return base_front.max(front_half);
+    if side_max > base_front {
+        if site.on_street(LEFT) {
+            let front_half = round4(site.ground_between(LEFT, 0.0, f32::from(site.depth) * 0.5)[1]);
+            let half = base_front.max(front_half);
+            if fits(half) {
+                return half;
+            }
+        }
+        if fits(base_front) {
+            return base_front;
         }
     }
-    base_front
+    // Sloped front: measure clearance from where the street entry and downhill bays stand instead of the uphill peak.
+    let door_datum = if gp.trade == HouseTrade::Garages && gp.garage_stoop {
+        // `gp.lobby` already includes `gp.stoop_rise`; clear both the garage at `street_y` and the stoop door at `lobby`
+        // without double-counting `stoop_rise` on top of `min_gh`.
+        gp.street_y.max(gp.lobby - (min_ground_h_for(gp.trade, gp.single_storey) - 96))
+    } else {
+        gp.lobby
+    };
+    if fits(floor_max) {
+        return floor_max;
+    }
+    let mut best = door_datum;
+    for z in &gp.zones {
+        let cand = best.max(z.floor);
+        if fits(cand) {
+            best = cand;
+        }
+    }
+    best
 }
 
 /// Computes `[first, ..., roof]` floor heights in quarter cells.
 /// When `site.eave_2dm == 0`, uses exact legacy `first + i * STOREY` rhythm.
 /// When `site.eave_2dm > 0`, allocates ground headroom above `min_ground_y` and divides remaining height evenly
-/// across `site.floors` upper storeys within realistic bounds `[MIN_UPPER_Q..=MAX_UPPER_Q]` (`2.7..=4.2 m`).
+/// across `site.floors` upper storeys within realistic bounds (`2.7..=4.2 m` standard, up to `6.0 m` on tall
+/// commercial/civic halls).
 pub fn allocate_floors(site: &Site, min_ground_y: i16, default_ground_h: i16) -> Vec<i16> {
     let t = super::tuning::active();
     let n = i32::from(site.floors);
@@ -237,7 +283,8 @@ pub fn allocate_floors(site: &Site, min_ground_y: i16, default_ground_h: i16) ->
         return (0..=n).map(|i| (first + i * i32::from(st)) as i16).collect();
     }
     let target = i32::from(site.eave_2dm) * 8;
-    let min_first = i32::from(min_ground_y) + i32::from(MIN_GROUND_H.min(default_ground_h));
+    let min_gh = min_ground_h_for(site.house_trade(), n == 0).min(default_ground_h);
+    let min_first = i32::from(min_ground_y) + i32::from(min_gh);
     let default_first = i32::from(min_ground_y) + i32::from(default_ground_h);
     let max_first = i32::from(min_ground_y) + i32::from(MAX_GROUND_H.max(default_ground_h));
     if n == 0 {
@@ -245,23 +292,32 @@ pub fn allocate_floors(site: &Site, min_ground_y: i16, default_ground_h: i16) ->
         if t.is_default() || (t.ground_scale - 1.0).abs() < 1e-4 {
             return vec![base_roof as i16];
         }
-        let gh = HouseTuning::scale_q4((base_roof - i32::from(min_ground_y)) as i16, t.ground_scale, MIN_GROUND_H, 320);
+        let gh = HouseTuning::scale_q4((base_roof - i32::from(min_ground_y)) as i16, t.ground_scale, min_gh, 320);
         return vec![min_ground_y + gh];
     }
-    let is_tall_lobby_hall = site.house_trade() == HouseTrade::Lobby
-        && target > default_first + 48 + n * i32::from(MAX_UPPER_Q)
-        && target <= max_first + n * (i32::from(MAX_TALL_UPPER_Q) + 16);
-    let max_upper = if is_tall_lobby_hall {
+    let is_tall_hall = matches!(site.house_trade(), HouseTrade::Lobby | HouseTrade::Grocery | HouseTrade::Cafe)
+        && target > default_first + 48 + n * i32::from(MAX_UPPER_Q);
+    let max_upper = if is_tall_hall {
         i32::from(MAX_TALL_UPPER_Q)
     } else {
         i32::from(MAX_UPPER_Q)
     };
+    let eff_max_first = if is_tall_hall {
+        i32::from(min_ground_y) + i32::from(MAX_TALL_GROUND_H.max(default_ground_h))
+    } else {
+        max_first
+    };
     let mut best = (i32::MAX, i32::MAX, default_first, i32::from(STOREY));
     let mut h = i32::from(MIN_UPPER_Q);
     while h <= max_upper {
-        let first = round4_i32(target - n * h).clamp(min_first, max_first);
+        let first = round4_i32(target - n * h).clamp(min_first, eff_max_first);
         let err = (first + n * h - target).abs();
-        let dev = (first - default_first).abs();
+        let dev = if is_tall_hall {
+            // Balance tall commercial/civic ground & upper heights proportionally so neither floor looks squashed.
+            ((first - i32::from(min_ground_y)) - h).abs()
+        } else {
+            (first - default_first).abs()
+        };
         if (err, dev) < (best.0, best.1) {
             best = (err, dev, first, h);
         }
@@ -270,7 +326,7 @@ pub fn allocate_floors(site: &Site, min_ground_y: i16, default_ground_h: i16) ->
     let (_, _, mut first, mut step) = best;
     if !t.is_default() {
         if (t.ground_scale - 1.0).abs() >= 1e-4 {
-            let gh = HouseTuning::scale_q4((first - i32::from(min_ground_y)) as i16, t.ground_scale, MIN_GROUND_H, 280);
+            let gh = HouseTuning::scale_q4((first - i32::from(min_ground_y)) as i16, t.ground_scale, min_gh, 280);
             first = i32::from(min_ground_y) + i32::from(gh);
         }
         if (t.storey_scale - 1.0).abs() >= 1e-4 {
@@ -475,10 +531,10 @@ pub fn clapboard_opt(site: &Site, choices: &HouseChoices, shade: Kind) -> Option
 #[inline]
 pub fn stretch_upper_window(clear: i16, sill: i16, high: i16) -> (i16, i16) {
     let extra_clear = (clear - 116).max(0);
-    let sill_nudge = (extra_clear / 6).min(10);
-    let high_stretch = (extra_clear * 2 / 3).min(48);
+    let sill_nudge = (extra_clear / 6).min(12);
+    let high_stretch = (extra_clear * 2 / 3).min(96);
     let eff_sill = (sill + sill_nudge).min((clear - 44).max(16));
-    let eff_high = (high + high_stretch).min((clear - eff_sill - 10).max(28));
+    let eff_high = (high + high_stretch).min((clear - eff_sill - 12).max(28));
     (eff_sill, eff_high)
 }
 
@@ -1173,6 +1229,72 @@ pub fn layout_stair_for(site: &Site, choices: &HouseChoices, w: i16, d: i16, cor
     };
     if wants_corner_turret(site, choices, w, d, corner) && door < 168 {
         door = (w - 56).max(168).min(w - WALL - 42);
+    }
+    // On steep sloped lots where the default entry position sits too high to clear `site.eave_2dm`,
+    // shift the stair entry smoothly toward the downhill side (closest clearing position to default `door`).
+    if site.eave_2dm > 0 && site.floors >= 1 {
+        let target = i32::from(site.eave_2dm) * 8;
+        let min_gh = i32::from(min_ground_h_for(trade, false));
+        let stoop_pad = if trade == HouseTrade::Stoop { i32::from(STOOP_RISE) } else { 0 };
+        let min_stack = i32::from(site.floors) * i32::from(MIN_UPPER_Q);
+        let g_at = |a: i16| i32::from(round4(site.ground(FRONT, f32::from(a)) + 1.0));
+        if g_at(door) + stoop_pad + min_gh + min_stack > target {
+            let lo = if wants_corner_turret(site, choices, w, d, corner) {
+                168.min(w - WALL - 42)
+            } else {
+                (WALL + 42).min(w / 2)
+            };
+            let hi = (w - WALL - 42).max(lo);
+            let has_garage_room = |c: i16| -> bool {
+                if trade != HouseTrade::Garages {
+                    return true;
+                }
+                let s0 = (c - 40).max(WALL + 2);
+                let s1 = (s0 + 80).min(w - WALL - 2);
+                let first_est = (target - min_stack).max(g_at(c) + min_gh);
+                let belt_est = first_est - 20;
+                for span in [[WALL, s0 - PARTITION], [s1 + PARTITION, w - WALL]] {
+                    let wide = span[1] - span[0];
+                    if wide < 100 {
+                        continue;
+                    }
+                    let mid = (span[0] + span[1]) / 2;
+                    if g_at(mid) + 72 <= belt_est {
+                        return true;
+                    }
+                    if wide >= 112 {
+                        let a_lo = span[0] + 56;
+                        let a_hi = span[1] - 56;
+                        if a_hi >= a_lo && g_at(a_lo).min(g_at(a_hi)) + 72 <= belt_est {
+                            return true;
+                        }
+                    }
+                }
+                false
+            };
+            let mut best_fit: Option<(bool, i16, i16)> = None;
+            let mut best_low = (g_at(door), !has_garage_room(door), 0i16, door);
+            let mut c = lo;
+            while c <= hi {
+                let g = g_at(c);
+                let dist = (c - door).abs();
+                let gar_miss = !has_garage_room(c);
+                if g + stoop_pad + min_gh + min_stack <= target {
+                    if best_fit.is_none_or(|(bm, bd, _)| (gar_miss, dist) < (bm, bd)) {
+                        best_fit = Some((gar_miss, dist, c));
+                    }
+                }
+                if (g, gar_miss, dist) < (best_low.0, best_low.1, best_low.2) {
+                    best_low = (g, gar_miss, dist, c);
+                }
+                c += 8;
+            }
+            if let Some((_, _, c)) = best_fit {
+                door = c;
+            } else if best_low.0 < g_at(door) {
+                door = best_low.3;
+            }
+        }
     }
     let s0 = (door - 40).max(WALL + 2);
     let s1 = (s0 + 80).min(w - WALL - 2);
@@ -1954,13 +2076,28 @@ pub fn build_upper_layout(
                 let y = pair[0];
                 let clear = (pair[1] - SLAB - y).max(56);
                 let (eff_sill, eff_high) = stretch_upper_window(clear, sill, high);
-                let win = build_window_part_orn(b, p, win_mode, win_w, eff_high, spec.panes, spec.paired, arched, tripartite, dress(side, 20 + k, n, 0));
-                b.at(a, f32::from(y + eff_sill), o, turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                let mut win_sill = y + eff_sill;
+                let mut win_h = eff_high;
+                let mut buried = false;
+                if side == 0 || plan.corner {
+                    let g_hi = round4(site.ground_between(side, f32::from(spec.at - win_w / 2), f32::from(spec.at + win_w / 2))[1]);
+                    if win_sill < g_hi + 16 {
+                        win_sill = g_hi + 16;
+                        let avail = pair[1] - SLAB - 10 - win_sill;
+                        if avail < 26 {
+                            continue;
+                        }
+                        win_h = win_h.min(avail);
+                        buried = true;
+                    }
+                }
+                let win = build_window_part_orn(b, p, win_mode, win_w, win_h, spec.panes, spec.paired, arched, tripartite, dress(side, 20 + k, n, 0));
+                b.at(a, f32::from(win_sill), o, turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
                 // Shallow wrought-iron Juliet balcony (`ORN2_BALCONY`) on flat upper windows clear of fire escapes.
                 let clear_of_fe = side != 0 || fe_pos.is_none_or(|fp| (spec.at - fp).abs() > 54);
-                if has_balconies && clear_of_fe && win_w >= 32 {
+                if has_balconies && !buried && clear_of_fe && win_w >= 32 {
                     let balc = juliet_balcony(b, p, win_w);
-                    b.at(a, f32::from(y + eff_sill), o, turn, |b| b.stand(balc, 0.0, 0.0, 0.0, 0, false));
+                    b.at(a, f32::from(win_sill), o, turn, |b| b.stand(balc, 0.0, 0.0, 0.0, 0, false));
                 }
                 // Ornamental stone/terracotta spandrel panels between vertically stacked upper windows.
                 if has_spandrels && n + 2 < floors.len() {
@@ -2056,11 +2193,26 @@ pub fn build_upper_layout(
                 let y = pair[0];
                 let clear = (pair[1] - SLAB - y).max(56);
                 let (eff_sill, eff_high) = stretch_upper_window(clear, sill, high);
-                let win = build_window_part_orn(b, p, win_mode, spec.w, eff_high, spec.panes, spec.paired, arched, tripartite, dress(2, 20 + k, n, 0));
-                b.at(f32::from(plan.w), f32::from(y + eff_sill), f32::from(spec.at), 2, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
-                if has_balconies && plan.right_street && spec.w >= 32 {
+                let mut win_sill = y + eff_sill;
+                let mut win_h = eff_high;
+                let mut buried = false;
+                if plan.right_street {
+                    let g_hi = round4(site.ground_between(RIGHT, f32::from(spec.at - spec.w / 2), f32::from(spec.at + spec.w / 2))[1]);
+                    if win_sill < g_hi + 16 {
+                        win_sill = g_hi + 16;
+                        let avail = pair[1] - SLAB - 10 - win_sill;
+                        if avail < 26 {
+                            continue;
+                        }
+                        win_h = win_h.min(avail);
+                        buried = true;
+                    }
+                }
+                let win = build_window_part_orn(b, p, win_mode, spec.w, win_h, spec.panes, spec.paired, arched, tripartite, dress(2, 20 + k, n, 0));
+                b.at(f32::from(plan.w), f32::from(win_sill), f32::from(spec.at), 2, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                if has_balconies && !buried && plan.right_street && spec.w >= 32 {
                     let balc = juliet_balcony(b, p, spec.w);
-                    b.at(f32::from(plan.w), f32::from(y + eff_sill), f32::from(spec.at), 2, |b| b.stand(balc, 0.0, 0.0, 0.0, 0, false));
+                    b.at(f32::from(plan.w), f32::from(win_sill), f32::from(spec.at), 2, |b| b.stand(balc, 0.0, 0.0, 0.0, 0, false));
                 }
             }
         }
@@ -2079,8 +2231,21 @@ pub fn build_upper_layout(
                 let y = pair[0];
                 let clear = (pair[1] - SLAB - y).max(56);
                 let (eff_sill, eff_high) = stretch_upper_window(clear, sill, high);
-                let win = build_window_part_orn(b, p, win_mode, spec.w, eff_high, spec.panes, spec.paired, arched, tripartite, dress(3, 20 + k, n, 0));
-                b.at(f32::from(spec.at), f32::from(y + eff_sill), f32::from(plan.d), 4, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                let mut win_sill = y + eff_sill;
+                let mut win_h = eff_high;
+                if plan.back_street {
+                    let g_hi = round4(site.ground_between(BACK, f32::from(spec.at - spec.w / 2), f32::from(spec.at + spec.w / 2))[1]);
+                    if win_sill < g_hi + 16 {
+                        win_sill = g_hi + 16;
+                        let avail = pair[1] - SLAB - 10 - win_sill;
+                        if avail < 26 {
+                            continue;
+                        }
+                        win_h = win_h.min(avail);
+                    }
+                }
+                let win = build_window_part_orn(b, p, win_mode, spec.w, win_h, spec.panes, spec.paired, arched, tripartite, dress(3, 20 + k, n, 0));
+                b.at(f32::from(spec.at), f32::from(win_sill), f32::from(plan.d), 4, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
             }
         }
         if choices.trim.stringcourse == Stringcourse::TopFloorOnly && floors.len() >= 3 && plan.back_street {
@@ -2405,16 +2570,43 @@ pub struct GroundPlan {
     pub single_storey: bool,
     /// Composite San Francisco garage-plus-raised-stoop front (`GroundPattern::GarageStoop` on multi-storey `Garages`).
     pub garage_stoop: bool,
+    /// Raised entry stoop climb in quarter cells (`32` full 4-step stoop, `16` compact 2-step stoop, or `0` flush).
+    pub stoop_rise: i16,
 }
 
 /// Plans the ground-floor zones, elevations, and garage bays from resolved [`HouseChoices`].
 pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2], door: i16) -> GroundPlan {
     let trade = choices.ground.trade;
     let single_storey = site.floors == 0;
-    let garage_stoop = trade == HouseTrade::Garages && choices.ground.pattern == GroundPattern::GarageStoop && !single_storey;
+    let mut garage_stoop = trade == HouseTrade::Garages && choices.ground.pattern == GroundPattern::GarageStoop && !single_storey;
     let ground = |a: i16| round4(site.ground(FRONT, f32::from(a)) + 1.0);
     let street_y = ground(door);
-    let lobby = if trade == HouseTrade::Stoop || garage_stoop { street_y + STOOP_RISE } else { street_y };
+    let mut stoop_rise = if trade == HouseTrade::Stoop {
+        STOOP_RISE
+    } else if garage_stoop {
+        if site.eave_2dm > 0 {
+            let avail_gh = i32::from(site.eave_2dm) * 8 - i32::from(site.floors) * i32::from(MIN_UPPER_Q) - i32::from(street_y);
+            if avail_gh >= 136 {
+                STOOP_RISE
+            } else if avail_gh >= 120 {
+                16
+            } else {
+                garage_stoop = false;
+                0
+            }
+        } else {
+            STOOP_RISE
+        }
+    } else {
+        0
+    };
+    if trade == HouseTrade::Stoop && site.eave_2dm > 0 && !single_storey {
+        let avail_gh = i32::from(site.eave_2dm) * 8 - i32::from(site.floors) * i32::from(MIN_UPPER_Q) - i32::from(street_y);
+        if avail_gh < 132 {
+            stoop_rise = 16;
+        }
+    }
+    let lobby = street_y + stoop_rise;
 
     let mut zones = Vec::new();
     let mut garages = Vec::new();
@@ -2429,23 +2621,56 @@ pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2],
         } else {
             vec![[WALL, w - WALL]]
         };
+        let target_1f = i32::from(site.eave_2dm) * 8;
+        let min_1f = i32::from(min_ground_h_for(trade, true));
         for span in spans {
             let wide = span[1] - span[0];
             let mid = (span[0] + span[1]) / 2;
-            let door_mid = match trade {
+            let mut door_mid = match trade {
                 HouseTrade::Grocery | HouseTrade::Cafe => (span[0] + wide / 3).clamp(span[0] + 34, span[1] - 34),
                 HouseTrade::Garages => (span[0] + 36).min(mid),
                 HouseTrade::Lobby | HouseTrade::Stoop => mid,
             };
+            // On steep single-storey hills where the default door position sits too high for the measured roof,
+            // slide the street entrance toward the downhill side so the roof lands on `eave_2dm`.
+            if site.eave_2dm > 0 && i32::from(ground(door_mid)) + i32::from(stoop_rise) + min_1f > target_1f {
+                let lo = (span[0] + 34).min(mid);
+                let hi = (span[1] - 34).max(mid);
+                let mut best_fit: Option<(i16, i16)> = None;
+                let mut best_low = (ground(door_mid), 0i16, door_mid);
+                let mut c = lo;
+                while c <= hi {
+                    let g = ground(c);
+                    let dist = (c - door_mid).abs();
+                    if i32::from(g) + i32::from(stoop_rise) + min_1f <= target_1f {
+                        if best_fit.is_none_or(|(bd, _)| dist < bd) {
+                            best_fit = Some((dist, c));
+                        }
+                    }
+                    if (g, dist) < (best_low.0, best_low.1) {
+                        best_low = (g, dist, c);
+                    }
+                    c += 8;
+                }
+                if let Some((_, c)) = best_fit {
+                    door_mid = c;
+                } else if best_low.0 < ground(door_mid) {
+                    door_mid = best_low.2;
+                }
+            }
             let floor = match trade {
-                HouseTrade::Stoop => ground(door_mid) + STOOP_RISE,
+                HouseTrade::Stoop => ground(door_mid) + stoop_rise,
                 HouseTrade::Lobby => ground(door_mid),
                 HouseTrade::Grocery | HouseTrade::Cafe | HouseTrade::Garages => ground(door_mid),
             };
             zones.push(GroundZone { a: span, floor, door_mid });
             if trade == HouseTrade::Garages {
-                // Leave a clean side pedestrian door strip on the left so 1-storey garages are 100% walkable!
-                let gar_span = [(span[0] + 72).min(span[1] - 90), span[1]];
+                // Leave a clean side pedestrian door strip clear of `door_mid` so 1-storey garages stay 100% walkable!
+                let gar_span = if door_mid > mid {
+                    [span[0], (door_mid - 36).max(span[0] + 90).min(span[1])]
+                } else {
+                    [(door_mid + 36).min(span[1] - 90).max(span[0]), span[1]]
+                };
                 if gar_span[1] - gar_span[0] >= 84 {
                     let door_w = (gar_span[1] - gar_span[0] - 20).clamp(76, 180) & !1;
                     garages.push(Garage { a: gar_span, floor, door: [door_w, 86] });
@@ -2453,8 +2678,8 @@ pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2],
             }
         }
         let lobby_eff = zones.first().map_or(lobby, |z| z.floor);
-        let street_eff = if trade == HouseTrade::Stoop { lobby_eff - STOOP_RISE } else { lobby_eff };
-        return GroundPlan { trade, street_y: street_eff, lobby: lobby_eff, zones, garages, single_storey, garage_stoop: false };
+        let street_eff = if trade == HouseTrade::Stoop { lobby_eff - stoop_rise } else { lobby_eff };
+        return GroundPlan { trade, street_y: street_eff, lobby: lobby_eff, zones, garages, single_storey, garage_stoop: false, stoop_rise };
     }
 
     // Multi-storey building (`floors >= 1`): flanking zones beside the central/side stair hall `[stair[0], stair[1]]`.
@@ -2480,7 +2705,65 @@ pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2],
             garages.push(Garage { a: span, floor, door: [door_w, door_h] });
         }
     }
-    GroundPlan { trade, street_y, lobby, zones, garages, single_storey, garage_stoop }
+    GroundPlan { trade, street_y, lobby, zones, garages, single_storey, garage_stoop, stoop_rise }
+}
+
+/// Reconciles uphill ground-floor interior zones against the allocated `first` floor slab so sloped hillsides
+/// never pinch interior headroom (`< 2.4 m`) or strand uphill rooms behind retaining masonry.
+pub fn settle_ground_to_plan(site: &Site, gp: &mut GroundPlan, first: i16) {
+    if site.eave_2dm == 0 {
+        return;
+    }
+    if gp.single_storey {
+        let max_floor = first - 92;
+        for z in &mut gp.zones {
+            if z.floor > max_floor {
+                z.floor = max_floor;
+            }
+        }
+        gp.lobby = gp.lobby.min(max_floor);
+        return;
+    }
+    let max_floor = first - 100;
+    for z in &mut gp.zones {
+        if z.floor <= max_floor {
+            continue;
+        }
+        if matches!(gp.trade, HouseTrade::Grocery | HouseTrade::Cafe) {
+            let lo = (z.a[0] + 34).min((z.a[0] + z.a[1]) / 2);
+            let hi = (z.a[1] - 34).max(lo);
+            let mut best: Option<(i16, i16, i16)> = None;
+            let mut c = lo;
+            while c <= hi {
+                let g = round4(site.ground(FRONT, f32::from(c)) + 1.0);
+                if g <= max_floor {
+                    let dist = (c - z.door_mid).abs();
+                    if best.is_none_or(|(bd, _, _)| dist < bd) {
+                        best = Some((dist, c, g));
+                    }
+                }
+                c += 8;
+            }
+            if let Some((_, c, g)) = best {
+                z.door_mid = c;
+                z.floor = g;
+            } else {
+                // Entire flanking zone sits uphill under the retaining slope: step interior floor to lobby level
+                // so the room behind the retaining wall stays full-height and reachable via a lobby foyer door.
+                z.floor = gp.lobby.min(max_floor);
+            }
+        } else {
+            z.floor = gp.lobby.min(max_floor);
+        }
+    }
+}
+
+/// Whether a multi-storey shop/café ground zone's sidewalk is too high under `first` for a street doorway,
+/// requiring an interior foyer doorway from the stair lobby instead.
+#[inline]
+pub fn zone_street_buried(site: &Site, plan: &Plan, z: &GroundZone) -> bool {
+    let g = round4(site.ground(FRONT, f32::from(z.door_mid)) + 1.0);
+    g > plan.first() - 100
 }
 
 /// Ground-floor slabs for `common::shell` across all 5 trades and `floors == 0..=10`.
@@ -2507,17 +2790,17 @@ pub fn ground_halls(plan: &Plan, gp: &GroundPlan, choices: &HouseChoices) -> Vec
 }
 
 /// Interior foyer doorway positions `(o, y)` connecting the stair lobby to flanking ground rooms.
-pub fn ground_lobby_doors(plan: &Plan, gp: &GroundPlan) -> (Vec<(i16, i16)>, Vec<(i16, i16)>) {
+pub fn ground_lobby_doors(site: &Site, plan: &Plan, gp: &GroundPlan) -> (Vec<(i16, i16)>, Vec<(i16, i16)>) {
     if gp.single_storey {
         return (Vec::new(), Vec::new());
     }
-    // Grocery and Cafe flanks have their own open street doors directly off the sidewalk.
-    // Garages, Lobby, and Stoop enter flanking ground rooms from the lobby via foyer doorways.
-    if !matches!(gp.trade, HouseTrade::Garages | HouseTrade::Lobby | HouseTrade::Stoop) {
-        return (Vec::new(), Vec::new());
-    }
     let (mut left, mut right) = (Vec::new(), Vec::new());
+    let retail = matches!(gp.trade, HouseTrade::Grocery | HouseTrade::Cafe);
     for z in &gp.zones {
+        // Retail flanks normally enter directly from the sidewalk; connect buried uphill flanks from the stair lobby.
+        if retail && !zone_street_buried(site, plan, z) {
+            continue;
+        }
         let door_y = if gp.garage_stoop { gp.lobby } else { gp.lobby.min(z.floor) };
         if z.a[1] <= plan.stair[0] {
             left.push((74, door_y));
@@ -2917,13 +3200,17 @@ pub fn build_ground_facade(
                         } else {
                             head_cap
                         };
-                        let door_h = (bay_head_limit - entry_y - 18).clamp(74, 84);
-                        if want_recessed && sub_w >= 88 && !narrow_sub {
-                            recessed_shop_entry(b, p, f32::from(door_mid), f32::from(entry_y), door_w, door_h);
-                        } else {
-                            let shop_entry = street_door(b, p, door_w, door_h, 1);
-                            b.put(Solid::new(p.base, [door_mid - door_w / 2 - 4, door_mid + door_w / 2 + 4], [entry_y - 20, entry_y], [-8, 4]).fine());
-                            b.stand(shop_entry, f32::from(door_mid), f32::from(entry_y), 0.0, 0, false);
+                        let door_avail = bay_head_limit - entry_y - 12;
+                        let emit_door = door_avail >= 72 && (gp.single_storey || (door_grade - entry_y).abs() <= 20);
+                        let door_h = (bay_head_limit - entry_y - 18).clamp(72, 84);
+                        if emit_door {
+                            if want_recessed && sub_w >= 88 && !narrow_sub {
+                                recessed_shop_entry(b, p, f32::from(door_mid), f32::from(entry_y), door_w, door_h);
+                            } else {
+                                let shop_entry = street_door(b, p, door_w, door_h, 1);
+                                b.put(Solid::new(p.base, [door_mid - door_w / 2 - 4, door_mid + door_w / 2 + 4], [entry_y - 20, entry_y], [-8, 4]).fine());
+                                b.stand(shop_entry, f32::from(door_mid), f32::from(entry_y), 0.0, 0, false);
+                            }
                         }
 
                         // Glazing spans flanking the shop entrance, with slim jambs on narrow/1-storey storefronts.
@@ -2984,7 +3271,9 @@ pub fn build_ground_facade(
                                     // transom bar runs razor-straight across door and display bays with clean SF proportions.
                                     (entry_y + door_h + 15).clamp(sill + 52, (bay_head - 22).max(sill + 52))
                                 } else {
-                                    (entry_y + door_h).clamp(sill + 42, bay_head - 18)
+                                    let hi = (bay_head - 18).max(sill + 24);
+                                    let lo = (sill + 42).min(hi);
+                                    (entry_y + door_h).clamp(lo, hi)
                                 };
                                 if bar - sill < 24 {
                                     continue;
@@ -3120,27 +3409,46 @@ pub fn build_ground_facade(
         }
         HouseTrade::Garages => {
             let dark_plinth = site.dark_base();
+            let place_garage = |b: &mut Builder, mid: i16, g_y: i16, gw: i16, base_h: i16| {
+                let clear_h = belt_top - 4 - g_y;
+                if clear_h < 72 {
+                    return;
+                }
+                let gh = base_h.min(clear_h);
+                let door = if choices.ground.modern_garage_door {
+                    modern_garage_door(b, p, gw, gh)
+                } else {
+                    sectional_garage_door(b, p, gw, gh, dark_plinth)
+                };
+                b.stand(door, f32::from(mid), f32::from(g_y), 0.0, 0, false);
+            };
             for g in &gp.garages {
                 let span = g.a[1] - g.a[0];
                 if span >= 340 {
                     let each_w = ((span - 44) / 2).clamp(112, 180) & !1;
                     for mid in [g.a[0] + span / 4, g.a[1] - span / 4] {
-                        let g_y = round4(site.ground(FRONT, f32::from(mid)) + 1.0).clamp(g.floor - 8, g.floor + 8);
-                        let door = if choices.ground.modern_garage_door {
-                            modern_garage_door(b, p, each_w, g.door[1])
-                        } else {
-                            sectional_garage_door(b, p, each_w, g.door[1], dark_plinth)
-                        };
-                        b.stand(door, f32::from(mid), f32::from(g_y), 0.0, 0, false);
+                        let g_y = round4(site.ground(FRONT, f32::from(mid)) + 1.0);
+                        place_garage(b, mid, g_y, each_w, g.door[1]);
                     }
                 } else {
-                    let mid = f32::from(g.a[0] + g.a[1]) * 0.5;
-                    let door = if choices.ground.modern_garage_door {
-                        modern_garage_door(b, p, g.door[0], g.door[1])
-                    } else {
-                        sectional_garage_door(b, p, g.door[0], g.door[1], dark_plinth)
-                    };
-                    b.stand(door, mid, f32::from(g.floor), 0.0, 0, false);
+                    let mid = (g.a[0] + g.a[1]) / 2;
+                    let g_mid = round4(site.ground(FRONT, f32::from(mid)) + 1.0);
+                    if belt_top - 4 - g_mid >= 72 {
+                        let g_y = if (g_mid - g.floor).abs() <= 16 { g.floor } else { g_mid };
+                        place_garage(b, mid, g_y, g.door[0], g.door[1]);
+                    } else if span >= 112 {
+                        // On sloped fronts where the bay center sits too close to `belt_top`, slide a standard
+                        // single-car garage door to the downhill side of the span so the uphill end sinks cleanly.
+                        let slide_w = g.door[0].min(96) & !1;
+                        let lo = g.a[0] + slide_w / 2 + 8;
+                        let hi = g.a[1] - slide_w / 2 - 8;
+                        if hi >= lo {
+                            let g_lo = round4(site.ground(FRONT, f32::from(lo)) + 1.0);
+                            let g_hi = round4(site.ground(FRONT, f32::from(hi)) + 1.0);
+                            let (best_m, best_y) = if g_lo <= g_hi { (lo, g_lo) } else { (hi, g_hi) };
+                            place_garage(b, best_m, best_y, slide_w, g.door[1]);
+                        }
+                    }
                 }
             }
             // Open walkable pedestrian entry beside/between the garages (`GarageStoop` elevates a real stoop!).
@@ -3149,11 +3457,11 @@ pub fn build_ground_facade(
             } else {
                 f32::from(plan.door())
             };
-            if gp.garage_stoop {
-                let door_h = (belt_top - gp.lobby - 36).clamp(72, 82);
-                raised_stoop(b, p, entry_a, gp.street_y, STOOP_RISE, 46, door_h);
+            if gp.garage_stoop && gp.stoop_rise >= 16 {
+                let door_h = (belt_top - gp.lobby - 24).clamp(72, 82);
+                raised_stoop(b, p, entry_a, gp.street_y, gp.stoop_rise, 46, door_h);
             } else {
-                let max_h = (belt_top - gp.lobby - 18).clamp(74, 88);
+                let max_h = (belt_top - gp.lobby - 14).clamp(72, 88);
                 match choices.entry.portal {
                     EntryStyle::ModernSide => modern_side_entry(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
                     EntryStyle::DecoPortal => deco_lobby_portal(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
@@ -3287,8 +3595,8 @@ pub fn build_ground_facade(
             } else {
                 f32::from(plan.door())
             };
-            let door_h = (plan.first() - SLAB - gp.lobby - 22).clamp(74, 86);
-            raised_stoop(b, p, stoop_a, gp.street_y, STOOP_RISE, 46, door_h);
+            let door_h = (plan.first() - SLAB - gp.lobby - 22).clamp(72, 86);
+            raised_stoop(b, p, stoop_a, gp.street_y, gp.stoop_rise.max(16), 46, door_h);
             // Parlor-level tall sash windows flanking the raised stoop + cast-iron foundation grille vents.
             for z in &gp.zones {
                 let centers = if gp.single_storey {

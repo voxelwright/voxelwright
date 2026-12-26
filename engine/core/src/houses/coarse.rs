@@ -129,6 +129,12 @@ impl CoarseShell {
         size_of::<Self>() + 2 * size_of::<usize>() + self.bays.capacity() * size_of::<PlacedBay>()
     }
 
+    /// Returns `[first_m, roof_m, rim_m]` in metres above `foot`.
+    #[cfg(test)]
+    pub fn heights(&self) -> [f32; 3] {
+        [self.first, self.roof, self.rim]
+    }
+
     pub fn bounds(&self, margin: f32) -> [f32; 6] {
         let [u, w] = self.origin;
         let [front, left, right, back] = self.projection;

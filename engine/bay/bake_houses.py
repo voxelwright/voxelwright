@@ -2483,11 +2483,11 @@ def map_house_record(
                 total_floors = int(obs_floors)
                 calibrated_fields.append("floors")
 
-        # Universal hillside storey cap: never stack more storeys than physically fit between lowest front pavement
-        # (`street_eave_min_m`) and lidar roof. Uses the lowest front knot rather than the median so sloped 2-storey
-        # hillside houses (`bbf7deb6`, `bc3e6ec9`, `bc4576cb`) whose downhill garage fits cleanly under the upper floor
-        # are not crushed to 1 storey by the uphill side of the street slope (#2580).
-        cap_eave_m = b_enriched["facts"].get("street_eave_min_m")
+        # Universal hillside storey cap: never stack more storeys than physically fit between front pavement and lidar
+        # roof. Only single-family `house` and `flats` lots use the lowest front knot (`street_eave_min_m`) so sloped
+        # 2-storey hillside homes (`bbf7deb6`, `bb6fd68f`, `bc3e6ec9`) keep their downhill storey; all other uses
+        # (`apartments`, `shops`, `unknown`, etc.) cap against the median front knot (`street_eave_m`) (#2580).
+        cap_eave_m = b_enriched["facts"].get("street_eave_min_m") if use in ("house", "flats") else street_eave_m
         if cap_eave_m is None:
             cap_eave_m = street_eave_m
         if cap_eave_m is not None and cap_eave_m >= 1.5:

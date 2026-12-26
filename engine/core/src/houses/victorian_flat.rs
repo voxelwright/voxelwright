@@ -59,26 +59,26 @@ fn plan_of(site: &Site) -> VicPlan {
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
     let (door, stair) = common::layout_stair_for(site, &choices, w, d, corner);
-    let ground = common::plan_ground(site, &choices, w, stair, door);
+    let mut ground = common::plan_ground(site, &choices, w, stair, door);
     let upper = common::plan_upper_layout(site, &choices, w, d, corner, stair, door);
 
     let max_front = round4(site.ground_between(FRONT, 0.0, f32::from(w))[1]);
     let max_side = if corner { round4(site.ground_between(LEFT, 0.0, f32::from(d))[1]) } else { i16::MIN };
-    let max_zone = ground.zones.iter().map(|z| z.floor).max().unwrap_or(ground.lobby);
     let default_ground_h = if ground.trade == HouseTrade::Stoop {
         PARLOR_STOREY
     } else {
         STOOP_RISE + PARLOR_STOREY
     };
-    let grade_pad = if ground.trade == HouseTrade::Stoop { 24 } else { 0 };
+    let grade_pad = if ground.trade == HouseTrade::Stoop && site.eave_2dm == 0 { 24 } else { 0 };
     let min_ground_y = common::ground_clear_y(
         site,
+        &ground,
         max_front + grade_pad,
         if corner { max_side + grade_pad } else { i16::MIN },
-        max_zone.max(ground.lobby),
         default_ground_h,
     );
     let floors = common::allocate_floors(site, min_ground_y, default_ground_h);
+    common::settle_ground_to_plan(site, &mut ground, floors[0]);
 
     let shop = ground.zones.first().map_or(ground.lobby, |z| z.floor);
     let hall = ground.zones.iter().map(|z| z.floor).min().unwrap_or(ground.lobby);
@@ -143,7 +143,7 @@ pub fn house(site: &Site) -> House {
         common::build_roofline(b, &p, plan, &vp.upper, choices, p.body);
         rooms::light_courts(b, &p, plan);
         common::roof(b, &p, plan, site, choices, RoofOpts::VICTORIAN);
-        let (left_doors, right_doors) = common::ground_lobby_doors(plan, &vp.ground);
+        let (left_doors, right_doors) = common::ground_lobby_doors(site, plan, &vp.ground);
         rooms::stairs_and_flats(b, &p, plan, site, &left_doors, &right_doors);
         rooms::ground_for_trade(b, &p, plan, &vp.ground, site, choices);
         common::clip_party_overhangs(b, plan, GABLE_PEAK + 32);

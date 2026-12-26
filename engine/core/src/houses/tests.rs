@@ -2810,3 +2810,139 @@ fn round5b_one_storey_shop_height_narrow_door_slope_count_sides_and_bay_sign() {
         }
     }
 }
+
+#[test]
+fn round5c_sloped_roofs_land_on_measured_eave_and_tall_shops_stretch_cleanly() {
+    // 1. Steep 5 m front slope, 4-storey garage apartments (`bec31687` geometry: eave=13.8 m, fl=3, fg=[7..506]).
+    let bec_ground = [
+        [7, 36, 105, 184, 245, 301, 373, 436, 506],
+        [10, 20, 35, 50, 68, 84, 100, 114, 126],
+        [506, 490, 470, 450, 430, 410, 390, 370, 350],
+        [126, 155, 185, 215, 245, 275, 305, 330, 350],
+    ];
+    let s_bec = data_site(HouseStyle::StuccoApartment, [2100, 960], 3, 0b0001, HouseTrade::Garages, 0, 46, 69, 0, 701, bec_ground);
+    let [_, bec_roof, _] = CoarseShell::new(&s_bec).heights();
+    assert!((bec_roof - 13.8).abs() <= 0.6, "bec31687 sloped 4f roof must land within 0.6 m of 13.8 m, got {bec_roof:.2} m");
+    let h_bec = make(&s_bec);
+    let cells_bec = Cells::of(&h_bec, &s_bec);
+    let walked_bec = cells_bec.walked(cell([10.5, 2.45, -1.2]));
+    let dark_bec = dark_rooms(&h_bec, &walked_bec);
+    assert!(dark_bec.is_empty(), "bec31687 must stay 100% walkable with zero unreachable rooms: {dark_bec:?}");
+
+    // 2. Sloped 2-storey house with garage_stoop (`bbf7deb6` geometry: eave=11.0 m, fl=1, fg=[535..648]).
+    let bbf_ground = [
+        [544, 535, 543, 571, 616, 635, 642, 648, 645],
+        [540, 470, 400, 330, 260, 190, 120, 60, 6],
+        [645, 580, 515, 450, 385, 320, 255, 190, 125],
+        [6, 20, 35, 50, 65, 80, 95, 110, 125],
+    ];
+    let mut s_bbf = data_site(HouseStyle::StuccoApartment, [900, 1470], 1, 0b0001, HouseTrade::Garages, 0, 46, 55, 0, 702, bbf_ground);
+    s_bbf.extras.ground_pattern = GroundPattern::GarageStoop as u8;
+    let [_, bbf_roof, _] = CoarseShell::new(&s_bbf).heights();
+    assert!((bbf_roof - 11.0).abs() <= 0.6, "bbf7deb6 sloped 2f house roof must land within 0.6 m of 11.0 m, got {bbf_roof:.2} m");
+    let h_bbf = make(&s_bbf);
+    // Verify bbf7deb6 retains a real sectional garage door (WOOD panel at o=0.08 m inside the PLASTER wall)
+    // on its front street instead of stranding the downhill garage span behind the stair!
+    let gar_cols = (26..84)
+        .filter(|&ai| {
+            (62..76).any(|yi| crate::kinds::material(h_bbf.kind_at((ai as f32 * 0.1, 0.08), yi as f32 * 0.1, 0.025)) == crate::kinds::WOOD)
+        })
+        .count();
+    assert!(gar_cols >= 16, "bbf7deb6 sloped 2f garage house must still emit an exterior garage door (cols={gar_cols})");
+    let cells_bbf = Cells::of(&h_bbf, &s_bbf);
+    let walked_bbf = cells_bbf.walked(cell([1.5, 5.4, -1.2]));
+    let dark_bbf = dark_rooms(&h_bbf, &walked_bbf);
+    assert!(dark_bbf.is_empty(), "bbf7deb6 must stay 100% walkable with zero unreachable rooms: {dark_bbf:?}");
+
+    // 3. Steep 4.8 m slope 2-storey house (`bb6fd68f` geometry: eave=6.6 m, fl=1, fg=[490..14]).
+    let bb6_ground = [
+        [490, 433, 376, 310, 244, 178, 122, 78, 14],
+        [490, 500, 510, 520, 530, 540, 550, 555, 560],
+        [14, 24, 34, 44, 54, 64, 74, 84, 94],
+        [560, 500, 440, 380, 320, 260, 200, 140, 94],
+    ];
+    let s_bb6 = data_site(HouseStyle::ModernFlat, [2270, 1290], 1, 0b0001, HouseTrade::Garages, 0, 46, 33, 0, 703, bb6_ground);
+    let [_, bb6_roof, _] = CoarseShell::new(&s_bb6).heights();
+    assert!((bb6_roof - 6.6).abs() <= 0.6, "bb6fd68f steep 2f house roof must land within 0.6 m of 6.6 m, got {bb6_roof:.2} m");
+    let h_bb6 = make(&s_bb6);
+    let cells_bb6 = Cells::of(&h_bb6, &s_bb6);
+    let walked_bb6 = cells_bb6.walked(cell([18.5, 0.95, -1.2]));
+    let dark_bb6 = dark_rooms(&h_bb6, &walked_bb6);
+    assert!(dark_bb6.is_empty(), "bb6fd68f must stay 100% walkable with zero unreachable rooms: {dark_bb6:?}");
+
+    // 4. Tall 4-storey commercial shop building (`bfa39e95` geometry: eave=27.0 m, fl=3, fg=[460..500]):
+    //    must hit 27.0 m within 0.6 m, stretch upper windows past 3.0 m height, and stay 100% walkable!
+    let bfa_ground = [
+        [500, 499, 490, 481, 480, 471, 470, 460, 460],
+        [500, 475, 450, 425, 400, 370, 340, 315, 289],
+        [460, 440, 420, 400, 380, 360, 340, 320, 300],
+        [289, 290, 292, 294, 295, 296, 298, 299, 300],
+    ];
+    let s_bfa = data_site(HouseStyle::StuccoApartment, [4300, 4290], 3, 0b0011, HouseTrade::Grocery, 0, 46, 135, 0, 704, bfa_ground);
+    let [bfa_first, bfa_roof, _] = CoarseShell::new(&s_bfa).heights();
+    assert!((bfa_roof - 27.0).abs() <= 0.6, "bfa39e95 tall 4f shop roof must land within 0.6 m of 27.0 m, got {bfa_roof:.2} m");
+    let upper_step_m = (bfa_roof - bfa_first) / 3.0;
+    assert!(upper_step_m >= 5.0, "bfa39e95 tall commercial upper storeys should exceed 5.0 m, got {upper_step_m:.2} m");
+    let (_, tall_wh) = common::stretch_upper_window((upper_step_m * Q) as i16 - fittings::SLAB, 28, 64);
+    assert!(tall_wh >= 120, "bfa39e95 tall commercial upper windows should stretch >= 3.0 m (120 q), got {tall_wh} q");
+    let h_bfa = make(&s_bfa);
+    assert!(h_bfa.heap_bytes() < 512 * 1024, "bfa39e95 tall shop must stay within memory budget");
+    // Verify full street-to-roof walkability on a tall 4-storey 27 m commercial shop fitting within `Cells::of`'s 26x34 m grid.
+    let s_bfa_walk = data_site(HouseStyle::StuccoApartment, [1800, 2000], 3, 0b0011, HouseTrade::Grocery, 0, 46, 135, 0, 705, bfa_ground);
+    let [_, bfa_w_roof, _] = CoarseShell::new(&s_bfa_walk).heights();
+    assert!((bfa_w_roof - 27.0).abs() <= 0.6, "18x20 m tall 4f shop roof must land within 0.6 m of 27.0 m, got {bfa_w_roof:.2} m");
+    let h_bfa_walk = make(&s_bfa_walk);
+    let cells_bfa = Cells::of(&h_bfa_walk, &s_bfa_walk);
+    let walked_bfa = cells_bfa.walked(cell([9.0, 4.8, -1.2]));
+    let dark_bfa = dark_rooms(&h_bfa_walk, &walked_bfa);
+    assert!(dark_bfa.is_empty(), "tall 4f 27 m shop building must stay 100% walkable: {dark_bfa:?}");
+}
+
+#[test]
+#[ignore]
+fn audit_pack_roof_heights() {
+    let path = std::env::var("ROOF_AUDIT_HSE").expect("set ROOF_AUDIT_HSE=<path.hse>");
+    let bytes = std::fs::read(&path).expect("read hse");
+    let (mut sites, mut rest) = record::decode_prefix(&bytes).expect("decode HSE1");
+    while !rest.is_empty() {
+        if let Some((extras, tail)) = record::decode_extras_prefix(rest) {
+            for (s, ex) in sites.iter_mut().zip(extras) {
+                s.extras = ex;
+            }
+            rest = tail;
+        } else if let Some((bays, tail)) = record::decode_bays_prefix(rest) {
+            for (hi, b) in bays {
+                if let Some(s) = sites.get_mut(hi as usize) {
+                    s.bays.push(b);
+                }
+            }
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    for (i, s) in sites.iter().enumerate() {
+        let [first, roof, rim] = CoarseShell::new(s).heights();
+        let target = f32::from(s.eave_2dm) * 0.2;
+        let is_sec = s.extras.has(record::ORN_SECONDARY_WING);
+        let fg = s.ground_knots()[record::FRONT];
+        let fg_min = *fg.iter().min().unwrap();
+        let fg_max = *fg.iter().max().unwrap();
+        println!(
+            "ROW {i} sec={} style={:?} trade={:?} gp={:?} fl={} eave={:.2} first={:.2} roof={:.2} rim={:.2} err={:+.2} fg=[{},{}] st={}",
+            u8::from(is_sec),
+            s.house_style(),
+            s.house_trade(),
+            s.extras.ground_pattern_kind(),
+            s.floors,
+            target,
+            first,
+            roof,
+            rim,
+            roof - target,
+            fg_min,
+            fg_max,
+            s.streets,
+        );
+    }
+}

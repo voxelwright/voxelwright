@@ -1998,6 +1998,23 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertEqual(len(recs2), 1)
         self.assertEqual(recs2[0]["floors"], 1, "cross-sloped 2-storey house with H_min=5.55m must bake 2 storeys (floors=1), not 1")
 
+        # Same cross-sloped geometry on `use='unknown'` or `use='shops'` (not house/flats) must cap against the median
+        # front knot (`H_med=4.75 m < 5.4 m` -> 1 storey, preventing false bumps on annexes/shops like `bf7d5e8c`/`bcf496cd`).
+        b_unknown_slope = make_building_from_outline(
+            969, o_front_slope, hood="Chinatown", year_built=None, era="unknown",
+            use="unknown", units=1, storeys_assessor=None, storeys_measured=4, eave_m=11.0, width_m=10.0,
+        )
+        b_unknown_slope["facts"]["site_relief_m"] = 6.0
+        recs3, _, _ = bh.bake_houses(
+            {"splits": {"s": {"buildings": [b_unknown_slope]}}},
+            {hp.key_of(b_unknown_slope["id"]): o_front_slope},
+            cross_sloped_ground,
+            splits=("s",),
+            mode="priors-only",
+        )
+        self.assertEqual(len(recs3), 1)
+        self.assertEqual(recs3[0]["floors"], 0, "cross-sloped non-house/flats building must cap on median front knot (1 storey, floors=0)")
+
 
 if __name__ == "__main__":
     unittest.main()
