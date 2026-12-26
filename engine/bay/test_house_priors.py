@@ -323,6 +323,93 @@ class ImprovedPriors(unittest.TestCase):
         )
         self.assertEqual(hp.estimate_floors(civic_2f_tall), 2)
 
+    def test_round5c_hidden_rear_drop_counts_from_street_height(self):
+        # Missing assessor + rear drop >= 2.5 m (`bd4e6ed1`-like mixed shopfront: eave 13.9 m, street H 9.3 m)
+        # must count directly from street height (3 storeys), neither inflating to 4 nor getting cut to 2 by shop cap.
+        mixed_drop = building(
+            60, year_built=None, year_status="missing", use="mixed", units=3,
+            storeys_assessor=None, storeys_measured=4, eave_m=13.9, site_relief_m=5.3, width_m=8.0,
+        )
+        self.assertEqual(hp.estimate_floors(mixed_drop), 4)
+        self.assertEqual(hp.estimate_floors(mixed_drop, street_eave_min_m=9.3), 3)
+        self.assertEqual(hp.estimate_floors(mixed_drop, street_eave_min_m=8.8), 3)
+
+        # Assessor=2 house with rear hillside drop (`bbe7d6ac`-like: eave 9.7 m, street H 6.88 m) uses H in the
+        # 8.4 m garage test and drops from 3 to 2, while `bbf7deb6`-like (eave 10.5 m, H 5.55 m) also drops to 2.
+        hill_house = building(
+            61, year_built=1946, use="house", units=1, storeys_assessor=2, storeys_measured=3,
+            eave_m=9.7, site_relief_m=2.5, width_m=7.6,
+        )
+        self.assertEqual(hp.estimate_floors(hill_house), 3)
+        self.assertEqual(hp.estimate_floors(hill_house, street_eave_min_m=6.88), 2)
+        steep_house = building(
+            62, year_built=1935, use="house", units=1, storeys_assessor=2, storeys_measured=4,
+            eave_m=10.5, site_relief_m=5.9, width_m=7.6,
+        )
+        self.assertEqual(hp.estimate_floors(steep_house, street_eave_min_m=5.55), 2)
+
+    def test_round5c_downhill_front_preserves_full_street_height(self):
+        # Downhill street front (`bec31687`-like: 1931 apartments, assessor 3, eave 13.4 m, min front knot ~ 0 -> H 13.6 m):
+        # full street height is preserved and the assessor-omitted garage storey restores 4 storeys.
+        downhill_apt = building(
+            63, year_built=1931, use="apartments", units=6, storeys_assessor=3, storeys_measured=4,
+            eave_m=13.4, site_relief_m=4.6, width_m=16.0,
+        )
+        self.assertEqual(hp.estimate_floors(downhill_apt, street_eave_min_m=13.6), 4)
+
+    def test_round5c_missing_front_knots_falls_back_to_eff_eave(self):
+        # When front knots are absent (`street_eave_min_m=None`), legacy `eff_eave` behaviour is unchanged.
+        b = building(
+            64, year_built=1961, use="flats", units=3, storeys_assessor=2, storeys_measured=6,
+            eave_m=16.9, site_relief_m=7.5, width_m=8.0,
+        )
+        self.assertEqual(hp.estimate_floors(b), 4)
+        self.assertEqual(hp.estimate_floors(b, street_eave_min_m=None), 4)
+        self.assertEqual(hp.estimate_floors(b, street_eave_min_m=9.0), 3)
+
+    def test_round5c_assessor_one_shops_and_industry_protected(self):
+        # Rule 2: `assessor == 1` on industry/shops (`be8b5694`-like: eave 8.7 m, H 6.5 m) must NOT collapse 2 -> 1.
+        ind = building(
+            65, year_built=1914, use="industry", units=1, storeys_assessor=1, storeys_measured=2,
+            eave_m=8.7, site_relief_m=1.3, width_m=12.0,
+        )
+        self.assertEqual(hp.estimate_floors(ind), 2)
+        self.assertEqual(hp.estimate_floors(ind, street_eave_min_m=6.5), 2)
+        shop = building(
+            66, year_built=1925, use="shops", units=1, storeys_assessor=1, storeys_measured=3,
+            eave_m=9.7, site_relief_m=3.3, width_m=10.0, place_categories=["shop"],
+        )
+        self.assertEqual(hp.estimate_floors(shop, street_eave_min_m=6.7), 2)
+
+    def test_round5c_apartments_assessor_three_vs_four_pre1906_and_tall_shop(self):
+        # Rule 4: post-1906 apartments with assessor==3 and H/3 >= 4.25 add omitted garage storey (3 -> 4).
+        apt_1930 = building(
+            67, year_built=1930, use="apartments", units=12, storeys_assessor=3, storeys_measured=4,
+            eave_m=13.4, site_relief_m=0.5, width_m=14.0,
+        )
+        self.assertEqual(hp.estimate_floors(apt_1930, street_eave_min_m=13.5), 4)
+
+        # Pre-1906 pre-auto apartments (`bccfe695`-like: 1906, assessor==3, H 12.8 m) keep 3 residential floors over raised base.
+        apt_1906 = building(
+            68, year_built=1906, use="apartments", units=12, storeys_assessor=3, storeys_measured=4,
+            eave_m=13.4, site_relief_m=0.8, width_m=14.0,
+        )
+        self.assertEqual(hp.estimate_floors(apt_1906, street_eave_min_m=12.8), 3)
+
+        # Assessor==4 apartments (`bff2ce8a`-like: 2005, assessor==4, H 17.92 m, H/4=4.48) must stay 4 (NOT promote to 5).
+        apt_4f = building(
+            69, year_built=2005, use="apartments", units=104, storeys_assessor=4, storeys_measured=7,
+            eave_m=20.2, site_relief_m=4.1, width_m=30.0, place_categories=["restaurant"],
+        )
+        self.assertEqual(hp.estimate_floors(apt_4f, street_eave_min_m=17.92), 4)
+
+        # Rule 5: stale assessor on tall commercial shops (`bfa39e95`-like: 1995, assessor==2, eave 24.8 m, H 22.3 m -> 4).
+        tall_shop = building(
+            70, year_built=1995, use="shops", units=45, storeys_assessor=2, storeys_measured=8,
+            eave_m=24.8, site_relief_m=5.1, width_m=30.0, place_categories=["shop"],
+        )
+        self.assertEqual(hp.estimate_floors(tall_shop, street_eave_min_m=22.3), 4)
+
 
 class TierBAndHoldoutGuards(unittest.TestCase):
     def setUp(self):

@@ -1906,6 +1906,98 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             res = subprocess.run(["node", "--input-type=module", "-e", js_script], cwd=REPO, check=True, capture_output=True, text=True)
             self.assertEqual(bytes.fromhex(res.stdout), raw_hse1, "Python and Node HSX2 shopUnits bytes must match bit-for-bit")
 
+    def test_round5b_shop_units_place_category_cap_and_zero_or_one_uncapped(self):
+        # Wide >=20 m, units>=4 single-storey strips cap unit splits by distinct place categories when >=2 exist
+        # (keeping trading NAICS count as floor), while 0 or 1 place category preserves today's uncapped unit count.
+        z0 = 669500
+        v_cap = make_rect_verts(518200, z0, 470, 140, street_sides=("front",), eave_abs=564)
+        o_cap = make_outline_row(v_cap, base=500, wall=bt.PLASTER | (136 << 8))
+        b_cap = make_building_from_outline(
+            964, o_cap, hood="Russian Hill", year_built=1925, era="1907-1929",
+            use="shops", units=8, storeys_assessor=1, storeys_measured=1, eave_m=6.4, width_m=47.0,
+            registered_naics=["722511"], place_categories=["bar", "ice_cream", "pizza", "restaurant"],
+        )
+        v_floor = make_rect_verts(518800, z0, 470, 140, street_sides=("front",), eave_abs=564)
+        o_floor = make_outline_row(v_floor, base=500, wall=bt.PLASTER | (136 << 8))
+        b_floor = make_building_from_outline(
+            965, o_floor, hood="Russian Hill", year_built=1925, era="1907-1929",
+            use="shops", units=8, storeys_assessor=1, storeys_measured=1, eave_m=6.4, width_m=47.0,
+            registered_naics=["722511", "722513", "445110", "445291", "812111"],
+            place_categories=["bar", "restaurant"],
+        )
+        v_zero = make_rect_verts(519400, z0, 420, 140, street_sides=("front",), eave_abs=564)
+        o_zero = make_outline_row(v_zero, base=500, wall=bt.PLASTER | (136 << 8))
+        b_zero = make_building_from_outline(
+            966, o_zero, hood="Mission Bay", year_built=1990, era="1980-on",
+            use="shops", units=7, storeys_assessor=1, storeys_measured=1, eave_m=6.4, width_m=42.0,
+            registered_naics=["722511"], place_categories=[],
+        )
+        for bx in (b_cap, b_floor, b_zero):
+            bx["tile_shop"] = True
+        census_stub = {"splits": {"s": {"buildings": [b_cap, b_floor, b_zero]}}}
+        o_map = {
+            hp.key_of(b_cap["id"]): o_cap,
+            hp.key_of(b_floor["id"]): o_floor,
+            hp.key_of(b_zero["id"]): o_zero,
+        }
+        recs, _, _ = bh.bake_houses(census_stub, o_map, lambda x, z: 500.0, splits=("s",), mode="priors-only")
+        by_id = {r["id"]: r for r in recs}
+        self.assertEqual(by_id[b_cap["id"]].get("shopUnits"), 4, ">=2 distinct place categories caps unit split to 4")
+        self.assertEqual(by_id[b_floor["id"]].get("shopUnits"), 5, "distinct trading NAICS floor (5) still beats 2-category cap")
+        self.assertEqual(by_id[b_zero["id"]].get("shopUnits"), 7, "0 place categories keeps uncapped unit split (7)")
+
+    def test_round5c_bake_houses_uses_front_street_height_on_hidden_rear_drop(self):
+        # Sloped lot whose rear sits 5.0 m below the front street: `bake_houses` passes physical `street_eave_min_m`
+        # into `estimate_floors`, yielding 3 total storeys (`floors=2`) instead of 4 (`floors=3`).
+        z0 = 670000
+        v_slope = make_rect_verts(520200, z0, 80, 200, street_sides=("front",), eave_abs=639)
+        o_slope = make_outline_row(v_slope, base=500, wall=bt.PLASTER | (46 << 8))
+        b_slope = make_building_from_outline(
+            967, o_slope, hood="Outer Mission", year_built=None, era="unknown",
+            use="mixed", units=3, storeys_assessor=None, storeys_measured=4, eave_m=13.9, width_m=8.0,
+            registered_naics=["445110"], place_categories=["grocery"],
+        )
+        b_slope["facts"]["year_status"] = "missing"
+        b_slope["facts"]["site_relief_m"] = 5.3
+        b_slope["tile_shop"] = True
+
+        # Front wall at z = z0 (high street = 550 cells), rear wall at z = z0 + 200 (low yard = 500 cells).
+        def hillside_ground(x, z):
+            t = max(0.0, min(1.0, (z - z0) / 200.0))
+            return 550.0 - 50.0 * t
+
+        census_stub = {"splits": {"s": {"buildings": [b_slope]}}}
+        o_map = {hp.key_of(b_slope["id"]): o_slope}
+        recs, _, _ = bh.bake_houses(census_stub, o_map, hillside_ground, splits=("s",), mode="priors-only")
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["floors"], 2, "hidden 5 m rear drop must bake 3 total storeys (floors=2), not 4")
+
+        # Sloped front street (`bbf7deb6`-like): downhill side has 5.55 m (`>= 5.4 m`, 2 storeys) while median front
+        # height is 4.75 m (`< 5.4 m`). Physical cap must use lowest front knot so 2-storey house is not crushed to 1.
+        v_front_slope = make_rect_verts(520400, z0, 100, 120, street_sides=("front",), eave_abs=610)
+        o_front_slope = make_outline_row(v_front_slope, base=500, wall=bt.PLASTER | (46 << 8))
+        b_front_slope = make_building_from_outline(
+            968, o_front_slope, hood="Twin Peaks", year_built=1935, era="1930-1945",
+            use="house", units=1, storeys_assessor=2, storeys_measured=4, eave_m=11.0, width_m=10.0,
+        )
+        b_front_slope["facts"]["site_relief_m"] = 6.0
+
+        def cross_sloped_ground(x, z):
+            # Front edge rises from 554.5 cells at x=520400 to 570.5 cells at x=520500 (median 562.5 -> H_med=4.75 m, H_min=5.55 m)
+            tx = max(0.0, min(1.0, (x - 520400.0) / 100.0))
+            tz = max(0.0, min(1.0, (z - z0) / 120.0))
+            return (554.5 + 16.0 * tx) * (1.0 - tz) + 500.0 * tz
+
+        recs2, _, _ = bh.bake_houses(
+            {"splits": {"s": {"buildings": [b_front_slope]}}},
+            {hp.key_of(b_front_slope["id"]): o_front_slope},
+            cross_sloped_ground,
+            splits=("s",),
+            mode="priors-only",
+        )
+        self.assertEqual(len(recs2), 1)
+        self.assertEqual(recs2[0]["floors"], 1, "cross-sloped 2-storey house with H_min=5.55m must bake 2 storeys (floors=1), not 1")
+
 
 if __name__ == "__main__":
     unittest.main()

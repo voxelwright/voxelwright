@@ -2257,8 +2257,45 @@ def pack_detail_flags(bay_form, roof_edge, window_style, sockets):
     return flags & 0xFF
 
 
-def _enrich_building(building, outline_row):
-    """Return a non-mutating copy of `building` enriched with tile lidar eave and tile shopfront facts if absent."""
+def street_eave_min_m_for_lot(eave_m, base_cells, foot, ground):
+    """True physical eave height (m) above the lowest front-street sidewalk knot, or `None` when front knots are absent."""
+    fg = (ground or {}).get("front") if isinstance(ground, dict) else None
+    if eave_m is None or not fg:
+        return None
+    min_fg_cm = min(fg)
+    if base_cells is not None and foot is not None:
+        eave_abs_cells = int(base_cells) + js_round(float(eave_m) * 10.0)
+        front_min_cells = float(foot) + float(min_fg_cm) / 10.0
+        h_m = (eave_abs_cells - front_min_cells) / 10.0
+    else:
+        h_m = float(eave_m) - float(min_fg_cm) * 0.01
+    return round(h_m, 3) if h_m > 0.0 else None
+
+
+def street_eave_min_m_for_building(building, outline_row, ground_grids):
+    """Sample a building's primary lot front knots and return `(enriched_building, street_eave_min_m)`."""
+    if outline_row is None or not outline_row.get("verts"):
+        return _enrich_building(building, outline_row), None
+    lots, _ = fit_lot_wings(building, outline_row)
+    if not lots:
+        return _enrich_building(building, outline_row), None
+    lot = lots[0]
+    foot, ground = sample_lot_ground(
+        lot["corner"],
+        lot["along"],
+        lot["back"],
+        lot["width_cells"],
+        lot["depth_cells"],
+        ground_grids,
+        streets=lot["streets"],
+        fallback_base=outline_row.get("base"),
+    )
+    enriched = _enrich_building(building, outline_row, foot=foot, ground=ground)
+    return enriched, enriched["facts"].get("street_eave_min_m")
+
+
+def _enrich_building(building, outline_row, *, foot=None, ground=None):
+    """Return a non-mutating copy of `building` enriched with tile lidar eave, front street height, and tile shopfront facts."""
     facts = dict(building.get("facts") or {})
     out = dict(building)
     out["facts"] = facts
@@ -2283,6 +2320,11 @@ def _enrich_building(building, outline_row):
                 facts["eave_clamped_from_roof"] = True
         if "tile_shop" not in out and "style" in outline_row and "verts" in outline_row:
             out["tile_shop"] = hc.has_tile_shop(outline_row)
+    if ground is not None:
+        base_cells = outline_row.get("base") if outline_row is not None else None
+        street_h = street_eave_min_m_for_lot(facts.get("eave_m"), base_cells, foot, ground)
+        if street_h is not None:
+            facts["street_eave_min_m"] = street_h
     return out
 
 
@@ -2348,7 +2390,7 @@ def map_house_record(
         skin = shared_building["skin"]
         eave_m = shared_building["eave_m"]
     else:
-        b_enriched = _enrich_building(building, outline_row)
+        b_enriched = _enrich_building(building, outline_row, foot=foot, ground=ground)
         trait_rec, trait_meta = bt.bake_building_trait(
             b_enriched,
             priors_model=priors_model,
@@ -2441,12 +2483,18 @@ def map_house_record(
                 total_floors = int(obs_floors)
                 calibrated_fields.append("floors")
 
-        # Universal hillside storey cap: never stack more storeys than physically fit between street pavement and lidar roof.
-        if street_eave_m is not None and street_eave_m >= 1.5:
-            if street_eave_m < 5.4:
+        # Universal hillside storey cap: never stack more storeys than physically fit between lowest front pavement
+        # (`street_eave_min_m`) and lidar roof. Uses the lowest front knot rather than the median so sloped 2-storey
+        # hillside houses (`bbf7deb6`, `bc3e6ec9`, `bc4576cb`) whose downhill garage fits cleanly under the upper floor
+        # are not crushed to 1 storey by the uphill side of the street slope (#2580).
+        cap_eave_m = b_enriched["facts"].get("street_eave_min_m")
+        if cap_eave_m is None:
+            cap_eave_m = street_eave_m
+        if cap_eave_m is not None and cap_eave_m >= 1.5:
+            if cap_eave_m < 5.4:
                 total_floors = 1
             else:
-                max_by_street = max(1, js_round(street_eave_m / 2.75))
+                max_by_street = max(1, js_round(cap_eave_m / 2.75))
                 if total_floors > max_by_street:
                     total_floors = max_by_street
 
@@ -2607,7 +2655,15 @@ def map_house_record(
             if n_naics >= 2 and lot["width_m"] >= 7.0:
                 count = max(count, min(n_naics, max(2, int(lot["width_m"] // 4.5))))
             if n_units >= 4 and lot["width_m"] >= 20.0:
-                count = max(count, min(n_units, max(2, int(lot["width_m"] // 6.0))))
+                u_count = min(n_units, max(2, int(lot["width_m"] // 6.0)))
+                place_cats = {
+                    str(p).strip().lower()
+                    for p in (facts.get("place_categories") or ())
+                    if str(p).strip()
+                }
+                if len(place_cats) >= 2:
+                    u_count = min(u_count, len(place_cats))
+                count = max(count, u_count)
             shop_units = max(1, min(8, count))
 
         # ── Step 2 HSX2 carried traits + blind no-photo rules + explicit undrawn tracking ──

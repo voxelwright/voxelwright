@@ -42,6 +42,7 @@ DEFAULT_OBSERVATIONS = (
     Path.home() / ".village/ws4/priors/observations/multi_unmarked_gemma4_31b/observations.json",
 )
 DEFAULT_COLOURS = bh.DEFAULT_MEASURED_COLOURS
+DEFAULT_PHOTO_STOREYS_CORRECTIONS = Path(__file__).resolve().parent / "photo_storeys_corrections.json"
 # Untouched confirmation neighbourhoods excluded from default practice scoring and measured colour pools (#2580).
 # Portola (`2f5912a59`), Japantown (`9c9bacf65`), and Russian Hill (`33af64fbf`) were confirmed and moved to practice.
 RESERVED_CONFIRMATION_HOODS = ("Sunset/Parkside", "Inner Richmond")
@@ -344,9 +345,32 @@ def predict_flat_window_count(building, pred_rules, pred_floors):
     )
 
 
+def load_photo_storeys_corrections(path=None, *, reserved_hoods=DEFAULT_RESERVED_HOODS):
+    """Load optional photo-checked storey corrections without ever mutating raw machine reads.
+
+    Any entry belonging to a reserved neighbourhood raises `ValueError` so holdout isolation is enforced."""
+    src = DEFAULT_PHOTO_STOREYS_CORRECTIONS if path is None else Path(path).expanduser()
+    if src is None or not Path(src).is_file():
+        return {}
+    doc = json.loads(Path(src).read_text())
+    reserved = set(reserved_hoods or ())
+    out = {}
+    for raw_id, entry in (doc.get("buildings") or {}).items():
+        hood = str(entry.get("neighbourhood") or "")
+        if hood in reserved:
+            raise ValueError(f"photo_storeys_corrections entry {raw_id} belongs to reserved neighbourhood {hood!r}")
+        out[hp.key_of(raw_id)] = {
+            "floors": int(entry["floors"]),
+            "neighbourhood": hood,
+            "reason": str(entry.get("reason") or ""),
+        }
+    return out
+
+
 def _summarize_structural(records):
-    """Aggregate storeys, ground-floor (with fake_shops), bay-window, and roof-edge accuracy vs always-commonest baselines."""
+    """Aggregate storeys (raw machine reads + optional photo-checked), ground-floor (with fake_shops), bay-window, and roof-edge accuracy."""
     fl_truth, fl_ok, fl_abs_err = [], 0, []
+    fl_pc_truth, fl_pc_ok, fl_pc_abs_err = [], 0, []
     gr_truth, gr_ok, fake_shops = [], 0, 0
     bay_truth, bay_ok = [], 0
     bay_any_tp, bay_any_fp, bay_any_fn, bay_any_tn = 0, 0, 0, 0
@@ -360,6 +384,12 @@ def _summarize_structural(records):
                 fl_ok += 1
             if r["pred_floors"] is not None:
                 fl_abs_err.append(abs(int(r["pred_floors"]) - int(r["truth_floors"])))
+        if r.get("truth_floors_photo_checked") is not None:
+            fl_pc_truth.append(r["truth_floors_photo_checked"])
+            if r["pred_floors"] == r["truth_floors_photo_checked"]:
+                fl_pc_ok += 1
+            if r["pred_floors"] is not None:
+                fl_pc_abs_err.append(abs(int(r["pred_floors"]) - int(r["truth_floors_photo_checked"])))
         if r["truth_ground"] is not None:
             gr_truth.append(r["truth_ground"])
             if r["pred_ground"] == r["truth_ground"]:
@@ -394,6 +424,7 @@ def _summarize_structural(records):
                 win_within1 += 1
 
     fl_base_ok, fl_n, fl_mode = _most_common_accuracy(fl_truth)
+    fl_pc_base_ok, fl_pc_n, fl_pc_mode = _most_common_accuracy(fl_pc_truth)
     gr_base_ok, gr_n, gr_mode = _most_common_accuracy(gr_truth)
     bay_base_ok, bay_n, bay_mode = _most_common_accuracy(bay_truth)
     rf_base_ok, rf_n, rf_mode = _most_common_accuracy(rf_truth)
@@ -406,6 +437,15 @@ def _summarize_structural(records):
             "baseline_correct": fl_base_ok,
             "baseline_pct": _pct(fl_base_ok, fl_n),
             "baseline_label": fl_mode,
+        },
+        "storeys_photo_checked": {
+            "correct": fl_pc_ok,
+            "total": fl_pc_n,
+            "pct": _pct(fl_pc_ok, fl_pc_n),
+            "mae": round(float(np.mean(fl_pc_abs_err)), 3) if fl_pc_abs_err else None,
+            "baseline_correct": fl_pc_base_ok,
+            "baseline_pct": _pct(fl_pc_base_ok, fl_pc_n),
+            "baseline_label": fl_pc_mode,
         },
         "ground": {
             "correct": gr_ok,
@@ -520,35 +560,61 @@ def score_blind(
     obs_stats["scored_buildings"] = len(fused_by_id)
     obs_stats["reserved_neighbourhoods"] = sorted(reserved_set)
 
+    photo_corrections = load_photo_storeys_corrections(reserved_hoods=reserved_set)
+    # Include photo-checked open buildings that have no clean fused machine read (strictly non-reserved).
+    extra_pc_ids = {
+        bk: buildings_by_id[bk]
+        for bk in photo_corrections
+        if bk in buildings_by_id
+        and bk not in fused_by_id
+        and bk not in unsettled_ids
+        and (buildings_by_id[bk].get("neighbourhood") or "") not in reserved_set
+    }
+
     outline_bay_fn = getattr(bh_mod, "outline_bay_form_for_building", None)
+    street_h_fn = getattr(bh_mod, "street_eave_min_m_for_building", None)
     scored_outlines = {}
-    if outline_bay_fn is not None and release_root is not None and pin_path is not None:
+    scored_ground_grids = None
+    if (outline_bay_fn is not None or street_h_fn is not None) and release_root is not None and pin_path is not None:
         r_root = Path(release_root).expanduser()
         p_path = Path(pin_path).expanduser()
         if r_root.is_dir() and p_path.is_file():
             targets = [item[0]["bounds"] for item in fused_by_id.values() if item[0].get("bounds")]
+            targets.extend(b["bounds"] for b in extra_pc_ids.values() if b.get("bounds"))
             if targets:
-                scored_outlines, _, _ = bh_mod.read_tile_outlines(r_root, p_path, target_bounds=targets)
+                scored_outlines, scored_ground_grids, _ = bh_mod.read_tile_outlines(r_root, p_path, target_bounds=targets)
 
     structural_rows = []
-    for bk in sorted(fused_by_id):
-        b, fused = fused_by_id[bk]
-        fields = fused["fields"]
-        pred_floors = hp_mod.estimate_floors(b)
-        pred_rules = hp_mod.predict_prior(b)["rules"]
+    all_eval_keys = sorted(set(fused_by_id) | set(extra_pc_ids))
+    for bk in all_eval_keys:
+        if bk in fused_by_id:
+            b, fused = fused_by_id[bk]
+            fields = fused["fields"]
+        else:
+            b = extra_pc_ids[bk]
+            fields = {}
+        b_eval = b
+        if street_h_fn is not None and bk in scored_outlines and scored_ground_grids is not None:
+            b_eval, _ = street_h_fn(b, scored_outlines[bk], scored_ground_grids)
+        pred_floors = hp_mod.estimate_floors(b_eval)
+        pred_rules = hp_mod.predict_prior(b_eval)["rules"]
         pred_bay = pred_rules.get("bay")
         if outline_bay_fn is not None and bk in scored_outlines:
-            ob = outline_bay_fn(b, scored_outlines[bk], total_floors=pred_floors)
+            ob = outline_bay_fn(b_eval, scored_outlines[bk], total_floors=pred_floors)
             if ob is not None:
                 pred_bay = ob
         centres = fields.get("centres")
         truth_win_count = len(centres) if isinstance(centres, list) and len(centres) > 0 else None
-        pred_win_count = predict_flat_window_count(b, pred_rules, pred_floors) if truth_win_count is not None else None
+        pred_win_count = predict_flat_window_count(b_eval, pred_rules, pred_floors) if truth_win_count is not None else None
+        raw_truth_floors = fields.get("floors")
+        pc_entry = photo_corrections.get(bk)
+        pc_truth_floors = pc_entry["floors"] if pc_entry is not None else raw_truth_floors
         structural_rows.append(
             {
                 "id": bk,
                 "neighbourhood": b.get("neighbourhood") or "Unknown",
-                "truth_floors": fields.get("floors"),
+                "truth_floors": raw_truth_floors,
+                "truth_floors_photo_checked": pc_truth_floors,
                 "pred_floors": pred_floors,
                 "truth_ground": fields.get("ground"),
                 "pred_ground": pred_rules.get("ground"),
@@ -799,11 +865,16 @@ def format_report(report):
     def _fmt_block(title, block):
         lines.append(f"\n{title}")
         s = block["structural"]
-        fl, gr, ba, rf = s["storeys"], s["ground"], s["bay"], s["roofEdge"]
+        fl, fl_pc, gr, ba, rf = s["storeys"], s.get("storeys_photo_checked"), s["ground"], s["bay"], s["roofEdge"]
         lines.append(
             f"  Storeys : {fl['correct']:2d}/{fl['total']:2d} ({fl['pct'] or 0:5.1f}%, MAE={fl['mae']})  "
-            f"vs always-commonest ({fl['baseline_label']}): {fl['baseline_correct']}/{fl['total']} ({fl['baseline_pct'] or 0:5.1f}%)"
+            f"vs always-commonest ({fl['baseline_label']}): {fl['baseline_correct']}/{fl['total']} ({fl['baseline_pct'] or 0:5.1f}%) [machine reads]"
         )
+        if fl_pc and fl_pc.get("total"):
+            lines.append(
+                f"  Storeys*: {fl_pc['correct']:2d}/{fl_pc['total']:2d} ({fl_pc['pct'] or 0:5.1f}%, MAE={fl_pc['mae']})  "
+                f"vs always-commonest ({fl_pc['baseline_label']}): {fl_pc['baseline_correct']}/{fl_pc['total']} ({fl_pc['baseline_pct'] or 0:5.1f}%) [photo-checked]"
+            )
         lines.append(
             f"  Ground  : {gr['correct']:2d}/{gr['total']:2d} ({gr['pct'] or 0:5.1f}%, fake_shops={gr['fake_shops']})  "
             f"vs always-commonest ({gr['baseline_label']}): {gr['baseline_correct']}/{gr['total']} ({gr['baseline_pct'] or 0:5.1f}%)"

@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "note": "Photo-checked storey counts for open practice buildings where the automated machine read was wrong or absent. Never overwrites raw machine observations; never includes reserved confirmation neighbourhoods (Sunset/Parkside, Inner Richmond, Noe Valley).",
+  "buildings": {
+    "bfa39e954ccf59e2": {
+      "neighbourhood": "Financial District/South Beach",
+      "floors": 4,
+      "reason": "Full front in second street view shows ground shop floor plus 3 tall upper commercial storeys (4 total); prior machine read/crop missed the full height."
+    },
+    "bf536e95061b7a2a": {
+      "neighbourhood": "Tenderloin",
+      "floors": 9,
+      "reason": "Multi-storey parking structure with ground level plus 8 upper parking decks (9 total); machine read of 5 was under-counted."
+    },
+    "bec31687228440da": {
+      "neighbourhood": "Russian Hill",
+      "floors": 4,
+      "reason": "Confirmed by second view: street-level garage base plus 3 projecting bay-window apartment floors (4 total)."
+    },
+    "be805ebff6c840b9": {
+      "neighbourhood": "Bernal Heights",
+      "floors": 1,
+      "reason": "Single-storey commercial storefront with transom and parapet (verified in R5B); machine read of 2 counted parapet/transom as a second storey."
+    },
+    "bf26b6afb8c3e054": {
+      "neighbourhood": "Mission",
+      "floors": 3,
+      "reason": "Ground garage level plus 2 upper residential floors under a tall stair (3 total); machine read of 2 omitted the garage storey."
+    },
+    "bd4e6ed1ff4618aa": {
+      "neighbourhood": "Outer Mission",
+      "floors": 3,
+      "reason": "Corner shopfront ground level plus 2 upper residential floors (3 total; 4.6 m rear drop inflated raw eave height)."
+    },
+    "bbe7d6acae05088e": {
+      "neighbourhood": "Castro/Upper Market",
+      "floors": 2,
+      "reason": "Two-storey hillside house from street (garage + 1 upper floor; rear hillside drop inflated raw eave height)."
+    },
+    "bbb78ebbe186b89a": {
+      "neighbourhood": "Twin Peaks",
+      "floors": 3,
+      "reason": "Three street-facing levels on steep Twin Peaks lot (7.9 m rear drop inflated raw eave to 16.9 m)."
+    },
+    "bbf7deb65384c89e": {
+      "neighbourhood": "Twin Peaks",
+      "floors": 2,
+      "reason": "Two street-facing levels on steep Twin Peaks slope (5.0 m rear drop inflated raw eave to 10.5 m)."
+    },
+    "bad17694fdc4b939": {
+      "neighbourhood": "Presidio Heights",
+      "floors": 4,
+      "reason": "1924 apartment block: garage ground level plus 3 residential floors (4 total; assessor omitted garage)."
+    },
+    "bb08a6a6d7cac098": {
+      "neighbourhood": "Haight Ashbury",
+      "floors": 4,
+      "reason": "1930 apartment block: garage ground level plus 3 residential floors (4 total; assessor omitted garage)."
+    },
+    "bccfe695fc069148": {
+      "neighbourhood": "Japantown",
+      "floors": 3,
+      "reason": "1906 pre-auto apartment block: 3 residential floors over a raised foundation base (not a 4-storey garage block)."
+    },
+    "be8b5694f88908c3": {
+      "neighbourhood": "Tenderloin",
+      "floors": 2,
+      "reason": "Two-storey 1914 industrial loft building; assessor=1 was stale."
+    },
+    "bda51ea2d447118c": {
+      "neighbourhood": "Hayes Valley",
+      "floors": 4,
+      "reason": "1937 apartment block: garage ground level plus 3 upper residential floors (4 total)."
+    },
+    "bf1de68319849919": {
+      "neighbourhood": "North Beach",
+      "floors": 4,
+      "reason": "1929 apartment block: garage ground level plus 3 upper residential floors (4 total)."
+    },
+    "bb5d1e9ec5c928da": {
+      "neighbourhood": "Lone Mountain/USF",
+      "floors": 4,
+      "reason": "1939 apartment block: garage/lobby ground level plus 3 upper residential floors (4 total)."
+    },
+    "bd34a6946bc90939": {
+      "neighbourhood": "Pacific Heights",
+      "floors": 4,
+      "reason": "Rusticated stone garage/lobby ground level plus 3 upper white bay floors (4 total; 3.3 m rear drop inflated raw eave)."
+    },
+    "bf6cd68d65870897": {
+      "neighbourhood": "Nob Hill",
+      "floors": 4,
+      "reason": "1912 Clay St apartment block: garage ground level plus 3 upper bay-window residential floors (4 total)."
+    },
+    "bf7c468def4650b8": {
+      "neighbourhood": "Chinatown",
+      "floors": 4,
+      "reason": "1909 Sacramento/Clay corner apartment block: full lower street-level storey plus 3 upper floors (4 total)."
+    }
+  }
+}

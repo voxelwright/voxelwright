@@ -353,6 +353,34 @@ class ScoreBlindTests(unittest.TestCase):
         self.assertEqual(s["bay_any"]["actual_bays"], 2)
         self.assertEqual(s["bay_any"]["correct"], 2)
 
+    def test_photo_storeys_corrections_file_and_dual_reporting(self):
+        # Built-in photo corrections must never contain any reserved neighbourhood and must keep machine reads untouched.
+        corr = sb.load_photo_storeys_corrections()
+        self.assertGreaterEqual(len(corr), 10)
+        for bk, entry in corr.items():
+            self.assertNotIn(entry["neighbourhood"], sb.DEFAULT_RESERVED_HOODS)
+            self.assertGreaterEqual(entry["floors"], 1)
+            self.assertTrue(entry["reason"])
+
+        with tempfile.TemporaryDirectory() as folder:
+            bad = Path(folder) / "bad_corr.json"
+            bad.write_text(json.dumps({
+                "version": 1,
+                "buildings": {"0000000000000001": {"neighbourhood": "Noe Valley", "floors": 2, "reason": "leak"}},
+            }))
+            with self.assertRaisesRegex(ValueError, "Noe Valley"):
+                sb.load_photo_storeys_corrections(bad)
+
+        rows = [
+            {"truth_floors": 2, "truth_floors_photo_checked": 1, "pred_floors": 1, "truth_ground": None, "pred_ground": None, "truth_bay": None, "pred_bay": None, "truth_roof": None, "pred_roof": None},
+            {"truth_floors": None, "truth_floors_photo_checked": 4, "pred_floors": 4, "truth_ground": None, "pred_ground": None, "truth_bay": None, "pred_bay": None, "truth_roof": None, "pred_roof": None},
+        ]
+        s = sb._summarize_structural(rows)
+        self.assertEqual(s["storeys"]["total"], 1)
+        self.assertEqual(s["storeys"]["correct"], 0)
+        self.assertEqual(s["storeys_photo_checked"]["total"], 2)
+        self.assertEqual(s["storeys_photo_checked"]["correct"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

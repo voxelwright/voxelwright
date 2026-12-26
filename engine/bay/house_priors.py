@@ -206,13 +206,16 @@ def _has_garage_ground_at_2f(f):
     return f["period"] == "1907-1929" and _is_small_residential(f)
 
 
-def estimate_floors(building):
+def estimate_floors(building, *, street_eave_min_m=None):
     """Single authoritative storey count from open records (`assessor2025` + measured eave), consumed by both
     `predict_prior` and the drawn building packers (cycle-free: never calls `predict_prior`).
 
-    Accounts for SF assessor rows that omit the street-level garage/basement storey on residential buildings,
-    high-ceiling civic halls (~4.5 m/storey), and stale assessor under-counts where street-adjusted eave proves
-    more storeys, while avoiding gable/non-street eave over-promotions."""
+    When `street_eave_min_m` (or `facts['street_eave_min_m']`) provides the true street-facing eave height above the
+    lowest front-street knot (`H`), guards against hidden rear-drop inflation, omits the drop discount on trusted
+    single-storey shops/industry (`assessor == 1`), counts missing-assessor hidden-drop lots directly from `H`,
+    restores omitted garage storeys on post-1906 `assessor == 3` apartments (`H / 3 >= 4.25 m`), and uses 5.0 m/floor
+    on stale-assessor tall commercial shops (`usable >= 16 m` and `usable / assessor > 6.0`). Falls back cleanly to
+    `eff_eave` whenever front knots are absent (#2580)."""
     f = features(building)
     facts = building["facts"]
     own = building["parcel"]["status"] == "single"
@@ -245,8 +248,28 @@ def estimate_floors(building):
     if is_pitched_fallback and assessor is None:
         return None
 
+    raw_street_h = street_eave_min_m if street_eave_min_m is not None else facts.get("street_eave_min_m")
+    has_street_h = raw_street_h is not None and float(raw_street_h) > 0.0
+    street_h = float(raw_street_h) if has_street_h else None
+    hidden_drop = (float(eave) - street_h) if has_street_h else 0.0
+
+    # Round 5C rule 1 & 2: when front-street knots expose a hidden rear drop (`street_h < eff_eave`), clamp
+    # effective eave to `min(eff_eave, street_h)` except when `assessor == 1` on shops/industry (which already
+    # relies on `eff_eave` to separate 1f bays from 2f industrial loft buildings such as `be8b5694`).
+    if has_street_h and not (assessor == 1 and f["use"] in ("shops", "industry")):
+        base_eave = min(eff_eave, street_h)
+    else:
+        base_eave = eff_eave
+
     # Discount gable attic pitch (1.8 m) when assessor does not already confirm >= 3 storeys.
-    usable = (eff_eave - 1.8) if (is_gable and (not assessor or assessor < 3)) else eff_eave
+    usable = (base_eave - 1.8) if (is_gable and (not assessor or assessor < 3)) else base_eave
+
+    # Round 5C rule 3: when assessor is missing and hidden rear drop >= 2.5 m inflated `storeys_measured`,
+    # count directly from street-facing `usable` height without letting the shop cap cut valid 3f fronts to 2.
+    if assessor is None and has_street_h and hidden_drop >= 2.5:
+        if usable < ground_h + 2.0:
+            return 1
+        return max(1, min(measured, 1 + round((usable - ground_h) / 3.2)))
 
     # Civic halls, churches, schools, and community centers have high-ceiling storeys (up to ~6.0 m for sanctuaries/
     # auditoriums): respect confirmed multi-storey assessor counts (`assessor >= 2`) and single-storey pavilions
@@ -262,17 +285,34 @@ def estimate_floors(building):
                 return assessor
             return floors
 
+    # Round 5C rule 5: stale assessor under-counts on tall multi-storey commercial shops (`usable >= 16 m` and
+    # `usable / assessor > 6.0`, e.g. `bfa39e95`) have tall ~5.0 m commercial floor-to-floor heights rather than
+    # standard 3.2 m residential storeys.
+    if f["use"] == "shops" and assessor and measured > assessor and usable >= 16.0 and (usable / assessor) > 6.0:
+        return min(measured, max(assessor + 1, round(usable / 5.0)))
+
     # High-bay 1-storey commercial/industrial/mixed retail strips (6.0..7.2 m roof/parapet) exceed the generic 6.0 m
     # single-storey check_height cap in features(), so restore the trusted single-parcel assessor count (#2580).
     if assessor == 1 and f["use"] in ("shops", "industry", "mixed") and usable < 7.2:
         floors = 1
 
+    # Round 5C rule 1 (use `street_h` in 8.4 m garage check) & rule 4 (post-1906 `assessor == 3` apartments with
+    # `street_h / 3 >= 4.25 m` carry an assessor-omitted ground garage storey; pre-1906 pre-auto blocks stay 3f).
+    garage_h = street_h if has_street_h else eave
     if assessor and measured > assessor:
         if f["use"] in ("house", "flats") and (usable / assessor) >= 4.4:
             floors = min(measured, assessor + 1)
-        elif f["use"] in ("house", "flats", "apartments") and assessor == 2 and eave >= 8.4:
+        elif f["use"] in ("house", "flats", "apartments") and assessor == 2 and garage_h >= 8.4:
             if _has_garage_ground_at_2f(f):
                 floors = min(measured, assessor + 1)
+        elif (
+            f["use"] == "apartments"
+            and assessor == 3
+            and has_street_h
+            and f["period"] != "to-1906"
+            and (street_h / 3.0) >= 4.25
+        ):
+            floors = min(measured, assessor + 1)
 
     if floors and measured > floors:
         est = 1 + round((usable - ground_h) / 3.2)
@@ -291,7 +331,7 @@ def estimate_floors(building):
     # a 3.8 m shopfront (`eff_eave < 9.6 m`).
     if floors and floors >= 3 and (not assessor or floors > assessor):
         if is_shop and (usable - ground_h) < 5.8:
-            floors = 2 if eff_eave >= ground_h + 2.7 else 1
+            floors = 2 if base_eave >= ground_h + 2.7 else 1
 
     return floors
 
