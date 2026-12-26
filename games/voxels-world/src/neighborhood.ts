@@ -36,7 +36,7 @@ const SHOP_KEEP_RADIUS = 133 // m: hysteresis exit radius so signs/props don't f
 const PLAZA_RADIUS = 195 // m: town squares, pavilions, benches, market stalls & gathering crowds
 const PLAZA_KEEP_RADIUS = 215 // m: hysteresis exit radius for active plazas
 
-import { onHouseLot } from '../../../engine/page/whole-houses.ts'
+import { type HouseCore, houseStands, onHouseLot } from '../../../engine/page/whole-houses.ts'
 import { type NeighborhoodLand, pavementAt, type PlacesPayload, type RawPlaza, type RawShop } from '../../../engine/page/places-data.ts'
 export type { RawShop, RawPlaza, PlazaConfig, PlacesPayload, NeighborhoodLand } from '../../../engine/page/places-data.ts'
 
@@ -153,6 +153,8 @@ export interface Neighborhood {
     plazas: { id: string; name: string; groundM: number; propMinYM: number; propMaxYM: number; signCount: number; roadPropHits: number }[]
     shops: { name: string; brandId: string | null; groundM: number; signYM: number; outOffsetM: number; clearedAwning: boolean; roadPropHits: number }[]
   }
+  /** Reconcile the storefront directory after the page accepts new building lots. */
+  refreshHouseLots(core: HouseCore): void
   reset(): void
 }
 
@@ -253,6 +255,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   let payload: PlacesPayload | null = null
   let styles: SignStyle[] = []
   let parodyTotal = 0
+  let directory = new Set<RawShop>()
 
   const shopGrid = new Map<string, RawShop[]>()
   const plazaGrid = new Map<string, RawPlaza[]>()
@@ -306,8 +309,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       now = next
     } } })
   }
+  const canPlaceProps = (shop: RawShop) => !!shop.p && shop.p !== 'none' && shop.sw >= 1.6
   const propDoors = (shop: RawShop) => {
-    if (!shop.p || shop.p === 'none' || shop.sw < 1.6) return []
+    if (!canPlaceProps(shop)) return []
     const doors: RawShop[] = []
     // Compact walk-in rooms can move up to 20 m along the outward axis and 9 m across it (22 m), and the corridor
     // then runs the sidewalk and recess back to props along this frontage: `entranceFitted` tests every active shop,
@@ -340,6 +344,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   let lastStreetRevision: bigint | undefined
   let lastMarketOn = false
   let lastRefreshMs = 0
+  let lastCenter: { x: number; z: number } | null = null
   /** Builds left over at the last refresh, and the place it builds round instead of the eye (`hold`), metres. */
   let pending = true, heldAt: { x: number; z: number } | null = null
   let shopRevalidateCursor = 0
@@ -350,6 +355,35 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
   const bucketKey = (gx: number, gz: number) => `${gx},${gz}`
   const shopKey = (s: RawShop) => `${s.x},${s.z},${s.n}`
+
+  // Compare just the footprint used by onHouseLot, so changing a shop's
+  // furnishings or tuning on the same site leaves the street alone.
+  let lotKey: string | undefined
+  let pendingCore: HouseCore | undefined
+  const indexShops = (shops: readonly RawShop[], { whole_house }: Partial<HouseCore>) => {
+    const key = whole_house ? JSON.stringify(houseStands({ whole_house }).map(({ foot, turn }, i) =>
+      [foot[0], foot[2], turn, whole_house(i, 5), whole_house(i, 6)])) : '[]'
+    if (key === lotKey) return null
+    // The predicate closes over the core. Keep it local so a swap can release the old Wasm instance.
+    const owns = whole_house ? onHouseLot({ whole_house }) : () => false
+    const next = new Set<RawShop>(), changed: RawShop[] = []
+    parodyTotal = 0
+    shopGrid.clear()
+    for (const s of shops) {
+      const eligible = !owns(s.x * M, s.z * M)
+      if (ready && eligible !== directory.has(s)) changed.push(s)
+      if (!eligible) continue
+      next.add(s)
+      if (s.po) parodyTotal++
+      const k = bucketKey(Math.floor(s.x / GRID_CELL), Math.floor(s.z / GRID_CELL))
+      let arr = shopGrid.get(k)
+      if (!arr) shopGrid.set(k, (arr = []))
+      arr.push(s)
+    }
+    directory = next
+    lotKey = key
+    return changed
+  }
 
   const loadOnce = () => {
     if (loading || ready) return
@@ -364,18 +398,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       styles = (parsed.styles ?? []).map(([bg, ink, accent, trim, font, glow]) => ({
         bg, ink, accent, trim, font: font || 'clean', glow: glow === 1,
       }))
-      parodyTotal = 0
-      shopGrid.clear()
-      // (A building made whole from rules has its own shop, windows and sign: the directory's had its place on the old wall.)
-      const { whole_house } = o.land, own = whole_house ? onHouseLot({ whole_house }) : () => false
-      for (const s of parsed.shops) {
-        if (own(s.x * M, s.z * M)) continue
-        if (s.po) parodyTotal++
-        const k = bucketKey(Math.floor(s.x / GRID_CELL), Math.floor(s.z / GRID_CELL))
-        let arr = shopGrid.get(k)
-        if (!arr) shopGrid.set(k, (arr = []))
-        arr.push(s)
-      }
+      // A live reload may have arrived while the shared places request was in flight.
+      indexShops(parsed.shops, pendingCore ?? o.land)
+      pendingCore = undefined
       plazaGrid.clear()
       for (const p of parsed.plazas) {
         const k = bucketKey(Math.floor(p.x / GRID_CELL), Math.floor(p.z / GRID_CELL))
@@ -1402,7 +1427,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     breakage?.reset()
     steppedAt = undefined
     activeSignSpecs = []
+    folkList.length = activePeopleCount = 0
     signsPass.clear()
+    lastCenter = null
     lastSyncX = -1e9
     shopRevalidateCursor = 0
   }
@@ -1438,6 +1465,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     if (!replaced && !shocked && moved < 8.0 && marketOpen === lastMarketOn && now - lastRefreshMs < 450) return null
     lastShockCount = o.shocks.length
     lastRefreshMs = now
+    lastCenter = { x: eyeXM, z: eyeZM }
     if (moved >= 8.0) {
       lastSyncX = eyeXM
       lastSyncZ = eyeZM
@@ -1820,7 +1848,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       for (const b of activePlazas.values()) props += b.pieces.length + b.marketPieces.length
       for (const g of goodsOut.values()) props += g.pieces.length
       return {
-        totalShops: payload?.shops.length ?? 0,
+        totalShops: directory.size,
         totalPlazas: payload?.plazas.length ?? 0,
         parodyShops: parodyTotal,
         activeShops: activeShops.size,
@@ -1864,7 +1892,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const shops: { name: string; category: string; brandId: string | null; parody: boolean; distM: number; x: number; z: number }[] = []
       const plazas: { name: string; id: string; archetype: string; distM: number; benches: number; x: number; z: number }[] = []
       if (!payload) return { shops, plazas }
-      for (const s of payload.shops) {
+      for (const s of directory) {
         const d = Math.hypot(s.x - xM, s.z - zM)
         if (d <= radiusM) shops.push({ name: s.n, category: s.c, brandId: s.br ?? null, parody: !!s.po, distM: Math.round(d * 10) / 10, x: s.x, z: s.z })
       }
@@ -1963,11 +1991,49 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       })
       return { plazas, shops }
     },
+    refreshHouseLots(core) {
+      if (!ready || !payload) { pendingCore = core; return }
+      const changed = indexShops(payload.shops, core)
+      if (!changed || !lastCenter) return
+      // A suspended build holds the old candidates, doors and wall samples.
+      building?.return()
+      building = null
+      waysTaken = null
+      const ways = changed.map(d => entranceCorridor(d.x, d.z, d.nx, d.nz, d.sw))
+      for (const [key, b] of activeShops) {
+        const s = b.shop
+        if (directory.has(s)) {
+          // A returning door needs a clear pavement, and a departing one
+          // may have kept a table off the neighboring frontage.
+          if (!canPlaceProps(s)) continue
+          const front = { x: s.x, z: s.z, cos: s.nz, sin: s.nx, halfWidth: s.w / 2, halfDepth: s.sw }
+          if (!ways.some(w => footprintsMeet(w, front) || b.propFootprints.some(p => footprintsMeet(w, p)))
+            && sameFits(b, propDoors(s))) continue
+        }
+        destroyShop(b)
+        activeShops.delete(key)
+      }
+      const people = new Set<number>()
+      for (const b of [...activeShops.values(), ...activePlazas.values()]) for (const spot of b.crowd) people.add(spot.seed)
+      for (let i = folkList.length - 1; i >= 0; i--) if (!people.has(folkList[i].seed)) folkList.splice(i, 1)
+      activePeopleCount = folkList.length
+
+      // Publish signs and joinery together, as spots() does. No empty
+      // street between slices. Keep the player's claim, hold and plazas.
+      for (const key of goodsOut.keys()) takeIn(key)
+      fronts = frontsDue = []
+      lastSyncX = -1e9
+      const { x, z } = heldAt ?? lastCenter
+      building = refreshAround(x, z)
+      goOn(Infinity)
+      if (frontsDue.length) { building = setOutDue(); goOn(Infinity) }
+    },
     reset() {
       claimed = null
       clearAll()
     },
     destroy() {
+      pendingCore = undefined
       claimed = null
       clearAll()
       signsPass.destroy()

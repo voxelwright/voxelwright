@@ -883,6 +883,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getMoverWorker: () => moverBridge.moverWorker,
     getTileWorker: () => gpuSvc.pipelines?.tileWorker ?? null,
     getFittings: () => gpuSvc.pipelines?.fittings ?? null,
+    getNeighborhood: () => worldUi.neighborhood,
     refreshLandmarkLamps: () => atmos.refreshLandmarkLamps(),
     afterDissolve: pipelines.afterDissolve,
     getCombat: () => cs.combat, getCleave: () => cs.cleave, getEars: () => pipelines.ears, getTelemetry: () => worldUi.telemetry,
