@@ -966,6 +966,12 @@ pub fn decode_extras_prefix(bytes: &[u8]) -> Option<(Vec<HouseExtras>, &[u8])> {
 
 /// Every house of a section at the start of `bytes`, returning the remaining trailing slice.
 pub fn decode_prefix(bytes: &[u8]) -> Option<(Vec<Site>, &[u8])> {
+    let (sites, _, rest) = decode_with_records(bytes)?;
+    Some((sites, rest))
+}
+
+/// Keep the original records available for exact comparisons during rules load.
+pub(crate) fn decode_with_records(bytes: &[u8]) -> Option<(Vec<Site>, &[[u8; HOUSE_BYTES]], &[u8])> {
     let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
     if !starts(bytes) || n > 65_536 {
         return None;
@@ -973,11 +979,72 @@ pub fn decode_prefix(bytes: &[u8]) -> Option<(Vec<Site>, &[u8])> {
     let end = 8usize.checked_add(n.checked_mul(HOUSE_BYTES)?)?;
     let body = bytes.get(8..end)?;
     let rest = bytes.get(end..)?;
-    let sites = body.as_chunks::<HOUSE_BYTES>().0.iter().map(Site::read).collect::<Option<Vec<_>>>()?;
-    Some((sites, rest))
+    let records = body.as_chunks::<HOUSE_BYTES>().0;
+    let sites = records.iter().map(Site::read).collect::<Option<Vec<_>>>()?;
+    Some((sites, records, rest))
 }
 
 /// Every house of a section, or None where any of it is unsound.
 pub fn decode(bytes: &[u8]) -> Option<Vec<Site>> {
     decode_prefix(bytes).and_then(|(sites, rest)| rest.is_empty().then_some(sites))
+}
+
+/// One explicit corner per rules pack. Keep the source record verbatim since decoding
+/// centimetres to quarter cells can round two different widths to the same value.
+pub fn encode_shop_uses(house: &[u8; HOUSE_BYTES], extras: &HouseExtras, uses: [super::ShopUse; 3]) -> Vec<u8> {
+    use super::ShopUse;
+    let mut out = b"HSU1\x03".to_vec();
+    out.extend(uses.map(|usage| match usage {
+        ShopUse::Salon => 1,
+        ShopUse::Boutique => 2,
+    }));
+    out.extend(house);
+    out.extend(extras.encode_bytes());
+    out
+}
+
+pub(crate) struct ShopRequest<'a> {
+    pub uses: [super::ShopUse; 3],
+    house: &'a [u8; HOUSE_BYTES],
+    extras: &'a [u8; HOUSE_EXTRAS_BYTES],
+}
+
+impl<'a> ShopRequest<'a> {
+    pub fn decode_prefix(bytes: &'a [u8]) -> Option<(Self, &'a [u8])> {
+        use super::ShopUse;
+        let ([a, b, c], rest) = bytes.strip_prefix(b"HSU1\x03")?.split_first_chunk()?;
+        let usage = |tag| match tag {
+            1 => Some(ShopUse::Salon),
+            2 => Some(ShopUse::Boutique),
+            _ => None,
+        };
+        let uses = [usage(*a)?, usage(*b)?, usage(*c)?];
+        let (house, rest) = rest.split_first_chunk()?;
+        let (extras, rest) = rest.split_first_chunk()?;
+        Some((Self { uses, house, extras }, rest))
+    }
+
+    /// A survey key can have several wings. Resolve the key and front corner
+    /// uniquely, then require the entire lot, slope and grammar to still match.
+    pub fn resolve(&self, records: &[[u8; HOUSE_BYTES]], sites: &[Site]) -> Option<usize> {
+        let i = records.iter().position(|r| r == self.house)?;
+        let site = sites.get(i)?;
+        // Also refuse two survey keys claiming the same physical frontage.
+        if site.key == 0 || sites.iter().enumerate().any(|(j, other)| {
+            i != j && other.corner == site.corner && (other.key == site.key || other.turn == site.turn)
+        }) {
+            return None;
+        }
+        // Legacy readers treat unknown grammar codes as Auto. An explicit
+        // request must describe a known layout, without that fallback.
+        let ex = &site.extras;
+        if ex.encode_bytes() != *self.extras || ex.roof_kind() as u8 != ex.roof_extra
+            || ex.ground_pattern_kind() as u8 != ex.ground_pattern || ex.side_ground_kind() as u8 != ex.side_ground
+            || ex.cladding_kind() as u8 != ex.cladding || ex.bay_extra_kind() as u8 != ex.bay_extra
+            || ex.entry_style_kind() as u8 != ex.entry_style || ex.win_extra_kind() as u8 != ex.win_extra
+        {
+            return None;
+        }
+        Some(i)
+    }
 }

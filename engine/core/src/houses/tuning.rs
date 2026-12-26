@@ -171,13 +171,27 @@ impl HouseTuning {
 }
 
 thread_local! {
+    static CANDIDATE: Cell<Option<HouseTuning>> = const { Cell::new(None) };
     static ACTIVE: Cell<HouseTuning> = const { Cell::new(HouseTuning::DEFAULT) };
 }
 
 /// Returns the active thread-local architectural tuning applied when raising whole buildings.
 #[inline]
 pub fn active() -> HouseTuning {
-    ACTIVE.with(Cell::get)
+    CANDIDATE.get().unwrap_or_else(|| ACTIVE.get())
+}
+
+/// Validate a proposed house under its own pack's tuning without committing
+/// that tuning or depending on what the previous pack installed.
+pub(crate) fn preview<T>(tuning: HouseTuning, build: impl FnOnce() -> T) -> T {
+    struct Restore(Option<HouseTuning>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CANDIDATE.set(self.0);
+        }
+    }
+    let _restore = Restore(CANDIDATE.replace(Some(tuning)));
+    build()
 }
 
 /// Sets the active thread-local architectural tuning (clamped to safe bounds).
