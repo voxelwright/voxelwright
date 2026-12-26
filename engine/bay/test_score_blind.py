@@ -301,6 +301,12 @@ class ScoreBlindTests(unittest.TestCase):
                 with contextlib.redirect_stderr(io.StringIO()):
                     sb.main(["--manifest", str(man_path), "--observations", str(obs_path), "--include-reserved"])
 
+    def test_window_count_supporting_metric_and_wide_front_grouping(self):
+        b_narrow = building(201, hood="Portola", year_built=1962, use="flats", units=2, storeys_assessor=3, storeys_measured=3, eave_m=9.0, width_m=7.6)
+        b_wide = building(202, hood="Chinatown", year_built=1915, use="mixed", units=12, storeys_assessor=3, storeys_measured=3, eave_m=11.0, width_m=20.6)
+        self.assertEqual(sb.predict_flat_window_count(b_narrow, {"bay": "none", "windows": "grouped", "skin": "stucco"}, 3), 2)
+        self.assertEqual(sb.predict_flat_window_count(b_wide, {"bay": "none", "windows": "sash", "skin": "brick"}, 3), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

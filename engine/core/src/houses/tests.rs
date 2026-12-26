@@ -2084,7 +2084,7 @@ fn round1_diagonal_clapboard_guard_tall_window_stretch_and_narrow_garage_stoop()
 fn round3c_symmetric_flat_windows_light_stucco_frames_dark_brick_control_and_narrow_arched_civic() {
     use super::common::material_colour;
     use super::fittings::Paint;
-    use super::record::ORN_ARCHED_LINTELS;
+    use super::record::{ORN2_DARK_SASH, ORN_ARCHED_LINTELS};
     use crate::kinds::{BRICK, CONCRETE, PLASTER, ROOFING, STEEL, WHITE, WOOD, colour, grey, kind, material};
 
     // 1. 7.6 m stucco ModernFlat with grouped windows (`bf5856d1574440ae` archetype):
@@ -2099,8 +2099,10 @@ fn round3c_symmetric_flat_windows_light_stucco_frames_dark_brick_control_and_nar
     assert!(up_mod.front_wins[0].w >= 88 && up_mod.front_wins[0].panes == 3, "expected wide 3-pane windows, got w={} panes={}", up_mod.front_wins[0].w, up_mod.front_wins[0].panes);
     assert!((up_mod.front_wins[0].at + up_mod.front_wins[1].at - flat_stucco.width).abs() <= 2, "windows must sit symmetrically around facade centerline");
 
-    // 2. Era/cladding frame colour: stucco ModernFlat & StuccoApartment get light grey(2) frames;
-    //    BrickCommercial (old brick control), concrete ModernFlat, and 1-storey commercial garages KEEP dark frames.
+    // 2. Era/cladding frame colour:
+    //    - Light-sash stucco ModernFlat gets crisp matte WHITE frames (no metallic lilac-grey tint);
+    //    - Dark-sash 1980-on stucco (`ORN2_DARK_SASH`), concrete ModernFlat, and 1-storey garages KEEP dark steel;
+    //    - Pre-1946 BrickCommercial without `ORN2_DARK_SASH` gets light sashes, while `ORN2_DARK_SASH` keeps dark.
     let mut p_stucco_mod = Paint {
         body: kind(CONCRETE, grey(3)), base: kind(CONCRETE, grey(9)), trim: kind(STEEL, grey(12)), shade: kind(CONCRETE, grey(6)),
         accent: kind(CONCRETE, grey(10)), sash: kind(STEEL, grey(12)), shop: kind(CONCRETE, grey(10)), shop_light: kind(STEEL, grey(12)),
@@ -2109,8 +2111,14 @@ fn round3c_symmetric_flat_windows_light_stucco_frames_dark_brick_control_and_nar
     };
     common::apply_paint_overrides(&mut p_stucco_mod, &flat_stucco);
     assert_eq!(material(p_stucco_mod.body), PLASTER);
-    assert_eq!(material_colour(p_stucco_mod.sash), grey(2), "stucco ModernFlat must get light off-white window frames");
-    assert_eq!(material_colour(p_stucco_mod.trim), grey(2), "stucco ModernFlat must get light steel trim");
+    assert_eq!(p_stucco_mod.sash, kind(WOOD, WHITE), "light-sash stucco ModernFlat must get crisp matte white window frames");
+    assert_eq!(p_stucco_mod.trim, kind(CONCRETE, WHITE), "light-sash stucco ModernFlat must get crisp matte white trim");
+
+    let mut dark_stucco_80s = flat_stucco.clone();
+    dark_stucco_80s.extras.ornament2 = ORN2_DARK_SASH;
+    let mut p_dark_80s = Paint { body: kind(CONCRETE, grey(3)), trim: kind(STEEL, grey(12)), sash: kind(STEEL, grey(12)), ..p_stucco_mod };
+    common::apply_paint_overrides(&mut p_dark_80s, &dark_stucco_80s);
+    assert_eq!(material_colour(p_dark_80s.sash), grey(12), "1980-on dark-sash stucco must KEEP dark steel frames");
 
     let mut p_conc_mod = Paint { body: kind(CONCRETE, grey(3)), trim: kind(STEEL, grey(12)), sash: kind(STEEL, grey(12)), ..p_stucco_mod };
     let conc_mod = data_site(HouseStyle::ModernFlat, [1200, 1800], 1, 0b0001, HouseTrade::Garages, 0, 46, 36, 0x25, 102, level_ground(0));
@@ -2123,19 +2131,29 @@ fn round3c_symmetric_flat_windows_light_stucco_frames_dark_brick_control_and_nar
     common::apply_paint_overrides(&mut p_gar_1f, &garage_1f);
     assert_eq!(material_colour(p_gar_1f.trim), grey(12), "1-storey commercial stucco garage must KEEP dark steel trim/door");
 
-    let brick_ctrl = data_site(HouseStyle::BrickCommercial, [1200, 1800], 2, 0b0001, HouseTrade::Grocery, 0, 26, 52, 0x5d, 104, level_ground(0));
-    let mut p_brick = Paint { body: kind(BRICK, colour(1, 5)), trim: kind(CONCRETE, colour(3, 1)), sash: kind(WOOD, grey(12)), ..p_stucco_mod };
-    common::apply_paint_overrides(&mut p_brick, &brick_ctrl);
-    assert_eq!(material_colour(p_brick.sash), grey(12), "old BrickCommercial control must KEEP dark window frames");
+    let mut brick_dark = data_site(HouseStyle::BrickCommercial, [2060, 1800], 2, 0b0001, HouseTrade::Grocery, 0, 26, 52, 0x5d, 104, level_ground(0));
+    let mut p_brick_light = Paint { body: kind(BRICK, colour(1, 5)), trim: kind(CONCRETE, colour(3, 1)), sash: kind(WOOD, grey(12)), ..p_stucco_mod };
+    common::apply_paint_overrides(&mut p_brick_light, &brick_dark);
+    assert_eq!(p_brick_light.sash, kind(WOOD, WHITE), "light-sash BrickCommercial gets painted white sashes");
+    brick_dark.extras.ornament2 = ORN2_DARK_SASH;
+    let mut p_brick_dark = Paint { body: kind(BRICK, colour(1, 5)), trim: kind(CONCRETE, colour(3, 1)), sash: kind(WOOD, grey(12)), ..p_stucco_mod };
+    common::apply_paint_overrides(&mut p_brick_dark, &brick_dark);
+    assert_eq!(material_colour(p_brick_dark.sash), grey(12), "dark-sash BrickCommercial keeps dark sashes");
+
+    // 3. Wide flat-front bay grouping: 20.6 m brick commercial (`bf78be8d`) gets 4 balanced bays (not 6-7 crowded ones).
+    let ch_wide = choices::HouseChoices::resolve(&brick_dark);
+    let (door_w, stair_w) = common::layout_stair_for(&brick_dark, &ch_wide, brick_dark.width, brick_dark.depth, false);
+    let up_wide = common::plan_upper_layout(&brick_dark, &ch_wide, brick_dark.width, brick_dark.depth, false, stair_w, door_w);
+    assert_eq!(up_wide.front_wins.len(), 4, "20.6 m wide commercial brick should lay out 4 balanced bays, got {}", up_wide.front_wins.len());
 
     let stucco_apt = data_site(HouseStyle::StuccoApartment, [900, 1500], 1, 0b0001, HouseTrade::Garages, 0, 46, 36, 0x25, 106, level_ground(0));
     let mut p_stucco_apt = Paint { body: kind(PLASTER, colour(3, 1)), trim: kind(CONCRETE, colour(3, 1)), sash: kind(WOOD, grey(12)), ..p_stucco_mod };
     common::apply_paint_overrides(&mut p_stucco_apt, &stucco_apt);
-    assert_eq!(p_stucco_apt.sash, kind(WOOD, colour(3, 0)), "non-arched StuccoApartment gets matte painted cream wood sashes");
+    assert_eq!(p_stucco_apt.sash, kind(WOOD, WHITE), "non-arched StuccoApartment gets crisp matte white wood sashes");
 
-    // 3. Arched pre-1906 civic hall (`bee4c6a3574798f3` archetype): must lay out narrow rhythmic arched sash bays (w <= 44 q),
-    //    not giant 108 q boxy Deco openings, and preserve dark historic sashes inside warm arched stone hoods.
-    let mut civic = data_site(HouseStyle::StuccoApartment, [1110, 1500], 1, 0b0001, HouseTrade::Lobby, 0, 157, 48, 0x0d, 105, level_ground(0));
+    // 4. Arched pre-1906 2-storey civic hall (`bee4c6a3574798f3` archetype): 3 single slender centered dark-sash arches;
+    //    multi-storey 4f arched institutional (`bf0ca69a464491a8` archetype): paired slender arches grouped with piers.
+    let mut civic = data_site(HouseStyle::StuccoApartment, [1040, 1500], 1, 0b0001, HouseTrade::Lobby, 0, 157, 48, 0x0d, 105, level_ground(0));
     civic.extras.ornament = ORN_ARCHED_LINTELS;
     let mut p_civ = Paint { body: kind(PLASTER, colour(3, 1)), trim: kind(CONCRETE, colour(3, 1)), sash: kind(WOOD, grey(12)), ..p_stucco_mod };
     common::apply_paint_overrides(&mut p_civ, &civic);
@@ -2143,9 +2161,20 @@ fn round3c_symmetric_flat_windows_light_stucco_frames_dark_brick_control_and_nar
     let ch_civ = choices::HouseChoices::resolve(&civic);
     let (door_c, stair_c) = common::layout_stair_for(&civic, &ch_civ, civic.width, civic.depth, false);
     let up_civ = common::plan_upper_layout(&civic, &ch_civ, civic.width, civic.depth, false, stair_c, door_c);
-    assert!(up_civ.front_wins.len() >= 3, "11.1 m arched civic hall should have >= 3 rhythmic bays, got {}", up_civ.front_wins.len());
+    assert_eq!(up_civ.front_wins.len(), 3, "10.4 m 2-storey arched hall should have 3 centered arches, got {}", up_civ.front_wins.len());
     for w in &up_civ.front_wins {
         assert!(w.w <= 44 && !w.paired, "arched civic hall window must stay narrow & tall (w<=44 q), got w={} paired={}", w.w, w.paired);
     }
-    assert!(make(&flat_stucco).solids.len() > 100 && make(&civic).solids.len() > 100);
+
+    let mut tall_arched = data_site(HouseStyle::StuccoApartment, [900, 1500], 3, 0b0001, HouseTrade::Lobby, 0, 116, 102, 0x0d, 107, level_ground(0));
+    tall_arched.extras.ornament = ORN_ARCHED_LINTELS;
+    let ch_ta = choices::HouseChoices::resolve(&tall_arched);
+    let (door_ta, stair_ta) = common::layout_stair_for(&tall_arched, &ch_ta, tall_arched.width, tall_arched.depth, false);
+    let up_ta = common::plan_upper_layout(&tall_arched, &ch_ta, tall_arched.width, tall_arched.depth, false, stair_ta, door_ta);
+    assert_eq!(up_ta.front_wins.len(), 4, "9.0 m 4-storey arched wing should emit 2 paired groups (4 narrow arches), got {}", up_ta.front_wins.len());
+    assert!(
+        (up_ta.front_wins[1].at - up_ta.front_wins[0].at) < (up_ta.front_wins[2].at - up_ta.front_wins[1].at),
+        "multi-storey arched windows must cluster into pairs with wider masonry piers between pairs"
+    );
+    assert!(make(&flat_stucco).solids.len() > 100 && make(&civic).solids.len() > 100 && make(&tall_arched).solids.len() > 100);
 }

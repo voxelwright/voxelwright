@@ -104,6 +104,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getWater,
     getRubble,
     getGrass,
+    getRoadEpoch,
     getGroundTrails,
     ensureGroundTrails,
     getBrickSurface,
@@ -226,6 +227,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
   let lastBannerZ = NaN
   let windGrassBound: Grass | null = null
   let windGrassFieldBound: WindFieldPass | null = null
+  let lastGrassRoadEpoch = -1
   const prevWindVehPool: [number, number, number][] = []
   const collectWindVehicles = (
     eye: readonly [number, number, number],
@@ -1188,6 +1190,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           grass.setWindField(activeWind)
           windGrassBound = grass
           windGrassFieldBound = activeWind
+        }
+        const curRoadEpoch = getRoadEpoch ? getRoadEpoch() : 0
+        if (curRoadEpoch !== lastGrassRoadEpoch) {
+          lastGrassRoadEpoch = curRoadEpoch
+          state.grassNeedsRefresh = true
         }
         grassUpdateScratch.dt = dt * worldRate
         grassUpdateScratch.pushPos = ph.me.feet?.at ?? null

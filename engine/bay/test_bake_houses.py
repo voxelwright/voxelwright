@@ -1457,6 +1457,70 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             self.assertTrue(rec.get("ornament", 0) & bh.ORN_ARCHED_LINTELS)
             self.assertNotEqual(rec.get("winExtra"), "tripartite")
 
+    def test_colour_draw_stays_stable_when_cladding_changes_between_compatible_finishes(self):
+        # Changing cladding between compatible finishes (e.g. concrete -> stucco) must NEVER redraw a colour
+        # that is already valid for both claddings just because the filtered pool has a different length.
+        # Pool contains 10 neutral creams/greys (valid for concrete & stucco) + 3 vivid blues (stucco-only).
+        pool = [3, 4, 46, 37, 47, 5, 46, 3, 4, 37, 157, 167, 177]
+        tbl = {"by_key": {}, "by_hood": {}, "by_hood_group": {}, "by_group": {"other": pool}, "citywide": pool}
+        stable_hits = 0
+        for key in range(100, 140):
+            ci_stucco, _ = bh.select_measured_wall_ci(key, "Portola", tbl, is_protected=True, cladding="stucco", colour_group="other")
+            ci_conc, _ = bh.select_measured_wall_ci(key, "Portola", tbl, is_protected=True, cladding="concrete", colour_group="other")
+            if bh._colour_allowed_for_cladding(ci_stucco, "concrete"):
+                self.assertEqual(ci_stucco, ci_conc, f"compatible colour {ci_stucco} changed to {ci_conc} on cladding swap")
+                stable_hits += 1
+        self.assertGreater(stable_hits, 20)
+        # Non-residential industrial garages belong to `other`, never residential pastel `res_low`.
+        self.assertEqual(bh.colour_group_for(1, "garage", use="industry"), "other")
+        self.assertEqual(bh.colour_group_for(2, "garage", use="house"), "res_low")
+
+    def test_era_cladding_dark_sash_flags_and_hse1_height_limit(self):
+        o = make_outline_row(make_rect_verts(520000, 668000, 120, 200, street_sides=("front",), eave_abs=600), base=500, wall=bt.PLASTER | (46 << 8))
+        # Concrete 2f industrial must carry ORN2_DARK_SASH; clapboard must stay light; 1980-on stucco is majority dark.
+        b_conc = make_building_from_outline(501, o, hood="Pacific Heights", year_built=1965, era="1946-1979", use="industry", units=0, storeys_assessor=2, storeys_measured=2, eave_m=9.0, width_m=12.0)
+        lot_c, _ = bh.fit_lot_rect(b_conc, o)
+        foot_c, grd_c = bh.sample_lot_ground(lot_c["corner"], lot_c["along"], lot_c["back"], lot_c["width_cells"], lot_c["depth_cells"], lambda x, z: 500.0, streets=lot_c["streets"])
+        rec_c, _ = bh.map_house_record(b_conc, o, lot_c, foot_c, grd_c, mode="priors-only")
+        self.assertTrue(rec_c.get("ornament2", 0) & bh.ORN2_DARK_SASH)
+
+        b_wood = make_building_from_outline(502, o, hood="Mission", year_built=1902, era="to-1906", use="flats", units=2, storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=8.0)
+        lot_w, _ = bh.fit_lot_rect(b_wood, o)
+        foot_w, grd_w = bh.sample_lot_ground(lot_w["corner"], lot_w["along"], lot_w["back"], lot_w["width_cells"], lot_w["depth_cells"], lambda x, z: 500.0, streets=lot_w["streets"])
+        rec_w, _ = bh.map_house_record(b_wood, o, lot_w, foot_w, grd_w, mode="priors-only")
+        self.assertFalse(rec_w.get("ornament2", 0) & bh.ORN2_DARK_SASH)
+
+        dark_80s = 0
+        for k in range(600, 640):
+            o8 = make_outline_row(make_rect_verts(520000 + k * 200, 668000, 80, 180, street_sides=("front",), eave_abs=600), base=500, wall=bt.PLASTER | (46 << 8))
+            b80 = make_building_from_outline(k, o8, hood="Outer Richmond", year_built=1988, era="1980-on", use="flats", units=2, storeys_assessor=3, storeys_measured=3, eave_m=10.0, width_m=8.0)
+            lot8, _ = bh.fit_lot_rect(b80, o8)
+            f8, g8 = bh.sample_lot_ground(lot8["corner"], lot8["along"], lot8["back"], lot8["width_cells"], lot8["depth_cells"], lambda x, z: 500.0, streets=lot8["streets"])
+            r8, _ = bh.map_house_record(b80, o8, lot8, f8, g8, mode="priors-only")
+            if r8.get("ornament2", 0) & bh.ORN2_DARK_SASH:
+                dark_80s += 1
+        self.assertGreater(dark_80s, 20)
+        self.assertLess(dark_80s, 36)
+
+        # Encoded HSE1 eave_2dm limit (`MAX_EAVE_M = 51.0 m`): 50.8 m fits, 51.4 m skips as `too_tall`.
+        self.assertEqual(bh.MAX_EAVE_CELLS, 510)
+        o_ok = make_outline_row(make_rect_verts(520000, 668000, 160, 220, street_sides=("front",), eave_abs=1008), base=500, wall=bt.PLASTER | (46 << 8))
+        o_tall = make_outline_row(make_rect_verts(520500, 668000, 160, 220, street_sides=("front",), eave_abs=1014), base=500, wall=bt.PLASTER | (46 << 8))
+        b_ok = make_building_from_outline(701, o_ok, hood="Chinatown", year_built=1925, era="1907-1929", use="apartments", units=40, storeys_assessor=10, storeys_measured=10, eave_m=50.8, width_m=16.0)
+        b_tall = make_building_from_outline(702, o_tall, hood="Chinatown", year_built=1965, era="1946-1979", use="apartments", units=120, storeys_assessor=20, storeys_measured=20, eave_m=51.4, width_m=16.0)
+        census_stub = {"splits": {"test_tall": {"buildings": [b_ok, b_tall]}}}
+        outlines_map = {hp.key_of(b_ok["id"]): o_ok, hp.key_of(b_tall["id"]): o_tall}
+        recs, _raw, summary = bh.bake_houses(
+            census_stub,
+            outlines_map,
+            lambda x, z: 500.0,
+            splits=("test_tall",),
+            mode="priors-only",
+        )
+        self.assertEqual([r["id"] for r in recs], [b_ok["id"]])
+        self.assertEqual(summary["counts"]["skipped_reasons"].get("too_tall"), 1)
+        self.assertEqual(summary["skipped_by_id"].get(hp.key_of(b_tall["id"])), "too_tall")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -82,6 +82,12 @@ ORN2_BRACKET = 1 << 3
 ORN2_PLANT = 1 << 4
 ORN2_BALCONY = 1 << 5
 ORN2_SHUTTERS = 1 << 6
+ORN2_DARK_SASH = 1 << 7
+
+# Exact HSE1 `eave_2dm: u8` wire height limit (`255 * 0.2 m = 51.0 m` above `foot`).
+MAX_EAVE_2DM = 255
+MAX_EAVE_CELLS = MAX_EAVE_2DM * 2
+MAX_EAVE_M = MAX_EAVE_CELLS * 0.1
 
 GROUND_PATTERNS = ("auto", "garage_stoop", "court", "shop_stair")
 GROUND_PATTERN_CODES = {name: idx for idx, name in enumerate(GROUND_PATTERNS)}
@@ -1531,17 +1537,19 @@ def _trim_colour_pool(rows, core_fraction):
     return [int(r[2]) for r in scored[:keep]]
 
 
-def colour_group_for(floors, ground):
+def colour_group_for(floors, ground, use=None):
     """3-way architectural colour class separating tall/lobby blocks, low residential homes, and low commercial/civic.
 
     Conditioning the full-range empirical colour pool on this coarse class keeps dark/warm masonry tones on tall
     downtown/Nob Hill blocks (`floors >= 5` or `lobby_portal`) while keeping low residential streets (`garage`,
-    `garage_stoop`, `stoop`) authentically lighter and reducing strict LONO Lab error without median collapse (#2580).
+    `garage_stoop`, `stoop`, excluding non-residential industrial/commercial/civic buildings) authentically lighter
+    and reducing strict LONO Lab error without median collapse (#2580).
     """
     g = (ground or "").strip().lower()
+    u = (use or "").strip().lower()
     if (floors or 0) >= 5 or g == "lobby_portal":
         return "tall_lobby"
-    if g in ("garage", "garage_stoop", "stoop"):
+    if g in ("garage", "garage_stoop", "stoop") and u not in ("industry", "civic", "shops", "office"):
         return "res_low"
     return "other"
 
@@ -1743,6 +1751,23 @@ def _filter_pool_for_cladding(pool, cladding):
     return [int(ci) for ci in pool if _colour_allowed_for_cladding(ci, clad)]
 
 
+def _draw_from_pool_stable(raw_pool, cladding, draw_seed, min_clad):
+    """Draw deterministically from `raw_pool` without shifting colour when cladding changes between compatible finishes.
+
+    Draws from the unfiltered pool first and keeps that colour whenever it already satisfies the cladding's
+    plausibility rule, redrawing from the filtered subset only when the base colour is disallowed for `cladding`.
+    """
+    if not raw_pool:
+        return None
+    base_ci = int(raw_pool[draw_seed % len(raw_pool)])
+    if _colour_allowed_for_cladding(base_ci, cladding):
+        return base_ci
+    filtered = _filter_pool_for_cladding(raw_pool, cladding)
+    if len(filtered) >= min_clad:
+        return int(filtered[draw_seed % len(filtered)])
+    return None
+
+
 def select_measured_wall_ci(
     key_int,
     neighbourhood,
@@ -1758,8 +1783,8 @@ def select_measured_wall_ci(
     - Direct per-building photo colour (`measured_photo`) is permitted ONLY when `allow_direct_photo=True` and
       `is_protected=False`.
     - Otherwise draws deterministically from the narrowest supported pool conditioned on neighbourhood (when
-      non-protected) and 3-way architectural class (`tall_lobby` / `res_low` / `other`), filtered for cladding
-      plausibility on brick/concrete/stone, falling back cleanly to the full citywide measured pool or `0` (`scheme`).
+      non-protected) and 3-way architectural class (`tall_lobby` / `res_low` / `other`), preserving the base
+      pool draw whenever it is already valid for `cladding` so cladding changes never scramble compatible colours.
     """
     if not measured_colours:
         return 0, "scheme"
@@ -1772,21 +1797,28 @@ def select_measured_wall_ci(
     min_clad = 3 if (cladding or "").strip().lower() in ("brick", "concrete", "stone") else 1
     if not is_protected and neighbourhood:
         if colour_group:
-            hg_pool = _filter_pool_for_cladding(
-                (measured_colours.get("by_hood_group") or {}).get((neighbourhood, colour_group)), cladding
+            ci = _draw_from_pool_stable(
+                (measured_colours.get("by_hood_group") or {}).get((neighbourhood, colour_group)),
+                cladding,
+                draw_seed,
+                min_clad,
             )
-            if len(hg_pool) >= min_clad:
-                return int(hg_pool[draw_seed % len(hg_pool)]), "measured_neighbourhood_group"
-        hood_pool = _filter_pool_for_cladding((measured_colours.get("by_hood") or {}).get(neighbourhood), cladding)
-        if len(hood_pool) >= min_clad:
-            return int(hood_pool[draw_seed % len(hood_pool)]), "measured_neighbourhood"
+            if ci is not None:
+                return ci, "measured_neighbourhood_group"
+        ci = _draw_from_pool_stable(
+            (measured_colours.get("by_hood") or {}).get(neighbourhood), cladding, draw_seed, min_clad
+        )
+        if ci is not None:
+            return ci, "measured_neighbourhood"
     if colour_group:
-        grp_pool = _filter_pool_for_cladding((measured_colours.get("by_group") or {}).get(colour_group), cladding)
-        if len(grp_pool) >= min_clad:
-            return int(grp_pool[draw_seed % len(grp_pool)]), "measured_citywide_group"
-    city_pool = _filter_pool_for_cladding(measured_colours.get("citywide") or (), cladding)
-    if city_pool:
-        return int(city_pool[draw_seed % len(city_pool)]), "measured_citywide"
+        ci = _draw_from_pool_stable(
+            (measured_colours.get("by_group") or {}).get(colour_group), cladding, draw_seed, min_clad
+        )
+        if ci is not None:
+            return ci, "measured_citywide_group"
+    ci = _draw_from_pool_stable(measured_colours.get("citywide") or (), cladding, draw_seed, 1)
+    if ci is not None:
+        return ci, "measured_citywide"
     return 0, "scheme"
 
 
@@ -1964,7 +1996,7 @@ def map_house_record(
         cladding = shared_building["cladding"]
         bay_extra = "auto" if (lot.get("is_secondary") and shared_building["bay_extra"] == "turret") else shared_building["bay_extra"]
         ornament2 = (
-            shared_building["ornament2"] & (ORN2_BRACKET | ORN2_BALCONY)
+            shared_building["ornament2"] & (ORN2_BRACKET | ORN2_BALCONY | ORN2_DARK_SASH)
             if lot.get("is_secondary")
             else shared_building["ornament2"]
         )
@@ -2173,7 +2205,7 @@ def map_house_record(
                 allow_direct_photo=(mode == "calibrated" and not is_protected),
                 is_protected=is_protected,
                 cladding=eff_cladding,
-                colour_group=colour_group_for(total_floors, ground_style),
+                colour_group=colour_group_for(total_floors, ground_style, use=use),
             )
 
         # Never emit blind dark_base on light-stucco apartments unless verified by crop/observation.
@@ -2364,6 +2396,32 @@ def map_house_record(
         #    (blind era/hash guesses invented balconies on 8/9 photographed flats without balconies).
         if g2.get("balconies") or "balcony" in obs_sockets or "balconies" in obs_sockets:
             ornament2 |= ORN2_BALCONY
+
+        # 7b. Era/use/cladding window sash colour (`ORN2_DARK_SASH`) grounded in direct sash inspection of
+        #     non-reserved SF street photos (clapboard 0% dark, pre-1946 stucco ~15% dark, 1946-1979 residential
+        #     stucco ~25% dark, 1946-1979 commercial/civic/industry stucco 100% dark, 1980-on stucco ~70% dark,
+        #     brick ~25% dark, concrete/1f-garage/arched-historic 100% dark).
+        eff_skin_sash = skin if (skin in CLADDING_CODES and skin != "auto") else STYLE_DEFAULT_CLADDING.get(style_name, "stucco")
+        sash_seed = deterministic_seed(int(primary_seed) ^ 0x5A54_C010)
+        want_dark_sash = False
+        if eff_skin_sash == "concrete" or (total_floors <= 1 and trade_name == "garages") or (ornament & ORN_ARCHED_LINTELS):
+            want_dark_sash = True
+        elif eff_skin_sash == "clapboard":
+            want_dark_sash = False
+        elif eff_skin_sash == "brick":
+            want_dark_sash = (sash_seed % 4) == 0
+        elif eff_skin_sash == "stucco":
+            if period == "1980-on":
+                want_dark_sash = (sash_seed % 10) < 7
+            elif period == "1946-1979":
+                if use in ("civic", "shops", "office", "industry"):
+                    want_dark_sash = True
+                else:
+                    want_dark_sash = (sash_seed % 4) == 0
+            else:
+                want_dark_sash = (sash_seed % 7) == 0
+        if want_dark_sash:
+            ornament2 |= ORN2_DARK_SASH
 
         # 8. Richer entry portals (`arched_portal`, `recessed_alcove`).
         entry_style = "auto"
@@ -2999,6 +3057,11 @@ def bake_houses(
 
         shared_state = None
         first_meta = None
+        b_enriched_check = _enrich_building(b, outline_row)
+        eave_m_check = (b_enriched_check.get("facts") or {}).get("eave_m")
+        base_cells_check = outline_row.get("base") if outline_row is not None else None
+        sampled_lots = []
+        too_tall = False
         for lot in lots:
             foot, ground = sample_lot_ground(
                 lot["corner"],
@@ -3010,6 +3073,20 @@ def bake_houses(
                 streets=lot["streets"],
                 fallback_base=outline_row.get("base"),
             )
+            if eave_m_check is not None:
+                if base_cells_check is not None:
+                    delta_c = int(base_cells_check) + js_round(float(eave_m_check) * 10.0) - int(foot)
+                    if delta_c > MAX_EAVE_CELLS:
+                        too_tall = True
+                elif float(eave_m_check) > MAX_EAVE_M:
+                    too_tall = True
+            sampled_lots.append((lot, foot, ground))
+        if too_tall:
+            skipped["too_tall"] += 1
+            skipped_ids[bk] = "too_tall"
+            continue
+
+        for lot, foot, ground in sampled_lots:
             rec, meta = map_house_record(
                 b,
                 outline_row,

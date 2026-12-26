@@ -1365,6 +1365,125 @@ fn main() {
     const perfFullStoch = await benchmarkResolution(1280, 720, giMod.GI_MODE_STOCHASTIC)
     const perfHalfVct = await benchmarkResolution(640, 360, giMod.GI_MODE_VCT)
 
+    // ── Test 5: Rotated oblique facade GI uniformity (no Cascade-0 voxel staircase bands) ──
+    const rotScene = (() => {
+      const s = createVoxelScene()
+      const nx = 0.31622777, nz = -0.94868330
+      const p0x = 32 * VOX, p0z = 32 * VOX
+      s.box(8, 5, 8, 55, 5, 55, 0.25, 0.26, 0.28)
+      const halfSpan = 0.5 * VOX * (Math.abs(nx) + Math.abs(nz))
+      for (let z = 12; z < 52; z++) {
+        for (let x = 12; x < 52; x++) {
+          const dist = ((x + 0.5) * VOX - p0x) * nx + ((z + 0.5) * VOX - p0z) * nz
+          if (dist <= halfSpan && dist >= -halfSpan - 2.0) {
+            s.box(x, 6, z, x, 20, z, 0.78, 0.80, 0.82)
+          }
+        }
+      }
+      return { ...s.upload(), nx, nz, p0x, p0z }
+    })()
+    const rotW = 320, rotH = 180, rotNear = 0.5, rotFar = 2000.0
+    const rotCam = gpuMod.camera(
+      [rotScene.p0x + rotScene.nx * 90, 12 * VOX, rotScene.p0z + rotScene.nz * 90],
+      [rotScene.p0x, 12 * VOX, rotScene.p0z],
+      60,
+    )
+    const rotPlaneMod = device.createShaderModule({
+      code: `
+        struct U { renderInfo: vec4f, eyeNear: vec4f, fwdFar: vec4f, rightTan: vec4f, upAsp: vec4f, plane: vec4f }
+        @group(0) @binding(0) var<uniform> u: U;
+        struct Out { @location(0) normal: vec4f, @location(1) vel: vec2f, @builtin(frag_depth) depth: f32 }
+        @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+          let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+          return vec4f(p * 2.0 - 1.0, 0.5, 1.0);
+        }
+        @fragment fn fs(@builtin(position) at: vec4f) -> Out {
+          let uv = at.xy * u.renderInfo.zw;
+          let sx = (uv.x * 2.0 - 1.0) * u.rightTan.w * u.upAsp.w;
+          let sy = (1.0 - uv.y * 2.0) * u.rightTan.w;
+          let rayStep = u.fwdFar.xyz + u.rightTan.xyz * sx + u.upAsp.xyz * sy;
+          let n = vec3f(u.plane.x, 0.0, u.plane.y);
+          let denom = dot(rayStep, n);
+          let t = (u.plane.z - dot(u.eyeNear.xyz, n)) / denom;
+          let p = u.eyeNear.xyz + rayStep * t;
+          var o: Out;
+          if (denom < -1e-4 && t > 1.0 && p.y >= 6.0 * ${VOX}.0 && p.y <= 20.0 * ${VOX}.0) {
+            o.normal = vec4f(n, 0.0);
+            o.vel = vec2f(0.0);
+            o.depth = clamp(u.eyeNear.w / max(t, u.eyeNear.w), 0.0, 1.0);
+          } else {
+            o.normal = vec4f(0.0);
+            o.vel = vec2f(0.0);
+            o.depth = 0.0;
+          }
+          return o;
+        }
+      `,
+    })
+    const rotPipe = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: rotPlaneMod, entryPoint: 'vs' },
+      fragment: { module: rotPlaneMod, entryPoint: 'fs', targets: [{ format: 'rgba16float' }, { format: 'rg16float' }] },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
+    })
+    const rotUbo = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(rotUbo, 0, new Float32Array([
+      rotW, rotH, 1 / rotW, 1 / rotH,
+      ...rotCam.eye, rotNear,
+      ...rotCam.forward, rotFar,
+      ...rotCam.right, rotCam.tanHalf,
+      ...rotCam.up, rotW / rotH,
+      rotScene.nx, rotScene.nz, rotScene.p0x * rotScene.nx + rotScene.p0z * rotScene.nz, 0,
+    ]))
+    const rotDepth = device.createTexture({ size: [rotW, rotH], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+    const rotNorm = device.createTexture({ size: [rotW, rotH], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+    const rotVel = device.createTexture({ size: [rotW, rotH], format: 'rg16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+    const rotBg = device.createBindGroup({ layout: rotPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: rotUbo } }] })
+    {
+      const enc = device.createCommandEncoder()
+      const pass = enc.beginRenderPass({
+        colorAttachments: [
+          { view: rotNorm.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+          { view: rotVel.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+        ],
+        depthStencilAttachment: { view: rotDepth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
+      })
+      pass.setPipeline(rotPipe); pass.setBindGroup(0, rotBg); pass.draw(3); pass.end()
+      device.queue.submit([enc.finish()])
+    }
+    const rotGi = await giMod.createVoxelGI(device, { maxSize: [rotW, rotH], cascadeSize: [GRID_X, GRID_Y, GRID_Z], cascadeVoxels: [VOX, VOX * 4, VOX * 16] })
+    const rotSky = { zenith: [0.35, 0.55, 0.95], horizon: [0.65, 0.78, 0.95], ground: [0.22, 0.21, 0.20], sunGlow: 0.2 }
+    const rotSun = [0.4, 0.85, -0.34]
+    for (let i = 0; i < 6; i++) {
+      const enc = device.createCommandEncoder()
+      rotGi.inject(enc, { cameraPosCells: rotCam.eye, source: rotScene.source, sunDir: rotSun, sunIrradiance: [3.2, 3.0, 2.7], sky: rotSky, reset: i === 0 })
+      device.queue.submit([enc.finish()])
+    }
+    for (let f = 0; f < 20; f++) {
+      const enc = device.createCommandEncoder()
+      rotGi.traceAndDenoise(enc, {
+        depth: rotDepth.createView(), normal: rotNorm.createView(), velocity: rotVel.createView(),
+        renderSize: [rotW, rotH], allocSize: [rotW, rotH],
+        camera: { ...rotCam, aspect: rotW / rotH, near: rotNear, far: rotFar },
+        sunDir: rotSun, sky: rotSky, mode: giMod.GI_MODE_STOCHASTIC, spp: 2, reset: f === 0,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const rotRead = await readRgba16f2D(rotGi.giTexture, rotW, rotH)
+    const rotCols = []
+    for (let x = Math.floor(rotW * 0.2); x < Math.floor(rotW * 0.8); x++) {
+      let s = 0, c = 0
+      for (let y = Math.floor(rotH * 0.4); y < Math.floor(rotH * 0.6); y++) {
+        const i = (y * rotW + x) * 4
+        s += luma(rotRead.data[i], rotRead.data[i + 1], rotRead.data[i + 2]); c++
+      }
+      rotCols.push(s / Math.max(c, 1))
+    }
+    const rotMin = Math.min(...rotCols), rotMax = Math.max(...rotCols)
+    const rotAvg = rotCols.reduce((a, b) => a + b, 0) / rotCols.length
+    const rotRippleRatio = (rotMax - rotMin) / Math.max(rotAvg, 1e-5)
+    rotGi.destroy(); rotScene.destroy(); rotDepth.destroy(); rotNorm.destroy(); rotVel.destroy(); rotUbo.destroy()
+
     await device.queue.onSubmittedWorkDone()
 
     // Clean teardown
@@ -1440,6 +1559,14 @@ fn main() {
         perfHalfStoch,
         perfFullStoch,
         perfHalfVct,
+      },
+      test5: {
+        rotMin,
+        rotMax,
+        rotAvg,
+        rotRippleRatio,
+        nonFinite: rotRead.nonFinite,
+        negatives: rotRead.negatives,
       },
       faults: [...gpu.faults],
     }
@@ -1521,6 +1648,11 @@ fn main() {
   check(
     t4.statsAfterDyn.reallocs === 0 && t4.dynNonFinite === 0 && t4.dynNegatives === 0 && t4.wgslProbeOk,
     `Test 4 (dynamic res 0.50x/0.75x/1.0x & GI_WGSL probe): reallocs=${t4.statsAfterDyn.reallocs}, frames=${t4.statsAfterDyn.frames}, nonFinite=${t4.dynNonFinite}, GI_WGSL=${t4.wgslProbeOk}`,
+  )
+  const t5 = report.test5
+  check(
+    t5.rotRippleRatio < 0.05 && t5.rotAvg > 0.3 && t5.nonFinite === 0 && t5.negatives === 0,
+    `Test 5 (oblique 18.4-deg rotated wall, zero Cascade-0 staircase bands): ripple=${(t5.rotRippleRatio * 100).toFixed(2)}% (min=${t5.rotMin.toFixed(3)}, max=${t5.rotMax.toFixed(3)}, avg=${t5.rotAvg.toFixed(3)})`,
   )
   check(
     report.faults.length === 0,

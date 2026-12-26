@@ -180,23 +180,24 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
       e.envProbe?.invalidate?.()
     }, { ...target, hour, rain, fog, groundEye: Boolean(shot.groundEye) })
 
-    // Wait for sectors & sun maps to settle at the new camera position.
+    // Wait for sectors, sun maps, and far/grass readiness to settle at the new camera position.
     const settled = await page.waitForFunction(() => {
       const e = globalThis.engine, s = e?.world?.stats
       if (!s) return false
-      const ok = s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && !e.menuPaused && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0
+      const farOk = !e.made || e.made()?.whole !== false
+      const ok = s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && !e.menuPaused && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0 && farOk
       const now = performance.now()
       if (!ok) { globalThis.__vwSnapReadySince = 0; return false }
       globalThis.__vwSnapReadySince ||= now
-      return now - globalThis.__vwSnapReadySince >= 250
+      return now - globalThis.__vwSnapReadySince >= 550
     }, null, { timeout: target.timeoutMs, polling: 100 }).then(() => true).catch(() => false)
 
     const diag = settled ? null : await page.evaluate(() => {
       const e = globalThis.engine, s = e?.world?.stats
-      return { wanted: s?.wanted, stale: s?.stale, ready: s?.ready, settling: e?.settling, menuPaused: e?.menuPaused, undrawn: e?.march?.sun?.undrawn, spoiled: e?.march?.sun?.spoiled }
+      return { wanted: s?.wanted, stale: s?.stale, ready: s?.ready, settling: e?.settling, menuPaused: e?.menuPaused, undrawn: e?.march?.sun?.undrawn, spoiled: e?.march?.sun?.spoiled, farWhole: e?.made?.()?.whole }
     })
 
-    // Switch back to native scale=1 and let TAA + GI + ReSTIR + sun settle cleanly for `settleFrames` frames.
+    // Switch back to native scale=1 and let TAA + GI + ReSTIR + grass + sun settle cleanly for `settleFrames` frames.
     await page.evaluate(async (frames) => {
       const e = globalThis.engine
       if (e.sunRoom) e.sunRoom.fixed = null
@@ -204,7 +205,8 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
       e.taa?.reset?.()
       e.gi?.reset?.()
       e.restir?.reset?.()
-      for (let k = 0; k < frames; k++) {
+      const minFrames = Math.max(frames, 10)
+      for (let k = 0; k < minFrames; k++) {
         await new Promise((r) => requestAnimationFrame(() => r()))
       }
     }, target.settleFrames)
@@ -293,6 +295,12 @@ async function runDaemon() {
     if (u.pathname === '/reload-rules' && req.method === 'POST') {
       void serialized(async () => {
         const body = await readJsonBody(req)
+        if (!body.allowStaleTiles) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: 'refusing /reload-rules without page reload (leaves stale built_over walls on already-loaded BAY1 tiles); use /reload-page or pass allowStaleTiles: true',
+          })
+        }
         const rulesUrl = body.url ?? `/__vw-live/rules.bin?t=${Date.now()}`
         const wait = body.wait !== false
         const timeoutMs = Number(body.timeoutMs ?? 12_000)
@@ -327,6 +335,12 @@ async function runDaemon() {
           await waitPageBoot(page)
           reload = { kind: 'page', ms: Date.now() - t0 }
         } else if (body.reloadRules) {
+          if (!body.allowStaleTiles) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: 'refusing --reload-rules pack swap without --reload-page (leaves stale built_over walls on loaded BAY1 tiles); use --reload-page or --allow-stale-tiles',
+            })
+          }
           const rulesUrl = typeof body.reloadRules === 'string' ? body.reloadRules : `/__vw-live/rules.bin?t=${Date.now()}`
           reload = {
             kind: 'rules',
@@ -462,10 +476,15 @@ async function runClientOrStandalone() {
   const shots = loadShotsFromArgs()
   const outDir = expandHome(arg('out', null))
   if (daemonUrl) {
+    if (has('--reload-rules') && !has('--allow-stale-tiles')) {
+      console.error('live-snap: refusing --reload-rules without page reload (leaves stale built_over walls on loaded tiles); use --reload-page instead.')
+      process.exit(2)
+    }
     const res = await postJson(`${daemonUrl}/snap`, {
       shots,
       outDir,
       reloadRules: has('--reload-rules'),
+      allowStaleTiles: has('--allow-stale-tiles'),
       reloadPage: has('--reload-page'),
       ...(arg('hour', null) !== null ? { hour: Number(arg('hour')) } : {}),
       ...(arg('rain', null) !== null ? { rain: Number(arg('rain')) } : {}),

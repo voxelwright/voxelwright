@@ -117,6 +117,7 @@ export interface SceneRendererDeps {
   readonly getWater: () => Flowing | null
   readonly getRubble: () => AvbdRubble | null
   readonly getGrass: () => Grass | null
+  readonly getRoadEpoch?: () => number
   readonly getGroundTrails?: () => GroundTrails | null
   readonly ensureGroundTrails?: () => void
   readonly getBrickSurface?: () => BrickSurfacePass | null

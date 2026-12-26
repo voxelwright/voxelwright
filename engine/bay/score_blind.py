@@ -289,12 +289,50 @@ def _pct(ok, n):
     return round(100.0 * ok / n, 1) if n else None
 
 
+def predict_flat_window_count(building, pred_rules, pred_floors):
+    """Mirror `engine/core/src/houses/common.rs::plan_upper_layout` flat-front upper window count for supporting score."""
+    if (pred_floors or 0) < 2 or pred_rules.get("bay") not in ("none", None):
+        return None
+    w_m = (
+        (building.get("measured") or {}).get("width_m")
+        or (building.get("facts") or {}).get("width_m")
+        or building.get("width_m")
+    )
+    if not w_m:
+        frs = building.get("fronts") or ()
+        if frs:
+            w_m = frs[0].get("length_m")
+    if not w_m or float(w_m) < 3.5:
+        return None
+    w_q = int(round(float(w_m) * 40.0))
+    span = max(40, w_q - 52)
+    f = hp.features(building)
+    arched = f["use"] == "civic" and f["period"] in ("to-1906", "1907-1929")
+    if arched:
+        if pred_floors >= 3 and span >= 96:
+            return max(1, min(6, int(round(span / 160.0)))) * 2
+        return max(1, min(8, int(round(span / 124.0))))
+    ws = pred_rules.get("windows") or "grouped"
+    skin = pred_rules.get("skin")
+    wide_t = max(0.0, min(1.0, (span - 260.0) / 340.0))
+    if skin == "brick":
+        pitch = 132.0 + 60.0 * wide_t
+    elif ws == "ribbon":
+        pitch = 168.0 + 28.0 * wide_t
+    elif ws == "sash":
+        pitch = 120.0 + 48.0 * wide_t
+    else:
+        pitch = 132.0 + 52.0 * wide_t
+    return max(1, min(10, int(round(span / pitch))))
+
+
 def _summarize_structural(records):
     """Aggregate storeys, ground-floor (with fake_shops), bay-window, and roof-edge accuracy vs always-commonest baselines."""
     fl_truth, fl_ok, fl_abs_err = [], 0, []
     gr_truth, gr_ok, fake_shops = [], 0, 0
     bay_truth, bay_ok = [], 0
     rf_truth, rf_ok = [], 0
+    win_abs_err, win_signed_err, win_exact, win_within1 = [], [], 0, 0
 
     for r in records:
         if r["truth_floors"] is not None:
@@ -317,6 +355,14 @@ def _summarize_structural(records):
             rf_truth.append(r["truth_roof"])
             if r["pred_roof"] == r["truth_roof"]:
                 rf_ok += 1
+        if r.get("truth_win_count") is not None and r.get("pred_win_count") is not None:
+            diff = int(r["pred_win_count"]) - int(r["truth_win_count"])
+            win_signed_err.append(diff)
+            win_abs_err.append(abs(diff))
+            if diff == 0:
+                win_exact += 1
+            if abs(diff) <= 1:
+                win_within1 += 1
 
     fl_base_ok, fl_n, fl_mode = _most_common_accuracy(fl_truth)
     gr_base_ok, gr_n, gr_mode = _most_common_accuracy(gr_truth)
@@ -356,6 +402,13 @@ def _summarize_structural(records):
             "baseline_correct": rf_base_ok,
             "baseline_pct": _pct(rf_base_ok, rf_n),
             "baseline_label": rf_mode,
+        },
+        "windows": {
+            "exact": win_exact,
+            "within1": win_within1,
+            "total": len(win_abs_err),
+            "bias": round(float(np.mean(win_signed_err)), 2) if win_signed_err else None,
+            "mae": round(float(np.mean(win_abs_err)), 2) if win_abs_err else None,
         },
     }
 
@@ -434,6 +487,9 @@ def score_blind(
         fields = fused["fields"]
         pred_floors = hp_mod.estimate_floors(b)
         pred_rules = hp_mod.predict_prior(b)["rules"]
+        centres = fields.get("centres")
+        truth_win_count = len(centres) if isinstance(centres, list) and len(centres) > 0 else None
+        pred_win_count = predict_flat_window_count(b, pred_rules, pred_floors) if truth_win_count is not None else None
         structural_rows.append(
             {
                 "id": bk,
@@ -446,6 +502,8 @@ def score_blind(
                 "pred_bay": pred_rules.get("bay"),
                 "truth_roof": fields.get("roofEdge"),
                 "pred_roof": pred_rules.get("roofEdge"),
+                "truth_win_count": truth_win_count,
+                "pred_win_count": pred_win_count,
             }
         )
 
@@ -698,6 +756,12 @@ def format_report(report):
             f"  RoofEdge: {rf['correct']:2d}/{rf['total']:2d} ({rf['pct'] or 0:5.1f}%)  "
             f"vs always-commonest ({rf['baseline_label']}): {rf['baseline_correct']}/{rf['total']} ({rf['baseline_pct'] or 0:5.1f}%)"
         )
+        wc = s.get("windows") or {}
+        if wc.get("total"):
+            lines.append(
+                f"  WinCount: exact {wc['exact']:2d}/{wc['total']:2d}, within-1 {wc['within1']:2d}/{wc['total']:2d} "
+                f"(bias={wc['bias']:+.2f}, MAE={wc['mae']:.2f}; flat 2f+ fronts)"
+            )
         col = block["colour"]
         if col:
             b = col["blind_lono"]

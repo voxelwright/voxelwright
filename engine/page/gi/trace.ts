@@ -232,6 +232,25 @@ fn cs_trace_gi(@builtin(global_invocation_id) gid: vec3u) {
         }
       }
     }
+    // On oblique vertical walls slicing diagonally across axis-aligned Cascade voxels, neighbouring voxels of
+    // the same flat plane protrude up to activeVox * (|nx| + |ny| + |nz|) ahead of worldPos, creating
+    // periodic sawtooth self-occlusion bands every activeVox / min(|nx|, |nz|). Clear past that staircase
+    // envelope along +n only when the destination cell is open air strictly between the wall plane and the
+    // camera plane (dot(toEye, n) - 0.5), keeping narrow corridors and sealed rooms leak-free while leaving
+    // axis-aligned walls, floors, and ceilings completely untouched.
+    let anRot = abs(n);
+    if (anRot.y < 0.5 && min(anRot.x, anRot.z) > 0.04) {
+      let rotClear = activeVox * (anRot.x + anRot.y + anRot.z + 0.08);
+      if (rotClear < dot(toEye, n) - 0.5 && dot(startPos - worldPos, n) < rotClear) {
+        let candRot = worldPos + n * rotClear;
+        let relRot = vec3i(floor((candRot - activeOrigin) / activeVox));
+        if (all(relRot >= vec3i(1)) && all(relRot < dimI - vec3i(1))) {
+          if (loadCascadeMip(startC, vec3i(toroidalCoord(origA.xyz + relRot, dimU)), 0).a < 0.5) {
+            startPos = candRot;
+          }
+        }
+      }
+    }
   }
   let basis = makeBasis(n);
 

@@ -131,12 +131,21 @@ pub fn apply_paint_overrides(p: &mut Paint, site: &Site) {
         p.shade = kind(material(p.shade), shade_ci);
         let trim_mat = material(p.trim);
         let garage_only = site.floors == 0 && site.house_trade() == HouseTrade::Garages;
+        let dark_sash = site.extras.has2(ORN2_DARK_SASH)
+            || garage_only
+            || mat == CONCRETE
+            || site.extras.has(ORN_ARCHED_LINTELS);
         if trim_mat == STEEL {
-            // Stucco-clad multi-storey modern flats carry light off-white frames (matching 84% of SF stucco),
-            // while raw concrete walls and single-storey commercial garages keep dark steel trim/frames.
-            let light_stucco_frame = mat == PLASTER && !garage_only;
-            p.trim = kind(STEEL, if light_stucco_frame { grey(2) } else if dark { grey(4) } else { grey(12) });
-            p.sash = p.trim;
+            // Multi-storey light-sash stucco flats use matte crisp white frames (no metallic blue/lilac cast),
+            // while dark-sash eras/uses (1980-on anodized, concrete, civic/commercial, 1f garages) keep dark steel.
+            let light_stucco_frame = mat == PLASTER && !dark_sash;
+            if light_stucco_frame {
+                p.trim = kind(CONCRETE, WHITE);
+                p.sash = kind(WOOD, WHITE);
+            } else {
+                p.trim = kind(STEEL, if dark { grey(4) } else { grey(12) });
+                p.sash = p.trim;
+            }
         } else {
             let trim_ci = if dark {
                 colour(3, 0)
@@ -146,15 +155,19 @@ pub fn apply_paint_overrides(p: &mut Paint, site: &Site) {
                 colour(3, 0)
             };
             p.trim = kind(trim_mat, trim_ci);
-            if mat == PLASTER && !garage_only && !site.extras.has(ORN_ARCHED_LINTELS) {
-                p.sash = kind(WOOD, colour(3, 0));
+            if dark_sash {
+                p.sash = kind(WOOD, grey(12));
+            } else if matches!(mat, PLASTER | BRICK | WOOD) {
+                p.sash = kind(WOOD, WHITE);
             }
         }
         // Harmonise wood-clad accents/sashes/shop doors with real surveyed `wall_ci`: painted SF clapboard
-        // carries crisp cream/white wood window sashes instead of black frames.
+        // carries crisp white wood window sashes unless explicitly marked dark.
         if mat == WOOD {
             p.accent = kind(WOOD, shade_ci);
-            p.sash = kind(WOOD, colour(3, 0));
+            if !dark_sash {
+                p.sash = kind(WOOD, WHITE);
+            }
             p.shop = kind(WOOD, if dark { grey(11) } else { grey(2) });
             p.shop_light = p.trim;
         }
@@ -1287,57 +1300,76 @@ pub fn plan_upper_layout(site: &Site, choices: &HouseChoices, w: i16, d: i16, co
     if bay_mode == EffectiveBay::None {
         let mut front_wins = Vec::new();
         let arched_narrow = choices.window.arched_lintels && choices.window.extra != WindowExtra::Tripartite;
-        if w >= 160 && (site.extras.bay_cols > 0 || (site.has_data_overrides() && !has_turret)) {
-            // Symmetric, equal-width window column rhythm across the full flat front facade (either explicit
-            // VLM `bay_cols` or data-driven equal columns so side-entry stairs never create lopsided fronts).
+        let min_sym_w = if arched_narrow { 140 } else { 160 };
+        if w >= min_sym_w && (site.extras.bay_cols > 0 || (site.has_data_overrides() && !has_turret)) {
+            // Symmetric, equal-width window rhythm across flat front facades:
+            //  - Multi-storey (3f+) arched masonry facades (`arched_narrow && floors >= 2`) group slender arches
+            //    into pairs separated by solid stucco piers (`bf0ca69a464491a8` Romanesque/Italianate pattern).
+            //  - 1-2 storey arched chapels/halls (`arched_narrow && floors <= 1`) space single tall arches evenly.
+            //  - Wide non-arched fronts smoothly ramp structural bay pitch from narrow (< 8 m) to wide (>= 16 m)
+            //    so wide facades show rhythmic bay groups with masonry piers instead of overcrowding.
             let lo = turret_clear.max(WALL + 18);
             let hi = w - WALL - 18;
             let span = (hi - lo).max(40);
-            let n = if site.extras.bay_cols > 0 {
-                i16::from(site.extras.bay_cols.clamp(1, 8))
-            } else if arched_narrow {
-                ((f32::from(span) / 104.0).round() as i16).clamp(1, 10)
-            } else if choices.window.extra == WindowExtra::Tripartite {
-                ((f32::from(span) / 148.0).round() as i16).clamp(1, 8)
-            } else {
-                match win_mode {
-                    EffectiveWin::Grouped => ((f32::from(span) / 132.0).round() as i16).clamp(1, 10),
-                    EffectiveWin::Ribbon => ((f32::from(span) / 168.0).round() as i16).clamp(1, 8),
-                    EffectiveWin::RecessedSash => ((f32::from(span) / 124.0).round() as i16).clamp(1, 12),
-                    EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => ((f32::from(span) / 112.0).round() as i16).clamp(1, 12),
+            if arched_narrow && site.extras.bay_cols == 0 && site.floors >= 2 && span >= 96 {
+                let n_groups = ((f32::from(span) / 160.0).round() as i16).clamp(1, 6);
+                let cell = span / n_groups;
+                let pair_w = 34.min((cell / 2 - 12).max(26)) & !1;
+                let half_sep = (pair_w / 2 + 6).min((cell / 4).max(pair_w / 2 + 4));
+                for i in 0..n_groups {
+                    let gc = lo + (i32::from(span) * i32::from(2 * i + 1) / i32::from(2 * n_groups)) as i16;
+                    front_wins.push(UpperWinSpec { at: gc - half_sep, w: pair_w, panes: 1, paired: false });
+                    front_wins.push(UpperWinSpec { at: gc + half_sep, w: pair_w, panes: 1, paired: false });
                 }
-            };
-            let cell = span / n;
-            for i in 0..n {
-                let at = lo + (i32::from(span) * i32::from(2 * i + 1) / i32::from(2 * n)) as i16;
-                let spec = if arched_narrow {
-                    let ww = 42.min((cell - 20).max(28)) & !1;
-                    UpperWinSpec { at, w: ww, panes: 1, paired: false }
+            } else {
+                let wide_t = ((f32::from(span) - 260.0) / 340.0).clamp(0.0, 1.0);
+                let n = if site.extras.bay_cols > 0 {
+                    i16::from(site.extras.bay_cols.clamp(1, 8))
+                } else if arched_narrow {
+                    ((f32::from(span) / 124.0).round() as i16).clamp(1, 8)
                 } else if choices.window.extra == WindowExtra::Tripartite {
-                    let ww = (cell - 22).clamp(64, 108) & !1;
-                    UpperWinSpec { at, w: ww, panes: 3, paired: false }
+                    ((f32::from(span) / (148.0 + 24.0 * wide_t)).round() as i16).clamp(1, 6)
                 } else {
-                    match win_mode {
-                        EffectiveWin::Ribbon => {
-                            let ww = (cell - 20).clamp(64, 180) & !1;
-                            UpperWinSpec { at, w: ww, panes: (ww / 44).clamp(2, 5), paired: false }
-                        }
-                        EffectiveWin::Grouped => {
-                            let ww = (cell - 26).clamp(54, 108) & !1;
-                            UpperWinSpec { at, w: ww, panes: if ww >= 82 { 3 } else { 2 }, paired: false }
-                        }
-                        EffectiveWin::RecessedSash => {
-                            let paired = cell >= 116;
-                            let ww = if paired { 66.min(cell - 28) } else { 40.min((cell - 20).max(28)) } & !1;
-                            UpperWinSpec { at, w: ww, panes: 1, paired }
-                        }
-                        EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => {
-                            let ww = 38.min((cell - 20).max(26)) & !1;
-                            UpperWinSpec { at, w: ww, panes: 1, paired: false }
-                        }
-                    }
+                    let pitch = match win_mode {
+                        EffectiveWin::Grouped => 132.0 + 52.0 * wide_t,
+                        EffectiveWin::Ribbon => 168.0 + 28.0 * wide_t,
+                        EffectiveWin::RecessedSash => 132.0 + 60.0 * wide_t,
+                        EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => 120.0 + 48.0 * wide_t,
+                    };
+                    ((f32::from(span) / pitch).round() as i16).clamp(1, 10)
                 };
-                front_wins.push(spec);
+                let cell = span / n;
+                for i in 0..n {
+                    let at = lo + (i32::from(span) * i32::from(2 * i + 1) / i32::from(2 * n)) as i16;
+                    let spec = if arched_narrow {
+                        let ww = 42.min((cell - 20).max(28)) & !1;
+                        UpperWinSpec { at, w: ww, panes: 1, paired: false }
+                    } else if choices.window.extra == WindowExtra::Tripartite {
+                        let ww = (cell - 24).clamp(64, 108) & !1;
+                        UpperWinSpec { at, w: ww, panes: 3, paired: false }
+                    } else {
+                        match win_mode {
+                            EffectiveWin::Ribbon => {
+                                let ww = (cell - 24).clamp(64, 156) & !1;
+                                UpperWinSpec { at, w: ww, panes: (ww / 44).clamp(2, 4), paired: false }
+                            }
+                            EffectiveWin::Grouped => {
+                                let ww = (cell - 28).clamp(54, 108) & !1;
+                                UpperWinSpec { at, w: ww, panes: if ww >= 82 { 3 } else { 2 }, paired: false }
+                            }
+                            EffectiveWin::RecessedSash => {
+                                let paired = cell >= 116;
+                                let ww = if paired { 72.min(cell - 32) } else { 40.min((cell - 20).max(28)) } & !1;
+                                UpperWinSpec { at, w: ww, panes: 1, paired }
+                            }
+                            EffectiveWin::EdwardianSash | EffectiveWin::VictorianSash => {
+                                let ww = 40.min((cell - 22).max(26)) & !1;
+                                UpperWinSpec { at, w: ww, panes: 1, paired: false }
+                            }
+                        }
+                    };
+                    front_wins.push(spec);
+                }
             }
         } else {
             for (span, is_corner_wing) in [(left_span, corner && !has_turret), (right_span, false)] {

@@ -226,6 +226,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       getWater: () => gpuSvc.pipelines!.water,
       getRubble: () => worldUi.rubble,
       getGrass: () => worldUi.grass,
+      getRoadEpoch: () => shell.core.bay_road_epoch?.() ?? 0,
       getGroundTrails: () => gpuSvc.pipelines?.groundTrails ?? null,
       ensureGroundTrails: () => { if (gpuSvc.pipelines?.shaders.ready) void gpuSvc.pipelines.ensureGroundTrails() },
       getBrickSurface: () => gpuSvc.pipelines?.brickSurface ?? null,

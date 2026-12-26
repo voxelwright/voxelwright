@@ -53,6 +53,8 @@ pub const ORN2_BRACKET: u8 = 1 << 3;
 pub const ORN2_PLANT: u8 = 1 << 4;
 pub const ORN2_BALCONY: u8 = 1 << 5;
 pub const ORN2_SHUTTERS: u8 = 1 << 6;
+/// Explicit dark window sash / trim preference (era/use/cladding-driven: e.g. 1980-on anodized frames, commercial/concrete).
+pub const ORN2_DARK_SASH: u8 = 1 << 7;
 
 /// Extended roofline geometry encoded in `HouseExtras::roof_extra` (`HSX1`/`HSX2` byte 0).
 #[repr(u8)]
