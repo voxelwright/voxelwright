@@ -2547,6 +2547,34 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertTrue(0.24 <= share <= 0.56, f"residential corner side-garage share must be ~40% (got {total_gar}/{len(all_res)} = {share:.2f})")
         self.assertEqual(by_id[b_ind["id"]].get("sideGround"), "plain")
 
+    def test_round6a_hip_roofs_not_emitted_by_baker_yet(self):
+        # Round 6A (#2580): Hipped (4) and HipBand (8) geometry exist in Rust with high-nibble rise encoding,
+        # but the baker MUST NOT emit them automatically yet after the 40-building locked validation failed.
+        buildings = []
+        outlines = {}
+        for i in range(12):
+            fl = 1 if i < 6 else 2
+            v = make_rect_verts(520000 + i * 240, 672000, 80, 140, street_sides=("front",), eave_abs=546 if fl == 1 else 566)
+            o = make_outline_row(v, base=500, wall=bt.PLASTER | (46 << 8))
+            b = make_building_from_outline(
+                3000 + i, o, hood="Sunset/Parkside", year_built=1950, era="1946-1979",
+                use="house", units=1, storeys_assessor=fl, storeys_measured=fl, eave_m=4.6 if fl == 1 else 6.6, width_m=8.0,
+            )
+            outlines[hp.key_of(b["id"])] = o
+            buildings.append(b)
+        census = {"version": 1, "release": "rel-6a", "splits": {"multi": {"buildings": buildings}}}
+        recs, _, _ = bh.bake_houses(census, outlines, lambda x, z: 500.0, splits=("multi",), mode="priors-only")
+        for r in recs:
+            re_code = int(r.get("roofExtra") or 0) & 0x0F
+            self.assertNotIn(re_code, (bh.ROOF_EXTRA_HIPPED, bh.ROOF_EXTRA_HIP_BAND), f"baker must not auto-emit hip roofs yet: {r['id']}")
+        # Verify hand-set high-nibble roofExtra encodes identically in Python and Node (`HSX2` byte 0).
+        hand = [dict(recs[0], roofExtra=bh.ROOF_EXTRA_HIPPED | (10 << 4)), dict(recs[1], roofExtra=bh.ROOF_EXTRA_HIP_BAND | (8 << 4))]
+        py_bytes = bh.encode_hse1_bytes(hand)
+        self.assertIn(b"HSX2", py_bytes)
+        hsx2_off = py_bytes.index(b"HSX2") + 8
+        self.assertEqual(py_bytes[hsx2_off], 0xA4)
+        self.assertEqual(py_bytes[hsx2_off + 16], 0x88)
+
 
 def _write_ok_quality(col_path, rows):
     """Write a clean passing sibling `quality.json` for synthetic `colours.jsonl` test fixtures."""

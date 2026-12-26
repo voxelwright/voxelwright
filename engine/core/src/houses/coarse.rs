@@ -1,7 +1,7 @@
 //! The 80 and 160 cm clipmap levels. Reuse the style's plan and paint, without
 //! constructing the rooms, solids, spatial indices or fitting records.
 use super::common::{self, EffectiveBay, PlacedBay};
-use super::record::{BACK, FRONT, LEFT, ORN_SECONDARY_WING, RIGHT};
+use super::record::{BACK, FRONT, LEFT, ORN_SECONDARY_WING, RIGHT, RoofExtra};
 use super::{HouseStyle, HouseTrade, Q, RoofAccess, SideGround, Site};
 use crate::kinds::*;
 use crate::tree::Kind;
@@ -90,8 +90,9 @@ impl CoarseShell {
         }
         let first = plan.first() as f32 / Q;
         let roof = plan.roof() as f32 / Q;
+        let roof_kind = site.extras.roof_kind();
         let access = common::top_flight_params(&plan)
-            .filter(|_| !site.extras.has(ORN_SECONDARY_WING))
+            .filter(|_| !site.extras.has(ORN_SECONDARY_WING) && !matches!(roof_kind, RoofExtra::GablePeak | RoofExtra::Hipped))
             .map(|(_, _, end, from)| {
                 let hatch = site.extras.roof_access_kind() == RoofAccess::Hatch && site.floors <= 2;
                 let [l, r] = plan.stair;
@@ -108,6 +109,11 @@ impl CoarseShell {
                     roof + if hatch { 0.45 } else { 2.55 },
                 ]
             });
+        let roof_peak = match roof_kind {
+            RoofExtra::Hipped => plan.roof() + 6 + super::fittings::hipped_rise(site.extras.roof_rise_q()),
+            RoofExtra::HipBand => plan.roof() + 6 + super::fittings::hip_band_rise(site.extras.roof_rise_q()),
+            _ => plan.top(),
+        };
         let bottom = f32::from(*site.ground_knots().iter().flatten().min().unwrap()) * 0.01;
         Self {
             origin: [dx * c + dz * s, dz * c - dx * s],
@@ -116,7 +122,7 @@ impl CoarseShell {
             first,
             storey: (roof - first) / site.floors.max(1) as f32,
             roof,
-            rim: plan.top() as f32 / Q,
+            rim: plan.top().max(roof_peak) as f32 / Q,
             access,
             wall: paint.body,
             deck: paint.roof,

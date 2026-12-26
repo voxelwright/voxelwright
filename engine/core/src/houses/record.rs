@@ -142,7 +142,7 @@ pub enum RoofExtra {
     Pediment = 2,
     /// Steep dark-slate mansard attic roof skirt with dormers and iron cresting.
     Mansard = 3,
-    /// Four-sided hipped roof (reserved).
+    /// Four-sided pitched hipped shingle roof (`eave_2dm` = gutter, high nibble of `roof_extra` = rise in 20 cm steps).
     Hipped = 4,
     /// Spanish / Mediterranean overhanging terracotta barrel-tile eave skirt.
     TileEave = 5,
@@ -150,12 +150,14 @@ pub enum RoofExtra {
     ShapedParapet = 6,
     /// Upturned corner eave / pagoda trim (reserved).
     PagodaEave = 7,
+    /// Plain sloping front/side shingle hipped band following projecting bays over a flat rear deck (no dormers/cresting).
+    HipBand = 8,
 }
 
 impl RoofExtra {
     #[inline]
     pub const fn from_u8(v: u8) -> Self {
-        match v {
+        match v & 0x0F {
             1 => Self::GablePeak,
             2 => Self::Pediment,
             3 => Self::Mansard,
@@ -163,6 +165,7 @@ impl RoofExtra {
             5 => Self::TileEave,
             6 => Self::ShapedParapet,
             7 => Self::PagodaEave,
+            8 => Self::HipBand,
             _ => Self::Auto,
         }
     }
@@ -170,7 +173,17 @@ impl RoofExtra {
     /// Whether this roofline extra currently has dedicated 3D voxel geometry implemented.
     #[inline]
     pub const fn is_drawn(self) -> bool {
-        matches!(self, Self::Auto | Self::GablePeak | Self::Pediment | Self::Mansard | Self::TileEave | Self::ShapedParapet)
+        matches!(
+            self,
+            Self::Auto
+                | Self::GablePeak
+                | Self::Pediment
+                | Self::Mansard
+                | Self::Hipped
+                | Self::TileEave
+                | Self::ShapedParapet
+                | Self::HipBand
+        )
     }
 }
 
@@ -446,7 +459,14 @@ impl HouseExtras {
 
     #[inline]
     pub const fn roof_kind(&self) -> RoofExtra {
-        RoofExtra::from_u8(self.roof_extra)
+        RoofExtra::from_u8(self.roof_extra & 0x0F)
+    }
+
+    /// Optional roof vertical rise in quarter cells encoded in the high nibble of `roof_extra`
+    /// (`0` = style/roof default, `1..=15` in `20 cm` = `8 q` steps up to `3.0 m`).
+    #[inline]
+    pub const fn roof_rise_q(&self) -> i16 {
+        ((self.roof_extra >> 4) as i16) * 8
     }
 
     #[inline]

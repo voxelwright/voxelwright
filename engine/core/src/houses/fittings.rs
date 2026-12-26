@@ -152,7 +152,7 @@ pub struct Bay {
 
 impl Bay {
     /// The box of a band round it, `e` further out than its walls.
-    fn band(&self, kind: Kind, y: [i16; 2], e: i16) -> Solid {
+    pub fn band(&self, kind: Kind, y: [i16; 2], e: i16) -> Solid {
         let wide = self.w / 2 + (f32::from(e) * std::f32::consts::SQRT_2).round() as i16;
         Solid::new(kind, [-wide, wide], y, [-self.out - e, INTO]).form(CANT, self.out + e, 0)
     }
@@ -334,7 +334,7 @@ pub struct SquareBay {
 }
 
 impl SquareBay {
-    fn band(&self, kind: Kind, y: [i16; 2], e: i16) -> Solid {
+    pub fn band(&self, kind: Kind, y: [i16; 2], e: i16) -> Solid {
         let s = self.w / 2 + e;
         Solid::new(kind, [-s, s], y, [-self.out - e, INTO])
     }
@@ -475,7 +475,7 @@ pub struct RoundBay {
 }
 
 impl RoundBay {
-    fn band(&self, kind: Kind, y: [i16; 2], e: i16) -> Solid {
+    pub fn band(&self, kind: Kind, y: [i16; 2], e: i16) -> Solid {
         let s = (self.w / 2 + e).max(12);
         let out = (self.out + e).max(8);
         Solid::new(kind, [-s, s], y, [-out, INTO]).form(BOW, 0, 0)
@@ -1742,6 +1742,259 @@ pub fn mansard_roof(b: &mut Builder, p: &Paint, w: i16, d: i16, roof_y: i16, cor
     }
     if back_street && !seam(BACK) {
         b.at(f32::from(w), 0.0, f32::from(d), 4, |b| emit_face(b, [0, w], false));
+    }
+}
+
+/// Realistic SF composition-shingle tone for hipped roofs and front hip bands.
+#[inline]
+fn hip_shingle_kind(seed: u32) -> Kind {
+    match seed % 3 {
+        0 => kind(ROOFING, grey(10)),
+        1 => kind(ROOFING, colour(1, 9)),
+        _ => kind(ROOFING, colour(10, 9)),
+    }
+}
+
+/// Resolved rise in quarter cells for a plain front/side shingle [`RoofExtra::HipBand`].
+#[inline]
+pub fn hip_band_rise(raw_rise_q: i16) -> i16 {
+    let base = if raw_rise_q > 0 { raw_rise_q } else { 40 };
+    base.clamp(24, 108)
+}
+
+/// Horizontal run (depth in quarter cells) of a plain front/side shingle [`RoofExtra::HipBand`].
+#[inline]
+pub fn hip_band_run(rise: i16, depth: i16) -> i16 {
+    (rise * 3 / 2).clamp(44, 104).min((depth - 80).max(44))
+}
+
+/// Resolved rise in quarter cells for a 4-sided full [`RoofExtra::Hipped`] roof.
+#[inline]
+pub fn hipped_rise(raw_rise_q: i16) -> i16 {
+    let base = if raw_rise_q > 0 { raw_rise_q } else { 72 };
+    base.clamp(28, 120)
+}
+
+/// Pack `run` (`0..=4095`) and 4-bit sloping-side mask (`1=FRONT, 2=LEFT, 4=RIGHT, 8=BACK`) into `HIP`'s `p[1]`.
+#[inline]
+fn pack_hip_param(run: i16, mask: u8) -> i16 {
+    (((run.max(0) as u16) & 0x0FFF) | (u16::from(mask & 0x0F) << 12)) as i16
+}
+
+/// Simple 4-sided pitched shingle hipped roof (`RoofExtra::Hipped`, #2580) rising cleanly from gutter `roof_y`
+/// with overhanging street eaves (`30 cm`), exact 45-degree hip ridges, and a horizontal central ridge cap.
+#[allow(clippy::too_many_arguments)]
+pub fn hipped_roof(
+    b: &mut Builder,
+    p: &Paint,
+    w: i16,
+    d: i16,
+    roof_y: i16,
+    raw_rise_q: i16,
+    corner: bool,
+    right_street: bool,
+    back_street: bool,
+    seam_mask: u8,
+    seed: u32,
+) {
+    let seam = |side: usize| (seam_mask >> side) & 1 != 0;
+    let rise = hipped_rise(raw_rise_q);
+    let ov = 12i16; // 30 cm overhanging bungalow eave strictly on exposed street sides
+    let lo_a = if corner && !seam(LEFT) { -ov } else { 0 };
+    let hi_a = if right_street && !seam(RIGHT) { w + ov } else { w };
+    let lo_o = if !seam(FRONT) { -ov } else { 0 };
+    let hi_o = if back_street && !seam(BACK) { d + ov } else { d };
+    let shingle = hip_shingle_kind(seed);
+
+    // Crisp painted fascia & recessed shadow soffit along the overhanging perimeter eaves.
+    if !seam(FRONT) {
+        b.put(Solid::new(p.trim, [lo_a, hi_a], [roof_y - 4, roof_y + 2], [lo_o, 2]).fine().seen(ALL));
+        b.put(Solid::new(p.shade, [lo_a, hi_a], [roof_y - 6, roof_y - 4], [lo_o + 2, 0]).fine().seen(0b11));
+    }
+    if corner && !seam(LEFT) {
+        b.put(Solid::new(p.trim, [lo_a, 2], [roof_y - 4, roof_y + 2], [lo_o, hi_o]).fine().seen(ALL));
+        b.put(Solid::new(p.shade, [lo_a + 2, 0], [roof_y - 6, roof_y - 4], [lo_o, hi_o]).fine().seen(0b11));
+    }
+    if right_street && !seam(RIGHT) {
+        b.put(Solid::new(p.trim, [w - 2, hi_a], [roof_y - 4, roof_y + 2], [lo_o, hi_o]).fine().seen(ALL));
+        b.put(Solid::new(p.shade, [w, hi_a - 2], [roof_y - 6, roof_y - 4], [lo_o, hi_o]).fine().seen(0b11));
+    }
+    if back_street && !seam(BACK) {
+        b.put(Solid::new(p.trim, [lo_a, hi_a], [roof_y - 4, roof_y + 2], [d - 2, hi_o]).fine().seen(ALL));
+        b.put(Solid::new(p.shade, [lo_a, hi_a], [roof_y - 6, roof_y - 4], [d, hi_o - 2]).fine().seen(0b11));
+    }
+
+    // Main 4-sided pitched shingle hipped volume (`HIP`, uniform 4-way pitch meeting at central ridge).
+    b.put(Solid::new(shingle, [lo_a, hi_a], [roof_y, roof_y + 4], [lo_o, hi_o]).form(HIP, rise, 0).fine().seen(ALL));
+
+    // Subtle ridge cap shingle course along the central horizontal crest.
+    let span_a = hi_a - lo_a;
+    let span_o = hi_o - lo_o;
+    let cap_k = kind(ROOFING, grey(11));
+    if span_a >= span_o {
+        let half_o = span_o / 2;
+        let o_mid = (lo_o + hi_o) / 2;
+        let r0 = lo_a + half_o;
+        let r1 = (hi_a - half_o).max(r0 + 4);
+        b.put(Solid::new(cap_k, [r0, r1], [roof_y + rise + 2, roof_y + rise + 6], [o_mid - 3, o_mid + 3]).fine().seen(0b111));
+    } else {
+        let half_a = span_a / 2;
+        let a_mid = (lo_a + hi_a) / 2;
+        let r0 = lo_o + half_a;
+        let r1 = (hi_o - half_a).max(r0 + 4);
+        b.put(Solid::new(cap_k, [a_mid - 3, a_mid + 3], [roof_y + rise + 2, roof_y + rise + 6], [r0, r1]).fine().seen(0b111));
+    }
+}
+
+/// Plain sloping front/exposed-side shingle hipped roof band (`RoofExtra::HipBand`, #2580):
+/// rises from gutter `roof_y` over a flat rear deck with NO dormers and NO iron cresting,
+/// following projecting bays/halves with exact 45-degree hipped returns and valleys.
+#[allow(clippy::too_many_arguments)]
+pub fn hip_band_roof(
+    b: &mut Builder,
+    p: &Paint,
+    w: i16,
+    d: i16,
+    roof_y: i16,
+    raw_rise_q: i16,
+    corner: bool,
+    right_street: bool,
+    back_street: bool,
+    seam_mask: u8,
+    bays: &[super::common::PlacedBay],
+    seed: u32,
+) {
+    let seam = |side: usize| (seam_mask >> side) & 1 != 0;
+    let rise = hip_band_rise(raw_rise_q);
+    let band_run = hip_band_run(rise, d);
+    let ov = 8i16; // 20 cm crisp gutter/fascia overhang on exposed street edges
+    let shingle = hip_shingle_kind(seed);
+    let left_open = corner && !seam(LEFT);
+    let right_open = right_street && !seam(RIGHT);
+    let front_open = !seam(FRONT);
+    let back_open = back_street && !seam(BACK);
+    let left_ov = if left_open { -ov } else { 0 };
+    let right_ov = if right_open { w + ov } else { w };
+
+    // 1. Main street front sloping shingle band (45-deg miter at exposed corners, straight at party walls).
+    if front_open {
+        b.put(Solid::new(p.trim, [left_ov, right_ov], [roof_y - 4, roof_y + 2], [-ov, 2]).fine().seen(ALL));
+        b.put(Solid::new(p.shade, [left_ov, right_ov], [roof_y - 6, roof_y - 4], [-ov + 2, 0]).fine().seen(0b11));
+        let front_mask = 1u8 | if left_open { 2 } else { 0 } | if right_open { 4 } else { 0 };
+        b.put(
+            Solid::new(shingle, [left_ov, right_ov], [roof_y, roof_y + 4], [-ov, band_run])
+                .form(HIP, rise, pack_hip_param(band_run, front_mask))
+                .fine()
+                .seen(ALL),
+        );
+    }
+
+    // 2. Exposed side-street shingle returns seamlessly overlapping the 45-deg corner hip triangle.
+    if left_open {
+        let side_o_lo = if front_open { -ov } else { 0 };
+        let side_o_hi = if back_open { d + ov } else { d };
+        b.put(Solid::new(p.trim, [-ov, 2], [roof_y - 4, roof_y + 2], [side_o_lo, side_o_hi]).fine().seen(ALL));
+        b.put(Solid::new(p.shade, [-ov + 2, 0], [roof_y - 6, roof_y - 4], [side_o_lo, side_o_hi]).fine().seen(0b11));
+        let side_mask = 2u8 | if front_open { 1 } else { 0 } | if back_open { 8 } else { 0 };
+        b.put(
+            Solid::new(shingle, [-ov, band_run], [roof_y, roof_y + 4], [side_o_lo, side_o_hi])
+                .form(HIP, rise, pack_hip_param(band_run, side_mask))
+                .fine()
+                .seen(ALL),
+        );
+    }
+    if right_open {
+        let side_o_lo = if front_open { -ov } else { 0 };
+        let side_o_hi = if back_open { d + ov } else { d };
+        b.put(Solid::new(p.trim, [w - 2, w + ov], [roof_y - 4, roof_y + 2], [side_o_lo, side_o_hi]).fine().seen(ALL));
+        b.put(Solid::new(p.shade, [w, w + ov - 2], [roof_y - 6, roof_y - 4], [side_o_lo, side_o_hi]).fine().seen(0b11));
+        let side_mask = 4u8 | if front_open { 1 } else { 0 } | if back_open { 8 } else { 0 };
+        b.put(
+            Solid::new(shingle, [w - band_run, w + ov], [roof_y, roof_y + 4], [side_o_lo, side_o_hi])
+                .form(HIP, rise, pack_hip_param(band_run, side_mask))
+                .fine()
+                .seen(ALL),
+        );
+    }
+
+    // 3. Projecting bays / projecting halves: union hipped bay extensions directly into the main shingle band
+    //    so flush lot-edge halves stay straight at the party wall and inner cheeks form crisp 45-deg hips & valleys.
+    for pb in bays {
+        if pb.mode == super::common::EffectiveBay::None || pb.out < 8 {
+            continue;
+        }
+        match usize::from(pb.side) {
+            FRONT if front_open => {
+                let b0 = (pb.at - pb.w / 2).max(0);
+                let b1 = (pb.at + pb.w / 2).min(w);
+                if b1 - b0 < 24 {
+                    continue;
+                }
+                let flush_l = b0 <= 12 && !left_open;
+                let flush_r = b1 >= w - 12 && !right_open;
+                let bay_a0 = if flush_l { 0 } else if left_open { (b0 - ov).max(-ov) } else { (b0 - ov).max(0) };
+                let bay_a1 = if flush_r { w } else if right_open { (b1 + ov).min(w + ov) } else { (b1 + ov).min(w) };
+                let bay_o0 = -pb.out - ov;
+                let bay_o1 = band_run;
+                // Continuous crisp fascia & soffit stepping forward around the projecting bay eave.
+                b.put(Solid::new(p.trim, [bay_a0, bay_a1], [roof_y - 4, roof_y + 2], [bay_o0, bay_o0 + 10]).fine().seen(ALL));
+                b.put(Solid::new(p.shade, [bay_a0, bay_a1], [roof_y - 6, roof_y - 4], [bay_o0 + 2, -pb.out + 2]).fine().seen(0b11));
+                if !flush_l {
+                    b.put(Solid::new(p.trim, [bay_a0, (bay_a0 + 10).min(bay_a1)], [roof_y - 4, roof_y + 2], [bay_o0, 0]).fine().seen(ALL));
+                }
+                if !flush_r {
+                    b.put(Solid::new(p.trim, [(bay_a1 - 10).max(bay_a0), bay_a1], [roof_y - 4, roof_y + 2], [bay_o0, 0]).fine().seen(ALL));
+                }
+                let bay_mask = 1u8 | if !flush_l { 2 } else { 0 } | if !flush_r { 4 } else { 0 };
+                b.put(
+                    Solid::new(shingle, [bay_a0, bay_a1], [roof_y, roof_y + 4], [bay_o0, bay_o1])
+                        .form(HIP, rise, pack_hip_param(band_run, bay_mask))
+                        .fine()
+                        .seen(ALL),
+                );
+            }
+            LEFT if left_open => {
+                let b0 = (pb.at - pb.w / 2).max(0);
+                let b1 = (pb.at + pb.w / 2).min(d);
+                if b1 - b0 < 24 {
+                    continue;
+                }
+                let flush_f = b0 <= 12 && !front_open;
+                let flush_b = b1 >= d - 12 && !back_open;
+                let bay_o0 = if flush_f { 0 } else if front_open { (b0 - ov).max(-ov) } else { (b0 - ov).max(0) };
+                let bay_o1 = if flush_b { d } else if back_open { (b1 + ov).min(d + ov) } else { (b1 + ov).min(d) };
+                let bay_a0 = -pb.out - ov;
+                b.put(Solid::new(p.trim, [bay_a0, bay_a0 + 10], [roof_y - 4, roof_y + 2], [bay_o0, bay_o1]).fine().seen(ALL));
+                let bay_mask = 2u8 | if !flush_f { 1 } else { 0 } | if !flush_b { 8 } else { 0 };
+                b.put(
+                    Solid::new(shingle, [bay_a0, band_run], [roof_y, roof_y + 4], [bay_o0, bay_o1])
+                        .form(HIP, rise, pack_hip_param(band_run, bay_mask))
+                        .fine()
+                        .seen(ALL),
+                );
+            }
+            RIGHT if right_open => {
+                let b0 = (pb.at - pb.w / 2).max(0);
+                let b1 = (pb.at + pb.w / 2).min(d);
+                if b1 - b0 < 24 {
+                    continue;
+                }
+                let flush_f = b0 <= 12 && !front_open;
+                let flush_b = b1 >= d - 12 && !back_open;
+                let bay_o0 = if flush_f { 0 } else if front_open { (b0 - ov).max(-ov) } else { (b0 - ov).max(0) };
+                let bay_o1 = if flush_b { d } else if back_open { (b1 + ov).min(d + ov) } else { (b1 + ov).min(d) };
+                let bay_a1 = w + pb.out + ov;
+                b.put(Solid::new(p.trim, [bay_a1 - 10, bay_a1], [roof_y - 4, roof_y + 2], [bay_o0, bay_o1]).fine().seen(ALL));
+                let bay_mask = 4u8 | if !flush_f { 1 } else { 0 } | if !flush_b { 8 } else { 0 };
+                b.put(
+                    Solid::new(shingle, [w - band_run, bay_a1], [roof_y, roof_y + 4], [bay_o0, bay_o1])
+                        .form(HIP, rise, pack_hip_param(band_run, bay_mask))
+                        .fine()
+                        .seen(ALL),
+                );
+            }
+            _ => {}
+        }
     }
 }
 

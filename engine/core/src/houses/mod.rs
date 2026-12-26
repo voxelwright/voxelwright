@@ -62,6 +62,9 @@ pub const OCT: u8 = 7;
 pub const ARCH: u8 = 8;
 /// A half-ellipse projecting toward low `o` from `hi.o`, `p[0]` thick (0: solid). Used for curved bow bay windows.
 pub const BOW: u8 = 9;
+/// A 4-sided (or side-masked) hipped roof prism: `p[0]` = rise above `hi.y`, `p[1] & 0x0FFF` = horizontal hip run
+/// (`0`: full hipped ridge `min(half_a, half_o)`), `(p[1] >> 12) & 0xF` = sloping sides mask (`1=low o, 2=low a, 4=high a, 8=high o`, `0=all 4`).
+pub const HIP: u8 = 10;
 
 /// Which cell sizes a solid is drawn in: bit k is cells of `1 << k`.
 pub const NEAREST: u8 = 1;
@@ -154,6 +157,28 @@ impl Solid {
                 }
                 (y0, y1)
             }
+            HIP => {
+                let p1_bits = self.p[1] as u16;
+                let run_raw = f32::from(p1_bits & 0x0FFF);
+                let raw_mask = ((p1_bits >> 12) & 0x0F) as u8;
+                let mask = if raw_mask == 0 { 0b1111 } else { raw_mask };
+                let eff_run = if run_raw > 0.0 { run_raw } else { half_a.min(half_o).max(1.0) };
+                let mut edge = eff_run;
+                if mask & 1 != 0 {
+                    edge = edge.min(o - o0);
+                }
+                if mask & 2 != 0 {
+                    edge = edge.min(a - a0);
+                }
+                if mask & 4 != 0 {
+                    edge = edge.min(a1 - a);
+                }
+                if mask & 8 != 0 {
+                    edge = edge.min(o1 - o);
+                }
+                let t = (edge / eff_run).clamp(0.0, 1.0);
+                (y0, y1 + p * t)
+            }
             _ => (y0, y1),
         };
         (lo < hi).then_some((lo + up, hi + up))
@@ -184,6 +209,9 @@ impl Solid {
                 lo[1] = ends[0].min(ends[1]) - thick;
             }
             hi[1] = ends[0].max(ends[1]);
+        } else if self.form == HIP {
+            let rise = i32::from(self.p[0]);
+            hi[1] = hi[1].max(hi[1] + rise);
         }
         let more = i32::from(self.count.max(1) - 1);
         hi[0] += more * i32::from(self.step[0]);

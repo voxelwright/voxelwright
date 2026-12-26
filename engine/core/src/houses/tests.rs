@@ -1924,11 +1924,11 @@ fn step3_side_ground_balconies_richer_roofs_entries_and_tripartite() {
         .count();
     assert!(balc_steel > 20, "ORN2_BALCONY must emit wrought-iron steel railing at o ~ -0.28 m, got {balc_steel}");
 
-    // 3. Richer roof forms (`Pediment`, `Mansard`, `TileEave`, `ShapedParapet`) are marked drawn, distinct, and walkable.
-    for extra in [RoofExtra::Pediment, RoofExtra::Mansard, RoofExtra::TileEave, RoofExtra::ShapedParapet] {
+    // 3. Richer roof forms (`Pediment`, `Mansard`, `Hipped`, `TileEave`, `ShapedParapet`, `HipBand`) are marked drawn, distinct, and walkable.
+    for extra in [RoofExtra::Pediment, RoofExtra::Mansard, RoofExtra::Hipped, RoofExtra::TileEave, RoofExtra::ShapedParapet, RoofExtra::HipBand] {
         assert!(extra.is_drawn(), "{extra:?} must report is_drawn() == true");
     }
-    assert!(!RoofExtra::Hipped.is_drawn() && !RoofExtra::PagodaEave.is_drawn());
+    assert!(!RoofExtra::PagodaEave.is_drawn());
 
     let mut s_roof = data_site(HouseStyle::StuccoApartment, [1200, 1800], 2, 0b0011, HouseTrade::Lobby, 0, 36, 0, 0, 83, level_ground(40));
     let h_base_roof = make(&s_roof);
@@ -3976,4 +3976,70 @@ fn r6g_modern_flat_residential_garage_doors_and_frames() {
     s_ind.extras.ornament2 = record::ORN2_DARK_SASH;
     let k_ind = sample_garage(&s_ind);
     assert_eq!(material(k_ind), CONCRETE, "ORN2_DARK_SASH ModernFlat must keep dark concrete garage door (got kind={k_ind})");
+}
+
+#[test]
+fn r6a_hip_band_and_full_hip_roof_geometry() {
+    use crate::kinds::{GLASS, ROOFING, STEEL, material};
+
+    // 1. Plain sloping shingle `HipBand` (`roof_extra = 8 | (8 << 4)` -> 1.6 m rise) on a 2f house with a
+    //    projecting front SquareBay (`Sh22` archetype: w=7.9 m, d=12.3 m, gutter eave_2dm=32 -> 6.4 m, peak ~8.0 m).
+    let mut s_band = data_site(HouseStyle::StuccoApartment, [790, 1230], 1, 0b0001, HouseTrade::Garages, 0, 46, 32, 0, 6101, level_ground(10));
+    s_band.extras.cladding = record::Cladding::Stucco as u8;
+    s_band.extras.bay_extra = record::BayExtra::PlainSquare as u8;
+    s_band.extras.roof_access = record::RoofAccess::Hatch as u8;
+    s_band.extras.roof_extra = 8 | (8 << 4); // HipBand + 1.6 m rise
+    s_band.bays = vec![BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_SQUARE, at: 236, w: 154, out: 28 }];
+    let h_band = make(&s_band);
+    let shell_band = CoarseShell::new(&s_band);
+    let [_, roof_m, _] = shell_band.heights();
+    assert!((roof_m - 6.4).abs() <= 0.15, "HipBand gutter must land on eave_2dm=32 (6.4 m), got {roof_m:.2}");
+
+    // Must follow the projecting bay (`at = 5.90 m`, `o = -0.60 m`) with sloping ROOFING while recessed half at `o = -0.60 m` stays air.
+    let bay_a = 236.0 / Q;
+    let flat_a = 1.6;
+    assert_eq!(material(h_band.kind_at((bay_a, -0.55), roof_m + 0.15, 0.025)), ROOFING, "HipBand must step forward over projecting bay");
+    assert_eq!(h_band.kind_at((flat_a, -0.55), roof_m + 0.15, 0.025), 0, "HipBand must stay clear ahead of recessed half");
+    // Main front band rises smoothly from gutter to `roof_m + 1.6 m` over depth, with NO dormers and NO iron cresting.
+    assert_eq!(material(h_band.kind_at((flat_a, 0.45), roof_m + 0.35, 0.025)), ROOFING, "HipBand front slope must rise in ROOFING");
+    assert_eq!(material(h_band.kind_at((flat_a, 2.20), roof_m + 1.55, 0.025)), ROOFING, "HipBand must reach coded 1.6 m rise");
+    assert_eq!(h_band.kind_at((flat_a, 2.20), roof_m + 2.05, 0.025), 0, "HipBand must not exceed rise + trim");
+    // Rear flat deck behind band stays open and lower than the front shingle ridge.
+    assert_eq!(h_band.kind_at((flat_a, 6.0), roof_m + 0.60, 0.025), 0, "HipBand must keep flat rear deck clear");
+    for ai in 6..74 {
+        for yi in 2..20 {
+            let k = h_band.kind_at((ai as f32 * 0.1, 0.40), roof_m + yi as f32 * 0.1, 0.025);
+            assert_ne!(material(k), GLASS, "Plain HipBand must have no mansard dormers");
+            assert_ne!(material(k), STEEL, "Plain HipBand must have no wrought-iron cresting");
+        }
+    }
+    assert!(shell_band.bounds(0.0)[4] >= roof_m + 1.55, "CoarseShell bounds must enclose HipBand peak");
+    let cells_band = Cells::of(&h_band, &s_band);
+    let walked_band = cells_band.walked(cell([1.8, 0.2, -1.2]));
+    assert!(dark_rooms(&h_band, &walked_band).is_empty(), "HipBand house must remain 100% walkable");
+
+    // 2. Simple 4-sided full hipped roof (`roof_extra = 4 | (10 << 4)` -> 2.0 m rise) on 1f corner bungalow (`Sh08` archetype).
+    let mut s_hip = data_site(HouseStyle::ModernFlat, [980, 2110], 0, 0b0101, HouseTrade::Garages, 0, 46, 23, 0, 6102, level_ground(30));
+    s_hip.extras.cladding = record::Cladding::Stucco as u8;
+    s_hip.extras.roof_extra = 4 | (10 << 4); // Hipped + 2.0 m rise
+    let h_hip = make(&s_hip);
+    let shell_hip = CoarseShell::new(&s_hip);
+    let [_, hip_roof, _] = shell_hip.heights();
+    assert!((hip_roof - 4.6).abs() <= 0.15, "Hipped gutter must land on eave_2dm=23 (4.6 m), got {hip_roof:.2}");
+    // Central horizontal ridge (long axis along `o`, centered at `a = 4.9 m`, `o = 10.5 m`) reaches `hip_roof + 2.0 m`.
+    assert_eq!(material(h_hip.kind_at((4.9, 10.5), hip_roof + 1.95, 0.05)), ROOFING, "Hipped ridge must reach coded 2.0 m rise");
+    assert_eq!(h_hip.kind_at((4.9, 10.5), hip_roof + 2.45, 0.05), 0, "Hipped peak must terminate cleanly above ridge");
+    // All 4 sides slope downward toward the eaves: ROOFING near gutter, air well above near each edge.
+    for (label, pos) in [
+        ("front", (4.9, 0.35)),
+        ("back", (4.9, 20.75)),
+        ("left", (0.35, 10.5)),
+        ("right", (9.45, 10.5)),
+    ] {
+        assert_eq!(material(h_hip.kind_at(pos, hip_roof + 0.12, 0.05)), ROOFING, "Hipped {label} slope missing near eave");
+        assert_eq!(h_hip.kind_at(pos, hip_roof + 1.50, 0.05), 0, "Hipped {label} edge must slope below ridge");
+    }
+    // Non-street party edge (`left` when `streets = FRONT | RIGHT`) must not overhang into neighbour lot (`a < -0.05 m`).
+    assert_eq!(h_hip.kind_at((-0.15, 10.5), hip_roof + 0.05, 0.05), 0, "Hipped party edge must not overhang neighbour");
+    assert!(shell_hip.bounds(0.0)[4] >= hip_roof + 1.95, "CoarseShell bounds must enclose Hipped peak");
 }

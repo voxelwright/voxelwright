@@ -401,7 +401,7 @@ pub enum EffectiveWin {
 
 pub fn effective_parapet(choices: &HouseChoices, site: &Site) -> i16 {
     match choices.roofline.crown {
-        RoofCrown::GablePeak => return 4,
+        RoofCrown::GablePeak | RoofCrown::Hipped | RoofCrown::HipBand => return 4,
         RoofCrown::Mansard => return 8,
         RoofCrown::Pediment => return 28,
         RoofCrown::TileEave => return 32,
@@ -763,10 +763,14 @@ pub fn roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, choices: &Hous
         return;
     }
     let y = plan.roof();
-    // Pitched front-gable roofs (`RoofCrown::GablePeak`) enclose the attic cleanly without flat-roof clutter.
-    if choices.roofline.crown == RoofCrown::GablePeak {
-        let peak = (plan.w / 3).clamp(64, 112);
-        if opts.chimneys && plan.d >= 300 {
+    // Pitched full-coverage roofs (`GablePeak`, `Hipped`) enclose the attic cleanly without flat-roof clutter.
+    if matches!(choices.roofline.crown, RoofCrown::GablePeak | RoofCrown::Hipped) {
+        let peak = if choices.roofline.crown == RoofCrown::Hipped {
+            hipped_rise(site.extras.roof_rise_q())
+        } else {
+            (plan.w / 3).clamp(64, 112)
+        };
+        if opts.chimneys && plan.d >= 300 && choices.roofline.crown == RoofCrown::GablePeak {
             let chimney = b.part("gable chimney".into(), |b| {
                 b.put(Solid::new(kind(BRICK, colour(1, 5)), [-8, 8], [0, 48], [-12, 12]));
                 b.put(Solid::new(kind(CONCRETE, grey(6)), [-10, 10], [46, 50], [-14, 14]).fine());
@@ -953,8 +957,13 @@ pub fn roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, choices: &Hous
         b.put(Solid::new(zinc, [-2, 2], [0, 22], [-2, 2]).form(ROUND, 0, 0).fine().seen(0b11));
         b.put(Solid::new(zinc, [-5, 5], [22, 28], [-5, 5]).form(ROUND, 0, 20).fine().seen(0b11));
     });
+    let hip_band_clear_o = if choices.roofline.crown == RoofCrown::HipBand {
+        hip_band_run(hip_band_rise(site.extras.roof_rise_q()), plan.d) + 20
+    } else {
+        0
+    };
     let n_vents = if site.floors >= 4 { 9u32 } else if site.floors == 0 { 4 } else { 7 };
-    let vent_o0 = if left_wing_wide >= 140 { 130 } else { (bulkhead_o[1] + 64).min(plan.d - 80) };
+    let vent_o0 = if left_wing_wide >= 140 { 130 } else { (bulkhead_o[1] + 64).min(plan.d - 80) }.max(hip_band_clear_o);
     let vent_span = (plan.d - 70 - vent_o0).max(20);
     for i in 0..n_vents {
         let (a, o) = (site.choice(200 + i), site.choice(300 + i));
@@ -2679,6 +2688,73 @@ pub fn build_roofline(
         return;
     }
 
+    if rl.crown == RoofCrown::Hipped {
+        hipped_roof(
+            b,
+            p,
+            plan.w,
+            plan.d,
+            roof,
+            site.extras.roof_rise_q(),
+            plan.corner,
+            plan.right_street,
+            plan.back_street,
+            plan.wing_seams,
+            site.seed,
+        );
+        return;
+    }
+
+    if rl.crown == RoofCrown::HipBand {
+        // Seal every active projecting bay cleanly up to gutter height `roof` (no parapet above the shingle eave).
+        let active_bays: Vec<PlacedBay> = layout
+            .placed_bays
+            .iter()
+            .copied()
+            .filter(|pb| bay_start_floor(site, &plan.floors, *pb).is_some())
+            .collect();
+        for &pb in &active_bays {
+            let side = usize::from(pb.side);
+            if plan.seam_on(side) {
+                continue;
+            }
+            let (a, o, turn) = match side {
+                FRONT => (f32::from(pb.at), 0.0, 0),
+                LEFT if plan.corner => (0.0, f32::from(pb.at), 6),
+                RIGHT if plan.right_street => (f32::from(plan.w), f32::from(pb.at), 2),
+                BACK if plan.back_street => (f32::from(pb.at), f32::from(plan.d), 4),
+                _ => continue,
+            };
+            b.at(a, 0.0, o, turn, |b| match pb.mode {
+                EffectiveBay::Square => {
+                    b.put(SquareBay { w: pb.w, out: pb.out }.band(bay_wall, [roof - SLAB, roof], 0).seen(ALL));
+                }
+                EffectiveBay::Canted => {
+                    b.put(Bay { w: pb.w, out: pb.out.min((pb.w / 2 - 14).max(16)) }.band(bay_wall, [roof - SLAB, roof], 0).seen(ALL));
+                }
+                EffectiveBay::Round => {
+                    b.put(RoundBay { w: pb.w, out: pb.out.min((pb.w / 2 - 12).max(16)) }.band(bay_wall, [roof - SLAB, roof], 0).seen(ALL));
+                }
+                EffectiveBay::None => {}
+            });
+        }
+        hip_band_roof(
+            b,
+            p,
+            plan.w,
+            plan.d,
+            roof,
+            site.extras.roof_rise_q(),
+            plan.corner,
+            plan.right_street,
+            plan.back_street,
+            plan.wing_seams,
+            &active_bays,
+            site.seed,
+        );
+        return;
+    }
+
     if rl.inline_bay_caps {
         cornice(b, p, [crown_from, plan.w], top);
         emit_extra_brackets(b, [crown_from, plan.w], true);
@@ -2721,7 +2797,7 @@ pub fn build_roofline(
             }
             RoofCrown::TileEave => tile_eave(b, p, span, roof, plan.parapet),
             RoofCrown::ShapedParapet => shaped_parapet(b, p, span, roof, plan.parapet, front),
-            RoofCrown::Cornice { .. } | RoofCrown::GablePeak | RoofCrown::Mansard => cornice(b, p, span, top),
+            RoofCrown::Cornice { .. } | RoofCrown::GablePeak | RoofCrown::Mansard | RoofCrown::Hipped | RoofCrown::HipBand => cornice(b, p, span, top),
         }
         if !matches!(rl.crown, RoofCrown::TileEave) {
             emit_extra_brackets(b, span, is_cornice_crown);

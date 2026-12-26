@@ -36,6 +36,10 @@ pub enum RoofCrown {
     Pediment,
     /// Steep dark-slate mansard attic roof skirt with projecting dormers and iron cresting.
     Mansard,
+    /// Simple four-sided pitched shingle hipped roof rising cleanly from overhanging street eaves.
+    Hipped,
+    /// Plain sloping front/side shingle hipped band following projecting bays over a flat rear deck.
+    HipBand,
     /// Spanish / Mediterranean overhanging terracotta barrel-tile eave skirt.
     TileEave,
     /// Spanish / Mission Revival curved scalloped central parapet with terracotta coping.
@@ -233,7 +237,7 @@ impl HouseChoices {
         let bay_cap = match requested_extra {
             RoofExtra::Pediment => BayCapStyle::Cornice,
             RoofExtra::TileEave | RoofExtra::ShapedParapet => BayCapStyle::Parapet,
-            RoofExtra::Mansard => BayCapStyle::FlatCoping,
+            RoofExtra::Mansard | RoofExtra::Hipped | RoofExtra::HipBand => BayCapStyle::FlatCoping,
             _ => match site.roof_override() {
                 RoofOverride::StyleDefault => default_bay_cap,
                 RoofOverride::Flat => BayCapStyle::FlatCoping,
@@ -288,6 +292,8 @@ impl HouseChoices {
             RoofExtra::GablePeak => (RoofCrown::GablePeak, default_party, true),
             RoofExtra::Pediment => (RoofCrown::Pediment, PartyCoping::ConcreteGrey(5), true),
             RoofExtra::Mansard => (RoofCrown::Mansard, default_party, true),
+            RoofExtra::Hipped => (RoofCrown::Hipped, default_party, true),
+            RoofExtra::HipBand => (RoofCrown::HipBand, default_party, true),
             RoofExtra::TileEave => (RoofCrown::TileEave, PartyCoping::ConcreteGrey(3), true),
             RoofExtra::ShapedParapet => (RoofCrown::ShapedParapet, PartyCoping::ConcreteGrey(3), true),
             _ => match site.roof_override() {

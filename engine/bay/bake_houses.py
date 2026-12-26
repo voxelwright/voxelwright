@@ -72,6 +72,7 @@ ROOF_EXTRA_HIPPED = 4
 ROOF_EXTRA_TILE_EAVE = 5
 ROOF_EXTRA_SHAPED_PARAPET = 6
 ROOF_EXTRA_PAGODA_EAVE = 7
+ROOF_EXTRA_HIP_BAND = 8
 
 ORN_PILASTERS = 1 << 0
 ORN_ARCHED_LINTELS = 1 << 1
@@ -4180,8 +4181,9 @@ def bake_houses(
             ROOF_EXTRA_TILE_EAVE: "tile_eave",
             ROOF_EXTRA_SHAPED_PARAPET: "shaped_parapet",
             ROOF_EXTRA_PAGODA_EAVE: "pagoda_eave",
+            ROOF_EXTRA_HIP_BAND: "hip_band",
         }
-        roof_extra_counts[roof_extra_names.get(shared_state["roof_extra"], str(shared_state["roof_extra"]))] += 1
+        roof_extra_counts[roof_extra_names.get(shared_state["roof_extra"] & 0x0F, str(shared_state["roof_extra"]))] += 1
         entry_style_counts[shared_state["entry_style"]] += 1
         win_extra_counts[shared_state["win_extra"]] += 1
         orn2 = shared_state["ornament2"]
