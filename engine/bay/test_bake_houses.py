@@ -2448,6 +2448,45 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             else:
                 self.assertIsNone(got, f"{fl}f {use} must keep default bulkhead (got {got!r})")
 
+    def test_round6g_modern_flat_residential_frame_share_and_1f_house(self):
+        # Round 6G: residential ModernFlat (incl. 1f bungalows & 1980-on homes) emits ~85% light / ~15% dark frames,
+        # while commercial/industrial 1f garages stay dark (`ORN2_DARK_SASH`).
+        buildings, outlines = [], {}
+        for i in range(40):
+            fl = 1 if i < 10 else 2
+            yr = 1951 if i < 30 else 1985
+            era = "1946-1979" if yr < 1980 else "1980-on"
+            v = make_rect_verts(520000 + i * 200, 669000, 80, 140, street_sides=("front",), eave_abs=545 if fl == 1 else 568)
+            o = make_outline_row(v, base=500, wall=bt.PLASTER | (46 << 8))
+            b = make_building_from_outline(
+                1000 + i, o, hood="Sunset/Parkside", year_built=yr, era=era,
+                use="house", units=1, storeys_assessor=fl, storeys_measured=fl, eave_m=4.5 if fl == 1 else 6.8, width_m=8.0,
+            )
+            outlines[hp.key_of(b["id"])] = o
+            buildings.append(b)
+        v_ind = make_rect_verts(529000, 669000, 140, 200, street_sides=("front",), eave_abs=550)
+        o_ind = make_outline_row(v_ind, base=500, wall=bt.PLASTER | (46 << 8))
+        b_ind = make_building_from_outline(
+            1050, o_ind, hood="Portola", year_built=1957, era="1946-1979",
+            use="industry", units=0, storeys_assessor=1, storeys_measured=1, eave_m=5.0, width_m=14.0,
+        )
+        outlines[hp.key_of(b_ind["id"])] = o_ind
+        buildings.append(b_ind)
+        census = {"version": 1, "release": "rel-6g", "splits": {"multi": {"buildings": buildings}}}
+        recs, _, _ = bh.bake_houses(census, outlines, lambda x, z: 500.0, splits=("multi",), mode="priors-only")
+        by_id = {r["id"]: r for r in recs}
+        mid_recs = [by_id[b["id"]] for b in buildings[:30] if by_id[b["id"]]["style"] == "ModernFlat"]
+        late_recs = [by_id[b["id"]] for b in buildings[30:40] if by_id[b["id"]]["style"] == "ModernFlat"]
+        self.assertGreaterEqual(len(mid_recs), 24)
+        self.assertGreaterEqual(len(late_recs), 8)
+        dark_mid = sum(1 for r in mid_recs if (r.get("ornament2") or 0) & bh.ORN2_DARK_SASH)
+        dark_late = sum(1 for r in late_recs if (r.get("ornament2") or 0) & bh.ORN2_DARK_SASH)
+        dark_1f = sum(1 for b in buildings[:10] if (by_id[b["id"]].get("ornament2") or 0) & bh.ORN2_DARK_SASH)
+        self.assertLessEqual(dark_1f, 3, f"1f residential houses must not force 100% dark frames (got {dark_1f}/10)")
+        self.assertLessEqual(dark_mid / len(mid_recs), 0.25, f"1946-1979 residential ModernFlat dark frames must be ~15% (got {dark_mid}/{len(mid_recs)})")
+        self.assertGreaterEqual(dark_late / len(late_recs), 0.50, f"1980-on ModernFlat keeps majority dark anodized frames (got {dark_late}/{len(late_recs)})")
+        self.assertTrue((by_id[b_ind["id"]].get("ornament2") or 0) & bh.ORN2_DARK_SASH, "1f industrial garage keeps dark sash")
+
 
 def _write_ok_quality(col_path, rows):
     """Write a clean passing sibling `quality.json` for synthetic `colours.jsonl` test fixtures."""

@@ -1338,11 +1338,12 @@ pub fn modern_garage_door(b: &mut Builder, p: &Paint, w: i16, h: i16) -> u16 {
         b.put(Solid::new(0, [-s, s], [0, h], [-2, WALL + 1]).fine());
         // Recessed flush overhead door panels.
         b.put(Solid::new(p.accent, [-s, s], [0, h], [4, 7]).fine());
-        // Horizontal slatted reveal lines across the wide door (always recessed dark iron, never white trim).
+        // Horizontal slatted reveal lines across the wide door (subtle mid-grey wood groove on light doors, dark iron on dark doors).
+        let slat_kind = if crate::kinds::material(p.accent) == WOOD { kind(WOOD, grey(5)) } else { p.iron };
         let slats = (h / 14).max(3);
         for j in 1..slats {
             let y = j * (h - 16) / slats;
-            b.put(Solid::new(p.iron, [-s + 2, s - 2], [y, y + 1], [3, 5]).fine().seen(0b11));
+            b.put(Solid::new(slat_kind, [-s + 2, s - 2], [y, y + 1], [3, 5]).fine().seen(0b11));
         }
         // Sleek horizontal row of frosted top lites.
         let top_lo = h - 14;

@@ -147,18 +147,31 @@ pub fn apply_paint_overrides(p: &mut Paint, site: &Site) {
         p.body = kind(mat, ci);
         p.shade = kind(material(p.shade), shade_ci);
         let trim_mat = material(p.trim);
-        let garage_only = site.floors == 0 && site.house_trade() == HouseTrade::Garages;
         let dark_sash = site.extras.has2(ORN2_DARK_SASH)
-            || garage_only
             || mat == CONCRETE
             || site.extras.has(ORN_ARCHED_LINTELS);
         if trim_mat == STEEL {
-            // Multi-storey light-sash stucco flats use matte crisp white frames (no metallic blue/lilac cast),
-            // while dark-sash eras/uses (1980-on anodized, concrete, civic/commercial, 1f garages) keep dark steel.
+            // Light-sash stucco ModernFlat uses matte crisp white frames (85% of residential in SF photos; #2580),
+            // while dark-sash (`ORN2_DARK_SASH`) commercial/industrial/concrete buildings keep dark steel.
             let light_stucco_frame = mat == PLASTER && !dark_sash;
             if light_stucco_frame {
                 p.trim = kind(CONCRETE, WHITE);
                 p.sash = kind(WOOD, WHITE);
+                // Residential `ModernFlat` garage doors (`p.accent` in `modern_garage_door`): 65% light / 35% dark
+                // across all residential (`15%` via `ORN2_DARK_SASH` + `4/17` of the remaining `85%` = `35%` dark;
+                // `13/17` of `85%` = `65%` light, varied across white, cream, wall-colour, and pale sand wood).
+                if site.house_style() == HouseStyle::ModernFlat {
+                    if site.choice(0x4741) >= (4.0 / 17.0) {
+                        p.accent = match ((site.choice(0x4742) * 4.0) as u32) % 4 {
+                            0 => kind(WOOD, WHITE),
+                            1 => kind(WOOD, colour(3, 0)),
+                            2 => kind(WOOD, if dark { colour(3, 0) } else { ci }),
+                            _ => kind(WOOD, colour(2, 1)),
+                        };
+                    } else {
+                        p.accent = kind(CONCRETE, grey(11));
+                    }
+                }
             } else {
                 p.trim = kind(STEEL, if dark { grey(4) } else { grey(12) });
                 p.sash = p.trim;

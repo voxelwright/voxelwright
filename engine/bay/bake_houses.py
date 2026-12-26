@@ -3182,22 +3182,31 @@ def map_house_record(
         if g2.get("balconies") or "balcony" in obs_sockets or "balconies" in obs_sockets:
             ornament2 |= ORN2_BALCONY
 
-        # 7b. Provisional era/use/cladding window sash colour (`ORN2_DARK_SASH`) estimated from readable
-        #     non-reserved SF street photos (modest per-cell sample sizes; clapboard 0% dark, pre-1946 stucco
-        #     ~15% dark, 1946-1979 residential stucco ~25% dark, 1946-1979 commercial/civic/industry stucco dark,
-        #     1980-on stucco ~70% dark, brick ~25% dark, concrete/1f-garage/arched-historic dark).
+        # 7b. Era/use/cladding window sash colour (`ORN2_DARK_SASH`) calibrated from readable open SF photos (#2580):
+        #     pre-1980 residential ModernFlat stucco 85% light / 15% dark (incl. 1f residential bungalows);
+        #     1980-on stucco 70% dark (anodized aluminum); commercial/civic/industry 1f garages & ModernFlat dark;
+        #     clapboard 0% dark; brick 25% dark; non-ModernFlat stucco: pre-1946 ~15%, 1946-1979 res ~25%.
         eff_skin_sash = skin if (skin in CLADDING_CODES and skin != "auto") else STYLE_DEFAULT_CLADDING.get(style_name, "stucco")
         sash_seed = deterministic_seed(int(primary_seed) ^ 0x5A54_C010)
+        is_residential_use = use in ("house", "flats", "apartments", "assumed_flats")
         want_dark_sash = False
-        if eff_skin_sash == "concrete" or (total_floors <= 1 and trade_name == "garages") or (ornament & ORN_ARCHED_LINTELS):
+        if (
+            eff_skin_sash == "concrete"
+            or (total_floors <= 1 and trade_name == "garages" and not is_residential_use)
+            or (ornament & ORN_ARCHED_LINTELS)
+        ):
             want_dark_sash = True
         elif eff_skin_sash == "clapboard":
             want_dark_sash = False
         elif eff_skin_sash == "brick":
             want_dark_sash = (sash_seed % 4) == 0
         elif eff_skin_sash == "stucco":
-            if period == "1980-on":
+            if style_name == "ModernFlat" and not is_residential_use:
+                want_dark_sash = True
+            elif period == "1980-on":
                 want_dark_sash = (sash_seed % 10) < 7
+            elif style_name == "ModernFlat":
+                want_dark_sash = (sash_seed % 20) < 3
             elif period == "1946-1979":
                 if use in ("civic", "shops", "office", "industry"):
                     want_dark_sash = True

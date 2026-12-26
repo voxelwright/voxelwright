@@ -2143,6 +2143,7 @@ fn round3c_symmetric_flat_windows_light_stucco_frames_dark_brick_control_and_nar
 
     let mut garage_1f = data_site(HouseStyle::ModernFlat, [1500, 2600], 0, 0b0001, HouseTrade::Garages, 0, 3, 22, 0x25, 103, level_ground(0));
     garage_1f.extras.cladding = Cladding::Stucco as u8;
+    garage_1f.extras.ornament2 = ORN2_DARK_SASH;
     let mut p_gar_1f = Paint { body: kind(CONCRETE, grey(3)), trim: kind(STEEL, grey(12)), sash: kind(STEEL, grey(12)), ..p_stucco_mod };
     common::apply_paint_overrides(&mut p_gar_1f, &garage_1f);
     assert_eq!(material_colour(p_gar_1f.trim), grey(12), "1-storey commercial stucco garage must KEEP dark steel trim/door");
@@ -3912,4 +3913,67 @@ fn r6i_plain_square_bay_for_post_1930_and_trimmed_pre_1930() {
     let [first_old, _, _] = CoarseShell::new(&s_old).heights();
     let k_old_corbel = h_old.kind_at((st_a, st_o + 0.12), first_old - 0.32, 0.05);
     assert_ne!(k_old_corbel, 0, "Pre-1930 Edwardian SquareBay must KEEP its corbel base");
+}
+
+#[test]
+fn r6g_modern_flat_residential_garage_doors_and_frames() {
+    use crate::kinds::{CONCRETE, WHITE, WOOD, kind, material};
+
+    // 1. 1-storey stucco residential ModernFlat (`Sh08` / `Sh14` archetype) without `ORN2_DARK_SASH`
+    //    must get crisp light window frames (not forced dark steel by `garage_only`)!
+    let mut s1f = data_site(HouseStyle::ModernFlat, [980, 1400], 0, 0b0011, HouseTrade::Garages, 0, 1, 24, 0, 980, level_ground(30));
+    s1f.extras.cladding = record::Cladding::Stucco as u8;
+    let h1f = make(&s1f);
+    let mut white_frame_hits = 0usize;
+    for ai in 10..90 {
+        for yi in 10..26 {
+            let k = h1f.kind_at((ai as f32 * 0.1, 0.05), yi as f32 * 0.1, 0.025);
+            if k == kind(WOOD, WHITE) || k == kind(CONCRETE, WHITE) {
+                white_frame_hits += 1;
+            }
+        }
+    }
+    assert!(white_frame_hits >= 12, "1-storey light-sash stucco ModernFlat must get white frames (hits={white_frame_hits})");
+
+    // 2. Across 100 light-sash stucco ModernFlat seeds (85% of residential), ~76.5% (~65% of all residential)
+    //    must get varied light painted WOOD garage doors (not 100% dark CONCRETE and not 100% identical white!).
+    let sample_garage = |s: &Site| -> Kind {
+        let ch = HouseChoices::resolve(s);
+        let (door, stair) = common::layout_stair_for(s, &ch, s.width, s.depth, s.on_street(record::LEFT));
+        let gp = common::plan_ground(s, &ch, s.width, stair, door);
+        let g = gp.garages.first().expect("ModernFlat Garages must have a front garage bay");
+        let gar_a = f32::from((g.a[0] + g.a[1]) / 2) / Q;
+        let gar_y = f32::from(g.floor) / Q + 0.9;
+        make(s).kind_at((gar_a, 0.14), gar_y, 0.025)
+    };
+    let mut light_doors = 0usize;
+    let mut dark_doors = 0usize;
+    let mut light_kinds = std::collections::HashSet::new();
+    for seed in 1u32..=100 {
+        let mut s = data_site(HouseStyle::ModernFlat, [780, 1400], 1, 0b0001, HouseTrade::Garages, 0, 46, 33, 0, seed * 17, level_ground(20));
+        s.extras.cladding = record::Cladding::Stucco as u8;
+        let k = sample_garage(&s);
+        if material(k) == WOOD {
+            light_doors += 1;
+            light_kinds.insert(k);
+        } else if material(k) == CONCRETE {
+            dark_doors += 1;
+        }
+    }
+    assert!(
+        (65..=88).contains(&light_doors) && (12..=35).contains(&dark_doors),
+        "light-sash ModernFlat residential garage doors must split ~76.5% light / ~23.5% dark (got light={light_doors}, dark={dark_doors})"
+    );
+    assert!(
+        light_kinds.len() >= 3,
+        "light ModernFlat garage doors must vary between white, wall-colour, and warm tints (distinct={})",
+        light_kinds.len()
+    );
+
+    // 3. Dark-sash (`ORN2_DARK_SASH`) commercial/industrial ModernFlat stays dark!
+    let mut s_ind = data_site(HouseStyle::ModernFlat, [780, 1400], 1, 0b0001, HouseTrade::Garages, 0, 46, 33, 0, 999, level_ground(20));
+    s_ind.extras.cladding = record::Cladding::Stucco as u8;
+    s_ind.extras.ornament2 = record::ORN2_DARK_SASH;
+    let k_ind = sample_garage(&s_ind);
+    assert_eq!(material(k_ind), CONCRETE, "ORN2_DARK_SASH ModernFlat must keep dark concrete garage door (got kind={k_ind})");
 }
