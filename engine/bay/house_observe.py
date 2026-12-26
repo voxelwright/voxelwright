@@ -184,13 +184,38 @@ def parse_observation(text, building_meta=None):
     return check_observation(obs, building_meta)
 
 
+DEFAULT_VIEW_AUDIT_DOUBTFUL = Path(__file__).resolve().parent / "view_audit_doubtful.json"
+_VIEW_AUDIT_DOUBTFUL_CACHE = {}
+
+
+def load_view_audit_doubtful(path=DEFAULT_VIEW_AUDIT_DOUBTFUL):
+    """Return the audited set of open-area view names proven off-target or unreadable (`doubtful_pose`)."""
+    if path is None:
+        return frozenset()
+    resolved = Path(path).expanduser().resolve()
+    cached = _VIEW_AUDIT_DOUBTFUL_CACHE.get(resolved)
+    if cached is not None:
+        return cached
+    if not resolved.is_file():
+        return frozenset()
+    doc = json.loads(resolved.read_text())
+    entries = doc.get("doubtful_views") if isinstance(doc, dict) else doc
+    names = frozenset(
+        str(e["name"] if isinstance(e, dict) else e)
+        for e in (entries or ())
+        if (e.get("name") if isinstance(e, dict) else e)
+    )
+    _VIEW_AUDIT_DOUBTFUL_CACHE[resolved] = names
+    return names
+
+
 # ── Several views of one front
 def lost(view, building_meta):
     """{field: reason} for what this view cannot speak for."""
     obs = view["observation"]
     if obs is None:
         return dict.fromkeys(FIELDS, "schema_invalid")
-    if view["doubtful"]:
+    if view["doubtful"] or view.get("name") in load_view_audit_doubtful():
         return dict.fromkeys(FIELDS, "doubtful_pose")
     out = {f: "occluded" for part in obs["occluded"] for f in HIDES[part]}
     out |= {f: "unseen" for f in FIELDS if f not in out and f != "sockets" and obs[f] in (None, [])}

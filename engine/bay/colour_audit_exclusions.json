@@ -1,300 +1,11 @@
 {
   "schema": "facade-colour-audit-exclusions-v1",
   "issue": "#2580",
-  "scope": "Complete full-range eye audit of all 62 surviving open-area trusted rows below L* 60 after dropped_brighter (>12 L*) and exp_ratio (<=1.50) filters (41 kept, 21 rejected; zero closed-area rows audited or listed).",
+  "scope": "Complete eye audits of open-area surviving trusted rows after dropped_brighter (>12 L*) and exp_ratio (<=1.50): (1) all 62 open rows <60 L* (40 kept, 22 rejected incl. S49 be69aeb5); (2) all 53 unaudited open rows L>=60, b*<=-2 plus fresh-20 cool misses F01/F08 (23 kept, 32 rejected: white/cream walls in blue shadow, graffiti, neighbour sliver). Zero closed-area rows audited or listed.",
   "audited_open_sub60_total": 62,
-  "audited_open_sub60_kept": 41,
-  "audited_open_sub60_rejected": 21,
+  "audited_open_sub60_kept": 40,
+  "audited_open_sub60_rejected": 22,
   "exclusions": [
-    {
-      "id": "b61c1ea2114878a8",
-      "key": [
-        443267,
-        690245,
-        271,
-        168
-      ],
-      "neighbourhood": "Outer Richmond",
-      "lab": [
-        28.1,
-        -2.6,
-        -6.0
-      ],
-      "cause": "scaffolding",
-      "reason": "entire building wrapped in dark construction scaffolding/netting"
-    },
-    {
-      "id": "be8076b5e20f491f",
-      "key": [
-        512014,
-        710536,
-        489,
-        287
-      ],
-      "neighbourhood": "Mission",
-      "lab": [
-        28.1,
-        -1.5,
-        -5.9
-      ],
-      "cause": "scaffolding",
-      "reason": "black scaffold netting over facade, not wall paint"
-    },
-    {
-      "id": "bfc9ee8ff20861af",
-      "key": [
-        522557,
-        671688,
-        268,
-        431
-      ],
-      "neighbourhood": "Financial District/South Beach",
-      "lab": [
-        28.1,
-        8.4,
-        7.0
-      ],
-      "cause": "shade",
-      "reason": "medium warm red-brown brick in deep shadow darkened to L=28.1"
-    },
-    {
-      "id": "b5cb3ea4aec61056",
-      "key": [
-        440679,
-        692923,
-        194,
-        86
-      ],
-      "neighbourhood": "Outer Richmond",
-      "lab": [
-        31.4,
-        -2.2,
-        -2.7
-      ],
-      "cause": "shade",
-      "reason": "pale cream upper stucco in shade + dark recessed porch read L=31.4"
-    },
-    {
-      "id": "bf7696937b8c7358",
-      "key": [
-        519890,
-        675310,
-        398,
-        856
-      ],
-      "neighbourhood": "Tenderloin",
-      "lab": [
-        31.8,
-        5.1,
-        15.3
-      ],
-      "cause": "shade",
-      "reason": "warm tan/amber stone office tower in deep canyon shadow read L=31.8"
-    },
-    {
-      "id": "bf48fe92b206e18d",
-      "key": [
-        518431,
-        674504,
-        220,
-        397
-      ],
-      "neighbourhood": "Nob Hill",
-      "lab": [
-        36.9,
-        2.1,
-        -2.5
-      ],
-      "cause": "shade",
-      "reason": "medium warm grey-tan apartment tower in canyon shadow read L=36.9"
-    },
-    {
-      "id": "bf83f6925c8ac91a",
-      "key": [
-        520318,
-        674162,
-        345,
-        282
-      ],
-      "neighbourhood": "Nob Hill",
-      "lab": [
-        38.8,
-        2.1,
-        5.2
-      ],
-      "cause": "shade",
-      "reason": "warm buff/tan sandstone facade in shadow darkened to L=38.8"
-    },
-    {
-      "id": "b66896a260456051",
-      "key": [
-        445714,
-        690561,
-        172,
-        81
-      ],
-      "neighbourhood": "Outer Richmond",
-      "lab": [
-        40.9,
-        -1.8,
-        -4.1
-      ],
-      "cause": "shade",
-      "reason": "light sage-cream stucco house in heavy shade read dark slate L=40.9"
-    },
-    {
-      "id": "bf7bc6927045c954",
-      "key": [
-        520056,
-        674241,
-        185,
-        340
-      ],
-      "neighbourhood": "Nob Hill",
-      "lab": [
-        41.9,
-        -0.1,
-        -8.3
-      ],
-      "cause": "shade",
-      "reason": "light grey Edwardian in deep canyon shadow read dark slate-blue L=41.9"
-    },
-    {
-      "id": "bfd74e899284c88f",
-      "key": [
-        522985,
-        665162,
-        153,
-        143
-      ],
-      "neighbourhood": "Chinatown",
-      "lab": [
-        42.3,
-        -0.6,
-        -2.2
-      ],
-      "cause": "shade",
-      "reason": "pale cream/white 3f building in shadow + dark alley sliver read L=42.3"
-    },
-    {
-      "id": "bfc3168ff907b105",
-      "key": [
-        522338,
-        671716,
-        246,
-        261
-      ],
-      "neighbourhood": "Financial District/South Beach",
-      "lab": [
-        45.6,
-        1.6,
-        6.0
-      ],
-      "cause": "shade",
-      "reason": "warm tan/sandstone 3f building in shadow read dark grey-taupe L=45.6"
-    },
-    {
-      "id": "bfffd68d50c31073",
-      "key": [
-        524282,
-        668995,
-        98,
-        115
-      ],
-      "neighbourhood": "Chinatown",
-      "lab": [
-        48.8,
-        3.3,
-        12.6
-      ],
-      "cause": "shade",
-      "reason": "warm butter-tan/ochre 2f commercial in deep shadow read dark brown L=48.8"
-    },
-    {
-      "id": "bf5dae8dce4c21d2",
-      "key": [
-        519093,
-        669497,
-        388,
-        466
-      ],
-      "neighbourhood": "Nob Hill",
-      "lab": [
-        50.1,
-        5.4,
-        17.1
-      ],
-      "cause": "shade",
-      "reason": "pale warm cream/buff stone (Brocklebank Garage) in shadow read L=50.1"
-    },
-    {
-      "id": "bf5c5689fd853071",
-      "key": [
-        519050,
-        665590,
-        166,
-        113
-      ],
-      "neighbourhood": "Chinatown",
-      "lab": [
-        50.9,
-        -1.6,
-        -9.8
-      ],
-      "cause": "shade",
-      "reason": "pale cream/white apartment in shadow + blue sky sliver read blue-grey L=50.9"
-    },
-    {
-      "id": "b631aea50a82b099",
-      "key": [
-        443957,
-        693290,
-        86,
-        153
-      ],
-      "neighbourhood": "Outer Richmond",
-      "lab": [
-        52.1,
-        5.5,
-        3.4
-      ],
-      "cause": "shade",
-      "reason": "pale blush-pink stucco darkened in shade to muddy mauve-brown L=52.1"
-    },
-    {
-      "id": "bfa7f6923704d198",
-      "key": [
-        521470,
-        674012,
-        154,
-        408
-      ],
-      "neighbourhood": "Financial District/South Beach",
-      "lab": [
-        55.0,
-        2.2,
-        6.0
-      ],
-      "cause": "shade",
-      "reason": "pale cream/tan commercial (McDonald's) in street shadow read mid grey L=55.0"
-    },
-    {
-      "id": "bf88c69047c7b8e2",
-      "key": [
-        520472,
-        672031,
-        247,
-        226
-      ],
-      "neighbourhood": "Nob Hill",
-      "lab": [
-        56.6,
-        -1.4,
-        4.0
-      ],
-      "cause": "shade",
-      "reason": "6f warm tan/beige apartment in deep canyon shadow read cool grey L=56.6"
-    },
     {
       "id": "b4d076a5cdc61856",
       "key": [
@@ -313,21 +24,22 @@
       "reason": "bright white/pale-grey stucco behind dark trees/shadows read mid grey L=57.3"
     },
     {
-      "id": "b5cb76a49b854851",
+      "id": "b54306a17882c08d",
       "key": [
-        440686,
-        692846,
-        169,
-        81
+        436320,
+        689634,
+        88,
+        141
       ],
       "neighbourhood": "Outer Richmond",
       "lab": [
-        58.5,
-        0.6,
-        -2.7
+        79.9,
+        -0.2,
+        -6.5
       ],
-      "cause": "shade",
-      "reason": "pale dusty pink/lilac stucco in shade collapsed to flat grey L=58.5"
+      "cause": "blue_shade",
+      "reason": "crisp white/pale-grey 3f stucco in shade read cool lavender-blue b=-6.5",
+      "audit": "cool_ge60_b_le_neg2"
     },
     {
       "id": "b5a766a11ac5c050",
@@ -347,6 +59,924 @@
       "reason": "pale off-white/light-sage stucco in shade read mid grey L=58.6"
     },
     {
+      "id": "b5b6dea222056852",
+      "key": [
+        440027,
+        690312,
+        173,
+        82
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        81.4,
+        -4.2,
+        -2.8
+      ],
+      "cause": "blue_shade",
+      "reason": "pale cream/white 2f stucco in shade read pale ice-mint a=-4.2 b=-2.8",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b5cb3ea4aec61056",
+      "key": [
+        440679,
+        692923,
+        194,
+        86
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        31.4,
+        -2.2,
+        -2.7
+      ],
+      "cause": "shade",
+      "reason": "pale cream upper stucco in shade + dark recessed porch read L=31.4"
+    },
+    {
+      "id": "b5cb4ea4e8061061",
+      "key": [
+        440681,
+        693152,
+        194,
+        97
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        72.5,
+        -1.6,
+        -8.1
+      ],
+      "cause": "blue_shade",
+      "reason": "white/grey stucco over brick base in shade read pale blue L=72.5 b=-8.1",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b5cb76a49b854851",
+      "key": [
+        440686,
+        692846,
+        169,
+        81
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        58.5,
+        0.6,
+        -2.7
+      ],
+      "cause": "shade",
+      "reason": "pale dusty pink/lilac stucco in shade collapsed to flat grey L=58.5"
+    },
+    {
+      "id": "b5d45ea26b869859",
+      "key": [
+        440971,
+        690606,
+        211,
+        89
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        87.7,
+        -3.0,
+        -4.4
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white house in shade read pale ice-blue L=87.7 b=-4.4",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b6161e9de305f057",
+      "key": [
+        443075,
+        685964,
+        190,
+        87
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        93.5,
+        -1.7,
+        -9.2
+      ],
+      "cause": "blue_shade",
+      "reason": "bright white upper strips over dark garage read ice-blue L=93.5 b=-9.2",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b61beea0a5c67857",
+      "key": [
+        443261,
+        688791,
+        207,
+        87
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        83.1,
+        -1.3,
+        -3.6
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white modern stucco in shade read blue-grey L=83.1 b=-3.6",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b61c1ea2114878a8",
+      "key": [
+        443267,
+        690245,
+        271,
+        168
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        28.1,
+        -2.6,
+        -6.0
+      ],
+      "cause": "scaffolding",
+      "reason": "entire building wrapped in dark construction scaffolding/netting"
+    },
+    {
+      "id": "b62026a297c54058",
+      "key": [
+        443396,
+        690783,
+        168,
+        88
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        74.3,
+        -2.9,
+        -4.7
+      ],
+      "cause": "blue_shade",
+      "reason": "pale off-white stucco in shade read pale sky-blue L=74.3 b=-4.7",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b623ee9e27c5c85a",
+      "key": [
+        443517,
+        686239,
+        185,
+        90
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        78.6,
+        2.0,
+        -6.3
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white/cream stucco over tan garage in shade read lavender-grey b=-6.3",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b62536a49c052058",
+      "key": [
+        443558,
+        692848,
+        164,
+        88
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        87.2,
+        -3.8,
+        -9.6
+      ],
+      "cause": "blue_shade",
+      "reason": "white/grey modern stucco in shadow read pale sky-blue b=-9.6",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b62566a4af451857",
+      "key": [
+        443564,
+        692925,
+        163,
+        87
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        65.0,
+        -8.3,
+        -8.1
+      ],
+      "cause": "neighbour",
+      "reason": "coral-pink house misread as teal a=-8.3 b=-8.1 from blue neighbour sliver",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b6259e9ef9463055",
+      "key": [
+        443571,
+        687077,
+        198,
+        85
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        76.4,
+        -2.1,
+        -4.3
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white stucco in shade read pale steel-blue L=76.4 b=-4.3",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b62cfea2b8050861",
+      "key": [
+        443807,
+        690912,
+        161,
+        97
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        69.7,
+        2.2,
+        -2.2
+      ],
+      "cause": "blue_shade",
+      "reason": "warm tan/grey stucco over yellow base in shade read lavender a=+2.2 b=-2.2",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b631aea50a82b099",
+      "key": [
+        443957,
+        693290,
+        86,
+        153
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        52.1,
+        5.5,
+        3.4
+      ],
+      "cause": "shade",
+      "reason": "pale blush-pink stucco darkened in shade to muddy mauve-brown L=52.1"
+    },
+    {
+      "id": "b649f69b8ac8e0ab",
+      "key": [
+        444734,
+        683563,
+        284,
+        171
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        78.0,
+        0.0,
+        -3.3
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white/grey modern duplex in shade read lavender-grey L=78.0 b=-3.3",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b649fe9bb3896092",
+      "key": [
+        444735,
+        683726,
+        300,
+        146
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        85.9,
+        0.5,
+        -3.7
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white modern 3f apartment in shade read blue-grey L=85.9 b=-3.7",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b64d969cb082e8d2",
+      "key": [
+        444850,
+        684738,
+        93,
+        210
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        86.2,
+        -0.4,
+        -2.6
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white 2f stucco in shade read cool blue-grey L=86.2 b=-2.6",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b66896a260456051",
+      "key": [
+        445714,
+        690561,
+        172,
+        81
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        40.9,
+        -1.8,
+        -4.1
+      ],
+      "cause": "shade",
+      "reason": "light sage-cream stucco house in heavy shade read dark slate L=40.9"
+    },
+    {
+      "id": "b66d56a4fb072061",
+      "key": [
+        445866,
+        693228,
+        228,
+        97
+      ],
+      "neighbourhood": "Outer Richmond",
+      "lab": [
+        85.2,
+        -1.9,
+        -3.2
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white 1f cottage in shade read pale ice-blue L=85.2 b=-3.2",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b6829696984578b1",
+      "key": [
+        446546,
+        678497,
+        175,
+        177
+      ],
+      "neighbourhood": "Seacliff",
+      "lab": [
+        60.4,
+        -0.9,
+        -3.9
+      ],
+      "cause": "blue_shade",
+      "reason": "bright white stucco in shadow read dark cool grey L=60.4 b=-3.9",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "b682c6988d84d85b",
+      "key": [
+        446552,
+        680502,
+        155,
+        91
+      ],
+      "neighbourhood": "Seacliff",
+      "lab": [
+        86.2,
+        -4.0,
+        -3.3
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white wood siding in shade read pale ice-mint a=-4.0 b=-3.3",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "bdfbb6b78586c85a",
+      "key": [
+        507766,
+        712214,
+        217,
+        90
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        61.8,
+        -3.6,
+        -13.8
+      ],
+      "cause": "blue_shade",
+      "reason": "white/pale-grey Victorian in blue sky shadow read steel-blue L=61.8 b=-13.8",
+      "audit": "sub60_and_cool_audit"
+    },
+    {
+      "id": "be6666b61c14b9b6",
+      "key": [
+        511180,
+        710768,
+        663,
+        438
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        83.8,
+        -6.9,
+        -2.2
+      ],
+      "cause": "blue_shade",
+      "reason": "white modern glass apartment in shade read pale mint a=-6.9 b=-2.2",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "be69aeb5b2cfe0f4",
+      "key": [
+        511285,
+        710347,
+        508,
+        244
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        57.7,
+        -3.8,
+        3.2
+      ],
+      "cause": "mixed_wall",
+      "reason": "orange-red brick facade below grey parapet misread as uniform grey-green L=57.7",
+      "audit": "sub60_and_cool_audit"
+    },
+    {
+      "id": "be6cceb454c8c05a",
+      "key": [
+        511385,
+        708947,
+        280,
+        90
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        69.1,
+        -9.1,
+        -4.3
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white commercial facade in shade read mint-teal a=-9.1 b=-4.3",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "be7286b7ca4c287c",
+      "key": [
+        511568,
+        712489,
+        389,
+        124
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        86.0,
+        -8.6,
+        -3.3
+      ],
+      "cause": "graffiti",
+      "reason": "white commercial wall covered in dark graffiti/murals read pale aqua a=-8.6",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "be74beb127c7f872",
+      "key": [
+        511639,
+        705695,
+        255,
+        114
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        72.6,
+        -1.8,
+        -12.0
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white Victorian in blue sky shadow read steel-blue L=72.6 b=-12.0",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "be7fceb53f8960e0",
+      "key": [
+        511993,
+        709886,
+        300,
+        224
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        67.8,
+        -2.0,
+        -2.0
+      ],
+      "cause": "blue_shade",
+      "reason": "pale warm-cream classical stone in shadow read cool mid-grey L=67.8 b=-2.0",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "be8076b5e20f491f",
+      "key": [
+        512014,
+        710536,
+        489,
+        287
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        28.1,
+        -1.5,
+        -5.9
+      ],
+      "cause": "scaffolding",
+      "reason": "black scaffold netting over facade, not wall paint"
+    },
+    {
+      "id": "be82eeb6790be07a",
+      "key": [
+        512093,
+        711140,
+        380,
+        122
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        87.3,
+        -1.8,
+        -6.4
+      ],
+      "cause": "blue_shade",
+      "reason": "white commercial upper wall in blue shadow read cool blue-white b=-6.4",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "be855eb780c8a8d0",
+      "key": [
+        512171,
+        712195,
+        277,
+        208
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        75.0,
+        2.3,
+        -2.0
+      ],
+      "cause": "blue_shade",
+      "reason": "warm taupe-grey modern facade in shade read lavender-grey a=+2.3 b=-2.0",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "be870eb8210bd0a9",
+      "key": [
+        512225,
+        712836,
+        378,
+        169
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        84.0,
+        3.5,
+        -6.4
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white stucco above storefront in shade read lavender-white a=+3.5 b=-6.4",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "bea2f6b11d8720ab",
+      "key": [
+        513118,
+        705654,
+        228,
+        171
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        83.7,
+        -0.4,
+        -5.5
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white facade in blue sky shadow read as sky blue b=-5.5 (ci=156)",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "bea49eb0f004b056",
+      "key": [
+        513171,
+        705472,
+        150,
+        86
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        88.3,
+        -5.6,
+        -2.8
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white bay house in shade read pale mint a=-5.6 b=-2.8",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "beb35eb82148a05f",
+      "key": [
+        513643,
+        712837,
+        276,
+        95
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        60.5,
+        -3.9,
+        -3.2
+      ],
+      "cause": "blue_shade",
+      "reason": "white/pale-grey Victorian in deep shadow read dark blue-grey L=60.5",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "bec416b88e470871",
+      "key": [
+        514178,
+        713273,
+        225,
+        113
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        68.4,
+        -1.3,
+        -5.3
+      ],
+      "cause": "blue_shade",
+      "reason": "cream/white Victorian in blue shadow read cool blue-grey L=68.4 b=-5.3",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "beebeeba33c7e14a",
+      "key": [
+        515453,
+        714959,
+        252,
+        330
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        64.0,
+        -1.3,
+        -4.9
+      ],
+      "cause": "blue_shade",
+      "reason": "pale concrete/white loft wall in shade read cool blue-grey L=64.0 b=-4.9",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "bef396b365866058",
+      "key": [
+        515698,
+        707990,
+        204,
+        88
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        74.8,
+        -1.8,
+        -4.2
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white Victorian in blue sky shadow read cool blue-grey L=74.8 b=-4.2",
+      "audit": "sub60_and_cool_audit"
+    },
+    {
+      "id": "bef59eb423c53058",
+      "key": [
+        515763,
+        708751,
+        166,
+        88
+      ],
+      "neighbourhood": "Mission",
+      "lab": [
+        92.4,
+        -1.0,
+        -3.8
+      ],
+      "cause": "blue_shade",
+      "reason": "crisp white Victorian facade in blue sky shadow read cool blue b=-3.8",
+      "audit": "cool_ge60_b_le_neg2"
+    },
+    {
+      "id": "bf48fe92b206e18d",
+      "key": [
+        518431,
+        674504,
+        220,
+        397
+      ],
+      "neighbourhood": "Nob Hill",
+      "lab": [
+        36.9,
+        2.1,
+        -2.5
+      ],
+      "cause": "shade",
+      "reason": "medium warm grey-tan apartment tower in canyon shadow read L=36.9"
+    },
+    {
+      "id": "bf5c5689fd853071",
+      "key": [
+        519050,
+        665590,
+        166,
+        113
+      ],
+      "neighbourhood": "Chinatown",
+      "lab": [
+        50.9,
+        -1.6,
+        -9.8
+      ],
+      "cause": "shade",
+      "reason": "pale cream/white apartment in shadow + blue sky sliver read blue-grey L=50.9"
+    },
+    {
+      "id": "bf5dae8dce4c21d2",
+      "key": [
+        519093,
+        669497,
+        388,
+        466
+      ],
+      "neighbourhood": "Nob Hill",
+      "lab": [
+        50.1,
+        5.4,
+        17.1
+      ],
+      "cause": "shade",
+      "reason": "pale warm cream/buff stone (Brocklebank Garage) in shadow read L=50.1"
+    },
+    {
+      "id": "bf7696937b8c7358",
+      "key": [
+        519890,
+        675310,
+        398,
+        856
+      ],
+      "neighbourhood": "Tenderloin",
+      "lab": [
+        31.8,
+        5.1,
+        15.3
+      ],
+      "cause": "shade",
+      "reason": "warm tan/amber stone office tower in deep canyon shadow read L=31.8"
+    },
+    {
+      "id": "bf7bc6927045c954",
+      "key": [
+        520056,
+        674241,
+        185,
+        340
+      ],
+      "neighbourhood": "Nob Hill",
+      "lab": [
+        41.9,
+        -0.1,
+        -8.3
+      ],
+      "cause": "shade",
+      "reason": "light grey Edwardian in deep canyon shadow read dark slate-blue L=41.9"
+    },
+    {
+      "id": "bf83f6925c8ac91a",
+      "key": [
+        520318,
+        674162,
+        345,
+        282
+      ],
+      "neighbourhood": "Nob Hill",
+      "lab": [
+        38.8,
+        2.1,
+        5.2
+      ],
+      "cause": "shade",
+      "reason": "warm buff/tan sandstone facade in shadow darkened to L=38.8"
+    },
+    {
+      "id": "bf88c69047c7b8e2",
+      "key": [
+        520472,
+        672031,
+        247,
+        226
+      ],
+      "neighbourhood": "Nob Hill",
+      "lab": [
+        56.6,
+        -1.4,
+        4.0
+      ],
+      "cause": "shade",
+      "reason": "6f warm tan/beige apartment in deep canyon shadow read cool grey L=56.6"
+    },
+    {
+      "id": "bfa7f6923704d198",
+      "key": [
+        521470,
+        674012,
+        154,
+        408
+      ],
+      "neighbourhood": "Financial District/South Beach",
+      "lab": [
+        55.0,
+        2.2,
+        6.0
+      ],
+      "cause": "shade",
+      "reason": "pale cream/tan commercial (McDonald's) in street shadow read mid grey L=55.0"
+    },
+    {
+      "id": "bfc3168ff907b105",
+      "key": [
+        522338,
+        671716,
+        246,
+        261
+      ],
+      "neighbourhood": "Financial District/South Beach",
+      "lab": [
+        45.6,
+        1.6,
+        6.0
+      ],
+      "cause": "shade",
+      "reason": "warm tan/sandstone 3f building in shadow read dark grey-taupe L=45.6"
+    },
+    {
+      "id": "bfc9ee8ff20861af",
+      "key": [
+        522557,
+        671688,
+        268,
+        431
+      ],
+      "neighbourhood": "Financial District/South Beach",
+      "lab": [
+        28.1,
+        8.4,
+        7.0
+      ],
+      "cause": "shade",
+      "reason": "medium warm red-brown brick in deep shadow darkened to L=28.1"
+    },
+    {
+      "id": "bfd74e899284c88f",
+      "key": [
+        522985,
+        665162,
+        153,
+        143
+      ],
+      "neighbourhood": "Chinatown",
+      "lab": [
+        42.3,
+        -0.6,
+        -2.2
+      ],
+      "cause": "shade",
+      "reason": "pale cream/white 3f building in shadow + dark alley sliver read L=42.3"
+    },
+    {
+      "id": "bfffd68d50c31073",
+      "key": [
+        524282,
+        668995,
+        98,
+        115
+      ],
+      "neighbourhood": "Chinatown",
+      "lab": [
+        48.8,
+        3.3,
+        12.6
+      ],
+      "cause": "shade",
+      "reason": "warm butter-tan/ochre 2f commercial in deep shadow read dark brown L=48.8"
+    },
+    {
       "id": "c051368b3789e956",
       "key": [
         526886,
@@ -363,5 +993,8 @@
       "cause": "shade",
       "reason": "bright white/off-white concrete parapet above dark base read mid grey L=58.9"
     }
-  ]
+  ],
+  "audited_open_cool_total": 58,
+  "audited_open_cool_kept": 26,
+  "audited_open_cool_rejected": 32
 }

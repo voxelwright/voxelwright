@@ -1229,6 +1229,23 @@ pub fn layout_stair_for(site: &Site, choices: &HouseChoices, w: i16, d: i16, cor
     };
     if wants_corner_turret(site, choices, w, d, corner) && door < 168 {
         door = (w - 56).max(168).min(w - WALL - 42);
+    } else if trade == HouseTrade::Garages && site.floors > 0 && w <= 480 {
+        // Narrow residential 1-bay garage houses (`w <= 12 m`): place the entry door/stair on the flat end
+        // and the garage directly under the projecting front bay (`HSB1`). In lot coordinates (`record.rs::lot_lines`),
+        // `at = 0` is street-facing RIGHT and `at = w` is street-facing LEFT (invariant under `Site::mirrored`, which
+        // mirrors both `bay.at` and the built house back to world space). Only off-center bays (`>= 0.6 m` from center)
+        // shift the door; centered single bays keep the default layout.
+        let mut front_bays = site.bays.iter().filter(|b| usize::from(b.side) == FRONT);
+        if let (Some(bay), None) = (front_bays.next(), front_bays.next()) {
+            let mid = w / 2;
+            if (bay.at - mid).abs() >= 24 {
+                door = if bay.at < mid {
+                    (w - 52).max(mid)
+                } else {
+                    52.min(mid)
+                };
+            }
+        }
     }
     // On steep sloped lots where the default entry position sits too high to clear `site.eave_2dm`,
     // shift the stair entry smoothly toward the downhill side (closest clearing position to default `door`).

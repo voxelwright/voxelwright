@@ -316,7 +316,7 @@ fn stairs_with_doors(
     let end = (top + 44).max(HALL_END).min(d - WALL - 12);
     rail(b, p, Way::O, s0 + half, [from, top - 2], first);
     rail(b, p, Way::A, from, [s0, s0 + half], first);
-    let use_corner_flat = plan.corner && plan.d >= 640;
+    let use_corner_flat = plan.corner && plan.d >= 640 && plan.stair[0] - PARTITION - WALL > 330;
     let shallow_left_l = 220.min(Depths::of(plan).bath - 30).max(WALL + 40);
     let mut prev_open_from = from;
     for (n, pair) in floors.windows(2).enumerate() {
@@ -415,11 +415,11 @@ pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, le
     let end = stairs_with_doors(b, p, plan, left_doors, right_doors, false, low_hatch);
     // `corner_flat` lays out a 4-room street-side wing plus rear kitchen/bath/store (`k2 = 574 q`),
     // requiring `plan.d >= 640 q` (16.0 m). Shallower corner lots/wings route cleanly to `through_flat`.
-    let use_corner_flat = plan.corner && plan.d >= 640;
+    let use_corner_flat = plan.corner && plan.d >= 640 && plan.stair[0] - PARTITION - WALL > 330;
     for n in 0..plan.floors.len() - 1 {
         let (y, ceiling) = (plan.floors[n], plan.floors[n + 1] - SLAB);
         let taste = |k: u32| (site.choice(500 + n as u32 * 40 + k) * 256.0) as u8;
-        if plan.stair[0] - PARTITION - WALL > 330 && use_corner_flat {
+        if use_corner_flat {
             corner_flat(b, p, plan, n, [y, ceiling - y], &taste, false);
         }
         if plan.w - WALL - plan.stair[1] - PARTITION >= 100 {

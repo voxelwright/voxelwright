@@ -1,0 +1,109 @@
+{
+  "schema": "ws4.view_audit_doubtful.v1",
+  "issue": 2580,
+  "scope": "open_neighbourhoods_moved_gt_1_5m_visual_audit",
+  "audited_views_total": 82,
+  "kept_right_house": 71,
+  "marked_doubtful": 11,
+  "doubtful_views": [
+    {
+      "name": "b4df669bba02a895-0-0",
+      "neighbourhood": "Lincoln Park",
+      "moved_m": 2.6,
+      "moved_margin": 0.093,
+      "slip_ctx_px": 113,
+      "category": "wrong_house_straddle",
+      "reason": "crop straddles neighbour seam: left half is green gable neighbour, right half is peach target house"
+    },
+    {
+      "name": "c02cce89644821c1-0-0",
+      "neighbourhood": "Chinatown",
+      "moved_m": 1.6,
+      "moved_margin": 0.079,
+      "slip_ctx_px": 43,
+      "category": "wrong_target",
+      "reason": "frames ~20-storey high-rise across intersection instead of the 5-storey lot"
+    },
+    {
+      "name": "be4a6ed44146d131-0-0",
+      "neighbourhood": "Excelsior",
+      "moved_m": 2.88,
+      "moved_margin": 0.115,
+      "slip_ctx_px": 78,
+      "category": "wrong_house_straddle",
+      "reason": "shifted half off building: right 50% of crop shows vacant yard gap and blue house on next street"
+    },
+    {
+      "name": "bd279ecef105808e-1-0",
+      "neighbourhood": "Outer Mission",
+      "moved_m": 3.56,
+      "moved_margin": 0.03,
+      "slip_ctx_px": 75,
+      "category": "no_building_visible",
+      "reason": "shows only roadside concrete guardrail and embankment bushes with no building facade"
+    },
+    {
+      "name": "beb566af7b8688f2-0-0",
+      "neighbourhood": "Mission",
+      "moved_m": 1.72,
+      "moved_margin": 0.051,
+      "slip_ctx_px": 37,
+      "category": "occluded_unreadable",
+      "reason": "parked cars, fence, and trees obscure the building facade"
+    },
+    {
+      "name": "c083d68e7bcf2948-1-0",
+      "neighbourhood": "Financial District/South Beach",
+      "moved_m": 2.41,
+      "moved_margin": 0.032,
+      "slip_ctx_px": 20,
+      "category": "extreme_closeup",
+      "reason": "extreme close-up of curved entrance awning and garland; facade unreadable"
+    },
+    {
+      "name": "bff2ce8aa80bda37-1-0",
+      "neighbourhood": "Chinatown",
+      "moved_m": 4.47,
+      "moved_margin": 0.233,
+      "slip_ctx_px": 19,
+      "category": "extreme_closeup",
+      "reason": "extreme close-up of 2 m brick pier and mural (view bff2ce8aa80bda37-1-1 cleanly shows this front)"
+    },
+    {
+      "name": "c176b6b2c84ada8a-0-1",
+      "neighbourhood": "Potrero Hill",
+      "moved_m": 4.92,
+      "moved_margin": 0.032,
+      "slip_ctx_px": 29,
+      "category": "occluded_unreadable",
+      "reason": "distant blurred crop hidden behind trees and parked cars (view c176b6b2c84ada8a-0-0 is clearer)"
+    },
+    {
+      "name": "be6b06bef699932a-1-0",
+      "neighbourhood": "Bernal Heights",
+      "moved_m": 2.01,
+      "moved_margin": 0.095,
+      "slip_ctx_px": 18,
+      "category": "occluded_unreadable",
+      "reason": "dark construction fence and dense street trees hide the building"
+    },
+    {
+      "name": "c0b46eb4d4c4409b-0-0",
+      "neighbourhood": "Potrero Hill",
+      "moved_m": 2.04,
+      "moved_margin": 0.005,
+      "slip_ctx_px": 73,
+      "category": "occluded_unreadable",
+      "reason": "large white van and dense street tree hide ~85% of the facade"
+    },
+    {
+      "name": "bf92fe8d230860e2-0-0",
+      "neighbourhood": "Chinatown",
+      "moved_m": 1.71,
+      "moved_margin": 0.037,
+      "slip_ctx_px": 21,
+      "category": "extreme_closeup",
+      "reason": "tight close-up of a single 3-pane window only; ground floor and roofline missing"
+    }
+  ]
+}

@@ -3461,3 +3461,192 @@ fn audit_rule_a_window_counts() {
     }
     println!("RULE_A_SUMMARY path={path} changed_sides={changed} lost_sides={lost} front_changed={front_changed}");
 }
+
+#[test]
+fn r5f_narrow_one_bay_garage_under_bay_and_handedness() {
+    // 1. Mathematical world-space handedness check (`record.rs::lot_lines`):
+    //    Standing on the street looking into the lot along `inward = back = (-s, c)` with +Y up,
+    //    right-handed screen-right is `forward × up = (-back_z, 0, back_x) = (-c, 0, -s) = -along`.
+    //    Therefore `at = 0` is street-facing RIGHT and `at = w` is street-facing LEFT for every lot turn.
+    for turn_mrad in [0i32, 785_398, 1_570_796, -1_200_000] {
+        let mut s = data_site(HouseStyle::ModernFlat, [800, 1400], 2, 0b0001, HouseTrade::Garages, 0, 46, 48, 0, 11, level_ground(40));
+        s.turn = turn_mrad;
+        let front = s.lot_lines()[record::FRONT];
+        let screen_right = [-front.inward[1], front.inward[0]];
+        let dot = screen_right[0] * front.way[0] + screen_right[1] * front.way[1];
+        assert!((dot + 1.0).abs() < 1e-5, "turn={turn_mrad}: expected screen_right == -along (dot=-1), got {dot}");
+    }
+
+    let check_walkable = |s: &Site, h: &House| -> Vec<[f32; 3]> {
+        let cells = Cells::of(h, s);
+        let start_a = f32::from(s.width) / Q * 0.5;
+        let start_y = s.ground(0, start_a * Q) / Q;
+        let walked = cells.walked(cell([start_a, start_y, -1.3]));
+        dark_rooms(h, &walked)
+    };
+
+    // 2. Narrow 1-bay right-side bay (`bay.at < w/2`, like b4df669b w=316q bay@76q = 24%):
+    //    Door shifts from 52 (under bay) to w - WALL - 42 = 264 (flat left side), garage lands under bay!
+    let mut s_right_bay = data_site(HouseStyle::ModernFlat, [790, 1500], 2, 0b0001, HouseTrade::Garages, 0, 46, 48, 39, 910, level_ground(40));
+    s_right_bay.bays = vec![record::BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_SQUARE, at: 76, w: 150, out: 37 }];
+    let ch_r = choices::HouseChoices::resolve(&s_right_bay);
+    let (door_r, stair_r) = common::layout_stair_for(&s_right_bay, &ch_r, s_right_bay.width, s_right_bay.depth, false);
+    assert_eq!(door_r, s_right_bay.width - 52, "right-side bay should move door to flat left end");
+    let gp_r = common::plan_ground(&s_right_bay, &ch_r, s_right_bay.width, stair_r, door_r);
+    assert_eq!(gp_r.garages.len(), 1, "expected 1 garage under bay");
+    assert!(gp_r.garages[0].a[0] <= 76 && 76 <= gp_r.garages[0].a[1], "garage {:?} must cover bay at 76", gp_r.garages[0].a);
+    let dark_r = check_walkable(&s_right_bay, &make(&s_right_bay));
+    assert!(dark_r.is_empty(), "right-bay garage house has unreachable rooms: {dark_r:?}");
+
+    // 3. Narrow 1-bay left-side bay (`bay.at > w/2`, like bd2cdea4 w=367q StuccoApartment garage_stoop bay@215q = 59%):
+    //    Door shifts from centered w/2 (183) to flat right end 52, giving 1 clean garage covering bay@215!
+    let mut s_left_bay = data_site(HouseStyle::StuccoApartment, [917, 1500], 2, 0b0001, HouseTrade::Garages, 0, 46, 48, 38, 911, level_ground(40));
+    s_left_bay.extras.ground_pattern = record::GroundPattern::GarageStoop as u8;
+    s_left_bay.bays = vec![record::BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_CANTED, at: 215, w: 204, out: 33 }];
+    let ch_l = choices::HouseChoices::resolve(&s_left_bay);
+    let (door_l, stair_l) = common::layout_stair_for(&s_left_bay, &ch_l, s_left_bay.width, s_left_bay.depth, false);
+    assert_eq!(door_l, 52, "left-side bay on 9.17 m garage_stoop should move door to flat right end");
+    let gp_l = common::plan_ground(&s_left_bay, &ch_l, s_left_bay.width, stair_l, door_l);
+    assert_eq!(gp_l.garages.len(), 1);
+    assert!(gp_l.garages[0].a[0] <= 215 && 215 <= gp_l.garages[0].a[1], "garage {:?} must cover bay at 215", gp_l.garages[0].a);
+    let dark_l = check_walkable(&s_left_bay, &make(&s_left_bay));
+    assert!(dark_l.is_empty(), "left-bay garage_stoop house has unreachable rooms: {dark_l:?}");
+
+    // 4. Narrow deep LEFT corner (`d >= 640 q`, like bdca2695) with bay@118:
+    //    Moving stair to w-52 leaves `stair[0] - PARTITION - WALL <= 330`, so `use_corner_flat` guard must fall back
+    //    to flipped `through_flat` rather than leaving empty dark upper floors!
+    let mut s_corner = data_site(HouseStyle::ModernFlat, [898, 1800], 2, 0b0011, HouseTrade::Garages, 0, 46, 48, 39, 912, level_ground(40));
+    s_corner.bays = vec![record::BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_SQUARE, at: 118, w: 178, out: 28 }];
+    let h_corner = make(&s_corner);
+    let dark_c = check_walkable(&s_corner, &h_corner);
+    assert!(dark_c.is_empty(), "narrow deep corner 1-bay garage house has unreachable rooms: {dark_c:?}");
+    assert!(h_corner.lamps.len() >= 6, "narrow deep corner upper flats must be furnished & lit, got {} lamps", h_corner.lamps.len());
+
+    // 5. Mirrored RIGHT-only corner (`streets = 0b0101`, like bbb89699): bay at 264 unmirrored -> 98 mirrored (< w/2).
+    let mut s_mir = data_site(HouseStyle::VictorianFlat, [906, 1500], 1, 0b0101, HouseTrade::Garages, 0, 46, 36, 31, 913, level_ground(40));
+    s_mir.extras.ground_pattern = record::GroundPattern::GarageStoop as u8;
+    s_mir.bays = vec![record::BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_SQUARE, at: 264, w: 186, out: 56 }];
+    let m_mir = s_mir.mirrored();
+    let ch_m = choices::HouseChoices::resolve(&m_mir);
+    let (door_m, stair_m) = common::layout_stair_for(&m_mir, &ch_m, m_mir.width, m_mir.depth, true);
+    let gp_m = common::plan_ground(&m_mir, &ch_m, m_mir.width, stair_m, door_m);
+    assert_eq!(gp_m.garages.len(), 1);
+    assert!(gp_m.garages[0].a[0] <= m_mir.bays[0].at && m_mir.bays[0].at <= gp_m.garages[0].a[1]);
+    let dark_m = check_walkable(&s_mir, &make(&s_mir));
+    assert!(dark_m.is_empty(), "mirrored right-only corner 1-bay garage house has unreachable rooms: {dark_m:?}");
+
+    // 6. Controls that MUST stay unchanged: centered single bay, twin bays, wide > 12 m, non-garage trade, 1-storey.
+    let mut s_center = data_site(HouseStyle::StuccoApartment, [1134, 1500], 1, 0b0001, HouseTrade::Garages, 0, 46, 36, 38, 914, level_ground(40));
+    s_center.bays = vec![record::BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_CANTED, at: 239, w: 164, out: 35 }];
+    let ch_ct = choices::HouseChoices::resolve(&s_center);
+    let (door_ct, _) = common::layout_stair_for(&s_center, &ch_ct, s_center.width, s_center.depth, false);
+    assert_eq!(door_ct, s_center.width / 2, "centered single bay (|239-227|<24) must keep centered door");
+
+    let mut s_twin = s_right_bay.clone();
+    s_twin.bays.push(record::BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_SQUARE, at: 240, w: 120, out: 37 });
+    let (door_tw, _) = common::layout_stair_for(&s_twin, &ch_r, s_twin.width, s_twin.depth, false);
+    assert_eq!(door_tw, 52, "twin front bays must keep default door=52");
+
+    let mut s_wide = data_site(HouseStyle::StuccoApartment, [1250, 1500], 2, 0b0001, HouseTrade::Garages, 0, 46, 48, 39, 915, level_ground(40));
+    s_wide.bays = vec![record::BaySpec { side: record::FRONT as u8, shape: record::BAY_SHAPE_SQUARE, at: 100, w: 140, out: 36 }];
+    let ch_w = choices::HouseChoices::resolve(&s_wide);
+    let (door_w, _) = common::layout_stair_for(&s_wide, &ch_w, s_wide.width, s_wide.depth, false);
+    assert_eq!(door_w, s_wide.width / 2, "wide >12m lot must keep default centered door");
+
+    let mut s_shop = data_site(HouseStyle::ModernFlat, [790, 1500], 2, 0b0001, HouseTrade::Grocery, 0, 46, 48, 39, 916, level_ground(40));
+    s_shop.bays = s_right_bay.bays.clone();
+    let ch_sh = choices::HouseChoices::resolve(&s_shop);
+    let (door_sh, _) = common::layout_stair_for(&s_shop, &ch_sh, s_shop.width, s_shop.depth, false);
+    assert_eq!(door_sh, 52, "non-garage Grocery trade must keep default door=52");
+}
+
+#[test]
+#[ignore]
+fn r5f_audit_pack_door_changes() {
+    let path = std::env::var("R5F_AUDIT_PACK").expect("set R5F_AUDIT_PACK to an encoded .hse1 file");
+    let raw = std::fs::read(&path).expect("read R5F_AUDIT_PACK");
+    let (mut sites, mut rest) = record::decode_prefix(&raw).expect("decode HSE1");
+    while !rest.is_empty() {
+        if let Some((extras, tail)) = record::decode_extras_prefix(rest) {
+            for (s, ex) in sites.iter_mut().zip(extras) {
+                s.extras = ex;
+            }
+            rest = tail;
+        } else if let Some((bays, tail)) = record::decode_bays_prefix(rest) {
+            for (hi, b) in bays {
+                if let Some(s) = sites.get_mut(hi as usize) {
+                    s.bays.push(b);
+                }
+            }
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    let mut changed = 0usize;
+    let mut unchanged = 0usize;
+    let mut dark_fail = 0usize;
+    for (i, s) in sites.iter().enumerate() {
+        let right = s.on_street(record::RIGHT) && !s.on_street(record::LEFT);
+        let flipped = right.then(|| s.mirrored());
+        let o = flipped.as_ref().unwrap_or(s);
+        let ch = choices::HouseChoices::resolve(o);
+        let (w, d) = (o.width, o.depth);
+        let corner = o.on_street(record::LEFT);
+        let (after_door, after_stair) = common::layout_stair_for(o, &ch, w, d, corner);
+        // Simulate BEFORE door by clearing front bays only for the door calculation:
+        let mut o_nobay = o.clone();
+        o_nobay.bays.clear();
+        let (before_door, before_stair) = common::layout_stair_for(&o_nobay, &ch, w, d, corner);
+        if after_door != before_door || after_stair != before_stair {
+            changed += 1;
+            // Probe walkability with site's real rotation (and +40 cm vertical datum shift if min ground == 0 so
+            // `Cells::held`'s `0..320` range includes the floor slab below `y == 0`).
+            let walk_dark = |site_in: &Site, door_local: i16| -> Vec<[f32; 3]> {
+                let mut rec = site_in.encode_record();
+                // Match `Cells::of` / `world()` test grid angle (`TURN`) and shift datum +40 cm so `y = 0` stays inside `0..320`.
+                let turn_mrad = (TURN * 1e6).round() as i32;
+                rec[16..20].copy_from_slice(&turn_mrad.to_le_bytes());
+                if rec[34] > 0 {
+                    rec[34] = rec[34].saturating_add(2);
+                }
+                for chunk in rec[40..112].chunks_exact_mut(2) {
+                    let v = i16::from_le_bytes([chunk[0], chunk[1]]).saturating_add(40);
+                    chunk.copy_from_slice(&v.to_le_bytes());
+                }
+                let mut blob = Vec::with_capacity(8 + rec.len());
+                blob.extend_from_slice(b"HSE1");
+                blob.extend_from_slice(&1u32.to_le_bytes());
+                blob.extend_from_slice(&rec);
+                let mut sp = record::decode(&blob).expect("re-decode shifted site")[0].clone();
+                sp.extras = site_in.extras;
+                sp.bays = site_in.bays.clone();
+                let hp = make(&sp);
+                let cells = Cells::of(&hp, &sp);
+                let door_world_a = if right { w - door_local } else { door_local };
+                let sa = f32::from(door_world_a) / Q;
+                let sy = sp.ground(0, sa * Q) / Q;
+                dark_rooms(&hp, &cells.walked(cell([sa, sy, -1.3])))
+            };
+            let dark = walk_dark(s, after_door);
+            let mut s_before = s.clone();
+            s_before.bays.clear();
+            let dark_b = walk_dark(&s_before, before_door);
+            if dark.len() > dark_b.len() {
+                dark_fail += 1;
+                println!("   REGRESSION dark_coords={dark:?} before_dark={dark_b:?}");
+            }
+            let gp_b = common::plan_ground(o, &ch, w, before_stair, before_door);
+            let gp_a = common::plan_ground(o, &ch, w, after_stair, after_door);
+            let fb = o.bays.iter().find(|b| usize::from(b.side) == record::FRONT).unwrap();
+            println!(
+                "CHANGED row={i:3} key={:016x} w={:3}q mir={} bay_at={:3}q door:{:3}->{:3} gar_n:{}->{} dark:{}->{}",
+                s.key, w, u8::from(right), fb.at, before_door, after_door, gp_b.garages.len(), gp_a.garages.len(), dark_b.len(), dark.len()
+            );
+        } else {
+            unchanged += 1;
+        }
+    }
+    println!("R5F_SUMMARY path={path} total={} changed={changed} unchanged={unchanged} dark_fail={dark_fail}", sites.len());
+    assert_eq!(dark_fail, 0, "changed narrow 1-bay garage houses must have zero unreachable dark rooms");
+}

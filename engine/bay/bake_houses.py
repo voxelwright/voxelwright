@@ -12,14 +12,15 @@ wall palette byte (`wall_ci`), lidar eave (`eave_2dm`), and detail override bitf
 is derived strictly from general data rules.
 
 Holdout isolation is enforced on every path: `noe_holdout`, any `--exclude-split`, and any
-`--holdout-neighbourhood` (always including `Noe Valley`) raise `ValueError` if leaked through
+`--holdout-neighbourhood` (defaulting to `Noe Valley` plus reserved confirmation neighbourhoods
+`Sunset/Parkside` and `Inner Richmond`) raise `ValueError` if leaked through
 `--priors-model` `trained_on`, `--observations`, or `--views-dir`. Both `--out` and `--summary`
 refuse any path inside a git repository.
 
     PY=~/.village/engine/bay/venv/bin/python
     $PY engine/bay/bake_houses.py --manifest ~/.village/ws4/census/pilot-manifest.json \
         --split clay_powell --mode calibrated \
-        --priors-model ~/.village/ws4/priors/learned-gemma4-31b.json \
+        --priors-model ~/.village/ws4/priors/learned-open-only.json \
         --observations ~/.village/ws4/priors/observations/clay_powell_gemma4_31b/observations.json \
         --views-dir ~/.village/ws4/views/clay_powell \
         --out ~/.village/ws4/houses/clay_powell_v1.json \
@@ -27,7 +28,7 @@ refuse any path inside a git repository.
 
     $PY engine/bay/bake_houses.py --manifest ~/.village/ws4/census/pilot-manifest.json \
         --split noe_holdout --mode priors-only \
-        --priors-model ~/.village/ws4/priors/learned-gemma4-31b.json \
+        --priors-model ~/.village/ws4/priors/learned-open-only.json \
         --out ~/.village/ws4/houses/noe_holdout_v1.json \
         --summary ~/.village/ws4/houses/noe_holdout_v1_summary.json
 """
@@ -1619,16 +1620,18 @@ def _extract_view_consensus(obs_row):
     """
     if not obs_row:
         return {}
+    audited_doubtful = ho.load_view_audit_doubtful()
     views = []
     for front in obs_row.get("fronts") or ():
         for v in front.get("views") or ():
             obs = v.get("observation")
             if obs and not v.get("refused"):
+                vname = str(v.get("name", ""))
                 views.append(
                     (
-                        bool(v.get("doubtful")),
+                        bool(v.get("doubtful")) or vname in audited_doubtful,
                         int(front.get("front", 0)),
-                        str(v.get("name", "")),
+                        vname,
                         obs,
                         tuple(v.get("doubtful_reasons") or ()),
                     )

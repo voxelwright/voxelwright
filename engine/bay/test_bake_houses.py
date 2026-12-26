@@ -2213,6 +2213,37 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing from quality sidecar"):
                 bh.load_measured_colours(col_path, exclusions_path=ex_path)
 
+    def test_round5f_closed_area_priors_refusal_and_cool56_exclusions(self):
+        # 1. Default `bake_houses()` (`holdout_neighbourhoods=DEFAULT_PROTECTED_HOODS`) MUST refuse any priors model
+        #    whose `trained_on` includes a Sunset/Parkside or Inner Richmond building unless explicitly unlocked,
+        #    while Noe Valley is ALWAYS refused.
+        o_open = make_outline_row(make_rect_verts(522000, 668000, 80, 150, street_sides=("front",), eave_abs=590), base=500, wall=bt.PLASTER | (46 << 8))
+        b_open = make_building_from_outline(951, o_open, hood="Mission", year_built=1925, era="1907-1929", use="flats", units=2, storeys_assessor=2, storeys_measured=2, eave_m=9.0, width_m=8.0)
+        b_sp = make_building_from_outline(952, make_outline_row(make_rect_verts(440000, 720000, 80, 150, street_sides=("front",), eave_abs=590), base=500, wall=bt.PLASTER | (46 << 8)), hood="Sunset/Parkside", year_built=1940, era="1930-1945", use="house", units=1, storeys_assessor=2, storeys_measured=2, eave_m=9.0, width_m=8.0)
+        b_ir = make_building_from_outline(953, make_outline_row(make_rect_verts(460000, 690000, 80, 150, street_sides=("front",), eave_abs=590), base=500, wall=bt.PLASTER | (46 << 8)), hood="Inner Richmond", year_built=1920, era="1907-1929", use="flats", units=2, storeys_assessor=2, storeys_measured=2, eave_m=9.0, width_m=8.0)
+        census_stub = {"splits": {"multi": {"buildings": [b_open, b_sp, b_ir]}}}
+        o_map = {hp.key_of(b_open["id"]): o_open}
+
+        for leaked_b, hood_name in ((b_sp, "Sunset/Parkside"), (b_ir, "Inner Richmond")):
+            leaked_model = {"version": 1, "min_support": 5, "min_share": 0.6, "contexts": [["prior"]], "tables": {a: [{}] for a in hp.LEARNED}, "trained_on": [leaked_b["id"]]}
+            with self.assertRaisesRegex(ValueError, f"held-out neighbourhood {hood_name}"):
+                bh.bake_houses(census_stub, o_map, lambda x, z: 500.0, splits=("multi",), mode="priors-only", priors_model=leaked_model)
+
+        # Clean open-only model succeeds under default closed-area protection.
+        clean_model = {"version": 1, "min_support": 5, "min_share": 0.6, "contexts": [["prior"]], "tables": {a: [{}] for a in hp.LEARNED}, "trained_on": [b_open["id"]]}
+        recs, _, summary = bh.bake_houses(census_stub, o_map, lambda x, z: 500.0, splits=("multi",), neighbourhoods=("Mission",), mode="priors-only", priors_model=clean_model)
+        self.assertEqual(len(recs), 1)
+        self.assertIn("Sunset/Parkside", summary["holdout_neighbourhoods"])
+        self.assertIn("Inner Richmond", summary["holdout_neighbourhoods"])
+
+        # 2. Shipped `colour_audit_exclusions.json` contains 56 open-area exclusions and zero closed-area entries.
+        excl_doc = json.loads(bh.DEFAULT_COLOUR_AUDIT_EXCLUSIONS.read_text())
+        self.assertEqual(len(excl_doc["exclusions"]), 56)
+        self.assertEqual(excl_doc["audited_open_cool_total"], 58)
+        closed = set(bh.DEFAULT_PROTECTED_HOODS)
+        for entry in excl_doc["exclusions"]:
+            self.assertNotIn(entry.get("neighbourhood"), closed)
+
 
 def _write_ok_quality(col_path, rows):
     """Write a clean passing sibling `quality.json` for synthetic `colours.jsonl` test fixtures."""

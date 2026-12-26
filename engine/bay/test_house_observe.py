@@ -760,6 +760,17 @@ class Pilot(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "share buildings"):
             hp.pilot(self.census)
 
+    def test_view_audit_doubtful_rejects_audited_off_target_views(self):
+        audited = ho.load_view_audit_doubtful()
+        self.assertIn("b4df669bba02a895-0-0", audited)
+        self.assertEqual(len(audited), 11)
+        # Even when a raw manifest marks an audited off-target view `doubtful=False`, `fuse_observations` refuses it!
+        view = {"name": "b4df669bba02a895-0-0", "doubtful": False, "observation": dict(FORM), "independent_pass": False, "role": "main"}
+        got = ho.fuse_observations([view], min_views=1)
+        self.assertEqual(got["status"], "abstained")
+        self.assertEqual(got["fields"], {})
+        self.assertEqual(got["abstained"]["ground"], "doubtful_pose")
+
 
 if __name__ == "__main__":
     unittest.main()
