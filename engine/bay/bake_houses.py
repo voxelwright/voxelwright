@@ -3162,13 +3162,18 @@ def map_house_record(
 
         # 6. Side-street ground treatments (`side_ground`: `plain | windows | garages | shop`) on 2+ street corners
         #    so corner flanks stop blindly mirroring front retail or sitting blank.
+        #    Measured residential corner side fronts are 40-44% garages / 56-60% windows (houses 6/15, all res 14/32,
+        #    #2580 Round 6H), so all residential corners (flipped or unflipped, 1f or multi-storey) share one seeded
+        #    40% garages / 60% windows rule.
+        is_residential_use = use in ("house", "flats", "apartments", "assumed_flats")
         side_ground = "auto"
         if has_corner:
             if use == "industry" or (total_floors == 1 and use == "shops" and not tile_shop):
                 side_ground = "plain"
-            elif lot.get("front_flipped") and trade_name in ("garages", "stoop", "lobby"):
-                # Narrow residential corner lots whose entrance sits on the short end have plain windowed long side
-                # flanks rather than a secondary row of side-street garages (#2580).
+            elif is_residential_use and trade_name in ("garages", "stoop"):
+                side_seed = deterministic_seed(int(primary_seed) ^ 0x51DE_6A2A)
+                side_ground = "garages" if (side_seed % 5) < 2 else "windows"
+            elif lot.get("front_flipped") and trade_name == "lobby":
                 side_ground = "windows"
             elif trade_name == "lobby" and total_floors <= 3:
                 side_ground = "windows"
@@ -3188,7 +3193,6 @@ def map_house_record(
         #     clapboard 0% dark; brick 25% dark; non-ModernFlat stucco: pre-1946 ~15%, 1946-1979 res ~25%.
         eff_skin_sash = skin if (skin in CLADDING_CODES and skin != "auto") else STYLE_DEFAULT_CLADDING.get(style_name, "stucco")
         sash_seed = deterministic_seed(int(primary_seed) ^ 0x5A54_C010)
-        is_residential_use = use in ("house", "flats", "apartments", "assumed_flats")
         want_dark_sash = False
         if (
             eff_skin_sash == "concrete"
