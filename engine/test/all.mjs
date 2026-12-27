@@ -189,6 +189,7 @@ let checks = [
   ['stream-at-speed', 'node', ['test/stream-at-speed.mjs'], false, here, { noCore: true }],
   ['stream-late-phone', 'node', ['test/stream-late-phone.mjs'], false, here, { noCore: true }],
   ['stream-reach', 'node', ['test/stream-reach.mjs'], false, here, { noCore: true }],
+  ['stream-walk-hysteresis', 'node', ['--test', 'test/stream-walk-hysteresis.mjs'], false, here, { noCore: true }],
   ['traversal-stutter', 'node', ['--test', '../kits/test/traversal-stutter.mjs'], false, here, { noCore: true }],
   ['piece-refit-upload', 'node', ['../games/voxels-world/test/piece-refit-upload.mjs'], false, here, { noCore: true }],
   ['smoother-watchdog', 'node', ['../games/voxels-world/test/smoother-watchdog.mjs'], false, here, { noCore: true }],
