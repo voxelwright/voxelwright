@@ -15,7 +15,7 @@ import { tileStore } from './tile-store.ts'
 import { PHONE_MAX_WHEEL_PACKS, setWheelPackCacheCap } from './wheel-pack.ts'
 import { BUDGETS, isIntegratedGpu, type Budget, type TierHints } from './bay/budgets.ts'
 import { buildOf, createCoreCache } from './bay/compile.ts'
-import type { Core, Ground, Landmark, StreamContext } from './bay/context.ts'
+import { digest, type Core, type Ground, type Landmark, type StreamContext } from './bay/context.ts'
 import { createManifestSource, type Source } from './bay/manifest.ts'
 import { createNamesCache } from './bay/names.ts'
 import { createStaticPacks } from './bay/packs.ts'
@@ -273,7 +273,7 @@ export const { setFetchTimeout } = requests
 export const { where, water, lists, keepRaceCorridor, releasePointer, offlineTier } = manifest
 export const { levels } = worker
 export const { compileCore, compiledCore, shareCore } = cache
-export const { heroes, marks, mapData, placesData, releasePlacesData, setRulesPack, streamedRules } = packs
+export const { heroes, marks, mapData, placesData, releasePlacesData, setRulesPack, ownRules, streamedRules } = packs
 export const { recordBreadcrumb, isBreadcrumbTile, clearBreadcrumbs } = tileCache
 export const { streetLamps, loadWireSpans, overheadWiresRevision, overheadWires, overheadMasts } = fixtures
 export const { listed, setTileArrived, tile, warm, clearCorridor } = tiles
@@ -285,6 +285,40 @@ export const { prepare, surveyReady, applyPlacePacks } = preparation
 export const { share, end, workerBuilds, workerBuild, silent, memory } = workers
 export const { loadNames, forgetNames, forgetFar } = createNamesCache(requests, NAMES_KEPT)
 
+/** Every core this page has run its world on, by address, and the digest of each once asked for. */
+const ran = new Map<string, Promise<string | null> | null>()
+/** Says the page's world runs on the core at `url` from here on: at boot, and when a live one takes its place (tools-api.ts `createRecore`). */
+export const runsOn = (url: string) => { if (!ran.has(url)) ran.set(url, null) }
+/** What the core at an address is: its name where the server names it so, else its bytes read again (an immutable file on a built site). */
+const coreDigest = (url: string): Promise<string | null> => {
+  const named = buildOf(url)
+  if (named !== 'other') return Promise.resolve(named)
+  const asked = ran.get(url) ?? readTimed(url, async r => { if (!r.ok) throw new Error(`${url}: ${r.status}`); return digest(await r.arrayBuffer()) }, requests.fetchTimeout, fetch)
+  ran.set(url, asked)
+  asked.catch(() => ran.set(url, null))
+  return asked
+}
+/**
+ * The release saved edits belong to (packs.ts `buildingRelease`), or null. Its digest names the core as well, so it
+ * rejects where this page's world has ever run on another one: a server's own, a live reload's, or a newer page's over
+ * an older installed city.
+ */
+export async function buildingRelease(): Promise<string | null> {
+  const release = await packs.buildingRelease()
+  if (release === null) return null
+  const { buildingCore } = await where()
+  const cores = await Promise.all([...ran.keys()].map(coreDigest))
+  if (!cores.length || cores.some(c => c !== buildingCore)) throw new Error('This page does not run the engine core this city was built with, so its edits belong to no release. Open the city from its own build to use snapshots.')
+  return release
+}
+/** Refuses to put another core under a page whose buildings are bound to a release. Nothing is asked of an ordinary city. */
+export function keepsCore(): undefined | Promise<void> {
+  if (!packs.mayRequire()) return
+  return where().then(({ buildingCore }) => {
+    if (buildingCore) throw new Error("This city's buildings are bound to its release, so its engine core cannot be replaced. Nothing was changed. Build the city again with the new core.")
+  })
+}
+
 export async function openPageCore<T>(stock: string): Promise<T> {
   packs.prefetch()
   if (!WORLD?.core) {
@@ -295,6 +329,7 @@ export async function openPageCore<T>(stock: string): Promise<T> {
         await new Promise((r) => setTimeout(r, 1000))
       }
     }
+    runsOn(stock)
     return open<T>(stock, { deferSurvey: true })
   }
   let url = `/page/core.wasm?v=${WORLD.core}`
@@ -316,6 +351,7 @@ export async function openPageCore<T>(stock: string): Promise<T> {
   cache.setStockURL(stock)
   bootCoreModule = await compileCore(url)
   bootCoreURL = url
+  runsOn(url)
   return instance
 }
 

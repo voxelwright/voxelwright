@@ -302,7 +302,7 @@ Active firearms and sandbox tools live in `games/voxels-world/places/sf/main/too
   - **Cleave (`engine/page/cleave.ts`):** 0.05× slow-mo planar cut up to 102 m (45 m ground) that detaches and hangs building tops before sliding them off (`engine.cut()`).
   - **Time (`engine/page/rewind.ts`):** `T` freezes loose bodies/fire/smoke and holds to rewind them.
   - **Wand (`engine/page/wand.ts`, `spells.ts`):** Point/Area/Thing selector (`1`/`2`/`3`) casting Fireball, colour/material swaps, and scaling via click or Enter bar.
-  - **Clay, snapshots & look themes:** Union/carve primitives, **Share snapshot…** / **Paste & Fork** links (validated by `readSnapshotEdits`), and [Look themes](/engine-looks) + **Cinema photo…** in Settings.
+  - **Clay, snapshots & look themes:** Union/carve primitives, **Share snapshot…** / **Paste & Fork** links (validated by `readSnapshotEdits`, and opened only in [the city they were saved in](/sf-release#saved-edits-and-rebuilt-buildings)), and [Look themes](/engine-looks) + **Cinema photo…** in Settings.
 
 ## Smartphone OS & DoorSmash food delivery
 

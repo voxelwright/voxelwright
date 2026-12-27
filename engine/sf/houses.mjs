@@ -314,9 +314,9 @@ export function readHouseSection(file, wasmPath, rules) {
   return Array.isArray(records) ? encodeHouses(records, wasmPath, rules) : records
 }
 
-/** The core by itself, with the finer cells on. */
-export function openCore(path) {
-  const { exports: core } = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path)), {})
+/** The core by itself, from its file or its bytes, with the finer cells on. */
+export function openCore(from) {
+  const { exports: core } = new WebAssembly.Instance(new WebAssembly.Module(from instanceof Uint8Array ? from : readFileSync(from)), {})
   core.bay_begin()
   core.fine_cells(1)
   return core

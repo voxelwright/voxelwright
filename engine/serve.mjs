@@ -36,6 +36,7 @@ import {
   frame, recorded, changed,
 } from './serve/protocol.mjs'
 import { createWorldHost } from './serve/world-host.mjs'
+import { bindRelease, releaseOf } from './serve/world-file.mjs'
 import { loaderMarkup } from './sf/loading-page.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -177,8 +178,9 @@ const { handleCharacterOrWeaponRoute, handleBayAndReleaseRoute } = createBayAsse
   root, ground, earth, send, streamFile,
 })
 
+const CORE = join(root, 'page', 'core.wasm')
 function coreOnDisk() {
-  const bytes = readFileSync(join(root, 'page', 'core.wasm'))
+  const bytes = readFileSync(CORE)
   return { core: createHash('sha256').update(bytes).digest('hex'), bytes }
 }
 let coreLooking = Promise.resolve()
@@ -196,6 +198,13 @@ async function coreLookNow() {
   if (now === activeBuild?.core) {
     const pages = pageUpdates()
     if (pages.every(p => p.core === now)) return { core: now, changed: false, worlds: [], pages }
+  }
+  // What was done in a world bound to a release stays on the core it was done on: its kept edits are not replayed on another.
+  // The answer says so itself too, since a server with no world has none to say it of.
+  if (ground?.buildings && now !== activeBuild?.core) {
+    const error = `not swapped: this server stays on the rebuilt buildings of release ${ground.buildings.slice(0, 12)} and the core it runs. See "Rebuilt buildings" in guide/hosting.md`
+    console.error(`the core was ${error}`)
+    return { core: activeBuild?.core ?? '', changed: false, error, worlds: [...realms.values()].filter((r) => r.world || r.id === HOME).map((r) => ({ realm: r.id, edits: 0, error })), pages: pageUpdates() }
   }
   const worlds = await swapChangedRealms(realms, build)
   if (worlds.some((w) => w.error)) return { core: activeBuild?.core ?? '', changed: false, worlds, pages: pageUpdates() }
@@ -254,7 +263,9 @@ async function file(res, path, host = '', allowRecorded = false, realmId = null)
     return send(res, 200, isRepoLayer ? pageImports(code) : code, TYPES['.ts'])
   }
   let body
-  try { body = await readFile(fullPath) } catch { return send(res, 404, 'not here') }
+  // On rebuilt buildings every page has the core the server started with, whatever is on the disk since.
+  if (ground?.buildings && fullPath === CORE) body = activeBuild.bytes
+  else try { body = await readFile(fullPath) } catch { return send(res, 404, 'not here') }
   if (allowRecorded && rel === join('page', 'sound', 'ai', 'manifest.json')) {
     body = JSON.stringify(withRecordedOverlay(JSON.parse(body)))
   }
@@ -292,6 +303,26 @@ const IDLE = Number(arg('idle', '300'))
 const SKY = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
 const REALMS_MOST = 64, AWAKE_MOST = 16
 const realms = new Map()
+/** The files this server opens, by realm: home's, then what its folder has. */
+const kept = new Map()
+if (worldFile || realmsDir) {
+  kept.set(HOME, worldFile || join(realmsDir, `${HOME}.log`))
+  if (existsSync(realmsDir)) for (const name of readdirSync(realmsDir).sort()) {
+    const id = name.replace(/\.log$/, '')
+    if (name.endsWith('.log') && ID.test(id) && !kept.has(id) && kept.size < REALMS_MOST) kept.set(id, join(realmsDir, name))
+  }
+}
+/**
+ * Throws where a world's file was made on other buildings than these, or with another core of this server's
+ * (serve/world-file.mjs): asked of all of them before any is read, and of each as it is made or woken.
+ */
+const bind = (...files) => bindRelease(files, ground?.buildings ? { release: ground.buildings, core: activeBuild.core } : null)
+try {
+  // The very bytes the worlds are run on below, not what is on the disk by then. With no file kept there is nothing to
+  // bind, and its pages still have one core among them for as long as it runs (`file`, `coreLookNow`).
+  if (ground?.buildings) activeBuild = coreOnDisk()
+  bind(...kept.values())
+} catch (e) { console.error(e.message); process.exit(1) }
 function recordOf(f) {
   let rec = { name: '', about: '' }
   if (!existsSync(f)) return rec
@@ -382,13 +413,8 @@ const { open } = createWorldHost({
 })
 
 if (worldFile || realmsDir) {
-  activeBuild = coreOnDisk()
-  const home = worldFile || join(realmsDir, `${HOME}.log`)
-  realms.set(HOME, { id: HOME, file: home, record: recordOf(home), world: null, used: Date.now() })
-  if (existsSync(realmsDir)) for (const name of readdirSync(realmsDir).sort()) {
-    const id = name.replace(/\.log$/, '')
-    if (name.endsWith('.log') && ID.test(id) && !realms.has(id) && realms.size < REALMS_MOST) realms.set(id, { id, file: join(realmsDir, name), record: recordOf(join(realmsDir, name)), world: null, used: 0 })
-  }
+  activeBuild ??= coreOnDisk()
+  for (const [id, file] of kept) realms.set(id, { id, file, record: recordOf(file), world: null, used: id === HOME ? Date.now() : 0 })
   realms.get(HOME).world = open(realms.get(HOME))
   setInterval(() => { for (const r of realms.values()) if (r.world?.idle && Date.now() - r.used > IDLE * 1000) rest(r) }, Math.min(10_000, IDLE * 250)).unref()
 }
@@ -417,6 +443,7 @@ async function awake(r) {
     if (realms.get(r.id) !== r) return null
     if (r.world && !r.world.dead) return r.world
     if ([...realms.values()].filter(o => o.world).length >= AWAKE_MOST) return null
+    bind(r.file)
     return (r.world = open(r))
   }
   const waking = coreLooking.then(start, start)
@@ -441,6 +468,7 @@ async function found(req, res) {
   const f = join(realmsDir, `${id}.log`)
   if (existsSync(f)) return send(res, 409, 'a file of that name is already there')
   mkdirSync(realmsDir, { recursive: true })
+  try { bind(f) } catch (e) { if (!e.why) throw e; console.error(e.message); return send(res, 409, e.why) }
   writeFileSync(f, frame(ECHO, 0, Buffer.from(JSON.stringify({ by: text(b.by, 24), realm: { about: '', ...rec } }))))
   realms.set(id, { id, file: f, record: recordOf(f), world: null, used: 0 })
   console.log(`the realm ${id} was made`)
@@ -454,6 +482,7 @@ async function remove(r, res) {
     const gone = join(dirname(r.file), 'gone', `${basename(r.file, '.log')}-${Date.now()}.log`)
     mkdirSync(dirname(gone), { recursive: true }); renameSync(r.file, gone)
     if (existsSync(anchorsFile(r.file))) renameSync(anchorsFile(r.file), anchorsFile(gone))
+    if (existsSync(releaseOf(r.file))) renameSync(releaseOf(r.file), releaseOf(gone))
   }
   console.log(`the realm ${r.id} was taken out`)
   send(res, 200, '{"gone":true}', TYPES['.json'])
@@ -552,7 +581,8 @@ const server = createServer((req, res) => {
     const fineAsked = /^\/world\/fine\/([0-9a-f]{64})$/.exec(route)
     if ((req.method === 'GET' || req.method === 'HEAD') && fineAsked) return fineSend(fineAsked[1], res, req.method === 'HEAD')
     return void done((async () => {
-      const world = await awake(realm)
+      let world
+      try { world = await awake(realm) } catch (e) { if (!e.why) throw e; console.error(e.message); return send(res, 409, e.why) }
       if (!world) return send(res, 503, 'too many realms are awake: try again in a while')
       if (req.method === 'GET' && route === '/world/ground') return await world.ground(res)
       if (req.method === 'GET' && route === '/world/stream') return world.stream(res, Number(url.searchParams.get('from') ?? 0) | 0, url.searchParams.get('packed') === '1')

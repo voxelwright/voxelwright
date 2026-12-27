@@ -7,7 +7,7 @@ import type { CompatHarness } from './compat-global.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
 import { offscreen, pace, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import type { Asker } from '../../../../../engine/page/ask.ts'
-import { bootCoreURL, compileCore, dropped, open, setRulesPack, STREAM, streamedRules, untilCancelled, workerBuild, workerBuilds } from '../../../../../engine/page/bay.ts'
+import { bootCoreURL, compileCore, dropped, keepsCore, open, ownRules, runsOn, setRulesPack, STREAM, streamedRules, untilCancelled, workerBuild, workerBuilds } from '../../../../../engine/page/bay.ts'
 import type { Cleave } from '../../../../../engine/page/cleave.ts'
 import type { CombatTools, ToolName } from '../../../../../engine/page/combat-api.ts'
 import { crashFieldStatus, crashSettings, setCrashMode } from '../../../../../engine/page/crash-field.ts'
@@ -393,6 +393,10 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     // Manual reloads and recovery from a failed worker still replace the core.
     if (realm && url === installed && !startWorld.coreReverted && !deps.getShadowCoreReverted()) return 0
     if (startWorld.options.pagedCore) throw new Error('Reload the page to replace the paged world core')
+    // In a shared world the server owns the edits, and swaps no core under a bound release itself (serve.mjs). The page
+    // follows it, and then names no release for a snapshot (bay.ts `buildingRelease`).
+    const kept = realm ? undefined : keepsCore()
+    if (kept) { await untilCancelled(kept, signal); checkCurrent() }
     const mod = await untilCancelled(compileCore(url), signal)
     checkCurrent()
     const next = await open<Core>(url, { module: mod, signal })
@@ -456,6 +460,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     if (!realm) latest?.abort(superseded())
     const prev = getInner()
     swapInner(next)
+    runsOn(url)
     dropped(prev)
     useFineCore(next)
     setRecoreState(url, mod)
@@ -1428,6 +1433,8 @@ export function createLiveRules(
     const bytes = (opts?.preserveTuning !== false && !hasTrailingHtun(incoming) && !isDefaultHouseTuning(activeHouseTuning))
       ? attachHouseTuning(bare, activeHouseTuning)
       : incoming
+    // Before the main core, the cache or any worker has them. The cache already holds a bound release's own.
+    const bound = ownRules(bytes), own = bound && await bound
     const inner = deps.getInner()
     if (!inner.bay_room || !inner.world_rules_load) throw new Error('reloadRules: core does not export bay_room/world_rules_load')
     const at = inner.bay_room(bytes.byteLength)
@@ -1438,7 +1445,7 @@ export function createLiveRules(
     // A rejected pack must never become the base of a later tuning change.
     baseRulesBytes = bare
     activeHouseTuning = readHouseTuning(bytes)
-    setRulesPack(bytes.buffer.slice(0))
+    if (!own) setRulesPack(bytes.buffer.slice(0))
     getWorld().reloadRules(bytes)
     const tileWorker = getTileWorker?.() ?? null
     if (tileWorker) {

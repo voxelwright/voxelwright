@@ -118,8 +118,15 @@ if (loose) {
   assert.deepEqual(loaded, [7])
   // A measured release uses the rules for collision. It may never fall
   // back to the old geometry, even if the legacy file is still present.
-  const bound = JSON.stringify({ ...manifest, buildings: { version: 1, source: sha(json), rulesSha256: sha(rules) } })
+  const bound = JSON.stringify({ ...manifest, buildings: { version: 1, source: sha(json), rulesSha256: sha(rules), coreSha256: sha('core') } })
   LOCAL.pinned = { ...LOCAL.pinned, buildings: 1, release: sha(bound) }
+  // One staged before the core was pinned does not load: it is built again.
+  const before = JSON.stringify({ ...manifest, buildings: { version: 1, source: sha(json), rulesSha256: sha(rules) } })
+  const answer = globalThis.fetch, pin = LOCAL.pinned
+  globalThis.fetch = async url => new URL(url).pathname.endsWith('manifest.json') ? new Response(before) : new Response(null, { status: 404 })
+  LOCAL.pinned = { ...pin, release: sha(before) }
+  await assert.rejects((await import('../page/bay.ts?unpinned-core')).where(), /before its core was pinned/)
+  globalThis.fetch = answer; LOCAL.pinned = pin
   let blob = null
   requests.length = 0
   globalThis.fetch = async url => {
@@ -188,6 +195,11 @@ if (loose) {
     await reopened.applyPlacePacks(core())
     assert.deepEqual(reads, [versioned])
     assert.equal(loaded.at(-1), 42)
+    reopened.runsOn(`/page/core.wasm?v=${sha('core')}`)
+    assert.equal(await reopened.buildingRelease(), sha(bound), 'its saved edits belong to the installed city')
+    // Today's page can bring a newer core to an older install. The city opens, and its edits have no release.
+    reopened.runsOn(`/page/core.wasm?v=${sha('newer core')}`)
+    await assert.rejects(reopened.buildingRelease(), /engine core this city was built with/)
     assert.equal(Buffer.from(await reopened.tile(0, '-2_1')).toString(), '-2_1')
   }
   // An ordinary installed survey also carries a versioned rules file.
@@ -206,6 +218,7 @@ if (loose) {
     const reopened = await import(`../page/bay.ts?ordinary-${label}`)
     await reopened.applyPlacePacks(core())
     assert.equal(loaded.at(-1), 42)
+    assert.equal(await reopened.buildingRelease(), null)
   }
   offline.objects[0].sha256 = sha('stale')
   assert.throws(download, /building rules/)

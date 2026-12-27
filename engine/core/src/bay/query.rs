@@ -32,7 +32,7 @@ fn slope_reaches_wall(b: &Building, p: &Probe, size: i32, pitched: bool, rise: i
 #[cfg(not(target_arch = "wasm32"))]
 impl RoofColumn {
     /// First solid row beneath the roof at full detail, including pitched infill.
-    fn ceiling(&self, b: &Building, p: &Probe) -> i32 {
+    pub(super) fn ceiling(&self, b: &Building, p: &Probe) -> i32 {
         if b.crown().is_some() {
             return if p.far >= 3.0 { self.roof.min(self.wall_top + 1) } else { self.roof };
         }

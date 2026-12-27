@@ -60,7 +60,7 @@ export interface PillarsOptions {
   gun(settings: CreationGun): void
   bubble(action: 'spawn' | 'clear', mode: TimeBubbleMode): void
   clone(action: 'record' | 'play' | 'clear'): void
-  capture(): WorldSnapshot
+  capture(): Promise<WorldSnapshot>
   fork(snapshot: WorldSnapshot): void | Promise<void>
   portal(portal: SnapshotPortal): void | Promise<void>
   closeSnapshots(): void
@@ -426,7 +426,7 @@ export function createPillarsUi(opts: PillarsOptions) {
     }, primary)
   }
   snapshotAction('Copy link', 'Copied.', async active => {
-    const url = await snapshotUrl(location.href, opts.capture())
+    const url = await snapshotUrl(location.href, await opts.capture())
     if (active()) {
       link.value = url
       link.select()
@@ -438,7 +438,7 @@ export function createPillarsUi(opts: PillarsOptions) {
     if (active()) await opts.fork(snapshot)
   })
   snapshotAction('Drop snapshot portal', 'Portal placed.', async active => {
-    const portal = await snapshotPortal(opts.capture())
+    const portal = await snapshotPortal(await opts.capture())
     if (active()) await opts.portal(portal)
   }, true)
   button(actionsRow, 'Close', opts.closeSnapshots)

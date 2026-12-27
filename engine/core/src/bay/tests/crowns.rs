@@ -486,7 +486,8 @@ fn put_neighbour(pack: &mut Pack) {
 }
 
 /// The baker measures rooms from the shell, before any plan is there. Every row it calls closed has to be solid in
-/// play and every row it calls open has to be the plan's own, or a floor it counts is not one.
+/// play and every row it calls open has to be the plan's own, or a floor it counts is not one. The one other kind of
+/// air is outdoors: the reveal before a pane, in the three cells of an upper wall.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_baker_and_play_close_the_same_rows_under_a_crown_and_beside_a_neighbour() {
@@ -519,8 +520,14 @@ fn the_baker_and_play_close_the_same_rows_under_a_crown_and_beside_a_neighbour()
         for (x, z, ceiling, roof) in open {
             shut += usize::from(ceiling < 140);
             let cell = |y| STATE.with(|st| st.packs.borrow()[0].buildings[bi].rooms().unwrap().plan.cell(x, y, z, 1, 12.0));
+            let foot = STATE.with(|st| {
+                let b = &st.packs.borrow()[0].buildings[bi];
+                b.crown().unwrap().face(x, z, 1, b.storey).map_or(i32::MAX, |f| f.foot)
+            });
+            let party = ceiling < 140;
             for y in ceiling.max(141)..=roof {
-                assert_ne!(read(x, y, z), 0, "the baker closed {x} {y} {z} and play left it open");
+                let reveal = !party && y > foot;
+                assert!(read(x, y, z) != 0 || reveal, "the baker closed {x} {y} {z} and play left it open");
             }
             for y in (141..ceiling).step_by(9) {
                 if cell(y) == Some(0) {

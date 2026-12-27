@@ -45,7 +45,7 @@ import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
-import { bindBuildings, buildingRules, checkBuildingTiles } from './building-release.mjs'
+import { bindBuildings, buildingRules, checkBuildingTiles, fullCore, shippedCore } from './building-release.mjs'
 import { readFarDelta } from './far/delta.mjs'
 import { readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
@@ -255,6 +255,11 @@ const restoreCore = () => {
 }
 const onSigInt = () => { restoreCore(); process.exit(130) }
 const onSigTerm = () => { restoreCore(); process.exit(143) }
+const selected = arg('buildings', null)
+if (selected === undefined) fail('--buildings takes a selection file')
+/** The full core every tile is checked with (`--buildings`), whichever core the build ships: read while it is surely in its place. */
+let offlineCore = null
+const readOfflineCore = () => { if (selected !== null) try { offlineCore = fullCore(pageCorePath) } catch (e) { fail(e.message) } }
 const prebuiltBrowserCorePath = join(root, 'page/core.browser.wasm')
 let coreWasmBytes = null
 if (browserCore) {
@@ -273,6 +278,7 @@ if (browserCore) {
   process.once('exit', restoreCore)
   process.once('SIGINT', onSigInt)
   process.once('SIGTERM', onSigTerm)
+  readOfflineCore()
   if (existsSync(pageCorePath)) {
     savedCoreBackup = join(root, `page/.core-full.${process.pid}.bak`)
     renameSync(pageCorePath, savedCoreBackup)
@@ -292,7 +298,7 @@ try {
 if (!existsSync(pageCorePath)) fail('page/core.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/engine-sound.wasm'))) fail('page/engine-sound.wasm is not built: npm run core')
-if (!coreWasmBytes) coreWasmBytes = readFileSync(pageCorePath)
+if (!coreWasmBytes) { coreWasmBytes = readFileSync(pageCorePath); readOfflineCore() }
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
   // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
@@ -464,14 +470,13 @@ const placeRules = Buffer.concat([
 const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')
 const landmarksPack = landmarksBin()
 const tunnelsPack = tunnelsBin()
-const selected = arg('buildings', null)
-if (selected === undefined) fail('--buildings takes a selection file')
-const rulesPack = selected === null ? placeRules : buildingRules(resolve(selected), pointer.release, placeRules, pageCorePath)
+const rulesPack = selected === null ? placeRules : buildingRules(resolve(selected), pointer.release, placeRules, coreWasmBytes)
 pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
 if (selected !== null) {
-  await checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, savedCoreBackup ?? pageCorePath, JSON.parse(heroesRaw), landmarksPack, tunnelsPack)
+  await checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, offlineCore, JSON.parse(heroesRaw), landmarksPack, tunnelsPack)
   const skyline = readFarDelta(resolve(selected), join(out, 'sf', dirname(surveyManifest)), manifest)
-  bindBuildings(join(out, 'sf'), pointer, manifest, pointer.rulesSha256, skyline)
+  // The page's own address of it, from a folder beside sf/: assets/core-<hash>.wasm, or page/core.wasm unbundled.
+  bindBuildings(join(out, 'sf'), pointer, manifest, pointer.rulesSha256, shippedCore(join(out, 'sf', coreAssetHref), coreWasmBytes), skyline)
   if (skyline) console.log(`  far model: ${skyline.towers} measured towers in ${Object.keys(skyline.tiles).length} tiles, ${skyline.same} as surveyed, ${Object.keys(skyline.kept).length} keep the old skyline`)
 }
 const tiles = manifest.levels.reduce((n, l) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
