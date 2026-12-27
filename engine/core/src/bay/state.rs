@@ -296,14 +296,14 @@ pub fn load_rules() -> i32 {
             _ => return -1,
         }
     }
-    let mut has_gables = false;
+    let mut has_explicit_plan = false;
     if let Some(ex_list) = extras {
         if ex_list.len() != sites.len() {
             return -1;
         }
         for (site, ex) in sites.iter_mut().zip(ex_list) {
             site.extras = ex;
-            has_gables |= ex.gable_rise_dm != 0;
+            has_explicit_plan |= ex.gable_rise_dm != 0 || ex.single_home;
         }
     }
     // Validate explicit plans before replacing active rules, placements,
@@ -326,10 +326,16 @@ pub fn load_rules() -> i32 {
     // The stable sort keeps each source's wings in their original sequence.
     let mut order: Vec<_> = (0..sites.len()).collect();
     order.sort_by_key(|&i| sites[i].key);
-    if has_gables && !crate::houses::tuning::preview(tuning, || {
+    if has_explicit_plan && !crate::houses::tuning::preview(tuning, || {
         order.chunk_by(|&a, &b| sites[a].key == sites[b].key).all(|group| {
-            group.iter().all(|&i| sites[i].extras.gable_rise_dm == 0
-                || (group.len() == 1 && crate::houses::fits_measured_gable(&sites[i])))
+            group.iter().all(|&i| {
+                let site = &sites[i];
+                if site.extras.single_home {
+                    group.len() == 1 && crate::houses::fits_single_home(site)
+                } else {
+                    site.extras.gable_rise_dm == 0 || (group.len() == 1 && crate::houses::fits_measured_gable(site))
+                }
+            })
         })
     }) {
         return -1;

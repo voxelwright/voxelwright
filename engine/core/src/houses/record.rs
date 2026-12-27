@@ -287,8 +287,10 @@ pub struct HouseExtras {
     /// Byte 13: Extended upper window override (`WindowExtra`).
     pub win_extra: u8,
     /// Byte 14: measured gable rise from the requested eave in 10 cm cells.
-    /// Zero preserves the style's roof. Byte 15 remains reserved.
+    /// Zero preserves the style's roof.
     pub gable_rise_dm: u8,
+    /// Byte 15 requests one dwelling with a private stair. Zero keeps the style's usual plan.
+    pub single_home: bool,
 }
 
 impl HouseExtras {
@@ -308,6 +310,7 @@ impl HouseExtras {
         base_ci: 0,
         win_extra: 0,
         gable_rise_dm: 0,
+        single_home: false,
     };
 
     #[inline]
@@ -327,6 +330,7 @@ impl HouseExtras {
             && self.base_ci == 0
             && self.win_extra == 0
             && self.gable_rise_dm == 0
+            && !self.single_home
     }
 
     #[inline]
@@ -426,7 +430,7 @@ impl HouseExtras {
             self.base_ci,
             self.win_extra,
             self.gable_rise_dm,
-            0,
+            self.single_home as u8,
         ]
     }
 
@@ -448,10 +452,10 @@ impl HouseExtras {
 
     #[inline]
     pub fn read(b: &[u8; HOUSE_EXTRAS_BYTES]) -> Option<Self> {
-        if b[3] > MAX_WALL_CI || b[4] > 15 || b[12] > MAX_WALL_CI || b[15] != 0 {
+        if b[3] > MAX_WALL_CI || b[4] > 15 || b[12] > MAX_WALL_CI || b[15] > 1 {
             return None;
         }
-        if b[14] != 0 && (b[0] != RoofExtra::GablePeak as u8 || !(10..=30).contains(&b[14])) {
+        if b[14] != 0 && (b[15] != 0 || b[0] != RoofExtra::GablePeak as u8 || !(10..=30).contains(&b[14])) {
             return None;
         }
         Some(Self {
@@ -470,6 +474,7 @@ impl HouseExtras {
             base_ci: b[12],
             win_extra: b[13],
             gable_rise_dm: b[14],
+            single_home: b[15] == 1,
         })
     }
 }

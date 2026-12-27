@@ -72,6 +72,14 @@ impl Default for Builder {
 }
 
 impl Builder {
+    /// Count placed instances, including repeated uses of one cached furniture or door part.
+    #[cfg(test)]
+    pub(super) fn placed_at_floor(&self, prefix: &str, y: i16) -> usize {
+        self.known.iter().filter(|(name, _)| name.starts_with(prefix)).map(|(_, &part)| {
+            self.house.places.iter().filter(|p| p.part == part && p.at[1] == y * PLACED as i16).count()
+        }).sum()
+    }
+
     /// All that `within` puts stands on (a, y, o) of the present frame, turned by eighths of a turn.
     pub fn at<R>(&mut self, a: f32, y: f32, o: f32, turn: u8, within: impl FnOnce(&mut Self) -> R) -> R {
         let was = self.frame;

@@ -700,6 +700,22 @@ fn row(y: f32, mid: f32, s: f32) -> i32 {
     ((y - mid) / s - 1e-3).ceil() as i32
 }
 
+/// Explicit private stairs need one front, one occupied level above ground
+/// and a measured height. The caller also verifies the site owns the whole lot.
+pub(crate) fn fits_single_home(site: &Site) -> bool {
+    if site.streets != 1 || site.floors != 1 || matches!(site.eave_2dm, 0 | 255)
+        || !matches!(site.house_trade(), HouseTrade::Garages | HouseTrade::Stoop)
+    {
+        return false;
+    }
+    let house = match site.house_style() {
+        HouseStyle::Edwardian => edwardian::data_plan(site),
+        HouseStyle::StuccoApartment => stucco_apartment::plan_of(site),
+        _ => return false,
+    };
+    rooms::family::Floor::fit(&house.plan, site, &house.ground).is_some()
+}
+
 /// The house a record tells, dispatched by its [`HouseStyle`].
 pub fn make(site: &Site) -> House {
     match site.house_style() {

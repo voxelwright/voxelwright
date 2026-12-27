@@ -827,6 +827,28 @@ class HoldoutAndSafetyTests(unittest.TestCase):
 
 
 class WireParityTests(unittest.TestCase):
+    def test_single_home_is_an_explicit_boolean_and_can_be_the_only_extra(self):
+        house = {
+            "id": "home", "replaces": [0, 0, 80, 180],
+            "corner": [0, 0], "toward": [80, 0], "depth": 180,
+            "style": "StuccoApartment", "trade": "garages", "floors": 1, "streets": ["front"],
+            "foot": 400, "seed": 620, "wallCi": 36, "eave2dm": 36,
+            "ground": {s: [0] * 9 for s in bh.SIDES},
+        }
+        legacy = bh.encode_hse1_bytes([house])
+        self.assertEqual(bh.encode_hse1_bytes([dict(house, singleHome=False)]), legacy)
+        row = dict(house, singleHome=True)
+        data = bh.encode_hse1_bytes([row])
+        self.assertEqual(data, legacy + b"HSX2" + bytes([1, 0, 0, 0]) + bytes(15) + b"\1")
+        self.assertTrue(bh.decode_hse1_bytes(data)[0]["singleHome"])
+        script = "import {encodeHouses} from './engine/sf/houses.mjs'; process.stdout.write(encodeHouses(JSON.parse(process.argv[1])))"
+        self.assertEqual(subprocess.check_output(["node", "--input-type=module", "-e", script, json.dumps([row])], cwd=REPO), data)
+        for invalid in [1, "true", None]:
+            with self.assertRaises(ValueError):
+                bh.encode_hse1_bytes([dict(house, singleHome=invalid)])
+        with self.assertRaises(ValueError):
+            bh.decode_hse1_bytes(data[:-1] + b"\2")
+
     def test_measured_gable_rise_round_trips_and_requires_a_gable(self):
         house = {
             "id": "low_gable", "replaces": [0, 0, 85, 174],

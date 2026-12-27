@@ -147,17 +147,21 @@ function validateHse1Buffer(buf, label = 'HSE1', wasmPath = new URL('../page/cor
     const xMagic = bytes.subarray(hseEnd, hseEnd + 4).toString('latin1')
     const xCount = bytes.readUInt32LE(hseEnd + 4)
     if (xMagic === 'HSX2' && xCount === count) {
-      let measured = false
+      let measured = false, single = false
       for (let i = 0, at = hseEnd + 8; i < count; i++, at += HOUSE_EXTRAS_BYTES) {
-        if (bytes[at + 15] !== 0 || !validRise(bytes[at], bytes[at + 14])) throw new Error(`${label}: invalid HSX2 tail at house ${i}`)
-        measured ||= bytes[at + 14] !== 0
+        const rise = bytes[at + 14], home = bytes[at + 15]
+        if (!validRise(bytes[at], rise) || !(home === 0 || (home === 1 && rise === 0))) {
+          throw new Error(`${label}: invalid HSX2 tail at house ${i}`)
+        }
+        measured ||= rise !== 0
+        single ||= home !== 0
       }
       const ordered = hasShopOrder(bytes)
       if (ordered || bytes.length === hseEnd + 8 + count * HOUSE_EXTRAS_BYTES) {
-        if (!ordered && !measured) return bytes
+        if (!ordered && !measured && !single) return bytes
         // Only Rust can resolve the exact wings, room plans and surveyed heights.
         const core = openCore(wasmPath)
-        const plan = measured ? 'a measured gable' : 'HSU1'
+        const plan = [ordered && 'HSU1', measured && 'a measured gable', single && 'a single home'].filter(Boolean).join(' and ')
         give(core, Buffer.concat([rules ?? placeRulesBin(), bytes]), core.world_rules_load, `${label} with ${plan}`)
         return bytes
       }
@@ -209,6 +213,10 @@ function packRecords(list) {
     const roofExtra = r.roofExtra ?? r.roof_extra ?? 0
     const gableRiseDm = r.gableRiseDm ?? r.gable_rise_dm ?? 0
     if (!validRise(roofExtra, gableRiseDm)) throw new Error(`${r.id}: invalid gableRiseDm ${gableRiseDm}`)
+    const singleHome = 'singleHome' in r ? r.singleHome : 'single_home' in r ? r.single_home : false
+    if (typeof singleHome !== 'boolean' || (singleHome && gableRiseDm) || ('single_home' in r && r.single_home !== singleHome)) {
+      throw new Error(`${r.id}: invalid singleHome`)
+    }
     const ornament = r.ornament ?? 0
     const bayCols = r.bayCols ?? r.bay_cols ?? 0
     const trimCi = r.trimCi ?? r.trim_ci ?? 0
@@ -230,13 +238,13 @@ function packRecords(list) {
     if (!Number.isInteger(ornament2) || ornament2 < 0 || ornament2 > 255) throw new Error(`${r.id}: invalid ornament2 ${ornament2}`)
     if (!Number.isInteger(baseCi) || baseCi < 0 || baseCi > MAX_WALL_CI) throw new Error(`${r.id}: baseCi must be in 0..=${MAX_WALL_CI}, got ${baseCi}`)
     if (roofExtra || ornament || bayCols || trimCi || wingSeams || shopBays
-      || groundPattern || sideGround || cladding || bayExtra || ornament2 || entryStyle || baseCi || winExtra) {
+      || groundPattern || sideGround || cladding || bayExtra || ornament2 || entryStyle || baseCi || winExtra || singleHome) {
       anyExtras = true
     }
     extrasRows[i] = [
       roofExtra, ornament, bayCols, trimCi, wingSeams, shopBays,
       groundPattern, sideGround, cladding, bayExtra, ornament2, entryStyle, baseCi, winExtra,
-      gableRiseDm, 0,
+      gableRiseDm, Number(singleHome),
     ]
 
     const streets = resolveStreets(r.streets, r.id, (ornament & ORN_SECONDARY_WING) !== 0)
