@@ -251,26 +251,26 @@ impl Returns {
                     start = s + 3.;
                     continue;
                 }
+                // A cabinet at the lip can leave a straight strip
+                // behind it, but no turning room around the corner of
+                // the next bay. Keep 1.1 m plus the cap outside it. The
+                // same lane, crossing and wall checks apply to the flare.
+                let (tx, tz) = at(s, 2.);
+                let (fx, fz) = at(s, 23.);
+                let beside = |reach: f32| {
+                    p.in_building(fx, fz, 1.5)
+                        && !p.landings.cuts.iter().any(|c| {
+                            (c.x - x as f32).powi(2) + (c.z - z as f32).powi(2) < reach * reach
+                        })
+                };
                 let needed = match p.outline_idx(wx, wz, true) {
+                    Some((_, q)) if q.far <= 6. && post_or_tree(p, tx, tz) && beside(25.) => 14.,
                     Some((_, q)) if q.inside || q.far <= 3.5 => (6.0
                         + if q.inside { q.far } else { -q.far })
                     .ceil()
                     .clamp(4., 16.),
-                    _ => {
-                        let (fx, fz) = at(s, 23.);
-                        // A crossing must meet the final curb. Do not
-                        // taper a wall return back into the building just
-                        // to preserve an obsolete paint position.
-                        if !post_or_tree(p, wx, wz)
-                            || !p.in_building(fx, fz, 1.5)
-                            || p.landings.cuts.iter().any(|c| {
-                                (c.x - x as f32).powi(2) + (c.z - z as f32).powi(2) < 14. * 14.
-                            })
-                        {
-                            continue;
-                        }
-                        9.
-                    }
+                    _ if post_or_tree(p, wx, wz) && beside(14.) => 9.,
+                    _ => continue,
                 };
                 if ![16., 26., 36., 46., 56.].into_iter().all(clear) {
                     continue;

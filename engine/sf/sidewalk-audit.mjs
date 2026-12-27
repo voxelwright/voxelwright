@@ -103,6 +103,11 @@ function section(core, layout, { bank: [x, z, u, v, from, to, width], landings }
     const ax = x + u * s, az = z + v * s
     const pad = landings.some(([px, pz]) => (px - ax) ** 2 + (pz - az) ** 2 < 24 ** 2)
     const at = (d, detail) => read(a, ax - v * d, az + u * d, detail)
+    const driveAt = d => drives.some(([px, pz, tx, tz, , , half]) => {
+      const dx = ax - v * d - px, dz = az + u * d - pz
+      return Math.abs(dx * tx + dz * tz) <= half + 17 && Math.abs(dz * tx - dx * tz) <= 9
+    })
+    const driveRow = driveAt(0)
     const main = at(9), back = at(19)
     record('missing', +!main.walk, s)
     record('obstructed', +!!main.blocked, s)
@@ -128,7 +133,11 @@ function section(core, layout, { bank: [x, z, u, v, from, to, width], landings }
           if (full && d >= first + 3) {
             const n = adjacent.length
             if (n) record('lateralStepMm', Math.abs(q.h - adjacent[n - 1]) * 100, [s, d])
-            if (n >= 10) record('fullCrossPct', Math.abs(q.h - adjacent[n - 10]) * 10, [s, d])
+            if (n >= 10) {
+              const slope = Math.abs(q.h - adjacent[n - 10]) * 10
+              record('fullCrossPct', slope, [s, d])
+              record(driveRow ? 'driveCrossPct' : 'walkCrossPct', slope, [s, d])
+            }
             adjacent.push(q.h)
           }
           longest = Math.max(longest, ++current)
@@ -153,11 +162,7 @@ function section(core, layout, { bank: [x, z, u, v, from, to, width], landings }
       if (road.road && edge.walk && !road.occupied && !edge.occupied) {
         const rise = (edge.h - road.h) * 100
         record('allRevealMm', rise, s)
-        const a = ax - v * first, b = az + u * first
-        const drive = drives.some(([px, pz, tx, tz, , , half]) =>
-          Math.abs((a - px) * tx + (b - pz) * tz) <= half + 17 &&
-          Math.abs((b - pz) * tx - (a - px) * tz) <= 9)
-        if (drive) record('driveRevealMm', rise, s)
+        if (driveAt(first)) record('driveRevealMm', rise, s)
         else {
           record('revealMm', rise, s)
           record('revealErrorMm', Math.abs(rise - 100), s)

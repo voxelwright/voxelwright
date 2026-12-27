@@ -149,6 +149,13 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
         let (ax, az) = (e.ax - p.gx0 as f32 - 0.5, e.az - p.gz0 as f32 - 0.5);
         let (bx, bz) = (ax + e.dx, az + e.dz);
         let len = e.len2.sqrt();
+        // An inset arc is shorter on an inside corner. The two end
+        // bisectors trim d * tan(turn / 2) each from its length. Past
+        // their intersection a short return no longer describes the
+        // back of the walk. Keep a small weight at the fold so the
+        // facing street can take over continuously.
+        let trim = |nx: f32, nz: f32| (nx * u + nz * v) / (nx * e.nx + nz * e.nz).max(0.1);
+        let curvature = ((trim(e.anx, e.anz) - trim(e.bnx, e.bnz)) / len).max(0.);
         let measured = k
             .widths
             .get(k.polys[pi].0 as usize + si)
@@ -352,7 +359,11 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                 // A vertex connects two grades. Integrate the neighbouring
                 // approaches over a short length of kerb. Weight by span,
                 // so splitting a line into survey fragments adds no votes.
-                let influence = span / (1. + dist / 220.).powi(2);
+                let inset = (d - 16.).max(0.);
+                let fold = (1. - curvature * d).clamp(0.06, 1.);
+                let area = 1. + (fold - 1.) * (inset / 16.).min(1.);
+                let influence = span * area
+                    / ((1. + dist / 220.) * (1. + inset * inset / 800.)).powi(2);
                 totals[at].0 += influence * blend * delta;
                 totals[at].1 += influence;
                 // Stored block bounds are conservative, including after
