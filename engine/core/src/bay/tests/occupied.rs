@@ -770,6 +770,43 @@ fn a_short_upper_storey_keeps_a_real_window_below_the_ceiling() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn the_finished_floor_includes_the_wing_across_the_tile_edge() {
+    reset();
+    let (raw, row) = survey();
+    let key = row.key;
+    let plain = PlaceRules::default().encode_wrl1();
+    let plans = encode_plans(&[row]).unwrap();
+    assert_eq!(rules(&[plain, plans].concat()), 0);
+    let split = |start| {
+        let mut p = admission::SurveyTile::read(&raw).unwrap().0;
+        p.gz0 = start;
+        let n = (p.pw * p.pw) as usize;
+        p.near = pack::PatchIndex::build(n, |put| {
+            for i in 0..n {
+                put(i, 0);
+            }
+        });
+        p
+    };
+    let mut tiles = [split(340 - 640), split(340)];
+    assert_eq!(admission::floor_access(&tiles[..1], key), Err("missing-coverage"));
+    let whole = admission::floor_access(&tiles, key).unwrap();
+    assert!(whole[2] >= 0.95, "{whole:?}");
+    // Only the second tile has the low roof that cuts the top floor.
+    tiles[1].roofs.clear();
+    for j in 69..71 {
+        tiles[1].top[j * 128 + 40..j * 128 + 80].fill(202);
+    }
+    let cut = admission::floor_access(&tiles, key).unwrap();
+    assert_eq!(cut[1], whole[1]);
+    assert!(cut[2] < 0.90, "{cut:?}");
+    tiles.reverse();
+    assert_eq!(admission::floor_access(&tiles, key).unwrap(), cut);
+    reset();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn upper_floor_reach_stops_at_a_low_wing_and_at_a_neighbours_wall() {
     reset();
     let (raw, row) = survey();

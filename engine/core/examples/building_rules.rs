@@ -3,9 +3,12 @@
 //!   cargo run --release --example building_rules -- towers out.twr1 < towers.txt
 //!   cargo run --release --example building_rules -- plans out.bpl1 < plans.txt
 //!   cargo run --release --example building_rules -- join-plans out.bpl1 west.bpl1 east.bpl1
+//!   cargo run --release --example building_rules -- select-plans kept.bpl1 out.bpl1 < choices.txt
 //!   cargo run --release --example building_rules -- read out.twr1 > towers.txt
 //!
 //! `read` prints a tower section back as the rows that make it, for offline tools that are not Rust (sf/far/towers.py).
+//!
+//! For `select-plans`, write `keep KEY` or `hold KEY` once for every key of the input section, in any order.
 //!
 //! Decimal world decimetres, words split on spaces, `#` to the end of a line is a comment. A key is 16 hex digits.
 //! `v` lines are the survey's own corners in their order, holes and repeats included, one a line.
@@ -164,6 +167,44 @@ fn join_plans(parts: impl IntoIterator<Item = Result<Vec<u8>>>) -> Result<(Vec<u
     pack_plans(all)
 }
 
+/// Decide every fit exactly once. Pending rows must be held explicitly.
+/// Only the selection changes. A retained row keeps its floor, roof and stair.
+fn select_plans(wire: &[u8], choices: &str) -> Result<(Vec<u8>, usize)> {
+    let Some((plans, [])) = decode_plans(wire) else {
+        return Err("expected one whole plan section".into());
+    };
+    let mut keep = std::collections::BTreeMap::new();
+    for (i, line) in choices.lines().enumerate() {
+        let mut words = line.split_whitespace();
+        let (Some(mark), Some(id), None) = (words.next(), words.next(), words.next()) else {
+            return Err(format!("line {}: expected keep or hold and a key", i + 1));
+        };
+        let yes = match mark {
+            "keep" => true,
+            "hold" => false,
+            _ => return Err(format!("line {}: expected keep or hold", i + 1)),
+        };
+        if keep.insert(key(id)?, yes).is_some() {
+            return Err(format!("line {}: key {id} twice", i + 1));
+        }
+    }
+    let mut kept = Vec::new();
+    for plan in plans {
+        match keep.remove(&plan.key) {
+            Some(true) => kept.push(plan),
+            Some(false) => (),
+            None => return Err(format!("no decision for {:016x}", plan.key)),
+        }
+    }
+    if let Some(id) = keep.keys().next() {
+        return Err(format!("no plan for {id:016x}"));
+    }
+    if kept.is_empty() {
+        return Err("no plans selected".into());
+    }
+    pack_plans(kept)
+}
+
 fn pack_plans(all: Vec<PlanRecord>) -> Result<(Vec<u8>, usize)> {
     let wire = encode_plans(&all).ok_or("too many plans for one section")?;
     match decode_plans(&wire) {
@@ -185,8 +226,17 @@ fn unique(keys: impl Iterator<Item = (usize, u64)>) -> Result<()> {
 
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let usage = "usage: building_rules towers|plans <out> < rows.txt, read <towers>, or join-plans <out> <batch> ...";
+    let usage = "usage: building_rules towers|plans <out> < rows.txt, read <towers>, join-plans <out> <batch> ..., select-plans <out> <plans> < choices.txt";
     let [mode, path, inputs @ ..] = &args[..] else { return Err(usage.into()) };
+    if mode == "select-plans" {
+        let [file] = inputs else { return Err(usage.into()) };
+        let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+        let choices = std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?;
+        let (wire, n) = select_plans(&bytes, &choices)?;
+        std::fs::write(path, &wire).map_err(|e| format!("{path}: {e}"))?;
+        println!("{n} plans, {} bytes", wire.len());
+        return Ok(());
+    }
     if mode == "join-plans" {
         let parts = inputs.iter().map(|file| std::fs::read(file).map_err(|e| format!("{file}: {e}")));
         let (wire, n) = join_plans(parts)?;
@@ -244,6 +294,36 @@ mod tests {
         assert!(join_plans([Ok([a, b].concat())]).is_err());
         assert!(join_plans([Err("missing file".into())]).is_err());
         assert!(join_plans([]).is_err());
+    }
+
+    #[test]
+    fn each_kept_plan_stays_whole_and_every_decision_must_match() {
+        let mut rows = [0, 100].map(|x| PlanRecord {
+            key: record::key([x, 5], [x + 60, 45]),
+            outline: 7,
+            floor: -4,
+            roof: 130,
+            core: (x != 0).then_some([x + 20, 15]),
+        });
+        rows.sort_by_key(|p| p.key);
+        let wire = encode_plans(&rows).unwrap();
+        let [a, b] = rows.each_ref().map(|p| format!("{:016x}", p.key));
+        let keep = format!("keep {b}\nhold {a}\n");
+        assert_eq!(select_plans(&wire, &keep).unwrap(), (encode_plans(&rows[1..]).unwrap(), 1));
+        assert_eq!(select_plans(&wire, &format!("keep {b}\nkeep {a}")).unwrap(), (wire.clone(), 2));
+        for choices in [
+            format!("keep {b}"),
+            format!("hold {a}\nhold {b}"),
+            format!("{keep}keep {a}"),
+            format!("{keep}hold 0000000000000000"),
+            format!("hold {a}\naccept {b}"),
+            format!("keep {a} {b}\nhold {b}"),
+            format!("hold {a}\nkeep BAD"),
+        ] {
+            assert!(select_plans(&wire, &choices).is_err(), "{choices}");
+        }
+        assert!(select_plans(&wire[1..], &keep).is_err());
+        assert!(select_plans(&[wire.as_slice(), b"BPL1"].concat(), &keep).is_err());
     }
 
     #[test]

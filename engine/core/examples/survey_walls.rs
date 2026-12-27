@@ -1,6 +1,6 @@
 //! Check the outer walls of every building with a floor plan in a finished build (#2580).
 //!
-//! survey_walls BAY RULES PLACEMENTS [--part N/OF] [--only KEY,KEY] [--cuts] < copies.txt > walls.txt
+//! survey_walls BAY RULES PLACEMENTS [--part N/OF] [--only KEY,KEY] [--cuts | --access] < copies.txt > walls.txt
 //! RULES is the rules file of the build, floor plans included. The input and PLACEMENTS are those of fit_rooms with
 //! --copies: one "KEY_HEX ROW OCCUPIED_ROOF TILE_PATH" per copy of an outline. Rows of buildings without a plan are
 //! skipped. The same input gives the same bytes.
@@ -9,6 +9,8 @@
 //!   KEY hole|blind|shut WHAT floor N cells N low X Y Z high X Y Z at X Y Z inward NX NZ
 //!   KEY refused REASON
 //! --cuts adds two pictures of the cells at each fault (`Site::cuts`).
+//! --access instead prints KEY access followed by one fraction for each floor, starting at ground.
+//! A floor below the fitter's usual threshold also sets the exit code to 2.
 //! Exit code 0: nothing found. 2: a fault, a refusal, or columns that no tile holds. 1: the check itself failed.
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,13 +19,22 @@ use std::{
     path::Path,
 };
 use village_core::bay::{
-    admission::SurveyTile,
-    wall_survey::{self, Fault, Site},
+    admission::{REACH, SurveyTile},
+    wall_survey::{self, Fault, Site, Survey},
 };
+
+enum Reading {
+    Walls(Survey),
+    Access(Vec<f64>),
+}
 
 fn run() -> Result<bool, Box<dyn std::error::Error>> {
     let mut args: Vec<String> = env::args().skip(1).collect();
     let cuts = args.iter().position(|a| a == "--cuts").map(|at| args.remove(at)).is_some();
+    let access = args.iter().position(|a| a == "--access").map(|at| args.remove(at)).is_some();
+    if access && cuts {
+        return Err("choose --cuts or --access".into());
+    }
     let mut option = |name: &str| -> Result<Option<String>, &'static str> {
         let Some(at) = args.iter().position(|a| a == name) else { return Ok(None) };
         args.remove(at);
@@ -108,8 +119,20 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
         }
         let (paths, own): (Vec<_>, Vec<_>) = taken.into_iter().unzip();
         let site = Site::new(own);
-        match site.survey(*key) {
-            Ok(s) => {
+        let reading = if access { site.access(*key).map(Reading::Access) } else { site.survey(*key).map(Reading::Walls) };
+        match reading {
+            Ok(Reading::Access(shares)) => {
+                write!(out, "{key:016x} access")?;
+                for share in shares {
+                    if share < REACH {
+                        clean = false;
+                        *faults.entry("low access".to_owned()).or_default() += 1;
+                    }
+                    write!(out, " {share}")?;
+                }
+                writeln!(out)?;
+            }
+            Ok(Reading::Walls(s)) => {
                 clean &= s.findings.is_empty() && s.missing == 0;
                 write!(out, "{key:016x} read {} {} {} panes {} {} {} {} {}", s.floors, s.columns, s.cells, s.panes, s.clear, s.planned, s.partly, s.skipped)?;
                 writeln!(out, " missing {} landmarks {}{}", s.missing, s.landmarks, if s.glass_walls { " glass-walls" } else { "" })?;

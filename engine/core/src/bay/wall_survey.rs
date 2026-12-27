@@ -136,6 +136,12 @@ impl Site {
         self.0.into_iter().map(SurveyTile)
     }
 
+    /// The fraction of walkable floor connected to the stair on each
+    /// storey, from street level up. Use the fitter's own clearance test.
+    pub fn access(&self, key: u64) -> Result<Vec<f64>, &'static str> {
+        admission::floor_access(&self.0, key)
+    }
+
     /// Err when there is no building with rooms to look at: `missing`, `tunnel`, or `unfitted` where a copy of the
     /// outline would stay closed in play.
     pub fn survey(&self, key: u64) -> Result<Survey, &'static str> {

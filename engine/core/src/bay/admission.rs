@@ -7,7 +7,7 @@ use super::envelope::Rooms;
 use super::*;
 
 /// The least share of a floor that must be open to someone at the stair.
-const REACH: f64 = 0.95;
+pub const REACH: f64 = 0.95;
 
 pub struct SurveyTile(pub(super) Pack);
 
@@ -26,7 +26,26 @@ struct RoomColumn {
     stack: envelope::Stack,
 }
 
-impl FloorSpace<'_> {
+impl<'a> FloorSpace<'a> {
+    /// Use the tile that actually owns each column. The index of the
+    /// same building can differ between adjacent tiles.
+    fn read(packs: &[Pack], building: &'a Building, copies: &[(&Pack, usize)]) -> Self {
+        let room = |x, z| {
+            let c = column(packs, x, z, 1);
+            let What::In(owner, face, roof, false) = c.what else { return None };
+            if face.far < 3. || c.hero_n > 0 || !c.bridges.is_empty() || !c.fixtures.is_empty() {
+                return None;
+            }
+            let &(pack, bi) = copies.iter().find(|(p, i)| std::ptr::eq(&p.buildings[*i], owner))?;
+            let step = pack.adjoining_roof(bi, &face, x, z, roof.roof);
+            let ceiling = roof.ceiling(owner, &face).min(step.saturating_add(1));
+            Some(RoomColumn { far: face.far, ceiling, roof: roof.roof, stack: roof.stack })
+        };
+        let b = building;
+        let columns = (b.low[1]..=b.high[1]).flat_map(|z| (b.low[0]..=b.high[0]).map(move |x| room(x, z))).collect();
+        Self { building, columns }
+    }
+
     pub(super) fn reach(&self, p: &plan::Plan, floor: i32) -> f64 {
         let b = self.building;
         let Some(y) = p.floor_y(floor) else { return 0. };
@@ -45,6 +64,42 @@ impl FloorSpace<'_> {
             Some(c.far)
         })
     }
+}
+
+/// Measure the installed plan, including stairs that did not need a
+/// second entrance search. Missing tiles must not make a disconnected
+/// wing disappear from the denominator.
+pub(super) fn floor_access(packs: &[Pack], key: u64) -> Result<Vec<f64>, &'static str> {
+    let mut copies = Vec::new();
+    for pack in packs {
+        let mut rows = pack.buildings.iter().enumerate().filter(|(_, b)| crate::houses::record::key(b.low, b.high) == key);
+        if let Some((i, _)) = rows.next() {
+            if rows.next().is_some() {
+                return Err("duplicate-key");
+            }
+            copies.push((pack, i));
+        }
+    }
+    let &(home, i) = copies.first().ok_or("missing")?;
+    let b = &home.buildings[i];
+    let plan = &b.rooms().ok_or("unfitted")?.plan;
+    for &(pack, index) in &copies {
+        let other = &pack.buildings[index];
+        if !other.stands() || other.over_tunnel() || other.low != b.low || other.high != b.high
+            || other.rooms().is_none_or(|rooms| &rooms.plan != plan)
+        {
+            return Err("copy-layout");
+        }
+    }
+    for z in b.low[1]..=b.high[1] {
+        for x in b.low[0]..=b.high[0] {
+            if !copies.iter().any(|(p, _)| p.holds(x, z)) && home.probe(b, x, z).inside {
+                return Err("missing-coverage");
+            }
+        }
+    }
+    let space = FloorSpace::read(packs, b, &copies);
+    Ok((0..=plan.top_floor()).map(|n| space.reach(plan, n)).collect())
 }
 
 /// The actual geometry recovered from one tile, with the tile's vertex
@@ -399,19 +454,7 @@ impl SurveyTile {
 
     pub(super) fn floor_space(&self, bi: usize) -> FloorSpace<'_> {
         let pack = &self.0;
-        let b = &pack.buildings[bi];
-        let room = |x, z| {
-            let c = column(std::slice::from_ref(pack), x, z, 1);
-            let What::In(owner, face, roof, false) = c.what else { return None };
-            if !std::ptr::eq(b, owner) || face.far < 3. || c.hero_n > 0 || !c.bridges.is_empty() || !c.fixtures.is_empty() {
-                return None;
-            }
-            let step = pack.adjoining_roof(bi, &face, x, z, roof.roof);
-            let ceiling = roof.ceiling(b, &face).min(step.saturating_add(1));
-            Some(RoomColumn { far: face.far, ceiling, roof: roof.roof, stack: roof.stack })
-        };
-        let columns = (b.low[1]..=b.high[1]).flat_map(|z| (b.low[0]..=b.high[0]).map(move |x| room(x, z))).collect();
-        FloorSpace { building: b, columns }
+        FloorSpace::read(std::slice::from_ref(pack), &pack.buildings[bi], &[(pack, bi)])
     }
 
     /// Check every 10 cm column in a hall, flight or landing rectangle.

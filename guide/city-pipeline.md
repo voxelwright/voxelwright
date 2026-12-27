@@ -351,6 +351,7 @@ cd engine/core
 cargo run --release --example building_rules -- towers out.twr1 < towers.txt
 cargo run --release --example building_rules -- plans out.bpl1 < plans.txt
 cargo run --release --example building_rules -- join-plans out.bpl1 west.bpl1 east.bpl1
+cargo run --release --example building_rules -- select-plans kept.bpl1 out.bpl1 < choices.txt
 cargo run --release --example building_rules -- read out.twr1 > towers.txt
 ```
 
@@ -359,6 +360,8 @@ The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engi
 One bad row refuses the whole section. Every tier must be a simple ring inside its parent, clear of courtyards and of its siblings, with a higher roof. Buildings with a side of 204.7 m or more are refused because their survey key can stand for several outlines.
 
 For a large survey, batch the fit by building key. Put every copy of that building in the same batch and use the same source, rules and placements in every run. Check that the route logs account for every input key, then use `join-plans` to assemble the batches into a single sorted section. A missing file, a partial section or a repeated key stops the join before it writes anything. Recheck the combined section when staging the release.
+
+When the access or wall check holds a site, use `select-plans` on the checked home section before joining any shops. Keep the input digest with the evidence. Write one line per fitted building, either `keep KEY` or `hold KEY` with its 16-digit hexadecimal key. The writer refuses an incomplete list, an unknown key, a repeated decision or an empty result. It keeps the chosen plans unchanged. Rebuild the city and check the surviving buildings with their actual neighbours before using that selection.
 
 For a fitted interior, number the window sides from the start of the building's outline. The position of that outline in the tile's vertex table can change across a seam. The entrance fitter checks the same window spacing that the wall uses at play time.
 
@@ -395,6 +398,8 @@ cargo run --release --manifest-path engine/core/Cargo.toml --example survey_wall
 ```
 
 `RULES` is the rules file of the build, with the floor plans in it. `COPIES` and `PLACEMENTS` are the ones `fit_rooms --copies` takes. The header of the example lists the output. The same input gives the same bytes. Code 0 means nothing was found. Code 2 means a fault, a building whose rooms do not open on one of its tiles, or a wall column that no tile holds. `--only KEY,KEY` picks buildings and `--part 2/4` splits a long list. `--cuts` prints two pictures of the raw cells at each fault, from above and from the side, so a person can judge it without the game.
+
+Use `--access` in place of `--cuts` to check the actual stair and every floor after fitting, including buildings that took the first entrance offered. A line has the building key, `access` and one fraction per floor, starting at street level. Each fraction is the share of walkable floor connected to the stair under the fitter's clearance test. A share below 0.95 sets exit code 2. Include every tile copy. A missing wing or differing plan is a refusal. A pass still needs a walk with the player from the street and back.
 
 | Fault | What it means |
 | --- | --- |
