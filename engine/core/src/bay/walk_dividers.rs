@@ -79,6 +79,12 @@ impl Pack {
             || !self
                 .cell(x, z)
                 .is_some_and(|k| matches!(self.class[k] & (7 | STEPS), PAVEMENT | ROAD))
+            // A verge can have temporary pavement under its edges.
+            // Preserve the soil at the actual cut, even when both
+            // gutter profiles continue through this section.
+            || self.bench(x, z).is_some_and(|(d, back)| {
+                d > 0. && back == super::walk_banks::Back::Verge
+            })
         {
             return false;
         }

@@ -297,10 +297,10 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                     t * t * (3. - 2. * t)
                 };
                 let span = share(s) - share(s - len);
-                // A confirmed sloping verge owns its soil and two short
-                // lips. Its temporary support under the lower shoulder
-                // is not evidence for a concrete wall in the planting.
-                if divider && by == 0. && !verge() {
+                // A verge can cover one approach only. Keep its grade
+                // in the fit so the exposed walk on the opposite side
+                // retains its full support beside the planting.
+                if divider && by == 0. {
                     faces.push(super::walk_dividers::Face {
                         knot: at as u16,
                         paving: [6., 11., 16.].into_iter().try_fold(0, |n, a| {
