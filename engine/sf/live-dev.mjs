@@ -38,7 +38,7 @@ const expandHome = (p) => (p ? resolve(p.replace(/^~(?=\/|$)/, homedir())) : nul
 if (has('--help') || has('-h')) {
   console.log(`Usage: node engine/sf/live-dev.mjs [options]
   --dist <dir>         Built SF dist directory (default: ENGINE_SF_DIST or engine/dist-sf)
-  --houses <file>      Live houses JSON or .hse1 file (hot-reloaded in-place < 0.5 s)
+  --houses <file>      Live houses JSON or .hse1 file (optional HSX2 + HSU1 shop order)
   --traits <file>      Live ARC1 traits JSON or .arc1 file (hot-reloaded in-place < 0.5 s)
   --port <n>           HTTP port (default: 5745, pass 0 for ephemeral)
   --watch-rust         Auto-run \`node engine/core/build.mjs --dev\` when engine/core/src changes
@@ -66,6 +66,13 @@ const wasmPath = join(ENGINE_DIR, 'page', 'core.wasm')
 if (!existsSync(wasmPath)) {
   console.error(`live-dev: ${wasmPath} is missing. Build once first: node engine/core/build.mjs --dev`)
   process.exit(1)
+}
+
+for (const [flag, file] of [['--houses', housesPath], ['--traits', traitsPath]]) {
+  if (file && !existsSync(file)) {
+    console.error(`live-dev: ${flag} file missing: ${file}. Bake it once before starting the watcher.`)
+    process.exit(1)
+  }
 }
 
 const site = await overlay(distDir, ENGINE_DIR, {
@@ -108,17 +115,20 @@ const debounce = (ms, fn) => {
 const watchFileAtomic = (filePath, onChange) => {
   if (!filePath) return
   const dir = dirname(filePath), name = basename(filePath)
-  let lastKey = ''
-  const check = debounce(120, () => {
+  // A replacement can keep both the old timestamp and size while changing the shop order.
+  const fileKey = () => {
     try {
       const s = statSync(filePath)
-      const key = `${s.mtimeMs}:${s.size}`
-      if (key === lastKey) return
-      lastKey = key
-      onChange(name)
-    } catch { /* file momentarily absent during rename */ }
+      return `${s.ino}:${s.ctimeMs}:${s.mtimeMs}:${s.size}`
+    } catch { return null } // momentarily absent during rename
+  }
+  let lastKey = fileKey()
+  const check = debounce(120, () => {
+    const key = fileKey()
+    if (!key || key === lastKey) return
+    lastKey = key
+    onChange(name)
   })
-  try { const s = statSync(filePath); lastKey = `${s.mtimeMs}:${s.size}` } catch {}
   safeWatch(dir, {}, (_ev, changed) => {
     if (!changed || changed === name || String(changed).startsWith(`${name}.`)) check()
   })
@@ -126,7 +136,11 @@ const watchFileAtomic = (filePath, onChange) => {
 
 // 1. Live rules files (`--houses`, `--traits`): < 0.5 s in-place reload!
 const triggerRules = (label) => {
-  const packed = site.rebuildRules()
+  let packed
+  try { packed = site.rebuildRules() } catch (err) {
+    console.warn(`live-dev: rules reload failed for ${label}: ${err.message}`)
+    return
+  }
   const v = site.notify('rules', label)
   console.log(`live-dev: [rules #${v}] ${label} -> ${packed.houses} houses (${(packed.bytes.length / 1024).toFixed(1)} KB in ${packed.ms} ms)`)
 }

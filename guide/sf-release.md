@@ -202,9 +202,18 @@ A live `HSE1` addition, move or removal updates resident raw and cooked tiles wh
 
 #### Explicit corner fit-out
 
-A caller can supply one anonymous three-shop order in a complete `WRL1` blob to `world_rules_load` or live `engine.reloadRules(bytes)`. Use Rust `houses::record::encode_shop_uses` with the original 112-byte house record, its extras and three uses in increasing order along the original front. The optional 136-byte `HSU1` section contains the magic, one count byte (`3`), three category bytes (`1` salon, `2` boutique), then the exact `HSE1` and `HSX2` record bodies without their headers. Keep this section separate from the house file. The ordinary baker and live `--houses` input do not add it.
+A caller can supply one anonymous three-shop order in a complete `WRL1` blob to `world_rules_load` or live `engine.reloadRules(bytes)`. Use Rust `houses::record::encode_shop_uses` with the original 112-byte house record, its extras and three uses in increasing order along the original front. The optional 136-byte `HSU1` section contains the magic, one count byte (`3`), three category bytes (`1` salon, `2` boutique), then the exact `HSE1` and `HSX2` record bodies without their headers. The ordinary baker does not infer or add an order.
 
-The survey key and front corner must identify one wing. Two keys cannot claim the same front corner and orientation. The complete record pair must still match and the brick ShopStair plan must fit under the incoming tuning. A failed request rejects the entire load before replacing any houses. Older cores reject the section as unknown. Supply the same rules bytes to each core before loading tiles. For live tuning, put `HSU1` before the final `HTUN`. To change or remove an order, start with the original pack. A subsequent valid pack without the section restores ordinary construction, including a live-dev houses or traits reload. No category is inferred and the section carries no tenant identity.
+For both `engine/sf/build.mjs` and `engine/sf/live-dev.mjs`, pass one binary `--houses shops.hse1` containing `HSE1`, its matching `HSX2` and exactly one final `HSU1`. Build the core with `npm --prefix engine run core`. Assemble and check the file offline before replacing the watched copy atomically.
+
+```sh
+cat lots.hse1 order.hsu1 > candidate.hse1 &&
+node engine/sf/houses.mjs write shops.hse1.tmp candidate.hse1 && mv shops.hse1.tmp shops.hse1
+```
+
+The reader asks the Rust rules loader to accept the order at default proportions. The live server uses the checkout's own core. Cold startup fails on malformed or missing inputs. Bake any requested `--houses` and `--traits` files before starting the watcher. A rejected watched update or manual `POST /__vw-live/reload-rules` leaves the last accepted bytes available without announcing a reload. This includes replacing an ordered file with ordinary houses at the same path. To remove the order deliberately, restart with a plain house file. For manual testing, `POST /__vw-live/set-files` can switch to a different file. Only the original command-line paths are watched, so use `reload-rules` for further edits to the new file.
+
+The survey key and front corner must identify one wing. Two keys cannot claim the same front corner and orientation. The complete record pair must still match and the brick ShopStair plan must fit under the incoming tuning. A failed request rejects the entire load before replacing any houses. Older cores reject the section as unknown. Supply the same rules bytes to each core before loading tiles. For live tuning, put `HSU1` before the final `HTUN`. To change or remove an order, start with the original pack. Loading a complete rules pack without the section directly restores ordinary construction. No category is inferred and the section carries no tenant identity.
 
 Live reload reads a saved pack's trailing `HTUN` before applying later edits. A rejected load leaves the previous settings and rules in place. To clear earlier tuning when restoring an ordinary pack, omit `HTUN` and pass `{ preserveTuning: false }` to `engine.reloadRules`.
 
