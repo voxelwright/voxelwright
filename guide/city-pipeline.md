@@ -162,6 +162,14 @@ It writes the manifest, and a summary of counts beside it. Both name private cam
 
 A counted camera stands within 25 m of a street wall and in front of it. Nothing checks for trees or trucks in between, so the count is not photo coverage. Photographs count as separate passes only when their sequences differ and an hour lies between them. The assessor's 1900 means an unknown year, and a parcel with several buildings is marked because its year and units may belong to another of them. Two outlines whose bounds make the same key are both rejected.
 
+### Dwelling counts
+
+The offline census keeps `facts.units` (the old maximum) and its use classification. On development rows, `units_assessor` and `units_land_use` record the two parcel counts separately. Zero supplies no positive evidence. Missing or invalid counts are null. These fields describe the chosen record even when the parcel assignment is uncertain.
+
+Use only a positive integer `facts.agreed_units` as evidence for a whole building. Both archived counts must agree. The building must have an unsaturated key, cover at least half its footprint on the parcel and have less than half that share on any runner-up. The parcel must win only this building and cannot be a close runner-up for another. Conflicting copies or multiple land-use records for one parcel also withhold agreement. Join the full audited city before filtering buildings.
+
+Missing fields in older manifests and held-out rows mean unknown. Never reconstruct agreement from the maximum, building size or number of storeys. The two records may share upstream data. They cannot prove occupancy or allocate dwellings to individual wings.
+
 ### Cutting the views
 
 `engine/bay/house_views.py` (#2580) turns the census's cameras into pictures of each front. It also runs on what is already on this disk, on the CPU.

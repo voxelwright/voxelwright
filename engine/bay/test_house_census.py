@@ -1,8 +1,11 @@
 """The building census on made-up streets (#2580). Reads nothing from outside the repository."""
 
+import gzip
+import json
 import random
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from shapely.geometry import box
@@ -104,6 +107,84 @@ class Poses(unittest.TestCase):
         ):
             for order in (poses, poses[::-1]):
                 self.assertEqual(hc.passes(order, 3600)[:2], (count, answer), [p["id"] for p in poses])
+
+
+class UnitEvidence(unittest.TestCase):
+    def read(self, *squares):
+        """A parcel repeated across archives. Keep unrelated layers empty."""
+        ring = [[0, 0], [0, .001], [.001, .001], [.001, 0], [0, 0]]
+        with tempfile.TemporaryDirectory() as folder:
+            for i, (assessor, land, *changes) in enumerate(squares):
+                path = Path(folder) / str(i)
+                props = dict(geography_type="parcel", mapblklot="A", ludb_id="1", resunits=land)
+                if changes:
+                    props.update(changes[0])
+                feature = dict(properties=props, geometry=dict(type="Polygon", coordinates=[ring]))
+                with zipfile.ZipFile(path.with_suffix(".zip"), "w") as archive:
+                    for name in ("landuse", "footprints", "streets"):
+                        archive.writestr(name + ".geojson", json.dumps({"features": [feature] if name == "landuse" else []}))
+                rows = {} if assessor is None else {"A": [1912, assessor, 2]}
+                with gzip.open(path.with_suffix(".detail.json.gz"), "wt") as f:
+                    json.dump(dict(assessor2025=rows, extraDataSF=[], osmBuildings=[]), f)
+                with gzip.open(path.with_suffix(".json.gz"), "wt") as f:
+                    json.dump(dict(businesses=[]), f)
+            parcels, _, _, _, conflicts = hc.read_records(Path(folder))
+        for i, p in enumerate(parcels):
+            p["shape"] = box(200 * i, 0, 200 * i + 100, 200)
+        return parcels, conflicts
+
+    def facts(self, parcels, *others, **flags):
+        found, _ = hc.audit([house(0, 0, 100, 100), *others])
+        for o in found:
+            o["shape"] = hc.polygon(o["verts"])
+        hc.join_parcels(found, parcels)
+        o = next(o for o in found if o["bounds"][0] == 0)
+        o.update(fronts=[], categories=[], osm={}, **flags)
+        return hc.describe(o, lambda x, z: None)
+
+    def test_source_counts_and_legacy_maximum_are_distinct(self):
+        for assessor, land, counts, maximum, use, agreed in (
+            (1, "1.00", (1, 1), 1, "house", 1), (8, 8, (8, 8), 8, "apartments", 8),
+            (None, "2", (None, 2), 2, "flats", None), (1, None, (1, None), 1, "house", None),
+            (0, "0", (0, 0), 0, "unknown", None), (1, "2", (1, 2), 2, "flats", None),
+            (2, "1", (2, 1), 2, "flats", None), (1, "1.5", (1, None), 1, "house", None),
+            (1, "1.00000000000000001", (1, None), 1, "house", None),
+        ):
+            with self.subTest(assessor=assessor, land=land):
+                facts = self.facts(self.read((assessor, land))[0])
+                self.assertEqual((facts.get("units_assessor"), facts.get("units_land_use")), counts)
+                self.assertEqual((facts["units"], facts["use"], facts.get("agreed_units")), (maximum, use, agreed))
+                if agreed:
+                    self.assertIs(type(facts.get("agreed_units")), int)
+
+    def test_invalid_counts_never_agree(self):
+        for pair in ((True, 1), (1, True), (-1, -1), (1.5, 1.5), (1.0, 1), (1, 1.0),
+                     (1, "nan"), (1, "bad"), (1, "inf"), (1, "1", {"ludb_id": ""})):
+            with self.subTest(pair=pair):
+                self.assertIsNone(self.facts(self.read(pair)[0]).get("agreed_units"))
+
+    def test_check_copies_before_first_row_wins_in_either_order(self):
+        first = (1, "1")
+        self.assertEqual(self.facts(self.read(first, first)[0]).get("agreed_units"), 1)
+        for other in ((2, "1"), (True, "1"), (1, "2"), (1, None), (1, "1", {"retail": 200}),
+                      (1, "2", {"ludb_id": "2"}), (1, "1", {"ludb_id": "2"})):
+            for a, b in ((first, other), (other, first)):
+                with self.subTest(a=a, b=b):
+                    parcels, conflicts = self.read(a, b, a)
+                    self.assertEqual(conflicts, int(other[0] == 2))
+                    facts = self.facts(parcels)
+                    self.assertEqual(facts["units"], 1 if len(parcels) > 1 else max(a[0], int(a[1] or 0)))
+                    self.assertIsNone(facts.get("agreed_units"))
+
+    def test_require_one_clear_assignment_and_fresh_evidence(self):
+        parcels, _ = self.read((1, "1"))
+        for facts in (self.facts([]), self.facts([lot("old", 0, 0, 100, 100, units=1)]),
+                      self.facts(parcels, house(0, 110, 100, 80)),
+                      self.facts(parcels + [lot("B", 0, 0, 50, 100)]),
+                      self.facts(parcels, saturated=True), self.facts(parcels, held_out=True)):
+            self.assertIsNone(facts.get("agreed_units"))
+        # A tied neighbour goes to the lower name in the legacy join. It could belong to A too.
+        self.assertIsNone(self.facts(parcels + [lot("0", 100, 100, 100, 100)], house(50, 110, 100, 80)).get("agreed_units"))
 
 
 class Records(unittest.TestCase):
@@ -250,6 +331,22 @@ class Splits(unittest.TestCase):
         for part in (lambda b: {p["id"] for f in b["fronts"] for p in f["poses"]}, lambda b: {b["parcel"]["id"]}):
             seen = [set().union(*map(part, self.manifest["splits"][n]["buildings"])) for n in hc.SPLITS]
             self.assertFalse(seen[2] & (seen[0] | seen[1]))
+
+    def test_unit_evidence_changes_only_development_facts(self):
+        inputs = town()
+        for p in inputs[2]:
+            p.update(units_assessor=2, units_land_use=2, unit_conflict=False)
+        manifest, summary = hc.census(*inputs, SLOPE, config={"per_neighbourhood": 5})
+        self.assertEqual(summary, self.summary)
+        for name, split in manifest["splits"].items():
+            for b in split["buildings"]:
+                for key in ("units_assessor", "units_land_use", "agreed_units"):
+                    if name == "noe_holdout":
+                        self.assertNotIn(key, b["facts"])
+                    else:
+                        self.assertEqual(b["facts"][key], 2)
+                        b["facts"][key] = None  # Old lots have no source counts.
+        self.assertEqual(manifest, self.manifest)
 
     def test_the_first_block_runs_on_past_a_blind_alley_and_has_both_sides_and_its_corners(self):
         split = self.manifest["splits"]["clay_powell"]
