@@ -1,0 +1,559 @@
+//! Offline tower massing. All coordinates are absolute decimetres. Input is
+//! one contiguous, world-aligned 5 dm top grid, stitched before masking.
+type Point = [i32; 2];
+type Ring = Vec<Point>;
+
+pub struct Survey {
+    pub base: i32,
+    pub rings: Vec<Ring>,
+    pub origin: Point, // sample indices, not dm
+    pub width: usize,
+    pub heights: Vec<i16>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Tier {
+    pub parent: Option<usize>,
+    pub top: i32,
+    pub ring: Ring, // empty only for the unmodified foundation, including holes
+}
+
+type Result<T> = std::result::Result<T, &'static str>;
+const MIN_PATCH: usize = 36; // 9 square metres
+const MAX_TIERS: usize = 8;
+
+fn edges(r: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
+    r.iter().copied().zip(r.iter().copied().cycle().skip(1))
+}
+fn cross([x, z]: Point, [u, v]: Point, [a, b]: Point) -> i64 {
+    i64::from(u - x) * i64::from(b - z) - i64::from(v - z) * i64::from(a - x)
+}
+fn on(a: Point, b: Point, p: Point) -> bool {
+    cross(a, b, p) == 0 && (0..2).all(|i| (a[i].min(b[i])..=a[i].max(b[i])).contains(&p[i]))
+}
+fn crosses(a: Point, b: Point, c: Point, d: Point) -> bool {
+    cross(a, b, c).signum() * cross(a, b, d).signum() < 0 && cross(c, d, a).signum() * cross(c, d, b).signum() < 0
+}
+
+fn canonical(r: &mut Ring) -> Result<()> {
+    r.dedup();
+    if r.first() == r.last() {
+        r.pop();
+    }
+    while r.len() >= 3 {
+        let n = r.len();
+        let Some(i) = (0..n).find(|&i| cross(r[(i + n - 1) % n], r[i], r[(i + 1) % n]) == 0) else {
+            break;
+        };
+        if !on(r[(i + n - 1) % n], r[(i + 1) % n], r[i]) {
+            return Err("folded boundary");
+        }
+        r.remove(i);
+    }
+    if r.len() < 3 {
+        return Err("degenerate boundary");
+    }
+    for (a, b) in edges(r) {
+        for (c, d) in edges(r) {
+            if (a, b) != (c, d) && b != c && d != a && (on(a, b, c) || on(a, b, d) || crosses(a, b, c, d)) {
+                return Err("self intersection");
+            }
+        }
+    }
+    if edges(r).map(|(a, b)| cross(r[0], a, b)).sum::<i64>() < 0 {
+        r.reverse()
+    }
+    Ok(())
+}
+
+// Query coordinates doubled so both sample centres and segment midpoints
+// are exact. Half-open convention matches the source survey point test.
+fn inside(r: &[Point], p: Point) -> bool {
+    let mut hit = false;
+    for ([x, z], [u, v]) in edges(r) {
+        if (2 * z > p[1]) != (2 * v > p[1]) {
+            let side = cross([2 * x, 2 * z], [2 * u, 2 * v], p);
+            if (v > z && side > 0) || (v < z && side < 0) {
+                hit = !hit
+            }
+        }
+    }
+    hit
+}
+
+fn disjoint(r: &[Point], s: &[Point]) -> bool {
+    !inside(r, s[0].map(|v| 2 * v))
+        && !inside(s, r[0].map(|v| 2 * v))
+        && edges(r).all(|(a, b)| edges(s).all(|(c, d)| !crosses(a, b, c, d) && !on(a, b, c) && !on(c, d, a)))
+}
+
+// A chord between two legal corners can still bridge an exterior notch.
+// Split at every contact and test each open interval, allowing shared walls.
+fn contained(child: &[Point], parent: &[Point]) -> bool {
+    edges(child).all(|(a, b)| {
+        let mut contacts = vec![a, b];
+        for (c, d) in edges(parent) {
+            if crosses(a, b, c, d) {
+                return false;
+            }
+            if on(a, b, c) {
+                contacts.push(c)
+            }
+        }
+        contacts.sort_unstable();
+        contacts.dedup();
+        contacts.windows(2).all(|p| {
+            let mid = [p[0][0] + p[1][0], p[0][1] + p[1][1]];
+            inside(parent, mid) || edges(parent).any(|(c, d)| on(c, d, p[0]) && on(c, d, p[1]))
+        })
+    })
+}
+
+impl Survey {
+    pub fn centre(&self, i: usize) -> Point {
+        [
+            10 * (self.origin[0] + (i % self.width) as i32) + 5,
+            10 * (self.origin[1] + (i / self.width) as i32) + 5,
+        ]
+    }
+
+    pub fn validate(&mut self) -> Result<()> {
+        if !(1..=512).contains(&self.width)
+            || !self.heights.len().is_multiple_of(self.width)
+            || !(1..=512).contains(&(self.heights.len() / self.width))
+            || self.origin.iter().any(|v| v.unsigned_abs() > 2_000_000)
+            || self.rings.is_empty()
+            || self.rings.iter().map(Vec::len).sum::<usize>() > 512
+            || self.rings.len() > 32
+            || !(-5000..=20000).contains(&self.base)
+        {
+            return Err("invalid survey bounds");
+        }
+        for r in &mut self.rings {
+            for &[x, z] in r.iter() {
+                if !(5 * self.origin[0]..=5 * (self.origin[0] + self.width as i32)).contains(&x)
+                    || !(5 * self.origin[1]..=5 * (self.origin[1] + (self.heights.len() / self.width) as i32))
+                        .contains(&z)
+                {
+                    return Err("incomplete crop");
+                }
+            }
+            canonical(r)?;
+        }
+        for (i, h) in self.rings.iter().enumerate().skip(1) {
+            if !contained(h, &self.rings[0])
+                || self.rings[1..i].iter().any(|s| !disjoint(s, h))
+                || edges(h).any(|(a, b)| edges(&self.rings[0]).any(|(c, d)| on(a, b, c) || on(c, d, a)))
+            {
+                return Err("invalid courtyard");
+            }
+        }
+        let mut total = 0;
+        let mut missing = vec![false; self.heights.len()];
+        for i in 0..self.heights.len() {
+            let p = self.centre(i);
+            if inside(&self.rings[0], p) && !self.rings[1..].iter().any(|r| inside(r, p)) {
+                total += 1;
+                let rise = i32::from(self.heights[i]) - self.base;
+                if (16..=4000).contains(&rise) {
+                    continue;
+                }
+                missing[i] = true;
+            }
+            self.heights[i] = i16::MIN;
+        }
+        if (0..missing.len()).any(|i| missing[i] && self.near(i, 1).filter(|&j| missing[j]).count() == 9) {
+            return Err("unobserved interior patch");
+        }
+        if total < MIN_PATCH || self.samples().count() * 10 < total * 9 {
+            return Err("insufficient roof coverage");
+        }
+        Ok(())
+    }
+
+    pub fn samples(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.heights.len()).filter(|&i| self.heights[i] != i16::MIN)
+    }
+
+    // Only broad patches vote for levels. A narrow band at a party wall
+    // can have a very convincing histogram, but no interior at that height.
+    fn plateau(&self, indices: &[usize]) -> Result<(i32, i32)> {
+        let mut hist = vec![0usize; 4001];
+        for &i in indices {
+            let y = i32::from(self.heights[i]);
+            let support = self
+                .near(i, 2)
+                .filter(|&j| (i32::from(self.heights[j]) - y).abs() <= 10)
+                .count();
+            if support >= 12 {
+                hist[(y - self.base) as usize] += 1
+            }
+        }
+        let mut peaks = vec![];
+        loop {
+            let mut count = 0;
+            let mut best = (0, 0);
+            for (i, &n) in hist.iter().enumerate() {
+                count += n;
+                if i >= 17 {
+                    count -= hist[i - 17]
+                }
+                if i >= 16 && count > best.0 {
+                    best = (count, i - 8)
+                }
+            }
+            if best.0 < (indices.len() / 16).max(MIN_PATCH / 2) {
+                break;
+            }
+            let mut target = best.0 / 2;
+            let mut peak = best.1 - 8;
+            while target >= hist[peak] {
+                target -= hist[peak];
+                peak += 1
+            }
+            peaks.push(peak);
+            if peaks.len() > MAX_TIERS {
+                return Err("too many plateaus");
+            }
+            hist[peak.saturating_sub(24)..=4000.min(peak + 24)].fill(0);
+        }
+        peaks.sort_unstable();
+        let top = *peaks.first().ok_or("no coherent level")? as i32 + self.base;
+        let threshold = peaks
+            .get(1)
+            .map_or(top + 28, |&n| top + ((n as i32 + self.base - top) / 2).max(20));
+        Ok((top, threshold))
+    }
+
+    pub fn near(&self, i: usize, r: usize) -> impl Iterator<Item = usize> + '_ {
+        let w = self.width;
+        let (x, z) = (i % w, i / w);
+        (z.saturating_sub(r)..=(z + r).min(self.heights.len() / w - 1))
+            .flat_map(move |j| (x.saturating_sub(r)..=(x + r).min(w - 1)).map(move |k| j * w + k))
+    }
+
+    fn build(&self, indices: &[usize], parent: Option<usize>, ring: Ring, tiers: &mut Vec<Tier>) -> Result<()> {
+        if tiers.len() >= MAX_TIERS {
+            return Err("too many tiers");
+        }
+        let (top, threshold) = self.plateau(indices)?;
+        if parent.is_some_and(|p| top < tiers[p].top + 25) {
+            return Err("indistinct levels");
+        }
+        let index = tiers.len();
+        tiers.push(Tier { top, ring, parent });
+        // Grow connected upper masks separately. A roof box or isolated
+        // spike must not drag the bounds of the tower towards it.
+        let mut high = vec![false; self.heights.len()];
+        for &i in indices {
+            high[i] = i32::from(self.heights[i]) >= threshold;
+        }
+        let mut todo = vec![false; high.len()];
+        for &i in indices {
+            todo[i] = high[i] && self.near(i, 2).filter(|&j| high[j]).count() >= 14;
+        }
+        for &i in indices {
+            if !todo[i] {
+                continue;
+            }
+            todo[i] = false;
+            let mut patch = vec![i];
+            let mut cursor = 0;
+            while cursor < patch.len() {
+                for j in self.near(patch[cursor], 1) {
+                    if std::mem::take(&mut todo[j]) {
+                        patch.push(j)
+                    }
+                }
+                cursor += 1;
+            }
+            if patch.len() < MIN_PATCH || patch.len() * 40 < indices.len() {
+                continue;
+            }
+            let outline = if parent.is_some() {
+                &tiers[index].ring
+            } else {
+                &self.rings[0]
+            };
+            let child = self.envelope(outline, &patch, indices, &high)?;
+            if self.rings[1..].iter().any(|hole| !disjoint(&child, hole)) {
+                return Err("setback crosses courtyard");
+            }
+            if tiers
+                .iter()
+                .any(|t| t.parent == Some(index) && !disjoint(&child, &t.ring))
+            {
+                return Err("overlapping shafts");
+            }
+            let mut covered: Vec<_> = indices
+                .iter()
+                .copied()
+                .filter(|&j| inside(&child, self.centre(j)))
+                .collect();
+            let common = covered.iter().filter(|&&j| high[j]).count();
+            if common * 10 < covered.len() * 8 || common * 10 < patch.len() * 8 {
+                return Err("weak setback support");
+            }
+            covered.retain(|&j| high[j]);
+            self.build(&covered, Some(index), child, tiers)?;
+        }
+        Ok(())
+    }
+
+    fn envelope(&self, parent: &[Point], patch: &[usize], indices: &[usize], high: &[bool]) -> Result<Ring> {
+        let (a, b) = edges(parent)
+            .max_by_key(|(a, b)| (b[0] - a[0]).pow(2) + (b[1] - a[1]).pow(2))
+            .unwrap();
+        let [x, z] = [b[0] - a[0], b[1] - a[1]];
+        let length = f64::from(x * x + z * z).sqrt();
+        let mut ring = parent.to_vec();
+        let mut fringe = vec![false; high.len()];
+        for &i in patch {
+            for j in self.near(i, 2) {
+                fringe[j] = true
+            }
+        }
+        for axis in [[x, z], [-z, x], [-x, -z], [z, -x]] {
+            let project =
+                |[u, v]: Point| f64::from((u - 2 * a[0]) * axis[0] + (v - 2 * a[1]) * axis[1]) / (2.0 * length);
+            // For each wall choose a cut that keeps measured roof and
+            // rejects lower returns. Only count samples near this component.
+            let mut votes = std::collections::BTreeMap::<i32, i32>::new();
+            for &i in indices {
+                if fringe[i] {
+                    let q = project(self.centre(i)).round() as i32;
+                    *votes.entry(q).or_default() += if high[i] { 1 } else { -2 };
+                }
+            }
+            let mut spine: Vec<_> = patch.iter().map(|&i| project(self.centre(i)).round() as i32).collect();
+            spine.sort_unstable();
+            let min = spine[spine.len() * 9 / 10];
+            let mut score = 0;
+            let mut best = (i32::MIN, 0);
+            for (&q, &v) in &votes {
+                score += v;
+                if q >= min && score > best.0 {
+                    best = (score, q)
+                }
+            }
+            let limit = f64::from(best.1) + 2.5;
+            if limit - f64::from(spine[0]) < 22.0 {
+                return Err("narrow upper strip");
+            }
+            let distance = |p: Point| project(p.map(|v| 2 * v)) - limit;
+            if ring.iter().any(|&p| distance(p) > 2.0) {
+                ring = clip(&ring, distance)?;
+            }
+        }
+        // Drop sub-cell kinks only when the chord cuts inward and changes
+        // the line by at most a decimetre. Keep actual surveyed notches.
+        let mut i = 0;
+        while ring.len() > 3 && i < ring.len() {
+            let p = ring[(i + ring.len() - 1) % ring.len()];
+            let q = ring[(i + 1) % ring.len()];
+            let twice = cross(p, ring[i], q);
+            if (0..2).all(|k| (p[k].min(q[k]) - 1..=p[k].max(q[k]) + 1).contains(&ring[i][k]))
+                && twice > 0
+                && twice * twice <= i64::from((q[0] - p[0]).pow(2) + (q[1] - p[1]).pow(2))
+            {
+                ring.remove(i);
+            } else {
+                i += 1
+            }
+        }
+        canonical(&mut ring)?;
+        if ring.len() > 32 {
+            return Err("complex setback");
+        }
+        if !contained(&ring, parent) {
+            return Err("setback exceeds parent");
+        }
+        Ok(ring)
+    }
+
+    pub fn fit(&self) -> Result<Vec<Tier>> {
+        let indices: Vec<_> = self.samples().collect();
+        let mut tiers = Vec::new();
+        self.build(&indices, None, vec![], &mut tiers)?;
+        Ok(tiers)
+    }
+}
+
+// Clip a survey wall to a measured face. Rounding an intersection to the
+// nearest dm can put it outside the support. Choose the nearest inward
+// lattice point and recheck complete containment after all cuts.
+fn clip(r: &[Point], distance: impl Fn(Point) -> f64) -> Result<Ring> {
+    let mut out = vec![];
+    for (a, b) in edges(r) {
+        let (da, db) = (distance(a), distance(b));
+        if da <= 0.0 {
+            out.push(a)
+        }
+        if (da <= 0.0) != (db <= 0.0) {
+            let t = da / (da - db);
+            let [x, z] = [0, 1].map(|i| f64::from(a[i]) + t * f64::from(b[i] - a[i]));
+            let mut best = None;
+            for u in x.floor() as i32 - 1..=x.ceil() as i32 + 1 {
+                for v in z.floor() as i32 - 1..=z.ceil() as i32 + 1 {
+                    let p = [u, v];
+                    let score = (f64::from(u) - x).powi(2) + (f64::from(v) - z).powi(2);
+                    if cross(a, b, p) >= 0 && distance(p) <= 0.0 && best.is_none_or(|(d, _)| score < d) {
+                        best = Some((score, p));
+                    }
+                }
+            }
+            out.push(best.ok_or("unrepresentable cut")?.1);
+        }
+    }
+    canonical(&mut out)?;
+    Ok(out)
+}
+
+pub fn predict(tiers: &[Tier], centre: Point) -> i32 {
+    tiers
+        .iter()
+        .rev()
+        .find(|t| t.parent.is_none() || inside(&t.ring, centre))
+        .unwrap()
+        .top
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn grid(ring: Ring, f: impl Fn(i32, i32) -> i16) -> Survey {
+        let mut s = Survey {
+            base: 120,
+            origin: [-40, -40],
+            width: 80,
+            rings: vec![ring],
+            heights: vec![0; 6400],
+        };
+        for i in 0..6400 {
+            let [x, z] = s.centre(i);
+            s.heights[i] = f(x, z);
+        }
+        s
+    }
+    fn square(n: i32) -> Ring {
+        vec![[-n, -n], [n, -n], [n, n], [-n, n]]
+    }
+
+    #[test]
+    fn flat_with_hole_and_high_neighbour() {
+        let mut s = grid(square(180), |x, z| {
+            if x.abs().max(z.abs()) < 80 || x >= 350 {
+                900
+            } else {
+                567
+            }
+        });
+        s.rings.push(square(40));
+        s.validate().unwrap();
+        assert_eq!(s.samples().count(), 72 * 72 - 16 * 16);
+        assert_eq!(
+            s.fit(),
+            Ok(vec![Tier {
+                parent: None,
+                top: 567,
+                ring: vec![]
+            }])
+        );
+    }
+
+    #[test]
+    fn rotated_setback_across_tile_seams() {
+        let mut s = grid(vec![[0, -200], [200, 0], [0, 200], [-200, 0]], |x, z| {
+            if (x + z).abs() < 200 && (x - z).abs() < 240 {
+                610
+            } else {
+                192
+            }
+        });
+        s.validate().unwrap();
+        let t = s.fit().unwrap();
+        assert_eq!(t.len(), 2);
+        assert_eq!((t[0].top, t[1].top, t[1].parent), (192, 610, Some(0)));
+        assert_eq!(t[1].ring.len(), 4);
+        assert!(
+            s.samples()
+                .filter(|&i| predict(&t, s.centre(i)) != i32::from(s.heights[i]))
+                .count()
+                < 100
+        );
+    }
+
+    #[test]
+    fn twin_shafts_and_nested_terrace() {
+        let mut s = grid(square(195), |x, z| match (x, z.abs()) {
+            (-300..=-100, 0..=200) => 555,
+            (160..=240, 0..=100) => 691,
+            (100..=300, 0..=200) => 600,
+            _ => 218,
+        });
+        s.validate().unwrap();
+        let t = s.fit().unwrap();
+        assert_eq!(t.len(), 4);
+        let cap = t.iter().find(|t| t.top == 691).unwrap();
+        assert_eq!(t[cap.parent.unwrap()].top, 600);
+        assert_eq!(predict(&t, [0, 0]), 218);
+    }
+
+    #[test]
+    fn notch_cannot_be_bridged() {
+        let parent = vec![
+            [0, 0],
+            [100, 0],
+            [100, 100],
+            [60, 100],
+            [60, 50],
+            [40, 50],
+            [40, 100],
+            [0, 100],
+        ];
+        assert!(!contained(&[[0, 0], [100, 0], [100, 100], [0, 100]], &parent));
+        assert!(contained(&[[0, 0], [100, 0], [100, 50], [0, 50]], &parent));
+    }
+
+    #[test]
+    fn malformed_or_missing() {
+        for ring in [vec![], vec![[0, 0], [50, 50], [0, 50], [50, 0]], square(201)] {
+            assert!(grid(ring, |_, _| 500).validate().is_err());
+        }
+        assert!(grid(square(100), |_, _| i16::MIN).validate().is_err());
+    }
+
+    #[test]
+    fn void_or_concave_upper_mask_is_not_filled() {
+        let mut s = grid(
+            square(180),
+            |x, z| if x.abs().max(z.abs()) < 30 { i16::MIN } else { 532 },
+        );
+        assert!(s.validate().is_err());
+        let mut s = grid(square(180), |x, z| {
+            if x.abs().max(z.abs()) < 220 && (x < -90 || z < -90) {
+                550
+            } else {
+                220
+            }
+        });
+        s.validate().unwrap();
+        assert!(s.fit().is_err());
+    }
+
+    #[test]
+    fn noisy_flat_and_spikes_do_not_get_extra_floors() {
+        let mut s = grid(square(180), |x, z| {
+            if x.abs().max(z.abs()) < 20 {
+                812
+            } else {
+                463 + ((x + z).rem_euclid(7) - 3) as i16
+            }
+        });
+        s.validate().unwrap();
+        let model = s.fit().unwrap();
+        assert_eq!(model.len(), 1);
+        assert_eq!(model[0].top, 463);
+        assert_eq!(model, s.fit().unwrap());
+    }
+}

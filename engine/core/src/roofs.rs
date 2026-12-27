@@ -12,6 +12,9 @@
 //! All dense per-building loops reuse `thread_local!` scratch buffers (zero per-building heap
 //! allocation) and avoid per-sample transcendental calls (`sin`/`cos`/`atan2`/`powf`).
 
+#[cfg(test)]
+mod tiers;
+
 use crate::kinds::{colour, OWN};
 
 /// No lidar sample sentinel (must match `bay::NONE`).
