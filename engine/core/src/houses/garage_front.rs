@@ -81,7 +81,7 @@ impl GarageFront {
         let count = ((hi - lo) / 108).max(1);
         for i in 0..count {
             let mid = lo + (i32::from(hi - lo) * i32::from(2 * i + 1) / i32::from(2 * count)) as i16;
-            let high = grade_range(site, FRONT, mid, 72)[1].ceil() as i16;
+            let high = site.opening_grade(FRONT, mid, 36)[1].ceil() as i16;
             let sill = (floor + 36).max(high + 20);
             let height = (belt_top - 30 - sill).min(56);
             if height >= 28 {
@@ -93,24 +93,6 @@ impl GarageFront {
 }
 
 pub(super) fn matches_grade(site: &Site, side: usize, mid: i16, width: i16, floor: i16) -> bool {
-    let [low, high] = grade_range(site, side, mid, width);
+    let [low, high] = site.opening_grade(side, mid, width / 2);
     low >= f32::from(floor - 4) && high <= f32::from(floor + 4)
-}
-
-// A linear segment has extrema at its ends. Include every interior knot,
-// even a sharp change between the usual evenly spaced samples.
-pub(super) fn grade_range(site: &Site, side: usize, mid: i16, width: i16) -> [f32; 2] {
-    let (lo, hi) = (f32::from(mid - width / 2), f32::from(mid + width / 2));
-    let length = if side == FRONT { site.width } else { site.depth };
-    let a = site.ground(side, lo);
-    let b = site.ground(side, hi);
-    let mut range = [a.min(b), a.max(b)];
-    for i in 1..8 {
-        let x = f32::from(length) * i as f32 / 8.0;
-        if lo < x && x < hi {
-            let y = site.ground(side, x);
-            range = [range[0].min(y), range[1].max(y)];
-        }
-    }
-    range
 }

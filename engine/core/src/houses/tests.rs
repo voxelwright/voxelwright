@@ -1977,6 +1977,21 @@ fn requested_side_garage_checks_the_exposed_wall_even_on_a_split_wing() {
 }
 
 #[test]
+fn opening_grade_finds_the_crest_and_dip_between_the_jambs() {
+    let lot = site([1200, 1360], [0b11, record::GARAGES],
+        [[100, 100, 100, 120, 80, 100, 100, 100, 100]; 4]);
+    // Front and back knots are 60 q apart, the sides 68 q. Neither
+    // extreme is a jamb or one of the eight regular subdivisions.
+    for side in [record::FRONT, record::BACK, record::LEFT, record::RIGHT] {
+        assert_eq!(lot.opening_grade(side, 216, 65), [32.0, 48.0]);
+        let [low, high] = lot.ground_between(side, 151.0, 281.0);
+        assert!(low > 32.0 && high < 48.0);
+        // Only the ascending part of the next segment touches this window.
+        assert_eq!(lot.opening_grade(side, 160, 10), [lot.ground(side, 150.0), lot.ground(side, 170.0)]);
+    }
+}
+
+#[test]
 fn requested_side_garage_on_one_floor_respects_the_store_and_grade() {
     // At depth 544 the grade knot lies between the regular samples.
     for (rise, expected) in [(0, 1), (10, 1), (11, 0), (-11, 0)] {

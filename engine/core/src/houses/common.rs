@@ -2167,7 +2167,7 @@ impl GroundSide {
         // this room instead of a separate stair hall.
         let start = if gp.single_storey { 84 } else { 0 };
         let door = entries.flat_map(|&[lo, hi]| ((lo + 44).max(start)..=hi - 44).step_by(4)).filter_map(|o| {
-            let [low, high] = garage_front::grade_range(site, side, o, 48);
+            let [low, high] = site.opening_grade(side, o, 24);
             // One step at most across the full opening. Allow for the raised pavement.
             (low >= y - 8.0 && high <= y + 4.0).then_some((((low + high) * 0.5 + 4.0 - y).abs(), o))
         }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, o)| o);
@@ -2193,7 +2193,7 @@ impl GroundSide {
                 let count = (end - start) / 76;
                 for i in 0..count {
                     let o = start + (i32::from(end - start) * i32::from(2 * i + 1) / i32::from(2 * count)) as i16;
-                    let grade = garage_front::grade_range(site, self.side, o, 58)[1];
+                    let grade = site.opening_grade(self.side, o, 29)[1];
                     let sill = (floor + sill_rise).max(round4(grade) + 24);
                     let height = (belt_top - 16 - sill).min(56);
                     if height >= 28 {
@@ -3045,7 +3045,7 @@ fn build_explicit_side_ground(
                     // wall. Light the vestibule ahead of the first tread
                     // (60 q). The opposite hall wall has a partition.
                     if !gp.single_storey && side_idx == LEFT && plan.stair[0] <= WALL + PARTITION {
-                        let grade = garage_front::grade_range(site, LEFT, 36, 44)[1];
+                        let grade = site.opening_grade(LEFT, 36, 22)[1];
                         let sill = (gp.lobby + 56).max(round4(grade) + 24);
                         let height = (belt_top - 16 - sill).min(40);
                         if height >= 28 {

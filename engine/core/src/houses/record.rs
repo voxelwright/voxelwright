@@ -838,9 +838,26 @@ impl Site {
         self.ground
     }
 
-    /// The highest and the lowest ground along part of a side.
+    /// Lowest and highest of nine evenly spaced samples along part of a side.
     pub fn ground_between(&self, side: usize, from: f32, to: f32) -> [f32; 2] {
         (0..=8).map(|i| self.ground(side, from + (to - from) * i as f32 / 8.0)).fold([f32::INFINITY, f32::NEG_INFINITY], |[l, h], v| [l.min(v), h.max(v)])
+    }
+
+    /// Lowest and highest ground under an opening or its trim, in quarter cells.
+    /// A short crest can fall between evenly spaced samples. The profile is linear
+    /// between its knots, so test the knots and clip the outer ones to the jambs.
+    pub(super) fn opening_grade(&self, side: usize, mid: i16, half_width: i16) -> [f32; 2] {
+        let length = f32::from(if matches!(side, FRONT | BACK) { self.width } else { self.depth });
+        let (mid, half) = (f32::from(mid), f32::from(half_width));
+        let mut low = f32::INFINITY;
+        let mut high = f32::NEG_INFINITY;
+        for i in 0..KNOTS {
+            let t = length * i as f32 / (KNOTS - 1) as f32;
+            let y = self.ground(side, t.clamp(mid - half, mid + half));
+            low = low.min(y);
+            high = high.max(y);
+        }
+        [low, high]
     }
 
     /// A number of this house's own, 0 up to but not 1, for the choice named `what`.
