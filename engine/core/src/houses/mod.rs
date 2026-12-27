@@ -20,6 +20,7 @@ mod common;
 mod edwardian;
 mod fittings;
 mod furniture;
+mod gable;
 mod garage_front;
 mod goods;
 mod lettering;
@@ -31,6 +32,7 @@ pub mod tuning;
 mod victorian_flat;
 
 pub use choices::HouseChoices;
+pub(crate) use modern_flat::fits_measured_gable;
 pub use record::{
     BayExtra, BayOverride, Cladding, EntryStyle, GroundPattern, HouseExtras, HouseStyle, HouseTrade, RoofExtra, RoofOverride, SideGround, Site,
     WindowExtra, WindowOverride,

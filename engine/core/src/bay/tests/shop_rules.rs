@@ -152,6 +152,23 @@ fn boards(site: &Site) -> Vec<String> {
 }
 
 #[test]
+fn measured_gable_and_ordered_shops_load_together_or_leave_the_previous_city_intact() {
+    reset();
+    fittings::clear();
+    let shop = corner();
+    let mut home = crate::houses::tests::measured_gable_site(18);
+    let order = request(&shop);
+    for pair in [[shop.clone(), home.clone()], [home.clone(), shop.clone()]] {
+        assert_eq!(load_sections(&[&houses(&pair), &order]), 0);
+        assert_eq!(boards(&shop), ["BOUTIQUE", "SALON", "SALON"]);
+    }
+    home.style = HouseStyle::VictorianFlat.as_u8();
+    assert_eq!(load_sections(&[&houses(&[home, shop.clone()])]), -1);
+    assert_eq!(boards(&shop), ["BOUTIQUE", "SALON", "SALON"]);
+    assert_eq!(load_sections(&[]), 0);
+}
+
+#[test]
 fn load_rules_matches_the_wing_after_reordering_and_forgets_the_request() {
     reset();
     fittings::clear();

@@ -87,6 +87,7 @@ fn plan_of(site: &Site) -> StuccoPlan {
         bay: upper.bay,
         garages: ground.garages.clone(),
         parapet: common::effective_parapet(&choices, site),
+        gable: None,
         wing_seams: site.extras.wing_seams,
     };
     StuccoPlan { plan, ground, upper, choices }

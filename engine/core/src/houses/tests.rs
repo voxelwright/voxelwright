@@ -994,6 +994,155 @@ fn data_site(
     record::decode(&bytes).expect("sound data site").remove(0)
 }
 
+pub(crate) fn measured_gable_site(rise: u8) -> Site {
+    let mut site = data_site(HouseStyle::ModernFlat, [860, 1780], 1, 1, HouseTrade::Garages, 0, 36, 31, 37, 48, level_ground(40));
+    let mut row = [0; record::HOUSE_EXTRAS_BYTES];
+    row[0] = RoofExtra::GablePeak as u8;
+    row[11] = EntryStyle::RecessedAlcove as u8;
+    row[14] = rise;
+    site.extras = HouseExtras::read(&row).expect("measured gable");
+    assert_eq!(site.extras.encode_bytes(), row);
+    site
+}
+
+#[test]
+fn measured_gable_checks_the_rise_and_keeps_the_last_byte_reserved() {
+    for rise in [0, 10, 18, 30] {
+        let mut bytes = measured_gable_site(rise).extras.encode_bytes();
+        bytes[15] = 1;
+        assert!(HouseExtras::read(&bytes).is_none());
+    }
+    for (kind, rise) in [(0, 18), (2, 18), (1, 1), (1, 9), (1, 31), (1, 255)] {
+        let mut bytes = [0; record::HOUSE_EXTRAS_BYTES];
+        bytes[0] = kind;
+        bytes[14] = rise;
+        assert!(HouseExtras::read(&bytes).is_none());
+    }
+}
+
+#[test]
+fn measured_gable_follows_the_ridge_and_closes_both_ends() {
+    for rise in [10, 18, 30] {
+        let site = measured_gable_site(rise);
+        let house = make(&site);
+        let w = site.width;
+        let deck = i16::from(site.eave_2dm) * 8;
+        let peak = deck + 4 * i16::from(rise);
+        let at = |x: i16, y: i16, z: i16| {
+            let mid = |n: i16| (f32::from(n) + 0.5) / Q;
+            house.kind_at((house.origin[0] + mid(x), house.origin[1] + mid(z)), mid(y), 0.025)
+        };
+        for z in [4, 120, site.depth - 100, site.depth - 4] {
+            for x in (0..w).step_by(7) {
+                let height = (deck..=peak + 8).rfind(|&y| at(x, y, z) != 0).expect("roof covering") + 1;
+                let expected = deck + (peak - deck) * x.min(w - x) / (w / 2);
+                assert!((height - expected).abs() <= 6, "rise {rise}, at {x},{z} got {height}, expected {expected}");
+            }
+            for x in [w / 3, w / 2, 2 * w / 3] {
+                let end = z == 4 || z == site.depth - 4;
+                assert_eq!(at(x, deck + 12, z) != 0, end, "open attic with closed ends at {x},{z}");
+            }
+        }
+        // No top flight through the ceiling, even on the stair side of the hall.
+        for z in (12..300).step_by(5) {
+            for x in (12..w - 12).step_by(5) {
+                assert_ne!(at(x, deck - 6, z), 0, "ceiling hole at {x},{z}");
+            }
+        }
+    }
+}
+
+#[test]
+fn measured_gable_survives_the_whole_cell_grid_at_a_distance() {
+    let site = measured_gable_site(18);
+    let house = make(&site);
+    // Rotate a world grid over the front and back thirds, outside the court.
+    // Check the ordinary columns, even where quarter cells are unavailable.
+    let width = f32::from(site.width) / Q;
+    for size in [0.2, 0.4, 0.8, 1.6] {
+        for degrees in [0.0f32, 9.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let mut checked = 0;
+            for i in -32..=32 {
+                for j in -44..=44 {
+                    let x = width * 0.5 + (i as f32 * cos - j as f32 * sin) * size;
+                    let z = 9.0 + (i as f32 * sin + j as f32 * cos) * size;
+                    if x <= 0.0 || x >= width || !((1.0..5.0).contains(&z) || (13.0..17.0).contains(&z)) {
+                        continue;
+                    }
+                    let mut cells = [0; 64];
+                    let at = (house.origin[0] + x, house.origin[1] + z);
+                    house.column(at, size * 0.5, size, 0..64, &mut cells);
+                    let height = (1 + cells.iter().rposition(|&k| k != 0).expect("house")) as f32 * size;
+                    let expected = 6.2 + 1.8 * x.min(width - x) * 2.0 / width;
+                    assert!((height - expected).abs() <= size * 0.5 + 0.11,
+                        "{degrees} degrees, {size} m, x {x} z {z}, got {height}, expected {expected}");
+                    checked += 1;
+                }
+            }
+            assert!(checked > 10);
+        }
+    }
+}
+
+#[test]
+fn measured_gable_covers_the_court_lining_and_keeps_the_projecting_trim() {
+    use crate::kinds::{ROOFING, material};
+    let mut site = measured_gable_site(18);
+    site.depth = 768;
+    let house = make(&site);
+    for i in 6..80 {
+        let x = house.origin[0] + (i as f32 + 0.5) * 0.1;
+        // Cross the rear rim of the light court at several vertical offsets.
+        for j in 0..4 {
+            let mut cells = [0; 64];
+            house.column((x, house.origin[1] + 11.1), 5.8 + j as f32 * 0.025, 0.1, 0..64, &mut cells);
+            let top = cells.into_iter().rev().find(|&k| k != 0).expect("roof");
+            assert_eq!(material(top), ROOFING, "exposed lining at {i}, phase {j}");
+        }
+        let rake = (x, house.origin[1] - 0.25);
+        assert!(house.fine_within(rake, 0.05, [6.0, 8.1], 0.1), "unresolved rake at {i}");
+    }
+}
+
+#[test]
+fn measured_gable_shrinks_the_garage_only_as_far_as_the_eave_requires() {
+    let mut ground = level_ground(40);
+    ground[record::FRONT] = [0, 5, 10, 15, 20, 25, 30, 35, 40];
+    for (eave, first) in [(29, 124), (31, 140), (33, 152), (35, 152)] {
+        let mut site = data_site(HouseStyle::ModernFlat, [860, 1780], 1, 1, HouseTrade::Garages, 0, 36, eave, 37, 48, ground);
+        site.extras = measured_gable_site(18).extras;
+        let plan = modern_flat::test_plan(&site);
+        assert_eq!(plan.first(), first, "eave {eave}");
+        assert_eq!(plan.roof(), i16::from(eave) * 8);
+        assert!(plan.first() - plan.lobby - fittings::SLAB >= 96);
+        if eave >= 33 {
+            site.extras.gable_rise_dm = 0;
+            assert_eq!(plan.floors, modern_flat::test_plan(&site).floors);
+        }
+    }
+}
+
+#[test]
+fn measured_gable_keeps_the_flat_accessible_and_the_court_open() {
+    let mut site = measured_gable_site(18);
+    site.depth = 768; // A 19.2 m lot has room for the court as well as the rear bedroom.
+    let h = make(&site);
+    let street = Cells::of(&h, &site).walked(cell([4.0, 0.4, -1.2]));
+    assert!(street.iter().any(|p| p[1] >= 30 && p[2] >= 110), "did not reach the rear of the flat");
+    assert!(street.iter().all(|p| p[1] < 60), "flight into an uninhabitable attic");
+    assert!(dark_rooms(&h, &street).is_empty(), "room unreachable through stair hall");
+    // Probe the same rays through the far roof fill and the near attic.
+    // The court cut must leave the shaft open at every drawing level.
+    for size in [0.025, 0.1, 0.2, 0.4, 0.8, 1.6] {
+        let court = (5..81).filter(|&i| {
+            let at = (h.origin[0] + i as f32 * 0.1, h.origin[1] + 9.8);
+            (49..=81).all(|y| h.kind_at(at, y as f32 * 0.1, size) == 0)
+        }).count();
+        assert!(court >= 12, "no open light court at {size} m");
+    }
+}
+
 #[test]
 fn hse1_v2_data_fields_roundtrip_and_reject_invalid_values() {
     use record::{BayOverride, HouseTrade, RoofOverride, WindowOverride, pack_detail_flags};
@@ -1756,7 +1905,7 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
         entry_style: EntryStyle::ArchedPortal as u8,
         base_ci: 12,
         win_extra: WindowExtra::Tripartite as u8,
-        pad: [0, 0],
+        gable_rise_dm: 0,
     };
     let encoded = encode_extras(&[HouseExtras::DEFAULT, full]);
     assert!(encoded.starts_with(b"HSX2"));

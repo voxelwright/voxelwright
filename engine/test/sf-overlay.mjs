@@ -331,8 +331,7 @@ export async function overlay(dist, code, opts = {}) {
     if (!force && rulesCache?.key === key) return rulesCache
     const t0 = performance.now()
     try {
-      const records = houses ? rulesTools.readHouses(houses, wasmPath) : null
-      const section = Array.isArray(records) ? rulesTools.encodeHouses(records) : records
+      const section = houses ? rulesTools.readHouseSection(houses, wasmPath, wrl1Base) : null
       const ordered = section && rulesTools.hasShopOrder(section)
       if (rulesCache?.ordered && houses === housesPath && !ordered) {
         throw new Error('missing HSU1 on re-bake, switch house files to remove the order')

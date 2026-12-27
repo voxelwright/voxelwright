@@ -41,6 +41,7 @@ pub fn plan_of(site: &Site) -> Plan {
         bay: BAY,
         garages: Vec::new(),
         parapet: PARAPET,
+        gable: None,
         wing_seams: 0,
     }
 }
@@ -72,6 +73,7 @@ fn over_garages(site: &Site) -> Plan {
         side: Rhythm::default(),
         bay: Bay { w: wide, out: if wide < 116 { 30 } else { 36 } },
         parapet: PARAPET,
+        gable: None,
         wing_seams: 0,
     }
 }
@@ -213,6 +215,7 @@ fn data_driven_house(site: &Site) -> House {
         bay: upper.bay,
         garages: gp.garages.clone(),
         parapet: common::effective_parapet(&choices, site),
+        gable: None,
         wing_seams: site.extras.wing_seams,
     };
 

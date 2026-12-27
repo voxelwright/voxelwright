@@ -48,6 +48,8 @@ mod state;
 pub(crate) use boundary::{configure_partial_cols, make_clipped, make_columns};
 pub use boundary::{EditBoundary, apply_fine, make, make_base};
 pub use marks::{load_marks, marks, marks_room};
+#[cfg(feature = "offline-tools")]
+pub use pack::roof_section;
 pub use pack::{
     bridge_y, bridges, cook, cooked_ptr, drop, has_fine_pack, hero, kerbs, least_step, load,
     roof_boxes_count, roof_kind, roof_parapet, room, stand, tunnel_y,

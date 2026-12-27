@@ -52,6 +52,11 @@ struct ModernPlan {
     choices: HouseChoices,
 }
 
+#[cfg(test)]
+pub(super) fn test_plan(site: &Site) -> Plan {
+    plan_of(site).plan
+}
+
 fn plan_of(site: &Site) -> ModernPlan {
     let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
@@ -63,9 +68,21 @@ fn plan_of(site: &Site) -> ModernPlan {
     let max_front = round4(site.ground_between(FRONT, 0.0, f32::from(w))[1]);
     let max_side = if corner { round4(site.ground_between(LEFT, 0.0, f32::from(d))[1]) } else { i16::MIN };
     let max_zone = ground.zones.iter().map(|z| z.floor).max().unwrap_or(ground.lobby);
+    let measured = site.extras.gable_rise_dm != 0;
     let default_ground_h = if ground.trade == HouseTrade::Stoop { 128 } else { MODERN_GROUND };
     let min_ground_y = common::ground_clear_y(site, max_front, max_side, max_zone.max(ground.lobby), default_ground_h);
-    let floors = common::allocate_floors(site, min_ground_y, default_ground_h);
+    let floors = if measured {
+        // Lower only what the measured eave requires. Leave at least
+        // 2.4 m clear under the 30 cm slab, including on a sloping front.
+        common::allocate_floors_with_minimum(site, min_ground_y, MODERN_GROUND, 96 + SLAB)
+    } else {
+        common::allocate_floors(site, min_ground_y, default_ground_h)
+    };
+    let gable = measured.then(|| {
+        let deck = *floors.last().unwrap();
+        let ridge = i16::from(site.eave_2dm) * 8 + i16::from(site.extras.gable_rise_dm) * 4;
+        super::gable::Gable { width: w, deck, ridge: ridge.clamp(deck + 40, deck + 120) }
+    });
 
     let shop = ground.zones.first().map_or(ground.lobby, |z| z.floor);
     let hall = ground.zones.iter().map(|z| z.floor).min().unwrap_or(ground.lobby);
@@ -86,9 +103,34 @@ fn plan_of(site: &Site) -> ModernPlan {
         bay: upper.bay,
         garages: ground.garages.clone(),
         parapet: common::effective_parapet(&choices, site),
+        gable,
         wing_seams: site.extras.wing_seams,
     };
     ModernPlan { plan, ground, upper, choices }
+}
+
+/// The offline fitter currently supplies a centered ridge for a single
+/// street-facing garage and flat. Reject an impossible pair of heights
+/// before replacing any part of the installed city.
+pub(crate) fn fits_measured_gable(site: &Site) -> bool {
+    if site.house_style() != HouseStyle::ModernFlat || site.house_trade() != HouseTrade::Garages
+        || site.streets != 1 || site.floors != 1 || site.eave_2dm == 0
+        || site.extras.wing_seams != 0 || site.extras.has(ORN_SECONDARY_WING)
+        || site.extras.ground_pattern != 0 || site.extras.bay_extra != 0
+        || !matches!(site.bay_override(), BayOverride::None | BayOverride::StyleDefault)
+    {
+        return false;
+    }
+    let mp = plan_of(site);
+    let Some(roof) = mp.plan.gable else { return false };
+    let requested = i16::from(site.eave_2dm) * 8;
+    let [left, right] = mp.plan.stair;
+    // One through-flat beside the stair. Permit one 20 cm wire increment
+    // of clearance adjustment at the eave, with no change to the ridge.
+    left - WALL - PARTITION < 100 && mp.plan.w - WALL - right - PARTITION >= 100
+        && (roof.deck - requested).abs() <= 8
+        && roof.ridge == requested + i16::from(site.extras.gable_rise_dm) * 4
+        && mp.upper.bay_mode == EffectiveBay::None && !mp.upper.has_turret
 }
 
 pub fn house(site: &Site) -> House {

@@ -213,6 +213,54 @@ fn sample_hse1_bytes() -> Vec<u8> {
 }
 
 #[test]
+fn measured_gable_rejects_an_incompatible_plan_before_replacing_the_live_house() {
+    use crate::houses::{HouseStyle, HouseTrade, RoofExtra, Site};
+    use crate::landmarks::{HOUSES, house_lot};
+
+    reset();
+    let mut house = Site::level([0, 0], 0, 0);
+    house.style = HouseStyle::ModernFlat.as_u8();
+    house.trade = HouseTrade::Garages.as_u8();
+    house.floors = 1;
+    house.streets = 1;
+    house.width = 344;
+    house.depth = 700;
+    house.eave_2dm = 31;
+    house.detail_flags = 37;
+    house.extras.roof_extra = RoofExtra::GablePeak as u8;
+    house.extras.gable_rise_dm = 18;
+    let install = |sites: &[Site]| {
+        let mut rules = PlaceRules::default().encode_wrl1();
+        rules.extend(record::encode(sites));
+        rules.extend(record::encode_extras(&sites.iter().map(|s| s.extras).collect::<Vec<_>>()));
+        STATE.with(|s| *s.room.borrow_mut() = rules);
+        load_rules()
+    };
+    assert_eq!(install(&[house.clone()]), 0);
+    for change in [
+        |s: &mut Site| s.style = HouseStyle::VictorianFlat.as_u8(),
+        |s: &mut Site| s.trade = HouseTrade::Grocery.as_u8(),
+        |s: &mut Site| s.streets = 3,
+        |s: &mut Site| s.floors = 2,
+        |s: &mut Site| s.eave_2dm = 0,
+        |s: &mut Site| s.eave_2dm = 18,
+        |s: &mut Site| s.eave_2dm = 90,
+        |s: &mut Site| s.extras.wing_seams = 2,
+        |s: &mut Site| s.extras.ornament = record::ORN_SECONDARY_WING,
+        |s: &mut Site| s.detail_flags = 2,
+    ] {
+        let mut invalid = house.clone();
+        invalid.width = 370;
+        change(&mut invalid);
+        assert_eq!(install(&[invalid]), -1);
+        assert_eq!(house_lot(HOUSES), Some([86.0, 175.0]));
+    }
+    assert_eq!(install(&[house.clone(), house]), -1, "split property");
+    assert!(house_lot(HOUSES + 1).is_none());
+    reset();
+}
+
+#[test]
 fn shallow_side_garage_wing_loads_with_its_sibling() {
     use crate::houses::{HouseExtras, HouseStyle, SideGround, Site};
     use crate::landmarks::{HOUSES, house_lot};
