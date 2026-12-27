@@ -68,11 +68,9 @@ fn towers(text: &str) -> Result<(Vec<u8>, usize)> {
     };
     let add = |tower: &mut Tower, words: &[&str]| {
         let ["tier", parent, top, ring @ ..] = words else { return corner(&mut tower.root, words) };
-        if ring.len() % 2 != 0 {
-            return Err("a tier's corners come in pairs".into());
-        }
+        let (pairs, []) = ring.as_chunks::<2>() else { return Err("a tier's corners come in pairs".into()) };
         let parent = Some(parent.parse().map_err(|_| format!("`{parent}` is not a tier"))?);
-        let ring = ring.chunks_exact(2).map(|p| Ok([number(p[0])?, number(p[1])?])).collect::<Result<_>>()?;
+        let ring = pairs.iter().map(|[x, z]| Ok([number(x)?, number(z)?])).collect::<Result<_>>()?;
         tower.tiers.push(Tier { parent, top: number(top)?, ring });
         Ok(())
     };
