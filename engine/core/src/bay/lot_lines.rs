@@ -29,13 +29,28 @@ const ON: f32 = 600.0;
 const SLOT: f32 = 12.0;
 const LAP: f32 = 25.0;
 
+fn along_and_inward(line: &LotLine, v: &[i32; 3]) -> (f32, f32) {
+    let d = sub([v[0] as f32, v[1] as f32], line.from);
+    (dot(d, line.way), dot(d, line.inward))
+}
+
+/// A street line can extend far down the block. An edge already flush with
+/// another lot along that extension must stay there, even if it needed no fit.
+fn opens_joint(a: &[i32; 3], ends: [&[i32; 3]; 2], pull: Point, lots: &[[LotLine; 4]]) -> bool {
+    lots.iter().flatten().filter(|side| !side.street).any(|side| {
+        let (t, d) = along_and_inward(side, a);
+        d.abs() <= 1.0 && (d - dot(pull, side.inward)).abs() > 1.0
+            && (-BESIDE..side.long + BESIDE).contains(&t) && ends.iter().any(|b| {
+                let (u, e) = along_and_inward(side, b);
+                e.abs() <= 1.0 && (t - u).abs() > 1.0 && t.min(u) < side.long - 1.0 && t.max(u) > 1.0
+            })
+    })
+}
+
 /// Moves a neighbour's walls to one line of a lot beside it: back to a street's, or up to the side they share. Returns
 /// whether any moved.
-fn draw_back(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]>) -> bool {
-    let at = |v: &[i32; 3]| {
-        let d = sub([v[0] as f32, v[1] as f32], line.from);
-        (dot(d, line.way), dot(d, line.inward))
-    };
+fn fit_line(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]>, lots: &[[LotLine; 4]]) -> bool {
+    let at = |v: &[i32; 3]| along_and_inward(line, v);
     let beside = |v: &[i32; 3]| {
         let (t, off) = at(v);
         (-OVER..BESIDE).contains(&off) && (t.abs() < BESIDE || (t - line.long).abs() < BESIDE)
@@ -61,24 +76,172 @@ fn draw_back(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]
         }) {
             continue;
         }
-        // (A corner is of the wall that begins there, and of the one that ends there. Where one of them is over the street,
-        // a blank return beside it goes too: left alone it would stand there by itself.)
-        let street = (0..n).any(|i| over(&ring[i]) && [i, (i + n - 1) % n].iter().any(|&k| ring[k][2] & 3 == 3));
+        // Allow a cell for rounding at either end of the shared wall.
+        let spans = |t: f32, u: f32| t.min(u) < line.long - 1.0 && t.max(u) > 1.0;
+        let neighbours = |i: usize| [(i + n - 1) % n, (i + 1) % n];
+        let mut stepped = false;
+        if line.street {
+            // A ring wholly on the street side has no overhang to draw back. The
+            // exception is a corner where a wall continues through the rounded
+            // endpoint and its street return goes around the corner.
+            let across = ring.iter().all(|v| at(v).1 < -1.0);
+            let mut street = false;
+            let mut corner = false;
+            for i in 0..n {
+                let (a, b) = (&ring[i], &ring[(i + 1) % n]);
+                if a[2] & 3 != 3 || !(over(a) || over(b)) {
+                    continue;
+                }
+                street = true;
+                let ((t, x), (u, y)) = (at(a), at(b));
+                corner |= over(a) && over(b) && !spans(t, u) && (t - u).abs() > 1.0;
+                // A splayed return may run beyond the pull strip. Allow rounding
+                // and a small skew (one in twenty) on a straight street front.
+                stepped |= x.max(y) <= 1.0 && (x - y).abs() > (0.05 * (t - u).abs()).max(1.0);
+                // The returns of a projecting face can be blank. They come back
+                // to the street or to another frontage close to the street.
+                let returns = |j: usize, t: f32, off: f32| {
+                    let (v, d) = at(&ring[j]);
+                    d.abs() <= 1.0 || (d < BESIDE && d - off > (0.5 * (v - t).abs()).max(1.0))
+                };
+                stepped |= over(a) && over(b) && returns((i + n - 1) % n, t, x) && returns((i + 2) % n, u, y);
+            }
+            if !street || (across && !(corner && ring.iter().any(|v| spans(at(v).0, at(v).0) && over(v)))) {
+                continue;
+            }
+            stepped &= !across;
+        }
+        // Judge both ends of each edge before moving either.
+        let mut pulls = Vec::new();
         for i in 0..n {
             let (t, off) = at(&ring[i]);
             let moves = if line.street {
-                street && over(&ring[i])
+                // A party-wall lap at the end of a stepped front is not a wall
+                // alongside this lot. Only pull the edge that actually runs along it.
+                let margin = LAP.min(line.long * 0.25);
+                let along = over(&ring[i]) && (!stepped || neighbours(i).iter().any(|&j| {
+                    let (u, d) = at(&ring[j]);
+                    t.min(u) < line.long - margin && t.max(u) > margin && d < -1.0
+                }));
+                along && ((-BESIDE..line.long + BESIDE).contains(&t)
+                    || !opens_joint(&ring[i], neighbours(i).map(|j| &ring[j]), line.inward.map(|v| v * off), lots))
             } else {
-                off.abs() > 1.0 && (-SLOT..LAP).contains(&off) && (-BESIDE..line.long + BESIDE).contains(&t)
+                // Past the end of this side, a corner between two street faces
+                // belongs to the projecting bay. Keep its return back to the
+                // wall too, or a square bay acquires a diagonal cheek.
+                let exposed = |j: usize| ring[j][2] & 3 == 3 && ring[(j + n - 1) % n][2] & 3 == 3;
+                let tip = |j: usize| {
+                    let (u, d) = at(&ring[j]);
+                    (u < -1.0 || u > line.long + 1.0) && d < 0.0 && exposed(j)
+                };
+                let [a, b] = neighbours(i);
+                let reaches = |j: usize| (-1.0..LAP).contains(&at(&ring[j]).1);
+                let on_return = off < -1.0 && exposed(i) && ((tip(a) && reaches(b)) || (tip(b) && reaches(a)));
+                // A return can run a little past the end of the shared wall. A lone
+                // corner in that extension does not establish a shared wall.
+                !tip(i) && !on_return
+                    && off.abs() > 1.0 && (-SLOT..LAP).contains(&off) && (-BESIDE..line.long + BESIDE).contains(&t)
+                    && (spans(t, t) || neighbours(i).iter().any(|&j| {
+                        let (u, d) = at(&ring[j]);
+                        (-SLOT..LAP).contains(&d) && spans(t, u)
+                    }))
             };
             if moves {
-                ring[i][0] = (ring[i][0] as f32 - line.inward[0] * off).round() as i32;
-                ring[i][1] = (ring[i][1] as f32 - line.inward[1] * off).round() as i32;
-                moved = true;
+                pulls.push((i, off));
             }
+        }
+        for (i, off) in pulls {
+            ring[i][0] = (ring[i][0] as f32 - line.inward[0] * off).round() as i32;
+            ring[i][1] = (ring[i][1] as f32 - line.inward[1] * off).round() as i32;
+            moved = true;
         }
     }
     moved
+}
+
+/// Settle perpendicular sides first. A corner may have been drawn to
+/// the end of either line, regardless of which side was visited first.
+fn fit_sides(verts: &mut [[i32; 3]], survey: &[[i32; 3]], lot: &[LotLine]) -> bool {
+    let mut moved = Vec::new();
+    for line in lot {
+        if !line.street && fit_line(verts, line, None, &[]) {
+            moved.push(line);
+        }
+    }
+    for &line in &moved {
+        let at = |v: &[i32; 3]| along_and_inward(line, v);
+        let last = |v: &[i32; 3]| v[2] & 4 != 0;
+        for (ring, original) in verts.split_inclusive_mut(last).zip(survey.split_inclusive(last)) {
+            let mut seal = Vec::new();
+            for i in 0..ring.len() {
+                if ring[i] != original[i] && at(&ring[i]).1.abs() <= 1.0 {
+                    keep_return(ring, original, i, line, &mut seal);
+                }
+            }
+            // Rounding outwards leaves isolated air columns on a diagonal.
+            // Seal only the blank link, after finding returns at both ends.
+            for j in seal {
+                if at(&ring[j]).1 < 0.0 {
+                    let axis = usize::from(line.inward[1].abs() > line.inward[0].abs());
+                    ring[j][axis] += line.inward[axis].signum() as i32;
+                }
+            }
+        }
+    }
+    !moved.is_empty()
+}
+
+/// A blank edge that folds flat on the shared line can take the turn
+/// between the exposed wall and the party wall. Keep edge numbers intact.
+fn keep_return(ring: &mut [[i32; 3]], original: &[[i32; 3]], i: usize, line: &LotLine, seal: &mut Vec<usize>) {
+    let at = |v: &[i32; 3]| along_and_inward(line, v);
+    let n = ring.len();
+    let long = line.long;
+    let (t, off) = at(&original[i]);
+    for step in [1, n - 1] {
+        // In either winding, walk from the exposed edge a–i onto the lot.
+        let next = |j: usize| (j + step) % n;
+        let looks = |j: usize| original[if step == 1 { j } else { next(j) }][2] & 3;
+        let (a, b, c) = ((i + n - step) % n, next(i), next(next(i)));
+        if looks(i) != 0 || looks(b) != 0 || ring[a] != original[a] {
+            continue;
+        }
+        let (u, d) = at(&ring[a]);
+        // A street face and a party wall can end at separate copies of
+        // the same vertex. Extend just the blank link across the slot.
+        if (-SLOT..-1.0).contains(&off) && looks(a) == 3 && d < off && (u - t).abs() < off - d
+            && original[i][..2] == original[b][..2] && ring[i][..2] == ring[b][..2]
+            && (at(&ring[i]).0 - t).abs() <= 1.0
+            && at(&ring[c]).1.abs() <= 1.0 && (at(&ring[c]).0 - t).abs() > 1.0
+        {
+            ring[i] = original[i];
+        } else {
+            // A wall continues past the lot end. If the next blank step
+            // closes up, turn there instead of swinging the whole wall.
+            let (v, depth) = at(&ring[b]);
+            let left = (-1.0..LAP).contains(&t) && u < -1.0 && v > t.max(0.0) + 1.0;
+            let right = (-1.0..LAP).contains(&(long - t)) && u > long + 1.0 && v < t.min(long) - 1.0;
+            if !(left || right) || !(1.0..LAP).contains(&off) || d <= 1.0 || depth.abs() > 1.0
+                || (d - off).abs() > (t - u).abs()
+                || original[b][..2] == original[c][..2] || ring[b][..2] != ring[c][..2]
+            {
+                continue;
+            }
+            let end = if left { 0.0 } else { long };
+            // Only the outer two cells of the wall can cover a small lap.
+            let lap = if left { t } else { long - t };
+            let trim = if (0.0..=2.0).contains(&lap) { 0.0 } else { end - t };
+            for axis in 0..2 {
+                ring[i][axis] = (original[i][axis] as f32 + line.way[axis] * trim).round() as i32;
+                ring[b][axis] = (line.from[axis] + line.way[axis] * end).round() as i32;
+            }
+        }
+        seal.push(b);
+        if looks(c) == 0 {
+            seal.push(c);
+        }
+        return;
+    }
 }
 
 /// Only the survey values overwritten after permanent place rules have been applied.
@@ -157,8 +320,12 @@ impl Pack {
             let was = self.verts[own.clone()].to_vec();
             let shop_lengths = (b.ground_floor == 1 && b.storey <= 60).then(|| &self.edge_len[own.clone()]);
             let mut moved = false;
-            for line in lots.iter().flatten() {
-                moved |= draw_back(&mut self.verts[own.clone()], line, shop_lengths);
+            // Settle shared sides before deciding which frontages extend past them.
+            for lot in lots {
+                moved |= fit_sides(&mut self.verts[own.clone()], &was, lot);
+            }
+            for line in lots.iter().flatten().filter(|l| l.street) {
+                moved |= fit_line(&mut self.verts[own.clone()], line, shop_lengths, lots);
             }
             if moved {
                 // (Its bounds are its name to the rest of the city, so it stays in them.)
