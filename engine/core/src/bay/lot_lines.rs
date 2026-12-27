@@ -88,11 +88,18 @@ pub(super) struct LotEdits {
     eaves: Vec<(usize, i32)>,
     edges: Vec<(usize, [i32; 3], f32)>,
     cells: Vec<(u32, i16, u8, u8)>,
+    // A copied sidewalk over formerly unpaved ground may need lowering to
+    // the door. An actual street under a projecting bay keeps its grade.
+    uncovered: Vec<u64>,
     pub(super) bridge_walks: Vec<(u32, u8)>,
     pub(super) survey_bridges: Option<Vec<Skybridge>>,
 }
 
 impl LotEdits {
+    pub(super) fn uncovered(&self, index: usize) -> bool {
+        self.uncovered.get(index / 64).is_some_and(|word| word & (1 << (index % 64)) != 0)
+    }
+
     pub(super) fn hide(&mut self, i: usize, b: &mut Building) {
         if b.stands() {
             self.eaves.push((i, b.eave_med));
@@ -108,6 +115,7 @@ impl LotEdits {
         self.eaves.capacity() * size_of::<(usize, i32)>()
             + self.edges.capacity() * size_of::<(usize, [i32; 3], f32)>()
             + self.cells.capacity() * size_of::<(u32, i16, u8, u8)>()
+            + self.uncovered.capacity() * size_of::<u64>()
             + self.bridge_walks.capacity() * size_of::<(u32, u8)>()
             + self.survey_bridges.as_ref().map_or(0, |v| v.capacity() * size_of::<Skybridge>())
     }
@@ -248,8 +256,14 @@ impl Pack {
                 .min_by_key(|e| e.0);
             (at([k, j]), from.map(|(_, c)| at(c)))
         }).collect();
+        if !ground.is_empty() && self.lot_edits.uncovered.is_empty() {
+            self.lot_edits.uncovered.resize(self.class.len().div_ceil(64), 0);
+        }
         for (to, from) in ground {
             self.save_cell(to);
+            if self.class[to] & BUILT != 0 || !matches!(self.class[to] & 7, ROAD | PAVEMENT) {
+                self.lot_edits.uncovered[to / 64] |= 1 << (to % 64);
+            }
             if let Some(from) = from {
                 (self.class[to], self.tint[to], self.top[to]) = (self.class[from], self.tint[from], self.top[from]);
             } else {
