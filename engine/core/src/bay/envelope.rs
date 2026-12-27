@@ -288,6 +288,13 @@ impl Building {
     pub(super) fn has_rooms(&self) -> bool {
         self.rooms().is_some()
     }
+
+    /// The underground corridor has priority over excavation, including
+    /// under rooms away from a building's stair and its street entrance.
+    #[cfg(any(feature = "offline-tools", not(target_arch = "wasm32")))]
+    pub(super) fn over_tunnel(&self) -> bool {
+        STATE.with(|st| st.tunnels.borrow().sector_near(self.low[0], self.low[1], self.high[0], self.high[1]))
+    }
 }
 
 /// Changes to protected geometry can restore or remove a coarse sample
@@ -404,6 +411,9 @@ pub fn check_building_tile() -> i32 {
         let mut forms = st.forms.borrow_mut();
         let mut tile = std::collections::BTreeSet::new();
         for b in &pack.buildings {
+            if b.has_rooms() && b.over_tunnel() {
+                return -1;
+            }
             let key = crate::houses::record::key(b.low, b.high);
             // The same key may carry both a measured roof and a plan.
             for (room, selected, applied) in [

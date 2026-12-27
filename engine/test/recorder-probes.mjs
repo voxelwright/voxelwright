@@ -19,7 +19,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createAppHsm } from '../runtime/app-hsm.ts'
 import { coreBuildOf, largestFunction, loadCoreBuild, readStamp, stampCore } from '../page/core-meta.ts'
-import { CRASH_STORAGE_KEY, createRecorder } from '../page/recorder.ts'
+import { CRASH_STORAGE_KEY, createRecorder, fallReference } from '../page/recorder.ts'
 import { createHudProbe } from '../page/recorder/hud-probe.ts'
 import { createMemoryProbe } from '../page/recorder/memory-probe.ts'
 import { createPedestrianProbe } from '../page/recorder/pedestrian-probe.ts'
@@ -1323,4 +1323,14 @@ test('frame_stall records dropped_seconds when world_dt is capped (#2268)', () =
   assert.equal(stalls[2].detail.dropped_seconds, undefined, 'uncapped stall omits dropped_seconds')
 
   rec.dispose()
+})
+
+test('below a hillside, the first room floor is the fall reference and the outdoor road keeps its elevation', () => {
+  const ground = 218
+  const floor = (x, z) => x === 70 && z === 10 ? 148 : -2147483648
+  assert.equal(fallReference(ground, 159, 70, 10, floor), 148)
+  assert.equal(fallReference(ground, 159, 72, 10, floor), ground)
+  assert.equal(fallReference(ground, 159, 70, 10), ground)
+  assert.equal(fallReference(ground, 200, 70, 10, () => assert.fail('unexpected lookup')), ground)
+  assert.ok(105 < fallReference(ground, 105, 70, 10, floor) - 30, 'a fall through the floor must still count')
 })

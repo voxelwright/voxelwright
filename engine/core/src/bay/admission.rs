@@ -6,7 +6,7 @@ use super::building_rules::{PlanRecord, outline};
 use super::envelope::Rooms;
 use super::*;
 
-pub struct SurveyTile(Pack);
+pub struct SurveyTile(pub(super) Pack);
 
 pub struct Candidate {
     pub row: PlanRecord,
@@ -23,6 +23,7 @@ pub fn prepare(
     rules: Vec<u8>,
     kerb: Vec<u8>,
     spans: Vec<u8>,
+    tunnels: Vec<u8>,
     marks: Vec<u8>,
     authored: &[u8],
     heroes: &[[i32; 5]],
@@ -37,6 +38,10 @@ pub fn prepare(
     give(spans);
     if bridges() < 0 {
         return Err("bridges");
+    }
+    give(tunnels);
+    if load_tunnels() < 0 {
+        return Err("tunnels");
     }
     give(marks);
     if load_marks(false) < 0 {
@@ -73,6 +78,9 @@ impl SurveyTile {
         if !b.stands() || b.special != 0 {
             return Err("protected");
         }
+        if b.over_tunnel() {
+            return Err("tunnel");
+        }
         if b.ground_floor == 1 || !pack.segments_for(b.first, b.count).is_empty() {
             return Err("shop");
         }
@@ -92,6 +100,15 @@ impl SurveyTile {
                 let Ok(candidate) = fit(Some(mid), tier.top.min(survey_roof)) else { continue };
                 if best.as_ref().ok().is_none_or(|old| old.floors.len() < candidate.floors.len()) {
                     best = Ok(candidate);
+                }
+            }
+        }
+        // Only the native baker searches. If a different entrance fits, replay
+        // the winning integer stair centre on every copy of this footprint.
+        if best.is_err() && !matches!(best, Err("height")) {
+            for core in plan::alternative_cores(b, own, survey_roof) {
+                if let Ok(candidate) = fit(Some(core), survey_roof) {
+                    return Ok(candidate);
                 }
             }
         }
@@ -158,17 +175,22 @@ impl SurveyTile {
             }
             let p = &rooms.plan;
             let floors: Vec<i32> = (0..=p.top_floor()).map(|n| p.floor_y(n).unwrap()).collect();
-            if p.top_floor() > 0 {
-                let low = self.well(bi, p)?;
-                if low < floors.last().unwrap() + plan::CLEAR {
-                    if low >= row.roof || low < row.floor + plan::CLEAR {
-                        return Err("low-roof");
-                    }
-                    // The survey peak can be a parapet or a small plant room.
-                    // Refit with the deck over the stair. Its length can change.
-                    row.roof = low;
-                    continue;
+            // A clear sill and a clear landing can still have a low or
+            // separately owned strip between them, even on one floor.
+            for hall in p.hall_bounds() {
+                if self.clearance(bi, p, hall)? < row.floor + plan::CLEAR {
+                    return Err("blocked-hall");
                 }
+            }
+            let low = self.clearance(bi, p, p.stair_bounds())?;
+            if low < floors.last().unwrap() + plan::CLEAR {
+                if low >= row.roof || low < row.floor + plan::CLEAR {
+                    return Err("low-roof");
+                }
+                // The survey peak can be a parapet or a small plant room.
+                // Refit with the deck over the stair. Its length can change.
+                row.roof = low;
+                continue;
             }
             let route = p.route();
             let approach = point(out, 12. + 2. * f64::from((floor - street).max(0)));
@@ -177,12 +199,11 @@ impl SurveyTile {
         Err("grade-cycle")
     }
 
-    /// Check every 10 cm column in the flight and landing rectangle.
+    /// Check every 10 cm column in a hall, flight or landing rectangle.
     /// A courtyard or a low roof entirely inside it can miss corner tests.
-    fn well(&self, bi: usize, p: &plan::Plan) -> Result<i32, &'static str> {
+    fn clearance(&self, bi: usize, p: &plan::Plan, quad: [[f64; 2]; 4]) -> Result<i32, &'static str> {
         let pack = &self.0;
         let b = &pack.buildings[bi];
-        let quad = p.stair_bounds();
         let bounds = [0, 1].map(|axis| {
             let xs = quad.iter().map(|v| v[axis]);
             xs.clone().fold(f64::INFINITY, f64::min).floor() as i32..xs.fold(f64::NEG_INFINITY, f64::max).ceil() as i32
@@ -206,11 +227,7 @@ impl SurveyTile {
                 if !std::ptr::eq(b, inside) {
                     return Err("neighbour-core");
                 }
-                if c.hero_n > 0
-                    || !c.bridges.is_empty()
-                    || !c.fixtures.is_empty()
-                    || STATE.with(|st| st.tunnels.borrow().near(x, z))
-                {
+                if c.hero_n > 0 || !c.bridges.is_empty() || !c.fixtures.is_empty() {
                     return Err("occupied-core");
                 }
                 if c.g > p.floor_y(0).unwrap() + 1 && face.far < 3. {

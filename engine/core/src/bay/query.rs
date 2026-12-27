@@ -3540,6 +3540,18 @@ pub(super) fn tree_cell(tree: &TreeWhat, c: &Column, x: i32, z: i32, mid: i32, s
     }
 }
 
+/// First floor of the room containing this column. Terrain, pavement and
+/// vehicle contacts must continue to see the original survey through ground().
+pub(crate) fn room_floor(x: i32, z: i32) -> Option<i32> {
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        pick(packs, x, z, 1)?.lowest_floor?;
+        let c = column(packs, x, z, 1);
+        let What::In(b, face, _, false) = c.what else { return None };
+        let floor = b.rooms()?.plan.floor_y(0)?;
+        (face.far >= 3. && c.g < floor).then_some(floor)
+    }))
+}
+
 /// How high the ground is at a column: its top cell.
 pub fn ground(x: i32, z: i32) -> i32 {
     STATE.with(|st| state_with_ref(&st.packs, |packs| packs.iter().find(|p| p.holds(x, z)).map_or(BED, |p| {
@@ -4139,6 +4151,17 @@ pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bo
         if top_mid >= lo - earth_margin {
             return false;
         }
+        // A basement can sit completely below the surveyed ground. Keep its
+        // slab and the strata immediately underneath it in the sector made for
+        // both players and cold pages. The other side of the block stays fast.
+        if lod == 0 && packs.iter().any(|p| {
+            p.lowest_floor.is_some_and(|floor| top_mid + earth_margin >= floor - 1)
+                && p.buildings.iter().any(|b| {
+                    x1 > b.low[0] && z1 > b.low[1] && x0 < b.high[0] && z0 < b.high[1] && b.has_rooms()
+                })
+        }) {
+            return false;
+        }
         if STATE.with(|st| st.tunnels.borrow().sector_near(x0, z0, x1 - 1, z1 - 1)) {
             return false;
         }
@@ -4161,6 +4184,9 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
             let wide = (p.gw - 1) * p.gstep;
             if x1 <= p.gx0 || z1 <= p.gz0 || x0 >= p.gx0 + wide || z0 >= p.gz0 + wide {
                 continue;
+            }
+            if lod == 0 && let Some(floor) = p.lowest_floor {
+                lo = lo.min(floor - 1);
             }
             if let Some(roof) = p.coarse_roofs.max_height_in(p, x0, z0, x1, z1) {
                 hi = hi.max(roof);

@@ -141,6 +141,10 @@ fn the_basement_on_the_uphill_side_has_a_level_floor_and_keeps_its_retaining_wal
     assert_eq!(rules(&on), 0);
     let [x, z] = STATE.with(|st| st.packs.borrow()[0].buildings[0].rooms().unwrap().plan.route()[2]);
     assert!(!solid_single(x, 147, z), "buried landing in cold collision cache");
+    assert_eq!(crate::bay_room_floor(x, z), row.floor);
+    assert!(crate::ground_at(x, z) > row.floor);
+    assert_eq!(crate::bay_room_floor(198, z), i32::MIN);
+    assert_eq!(crate::bay_room_floor(201, z), i32::MIN);
     assert_eq!(read(x, 147, z), 0);
     assert_eq!(material(read(x, row.floor, z)), CONCRETE);
     assert!(!solid_column_range(x, z, 141, 160));
@@ -148,6 +152,7 @@ fn the_basement_on_the_uphill_side_has_a_level_floor_and_keeps_its_retaining_wal
     check_streamed_sector(&mut Scratch::new(), x >> 6, 2, z >> 6, 0);
     assert_eq!(rules(&plain), 0);
     assert_eq!(read(310, 148, 260), before);
+    assert_eq!(crate::bay_room_floor(x, z), i32::MIN);
     assert!(solid_single(x, 147, z));
     reset();
 }
@@ -166,5 +171,133 @@ fn the_stair_stops_at_the_actual_deck_instead_of_the_peak_or_a_rooftop_box() {
     let (raw, row) = bank();
     let site = admission::SurveyTile::read(&raw).unwrap();
     assert!(site.fit(row.key, 0, 260).is_ok());
+    reset();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_drive_at_the_middle_moves_the_door_and_core_together_without_cutting_the_road() {
+    reset();
+    let (mut raw, row) = survey();
+    let at = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    for z in 30..40 {
+        for x in 55..65 {
+            raw[at + z * 128 + x] = ROAD;
+        }
+    }
+    let tile = admission::SurveyTile::read(&raw).unwrap();
+    let plan = tile.fit(row.key, 0, 260).expect("both sides have room for a door");
+    assert!(plan.row.core.is_some());
+    assert!((plan.route[0][0] - 300).abs() > 30);
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[plan.row]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    stage(&raw);
+    assert_eq!(load(), 1);
+    assert_eq!(material(read(300, 140, 186)), ASPHALT);
+    let [x, z] = plan.route[0];
+    assert_eq!(read(x, 150, z), 0);
+    assert_ne!(read(300, 150, z), 0);
+    reset();
+}
+
+#[test]
+fn deep_uphill_rooms_survive_the_uniform_earth_shortcut_in_both_sector_writers() {
+    reset();
+    let (mut raw, row) = survey();
+    for h in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
+        h.copy_from_slice(&240i16.to_le_bytes());
+    }
+    stage(&raw);
+    assert_eq!(load(), 1);
+    let uniform = |x, z| is_uniform_earth_sector(x, 2, z, 0);
+    assert!(uniform(4, 4));
+    let plain = PlaceRules::default().encode_wrl1();
+    let on = [plain.as_slice(), &encode_plans(&[row]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    assert!(uniform(1, 1), "a room in another block disabled the fast path");
+    assert!(!uniform(4, 4), "the floor is below the DEM, not buried in it");
+    assert!(!solid_single(300, 155, 270));
+    crate::make_sector(4, 2, 4, 0);
+    let made = crate::ffi::INSTANCE.with_borrow(|i| i.scratch.cells.clone());
+    let cold = crate::paged::cold_test_sector(crate::paged::Key { x: 4, y: 2, z: 4, level: 0 });
+    for z in 0..64 {
+        for x in 0..64 {
+            for y in 0..64 {
+                let cell = at(x, y, z);
+                let expected = kind_single(256 + x as i32, 128 + y as i32, 256 + z as i32);
+                assert_eq!(made[cell], expected, "sector {x} {y} {z}");
+                assert_eq!(cold.cells[cell], expected, "cold pages {x} {y} {z}");
+            }
+        }
+    }
+    assert_eq!(rules(&plain), 0);
+    assert!(uniform(4, 4));
+    reset();
+}
+
+#[cfg(all(feature = "offline-tools", not(target_arch = "wasm32")))]
+#[test]
+fn the_bore_under_a_hillside_is_reserved_during_selection_and_tile_verification() {
+    use crate::tunnels::{ProfileKnot, TunnelSpec};
+    reset();
+    let (raw, row) = bank();
+    let mut spec = TunnelSpec {
+        px_i: 800,
+        pz_i: 300,
+        px_f: 0.,
+        pz_f: 0.5,
+        ux: -1.,
+        uz: 0.,
+        vx: 0.,
+        vz: 1.,
+        len: 1000.,
+        crown: 48,
+        entry_portal_h: 69,
+        exit_portal_h: 87,
+        entry_bore_off: 48.,
+        exit_bore_off: 47.,
+        entry_bore_half: 40.,
+        exit_bore_half: 39.,
+        approach_entry: 205.,
+        approach_exit: 250.,
+        knots: vec![ProfileKnot { d: 0., y: 70., slope: 0. }, ProfileKnot { d: 1000., y: 70., slope: 0. }],
+        x0: 0,
+        x1: 0,
+        z0: 0,
+        z1: 0,
+    };
+    spec.recompute_bounds();
+    stage(&Tunnels { specs: vec![spec] }.encode_tun1());
+    assert_eq!(load_tunnels(), 1);
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[row]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    stage(&raw);
+    assert_eq!(check_building_tile(), -1, "a manual selection bypassed the tunnel");
+    assert_eq!(rules(&PlaceRules::default().encode_wrl1()), 0);
+    let site = admission::SurveyTile::read(&raw).unwrap();
+    assert_eq!(site.fit(row.key, 0, 260).err(), Some("tunnel"));
+    reset();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_low_span_between_the_door_and_the_landing_requires_a_different_hall() {
+    reset();
+    let (raw, row) = survey();
+    let mut tile = admission::SurveyTile::read(&raw).unwrap();
+    let plain = tile.fit(row.key, 0, 260).unwrap();
+    assert!(plain.row.core.is_none());
+    // Change the already repaired scan, as in the setback test. A low strip
+    // here is well beyond the sill and short of the landing.
+    tile.0.roofs.clear();
+    for j in 44..48 {
+        tile.0.top[j * 128 + 57..j * 128 + 63].fill(162);
+    }
+    let column = column(std::slice::from_ref(&tile.0), 300, 230, 1);
+    let What::In(b, face, roof, false) = column.what else { panic!("missing hall") };
+    assert_eq!(roof.ceiling(b, &face), row.floor + 22);
+    let plan = tile.fit(row.key, 0, 260).expect("the two side halls remain clear");
+    assert!(plan.row.core.is_some(), "the centre hall runs into a low roof");
+    assert!((plan.route[0][0] - 300).abs() > 15);
     reset();
 }

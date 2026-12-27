@@ -116,6 +116,53 @@ fn levels(b: &Building, front: &Probe, ground: i32, roof: i32) -> Option<(i32, i
     Some((first, pitch, top))
 }
 
+/// Optional offline search. A driveway, an old bay, or a second row of
+/// buildings can block a central door. Move the whole stair parallel to
+/// the street rather than cutting a second opening through the room banks.
+/// Return integer centres, since that is all a tile gets at load time.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn alternative_cores(b: &Building, verts: &[[i32; 3]], roof: i32) -> Vec<[i32; 2]> {
+    let mut cores = Vec::new();
+    let Some(outer) = verts.split_inclusive(|v| v[2] & 4 != 0).next() else { return cores };
+    let area: f64 = edges(outer).map(|(_, [x, z], [a, b])| x * b - z * a).sum();
+    let middle = std::array::from_fn(|i| (b.low[i] as f64 + b.high[i] as f64) * 0.5);
+    for (side, a, c) in edges(outer) {
+        let looks = outer[side][2];
+        let (dx, dz) = (c[0] - a[0], c[1] - a[1]);
+        let len = dx.hypot(dz);
+        if looks & 2 == 0 || len < 22. {
+            continue;
+        }
+        let along = [dx / len, dz / len];
+        let edge = Frame { origin: a, along, inward: [-along[1] * area.signum(), along[0] * area.signum()] };
+        let p = Probe { looks, side: (b.first + side) as u32, long: len as f32, ..Default::default() };
+        let Some((first, pitch, top)) = levels(b, &p, b.base, roof) else { continue };
+        let depth = 21. + 0.5 * f64::from(flight_run(b.base, first, pitch, top));
+        let mid = edge.local(middle)[1];
+        let portal = super::stoop_spec(b, &p, roof - b.base)
+            .map_or_else(|| super::frontage::paired_entry(len as f32), |v| v.center);
+        let quarter = (len * 0.25).max(20.).min(len / 2.);
+        for d in [depth, mid.max(depth + 10.)] {
+            for u in [f64::from(portal), quarter, len - quarter, len * 0.5, 21., len - 21.] {
+                let at = edge.column(u, d);
+                if !cores.contains(&at) {
+                    cores.push(at);
+                    if cores.len() == 36 {
+                        return cores;
+                    }
+                }
+            }
+        }
+    }
+    cores
+}
+
+fn flight_run(floor_y: i32, first: i32, pitch: i32, top: i32) -> i32 {
+    // Equal tread boundaries on every tier keep the vertical gap at least
+    // the smaller floor pitch even when the entrance storey is taller.
+    if top > 0 { 4 * (((first - floor_y).max(pitch) + 3) / 4) } else { 0 }
+}
+
 /// Use only this building's vertex slice, starting at local side zero.
 /// A supplied stair centre is binding. The caller checks local roof heights.
 pub(super) fn fit(
@@ -150,13 +197,7 @@ pub(super) fn fit(
         let Some((first, pitch, top)) = levels(b, &front, floor_y, roof_y) else {
             continue;
         };
-        // Equal tread boundaries on every tier keep the vertical gap at least
-        // the smaller floor pitch even when the entrance storey is taller.
-        let run = if top > 0 {
-            4 * (((first - floor_y).max(pitch) + 3) / 4)
-        } else {
-            0
-        };
+        let run = flight_run(floor_y, first, pitch, top);
         let along = [(c[0] - a[0]) / len, (c[1] - a[1]) / len];
         let inward = [-along[1] * area.signum(), along[0] * area.signum()];
         let edge = Frame {
@@ -306,6 +347,23 @@ impl Plan {
     #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn stair_centre(&self) -> [i32; 2] {
         self.frame.column(0., self.run as f64 * 0.5)
+    }
+
+    /// The two legs from the inside edge of the sill to the landing.
+    /// Keep a metre of clear width, including the turn in a skew lot.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn hall_bounds(&self) -> [[Point; 4]; 2] {
+        let [u, d] = self.door;
+        let rect = |left, right, front, back| [
+            self.frame.world(left, front),
+            self.frame.world(right, front),
+            self.frame.world(right, back),
+            self.frame.world(left, back),
+        ];
+        [
+            rect(u - 5., u + 5., d + 3., -2.),
+            rect(u.min(0.) - 5., u.max(0.) + 5., -12., -2.),
+        ]
     }
 
     /// Padded rectangle around both landings and the flights in world dm.

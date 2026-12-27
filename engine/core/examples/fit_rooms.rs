@@ -32,6 +32,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         fs::read(rules)?,
         fs::read(bay.join("kerbs.bin"))?,
         fs::read(bay.join("bridges.bin"))?,
+        fs::read(bay.join("tunnels.bin"))?,
         fs::read(bay.join("marks.bin"))?,
         &fs::read(bay.join("landmarks.bin"))?,
         &heroes,
