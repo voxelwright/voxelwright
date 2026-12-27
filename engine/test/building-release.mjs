@@ -264,6 +264,7 @@ test('a build with the browser core checks its tiles with the full one and pins 
   const b = build(t, { full, slim })
 assert.match(b.said, /no junction graph/, b.said)
   assert.equal(b.bound.length, 1)
+  assert.match(b.said, /placed things: 0 asked/, 'none of the city\'s own stands in this survey')
   assert.equal(b.bound[0].coreSha256, sha(slim)); assert.notEqual(sha(slim), sha(full))
   assert.equal(b.bound[0].serverCoreSha256, sha(full), 'a server runs the core that checked every tile')
   assert.ok(b.written); assert.deepEqual({ inputs: b.bound[0].inputs, placesSha256: b.bound[0].placesSha256 }, b.written, 'the files as they lie beside the release')

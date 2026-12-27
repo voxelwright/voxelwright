@@ -221,6 +221,13 @@ It refuses missing keys and any copy whose final boundary, after neighbour place
 matches. For plans, the fitted stair, floor heights and entrance have to agree on every copy, even where the building occupies a different row in its tile. The comparison uses local wall numbers and checks the entrance materials. It allows a change in the tint picked from neighbouring buildings. A floor plan is fitted under one roof, so fit `plans` after `crowns` is chosen: a plan made under the survey's roof can lose its headroom under a crown, and that stops the build. The production core carries no verification history. Coarser tiles retain the original
 survey except for occupied cells inside a tower, outside authored landmarks and bridges.
 Private source records and imagery stay out of the build.
+
+The build also asks whether everything placed by hand at a height of its own still stands (`engine/sf/placed-things.mjs`): the billboards made of cells, the things a player can use and the helicopter pads.
+It loads the tiles round each into the full core twice, with the survey's buildings and with the selected ones, and applies the rule the game applies to that record.
+It refuses a selection that takes away what one stands on or builds into a board, and names each. Being near a changed building is no reason. A thing that stood on nothing in the survey is refused only if the city changes under it.
+Leave that building out, or place the thing again first. The far model's signs and lit windows are measured in the first view, whose far tiles no selection may change.
+The check does not say whether a taller neighbour now hides a board from the street. Test the check itself with `npm --prefix engine run check -- --only placed-things`.
+
 To rehearse a release build from a packed copy of the selection, use `services/deploy/buildings.mjs` and `SF_BUILDINGS` ([Deploy](/deploy#rebuilt-buildings)). No deploy takes a rebuilt city yet.
 
 A release with measured towers or crowns needs a `far` object with the `file` and `sha256` of a far model delta, made by

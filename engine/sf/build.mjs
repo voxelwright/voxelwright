@@ -50,6 +50,7 @@ import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
 import { bindBuildings, buildingRules, checkBuildingTiles, fullCore, shelveInputs, shippedCore, writtenInputs } from './building-release.mjs'
+import { checkPlacedThings } from './placed-things.mjs'
 import { readFarDelta } from './far/delta.mjs'
 import { readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
@@ -487,6 +488,8 @@ pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
 let skyline = null
 if (selected !== null) {
   await checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, offlineCore, JSON.parse(heroesRaw), landmarksPack, tunnelsPack)
+  const asked = await checkPlacedThings(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0], placeRules, rulesPack, offlineCore, JSON.parse(heroesRaw), landmarksPack, tunnelsPack)
+  console.log(`  placed things: ${asked} asked, none loses its roof or is built over`)
   skyline = readFarDelta(resolve(selected), join(out, 'sf', dirname(surveyManifest)), manifest, { requireMatch: !fast })
 }
 const tiles = manifest.levels.reduce((n, l) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
