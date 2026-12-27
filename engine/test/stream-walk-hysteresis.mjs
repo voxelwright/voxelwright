@@ -425,15 +425,16 @@ test('5. reversals and 360-deg third-person camera orbits do not bounce or churn
     const base = [8110 * SIDE, 18 * SIDE, 10440 * SIDE]
     h.settle(base)
 
-    // 5a. Walk east until first L0 shift, overshoot 0.8 m, then immediately reverse 4.5 m west: 0 bounce shifts!
+    // 5a. Walk east at 3 m/s (strictly walking/jogging, < 10 m/s) until first L0 shift, overshoot 0.8 m,
+    // then immediately reverse 4.5 m west: 0 bounce shifts!
     let x = base[0]
     const initOx = h.world.levels[0].origin[0]
     while (h.world.levels[0].origin[0] === initOx) {
-      x += 2
-      h.step([x, base[1], base[2]], 16.67)
+      x += 1
+      h.step([x, base[1], base[2]], 33.33) // 30 cells/s = 3.0 m/s
     }
-    x += 8 // 0.8 m past shift trigger
-    h.step([x, base[1], base[2]], 16.67)
+    x += 8 // 0.8 m past shift trigger at walking pace
+    walkSegment(h, [x - 8, base[1], base[2]], [x, base[1], base[2]], 1.5, 60)
     h.resetCounts()
     const rev = walkSegment(h, [x, base[1], base[2]], [x - 45, base[1], base[2]], 1.5, 60)
     assert.equal(rev.l0Shifts, 0, `4.5 m immediate reversal after shift caused ${rev.l0Shifts} bounce shifts (expected 0)`)
@@ -651,12 +652,13 @@ test('8. edits and newly entered sectors stay clean without stale visible column
     assert.equal(h.world.stats.wanted, 0, 'edit settles with 0 competing eviction backlog')
     assert.equal(h.world.isBoxReady(0, [seam[0] - 8, seam[1] - 20, seam[2] - 8, seam[0] + 8, seam[1] + 8, seam[2] + 8]), true, 'player box stays authoritatively ready')
 
-    // Now walk past the shift boundary WITHOUT draining answers yet: newly wrapped slots must immediately read UNREADY (never stale old slot words).
+    // Now walk past the shift boundary at walking pace (1.5 m/s) WITHOUT draining answers yet:
+    // newly wrapped slots must immediately read UNREADY (never stale old slot words).
     const l0 = h.world.levels[0]
     const initOx = l0.origin[0]
-    let x = seam[0]
+    let x = seam[0] + 10
     while (l0.origin[0] === initOx) {
-      x += 10
+      x += 0.25 // 0.25 cells per 16.67 ms = 1.5 m/s walking speed
       h.tick(16.67)
       h.look([x, seam[1], seam[2]])
       h.world.update([x, seam[1], seam[2]])
@@ -675,4 +677,190 @@ test('8. edits and newly entered sectors stay clean without stale visible column
     }
     assert.ok(unreadyCount > 0, 'newly entered slice had unbuilt sectors cleanly marked UNREADY')
   } finally { h.done() }
+})
+
+test('9. quadrant roofs and partial whole bounds refresh across non-shifting sector crossings without GPU uploads', () => {
+  // Exact regression for Astra P1 finding: walking from X=-1 to X=+2 crosses sector -1 -> 0
+  // without shifting the box; level.roofs must refresh from cached madeHeights so resident
+  // geometry in column (0, 0) is never skipped by the marcher's quadrant roof cull.
+  const prevWorker = globalThis.Worker
+  const prevNow = performance.now
+  let clock = 200_000
+  performance.now = () => clock
+  const makers = []
+  globalThis.Worker = class RoofMaker {
+    constructor() { this.onmessage = null; this.onerror = null; this.inbox = []; makers.push(this) }
+    postMessage(m) { if (m?.tiles) { m.tiles.close?.(); return } if (typeof m?.id === 'number' && m.kind === undefined) this.inbox.push(m) }
+    terminate() {}
+  }
+  let topWrites = 0
+  const dev = mockDevice()
+  dev.queue.writeBuffer = (buf) => { if (buf.label === 'boxes') topWrites++ }
+  const world = new World(dev, {
+    grid: [16, 8, 16], levels: 1, poolWords: (16 << 20) / 4, workers: 2, surveyedWalls: true,
+    merge: () => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] }),
+  })
+  try {
+    const answerOccupiedAtOrigin = () => {
+      let n = 0
+      for (const w of makers) {
+        for (const m of w.inbox.splice(0)) {
+          const ny = m.y1 - m.y0 + 1
+          const sizes = new Uint32Array(ny)
+          let total = 0
+          for (let i = 0; i < ny; i++) {
+            const sy = m.y0 + i
+            // Single occupied column at (0, 0), sectors sy=0 and sy=1 -> roof height = 2 * 64 = 128.
+            if (m.sx === 0 && m.sz === 0 && (sy === 0 || sy === 1)) { sizes[i] = 1; total += 1 }
+          }
+          const words = new Uint32Array(total).fill(5)
+          w.onmessage?.({ data: { id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0, sizes, words, ms: 1, refused: 0, wasmBytes: 0 } })
+          n++
+        }
+      }
+      return n
+    }
+    // Settle at X = -1, Y = 32, Z = 0 (eyeSx = -1, eyeSz = 0): column (0, 0) lies strictly in +x (q1, q3).
+    for (let i = 0; i < 400; i++) {
+      world.update([-1, 32, 0])
+      const n = answerOccupiedAtOrigin()
+      world.flush()
+      if (n === 0 && world.stats.wanted === 0) break
+      clock += 16.67
+    }
+    const l0 = world.levels[0]
+    assert.equal(l0.isWhole, true)
+    assert.deepEqual(l0.roofs, [-1e9, 128, -1e9, 128], 'at X=-1 column (0,0) populates +x quadrants only')
+
+    // Walk across X = 0 boundary to X = +2 (no box shift, 0 GPU topBuffer writes): column (0,0) is now in ALL 4 quadrants!
+    topWrites = 0
+    clock += 16.67
+    world.update([2, 32, 0])
+    assert.equal(world.moved.length, 0, 'crossing X=-1 -> +2 does not shift the box')
+    assert.equal(topWrites, 0, 'quadrant roof refresh performs 0 GPU topBuffer writes')
+    assert.deepEqual(l0.roofs, [128, 128, 128, 128], 'at X=+2 column (0,0) populates all 4 quadrants immediately')
+
+    // Walk across Z = 0 boundary to Z = -2 (eyeSx = 0, eyeSz = -1): column (0,0) moves to +z quadrants (q2, q3)!
+    clock += 16.67
+    world.update([2, 32, -2])
+    assert.equal(world.moved.length, 0)
+    assert.equal(topWrites, 0)
+    assert.deepEqual(l0.roofs, [-1e9, -1e9, 128, 128], 'at Z=-2 column (0,0) populates +z quadrants only')
+
+    // Also verify non-whole level refreshes `level.whole` when the eye crosses into another sector without shifting.
+    l0.vacate(l0.slot(0, 0, 0))
+    world.flush()
+    assert.equal(l0.isWhole, false)
+    clock += 16.67
+    world.update([2, 32, 0])
+    assert.equal(l0.whole.high[0] - l0.whole.low[0], 0, 'standing inside unmade sx=0 yields empty whole box')
+    clock += 16.67
+    world.update([-2, 32, 0])
+    assert.equal(world.moved.length, 0, 'stepping back into ready sx=-1 does not shift box')
+    assert.ok(l0.whole.high[0] > l0.whole.low[0] && l0.whole.low[0] <= -1 && l0.whole.high[0] >= 0, 'partial whole box refreshes for new eye sector')
+  } finally {
+    try { world.destroy() } catch { /* ignore */ }
+    performance.now = prevNow
+    if (prevWorker === undefined) delete globalThis.Worker; else globalThis.Worker = prevWorker
+  }
+})
+
+test('10. small non-compact 4-wide and 8-wide grids do not oscillate on stationary streamHint toggles', () => {
+  const makeHint = (eye, sig) => ({
+    segments: Float64Array.of(eye[0] / 10, eye[2] / 10, 150, 0, 1 / (150 * 150), 1),
+    end: 6, race: false, braking: false, signature: sig,
+  })
+  for (const [label, grid] of [
+    ['4x4x4 non-compact', [4, 4, 4]],
+    ['8x8x8 non-compact', [8, 8, 8]],
+  ]) {
+    const h = harness({ grid, levels: 2, workers: 2, surveyedWalls: false, compactL0: false, farFrom: 2 })
+    try {
+      const at = [60, 32, 60] // 60/64 = 0.9375 sectors (outside 0.82 compact threshold from floor=0)
+      h.settle(at)
+      h.resetCounts()
+      let l0Shifts = 0
+      for (let i = 0; i < 10; i++) {
+        h.world.setStreamHint(i % 2 === 0 ? makeHint(at, i + 1) : null)
+        const res = h.step(at, 16.67)
+        if (res.moved.includes(0)) l0Shifts++
+      }
+      assert.equal(l0Shifts, 0, `${label}: 10x streamHint toggle at 60/64 caused ${l0Shifts} L0 shifts (expected 0)`)
+    } finally { h.done() }
+  }
+})
+
+test('11. unannounced teleport after 36 m/s drive resets residual bias, and braking to walking preserves clean centering', () => {
+  // 11a. 16-wide L0: drive 3 s at 36 m/s (building +4 sector bias), then unannounced teleport without noteTeleport().
+  {
+    const h = harness({ grid: [16, 8, 16], levels: 3, workers: 4, surveyedWalls: true, compactL0: false, farFrom: 3 })
+    try {
+      let x = 519_000
+      const y = 180, z = 668_000
+      h.settle([x, y, z])
+      const dtMs = 16.67
+      for (let f = 0; f < 180; f++) {
+        x += 360 * (dtMs / 1000) // 36 m/s
+        h.step([x, y, z], dtMs)
+      }
+      // Verify forward bias was actually active before the jump (origin shifted ahead of symmetric center).
+      const preCenterErr = (h.world.levels[0].origin[0] + 8) - x / SIDE
+      assert.ok(preCenterErr >= 2.0, `36 m/s drive built forward centerBias (offset=${preCenterErr.toFixed(2)} sectors)`)
+
+      // Unannounced teleport +5000 cells (500 m) in a single frame without calling noteTeleport().
+      const dst = [x + 5000, y, z]
+      h.tick(dtMs)
+      h.look(dst)
+      h.world.update(dst)
+      const l0 = h.world.levels[0]
+      const errX = Math.abs(dst[0] / SIDE - (l0.origin[0] + 8))
+      const cl = h.clearances(0, dst)
+      assert.ok(errX <= 0.5 + 1e-9, `unannounced teleport centered cleanly without residual bias (err=${errX.toFixed(4)} sectors)`)
+      assert.ok(cl.minX >= 480 && cl.maxX >= 480, `unannounced teleport keeps >= 48 m front/rear clearance (minX=${(cl.minX / 10).toFixed(1)} m, maxX=${(cl.maxX / 10).toFixed(1)} m)`)
+    } finally { h.done() }
+  }
+
+  // 11b. Smooth braking from 36 m/s down to 1.5 m/s walking on non-compact 8-wide L0:
+  // residual bias must decay cleanly without stacking walking deadband, then walking keeps >= 20.35 m and 0-shift seam pacing.
+  {
+    const h = harness({ grid: [8, 8, 8], levels: 2, workers: 2, surveyedWalls: false, compactL0: false, farFrom: 2 })
+    try {
+      let x = 100 * SIDE
+      const y = 180, z = 100 * SIDE
+      h.settle([x, y, z])
+      const dtMs = 16.67
+      // Cruise 2.5 s at 36 m/s.
+      for (let f = 0; f < 150; f++) {
+        x += 360 * (dtMs / 1000)
+        h.step([x, y, z], dtMs)
+      }
+      // Decelerate smoothly over 2.5 s down to 1.5 m/s walking, then walk 2 s at 1.5 m/s.
+      for (let f = 1; f <= 150; f++) {
+        const speedMps = 36 - (34.5 * f) / 150
+        x += speedMps * CELLS_PER_M * (dtMs / 1000)
+        h.step([x, y, z], dtMs)
+      }
+      // Continue walking 1.5 s at 1.5 m/s so residual bias is fully settled to 0, then verify > 20 m clearance + 0-shift pacing.
+      let minClearAfterSettle = Infinity
+      for (let f = 0; f < 90; f++) {
+        x += 1.5 * CELLS_PER_M * (dtMs / 1000)
+        h.step([x, y, z], dtMs)
+        if (f >= 45) {
+          const cl = h.clearances(0, [x, y, z])
+          minClearAfterSettle = Math.min(minClearAfterSettle, cl.minX, cl.maxX, cl.minZ, cl.maxZ)
+        }
+      }
+      assert.ok(minClearAfterSettle > 200, `post-braking walking on non-compact 8x8 keeps > 20 m clearance (got ${(minClearAfterSettle / 10).toFixed(2)} m)`)
+      // Pace +-1 m right where braking ended: 0 repeat shifts.
+      const anchorX = x
+      h.resetCounts()
+      let paceShifts = 0
+      for (let i = 0; i < 8; i++) {
+        const fromX = i % 2 === 0 ? anchorX - 10 : anchorX + 10
+        const toX = i % 2 === 0 ? anchorX + 10 : anchorX - 10
+        paceShifts += walkSegment(h, [fromX, y, z], [toX, y, z], 1.5, 60).l0Shifts
+      }
+      assert.ok(paceShifts <= 1, `post-braking pacing on 8x8 caused ${paceShifts}/8 shifts (expected <= 1)`)
+    } finally { h.done() }
+  }
 })

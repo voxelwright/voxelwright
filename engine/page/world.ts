@@ -243,6 +243,7 @@ export class World {
   /** Edited column membership per level (`protectColumns`): prevents far-mesh skipping and rim eviction of edited columns. */
   private reach: Set<number>[] = []
   private lastEye: [number, number, number] | null = null
+  private lastUpdateAt = NaN
   private lastRecycleAt = -Infinity
   private readonly maxEditsBytes: number
   private readonly maxWorkerWasmBytes: number
@@ -754,6 +755,10 @@ export class World {
     other.breadcrumbs.clear()
     this.centerBias.reset()
     other.centerBias.reset()
+    this.eyeTracker.reset()
+    other.eyeTracker.reset()
+    this.lastUpdateAt = NaN
+    other.lastUpdateAt = NaN
     this.flush()
     other.flush()
     // The eye projection belongs to the outgoing writer's revision
@@ -1210,6 +1215,18 @@ export class World {
     this.moved.length = 0
     this.movedShifts.length = 0
     const ex = eye[0], ey = eye[1], ez = eye[2]
+    const prevEye = this.lastEye
+    if (prevEye) {
+      const dtMs = Number.isFinite(this.lastUpdateAt) ? now - this.lastUpdateAt : 0
+      const horizJump = Math.hypot(ex - prevEye[0], ez - prevEye[2])
+      const vertJump = Math.abs(ey - prevEye[1])
+      const maxNormalStep = Math.max(100, 4000 * Math.max(dtMs * 0.001, 0.001))
+      if (dtMs > 500 || horizJump > maxNormalStep || vertJump > 100) {
+        this.centerBias.reset()
+        this.eyeTracker.reset()
+      }
+    }
+    this.lastUpdateAt = now
     this.lastEye = [ex, ey, ez]
     const v = this.eyeTracker.update(ex, ez, now)
     if (this.leadAsks) { const ahead = lookahead(v[0], v[1], this.leadParams); this.leadX = ahead.dx; this.leadZ = ahead.dz } else { this.leadX = 0; this.leadZ = 0 }
@@ -1250,14 +1267,24 @@ export class World {
             ox += Math.sign(this.biasOffScratch[0])
             oz += Math.sign(this.biasOffScratch[1])
           }
-        } else if (this.isDrivingFast || this.streamHint) {
+        } else if (this.isDrivingFast) {
           ox = Math.floor(ex / size) - (g[0] >> 1) + this.biasOffScratch[0]
           oz = Math.floor(ez / size) - (g[2] >> 1) + this.biasOffScratch[1]
+        } else if (this.streamHint) {
+          // Align stationary/slow hinted small L0 and 4-wide grids with symmetric walking centering so
+          // toggling streamHint on non-compact 4-wide / 8-wide boxes does not oscillate (#2580),
+          // while preserving floor centering on coarse L3+ cascades during hinted startup.
+          const roundX = g[0] <= 4 || (level.index === 0 && g[0] <= 8)
+          const roundZ = g[2] <= 4 || (level.index === 0 && g[2] <= 8)
+          ox = (roundX ? Math.round(ex / size) : Math.floor(ex / size)) - (g[0] >> 1) + this.biasOffScratch[0]
+          oz = (roundZ ? Math.round(ez / size) : Math.floor(ez / size)) - (g[2] >> 1) + this.biasOffScratch[1]
         } else {
-          const deadbandX = g[0] <= 4 || (level.index === 0 && g[0] <= 8) ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND
-          const deadbandZ = g[2] <= 4 || (level.index === 0 && g[2] <= 8) ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND
-          ox = originWithHysteresis(ex / size + this.biasOffScratch[0], o[0], g[0], deadbandX)
-          oz = originWithHysteresis(ez / size + this.biasOffScratch[1], o[2], g[2], deadbandZ)
+          // Never stack walking deadband onto a still-decaying velocity bias offset during braking (#2580).
+          const bx = this.biasOffScratch[0], bz = this.biasOffScratch[1]
+          const deadbandX = bx !== 0 ? 0 : (g[0] <= 4 || (level.index === 0 && g[0] <= 8) ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
+          const deadbandZ = bz !== 0 ? 0 : (g[2] <= 4 || (level.index === 0 && g[2] <= 8) ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
+          ox = originWithHysteresis(ex / size + bx, o[0], g[0], deadbandX)
+          oz = originWithHysteresis(ez / size + bz, o[2], g[2], deadbandZ)
         }
       }
       let oy: number
@@ -1338,6 +1365,7 @@ export class World {
     this.send()
     const t3 = timed ? performance.now() : 0
     this.flush()
+    this.refreshEyeBounds(ex, ey, ez)
     if (timed) {
       streamUpdate(t1 - t0, t2 - t1, t3 - t2, performance.now() - t3, 0, 0)
       // Moving (over 1 m/s): how far ahead of the eye the two finest boxes are whole, metres.
@@ -1547,7 +1575,9 @@ export class World {
     this.lateSeen.clear()
     this.l0AuditSettled = false
     this.lastAuditEye = null
+    this.lastUpdateAt = NaN
     this.centerBias.reset()
+    this.eyeTracker.reset()
   }
 
   /** Resets the near-frustum lateness counter and starts a fresh grace window (used at drive start in checks, #1613). */
@@ -1786,9 +1816,67 @@ export class World {
     }
     level.roof = roof === NONE ? -1e9 : roof * scale
     for (let q = 0; q < 4; q++) level.roofs[q] = quarters[q] === NONE ? -1e9 : quarters[q] * scale
+    level.roofEyeSx = eyeSx
+    level.roofEyeSz = eyeSz
     level.unmade = unmade
   }
 
+  /**
+   * Recomputes eye-relative quadrant roofs (and partial `whole` bounds when not yet whole) from cached
+   * `madeHeights` whenever the eye crosses a sector boundary without shifting the toroidal box (#2580).
+   */
+  private refreshEyeBounds(ex: number, ey: number, ez: number) {
+    const NONE = -(1 << 30)
+    for (const level of this.levels) {
+      const o = level.origin
+      if (!Number.isFinite(o[0]) || !level.topOrigin) continue
+      const [gx, gy, gz] = level.grid
+      const scale = 1 << level.index, size = SIDE * scale
+      const eyeSx = Math.max(o[0], Math.min(o[0] + gx - 1, Math.floor(ex / size)))
+      const eyeSy = Math.max(o[1], Math.min(o[1] + gy - 1, Math.floor(ey / size)))
+      const eyeSz = Math.max(o[2], Math.min(o[2] + gz - 1, Math.floor(ez / size)))
+      const xzMoved = eyeSx !== level.roofEyeSx || eyeSz !== level.roofEyeSz
+      if (xzMoved) {
+        const oxMod = mod(o[0], gx), ozMod = mod(o[2], gz)
+        let q0 = NONE, q1 = NONE, q2 = NONE, q3 = NONE
+        for (let wz = 0; wz < gz; wz++) {
+          let offZ = wz - ozMod
+          if (offZ < 0) offZ += gz
+          const rz = o[2] + offZ - eyeSz
+          const row = gx * wz
+          for (let wx = 0; wx < gx; wx++) {
+            const high = level.madeHeights[wx + row]
+            if (high === NONE) continue
+            let offX = wx - oxMod
+            if (offX < 0) offX += gx
+            const rx = o[0] + offX - eyeSx
+            if (rx <= 0 && rz <= 0 && high > q0) q0 = high
+            if (rx >= 0 && rz <= 0 && high > q1) q1 = high
+            if (rx <= 0 && rz >= 0 && high > q2) q2 = high
+            if (rx >= 0 && rz >= 0 && high > q3) q3 = high
+          }
+        }
+        level.roofs[0] = q0 === NONE ? -1e9 : q0 * scale
+        level.roofs[1] = q1 === NONE ? -1e9 : q1 * scale
+        level.roofs[2] = q2 === NONE ? -1e9 : q2 * scale
+        level.roofs[3] = q3 === NONE ? -1e9 : q3 * scale
+        level.roofEyeSx = eyeSx
+        level.roofEyeSz = eyeSz
+      }
+      if ((xzMoved || eyeSy !== level.roofEyeSy) && !level.isWhole) {
+        this.grow(level)
+      }
+      level.roofEyeSy = eyeSy
+    }
+  }
+
   /** The biggest box round the eye's sector in which every sector is made. */
-  private grow(level: Level) { growLevelOp(level, this.lastEye) }
+  private grow(level: Level) {
+    growLevelOp(level, this.lastEye)
+    const o = level.origin
+    if (this.lastEye && Number.isFinite(o[1])) {
+      const size = SIDE << level.index
+      level.roofEyeSy = Math.max(o[1], Math.min(o[1] + level.grid[1] - 1, Math.floor(this.lastEye[1] / size)))
+    }
+  }
 }
