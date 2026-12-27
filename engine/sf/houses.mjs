@@ -135,7 +135,7 @@ export function hasShopOrder(bytes) {
 export const GABLE_PEAK = 1
 const validRise = (roof, dm) => dm === 0 || (roof === GABLE_PEAK && Number.isInteger(dm) && dm >= 10 && dm <= 30)
 
-function validateHse1Buffer(buf, label = 'HSE1', wasmPath = new URL('../page/core.wasm', import.meta.url)) {
+function validateHse1Buffer(buf, label = 'HSE1', wasmPath = new URL('../page/core.wasm', import.meta.url), rules) {
   const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength)
   if (bytes.length < 8 || bytes.subarray(0, 4).toString('latin1') !== 'HSE1') {
     throw new Error(`${label}: invalid HSE1 magic`)
@@ -147,14 +147,18 @@ function validateHse1Buffer(buf, label = 'HSE1', wasmPath = new URL('../page/cor
     const xMagic = bytes.subarray(hseEnd, hseEnd + 4).toString('latin1')
     const xCount = bytes.readUInt32LE(hseEnd + 4)
     if (xMagic === 'HSX2' && xCount === count) {
+      let measured = false
       for (let i = 0, at = hseEnd + 8; i < count; i++, at += HOUSE_EXTRAS_BYTES) {
         if (bytes[at + 15] !== 0 || !validRise(bytes[at], bytes[at + 14])) throw new Error(`${label}: invalid HSX2 tail at house ${i}`)
+        measured ||= bytes[at + 14] !== 0
       }
-      if (bytes.length === hseEnd + 8 + count * HOUSE_EXTRAS_BYTES) return bytes
-      if (hasShopOrder(bytes)) {
-        // Only Rust can resolve the exact wing and tell whether the requested rooms fit.
+      const ordered = hasShopOrder(bytes)
+      if (ordered || bytes.length === hseEnd + 8 + count * HOUSE_EXTRAS_BYTES) {
+        if (!ordered && !measured) return bytes
+        // Only Rust can resolve the exact wings, room plans and surveyed heights.
         const core = openCore(wasmPath)
-        give(core, Buffer.concat([placeRulesBin(), bytes]), core.world_rules_load, `${label} with HSU1`)
+        const plan = measured ? 'a measured gable' : 'HSU1'
+        give(core, Buffer.concat([rules ?? placeRulesBin(), bytes]), core.world_rules_load, `${label} with ${plan}`)
         return bytes
       }
     }
@@ -176,10 +180,19 @@ const frame = (r) => {
   return { width, c: along[0] / width, s: along[1] / width }
 }
 
-export function encodeHouses(records) {
-  if (isHse1Buffer(records)) return Buffer.from(validateHse1Buffer(records))
+export function encodeHouses(records, wasmPath, rules) {
+  if (isHse1Buffer(records)) return Buffer.from(validateHse1Buffer(records, 'HSE1', wasmPath, rules))
   const list = Array.isArray(records) ? records : (Array.isArray(records?.houses) ? records.houses : null)
   if (!list) throw new Error('encodeHouses expects a JSON array of records or a pre-encoded HSE1 buffer')
+  return validateHse1Buffer(packRecords(list), 'HSE1', wasmPath, rules)
+}
+
+/** A single speculative layout may be rejected without invalidating the original home. */
+export function fitsHouse(core, rules, proposal) {
+  return tryGive(core, Buffer.concat([rules, packRecords([proposal])]), core.world_rules_load) >= 0
+}
+
+function packRecords(list) {
   const out = Buffer.alloc(8 + list.length * HOUSE_BYTES)
   out.write('HSE1', 'latin1')
   out.writeUInt32LE(list.length, 4)
@@ -276,15 +289,21 @@ export function encodeHouses(records) {
   return Buffer.concat([out, hsx])
 }
 
-export function readHouses(file, wasmPath) {
+export function readHouses(file, wasmPath, rules) {
   const raw = readFileSync(file)
   if (raw.length >= 4 && raw.subarray(0, 4).toString('latin1') === 'HSE1') {
-    return validateHse1Buffer(raw, String(file), wasmPath)
+    return validateHse1Buffer(raw, String(file), wasmPath, rules)
   }
   const parsed = JSON.parse(raw.toString('utf8'))
   if (Array.isArray(parsed)) return parsed
   if (parsed && Array.isArray(parsed.houses)) return parsed.houses
   throw new Error(`${file}: expected a JSON array of house records or a binary HSE1 pack`)
+}
+
+/** Use the same release rules and core for a baked pack and a live reload. */
+export function readHouseSection(file, wasmPath, rules) {
+  const records = readHouses(file, wasmPath, rules)
+  return Array.isArray(records) ? encodeHouses(records, wasmPath, rules) : records
 }
 
 /** The core by itself, with the finer cells on. */
@@ -296,7 +315,7 @@ export function openCore(path) {
 }
 
 /** Some offline callers need a refusal to distinguish a candidate that does not fit. */
-export function tryGive(core, bytes, take) {
+function tryGive(core, bytes, take) {
   const at = core.bay_room(bytes.length)
   new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes)
   return take()

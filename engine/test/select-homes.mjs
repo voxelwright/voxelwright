@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { encodeHouses, give, openCore } from '../sf/houses.mjs'
+import { encodeHouses, give, openCore, readHouseSection, STYLES } from '../sf/houses.mjs'
 import { placeRulesBin, rulesFile } from '../sf/place-rules.mjs'
 import { onHouseLot } from '../page/whole-houses.ts'
 import { surveyGables } from '../sf/survey-gables.mjs'
@@ -205,6 +205,28 @@ function surveyInput(...blocks) {
   save('sf/current.json', JSON.stringify({ release, manifest: 'manifest.json' }))
   return { dist, release, homes: blocks.map(b => b.home), wasm }
 }
+
+test('a measured roof incompatible with its house cannot be baked from JSON or binary', () => {
+  const home = { ...wing(0), corner: [0, 0], toward: [86, 0], depth: 192, style: 'ModernFlat', trade: 'garages',
+    floors: 1, detailFlags: 37, eave2dm: 31, roofExtra: 1, gableRiseDm: 18 }
+  const bytes = encodeHouses([home])
+  assert.deepEqual(encodeHouses(bytes), bytes)
+  for (const data of [JSON.stringify([home]), bytes]) {
+    save('good-roof', data)
+    assert.deepEqual(readHouseSection(join(dist, 'good-roof'), wasm, rules), bytes)
+    assert.throws(() => readHouseSection(join(dist, 'good-roof'), wasm, Buffer.alloc(0)), /core refused/)
+  }
+  for (const style of ['VictorianFlat', 'Edwardian']) {
+    save('bad-roof.json', JSON.stringify([{ ...home, style }]))
+    assert.throws(() => readHouseSection(join(dist, 'bad-roof.json'), wasm, rules), /core refused.*gable/)
+    const forged = Buffer.from(bytes)
+    forged[8 + 28] = STYLES.indexOf(style)
+    save('bad-roof.hse1', forged)
+    assert.throws(() => readHouseSection(join(dist, 'bad-roof.hse1'), wasm, rules), /core refused.*gable/)
+    assert.throws(() => encodeHouses(forged), /core refused.*gable/)
+  }
+  assert.throws(() => encodeHouses([home, wing(0, 96)]), /core refused.*gable/)
+})
 
 test('only an opted-in home with one flat, matching roof and sufficient clearance changes', () => {
   const blocks = Array.from({ length: 6 }, (_, i) => roofBlock({ x: 400 * i, shape: i === 1 ? 'flat' : 'gable' }))

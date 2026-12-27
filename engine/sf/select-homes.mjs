@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { HOUSE_LOT_MARGIN, houseStands, onHouseLot } from '../page/whole-houses.ts'
-import { encodeHouses, GABLE_PEAK, give, MAX_FLOORS, openCore, ORN_SECONDARY_WING, proposesRetail, tryGive } from './houses.mjs'
+import { encodeHouses, fitsHouse, GABLE_PEAK, give, MAX_FLOORS, openCore, ORN_SECONDARY_WING, proposesRetail } from './houses.mjs'
 import { buildingKey, rulesFile, SF_PLACE_RULES } from './place-rules.mjs'
 import { surveyGables } from './survey-gables.mjs'
 
@@ -46,8 +46,7 @@ function fitGables(homes, sources, rules, dist, release, wasm) {
     const proposed = { ...home, eave2dm, roofExtra: GABLE_PEAK, gableRiseDm }
     // Use the actual stair, rooms and clearance calculation under this release's tuning.
     probe ??= openCore(wasm)
-    const bytes = Buffer.concat([rules, encodeHouses([proposed])])
-    return tryGive(probe, bytes, probe.world_rules_load) >= 0 ? proposed : home
+    return fitsHouse(probe, rules, proposed) ? proposed : home
   })
 }
 
@@ -81,7 +80,7 @@ export function selectHomes({ dist, manifest, summary, file, wasm = new URL('../
   })
 
   const coreHash = sha(readFileSync(wasm))
-  const core = load(wasm, rules, encodeHouses(records), records.length)
+  const core = load(wasm, rules, encodeHouses(records, wasm, rules), records.length)
   const sites = new Map()
   const owners = records.map((r, i) => {
     const key = buildingKey(r.replaces), id = key.toString(16).padStart(16, '0')
@@ -116,7 +115,7 @@ export function selectHomes({ dist, manifest, summary, file, wasm = new URL('../
   const held = [...sites.values()].filter(s => s.reasons.size).map(s => ({ ...s, reasons: [...s.reasons] }))
   const selected = records.filter((_, i) => owners[i].reasons.size === 0)
   const homes = measuredGables ? fitGables(selected, sources, rules, dist, pin.release, wasm) : selected
-  const section = encodeHouses(homes)
+  const section = encodeHouses(homes, wasm, rules)
   const owns = onHouseLot(load(wasm, rules, section, homes.length))
   if (points.some(([x, z]) => owns(x, z))) throw new Error('selected homes still suppress a directory listing')
   if (sha(readFileSync(wasm)) !== coreHash) throw new Error('core changed during selection')

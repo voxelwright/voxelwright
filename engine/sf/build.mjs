@@ -45,7 +45,7 @@ import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
-import { encodeHouses, readHouses } from './houses.mjs'
+import { readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
@@ -501,9 +501,10 @@ writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
 // `--traits <json-or-bin>` appends optional `ARC1` per-building compositional facade overrides (#2580); omitted emits zero bytes.
 const housesAt = process.argv.indexOf('--houses')
 const traitsFile = arg('traits', null)
+const baseRules = placeRulesBin(manifest.levels[0].tiles)
 const rulesPack = Buffer.concat([
-  placeRulesBin(manifest.levels[0].tiles),
-  housesAt < 0 ? Buffer.alloc(0) : encodeHouses(readHouses(process.argv[housesAt + 1])),
+  baseRules,
+  housesAt < 0 ? Buffer.alloc(0) : readHouseSection(process.argv[housesAt + 1], pageCorePath, baseRules),
   traitsFile ? readBuildingTraits(resolve(traitsFile)) : Buffer.alloc(0),
 ])
 // Keep the original length for older cores. The new shell and server

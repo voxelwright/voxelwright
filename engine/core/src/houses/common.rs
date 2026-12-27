@@ -198,6 +198,12 @@ pub fn ground_clear_y(site: &Site, front_max: i16, side_max: i16, floor_max: i16
 /// When `site.eave_2dm > 0`, allocates ground headroom above `min_ground_y` and divides remaining height evenly
 /// across `site.floors` upper storeys within realistic bounds `[MIN_UPPER_Q..=MAX_UPPER_Q]` (`2.7..=4.2 m`).
 pub fn allocate_floors(site: &Site, min_ground_y: i16, default_ground_h: i16) -> Vec<i16> {
+    allocate_floors_with_minimum(site, min_ground_y, default_ground_h, MIN_GROUND_H.min(default_ground_h))
+}
+
+/// Keep the preferred floor line wherever it fits. A low garage can have a
+/// different minimum from a shop with a transom or a raised entry.
+pub fn allocate_floors_with_minimum(site: &Site, min_ground_y: i16, default_ground_h: i16, minimum: i16) -> Vec<i16> {
     let t = super::tuning::active();
     let n = i32::from(site.floors);
     if site.eave_2dm == 0 {
@@ -215,7 +221,7 @@ pub fn allocate_floors(site: &Site, min_ground_y: i16, default_ground_h: i16) ->
         return (0..=n).map(|i| (first + i * i32::from(st)) as i16).collect();
     }
     let target = i32::from(site.eave_2dm) * 8;
-    let min_first = i32::from(min_ground_y) + i32::from(MIN_GROUND_H.min(default_ground_h));
+    let min_first = i32::from(min_ground_y) + i32::from(minimum);
     let default_first = i32::from(min_ground_y) + i32::from(default_ground_h);
     let max_first = i32::from(min_ground_y) + i32::from(MAX_GROUND_H.max(default_ground_h));
     if n == 0 {

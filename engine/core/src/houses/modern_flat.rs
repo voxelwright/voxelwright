@@ -52,6 +52,11 @@ struct ModernPlan {
     choices: HouseChoices,
 }
 
+#[cfg(test)]
+pub(super) fn test_plan(site: &Site) -> Plan {
+    plan_of(site).plan
+}
+
 fn plan_of(site: &Site) -> ModernPlan {
     let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
@@ -63,18 +68,16 @@ fn plan_of(site: &Site) -> ModernPlan {
     let max_front = round4(site.ground_between(FRONT, 0.0, f32::from(w))[1]);
     let max_side = if corner { round4(site.ground_between(LEFT, 0.0, f32::from(d))[1]) } else { i16::MIN };
     let max_zone = ground.zones.iter().map(|z| z.floor).max().unwrap_or(ground.lobby);
-    // A low garage storey needs 2.4 m clear under the 30 cm slab. The
-    // usual 3.4 m here would consume much of the measured roof rise.
     let measured = site.extras.gable_rise_dm != 0;
-    let default_ground_h = if measured {
-        96 + SLAB
-    } else if ground.trade == HouseTrade::Stoop {
-        128
-    } else {
-        MODERN_GROUND
-    };
+    let default_ground_h = if ground.trade == HouseTrade::Stoop { 128 } else { MODERN_GROUND };
     let min_ground_y = common::ground_clear_y(site, max_front, max_side, max_zone.max(ground.lobby), default_ground_h);
-    let floors = common::allocate_floors(site, min_ground_y, default_ground_h);
+    let floors = if measured {
+        // Lower only what the measured eave requires. Leave at least
+        // 2.4 m clear under the 30 cm slab, including on a sloping front.
+        common::allocate_floors_with_minimum(site, min_ground_y, MODERN_GROUND, 96 + SLAB)
+    } else {
+        common::allocate_floors(site, min_ground_y, default_ground_h)
+    };
     let gable = measured.then(|| {
         let deck = *floors.last().unwrap();
         let ridge = i16::from(site.eave_2dm) * 8 + i16::from(site.extras.gable_rise_dm) * 4;

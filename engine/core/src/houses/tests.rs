@@ -994,7 +994,7 @@ fn data_site(
     record::decode(&bytes).expect("sound data site").remove(0)
 }
 
-fn measured_gable_site(rise: u8) -> Site {
+pub(crate) fn measured_gable_site(rise: u8) -> Site {
     let mut site = data_site(HouseStyle::ModernFlat, [860, 1780], 1, 1, HouseTrade::Garages, 0, 36, 31, 37, 48, level_ground(40));
     let mut row = [0; record::HOUSE_EXTRAS_BYTES];
     row[0] = RoofExtra::GablePeak as u8;
@@ -1048,6 +1048,77 @@ fn measured_gable_follows_the_ridge_and_closes_both_ends() {
             for x in (12..w - 12).step_by(5) {
                 assert_ne!(at(x, deck - 6, z), 0, "ceiling hole at {x},{z}");
             }
+        }
+    }
+}
+
+#[test]
+fn measured_gable_survives_the_whole_cell_grid_at_a_distance() {
+    let site = measured_gable_site(18);
+    let house = make(&site);
+    // Rotate a world grid over the front and back thirds, outside the court.
+    // Check the ordinary columns, even where quarter cells are unavailable.
+    let width = f32::from(site.width) / Q;
+    for size in [0.2, 0.4, 0.8, 1.6] {
+        for degrees in [0.0f32, 9.0] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let mut checked = 0;
+            for i in -32..=32 {
+                for j in -44..=44 {
+                    let x = width * 0.5 + (i as f32 * cos - j as f32 * sin) * size;
+                    let z = 9.0 + (i as f32 * sin + j as f32 * cos) * size;
+                    if x <= 0.0 || x >= width || !((1.0..5.0).contains(&z) || (13.0..17.0).contains(&z)) {
+                        continue;
+                    }
+                    let mut cells = [0; 64];
+                    let at = (house.origin[0] + x, house.origin[1] + z);
+                    house.column(at, size * 0.5, size, 0..64, &mut cells);
+                    let height = (1 + cells.iter().rposition(|&k| k != 0).expect("house")) as f32 * size;
+                    let expected = 6.2 + 1.8 * x.min(width - x) * 2.0 / width;
+                    assert!((height - expected).abs() <= size * 0.5 + 0.11,
+                        "{degrees} degrees, {size} m, x {x} z {z}, got {height}, expected {expected}");
+                    checked += 1;
+                }
+            }
+            assert!(checked > 10);
+        }
+    }
+}
+
+#[test]
+fn measured_gable_covers_the_court_lining_and_keeps_the_projecting_trim() {
+    use crate::kinds::{ROOFING, material};
+    let mut site = measured_gable_site(18);
+    site.depth = 768;
+    let house = make(&site);
+    for i in 6..80 {
+        let x = house.origin[0] + (i as f32 + 0.5) * 0.1;
+        // Cross the rear rim of the light court at several vertical offsets.
+        for j in 0..4 {
+            let mut cells = [0; 64];
+            house.column((x, house.origin[1] + 11.1), 5.8 + j as f32 * 0.025, 0.1, 0..64, &mut cells);
+            let top = cells.into_iter().rev().find(|&k| k != 0).expect("roof");
+            assert_eq!(material(top), ROOFING, "exposed lining at {i}, phase {j}");
+        }
+        let rake = (x, house.origin[1] - 0.25);
+        assert!(house.fine_within(rake, 0.05, [6.0, 8.1], 0.1), "unresolved rake at {i}");
+    }
+}
+
+#[test]
+fn measured_gable_shrinks_the_garage_only_as_far_as_the_eave_requires() {
+    let mut ground = level_ground(40);
+    ground[record::FRONT] = [0, 5, 10, 15, 20, 25, 30, 35, 40];
+    for (eave, first) in [(29, 124), (31, 140), (33, 152), (35, 152)] {
+        let mut site = data_site(HouseStyle::ModernFlat, [860, 1780], 1, 1, HouseTrade::Garages, 0, 36, eave, 37, 48, ground);
+        site.extras = measured_gable_site(18).extras;
+        let plan = modern_flat::test_plan(&site);
+        assert_eq!(plan.first(), first, "eave {eave}");
+        assert_eq!(plan.roof(), i16::from(eave) * 8);
+        assert!(plan.first() - plan.lobby - fittings::SLAB >= 96);
+        if eave >= 33 {
+            site.extras.gable_rise_dm = 0;
+            assert_eq!(plan.floors, modern_flat::test_plan(&site).floors);
         }
     }
 }
