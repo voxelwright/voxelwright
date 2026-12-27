@@ -2417,6 +2417,29 @@ fn pavement_contact_keeps_the_column_but_resamples_the_grade() {
 }
 
 #[test]
+fn phone_pavement_contact_uses_half_the_column_memory() {
+    reset();
+    STATE.with(|s| *s.room.borrow_mut() = pack());
+    assert_eq!(load(), 1);
+    let capacity = || STATE.with(|s| s.kept_columns.borrow().capacity());
+    let cell = [100, ground(100, 118) + 1, 118];
+    let height = || road::profile_on(road::PAVING, cell, 0.25, 0.5).unwrap().0;
+    let expected = height();
+    let full = capacity();
+    reuse_packs(true);
+    assert_eq!(height(), expected);
+    assert!(capacity() > 0 && capacity() <= full / 2, "the phone kept all {full} columns");
+    let work = crate::bodies::stats::column_builds();
+    reuse_packs(true);
+    assert_eq!(height(), expected);
+    assert_eq!(crate::bodies::stats::column_builds(), work, "the same budget dropped a warm column");
+    reuse_packs(false);
+    assert_eq!(height(), expected);
+    assert_eq!(capacity(), full);
+    reset();
+}
+
+#[test]
 fn pavement_contact_reproduces_a_grade_and_respects_live_cells_and_origins() {
     reset();
     STATE.with(|s| *s.room.borrow_mut() = pack());

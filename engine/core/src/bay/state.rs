@@ -446,7 +446,11 @@ pub fn packs_mem() -> (usize, usize) {
 /// in the cooked reader so large rasters never have to find fresh contiguous space between small world objects.
 pub fn reuse_packs(on: bool) {
     STATE.with(|s| {
-        s.reuse_packs.set(on);
+        if s.reuse_packs.replace(on) != on {
+            // The phone page and mover also keep a smaller column table.
+            // Release the old allocation when the budget changes in play.
+            *s.kept_columns.borrow_mut() = Vec::new();
+        }
         if !on {
             s.spare_packs.borrow_mut().clear();
         }

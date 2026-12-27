@@ -2060,18 +2060,20 @@ pub(super) struct KeptColumn {
 
 /// How many columns are kept (about 0.8 MB once any is asked for): the drive camera's rays and the traffic about it cross
 /// some hundreds beside walls and under trees each frame, most of them the last frame's.
+/// The smaller phone working set keeps half as many. Both counts are powers of two.
 const KEPT_COLUMNS: usize = 2048;
 
 /// `column_for_min_y` for one cell or a few of a column, kept and used again (#2590). `cell_cache` knows the very cells it
 /// was asked for; a ray that comes by a little higher in the next frame met the same wall at other cells, and each of them
 /// worked out the whole column anew: its kerbs, its building's nearest wall, its roof and its fixtures.
 fn with_kept_column<R>(packs: &[Pack], x: i32, z: i32, y: Option<i32>, epoch: u32, read: impl FnOnce(&Column, bool) -> R) -> R {
-    let at = (x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize & (KEPT_COLUMNS - 1);
     STATE.with(|st| {
         let mut kept = st.kept_columns.borrow_mut();
         if kept.is_empty() {
-            kept.resize_with(KEPT_COLUMNS, || None);
+            let count = if st.reuse_packs.get() { KEPT_COLUMNS / 2 } else { KEPT_COLUMNS };
+            kept.resize_with(count, || None);
         }
+        let at = (x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize & (kept.len() - 1);
         let slot = &mut kept[at];
         let good = slot.as_ref().is_some_and(|k| {
             k.epoch == epoch && k.x == x && k.z == z
