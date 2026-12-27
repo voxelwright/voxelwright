@@ -108,8 +108,10 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 A release whose buildings were rebuilt ([how it is staged](/sf-release)) moves walls and floors. Changes made in one such city do not fit another, so a world on one stays on it. This holds for `server.mjs` and `serve.mjs`, and for each realm as well as the world. Ordinary releases and the generated town write no such record and open their files as before.
 
 - **A new or empty world** gets `world.log.release.json` before any change is kept. It holds two SHA-256 digests:
-    - `release` covers the survey, the building rules, the skyline and the core its pages load;
-    - `core` is the `page/core.wasm` the server itself runs. That is the server's own build and usually not the one the pages load, so the two are never compared.
+    - `release` covers the survey, the building rules, the skyline, both cores and every file beside the release;
+    - `core` is the `page/core.wasm` the server itself runs.
+- **The server must run the core the release names.** The manifest has it as `buildings.serverCoreSha256`. This is the full core of the checkout that built the city, not the smaller one most pages load. The server compares it with its own `page/core.wasm` before it opens, makes or writes anything. With another core it stops, even for a new world or with no world at all.
+- **The files beside the release must be the ones it names:** landmarks, road marks, kerbs, bridges, tunnels and rules. If one is missing or changed, the server stops and names it. That holds for a release in a folder and for one read from an address, where copies the server kept are checked at each start and fetched again if they differ.
 - **While it runs,** the server refuses to swap that core. `POST /core/look` answers `changed: false` with the reason under `error`, and under `worlds[].error` for each world.
 - **With no world and no realms,** nothing is kept, so nothing is recorded. Every page still gets the core the server started with until you restart it.
 - **The server stops at start**, names the file and changes nothing if any file it would open:
@@ -118,7 +120,7 @@ A release whose buildings were rebuilt ([how it is staged](/sf-release)) moves w
     - was bound before the server's core was recorded (`version` 1);
     - holds changes and names no release, while this release has rebuilt buildings;
     - has a record that cannot be read.
-- **A release staged before its core was pinned** stops the server too. Build it again, then use a new file: the new build has a new digest, and the old file is left as it is.
+- **A release staged before its cores and files were pinned** stops the server too. Build it again, then use a new file: the new build has a new digest, and the old file is left as it is.
 - **One realm's file stops the whole server.** Take that file out of `world.realms/`, with its record, to start without it. A realm changed on disk while the server runs is refused when someone next wakes it (`409`), and the others go on.
 
 **To move to a rebuilt release,** stop the server, copy everything named after the world, then start with a new file:
@@ -132,7 +134,7 @@ Give `--realms` a new folder too if you set it. The new world starts with nothin
 
 **To go back,** stop the server and start it with the old `--world` file, the old release and the server it was made with. Keep a folder with each release you may go back to: the address of the game's `current.json` names only the newest, and `world.releases/` is not a release folder.
 
-**To update the server,** check first whether its core changed: compare `sha256sum engine/page/core.wasm` with `core` in the record. If it is the same, the world opens as before. If not, start the new server with a new `--world` file, or keep the old one running. A core built again from the same source on another machine can differ too, so keep the server folder a world was made with and not only its version number.
+**To update the server,** check first whether its core changed: compare `sha256sum engine/page/core.wasm` with `core` in the record. If it is the same, the world opens as before. If not, the new server refuses this release. Keep the old server running, or build the city again with the new core and start that with a new `--world` file. A core built again from the same source on another machine can differ too, so keep the server folder a world was made with and not only its version number.
 
 **To restore a copy,** put each `.log` back together with its `.release.json`, and its `.anchors.json` if it has one. A realm taken out keeps them in `world.realms/gone/`, so rename them all alike. Do not write a record by hand to get past a refusal: the changes would land in the wrong places.
 

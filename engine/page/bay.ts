@@ -416,6 +416,8 @@ export async function hold(o: {
   read: typeof requests.read
   passed?: (url: string, body: ArrayBuffer) => void
   heroes: Landmark[]
+  /** Their file, which a release with rebuilt buildings names by digest, as it does every pack here. */
+  heroesFile?: ArrayBuffer | null
   squares: ArrayBuffer | null
   kerbs?: ArrayBuffer | null
   bridges?: ArrayBuffer | null
@@ -433,7 +435,7 @@ export async function hold(o: {
   asked = '1'; STREAM = true; ON = true
   Object.assign(HOLD, { keep: [Infinity, Infinity, Infinity], pageKeep: [Infinity, Infinity, Infinity], bytes: 0 })
   const s = await manifest.useRelease(o.pointer)
-  await packs.useServerPacks(o, s.buildingRules)
+  await packs.useServerPacks(o, s.buildingRules, s.buildingInputs)
   worker.setLevels(s.levels)
   return s
 }

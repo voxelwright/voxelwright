@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { mergedFar, placeFarDelta } from './far/delta.mjs'
+import { BUILDING_INPUTS, checkBuildings } from '../page/building-inputs.ts'
 import { placeLandmarks } from './landmarks.mjs'
 import { give, openCore } from './houses.mjs'
 
@@ -14,10 +15,12 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 export function checkBuildingIdentity(pointer, manifestBytes, rules, pin) {
   const { buildings } = JSON.parse(manifestBytes)
   if (buildings === undefined && pointer.buildings === undefined) return false
-  if (buildings?.version !== 1 || pointer.buildings !== 1 || buildings.source !== pin || !/^[0-9a-f]{64}$/.test(buildings.coreSha256) ||
+  let whole = true
+  try { checkBuildings(buildings, pointer) } catch { whole = false }
+  if (!whole || buildings.source !== pin ||
       pointer.release !== sha(manifestBytes) || pointer.manifest !== `releases/${pointer.release}/manifest.json` ||
-      !rules || buildings.rulesSha256 !== pointer.rulesSha256 || sha(rules) !== pointer.rulesSha256) {
-    throw Error('building release does not match the pinned survey, manifest, core and rules')
+      !rules || sha(rules) !== pointer.rulesSha256) {
+    throw Error('building release does not match the pinned survey, manifest, cores, files and rules')
   }
   return true
 }
@@ -65,21 +68,28 @@ export function shippedCore(file, chosen) {
   return shipped
 }
 
+/** What this build wrote in `bay/` that every core takes, by the digest of each written file. */
+export function writtenInputs(bay) {
+  return Object.fromEntries(BUILDING_INPUTS.map((name) => [name, sha(readFileSync(join(bay, name)))]))
+}
+
 /** Called only on build's private copy, before any release URLs are made.
  * With --fast its files may be symbolic links. With --place link they may
  * be hard links. Replace directory entries without writing through either.
- * `coreSha256` is the core the pages of this build load (`shippedCore`): another core may stand the same rules
+ * `pins` is what else the city is made of (page/building-inputs.ts): `rulesSha256`; `coreSha256`, the core the pages
+ * of this build load (`shippedCore`); `serverCoreSha256`, the full core its tiles were checked with, which a server of
+ * it runs; and `inputs`, the files beside the release (`writtenInputs`). Another core may stand the same rules
  * differently, so a new core is a new release here, whether or not it does.
  * `far` is the selection's skyline as `readFarDelta` proved it against this
  * release, or null to keep the old one.
  */
-export function bindBuildings(sf, pointer, manifest, rulesSha256, coreSha256, far = null) {
+export function bindBuildings(sf, pointer, manifest, { rulesSha256, coreSha256, serverCoreSha256, inputs }, far = null) {
   const source = pointer.release
   const from = join(sf, 'releases', source)
-  if (!/^[0-9a-f]{64}$/.test(source) || !/^[0-9a-f]{64}$/.test(rulesSha256) || !/^[0-9a-f]{64}$/.test(coreSha256) ||
-      pointer.manifest !== `releases/${source}/manifest.json` || !lstatSync(from).isDirectory() ||
+  const buildings = { version: 1, source, rulesSha256, coreSha256, serverCoreSha256, inputs, ...(far && { farSha256: far.sha256 }) }
+  checkBuildings(buildings, { rulesSha256, buildings: 1 })
+  if (!/^[0-9a-f]{64}$/.test(source) || pointer.manifest !== `releases/${source}/manifest.json` || !lstatSync(from).isDirectory() ||
       sha(readFileSync(join(from, 'manifest.json'))) !== source || manifest.buildings) throw Error('invalid building source manifest')
-  const buildings = { version: 1, source, rulesSha256, coreSha256, ...(far && { farSha256: far.sha256 }) }
   const listing = far ? { far: mergedFar(manifest.far, far) } : {}
   const bytes = JSON.stringify({ ...manifest, ...listing, buildings }) + '\n'
   const release = sha(bytes)

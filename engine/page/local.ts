@@ -73,7 +73,7 @@ export interface Local extends Realm {
   /** The packed character the player wears by default (#1059), when the release ships it: `sf-resident-roster.ts` `SF_PLAYER_SKIN`. */
   playerAvatar?: string
   /** Embedded Bay metadata (sf/build.mjs): landmarks and road-mark square table, avoiding extra Worker requests on load. */
-  bay?: { heroes?: unknown[]; marksSquares?: string; /** Landmarks' far tiles that ship with the page (far-own.ts). */ far?: unknown[] }
+  bay?: { heroes?: unknown[]; marksSquares?: string; /** Landmarks' far tiles that ship with the page (far-own.ts). */ far?: unknown[]; /** The landing alone (sf/landing.mjs), whose files are cut to what it shows of a rebuilt city: the digest of each, in place of the release's. */ cut?: Record<string, string> }
   /** Release packs (sf/build.mjs, pack.ts): bundled small files under the release's packs/ folder. */
   packs?: PackConfig
   /** Shipped 5-tier sculpted VLOD1 vehicle packages under `sculpted/` (sf/build.mjs --sculpted-dir, #2161). */

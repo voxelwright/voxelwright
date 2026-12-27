@@ -6,13 +6,17 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, st
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { bindBuildings, buildingRules, checkBuildingIdentity, shippedCore } from '../sf/building-release.mjs'
+import { BUILDING_INPUTS } from '../page/building-inputs.ts'
+import { bindBuildings, buildingRules, checkBuildingIdentity, shippedCore, writtenInputs } from '../sf/building-release.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const original = '{"version":1,"frame":"10n4250","levels":[]}'
 const source = sha(original)
 const wasm = join(import.meta.dirname, '../page/core.wasm')
+/** What a build binds besides the survey. `file` is one of its files that is another one. */
+const pinsOf = (rules = 'set', core = 'core', server = 'full core', file = '') => ({ rulesSha256: sha(rules), coreSha256: sha(core), serverCoreSha256: sha(server),
+  inputs: Object.fromEntries(BUILDING_INPUTS.map(name => [name, sha(name === file ? 'another' : name)])) })
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), 'sf-buildings-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -65,8 +69,8 @@ for (const link of [linkSync, symlinkSync]) test(`derive a distinct, reproducibl
   const old = join(dir, 'source')
   writeFileSync(old, original)
   writeFileSync(old + '.br', 'compressed')
-  const bind = (suffix, rules, core = 'core') => {
-    const sf = join(dir, suffix)
+  const bind = (suffix, ...what) => {
+    const sf = join(dir, suffix), rules = what[0], pins = pinsOf(...what)
     const folder = join(sf, 'releases', source)
     mkdirSync(folder, { recursive: true })
     link(old, join(folder, 'manifest.json'))
@@ -74,7 +78,7 @@ for (const link of [linkSync, symlinkSync]) test(`derive a distinct, reproducibl
     writeFileSync(join(folder, 'tile'), 'unchanged')
     const pointer = { release: source, manifest: `releases/${source}/manifest.json` }
     const manifest = JSON.parse(original)
-    bindBuildings(sf, pointer, manifest, sha(rules), sha(core))
+    bindBuildings(sf, pointer, manifest, pins)
     assert.notEqual(pointer.release, source)
     const file = join(sf, pointer.manifest)
     const bytes = readFileSync(file)
@@ -87,7 +91,7 @@ for (const link of [linkSync, symlinkSync]) test(`derive a distinct, reproducibl
     assert.throws(() => checkBuildingIdentity({ ...pointer, buildings: undefined }, bytes, rules, source), /pinned survey/)
     assert.equal(sha(readFileSync(file)), pointer.release)
     assert.deepEqual(JSON.parse(readFileSync(file)), manifest)
-    assert.deepEqual(manifest.buildings, { version: 1, source, rulesSha256: sha(rules), coreSha256: sha(core) })
+    assert.deepEqual(manifest.buildings, { version: 1, source, ...pins })
     assert.equal(pointer.buildings, 1)
     assert.equal(pointer.rulesSha256, sha(rules))
     assert.equal(existsSync(file + '.br'), false)
@@ -95,10 +99,12 @@ for (const link of [linkSync, symlinkSync]) test(`derive a distinct, reproducibl
     assert.equal(readFileSync(old + '.br', 'utf8'), 'compressed')
     assert.notEqual(statSync(old).ino, statSync(file).ino)
     assert.equal(readFileSync(join(sf, 'releases', pointer.release, 'tile'), 'utf8'), 'unchanged')
-    // One staged before the core was pinned is no candidate for the gameplay checks, even with a digest of its own.
-    const { coreSha256, ...before } = manifest.buildings, old1 = JSON.stringify({ ...manifest, buildings: before })
-    assert.throws(() => checkBuildingIdentity({ ...pointer, release: sha(old1), manifest: `releases/${sha(old1)}/manifest.json` }, old1, rules, source), /core/)
-    assert.throws(() => bindBuildings(sf, pointer, manifest, sha(rules), sha(core)), /source manifest/)
+    // One staged before a core or the files were pinned is no candidate for the gameplay checks, even with a digest of its own.
+    for (const gone of ['coreSha256', 'serverCoreSha256', 'inputs']) {
+      const old1 = JSON.stringify({ ...manifest, buildings: { ...manifest.buildings, [gone]: undefined } })
+      assert.throws(() => checkBuildingIdentity({ ...pointer, release: sha(old1), manifest: `releases/${sha(old1)}/manifest.json` }, old1, rules, source), /cores, files/)
+    }
+    assert.throws(() => bindBuildings(sf, pointer, manifest, pins), /source manifest/)
     return pointer.release
   }
   assert.equal(bind('a', 'set'), bind('b', 'set'))
@@ -106,13 +112,21 @@ for (const link of [linkSync, symlinkSync]) test(`derive a distinct, reproducibl
   // Only the core is new: the same survey, rules and tiles are another release, and so another save key.
   const [now, next] = [bind('e', 'set'), bind('f', 'set', 'another core')]
   assert.equal(now, bind('g', 'set')); assert.notEqual(now, next)
+  // So is one for another server core, or with any one of the files beside the tiles changed.
+  const others = [bind('h', 'set', 'core', 'another full core'), ...BUILDING_INPUTS.map(name => bind(`i-${name}`, 'set', 'core', 'full core', name))]
+  assert.equal(new Set([now, next, ...others]).size, 2 + 1 + BUILDING_INPUTS.length)
 })
 
-test('no core, no release: nothing of the build is touched', t => {
+test('no core or not every file, no release: nothing of the build is touched', t => {
   const sf = scratch(t), folder = join(sf, 'releases', source)
   mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, 'manifest.json'), original)
   const pointer = { release: source, manifest: `releases/${source}/manifest.json` }, manifest = JSON.parse(original)
-  for (const core of [undefined, null, '', sha('core').slice(1)]) assert.throws(() => bindBuildings(sf, pointer, manifest, sha('set'), core), /source manifest/)
+  for (const none of [undefined, null, '', sha('core').slice(1), sha('core').toUpperCase()]) {
+    assert.throws(() => bindBuildings(sf, pointer, manifest, { ...pinsOf(), coreSha256: none }), /core was pinned/)
+    assert.throws(() => bindBuildings(sf, pointer, manifest, { ...pinsOf(), serverCoreSha256: none }), /server core/)
+    assert.throws(() => bindBuildings(sf, pointer, manifest, { ...pinsOf(), inputs: { ...pinsOf().inputs, 'kerbs.bin': none } }), /every file/)
+  }
+  for (const inputs of [undefined, null, {}, [], { ...pinsOf().inputs, 'wires.bin': sha('wires') }]) assert.throws(() => bindBuildings(sf, pointer, manifest, { ...pinsOf(), inputs }), /every file/)
   assert.equal(readFileSync(join(folder, 'manifest.json'), 'utf8'), original)
   assert.deepEqual([pointer.release, manifest], [source, JSON.parse(original)])
 })
@@ -124,13 +138,13 @@ test('the core pinned is the file the pages load, not another the checkout has',
   assert.throws(() => shippedCore(shipped, Buffer.from('full core')), /not the core this build chose/)
   // The build hands it the page's own address of the core and the bytes it chose, never the full core it set aside.
   const build = readFileSync(join(import.meta.dirname, '../sf/build.mjs'), 'utf8')
-  assert.match(build, /bindBuildings\([^\n]*shippedCore\(join\(out, 'sf', coreAssetHref\), coreWasmBytes\)/)
+  assert.match(build, /coreSha256 = shippedCore\(join\(out, 'sf', coreAssetHref\), coreWasmBytes\)/)
 })
 
 // ── The build itself, on a made-up survey ────────────────────────────────
 // `sf/build.mjs` puts the browser core in the page's place while it copies the page and then puts the full one back.
-// It is run whole in a folder of links to this engine, whose cores are its own, as far as the street graphs it has none
-// of: by then every tile is checked and the release bound.
+// It is run whole in a folder of links to this engine, whose cores are its own, with street graphs of no street, as far
+// as the junctions it can fold none of: by then every tile is checked and the release bound.
 const TOWERS = Buffer.from('VFdSMQEAAADIQAYyAEQGgIwABAACABgAAMgIAADICMgAACjIAP8AWAAABAUCLQAtAJsALQCbAJsALQCbAA==', 'base64')
 /** One flat tile with the building the tower was measured on, or with none. */
 function surveyTile(built) {
@@ -172,12 +186,14 @@ function build(t, { full, slim, built = true, flags = ['--browser-core'] }) {
   writeFileSync(join(staged, 'current.json'), JSON.stringify({ version: 1, release: id, manifest: `releases/${id}/manifest.json` }))
   writeFileSync(join(dir, 'towers.bin'), TOWERS)
   writeFileSync(join(dir, 'selection.json'), JSON.stringify({ version: 1, source: id, towers: { file: 'towers.bin', sha256: sha(TOWERS) } }))
-  const out = join(dir, 'out')
-  const ran = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', join(engine, 'sf/build.mjs'), '--fast', ...flags, '--staged', staged, '--buildings', join(dir, 'selection.json'), '--out', out],
+  const out = join(dir, 'out'), graphs = join(dir, 'graphs')
+  mkdirSync(graphs)
+  const ran = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', join(engine, 'sf/build.mjs'), '--fast', ...flags, '--staged', staged, '--buildings', join(dir, 'selection.json'), '--graphs', graphs, '--out', out],
     { cwd: engine, encoding: 'utf8', env: { ...process.env, HOME: dir, CI: '1' }, timeout: 100_000 })
-  const core = join(page, 'core.wasm'), releases = join(out, 'sf', 'releases'), assets = join(out, 'assets')
+  const bay = join(out, 'bay'), core = join(page, 'core.wasm'), releases = join(out, 'sf', 'releases'), assets = join(out, 'assets')
   assert.deepEqual(readdirSync(page).sort(), before, 'the build left something in page/')
   return {
+    written: BUILDING_INPUTS.every(name => existsSync(join(bay, name))) ? writtenInputs(bay) : null,
     status: ran.status, said: ran.stdout + ran.stderr, core: existsSync(core) ? readFileSync(core) : null,
     shipped: (existsSync(assets) ? readdirSync(assets) : []).filter(name => /^core-.*\.wasm$/.test(name)).map(name => sha(readFileSync(join(assets, name)))),
     bound: (existsSync(releases) ? readdirSync(releases) : []).filter(name => name !== id).map(name => JSON.parse(readFileSync(join(releases, name, 'manifest.json'))).buildings),
@@ -188,9 +204,11 @@ test('a build with the browser core checks its tiles with the full one and pins 
   // The pair a CI job has built, else this checkout's core and the same without the check.
   const full = readFileSync(wasm), prebuilt = join(import.meta.dirname, '../page/core.browser.wasm'), slim = existsSync(prebuilt) ? readFileSync(prebuilt) : slimmed(full)
   const b = build(t, { full, slim })
-  assert.match(b.said, /no street graphs/, b.said)
+assert.match(b.said, /no junction graph/, b.said)
   assert.equal(b.bound.length, 1)
   assert.equal(b.bound[0].coreSha256, sha(slim)); assert.notEqual(sha(slim), sha(full))
+  assert.equal(b.bound[0].serverCoreSha256, sha(full), 'a server runs the core that checked every tile')
+  assert.ok(b.written); assert.deepEqual(b.bound[0].inputs, b.written, 'the files as they lie beside the release')
   assert.deepEqual(b.shipped, [sha(slim)]); assert.equal(sha(b.core), sha(full), 'the full core is back in its place')
   // The full core did look: a survey without the building is refused.
   const none = build(t, { full, slim, built: false })
@@ -199,8 +217,8 @@ test('a build with the browser core checks its tiles with the full one and pins 
 
 test('a build that ships the full core checks with it and pins it', t => {
   const full = readFileSync(wasm), b = build(t, { full, flags: ['--full-core'] })
-  assert.match(b.said, /no street graphs/, b.said)
-  assert.deepEqual(b.bound.map(is => is.coreSha256), [sha(full)]); assert.deepEqual(b.shipped, [sha(full)]); assert.equal(sha(b.core), sha(full))
+assert.match(b.said, /no junction graph/, b.said)
+  assert.deepEqual(b.bound.map(is => [is.coreSha256, is.serverCoreSha256, is.inputs]), [[sha(full), sha(full), b.written]]); assert.deepEqual(b.shipped, [sha(full)]); assert.equal(sha(b.core), sha(full))
 })
 
 test('a building build with no full core says so and leaves the page folder as it was', t => {

@@ -95,8 +95,15 @@ const { handleWorkbenchCharactersRoute, handleWorkbenchRoute } = createWorkbench
 
 // ── The ground (#526) ────────────────────────────────────────────────────
 const worldFile = arg('world', '')
+const CORE = join(root, 'page', 'core.wasm')
+function coreOnDisk() {
+  const bytes = readFileSync(CORE)
+  return { core: createHash('sha256').update(bytes).digest('hex'), bytes }
+}
+/** The core this server runs. On rebuilt buildings it is read as the release is, and is the one the release names or there is no server. */
+let activeBuild
 /** The release every world here stands on, read once (ground.mjs), or null: the generated town. */
-const ground = arg('release', '') ? await groundOf(arg('release', ''), { cache: arg('release-cache', undefined), arrive: arrival(arg('arrive', '')) }).catch((e) => { console.error(e.message); process.exit(1) }) : null
+const ground = arg('release', '') ? await groundOf(arg('release', ''), { cache: arg('release-cache', undefined), arrive: arrival(arg('arrive', '')), core: () => (activeBuild = coreOnDisk()).core }).catch((e) => { console.error(e.message); process.exit(1) }) : null
 if (ground && !ground.squares && !ground.remote) {
   const k = await import('./sf/kerbs.mjs')
   const releaseDir = join(dirname(fileURLToPath(ground.pointer)), 'releases', ground.release)
@@ -115,6 +122,7 @@ if (ground && !ground.squares && !ground.remote) {
   }
 }
 if (ground?.marks && ground.marks.byteLength > MAX_MARK_BYTES) {
+  if (ground.buildings) { console.error(`the road marks of release ${ground.release} are more than a core reads, and its buildings are bound to them`); process.exit(1) }
   console.warn('Road markings exceed the decoder limit, keeping coverage only')
   ground.marks = null
 }
@@ -149,7 +157,6 @@ function grounded(words) {
 const pluggedList = () => frame(PLUGGED, 0, Buffer.from(JSON.stringify({ list: plugins.filter((p) => p.page && !p.error).map((p) => ({ name: p.name, v: p.page })) })))
 const pluginsNow = () => plugins.map((p) => ({ name: p.name, world: p.world, page: p.page, does: plugged.get(p.name)?.does ?? [], error: p.error || plugged.get(p.name)?.error || '' }))
 
-let activeBuild
 let earthMaker = null
 const earthAsks = new Map()
 function earth(ask) {
@@ -178,11 +185,6 @@ const { handleCharacterOrWeaponRoute, handleBayAndReleaseRoute } = createBayAsse
   root, ground, earth, send, streamFile,
 })
 
-const CORE = join(root, 'page', 'core.wasm')
-function coreOnDisk() {
-  const bytes = readFileSync(CORE)
-  return { core: createHash('sha256').update(bytes).digest('hex'), bytes }
-}
 let coreLooking = Promise.resolve()
 const coreLook = () => (coreLooking = coreLooking.then(coreLookNow, coreLookNow))
 function pageUpdates() {
@@ -318,9 +320,8 @@ if (worldFile || realmsDir) {
  */
 const bind = (...files) => bindRelease(files, ground?.buildings ? { release: ground.buildings, core: activeBuild.core } : null)
 try {
-  // The very bytes the worlds are run on below, not what is on the disk by then. With no file kept there is nothing to
-  // bind, and its pages still have one core among them for as long as it runs (`file`, `coreLookNow`).
-  if (ground?.buildings) activeBuild = coreOnDisk()
+  // (The core is the very bytes the release was checked with and the worlds are run on below, not what is on the disk by
+  // then. With no file kept there is nothing to bind, and its pages still have that one core: `file`, `coreLookNow`.)
   bind(...kept.values())
 } catch (e) { console.error(e.message); process.exit(1) }
 function recordOf(f) {

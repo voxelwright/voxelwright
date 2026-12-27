@@ -4,6 +4,7 @@ import { PACKS_ENABLED } from '../pack.ts'
 import { releaseCredits } from '../release-credits.ts'
 import { streamPackName } from '../stream-packs.ts'
 import { tileStore } from '../tile-store.ts'
+import { checkBuildings, type BuildingInputs, type Buildings } from '../building-inputs.ts'
 import { digest, LEVELS, pause, type Level, type StreamContext } from './context.ts'
 import type { Requests } from './requests.ts'
 
@@ -22,7 +23,7 @@ import type { Requests } from './requests.ts'
 /** A tile's record in a release manifest. */
 interface Record { path: string; bytes: number; sha256: string }
 interface Pointer { version: number; release: string; manifest: string; rulesSha256?: string; buildings?: number }
-interface Manifest { buildings?: { version: number; source: string; rulesSha256: string; coreSha256: string }; version: number; frame: string; far?: object; levels: (Level & { level: number; tiles: { [key: string]: Record }; sea: string[] })[]; names: { [square: string]: Record }; credits: string[] }
+interface Manifest { buildings?: Buildings; version: number; frame: string; far?: object; levels: (Level & { level: number; tiles: { [key: string]: Record }; sea: string[] })[]; names: { [square: string]: Record }; credits: string[] }
 /** What the page knows of where tiles are: their levels, how to find one, the squares' names and whose data it is. */
 export interface Source {
   levels: Level[]
@@ -37,6 +38,8 @@ export interface Source {
   buildingRules?: string
   /** Beside it: the core its pages load, which its saved edits were made in (bay.ts `buildingRelease`). */
   buildingCore?: string
+  /** And the digest of each file beside the tiles that its cells are made of (building-inputs.ts). */
+  buildingInputs?: BuildingInputs
   /** Whether the release holds a far model (its manifest's `far`). */
   far: boolean
   /** Parsed `manifest.far` listing from the release manifest so `far.ts` skips a duplicate 800 KB fetch/parse. */
@@ -131,11 +134,7 @@ export function createManifestSource(env: StreamContext, requests: Requests, pin
     const manifest = JSON.parse(new TextDecoder().decode(bytes)) as Manifest
     if (manifest.version !== 1) throw new Error(`manifest version ${manifest.version}: this page reads 1`)
     if (manifest.frame !== FRAME) throw new Error(`the release is in frame ${manifest.frame}, the page in ${FRAME}`)
-    if (manifest.buildings !== undefined || at.buildings !== undefined) {
-      if (at.buildings !== 1 || manifest.buildings?.version !== 1 || !/^[0-9a-f]{64}$/.test(at.rulesSha256 ?? '') ||
-          at.rulesSha256 !== manifest.buildings.rulesSha256) throw new Error('building rules do not match the release')
-      if (!/^[0-9a-f]{64}$/.test(manifest.buildings.coreSha256 ?? '')) throw new Error('this release was built before its core was pinned: build it again from its selection')
-    }
+    if (manifest.buildings !== undefined || at.buildings !== undefined) checkBuildings(manifest.buildings, at)
     const levels = [...manifest.levels].sort((a, b) => a.level - b.level), sea = levels.map((l) => new Set(l.sea)), listed = records(manifest)
     if (sum) kept = { manifest: manifest as unknown as KeptManifest, release: sum, base: where }
     if (sum && tileStore.enabled && requests.usesStore) {
@@ -168,6 +167,7 @@ export function createManifestSource(env: StreamContext, requests: Requests, pin
       manifest: where.href,
       buildingRules: manifest.buildings?.rulesSha256,
       buildingCore: manifest.buildings?.coreSha256,
+      buildingInputs: manifest.buildings?.inputs,
       far: !!manifest.far,
       farListing: manifest.far ?? null,
       checked: sum !== null,

@@ -12,6 +12,7 @@
 // release's orphans. An interrupted update leaves the old release whole.
 //
 // Yield to near terrain before each foreground object or the handoff to the browser’s transfer scheduler.
+import { BUILDING_INPUTS, inputsWhole, type Buildings } from './building-inputs.ts'
 import { FINEST_BAND, FINEST_BAND_MAX, PHONE_DETAIL_MAX } from './far-stream.ts'
 import { backgroundPlace, discardTransfer } from './background-place.ts'
 import { fetchWireCopy, readStored } from './stored.ts'
@@ -28,7 +29,7 @@ interface Library { index: Rec; objects: Record<string, Rec> }
 interface Inventory { objects: Rec[]; manifestBytes: number; wire: number }
 /** The parts of a release manifest (sf/release.md) a plan reads. */
 export interface Manifest {
-  buildings?: { version: number; rulesSha256: string }
+  buildings?: Partial<Buildings>
   names?: Record<string, Rec>
   life?: Library
   cars?: Library
@@ -83,10 +84,13 @@ function* cityFiles(manifest: Manifest, release: string, base: URL): Generator<R
 function installedRules(manifest: Manifest, base: URL, files: Record<string, string>) {
   if (manifest.buildings === undefined) return null
   const hash = manifest.buildings?.rulesSha256
-  if (manifest.buildings?.version !== 1 || !/^[a-f0-9]{64}$/.test(hash) ||
+  if (manifest.buildings?.version !== 1 || !hash || !/^[a-f0-9]{64}$/.test(hash) ||
       files[new URL(`../../../bay/rules-${hash}.bin`, base).pathname] !== hash) {
     throw new Error('City inventory is missing the required building rules')
   }
+  const { inputs } = manifest.buildings
+  if (!inputsWhole(inputs)) throw new Error('City release does not name the files its buildings are bound to')
+  for (const name of BUILDING_INPUTS) if (files[new URL(`../../../bay/${name}`, base).pathname] !== inputs[name]) throw new Error(`City inventory is missing the bound ${name}`)
   return hash
 }
 

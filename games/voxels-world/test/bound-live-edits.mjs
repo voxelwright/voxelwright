@@ -4,11 +4,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
+import { boundTo } from '../../../engine/test/lib/bound-city.mjs'
 
 const sha = data => createHash('sha256').update(data).digest('hex')
 const origin = 'https://example.test/', rules = Uint8Array.of(42), CORE = 'the core it was built with', BUILT = '/assets/core-1.wasm'
 const manifest = JSON.stringify({ version: 1, frame: '10n4250', credits: [], names: {}, levels: [],
-  buildings: { version: 1, source: sha('survey'), rulesSha256: sha(rules), coreSha256: sha(CORE) } })
+  buildings: { version: 1, source: sha('survey'), rulesSha256: sha(rules), coreSha256: sha(CORE), ...boundTo() } })
 const release = sha(manifest)
 const plainPin = { version: 1, release: sha('survey'), manifest: 'survey.json', rulesSha256: sha('palette') }
 const builtPin = { version: 1, release, manifest: 'manifest.json', rulesSha256: sha(rules), buildings: 1 }

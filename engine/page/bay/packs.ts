@@ -1,5 +1,6 @@
 import { LOCAL } from '../local.ts'
 import { MAX_MARK_BYTES, releaseBuffer } from '../wasm.ts'
+import { inputsWhole, type BuildingInputs } from '../building-inputs.ts'
 import type { Source } from './manifest.ts'
 import { canShareBuffer, digest, toShared, type Landmark, type StreamContext, type TileBuffer } from './context.ts'
 import { computeLandmarkBoxes, createLandmarkDemandStore, type LandmarkBox, type LandmarkDemandStore } from './landmark-demand.ts'
@@ -27,13 +28,49 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     delayMs: 300,
   })
 
+  /** The files a rebuilt city's cells are made of, by digest, once its release (a worker: its page) has said; undefined for an ordinary city. */
+  let bound: BuildingInputs | undefined
+  /** Whether this context's release can require rules. A pin that names no buildings answers without reading the manifest. */
+  const mayRequire = () => env.ON && FRAME === '10n4250' && env.owns && !!(WORLD?.pointer || LOCAL?.pinned?.buildings || (LOCAL?.release && !LOCAL.pinned))
+  const inputs = async (): Promise<BuildingInputs | undefined> => {
+    if (!env.owns) { await portReady; bound = packs.buildingInputs }
+    else if (mayRequire()) {
+      const named = (await where()).buildingInputs, cut = LOCAL?.bay?.cut
+      if (named && cut !== undefined && !inputsWhole(cut)) throw new Error('the landing does not say what its city is cut to')
+      bound = named && (cut ?? named)
+    }
+    return bound
+  }
+  /** Bytes a server or page already holds, as they are: refused where the release names others. Null only in an ordinary city. */
+  const same = async (name: string, bytes: TileBuffer | null, named: BuildingInputs | undefined): Promise<void> => {
+    if (!named) return
+    if (!bytes) throw new Error(`${name} is missing, and this city's buildings are bound to it`)
+    if (await digest(bytes instanceof ArrayBuffer ? bytes : new Uint8Array(bytes).slice().buffer) !== named[name]) throw new Error(`${name} is not the one this city's release names`)
+  }
+  /**
+   * What came for a file beside the tiles (null: nothing), as an ordinary city takes it. A rebuilt city takes the one its
+   * release names and no other: a cache may still hold an older one at that address, so it is asked for once more by its
+   * digest, and then it is an error, never a city without it.
+   */
+  const ours = async (name: string, bytes: ArrayBuffer | null): Promise<ArrayBuffer | null> => {
+    const named = await inputs()
+    if (!named || (bytes && await digest(bytes) === named[name])) return bytes
+    const again = await readTimed(`${BASE}${name}?v=${named[name]}`, async (r) => (r.ok ? r.arrayBuffer() : null), requests.fetchTimeout).catch(() => null)
+    await same(name, again, named)
+    return again
+  }
+  /** Remembers what is on its way, and forgets it if it fails, so that it can be asked for again. */
+  const keeping = <T>(got: Promise<T>, forget: (got: Promise<T>) => void): Promise<T> => { got.catch(() => forget(got)); return got }
+
   let landmarks: Promise<Landmark[]> | null = null
-  const heroes = () => (landmarks ??= (
+  const heroes = () => (landmarks ??= keeping(Promise.all([listedHeroes(), inputs()]).then(async ([list, named]) =>
+    !named || (!env.owns && packs.heroes) ? list : JSON.parse(new TextDecoder().decode((await ours('heroes.json', null))!)) as Landmark[]), (p) => { if (landmarks === p) landmarks = null }))
+  const listedHeroes = (): Promise<Landmark[]> => (
     !env.ON ? Promise.resolve([])
       : Array.isArray(LOCAL?.bay?.heroes) ? Promise.resolve(LOCAL.bay.heroes as Landmark[])
         : !env.owns ? portReady.then(() => packs.heroes ?? readTimed(`${BASE}heroes.json`, (r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => []))
           : readTimed(`${BASE}heroes.json`, (r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => [])
-  ))
+  )
 
   /**
    * A file of the road's marks a Bay world has beside its tiles (sf/marks.mjs), or null: San Francisco's alone (its cells
@@ -49,51 +86,52 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   let squaring: Promise<TileBuffer | null> | null = null
   // Asked three times, a second apart, before a core goes on without them: a core that missed them keeps the bake's paint
   // under the page's lines in its own sectors.
-  const markedSquares = () => (squaring ??= (
+  const markedSquares = () => (squaring ??= keeping(
     !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
-      : typeof LOCAL?.bay?.marksSquares === 'string' ? Promise.resolve(toShared(fromBase64(LOCAL.bay.marksSquares)))
-        : !env.owns ? portReady.then(() => (packs.squares !== undefined ? packs.squares : markFile('marks-squares.bin', "this core keeps the bake's 50 cm paint")))
+      : typeof LOCAL?.bay?.marksSquares === 'string' ? ours('marks-squares.bin', fromBase64(LOCAL.bay.marksSquares)).then(toShared)
+        : !env.owns ? portReady.then(() => (packs.squares !== undefined ? packs.squares : markFile('marks-squares.bin', "this core keeps the bake's 50 cm paint").then((b) => ours('marks-squares.bin', b))))
           : (async () => {
             for (let tries = 3; ; tries--) {
               const bytes = await markFile('marks-squares.bin', tries > 1 ? 'asking again' : "this core keeps the bake's 50 cm paint")
-              if (bytes || tries <= 1 || !(env.ON && FRAME === '10n4250')) return toShared(bytes)
+              if (bytes || tries <= 1 || !(env.ON && FRAME === '10n4250')) return toShared(await ours('marks-squares.bin', bytes))
               await new Promise((r) => setTimeout(r, 1000))
             }
-          })()
+          })(), (p) => { if (squaring === p) squaring = null }
   ))
   /** Surveyed kerb polylines (kerbs.bin, sf/kerbs.mjs): loaded once on the page and shared with every core before it makes sectors (#150). */
   let kerbing: Promise<TileBuffer | null> | null = null
-  const surveyedKerbs = () => (kerbing ??= (
+  const surveyedKerbs = () => (kerbing ??= keeping(
     !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
-      : !env.owns ? portReady.then(() => (packs.kerbs !== undefined ? packs.kerbs : markFile('kerbs.bin', "sidewalks keep the bake's 50 cm raster")))
+      : !env.owns ? portReady.then(() => (packs.kerbs !== undefined ? packs.kerbs : markFile('kerbs.bin', "sidewalks keep the bake's 50 cm raster").then((b) => ours('kerbs.bin', b))))
         : (async () => {
           for (let tries = 3; ; tries--) {
             const bytes = await markFile('kerbs.bin', tries > 1 ? 'asking again' : "sidewalks keep the bake's 50 cm raster")
             if (bytes || tries <= 1 || !(env.ON && FRAME === '10n4250')) {
-              const out = toShared(bytes)
+              const out = toShared(await ours('kerbs.bin', bytes))
               if (out instanceof ArrayBuffer) mainPackReleaseGuard.track('kerbs', out)
               return out
             }
             await new Promise((r) => setTimeout(r, 1000))
           }
-        })()
+        })(), (p) => { if (kerbing === p) kerbing = null }
   ))
   /** Surveyed elevated bridges, viaducts, ramps and piers (bridges.bin, sf/bridges.mjs): loaded once on the page and shared with every core (#228). */
   let bridging: Promise<TileBuffer | null> | null = null
-  const surveyedBridges = () => (bridging ??= (
+  const surveyedBridges = () => (bridging ??= keeping(
     !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
-      : !env.owns ? portReady.then(() => (packs.bridges !== undefined ? packs.bridges : markFile('bridges.bin', 'elevated highways keep bare-earth DEM')))
+      : !env.owns ? portReady.then(() => (packs.bridges !== undefined ? packs.bridges : markFile('bridges.bin', 'elevated highways keep bare-earth DEM').then((b) => ours('bridges.bin', b))))
         : (async () => {
           for (let tries = 3; ; tries--) {
             const bytes = await markFile('bridges.bin', tries > 1 ? 'asking again' : 'elevated highways keep bare-earth DEM')
-            if (bytes || tries <= 1 || !(env.ON && FRAME === '10n4250')) return toShared(bytes)
+            if (bytes || tries <= 1 || !(env.ON && FRAME === '10n4250')) return toShared(await ours('bridges.bin', bytes))
             await new Promise((r) => setTimeout(r, 1000))
           }
-        })()
+        })(), (p) => { if (bridging === p) bridging = null }
   ))
   let bridgesFailed = false
-  /** `surveyedBridges` for a cook that can go on without them: a failure is warned about once, not flattened in silence. */
+  /** `surveyedBridges` for a cook that can go on without them: a failure is warned about once, not flattened in silence. A rebuilt city has no such cook. */
   const surveyedBridgesOrWarn = () => surveyedBridges().catch((err) => {
+    if (bound) throw err
     if (!bridgesFailed) { bridgesFailed = true; console.warn(`bridges.bin failed to load, fine tiles cook without elevated bridges: ${err}`) }
     return null
   })
@@ -116,18 +154,16 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     for (let tries = 3; ; tries--) {
       const res = await placePackFileOnce(name, tries > 1 ? 'retrying' : without)
       if (res.missing && onMissing) return placePackFile(onMissing, without, onTransientFail)
-      if (res.ok || !(env.ON && FRAME === '10n4250')) return toShared(res.buf)
-      if (tries <= 1) {
-        onTransientFail()
-        return null
-      }
+      const gaveUp = tries <= 1 && !res.ok
+      if (gaveUp) onTransientFail()
+      if (res.ok || gaveUp || !(env.ON && FRAME === '10n4250')) return toShared(name.startsWith('rules') ? res.buf : await ours(name, res.buf))
       await new Promise((r) => setTimeout(r, 1000))
     }
   }
   let landmarksPack: Promise<TileBuffer | null> | null = null
   let landmarkStore: LandmarkDemandStore | null = null
   let landmarkBoxesCache: Promise<LandmarkBox[] | null> | null = null
-  const streamedLandmarks = () => (landmarksPack ??= (
+  const streamedLandmarks = () => (landmarksPack ??= keeping(
     !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
       : !env.owns ? portReady.then(() => (packs.landmarks !== undefined ? packs.landmarks : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null })))
         : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null }).then((out) => {
@@ -143,14 +179,14 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
           }
           if (out instanceof ArrayBuffer) mainPackReleaseGuard.track('landmarks', out)
           return out
-        })
+        }), (p) => { if (landmarksPack === p) landmarksPack = null }
   ))
   /** World-cell landmark bounding boxes when on-demand landmark loading is active, or `null` for full-load mode. */
-  const landmarkDemandBoxes = (): Promise<LandmarkBox[] | null> => (landmarkBoxesCache ??= (
+  const landmarkDemandBoxes = (): Promise<LandmarkBox[] | null> => (landmarkBoxesCache ??= keeping(
     !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
       : !env.owns ? portReady.then(() => packs.landmarkBoxes ?? null)
         : Promise.all([streamedLandmarks(), heroes()]).then(([, h]) =>
-            landmarkStore ? computeLandmarkBoxes(h, landmarkStore.meta) : null)
+            landmarkStore ? computeLandmarkBoxes(h, landmarkStore.meta) : null), (p) => { if (landmarkBoxesCache === p) landmarkBoxesCache = null }
   ))
   /** Returns one filtered `LND1` pack for landmark `id` at `minStep`, on demand (#2509). */
   const getLandmarkPack = async (id: number, minStep: number): Promise<ArrayBuffer | null> => {
@@ -159,10 +195,10 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     return landmarkStore ? landmarkStore.getPack(id, minStep) : null
   }
   let tunnelsPack: Promise<TileBuffer | null> | null = null
-  const streamedTunnels = () => (tunnelsPack ??= (
+  const streamedTunnels = () => (tunnelsPack ??= keeping(
     !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
       : !env.owns ? portReady.then(() => (packs.tunnels !== undefined ? packs.tunnels : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })))
-        : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })
+        : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null }), (p) => { if (tunnelsPack === p) tunnelsPack = null }
   ))
   // Shared worlds serve the pack held by their process. A static shell
   // names the exact bytes it was built with, even across cached upgrades.
@@ -177,8 +213,6 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     }
     return bytes
   }
-  /** Whether this context's release can require rules. A pin that names no buildings answers without reading the manifest. */
-  const mayRequire = () => env.ON && FRAME === '10n4250' && env.owns && !!(WORLD?.pointer || LOCAL?.pinned?.buildings || (LOCAL?.release && !LOCAL.pinned))
   const fetchRules = async () => {
     if (mayRequire()) required = (await where()).buildingRules
     const hash = required ?? LOCAL?.pinned?.rulesSha256
@@ -216,6 +250,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     if (!mayRequire()) return null
     const { buildingRules, release } = await where()
     if (!buildingRules) return null
+    if (LOCAL?.bay?.cut) throw new Error('This view shows a part of the city, so its edits belong to no release.')
     if (replaced) throw new Error("This city's rules were replaced while the page was open, so its edits belong to no release. Load the page again to use snapshots.")
     return release
   }
@@ -244,7 +279,8 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   const movers = new Set<Worker>()
   let contactMarks: Uint8Array | null = null
   const marks = async () => {
-    const bytes = await markFile('marks.bin', 'the roads are bare asphalt until they come')
+    // (Lines on the road are no cells: a rebuilt city without its own is drawn bare and says so, and never has others.)
+    const bytes = await markFile('marks.bin', 'the roads are bare asphalt until they come').then((b) => ours('marks.bin', b)).catch((e: Error) => { console.error(`no road marks: ${e.message}`); return null })
     if (bytes && bytes.byteLength > MAX_MARK_BYTES) {
       console.warn('Road markings exceed the decoder limit')
       return null
@@ -280,17 +316,29 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   /** Releases the cached raw `places.json` ArrayBuffer once parsed into JS objects so phones do not pin 2.8 MB forever (#544). */
   const releasePlacesData = () => { placesCache = null }
 
-  async function useServerPacks(o: WorkerPacks & { heroes: Landmark[]; squares: ArrayBuffer | null }, expected?: string) {
+  async function useServerPacks(o: WorkerPacks & { heroes: Landmark[]; heroesFile?: ArrayBuffer | null; squares: ArrayBuffer | null }, expected?: string, named?: BuildingInputs) {
     const rules = await checkedRules(o.rules ?? null, expected)
+    // One that is not there is an error for whoever makes a core of it: a server's own thread holds a release only to read its objects.
+    const given = async <T extends TileBuffer>(name: string, bytes: T | null | undefined): Promise<Promise<T | null>[]> => {
+      if (bytes) await same(name, bytes, named)
+      const is = bytes || !named ? Promise.resolve(bytes ?? null) : Promise.reject(new Error(`${name} is missing, and this city's buildings are bound to it`))
+      is.catch(() => {})
+      return [is]
+    }
+    const [[heroesFile], [squares], [kerbs], [bridges], [landmarksIs], [tunnels]] = await Promise.all([
+      given('heroes.json', o.heroesFile), given('marks-squares.bin', o.squares), given('kerbs.bin', o.kerbs), given('bridges.bin', o.bridges),
+      given('landmarks.bin', o.landmarks), given('tunnels.bin', o.tunnels)])
     required = expected
-    landmarks = Promise.resolve(o.heroes)
-    squaring = Promise.resolve(o.squares)
-    kerbing = Promise.resolve(o.kerbs ?? null)
-    bridging = Promise.resolve(o.bridges ?? null)
-    landmarksPack = Promise.resolve(o.landmarks ?? null)
+    bound = named
+    landmarks = heroesFile.then((file) => (named ? JSON.parse(new TextDecoder().decode(file!)) as Landmark[] : o.heroes))
+    landmarks.catch(() => {})
+    squaring = squares
+    kerbing = kerbs
+    bridging = bridges
+    landmarksPack = landmarksIs
     landmarkStore = null
     landmarkBoxesCache = Promise.resolve(null)
-    tunnelsPack = Promise.resolve(o.tunnels ?? null)
+    tunnelsPack = tunnels
     rulesPack = Promise.resolve(rules)
   }
 
@@ -323,6 +371,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     streamedTunnels, streamedRules, setRulesPack, ownRules, mayRequire, buildingRelease, marks, mapData, placesData, releasePlacesData,
     mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
     get buildingRules() { return required },
+    get buildingInputs() { return bound },
     get contactMarks() { return contactMarks },
   }
 }
