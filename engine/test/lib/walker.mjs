@@ -213,12 +213,15 @@ export async function visit(core, plan, { pace = 'walk', stream = null } = {}) {
   const y = standing(kind, x, z, plan.floors[0] + 1)
   if (y === null) return { ...from, outcome: 'start', top: -1, returned: false, ticks: 0, stopped: { stage: 'approach', at: [x, null, z] } }
   const who = await walker(core, [x, y, z], { pace }), began = who.feet, reached = []
+  // Settling can put the feet a column across a kerb from the requested
+  // spawn. On the way back, finish the last step onto that same patch.
+  way[0].at = [Math.floor(began[0]), Math.floor(began[2])]
   let top = -1, stopped = null, streamed = [x, z], lowest = Infinity
   const follow = async (places, back) => {
     for (const { at, y: level, stage } of places) {
       const here = who.feet
       if (stream && Math.hypot(here[0] - streamed[0], here[2] - streamed[1]) > 60) { streamed = [here[0], here[2]]; await stream(...streamed) }
-      const there = who.to(at), feet = who.feet
+      const there = who.to(at, stage === 'approach' ? 0.5 : undefined), feet = who.feet
       const room = level === null ? null : headroom(kind, at, level)
       if (there && (level === null || Math.abs(feet[1] - level) <= LEVEL)) {
         if (room !== null) lowest = Math.min(lowest, room)
@@ -239,7 +242,7 @@ export async function visit(core, plan, { pace = 'walk', stream = null } = {}) {
       who.rest(60)
       const end = who.feet
       returned = who.grounded && Math.abs(end[1] - began[1]) <= LEVEL && Math.hypot(end[0] - began[0], end[2] - began[2]) <= 3
-      if (!returned) stopped = { stage: 'street, on the way back', feet: end.map((v) => +v.toFixed(2)), toward: plan.approach, level: +began[1].toFixed(2), outcome: 'height' }
+      if (!returned) stopped = { stage: 'street, on the way back', feet: end.map((v) => +v.toFixed(2)), toward: way[0].at, level: +began[1].toFixed(2), outcome: 'height' }
     }
   }
   const cheats = who.cheats, { ticks, longestOff } = who
