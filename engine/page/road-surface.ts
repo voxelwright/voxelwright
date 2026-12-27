@@ -178,7 +178,9 @@ fn roadCut(column: vec2i, f: vec2f, y: f32) -> u32 {
 }
 `
 
-export const ROAD_SURFACE = ROAD_BASIS + walkField(ROAD_BUFFER_WORDS) + WALK_GRADE + /* wgsl */ `
+export const ROAD_SURFACE = ROAD_BASIS + /* wgsl */ `
+const WALK_BASE = ${ROAD_BUFFER_WORDS}u;
+` + walkField('roadField') + WALK_GRADE + /* wgsl */ `
 // Same continuous overshoot bound and derivative as road::limit_walk.
 // The rounded live column validates the material. Its height never
 // decides where the spline must snap back to the survey.

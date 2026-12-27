@@ -1,6 +1,6 @@
 import { walkField } from './walk-field.ts'
 
-export const SIDEWALKS = walkField() + /* wgsl */ `
+export const SIDEWALKS = walkField('marks') + /* wgsl */ `
 struct WalkSurface { colour: vec3f, face: vec3f, normal: vec3f, rough: f32, weight: f32 }
 
 // Keep the lobe of a wet or grazing reflection continuous where the

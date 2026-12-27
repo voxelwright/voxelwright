@@ -3,16 +3,16 @@
 // extra storage binding on phones. All calculations stay near the camera.
 export const SIDEWALK_WORDS = 16384
 
-export const walkField = (roadAt?: number) => /* wgsl */ `
-fn walkWord(i: u32) -> f32 { return ${roadAt === undefined ? 'bitcast<f32>(marks[i])' : 'roadField[i]'}; }
+export const walkField = (source: 'marks' | 'roadField') => /* wgsl */ `
+fn walkWord(i: u32) -> f32 { return ${source === 'marks' ? 'bitcast<f32>(marks[i])' : 'roadField[i]'}; }
 fn walkPair(i: u32) -> vec2f { return vec2f(walkWord(i), walkWord(i + 1u)); }
 fn acrossWalk(u: vec2f) -> vec2f { return vec2f(-u.y, u.x); }
 struct WalkFrame {
   axis: vec2f, station: f32, width: f32, d: f32, joint: f32,
   panel: vec2f, tangent: vec2f, drive: f32, pad: f32,
-  ${roadAt === undefined ? 'warning: vec2f, course: vec2f, iron: vec3f,' : ''}
+  ${source === 'marks' ? 'warning: vec2f, course: vec2f, iron: vec3f,' : ''}
 }
-${roadAt === undefined ? `// Tangents meet at the curb. A row inset d meets the same bisector
+${source === 'marks' ? `// Tangents meet at the curb. A row inset d meets the same bisector
 // d*tan(turn/2) earlier. They share a station there. Ease that correction
 // out over one flag, with its derivative for the projected pixel and tool.
 // Only consecutive edges of the same run can move each other's joints.
@@ -64,11 +64,11 @@ fn walkAt(anchor: vec2i, p: vec2f) -> WalkFrame {
   // Drop a panel after the last possible influence of its wings, joint
   // and iron clearance. A distant record can leave the bin on a refresh.
   w.pad = 24.0 * 24.0;
-  ${roadAt === undefined ? `w.warning = vec2f(100.0);
+  ${source === 'marks' ? `w.warning = vec2f(100.0);
   var nearestWarning = 100.0;` : ''}
   w.joint = 9.0;
-  ${roadAt === undefined ? `let base = marks[6] + 5u * marks[7];
-  if (marks[2] == 0u || base + 4u > arrayLength(&marks)) { return w; }` : `let base = ${roadAt}u;
+  ${source === 'marks' ? `let base = marks[6] + 5u * marks[7];
+  if (marks[2] == 0u || base + 4u > arrayLength(&marks)) { return w; }` : `let base = WALK_BASE;
   if (base + 4u > arrayLength(&roadField)) { return w; }`}
   let side = u32(walkWord(base + 2u));
   if (side == 0u) { return w; }
@@ -83,7 +83,7 @@ fn walkAt(anchor: vec2i, p: vec2f) -> WalkFrame {
   var offset = 0.0;
   var bend = 0.0;
   var over = 0.0;
-  ${roadAt === undefined ? `var chosen = 0u;
+  ${source === 'marks' ? `var chosen = 0u;
   var along = 0.0;
   w.course = vec2f(1.0, 0.0);` : ''}
   for (var i = u32(walkWord(k)); i < last; i++) {
@@ -96,10 +96,10 @@ fn walkAt(anchor: vec2i, p: vec2f) -> WalkFrame {
     if (size == 0.0) {
       let halfSpan = walkWord(j + 6u);
       if (halfSpan < -1.0) {
-        ${roadAt === undefined ? 'if (dot(r, r) < 49.0) { w.iron = vec3f(a, b, -halfSpan); }' : ''}
+        ${source === 'marks' ? 'if (dot(r, r) < 49.0) { w.iron = vec3f(a, b, -halfSpan); }' : ''}
         continue;
       }
-      ${roadAt === undefined ? `// A shared wing can be closer to a pixel than the centre of the
+      ${source === 'marks' ? `// A shared wing can be closer to a pixel than the centre of the
       // supporting ramp. Never use that wing to clip an intact warning tile.
       let edge = max(abs(a) - 7.35, abs(b - 6.7) - 3.25);
       if (halfSpan == 0.0 && edge < nearestWarning) {
@@ -124,7 +124,7 @@ fn walkAt(anchor: vec2i, p: vec2f) -> WalkFrame {
       if (square >= reach * reach) { continue; }
       if (square < best) {
         if (best < empty && dot(w.axis, u) < 0.82) { other = best; }
-        ${roadAt === undefined ? 'chosen = j; along = a;' : ''}
+        ${source === 'marks' ? 'chosen = j; along = a;' : ''}
         best = square;
         w.d = b;
         w.width = width;
@@ -153,7 +153,7 @@ fn walkAt(anchor: vec2i, p: vec2f) -> WalkFrame {
         if (d > -1.0 && (d > w.d || best >= empty)) {
           w.axis = select(u, acrossWalk(rel) / max(0.01, length(rel)), end < 0.0);
           w.station = a;
-          ${roadAt === undefined ? 'chosen = 0u;' : ''}
+          ${source === 'marks' ? 'chosen = 0u;' : ''}
           w.width = by;
           w.d = d;
           best = d * d;
@@ -165,7 +165,7 @@ fn walkAt(anchor: vec2i, p: vec2f) -> WalkFrame {
     }
   }
   if (best < empty) {
-    ${roadAt === undefined ? `if (chosen != 0u && over == 0.0 && w.d > 0.0) {
+    ${source === 'marks' ? `if (chosen != 0u && over == 0.0 && w.d > 0.0) {
       let join = walkJoin(base + 5u + side * side, base + u32(walkWord(base + 4u)), chosen, along, w.d);
       w.station = walkWord(chosen + 5u) + clamp(along + join.x, 0.0, walkWord(chosen + 4u));
       w.course = join.yz;
