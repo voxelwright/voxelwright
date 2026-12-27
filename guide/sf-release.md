@@ -201,7 +201,7 @@ A live `HSE1` addition, move or removal updates resident raw and cooked tiles wh
 
 A caller can supply one anonymous three-shop order in a complete `WRL1` blob to `world_rules_load` or live `engine.reloadRules(bytes)`. Use Rust `houses::record::encode_shop_uses` with the original 112-byte house record, its extras and three uses in increasing order along the original front. The optional 136-byte `HSU1` section contains the magic, one count byte (`3`), three category bytes (`1` salon, `2` boutique), then the exact `HSE1` and `HSX2` record bodies without their headers. The ordinary baker does not infer or add an order.
 
-For both `engine/sf/build.mjs` and `engine/sf/live-dev.mjs`, pass one binary `--houses shops.hse1` containing `HSE1`, its matching `HSX2` and exactly one final `HSU1`. With a current `engine/page/core.wasm`, assemble and check the file offline before replacing the watched copy atomically.
+For both `engine/sf/build.mjs` and `engine/sf/live-dev.mjs`, pass one binary `--houses shops.hse1` containing `HSE1`, its matching `HSX2` and exactly one final `HSU1`. Build the core with `npm --prefix engine run core`. Assemble and check the file offline before replacing the watched copy atomically.
 
 ```sh
 cat lots.hse1 order.hsu1 > candidate.hse1 &&
