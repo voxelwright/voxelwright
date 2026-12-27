@@ -176,6 +176,10 @@
     "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB) =",
     "engine/serve.mjs": "lines:^const HEADERS ="
   },
+  ".agents/skills/prompt-wright/SKILL.md": {
+    "AGENTS.md": "lines:^## (Privacy|Delivery|Quality)",
+    ".agents/skills/agentic-development/SKILL.md": "lines:^### (1|2|3|5)\\."
+  },
   ".agents/skills/raw-webgpu/SKILL.md": {
     "engine/blocks/renderer.ts": "lines:^export async function renderer"
   },
