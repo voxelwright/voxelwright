@@ -470,9 +470,10 @@ pub fn ground_for_trade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan
                 partition(b, p, 0, Way::O, wall, [WALL, plan.d - WALL], [SHELL_FOOT, plan.first() - SLAB], &[], None);
             }
             for (idx, zone) in gp.zones.iter().enumerate() {
-                match zone.trade {
-                    HouseTrade::Grocery => grocery_ground(b, p, plan, idx, zone, gp.shop_wall.is_some()),
-                    HouseTrade::Cafe => cafe_ground(b, p, plan, idx, zone, site),
+                match zone.usage {
+                    ZoneUse::Fitted(usage) => fitted_shop(b, p, plan, idx, zone, usage),
+                    ZoneUse::Trade(HouseTrade::Grocery) => grocery_ground(b, p, plan, idx, zone, gp.shop_wall.is_some()),
+                    ZoneUse::Trade(HouseTrade::Cafe) => cafe_ground(b, p, plan, idx, zone, site),
                     _ => unreachable!("only shops can flank a commercial stair"),
                 }
             }
@@ -483,19 +484,10 @@ pub fn ground_for_trade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan
     }
 }
 
-/// Walkable & crashable retail/grocery ground floor (`HouseTrade::Grocery`): produce behind display glass,
-/// checkout counter, stocked wall shelves, central aisle gondolas, cold case, and rear stockroom (all `LIGHT_BUILT`).
-fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZone, divided: bool) {
-    let ceiling = plan.first() - SLAB;
-    let frame = kind(STEEL, colour(3, 0));
-    let enamel = kind(PLASTER, WHITE);
-    let a = z.a;
-    let floor_y = z.floor;
-    let wide = a[1] - a[0];
-    if wide < 80 {
-        return;
-    }
-    let back = (plan.d - 200).clamp(220.min(plan.d - 80), 460.min(plan.d - 80));
+/// One local slab, a central staff door and a rear wall aligned with the side piers.
+fn retail_rooms(b: &mut Builder, p: &Paint, plan: &Plan, z: &GroundZone) -> (Room, Option<Room>) {
+    let (a, floor_y, ceiling) = (z.a, z.floor, plan.first() - SLAB);
+    let back = plan.shop_back();
     let has_stock = plan.d - WALL - (back + PARTITION) >= 100 && back >= 170;
     let shop_end = if has_stock { back } else { plan.d - WALL };
     if has_stock {
@@ -506,6 +498,69 @@ fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &Groun
         b.put(Solid::new(p.room[0], a, [floor_y - 40, ceiling], [plan.d - WALL - 4, plan.d - WALL]).seen(NEAR));
     }
     let shop = Room { a, o: [WALL, shop_end], y: floor_y, high: ceiling - floor_y };
+    let stock = has_stock.then_some(Room { o: [back + PARTITION, plan.d - WALL], ..shop });
+    (shop, stock)
+}
+
+/// The wide plan guarantees at least 200 q clear width, 272 q sales depth
+/// and a stockroom. Keep the through aisle on the entrance side of each room.
+fn fitted_shop(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZone, usage: ShopUse) {
+    let (shop, stock) = retail_rooms(b, p, plan, z);
+    let stock = stock.expect("divided shops have a staff room");
+    let back = shop.o[1];
+    let door_right = z.door_mid > shop.mid().0;
+    let side = if door_right { Side::Left } else { Side::Right };
+    let across = |offset| if door_right { z.a[0] + offset } else { z.a[1] - offset };
+    let glass = (door_right && plan.corner && z.a[0] == WALL) || (!door_right && plan.right_street && z.a[1] == plan.w - WALL);
+    let shade = kind(PLASTER, WHITE);
+    match usage {
+        ShopUse::Salon => {
+            let counter = styling_counter(b);
+            let leather = kind(PLASTER, colour([0, 10, 15][idx], 8));
+            let chair = styling_chair(b, leather);
+            let inset = if glass { 36 } else { 0 };
+            let waiting = salon_waiting(b, leather);
+            shop.set(b, Side::Front, across(72), 8, waiting);
+            // Leave space at both ends and between stations for working from the side.
+            let count = if back >= 380 { 4 } else { 3 };
+            for i in 0..count {
+                let o = 104 + (back - 164) * i / (count - 1);
+                shop.set(b, side, o, inset, counter);
+                shop.set(b, side, o, inset + 50, chair);
+            }
+        }
+        ShopUse::Boutique => {
+            let rail = clothes_rail(b);
+            // Face the window and leave clear floor on both sides of the inner rails.
+            let rows = if back >= 380 { 3 } else { 2 };
+            for i in 0..rows {
+                let o = 36 + (back - 200) * i / (rows - 1);
+                b.stand(rail, f32::from(across(78)), f32::from(shop.y), f32::from(o), 4, false);
+            }
+            let desk = wrap_desk(b);
+            shop.set(b, side, back - 76, 40, desk);
+        }
+    }
+    for o in [back / 4, back * 3 / 4] {
+        shop.ground_light(b, (shop.mid().0, o), shade, 0.7);
+    }
+    let rack = linen_rack(b, usage == ShopUse::Salon);
+    stock.set(b, Side::Back, stock.mid().0, 0, rack);
+    stock.ground_light(b, stock.mid(), shade, 0.7);
+}
+
+/// Walkable & crashable retail/grocery ground floor (`HouseTrade::Grocery`): produce behind display glass,
+/// checkout counter, stocked wall shelves, central aisle gondolas, cold case, and rear stockroom (all `LIGHT_BUILT`).
+fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZone, divided: bool) {
+    let frame = kind(STEEL, colour(3, 0));
+    let enamel = kind(PLASTER, WHITE);
+    let a = z.a;
+    let floor_y = z.floor;
+    let wide = a[1] - a[0];
+    if wide < 80 {
+        return;
+    }
+    let (shop, stock) = retail_rooms(b, p, plan, z);
     let shelves_h = (shop.high - 24).clamp(48, 80);
 
     // Front-window produce display stands clear of the open entrance door (crashable `LIGHT_BUILT` right behind glass!).
@@ -582,7 +637,7 @@ fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &Groun
             if screen_o > corner_pier && screen_a > a[0] + 32 && screen_a < a[1] - 32 {
                 let screen = gondola(b, screen_len, frame, 37 + idx as i32 * 5);
                 b.stand(screen, f32::from(screen_a), f32::from(floor_y), f32::from(screen_o), 2, false);
-                let panel_top = (floor_y + 88).min(ceiling - 4);
+                let panel_top = (floor_y + 88).min(plan.first() - SLAB - 4);
                 b.put(Solid::new(p.room[0], [screen_a - 2, screen_a + 2], [floor_y + 44, panel_top], [screen_o - screen_len / 2, screen_o + screen_len / 2]).fine().seen(NEAR));
             }
         }
@@ -611,8 +666,7 @@ fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &Groun
         let o = shop.o[0] + shop.deep() * (2 * j + 1) / (2 * rows);
         shop.ground_light(b, (shop.mid().0, o), enamel, 0.55);
     }
-    if has_stock {
-        let stock = Room { a, o: [back + PARTITION, plan.d - WALL], y: floor_y, high: ceiling - floor_y };
+    if let Some(stock) = stock {
         let boxes = cartons(b, idx as i16 % 3);
         stock.set(b, Side::Back, stock.mid().0, 4, boxes);
         if stock.wide() >= 130 && stock.deep() >= 76 {

@@ -59,8 +59,8 @@ fn plan_of(site: &Site, shops: Option<[HouseTrade; 2]>, wide: bool) -> Option<Co
     let (door, stair) = common::layout_stair_for(site, &choices, w, d, corner);
     let mut ground = common::plan_ground_with_shops(site, &choices, w, stair, door, shops);
     if wide {
-        // One packed trade throughout. The café prep wall and the deep side
-        // display are incompatible. Keep unsupported sites entirely on Auto.
+        // The grocery shell reserves a deeper rear partition than café prep,
+        // keeping it clear of the final side display.
         // Rear windows are spaced across the whole elevation and can straddle a partition.
         if !corner || !site.on_street(FRONT) || site.on_street(BACK) || site.floors == 0 || site.extras.wing_seams != 0
             || ground.trade != HouseTrade::Grocery || d < 480 || choices.entry.portal != EntryStyle::Standard
@@ -149,24 +149,53 @@ impl House {
         {
             return None;
         }
-        build(site, Some(shops))
+        build(site, Request::Pair(shops))
+    }
+
+    /// Fit a complete ShopStair corner in increasing order along the original site front.
+    /// A rejected request builds nothing, including on sites where the packed pattern
+    /// alone would silently revert to a shared room.
+    pub fn brick_with_corner_shops(site: &Site, uses: [ShopUse; 3]) -> Option<Self> {
+        if site.house_style() != HouseStyle::BrickCommercial || HouseTrade::from_u8(site.trade) != Some(HouseTrade::Grocery)
+            || site.extras.ground_pattern_kind() != GroundPattern::ShopStair
+        {
+            return None;
+        }
+        build(site, Request::Corner(uses))
     }
 }
 
 pub fn house(site: &Site) -> House {
-    build(site, None).expect("default commercial plan accepts every site")
+    build(site, Request::Packed).expect("default commercial plan accepts every site")
 }
 
-fn build(site: &Site, shops: Option<[HouseTrade; 2]>) -> Option<House> {
+enum Request {
+    Packed,
+    Pair([HouseTrade; 2]),
+    Corner([ShopUse; 3]),
+}
+
+fn build(site: &Site, request: Request) -> Option<House> {
     let p = paint(site);
     let right = site.on_street(RIGHT) && !site.on_street(LEFT);
     let site = &if right { site.mirrored() } else { site.clone() };
-    let shops = shops.map(|[a, b]| if right { [b, a] } else { [a, b] });
-    let wide = shops.is_none() && site.extras.ground_pattern_kind() == GroundPattern::ShopStair;
-    let cp = if wide {
-        plan_of(site, None, true).or_else(|| plan_of(site, None, false))?
-    } else {
-        plan_of(site, shops, false)?
+    let cp = match request {
+        Request::Packed if site.extras.ground_pattern_kind() == GroundPattern::ShopStair => {
+            plan_of(site, None, true).or_else(|| plan_of(site, None, false))?
+        }
+        Request::Packed => plan_of(site, None, false)?,
+        Request::Pair(mut shops) => {
+            if right { shops.reverse(); }
+            plan_of(site, Some(shops), false)?
+        }
+        Request::Corner(mut uses) => {
+            let mut cp = plan_of(site, None, true)?;
+            if right { uses.reverse(); }
+            for (zone, usage) in cp.ground.zones.iter_mut().zip(uses) {
+                zone.usage = common::ZoneUse::Fitted(usage);
+            }
+            cp
+        }
     };
     let plan = &cp.plan;
     let choices = &cp.choices;
