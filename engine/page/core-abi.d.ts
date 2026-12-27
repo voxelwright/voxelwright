@@ -9,6 +9,8 @@
  */
 export interface CoreBrowserExports {
   readonly memory: WebAssembly.Memory
+  // bay/room_guard.rs
+  bay_rooms_at(x: number, z: number, nx: number, nz: number, left: number, right: number, front: number, back: number): number
   // bay/sidewalks.rs
   bay_sidewalk_words(): number
   bay_sidewalks(x: number, z: number): number
@@ -92,6 +94,8 @@ export interface CoreBrowserExports {
   world_ped_blocked(px: number, fy: number, pz: number, pad: number): number
   world_stops(x: number, y: number, z: number): number
   world_los(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number
+  bay_hall_lamps(x: number, y: number, z: number): number
+  bay_hall_lamps_ptr(): number
   world_clear_way(hx: number, hy: number, hz: number, ox: number, oy: number, oz: number): number
   world_columns(x: number, y0: number, z: number, dx: number, dz: number, steps: number, lanes: number, gap: number): number
   world_axis_hit(sx: number, sy: number, sz: number, axis: number, step: number, max_cells: number): number
@@ -389,6 +393,7 @@ export interface CoreBrowserExports {
   world_podium(on: number): void
   town_shop_front(x: number, z: number, shop: number): number
   ground_at(x: number, z: number): number
+  bay_room_floor(x: number, z: number): number
   feet_at(x: number, z: number): number
   surface4_at(x: number, z: number): number
   paving_at(x: number, z: number): number

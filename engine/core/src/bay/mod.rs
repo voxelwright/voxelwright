@@ -5,6 +5,8 @@
 //! (`WRL1`), and streamed landmarks (`LND1`) anchored around a Place's local `(0, 0, 0)` origin
 //! (with optional geo-projection baseline translation via `world_source::PlaceOriginFrame`).
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod admission;
 mod booms;
 pub mod building_rules;
 mod coarse_roofs;
@@ -30,6 +32,7 @@ mod walk_wells;
 mod walk_widths;
 pub(crate) mod street_faces;
 pub(crate) mod upper_rooms;
+pub(crate) mod room_guard;
 pub(crate) mod wall_planes;
 #[path = "../road.rs"]
 pub mod road;
@@ -49,9 +52,12 @@ use crate::tunnels::Tunnels;
 mod boundary;
 mod detail;
 mod envelope;
+mod entrance;
+mod hall_lamps;
 mod marks;
 mod pack;
 mod paint;
+mod plan;
 mod query;
 mod repair;
 mod state;
@@ -68,7 +74,8 @@ pub use pack::{
     bridge_y, bridges, cook, cooked_ptr, drop, has_fine_pack, hero, kerbs, least_step, load,
     roof_boxes_count, roof_kind, roof_parapet, room, stand, tunnel_y,
 };
-pub(crate) use query::{in_house, BayRegion, ColumnQuery, extract_nav_spans, is_uniform_earth_sector, kind_single_paged, nav_barrier_column, rubble_tile_cols, with_region};
+pub(crate) use hall_lamps::hall_lights;
+pub(crate) use query::{in_house, BayRegion, ColumnQuery, extract_nav_spans, is_uniform_earth_sector, kind_single_paged, nav_barrier_column, room_floor, rubble_tile_cols, with_region};
 pub use query::{
     building_at, building_bounds, column_built, footing, ground, kind_single, solid_column_3, solid_column_range,
     solid_single, span, street_probe,

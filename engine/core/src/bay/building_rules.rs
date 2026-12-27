@@ -19,7 +19,8 @@ use crate::houses::record;
 const TOWERS: &[u8; 4] = b"TWR1";
 const PLANS: &[u8; 4] = b"BPL1";
 const MAX_TOWERS: usize = 4096;
-const MAX_PLANS: usize = 1 << 18;
+/// The offline fitter can produce several batches, but the installed city gets one plan section.
+pub const MAX_PLANS: usize = 1 << 18;
 const MAX_TIERS: usize = 8;
 const MAX_ROOT: usize = 512;
 const MAX_RING: usize = 64;
@@ -65,7 +66,8 @@ pub struct PlanRecord {
     pub outline: u64,
     pub floor: i32,
     pub roof: i32,
-    /// The stair's centre column, or None for the plan's own choice.
+    /// The stair's centre column, or None for the plan's own choice. Under
+    /// 1.8 m from a street wall it marks a door there instead (`plan::fit`).
     pub core: Option<[i32; 2]>,
 }
 
@@ -84,7 +86,7 @@ pub fn outline(verts: &[[i32; 3]]) -> u64 {
 }
 
 /// The west and north corner and the size in a key, or None where a field is empty or at its clamp.
-fn bounds(key: u64) -> Option<(Point, Point)> {
+pub(super) fn bounds(key: u64) -> Option<(Point, Point)> {
     let field = |shift: u32, bits: u32| (key >> shift & ((1 << bits) - 1)) as i32;
     let low = [field(43, 21) - (1 << 20), field(22, 21) - (1 << 20)];
     let size = [field(11, 11), field(0, 11)];
@@ -243,7 +245,7 @@ fn sound_tower(tower: &Tower) -> bool {
     })
 }
 
-fn sound_plan(plan: &PlanRecord) -> bool {
+pub(super) fn sound_plan(plan: &PlanRecord) -> bool {
     let Some((low, size)) = bounds(plan.key) else { return false };
     FEET.contains(&plan.floor)
         && plan.roof.checked_sub(plan.floor).is_some_and(|rise| RISE.contains(&rise))

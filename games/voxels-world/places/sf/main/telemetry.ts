@@ -282,6 +282,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       pageWasmBytes: () => core.memory.buffer.byteLength,
       clock: () => folkClock.now(),
       groundAt: (x, z) => core.ground_at(x, z),
+      roomFloor: (x, z) => core.bay_room_floor?.(x, z),
       tunnelY: (x, z) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000,
       topAt: (x, z) => core.top_at(x, z),
       worldKind: (x, y, z) => core.world_kind(x, y, z),

@@ -2,6 +2,10 @@
 //!
 //!   cargo run --release --example building_rules -- towers out.twr1 < towers.txt
 //!   cargo run --release --example building_rules -- plans out.bpl1 < plans.txt
+//!   cargo run --release --example building_rules -- join-plans out.bpl1 west.bpl1 east.bpl1
+//!   cargo run --release --example building_rules -- read out.twr1 > towers.txt
+//!
+//! `read` prints a tower section back as the rows that make it, for offline tools that are not Rust (sf/far/towers.py).
 //!
 //! Decimal world decimetres, words split on spaces, `#` to the end of a line is a comment. A key is 16 hex digits.
 //! `v` lines are the survey's own corners in their order, holes and repeats included, one a line.
@@ -18,7 +22,7 @@
 //! its line and nothing is written.
 use std::io::Read;
 use village_core::bay::building_rules::{
-    PlanRecord, Tier, Tower, decode_plans, decode_towers, encode_plans, encode_towers, outline,
+    MAX_PLANS, PlanRecord, Tier, Tower, decode_plans, decode_towers, encode_plans, encode_towers, outline,
 };
 use village_core::houses::record;
 
@@ -91,6 +95,25 @@ fn towers(text: &str) -> Result<(Vec<u8>, usize)> {
     }
 }
 
+/// The rows of a whole tower section: `towers` makes the same bytes of them again.
+fn read(wire: &[u8]) -> Result<String> {
+    let Some((all, [])) = decode_towers(wire) else { return Err("not one sound tower section".into()) };
+    let mut out = String::new();
+    for Tower { key, base, root, tiers } in &all {
+        let [root_tier, rest @ ..] = &tiers[..] else { return Err("a tower without its root tier".into()) };
+        out += &format!("tower {key:016x} {base} {}\n", root_tier.top);
+        for [x, z, flags] in root {
+            out += &format!("v {x} {z} {flags}\n");
+        }
+        for Tier { parent, top, ring } in rest {
+            let parent = parent.ok_or("a setback without a parent")?;
+            let ring: String = ring.iter().map(|[x, z]| format!(" {x} {z}")).collect();
+            out += &format!("tier {parent} {top}{ring}\n");
+        }
+    }
+    Ok(out)
+}
+
 fn plans(text: &str) -> Result<(Vec<u8>, usize)> {
     let start = |words: &[&str]| {
         let (k, floor, roof, core) = match words {
@@ -115,7 +138,33 @@ fn plans(text: &str) -> Result<(Vec<u8>, usize)> {
     }
     all.sort_by_key(|(_, (p, _))| p.key);
     unique(all.iter().map(|(line, (p, _))| (*line, p.key)))?;
-    let all: Vec<_> = all.into_iter().map(|(_, (p, _))| p).collect();
+    pack_plans(all.into_iter().map(|(_, (p, _))| p).collect())
+}
+
+/// Keep every tile copy of a building together in the fitter. A repeated key here
+/// means two batches made an independent decision, even when the rows agree.
+fn join_plans(parts: impl IntoIterator<Item = Result<Vec<u8>>>) -> Result<(Vec<u8>, usize)> {
+    let mut all = Vec::new();
+    for (i, part) in parts.into_iter().enumerate() {
+        let Some((mut rows, [])) = decode_plans(&part?) else {
+            return Err(format!("batch {} is not one whole plan section", i + 1));
+        };
+        if all.len() + rows.len() > MAX_PLANS {
+            return Err("too many plans for one section".into());
+        }
+        all.append(&mut rows);
+    }
+    if all.is_empty() {
+        return Err("no plans to join".into());
+    }
+    all.sort_unstable_by_key(|p| p.key);
+    if let Some(row) = all.windows(2).find(|pair| pair[0].key == pair[1].key) {
+        return Err(format!("key {:016x} occurs in more than one batch", row[0].key));
+    }
+    pack_plans(all)
+}
+
+fn pack_plans(all: Vec<PlanRecord>) -> Result<(Vec<u8>, usize)> {
     let wire = encode_plans(&all).ok_or("too many plans for one section")?;
     match decode_plans(&wire) {
         Some((got, [])) if got == all => Ok((wire, all.len())),
@@ -136,13 +185,29 @@ fn unique(keys: impl Iterator<Item = (usize, u64)>) -> Result<()> {
 
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [mode, path] = &args[..] else { return Err("usage: building_rules towers|plans <out> < rows.txt".into()) };
+    let usage = "usage: building_rules towers|plans <out> < rows.txt, read <towers>, or join-plans <out> <batch> ...";
+    let [mode, path, inputs @ ..] = &args[..] else { return Err(usage.into()) };
+    if mode == "join-plans" {
+        let parts = inputs.iter().map(|file| std::fs::read(file).map_err(|e| format!("{file}: {e}")));
+        let (wire, n) = join_plans(parts)?;
+        std::fs::write(path, &wire).map_err(|e| format!("{path}: {e}"))?;
+        println!("{n} plans, {} bytes", wire.len());
+        return Ok(());
+    }
+    if !inputs.is_empty() {
+        return Err(usage.into());
+    }
+    if mode == "read" {
+        let wire = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        print!("{}", read(&wire)?);
+        return Ok(());
+    }
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text).map_err(|e| e.to_string())?;
     let (wire, n) = match mode.as_str() {
         "towers" => towers(&text)?,
         "plans" => plans(&text)?,
-        _ => return Err(format!("no mode `{mode}`: towers or plans")),
+        _ => return Err(usage.into()),
     };
     std::fs::write(path, &wire).map_err(|e| format!("{path}: {e}"))?;
     println!("{n} {mode}, {} bytes", wire.len());
@@ -153,5 +218,45 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("building_rules: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batches_reproduce_one_fit_and_never_decide_the_same_building_twice() {
+        let mut rows = [0, 100, 300].map(|x| PlanRecord {
+            key: record::key([x, 5], [x + 60, 45]),
+            outline: 7,
+            floor: -4,
+            roof: 130,
+            core: (x != 0).then_some([x + 20, 15]),
+        });
+        rows.sort_by_key(|p| p.key);
+        let a = encode_plans(&[rows[0], rows[2]]).unwrap();
+        let b = encode_plans(&rows[1..2]).unwrap();
+        let got = join_plans([Ok(b.clone()), Ok(encode_plans(&[]).unwrap()), Ok(a.clone())]).unwrap();
+        assert_eq!(got, (encode_plans(&rows).unwrap(), 3));
+        assert!(join_plans([Ok(a.clone()), Ok(a.clone())]).unwrap_err().contains("more than one batch"));
+        assert!(join_plans([Ok(a.clone()), Ok(b[1..].to_vec())]).is_err());
+        assert!(join_plans([Ok([a, b].concat())]).is_err());
+        assert!(join_plans([Err("missing file".into())]).is_err());
+        assert!(join_plans([]).is_err());
+    }
+
+    #[test]
+    fn a_section_reads_back_as_the_rows_that_make_it() {
+        // A courtyard, a setback and a deck on that setback.
+        let key = record::key([100, 200], [300, 400]);
+        let rows = format!(
+            "tower {key:016x} 30 204\nv 100 200 1\nv 300 200 0\nv 300 400 0\nv 100 400 4\nv 120 220 0\nv 140 220 0\n\
+             v 140 240 0\nv 120 240 4\ntier 0 335 160 260 160 380 280 380 280 260\ntier 1 381 180 280 180 300 200 300 200 280\n"
+        );
+        let (wire, n) = towers(&rows).unwrap();
+        assert_eq!((n, read(&wire).unwrap()), (1, rows));
+        assert!(read(&wire[..wire.len() - 1]).is_err());
+        assert!(read(&[&wire[..], b"BPL1"].concat()).is_err());
     }
 }

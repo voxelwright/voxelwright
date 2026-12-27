@@ -127,8 +127,11 @@ const sign = (key) => createHash('sha256').update(`${PACKED}\n${owner.get(key)}$
 
 // ── What changed since the last packing ──
 const before = existsSync(join(out, 'far.json')) && existsSync(join(out, 'far.state.json')) ? { ...JSON.parse(readFileSync(join(out, 'far.json'), 'utf8')), sources: JSON.parse(readFileSync(join(out, 'far.state.json'), 'utf8')) } : null
+// Older releases group band 1 without deltas. Reproduce their bytes for offline comparisons.
+const plainBand1 = process.argv.includes('--plain-band1')
+if (plainBand1 && (!arg('out', null) || existsSync(join(out, 'far.json')))) throw new Error('use a fresh output folder for a legacy comparison')
 /** How this packs a tile (the FAR1 object's own layout): raised when it changes, so every tile is packed again. */
-const PACKED = 6
+const PACKED = plainBand1 ? '6-plain' : 6
 // The listing is the release manifest's `far` (engine/sf/release.md, version 1); what each tile was made from is
 // kept beside it in far.state.json, for packing again only what changed.
 const listing = { version: 1, size: SIZE, bands: BANDS, lods: LODS, tiles: {} }
@@ -243,7 +246,7 @@ for (let at = 0; at < todo.length; at += BATCH) {
       let o = 0
       for (const c of chunks) { all.set(new Uint8Array(c.buffer), o); o += c.byteLength }
       // Only band 1 uses the delta layout. Its sort stays inside each measured LOD prefix.
-      const body = packFaces({ version: 1, sections, styles: meta.styles, sun: ['place', 'both'].includes(owner.get(key)) ? meta.sun : null, grouped: true }, all, band === 1)
+      const body = packFaces({ version: 1, sections, styles: meta.styles, sun: ['place', 'both'].includes(owner.get(key)) ? meta.sun : null, grouped: true }, all, band === 1 && !plainBand1)
       const path = `far/${band}/${key}.far`
       mkdirSync(join(out, 'far', String(band)), { recursive: true })
       writeFileSync(join(out, path), body)

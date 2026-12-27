@@ -186,7 +186,7 @@ export function* shopJoinerySteps(
 
         // The backing sits inside the painted piers. Only a gap at the
         // edge of a recessed sash should expose this layer.
-        wrap(26, 0.45, height - 4, -0.76)
+        if (!(flags & 4)) wrap(26, 0.45, height - 4, -0.76)
         wrap(15, 0, 1.65, 2.95)
         wrap(14, 0, 0, 1.22, 1.73)
         wrap(13, height - 5.7, height + 0.1, 4.25)
@@ -244,7 +244,9 @@ export function* shopJoinerySteps(
         face(14, 0, height - 0.6, height - 0.6, 3.1, h + 2.8, 3.6)
       } else if (form === 11) {
         const frame = 0.79 * h
-        face(11, 0, -0.42, height + 0.21, 0.84, frame)
+        // The voxel pane looks into the actual room. A painted sash here
+        // would hide it, even after the player broke the glass.
+        if (!(flags & 4)) face(11, 0, -0.42, height + 0.21, 0.84, frame)
         face(12, 0, -1.45, 0.02, 2.16, frame + 0.4)
         face(15, 0, height - 0.13, height + 0.96, 1.4, frame + 0.36)
         face(14, 0, -1.45, -1.45, 0.78, frame + 0.4, 1.38)
@@ -266,7 +268,7 @@ export function* shopJoinerySteps(
           }
         }
       } else {
-        face(form, 0, -0.6, height + 0.75, 1.22, h + 0.3)
+        if (form !== 10 || !(flags & 4)) face(form, 0, -0.6, height + 0.75, 1.22, h + 0.3)
         face(12, 0, -1.45, 0.04, 2.15, h + 0.96)
         face(15, 0, height - 0.14, height + 1.54, 2.05, h + 1.0)
         face(14, 0, -1.45, -1.45, 0.94, h + 0.96, 1.22)

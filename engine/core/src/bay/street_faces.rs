@@ -1,5 +1,6 @@
 //! Nearby joinery is drawn on the actual wall planes. A row of surveyed bays can
 //! have a dozen short returns at the parapet but just one shop at street level.
+use super::frontage::Doorway;
 use super::segments::{Family, Use};
 use super::{Building, Pack, RoofEdge, STATE, WindowStyle, landmark_near, landmark_on_wall, pick};
 use std::cell::RefCell;
@@ -22,11 +23,12 @@ pub struct StreetFace {
 }
 
 impl StreetFace {
-    pub(super) fn edit_bounds(&self, x: i32, z: i32) -> ([i32; 3], [i32; 3]) {
+    /// How far the drawn piece goes past its width, left and right, below its foot and above it.
+    fn margins(&self) -> (f32, f32, f32, f32) {
         // Project the two ends separately. The rail's mitres extend along
         // the street, whereas its projection extends perpendicular to it.
         // Dimensions are in cells, matching the outer panels in shop-joinery.
-        let (left, right, below, above) = match self.form as i32 {
+        match self.form as i32 {
             // The downhill return reaches -4. The cap ends at +38.01.
             // The enamel blade starts in its own band at +39.
             0 => (0.0, 0.0, 4.0, 38.01),
@@ -45,7 +47,11 @@ impl StreetFace {
                  if self.canopy > 0.0 { 4.25 } else { lip }, 0.0, self.height + 2.3)
             }
             _ => (0.0, 0.0, 0.0, self.height),
-        };
+        }
+    }
+
+    pub(super) fn edit_bounds(&self, x: i32, z: i32) -> ([i32; 3], [i32; 3]) {
+        let (left, right, below, above) = self.margins();
         let mut face = *self;
         let shift = (right - left) * 0.5;
         face.x += self.nz * shift;
@@ -126,6 +132,55 @@ pub(super) fn crosses<const SAMPLE_KNOTS: bool>(a: (f32, f32), b: (f32, f32), mu
         }
         if step_u { u += du; }
         if step_v { v += dv; }
+    }
+}
+
+/// Takes what the real door of an open building took, and what would hang in its way, out of the faces from `first` on.
+/// A course along the wall stops at both jambs. Every other piece is one opening or one front, and goes whole.
+pub(super) fn clear_way(door: &Doorway, eye: [i32; 2], faces: &mut Vec<StreetFace>, first: usize) {
+    for f in faces.split_off(first) {
+        let at = [f64::from(eye[0]) + f64::from(f.x), f64::from(eye[1]) + f64::from(f.z)];
+        let Some((u, turn)) = door.place(at, [f.nx, f.nz]) else {
+            faces.push(f);
+            continue;
+        };
+        let half = f.width * 0.5 * turn.abs();
+        let opening = match f.form as i32 {
+            10 => Some(half - 1.35),
+            11 | 17 | 25 => Some(half),
+            _ => None,
+        };
+        if opening.is_some_and(|half| door.took([u - half, u + half], f.ground as i32 + 1)) {
+            continue;
+        }
+        let (left, right, mut below, above) = f.margins();
+        if f.form == 11.0 {
+            // The page hangs a moulding under the sill only where the apron has room for it.
+            below = if f.canopy >= 7.0 { 8.3 } else { 1.45 };
+        }
+        let (before, after) = if turn > 0.0 { (left, right) } else { (right, left) };
+        let lane = [u - half - before * turn.abs(), u + half + after * turn.abs()];
+        if !door.blocked(lane, [f.ground - below, f.ground + above]) {
+            faces.push(f);
+        } else if matches!(f.form as i32, 13 | 19 | 24) {
+            let [lo, hi] = door.gap();
+            for (from, to) in [(u - half, lo.min(u + half)), (hi.max(u - half), u + half)] {
+                if to - from < 0.8 {
+                    continue;
+                }
+                let shift = ((from + to) * 0.5 - u) * turn;
+                // The mitre stays at the corner of the building. The cut end is square.
+                let page_left = (from == u - half) == (turn > 0.0);
+                faces.push(StreetFace {
+                    x: f.x + f.nz * shift,
+                    z: f.z - f.nx * shift,
+                    width: to - from,
+                    canopy: if page_left { f.canopy } else { 0.0 },
+                    glass: if page_left { 0.0 } else { f.glass },
+                    ..f
+                });
+            }
+        }
     }
 }
 
@@ -380,6 +435,9 @@ pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
                     let n = out.len();
                     if b.ground_floor == 1 {
                         runs(p, b, [x, z], out);
+                        if let Some(door) = Doorway::of(p, b) {
+                            clear_way(&door, [x, z], out, n);
+                        }
                     }
                     if b.home || b.ground_floor == 1 || b.traits.has_any() || !p.segments_for(b.first, b.count).is_empty() {
                         joinery(p, b, [x, z], out);
@@ -450,8 +508,10 @@ pub extern "C" fn bay_street_face_count() -> usize {
 // The same bays and window openings as the voxels, in the wall's own plane.
 // The page adds the small mouldings without inventing another window grid.
 pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
-    use super::{Probe, bay_window_layout, frontage, projected_module, stoop_spec, window_glass};
+    use super::{Probe, bay_window_layout, frontage, opening_layout, projected_module, stoop_spec, window_glass};
     const RANGE: f32 = 720.0;
+    let doorway = Doorway::of(pack, b);
+    let first_face = out.len();
     let mut ring_start = b.first;
     let mut ring_end = b.first;
     let mut cut = b.first;
@@ -605,9 +665,16 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 escape_min: 0,
             };
             frontage::fit(pack, b, &mut p);
+            if b.has_rooms() {
+                // The painted faces have the rows the cells have.
+                STATE.with(|st| frontage::clear_street(&st.packs.borrow(), pack, b, &mut p));
+            }
             p
         };
         let mid = sample(long * 0.5);
+        let door = doorway.as_ref().filter(|d| d.edge == edge);
+        // A painted way in that the real door replaced is plain wall again.
+        let walled = |u: f32, half: f32| door.is_some_and(|d| d.took([u - half, u + half], b.base + 1));
         // At depth d two parallel offsets of meeting walls intersect at
         // d * tan(turn / 2) beyond the original corner. Carry both mitres
         // with the rail. Ignore recesses and very sharp, unbounded spikes.
@@ -709,7 +776,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                         gaps.push(s.span());
                     }
                 }
-                if let Some(spec) = stoop_spec(b, &mid, eave - high) {
+                if let Some(spec) = stoop_spec(b, &mid, eave - high).filter(|s| !walled(s.center, s.half_w)) {
                     gaps.push((spec.center - spec.half_w, spec.center + spec.half_w));
                 }
                 if a[2] >> 24 & 4 != 0 {
@@ -721,12 +788,13 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 for idx in 0..count {
                     let u = centre(idx);
                     let p = sample(u);
-                    if p.house.garage.is_some() {
+                    if p.house.garage.is_some() && !walled(u, 15.8) {
                         gaps.push((u - 15.7, u + 15.7));
                     } else if let Some(wb) = bay_window_layout(b, &p, 0, top, 0) {
                         let (x, z) = at(u);
                         if wb.door != 0
                             && wb.has_opening
+                            && !walled(u, wb.half)
                             && pack.ground(eye[0] + x.floor() as i32, eye[1] + z.floor() as i32) < b.base + wb.eff_head
                         {
                             gaps.push((u - wb.half, u + wb.half));
@@ -836,9 +904,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
             let entry = stoop_spec(b, &p, top - grade)
                 .map(|s| (s.center, s.half_w + 3.5))
                 .or_else(|| (a[2] >> 24 & 8 != 0).then(|| (frontage::paired_entry(p.long), frontage::ENTRY_HALF)));
-            let base = p
-                .shop
-                .map_or(b.storey.max(p.house.bay_base), |s| s.bay_base);
+            let ends = frontage::bay_ends(b, &p, top);
             let mut clad = false;
             // Anchor upper-storey StreetFace frames (`form 10.0 / 11.0 / 26.0`) to the exact same
             // `upper_storey_band` used by `detail.rs` and `frontage.rs` when `ARC1` `floors` is set (#2580).
@@ -864,7 +930,16 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 if bottom + band_storey <= grade || bottom >= top - 9 {
                     continue;
                 }
-                let Some(wb) = bay_window_layout(b, &p, up, top, up - grade) else {
+                let bay = ends
+                    .filter(|&[_, end]| bottom < end)
+                    .and_then(|ends| Some((ends, projected_module(b, &p, up.min(ends[1] - 4), top, up - grade)?)));
+                // A sash in a bay can fit where the flat one behind it does not.
+                let wb = if bay.is_some() {
+                    opening_layout(b, &p, up, top, up - grade, b.has_rooms())
+                } else {
+                    bay_window_layout(b, &p, up, top, up - grade)
+                };
+                let Some(wb) = wb else {
                     continue;
                 };
                 let glass =
@@ -874,12 +949,13 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     z,
                     glass,
                     form: 10.0,
+                    // The sash and the canted bay carry the same flag.
+                    // Keep their mouldings, leave the glass to the building.
+                    edited: if b.has_rooms() { 4.0 } else { 0.0 },
                     seed: (b.seed + idx as u32 * 3 + floor as u32 * 7) as f32,
                     ..face
                 };
-                if let Some((_, centre, half, canted, _)) =
-                    projected_module(b, &p, up.min(top - 4), top, up - grade)
-                {
+                if let Some(([base, top], (_, centre, half, canted, _))) = bay {
                     if !canted || (centre - along).abs() > 0.15 {
                         continue;
                     }
@@ -889,6 +965,11 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                         continue;
                     }
                     let (span, flat, projection) = frontage::profile(half);
+                    // A bay over the real door starts where the wall is whole again, on all three faces alike.
+                    let foot = door.map_or(base, |d| d.above([along - span, along + span], b.base + base) - b.base);
+                    if top - foot < 10 {
+                        break;
+                    }
                     // The three painted faces run uninterrupted from the
                     // support to the eaves. Keep each sash as a separate
                     // opening so that it retains its own light and damage.
@@ -896,12 +977,15 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                         if !clad {
                             out.push(StreetFace {
                                 form: 26.0,
-                                ground: (b.base + base) as f32,
-                                height: (top - base) as f32,
+                                ground: (b.base + foot) as f32,
+                                height: (top - foot) as f32,
                                 canopy: side,
                                 glass: (frontage::paint(b, &p) >> 8) as f32,
                                 ..plane
                             });
+                        }
+                        if foot > base && sill < foot + 3 {
+                            return;
                         }
                         // Leave room for the return of the roof soffit.
                         let inset = if head >= top - 7 && head - sill >= 13 {
@@ -911,7 +995,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                         };
                         // Only the first sash can have a tall blind apron
                         // above a shop. Later aprons end at their own floor.
-                        let apron = sill - if clad { bottom } else { base };
+                        let apron = sill - if clad { bottom.max(foot) } else { foot };
                         out.push(StreetFace {
                             ground: (b.base + sill) as f32,
                             height: (head - sill - inset) as f32,
@@ -993,6 +1077,9 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 });
             }
         }
+    }
+    if let Some(door) = &doorway {
+        clear_way(door, eye, out, first_face);
     }
 }
 

@@ -1023,6 +1023,8 @@ pub(super) struct Pack {
     pub(super) lows: Vec<i16>,
     pub(super) highs: Vec<i16>,
     pub(super) form_caps: Vec<i16>,
+    /// Lowest occupied plate. Below this, the terrain fast path still applies.
+    pub(super) lowest_floor: Option<i32>,
     pub(super) coarse_roofs: coarse_roofs::CoarseRoofs,
     pub(super) bw: i32,
     /// Per-building fitted parametric roofs (`len() == buildings.len()` when enabled, else empty; #1108).
@@ -1773,6 +1775,7 @@ impl Pack {
             + self.form_caps.capacity() * 2
             + self.coarse_roofs.heap_bytes()
             + self.buildings.iter().filter(|b| b.form.is_some()).count() * size_of::<envelope::Form>()
+            + self.buildings.iter().filter(|b| b.has_rooms()).count() * size_of::<envelope::Rooms>()
             + self.roofs.capacity() * std::mem::size_of::<FittedRoof>()
             + self.roof_boxes.capacity() * std::mem::size_of::<RoofBox>()
     }
@@ -1787,6 +1790,7 @@ pub(super) fn recycle_pack(mut pack: Pack) {
     }
     // Never pin an old world's measured towers or room plans in the reuse pool.
     pack.form_caps.clear();
+    pack.lowest_floor = None;
     pack.coarse_roofs.clear();
     pack.buildings.clear();
     // Keep up to two recycled packs (6 MiB total) on page/mover cores so diagonal tile crossings reuse rasters
@@ -2592,7 +2596,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             *slot = len;
         }
     }
-    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), form_caps: Vec::new(), coarse_roofs: Default::default(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
     p.read_segments(tail)?;
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).

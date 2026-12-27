@@ -194,14 +194,36 @@ ordered outline and courtyard cuts on each tile. Both the cells a player sees up
 queries use the same vertical bands. A taller shaft extends the sector bounds. Dropping the section
 restores the original survey. A building cannot also be replaced by an `HSE1` lot.
 
+A `BPL1` section can open the building and fit a stair through the podium into a taller shaft. At street level the door, landing, floors and walls are part of the 10 cm city. A broken window opens into the existing room. Clearing a voxel records the cut alone. A plan does not allocate a grid for each floor. Distant views keep the shell.
+
+The page's older walk-in shops, real shopfronts, garages and showroom keep out of these buildings
+(`engine/core/src/bay/room_guard.rs`). A business pinned to the front of a selected building therefore
+opens no separate room, so its plan has to supply the shop. Choosing a building that holds one of the
+page's garages closes that garage and removes its map pin. If it is the garage of a delivery under way, the
+delivery ends, and the opening lets the player out into the city. A closed showroom takes its cars with it. The
+heist is not offered while the showroom or its delivery garage is known to be closed. Leave both buildings out of
+a selection to keep those stories. A missing tile closes nothing. The room is laid once the tile is in. A closed one
+opens again if the building goes.
+
+The guard covers new cuts. It cannot remove a shell already recorded in a saved
+world or one sent by a client that lacks it. Verify with `npm --prefix engine run check -- --only room-guard,garages,heist,intro-chase`.
+
+Both the showroom and garage driving checks load the installed selection before fitting a bay. Run `node games/voxels-world/test/sf-garage-doors.mjs --dist "$OUT"` and `node games/voxels-world/test/sf-showroom.mjs --dist "$OUT"` against the candidate. A missing rules file on a selected release stops both checks.
+
 Use the native writer in `engine/core/examples/building_rules.rs` for private input. To stage a separate
-world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. It has `version` 1, `source` equal to the original survey release digest, and a `towers` object
-with `file` relative to the selection and `sha256` of those bytes. The ship core must accept the entire
-rules pack. The build loads the authored landmarks into the full offline core before checking each fine tile against its digest.
+world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply `towers`, `plans` or both.
+Each object has a `file` relative to the selection and the `sha256` of those bytes. The ship core must accept the entire
+rules pack. The build loads tunnel reservations and authored landmarks into the full offline core before checking each fine tile against its digest.
 It refuses missing keys and any copy whose final boundary, after neighbour placement, no longer
-matches. The production core carries no verification history. Coarser tiles retain the original
+matches. For plans, the fitted stair, floor heights and entrance have to agree on every copy, even where the building occupies a different row in its tile. The comparison uses local wall numbers and checks the entrance materials. It allows a change in the tint picked from neighbouring buildings. The production core carries no verification history. Coarser tiles retain the original
 survey except for occupied cells inside a tower, outside authored landmarks and bridges.
 Private source records and imagery stay out of the build.
+
+The selection may also carry a `far` object with the `file` and `sha256` of a far model delta, made by
+`engine/sf/far/towers.py` from the same `TWR1` bytes ([far README](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/README.md#the-skyline-of-measured-towers)).
+The build then replaces those far bands in its own copy and records the delta's digest as `buildings.farSha256`.
+It refuses a delta made for another release or other towers. Photographed tiles, the first view and landmarks
+keep their faces. Without the object the far model is the survey's.
 
 The new manifest binds that pack's digest and source release. A change of geometry gives the world
 a new release digest, even when every survey tile stays the same. A required rules file that goes
@@ -210,8 +232,10 @@ releases without that requirement. An offline install checks that the inventory 
 file. When the player reopens an older install, the page reads the rule requirement from the saved
 manifest after checking its digest. The storefront and garage checks verify the survey pin, manifest
 and rules together for a measured trial. To roll back, select the earlier complete world and its save.
-Verify with `npm --prefix engine run check -- --only building-release,stream-packs` and
-`cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers` before a city trial.
+Verify with `npm --prefix engine run check -- --only building-release,building-damage,building-skyline,walk-stairs,stream-packs` and
+`cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers bay::tests::occupied` before a city trial.
+Check real routes in the built world before promoting a selection. A successful build proves that each
+tile accepts its plans. It cannot prove the player can climb the stair or reach the front from across the street.
 
 ### Whole buildings
 

@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { mergedFar, placeFarDelta } from './far/delta.mjs'
 import { placeLandmarks } from './landmarks.mjs'
 import { give, openCore } from './houses.mjs'
 
@@ -23,13 +24,12 @@ export function checkBuildingIdentity(pointer, manifestBytes, rules, pin) {
 
 /**
  * A private selection names its input survey plus the immutable tower
- * section. The shipping core checks geometry and lot ownership across
+ * and floor sections. The shipping core checks geometry and lot ownership across
  * sections. There is only one reader for the binary formats.
  */
 export function buildingRules(selection, source, rules, corePath) {
   const plan = JSON.parse(readFileSync(selection, 'utf8'))
   if (plan.version !== 1 || plan.source !== source || !/^[a-f0-9]{64}$/.test(source)) throw Error('building selection belongs to another survey')
-  if (plan.plans) throw Error('this core does not yet place BPL1 rooms')
   const sections = [rules]
   for (const [name, magic] of [['towers', 'TWR1'], ['plans', 'BPL1']]) {
     if (!(name in plan)) continue
@@ -50,23 +50,27 @@ export function buildingRules(selection, source, rules, corePath) {
 /** Called only on build's private copy, before any release URLs are made.
  * With --fast its files may be symbolic links. With --place link they may
  * be hard links. Replace directory entries without writing through either.
+ * `far` is the selection's skyline as `readFarDelta` proved it against this
+ * release, or null to keep the old one.
  */
-export function bindBuildings(sf, pointer, manifest, rulesSha256) {
+export function bindBuildings(sf, pointer, manifest, rulesSha256, far = null) {
   const source = pointer.release
   const from = join(sf, 'releases', source)
   if (!/^[0-9a-f]{64}$/.test(source) || !/^[0-9a-f]{64}$/.test(rulesSha256) ||
       pointer.manifest !== `releases/${source}/manifest.json` || !lstatSync(from).isDirectory() ||
       sha(readFileSync(join(from, 'manifest.json'))) !== source || manifest.buildings) throw Error('invalid building source manifest')
-  const buildings = { version: 1, source, rulesSha256 }
-  const bytes = JSON.stringify({ ...manifest, buildings }) + '\n'
+  const buildings = { version: 1, source, rulesSha256, ...(far && { farSha256: far.sha256 }) }
+  const listing = far ? { far: mergedFar(manifest.far, far) } : {}
+  const bytes = JSON.stringify({ ...manifest, ...listing, buildings }) + '\n'
   const release = sha(bytes)
   const to = join(sf, 'releases', release)
   if (existsSync(to)) throw Error('derived building release already exists')
   renameSync(from, to)
   rmSync(join(to, 'manifest.json.br'), { force: true })
   rmSync(join(to, 'manifest.json'))
+  if (far) placeFarDelta(to, far)
   writeFileSync(join(to, 'manifest.json'), bytes, { flag: 'wx' })
-  manifest.buildings = buildings
+  Object.assign(manifest, listing, { buildings })
   Object.assign(pointer, { release, manifest: `releases/${release}/manifest.json`, rulesSha256, buildings: 1 })
 }
 
@@ -74,10 +78,11 @@ export function bindBuildings(sf, pointer, manifest, rulesSha256) {
  * neighbouring tiles and lots moved by another placement. The offline
  * core discards each tile immediately. The play core has no audit state.
  */
-export async function checkBuildingTiles(directory, tiles, rules, fullCorePath, heroes, landmarks) {
+export async function checkBuildingTiles(directory, tiles, rules, fullCorePath, heroes, landmarks, tunnels) {
   const core = openCore(fullCorePath)
   if (!core.bay_check_buildings) throw Error('building preflight needs the full offline core')
   await placeLandmarks(core, heroes, landmarks)
+  give(core, tunnels, core.world_tunnel_load, 'tunnel reservation')
   give(core, rules, core.world_rules_load, 'building preflight rules')
   let remaining
   for (const { path, bytes, sha256 } of Object.values(tiles)) {
