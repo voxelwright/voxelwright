@@ -227,10 +227,12 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     albedo = walk.colour;
     n = walk.normal;
     face = walk.face;
-    walkRough = walk.rough;
     // The survey already supplies the bevel. Never shade a voxel riser
     // under a fitted top or turn a reveal back into a tread.
-    if (walkRough >= 0.0) { slope = true; }
+    if (walk.rough >= 0.0) {
+      slope = true;
+      walkRough = walkRoughness(walk, select(pagedSurf.roughness, classRough, classRough >= 0.0 && !bwSmooth));
+    }
   }
   if (HAS_ROAD && ((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let railsOnly = stuff == 7u;

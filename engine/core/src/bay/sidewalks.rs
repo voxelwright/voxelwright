@@ -44,12 +44,21 @@ pub extern "C" fn bay_sidewalks(x: i32, z: i32) -> *const f32 {
 }
 
 // Each record holds a start point, unit tangent, length, chainage and width, all
-// in 10 cm cells. Zero length denotes a crossing pad, pointing along the curb.
+// in 10 cm cells. Zero length denotes a pad, pointing along the curb.
+// Its last word distinguishes a landing (>= -1) from an inset lid or grate.
 const WORDS: usize = 7;
 type Edge = [f32; WORDS];
 
-fn bins([x, z, u, v, len, _, _]: Edge, mut visit: impl FnMut(usize)) {
-    let reach = if len <= 0.0 { 62.0 } else { 52.0 };
+fn bins([x, z, u, v, len, _, width]: Edge, mut visit: impl FnMut(usize)) {
+    let reach = if len == 0. && width < -1. {
+        7.0
+    } else if len <= 0.0 {
+        62.0
+    } else {
+        // Keep the last fitted row, then a metre of blend. The survey
+        // tops out at 40 ft. Unknown frontages use a five-metre course.
+        width.clamp(50., 122.) + 12.
+    };
     let len = len.abs();
     let bin = |a: f32| (a / BIN as f32).floor() as i32;
     let end_x = x + u * len;
@@ -66,6 +75,53 @@ fn bins([x, z, u, v, len, _, _]: Edge, mut visit: impl FnMut(usize)) {
             }
         }
     }
+}
+
+// One possible fitting in nine flags. Pick a whole flag on a straight
+// reach, away from the mitres. Both its seed and its centre are absolute:
+// clipping the edge to a moving index must never shift or replace it.
+fn services(out: &mut Vec<f32>, end: usize, k: &Kerbs, cursor: &mut [usize]) {
+    let mut available = LIMIT.saturating_sub(out.len() + cursor.iter().sum::<usize>());
+    let (x0, z0) = (out[0], out[1]);
+    let r = RADIUS as f32;
+    STATE.with(|st| {
+        let packs = st.packs.borrow();
+        for at in (HEADER..end).step_by(WORDS) {
+            let [a, b, u, v, len, start, width]: Edge = out[at..at + WORDS].try_into().unwrap();
+            if width < 17. || len < 48. {
+                continue;
+            }
+            let (ax, az) = (x0 + a, z0 + b);
+            let projected = (r - a) * u + (r - b) * v;
+            let bay = |s: f32| ((start + s) / 135.).floor() as i32;
+            for i in bay((projected - 940.).max(24.))..=bay((projected + 940.).min(len - 24.)) {
+                let pick = super::hash(ax as i32, az as i32, i as u32);
+                let s = 135. * i as f32 + 22.5 + 15. * (pick % 7) as f32 - start;
+                if s < 24. || s > len - 24. {
+                    continue;
+                }
+                let (x, z) = (ax + u * s, az + v * s);
+                let (cx, cz) = (x - 6.3 * v - x0, z + 6.3 * u - z0);
+                if (cx - r).abs().max((cz - r).abs()) > r + 7. {
+                    continue;
+                }
+                let Some(p) = super::pick(&packs, x.floor() as i32, z.floor() as i32, 1) else { continue };
+                if !super::landings::Landings::service(p, k, x, z, u, v) {
+                    continue;
+                }
+                let record = [cx, cz, u, v, 0., 0., if pick & 128 == 0 { -2. } else { -3. }];
+                // Optional metalwork must never cost the player a curb.
+                let mut cost = WORDS;
+                bins(record, |_| cost += 1);
+                if cost > available {
+                    return;
+                }
+                available -= cost;
+                bins(record, |i| cursor[i] += 1);
+                out.extend(record);
+            }
+        }
+    });
 }
 
 // Follow the crossing's outward ray to the surveyed edge. The graph often
@@ -310,10 +366,13 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
     // CSR offsets are absolute within this packet. A bin stores one index
     // for each record reaching it, even for a diagonal spanning the city.
     let mut cursor = [0usize; (SIDE * SIDE) as usize];
-    let records = out.len();
     for &edge in out[HEADER..].as_chunks::<WORDS>().0 {
         bins(edge, |i| cursor[i] += 1);
     }
+    if !k.openings.is_empty() {
+        services(out, end, k, &mut cursor);
+    }
+    let records = out.len();
     let mut total = records;
     for (i, n) in cursor.iter_mut().enumerate() {
         out[4 + i] = total as f32;

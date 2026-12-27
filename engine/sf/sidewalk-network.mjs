@@ -111,7 +111,9 @@ export function compare(reference, dist, set) {
       core.area(x, z, 650)
       return streetRecords(core.windowAt(x, z))
     })
-    const cuts = windows[1].filter(r => !r[4])
+    // The two builds share the same crossing and driveway exclusions.
+    // A flush access panel has no grade transition.
+    const cuts = windows[1].filter(r => !r[4] && r[6] >= -1)
     for (const edge of windows[0]) {
       const [px, pz, u, v, length] = edge
       const t = (x - px) * u + (z - pz) * v

@@ -63,6 +63,15 @@ pub(super) struct Landing {
     pub(super) drive: f32,
 }
 
+impl Landing {
+    #[inline]
+    fn distance_squared(self, dx: f32, dz: f32) -> f32 {
+        let end = ((dx * self.u + dz * self.v).abs() - self.drive.max(8.)).max(0.);
+        let depth = ((dz * self.u - dx * self.v).abs() - 3.).max(0.);
+        end * end + depth * depth
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Landings {
     pub(super) cuts: Vec<Landing>,
@@ -147,6 +156,27 @@ impl Landings {
             let tr = p.trunks[i as usize];
             clear(tr[0], tr[1], super::vegetation::stem_radius(tr, 1) + 1.)
         })
+    }
+
+    // An inspection lid needs an unbroken flag. Reserve the same clear
+    // space as a warning panel plus the whole tree well and apron wings.
+    pub(super) fn service(p: &Pack, k: &Kerbs, x: f32, z: f32, u: f32, v: f32) -> bool {
+        let (ix, iz) = (x.floor() as i32, z.floor() as i32);
+        if p.gstep != 10 || p.pw <= 0 || p.return_offset(x, z, 0.) > 0. {
+            return false;
+        }
+        let (cx, cz) = (x - 6.3 * v, z + 6.3 * u);
+        if p.landings.cuts.iter().any(|cut| cut.distance_squared(cx - cut.x, cz - cut.z) < 25. * 25.) {
+            return false;
+        }
+        let patch = p.patch_at(ix, iz);
+        if p.stems.get(patch).iter().any(|&i| {
+            let [a, b, ..] = p.trunks[i as usize];
+            (a as f32 + 0.5 - cx).powi(2) + (b as f32 + 0.5 - cz).powi(2) < 16. * 16.
+        }) {
+            return false;
+        }
+        Self::panel(p, k, Landing { x, z, u, v, drive: 0. })
     }
 
     // A pole or a curb return can claim the nominal centre. Look along
@@ -396,11 +426,7 @@ impl Pack {
         for &i in self.landings.near.get(patch) {
             let c = self.landings.cuts[i as usize];
             let (dx, dz) = (x as f32 - c.x + fx, z as f32 - c.z + fz);
-            let s = (dx * c.u + dz * c.v).abs();
-            let d = dz * c.u - dx * c.v;
-            let end = (s - c.drive.max(8.)).max(0.);
-            let depth = (d - 3.).max(-d - 3.).max(0.);
-            best = best.min(end * end + depth * depth);
+            best = best.min(c.distance_squared(dx, dz));
         }
         best.sqrt() * 0.0625
     }

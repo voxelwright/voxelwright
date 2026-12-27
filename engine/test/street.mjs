@@ -461,12 +461,20 @@ if (parts.includes('walks')) {
 
 if (parts.includes('shots')) {
   const { motion } = await import('../sf/sidewalk-motion.mjs')
-  const { distributions: move, total, shaded, routes } = await motion(dist)
+  const { distributions: move, total, shaded, routes, joins, lids, rear, fade } = await motion(dist)
   const mm = Math.max(move.windowMm.max, move.originMm.max, move.mitreMm.max, move.padMm.max)
   const change = Math.max(move.windowColour.max, move.originColour.max, move.roughness.max, move.normal.max)
   check(routes.length >= 36 && total >= 100000 && shaded >= 0.95 * total && mm <= 0.5,
     `paving and crossing coordinates stay within 0.5 mm through moving windows and origin shifts (${total} hits, worst ${mm} mm)`)
   check(change <= 1 / 255, `stable colour, roughness and normals at 1.5 and 13 m/s (largest channel change ${change})`)
+  const bends = Object.values(joins).filter(q => q.tested).length
+  check(bends >= 12 && move.joinMm?.n >= 60 && move.joinMm.max <= 2,
+    `inside bends meet within 2 mm (${move.joinMm?.n ?? 0} joins at ${bends} sites, largest step ${move.joinMm?.max ?? 'missing'} mm)`)
+  check(lids.grates >= 10 && lids.panels >= 10 && !lids.blocked && !lids.clipped && !lids.stray,
+    `complete service fittings on solid slabs clear of poles and aprons (${JSON.stringify(lids)})`)
+  check(rear.length === 6 && Math.min(...rear) > 0.04,
+    `the last row of a 4.6–12.2 m walk keeps its joints (least linear contrast ${Math.min(...rear).toFixed(3)})`)
+  check(fade <= 1 / 255, `a distant joint fades without a roughness or normal jump (largest channel change ${fade})`)
   console.log('shots: the streets as drawn, measured in the pictures')
   const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'street-check'))
   rmSync(shots, { recursive: true, force: true })

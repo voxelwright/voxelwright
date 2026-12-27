@@ -1,7 +1,13 @@
 import { walkField } from './walk-field.ts'
 
 export const SIDEWALKS = walkField() + /* wgsl */ `
-struct WalkSurface { colour: vec3f, face: vec3f, normal: vec3f, rough: f32 }
+struct WalkSurface { colour: vec3f, face: vec3f, normal: vec3f, rough: f32, weight: f32 }
+
+// Keep the lobe of a wet or grazing reflection continuous where the
+// fitted course gives way to the underlying concrete material.
+fn walkRoughness(w: WalkSurface, base: f32) -> f32 {
+  return mix(base, w.rough, w.weight);
+}
 
 // Project a pixel onto the fitted plane, along the actual joint normal.
 // On a steep descent rd.y alone can be almost zero for a well resolved flag.
@@ -53,7 +59,7 @@ fn walkGutter(p: vec3f, rd: vec3f, dist: f32, n: vec3f) -> Gutter {
 }
 
 fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: vec3f, grade: f32, fast: bool) -> WalkSurface {
-  let bare = WalkSurface(col, normal, normal, -1.0);
+  let bare = WalkSurface(col, normal, normal, -1.0, 0.0);
   let t = distanceToHit / ROAD_UNIT;
   if (t >= 476.0) { return bare; }
   let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT);
@@ -61,15 +67,17 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   let w = walkAt(anchor, p);
   let vertical = grade <= -5.0 || normal.y < 0.5;
   let d = max(w.d, 0.0);
-  if (w.d < -1.35 || d >= 51.0 || (vertical && d > 1.5)) { return bare; }
+  let frontage = clamp(w.width, 50.0, 122.0);
+  if (w.d < -1.35 || d >= frontage + 10.0 || (vertical && d > 1.5)) { return bare; }
 
   let axis = w.axis;
   let inward = acrossWalk(axis);
   let pixel = max(g.pixel * t, 0.009);
-  let projected = vec2f(walkPixel(axis, normal, rd, pixel), walkPixel(inward, normal, rd, pixel));
+  let course = axis * w.course.x + inward * w.course.y;
+  let projected = vec2f(walkPixel(course, normal, rd, pixel), walkPixel(inward, normal, rd, pixel));
   let foot = max(projected.x, projected.y);
   let detail = 1.0 - smoothstep(265.0, 420.0, t);
-  let weight = (1.0 - smoothstep(340.0, 476.0, t)) * (1.0 - smoothstep(41.0, 51.0, d));
+  let weight = (1.0 - smoothstep(340.0, 476.0, t)) * (1.0 - smoothstep(frontage, frontage + 10.0, d));
   let across = max(0.01, projected.y);
   let cap = select(clamp(0.5 + (1.85 - d) / (2.0 * across), 0.0, 1.0), 1.0, vertical);
   let panel = w.warning;
@@ -101,7 +109,7 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
     let curb = mix(lip, red, paint * 0.96);
     let paving = mix(slabBase, curb, cap);
     let inset = select(0.0, clamp(0.5 + rim / (2.0 * foot), 0.0, 1.0), landing);
-    return WalkSurface(mix(col, mix(paving, amber, inset) * (1.0 - 0.52 * grime), weight), face, face, 0.82);
+    return WalkSurface(mix(col, mix(paving, amber, inset) * (1.0 - 0.52 * grime), weight), face, face, 0.82, weight);
   }
 
   // The cap is one cast member. Fitted rows meet it at a narrow isolation
@@ -162,26 +170,24 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
     // light. The normal used for contact, bounce and reprojection stays flat.
     let folded = tool * (0.235 * fitted * (1.0 - cap) * detail);
     let bevel = walkBand(d, 0.135, across) * (1.0 - smoothstep(0.09, 0.36, across));
-    let turn = folded.x * axis + folded.y * inward;
+    let turn = folded.x * normalize(course) + folded.y * inward;
     n = normalize(face + vec3f(turn.x, 0.0, turn.y) + outward * bevel * 0.46);
   } else {
     n = normalize(face + vec3f(0.0, 0.52 * (1.0 - smoothstep(0.02, 0.18, depth)), 0.0));
   }
 
-  // One candidate per service bay, inset within its own flag. A grate
-  // and a smaller access panel have different rims and lifting slots.
-  if (!vertical && w.pad > 400.0 && w.joint > 6.0 && d > 2.3 && d < 10.5 && t < 230.0 && w.width >= 17.0) {
-    let bay = i32(floor(w.station / 135.0));
-    let style = markHash(vec2i(bay, 471));
-    let location = 135.0 * f32(bay) + (1.5 + floor(style * 7.0)) * 15.0;
-    let grate = markHash(vec2i(bay, 725)) > 0.56;
-    let local = vec2f(w.station - location, d - 6.3);
+  // The core fits the whole piece before it can be drawn. A driveway
+  // or a corner must never clip a lid partway through its rim.
+  if (!vertical && w.iron.z > 0.0 && t < 230.0 && foot < 2.0) {
+    let grate = w.iron.z == 3.0;
+    let local = w.iron.xy;
     let h = abs(local);
     let sides = select(vec2f(2.65, 1.72), vec2f(3.53, 2.29), grate);
     let bound = h - sides + 0.22;
     let inside = 0.22 - length(max(bound, vec2f(0.0))) - min(max(bound.x, bound.y), 0.0);
     let width = max(0.023, foot);
-    let mask = clamp(0.5 + inside / (2.0 * width), 0.0, 1.0) * (1.0 - smoothstep(140.0, 230.0, t));
+    let mask = clamp(0.5 + inside / (2.0 * width), 0.0, 1.0) * (1.0 - smoothstep(140.0, 230.0, t))
+      * (1.0 - smoothstep(0.7, 2.0, width));
     let ribs = walkBand((fract(local.x / 0.47 + 0.5) - 0.5) * 0.47, 0.091, projected.x);
     let recess = walkBand(h.x - sides.x * 0.69, 0.28, projected.x) * walkBand(h.y, 0.13, projected.y);
     let line = markBand(inside, 0.13, 0.28, width);
@@ -203,6 +209,6 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
     concrete = mix(concrete, yellow, field);
     rough = mix(rough, 0.68, field);
   }
-  return WalkSurface(mix(col, concrete, weight), face, normalize(mix(normal, n, weight)), rough);
+  return WalkSurface(mix(col, concrete, weight), face, normalize(mix(normal, n, weight)), rough, weight);
 }
 `
