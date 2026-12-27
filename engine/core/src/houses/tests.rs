@@ -2063,6 +2063,58 @@ fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
 mod shops;
 
 #[test]
+fn recessed_apartment_entry_lights_the_stair_between_garages() {
+    use crate::kinds::{GLASS, WOOD, material};
+
+    let mut ground = level_ground(200);
+    ground[record::FRONT] = [0, 40, 80, 120, 160, 200, 240, 280, 320];
+    let mut site = data_site(HouseStyle::StuccoApartment, [2200, 1600], 3, 3, HouseTrade::Garages, 0, 36, 0, 0, 81, ground);
+    site.extras.entry_style = EntryStyle::RecessedAlcove as u8;
+    for (lot, door, sign) in [(site.clone(), 13.75, 1.0), (site.mirrored(), 8.25, -1.0)] {
+        let h = make(&lot);
+        let at = |x: f32, y: f32, z: i32| material(h.kind_at((door + sign * x, (z as f32 + 0.5) / Q), 2.0 + y, 0.025));
+        // Sight lines from the street through both sidelights into the same open hall.
+        for x in [-0.75, 0.75] {
+            assert!((0..16).all(|z| at(x, 0.5, z) != 0), "open gap below recessed glazing");
+            for y in [1.2, 1.6, 1.9] {
+                let pane: Vec<_> = (-10..56).filter(|&z| at(x, y, z) != 0).collect();
+                assert!(!pane.is_empty() && pane.iter().all(|&z| (12..16).contains(&z) && at(x, y, z) == GLASS), "blocked sidelight at {x}, {y}: {pane:?}");
+            }
+        }
+        // A clear 80 cm path under the transom, with the first flight just beyond.
+        for x in -4..=4 {
+            for y in 1..=20 {
+                assert!((-6..56).all(|z| at(x as f32 * 0.1, y as f32 * 0.1, z) == 0));
+            }
+        }
+        assert!((0..32).any(|z| at(0.0, 2.4, z) == GLASS));
+        assert!((100..120).any(|z| at(-0.5, 0.1, z) != 0));
+        for x in [-10.45, -4.15, 4.65] {
+            assert_eq!(at(x, 0.8, 4), WOOD, "sectional garage door at {x}");
+        }
+    }
+}
+
+#[test]
+fn recessed_apartment_entry_keeps_the_narrow_portal_when_space_is_reserved() {
+    use crate::kinds::{GLASS, material};
+
+    let mut site = data_site(HouseStyle::StuccoApartment, [1600, 1600], 3, 1, HouseTrade::Garages, 0, 36, 0, 0, 81, level_ground(0));
+    site.extras.entry_style = EntryStyle::RecessedAlcove as u8;
+    let mut low = site.clone();
+    low.eave_2dm = 57; // 3.3 m ground storey, including the slab and belt
+    let mut planter = site.clone();
+    planter.extras.ornament2 = record::ORN2_PLANT;
+    let mut fascia = site;
+    fascia.extras.ornament2 = record::ORN2_FASCIA;
+    for lot in [low, planter, fascia] {
+        let h = make(&lot);
+        assert_ne!(h.kind_at((8.75, 0.1), 1.5, 0.025), 0, "wall beside the old opening");
+        assert_eq!(material(h.kind_at((8.0, 0.7), 2.4, 0.025)), GLASS, "original recessed transom");
+    }
+}
+
+#[test]
 fn garage_side_access_follows_rooms_and_grade() {
     use crate::kinds::{GLASS, WOOD, material};
     use record::SideGround;
@@ -2158,6 +2210,58 @@ fn shallow_side_garage_reserves_the_corner_even_without_a_bay() {
     let (start, bays) = common::side_bays(260, 116);
     assert_eq!(start, 112);
     assert_eq!(bays.collect::<Vec<_>>(), [(172, 88)]);
+}
+
+#[test]
+fn recessed_doors_clear_the_first_tread() {
+    use record::{EntryStyle, HouseTrade};
+    // A short hall starts its stair 1.5 m inside the front. The other corner
+    // puts both the flight and its entrance on the opposite hand.
+    let mut blocked = Vec::new();
+    for entry in [EntryStyle::RecessedAlcove, EntryStyle::ModernSide] {
+        for (streets, hand) in [(0b011, 1.0), (0b101, -1.0)] {
+            for trade in [HouseTrade::Garages, HouseTrade::Lobby, HouseTrade::Grocery] {
+                let mut site = data_site(HouseStyle::ModernFlat, [1350, 850], 1, streets, trade, 0, 0, 32, 0, 17, level_ground(40));
+                site.extras.entry_style = entry as u8;
+                let h = make(&site);
+                // Quarter cells relative to the door centre and the level pavement.
+                let door = if hand > 0.0 { 5.0 } else { 8.5 };
+                let at = |u: i32, o: i32, y: i32| {
+                    let mid = |q: i32| (q as f32 + 0.5) / Q;
+                    h.kind_at((h.origin[0] + door + hand * mid(u), h.origin[1] + mid(o)), 0.4 + mid(y), 0.025)
+                };
+                if entry == EntryStyle::RecessedAlcove {
+                    // The open leaf's glazing must not cut through either jamb.
+                    for u in [-22, 21] {
+                        for o in 24..32 {
+                            let jamb = at(u, o, 44);
+                            assert!(jamb != 0 && crate::kinds::material(jamb) != crate::kinds::GLASS, "hollow or glazed jamb at {u},{o}");
+                        }
+                    }
+                }
+                assert_ne!(at(-15, 62, 2), 0, "missing first tread");
+                assert_eq!(at(-15, 55, 2), 0, "expected level approach");
+                // Half a metre clear over the approach and tread, and room to turn
+                // into the opposite foyer doorway centred at 74 q.
+                let clear = |u: i32, o: i32| (28..68).all(|y| at(u, o, y) == 0);
+                if !(-30..-10).all(|u| (44..69).all(|o| clear(u, o))) {
+                    blocked.push((entry, hand, trade, "stair"));
+                } else if !(10..30).all(|u| (66..82).all(|o| clear(u, o))) {
+                    blocked.push((entry, hand, trade, "foyer"));
+                } else {
+                    let length = match (entry, trade) {
+                        (EntryStyle::RecessedAlcove, HouseTrade::Lobby) => 42,
+                        (EntryStyle::RecessedAlcove, _) => 38,
+                        (_, HouseTrade::Lobby) => 44,
+                        (_, HouseTrade::Garages) => 42,
+                        _ => 40,
+                    };
+                    assert!((16..25).any(|u| (20..20 + length).all(|o| at(u, o, 8) != 0)), "{entry:?} missing leaf");
+                }
+            }
+        }
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
 }
 
 #[test]

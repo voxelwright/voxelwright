@@ -754,8 +754,12 @@ fn hung(sort: Sort, seed: u32) -> Fitting {
 /// A panelled street door `w` wide and `h` high in the wall at o = 0, with glass in its upper half and a light over it. Its
 /// leaves stand open to the room, folded back to the sides: a house is walked into.
 pub fn street_door(b: &mut Builder, p: &Paint, w: i16, h: i16, leaves: i16) -> u16 {
+    panelled_door(b, p, w, h, leaves, WALL - 2)
+}
+
+fn panelled_door(b: &mut Builder, p: &Paint, w: i16, h: i16, leaves: i16, from: i16) -> u16 {
     let p = *p;
-    b.thing(format!("street door {w} {h} {leaves} {}", p.door), |b| {
+    b.thing(format!("street door {w} {h} {leaves} {from} {}", p.door), |b| {
         let s = w / 2;
         b.put(Solid::new(0, [-s, s], [0, h + 18], [-6, WALL + 1]).fine());
         for x in [-s, s - 3] {
@@ -769,10 +773,12 @@ pub fn street_door(b: &mut Builder, p: &Paint, w: i16, h: i16, leaves: i16) -> u
         for i in 0..leaves {
             // The leaf's thickness, and its face to the way in.
             let (x, face) = if i == 0 { (-s, -s + 3) } else { (s - 3, s - 4) };
-            let (from, to) = (WALL - 2, WALL - 2 + leaf);
+            let to = from + leaf;
             b.put(Solid::new(p.door, [x, x + 3], [0, h], [from, to]).fine().seen(NEAR));
-            b.put(Solid::new(0, [x, x + 3], [32, h - 6], [from + 5, to - 5]).fine().seen(NEAR));
-            b.put(Solid::new(PANE, [x + 1, x + 2], [32, h - 6], [from + 5, to - 5]).fine().seen(NEAREST));
+            // The rear of the jamb masks part of a pivoted door's glass.
+            let pane = [(from + 5).max(WALL), to - 5];
+            b.put(Solid::new(0, [x, x + 3], [32, h - 6], pane).fine().seen(NEAR));
+            b.put(Solid::new(PANE, [x + 1, x + 2], [32, h - 6], pane).fine().seen(NEAREST));
             b.put(Solid::new(p.shop_light, [face, face + 1], [6, 24], [from + 5, to - 5]).fine().seen(NEAREST));
             b.put(Solid::new(p.door, [face, face + 1], [8, 22], [from + 7, to - 7]).fine().seen(NEAREST));
             // A brass kick plate and a pull.
@@ -1300,10 +1306,14 @@ pub fn modern_garage_door(b: &mut Builder, p: &Paint, w: i16, h: i16) -> u16 {
     })
 }
 
+// At a recessed stair door, pivot 10 cm from the heel of the leaf. The heel
+// swings into the reveal so the far end clears the turn to the foyer door.
+const PIVOT_INSET: i16 = 4;
+
 /// Deeply recessed cedar-lined side entrance vestibule for modern SF flats (`ModernFlat`).
-pub fn modern_side_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h: i16) {
+pub fn modern_side_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h: i16, stair_hall: bool) {
     let p = *p;
-    let part = b.thing(format!("modern entry {w} {h} {} {}", p.door, p.trim), |b| {
+    let part = b.thing(format!("modern entry {w} {h} {stair_hall} {} {}", p.door, p.trim), |b| {
         let s = w / 2;
         let recess = 24;
         b.put(Solid::new(0, [-s, s], [0, h + 14], [-4, recess + 4]).fine());
@@ -1319,15 +1329,17 @@ pub fn modern_side_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h:
         b.put(Solid::new(p.trim, [-s, s], [h, h + 12], [recess - 3, recess]).fine());
         b.put(Solid::new(PANE, [-s + 2, s - 2], [h + 2, h + 10], [recess - 2, recess - 1]).fine().seen(NEAR));
         b.put(Solid::new(DARK, [-s + 2, s - 2], [0, h + 10], [recess - 2, recess + 12]).fine().seen(FAR));
-        // Open sleek wood-and-glass entry door folded cleanly against the left wall inside.
-        let leaf = w - 6;
-        b.put(Solid::new(p.door, [-s, -s + 3], [0, h], [recess, recess + leaf]).fine().seen(NEAR));
-        b.put(Solid::new(0, [-s, -s + 3], [16, h - 8], [recess + 6, recess + leaf - 6]).fine().seen(NEAR));
-        b.put(Solid::new(PANE, [-s + 1, -s + 2], [16, h - 8], [recess + 6, recess + leaf - 6]).fine().seen(NEAREST));
+        // Open wood-and-glass door. The surround is symmetric about the opening.
+        let from = if stair_hall { recess - PIVOT_INSET } else { recess };
+        let to = from + w - 6;
+        b.put(Solid::new(p.door, [-s, -s + 3], [0, h], [from, to]).fine().seen(NEAR));
+        b.put(Solid::new(0, [-s, -s + 3], [16, h - 8], [from + 6, to - 6]).fine().seen(NEAR));
+        b.put(Solid::new(PANE, [-s + 1, -s + 2], [16, h - 8], [from + 6, to - 6]).fine().seen(NEAREST));
         // Recessed soffit downlight.
         b.put(Solid::new(kind(LAMP, colour(3, 1)), [-4, 4], [h + 10, h + 12], [recess / 2 - 4, recess / 2 + 4]).fine().seen(0b11));
     });
-    b.stand(part, at, y, 0.0, 0, false);
+    // The short stair starts on the left, within reach of the open leaf. Hang it on the other jamb.
+    b.stand(part, at, y, 0.0, 0, stair_hall);
     b.lamp(at, y + f32::from(h + 4), 12.0, 0.7);
 }
 
@@ -1775,9 +1787,60 @@ pub fn arched_portal(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h: i16
     b.lamp(at + f32::from(w) * 0.5 + 13.0, y + 68.0, -8.0, 0.7);
 }
 
+pub const ALCOVE_HEIGHT: i16 = 124;
+
+/// A recessed entrance between two parking rooms. The opening stays inside the
+/// 80 q stair hall. The hood stops at the nearest possible garage trim.
+pub fn apartment_alcove(b: &mut Builder, p: &Paint, at: f32, y: f32) {
+    let recess = 10;
+    let h = 88;
+    let head = h + 18; // include the street door's transom
+    let surround = b.part(format!("apartment alcove {} {}", p.trim, p.shade), |b| {
+        b.put(Solid::new(0, [-38, 38], [0, head], [-4, WALL + 1]).fine());
+        // Keep the existing tiled threshold and sidewalk lip.
+        b.put(Solid::new(kind(CONCRETE, colour(3, 1)), [-28, 28], [-16, 0], [-6, 34]).fine());
+        for x in [-48, 38] {
+            b.put(Solid::new(p.trim, [x, x + 10], [0, head], [-6, WALL]).fine());
+            b.put(Solid::new(p.trim, [x - 2, x + 12], [-24, 18], [-8, INTO]).fine());
+        }
+        // A light reveal returns to the recessed frame. The lintel carries a projecting hood.
+        for x in [-40, 38] {
+            b.put(Solid::new(p.trim, [x, x + 2], [0, head], [WALL, recess + WALL]).fine());
+        }
+        // Return the masonry to the door jambs below the glass, framing the walk at street level.
+        for x in [-38, 24] {
+            b.put(Solid::new(p.shade, [x, x + 14], [0, 25], [0, recess + WALL]).fine());
+            b.put(Solid::new(p.trim, [x, x + 14], [25, 28], [-3, recess + WALL]).fine());
+        }
+        b.put(Solid::new(p.trim, [-48, 48], [head, head + 10], [-10, recess + WALL]).fine());
+        b.put(Solid::new(p.shade, [-48, 48], [head + 10, head + 13], [-8, INTO]).fine());
+        b.put(Solid::new(p.trim, [-52, 52], [head + 13, ALCOVE_HEIGHT], [-18, INTO]).fine());
+        b.put(Solid::new(kind(LAMP, colour(3, 1)), [-5, 5], [head - 2, head], [-6, 4]).fine().seen(NEAR));
+    });
+    b.stand(surround, at, y, 0.0, 0, false);
+    b.lamp(at, y + f32::from(head - 6), -1.0, 0.75);
+
+    // The sidelights and transom share the recessed door's frame.
+    let lights = b.thing(format!("hall sidelights {}", p.shop), |b| {
+        for x in [-38, 24] {
+            let span = [x, x + 14];
+            for top in [h, head - 3] {
+                b.put(Solid::new(p.shop, span, [top, top + 3], [0, WALL]).fine());
+            }
+            for pane in [[28, h], [h + 3, head - 3]] {
+                b.put(Solid::new(PANE, span, pane, [3, 5]).fine().seen(NEAR));
+                b.put(Solid::new(DARK, span, pane, [3, WALL]).fine().seen(FAR));
+            }
+        }
+    });
+    b.stand(lights, at, y, f32::from(recess), 0, false);
+    let door = street_door(b, p, 48, h, 2);
+    b.stand(door, at, y, f32::from(recess), 0, false);
+}
+
 /// Deep shadow-framed recessed stucco/masonry vestibule entry (`EntryStyle::RecessedAlcove`) for SF garage-level
 /// flats and apartments, with chamfered outer frame, tiled vestibule floor, soffit lamp, and open walkable door.
-pub fn recessed_alcove_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h: i16) {
+pub fn recessed_alcove_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h: i16, stair_hall: bool) {
     let p = *p;
     let recess = 24i16;
     let part = b.thing(format!("recessed alcove {w} {h} {} {}", p.base, p.trim), |b| {
@@ -1796,7 +1859,9 @@ pub fn recessed_alcove_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16
         b.put(Solid::new(kind(LAMP, colour(3, 1)), [-4, 4], [h + 11, h + 13], [recess / 2 - 4, recess / 2 + 4]).fine().seen(0b11));
     });
     b.stand(part, at, y, 0.0, 0, false);
-    let door = street_door(b, &p, (w - 4).max(34), h, 1);
-    b.stand(door, at, y, f32::from(recess), 0, false);
+    let from = if stair_hall { -PIVOT_INSET } else { WALL - 2 };
+    let door = panelled_door(b, &p, (w - 4).max(34), h, 1, from);
+    // As in the modern entry, keep the leaf opposite the first flight, even on a mirrored lot.
+    b.stand(door, at, y, f32::from(recess), 0, stair_hall);
     b.lamp(at, y + f32::from(h + 6), f32::from(recess / 2), 0.75);
 }
