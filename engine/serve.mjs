@@ -36,7 +36,7 @@ import {
   frame, recorded, changed,
 } from './serve/protocol.mjs'
 import { createWorldHost } from './serve/world-host.mjs'
-import { bindRelease, releaseOf } from './serve/world-file.mjs'
+import { apartFrom, bindRelease, releaseOf } from './serve/world-file.mjs'
 import { loaderMarkup } from './sf/loading-page.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -94,7 +94,7 @@ const { handleWorkbenchCharactersRoute, handleWorkbenchRoute } = createWorkbench
 })
 
 // ── The ground (#526) ────────────────────────────────────────────────────
-const worldFile = arg('world', '')
+const worldAsked = arg('world', '')
 const CORE = join(root, 'page', 'core.wasm')
 function coreOnDisk() {
   const bytes = readFileSync(CORE)
@@ -299,6 +299,17 @@ async function file(res, path, host = '', allowRecorded = false, realmId = null)
 
 // ── The realms (#264) ────────────────────────────────────────────────────
 const HOME = 'home'
+/** The world's file: the one named, or on rebuilt buildings, where the dedicated server is told to keep those apart, the one of this release and core. */
+let worldFile = worldAsked
+if (process.argv.includes('--separate-building-worlds')) {
+  // (One folder of realms for every city would be what the flag is there to prevent.)
+  if (!worldAsked || process.argv.includes('--realms')) { console.error('--separate-building-worlds goes with --world, and keeps the realms of each world beside it: it takes no --realms'); process.exit(1) }
+  if (ground?.buildings) {
+    // Use the bytes already checked against this manifest, even if the file has changed since.
+    try { worldFile = apartFrom(worldAsked, { release: ground.buildings, core: activeBuild.core }) } catch (e) { console.error(e.message); process.exit(1) }
+    console.log(`rebuilt buildings: their world is kept apart, and ${worldAsked} is not opened`)
+  }
+}
 const realmsDir = arg('realms', worldFile ? `${worldFile.replace(/\.log$/, '')}.realms` : '')
 const IDLE = Number(arg('idle', '300'))
 /** The sky of home (serve/sky.mjs): none, unless a dedicated server says it has one (server.mjs `--sky`): '1', or what was asked of it. */

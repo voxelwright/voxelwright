@@ -133,7 +133,8 @@ try {
   await city.route('**/city-test', route => route.fulfill({ contentType: 'text/html', body:
     '<script type="application/json" id="realm">' + JSON.stringify({ id: 'sf', world: { bay: '1' }, release: '/current.json',
       pinned: active.pointer, street: {}, packs: { cars: 'packs/cars.pack', names: 4, life: 4 } }) + '</script>' }))
-  await city.route(/\/(current\.json|releases\/|bay\/|page\/valet\/|races\/)/, route => {
+  // Only the city data origin goes offline. The test still serves the page's code, including /page/bay/*.ts.
+  await city.route(u => /^\/(current\.json$|releases\/|bay\/|page\/valet\/|races\/)/.test(u.pathname), route => {
     const path = new URL(route.request().url()).pathname.replace(/^\/(releases\/[a-f0-9]+\/)?/, '')
     if (offline) { if (path !== 'current.json') calls.push(path); return route.abort() }
     if (path === 'current.json') return route.fulfill({ json: active.pointer })

@@ -151,4 +151,5 @@ test('a deploy publishes its server where the updater looks for it', () => {
   assert.ok(flow.includes(`gh release upload ${tag} server/*.json --clobber`))
   assert.ok(flow.indexOf(`gh release upload ${tag} server/*.tar.gz`) < flow.indexOf(`gh release upload ${tag} server/*.json`), 'the archive before the file that names it')
   assert.ok(packages.includes('join(OUT, `voxelwright-server-${version}-${p}.json`)'), 'each by its commit: the site can go back to an earlier one')
+  assert.ok(packages.includes("core: readFileSync(join(engine, 'page', 'core.wasm'))") && packages.includes('JSON.stringify(offerOf(version, PROTO, one, one.core))'), 'and says which core is in it')
 })
