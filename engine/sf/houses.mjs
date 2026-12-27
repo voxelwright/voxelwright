@@ -15,7 +15,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { rulesFile } from './place-rules.mjs'
+import { placeRulesBin, rulesFile } from './place-rules.mjs'
 
 export const STYLES = ['Edwardian', 'BrickCommercial', 'StuccoApartment', 'VictorianFlat', 'ModernFlat']
 export const TRADES = ['grocery', 'garages', 'lobby', 'cafe', 'stoop']
@@ -114,7 +114,13 @@ function isHse1Buffer(value) {
   return Buffer.isBuffer(value) || value instanceof Uint8Array
 }
 
-function validateHse1Buffer(buf, label = 'HSE1') {
+/** Only look at the boundary after all HSX2 rows. Record bodies can contain arbitrary bytes. */
+export function hasShopOrder(bytes) {
+  const at = 16 + bytes.readUInt32LE(4) * (HOUSE_BYTES + HOUSE_EXTRAS_BYTES)
+  return bytes.length === at + 8 + HOUSE_BYTES + HOUSE_EXTRAS_BYTES && bytes.toString('latin1', at, at + 4) === 'HSU1'
+}
+
+function validateHse1Buffer(buf, label = 'HSE1', wasmPath = new URL('../page/core.wasm', import.meta.url)) {
   const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength)
   if (bytes.length < 8 || bytes.subarray(0, 4).toString('latin1') !== 'HSE1') {
     throw new Error(`${label}: invalid HSE1 magic`)
@@ -125,14 +131,20 @@ function validateHse1Buffer(buf, label = 'HSE1') {
   if (bytes.length >= hseEnd + 8) {
     const xMagic = bytes.subarray(hseEnd, hseEnd + 4).toString('latin1')
     const xCount = bytes.readUInt32LE(hseEnd + 4)
-    if (xMagic === 'HSX2' && xCount === count && bytes.length === hseEnd + 8 + count * HOUSE_EXTRAS_BYTES) {
-      return bytes
+    if (xMagic === 'HSX2' && xCount === count) {
+      if (bytes.length === hseEnd + 8 + count * HOUSE_EXTRAS_BYTES) return bytes
+      if (hasShopOrder(bytes)) {
+        // Only Rust can resolve the exact wing and tell whether the requested rooms fit.
+        const core = openCore(wasmPath)
+        give(core, Buffer.concat([placeRulesBin(), bytes]), core.world_rules_load, `${label} with HSU1`)
+        return bytes
+      }
     }
     if (xMagic === 'HSX1' && xCount === count && bytes.length === hseEnd + 8 + count * HSX1_BYTES) {
       return bytes
     }
   }
-  throw new Error(`${label}: expected ${hseEnd} bytes (or trailing HSX1/HSX2) for ${count} houses, got ${bytes.length}`)
+  throw new Error(`${label}: expected ${hseEnd} bytes (or trailing HSX1, HSX2 or HSX2 + HSU1) for ${count} houses, got ${bytes.length}`)
 }
 
 /** An outline's bounds as `houses::record::key` has them. */
@@ -244,10 +256,10 @@ export function encodeHouses(records) {
   return Buffer.concat([out, hsx])
 }
 
-export function readHouses(file) {
+export function readHouses(file, wasmPath) {
   const raw = readFileSync(file)
   if (raw.length >= 4 && raw.subarray(0, 4).toString('latin1') === 'HSE1') {
-    return validateHse1Buffer(raw, String(file))
+    return validateHse1Buffer(raw, String(file), wasmPath)
   }
   const parsed = JSON.parse(raw.toString('utf8'))
   if (Array.isArray(parsed)) return parsed

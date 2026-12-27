@@ -1,6 +1,9 @@
 // Live SF rules need the game controller and a built core. Run with node games/voxels-world/test/sf-live-rules.mjs.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { overlay } from '../../../engine/test/sf-overlay.mjs'
 import { placeRulesBin } from '../../../engine/sf/place-rules.mjs'
 
 const wasm = new WebAssembly.Module(readFileSync(new URL('../../../engine/page/core.wasm', import.meta.url)))
@@ -10,7 +13,7 @@ const core = new WebAssembly.Instance(wasm, {}).exports
 // cores, makers/pager, tile worker and mover must all follow main-core acceptance.
 globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
 const { createLiveRules } = await import('../places/sf/main/tools-api.ts')
-const { encodeHouses, SIDES } = await import('../../../engine/sf/houses.mjs')
+const { encodeHouses, readHouses, SIDES } = await import('../../../engine/sf/houses.mjs')
 const { streamedRules } = await import('../../../engine/page/bay.ts')
 const lot = encodeHouses([{
   replaces: [100, 200, 300, 410], corner: [100, 200], toward: [300, 200], depth: 210, foot: 160,
@@ -77,3 +80,62 @@ await starting.reloadRules(ordinary)
 assert.deepEqual(Buffer.from(await pending), ordinary)
 assert.deepEqual(Buffer.from(await starting.getRulesBytes()), ordinary)
 console.log('  ok  saved shop tuning survives edits and clears on an explicit reset')
+
+// The same house file goes through the offline build and the live server.
+const dist = mkdtempSync(join(tmpdir(), 'sf-live-'))
+try {
+  mkdirSync(join(dist, 'sf'))
+  writeFileSync(join(dist, 'sf/index.html'), '<body></body>')
+  const houses = join(dist, 'shops.hse1')
+  const ordered = fitted.subarray(ordinary.length - lot.length)
+  const order = ordered.subarray(lot.length)
+  const change = (bytes, i) => {
+    const copy = Buffer.from(bytes)
+    copy[i] ^= 1
+    return copy
+  }
+  writeFileSync(houses, ordered)
+  assert.deepEqual(encodeHouses(readHouses(houses)), ordered)
+  const bare = lot.subarray(0, 120)
+  const legacy = Buffer.concat([bare, Buffer.from('HSX1\x01\0\0\0'), Buffer.alloc(8)])
+  for (const bytes of [bare, legacy, lot]) assert.deepEqual(encodeHouses(bytes), bytes)
+  const two = Buffer.concat([Buffer.from('HSE1\x02\0\0\0'), ...Array(2).fill(lot.subarray(8, 120)),
+    Buffer.from('HSX2\x02\0\0\0'), ...Array(2).fill(lot.subarray(128)), order])
+  const stale = change(ordered, 32) // width in cm, even when the decoded width rounds to the same value
+  const wrongPlan = change(change(ordered, 134), lot.length + 126) // exact extras, no ShopStair
+  for (const bad of [
+    ordered.subarray(0, -1), Buffer.concat([ordered, order]), Buffer.concat([ordered, Buffer.from([0])]),
+    change(ordered, 124), change(ordered, lot.length + 4), change(ordered, lot.length + 6),
+    stale, change(ordered, 129), wrongPlan, two,
+  ]) assert.throws(() => encodeHouses(bad))
+  console.log('  ok  only an exact, unique and buildable corner order passes the house reader')
+
+  const serve = () => overlay(dist, new URL('../../../engine', import.meta.url).pathname, { houses, liveReload: true })
+  writeFileSync(houses, stale)
+  await assert.rejects(serve(), /HSU1/)
+  writeFileSync(houses, ordered)
+  const site = await serve()
+  try {
+    const post = (path, body = {}) => fetch(site.url + '/__vw-live/' + path, { method: 'POST', body: JSON.stringify(body) })
+    const get = async path => Buffer.from(await (await fetch(site.url + path)).arrayBuffer())
+    assert.deepEqual(await get('/bay/rules-' + 'a'.repeat(64) + '.bin'), fitted)
+    assert.equal((await post('reload-rules')).status, 200)
+    for (const bad of [stale, lot, ordered.subarray(0, -1)]) {
+      writeFileSync(houses, bad)
+      assert.equal((await post('reload-rules')).status, 400)
+      assert.deepEqual(await get('/__vw-live/rules.bin'), fitted)
+    }
+    assert.equal((await post('set-files', { houses: houses + '.missing' })).status, 400)
+    const status = await (await fetch(site.url + '/__vw-live/status')).json()
+    assert.equal(status.houses, houses)
+    assert.equal(status.version, 1)
+    writeFileSync(houses, ordered)
+    assert.equal((await post('reload-rules')).status, 200)
+    assert.deepEqual(await get('/bay/rules.bin'), fitted)
+    const plain = join(dist, 'ordinary.hse1')
+    writeFileSync(plain, lot)
+    assert.equal((await post('set-files', { houses: plain })).status, 200)
+    assert.deepEqual(await get('/__vw-live/rules.bin'), ordinary)
+    console.log('  ok  cold and live rules preserve orders, reject failed replacements and allow explicit removal')
+  } finally { await site.stop() }
+} finally { rmSync(dist, { recursive: true, force: true }) }
