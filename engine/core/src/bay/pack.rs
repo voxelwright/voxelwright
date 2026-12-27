@@ -1851,7 +1851,7 @@ pub(super) const BAYC_VERSION: u32 = 3;
 pub(super) const WIRE_DARK_KIND: i32 = 12 | (14 << 8);
 pub(super) const WIRE_MAX_RADIUS: i32 = 3;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "offline-tools"))]
 pub(super) fn read(b: &[u8]) -> Option<Pack> {
     read_with_walk(b).map(|(pack, _)| pack)
 }
