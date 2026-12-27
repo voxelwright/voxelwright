@@ -1991,6 +1991,9 @@ pub fn build_roofline(
     }
 }
 
+#[path = "shop_side.rs"]
+mod shop_side;
+
 /// A zone has exactly one source of room contents and fascia text.
 #[derive(Clone, Copy, PartialEq)]
 pub enum ZoneUse {
@@ -2591,6 +2594,9 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                     if !active || plan.seam_on(side_idx) {
                         continue;
                     }
+                    if shop_side::build(b, p, plan, gp, site, side_idx, head_cap) {
+                        continue;
+                    }
                     let (ref_floor, is_cafe) = gp.side_shop(side_idx);
                     let front_span = (shop_back - corner_pier - 20).max(0);
                     let n_front = ((front_span + 18) / 94).clamp(1, 3);
@@ -2980,6 +2986,9 @@ fn build_explicit_side_ground(
                 }
             }
             SideGround::Shop => {
+                if shop_side::build(b, p, plan, gp, site, side_idx, head_cap) {
+                    continue;
+                }
                 // Corner wrap-around commercial display glazing bays with solid masonry corner pier & rear windows.
                 let shop_back = plan.shop_back();
                 let corner_pier = (plan.d / 4).clamp(64, 96);
