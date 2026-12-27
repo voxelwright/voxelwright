@@ -21,6 +21,14 @@ const M = 10
 /** As far from its pin as a fit ever looks for a room: 20 m out, 9 m along and the room itself. */
 const FIT_REACH = 280
 
+/** All of the ground a fit for a place (metres) could look at. */
+const reachOf = (x: number, z: number): Ground => [x * M, z * M, 0, -1, -FIT_REACH, FIT_REACH, -FIT_REACH, FIT_REACH]
+/** Why a fit that came to nothing may do better later: a building with rooms is near enough to have cut it short. */
+export function nearRefusal(land: GuardedLand, x: number, z: number): Refusal | null {
+  const ground = reachOf(x, z), state = groundState(land, ground)
+  return state === GROUND_FREE ? null : { ground, state }
+}
+
 export const squareFront = (fit: Pick<WalkInPlacement, 'nx' | 'nz'>) =>
   (Math.abs(fit.nx) > 1 - 1e-6 && Math.abs(fit.nz) < 1e-6) || (Math.abs(fit.nz) > 1 - 1e-6 && Math.abs(fit.nx) < 1e-6)
 
@@ -49,7 +57,7 @@ export interface FitGuard {
 
 /** A guard for a place (metres), or null where nothing near it has rooms: one question, and the fit goes as it always did. */
 export function fitGuard(land: GuardedLand, x: number, z: number): FitGuard | null {
-  if (!groundState(land, [x * M, z * M, 0, -1, -FIT_REACH, FIT_REACH, -FIT_REACH, FIT_REACH])) return null
+  if (!nearRefusal(land, x, z)) return null
   let refusal: Refusal | null = null, unknown = false
   const free = (ground: Ground) => {
     const state = groundState(land, ground)

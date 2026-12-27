@@ -199,8 +199,14 @@ A `BPL1` section can open the building and fit a stair through the podium into a
 The page's older walk-in shops, real shopfronts, garages and showroom keep out of these buildings
 (`engine/core/src/bay/room_guard.rs`). A business pinned to the front of a selected building therefore
 opens no separate room, so its plan has to supply the shop. Choosing a building that holds one of the
-page's garages closes that garage. The guard covers new cuts. It cannot remove a shell already recorded in a saved
-world or one sent by a client that lacks it. Verify with `npm --prefix engine run check -- --only room-guard`.
+page's garages closes that garage and removes its map pin. If it is the garage of a delivery under way, the
+delivery ends, and the opening lets the player out into the city. A closed showroom takes its cars with it. The
+heist is not offered while the showroom or its delivery garage is known to be closed. Leave both buildings out of
+a selection to keep those stories. A missing tile closes nothing. The room is laid once the tile is in. A closed one
+opens again if the building goes.
+
+The guard covers new cuts. It cannot remove a shell already recorded in a saved
+world or one sent by a client that lacks it. Verify with `npm --prefix engine run check -- --only room-guard,garages,heist,intro-chase`.
 
 Use the native writer in `engine/core/examples/building_rules.rs` for private input. To stage a separate
 world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply `towers`, `plans` or both.

@@ -761,6 +761,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         route: (x, z, name) => !!deps.getMapSys()?.setDestination(x, z, name, { isGarage: true, manualArrival: true }),
         unroute: () => deps.getMapSys()?.clearDestination(),
         openMap: () => deps.getMapSys()?.toggle(true),
+        notice: (text) => over.notice(text, 4000),
       })
       garagesFeat = g
       resetting.add(() => g.reset())
@@ -1057,6 +1058,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         raced: () => { const racing = deps.getRacing(); return !!racing && racing.state !== 'idle' },
         inWork: () => g.phase !== 'idle' && g.phase !== 'leaving',
         bay: (id) => g.bays.find((b) => b.site.id === id) ?? null,
+        shut: (id) => g.shut(id),
         goal: (to) => g.goal(to),
         hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
         route: (to) => {
@@ -1223,6 +1225,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         boosted: () => !!alive.telemetry?.boosting,
         inCar: (car) => alive.riding === car,
         delivered: () => garagesFeat?.delivery === 'done',
+        shut: () => !!garagesFeat?.shut(),
         cancelDelivery: () => garagesFeat?.cancelDelivery(),
         cover: introCover(() => controls.push({ name: 'intro-cut', solid: true, still: true, neutralMovement: true })),
       } : undefined,
