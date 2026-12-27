@@ -2457,6 +2457,7 @@ def encode_hse1_bytes(records):
             raise ValueError(f"{r.get('id')}: floors {floors} out of range 0..={MAX_FLOORS}")
         roof_extra = int(r.get("roofExtra", r.get("roof_extra", 0)))
         gable_rise = r.get("gableRiseDm", r.get("gable_rise_dm", 0))
+        single_home = r.get("singleHome", r.get("single_home", False))
         ornament = int(r.get("ornament", 0))
         bay_cols = int(r.get("bayCols", r.get("bay_cols", 0)))
         trim_ci = int(r.get("trimCi", r.get("trim_ci", 0)))
@@ -2473,6 +2474,8 @@ def encode_hse1_bytes(records):
         if not (
             0 <= roof_extra <= 255
             and _valid_gable_rise(roof_extra, gable_rise)
+            and isinstance(single_home, bool) and r.get("single_home", single_home) is single_home
+            and not (single_home and gable_rise)
             and 0 <= ornament <= 255
             and 0 <= bay_cols <= 255
             and 0 <= trim_ci <= MAX_WALL_CI
@@ -2497,6 +2500,7 @@ def encode_hse1_bytes(records):
             or entry_style
             or base_ci
             or win_extra
+            or single_home
         ):
             any_extras = True
         extras_rows.append(
@@ -2516,7 +2520,7 @@ def encode_hse1_bytes(records):
                 base_ci,
                 win_extra,
                 gable_rise,
-                0,
+                int(single_home),
             )
         )
 
@@ -2637,7 +2641,7 @@ def decode_hse1_bytes(raw):
             and ex[4] <= 15
             and ex[12] <= MAX_WALL_CI
             and _valid_gable_rise(ex[0], ex[14])
-            and ex[15] == 0
+            and (ex[15] == 0 or (ex[15] == 1 and ex[14] == 0))
         ):
             raise ValueError(f"invalid HSE1 record at index {i}")
         knots = struct.unpack_from(f"<{4 * KNOTS}h", buf, at + 40)
@@ -2681,6 +2685,8 @@ def decode_hse1_bytes(raw):
             item["winExtra"] = ex[13]
             if ex[14]:
                 item["gableRiseDm"] = ex[14]
+            if ex[15]:
+                item["singleHome"] = True
         out.append(item)
     return out
 

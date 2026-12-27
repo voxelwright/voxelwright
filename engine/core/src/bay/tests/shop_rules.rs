@@ -152,6 +152,40 @@ fn boards(site: &Site) -> Vec<String> {
 }
 
 #[test]
+fn single_home_rejects_split_or_infeasible_plans_before_replacing_the_city() {
+    reset();
+    fittings::clear();
+    let shop = corner();
+    let order = request(&shop);
+    let home = crate::houses::tests::single_home_site(HouseStyle::StuccoApartment);
+    let second = crate::houses::tests::single_home_site(HouseStyle::Edwardian);
+    for site in [&home, &second] {
+        assert_eq!(load_sections(&[&houses(&[site.clone(), shop.clone()]), &order]), 0);
+        assert_eq!(boards(&shop), ["BOUTIQUE", "SALON", "SALON"]);
+    }
+    let generation = pack_gen();
+    let mut other = home.clone();
+    other.extras = record::HouseExtras::DEFAULT;
+    assert_eq!(load_sections(&[&houses(&[home.clone(), other])]), -1);
+    for mutation in 0..7 {
+        let mut bad = home.clone();
+        match mutation {
+            0 => bad.width = 308,
+            1 => bad.floors = 2,
+            2 => bad.streets = 3,
+            3 => bad.style = HouseStyle::ModernFlat.as_u8(),
+            4 => bad.extras.ornament |= record::ORN_SECONDARY_WING,
+            5 => bad.extras.wing_seams = 2,
+            _ => bad.depth = 600,
+        }
+        assert_eq!(load_sections(&[&houses(&[bad])]), -1, "mutation {mutation}");
+        assert_eq!(pack_gen(), generation);
+        assert_eq!(boards(&shop), ["BOUTIQUE", "SALON", "SALON"]);
+    }
+    assert_eq!(load_sections(&[]), 0);
+}
+
+#[test]
 fn measured_gable_and_ordered_shops_load_together_or_leave_the_previous_city_intact() {
     reset();
     fittings::clear();

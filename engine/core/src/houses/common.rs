@@ -360,6 +360,15 @@ pub struct Garage {
     pub door: [i16; 2],
 }
 
+/// Resolve once for both the street elevation and the rooms behind it.
+/// The loader checks the same dimensions without building any solids.
+pub(super) struct StoreyPlan {
+    pub plan: Plan,
+    pub ground: GroundPlan,
+    pub upper: UpperLayout,
+    pub choices: HouseChoices,
+}
+
 /// The heights and lines everything is put to.
 #[derive(Clone)]
 pub struct Plan {

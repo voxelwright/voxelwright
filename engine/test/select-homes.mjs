@@ -25,7 +25,7 @@ function wing(x, dx = 0) {
   const id = encodeHouses([r]).readBigUInt64LE(8).toString(16).padStart(16, '0')
   return { ...r, id: dx ? id + '_w1' : id }
 }
-function trial(records, shops = [], change = () => {}, measuredGables = false) {
+function trial(records, shops = [], change = () => {}, measuredGables = false, singleHomes = false) {
   const sources = records.filter(r => !r.id.includes('_w')).map(r => ({
     id: r.id, bounds: r.replaces, special: false, saturated: false, parcel: { status: 'single' },
     facts: { use: 'flats', place_categories: [], registered_naics: [] },
@@ -42,8 +42,48 @@ function trial(records, shops = [], change = () => {}, measuredGables = false) {
   save('sf/current.json', JSON.stringify(pointer))
   save('census.json', JSON.stringify(census))
   summary.census_sha256 ??= sha(JSON.stringify(census))
-  return selectHomes({ dist, manifest: join(dist, 'census.json'), summary, file: join(dist, 'records.json'), wasm, measuredGables })
+  return selectHomes({ dist, manifest: join(dist, 'census.json'), summary, file: join(dist, 'records.json'), wasm, measuredGables, singleHomes })
 }
+
+const oneHome = { ...wing(0), style: 'StuccoApartment', depth: 180, floors: 1, eave2dm: 36, wallCi: 36, trade: 'garages', seed: 620 }
+function agreed({ sources }) {
+  Object.assign(sources[0].facts, { use: 'house', units: 1, units_assessor: 1, units_land_use: 1, agreed_units: 1 })
+}
+test('one dwelling needs an explicit trial, agreeing sources, an undivided lot and room to fit', () => {
+  const previous = trial([oneHome], [], agreed)
+  const next = trial([oneHome], [], agreed, false, true)
+  assert.deepEqual(previous.homes, [oneHome])
+  assert.deepEqual(next.homes, [{ ...oneHome, singleHome: true }])
+  assert.equal(next.inputs.singleHomes.fitted, 1)
+  assert.deepEqual(next.section, encodeHouses(next.homes))
+  assert.equal(next.section.at(-1), 1)
+  for (const change of [{ agreed_units: true }, { agreed_units: null }, { agreed_units: 2 }, { agreed_units: undefined },
+    { units_land_use: 2 }, { units_assessor: null }, { use: 'flats' }]) {
+    const result = trial([oneHome], [], t => { agreed(t); Object.assign(t.sources[0].facts, change) }, false, true)
+    assert.deepEqual(result.section, previous.section)
+    assert.equal(result.inputs.singleHomes.fitted, 0)
+  }
+  for (const rows of [[oneHome, wing(0, 120)], [{ ...oneHome, depth: 150 }], [{ ...oneHome, floors: 2 }]]) {
+    assert.deepEqual(trial(rows, [], agreed, false, true).section, encodeHouses(rows))
+  }
+  assert.equal(trial([oneHome], [{ x: 5, z: 5 }], agreed, false, true).homes.length, 0)
+  assert.throws(() => trial([{ ...oneHome, singleHome: true }]), /singleHome/)
+})
+
+test('single-home plans round-trip as the only extra and require a buildable design in JSON and binary', () => {
+  const home = { ...oneHome, singleHome: true }
+  const bytes = encodeHouses([home])
+  assert.equal(bytes.at(-1), 1)
+  assert.deepEqual(encodeHouses(bytes), bytes)
+  assert.deepEqual(encodeHouses([{ ...oneHome, singleHome: false }]), encodeHouses([oneHome]))
+  for (const singleHome of [1, 'true', null]) assert.throws(() => encodeHouses([{ ...oneHome, singleHome }]), /singleHome/)
+  assert.throws(() => encodeHouses([{ ...home, depth: 150 }]), /single home/)
+  const short = encodeHouses([{ ...oneHome, depth: 150, trimCi: 9 }])
+  short[short.length - 1] = 1
+  assert.throws(() => encodeHouses(short), /single home/)
+  bytes[bytes.length - 1] = 2
+  assert.throws(() => encodeHouses(bytes), /HSX2/)
+})
 
 test('one point on a secondary wing holds the entire source and every other site claiming it', () => {
   const records = [wing(0), wing(0, 120), wing(205), wing(600), wing(600, 120)]

@@ -1906,6 +1906,7 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
         base_ci: 12,
         win_extra: WindowExtra::Tripartite as u8,
         gable_rise_dm: 0,
+        single_home: false,
     };
     let encoded = encode_extras(&[HouseExtras::DEFAULT, full]);
     assert!(encoded.starts_with(b"HSX2"));
@@ -3080,6 +3081,33 @@ fn parking_room_paired_openings_leave_both_piers() {
     assert_eq!(cuts.len(), 4);
     for (x, _, width) in cuts {
         assert!(x.min(lot.width - x) - width / 2 >= fittings::WALL + 12);
+    }
+}
+
+pub(crate) fn single_home_site(style: HouseStyle) -> Site {
+    let mut site = data_site(style, [800, 1800], 1, 1, HouseTrade::Garages, 0, 36, 36, 0, 620, level_ground(40));
+    let mut row = [0; record::HOUSE_EXTRAS_BYTES];
+    row[15] = 1;
+    site.extras = HouseExtras::read(&row).expect("one household");
+    assert_eq!(site.extras.encode_bytes(), row);
+    site
+}
+
+#[test]
+fn single_home_record_builds_the_fitted_rooms_instead_of_two_flats() {
+    for style in [HouseStyle::StuccoApartment, HouseStyle::Edwardian] {
+        let mut site = single_home_site(style);
+        assert!(fits_single_home(&site));
+        let home = make(&site);
+        site.extras = HouseExtras::DEFAULT;
+        assert_ne!(deep_house_fingerprint(&make(&site)), deep_house_fingerprint(&home));
+        if style == HouseStyle::StuccoApartment {
+            let expected = stucco_apartment::house_with_rooms(&site, |b, p, plan, site, ground| {
+                rooms::family::Floor::fit(plan, site, ground).unwrap().build(b, p);
+                check_family_parts(b, plan.first());
+            });
+            assert_eq!(deep_house_fingerprint(&home), deep_house_fingerprint(&expected));
+        }
     }
 }
 

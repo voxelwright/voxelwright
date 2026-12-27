@@ -10,8 +10,6 @@ use super::record::*;
 use super::*;
 use crate::kinds::*;
 
-// Opt-in construction only. No site record selects this layout.
-#[allow(dead_code)]
 pub(super) mod family;
 
 /// A step of a stair, and how far one goes in.
@@ -460,8 +458,12 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
     end
 }
 
-/// Shared stair hall plus furnished upper-storey flats for multi-style whole buildings.
+/// A private home when explicitly requested, otherwise the shared stair and furnished flats.
 pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, ground: &GroundPlan) {
+    if site.extras.single_home && let Some(home) = family::Floor::fit(plan, site, ground) {
+        home.build(b, p);
+        return;
+    }
     let (left, right) = ground_lobby_doors(plan, ground);
     let access = if ground.shop_wall.is_some() { Access::ShopStair } else { Access::Standard };
     let garage_hall = ground.zones.iter().any(|z| ground.garage_front(z.a).is_some());

@@ -50,8 +50,25 @@ function fitGables(homes, sources, rules, dist, release, wasm) {
   })
 }
 
+// A count belongs to the parcel. Never assign that count to an individual wing.
+// Keep the original bytes if ownership, use or the occupied storey is uncertain.
+function fitSingleHomes(homes, sources, sites, rules, wasm) {
+  let probe
+  return homes.map(home => {
+    if (sites.get(home.id)?.wings !== 1 || home.floors !== 1 ||
+      (home.style !== 'Edwardian' && home.style !== 'StuccoApartment')) return home
+    const facts = sources.get(home.id).facts
+    if (facts.use !== 'house' || facts.agreed_units !== 1 || facts.units_assessor !== 1 ||
+      facts.units_land_use !== 1 || facts.units !== 1) return home
+    const proposed = { ...home, singleHome: true }
+    probe ??= openCore(wasm)
+    return fitsHouse(probe, rules, proposed) ? proposed : home
+  })
+}
+
 /** Start with a complete fresh JSON bake. A listing can have several claimants, including secondary wings. */
-export function selectHomes({ dist, manifest, summary, file, wasm = new URL('../page/core.wasm', import.meta.url), measuredGables = false }) {
+export function selectHomes({ dist, manifest, summary, file, wasm = new URL('../page/core.wasm', import.meta.url),
+  measuredGables = false, singleHomes = false }) {
   const census = JSON.parse(checked(manifest, summary.census_sha256))
   const pin = json(join(dist, 'sf/current.json'))
   if (!pin.release || pin.release !== census.release || pin.release !== summary.release) throw new Error('release mismatch')
@@ -59,6 +76,7 @@ export function selectHomes({ dist, manifest, summary, file, wasm = new URL('../
   if (counts.holdout_fitted !== 0 || counts.holdout_photo_hits !== 0) throw new Error('holdout in residential trial')
   const records = JSON.parse(checked(file, summary.out_sha256))
   if (!Array.isArray(records) || records.length !== counts.wing_records) throw new Error('incomplete JSON bake')
+  if (records.some(r => 'singleHome' in r || 'single_home' in r)) throw new Error('singleHome must be selected from a fresh bake')
   const trades = summary.shopfront_trades
   if (!Array.isArray(trades) || !trades.length || !trades.every(t => typeof t === 'string' && /^\d+$/.test(t))) {
     throw new Error('missing shopfront classification from the baker')
@@ -114,13 +132,15 @@ export function selectHomes({ dist, manifest, summary, file, wasm = new URL('../
   if (sites.size !== counts.fitted) throw new Error('incomplete set of source sites')
   const held = [...sites.values()].filter(s => s.reasons.size).map(s => ({ ...s, reasons: [...s.reasons] }))
   const selected = records.filter((_, i) => owners[i].reasons.size === 0)
-  const homes = measuredGables ? fitGables(selected, sources, rules, dist, pin.release, wasm) : selected
+  const profiles = measuredGables ? fitGables(selected, sources, rules, dist, pin.release, wasm) : selected
+  const homes = singleHomes ? fitSingleHomes(profiles, sources, sites, rules, wasm) : profiles
   const section = encodeHouses(homes, wasm, rules)
   const owns = onHouseLot(load(wasm, rules, section, homes.length))
   if (points.some(([x, z]) => owns(x, z))) throw new Error('selected homes still suppress a directory listing')
   if (sha(readFileSync(wasm)) !== coreHash) throw new Error('core changed during selection')
   const inputs = { core: coreHash, census: summary.census_sha256, records: summary.out_sha256, rules: pin.rulesSha256, directory: places.sha256 }
-  if (measuredGables) inputs.measuredGables = { release: pin.release, fitted: homes.filter((h, i) => h !== selected[i]).length }
+  if (measuredGables) inputs.measuredGables = { release: pin.release, fitted: profiles.filter((h, i) => h !== selected[i]).length }
+  if (singleHomes) inputs.singleHomes = { fitted: homes.filter(h => h.singleHome).length }
   return { homes, held, section, listings: points.length, inputs }
 }
 
@@ -134,14 +154,15 @@ export function privateOutput(path) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const args = process.argv.slice(2)
-  const measuredGables = args.at(-1) === '--measured-gables'
-  if (measuredGables) args.pop()
+  const options = process.argv.slice(2)
+  const measuredGables = options.includes('--measured-gables')
+  const singleHomes = options.includes('--single-homes')
+  const args = options.filter(a => a !== '--measured-gables' && a !== '--single-homes')
   const [dist, manifest, file, report, folder, wasm] = args
-  if (!folder || args.length > 6) throw new Error('select-homes.mjs <built city> <census.json> <records.json> <summary.json> <new folder> [core.wasm] [--measured-gables]')
+  if (!folder || args.length > 6) throw new Error('select-homes.mjs <built city> <census.json> <records.json> <summary.json> <new folder> [core.wasm] [--measured-gables] [--single-homes]')
   const out = privateOutput(folder)
   const summary = json(report)
-  const { homes, held, section, listings, inputs } = selectHomes({ dist, manifest, summary, file, wasm, measuredGables })
+  const { homes, held, section, listings, inputs } = selectHomes({ dist, manifest, summary, file, wasm, measuredGables, singleHomes })
   const totals = { release: summary.release, inputs, section: sha(section),
     sites: summary.counts.fitted - held.length, wings: homes.length, withheld: held.length, listings }
   mkdirSync(out, { mode: 0o700 })

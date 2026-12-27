@@ -5,7 +5,7 @@
 //! across wall colour, lidar eave height, architectural details, and all five [`HouseTrade`] ground uses.
 
 use super::build::Builder;
-use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, ShellOpts, UpperLayout, pick_scheme, round4};
+use super::common::{self, EffectiveBay, GroundPlan, Plan, RoofOpts, ShellOpts, pick_scheme, round4};
 use super::fittings::*;
 use super::record::*;
 use super::rooms;
@@ -46,14 +46,7 @@ fn paint(site: &Site) -> Paint {
     p
 }
 
-struct StuccoPlan {
-    plan: Plan,
-    ground: GroundPlan,
-    upper: UpperLayout,
-    choices: HouseChoices,
-}
-
-fn plan_of(site: &Site) -> StuccoPlan {
+pub(super) fn plan_of(site: &Site) -> common::StoreyPlan {
     let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
@@ -90,7 +83,7 @@ fn plan_of(site: &Site) -> StuccoPlan {
         gable: None,
         wing_seams: site.extras.wing_seams,
     };
-    StuccoPlan { plan, ground, upper, choices }
+    common::StoreyPlan { plan, ground, upper, choices }
 }
 
 pub fn house(site: &Site) -> House {
