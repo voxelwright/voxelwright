@@ -2404,6 +2404,44 @@ fn the_painted_crossing_drops_the_voxel_cap_and_shoe_together_even_after_a_late_
 // A parallel curb is two metres downhill from a tile seam. Both tiles
 // own the same high row of the bank. Only one tile can see the gutter.
 #[test]
+fn a_cut_bank_retains_its_slope_behind_a_level_footway() {
+    let mut raw = pack();
+    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+        let bank = ((i / 65).saturating_sub(8) * 6).min(28);
+        row.copy_from_slice(&((100 + i % 65 + bank) as i16).to_le_bytes());
+    }
+    // The coarse survey puts turf over the outer metre of the lane,
+    // concrete over half the walk and an intentional flight further on.
+    let cover = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    raw[cover + 128 * 18..cover + 128 * 38].fill(GRASS_HERE);
+    raw[cover + 128 * 20..cover + 128 * 22].fill(PAVEMENT);
+    raw[cover + 128 * 20 + 91..cover + 128 * 20 + 97].fill(PAVEMENT | STEPS);
+    let road = [(false, vec![[10, 100], [630, 100]])];
+    for late in [false, true] {
+        reset();
+        let survey = || assert_eq!(kerb_payload(&road, b"SW01\x2e\0"), 1);
+        if !late { survey(); }
+        STATE.with(|s| *s.room.borrow_mut() = raw.clone());
+        assert!(cook(false) > 0);
+        STATE.with(|s| *s.room.borrow_mut() = s.cooked.borrow().clone());
+        assert_eq!(load(), 1);
+        if late { survey(); }
+        let class = |x, z| street_probe(x, z)[1] as u8 & (7 | STEPS);
+        for z in 90..118 {
+            assert_eq!(class(320, z), if z < 100 { ROAD } else { PAVEMENT }, "column {z}, late {late}");
+        }
+        assert_eq!(class(320, 119), YARD);
+        assert_eq!(class(320, 124), GRASS_HERE);
+        assert_eq!(class(470, 102), PAVEMENT | STEPS);
+        let line = [96, 101, 116, 119, 133].map(|z| surface4(320, z));
+        assert!((line[0] - 532).abs() <= 2 && (line[1] - line[0] - 4).abs() <= 1, "{line:?}");
+        assert!((line[2] - line[1]).abs() <= 2, "{line:?}");
+        assert!(line[3] >= line[2] + 14 && line[4] >= 640, "{line:?}");
+    }
+    reset();
+}
+
+#[test]
 fn a_pavement_spanning_a_bank_reads_the_same_gutter_on_both_tiles() {
     reset();
     let edges = [(false, vec![[10, 620], [630, 620]])];
@@ -6999,7 +7037,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         fixtures: Vec::new(),
         fixtures_near: PatchIndex::default(),
         skybridges: Vec::new(),
-        walk_grade: Vec::new(), walk_back: Vec::new(), landings: Default::default(), returns: Default::default(),
+        walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
         restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(),
         pw: 1, lows: vec![100], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
@@ -7080,7 +7118,7 @@ fn clean_ground_heals_road_and_plaza_sinkholes_but_keeps_hills_and_tunnels() {
         verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-        walk_grade: Vec::new(), walk_back: Vec::new(), landings: Default::default(), returns: Default::default(),
+        walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
         skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };
@@ -7130,7 +7168,7 @@ fn level_street_mounds_flattens_compact_lumps_without_potholes_and_preserves_sf_
             verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-        walk_grade: Vec::new(), walk_back: Vec::new(), landings: Default::default(), returns: Default::default(),
+        walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
             skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
             roofs: Vec::new(), roof_boxes: Vec::new(),
         }
@@ -7539,7 +7577,7 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
         under_leaf_road: Vec::new(), walls: Vec::new(), buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-        walk_grade: Vec::new(), walk_back: Vec::new(), landings: Default::default(), returns: Default::default(),
+        walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
         skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };

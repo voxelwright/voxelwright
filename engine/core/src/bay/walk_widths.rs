@@ -3,36 +3,6 @@
 //! The safe passage can be narrower. Never move the road or a frontage.
 use super::{BUILT, CANOPY, GRASS_HERE, Kerbs, PAVEMENT, Pack, ROAD, STEPS, YARD};
 
-// An open bank has no parcel wall at which to terminate the back slab.
-// Save the local tangent plane for each 50 cm sample the bench crosses.
-// Its signed distance is shared by land cover and the soil tie-in.
-pub(super) struct Bench {
-    pub(super) cell: u32,
-    pub(super) distance: i16,
-    pub(super) nx: i8,
-    pub(super) nz: i8,
-}
-
-impl Pack {
-    #[inline]
-    pub(super) fn bench(&self, x: i32, z: i32) -> Option<f32> {
-        if self.walk_back.is_empty() {
-            return None;
-        }
-        let i = self.cell(x, z)? as u32;
-        let j = self.walk_back.binary_search_by_key(&i, |a| a.cell).ok()?;
-        // A formerly open bank can now terminate at a built apron.
-        // Never lay the soil tie-in across its actual finished surface.
-        if self.apron_at(x, z) || super::on_lot_paving(x, z) {
-            return None;
-        }
-        let b = &self.walk_back[j];
-        let dx = (x - self.tx0) % 5 - 2;
-        let dz = (z - self.tz0) % 5 - 2;
-        Some((i32::from(b.distance) + dx * i32::from(b.nx) + dz * i32::from(b.nz)) as f32 / 127.)
-    }
-}
-
 // The survey can arrive after a raw or cooked tile, or be replaced. Undo
 // only our own changes and always measure the original, unextended walk.
 pub(super) fn undo(p: &mut Pack) {
@@ -236,13 +206,13 @@ fn finish_fronts(p: &mut Pack, fronts: &[(u32, u8)]) {
 fn repair(p: &mut Pack, k: &Kerbs) {
     // Fine land cover is always a 50 cm raster. Bounds before the
     // constant divisors also handle the collar of an adjacent tile.
+    let (tx, tz, width) = (p.tx0, p.tz0, p.tw as u32);
     let cell = |x: i32, z: i32| {
-        let i = x.wrapping_sub(p.tx0) as u32 / 5;
-        let j = z.wrapping_sub(p.tz0) as u32 / 5;
-        let width = p.tw as u32;
+        let i = x.wrapping_sub(tx) as u32 / 5;
+        let j = z.wrapping_sub(tz) as u32 / 5;
         (i < width && j < width).then(|| (j * width + i) as usize)
     };
-    let mut bank = Vec::new();
+    let mut banks = super::walk_banks::Banks::default();
     let mut fronts = Vec::new();
     let wide = (p.gw - 1) * p.gstep;
     for id in k.nearby_ids(p.gx0, p.gz0, p.gx0 + wide, p.gz0 + wide) {
@@ -267,6 +237,15 @@ fn repair(p: &mut Pack, k: &Kerbs) {
         let reach = wide as f32 * 0.71 + 50.0;
         let first = ((along - reach) as i32).max(0) / 4;
         let end = (along + reach).min(e.len2.sqrt()) as i32 / 4;
+        let hill = e.len2 > 60. * 60. || width >= 16 && e.len2 >= 20. * 20.;
+        if hill && first < end {
+            if first == 0 {
+                banks.hillside(p, &e, width, 0.);
+            }
+            if (4 * end + 4) as f32 >= e.len2.sqrt() {
+                banks.hillside(p, &e, width, e.len2.sqrt());
+            }
+        }
         for s in first..end {
             let x = e.ax + (4 * s + 2) as f32 * e.nz;
             let z = e.az - (4 * s + 2) as f32 * e.nx;
@@ -276,6 +255,9 @@ fn repair(p: &mut Pack, k: &Kerbs) {
                     (z + d as f32 * e.nz).floor() as i32,
                 )
             };
+            if hill {
+                banks.hillside(p, &e, width, (4 * s + 2) as f32);
+            }
             let (rx, rz) = at(-8);
             if !cell(rx, rz).is_some_and(|i| p.class[i] & 7 == ROAD) {
                 continue;
@@ -290,6 +272,9 @@ fn repair(p: &mut Pack, k: &Kerbs) {
             let first = along(4);
             if first & (7 | STEPS) == PAVEMENT {
                 join_front(p, &mut fronts, at);
+                if width == 0 {
+                    banks.unmeasured(p, k, &e, at);
+                }
             }
             if first & (7 | STEPS) == PAVEMENT
                 && along(14) & 7 != PAVEMENT
@@ -326,33 +311,6 @@ fn repair(p: &mut Pack, k: &Kerbs) {
             // them only where concrete resumes before a change in grade,
             // use or planting. Also close the last yard cell by a wall.
             if width == 0 && first & (7 | STEPS) == PAVEMENT {
-                // An unmeasured bench cut into turf often alternates
-                // pavement and default yard on the half-metre grid.
-                // Only straighten a narrow walk against an actual bank,
-                // never a flight, a tree pit, a median or a built lot.
-                if along(8) == PAVEMENT
-                    && matches!(along(24), GRASS_HERE | YARD)
-                    && matches!(along(31), GRASS_HERE | YARD)
-                {
-                    let (bx, bz) = at(31);
-                    let (cx, cz) = at(21);
-                    let (dx, dz) = at(42);
-                    let (fx, fz) = at(12);
-                    if matches!(along(42), GRASS_HERE | YARD)
-                        && (p.ground(dx, dz) - p.ground(fx, fz)).abs() >= 4
-                        && !p.in_building(dx, dz, 14.)
-                        && (p.ground(cx, cz) - p.ground(rx, rz)).abs() <= 4
-                        && !p.in_building(bx, bz, 14.)
-                        && !p.in_building(cx, cz, 14.)
-                    {
-                        for d in (12..=31).step_by(3) {
-                            let (x, z) = at(d);
-                            if let Some(i) = cell(x, z) {
-                                bank.push(i as u32);
-                            }
-                        }
-                    }
-                }
                 let mut pending = [(0, 0); 4];
                 let mut back = 4;
                 let mut n = 0;
@@ -490,6 +448,7 @@ fn repair(p: &mut Pack, k: &Kerbs) {
             }
         }
     }
+    p.walk_edits.append(&mut banks.paved);
     fronts.sort_unstable();
     fronts.dedup();
     p.walk_edits.extend_from_slice(&fronts);
@@ -506,6 +465,7 @@ fn repair(p: &mut Pack, k: &Kerbs) {
         p.class[j] = if keep { PAVEMENT | CANOPY } else { PAVEMENT };
     }
 
+    banks.restore_lane(p);
     // Oblique profiles can leave a single sample between two additions.
     // Close only those gaps adjacent to a repaired cell at the same level.
     // Collect before writing so this cannot grow across a courtyard.
@@ -536,28 +496,5 @@ fn repair(p: &mut Pack, k: &Kerbs) {
     }
 
     finish_fronts(p, &fronts);
-    bank.sort_unstable();
-    bank.dedup();
-    for i in bank {
-        let c = p.class[i as usize];
-        if !matches!(c, GRASS_HERE | YARD | PAVEMENT) {
-            continue;
-        }
-        let x = p.tx0 + i as i32 % p.tw * 5;
-        let z = p.tz0 + i as i32 / p.tw * 5;
-        let (a, b) = (x as f32 + 2.5, z as f32 + 2.5);
-        let Some(hit) = k.signed_distance_within(a, b, 32.) else {
-            continue;
-        };
-        if hit.signed < 10. || hit.signed > 23. && c != YARD {
-            continue;
-        }
-        let (nx, nz) = ((a - hit.cx) / hit.signed, (b - hit.cz) / hit.signed);
-        p.walk_back.push(Bench {
-            cell: i,
-            distance: ((hit.signed - 18.) * 127.).round() as i16,
-            nx: (nx * 127.).round() as i8,
-            nz: (nz * 127.).round() as i8,
-        });
-    }
+    banks.finish(p, k);
 }

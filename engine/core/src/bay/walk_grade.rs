@@ -39,12 +39,48 @@ pub(super) fn raw(p: &Pack, x: f32, z: f32) -> f32 {
 // A symmetric filter reproduces a plane even on steep streets. Shorten
 // the baseline near a tile boundary, never repeat an endpoint on a hill.
 pub(super) fn gutter(p: &Pack, x: f32, z: f32, u: f32, v: f32, side: f32) -> f32 {
-    let room = |a: f32, t: f32| a.min(side - a).max(0.) / t.abs().max(0.001);
-    let step = (room(x, u).min(room(z, v)) * 0.5).min(10.);
-    let at = |s: f32| raw(p, x + s * step * u, z + s * step * v);
-    let h = at(0.);
-    let smooth = (at(-2.) + 2. * at(-1.) + 3. * h + 2. * at(1.) + at(2.)) / 9.;
-    h + (smooth - h).clamp(-0.55, 0.55)
+    let profile = |x: f32, z: f32| {
+        let room = |a: f32, t: f32| a.min(side - a).max(0.) / t.abs().max(0.001);
+        let step = (room(x, u).min(room(z, v)) * 0.5).min(10.);
+        let at = |s: f32| raw(p, x + s * step * u, z + s * step * v);
+        let h = at(0.);
+        let smooth = (at(-2.) + 2. * at(-1.) + 3. * h + 2. * at(1.) + at(2.)) / 9.;
+        h + (smooth - h).clamp(-0.55, 0.55)
+    };
+    let h = profile(x, z);
+    // A metre grid can include a hillside or the root ball of a tree
+    // even in the gutter. Check the carriageway along the *normal* to
+    // the street. A steep longitudinal grade has no effect on the test.
+    let (ax, az) = (x + 10. * v, z - 10. * u);
+    if !(0.0..=side).contains(&ax) || !(0.0..=side).contains(&az) {
+        return h;
+    }
+    let delta = (raw(p, ax, az) - 0.12 - h).abs();
+    if delta <= 1.25 {
+        return h;
+    }
+    let mut inner = profile(ax, az) - 0.12;
+    let (bx, bz) = (ax + 10. * v, az - 10. * u);
+    if (0.0..=side).contains(&bx) && (0.0..=side).contains(&bz) {
+        let other = profile(bx, bz) - 0.24;
+        if (inner - h) * (other - inner) > 0. {
+            inner += (other - inner) * (((other - inner).abs() - 0.65) / 0.7).clamp(0., 1.);
+        }
+    }
+    if delta > 2. {
+        for d in [30., 40.] {
+            let (ix, iz) = (x + d * v, z - d * u);
+            if !(0.0..=side).contains(&ix) || !(0.0..=side).contains(&iz) {
+                break;
+            }
+            let other = profile(ix, iz) - d * 0.012;
+            if (inner - h) * (other - inner) <= 0. {
+                break;
+            }
+            inner += (other - inner) * (((other - inner).abs() - 0.55) / 0.8).clamp(0., 1.);
+        }
+    }
+    h + (inner - h) * ((delta - 1.25) / 0.9).min(1.)
 }
 
 // Both tiles have the same metre samples along their shared edge and a
@@ -104,6 +140,10 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
         let (ax, az) = (e.ax - p.gx0 as f32 - 0.5, e.az - p.gz0 as f32 - 0.5);
         let (bx, bz) = (ax + e.dx, az + e.dz);
         let len = e.len2.sqrt();
+        let measured = k
+            .widths
+            .get(k.polys[pi].0 as usize + si)
+            .is_some_and(|w| *w >= 16);
         // The two adjacent packs agree exactly on the shared row. No DEM
         // outside the tile, including whatever happens to have streamed in.
         let lo = |a: f32, b: f32| (((a.min(b) - reach) * 0.1) as i32).max(0);
@@ -122,7 +162,7 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
             for i in i0..=i1 {
                 let x = (i * 10) as f32;
                 let d = (z - az) * u - (x - ax) * v;
-                if d < -17. || d > reach {
+                if d < -29. || d > reach {
                     continue;
                 }
                 let s = (x - ax) * u + (z - az) * v;
@@ -162,7 +202,7 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                         && (d <= 22. || !support(class(d - 20.))))
                     || d > 9. && here & 7 == ROAD
                     || class(-7.) & 7 != ROAD
-                    || (class(6.) & 7 != PAVEMENT && class(12.) & 7 != PAVEMENT)
+                    || (![6., 12., 4., 15.].into_iter().any(|a| class(a) & (7 | STEPS) == PAVEMENT))
                 {
                     continue;
                 }
@@ -185,19 +225,34 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                 // sample is still on this grade. The terrain outside
                 // the walk reads the uncut bank in ground_height.
                 let delta = base + fall - y;
+                let cut =
+                    d < -7. && (raw(p, x + (d + 4.) * v, z - (d + 4.) * u) - base).abs() > 1.5;
+                if d < -17. && !cut {
+                    continue;
+                }
                 if delta.abs() > 3. {
                     let inward = (d - 6.).min(28.);
-                    if d < 10.
-                        || delta.abs() > 64.
-                        || here & 7 == ROAD
-                        || !support(class(d - inward - by)) && !support(class(d - inward - by + 4.))
-                        || (shared.is_none()
-                            && (raw(p, x + inward * v, z - inward * u) - base).abs() > 3.5)
+                    let anchored = (d <= 40. || support(class(d - 15.)) && support(class(d - 30.)))
+                        && (len > 60. && over < 6. || measured && len > 20.)
+                        && class(-15.) & (7 | STEPS) == ROAD
+                        && class(-24.) & (7 | STEPS) == ROAD;
+                    if delta.abs() > 64.
+                        || !anchored
+                            && (d < 10.
+                                || here & 7 == ROAD
+                                || !support(class(d - inward - by))
+                                    && !support(class(d - inward - by + 4.))
+                                || (shared.is_none()
+                                    && (raw(p, x + inward * v, z - inward * u) - base).abs() > 3.5))
                     {
                         continue;
                     }
                 }
-                let blend = ((d + 17.) / 10.).clamp(0., 1.) * ((reach - d) / 8.).clamp(0., 1.);
+                let blend = if cut {
+                    ((d + 29.) / 12.).clamp(0., 1.)
+                } else {
+                    ((d + 17.) / 10.).clamp(0., 1.)
+                } * ((reach - d) / 8.).clamp(0., 1.);
                 // A vertex connects two grades. Integrate the neighbouring
                 // approaches over a short length of kerb. Weight by span,
                 // so splitting a line into survey fragments adds no votes.

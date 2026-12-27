@@ -18,6 +18,7 @@ use segments::Family;
 mod sidewalks;
 pub mod trees;
 mod vegetation;
+mod walk_banks;
 mod walk_cache;
 mod walk_grade;
 mod walk_returns;

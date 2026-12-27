@@ -1010,7 +1010,7 @@ pub(super) struct Pack {
     /// Reversible offsets at the original 1 m survey knots, in 1/32 cells.
     pub(super) walk_grade: Vec<i16>,
     /// Verified hillside strips in 50 cm land-cover order.
-    pub(super) walk_back: Vec<walk_widths::Bench>,
+    pub(super) walk_back: walk_banks::Benches,
     pub(super) landings: landings::Landings,
     pub(super) returns: walk_returns::Returns,
     pub(super) lot_edits: lot_lines::LotEdits,
@@ -1745,7 +1745,7 @@ impl Pack {
             + self.restored_sidewalk.capacity() * 8
             + self.walk_edits.capacity() * 8
             + self.walk_grade.capacity() * 2
-            + self.walk_back.capacity() * std::mem::size_of::<walk_widths::Bench>()
+            + self.walk_back.bytes()
             + self.landings.bytes()
             + self.returns.bytes()
             + self.lot_edits.heap_bytes()
@@ -2564,7 +2564,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             *slot = len;
         }
     }
-    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Vec::new(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
     p.read_segments(tail)?;
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).

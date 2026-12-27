@@ -6,8 +6,9 @@
 use super::{
     CANOPY, Kerbs, PAVEMENT, Pack,
     landings::Landing,
+    walk_banks::{self, Bench},
     walk_returns::Return,
-    walk_widths::{self, Bench},
+    walk_widths,
 };
 use std::hash::{DefaultHasher, Hasher};
 
@@ -44,7 +45,7 @@ pub(super) fn append(p: &mut Pack, k: &Kerbs, out: &mut Vec<u8>) {
     out.extend(k.survey.to_le_bytes());
     for n in [
         p.walk_edits.len(),
-        p.walk_back.len(),
+        p.walk_back.cells.len(),
         p.landings.cuts.len(),
         p.returns.runs.len(),
         p.walk_grade.len(),
@@ -56,8 +57,8 @@ pub(super) fn append(p: &mut Pack, k: &Kerbs, out: &mut Vec<u8>) {
         let word = i | (u32::from(p.class[i as usize]) << 24);
         out.extend(word.to_le_bytes());
     }
-    for b in &p.walk_back {
-        out.extend(b.cell.to_le_bytes());
+    for b in &p.walk_back.cells {
+        out.extend((b.cell | ((b.back as u32) << 24)).to_le_bytes());
         out.extend(b.distance.to_le_bytes());
         out.extend([b.nx as u8, b.nz as u8]);
     }
@@ -147,7 +148,9 @@ pub(super) fn restore(p: &mut Pack, cache: &[u8]) -> Option<()> {
         let word = u32::from_le_bytes(take(&mut bytes)?);
         let cell = word & 0xffffff;
         let new = (word >> 24) as u8;
-        if new & !CANOPY != PAVEMENT || p.walk_edits.last().is_some_and(|e| e.0 >= cell) {
+        if !matches!(new & !CANOPY, super::ROAD | PAVEMENT)
+            || p.walk_edits.last().is_some_and(|e| e.0 >= cell)
+        {
             return None;
         }
         let c = p.class.get_mut(cell as usize)?;
@@ -155,14 +158,24 @@ pub(super) fn restore(p: &mut Pack, cache: &[u8]) -> Option<()> {
         *c = new;
     }
     for _ in 0..banks {
-        let cell = u32::from_le_bytes(take(&mut bytes)?);
-        if cell as usize >= p.class.len() || p.walk_back.last().is_some_and(|e| e.cell >= cell) {
+        let w = u32::from_le_bytes(take(&mut bytes)?);
+        let cell = w & 0xffffff;
+        let back = match w >> 24 {
+            0 => walk_banks::Back::Soil,
+            1 => walk_banks::Back::Cut,
+            2 => walk_banks::Back::Planting,
+            _ => return None,
+        };
+        if cell as usize >= p.class.len()
+            || p.walk_back.cells.last().is_some_and(|e| e.cell >= cell)
+        {
             return None;
         }
         let distance = i16::from_le_bytes(take(&mut bytes)?);
         let [nx, nz] = take(&mut bytes)?;
         p.walk_back.push(Bench {
             cell,
+            back,
             distance,
             nx: nx as i8,
             nz: nz as i8,

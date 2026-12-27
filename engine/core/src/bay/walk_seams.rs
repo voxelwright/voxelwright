@@ -194,13 +194,20 @@ fn collect(k: &Kerbs, b: &[u8], out: &mut Vec<u8>) -> Option<()> {
             let dx = reach(x, e.nx);
             let dz = reach(z, e.nz);
             let d = dx.min(dz);
-            if d > 110. {
-                continue;
-            }
-            let edge = walk_grade::raw(&p, x + d * e.nx, z + d * e.nz);
-            let across = if dx < dz { e.nz.abs() } else { e.nx.abs() };
-            if (edge - y).abs() < 1.75 && across > 0.42 && dx.max(dz) - d > 32. {
-                continue;
+            // A street running straight across the join can have the
+            // same problem when even the first gutter sample is on a
+            // steep cut. Include the stations bracketing that row.
+            let steep = x.min(z).min(side - x).min(side - z) <= 30.
+                && (walk_grade::raw(&p, x, z) - y).abs() > 0.65;
+            if !steep {
+                if d > 110. {
+                    continue;
+                }
+                let edge = walk_grade::raw(&p, x + d * e.nx, z + d * e.nz);
+                let across = if dx < dz { e.nz.abs() } else { e.nx.abs() };
+                if (edge - y).abs() < 1.75 && across > 0.42 && dx.max(dz) - d > 32. {
+                    continue;
+                }
             }
             out.extend((key + i).to_le_bytes());
             out.extend(((y * 8.).round() as i16).to_le_bytes());

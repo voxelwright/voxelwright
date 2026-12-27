@@ -126,11 +126,11 @@ impl Pack {
         let centre = (j * self.gw + i) as usize;
         let jump = |k: usize| self.walk_grade[k].unsigned_abs() > 96;
         let w = self.gw as usize;
-        let rim = self.bench(x,z);
+        let rim = self.bench(x, z);
         let bank = rim.is_none() && !self.walk_grade.is_empty()
             && (jump(centre) || jump(centre+1) || jump(centre+w) || jump(centre+w+1))
             && !self.cell(x,z).is_some_and(|k| match self.class[k] & (7 | STEPS) {
-                PAVEMENT => true,
+                PAVEMENT | ROAD => true,
                 GRASS_HERE | YARD => self.surface_inner(x, z, None).0 & 7 == PAVEMENT,
                 _ => false,
             }) && !on_lot_paving(x,z);
@@ -146,12 +146,22 @@ impl Pack {
         let fitted = a + (b - a) * u + (c + (d - c) * u - (a + (b - a) * u)) * v;
         // Tie the soil to the top of the slab over the first metre.
         // The interpolant itself is at gutter height, one cell lower.
-        if let Some(distance) = rim && distance > 0. {
+        if let Some((distance, back)) = rim && distance > 0. {
+            if back == walk_banks::Back::Planting {
+                return fitted + 0.75;
+            }
             let h = |k: usize| f32::from(self.ground[k]);
             let row = |k| h(k) + (h(k+1)-h(k))*u;
             let raw = row(centre) + (row(centre+w)-row(centre))*v;
+            let offset = raw - fitted - 1.;
+            if back == walk_banks::Back::Cut {
+                // Hold a 30 cm cap at the low retaining edge, then
+                // return to the original slope over the next 90 cm.
+                let lip = offset.clamp(0., 4.);
+                return fitted + 1. + lip + ((distance - 3.) / 9.).clamp(0., 1.) * (offset - lip);
+            }
             let t = (distance * 0.1).min(1.);
-            return fitted + 1. + t*(raw - fitted - 1.);
+            return fitted + 1. + t * offset;
         }
         fitted
     }
@@ -660,11 +670,14 @@ impl Pack {
         if self.apron_at(x, z) {
             return (settled(PAVEMENT) | PAVEMENT, tint, kerb_sdf);
         }
-        if let Some(distance) = self.bench(x,z) {
+        if let Some((distance, back)) = self.bench(x, z) {
             if distance <= 0. {
                 return (settled(PAVEMENT) | PAVEMENT, tint, kerb_sdf);
             }
-            return (GRASS_HERE, tint, None);
+            if back == walk_banks::Back::Cut && distance <= 3. {
+                return (YARD, grey(7), Some(distance));
+            }
+            return (GRASS_HERE | (c & CANOPY), tint, None);
         }
         if matches!(sort, PAVEMENT | GRASS_HERE | YARD) && self.tw >= 2 {
             let half = self.tstep as f32 / 2.0;

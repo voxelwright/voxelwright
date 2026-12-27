@@ -429,6 +429,22 @@ if (parts.includes('walks')) {
     `crossing centres meet the asphalt (n=${m.rampLipMm.n}, p95 lip ${mm(m.rampLipMm.p95)}, worst ${mm(m.rampLipMm.max)})`)
   check(!count.asphalt && count.gapsDm === 0 && !count.under12Dm,
     `at least 1.2 m clear at each station (${count.under12Dm} pinches, ${count.gapsDm} missing decimetres, ${count.asphalt} road samples)`)
+
+  // Follow both sides of a tile boundary and a diagonal street cut into
+  // a bank, including the short segment between the two long tangents.
+  // Fixed endpoints keep a disappearing curb from passing by omission.
+  const banks = [
+    [[532062, 709333], [532151, 709499], [532175, 709548], [532253, 709722], [532248, 709955], [532260, 710104]],
+    [[521921, 749998], [522039, 749988], [522192, 749936]],
+  ].flatMap((line, i) => line.slice(1).map(([a, b], j) => {
+    const [x, z] = line[j], length = Math.hypot(a - x, b - z)
+    return { name: `bank-${i}-${j}`, bank: [x, z, (a - x) / length, (b - z) / length, 0, length, 17], landings: [] }
+  }))
+  const { count: gaps, stats: bank } = audit(dist, banks)
+  check(bank.blocked90Cm.n === banks.length && !gaps.blocked90Cm && !gaps.missing && !gaps.under12Dm && !gaps.gapsDm,
+    `continuous pavement through the cuts (${gaps.missing} missing, ${gaps.under12Dm} pinches, ${gaps.gapsDm} missing decimetres)`)
+  check(bank.stepMm.n > 900 && bank.stepMm.max <= 25 && bank.lateralStepMm.max <= 25 && bank.revealErrorMm.max <= 30,
+    `banks and tile edges (n=${bank.stepMm.n}, worst longitudinal ${mm(bank.stepMm.max)}, transverse ${mm(bank.lateralStepMm.max)}, curb error ${mm(bank.revealErrorMm.max)})`)
 }
 
 if (parts.includes('shots')) {
