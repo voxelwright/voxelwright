@@ -539,7 +539,7 @@ impl Plan {
         let open: Vec<bool> = columns()
             .map(|(x, z)| {
                 far(x, z).is_some_and(|far| {
-                    far >= 3. && self.cell(x, y, z, 1, far) == Some(DECK) && self.cell(x, y + 9, z, 1, far) == Some(0)
+                    far >= 3. && matches!(self.cell(x, y, z, 1, far), Some(FLOOR | NOSING)) && self.cell(x, y + 9, z, 1, far) == Some(0)
                 })
             })
             .collect();
