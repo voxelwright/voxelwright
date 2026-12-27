@@ -765,11 +765,14 @@ test('9. quadrant roofs and partial whole bounds refresh across non-shifting sec
   }
 })
 
-test('10. small non-compact 4-wide and 8-wide grids do not oscillate on streamHint toggles or 10 m/s speed crossings', () => {
-  const makeHint = (eye, sig) => ({
+function makeHint(eye, sig) {
+  return {
     segments: Float64Array.of(eye[0] / 10, eye[2] / 10, 150, 0, 1 / (150 * 150), 1),
     end: 6, race: false, braking: false, signature: sig,
-  })
+  }
+}
+
+test('10. small non-compact 4-wide and 8-wide grids do not oscillate on streamHint toggles or 10 m/s speed crossings', () => {
   for (const [label, grid] of [
     ['4x4x4 non-compact', [4, 4, 4]],
     ['8x8x8 non-compact', [8, 8, 8]],
@@ -847,12 +850,65 @@ test('11. unannounced teleports (including 80-cell jump matching velocity tracke
     } finally { h.done() }
   }
 
-  // 11b. Hard deceleration from 36 m/s -> 4 m/s on non-compact 8-wide L0 so low-speed (<10 m/s) runs while
-  // residual centerBias is still decaying, verifying deadband does not stack on bias and walking settles > 20 m.
+  // 11b. Stationary braking on surveyed 16x8x16 L0 (unhinted, hint cleared immediately on stop, and hint cleared
+  // on dismount once speed drops < 10 m/s): stopping from 36 m/s at X=6440 must never bounce L0 X origin
+  // (no 107 -> 108 -> 107) on frames where speedMps < 10 while centerBias still holds non-zero residual offset.
+  for (const mode of ['unhinted', 'hint-clear-immediate', 'hint-clear-at-low-speed']) {
+    const h = harness({ grid: [16, 8, 16], levels: 3, workers: 4, surveyedWalls: true, compactL0: false, farFrom: 3 })
+    try {
+      let x = 6440
+      const y = 180, z = 668_000
+      const useHint = mode !== 'unhinted'
+      if (useHint) h.world.setStreamHint(makeHint([x, y, z], 1))
+      h.settle([x, y, z])
+      const dtMs = 16.67
+      for (let f = 0; f < 150; f++) {
+        x += 360 * (dtMs / 1000)
+        if (useHint) h.world.setStreamHint(makeHint([x, y, z], f + 2))
+        h.step([x, y, z], dtMs)
+      }
+      assert.ok(h.world.centerBias.out.speedMps >= 30, `11b (${mode}): reached highway speed (${h.world.centerBias.out.speedMps.toFixed(1)} m/s)`)
+      assert.ok(h.world.centerBias.latchedX[0] >= 2, `11b (${mode}): built forward bias (latchedX=${h.world.centerBias.latchedX[0]})`)
+
+      if (mode === 'hint-clear-immediate') h.world.setStreamHint(null)
+      let prevOx = h.world.levels[0].origin[0]
+      let reverseSteps = 0
+      let lowSpeedShifts = 0
+      let sawLowSpeedResidualBias = false
+      let minLowSpeedClearX = Infinity
+      for (let f = 0; f < 90; f++) {
+        if (mode === 'hint-clear-at-low-speed' && f === 30) h.world.setStreamHint(null)
+        h.step([x, y, z], dtMs)
+        const ox = h.world.levels[0].origin[0]
+        // Clearing a driving hint while still at 36 m/s (f===0) transitions from hinted centering to the
+        // unchanged high-speed bias branch; every subsequent frame and every low-speed frame must be monotonic.
+        if (ox > prevOx && !(mode === 'hint-clear-immediate' && f === 0)) reverseSteps++
+        const shifted = ox !== prevOx
+        prevOx = ox
+        const speedMps = h.world.centerBias.out.speedMps
+        const latched = h.world.centerBias.latchedX[0]
+        if (!h.world.isDrivingFast) {
+          assert.ok(speedMps < 10)
+          if (shifted) lowSpeedShifts++
+          const cl = h.clearances(0, [x, y, z])
+          minLowSpeedClearX = Math.min(minLowSpeedClearX, cl.minX, cl.maxX)
+          if (latched > 0 && !h.world.streamHint) sawLowSpeedResidualBias = true
+        }
+      }
+      assert.ok(sawLowSpeedResidualBias, `11b (${mode}): actually exercised unhinted low-speed (<10 m/s) frames with non-zero residual bias`)
+      assert.equal(reverseSteps, 0, `11b (${mode}): stationary braking bounced L0 X origin forward ${reverseSteps} times (expected 0)`)
+      assert.equal(lowSpeedShifts, 0, `11b (${mode}): low-speed stationary braking caused ${lowSpeedShifts} unnecessary L0 X shifts (expected 0)`)
+      assert.ok(minLowSpeedClearX >= 480, `11b (${mode}): low-speed stationary braking keeps >= 48 m X clearance (got ${(minLowSpeedClearX / 10).toFixed(2)} m)`)
+    } finally { h.done() }
+  }
+
+  // 11c. Abrupt stop from 36 m/s on non-compact 8-wide L0 exercises actual low-speed (< 10 m/s) frames with
+  // residual bias: must not bounce, must immediately keep > 20 m clearance on every low-speed frame, and
+  // subsequent seam pacing must stay bounded.
   {
     const h = harness({ grid: [8, 8, 8], levels: 2, workers: 2, surveyedWalls: false, compactL0: false, farFrom: 2 })
     try {
-      let x = 100 * SIDE
+      let x = 6440
       const y = 180, z = 100 * SIDE
       h.settle([x, y, z])
       const dtMs = 16.67
@@ -860,28 +916,31 @@ test('11. unannounced teleports (including 80-cell jump matching velocity tracke
         x += 360 * (dtMs / 1000)
         h.step([x, y, z], dtMs)
       }
-      // Abrupt hard brake: drop speed from 36 m/s to 4 m/s in 12 frames (0.2 s) so smoothed speed crosses < 10 m/s
-      // while centerBias (tau=0.22 s) still has non-zero residual sector offset.
+      assert.ok(h.world.centerBias.latchedX[0] >= 1, `11c: built forward bias on 8x8 (latchedX=${h.world.centerBias.latchedX[0]})`)
+      let prevOx = h.world.levels[0].origin[0]
+      let reverseSteps = 0
       let sawLowSpeedResidualBias = false
-      for (let f = 1; f <= 60; f++) {
-        const speedMps = f <= 12 ? 36 - (32 * f) / 12 : 4.0
-        x += speedMps * CELLS_PER_M * (dtMs / 1000)
-        h.step([x, y, z], dtMs)
-        const offset = (h.world.levels[0].origin[0] + 4) - x / SIDE
-        if (f > 18 && f < 40 && offset > 0.6) sawLowSpeedResidualBias = true
-      }
-      assert.ok(sawLowSpeedResidualBias, 'hard brake actually exercised low-speed (< 10 m/s) motion with decaying residual bias')
-      // Continue walking at 1.5 m/s until bias fully decays, then verify > 20 m clearance + bounded seam pacing.
-      let minClearAfterSettle = Infinity
+      let minLowSpeedClear = Infinity
       for (let f = 0; f < 90; f++) {
-        x += 1.5 * CELLS_PER_M * (dtMs / 1000)
         h.step([x, y, z], dtMs)
-        if (f >= 45) {
+        const ox = h.world.levels[0].origin[0]
+        if (ox > prevOx) reverseSteps++
+        prevOx = ox
+        if (!h.world.isDrivingFast) {
+          assert.ok(h.world.centerBias.out.speedMps < 10)
           const cl = h.clearances(0, [x, y, z])
-          minClearAfterSettle = Math.min(minClearAfterSettle, cl.minX, cl.maxX, cl.minZ, cl.maxZ)
+          minLowSpeedClear = Math.min(minLowSpeedClear, cl.minX, cl.maxX, cl.minZ, cl.maxZ)
+          if (h.world.centerBias.latchedX[0] > 0) sawLowSpeedResidualBias = true
         }
       }
-      assert.ok(minClearAfterSettle > 200, `post-braking walking on non-compact 8x8 keeps > 20 m clearance (got ${(minClearAfterSettle / 10).toFixed(2)} m)`)
+      assert.ok(sawLowSpeedResidualBias, '11c: actually exercised low-speed (< 10 m/s) frames with non-zero residual bias on 8x8')
+      assert.equal(reverseSteps, 0, `11c: 8x8 stationary braking bounced forward ${reverseSteps} times (expected 0)`)
+      assert.ok(minLowSpeedClear > 200, `11c: low-speed braking on non-compact 8x8 keeps > 20 m clearance (got ${(minLowSpeedClear / 10).toFixed(2)} m)`)
+      // Continue walking at 1.5 m/s and pace across a seam.
+      for (let f = 0; f < 60; f++) {
+        x += 1.5 * CELLS_PER_M * (dtMs / 1000)
+        h.step([x, y, z], dtMs)
+      }
       const anchorX = x
       h.resetCounts()
       let paceShifts = 0

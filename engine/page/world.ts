@@ -1275,16 +1275,14 @@ export class World {
           // on fixed orthogonal axes, while coarse/standard grids preserve floor centering at speed (#2580).
           const smallX = g[0] <= 4 || (level.index === 0 && g[0] <= 8)
           const smallZ = g[2] <= 4 || (level.index === 0 && g[2] <= 8)
-          const bx = this.biasOffScratch[0], bz = this.biasOffScratch[1]
           if (this.isDrivingFast || this.streamHint) {
-            ox = (smallX ? Math.round(ex / size) : Math.floor(ex / size)) - (g[0] >> 1) + bx
-            oz = (smallZ ? Math.round(ez / size) : Math.floor(ez / size)) - (g[2] >> 1) + bz
+            ox = (smallX ? Math.round(ex / size) : Math.floor(ex / size)) - (g[0] >> 1) + this.biasOffScratch[0]
+            oz = (smallZ ? Math.round(ez / size) : Math.floor(ez / size)) - (g[2] >> 1) + this.biasOffScratch[1]
           } else {
-            // Never stack walking deadband onto a still-decaying velocity bias offset during braking (#2580).
-            const deadbandX = bx !== 0 ? 0 : (smallX ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
-            const deadbandZ = bz !== 0 ? 0 : (smallZ ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
-            ox = originWithHysteresis(ex / size + bx, o[0], g[0], deadbandX)
-            oz = originWithHysteresis(ez / size + bz, o[2], g[2], deadbandZ)
+            // Walking / low-speed unhinted branch (#2580): ignore residual driving velocity bias so braking
+            // to a stop re-centers monotonically around the eye without bouncing, and keep a symmetric deadband.
+            ox = originWithHysteresis(ex / size, o[0], g[0], smallX ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
+            oz = originWithHysteresis(ez / size, o[2], g[2], smallZ ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
           }
         }
       }
