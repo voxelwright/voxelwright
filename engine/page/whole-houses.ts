@@ -17,13 +17,13 @@ export function houseStands(core: HouseCore): LampStand[] {
 }
 
 /** How far past its lot a building's old walls stood, and its signs hung, cells. */
-const ROUND = 15
+export const HOUSE_LOT_MARGIN = 15
 
 /** Whether a place (cells) is on one's lot, or on a wall of the building the survey had there. */
 export function onHouseLot(core: HouseCore): (x: number, z: number) => boolean {
   const lots = houseStands(core).map(({ foot, turn }, i) => ({ x: foot[0], z: foot[2], cos: Math.cos(turn), sin: Math.sin(turn), wide: core.whole_house(i, 5), deep: core.whole_house(i, 6) }))
   return (x, z) => lots.some((l) => {
     const dx = x - l.x, dz = z - l.z, a = dx * l.cos + dz * l.sin, o = dz * l.cos - dx * l.sin
-    return a > -ROUND && o > -ROUND && a < l.wide + ROUND && o < l.deep + ROUND
+    return a > -HOUSE_LOT_MARGIN && o > -HOUSE_LOT_MARGIN && a < l.wide + HOUSE_LOT_MARGIN && o < l.deep + HOUSE_LOT_MARGIN
   })
 }

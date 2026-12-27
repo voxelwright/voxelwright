@@ -720,6 +720,7 @@ let checks = [
   // On Chrome's software adapter: it takes no GPU turn.
   ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
   ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
+  ['select-homes', 'node', ['--test', 'test/select-homes.mjs'], false],
   ['shop-front', 'node', ['test/shop-front.mjs'], false],
   ['shop-front-blast', 'node', ['test/shop-front-blast.mjs'], false],
   ['pickup-banner', 'node', ['test/pickup-banner.mjs'], false],
