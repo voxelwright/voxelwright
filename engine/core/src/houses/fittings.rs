@@ -1201,9 +1201,10 @@ pub fn raised_stoop(b: &mut Builder, p: &Paint, at: f32, street_y: i16, rise: i1
     let part = b.thing(format!("stoop {door_w} {door_h} {rise} {steps} {} {}", p.trim, p.door), |b| {
         let s = door_w / 2;
         let walk_s = s + 4;
-        // Cut open headroom through the front wall from street grade up to transom top.
-        b.put(Solid::new(0, [-s, s], [rise - 12, rise + door_h + 18], [-total_run - 4, WALL + 6]).fine());
-        // Walkable steps rising from `o = -total_run` to `o = 0` (top landing runs `o = 0..WALL + 2`).
+        // The cut starts below the sill. Stop it where the landing ends so it leaves the lobby floor intact.
+        let landing_end = WALL + 2;
+        b.put(Solid::new(0, [-s, s], [rise - 12, rise + door_h + 18], [-total_run - 4, landing_end]).fine());
+        // Walkable steps rising from `o = -total_run` to `o = 0`.
         let stone = kind(CONCRETE, grey(5));
         for i in 0..steps {
             let step_top = (i + 1) * rise / steps;
@@ -1213,8 +1214,8 @@ pub fn raised_stoop(b: &mut Builder, p: &Paint, at: f32, street_y: i16, rise: i1
             b.put(Solid::new(stone, [-walk_s, walk_s], [step_top - 2, step_top], [o0 - 1, o1]).fine());
         }
         // Top landing slab flush with raised parlor floor (`y = rise`).
-        b.put(Solid::new(p.base, [-walk_s, walk_s], [-20, rise - 2], [0, WALL + 2]).fine());
-        b.put(Solid::new(stone, [-walk_s, walk_s], [rise - 2, rise], [-1, WALL + 2]).fine());
+        b.put(Solid::new(p.base, [-walk_s, walk_s], [-20, rise - 2], [0, landing_end]).fine());
+        b.put(Solid::new(stone, [-walk_s, walk_s], [rise - 2, rise], [-1, landing_end]).fine());
         // Flanking stoop cheek walls, newel posts, and sloped handrails (strictly outside walking width `walk_s`).
         for side in [-1i16, 1] {
             let x0 = if side < 0 { -walk_s - 6 } else { walk_s };

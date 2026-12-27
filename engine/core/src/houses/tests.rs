@@ -1811,6 +1811,34 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
 }
 
 #[test]
+fn raised_stoop_meets_the_lobby_without_a_drop() {
+    for (style, trade) in [
+        (HouseStyle::StuccoApartment, HouseTrade::Garages),
+        (HouseStyle::VictorianFlat, HouseTrade::Stoop),
+    ] {
+        let mut ground = level_ground(40);
+        ground[record::FRONT] = [0, 10, 20, 30, 40, 50, 60, 70, 80];
+        let mut site = data_site(style, [900, 1600], 2, 1, trade, 0, 36, 0, 0, 77, ground);
+        if trade == HouseTrade::Garages {
+            site.extras.ground_pattern = GroundPattern::GarageStoop as u8;
+        }
+        let h = make(&site);
+        // The centre door stands on 40 cm of grade. Check the approach and four
+        // treads, then shift the collision grid in quarter-cell increments inside.
+        for u in -2..=2 {
+            let approach = [(-48, 0), (-36, 2), (-28, 4), (-16, 6), (-8, 8)];
+            for (o, feet) in approach.into_iter().chain((0..24).map(|o| (o, 8))) {
+                let at = (h.origin[0] + 4.5 + u as f32 * 0.1, h.origin[1] + (o as f32 + 0.5) / Q);
+                let mut col = [0; 64];
+                h.column(at, 0.45, 0.1, 0..feet + 18, &mut col);
+                let top = col[..feet + 18].iter().rposition(|&k| k != 0).map_or(0, |i| i + 1);
+                assert_eq!(top, feet, "{style:?} at u={u} cells, depth={o} quarter cells");
+            }
+        }
+    }
+}
+
+#[test]
 fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     use crate::kinds::{BRICK, LEAVES, PLASTER, WOOD, material};
     use record::*;
