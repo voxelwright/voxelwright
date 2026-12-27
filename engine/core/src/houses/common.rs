@@ -12,6 +12,8 @@ use super::rooms::Display;
 use super::*;
 use crate::kinds::*;
 
+/// Bottom of the ground fill and walls.
+pub const SHELL_FOOT: i16 = -80;
 /// Floor to floor: the shop, and a flat.
 pub const SHOP_STOREY: i16 = 176;
 /// From the first flats' floor down to the top of the shop fronts' cornice: what the bays stand on comes between.
@@ -441,7 +443,7 @@ pub struct ShellOpts {
 /// Builds the structural shell: outer walls, ground fill/floors, interior plaster, floor slabs, and roof deck.
 pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, steps: &[Hall], opts: ShellOpts) {
     let (w, d) = (plan.w, plan.d);
-    let (foot, roof, top) = (-80, plan.roof(), plan.top() - 2);
+    let (foot, roof, top) = (SHELL_FOOT, plan.roof(), plan.top() - 2);
     b.put(Solid::new(p.body, [0, w], [foot, roof], [0, d]).seen(FAR));
     // The ground it stands on, up to each hall's floor.
     for h in steps {
@@ -2002,6 +2004,8 @@ pub struct GroundPlan {
     pub street_y: i16,
     pub lobby: i16,
     pub zones: Vec<GroundZone>,
+    /// Left edge of the full-depth dividing wall between two shops on one flank.
+    pub shop_wall: Option<i16>,
     pub garages: Vec<Garage>,
     pub single_storey: bool,
     /// Composite San Francisco garage-plus-raised-stoop front (`GroundPattern::GarageStoop` on multi-storey `Garages`).
@@ -2021,6 +2025,33 @@ pub const SPLIT_SHOP_WIDTH: i16 = 280;
 /// Leave the facade pier and the door surround intact.
 fn shop_door(span: [i16; 2], desired: i16) -> i16 {
     desired.clamp(span[0] + SHOP_INSET + 26, span[1] - SHOP_INSET - 26)
+}
+
+/// The actual cut, including its pier clearance, sets both the floor and the fitting datum.
+fn shop_zone(site: &Site, trade: HouseTrade, a: [i16; 2], desired: i16) -> GroundZone {
+    let door_mid = shop_door(a, desired);
+    let floor = round4(site.ground(FRONT, f32::from(door_mid)) + 1.0);
+    GroundZone { trade, a, floor, door_mid }
+}
+
+/// In the canonical corner frame the longer flank is on the left. Keep the stair
+/// in place and split only that flank. Display bay counts have no bearing on rooms.
+pub fn divide_corner_shops(site: &Site, gp: &mut GroundPlan) -> Option<()> {
+    let [left, right] = gp.zones.as_slice() else { return None };
+    let [lo, hi] = left.a;
+    let wall = lo + (hi - lo - PARTITION) / 2;
+    let spans = [[lo, wall], [wall + PARTITION, hi], right.a];
+    // 5 m clears the central gondola, checkout aisle and rear stock door.
+    // At 7 m the legacy facade would cut another entrance in a single room.
+    if spans.iter().any(|a| !(200..SPLIT_SHOP_WIDTH).contains(&(a[1] - a[0]))) {
+        return None;
+    }
+    gp.shop_wall = Some(wall);
+    gp.zones = spans.into_iter().map(|a| {
+        let toward_stair = if a[0] < hi { a[1] } else { a[0] };
+        shop_zone(site, gp.trade, a, toward_stair)
+    }).collect();
+    Some(())
 }
 
 /// Plans the ground-floor zones, elevations, and garage bays from resolved [`HouseChoices`].
@@ -2077,7 +2108,7 @@ pub fn plan_ground_with_shops(
         }
         let lobby_eff = zones.first().map_or(lobby, |z| z.floor);
         let street_eff = if trade == HouseTrade::Stoop { lobby_eff - STOOP_RISE } else { lobby_eff };
-        return GroundPlan { trade, street_y: street_eff, lobby: lobby_eff, zones, garages, single_storey, garage_stoop: false };
+        return GroundPlan { trade, street_y: street_eff, lobby: lobby_eff, zones, shop_wall: None, garages, single_storey, garage_stoop: false };
     }
 
     // Multi-storey building (`floors >= 1`): flanking zones beside the central/side stair hall `[stair[0], stair[1]]`.
@@ -2093,7 +2124,10 @@ pub fn plan_ground_with_shops(
         let door_mid = if span[0] < stair[0] { inner[1] - door_w / 2 - 4 } else { inner[0] + door_w / 2 + 4 };
         // Explicit premises use the actual opening for both grade and fit-out. Legacy sites
         // retain their original datum, which can be one quarter cell closer to the stair.
-        let door_mid = if shops.is_some() { shop_door(span, door_mid) } else { door_mid };
+        if shops.is_some() {
+            zones.push(shop_zone(site, trade, span, door_mid));
+            continue;
+        }
         let floor = match trade {
             HouseTrade::Grocery | HouseTrade::Cafe => ground(door_mid),
             HouseTrade::Garages => ground((span[0] + span[1]) / 2),
@@ -2107,7 +2141,7 @@ pub fn plan_ground_with_shops(
             garages.push(Garage { a: span, floor, door: [door_w, door_h] });
         }
     }
-    GroundPlan { trade, street_y, lobby, zones, garages, single_storey, garage_stoop }
+    GroundPlan { trade, street_y, lobby, zones, shop_wall: None, garages, single_storey, garage_stoop }
 }
 
 /// Ground-floor slabs for `common::shell` across all 5 trades and `floors == 0..=10`.

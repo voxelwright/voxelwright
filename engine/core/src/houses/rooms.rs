@@ -234,14 +234,23 @@ fn opening_with_run(b: &mut Builder, plan: &Plan, ends: i16, up: i16, y: i16, ru
     from
 }
 
+/// Stair and flat entrances have to agree on where the vestibule lands.
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Edwardian,
+    Standard,
+    ShopStair,
+}
+
 /// The stair hall, from the street to the roof.
 fn stairs(b: &mut Builder, p: &Paint, plan: &Plan) -> i16 {
     let mezzanine = plan.low.map(|l| (FOOT + 130, l[1]));
-    stairs_with_doors(b, p, plan, &[], mezzanine.as_slice(), true)
+    stairs_with_doors(b, p, plan, &[], mezzanine.as_slice(), Access::Edwardian)
 }
 
 /// The stair hall, from the street to the roof, with optional ground-floor foyer doors into flanking rooms.
-fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)], edwardian_lobby: bool) -> i16 {
+fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)], access: Access) -> i16 {
+    let edwardian_lobby = access == Access::Edwardian;
     if !edwardian_lobby && plan.floors.len() < 2 {
         return WALL;
     }
@@ -279,7 +288,17 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
         let n1 = ((landing - plan.lobby + RISE - 1) / RISE).max(1);
         let n2 = ((first - landing + RISE - 1) / RISE).max(1);
         let avail_top = (d - WALL - 56).max(180);
-        let (s_foot, s_run, land_d) = if FOOT + (n1 + n2) * RUN + half <= avail_top {
+        let (s_foot, s_run, land_d) = if access == Access::ShopStair {
+            // The corner flat has a fixed vestibule at ENTRY. A door pushed
+            // behind the opening lands in kitchen units or the rear bedroom.
+            // Move the street flight back so both flats open onto solid floor
+            // between the next flight and this one's headroom cut.
+            let over = (SLAB + 78) / RISE + 1;
+            let run = ((avail_top - ENTRY - 28 - 10) / over).clamp(8, RUN)
+                .min((avail_top - 60 - 32) / (n1 + n2));
+            let top = (ENTRY + 28 + 10 + over * run).max(60 + (n1 + n2) * run + 32);
+            (top - (n1 + n2) * run - 32, run, 32)
+        } else if FOOT + (n1 + n2) * RUN + half <= avail_top {
             (FOOT, RUN, half)
         } else {
             let f = 60i16;
@@ -381,8 +400,10 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
 }
 
 /// Shared stair hall plus furnished upper-storey flats for multi-style whole buildings.
-pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)]) {
-    let end = stairs_with_doors(b, p, plan, left_doors, right_doors, false);
+pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, ground: &GroundPlan) {
+    let (left, right) = ground_lobby_doors(plan, ground);
+    let access = if ground.shop_wall.is_some() { Access::ShopStair } else { Access::Standard };
+    let end = stairs_with_doors(b, p, plan, &left, &right, access);
     // `corner_flat` lays out a 4-room street-side wing plus rear kitchen/bath/store (`k2 = 574 q`),
     // requiring `plan.d >= 640 q` (16.0 m). Shallower corner lots/wings route cleanly to `through_flat`.
     let use_corner_flat = plan.corner && plan.d >= 640;
@@ -390,7 +411,7 @@ pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, le
         let (y, ceiling) = (plan.floors[n], plan.floors[n + 1] - SLAB);
         let taste = |k: u32| (site.choice(500 + n as u32 * 40 + k) * 256.0) as u8;
         if plan.stair[0] - PARTITION - WALL > 330 && use_corner_flat {
-            corner_flat(b, p, plan, n, [y, ceiling - y], &taste, false);
+            corner_flat(b, p, plan, n, [y, ceiling - y], &taste, access);
         }
         if plan.w - WALL - plan.stair[1] - PARTITION >= 100 {
             through_flat(b, p, plan, n, [y, ceiling - y], Some(end), &taste);
@@ -444,9 +465,13 @@ fn connect_zone_step(b: &mut Builder, plan: &Plan, zone: &GroundZone, lobby_y: i
 pub fn ground_for_trade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site) {
     match gp.trade {
         HouseTrade::Grocery | HouseTrade::Cafe => {
+            if let Some(wall) = gp.shop_wall {
+                // Close the seam all the way down through the unequal slab edges.
+                partition(b, p, 0, Way::O, wall, [WALL, plan.d - WALL], [SHELL_FOOT, plan.first() - SLAB], &[], None);
+            }
             for (idx, zone) in gp.zones.iter().enumerate() {
                 match zone.trade {
-                    HouseTrade::Grocery => grocery_ground(b, p, plan, idx, zone),
+                    HouseTrade::Grocery => grocery_ground(b, p, plan, idx, zone, gp.shop_wall.is_some()),
                     HouseTrade::Cafe => cafe_ground(b, p, plan, idx, zone, site),
                     _ => unreachable!("only shops can flank a commercial stair"),
                 }
@@ -460,7 +485,7 @@ pub fn ground_for_trade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan
 
 /// Walkable & crashable retail/grocery ground floor (`HouseTrade::Grocery`): produce behind display glass,
 /// checkout counter, stocked wall shelves, central aisle gondolas, cold case, and rear stockroom (all `LIGHT_BUILT`).
-fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZone) {
+fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZone, divided: bool) {
     let ceiling = plan.first() - SLAB;
     let frame = kind(STEEL, colour(3, 0));
     let enamel = kind(PLASTER, WHITE);
@@ -528,7 +553,8 @@ fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &Groun
             shop.set(b, wall_side, shop.mid().1 + 16, 0, wall_shelf);
         }
         if wide >= 140 {
-            let counter_inset = if (matches!(opp_side, Side::Left) && left_is_street) || (matches!(opp_side, Side::Right) && right_is_street) { 36 } else { 4 };
+            let by_glass = (matches!(opp_side, Side::Left) && left_is_street) || (matches!(opp_side, Side::Right) && right_is_street);
+            let counter_inset = if !by_glass { 4 } else if divided { 24 } else { 36 };
             let shop_counter = counter(b, 84.min(wide - 64).max(48), p.shop, p.shop_light);
             shop.set(b, opp_side, shop.mid().1 + 12, counter_inset, shop_counter);
         }
@@ -545,7 +571,9 @@ fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &Groun
             let off_a = if on_right_door { a[0] + wide / 4 } else { a[1] - wide / 4 };
             b.stand(island2, f32::from(off_a), f32::from(floor_y), f32::from(shop.mid().1 + 12), 2, false);
         }
-        if is_corner_shop {
+        // In a divided shop the inboard checkout and stocked island already
+        // back the glass. The extra screen would intersect the counter.
+        if is_corner_shop && !divided {
             // Full-height double-sided stocked display gondola + upper back panel inboard of the side-street glass
             // so diagonal corner views from EITHER street see warm stocked shop shelves instead of empty sky!
             let screen_len = (shop.deep() - corner_pier - 20).clamp(64, 152);
@@ -589,7 +617,8 @@ fn grocery_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &Groun
         stock.set(b, Side::Back, stock.mid().0, 4, boxes);
         if stock.wide() >= 130 && stock.deep() >= 76 {
             let rack = shelves(b, (stock.deep() - 28).clamp(48, 84), shelves_h, frame, 15 + idx as i32);
-            stock.set(b, Side::Right, stock.mid().1, 0, rack);
+            let side = if divided && right_is_street { Side::Left } else { Side::Right };
+            stock.set(b, side, stock.mid().1, 0, rack);
         }
         stock.ground_light(b, stock.mid(), enamel, 0.7);
     }
@@ -944,7 +973,7 @@ pub fn inside(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
         let (y, ceiling) = (plan.floors[n], plan.floors[n + 1] - SLAB);
         let taste = |k: u32| (site.choice(500 + n as u32 * 40 + k) * 256.0) as u8;
         if plan.stair[0] - PARTITION - WALL > 330 && use_corner_flat {
-            corner_flat(b, p, plan, n, [y, ceiling - y], &taste, true);
+            corner_flat(b, p, plan, n, [y, ceiling - y], &taste, Access::Edwardian);
         }
         if plan.w - WALL - plan.stair[1] - PARTITION >= 100 {
             through_flat(b, p, plan, n, [y, ceiling - y], Some(end), &taste);
@@ -1044,7 +1073,7 @@ fn dining(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8) {
     b.out = false;
 }
 
-fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32) {
+fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32, clear_entry: bool) {
     let of = cloths(t(key));
     let (a, o) = r.mid();
     let (bed, robe) = (bed(b, 62, of), wardrobe(b, 44, t(key + 1)));
@@ -1065,7 +1094,12 @@ fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32
             b.lamp(f32::from(la), f32::from(r.y + 40), f32::from(lo), 1.0);
         }
     }
+    // Corner bedrooms open near the front of the side wall or 96 q
+    // along the back of the study. Centre-based wardrobes can cover
+    // those doors as the room width or depth changes.
     let (other, at) = match head {
+        Side::Back if clear_entry => (Side::Right, r.o[1] - 30),
+        Side::Right if clear_entry => (Side::Back, r.a[0] + 30),
         Side::Back => (Side::Right, o - 10),
         _ => (Side::Back, a - 40),
     };
@@ -1079,7 +1113,8 @@ fn bedroom(b: &mut Builder, r: Room, t: &dyn Fn(u32) -> u8, head: Side, key: u32
 
 /// The big flat at a corner: living and dining room and two bedrooms along the side street, another room to the front, and
 /// what needs no window behind a passage.
-fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i16; 2], t: &dyn Fn(u32) -> u8, edwardian_door: bool) {
+fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i16; 2], t: &dyn Fn(u32) -> u8, access: Access) {
+    let clear_entry = access == Access::ShopStair;
     let (s0, back) = (plan.stair[0] - PARTITION, plan.d - WALL);
     let tone = n + 1;
     let x0 = clear_of(&plan.front, 240, [200, s0 - 180]);
@@ -1092,7 +1127,7 @@ fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i1
     let (e0, e1) = (ENTRY - 22 - PARTITION, ENTRY + 22);
     // The wall down the rooms, the one across the passage from it, and those between rooms.
     partition(b, p, tone, Way::O, x0, [WALL, back], span, &[(ENTRY, y), (y2 + 36, y), (y3 + 36, y)], None);
-    if edwardian_door {
+    if access == Access::Edwardian {
         partition(b, p, tone, Way::A, e0, [x1, s0], span, &[(x1 + 24, y)], None);
     } else {
         partition(b, p, tone, Way::A, e0, [x1, s0], span, &[], None);
@@ -1112,12 +1147,12 @@ fn corner_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i1
     let room = |a: [i16; 2], o: [i16; 2]| Room { a, o, y, high };
     living(b, room([WALL, x0], [WALL, y1]), t, Side::Right);
     dining(b, room([WALL, x0], [y1 + PARTITION, y2]), t);
-    bedroom(b, room([WALL, x0], [y2 + PARTITION, y3]), t, Side::Back, 20);
-    bedroom(b, room([WALL, x0], [y3 + PARTITION, back]), t, Side::Back, 24);
+    bedroom(b, room([WALL, x0], [y2 + PARTITION, y3]), t, Side::Back, 20, clear_entry);
+    bedroom(b, room([WALL, x0], [y3 + PARTITION, back]), t, Side::Back, 24, clear_entry);
     // The room to the front: a study, with a bed on some floors.
     let study = room([x1, s0], [WALL, e0]);
     if n % 2 == 1 {
-        bedroom(b, study, t, Side::Right, 28);
+        bedroom(b, study, t, Side::Right, 28, clear_entry);
     } else {
         let (desk, seat, books, rug) = (desk(b), chair(b, cloths(t(28))[0]), bookcase(b, 60, 84, 2), rug(b, 80, 100, cloths(t(28))));
         study.set(b, Side::Right, study.mid().1 - 30, 0, desk);
@@ -1203,7 +1238,7 @@ fn through_flat(b: &mut Builder, p: &Paint, plan: &Plan, n: usize, [y, high]: [i
     b.out = !at_home(t, 3, 70);
     kitchen_room.light(b, kitchen_room.mid(), kind(PLASTER, colour(3, 0)));
     let main = room([s0, right], [rear + PARTITION, back]);
-    bedroom(b, main, t, Side::Back, 40);
+    bedroom(b, main, t, Side::Back, 40, false);
     let (desk, seat, books) = (desk(b), chair(b, cloths(t(41))[1]), bookcase(b, 60, 84, 1));
     main.set(b, Side::Left, main.mid().1, 0, desk);
     b.stand(seat, f32::from(main.a[0] + 40), f32::from(y), f32::from(main.mid().1), 2, false);
