@@ -192,7 +192,9 @@ An ordinary survey building can have a measured podium, shafts and roof decks. T
 section holds one set of outlines in world cells per building. The core matches the original foundation,
 ordered outline and courtyard cuts on each tile. Both the cells a player sees up close and single cell
 queries use the same vertical bands. A taller shaft extends the sector bounds. Dropping the section
-restores the original survey. A building cannot also be replaced by an `HSE1` lot.
+restores the original survey. A building cannot also be replaced by an `HSE1` lot. A tall building with
+sloped roofs can have a `CRN1` crown instead of tiers ([city pipeline](/city-pipeline#writing-sloped-tower-roofs)).
+The core draws it, but `--buildings` does not take one yet.
 
 A `BPL1` section can open the building and fit a stair through the podium into a taller shaft. At street level the door, landing, floors and walls are part of the 10 cm city. A broken window opens into the existing room. Clearing a voxel records the cut alone. A plan does not allocate a grid for each floor. Distant views keep the shell.
 
@@ -219,7 +221,7 @@ file. When the player reopens an older install, the page reads the rule requirem
 manifest after checking its digest. The storefront and garage checks verify the survey pin, manifest
 and rules together for a measured trial. To roll back, select the earlier complete world and its save.
 Verify with `npm --prefix engine run check -- --only building-release,building-damage,building-skyline,walk-stairs,stream-packs` and
-`cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers bay::tests::occupied` before a city trial.
+`cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers bay::tests::crowns bay::tests::occupied` before a city trial.
 Check real routes in the built world before promoting a selection. A successful build proves that each
 tile accepts its plans. It cannot prove the player can climb the stair or reach the front from across the street.
 

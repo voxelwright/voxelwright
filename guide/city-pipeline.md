@@ -351,22 +351,24 @@ The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engi
 
 ### Writing sloped tower roofs
 
-`engine/core/src/bay/crowns.rs` (#2580) defines a third optional section, `CRN1`, for tall buildings whose roofs slope or step in ways that level setbacks cannot follow. A crown is a map of up to 64 level or sloped planes with shared walls. Each row carries the building's key, base and ordered corners by the same rules as `TWR1`. A building may have tiers or a crown, not both, and either one can stand beside a `BPL1` floor plan. The release builder and the world do not read this section yet.
+`engine/core/src/bay/crowns.rs` (#2580) defines a third optional section, `CRN1`, for tall buildings whose roofs slope or step in ways that level setbacks cannot follow. A crown is a map of up to 64 level or sloped planes with shared walls. Each row carries the building's key, base and ordered corners by the same rules as `TWR1`. A building may have tiers or a crown, not both, and either one can stand beside a `BPL1` floor plan. The core reads the section with the other rules and refuses the whole file when a key is also in `TWR1` or `HSE1`. The release builder (`engine/sf/building-release.mjs`) does not write it into a selection yet, and the far model still shows the survey's roof.
 
 ```bash
 cd engine/core
 cargo run --release --example crown_rules -- write out.crn1 < crowns.txt
 cargo run --release --example crown_rules -- check out.crn1 < samples.txt
+cargo run --release --example crown_rules -- read out.crn1 > crowns.txt
+cargo run --release --example crown_rules -- roofs out.crn1 < columns.txt
 ```
 
-The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engine/core/examples/crown_rules.rs) gives both text formats. The writer refuses a map with a missing, open or crossing wall, and any roof at or below the base. `check` compares every sample with the height the core reads and fails if any differ.
+The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engine/core/examples/crown_rules.rs) gives the text formats. The writer refuses a map with a missing, open or crossing wall, and any roof at or below the base. `check` compares every sample with the height the core reads and fails if any differ. `read` prints a section back as its rows. `roofs` gives the height over each column asked for, so an offline tool never has to work out a plane itself.
 
-A reader has to follow four rules:
+Near cells, collision, walking spans and distant blocks all take the crown's height. A selected crown attaches only to the building with its exact base and corners. Any other copy keeps its survey roof in play and fails the offline release check. The core follows four rules, and any other reader has to as well:
 
 - Ask for a height only where the building's own outline has claimed the column. Planes run on past the outline, over ground that can belong to a neighbour.
 - Every cell size reads the centre of the column it names, so near and far cells agree wherever they sample the same column.
 - Upper walls hold windows only where the roof rises by at least one of the building's storeys, with 1.5 m of building behind and 1.5 m of open air in front. Windows are spaced along a straight front, even where the survey left that wall in jogs.
-- A room needs its headroom under the lowest roof over its whole floor. Under a slope that is less than the height at the middle or at the stair. In a stepped shaft the same rule keeps rooms off the lower deck.
+- A room needs its headroom under the lowest roof over its whole floor. Under a slope that is less than the height at the middle or at the stair. In a stepped shaft the same rule keeps rooms off the lower deck. The core refuses a floor plan when a plane comes within 2.4 m of the hall or the top landing. The building then stays closed, and the release check fails.
 
 One bad row refuses the whole section. Every tier must be a simple ring inside its parent, clear of courtyards and of its siblings, with a higher roof. Buildings with a side of 204.7 m or more are refused because their survey key can stand for several outlines.
 

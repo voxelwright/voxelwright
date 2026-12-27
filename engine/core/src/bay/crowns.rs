@@ -143,6 +143,8 @@ pub struct Shape {
     steps: Vec<Step>,
     slabs: Rows,
     runs: Vec<Run>,
+    /// The lowest roof just inside each side of the outline.
+    eaves: Vec<i32>,
 }
 
 /// The upper wall a column stands behind.
@@ -325,6 +327,7 @@ impl Crown {
             bands: Rows::new(rows, &crossings, room)?,
             slabs: Rows { from: vec![], items: vec![] },
             source: self, foot: i32::MIN, cap: i32::MAX, low, high, walls, west, steps: vec![], runs: vec![],
+            eaves: vec![],
         };
         shape.sort_bands()?;
         shape.check_level(level)?;
@@ -337,6 +340,7 @@ impl Crown {
             }
         }
         (shape.foot, shape.cap) = range;
+        shape.eaves = shape.low_eaves();
         let base = shape.source.base;
         (shape.foot > base && shape.cap <= base + RISE).then_some(shape)
     }
@@ -531,6 +535,26 @@ impl Shape {
         cuts.as_chunks::<2>().0.iter().map(|&[a, b]| (a, b - 1)).filter(|(a, b)| a <= b).collect()
     }
 
+    /// The survey crop turns corners in half metre jogs, so a side's first and last metre do not count.
+    fn low_eaves(&self) -> Vec<i32> {
+        let mut out = vec![];
+        self.each_edge(|a, b| {
+            let d = [0, 1].map(|k| (b[k] - a[k]) as f32);
+            let long = d[0].hypot(d[1]).max(1.0);
+            let at = |along: f32, deep: f32| {
+                let way = [-d[1] / long, d[0] / long];
+                [0, 1].map(|k| a[k] + (d[k] / long * along + way[k] * deep).floor() as i32)
+            };
+            let [x, z] = at(long / 2.0, 4.0);
+            let deep = if self.owns(x, z) { 4.0 } else { -4.0 };
+            let end = 10f32.min(long / 2.0);
+            let n = ((long - 2.0 * end) / 5.0) as i32;
+            let roofs = (0..=n).map(|i| at(end + 5.0 * i as f32, deep)).map(|[x, z]| self.elevation_at(x, z, 1));
+            out.push(roofs.min().unwrap_or(self.foot));
+        });
+        out
+    }
+
     fn each_edge(&self, mut f: impl FnMut(Point, Point)) {
         for ring in self.source.root.split_inclusive(|v| v[2] & 4 != 0) {
             for (i, a) in ring.iter().enumerate() {
@@ -588,6 +612,58 @@ impl Shape {
     pub fn elevation_at(&self, x: i32, z: i32, _size: i32) -> i32 {
         let p = self.within(x, z);
         self.height(self.plane(p), p).clamp(self.foot, self.cap)
+    }
+
+    /// The lowest roof along one side of the outline, by its first corner. Trim and wall planes end there.
+    pub fn side_eave(&self, corner: usize) -> Option<i32> {
+        self.eaves.get(corner).copied()
+    }
+
+    /// How far a column's own plane falls to the next cell. That much of the riser between them is roof, not wall.
+    pub fn fall(&self, x: i32, z: i32, size: i32) -> i32 {
+        let slope = self.source.planes[usize::from(self.plane(self.within(x, z)))].slope;
+        (slope[0].abs().max(slope[1].abs()) * 2 * size + 8191) >> 13
+    }
+
+    /// The lowest roof within a wall's thickness of an own column. Rooms keep below it, or the open air beside a step
+    /// or a steep plane would show through. `far` is how far off the outline's wall is, which stands by itself.
+    pub fn lid(&self, x: i32, z: i32, far: f32) -> i32 {
+        let round = [[3, 0], [-3, 0], [0, 3], [0, -3], [2, 2], [2, -2], [-2, 2], [-2, -2]];
+        let near = round.map(|[u, v]| [x + u, z + v]).into_iter().filter(|&[u, v]| far > 4.0 || self.owns(u, v));
+        near.map(|[u, v]| self.elevation_at(u, v, 1)).fold(self.elevation_at(x, z, 1), i32::min)
+    }
+
+    /// Whether every column in a rectangle has at least this roof over it, walls included.
+    pub(super) fn clears(&self, quad: [[f64; 2]; 4], least: i32) -> bool {
+        let side = |k: usize| quad.iter().map(move |p| p[k]);
+        let low = [0, 1].map(|k| side(k).fold(f64::INFINITY, f64::min).floor() as i32 - 3);
+        let high = [0, 1].map(|k| side(k).fold(f64::NEG_INFINITY, f64::max).ceil() as i32 + 3);
+        self.range_over(low, high).is_some_and(|r| r.0 >= least)
+            || super::plan::columns(quad).all(|[x, z]| self.owns(x, z) && self.lid(x, z, 0.0) >= least)
+    }
+
+    /// Where a stair could stand under each large plane: the plane's most central column and its roof there. Only the
+    /// native baker looks for them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn cores(&self) -> Vec<(Point, i32)> {
+        // Smaller planes than this, in half metres, cannot hold a stair and its landings.
+        const ROOM: usize = 150;
+        let mut cells = vec![vec![]; self.source.planes.len()];
+        for z in (self.low[1] + 2..self.high[1]).step_by(5) {
+            for (a, b) in self.own_spans(z) {
+                for x in (a..=b).step_by(5) {
+                    cells[usize::from(self.plane(self.within(x, z)))].push([x, z]);
+                }
+            }
+        }
+        let central = |cells: Vec<Point>| {
+            let n = cells.len() as i64;
+            let mid = [0, 1].map(|k| (cells.iter().map(|p| i64::from(p[k])).sum::<i64>() / n) as i32);
+            let far = |p: &Point| i64::from(p[0] - mid[0]).pow(2) + i64::from(p[1] - mid[1]).pow(2);
+            let p = cells.into_iter().min_by_key(|p| (far(p), *p))?;
+            Some((p, self.elevation_at(p[0], p[1], 1)))
+        };
+        cells.into_iter().filter(|c| c.len() >= ROOM).filter_map(central).collect()
     }
 
     /// The lowest and highest roof over one row of columns. A plane is at its extremes where it starts and ends.
@@ -738,6 +814,7 @@ impl Shape {
         let index = [&self.bands, &self.slabs].map(|r| size_of_val(r.from.as_slice()) + size_of_val(r.items.as_slice()));
         source + points + size_of_val(c.chains.as_slice()) + index[0] + index[1] + self.west.len()
             + size_of_val(self.walls.as_slice()) + size_of_val(self.steps.as_slice()) + size_of_val(self.runs.as_slice())
+            + size_of_val(self.eaves.as_slice())
     }
 
     /// Fronts of the upper walls and their lengths, before `face` has judged what lies behind and before them.
@@ -748,7 +825,6 @@ impl Shape {
 
 impl Face {
     /// The wall as the window painter reads any other. Nothing about shops or houses applies this high.
-    #[allow(dead_code)] // The rules loader is not connected yet.
     pub(super) fn probe(&self) -> Probe {
         Probe {
             inside: true, far: self.far, along: self.along, round: self.along, long: self.long,
