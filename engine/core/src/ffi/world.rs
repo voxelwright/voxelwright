@@ -939,6 +939,18 @@ pub extern "C" fn ground_at(x: i32, z: i32) -> i32 {
     city::ground(x, z)
 }
 
+/// Ground floor of a physical room for the fall detector. Reports no room
+/// outside the footprint or on a retaining wall, even on the same hillside.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_room_floor(x: i32, z: i32) -> i32 {
+    if !crate::bay::on() || crate::podium::on() {
+        return i32::MIN;
+    }
+    let o = crate::world_source::origin();
+    let [px, _, pz] = o.local_to_pack(x, 0, z);
+    crate::bay::room_floor(px, pz).map_or(i32::MIN, |y| y.saturating_sub(o.origin_cells[1]))
+}
+
 /// Where someone on foot stands at a column by the town's rule (city::footing): the height of their feet.
 #[unsafe(no_mangle)]
 pub extern "C" fn feet_at(x: i32, z: i32) -> i32 {

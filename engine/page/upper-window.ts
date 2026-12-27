@@ -883,7 +883,8 @@ export interface UpperWindowMaterializer {
  *
  * In Bay/SF worlds (`core.bay_upper_window_at` present), ONLY surveyed eligible upper bays materialize —
  * never falling back to a world-grid carve, so shallow setbacks, canted bays, and non-window creations
- * can never trigger unintended room carves (#1443).
+ * can never trigger unintended room carves (#1443). A building whose own rooms stand in the world never answers
+ * the query, so its windows are only cut (#2580).
  */
 export function createUpperWindowMaterializer(deps: {
   readonly getCore: () => UpperWindowCore

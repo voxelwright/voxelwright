@@ -50,9 +50,45 @@ fn edge_ring_start(p: &Pack, b: &Building, edge: usize) -> usize {
     i
 }
 
+/// Whether the box the page would fill behind a window (`upper-window.ts::buildUpperRoomEdit`) has a cell in a building
+/// whose own rooms stand there. Survey outlines overlap, and the depth above is measured in the window's building alone.
+fn box_reaches_rooms(
+    p: &Pack,
+    has_rooms: &impl Fn(&Building) -> bool,
+    [cx, cz]: [f32; 2],
+    [nx, nz]: [f32; 2],
+    width: f32,
+    max_depth: f32,
+) -> bool {
+    let (half, depth) = (width * 0.5 + 0.5, max_depth.min(width * 2.0) + 0.5);
+    let span = |mid: f32, along: f32, inward: f32| {
+        let (near, far) = (mid.min(mid + inward * depth), mid.max(mid + inward * depth));
+        ((near - along.abs() * half).floor() as i32, (far + along.abs() * half).ceil() as i32)
+    };
+    let ((x0, x1), (z0, z1)) = (span(cx, nz, -nx), span(cz, nx, -nz));
+    p.buildings
+        .iter()
+        .filter(|b| b.low[0] <= x1 && b.high[0] >= x0 && b.low[1] <= z1 && b.high[1] >= z0 && b.stands() && has_rooms(b))
+        .any(|b| {
+            (z0..=z1).any(|z| {
+                (x0..=x1).any(|x| {
+                    let (dx, dz) = (x as f32 + 0.5 - cx, z as f32 + 0.5 - cz);
+                    let inward = -(dx * nx + dz * nz);
+                    (dx * nz - dz * nx).abs() <= half && (0.0..=depth).contains(&inward) && p.point_inside(b, x, z)
+                })
+            })
+        })
+}
+
 /// Queries the active Bay packs for an eligible sealed upper-story window at local world cell `(wx, wy, wz)`.
 /// Returns `Some([f32; 16])` ONLY when the cell passes the strict `#1443` `is_upper_parallax_eligible` gate.
+/// A building whose rooms already stand in the world has no sealed windows, so it never answers, and neither does a
+/// neighbor whose stamped room would reach into it.
 pub fn upper_window_at(wx: i32, wy: i32, wz: i32) -> Option<[f32; UPPER_WINDOW_WORDS]> {
+    sealed_window_at(wx, wy, wz, Building::has_rooms)
+}
+
+fn sealed_window_at(wx: i32, wy: i32, wz: i32, has_rooms: impl Fn(&Building) -> bool) -> Option<[f32; UPPER_WINDOW_WORDS]> {
     let origin = crate::world_source::origin();
     let [px, py, pz] = origin.local_to_pack(wx, wy, wz);
     STATE.with(|st| {
@@ -60,7 +96,7 @@ pub fn upper_window_at(wx: i32, wy: i32, wz: i32) -> Option<[f32; UPPER_WINDOW_W
             let p = pick(packs, px, pz, 1)?;
             let (bi, mut probe) = p.building_idx(px, pz)?;
             let b = &p.buildings[bi];
-            if b.special != 0 {
+            if b.special != 0 || has_rooms(b) {
                 return None;
             }
             if landmark_at(p, px, py, pz) {
@@ -146,6 +182,9 @@ pub fn upper_window_at(wx: i32, wy: i32, wz: i32) -> Option<[f32; UPPER_WINDOW_W
                 }
             }
             if max_depth < 14 {
+                return None;
+            }
+            if box_reaches_rooms(p, &has_rooms, [cx_pack, cz_pack], [nx, nz], bay_width, max_depth as f32) {
                 return None;
             }
 
@@ -321,5 +360,127 @@ mod tests {
         }
         assert!(upper_glass >= 16, "expected upper-story glass cells, got {upper_glass}");
         assert!(lit_upper > 0 && unlit_upper > 0, "expected mix of lit ({lit_upper}) and unlit ({unlit_upper}) upper windows");
+    }
+
+    /// Flat ground at 100 and flat roofs at 300 over square outlines, each a plain block of flats. The outlines are
+    /// looked up in the order given, as a survey's overlapping ones are.
+    fn block(lots: &[[i32; 4]]) -> Vec<u8> {
+        let (gw, tw) = (65i32, 128i32);
+        let mut b: Vec<u8> = Vec::new();
+        let n = lots.len() as i32;
+        for v in [0x3159_4142, 0, 0, 640, 10, gw, 0, 0, 5, tw, 0, 0, n, 4 * n, 0, 0] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(std::iter::repeat_n(100i16.to_le_bytes(), (gw * gw) as usize).flatten());
+        for z in 0..tw {
+            for x in 0..tw {
+                let built = lots.iter().any(|l| (l[0]..l[2]).contains(&(x * 5)) && (l[1]..l[3]).contains(&(z * 5)));
+                b.extend((if built { 300i16 } else { NONE }).to_le_bytes());
+            }
+        }
+        b.extend(std::iter::repeat_n(YARD, (tw * tw) as usize));
+        b.extend(std::iter::repeat_n(3u8, (tw * tw) as usize));
+        for i in 0..n {
+            for v in [4 * i, 4, kind(CONCRETE, grey(5)) as i32, kind(PLASTER, WHITE) as i32, 35 | 40 << 8 | (7 + i) << 24, 100] {
+                b.extend(v.to_le_bytes());
+            }
+        }
+        for &[x0, z0, x1, z1] in lots {
+            for v in [[x0, z0, 3], [x1, z0, 1], [x1, z1, 1], [x0, z1, 1 | 4]] {
+                for n in v {
+                    b.extend(n.to_le_bytes());
+                }
+            }
+        }
+        b
+    }
+
+    fn with_block(lots: &[[i32; 4]], f: impl FnOnce()) {
+        reset();
+        STATE.with(|st| state_with_mut(&st.room, |b| *b = block(lots)));
+        assert_eq!(load(), 1);
+        f();
+        reset();
+    }
+
+    /// Every sealed pane standing over a rectangle of the ground.
+    fn sealed_panes([x0, z0, x1, z1]: [i32; 4]) -> Vec<[i32; 3]> {
+        let mut out = Vec::new();
+        for z in z0 - 2..z1 + 2 {
+            for x in x0 - 2..x1 + 2 {
+                out.extend((101..300).map(|y| [x, y, z]).filter(|&[x, y, z]| {
+                    let k = kind_single(x, y, z);
+                    material(k) == GLASS && (WINDOW_UPPER_UNLIT..WINDOW_UNLIT).contains(&((k >> 8) as u8))
+                }));
+            }
+        }
+        out
+    }
+
+    const HOME: [i32; 4] = [100, 200, 260, 400];
+
+    #[test]
+    fn a_sealed_window_without_rooms_answers_as_it_always_did() {
+        with_block(&[HOME], || {
+            let panes = sealed_panes(HOME);
+            assert!(panes.len() > 1000, "{} sealed panes", panes.len());
+            let answers: Vec<_> = panes.iter().filter_map(|&[x, y, z]| upper_window_at(x, y, z)).collect();
+            assert_eq!(answers.len(), panes.len());
+            // The street front's second floor, third window: everything a stamped room is made from.
+            let third = answers.iter().find(|a| a[1] == 0.0 && a[2] == 2.0 && a[3] == 2.0).unwrap();
+            assert_eq!(third[4..], [third[4], 35.0, 40.0, 40.0, 22.0, 200.0, 177.0, 200.0, 0.0, -1.0, 56.0, 170.0]);
+            assert_eq!(unsafe { *bay_upper_window_ptr() }, 0.0);
+            let [x, y, z] = panes[0];
+            assert_eq!(bay_upper_window_at(x, y, z), 1);
+            assert_eq!(UPPER_WINDOW_OUT.with_borrow(|o| *o), upper_window_at(x, y, z).unwrap());
+        });
+    }
+
+    #[test]
+    fn a_building_with_rooms_never_answers_and_its_neighbor_is_unchanged() {
+        let next = [340, 200, 500, 400];
+        with_block(&[HOME, next], || {
+            let rooms = |b: &Building| b.low == [HOME[0], HOME[1]];
+            let (own, other) = (sealed_panes(HOME), sealed_panes(next));
+            assert!(own.len() > 1000 && other.len() > 1000);
+            for [x, y, z] in own {
+                assert!(sealed_window_at(x, y, z, |_| false).is_some());
+                assert_eq!(sealed_window_at(x, y, z, rooms), None, "a stamp inside standing rooms from {x},{y},{z}");
+            }
+            for [x, y, z] in other {
+                let before = sealed_window_at(x, y, z, |_| false);
+                assert!(before.is_some());
+                assert_eq!(sealed_window_at(x, y, z, rooms), before);
+            }
+        });
+    }
+
+    /// Survey outlines can lie over each other. The page fills the whole box it is told of, whoever owns the cells.
+    #[test]
+    fn a_stamp_that_would_reach_a_neighbors_rooms_is_refused() {
+        let behind = [100, 230, 260, 420];
+        with_block(&[HOME, behind], || {
+            let rooms = |b: &Building| b.low == [behind[0], behind[1]];
+            let front: Vec<_> = sealed_panes(HOME).into_iter().filter(|p| p[2] < 203).collect();
+            assert!(front.len() > 300);
+            for [x, y, z] in front {
+                assert!(sealed_window_at(x, y, z, |_| false).is_some());
+                assert_eq!(sealed_window_at(x, y, z, rooms), None, "a stamp through the wall behind {x},{y},{z}");
+            }
+        });
+    }
+
+    /// The exported query is what every page and worker asks: it must go by the building's own word, and tell nothing
+    /// of a window it refuses.
+    #[test]
+    fn the_exported_query_goes_by_the_buildings_own_rooms() {
+        with_block(&[HOME], || {
+            let active = STATE.with(|st| state_with_ref(&st.packs, |packs| packs[0].buildings[0].has_rooms()));
+            for [x, y, z] in sealed_panes(HOME) {
+                UPPER_WINDOW_OUT.with_borrow_mut(|o| *o = [-7.0; UPPER_WINDOW_WORDS]);
+                assert_eq!(bay_upper_window_at(x, y, z), i32::from(!active));
+                assert_eq!(UPPER_WINDOW_OUT.with_borrow(|o| *o == [-7.0; UPPER_WINDOW_WORDS]), active);
+            }
+        });
     }
 }

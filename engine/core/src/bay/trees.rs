@@ -986,7 +986,7 @@ mod tests {
             walk_edits: Vec::new(), lot_edits: Default::default(),
             pw: 3,
             lows: vec![100; 25],
-            highs: vec![300; 25], form_caps: Vec::new(), coarse_roofs: Default::default(),
+            highs: vec![300; 25], form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(),
             bw: 5,
             roofs: Vec::new(),
             roof_boxes: Vec::new(),
