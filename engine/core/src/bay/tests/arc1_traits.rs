@@ -213,6 +213,27 @@ fn sample_hse1_bytes() -> Vec<u8> {
 }
 
 #[test]
+fn shallow_side_garage_wing_loads_with_its_sibling() {
+    use crate::houses::{HouseExtras, HouseStyle, SideGround, Site};
+    use crate::landmarks::{HOUSES, house_lot};
+
+    reset();
+    let main = Site::level([0, 0], 0, 0);
+    let mut wing = Site::level([0, 2100], 0, 0);
+    wing.style = HouseStyle::StuccoApartment.as_u8();
+    wing.depth = 160; // Minimum valid depth, 4 m.
+    let garage = HouseExtras { side_ground: SideGround::Garages as u8, ..HouseExtras::DEFAULT };
+    let mut rules = PlaceRules::default().encode_wrl1();
+    rules.extend(record::encode(&[main, wing]));
+    rules.extend(record::encode_extras(&[HouseExtras::DEFAULT, garage]));
+    STATE.with(|s| *s.room.borrow_mut() = rules);
+    assert_eq!(load_rules(), 0);
+    assert_eq!(house_lot(HOUSES), Some([180.0, 210.0]));
+    assert_eq!(house_lot(HOUSES + 1), Some([180.0, 40.0]));
+    reset();
+}
+
+#[test]
 fn load_rules_parses_wrl1_hse1_arc1_trailers_in_any_order_and_rejects_corrupt() {
     reset();
     let wrl1 = PlaceRules::default().encode_wrl1();

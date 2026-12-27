@@ -2760,9 +2760,9 @@ fn build_explicit_side_ground(
                 }
             }
             SideGround::Garages => {
-                // 1..2 side-street residential/service garage doors placed in the rear two-thirds clear of the corner,
-                // plus framed ground windows on the front corner span.
-                let rear_lo = (plan.d / 3).clamp(112, plan.d - 120);
+                // Keep the corner clear even on shallow wings. Only the remaining span after
+                // the rear setback determines whether zero, one or two garage doors fit.
+                let rear_lo = (plan.d / 3).max(112);
                 let rear_hi = (plan.d - 28).max(rear_lo);
                 let rear_span = rear_hi - rear_lo;
                 let n_gar = if rear_span >= 320 { 2 } else if rear_span >= 120 { 1 } else { 0 };

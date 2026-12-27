@@ -1879,6 +1879,30 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
 }
 
 #[test]
+fn shallow_side_garage_keeps_the_corner_clear_until_a_door_fits() {
+    let mut site = Site::level([0, 0], 0, 0);
+    site.style = HouseStyle::StuccoApartment.as_u8();
+    site.extras.side_ground = SideGround::Garages as u8;
+    // Reserve 112 at the corner and 28 at the back. The first door needs another 120.
+    for (depth, expected) in [(160, 0), (231, 0), (232, 0), (259, 0), (260, 1), (520, 1), (521, 2)] {
+        site.depth = depth;
+        let h = make(&site);
+        assert_eq!(h.lot, [site.width, depth]);
+        let doors = h.places.iter().filter(|p| {
+            // A vehicle opening cuts at least 2.2 m wide and 1.8 m high into the left wall.
+            if p.turn != 6 || p.at[0] != 0 {
+                return false;
+            }
+            let part = h.parts[usize::from(p.part)];
+            h.solids[part.first as usize..(part.first + part.count) as usize].iter().any(|s| {
+                s.kind == 0 && s.hi[0] - s.lo[0] >= 88 && s.hi[1] - s.lo[1] >= 72
+            })
+        }).count();
+        assert_eq!(doors, expected, "depth {depth}");
+    }
+}
+
+#[test]
 fn step3_side_ground_balconies_richer_roofs_entries_and_tripartite() {
     use crate::kinds::{BRICK, ROOFING, STEEL, material};
     use record::*;
