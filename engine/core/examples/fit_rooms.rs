@@ -229,6 +229,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             ("src/bay/pack.rs", include_str!("../src/bay/pack.rs")),
             ("src/bay/query.rs", include_str!("../src/bay/query.rs")),
             ("src/bay/lot_lines.rs", include_str!("../src/bay/lot_lines.rs")),
+            ("src/bay/building_rules.rs", include_str!("../src/bay/building_rules.rs")),
         ] {
             if fs::read(Path::new(core).join(path))? != built.as_bytes() {
                 return Err(format!("rebuild fit_rooms: stale {path}").into());

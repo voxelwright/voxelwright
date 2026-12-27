@@ -138,10 +138,11 @@ pub(super) struct Approach<'a> {
 
 const NEXT: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
-// Copies include the entire ring. Equal bounds alone do not make two yards one.
+// A seam can change eaves and decoration. Use the same outline as the floor
+// plan, since equal bounds alone do not make two gardens one.
 fn same_outline(left: &SurveyTile, a: &Building, right: &SurveyTile, b: &Building) -> bool {
     (a.low, a.high, a.count) == (b.low, b.high, b.count)
-        && left.0.verts[a.first..a.first + a.count] == right.0.verts[b.first..b.first + b.count]
+        && building_rules::outline(&left.0.verts[a.first..a.first + a.count]) == building_rules::outline(&right.0.verts[b.first..b.first + b.count])
 }
 
 impl<'a> Approach<'a> {
