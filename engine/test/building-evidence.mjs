@@ -606,6 +606,7 @@ test('decide refuses missing, mixed, incomplete, tampered, overlapping, duplicat
 
   // Disguising shard 1/2 as unsharded `walks` (with part.json retained) is refused by both decide and walks.
   rmSync(empty.at('out/walks-2-of-2'), { recursive: true, force: true })
+  rmSync(empty.at('out/walks-parts.json'), { force: true })
   renameSync(empty.at('out/walks-1-of-2'), empty.at('out/walks'))
   const disguised = empty.run('decide')
   assert.equal(disguised.code, 1)
@@ -752,6 +753,13 @@ test('reload prefix, recorded reload count, pre-resume summary verification, and
   const clonedReproved = sameRelease.run('walks', '--part', '1/2')
   assert.equal(clonedReproved.code, 1, clonedReproved.said)
   assert.match(clonedReproved.said, /did not go all the way/)
+  // Changing both id AND start to B while leaving settled.feet at A's landing (even with recomputed proof) is still refused.
+  const clonedStart = { ...genuineA, id: B, start: [1600.5, Y, 3940.5] }
+  const clonedStartProved = { ...clonedStart, proof: recordDigest(sameInputs, clonedStart) }
+  writeFileSync(sameRelease.at('out/walks-1-of-2/walks.jsonl'), `${JSON.stringify(genuineA)}\n${JSON.stringify(clonedStartProved)}\n`)
+  const clonedStartRes = sameRelease.run('walks', '--part', '1/2')
+  assert.equal(clonedStartRes.code, 1, clonedStartRes.said)
+  assert.match(clonedStartRes.said, /did not go all the way/)
 
   // Malformed landing ticks (string "0.5", reversed string ticks) and wrong settled floor height are refused even with recomputed proof.
   for (const bad of [
@@ -776,14 +784,28 @@ test('reload prefix, recorded reload count, pre-resume summary verification, and
   const strLog = `${JSON.stringify(strTick)}\n`
   assert.throws(() => readWalks({ inputs: unitInputs, log: strLog, summary: { inputs: unitInputs, log: sha(strLog), left: 0, buildings: 1, walked: 1, again: [{ here: true, wentAway: true, returned: true, same: true }] } }, unitInputs, twoFloor), /did not go all the way/)
 
-  // Invalid --pace and mismatched sibling --again fail before creating a shard directory so a corrected retry succeeds.
+  // Invalid --pace (including inherited prototype names like constructor) and mismatched sibling --again fail before creating a shard directory.
   const opts = city(t, [A, B], { walls: survey(read(A) + read(B)), floors: survey(access(A) + access(B)) })
   opts.ok('walls'); opts.ok('access')
-  assert.match(opts.run('walks', '--part', '1/2', '--pace', 'wakl').said, /no pace wakl/)
-  assert.ok(!existsSync(opts.at('out/walks-1-of-2')))
+  for (const badPace of ['wakl', 'constructor', 'toString']) {
+    assert.match(opts.run('walks', '--part', '1/2', '--pace', badPace).said, new RegExp(`no pace ${badPace}`))
+    assert.ok(!existsSync(opts.at('out/walks-1-of-2')), badPace)
+    assert.ok(!existsSync(opts.at('out/walks-parts.json')), badPace)
+  }
   opts.ok('walks', '--part', '1/2', '--again', '2')
+  assert.ok(existsSync(opts.at('out/walks-parts.json')))
   assert.match(opts.run('walks', '--part', '2/2').said, /already used --again 2/)
   assert.ok(!existsSync(opts.at('out/walks-2-of-2')))
   assert.equal(opts.run('walks', '--part', '2/2', '--again', '2').code, 1)
   assert.equal(opts.run('decide', '--again', '2').code, 3)
+
+  // Missing shared walks-parts.json is refused by decide.
+  renameSync(opts.at('out/walks-parts.json'), opts.at('plan.bak'))
+  try {
+    const noPlan = opts.run('decide', '--again', '2')
+    assert.equal(noPlan.code, 1, noPlan.said)
+    assert.match(noPlan.said, /walks-parts\.json/)
+  } finally {
+    renameSync(opts.at('plan.bak'), opts.at('out/walks-parts.json'))
+  }
 })

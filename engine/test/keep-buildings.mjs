@@ -18,7 +18,7 @@
 // 0 where every plan stays, so this build is proven as it is. Ends 3 where some are held: build the smaller selection and check it
 // from the start, since a building next to one that went has other walls. Ends 1 where nothing could be decided.
 import { spawnSync } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -259,7 +259,7 @@ export function walkPartitions(due, routes, of) {
 }
 
 function parsePace(pace) {
-  if (typeof pace !== 'string' || !(pace in PUSH)) fail(`no pace ${pace}: ${Object.keys(PUSH).join(', ')}`)
+  if (typeof pace !== 'string' || !Object.hasOwn(PUSH, pace)) fail(`no pace ${pace}: ${Object.keys(PUSH).join(', ')}`)
   return pace
 }
 
@@ -293,8 +293,8 @@ function validateWalkRecord(w, inputs, routes, seen, { expectedSet = null, diges
     const [a, b, feet, tick] = step
     return a === to && b === n && typeof feet === 'number' && Number.isFinite(feet) && Math.abs(feet - y - 1) <= LEVEL && Number.isSafeInteger(tick) && tick > (i ? w.reached[i - 1][3] : 0) && tick <= w.ticks
   })
-  const settledOk = w.settled && typeof w.settled === 'object' && w.settled.grounded === true && ((!requireInputs && w.settled.feet === undefined) || (finitePoint(w.settled.feet, 3) && Math.abs(w.settled.feet[1] - (floors.at(-1) + 1)) <= LEVEL))
-  const parts = route.line.split(' '), approach = [Number(parts[3]), Number(parts[4])]
+  const parts = route.line.split(' '), approach = [Number(parts[3]), Number(parts[4])], landing = [Number(parts[11]), Number(parts[12])]
+  const settledOk = w.settled && typeof w.settled === 'object' && w.settled.grounded === true && ((!requireInputs && w.settled.feet === undefined) || (finitePoint(w.settled.feet, 3) && Math.abs(w.settled.feet[1] - (floors.at(-1) + 1)) <= LEVEL && Math.hypot(w.settled.feet[0] - (landing[0] + 0.5), w.settled.feet[2] - (landing[1] + 0.5)) <= PATCH))
   const startOk = yard || !requireInputs || (finitePoint(w.start, 3) && Math.hypot(w.start[0] - (approach[0] + 0.5), w.start[2] - (approach[1] + 0.5)) <= PATCH)
   if (w.stopped !== undefined || w.cheats !== undefined || w.returned !== true || !settledOk || !startOk || w.top !== floors.length - 1 || !went || typeof w.lowest !== 'number' || !Number.isFinite(w.lowest)) fail(`the walk of ${w.id} says it passed and did not go all the way`)
   if (yard && !fromKerb(w, yard)) fail(`the walk of ${w.id} says it passed and did not go from the kerb and back to it`)
@@ -474,13 +474,15 @@ export function readRecords(city, out) {
 
 const toWalk = (reasons) => [...reasons].filter(([, held]) => !held.length).map(([key]) => key)
 const WALK_PART = /^walks-([1-9]\d*)-of-([1-9]\d*)$/
+const PLAN_FILE = 'walks-parts.json'
+const PLAN_TEMP = /^walks-parts\.json\.\d+\.tmp$/
 const TEMP_FILE = /^(part\.json|to-walk\.txt|inputs\.json|summary\.json|walks\.jsonl)\.\d+\.tmp$/
 const UNSHARDED_FILES = new Set(['inputs.json', 'walks.jsonl', 'summary.json'])
 const SHARDED_FILES = new Set(['part.json', 'to-walk.txt', 'inputs.json', 'walks.jsonl', 'summary.json'])
 
 /** Lists walk outputs in `out`, separating unsharded `walks` from `walks-N-of-OF` parts and refusing stray or mixed entries. */
-function walkEntries(out) {
-  let unsharded = false
+function walkEntries(out, { allowPlanTemp = false } = {}) {
+  let unsharded = false, hasPlan = false
   const parts = []
   for (const name of readdirSync(out).sort()) {
     if (name === 'walks') {
@@ -488,6 +490,12 @@ function walkEntries(out) {
       unsharded = true
       continue
     }
+    if (name === PLAN_FILE) {
+      if (!statSync(join(out, name)).isFile()) fail(`unexpected walk entry ${name} in ${out}`)
+      hasPlan = true
+      continue
+    }
+    if (allowPlanTemp && PLAN_TEMP.test(name)) continue
     if (!name.startsWith('walks-')) continue
     const match = name.match(WALK_PART)
     if (!match || !statSync(join(out, name)).isDirectory()) fail(`unexpected walk entry ${name} in ${out}`)
@@ -495,8 +503,36 @@ function walkEntries(out) {
     if (!Number.isSafeInteger(n) || !Number.isSafeInteger(of) || n > of) fail(`unexpected walk entry ${name} in ${out}`)
     parts.push({ name, n, of })
   }
-  if (unsharded && parts.length) fail(`both unsharded walks and walk parts exist in ${out}`)
-  return { unsharded, parts }
+  if (unsharded && (parts.length || hasPlan)) fail(`both unsharded walks and walk parts exist in ${out}`)
+  return { unsharded, parts, hasPlan }
+}
+
+function checkWalkPlan(file, was, want, { checkAgain = true } = {}) {
+  if (!was || typeof was !== 'object' || Array.isArray(was)) fail(`${file} cannot be read`)
+  if (was.version !== 1 || !Number.isSafeInteger(was.of) || was.of < 1) fail(`${file} is invalid`)
+  if (was.of !== want.of) fail(`walks in ${dirname(file)} are already split into ${was.of} parts, not ${want.of}`)
+  stale(file, was.city, want.city)
+  stale(file, was.inputs, want.inputs)
+  if (was.due !== want.due) fail(`${file} was assigned from another due list`)
+  if (!Number.isSafeInteger(was.again) || was.again < 1) fail(`${file} has an invalid reload count`)
+  if (checkAgain && was.again !== want.again) fail(`${file} already used --again ${was.again}, not ${want.again}`)
+}
+
+/** Atomically establishes the shared sharded-walk plan once via hard link (`EEXIST` loses and verifies against the winner). */
+function establishWalkPlan(out, want) {
+  const planAt = join(out, PLAN_FILE), tmp = `${planAt}.${process.pid}.tmp`
+  try {
+    writeFileSync(tmp, JSON.stringify(want, null, 2) + '\n', { mode: 0o600 })
+    try {
+      linkSync(tmp, planAt)
+      return
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+    }
+  } finally {
+    rmSync(tmp, { force: true })
+  }
+  checkWalkPlan(planAt, JSON.parse(readFileSync(planAt, 'utf8')), want)
 }
 
 function checkCoreForRelease(city, coreSha) {
@@ -603,24 +639,29 @@ export async function decide(city, { out, core, fitter, pace = 'walk', again = n
   const { reasons, survey } = readRecords(city, out), due = toWalk(reasons), entries = walkEntries(out)
   let walks = null
   if (!due.length) {
-    if (entries.unsharded || entries.parts.length) fail(`walk evidence exists in ${out}, and every building is held already`)
-  } else if (entries.parts.length) {
+    if (entries.unsharded || entries.parts.length || entries.hasPlan) fail(`walk evidence exists in ${out}, and every building is held already`)
+  } else if (entries.parts.length || entries.hasPlan) {
     walks = await walkInputs({ held: city.held, core, routes: city.routeBytes, ways: city.wayBytes, pace })
     checkCoreForRelease(city, walks.core)
-    const of = entries.parts[0].of
+    const planAt = join(out, PLAN_FILE)
+    if (!entries.hasPlan) fail(`${PLAN_FILE} is missing in ${out}`)
+    const plan = JSON.parse(readFileSync(planAt, 'utf8'))
+    const of = plan?.of
+    if (!Number.isSafeInteger(of) || of < 1) fail(`${planAt} is invalid`)
+    const parts = walkPartitions(due, city.routes, of), ordered = parts.flat(), dueDigest = sha(`${ordered.join('\n')}\n`)
+    checkWalkPlan(planAt, plan, { version: 1, of, again: again ?? plan.again, city: city.inputs, inputs: walks, due: dueDigest }, { checkAgain: again !== null })
     if (entries.parts.length !== of || entries.parts.some((p) => p.of !== of)) fail(`parts of the walks are missing or mismatched in ${out}`)
     const byPart = new Map(entries.parts.map((p) => [p.n, p]))
     for (let n = 1; n <= of; n++) if (!byPart.has(n)) fail(`parts of the walks are missing in ${out}`)
-    const parts = walkPartitions(due, city.routes, of), ordered = parts.flat(), seen = new Map()
-    let shardAgain = again
+    const seen = new Map(), shardAgain = again ?? plan.again
     for (let n = 1; n <= of; n++) {
       const name = `walks-${n}-of-${of}`, dir = join(out, name), partKeys = parts[n - 1], metaAt = join(dir, 'part.json')
       if (!existsSync(metaAt)) fail(`${name} has no part.json`)
       const was = JSON.parse(readFileSync(metaAt, 'utf8'))
       const { meta, keysText } = partMeta(city, walks, ordered, partKeys, [n, of], shardAgain ?? was?.again)
-      checkPartMeta(metaAt, was, meta, { checkAgain: shardAgain !== null })
+      checkPartMeta(metaAt, was, meta, { checkAgain: true })
       if (was.again < 1) fail(`${name}/part.json recorded again=${was.again}, expected at least 1`)
-      if ((shardAgain ??= was.again) !== was.again) fail(`${name}/part.json recorded again=${was.again}, expected ${shardAgain}`)
+      if (was.again !== shardAgain) fail(`${name}/part.json recorded again=${was.again}, expected ${shardAgain}`)
       if (!partKeys.length) {
         const files = readdirSync(dir)
         if (files.length !== 1 || files[0] !== 'part.json') fail(`${name} has unexpected files for an empty part`)
@@ -694,9 +735,9 @@ async function main() {
     parsePace(o.pace)
     const due = toWalk(readRecords(city, out).reasons)
     if (!due.length) { console.log('every building is held already: nothing to walk'); return 0 }
-    const entries = walkEntries(out), again = parseAgain(o.again, 1), more = ['pace', 'seconds', 'again'].flatMap((name) => (o[name] ? [`--${name}`, o[name]] : []))
+    const entries = walkEntries(out, { allowPlanTemp: o.part !== undefined }), again = parseAgain(o.again, 1), more = ['pace', 'seconds', 'again'].flatMap((name) => (o[name] ? [`--${name}`, o[name]] : []))
     if (o.part === undefined) {
-      if (entries.parts.length) fail(`sharded walks already exist in ${out}: pass --part or use another folder`)
+      if (entries.parts.length || entries.hasPlan) fail(`sharded walks already exist in ${out}: pass --part or use another folder`)
       const walks = await walkInputs({ held: city.held, core: readFileSync(o.core), routes: city.routeBytes, ways: city.wayBytes, pace: o.pace })
       checkCoreForRelease(city, walks.core)
       const ordered = walkPartitions(due, city.routes, 1)[0]
@@ -713,6 +754,7 @@ async function main() {
     const parts = walkPartitions(due, city.routes, of), ordered = parts.flat(), partKeys = parts[n - 1]
     const name = `walks-${n}-of-${of}`, dir = at(name), metaAt = join(dir, 'part.json'), keysAt = join(dir, 'to-walk.txt')
     const { meta, keysText } = partMeta(city, walks, ordered, partKeys, [n, of], again)
+    establishWalkPlan(out, { version: 1, of, again, city: city.inputs, inputs: walks, due: meta.due })
     for (const sibling of entries.parts) {
       if (sibling.n === n) continue
       const sibMetaAt = join(at(sibling.name), 'part.json')
