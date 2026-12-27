@@ -186,6 +186,7 @@ pub(super) fn restore(p: &mut Pack, cache: &[u8]) -> Option<()> {
             1 => walk_banks::Back::Cut,
             2 => walk_banks::Back::Planting,
             3 => walk_banks::Back::Verge,
+            4 => walk_banks::Back::Retained,
             _ => return None,
         };
         if cell as usize >= p.class.len()

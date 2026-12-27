@@ -159,10 +159,10 @@ impl Pack {
             let row = |k| h(k) + (h(k+1)-h(k))*u;
             let raw = row(centre) + (row(centre+w)-row(centre))*v;
             let offset = raw - fitted - 1.;
-            if back == walk_banks::Back::Cut {
+            if matches!(back, walk_banks::Back::Cut | walk_banks::Back::Retained) {
                 // Hold a 30 cm cap at the low retaining edge, then
                 // return to the original slope over the next 90 cm.
-                let lip = offset.clamp(0., 4.);
+                let lip = if back == walk_banks::Back::Retained { 5. } else { offset.clamp(0., 4.) };
                 return fitted + 1. + lip + ((distance - 3.) / 9.).clamp(0., 1.) * (offset - lip);
             }
             let t = (distance * 0.1).min(1.);
@@ -666,6 +666,14 @@ impl Pack {
         if !self.walk_back.dividers.samples.is_empty() && self.coping(x, z, self.upper_side(x, z)) {
             return (YARD, grey(7), Some(1.));
         }
+        let bank = self.bench(x, z);
+        if let Some((distance, walk_banks::Back::Retained)) = bank {
+            let front = distance + 18.;
+            if front < 0. { return (settled(ROAD) | ROAD, tint, Some(front)); }
+            if distance <= 0. { return (settled(PAVEMENT) | PAVEMENT, tint, Some(front)); }
+            if distance <= 3. { return (YARD, grey(7), Some(front)); }
+            return (GRASS_HERE | (c & CANOPY), tint, None);
+        }
         // Street kerb override (`ROAD <-> PAVEMENT`) owns the kerb strip (`sdf < 1.0`).
         // Past 1 cell inside the sidewalk (`sdf >= 1.0`) or without a kerb, smooth diagonal
         // `PAVEMENT <-> GRASS_HERE / YARD` plaza/park borders at 10 cm cell precision instead of 50 cm staircases.
@@ -678,7 +686,7 @@ impl Pack {
         if self.apron_at(x, z) {
             return (settled(PAVEMENT) | PAVEMENT, tint, kerb_sdf);
         }
-        if let Some((distance, back)) = self.bench(x, z) {
+        if let Some((distance, back)) = bank {
             if distance <= 0. {
                 return (settled(PAVEMENT) | PAVEMENT, tint, kerb_sdf);
             }
@@ -1635,7 +1643,7 @@ impl FixtureSpan {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CurbLine { Survey, Raster, Divider }
+pub(super) enum CurbLine { Survey, Raster, Divider, Bank }
 
 #[derive(Clone, Copy)]
 pub(super) struct CurbCarve {
@@ -1998,6 +2006,9 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         ROAD if class & 32 != 0 => (kind(CONCRETE, grey(1)), 0),
         ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),
         // Ignore raster cutout flags. Only surveyed openings interrupt the curb.
+        // A stair tread keeps its horizontal wearing surface. It can
+        // coincide with a fitted street knot under part of the flight.
+        PAVEMENT if class & STEPS != 0 && p.steps(x,z,class) => (kind(CONCRETE, grey(6)), 1),
         PAVEMENT => (road::PAVING, 1),
         GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
@@ -2100,7 +2111,14 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         let road_kind = kind(ASPHALT, MEASURED_ASPHALT);
         let pave_kind = road::PAVING;
         let pave_top4 = || ((ground_height + 1.0 + p.curb_rise(x, z, 0.5, 0.5)) * 4.0).round() as i32;
-        if !p.walk_back.dividers.samples.is_empty()
+        if p.walk_back.retained && kerb_sdf.is_some_and(|d| (d - 18.).abs() < 0.8)
+            && let Some([distance, ..]) = p.bench_tangent(x,z) {
+            // The bank rises 50 cm above its slab. Either side of the
+            // wall can own the centre of a cut column.
+            let top = base_top4 + if distance > 0 { -20 } else { 4 };
+            Some(CurbCarve { base_top4: top, pave_top4: top + 20, road_kind: road::PAVING,
+                pave_kind: road::COPING, pack_idx: pi as u16, edge: CurbLine::Bank })
+        } else if !p.walk_back.dividers.samples.is_empty()
             && matches!(class & 7, PAVEMENT | YARD)
             && let Some(cut) = p.divider_cut(x, z, pi as u16) {
             Some(cut)
@@ -3165,6 +3183,9 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),
         // Pavement a grey step under the concrete's own: in sun it read brighter than the street photographs' (#450).
         // Ignore raster cutout flags. Only surveyed openings interrupt the curb.
+        // A stair tread keeps its horizontal wearing surface. It can
+        // coincide with a fitted street knot under part of the flight.
+        PAVEMENT if class & STEPS != 0 && p.steps(x,z,class) => (kind(CONCRETE, grey(6)), 1),
         PAVEMENT => (road::PAVING, 1),
         GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         // Elevated inland water (park ponds, lagoons, lakes, rivers): render as real water so it ripples and reflects (#60).
@@ -3700,6 +3721,9 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     let (mut ground, mut kerb) = match sort {
         ROAD if class & 64 != 0 && !marked_place(x, z) => (kind(STEEL, grey(8)), 0),
         ROAD => (kind(ASPHALT, OWN), 0),
+        // A stair tread keeps its horizontal wearing surface. It can
+        // coincide with a fitted street knot under part of the flight.
+        PAVEMENT if class & STEPS != 0 && p.steps(x,z,class) => (kind(CONCRETE, grey(6)), 1),
         PAVEMENT => (road::PAVING, 1),
         YARD => (kind(CONCRETE, OWN), 0),
         _ => (kind(EARTH, OWN), 0),

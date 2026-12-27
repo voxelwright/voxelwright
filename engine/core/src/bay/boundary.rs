@@ -391,8 +391,12 @@ pub(super) fn curb_rows(
         }
     }
     let p = &packs[curb.pack_idx as usize];
-    let retaining = matches!(curb.edge, CurbLine::Divider);
-    let [distance, dx, dz] = if retaining { p.divider_tangent(x, z) } else { [0; 3] };
+    let retaining = matches!(curb.edge, CurbLine::Divider | CurbLine::Bank);
+    let [distance, dx, dz] = match curb.edge {
+        CurbLine::Divider => p.divider_tangent(x, z),
+        CurbLine::Bank => p.bench_tangent(x, z).unwrap_or([0;3]),
+        _ => [0;3],
+    };
     let mut mask = [0u8; 8];
     let mut all_pave = true;
     let mut all_road = true;
@@ -406,7 +410,7 @@ pub(super) fn curb_rows(
                     .map_or(c.ground == curb.pave_kind, |d| d + p.return_offset(px, pz, d) >= 0.),
                 CurbLine::Raster => p.unkerbed_road_at(px, pz)
                     .map_or(c.ground == curb.pave_kind, |r| r <= 0.5),
-                CurbLine::Divider => distance + (2 * sx - 7) * dx + (2 * sz as i32 - 7) * dz > 0,
+                CurbLine::Divider | CurbLine::Bank => distance + (2 * sx - 7) * dx + (2 * sz as i32 - 7) * dz > 0,
             };
             if is_pave {
                 bits |= 1 << sx;

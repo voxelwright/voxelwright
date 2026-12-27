@@ -2435,6 +2435,118 @@ fn tree_wells_follow_the_walking_plane_and_leave_the_lane_clear() {
 }
 
 #[test]
+fn a_stair_edge_keeps_its_own_height_above_a_cut_street() {
+    reset();
+    let mut raw = pack();
+    let cover = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    // A flight flanked by a slope. The last 50 cm of the flight
+    // are ramped, not full treads. The neighbouring street plane
+    // continues *under* the bank for the sake of its spline support.
+    for j in 22..=25 {
+        raw[cover + 128 * j + 60..cover + 128 * j + 65].fill(PAVEMENT | STEPS);
+        raw[cover + 128 * j + 65] = GRASS_HERE;
+    }
+    STATE.with(|s| *s.room.borrow_mut() = raw);
+    assert_eq!(load(), 1);
+    STATE.with(|s| {
+        let mut packs = s.packs.borrow_mut();
+        let p = &mut packs[0];
+        p.walk_grade = vec![0; p.ground.len()];
+        p.walk_grade[12 * 65 + 32] = -320;
+    });
+    let y = footing(320, 120).0 - 1;
+    assert_eq!(kind_single(320, y, 120), road::PAVING);
+    assert!(
+        road::surveyed([320, y, 120], 0.5, 0.5, road::PAVING).is_none(),
+        "do not pull a stair edge down to the lower street"
+    );
+    reset();
+}
+
+#[test]
+fn a_measured_walk_cuts_through_short_asphalt_returns_on_an_open_bank() {
+    reset();
+    let mut raw = pack();
+    let cover = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+        let y = 100
+            + i % 65
+            + match i / 65 {
+                0..=9 => 0,
+                10 => 3,
+                11 => 8,
+                12 => 14,
+                13 => 22,
+                _ => 28,
+            };
+        row.copy_from_slice(&(y as i16).to_le_bytes());
+    }
+    // The back 1 m of asphalt never reaches a full lane. On the
+    // eastern end it widens into a real second street. Keep that lane.
+    raw[cover + 128 * 20..cover + 128 * 38].fill(GRASS_HERE);
+    for j in 20..23 {
+        raw[cover + 128 * j..cover + 128 * (j + 1)].fill(PAVEMENT);
+        raw[cover + 128 * j + 62..cover + 128 * j + 66].fill(GRASS_HERE);
+    }
+    for j in 28..30 {
+        raw[cover + 128 * j..cover + 128 * (j + 1)].fill(ROAD);
+    }
+    for j in 30..36 {
+        raw[cover + 128 * j + 105..cover + 128 * (j + 1)].fill(ROAD);
+    }
+    let edges = [
+        (false, vec![[10, 99], [630, 101]]),
+        (false, vec![[630, 140], [10, 140]]),
+    ];
+    assert_eq!(kerb_payload(&edges, b"SW01\x15\0\0\0"), 2);
+    STATE.with(|s| *s.room.borrow_mut() = raw);
+    assert!(cook(false) > 0);
+    STATE.with(|s| *s.room.borrow_mut() = s.cooked.borrow().clone());
+    assert_eq!(load(), 1);
+    let class = |x, z| street_probe(x, z)[1] as u8 & 7;
+    for x in 280..360 {
+        for z in 102..117 {
+            assert_eq!(class(x, z), PAVEMENT, "inside the walk at {x},{z}");
+            assert!(
+                (surface4(x, z) - surface4(x, 102)).abs() <= 2,
+                "paving pulled up by the bank at {x},{z}"
+            );
+        }
+        assert_eq!(class(x, 119), YARD);
+        assert_eq!(class(x, 144), GRASS_HERE);
+    }
+    assert_eq!(class(560, 144), ROAD);
+    STATE.with(|s| {
+        state_with_ref(&s.packs, |packs| {
+            let owned = owned_column(packs, &[0], &[], &[], &[], &[], &[], false, 475, 118, 1, 0);
+            let cut = owned.curb.expect("a fine retaining edge along the slab");
+            let c = owned.as_column(packs);
+            let mut rows = Vec::new();
+            let result = curb_rows(&c, cut, &[], packs, 475, 118, 128, None, &mut rows);
+            assert!(matches!(result, CurbOutcome::Carved));
+            let band = rows
+                .iter()
+                .filter(|r| r.y == 151 * 8 && (r.kind == 0 || r.kind == road::COPING));
+            assert_eq!(band.count(), 4);
+            let mut cells = vec![0; SIDE * SIDE * SIDE];
+            for y in 128..=c.g + c.kerb {
+                cells[at(0, (y - 128) as usize, 0)] = kind_at(&c, 475, y, 118, 1);
+            }
+            cells[at(0, 23, 0)] = kind(crate::kinds::WOOD, OWN);
+            rows.clear();
+            let boundary = EditBoundary::new();
+            let live = Some((&cells[..], 0, 0, &boundary));
+            assert!(matches!(
+                curb_rows(&c, cut, &[], packs, 475, 118, 128, live, &mut rows),
+                CurbOutcome::Edited
+            ));
+            assert!(rows.is_empty());
+        })
+    });
+    reset();
+}
+
+#[test]
 fn a_cut_bank_retains_its_slope_behind_a_level_footway() {
     let mut raw = pack();
     for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {

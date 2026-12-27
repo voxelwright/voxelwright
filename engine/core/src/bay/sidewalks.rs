@@ -104,47 +104,6 @@ pub(super) fn landing(
     hit
 }
 
-// Carry the joint spacing through an unmeasured corner only when
-// the two adjoining measured frontages agree. This interpolated value
-// never affects land cover or collision.
-fn paving_width(k: &Kerbs, pi: usize, si: usize) -> f32 {
-    let (first, packed) = k.polys[pi];
-    let n = (packed & !super::KERB_POLY_CLOSED) as usize;
-    let Some(w) = k.widths.get(first as usize..first as usize + n) else {
-        return 0.0;
-    };
-    if w[si] != 0 {
-        return f32::from(w[si]);
-    }
-    let closed = packed & super::KERB_POLY_CLOSED != 0;
-    let next = |forward: bool| {
-        let mut i = si;
-        for _ in 0..n.min(24) {
-            if forward {
-                if i + 1 == n && !closed {
-                    break;
-                }
-                i = if i + 1 == n { 0 } else { i + 1 };
-            } else {
-                if i == 0 && !closed {
-                    break;
-                }
-                i = if i == 0 { n - 1 } else { i - 1 };
-            }
-            if w[i] != 0 {
-                return w[i];
-            }
-        }
-        0
-    };
-    let prev = next(false);
-    if prev != 0 && prev == next(true) {
-        f32::from(prev)
-    } else {
-        0.0
-    }
-}
-
 fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) -> bool {
     if (k.verts.is_empty() && k.openings.is_empty())
         || x.unsigned_abs().max(z.unsigned_abs()) > 1 << 24
@@ -186,7 +145,7 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
             -e.nx,
             e.len2.sqrt(),
             run,
-            paving_width(k, pi, si),
+            f32::from(super::walk_widths::paving_width(k, pi, si)),
         ];
         let mut inside = false;
         bins(edge, |_| inside = true);

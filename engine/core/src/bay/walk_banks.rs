@@ -13,6 +13,7 @@ pub(super) enum Back {
     Cut,
     Planting,
     Verge,
+    Retained,
 }
 
 pub(super) struct Bench {
@@ -31,10 +32,12 @@ pub(super) struct Benches {
     pub(super) dividers: super::walk_dividers::Dividers,
     pub(super) cells: Vec<Bench>,
     blocks: Vec<u64>,
+    pub(super) retained: bool,
 }
 
 impl Benches {
     pub(super) fn clear(&mut self) {
+        self.retained = false;
         self.dividers.clear();
         self.cells.clear();
         self.blocks.clear();
@@ -53,6 +56,7 @@ impl Benches {
             self.blocks.resize(i + 1, 0);
         }
         self.blocks[i] |= 1u64 << ((b.cell >> 4) & 63);
+        self.retained |= b.back == Back::Retained;
         self.cells.push(b);
     }
 }
@@ -60,6 +64,21 @@ impl Benches {
 impl Pack {
     #[inline]
     pub(super) fn bench(&self, x: i32, z: i32) -> Option<(f32, Back)> {
+        self.bench_plane(x, z)
+            .map(|(d, b)| (d as f32 / 127., b.back))
+    }
+
+    // One plane for the centre test and all 64 subcells. Reconstruct
+    // the normal from the survey, without differentiating across a gap.
+    pub(super) fn bench_tangent(&self, x: i32, z: i32) -> Option<[i32; 3]> {
+        let (d, b) = self.bench_plane(x, z)?;
+        if b.back != Back::Retained || d.abs() > 100 {
+            return None;
+        }
+        Some([16 * d, i32::from(b.nx), i32::from(b.nz)])
+    }
+
+    pub(super) fn bench_plane(&self, x: i32, z: i32) -> Option<(i32, &Bench)> {
         if self.walk_back.cells.is_empty() {
             return None;
         }
@@ -87,8 +106,8 @@ impl Pack {
         let dx = (x - self.tx0) % 5 - 2;
         let dz = (z - self.tz0) % 5 - 2;
         Some((
-            (i32::from(b.distance) + dx * i32::from(b.nx) + dz * i32::from(b.nz)) as f32 / 127.,
-            b.back,
+            i32::from(b.distance) + dx * i32::from(b.nx) + dz * i32::from(b.nz),
+            b,
         ))
     }
 }
@@ -96,16 +115,176 @@ impl Pack {
 #[derive(Default)]
 pub(super) struct Banks {
     marks: Vec<(u32, Back)>,
+    direct: Vec<Bench>,
     roads: Vec<u32>,
     pub(super) paved: Vec<(u32, u8)>,
 }
 
 impl Banks {
+    pub(super) fn endpoint(
+        &mut self,
+        p: &Pack,
+        k: &Kerbs,
+        (pi, mut si): (usize, usize),
+        e: &super::KerbEval,
+        width: i32,
+        end: bool,
+    ) {
+        let before = self.direct.len();
+        self.hillside(p, e, width, if end { e.len2.sqrt() } else { 0. });
+        if before == self.direct.len() {
+            return;
+        }
+        // On a surveyed bend the intermediate chords are often well
+        // under a metre. Stop as soon as evidence of the bank stops.
+        let packed = k.polys[pi].1;
+        let count = (packed & !super::KERB_POLY_CLOSED) as usize
+            - usize::from(packed & super::KERB_POLY_CLOSED == 0);
+        for _ in 0..count.min(24) {
+            if end && si + 1 == count || !end && si == 0 {
+                if packed & super::KERB_POLY_CLOSED == 0 {
+                    break;
+                }
+                si = if end { 0 } else { count - 1 };
+            } else {
+                si = if end { si + 1 } else { si - 1 };
+            }
+            let Some(next) = k.eval_of(pi, si) else {
+                break;
+            };
+            if next.len2 >= 20. * 20. || super::walk_widths::paving_width(k, pi, si) < 18 {
+                break;
+            }
+            let before = self.direct.len();
+            let len = next.len2.sqrt();
+            for i in 0..=(len * 0.25).ceil() as i32 {
+                self.retained(p, &next, (i as f32 * 4.).min(len));
+            }
+            if before == self.direct.len() {
+                break;
+            }
+        }
+    }
+
+    // A bank alongside a measured walk can carry several small returns
+    // of asphalt on the uphill side. Before accepting a second road, look
+    // for a usable lane behind it. Where the asphalt dies in the bank,
+    // keep the tangent of the actual street under the entire public walk.
+    fn retained(&mut self, p: &Pack, e: &super::KerbEval, s: f32) {
+        let (u, v) = (e.nz, -e.nx);
+        let (x, z) = (e.ax + s * u, e.az + s * v);
+        let at = |a: f32, d: f32| {
+            (
+                (x + a * u - d * v).floor() as i32,
+                (z + a * v + d * u).floor() as i32,
+            )
+        };
+        let class = |a, d| {
+            let (cx, cz) = at(a, d);
+            p.cell(cx, cz)
+                .map_or(255, |i| p.class[i] & (7 | STEPS | BUILT))
+        };
+        let soil = |d| matches!(class(0., d), GRASS_HERE | YARD);
+        if class(0., -24.) != ROAD
+            || class(0., -12.) != ROAD
+            || class(0., -33.) != ROAD
+            || ![21., 26., 31., 36., 41.].into_iter().any(soil)
+        {
+            return;
+        }
+        let height = |d| {
+            let (cx, cz) = at(0., d);
+            p.ground(cx, cz)
+        };
+        let h = height(-24.);
+        if !(5..=55).contains(&(height(28.) - h))
+            || (height(-36.) - h).abs() > 4
+            || height(38.) - h < 9
+        {
+            return;
+        }
+        // Find the uphill soil line. The lane test applies even if
+        // the asphalt band continues beyond the edge of the search.
+        let Some(depth) = (36..=69)
+            .rev()
+            .step_by(4)
+            .find(|&d| soil(d as f32) && soil(d as f32 + 5.))
+        else {
+            return;
+        };
+        let mut lane = 0;
+        for d in (2..=depth).step_by(2) {
+            match class(0., d as f32) {
+                PAVEMENT | GRASS_HERE | YARD => lane = 0,
+                ROAD => {
+                    lane += 2;
+                    if lane >= 16 {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+        }
+        let has_walk = |a| {
+            [4., 9., 14., -1.]
+                .into_iter()
+                .any(|d| class(a, d) == PAVEMENT)
+        };
+        if ![0., 4., -4., 8., -8., 12., -12., 18., -18., 24., -24.]
+            .into_iter()
+            .any(|a| (-4.0..=e.len2.sqrt() + 4.).contains(&(a + s)) && has_walk(a))
+        {
+            return;
+        }
+        for d in (2..=depth).step_by(10) {
+            let (cx, cz) = at(0., d as f32);
+            if p.in_building(cx, cz, 4.) {
+                return;
+            }
+        }
+        let mut previous = None;
+        for d in (-5..=depth).step_by(2) {
+            let (px, pz) = at(0., d as f32);
+            let Some(i) = p.cell(px, pz) else {
+                continue;
+            };
+            if previous == Some(i) {
+                continue;
+            }
+            previous = Some(i);
+            let c = p.class[i];
+            if !matches!(c & (7 | BUILT | STEPS), ROAD | PAVEMENT | YARD | GRASS_HERE) {
+                continue;
+            }
+            let (a, b) = (
+                p.tx0 + i as i32 % p.tw * 5 + 2,
+                p.tz0 + i as i32 / p.tw * 5 + 2,
+            );
+            if c & CANOPY != 0 && p.pw > 0 && p.trunk(a, b).is_some_and(|(d, _)| d < 5.) {
+                continue;
+            }
+            let distance = (b as f32 + 0.5 - e.az) * u - (a as f32 + 0.5 - e.ax) * v;
+            if !(-3.5..=depth as f32).contains(&distance) {
+                continue;
+            }
+            self.direct.push(Bench {
+                back: Back::Retained,
+                cell: i as u32,
+                distance: ((distance - 18.) * 127.).round() as i16,
+                nx: (-v * 127.).round() as i8,
+                nz: (u * 127.).round() as i8,
+            });
+        }
+    }
+
     // On a steep cut the raster can put a strip of the slope *between*
     // surveyed curb and road, or break the footway into several islands.
     // Require real pavement nearby on this face and clear asphalt on the
     // inside of the cut. Stop short of a foundation, rail, flight or stem.
     pub(super) fn hillside(&mut self, p: &Pack, e: &super::KerbEval, width: i32, s: f32) {
+        if width >= 18 && e.len2 > 40. * 40. {
+            self.retained(p, e, s);
+        }
         let (u, v) = (e.nz, -e.nx);
         let (x, z) = (e.ax + s * u, e.az + s * v);
         let at = |a: f32, d: f32| {
@@ -396,6 +575,24 @@ impl Banks {
                 nx: (nx * 127.).round() as i8,
                 nz: (nz * 127.).round() as i8,
             });
+        }
+        if !self.direct.is_empty() {
+            let mut entries = self.direct;
+            entries.append(&mut p.walk_back.cells);
+            entries.sort_unstable_by_key(|b| {
+                (
+                    b.cell,
+                    b.back != Back::Planting,
+                    b.back != Back::Retained,
+                    b.distance,
+                    b.nx,
+                    b.nz,
+                )
+            });
+            entries.dedup_by_key(|b| b.cell);
+            for b in entries {
+                p.walk_back.push(b);
+            }
         }
     }
 }

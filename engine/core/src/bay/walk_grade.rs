@@ -213,6 +213,20 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                 {
                     continue;
                 }
+                let mut retained = false;
+                if p.walk_back.retained
+                    && let Some((dist, plane)) = p.bench_plane(p.gx0 + i * 10, p.gz0 + j * 10)
+                    && plane.back == super::walk_banks::Back::Retained
+                {
+                    // Include short chords of the same bend, never the
+                    // reverse-facing asphalt return on the bank above.
+                    let forward = f32::from(plane.nx) * e.nx + f32::from(plane.nz) * e.nz;
+                    let distance = dist as f32 / 127.;
+                    if forward < 80. || (distance + 18. - d).abs() > 4. || distance > 17. {
+                        continue;
+                    }
+                    retained = true;
+                }
                 // A narrow island need not cover even one 50 cm land
                 // sample on every section. Check both lanes separately,
                 // then require their survey lines to face each other.
@@ -224,19 +238,21 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                     && [14., 24., 34., 42.]
                         .into_iter()
                         .any(|a| class(a) & (7 | STEPS) == ROAD);
-                let street = class(-7.) & 7 == ROAD
-                    && ([6., 12., 4., 15.]
-                        .into_iter()
-                        .any(|a| class(a) & (7 | STEPS) == PAVEMENT)
-                        || verge());
+                let street = retained
+                    || class(-7.) & 7 == ROAD
+                        && ([6., 12., 4., 15.]
+                            .into_iter()
+                            .any(|a| class(a) & (7 | STEPS) == PAVEMENT)
+                            || verge());
                 if !street && !divider {
                     continue;
                 }
-                let across = (d > 16.
-                    && !support(here)
-                    && !support(class(d - 10.))
-                    && (d <= 22. || !support(class(d - 20.))))
-                    || d > 9. && here & 7 == ROAD;
+                let across = !retained
+                    && ((d > 16.
+                        && !support(here)
+                        && !support(class(d - 10.))
+                        && (d <= 22. || !support(class(d - 20.))))
+                        || d > 9. && here & 7 == ROAD);
                 if across && !divider {
                     continue;
                 }
@@ -302,7 +318,7 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                     let inward = (d - 6.).min(28.);
                     // Don't give one bank the elevation of a different
                     // street across a planted strip or retaining wall.
-                    if d > 12. {
+                    if d > 12. && !retained {
                         let px = p.gx0 as f32 + x + 0.5;
                         let pz = p.gz0 as f32 + z + 0.5;
                         if let Some(h) = k.signed_distance_within(px, pz, d - 0.5)
@@ -312,9 +328,10 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                             continue;
                         }
                     }
-                    let anchored = (d <= 40. || support(class(d - 15.)) && support(class(d - 30.)))
-                        && (len > 60. && over < 6. || measured && len > 20.)
-                        && (broad() || d <= 18. && d > -10. && delta.abs() < 12.);
+                    let anchored = retained && d <= 39.
+                        || (d <= 40. || support(class(d - 15.)) && support(class(d - 30.)))
+                            && (len > 60. && over < 6. || measured && len > 20.)
+                            && (broad() || d <= 18. && d > -10. && delta.abs() < 12.);
                     if delta.abs() > 64.
                         || !anchored
                             && (d < 10.

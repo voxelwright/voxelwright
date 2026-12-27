@@ -3,6 +3,47 @@
 //! The safe passage can be narrower. Never move the road or a frontage.
 use super::{BUILT, CANOPY, GRASS_HERE, Kerbs, PAVEMENT, Pack, ROAD, STEPS, YARD};
 
+// A gap through a turn can borrow the joint spacing only if both
+// adjoining measured frontages agree. Also a width hint for a cut with
+// its own evidence of a lane, bank and footway. Never fill on width alone.
+pub(super) fn paving_width(k: &Kerbs, pi: usize, si: usize) -> u8 {
+    let (first, packed) = k.polys[pi];
+    let n = (packed & !super::KERB_POLY_CLOSED) as usize;
+    let Some(w) = k.widths.get(first as usize..first as usize + n) else {
+        return 0;
+    };
+    if w[si] != 0 {
+        return w[si];
+    }
+    let closed = packed & super::KERB_POLY_CLOSED != 0;
+    let next = |forward: bool| {
+        let mut i = si;
+        for _ in 0..n.min(24) {
+            if forward {
+                if i + 1 == n && !closed {
+                    break;
+                }
+                i = if i + 1 == n { 0 } else { i + 1 };
+            } else {
+                if i == 0 && !closed {
+                    break;
+                }
+                i = if i == 0 { n - 1 } else { i - 1 };
+            }
+            if w[i] != 0 {
+                return w[i];
+            }
+        }
+        0
+    };
+    let prev = next(false);
+    if prev != 0 && prev == next(true) {
+        prev
+    } else {
+        0
+    }
+}
+
 // The survey can arrive after a raw or cooked tile, or be replaced. Undo
 // only our own changes and always measure the original, unextended walk.
 pub(super) fn undo(p: &mut Pack) {
@@ -239,11 +280,13 @@ fn repair(p: &mut Pack, k: &Kerbs) {
         let end = (along + reach).min(e.len2.sqrt()) as i32 / 4;
         let hill = e.len2 > 60. * 60. || width >= 16 && e.len2 >= 20. * 20.;
         if hill && first < end {
+            // Carry an existing bank through a return, but never
+            // infer a new wall from the corner's width alone.
             if first == 0 {
-                banks.hillside(p, &e, width, 0.);
+                banks.endpoint(p, k, (poly, seg), &e, width, false);
             }
             if (4 * end + 4) as f32 >= e.len2.sqrt() {
-                banks.hillside(p, &e, width, e.len2.sqrt());
+                banks.endpoint(p, k, (poly, seg), &e, width, true);
             }
         }
         for s in first..end {

@@ -263,6 +263,20 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
                 }
             }
         }
+        if walk {
+            // The fitted plane continues *under* a steep bank. A step,
+            // apron or terrace may sit on uncut ground above it. Check
+            // the centre of the actual column, just as roadHit does.
+            // Never clamp the continuous result at a rounding boundary.
+            let (u, v) = ((x - cx) as f32 * 0.1, (z - cz) as f32 * 0.1);
+            let k = 12 - usize::from(u < 0.) - 5 * usize::from(v < 0.);
+            let (u, v) = (u.rem_euclid(1.), v.rem_euclid(1.));
+            let row = |i:usize| raw[i] + u * (raw[i+1] - raw[i]);
+            let center = row(k) + v * (row(k+5) - row(k));
+            if (center - (if laid == COPING { gh } else { gh + 1. })).abs() > 0.501 {
+                return None;
+            }
+        }
         let mut h = 0.0;
         let mut slope = [0.0; 2];
         let derivative = |w: [f32; 3]| {
