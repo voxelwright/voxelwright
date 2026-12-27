@@ -139,6 +139,9 @@ fn sunProud(n: vec3f, finer: f32) -> f32 {
 
 export const sunlitText = (marks: boolean) => /* wgsl */ `${SUN_PROUD}
 fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
+  return sunlitPlane(p, n, level, false);
+}
+fn sunlitPlane(p: vec3f, n: vec3f, level: u32, graded: bool) -> f32 {
   let pU = dot(p, g.sunU);
   let pV = dot(p, g.sunV);
   let pS = dot(p, g.sun) + g.sunFar;
@@ -161,7 +164,7 @@ fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
     let word = select(sl.drawn0, sl.drawn1, (tile >> 5u) >= 4u)[(tile >> 5u) & 3u];
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
     let d = pS + select(0.6 * nS + 0.35, proud / max(nS, 0.05), proud > 0.0) / scale;
-    let slope = select(vec2f(0.0), vec2f(nU, nV) / (-max(nS, 0.05) * scale), proud > 0.0);
+    let slope = select(vec2f(0.0), vec2f(nU, nV) / (-max(nS, 0.05) * scale), proud > 0.0 || graded);
     let between = uv + sl.base - 0.5;
     let low = vec2i(floor(between)) + ${SUN_SIDE};
     let f = fract(between);

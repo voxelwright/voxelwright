@@ -427,6 +427,9 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
       if ((stuff == 6u || (kind & 0xff1fu) == 0x0607u) && t < 480.0 * ROAD_UNIT) {
         hit = roadHit(rd, t, cell, face, kind);
         side = select(face, 3u, hit.y > 0.0);
+        if (edgeKind != 0u) { ofKind = edgeKind; ofCell = edgeCell; }
+        if (nearGutter && (ofKind & 31u) == 6u && hit.y > 0.0) { bits = 0x10000000u; }
+        if (hit.y <= -1024.0) { side = packFace(surfaceNormal(ofKind, hit.y)); }
       }
       var fromWall = false;
       if (hit.y == 0.0 && (g.flags & 16u) == 0u) {

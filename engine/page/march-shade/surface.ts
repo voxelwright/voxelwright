@@ -196,6 +196,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   if (AUTOTILE && !slope && (SHADE_CUT & 4u) == 0u && faced && hit.level == 0u) { albedo = autotile(albedo, paintKind, hit.cell, hit.level, n, qc, 1.0 / (max(hit.t, 1.0) * g.pixel)); }
   if (seawallWater) { albedo *= 0.84; }
   if ((hit.kind & 16u) != 0u) { albedo = max(albedo, vec3f(0.16)); }
+  var walkRough = -1.0;
   var bwRough = 0.0;
   var bwSmooth = false;
   var bwAo = 1.0;
@@ -221,13 +222,15 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
   if (HAS_ROAD && (paintKind & 0xff1fu) == 0x0607u && !bw.skipMarks && n.y > -0.1 &&
-      (refinedRoad(v0Center.w, roadMeta) || roadMeta <= -5.0 || kerbFace || hit.level == 1u)) {
+      (refinedRoad(v0Center.w, roadMeta) || roadMeta <= -5.0 || kerbFace || (roadMeta == 0.0 && tread && hit.level <= 1u))) {
     let walk = sidewalkLook(albedo, ro, rd, hit.t, n, roadMeta, FAST_SHADE);
     albedo = walk.colour;
-    n = walk.face;
-    face = n;
-    // The surveyed line has settled which way this face looks, so no step of the stair under it is bevelled (#2591).
-    if (n.y < 0.5) { slope = true; }
+    n = walk.normal;
+    face = walk.face;
+    walkRough = walk.rough;
+    // The survey already supplies the bevel. Never shade a voxel riser
+    // under a fitted top or turn a reveal back into a tread.
+    if (walkRough >= 0.0) { slope = true; }
   }
   if (HAS_ROAD && ((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let railsOnly = stuff == 7u;
@@ -248,6 +251,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   var result: Surface;
   result.geoN = face;
   result.rough = select(pagedSurf.roughness, classRough, classRough >= 0.0 && !bwSmooth);
+  if (walkRough >= 0.0) { result.rough = walkRough; }
   result.metallic = pagedSurf.metallic;
   result.f0 = mix(vec3f(0.04), albedo, pagedSurf.metallic);
   result.ao = bwAo;
@@ -403,6 +407,16 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
         asphRough = leanRough;
         albedo = leanAlbedo;
       }
+    }
+    if ((v0Center.w & 0x10000000u) != 0u && hit.t < 365.0 * ROAD_UNIT && !FAST_SHADE) {
+      let channel = walkGutter(p, rd, hit.t, geomN);
+      let coverage = channel.a * (1.0 - max(markProtected, markFinish.beads));
+      let wet = fn_wet_film(result.wet);
+      let gutter = fn_wet_albedo(channel.rgb, 0.76, fn_wet_damp(result.wet), 0.0, wet);
+      albedo = mix(albedo, gutter, coverage);
+      asphRough = mix(asphRough, mix(0.81, 0.23, wet), coverage);
+      n = normalize(mix(n, geomN, coverage * 0.88));
+      stoneGlint *= 1.0 - coverage;
     }
   } else if (wetTop && n.y > 0.5 && canWet(stuff, 3u) && result.wet > 0.01) {
     let wDamp = fn_wet_damp(result.wet);

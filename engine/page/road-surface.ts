@@ -1,3 +1,4 @@
+import { walkField, WALK_GRADE } from './walk-field.ts'
 import type { Core } from './main/types.ts'
 import type { Marcher } from './march.ts'
 import { wasmView } from './wasm.ts'
@@ -93,12 +94,14 @@ fn roadFinish(p: vec2f, distance: f32) -> vec4f {
 
 // Rounded bilinear survey top, reusing the same neighbourhood when the
 // correction crosses a column (at most three cells from the ray hit).
-fn roadOriginal(column: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> i32 {
+fn roadRaw(column: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> f32 {
   let v = vec2f(column - grid) * 0.1;
   let col = vec3f(max(-v.x, 0.0), 1.0 - abs(v.x), max(v.x, 0.0));
   let row = vec3f(max(-v.y, 0.0), 1.0 - abs(v.y), max(v.y, 0.0));
-  let raw = dot(vec3f(dot(a, col), dot(b, col), dot(c, col)), row);
-  return i32(floor(raw + 0.5001)) - 1;
+  return dot(vec3f(dot(a, col), dot(b, col), dot(c, col)), row);
+}
+fn roadOriginal(column: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> i32 {
+  return i32(floor(roadRaw(column, grid, a, b, c) + 0.5001)) - 1;
 }
 
 fn roadGrade(i: i32, f: vec2f) -> vec3f {
@@ -141,7 +144,24 @@ fn roadCut(column: vec2i, f: vec2f, y: f32) -> u32 {
 }
 `
 
-export const ROAD_SURFACE = ROAD_BASIS + /* wgsl */ `
+export const ROAD_SURFACE = ROAD_BASIS + walkField(ROAD_BUFFER_WORDS) + WALK_GRADE + /* wgsl */ `
+// Retag a mixed cell only when both live neighbours confirm the edge.
+// Keep the original carrying cell for edits, lighting and secondary rays.
+var<private> edgeKind: u32;
+var<private> edgeCell: vec3i;
+// Bit 28 of the opaque surface word only selects candidates. The
+// material pass tests the fitted position and protects all markings.
+var<private> nearGutter: bool;
+fn curbReveal(outward: vec2f, depth: f32) -> f32 {
+  let axis = outward / max(dot(abs(outward), vec2f(1.0)), 0.001);
+  let code = u32(round((axis.x + 1.0) * 1023.5)) | select(0u, 2048u, axis.y < 0.0);
+  return -1024.0 - f32(code + (u32(round(255.0 * clamp(depth, 0.0, 1.0))) << 12u));
+}
+fn roadSlope(slope: vec2f) -> f32 {
+  let grad = vec2u(round(clamp(slope * 1800.0 + 1024.0, vec2f(0.0), vec2f(2047.0))));
+  return f32(1u + grad.x + (grad.y << 11u));
+}
+
 // A negative tag, in bands of eight. Keep the signed projection (at most
 // three cells) and the depth below the lip in 1/64ths of the rise for the
 // shaded gutter line.
@@ -161,6 +181,8 @@ fn roadBeside(cell: vec3i, before: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: ve
 // positive float in the otherwise unused pane slot of an opaque hit. A negative
 // value tags exposed asphalt below the survey so paint never lines a pothole.
 fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
+  edgeKind = 0u;
+  nearGutter = false;
   var out = vec3f(t, 0.0, 0.0);
   // The octree and ray use finest cells. The field, grade and projection
   // limits use the survey's 10 cm cells, including at negative coordinates.
@@ -181,8 +203,12 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       // rounding boundary must stay cut, regardless of the smoothed height.
       let grid = vec2i(i32(roadField[0]), i32(roadField[1])) + 10 * ij;
       let walk = (kind & 15u) == 7u;
-      let rise = select(0, 1, walk);
-      let original = roadOriginal(cell.xz, grid, a, b, c) + rise;
+      let w = walkAt(anchor, p.xz);
+      nearGutter = w.d > -8.0 && w.d < 4.0;
+      let ramp = walkRise(w, vec2f(0.0));
+      let centre = vec2f(cell.xz - anchor) + 0.5 - p.xz;
+      let rise = select(0.0, walkRise(w, centre).x, walk);
+      let original = i32(floor(roadRaw(cell.xz, grid, a, b, c) + rise + 0.5001)) - 1;
       // The core cuts a surveyed kerb at 1.25 cm. Its face can start a layer
       // under the pavement's own cell, where only a cut kerb is finer.
       let cut = walk && (kind & 64u) != 0u;
@@ -194,8 +220,8 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       // Only after checking the live column, use the filtered metre
       // survey for both derivatives and the surface intersection.
       let surface = roadGrade(i, uv - vec2f(ij));
-      let h = surface.x + f32(rise);
-      let grade = surface.yz;
+      let h = surface.x + select(0.0, ramp.x, walk);
+      let grade = surface.yz + select(vec2f(0.0), ramp.yz, walk);
       var detail = vec4f(0.0);
       if (!walk) { detail = roadFinish(vec2f(delta) + p.xz, t / ROAD_UNIT); }
       let slope = grade + detail.zw;
@@ -207,6 +233,48 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       let course = cell.y == original || (cell.y == original + 1 && (kind & 64u) != 0u);
       let toward = dot(slope, rd.xz) - rd.y;
       let distance = error / max(toward, 0.035);
+      // Solve the three faces together. A ray reaching a diagonal lip
+      // can meet either material in the 1.25 cm coverage mask, or the
+      // lower layer of a graded column. Use the first valid intersection,
+      // checking both live supports so edits and missing tiles stay open.
+      if ((course || foot) && abs(w.d) < 2.5 && t < 420.0 * ROAD_UNIT && abs(error) < 1.8) {
+        let inward = acrossWalk(w.axis);
+        let speed = dot(rd.xz, inward);
+        let approach = dot(surface.yz, rd.xz) - rd.y;
+        let rel = p.y - g.sea / ROAD_UNIT - surface.x;
+        let topT = (rel - ramp.x) / max(0.012, approach + dot(ramp.yz, rd.xz));
+        let lowT = rel / max(0.012, approach);
+        let topSide = w.d + speed * topT;
+        let lowSide = w.d + speed * lowT;
+        let wallT = -w.d / max(0.001, speed);
+        let below = ramp.x - rel + (approach + dot(ramp.yz, rd.xz)) * wallT;
+        let wall = speed > 0.001 && below >= 0.0 && rel - approach * wallT >= 0.0;
+        let onTop = topSide >= 0.0 && approach + dot(ramp.yz, rd.xz) > 0.012;
+        let sideT = select(select(lowT, topT, onTop), wallT, wall);
+        if ((wall || onTop || (lowSide <= 0.0 && approach > 0.012)) && abs(sideT) < 4.0) {
+          let path = rd.xz * sideT;
+          let edge = p.xz + path - inward * (w.d + speed * sideT);
+          let low = anchor + vec2i(floor(edge - inward * 0.92));
+          let high = anchor + vec2i(floor(edge + inward * 0.92));
+          let lift = walkRise(w, vec2f(high - anchor) + 0.5 - p.xz).x;
+          let yl = roadOriginal(low, grid, a, b, c);
+          let yh = i32(floor(roadRaw(high, grid, a, b, c) + lift + 0.5001)) - 1;
+          let lowCell = vec3i(low.x, yl, low.y) * i32(ROAD_UNIT);
+          let highCell = vec3i(high.x, yh, high.y) * i32(ROAD_UNIT);
+          let lo = roadKind(lowCell);
+          let hi = roadKind(highCell);
+          if ((lo & 31u) == 6u && (hi & 0xff1fu) == 0x0607u) {
+            let paved = onTop || wall;
+            if (paved != walk) {
+              edgeKind = select(lo, hi, paved);
+              edgeCell = select(lowCell, highCell, paved);
+            }
+            let depth = max(0.0, t + ROAD_UNIT * sideT);
+            if (wall) { return vec3f(depth, curbReveal(-inward, below), 0.0); }
+            return vec3f(depth, roadSlope(surface.yz + select(vec2f(0.0), ramp.yz, onTop)), 0.0);
+          }
+        }
+      }
       if (toward > 0.035 && (foot || (walk && error > 1.0 && error < 1.5 && (cut || roadBeside(cell, before, grid, a, b, c))))) {
         return vec3f(t, roadLip(error, -clamp(distance, -3.0, 3.0)), 0.0);
       }
@@ -223,7 +291,8 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
         if (walk && side == 1u) { return vec3f(t, roadLip(error, (corrected - t) / ROAD_UNIT), 0.0); }
         if (!walk && side == 2u) { corrected = t; }
         if (side == 0u && any(columnXZ != cell.xz)) {
-          let y = roadOriginal(columnXZ, grid, a, b, c) + rise;
+          let lift = select(0.0, walkRise(w, vec2f(columnXZ - anchor) + 0.5 - p.xz).x, walk);
+          let y = i32(floor(roadRaw(columnXZ, grid, a, b, c) + lift + 0.5001)) - 1;
           let live = roadKind(vec3i(columnXZ.x, y, columnXZ.y) * i32(ROAD_UNIT));
           if (walk && (live & 0xff1fu) != 0x0607u) {
             // A hit on the curb face projects over the carriageway. Its
@@ -237,10 +306,9 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
             corrected = t;
           }
         }
-        let grad = vec2u(round(clamp(slope * fade * 1800.0 + 1024.0, vec2f(0.0), vec2f(2047.0))));
         let grade2 = dot(grade,grade);
         let retention = detail.y - 0.24 * grade2 / (0.0036 + grade2);
-        out = vec3f(corrected, f32(1u + grad.x + (grad.y << 11u)), select(retention * fade, 0.0, walk));
+        out = vec3f(corrected, roadSlope(slope * fade), select(retention * fade, 0.0, walk));
       } else if (error > 1.0 && error < 7.5) {
         out.y = -1.0;
       }
