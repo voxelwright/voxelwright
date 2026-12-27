@@ -211,7 +211,12 @@ impl Shape {
                 if !wall || size > 8 {
                     return None;
                 }
-                let p = probe();
+                let mut p = probe();
+                // Tier sides already have a building-local index. Give
+                // front() the same coordinate system as the podium.
+                if b.has_rooms() {
+                    p.side += b.first as u32;
+                }
                 if p.far >= 3. * size as f32 {
                     return None;
                 }
@@ -424,7 +429,7 @@ pub fn check_building_tile() -> i32 {
             }
             if forms.plan(key).is_some() {
                 let Some(mut rooms) = b.form.and_then(|form| form.rooms) else { return -1 };
-                rooms.door.localize(b.first);
+                rooms.door.for_comparison(b.first);
                 let id = (key, true);
                 if forms.checked.get(&id).is_some_and(|old| old.as_deref() != Some(&rooms))
                     || tile.insert(id, Some(rooms)).is_some()

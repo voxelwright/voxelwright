@@ -351,6 +351,8 @@ The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engi
 
 One bad row refuses the whole section. Every tier must be a simple ring inside its parent, clear of courtyards and of its siblings, with a higher roof. Buildings with a side of 204.7 m or more are refused because their survey key can stand for several outlines.
 
+For a fitted interior, number the window sides from the start of the building's outline. The position of that outline in the tile's vertex table can change across a seam. The entrance fitter checks the same window spacing that the wall uses at play time.
+
 ### Walking the fitted buildings
 
 `engine/test/walk-buildings.mjs` (#2580) walks the page's own player through every building that `engine/core/examples/fit_rooms.rs` found a way into. It opens a finished build with the core that made it and streams tiles as a shared world does, checking each against the manifest. The player starts on the approach outside, goes in at the door, climbs every flight to the top landing and walks back out. They are put down once. A jump, a push or a move by anything but their feet voids the walk.

@@ -122,6 +122,29 @@ test('a building without rooms: the broken window opens on its one room, and it 
   assert.equal(later.log.length, 1)
 })
 
+test('a neighbouring tile can list another outline first without moving a door or changing a window', () => {
+  const own = tile(true)
+  // Give the same building a different range in the corner table.
+  const start = own.length - 4 * 12
+  const next = Buffer.concat([own.subarray(0, start), Buffer.alloc(4 * 12), own.subarray(start)])
+  next.writeInt32LE(8, 13 * 4)
+  next.writeInt32LE(4, start - 24)
+  const a = city(true, own), b = city(true, next)
+  assert.equal(b.bay_room_floor(180, 250), GROUND)
+  if (a.bay_check_buildings) {
+    for (const t of [own, next]) {
+      const ptr = a.bay_room(t.length)
+      new Uint8Array(a.memory.buffer, ptr, t.length).set(t)
+      assert.equal(a.bay_check_buildings(), 0, 'the fitted door changed at a seam')
+    }
+  }
+  for (const y of [105, 112, 121, 146, 154, 186]) {
+    for (let x = 102; x < 258; x++) for (let z = 190; z <= 203; z++) {
+      assert.equal(b.world_kind(x, y, z), a.world_kind(x, y, z), `different wall at ${x} ${y} ${z}`)
+    }
+  }
+})
+
 test('street trim keeps the sill and casing without drawing a made-up room over real windows', () => {
   // The same footprint with both plain windows and projecting bays.
   const home = tile(true)

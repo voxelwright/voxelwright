@@ -397,7 +397,7 @@ impl Shop {
             return 0;
         }
         if deep < 2.0 {
-            return window_glass(b.seed, p.side, 0, self.index, true);
+            return window_glass(b.seed, b.pane_side(p.side), 0, self.index, true);
         }
         if !entry && cap > 11 {
             // A pendant above a timber counter, with potted greenery or a bookcase.
@@ -734,6 +734,9 @@ pub(super) struct House {
     /// Worst-case (uphill) ground elevation relative to `b.base` across the current window bay's full horizontal
     /// span `[bay_left..bay_right]`, keeping sloped hillside window clearance constant per whole bay (#2580).
     pub(super) bay_ground: Option<i32>,
+    /// Bottom clearance and eave of this wall's street projection, relative
+    /// to the base. Set only at the original street wall, never on a shaft.
+    pub(super) projection: Option<[i32; 2]>,
     /// Bit 0 = start corner (`along == 0`) meets a street edge; bit 1 = end corner (`along == long`) meets a street edge.
     pub(super) turret_corners: u8,
 }
@@ -892,7 +895,7 @@ impl Family {
     // vertex indices. Keep a sash lit the same way on either side of a seam.
     pub(super) fn light_side(self, b: &Building, side: u32) -> u32 {
         if self == Self::Legacy {
-            side
+            b.pane_side(side)
         } else {
             side - b.first as u32
         }

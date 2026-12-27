@@ -9,6 +9,9 @@ pub(super) struct RoofColumn {
     /// Street datum before an occupied room lowers the earth under its slab.
     /// Recesses can extend several cells inside the retaining wall.
     pub(super) street: i32,
+    /// Above a lower wing the edge of an occupied room is an outside wall,
+    /// even where the rise is too small for a window.
+    pub(super) lower_roof: i32,
     pub(super) roof: i32,
     pub(super) wall_top: i32,
     pub(super) pitched: bool,
@@ -39,17 +42,55 @@ impl RoofColumn {
 impl Pack {
     #[inline]
     fn roof_column(&self, bi: usize, probe: &Probe, x: i32, z: i32, size: i32, g: i32, tint: u8) -> RoofColumn {
+        let mut r = self.survey_roof(bi, probe, x, z, size, g, tint);
+        if size == 1 && self.buildings[bi].has_rooms() {
+            r.lower_roof = self.adjoining_roof(bi, probe, x, z, r.roof);
+        }
+        r
+    }
+
+    /// An inside column can lose a neighbour in any direction, including
+    /// into a light well. Keep a skin one cell thick at the high side of
+    /// each drop. Measured towers already have exact walls on all tiers.
+    pub(super) fn adjoining_roof(&self, bi: usize, p: &Probe, x: i32, z: i32, here: i32) -> i32 {
+        let b = &self.buildings[bi];
+        if p.far < 3.0 || b.tower().is_some() {
+            return i32::MAX;
+        }
+        let mut low = here;
+        for (nx, nz) in [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
+            // The fitted parapet only uses the outermost cell. Here
+            // even the closest neighbour is at least two cells in.
+            let h = if let Some(ev) = self.eval_fitted_roof(bi, nx, nz, 2.0, 1) {
+                ev.roof
+            } else if p.far >= 16.0 {
+                self.top(nx, nz).unwrap_or_else(|| self.roof_raster(b, nx, nz))
+            } else {
+                // At an eave the same raster can mean two different
+                // heights. Resolve the neighbour's own edge and grade.
+                let face = self.probe(b, nx, nz);
+                self.edge_roof(b, &face, nx, nz, self.roof_raster(b, nx, nz)).0
+            };
+            if h < low {
+                low = low.min(h.max(self.ground(nx, nz) + 22));
+            }
+        }
+        if low < here - 1 { low } else { i32::MAX }
+    }
+
+    #[inline]
+    fn survey_roof(&self, bi: usize, probe: &Probe, x: i32, z: i32, size: i32, g: i32, tint: u8) -> RoofColumn {
         if let Some(tower) = self.buildings[bi].tower() {
             let (roof, stack) = tower.stack(x, z, size);
             return RoofColumn {
-                street: g,
+                street: g, lower_roof: i32::MAX,
                 roof: roof.max(g), wall_top: roof.max(g), pitched: false, tint: grey(5),
                 step_below: i32::MAX, step_far: 1e9, stack,
             };
         }
         if let Some(ev) = self.eval_fitted_roof(bi, x, z, probe.far, size) {
             return RoofColumn {
-                street: g,
+                street: g, lower_roof: i32::MAX,
                 roof: ev.roof.max(g + 22), wall_top: ev.wall_top, pitched: ev.pitched,
                 tint: ev.tint, step_below: i32::MAX, step_far: 1e9, stack: Default::default(),
             };
@@ -57,7 +98,7 @@ impl Pack {
         let b = &self.buildings[bi];
         let (roof, wall_top, pitched) = self.edge_roof(b, probe, x, z, self.roof_raster(b, x, z));
         let roof = roof.max(g + 22);
-        let mut result = RoofColumn { street: g, roof, wall_top, pitched, tint, step_below: i32::MAX, step_far: 1e9, stack: Default::default() };
+        let mut result = RoofColumn { street: g, lower_roof: i32::MAX, roof, wall_top, pitched, tint, step_below: i32::MAX, step_far: 1e9, stack: Default::default() };
         // Only expose windows on a rise over 2.4 m with the same plateau 1.5 m behind it.
         // A single high lidar return or a shallow roof lip cannot hold an upper storey.
         if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
@@ -850,11 +891,41 @@ impl Pack {
         if size <= 2 && (!p.inside || p.far < frontage::Shop::depth(size)) {
             frontage::fit(self, &self.buildings[i], &mut p);
             p.escape_min = frontage::escape_min(self, &self.buildings[i], &p);
+            if size == 1 && p.inside && p.far < 3.0 && p.looks & 2 != 0 && self.buildings[i].has_rooms() {
+                p.house.projection = self.bay_clearance(i, &p, x, z);
+            }
         } else if size <= 2 && p.looks >> 24 & 8 != 0 && p.far < 6.5 {
             // The back of a recessed stoop can be deeper than the shop cut.
             frontage::fit(self, &self.buildings[i], &mut p);
         }
         Some((i, p))
+    }
+
+    /// Only move the pane out from the wall where the projection can
+    /// occupy the street. A road beneath a bay keeps a 4.8 m clearance.
+    /// Use the outside's eave and its ground, not the excavated room.
+    fn bay_clearance(&self, bi: usize, p: &Probe, x: i32, z: i32) -> Option<[i32; 2]> {
+        let b = &self.buildings[bi];
+        if p.far < 0.01 || (!b.home && !b.traits.bay_form.is_projecting()) || p.long < 24.0 {
+            return None;
+        }
+        let dx = (p.on[0] - (x as f32 + 0.5)) / p.far;
+        let dz = (p.on[1] - (z as f32 + 0.5)) / p.far;
+        let mut low = i32::MIN;
+        let mut high = i32::MAX;
+        // A projecting window reaches up to ten cells from its wall.
+        for d in [1.0, 5.0, 9.0] {
+            let x = (p.on[0] + d * dx).floor() as i32;
+            let z = (p.on[1] + d * dz).floor() as i32;
+            let (other, outside) = self.building_idx(x, z)?;
+            if other != bi || outside.inside || outside.side != p.side {
+                return None;
+            }
+            let clear = if self.surface(x, z).0 & 7 == ROAD { SKYBRIDGE_CLEAR } else { b.storey.max(26) };
+            low = low.max(self.ground(x, z) + clear);
+            high = high.min(self.projection_roof(bi, &outside, x, z)?.0);
+        }
+        Some([low - b.base, high - b.base])
     }
 
     pub(super) fn building_idx(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
@@ -3316,7 +3387,7 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 kind(CONCRETE, grey(5))
             }
         }
-        What::In(b, p, RoofColumn { street, roof, tint, pitched, wall_top, step_below, step_far, stack }, false) => {
+        What::In(b, p, RoofColumn { street, lower_roof, roof, tint, pitched, wall_top, step_below, step_far, stack }, false) => {
             let on_roof_slope = mid > *wall_top && mid <= *step_below
                 && slope_reaches_wall(b, p, size, *pitched, *roof - *wall_top);
             let cell = if mid > *roof {
@@ -3333,6 +3404,15 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 } else {
                     kind(ROOFING, style_c_deck(*tint, b, p.far, size))
                 }
+            } else if mid > *lower_roof {
+                // The riser is only one cell thick. Use the pane itself
+                // here, never the air of a recessed reveal.
+                let k = if mid >= b.base + b.storey && mid > step_below.saturating_add(4) && *step_far < 3.0 {
+                    front(b, p, mid - b.base, *roof - b.base, (mid - *street).max(32), 1.5, 1, *pitched)
+                } else {
+                    b.wall
+                };
+                if k == 0 { b.wall } else { k }
             } else if let Some(cell) = b.rooms().and_then(|r| r.inside(b, p, x, mid, z, size, *street, *roof)) {
                 cell
             } else if let Some(form) = tower_base(b, p, mid - c.g, size) {

@@ -339,6 +339,14 @@ fn the_old_uphill_porch_keeps_its_door_at_street_height_above_the_lower_hall() {
     assert_eq!(load(), 1);
     row.outline = STATE.with(|st| outline(&st.packs.borrow()[0].verts[..4]));
     let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[row]).unwrap()].concat();
+    let head = STATE.with(|st| {
+        let packs = st.packs.borrow();
+        let (bi, p) = packs[0].facade_idx(218, 202, 1).unwrap();
+        let b = &packs[0].buildings[bi];
+        let spec = stoop_spec(b, &p, 260 - 168).unwrap();
+        let centre = 200 + spec.center.floor() as i32;
+        (centre, 168 + spec.portal_h)
+    });
     let old: Vec<_> = (178..189).map(|y| (200..208).map(|z| read(218, y, z)).collect::<Vec<_>>()).collect();
     assert!(
         old.iter().any(|r| r[..3].iter().all(|&k| k == 0) && r[3..].iter().any(|&k| k != 0)),
@@ -347,6 +355,7 @@ fn the_old_uphill_porch_keeps_its_door_at_street_height_above_the_lower_hall() {
     assert_eq!(rules(&on), 0);
     assert_eq!(read(300, 150, 201), 0, "real door");
     assert_eq!(read(300, 150, 220), 0, "real hall");
+    assert_ne!(read(head.0, head.1, 202), 0, "a light leak over the unused porch");
     for (dy, before) in old.iter().enumerate() {
         if before[..3].iter().all(|&k| k == 0) {
             let y = 178 + dy as i32;
@@ -421,11 +430,82 @@ fn projected_windows_are_the_only_pane_between_the_street_and_the_room() {
             }
             assert!(pane, "missing {form:?} pane");
             p.inside = true;
+            p.house.projection = Some([32, 96]);
             for depth in 0..3 {
                 p.far = depth as f32 + 0.5;
                 assert_eq!(front(b, &p, 47, 96, 47, p.far, 1, false), 0, "{form:?} wall at {}", p.far);
             }
         }
     });
+    reset();
+}
+
+#[test]
+fn a_projecting_bay_replaces_the_flat_pane_above_the_pavement() {
+    reset();
+    let (raw, plan) = survey();
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[plan]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    stage(&raw);
+    assert_eq!(load(), 1);
+    let mut clear = 0;
+    for x in 364..386 {
+        let y = 182;
+        let pane = (189..200).any(|z| material(read(x, y, z)) == GLASS);
+        let wall = (200..203).any(|z| read(x, y, z) != 0);
+        assert!(wall || (189..200).any(|z| read(x, y, z) != 0), "gap at {x}");
+        if pane && !wall {
+            clear += 1;
+        }
+    }
+    assert!(clear > 4, "the projecting bay still has a wall behind it");
+    reset();
+}
+
+#[test]
+fn a_bay_forbidden_over_the_road_leaves_the_flat_pane_in_place() {
+    reset();
+    let (mut raw, plan) = survey();
+    let class = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    for j in 36..40 {
+        raw[class + j * 128 + 72..class + j * 128 + 78].fill(ROAD);
+    }
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[plan]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    stage(&raw);
+    assert_eq!(load(), 1);
+    let y = 182;
+    for x in 364..386 {
+        assert!((190..203).any(|z| read(x, y, z) != 0), "no pane over road at {x}");
+    }
+    reset();
+}
+
+#[test]
+fn a_lower_wing_needs_a_wall_between_its_roof_and_the_upper_rooms() {
+    reset();
+    let (raw, plan) = survey();
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[plan]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    stage(&raw);
+    assert_eq!(load(), 1);
+    for drop in [35, 12] {
+        let low = 260 - drop;
+        STATE.with(|st| {
+            let mut packs = st.packs.borrow_mut();
+            let p = &mut packs[0];
+            p.roofs.clear();
+            for j in 40..46 {
+                p.top[j * 128 + 40..j * 128 + 80].fill(low as i16);
+            }
+        });
+        bump_gen();
+        for y in low + 1..260 {
+            for x in 265..335 {
+                assert_eq!(read(x, y, 229), 0, "above the lower roof");
+                assert!((230..233).any(|z| read(x, y, z) != 0), "open setback at {x} {y}");
+            }
+        }
+    }
     reset();
 }

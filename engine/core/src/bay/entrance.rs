@@ -3,7 +3,7 @@
 //! before the painted front. It takes nothing past the building's own projections.
 
 use super::street_faces::edge_eave;
-use super::{Building, CONCRETE, Kind, OUT, Probe, bay_window_layout, frontage, grey, kind, stoop_spec, window_glass};
+use super::{Building, CONCRETE, Kind, OUT, Probe, frontage, grey, kind, opening_layout, stoop_spec, window_glass};
 
 const DECK: Kind = kind(CONCRETE, grey(5));
 /// Half the clear way. The plan cuts six cells either side of a point that it
@@ -53,10 +53,14 @@ pub(super) struct Entrance {
 }
 
 impl Entrance {
-    /// The same wall may start at different vertex offsets on adjacent tiles.
+    /// Compare geometry and materials. A tile-local vertex offset and
+    /// the palette chosen from neighbouring houses are not dimensions.
     #[cfg(feature = "offline-tools")]
-    pub(super) fn localize(&mut self, first: usize) {
+    pub(super) fn for_comparison(&mut self, first: usize) {
         self.side -= first as u32;
+        for k in [&mut self.wall, &mut self.trim, &mut self.glass] {
+            *k = Kind::from(crate::kinds::material(*k));
+        }
     }
 
     /// `verts` are the building's own, from local side zero. `floor` is the last
@@ -149,7 +153,7 @@ impl Entrance {
             p.along = start + u;
             for h in 1..=crown + 1 {
                 let up = floor + h - b.base;
-                let Some(w) = bay_window_layout(b, &p, up, eave - b.base, h) else { continue };
+                let Some(w) = opening_layout(b, &p, up, eave - b.base, h, true) else { continue };
                 if !w.has_opening || w.mu.abs() >= w.half || !(w.eff_foot..w.eff_head).contains(&w.fy) {
                     continue;
                 }

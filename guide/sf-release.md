@@ -201,7 +201,7 @@ world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its ow
 Each object has a `file` relative to the selection and the `sha256` of those bytes. The ship core must accept the entire
 rules pack. The build loads tunnel reservations and authored landmarks into the full offline core before checking each fine tile against its digest.
 It refuses missing keys and any copy whose final boundary, after neighbour placement, no longer
-matches. For plans, the fitted stair, floor heights and entrance have to agree on every copy, even where the building occupies a different row in its tile. The production core carries no verification history. Coarser tiles retain the original
+matches. For plans, the fitted stair, floor heights and entrance have to agree on every copy, even where the building occupies a different row in its tile. The comparison uses local wall numbers and checks the entrance materials. It allows a change in the tint picked from neighbouring buildings. The production core carries no verification history. Coarser tiles retain the original
 survey except for occupied cells inside a tower, outside authored landmarks and bridges.
 Private source records and imagery stay out of the build.
 

@@ -233,7 +233,8 @@ impl SurveyTile {
                 if c.g > p.floor_y(0).unwrap() + 1 && face.far < 3. {
                     return Err("high-ground");
                 }
-                low = low.min(roof.ceiling(b, &face));
+                let step = pack.adjoining_roof(bi, &face, x, z, roof.roof);
+                low = low.min(roof.ceiling(b, &face)).min(step.saturating_add(1));
             }
         }
         if low == i32::MAX {
