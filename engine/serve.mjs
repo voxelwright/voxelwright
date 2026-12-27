@@ -178,8 +178,9 @@ const { handleCharacterOrWeaponRoute, handleBayAndReleaseRoute } = createBayAsse
   root, ground, earth, send, streamFile,
 })
 
+const CORE = join(root, 'page', 'core.wasm')
 function coreOnDisk() {
-  const bytes = readFileSync(join(root, 'page', 'core.wasm'))
+  const bytes = readFileSync(CORE)
   return { core: createHash('sha256').update(bytes).digest('hex'), bytes }
 }
 let coreLooking = Promise.resolve()
@@ -199,10 +200,11 @@ async function coreLookNow() {
     if (pages.every(p => p.core === now)) return { core: now, changed: false, worlds: [], pages }
   }
   // What was done in a world bound to a release stays on the core it was done on: its kept edits are not replayed on another.
+  // The answer says so itself too, since a server with no world has none to say it of.
   if (ground?.buildings && now !== activeBuild?.core) {
-    const error = `not swapped: this world stays on the rebuilt buildings of release ${ground.buildings.slice(0, 12)} and the core it runs. See "Rebuilt buildings" in guide/hosting.md`
+    const error = `not swapped: this server stays on the rebuilt buildings of release ${ground.buildings.slice(0, 12)} and the core it runs. See "Rebuilt buildings" in guide/hosting.md`
     console.error(`the core was ${error}`)
-    return { core: activeBuild?.core ?? '', changed: false, worlds: [...realms.values()].filter((r) => r.world || r.id === HOME).map((r) => ({ realm: r.id, edits: 0, error })), pages: pageUpdates() }
+    return { core: activeBuild?.core ?? '', changed: false, error, worlds: [...realms.values()].filter((r) => r.world || r.id === HOME).map((r) => ({ realm: r.id, edits: 0, error })), pages: pageUpdates() }
   }
   const worlds = await swapChangedRealms(realms, build)
   if (worlds.some((w) => w.error)) return { core: activeBuild?.core ?? '', changed: false, worlds, pages: pageUpdates() }
@@ -261,7 +263,9 @@ async function file(res, path, host = '', allowRecorded = false, realmId = null)
     return send(res, 200, isRepoLayer ? pageImports(code) : code, TYPES['.ts'])
   }
   let body
-  try { body = await readFile(fullPath) } catch { return send(res, 404, 'not here') }
+  // On rebuilt buildings every page has the core the server started with, whatever is on the disk since.
+  if (ground?.buildings && fullPath === CORE) body = activeBuild.bytes
+  else try { body = await readFile(fullPath) } catch { return send(res, 404, 'not here') }
   if (allowRecorded && rel === join('page', 'sound', 'ai', 'manifest.json')) {
     body = JSON.stringify(withRecordedOverlay(JSON.parse(body)))
   }
@@ -314,8 +318,9 @@ if (worldFile || realmsDir) {
  */
 const bind = (...files) => bindRelease(files, ground?.buildings ? { release: ground.buildings, core: activeBuild.core } : null)
 try {
-  // The very bytes the worlds are run on below, not what is on the disk by then.
-  if (kept.size && ground?.buildings) activeBuild = coreOnDisk()
+  // The very bytes the worlds are run on below, not what is on the disk by then. With no file kept there is nothing to
+  // bind, and its pages still have one core among them for as long as it runs (`file`, `coreLookNow`).
+  if (ground?.buildings) activeBuild = coreOnDisk()
   bind(...kept.values())
 } catch (e) { console.error(e.message); process.exit(1) }
 function recordOf(f) {

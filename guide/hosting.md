@@ -110,7 +110,8 @@ A release whose buildings were rebuilt ([how it is staged](/sf-release)) moves w
 - **A new or empty world** gets `world.log.release.json` before any change is kept. It holds two SHA-256 digests:
     - `release` covers the survey, the building rules, the skyline and the core its pages load;
     - `core` is the `page/core.wasm` the server itself runs. That is the server's own build and usually not the one the pages load, so the two are never compared.
-- **While it runs,** the server refuses to swap that core. `POST /core/look` answers `changed: false` with the reason under `worlds[].error`.
+- **While it runs,** the server refuses to swap that core. `POST /core/look` answers `changed: false` with the reason under `error`, and under `worlds[].error` for each world.
+- **With no world and no realms,** nothing is kept, so nothing is recorded. Every page still gets the core the server started with until you restart it.
 - **The server stops at start**, names the file and changes nothing if any file it would open:
     - was made on another release, including when you go back to an ordinary one;
     - was made with another server core, even on the same release;

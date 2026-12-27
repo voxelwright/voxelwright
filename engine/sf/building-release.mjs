@@ -27,7 +27,7 @@ export function checkBuildingIdentity(pointer, manifestBytes, rules, pin) {
  * and floor sections. The shipping core checks geometry and lot ownership across
  * sections. There is only one reader for the binary formats.
  */
-export function buildingRules(selection, source, rules, corePath) {
+export function buildingRules(selection, source, rules, shipping) {
   const plan = JSON.parse(readFileSync(selection, 'utf8'))
   if (plan.version !== 1 || plan.source !== source || !/^[a-f0-9]{64}$/.test(source)) throw Error('building selection belongs to another survey')
   const sections = [rules]
@@ -42,9 +42,19 @@ export function buildingRules(selection, source, rules, corePath) {
   }
   if (sections.length === 1) throw Error('empty building selection')
   const result = Buffer.concat(sections)
-  const core = openCore(corePath)
+  const core = openCore(shipping)
   give(core, result, core.world_rules_load, 'combined building rules')
   return result
+}
+
+/** The offline core's bytes, for `checkBuildingTiles`. A browser build moves that core aside and back while it runs, so
+ * it is read once, before that, and never by its name again. */
+export function fullCore(file) {
+  const bytes = existsSync(file) ? readFileSync(file) : null
+  if (!bytes || !WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(({ name }) => name === 'bay_check_buildings')) {
+    throw Error(`--buildings needs the full core to check every tile, and ${file} is ${bytes ? 'one without that check' : 'missing'}: npm run core`)
+  }
+  return bytes
 }
 
 /** The digest of the core a build ships, from the file its pages will load. It must still be the bytes the
@@ -86,10 +96,10 @@ export function bindBuildings(sf, pointer, manifest, rulesSha256, coreSha256, fa
 
 /** Prove that the selected geometry attaches to every real copy, including
  * neighbouring tiles and lots moved by another placement. The offline
- * core discards each tile immediately. The play core has no audit state.
+ * core (`fullCore`) discards each tile immediately. The play core has no audit state.
  */
-export async function checkBuildingTiles(directory, tiles, rules, fullCorePath, heroes, landmarks, tunnels) {
-  const core = openCore(fullCorePath)
+export async function checkBuildingTiles(directory, tiles, rules, offline, heroes, landmarks, tunnels) {
+  const core = openCore(offline)
   if (!core.bay_check_buildings) throw Error('building preflight needs the full offline core')
   await placeLandmarks(core, heroes, landmarks)
   give(core, tunnels, core.world_tunnel_load, 'tunnel reservation')

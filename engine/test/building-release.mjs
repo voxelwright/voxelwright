@@ -1,7 +1,8 @@
 // Bind optional geometry to world identity. No city assets needed.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -124,4 +125,89 @@ test('the core pinned is the file the pages load, not another the checkout has',
   // The build hands it the page's own address of the core and the bytes it chose, never the full core it set aside.
   const build = readFileSync(join(import.meta.dirname, '../sf/build.mjs'), 'utf8')
   assert.match(build, /bindBuildings\([^\n]*shippedCore\(join\(out, 'sf', coreAssetHref\), coreWasmBytes\)/)
+})
+
+// ── The build itself, on a made-up survey ────────────────────────────────
+// `sf/build.mjs` puts the browser core in the page's place while it copies the page and then puts the full one back.
+// It is run whole in a folder of links to this engine, whose cores are its own, as far as the street graphs it has none
+// of: by then every tile is checked and the release bound.
+const TOWERS = Buffer.from('VFdSMQEAAADIQAYyAEQGgIwABAACABgAAMgIAADICMgAACjIAP8AWAAABAUCLQAtAJsALQCbAJsALQCbAA==', 'base64')
+/** One flat tile with the building the tower was measured on, or with none. */
+function surveyTile(built) {
+  const out = [], i32 = (...v) => out.push(Buffer.from(new Int32Array(v).buffer)), i16 = (v, n) => out.push(Buffer.from(new Int16Array(n).fill(v).buffer))
+  i32(0x31594142, 0, 0, 2500, 50, 51, 0, 0, 20, 126, 0, 0, built ? 1 : 0, built ? 4 : 0, 0, 0)
+  i16(140, 51 * 51); i16(-32768, 126 * 126); out.push(Buffer.alloc(2 * 126 * 126))
+  if (built) { i32(0, 4, 776, 776, 30 | (26 << 8) | (1 << 16), 140); i32(200, 200, 3, 400, 200, 1, 400, 400, 1, 200, 400, 5) }
+  return Buffer.concat(out)
+}
+/** The same core as a browser build leaves it: the tile check is not among its exports, and its bytes are others. */
+function slimmed(full) {
+  const slim = Buffer.from(full), names = bytes => WebAssembly.Module.exports(new WebAssembly.Module(bytes)).map(({ name }) => name)
+  assert.ok(names(full).includes('bay_check_buildings'), 'page/core.wasm is not the full core: npm run core')
+  slim.write('bay_gone_', full.indexOf('bay_check_buildings'), 'latin1')
+  assert.ok(!names(slim).includes('bay_check_buildings'))
+  return slim
+}
+/** A build with these cores in the page's folder (null: none there), and what it leaves. */
+function build(t, { full, slim, built = true, flags = ['--browser-core'] }) {
+  const dir = scratch(t), here = join(import.meta.dirname, '..'), repo = join(dir, 'repo'), engine = join(repo, 'engine'), page = join(engine, 'page')
+  mkdirSync(page, { recursive: true })
+  for (const [from, to] of [[join(here, '..'), repo], [here, engine], [join(here, 'page'), page]]) for (const name of readdirSync(from)) {
+    if (name !== '.git' && !/^\.?core.*(wasm|lock|bak)$/.test(name) && !existsSync(join(to, name))) symlinkSync(join(from, name), join(to, name))
+  }
+  if (full) writeFileSync(join(page, 'core.wasm'), full)
+  if (slim) writeFileSync(join(page, 'core.browser.wasm'), slim)
+  // The bundler goes by a link's target unless told not to, and would then find this checkout's page, not the folder's.
+  const packages = join(engine, 'node_modules'), bundler = join(packages, 'esbuild')
+  rmSync(packages); mkdirSync(bundler, { recursive: true })
+  for (const name of readdirSync(join(here, 'node_modules'))) if (name !== 'esbuild') symlinkSync(join(here, 'node_modules', name), join(packages, name))
+  writeFileSync(join(bundler, 'package.json'), '{"type":"module","exports":"./index.js"}')
+  writeFileSync(join(bundler, 'index.js'), `import * as own from ${JSON.stringify(import.meta.resolve('esbuild'))}\nexport * from ${JSON.stringify(import.meta.resolve('esbuild'))}\nexport const build = o => own.build({ ...o, preserveSymlinks: true })\n`)
+  const before = readdirSync(page).sort()
+  const tile = surveyTile(built), path = 'tiles/0/0_0.bay', staged = join(dir, 'staged')
+  const survey = JSON.stringify({ version: 1, frame: '10n4250', names: {}, credits: [], levels: [{ level: 0, size: 2500, gstep: 10, sea: [], tiles: { '0_0': { path, bytes: tile.length, sha256: sha(tile) } } }] })
+  const id = sha(survey), release = join(staged, 'releases', id)
+  mkdirSync(join(release, 'tiles', '0'), { recursive: true })
+  writeFileSync(join(release, path), tile); writeFileSync(join(release, 'manifest.json'), survey)
+  writeFileSync(join(staged, 'current.json'), JSON.stringify({ version: 1, release: id, manifest: `releases/${id}/manifest.json` }))
+  writeFileSync(join(dir, 'towers.bin'), TOWERS)
+  writeFileSync(join(dir, 'selection.json'), JSON.stringify({ version: 1, source: id, towers: { file: 'towers.bin', sha256: sha(TOWERS) } }))
+  const out = join(dir, 'out')
+  const ran = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', join(engine, 'sf/build.mjs'), '--fast', ...flags, '--staged', staged, '--buildings', join(dir, 'selection.json'), '--out', out],
+    { cwd: engine, encoding: 'utf8', env: { ...process.env, HOME: dir, CI: '1' }, timeout: 100_000 })
+  const core = join(page, 'core.wasm'), releases = join(out, 'sf', 'releases'), assets = join(out, 'assets')
+  assert.deepEqual(readdirSync(page).sort(), before, 'the build left something in page/')
+  return {
+    status: ran.status, said: ran.stdout + ran.stderr, core: existsSync(core) ? readFileSync(core) : null,
+    shipped: (existsSync(assets) ? readdirSync(assets) : []).filter(name => /^core-.*\.wasm$/.test(name)).map(name => sha(readFileSync(join(assets, name)))),
+    bound: (existsSync(releases) ? readdirSync(releases) : []).filter(name => name !== id).map(name => JSON.parse(readFileSync(join(releases, name, 'manifest.json'))).buildings),
+  }
+}
+
+test('a build with the browser core checks its tiles with the full one and pins the browser one', t => {
+  // The pair a CI job has built, else this checkout's core and the same without the check.
+  const full = readFileSync(wasm), prebuilt = join(import.meta.dirname, '../page/core.browser.wasm'), slim = existsSync(prebuilt) ? readFileSync(prebuilt) : slimmed(full)
+  const b = build(t, { full, slim })
+  assert.match(b.said, /no street graphs/, b.said)
+  assert.equal(b.bound.length, 1)
+  assert.equal(b.bound[0].coreSha256, sha(slim)); assert.notEqual(sha(slim), sha(full))
+  assert.deepEqual(b.shipped, [sha(slim)]); assert.equal(sha(b.core), sha(full), 'the full core is back in its place')
+  // The full core did look: a survey without the building is refused.
+  const none = build(t, { full, slim, built: false })
+  assert.equal(none.status, 1); assert.match(none.said, /selected buildings missing from survey: 1/); assert.deepEqual(none.bound, [])
+})
+
+test('a build that ships the full core checks with it and pins it', t => {
+  const full = readFileSync(wasm), b = build(t, { full, flags: ['--full-core'] })
+  assert.match(b.said, /no street graphs/, b.said)
+  assert.deepEqual(b.bound.map(is => is.coreSha256), [sha(full)]); assert.deepEqual(b.shipped, [sha(full)]); assert.equal(sha(b.core), sha(full))
+})
+
+test('a building build with no full core says so and leaves the page folder as it was', t => {
+  const full = readFileSync(wasm), slim = slimmed(full)
+  for (const [what, cores] of [['no core at all', { full: null, slim }], ['a browser core in its place', { full: slim, slim }], ['a browser core in its place, shipped', { full: slim, flags: ['--full-core'] }]]) {
+    const b = build(t, cores)
+    assert.equal(b.status, 1, what); assert.match(b.said, /--buildings needs the full core .*npm run core/, `${what}: ${b.said}`)
+    assert.deepEqual(b.bound, [], what); assert.equal(b.core && sha(b.core), cores.full && sha(slim), what)
+  }
 })

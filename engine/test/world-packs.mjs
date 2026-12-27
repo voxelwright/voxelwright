@@ -91,15 +91,15 @@ const until = async (ready, what) => { for (const end = Date.now() + 20_000; !(a
 const HOLE = [Math.round(X + 1250), GROUND - 4, Math.round(Z + 1250)]
 /** A server to be asked things; `stop` waits for its files. One still up when a check fails is ended with the test. */
 const up = new Set()
-async function running(dir, keeps, engine = null) {
-  const server = spawn('node', [...served(engine), '--port', '0', '--reports', '/dev/null', ...flags(dir, keeps)], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+async function running(dir, keeps, engine = null, cwd = here) {
+  const server = spawn('node', [...served(engine), '--port', '0', '--reports', '/dev/null', ...flags(dir, keeps)], { cwd, stdio: ['ignore', 'pipe', 'inherit'] })
   up.add(server)
   const ended = new Promise((resolve) => server.on('exit', (code) => { up.delete(server); resolve(code) }))
   const port = await new Promise((resolve, reject) => { ended.then((code) => reject(new Error(`the server ended (${code})`))); server.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) }) })
   const ask = async (path, method = 'GET', body = undefined) => { const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, body: body && JSON.stringify(body) }), t = await r.text(); let is; try { is = JSON.parse(t) } catch { is = t } return { status: r.status, body: is } }
   const [x, y, z] = HOLE, open = async (at = '') => { const r = await ask(`${at}/world/at?x=${x}&y=${y}&z=${z}`); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body.material === 0 }
   return {
-    ask, open,
+    ask, open, fetch: (path) => fetch(`http://127.0.0.1:${port}${path}`),
     async dig(at = '') { assert.equal(await open(at), false); await ask(`${at}/world/ask`, 'POST', { by: 'check', edit: [0, x, y, z, 3, 0], release: HOLE }); await until(() => open(at), 'the hole was not dug') },
     stop: () => { server.kill(); return ended },
   }
@@ -224,6 +224,30 @@ async function boundWorlds() {
     assert.ok(await s.open()); await s.stop()
   }
   check(true, 'a running world on rebuilt buildings takes no other core, and an ordinary city does')
+
+  // The same with no world kept at all: the server starts, has one core for as long as it runs, and writes nothing.
+  for (const [on, name] of [[A, 'bound'], [PLAIN, 'plain']]) {
+    writeFileSync(join(page, 'core.wasm'), core)
+    const work = join(scratch, `${name}-unkept`); mkdirSync(work)
+    // (Each folder's own names: the engine's are links, and a walk of them would be the whole checkout.)
+    const names = () => [work, scratch, repo, engine, page].map((at) => readdirSync(at).sort()), before = names()
+    s = await running(on, [], engine, work)
+    const handed = async () => { const got = []; for (const at of ['/page/core.wasm', '/engine/page/core.wasm', `/page/core.wasm?v=${own}`]) { const r = await s.fetch(at); got.push(r.ok ? sha(Buffer.from(await r.arrayBuffer())) : r.status) } return got }
+    assert.equal((await s.ask('/realms')).status, 404, 'no realms are kept here')
+    assert.deepEqual(await handed(), on === A ? [own, own, own] : [own, own, 410], name)
+    writeFileSync(join(page, 'core.wasm'), next)
+    const said = (await s.ask('/core/look', 'POST')).body
+    if (on === A) {
+      assert.deepEqual([said.changed, said.core, said.worlds], [false, own, []], JSON.stringify(said)); assert.match(said.error, /not swapped/)
+      assert.deepEqual(await handed(), [own, own, own], 'a page opened later has the core of those before it')
+    } else {
+      assert.deepEqual([said.changed, said.core, said.error], [true, sha(next), undefined], JSON.stringify(said))
+      assert.deepEqual(await handed(), [sha(next), sha(next), 410])
+    }
+    writeFileSync(join(page, 'core.wasm'), core); await s.stop()
+    assert.deepEqual(names(), before, 'it wrote a file')
+  }
+  check(true, 'with no world and no realms, a server on rebuilt buildings starts, keeps the core it started with and writes nothing, and an ordinary city is as before')
 
   // Nor does a restart. What is in the world, its realm and what heals beside it are left as they were, though a start
   // on the core they were made with tidies and opens them all.
