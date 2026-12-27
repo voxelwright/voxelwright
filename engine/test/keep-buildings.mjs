@@ -703,9 +703,9 @@ export async function decide(city, { out, core, fitter, pace = 'walk', again = n
     const plan = JSON.parse(readFileSync(planAt, 'utf8'))
     const of = plan?.of
     if (!Number.isSafeInteger(of) || of < 1) fail(`${planAt} is invalid`)
+    if (entries.parts.length !== of || entries.parts.some((p) => p.of !== of)) fail(`parts of the walks are missing or mismatched in ${out}`)
     const parts = walkPartitions(due, city.routes, of), ordered = parts.flat(), dueDigest = sha(`${ordered.join('\n')}\n`)
     checkWalkPlan(planAt, plan, { version: 1, of, again: again ?? plan.again, city: city.inputs, inputs: walks, due: dueDigest }, { checkAgain: again !== null })
-    if (entries.parts.length !== of || entries.parts.some((p) => p.of !== of)) fail(`parts of the walks are missing or mismatched in ${out}`)
     const byPart = new Map(entries.parts.map((p) => [p.n, p]))
     for (let n = 1; n <= of; n++) if (!byPart.has(n)) fail(`parts of the walks are missing in ${out}`)
     const seen = new Map(), shardAgain = again ?? plan.again
@@ -808,7 +808,8 @@ async function main() {
     if (entries.parts.some((p) => p.of !== of)) fail(`walks in ${out} are already split into ${entries.parts[0].of} parts, not ${of}`)
     const walks = await walkInputs({ held: city.held, core: readFileSync(o.core), routes: city.routeBytes, ways: city.wayBytes, pace: o.pace })
     checkCoreForRelease(city, walks.core)
-    const parts = walkPartitions(due, city.routes, of), ordered = parts.flat(), partKeys = parts[n - 1]
+    // Extra parts are empty. Don't allocate them all for a single visit.
+    const parts = walkPartitions(due, city.routes, Math.min(of, due.length)), ordered = parts.flat(), partKeys = parts[n - 1] ?? []
     const name = `walks-${n}-of-${of}`, dir = at(name), metaAt = join(dir, 'part.json'), keysAt = join(dir, 'to-walk.txt')
     const { meta, keysText } = partMeta(city, walks, ordered, partKeys, [n, of], again)
     establishWalkPlan(out, { version: 1, of, again, city: city.inputs, inputs: walks, due: meta.due })

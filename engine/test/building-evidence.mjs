@@ -405,6 +405,18 @@ test('walk partitioning is reproducible, balanced by floors, contiguous in route
   assert.throws(() => walkPartitions([NOBODY], fakeRoutes, 2), /no route/)
 })
 
+test('count the walk folders before allocating or checking the claimed parts', t => {
+  const c = city(t, [A], { walls: survey(read(A)), floors: survey(access(A)) })
+  c.ok('walls')
+  c.ok('access')
+  // This incomplete plan might name any number of parts. There are none on disk.
+  writeFileSync(c.at('out/walks-parts.json'), JSON.stringify({ version: 1, of: 3 }))
+  const result = c.run('decide')
+  assert.equal(result.code, 1, result.said)
+  assert.match(result.said, /parts of the walks are missing/)
+  assert.ok(!existsSync(c.at('out/decision.json')))
+})
+
 test('sharded walks match unsharded decisions across failing visits, yards, reload proofs, resumption, and empty trailing parts', (t) => {
   const pair = (keys, spec) => {
     const c = city(t, keys, spec)
