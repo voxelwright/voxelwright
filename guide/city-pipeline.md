@@ -397,22 +397,35 @@ cargo run --release --manifest-path engine/core/Cargo.toml --example survey_wall
   "$BAY" "$BAY/$RULES" "$PLACEMENTS" --cuts < "$COPIES" > "$WALLS"
 ```
 
-`RULES` is the rules file of the build, with the floor plans in it. `COPIES` and `PLACEMENTS` are the ones `fit_rooms --copies` takes. The header of the example lists the output. The same input gives the same bytes. Code 0 means nothing was found. Code 2 means a fault, a building whose rooms do not open on one of its tiles, or a wall column that no tile holds. `--only KEY,KEY` picks buildings and `--part 2/4` splits a long list. `--cuts` prints two pictures of the raw cells at each fault, from above and from the side, so a person can judge it without the game.
+`RULES` is the rules file of the build, with the floor plans in it. `COPIES` and `PLACEMENTS` are the ones `fit_rooms --copies` takes. The header of the example lists the output. The same input gives the same bytes. Code 0 means nothing was found. Code 2 means a fault, a refused building, or a column beside the wall or a projecting bay that no tile holds. Code 3 means there is no fault, but a person has to look at the places marked `review`. A building is refused when its rooms do not open on one of its tiles, when two tiles disagree about its rooms or door, or when one tile has two outlines in the same box. `--only KEY,KEY` picks buildings and `--part 2/4` splits a long list. `--cuts` prints two pictures of the raw cells at each fault and each review, from above and from the side, so a person can judge it without the game.
 
 Use `--access` in place of `--cuts` to check the actual stair and every floor after fitting, including buildings that took the first entrance offered. A line has the building key, `access` and one fraction per floor, starting at street level. Each fraction is the share of walkable floor connected to the stair under the fitter's clearance test. A share below 0.95 sets exit code 2. Include every tile copy. A missing wing or differing plan is a refusal. A pass still needs a walk with the player from the street and back.
 
 | Fault | What it means |
 | --- | --- |
 | `hole street`, `hole roof`, `hole neighbour` | Air runs from a room to the street, to the air over a lower roof of the same building, or into the next building or the air over it, and not by the plan's door. One cell is enough. The place given is the tightest one on the shortest way out. |
-| `blind wall` | No line from the pane, square to its own wall, reaches a room. The usual case is the angled side of a bay, with the wall or a solid cheek behind it. |
+| `blind wall` | Fewer than one in eight lines from the glass, square to its own wall, reach a room. The usual case is the angled side of a bay, with the wall or a solid cheek behind it. |
 | `blind unplanned` | The same, but the cell in the way stands where the plan has a room. A strip of glass one cell wide beside a drop in the roof is often such a case, with the riser right behind it. |
 | `blind porch` | The glass over an old entry that the new door did not replace, with the back of the porch behind it. |
 | `blind outside` | The building ends less than 80 cm into the room, so the window has no real room. Slivers of an outline and thin strips of high roof do this. |
-| `shut` | The plan's street door is solid. |
+| `shut wall`, `shut narrow` | Nobody fits through the plan's street door. It is solid, or what is open is less than a way 50 cm wide and 1.8 m tall through the whole wall. Steps up to 30 cm are allowed. |
 
-The survey reads every occupied row of the wall, of anything that projects from it, of each setback and of the riser above each drop in the roof. It never writes out the rooms. A pane counts as clear if part of it has 80 cm of the room behind it. Frames, sills and posts cannot hide a whole pane. A real partition, slab or stair counts as planned and is no fault. The summary line of each building also gives the panes with less than half of their glass clear, for a person to look at.
+A review is not proof of a fault. It is a place that the cells cannot settle.
 
-It does not judge a pane under 6 cells or one that nobody can see from outside. On a building with walls of glass it finds holes, but not blind panes. It reads 10 cm cells only, so it says nothing about distant levels, the page's window frames, damage or whether a window looks right. A leak inside a clump of leaves counts as open air. Floors, ceilings and partitions deep in a building belong to the fitter and the [walk](#walking-the-fitted-buildings).
+| Review | What it means |
+| --- | --- |
+| `review partly` | Some of the room shows, but more than half of the glass is blocked. |
+| `review planned` | A stretch of glass has a wall, stair shaft or slab of the plan within 80 cm behind it. That is what the plan asks for, but it can look blind from the street. |
+| `review unresolved` | What stands before or behind the glass, or at the door, is on a tile that was not given. |
+| `review storey` | An upper floor of a building with glass walls has no view into it at all. |
+| `review landmark` | A landmark stands in the walls, so some of the cells are not the building's own. |
+| `review windowless` | No pane was judged on the whole building. |
+
+The survey reads every occupied row of the wall, of anything that projects from it, of each setback and of the riser above each drop in the roof. It never writes out the rooms. A line from the glass is clear if it finds 80 cm of the room. A pane passes if at least half of its glass is clear or faces something planned, and at least an eighth is clear. Less than an eighth is a slit, so one clear cell cannot save a closed pane. Frames, sills, posts and the ends of partitions leave more than that open.
+
+A wide or tall pane also has to pass on every storey and along every 1.2 m of its walls. So a sheet of glass over a whole front cannot hide one closed room or one closed floor. The last 30 cm beside a corner look along the next wall and are left out of this. A stretch under 50 cm wide or with less than 60 cells of glass is judged only as part of its pane.
+
+It does not judge a pane under 6 cells or one that nobody can see from outside. The summary line counts these as skipped. It cannot know about a tile that is missing from `COPIES` unless the wall or a bay reaches the edge of the others, so compare that list with the release manifest too. The door test starts right outside the wall, and the approach still needs the walk. It reads 10 cm cells only, so it says nothing about distant levels, the page's window frames, damage or whether a window looks right. A leak inside a clump of leaves counts as open air. Floors, ceilings and partitions deep in a building belong to the fitter and the [walk](#walking-the-fitted-buildings).
 
 ## Promotion
 
