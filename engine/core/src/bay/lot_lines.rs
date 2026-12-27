@@ -91,6 +91,10 @@ impl LotEdits {
         }
     }
 
+    pub(super) fn changed_outline(&self) -> bool {
+        !self.edges.is_empty() || !self.eaves.is_empty() || !self.cells.is_empty()
+    }
+
     pub(super) fn heap_bytes(&self) -> usize {
         self.eaves.capacity() * size_of::<(usize, i32)>()
             + self.edges.capacity() * size_of::<(usize, [i32; 3], f32)>()
@@ -285,15 +289,27 @@ pub(super) fn changes(sites: &[crate::houses::Site]) -> Vec<ChangedLot> {
             return changed;
         }
         let heroes = st.heroes.borrow();
-        let mut old = heroes.iter().filter(|h| h.sort >= landmarks::HOUSES);
-        let mut new = sites.iter();
+        let mut old = heroes.iter().filter(|h| h.sort >= landmarks::HOUSES)
+            .filter_map(|h| Some((landmarks::survey_lot(h.sort)?, h.at[1])));
+        let mut new = sites.iter().map(|s| ((s.key, s.lot_lines()), s.foot));
+        // Skip a common suffix first so inserting or removing a wing does
+        // not make every subsequent placement appear to have moved.
+        let (old_tail, new_tail) = loop {
+            let (from, to) = (old.next_back(), new.next_back());
+            if from != to {
+                break (from, to);
+            }
+            if from.is_none() {
+                return changed;
+            }
+        };
+        let mut old = old.chain(old_tail);
+        let mut new = new.chain(new_tail);
         loop {
-            let (before, after) = (old.next(), new.next());
-            if before.is_none() && after.is_none() {
+            let (from, to) = (old.next(), new.next());
+            if from.is_none() && to.is_none() {
                 break;
             }
-            let from = before.and_then(|h| Some((landmarks::survey_lot(h.sort)?, h.at[1])));
-            let to = after.map(|s| ((s.key, s.lot_lines()), s.foot));
             if from != to {
                 for ((key, lines), _) in [from, to].into_iter().flatten() {
                     changed.push(ChangedLot::new(key, lines));
@@ -316,33 +332,20 @@ pub(super) fn refresh(changed: &[ChangedLot]) {
         if affected.is_empty() {
             return false;
         }
+        let lines = landmarks::lot_lines();
         let mut bridges = Vec::new();
         for &i in &affected {
-            let p = &packs[i];
+            let p = &mut packs[i];
+            // A seam repair can outlive the neighbour that supplied it.
+            undo_bridge_repairs(p);
+            p.undo_lots();
+            p.apply_lots(&lines);
             if p.tstep > 0 && p.tstep <= 10 && !p.class.is_empty() {
-                bridges.extend(adjacent_skybridge_tiles(&packs, i));
+                bridges.extend(adjacent_skybridge_tiles(&packs, i, !lines.is_empty()));
             }
         }
         bridges.sort_unstable();
         bridges.dedup();
-        // Seam repairs are the last writes on ingest, after the width survey.
-        // An affected pack may have lost the neighbour that supplied those repairs.
-        for &i in bridges.iter().chain(&affected) {
-            let p = &mut packs[i];
-            if let Some(survey) = p.lot_edits.survey_bridges.take() {
-                p.skybridges = survey;
-            }
-            for (k, class) in p.lot_edits.bridge_walks.drain(..) {
-                let k = k as usize;
-                p.class[k] = class;
-                p.restored_sidewalk[k >> 6] |= 1 << (k & 63);
-            }
-        }
-        let lines = landmarks::lot_lines();
-        for &i in &affected {
-            packs[i].undo_lots();
-            packs[i].apply_lots(&lines);
-        }
         refresh_skybridges(&mut packs, bridges);
         affected.iter().any(|&i| packs[i].gstep <= 10)
     });

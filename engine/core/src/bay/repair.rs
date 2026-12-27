@@ -8,7 +8,7 @@ use std::cell::RefCell;
 /// Select the changed fine pack and any neighbouring fine pack whose top-grid
 /// bounds sit within 20 m of it, so skybridges straddling a tile seam (e.g. Embarcadero Center over Drumm St
 /// or Davis St, Moscone over Howard St) see road classes from both tiles regardless of load order.
-pub(super) fn adjacent_skybridge_tiles(packs: &[Pack], added_idx: usize) -> Vec<usize> {
+pub(super) fn adjacent_skybridge_tiles(packs: &[Pack], added_idx: usize, has_lots: bool) -> Vec<usize> {
     let bounds = |q: &Pack| -> (i32, i32, i32, i32) {
         let span = q.tw.saturating_mul(q.tstep);
         (q.tx0, q.tz0, q.tx0 + span, q.tz0 + span)
@@ -24,13 +24,30 @@ pub(super) fn adjacent_skybridge_tiles(packs: &[Pack], added_idx: usize) -> Vec<
             touch.push(i);
         }
     }
-    if !touch.is_empty() {
+    // A moved or hidden wall also invalidates the isolated tile's baked spans.
+    if !touch.is_empty() || (has_lots && packs[added_idx].lot_edits.changed_outline()) {
         touch.push(added_idx);
     }
     touch
 }
 
+/// Cross-tile repairs run after walk widths, so undo them before changing
+/// the width survey, lot geometry or an adjacent tile's crossing evidence.
+pub(super) fn undo_bridge_repairs(p: &mut Pack) {
+    if let Some(survey) = p.lot_edits.survey_bridges.take() {
+        p.skybridges = survey;
+    }
+    for (k, class) in p.lot_edits.bridge_walks.drain(..) {
+        let k = k as usize;
+        p.class[k] = class;
+        p.restored_sidewalk[k >> 6] |= 1 << (k & 63);
+    }
+}
+
 pub(super) fn refresh_skybridges(packs: &mut [Pack], touch: Vec<usize>) {
+    for &i in &touch {
+        undo_bridge_repairs(&mut packs[i]);
+    }
     let updated: Vec<(usize, Vec<Skybridge>)> = touch
         .into_iter()
         .map(|i| (i, detect_skybridges(&packs[i], packs)))
@@ -64,8 +81,7 @@ pub(super) fn refresh_skybridges(packs: &mut [Pack], touch: Vec<usize>) {
         }
         let p = &mut packs[i];
         if p.skybridges != sbs {
-            let previous = std::mem::replace(&mut p.skybridges, sbs);
-            p.lot_edits.survey_bridges.get_or_insert(previous);
+            p.lot_edits.survey_bridges = Some(std::mem::replace(&mut p.skybridges, sbs));
         }
     }
 }
