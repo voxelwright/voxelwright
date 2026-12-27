@@ -3,6 +3,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { HOLD, hold, memory, tally, tile } from '../page/bay.ts'
+import { BAYC_HEADER_BYTES, BAYC_VERSION, MAGIC_BAYC, createTileStorage } from '../page/bay/storage.ts'
+import { tileStore } from '../page/tile-store.ts'
+import { makeBayPack } from './bay-pack.mjs'
+import { opfsFixture } from './lib/opfs.mjs'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const body = Uint8Array.of(1, 2, 3)
@@ -82,7 +86,10 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
     postMessage({ id, buf }) {
       if (!buf) return
       cooks++
-      queueMicrotask(() => this.onmessage({ data: { id, cooked: Uint8Array.of(66, 65, 89, 67).buffer } }))
+      const cooked = new Uint32Array(BAYC_HEADER_BYTES / 4)
+      cooked[0] = MAGIC_BAYC
+      cooked[1] = BAYC_VERSION
+      queueMicrotask(() => this.onmessage({ data: { id, cooked: cooked.buffer } }))
     }
     terminate() {}
   }
@@ -200,6 +207,45 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
   const before = (await bay.memory()).page
   await assert.rejects(start(coverage.slice(0, 8), full.subarray(0, 15)), /marks this core does not read/)
   assert.equal((await bay.memory()).page, before, 'a rejected survey does not retain its candidate core')
+
+  // Real core.wasm bay_cook() output must round-trip through storage.ts (BAYC v3) and load cleanly back into core.wasm.
+  const { exports: cooker } = await WebAssembly.instantiate(wasm, {})
+  const rawPack = makeBayPack({ gx0: 0, gz0: 0, gstep: 10, gw: 5, tstep: 5, tw: 9, buildingsCount: 1 })
+  const roomAt = cooker.bay_room(rawPack.byteLength)
+  new Uint8Array(cooker.memory.buffer, roomAt, rawPack.byteLength).set(rawPack)
+  const cookedLen = cooker.bay_cook(1)
+  assert.ok(cookedLen >= BAYC_HEADER_BYTES, `bay_cook produced valid BAYC (${cookedLen} B)`)
+  const cookedBytes = new Uint8Array(cooker.memory.buffer, cooker.bay_cooked(), cookedLen).slice().buffer
+  const cookedView = new DataView(cookedBytes)
+  assert.equal(cookedView.getUint32(0, true), MAGIC_BAYC, 'real bay_cook emits MAGIC_BAYC')
+  assert.equal(cookedView.getUint32(4, true), BAYC_VERSION, 'real bay_cook version matches storage.ts BAYC_VERSION')
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevBackend = tileStore.backend
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { locks: { request: async (_n, fn) => fn() } },
+  })
+  tileStore.backend = opfsFixture(1 << 20).storage
+  try {
+    let restored = 0
+    const fixtures = { snapshot: () => '{}', restore: () => { restored++ } }
+    const storage = createTileStorage(fixtures, { surveyedBridges: async () => null }, { cookDigest: Promise.resolve(sha(readFileSync(new URL('../page/core.wasm', import.meta.url)))) })
+    const format = await storage.cookFormat(0, true)
+    assert.ok(format.startsWith(`bayc${BAYC_VERSION}-`), `cookFormat uses BAYC v${BAYC_VERSION} key: ${format}`)
+    const rawHash = sha(rawPack)
+    await storage.saveCooked(rawHash, format, '0/0_0', cookedBytes)
+    const hit = await storage.readCooked(rawHash, format, '0/0_0')
+    assert.ok(hit instanceof ArrayBuffer, 'readCooked restores real bay_cook output')
+    assert.deepEqual(new Uint8Array(hit), new Uint8Array(cookedBytes), 'restored cooked tile matches bay_cook output byte-for-byte')
+    assert.equal(restored, 1, 'readCooked restores fixtures on cache hit')
+    const loadAt = cooker.bay_room(hit.byteLength)
+    new Uint8Array(cooker.memory.buffer, loadAt, hit.byteLength).set(new Uint8Array(hit))
+    assert.equal(cooker.bay_load(), 1, 'core.wasm accepts restored BAYC v3 buffer')
+  } finally {
+    tileStore.backend = prevBackend
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav)
+    else delete globalThis.navigator
+  }
 }
 let requests = 0, available = false
 const extraRequests = new Map()
