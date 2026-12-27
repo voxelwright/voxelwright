@@ -478,7 +478,7 @@ test('(c) the store stays under its caps: compressed wire copies, bounded cooked
   assert.ok(u.offline < decoded / 3, `kept ${formatBytes(u.offline)} for ${formatBytes(decoded)} decoded`)
   // Cooked tiles far past their cap, and cache past the cache's: both stay bounded and the kept Place stays whole.
   const big = n => new Blob([new Uint8Array(n)])
-  for (let i = 0; i < 40; i++) await store.put(sha(Buffer.from(`cooked${i}`)), 'bayc2-test', big(64 * 1024))
+  for (let i = 0; i < 40; i++) await store.put(sha(Buffer.from(`cooked${i}`)), 'bayc3-test', big(64 * 1024))
   for (let i = 0; i < 40; i++) await store.put(sha(Buffer.from(`cache${i}`)), 'wire', big(96 * 1024))
   u = await store.usage()
   assert.ok(u.cooked <= 512 * 1024, `cooked ${u.cooked}`)

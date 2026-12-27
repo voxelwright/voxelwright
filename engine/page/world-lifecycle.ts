@@ -302,6 +302,9 @@ function clearAllLevels(host: WorldLifecycleHost): void {
     for (let slot = 0; slot < level.state.length; slot++) host.release(level, slot)
     level.forgetAsks()
     level.origin = [NaN, NaN, NaN]
+    level.roofEyeSx = NaN
+    level.roofEyeSy = NaN
+    level.roofEyeSz = NaN
     level.whole = { low: [0, 0, 0], high: [0, 0, 0] }
     level.isWhole = false
     level.dirty = true

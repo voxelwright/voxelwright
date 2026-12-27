@@ -189,6 +189,7 @@ let checks = [
   ['stream-at-speed', 'node', ['test/stream-at-speed.mjs'], false, here, { noCore: true }],
   ['stream-late-phone', 'node', ['test/stream-late-phone.mjs'], false, here, { noCore: true }],
   ['stream-reach', 'node', ['test/stream-reach.mjs'], false, here, { noCore: true }],
+  ['stream-walk-hysteresis', 'node', ['--test', 'test/stream-walk-hysteresis.mjs'], false, here, { noCore: true }],
   ['traversal-stutter', 'node', ['--test', '../kits/test/traversal-stutter.mjs'], false, here, { noCore: true }],
   ['piece-refit-upload', 'node', ['../games/voxels-world/test/piece-refit-upload.mjs'], false, here, { noCore: true }],
   ['smoother-watchdog', 'node', ['../games/voxels-world/test/smoother-watchdog.mjs'], false, here, { noCore: true }],
@@ -727,6 +728,10 @@ let checks = [
   ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
   ['hall-lamps', 'node', ['--test', 'test/hall-lamps.mjs'], false, here, { noCore: true }],
   ['building-release', 'node', ['--test', 'test/building-release.mjs'], false],
+  ['building-inputs', 'node', ['--test', 'test/building-inputs.mjs'], false, here, { noCore: true }],
+  ['snapshot-buildings', 'node', ['--test', 'test/snapshot-buildings.mjs'], false, here, { noCore: true }],
+  ['bound-live-edits', 'node', ['--test', '../games/voxels-world/test/bound-live-edits.mjs'], false, here, { noCore: true }],
+  ['building-evidence', 'node', ['--test', 'test/building-evidence.mjs'], false],
   ['building-skyline', 'node', ['--test', 'test/building-skyline.mjs'], false],
   // The bake's side of it: which columns and which towers may change (sf/far/test_*.py).
   ['far-towers', 'uv', ['run', '--quiet', '--no-project', '--python', '3.13', '--with', 'numpy', '--with', 'scipy', '--with', 'pyproj', '--with', 'shapely', '--with', 'pillow', '--with', 'opencv-python-headless', 'python', '-m', 'unittest', 'discover', '-s', 'sf/far'], false, here, { ciSkip: 'needs uv and a Python environment for the bake' }],

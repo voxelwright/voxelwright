@@ -9,7 +9,7 @@ export async function openCity(dist, bytes) {
   // (Loaded here and not at the top: page/bay.ts takes a `document` to mean a page's own address.)
   const { forget, hold, holding, holds, prepare, underfoot } = await import('../../page/bay.ts')
   const source = await hold({
-    pointer: held.pointer, read: held.read, passed: held.passed, heroes: JSON.parse(held.heroes.toString('utf8')), squares: buffer(held.squares),
+    pointer: held.pointer, read: held.read, passed: held.passed, heroes: JSON.parse(held.heroes.toString('utf8')), heroesFile: buffer(held.heroes), squares: buffer(held.squares),
     kerbs: buffer(held.kerbs), bridges: buffer(held.bridges), landmarks: buffer(held.landmarks), tunnels: buffer(held.tunnels), rules: buffer(held.rules),
     taken: (_core, x0, z0, size) => { grew.push([x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96]) },
   })
@@ -35,5 +35,5 @@ export async function openCity(dist, bytes) {
     tally.went += forget(core, -1)
     return !holds(core, x, z, x + 1, z + 1, 1) && core.bay_room_floor(x, z) === -2147483648
   }
-  return { core, stream, releaseLanding, tally, source, rules: held.rules }
+  return { core, stream, releaseLanding, tally, source, held }
 }

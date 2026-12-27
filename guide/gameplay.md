@@ -213,7 +213,7 @@ Broken shortcut boards stay open; knocking down roadside scaffolds delays pursui
 
 ### Garages
 
-83 San Francisco repair and body shops (`games/voxels-world/places/sf/garages.ts`, `garage-sites.ts`, orange wrench pins; open in solo play, `?garages=0` disables) carve real drivable indoor bays into their buildings while keeping front pavements clear of props and parked cars:
+Orange wrench pins mark 83 repair and body shops in San Francisco. Their indoor bays open in solo play unless you set `?garages=0`. The garage fitter in `games/voxels-world/places/sf/garages.ts` first tries the full door width. If every full-width approach is blocked, the opening can shift to one side and narrow to fit. Each opening must be at least 3.6 m wide with space for both jambs and the full driving lane. The area in front stays clear of props and parked cars. A garage cannot cut through a building’s own planned rooms.
 
 1. **Drive in (`< 10 km/h`):** Shelters you from police and automatically repairs body damage, glass, wheels, and tires.
 2. **Respray (`games/voxels-world/places/sf/garage-ui.ts`):** Shared `engine/page/paint.ts` module in your active hardware finish: **REC** + 9 colour families (18 curated named shades each, 2×7 chip tray, **FACTORY** reset) and 6 real finishes (**Matte**, **Gloss**, **Metallic**, **Pearl**, **Satin**, **Brushed**) with live mesh preview. `Enter` (**Spray**) commits and saves to your `car` record; `V` cycles bay camera angles; `Tab` hides/shows the desktop rail.
@@ -302,7 +302,7 @@ Active firearms and sandbox tools live in `games/voxels-world/places/sf/main/too
   - **Cleave (`engine/page/cleave.ts`):** 0.05× slow-mo planar cut up to 102 m (45 m ground) that detaches and hangs building tops before sliding them off (`engine.cut()`).
   - **Time (`engine/page/rewind.ts`):** `T` freezes loose bodies/fire/smoke and holds to rewind them.
   - **Wand (`engine/page/wand.ts`, `spells.ts`):** Point/Area/Thing selector (`1`/`2`/`3`) casting Fireball, colour/material swaps, and scaling via click or Enter bar.
-  - **Clay, snapshots & look themes:** Union/carve primitives, **Share snapshot…** / **Paste & Fork** links (validated by `readSnapshotEdits`), and [Look themes](/engine-looks) + **Cinema photo…** in Settings.
+  - **Clay, snapshots & look themes:** Union/carve primitives, **Share snapshot…** / **Paste & Fork** links (validated by `readSnapshotEdits`, and opened only in [the city they were saved in](/sf-release#saved-edits-and-rebuilt-buildings)), and [Look themes](/engine-looks) + **Cinema photo…** in Settings.
 
 ## Smartphone OS & DoorSmash food delivery
 

@@ -24,7 +24,7 @@ import { garageCity } from './lib/garage-city.mjs'
 import { arg, has, here } from '../../../engine/test/kit.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
-const { payload, tileOf, cityAt } = garageCity(dist)
+const { payload, tileOf, cityAt, releaseNote } = garageCity(dist)
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 

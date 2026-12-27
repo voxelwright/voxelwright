@@ -10,7 +10,7 @@
 //                   [--waiting-per-address 2] [--leave-wait 300]
 //                   [--day-minutes 48] [--hour 8] [--weather auto] [--mends 12]
 //                   [--release-cache dir] [--arrive=x,y,z,yaw] [--reports file] [--tiles-most 16] [--ground-wait 3000]
-//                   [--valet-left 120] [--valet-idle 900] [--valet-minute 6]
+//                   [--valet-left 120] [--valet-idle 900] [--valet-minute 6] [--separate-building-worlds]
 //
 // --release is a built static realm (node sf/build.mjs) or the address of its current.json: pages join only a
 // world on their own release. Without it the world is the generated town (pin "town"). --private keeps the lobby off
@@ -27,6 +27,10 @@
 // What the server keeps lies beside the world's file unless a flag says otherwise (the release's objects in
 // <world>.releases/, named as serve.mjs names <world>.realms/, and reports in <world>.log.reports.jsonl), so a host
 // names one folder and nothing is written outside it (#526: the package a host runs).
+// --separate-building-worlds is for a server that follows an address: on a release with rebuilt buildings it has a world
+// of its own for that release and this server's core, in <world>.rebuilt/, and --world is left alone until an ordinary
+// release is back (#2580). The door's file, reports and the release's objects stay beside --world: it is one server, with
+// one phrase, whichever world it has. Without the flag such a release refuses a world made on another, as serve.mjs says.
 import { existsSync, readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { parseArgs } from 'node:util'
@@ -34,6 +38,7 @@ import { door } from './door.mjs'
 import { onlyRelease } from './ground.mjs'
 import { answerPings } from './ping.mjs'
 import { readSkyAsk } from './page/world-sky.ts'
+import { partingWords } from './serve/world-file.mjs'
 
 const string = { type: 'string' }
 const { values: a } = parseArgs({ options: {
@@ -43,6 +48,7 @@ const { values: a } = parseArgs({ options: {
   'leave-wait': string, 'things-minute': string, 'changes-minute': string, shots: string, things: string, cells: string, reach: string, 'waiting-per-address': string,
   'day-minutes': string, hour: string, weather: string, mends: string,
   'valet-left': string, 'valet-idle': string, 'valet-minute': string,
+  'separate-building-worlds': { type: 'boolean' },
 } })
 if (!a.world) { console.error('a server keeps a world: --world <file>'); process.exit(1) }
 const ownCache = a['release-cache'] === undefined
@@ -67,6 +73,7 @@ if (pingPort !== null) try { await answerPings(pingPort, addresses?.[0]) } catch
 // The world's server, in this process: what it reads from the command line is set here, so one process is all
 // there is to stop.
 process.argv = [process.argv[0], new URL('./serve.mjs', import.meta.url).pathname, '--world', a.world, '--port', a.port, '--sky', JSON.stringify(sky),
+  ...(a['separate-building-worlds'] ? ['--separate-building-worlds'] : []),
   // The most players is the door's and the world's alike: the world holds the ground of that many (world.mjs `owners`).
   ...['release', 'release-cache', 'arrive', 'reports', 'most', 'tiles-most', 'ground-wait', 'mends', 'valet-left', 'valet-idle', 'valet-minute'].flatMap((name) => (a[name] ? [`--${name}`, a[name]] : []))]
 const { endings, shutdown } = await import('./serve.mjs')
@@ -109,16 +116,16 @@ const stop = (why) => { ending = why; shutdown() }
 // Whoever keeps this server up to date puts the new one in place and says so; this one ends by itself and whatever runs
 // it starts it again. SIGHUP: once nobody is playing. SIGUSR2: then too, and after LEAVE seconds at most, for a version
 // that pages of today can no longer join; those here are told, and what they built is in the world's file.
-const LEAVE = Number(a['leave-wait'] ?? 300)
+const LEAVE = Number(a['leave-wait'] ?? 300), parting = partingWords(a['separate-building-worlds'])
 let leaving = 0
 const leave = () => {
   const left = leaving - Date.now()
   if (opened.people() && left > 0) return
   clearInterval(watch)
-  stop('it is starting again with a new version. Join again in a minute: what you built is kept')
+  stop(parting.end)
 }
 const inAWhile = (s) => (s >= 90 ? `${Math.round(s / 60)} minutes` : `${s} seconds`)
-const lastCall = (s) => { if (opened.people()) opened.say(`A new version of the game is out. This server starts again in ${inAWhile(s)}. What you built is kept.`) }
+const lastCall = (s) => { if (opened.people()) opened.say(`A new version of the game is out. This server starts again in ${inAWhile(s)}. ${parting.soon}`) }
 let watch = null
 const newer = (most) => {
   watch ??= setInterval(leave, 1000)

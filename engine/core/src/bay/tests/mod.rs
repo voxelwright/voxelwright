@@ -6,6 +6,8 @@ mod yard_doors;
 mod bay_clearance;
 mod towers;
 mod shop_rules;
+#[cfg(not(target_arch = "wasm32"))]
+mod wall_survey;
 mod period;
 use super::*;
 

@@ -355,6 +355,7 @@ cd engine/core
 cargo run --release --example building_rules -- towers out.twr1 < towers.txt
 cargo run --release --example building_rules -- plans out.bpl1 < plans.txt
 cargo run --release --example building_rules -- join-plans out.bpl1 west.bpl1 east.bpl1
+cargo run --release --example building_rules -- select-plans kept.bpl1 out.bpl1 < choices.txt
 cargo run --release --example building_rules -- read out.twr1 > towers.txt
 ```
 
@@ -363,6 +364,8 @@ The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engi
 One bad row refuses the whole section. Every tier must be a simple ring inside its parent, clear of courtyards and of its siblings, with a higher roof. Buildings with a side of 204.7 m or more are refused because their survey key can stand for several outlines.
 
 For a large survey, batch the fit by building key. Put every copy of that building in the same batch and use the same source, rules and placements in every run. Check that the route logs account for every input key, then use `join-plans` to assemble the batches into a single sorted section. A missing file, a partial section or a repeated key stops the join before it writes anything. Recheck the combined section when staging the release.
+
+When the access or wall check holds a site, use `select-plans` on the checked home section before joining any shops. Keep the input digest with the evidence. Write one line per fitted building, either `keep KEY` or `hold KEY` with its 16-digit hexadecimal key. The writer refuses an incomplete list, an unknown key, a repeated decision or an empty result. It keeps the chosen plans unchanged. Rebuild the city and check the surviving buildings with their actual neighbours before using that selection.
 
 For a fitted interior, number the window sides from the start of the building's outline. The position of that outline in the tile's vertex table can change across a seam. The entrance fitter checks the same window spacing that the wall uses at play time.
 
@@ -375,7 +378,7 @@ cargo run --release --manifest-path engine/core/Cargo.toml --example fit_rooms -
   "$BAY" "$RULES" "$PLACEMENTS" "$PLANS" --copies < "$CANDIDATES" > "$ROUTES"
 ```
 
-Each input line gives the outline key in hex, its zero-based row in that tile, the occupied roof elevation in cells and the path to the tile. Put the primary row of each building first, then its other copies. Group each part by tile to read each tile once per part. The fitter tries the entrance and stair on the primary row. If the stair stops under a lower wing, it looks for a position with room for another storey. On the remaining copies it places the exact same record. A different door or floor plan excludes the entire building. The routes file has one result per key, including a reason for each refusal. The release build still checks the selected keys against the full survey.
+Each input line gives the outline key in hex, its zero-based row in that tile, the occupied roof elevation in cells and the path to the tile. Put the primary row of each building first, then its other copies. Group the primary rows by tile so nearby buildings can reuse a small set of tiles. A building must have one occupied roof elevation and at most one row per tile. The fitter tries the entrance and stair on the primary row. If the stair stops under a lower wing, it looks for a position with room for another storey. When the first tile cannot fit an entrance, its approach or the stair, another copy can propose a plan. That tile may hold the pavement outside the door. The fitter replays the exact record on every copy including the primary one. A different door or floor plan excludes the entire building. The routes file has one result per key, including a reason for each refusal. The release build still checks the selected keys against the full survey.
 
 ### Walking the fitted buildings
 
@@ -385,9 +388,69 @@ Each input line gives the outline key in hex, its zero-based row in that tile, t
 node engine/test/walk-buildings.mjs --dist DIST --core CORE --routes ROUTES --out OUT
 ```
 
-`ROUTES` is what `fit_rooms` printed for the floor plans in that build. On a shared machine, queue the command through `engine/heavy.mjs` as one CPU job. Each building takes about a second and adds a line to a log in `OUT`. After `--seconds` (240) it starts no more and ends with code 3. Run the same command again to go on. Code 0 means every building passed, and 1 means one or more failed. `--only KEY,KEY` picks buildings, and `--pace jog` goes at the speed of the W key. At the end, `--again N` (default 1) repeats the first N walks, including ones saved in earlier batches. Each landing must be present, disappear on eviction and return at the same height. Reaching the same rooms must take the same number of ticks.
+`ROUTES` is what `fit_rooms` printed for the floor plans in that build. On a shared machine, queue the command through `engine/heavy.mjs` as one CPU job. Each building takes about a second and adds a line to a log in `OUT`. After `--seconds` (240) it starts no more and ends with code 3. Run the same command again to go on. Code 0 means every building passed, and 1 means one or more failed. `--only KEY,KEY` picks buildings, or `--only @FILE` with one key a line, and `--pace jog` goes at the speed of the W key. At the end, `--again N` (default 1) repeats the first N walks, including ones saved in earlier batches. Each landing must be present, disappear on eviction and return at the same height. Reaching the same rooms must take the same number of ticks.
 
 A walk that stops records the stage, the feet, the target, the headroom there and the first cell in the way. A search of the cells nearby then sorts it. `blocked` means there is no way through even 30 cm wide, or a ceiling too low to stand under. `tight` means the way is under 50 cm wide. `steering` means the building has a way through that the player did not take, so look at the route first. The walk leaves out what only the page adds, such as furniture, swinging doors, cars and people. `engine/test/walk-stairs.mjs` checks these verdicts on a small made-up building.
+
+### Checking the walls of fitted buildings
+
+`engine/core/examples/survey_walls.rs` (#2580) reads the outer walls of every building with a floor plan in a finished build and compares them with the plan. The cells come from the same native column query that the game draws and collides with, after the build's own rules, setbacks and lot placement. The check has no wall rules of its own.
+
+```sh
+cargo run --release --manifest-path engine/core/Cargo.toml --example survey_walls -- \
+  "$BAY" "$BAY/$RULES" "$PLACEMENTS" --cuts < "$COPIES" > "$WALLS"
+```
+
+`RULES` is the rules file of the build, with the floor plans in it. `COPIES` and `PLACEMENTS` are the ones `fit_rooms --copies` takes. The header of the example lists the output. The same input gives the same bytes. Code 0 means nothing was found. Code 2 means a fault, a building whose rooms do not open on one of its tiles, or a wall column that no tile holds. `--only KEY,KEY` picks buildings and `--part 2/4` splits a long list. `--cuts` prints two pictures of the raw cells at each fault, from above and from the side, so a person can judge it without the game.
+
+Use `--access` in place of `--cuts` to check the stair landing on every installed floor, even when the first entrance fitted. Include every tile copy. A missing wing or differing plan is a refusal. The `access` line lists the fraction of clear player positions connected to that landing on each floor, starting at street level. The path is 70 cm wide with 1.9 m headroom. A fraction below 0.95 sets exit code 2.
+
+The `shell` line gives the surveyed roof, plan ceiling and number of footprint columns hidden by other geometry. A chimney can rise past the plan. Check the area with space for another storey under the local roof. The inspector flags a contiguous 20 m² of clear positions above the plan (`above`) or a disconnected 2 m² on a fitted floor (`detached`), even when the fraction passes. Both set exit code 2 and give the floor number from zero, count and horizontal bounds in cells. These are conservative screening thresholds. Check the walls separately, then walk from the street to the upper rooms and back with a player.
+
+| Fault | What it means |
+| --- | --- |
+| `hole street`, `hole roof`, `hole neighbour` | Air runs from a room to the street, to the air over a lower roof of the same building, or into the next building or the air over it, and not by the plan's door. One cell is enough. The place given is the tightest one on the shortest way out. |
+| `blind wall` | No line from the pane, square to its own wall, reaches a room. The usual case is the angled side of a bay, with the wall or a solid cheek behind it. |
+| `blind unplanned` | The same, but the cell in the way stands where the plan has a room. A strip of glass one cell wide beside a drop in the roof is often such a case, with the riser right behind it. |
+| `blind porch` | The glass over an old entry that the new door did not replace, with the back of the porch behind it. |
+| `blind outside` | The building ends less than 80 cm into the room, so the window has no real room. Slivers of an outline and thin strips of high roof do this. |
+| `shut` | The plan's street door is solid. |
+
+The survey reads every occupied row of the wall, of anything that projects from it, of each setback and of the riser above each drop in the roof. It never writes out the rooms. A pane counts as clear if part of it has 80 cm of the room behind it. Frames, sills and posts cannot hide a whole pane. A real partition, slab or stair counts as planned and is no fault. The summary line of each building also gives the panes with less than half of their glass clear, for a person to look at.
+
+It does not judge a pane under 6 cells or one that nobody can see from outside. On a building with walls of glass it finds holes, but not blind panes. It reads 10 cm cells only, so it says nothing about distant levels, the page's window frames, damage or whether a window looks right. A leak inside a clump of leaves counts as open air. Floors, ceilings and partitions deep in a building belong to the fitter and the [walk](#walking-the-fitted-buildings).
+
+### Choosing which fitted buildings stay
+
+`engine/test/keep-buildings.mjs` (#2580) turns the two surveys and the walks into one `keep` or `hold` for every floor plan in a finished build. It runs `survey_walls` and `walk-buildings.mjs` itself, keeps their raw output in one private folder with the digest of everything they read, and reads that output again before it decides.
+
+```bash
+CITY="--dist DIST --plans PLANS.bpl1 --routes ROUTES --copies COPIES --out OUT"
+node engine/test/keep-buildings.mjs walls $CITY --survey SURVEY_WALLS
+node engine/test/keep-buildings.mjs access $CITY --survey SURVEY_WALLS
+node engine/test/keep-buildings.mjs walks $CITY --core CORE
+node engine/test/keep-buildings.mjs decide $CITY --core CORE
+```
+
+On a shared machine, queue the first three through `engine/heavy.mjs` as one CPU job each. `PLANS` is the `BPL1` section in that build. `ROUTES` is what `fit_rooms` printed for it, and `COPIES` is the input it took. Repeat `--copies` for more than one list. The tiles always come from `DIST`, whatever folder the list names, and the landmark placements come from its `heroes.json`. `SURVEY_WALLS` is the example built from the same checkout. `--part 2/4` records one part of a long survey. The walks skip every building that the surveys already hold and must cover all the others. They stop after `--seconds` with code 3, and the same command goes on. Code 1 there means that a walk failed. `decide` then holds that building.
+
+| Held for | Reason in **decision.json** |
+| --- | --- |
+| Any hole, blind pane, closed door, place to review, missing column or refusal | `walls: ...` |
+| A floor with less than 95% connected to the stair, a disconnected room, space for another storey, or a refusal | `access: ...` |
+| A walk that stopped anywhere on the way up or back, or a landing without headroom | `walk: ...` |
+| A tile that holds the outline and is not in `COPIES` | `copies: ...` |
+
+`decide` writes three files to `OUT`. **choices.txt** is the input of `building_rules select-plans`, one line per plan. **routes.txt** has the routes of the buildings that stay. **decision.json** has the outcome, every reason and the digests.
+
+| Code | Outcome | What to do |
+| --- | --- | --- |
+| 0 | `proven` | Every plan in this build passed on this build. |
+| 3 | `rebuild` | Some are held. Select the plans, build a new release, then record and decide again in a new folder with the new plans and **routes.txt**. The neighbours of a removed building have other walls now, so none of the old evidence counts. |
+| 3 | `nothing` | No plan passed. |
+| 1 | none | The evidence cannot be used. The message says why, and no decision is left in the folder. |
+
+Code 1 covers a changed release, rules file, plan, route, copy, tile, landmark, kerb, core or survey limit, a change to the code that walks, output that is cut short, a building that is missing, repeated or unknown, and output that disagrees with its own exit code or closing count. The surveys must come from one build of `survey_walls` that prints `reviews`. The tool cannot tell which source that binary was built from. `engine/test/building-evidence.mjs` checks all of this on a made-up release.
 
 ## Promotion
 

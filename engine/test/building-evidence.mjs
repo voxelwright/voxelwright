@@ -1,0 +1,247 @@
+// Whether test/keep-buildings.mjs (#2580) keeps a building only on evidence that is whole, of this build and at one with itself.
+// A made-up release of three buildings. The survey is a script that prints lines of the native one's form. The walks are the
+// real player's, through the real test/walk-buildings.mjs, over a real core that holds only a street.
+//
+//   node --test test/building-evidence.mjs [CORE_WASM=another/core.wasm]
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { copyRows, planRows, readSurvey, readWalks, routeRows, surveyLimits, tilesOf } from './keep-buildings.mjs'
+import { sha } from './lib/walk-evidence.mjs'
+
+const here = import.meta.dirname, WASM = resolve(process.env.CORE_WASM || join(here, '../page/core.wasm')), Y = 2400
+const keyOf = (west, north, wide, deep) => ((BigInt(west + (1 << 20)) << 43n) | (BigInt(north + (1 << 20)) << 22n) | (BigInt(wide) << 11n) | BigInt(deep)).toString(16).padStart(16, '0')
+// In rising order, as a section has them. B's street is walled off. C reaches over two tiles.
+const A = keyOf(1000, 4000, 100, 100), B = keyOf(1600, 4000, 100, 100), C = keyOf(2380, 4000, 100, 100), NOBODY = keyOf(1, 1, 9, 9)
+
+const plansOf = (rows) => {
+  const out = Buffer.alloc(8 + rows.reduce((n, r) => n + (r.core ? 24 : 20), 0))
+  out.write('BPL1', 'latin1'); out.writeUInt32LE(rows.length, 4)
+  let at = 8
+  for (const { key, core } of rows) {
+    out.writeBigUInt64LE(BigInt(`0x${key}`), at); out.writeInt16LE(Y - 1, at + 16); out.writeUInt16LE(60 | (core ? 0x8000 : 0), at + 18)
+    at += core ? 24 : 20
+  }
+  return out
+}
+const routeOf = (key, x, floors = [Y - 1]) => `${key} open 0 ${[[x, 3940], [x, 4016], [x, 3960], [x, 3993], ...Array(5).fill([x, 4010])].flat().join(' ')} ${floors.join(' ')}\n`
+const ROUTES = { [A]: routeOf(A, 1000), [B]: routeOf(B, 1600), [C]: routeOf(C, 2380) }
+const COPIES = { [A]: `${A} 0 2470 /elsewhere/tiles/0/0_1.bay\n`, [B]: `${B} 1 2470 /elsewhere/tiles/0/0_1.bay\n`, [C]: `${C} 2 2470 /elsewhere/tiles/0/0_1.bay\n${C} 0 2470 /elsewhere/tiles/0/1_1.bay\n` }
+
+const read = (key, { floors = 1, missing = 0, reviews = 0 } = {}) => `${key} read ${floors} 40 900 panes 4 4 0 0 1 missing ${missing} landmarks 0 reviews ${reviews}\n`
+const place = (key, what) => `${key} ${what} floor 0 cells 3 low 1 2 3 high 1 2 4 at 1 2 3 inward -0.0476 -0.9989\n`
+const access = (key, shares = '1') => `${key} access ${shares}\n${key} shell 2470 ${Y + 59} 0\n`
+const survey = (text, exit = 0, counts = {}) => ({ text, exit, said: `${new Set(text.trim().split('\n').map((l) => l.split(' ')[0])).size} buildings, ${JSON.stringify(counts)}` })
+
+/** A built city of these buildings, and everything the tool is given about it. */
+function city(t, keys, { walls, floors }) {
+  const dir = mkdtempSync(join(tmpdir(), 'sf-evidence-')), at = (...names) => join(dir, ...names)
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(at('dist/bay'), { recursive: true })
+  const plans = plansOf(keys.map((key, n) => ({ key, core: n === 1 }))), rules = Buffer.concat([Buffer.from('WRL1 and towers'), plans])
+  const files = { 'heroes.json': '[{"sort":1,"at":[37.79,-122.39],"toward":[37.78,-122.39],"foot":4.1}]' }
+  for (const name of ['marks-squares.bin', 'marks.bin', 'kerbs.bin', 'bridges.bin', 'landmarks.bin', 'tunnels.bin']) files[name] = name
+  for (const [name, bytes] of Object.entries(files)) writeFileSync(at('dist/bay', name), bytes)
+  const digests = Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, sha(bytes)])), core = sha(readFileSync(WASM))
+  writeFileSync(at('dist/bay', `rules-${sha(rules)}.bin`), rules)
+  const tiles = Object.fromEntries(['0_1', '1_1'].map((name) => [name, { path: `tiles/0/${name}.bay`, bytes: name.length, sha256: sha(name) }]))
+  const buildings = { version: 1, source: sha('survey'), rulesSha256: sha(rules), coreSha256: core, serverCoreSha256: core, inputs: digests, placesSha256: sha('places') }
+  const manifest = JSON.stringify({ version: 1, levels: [{ level: 0, size: 2500, tiles }], buildings }), release = sha(manifest), root = at('dist/sf/releases', release)
+  mkdirSync(join(root, 'tiles/0'), { recursive: true })
+  for (const name of Object.keys(tiles)) writeFileSync(join(root, `tiles/0/${name}.bay`), name)
+  writeFileSync(join(root, 'manifest.json'), manifest)
+  writeFileSync(at('dist/sf/current.json'), JSON.stringify({ version: 1, release, rulesSha256: sha(rules), buildings: 1, manifest: `releases/${release}/manifest.json` }))
+  writeFileSync(at('plans.bpl1'), plans)
+  writeFileSync(at('routes'), keys.map((key) => ROUTES[key]).join('') + `${NOBODY} low-roof\n`)
+  writeFileSync(at('copies'), keys.map((key) => COPIES[key]).join('') + `${NOBODY} 7 99 /elsewhere/0_0.bay\n`)
+  // The survey: what it prints is in survey.json, by kind and part.
+  const said = (runs) => writeFileSync(at('survey.json'), JSON.stringify(runs))
+  said({ 'walls 1/1': walls, 'access 1/1': floors })
+  writeFileSync(at('survey'), `#!${process.execPath}
+const fs = require('node:fs'), args = process.argv.slice(2)
+const run = JSON.parse(fs.readFileSync(${JSON.stringify(at('survey.json'))}))[(args.includes('--access') ? 'access ' : 'walls ') + args[args.indexOf('--part') + 1]]
+for (const line of fs.readFileSync(0, 'utf8').trim().split('\\n')) fs.accessSync(line.split(' ')[3])
+if (!fs.readFileSync(args[2], 'utf8').startsWith('1 ')) process.exit(1)
+fs.writeSync(1, run.text); fs.writeSync(2, run.said + '\\n'); process.exit(run.exit)
+`)
+  chmodSync(at('survey'), 0o755)
+  // The city the walker is given: a street, and a wall across it before B's door.
+  writeFileSync(at('street.mjs'), `
+import { ground } from ${JSON.stringify(pathToFileURL(join(here, '../ground.mjs')).href)}
+import { createLab, openCore } from ${JSON.stringify(pathToFileURL(join(here, 'lib/drive-lab.mjs')).href)}
+export async function openCity(dist) {
+  const held = await ground(dist)
+  const { core } = createLab(openCore(${JSON.stringify(WASM)}), [[900, 1700, ${Y - 3}, ${Y}, 3800, 4200, 6], [1500, 1700, ${Y}, ${Y + 40}, 3970, 3973, 7]])
+  return { core: { ...core, bay_room_floor: () => ${Y - 1} }, stream: async () => {}, releaseLanding: () => true, tally: { came: 0, went: 0, most: 0 }, source: { release: held.release }, held }
+}`)
+  writeFileSync(at('hook.mjs'), `
+import { registerHooks } from 'node:module'
+registerHooks({ resolve: (name, from, next) => (name === './lib/city-core.mjs' ? { url: ${JSON.stringify(pathToFileURL(at('street.mjs')).href)}, shortCircuit: true } : next(name, from)) })`)
+  const run = (step, ...more) => {
+    const args = ['--dist', at('dist'), '--plans', at('plans.bpl1'), '--routes', at('routes'), '--copies', at('copies'), '--out', at('out')]
+    const needs = step === 'walls' || step === 'access' ? ['--survey', at('survey')] : ['--core', WASM]
+    const ran = spawnSync(process.execPath, ['--import', pathToFileURL(at('hook.mjs')).href, join(here, 'keep-buildings.mjs'), step, ...args, ...needs, ...more], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(at('hook.mjs')).href}` } })
+    return { code: ran.status, said: ran.stdout + ran.stderr }
+  }
+  const ok = (step, ...more) => { const r = run(step, ...more); assert.equal(r.code, 0, r.said); return r }
+  const text = (name) => readFileSync(at('out', name), 'utf8')
+  return { at, run, ok, said, text }
+}
+
+test('one held by its walls, one the player cannot enter, and one that stays', (t) => {
+  const c = city(t, [A, B, C], { walls: survey(read(A) + read(B) + read(C) + place(C, 'hole street'), 2, { 'hole street': 1 }), floors: survey(access(A) + access(B) + access(C)) })
+  assert.match(c.run('walks').said, /no walls survey/)
+  c.ok('walls'); c.ok('access')
+  assert.match(c.ok('walls').said, /recorded already/)
+  assert.match(c.run('decide').said, /2 buildings are not walked/)
+  // Out of time after nothing: some are left, and what is there decides nothing.
+  assert.equal(c.run('walks', '--seconds', '0').code, 3)
+  assert.match(c.run('decide').said, /2 walks are left/)
+  assert.equal(c.run('walks').code, 1, 'the walk into B fails')
+  assert.equal(c.text('to-walk.txt'), `${A}\n${B}\n`)
+  const r = c.run('decide'), said = JSON.parse(c.text('decision.json'))
+  assert.equal(r.code, 3, r.said)
+  assert.equal(c.text('choices.txt'), `keep ${A}\nhold ${B}\nhold ${C}\n`)
+  assert.equal(c.text('routes.txt'), ROUTES[A])
+  assert.equal(said.outcome, 'rebuild')
+  assert.match(said.next, /select-plans.*build a release.*decide again/)
+  assert.deepEqual([said.buildings, said.kept, said.walked], [3, 1, 2])
+  assert.deepEqual(said.held[C], ['walls: hole street'])
+  assert.match(said.held[B][0], /^walk: blocked at lobby$/)
+  // One tile copy left out of the list is another input, and the earlier decision goes with it.
+  writeFileSync(c.at('copies'), COPIES[A] + COPIES[B] + COPIES[C].split('\n')[0] + '\n')
+  const late = c.run('decide')
+  assert.equal(late.code, 1)
+  assert.match(late.said, /stale.*copies/)
+  for (const name of ['choices.txt', 'routes.txt', 'decision.json']) assert.ok(!existsSync(c.at('out', name)), name)
+})
+
+test('a build in which everything passes is proven as it is, from two parts of a survey', (t) => {
+  const c = city(t, [A, C], { walls: survey(read(A) + read(C)), floors: survey(access(A)) })
+  c.said({ 'walls 1/1': survey(read(A) + read(C)), 'access 1/2': survey(access(A)), 'access 2/2': survey(access(C, '0.5'), 2, { 'low access': 1 }) })
+  c.ok('walls'); c.ok('access', '--part', '1/2')
+  assert.match(c.run('decide').said, /access-1-of-2.json is not one of 1 parts/)
+  c.ok('access', '--part', '2/2'); c.ok('walks')
+  assert.equal(c.run('decide').code, 3)
+
+  const one = city(t, [A], { walls: survey(read(A)), floors: survey(access(A)) })
+  one.ok('walls'); one.ok('access'); one.ok('walks'); one.ok('decide')
+  assert.equal(JSON.parse(one.text('decision.json')).outcome, 'proven')
+  assert.equal(one.text('choices.txt'), `keep ${A}\n`)
+  // The files as they lie: a changed output, log, tile or city file, and another pace or core.
+  const refused = (file, change, why, ...more) => {
+    const was = readFileSync(file)
+    writeFileSync(file, change(was))
+    const r = one.run('decide', ...more)
+    writeFileSync(file, was)
+    assert.equal(r.code, 1, `${why}: ${r.said}`)
+    assert.match(r.said, why)
+  }
+  const cut = (bytes) => bytes.subarray(0, -1), other = (bytes) => Buffer.concat([bytes, Buffer.from(' ')])
+  refused(one.at('out/walls-1-of-1.txt'), cut, /another output/)
+  refused(one.at('out/walks/walks.jsonl'), cut, /not of these walks/)
+  refused(one.at('dist/bay/kerbs.bin'), other, /kerbs.bin is not the one/)
+  refused(one.at('plans.bpl1'), (b) => { const x = Buffer.from(b); x[16] ^= 1; return x }, /not the ones in this release/)
+  refused(one.at('routes'), (b) => Buffer.concat([b, Buffer.from(`${B} shop\n`)]), /stale.*routes/)
+  refused(one.at('copies'), (b) => Buffer.from(b.toString().replace(' 0 2470', ' 3 2470')), /stale.*copies/)
+  refused(one.at('routes'), (b) => b, /the walks are stale.*pace/, '--pace', 'jog')
+  refused(one.at('routes'), (b) => b, /not one this release was built with/, '--core', one.at('survey'))
+  const { release } = JSON.parse(readFileSync(one.at('dist/sf/current.json')))
+  refused(one.at('dist/sf/releases', release, 'tiles/0/0_1.bay'), other, /tile 0_1 is not the one/)
+  refused(one.at('dist/sf/releases', release, 'manifest.json'), other, /does not match/)
+  one.ok('decide')
+  // Another build of the survey.
+  writeFileSync(one.at('survey'), other(readFileSync(one.at('survey'))))
+  assert.match(one.run('walls').said, /stale: it stood on another survey/)
+})
+
+const rows = planRows(plansOf([{ key: A }, { key: B }, { key: C }])), limits = surveyLimits()
+const tiles = { '0_1': {}, '1_1': {} }
+const routes = routeRows(ROUTES[A] + ROUTES[B] + ROUTES[C], rows)
+const { sites } = copyRows([COPIES[A], COPIES[B] + COPIES[C]], rows, tiles, 2500)
+const about = { rows, routes, sites, limits }
+
+test('the limits are the native survey\'s own', () => {
+  assert.deepEqual(limits, { reach: 0.95, room: 200, storey: 2000 })
+  assert.throws(() => surveyLimits(() => ''), /has no REACH/)
+})
+
+test('every fault, refusal and doubt holds its building', () => {
+  const held = (kind, run) => [...readSurvey(kind, run, about).get(A)]
+  assert.deepEqual(held('walls', survey(read(A))), [])
+  for (const what of ['hole roof', 'blind porch', 'shut narrow']) assert.deepEqual(held('walls', survey(read(A) + place(A, what), 2, { [what]: 1 })), [`walls: ${what}`])
+  assert.deepEqual(held('walls', survey(read(A, { reviews: 1 }) + place(A, 'review partly'), 3, { 'review partly': 1 })), ['walls: review partly'])
+  assert.deepEqual(held('walls', survey(read(A, { missing: 2 }), 2)), ['walls: columns missing'])
+  assert.deepEqual(held('walls', survey(`${A} refused copy-layout\n`, 2, { 'refused copy-layout': 1 })), ['walls: refused copy-layout'])
+  assert.deepEqual(held('access', survey(access(A, '0.95'))), [])
+  assert.deepEqual(held('access', survey(access(A, '0.9499'), 2, { 'low access': 1 })), ['access: low floor 0'])
+  assert.deepEqual(held('access', survey(`${access(A)}${A} detached 0 200 0 0 19 9\n${A} above 1 2000 0 0 49 49\n`, 2, { detached: 1, above: 1 })), ['access: detached floor 0', 'access: above, room for a storey'])
+})
+
+test('a survey that is cut, repeated, of another form or at odds with itself is refused', () => {
+  const no = (kind, run, why) => assert.throws(() => readSurvey(kind, run, about), why)
+  no('walls', survey(''), /cut short/)
+  no('walls', survey(read(A).slice(0, -1)), /cut short/)
+  no('walls', survey(read(A) + read(A)), /twice/)
+  no('walls', survey(read(NOBODY)), /no plan/)
+  no('walls', survey(read(A).replace(' reviews 0', '')), /cannot be read/)
+  no('walls', survey(read(A, { floors: 2 })), /read 2 floors/)
+  no('walls', survey(read(A) + place(B, 'hole roof'), 2, { 'hole roof': 1 }), /cannot be read/)
+  no('walls', survey(read(A, { reviews: 1 }), 3), /not whole/)
+  no('walls', survey(read(A) + place(A, 'review partly'), 3, { 'review partly': 1 }), /more reviews/)
+  // Lines lost, however the rest looks.
+  no('walls', survey(read(A), 2, { 'hole roof': 1 }), /do not add up/)
+  no('walls', { ...survey(read(A)), said: '2 buildings, {}' }, /do not add up/)
+  no('walls', { ...survey(read(A)), said: 'survey_walls: no space left' }, /did not say how it ended/)
+  no('walls', survey(read(A), 2), /ended with 2/)
+  no('walls', survey(read(A) + place(A, 'hole roof'), 0, { 'hole roof': 1 }), /ended with 0/)
+  no('access', survey(`${A} access 1\n`), /not whole/)
+  no('access', survey(access(A, '1 1')), /read 2 floors/)
+  no('access', survey(access(A, 'NaN')), /cannot be read/)
+  no('access', survey(access(A).replace('shell 2470', 'shell 2471')), /another roof/)
+  no('access', survey(`${access(A)}${A} detached 0 199 0 0 19 9\n`, 2, { detached: 1 }), /cannot be read/)
+  no('access', survey(`${access(A)}${A} above 0 2000 0 0 49 49\n`, 2, { above: 1 }), /cannot be read/)
+})
+
+test('plans, routes and copies are one list of the same buildings', () => {
+  const plans = plansOf([{ key: A, core: true }, { key: B }])
+  assert.deepEqual([...planRows(plans)], [[A, { floor: Y - 1, roof: Y + 59 }], [B, { floor: Y - 1, roof: Y + 59 }]])
+  for (const [bytes, why] of [[plans.subarray(0, -1), /cut short/], [Buffer.concat([plans, plans]), /not one whole/], [plansOf([{ key: B }, { key: A }]), /out of order/], [plansOf([{ key: A }, { key: A }]), /twice/], [plansOf([]), /not one whole/]]) assert.throws(() => planRows(bytes), why)
+  const all = ROUTES[A] + ROUTES[B] + ROUTES[C]
+  for (const [text, why] of [[ROUTES[A] + ROUTES[B], /a plan and no route/], [all + ROUTES[A], /twice/], [all + routeOf(NOBODY, 5), /a route and no plan/], [all.slice(0, -1), /cut short/], [all.replace(String(Y - 1), String(Y)), /not for its plan/], [all.replace(ROUTES[A], routeOf(A, 1000, [Y - 1, Y + 59])), /not for its plan/]]) assert.throws(() => routeRows(text, rows), why)
+  const copies = (text) => copyRows([text], rows, tiles, 2500), given = Object.values(COPIES).join('')
+  assert.deepEqual(copies(given.replace(/.*1_1\.bay\n/, '')).sites.get(C).missing, ['1_1'])
+  for (const [text, why] of [[given + COPIES[A], /repeats/], [given.replace(`${B} 1`, `${B} 0`), /repeats/], [COPIES[A], /a plan and no copy/], [given.replace(`${C} 0 2470`, `${C} 0 2471`), /two different roofs/], [given + `${A} 5 2470 x/1_1.bay\n`, /does not reach/], [given + `${A} 5 2470 x/9_9.bay\n`, /does not have/]]) assert.throws(() => copies(text), why)
+})
+
+test('an outline is in every tile it comes within eight metres of', () => {
+  assert.deepEqual(tilesOf(keyOf(2580, 4000, 50, 50), 2500), ['1_1'])
+  assert.deepEqual(tilesOf(keyOf(2579, 4000, 50, 50), 2500), ['0_1', '1_1'])
+  assert.deepEqual(tilesOf(keyOf(2300, 4870, 119, 50), 2500), ['0_1', '0_2'])
+  assert.deepEqual(tilesOf(keyOf(2300, 4870, 120, 50), 2500), ['0_1', '0_2', '1_1', '1_2'])
+  assert.deepEqual(tilesOf(keyOf(-100, 10, 20, 20), 2500), ['-1_-1', '-1_0', '0_-1', '0_0'])
+})
+
+test('a walk counts only where it went to every floor and back, on these inputs, once', () => {
+  const inputs = { core: 'c', release: 'r', pace: 'walk', walker: 'w', files: { a: '1' } }, up = Y + 30, two = routeRows(routeOf(A, 1000, [Y - 1, up - 1]), new Map([[A, rows.get(A)]]))
+  const good = { id: A, floors: 2, climb: 30, pace: 'walk', outcome: 'passed', top: 1, returned: true, ticks: 900, lowest: 21, settled: { grounded: true }, reached: [['up', 0, Y, 100], ['up', 1, up, 400], ['down', 0, Y, 700]] }
+  const logOf = (...walks) => walks.map((w) => `${JSON.stringify(w)}\n`).join('')
+  const given = (log, more = {}) => ({ inputs, log, summary: { inputs, log: sha(log), left: 0, buildings: 1, walked: 1, again: [{ here: true, wentAway: true, returned: true, same: true }], ...more } })
+  const verdict = (w) => readWalks(given(logOf(w)), inputs, two).get(A), no = (evidence, why) => assert.throws(() => readWalks(evidence, inputs, two), why)
+  assert.equal(verdict(good), null)
+  assert.equal(verdict({ ...good, lowest: 17 }), 'walk: no headroom')
+  assert.equal(verdict({ ...good, outcome: 'tight', stopped: { stage: 'flight 1' } }), 'walk: tight at flight 1')
+  for (const part of [{ returned: false }, { top: 0 }, { reached: good.reached.slice(0, 2) }, { reached: [['up', 0, Y, 100], ['up', 1, Y, 400], ['down', 0, Y, 700]] }, { settled: { grounded: false } }, { stopped: { stage: 'door' } }, { cheats: ['pushed'] }]) no(given(logOf({ ...good, ...part })), /did not go all the way/)
+  no(given(logOf({ ...good, floors: 3 })), /not of its route/)
+  no(given(logOf({ ...good, outcome: 'fine' })), /did not say/)
+  no(given(logOf(good, { ...good, outcome: 'blocked', stopped: { stage: 'door' } })), /walked twice/)
+  no(given(logOf({ ...good, id: NOBODY })), /no plan/)
+  no(given(logOf(good), { left: 1 }), /1 walks are left/)
+  no(given(logOf(good), { again: [] }), /no walk came out the same/)
+  no(given(logOf(good), { log: sha('') }), /not of these walks/)
+  for (const name of Object.keys(inputs)) assert.throws(() => readWalks(given(logOf(good)), { ...inputs, [name]: 'other' }, two), new RegExp(`stale.*${name}`))
+})

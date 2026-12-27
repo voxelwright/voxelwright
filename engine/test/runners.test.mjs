@@ -270,6 +270,12 @@ test('every engine/test/ script and kit or game test, including nested units, ha
   assert.deepEqual(stale, [], `stale or duplicate entries in OUTSIDE_RUNNERS: ${stale.join(', ')}`)
 })
 
+test('the shared garage city loader runs the checks for the buildings it opens', () => {
+  const { names } = covering(['games/voxels-world/test/lib/garage-city.mjs'])
+  for (const name of ['room-guard', 'garages', 'heist', 'walkin-offframe', 'ffi-abi']) assert.ok(names.has(name), name)
+  assert.ok(!names.has(EVERY))
+})
+
 test('sculpted car runtime modules select the same checks as the entry point', () => {
   const base = 'engine/page/sculpted-car-runtime'
   const { names } = covering([base + '.ts'])
