@@ -7,19 +7,19 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { placeRulesBin } from '../sf/place-rules.mjs'
-import { give as loadSection } from '../sf/houses.mjs'
-import { synthesizeInteriorBlueprint } from '../page/interior-blueprint.ts'
-import { GROUND_FREE, GROUND_TAKEN, GROUND_UNKNOWN, groundState, shellGround } from '../page/room-guard.ts'
-import { FRONT_DEPTH, frontTrade, frontWidth } from '../page/shop-front.ts'
-import { StreetFronts } from '../page/storefront-layout.ts'
-import { createWalkInManager, fitStreetFrontage, fitWalkInFootprint } from '../page/walkin-interiors.ts'
-import { writeWorldEdit } from '../page/wasm.ts'
-import { bayEdit, fitBay } from '../../games/voxels-world/places/sf/garages.ts'
-import { walkInLand } from '../../games/voxels-world/places/sf/main/play-features.ts'
-import { createCoreHandle } from '../../games/voxels-world/places/sf/main/boot.ts'
+import { placeRulesBin } from '../../../engine/sf/place-rules.mjs'
+import { give as loadSection } from '../../../engine/sf/houses.mjs'
+import { synthesizeInteriorBlueprint } from '../../../engine/page/interior-blueprint.ts'
+import { GROUND_FREE, GROUND_TAKEN, GROUND_UNKNOWN, groundState, shellGround } from '../../../engine/page/room-guard.ts'
+import { FRONT_DEPTH, frontTrade, frontWidth } from '../../../engine/page/shop-front.ts'
+import { StreetFronts } from '../../../engine/page/storefront-layout.ts'
+import { createWalkInManager, fitStreetFrontage, fitWalkInFootprint } from '../../../engine/page/walkin-interiors.ts'
+import { writeWorldEdit } from '../../../engine/page/wasm.ts'
+import { bayEdit, fitBay } from '../places/sf/garages.ts'
+import { walkInLand } from '../places/sf/main/play-features.ts'
+import { createCoreHandle } from '../places/sf/main/boot.ts'
 
-const module = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
+const module = new WebAssembly.Module(readFileSync(new URL('../../../engine/page/core.wasm', import.meta.url)))
 const GROUND = 100, ROOF = 300, YARD = 6
 const WEST = [100, 200, 260, 400], EAST = [260, 200, 420, 400]
 
