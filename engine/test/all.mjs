@@ -215,6 +215,7 @@ let checks = [
   ['paged-turns', 'node', ['--test', 'test/paged-turns.mjs'], false],
   ['paged-watchdog', 'node', ['--test', 'test/paged-watchdog.mjs'], false],
   ['building-damage', 'node', ['--test', 'test/building-damage.mjs'], false],
+  ['room-guard', 'node', ['--test', '../games/voxels-world/test/room-guard.mjs'], false],
   ['brickmap-phase4b', 'node', ['--test', 'test/brickmap-phase4b.mjs'], false],
   ['brickmap-paged', 'node', ['test/brickmap-paged.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['brickmap-predict', 'node', ['test/brickmap-predict.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
@@ -725,6 +726,7 @@ let checks = [
   // On Chrome's software adapter: it takes no GPU turn.
   ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
   ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
+  ['hall-lamps', 'node', ['--test', 'test/hall-lamps.mjs'], false, here, { noCore: true }],
   ['building-release', 'node', ['--test', 'test/building-release.mjs'], false],
   ['building-skyline', 'node', ['--test', 'test/building-skyline.mjs'], false],
   // The bake's side of it: which columns and which towers may change (sf/far/test_*.py).

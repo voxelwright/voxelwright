@@ -54,6 +54,14 @@ for (const pace of ['walk', 'jog']) test(`in at the door, up every flight, and b
   for (const [, n, feet] of r.reached) assert.ok(Math.abs(feet - Y - n * PITCH) < 1, `floor ${n} at ${feet - Y}`)
 })
 
+test('the last step down reaches the column where the player actually started', async () => {
+  const boxes = [...building(), box(-25, 16, 0, 2, -72, -50)]
+  const r = await visit(createLab(module, boxes).core, { ...PLAN, approach: at(16, -60) })
+  assert.ok(Math.abs(r.start[1] - Y) < 0.5)
+  assert.equal(r.outcome, 'passed', JSON.stringify(r.stopped))
+  assert.ok(r.returned)
+})
+
 test('a slab across the second flight is a blocked building, and says where', async () => {
   const r = await walk([...building(), box(-13, -1, PITCH, 2 * PITCH, 12, 14)])
   assert.equal(r.outcome, 'blocked', JSON.stringify(r.stopped))

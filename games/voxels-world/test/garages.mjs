@@ -452,5 +452,103 @@ if (bay) {
   check(MECHANIC_SHOWN === false, 'the mechanic is hidden')
 }
 
+console.log('a building with rooms of its own where a bay goes (#2580)')
+{
+  const { garagesFeature: feat } = await import('../places/sf/features/garages.ts')
+  const FREE = 0, TAKEN = 1, UNKNOWN = 2
+  const mack = GARAGES.find((g) => g.id === DELIVERY_GARAGE), off = (g) => Math.hypot(g.x - mack.x, g.z - mack.z)
+  // The nearest other garage is further off than the delivery's, so a bay that cannot be laid is first in the queue.
+  const next = GARAGES.filter((g) => off(g) > 60 && off(g) < 300).sort((a, b) => off(a) - off(b))[0], sites = [mack, next]
+  const under = (g, x, z) => { const dx = x / 10 - g.x, dz = z / 10 - g.z, out = dx * g.nx + dz * g.nz; return out <= 0 && out >= -16 && Math.abs(dz * g.nx - dx * g.nz) <= 12 }
+  const node = () => ({ style: { setProperty() {}, removeProperty() {} }, dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false }, setAttribute() {}, removeAttribute() {}, append() {}, appendChild() {}, replaceChildren() {}, remove() {}, addEventListener() {}, removeEventListener() {}, querySelector: node, querySelectorAll: () => [] })
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+  /** A page with the two garages. `says` is what the core answers for each one's ground; `answers` false is a core without the question. */
+  const page = async (says = {}, { answers = true, built = true } = {}) => {
+    const p = { says, laid: [], live: new Set(), eye: mack, seconds: 0, unrouted: 0, told: [], ready: true }
+    const land = {
+      ground_at: () => 400, top_at: () => 7, feet_at: (x, z) => (built && sites.some((g) => under(g, x, z)) ? 491 : 401),
+      world_kind: (x, y, z) => (y <= 400 ? 7 : built && y <= 490 && sites.some((g) => under(g, x, z)) ? 9 : 0),
+      ...(answers ? { bay_rooms_at: (x, z) => p.says[sites.find((g) => Math.hypot(x / 10 - g.x, z / 10 - g.z) < 30)?.id] ?? FREE } : {}),
+    }
+    feat.init({
+      land, open: sites.map((g) => g.id), places: async () => ({ shops: [], categories: [], neighborhoods: [] }), ready: () => p.ready,
+      lay: (edit) => { p.laid.push(sites.find((g) => Math.hypot((edit.box[0] + edit.box[3]) / 20 - g.x, (edit.box[2] + edit.box[5]) / 20 - g.z) < 30).id); p.live.add(p.laid.length); return p.laid.length },
+      retained: (n) => p.live.has(n), riding: () => null, where: () => null, speed: () => 0, hold() {}, repair() {}, remake: async () => null, paint: () => null, done() {}, shot() {},
+      eye: () => ({ at: [p.eye.x * 10, 420, p.eye.z * 10], yaw: 0, pitch: 0 }), tall: () => false, setEye() {}, fov: () => 60, setFov() {}, sound() {}, sparks() {}, mist() {}, jet() {},
+      ensureMap: async () => true, route: () => true, unroute: () => { p.unrouted++ }, openMap() {}, notice: (text) => { p.told.push(text) },
+    })
+    p.tick = async (n = 6) => { for (let i = 0; i < n; i++) { p.seconds += 0.3; feat.onTick(0.3, { seconds: p.seconds }); await settle() } }
+    p.pins = () => feat.markers().map((m) => m.name)
+    p.bays = () => feat.bays.map((b) => b.site.id).sort()
+    /** The world lets its cells go, and the core answers this from now on. */
+    p.again = async (now) => { p.live.clear(); p.laid.length = 0; Object.assign(p.says, now); p.seconds += 1; await p.tick() }
+    await p.tick()
+    return p
+  }
+  const both = [mack.id, next.id].sort().join(), names = [mack.name, next.name].join(), had = globalThis.document, warn = console.warn
+  globalThis.document = { head: node(), body: node(), documentElement: node(), getElementById: () => null, createElement: node, addEventListener() {}, removeEventListener() {} }
+  try {
+    let p = await page()
+    check(p.bays().join() === both && p.laid.length === 2, 'both garages open where nothing is in the way')
+    feat.deliver(); await p.tick(12)
+    await p.again({ [mack.id]: UNKNOWN })
+    check(p.laid.join() === next.id && p.bays().join() === next.id, `while its tile is away a bay is not laid, and does not hold up the next one (laid ${p.laid.join() || 'none'})`)
+    check(p.pins().join() === names && feat.delivery === 'going' && !p.unrouted, 'it keeps its pin and the delivery to it')
+    p.says[mack.id] = FREE; await p.tick()
+    check(p.bays().join() === both && p.laid.join() === [next.id, mack.id].join(), 'and is laid once the tile is in')
+    // The same through a world reset.
+    p.says[mack.id] = UNKNOWN; p.laid.length = 0; p.live.clear(); feat.reset(); await p.tick()
+    const waited = !p.laid.includes(mack.id)
+    p.says[mack.id] = FREE; await p.tick()
+    check(waited && p.bays().join() === both, 'a world reset is the same')
+
+    await p.again({ [mack.id]: TAKEN })
+    check(!p.laid.includes(mack.id) && p.bays().join() === next.id && p.pins().join() === next.name, 'a building that took its place closes the garage: no cells, no bay, no pin')
+    check(feat.delivery === 'none' && p.unrouted === 1 && p.told.join() === `${mack.name} is closed.`, `the delivery to it ends, with its route, and is told once (${p.told.join()})`)
+    feat.deliver(); await p.tick()
+    check(feat.delivery === 'none' && p.told.length === 2, 'and one asked for later ends as well')
+    p.ready = false; p.says[mack.id] = UNKNOWN; await p.tick()
+    const kept = p.pins().join() === next.name
+    p.ready = true; await p.tick()
+    check(kept && p.pins().join() === next.name && !p.laid.includes(mack.id), 'its tile going away does not bring the pin back')
+    p.eye = { x: mack.x + 5000, z: mack.z }; await p.tick()
+    p.says[mack.id] = FREE; await p.tick()
+    check(p.pins().join() === names, 'with the building gone the pin is back, from across town')
+    p.eye = mack; await p.tick()
+    check(p.bays().join() === both, 'and the garage opens again')
+    feat.destroy()
+
+    p = await page({ [mack.id]: UNKNOWN })
+    const first = p.bays().join() === next.id && p.pins().join() === names
+    p.says[mack.id] = FREE; await p.tick()
+    check(first && p.bays().join() === both, 'a garage never measured waits for its tile too')
+    feat.destroy()
+
+    p = await page({ [mack.id]: TAKEN })
+    const shut = p.pins().join() === next.name && feat.shut(mack.id) && !feat.shut(next.id)
+    p.says[mack.id] = FREE; await p.tick()
+    check(shut && p.bays().join() === both && !feat.shut(mack.id), 'one in the way from the start is closed, and opens when it goes')
+    feat.destroy()
+
+    p = await page({}, { answers: false }); await p.again({})
+    check(p.bays().join() === both && p.laid.length === 2 && p.pins().join() === names, 'a city without such buildings lays every bay as before')
+    feat.destroy()
+    let warned = 0
+    console.warn = () => { warned++ }
+    p = await page({}, { built: false }); await p.again({})
+    check(warned === 2 && !p.pins().length && !p.laid.length, `a site whose building holds no bay is measured once and struck off (${warned})`)
+    feat.destroy()
+  } finally { globalThis.document = had; console.warn = warn }
+
+  // A neighbour that leaves a strip too narrow for a car: no refusal of its own, so the fit has to say who is near.
+  const strip = { ground_at: () => 400, top_at: () => 7, feet_at: (x, z) => (under(mack, x, z) ? 491 : 401), world_kind: (x, y, z) => (y <= 400 ? 7 : y <= 490 && under(mack, x, z) ? 9 : 0),
+    bay_rooms_at: (x, z, nx, nz, left, right, front, back) => {
+      for (let v = front; v <= back; v += 1) for (let u = left; u <= right; u += 1) { const wx = x - u * nz - v * nx, wz = z + u * nx - v * nz, dx = wx / 10 - mack.x, dz = wz / 10 - mack.z, across = Math.abs(dz * mack.nx - dx * mack.nz); if (across > 1.8 && across < 14) return TAKEN }
+      return FREE
+    } }
+  const heard = []
+  check(fitBay(mack, strip, [], (r) => heard.push(r)) === null && heard.length === 1 && heard[0].state === TAKEN, `a room cut too short by the building next door says so (${heard.length})`)
+}
+
 if (failures.length) { console.log(`\n${failures.length} failed:\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\ngarages: all passed')
