@@ -131,6 +131,25 @@ export {
 
 export const SIDE = 64
 
+/** Hysteresis deadband (in sectors) keeping clipmap box origins steady during walking/low-speed motion (#2580). */
+const WALK_ORIGIN_DEADBAND = 0.5
+/** Tighter deadband (in sectors) for compact <= 8-wide grids so 8x8 phone L0 stays strictly > 20 m on all four edges (#1659, #2580). */
+const COMPACT_ORIGIN_DEADBAND = 0.32
+
+/**
+ * Computes a 1D toroidal box origin (in sectors) with optional Schmitt-trigger hysteresis:
+ * keeps `current` latched while `center` (in sectors) stays within `0.5 + deadband` of the
+ * box midpoint `current + (grid >> 1)`, and snaps symmetrically via `Math.round(center) - (grid >> 1)`
+ * on first placement, teleports, or whenever `center` leaves the deadband (#2580).
+ */
+export function originWithHysteresis(center: number, current: number, grid: number, deadband: number): number {
+  const half = grid >> 1
+  if (deadband > 0 && Number.isFinite(current) && Math.abs(center - (current + half)) <= 0.5 + deadband) {
+    return current
+  }
+  return Math.round(center) - half
+}
+
 /** How big the cells drawn round a point are, in the finest cells: `levels` are a world's, the finest first. Infinity past them all. */
 export function cellDrawnAt(levels: readonly { readonly index: number; readonly origin: readonly number[]; readonly grid: readonly number[] }[], at: readonly number[]): number {
   for (const l of levels) {
@@ -1212,10 +1231,12 @@ export class World {
       let ox: number, oz: number
       if (this.isCompactPhoneL0(level)) {
         // Compact phone 8×8 L0 box (51.2 m): center symmetrically on the nearest sector boundary with zero
-        // forward bias so all four edges stay 22.4-28.8 m from the eye (outside the 20 m audit radius) and
-        // braking, cornering, or dismounting never drops columns inside 20 m (#1659).
-        ox = Math.round(ex / size) - (g[0] >> 1)
-        oz = Math.round(ez / size) - (g[2] >> 1)
+        // forward bias so all four edges stay > 20 m from the eye (20.35-28.8 m walking with deadband,
+        // 22.4-28.8 m at speed, outside the 20 m audit radius) and braking, cornering, or dismounting
+        // never drops columns inside 20 m (#1659, #2580).
+        const deadband = this.isDrivingFast || this.streamHint ? 0 : COMPACT_ORIGIN_DEADBAND
+        ox = originWithHysteresis(ex / size, o[0], g[0], deadband)
+        oz = originWithHysteresis(ez / size, o[2], g[2], deadband)
       } else {
         if (this.streamHint && level.index <= 2 && g[0] >= 12 && g[2] >= 12) {
           // Keep L0 (>= 40 m all sides on 16-wide), L1 (>= 121.6 m on 20-wide) and L2 (>= 140.8 m on 12-wide)
@@ -1229,20 +1250,32 @@ export class World {
             ox += Math.sign(this.biasOffScratch[0])
             oz += Math.sign(this.biasOffScratch[1])
           }
-        } else {
+        } else if (this.isDrivingFast || this.streamHint) {
           ox = Math.floor(ex / size) - (g[0] >> 1) + this.biasOffScratch[0]
           oz = Math.floor(ez / size) - (g[2] >> 1) + this.biasOffScratch[1]
+        } else {
+          const deadbandX = g[0] <= 4 || (level.index === 0 && g[0] <= 8) ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND
+          const deadbandZ = g[2] <= 4 || (level.index === 0 && g[2] <= 8) ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND
+          ox = originWithHysteresis(ex / size + this.biasOffScratch[0], o[0], g[0], deadbandX)
+          oz = originWithHysteresis(ez / size + this.biasOffScratch[1], o[2], g[2], deadbandZ)
         }
       }
-      const defaultOy = Math.floor(ey / size) - (g[1] >> 1)
-      let oy = defaultOy
+      let oy: number
       if (this.streamHint && Number.isFinite(o[1])) {
         // Vertical hysteresis (#1654): on hilly SF streets, keep `o[1]` steady while the eye remains
         // inside the vertical box with at least 1 sector margin above and below, and step by 1 sector
         // at a time on gradual hills so crossing a 6.4 m step never evicts half the box at once.
+        const defaultOy = Math.floor(ey / size) - (g[1] >> 1)
         const eyeSy = Math.floor(ey / size)
         if (eyeSy >= o[1] + 1 && eyeSy <= o[1] + g[1] - 2) oy = o[1]
-        else if (Math.abs(oy - o[1]) <= g[1] >> 1) oy = o[1] + Math.sign(oy - o[1])
+        else if (Math.abs(defaultOy - o[1]) <= g[1] >> 1) oy = o[1] + Math.sign(defaultOy - o[1])
+        else oy = defaultOy
+      } else if (this.streamHint) {
+        oy = Math.floor(ey / size) - (g[1] >> 1)
+      } else {
+        // Walking / unhinted vertical hysteresis (#2580): symmetric deadband keeps >= 19.2 m (3 sectors)
+        // above and below on 8-high boxes while preventing repeated full-slice rebuilds across 6.4 m stair seams.
+        oy = originWithHysteresis(ey / size, o[1], g[1], g[1] <= 4 ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
       }
       if (ox === o[0] && oy === o[1] && oz === o[2]) continue
       const shiftRec = this.shiftPool[level.index]
