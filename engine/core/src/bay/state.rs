@@ -340,6 +340,7 @@ pub fn load_rules() -> i32 {
     }) {
         return -1;
     }
+    let old_drives = driveways::openings();
     let changed = lot_lines::changes(order.iter().map(|&i| &sites[i]));
     crate::houses::tuning::set(tuning);
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));
@@ -351,13 +352,16 @@ pub fn load_rules() -> i32 {
     let n = parsed.wall_overrides.len() as i32;
     STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
     lot_lines::refresh(&changed);
+    driveways::refresh(old_drives);
     bump_gen();
     n
 }
 
 /// Turns the Bay's named landmarks (heroes.rs) on or off. On by default.
 pub fn landmarks(on: bool) {
+    let old_drives = driveways::openings();
     STATE.with(|s| s.landmarks.set(on));
+    driveways::refresh(old_drives);
     bump_gen();
 }
 

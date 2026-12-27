@@ -2305,6 +2305,34 @@ fn kerb_payload(polys: &[(bool, Vec<[i32; 2]>)], extra: &[u8]) -> i32 {
 }
 
 #[test]
+fn pavement_contact_does_not_snap_down_at_a_rounding_boundary() {
+    reset();
+    let mut raw = pack();
+    for (i, y) in raw[64..64 + 65 * 65 * 2].chunks_mut(2).enumerate() {
+        let height = if i == 12 * 65 + 10 { 97_i16 } else { 100 };
+        y.copy_from_slice(&height.to_le_bytes());
+    }
+    STATE.with(|s| *s.room.borrow_mut() = raw);
+    assert_eq!(load(), 1);
+    let mut previous: Option<f32> = None;
+    for x in 95..=105 {
+        let y = footing(x, 120).0 - 1;
+        let cell = [x, y, 120];
+        assert_eq!(kind_single(x, y, 120), road::PAVING);
+        assert!(road::profile_on(road::PAVING, [x, y - 1, 120], 0.5, 0.5).is_none(), "cut");
+        for i in 0..=10 {
+            let h = road::profile_on(road::PAVING, cell, i as f32 * 0.1, 0.5)
+                .unwrap_or_else(|| panic!("lost intact course at {cell:?} + {i} cm")).0;
+            if let Some(last) = previous {
+                assert!((h - last).abs() < 0.04_f32, "{x}: {last} to {h}");
+            }
+            previous = Some(h);
+        }
+    }
+    reset();
+}
+
+#[test]
 fn pavement_contact_reproduces_a_grade_and_respects_live_cells_and_origins() {
     reset();
     STATE.with(|s| *s.room.borrow_mut() = pack());
@@ -2373,6 +2401,113 @@ fn the_painted_crossing_drops_the_voxel_cap_and_shoe_together_even_after_a_late_
     reset();
 }
 
+// The tile's survey extends into a collar. A landing centred one cell
+// across the seam must see the same fillet while both tiles fit it.
+#[test]
+fn a_crossing_return_in_the_tile_collar_keeps_its_drop() {
+    reset();
+    with_pack(|| STATE.with(|s| {
+        let ps = &mut *s.packs.borrow_mut();
+        let p = &mut ps[0];
+        let mut returns = walk_returns::Returns::default();
+        let mut openings = landings::Landings::default();
+        for (x, z) in [(177., -1.), (-2., 178.), (641., 337.), (342., 646.)] {
+            let arc = walk_returns::Return { x, z: z + 15., u: 1., v: 0., len: 36., blend: 0., shift: 16. };
+            returns.runs.push(arc);
+            openings.add(landings::Landing { x, z, u: 1., v: 0., drive: 0. });
+        }
+        returns.index(p);
+        openings.index(p);
+        p.returns = returns;
+        p.landings = openings;
+        for c in &p.landings.cuts {
+            assert_eq!(p.return_offset(c.x, c.z, -2.), 3., "collar lost return at {}, {}", c.x, c.z);
+            assert_eq!(p.curb_rise(c.x as i32, c.z as i32, 0., 0.), 0.);
+        }
+    }));
+}
+
+#[test]
+fn built_garage_spans_drop_the_near_curb_only_over_clear_paving() {
+    let mut site = pack();
+    for y in site[64..64 + 65 * 65 * 2].chunks_mut(2) {
+        y.copy_from_slice(&100_i16.to_le_bytes());
+    }
+    let walk = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    site[walk..walk + 128 * 30].fill(ROAD);
+    site[walk + 128 * 30..walk + 128 * 40].fill(PAVEMENT);
+    let side = site.len() - 16 - 48 + 8;
+    for (detail, garden, open) in [(4, false, true), (0, false, false), (4, true, false)] {
+        let mut raw = site.clone();
+        raw[side..side + 4].copy_from_slice(&(3_i32 | detail << 24).to_le_bytes());
+        if garden { raw[walk + 128 * 35..walk + 128 * 37].fill(GRASS_HERE); }
+        for late in [false, true] {
+            reset();
+            let road = [(false, vec![[0, 150], [600, 150]])];
+            if !late { assert_eq!(take_kerbs(&road), 1); }
+            STATE.with(|s| *s.room.borrow_mut() = raw.clone());
+            assert!(cook(false) > 0);
+            STATE.with(|s| *s.room.borrow_mut() = s.cooked.borrow().clone());
+            assert_eq!(load(), 1);
+            if late { assert_eq!(take_kerbs(&road), 1); }
+            let lip = |x| surface4(x, 151) - surface4(x, 148);
+            assert_eq!(lip(332), if open { 0 } else { 4 }, "detail {detail}, garden {garden}, late {late}");
+            assert_eq!(lip(224), 4);
+            assert_eq!(surface4(332, 125), 404);
+            assert_eq!(surface4(332, 182), surface4(224, 182), "ordinary crossfall behind the opening");
+        }
+    }
+    reset();
+}
+
+#[test]
+fn garage_thresholds_meet_the_walk_and_only_cut_the_facing_curb() {
+    use crate::houses::record::{HouseStyle, HouseTrade, Site};
+    let mut site = Site::level([800, 1340], 0, 100);
+    site.streets = 1;
+    site.width = 400;
+    site.style = HouseStyle::ModernFlat.as_u8();
+    site.trade = HouseTrade::Garages.as_u8();
+    let mut raw = pack();
+    for y in raw[64..64 + 65 * 65 * 2].chunks_mut(2) {
+        y.copy_from_slice(&100_i16.to_le_bytes());
+    }
+    let survey = [(false, vec![[0, 100], [600, 100]])];
+    for late in [false, true] {
+        reset();
+        landmarks(true);
+        let mut sills = Vec::new();
+        for (id, [x, z], foot, turn) in landmarks::raise(&[site.clone()]) {
+            assert_eq!(hero(id, x, z, foot, turn), 1);
+            landmarks::garage_sills(id, |_, s| {
+                assert_eq!(s.along, [1., 0.]);
+                sills.push((x + (s.at[0] / 4.) as i32, foot * 4 + s.at[1] as i32));
+            });
+        }
+        assert!(!sills.is_empty());
+        if !late { assert_eq!(take_kerbs(&survey), 1); }
+        STATE.with(|s| *s.room.borrow_mut() = raw.clone());
+        assert!(cook(false) > 0);
+        STATE.with(|s| *s.room.borrow_mut() = s.cooked.borrow().clone());
+        assert_eq!(load(), 1);
+        if late { assert_eq!(take_kerbs(&survey), 1); }
+        for &(x, y) in &sills {
+            let lip = surface4(x, 130) - y;
+            assert!(lip.abs() <= 2, "garage lip {lip} quarter cells at x={x}");
+            assert_eq!(top(x, 101), road::PAVING);
+            assert!((surface4(x, 101) - surface4(x, 98)).abs() <= 1);
+            assert_eq!(surface4(x, 80), 404);
+        }
+        assert_eq!(surface4(40, 101) - surface4(40, 98), 4, "ordinary reveal");
+        landmarks(false);
+        for &(x, _) in &sills {
+            assert_eq!(surface4(x, 101) - surface4(x, 98), 4, "removed garage");
+        }
+        landmarks(true);
+        reset();
+    }
+}
+
 #[test]
 fn a_cooked_walk_needs_no_second_fit_and_is_valid_only_for_its_survey() {
     let edges = [(false, vec![[0, 100], [600, 100]])];
@@ -2437,7 +2572,7 @@ fn a_raster_only_crossing_has_a_flush_mouth_but_a_drive_has_no_warning_pad() {
     let words = sidewalks::bay_sidewalk_words();
     assert!(words > 261);
     let records = unsafe { std::slice::from_raw_parts(packet, words) };
-    let edges = records[261..records[4] as usize].chunks_exact(7).collect::<Vec<_>>();
+    let edges = records[261..records[4] as usize].as_chunks::<7>().0;
     for x in [110, 245] {
         assert_eq!(footing(x, 101).0, ground(x, 101) + 1);
         assert_eq!(footing(x + 34, 101).0, ground(x + 34, 101) + 2);
@@ -2447,6 +2582,34 @@ fn a_raster_only_crossing_has_a_flush_mouth_but_a_drive_has_no_warning_pad() {
     }
     assert_eq!(take_kerbs(&[]), 0);
     assert_eq!(footing(110, 101).0, ground(110, 101) + 2);
+    reset();
+}
+
+#[test]
+fn hard_setback_meets_the_wall_without_paving_a_garden() {
+    let mut raw = pack();
+    let classes = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    for j in 20..40 {
+        for i in 38..84 {
+            raw[classes + j * 128 + i] = if j < 30 { ROAD } else if j < 34 { PAVEMENT }
+                else if (44..53).contains(&i) { GRASS_HERE } else { YARD };
+        }
+    }
+    reset();
+    STATE.with(|s| *s.room.borrow_mut() = raw);
+    assert_eq!(load(), 1);
+    let curb = [(false, vec![[190, 150], [420, 150]])];
+    assert_eq!(take_kerbs(&curb), 1);
+    for x in 285..335 {
+        for z in 165..199 {
+            assert_eq!(top(x, z), road::PAVING, "setback at {x},{z}");
+        }
+        assert_eq!(material(kind_single(x, ground(x,205) + 4, 205)), PLASTER);
+    }
+    assert_eq!(material(top(243, 186)), GRASS);
+    assert_ne!(top(414, 183), road::PAVING, "open yard continues beside the wall");
+    assert_eq!(take_kerbs(&[]), 0);
+    assert_ne!(top(300, 185), road::PAVING);
     reset();
 }
 

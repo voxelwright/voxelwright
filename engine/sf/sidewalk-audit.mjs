@@ -17,7 +17,7 @@ const distributions = series => Object.fromEntries(Object.entries(series).map(([
 // Read the live voxel first, exactly as the mover does. Keep the footprint,
 // the head clearance and the height separate. A pole counts against the
 // route, but its cap isn't a 3 m bump in a slab.
-function read(a, x, z, detail = true) {
+export function read(a, x, z, detail = true) {
   const ix = Math.floor(x), iz = Math.floor(z)
   const kind = a.top_at(ix, iz), material = kind & 15
   const g = a.ground_at(ix, iz), foot = a.feet_at(ix, iz)
@@ -87,9 +87,14 @@ function grazedYard(a, { ix, iz }) {
   return false
 }
 
-function section(core, { bank: [x, z, u, v, from, to, width], landings }, record) {
+function section(core, layout, { bank: [x, z, u, v, from, to, width], landings }, record) {
   const a = core.api
-  const cuts = streetRecords(core.windowAt(Math.floor(x), Math.floor(z))).filter(r => !r[4] && !r[6])
+  const packet = view => streetRecords(view.windowAt(Math.floor(x), Math.floor(z)))
+  const records = packet(core), cuts = records.filter(r => !r[4] && !r[6])
+  // Hold the intended mouths fixed for matched before/after runs. Driveway
+  // wings are still in every test of step, crossfall and accessible width.
+  const drives = (layout === core ? records : packet(layout))
+    .filter(r => !r[4] && r[6] > 0 && r[6] <= 28 && u * r[2] + v * r[3] >= 0.7)
   const rows = [], space = []
   // Fixed 10 cm stations. Include the road shoulder where a return can
   // widen a sidewalk. Count breaks up to the last paved sample before the
@@ -147,8 +152,16 @@ function section(core, { bank: [x, z, u, v, from, to, width], landings }, record
       const road = at(first - 2.5), edge = at(first + 1.5)
       if (road.road && edge.walk && !road.occupied && !edge.occupied) {
         const rise = (edge.h - road.h) * 100
-        record('revealMm', rise, s)
-        record('revealErrorMm', Math.abs(rise - 100), s)
+        record('allRevealMm', rise, s)
+        const a = ax - v * first, b = az + u * first
+        const drive = drives.some(([px, pz, tx, tz, , , half]) =>
+          Math.abs((a - px) * tx + (b - pz) * tz) <= half + 17 &&
+          Math.abs((b - pz) * tx - (a - px) * tz) <= 9)
+        if (drive) record('driveRevealMm', rise, s)
+        else {
+          record('revealMm', rise, s)
+          record('revealErrorMm', Math.abs(rise - 100), s)
+        }
       }
     }
     if (!pad && main.walk && back.walk && !main.occupied && !back.occupied) {
@@ -195,11 +208,14 @@ function section(core, { bank: [x, z, u, v, from, to, width], landings }, record
   }
 }
 
-export function audit(dist, selected = sites) {
+export function audit(dist, selected = sites, reference = dist) {
   const core = streetCore(dist), totals = {}, records = {}
+  const layout = dist === reference ? core : streetCore(reference)
+  if (layout.identity.release !== core.identity.release) throw Error('Different source cities')
   for (const site of selected) {
     const { name, bank: [x, z] } = site
     core.area(x, z, 880)
+    if (layout !== core) layout.area(x, z, 880)
     const series = {}, worst = {}
     const record = (key, n, at) => {
       const group = series[key] ??= []
@@ -208,22 +224,22 @@ export function audit(dist, selected = sites) {
       combined.push(n)
       if (!worst[key] || n > worst[key].value) worst[key] = { value: n, at }
     }
-    section(core, site, record)
+    section(core, layout, site, record)
     records[name] = { worst, stats: distributions(series) }
   }
   const count = {}
   for (const key of ['blocked70Cm', 'blocked90Cm', 'blocked110Cm', 'missing', 'asphalt', 'obstructed', 'furniture', 'under12Dm', 'interruptionsDm', 'treePitsDm', 'cornerTouchesDm', 'gapsDm', 'unmatched', 'missingLanding']) {
     count[key] = totals[key]?.reduce((a, b) => a + b, 0) ?? 0
   }
-  return { identity: core.identity, count, stats: distributions(totals), records }
+  return { identity: core.identity, layout: layout.identity, count, stats: distributions(totals), records }
 }
 
 if (import.meta.main) {
-  const { values } = parseArgs({ options: { dist: { type: 'string' }, out: { type: 'string' }, only: { type: 'string', default: '.' } } })
+  const { values } = parseArgs({ options: { dist: { type: 'string' }, out: { type: 'string' }, layout: { type: 'string' }, only: { type: 'string', default: '.' } } })
   if (!values.dist || !values.out) throw Error('Supply --dist and --out')
   const selected = sites.filter(s => new RegExp(values.only).test(s.name))
   if (!selected.length) throw Error('No matching sections')
-  const data = audit(values.dist, selected)
+  const data = audit(values.dist, selected, values.layout)
   console.table(data.stats)
   console.log(data.count)
   writeFileSync(values.out, JSON.stringify(data, null, 2) + '\n')

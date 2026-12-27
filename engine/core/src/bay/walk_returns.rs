@@ -47,9 +47,7 @@ pub(super) struct Returns {
 // obstruction pinches the passage on both sides, widen beside it. Read
 // the actual survey even in sector workers where rods are drawn separately.
 fn post_or_tree(p: &Pack, x: i32, z: i32) -> bool {
-    let i = ((x - p.gx0) >> PATCH).clamp(0, p.pw - 1);
-    let j = ((z - p.gz0) >> PATCH).clamp(0, p.pw - 1);
-    let patch = (j * p.pw + i) as usize;
+    let patch = p.patch_at(x, z);
     p.fixtures_near.get(patch).iter().any(|&a| {
         let [px, y, pz, tx, top, tz, ..] = p.fixtures[a as usize];
         px == tx && pz == tz && top - y >= 6 && (px - x).abs().max((pz - z).abs()) <= 4
@@ -248,10 +246,6 @@ impl Returns {
                 if !p.cell(wx, wz).is_some_and(|i| p.class[i] & 7 == PAVEMENT)
                     || !clear(8.)
                     || !clear(67.)
-                    || p.landings
-                        .cuts
-                        .iter()
-                        .any(|c| (c.x - x as f32).powi(2) + (c.z - z as f32).powi(2) < 14. * 14.)
                 {
                     finish(s - 3., start, &mut spans);
                     start = s + 3.;
@@ -264,7 +258,15 @@ impl Returns {
                     .clamp(4., 16.),
                     _ => {
                         let (fx, fz) = at(s, 23.);
-                        if !post_or_tree(p, wx, wz) || !p.in_building(fx, fz, 1.5) {
+                        // A crossing must meet the final curb. Do not
+                        // taper a wall return back into the building just
+                        // to preserve an obsolete paint position.
+                        if !post_or_tree(p, wx, wz)
+                            || !p.in_building(fx, fz, 1.5)
+                            || p.landings.cuts.iter().any(|c| {
+                                (c.x - x as f32).powi(2) + (c.z - z as f32).powi(2) < 14. * 14.
+                            })
+                        {
                             continue;
                         }
                         9.
@@ -320,10 +322,9 @@ impl Pack {
         if self.returns.near.is_empty() {
             return 0.;
         }
-        let patch = ((pz.floor() as i32 - self.gz0) >> PATCH) * self.pw
-            + ((px.floor() as i32 - self.gx0) >> PATCH);
+        let patch = self.patch_at(px.floor() as i32, pz.floor() as i32);
         let mut by: f32 = 0.;
-        for &i in self.returns.near.get(patch as usize) {
+        for &i in self.returns.near.get(patch) {
             by = by.max(self.returns.runs[i as usize].offset(px, pz, distance));
         }
         by

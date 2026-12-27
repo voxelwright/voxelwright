@@ -97,16 +97,9 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
     for id in ids {
         let (pi, si) = ((id >> 15) as usize, (id & 0x7fff) as usize);
         let Some(e) = k.eval_of(pi, si) else { continue };
-        let width = k
-            .widths
-            .get(k.polys[pi].0 as usize + si)
-            .copied()
-            .unwrap_or(0);
-        let reach = if width == 0 {
-            72.
-        } else {
-            f32::from(width).clamp(20., 65.) + 28.
-        };
+        // The public walk can meet a private paved setback. Continue
+        // the fit two filter knots behind its last supported cell.
+        let reach = 94.;
         let (u, v) = (e.nz, -e.nx);
         let (ax, az) = (e.ax - p.gx0 as f32 - 0.5, e.az - p.gz0 as f32 - 0.5);
         let (bx, bz) = (ax + e.dx, az + e.dz);

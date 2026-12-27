@@ -269,7 +269,7 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
 
     // Current releases settle these in every core during tile load.
     // With the older KERB payload only the painter knows the crossings.
-    if !k.openings.is_empty() {
+    {
         let ok = STATE.with(|s| {
             let packs = s.packs.borrow();
             for p in packs.iter().filter(|p| p.gstep == 10) {

@@ -32,7 +32,7 @@ pub(super) fn append(p: &mut Pack, k: &Kerbs, out: &mut Vec<u8>) {
     {
         return;
     }
-    walk_widths::apply(p, k);
+    walk_widths::fit(p, k);
     if p.landings.cuts.len() > MAX_RECORDS
         || p.returns.runs.len() > MAX_RECORDS
         || p.returns.runs.iter().any(|r| r.len > 4000.)
@@ -171,7 +171,7 @@ pub(super) fn restore(p: &mut Pack, cache: &[u8]) -> Option<()> {
     for _ in 0..cuts {
         let [x, z, u, v] = frame(&mut bytes)?;
         let drive = f32::from_le_bytes(take(&mut bytes)?);
-        if !(0.0..=32.).contains(&drive) {
+        if drive != -1. && !(0.0..=32.).contains(&drive) {
             return None;
         }
         p.landings.cuts.push(Landing { x, z, u, v, drive });

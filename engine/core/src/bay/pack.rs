@@ -1122,6 +1122,7 @@ pub fn load() -> i32 {
         STATE.with(|st| state_with_ref(&st.kerbs, |k| {
             if !cleared && !pack.lot_edits.changed_outline() && walk_cache::matches(k, cache) {
                 walk_cache::restore(&mut pack, cache)?;
+                driveways::place(&mut pack, k);
             } else {
                 walk_widths::apply(&mut pack, k);
             }

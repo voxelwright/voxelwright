@@ -7,6 +7,7 @@
 
 mod booms;
 mod decks;
+mod driveways;
 mod frontage;
 pub mod furniture;
 mod landings;

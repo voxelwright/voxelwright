@@ -104,6 +104,16 @@ impl Pack {
         x >= self.gx0 && z >= self.gz0 && x < self.gx0 + wide && z < self.gz0 + wide
     }
 
+    // The collar is shared with neighbouring tiles. Clamp each axis
+    // before flattening, as when building the index. A negative column
+    // otherwise wraps to the previous row while fitting a shared curb.
+    #[inline]
+    pub(super) fn patch_at(&self, x: i32, z: i32) -> usize {
+        let i = ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1);
+        let j = ((z - self.gz0) >> PATCH).clamp(0, self.pw - 1);
+        (j * self.pw + i) as usize
+    }
+
     /// The ground's top cell at a column: between the four samples round it.
     pub(super) fn ground(&self, x: i32, z: i32) -> i32 {
         (self.ground_height(x, z) + 0.5).floor() as i32
@@ -121,9 +131,9 @@ impl Pack {
             && (jump(centre) || jump(centre+1) || jump(centre+w) || jump(centre+w+1))
             && !self.cell(x,z).is_some_and(|k| match self.class[k] & (7 | STEPS) {
                 PAVEMENT => true,
-                GRASS_HERE | YARD => self.surface_inner(x,z,None).0 & 7 == PAVEMENT,
+                GRASS_HERE | YARD => self.surface_inner(x, z, None).0 & 7 == PAVEMENT,
                 _ => false,
-            });
+            }) && !on_lot_paving(x,z);
         let s = |i: i32, j: i32| {
             let k = (j * self.gw + i) as usize;
             if bank { self.ground[k] as f32 } else { self.grade_sample(k) }
@@ -203,7 +213,7 @@ impl Pack {
         if class & (CANOPY | BUILT) != CANOPY || class & 7 == ROAD || self.steps(x, z, class) || !(5..28).contains(&tall) {
             return false;
         }
-        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        let patch = self.patch_at(x, z);
         !self.near.get(patch).iter().any(|&i| self.point_inside(&self.buildings[i as usize], x, z))
     }
 
@@ -647,6 +657,9 @@ impl Pack {
             let flags = settled(surface);
             return (flags | surface, tint, Some(sdf));
         }
+        if self.apron_at(x, z) {
+            return (settled(PAVEMENT) | PAVEMENT, tint, kerb_sdf);
+        }
         if let Some(distance) = self.bench(x,z) {
             if distance <= 0. {
                 return (settled(PAVEMENT) | PAVEMENT, tint, kerb_sdf);
@@ -843,7 +856,7 @@ impl Pack {
     }
 
     pub(super) fn outline_idx(&self, x: i32, z: i32, include_replaced: bool) -> Option<(usize, Probe)> {
-        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        let patch = self.patch_at(x, z);
         let mut best: Option<(usize, Probe)> = None;
         for &i in self.near.get(patch) {
             let bi = i as usize;
@@ -890,7 +903,7 @@ impl Pack {
 
     /// Returns the building containing `(x, z)` and its full `Probe`, skipping edge distance calculations on non-containing buildings.
     pub(super) fn building_inside(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
-        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        let patch = self.patch_at(x, z);
         for &i in self.near.get(patch) {
             let bi = i as usize;
             let b = &self.buildings[bi];
@@ -1007,7 +1020,7 @@ impl Pack {
     /// The trunk nearest a column, if one stands within reach: how far off it is, and the trunk.
     #[allow(dead_code)]
     pub(super) fn trunk(&self, x: i32, z: i32) -> Option<(f32, [i32; 4])> {
-        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        let patch = self.patch_at(x, z);
         let far = |t: &[i32; 4]| (x - t[0]) * (x - t[0]) + (z - t[1]) * (z - t[1]);
         self.stems.get(patch).iter().map(|&i| self.trunks[i as usize]).min_by_key(far).filter(|t| far(t) <= REACH * REACH).map(|t| ((far(&t) as f32).sqrt(), t))
     }
@@ -1077,7 +1090,7 @@ impl Pack {
     /// Palms and grounded stems can occupy columns without a canopy return.
     #[inline]
     pub(super) fn has_stem_near(&self, x: i32, z: i32, y: i32) -> bool {
-        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        let patch = self.patch_at(x, z);
         for &i in self.stems.get(patch) {
             let t = self.trunks[i as usize];
             if y > t[2] + 8 {
@@ -1109,7 +1122,7 @@ impl Pack {
         }
         let on_road = class & 7 == ROAD || self.steps(x, z, class);
         let patch = if !self.stems.is_empty() {
-            (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize
+            self.patch_at(x, z)
         } else {
             0
         };
@@ -3024,10 +3037,17 @@ pub(super) fn tread_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
     })
 }
 
+// A fitted apron can extend into a former yard. The ordinary bank must
+// revert to the hillside behind the slab, but never underneath that apron.
+pub(super) fn on_lot_paving(x: i32, z: i32) -> bool {
+    let (places, n) = heroes_at(x, z, 1);
+    places[..n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w))
+}
+
 /// A cleared strip of the old footprint can become pavement. Stop at the existing street,
 /// including surveyed kerbs, road markings and steps on the sidewalk. Clear the old roof
 /// and tree flags even when a coarse sample has street material under the building.
-fn pave_lot_margin(p: &Pack, x: i32, z: i32, class: u8, places: &[Option<(Hero, f32, f32)>]) -> u8 {
+pub(super) fn pave_lot_margin(p: &Pack, x: i32, z: i32, class: u8, places: &[Option<(Hero, f32, f32)>]) -> u8 {
     if !places.iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
         return class;
     }
@@ -3869,7 +3889,7 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
         let stem = if p.stems.is_empty() {
             0
         } else {
-            let patch = (((z - p.gz0) >> PATCH).clamp(0, p.pw - 1) * p.pw + ((x - p.gx0) >> PATCH).clamp(0, p.pw - 1)) as usize;
+            let patch = p.patch_at(x, z);
             p.stems.get(patch).iter().any(|&i| {
                 let t = p.trunks[i as usize];
                 (x - t[0]).pow(2) + (z - t[1]).pow(2) <= REACH * REACH
