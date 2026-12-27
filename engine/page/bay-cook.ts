@@ -7,12 +7,12 @@ import type { CoreSubset } from './core-abi.d.ts'
 
 type CookCore = CoreSubset<
   'bay_room' | 'bay_cook' | 'bay_cooked',
-  'bay_bridges'
+  'bay_bridges' | 'bay_kerbs'
 >
 
 type CookAsk = { id: number; buf: ArrayBuffer; stripWires: boolean }
-type CookBridges = { bridges: ArrayBuffer | null }
-type CookMsg = { wasm: WebAssembly.Module | null } | CookBridges | CookAsk
+type CookSurvey = { survey: 'bay_bridges' | 'bay_kerbs'; bytes: ArrayBuffer }
+type CookMsg = { wasm: WebAssembly.Module | null } | CookSurvey | CookAsk
 
 const worker = self as unknown as Worker
 const sharedWasm = new URLSearchParams(globalThis.location?.search ?? '').get('wasm') === '1'
@@ -81,21 +81,18 @@ async function handle(ask: CookAsk): Promise<void> {
   }
 }
 
-async function installBridges(buf: ArrayBuffer | null): Promise<void> {
-  if (!buf || buf.byteLength === 0) return
+async function installSurvey({ survey, bytes }: CookSurvey): Promise<void> {
   try {
     const core = await getCore()
-    if (!core.bay_bridges) return
-    const bytes = new Uint8Array(buf)
-    const at = core.bay_room(bytes.length)
-    wasmView(Uint8Array, core.memory, at, bytes.length).set(bytes)
-    if (core.bay_bridges() < 0) {
-      console.error('bridge survey invalid in cook worker; load-time street mound repair disabled')
-    }
+    const install = core[survey]
+    if (!install) return
+    const at = core.bay_room(bytes.byteLength)
+    wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(new Uint8Array(bytes))
+    if (install() < 0) console.error(`cook worker rejected ${survey}`)
   } catch (err) {
-    console.error(`bridge survey install failed in cook worker: ${err instanceof Error ? err.message : String(err)}`)
+    console.error(`cook worker ${survey} failed: ${err instanceof Error ? err.message : String(err)}`)
   } finally {
-    releaseBuffer(buf)
+    releaseBuffer(bytes)
   }
 }
 
@@ -106,8 +103,8 @@ self.onmessage = (e: MessageEvent<CookMsg>) => {
     deliverWasm(data.wasm ?? null)
     return
   }
-  if ('bridges' in data) {
-    const next = queue.then(() => installBridges(data.bridges))
+  if ('survey' in data) {
+    const next = queue.then(() => installSurvey(data))
     queue = next.catch(() => {})
     return
   }

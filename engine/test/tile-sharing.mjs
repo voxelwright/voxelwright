@@ -512,3 +512,77 @@ assert(memAfterBurst.tiles <= HOLD.bytes, `concurrent burst + incompressible til
 }
 
 console.log('Eight callers shared one failed request and one retry, retaining one copy of the tile; 12 tiles compressed under HOLD.bytes served zero duplicate fetches; concurrent burst, SAB sharing, SHA-256 skip, and single-compile module sharing all verified')
+
+// Do not wait for kerbs during startup. If present, send one independent
+// copy to the cook worker before any of a burst of simultaneous fine tiles.
+{
+  const { createCookWorker } = await import('../page/bay/cook.ts')
+  const { createPackReleaseGuard } = await import('../page/bay/pack-release.ts')
+  const saved = globalThis.Worker
+  const sent = []
+  globalThis.Worker = class {
+    postMessage(message, transfer) {
+      const { survey, bytes, id, buf } = structuredClone(message, { transfer })
+      if (survey) {
+        sent.push([survey, ...new Uint8Array(bytes)])
+        return
+      }
+      sent.push('tile')
+      queueMicrotask(() => this.onmessage({ data: { id, cooked: buf } }))
+    }
+  }
+  try {
+    for (const late of [false, true]) {
+      const kerbs = Promise.withResolvers(), source = Uint8Array.of(3, 1, 4)
+      const guard = createPackReleaseGuard({ canRelease: () => false, onRelease() {} })
+      const { cookTile } = createCookWorker({ owns: true }, { shareCore: w => w }, {
+        surveyedBridgesOrWarn: async () => Uint8Array.of(8).buffer, surveyedKerbs: () => kerbs.promise,
+        mainPackReleaseGuard: guard,
+      }, { cooks: 0 })
+      const raw = new Uint32Array(16)
+      raw[0] = 0x31594142
+      await cookTile(raw.slice().buffer, false)
+      assert.deepEqual(sent.splice(0), ['tile'], 'a coarse tile never requests the street survey')
+      raw[4] = 10
+      raw[8] = 5
+      if (!late) kerbs.resolve(source.buffer)
+      await Promise.all([0, 1, 2].map(() => cookTile(raw.slice().buffer, false)))
+      const survey = ['bay_kerbs', 3, 1, 4]
+      assert.deepEqual(sent.splice(0), [['bay_bridges', 8], ...late ? [] : [survey], 'tile', 'tile', 'tile'])
+      if (late) {
+        assert.equal(guard.activeHandoffs, 1)
+        kerbs.resolve(source.buffer)
+      }
+      await cookTile(raw.slice().buffer, false)
+      assert.deepEqual(sent.splice(0), [...late ? [survey] : [], 'tile'])
+      assert.equal(guard.activeHandoffs, 0)
+      assert.equal(source.byteLength, 3)
+    }
+  } finally {
+    if (saved) globalThis.Worker = saved
+    else delete globalThis.Worker
+  }
+}
+
+// The current BAYC header must round-trip through persistent storage.
+// An older layout under the same key must never reach the live world.
+{
+  const { createTileStorage } = await import('../page/bay/storage.ts')
+  const { tileStore } = await import('../page/tile-store.ts')
+  const storage = createTileStorage({ snapshot: () => '[]', restore() {} }, { surveyedBridges: async () => null }, { cookDigest: Promise.resolve('build') })
+  const hash = sha(body), format = await storage.cookFormat(0, false)
+  let bytes
+  tileStore.put = async (h, f, blob) => { bytes = await blob.arrayBuffer() }
+  tileStore.read = async () => bytes
+  try {
+    for (const v of [2, 3]) {
+      const header = new Uint32Array([0x43594142, v]).buffer
+      await storage.saveCooked(hash, format, path, header)
+      assert.deepEqual(await storage.readCooked(hash, format, path), v === 3 ? header : null)
+    }
+  } finally {
+    delete tileStore.read
+    delete tileStore.put
+  }
+}
+console.log('Fine tiles share one kerb handoff, delayed kerbs leave the first tile unblocked, and the current cooked format survives reload')

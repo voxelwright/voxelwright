@@ -23,6 +23,8 @@ pub(super) const KERB_MAX_VERTS_PER_POLY: usize = (1 << 15) - 1;
 /// Every segment is oriented so LEFT of `a -> b` in `(x east, z south)` is PAVEMENT (`sdf >= 0`) and RIGHT is ROAD (`sdf < 0`).
 #[derive(Default)]
 pub(super) struct Kerbs {
+    /// Identity of the installed survey for reuse within this core build.
+    pub(super) survey: u64,
     /// Optional DataSF sidewalk width in 10 cm cells for each outgoing edge.
     pub(super) widths: Vec<u8>,
     pub(super) openings: landings::Openings,
@@ -440,8 +442,9 @@ pub fn kerbs() -> i32 {
         [b'S', b'W', b'0', b'1', w @ ..] if w.len() == n_verts && w.iter().all(|&n| n <= 122) => w.to_vec(),
         _ => return -1,
     };
+    let survey = walk_cache::survey(&bytes);
     if n_polys == 0 {
-        install_kerbs(Kerbs { openings, ..Kerbs::default() });
+        install_kerbs(Kerbs { survey, openings, ..Kerbs::default() });
         bump_gen();
         return 0;
     }
@@ -507,7 +510,7 @@ pub fn kerbs() -> i32 {
             }
         }
     }
-    install_kerbs(Kerbs { widths, openings, verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs });
+    install_kerbs(Kerbs { survey, widths, openings, verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs });
     bump_gen();
     n_polys as i32
 }
@@ -1086,12 +1089,14 @@ pub fn cook(strip_wires: bool) -> i32 {
             }
         }));
     }
-    let Some(pack) = pack else { return -1 };
+    let Some(mut pack) = pack else { return -1 };
     STATE.with(|st| state_with_mut(&st.cooked, |out| {
         if out.capacity() > 4 << 20 {
             *out = Vec::new();
         }
         write_bayc(&pack, out);
+        // Keep the base tile unchanged for late surveys and live lot edits.
+        state_with_ref(&st.kerbs, |k| walk_cache::append(&mut pack, k, out));
         i32::try_from(out.len()).unwrap_or(-1)
     }))
 }
@@ -1104,7 +1109,25 @@ pub fn cooked_ptr() -> *const u8 {
 /// Takes the pack in the room. Returns how many packs are held, or -1 where the bytes are not a pack (nothing changes).
 pub fn load() -> i32 {
     let mut bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
-    let pack = read(&bytes);
+    let pack = read_with_walk(&bytes).and_then(|(mut pack, cache)| {
+        let cleared = STATE.with(|st| {
+            let rules = st.rules.borrow();
+            let cleared = pack.apply_cleared_lots(&rules.cleared_lots);
+            pack.apply_no_shops(&rules);
+            pack.apply_building_traits(&rules.building_traits);
+            cleared
+        });
+        let lots = landmarks::lot_lines();
+        pack.fit_lots(&lots);
+        STATE.with(|st| state_with_ref(&st.kerbs, |k| {
+            if !cleared && !pack.lot_edits.changed_outline() && walk_cache::matches(k, cache) {
+                walk_cache::restore(&mut pack, cache)?;
+            } else {
+                walk_widths::apply(&mut pack, k);
+            }
+            Some((pack, !lots.is_empty()))
+        }))
+    });
     // Keep up to 4 MiB of reusable staging capacity in ROOM so every 1.7-2.2 MiB L0 Bay tile reuses one contiguous
     // slot instead of handing a 2 MiB block to dlmalloc to fragment with NavTile/Ground allocations (#541, #544).
     if bytes.capacity() <= 4 << 20 {
@@ -1115,15 +1138,7 @@ pub fn load() -> i32 {
             }
         }));
     }
-    let Some(mut pack) = pack else { return -1 };
-    STATE.with(|st| {
-        let rules = st.rules.borrow();
-        pack.apply_cleared_lots(&rules.cleared_lots);
-        pack.apply_no_shops(&rules);
-        pack.apply_building_traits(&rules.building_traits);
-    });
-    let lots = landmarks::lot_lines();
-    pack.apply_lots(&lots);
+    let Some((pack, has_lots)) = pack else { return -1 };
     let (held, is_fine) = STATE.with(|st| state_with_mut(&st.packs, |p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         if let Some(at) = p.iter().position(|q| (q.gx0, q.gz0, q.gstep) == (pack.gx0, pack.gz0, pack.gstep)) {
@@ -1140,7 +1155,7 @@ pub fn load() -> i32 {
         if is_fine {
             // Stable sort leaves this tile last among those of its step.
             let at = p.partition_point(|q| q.gstep <= added_step) - 1;
-            let touch = adjacent_skybridge_tiles(p, at, !lots.is_empty());
+            let touch = adjacent_skybridge_tiles(p, at, has_lots);
             refresh_skybridges(p, touch);
         }
         (p.len() as i32, has_fine_buildings)
@@ -1156,6 +1171,11 @@ pub fn load() -> i32 {
 impl Pack {
     /// Shared by initial ingest and accepted changes of whole-building placement.
     pub(super) fn apply_lots(&mut self, lots: &[[crate::houses::record::LotLine; 4]]) {
+        self.fit_lots(lots);
+        STATE.with(|st| state_with_ref(&st.kerbs, |k| walk_widths::apply(self, k)));
+    }
+
+    fn fit_lots(&mut self, lots: &[[crate::houses::record::LotLine; 4]]) {
         // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580),
         // and those beside it on the same line.
         let mut gone = Vec::new();
@@ -1196,15 +1216,14 @@ impl Pack {
                 self.lot_edits.hide(i, &mut self.buildings[i]);
             }
         }
-        STATE.with(|st| state_with_ref(&st.kerbs, |k| walk_widths::apply(self, k)));
     }
 
     // A sector worker may never hold the other half of a building. Apply
     // whole-survey decisions on ingest, after either decoder, so even a
     // cached tile cooked without place rules gets the same answer (#1826).
-    fn apply_cleared_lots(&mut self, lots: &[[i32; 4]]) {
+    fn apply_cleared_lots(&mut self, lots: &[[i32; 4]]) -> bool {
         if lots.is_empty() || self.gstep != 10 || self.tstep != 5 {
-            return;
+            return false;
         }
         let mut changed = false;
         for b in &mut self.buildings {
@@ -1214,7 +1233,7 @@ impl Pack {
             }
         }
         if !changed {
-            return;
+            return false;
         }
         // Compact the patch lists in place. Keep row and edge numbers stable.
         let PatchIndex { offsets, data } = &mut self.near;
@@ -1232,6 +1251,7 @@ impl Pack {
             *end = kept as u32;
         }
         data.truncate(kept);
+        true
     }
 
     /// Takes the shop fronts off buildings that no evidence supports (#2319), as the next bake will. Works after either
@@ -1802,14 +1822,22 @@ pub(super) const BAYC_VERSION: u32 = 3;
 pub(super) const WIRE_DARK_KIND: i32 = 12 | (14 << 8);
 pub(super) const WIRE_MAX_RADIUS: i32 = 3;
 
+#[cfg(test)]
 pub(super) fn read(b: &[u8]) -> Option<Pack> {
+    read_with_walk(b).map(|(pack, _)| pack)
+}
+
+fn read_with_walk(b: &[u8]) -> Option<(Pack, &[u8])> {
     if b.len() < 4 {
         return None;
     }
     let magic = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     match magic {
-        MAGIC_BAYC => read_bayc(b),
-        MAGIC_BAY1 => read_bay1(b, false),
+        MAGIC_BAYC => {
+            let (tile, walk) = walk_cache::split(b)?;
+            Some((read_bayc(tile)?, walk))
+        }
+        MAGIC_BAY1 => Some((read_bay1(b, false)?, &[])),
         _ => None,
     }
 }

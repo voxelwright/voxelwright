@@ -5,18 +5,19 @@ import type { Fixtures } from './fixtures.ts'
 import type { StaticPacks } from './packs.ts'
 
 const MAGIC_BAYC = 0x43594142
+const BAYC_VERSION = 3
 export const isCookedBay = (body: TileBuffer): boolean =>
   body.byteLength >= 4 && new DataView(body, 0, 4).getUint32(0, true) === MAGIC_BAYC
 
 export function createTileStorage(fixtures: Fixtures, { surveyedBridges }: StaticPacks, cache: CoreCache) {
-  // BAYC v2 depends on the wall style, wire policy and bridge survey. Bump the recipe when
-  // cooking changes even if the Rust binary layout stays compatible.
+  // The build digest covers the cooker and wall style. The optional sidewalk
+  // fit has its own survey key, so a late survey can use the same base tile.
   let bridgeHash: Promise<string> | undefined
   async function cookFormat(level: number, strip: boolean) {
     const survey = level ? 'coarse' : await (bridgeHash ??= surveyedBridges().then(b =>
       b ? sha256(new Uint8Array(b).slice().buffer) : 'none').catch(() => 'none'))
     const build = await cache.cookDigest
-    return survey && build ? `bayc2-3-${+strip}-${survey}-${build}` : ''
+    return survey && build ? `bayc${BAYC_VERSION}-1-${+strip}-${survey}-${build}` : ''
   }
 
   // ── Local unhashed tile validator + content-hash OPFS reuse (#1655) ──
@@ -94,7 +95,7 @@ export function createTileStorage(fixtures: Fixtures, { surveyedBridges }: Stati
       const decoder = new TextDecoder()
       if (await sha256(bytes.slice(64)) !== decoder.decode(new Uint8Array(bytes, 0, 64))) return null
       const view = new DataView(bytes), end = 68 + view.getUint32(64, true)
-      if (end > bytes.byteLength || view.getUint32(68, true) !== MAGIC_BAYC || view.getUint32(72, true) !== 2) return null
+      if (end > bytes.byteLength || view.getUint32(68, true) !== MAGIC_BAYC || view.getUint32(72, true) !== BAYC_VERSION) return null
       fixtures.restore(tile, hash, decoder.decode(new Uint8Array(bytes, end)))
       return bytes.slice(68, end)
     } catch { return null }

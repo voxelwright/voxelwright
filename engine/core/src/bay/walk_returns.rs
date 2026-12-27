@@ -289,10 +289,15 @@ impl Returns {
             }
             finish(len, start, &mut spans);
         }
-        if !result.runs.is_empty() {
+        result.index(p);
+        result
+    }
+
+    pub(super) fn index(&mut self, p: &Pack) {
+        if !self.runs.is_empty() {
             let patch = |v: i32, o: i32| ((v - o) >> PATCH).clamp(0, p.pw - 1);
-            result.near = PatchIndex::build((p.pw * p.pw) as usize, |push| {
-                for (i, r) in result.runs.iter().enumerate() {
+            self.near = PatchIndex::build((p.pw * p.pw) as usize, |push| {
+                for (i, r) in self.runs.iter().enumerate() {
                     let (a, b) = (r.x + r.u * r.len, r.z + r.v * r.len);
                     for j in
                         patch(r.z.min(b) as i32 - 20, p.gz0)..=patch(r.z.max(b) as i32 + 20, p.gz0)
@@ -306,7 +311,6 @@ impl Returns {
                 }
             });
         }
-        result
     }
 }
 

@@ -240,10 +240,15 @@ impl Landings {
                 result.add(drive);
             }
         }
-        if !result.cuts.is_empty() {
+        result.index(p);
+        result
+    }
+
+    pub(super) fn index(&mut self, p: &Pack) {
+        if !self.cuts.is_empty() {
             let patch = |v: i32, o: i32| ((v - o) >> PATCH).clamp(0, p.pw - 1);
-            result.near = PatchIndex::build((p.pw * p.pw) as usize, |push| {
-                for (i, cut) in result.cuts.iter().enumerate() {
+            self.near = PatchIndex::build((p.pw * p.pw) as usize, |push| {
+                for (i, cut) in self.cuts.iter().enumerate() {
                     let r = if cut.drive > 0. { 48 } else { 32 };
                     let (x, z) = (cut.x.floor() as i32, cut.z.floor() as i32);
                     for j in patch(z - r, p.gz0)..=patch(z + r, p.gz0) {
@@ -254,7 +259,6 @@ impl Landings {
                 }
             });
         }
-        result
     }
 }
 

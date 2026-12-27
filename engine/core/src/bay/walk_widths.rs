@@ -7,10 +7,10 @@ use super::{BUILT, CANOPY, GRASS_HERE, Kerbs, PAVEMENT, Pack, ROAD, STEPS, YARD}
 // Save the local tangent plane for each 50 cm sample the bench crosses.
 // Its signed distance is shared by land cover and the soil tie-in.
 pub(super) struct Bench {
-    cell: u32,
-    distance: i16,
-    nx: i8,
-    nz: i8,
+    pub(super) cell: u32,
+    pub(super) distance: i16,
+    pub(super) nx: i8,
+    pub(super) nz: i8,
 }
 
 impl Pack {

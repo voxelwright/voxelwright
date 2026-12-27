@@ -2374,6 +2374,55 @@ fn the_painted_crossing_drops_the_voxel_cap_and_shoe_together_even_after_a_late_
 }
 
 #[test]
+fn a_cooked_walk_needs_no_second_fit_and_is_valid_only_for_its_survey() {
+    let edges = [(false, vec![[0, 100], [600, 100]])];
+    let mut cuts = b"CW01".to_vec();
+    for n in [1_i32, 0, 110, 92, 110, 20] {
+        cuts.extend(n.to_le_bytes());
+    }
+    let mut raw = pack();
+    let classes = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    raw[classes + 25 * 128 + 22] = GRASS_HERE;
+    reset();
+    assert_eq!(kerb_payload(&edges, &cuts), 1);
+    STATE.with(|s| *s.room.borrow_mut() = raw.clone());
+    assert!(cook(false) > 0);
+    let cached = STATE.with(|s| s.cooked.borrow().clone());
+    let extent = u32::from_le_bytes(cached[124..128].try_into().unwrap()) as usize;
+    assert!(extent > 0, "each page, mover and sector core would have to fit this walk again");
+    let use_tile = |bytes: &[u8]| {
+        STATE.with(|s| *s.room.borrow_mut() = bytes.to_vec());
+        load()
+    };
+    assert_eq!(use_tile(&raw), 1);
+    let capture = || STATE.with(|s| {
+        let packs = s.packs.borrow();
+        let p = &packs[0];
+        (p.class.clone(), p.walk_grade.clone(), p.lows.clone(), p.highs.clone())
+    });
+    let reference = capture();
+    assert!(reference.1.iter().any(|d| *d != 0));
+    assert_eq!(use_tile(&cached), 1);
+    assert_eq!(capture(), reference);
+    assert_eq!(footing(110, 101).0, ground(110, 101) + 1);
+    assert_eq!(top(112, 127), road::PAVING);
+    for end in [cached.len() - 1, cached.len() - extent] {
+        assert_eq!(use_tile(&cached[..end]), -1);
+        assert_eq!(capture(), reference);
+    }
+    assert_eq!(take_kerbs(&edges), 1);
+    assert_eq!(use_tile(&cached), 1);
+    assert_eq!(footing(110, 101).0, ground(110, 101) + 2, "stale crossing");
+    assert_eq!(take_kerbs(&[]), 0);
+    assert_eq!(use_tile(&cached), 1);
+    assert_ne!(top(112, 127), road::PAVING, "stale material change");
+    assert!(capture().1.is_empty());
+    assert_eq!(kerb_payload(&edges, &cuts), 1);
+    assert_eq!(capture(), reference, "survey arrived after the tile");
+    reset();
+}
+
+#[test]
 fn a_raster_only_crossing_has_a_flush_mouth_but_a_drive_has_no_warning_pad() {
     let mut ends = b"CW01".to_vec();
     for n in [1_i32, 1, 110, 92, 110, 20, 920, 400, 1040, 400] {
