@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import { brotliCompressSync } from 'node:zlib'
 import { BUILDING_INPUTS } from '../../engine/page/building-inputs.ts'
 import { bindBuildings, shelveInputs, writtenInputs } from '../../engine/sf/building-release.mjs'
-import { packFaces } from '../../engine/sf/far/codec.mjs'
+import { measure, packFaces } from '../../engine/sf/far/codec.mjs'
 import { readFarDelta } from '../../engine/sf/far/delta.mjs'
 import { buildingKey, placeRulesBin } from '../../engine/sf/place-rules.mjs'
 
@@ -19,13 +19,25 @@ const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const json = (file) => JSON.parse(readFileSync(file, 'utf8'))
 
 /** One building's roof, `y` metres up, as a far band. */
-const band = (y) => packFaces({ version: 1, sections: [{ layer: 'far', pos: [0, 0, 0], cell: 10, c0: [1, 0, 0], c2: [0, 0, 1], uw: [0, 0], start: 0, count: 1, runs: [{ way: 1, start: 0, count: 1, lods: Array(7).fill(1) }], lo: [0, 0, 0], hi: [5000, 500, 5000] }], styles: [], sun: null, grouped: true },
-  new Uint8Array(new Uint32Array([(50 | 50 << 11 | 30 << 22) >>> 0, (y * 10 | y * 10 << 16) >>> 0, 30, 0x808080, 1]).buffer), false)
+function band(y) {
+  const frame = { pos: [0, 0, 0], cell: 10, c0: [1, 0, 0], c2: [0, 0, 1] }
+  const words = [(50 | 50 << 11 | 30 << 22) >>> 0, (y * 10 | y * 10 << 16) >>> 0, 30, 0x808080, 1]
+  const roof = { layer: 'far', ...frame, uw: [0, 0], start: 0, count: 1, ...measure(words, frame, 0) }
+  return packFaces({ version: 1, sections: [roof], styles: [], sun: null, grouped: true }, new Uint8Array(new Uint32Array(words).buffer), false)
+}
 const key = buildingKey([500, 500, 800, 800]).toString(16).padStart(16, '0')
 const old = band(40), raised = band(60)
 /** Not sound sections: only the core reads one, and no core runs here. */
-const towers = Buffer.alloc(28), plans = Buffer.from('BPL1\x01\0\0\0a plan', 'latin1')
+const towers = Buffer.alloc(21), plans = Buffer.from('BPL1\x01\0\0\0a plan', 'latin1')
 towers.write('TWR1\x01', 'latin1'); towers.writeBigUInt64LE(BigInt(`0x${key}`), 8)
+
+const other = buildingKey([1000, 1500, 1300, 1800]).toString(16).padStart(16, '0')
+function crown(id) {
+  const bytes = Buffer.alloc(33)
+  bytes.write('CRN1\x01', 'latin1')
+  bytes.writeBigUInt64LE(BigInt(`0x${id}`), 8)
+  return bytes
+}
 
 function checkout(t) {
   const dir = mkdtempSync(join(tmpdir(), 'sf-buildings-test-')), root = join(dir, 'checkout'), home = join(dir, 'home'), deploy = join(root, 'services', 'deploy'), sf = join(root, 'engine', 'sf')
@@ -68,9 +80,9 @@ function checkout(t) {
     }
     put(`${name}/sf/current.json`, JSON.stringify(pointer))
     put(`${name}/sf/index.html`, '<html></html>')
-    // The landing as sf/landing.mjs leaves it: its pointer is the survey's in either city.
+    // A rebuilt landing names the city's new manifest without the full download list.
     put(`${name}/landing/view-0a.json`, '{}'); put(`${name}/landing/bay/rules-${sha(pack)}.bin.br`, 'x')
-    put(`${name}/landing/current.json`, JSON.stringify({ version: 1, release: pin, manifest: `releases/${pin}/manifest.json` }))
+    put(`${name}/landing/current.json`, JSON.stringify(from ? pointer : { version: 1, release: pin, manifest: `releases/${pin}/manifest.json` }))
     put(`${name}/landing/${pointer.manifest}`, readFileSync(join(out, 'sf', pointer.manifest)))
     return { out, pointer }
   }
@@ -121,8 +133,8 @@ test('nothing but a selection for the pinned survey is packed', (t) => {
   let n = 0
   const refuse = (why, edit, after = () => {}) => { const name = `bad${n++}`, file = c.choose(name, edit); after(name); c.refused(c.tool('pack', file, join(c.dir, 'out')), why) }
   refuse(/another survey/, (far, plan) => { plan.source = sha('older') })
-  refuse(/another survey or other towers/, (far) => { far.towers = sha('older') })
-  refuse(/something other than version/, (far, plan) => { plan.crowns = { file: 'crowns.crn1', sha256: sha('x') } })
+  refuse(/another survey or other roofs/, (far) => { far.towers = sha('older') })
+  refuse(/another survey or other roofs/, (far) => { far.crowns = sha('other roof') })
   refuse(/something other than version/, (far, plan) => { plan.photos = '/home/someone/photos' })
   refuse(/must be towers\.twr1 beside it/, (far, plan) => { plan.towers.file = '../private/towers.twr1' })
   refuse(/must be plans\.bpl1 beside it/, (far, plan) => { plan.plans.file = '/etc/passwd' })
@@ -130,7 +142,7 @@ test('nothing but a selection for the pinned survey is packed', (t) => {
   refuse(/not a BPL1 section/, (far, plan) => { plan.plans.sha256 = sha('JFIF photograph') }, (name) => c.put(`${name}/plans.bpl1`, 'JFIF photograph'))
   refuse(/towers\.twr1 changed/, () => {}, (name) => c.put(`${name}/towers.twr1`, 'another'))
   refuse(/not a skyline's record/, (far) => { far.calibration = [1, 2, 3] })
-  refuse(/plain reasons/, (far) => { far.kept = { [key]: 'see /srv/private/IMG_0042.jpg' } })
+  refuse(/held roofs/, (far) => { far.kept = { [key]: 'see /srv/private/IMG_0042.jpg' } })
   refuse(/unusable band/, (far) => { far.tiles['0_0'].bands[0].path = 'far/0/../../notes.txt' })
   refuse(/unusable band/, (far) => { far.tiles['0_0'].bands[0].photo = 'IMG 42' })
   refuse(/unusable tile/, (far) => { far.tiles['../x'] = far.tiles['0_0'] })
@@ -139,6 +151,54 @@ test('nothing but a selection for the pinned survey is packed', (t) => {
   refuse(/another release/, (far) => { far.tiles['0_0'].bands[0].was = sha('older band') })
   refuse(/not the release's tower/, (far) => { far.numbers = { [key]: 2 } })
   assert.equal(existsSync(join(c.dir, 'out')), false)
+})
+
+test('a crown can stand alone or beside tiers, in the same order in the archive, city and server', (t) => {
+  const c = checkout(t)
+  for (const both of [false, true]) {
+    const name = both ? 'together' : 'crown', bytes = crown(both ? other : key)
+    c.put(`${name}/crowns.crn1`, bytes)
+    const selection = c.choose(name, (far, plan) => {
+      plan.crowns = { file: 'crowns.crn1', sha256: sha(bytes) }
+      far.crowns = sha(bytes)
+      if (both) far.same.push(other)
+      else { delete plan.towers; delete far.towers }
+    })
+    const { folder } = c.pack(selection)
+    assert.deepEqual(readFileSync(join(folder, 'crowns.crn1')), bytes)
+    assert.equal(existsSync(join(folder, 'towers.twr1')), both)
+    const rules = Buffer.concat([placeRulesBin({}), ...(both ? [towers] : []), bytes, plans])
+    const { out } = c.build(`city-${name}`, selection, { rules })
+    const proof = c.opted('check', out, c.put('full.wasm', 'full core'))
+    assert.ok(proof.ok, proof.why)
+  }
+})
+
+test('a rehearsal refuses a missing skyline, a stale crown or a roof still held by the bake', (t) => {
+  const c = checkout(t), reject = (file, why) => c.refused(c.tool('pack', file, join(c.dir, 'packed')), why)
+  const missing = c.choose('missing'), plan = json(missing)
+  delete plan.far
+  writeFileSync(missing, JSON.stringify(plan))
+  reject(missing, /requires a matching skyline/)
+  delete plan.towers
+  writeFileSync(missing, JSON.stringify(plan))
+  c.pack(missing) // Floor plans alone need no skyline.
+  const held = c.choose('held', (far, plan) => {
+    const bytes = crown(other)
+    c.put('held/crowns.crn1', bytes)
+    plan.crowns = { file: 'crowns.crn1', sha256: sha(bytes) }
+    far.crowns = sha(bytes)
+    far.kept[other] = 'first view'
+  })
+  reject(held, /held roofs/)
+  const stale = c.choose('stale', (far, plan) => {
+    const bytes = crown(other)
+    c.put('stale/crowns.crn1', bytes)
+    plan.crowns = { file: 'crowns.crn1', sha256: sha(bytes) }
+    far.crowns = sha(crown(key))
+    far.same = [other]
+  })
+  reject(stale, /another survey or other roofs/)
 })
 
 test('an archive that is not wholly the packed one restores nothing', (t) => {
@@ -225,7 +285,10 @@ test('without SF_BUILDINGS only the ordinary city passes, with it only the packe
   for (const folder of [plain.out, c.assembled('dist-world', plain.out), join(plain.out, 'landing')]) assert.equal(c.tool('check', folder).said, ordinary)
   c.refused(c.tool('check', plain.out, full), /names no server core/)
   c.refused(c.tool('check', rebuilt.out), /nothing may ship yet/)
-  c.refused(c.tool('check', join(rebuilt.out, 'landing')), /lacks the manifest/)
+  c.refused(c.tool('check', join(rebuilt.out, 'landing')), /nothing may ship yet/)
+  // Older landings point to the original survey even though only the rebuilt manifest is present.
+  c.put('stale/current.json', JSON.stringify(plain.pointer))
+  c.refused(c.tool('check', join(c.dir, 'stale')), /lacks the manifest/)
   // A trial that marks nothing: other rules behind the same survey, in the build and in its landing.
   const houses = c.build('houses', null, { rules: Buffer.concat([placeRulesBin({}), Buffer.from('HSE1')]) })
   for (const folder of [houses.out, join(houses.out, 'landing')]) c.refused(c.tool('check', folder), /other building rules/)
@@ -289,7 +352,7 @@ test('publish.sh uploads the ordinary city and no other, in the world or behind 
   const never = (target, why, env) => { const r = publish(target, env); assert.equal(r.ok, false); assert.match(r.said, why); assert.doesNotMatch(r.log, /cf deploy/, 'stopped before the upload') }
   for (const target of ['dev', 'site', 'production']) never(target, /SF_BUILDINGS is set/, c.SF_BUILDINGS)
   place(rebuilt)
-  never('dev', /nothing may ship yet/); never('site', /lacks the manifest/)
+  never('dev', /nothing may ship yet/); never('site', /nothing may ship yet/)
 })
 
 test('no workflow and no ./world can opt in', () => {

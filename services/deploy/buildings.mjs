@@ -27,12 +27,13 @@ import { archiveBundle, safePath } from './data.mjs'
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(dirname(here))
 const VILLAGE = join(homedir(), '.village', 'engine'), PILOT = join(repo, 'engine', 'sf', 'pilot')
 /** The sections a selection may name, in the order sf/building-release.mjs `buildingRules` joins them behind the place rules. */
-const SECTIONS = { towers: { file: 'towers.twr1', magic: 'TWR1' }, plans: { file: 'plans.bpl1', magic: 'BPL1' } }
+const SECTIONS = {
+  towers: { file: 'towers.twr1', magic: 'TWR1' },
+  crowns: { file: 'crowns.crn1', magic: 'CRN1' },
+  plans: { file: 'plans.bpl1', magic: 'BPL1' },
+}
 const SELECTION = 'buildings.json', SKYLINE = 'far.json', INDEX = 'index.json'
 const DIGEST = /^[0-9a-f]{64}$/, KEY = /^[0-9a-f]{16}$/, TILE = /^-?\d{1,6}_-?\d{1,6}$/
-/** Why a tower keeps its old skyline: a few plain words, so no path, name or number rides along. */
-const REASON = /^[a-z]+( [a-z]+){0,9}$/
-
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const must = (sound, why) => { if (!sound) throw new Error(why) }
 const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -87,13 +88,18 @@ function readSelection(read, pin) {
     sections.push(bytes)
   }
   must(sections.length, 'the selection names no buildings')
-  if (!Object.hasOwn(plan, 'far')) return { files, sections, far: null, farSha256: undefined }
-  must(plan.towers, 'a skyline needs the towers it was baked from')
+  const roofs = ['towers', 'crowns']
+  const measured = roofs.some((name) => Object.hasOwn(plan, name))
+  if (!Object.hasOwn(plan, 'far')) {
+    must(!measured, 'a release with measured roofs requires a matching skyline')
+    return { files, sections, far: null, farSha256: undefined }
+  }
+  must(measured, 'a skyline needs the roofs it was baked from')
   const far = parsed(named('far', SKYLINE), SKYLINE), keys = (list) => Array.isArray(list) && list.every((k) => KEY.test(k))
-  must(only(far, ['version', 'source', 'towers', 'numbers', 'tiles', 'same', 'kept']) && isObject(far.numbers) && isObject(far.tiles) && isObject(far.kept), `${SKYLINE} is not a skyline's record`)
-  must(far.version === 1 && far.source === pin && far.towers === plan.towers.sha256, `${SKYLINE} was made for another survey or other towers`)
-  must(keys(far.same) && keys(Object.keys(far.numbers)) && Object.values(far.numbers).every(Number.isSafeInteger) && keys(Object.keys(far.kept)) &&
-    Object.values(far.kept).every((why) => typeof why === 'string' && REASON.test(why)), `${SKYLINE} says something other than keys, numbers and plain reasons`)
+  must(only(far, ['version', 'source', 'numbers', 'tiles', 'same', 'kept'], roofs) && isObject(far.numbers) && isObject(far.tiles) && isObject(far.kept), `${SKYLINE} is not a skyline's record`)
+  must(far.version === 1 && far.source === pin && roofs.every((name) => far[name] === plan[name]?.sha256), `${SKYLINE} was made for another survey or other roofs`)
+  must(!Object.keys(far.kept).length, `${SKYLINE} still has held roofs. Leave those keys out and bake again.`)
+  must(keys(far.same) && keys(Object.keys(far.numbers)) && Object.values(far.numbers).every(Number.isSafeInteger), `${SKYLINE} says something other than keys and numbers`)
   for (const [tile, record] of Object.entries(far.tiles)) {
     must(TILE.test(tile) && only(record, ['towers', 'bands']) && keys(record.towers) && Array.isArray(record.bands), `${SKYLINE} names an unusable tile`)
     for (const [band, rec] of record.bands.entries()) {
@@ -161,7 +167,7 @@ async function packSelection(selection, directory) {
     const release = join(VILLAGE, 'bay', '450-city-paint', 'sf', 'releases', pin), manifest = readFileSync(join(release, 'manifest.json'))
     must(sha(manifest) === pin, 'staged manifest differs from pin')
     const { readFarDelta } = await import('../../engine/sf/far/delta.mjs')
-    readFarDelta(resolve(selection), release, JSON.parse(manifest))
+    readFarDelta(resolve(selection), release, JSON.parse(manifest), { requireMatch: true })
   }
   const work = mkdtempSync(join(tmpdir(), 'sf-buildings-'))
   try {
