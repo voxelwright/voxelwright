@@ -53,6 +53,9 @@ fn canonical(r: &mut Ring) -> Result<()> {
     if r.len() < 3 {
         return Err("degenerate boundary");
     }
+    if r.iter().collect::<std::collections::BTreeSet<_>>().len() != r.len() {
+        return Err("repeated boundary vertex");
+    }
     for (a, b) in edges(r) {
         for (c, d) in edges(r) {
             if (a, b) != (c, d) && b != c && d != a && (on(a, b, c) || on(a, b, d) || crosses(a, b, c, d)) {
@@ -117,7 +120,72 @@ impl Survey {
         ]
     }
 
-    pub fn validate(&mut self) -> Result<()> {
+    // Exclude double claims before fitting. Keep the one-metre apron for
+    // detecting high returns which continue onto an adjacent building.
+    fn exclude(&mut self, neighbours: &[Vec<Ring>]) -> Result<()> {
+        if neighbours
+            .iter()
+            .any(|n| n.is_empty() || n.iter().flatten().flatten().any(|v| v.unsigned_abs() > 10_000_000))
+        {
+            return Err("invalid neighbour");
+        }
+        if neighbours.is_empty() {
+            return Ok(());
+        }
+        let mut owned = vec![false; self.heights.len()];
+        for (i, flag) in owned.iter_mut().enumerate() {
+            let p = self.centre(i);
+            *flag = neighbours
+                .iter()
+                .any(|n| inside(&n[0], p) && !n[1..].iter().any(|r| inside(r, p)));
+        }
+        // A thin strip following a neighbouring deck can be survey bleed.
+        // Require substantial contact relative to the elevated area. A
+        // broad tower can share a wall without being part of its neighbour.
+        let mut contacts = 0;
+        let mut elevated = 0;
+        let exclusive = |i: usize| {
+            let p = self.centre(i);
+            !owned[i]
+                && inside(&self.rings[0], p)
+                && !self.rings[1..].iter().any(|r| inside(r, p))
+                && (16..=4000).contains(&(i32::from(self.heights[i]) - self.base))
+        };
+        let mut levels: Vec<_> = self
+            .samples()
+            .filter(|&i| exclusive(i))
+            .map(|i| self.heights[i])
+            .collect();
+        if levels.is_empty() {
+            return Err("no exclusive returns");
+        }
+        levels.sort_unstable();
+        let low = i32::from(levels[levels.len() / 5]);
+        for i in self.samples() {
+            let y = i32::from(self.heights[i]);
+            if !exclusive(i) || y <= low + 25 {
+                continue;
+            }
+            elevated += 1;
+            if self
+                .near(i, 2)
+                .any(|j| owned[j] && (i32::from(self.heights[j]) - y).abs() <= 6)
+            {
+                contacts += 1;
+            }
+        }
+        if contacts >= 20 && contacts * 5 >= elevated {
+            return Err("upper level continues across shared wall");
+        }
+        for (y, shared) in self.heights.iter_mut().zip(owned) {
+            if shared {
+                *y = i16::MIN
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate(&mut self, neighbours: &[Vec<Ring>]) -> Result<()> {
         if !(1..=512).contains(&self.width)
             || !self.heights.len().is_multiple_of(self.width)
             || !(1..=512).contains(&(self.heights.len() / self.width))
@@ -148,6 +216,7 @@ impl Survey {
                 return Err("invalid courtyard");
             }
         }
+        self.exclude(neighbours)?;
         let mut total = 0;
         let mut missing = vec![false; self.heights.len()];
         for i in 0..self.heights.len() {
@@ -232,12 +301,54 @@ impl Survey {
             .flat_map(move |j| (x.saturating_sub(r)..=(x + r).min(w - 1)).map(move |k| j * w + k))
     }
 
-    fn build(&self, indices: &[usize], parent: Option<usize>, ring: Ring, tiers: &mut Vec<Tier>) -> Result<()> {
+    // A crown has one broad deck. Find the most populated two-metre
+    // interval and keep its median near the centre of that interval. This
+    // keeps the survey line when the parapet and the field differ slightly.
+    fn crown_level(&self, indices: &[usize]) -> Result<(i32, i32)> {
+        let mut y: Vec<_> = indices.iter().map(|&i| i32::from(self.heights[i])).collect();
+        y.sort_unstable();
+        let (mut first, mut best) = (0, 0..0);
+        for last in 0..y.len() {
+            while y[last] - y[first] > 20 {
+                first += 1
+            }
+            if last + 1 - first > best.len() {
+                best = first..last + 1
+            }
+        }
+        if best.len() * 100 < 43 * y.len() || best.len() < MIN_PATCH / 2 {
+            return Err("no dominant crown level");
+        }
+        let band = &y[best];
+        // Do not shift an otherwise flat deck more than 30 cm to
+        // accommodate plant or coping on the edge of the interval.
+        let median = band[band.len() / 2];
+        let top = median
+            .clamp(band[band.len() - 1] - 10, band[0] + 10)
+            .clamp(median - 3, median + 3);
+        if y[y.len() / 10] < top - 35 {
+            return Err("lower roof beneath crown");
+        }
+        Ok((top, top + 18))
+    }
+
+    fn build(
+        &self,
+        crown: bool,
+        indices: &[usize],
+        parent: Option<usize>,
+        ring: Ring,
+        tiers: &mut Vec<Tier>,
+    ) -> Result<()> {
         if tiers.len() >= MAX_TIERS {
             return Err("too many tiers");
         }
-        let (top, threshold) = self.plateau(indices)?;
-        if parent.is_some_and(|p| top < tiers[p].top + 25) {
+        let (top, threshold) = if crown {
+            self.crown_level(indices)?
+        } else {
+            self.plateau(indices)?
+        };
+        if parent.is_some_and(|p| top < tiers[p].top + if crown { 18 } else { 25 }) {
             return Err("indistinct levels");
         }
         let index = tiers.len();
@@ -267,7 +378,7 @@ impl Survey {
                 }
                 cursor += 1;
             }
-            if patch.len() < MIN_PATCH || patch.len() * 40 < indices.len() {
+            if patch.len() < MIN_PATCH || patch.len() * (if crown { 100 } else { 40 }) < indices.len() {
                 continue;
             }
             let outline = if parent.is_some() {
@@ -275,7 +386,10 @@ impl Survey {
             } else {
                 &self.rings[0]
             };
-            let child = self.envelope(outline, &patch, indices, &high)?;
+            let child = match self.envelope(outline, &patch, indices, &high) {
+                Err(_) if crown && patch.len() * 20 < indices.len() => continue,
+                result => result?,
+            };
             if self.rings[1..].iter().any(|hole| !disjoint(&child, hole)) {
                 return Err("setback crosses courtyard");
             }
@@ -291,11 +405,15 @@ impl Survey {
                 .filter(|&j| inside(&child, self.centre(j)))
                 .collect();
             let common = covered.iter().filter(|&&j| high[j]).count();
-            if common * 10 < covered.len() * 8 || common * 10 < patch.len() * 8 {
+            let retained = patch.iter().filter(|&&j| inside(&child, self.centre(j))).count();
+            if common * 10 < covered.len() * (if crown { 7 } else { 8 }) || retained * 10 < patch.len() * 8 {
+                if crown && patch.len() * 20 < indices.len() {
+                    continue;
+                }
                 return Err("weak setback support");
             }
             covered.retain(|&j| high[j]);
-            self.build(&covered, Some(index), child, tiers)?;
+            self.build(crown, &covered, Some(index), child, tiers)?;
         }
         Ok(())
     }
@@ -371,10 +489,27 @@ impl Survey {
         Ok(ring)
     }
 
-    pub fn fit(&self) -> Result<Vec<Tier>> {
+    pub fn fit(&self, crown: bool) -> Result<Vec<Tier>> {
         let indices: Vec<_> = self.samples().collect();
         let mut tiers = Vec::new();
-        self.build(&indices, None, vec![], &mut tiers)?;
+        self.build(crown, &indices, None, vec![], &mut tiers)?;
+        // Do not lose a real shaft by averaging it into a wide deck.
+        // An entire 2 x 2 m patch wrong by five metres is a different mass.
+        if crown {
+            let mut missed = vec![false; self.heights.len()];
+            for &i in &indices {
+                missed[i] = (predict(&tiers, self.centre(i)) - i32::from(self.heights[i])).abs() >= 50;
+            }
+            for &i in &indices {
+                if missed[i]
+                    && i % self.width + 4 <= self.width
+                    && i + 3 * self.width + 4 <= missed.len()
+                    && (0..4).all(|j| missed[i + j * self.width..i + j * self.width + 4].iter().all(|v| *v))
+                {
+                    return Err("missing structural step");
+                }
+            }
+        }
         Ok(tiers)
     }
 }
@@ -449,10 +584,10 @@ mod tests {
             }
         });
         s.rings.push(square(40));
-        s.validate().unwrap();
+        s.validate(&[]).unwrap();
         assert_eq!(s.samples().count(), 72 * 72 - 16 * 16);
         assert_eq!(
-            s.fit(),
+            s.fit(false),
             Ok(vec![Tier {
                 parent: None,
                 top: 567,
@@ -470,8 +605,8 @@ mod tests {
                 192
             }
         });
-        s.validate().unwrap();
-        let t = s.fit().unwrap();
+        s.validate(&[]).unwrap();
+        let t = s.fit(false).unwrap();
         assert_eq!(t.len(), 2);
         assert_eq!((t[0].top, t[1].top, t[1].parent), (192, 610, Some(0)));
         assert_eq!(t[1].ring.len(), 4);
@@ -491,8 +626,8 @@ mod tests {
             (100..=300, 0..=200) => 600,
             _ => 218,
         });
-        s.validate().unwrap();
-        let t = s.fit().unwrap();
+        s.validate(&[]).unwrap();
+        let t = s.fit(false).unwrap();
         assert_eq!(t.len(), 4);
         let cap = t.iter().find(|t| t.top == 691).unwrap();
         assert_eq!(t[cap.parent.unwrap()].top, 600);
@@ -516,11 +651,19 @@ mod tests {
     }
 
     #[test]
+    fn retracing_the_same_ring_is_invalid() {
+        let mut ring = square(100);
+        ring.extend(square(100));
+        ring.extend(square(100));
+        assert!(grid(ring, |_, _| 480).validate(&[]).is_err());
+    }
+
+    #[test]
     fn malformed_or_missing() {
         for ring in [vec![], vec![[0, 0], [50, 50], [0, 50], [50, 0]], square(201)] {
-            assert!(grid(ring, |_, _| 500).validate().is_err());
+            assert!(grid(ring, |_, _| 500).validate(&[]).is_err());
         }
-        assert!(grid(square(100), |_, _| i16::MIN).validate().is_err());
+        assert!(grid(square(100), |_, _| i16::MIN).validate(&[]).is_err());
     }
 
     #[test]
@@ -529,7 +672,7 @@ mod tests {
             square(180),
             |x, z| if x.abs().max(z.abs()) < 30 { i16::MIN } else { 532 },
         );
-        assert!(s.validate().is_err());
+        assert!(s.validate(&[]).is_err());
         let mut s = grid(square(180), |x, z| {
             if x.abs().max(z.abs()) < 220 && (x < -90 || z < -90) {
                 550
@@ -537,8 +680,8 @@ mod tests {
                 220
             }
         });
-        s.validate().unwrap();
-        assert!(s.fit().is_err());
+        s.validate(&[]).unwrap();
+        assert!(s.fit(false).is_err());
     }
 
     #[test]
@@ -550,10 +693,51 @@ mod tests {
                 463 + ((x + z).rem_euclid(7) - 3) as i16
             }
         });
-        s.validate().unwrap();
-        let model = s.fit().unwrap();
+        s.validate(&[]).unwrap();
+        let model = s.fit(false).unwrap();
         assert_eq!(model.len(), 1);
         assert_eq!(model[0].top, 463);
-        assert_eq!(model, s.fit().unwrap());
+        assert_eq!(model, s.fit(false).unwrap());
+    }
+
+    #[test]
+    fn adjacent_three_metre_strip_is_not_a_tower() {
+        let mut s = grid(square(160), |x, _| if x > 260 { 600 } else { 300 });
+        let other = vec![vec![[160, -160], [200, -160], [200, 160], [160, 160]]];
+        assert_eq!(s.validate(&[other]), Err("upper level continues across shared wall"));
+    }
+
+    #[test]
+    fn calibrated_crown_and_plant_keep_the_survey() {
+        let mut s = grid(square(160), |x, z| {
+            if x.abs() < 60 && z.abs() < 100 {
+                602
+            } else if x.abs().max(z.abs()) > 290 {
+                583
+            } else {
+                570
+            }
+        });
+        s.validate(&[]).unwrap();
+        let t = s.fit(true).unwrap();
+        assert!(t[0].ring.is_empty());
+        assert_eq!(t.len(), 2);
+        assert!((570..=573).contains(&t[0].top));
+        assert_eq!(t[1].top, 602);
+    }
+
+    #[test]
+    fn crown_cannot_erase_a_lower_wing() {
+        let mut s = grid(square(160), |x, _| if x < -200 { 190 } else { 708 });
+        s.validate(&[]).unwrap();
+        assert!(s.fit(true).is_err());
+    }
+
+    #[test]
+    fn broad_shaft_can_share_a_wall_with_a_neighbour() {
+        let mut s = grid(square(160), |x, _| if x > 0 { 600 } else { 300 });
+        let other = vec![vec![[160, -160], [200, -160], [200, 160], [160, 160]]];
+        s.validate(&[other]).unwrap();
+        assert_eq!(s.fit(false).unwrap().len(), 2);
     }
 }

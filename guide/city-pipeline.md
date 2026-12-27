@@ -356,22 +356,6 @@ For a new city, start with parcel and terrain coverage. Use measurements to deci
 2. **Ordinary houses.** `core/src/bay/mod.rs` carries windows around faceted bays and recessed porches and recognises bays already traced in a footprint. `street_detail.py` and `page/march.ts` use the available material evidence for surfaces such as painted stucco. Footprints and lidar establish positions and heights. Exact window layout, wall colour and door position need a photograph matched to the parcel. For a measured wall colour or finish, check the proposed field on a separate street photograph. Supply the reviewed fields and their solved camera positions with `release.py --facades FILE`. The [release procedure](/sf-release#bay1-a-tile) describes how the fields reach a near tile.
 3. **Landmarks.** Register the footprint, source and parts in `sf/heroes.json`. The offline baker (`sf/landmark-baker/src/heroes.rs`) compiles features such as arches, ribbed domes, pagoda eaves and arched footbridges into streamed `LND1` packs read by `core/src/landmarks.rs`. After a rule changes, `node engine/sf/bake-landmarks.mjs` writes the pack, the Golden Gate's probe table and the far tiles that ship with the page. The `landmark-baker` job in CI runs the rules' own tests and fails where the committed files are not what the rules make (`engine/test/landmark-pack.mjs`, `engine/test/far-own.mjs`) or the page would lay the bridge's roadway off the core's line (`engine/test/span-deck.mjs`). Give each part only the area it occupies. Fort Point sits beneath the Golden Gate Bridge’s south arch. The Japanese Tea Garden leaves its mapped Gift Shop and Temple Gate to the ordinary building layer. The Dry Landscape Garden’s gravel bed and two interior features follow the park’s site plan, fitted to six mapped landmarks. Their relief and materials are estimated from the operator’s photograph. The Botanical Garden leaves its County Fair Building and ticket kiosk there too. Near and distant ground share the mapped shorelines. Use `sf/landmark-tiles.mjs` to include the terrain at both ends of a bridge.
 
-### Offline tower setbacks
-
-For the private development split, compare measured tower levels with the original core before considering a replacement. Run from the repository root with an existing private output directory. Supply the native executable path, offline core, pinned survey directory containing the current release pointer, development census, matching height facts and output directory in that order.
-
-```sh
-rustc --edition=2024 -O engine/core/examples/tower_tiers.rs -o "$OUT/tower_tiers"
-node engine/core/examples/tower_tiers.mjs "$OUT/tower_tiers" "$WASM" "$SF" "$CENSUS" "$FACTS" "$OUT"
-node --test engine/core/examples/tower_tiers.test.mjs
-```
-
-The tool reads only eligible development outlines in the two bands starting at 24 and 40 metres. It checks the release and near-tile digests, joins half-metre returns from the owning tiles, and masks courtyards before measuring levels. Connected high patches vote for cuts parallel to the longest supporting wall and perpendicular to it. Every resulting polygon must lie entirely within its parent. The fitter allows up to eight tiers and a 512 by 512 sample crop. It declines complex setbacks, overlapping shafts and poorly observed interiors.
-
-The private **tiers.json** lists absolute decimetre heights and horizontal coordinates. An empty root ring keeps the full surveyed footprint with its holes. Each child names the index of an earlier support. **refusals.json** records where to keep the original. The comparison uses the same interior survey returns for the candidate and the raw core with roof fitting disabled. It requires lower mean absolute error, fewer broken deck samples, no reduction in returns within one metre and no increase in errors over five metres. The largest connected loss may cover at most 3% of the observed area and cannot exceed the raw core’s loss. This massing screen can still miss narrow ledges and small plant. Check those separately before using a proposal.
-
-The evidence records summed absolute error in decimetres, counts within one metre and beyond five metres, and overlap above 40 metres. The separate interpolation check withholds one square metre in nine, refits, and reports sample count, nearest-return and fitted absolute error sums, then both within-metre counts. It measures uncertainty within the same scan. No photographs, runtime settings or city assets change.
-
 Offline single-square refit experiments (`engine/bay/north_beach.py`) can test near-tile parcel splitting and roof sections on one square without modifying the published release. A second parcel needs at least 15% of the footprint, a sustained metre of roof step at the shared boundary and two distinct roof sections. A slope or a strip too narrow for a house stays intact. Each section uses its own interior lidar returns. The median grade along the entrance edge approximates the doorstep. The bake checks the recorded floors against the resulting height and uses a period estimate where the count is missing or implausible. A 25-foot front leaves room for a door beside a bay. Measured colours take priority over the period palette.
 
 Local frontage trials (`engine/bay/frontage_trial.py`) compare two copies of the same refit with hand-written photo notes off. They project nearby shops onto street-facing walls and reserve room for existing doors, stairs and garages first. Each tenant gets a stretch of wall under the same roof. A shop on one side of a corner leaves the other side alone. Both copies use the same survey for ground levels, building age and floor spacing. Each tile containing that building gets the same intervals, measured from the same corners.
@@ -387,6 +371,26 @@ Test a general house rule on streets outside the block used to develop it. Inclu
 On a mixed-use wall, test the same building with and without the new tenants. A shop needs to appear in its assigned section while each old entrance keeps its stairs, doorway and clear approach. [Check the fitted faces and wall cells](https://github.com/voxelwright/voxelwright/blob/main/engine/bay/README.md#check-neighbouring-entrances-1436) before comparing the street views. A count alone can miss a lost door when another appears elsewhere. Keep the independent street comparisons free of hand-entered photo notes.
 
 The near-tile cutter uses measured cross sections for two pitched fronts on 36th Avenue. It matches a directed edge in each DataSF footprint and writes the contour into the half-metre height grid. The source records in `engine/bay/sf-roof-fronts.json` identify the corresponding OSM buildings and lidar square. [Northern footprint](https://www.openstreetmap.org/way/285266662) · [Southern footprint](https://www.openstreetmap.org/way/285266687)
+
+### Offline tower setbacks
+
+For the private development split, compare measured tower levels with the original core before considering a replacement. Run from the repository root with an existing private output directory. Supply the native executable path, offline core, pinned survey directory containing the current release pointer, development census, matching height facts and output directory in that order.
+
+```sh
+rustc --edition=2024 -O engine/core/examples/tower_tiers.rs -o "$OUT/tower_tiers"
+node engine/core/examples/tower_tiers.mjs "$OUT/tower_tiers" "$WASM" "$SF" "$CENSUS" "$FACTS" "$OUT"
+node engine/core/examples/tower_tiers.test.mjs
+```
+
+The tool checks the 78 development outlines at least 40 metres tall and the 374 in the 24 to 40 metre band. It verifies the release and near-tile digests, joins half-metre returns from the owning tiles, and excludes canopy, courtyards and samples claimed by a neighbour. Connected high patches vote for cuts parallel and perpendicular to the longest supporting wall. Every resulting polygon must lie entirely within its parent. The fitter allows up to eight tiers and a 512 by 512 sample crop.
+
+The private **tiers.json** lists absolute decimetre heights and horizontal coordinates. An empty root ring keeps the full surveyed footprint including holes. Each child names the index of an earlier support. **refusals.json** records where to keep the original. **provenance.json** identifies the inputs and executables by digest.
+
+The podium fit must reduce mean absolute error against both core settings, with roof fitting enabled and disabled. It must keep the major decks and cannot increase the largest connected area displaced by a metre or more. Even an improvement can still miss ledges. The screen limits that loss to 3% of the observed area.
+
+The second fit keeps the original outline under a dominant level and can raise smaller measured crowns. It refuses a missing five-metre step over a two-metre square. On adjacent returns within 30 cm of one another, it counts pairs drawn at exactly the same height with both ends within one metre of the survey. A crown must gain at least five percentage points of these pairs over raw and two over the default core. It can increase mean height error by up to 70 cm, with a 1.2 metre absolute limit. Its largest connected loss may cover up to 8% of the observed area. Review these massing proposals before use. A flatter roof does not establish the shape of the plant on it.
+
+Evidence includes summed absolute error in decimetres, counts within one metre and beyond five metres, and overlap at the measured steps. Three refits withhold one square metre in nine on different offsets. The interpolation check reports sample count, nearest-return and fitted absolute error sums, then both within-metre counts. These samples share a scan. They measure sensitivity to missing data. No photographs, runtime settings or city assets change.
 
 ## Place and check a landmark
 
