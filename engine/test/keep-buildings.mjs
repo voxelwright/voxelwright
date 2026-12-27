@@ -321,14 +321,17 @@ export function readWalks({ inputs: stood, log, summary }, inputs, routes, { exp
     out.set(w.id, validateWalkRecord(w, inputs, routes, out, { expectedSet, digest, requireInputs: Boolean(expectedList), label }))
     outcomes[w.outcome] = (outcomes[w.outcome] ?? 0) + 1
     if (w.outcome === 'passed') { if (w.floors > 1) upstairs++; if (w.floors > tallest) tallest = w.floors }
-    else stoppedById.set(w.id, { id: w.id, outcome: w.outcome })
+    else {
+      const { id, outcome, floors, top, stopped: s, cheats } = w
+      stoppedById.set(id, JSON.parse(JSON.stringify({ id, outcome, floors, top, ...(s ? { stage: s.stage, feet: s.feet, toward: s.toward, met: s.met, at: s.at, kind: s.kind, headroom: s.headroom } : {}), ...(cheats ? { cheats } : {}) })))
+    }
     if (typeof w.ticks === 'number') ticks += w.ticks
   }
   const stopped = expectedList ? expectedList.filter((id) => stoppedById.has(id)).map((id) => stoppedById.get(id)) : [...stoppedById.values()]
   if (out.size !== summary.walked) fail(`the summary of ${label} counts ${summary.walked} walks, and the log has ${out.size}`)
   if ((expectedList || summary.outcomes !== undefined) && !isDeepStrictEqual(summary.outcomes, outcomes)) fail(`the summary of ${label} disagrees with the log outcomes`)
   if ((expectedList || summary.upstairs !== undefined) && (summary.upstairs !== upstairs || summary.tallest !== tallest || summary.ticks !== ticks)) fail(`the summary of ${label} disagrees with the log totals`)
-  if ((expectedList || summary.stopped !== undefined) && (!Array.isArray(summary.stopped) || summary.stopped.length !== stopped.length || !summary.stopped.every((s, i) => s && s.id === stopped[i].id && s.outcome === stopped[i].outcome))) fail(`the summary of ${label} disagrees with the log failures`)
+  if ((expectedList || summary.stopped !== undefined) && !isDeepStrictEqual(summary.stopped, stopped)) fail(`the summary of ${label} disagrees with the log failures`)
   if (expectedList) {
     for (const key of expectedList) if (!out.has(key)) fail(`${key} is not walked in ${label}: run walks first`)
     if (again !== null) {

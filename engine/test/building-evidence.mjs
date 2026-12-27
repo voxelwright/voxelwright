@@ -620,8 +620,16 @@ test('decide refuses missing, mixed, incomplete, tampered, overlapping, duplicat
     return JSON.stringify({ ...s, again: [{ ...s.again[0], same: 'false' }] })
   }, /no walk came out the same/)
 
-  // Contradictory summary outcomes (e.g. changing {"passed":1} to {"blocked":1} while keeping log hash) are refused.
+  // Contradictory summary outcomes and altered/stripped summary.stopped failure details are refused.
   mutateFile('walks-1-of-2/summary.json', (b) => JSON.stringify({ ...JSON.parse(b), outcomes: { blocked: 1 } }), /disagrees with the log/)
+  mutateFile('walks-2-of-2/summary.json', (b) => {
+    const s = JSON.parse(b)
+    return JSON.stringify({ ...s, stopped: [{ ...s.stopped[0], stage: 'door' }] })
+  }, /disagrees with the log failures/)
+  mutateFile('walks-2-of-2/summary.json', (b) => {
+    const s = JSON.parse(b)
+    return JSON.stringify({ ...s, stopped: [{ id: s.stopped[0].id, outcome: s.stopped[0].outcome }] })
+  }, /disagrees with the log failures/)
 
   // Extra whitespace in a route line (which openPlans accepts) still passes both unsharded and sharded decide.
   const spaced = city(t, [A], { walls: survey(read(A)), floors: survey(access(A)) })
