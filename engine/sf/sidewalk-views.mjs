@@ -108,7 +108,8 @@ try {
   })
   page.on('response', response => {
     const file = new URL(response.url()).pathname.split('/').pop()
-    const key = /^core-[a-f0-9]+\.wasm$/.test(file) ? 'wasm' : /^(kerbs|marks)\.bin$/.test(file) ? file.split('.')[0] : null
+    const key = /^core-[a-f0-9]+\.wasm$/.test(file) ? 'wasm'
+      : /^rules(?:-[a-f0-9]{64})?\.bin$/.test(file) ? 'rules' : /^(kerbs|marks)\.bin$/.test(file) ? file.split('.')[0] : null
     if (key && response.ok() && !fetched.has(key)) fetched.set(key, response.body().then(digest, err => errors.push(err.message)))
   })
   const first = list[0]
@@ -136,7 +137,7 @@ try {
     if (info.release !== identity.release || info.width !== width || info.height !== height ||
         info.eye.some((v, i) => Math.abs(v - shot.at[i] * 10) > 0.01) || Math.abs(360 * Math.atan(info.tanHalf) / Math.PI - shot.fov) > 1e-4 ||
         info.hour !== shot.hour || info.rain !== shot.rain) throw Error('Camera mismatch ' + JSON.stringify({ shot, info }))
-    for (const key of ['wasm', 'kerbs', 'marks']) {
+    for (const key of ['wasm', 'rules', 'kerbs', 'marks']) {
       if (await fetched.get(key) !== identity[key]) throw Error('Unverified runtime asset ' + key)
     }
     const performance = values.measure ? await measure(page) : undefined

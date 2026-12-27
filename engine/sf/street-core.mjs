@@ -18,7 +18,10 @@ export function streetCore(dist, { worker = false } = {}) {
   const sf = join(dist, 'sf'), pointer = JSON.parse(readFileSync(join(sf, 'current.json')))
   const manifest = join(sf, pointer.manifest), bytes = readFileSync(manifest)
   if (digest(bytes) !== pointer.release) throw Error('Stale city manifest')
-  const level = JSON.parse(bytes).levels.find(l => l.level === 0)
+  const { levels, buildings } = JSON.parse(bytes)
+  if ((pointer.buildings || buildings) && (pointer.buildings !== 1 || buildings?.version !== 1 ||
+    buildings.rulesSha256 !== pointer.rulesSha256)) throw Error('Building rules differ from the city release')
+  const level = levels.find(l => l.level === 0)
   const files = readdirSync(join(dist, 'assets')).filter(name => /^core-[a-f0-9]{8}\.wasm$/.test(name))
   if (files.length !== 1) throw Error('Expected one built SF core')
   const wasm = readFileSync(join(dist, 'assets', files[0])), hash = digest(wasm)
@@ -48,7 +51,7 @@ export function streetCore(dist, { worker = false } = {}) {
     api.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(to.z - at.z, to.x - at.x) * 1e6))
   }
   if (!installMarks(api, worker ? load('marks-squares.bin') : marks, worker)) throw Error('Rejected street marks')
-  const identity = { release: pointer.release, wasm: hash, kerbs: digest(kerbs), marks: digest(marks) }
+  const identity = { release: pointer.release, rules: pointer.rulesSha256, wasm: hash, kerbs: digest(kerbs), marks: digest(marks) }
   const held = new Map()
   const times = { cook: [], load: [], tileBytes: [], walkBytes: [] }
   function area(x, z, radius = 700) {

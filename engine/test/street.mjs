@@ -436,6 +436,7 @@ if (parts.includes('walks')) {
   const banks = [
     [[532062, 709333], [532151, 709499], [532175, 709548], [532253, 709722], [532248, 709955], [532260, 710104]],
     [[521921, 749998], [522039, 749988], [522192, 749936]],
+    [[521912, 729689], [521961, 729940]],
   ].flatMap((line, i) => line.slice(1).map(([a, b], j) => {
     const [x, z] = line[j], length = Math.hypot(a - x, b - z)
     return { name: `bank-${i}-${j}`, bank: [x, z, (a - x) / length, (b - z) / length, 0, length, 17], landings: [] }
@@ -443,8 +444,19 @@ if (parts.includes('walks')) {
   const { count: gaps, stats: bank } = audit(dist, banks)
   check(bank.blocked90Cm.n === banks.length && !gaps.blocked90Cm && !gaps.missing && !gaps.under12Dm && !gaps.gapsDm,
     `continuous pavement through the cuts (${gaps.missing} missing, ${gaps.under12Dm} pinches, ${gaps.gapsDm} missing decimetres)`)
-  check(bank.stepMm.n > 900 && bank.stepMm.max <= 25 && bank.lateralStepMm.max <= 25 && bank.revealErrorMm.max <= 30,
+  check(bank.stepMm.n > 1100 && bank.stepMm.max <= 25 && bank.lateralStepMm.max <= 25 && bank.revealErrorMm.max <= 30,
     `banks and tile edges (n=${bank.stepMm.n}, worst longitudinal ${mm(bank.stepMm.max)}, transverse ${mm(bank.lateralStepMm.max)}, curb error ${mm(bank.revealErrorMm.max)})`)
+
+  // The street fit passes under a raised stair. It used to win at
+  // the edge of the flight and pull contact almost a metre below it.
+  const { streetCore } = await import('../sf/street-core.mjs')
+  const { api, area } = streetCore(dist)
+  const x = 482089.64, z = 680420.84
+  area(x, z, 360)
+  const foot = api.feet_at(Math.floor(x), Math.floor(z))
+  const stair = api.world_road_top(x, z, foot)
+  check(foot > 1 && Math.abs(foot - stair) < 0.01 && (api.top_at(Math.floor(x), Math.floor(z)) & 15) === 7,
+    `street reconstruction leaves a raised tread at its voxel height (${mm(100 * Math.abs(foot - stair))} error)`)
 }
 
 if (parts.includes('shots')) {
