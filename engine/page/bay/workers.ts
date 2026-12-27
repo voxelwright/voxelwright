@@ -81,8 +81,8 @@ export function createWorkers(
         try { port1.postMessage({ id, body } satisfies Said) } finally { release() }
       } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
     }
-    const give = (levels: Level[], h: Landmark[], sq: TileBuffer | null, kb: TileBuffer | null, br: TileBuffer | null, lm: TileBuffer | null, lmBoxes: LandmarkBox[] | null, tn: TileBuffer | null, rl: TileBuffer | null, ackPacks: boolean) =>
-      worker.postMessage({ tiles: port2, ...(ackPacks ? { ackPacks: true } : {}), ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br, landmarks: lm, landmarkBoxes: lmBoxes, tunnels: tn, rules: rl, buildingRules: packs.buildingRules, buildingInputs: packs.buildingInputs }, [port2])
+    const give = (levels: Level[], h: Landmark[], sq: TileBuffer | null, kb: TileBuffer | null, br: TileBuffer | null, lm: TileBuffer | null, lmBoxes: LandmarkBox[] | null, tn: TileBuffer | null, rl: TileBuffer | null, shelf: string | undefined, ackPacks: boolean) =>
+      worker.postMessage({ tiles: port2, ...(ackPacks ? { ackPacks: true } : {}), ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br, landmarks: lm, landmarkBoxes: lmBoxes, tunnels: tn, rules: rl, buildingRules: packs.buildingRules, buildingInputs: packs.buildingInputs, buildingShelf: shelf }, [port2])
     // Hand levels, landmarks, marked squares, surveyed kerbs, bridges, streamed landmark/tunnel/rule packs once from the page so workers never duplicate /bay/ fetches (#82, #228, #1505).
     // Start the 1 Hz ping watchdog only after `port2` is transferred so slow bootstrap or metadata fetches never kill healthy workers (#330).
     // On non-isolated phones (`!canShareBuffer()`), serialize the static-pack structured-clone handoff one worker
@@ -91,7 +91,7 @@ export function createWorkers(
     mainPackReleaseGuard.beginHandoff()
     const runHandoff = async () => {
       try {
-        const [levels, h, sq, kb, br, lm, lmBoxes, tn, rl] = await Promise.all([
+        const [levels, h, sq, kb, br, lm, lmBoxes, tn, rl, shelf] = await Promise.all([
           env.STREAM ? where().then((s) => s.levels, () => LEVELS) : Promise.resolve(LEVELS),
           env.ON ? heroes() : Promise.resolve([]),
           env.ON && FRAME === '10n4250' ? markedSquares() : Promise.resolve(null),
@@ -101,9 +101,10 @@ export function createWorkers(
           env.ON && FRAME === '10n4250' ? landmarkDemandBoxes() : Promise.resolve(null),
           env.ON && FRAME === '10n4250' ? streamedTunnels() : Promise.resolve(null),
           env.ON && FRAME === '10n4250' ? streamedRules() : Promise.resolve(null),
+          packs.shelf(),
         ])
         if (terminated) return
-        give(levels, h, sq, kb, br, lm, lmBoxes, tn, rl, serializePhoneHandoff)
+        give(levels, h, sq, kb, br, lm, lmBoxes, tn, rl, shelf, serializePhoneHandoff)
         // Silence is counted in pings gone unanswered, a second apart, not in time: a page whose timers slept (a tab in the
         // background) or whose own thread stalled sends none meanwhile, so it does not take its workers for gone.
         ping = setInterval(() => { if (entry.owed) entry.missed++; entry.owed = true; port1.postMessage({ ping: 1 }) }, 1000)

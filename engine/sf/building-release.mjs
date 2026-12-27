@@ -1,10 +1,10 @@
 // Optional survey-bound geometry. Rules alter collision, saved edits and the
 // skyline, so players with the old release must get a different world key.
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { mergedFar, placeFarDelta } from './far/delta.mjs'
-import { BUILDING_INPUTS, checkBuildings } from '../page/building-inputs.ts'
+import { BUILDING_INPUTS, boundFiles, checkBuildings } from '../page/building-inputs.ts'
 import { placeLandmarks } from './landmarks.mjs'
 import { give, openCore } from './houses.mjs'
 
@@ -103,6 +103,20 @@ export function bindBuildings(sf, pointer, manifest, { rulesSha256, coreSha256, 
   writeFileSync(join(to, 'manifest.json'), bytes, { flag: 'wx' })
   Object.assign(manifest, listing, { buildings })
   Object.assign(pointer, { release, manifest: `releases/${release}/manifest.json`, rulesSha256, buildings: 1 })
+}
+
+/**
+ * Keeps every file the release names under the release itself (`releases/<release>/bay/`), where no later build writes
+ * and a deploy carries it on with the tiles. `bay` still has them for whoever asks as before. Called once all are written.
+ */
+export function shelveInputs(sf, pointer, manifest, bay) {
+  const to = join(sf, 'releases', pointer.release, 'bay')
+  mkdirSync(to)
+  for (const [name, digest] of Object.entries(boundFiles(manifest.buildings))) {
+    const bytes = readFileSync(join(bay, name))
+    if (sha(bytes) !== digest) throw Error(`${name} changed after the building release was bound to it`)
+    writeFileSync(join(to, name), bytes, { flag: 'wx' })
+  }
 }
 
 /** Prove that the selected geometry attaches to every real copy, including

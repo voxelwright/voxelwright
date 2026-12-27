@@ -215,6 +215,14 @@ async function boundWorlds() {
   assert.equal(await (await s.fetch('/bay/places.json')).text(), String(PLACES))
   writeFileSync(join(A, 'bay', 'places.json'), 'another'); assert.equal((await s.ask('/bay/places.json')).status, 404)
   writeFileSync(join(A, 'bay', 'places.json'), PLACES); assert.equal((await s.ask('/bay/places.json')).status, 200)
+  // A page finds everything the release is bound to under the release itself, and nothing by any other name.
+  const shelf = `/release/releases/${a}/bay/`, at = async (name) => { const r = await s.fetch(shelf + name); return r.ok ? Buffer.from(await r.arrayBuffer()) : null }
+  for (const [name, bytes] of Object.entries({ ...WHOLE, ...ruled, 'places.json': PLACES })) assert.deepEqual(await at(name), Buffer.from(bytes), name)
+  for (const name of ['map.bin', 'rules.bin', 'constructor', '..%2fmanifest.json', '%2e%2e%2fmanifest.json', '%2e%2e%2f%2e%2e%2f%2e%2e%2fcurrent.json']) assert.equal(await at(name), null, name)
+  // The folder's next build has other shops at /bay/: this server's stay under its release.
+  mkdirSync(join(A, 'sf', 'releases', a, 'bay')); writeFileSync(join(A, 'sf', 'releases', a, 'bay', 'places.json'), PLACES)
+  writeFileSync(join(A, 'bay', 'places.json'), 'another'); assert.deepEqual(await at('places.json'), PLACES); assert.equal((await s.ask('/bay/places.json')).status, 200)
+  writeFileSync(join(A, 'bay', 'places.json'), PLACES); rmSync(join(A, 'sf', 'releases', a, 'bay'), { recursive: true })
   // While it runs: a mark left by a lost realm is not written over, and a sleeping realm is looked at again.
   writeFileSync(join(loft, 'lost.log.release.json'), JSON.stringify(mark(b)))
   const lost = await s.ask('/realms', 'POST', { by: 'check', name: 'Lost' })

@@ -15,7 +15,7 @@ import { landmarksBin } from './sf/landmarks.mjs'
 import { tunnelsBin } from './sf/tunnels.mjs'
 import { createHash } from 'node:crypto'
 import { placeRulesBin, rulesFile } from './sf/place-rules.mjs'
-import { BUILDING_INPUTS, checkBuildings } from './page/building-inputs.ts'
+import { BUILDING_INPUTS, boundFiles, checkBuildings } from './page/building-inputs.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 /** Where an address's objects are kept once checked: one folder a host. */
@@ -64,8 +64,8 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
    * something its pages have would be another world, so the start fails and the next one asks again. One that rebuilt
    * buildings are `bound` to is there and is the one their release names, on this disk as well.
    */
-  const beside = async (name, sha256 = listed.get(`bay/${name}`), bound = false) => {
-    const url = new URL(name, bay).href
+  const beside = async (name, sha256 = listed.get(`bay/${name}`), bound = false, dir = bay) => {
+    const url = new URL(name, dir).href
     if (!remote) {
       let body = null
       try { body = readFileSync(fileURLToPath(url)) } catch { /* not there */ }
@@ -102,14 +102,17 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
     const runs = await core()
     if (runs !== bound.serverCoreSha256) throw new Error(`this server runs core ${String(runs).slice(0, 12)}, and the buildings of release ${release} were built with core ${bound.serverCoreSha256.slice(0, 12)}. Run the server the city was built with, or build the city again. See "Rebuilt buildings" in guide/hosting.md`)
   }
-  const input = (name) => (bound ? beside(name, bound.inputs[name], true) : beside(name))
+  // Theirs are kept under the release itself too: `/bay/` may be the next city's by now, and a page may ask for one late.
+  const shelf = `releases/${release}/bay/`, named = bound ? boundFiles(bound) : {}
+  const own = (name) => beside(name, named[name], true, new URL(shelf, pointer).href).catch(() => beside(name, named[name], true))
+  const input = (name) => (bound ? own(name) : beside(name))
   // The landmarks and the squares the marks cover are what every core holds before it makes anything (bay.ts `prepare`).
   // A staged release has none beside it: the engine's own landmarks then, and marks the server makes from the city's graphs.
   // The manifest too, from an address: a host that does not give it fails the start here, plainly and in bounded time,
   // not a world's process later. It is then on its way to that process already (`once` holds it a minute).
   const manifest = remote ? new URL(said.manifest ?? '', pointer).href : null
   const [heroesKept, squares, marks, kerbs, bridges, landmarksKept, tunnelsKept, rulesKept, mapBin, manifested] = await Promise.all([
-    ...BUILDING_INPUTS.map(input), beside(rulesFile(said), said.rulesSha256, !!bound), beside('map.bin'),
+    ...BUILDING_INPUTS.map(input), bound ? own(rulesFile(said)) : beside(rulesFile(said), said.rulesSha256), beside('map.bin'),
     manifest && (existsSync(keptAt(cache, manifest) ?? '') ? { status: 200 } : fetchOnce(manifest)),
   ])
   if (manifested && manifested.status !== 200) throw new Error(`no release at ${pointer}: its manifest did not come (${manifested.status === 503 ? `nothing came in ${FETCH_MOST / 1000} s, or the host could not be reached` : manifested.status})`)
@@ -130,6 +133,7 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
   // A pointer that says nothing of buildings is of an ordinary release, or does not agree with its manifest.
   if (!bound) await rebuilt({ said, release, pointer, read })
   const realm = JSON.parse(readFileSync(join(here, 'sf', 'realm.json'), 'utf8'))
+  const held = { 'heroes.json': heroes, 'marks-squares.bin': squares, 'marks.bin': marks, 'kerbs.bin': kerbs, 'bridges.bin': bridges, 'landmarks.bin': landmarks, 'tunnels.bin': tunnels, [rulesFile(said)]: rules }
   return {
     /** The release again if its buildings were rebuilt, checked, else null: a world made on it is replayed on no other (serve/world-file.mjs `bindRelease`). */
     buildings: bound && release,
@@ -137,7 +141,7 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
     /** An object the release lists, by its path in the manifest, checked (page/bay.ts `listed`), where this process reads an address's release itself: null till then. */
     listed: null,
     /** The shops and plazas (`bay/places.json`) of rebuilt buildings, read and checked as a page asks for them, since no world does. Null on any other release: the page server makes its own. */
-    places: bound && (() => beside('places.json', bound.placesSha256, true)),
+    places: bound && (() => own('places.json')),
     /** Where one arrives: `--arrive x,y,z,yaw`, else the SF realm's own record (sf/realm.json). */
     arrive: arrive ?? realm.arrive,
     /** An object a page asks for under `/release/`: the pointer, or one of the pinned release's own. Null for anything else. */
@@ -145,6 +149,12 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
       if (rest === 'current.json') return bytes
       // Plain names under the pinned release only: no step up, no escapes, no backslash (`read` is bounded as well).
       if (!rest.startsWith(`releases/${release}/`) || !/^[A-Za-z0-9._/-]+$/.test(rest) || rest.split('/').some((part) => part === '..' || part === '.' || part === '')) return null
+      // What rebuilt buildings are bound to, by its name alone: the bytes this server checked and holds, or reads now.
+      if (bound && rest.startsWith(shelf)) {
+        const name = rest.slice(shelf.length)
+        if (name === 'places.json') return this.places().catch((e) => { console.error(e.message); return null })
+        return Object.hasOwn(named, name) ? held[name] : null
+      }
       // From an address: the manifest (kept on disk once checked), or only what it lists, through bay.ts (`listed`, set by
       // serve.mjs), checked as tiles are and so kept on disk once. Nothing else is asked of the host.
       if (remote) {

@@ -1,6 +1,6 @@
 import { LOCAL } from '../local.ts'
 import { MAX_MARK_BYTES, releaseBuffer } from '../wasm.ts'
-import { inputsWhole, type BuildingInputs } from '../building-inputs.ts'
+import { inputsWhole, isBoundFile, type BuildingInputs } from '../building-inputs.ts'
 import type { Source } from './manifest.ts'
 import { canShareBuffer, digest, toShared, type Landmark, type StreamContext, type TileBuffer } from './context.ts'
 import { computeLandmarkBoxes, createLandmarkDemandStore, type LandmarkBox, type LandmarkDemandStore } from './landmark-demand.ts'
@@ -48,15 +48,36 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     if (await digest(bytes instanceof ArrayBuffer ? bytes : new Uint8Array(bytes).slice().buffer) !== named) throw new Error(`${name} is not the one this city's release names`)
   }
   /**
+   * Where a rebuilt city's own files stay when a later build puts its own at `/bay/` (building-inputs.ts `boundFiles`):
+   * beside its manifest. Undefined for an ordinary city, and for the landing, whose cut of them is its own.
+   */
+  const shelf = async (): Promise<string | undefined> => {
+    if (!env.owns) { await portReady; return packs.buildingShelf }
+    if (!mayRequire() || LOCAL?.bay?.cut) return
+    const { buildingRules, manifest } = await where()
+    return buildingRules && manifest ? new URL('bay/', manifest).href : undefined
+  }
+  /** Where a file is asked for first: on that shelf where the page's own pin says so, without waiting for the manifest, else in `/bay/`. */
+  const at = (name: string): string => {
+    const pin = env.owns && !WORLD && LOCAL?.release && !LOCAL.bay?.cut ? LOCAL.pinned : undefined
+    return pin?.buildings && isBoundFile(name) ? new URL(`bay/${name}`, new URL(pin.manifest, new URL(LOCAL!.release!, location.href))).href : `${BASE}${name}`
+  }
+  /**
    * What came for a file beside the tiles (null: nothing), as an ordinary city takes it. A rebuilt city takes the one its
-   * release names and no other: a cache may still hold an older one at that address, so it is asked for once more by its
-   * digest, and then it is an error, never a city without it.
+   * release names and no other: `/bay/` or a cache may hold another city's by now, so it is asked for on the release's
+   * own shelf, then in `/bay/` past any cache, and then it is an error, never a city without it.
    */
   const theOne = async (name: string, bytes: ArrayBuffer | null, named: string | undefined): Promise<ArrayBuffer | null> => {
     if (!named || (bytes && await digest(bytes) === named)) return bytes
-    const again = await readTimed(`${BASE}${name}?v=${named}`, async (r) => (r.ok ? r.arrayBuffer() : null), requests.fetchTimeout).catch(() => null)
-    await same(name, again, named)
-    return again
+    const dir = await shelf(), kept = dir && `${dir}${name}`
+    let last: ArrayBuffer | null = null
+    for (const url of [!(bytes && kept === at(name)) && kept, `${BASE}${name}?v=${named}`]) {
+      if (!url) continue
+      last = await readTimed(url, async (r) => (r.ok ? r.arrayBuffer() : null), requests.fetchTimeout).catch(() => null) ?? last
+      if (last && await digest(last) === named) return last
+    }
+    await same(name, last, named)
+    return last
   }
   /** `theOne` for the files every core takes. */
   const ours = async (name: string, bytes: ArrayBuffer | null): Promise<ArrayBuffer | null> => theOne(name, bytes, (await inputs())?.[name])
@@ -70,7 +91,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     !env.ON ? Promise.resolve([])
       : Array.isArray(LOCAL?.bay?.heroes) ? Promise.resolve(LOCAL.bay.heroes as Landmark[])
         : !env.owns ? portReady.then(() => packs.heroes ?? readTimed(`${BASE}heroes.json`, (r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => []))
-          : readTimed(`${BASE}heroes.json`, (r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => [])
+          : readTimed(at('heroes.json'), (r) => (r.ok ? (r.json() as Promise<Landmark[]>) : [])).catch(() => [])
   )
 
   /**
@@ -78,11 +99,11 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
    * are counted in frame 10n4250), so a world in another frame asks for none. Where it is missing or cannot be had, what
    * the roads look like for it is said, not left to be noticed.
    */
-  const markFile = (name: string, without: string, timeoutMs = requests.fetchTimeout, say: 'error' | 'warn' = 'error') => (env.ON && FRAME === '10n4250' ? readTimed(`${BASE}${name}`, (r) => {
+  const markFile = (name: string, without: string, timeoutMs = requests.fetchTimeout, say: 'error' | 'warn' = 'error') => (env.ON && FRAME === '10n4250' ? readTimed(at(name), (r) => {
     if (r.ok) return r.arrayBuffer()
-    console[say](`no road marks (${BASE}${name}: ${r.status}): ${without}`)
+    console[say](`no road marks (${at(name)}: ${r.status}): ${without}`)
     return null
-  }, timeoutMs).catch((e: Error) => { console[say](`no road marks (${BASE}${name}: ${e.message}): ${without}`); return null }) : Promise.resolve(null))
+  }, timeoutMs).catch((e: Error) => { console[say](`no road marks (${at(name)}: ${e.message}): ${without}`); return null }) : Promise.resolve(null))
   /** The squares the marks cover, and no segments (marks-squares.bin, 2.5 KB): what every core needs before it makes a sector. */
   let squaring: Promise<TileBuffer | null> | null = null
   // Asked three times, a second apart, before a core goes on without them: a core that missed them keeps the bake's paint
@@ -140,14 +161,14 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   const placePackFileOnce = async (name: string, without: string): Promise<{ ok: boolean; missing?: boolean; buf: ArrayBuffer | null }> => {
     if (!(env.ON && FRAME === '10n4250')) return { ok: true, buf: null }
     try {
-      return await readTimed(`${BASE}${name}`, async (r) => {
+      return await readTimed(at(name), async (r) => {
         if (r.ok) return { ok: true, buf: await r.arrayBuffer() }
         if (r.status === 404) return { ok: true, missing: true, buf: null }
-        console.error(`streamed place pack failed (${BASE}${name}: ${r.status}): ${without}`)
+        console.error(`streamed place pack failed (${at(name)}: ${r.status}): ${without}`)
         return { ok: false, buf: null }
       }, requests.fetchTimeout)
     } catch (e) {
-      console.error(`streamed place pack failed (${BASE}${name}: ${(e as Error).message}): ${without}`)
+      console.error(`streamed place pack failed (${at(name)}: ${(e as Error).message}): ${without}`)
       return { ok: false, buf: null }
     }
   }
@@ -157,10 +178,12 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
       if (res.missing && onMissing) return placePackFile(onMissing, without, onTransientFail)
       const gaveUp = tries <= 1 && !res.ok
       if (gaveUp) onTransientFail()
-      if (res.ok || gaveUp || !(env.ON && FRAME === '10n4250')) return toShared(name.startsWith('rules') ? res.buf : await ours(name, res.buf))
+      if (res.ok || gaveUp || !(env.ON && FRAME === '10n4250')) return toShared(name.startsWith('rules') ? await ownPalette(res.buf) : await ours(name, res.buf))
       await new Promise((r) => setTimeout(r, 1000))
     }
   }
+  /** `theOne` for the rules. What is wrong with others `checkedRules` says. */
+  const ownPalette = (bytes: ArrayBuffer | null) => (required ? theOne(`rules-${required}.bin`, bytes, required).catch(() => bytes) : bytes)
   let landmarksPack: Promise<TileBuffer | null> | null = null
   let landmarkStore: LandmarkDemandStore | null = null
   let landmarkBoxesCache: Promise<LandmarkBox[] | null> | null = null
@@ -376,6 +399,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
     get buildingRules() { return required },
     get buildingInputs() { return bound },
+    shelf,
     get contactMarks() { return contactMarks },
   }
 }

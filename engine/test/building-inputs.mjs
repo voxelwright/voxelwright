@@ -23,20 +23,21 @@ const BUILT = cityOf(buildings), PLAIN = cityOf(undefined)
 globalThis.location = new URL(`${origin}?bay=1`)
 const page = { getElementById: id => id === 'realm' ? { textContent: JSON.stringify({ release: 'current.json', pinned: PLAIN.pin }) } : null }
 globalThis.document = page
-let city = BUILT, host = {}, asked = []
+let city = BUILT, host = {}, asked = [], paths = []
 globalThis.fetch = async url => {
-  const at = new URL(url, origin), name = at.pathname.split('/').pop()
+  // (The page's `/bay/` is beside its own modules, here on disk.)
+  const at = new URL(url, origin), name = at.pathname.split('/').pop(), path = at.protocol === 'file:' ? `/bay/${name}` : at.pathname
   if (name.endsWith('.br')) return new Response(null, { status: 404 })
-  asked.push(name + at.search)
+  asked.push(name + at.search); paths.push(path)
   if (name === 'manifest.json') return new Response(city.manifest)
-  const bytes = name.startsWith('rules') ? rules : host[name + at.search] ?? host[name]
+  const bytes = name.startsWith('rules') ? host[path] ?? rules : host[path] ?? host[name + at.search] ?? host[name]
   return bytes ? new Response(bytes) : new Response(null, { status: 404 })
 }
 const { LOCAL } = await import('../page/local.ts')
 let copies = 0
 /** The streaming modules of a page (or worker) of its own on this city, and what its host has. */
 async function opened(on, has, search = '') {
-  city = on; host = { ...has }; asked = []; LOCAL.pinned = on.pin
+  city = on; host = { ...has }; asked = []; paths = []; LOCAL.pinned = on.pin
   globalThis.location.search = `?bay=1${search}`
   return import(`../page/bay.ts?inputs-${copies++}`)
 }
@@ -63,7 +64,7 @@ const without = name => Object.fromEntries(Object.entries(sideFiles).filter(([is
 test('the page makes a core of the very files its release names', async () => {
   const bay = await opened(BUILT, sideFiles), { got, core: made } = core()
   await bay.prepare(made); own(got)
-  assert.deepEqual(asked.filter(name => name.includes('?v=')), [`heroes.json?v=${sha('[]')}`])
+  assert.deepEqual(asked.filter(name => name.includes('?v=')), [])
   bay.runsOn(`/page/core.wasm?v=${sha('core')}`); assert.equal(await bay.buildingRelease(), BUILT.pin.release)
 })
 
@@ -144,6 +145,59 @@ test('the shops and plazas a page asks for are the release\'s own or none', asyn
   assert.equal(text(await bay.placesData()), 'any'); assert.deepEqual(asked, [name])
 })
 
+/** A city as a site has it: its manifest under its release, and there too, on this build's shelf, everything it is bound to. */
+const placed = on => ({ ...on, pin: { ...on.pin, manifest: `releases/${on.pin.release}/manifest.json` } })
+const shelfOf = on => Object.fromEntries(Object.entries({ ...sideFiles, 'places.json': placesFile, [`rules-${sha(rules)}.bin`]: rules }).map(([name, bytes]) => [`/releases/${on.pin.release}/bay/${name}`, bytes]))
+/** What the next build put at `/bay/`: other bytes under every name, and none of the rules this city had. */
+const next = Object.fromEntries([...BUILDING_INPUTS, 'places.json'].map(name => [`/bay/${name}`, Buffer.from(name === 'heroes.json' ? JSON.stringify([HERO]) : `the next city's ${name}`)]))
+
+test('a page still open on a city finds all of it after the next build replaced /bay/', () => quietly(async () => {
+  const A = placed(BUILT), text = bytes => bytes && Buffer.from(bytes).toString()
+  // Pinned in the page, or told by a server or a loose folder only once the pointer and the manifest are read.
+  for (const pinned of [true, false]) {
+    const bay = await opened(A, { ...next, ...shelfOf(A), 'current.json': Buffer.from(JSON.stringify(A.pin)) }), { got, core: made } = core()
+    if (!pinned) LOCAL.pinned = undefined
+    try {
+      await bay.prepare(made); own(got); assert.equal(got.heroes, undefined, 'the next city\'s landmarks')
+      assert.equal(text(await bay.marks()), String(sideFiles['marks.bin'])); assert.equal(text(await bay.placesData()), String(placesFile))
+      if (pinned) assert.deepEqual(paths.filter(path => path.startsWith('/bay/')), [], 'nothing of the next city was even asked for')
+    } finally { LOCAL.pinned = A.pin }
+  }
+  // With its own shelf gone as well (after the time a deploy carries it) there is no city, and never the next one's.
+  const gone = await opened(A, next)
+  await assert.rejects(gone.prepare(core().core), /not the one|missing/)
+  assert.equal(await gone.marks(), null); assert.equal(await gone.placesData(), null)
+  // What lies on the shelf is checked like anything else.
+  await assert.rejects((await opened(A, { ...next, ...shelfOf(A), [`/releases/${A.pin.release}/bay/kerbs.bin`]: Buffer.from('another') })).prepare(core().core), /kerbs\.bin is not the one/)
+  // An ordinary city has no shelf and asks for none.
+  const plain = await opened(placed(PLAIN), next), { got, core: made } = core()
+  await plain.prepare(made); assert.equal(got['kerbs.bin'], 'the next city\'s kerbs.bin'); await plain.marks(); await plain.placesData()
+  assert.deepEqual(paths.filter(path => /\/releases\/.*\/bay\//.test(path)), [])
+}))
+
+test('a landmark whose detail does not load is no ground in a rebuilt city, and an ordinary one goes on', async () => {
+  const { createResidency } = await import('../page/bay/residency.ts')
+  const box = { id: 7, minX: 0, minZ: 0, maxX: 100, maxZ: 100, replacesLot: false, steps: [1] }
+  const asks = async (buildingInputs, pack, takes = 0) => {
+    const memory = new WebAssembly.Memory({ initial: 1 }), tally = { failed: 0 }
+    let detail = pack, tiles = 0
+    const made = { memory, bay_begin() {}, bay_room: () => 8, bay_load() { tiles++; return 0 }, bay_drop() {}, world_landmark_load: () => takes }
+    const { ground } = createResidency({ STREAM: true, owns: true, DEVICE: 'phone', HOLD: { keep: [9, 9, 9], pageKeep: [9, 9, 9], bytes: 0 } },
+      { where: async () => ({ levels: [{ size: 2500, gstep: 10 }, { size: 10000, gstep: 20 }, { size: 40000, gstep: 80 }] }) }, { levels: () => [], toldKeep: [9, 9, 9] }, { tileBuild: new WeakMap() },
+      { acquireTile: async () => ({ body: new ArrayBuffer(64), release() {} }), tileCache: { isBreadcrumbTile: () => false } }, tally, [made], async () => {},
+      { buildingInputs, landmarkDemandBoxes: async () => [box], getLandmarkPack: async () => detail && detail.slice(0) })
+    const first = await ground(made, 200, 200, 300, 300, 1), before = tiles
+    detail = new ArrayBuffer(8)
+    return { first, before, tally, again: takes ? null : await ground(made, 200, 200, 300, 300, 1), tiles }
+  }
+  const lost = await asks(buildings.inputs, null)
+  assert.equal(lost.first, 'failed'); assert.equal(lost.before, 0, 'no tile was made without it'); assert.match(lost.tally.lastError, /landmark 7 did not load/)
+  assert.equal(lost.again, null, 'the next ask has it'); assert.equal(lost.tiles, 1)
+  assert.equal((await asks(buildings.inputs, new ArrayBuffer(8), -1)).first, 'failed', 'one the core refuses')
+  const { warn } = console; console.warn = () => {}
+  try { for (const [pack, takes] of [[null, 0], [new ArrayBuffer(8), -1]]) { const is = await asks(undefined, pack, takes); assert.equal(is.first, null); assert.equal(is.before, 1) } } finally { console.warn = warn }
+})
+
 test('an ordinary city takes what it finds, or goes without, as before', async () => {
   let bay = await opened(PLAIN, { ...sideFiles, 'kerbs.bin': Buffer.from('any kerbs') }), { got, core: made } = core()
   await bay.prepare(made)
@@ -200,6 +254,9 @@ test('an offline copy is whole only with each of them, as the release names it',
   const base = new URL(`releases/${BUILT.pin.release}/manifest.json`, origin), objects = [[`rules-${sha(rules)}.bin`, rules], ...Object.entries(sideFiles), ['places.json', placesFile]].map(([name, bytes]) => ({ path: `bay/${name}`, sha256: sha(bytes), bytes: bytes.length, wire: bytes.length }))
   const plan = has => planPlace({ ...JSON.parse(BUILT.manifest), offline: { manifestBytes: 1, wire: 1, objects: has } }, BUILT.pin.release, base, 'desktop')
   assert.equal(plan(objects).city.buildingRules, sha(rules))
+  // Where the page asks for them first, and downloaded once.
+  for (const o of objects) assert.equal(plan(objects).city.files[`/releases/${BUILT.pin.release}/${o.path}`], o.sha256, o.path)
+  assert.equal(new Set(plan(objects).objects.map(o => o.hash)).size, plan(objects).objects.length)
   for (const name of [...BUILDING_INPUTS, 'places.json']) {
     assert.throws(() => plan(objects.filter(o => o.path !== `bay/${name}`)), new RegExp(`missing the bound ${name}`))
     assert.throws(() => plan(objects.map(o => o.path === `bay/${name}` ? { ...o, sha256: sha('another') } : o)), new RegExp(`missing the bound ${name}`))
@@ -224,4 +281,7 @@ test('a worker makes its cores of what its page checked, and of nothing its page
   const { kerbs, ...rest } = told
   made = core(); await (await worker(rest, sideFiles)).prepare(made.core); own(made.got)
   await quietly(async () => assert.rejects((await worker(rest, { ...sideFiles, 'kerbs.bin': Buffer.from('another') })).prepare(core().core), /kerbs\.bin is not the one/))
+  // One that starts again after the next build replaced it asks where its page says the city's own files stay.
+  const A = placed(BUILT)
+  made = core(); await (await worker({ ...rest, buildingShelf: `${origin}releases/${A.pin.release}/bay/` }, { ...next, ...shelfOf(A) })).prepare(made.core); own(made.got)
 })

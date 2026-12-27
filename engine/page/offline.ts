@@ -12,7 +12,7 @@
 // release's orphans. An interrupted update leaves the old release whole.
 //
 // Yield to near terrain before each foreground object or the handoff to the browser’s transfer scheduler.
-import { BUILDING_INPUTS, inputsWhole, type Buildings } from './building-inputs.ts'
+import { BUILDING_INPUTS, boundFiles, inputsWhole, type Buildings } from './building-inputs.ts'
 import { FINEST_BAND, FINEST_BAND_MAX, PHONE_DETAIL_MAX } from './far-stream.ts'
 import { backgroundPlace, discardTransfer } from './background-place.ts'
 import { fetchWireCopy, readStored } from './stored.ts'
@@ -92,6 +92,8 @@ function installedRules(manifest: Manifest, base: URL, files: Record<string, str
   if (!inputsWhole(inputs)) throw new Error('City release does not name the files its buildings are bound to')
   const named: Record<string, string | undefined> = { ...inputs, 'places.json': manifest.buildings.placesSha256 }
   for (const name of [...BUILDING_INPUTS, 'places.json']) if (!named[name] || files[new URL(`../../../bay/${name}`, base).pathname] !== named[name]) throw new Error(`City inventory is missing the bound ${name}`)
+  // The same files, not kept twice, where the page asks first (page/bay/packs.ts `at`).
+  for (const [name, sha256] of Object.entries(boundFiles(manifest.buildings as Buildings))) files[new URL(`bay/${name}`, base).pathname] = sha256
   return hash
 }
 

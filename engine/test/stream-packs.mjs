@@ -142,7 +142,7 @@ if (loose) {
   }
   const missing = await import('../page/bay.ts?bound-missing')
   await assert.rejects(missing.applyPlacePacks(core()), /required building rules/)
-  assert.deepEqual(requests, [`rules-${sha(rules)}.bin`])
+  assert.deepEqual([...new Set(requests)], [`rules-${sha(rules)}.bin`])
   blob = Uint8Array.of(41)
   await assert.rejects(missing.applyPlacePacks(core()), /do not match/)
   blob = rules
@@ -200,7 +200,7 @@ if (loose) {
     assert.deepEqual(LOCAL.pinned, { version: 1, release: sha(bound), manifest: base.pathname, buildings: 1, rulesSha256: sha(rules) })
     const reopened = await import(`../page/bay.ts?installed-${label}`)
     await reopened.applyPlacePacks(core())
-    assert.deepEqual(reads, [versioned])
+    assert.deepEqual(reads, [], 'the page asks where the installed copy answers')
     assert.equal(loaded.at(-1), 42)
     reopened.runsOn(`/page/core.wasm?v=${sha('core')}`)
     assert.equal(await reopened.buildingRelease(), sha(bound), 'its saved edits belong to the installed city')
