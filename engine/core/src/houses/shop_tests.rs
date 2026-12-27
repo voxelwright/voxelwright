@@ -971,3 +971,49 @@ fn fitted_return_leaves_unfurnished_corners_alone() {
         assert_eq!(deep_house_fingerprint(&make(&lot)), 0x1cee_10cb_a086_e614);
     }
 }
+
+#[test]
+fn fitted_return_keeps_daylight_above_a_rising_street() {
+    let lot = sloping_return([300, 375, 450, 525, 600, 675, 750, 825, 900]);
+    for (site, side) in [(lot.clone(), record::LEFT), (lot.mirrored(), record::RIGHT)] {
+        let h = House::brick_with_corner_shops(&site, [ShopUse::Salon; 3]).unwrap();
+        for o in [526, 626, 726] {
+            // The hillside lifts the first slab. Each staff bay has headroom
+            // above the pavement, even when the normal high lights are buried.
+            let y = (site.ground(side, o as f32) + 48.0) / Q;
+            let sample = |a| h.kind_at(at(if side == record::LEFT { a } else { 800 - a }, o), y, 0.1);
+            assert_eq!(sample(5), fittings::PANE, "side {side}, depth {o}");
+            assert!((10..40).all(|a| sample(a) == 0));
+        }
+    }
+    // A short eave leaves space for just one window between the usual
+    // bands. The bank starts behind the shop, with grade at 224 q.
+    let mut ground = level_ground(350);
+    ground[1] = [350, 350, 350, 350, 350, 560, 560, 560, 560];
+    let mut short = data_site(HouseStyle::BrickCommercial, [2000, 2000], 2, 3, Grocery, 0, 0, 69, 0, 31, ground);
+    short.extras.ground_pattern = GroundPattern::ShopStair as u8;
+    let h = House::brick_with_corner_shops(&short, [ShopUse::Salon; 3]).unwrap();
+    assert_eq!(h.kind_at(at(5, 626), 256.0 / Q, 0.1), fittings::PANE);
+
+    // On a gentler bank the first staff window still looks out at eye level.
+    let lot = sloping_return([300, 300, 300, 300, 300, 300, 380, 500, 600]);
+    let h = House::brick_with_corner_shops(&lot, [ShopUse::Salon; 3]).unwrap();
+    assert_eq!(h.light_built(at(20, 526), 174.0 / Q), kind(STEEL, grey(2)));
+    assert_eq!(h.light_built(at(20, 626), 174.0 / Q), 0);
+}
+
+#[test]
+fn fitted_return_preserves_the_belt_and_front_cloth() {
+    let mut lot = sloping_return([300; KNOTS]);
+    lot.extras.ornament |= record::ORN_AWNING;
+    let h = House::brick_with_corner_shops(&lot, [ShopUse::Salon; 3]).unwrap();
+    // The first slab is at 376 q. Even the bottom edge of the 14 q belt
+    // must be continuous across the head of the high sash.
+    let trim = |o| h.kind_at(at(-1, o), 345.0 / Q, 0.1);
+    assert_ne!(trim(206), 0);
+    assert_eq!(trim(148), trim(206));
+    let shades = h.fittings.iter().filter(|f| f.sort == Sort::Awning).collect::<Vec<_>>();
+    let front = shades.iter().find(|f| f.at[2] == 0.0).unwrap();
+    assert!(shades.iter().any(|f| f.at[2] > 0.0));
+    assert!(shades.iter().all(|f| f.kinds == front.kinds));
+}
