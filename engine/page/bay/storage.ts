@@ -4,20 +4,34 @@ import type { TileBuffer } from './context.ts'
 import type { Fixtures } from './fixtures.ts'
 import type { StaticPacks } from './packs.ts'
 
-const MAGIC_BAYC = 0x43594142
-const BAYC_VERSION = 3
+export const MAGIC_BAYC = 0x43594142
+/** Matches `BAYC_VERSION` in `engine/core/src/bay/pack.rs` (pinned by `engine/test/stream-r3.mjs`). */
+export const BAYC_VERSION = 3
+/** Fixed 32-word `BAYC` header size (`[u32; 32]` in `engine/core/src/bay/pack.rs`). */
+export const BAYC_HEADER_BYTES = 128
+const COOK_RECIPE = 1
+const HEX64 = /^[a-f0-9]{64}$/
+
+const isCookedBayHeader = (view: DataView, offset: number, length: number): boolean =>
+  length >= BAYC_HEADER_BYTES &&
+  offset + 8 <= view.byteLength &&
+  view.getUint32(offset, true) === MAGIC_BAYC &&
+  view.getUint32(offset + 4, true) === BAYC_VERSION
+
 export const isCookedBay = (body: TileBuffer): boolean =>
-  body.byteLength >= 4 && new DataView(body, 0, 4).getUint32(0, true) === MAGIC_BAYC
+  body.byteLength >= BAYC_HEADER_BYTES && isCookedBayHeader(new DataView(body, 0, 8), 0, body.byteLength)
 
 export function createTileStorage(fixtures: Fixtures, { surveyedBridges }: StaticPacks, cache: CoreCache) {
-  // The build digest covers the cooker and wall style. The optional sidewalk
-  // fit has its own survey key, so a late survey can use the same base tile.
+  // BAYC v3 depends on the wire policy, bridge survey and cooker build. Bump COOK_RECIPE when
+  // cooking changes even if the Rust binary layout stays compatible.
   let bridgeHash: Promise<string> | undefined
   async function cookFormat(level: number, strip: boolean) {
     const survey = level ? 'coarse' : await (bridgeHash ??= surveyedBridges().then(b =>
-      b ? sha256(new Uint8Array(b).slice().buffer) : 'none').catch(() => 'none'))
+      b && b.byteLength ? sha256(new Uint8Array(b).slice().buffer) : 'none').catch(() => 'none'))
     const build = await cache.cookDigest
-    return survey && build ? `bayc${BAYC_VERSION}-1-${+strip}-${survey}-${build}` : ''
+    return survey && typeof build === 'string' && HEX64.test(build)
+      ? `bayc${BAYC_VERSION}-${COOK_RECIPE}-${+strip}-${survey}-${build}`
+      : ''
   }
 
   // ── Local unhashed tile validator + content-hash OPFS reuse (#1655) ──
@@ -37,7 +51,7 @@ export function createTileStorage(fixtures: Fixtures, { surveyedBridges }: Stati
           for (const item of parsed) {
             if (!Array.isArray(item) || item.length !== 2 || typeof item[0] !== 'string') continue
             const v = item[1] as Partial<LocalTileValidator> | null
-            if (!v || typeof v.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(v.sha256)) continue
+            if (!v || typeof v.sha256 !== 'string' || !HEX64.test(v.sha256)) continue
             map.set(item[0], {
               sha256: v.sha256,
               ...(typeof v.etag === 'string' && v.etag ? { etag: v.etag } : {}),
@@ -82,6 +96,7 @@ export function createTileStorage(fixtures: Fixtures, { surveyedBridges }: Stati
   // Keep the small lamp and wire indices alongside the cooked payload. They come from BAY1
   // before the cook strips the wire rods. A digest covers both, including the split offset.
   async function saveCooked(hash: string, format: string, tile: string, cooked: ArrayBuffer) {
+    if (!format || !isCookedBay(cooked)) return
     const snapshot = fixtures.snapshot(tile, hash)
     if (snapshot === undefined) return
     const payload = new Blob([new Uint32Array([cooked.byteLength]), cooked, snapshot])
@@ -89,13 +104,16 @@ export function createTileStorage(fixtures: Fixtures, { surveyedBridges }: Stati
     await tileStore.put(hash, format, new Blob([sum, payload]))
   }
   async function readCooked(hash: string, format: string, tile: string) {
+    if (!format) return null
     const bytes = await tileStore.read(hash, format)
-    if (!bytes || bytes.byteLength < 76) return null
+    if (!bytes || bytes.byteLength < 68 + BAYC_HEADER_BYTES) return null
     try {
       const decoder = new TextDecoder()
       if (await sha256(bytes.slice(64)) !== decoder.decode(new Uint8Array(bytes, 0, 64))) return null
-      const view = new DataView(bytes), end = 68 + view.getUint32(64, true)
-      if (end > bytes.byteLength || view.getUint32(68, true) !== MAGIC_BAYC || view.getUint32(72, true) !== BAYC_VERSION) return null
+      const view = new DataView(bytes)
+      const cookedLen = view.getUint32(64, true)
+      const end = 68 + cookedLen
+      if (end > bytes.byteLength || !isCookedBayHeader(view, 68, cookedLen)) return null
       fixtures.restore(tile, hash, decoder.decode(new Uint8Array(bytes, end)))
       return bytes.slice(68, end)
     } catch { return null }
