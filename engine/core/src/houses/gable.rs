@@ -25,9 +25,10 @@ impl Gable {
             let rise = i32::from(self.ridge - self.deck - 6) * i32::from(run);
             self.deck + 4 + ((rise + i32::from(span / 2)) / i32::from(span)) as i16 - drop
         };
-        [[a[0], mid.min(a[1])], [mid.max(a[0]), a[1]]].into_iter().filter_map(move |[lo, hi]| {
-            (lo < hi).then(|| Solid::new(kind, [lo, hi], [self.deck, top(lo)], o).form(SLOPE_A, top(hi) - top(lo), thickness))
-        })
+        [[a[0], mid.min(a[1])], [mid.max(a[0]), a[1]]]
+            .into_iter()
+            .filter(|[lo, hi]| lo < hi)
+            .map(move |[lo, hi]| Solid::new(kind, [lo, hi], [self.deck, top(lo)], o).form(SLOPE_A, top(hi) - top(lo), thickness))
     }
 
     pub fn build(&self, b: &mut Builder, p: &Paint, depth: i16) {
