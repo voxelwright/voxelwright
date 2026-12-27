@@ -320,38 +320,43 @@ export async function overlay(dist, code, opts = {}) {
     ? { ...(await import('../sf/houses.mjs')), ...(await import('../sf/place-rules.mjs')) }
     : null
   const wrl1Base = rulesTools ? rulesTools.placeRulesBin(distTiles) : null
-  let rulesCache = null // { key, bytes, houses, ms }
+  let rulesCache = null
   const statKey = (p) => {
     if (!p) return 'none'
-    try { const s = statSync(p); return `${p}:${s.mtimeMs}:${s.size}` } catch { return `${p}:missing` }
+    try { const s = statSync(p); return `${p}:${s.ino}:${s.ctimeMs}:${s.mtimeMs}:${s.size}` } catch { return `${p}:missing` }
   }
-  const buildLiveRules = (force = false) => {
+  const buildLiveRules = (force = false, houses = housesPath, traits = traitsPath) => {
     if (!rulesTools) return { key: 'disabled', bytes: Buffer.alloc(0), houses: 0, ms: 0 }
-    const key = `${statKey(housesPath)}|${statKey(traitsPath)}`
-    if (!force && rulesCache && rulesCache.key === key) return rulesCache
+    const key = `${statKey(houses)}|${statKey(traits)}|${statKey(wasmPath)}`
+    if (!force && rulesCache?.key === key) return rulesCache
     const t0 = performance.now()
     try {
-      let housesBuf = Buffer.alloc(0)
-      let houseCount = 0
-      if (housesPath && existsSync(housesPath)) {
-        housesBuf = rulesTools.encodeHouses(rulesTools.readHouses(housesPath))
-        houseCount = housesBuf.length >= 8 ? housesBuf.readUInt32LE(4) : 0
+      const records = houses ? rulesTools.readHouses(houses, wasmPath) : null
+      const section = Array.isArray(records) ? rulesTools.encodeHouses(records) : records
+      const ordered = section && rulesTools.hasShopOrder(section)
+      if (rulesCache?.ordered && houses === housesPath && !ordered) {
+        throw new Error('missing HSU1 on re-bake, switch house files to remove the order')
       }
-      let traitsBuf = Buffer.alloc(0)
-      if (traitsPath && existsSync(traitsPath)) {
-        traitsBuf = rulesTools.readBuildingTraits(traitsPath)
-      }
-      const base = wrl1Base ?? rulesTools.placeRulesBin(distTiles)
-      const bytes = Buffer.concat([base, housesBuf, traitsBuf])
-      rulesCache = { key, bytes, houses: houseCount, ms: Math.round(performance.now() - t0) }
+      const bytes = Buffer.concat([wrl1Base, section, traits && rulesTools.readBuildingTraits(traits)].filter(Boolean))
+      rulesCache = { key, bytes, ordered, houses: section?.readUInt32LE(4) ?? 0, ms: Math.round(performance.now() - t0) }
       return rulesCache
     } catch (err) {
-      console.warn(`sf-overlay: live rules pack failed (${err?.message ?? err}); keeping last good pack`)
-      if (rulesCache) return rulesCache
-      const base = wrl1Base ?? rulesTools.placeRulesBin(distTiles)
-      return { key: 'fallback', bytes: base, houses: 0, ms: Math.round(performance.now() - t0) }
+      // Reads can keep serving the last accepted pack. A reload must never announce it as new.
+      if (force || !rulesCache) throw err
+      console.warn(`sf-overlay: live rules pack failed (${err.message}), keeping last good pack`)
+      return rulesCache
     }
   }
+  const setRulesFiles = ({ houses, traits } = {}) => {
+    const nextHouses = houses === undefined ? housesPath : houses ? resolve(houses) : null
+    const nextTraits = traits === undefined ? traitsPath : traits ? resolve(traits) : null
+    const packed = buildLiveRules(true, nextHouses, nextTraits)
+    housesPath = nextHouses
+    traitsPath = nextTraits
+    return packed
+  }
+  // Refuse a broken initial file before opening a port.
+  if (housesPath || traitsPath) buildLiveRules()
   const hasLiveRules = () => Boolean(housesPath || traitsPath || liveReloadOn)
 
   // SSE live-reload hub (`/__vw-live/events`) + control endpoints.
@@ -526,9 +531,7 @@ export async function overlay(dist, code, opts = {}) {
       }
       if (rel === '__vw-live/set-files' && req.method === 'POST' && hasLiveRules()) {
         void readJsonBody(req).then((body) => {
-          if ('houses' in body) housesPath = body.houses ? resolve(body.houses) : null
-          if ('traits' in body) traitsPath = body.traits ? resolve(body.traits) : null
-          const packed = buildLiveRules(true)
+          const packed = setRulesFiles(body)
           const version = notify('rules', body?.note ?? 'files updated')
           const out = Buffer.from(JSON.stringify({ ok: true, version, houses: packed.houses, bytes: packed.bytes.length, ms: packed.ms, housesPath, traitsPath }))
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': out.length })
@@ -628,10 +631,6 @@ export async function overlay(dist, code, opts = {}) {
     report,
     notify,
     rebuildRules: () => buildLiveRules(true),
-    setRulesFiles: ({ houses, traits } = {}) => {
-      if (houses !== undefined) housesPath = houses ? resolve(houses) : null
-      if (traits !== undefined) traitsPath = traits ? resolve(traits) : null
-      return buildLiveRules(true)
-    },
+    setRulesFiles,
   }
 }
