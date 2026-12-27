@@ -806,6 +806,14 @@ impl Shape {
         best
     }
 
+    /// The unit way into the building behind a front. Its jogs do not turn it, as they do not turn its windows. Only the
+    /// native wall check asks.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn inward(&self, face: &Face) -> [f64; 2] {
+        let [x, z] = self.runs[(face.side - 512) as usize].way.map(f64::from);
+        [z, 0.0 - x]
+    }
+
     /// Bytes held beyond the shape itself.
     pub fn heap_bytes(&self) -> usize {
         let c = &self.source;
@@ -1303,6 +1311,9 @@ mod tests {
                     sides.insert(f.side);
                     let p = f.probe();
                     assert!(p.inside && p.side == f.side && p.long == f.long && p.along == f.along && p.on == f.on);
+                    let [i, j] = s.inward(&f);
+                    let deep = (f64::from(x) + 0.5 - f64::from(f.on[0])) * i + (f64::from(z) + 0.5 - f64::from(f.on[1])) * j;
+                    assert!((deep - f64::from(f.far)).abs() < 1e-3, "{x},{z}: {deep} behind {f:?}");
                 }
             }
         }

@@ -363,6 +363,15 @@ fn plan(roof: i32) -> PlanRecord {
     PlanRecord { key: c.key, outline: outline(&c.root), floor: 140, roof, core: Some([290, 300]) }
 }
 
+/// The same tile with four vertices of something else before the block's own.
+fn moved(mut raw: Vec<u8>) -> Vec<u8> {
+    let row = 64 + 65 * 65 * 2 + 128 * 128 * 4;
+    raw[52..56].copy_from_slice(&8i32.to_le_bytes());
+    raw[row..row + 4].copy_from_slice(&4i32.to_le_bytes());
+    raw.splice(row + 24..row + 24, [0; 4 * 12]);
+    raw
+}
+
 /// The same occupied shaft on two tiles. Four vertices precede its outline in just one tile.
 #[test]
 fn a_crowned_shaft_keeps_the_same_lit_windows_on_every_tile() {
@@ -370,14 +379,7 @@ fn a_crowned_shaft_keeps_the_same_lit_windows_on_every_tile() {
     let panes = |offset: bool| {
         reset();
         assert_eq!(rules(&on), 0);
-        let mut raw = survey();
-        if offset {
-            let row = 64 + 65 * 65 * 2 + 128 * 128 * 4;
-            raw[52..56].copy_from_slice(&8i32.to_le_bytes());
-            raw[row..row + 4].copy_from_slice(&4i32.to_le_bytes());
-            raw.splice(row + 24..row + 24, [0; 4 * 12]);
-        }
-        stage(&raw);
+        stage(&if offset { moved(survey()) } else { survey() });
         assert_eq!(load(), 1);
         STATE.with(|st| {
             let b = &st.packs.borrow()[0].buildings[0];
@@ -641,4 +643,326 @@ fn the_baker_looks_past_a_well_in_the_middle_of_the_tall_wing() {
     assert_eq!(rules(&with(&[&section, &encode_plans(&[fit.row]).unwrap()])), 0);
     assert!(STATE.with(|st| st.packs.borrow()[0].buildings[0].has_rooms()));
     reset();
+}
+
+/// The two offline checks of a finished building, on the walls and floors that the crown draws.
+#[cfg(not(target_arch = "wasm32"))]
+mod checks {
+    use super::*;
+    use crate::bay::floor_access::{self, Area};
+    use crate::bay::wall_survey::{Fault, Finding, Site, Survey, survey_with};
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+
+    const TOP: i32 = 620;
+
+    /// Every upper wall that holds windows: its first outermost column, the way along it, the way in and its length.
+    const WALLS: [([i32; 2], [i32; 2], [i32; 2], i32); 5] = [
+        ([SHAFT[0], SHAFT[1]], [1, 0], [0, 1], 90),
+        ([SHAFT[0], SHAFT[3] - 1], [1, 0], [0, -1], 90),
+        ([SHAFT[0], SHAFT[1]], [0, 1], [1, 0], 110),
+        ([SHAFT[2] - 1, SHAFT[1]], [0, 1], [-1, 0], 110),
+        ([EAST, 200], [0, 1], [1, 0], 200),
+    ];
+
+    /// How far along a wall and how deep behind its face a column is.
+    fn place(wall: usize, x: i32, z: i32) -> [i32; 2] {
+        let ([a, b], along, inward, _) = WALLS[wall];
+        [along, inward].map(|[i, j]| (x - a) * i + (z - b) * j)
+    }
+
+    fn site(sections: &[&[u8]], tiles: &[Vec<u8>]) -> Site {
+        reset();
+        assert_eq!(rules(&with(sections)), 0);
+        Site::new(tiles.iter().map(|t| admission::SurveyTile::read(t).unwrap()))
+    }
+
+    fn cell(site: &Site, [x, y, z]: [i32; 3]) -> Kind {
+        kind_outside_tunnels(&column(&site.0, x, z, 1), x, y, z, 1)
+    }
+
+    fn solid() -> Kind {
+        kind(PLASTER, grey(4))
+    }
+
+    fn planted(site: &Site, with: impl Fn([i32; 3], Kind) -> Kind) -> Survey {
+        survey_with(&site.0, plan(TOP).key, |c, x, y, z| with([x, y, z], kind_outside_tunnels(c, x, y, z, 1))).unwrap()
+    }
+
+    /// All the glass within four cells of the outline or of a step in a roof given by hand, and in what projects from it.
+    fn glass(site: &Site, rows: std::ops::Range<i32>, top: impl Fn(i32, i32) -> i32) -> HashSet<[i32; 3]> {
+        let mut all = HashSet::new();
+        for (x, z) in (187..413).flat_map(|z| (187..413).map(move |x| (x, z))) {
+            let own = |v: i32| (200..400).contains(&v);
+            let [u, v] = [x, z].map(|v| v.clamp(200, 399));
+            let step = |d: i32| {
+                let near = [[d, 0], [-d, 0], [0, d], [0, -d], [d, d], [d, -d], [-d, d], [-d, -d]].map(|[i, j]| [u + i, v + j]);
+                near.into_iter().any(|[a, c]| !own(a) || !own(c) || (top(a, c) - top(u, v)).abs() > 4)
+            };
+            if [u, v] == [x, z] && !(1..=4).any(step) {
+                continue;
+            }
+            let c = column(&site.0, x, z, 1);
+            for y in rows.start..rows.end.min(top(u, v) + 9) {
+                if material(kind_outside_tunnels(&c, x, y, z, 1)) == GLASS {
+                    all.insert([x, y, z]);
+                }
+            }
+        }
+        all
+    }
+
+    /// Pieces of glass, joined across a glazing bar as in the check.
+    fn openings(mut glass: HashSet<[i32; 3]>) -> usize {
+        let mut n = 0;
+        while let Some(&first) = glass.iter().next() {
+            n += 1;
+            glass.remove(&first);
+            let mut next = vec![first];
+            while let Some([x, y, z]) = next.pop() {
+                for d in 0..125 {
+                    let to = [x + d % 5 - 2, y + d / 5 % 5 - 2, z + d / 25 - 2];
+                    if glass.remove(&to) {
+                        next.push(to);
+                    }
+                }
+            }
+        }
+        n
+    }
+
+    /// The survey itself, and all glass in the cells it asked for.
+    fn read_by_the_check(site: &Site) -> (Survey, HashSet<[i32; 3]>) {
+        let seen = RefCell::new(HashSet::new());
+        let s = planted(site, |at, k| {
+            if material(k) == GLASS {
+                seen.borrow_mut().insert(at);
+            }
+            k
+        });
+        (s, seen.into_inner())
+    }
+
+    #[test]
+    fn the_wall_check_judges_every_window_of_an_occupied_crown() {
+        let sections = [&section(PITCH)[..], &encode_plans(&[plan(TOP)]).unwrap()];
+        let mut reference = None;
+        for raw in [survey(), moved(survey())] {
+            let site = site(&sections, std::slice::from_ref(&raw));
+            let (s, seen) = read_by_the_check(&site);
+            assert_eq!(s.findings, []);
+            assert_eq!((s.missing, s.landmarks, s.glass_walls), (0, 0, false));
+            let drawn = glass(&site, 141..TOP, roof);
+            assert_eq!((seen.difference(&drawn).count(), drawn.difference(&seen).count()), (0, 0), "of {}", drawn.len());
+            // What the player meets on the upper walls, asked cell by cell.
+            stage(&raw);
+            assert_eq!(load(), 1);
+            for ([a, b], [i, j], [u, v], long) in WALLS {
+                let mut panes = 0;
+                for (along, deep) in (0..long).flat_map(|along| (0..3).map(move |deep| (along, deep))) {
+                    let [x, z] = [a + along * i + deep * u, b + along * j + deep * v];
+                    for y in (PODIUM + 1..TOP.min(roof(x, z))).step_by(13) {
+                        let pane = material(kind_single(x, y, z)) == GLASS;
+                        assert_eq!(pane, seen.contains(&[x, y, z]), "{x} {y} {z}");
+                        panes += usize::from(pane);
+                    }
+                }
+                assert!(panes > 50, "a wall without windows");
+            }
+            assert_eq!((s.panes, s.skipped), (openings(drawn), 0));
+            assert_eq!(s.clear + s.planned, s.panes);
+            assert_eq!(&s, reference.get_or_insert_with(|| s.clone()));
+        }
+        // Both copies at once, as at the edge of a tile.
+        let both = site(&sections, &[moved(survey()), survey()]);
+        assert_eq!(both.survey(plan(TOP).key).as_ref(), Ok(&reference.unwrap()));
+        reset();
+    }
+
+    #[test]
+    fn a_wall_behind_a_crowns_glass_is_found_from_the_side_the_glass_is_on() {
+        let mut site = site(&[&section(PITCH), &encode_plans(&[plan(TOP)]).unwrap()], &[moved(survey())]);
+        // An old entry on the east side of the lot has no part in the walls that stand back from it.
+        site.0[0].verts[5][2] |= 8 << 24;
+        let s = planted(&site, |[x, y, z], k| {
+            let behind = |n: usize| {
+                let [along, deep] = place(n, x, z);
+                (10..WALLS[n].3 - 10).contains(&along) && (1..6).contains(&deep)
+            };
+            if (300..380).contains(&y) && material(k) != GLASS && (0..WALLS.len()).any(behind) { solid() } else { k }
+        });
+        let mut found = HashSet::new();
+        for f in &s.findings {
+            assert_eq!((f.fault, f.what), (Fault::Blind, "wall"), "{f:?}");
+            let on = (0..WALLS.len()).find(|&n| {
+                let [along, deep] = place(n, f.at[0], f.at[2]);
+                (0..WALLS[n].3).contains(&along) && (0..3).contains(&deep) && f.inward == WALLS[n].2.map(f64::from)
+            });
+            found.insert(on.unwrap_or_else(|| panic!("the way in is wrong: {f:?}")));
+        }
+        assert_eq!(found.len(), WALLS.len(), "{:?}", s.findings);
+        reset();
+    }
+
+    #[test]
+    fn a_leak_through_a_crown_is_found_in_walls_decks_and_low_steps_but_a_dent_is_not() {
+        let site = site(&[&section(PITCH), &encode_plans(&[plan(TOP)]).unwrap()], &[survey()]);
+        let air = |at| cell(&site, at) == 0;
+        // One cell of a pane in each wall, with the room behind it.
+        let mut out: Vec<([i32; 3], Option<[f64; 2]>)> = vec![];
+        for ([a, b], [i, j], [u, v], long) in WALLS {
+            let pane = (20..long - 20).flat_map(|along| (300..380).map(move |y| (along, y))).find_map(|(along, y)| {
+                let at = |deep: i32| [a + along * i + deep * u, y, b + along * j + deep * v];
+                let deep = (0..3).find(|&d| !air(at(d)))?;
+                (material(cell(&site, at(deep))) == GLASS && (deep + 1..8).all(|d| air(at(d)))).then(|| at(deep))
+            });
+            out.push((pane.expect("no window with a room behind it"), Some([u, v].map(f64::from))));
+        }
+        // One cell of the podium's deck.
+        let deck = (240..350).map(|x| [x, PODIUM, 225]).find(|&[x, y, z]| (1..8).all(|h| air([x, y - h, z]))).unwrap();
+        out.push((deck, None));
+        // The side of the plant room is too low for a front, and three cells thick.
+        let y = PLANT - 8;
+        let side = (214..226).find(|&z| (213..218).all(|x| air([x, y, z]))).unwrap();
+        let tunnel = |[x, h, z]: [i32; 3]| (210..213).contains(&x) && [h, z] == [y, side];
+        out.push(([211, y, side], Some([1.0, 0.0])));
+        let dent = [229, y, 220];
+        assert!(!air(dent) && !air([228, y, 220]));
+        let s = planted(&site, |at, k| if at == dent || tunnel(at) || out.iter().any(|o| o.0 == at) { 0 } else { k });
+        assert_eq!(s.findings.len(), out.len(), "{:?} for {out:?}", s.findings);
+        for (at, inward) in out {
+            let near = |f: &&Finding| (0..3).all(|k| f.low[k] - 3 <= at[k] && at[k] <= f.high[k] + 3);
+            let f = s.findings.iter().find(near).unwrap_or_else(|| panic!("no leak at {at:?}: {:?}", s.findings));
+            assert_eq!((f.fault, f.what), (Fault::Hole, "roof"));
+            assert!(inward.is_none_or(|way| way == f.inward), "{f:?}");
+        }
+        reset();
+    }
+
+    /// A tall part cut off by one diagonal wall, which the survey gives in jogs of a metre.
+    #[test]
+    fn a_diagonal_front_in_jogs_is_read_whole_and_from_its_own_side() {
+        const TALL: i32 = 480;
+        let mut points = vec![[0, 30]];
+        points.extend((0..15).flat_map(|i| [[2 * i + 2, 30 - 2 * i], [2 * i + 2, 28 - 2 * i]]));
+        let crown = Crown {
+            planes: [PODIUM, TALL].map(|top| Plane { top, slope: [0, 0] }).to_vec(),
+            side: vec![(0, 0), (30, 1)],
+            chains: vec![Chain { sides: [0, 1], points }],
+            ..crown(PITCH)
+        };
+        let tall = |x: i32, z: i32| {
+            let [u, v] = [x, z].map(|v| (v - 195) / 5);
+            v >= 30 - u / 2 * 2
+        };
+        let section = encode_crowns([&crown]).unwrap();
+        reset();
+        assert_eq!(rules(&with(&[&section])), 0);
+        let fit = admission::SurveyTile::read(&survey()).unwrap().fit(crown.key, 0, TALL).unwrap();
+        assert!(*fit.floors.last().unwrap() > PODIUM + 100, "{:?}", fit.floors);
+        let rows = 141..fit.row.roof;
+        let site = site(&[&section, &encode_plans(&[fit.row]).unwrap()], &[survey()]);
+        let (s, seen) = read_by_the_check(&site);
+        // On each upper floor the corner cuts one window of the street wall down to two columns, right in front of the
+        // diagonal wall. That is so in play as well, and the only thing wrong here.
+        let floors: Vec<_> = s.findings.iter().map(|f| f.floor).collect();
+        assert_eq!(floors, (3..fit.floors.len() as i32).collect::<Vec<_>>(), "{:?}", s.findings);
+        for f in &s.findings {
+            assert_eq!((f.fault, f.what, f.inward), (Fault::Blind, "wall", [1.0, 0.0]));
+            assert_eq!(([f.low[0], f.low[2]], [f.high[0], f.high[2]]), ([201, 346], [201, 347]));
+            for (y, z) in (f.low[1]..=f.high[1]).flat_map(|y| [(y, 346), (y, 347)]) {
+                let behind = (202..206).map(|x| cell(&site, [x, y, z]));
+                assert!(behind.into_iter().any(|k| k != 0 && material(k) != GLASS), "a clear way in at {y} {z}");
+            }
+        }
+        let corner = s.findings;
+        let drawn = glass(&site, rows, |x, z| if tall(x, z) { TALL } else { PODIUM });
+        assert_eq!((seen.difference(&drawn).count(), drawn.difference(&seen).count()), (0, 0), "of {}", drawn.len());
+        assert_eq!((s.panes, s.skipped), (openings(drawn), 0));
+        // Fill what lies behind the glass, clear of both ends of the front.
+        let s = planted(&site, |[x, y, z], k| {
+            let deep = |d: i32| (0..(2 * d + 1).pow(2)).any(|n| !tall(x + n % (2 * d + 1) - d, z + n / (2 * d + 1) - d));
+            let behind = || x > 225 && z > 225 && tall(x, z) && !deep(1) && deep(6);
+            if (300..420).contains(&y) && material(k) != GLASS && behind() { solid() } else { k }
+        });
+        let filled: Vec<_> = s.findings.iter().filter(|f| !corner.contains(f)).collect();
+        assert!(filled.len() > 3, "{s:?}");
+        for f in filled {
+            assert_eq!(f.fault, Fault::Blind, "{f:?}");
+            assert!(f.inward.iter().all(|v| (v - 0.5f64.sqrt()).abs() < 1e-6), "{f:?}");
+        }
+        reset();
+    }
+
+    /// The tall part stands back half a metre from a street wall with an old entry in it. The entry can be cut 1.2 m deep
+    /// at the pavement, but not into the rooms over the deck.
+    #[test]
+    fn a_leak_close_behind_a_street_wall_with_an_old_entry_is_not_lost_in_it() {
+        const TALL: i32 = 480;
+        let crown = Crown {
+            planes: [PODIUM, TALL].map(|top| Plane { top, slope: [0, 0] }).to_vec(),
+            side: vec![(0, 0), (2, 1)],
+            chains: vec![Chain { sides: [0, 1], points: vec![[0, 2], [42, 2]] }],
+            ..crown(PITCH)
+        };
+        let section = encode_crowns([&crown]).unwrap();
+        reset();
+        assert_eq!(rules(&with(&[&section])), 0);
+        let fit = admission::SurveyTile::read(&survey()).unwrap().fit(crown.key, 0, TALL).unwrap();
+        let mut site = site(&[&section, &encode_plans(&[fit.row]).unwrap()], &[survey()]);
+        site.0[0].verts[0][2] |= 8 << 24;
+        let air = |at| cell(&site, at) == 0;
+        let pane = (220..380).flat_map(|x| (300..380).map(move |y| (x, y))).find_map(|(x, y)| {
+            let z = (205..208).find(|&z| !air([x, y, z]))?;
+            (material(cell(&site, [x, y, z])) == GLASS && (z + 1..214).all(|z| air([x, y, z]))).then_some([x, y, z])
+        });
+        let pane = pane.expect("no window over the deck");
+        let s = planted(&site, |at, k| if at == pane { 0 } else { k });
+        let holes: Vec<_> = s.findings.iter().filter(|f| f.fault == Fault::Hole && f.low[1] > PODIUM).collect();
+        assert!(matches!(holes[..], [f] if f.what == "roof" && f.inward == [0.0, 1.0]), "{pane:?}: {:?}", s.findings);
+        reset();
+    }
+
+    #[test]
+    fn the_floor_check_stops_at_a_crowns_own_walls() {
+        const LOW: i32 = 480;
+        let row = plan(LOW);
+        let site = site(&[&section(PITCH), &encode_plans(&[row]).unwrap()], &[moved(survey())]);
+        let got = site.access(plan(LOW).key).unwrap();
+        // The shaft inside its three cells of wall, less half a body on each side. Nothing else rises this high.
+        let [x, z, u, v] = [SHAFT[0] + 6, SHAFT[1] + 6, SHAFT[2] - 7, SHAFT[3] - 7];
+        assert_eq!((got.roof, got.obscured), (LOW, 0));
+        assert_eq!(got.above, Area { cells: ((u - x + 1) * (v - z + 1)) as usize, low: [x, z], high: [u, v] });
+
+        let b = &site.0[0].buildings[0];
+        let plan = &b.rooms().unwrap().plan;
+        assert_eq!(got.floors.len() as i32, plan.top_floor() + 1);
+        let mut counted = [0; 3];
+        for (n, floor) in got.floors.iter().enumerate() {
+            let y = plan.floor_y(n as i32).unwrap();
+            if y + 19 < PODIUM {
+                counted[0] += 1;
+                assert!(floor.share() >= admission::REACH, "{y}: {floor:?}");
+            } else if y > PODIUM && y + 19 < WING {
+                // The wing is a tower of its own from the podium up, and no stair goes there.
+                counted[1] += 1;
+                assert!(floor.detached.cells >= floor_access::ROOM && floor.detached.low[0] >= EAST + 6, "{y}: {floor:?}");
+            } else if y > WING {
+                // Only the shaft is left. Its cells give the same floor.
+                counted[2] += 1;
+                let open: Vec<_> = (200..400)
+                    .flat_map(|z| (200..400).map(move |x| (x, z)))
+                    .map(|(x, z)| {
+                        let c = column(&site.0, x, z, 1);
+                        let at = |y| kind_outside_tunnels(&c, x, y, z, 1);
+                        within([SHAFT[0] + 3, SHAFT[1] + 3, SHAFT[2] - 3, SHAFT[3] - 3], x, z) && at(y) != 0 && (1..=19).all(|h| at(y + h) == 0)
+                    })
+                    .collect();
+                assert_eq!(*floor, floor_access::connected([200, 200], 200, &open, Some(plan.route()[2]), true), "{y}");
+                assert!(floor.reached > 3_000, "{y}: {floor:?}");
+            }
+        }
+        assert!(counted.iter().all(|&n| n > 0), "{counted:?}");
+        reset();
+    }
 }
