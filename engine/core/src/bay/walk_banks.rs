@@ -125,7 +125,7 @@ impl Banks {
         &mut self,
         p: &Pack,
         k: &Kerbs,
-        (pi, mut si): (usize, usize),
+        (pi, si): (usize, usize),
         e: &super::KerbEval,
         width: i32,
         end: bool,
@@ -137,18 +137,7 @@ impl Banks {
         }
         // On a surveyed bend the intermediate chords are often well
         // under a metre. Stop as soon as evidence of the bank stops.
-        let packed = k.polys[pi].1;
-        let count = (packed & !super::KERB_POLY_CLOSED) as usize
-            - usize::from(packed & super::KERB_POLY_CLOSED == 0);
-        for _ in 0..count.min(24) {
-            if end && si + 1 == count || !end && si == 0 {
-                if packed & super::KERB_POLY_CLOSED == 0 {
-                    break;
-                }
-                si = if end { 0 } else { count - 1 };
-            } else {
-                si = if end { si + 1 } else { si - 1 };
-            }
+        for si in k.neighbours(pi, si, end) {
             let Some(next) = k.eval_of(pi, si) else {
                 break;
             };

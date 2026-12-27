@@ -488,6 +488,16 @@ impl Pack {
         class & 7 == PAVEMENT && self.cell(x, z).is_some_and(|k| self.tread(k))
     }
 
+    /// Keep a stair tread on its horizontal wearing surface even where
+    /// part of the flight coincides with the fitted street underneath.
+    fn paving_kind(&self, x: i32, z: i32, class: u8) -> Kind {
+        if class & STEPS != 0 && self.steps(x, z, class) {
+            kind(CONCRETE, grey(6))
+        } else {
+            road::PAVING
+        }
+    }
+
     /// Whether sample `k` is a tread: a pavement's marked STEPS, among steps, with no road within a metre, so the foot of
     /// every flight is a ramped pavement with its kerb, and a kerb that settles road beside it never meets a tread.
     pub(super) fn tread(&self, k: usize) -> bool {
@@ -2081,10 +2091,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         ROAD if class & 32 != 0 => (kind(CONCRETE, grey(1)), 0),
         ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),
         // Ignore raster cutout flags. Only surveyed openings interrupt the curb.
-        // A stair tread keeps its horizontal wearing surface. It can
-        // coincide with a fitted street knot under part of the flight.
-        PAVEMENT if class & STEPS != 0 && p.steps(x,z,class) => (kind(CONCRETE, grey(6)), 1),
-        PAVEMENT => (road::PAVING, 1),
+        PAVEMENT => (p.paving_kind(x, z, class), 1),
         GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
@@ -3230,10 +3237,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),
         // Pavement a grey step under the concrete's own: in sun it read brighter than the street photographs' (#450).
         // Ignore raster cutout flags. Only surveyed openings interrupt the curb.
-        // A stair tread keeps its horizontal wearing surface. It can
-        // coincide with a fitted street knot under part of the flight.
-        PAVEMENT if class & STEPS != 0 && p.steps(x,z,class) => (kind(CONCRETE, grey(6)), 1),
-        PAVEMENT => (road::PAVING, 1),
+        PAVEMENT => (p.paving_kind(x, z, class), 1),
         GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         // Elevated inland water (park ponds, lagoons, lakes, rivers): render as real water so it ripples and reflects (#60).
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
@@ -3728,10 +3732,7 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     let (mut ground, mut kerb) = match sort {
         ROAD if class & 64 != 0 && !marked_place(x, z) => (kind(STEEL, grey(8)), 0),
         ROAD => (kind(ASPHALT, OWN), 0),
-        // A stair tread keeps its horizontal wearing surface. It can
-        // coincide with a fitted street knot under part of the flight.
-        PAVEMENT if class & STEPS != 0 && p.steps(x,z,class) => (kind(CONCRETE, grey(6)), 1),
-        PAVEMENT => (road::PAVING, 1),
+        PAVEMENT => (p.paving_kind(x, z, class), 1),
         YARD => (kind(CONCRETE, OWN), 0),
         _ => (kind(EARTH, OWN), 0),
     };

@@ -189,12 +189,10 @@ fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
     })
 }
 
-// Bound spline overshoot relative to the *continuous* bilinear survey.
-// A cutoff against a rounded voxel height changes by a whole cell when
-// one column rounds differently. The live course has already been checked.
-// Leave ordinary grades untouched and ease from 65 mm to a 95 mm limit.
-// Keep the derivative for runoff in the same units as the metre knots.
-fn limit_walk(raw: &[f32; 25], x: f32, z: f32, h: &mut f32, slope: &mut [f32; 2]) {
+/// The source height and tangents of the 1 m quad around a
+/// point in the contact stencil. The centre is knot (2, 2).
+#[inline]
+fn walk_quad(raw: &[f32; 25], x: f32, z: f32) -> (f32, [f32; 2]) {
     let i = usize::from(x < 0.);
     let j = usize::from(z < 0.);
     let k = 12 - i - 5 * j;
@@ -202,12 +200,23 @@ fn limit_walk(raw: &[f32; 25], x: f32, z: f32, h: &mut f32, slope: &mut [f32; 2]
     let (u, v) = (x + i as f32, z + j as f32);
     let mix = |a: f32, b: f32, t| a + (b - a) * t;
     let base = mix(mix(a, b, u), mix(c, d, u), v);
+    (base, [mix(b - a, d - c, v), mix(c - a, d - b, u)])
+}
+
+// Bound spline overshoot relative to the *continuous* bilinear survey.
+// A cutoff against a rounded voxel height changes by a whole cell when
+// one column rounds differently. The live course has already been checked.
+// Leave ordinary grades untouched and ease from 65 mm to a 95 mm limit.
+// Keep the derivative for runoff in the same units as the metre knots.
+fn limit_walk(raw: &[f32; 25], x: f32, z: f32, h: &mut f32, slope: &mut [f32; 2]) {
+    let (base, tangent) = walk_quad(raw, x, z);
     let error = *h - base;
     if error.abs() > 0.65 {
         let t = ((error.abs() - 0.65) / 0.6).min(1.);
         *h = base + error.signum() * (0.65 + t * (0.6 - 0.3 * t));
-        slope[0] = mix(slope[0], mix(b - a, d - c, v), t);
-        slope[1] = mix(slope[1], mix(c - a, d - b, u), t);
+        for i in 0..2 {
+            slope[i] += (tangent[i] - slope[i]) * t;
+        }
     }
 }
 
@@ -269,11 +278,9 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
             // the centre of the actual column, just as roadHit does.
             // Never clamp the continuous result at a rounding boundary.
             let (u, v) = ((x - cx) as f32 * 0.1, (z - cz) as f32 * 0.1);
-            let k = 12 - usize::from(u < 0.) - 5 * usize::from(v < 0.);
-            let (u, v) = (u.rem_euclid(1.), v.rem_euclid(1.));
-            let row = |i:usize| raw[i] + u * (raw[i+1] - raw[i]);
-            let center = row(k) + v * (row(k+5) - row(k));
-            if (center - (if laid == COPING { gh } else { gh + 1. })).abs() > 0.501 {
+            let (center, _) = walk_quad(&raw, u, v);
+            let course = if laid == COPING { gh } else { gh + 1. };
+            if (center - course).abs() > 0.501 {
                 return None;
             }
         }

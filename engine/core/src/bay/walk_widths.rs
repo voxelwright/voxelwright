@@ -3,6 +3,36 @@
 //! The safe passage can be narrower. Never move the road or a frontage.
 use super::{BUILT, CANOPY, GRASS_HERE, Kerbs, PAVEMENT, Pack, ROAD, STEPS, YARD};
 
+impl Kerbs {
+    /// Walk outward along a run of survey chords. The last point of an
+    /// open line has no outgoing edge, even if its width byte is nonzero.
+    pub(super) fn neighbours(
+        &self,
+        pi: usize,
+        mut si: usize,
+        forward: bool,
+    ) -> impl Iterator<Item = usize> {
+        let packed = self.polys[pi].1;
+        let open = packed & super::KERB_POLY_CLOSED == 0;
+        let n = (packed & !super::KERB_POLY_CLOSED) as usize - usize::from(open);
+        let count = if !open {
+            n - 1
+        } else if forward {
+            n - 1 - si
+        } else {
+            si
+        };
+        (0..count.min(24)).map(move |_| {
+            if forward {
+                si = if si + 1 == n { 0 } else { si + 1 };
+            } else {
+                si = if si == 0 { n - 1 } else { si - 1 };
+            }
+            si
+        })
+    }
+}
+
 // A gap through a turn can borrow the joint spacing only if both
 // adjoining measured frontages agree. Also a width hint for a cut with
 // its own evidence of a lane, bank and footway. Never fill on width alone.
@@ -15,26 +45,11 @@ pub(super) fn paving_width(k: &Kerbs, pi: usize, si: usize) -> u8 {
     if w[si] != 0 {
         return w[si];
     }
-    let closed = packed & super::KERB_POLY_CLOSED != 0;
-    let next = |forward: bool| {
-        let mut i = si;
-        for _ in 0..n.min(24) {
-            if forward {
-                if i + 1 == n && !closed {
-                    break;
-                }
-                i = if i + 1 == n { 0 } else { i + 1 };
-            } else {
-                if i == 0 && !closed {
-                    break;
-                }
-                i = if i == 0 { n - 1 } else { i - 1 };
-            }
-            if w[i] != 0 {
-                return w[i];
-            }
-        }
-        0
+    let next = |forward| {
+        k.neighbours(pi, si, forward)
+            .map(|i| w[i])
+            .find(|&d| d != 0)
+            .unwrap_or(0)
     };
     let prev = next(false);
     if prev != 0 && prev == next(true) {
@@ -543,4 +558,26 @@ fn repair(p: &mut Pack, k: &Kerbs) {
 
     finish_fronts(p, &fronts);
     banks.finish(p, k);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_terminal_width_byte_is_not_a_second_frontage() {
+        let mut k = Kerbs {
+            polys: vec![(0, 4)],
+            widths: vec![24, 0, 0, 24],
+            ..Kerbs::default()
+        };
+        assert_eq!(paving_width(&k, 0, 2), 0);
+        assert_eq!(paving_width(&k, 0, 1), 0);
+        k.polys[0].1 |= super::super::KERB_POLY_CLOSED;
+        assert_eq!(paving_width(&k, 0, 2), 24);
+        assert_eq!(paving_width(&k, 0, 1), 24);
+        k.widths = vec![0, 24, 0, 30];
+        assert_eq!(paving_width(&k, 0, 0), 0);
+        assert_eq!(paving_width(&k, 0, 2), 0);
+    }
 }
