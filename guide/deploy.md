@@ -319,13 +319,14 @@ npm --prefix engine run core -- --release
 node services/deploy/buildings.mjs pack "$SELECTION" "$OUT"
 export SF_BUILDINGS="$OUT/buildings.json"
 node services/deploy/buildings.mjs restore
-node engine/sf/build.mjs --br-only releases/,bay/ --out "$OUT/dist-sf"
+node engine/sf/build.mjs --br-only releases/,bay/ --out "$OUT/dist-sf" \
+  --placed-things games/voxels-world/places/sf/placed-things.mjs
 node scripts/packages.mjs --only server --platforms linux-x64 --built-core
 node services/deploy/buildings.mjs check "$OUT/dist-sf" engine/page/core.wasm dist-packages/voxelwright-server-*.json
 unset SF_BUILDINGS
 ```
 
-With `SF_BUILDINGS`, `engine/sf/build.mjs` needs an `--out` of its own and takes none of `--buildings`, `--fast`, `--staged`, `--from`, `--far`, `--houses` and `--traits`. It stops before it clears its output if the selection is for another pin or is not restored exactly.
+With `SF_BUILDINGS`, `engine/sf/build.mjs` needs an `--out` of its own and [`--placed-things`](/sf-release), and takes none of `--buildings`, `--fast`, `--staged`, `--from`, `--far`, `--houses` and `--traits`. It stops before it clears its output if the selection is for another pin or is not restored exactly, or if the list of placed things is missing or broken.
 
 Nothing rebuilt can ship. `assemble.mjs` refuses a build whose city or landing has rebuilt buildings, with or without the variable, so none reaches the deploy folders. `publish.sh` and `ship.mjs` run `check` on every folder before they upload it.
 

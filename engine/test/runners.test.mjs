@@ -295,6 +295,18 @@ test('lighting edits select the CPU regression and leave Phase 6 GPU available b
   assert.equal(gpu.stdout.trim(), 'all 1: phase6-gi-rays-gpu')
 })
 
+test('whatever puts a thing in the city at a height of its own asks what stands under it (#2580)', () => {
+  const sf = 'games/voxels-world/places/sf/'
+  for (const file of [sf + 'placed-things.mjs', sf + 'ad-boards/placed.ts', sf + 'ad-boards/board.ts', sf + 'flight/pads.ts', 'engine/page/boards.ts', 'engine/page/eggs-things.ts',
+    'engine/sf/boards.mjs', 'engine/sf/boards.json', 'engine/sf/build.mjs', 'engine/sf/placed-things.mjs', 'games/voxels-world/test/sf-placed-things.mjs']) {
+    const { names } = covering([file])
+    assert.ok(names.has('sf-placed-things') || names.has(EVERY), file)
+  }
+  // A thing's own module is any module of the page: it keeps every check.
+  assert.ok(covering(['engine/page/eggs-things.ts']).names.has(EVERY))
+  for (const file of ['engine/sf/build.mjs', 'engine/sf/placed-things.mjs', 'engine/test/placed-things.mjs']) for (const check of ['placed-things', 'building-release']) assert.ok(covering([file]).names.has(check), `${file} runs ${check}`)
+})
+
 test('nested test edits select just their registered check', () => {
   for (const [file, check] of [
     ['unit/1875-phase6-restir-march.test.mjs', 'phase6-restir-march'],
