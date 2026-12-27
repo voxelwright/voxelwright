@@ -2687,6 +2687,41 @@ fn opposite_roads_on_a_steep_planted_median_keep_their_own_kerbs() {
 }
 
 #[test]
+fn two_full_width_walks_on_a_concrete_median_do_not_ramp_between_lanes() {
+    reset();
+    let mut raw = pack();
+    let cover = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+        // The bare-earth grid spans 2.4 m of relief in the middle
+        // of a 3.4 m paved divider. Both streets climb at 10%.
+        let y = 100 + i % 65 + match i / 65 { 0..=10 => 0, 11 => 3, 12 => 20, _ => 24 };
+        row.copy_from_slice(&(y as i16).to_le_bytes());
+    }
+    raw[cover + 128 * 20..cover + 128 * 27].fill(PAVEMENT);
+    raw[cover + 128 * 27..cover + 128 * 39].fill(ROAD);
+    let edges = [(false, vec![[10, 100], [630, 100]]), (false, vec![[630, 134], [10, 134]])];
+    assert_eq!(take_kerbs(&edges), 2);
+    STATE.with(|s| *s.room.borrow_mut() = raw);
+    assert!(cook(false) > 0);
+    STATE.with(|s| *s.room.borrow_mut() = s.cooked.borrow().clone());
+    assert_eq!(load(), 1);
+    for x in 300..340 {
+        for (road, edge, side) in [(98, 100, 1), (136, 133, -1)] {
+            let lane = surface4(x, road);
+            for d in 1..=14 {
+                let z = edge + d * side;
+                let walk = surface4(x, z);
+                assert_eq!(street_probe(x, z)[1] as u8 & 7, PAVEMENT);
+                assert!((walk - lane - 4).abs() <= 2, "({x}, {z}) lane {lane}, walk {walk}");
+            }
+        }
+        let caps = (114..121).filter(|&z| street_probe(x, z)[1] as u8 & 7 == YARD).count();
+        assert_eq!(caps, 1, "one retaining face at x={x}");
+    }
+    reset();
+}
+
+#[test]
 fn a_split_level_median_keeps_two_lanes_and_one_retaining_face() {
     reset();
     let mut raw = pack();
