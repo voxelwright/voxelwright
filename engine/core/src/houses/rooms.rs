@@ -94,10 +94,12 @@ impl Room {
     }
 }
 
+const OCCUPANCY: u32 = 2000;
+
 /// Who is where in a flat of an evening: whether the lamps of a room are on that has them on in `share` evenings of a hundred.
 /// Some evenings nobody is in.
 fn at_home(t: &dyn Fn(u32) -> u8, room: u32, share: u32) -> bool {
-    t(2000) >= 40 && u32::from(t(2001 + room)) * 100 < share * 256
+    t(OCCUPANCY) >= 40 && u32::from(t(OCCUPANCY + 1 + room)) * 100 < share * 256
 }
 
 /// The nearest place to `want` for a wall 5 thick that no window or bay of a front looks into.
@@ -1192,6 +1194,13 @@ fn lobby_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
 fn stoop_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site) {
     let ceiling = plan.first() - SLAB;
     let taste = |k: u32| (site.choice(800 + k) * 256.0) as u8;
+    // A private parlour belongs to the household upstairs. Keep its own
+    // furnishings and individual lamp choices when someone is home.
+    let single = site.extras.single_home;
+    let room = |offset: u32| move |key| {
+        if single && key == OCCUPANCY { family::taste(site, key) } else { taste(offset + key) }
+    };
+    let away = single && !at_home(&room(0), 0, 100);
     for (idx, z) in gp.zones.iter().enumerate() {
         let a = z.a;
         let y = z.floor;
@@ -1214,24 +1223,28 @@ fn stoop_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
         }
         let front = Room { a, o: [WALL, front_end], y, high };
         if wide >= 136 && front.deep() >= 190 && high <= 160 {
-            living(b, front, &|k| taste(seed_off + k), outer_side);
+            living(b, front, &room(seed_off), outer_side);
         } else {
             let of = cloths(taste(seed_off));
             let seat = sofa(b, (wide - 56).clamp(36, 72), of);
             front.set(b, outer_side, front.mid().1 + 20, 1, seat);
             let books = bookcase(b, 40, 74, i16::from(taste(seed_off + 1) % 5));
             front.set(b, Side::Back, front.mid().0, 0, books);
+            b.out = away;
             front.ground_light(b, front.mid(), of[1], 1.0);
+            b.out = false;
         }
         if let Some(mid_o) = back {
             let rear = Room { a, o: [mid_o + PARTITION, plan.d - WALL], y, high };
             if rear.wide() >= 130 && rear.deep() >= 160 && high <= 160 {
-                dining(b, rear, &|k| taste(seed_off + 10 + k));
+                dining(b, rear, &room(seed_off + 10));
             } else {
                 let of = cloths(taste(seed_off + 10));
                 let desk_part = desk(b);
                 rear.set(b, Side::Back, rear.mid().0, 0, desk_part);
+                b.out = away;
                 rear.ground_light(b, rear.mid(), of[2], 1.0);
+                b.out = false;
             }
         }
     }

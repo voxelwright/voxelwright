@@ -4,6 +4,10 @@
 
 use super::*;
 
+pub(super) fn taste(site: &Site, key: u32) -> u8 {
+    (site.choice(500 + key) * 256.0) as u8
+}
+
 pub(in crate::houses) struct Floor<'a> {
     plan: &'a Plan,
     site: &'a Site,
@@ -114,7 +118,7 @@ impl<'a> Floor<'a> {
     fn furnish(&self, b: &mut Builder) {
         let bath = self.bath();
         let [left, right] = bath.a;
-        let taste = |k| (self.site.choice(500 + k) * 256.0) as u8;
+        let taste = |k| taste(self.site, k);
         let white = kind(PLASTER, WHITE);
         let units = bathroom(b, kind(PLASTER, colour(9, taste(36) % 3)));
         bath.set(b, Side::Left, bath.mid().1, 1, units);

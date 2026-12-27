@@ -1006,10 +1006,14 @@ pub(crate) fn measured_gable_site(rise: u8) -> Site {
 }
 
 #[test]
-fn measured_gable_checks_the_rise_and_keeps_the_last_byte_reserved() {
+fn measured_gable_checks_the_rise_and_excludes_a_private_stair() {
     for rise in [0, 10, 18, 30] {
         let mut bytes = measured_gable_site(rise).extras.encode_bytes();
         bytes[15] = 1;
+        // A zero rise carries no measured plan. The loader checks the
+        // style and shape separately, even for a traditional roof.
+        assert_eq!(HouseExtras::read(&bytes).is_some(), rise == 0);
+        bytes[15] = 2;
         assert!(HouseExtras::read(&bytes).is_none());
     }
     for (kind, rise) in [(0, 18), (2, 18), (1, 1), (1, 9), (1, 31), (1, 255)] {
@@ -3107,6 +3111,49 @@ fn single_home_record_builds_the_fitted_rooms_instead_of_two_flats() {
                 check_family_parts(b, plan.first());
             });
             assert_eq!(deep_house_fingerprint(&home), deep_house_fingerprint(&expected));
+        }
+    }
+}
+
+#[test]
+fn edwardian_home_keeps_both_courts_and_a_walkable_private_stair() {
+    for (trade, depth) in [(HouseTrade::Garages, 820), (HouseTrade::Stoop, 680)] {
+        let mut site = single_home_site(HouseStyle::Edwardian);
+        site.trade = trade.as_u8();
+        site.depth = depth;
+        assert!(fits_single_home(&site));
+        let home = make(&site);
+        let plan = edwardian::data_plan(&site).plan;
+        check_family_walk(&home, &site, plan.first(), plan.roof());
+        check_family_courts(&home, &site, plan.first());
+    }
+}
+
+#[test]
+fn private_ground_parlours_go_dark_when_the_household_is_away() {
+    for style in [HouseStyle::StuccoApartment, HouseStyle::Edwardian] {
+        let mut site = single_home_site(style);
+        site.trade = HouseTrade::Stoop.as_u8();
+        for width in [320, 374] {
+            site.width = width;
+            for away in [true, false] {
+                site.seed = (0..256).find(|&seed| {
+                    site.seed = seed;
+                    (site.choice(2500) < 40.0 / 256.0) == away
+                }).unwrap();
+                assert!(fits_single_home(&site));
+                let house = make(&site);
+                let plan = if style == HouseStyle::Edwardian {
+                    edwardian::data_plan(&site).plan
+                } else {
+                    stucco_apartment::plan_of(&site).plan
+                };
+                let parlours = house.lamps.iter().filter(|l| {
+                    l.at[1] < f32::from(plan.first()) && l.at[2] > 20.0 && (l.at[0] - f32::from(plan.door())).abs() > 40.0
+                }).collect::<Vec<_>>();
+                assert!(parlours.len() >= 4);
+                assert_eq!(parlours.iter().all(|lamp| lamp.out), away, "{style:?} {width}");
+            }
         }
     }
 }
