@@ -1857,7 +1857,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| {
         let base = p.ground_height(x, z);
-        apron_cap_ground(&heroes[..hero_n as usize]).map_or(base, |cap| base.min(cap))
+        apron_cap_ground(p, x, z, &heroes[..hero_n as usize]).map_or(base, |cap| base.min(cap))
     });
     let g = p.ground_cells(x, z, ground_height);
     // A grounded ramp-in tail lies on the road it lands on (#2265): the ground's top as `road_top4` reads it.
@@ -1870,10 +1870,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     }) {
         class = GRASS_HERE;
     }
-    // A whole building's own lot may end short of the outline the survey has: what is left over is the street's.
-    if heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
-        class = PAVEMENT;
-    }
+    class = pave_lot_margin(p, x, z, class, &heroes[..hero_n as usize]);
     let graphed = class & 7 == ROAD && marks.iter().any(|c| x >= c[0] && z >= c[1] && x < c[2] && z < c[3]);
     if graphed { class &= !96; }
     // Every road cell uses the city's single asphalt grey (`MEASURED_ASPHALT`), including unmeasured aerial cells
@@ -2947,16 +2944,39 @@ pub(super) fn tread_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
     })
 }
 
-/// Upper elevation cap (cells) for raw terrain inside a whole building's recessed street apron strip, shaving
-/// DEM hillside mounds down to the building's street grade while leaving lower sidewalks untouched.
-pub(super) fn apron_cap_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
-    places
+/// A cleared strip of the old footprint can become pavement. Stop at the existing street,
+/// including surveyed kerbs, road markings and steps on the sidewalk. Clear the old roof
+/// and tree flags even when a coarse sample has street material under the building.
+fn pave_lot_margin(p: &Pack, x: i32, z: i32, class: u8, places: &[Option<(Hero, f32, f32)>]) -> u8 {
+    if !places.iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
+        return class;
+    }
+    if matches!(class & 7, ROAD | PAVEMENT) && !p.cell(x, z).is_some_and(|i| p.lot_edits.uncovered(i)) {
+        class & !(BUILT | CANOPY)
+    } else {
+        PAVEMENT
+    }
+}
+
+/// Lower hillside mounds in the setback to the building's grade. Road and sidewalk samples
+/// already have their own continuous grade, including where a surveyed kerb divides the two.
+fn apron_cap_ground(p: &Pack, x: i32, z: i32, places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
+    let cap = places
         .iter()
         .flatten()
         .filter_map(|(h, u, w)| {
             landmarks::apron_cap_at(h.sort, *u, *w).map(|height| h.at[1] as f32 + height * 10.0 - 0.5)
         })
-        .reduce(f32::min)
+        .reduce(f32::min)?;
+    // A surveyed kerb takes priority over a grass blend on a pavement sample.
+    // Protect the raster street and the sidewalk that blends out past it.
+    if p.cell(x, z).is_some_and(|i| {
+        !p.lot_edits.uncovered(i)
+            && (matches!(p.class[i] & 7, ROAD | PAVEMENT) || matches!(p.surface(x, z).0 & 7, ROAD | PAVEMENT))
+    }) {
+        return None;
+    }
+    Some(cap)
 }
 
 pub(super) fn column<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32) -> Column<'a> {
@@ -2974,7 +2994,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| {
         let base = p.ground_height(x, z);
-        apron_cap_ground(&heroes[..hero_n as usize]).map_or(base, |cap| base.min(cap))
+        apron_cap_ground(p, x, z, &heroes[..hero_n as usize]).map_or(base, |cap| base.min(cap))
     });
     let g = p.ground_cells(x, z, ground_height);
     // A grounded ramp-in tail lies on the road it lands on (#2265): the ground's top as `road_top4` reads it.
@@ -2999,10 +3019,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     }) {
         class = GRASS_HERE;
     }
-    // A whole building's own lot may end short of the outline the survey has: what is left over is the street's.
-    if heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
-        class = PAVEMENT;
-    }
+    class = pave_lot_margin(p, x, z, class, &heroes[..hero_n as usize]);
     // Where the graph's marks are drawn, the bake's paint and rails are not (`Marks`).
     let graphed = class & 7 == ROAD && marked_place(x, z);
     if graphed { class &= !96; }
@@ -3467,7 +3484,7 @@ pub fn ground(x: i32, z: i32) -> i32 {
         tread_ground(&places[..n as usize]).map_or_else(
             || {
                 let base = p.ground_height(x, z);
-                let capped = apron_cap_ground(&places[..n as usize]).map_or(base, |cap| base.min(cap));
+                let capped = apron_cap_ground(p, x, z, &places[..n as usize]).map_or(base, |cap| base.min(cap));
                 p.ground_cells(x, z, capped)
             },
             |height| height.round() as i32,
@@ -3503,7 +3520,7 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| {
         let base = p.ground_height(x, z);
-        apron_cap_ground(&heroes[..hero_n as usize]).map_or(base, |cap| base.min(cap))
+        apron_cap_ground(p, x, z, &heroes[..hero_n as usize]).map_or(base, |cap| base.min(cap))
     });
     let g = p.ground_cells(x, z, ground_height);
     let mut skybridge_bi: Option<usize> = None;
@@ -3536,10 +3553,7 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     }) {
         class = GRASS_HERE;
     }
-    // A whole building's own lot may end short of the outline the survey has: what is left over is the street's.
-    if heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
-        class = PAVEMENT;
-    }
+    class = pave_lot_margin(p, x, z, class, &heroes[..hero_n as usize]);
     if let Some(bi) = skybridge_bi {
         if class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
             return (g + 1, true);
@@ -3994,7 +4008,7 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                         if hero_n > 0 {
                             if let Some(tg) = tread_ground(&heroes[..hero_n as usize]) {
                                 col.ground_top = (tg + 0.5).floor() as i32 + 1;
-                            } else if let Some(cap) = apron_cap_ground(&heroes[..hero_n as usize]) {
+                            } else if let Some(cap) = apron_cap_ground(p, x, z, &heroes[..hero_n as usize]) {
                                 col.ground_top = col.ground_top.min((cap + 0.5).floor() as i32 + 1);
                             }
                             for (h, _, _) in heroes.iter().take(hero_n as usize).flatten() {

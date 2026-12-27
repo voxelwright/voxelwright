@@ -105,6 +105,88 @@ fn nothing_is_left_of_an_outline_beside_the_lot_of_the_whole_building_in_its_pla
     reset();
 }
 
+/// A house can use the strip left by its old outline, even when its surveyed front grade lies below the road.
+/// The adjoining public street still supplies its own surface, collision height and kerb.
+#[test]
+fn a_whole_buildings_apron_respects_the_existing_street() {
+    let read = |front, foot, z| {
+        reset();
+        landmarks(true);
+        if let Some(front) = front {
+            let mut site = crate::houses::Site::level([800, front * 10], 0, foot);
+            site.streets = 1;
+            for (id, [x, z], foot, turn) in landmarks::raise(&[site]) {
+                assert_eq!(hero(id, x, z, foot, turn), 1);
+            }
+        }
+        STATE.with(|st| state_with_mut(&st.room, |b| *b = pack()));
+        assert_eq!(load(), 1);
+        // The surveyed kerb extends the road past the raster boundary at z=100.
+        assert_eq!(take_kerbs(&[(false, vec![[0, 102], [600, 102]])]), 1);
+        let x = 151;
+        let sample = STATE.with(|st| state_with_ref(&st.packs, |packs| {
+            let c = column(packs, x, z, 1);
+            let kerbs = state_with_ref(&st.kerbs, |k| k.for_box(x, z, x + 1, z + 1));
+            let own = state_with_ref(&st.heroes, |heroes| {
+                owned_column(packs, &[0], heroes, &[], &kerbs, &[], &[], false, x, z, 1, 0)
+            });
+            assert_eq!((c.g, c.kerb, c.ground, c.road_top4), (own.g, own.kerb, own.ground, own.road_top4));
+            (material(c.ground), c.kerb)
+        }));
+        let out = (sample, ground(x, z), footing(x, z).0, surface4(x, z));
+        reset();
+        out
+    };
+    let road = read(None, 0, 96);
+    let edge = read(None, 0, 101);
+    let pavement = read(None, 0, 104);
+    assert_eq!(road.0, (ASPHALT, 0));
+    assert_eq!(edge.0, (ASPHALT, 0));
+    assert_eq!(pavement.0, (CONCRETE, 1));
+    assert_eq!(read(Some(114), 160, 96), road, "a wider apron must not turn asphalt into a kerb");
+    assert_eq!(read(Some(114), 127, 96), road, "a lower threshold must not cut into the roadway");
+    assert_eq!(read(Some(114), 127, 101), edge, "a surveyed road edge stays asphalt past the raster boundary");
+    assert_eq!(read(Some(114), 127, 104), pavement, "the sidewalk keeps its slope below the door");
+    let yard = read(None, 0, 160);
+    let reclaimed = read(Some(178), 127, 160);
+    assert!(reclaimed.1 < yard.1);
+    assert_eq!(reclaimed.0, (CONCRETE, 1));
+}
+
+#[test]
+fn a_kerb_crossing_a_blended_grass_corner_keeps_its_grade_and_footing() {
+    for placed in [false, true] {
+        reset();
+        if placed {
+            let mut site = crate::houses::Site::level([800, 1230], 0, 118);
+            site.streets = 1;
+            for (id, [x, z], foot, turn) in landmarks::raise(&[site]) {
+                assert_eq!(hero(id, x, z, foot, turn), 1);
+            }
+        }
+        STATE.with(|s| *s.room.borrow_mut() = pack());
+        assert_eq!(load(), 1);
+        assert_eq!(take_kerbs(&[(false, vec![[0, 109], [600, 109]])]), 1);
+        STATE.with(|s| state_with_mut(&s.packs, |packs| {
+            let p = &mut packs[0];
+            for (i, j) in [(29, 21), (29, 22), (30, 22)] {
+                p.class[j * 128 + i] = GRASS_HERE;
+            }
+        }));
+        STATE.with(|s| state_with_ref(&s.packs, |packs| {
+            let (x, z) = (150, 109);
+            let p = &packs[0];
+            assert_eq!(p.class[p.cell(x, z).unwrap()] & 7, PAVEMENT);
+            assert_eq!(p.surface(x, z).0 & 7, GRASS_HERE);
+            let c = column(packs, x, z, 1);
+            assert_eq!((material(c.ground), c.kerb), (CONCRETE, 1));
+            assert_eq!(c.g, p.ground(x, z));
+            assert_eq!(footing(x, z), (c.g + 2, true, 0));
+        }));
+    }
+    reset();
+}
+
 /// A street lamp near its front goes on standing: over the pavement a whole building has its own bays and awnings and no more.
 #[test]
 fn a_lamp_stands_before_a_whole_building() {
