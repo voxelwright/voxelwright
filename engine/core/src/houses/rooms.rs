@@ -420,18 +420,23 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
     }
     // The lobby: tiles, letter boxes, a lamp.
     let lobby = Room { a: [s0, s1], o: [WALL, d - WALL], y: plan.lobby, high: first - SLAB - plan.lobby };
+    let usual = if edwardian_lobby || right_doors.is_empty() { 50 } else { 124.min(mid - 20).max(40) };
+    // On a short flight there are only 35 q of wall between the recessed
+    // sidelight and the garage passage. Four columns fit at 20..52 q.
+    let (boxes_at, columns) = if garage_hall && right_doors.iter().any(|&(at, _)| (usual - at).abs() < 40) {
+        (36, 4)
+    } else {
+        (usual, 5)
+    };
     let boxes = b.thing("letter boxes".into(), |b| {
         let brass = kind(STEEL, colour(3, 5));
-        b.put(Solid::new(brass, [-20, 20], [40, 66], [0, 4]).fine().seen(NEAR));
+        let half = columns * 4;
+        b.put(Solid::new(brass, [-half, half], [40, 66], [0, 4]).fine().seen(NEAR));
         for y in [41, 54] {
-            b.put(Solid::new(0, [-19, -12], [y, y + 11], [3, 4]).fine().seen(NEAREST).row(5, 8, 0));
-            b.put(Solid::new(brass, [-18, -13], [y + 1, y + 10], [2, 4]).fine().seen(NEAREST).row(5, 8, 0));
+            b.put(Solid::new(0, [1 - half, 8 - half], [y, y + 11], [3, 4]).fine().seen(NEAREST).row(columns, 8, 0));
+            b.put(Solid::new(brass, [2 - half, 7 - half], [y + 1, y + 10], [2, 4]).fine().seen(NEAREST).row(columns, 8, 0));
         }
     });
-    let boxes_at = if edwardian_lobby || right_doors.is_empty() { 50 } else { 124.min(mid - 20).max(40) };
-    // On a short flight the usual bank can hang across the right-hand
-    // garage passage. Put it on the wall ahead of the jamb instead.
-    let boxes_at = if garage_hall && right_doors.iter().any(|&(at, _)| (boxes_at - at).abs() < 40) { 32 } else { boxes_at };
     lobby.set(b, Side::Right, boxes_at, 0, boxes);
     if edwardian_lobby {
         let hung = pendant(b, 60, 18, kind(PLASTER, WHITE));

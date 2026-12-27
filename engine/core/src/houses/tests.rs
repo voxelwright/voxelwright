@@ -2600,6 +2600,32 @@ fn wide_front_without_a_drive_keeps_a_level_side_bay() {
 }
 
 #[test]
+fn short_garage_lobby_keeps_the_letter_boxes_off_the_sidelight() {
+    use crate::kinds::{GLASS, STEEL, material};
+
+    let mut site = data_site(HouseStyle::StuccoApartment, [2000, 800], 2, 3, HouseTrade::Garages, 0, 36, 67, 0, 91, level_ground(100));
+    site.extras.entry_style = EntryStyle::RecessedAlcove as u8;
+    for (lot, door, hand) in [(site.clone(), 12.5, 1.0), (site.mirrored(), 7.5, -1.0)] {
+        let h = make(&lot);
+        let bays = sectional_fronts(&h);
+        for side in [-1.0, 1.0] {
+            assert!(bays.iter().any(|&(x, _, _)| (f32::from(x) / Q - door) * side > 1.0));
+        }
+        let mid = |q: i16| (f32::from(q) + 0.5) / Q;
+        let at = |a, o, y| material(h.kind_at((h.origin[0] + door + hand * mid(a), h.origin[1] + mid(o)), 1.0 + mid(y), 0.025));
+        // Keep brass on the wall between the recessed window and the garage passage.
+        assert_eq!(at(39, 36, 44), STEEL);
+        for a in 24..38 {
+            for o in 13..15 {
+                for y in 40..66 {
+                    assert_eq!(at(a, o, y), GLASS, "sidelight at {a}, {o}, {y}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn wide_front_workroom_opens_before_the_short_halls_first_flight() {
     let mut grade = level_ground(100);
     grade[record::FRONT] = std::array::from_fn(|i| i as i16 * 50);
@@ -2623,6 +2649,31 @@ fn wide_front_workroom_opens_before_the_short_halls_first_flight() {
     assert!(cells.stands(from[0], from[1], from[2]));
     let walked = cells.walked_within(from, |x, y, z| (3..197).contains(&x) && (3..77).contains(&z) && y <= from[1]);
     assert!(walked.contains(&[i32::from((zone.a[0] + zone.a[1]) / 8), i32::from(zone.floor / 4), 66]), "no route from the hall to the bench");
+}
+
+#[test]
+fn short_garage_hall_connects_a_raised_stoop_to_both_parking_rooms() {
+    let mut site = data_site(HouseStyle::StuccoApartment, [2000, 800], 2, 3, HouseTrade::Garages, 0, 36, 0, 0, 91, level_ground(100));
+    site.extras.ground_pattern = GroundPattern::GarageStoop as u8;
+    let h = make(&site);
+    let choices = HouseChoices::resolve(&site);
+    let (door, stair) = common::layout_stair_for(&site, &choices, site.width, site.depth, true);
+    let gp = common::plan_ground(&site, &choices, site.width, stair, door);
+    assert_eq!(gp.lobby - gp.street_y, common::STOOP_RISE);
+    assert_eq!(gp.zones.len(), 2);
+    let cells = Cells::on_grid(&h, &site, [0, -20], [200, 100], |x, z| ((x as f32 + 0.5) * 0.1, (z as f32 + 0.5) * 0.1));
+    let from = [i32::from(door / 4), i32::from(gp.street_y / 4), -15];
+    assert!(cells.stands(from[0], from[1], from[2]));
+    let lobby = i32::from(gp.lobby / 4);
+    // Stay on the approach until inside. No going around through a garage door.
+    let walked = cells.walked_within(from, |x, y, z| {
+        (3..197).contains(&x) && z < 77 && y <= lobby && (z >= 3 || (x - from[0]).abs() < 5)
+    });
+    assert!(walked.contains(&[from[0], lobby, 10]));
+    for zone in &gp.zones {
+        assert!(gp.garage_front(zone.a).is_some() && !gp.workroom(zone.a));
+        assert!(walked.contains(&[i32::from((zone.a[0] + zone.a[1]) / 8), i32::from(zone.floor / 4), 46]));
+    }
 }
 
 #[test]
