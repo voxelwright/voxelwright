@@ -633,6 +633,41 @@ pub fn roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
     }))
 }
 
+/// Original bounds for every row (including non-gables, to detect collisions), then
+/// the fitted section and its transverse unit normal. A single ring must cover at
+/// least 90% of its oriented rectangle to report a usable ridge length.
+#[cfg(feature = "offline-tools")]
+pub fn roof_section(pack_idx: usize, bldg_idx: usize, field: u32) -> f64 {
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let Some(p) = packs.get(pack_idx) else { return f64::NAN };
+        let Some(b) = p.buildings.get(bldg_idx) else { return f64::NAN };
+        if field < 4 {
+            return f64::from([b.low[0], b.low[1], b.high[0], b.high[1]][field as usize]);
+        }
+        let Some(r) = p.roofs.get(bldg_idx) else { return f64::NAN };
+        let RoofKind::Gable { ridge_h, eave_h, slope, ridge_off, along_v } = r.kind else { return f64::NAN };
+        if r.box_count != 0 { return f64::NAN; }
+        let (nx, nz) = if along_v { (r.ux, r.uz) } else { (-r.uz, r.ux) };
+        if field == 12 {
+            let ring = &p.verts[b.first..b.first + b.count];
+            let mut area2 = 0.0;
+            let mut half_depth = 0.0f32;
+            for (i, &[x, z, flags]) in ring.iter().enumerate() {
+                if flags & 4 != 0 && i + 1 < ring.len() { return f64::NAN; }
+                let [a, c, _] = ring[(i + 1) % ring.len()];
+                area2 += f64::from(x) * f64::from(c) - f64::from(z) * f64::from(a);
+                half_depth = half_depth.max(((z as f32 - r.cz) * nx - (x as f32 - r.cx) * nz).abs());
+            }
+            let width = 2.0 * ((ridge_h - eave_h) / slope - ridge_off.abs());
+            let depth = 2.0 * half_depth;
+            if area2.abs() < 1.8 * f64::from(width * depth) { return f64::NAN; }
+            return f64::from(depth);
+        }
+        [eave_h, ridge_h, r.cx, r.cz, nx, nz, slope, ridge_off]
+            .get((field - 4) as usize).map_or(f64::NAN, |&v| f64::from(v))
+    }))
+}
+
 /// Diagnostic: how many cells the parapet of building `bldg_idx`'s fitted flat roof rises (`0` = no ring), or
 /// `-1` if it has no fitted flat roof (#1108).
 pub fn roof_parapet(pack_idx: i32, bldg_idx: i32) -> i32 {

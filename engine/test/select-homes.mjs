@@ -8,6 +8,7 @@ import { after, test } from 'node:test'
 import { encodeHouses, give, openCore } from '../sf/houses.mjs'
 import { placeRulesBin, rulesFile } from '../sf/place-rules.mjs'
 import { onHouseLot } from '../page/whole-houses.ts'
+import { surveyGables } from '../sf/survey-gables.mjs'
 import { privateOutput, selectHomes } from '../sf/select-homes.mjs'
 
 const dist = mkdtempSync(join(tmpdir(), 'sf-homes-'))
@@ -153,4 +154,134 @@ test('private output cannot cross a symlink into a worktree', () => {
   symlinkSync(join(dist, 'repo'), join(dist, 'alias'), 'dir')
   assert.throws(() => privateOutput(join(dist, 'alias', 'new')), /outside git/)
   assert.equal(privateOutput(join(dist, 'new')), join(dist, 'new'))
+})
+
+// Tiny, level BAY1 blocks. The height samples are absolute even on a raised foundation.
+function roofBlock({ x = 0, cx = x + 200, width = 80, depth = 140, angle = 0, offset = 0, shape = 'gable', copies = 1 } = {}) {
+  const size = 400, gw = 41, tw = 112, cz = 200
+  const c = Math.cos(angle), s = Math.sin(angle)
+  const at = (u, v) => [Math.round(cx + c * u - s * v), Math.round(cz + s * u + c * v)]
+  const w = width / 2, d = depth / 2
+  const points = [at(-w, -d), at(w, -d), at(w, d), at(-w, d)]
+  if (shape === 'notch') points.splice(2, 0, at(w, 0), at(0, 0), at(0, d))
+  if (shape === 'hole') points.push(at(-5, -5), at(-5, 5), at(5, 5), at(5, -5))
+  const xs = points.map(p => p[0]), zs = points.map(p => p[1])
+  const replaces = [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)]
+  const home = { ...wing(0), replaces, corner: points[0], toward: points[1], depth }
+  home.id = encodeHouses([home]).readBigUInt64LE(8).toString(16).padStart(16, '0')
+  const top = 64 + gw * gw * 2, rows = top + tw * tw * 4, verts = rows + copies * 24
+  const tile = Buffer.alloc(verts + points.length * 12)
+  const put = (i, words) => words.forEach((n, j) => tile.writeInt32LE(n, i + 4 * j))
+  put(0, [0x31594142, x, 0, size, 10, gw, x, 0, 5, tw, x - 80, -80, copies, points.length, 0, 0])
+  for (let i = 64; i < top; i += 2) tile.writeInt16LE(400, i)
+  for (let j = 0; j < tw; j++) for (let i = 0; i < tw; i++) {
+    const dx = x - 80 + (i + .5) * 5 - cx, dz = (j + .5) * 5 - 80 - cz
+    const u = dx * c + dz * s, v = dz * c - dx * s
+    let h = 500 - .5 * Math.abs((shape === 'transverse' ? v : u) - offset)
+    if (shape === 'flat' || (shape === 'weak' && v < -d / 2) || (shape === 'weakRear' && v > d / 2)) h = 493
+    if (shape === 'hipFront') h = Math.min(h, 500 - .5 * (w - (v + d)))
+    if (shape === 'midGap' && Math.abs(v) < .15 * d) h = 500 - .5 * w
+    if (shape === 'missing') h = -32768
+    tile.writeInt16LE(Math.round(h), top + 2 * (j * tw + i))
+  }
+  for (let i = 0; i < copies; i++) put(rows + 24 * i, [0, points.length, 1, 1, 30, 400])
+  points.forEach(([a, b], i) => {
+    const last = i === points.length - 1 || (shape === 'hole' && i === 3)
+    put(verts + 12 * i, [a, b, last ? 4 : 0])
+  })
+  return { home, x, tile }
+}
+
+function surveyInput(...blocks) {
+  const tiles = {}
+  for (const { x, tile } of blocks) {
+    const id = (x / 400) + '_0', path = id + '.bay'
+    save('sf/' + path, tile)
+    tiles[id] = { path, bytes: tile.length, sha256: sha(tile) }
+  }
+  const manifest = JSON.stringify({ levels: [{ level: 0, size: 400, gstep: 10, tiles }] })
+  const release = sha(manifest)
+  save('sf/manifest.json', manifest)
+  save('sf/current.json', JSON.stringify({ release, manifest: 'manifest.json' }))
+  return { dist, release, homes: blocks.map(b => b.home), wasm }
+}
+
+test('survey returns absolute Y in input order across owner tiles and both principal axes', () => {
+  const opts = surveyInput(roofBlock({ x: -400 }), roofBlock({ shape: 'flat' }),
+    roofBlock({ x: 400, width: 140, depth: 80, angle: Math.atan2(3, 4) }))
+  const before = structuredClone(opts.homes)
+  assert.deepEqual(surveyGables({ ...opts, homes: [] }), [])
+  const out = surveyGables(opts)
+  assert.deepEqual(opts.homes, before)
+  assert.equal(out[1], null)
+  for (const [i, eave] of [[0, 480], [2, 465]]) {
+    assert.ok(Math.abs(out[i]?.ridge - 500) < 1)
+    assert.ok(Math.abs(out[i]?.eave - eave) < 1)
+  }
+  assert.deepEqual(surveyGables({ ...opts, homes: before.reverse() }), out.reverse())
+})
+
+test('a seam belongs to the midpoint tile even when a neighbor has a different fit', () => {
+  const owner = roofBlock({ cx: 0 }), neighbor = roofBlock({ x: -400, cx: 0, shape: 'flat' })
+  const homes = [owner.home]
+  const expected = surveyGables(surveyInput(owner))
+  assert.ok(expected[0])
+  assert.deepEqual(surveyGables({ ...surveyInput(neighbor, owner), homes }), expected)
+  assert.deepEqual(surveyGables({ ...surveyInput(neighbor), homes }), [null])
+})
+
+test('survey withholds ambiguous, missing, split and mismatched lots', () => {
+  for (const copies of [0, 2]) assert.deepEqual(surveyGables(surveyInput(roofBlock({ copies }))), [null])
+  const opts = surveyInput(roofBlock()), [h] = opts.homes
+  const sibling = { ...h, id: h.id + '_w1', ornament: 64 }
+  const opposite = { ...h, corner: [240, 270], toward: [160, 270] }
+  assert.deepEqual(surveyGables({ ...opts, homes: [opposite] }), surveyGables(opts))
+  for (const homes of [[h, h], [h, sibling], [sibling, h], [sibling]]) {
+    assert.deepEqual(surveyGables({ ...opts, homes }), homes.map(() => null))
+  }
+  for (const change of [{ id: wing(0).id }, { corner: [170, 130], toward: [230, 130] },
+    { corner: [170, 130], toward: [250, 130] }, { depth: 70 }, { corner: [175, 125], toward: [253, 142] }]) {
+    assert.deepEqual(surveyGables({ ...opts, homes: [{ ...h, ...change }] }), [null])
+  }
+  assert.deepEqual(surveyGables({ ...surveyInput(), homes: [h] }), [null])
+})
+
+test('survey rejects offset or transverse ridges, hips, breaks and weak or missing scans', () => {
+  const controls = ['transverse', 'weak', 'weakRear', 'missing', 'hipFront'].map(shape => ({ shape }))
+  controls.push({ offset: 12 }, { shape: 'hipFront', depth: 180 }, { shape: 'midGap', depth: 160 })
+  for (const props of controls) {
+    const block = roofBlock(props), core = openCore(wasm)
+    give(core, block.tile, core.bay_load, 'control')
+    assert.equal(core.bay_roof_kind(0, 0), props.shape === 'missing' ? 0 : 3)
+    assert.deepEqual(surveyGables(surveyInput(block)), [null], JSON.stringify(props))
+  }
+})
+
+test('a fitted gable requires a single near-rectangular ring and complete survey coverage', () => {
+  for (const shape of ['notch', 'hole']) {
+    const block = roofBlock({ shape }), core = openCore(wasm)
+    give(core, block.tile, core.bay_load, 'irregular building')
+    assert.equal(core.bay_roof_kind(0, 0), 3)
+    assert.ok(Number.isNaN(core.bay_roof_section(0, 0, 12)))
+    assert.deepEqual(surveyGables(surveyInput(block)), [null])
+  }
+  const clipped = roofBlock({ cx: 0, width: 170, depth: 160 }), core = openCore(wasm)
+  give(core, clipped.tile, core.bay_load, 'partially surveyed building')
+  assert.equal(core.bay_roof_section(0, 0, 12), 160)
+  assert.deepEqual(surveyGables(surveyInput(clipped)), [null])
+})
+
+test('survey checks the release pin, manifest, tile hash and actual BAY1 owner', () => {
+  const block = roofBlock(), opts = surveyInput(block)
+  assert.throws(() => surveyGables({ ...opts, release: sha('other') }), /release/)
+  save('sf/manifest.json', '{}')
+  assert.throws(() => surveyGables(opts), /digest/)
+  surveyInput(block)
+  block.tile.writeInt32LE(400, 24)
+  save('sf/0_0.bay', block.tile)
+  assert.throws(() => surveyGables(opts), /digest/)
+  assert.throws(() => surveyGables(surveyInput(block)), /BAY1/)
+  const two = surveyInput(roofBlock(), roofBlock({ x: 400 }))
+  save('sf/1_0.bay', 'corrupt second tile')
+  assert.throws(() => surveyGables(two), /digest/)
 })
