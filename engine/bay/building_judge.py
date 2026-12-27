@@ -39,24 +39,7 @@ ENGINE = HERE.parent
 
 # Street x, eye height and z in metres from the frozen recognition gallery.
 # Key by panorama so a replacement cannot silently inherit the previous pose.
-EYES = {
-    "253220090780749": [51399.6, 40.5, 66113.0],  # Russian Hill
-    "1194860254413003": [51947.8, 27.4, 66207.3],  # North Beach
-    "370214465301047": [52329.7, 81.9, 66001.2],  # Telegraph Hill
-    "619120140004961": [52582.4, 6.2, 66777.5],  # Financial District
-    "661375958590078": [51412.2, 98.3, 67021.4],  # Nob Hill
-    "129322870156765": [52847.8, 4.0, 66020.2],  # Embarcadero
-    "142445264954641": [51809.7, 4.2, 65275.0],  # Fishermans Wharf
-    "1694521907789274": [52249.2, 22.3, 66692.0],  # Chinatown
-    "292451567040937": [50969.3, 20.1, 70799.3],  # Mission
-    "479114030992331": [48720.5, 90.4, 69661.1],  # Haight-Ashbury
-    "1520309078384954": [49895.4, 70.1, 68852.9],  # Painted Ladies
-    "5663758490384274": [49448.8, 9.6, 66164.5],  # Marina
-    "461851530161717": [43527.2, 16.0, 70843.7],  # Outer Sunset
-    "1353314272072543": [49764.5, 38.4, 70563.7],  # Castro
-    "788789623602888": [53446.8, 12.9, 68298.4],  # SoMa
-    "1188221963344760": [53859.0, 13.2, 70535.9],  # Dogpatch
-}
+EYES = json.loads((HERE / "panel-eyes.json").read_text())
 # Panorama GPS puts these eyes on a plaza, under an awning, and hard
 # against a bank. Shift across the street to the photographed traffic lane.
 # Keep the source pose above for verification and keep the solved yaw.

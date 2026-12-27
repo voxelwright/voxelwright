@@ -137,8 +137,9 @@ class Marks:
 
 def rays(view, px, py, w, h):
     f, r, u = (np.array(view[k], np.float64) for k in ("forward", "right", "up"))
-    a = (2 * (np.asarray(px) + 0.5)) / w - 1
-    b = (2 * (np.asarray(py) + 0.5)) / h - 1
+    jitter = view.get("jitter", [0, 0])
+    a = (2 * (np.asarray(px) + 0.5 + jitter[0])) / w - 1
+    b = (2 * (np.asarray(py) + 0.5 + jitter[1])) / h - 1
     d = f[None] + r[None] * (a * view["tanHalf"] * w / h)[:, None] - u[None] * (b * view["tanHalf"])[:, None]
     return d / np.linalg.norm(d, axis=1)[:, None]
 

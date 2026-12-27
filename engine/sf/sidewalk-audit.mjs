@@ -1,0 +1,230 @@
+// Pinned absolute sections, independent of live survey-window placement.
+// Run with node engine/sf/sidewalk-audit.mjs --dist engine/dist-sf --out audit.json
+import { writeFileSync } from 'node:fs'
+import { parseArgs } from 'node:util'
+import { sites, streetCore, streetRecords } from './street-core.mjs'
+
+export function stats(a) {
+  if (!a.length || a.some(v => !Number.isFinite(v))) throw Error('Missing street measurements')
+  const sorted = a.slice().sort((a, b) => a - b)
+  const p = f => +sorted[Math.floor((sorted.length - 1) * f)].toFixed(6)
+  return { n: a.length, mean: +(a.reduce((a, b) => a + b, 0) / a.length).toFixed(6),
+    min: p(0), p05: p(0.05), p50: p(0.5), p95: p(0.95), p99: p(0.99), max: p(1) }
+}
+
+const distributions = series => Object.fromEntries(Object.entries(series).map(([key, a]) => [key, stats(a)]))
+
+// Read the live voxel first, exactly as the mover does. Keep the footprint,
+// the head clearance and the height separate. A pole counts against the
+// route, but its cap isn't a 3 m bump in a slab.
+function read(a, x, z, detail = true) {
+  const ix = Math.floor(x), iz = Math.floor(z)
+  const kind = a.top_at(ix, iz), material = kind & 15
+  const g = a.ground_at(ix, iz), foot = a.feet_at(ix, iz)
+  if (foot > g + 2) return { blocked: true }
+  const road = material === 6, walk = (kind & 0xff1f) === 0x607
+  if (!walk && !road) return { grass: material === 3, ix, iz }
+  const support = a.world_kind(ix, foot - 1, iz) & 0xff1f
+  const occupied = (walk ? support !== 0x607 : (support & 15) !== 6)
+    || [0, 5, 10, 16].some(y => a.world_kind(ix, foot + y, iz))
+  return { road, walk, occupied, foot, h: detail && !occupied ? a.world_road_top(x, z, foot) : undefined }
+}
+
+// A planted tree pit is permitted only around an actual stem. A bare
+// grass cell or a crown alone is never a reason to waive a gap. Retain
+// counts of the raw interruptions and of the whole accessible width.
+function planted(a, { ix, iz, grass }) {
+  if (!grass) return false
+  for (let i = -9; i <= 9; i++) for (let j = -9; j <= 9; j++) {
+    if (i * i + j * j > 81) continue
+    const x = ix + i, z = iz + j
+    const g = a.ground_at(x, z)
+    if ((a.world_kind(x, g + 4, z) & 15) === 10 && (a.world_kind(x, g + 14, z) & 15) === 10) return true
+  }
+  return false
+}
+
+// Erode the surveyed free space by a circular footprint, then walk the
+// whole section. A path can shift up to one cell sideways per forward
+// cell. A pole or planter splitting two otherwise wide rows must count.
+function through(rows, radius) {
+  const span = rows[0].length
+  let prev = new Uint8Array(span).fill(1)
+  for (let i = 0; i < rows.length; i++) {
+    const next = new Uint8Array(span)
+    centres: for (let j = radius; j < span - radius; j++) {
+      if (!prev[j] && !prev[j - 1] && !prev[j + 1]) continue
+      for (let k = -radius; k <= radius; k++) {
+        const row = rows[i + k]
+        if (!row) continue
+        const reach = Math.floor(Math.sqrt(radius * radius - k * k))
+        for (let x = j - reach; x <= j + reach; x++) if (!row[x]) continue centres
+      }
+      next[j] = 1
+    }
+    if (!next.includes(1)) return i
+    prev = next
+  }
+  return -1
+}
+
+// An oblique transect can enter and leave a single cell along the
+// staircase of a diagonal parcel boundary. Confirm two continuous paved
+// neighbours and the open yard quadrant. Never exempt an interior hole,
+// a grass/asphalt cell, a narrow passage or more than one sample per row.
+function grazedYard(a, { ix, iz }) {
+  if (ix === undefined) return false
+  const kind = (x, z) => a.top_at(ix + x, iz + z) & 0xff1f
+  const yard = (x, z) => {
+    const k = kind(x, z)
+    return (k & 15) === 7 && k !== 0x607 && a.feet_at(ix + x, iz + z) === a.ground_at(ix + x, iz + z) + 1
+  }
+  if (!yard(0, 0)) return false
+  for (const dx of [-1, 1]) for (const dz of [-1, 1]) {
+    if (kind(-dx, 0) === 0x607 && kind(0, -dz) === 0x607 && yard(dx, 0) &&
+        yard(0, dz) && yard(dx, dz) && yard(2 * dx, 2 * dz)) return true
+  }
+  return false
+}
+
+function section(core, { bank: [x, z, u, v, from, to, width], landings }, record) {
+  const a = core.api
+  const cuts = streetRecords(core.windowAt(Math.floor(x), Math.floor(z))).filter(r => !r[4] && !r[6])
+  const rows = [], space = []
+  // Fixed 10 cm stations. Include the road shoulder where a return can
+  // widen a sidewalk. Count breaks up to the last paved sample before the
+  // first wall. The public passage never resumes inside a courtyard.
+  for (let s = Math.max(Math.ceil(from) + 3, -500); s <= Math.min(Math.floor(to) - 3, 500); s++) {
+    const ax = x + u * s, az = z + v * s
+    const pad = landings.some(([px, pz]) => (px - ax) ** 2 + (pz - az) ** 2 < 24 ** 2)
+    const at = (d, detail) => read(a, ax - v * d, az + u * d, detail)
+    const main = at(9), back = at(19)
+    record('missing', +!main.walk, s)
+    record('obstructed', +!!main.blocked, s)
+    record('furniture', +!!main.occupied, s)
+    record('asphalt', +!!main.road, s)
+    let longest = 0, current = 0, concrete = 0, first, gaps = 0
+    const interruptions = [], end = Math.min(width || 55, 70)
+    const free = new Uint8Array(21 + end)
+    space.push(free)
+    // Also cover the rear course, outside the complete transition of
+    // fixed crossing approaches, and exclude the narrow curb itself.
+    const full = !landings.some(([px, pz]) => (px - ax) ** 2 + (pz - az) ** 2 < 36 ** 2)
+    const adjacent = []
+    for (let d = -20; d <= end; d++) {
+      const q = at(d, full)
+      if (q.blocked) break
+      if (q.walk) {
+        first ??= d
+        concrete++
+        gaps = d - first + 1 - concrete
+        if (!q.occupied) {
+          free[d + 20] = 1
+          if (full && d >= first + 3) {
+            const n = adjacent.length
+            if (n) record('lateralStepMm', Math.abs(q.h - adjacent[n - 1]) * 100, [s, d])
+            if (n >= 10) record('fullCrossPct', Math.abs(q.h - adjacent[n - 10]) * 10, [s, d])
+            adjacent.push(q.h)
+          }
+          longest = Math.max(longest, ++current)
+          continue
+        }
+      }
+      if (first !== undefined && !q.walk) interruptions.push(q)
+      adjacent.length = 0
+      current = 0
+    }
+    const trees = longest >= 12 ? interruptions.slice(0, gaps).filter(q => planted(a, q)).length : 0
+    record('interruptionsDm', gaps, s)
+    record('treePitsDm', trees, s)
+    const corner = +(gaps === 1 && !trees && longest >= 12 && grazedYard(a, interruptions[0]))
+    record('cornerTouchesDm', corner, s)
+    record('gapsDm', gaps - trees - corner, s)
+    record('under12Dm', +(longest < 12), s)
+    record('clearDm', longest, s)
+    record('pavedDm', concrete, s)
+    if (!pad && first !== undefined) {
+      const road = at(first - 2.5), edge = at(first + 1.5)
+      if (road.road && edge.walk && !road.occupied && !edge.occupied) {
+        const rise = (edge.h - road.h) * 100
+        record('revealMm', rise, s)
+        record('revealErrorMm', Math.abs(rise - 100), s)
+      }
+    }
+    if (!pad && main.walk && back.walk && !main.occupied && !back.occupied) {
+      const cross = (back.h - main.h) * 10
+      record('crossPct', cross, s)
+      record('absCrossPct', Math.abs(cross), s)
+    }
+    rows.push({ s, pad, h: main.walk ? main.h : undefined })
+  }
+  for (const radius of [3, 4, 5]) {
+    const first = through(space, radius)
+    record('blocked' + (radius * 20 + 10) + 'Cm', +(first >= 0), rows[first]?.s ?? null)
+  }
+  for (let i = 10; i < rows.length - 10; i++) {
+    const { s, pad, h } = rows[i]
+    if (h === undefined) continue
+    const [lo, prev, next, hi] = [-10, -1, 1, 10].map(j => rows[i + j].h)
+    if (prev !== undefined && next !== undefined) record('kinkMm', Math.abs(h - (prev + next) / 2) * 100, s)
+    if (pad || [lo, hi, next, prev].some(q => q === undefined)) continue
+    const slope = (hi - lo) / 20
+    record('longitudinalPct', 100 * slope, s)
+    record('stepMm', Math.abs((next - h) - slope) * 100, s)
+    record('sagMm', Math.abs(h - (hi + lo) / 2) * 100, s)
+  }
+  for (const [px, pz, tx, tz] of landings) {
+    const lip = (x, z, u, v) => {
+      const at = d => read(a, x - v * d, z + u * d)
+      const road = at(-1.5), edge = at(1.5)
+      if (edge.walk && road.road && !edge.occupied && !road.occupied) return Math.abs(edge.h - road.h) * 100
+    }
+    const fixed = lip(px, pz, tx, tz)
+    record('unmatched', +(fixed === undefined), [px, pz])
+    if (fixed !== undefined) record('fixedLipMm', fixed, [px, pz])
+    // Where a return moved, follow that one bank a maximum of 2.5 m.
+    // Require the same approach and a distinct packet record each time.
+    const dist = ([x, z]) => Math.hypot(x - px, z - pz)
+    const cut = cuts.filter(q => q[2] * tx + q[3] * tz > 0.65 && dist(q) < 25)
+      .sort((a, b) => dist(a) - dist(b))[0]
+    if (cut) cuts.splice(cuts.indexOf(cut), 1)
+    const h = cut && lip(...cut)
+    record('missingLanding', +(h === undefined), [px, pz])
+    if (cut) record('relocatedDm', dist(cut), [px, pz])
+    if (h !== undefined) record('rampLipMm', h, cut.slice(0, 2))
+  }
+}
+
+export function audit(dist, selected = sites) {
+  const core = streetCore(dist), totals = {}, records = {}
+  for (const site of selected) {
+    const { name, bank: [x, z] } = site
+    core.area(x, z, 880)
+    const series = {}, worst = {}
+    const record = (key, n, at) => {
+      const group = series[key] ??= []
+      const combined = totals[key] ??= []
+      group.push(n)
+      combined.push(n)
+      if (!worst[key] || n > worst[key].value) worst[key] = { value: n, at }
+    }
+    section(core, site, record)
+    records[name] = { worst, stats: distributions(series) }
+  }
+  const count = {}
+  for (const key of ['blocked70Cm', 'blocked90Cm', 'blocked110Cm', 'missing', 'asphalt', 'obstructed', 'furniture', 'under12Dm', 'interruptionsDm', 'treePitsDm', 'cornerTouchesDm', 'gapsDm', 'unmatched', 'missingLanding']) {
+    count[key] = totals[key]?.reduce((a, b) => a + b, 0) ?? 0
+  }
+  return { identity: core.identity, count, stats: distributions(totals), records }
+}
+
+if (import.meta.main) {
+  const { values } = parseArgs({ options: { dist: { type: 'string' }, out: { type: 'string' }, only: { type: 'string', default: '.' } } })
+  if (!values.dist || !values.out) throw Error('Supply --dist and --out')
+  const selected = sites.filter(s => new RegExp(values.only).test(s.name))
+  if (!selected.length) throw Error('No matching sections')
+  const data = audit(values.dist, selected)
+  console.table(data.stats)
+  console.log(data.count)
+  writeFileSync(values.out, JSON.stringify(data, null, 2) + '\n')
+}
