@@ -242,6 +242,155 @@ class LotFitterTests(unittest.TestCase):
         self.assertEqual(bh.fit_lot_rect(make_building_from_outline(7, o_ns), o_ns)[1], "no_street_front")
 
 
+class SharedBoundaryTests(unittest.TestCase):
+    @staticmethod
+    def site(x, width=90, streets=("front",), angle=0, use="flats", depth=180):
+        row = make_outline_row(make_rect_verts(510000 + x, 660000, width, depth, angle, streets))
+        b = make_building_from_outline(1, row, use=use, storeys_assessor=3, eave_m=11.0, width_m=width / 10)
+        return b, row
+
+    def bake(self, *sites):
+        census = {"splits": {"open": {"buildings": [b for b, _ in sites]}}}
+        outlines = {row["id"]: row for _, row in sites}
+        slope = lambda x, z: 500 + (x - 510000) * 0.14
+        records, wire, summary = bh.bake_houses(census, outlines, slope)
+        self.assertEqual(summary["counts"]["fitted"], len(sites))
+        self.assertEqual(wire, bh.encode_hse1_bytes(records))
+        return {r["id"]: r for r in records}
+
+    @staticmethod
+    def ends(record):
+        left = record["corner"][0]
+        return left, left + bh.js_round(math.dist(record["corner"], record["toward"]) * 4) / 4
+
+    def test_chain_shares_only_walls_and_resamples_on_the_final_frame(self):
+        a, b, c, d = [self.site(x) for x in (0, 84, 168, 300)]
+        out = self.bake(a, b, c, d)
+        self.assertEqual(out, self.bake(c, d, b, a))
+        first, mid, last, far = [out[row["id"]] for _, row in (a, b, c, d)]
+        self.assertEqual(far, self.bake(d)[d[1]["id"]])
+        for left, right in ((first, mid), (mid, last)):
+            overlap = self.ends(left)[1] - self.ends(right)[0]
+            self.assertGreater(overlap, 0)
+            self.assertLessEqual(overlap, 2)
+        self.assertGreater(self.ends(mid)[0], 510084)
+        self.assertLess(self.ends(mid)[1], 510174)
+        self.assertEqual(mid["replaces"], list(b[1]["bounds"]))
+        self.assertEqual(mid["depth"], 180)
+        foot, ground = bh.sample_lot_ground(mid["corner"], (1, 0), (0, 1), math.dist(mid["corner"], mid["toward"]),
+                                            180, lambda x, z: 500 + (x - 510000) * 0.14)
+        self.assertEqual((mid["foot"], mid["ground"]), (foot, ground))
+
+    def test_corner_is_fixed_and_stair_width_threshold_survives(self):
+        a = self.site(0, streets=("front", "left"))
+        b = self.site(83)
+        self.assertEqual(self.bake(a, b)[a[1]["id"]], self.bake(a)[a[1]["id"]])
+        self.assertGreaterEqual(self.ends(self.bake(a, b)[b[1]["id"]])[0], 510088)
+        a = self.site(0, width=78)
+        b = self.site(72)
+        out = self.bake(a, b)
+        self.assertGreaterEqual(self.ends(out[a[1]["id"]])[1], 510077.5)
+        self.assertLessEqual(self.ends(out[a[1]["id"]])[1] - self.ends(out[b[1]["id"]])[0], 2)
+
+    def test_skew_checks_far_end_in_loaded_quarter_cells(self):
+        a, b = self.site(0), self.site(90, angle=2)
+        out = self.bake(a, b)
+        l, r = (out[row["id"]] for _, row in (a, b))
+        dx, dz = (t - c for t, c in zip(r["toward"], r["corner"]))
+        end = r["corner"][0] - r["depth"] * dz / math.hypot(dx, dz)
+        self.assertLessEqual(self.ends(l)[1] - end, 2)
+        self.assertEqual(r["streets"], ["front"])
+
+    def test_keep_party_wall_alley_unresolved_parcel_and_crossing_street(self):
+        a = self.site(0)
+        for b in (self.site(89), self.site(95), self.site(85, use="shops"),
+                  self.site(85, streets=("front", "left")), self.site(40)):
+            self.assertEqual(self.bake(a, b), {**self.bake(a), **self.bake(b)})
+        b = self.site(85)
+        b[0]["parcel"]["status"] = "multi_building"
+        self.assertEqual(self.bake(a, b), {**self.bake(a), **self.bake(b)})
+
+    def test_protected_parcel_and_calibrated_shop_do_not_move_a_home(self):
+        a, b = self.site(0), self.site(84)
+        expected = self.bake(a)[a[1]["id"]]
+        outlines = {row["id"]: row for _, row in (a, b)}
+        census = {"splits": {"open": {"buildings": [a[0], b[0]]}}}
+        with tempfile.TemporaryDirectory() as folder:
+            grammar = Path(folder) / "shop.json"
+            grammar.write_text(json.dumps({"buildings": {b[1]["id"]: {"consensus": {"shop_bays": 2}}}}))
+            records, _, _ = bh.bake_houses(census, outlines, lambda x, z: 500 + (x - 510000) * 0.14,
+                                            mode="calibrated", grammar_v2_paths=[grammar])
+            self.assertEqual(records[1]["shopBays"], 2)
+            self.assertEqual(records[0]["corner"], expected["corner"])
+            self.assertEqual(records[0]["toward"], expected["toward"])
+        b[0]["neighbourhood"] = hc.HELD_OUT
+        self.assertEqual(self.bake(a, b)[a[1]["id"]], expected)
+
+    def test_reserve_width_for_the_fixed_neighbour_first(self):
+        for reverse in (False, True):
+            sites = [self.site(0), self.site(80, width=84), self.site(159, streets=("front", "right"), depth=80)]
+            if reverse:
+                sites = [self.site(0, streets=("front", "left"), depth=80), self.site(85, width=84), self.site(159)]
+            out = self.bake(*reversed(sites))
+            ends = [self.ends(out[row["id"]]) for _, row in sites]
+            for left, right in zip(ends, ends[1:]):
+                self.assertLessEqual(left[1] - right[0], 2)
+            self.assertGreaterEqual(ends[1][1] - ends[1][0], 77.5)
+
+    def test_trim_preserves_observed_columns_across_width_threshold(self):
+        a, b = self.site(0, width=71), self.site(63)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "grammar.json"
+            path.write_text(json.dumps({"buildings": {a[0]["id"]: {"consensus": {"upper_cols": 4}}}}))
+
+            def first(*sites):
+                census = {"splits": {"open": {"buildings": [site[0] for site in sites]}}}
+                outlines = {row["id"]: row for _, row in sites}
+                records, _, _ = bh.bake_houses(census, outlines, lambda x, z: 500,
+                                                mode="calibrated", grammar_v2_paths=[path])
+                return records[0]
+
+            own, fitted = first(a), first(a, b)
+        self.assertEqual(own["bayCols"], 4)
+        self.assertLess(self.ends(fitted)[1] - self.ends(fitted)[0], 70)
+        self.assertEqual(own, dict(fitted, toward=own["toward"]))
+
+    def test_resolved_shop_does_not_participate(self):
+        a, b = self.site(0), self.site(84, width=93)
+        census = {"splits": {"open": {"buildings": [a[0], b[0]]}}}
+        outlines = {row["id"]: row for _, row in (a, b)}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "observed.json"
+            front = {"front": 0, "primary": True, "views": [view("front", ground="shop")]}
+            path.write_text(json.dumps({"split": "open", "synthetic": False, "buildings": [
+                {"id": b[0]["id"], "neighbourhood": b[0]["neighbourhood"], "fronts": [front]}]}))
+            records, _, _ = bh.bake_houses(census, outlines, lambda x, z: 500,
+                                            mode="calibrated", observations_paths=[path])
+            self.assertIn(records[1]["trade"], ("grocery", "cafe"))
+            self.assertEqual(self.ends(records[0]), (510000, 510090))
+            self.assertEqual(self.ends(records[1]), (510084, 510177))
+        b[0]["tile_shop"] = True
+        self.assertEqual(self.bake(a, b), {**self.bake(a), **self.bake(b)})
+
+    def test_unsatisfied_width_budget_keeps_both_plans_and_reports_the_pair(self):
+        a, b = self.site(0, width=52), self.site(46, width=52)
+        lots = [bh.fit_lot_rect(building, row)[0] for building, row in (a, b)]
+        before = [dict(lot) for lot in lots]
+        self.assertEqual(bh._fit_shared_boundaries(lots), {"constrained": 1})
+        self.assertEqual(lots, before)
+        self.assertEqual(self.bake(a, b), {**self.bake(a), **self.bake(b)})
+
+    def test_joined_wings_are_fixed_as_a_unit_and_never_fit_to_each_other(self):
+        lots = [bh.fit_lot_rect(b, row)[0] for b, row in (self.site(0), self.site(84), self.site(168))]
+        a, b, c = lots
+        for i, lot in enumerate((a, b)):
+            lot.update(wing_index=i, wing_count=2, replaces=a["replaces"], wing_seams=4 if not i else 2)
+        wings = [dict(a), dict(b)]
+        bh._fit_shared_boundaries(lots)
+        self.assertEqual([a, b], wings)
+        self.assertGreaterEqual(c["corner"][0], 510172)
+
+
 class GroundSamplingTests(unittest.TestCase):
     def test_nine_knot_bilinear_slope_sampling_and_clamping(self):
         # Planar tilted terrain: g(x, z) = 500 + 0.1 * x + 0.2 * z (cells).
