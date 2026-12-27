@@ -11,7 +11,8 @@ const SIDE: usize = 128;
 // A quarter-metre sample of the local wearing course, 40 m either way.
 // A single additional word advertises an empty area outside detailed blocks.
 const DETAIL: usize = 320;
-const START: usize = 2 + 2 * SIDE * SIDE;
+const AREA: usize = SIDE * SIDE;
+const START: usize = 3 + 2 * AREA;
 // Bound work on the drawing thread separately from the full worker graph.
 // References include every bin a long segment reaches. Raster work counts
 // both repeated strip clipping and the samples inside the clipped spans.
@@ -23,7 +24,7 @@ const MISSING: f32 = -32768.0;
 // rounding (`landmark_shapes::row`) leaves open. A column missed for it would be a kerb under a wheel.
 const SLACK: f32 = 0.002;
 
-fn knot(packs: &[Pack], x: i32, z: i32) -> f32 {
+fn knot(packs: &[Pack], x: i32, z: i32, upper: bool) -> f32 {
     pick(packs, x, z, 1)
         .filter(|p| p.gstep == STEP)
         .map_or(MISSING, |p| {
@@ -31,7 +32,7 @@ fn knot(packs: &[Pack], x: i32, z: i32) -> f32 {
                 return p.ground_height(x, z) + 1.0;
             }
             let index = (z - p.gz0) / STEP * p.gw + (x - p.gx0) / STEP;
-            p.grade_sample(index as usize) + 1.
+            p.course_sample(index as usize, upper) + 1.
         })
 }
 
@@ -63,25 +64,64 @@ pub fn field(x: i32, z: i32) -> *const f32 {
         out.resize(START + 1, MISSING);
         out[0] = x0 as f32;
         out[1] = z0 as f32;
-        let (raw, grade) = out[2..START].split_at_mut(SIDE * SIDE);
-        STATE.with(|s| state_with_ref(&s.packs, |packs| {
-            for (j, row) in raw.as_chunks_mut::<SIDE>().0.iter_mut().enumerate() {
-                for (i, val) in row.iter_mut().enumerate() {
-                    *val = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP);
+        let (raw, grade) = out[2..START - 1].split_at_mut(AREA);
+        STATE.with(|s| {
+            state_with_ref(&s.packs, |packs| {
+                for (j, row) in raw.as_chunks_mut::<SIDE>().0.iter_mut().enumerate() {
+                    for (i, val) in row.iter_mut().enumerate() {
+                        *val = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP, false);
+                    }
                 }
-            }
-        }));
-        grade.copy_from_slice(raw);
-        for j in 1..SIDE - 1 {
-            for i in 1..SIDE - 1 {
-                let k = j * SIDE + i;
-                grade[k] = filtered(raw, k, SIDE);
-            }
-        }
+            })
+        });
+        filter_plane(raw, grade);
+        out[START - 1] = 0.;
         out[START] = 0.0;
         STATE.with(|s| state_with_ref(&s.marks, |m| m.lines.field_detail(x0 + 240, z0 + 240, out)));
+        // Narrow split-level medians need the upper street and the
+        // line separating it from the lower one. Most windows have no
+        // such street. The offset stays zero and no extra data moves.
+        STATE.with(|s| {
+            state_with_ref(&s.packs, |packs| {
+                let start = out.len();
+                for p in packs {
+                    for q in &p.walk_back.dividers.samples {
+                        let k = i32::from(q.knot);
+                        let dx = p.gx0 + (k % p.gw) * STEP - x0;
+                        let dz = p.gz0 + (k / p.gw) * STEP - z0;
+                        if (dx as u32) >= SIDE as u32 * STEP as u32
+                            || (dz as u32) >= SIDE as u32 * STEP as u32
+                        {
+                            continue;
+                        }
+                        if out.len() == start {
+                            out[START - 1] = (start - 2) as f32;
+                            out.extend_from_within(2..2 + AREA);
+                            out.resize(start + 3 * AREA, 0.);
+                        }
+                        let i = start + (dz / STEP) as usize * SIDE + (dx / STEP) as usize;
+                        out[i] = p.ground[k as usize] as f32 + f32::from(q.upper) / 32. + 1.;
+                        out[i + 2 * AREA] = f32::from(q.side);
+                    }
+                }
+                if out.len() > start {
+                    let (raw, rest) = out[start..].split_at_mut(AREA);
+                    filter_plane(raw, &mut rest[..AREA]);
+                }
+            })
+        });
         out.as_ptr()
     })
+}
+
+fn filter_plane(raw: &[f32], grade: &mut [f32]) {
+    grade.copy_from_slice(raw);
+    for j in 1..SIDE - 1 {
+        for i in 1..SIDE - 1 {
+            let k = j * SIDE + i;
+            grade[k] = filtered(raw, k, SIDE);
+        }
+    }
 }
 
 // Centred quadratic B-spline. Its nonnegative weights reproduce a plane,
@@ -103,6 +143,10 @@ pub fn profile(cell: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
 
 pub const PAVING: Kind = kinds::kind(kinds::CONCRETE, kinds::grey(5));
 
+// The top of a retaining course is concrete too, but only where
+// the survey confirms both sides and the live tile still owns its top.
+pub const COPING: Kind = kinds::kind(kinds::CONCRETE, kinds::grey(7));
+
 /// Keep the full kind. A sidewalk, a yard, a wall and loose concrete share
 /// a material. The live ray has to meet the original course at the right
 /// height. Feet and tyres use Place coordinates, the survey uses pack cells.
@@ -113,9 +157,9 @@ pub fn profile_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(
     let origin = world_source::origin();
     let cell = origin.local_to_pack(x, y, z);
     let (h, runoff) = match kinds::material(laid) {
-        kinds::ASPHALT => surveyed(cell, fx, fz, false).or_else(|| on_deck(cell, fx, fz)),
-        kinds::CONCRETE if laid == PAVING => {
-            on_deck(cell, fx, fz).or_else(|| surveyed(cell, fx, fz, true))
+        kinds::ASPHALT => surveyed(cell, fx, fz, laid).or_else(|| on_deck(cell, fx, fz)),
+        kinds::CONCRETE if matches!(laid, PAVING | COPING) => {
+            on_deck(cell, fx, fz).or_else(|| surveyed(cell, fx, fz, laid))
         }
         kinds::PLASTER | kinds::CONCRETE => on_deck(cell, fx, fz),
         _ => None,
@@ -168,17 +212,22 @@ fn limit_walk(raw: &[f32; 25], x: f32, z: f32, h: &mut f32, slope: &mut [f32; 2]
 }
 
 /// Differentiate the same continuous spline used for contact, including between metre knots.
-pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, walk: bool) -> Option<(f32, f32)> {
+pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Option<(f32, f32)> {
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
         if p.gstep != STEP { return None; }
+        let walk = matches!(laid, PAVING | COPING);
+        let side = p.upper_side(x, z);
+        if laid == COPING && !p.coping(x, z, side) {
+            return None;
+        }
         let gh = p.ground_height(x, z);
         let g = (gh + 0.5).floor() as i32;
-        let kerb = if walk { p.curb(x, z, gh, g).0 } else { 0 };
+        let kerb = if laid == PAVING { p.curb(x, z, gh, g).0 } else { 0 };
         if g + kerb != y {
             return None;
         }
-        if walk && (p.cell(x, z).is_some_and(|i| p.tread(i)) || super::query::top(x, z) != PAVING) {
+        if walk && (p.cell(x, z).is_some_and(|i| p.tread(i)) || super::query::top(x, z) != laid) {
             return None;
         }
         // A column represents its centre, not the north-west corner.
@@ -193,6 +242,7 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, walk: bool) -> Opt
         // One extra knot on each side filters the 3x3 fit. Interior
         // patches read five short runs directly out of the metre grid.
         let (x0, z0) = (cx - 2 * STEP, cz - 2 * STEP);
+        let upper = side > 0;
         let mut raw = [0.0; 25];
         if p.holds(x0, z0)
             && p.holds(cx + 2 * STEP, cz + 2 * STEP)
@@ -203,13 +253,13 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, walk: bool) -> Opt
             for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
                 let start = base + j * p.gw as usize;
                 for (i, v) in row.iter_mut().enumerate() {
-                    *v = p.grade_sample(start + i) + 1.0;
+                    *v = p.course_sample(start + i, upper) + 1.0;
                 }
             }
         } else {
             for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
                 for (i, v) in row.iter_mut().enumerate() {
-                    *v = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP);
+                    *v = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP, upper);
                 }
             }
         }
@@ -234,7 +284,7 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, walk: bool) -> Opt
         }
         if walk {
             limit_walk(&raw, wx[2] - wx[0], wz[2] - wz[0], &mut h, &mut slope);
-            h += p.curb_rise(x, z, fx, fz);
+            h += if laid == COPING { 1. } else { p.curb_rise(x, z, fx, fz) };
         }
         let grade2 = slope[0] * slope[0] + slope[1] * slope[1];
         (walk || (h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff(grade2)))

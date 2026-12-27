@@ -1,4 +1,4 @@
-//! Optional WLK1 tail of a cooked fine tile. The base BAYC remains the
+//! Optional WLK2 tail of a cooked fine tile. The base BAYC remains the
 //! pre-survey tile, including its original classes and block bounds. This
 //! lets every consumer discard the fit when its survey or lots differ.
 //! One worker does the geometric queries. Consumers only expand nonzero
@@ -41,7 +41,7 @@ pub(super) fn append(p: &mut Pack, k: &Kerbs, out: &mut Vec<u8>) {
         return;
     }
     let from = out.len();
-    out.extend(b"WLK1");
+    out.extend(b"WLK2");
     out.extend(k.survey.to_le_bytes());
     for n in [
         p.walk_edits.len(),
@@ -49,6 +49,7 @@ pub(super) fn append(p: &mut Pack, k: &Kerbs, out: &mut Vec<u8>) {
         p.landings.cuts.len(),
         p.returns.runs.len(),
         p.walk_grade.len(),
+        p.walk_back.dividers.samples.len(),
     ] {
         out.extend((n as u32).to_le_bytes());
     }
@@ -56,6 +57,11 @@ pub(super) fn append(p: &mut Pack, k: &Kerbs, out: &mut Vec<u8>) {
     for &(i, _) in &p.walk_edits {
         let word = i | (u32::from(p.class[i as usize]) << 24);
         out.extend(word.to_le_bytes());
+    }
+    for q in &p.walk_back.dividers.samples {
+        out.extend(q.knot.to_le_bytes());
+        out.extend(q.side.to_le_bytes());
+        out.extend(q.upper.to_le_bytes());
     }
     for b in &p.walk_back.cells {
         out.extend((b.cell | ((b.back as u32) << 24)).to_le_bytes());
@@ -99,7 +105,7 @@ pub(super) fn append(p: &mut Pack, k: &Kerbs, out: &mut Vec<u8>) {
 pub(super) fn split(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     let size = u32::from_le_bytes(bytes.get(EXTENT)?.try_into().ok()?) as usize;
     let (tile, cache) = bytes.split_at_checked(bytes.len().checked_sub(size)?)?;
-    if size != 0 && (size < 32 || !cache.starts_with(b"WLK1")) {
+    if size != 0 && (size < 36 || !cache.starts_with(b"WLK2")) {
         return None;
     }
     Some((tile, cache))
@@ -128,16 +134,17 @@ fn frame(bytes: &mut &[u8]) -> Option<[f32; 4]> {
 // tile and the previous live tile stays in place.
 pub(super) fn restore(p: &mut Pack, cache: &[u8]) -> Option<()> {
     let mut bytes = cache.get(12..)?;
-    let mut counts = [0; 5];
+    let mut counts = [0; 6];
     for n in &mut counts {
         *n = u32::from_le_bytes(take(&mut bytes)?) as usize;
     }
-    let [edits, banks, cuts, runs, grade] = counts;
+    let [edits, banks, cuts, runs, grade, dividers] = counts;
     if p.gstep != 10
         || p.tstep != 5
         || p.ground.len() > u16::MAX as usize
         || edits > p.class.len()
         || banks > p.class.len()
+        || dividers > grade
         || cuts > MAX_RECORDS
         || runs > MAX_RECORDS
         || (grade != 0 && grade != p.ground.len())
@@ -156,6 +163,20 @@ pub(super) fn restore(p: &mut Pack, cache: &[u8]) -> Option<()> {
         let c = p.class.get_mut(cell as usize)?;
         p.walk_edits.push((cell, *c));
         *c = new;
+    }
+    for _ in 0..dividers {
+        let knot = u16::from_le_bytes(take(&mut bytes)?);
+        let side = i16::from_le_bytes(take(&mut bytes)?);
+        let upper = i16::from_le_bytes(take(&mut bytes)?);
+        let table = &mut p.walk_back.dividers;
+        if usize::from(knot) >= grade
+            || table.samples.last().is_some_and(|q| q.knot >= knot)
+            || upper.unsigned_abs() > 2048
+            || side.unsigned_abs() > 3000
+        {
+            return None;
+        }
+        table.push(super::walk_dividers::Pair { knot, side, upper });
     }
     for _ in 0..banks {
         let w = u32::from_le_bytes(take(&mut bytes)?);

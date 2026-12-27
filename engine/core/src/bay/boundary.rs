@@ -390,6 +390,9 @@ pub(super) fn curb_rows(
             return CurbOutcome::Edited;
         }
     }
+    let p = &packs[curb.pack_idx as usize];
+    let retaining = matches!(curb.edge, CurbLine::Divider);
+    let [distance, dx, dz] = if retaining { p.divider_tangent(x, z) } else { [0; 3] };
     let mut mask = [0u8; 8];
     let mut all_pave = true;
     let mut all_road = true;
@@ -398,11 +401,12 @@ pub(super) fn curb_rows(
         let mut bits = 0u8;
         for sx in 0..8 {
             let px = x as f32 + (sx as f32 + 0.5) * 0.125;
-            let p = &packs[curb.pack_idx as usize];
-            let is_pave = if curb.surveyed {
-                signed_distance_in_slice(kerbs, px, pz).map_or(c.ground == curb.pave_kind, |d| d + p.return_offset(px, pz, d) >= 0.)
-            } else {
-                p.unkerbed_road_at(px, pz).map_or(c.ground == curb.pave_kind, |r| r <= 0.5)
+            let is_pave = match curb.edge {
+                CurbLine::Survey => signed_distance_in_slice(kerbs, px, pz)
+                    .map_or(c.ground == curb.pave_kind, |d| d + p.return_offset(px, pz, d) >= 0.),
+                CurbLine::Raster => p.unkerbed_road_at(px, pz)
+                    .map_or(c.ground == curb.pave_kind, |r| r <= 0.5),
+                CurbLine::Divider => distance + (2 * sx - 7) * dx + (2 * sz as i32 - 7) * dz > 0,
             };
             if is_pave {
                 bits |= 1 << sx;
@@ -413,7 +417,7 @@ pub(super) fn curb_rows(
         }
         mask[sz] = bits;
     }
-    if all_pave || all_road {
+    if all_pave && !retaining || all_road {
         return CurbOutcome::None;
     }
     // The mixed kerb's coarse material is the majority among its solid
@@ -438,7 +442,10 @@ pub(super) fn curb_rows(
             continue;
         }
         let coarse = kind_at(c, x, y, z, 1);
-        if coarse != 0 && coarse != c.ground {
+        // A high retaining course can expose more than the normal
+        // surface band. Face the unedited bank down to the low street.
+        if coarse != 0 && coarse != c.ground
+            && !(retaining && y <= c.g && coarse == crate::subsurface::strata_kind(x, y, z, c.g, c.ground, 1)) {
             continue;
         }
         if coarse == c.ground && y == c.g + c.kerb {

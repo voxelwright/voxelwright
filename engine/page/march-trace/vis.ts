@@ -424,10 +424,13 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
     ${world.options.surveyedWalls ? `let deck = deckHit(rd, t, cell, level, kind, face);
     if (deck.y > 0.0 && !deckAsMet) { hit = vec3f(deck, 0.0); side = 3u; ofCell = deckCell; ofKind = deckKind; }
     if (level == 0u && deck.y == 0.0) {
-      if ((stuff == 6u || (kind & 0xff1fu) == 0x0607u) && t < 480.0 * ROAD_UNIT) {
+      if ((stuff == 6u || (kind & 0xff1fu) == 0x0607u || retainingCourse(kind)) && t < 480.0 * ROAD_UNIT) {
         hit = roadHit(rd, t, cell, face, kind);
         side = select(face, 3u, hit.y > 0.0);
         if (edgeKind != 0u) { ofKind = edgeKind; ofCell = edgeCell; }
+        // Only the refined top receives the cast finish. Preserve the
+        // actual kind and ordinary lighting on the tall vertical wall.
+        if (hit.y > 0.0 && retainingCourse(ofKind)) { ofKind = (ofKind & ~0xff00u) | 0x0600u; }
         if (nearGutter && (ofKind & 31u) == 6u && hit.y > 0.0) { bits = 0x10000000u; }
         if (hit.y <= -1024.0) { side = packFace(surfaceNormal(ofKind, hit.y)); }
       }

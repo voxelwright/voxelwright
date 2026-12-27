@@ -2427,7 +2427,7 @@ fn tree_wells_follow_the_walking_plane_and_leave_the_lane_clear() {
     assert!((sx - 205).abs() <= 5 && sz.abs() <= 20, "slope {sx} {sz}");
     for dx in -6..=6 {
         let gx = ground(320+dx, 114);
-        let expected = road::surveyed([320+dx, gx+1, 114], 0.5, 0.5, true).unwrap().0;
+        let expected = road::surveyed([320+dx, gx+1, 114], 0.5, 0.5, road::PAVING).unwrap().0;
         let soil = ground(320, 114) as f32 + 2.22 + lift as f32 / 32. + (dx*sx) as f32 / 1024.;
         assert!((0.10..0.25).contains(&(soil - expected)), "soil {soil}, slab {expected}");
     }
@@ -2507,6 +2507,75 @@ fn opposite_roads_on_a_steep_planted_median_keep_their_own_kerbs() {
         assert!((reveal - 4).abs() <= 1, "curb at {b}, {reveal} quarter cells");
     }
     assert!((ground(320, 140) - ground(320, 90) - 39).abs() <= 1);
+    reset();
+}
+
+#[test]
+fn a_split_level_median_keeps_two_lanes_and_one_retaining_face() {
+    reset();
+    let mut raw = pack();
+    let cover = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+        // The 1 m grid samples halfway down the real concrete divider.
+        let y = 100 + i % 65 + match i / 65 { 0..=9 => 14, 10 => 11, 11 => 3, _ => 0 };
+        row.copy_from_slice(&(y as i16).to_le_bytes());
+    }
+    raw[cover + 128 * 20..cover + 128 * 22].fill(PAVEMENT);
+    raw[cover + 128 * 22..cover + 128 * 34].fill(ROAD);
+    let edges = [(false, vec![[10, 100], [630, 100]]), (false, vec![[630, 111], [10, 111]])];
+    assert_eq!(take_kerbs(&edges), 2);
+    STATE.with(|s| *s.room.borrow_mut() = raw);
+    assert!(cook(false) > 0);
+    STATE.with(|s| *s.room.borrow_mut() = s.cooked.borrow().clone());
+    assert_eq!(load(), 1);
+    for x in 300..340 {
+        for (a, b) in [(98, 101), (112, 108)] {
+            let road = surface4(x, a);
+            let walk = surface4(x, b);
+            assert!((walk - road - 4).abs() <= 1, "x={x}, edge at {b}: {road} to {walk}");
+        }
+        assert!((ground(x, 97) - ground(x, 112) - 14).abs() <= 2);
+        let cap = (102..108).filter(|&z| street_probe(x, z)[1] as u8 & 7 == YARD).collect::<Vec<_>>();
+        assert_eq!(cap, vec![104]);
+        assert!((surface4(x, cap[0]) - surface4(x, 102)).abs() <= 1);
+        let y = ground(x, cap[0]);
+        let contact = road::surveyed([x, y, cap[0]], 0.5, 0.5, road::COPING).unwrap().0;
+        assert!((contact * 4. - surface4(x, cap[0]) as f32).abs() <= 1.);
+        assert!(road::surveyed([x, y-1, cap[0]], 0.5, 0.5, road::COPING).is_none());
+    }
+    // The wall cuts the centre of the low column. Even a metre
+    // under the high road its section must be four eighths wide.
+    STATE.with(|state| state_with_ref(&state.packs, |packs| {
+        let owned = owned_column(packs, &[0], &[], &[], &[], &[], &[], false, 320, 105, 1, 0);
+        let cut = owned.curb.expect("divider cut");
+        let col = owned.as_column(packs);
+        let mut rows = Vec::new();
+        let outcome = curb_rows(&col, cut, &[], packs, 320, 105, 128, None, &mut rows);
+        assert!(matches!(outcome, CurbOutcome::Carved));
+        let band: Vec<_> = rows.iter().filter(|r| r.y == 140 * 8 && r.kind == road::COPING).collect();
+        assert_eq!(band.len(), 4);
+        assert!(band.iter().all(|r| r.x1 - r.x0 == 8));
+        // A later dig through that column owns the cut.
+        let mut cells = vec![0; SIDE * SIDE * SIDE];
+        for y in 128..=col.g + col.kerb {
+            cells[at(0, (y - 128) as usize, 0)] = kind_at(&col, 320, y, 105, 1);
+        }
+        cells[at(0, 12, 0)] = kind(crate::kinds::WOOD, OWN);
+        rows.clear();
+        let boundary = EditBoundary::new();
+        let live = Some((&cells[..], 0, 0, &boundary));
+        let outcome = curb_rows(&col, cut, &[], packs, 320, 105, 128, live, &mut rows);
+        assert!(matches!(outcome, CurbOutcome::Edited));
+        assert!(rows.is_empty());
+    }));
+    let field = road::field(320, 100);
+    let grid = unsafe { std::slice::from_raw_parts(field, road::field_words()) };
+    let offset = grid[2 + 2 * 128 * 128] as usize;
+    assert!(offset > 2 * 128 * 128, "upper profile must reach the visibility pass");
+    let i = 2 + 64 * 128 + 64;
+    assert!(grid[offset + i] - grid[i] > 10.);
+    assert!(grid[offset + i + 2 * 128 * 128] > 0.);
+    assert!(grid[offset + i + 128 + 2 * 128 * 128] < 0.);
     reset();
 }
 

@@ -507,7 +507,7 @@ fn step_walker_inner(
             continue;
         }
         live.on += 1;
-        let contact = if surface.is_some() && foot.laid != Some(crate::bay::road::PAVING) {
+        let contact = if surface.is_some() && !matches!(foot.laid, Some(crate::bay::road::PAVING | crate::bay::road::COPING)) {
             let v = b.speed_at(r);
             road_contact(ground, hit_cell, fx, fz, [v[0] * h, v[2] * h])
         } else {

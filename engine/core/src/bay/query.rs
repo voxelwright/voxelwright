@@ -134,9 +134,11 @@ impl Pack {
                 GRASS_HERE | YARD => self.surface_inner(x, z, None).0 & 7 == PAVEMENT,
                 _ => false,
             }) && !on_lot_paving(x,z);
+        let side = self.upper_side(x, z);
+        let upper = side > 0;
         let s = |i: i32, j: i32| {
             let k = (j * self.gw + i) as usize;
-            if bank { self.ground[k] as f32 } else { self.grade_sample(k) }
+            if bank { self.ground[k] as f32 } else { self.course_sample(k,upper) }
         };
         let (a, b, c, d) = (s(i, j), s(i + 1, j), s(i, j + 1), s(i + 1, j + 1));
         // Water is level: beside the shore the bed does not climb the bank a sample early.
@@ -144,6 +146,9 @@ impl Pack {
             return s(i + (u > 0.5) as i32, j + (v > 0.5) as i32);
         }
         let fitted = a + (b - a) * u + (c + (d - c) * u - (a + (b - a) * u)) * v;
+        if upper && self.coping(x, z, side) {
+            return fitted + 1.;
+        }
         // Tie the soil to the top of the slab over the first metre.
         // The interpolant itself is at gutter height, one cell lower.
         if let Some((distance, back)) = rim && distance > 0. {
@@ -658,6 +663,9 @@ impl Pack {
         // A sample settled as another surface keeps its leaves, its building and its paint, but not what only its own
         // surface means: a kerb (128), and on pavement the steps (64), which on a road would be a rail.
         let settled = |surface: u8| if surface == sort { c & !7 } else if sort == PAVEMENT { c & !(135 | STEPS) } else { c & !135 };
+        if !self.walk_back.dividers.samples.is_empty() && self.coping(x, z, self.upper_side(x, z)) {
+            return (YARD, grey(7), Some(1.));
+        }
         // Street kerb override (`ROAD <-> PAVEMENT`) owns the kerb strip (`sdf < 1.0`).
         // Past 1 cell inside the sidewalk (`sdf >= 1.0`) or without a kerb, smooth diagonal
         // `PAVEMENT <-> GRASS_HERE / YARD` plaza/park borders at 10 cm cell precision instead of 50 cm staircases.
@@ -1627,13 +1635,16 @@ impl FixtureSpan {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum CurbLine { Survey, Raster, Divider }
+
+#[derive(Clone, Copy)]
 pub(super) struct CurbCarve {
     pub(super) base_top4: i32,
     pub(super) pave_top4: i32,
     pub(super) road_kind: Kind,
     pub(super) pave_kind: Kind,
     pub(super) pack_idx: u16,
-    pub(super) surveyed: bool,
+    pub(super) edge: CurbLine,
 }
 
 pub(super) struct OwnedColumn {
@@ -2089,10 +2100,14 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         let road_kind = kind(ASPHALT, MEASURED_ASPHALT);
         let pave_kind = road::PAVING;
         let pave_top4 = || ((ground_height + 1.0 + p.curb_rise(x, z, 0.5, 0.5)) * 4.0).round() as i32;
-        if kerb_sdf.is_some_and(|d| d.abs() < 0.78) {
-            Some(CurbCarve { base_top4, pave_top4: pave_top4(), road_kind, pave_kind, pack_idx: pi as u16, surveyed: true })
+        if !p.walk_back.dividers.samples.is_empty()
+            && matches!(class & 7, PAVEMENT | YARD)
+            && let Some(cut) = p.divider_cut(x, z, pi as u16) {
+            Some(cut)
+        } else if kerb_sdf.is_some_and(|d| d.abs() < 0.78) {
+            Some(CurbCarve { base_top4, pave_top4: pave_top4(), road_kind, pave_kind, pack_idx: pi as u16, edge: CurbLine::Survey })
         } else if kerb_sdf.is_none() && p.unkerbed_road_at(x as f32 + 0.5, z as f32 + 0.5).is_some_and(|r| (r - 0.5).abs() < 0.28) {
-            Some(CurbCarve { base_top4, pave_top4: pave_top4(), road_kind, pave_kind, pack_idx: pi as u16, surveyed: false })
+            Some(CurbCarve { base_top4, pave_top4: pave_top4(), road_kind, pave_kind, pack_idx: pi as u16, edge: CurbLine::Raster })
         } else {
             None
         }

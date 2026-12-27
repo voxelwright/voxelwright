@@ -136,6 +136,7 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
     if ids.is_empty() || w < 3 {
         return;
     }
+    let mut faces = Vec::new();
     let mut totals = vec![(0.0f32, 0.0f32); p.ground.len()];
     p.walk_grade.resize(p.ground.len(), 0);
     for id in ids {
@@ -155,7 +156,7 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
         // The two adjacent packs agree exactly on the shared row. No DEM
         // outside the tile, including whatever happens to have streamed in.
         let lo = |a: f32, b: f32| (((a.min(b) - reach) * 0.1) as i32).max(0);
-        let hi = |a: f32, b: f32| (((a.max(b) + reach) * 0.1) as i32).min(p.gw - 1);
+        let hi = |a: f32, b: f32| (((a.max(b) + reach) * 0.1) as i32).min(w as i32 - 1);
         let mut i0 = lo(ax, bx);
         let mut i1 = hi(ax, bx);
         for j in lo(az, bz)..=hi(az, bz) {
@@ -209,15 +210,34 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                     |c: u8| c & (7 | STEPS) == PAVEMENT || c & (7 | CANOPY) == GRASS_HERE | CANOPY;
                 if !matches!(here & 7, ROAD | PAVEMENT | YARD | GRASS_HERE)
                     || (here & 7 == PAVEMENT && here & STEPS != 0)
-                    // A filtered quadratic spline sees two metre knots
-                    // beyond the last shoe. Continue the plane one knot
-                    // into the setback and feather it over the second.
-                    || (d > 16. && !support(here) && !support(class(d - 10.))
-                        && (d <= 22. || !support(class(d - 20.))))
-                    || d > 9. && here & 7 == ROAD
-                    || class(-7.) & 7 != ROAD
-                    || (![6., 12., 4., 15.].into_iter().any(|a| class(a) & (7 | STEPS) == PAVEMENT) && !verge())
                 {
+                    continue;
+                }
+                // A narrow island need not cover even one 50 cm land
+                // sample on every section. Check both lanes separately,
+                // then require their survey lines to face each other.
+                let divider = !measured
+                    && len > 3.
+                    && d <= 53.
+                    && p.ground.len() <= 65535
+                    && class(-12.) & (7 | STEPS) == ROAD
+                    && [14., 24., 34., 42.]
+                        .into_iter()
+                        .any(|a| class(a) & (7 | STEPS) == ROAD);
+                let street = class(-7.) & 7 == ROAD
+                    && ([6., 12., 4., 15.]
+                        .into_iter()
+                        .any(|a| class(a) & (7 | STEPS) == PAVEMENT)
+                        || verge());
+                if !street && !divider {
+                    continue;
+                }
+                let across = (d > 16.
+                    && !support(here)
+                    && !support(class(d - 10.))
+                    && (d <= 22. || !support(class(d - 20.))))
+                    || d > 9. && here & 7 == ROAD;
+                if across && !divider {
                     continue;
                 }
                 let by = p.return_offset(p.gx0 as f32 + x + 0.5, p.gz0 as f32 + z + 0.5, d);
@@ -249,6 +269,24 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                     base = h + (base - h).clamp(-2., 2.);
                 }
                 let fall = if d >= 0. { FALL * d } else { -0.012 * d };
+                let share = |s: f32| {
+                    let t = (s / 32. + 0.5).clamp(0., 1.);
+                    t * t * (3. - 2. * t)
+                };
+                let span = share(s) - share(s - len);
+                if divider && by == 0. {
+                    faces.push(super::walk_dividers::Face {
+                        knot: at as u16,
+                        nx: e.nx,
+                        nz: e.nz,
+                        d,
+                        grade: base + fall,
+                        weight: span,
+                    });
+                }
+                if !street || across {
+                    continue;
+                }
                 // A bank or foundation beyond the pavement must not
                 // pull the street spline up. Continue the plane across
                 // the filter support while the adjoining, streetward
@@ -297,32 +335,89 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                 // A vertex connects two grades. Integrate the neighbouring
                 // approaches over a short length of kerb. Weight by span,
                 // so splitting a line into survey fragments adds no votes.
-                let share = |s: f32| {
-                    let t = (s / 32. + 0.5).clamp(0., 1.);
-                    t * t * (3. - 2. * t)
-                };
-                let influence = (share(s) - share(s - len)) / (1. + dist / 220.).powi(2);
+                let influence = span / (1. + dist / 220.).powi(2);
                 totals[at].0 += influence * blend * delta;
                 totals[at].1 += influence;
                 // Stored block bounds are conservative, including after
                 // a tile replaces or withdraws its survey.
-                if p.bw > 0 && delta.abs() > 1. {
-                    let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1);
-                    for z in block(j * 10 - 10)..=block(j * 10 + 10) {
-                        for x in block(i * 10 - 10)..=block(i * 10 + 10) {
-                            let k = (z * p.bw + x) as usize;
-                            p.lows[k] = p.lows[k].min((base + fall).floor() as i16);
-                            p.highs[k] = p.highs[k].max((base + fall).ceil() as i16);
-                        }
-                    }
+                if delta.abs() > 1. {
+                    extend_bounds(p, at, base + fall, base + fall);
                 }
             }
         }
     }
 
-    for (out, (sum, weight)) in p.walk_grade.iter_mut().zip(totals) {
+    for (out, (sum, weight)) in p.walk_grade.iter_mut().zip(totals.iter().copied()) {
         if weight > 0. {
             *out = (SCALE * sum / weight).round() as i16;
         }
+    }
+    bridge_misses(p, &totals);
+    super::walk_dividers::finish(p, faces);
+}
+
+pub(super) fn extend_bounds(p: &mut Pack, at: usize, low: f32, high: f32) {
+    if p.bw == 0 {
+        return;
+    }
+    let (i, j) = (at as i32 % p.gw, at as i32 / p.gw);
+    let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1);
+    for z in block(j * 10 - 10)..=block(j * 10 + 10) {
+        for x in block(i * 10 - 10)..=block(i * 10 + 10) {
+            let k = (z * p.bw + x) as usize;
+            p.lows[k] = p.lows[k].min(low.floor() as i16);
+            p.highs[k] = p.highs[k].max(high.ceil() as i16);
+        }
+    }
+}
+
+// A short return, planted opening or survey dropout can hide the last
+// asphalt witness at a single metre knot. Continue only a profile seen
+// on *both* sides. Never use a newly filled knot to reach the next gap.
+fn bridge_misses(p: &mut Pack, totals: &[(f32, f32)]) {
+    let w = p.gw as usize;
+    let mut changes = Vec::new();
+    for i in 1..totals.len() - 1 {
+        if totals[i].1 > 0. || p.ground[i] as i32 <= BED {
+            continue;
+        }
+        let x = i % w;
+        let z = i / w;
+        let axis = |step: usize| {
+            if totals[i - step].1 == 0. || totals[i + step].1 == 0. {
+                return None;
+            }
+            let a = p.grade_sample(i - step);
+            let b = p.grade_sample(i + step);
+            let rise = (a + b) * 0.5 - p.ground[i] as f32;
+            let agrees = |k: usize| p.walk_grade[k] as f32 * rise.signum() > 32.;
+            ((a - b).abs() <= 6.5
+                && (1.65..=55.).contains(&rise.abs())
+                && agrees(i - step)
+                && agrees(i + step))
+            .then_some(rise)
+        };
+        // On a shared tile edge both sides see only the collinear pair.
+        let u = (x > 0 && x + 1 < w).then(|| axis(1)).flatten();
+        let v = (z > 0 && z + 1 < w).then(|| axis(w)).flatten();
+        let rise = match (u, v) {
+            (Some(a), Some(b)) if (a - b).abs() < 2. => (a + b) * 0.5,
+            (Some(a), None) | (None, Some(a)) => a,
+            _ => continue,
+        };
+        let at = p.cell(p.gx0 + x as i32 * 10, p.gz0 + z as i32 * 10);
+        if at.is_some_and(|k| {
+            matches!(
+                p.class[k] & (7 | STEPS),
+                ROAD | PAVEMENT | YARD | GRASS_HERE
+            )
+        }) {
+            changes.push((i, (rise * SCALE).round() as i16));
+        }
+    }
+    for (i, offset) in changes {
+        p.walk_grade[i] = offset;
+        let h = p.grade_sample(i);
+        extend_bounds(p, i, h, h);
     }
 }

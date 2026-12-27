@@ -219,7 +219,12 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
                 let pz = (mz + d * e.nz).floor() as i32;
                 if let Some(p) = super::pick(&packs, px, pz, 1) {
                     let sdf = p.resolve_kerb_global(k, px, pz);
-                    if p.surface_with_kerbs(px, pz, sdf).0 & 7 != expected {
+                    let surface = p.surface_with_kerbs(px, pz, sdf).0 & 7;
+                    if surface != expected
+                        && !(expected == super::PAVEMENT
+                            && surface == super::YARD
+                            && p.coping(px, pz, p.upper_side(px, pz)))
+                    {
                         return false;
                     }
                 }

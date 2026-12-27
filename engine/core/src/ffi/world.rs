@@ -449,7 +449,7 @@ pub extern "C" fn world_road_top(x: f64, z: f64, top: i32) -> f32 {
     let (fx, fz) = ((x - x.floor()) as f32, (z - z.floor()) as f32);
     let cell = [ix, top - 1, iz];
     let Some((h, _)) = bay::road::profile_on(laid, cell, fx, fz) else { return top as f32 };
-    if laid == bay::road::PAVING { return h; }
+    if matches!(laid, bay::road::PAVING | bay::road::COPING) { return h; }
     h + bay::road::contact(cell, fx, fz, [0.0; 2], |_, _| true).lift()
 }
 

@@ -143,7 +143,7 @@ impl Bed {
         // a twisted bed instead of floating the low side above the slab.
         let h = |x, z| {
             let p = pick(packs, x, z, 1)?;
-            road::surveyed([x, p.ground(x, z) + 1, z], 0.5, 0.5, true).map(|a| a.0)
+            road::surveyed([x, p.ground(x, z) + 1, z], 0.5, 0.5, road::PAVING).map(|a| a.0)
         };
         let span = (half * 0.75).round() as i32;
         let slope = |dx, dz| {

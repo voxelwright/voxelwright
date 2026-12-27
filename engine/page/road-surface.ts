@@ -8,11 +8,25 @@ import { wasmView } from './wasm.ts'
 // and slope before GTAO, paint, depth testing, motion vectors and reflections.
 export const ROAD_STRIDE = 100 // 10 m in survey cells
 export const ROAD_SIDE = 128
-export const ROAD_WORDS = 2 + 2 * ROAD_SIDE * ROAD_SIDE
+// The lower pair is always present. Its trailing offset is zero unless
+// a split-level median needs a second pair and a signed distance grid.
+export const ROAD_WORDS = 3 + 2 * ROAD_SIDE * ROAD_SIDE
 export const FINISH_SIDE = 320
-export const ROAD_BUFFER_WORDS = ROAD_WORDS + 1 + FINISH_SIDE * FINISH_SIDE
+export const ROAD_BASE_WORDS = ROAD_WORDS + 1 + FINISH_SIDE * FINISH_SIDE
+export const ROAD_BUFFER_WORDS = ROAD_BASE_WORDS + 3 * ROAD_SIDE * ROAD_SIDE
 
 type SurveyCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_sidewalks' | 'bay_sidewalk_words'>
+
+// An older core can rejoin a running page. Its detail flag follows
+// the filtered plane directly. The only short packets are the original
+// pair, that pair with a flag, and the old full detail packet.
+function roadPacket(data: Float32Array<ArrayBuffer>) {
+  if (data.length > ROAD_WORDS && data.length !== ROAD_BASE_WORDS - 1) return data
+  const packet = new Float32Array(Math.max(ROAD_WORDS + 1, data.length + 1))
+  packet.set(data.subarray(0, ROAD_WORDS - 1))
+  packet.set(data.subarray(ROAD_WORDS - 1), ROAD_WORDS)
+  return packet
+}
 
 /** Publish usable heights even when relief could not fit. Only that negative
  * flag needs another try at rest. A zero flag means the street is complete. */
@@ -36,11 +50,11 @@ export function roadFieldUpdater() {
     epoch = current
     memory = core.memory
     const ptr = core.bay_road_field(x, z)
-    const words = core.bay_road_field_words?.() ?? ROAD_WORDS
+    const words = core.bay_road_field_words?.() ?? ROAD_WORDS - 1
     // Either export may grow memory. Borrow both views after the last call.
     const walk = core.bay_sidewalks?.(x, z)
     const count = core.bay_sidewalk_words?.() ?? 0
-    const knots = wasmView(Float32Array, memory, ptr, words)
+    const knots = roadPacket(wasmView(Float32Array, memory, ptr, words))
     march.roadField(knots, walk && count ? wasmView(Float32Array, memory, walk, count) : undefined)
     due = Infinity
     if (knots[ROAD_WORDS] < 0) {
@@ -54,6 +68,26 @@ export const ROAD_BASIS = /* wgsl */ `
 @group(0) @binding(4) var<storage, read> roadField: array<f32>;
 fn roadRow(i: i32) -> vec3f {
   return vec3f(roadField[i - 1], roadField[i], roadField[i + 1]);
+}
+// The two roads have independent wearing surfaces right up to the
+// median. Choose the layer at the centre of the actual live cell. The
+// integer weights give the same decision as Pack::upper_side at a tie.
+fn roadSplit(i: i32, cell: vec2i) -> vec2i {
+  let upper = i32(roadField[${ROAD_WORDS - 1}]);
+  if (upper < ${ROAD_WORDS - 2}) { return vec2i(0); }
+  let lo = select(vec2i(0), vec2i(1), cell < vec2i(0));
+  let at = i + upper + ${2 * ROAD_SIDE * ROAD_SIDE} - lo.x - lo.y * ${ROAD_SIDE};
+  let f = cell + lo * 10;
+  let a = (10 - f.x) * i32(roadField[at]) + f.x * i32(roadField[at+1]);
+  let b = (10 - f.x) * i32(roadField[at+${ROAD_SIDE}]) + f.x * i32(roadField[at+${ROAD_SIDE+1}]);
+  return vec2i(upper, (10 - f.y) * a + f.y * b);
+}
+fn roadKnotLayer(i: i32, cell: vec2i) -> i32 {
+  let split = roadSplit(i, cell);
+  return select(i, i + split.x, split.y > 0);
+}
+fn retainingCourse(kind: u32) -> bool {
+  return (kind & 0xff1fu) == 0x0807u && roadField[${ROAD_WORDS - 1}] > 0.0;
 }
 // Centred quadratic basis and its derivative (core/src/road.rs).
 fn roadWeight(a: f32) -> vec3f {
@@ -211,27 +245,42 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
   let uv = (vec2f(delta) + p.xz - 0.5) * 0.1;
   let ij = vec2i(floor(uv + 0.5));
   if (all(ij >= vec2i(1)) && all(ij < vec2i(${ROAD_SIDE - 1})) && face != 4u) {
-    let i = 2 + ij.y * ${ROAD_SIDE} + ij.x;
+    let grid = vec2i(i32(roadField[0]), i32(roadField[1])) + 10 * ij;
+    let k = 2 + ij.y * ${ROAD_SIDE} + ij.x;
+    let split = roadSplit(k, cell.xz - grid);
+    let coping = retainingCourse(kind);
+    // A cut crossed by the face can have its centre on the lower
+    // street. The coping itself always belongs to the upper plane.
+    if (coping && (split.y < -5000 || split.y > 9280)) {
+      return out;
+    }
+    let i = select(k, k + split.x, split.y > 0 || coping);
     let a = roadRow(i - ${ROAD_SIDE});
     let b = roadRow(i);
     let c = roadRow(i + ${ROAD_SIDE});
+    if (coping) {
+      // Like Pack::coping, test the height difference at the signed
+      // column, including where a wall tapers out between metre knots.
+      let riseAtCut = roadRaw(cell.xz, grid, a - roadRow(k - ${ROAD_SIDE}), b - roadRow(k), c - roadRow(k + ${ROAD_SIDE}));
+      if (riseAtCut <= 1.5) { return out; }
+    }
     if (all(min(a, min(b, c)) > vec3f(-32000.0))) {
       // Reconstruct the ungraded column at its centre using the bake's
       // bilinear interpolation. Even a one-cell cut on the high side of a
       // rounding boundary must stay cut, regardless of the smoothed height.
-      let grid = vec2i(i32(roadField[0]), i32(roadField[1])) + 10 * ij;
       let walk = (kind & 15u) == 7u;
       let w = walkAt(anchor, p.xz);
       nearGutter = w.d > -8.0 && w.d < 4.0;
-      let ramp = walkRise(w, vec2f(0.0));
+      let ramp = select(walkRise(w, vec2f(0.0)), vec3f(1.0, 0.0, 0.0), coping);
       let centre = vec2f(cell.xz - anchor) + 0.5 - p.xz;
-      let rise = select(0.0, walkRise(w, centre).x, walk);
+      let rise = select(0.0, select(walkRise(w, centre).x, 1.0, coping), walk);
       let original = i32(floor(roadRaw(cell.xz, grid, a, b, c) + rise + 0.5001)) - 1;
       // The core cuts a surveyed kerb at 1.25 cm. Its face can start a layer
       // under the pavement's own cell, where only a cut kerb is finer.
       let cut = walk && (kind & 64u) != 0u;
       let before = anchor + vec2i(floor(p.xz - rd.xz * 0.02));
       let foot = walk && cell.y == original - 1 && (cut || roadBeside(cell, before, grid, a, b, c));
+      if (coping && cell.y < original) { return out; }
       if (cell.y < original && !foot) {
         return vec3f(t, select(0.0, select(f32(cell.y - original), -1.0, walk), cell.y >= original - 7), 0.0);
       }
@@ -251,13 +300,14 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       // Walks already limit the fit against the continuous survey.
       // An extra partial cell can be the fine cap of that same column.
       let course = cell.y == original || (cell.y == original + 1 && (kind & 64u) != 0u);
+      if (coping && (!course || abs(error) > 0.8)) { return out; }
       let toward = dot(slope, rd.xz) - rd.y;
       let distance = error / max(toward, 0.035);
       // Solve the three faces together. A ray reaching a diagonal lip
       // can meet either material in the 1.25 cm coverage mask, or the
       // lower layer of a graded column. Use the first valid intersection,
       // checking both live supports so edits and missing tiles stay open.
-      if ((course || foot) && abs(w.d) < 2.5 && t < 420.0 * ROAD_UNIT && abs(error) < 1.8) {
+      if (!coping && (course || foot) && abs(w.d) < 2.5 && t < 420.0 * ROAD_UNIT && abs(error) < 1.8) {
         let inward = acrossWalk(w.axis);
         let speed = dot(rd.xz, inward);
         let approach = dot(surface.yz, rd.xz) - rd.y;
@@ -316,7 +366,7 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
           let lift = select(0.0, walkRise(w, vec2f(columnXZ - anchor) + 0.5 - p.xz).x, walk);
           let y = i32(floor(roadRaw(columnXZ, grid, a, b, c) + lift + 0.5001)) - 1;
           let live = roadKind(vec3i(columnXZ.x, y, columnXZ.y) * i32(ROAD_UNIT));
-          if (walk && (live & 0xff1fu) != 0x0607u) {
+          if (walk && (live & 0xff1fu) != 0x0607u && !(split.x > 0 && retainingCourse(live) && abs(split.y) < 26000)) {
             // A hit on the curb face projects over the carriageway. Its
             // grade still locates the lip, but the rise must stay vertical.
             let below = roadKind(vec3i(columnXZ.x, y - 1, columnXZ.y) * i32(ROAD_UNIT));

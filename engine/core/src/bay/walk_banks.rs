@@ -28,18 +28,22 @@ pub(super) struct Bench {
 // does not require a binary search for every column of every sector.
 #[derive(Default)]
 pub(super) struct Benches {
+    pub(super) dividers: super::walk_dividers::Dividers,
     pub(super) cells: Vec<Bench>,
     blocks: Vec<u64>,
 }
 
 impl Benches {
     pub(super) fn clear(&mut self) {
+        self.dividers.clear();
         self.cells.clear();
         self.blocks.clear();
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.cells.capacity() * std::mem::size_of::<Bench>() + self.blocks.capacity() * 8
+        self.dividers.bytes()
+            + self.cells.capacity() * std::mem::size_of::<Bench>()
+            + self.blocks.capacity() * 8
     }
 
     pub(super) fn push(&mut self, b: Bench) {
