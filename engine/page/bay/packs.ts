@@ -33,6 +33,8 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   /** Whether this context's release can require rules. A pin that names no buildings answers without reading the manifest. */
   const mayRequire = () => env.ON && FRAME === '10n4250' && env.owns && !!(WORLD?.pointer || LOCAL?.pinned?.buildings || (LOCAL?.release && !LOCAL.pinned))
   const inputs = async (): Promise<BuildingInputs | undefined> => {
+    // Standalone workers have no page sending city inputs on a port.
+    if (!env.ON) return
     if (!env.owns) { await portReady; bound = packs.buildingInputs }
     else if (mayRequire()) {
       const named = (await where()).buildingInputs, cut = LOCAL?.bay?.cut

@@ -285,3 +285,14 @@ test('a worker makes its cores of what its page checked, and of nothing its page
   const A = placed(BUILT)
   made = core(); await (await worker({ ...rest, buildingShelf: `${origin}releases/${A.pin.release}/bay/` }, { ...next, ...shelfOf(A) })).prepare(made.core); own(made.got)
 })
+
+test('a worker outside the Bay can start without a city port', { timeout: 3000 }, async () => {
+  delete globalThis.document
+  globalThis.self = new EventTarget()
+  globalThis.location.search = ''
+  asked = []
+  const bay = await import('../page/bay.ts?worker-without-city')
+  assert.equal(bay.ON, false)
+  await bay.prepare(core().core)
+  assert.deepEqual(asked, [])
+})

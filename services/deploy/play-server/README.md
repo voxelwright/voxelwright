@@ -65,6 +65,10 @@ The site knows the master by `WORLD_MASTER` in [`public-routes.mjs`](../public-r
 
 ## Before the site moves to rebuilt buildings
 
+Use **one running play server**. The updater checks that the master lists just that server. Two servers on one world path can overwrite each other's door settings, even if their city releases differ. A second live city needs a different master, world path and ports.
+
+Keep the same release and server core for the duration of a trial if players need their edits on every visit. Keep a restorable copy of both alongside the backup. Rolling the site forward to a different city starts a fresh world.
+
 A city release with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildings) does not open a world made in another city. The unit names one world file, so without a change the server would stop at its next start there. The server's `--separate-building-worlds` flag gives it [a world for each such city](../../../guide/hosting.md#a-world-for-each-rebuilt-city) and leaves the ordinary one closed. The unit does not have the flag, and no deploy or install adds it. Do all of this **before** `https://voxels.world/current.json` names a rebuilt release:
 
 1. **Install a bundle with the updater that reads cores and checks the flag.** No deploy changes `update.mjs` or `run.mjs`, only `install.sh` does. `grep -c APART /opt/voxelwright-play/ops/{update,run}.mjs` must not print 0 for either. An older updater would start whatever server it has on the rebuilt city.
