@@ -233,7 +233,7 @@ def bake(square, force=False, cell=0.5, out=OUT, *, tiles=None, adjust=None):
     floor = np.maximum(np.round((ground - SEA) * 10 / hq).astype(np.int64), 0)
     if adjust:
         adjust(np.rint((ee - E0) * 10).astype(int), np.rint((N0 - nn) * 10).astype(int),
-               h, floor, ids, (crown, trunk, water), own, names)
+               h, floor, ids, (crown, trunk, water), own, names, bid)
     write('far', h, stands & ~water, own, roof, walls, style, bid, floor, hq, 1)
     # The crowns: one slab each, from its own top down to where it hangs, in one green (at a metre a cell past 500 m
     # a crown is a few pixels: the wedge's three slabs and three greens are for 25 cm).

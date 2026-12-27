@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { bindBuildings } from '../sf/building-release.mjs'
 import { packFaces, readFaces } from '../sf/far/codec.mjs'
-import { boxOf, changedTowers, notSurvey, readFarDelta, splice } from '../sf/far/delta.mjs'
+import { boxOf, changedTowers, notSurvey, numberAt, readFarDelta, roofsOf, splice, tilesOf } from '../sf/far/delta.mjs'
 import { makePack, streamPacks } from '../sf/stream-packs.mjs'
 import { buildingKey } from '../sf/place-rules.mjs'
 
@@ -32,7 +32,9 @@ const street = { layer: 'ground', cell: 20, faces: [top(0, 0, 200, 200, 3)] }
 const crowns = { layer: 'far-crown0', faces: [top(100, 100, 4, 4, 9)] }
 const hero = { layer: 'hero', faces: [top(300, 300, 9, 9, 90)] }
 const houses = (a, b = 30, more = []) => ({ layer: 'far', faces: [top(50, 50, 30, 30, a), top(200, 200, 30, 30, b, 2), top(400, 400, 20, 20, 12, 3), ...more] })
-const old = { far0: band([houses(40), crowns, street, hero]), far1: band([houses(41), street], { delta: true }), other: band([houses(20)]), photo: band([houses(40), { layer: 'near', faces: [top(9, 9, 2, 2, 5)] }]) }
+/** Tile 1_0's: the third tower and a house beside it. */
+const own = (c, beside = 8) => ({ layer: 'far', pos: [5000, 0, 0], faces: [top(100, 50, 30, 30, c, 9), top(140, 50, 9, 9, beside, 4)] })
+const old = { far0: band([houses(40), crowns, street, hero]), far1: band([houses(41), street], { delta: true }), other: band([own(20)]), photo: band([houses(40), { layer: 'near', faces: [top(9, 9, 2, 2, 5)] }]) }
 /** Not a sound section: only the core reads one. Here just its count and keys are looked for. */
 const towers = Buffer.concat([Buffer.from('TWR1\x03\0\0\0', 'latin1'), ...[A, B, C].map((id) => { const b = Buffer.alloc(20); b.writeBigUInt64LE(BigInt(`0x${id}`)); return b })])
 
@@ -64,7 +66,7 @@ function scratch(t) {
       tiles[tile] ??= { towers: [A], bands: [null, null, null] }
       tiles[tile].bands[at] = { was: far.tiles[tile][at]?.sha256, ...put(`${name}/${path}`, body), path }
     }
-    const delta = { version: 1, source, towers: sha(towers), tiles, same: [C], kept: { [B]: 'first view' } }
+    const delta = { version: 1, source, towers: sha(towers), numbers: { [A]: 1 }, tiles, same: [C], kept: { [B]: 'first view' } }
     const plan = { version: 1, source, towers: { file: 'towers.twr1', sha256: sha(towers) } }
     edit(delta, plan)
     const body = JSON.stringify(delta)
@@ -102,19 +104,47 @@ test('a splice changes one section and keeps the landmark, the sun and the layou
 
 test('faces may change at the named towers and nowhere else', () => {
   const now = (...parts) => [band(parts), null, null], was = [old.far0, old.far1, null]
-  assert.deepEqual(changedTowers(was, now(houses(60), crowns, street, hero), [A, B]), [A])
-  assert.deepEqual(changedTowers(was, now(houses(60, 50), crowns, street, hero), [A, B]), [A, B].sort())
-  assert.throws(() => changedTowers(was, now(houses(60, 50), crowns, street, hero), [A]), /away from the selected/)
-  assert.throws(() => changedTowers(was, now(houses(60, 30, [top(450, 0, 9, 9, 7)]), crowns, street, hero), [A]), /away from the selected/)
-  assert.throws(() => changedTowers(was, now(houses(60), { ...crowns, faces: [top(50, 50, 4, 4, 8)] }, street, hero), [A]), /far-crown0 changed/)
-  assert.throws(() => changedTowers(was, now(houses(60), crowns, street, { ...hero, faces: [top(50, 50, 9, 9, 91)] }), [A]), /hero changed/)
-  assert.throws(() => changedTowers(was, now(houses(60), crowns, street), [A]), /header/)
-  assert.throws(() => changedTowers(was, [band([houses(60), crowns, street, hero], { sun: [1, 0, 0] }), null, null], [A]), /header/)
-  assert.throws(() => changedTowers([null], now(houses(60)), [A]), /without a surveyed band/)
-  assert.throws(() => changedTowers([old.photo], now(houses(60), { layer: 'near', faces: [top(9, 9, 2, 2, 5)] }), [A]), /photographed/)
+  assert.deepEqual(changedTowers(was, now(houses(60), crowns, street, hero), { [A]: 1, [B]: 2 }), [A])
+  assert.deepEqual(changedTowers(was, now(houses(60, 50), crowns, street, hero), { [A]: 1, [B]: 2 }), [A, B].sort())
+  assert.throws(() => changedTowers(was, now(houses(60, 50), crowns, street, hero), { [A]: 1 }), /outside the selected towers/)
+  assert.throws(() => changedTowers(was, now(houses(60, 30, [top(450, 0, 9, 9, 7)]), crowns, street, hero), { [A]: 1 }), /outside the selected towers/)
+  assert.throws(() => changedTowers(was, now(houses(60), { ...crowns, faces: [top(50, 50, 4, 4, 8)] }, street, hero), { [A]: 1 }), /far-crown0 changed/)
+  assert.throws(() => changedTowers(was, now(houses(60), crowns, street, { ...hero, faces: [top(50, 50, 9, 9, 91)] }), { [A]: 1 }), /hero changed/)
+  assert.throws(() => changedTowers(was, now(houses(60), crowns, street), { [A]: 1 }), /header/)
+  assert.throws(() => changedTowers(was, [band([houses(60), crowns, street, hero], { sun: [1, 0, 0] }), null, null], { [A]: 1 }), /header/)
+  assert.throws(() => changedTowers([null], now(houses(60)), { [A]: 1 }), /without a surveyed band/)
+  assert.throws(() => changedTowers([old.photo], now(houses(60), { layer: 'near', faces: [top(9, 9, 2, 2, 5)] }), { [A]: 1 }), /photographed/)
   // A face that moves to another band when its tower grows is no other change.
   const small = top(60, 60, 5, 5, 40), pair = (a, b) => [band([houses(40, 30, a)]), band([houses(41, 30, b)]), null]
-  assert.deepEqual(changedTowers(pair([small], []), pair([], [small]), [A]), [])
+  assert.deepEqual(changedTowers(pair([small], []), pair([], [small]), { [A]: 1 }), [])
+})
+
+test('an unselected neighbour inside a tower\'s box cannot change with it or for it', () => {
+  // A turned or L-shaped tower leaves room in its box. Number 77 stands there, and another at its foot.
+  const lot = (tower, inner, beside) => band([{ layer: 'far', faces: [top(50, 50, 30, 9, tower), top(50, 59, 9, 21, tower), top(65, 65, 10, 10, inner, 77), top(80, 60, 3, 3, beside, 78)] }])
+  const was = [lot(40, 10, 10)], one = { [A]: 1 }
+  assert.equal(numberAt(A, [roofsOf(was)]), 1)
+  assert.deepEqual(changedTowers(was, [lot(60, 10, 10)], one), [A])
+  for (const now of [lot(40, 90, 10), lot(40, 10, 90), lot(60, 90, 10)]) assert.throws(() => changedTowers(was, [now], one), /outside the selected towers/)
+  // Nor may its walls, which keep more of the number than a roof does.
+  const wall = (n) => [100 << 22 >>> 0, 200 << 16, 1 | 2 << 10, 0x808080, n], walled = (...faces) => [band([{ layer: 'far', pos: [400, 0, 700], faces: [top(10, 0, 30, 10, 40), ...faces] }])]
+  assert.throws(() => changedTowers(walled(), walled(wall(77)), one), /outside the selected towers/)
+})
+
+test('a tower\'s number is the one building that fills its box in the release', () => {
+  const at = (...faces) => numberAt(A, [roofsOf([band([{ layer: 'far', faces }])])])
+  assert.equal(at(top(50, 50, 30, 30, 9, 5), top(60, 60, 5, 5, 90, 6)), 5)
+  assert.equal(at(top(51, 50, 28, 33, 9, 5)), 5, 'a column short at a corner, three metres of eaves')
+  assert.equal(at(top(50, 50, 20, 30, 9, 5)), null, 'only part of the box')
+  assert.equal(at(top(50, 50, 40, 30, 9, 5)), null, 'a longer building')
+  assert.equal(at(top(50, 50, 30, 30, 9, 5), top(300, 300, 9, 9, 9, 5)), null, 'the same number elsewhere too')
+  assert.equal(at(top(50, 50, 30, 9, 9, 5), top(50, 60, 9, 20, 9, 5), top(62, 62, 18, 18, 9, 6), top(50, 50, 30, 30, 0, 0)), 5)
+  assert.equal(at(top(50, 50, 30, 30, 9, 5), top(51, 51, 29, 29, 9, 6)), null, 'two that could be it')
+  assert.equal(at(top(50, 50, 30, 30, 9, 0)), null, 'faces of no building')
+  // A tower across a seam is whole only in both tiles.
+  const seam = key([4900, 500, 5200, 800]), west = roofsOf([band([{ layer: 'far', faces: [top(490, 50, 10, 30, 9, 5)] }])]), east = roofsOf([band([{ layer: 'far', pos: [5000, 0, 0], faces: [top(0, 50, 20, 30, 9, 5)] }])])
+  assert.deepEqual(tilesOf(seam), ['0_0', '1_0'])
+  assert.deepEqual([numberAt(seam, [west]), numberAt(seam, [west, east])], [null, 5])
 })
 
 test('a delta is read only against its own release, towers and bytes', (t) => {
@@ -135,10 +165,15 @@ test('a delta is read only against its own release, towers and bytes', (t) => {
   refused(/every selected tower/, (d) => { d.kept = {} })
   refused(/every selected tower/, (d) => { d.same = [key([1, 2, 30, 40])] })
   refused(/every selected tower/, (d) => { d.same = [A] })
-  refused(/does not change/, (d) => { d.tiles['0_0'].towers = [A, B]; d.kept = {} })
-  refused(/no reason to change/, (d) => { d.tiles['1_0'] = { towers: [C], bands: [null, null, null] }; d.same = [] })
-  refused(/away from the selected/, () => {}, { 'far/0/1_0.far': band([houses(20, 31)]) })
-  refused(/not a surveyed tile/, () => {}, { 'far/0/2_0.far': band([houses(21)]) })
+  refused(/does not change/, (d) => { d.tiles['0_0'].towers = [A, B]; d.numbers = { [A]: 1, [B]: 2 }; d.kept = {} })
+  refused(/does not number/, (d) => { delete d.numbers })
+  refused(/does not number/, (d) => { d.numbers = { [A]: 1, [B]: 2 } })
+  // Another building's number, named to let its faces change.
+  refused(/not the release's tower/, (d) => { d.numbers = { [A]: 3 } }, { 'far/0/0_0.far': band([{ ...houses(40), faces: [...houses(40).faces.slice(0, 2), top(400, 400, 20, 20, 90, 3)] }, crowns, street, hero]) })
+  refused(/no reason to change/, (d) => { d.tiles['1_0'] = { towers: [C], bands: [null, null, null] }; d.numbers = { [A]: 1, [C]: 9 }; d.same = [] })
+  refused(/outside the selected towers/, () => {}, { 'far/0/1_0.far': band([own(20, 9)]) })
+  refused(/outside the selected towers/, (d) => { d.tiles['1_0'].towers = [C]; d.tiles['0_0'] = { towers: [A], bands: [null, null, null] }; d.numbers = { [A]: 1, [C]: 9 }; d.same = [] }, { 'far/0/1_0.far': band([own(20, 9)]) })
+  refused(/not a surveyed tile/, () => {}, { 'far/0/2_0.far': band([own(21)]) })
   refused(/photographed/, () => {}, { 'far/0/3_0.far': band([houses(41), { layer: 'near', faces: [top(9, 9, 2, 2, 5)] }]) })
   refused(/unusable record/, (d) => { d.tiles['0_0'].bands[0].path = 'far/0/../../manifest.json' })
   refused(/unusable record/, () => {}, { 'far/0/0_0.far': old.far0 })

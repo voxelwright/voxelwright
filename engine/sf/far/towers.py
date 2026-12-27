@@ -31,7 +31,7 @@ import house_census as census  # bake adds engine/bay to the path
 
 HERE = Path(__file__).parent
 SIZE = 5000  # a tile's side, cells (pack.mjs)
-RING_END = 4
+NUMBER = 0x7FFFF  # what every face keeps of its building's number (delta.mjs)
 
 
 def read_towers(text):
@@ -201,18 +201,19 @@ def skyline(far, folder, bay, towers, work, plain):
     tiles = {t for k in left for t in tiles_of(k)}
     squares = sorted({s for t in tiles for s in squares_of(t)})
     layers = {k: layers_of(t) for k, t in left.items()}
-    found, edits = defaultdict(set), defaultdict(dict)
+    found, edits, numbers = defaultdict(set), defaultdict(dict), defaultdict(set)
 
     def survey(square):
         with zipfile.ZipFile(bake.archive(square)) as archive:
             features = json.loads(archive.read('footprints.geojson'))['features']
-        numbers, refused = join(features, left)
+        rows, refused = join(features, left)
         for k, why in refused.items():
             kept.setdefault(k, why)
 
-        def look(xs, zs, h, floor, ids, excluded, own, names):
-            for k, fid in numbers.items():
+        def look(xs, zs, h, floor, ids, excluded, own, names, bid):
+            for k, fid in rows.items():
                 found[k].add(square)
+                numbers[k].update(int(n) & NUMBER for n in np.unique(bid[ids == fid]))
                 if fid in names:
                     kept.setdefault(k, 'named landmark')
                 edits[k][square] = edits_of(layers[k], fid, xs, zs, h, floor, ids, excluded)
@@ -221,13 +222,16 @@ def skyline(far, folder, bay, towers, work, plain):
     for square in squares:
         bake.bake(square, cell=1.0, out=work / 'before', tiles=tiles, adjust=survey(square))
     pack(work / 'before', work, plain)
-    proof = json.loads(node('delta.mjs', 'survey', folder, work, *sorted(tiles)))
+    asked = work / 'numbers.json'
+    asked.write_text(json.dumps({k: next(iter(numbers[k])) if len(numbers[k]) == 1 else None for k in left}))
+    proof = json.loads(node('delta.mjs', 'survey', folder, work, asked))
     for k in left:
-        why = next((proof[t] for t in sorted(tiles_of(k)) if proof[t]), None)
-        if why:
-            kept.setdefault(k, why)
+        if proof[k]:
+            kept.setdefault(k, proof[k])
         elif {s for t in tiles_of(k) for s in squares_of(t) if any(owned(s, *p) for p in left[k]['root_cells'])} - found[k]:
             kept.setdefault(k, 'no survey outline')
+        elif len(numbers[k]) != 1:
+            kept.setdefault(k, 'no single building number')
         elif not meets(edits[k]):
             kept.setdefault(k, 'squares disagree at their seam')
     chosen = sorted(k for k in left if k not in kept)
@@ -255,7 +259,7 @@ def skyline(far, folder, bay, towers, work, plain):
     for k in chosen:
         for t in tiles_of(k):
             wanted[t].append(k)
-    return dict(tiles=wanted, same=same, kept=kept)
+    return dict(tiles=wanted, numbers={k: next(iter(numbers[k])) for k in chosen}, same=same, kept=kept)
 
 
 def meets(parts):
@@ -271,6 +275,16 @@ def meets(parts):
                     if not one or not other or one[2] != other[2]:
                         return False
     return True
+
+
+def plain_band1(folder, far, towers):
+    """Whether the release groups band 1 without deltas, as releases before the delta layout do (pack.mjs `--plain-band1`).
+    One release packs one way, so any of the towers' tiles tells."""
+    band = next((r[1] for k in towers for t in sorted(tiles_of(k)) if (r := far['tiles'].get(t)) and r[1]), None)
+    if not band:
+        raise ValueError('no selected tower stands in a far tile with small faces: nothing to replace')
+    first = (folder / band['path']).read_bytes()
+    return 'delta' not in json.loads(first[8:8 + int.from_bytes(first[4:8], 'little')])
 
 
 def main():
@@ -299,10 +313,7 @@ def main():
     if far['size'] != SIZE or far['bands'] != [4, 1, 0]:
         raise ValueError('another far tile layout')
     folder = (args.sf / pointer['manifest']).parent
-    # Releases before the delta layout group band 1 without it (pack.mjs `--plain-band1`). One release packs one way.
-    bands = [folder / r[1]['path'] for k in towers for t in tiles_of(k) if (r := far['tiles'].get(t)) and r[1]]
-    first = bands[0].read_bytes()
-    plain = 'delta' not in json.loads(first[8:8 + int.from_bytes(first[4:8], 'little')])
+    plain = plain_band1(folder, far, towers)
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         draft = skyline(far, folder, args.sf.parent / 'bay', towers, work, plain)

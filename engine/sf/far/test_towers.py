@@ -114,6 +114,20 @@ class TowerTest(unittest.TestCase):
         self.assertFalse(towers.meets({a: whole, b: {k: v for k, v in whole.items() if k[0] != 507_005}}))
         self.assertFalse(towers.meets({a: whole, b: whole | {(506_995, z): (0, 0, 31)}}))
 
+    def test_band_layout(self):
+        def body(head):
+            head = json.dumps(head).encode()
+            return b'FAR1' + len(head).to_bytes(4, 'little') + head
+        key = f'{towers.census.pack_key((100, 100, 200, 200)):016x}'
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for head, plain in [(dict(grouped=True), True), (dict(grouped=True, delta=1), False)]:
+                (folder / 'a').write_bytes(body(head))
+                self.assertEqual(towers.plain_band1(folder, dict(tiles={'0_0': [None, dict(path='a'), None]}), {key: {}}), plain)
+            for tiles in [{}, {'0_0': [dict(path='a'), None, None]}]:
+                with self.assertRaisesRegex(ValueError, 'nothing to replace'):
+                    towers.plain_band1(folder, dict(tiles=tiles), {key: {}})
+
     def test_bake_and_pack(self):
         # Flat terrain with a single surveyed building, using the normal face writer.
         frame = dict(west=bake.E0, north=bake.N0)
@@ -124,7 +138,7 @@ class TowerTest(unittest.TestCase):
                       ground=np.full((17, 17), 4), footprint=footprint)
         square = '500.0_4249.0'
 
-        def inject(xs, zs, h, floor, ids, excluded, own, names):
+        def inject(xs, zs, h, floor, ids, excluded, own, names, bid):
             for r, c, top in towers.edits_of(self.layers, 1, xs, zs, h.copy(), floor, ids, excluded).values():
                 h[r, c] = top
 

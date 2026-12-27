@@ -103,7 +103,7 @@ python engine/sf/far/towers.py --sf "$DIST/sf" --buildings "$SELECTION" --reader
 node engine/sf/build.mjs --buildings "$OUT/buildings.json" --out "$PRIVATE_DIST"
 ```
 
-`$OUT/buildings.json` is the selection with a `far` record. `$OUT/far.json` names the release and the exact `TWR1` section it was baked from, each replaced band with the digest of the one it replaces, and what became of every tower of the section. Keep both folders private.
+`$OUT/buildings.json` is the selection with a `far` record. `$OUT/far.json` names the release and the exact `TWR1` section it was baked from, each replaced band with the digest of the one it replaces, the building number each tower's faces carry, and what became of every tower of the section. Keep both folders private.
 
 There is one encoding of a tower. The heights come from the selection's own `TWR1` section through the core's reader, rounded to the far model's whole metres. A column changes only where it is the building's own in the survey, inside the tier and its parents, and where no neighbour's wall is bared or buried. Ground, crowns, colours and window styles stay the original bake's.
 
@@ -113,16 +113,18 @@ A tower keeps its old skyline, with the reason in `kept`, when:
 - it stands beside a landmark
 - the archives do not repack to the release's own faces for its tiles, for example where a landmark's rule took lidar faces out
 - the archive has no outline of its key, or an ambiguous one, or another base or shape
+- the release's own faces do not single out one building that fills the outline's box, or the bake gives the tower more than one building number
 - two survey squares disagree about it at their seam
 
 Up close such a tower still shows its measured tiers, so look at the handover before showing one.
 
-The build proves the delta again before it merges anything. It refuses another release or other towers, a band whose old or new bytes are not the ones named, a tower left out of the account, and any changed face away from the towers named for its tile. All other sections must keep every word. The new bands are part of the manifest, so the release gets a new digest. A build of linked folders first makes its own folder of links, and the staged release is never written.
+The build proves the delta again before it merges anything. It refuses another release or other towers, a band whose old or new bytes are not the ones named, a tower left out of the account, and any changed face that does not carry the number of a tower named for its tile or does not stand at it. So a neighbour inside a turned tower's box cannot change with it. The delta's word on the numbers is not enough: each must be the one building that fills the box of the tower's survey key in the release's own faces. All other sections must keep every word. The new bands are part of the manifest, so the release gets a new digest. A build of linked folders first makes its own folder of links, and the staged release is never written.
 
 To go back, build with the selection that has no `far` record, or select the earlier release.
 
 ```sh
-npm --prefix engine run check -- --only building-skyline,building-release
-python engine/sf/far/test_towers.py
+npm --prefix engine run check -- --only building-skyline,far-towers,building-release
 cargo test --manifest-path engine/core/Cargo.toml --example building_rules
 ```
+
+`far-towers` runs the Python tests of this folder in an environment `uv` makes. CI skips it, so run it after a change to the bake.

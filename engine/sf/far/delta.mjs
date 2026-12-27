@@ -5,14 +5,17 @@
 // replaces with the digest of what stood there, and what became of each tower of that section:
 //
 //   { version: 1, source: <release sha256>, towers: <TWR1 sha256>,
+//     numbers: { <key>: <the building number its faces carry> },
 //     tiles: { <x_z>: { towers: [<key>], bands: [null | { was, path, bytes, sha256 }, ...] } },   null: the band stays
 //     same: [<key>],             the lidar already has these heights
 //     kept: { <key>: <why> } }   its old skyline stays
 //
-// Reading one proves all of that against the release and the section, then decodes both sides of every band. Only the
-// lidar's own building faces (layer `far`) at the named towers may differ. Any other section keeps every word.
+// Reading one proves all of that against the release and the section, then decodes both sides of every band. Only faces
+// of the lidar's buildings (layer `far`) that carry a named tower's number and stand at it may differ. The number is
+// not taken on trust: in the release's own faces it must be the one building that fills the box of the tower's survey
+// key. Any other section keeps every word.
 //
-//   node sf/far/delta.mjs survey <release folder> <packed folder> <tile>...              which tiles are the lidar's alone
+//   node sf/far/delta.mjs survey <release folder> <packed folder> <numbers>   why each tower's faces cannot be changed
 //   node sf/far/delta.mjs make <release folder> <selection> <before> <after> <draft> <out>   (both called by towers.py)
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -29,12 +32,24 @@ const DIGEST = /^[0-9a-f]{64}$/
 const BUILDINGS = 'far', SURVEY = new Set([BUILDINGS, 'far-crown0', 'ground', 'ground-inland'])
 /** How far past its outline a tower's own columns can reach (bake.py `beside`, 3 m) and a wall past its column, cells. */
 const BESIDE = 40
+/** How far short of its outline a tower's columns can stop: a corner may hold no column's middle, cells. */
+const SHORT = 20
+/** What every face keeps of its building's number: a roof has no room for more (matte.py `faces`). */
+export const NUMBER = 0x7ffff
+const SIZE = 5000
 
 /** Where a survey key says its building stands (core/src/houses/record.rs `key`), in cells. */
 export function boxOf(id) {
   const key = BigInt(`0x${id}`), field = (shift, bits) => Number(key >> BigInt(shift) & (1n << BigInt(bits)) - 1n)
   const x = field(43, 21) - (1 << 20), z = field(22, 21) - (1 << 20)
   return [x, z, x + field(11, 11), z + field(0, 11)]
+}
+
+/** The tiles a tower's faces can lie in: its box and a cell round it. */
+export function tilesOf(id) {
+  const [x0, z0, x1, z1] = boxOf(id).map((v, i) => Math.floor((v + (i < 2 ? -10 : 10)) / SIZE)), out = []
+  for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) out.push(`${x}_${z}`)
+  return out
 }
 
 const nameOf = (s) => `${s.layer}@${s.pos}/${s.cell}`
@@ -87,11 +102,42 @@ function ground(s, w, i) {
   return [s.pos[0] + x * s.cell, s.pos[2] + z * s.cell, s.pos[0] + (x + u) * s.cell, s.pos[2] + (z + d) * s.cell]
 }
 
+/** What the roofs of each building number of a tile's bands cover: number to [x0, z0, x1, z1], in cells. */
+export function roofsOf(bands) {
+  const out = new Map()
+  for (const bytes of bands) {
+    if (!bytes) continue
+    const tile = readFaces(bytes)
+    for (const s of tile.head.sections) {
+      if (s.layer !== BUILDINGS) continue
+      const w = wordsOf(tile, s)
+      for (let f = 0; f < w.length; f += 5) {
+        const n = w[f + 4] & NUMBER
+        if (n && !(w[f + 2] >>> 10 & 3)) widen(out, n, ground(s, w, f))
+      }
+    }
+  }
+  return out
+}
+function widen(boxes, n, at) {
+  const box = boxes.get(n)
+  if (box) for (let i = 0; i < 4; i++) box[i] = i < 2 ? Math.min(box[i], at[i]) : Math.max(box[i], at[i])
+  else boxes.set(n, [...at])
+}
+
+/** The one building number whose roofs fill a tower's box in the release's own tiles (`roofsOf` of each), or null. */
+export function numberAt(id, tiles) {
+  const all = new Map(), box = boxOf(id)
+  for (const roofs of tiles) for (const [n, at] of roofs) widen(all, n, at)
+  const fits = [...all].filter(([, at]) => at.every((v, i) => { const out = i < 2 ? box[i] - v : v - box[i]; return out >= -SHORT && out <= BESIDE }))
+  return fits.length === 1 ? fits[0][0] : null
+}
+
 /**
  * The named towers whose faces differ between a tile's old and new bands. Throws where anything else does: another
- * section, the header, or a building face away from them.
+ * section, the header, or a building face that is not one of theirs. `numbers` is each tower's own, by key.
  */
-export function changedTowers(was, now, ids) {
+export function changedTowers(was, now, numbers) {
   const count = new Map()
   for (const [band, bytes] of now.entries()) {
     if (!bytes) continue
@@ -116,20 +162,38 @@ export function changedTowers(was, now, ids) {
         for (let f = 0; f < w.length; f += 5) {
           const key = `${nameOf(part)} ${w[f]} ${w[f + 1]} ${w[f + 2]} ${w[f + 3]} ${w[f + 4]}`, had = count.get(key)
           if (had) had.n += sign
-          else count.set(key, { n: sign, at: ground(part, w, f) })
+          else count.set(key, { n: sign, at: ground(part, w, f), of: w[f + 4] & NUMBER })
         }
       }
     }
     if (end !== b.n) throw new Error('far faces outside their sections')
   }
-  const boxes = ids.map((id) => [id, boxOf(id)]), seen = new Set()
-  for (const { n, at } of count.values()) {
+  const boxes = Object.entries(numbers).map(([id, n]) => [id, boxOf(id), n]), seen = new Set()
+  for (const { n, at, of } of count.values()) {
     if (!n) continue
-    const within = boxes.filter(([, box]) => at[0] >= box[0] - BESIDE && at[1] >= box[1] - BESIDE && at[2] <= box[2] + BESIDE && at[3] <= box[3] + BESIDE)
-    if (!within.length) throw new Error('far faces changed away from the selected towers')
+    // A neighbour can stand well inside a turned tower's box, so the number decides and the box confines.
+    const within = boxes.filter(([, box, number]) => of === number && at[0] >= box[0] - BESIDE && at[1] >= box[1] - BESIDE && at[2] <= box[2] + BESIDE && at[3] <= box[3] + BESIDE)
+    if (!within.length) throw new Error('far faces changed outside the selected towers')
     for (const [id] of within) seen.add(id)
   }
   return sorted(seen)
+}
+
+const only = (numbers, ids) => Object.fromEntries(ids.map((id) => [id, numbers[id]]))
+
+/** A release folder's far bands, each checked against its record, and its tiles' roofs, each read once. */
+function released(folder, far) {
+  const held = new Map()
+  const band = (rec) => {
+    const bytes = readFileSync(join(folder, rec.path))
+    if (bytes.length !== rec.bytes || sha(bytes) !== rec.sha256) throw new Error(`changed source far tile ${rec.path}`)
+    return bytes
+  }
+  const roofs = (key) => {
+    if (!held.has(key)) held.set(key, roofsOf((far.tiles[key] ?? []).map((rec) => rec && band(rec))))
+    return held.get(key)
+  }
+  return { band, roofs }
 }
 
 const inside = (file) => typeof file === 'string' && /^[\w-]+(\.[\w-]+)*(\/[\w-]+(\.[\w-]+)*)*$/.test(file)
@@ -159,6 +223,11 @@ export function readFarDelta(selection, folder, manifest) {
   }
   if (!changed.size) throw new Error('far delta changes nothing')
   const { far } = manifest, tiles = {}, files = []
+  const { numbers } = delta, source = released(folder, far)
+  if (!isDeepStrictEqual(sorted(Object.keys(numbers ?? {})), sorted(changed))) throw new Error('far delta does not number its towers')
+  for (const id of changed) {
+    if (!Number.isInteger(numbers[id]) || numberAt(id, tilesOf(id).map(source.roofs)) !== numbers[id]) throw new Error(`building ${numbers[id]} is not the release's tower ${id}`)
+  }
   for (const [key, { towers, bands }] of Object.entries(delta.tiles)) {
     const listed = far?.tiles?.[key]
     if (!listed || !far.ground?.includes(key) || far.landmarks?.includes(key)) throw new Error(`far tile ${key} is not a surveyed tile of the release`)
@@ -170,8 +239,7 @@ export function readFarDelta(selection, folder, manifest) {
       if (!rec) { was.push(null); now.push(null); return old }
       if (!old || rec.was !== old.sha256) throw new Error(`far tile ${key} was made for another release`)
       if (rec.path !== old.path || !inside(rec.path) || !DIGEST.test(rec.sha256) || rec.sha256 === old.sha256) throw new Error(`far tile ${key} has an unusable record`)
-      const before = readFileSync(join(folder, old.path)), after = readFileSync(join(dirname(file), rec.path))
-      if (before.length !== old.bytes || sha(before) !== old.sha256) throw new Error(`changed source far tile ${old.path}`)
+      const before = source.band(old), after = readFileSync(join(dirname(file), rec.path))
       if (after.length !== rec.bytes || sha(after) !== rec.sha256) throw new Error(`far tile ${key} changed since it was baked`)
       was.push(before)
       now.push(after)
@@ -179,7 +247,7 @@ export function readFarDelta(selection, folder, manifest) {
       const { was: _, ...record } = rec
       return record
     })
-    if (!isDeepStrictEqual(changedTowers(was, now, towers), sorted(towers))) throw new Error(`far tile ${key} names a tower it does not change`)
+    if (!isDeepStrictEqual(changedTowers(was, now, only(numbers, towers)), sorted(towers))) throw new Error(`far tile ${key} names a tower it does not change`)
   }
   return { sha256: plan.far.sha256, tiles, files, towers: changed.size, same: delta.same.length, kept: delta.kept }
 }
@@ -210,7 +278,7 @@ export function placeFarDelta(folder, delta) {
 
 /** Splices the changed building sections of `after` into the release's tiles and writes a selection that names them. */
 function make(folder, selection, before, after, draft, out) {
-  const { tiles: wanted, same: unchanged, kept } = json(draft), plan = json(selection)
+  const { tiles: wanted, numbers, same: unchanged, kept } = json(draft), plan = json(selection)
   const { far } = json(join(folder, 'manifest.json')), listings = [before, after].map((dir) => json(join(dir, 'far.json')).tiles)
   const tiles = {}, files = [], done = new Set()
   for (const key of sorted(Object.keys(wanted))) {
@@ -229,13 +297,13 @@ function make(folder, selection, before, after, draft, out) {
       return { was: rec.sha256, path: rec.path, bytes: body.length, sha256: sha(body) }
     })
     if (!bands.some(Boolean)) continue
-    const towers = changedTowers(was, now, wanted[key])
+    const towers = changedTowers(was, now, only(numbers, wanted[key]))
     for (const id of towers) done.add(id)
     tiles[key] = { towers, bands }
   }
   const lost = Object.values(wanted).flat().filter((id) => !done.has(id))
   if (lost.length) throw new Error(`no far face changed for ${lost.join(', ')}`)
-  const delta = JSON.stringify({ version: 1, source: plan.source, towers: plan.towers.sha256, tiles, same: unchanged, kept }) + '\n'
+  const delta = JSON.stringify({ version: 1, source: plan.source, towers: plan.towers.sha256, numbers, tiles, same: unchanged, kept }) + '\n'
   mkdirSync(out, { mode: 0o700 })
   for (const [path, bytes] of files) { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), bytes) }
   writeFileSync(join(out, 'far.json'), delta)
@@ -256,8 +324,8 @@ function make(folder, selection, before, after, draft, out) {
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename) {
   const [mode, folder, ...rest] = process.argv.slice(2)
   if (mode === 'make' && rest.length === 5) make(folder, ...rest)
-  else if (mode === 'survey' && rest.length > 1) {
-    const [packed, ...keys] = rest, { far } = json(join(folder, 'manifest.json')), made = json(join(packed, 'far.json')).tiles
+  else if (mode === 'survey' && rest.length === 2) {
+    const [packed, asked] = rest, numbers = json(asked), { far } = json(join(folder, 'manifest.json')), made = json(join(packed, 'far.json')).tiles
     const read = (dir, recs) => [0, 1, 2].map((band) => {
       const rec = recs?.[band]
       if (!rec) return null
@@ -265,9 +333,15 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
       if (sha(bytes) !== rec.sha256) throw new Error(`${rec.path} is not what its listing says`)
       return bytes
     })
-    console.log(JSON.stringify(Object.fromEntries(keys.map((key) => [key, notSurvey(read(folder, far.tiles[key]), read(packed, made[key]))]))))
+    const source = released(folder, far), proof = new Map()
+    const why = (key) => { if (!proof.has(key)) proof.set(key, notSurvey(read(folder, far.tiles[key]), read(packed, made[key]))); return proof.get(key) }
+    // A tower its archive has no outline of comes without a number: only its tiles are judged.
+    console.log(JSON.stringify(Object.fromEntries(Object.entries(numbers).map(([id, n]) => {
+      const tiles = tilesOf(id), bad = tiles.map(why).find(Boolean)
+      return [id, bad ?? (n === null || numberAt(id, tiles.map(source.roofs)) === n ? null : 'release faces do not single out the building')]
+    }))))
   } else {
-    console.error('usage: delta.mjs survey <release folder> <packed folder> <tile>... | make <release folder> <selection> <before> <after> <draft> <out>')
+    console.error('usage: delta.mjs survey <release folder> <packed folder> <numbers> | make <release folder> <selection> <before> <after> <draft> <out>')
     process.exit(1)
   }
 }
