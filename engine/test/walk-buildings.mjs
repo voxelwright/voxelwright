@@ -24,15 +24,17 @@ const { values: o } = parseArgs({ options: {
   only: { type: 'string' }, 'skip-done': { type: 'boolean' }, pace: { type: 'string', default: 'walk' }, seconds: { type: 'string', default: '240' }, again: { type: 'string', default: '1' },
 } })
 for (const name of ['dist', 'core', 'routes', 'out']) if (!o[name]) { console.error(`--${name} is needed: see the top of this file`); process.exit(2) }
+if (!Number.isSafeInteger(Number(o.again)) || Number(o.again) < 0) { console.error('--again needs a count'); process.exit(2) }
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex'), began = performance.now()
 const missing = [o.dist, o.core, o.routes].filter((path) => !existsSync(path))
 if (missing.length) { console.error(`not there: ${missing.join(', ')}`); process.exit(2) }
 const coreBytes = readFileSync(o.core), routes = readFileSync(o.routes, 'utf8'), out = resolve(o.out)
 if (o['core-sha256'] && sha(coreBytes) !== o['core-sha256']) { console.error(`the core is ${sha(coreBytes)}, not ${o['core-sha256']}`); process.exit(2) }
 
-const { core, stream, tally, source, rules } = await openCity(o.dist, coreBytes)
+const { core, stream, releaseLanding, tally, source, rules } = await openCity(o.dist, coreBytes)
 
 const plans = openPlans(routes), wanted = o.only?.split(',')
+if (!plans.length) { console.error('no open building routes to check'); process.exit(2) }
 for (const id of wanted ?? []) if (!plans.some((p) => p.id === id)) { console.error(`no route for ${id}`); process.exit(2) }
 const inputs = { core: sha(coreBytes), release: source.release, rules: sha(rules), routes: sha(routes), pace: o.pace, walker: sha(readFileSync(new URL('./lib/walker.mjs', import.meta.url))) }
 mkdirSync(out, { recursive: true, mode: 0o700 })
@@ -48,25 +50,32 @@ const say = (w) => {
   console.log(`${w.outcome === 'passed' ? 'ok  ' : 'FAIL'} ${w.id} ${w.floors} floors, up ${(w.climb / 10).toFixed(1)} m, ${(w.ticks / 60).toFixed(0)} s walked, ${w.ms} ms${s ? `: ${w.outcome} at ${s.stage}, top landing ${w.top}, feet ${s.feet ?? '-'} toward ${s.toward ?? '-'}, ${s.met ?? 'nothing met'} ${s.at ?? ''} kind ${s.kind ?? '-'}, headroom there ${s.headroom ?? '-'}` : w.cheats ? `: ${w.cheats}` : ''}`)
 }
 const walked = async (plan) => { const t0 = performance.now(), w = await visit(core, plan, { pace: o.pace, stream }); return { ...w, ms: Math.round(performance.now() - t0) } }
-const fresh = [], until = began + Number(o.seconds) * 1000
+const until = began + Number(o.seconds) * 1000
 let left = 0
 for (const plan of todo) {
   if (performance.now() > until) { left++; continue }
   const w = await walked(plan)
-  done.set(w.id, w); fresh.push(w)
+  done.set(w.id, w)
   appendFileSync(walksAt, JSON.stringify(w) + '\n', { mode: 0o600 })
   say(w)
 }
-// The same places once more, far from the last of them: their tiles were let go meanwhile, and the walk must be the same one.
-const again = []
-for (const was of fresh.slice(0, left ? 0 : Number(o.again))) {
-  const plan = plans.find((p) => p.id === was.id), last = plans.find((p) => p.id === fresh.at(-1).id)
-  const wentAway = Math.hypot(plan.approach[0] - last.approach[0], plan.approach[1] - last.approach[1]) > 4500
-  const w = await walked(plan), same = JSON.stringify([w.outcome, w.ticks, w.reached, w.settled]) === JSON.stringify([was.outcome, was.ticks, was.reached, was.settled])
-  again.push({ id: was.id, wentAway, same })
-  console.log(`${same ? 'ok  ' : 'FAIL'} ${was.id} once more${wentAway ? ', its tiles gone and come again' : ''}: ${same ? 'the same walk to the tick' : `${w.outcome} in ${w.ticks} ticks, was ${was.outcome} in ${was.ticks}`}`)
+// The same places once more. Require the landing to leave the core, then
+// come back at the same height with exactly the same walk.
+// Include results saved by earlier batches. A resumed check may otherwise
+// pass without ever reloading the requested number of buildings.
+const all = asked.map((p) => done.get(p.id)).filter(Boolean), again = []
+for (const was of all.slice(0, left ? 0 : Number(o.again))) {
+  const plan = plans.find((p) => p.id === was.id), landing = plan.route[2]
+  await stream(...landing)
+  const here = core.bay_room_floor(...landing) === plan.floors[0]
+  const wentAway = here && releaseLanding(landing)
+  const w = await walked(plan)
+  const returned = core.bay_room_floor(...landing) === plan.floors[0]
+  const same = wentAway && returned && JSON.stringify([w.outcome, w.ticks, w.reached, w.settled]) === JSON.stringify([was.outcome, was.ticks, was.reached, was.settled])
+  again.push({ id: was.id, here, wentAway, returned, same })
+  console.log(`${same ? 'ok  ' : 'FAIL'} ${was.id} once more${wentAway && returned ? ', its tiles gone and come again' : ''}: ${same ? 'the same walk to the tick' : `${w.outcome} in ${w.ticks} ticks, was ${was.outcome} in ${was.ticks}`}`)
 }
-const all = asked.map((p) => done.get(p.id)).filter(Boolean), outcomes = {}
+const outcomes = {}
 for (const w of all) outcomes[w.outcome] = (outcomes[w.outcome] ?? 0) + 1
 const passed = all.filter((w) => w.outcome === 'passed')
 const summary = { inputs, buildings: asked.length, walked: all.length, left: asked.length - all.length, outcomes, upstairs: passed.filter((w) => w.floors > 1).length, tallest: Math.max(0, ...passed.map((w) => w.floors)), ticks: all.reduce((n, w) => n + w.ticks, 0), tiles: tally, wasmMB: Math.round(core.memory.buffer.byteLength / 1048576), again, stopped: all.filter((w) => w.outcome !== 'passed').map(({ id, outcome, floors, top, stopped, cheats }) => ({ id, outcome, floors, top, ...(stopped ? { stage: stopped.stage, feet: stopped.feet, toward: stopped.toward, met: stopped.met, at: stopped.at, kind: stopped.kind, headroom: stopped.headroom } : {}), ...(cheats ? { cheats } : {}) })) }

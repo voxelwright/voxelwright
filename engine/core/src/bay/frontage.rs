@@ -711,6 +711,9 @@ pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i3
         }
         return Some(window_glass(b.seed, p.house.family.light_side(b, p.side), floor, bay, false));
     }
+    if size == 1 && b.has_rooms() {
+        return Some(0);
+    }
     let u = if cheek > 0.0 { 2.0 * cheek / (span - face) - 1.0 } else { mu / face };
     let v = (fy - sill) as f32 / (head - sill) as f32;
     let room = arch::InteriorStyle::for_window(b.seed, p.house.family.light_side(b, p.side), floor, bay);

@@ -12,6 +12,7 @@ import { test } from 'node:test'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 import { give as loadSection } from '../sf/houses.mjs'
 import { ball, boxes, rows, stream } from '../page/edits.ts'
+import { shopJoinery } from '../page/shop-joinery.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
 import { decodeWorldSnapshot, encodeWorldSnapshot } from '../page/realms.ts'
 import { createUpperWindowMaterializer, isSealedUpperWindowKind } from '../page/upper-window.ts'
@@ -22,7 +23,7 @@ const LOT = [100, 200, 260, 400], GROUND = 100, ROOF = 300
 const AIR = 0, YARD = 6
 
 /** Flat ground and one plain block of flats, as a tile of the bake's own shape. */
-function tile() {
+function tile(home = false) {
   const gw = 65, tw = 128, out = Buffer.alloc(64 + gw * gw * 2 + tw * tw * 4 + 24 + 48)
   let at = 0
   const i32 = (...v) => { for (const n of v) at = out.writeInt32LE(n, at) }
@@ -33,26 +34,26 @@ function tile() {
   out.fill(YARD, at, at += tw * tw)
   out.fill(3, at, at += tw * tw)
   // Concrete walls, white trim, storeys of 35 cells, bays of 40.
-  i32(0, 4, 7 | 6 << 8, 9 | 1 << 8, 35 | 40 << 8 | 7 << 24, GROUND)
+  i32(0, 4, 7 | 6 << 8, 9 | 1 << 8, 35 | (home ? 30 : 40) << 8 | Number(home) << 16 | 7 << 24, GROUND)
   i32(x0, z0, 3, x1, z0, 1, x1, z1, 1, x0, z1, 5)
   assert.equal(at, out.length)
   return out
 }
 const TILE = tile()
 
-function give(c) {
-  const at = c.bay_room(TILE.length)
-  new Uint8Array(c.memory.buffer, at, TILE.length).set(TILE)
+function give(c, bytes = TILE) {
+  const at = c.bay_room(bytes.length)
+  new Uint8Array(c.memory.buffer, at, bytes.length).set(bytes)
   assert.equal(c.bay_load(), 1)
 }
 // Native building_rules example, the four corners of TILE, no prescribed shaft.
 const occupied = Buffer.concat([placeRulesBin(), Buffer.from('QlBMMQEAAADIAAUyACQDgKvKvAUSWsvFZADIAA==', 'base64')])
-function city(own = false) {
+function city(own = false, bytes = TILE) {
   const c = new WebAssembly.Instance(module).exports
   c.bay_begin()
   c.fine_cells(1)
   if (own) loadSection(c, occupied, c.world_rules_load, 'occupied block')
-  give(c)
+  give(c, bytes)
   return c
 }
 /** What the page is told where the building has its own rooms. The panes keep the sealed colours: the harder case. */
@@ -119,6 +120,36 @@ test('a building without rooms: the broken window opens on its one room, and it 
   const later = play(back)
   assert.deepEqual(later.blast([at[0] + 5, at[1] + 3, at[2]], 3), [])
   assert.equal(later.log.length, 1)
+})
+
+test('street trim keeps the sill and casing without drawing a made-up room over real windows', () => {
+  // The same footprint with both plain windows and projecting bays.
+  const home = tile(true)
+  const materials = c => {
+    const { data } = shopJoinery(c, 180, 120, [], [])
+    return new Set(data.filter((_, i) => i % 20 === 3).map(v => -v))
+  }
+  const old = materials(city(false, home)), c = city(true, home), now = materials(c)
+  assert.equal(c.bay_room_floor(180, 250), GROUND)
+  for (const m of [10, 11, 26]) {
+    assert.ok(old.has(m), `control needs the painted room or backing ${m}`)
+    assert.ok(!now.has(m), `street panels hide the real room with material ${m}`)
+  }
+  for (const m of [12, 14, 15, 21]) assert.ok(now.has(m), `lost the window trim ${m}`)
+  loadSection(c, placeRulesBin(), c.world_rules_load, 'restore shell')
+  assert.deepEqual(materials(c), old)
+})
+
+test('the pane alone separates the real room from the street, including after a one-cell cut', () => {
+  const old = city(), [x, y, z] = pane(old)
+  const c = city(true)
+  assert.equal(c.world_kind(x, y, z) & 15, 11)
+  assert.notEqual(old.world_kind(x, y, z + 1), AIR, 'control lost its solid backing')
+  for (let depth = z + 1; depth <= 206; depth++) {
+    assert.equal(c.world_kind(x, y, depth), AIR, `backing behind occupied pane at depth ${depth}`)
+  }
+  writeWorldEdit(c, rows([x, x + 1, y, z, 0], [x, y, z, x + 1, y + 1, z + 1]))
+  for (let depth = z; depth <= 206; depth++) assert.equal(c.world_kind(x, y, depth), AIR)
 })
 
 test('a building with its own rooms: every way to break a window only cuts, and it replays as the cut alone', async () => {

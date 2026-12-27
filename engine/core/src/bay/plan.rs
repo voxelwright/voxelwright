@@ -13,7 +13,7 @@ type Point = [f64; 2];
 
 /// Local u follows the selected street edge and d points into the building.
 /// The origin is the front of the two flights, midway between their lanes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Frame {
     origin: Point,
     along: Point,
@@ -74,7 +74,7 @@ fn clear(edges: &[(Point, Point)], u: [f64; 2], d: [f64; 2], skip: Option<usize>
     })
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(super) struct Plan {
     frame: Frame,
     side: usize,

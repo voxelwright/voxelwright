@@ -14,7 +14,7 @@ pub(super) struct Forms {
     pub(super) towers: Vec<Rc<Shape>>,
     pub(super) plans: Vec<PlanRecord>,
     #[cfg(feature = "offline-tools")]
-    checked: std::collections::BTreeSet<(u64, bool)>,
+    checked: std::collections::BTreeMap<(u64, bool), Option<Box<Rooms>>>,
 }
 
 pub(super) struct Shape {
@@ -47,6 +47,7 @@ pub(super) struct Form {
 
 /// One entrance and a repeating floor plan per resident footprint.
 /// No voxel arrays, room list or per-storey memory.
+#[derive(PartialEq)]
 pub(super) struct Rooms {
     pub(super) plan: plan::Plan,
     pub(super) door: entrance::Entrance,
@@ -409,18 +410,25 @@ pub fn check_building_tile() -> i32 {
         let Some(mut pack) = pack::read(&st.room.borrow()) else { return -1 };
         pack.apply_placement(&landmarks::lot_lines());
         let mut forms = st.forms.borrow_mut();
-        let mut tile = std::collections::BTreeSet::new();
-        for b in &pack.buildings {
+        let mut tile = std::collections::BTreeMap::new();
+        for b in pack.buildings {
             if b.has_rooms() && b.over_tunnel() {
                 return -1;
             }
             let key = crate::houses::record::key(b.low, b.high);
-            // The same key may carry both a measured roof and a plan.
-            for (room, selected, applied) in [
-                (false, forms.tower(key).is_some(), b.tower().is_some()),
-                (true, forms.plan(key).is_some(), b.has_rooms()),
-            ] {
-                if selected && (!applied || !tile.insert((key, room))) {
+            // A measured roof and a plan can share a key. All copies of the
+            // roof use one set of tiers. The stair and door are fitted per
+            // copy, so the builder must compare the actual results too.
+            if forms.tower(key).is_some() && (b.tower().is_none() || tile.insert((key, false), None).is_some()) {
+                return -1;
+            }
+            if forms.plan(key).is_some() {
+                let Some(mut rooms) = b.form.and_then(|form| form.rooms) else { return -1 };
+                rooms.door.localize(b.first);
+                let id = (key, true);
+                if forms.checked.get(&id).is_some_and(|old| old.as_deref() != Some(&rooms))
+                    || tile.insert(id, Some(rooms)).is_some()
+                {
                     return -1;
                 }
             }

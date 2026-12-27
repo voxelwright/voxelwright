@@ -1076,7 +1076,7 @@ fn corner_turret_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
             }
             return Some(window_glass(b.seed, p.side, floor, -3, false));
         }
-        return Some(kind(PLASTER, grey(13)));
+        return Some(if size == 1 && b.has_rooms() { 0 } else { kind(PLASTER, grey(13)) });
     }
     Some(b.wall)
 }
@@ -1187,6 +1187,9 @@ pub(super) fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, stree
                     return Some(arch::stained_transom_glass(b.seed, u_rel, v_rel));
                 }
                 return Some(window_glass(b.seed, p.side, floor, bay, false));
+            }
+            if size == 1 && b.has_rooms() {
+                return Some(0);
             }
             let style = arch::InteriorStyle::for_window(b.seed, p.side, floor, bay);
             return Some(arch::window_interior(style, b.seed, floor, bay, u_rel, v_rel, None));
@@ -1338,6 +1341,15 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
             return if dy % 5 == 1 { kind(WOOD, grey(10)) } else { victorian_door_kind(b.seed) };
         }
         if dy < 28 { return wall; }
+    }
+    // A projecting sash replaces the flat one. Ask the very same bay
+    // at its back edge, where only the open space behind a pane is air.
+    // Keep its posts, apron and corner walls closed.
+    if size == 1 && b.has_rooms() && up >= storey && p.looks & 2 != 0
+        && (b.home || b.traits.bay_form.is_projecting())
+        && synthetic_bay_at(b, &Probe { far: 0.0, ..*p }, up, top, over_ground, 1) == Some(0)
+    {
+        return 0;
     }
     let over_ground = p.house.threshold.map_or(over_ground, |g| up - g);
     let wall = wall_at(b, over_ground);
@@ -1533,7 +1545,11 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
     let win_h = (wb.eff_head - wb.eff_foot).max(1) as f32;
     let v_rel = (wb.fy - wb.eff_foot) as f32 / win_h;
     let u_rel = (wb.mu / wb.half.max(1.0)).clamp(-1.0, 1.0);
-    let room_backing = if b.home && !storefront {
+    // Only a sealed shell needs a back to the opening. Keep the actual pane
+    // and sash. Looking or breaking through it must reach the floor plan.
+    let room_backing = if size == 1 && b.has_rooms() {
+        0
+    } else if b.home && !storefront {
         let style = arch::InteriorStyle::for_window(b.seed, wb.window_side, wb.floor, wb.bay);
         arch::window_interior(style, b.seed, wb.floor, wb.bay, u_rel, v_rel, None)
     } else {
@@ -1543,7 +1559,8 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
     let recessed_air = if b.traits.bay_form == BayForm::Recessed { 1.8 } else { 1.0 };
     let recessed_glass = if b.traits.bay_form == BayForm::Recessed { 2.8 } else { 2.0 };
     match wb.door {
-        4 => if deep < 2.0 * size as f32 { 0 } else { dark },
+        // An arcade is a blind recess, not a window or a second door.
+        4 => if deep < 2.0 * size as f32 { 0 } else if size == 1 && b.has_rooms() { wall } else { dark },
         3 => if deep < 1.0 { 0 } else { glass },
         2 => if deep < 1.0 && size == 1 { 0 } else { kind(WOOD, grey(4 + (chance >> 4) as u8 % 6)) },
         1 => if deep < 1.0 && size == 1 { 0 } else if wb.fy >= wb.eff_head - 4 { glass } else { kind(WOOD, colour((chance >> 6) as u8 % 24, 5 + (chance >> 12) as u8 % 2)) },

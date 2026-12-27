@@ -21,7 +21,7 @@ const GOING: f32 = 4.0;
 const RISE: i32 = 2;
 
 /// The painted entry that the real door takes the place of, from its middle.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Stoop {
     at: f32,
     half: f32,
@@ -29,7 +29,7 @@ struct Stoop {
 }
 
 /// `u` runs along the street edge and `d` out from it, both from the door.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Entrance {
     side: u32,
     column: [i32; 2],
@@ -53,6 +53,12 @@ pub(super) struct Entrance {
 }
 
 impl Entrance {
+    /// The same wall may start at different vertex offsets on adjacent tiles.
+    #[cfg(feature = "offline-tools")]
+    pub(super) fn localize(&mut self, first: usize) {
+        self.side -= first as u32;
+    }
+
     /// `verts` are the building's own, from local side zero. `floor` is the last
     /// solid cell of the ground floor, `door` a local side and the first column
     /// inside it. None is no safe way in: leave the whole building closed.

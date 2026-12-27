@@ -100,3 +100,17 @@ test('a way on is told from none by the cells alone', () => {
   assert.equal(said((x, _y, z) => x === 10 && Math.abs(z) < 20), 'steering')
   assert.equal(said((x, _y, z) => x === 10 && Math.abs(z) > 1), 'tight')
 })
+
+test('an edit to the real city walker runs this check and a missing release fails before walking', async t => {
+  const { covering } = await import('./changed.mjs')
+  const { openCity } = await import('./lib/city-core.mjs')
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  for (const file of ['walk-buildings', 'lib/city-core', 'lib/walker', 'walk-stairs']) {
+    assert.ok(covering([`engine/test/${file}.mjs`]).names.has('walk-stairs'), file)
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'missing-city-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  await assert.rejects(openCity(dir, new Uint8Array()), /no release in/)
+})

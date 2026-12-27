@@ -6,6 +6,9 @@ use crate::subsurface::strata_kind;
 /// The roof and any exposed wall rising from a terrace, shared by point queries and sector generation.
 #[derive(Clone, Copy)]
 pub(super) struct RoofColumn {
+    /// Street datum before an occupied room lowers the earth under its slab.
+    /// Recesses can extend several cells inside the retaining wall.
+    pub(super) street: i32,
     pub(super) roof: i32,
     pub(super) wall_top: i32,
     pub(super) pitched: bool,
@@ -39,12 +42,14 @@ impl Pack {
         if let Some(tower) = self.buildings[bi].tower() {
             let (roof, stack) = tower.stack(x, z, size);
             return RoofColumn {
+                street: g,
                 roof: roof.max(g), wall_top: roof.max(g), pitched: false, tint: grey(5),
                 step_below: i32::MAX, step_far: 1e9, stack,
             };
         }
         if let Some(ev) = self.eval_fitted_roof(bi, x, z, probe.far, size) {
             return RoofColumn {
+                street: g,
                 roof: ev.roof.max(g + 22), wall_top: ev.wall_top, pitched: ev.pitched,
                 tint: ev.tint, step_below: i32::MAX, step_far: 1e9, stack: Default::default(),
             };
@@ -52,7 +57,7 @@ impl Pack {
         let b = &self.buildings[bi];
         let (roof, wall_top, pitched) = self.edge_roof(b, probe, x, z, self.roof_raster(b, x, z));
         let roof = roof.max(g + 22);
-        let mut result = RoofColumn { roof, wall_top, pitched, tint, step_below: i32::MAX, step_far: 1e9, stack: Default::default() };
+        let mut result = RoofColumn { street: g, roof, wall_top, pitched, tint, step_below: i32::MAX, step_far: 1e9, stack: Default::default() };
         // Only expose windows on a rise over 2.4 m with the same plateau 1.5 m behind it.
         // A single high lidar return or a shallow roof lip cannot hold an upper storey.
         if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
@@ -3311,7 +3316,7 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 kind(CONCRETE, grey(5))
             }
         }
-        What::In(b, p, RoofColumn { roof, tint, pitched, wall_top, step_below, step_far, stack }, false) => {
+        What::In(b, p, RoofColumn { street, roof, tint, pitched, wall_top, step_below, step_far, stack }, false) => {
             let on_roof_slope = mid > *wall_top && mid <= *step_below
                 && slope_reaches_wall(b, p, size, *pitched, *roof - *wall_top);
             let cell = if mid > *roof {
@@ -3328,12 +3333,12 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 } else {
                     kind(ROOFING, style_c_deck(*tint, b, p.far, size))
                 }
-            } else if let Some(cell) = b.rooms().and_then(|r| r.inside(b, p, x, mid, z, size, c.g, *roof)) {
+            } else if let Some(cell) = b.rooms().and_then(|r| r.inside(b, p, x, mid, z, size, *street, *roof)) {
                 cell
             } else if let Some(form) = tower_base(b, p, mid - c.g, size) {
                 form
             } else if size <= 2 && p.shop.is_none() && p.far < 12.0 && mid - c.g <= 32 && (p.looks >> 24) & 8 != 0 {
-                let entry_y = p.house.steps.or(p.house.threshold).map_or(c.g, |grade| b.base + grade);
+                let entry_y = p.house.steps.or(p.house.threshold).map_or(*street, |grade| b.base + grade);
                 if let Some(alc) = stoop_alcove(b, p, *roof - entry_y, mid - entry_y, p.far, size) {
                     alc
                 } else if p.far < 3.0 * size as f32 {
@@ -3813,7 +3818,15 @@ pub fn top(x: i32, z: i32) -> Kind {
     if STATE.with(|st| st.tunnels.borrow().on_surface(x, z)) {
         return kind(ASPHALT, OWN);
     }
-    STATE.with(|st| state_with_ref(&st.packs, |packs| column(packs, x, z, 1).ground))
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let c = column(packs, x, z, 1);
+        // The grass patch samples the original hillside even after a room
+        // replaces the earth. Keep the yard outside the footprint intact.
+        if material(c.ground) == GRASS && matches!(c.what, What::In(b, _, _, false) if b.has_rooms()) {
+            return kind(CONCRETE, grey(5));
+        }
+        c.ground
+    }))
 }
 
 /// Where the ground's surface is at a column, in quarter cells (2.5 cm): its graded top (`road_top4`, what a wheel or

@@ -301,3 +301,131 @@ fn a_low_span_between_the_door_and_the_landing_requires_a_different_hall() {
     assert!((plan.route[0][0] - 300).abs() > 15);
     reset();
 }
+
+#[test]
+fn hillside_grass_stays_in_the_yard_when_a_room_is_cut_into_the_bank() {
+    reset();
+    let (raw, row) = bank();
+    let plain = PlaceRules::default().encode_wrl1();
+    let on = [plain.as_slice(), &encode_plans(&[row]).unwrap()].concat();
+    stage(&raw);
+    assert_eq!(load(), 1);
+    let under = top(300, 265);
+    let yard = top(162, 265);
+    assert_eq!(material(under), GRASS);
+    assert_eq!(material(yard), GRASS);
+    assert_eq!(rules(&on), 0);
+    assert_eq!(material(top(300, 265)), CONCRETE, "a buried garden would sprout in the room");
+    assert_eq!(top(162, 265), yard);
+    assert_eq!(rules(&plain), 0);
+    assert_eq!(top(300, 265), under);
+    reset();
+}
+
+#[test]
+fn the_old_uphill_porch_keeps_its_door_at_street_height_above_the_lower_hall() {
+    reset();
+    let (mut raw, mut row) = survey();
+    // A short uphill bank under just the west end of the front, where
+    // a garage and a paired stoop stand. The plan opens in the centre.
+    for (k, height) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+        let x = k as i16 % 65;
+        let y = 140 + ((30 - x) * 5).clamp(0, 28);
+        height.copy_from_slice(&y.to_le_bytes());
+    }
+    let flags = raw.len() - 16 - 48 + 8;
+    raw[flags..flags + 4].copy_from_slice(&(3i32 | 128 | 260 << 8 | 12 << 24).to_le_bytes());
+    stage(&raw);
+    assert_eq!(load(), 1);
+    row.outline = STATE.with(|st| outline(&st.packs.borrow()[0].verts[..4]));
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[row]).unwrap()].concat();
+    let old: Vec<_> = (178..189).map(|y| (200..208).map(|z| read(218, y, z)).collect::<Vec<_>>()).collect();
+    assert!(
+        old.iter().any(|r| r[..3].iter().all(|&k| k == 0) && r[3..].iter().any(|&k| k != 0)),
+        "fixture needs a recessed door"
+    );
+    assert_eq!(rules(&on), 0);
+    assert_eq!(read(300, 150, 201), 0, "real door");
+    assert_eq!(read(300, 150, 220), 0, "real hall");
+    for (dy, before) in old.iter().enumerate() {
+        if before[..3].iter().all(|&k| k == 0) {
+            let y = 178 + dy as i32;
+            assert!((200..208).any(|z| read(218, y, z) != 0), "unplanned doorway at {y}");
+        }
+    }
+    reset();
+}
+
+#[test]
+#[cfg(feature = "offline-tools")]
+fn two_seams_with_the_same_outline_cannot_put_the_stair_on_different_floors() {
+    reset();
+    let (raw, plan) = survey();
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[plan]).unwrap()].concat();
+    let mut shifted = raw.clone();
+    let style = 64 + 65 * 65 * 2 + 128 * 128 * 4 + 16;
+    assert_eq!(shifted[style], 32);
+    shifted[style] = 36;
+    // Each copy would pass by itself. Compare the actual fitted plan
+    // whatever order the manifest lists the two tiles in.
+    for (first, second) in [(&raw, &shifted), (&shifted, &raw)] {
+        assert_eq!(rules(&on), 0);
+        stage(first);
+        assert_eq!(check_building_tile(), 0);
+        stage(first);
+        assert_eq!(check_building_tile(), 0);
+        stage(second);
+        assert_eq!(check_building_tile(), -1, "the same stair changed pitch");
+    }
+    reset();
+}
+
+#[test]
+fn projected_windows_are_the_only_pane_between_the_street_and_the_room() {
+    reset();
+    let (raw, plan) = survey();
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[plan]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    stage(&raw);
+    assert_eq!(load(), 1);
+    STATE.with(|st| {
+        let mut packs = st.packs.borrow_mut();
+        let b = &mut packs[0].buildings[0];
+        assert!(b.has_rooms());
+        b.seed = 2;
+        b.home = true;
+        b.module = 30;
+        b.glass = Some(0.35);
+        b.has_surveyed_bays = false;
+        for form in [BayForm::Inherit, BayForm::Canted, BayForm::Square, BayForm::Round, BayForm::Turret] {
+            b.traits.bay_form = form;
+            let along = if form == BayForm::Turret { 3.0 } else { 17.0 };
+            let mut p = Probe {
+                along,
+                round: along,
+                long: 60.0,
+                looks: 3 | (1 << 24),
+                side: 1,
+                on: [along, 0.0],
+                ..Default::default()
+            };
+            let mut pane = false;
+            for depth in (0..12).rev() {
+                p.far = depth as f32 + 0.5;
+                let k = synthetic_bay_at(b, &p, 47, 96, 47, 1).unwrap_or(0);
+                if material(k) == GLASS {
+                    pane = true;
+                } else if pane {
+                    assert_eq!(k, 0, "{form:?} backing at {}", p.far);
+                }
+            }
+            assert!(pane, "missing {form:?} pane");
+            p.inside = true;
+            for depth in 0..3 {
+                p.far = depth as f32 + 0.5;
+                assert_eq!(front(b, &p, 47, 96, 47, p.far, 1, false), 0, "{form:?} wall at {}", p.far);
+            }
+        }
+    });
+    reset();
+}

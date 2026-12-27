@@ -938,6 +938,9 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     z,
                     glass,
                     form: 10.0,
+                    // The sash and the canted bay carry the same flag.
+                    // Keep their mouldings, leave the glass to the building.
+                    edited: if b.has_rooms() { 4.0 } else { 0.0 },
                     seed: (b.seed + idx as u32 * 3 + floor as u32 * 7) as f32,
                     ..face
                 };

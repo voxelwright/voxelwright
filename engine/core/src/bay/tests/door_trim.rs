@@ -169,7 +169,10 @@ impl Lot {
 }
 
 fn row(f: &StreetFace) -> [u32; 12] {
-    [f.x, f.ground, f.z, f.width, f.nx, f.nz, f.seed, f.canopy, f.edited, f.form, f.height, f.glass].map(f32::to_bits)
+    // Compare the physical trim. Its pane changes from painted to real
+    // wherever the plan opens a room, including on the other walls.
+    let edited = if matches!(f.form as i32, 10 | 11 | 26) { (f.edited as u8 & !4) as f32 } else { f.edited };
+    [f.x, f.ground, f.z, f.width, f.nx, f.nz, f.seed, f.canopy, edited, f.form, f.height, f.glass].map(f32::to_bits)
 }
 
 /// The rows of `a` that are not in `b`.
