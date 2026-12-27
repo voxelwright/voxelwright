@@ -48,7 +48,7 @@ export type Core = DisplayCore & CoreSubset<
   | 'bay_street_blade_edited' | 'bay_street_revision' | 'bay_road_epoch'
   | 'bay_wall_field' | 'bay_wall_field_words' | 'bay_road_field' | 'bay_road_field_words'
   | 'bay_upper_window_at' | 'bay_upper_window_ptr'
-  | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_road_finish' | 'bay_marks_room'
+  | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_tree_well' | 'bay_road_finish' | 'bay_marks_room'
   | 'world_road_step' | 'world_road_top' | 'surface4_at' | 'bay_bridge_y' | 'bay_tunnel_y'
   | 'world_edit_transient' | 'world_retire_edits' | 'world_set_focus' | 'world_podium'
   | 'world_memory_budget' | 'world_budget' | 'world_regrow' | 'core_mem_stat'

@@ -2404,6 +2404,37 @@ fn the_painted_crossing_drops_the_voxel_cap_and_shoe_together_even_after_a_late_
 // A parallel curb is two metres downhill from a tile seam. Both tiles
 // own the same high row of the bank. Only one tile can see the gutter.
 #[test]
+fn tree_wells_follow_the_walking_plane_and_leave_the_lane_clear() {
+    use super::walk_wells::bay_tree_well;
+    reset();
+    assert_eq!(bay_tree_well(320, 114, 164, 64), 0);
+    assert_eq!(take_kerbs(&[(false, vec![[10, 100], [630, 100]])]), 1);
+    STATE.with(|s| *s.room.borrow_mut() = pack());
+    assert_eq!(load(), 1);
+    let bed = |z| bay_tree_well(320, z, ground(320, z), 64);
+    for z in [78, 98, 101, 104, 148, 173] {
+        assert_eq!(bed(z), 1 << 30, "a bare trunk at {z}");
+    }
+    // An 88 cm opening fits nearer the curb than the 124 cm standard.
+    // Neither turns the trunk toward the street.
+    assert_eq!(bed(107) >> 38, 1);
+    let plane = bed(114);
+    assert_eq!(plane >> 32, 2 << 6);
+    assert_eq!((plane >> 29) & 3, 3);
+    let sx = ((plane as i32) << 22) >> 22;
+    let sz = ((plane as i32) << 12) >> 22;
+    let lift = ((plane as i32) << 3) >> 23;
+    assert!((sx - 205).abs() <= 5 && sz.abs() <= 20, "slope {sx} {sz}");
+    for dx in -6..=6 {
+        let gx = ground(320+dx, 114);
+        let expected = road::surveyed([320+dx, gx+1, 114], 0.5, 0.5, true).unwrap().0;
+        let soil = ground(320, 114) as f32 + 2.22 + lift as f32 / 32. + (dx*sx) as f32 / 1024.;
+        assert!((0.10..0.25).contains(&(soil - expected)), "soil {soil}, slab {expected}");
+    }
+    reset();
+}
+
+#[test]
 fn a_cut_bank_retains_its_slope_behind_a_level_footway() {
     let mut raw = pack();
     for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {

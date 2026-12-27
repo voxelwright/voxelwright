@@ -168,7 +168,7 @@ fn limit_walk(raw: &[f32; 25], x: f32, z: f32, h: &mut f32, slope: &mut [f32; 2]
 }
 
 /// Differentiate the same continuous spline used for contact, including between metre knots.
-fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, walk: bool) -> Option<(f32, f32)> {
+pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, walk: bool) -> Option<(f32, f32)> {
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
         if p.gstep != STEP { return None; }

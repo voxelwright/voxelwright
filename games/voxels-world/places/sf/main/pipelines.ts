@@ -698,6 +698,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         const groundProbe = core.ground_at
           ? {
               groundAt: (x: number, z: number) => core.ground_at(x, z),
+              wellAt: core.bay_tree_well,
               surfaceAt: core.surface4_at ? (x: number, z: number) => core.surface4_at!(x, z) / 4 : undefined,
               worldKind: core.world_kind ? (x: number, y: number, z: number) => core.world_kind(x, y, z) : undefined,
             }
