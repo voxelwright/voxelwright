@@ -38,6 +38,7 @@ import { door } from './door.mjs'
 import { onlyRelease } from './ground.mjs'
 import { answerPings } from './ping.mjs'
 import { readSkyAsk } from './page/world-sky.ts'
+import { partingWords } from './serve/world-file.mjs'
 
 const string = { type: 'string' }
 const { values: a } = parseArgs({ options: {
@@ -115,16 +116,16 @@ const stop = (why) => { ending = why; shutdown() }
 // Whoever keeps this server up to date puts the new one in place and says so; this one ends by itself and whatever runs
 // it starts it again. SIGHUP: once nobody is playing. SIGUSR2: then too, and after LEAVE seconds at most, for a version
 // that pages of today can no longer join; those here are told, and what they built is in the world's file.
-const LEAVE = Number(a['leave-wait'] ?? 300)
+const LEAVE = Number(a['leave-wait'] ?? 300), parting = partingWords(a['separate-building-worlds'])
 let leaving = 0
 const leave = () => {
   const left = leaving - Date.now()
   if (opened.people() && left > 0) return
   clearInterval(watch)
-  stop('it is starting again with a new version. Join again in a minute: what you built is kept')
+  stop(parting.end)
 }
 const inAWhile = (s) => (s >= 90 ? `${Math.round(s / 60)} minutes` : `${s} seconds`)
-const lastCall = (s) => { if (opened.people()) opened.say(`A new version of the game is out. This server starts again in ${inAWhile(s)}. What you built is kept.`) }
+const lastCall = (s) => { if (opened.people()) opened.say(`A new version of the game is out. This server starts again in ${inAWhile(s)}. ${parting.soon}`) }
 let watch = null
 const newer = (most) => {
   watch ??= setInterval(leave, 1000)

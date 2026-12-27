@@ -68,6 +68,14 @@ export function apartFrom(file, stands) {
 }
 
 /**
+ * What a dedicated server says of people's work when it ends for a newer version. One that keeps rebuilt cities `apart`
+ * may start again in a city, or with a core, that has another world: what they built is kept, and need not be there.
+ */
+export const partingWords = (apart) => apart
+  ? { soon: 'What you built stays saved on the server, but the city may start fresh.', end: 'it is starting again with a new version. Join again in a minute. What you built stays saved on the server, but the city may start fresh' }
+  : { soon: 'What you built is kept.', end: 'it is starting again with a new version. Join again in a minute: what you built is kept' }
+
+/**
  * Binds worlds' files to the release this server stands on (#2580), before anything reads, tidies or writes them. What is
  * in a file was done to one city: replayed on other buildings, its holes and walls are in the wrong places. `stands` is
  * null for an ordinary city or the town, else {release, core}: the release whose buildings were rebuilt (ground.mjs
