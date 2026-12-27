@@ -122,3 +122,34 @@ test('an edit to the real city walker runs this check and a missing release fail
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   await assert.rejects(openCity(dir, new Uint8Array()), /no release in/)
 })
+
+test('a clock tick between loading and dropping tiles cannot take away the ground at the stair', async t => {
+  const { createResidency } = await import('../page/bay/residency.ts')
+  const { streamGround } = await import('./lib/city-core.mjs')
+  const dropped = [], levels = [{ size: 2500, gstep: 10 }]
+  const core = { memory: new WebAssembly.Memory({ initial: 1 }), bay_room: () => 8, bay_load: () => 0,
+    bay_drop(x, z, step) { dropped.push([x, z, step]) } }
+  const bay = createResidency({ STREAM: true, owns: true, HOLD: { pageKeep: [18] } },
+    { where: async () => ({ levels }) }, { levels: () => levels }, { tileBuild: new WeakMap() },
+    { acquireTile: async () => ({ body: new ArrayBuffer(64), release() {} }), tileCache: { isBreadcrumbTile: () => false } },
+    { failed: 0 }, [core], async () => {}, {})
+  let now = 100
+  t.mock.method(Date, 'now', () => now)
+  const visit = (x) => streamGround(bay, core, x, 0)
+  // Force a tick just inside either eviction call, after the caller has already supplied its arguments.
+  const { forget, releaseMakerTiles } = bay
+  bay.releaseMakerTiles = (...args) => { now++; return releaseMakerTiles(...args) }
+  bay.forget = (...args) => { now++; return forget(...args) }
+  bay.underfoot = (c, x, z) => bay.need(c, x - 2000, z - 2000, x + 2000, z + 2000, 1)
+  assert.equal(await visit(0), 0)
+  assert.ok(bay.holds(core, -2000, -2000, 2000, 2000, 1))
+  // A move to the next block shares two tiles. Only the other two should leave, even within one millisecond.
+  bay.forget = forget
+  bay.releaseMakerTiles = releaseMakerTiles
+  assert.equal(await visit(2500), 2)
+  assert.deepEqual(dropped.sort((a, b) => a[1] - b[1]), [[-2500, -2500, 10], [-2500, 0, 10]])
+  assert.ok(bay.holds(core, 500, -2000, 4500, 2000, 1))
+  assert.equal(bay.releaseMakerTiles(core), 4, 'the last visit released all pins')
+  await assert.rejects(streamGround({ ...bay, holds: () => false }, core, 0, 0), /did not stay/)
+  assert.equal(bay.releaseMakerTiles(core), 4, 'a failed check also released its pins')
+})

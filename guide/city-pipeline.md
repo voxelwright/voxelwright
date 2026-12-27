@@ -398,7 +398,7 @@ Each input line gives the outline key in hex, its zero-based row in that tile, t
 
 ### Walking the fitted buildings
 
-`engine/test/walk-buildings.mjs` (#2580) walks the page's own player through every building that `engine/core/examples/fit_rooms.rs` found a way into. It opens a finished build with the core that made it and streams tiles as a shared world does, checking each against the manifest. The player starts on the approach outside, goes in at the door, climbs every flight to the top landing and walks back to the spot where their feet settled. A single step at a kerb can separate that spot from the requested starting column. They are put down once. A jump, a push or a move by anything but their feet voids the walk.
+`engine/test/walk-buildings.mjs` (#2580) walks the page's own player through every building that `engine/core/examples/fit_rooms.rs` found a way into. It opens a finished build with the core that made it and streams tiles as a shared world does, checking each against the manifest. The walker pins the ground within 200 m on each side while dropping earlier tiles. It checks that the whole area is still loaded before taking a step. The player starts on the approach outside, goes in at the door, climbs every flight to the top landing and walks back to the spot where their feet settled. A single step at a kerb can separate that spot from the requested starting column. They are put down once. A jump, a push or a move by anything but their feet voids the walk.
 
 ```bash
 node engine/test/walk-buildings.mjs --dist DIST --core CORE --routes ROUTES --out OUT
