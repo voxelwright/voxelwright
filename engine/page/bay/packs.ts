@@ -177,10 +177,10 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     }
     return bytes
   }
+  /** Whether this context's release can require rules. A pin that names no buildings answers without reading the manifest. */
+  const mayRequire = () => env.owns && !!(WORLD?.pointer || LOCAL?.pinned?.buildings || (LOCAL?.release && !LOCAL.pinned))
   const fetchRules = async () => {
-    if (env.owns && (WORLD?.pointer || LOCAL?.pinned?.buildings || (LOCAL?.release && !LOCAL.pinned))) {
-      required = (await where()).buildingRules
-    }
+    if (mayRequire()) required = (await where()).buildingRules
     const hash = required ?? LOCAL?.pinned?.rulesSha256
     const name = WORLD?.release ? `rules.bin?lots=1&release=${WORLD.release}`
       : hash && /^[a-f0-9]{64}$/.test(hash) ? `rules-${hash}.bin` : 'rules.bin'
@@ -204,8 +204,23 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     pending.catch(() => { if (rulesPack === pending) rulesPack = null })
     return pending
   }
+  /** Set by the first live reload and never cleared: what was built since may stand on other rules than the last ones. */
+  let replaced = false
+  /**
+   * The release whose measured buildings and rooms this page's cells come from, or null where it has none (#2580). Its
+   * digest covers the survey, the rules and the skyline, so saved edits need no other identity (realms.ts
+   * `requireSameBuildings`). Rejects where the release cannot be read, or its rules were replaced on the live page.
+   */
+  async function buildingRelease(): Promise<string | null> {
+    if (!(env.ON && FRAME === '10n4250' && mayRequire())) return null
+    const { buildingRules, release } = await where()
+    if (!buildingRules) return null
+    if (replaced) throw new Error("This city's rules were replaced while the page was open, so its edits belong to no release. Load the page again to use snapshots.")
+    return release
+  }
   /** Replaces the cached rules pack so newly spawned or rehired workers receive live reloaded rules without refetching. */
   const setRulesPack = (bytes: ArrayBuffer) => {
+    replaced = true
     const copy = bytes.slice(0)
     packs.rules = copy
     rulesPack = Promise.resolve(copy)
@@ -294,7 +309,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   return {
     prefetch, heroes, markedSquares, surveyedKerbs, surveyedBridges, surveyedBridgesOrWarn,
     streamedLandmarks, landmarkDemandBoxes, getLandmarkPack,
-    streamedTunnels, streamedRules, setRulesPack, marks, mapData, placesData, releasePlacesData,
+    streamedTunnels, streamedRules, setRulesPack, buildingRelease, marks, mapData, placesData, releasePlacesData,
     mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
     get buildingRules() { return required },
     get contactMarks() { return contactMarks },

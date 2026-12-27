@@ -384,6 +384,22 @@ Commit the pin, its manifest copy, and `services/deploy/data.json` together.
 </Step>
 </Steps>
 
+### Saved edits and rebuilt buildings
+
+An edit is saved as plain cells. Replayed in a city with other buildings, a sealed room can cover a real one and a hole can cut a solid wall. A world snapshot (link or portal, `engine/page/realms.ts`) therefore names the release when its manifest has `buildings`. That digest already covers the survey, the rules and the skyline.
+
+| Snapshot | Original city | Same rebuilt release | Another rebuilt release |
+| --- | --- | --- | --- |
+| `v1`, no release | Opens | Refused | Refused |
+| `v2`, `buildingRelease` | Refused | Opens | Refused |
+
+- `buildingRelease()` in `bay.ts` answers for the page, or for the shared world it joined. `requireSameBuildings` compares before the first edit, look, clock or game rule changes. A refusal says which city the link came from and leaves the link in the address bar.
+- Worlds without `buildings` still write and read `v1`, byte for byte. Older pages refuse `v2`.
+- Capture also stops if the release cannot be read, or if `reloadRules` replaced the rules on the open page of a rebuilt release. Load the page again.
+- **Not covered:** a server's world file holds no release, so give a changed city a new file. A trial staged with `--houses` alone, or rules reloaded onto the original city, changes buildings without changing the release. A core that places the same rules differently also keeps the digest.
+
+Check with `npm --prefix engine run check -- --only snapshot-buildings,stream-packs,client-security`.
+
 ## What breaks if a format changes
 
 - **Manifest field:** Update `release.py`, `released` in `bay/manifest.ts`, and counts in `build.mjs`. Existing releases keep their bytes, so the pin moves.

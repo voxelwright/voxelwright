@@ -398,6 +398,7 @@ Vehicle damage unifies authoritative 120 Hz Rust physics (`engine/core/src/bodie
 - **Host messages (`host.ts`):** Accepts and posts messages only to the same origin, `https://zahynailo.dev`, or `127.0.0.1`/`localhost` (never `'*'`).
 - **Sign images (`screens.ts`):** Allows only same-origin paths, `https:` URLs, and raster base64 `data:image/{png,jpeg,gif,webp}` (rejecting `javascript:`, `blob:`, cross-origin `http:`, and SVG).
 - **Far-model paths (`far.ts`):** `?far=` and `?farlanding=` must pass `samePath` (no scheme, `//`, `..`, or backslash, even percent-encoded).
+- **Snapshots of another city (`realms.ts`, `pillars-loop.ts`):** A link made among rebuilt buildings opens only on the release it names, and an older link only where there are none ([saved edits](/sf-release#saved-edits-and-rebuilt-buildings)).
 - **Bounded URL numbers (`march.ts` `bounded`):** Clamps `workers` (1–8), `pool` (16–2048 MiB), `levels`, `grid` (2–32), `suntiles` (0–64), `fine` (0–2), `scale` (0.25–1.5), `tries` (1–64), `panes` (1–8), `through` (0.1–64), `farfaces` (100k–20M), `farreach` (0–20 km), `farthest` (100 m–50 km), `farnear` (0–5 km), and `fardetail` (0.05–16). `bay.ts` forwards `?ll=` only as two finite coordinates.
 
 ## Device classes and what each holds

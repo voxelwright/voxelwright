@@ -723,6 +723,7 @@ let checks = [
   ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
   ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
   ['building-release', 'node', ['--test', 'test/building-release.mjs'], false],
+  ['snapshot-buildings', 'node', ['--test', 'test/snapshot-buildings.mjs'], false, here, { noCore: true }],
   ['building-skyline', 'node', ['--test', 'test/building-skyline.mjs'], false],
   // The bake's side of it: which columns and which towers may change (sf/far/test_*.py).
   ['far-towers', 'uv', ['run', '--quiet', '--no-project', '--python', '3.13', '--with', 'numpy', '--with', 'scipy', '--with', 'pyproj', '--with', 'shapely', '--with', 'pillow', '--with', 'opencv-python-headless', 'python', '-m', 'unittest', 'discover', '-s', 'sf/far'], false, here, { ciSkip: 'needs uv and a Python environment for the bake' }],

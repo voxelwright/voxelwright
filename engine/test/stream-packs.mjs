@@ -188,6 +188,7 @@ if (loose) {
     await reopened.applyPlacePacks(core())
     assert.deepEqual(reads, [versioned])
     assert.equal(loaded.at(-1), 42)
+    assert.equal(await reopened.buildingRelease(), sha(bound), 'its saved edits belong to the installed city')
     assert.equal(Buffer.from(await reopened.tile(0, '-2_1')).toString(), '-2_1')
   }
   // An ordinary installed survey also carries a versioned rules file.
@@ -206,6 +207,7 @@ if (loose) {
     const reopened = await import(`../page/bay.ts?ordinary-${label}`)
     await reopened.applyPlacePacks(core())
     assert.equal(loaded.at(-1), 42)
+    assert.equal(await reopened.buildingRelease(), null)
   }
   offline.objects[0].sha256 = sha('stale')
   assert.throws(download, /building rules/)

@@ -13,6 +13,7 @@
 // hot loop, and `pillarsUi` remains strictly hidden at idle (zero DOM overlap over the viewport or player body).
 import { shareGame } from './pwa-play.ts'
 import type { Gpu, V3 } from '../probe/gpu.ts'
+import { buildingRelease } from './bay.ts'
 import type { BufferCapture, BufferFrame } from './buffer-qa.ts'
 import { materialPaint, scaleGun, stampEdit, type CreationGun } from './build-tools.ts'
 import type { CarPlay } from './carplay.ts'
@@ -54,6 +55,7 @@ import {
 } from './ragdoll-live.ts'
 import type { RealmLookOptions } from './realm-ui.ts'
 import {
+  requireSameBuildings,
   snapshotFromHash,
   type MiniGameRule,
   type SnapshotPortal,
@@ -849,7 +851,8 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     pillarsUi.update(st)
   }
 
-  const applySnapshot = (snapshot: WorldSnapshot) => {
+  const applySnapshot = async (snapshot: WorldSnapshot) => {
+    requireSameBuildings(snapshot, await buildingRelease())
     if (snapshot.edits.length > 0) {
       deps.applySnapshotEdits(world.editsFromSnapshot(snapshot.edits))
     }
@@ -1022,16 +1025,18 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       }
       syncPillarsUi()
     },
-    capture(): WorldSnapshot {
+    async capture() {
+      const release = await buildingRelease()
       return {
+        buildingRelease: release,
         edits: world.done(),
         look: march.lookTheme,
         physics: { gravityScale: 1, restitution: 0.3, timeScale: tempo.rate },
         rules: activeRules,
       }
     },
-    fork(snapshot) {
-      applySnapshot(snapshot)
+    async fork(snapshot) {
+      await applySnapshot(snapshot)
       snapshotsOpen = false
       syncPillarsUi()
       hud.notice('World snapshot forked.', 3000)
@@ -1171,11 +1176,12 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     if (!pending) return false
     try {
       const snap = await pending
-      applySnapshot(snap)
+      await applySnapshot(snap)
       hud.notice('World snapshot restored.', 3000)
       return true
     } catch (err) {
-      console.warn('pillars: failed to decode hash snapshot:', err)
+      console.warn('pillars: hash snapshot not restored:', err)
+      hud.notice(`World snapshot not restored. ${err instanceof Error ? err.message : ''}`, 9000)
       return false
     }
   }
