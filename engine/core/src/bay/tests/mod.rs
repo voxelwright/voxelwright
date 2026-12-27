@@ -77,6 +77,40 @@ fn pack() -> Vec<u8> {
     b
 }
 
+#[test]
+fn a_setback_has_the_same_windows_in_the_streamed_sector_and_the_world() {
+    reset();
+    STATE.with(|st| state_with_mut(&st.room, |b| *b = pack()));
+    assert_eq!(load(), 1);
+    STATE.with(|st| state_with_mut(&st.packs, |packs| {
+        packs[0].roofs.clear(); // A stepped scan beyond the fitted-roof grammar.
+        for (rise, depth, windows) in [(20, 10, false), (24, 10, false), (35, 1, false), (35, 10, true)] {
+            for j in 40..80 {
+                packs[0].top[j * 128 + 40..j * 128 + 80].fill(if (46..46 + depth).contains(&j) { 260 } else { 260 - rise });
+            }
+            let z = 231; // Second cell behind the reveal, at the pane.
+            let mut panes = 0;
+            for x in 260..340 {
+                let drawn = owned_column(packs, &[0], &[], &[], &[], &[], &[], false, x, z, 1, 0).as_column(packs);
+                let (world, _) = column_for_min_y(packs, x, z, 1, None);
+                let step = |c: &Column<'_>| match c.what {
+                    What::In(_, _, roof, _, _, _, below, far, _) => (roof, below, far),
+                    _ => panic!("missing stepped roof"),
+                };
+                assert_eq!(step(&drawn), step(&world), "rise={rise}, depth={depth}");
+                assert_eq!(step(&world).1 < 260, windows);
+                for y in 261 - i32::from(rise)..260 {
+                    let cell = kind_at(&world, x, y, z, 1);
+                    assert_eq!(kind_at(&drawn, x, y, z, 1), cell);
+                    panes += usize::from(material(cell) == GLASS);
+                }
+            }
+            assert_eq!(panes > 0, windows, "rise={rise}, depth={depth}");
+        }
+    }));
+    reset();
+}
+
 /// A whole building stands on its true lot, which is less than the survey had (#2580): what is left over is open ground again,
 /// not a post as high as the old roof.
 #[test]

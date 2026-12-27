@@ -3,7 +3,49 @@
 use super::*;
 use crate::subsurface::strata_kind;
 
+/// The roof and any exposed wall rising from a terrace, shared by point queries and sector generation.
+struct RoofColumn {
+    roof: i32,
+    wall_top: i32,
+    pitched: bool,
+    tint: u8,
+    step_below: i32,
+    step_far: f32,
+}
+
 impl Pack {
+    #[inline]
+    fn roof_column(&self, bi: usize, probe: &Probe, x: i32, z: i32, size: i32, g: i32, tint: u8) -> RoofColumn {
+        if let Some(ev) = self.eval_fitted_roof(bi, x, z, probe.far, size) {
+            return RoofColumn {
+                roof: ev.roof.max(g + 22), wall_top: ev.wall_top, pitched: ev.pitched,
+                tint: ev.tint, step_below: i32::MAX, step_far: 1e9,
+            };
+        }
+        let b = &self.buildings[bi];
+        let (roof, wall_top, pitched) = self.edge_roof(b, probe, x, z, self.roof_raster(b, x, z));
+        let roof = roof.max(g + 22);
+        let mut result = RoofColumn { roof, wall_top, pitched, tint, step_below: i32::MAX, step_far: 1e9 };
+        // Only expose windows on a rise over 2.4 m with the same plateau 1.5 m behind it.
+        // A single high lidar return or a shallow roof lip cannot hold an upper storey.
+        if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
+            let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
+            let (ox, oz) = ((probe.on[0] - cx) / probe.far, (probe.on[1] - cz) / probe.far);
+            let sample = |d: f32| self.top((cx + ox * d).floor() as i32, (cz + oz * d).floor() as i32);
+            for (offset, far) in [(1.4, if size == 1 { 0.5 } else { 1.5 }), (2.6, 1.6), (3.8, 2.5)] {
+                if let Some(low) = sample(offset * size as f32).filter(|&h| roof > h + 24) {
+                    if sample(-15.0).is_some_and(|back| (back - roof).abs() <= 10) {
+                        result.step_below = low;
+                        result.step_far = far;
+                    }
+                    break;
+                }
+            }
+        }
+        result
+    }
+
+
     /// Evaluates a building's fitted parametric roof at 10 cm cell `(x, z)` when fitted (#1108).
     #[inline]
     pub(super) fn eval_fitted_roof(&self, bi: usize, x: i32, z: i32, probe_far: f32, size: i32) -> Option<RoofEval> {
@@ -1899,37 +1941,8 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     };
     let what = match p.facade_idx(x, z, size) {
         Some((bi, probe)) if probe.inside => {
-            let b = &p.buildings[bi];
-            let (roof, wall_top, pitched, roof_tint_byte, is_fitted) =
-                if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, size) {
-                    (ev.roof.max(g + 22), ev.wall_top, ev.pitched, ev.tint, true)
-                } else {
-                    let raster = p.roof_raster(b, x, z);
-                    let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
-                    (roof.max(g + 22), wall_top, pitched, tint, false)
-                };
-            let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
-            if !is_fitted && probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
-                let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
-                let far = probe.far.max(0.01);
-                let (ox, oz) = ((probe.on[0] - cx) / far, (probe.on[1] - cz) / far);
-                let d1 = 1.4 * size as f32;
-                let d2 = 2.6 * size as f32;
-                let d3 = 3.8 * size as f32;
-                let f1 = p.top((cx + ox * d1).floor() as i32, (cz + oz * d1).floor() as i32);
-                let f2 = p.top((cx + ox * d2).floor() as i32, (cz + oz * d2).floor() as i32);
-                let f3 = p.top((cx + ox * d3).floor() as i32, (cz + oz * d3).floor() as i32);
-                if let Some(low) = f1.filter(|&fr| roof > fr + 14) {
-                    step_below = low;
-                    step_far = if size == 1 { 0.5 } else { 1.5 };
-                } else if let Some(low) = f2.filter(|&fr| roof > fr + 14) {
-                    step_below = low;
-                    step_far = 1.6;
-                } else if let Some(low) = f3.filter(|&fr| roof > fr + 14) {
-                    step_below = low;
-                    step_far = 2.5;
-                }
-            }
+            let RoofColumn { roof, wall_top, pitched, tint: roof_tint_byte, step_below, step_far } =
+                p.roof_column(bi, &probe, x, z, size, g, tint);
             let skybridge = p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0);
             if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
                 ground = kind(ASPHALT, MEASURED_ASPHALT);
@@ -3052,44 +3065,8 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     let what = match facade {
         Some((bi, probe)) if probe.inside => {
             let b = &p.buildings[bi];
-            let (roof, wall_top, pitched, roof_tint_byte, is_fitted) =
-                if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, size) {
-                    (ev.roof.max(g + 22), ev.wall_top, ev.pitched, ev.tint, true)
-                } else {
-                    let raster = p.roof_raster(b, x, z);
-                    // Glass and the vertical wall can be the highest lidar return at its edge.
-                    // Give a surveyed plane one eave; blend into the roof over the next metre.
-                    // On pitched gables where lidar rises > 0.6 m above the eave, keep the gable slope intact instead of
-                    // decapitating it flat at `eave + 3` (#60), while never smearing > 2.0 m vertical setbacks into ramps.
-                    let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
-                    (roof.max(g + 22), wall_top, pitched, tint, false)
-                };
-            // Exposed stepped-back upper walls (e.g. a genuine upper storey >= 2.4 m tall rising behind a lower wing,
-            // backed by a plateau >= 1.5 m deep so 1 m lidar spikes never sprout sliced half-windows) sit past `probe.far >= 3*size`.
-            let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
-            if !is_fitted && probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
-                let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
-                let far = probe.far.max(0.01);
-                let (ox, oz) = ((probe.on[0] - cx) / far, (probe.on[1] - cz) / far);
-                let d1 = 1.4 * size as f32;
-                let d2 = 2.6 * size as f32;
-                let d3 = 3.8 * size as f32;
-                let f1 = p.top((cx + ox * d1).floor() as i32, (cz + oz * d1).floor() as i32);
-                let f2 = p.top((cx + ox * d2).floor() as i32, (cz + oz * d2).floor() as i32);
-                let f3 = p.top((cx + ox * d3).floor() as i32, (cz + oz * d3).floor() as i32);
-                let back = p.top((cx - ox * 15.0).floor() as i32, (cz - oz * 15.0).floor() as i32);
-                let accept = |fr: i32| roof > fr + 24 && back.is_some_and(|bh| (bh - roof).abs() <= 10);
-                if let Some(low) = f1.filter(|&fr| accept(fr)) {
-                    step_below = low;
-                    step_far = if size == 1 { 0.5 } else { 1.5 };
-                } else if let Some(low) = f2.filter(|&fr| accept(fr)) {
-                    step_below = low;
-                    step_far = 1.6;
-                } else if let Some(low) = f3.filter(|&fr| accept(fr)) {
-                    step_below = low;
-                    step_far = 2.5;
-                }
-            }
+            let RoofColumn { roof, wall_top, pitched, tint: roof_tint_byte, step_below, step_far } =
+                p.roof_column(bi, &probe, x, z, size, g, tint);
             let skybridge = p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0);
             if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
                 ground = kind(ASPHALT, MEASURED_ASPHALT);
