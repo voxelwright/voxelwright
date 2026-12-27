@@ -995,11 +995,25 @@ pub(crate) fn sync_fittings() {
         // the packs used by ground queries or use their residency as identity.
         let mut fine: Vec<_> = packs.iter().filter(|p| p.gstep <= 10 && !p.buildings.is_empty()).collect();
         fine.sort_unstable_by_key(|p| (p.gstep, p.gx0, p.gz0));
-        let mut out = Vec::new();
+        // A neighbour can report a different eave. Prefer the survey that
+        // supplies the wall half a cell behind the fixing line. Keep copies
+        // from outside their tile as fallbacks when that survey is absent.
+        let mut local = Vec::new();
+        let mut fallback = Vec::new();
+        let mut records = Vec::new();
         for pack in fine {
-            emit_pack_fittings(pack, &mut out);
+            emit_pack_fittings(pack, &mut records);
+            for record in records.drain(..) {
+                let [x, _, z] = record.1.wall().cell(0, 0, -1);
+                if pack.holds(x, z) {
+                    local.push(record);
+                } else {
+                    fallback.push(record);
+                }
+            }
         }
-        out
+        local.extend(fallback);
+        local
     });
     fittings::sync_city(emitted);
 }
@@ -1399,6 +1413,18 @@ mod tests {
         seed: u32,
         year_land: Option<(i32, i32)>,
     ) -> Vec<u8> {
+        pack_with_front([ox, oz], ox + 200, bw, eave, detail, seed, year_land)
+    }
+
+    fn pack_with_front(
+        [ox, oz]: [i32; 2],
+        x0: i32,
+        bw: i32,
+        eave: i32,
+        detail: u8,
+        seed: u32,
+        year_land: Option<(i32, i32)>,
+    ) -> Vec<u8> {
         let (gw, tw) = (65i32, 128i32);
         let mut b: Vec<u8> = Vec::new();
         for v in [0x3159_4142i32, 0, 0, 640, 10, gw, ox, oz, 5, tw, ox, oz, 1, 4, 0, 0] {
@@ -1408,7 +1434,7 @@ mod tests {
         for _ in 0..(gw * gw) {
             b.extend(140i16.to_le_bytes());
         }
-        let (x0, z0) = (ox + 200, oz + 200);
+        let z0 = oz + 200;
         let (x1, z1) = (x0 + bw, z0 + 160);
         let (tx_lo, tx_hi) = ((x0 - ox) / 5, (x1 - ox) / 5);
         let (tz_lo, tz_hi) = ((z0 - oz) / 5, (z1 - oz) / 5);
@@ -1494,6 +1520,40 @@ mod tests {
     }
 
     #[test]
+    fn seam_brackets_keep_the_support_of_the_tile_behind_them() {
+        // A single north wall crosses x = 640. Each tile surveyed a different eave.
+        let tiles = [0, 640].map(|x| {
+            let eave = if x == 0 { 290 } else { 280 };
+            pack_with_front([x, 0], 545, 180, eave, 8, 3, Some((1890, 1)))
+        });
+        let brackets = || query_all(0, 0, 1280).into_iter()
+            .filter(|f| f.sort == Sort::Bracket && f.form == 0)
+            .collect::<Vec<_>>();
+        let mut expected = None;
+        for order in [[0, 1], [1, 0]] {
+            crate::bay::reset();
+            fittings::clear();
+            stream(tiles[order[0]].clone(), 1);
+            stream(tiles[order[1]].clone(), 2);
+            let both = brackets();
+            assert_eq!(expected.get_or_insert_with(|| both.clone()), &both);
+            let mut bodies = Bodies::new();
+            for side in [0, 1] {
+                let local: Vec<_> = both.iter().filter(|f| f.pos32[0] / POS_SCALE / 640 == side).collect();
+                assert!(!local.is_empty());
+                for f in &local {
+                    assert!(!f.unsupported(&mut bodies.ground), "unsupported seam bracket {f:?}");
+                    assert_eq!(f.pos32[1] / POS_SCALE, if side == 0 { 289 } else { 279 });
+                }
+                assert_eq!(crate::bay::drop((1 - side) * 640, 0, 10), 1);
+                let retained = brackets();
+                assert!(local.iter().all(|f| retained.contains(f)));
+                stream(tiles[1 - side as usize].clone(), 2);
+            }
+        }
+    }
+
+    #[test]
     fn overlapping_copies_choose_one_record_and_follow_the_slot() {
         // Same survey row in overlapping packs. Only the roof height varies.
         let tile = |x: i32, eave| {
@@ -1545,7 +1605,7 @@ mod tests {
         let b = right.iter().find(|f| f.id == a.id).unwrap();
         assert_ne!(a.pos32, b.pos32);
         let current = || query_all(0, 0, 1600).into_iter().find(|f| f.id == a.id).unwrap();
-        for order in [[0, 1], [1, 0]] {
+        for order in [[1, 0], [0, 1]] {
             crate::bay::reset();
             fittings::clear();
             stream(tiles[order[0]].clone(), 1);

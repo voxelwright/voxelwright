@@ -695,10 +695,11 @@ impl FittingsStore {
         self.text.clear();
     }
 
-    /// Input is in stable pack and survey order. Resolve each handle once,
+    /// Input puts local backing walls first, in stable pack and survey order. Resolve each handle once,
     /// before mutating the visible record or invalidating the solver index.
     fn sync_city(&mut self, next: Vec<(CityPart, PlacedFitting)>) {
         let mut previous = std::mem::take(&mut self.city);
+        self.city.reserve(next.len());
         self.covered.clear();
         for (part, mut fitting) in next {
             let id = fitting.id;
