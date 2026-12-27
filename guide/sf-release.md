@@ -223,10 +223,11 @@ survey except for occupied cells inside a tower, outside authored landmarks and 
 Private source records and imagery stay out of the build.
 
 The build also asks whether everything placed by hand at a height of its own still stands (`engine/sf/placed-things.mjs`): the billboards made of cells, the things a player can use and the helicopter pads.
+The place lists them in `games/voxels-world/places/sf/placed-things.mjs`; add to it whatever else is put in the city at a fixed height. Without that list no selection is built.
 It loads the tiles round each into the full core twice, with the survey's buildings and with the selected ones, and applies the rule the game applies to that record.
 It refuses a selection that takes away what one stands on or builds into a board, and names each. Being near a changed building is no reason. A thing that stood on nothing in the survey is refused only if the city changes under it.
 Leave that building out, or place the thing again first. The far model's signs and lit windows are measured in the first view, whose far tiles no selection may change.
-The check does not say whether a taller neighbour now hides a board from the street. Test the check itself with `npm --prefix engine run check -- --only placed-things`.
+The check does not say whether a taller neighbour now hides a board from the street. Test the check itself with `npm --prefix engine run check -- --only placed-things,sf-placed-things`.
 
 To rehearse a release build from a packed copy of the selection, use `services/deploy/buildings.mjs` and `SF_BUILDINGS` ([Deploy](/deploy#rebuilt-buildings)). No deploy takes a rebuilt city yet.
 

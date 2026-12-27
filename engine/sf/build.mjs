@@ -39,7 +39,7 @@ import { Worker } from 'node:worker_threads'
 import { eggOverlay, landingVideos } from '../../services/site/lib/egg-overlay.mjs'
 import { memes } from './add-egg.mjs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { coreDecks, marksBytes, marksIn, said, squaresBytes, underDecks } from './marks.mjs'
@@ -488,7 +488,9 @@ pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
 let skyline = null
 if (selected !== null) {
   await checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, offlineCore, JSON.parse(heroesRaw), landmarksPack, tunnelsPack)
-  const asked = await checkPlacedThings(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0], placeRules, rulesPack, offlineCore, JSON.parse(heroesRaw), landmarksPack, tunnelsPack)
+  // The place says what it holds, like its place.json. Without its list no selection is built.
+  const { placedThings } = await import(pathToFileURL(join(dirname(root), 'games', 'voxels-world', 'places', 'sf', 'placed-things.mjs')))
+  const asked = await checkPlacedThings(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0], placeRules, rulesPack, offlineCore, JSON.parse(heroesRaw), landmarksPack, tunnelsPack, await placedThings())
   console.log(`  placed things: ${asked} asked, none loses its roof or is built over`)
   skyline = readFarDelta(resolve(selected), join(out, 'sf', dirname(surveyManifest)), manifest, { requireMatch: !fast })
 }

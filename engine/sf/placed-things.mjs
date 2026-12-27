@@ -3,11 +3,11 @@
 // tower, and nothing on the page would say so. `sf/build.mjs --buildings` asks here, with the city as surveyed beside
 // the city with its new buildings, in the full core.
 //
-// Each thing is asked by what the game itself makes of its record: the cells of a board (page/boards.ts `shape`,
-// ad-boards/board.ts `boardEdit`), where a thing settles (page/eggs-things.ts), whether a pad is taken (flight/pads.ts).
+// The place says what it holds (`placedThings` in its own placed-things.mjs), each thing by what the game itself makes
+// of its record: the cells of a board, where a thing settles, whether a pad is taken.
 // Only what a selection takes away is refused. A building beside a thing may change, and so may one under it as long as
-// the thing still stands. What was already wrong in the survey is for the thing's own tools
-// (`ad-boards/place.mjs --check`), unless the selection changes the city there too: that cannot be judged.
+// the thing still stands. What was already wrong in the survey is for the thing's own tools, unless the selection
+// changes the city there too: that cannot be judged.
 //
 // Not asked here: what the far model alone holds (the lit windows of the first view, the logos' and the neon's seats).
 // They are measured in the first view, whose far tiles no selection may change (far/delta.mjs `readFarDelta`).
@@ -16,7 +16,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { give, openCore } from './houses.mjs'
 import { placeLandmarks } from './landmarks.mjs'
-import { seated } from './boards.mjs'
 
 /** Cells round a thing whose tiles are loaded with it. */
 const ROUND = 200
@@ -68,65 +67,6 @@ export function settling(id, [x, , z], half, settle) {
   }
 }
 
-/** An AI billboard, by its record. (`boardEdit` gives the edit's kind and count first, then boxes of seven.) */
-export async function billboard(b) {
-  const { boardEdit } = await import('../../games/voxels-world/places/sf/ad-boards/board.ts')
-  // A big one has a beam and its walkways 3 under its panel.
-  return ofCells(`billboard ${b.id}`, boardEdit(b, [0, 0]).words.slice(2), b.kind === 'kiosk' ? b.base : b.base - 3, 7)
-}
-
-/** Everything of the city's own, from the records the page is built with. */
-export async function placedThings() {
-  const { things } = await import('../page/eggs-things.ts')
-  const { PLACED } = await import('../../games/voxels-world/places/sf/ad-boards/placed.ts')
-  const { HELIPADS, checkPad } = await import('../../games/voxels-world/places/sf/flight/pads.ts')
-  const out = []
-
-  // The boards' own modules read the page's address as they load: they get an empty one, for that long.
-  const address = Object.getOwnPropertyDescriptor(globalThis, 'location')
-  if (!address) globalThis.location = { search: '', href: 'http://localhost/' }
-  try {
-    const { shape } = await import('../page/boards.ts')
-    const { lettering } = await import('../page/typeface.ts')
-    for (const b of seated(JSON.parse(readFileSync(join(import.meta.dirname, 'boards.json'), 'utf8'))).boards) {
-      if (b.type !== 'lettering' && b.type !== 'digital') continue
-      // Its letters are of one set or the other by the screen it is seen on.
-      for (const size of b.type === 'lettering' ? ['display', 'compact'] : [null]) {
-        const s = shape(b, b.content.text ?? '', size && await lettering(size)), runs = []
-        for (let i = 0; i < s.runs.length; i += 5) { const [x0, x1, y, z] = s.runs.slice(i, i + 4); runs.push(x0, x1, y, y + 1, z, z + 1) }
-        out.push(ofCells(`board ${b.id}`, runs, s.middle[1] - s.high / 2 - 2))
-      }
-    }
-  } finally {
-    if (!address) delete globalThis.location
-  }
-
-  for (const b of PLACED) out.push(await billboard(b))
-
-  // One frame of the page's own things with the eye at each: they settle on the ground there, or do not.
-  const none = { add: () => ({ destroy() {} }) }
-  const list = (core, eye) => {
-    const all = things({ hasMedia: true, pieces: none, hud: {}, input: { live: () => false }, view: () => ({ eye, forward: [0, 0, -1] }), feet: () => null,
-      ground: (x, z) => core ? core.feet_at(Math.round(x), Math.round(z)) : NaN, touch: () => false, look: () => 0, words: () => '', use() {} })
-    if (core) all.frame(0)
-    return all.list
-  }
-  for (const t of list(null, null)) {
-    const a = (t.facing * Math.PI) / 180, across = Math.abs(Math.cos(a)), along = Math.abs(Math.sin(a))
-    // Its foot, not the box it turns in: a thing's corner may hang over a step where its middle does not.
-    const half = [(t.size[0] * across + t.size[2] * along) / 2, (t.size[0] * along + t.size[2] * across) / 2]
-    out.push(settling(`thing ${t.id}`, t.at, half, core => list(core, t.at).find(({ id }) => id === t.id).at[1]))
-  }
-
-  for (const [site, { x, z }] of Object.entries(HELIPADS)) {
-    out.push({
-      id: `pad ${site}`, box: [x - 60, z - 60, x + 60, z + 60],
-      look: core => ({ held: [checkPad({ loaded: () => true, world_under: core.world_under, world_kind: core.world_kind }, site) !== null], clear: [] }),
-    })
-  }
-  return out
-}
-
 /** What a selection does to a thing, in words, or null where it still stands as it did. */
 export function harmed(before, after) {
   const lost = before.held.filter((was, i) => was && !after.held[i]).length, stood = before.held.filter(Boolean).length
@@ -139,12 +79,13 @@ export function harmed(before, after) {
 
 /**
  * Refuses a selection that takes the roof from under a placed thing or fills one. `before` and `after` are the place
- * rules without and with it, `level` the manifest's finest level. A thing where the survey has no tile has no
+ * rules without and with it, `level` the manifest's finest level, `things` all the place holds. A thing where the survey has no tile has no
  * building to lose. Returns how many were asked.
  */
 export async function checkPlacedThings(directory, level, before, after, offline, heroes, landmarks, tunnels, things) {
+  if (!things?.length) throw Error('the place does not say what is placed in it')
   const wanted = new Set(), tile = v => Math.floor(v / level.size)
-  things = (things ?? await placedThings()).filter(({ box: [x0, z0, x1, z1] }) => {
+  things = things.filter(({ box: [x0, z0, x1, z1] }) => {
     let any = false
     for (let i = tile(x0 - ROUND); i <= tile(x1 + ROUND); i++) for (let j = tile(z0 - ROUND); j <= tile(z1 + ROUND); j++) {
       if (level.tiles[`${i}_${j}`]) { wanted.add(`${i}_${j}`); any = true }

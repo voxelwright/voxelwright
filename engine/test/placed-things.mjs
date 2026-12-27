@@ -1,17 +1,17 @@
 // What was placed in the city by hand keeps its roof when a building selection changes the one under it
-// (sf/placed-things.mjs, #2580). On a made-up survey of one building; the city's own records only against made-up ground.
+// (sf/placed-things.mjs, #2580). On a made-up survey of one building;
+// the city's own records are asked in games/voxels-world/test/placed-things.mjs.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { billboard, checkPlacedThings, harmed, ofCells, placedThings, settling } from '../sf/placed-things.mjs'
+import { checkPlacedThings, harmed, ofCells, settling } from '../sf/placed-things.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 import { give, openCore } from '../sf/houses.mjs'
 import { landmarksBin } from '../sf/landmarks.mjs'
 import { tunnelsBin } from '../sf/tunnels.mjs'
-import { HELIPADS } from '../../games/voxels-world/places/sf/flight/pads.ts'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const offline = readFileSync(join(import.meta.dirname, '../page/core.wasm'))
@@ -59,12 +59,11 @@ test('a sign the new building grows into is refused, though its post still stand
   assert.equal(await ask([over('short of it', 60)]), 1)
 })
 
-test('a billboard is asked by its own legs, and every fault is told at once', async t => {
-  const { roof, ask } = survey(t), record = { id: 'made-up', kind: 'roof', ads: ['a', null], at: [300, 300], foot: roof, base: roof + 30, bearing: 0, wide: 100, where: 'here' }
-  await assert.rejects(ask([await billboard(record), sign('second', 215, 280, roof)]), e => {
-    assert.match(e.message, /billboard made-up /); assert.match(e.message, /second loses/); return true
+test('every fault is told at once', async t => {
+  const { roof, ask } = survey(t)
+  await assert.rejects(ask([sign('first', 215, 280, roof), sign('at its wall', 404, 280, 141), sign('second', 215, 300, roof)]), e => {
+    assert.match(e.message, /first loses/); assert.match(e.message, /second loses/); assert.doesNotMatch(e.message, /at its wall/); return true
   })
-  assert.equal(await ask([await billboard({ ...record, kind: 'pole', at: [600, 300], foot: 141, base: 200 })]), 1)
 })
 
 test('a thing that finds its own ground may follow it, and is refused where it cannot', async t => {
@@ -77,6 +76,8 @@ test('a thing that finds its own ground may follow it, and is refused where it c
 test('nothing to ask, or nothing to be sure of', async t => {
   const { ask, dir, path, level } = survey(t)
   assert.equal(await ask([sign('in no tile', 9000, 9000, 141)]), 0)
+  // A place whose list did not arrive is no place with nothing in it.
+  for (const list of [undefined, []]) await assert.rejects(ask(list), /does not say what is placed/)
   writeFileSync(join(dir, path), 'another')
   await assert.rejects(ask([sign('at its wall', 404, 280, 141)]), /changed building source tile/)
   assert.equal(Object.keys(level.tiles).length, 1)
@@ -86,27 +87,4 @@ test('nothing to ask, or nothing to be sure of', async t => {
   assert.match(harmed(stands(false, false), stands(true, false)), /stands on nothing in the survey/)
   assert.equal(harmed(stands(true, false), stands(true, true)), null)
   assert.throws(() => ofCells('flying', [0, 1, 50, 60, 0, 1], 50), /nothing to stand on/)
-})
-
-test('the city\'s own records are all asked, each by the page\'s own rule', async () => {
-  const things = await placedThings(), kinds = Map.groupBy(things, ({ id }) => id.split(' ')[0])
-  assert.deepEqual([...kinds.keys()].sort(), ['billboard', 'board', 'pad', 'thing'])
-  assert.equal('location' in globalThis, false, 'the address lent to the page\'s modules is taken back')
-  const found = (await import('../page/eggs-things.ts')).things({ hasMedia: true }).list
-  assert.equal(kinds.get('thing').length, found.length)
-  const flat = y => ({ feet_at: () => y, world_solid: (x, at) => Number(at < y), world_under: () => y, world_kind: (x, at) => at < y ? 7 : 0 })
-  for (const [i, t] of kinds.get('thing').entries()) {
-    const y = found[i].at[1], stands = by => t.look(flat(y + by)).held.every(Boolean)
-    // It settles on ground up to 3 m off what was recorded, and stays where it was past that.
-    assert.deepEqual([0, 29, -29, 31, -31].map(stands), [true, true, true, false, false], t.id)
-  }
-  for (const t of kinds.get('pad')) {
-    const { y } = HELIPADS[t.id.split(' ')[1]]
-    assert.deepEqual([0, 1, -1].map(by => t.look(flat(y + by)).held[0]), [true, false, false], t.id)
-  }
-  for (const t of [...kinds.get('billboard'), ...kinds.get('board')]) {
-    const none = t.look(flat(-1000)), all = t.look(flat(10_000))
-    assert.ok(none.held.length && none.clear.length && !none.held.some(Boolean) && none.clear.every(Boolean), t.id)
-    assert.ok(all.held.every(Boolean) && !all.clear.some(Boolean), t.id)
-  }
 })
