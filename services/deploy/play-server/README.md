@@ -36,7 +36,8 @@ If a deploy puts no server out within 20 minutes, the old version starts again o
 
 **A city with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildings) names the one server core that may stand on it.** The updater reads that name (`buildings.serverCoreSha256`) from the city's manifest, once it has checked the manifest against the release's digest. Then:
 
-- It puts no server with another core in place, not even the last good one after a failed start. A server from before its core was said counts as another.
+- It puts no server with another core in place, not even the last good one after a failed start. Where a version's deploy didn't name its core, the updater reads it from that version's files. If there is none to read, it counts as another.
+- It does nothing at all for such a city unless the unit's last start had `--separate-building-worlds`: no server is put in place and none is told to end, so players get no notice. `run.mjs` writes that down at each start from the arguments it passes on. Ordinary cities don't need the flag.
 - Until the right server is there, the running one stays up on its old city, for as long as that takes. Pages of the new city can't join it. If it ends in that time, nothing can start until the right server comes or the site goes back.
 - If the right server fails its six looks and the last good one has another core, the failed one stays in place. The next deploy, another archive of the same build, or the site going back then takes its place.
 - If the site's `current.json` or that manifest is missing or wrong, it changes nothing and counts nothing against any version.
@@ -66,7 +67,7 @@ The site knows the master by `WORLD_MASTER` in [`public-routes.mjs`](../public-r
 
 A city release with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildings) does not open a world made in another city. The unit names one world file, so without a change the server would stop at its next start there. The server's `--separate-building-worlds` flag gives it [a world for each such city](../../../guide/hosting.md#a-world-for-each-rebuilt-city) and leaves the ordinary one closed. The unit does not have the flag, and no deploy or install adds it. Do all of this **before** `https://voxels.world/current.json` names a rebuilt release:
 
-1. **Install a bundle with the updater that reads cores.** No deploy changes the updater, only `install.sh` does. `grep -c serverCoreSha256 /opt/voxelwright-play/ops/update.mjs` must not print 0. An older one would start whatever server it has on the rebuilt city.
+1. **Install a bundle with the updater that reads cores and checks the flag.** No deploy changes `update.mjs` or `run.mjs`, only `install.sh` does. `grep -c APART /opt/voxelwright-play/ops/{update,run}.mjs` must not print 0 for either. An older updater would start whatever server it has on the rebuilt city.
 2. **Stop the updater, then check the versions.** Stop its timer and its service: a look that has begun can still change what is in place.
 
    ```sh
@@ -89,6 +90,9 @@ A city release with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildi
 
 4. **Add the flag in a drop-in.** Run `sudo systemctl edit voxelwright-play` and write `[Service]`, an empty `ExecStart=`, then the unit's whole `ExecStart=` command with `--separate-building-worlds` at the end. `install.sh` leaves a drop-in alone, but the drop-in also hides any later change to that command, so compare the two after each install.
 5. **Start it on the ordinary city.** Run `sudo systemctl start voxelwright-play voxelwright-update.timer`. The journal must name `/var/lib/voxelwright-play/world.log` as the shared world, and what people built must be there.
+6. **Check that the updater sees the flag.** `--status` must print `"separateWorlds": true`. `false` means the last start did not have it, so go back to step 4. `null` means nothing has started since the service was last stopped.
+
+`separateWorlds` is about the last start, not the unit file. After any change to the drop-in, restart the server and look again.
 
 Only then may the site change its release. The journal then says `rebuilt buildings: their world is kept apart`, and names the file under `world.rebuilt/`.
 

@@ -20,10 +20,11 @@
 //
 // A city release with rebuilt buildings names the one server core that may stand on it (`cityOf`, #2580). A version with
 // another core is not put in place for it, nor put back, and the running server is not sent out for one: it stays up on
-// its city until the server that fits is here, or the site goes back.
+// its city until the server that fits is here, or the site goes back. Nor is anything done for such a city where the unit
+// does not start its servers with --separate-building-worlds (run.mjs says so): each would refuse the world it is given.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -39,6 +40,8 @@ export const TRIAL = 6
 export const REST = 60
 /** How many looks a deploy has to put its server out before the old one is started again on the site's new city anyway. */
 export const ARCHIVE_WAIT = 20
+/** The server's flag for a world of its own in each rebuilt city (engine/server.mjs). */
+export const APART = '--separate-building-worlds'
 /** The most an archive may be: about four of today's. */
 const ARCHIVE_MOST = 256 << 20
 
@@ -65,12 +68,12 @@ const nameOf = (commit) => `voxelwright-server-${commit}-${PLATFORM}`
 /**
  * What to do, from what is live (`site`: {commit, release, proto}), in place (`installed`: {commit}), and up (`running`:
  * {commit, proto, release}, or null). `behind` is how many looks the site has been on a build whose server is not in
- * place while its pages cannot join; `bad` is a commit that was taken back; `fits` is whether the one in place can stand
- * on the site's city at all.
+ * place while its pages cannot join; `bad` is a commit that was taken back; `held` is why the one in place cannot
+ * stand on the site's city at all, or null.
  */
-export function plan({ site, installed, running, behind = 0, bad = null, fits = true }) {
+export function plan({ site, installed, running, behind = 0, bad = null, held = null }) {
   if (!running) return { do: 'nothing', why: 'the server does not answer: its own unit starts it' }
-  if (!fits) return { do: 'wait', why: `${installed.commit} has another core than the site's rebuilt city needs, and no server that has it is in place` }
+  if (held) return { do: 'wait', why: held }
   const another = running.commit !== installed.commit
   if (another && running.commit === bad) return { do: 'soon', why: `${installed.commit} was put back` }
   const shut = running.release !== site.release ? 'the site is on another city release' : site.proto !== null && running.proto !== null && running.proto !== site.proto ? 'the site speaks another protocol' : null
@@ -88,7 +91,7 @@ export const HERE = {
   site: 'https://voxels.world', offers: 'https://github.com/voxelwright/voxelwright/releases/download/servers',
   /** <commit>/ for each version here, `live` (a link to the one to start next) and `ask` (a word for the one that runs). The updater's own. */
   servers: `${ROOT}/servers`, live: `${ROOT}/servers/live`, ask: `${ROOT}/servers/ask`,
-  /** Which version runs, and which start of it: "<commit> <id>" (run.mjs). */
+  /** Which version runs, which start of it, and whether it was given APART: "<commit> <id>[ apart]" (run.mjs). */
   running: '/run/voxelwright-play/version', state: '/var/lib/voxelwright-update/state.json',
   world: 'http://127.0.0.1:5747', master: 'http://127.0.0.1:8791',
 }
@@ -129,14 +132,17 @@ export const ground = async (at, timeout) => { const said = await askJson(`${at.
 /** Written beside and moved into place: nobody reads half of it. */
 export const put = (path, text) => { writeFileSync(`${path}.new`, text); renameSync(`${path}.new`, path) }
 
+/** The digest of the core that lies in a version's folder, for one from before its deploy said it; null where there is none to be read. */
+const coreIn = (dir) => { try { const f = join(dir, 'engine/page/core.wasm'), is = statSync(f); return is.isFile() && is.size && is.size <= ARCHIVE_MOST ? digestOf(readFileSync(f)) : null } catch { return null } }
+
 /** What is in place, what runs, and whether the master lists what runs as the one server it has, behind its password. */
 async function machine(at) {
   const about = (commit) => {
     if (!COMMIT.test(commit) || !existsSync(join(at.servers, commit))) return null
     const is = readJson(join(at.servers, commit, 'server.json'))
-    return { commit, proto: is?.proto ?? null, sha256: is?.sha256 ?? null, core: is?.serverCoreSha256 ?? null }
+    return { commit, proto: is?.proto ?? null, sha256: is?.sha256 ?? null, core: () => is?.serverCoreSha256 ?? coreIn(join(at.servers, commit)) }
   }
-  const starts = () => { try { const [commit, id] = readFileSync(at.running, 'utf8').trim().split(' '); return { commit, id } } catch { return null } }
+  const starts = () => { try { const [commit, id, apart] = readFileSync(at.running, 'utf8').trim().split(' '); return { commit, id, apart: apart === 'apart' } } catch { return null } }
   const [release, list] = await Promise.all([ground(at), askJson(`${at.master}/lobbies`)])
   const started = starts(), running = release && started && about(started.commit) ? { ...about(started.commit), id: started.id, release } : null
   const lobbies = Array.isArray(list?.lobbies) ? list.lobbies : null
@@ -168,8 +174,11 @@ export async function look(at = HERE, log = console.log) {
   // What its city asks of a server, read once: of a rebuilt one the release's digest covers it, of an ordinary one only the pointer says so, which is read again with each build.
   const { site } = state, known = () => !!site && state.city?.release === site.release && (state.city.core !== null || state.city.commit === site.commit)
   if (siteAnswers && !known()) try { state.city = await cityOf(at, site) } catch (e) { siteAnswers = false; tell(`cannot read the site: ${e.message}`) }
+  // On a rebuilt one a server also has to be told to keep its world apart, and whether it is, the last start says.
+  const ready = !known() || state.city.core === null || !!started?.apart
+  if (!ready) tell(`the site's city has rebuilt buildings and the unit's last start did not have ${APART}: nothing is put in place or sent out for it`)
   /** Whether a version may stand on the site's city. Of none where that is not known. */
-  const fits = (version) => known() && (state.city.core === null || version?.core === state.city.core)
+  const fits = (version) => known() && ready && (state.city.core === null || version?.core() === state.city.core)
 
   // ── How the version in place is doing. One that waits for players to leave the last is not judged yet. ──
   if (lobby && running.commit === installed.commit) {
@@ -180,7 +189,7 @@ export async function look(at = HERE, log = console.log) {
   else if ((!started || started.commit === installed.commit) && siteAnswers && here.masterAnswers) state.trial = (state.trial ?? 0) + 1
   const failed = state.trial >= TRIAL, back = failed && state.good ? here.about(state.good) : null
   // (One that cannot stand on this city would only fail as well.)
-  if (back && !fits(back)) { if (known()) tell(`${installed.commit} did not come up well, and ${state.good} has another core than the site's city needs: waiting for a server that has it`) }
+  if (back && !fits(back)) { if (known() && ready) tell(`${installed.commit} did not come up well, and ${state.good} has another core than the site's city needs: waiting for a server that has it`) }
   else if (back) {
     const tries = state.bad?.commit === installed.commit ? state.bad.tries + 1 : 1
     tell(`${installed.commit} did not come up well: ${state.good} is put back`)
@@ -197,7 +206,7 @@ export async function look(at = HERE, log = console.log) {
   if (state.bad?.rest > 0) state.bad.rest--
   // The site's version is here and is no use: it has another core, or did not come up. Then only another archive of it helps.
   const had = site && here.about(site.commit), spent = !!had && (!fits(had) || (failed && !running && installed.commit === site.commit))
-  if (known() && (installed.commit !== site.commit || spent) && !first && !resting) {
+  if (known() && ready && (installed.commit !== site.commit || spent) && !first && !resting) {
     try {
       const found = had && !spent ? null : await fetch(`${at.offers}/${nameOf(site.commit)}.json`, { signal: AbortSignal.timeout(20_000) }).then(async (r) => {
         if (r.ok) return readOffer(await r.json(), site.commit)
@@ -205,7 +214,7 @@ export async function look(at = HERE, log = console.log) {
         return null
       })
       const offer = found && found.sha256 !== had?.sha256 ? found : null
-      if (offer && !fits({ core: offer.serverCoreSha256 })) throw new Error(`the server published for ${site.commit} has another core than the site's city needs`)
+      if (offer && !fits({ core: () => offer.serverCoreSha256 })) throw new Error(`the server published for ${site.commit} has another core than the site's city needs`)
       if (offer) await fetched(offer, at)
       if (offer || (had && !spent)) {
         delete state.trial
@@ -224,7 +233,8 @@ export async function look(at = HERE, log = console.log) {
   // that runs is left to run.
   if (site && (!siteAnswers || !here.masterAnswers)) next = { do: 'wait', why: `a server cannot come up without the ${siteAnswers ? 'master' : 'site'}` }
   else if (site) {
-    const judged = (behind) => plan({ site, installed, running, behind, bad: state.bad?.commit, fits: fits(installed) })
+    const held = !ready ? `the server is not started with ${APART}, which the site's rebuilt city needs` : fits(installed) ? null : `${installed.commit} has another core than the site's rebuilt city needs, and no server that has it is in place`
+    const judged = (behind) => plan({ site, installed, running, behind, bad: state.bad?.commit, held })
     // (Between two starts there is nothing to judge, and what was known of the last one holds.)
     if (running) state.behind = judged(0).do === 'wait' ? (state.behind ?? 0) + 1 : 0
     next = judged(state.behind)
@@ -285,7 +295,7 @@ if (import.meta.main) {
   const only = process.argv[2]
   if (only === '--status') {
     const state = readJson(HERE.state) ?? {}, now = await machine(HERE)
-    console.log(JSON.stringify({ site: state.site ?? null, needsCore: state.city?.core ?? null, inPlace: now.installed?.commit ?? null, running: now.running?.commit ?? null, listed: !!now.lobby, phrase: now.lobby?.phrase ?? null, lastGood: state.good ?? null, takenBack: state.bad ?? null, said: state.said ?? [] }, null, 2))
+    console.log(JSON.stringify({ site: state.site ?? null, needsCore: state.city?.core ?? null, separateWorlds: now.started?.apart ?? null, inPlace: now.installed?.commit ?? null, running: now.running?.commit ?? null, listed: !!now.lobby, phrase: now.lobby?.phrase ?? null, lastGood: state.good ?? null, takenBack: state.bad ?? null, said: state.said ?? [] }, null, 2))
   } else if (only === '--phrase') {
     const now = await machine(HERE)
     if (now.lobby && now.running.commit === now.installed?.commit && /^[a-z]+-[a-z]+-[a-z]+$/.test(now.lobby.phrase ?? '')) console.log(now.lobby.phrase)

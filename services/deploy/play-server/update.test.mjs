@@ -44,7 +44,7 @@ test('what the site and its deploys say is read, and nothing else', () => {
 })
 
 /** A machine with server A in place, up on CITY and listed, and a site and a servers' page that say what the test puts there. */
-async function machine(t) {
+async function machine(t, { apart = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'play-update-')), files = new Map(), asked = [], logged = []
   const web = createServer((req, res) => {
     asked.push(req.url); m.onask?.(req.url)
@@ -60,15 +60,19 @@ async function machine(t) {
   mkdirSync(join(servers, A)); writeFileSync(join(servers, A, 'server.json'), JSON.stringify({ commit: A, proto: 1 }))
   symlinkSync(A, join(servers, 'live'))
   let starts = 0
+  /** What run.mjs writes as a start begins. */
+  const begins = () => writeFileSync(m.at.running, `${m.installed()} start${++starts}${m.apart ? ' apart' : ''}\n`)
   const m = {
     root, servers, files, asked, logged,
+    /** Whether the unit gives its servers --separate-building-worlds. */
+    apart: false,
     at: { site: url, offers: `${url}/offers`, servers, live: join(servers, 'live'), ask: join(servers, 'ask'), state: join(root, 'state', 'state.json'), running: join(root, 'run', 'version'), world: url, master: url },
     site: (commit, release, proto = 1) => { files.set('/build.json', JSON.stringify({ commit, release, proto })); files.set('/current.json', JSON.stringify({ version: 1, release })) },
     list: (pin, more = {}) => files.set('/lobbies', JSON.stringify({ lobbies: pin ? [{ pin, locked: true, phrase: 'fern-gate-owl', ...more }] : [] })),
     /** What systemd and run.mjs do when the server ends: the one in place starts, comes up on `release` and is listed. */
-    start: (release) => { writeFileSync(m.at.running, `${m.installed()} start${++starts}\n`); files.set('/world/ground', JSON.stringify({ release })); m.list(release) },
+    start: (release) => { begins(); files.set('/world/ground', JSON.stringify({ release })); m.list(release) },
     /** It starts, and ends before it answers. */
-    fail: () => { writeFileSync(m.at.running, `${m.installed()} start${++starts}\n`); files.delete('/world/ground'); m.list(null) },
+    fail: () => { begins(); files.delete('/world/ground'); m.list(null) },
     /** The site on a city with rebuilt buildings: its pointer says so, and its manifest names the server core. Gives the release. */
     rebuilt(commit, core, { proto = 1, city = 'one', buildings = { version: 1, serverCoreSha256: sha(core), coreSha256: sha('browser') }, pointer = {} } = {}) {
       const manifest = JSON.stringify({ version: 1, city, buildings }), release = sha(manifest)
@@ -95,6 +99,7 @@ async function machine(t) {
     here: () => readdirSync(servers).filter((f) => COMMITS.has(f)).sort(),
     state: () => JSON.parse(readFileSync(m.at.state, 'utf8')),
   }
+  m.apart = apart
   m.site(A, CITY)
   m.start(CITY)
   return m
@@ -386,7 +391,7 @@ test('whatever happens in whatever order, it never stops for good, and ends on t
   for (const rebuilt of [false, true]) for (let seed = 1; seed <= seeds; seed++) await t.test(`seed ${seed}${rebuilt ? ', with rebuilt cities' : ''}`, async (t2) => {
     let x = seed * 0x9e3779b9 >>> 0
     const chance = (p) => { x = Math.imul(x ^ x >>> 15, x | 1); x ^= x + Math.imul(x ^ x >>> 7, x | 61); return ((x ^ x >>> 14) >>> 0) / 2 ** 32 < p }
-    const m = await machine(t2), is = { siteUp: true, masterUp: true, playing: false, city: CITY, points: CITY, commit: A, proto: 1 }
+    const m = await machine(t2, { apart: rebuilt }), is = { siteUp: true, masterUp: true, playing: false, city: CITY, points: CITY, commit: A, proto: 1 }
     const how = new Map([[A, 'good']]), asked = new Map(), cores = new Map([[A, 'one']]), cities = new Map([[CITY, null], [NEXT, null]])
     if (rebuilt) for (const core of ['one', 'two']) { const pointer = [m.rebuilt(A, core), m.files.get('/current.json')]; cities.set(pointer[0], { core, pointer: pointer[1] }) }
     writeFileSync(join(m.servers, A, 'server.json'), JSON.stringify({ commit: A, proto: 1, serverCoreSha256: sha('one') }))
@@ -448,8 +453,8 @@ test('whatever happens in whatever order, it never stops for good, and ends on t
 
 // ── A city with rebuilt buildings, which one server core may stand on ──
 /** A machine with a good A that has core `one`, still on the ordinary city. */
-async function cored(t) {
-  const m = await machine(t)
+async function cored(t, more = { apart: true }) {
+  const m = await machine(t, more)
   writeFileSync(join(m.servers, A, 'server.json'), JSON.stringify({ commit: A, proto: 1, sha256: CITY, serverCoreSha256: sha('one') }))
   await m.looks(UP)
   return m
@@ -574,7 +579,7 @@ test('a rebuilt city that is not plainly said moves nothing, and is no fault of 
 
 test('with nothing running and no server for the city, the first that fits is put in place at once', async (t) => {
   // Just installed, with none known to be good, and one in place that cannot stand on the city.
-  const m = await machine(t), release = m.rebuilt(B, 'two')
+  const m = await machine(t, { apart: true }), release = m.rebuilt(B, 'two')
   m.fail()
   await m.looks(2 * TRIAL)
   assert.equal(m.installed(), A)
@@ -589,6 +594,101 @@ test('with nothing running and no server for the city, the first that fits is pu
   assert.deepEqual([n.installed(), n.state().bad.commit], [A, B])
   n.rebuilt(B, 'two'); await n.look()
   assert.equal(n.installed(), B)
+})
+
+/** The versions named lose what their deploy said of their core, as those from before it did, and have this core in them (null: none; 'folder': what is no file). */
+const legacy = (m, commit, core) => {
+  const dir = join(m.servers, commit), { serverCoreSha256, ...is } = JSON.parse(readFileSync(join(dir, 'server.json'), 'utf8')), file = join(dir, 'engine/page/core.wasm')
+  writeFileSync(join(dir, 'server.json'), JSON.stringify(is)); rmSync(file, { recursive: true, force: true }); mkdirSync(join(file, core === 'folder' ? '' : '..'), { recursive: true })
+  if (core && core !== 'folder') writeFileSync(file, core)
+}
+
+test('the core of a version whose deploy did not say it is read from its files', async (t) => {
+  await t.test('the one that runs has the core', async (t2) => {
+    const m = await cored(t2); legacy(m, A, 'one')
+    m.rebuilt(B, 'one')
+    assert.equal(await m.looks(ARCHIVE_WAIT), 'soon', 'it goes to the new city, its deploy never having put a server out')
+  })
+  for (const core of ['two', null, '', 'folder']) await t.test(`the one that runs has ${core === 'two' ? 'another' : `none to read (${core})`}`, async (t2) => {
+    const m = await cored(t2); legacy(m, A, core)
+    m.rebuilt(B, 'one')
+    assert.equal(await m.looks(2 * ARCHIVE_WAIT), 'wait')
+    assert.equal(m.word(), null)
+    m.site(B, NEXT)
+    assert.equal(await m.look(), 'soon', 'an ordinary city asks for no core')
+  })
+  for (const core of ['one', 'two', null]) await t.test(`the last good one has ${core}`, async (t2) => {
+    const m = await cored(t2); legacy(m, A, core)
+    m.rebuilt(B, 'one'); m.offer(B, { core: 'one' })
+    assert.equal(await m.look(), 'soon')
+    m.fail(); await m.looks(TRIAL)
+    assert.equal(m.installed(), core === 'one' ? A : B)
+    // On an ordinary city it is put back whatever is in it.
+    const n = await cored(t2); legacy(n, A, core)
+    n.site(B, NEXT); n.offer(B); await n.look(); n.fail(); await n.looks(TRIAL)
+    assert.equal(n.installed(), A)
+  })
+  await t.test('one here already, whose archive is still the one published', async (t2) => {
+    const got = (m) => m.asked.filter((u) => u.endsWith('.tar.gz')).length
+    const m = await cored(t2)
+    m.rebuilt(B, 'two'); m.offer(B, { core: 'two', says: null })
+    assert.equal(await m.looks(2), 'wait', 'an archive that says nothing of its core is not fetched to find out')
+    assert.equal(got(m), 0)
+    m.offer(B, { core: 'two' }); await m.look(); m.fail(); await m.looks(TRIAL)
+    assert.deepEqual([m.installed(), got(m)], [B, 1])
+    // It has failed, and then it is one whose core has to be read, right or wrong or not there: the same archive is no help.
+    for (const core of ['two', 'one', null]) { legacy(m, B, core); await m.looks(3); assert.deepEqual([m.installed(), got(m)], [B, 1], `${core}`) }
+    m.offer(B, { core: 'two' }); await m.look()
+    assert.equal(got(m), 2, 'another one is')
+    m.start(m.rebuilt(B, 'two')); legacy(m, B, 'two')
+    assert.equal(await m.looks(UP), 'nothing')
+    assert.equal(m.state().good, B)
+  })
+})
+
+test('nothing is done for a rebuilt city while the unit does not keep its world apart', async (t) => {
+  const m = await cored(t, {})
+  // Ordinary cities go on as ever on a unit from before the flag.
+  m.site(B, NEXT); m.offer(B, { core: 'one' })
+  assert.equal(await m.look(), 'soon')
+  m.start(NEXT); await m.looks(UP)
+  assert.deepEqual([m.state().good, said(m, /separate-building-worlds/)], [B, 0])
+  // The site moves to a rebuilt one whose server is there, and fits.
+  const release = m.rebuilt(C, 'one'); m.offer(C, { core: 'one' })
+  assert.equal(await m.looks(3 * ARCHIVE_WAIT), 'wait')
+  assert.deepEqual([m.installed(), m.word(), m.here()], [B, null, [B]], 'players are told nothing, and nothing is replaced')
+  assert.equal(said(m, /did not have --separate-building-worlds: nothing is put in place/), 1)
+  // Nor while nothing runs, or where it is not known how it is started.
+  m.fail(); await m.looks(2 * TRIAL)
+  assert.equal(m.installed(), B)
+  m.apart = true; rmSync(m.at.running); await m.looks(2 * TRIAL)
+  assert.equal(m.installed(), B)
+  writeFileSync(m.at.running, `${B} start9 apartment\n`); await m.look()
+  assert.equal(m.installed(), B, 'only the word itself counts')
+  // The operator gives the unit the flag and starts it: the next look goes on.
+  m.fail(); await m.look()
+  assert.equal(m.installed(), C)
+  m.start(release)
+  assert.equal(await m.looks(UP), 'nothing')
+  assert.equal(m.state().good, C)
+  // Taken away again: a later build on that city is not put in place, and the way back to an ordinary one is open.
+  m.apart = false; m.start(release)
+  m.rebuilt(A, 'one'); m.offer(A, { core: 'one' })
+  assert.equal(await m.look(), 'wait')
+  assert.equal(m.installed(), C)
+  m.site(A, CITY)
+  assert.equal(await m.look(), 'soon')
+  assert.equal(m.installed(), A)
+})
+
+test('one that fails while its unit does not keep worlds apart is not replaced for a rebuilt city, and is for an ordinary one', async (t) => {
+  const m = await cored(t, {})
+  m.site(B, NEXT); m.offer(B, { core: 'one' }); await m.look()
+  m.rebuilt(B, 'one'); m.fail()
+  await m.looks(2 * TRIAL)
+  assert.equal(m.installed(), B)
+  m.site(B, NEXT); await m.look()
+  assert.equal(m.installed(), A, 'the last good one')
 })
 
 test('stopped while an archive takes another\'s place, the next look puts the old one back', async (t) => {
@@ -615,6 +715,15 @@ test('the version in place is what runs, and it is written down which start of i
   const h = await held(t, "process.exit(process.argv.slice(2).join(' ') === '--word x' ? 21 : 1)")
   assert.match(readFileSync(h.m.at.running, 'utf8'), new RegExp(`^${A} [0-9a-f]{16}\\n$`))
   assert.equal(await h.over, 21)
+})
+
+test('whether the server is told to keep rebuilt cities apart is written down from its own arguments', async (t) => {
+  const m = await machine(t), bin = join(m.servers, A, 'bin')
+  mkdirSync(bin); writeFileSync(join(bin, 'voxelwright-server'), '#!/usr/bin/env node\nprocess.exit(process.argv.includes("--separate-building-worlds") ? 31 : 32)'); chmodSync(join(bin, 'voxelwright-server'), 0o755)
+  for (const [argv, code, apart] of [[['--world', 'w', '--separate-building-worlds'], 31, true], [['--world', 'w'], 32, false], [['--about', 'x --separate-building-worlds'], 32, false]]) {
+    assert.equal(await run(argv, { at: m.at, log: () => {} }), code)
+    assert.match(readFileSync(m.at.running, 'utf8'), new RegExp(`^${A} [0-9a-f]{16}${apart ? ' apart' : ''}\\n$`))
+  }
 })
 
 test('the updater\'s word is passed on to the start it was meant for', async (t) => {
