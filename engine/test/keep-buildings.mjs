@@ -418,9 +418,15 @@ function checkKerbs(city, fitter, out) {
         if (level.tiles[name]) near.add(name)
       }
     }
-    for (const tile of near) writeFileSync(at(`${tile}.bay`), readTile(level.tiles, root, tile))
-    const copies = city.order.filter(([key]) => yards.has(key)).map(([key, row, roof, tile]) => `${key} ${row} ${roof} ${at(tile + '.bay')}\n`).join('')
-    if (sha(readFileSync(city.manifest)) !== held.release) fail('the manifest changed while checking the kerbs')
+    // Keep the actual release layout. The fitter checks that a missing
+    // neighbour is outside the survey before treating it as unknown.
+    const manifest = readFileSync(city.manifest)
+    if (sha(manifest) !== held.release) fail('the manifest changed while checking the kerbs')
+    writeFileSync(at('manifest.json'), manifest)
+    const folder = at('tiles/0'), file = (tile) => join(folder, tile + '.bay')
+    mkdirSync(folder, { recursive: true })
+    for (const tile of near) writeFileSync(file(tile), readTile(level.tiles, root, tile))
+    const copies = city.order.filter(([key]) => yards.has(key)).map(([key, row, roof, tile]) => `${key} ${row} ${roof} ${file(tile)}\n`).join('')
     run('public_streets', 'python3', ['-B', join(here, '../bay/public_streets.py'), city.manifest, at('streets')])
     writeFileSync(at('rules'), held.rules.subarray(0, -planBytes.length))
     writeFileSync(at('placements'), city.placements)

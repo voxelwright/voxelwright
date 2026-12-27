@@ -83,7 +83,10 @@ assert.ok(fs.readFileSync(marks, 'utf8').startsWith('1 '))
 const input = fs.readFileSync(0, 'utf8').trim().split('\\n').map(line => line.split(' '))
 assert.deepEqual(input.map(row => row[0]), ${JSON.stringify(keys.filter((k) => yards.includes(k)))})
 for (const row of input) {
-  assert.equal(fs.readFileSync(row.slice(3).join(' '), 'utf8'), '0_1')
+  const inputTile = row.slice(3).join(' ')
+  assert.equal(inputTile, path.join(bay, 'tiles/0/0_1.bay'))
+  assert.equal(fs.readFileSync(path.join(bay, 'manifest.json'), 'utf8'), ${JSON.stringify(manifest)})
+  assert.equal(fs.readFileSync(inputTile, 'utf8'), '0_1')
   assert.equal(fs.readFileSync(path.join(path.dirname(row.slice(3).join(' ')), '1_1.bay'), 'utf8'), '1_1')
 }
 if (!fs.readFileSync(streets, 'utf8').includes('\\npublic 0 3820 2000 3820 ')) process.exit(2)
