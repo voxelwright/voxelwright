@@ -225,13 +225,18 @@ The new manifest binds everything the city's cells are made of, each by SHA-256:
 | `farSha256` | The far model delta, if there is one |
 
 The build names the release only after those files are written. A page, its workers, a server and an offline install
-take exactly these files. If one does not match, a page asks for it once more by its digest, past any cached copy. If
-that fails too, the city does not load. It never falls back to the engine's own landmarks or to bare streets. The painted
+take exactly these files. The build keeps each one twice: in `<out>/bay/`, which the next build replaces, and in `releases/<release>/bay/`,
+which never changes. A deploy carries the second on with the last release's tiles, for 24 hours. A page that was built with the city asks there
+first, so a tab left open through an update still finds its own rules, landmarks, road marks, shops and garages. A page on a server
+asks `/bay/` first and there next. A worker that starts again is told the same place, and an offline copy answers for both addresses with one download.
+If no address has the right bytes, the city does not load. It never falls back to the engine's own landmarks or to bare streets. The painted
 road lines are an exception on a page: they are no cells, so without its own `marks.bin` a page draws none and logs an error.
 So is the places file, which a page asks for after its first view: without the city's own there are no shops, plazas or walk-in garages until
 a later ask gets it. A server reads it only when a page asks for it, and does not need it to start.
+On a phone, where each landmark's detail loads as someone comes near, a tile under one waits for it. If the detail does not load, or the core
+refuses it, that ground is not made and is asked for again. An ordinary release draws the ground without the landmark, as before.
 A page also hashes the core it compiled and stops before it makes a world if that is neither of the two cores named here.
-The landing shows a cut of the city, so its page record has a digest for each file as cut (`bay.cut`). An ordinary
+The landing shows a cut of the city, so its page record has a digest for each file as cut (`bay.cut`). It has them only in its own `bay/`, so a landing tab left open through an update can stop rather than show another cut. An ordinary
 release names none of this and loads as before.
 
 A change of geometry gives the world a new release digest, even when every survey tile stays the same. So does any

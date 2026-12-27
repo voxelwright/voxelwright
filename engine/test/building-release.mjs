@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { BUILDING_INPUTS } from '../page/building-inputs.ts'
-import { bindBuildings, buildingRules, checkBuildingIdentity, shippedCore, writtenInputs } from '../sf/building-release.mjs'
+import { bindBuildings, buildingRules, checkBuildingIdentity, shelveInputs, shippedCore, writtenInputs } from '../sf/building-release.mjs'
+import { BUILD_SCHEMA, readCarry, releaseCarryIndex, releaseCarryIndexPath } from '../../services/deploy/carry.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -115,6 +116,24 @@ for (const link of [linkSync, symlinkSync]) test(`derive a distinct, reproducibl
   // So is one for another server core, or with any one of the files beside the tiles changed.
   const others = [bind('h', 'set', 'core', 'another full core'), ...[...BUILDING_INPUTS, 'places.json'].map(name => bind(`i-${name}`, 'set', 'core', 'full core', name))]
   assert.equal(new Set([now, next, ...others]).size, 2 + 1 + BUILDING_INPUTS.length + 1)
+})
+
+test('a deploy of the next city carries on every file the last one is bound to', t => {
+  const site = scratch(t), sf = join(site, 'sf'), bay = join(site, 'bay'), rules = Buffer.from('rules'), rulesSha256 = sha(rules), folder = join(sf, 'releases', source)
+  mkdirSync(folder, { recursive: true }); mkdirSync(bay); writeFileSync(join(folder, 'manifest.json'), original)
+  const files = { ...Object.fromEntries([...BUILDING_INPUTS, 'places.json'].map(name => [name, Buffer.from(`its ${name}`)])), [`rules-${rulesSha256}.bin`]: rules }
+  for (const [name, bytes] of Object.entries(files)) writeFileSync(join(bay, name), bytes)
+  const pointer = { release: source, manifest: `releases/${source}/manifest.json` }, manifest = JSON.parse(original)
+  bindBuildings(sf, pointer, manifest, { ...pinsOf(), rulesSha256, ...writtenInputs(bay) })
+  shelveInputs(sf, pointer, manifest, bay)
+  const listed = Object.fromEntries(Object.keys(files).map(name => [`bay/${name}`, sha(files[name])])), live = new Date(1e12).toISOString(), index = releaseCarryIndex(pointer.release, listed)
+  writeFileSync(join(sf, releaseCarryIndexPath(pointer.release)), index)
+  writeFileSync(join(sf, 'build.json'), JSON.stringify({ version: BUILD_SCHEMA, builds: [], releases: [{ id: pointer.release, live, index: releaseCarryIndexPath(pointer.release), sha256: sha(index), files: Object.keys(listed).length }] }))
+  const kept = readCarry(sf, { current: 'next', currentRelease: sha('the next city'), now: 1e12 + 1000 })
+  assert.deepEqual([...kept.files.keys()].sort(), Object.keys(listed).map(path => `releases/${pointer.release}/${path}`).sort()); assert.deepEqual(kept.dropped, [])
+  // Bytes that changed since the release was named are never put there.
+  writeFileSync(join(bay, 'kerbs.bin'), 'another'); rmSync(join(sf, 'releases', pointer.release, 'bay'), { recursive: true })
+  assert.throws(() => shelveInputs(sf, pointer, manifest, bay), /kerbs\.bin changed/)
 })
 
 test('no core or not every file, no release: nothing of the build is touched', t => {

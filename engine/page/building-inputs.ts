@@ -18,6 +18,16 @@ export const inputsWhole = (inputs: unknown): inputs is BuildingInputs => {
   return names.length === BUILDING_INPUTS.length && BUILDING_INPUTS.every((name) => isDigest((inputs as BuildingInputs)[name]))
 }
 
+/**
+ * Every file beside a rebuilt release that it names, with its digest. The build keeps each a second time in `bay/` under
+ * the release's own folder (`releases/<release>/bay/`), which never changes and which a deploy carries on after the next
+ * city replaced `/bay/` (services/deploy/carry.mjs): a page or a server still on this release finds them there.
+ */
+export const boundFiles = ({ rulesSha256, inputs, placesSha256 }: Pick<Buildings, 'rulesSha256' | 'inputs' | 'placesSha256'>): Record<string, string> =>
+  ({ ...inputs, 'places.json': placesSha256, [`rules-${rulesSha256}.bin`]: rulesSha256 })
+/** Whether a file of that name is one of them, in whichever rebuilt release. */
+export const isBoundFile = (name: string) => name === 'places.json' || (BUILDING_INPUTS as readonly string[]).includes(name) || /^rules-[0-9a-f]{64}\.bin$/.test(name)
+
 /** A manifest's `buildings`, whole and agreeing with its pointer. Throws, in plain words, where it is not. */
 export function checkBuildings(buildings: Partial<Buildings> | undefined, pointer: { buildings?: unknown; rulesSha256?: unknown }): Buildings {
   if (pointer.buildings !== 1 || buildings?.version !== 1 || !isDigest(pointer.rulesSha256) || pointer.rulesSha256 !== buildings.rulesSha256) throw new Error('building rules do not match the release')

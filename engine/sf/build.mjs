@@ -45,7 +45,7 @@ import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
-import { bindBuildings, buildingRules, checkBuildingTiles, fullCore, shippedCore, writtenInputs } from './building-release.mjs'
+import { bindBuildings, buildingRules, checkBuildingTiles, fullCore, shelveInputs, shippedCore, writtenInputs } from './building-release.mjs'
 import { readFarDelta } from './far/delta.mjs'
 import { readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
@@ -542,6 +542,7 @@ if (realm.street && manifest.life && manifest.cars && !streetManifest) for (cons
 // Keep the original length for older cores. The new shell and server
 // request an immutable pack, even on a previously visited deployment.
 writeFileSync(join(out, 'bay', rulesFile(pointer)), rulesPack)
+if (selected !== null) shelveInputs(join(out, 'sf'), pointer, manifest, join(out, 'bay'))
 writeFileSync(join(out, 'bay/rules.bin'), placeRulesBin())
 const cleared = reviewedLots(manifest.levels[0].tiles)
 console.log(`  Mission Bay open lots: ${cleared.length} applied, ${3 - cleared.length} withdrawn after tile changes`)
