@@ -329,16 +329,26 @@ impl Pack {
     // A new paving course can cross that threshold. Keep the measured
     // tree and its canopy above the new support, retaining the original
     // survey height for identity, erasure and save-game lookups.
-    pub(super) fn crown_above_walk(&self, x: i32, z: i32, g: i32, top: i32) -> i32 {
-        if top >= g + 28 || self.walk_grade.is_empty() {
+    // Conversely, lowering the paving does not turn low returns
+    // into new shrubs, or an existing hedge into a tree. A planted
+    // bed keeps its height above the slab as it moves down.
+    pub(super) fn foliage_top(&self, x: i32, z: i32, g: i32, top: i32, paved: bool) -> i32 {
+        if self.walk_grade.is_empty() || !paved && top >= g + 28 {
             return top;
         }
         let old = super::walk_grade::raw(self, (x - self.gx0) as f32, (z - self.gz0) as f32);
-        if top >= (old + 0.5).floor() as i32 + 28 { g + 28 } else { top }
+        let old = (old + 0.5).floor() as i32;
+        if top >= old + 28 {
+            top.max(g + 28)
+        } else if paved {
+            top - (old - g).max(0)
+        } else {
+            top
+        }
     }
 
     pub(super) fn seated_stem(&self, mut tr: [i32; 4], base: i32) -> [i32; 4] {
-        tr[2] = self.crown_above_walk(tr[0], tr[1], base, tr[2]);
+        tr[2] = self.foliage_top(tr[0], tr[1], base, tr[2], false);
         tr
     }
 }
@@ -397,7 +407,7 @@ fn sample_pad_survey(
                 continue;
             }
             let g = p.ground(sx, sz);
-            let top_y = p.crown_above_walk(sx, sz, g, i32::from(top_raw));
+            let top_y = p.foliage_top(sx, sz, g, i32::from(top_raw), cls & 7 == PAVEMENT);
             if top_y < g + 28 {
                 continue;
             }
@@ -647,9 +657,12 @@ fn may_hold_hedge(p: &Pack, x: i32, z: i32) -> bool {
     let far = HEDGE_BLOCK - 1;
     samples_over(p, [x, z], [x + far, z + far]).any(|(k, sx, sz)| {
         // Wider than a bed's own heights: `top` slopes between samples and the ground under them.
-        p.class[k] & (CANOPY | BUILT) == CANOPY
-            && p.top[k] != NONE
-            && (-5..40).contains(&(i32::from(p.top[k]) - p.ground(sx, sz)))
+        if p.class[k] & (CANOPY | BUILT) != CANOPY || p.top[k] == NONE {
+            return false;
+        }
+        let g = p.ground(sx, sz);
+        let top = p.foliage_top(sx, sz, g, i32::from(p.top[k]), p.class[k] & 7 == PAVEMENT);
+        (-5..40).contains(&(top - g))
     })
 }
 
@@ -1249,6 +1262,29 @@ mod tests {
             assert!(out.iter().any(|r| r.part() == Some(TreePartKind::Lobe)));
             let tree = p.tree_what(&[None; 2], 150, 150, g, 1, PAVEMENT | CANOPY, 0);
             assert!(matches!(tree, Some(TreeWhat::Crown { trunk: Some(_), .. })));
+        }
+    }
+
+    #[test]
+    fn lowering_a_walk_preserves_its_planters_without_growing_shrubs_in_the_lane() {
+        let mut p = make_pack([0, 0], vec![], Some(104));
+        let leaves = |p: &Pack| {
+            let g = p.ground(150, 150);
+            match p.tree_what(&[None; 2], 150, 150, g, 1, PAVEMENT | CANOPY, 0) {
+                Some(TreeWhat::Crown { foot, top, trunk: None, .. }) => (top + 1 - foot).max(0),
+                None => 0,
+                _ => panic!("unexpected stem"),
+            }
+        };
+        // A low return in a paving sample falls below the 50 cm
+        // planting threshold. A one-metre hedge is a real obstacle.
+        for top in [104, 110, 127] {
+            p.top.fill(top);
+            p.walk_grade.clear();
+            let before = leaves(&p);
+            assert_eq!(before > 0, top > 104);
+            p.walk_grade = vec![-3 * 32; p.ground.len()];
+            assert_eq!(leaves(&p), before, "survey top {top}");
         }
     }
 

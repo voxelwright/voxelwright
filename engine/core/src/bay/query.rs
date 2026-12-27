@@ -447,8 +447,9 @@ impl Pack {
                         } else {
                             class
                         };
-                        self.top(nx, nz).filter(|&t| self.supports_bush(nx, nz, class, t - ground))
-                            .map_or(ground, |t| t.min(self.top[k] as i32).max(ground))
+                        let height = |t| self.foliage_top(nx, nz, ground, t, class & 7 == PAVEMENT);
+                        self.top(nx, nz).map(height).filter(|&t| self.supports_bush(nx, nz, class, t - ground))
+                            .map_or(ground, |t| t.min(height(self.top[k] as i32)).max(ground))
                     } else {
                         ground
                     };
@@ -470,7 +471,9 @@ impl Pack {
     /// the heights of the beds round it are blended, so two beds meet without a step; and at the finest sizes it is
     /// broken into plants a metre and a half across that are broader than they are tall. Never above `t`.
     pub(super) fn bush_top(&self, x: i32, z: i32, g: i32, t: i32, size: i32) -> i32 {
-        let here = self.cell(x, z).map_or(t, |k| t.min(self.top[k] as i32)) - g;
+        let here = self.cell(x, z).map_or(t, |k| {
+            t.min(self.foliage_top(x, z, g, self.top[k] as i32, self.class[k] & 7 == PAVEMENT))
+        }) - g;
         if here <= 0 {
             return g;
         }
@@ -493,7 +496,8 @@ impl Pack {
                 return None;
             }
             let (cx, cz) = (self.tx0 + si * s + s / 2, self.tz0 + sj * s + s / 2);
-            let tall = top as i32 - self.ground(cx, cz);
+            let ground = self.ground(cx, cz);
+            let tall = self.foliage_top(cx, cz, ground, i32::from(top), cls & 7 == PAVEMENT) - ground;
             self.supports_bush(cx, cz, cls, tall).then_some(tall)
         };
         const RAMP: f32 = 2.5; // cells a column a plant may stand over a lower one beside it
@@ -1448,7 +1452,7 @@ impl Pack {
         // A low or missing return limits foliage, but does not interrupt
         // the stem. Use the same wood profile as a complete survey.
         let survey = (class & CANOPY != 0).then(|| self.top(x, z)).flatten();
-        let t = survey.map_or(g, |h| self.crown_above_walk(x, z, g, h));
+        let t = survey.map_or(g, |h| self.foliage_top(x, z, g, h, class & 7 == PAVEMENT));
         if t < g + 28 && !on_road {
             if let Some((d2, tr)) = best_broad {
                 let stem_r = ((tr[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);

@@ -430,6 +430,14 @@ if (parts.includes('walks')) {
     `a 90 cm footprint can follow every section past trees and posts (${count.blocked90Cm} blocked)`)
   check(m.blocked110Cm.n >= 18 && !count.blocked110Cm,
     `the 1.2 m clear rows connect around walls and poles for a 1.1 m footprint (${count.blocked110Cm} blocked)`)
+  // A lowered diagonal walk had enough width on every row, yet new
+  // knee-high shrubs occupied the gap between two real planters.
+  const hedge = audit(dist, [{
+    name: 'hedges', landings: [],
+    bank: [512064.659094, 730032.568323, 0.4498500824, -0.8931040764, -120, 120, 37],
+  }])
+  check(hedge.stats.clearDm.n === 235 && hedge.count.furniture > 0 && !hedge.count.blocked110Cm,
+    `the 1.1 m route between staggered plantings stays open (${hedge.count.furniture} occupied cells, ${hedge.count.blocked110Cm} blocked)`)
   check(m.revealErrorMm.n >= 9500 && m.revealErrorMm.p95 <= 15 && m.revealErrorMm.max <= 50,
     `consistent 100 mm curb measured across 40 cm (p95 error ${mm(m.revealErrorMm.p95)}, worst ${mm(m.revealErrorMm.max)})`)
   check(!count.missingLanding && m.rampLipMm.n >= 79 && m.rampLipMm.p95 <= 15 && m.rampLipMm.max <= 30,
