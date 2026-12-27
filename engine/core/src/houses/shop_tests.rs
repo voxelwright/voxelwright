@@ -1122,9 +1122,15 @@ fn fitted_shops_keep_their_shades_on_level_and_short_fronts() {
 
 #[test]
 fn fitted_signs_stay_visible_below_the_first_slab() {
-    for height in [148, 156, 164, 172, 176] {
-        let lot = low_shop(0, height, false);
+    for (height, turn, mirror) in [
+        (148, 0, false), (156, 0, false), (164, 0, false), (172, 0, false), (176, 0, false),
+        (148, 785398, false), (148, 785398, true),
+    ] {
+        let mut lot = low_shop(0, height, false);
+        lot.turn = turn;
+        if mirror { lot = lot.mirrored(); }
         let h = House::brick_with_corner_shops(&lot, [ShopUse::Salon; 3]).unwrap();
+        check_shop_anchors(&h, &lot);
         let names: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Fascia).collect();
         assert_eq!(names.len(), 3);
         for name in names {
