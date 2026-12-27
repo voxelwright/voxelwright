@@ -351,7 +351,7 @@ The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engi
 
 ### Writing sloped tower roofs
 
-`engine/core/src/bay/crowns.rs` (#2580) defines a third optional section, `CRN1`, for tall buildings whose roofs slope or step in ways that level setbacks cannot follow. A crown is a map of up to 64 level or sloped planes with shared walls. Each row carries the building's key, base and ordered corners by the same rules as `TWR1`. A building may have tiers or a crown, not both, and either one can stand beside a `BPL1` floor plan. The core reads the section with the other rules and refuses the whole file when a key is also in `TWR1` or `HSE1`. The release builder (`engine/sf/building-release.mjs`) does not write it into a selection yet, and the far model still shows the survey's roof.
+`engine/core/src/bay/crowns.rs` (#2580) defines a third optional section, `CRN1`, for tall buildings whose roofs slope or step in ways that level setbacks cannot follow. A crown is a map of up to 64 level or sloped planes with shared walls. Each row carries the building's key, base and ordered corners by the same rules as `TWR1`. A building may have tiers or a crown, not both, and either one can stand beside a `BPL1` floor plan. The core reads the section with the other rules and refuses the whole file when a key is also in `TWR1` or `HSE1`. A building selection names the section as `crowns`, and the far model takes the same roofs ([SF release](/sf-release#measured-towers-and-world-identity)).
 
 ```bash
 cd engine/core

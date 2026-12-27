@@ -18,10 +18,17 @@ function scratch(t) {
   return dir
 }
 
+// Native writers' output for one 20 m synthetic outline (bay/tests/towers.rs): a podium and shaft, a crown of one sloped
+// and one level plane, and a floor plan.
+const native = {
+  towers: Buffer.from('VFdSMQEAAADIQAYyAEQGgIwABAACABgAAMgIAADICMgAACjIAP8AWAAABAUCLQAtAJsALQCbAJsALQCbAA==', 'base64'),
+  crowns: Buffer.from('Q1JOMQEAAADIQAYyAEQGgIwABAABAAEAKgAqAAIBAAEAABgAAMgIAADICMgAACjIAPQBAPwAAFgCAAAAAAAAAAEAAgAUAAAAFAAqAA==', 'base64'),
+  plans: Buffer.from('QlBMMQEAAADIQAYyAEQGgHOVbdjtTCCEjAAFAg==', 'base64'),
+}
+
 test('accept the native writer output only for its own source, digest and core', t => {
   const dir = scratch(t)
-  // Native building_rules writer, bay/tests/towers.rs synthetic podium and shaft.
-  const towers = Buffer.from('VFdSMQEAAADIQAYyAEQGgIwABAACABgAAMgIAADICMgAACjIAP8AWAAABAUCLQAtAJsALQCbAJsALQCbAA==', 'base64')
+  const { towers, plans } = native
   const file = join(dir, 'selection.json')
   const put = bytes => {
     writeFileSync(join(dir, 'towers.bin'), bytes)
@@ -31,9 +38,7 @@ test('accept the native writer output only for its own source, digest and core',
   const read = () => buildingRules(file, source, rules, wasm)
   put(towers)
   assert.deepEqual(read(), Buffer.concat([rules, towers]))
-  // Native writer for the very same synthetic outline. A single building may
-  // have both sections, and either can ship independently.
-  const plans = Buffer.from('QlBMMQEAAADIQAYyAEQGgHOVbdjtTCCEjAAFAg==', 'base64')
+  // A single building may have both sections, and either can ship independently.
   const both = JSON.parse(readFileSync(file, 'utf8'))
   both.plans = { file: 'plans.bin', sha256: sha(plans) }
   writeFileSync(join(dir, 'plans.bin'), plans)
@@ -57,6 +62,38 @@ test('accept the native writer output only for its own source, digest and core',
   assert.throws(read, /core refused/)
   put(Buffer.concat([towers, towers]))
   assert.throws(read, /core refused/)
+})
+
+test('a crown takes its place between the towers and the plans, and only one of the two shapes a building', t => {
+  const dir = scratch(t), file = join(dir, 'selection.json'), rules = placeRulesBin()
+  const read = (parts, edit = () => {}) => {
+    const plan = { version: 1, source }
+    // Named in another order than they are joined in.
+    for (const [name, bytes] of Object.entries(parts).reverse()) {
+      writeFileSync(join(dir, name), bytes)
+      plan[name] = { file: name, sha256: sha(bytes) }
+    }
+    edit(plan)
+    writeFileSync(file, JSON.stringify(plan))
+    return buildingRules(file, source, rules, wasm)
+  }
+  const { towers, crowns, plans } = native
+  assert.deepEqual(read({ crowns }), Buffer.concat([rules, crowns]))
+  assert.deepEqual(read({ crowns, plans }), Buffer.concat([rules, crowns, plans]))
+  // The same tower 100 m east: its corners count from its key.
+  const east = Buffer.from(towers)
+  east.writeBigUInt64LE(east.readBigUInt64LE(8) + (1000n << 43n), 8)
+  assert.deepEqual(read({ towers: east, crowns, plans }), Buffer.concat([rules, east, crowns, plans]))
+  assert.throws(() => read({ towers, crowns }), /core refused/, 'one building with tiers and a crown')
+  assert.throws(() => read({ crowns: towers }), /nonempty CRN1/)
+  assert.throws(() => read({ towers: crowns }), /nonempty TWR1/)
+  assert.throws(() => read({ crowns: Buffer.from('CRN1\0\0\0\0') }), /nonempty CRN1/)
+  assert.throws(() => read({ crowns: crowns.subarray(0, -1) }), /core refused/)
+  assert.throws(() => read({ crowns: Buffer.concat([crowns, crowns]) }), /core refused/)
+  assert.throws(() => read({ crowns }, plan => { plan.crowns.sha256 = sha('older crowns') }), /crowns changed since selection/)
+  assert.throws(() => read({ crowns }, plan => { plan.crowns = null }), /missing crowns file/)
+  // A name this builder does not know is refused, not left out.
+  assert.throws(() => read({ towers }, plan => { plan.crown = { file: 'crowns', sha256: sha(crowns) } }), /unknown part of a building selection: crown/)
 })
 
 for (const link of [linkSync, symlinkSync]) test(`derive a distinct, reproducible release without writing through ${link.name}`, t => {

@@ -21,13 +21,23 @@ v 10 70 4
 tier 0 335 20 20 20 60 60 60 60 20
 tier 1 381 30 30 30 50 50 50 50 30
 """
+# What `crown_rules read` prints of the same outline. The planes are the core's to read.
+CROWN = """crown {key} 30 -14 -14 44 44
+v 10 10 1
+v 70 10 0
+v 70 70 0
+v 10 70 4
+plane 380 -4096 0
+side 0 0
+chain 0 0 1 1 2 2
+"""
 KEY = f'{towers.census.pack_key((10, 10, 70, 70)):016x}'
 
 
 class TowerTest(unittest.TestCase):
     def setUp(self):
         self.tower = towers.read_towers(ROWS.format(key=KEY))[KEY]
-        self.layers = towers.layers_of(self.tower)
+        self.shape = towers.outline(self.tower['root']).bounds, towers.tops_of(self.tower)
         self.x = np.arange(5, 85, 10)
         self.h = np.full((8, 8), 26)
         self.ids = np.ones_like(self.h)
@@ -35,7 +45,7 @@ class TowerTest(unittest.TestCase):
         self.protected = np.zeros_like(self.h, dtype=bool)
 
     def apply(self):
-        for r, c, top in towers.edits_of(self.layers, 1, self.x, self.x, self.h.copy(), self.floor, self.ids, [self.protected]).values():
+        for r, c, top in towers.edits_of(*self.shape, 1, self.x, self.x, self.h.copy(), self.floor, self.ids, [self.protected]).values():
             self.h[r, c] = top
 
     def test_heights_are_the_selections_tiers(self):
@@ -60,6 +70,60 @@ class TowerTest(unittest.TestCase):
             self.assertEqual(self.h[z, x], 26)
         self.assertEqual(self.h[5, 5], 34)
 
+    def test_a_crowns_heights_are_what_the_core_answers(self):
+        crown = towers.read_crowns(CROWN.format(key=KEY))[KEY]
+        self.assertEqual(crown, dict(base=30, root=self.tower['root']))
+        with self.assertRaises(ValueError):
+            towers.read_crowns('tower 0 0 0')
+        asked = []
+
+        def core(xs, zs):
+            # A roof that falls 5 dm a metre to the east, off the outline over its last column.
+            asked.extend(zip(xs, zs))
+            return [None if x > 60 else 400 - x // 2 for x in xs]
+        self.shape = towers.outline(crown['root']).bounds, towers.tops_of(crown | dict(roofs=core))
+        self.floor[2, 2] = 50
+        self.protected[4, 4] = True
+        self.apply()
+        # 393, 388, 383, 378 and 373 dm to whole metres. The lidar's top stays past the outline, in a tree and underground.
+        expected = np.full_like(self.h, 26)
+        expected[1:7, 1:6] = [39, 39, 38, 38, 37]
+        expected[2, 2] = expected[4, 4] = 26
+        np.testing.assert_array_equal(self.h, expected)
+        self.assertEqual(set(asked), {(x, z) for x in range(15, 70, 10) for z in range(15, 70, 10)}, 'whole columns by their middles')
+        self.ids[:] = 2
+        self.assertEqual(towers.edits_of(*self.shape, 1, self.x, self.x, self.h, self.floor, self.ids, []), {})
+
+    def test_the_reader_answers_every_column_or_none(self):
+        said = '310\n-\n'
+        with patch.object(towers.subprocess, 'run', side_effect=lambda *_, input, **__: subprocess.CompletedProcess([], 0, said if input else '')) as run:
+            ask = towers.ask_roofs('crown_rules', 'a.crn1', KEY)
+            self.assertEqual(ask(np.array([15, 25]), np.array([5, 5])), [310, None])
+            self.assertEqual(run.call_args.args[0], ['crown_rules', 'roofs', 'a.crn1'])
+            self.assertEqual(run.call_args.kwargs['input'], f'{KEY} 15 5\n{KEY} 25 5\n')
+            with self.assertRaisesRegex(ValueError, '2 roofs for 3 columns'):
+                ask([15, 25, 35], [5, 5, 5])
+
+    def test_selection_of_towers_and_crowns(self):
+        other = f'{towers.census.pack_key((200, 200, 260, 260)):016x}'
+        rows = dict(t=ROWS.format(key=KEY), c=CROWN.format(key=other), twice=CROWN.format(key=KEY))
+        with TemporaryDirectory() as tmp, patch.object(towers.subprocess, 'run', side_effect=lambda args, **_: subprocess.CompletedProcess(args, 0, rows[args[2].name])):
+            folder, reader = Path(tmp), Path('reader')
+            for name in rows:
+                (folder / name).write_text(name)
+            part = lambda name: dict(file=name, sha256=towers.sha256(name.encode()).hexdigest())
+            read = lambda plan, tiers=reader, crowns=reader: towers.selected(plan, folder, dict(towers=('--reader', tiers), crowns=('--crowns-reader', crowns)))
+            self.assertEqual({k: 'roofs' in b for k, b in read(dict(towers=part('t'), crowns=part('c'))).items()}, {KEY: False, other: True})
+            self.assertEqual(list(read(dict(towers=part('t')), crowns=None)), [KEY])
+            self.assertEqual(list(read(dict(crowns=part('c')), tiers=None)), [other])
+            for why, *args in [('without a skyline', dict(plans=part('t'))), ('without a skyline', dict(towers=part('t'), far=part('t'))),
+                               ('--crowns-reader goes with', dict(towers=part('t'), crowns=part('c')), reader, None),
+                               ('--reader goes with', dict(crowns=part('c'))),
+                               ('crowns changed', dict(towers=part('t'), crowns=part('c') | dict(sha256='0'))),
+                               ('both a tower and a crown', dict(towers=part('t'), crowns=part('twice')))]:
+                with self.assertRaisesRegex(ValueError, why):
+                    read(*args)
+
     def test_survey_join(self):
         # Synthetic projection in world decimetres, a single feature with a courtyard.
         rings = [[[20, 20], [100, 20], [100, 100], [20, 100], [20, 20]],
@@ -80,6 +144,8 @@ class TowerTest(unittest.TestCase):
                 found, refused = towers.join(features, {key: tower | change})
                 self.assertEqual(found, {})
                 self.assertIn(why, refused[key])
+            # A crown is joined by the same outline and base.
+            self.assertEqual(towers.join([feature], {key: dict(base=30, root=verts, roofs=None)}), ({key: 1}, {}))
         shape = towers.layers_of(tower)[0][0]
         self.assertEqual(shape.area, 80 * 80 - 20 * 20)
 
@@ -139,7 +205,7 @@ class TowerTest(unittest.TestCase):
         square = '500.0_4249.0'
 
         def inject(xs, zs, h, floor, ids, excluded, own, names, bid):
-            for r, c, top in towers.edits_of(self.layers, 1, xs, zs, h.copy(), floor, ids, excluded).values():
+            for r, c, top in towers.edits_of(*self.shape, 1, xs, zs, h.copy(), floor, ids, excluded).values():
                 h[r, c] = top
 
         def build(home, plain=True, **kwargs):

@@ -194,23 +194,24 @@ ordered outline and courtyard cuts on each tile. Both the cells a player sees up
 queries use the same vertical bands. A taller shaft extends the sector bounds. Dropping the section
 restores the original survey. A building cannot also be replaced by an `HSE1` lot. A tall building with
 sloped roofs can have a `CRN1` crown instead of tiers ([city pipeline](/city-pipeline#writing-sloped-tower-roofs)).
-The core draws it, but `--buildings` does not take one yet.
+A building in both sections is refused.
 
 A `BPL1` section can open the building and fit a stair through the podium into a taller shaft. At street level the door, landing, floors and walls are part of the 10 cm city. A broken window opens into the existing room. Clearing a voxel records the cut alone. A plan does not allocate a grid for each floor. Distant views keep the shell.
 
-Use the native writer in `engine/core/examples/building_rules.rs` for private input. To stage a separate
-world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply `towers`, `plans` or both.
+Use the native writers in `engine/core/examples/building_rules.rs` and `crown_rules.rs` for private input. To stage a separate
+world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply any of `towers`, `crowns` and `plans`, which join the rules in that order. The build refuses a name it does not know.
 Each object has a `file` relative to the selection and the `sha256` of those bytes. The ship core must accept the entire
 rules pack. The build loads tunnel reservations and authored landmarks into the full offline core before checking each fine tile against its digest.
 It refuses missing keys and any copy whose final boundary, after neighbour placement, no longer
-matches. The production core carries no verification history. Coarser tiles retain the original
+matches. A floor plan is fitted under one roof, so fit `plans` after `crowns` is chosen: a plan made under the survey's roof can lose
+its headroom under a crown, and that stops the build. The production core carries no verification history. Coarser tiles retain the original
 survey except for occupied cells inside a tower, outside authored landmarks and bridges.
 Private source records and imagery stay out of the build.
 
 The selection may also carry a `far` object with the `file` and `sha256` of a far model delta, made by
-`engine/sf/far/towers.py` from the same `TWR1` bytes ([far README](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/README.md#the-skyline-of-measured-towers)).
+`engine/sf/far/towers.py` from the same `TWR1` and `CRN1` bytes ([far README](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/README.md#the-skyline-of-measured-towers)).
 The build then replaces those far bands in its own copy and records the delta's digest as `buildings.farSha256`.
-It refuses a delta made for another release or other towers. Photographed tiles, the first view and landmarks
+It refuses a delta made for another release, other towers or other crowns, so a selection that gains crowns needs its delta baked again. `plans` can change without that. Photographed tiles, the first view and landmarks
 keep their faces. Without the object the far model is the survey's.
 
 The new manifest binds that pack's digest and source release. A change of geometry gives the world
