@@ -7701,6 +7701,18 @@ fn level_street_mounds_flattens_compact_lumps_without_potholes_and_preserves_sf_
         "30% hill street lump repair must not dig a pothole (got {}, expected ~{expected9})",
         p9.ground[20 * 40 + 20],
     );
+
+    // 10. Both diagonal chords see a high point. Its four edge
+    // neighbours are planted, so there is no street boundary to fit.
+    let mut p10 = make_pack(20, 200);
+    p10.ground[10 * 20 + 10] = 214;
+    p10.class[20 * 40 + 20] = PAVEMENT;
+    for (x, z) in [(9, 10), (11, 10), (10, 9), (10, 11)] {
+        p10.class[2 * z * 40 + 2 * x] = GRASS_HERE;
+    }
+    let before = p10.ground.clone();
+    level_street_mounds(&mut p10);
+    assert_eq!(p10.ground, before, "an isolated paving sample has no surrounding street grade");
 }
 
 #[test]
