@@ -11,6 +11,42 @@ const REACH: f64 = 0.95;
 
 pub struct SurveyTile(pub(super) Pack);
 
+/// Survey one footprint once, even if it takes several stair placements.
+/// Only the native fitter needs this map. A low wing can drop out part
+/// way up while its neighbour still has a floor behind a solid wall.
+pub(super) struct FloorSpace<'a> {
+    building: &'a Building,
+    columns: Vec<Option<RoomColumn>>,
+}
+
+struct RoomColumn {
+    far: f32,
+    ceiling: i32,
+    roof: i32,
+    stack: envelope::Stack,
+}
+
+impl FloorSpace<'_> {
+    pub(super) fn reach(&self, p: &plan::Plan, floor: i32) -> f64 {
+        let b = self.building;
+        let Some(y) = p.floor_y(floor) else { return 0. };
+        let width = (b.high[0] - b.low[0] + 1) as usize;
+        p.reach(floor, b.low, b.high, |x, z| {
+            let i = (z - b.low[1]) as usize * width + (x - b.low[0]) as usize;
+            let c = self.columns[i].as_ref()?;
+            if y + 19 >= c.ceiling {
+                return None;
+            }
+            if let Some(shape) = b.tower()
+                && [y, y + 19].into_iter().any(|h| shape.surface(b, c.stack, x, h, z, 1, c.roof).is_some())
+            {
+                return None;
+            }
+            Some(c.far)
+        })
+    }
+}
+
 /// The actual geometry recovered from one tile, with the tile's vertex
 /// offset and local paint tints removed. The baked record alone cannot
 /// tell whether the same door and stair were placed on both copies.
@@ -146,7 +182,14 @@ impl SurveyTile {
             let next = *old.floors.last().unwrap() + pitch + plan::CLEAR;
             if next <= survey_roof {
                 let mut higher = Vec::new();
-                for core in plan::alternative_cores(b, own, survey_roof) {
+                // The centre can miss a narrow high wing by just the
+                // width of the wall. Try small shifts within that wing
+                // before leaving it for a different street frontage.
+                let [cx, cz] = old.stair;
+                let nearby = [6, 12, 24].into_iter().flat_map(|d| {
+                    [[cx - d, cz], [cx + d, cz], [cx, cz - d], [cx, cz + d]]
+                });
+                for core in nearby.chain(plan::alternative_cores(b, own, survey_roof)) {
                     let [x, z] = core;
                     let q = pack.probe(b, x, z);
                     if !q.inside || q.far < 15.0 {
@@ -159,7 +202,7 @@ impl SurveyTile {
                     } else {
                         pack.roof_raster(b, x, z)
                     };
-                    if cap >= next {
+                    if cap >= next && !higher.contains(&(cap, core)) {
                         higher.push((cap, core));
                     }
                 }
@@ -185,6 +228,7 @@ impl SurveyTile {
     /// them. The tallest climb wins, then the first door of `door_marks`.
     fn search_doors(&self, bi: usize, row: PlanRecord) -> Option<Candidate> {
         let b = &self.0.buildings[bi];
+        let space = std::cell::OnceCell::new();
         let own = &self.0.verts[b.first..b.first + b.count];
         let mut best: Option<Candidate> = None;
         let mut since = 0;
@@ -210,9 +254,11 @@ impl SurveyTile {
                 }
                 found.sort_by_key(|(c, _)| std::cmp::Reverse((c.floors.len(), c.banks)));
                 found.retain(|(c, _)| best.as_ref().is_none_or(|old| old.floors.len() < c.floors.len()));
-                // The stair can stand across a narrow lot. Walk each kind of
-                // floor before trusting it.
-                let open = |(c, p): &(Candidate, plan::Plan)| (0..c.floors.len().min(2)).all(|n| self.reach(b, p, n as i32) >= REACH);
+                // A landing can cross the last path between two wings.
+                let open = |(c, p): &(Candidate, plan::Plan)| {
+                    let map = space.get_or_init(|| self.floor_space(bi));
+                    (0..c.floors.len()).all(|n| map.reach(p, n as i32) >= REACH)
+                };
                 let Some((c, _)) = found.into_iter().find(open) else { continue };
                 if c.floors.len() > plan::storeys(b, own, b.base, row.roof) {
                     return Some(c);
@@ -351,11 +397,21 @@ impl SurveyTile {
         Err("grade-cycle")
     }
 
-    fn reach(&self, b: &Building, p: &plan::Plan, floor: i32) -> f64 {
-        p.reach(floor, b.low, b.high, |x, z| {
-            let q = self.0.probe(b, x, z);
-            q.inside.then_some(q.far)
-        })
+    pub(super) fn floor_space(&self, bi: usize) -> FloorSpace<'_> {
+        let pack = &self.0;
+        let b = &pack.buildings[bi];
+        let room = |x, z| {
+            let c = column(std::slice::from_ref(pack), x, z, 1);
+            let What::In(owner, face, roof, false) = c.what else { return None };
+            if !std::ptr::eq(b, owner) || face.far < 3. || c.hero_n > 0 || !c.bridges.is_empty() || !c.fixtures.is_empty() {
+                return None;
+            }
+            let step = pack.adjoining_roof(bi, &face, x, z, roof.roof);
+            let ceiling = roof.ceiling(b, &face).min(step.saturating_add(1));
+            Some(RoomColumn { far: face.far, ceiling, roof: roof.roof, stack: roof.stack })
+        };
+        let columns = (b.low[1]..=b.high[1]).flat_map(|z| (b.low[0]..=b.high[0]).map(move |x| room(x, z))).collect();
+        FloorSpace { building: b, columns }
     }
 
     /// Check every 10 cm column in a hall, flight or landing rectangle.

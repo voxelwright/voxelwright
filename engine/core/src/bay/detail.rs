@@ -593,13 +593,13 @@ impl Building {
 #[inline]
 pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32) -> Option<WindowBay> {
     let rooms = b.rooms();
-    let w = opening_layout(b, p, up, top, over_ground, rooms.is_some())?;
-    if let Some(r) = rooms && w.door == 0 {
+    let mut w = opening_layout(b, p, up, top, over_ground, rooms.is_some())?;
+    if let Some(r) = rooms && w.door == 0 && w.has_opening {
         // Keep a whole sash together, including the separate trim pass.
         let bottom = b.base + up - w.fy;
-        if !r.plan.occupied_at(bottom + w.eff_foot) || !r.plan.occupied_at(bottom + w.eff_head - 1) {
-            return None;
-        }
+        let [foot, head] = r.plan.window_span(bottom + w.eff_foot, bottom + w.eff_head)?;
+        w.eff_foot = foot - bottom;
+        w.eff_head = head - bottom;
     }
     Some(w)
 }

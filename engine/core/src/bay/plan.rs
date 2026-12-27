@@ -503,6 +503,28 @@ impl Plan {
         self.ground < y && y < self.roof
     }
 
+    /// Fit the whole opening into the storey with the most room for it.
+    /// An upper slab includes the row below the walking surface. The
+    /// roof, like the window head, is the first row outside the span.
+    pub(super) fn window_span(&self, sill: i32, head: i32) -> Option<[i32; 2]> {
+        let low = sill.max(self.ground + 1);
+        let high = head.min(self.roof);
+        if high - low < 8 {
+            return None;
+        }
+        let mut best = None;
+        let mut height = 7;
+        for n in self.level(low)..=self.level(high - 1) {
+            let foot = low.max(self.floor_y(n)? + 1);
+            let end = high.min(self.floor_y(n + 1).map_or(self.roof, |next| next - 1));
+            if end - foot > height {
+                best = Some([foot, end]);
+                height = end - foot;
+            }
+        }
+        best
+    }
+
     pub(super) fn floor_y(&self, floor: i32) -> Option<i32> {
         match floor {
             0 => Some(self.ground),

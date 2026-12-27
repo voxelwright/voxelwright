@@ -733,3 +733,93 @@ fn hall_lights_are_cells_that_can_be_broken_and_stay_out_of_other_places() {
     assert!(lamps(eye(landing, floors[0])).is_empty());
     reset();
 }
+
+/// The upper room is tall enough to stand in. A surveyed street wall may
+/// run higher than the ceiling over the flight at the back of this room.
+#[test]
+fn a_short_upper_storey_keeps_a_real_window_below_the_ceiling() {
+    reset();
+    let (raw, mut row) = survey();
+    row.roof = row.floor + 32 + 24;
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[row]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    stage(&raw);
+    assert_eq!(load(), 1);
+    STATE.with(|s| {
+        let mut packs = s.packs.borrow_mut();
+        let b = &mut packs[0].buildings[0];
+        assert_eq!(b.rooms().unwrap().plan.floor_y(1), Some(172));
+        b.traits.bay_form = BayForm::None;
+        b.traits.window_style = WindowStyle::Sash;
+    });
+    bump_gen();
+    let mut light = 0;
+    for x in 210..390 {
+        for y in 175..202 {
+            for z in 200..203 {
+                if material(read(x, y, z)) == GLASS {
+                    assert!(y < row.roof, "pane above the room at {x} {y} {z}");
+                    if read(x, y, 205) == 0 { light += 1; }
+                }
+            }
+        }
+    }
+    assert!(light > 100, "all the upper windows were bricked in ({light} cells of glass)");
+    reset();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn upper_floor_reach_stops_at_a_low_wing_and_at_a_neighbours_wall() {
+    reset();
+    let (raw, row) = survey();
+    let mut tile = admission::SurveyTile::read(&raw).unwrap();
+    let pack = &mut tile.0;
+    let p = plan::fit(&pack.buildings[0], &pack.verts[..4], row.floor, row.roof, None).unwrap();
+    let reach = |tile: &admission::SurveyTile, bi, n| tile.floor_space(bi).reach(&p, n);
+    assert!(reach(&tile, 0, 2) >= 0.95);
+    tile.0.roofs.clear();
+    // A low strip at the back leaves plenty of headroom one floor down.
+    for j in 69..71 {
+        tile.0.top[j * 128 + 40..j * 128 + 80].fill(202);
+    }
+    assert!(reach(&tile, 0, 1) >= 0.95);
+    assert!(reach(&tile, 0, 2) < 0.90, "the way across the missing storey was counted as open");
+    let pack = &mut tile.0;
+    let mut other = pack::read(&raw).unwrap().buildings.remove(0);
+    other.first = pack.verts.len();
+    other.low = [190, 345];
+    other.high = [410, 355];
+    pack.verts.extend([[190, 345, 3], [410, 345, 1], [410, 355, 1], [190, 355, 5]]);
+    pack.edge_len.extend([220., 10., 220., 10.]);
+    pack.buildings.insert(0, other);
+    let n = (pack.pw * pack.pw) as usize;
+    pack.near = pack::PatchIndex::build(n, |put| {
+        for i in 0..n {
+            put(i, 0);
+            put(i, 1);
+        }
+    });
+    assert!(reach(&tile, 1, 1) < 0.90, "the way through a party wall was counted as open");
+    reset();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn upper_floor_reach_can_be_restored_by_shifting_the_stair_within_the_same_wing() {
+    reset();
+    let (raw, row) = survey();
+    let mut tile = admission::SurveyTile::read(&raw).unwrap();
+    tile.0.roofs.clear();
+    // A four-storey strip from x=265 to x=310. The centre of the lot
+    // puts the last half metre of the flight under a two-storey roof.
+    for j in 40..80 {
+        tile.0.top[j * 128 + 40..j * 128 + 53].fill(200);
+        tile.0.top[j * 128 + 62..j * 128 + 80].fill(200);
+    }
+    let c = tile.fit(row.key, 0, 260).expect("a stair fits between the two lower wings");
+    assert_eq!(c.floors.len(), 4, "stair at {:?}", c.stair);
+    assert!((280..=295).contains(&c.stair[0]));
+    assert!(tile.placement(0, &c.row).is_ok());
+    reset();
+}
