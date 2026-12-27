@@ -986,7 +986,7 @@ mod tests {
             walk_edits: Vec::new(), lot_edits: Default::default(),
             pw: 3,
             lows: vec![100; 25],
-            highs: vec![300; 25],
+            highs: vec![300; 25], form_caps: Vec::new(),
             bw: 5,
             roofs: Vec::new(),
             roof_boxes: Vec::new(),
@@ -1251,7 +1251,7 @@ mod tests {
         p.edge_len = wall_lengths(&p.verts).collect();
         let wall = kind(crate::kinds::PLASTER, colour(2, 7));
         p.buildings = vec![Building { first: 0, count: 4, wall, trim: wall, glass: None, storey: 32, module: 30, home: false,
-            special: 0, ground_floor: 0, seed: 7, base: 100, has_surveyed_bays: false, guessed_wall: false, eave_med: 180, low, high, traits: Default::default() }];
+            special: 0, ground_floor: 0, seed: 7, base: 100, has_surveyed_bays: false, guessed_wall: false, eave_med: 180, low, high, form: None, traits: Default::default() }];
         p.near = PatchIndex::build((p.pw * p.pw) as usize, |push| (0..(p.pw * p.pw) as usize).for_each(|cell| push(cell, 0)));
         p
     }

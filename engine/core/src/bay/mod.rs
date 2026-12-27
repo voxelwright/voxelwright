@@ -38,6 +38,7 @@ use crate::tunnels::Tunnels;
 // ── Place-agnostic terrain, building, repair, overlay & voxel-pack modules ──
 mod boundary;
 mod detail;
+mod envelope;
 mod marks;
 mod pack;
 mod paint;

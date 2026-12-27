@@ -666,7 +666,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                 let cy_end = if oc.hero_n == 0 && !has_solid_fixture && !sector_tunnel {
                     let mut max_mid = match oc.what {
                         OwnedWhat::Open => if size == 1 { oc.g + oc.kerb } else { oc.g },
-                        OwnedWhat::In(_, _, _, roof, ..) | OwnedWhat::Mass(roof, _, _) => roof.max(oc.g),
+                        OwnedWhat::In(_, _, _, RoofColumn { roof, .. }, _) | OwnedWhat::Mass(roof, _, _) => roof.max(oc.g),
                         OwnedWhat::By(_, _, _, roof, _, tree) => tree.map_or(roof + 3, |t| t.top().max(roof + 3)).max(oc.g + oc.kerb),
                         OwnedWhat::Crown { top, trunk, .. } => crown_top(top, trunk).max(oc.g + oc.kerb),
                         OwnedWhat::Palm(PalmColumn { top, .. }) => top.max(oc.g + oc.kerb),
@@ -682,11 +682,11 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                 };
                 // A deep wall needs only its ground-storey and upper wall materials.
                 if plain_walls && oc.hero_n == 0 && !has_solid_fixture && oc.bridges.is_empty() && !sector_tunnel
-                    && let OwnedWhat::In(pi, bi, p, roof, _, _, wall_top, _, step_far, false) = oc.what
+                    && let OwnedWhat::In(pi, bi, p, RoofColumn { roof, wall_top, step_far, .. }, false) = oc.what
                     && p.far >= 12.0 && p.shop.is_none() && step_far >= 3.0
                 {
                     let b = &packs[pi].buildings[bi];
-                    if !(2..=3).contains(&b.special) {
+                    if b.form.is_none() && !(2..=3).contains(&b.special) {
                         let end = cy_end.min(roof - low_y).min(wall_top - low_y + 1);
                         for cy in cy_start..end {
                             s.cells[at(cx as usize, cy as usize, cz as usize)] = wall_at(b, low_y + cy - oc.g);
@@ -1227,7 +1227,7 @@ pub(super) fn cached_l0_column_kind(packs: &[Pack], px: i32, py: i32, pz: i32, e
             let (base_ceil, col_top) = match c.what {
                 What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
                 What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
-                What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
+                What::In(_, _, RoofColumn { roof, .. }, _) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
                 What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
                 What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
             };
@@ -1396,7 +1396,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                         let cy_end = if oc.hero_n == 0 && !has_solid_fixture && !sector_tunnel {
                             let mut max_mid = match oc.what {
                                 OwnedWhat::Open => if size == 1 { oc.g + oc.kerb } else { oc.g },
-                                OwnedWhat::In(_, _, _, roof, ..) | OwnedWhat::Mass(roof, _, _) => roof.max(oc.g),
+                                OwnedWhat::In(_, _, _, RoofColumn { roof, .. }, _) | OwnedWhat::Mass(roof, _, _) => roof.max(oc.g),
                                 OwnedWhat::By(_, _, _, roof, _, tree) => tree.map_or(roof + 3, |t| t.top().max(roof + 3)).max(oc.g + oc.kerb),
                                 OwnedWhat::Crown { top, trunk, .. } => crown_top(top, trunk).max(oc.g + oc.kerb),
                                 OwnedWhat::Palm(PalmColumn { top, .. }) => top.max(oc.g + oc.kerb),
@@ -1415,11 +1415,11 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                         };
                         if cy_start < cy_end {
                             if plain_walls && oc.hero_n == 0 && !has_solid_fixture && oc.bridges.is_empty() && !sector_tunnel
-                                && let OwnedWhat::In(pi, bi, p, roof, _, _, wall_top, _, step_far, false) = oc.what
+                                && let OwnedWhat::In(pi, bi, p, RoofColumn { roof, wall_top, step_far, .. }, false) = oc.what
                                 && p.far >= 12.0 && p.shop.is_none() && step_far >= 3.0
                             {
                                 let b = &packs[pi].buildings[bi];
-                                if !(2..=3).contains(&b.special) {
+                                if b.form.is_none() && !(2..=3).contains(&b.special) {
                                     let end = cy_end.min(roof - low_y).min(wall_top - low_y + 1);
                                     for cy in cy_start..end {
                                         s.cells[at(cx, cy as usize, cz)] = wall_at(b, low_y + cy - oc.g);

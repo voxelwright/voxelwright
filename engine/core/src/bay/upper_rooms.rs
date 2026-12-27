@@ -217,7 +217,7 @@ mod tests {
             eave_med: 450,
             low: [0, 0],
             high: [200, 200],
-            traits: BuildingTraits::default(),
+            form: None, traits: BuildingTraits::default(),
         }
     }
 
