@@ -19,7 +19,6 @@
 // from the start, since a building next to one that went has other walls. Ends 1 where nothing could be decided.
 import { spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
@@ -273,17 +272,19 @@ function readTile(tiles, root, tile) {
 
 /** A walk can go all the way to the last point in WAYS without leaving the garden. Fit these entrances again with
  * the built city's own roads and neighbours. The original fitter chose the door, floor plan and path together. */
-function checkKerbs(city, fitter) {
+function checkKerbs(city, fitter, out) {
   const yards = new Set([...city.routes].filter(([, r]) => r.way).map(([key]) => key))
   if (!yards.size) return null
   if (!fitter) fail('open-yard routes need --fitter FIT_ROOMS to check the way to the kerb')
-  const binary = sha(readFileSync(fitter)), dir = mkdtempSync(join(tmpdir(), 'sf-kerbs-')), at = (name) => join(dir, name)
+  const binary = sha(readFileSync(fitter)), dir = mkdtempSync(join(out, '.kerbs-')), at = (name) => join(dir, name)
   const run = (name, exe, args, input = '') => {
     const r = spawnSync(exe, args, { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
     if (r.status !== 0) fail(`${name} failed: ${r.error?.message ?? (r.stderr || r.signal || r.status)}`)
     return r.stdout
   }
   try {
+    const reply = run('rebuild fit_rooms to check kerbs', resolve(fitter), ['--check-kerbs', join(here, '../core')])
+    if (reply !== 'kerb rules match\n') fail('rebuild fit_rooms for the current kerb rules')
     const { level, root, planBytes, held } = city
     // Give the fitter a closed folder. It sees only verified tiles, including the adjoining ones on either side of
     // a seam. A search from a building's bounds reaches less than one 250 m tile beyond them (bay/approach.rs).
@@ -302,11 +303,14 @@ function checkKerbs(city, fitter) {
     run('public_streets', 'python3', ['-B', join(here, '../bay/public_streets.py'), city.manifest, at('streets')])
     writeFileSync(at('rules'), held.rules.subarray(0, -planBytes.length))
     writeFileSync(at('placements'), city.placements)
-    const routes = run('fit_rooms', resolve(fitter), [city.bay, at('rules'), at('placements'), at('plans'), '--copies', '--doorless', at('ways'), at('streets')], copies)
+    for (const name of ['kerbs', 'bridges', 'tunnels', 'marks', 'landmarks']) writeFileSync(at(name + '.bin'), Buffer.from(held[name]))
+    const routes = run('fit_rooms', resolve(fitter), [dir, at('rules'), at('placements'), at('plans'), '--copies', '--doorless', at('ways'), at('streets')], copies)
+    if (sha(readFileSync(fitter)) !== binary) fail('fit_rooms changed while checking the kerbs')
     const original = new Map(), fitted = new Map()
     planRows(planBytes, original)
     const rows = planRows(readFileSync(at('plans')), fitted)
-    if (rows.size !== yards.size) fail('fit_rooms did not reproduce every yard entrance')
+    for (const key of yards) if (!rows.has(key)) fail(`fit_rooms did not reproduce the yard entrance of ${key}`)
+    if (rows.size !== yards.size) fail('fit_rooms added a yard entrance')
     const checked = routeRows(routes, rows, readFileSync(at('ways'), 'utf8'))
     for (const key of yards) {
       if (!fitted.get(key)?.equals(original.get(key))) fail(`${key} plan differs on the built city`)
@@ -385,7 +389,7 @@ export async function decide(city, { out, core, fitter, pace = 'walk' }) {
       if (done.get(key)) reasons.get(key).push(done.get(key))
     }
   }
-  const kerbs = checkKerbs(city, fitter)
+  const kerbs = checkKerbs(city, fitter, out)
   const kept = toWalk(reasons), held = Object.fromEntries([...reasons].filter(([, why]) => why.length)), why = {}
   for (const list of Object.values(held)) for (const name of new Set(list.map((r) => r.replace(/ (floor \d+|at .*|tile .*)$/, '')))) why[name] = (why[name] ?? 0) + 1
   const outcome = !kept.length ? 'nothing' : kept.length === reasons.size ? 'proven' : 'rebuild'

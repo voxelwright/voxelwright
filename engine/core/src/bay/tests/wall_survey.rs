@@ -275,6 +275,10 @@ fn two_outlines_or_two_plans_for_one_building_are_refused() {
     let (other, _) = site(&raw, row, &[]);
     both.0.extend(other.0);
     assert!(both.survey(key).is_ok());
+    for v in &mut both.0[1].verts {
+        v[2] = (v[2] & !2) | 1;
+    }
+    assert_eq!(both.survey(key), Err("copy-door"));
     let (lower, _) = site(&raw, PlanRecord { roof: 230, ..row }, &[]);
     assert!(lower.0[0].buildings[0].has_rooms());
     both.0[1] = lower.0.into_iter().next().unwrap();

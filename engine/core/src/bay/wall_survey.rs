@@ -893,8 +893,17 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
     // Take somebody through the door, from the street side of the wall to the room behind all of it.
     let (side, [door_x, door_z]) = plan.entrance();
     let verts = &home.verts[b.first..b.first + b.count];
-    let outer = verts.split_inclusive(|v| v[2] & 4 != 0).next().ok_or("missing wall")?;
-    out.yard = plan::other_side(outer, side);
+    // Even identical plans must agree on whether their wall needs a walk across the yard.
+    let yard = |p: &Pack, b: &Building| {
+        let outer = p.verts[b.first..b.first + b.count].split_inclusive(|v| v[2] & 4 != 0).next().ok_or("missing wall")?;
+        Ok::<_, &'static str>(plan::other_side(outer, side))
+    };
+    out.yard = yard(home, b)?;
+    for &(p, other) in &copies[1..] {
+        if yard(p, other)? != out.yard {
+            return Err("copy-door");
+        }
+    }
     let n = inward(verts, side);
     let near = |x: i32, z: i32| {
         let [i, k] = [f64::from(x - door_x), f64::from(z - door_z)];

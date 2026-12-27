@@ -69,10 +69,16 @@ function city(t, keys, { walls, floors, yards = [], boxes = [], road = 'resident
   const yardPlans = plansOf(keys.map((key, n) => ({ key, core: n === 1 })).filter(({ key }) => yards.includes(key)))
   writeFileSync(at('fit'), `#!${process.execPath}
 const fs = require('node:fs'), assert = require('node:assert/strict'), path = require('node:path')
+if (process.argv[2] === '--check-kerbs') {
+  fs.accessSync(path.join(process.argv[3], 'src/bay/approach.rs'))
+  process.stdout.write('kerb rules match\\n')
+  process.exit(0)
+}
 const [bay, rules, marks, plans, copies, mode, paths, streets] = process.argv.slice(2)
 assert.equal(copies, '--copies'); assert.equal(mode, '--doorless')
 assert.equal(fs.readFileSync(rules, 'utf8'), 'WRL1 and towers')
-assert.equal(fs.readFileSync(path.join(bay, 'kerbs.bin'), 'utf8'), 'kerbs.bin')
+assert.equal(bay, path.dirname(rules))
+for (const f of ['kerbs.bin', 'bridges.bin', 'tunnels.bin', 'marks.bin', 'landmarks.bin']) assert.equal(fs.readFileSync(path.join(bay, f), 'utf8'), f)
 assert.ok(fs.readFileSync(marks, 'utf8').startsWith('1 '))
 const input = fs.readFileSync(0, 'utf8').trim().split('\\n').map(line => line.split(' '))
 assert.deepEqual(input.map(row => row[0]), ${JSON.stringify(keys.filter((k) => yards.includes(k)))})
@@ -201,6 +207,16 @@ test('even a successful round trip in the garden is not proof that it reaches th
   const r = c.run('decide')
   assert.equal(r.code, 1, r.said)
   assert.match(r.said, /way to the kerb differs/)
+  assert.ok(!existsSync(c.at('out/decision.json')))
+})
+
+test('an older fitter cannot vouch for the routes it used to accept', (t) => {
+  const c = city(t, [A], { walls: survey(yardRead(A)), floors: survey(access(A)), yards: [A] })
+  c.ok('walls'); c.ok('access'); c.ok('walks')
+  writeFileSync(c.at('fit'), readFileSync(c.at('fit'), 'utf8').replace('kerb rules match', 'older kerb rules'))
+  const r = c.run('decide')
+  assert.equal(r.code, 1, r.said)
+  assert.match(r.said, /rebuild fit_rooms/)
   assert.ok(!existsSync(c.at('out/decision.json')))
 })
 

@@ -1,5 +1,6 @@
 //! Fit surveyed buildings with the production floor and entrance kernels (#2580).
 //!
+//! fit_rooms --check-kerbs CORE_DIR
 //! fit_rooms BAY RULES PLACEMENTS OUT.bpl1 [--copies [--doorless WAYS STREETS]] < candidates.txt
 //! One input row per pinned outline, grouped by tile, in absolute decimetres.
 //! KEY_HEX ROW OCCUPIED_ROOF TILE_PATH
@@ -142,7 +143,26 @@ fn surroundings(loaded: &mut Loaded, rows: &[(&str, usize)]) -> Result<Vec<PathB
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let Options { files: [bay, rules, placements, output], copies, doorless } = options(env::args_os().skip(1))?;
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [check, core] = &args[..]
+        && check == "--check-kerbs"
+    {
+        // An old search can still reproduce its own obsolete decision. Confirm the actual search and the copy
+        // reader this binary contains, without relying on a manually advanced version or on the source path at build time.
+        for (path, built) in [
+            ("examples/fit_rooms.rs", include_str!("fit_rooms.rs")),
+            ("src/bay/approach.rs", include_str!("../src/bay/approach.rs")),
+            ("src/bay/admission.rs", include_str!("../src/bay/admission.rs")),
+            ("src/bay/plan.rs", include_str!("../src/bay/plan.rs")),
+        ] {
+            if fs::read(Path::new(core).join(path))? != built.as_bytes() {
+                return Err(format!("rebuild fit_rooms: stale {path}").into());
+            }
+        }
+        println!("kerb rules match");
+        return Ok(());
+    }
+    let Options { files: [bay, rules, placements, output], copies, doorless } = options(args)?;
     let doorless = doorless
         .map(|[ways, streets]| Ok::<_, Box<dyn std::error::Error>>((ways, Streets::read(&fs::read_to_string(streets)?).ok_or("invalid street list")?)))
         .transpose()?;
