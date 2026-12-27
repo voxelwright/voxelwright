@@ -3,7 +3,7 @@
 //
 //   node test/keep-buildings.mjs walls  CITY --survey BIN [--part 2/4]     core/examples/survey_walls.rs, kept with its inputs
 //   node test/keep-buildings.mjs access CITY --survey BIN [--part 2/4]     the same with --access
-//   node test/keep-buildings.mjs walks  CITY --core CORE.wasm [--pace walk] [--seconds 240] [--again 1]
+//   node test/keep-buildings.mjs walks  CITY --core CORE.wasm [--part 2/4] [--pace walk] [--seconds 240] [--again 1]
 //                                                                          test/walk-buildings.mjs, for all the first two did not hold
 //   node test/keep-buildings.mjs decide CITY --core CORE.wasm [--pace walk] [--fitter FIT_ROOMS]
 //   CITY: --dist DIST --plans PLANS.bpl1 --routes ROUTES --copies COPIES [--copies MORE] [--ways WAYS] --out DIR
@@ -18,7 +18,7 @@
 // 0 where every plan stays, so this build is proven as it is. Ends 3 where some are held: build the smaller selection and check it
 // from the start, since a building next to one that went has other walls. Ends 1 where nothing could be decided.
 import { spawnSync } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -205,14 +205,66 @@ function fromKerb({ start, trod, reached, ticks }, way) {
   })
 }
 
+/** Splits `--part N/OF` into `[n, of]` (`1 <= n <= of`). */
+export function parsePart(part) {
+  const match = typeof part === 'string' && part.match(/^([1-9]\d*)\/([1-9]\d*)$/)
+  if (!match) fail('expected --part N/OF')
+  const [n, of] = match.slice(1).map(Number)
+  if (!Number.isSafeInteger(n) || !Number.isSafeInteger(of) || n > of) fail('no such part')
+  return [n, of]
+}
+
+/**
+ * Splits `due` into `of` contiguous parts in `routes` order, minimizing the busiest part's floor count so each shard stays
+ * spatially grouped as `walk-buildings.mjs` walks it. Fewer than `of` due buildings leave trailing parts empty.
+ */
+export function walkPartitions(due, routes, of) {
+  if (!Number.isSafeInteger(of) || of < 1) fail('expected a positive part count')
+  const want = new Set(due)
+  for (const key of want) if (!routes.has(key)) fail(`${key} has no route`)
+  const ordered = [...routes.keys()].filter((key) => want.has(key))
+  if (!ordered.length) return Array.from({ length: of }, () => [])
+  const weights = ordered.map((key) => routes.get(key).floors.length)
+  let lo = 0, hi = 0
+  for (const w of weights) { if (w > lo) lo = w; hi += w }
+  const fits = (cap) => {
+    let parts = 1, load = 0
+    for (const w of weights) {
+      if (load + w > cap) { parts++; load = w }
+      else load += w
+    }
+    return parts <= of
+  }
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (fits(mid)) hi = mid
+    else lo = mid + 1
+  }
+  const cap = lo, parts = []
+  let at = 0
+  for (let p = 0; p < of; p++) {
+    const leftParts = of - p - 1
+    if (at >= ordered.length) { parts.push([]); continue }
+    const start = at
+    let load = weights[at++]
+    while (at < ordered.length && load + weights[at] <= cap && (ordered.length - at) > leftParts) load += weights[at++]
+    parts.push(ordered.slice(start, at))
+  }
+  if (at !== ordered.length) fail('walk partition did not cover every due building')
+  return parts
+}
+
 /** What the walks hold against each building walked, by key, null where it passed. `inputs` is what they must have stood on. */
-export function readWalks({ inputs: stood, log, summary }, inputs, routes) {
-  for (const name of new Set([...Object.keys(inputs), ...Object.keys(stood)])) if (!isDeepStrictEqual(stood[name], inputs[name])) fail(`the walks are stale: they stood on another ${name}`)
-  if (!isDeepStrictEqual(summary.inputs, stood) || summary.log !== sha(log)) fail('the summary of the walks is not of these walks: run walks again to finish them')
-  if (summary.left !== 0 || summary.walked !== summary.buildings) fail(`${summary.left} walks are left: run them first`)
-  if (!summary.again?.length || !summary.again.every((a) => a.here && a.wentAway && a.returned && a.same)) fail('no walk came out the same once its tiles had gone and come again')
+export function readWalks({ inputs: stood, log, summary }, inputs, routes, { expected = null, label = 'the walks' } = {}) {
+  if (!stood || typeof stood !== 'object' || Array.isArray(stood)) fail(`${label} inputs cannot be read`)
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) fail(`the summary of ${label} cannot be read`)
+  for (const name of new Set([...Object.keys(inputs), ...Object.keys(stood)])) if (!isDeepStrictEqual(stood[name], inputs[name])) fail(`${label} are stale: they stood on another ${name}`)
+  if (!isDeepStrictEqual(summary.inputs, stood) || summary.log !== sha(log)) fail(`the summary of ${label} is not of these walks: run walks again to finish them`)
+  if (summary.left !== 0 || summary.walked !== summary.buildings) fail(`${summary.left} walks are left in ${label}: run them first`)
+  if (!Number.isSafeInteger(summary.walked) || summary.walked < 1) fail(`${label} walked no buildings`)
+  if (!summary.again?.length || !summary.again.every((a) => a && a.here && a.wentAway && a.returned && a.same)) fail(`no walk came out the same once its tiles had gone and come again in ${label}`)
   const out = new Map()
-  for (const line of lines(log, 'the log of the walks')) {
+  for (const line of lines(log, `the log of ${label}`)) {
     const w = JSON.parse(line), { floors, way: yard } = routes.get(w.id) ?? fail(`a walk of ${w.id}, which has no plan`)
     if (out.has(w.id)) fail(`${w.id} was walked twice: name another folder and walk it once`)
     if (w.pace !== inputs.pace || w.floors !== floors.length || w.climb !== floors.at(-1) - floors[0]) fail(`the walk of ${w.id} is not of its route`)
@@ -228,6 +280,17 @@ export function readWalks({ inputs: stood, log, summary }, inputs, routes) {
     if (w.stopped || w.cheats || !w.returned || !w.settled?.grounded || w.top !== floors.length - 1 || !went) fail(`the walk of ${w.id} says it passed and did not go all the way`)
     if (yard && !fromKerb(w, yard)) fail(`the walk of ${w.id} says it passed and did not go from the kerb and back to it`)
     out.set(w.id, w.lowest >= BODY ? null : 'walk: no headroom')
+  }
+  if (out.size !== summary.walked) fail(`the summary of ${label} counts ${summary.walked} walks, and the log has ${out.size}`)
+  const reloaded = new Set()
+  for (const a of summary.again) {
+    if (a.id === undefined) { if (expected) fail(`reload proof in ${label} has no building id`); continue }
+    if (reloaded.has(a.id) || !out.has(a.id) || (expected && !expected.has(a.id))) fail(`reload proof for ${a.id} does not belong in ${label}`)
+    reloaded.add(a.id)
+  }
+  if (expected) {
+    for (const key of out.keys()) if (!expected.has(key)) fail(`${key} does not belong in ${label}`)
+    for (const key of expected) if (!out.has(key)) fail(`${key} is not walked in ${label}: run walks first`)
   }
   return out
 }
@@ -323,8 +386,7 @@ const stale = (what, stood, inputs) => { for (const name of Object.keys({ ...sto
 
 /** Runs the survey over one part and keeps what it printed beside what it stood on. */
 export function record(kind, city, { survey, part = '1/1', out }) {
-  const [n, of] = (part.match(/^([1-9]\d*)\/([1-9]\d*)$/) ?? fail('expected --part N/OF')).slice(1).map(Number)
-  if (n > of) fail('no such part')
+  const [n, of] = parsePart(part)
   const name = `${kind}-${n}-of-${of}`, at = (end) => join(out, name + end), binary = sha(readFileSync(survey))
   if (existsSync(at('.json'))) {
     const was = JSON.parse(readFileSync(at('.json'), 'utf8'))
@@ -368,18 +430,122 @@ export function readRecords(city, out) {
 }
 
 const toWalk = (reasons) => [...reasons].filter(([, held]) => !held.length).map(([key]) => key)
+const WALK_PART = /^walks-([1-9]\d*)-of-([1-9]\d*)$/
+
+/** Lists walk outputs in `out`, separating unsharded `walks` from `walks-N-of-OF` parts and refusing stray or mixed entries. */
+function walkEntries(out) {
+  let unsharded = false
+  const parts = []
+  for (const name of readdirSync(out).sort()) {
+    if (name === 'walks') {
+      if (!statSync(join(out, name)).isDirectory()) fail(`unexpected walk entry ${name} in ${out}`)
+      unsharded = true
+      continue
+    }
+    if (!name.startsWith('walks-')) continue
+    const match = name.match(WALK_PART)
+    if (!match || !statSync(join(out, name)).isDirectory()) fail(`unexpected walk entry ${name} in ${out}`)
+    const [n, of] = match.slice(1).map(Number)
+    if (!Number.isSafeInteger(n) || !Number.isSafeInteger(of) || n > of) fail(`unexpected walk entry ${name} in ${out}`)
+    parts.push({ name, n, of })
+  }
+  if (unsharded && parts.length) fail(`both unsharded walks and walk parts exist in ${out}`)
+  return { unsharded, parts }
+}
+
+function checkCoreForRelease(city, coreSha) {
+  const cores = [city.buildings.coreSha256, city.buildings.serverCoreSha256].filter(Boolean)
+  if (cores.length && !cores.includes(coreSha)) fail('that core is not one this release was built with')
+}
+
+function partMeta(city, walks, ordered, partKeys, [n, of]) {
+  const keysText = partKeys.length ? `${partKeys.join('\n')}\n` : ''
+  return {
+    meta: {
+      version: 1,
+      part: [n, of],
+      city: city.inputs,
+      inputs: walks,
+      due: sha(`${ordered.join('\n')}\n`),
+      keys: sha(keysText),
+      count: partKeys.length,
+      floors: partKeys.reduce((sum, key) => sum + city.routes.get(key).floors.length, 0),
+    },
+    keysText,
+  }
+}
+
+function checkPartMeta(file, was, want) {
+  if (!was || typeof was !== 'object' || Array.isArray(was)) fail(`${file} cannot be read`)
+  if (was.version !== 1 || !isDeepStrictEqual(was.part, want.part)) fail(`${file} is not part ${want.part[0]} of ${want.part[1]}`)
+  stale(file, was.city, want.city)
+  stale(file, was.inputs, want.inputs)
+  if (was.due !== want.due) fail(`${file} was assigned from another due list`)
+  if (was.keys !== want.keys || was.count !== want.count || was.floors !== want.floors) fail(`${file} does not match its assigned buildings`)
+}
+
+function writeAtomic(file, text) {
+  const tmp = `${file}.${process.pid}.tmp`
+  try {
+    writeFileSync(tmp, text, { mode: 0o600 })
+    renameSync(tmp, file)
+  } finally {
+    rmSync(tmp, { force: true })
+  }
+}
 
 /** One decision for every plan. Throws where the evidence cannot carry one. */
 export async function decide(city, { out, core, fitter, pace = 'walk' }) {
-  const { reasons, survey } = readRecords(city, out), due = toWalk(reasons), at = (name) => join(out, 'walks', name)
+  const { reasons, survey } = readRecords(city, out), due = toWalk(reasons), entries = walkEntries(out)
   let walks = null
-  if (due.length) {
+  if (!due.length) {
+    if (entries.unsharded || entries.parts.length) fail(`walk evidence exists in ${out}, and every building is held already`)
+  } else if (entries.parts.length) {
+    walks = await walkInputs({ held: city.held, core, routes: city.routeBytes, ways: city.wayBytes, pace })
+    checkCoreForRelease(city, walks.core)
+    const of = entries.parts[0].of
+    if (entries.parts.length !== of || entries.parts.some((p) => p.of !== of)) fail(`parts of the walks are missing or mismatched in ${out}`)
+    const byPart = new Map(entries.parts.map((p) => [p.n, p]))
+    for (let n = 1; n <= of; n++) if (!byPart.has(n)) fail(`parts of the walks are missing in ${out}`)
+    const parts = walkPartitions(due, city.routes, of), ordered = parts.flat(), seen = new Map()
+    for (let n = 1; n <= of; n++) {
+      const name = `walks-${n}-of-${of}`, dir = join(out, name), partKeys = parts[n - 1], metaAt = join(dir, 'part.json')
+      if (!existsSync(metaAt)) fail(`${name} has no part.json`)
+      const { meta, keysText } = partMeta(city, walks, ordered, partKeys, [n, of])
+      checkPartMeta(metaAt, JSON.parse(readFileSync(metaAt, 'utf8')), meta)
+      if (!partKeys.length) {
+        const files = readdirSync(dir)
+        if (files.length !== 1 || files[0] !== 'part.json') fail(`${name} has unexpected files for an empty part`)
+        continue
+      }
+      const keysAt = join(dir, 'to-walk.txt')
+      if (!existsSync(keysAt) || readFileSync(keysAt, 'utf8') !== keysText) fail(`${name}/to-walk.txt does not match its assigned buildings`)
+      if (!existsSync(join(dir, 'summary.json'))) fail(`${name} is incomplete: run walks --part ${n}/${of} first`)
+      if (!existsSync(join(dir, 'inputs.json'))) fail(`${name} has no inputs.json`)
+      const logAt = join(dir, 'walks.jsonl')
+      const done = readWalks({
+        inputs: JSON.parse(readFileSync(join(dir, 'inputs.json'), 'utf8')),
+        log: existsSync(logAt) ? readFileSync(logAt, 'utf8') : '',
+        summary: JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8')),
+      }, walks, city.routes, { expected: new Set(partKeys), label: name })
+      for (const [key, held] of done) {
+        if (seen.has(key)) fail(`${key} is in two walk parts`)
+        seen.set(key, held)
+      }
+    }
+    if (seen.size !== due.length) fail(`walk parts cover ${seen.size} of ${due.length} due buildings`)
+    for (const key of due) {
+      if (!seen.has(key)) fail(`${key} is not walked: run walks first`)
+      if (seen.get(key)) reasons.get(key).push(seen.get(key))
+    }
+  } else {
+    const at = (name) => join(out, 'walks', name)
     if (!existsSync(at('summary.json'))) fail(`${due.length} buildings are not walked: run walks first`)
     walks = await walkInputs({ held: city.held, core, routes: city.routeBytes, ways: city.wayBytes, pace })
-    const cores = [city.buildings.coreSha256, city.buildings.serverCoreSha256].filter(Boolean)
-    if (cores.length && !cores.includes(walks.core)) fail('that core is not one this release was built with')
+    checkCoreForRelease(city, walks.core)
+    if (!existsSync(at('inputs.json'))) fail('walks folder has no inputs.json')
     const read = (name) => (existsSync(at(name)) ? readFileSync(at(name), 'utf8') : '')
-    const done = readWalks({ inputs: JSON.parse(read('inputs.json')), log: read('walks.jsonl'), summary: JSON.parse(read('summary.json')) }, walks, city.routes)
+    const done = readWalks({ inputs: JSON.parse(read('inputs.json')), log: read('walks.jsonl'), summary: JSON.parse(read('summary.json')) }, walks, city.routes, { expected: new Set(due) })
     for (const key of due) {
       if (!done.has(key)) fail(`${key} is not walked: run walks first`)
       if (done.get(key)) reasons.get(key).push(done.get(key))
@@ -410,14 +576,48 @@ async function main() {
   mkdirSync(out, { recursive: true, mode: 0o700 })
   // Whatever stops this run, an earlier decision does not outlive it.
   for (const name of ['choices.txt', 'routes.txt', 'ways.txt', 'decision.json']) rmSync(at(name), { force: true })
+  if (step === 'decide' && o.part !== undefined) fail('decide reads every part: omit --part')
   const city = await openEvidence(o)
   if (step === 'walls' || step === 'access') { console.log(record(step, city, { ...o, out })); return 0 }
   if (step === 'walks') {
     const due = toWalk(readRecords(city, out).reasons)
     if (!due.length) { console.log('every building is held already: nothing to walk'); return 0 }
-    writeFileSync(at('to-walk.txt'), due.join('\n') + '\n', { mode: 0o600 })
-    const more = ['pace', 'seconds', 'again'].flatMap((name) => (o[name] ? [`--${name}`, o[name]] : []))
-    const ran = spawnSync(process.execPath, [join(here, 'walk-buildings.mjs'), '--dist', o.dist, '--core', o.core, '--routes', o.routes, ...(o.ways === undefined ? [] : ['--ways', o.ways]), '--out', at('walks'), '--only', `@${at('to-walk.txt')}`, '--skip-done', ...more], { stdio: 'inherit' })
+    const entries = walkEntries(out), more = ['pace', 'seconds', 'again'].flatMap((name) => (o[name] ? [`--${name}`, o[name]] : []))
+    if (o.part === undefined) {
+      if (entries.parts.length) fail(`sharded walks already exist in ${out}: pass --part or use another folder`)
+      checkCoreForRelease(city, sha(readFileSync(o.core)))
+      writeFileSync(at('to-walk.txt'), due.join('\n') + '\n', { mode: 0o600 })
+      const ran = spawnSync(process.execPath, [join(here, 'walk-buildings.mjs'), '--dist', o.dist, '--core', o.core, '--routes', o.routes, ...(o.ways === undefined ? [] : ['--ways', o.ways]), '--out', at('walks'), '--only', `@${at('to-walk.txt')}`, '--skip-done', ...more], { stdio: 'inherit' })
+      return ran.status ?? 1
+    }
+    const [n, of] = parsePart(o.part)
+    if (entries.unsharded) fail(`unsharded walks already exist in ${out}: omit --part or use another folder`)
+    if (entries.parts.some((p) => p.of !== of)) fail(`walks in ${out} are already split into ${entries.parts[0].of} parts, not ${of}`)
+    const walks = await walkInputs({ held: city.held, core: readFileSync(o.core), routes: city.routeBytes, ways: city.wayBytes, pace: o.pace })
+    checkCoreForRelease(city, walks.core)
+    const parts = walkPartitions(due, city.routes, of), ordered = parts.flat(), partKeys = parts[n - 1]
+    const name = `walks-${n}-of-${of}`, dir = at(name), metaAt = join(dir, 'part.json'), keysAt = join(dir, 'to-walk.txt')
+    const { meta, keysText } = partMeta(city, walks, ordered, partKeys, [n, of])
+    if (existsSync(metaAt)) {
+      checkPartMeta(metaAt, JSON.parse(readFileSync(metaAt, 'utf8')), meta)
+      if (!partKeys.length) {
+        const files = readdirSync(dir)
+        if (files.length !== 1 || files[0] !== 'part.json') fail(`${name} has unexpected files for an empty part`)
+        console.log(`${name}: 0 of ${ordered.length} buildings to walk (recorded already)`)
+        return 0
+      }
+      if (existsSync(keysAt) && readFileSync(keysAt, 'utf8') !== keysText) fail(`${keysAt} does not match its assigned buildings`)
+    } else {
+      if (existsSync(dir) && readdirSync(dir).length) fail(`${dir} already exists without part.json: name another folder`)
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      writeAtomic(metaAt, JSON.stringify(meta, null, 2) + '\n')
+      if (!partKeys.length) {
+        console.log(`${name}: 0 of ${ordered.length} buildings to walk`)
+        return 0
+      }
+    }
+    if (!existsSync(keysAt)) writeAtomic(keysAt, keysText)
+    const ran = spawnSync(process.execPath, [join(here, 'walk-buildings.mjs'), '--dist', o.dist, '--core', o.core, '--routes', o.routes, ...(o.ways === undefined ? [] : ['--ways', o.ways]), '--out', dir, '--only', `@${keysAt}`, '--skip-done', ...more], { stdio: 'inherit' })
     return ran.status ?? 1
   }
   const said = await decide(city, { out, fitter: o.fitter, core: readFileSync(o.core), pace: o.pace }), stays = (key) => !(key in said.held)

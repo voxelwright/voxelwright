@@ -5,12 +5,12 @@
 //   node --test test/building-evidence.mjs [CORE_WASM=another/core.wasm]
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { copyRows, planRows, readSurvey, readWalks, routeRows, surveyLimits, tilesOf } from './keep-buildings.mjs'
+import { copyRows, parsePart, planRows, readSurvey, readWalks, routeRows, surveyLimits, tilesOf, walkPartitions } from './keep-buildings.mjs'
 import { sha } from './lib/walk-evidence.mjs'
 
 const here = import.meta.dirname, WASM = resolve(process.env.CORE_WASM || join(here, '../page/core.wasm')), Y = 2400
@@ -363,4 +363,242 @@ test('a yard walk counts only from the kerb, along the whole way, and back to wh
   for (const w of [garden, { ...good, start: [1000.5, Y, 3940.5] }, { ...good, trod: [] }, { ...good, trod: trod.slice(0, -1) }, { ...good, trod: trod.slice(1) }, { ...good, trod: trod.toReversed() }, { ...good, trod: change(0, 2, 1010) }, { ...good, trod: change(4, 3, 3890) }, { ...good, trod: change(1, 4, 301) }, { ...good, trod: change(2, 4, 299) }, { ...good, trod: change(4, 4, 761) }]) assert.throws(() => verdict(w), /did not go from the kerb and back to it/, JSON.stringify(w))
   assert.equal(verdict(garden, street), null)
   assert.throws(() => verdict(good, street), /which its route does not/)
+})
+
+test('walk partitioning is reproducible, balanced by floors, contiguous in route order, and supports fewer due keys than parts', () => {
+  assert.deepEqual(parsePart('1/1'), [1, 1])
+  assert.deepEqual(parsePart('2/4'), [2, 4])
+  assert.deepEqual(parsePart('10/12'), [10, 12])
+  for (const bad of ['', '0/2', '3/2', '1/0', '01/2', '1/02', '1/2/3', 'a/b', '-1/2']) assert.throws(() => parsePart(bad), /part/)
+
+  // Routes intentionally out of key order, with heterogeneous floor counts including tall towers.
+  const keys = [0, 1, 2, 3, 4, 5].map((i) => keyOf(1000 + i * 200, 4000, 100, 100))
+  const routeOrder = [keys[4], keys[1], keys[5], keys[0], keys[3], keys[2]]
+  const floorCounts = new Map([[keys[4], 10], [keys[1], 1], [keys[5], 1], [keys[0], 1], [keys[3], 1], [keys[2], 10]])
+  const fakeRoutes = new Map(routeOrder.map((k) => [k, { floors: Array.from({ length: floorCounts.get(k) }, (_, n) => Y - 1 + n * 30) }]))
+  const parts = walkPartitions(keys, fakeRoutes, 3)
+  assert.deepEqual(parts, walkPartitions([...keys].reverse(), fakeRoutes, 3), 'reproducible regardless of due input order')
+  assert.deepEqual(parts.flat(), routeOrder, 'exact contiguous route order preserved with no overlap or omission')
+  assert.deepEqual(parts.map((p) => p.reduce((s, k) => s + floorCounts.get(k), 0)), [10, 4, 10], 'optimal min-max floor balance')
+
+  // Fewer due keys than parts: trailing parts are empty without phantom entries.
+  assert.deepEqual(walkPartitions([keys[2], keys[4]], fakeRoutes, 4), [[keys[4]], [keys[2]], [], []])
+  assert.deepEqual(walkPartitions([], fakeRoutes, 3), [[], [], []])
+  assert.deepEqual(walkPartitions(keys, fakeRoutes, 1), [routeOrder])
+  assert.throws(() => walkPartitions(keys, fakeRoutes, 0), /part/)
+  assert.throws(() => walkPartitions([NOBODY], fakeRoutes, 2), /no route/)
+})
+
+test('sharded walks match unsharded decisions across failing visits, yards, reload proofs, resumption, and empty trailing parts', (t) => {
+  const pair = (keys, spec) => {
+    const c = city(t, keys, spec)
+    const inDir = (dir) => ({
+      run: (step, ...more) => c.run(step, '--out', c.at(dir), ...more),
+      ok: (step, ...more) => c.ok(step, '--out', c.at(dir), ...more),
+      text: (name) => readFileSync(c.at(dir, name), 'utf8'),
+      at: (...names) => c.at(dir, ...names),
+    })
+    return [inDir('out-unsplit'), inDir('out-split')]
+  }
+
+  // 1. Standard city with one held by walls (C), one passing walk (A), one failing walk (B) in its own failing-only shard (2/2).
+  const [unsplit, split] = pair([A, B, C], { walls: survey(read(A) + read(B) + read(C) + place(C, 'hole street'), 2, { 'hole street': 1 }), floors: survey(access(A) + access(B) + access(C)) })
+  unsplit.ok('walls'); unsplit.ok('access')
+  assert.equal(unsplit.run('walks').code, 1)
+  assert.equal(unsplit.run('decide').code, 3)
+
+  split.ok('walls'); split.ok('access')
+  // Interrupted shard 1/2 cannot decide even once shard 2/2 finishes, then resumes cleanly.
+  assert.equal(split.run('walks', '--part', '1/2', '--seconds', '0').code, 3)
+  assert.match(split.run('decide').said, /parts of the walks are missing/)
+  // Shard 2/2 holds only the failing walk B: exits 1, still passes reload proof.
+  assert.equal(split.run('walks', '--part', '2/2').code, 1)
+  assert.match(split.run('decide').said, /1 walks are left in walks-1-of-2/)
+  assert.equal(split.run('walks', '--part', '1/2').code, 0)
+  assert.equal(split.run('decide').code, 3)
+  assert.deepEqual(JSON.parse(split.text('decision.json')), JSON.parse(unsplit.text('decision.json')))
+  for (const name of ['choices.txt', 'routes.txt']) assert.equal(split.text(name), unsplit.text(name), name)
+
+  // Unsharded folder also refuses --part walks.
+  assert.equal(unsplit.run('walks', '--part', '1/2').code, 1)
+
+  // 2. Yard doors with --ways and --fitter: split and unsplit produce identical outputs and kerbs proof.
+  const [yUnsplit, ySplit] = pair([A, B], { walls: survey(yardRead(A) + yardRead(B)), floors: survey(access(A) + access(B)), yards: [A, B], boxes: [[1500, 1700, Y, Y + 40, 3895, 3898, 7]] })
+  yUnsplit.ok('walls'); yUnsplit.ok('access'); assert.equal(yUnsplit.run('walks').code, 1); assert.equal(yUnsplit.run('decide').code, 3)
+  ySplit.ok('walls'); ySplit.ok('access')
+  ySplit.ok('walks', '--part', '1/2')
+  assert.equal(ySplit.run('walks', '--part', '2/2').code, 1)
+  assert.equal(ySplit.run('decide').code, 3)
+  assert.deepEqual(JSON.parse(ySplit.text('decision.json')), JSON.parse(yUnsplit.text('decision.json')))
+  for (const name of ['choices.txt', 'routes.txt', 'ways.txt']) assert.equal(ySplit.text(name), yUnsplit.text(name), name)
+
+  // 3. Fewer due keys than OF: 1 due passing key across 3 parts -> parts 2/3 and 3/3 record only part.json (no phantom walks).
+  const [pUnsplit, pSplit] = pair([A], { walls: survey(read(A)), floors: survey(access(A)) })
+  pUnsplit.ok('walls'); pUnsplit.ok('access'); pUnsplit.ok('walks'); pUnsplit.ok('decide')
+  pSplit.ok('walls'); pSplit.ok('access')
+  pSplit.ok('walks', '--part', '1/3')
+  pSplit.ok('walks', '--part', '2/3')
+  // Empty part is idempotent on re-run and creates no phantom walk log or summary.
+  pSplit.ok('walks', '--part', '2/3')
+  assert.deepEqual(readdirSync(pSplit.at('walks-2-of-3')), ['part.json'])
+  assert.match(pSplit.run('decide').said, /parts of the walks are missing/)
+  pSplit.ok('walks', '--part', '3/3')
+  assert.deepEqual(readdirSync(pSplit.at('walks-3-of-3')), ['part.json'])
+  pSplit.ok('decide')
+  assert.deepEqual(JSON.parse(pSplit.text('decision.json')), JSON.parse(pUnsplit.text('decision.json')))
+  assert.equal(pSplit.text('choices.txt'), pUnsplit.text('choices.txt'))
+
+  // 4. Only failing due key across 2 parts (1 failing-only shard + 1 empty shard) -> outcome 'nothing', identical to unsplit.
+  const [fUnsplit, fSplit] = pair([B], { walls: survey(read(B)), floors: survey(access(B)) })
+  fUnsplit.ok('walls'); fUnsplit.ok('access'); assert.equal(fUnsplit.run('walks').code, 1); assert.equal(fUnsplit.run('decide').code, 3)
+  fSplit.ok('walls'); fSplit.ok('access')
+  assert.equal(fSplit.run('walks', '--part', '1/2').code, 1)
+  fSplit.ok('walks', '--part', '2/2')
+  assert.equal(fSplit.run('decide').code, 3)
+  assert.deepEqual(JSON.parse(fSplit.text('decision.json')), JSON.parse(fUnsplit.text('decision.json')))
+  assert.equal(JSON.parse(fSplit.text('decision.json')).outcome, 'nothing')
+
+  // 5. All buildings already held by surveys: --part writes no shard folder, and stray walk evidence is refused.
+  const heldAll = city(t, [A], { walls: survey(read(A) + place(A, 'hole street'), 2, { 'hole street': 1 }), floors: survey(access(A)) })
+  heldAll.ok('walls'); heldAll.ok('access')
+  assert.match(heldAll.ok('walks', '--part', '1/2').said, /nothing to walk/)
+  assert.ok(!existsSync(heldAll.at('out/walks-1-of-2')))
+  assert.equal(heldAll.run('decide').code, 3)
+  mkdirSync(heldAll.at('out/walks-1-of-2'))
+  assert.match(heldAll.run('decide').said, /every building is held already/)
+
+  // 6. Explicit --part 1/1 matches unsharded too, and a multi-building shard resumes after partial walks and catches a skipped building.
+  const [mUnsplit, mSplit] = pair([A, B, C], {
+    walls: survey(read(A) + read(B) + read(C)),
+    floors: survey(access(A) + access(B) + access(C)),
+    boxes: [[2280, 2480, Y - 3, Y, 3800, 4200, 6]],
+  })
+  mUnsplit.ok('walls'); mUnsplit.ok('access')
+  assert.equal(mUnsplit.run('walks').code, 1)
+  assert.equal(mUnsplit.run('decide').code, 3)
+  mSplit.ok('walls'); mSplit.ok('access')
+  assert.equal(mSplit.run('walks', '--part', '1/2').code, 1)
+  mSplit.ok('walks', '--part', '2/2')
+  assert.equal(mSplit.run('decide').code, 3)
+  assert.deepEqual(JSON.parse(mSplit.text('decision.json')), JSON.parse(mUnsplit.text('decision.json')))
+  // Dropping one building from the 2-building shard (and recomputing its summary to look complete) is refused as skipped.
+  const fullLog = readFileSync(mSplit.at('walks-1-of-2/walks.jsonl'), 'utf8')
+  const firstOnly = `${fullLog.split('\n')[0]}\n`
+  const fullSum = JSON.parse(readFileSync(mSplit.at('walks-1-of-2/summary.json'), 'utf8'))
+  writeFileSync(mSplit.at('walks-1-of-2/walks.jsonl'), firstOnly)
+  writeFileSync(mSplit.at('walks-1-of-2/summary.json'), JSON.stringify({ ...fullSum, log: sha(firstOnly), buildings: 1, walked: 1, left: 0 }))
+  const skipped = mSplit.run('decide')
+  assert.equal(skipped.code, 1)
+  assert.match(skipped.said, /is not walked in walks-1-of-2/)
+  assert.ok(!existsSync(mSplit.at('decision.json')))
+  // Resuming the partial 1-of-2 shard walks only the missing building and restores the exact decision.
+  assert.equal(mSplit.run('walks', '--part', '1/2').code, 1)
+  assert.equal(mSplit.run('decide').code, 3)
+  assert.deepEqual(JSON.parse(mSplit.text('decision.json')), JSON.parse(mUnsplit.text('decision.json')))
+
+  const [oneUnsplit, onePart] = pair([A], { walls: survey(read(A)), floors: survey(access(A)) })
+  oneUnsplit.ok('walls'); oneUnsplit.ok('access'); oneUnsplit.ok('walks'); oneUnsplit.ok('decide')
+  onePart.ok('walls'); onePart.ok('access'); onePart.ok('walks', '--part', '1/1'); onePart.ok('decide')
+  assert.deepEqual(JSON.parse(onePart.text('decision.json')), JSON.parse(oneUnsplit.text('decision.json')))
+})
+
+test('decide refuses missing, mixed, incomplete, tampered, overlapping, duplicated, wrongly assigned or stale walk parts', (t) => {
+  const c = city(t, [A, B], { walls: survey(read(A) + read(B)), floors: survey(access(A) + access(B)) })
+  c.ok('walls'); c.ok('access')
+  c.ok('walks', '--part', '1/2')
+  assert.equal(c.run('walks', '--part', '2/2').code, 1)
+  assert.equal(c.run('decide').code, 3)
+
+  const checkRefused = (why, ...more) => {
+    const r = c.run('decide', ...more)
+    assert.equal(r.code, 1, `${why}: ${r.said}`)
+    assert.match(r.said, why)
+    for (const name of ['choices.txt', 'routes.txt', 'ways.txt', 'decision.json']) assert.ok(!existsSync(c.at('out', name)), name)
+  }
+  const mutateFile = (rel, change, why, ...more) => {
+    const file = c.at('out', rel), was = readFileSync(file)
+    writeFileSync(file, change(was))
+    try { checkRefused(why, ...more) } finally { writeFileSync(file, was) }
+  }
+
+  // --part rejected on decide, and mixing unsharded/other-OF rejected on walks.
+  checkRefused(/omit --part/, '--part', '1/2')
+  assert.equal(c.run('walks').code, 1)
+  assert.equal(c.run('walks', '--part', '1/3').code, 1)
+
+  // Missing shard.
+  renameSync(c.at('out/walks-2-of-2'), c.at('out/hidden-2'))
+  try { checkRefused(/missing|not one of/) } finally { renameSync(c.at('out/hidden-2'), c.at('out/walks-2-of-2')) }
+
+  // Stray walk entry and mixed unsharded + sharded.
+  mkdirSync(c.at('out/walks-stray'))
+  try { checkRefused(/unexpected walk/) } finally { rmSync(c.at('out/walks-stray'), { recursive: true }) }
+  mkdirSync(c.at('out/walks'))
+  try { checkRefused(/both unsharded/) } finally { rmSync(c.at('out/walks'), { recursive: true }) }
+  mkdirSync(c.at('out/walks-1-of-3'))
+  try { checkRefused(/not one of|mismatched|parts/) } finally { rmSync(c.at('out/walks-1-of-3'), { recursive: true }) }
+
+  // Incomplete shard (left > 0) and missing summary.json.
+  mutateFile('walks-1-of-2/summary.json', (b) => JSON.stringify({ ...JSON.parse(b), left: 1, walked: 0 }), /1 walks are left/)
+  renameSync(c.at('out/walks-1-of-2/summary.json'), c.at('out/walks-1-of-2/summary.bak'))
+  try { checkRefused(/incomplete|not walked/) } finally { renameSync(c.at('out/walks-1-of-2/summary.bak'), c.at('out/walks-1-of-2/summary.json')) }
+
+  // Failed reload proof and cross-shard forged reload proof (using part 1's id inside part 2's summary).
+  mutateFile('walks-1-of-2/summary.json', (b) => JSON.stringify({ ...JSON.parse(b), again: [] }), /no walk came out the same/)
+  mutateFile('walks-2-of-2/summary.json', (b) => {
+    const s = JSON.parse(b)
+    return JSON.stringify({ ...s, again: [{ ...s.again[0], same: false }] })
+  }, /no walk came out the same/)
+  mutateFile('walks-2-of-2/summary.json', (b) => {
+    const s = JSON.parse(b)
+    return JSON.stringify({ ...s, again: [{ ...s.again[0], id: A }] })
+  }, /reload proof|does not belong|came out the same/)
+
+  // Changed / cut log.
+  mutateFile('walks-1-of-2/walks.jsonl', (b) => b.subarray(0, -1), /not of these walks/)
+
+  // Overlapping / duplicated building across shards (copy A's walk into part 2 with recomputed summary).
+  const walkA = readFileSync(c.at('out/walks-1-of-2/walks.jsonl'), 'utf8')
+  const walkB = readFileSync(c.at('out/walks-2-of-2/walks.jsonl'), 'utf8')
+  const sumB = JSON.parse(readFileSync(c.at('out/walks-2-of-2/summary.json'), 'utf8'))
+  writeFileSync(c.at('out/walks-2-of-2/walks.jsonl'), walkB + walkA)
+  writeFileSync(c.at('out/walks-2-of-2/summary.json'), JSON.stringify({ ...sumB, log: sha(walkB + walkA), buildings: 2, walked: 2, left: 0 }))
+  try { checkRefused(/does not belong|two walk parts/) } finally {
+    writeFileSync(c.at('out/walks-2-of-2/walks.jsonl'), walkB)
+    writeFileSync(c.at('out/walks-2-of-2/summary.json'), JSON.stringify(sumB, null, 2) + '\n')
+  }
+
+  // Wrongly assigned shard (swap walks-1-of-2 and walks-2-of-2, and also test forged part.json pointing to the wrong key).
+  renameSync(c.at('out/walks-1-of-2'), c.at('out/swap-tmp'))
+  renameSync(c.at('out/walks-2-of-2'), c.at('out/walks-1-of-2'))
+  renameSync(c.at('out/swap-tmp'), c.at('out/walks-2-of-2'))
+  try { checkRefused(/not part 1 of 2|assigned/) } finally {
+    renameSync(c.at('out/walks-1-of-2'), c.at('out/swap-tmp'))
+    renameSync(c.at('out/walks-2-of-2'), c.at('out/walks-1-of-2'))
+    renameSync(c.at('out/swap-tmp'), c.at('out/walks-2-of-2'))
+  }
+  // Put part 1's walk into part 2 with part 2's summary recomputed (wrongly assigned evidence even with valid part.json).
+  writeFileSync(c.at('out/walks-2-of-2/walks.jsonl'), walkA)
+  writeFileSync(c.at('out/walks-2-of-2/summary.json'), JSON.stringify({ ...sumB, log: sha(walkA), again: [{ id: A, here: true, wentAway: true, returned: true, same: true }] }))
+  try { checkRefused(/does not belong/) } finally {
+    writeFileSync(c.at('out/walks-2-of-2/walks.jsonl'), walkB)
+    writeFileSync(c.at('out/walks-2-of-2/summary.json'), JSON.stringify(sumB, null, 2) + '\n')
+  }
+
+  // Stale walker / pace / due list / city input in one shard.
+  mutateFile('walks-2-of-2/part.json', (b) => JSON.stringify({ ...JSON.parse(b), due: sha('other') }), /due list|assigned/)
+  mutateFile('walks-2-of-2/part.json', (b) => { const p = JSON.parse(b); p.inputs.walker = sha('other'); return JSON.stringify(p) }, /stale.*walker/)
+  mutateFile('walks-2-of-2/part.json', (b) => { const p = JSON.parse(b); p.city.copies = sha('other'); return JSON.stringify(p) }, /stale.*copies/)
+  checkRefused(/stale.*pace/, '--pace', 'jog')
+  assert.equal(c.run('decide').code, 3, 'clean state still decides after temporary mutations')
+
+  // Phantom evidence dropped into an empty shard is refused.
+  const empty = city(t, [A], { walls: survey(read(A)), floors: survey(access(A)) })
+  empty.ok('walls'); empty.ok('access')
+  empty.ok('walks', '--part', '1/2'); empty.ok('walks', '--part', '2/2'); empty.ok('decide')
+  writeFileSync(empty.at('out/walks-2-of-2/walks.jsonl'), walkA)
+  const phantom = empty.run('decide')
+  assert.equal(phantom.code, 1)
+  assert.match(phantom.said, /unexpected files|empty part/)
+  assert.ok(!existsSync(empty.at('out/decision.json')))
 })
