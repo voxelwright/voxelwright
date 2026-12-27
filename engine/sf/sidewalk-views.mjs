@@ -1,7 +1,7 @@
 // node engine/sf/sidewalk-views.mjs --dist engine/dist-sf --out /tmp/walk [--only REGEXP] [--measure] [--resume]
 // Capture and timing are separate runs. A mirror introduces a readback on
 // every frame and sharing the GPU hides the cost of a more expensive shade.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { plain } from '../player/serve.mjs'
@@ -19,16 +19,20 @@ const dist = resolve(values.dist), out = resolve(values.out)
 const width = 1920, height = 1080
 const core = streetCore(dist)
 const { identity } = core
+const sources = ['sf/index.html', ...readdirSync(join(dist, 'assets')).filter(f => f.endsWith('.js')).sort().map(f => 'assets/' + f)]
+identity.bundle = digest(JSON.stringify(sources.map(f => [f, digest(readFileSync(join(dist, f)))])))
 mkdirSync(out, { recursive: true })
 const selected = new RegExp(values.only)
 const files = name => [join(out, name + '.json'), join(out, name + '.png')]
-const list = cameras.filter(({ name }) => {
+const list = cameras.filter(shot => {
+  const { name } = shot
   if (!selected.test(name)) return false
   const [json, png] = files(name)
   if (!values.resume || !existsSync(json)) return true
   const old = JSON.parse(readFileSync(json))
   return !old.settled || old.quality !== values.quality || JSON.stringify(old.identity) !== JSON.stringify(identity) ||
-    Boolean(old.performance) !== Boolean(values.measure) || (!values.measure && !existsSync(png))
+    JSON.stringify(old.shot) !== JSON.stringify(shot) || old.info.width !== width || old.info.height !== height ||
+    Boolean(old.performance) !== Boolean(values.measure) || (!values.measure && (!existsSync(png) || digest(readFileSync(png)) !== old.png))
 })
 if (!list.length) {
   if (!cameras.some(c => selected.test(c.name))) throw Error('No matching street cameras')
@@ -57,8 +61,8 @@ async function measure(page) {
 // unrefined tops in the population. Report reveals, walls and mixed pixels
 // separately since a shoe cannot stand on the vertical part of a kerb.
 function distances(grid) {
-  const a = core.api, errors = [], counts = { sides: 0, mixed: 0, coarse: 0, refined: 0 }
-  let worst = null
+  const a = core.api, errors = [], freeErrors = [], counts = { sides: 0, mixed: 0, coarse: 0, refined: 0, blocked: 0 }
+  let worst = null, freeWorst = null
   for (const [i, j, , , t, x, z, y, tag, meta] of grid) {
     if ((tag & 0xfff1f) !== 0x607 || (tag & 0x1000000) || t >= 360) continue
     if (meta <= -5 || (meta <= 0 && ((tag >> 20) & 7) !== 3)) { counts.sides++; continue }
@@ -70,10 +74,18 @@ function distances(grid) {
     if (meta > 0) counts.refined++
     else counts.coarse++
     const contact = a.world_road_top(x, z, foot), mm = Math.abs(y - contact) * 100
-    if (!worst || mm > worst.mm) worst = { mm, i, j, x, y, z, contact, t, meta }
-    errors.push(Math.round(mm * 1000) / 1000)
+    const sample = { mm, i, j, x, y, z, contact, t, meta }
+    if (!worst || mm > worst.mm) worst = sample
+    const value = Math.round(mm * 1000) / 1000
+    errors.push(value)
+    if ((a.world_kind(ix, foot - 1, iz) & 0xff1f) !== 0x607 || [0, 5, 10, 16].some(d => a.world_kind(ix, foot + d, iz))) {
+      counts.blocked++
+      continue
+    }
+    if (!freeWorst || mm > freeWorst.mm) freeWorst = sample
+    freeErrors.push(value)
   }
-  return { counts, worst, errors }
+  return { counts, worst, errors, freeWorst, freeErrors }
 }
 
 const release = await (values.measure ? quiet : turn)({ maxMs: 4500_000 })
@@ -128,11 +140,15 @@ try {
     const performance = values.measure ? await measure(page) : undefined
     const { grid, jitter } = await streetFrame(page, width, height)
     const [json, png] = files(shot.name)
-    if (!values.measure) writeFileSync(png, await shotBuffer(page, { requireCanvas: true }))
+    const bytes = values.measure ? null : await shotBuffer(page, { requireCanvas: true })
+    if (bytes) {
+      if (bytes.readUInt32BE(16) !== width || bytes.readUInt32BE(20) !== height) throw Error('Wrong capture dimensions')
+      writeFileSync(png, bytes)
+    }
     if (errors.length) throw Error(errors.join('\n'))
     core.area(info.eye[0], info.eye[2])
     const contact = distances(grid)
-    const record = { identity, shot, quality: values.quality, info, jitter, settled: true, contact, performance }
+    const record = { identity, shot, quality: values.quality, info, jitter, settled: true, contact, performance, png: bytes ? digest(bytes) : undefined }
     writeFileSync(json, JSON.stringify(record) + '\n')
     console.log(shot.name, contact.errors.length, 'pavement hits, max', contact.worst?.mm.toFixed(2) ?? '–', 'mm')
   }

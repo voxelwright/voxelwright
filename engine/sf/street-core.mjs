@@ -50,7 +50,7 @@ export function streetCore(dist, { worker = false } = {}) {
   if (!installMarks(api, worker ? load('marks-squares.bin') : marks, worker)) throw Error('Rejected street marks')
   const identity = { release: pointer.release, wasm: hash, kerbs: digest(kerbs), marks: digest(marks) }
   const held = new Map()
-  const times = { cook: [], load: [] }
+  const times = { cook: [], load: [], tileBytes: [], walkBytes: [] }
   function area(x, z, radius = 700) {
     const { size, tiles } = level
     const needed = new Set()
@@ -73,6 +73,8 @@ export function streetCore(dist, { worker = false } = {}) {
       times.cook.push(performance.now() - before)
       const dest = api.bay_room(n), source = api.bay_cooked()
       new Uint8Array(api.memory.buffer, dest, n).set(new Uint8Array(api.memory.buffer, source, n))
+      times.tileBytes.push(n)
+      times.walkBytes.push(new DataView(api.memory.buffer, dest, n).getUint32(124, true))
       const start = performance.now()
       if (api.bay_load() < 0) throw Error('Rejected cooked tile ' + key)
       times.load.push(performance.now() - start)
