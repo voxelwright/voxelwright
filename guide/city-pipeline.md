@@ -320,6 +320,20 @@ The entrance side stays clear for the trip to the central stockroom door. In a s
 
 Check the actual glass, fittings and walking routes together. The Rust shop tests sample the first solid behind the panes and approach the fixtures from the street on the collision grid. High sills on steep streets can still hide seats. Judge visibility separately in fixed pavement views with the words hidden.
 
+### Writing tower and floor plan rules
+
+`engine/core/src/bay/building_rules.rs` (#2580) defines two optional rules sections for ordinary survey buildings. `TWR1` holds measured setbacks for selected towers. `BPL1` holds a floor, a roof and an optional stair position for each building with a chosen floor plan. Nothing reads either section yet, so a rules pack that carries one is still refused at load.
+
+```bash
+cd engine/core
+cargo run --release --example building_rules -- towers out.twr1 < towers.txt
+cargo run --release --example building_rules -- plans out.bpl1 < plans.txt
+```
+
+The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engine/core/examples/building_rules.rs) gives the text format. Coordinates are world decimetres. Give each building's survey corners in their original order with holes and repeated corners. A tower keeps them exactly, while a plan keeps a 64-bit fingerprint of the corners, ring ends and street flags. Loading a tile can add street flags and move corners, so take the corners from the stage the reader will compare.
+
+One bad row refuses the whole section. Every tier must be a simple ring inside its parent, clear of courtyards and of its siblings, with a higher roof. Buildings with a side of 204.7 m or more are refused because their survey key can stand for several outlines.
+
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.
