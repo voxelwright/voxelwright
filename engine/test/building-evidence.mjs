@@ -491,7 +491,9 @@ test('sharded walks match unsharded decisions across failing visits, yards, relo
   assert.equal(skipped.code, 1)
   assert.match(skipped.said, /is not walked in walks-1-of-2/)
   assert.ok(!existsSync(mSplit.at('decision.json')))
-  // Resuming the partial 1-of-2 shard walks only the missing building and restores the exact decision.
+  // Resuming over that forged summary (claiming buildings: 1 instead of 2) is refused; resuming over a genuine partial summary succeeds.
+  assert.equal(mSplit.run('walks', '--part', '1/2').code, 1)
+  writeFileSync(mSplit.at('walks-1-of-2/summary.json'), JSON.stringify({ ...fullSum, log: sha(firstOnly), buildings: 2, walked: 1, left: 1, again: [] }))
   assert.equal(mSplit.run('walks', '--part', '1/2').code, 1)
   assert.equal(mSplit.run('decide').code, 3)
   assert.deepEqual(JSON.parse(mSplit.text('decision.json')), JSON.parse(mUnsplit.text('decision.json')))
@@ -540,8 +542,8 @@ test('decide refuses missing, mixed, incomplete, tampered, overlapping, duplicat
 
   // Incomplete shard (left > 0) and missing summary.json.
   mutateFile('walks-1-of-2/summary.json', (b) => JSON.stringify({ ...JSON.parse(b), left: 1, walked: 0 }), /1 walks are left/)
-  renameSync(c.at('out/walks-1-of-2/summary.json'), c.at('out/walks-1-of-2/summary.bak'))
-  try { checkRefused(/incomplete|not walked/) } finally { renameSync(c.at('out/walks-1-of-2/summary.bak'), c.at('out/walks-1-of-2/summary.json')) }
+  renameSync(c.at('out/walks-1-of-2/summary.json'), c.at('summary.bak'))
+  try { checkRefused(/incomplete|not walked/) } finally { renameSync(c.at('summary.bak'), c.at('out/walks-1-of-2/summary.json')) }
 
   // Failed reload proof and cross-shard forged reload proof (using part 1's id inside part 2's summary).
   mutateFile('walks-1-of-2/summary.json', (b) => JSON.stringify({ ...JSON.parse(b), again: [] }), /no walk came out the same/)
@@ -601,4 +603,78 @@ test('decide refuses missing, mixed, incomplete, tampered, overlapping, duplicat
   assert.equal(phantom.code, 1)
   assert.match(phantom.said, /unexpected files|empty part/)
   assert.ok(!existsSync(empty.at('out/decision.json')))
+
+  // Disguising shard 1/2 as unsharded `walks` (with part.json retained) is refused by both decide and walks.
+  rmSync(empty.at('out/walks-2-of-2'), { recursive: true, force: true })
+  renameSync(empty.at('out/walks-1-of-2'), empty.at('out/walks'))
+  const disguised = empty.run('decide')
+  assert.equal(disguised.code, 1)
+  assert.match(disguised.said, /unexpected file part\.json|sharded/)
+  assert.ok(!existsSync(empty.at('out/decision.json')))
+  assert.equal(empty.run('walks').code, 1)
+
+  // Non-boolean reload proof flags (e.g. same: "false") are refused.
+  mutateFile('walks-1-of-2/summary.json', (b) => {
+    const s = JSON.parse(b)
+    return JSON.stringify({ ...s, again: [{ ...s.again[0], same: 'false' }] })
+  }, /no walk came out the same/)
+})
+
+test('reload prefix, recorded reload count, pre-resume summary verification, and crash recovery', (t) => {
+  const c = city(t, [A, B, C], {
+    walls: survey(read(A) + read(B) + read(C)),
+    floors: survey(access(A) + access(B) + access(C)),
+    boxes: [[2280, 2480, Y - 3, Y, 3800, 4200, 6]],
+  })
+  c.ok('walls'); c.ok('access')
+
+  // Orphan temp file left by SIGKILL before part.json rename does not wedge the shard.
+  mkdirSync(c.at('out/walks-1-of-2'), { recursive: true })
+  writeFileSync(c.at('out/walks-1-of-2/part.json.99999.tmp'), '{"partial":')
+  assert.equal(c.run('walks', '--part', '1/2', '--again', '2').code, 1)
+  c.ok('walks', '--part', '2/2', '--again', '2')
+  assert.equal(c.run('decide').code, 3)
+
+  // Dropping the first building's reload proof (retaining only the second) or reducing the recorded reload count is refused.
+  const sum1At = c.at('out/walks-1-of-2/summary.json'), sum1Was = readFileSync(sum1At, 'utf8'), sum1 = JSON.parse(sum1Was)
+  assert.deepEqual(sum1.again.map((a) => a.id), [A, B])
+  for (const [again, why] of [
+    [[sum1.again[1]], /reload proof|expected/],
+    [[sum1.again[0]], /reload proof|expected/],
+    [[{ ...sum1.again[0], here: 'true' }, sum1.again[1]], /no walk came out the same/],
+  ]) {
+    writeFileSync(sum1At, JSON.stringify({ ...sum1, again }))
+    const r = c.run('decide')
+    writeFileSync(sum1At, sum1Was)
+    assert.equal(r.code, 1, r.said)
+    assert.match(r.said, why)
+    assert.ok(!existsSync(c.at('out/decision.json')))
+  }
+  assert.equal(c.run('decide', '--again', '3').code, 1)
+  assert.equal(c.run('decide', '--again', '2').code, 3)
+  // Mismatched --again across shards is refused.
+  const part2At = c.at('out/walks-2-of-2/part.json'), part2Was = readFileSync(part2At, 'utf8')
+  writeFileSync(part2At, JSON.stringify({ ...JSON.parse(part2Was), again: 1 }))
+  assert.match(c.run('decide').said, /recorded again=1, expected 2/)
+  writeFileSync(part2At, part2Was)
+
+  // Tampering with a previously summarized walk before resuming is refused instead of silently re-hashed.
+  const log1At = c.at('out/walks-1-of-2/walks.jsonl'), log1Was = readFileSync(log1At, 'utf8')
+  const [lineA, lineB] = log1Was.trim().split('\n')
+  const partialLog = `${lineA}\n`
+  writeFileSync(log1At, partialLog)
+  writeFileSync(sum1At, JSON.stringify({ ...sum1, log: sha(partialLog), walked: 1, left: 1, again: [] }))
+  // Mutate the summarized walk record (e.g. ticks) and try to resume -> refused!
+  writeFileSync(log1At, `${JSON.stringify({ ...JSON.parse(lineA), ticks: JSON.parse(lineA).ticks + 1 })}\n`)
+  const tampered = c.run('walks', '--part', '1/2', '--again', '2')
+  assert.equal(tampered.code, 1)
+  assert.match(tampered.said, /previous summary/)
+
+  // A torn trailing JSONL fragment after a valid summarized prefix is refused by decide, trimmed on resume, and completes cleanly.
+  writeFileSync(log1At, `${partialLog}{"id":"${B}","outcome":"bloc`)
+  assert.equal(c.run('decide').code, 1)
+  assert.equal(c.run('walks', '--part', '1/2', '--again', '2').code, 1)
+  assert.equal(c.run('decide', '--again', '2').code, 3)
+  assert.deepEqual(readFileSync(log1At, 'utf8').trim().split('\n').map((l) => JSON.parse(l).id), [A, B])
+  assert.ok(lineB.length > 0)
 })
