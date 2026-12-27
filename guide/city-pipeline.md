@@ -353,6 +353,17 @@ One bad row refuses the whole section. Every tier must be a simple ring inside i
 
 For a fitted interior, number the window sides from the start of the building's outline. The position of that outline in the tile's vertex table can change across a seam. The entrance fitter checks the same window spacing that the wall uses at play time.
 
+### Checking a plan on neighbouring tiles
+
+Run the native fitter on the unmodified survey release, with tower rules installed if those towers will be present in play. Start without any floor plans. Supply the landmark placements in world cells, one `sort x z foot turn` per line, with the angle in microradians.
+
+```sh
+cargo run --release --manifest-path engine/core/Cargo.toml --example fit_rooms -- \
+  "$BAY" "$RULES" "$PLACEMENTS" "$PLANS" --copies < "$CANDIDATES" > "$ROUTES"
+```
+
+Each input line gives the outline key in hex, its zero-based row in that tile, the occupied roof elevation in cells and the path to the tile. Put the primary row of each building first, then its other copies. Group each part by tile to read each tile once per part. The fitter tries the entrance and stair on the primary row. If the stair stops under a lower wing, it looks for a position with room for another storey. On the remaining copies it places the exact same record. A different door or floor plan excludes the entire building. The routes file has one result per key, including a reason for each refusal. The release build still checks the selected keys against the full survey.
+
 ### Walking the fitted buildings
 
 `engine/test/walk-buildings.mjs` (#2580) walks the page's own player through every building that `engine/core/examples/fit_rooms.rs` found a way into. It opens a finished build with the core that made it and streams tiles as a shared world does, checking each against the manifest. The player starts on the approach outside, goes in at the door, climbs every flight to the top landing and walks back out. They are put down once. A jump, a push or a move by anything but their feet voids the walk.

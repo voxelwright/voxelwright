@@ -328,6 +328,12 @@ impl Plan {
         self.top
     }
 
+    /// The street and the rear of a wing can have different ground and
+    /// ceiling heights. Only the occupied rows can have clear sash glass.
+    pub(super) fn occupied_at(&self, y: i32) -> bool {
+        self.ground < y && y < self.roof
+    }
+
     pub(super) fn floor_y(&self, floor: i32) -> Option<i32> {
         match floor {
             0 => Some(self.ground),

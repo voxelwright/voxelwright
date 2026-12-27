@@ -54,7 +54,29 @@ impl Pack {
     /// each drop. Measured towers already have exact walls on all tiers.
     pub(super) fn adjoining_roof(&self, bi: usize, p: &Probe, x: i32, z: i32, here: i32) -> i32 {
         let b = &self.buildings[bi];
-        if p.far < 3.0 || b.tower().is_some() {
+        if p.far < 3.0 {
+            return i32::MAX;
+        }
+        // An earlier survey row takes precedence in an overlap. An
+        // inside column on our side of that cut needs a full party wall
+        // even when both roofs agree. The near index includes a margin
+        // wider than one column, so it also contains those neighbours.
+        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        for &i in self.near.get(patch) {
+            if i as usize == bi {
+                break;
+            }
+            let other = &self.buildings[i as usize];
+            if x < other.low[0] - 1 || x > other.high[0] || z < other.low[1] - 1 || z > other.high[1] || !other.stands() {
+                continue;
+            }
+            if [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)].into_iter()
+                .any(|(a, c)| self.point_inside(other, a, c))
+            {
+                return i32::MIN;
+            }
+        }
+        if b.tower().is_some() {
             return i32::MAX;
         }
         let mut low = here;
@@ -64,7 +86,7 @@ impl Pack {
             let h = if let Some(ev) = self.eval_fitted_roof(bi, nx, nz, 2.0, 1) {
                 ev.roof
             } else if p.far >= 16.0 {
-                self.top(nx, nz).unwrap_or_else(|| self.roof_raster(b, nx, nz))
+                self.roof_raster(b, nx, nz)
             } else {
                 // At an eave the same raster can mean two different
                 // heights. Resolve the neighbour's own edge and grade.
@@ -3392,6 +3414,8 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 && slope_reaches_wall(b, p, size, *pitched, *roof - *wall_top);
             let cell = if mid > *roof {
                 0
+            } else if *lower_roof == i32::MIN {
+                b.wall
             } else if let Some(tower) = b.tower().filter(|tower| mid > tower.source.tiers[0].top) {
                 tower.surface(b, *stack, x, mid, z, size, *roof)
                     .or_else(|| b.rooms()?.plan.cell(x, mid, z, size, f32::MAX))

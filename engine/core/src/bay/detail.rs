@@ -592,7 +592,16 @@ impl Building {
 
 #[inline]
 pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32) -> Option<WindowBay> {
-    opening_layout(b, p, up, top, over_ground, b.has_rooms())
+    let rooms = b.rooms();
+    let w = opening_layout(b, p, up, top, over_ground, rooms.is_some())?;
+    if let Some(r) = rooms && w.door == 0 {
+        // Keep a whole sash together, including the separate trim pass.
+        let bottom = b.base + up - w.fy;
+        if !r.plan.occupied_at(bottom + w.eff_foot) || !r.plan.occupied_at(bottom + w.eff_head - 1) {
+            return None;
+        }
+    }
+    Some(w)
 }
 
 /// The fitter checks for overlapping windows before the building owns
@@ -1109,6 +1118,9 @@ fn corner_turret_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
 /// Synthetic 3D bay-window projection in `What::By` for flat-fronted street walls (#834, #1407, #2580).
 /// Dispatches cleanly across `Canted`, `Square`, `Round`, and `Turret` bay forms.
 pub(super) fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, size: i32) -> Option<Kind> {
+    if b.rooms().is_some_and(|r| !r.plan.occupied_at(b.base + up)) {
+        return None;
+    }
     if b.traits.bay_form == BayForm::Turret {
         return corner_turret_at(b, p, up, top, street_y, size);
     }
@@ -1336,6 +1348,9 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
     let dark = kind(PLASTER, grey(13));
     let storey = b.storey;
     let wall = wall_at(b, over_ground);
+    if b.rooms().is_some_and(|r| !r.plan.occupied_at(b.base + up)) {
+        return wall;
+    }
     if b.special == 1 {
         // The tower: flutes up its shaft, and under its top an arcade of open arches with the dark behind.
         let round = p.round as i32;

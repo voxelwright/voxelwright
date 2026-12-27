@@ -378,6 +378,15 @@ fn two_seams_with_the_same_outline_cannot_put_the_stair_on_different_floors() {
     // Each copy would pass by itself. Compare the actual fitted plan
     // whatever order the manifest lists the two tiles in.
     for (first, second) in [(&raw, &shifted), (&shifted, &raw)] {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let first = admission::SurveyTile::read(first).unwrap();
+            let second = admission::SurveyTile::read(second).unwrap();
+            let a = first.placement(0, &plan).unwrap();
+            assert!(first.placement(0, &plan).unwrap() == a);
+            assert!(second.placement(0, &plan).unwrap() != a);
+            assert_eq!(second.placement(1, &plan).err(), Some("missing-row"));
+        }
         assert_eq!(rules(&on), 0);
         stage(first);
         assert_eq!(check_building_tile(), 0);
@@ -507,5 +516,112 @@ fn a_lower_wing_needs_a_wall_between_its_roof_and_the_upper_rooms() {
             }
         }
     }
+    reset();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_low_court_must_not_cut_the_stair_off_from_a_full_height_wing() {
+    reset();
+    let (raw, row) = survey();
+    let mut tile = admission::SurveyTile::read(&raw).unwrap();
+    tile.0.roofs.clear();
+    for j in 50..70 {
+        tile.0.top[j * 128 + 50..j * 128 + 70].fill(200);
+    }
+    let candidate = tile.fit(row.key, 0, 260).expect("a stair fits at either end of this front");
+    assert_eq!(candidate.row.roof, 260, "the centre only reaches the courtyard roof");
+    assert_eq!(candidate.floors.len(), 4);
+    assert!(candidate.row.core.is_some());
+    reset();
+}
+
+#[test]
+fn a_low_roof_or_raised_sill_cannot_put_glass_against_solid_fill() {
+    reset();
+    let (raw, mut row) = survey();
+    // Simulate a plan ending at a rear wing while the front continues.
+    // Its entrance is also a floor above the downhill end of the frontage.
+    row.floor = 172;
+    row.roof = 232;
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[row]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    stage(&raw);
+    assert_eq!(load(), 1);
+    assert!(STATE.with(|s| s.packs.borrow()[0].buildings[0].has_rooms()));
+    let mut windows = 0;
+    for y in [156, 186, 216, 249] {
+        for x in 211..390 {
+            for z in 190..203 {
+                let k = read(x, y, z);
+                if material(k) == GLASS {
+                    assert!((173..232).contains(&y), "pane against the foundation or attic at {x} {y} {z}");
+                    windows += 1;
+                }
+            }
+        }
+    }
+    assert!(windows > 40, "windows of the occupied floors disappeared");
+    reset();
+}
+
+#[test]
+fn a_neighbours_lower_roof_cannot_take_the_side_off_a_room() {
+    use crate::roofs::{FittedRoof, RoofKind};
+    reset();
+    let (raw, row) = survey();
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[row]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    stage(&raw);
+    assert_eq!(load(), 1);
+    STATE.with(|s| {
+        let mut packs = s.packs.borrow_mut();
+        let pack = &mut packs[0];
+        // Survey overlaps west of x = 220. The low building wins those
+        // columns because its row comes first in the tile index.
+        let mut other = pack::read(&raw).unwrap().buildings.remove(0);
+        other.first = pack.verts.len();
+        other.low = [140, 250];
+        other.high = [220, 350];
+        pack.verts.extend([[140, 250, 3], [220, 250, 1], [220, 350, 1], [140, 350, 5]]);
+        pack.edge_len.extend([80., 100., 80., 100.]);
+        pack.buildings.insert(0, other);
+        let flat = |height| FittedRoof { kind: RoofKind::Flat { height, parapet_h: 0 }, max_h: height, ..FittedRoof::SCAN };
+        pack.roofs = vec![flat(180), flat(260)];
+        let n = (pack.pw * pack.pw) as usize;
+        pack.near = pack::PatchIndex::build(n, |put| {
+            for i in 0..n {
+                put(i, 0);
+                put(i, 1);
+            }
+        });
+    });
+    bump_gen();
+    for z in 270..330 {
+        assert_eq!(read(219, 219, z), 0, "the lower neighbour owns the column");
+        assert_ne!(read(220, 219, z), 0, "open onto the next roof at {z}");
+    }
+    reset();
+}
+
+#[test]
+fn a_discarded_low_sample_does_not_make_an_interior_wall() {
+    reset();
+    let (raw, row) = survey();
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[row]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    stage(&raw);
+    assert_eq!(load(), 1);
+    let before = read(239, 218, 277);
+    assert_eq!(before, 0, "expected an unoccupied part of the room");
+    STATE.with(|s| {
+        let mut packs = s.packs.borrow_mut();
+        let p = &mut packs[0];
+        p.roofs.clear();
+        p.top[55 * 128 + 48] = 159;
+        assert_eq!(p.roof_raster(&p.buildings[0], 240, 277), 260);
+    });
+    bump_gen();
+    assert_eq!(read(239, 218, 277), before, "the riser must use the repaired roof too");
     reset();
 }

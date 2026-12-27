@@ -55,7 +55,7 @@ pub(super) struct Entrance {
 impl Entrance {
     /// Compare geometry and materials. A tile-local vertex offset and
     /// the palette chosen from neighbouring houses are not dimensions.
-    #[cfg(feature = "offline-tools")]
+    #[cfg(any(feature = "offline-tools", not(target_arch = "wasm32")))]
     pub(super) fn for_comparison(&mut self, first: usize) {
         self.side -= first as u32;
         for k in [&mut self.wall, &mut self.trim, &mut self.glass] {

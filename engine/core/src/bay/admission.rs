@@ -8,6 +8,12 @@ use super::*;
 
 pub struct SurveyTile(pub(super) Pack);
 
+/// The actual geometry recovered from one tile, with the tile's vertex
+/// offset and local paint tints removed. The baked record alone cannot
+/// tell whether the same door and stair were placed on both copies.
+#[derive(PartialEq)]
+pub struct Placement(Rooms);
+
 pub struct Candidate {
     pub row: PlanRecord,
     pub floors: Vec<i32>,
@@ -67,6 +73,21 @@ impl SurveyTile {
         Some(Self(pack))
     }
 
+    /// Replay the finished record just as a tile does. No new stair search
+    /// or fallback is allowed on the other side of a seam.
+    pub fn placement(&self, bi: usize, row: &PlanRecord) -> Result<Placement, &'static str> {
+        let b = self.0.buildings.get(bi).ok_or("missing-row")?;
+        if crate::houses::record::key(b.low, b.high) != row.key {
+            return Err("wrong-key");
+        }
+        if !b.stands() || b.over_tunnel() {
+            return Err("copy-reserved");
+        }
+        let mut rooms = Rooms::fit(&self.0, b, row).ok_or("copy-layout")?;
+        rooms.door.for_comparison(b.first);
+        Ok(Placement(rooms))
+    }
+
     /// A candidate has to fit the real entrance, clear the terrain and
     /// retain headroom throughout the stair, including both landings.
     pub fn fit(&self, key: u64, bi: usize, survey_roof: i32) -> Result<Candidate, &'static str> {
@@ -100,6 +121,46 @@ impl SurveyTile {
                 let Ok(candidate) = fit(Some(mid), tier.top.min(survey_roof)) else { continue };
                 if best.as_ref().ok().is_none_or(|old| old.floors.len() < candidate.floors.len()) {
                     best = Ok(candidate);
+                }
+            }
+        }
+        // The first working door can lead to a staircase under a low
+        // courtyard. Prefer another stair if it reaches an extra storey
+        // in the higher wing. Never chase a high return above a flat roof.
+        if let Ok(old) = &mut best {
+            let pitch = b.storey.max(plan::CLEAR);
+            let next = *old.floors.last().unwrap() + pitch + plan::CLEAR;
+            if next <= survey_roof {
+                let mut higher = Vec::new();
+                for core in plan::alternative_cores(b, own, survey_roof) {
+                    let [x, z] = core;
+                    let q = pack.probe(b, x, z);
+                    if !q.inside || q.far < 15.0 {
+                        continue;
+                    }
+                    let cap = if let Some(shape) = b.tower() {
+                        shape.stack(x, z, 1).0
+                    } else if let Some(roof) = pack.eval_fitted_roof(bi, x, z, q.far, 1) {
+                        roof.roof
+                    } else {
+                        pack.roof_raster(b, x, z)
+                    };
+                    if cap >= next {
+                        higher.push((cap, core));
+                    }
+                }
+                higher.sort_by_key(|(cap, _)| std::cmp::Reverse(*cap));
+                for (cap, core) in higher {
+                    let top = *old.floors.last().unwrap();
+                    if cap.min(survey_roof) < top + pitch + plan::CLEAR {
+                        break;
+                    }
+                    if let Ok(candidate) = fit(Some(core), survey_roof)
+                        && candidate.floors.len() > old.floors.len()
+                        && *candidate.floors.last().unwrap() > top
+                    {
+                        *old = candidate;
+                    }
                 }
             }
         }
