@@ -66,6 +66,10 @@ export class Level {
   roof = -1e9
   /** The same for each quarter of the box round the eye's own sector (which is in all four): -x -z, +x -z, -x +z, +x +z. */
   roofs = [-1e9, -1e9, -1e9, -1e9]
+  /** Clamped eye sector `(sx, sy, sz)` for which `roofs` and `whole` were last computed (#2580). */
+  roofEyeSx = NaN
+  roofEyeSy = NaN
+  roofEyeSz = NaN
   /** The part of the box that is whole: low and high corners in this level's sectors (high exclusive). Empty when low equals high. */
   whole: { low: [number, number, number]; high: [number, number, number] } = { low: [0, 0, 0], high: [0, 0, 0] }
   /**
