@@ -17,7 +17,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { openCity } from './lib/city-core.mjs'
-import { inputsDigest, sha, walkInputs } from './lib/walk-evidence.mjs'
+import { inputsDigest, recordDigest, sha, walkInputs } from './lib/walk-evidence.mjs'
 import { openPlans, visit } from './lib/walker.mjs'
 
 const { values: o } = parseArgs({ options: {
@@ -49,7 +49,7 @@ const inputsAt = join(out, 'inputs.json'), walksAt = join(out, 'walks.jsonl')
 if (existsSync(inputsAt) && readFileSync(inputsAt, 'utf8') !== JSON.stringify(inputs)) { console.error(`${out} holds walks of other inputs: name another folder`); process.exit(2) }
 writeAtomic(inputsAt, JSON.stringify(inputs))
 const existing = existsSync(walksAt) ? readFileSync(walksAt, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []
-if (existing.some((w) => w.inputs !== digest)) { console.error(`${out} holds walks of other inputs: name another folder`); process.exit(2) }
+if (existing.some((w) => w.inputs !== digest || w.proof !== recordDigest(inputs, w))) { console.error(`${out} holds walks of other inputs: name another folder`); process.exit(2) }
 const done = new Map(existing.map((w) => [w.id, w]))
 const asked = plans.filter((p) => !wanted || wanted.has(p.id)), todo = asked.filter((p) => wanted && !o['skip-done'] ? true : !done.has(p.id))
 console.log(`${plans.length} buildings, ${todo.length} to walk at a ${o.pace}; release ${source.release.slice(0, 12)}, core ${inputs.core.slice(0, 12)}; ready in ${((performance.now() - began) / 1000).toFixed(1)} s`)
@@ -58,7 +58,7 @@ const say = (w) => {
   const s = w.stopped
   console.log(`${w.outcome === 'passed' ? 'ok  ' : 'FAIL'} ${w.id} ${w.floors} floors, up ${(w.climb / 10).toFixed(1)} m, ${(w.ticks / 60).toFixed(0)} s walked, ${w.ms} ms${s ? `: ${w.outcome} at ${s.stage}, top landing ${w.top}, feet ${s.feet ?? '-'} toward ${s.toward ?? '-'}, ${s.met ?? 'nothing met'} ${s.at ?? ''} kind ${s.kind ?? '-'}, headroom there ${s.headroom ?? '-'}` : w.cheats ? `: ${w.cheats}` : ''}`)
 }
-const walked = async (plan) => { const t0 = performance.now(), w = await visit(core, plan, { pace: o.pace, stream }); return { ...w, inputs: digest, ms: Math.round(performance.now() - t0) } }
+const walked = async (plan) => { const t0 = performance.now(), w = await visit(core, plan, { pace: o.pace, stream }), row = { ...w, ms: Math.round(performance.now() - t0) }; return { ...row, inputs: digest, proof: recordDigest(inputs, row) } }
 const until = began + Number(o.seconds) * 1000
 let left = 0
 for (const plan of todo) {

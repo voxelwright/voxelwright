@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { copyRows, parsePart, planRows, readSurvey, readWalks, routeRows, surveyLimits, tilesOf, walkPartitions } from './keep-buildings.mjs'
-import { sha } from './lib/walk-evidence.mjs'
+import { recordDigest, sha } from './lib/walk-evidence.mjs'
 
 const here = import.meta.dirname, WASM = resolve(process.env.CORE_WASM || join(here, '../page/core.wasm')), Y = 2400
 const keyOf = (west, north, wide, deep) => ((BigInt(west + (1 << 20)) << 43n) | (BigInt(north + (1 << 20)) << 22n) | (BigInt(wide) << 11n) | BigInt(deep)).toString(16).padStart(16, '0')
@@ -685,10 +685,10 @@ test('reload prefix, recorded reload count, pre-resume summary verification, and
   assert.equal(c.run('walks', '--part', '1/2', '--again', '2').code, 1)
   assert.equal(c.run('decide', '--again', '2').code, 3)
 
-  // Non-boolean returned / settled.grounded flags are refused even with a recomputed log hash.
-  const passA = JSON.parse(lineA)
+  // Non-boolean returned / settled.grounded flags are refused even with a recomputed record proof and log hash.
+  const passA = JSON.parse(lineA), inputs1 = JSON.parse(readFileSync(c.at('out/walks-1-of-2/inputs.json'), 'utf8'))
   for (const bad of [{ ...passA, returned: 'false' }, { ...passA, settled: { grounded: 'false' } }]) {
-    const forgedLog = `${JSON.stringify(bad)}\n${lineB}\n`
+    const forgedLog = `${JSON.stringify({ ...bad, proof: recordDigest(inputs1, bad) })}\n${lineB}\n`
     const curSum = readFileSync(sum1At, 'utf8')
     writeFileSync(log1At, forgedLog)
     writeFileSync(sum1At, JSON.stringify({ ...JSON.parse(curSum), log: sha(forgedLog) }))
@@ -730,4 +730,60 @@ test('reload prefix, recorded reload count, pre-resume summary verification, and
   const injected = fresh.run('walks', '--part', '1/2')
   assert.equal(injected.code, 1, injected.said)
   assert.match(injected.said, /other inputs|stale/)
+
+  // Copying A's genuine record with only id changed to B after --seconds 0 is refused on resume (both raw and with recomputed proof).
+  const sameRelease = city(t, [A, B, C], {
+    walls: survey(read(A) + read(B) + read(C)),
+    floors: survey(access(A) + access(B) + access(C)),
+    boxes: [[2280, 2480, Y - 3, Y, 3800, 4200, 6]],
+  })
+  sameRelease.ok('walls'); sameRelease.ok('access')
+  assert.equal(sameRelease.run('walks', '--part', '1/2').code, 1)
+  const genuineA = JSON.parse(readFileSync(sameRelease.at('out/walks-1-of-2/walks.jsonl'), 'utf8').split('\n')[0])
+  const sameInputs = JSON.parse(readFileSync(sameRelease.at('out/walks-1-of-2/inputs.json'), 'utf8'))
+  rmSync(sameRelease.at('out/walks-1-of-2'), { recursive: true, force: true })
+  assert.equal(sameRelease.run('walks', '--part', '1/2', '--seconds', '0').code, 3)
+  writeFileSync(sameRelease.at('out/walks-1-of-2/walks.jsonl'), `${JSON.stringify(genuineA)}\n${JSON.stringify({ ...genuineA, id: B })}\n`)
+  const cloned = sameRelease.run('walks', '--part', '1/2')
+  assert.equal(cloned.code, 1, cloned.said)
+  assert.match(cloned.said, /other inputs/)
+  const reproved = { ...genuineA, id: B, proof: recordDigest(sameInputs, { ...genuineA, id: B }) }
+  writeFileSync(sameRelease.at('out/walks-1-of-2/walks.jsonl'), `${JSON.stringify(genuineA)}\n${JSON.stringify(reproved)}\n`)
+  const clonedReproved = sameRelease.run('walks', '--part', '1/2')
+  assert.equal(clonedReproved.code, 1, clonedReproved.said)
+  assert.match(clonedReproved.said, /did not go all the way/)
+
+  // Malformed landing ticks (string "0.5", reversed string ticks) and wrong settled floor height are refused even with recomputed proof.
+  for (const bad of [
+    { ...passA, reached: [['up', 0, Y, '0.5']] },
+    { ...passA, settled: { ...passA.settled, feet: [passA.settled.feet[0], Y + 10, passA.settled.feet[2]] } },
+  ]) {
+    const forged = { ...bad, proof: recordDigest(inputs1, bad) }
+    const forgedLog = `${JSON.stringify(forged)}\n${lineB}\n`
+    const curSum = readFileSync(sum1At, 'utf8')
+    writeFileSync(log1At, forgedLog)
+    writeFileSync(sum1At, JSON.stringify({ ...JSON.parse(curSum), log: sha(forgedLog) }))
+    const r = c.run('decide', '--again', '2')
+    writeFileSync(log1At, `${lineA}\n${lineB}\n`)
+    writeFileSync(sum1At, curSum)
+    assert.equal(r.code, 1, r.said)
+    assert.match(r.said, /did not go all the way/)
+  }
+  // Reversed string ticks in readWalks unit check (multi-floor).
+  const unitInputs = { core: 'c', release: 'r', pace: 'walk', walker: 'w' }, up = Y + 30
+  const twoFloor = routeRows(routeOf(A, 1000, [Y - 1, up - 1]), new Map([[A, rows.get(A)]]))
+  const strTick = { id: A, floors: 2, climb: 30, pace: 'walk', outcome: 'passed', top: 1, returned: true, ticks: 900, lowest: 21, settled: { grounded: true, feet: [1000.5, up, 4010.5] }, reached: [['up', 0, Y, '100'], ['up', 1, up, '2'], ['down', 0, Y, '3']] }
+  const strLog = `${JSON.stringify(strTick)}\n`
+  assert.throws(() => readWalks({ inputs: unitInputs, log: strLog, summary: { inputs: unitInputs, log: sha(strLog), left: 0, buildings: 1, walked: 1, again: [{ here: true, wentAway: true, returned: true, same: true }] } }, unitInputs, twoFloor), /did not go all the way/)
+
+  // Invalid --pace and mismatched sibling --again fail before creating a shard directory so a corrected retry succeeds.
+  const opts = city(t, [A, B], { walls: survey(read(A) + read(B)), floors: survey(access(A) + access(B)) })
+  opts.ok('walls'); opts.ok('access')
+  assert.match(opts.run('walks', '--part', '1/2', '--pace', 'wakl').said, /no pace wakl/)
+  assert.ok(!existsSync(opts.at('out/walks-1-of-2')))
+  opts.ok('walks', '--part', '1/2', '--again', '2')
+  assert.match(opts.run('walks', '--part', '2/2').said, /already used --again 2/)
+  assert.ok(!existsSync(opts.at('out/walks-2-of-2')))
+  assert.equal(opts.run('walks', '--part', '2/2', '--again', '2').code, 1)
+  assert.equal(opts.run('decide', '--again', '2').code, 3)
 })

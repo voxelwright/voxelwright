@@ -27,8 +27,8 @@ import { ground } from '../ground.mjs'
 import { checkBuildingIdentity } from '../sf/building-release.mjs'
 import { placeLandmarks } from '../sf/landmarks.mjs'
 import { rulesFile } from '../sf/place-rules.mjs'
-import { cityFiles, inputsDigest, sha, walkInputs } from './lib/walk-evidence.mjs'
-import { LEVEL, PATCH, openPlans, yardWays } from './lib/walker.mjs'
+import { cityFiles, inputsDigest, recordDigest, sha, walkInputs } from './lib/walk-evidence.mjs'
+import { LEVEL, PATCH, PUSH, openPlans, yardWays } from './lib/walker.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const fail = (why) => { throw new Error(why) }
@@ -195,13 +195,17 @@ const STOPS = ['blocked', 'tight', 'steering', 'height', 'start', 'cheat']
  * Whether a walk from a door on open ground began at the kerb, came along every place of the way before it went in, and after it
  * was out again along all of them back to where it began. `trod` is what the walker says of it.
  */
+const finitePoint = (p, n) => Array.isArray(p) && p.length === n && p.every((v) => typeof v === 'number' && Number.isFinite(v))
+
 function fromKerb({ start, trod, reached, ticks }, way) {
-  if (!Array.isArray(trod) || !Array.isArray(start)) return false
+  if (!Array.isArray(trod) || !finitePoint(start, 3)) return false
   const off = ([x, z], [u, v]) => Math.hypot(x - u, z - v), middle = ([x, z]) => [x + 0.5, z + 0.5], began = [start[0], start[2]], last = way.length - 1
   const due = [...way.keys()].slice(0, -1).reverse().map((n) => ['in', n]).concat([...way.keys()].map((n) => ['out', n]))
   return off(began, middle(way[last])) <= PATCH && trod.length === due.length && due.every(([to, n], i) => {
-    const [a, b, x, z, tick] = trod[i], after = to === 'in' ? 0 : reached.at(-1)[3], until = to === 'in' ? reached[0][3] : ticks
-    return a === to && b === n && off([x, z], to === 'out' && n === last ? began : middle(way[n])) <= PATCH && tick >= Math.max(after, trod[i - 1]?.[4] ?? 0) && tick <= until
+    const step = trod[i]
+    if (!Array.isArray(step) || step.length !== 5) return false
+    const [a, b, x, z, tick] = step, after = to === 'in' ? 0 : reached.at(-1)[3], until = to === 'in' ? reached[0][3] : ticks
+    return a === to && b === n && typeof x === 'number' && Number.isFinite(x) && typeof z === 'number' && Number.isFinite(z) && Number.isSafeInteger(tick) && off([x, z], to === 'out' && n === last ? began : middle(way[n])) <= PATCH && tick >= Math.max(after, i ? trod[i - 1][4] : 0) && tick <= until
   })
 }
 
@@ -254,6 +258,11 @@ export function walkPartitions(due, routes, of) {
   return parts
 }
 
+function parsePace(pace) {
+  if (typeof pace !== 'string' || !(pace in PUSH)) fail(`no pace ${pace}: ${Object.keys(PUSH).join(', ')}`)
+  return pace
+}
+
 function parseAgain(raw, fallback = 1) {
   if (raw === undefined) return fallback
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) fail('--again needs a count')
@@ -264,8 +273,10 @@ function parseAgain(raw, fallback = 1) {
 
 function validateWalkRecord(w, inputs, routes, seen, { expectedSet = null, digest = inputsDigest(inputs), requireInputs = false, label = 'the walks' } = {}) {
   if (!w || typeof w !== 'object' || Array.isArray(w)) fail(`a walk in ${label} cannot be read`)
-  if (requireInputs ? w.inputs !== digest : (w.inputs !== undefined && w.inputs !== digest)) fail(`a walk of ${w.id ?? 'unknown'} in ${label} stood on other inputs`)
-  const { floors, way: yard } = routes.get(w.id) ?? fail(`a walk of ${w.id}, which has no plan`)
+  if (requireInputs ? (w.inputs !== digest || w.proof !== recordDigest(inputs, w)) : ((w.inputs !== undefined && w.inputs !== digest) || (w.proof !== undefined && w.proof !== recordDigest(inputs, w)))) {
+    fail(`a walk of ${w.id ?? 'unknown'} in ${label} stood on other inputs`)
+  }
+  const route = routes.get(w.id) ?? fail(`a walk of ${w.id}, which has no plan`), { floors, way: yard } = route
   if (seen.has(w.id)) fail(`${w.id} was walked twice: name another folder and walk it once`)
   if (expectedSet && !expectedSet.has(w.id)) fail(`${w.id} does not belong in ${label}`)
   if (w.pace !== inputs.pace || w.floors !== floors.length || w.climb !== floors.at(-1) - floors[0]) fail(`the walk of ${w.id} is not of its route`)
@@ -276,8 +287,16 @@ function validateWalkRecord(w, inputs, routes, seen, { expectedSet = null, diges
   }
   // Up to every landing and down again, on its own floor each time, and back in the street.
   const way = [...floors.map((y, n) => ['up', n, y]), ...floors.map((y, n) => ['down', n, y]).slice(0, -1).reverse()]
-  const went = Number.isSafeInteger(w.ticks) && w.ticks >= 0 && w.reached?.length === way.length && way.every(([to, n, y], i) => { const [a, b, feet, tick] = w.reached[i]; return a === to && b === n && Math.abs(feet - y - 1) <= LEVEL && tick > (w.reached[i - 1]?.[3] ?? 0) && tick <= w.ticks })
-  if (w.stopped !== undefined || w.cheats !== undefined || w.returned !== true || w.settled?.grounded !== true || w.top !== floors.length - 1 || !went || typeof w.lowest !== 'number' || !Number.isFinite(w.lowest)) fail(`the walk of ${w.id} says it passed and did not go all the way`)
+  const went = Number.isSafeInteger(w.ticks) && w.ticks >= 0 && Array.isArray(w.reached) && w.reached.length === way.length && way.every(([to, n, y], i) => {
+    const step = w.reached[i]
+    if (!Array.isArray(step) || step.length !== 4) return false
+    const [a, b, feet, tick] = step
+    return a === to && b === n && typeof feet === 'number' && Number.isFinite(feet) && Math.abs(feet - y - 1) <= LEVEL && Number.isSafeInteger(tick) && tick > (i ? w.reached[i - 1][3] : 0) && tick <= w.ticks
+  })
+  const settledOk = w.settled && typeof w.settled === 'object' && w.settled.grounded === true && ((!requireInputs && w.settled.feet === undefined) || (finitePoint(w.settled.feet, 3) && Math.abs(w.settled.feet[1] - (floors.at(-1) + 1)) <= LEVEL))
+  const parts = route.line.split(' '), approach = [Number(parts[3]), Number(parts[4])]
+  const startOk = yard || !requireInputs || (finitePoint(w.start, 3) && Math.hypot(w.start[0] - (approach[0] + 0.5), w.start[2] - (approach[1] + 0.5)) <= PATCH)
+  if (w.stopped !== undefined || w.cheats !== undefined || w.returned !== true || !settledOk || !startOk || w.top !== floors.length - 1 || !went || typeof w.lowest !== 'number' || !Number.isFinite(w.lowest)) fail(`the walk of ${w.id} says it passed and did not go all the way`)
   if (yard && !fromKerb(w, yard)) fail(`the walk of ${w.id} says it passed and did not go from the kerb and back to it`)
   return w.lowest >= BODY ? null : 'walk: no headroom'
 }
@@ -579,6 +598,7 @@ function verifyBeforeResume(dir, expectedInputs, expectedKeys, routes, { label, 
 
 /** One decision for every plan. Throws where the evidence cannot carry one. */
 export async function decide(city, { out, core, fitter, pace = 'walk', again = null }) {
+  parsePace(pace)
   if (again !== null && (!Number.isSafeInteger(again) || again < 1)) fail('--again must be at least 1')
   const { reasons, survey } = readRecords(city, out), due = toWalk(reasons), entries = walkEntries(out)
   let walks = null
@@ -671,6 +691,7 @@ async function main() {
   const city = await openEvidence(o)
   if (step === 'walls' || step === 'access') { console.log(record(step, city, { ...o, out })); return 0 }
   if (step === 'walks') {
+    parsePace(o.pace)
     const due = toWalk(readRecords(city, out).reasons)
     if (!due.length) { console.log('every building is held already: nothing to walk'); return 0 }
     const entries = walkEntries(out), again = parseAgain(o.again, 1), more = ['pace', 'seconds', 'again'].flatMap((name) => (o[name] ? [`--${name}`, o[name]] : []))
@@ -692,6 +713,17 @@ async function main() {
     const parts = walkPartitions(due, city.routes, of), ordered = parts.flat(), partKeys = parts[n - 1]
     const name = `walks-${n}-of-${of}`, dir = at(name), metaAt = join(dir, 'part.json'), keysAt = join(dir, 'to-walk.txt')
     const { meta, keysText } = partMeta(city, walks, ordered, partKeys, [n, of], again)
+    for (const sibling of entries.parts) {
+      if (sibling.n === n) continue
+      const sibMetaAt = join(at(sibling.name), 'part.json')
+      if (!existsSync(sibMetaAt)) continue
+      const sib = JSON.parse(readFileSync(sibMetaAt, 'utf8'))
+      if (sib.inputs?.pace !== o.pace) fail(`part ${sibling.n}/${sibling.of} already used pace ${sib.inputs?.pace}, not ${o.pace}`)
+      if (sib.again !== again) fail(`part ${sibling.n}/${sibling.of} already used --again ${sib.again}, not ${again}`)
+      stale(sibMetaAt, sib.city, meta.city)
+      stale(sibMetaAt, sib.inputs, meta.inputs)
+      if (sib.due !== meta.due) fail(`${sibMetaAt} was assigned from another due list`)
+    }
     cleanTemps(dir)
     if (existsSync(metaAt)) {
       checkPartMeta(metaAt, JSON.parse(readFileSync(metaAt, 'utf8')), meta)
