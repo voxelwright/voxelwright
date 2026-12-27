@@ -31,6 +31,23 @@ test('accept the native writer output only for its own source, digest and core',
   const read = () => buildingRules(file, source, rules, wasm)
   put(towers)
   assert.deepEqual(read(), Buffer.concat([rules, towers]))
+  // Native writer for the very same synthetic outline. A single building may
+  // have both sections, and either can ship independently.
+  const plans = Buffer.from('QlBMMQEAAADIQAYyAEQGgHOVbdjtTCCEjAAFAg==', 'base64')
+  const both = JSON.parse(readFileSync(file, 'utf8'))
+  both.plans = { file: 'plans.bin', sha256: sha(plans) }
+  writeFileSync(join(dir, 'plans.bin'), plans)
+  writeFileSync(file, JSON.stringify(both))
+  assert.deepEqual(read(), Buffer.concat([rules, towers, plans]))
+  delete both.towers
+  writeFileSync(file, JSON.stringify(both))
+  assert.deepEqual(read(), Buffer.concat([rules, plans]))
+  writeFileSync(join(dir, 'plans.bin'), Buffer.concat([plans, plans]))
+  assert.throws(read, /changed since selection/)
+  both.plans.sha256 = sha(Buffer.concat([plans, plans]))
+  writeFileSync(file, JSON.stringify(both))
+  assert.throws(read, /core refused/)
+  put(towers)
   assert.throws(() => buildingRules(file, sha('other'), rules, wasm), /another survey/)
   writeFileSync(join(dir, 'towers.bin'), 'replacement')
   assert.throws(read, /changed since selection/)

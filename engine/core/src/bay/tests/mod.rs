@@ -1,3 +1,5 @@
+mod door_trim;
+mod occupied;
 mod towers;
 mod shop_rules;
 mod period;
@@ -1397,7 +1399,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     // Living green roofs and glass roofs render as GRASS / GLASS rather than grey ROOFING shingles.
     let c_green = Column {
         g: 100, road_top4: None, ground: kind(GRASS, OWN), kerb: 0,
-        what: What::In(&b, p, RoofColumn { roof: 180, tint: colour(8, 5), pitched: false, wall_top: 180, step_below: i32::MAX, step_far: 1e9, stack: Default::default() }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        what: What::In(&b, p, RoofColumn { lower_roof: i32::MAX, street: 100, roof: 180, tint: colour(8, 5), pitched: false, wall_top: 180, step_below: i32::MAX, step_far: 1e9, stack: Default::default() }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
     };
     assert_eq!(material(kind_at(&c_green, 10, 180, 10, 1)), GRASS);
     // 2-story Outer Sunset house (5.9 m tall, storey 34): floor 1 must get real GLASS windows below its cornice,
@@ -1414,7 +1416,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     let p_setback = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 18.0, along: 22.0, round: 22.0, long: 48.0, looks: 3, side: 1, on: [22.0, 0.0] };
     let c_setback = Column {
         g: 585, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 0,
-        what: What::In(&sunset, p_setback, RoofColumn { roof: 643, tint: 0, pitched: false, wall_top: 643, step_below: 611, step_far: 1.6, stack: Default::default() }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        what: What::In(&sunset, p_setback, RoofColumn { lower_roof: i32::MAX, street: 585, roof: 643, tint: 0, pitched: false, wall_top: 643, step_below: 611, step_far: 1.6, stack: Default::default() }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
     };
     let setback_glass = (619..643).filter(|&y| material(kind_at(&c_setback, 22, y, 18, 1)) == GLASS).count();
     assert!(setback_glass >= 8, "stepped-back 2nd floor behind wing should have windows, got {setback_glass}");
@@ -6635,7 +6637,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         fixtures_near: PatchIndex::default(),
         skybridges: Vec::new(),
         restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(),
-        pw: 1, lows: vec![100], highs: vec![200], form_caps: Vec::new(), coarse_roofs: Default::default(), bw: 1,
+        pw: 1, lows: vec![100], highs: vec![200], form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };
     // Crown sits slightly offset from trunk (105..120, 95..115), leaving (100, 100) without CANOPY.
@@ -6714,7 +6716,7 @@ fn clean_ground_heals_road_and_plaza_sinkholes_but_keeps_hills_and_tunnels() {
         verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], form_caps: Vec::new(), coarse_roofs: Default::default(), bw: 1,
+        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };
     // 1. Enclosed 8x8 m road crater (like 5th St Powell BART sinkhole: 100 -> 14 -> 100) + narrow sidewalk trench.
@@ -6763,7 +6765,7 @@ fn level_street_mounds_flattens_compact_lumps_without_potholes_and_preserves_sf_
             verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-            skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], form_caps: Vec::new(), coarse_roofs: Default::default(), bw: 1,
+            skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 1,
             roofs: Vec::new(), roof_boxes: Vec::new(),
         }
     };
@@ -7171,7 +7173,7 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
         under_leaf_road: Vec::new(), walls: Vec::new(), buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![100], highs: vec![200], form_caps: Vec::new(), coarse_roofs: Default::default(), bw: 1,
+        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![100], highs: vec![200], form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };
     clean_sidewalks(&mut p);

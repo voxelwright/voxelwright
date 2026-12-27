@@ -274,6 +274,22 @@ $PY engine/bay/city_traits.py --mode calibrated \
 
 `Noe Valley` (matched via both neighbourhood polygons and DataSF street `areas`) and every repeatable `--holdout-neighbourhood` are unconditionally protected from `--priors-model` `trained_on`, `--observations`, and `--views-dir` leakage: even under `--mode calibrated`, held-out buildings receive strictly open-data `priors-only` traits with survey-colour preservation (`wall_ci == 0`), or are omitted altogether when `--omit-holdouts` is passed. Both `--out` and `--summary` refuse paths inside a git repository.
 
+### Ordinary building floor plans
+
+The optional Rust kernel in `bay/plan.rs` fits an entrance and stairwell inside one decoded `BAY1` or `BAYC` outline. It checks the complete approach and stairwell against every ring, including courtyards. Slabs follow the selected front's `ARC1` upper bands or the building's legacy storey spacing. A raised entrance can consume a low band. The same plan yields 10 cm cells for the portal, landings, stairs and rooms on demand.
+
+Run `engine/core/examples/fit_rooms.rs` on an isolated copy of the survey with its existing rules, kerbs, bridges, tunnels, marks and placed landmarks. Supply one source key, tile row, occupied roof height and tile path per candidate. The native reader checks that the row belongs to that key. The input is grouped by tile so the fitter can release each tile as it goes. Keep the refusal table and successful walk routes with the private build. The public section holds the measurements needed to repeat each fit.
+
+The survey peak can belong to a rooftop box. The fitter checks every column of the entrance hall, stair and both landings. It can lower the highest floor to the deck that spans the stair. When a drive or an obstruction blocks the middle of a wall, the offline fitter tries other positions for the door and stair together. The selected centre goes into the rules so a streaming worker makes the same choice without repeating the search. The fitter and the build both exclude tunnel corridors.
+
+A room cut into a bank can sit entirely below the lowest surveyed ground in a sector. Both fresh and streamed sectors preserve the excavation. The recorder uses the actual floor inside the retaining wall to distinguish an underground room from a fall through the floor. Street and vehicle queries keep their usual terrain height.
+
+`bay/entrance.rs` cuts the chosen street door and fits its steps to the pavement. The floor continues into an uphill bank behind the retaining wall. Terrain under the street stays put. An existing uphill porch keeps its original street height, so lowering the floor cannot open a second entrance. The floor covers the old grass within the footprint and blocks garden plants there. Shop sites remain out of this selection until the doors and shop partitions can be verified together.
+
+A building with an active plan uses clear glass. In the fine city only the window, its frame and the actual room sit behind a sill. The dark backing on a sealed wall is absent, including in projecting bays. The page cannot add a sealed room behind a broken pane or stamp one over an adjoining occupied building. Load the matching release before replaying edits. Switching rules in an existing save cannot remove a previously stamped room.
+
+The drawn front is laid out before that door is cut. `frontage::Doorway` reads the finished entrance back, cell by cell, so street faces and city ironwork follow it. A painted stoop, garage, window or balconet that the door replaced goes whole, with its hood and rails. Foundations, belts and cornices stop at both casings, and a bay over a raised door starts above the lintel. A fire escape loses only a landing that hangs in the clear way, drawn and solid cells alike. Loading rules lays the ironwork of resident tiles again whenever a building gains or loses its plan or measured form. Other openings, upper storeys and buildings without a plan keep the same records and fitting ids.
+
 ### Baking HSE1 whole buildings
 
 `engine/bay/bake_houses.py` (#2580) turns San Francisco `BAY1` building footprints, bare-earth terrain heightmaps, lidar eaves, DataSF parcel/assessor/trade/place open data, learned priors (`house_priors.py`), and — in `calibrated` mode on non-holdout neighbourhoods only — verified non-doubtful observations, rectified crop colours (`bake_traits.py`), and optional structured grammar (`house_grammar_vlm.py`) into data-driven 112-byte little-endian `HSE1` whole-building records plus an optional 16-byte/house `HSX2` extended grammar trailer (backward-compatible with 8-byte `HSX1`), encoded identically by Python (`encode_hse1_bytes`) and `engine/sf/houses.mjs` (`encodeHouses`, supporting both JSON lists and pre-encoded `.hse1` packs via `readHouses`). For a single [explicit corner fit-out](/sf-release#explicit-corner-fit-out), append the matching `HSU1` after `HSX2` and validate the combined file with the built core before use.
@@ -322,7 +338,7 @@ Check the actual glass, fittings and walking routes together. The Rust shop test
 
 ### Writing tower and floor plan rules
 
-`engine/core/src/bay/building_rules.rs` (#2580) defines two optional rules sections for ordinary survey buildings. `TWR1` holds measured setbacks for selected towers. `BPL1` holds a floor, a roof and an optional stair position for each building with a chosen floor plan. The core checks each measured outline against the ordered footprint after the tile has placed its neighbours. Every tile carrying that building must agree. The release builder currently accepts `TWR1` alone. The floor plan writer is for offline trials until the reader can place a matching entrance and rooms. See the [SF release checks](/sf-release) for world identity and rollback.
+`engine/core/src/bay/building_rules.rs` (#2580) defines two optional rules sections for ordinary survey buildings. `TWR1` holds measured setbacks for selected towers. `BPL1` holds a floor, a roof and an optional stair position for each building with a chosen floor plan. The core checks each measured outline against the ordered footprint after the tile has placed its neighbours. Every tile carrying that building must agree. The two sections can name the same building. Loading one without the other also works. The builder refuses the release if any selected entry has no matching building or a tile cannot reproduce the selection. See the [SF release checks](/sf-release) for world identity and rollback.
 
 ```bash
 cd engine/core
@@ -334,6 +350,20 @@ cargo run --release --example building_rules -- read out.twr1 > towers.txt
 The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engine/core/examples/building_rules.rs) gives the text format. Coordinates are world decimetres. `read` prints a tower section back as its rows, which is how the far model takes the same tiers. Give each building's survey corners in their original order with holes and repeated corners. A tower keeps them exactly, while a plan keeps a 64-bit fingerprint of the corners, ring ends and street flags. Loading a tile can add street flags and move corners, so take the corners from the stage the reader will compare.
 
 One bad row refuses the whole section. Every tier must be a simple ring inside its parent, clear of courtyards and of its siblings, with a higher roof. Buildings with a side of 204.7 m or more are refused because their survey key can stand for several outlines.
+
+For a fitted interior, number the window sides from the start of the building's outline. The position of that outline in the tile's vertex table can change across a seam. The entrance fitter checks the same window spacing that the wall uses at play time.
+
+### Walking the fitted buildings
+
+`engine/test/walk-buildings.mjs` (#2580) walks the page's own player through every building that `engine/core/examples/fit_rooms.rs` found a way into. It opens a finished build with the core that made it and streams tiles as a shared world does, checking each against the manifest. The player starts on the approach outside, goes in at the door, climbs every flight to the top landing and walks back out. They are put down once. A jump, a push or a move by anything but their feet voids the walk.
+
+```bash
+node engine/test/walk-buildings.mjs --dist DIST --core CORE --routes ROUTES --out OUT
+```
+
+`ROUTES` is what `fit_rooms` printed for the floor plans in that build. On a shared machine, queue the command through `engine/heavy.mjs` as one CPU job. Each building takes about a second and adds a line to a log in `OUT`. After `--seconds` (240) it starts no more and ends with code 3. Run the same command again to go on. Code 0 means every building passed, and 1 means one or more failed. `--only KEY,KEY` picks buildings, and `--pace jog` goes at the speed of the W key. At the end, `--again N` (default 1) repeats the first N walks, including ones saved in earlier batches. Each landing must be present, disappear on eviction and return at the same height. Reaching the same rooms must take the same number of ticks.
+
+A walk that stops records the stage, the feet, the target, the headroom there and the first cell in the way. A search of the cells nearby then sorts it. `blocked` means there is no way through even 30 cm wide, or a ceiling too low to stand under. `tight` means the way is under 50 cm wide. `steering` means the building has a way through that the player did not take, so look at the route first. The walk leaves out what only the page adds, such as furniture, swinging doors, cars and people. `engine/test/walk-stairs.mjs` checks these verdicts on a small made-up building.
 
 ## Promotion
 

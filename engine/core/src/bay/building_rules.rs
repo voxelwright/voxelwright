@@ -243,7 +243,7 @@ fn sound_tower(tower: &Tower) -> bool {
     })
 }
 
-fn sound_plan(plan: &PlanRecord) -> bool {
+pub(super) fn sound_plan(plan: &PlanRecord) -> bool {
     let Some((low, size)) = bounds(plan.key) else { return false };
     FEET.contains(&plan.floor)
         && plan.roof.checked_sub(plan.floor).is_some_and(|rise| RISE.contains(&rise))

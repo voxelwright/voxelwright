@@ -237,7 +237,7 @@ pub fn tunnels_count() -> usize {
 }
 
 /// Takes streamed place palette & facade override rules (`WRL1`) plus optional trailing sections
-/// (`HSE1`, `HSX1/2`, `HSU1`, `ARC1`, `TWR1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
+/// (`HSE1`, `HSX1/2`, `HSU1`, `ARC1`, `TWR1`, `BPL1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
     // Sections can follow WRL1 in any order. Resolve requests only after attaching all extras.
@@ -252,6 +252,7 @@ pub fn load_rules() -> i32 {
     let mut seen_hsx = false;
     let mut seen_arc1 = false;
     let mut towers = None;
+    let mut plans = None;
     let mut seen_htun = false;
     while !rest.is_empty() {
         let Some(magic) = rest.get(..4) else {
@@ -292,6 +293,11 @@ pub fn load_rules() -> i32 {
             b"TWR1" if towers.is_none() => {
                 let Some((rows, next)) = building_rules::decode_towers(rest) else { return -1 };
                 towers = Some(rows);
+                rest = next;
+            }
+            b"BPL1" if plans.is_none() => {
+                let Some((rows, next)) = building_rules::decode_plans(rest) else { return -1 };
+                plans = Some(rows);
                 rest = next;
             }
             b"HTUN" if !seen_htun => {
@@ -353,6 +359,7 @@ pub fn load_rules() -> i32 {
     if let Some(rows) = towers {
         forms.set_towers(rows);
     }
+    forms.plans = plans.unwrap_or_default();
     if sites.iter().any(|site| forms.owns(site.key)) { return -1; }
     let changed = lot_lines::changes(order.iter().map(|&i| &sites[i]));
     crate::houses::tuning::set(tuning);
@@ -365,16 +372,26 @@ pub fn load_rules() -> i32 {
     let n = parsed.wall_overrides.len() as i32;
     STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
     lot_lines::refresh(&changed);
-    STATE.with(|st| {
+    // Ironwork is laid out against the doors and terraces of a resident tile, so a building that
+    // gains or loses its form has to have it laid again (#2580).
+    let sync = STATE.with(|st| {
         let mut current = st.forms.borrow_mut();
+        let mut sync = false;
         if !forms.is_empty() || !current.is_empty() {
+            let formed = |p: &Pack| p.gstep <= 10 && p.buildings.iter().any(|b| b.form.is_some());
             for pack in st.packs.borrow_mut().iter_mut() {
+                let before = formed(pack);
                 pack.apply_forms(&forms);
+                sync |= before || formed(pack);
             }
             *current = forms;
         }
+        sync
     });
     bump_gen();
+    if sync {
+        super::frontage::sync_fittings();
+    }
     n
 }
 

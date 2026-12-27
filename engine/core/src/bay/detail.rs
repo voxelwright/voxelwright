@@ -195,6 +195,9 @@ pub(super) fn is_upper_parallax_eligible(
     storefront: bool,
 ) -> bool {
     b.special == 0
+        // The glass palette itself selects printed rooms in the shader.
+        // Real floors keep the same light style in the clear glass range.
+        && !b.has_rooms()
         && !storefront
         && door == 0
         && floor >= 1
@@ -346,6 +349,13 @@ pub(super) fn stoop_alcove(b: &Building, p: &Probe, wall_h_over_ground: i32, ove
         return None;
     }
     let dx = (p.along - spec.center).abs();
+    // The lintel only spans the front of the recess. A real room
+    // behind the old vestibule needs the rest of its ceiling too.
+    if size == 1 && b.has_rooms() && dx <= spec.half_w + 0.8 && deep >= 1.8 && deep < spec.depth + 1.0
+        && over_ground == spec.portal_h
+    {
+        return Some(b.trim);
+    }
     if b.traits.has_central_portal() {
         if dx > spec.half_w + 2.4 {
             return None;
@@ -389,7 +399,7 @@ pub(super) fn stoop_alcove(b: &Building, p: &Probe, wall_h_over_ground: i32, ove
             return Some(frame);
         }
         if deep < spec.depth + 1.0 {
-            return Some(window_glass(b.seed, p.side, 0, -1, true));
+            return Some(window_glass(b.seed, b.pane_side(p.side), 0, -1, true));
         }
         return Some(kind(PLASTER, grey(13)));
     }
@@ -448,7 +458,7 @@ pub(super) fn stoop_alcove(b: &Building, p: &Probe, wall_h_over_ground: i32, ove
     }
     if over_ground > transom_bar {
         if deep < spec.depth + 0.9 {
-            return Some(if size == 1 && dx < 0.55 { b.trim } else { window_glass(b.seed, p.side, 0, -1, false) });
+            return Some(if size == 1 && dx < 0.55 { b.trim } else { window_glass(b.seed, b.pane_side(p.side), 0, -1, false) });
         }
         return Some(kind(PLASTER, grey(13)));
     }
@@ -571,8 +581,24 @@ pub(super) fn suppresses_floor_belts(b: &Building) -> bool {
 /// (`street_faces.rs`) covers every window from here up: one it skips shows its stepped voxel trim (#1440).
 pub(super) const SLIMMEST_SASH: f32 = 2.0;
 
+impl Building {
+    // The street probe uses the tile's vertex table. Only a wall's
+    // position within this outline is stable across copies of a plan.
+    #[inline]
+    pub(super) fn pane_side(&self, side: u32) -> u32 {
+        if self.has_rooms() { side.saturating_sub(self.first as u32) } else { side }
+    }
+}
+
 #[inline]
 pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32) -> Option<WindowBay> {
+    opening_layout(b, p, up, top, over_ground, b.has_rooms())
+}
+
+/// The fitter checks for overlapping windows before the building owns
+/// its rooms. Use the same local bay index then and when drawing them.
+#[inline]
+pub(super) fn opening_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, planned: bool) -> Option<WindowBay> {
     let (storey, module) = (b.storey, b.module as f32);
     if p.looks & 1 == 0 || (p.long < module && p.looks & 2 == 0) {
         return None;
@@ -638,7 +664,9 @@ pub(super) fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over
         }
         ((within / module) as i32, within % module - module / 2.0, module / 2.0 - 2.0, p.side)
     };
-    let window_side = if !use_grade_ground && floor > 0 && p.looks & 2 != 0 {
+    let window_side = if planned {
+        window_side.saturating_sub(b.first as u32)
+    } else if !use_grade_ground && floor > 0 && p.looks & 2 != 0 {
         p.house.family.light_side(b, window_side)
     } else {
         window_side
@@ -1071,9 +1099,9 @@ fn corner_turret_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
             if size == 1 && (fy == (8 + b.storey - 5) / 2 || (u - r * 0.36).abs() < 0.6) {
                 return Some(b.trim);
             }
-            return Some(window_glass(b.seed, p.side, floor, -3, false));
+            return Some(window_glass(b.seed, b.pane_side(p.side), floor, -3, false));
         }
-        return Some(kind(PLASTER, grey(13)));
+        return Some(if size == 1 && b.has_rooms() { 0 } else { kind(PLASTER, grey(13)) });
     }
     Some(b.wall)
 }
@@ -1183,9 +1211,12 @@ pub(super) fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, stree
                 if size == 1 && b.seed % 3 == 0 && v_rel > 0.82 {
                     return Some(arch::stained_transom_glass(b.seed, u_rel, v_rel));
                 }
-                return Some(window_glass(b.seed, p.side, floor, bay, false));
+                return Some(window_glass(b.seed, b.pane_side(p.side), floor, bay, false));
             }
-            let style = arch::InteriorStyle::for_window(b.seed, p.side, floor, bay);
+            if size == 1 && b.has_rooms() {
+                return Some(0);
+            }
+            let style = arch::InteriorStyle::for_window(b.seed, b.pane_side(p.side), floor, bay);
             return Some(arch::window_interior(style, b.seed, floor, bay, u_rel, v_rel, None));
         }
     }
@@ -1330,11 +1361,20 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
             if dy < 1 { return kind(CONCRETE, grey(6)); }
             if deep < 0.85 && size == 1 { return 0; }
             if (18..21).contains(&dy) && dx % 7.0 > 0.9 && dx % 7.0 < 6.1 {
-                return window_glass(b.seed, p.side, 0, -2, false);
+                return window_glass(b.seed, b.pane_side(p.side), 0, -2, false);
             }
             return if dy % 5 == 1 { kind(WOOD, grey(10)) } else { victorian_door_kind(b.seed) };
         }
         if dy < 28 { return wall; }
+    }
+    // A projecting sash replaces the flat one. Ask the very same bay
+    // at its back edge, where only the open space behind a pane is air.
+    // Keep its posts, apron and corner walls closed.
+    if size == 1 && let Some([clear, eave]) = p.house.projection
+        && up >= clear
+        && synthetic_bay_at(b, &Probe { far: 0.0, ..*p }, up, eave, storey.max(26), 1) == Some(0)
+    {
+        return 0;
     }
     let over_ground = p.house.threshold.map_or(over_ground, |g| up - g);
     let wall = wall_at(b, over_ground);
@@ -1367,10 +1407,10 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
                     return if over_ground <= 3 || (p.along - entry).abs() < 0.7 {
                         kind(STEEL, grey(11))
                     } else {
-                        window_glass(b.seed, p.side, 0, -1, true)
+                        window_glass(b.seed, b.pane_side(p.side), 0, -1, true)
                     };
                 }
-                return if over_ground > entry_top - 6 { window_glass(b.seed, p.side, 0, -1, false) } else { victorian_door_kind(b.seed) };
+                return if over_ground > entry_top - 6 { window_glass(b.seed, b.pane_side(p.side), 0, -1, false) } else { victorian_door_kind(b.seed) };
             }
             return wall;
         }
@@ -1530,7 +1570,11 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
     let win_h = (wb.eff_head - wb.eff_foot).max(1) as f32;
     let v_rel = (wb.fy - wb.eff_foot) as f32 / win_h;
     let u_rel = (wb.mu / wb.half.max(1.0)).clamp(-1.0, 1.0);
-    let room_backing = if b.home && !storefront {
+    // Only a sealed shell needs a back to the opening. Keep the actual pane
+    // and sash. Looking or breaking through it must reach the floor plan.
+    let room_backing = if size == 1 && b.has_rooms() {
+        0
+    } else if b.home && !storefront {
         let style = arch::InteriorStyle::for_window(b.seed, wb.window_side, wb.floor, wb.bay);
         arch::window_interior(style, b.seed, wb.floor, wb.bay, u_rel, v_rel, None)
     } else {
@@ -1540,7 +1584,8 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
     let recessed_air = if b.traits.bay_form == BayForm::Recessed { 1.8 } else { 1.0 };
     let recessed_glass = if b.traits.bay_form == BayForm::Recessed { 2.8 } else { 2.0 };
     match wb.door {
-        4 => if deep < 2.0 * size as f32 { 0 } else { dark },
+        // An arcade is a blind recess, not a window or a second door.
+        4 => if deep < 2.0 * size as f32 { 0 } else if size == 1 && b.has_rooms() { wall } else { dark },
         3 => if deep < 1.0 { 0 } else { glass },
         2 => if deep < 1.0 && size == 1 { 0 } else { kind(WOOD, grey(4 + (chance >> 4) as u8 % 6)) },
         1 => if deep < 1.0 && size == 1 { 0 } else if wb.fy >= wb.eff_head - 4 { glass } else { kind(WOOD, colour((chance >> 6) as u8 % 24, 5 + (chance >> 12) as u8 % 2)) },

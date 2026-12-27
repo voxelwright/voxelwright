@@ -24,13 +24,12 @@ export function checkBuildingIdentity(pointer, manifestBytes, rules, pin) {
 
 /**
  * A private selection names its input survey plus the immutable tower
- * section. The shipping core checks geometry and lot ownership across
+ * and floor sections. The shipping core checks geometry and lot ownership across
  * sections. There is only one reader for the binary formats.
  */
 export function buildingRules(selection, source, rules, corePath) {
   const plan = JSON.parse(readFileSync(selection, 'utf8'))
   if (plan.version !== 1 || plan.source !== source || !/^[a-f0-9]{64}$/.test(source)) throw Error('building selection belongs to another survey')
-  if (plan.plans) throw Error('this core does not yet place BPL1 rooms')
   const sections = [rules]
   for (const [name, magic] of [['towers', 'TWR1'], ['plans', 'BPL1']]) {
     if (!(name in plan)) continue
@@ -79,10 +78,11 @@ export function bindBuildings(sf, pointer, manifest, rulesSha256, far = null) {
  * neighbouring tiles and lots moved by another placement. The offline
  * core discards each tile immediately. The play core has no audit state.
  */
-export async function checkBuildingTiles(directory, tiles, rules, fullCorePath, heroes, landmarks) {
+export async function checkBuildingTiles(directory, tiles, rules, fullCorePath, heroes, landmarks, tunnels) {
   const core = openCore(fullCorePath)
   if (!core.bay_check_buildings) throw Error('building preflight needs the full offline core')
   await placeLandmarks(core, heroes, landmarks)
+  give(core, tunnels, core.world_tunnel_load, 'tunnel reservation')
   give(core, rules, core.world_rules_load, 'building preflight rules')
   let remaining
   for (const { path, bytes, sha256 } of Object.values(tiles)) {

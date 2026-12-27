@@ -194,12 +194,14 @@ ordered outline and courtyard cuts on each tile. Both the cells a player sees up
 queries use the same vertical bands. A taller shaft extends the sector bounds. Dropping the section
 restores the original survey. A building cannot also be replaced by an `HSE1` lot.
 
+A `BPL1` section can open the building and fit a stair through the podium into a taller shaft. At street level the door, landing, floors and walls are part of the 10 cm city. A broken window opens into the existing room. Clearing a voxel records the cut alone. A plan does not allocate a grid for each floor. Distant views keep the shell.
+
 Use the native writer in `engine/core/examples/building_rules.rs` for private input. To stage a separate
-world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. It has `version` 1, `source` equal to the original survey release digest, and a `towers` object
-with `file` relative to the selection and `sha256` of those bytes. The ship core must accept the entire
-rules pack. The build loads the authored landmarks into the full offline core before checking each fine tile against its digest.
+world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply `towers`, `plans` or both.
+Each object has a `file` relative to the selection and the `sha256` of those bytes. The ship core must accept the entire
+rules pack. The build loads tunnel reservations and authored landmarks into the full offline core before checking each fine tile against its digest.
 It refuses missing keys and any copy whose final boundary, after neighbour placement, no longer
-matches. The production core carries no verification history. Coarser tiles retain the original
+matches. For plans, the fitted stair, floor heights and entrance have to agree on every copy, even where the building occupies a different row in its tile. The comparison uses local wall numbers and checks the entrance materials. It allows a change in the tint picked from neighbouring buildings. The production core carries no verification history. Coarser tiles retain the original
 survey except for occupied cells inside a tower, outside authored landmarks and bridges.
 Private source records and imagery stay out of the build.
 
@@ -216,8 +218,10 @@ releases without that requirement. An offline install checks that the inventory 
 file. When the player reopens an older install, the page reads the rule requirement from the saved
 manifest after checking its digest. The storefront and garage checks verify the survey pin, manifest
 and rules together for a measured trial. To roll back, select the earlier complete world and its save.
-Verify with `npm --prefix engine run check -- --only building-release,building-skyline,stream-packs` and
-`cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers` before a city trial.
+Verify with `npm --prefix engine run check -- --only building-release,building-damage,building-skyline,walk-stairs,stream-packs` and
+`cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers bay::tests::occupied` before a city trial.
+Check real routes in the built world before promoting a selection. A successful build proves that each
+tile accepts its plans. It cannot prove the player can climb the stair or reach the front from across the street.
 
 ### Whole buildings
 
