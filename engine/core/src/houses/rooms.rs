@@ -10,6 +10,10 @@ use super::record::*;
 use super::*;
 use crate::kinds::*;
 
+// Opt-in construction only. No site record selects this layout.
+#[allow(dead_code)]
+pub(super) mod family;
+
 /// A step of a stair, and how far one goes in.
 const RISE: i16 = 8;
 const RUN: i16 = 10;
@@ -269,11 +273,11 @@ fn folded_stair(b: &mut Builder, p: &Paint, plan: &Plan, steps: i16) -> (i16, i1
 /// The stair hall, from the street to the roof.
 fn stairs(b: &mut Builder, p: &Paint, plan: &Plan) -> i16 {
     let mezzanine = plan.low.map(|l| (FOOT + 130, l[1]));
-    stairs_with_doors(b, p, plan, &[], mezzanine.as_slice(), Access::Edwardian, false)
+    stairs_with_doors(b, p, plan, &[], mezzanine.as_slice(), Access::Edwardian, false, None)
 }
 
 /// The stair hall, from the street to the roof, with optional ground-floor foyer doors into flanking rooms.
-fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)], access: Access, garage_hall: bool) -> i16 {
+fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)], access: Access, garage_hall: bool, family: Option<&family::Floor>) -> i16 {
     let edwardian_lobby = access == Access::Edwardian;
     if !edwardian_lobby && plan.floors.len() < 2 {
         return WALL;
@@ -376,7 +380,7 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
             let base = if n == 0 { end } else { HALL_END };
             base.max(up_end + 42).min(d - WALL - 12)
         };
-        if left {
+        if left && family.is_none() {
             // (Where the way up from the street comes out before the door, that is past its head.)
             let door = if !edwardian_lobby && !use_corner_flat && behind < ENTRY + 20 {
                 // Shallow non-corner-flat: place the left-flat door on the solid front landing before both the
@@ -389,13 +393,17 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
             partition(b, p, 0, Way::O, s0 - PARTITION, [WALL, d - WALL], [y, ceiling], &[], None);
             entry(b, p, Way::O, s0 - PARTITION, (door, y));
         }
-        if right {
+        if right && family.is_none() {
             let door = if edwardian_lobby { ENTRY.min(behind - 24).max(WALL + 24) } else { ENTRY.min(behind - 24).min(close - 22).max(WALL + 24) };
             let right_wall_end = if behind >= close { behind } else { d - WALL };
             partition(b, p, 0, Way::Back, s1, [WALL, right_wall_end], [y, ceiling], &[], None);
             entry(b, p, Way::Back, s1, (door, y));
         }
-        partition(b, p, 0, Way::A, close, [s0, s1], [y, ceiling], &[], None);
+        if let Some(home) = family {
+            home.partitions(b, p, top);
+        } else {
+            partition(b, p, 0, Way::A, close, [s0, s1], [y, ceiling], &[], None);
+        }
         // A measured gable has an unoccupied roof void. Keep the landing,
         // flat doors and lamps, and stop before cutting the ceiling slab.
         let another_flat = n + 2 < floors.len();
@@ -422,24 +430,26 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
     }
     // The lobby: tiles, letter boxes, a lamp.
     let lobby = Room { a: [s0, s1], o: [WALL, d - WALL], y: plan.lobby, high: first - SLAB - plan.lobby };
-    let usual = if edwardian_lobby || right_doors.is_empty() { 50 } else { 124.min(mid - 20).max(40) };
-    // On a short flight there are only 35 q of wall between the recessed
-    // sidelight and the garage passage. Four columns fit at 20..52 q.
-    let (boxes_at, columns) = if garage_hall && right_doors.iter().any(|&(at, _)| (usual - at).abs() < 40) {
-        (36, 4)
-    } else {
-        (usual, 5)
-    };
-    let boxes = b.thing("letter boxes".into(), |b| {
-        let brass = kind(STEEL, colour(3, 5));
-        let half = columns * 4;
-        b.put(Solid::new(brass, [-half, half], [40, 66], [0, 4]).fine().seen(NEAR));
-        for y in [41, 54] {
-            b.put(Solid::new(0, [1 - half, 8 - half], [y, y + 11], [3, 4]).fine().seen(NEAREST).row(columns, 8, 0));
-            b.put(Solid::new(brass, [2 - half, 7 - half], [y + 1, y + 10], [2, 4]).fine().seen(NEAREST).row(columns, 8, 0));
-        }
-    });
-    lobby.set(b, Side::Right, boxes_at, 0, boxes);
+    if family.is_none() {
+        let usual = if edwardian_lobby || right_doors.is_empty() { 50 } else { 124.min(mid - 20).max(40) };
+        // On a short flight there are only 35 q of wall between the recessed
+        // sidelight and the garage passage. Four columns fit at 20..52 q.
+        let (boxes_at, columns) = if garage_hall && right_doors.iter().any(|&(at, _)| (usual - at).abs() < 40) {
+            (36, 4)
+        } else {
+            (usual, 5)
+        };
+        let boxes = b.thing("letter boxes".into(), |b| {
+            let brass = kind(STEEL, colour(3, 5));
+            let half = columns * 4;
+            b.put(Solid::new(brass, [-half, half], [40, 66], [0, 4]).fine().seen(NEAR));
+            for y in [41, 54] {
+                b.put(Solid::new(0, [1 - half, 8 - half], [y, y + 11], [3, 4]).fine().seen(NEAREST).row(columns, 8, 0));
+                b.put(Solid::new(brass, [2 - half, 7 - half], [y + 1, y + 10], [2, 4]).fine().seen(NEAREST).row(columns, 8, 0));
+            }
+        });
+        lobby.set(b, Side::Right, boxes_at, 0, boxes);
+    }
     if edwardian_lobby {
         let hung = pendant(b, 60, 18, kind(PLASTER, WHITE));
         b.stand(hung, f32::from(plan.door()), f32::from(first - SLAB), 60.0, 0, false);
@@ -455,7 +465,7 @@ pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, gr
     let (left, right) = ground_lobby_doors(plan, ground);
     let access = if ground.shop_wall.is_some() { Access::ShopStair } else { Access::Standard };
     let garage_hall = ground.zones.iter().any(|z| ground.garage_front(z.a).is_some());
-    let end = stairs_with_doors(b, p, plan, &left, &right, access, garage_hall);
+    let end = stairs_with_doors(b, p, plan, &left, &right, access, garage_hall, None);
     // `corner_flat` lays out a 4-room street-side wing plus rear kitchen/bath/store (`k2 = 574 q`),
     // requiring `plan.d >= 640 q` (16.0 m). Shallower corner lots/wings route cleanly to `through_flat`.
     let use_corner_flat = plan.corner && plan.d >= 640;
@@ -1589,6 +1599,10 @@ pub fn light_courts(b: &mut Builder, p: &Paint, plan: &Plan) {
 /// A light court from over the shop to the roof, with windows on three sides of it.
 fn light_court(b: &mut Builder, p: &Paint, plan: &Plan) {
     let Some(c) = Depths::of(plan).court else { return };
+    build_court(b, p, plan, c);
+}
+
+fn build_court(b: &mut Builder, p: &Paint, plan: &Plan, c: Court) {
     let (first, roof) = (plan.first(), plan.roof());
     let lap = kind(WOOD, WHITE + 1);
     let (a, o) = ([c.a[0] - WALL, c.a[1]], [c.o[0] - WALL, c.o[1] + WALL]);

@@ -3082,3 +3082,207 @@ fn parking_room_paired_openings_leave_both_piers() {
         assert!(x.min(lot.width - x) - width / 2 >= fittings::WALL + 12);
     }
 }
+
+#[test]
+fn family_floor_has_one_kitchen_and_one_hall_serving_both_flanks() {
+    for (width, depth, trade, eave, rise) in [
+        (310, 632, HouseTrade::Garages, 46, 184), (313, 840, HouseTrade::Stoop, 0, 128),
+        (324, 720, HouseTrade::Stoop, 0, 128), (374, 721, HouseTrade::Garages, 0, 152),
+    ] {
+        let mut site = data_site(HouseStyle::StuccoApartment, [800, 1800], 1, 1, trade, 0, 0, 0, 0, 620, level_ground(40));
+        site.width = width;
+        site.depth = depth;
+        site.eave_2dm = eave;
+        if width == 374 {
+            site.detail_flags = BayOverride::Canted.as_bits();
+        }
+        let levels = std::cell::Cell::new((0, 0));
+        let h = stucco_apartment::house_with_rooms(&site, |b, p, plan, site, ground| {
+            levels.set((plan.first(), plan.roof()));
+            assert_eq!(plan.first() - plan.lobby, rise);
+            if width == 374 {
+                assert_eq!(plan.front.bays.len(), 2);
+            }
+            rooms::family::Floor::fit(plan, site, ground).unwrap().build(b, p);
+            check_family_parts(b, plan.first());
+            for low in [true, false] {
+                assert_eq!(b.placed_at_floor(&format!("room door {} {low} true", p.trim), plan.first()), 0);
+            }
+            assert_eq!(b.placed_at_floor("letter boxes", plan.lobby), 0);
+        });
+        let (floor, roof) = levels.get();
+        check_family_walk(&h, &site, floor, roof);
+        check_family_courts(&h, &site, floor);
+        // Tall units belong on the inner wall or at the end away from the court.
+        let rear = if depth >= 721 { 448 } else { 424 };
+        for (a, o) in [(30, rear + 52), (width - 30, rear + 52), (width - 30, 320)] {
+            assert_eq!(h.kind_at((h.origin[0] + a as f32 / Q, h.origin[1] + o as f32 / Q), (floor + 60) as f32 / Q, 0.025), 0);
+        }
+        let baseline = make(&site);
+        // Keep the street facade and all three party walls. Sample inside the actual
+        // masonry, including the stretches on either side of both light courts.
+        let sample = |house: &House, a: i16, o: i16| {
+            let mut c = [[0; 64]; 2];
+            for (i, col) in c.iter_mut().enumerate() {
+                house.column((house.origin[0] + a as f32 / Q, house.origin[1] + o as f32 / Q), 0.05 + 6.4 * i as f32, 0.1, 0..64, col);
+            }
+            c
+        };
+        for a in 1..width {
+            for o in [-30, -18, -6, 2, 6, depth - 4] {
+                assert_eq!(sample(&h, a, o), sample(&baseline, a, o));
+            }
+        }
+        // The only new roof openings are inside the two compact light courts.
+        let deck = |house: &House, a: i16, o: i16| {
+            let mut c = [0; 64];
+            house.column((house.origin[0] + a as f32 / Q, house.origin[1] + o as f32 / Q), (roof - 6) as f32 / Q, 0.1, 0..32, &mut c);
+            c
+        };
+        for a in (2..width).step_by(4) {
+            for o in (2..depth).step_by(4) {
+                if depth >= 721 || !(345..424).contains(&o) || (width / 2 - a).abs() < 80 {
+                    assert_eq!(deck(&h, a, o), deck(&baseline, a, o), "deck {a} {o}");
+                }
+            }
+        }
+        for o in 1..depth {
+            for a in [4, width - 4] {
+                assert_eq!(sample(&h, a, o), sample(&baseline, a, o));
+            }
+        }
+    }
+}
+
+fn check_family_courts(h: &House, site: &Site, floor: i16) {
+    let rear = if site.depth >= 721 { 448 } else { 424 };
+    for edge in [44, site.width - 44] {
+        // The sash faces open sky across the court, including the narrow ends.
+        let at = |o: f32| (h.origin[0] + edge as f32 / Q, h.origin[1] + o / Q);
+        let glass = (1..=8).any(|k| {
+            h.kind_at(at((rear - k) as f32 + 0.5), (floor + 48) as f32 / Q, 0.025) == fittings::PANE
+        });
+        assert!(glass, "missing court glass at {edge}");
+        let flank = if edge == 44 { site.width / 2 } else { site.width - site.width / 2 };
+        let inner = flank - 45 - if flank - 53 >= 124 { 44 } else { 36 } - 8;
+        for x in (10..inner).step_by(4) {
+            let a = if edge == 44 { x } else { site.width - x };
+            for o in (355..rear - 8).step_by(4) {
+                let mut column = [0; 64];
+                h.column((h.origin[0] + a as f32 / Q, h.origin[1] + o as f32 / Q), (floor + 106) as f32 / Q, 0.1, 0..32, &mut column);
+                assert!(column[..32].iter().all(|&k| k == 0), "covered court at {a}, {o}");
+            }
+        }
+    }
+}
+
+fn check_family_parts(b: &build::Builder, y: i16) {
+    for (part, count) in [("kitchen ", 1), ("bathroom ", 1), ("bed ", 3), ("table ", 1), ("sofa ", 1), ("room door ", 4)] {
+        assert_eq!(b.placed_at_floor(part, y), count, "{part}");
+    }
+    assert!(b.placed_at_floor("wardrobe ", y) >= 3);
+}
+
+fn check_family_walk(h: &House, site: &Site, floor: i16, roof: i16) {
+    // Constrain the approach to the street door and the ascent to the hall.
+    // Upstairs, count only standing places on the actual slab, clear of all furniture.
+    let door = f32::from(site.width / 2);
+    let grade = site.ground(0, door);
+    let cells = Cells::on_grid(h, site, [-55, -40], [180, 280], |x, z| world(h, x, z));
+    let walked = cells.walked_within(cell([door / Q, grade / Q, -1.2]), |x, y, z| {
+        let (u, v) = world(h, x, z);
+        let (a, o) = h.at(u, v);
+        o >= -60.0 && o < f32::from(site.depth - 8) && y * 4 <= i32::from(floor)
+            && (o > 8.0 || (a - door).abs() < 20.0)
+            && (y * 4 == i32::from(floor) || (a - door).abs() < 40.0)
+    });
+    let landing = walked.iter().find(|&&[x, y, z]| {
+        let (u, v) = world(h, x, z);
+        let (a, o) = h.at(u, v);
+        y * 4 == i32::from(floor) && (a - door).abs() < 8.0 && (o - 388.0).abs() < 8.0
+    }).expect("street to landing");
+    let upper = cells.walked_within(*landing, |_, y, _| (i32::from(floor)..=i32::from(roof)).contains(&(y * 4)));
+    assert!(upper.iter().any(|&[x, y, z]| {
+        let (u, v) = world(h, x, z);
+        y * 4 == i32::from(roof) && h.at(u, v).1 > 320.0
+    }), "landing to roof on {} x {}", site.width, site.depth);
+    let rear = if site.depth >= 721 { 448.0 } else { 424.0 };
+    for (room, a, o) in [
+        ("front bedroom", 80.0, 120.0), ("living", door + 78.0, 66.0), ("dining", door + 70.0, 160.0),
+        ("kitchen", door + 82.0, 274.0), ("bath", door + 12.0, f32::from(site.depth) - 68.0),
+        ("left bedroom", 68.0, rear + 92.0), ("right bedroom", f32::from(site.width) - 68.0, rear + 92.0),
+    ] {
+        let reached = walked.iter().any(|&[x, y, z]| {
+            let (u, v) = world(h, x, z);
+            let (ax, oz) = h.at(u, v);
+            y * 4 == i32::from(floor) && (ax - a).hypot(oz - o) < 16.0
+        });
+        assert!(reached, "{room} on {} x {}, highest {:?}, want {floor}", site.width, site.depth, walked.iter().map(|p| p[1] * 4).max());
+    }
+}
+
+#[test]
+fn family_floor_declines_unsupported_sites_and_keeps_the_default_pair() {
+    let site = data_site(HouseStyle::StuccoApartment, [800, 1800], 1, 1, HouseTrade::Garages, 0, 0, 0, 0, 620, level_ground(40));
+    let default = stucco_apartment::house_with_rooms(&site, |b, p, plan, site, ground| {
+        assert!(rooms::family::Floor::fit(plan, site, ground).is_some());
+        rooms::stairs_and_flats(b, p, plan, site, ground);
+        for part in ["bed ", "kitchen ", "bathroom "] {
+            assert_eq!(b.placed_at_floor(part, plan.first()), 2);
+        }
+        for change in 0..8 {
+            let mut other = plan.clone();
+            match change {
+                0 => other.stair = [12, 92],
+                1 => other.wing_seams = 2,
+                2 => other.floors[1] = other.first() + 96,
+                3 => other.lobby = other.first() - 188,
+                4 => other.front = common::Rhythm { windows: vec![other.door()], bays: vec![] },
+                5 => other.d = 631,
+                6 => other.lobby = other.first() - 124,
+                _ => other.d = 857,
+            }
+            assert!(rooms::family::Floor::fit(&other, site, ground).is_none(), "{change}");
+        }
+    });
+    assert_eq!(deep_house_fingerprint(&default), deep_house_fingerprint(&make(&site)));
+    let mut twin = site.clone();
+    twin.detail_flags = BayOverride::Canted.as_bits();
+    twin.extras.ornament = record::ORN_TWIN_BAYS;
+    stucco_apartment::house_with_rooms(&twin, |_, _, plan, site, ground| {
+        assert_eq!(plan.front.bays.len(), 2);
+        assert!(rooms::family::Floor::fit(plan, site, ground).is_none());
+    });
+    for (width, floors, streets, trade) in [
+        (309, 1, 1, HouseTrade::Garages), (375, 1, 1, HouseTrade::Garages), (320, 2, 1, HouseTrade::Stoop),
+        (320, 1, 3, HouseTrade::Stoop), (320, 1, 5, HouseTrade::Garages), (320, 1, 1, HouseTrade::Lobby),
+        (320, 1, 1, HouseTrade::Cafe),
+    ] {
+        let mut other = site.clone();
+        other.width = width;
+        other.floors = floors;
+        other.streets = streets;
+        other.trade = trade.as_u8();
+        stucco_apartment::house_with_rooms(&other, |_, _, plan, site, ground| {
+            assert!(rooms::family::Floor::fit(plan, site, ground).is_none());
+        });
+    }
+}
+
+#[test]
+fn family_floor_lamps_share_one_household_and_leave_the_lobby_lit() {
+    let mut site = data_site(HouseStyle::StuccoApartment, [800, 1800], 1, 1, HouseTrade::Stoop, 0, 0, 0, 0, 620, level_ground(40));
+    for away in [true, false] {
+        site.seed = (0..256).find(|&seed| {
+            site.seed = seed;
+            (site.choice(2500) < 40.0 / 256.0) == away
+        }).unwrap();
+        stucco_apartment::house_with_rooms(&site, |b, p, plan, site, ground| {
+            rooms::family::Floor::fit(plan, site, ground).unwrap().build(b, p);
+            assert!(!b.out);
+            assert!(b.house.lamps.iter().any(|lamp| !lamp.out && lamp.at[1] < f32::from(plan.first())));
+            let lit = |lamp: &&Lamp| !lamp.out && lamp.at[1] > f32::from(plan.first()) && (lamp.at[0] - f32::from(plan.door())).abs() > 40.0;
+            assert_eq!(b.house.lamps.iter().filter(lit).count() == 0, away);
+        });
+    }
+}

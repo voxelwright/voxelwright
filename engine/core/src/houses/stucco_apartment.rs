@@ -94,6 +94,10 @@ fn plan_of(site: &Site) -> StuccoPlan {
 }
 
 pub fn house(site: &Site) -> House {
+    house_with_rooms(site, rooms::stairs_and_flats)
+}
+
+pub(super) fn house_with_rooms(site: &Site, inside: impl Fn(&mut Builder, &Paint, &Plan, &Site, &GroundPlan)) -> House {
     let p = paint(site);
     let right = site.on_street(RIGHT) && !site.on_street(LEFT);
     let site = &if right { site.mirrored() } else { site.clone() };
@@ -117,7 +121,7 @@ pub fn house(site: &Site) -> House {
         common::build_roofline(b, &p, plan, &sp.upper, choices, p.body);
         rooms::light_courts(b, &p, plan);
         common::roof(b, &p, plan, site, choices, RoofOpts::APARTMENT);
-        rooms::stairs_and_flats(b, &p, plan, site, &sp.ground);
+        inside(b, &p, plan, site, &sp.ground);
         rooms::ground_for_trade(b, &p, plan, &sp.ground, site);
         common::clip_party_overhangs(b, plan, STUCCO_STEP + 14);
     };
