@@ -280,12 +280,18 @@ def _sample_roof_stats(vs_list, base, top_grid, tstep, tw, tx0, tz0):
 
 
 # ── Tile reading with raw wall palette & roof pitch preservation ──
-def read_tile_outlines(release_root, pin, *, target_bounds=None):
+def read_tile_outlines(release_root, pin, *, target_bounds=None, expected_release=None):
     """Read raw `BAY1` L0 tiles covering `target_bounds` (or all tiles), preserving raw `wall`/`trim`, lidar roof stats, and ground grids."""
     root = Path(release_root).expanduser()
     pin_path = Path(pin).expanduser()
-    manifest_path = root / json.loads(pin_path.read_text())["manifest"]
-    level0 = next(v for v in json.loads(manifest_path.read_text())["levels"] if v["level"] == 0)
+    pointer = json.loads(pin_path.read_text())
+    if expected_release is not None and pointer.get("release") != expected_release:
+        raise ValueError("tile release differs from the building census")
+    manifest_path = root / pointer["manifest"]
+    manifest = manifest_path.read_bytes()
+    if expected_release is not None and hashlib.sha256(manifest).hexdigest() != expected_release:
+        raise ValueError("manifest digest differs from the pinned release")
+    level0 = next(v for v in json.loads(manifest)["levels"] if v["level"] == 0)
     tiles_map = level0["tiles"]
 
     if target_bounds is not None:
@@ -309,6 +315,8 @@ def read_tile_outlines(release_root, pin, *, target_bounds=None):
     for name in tile_names:
         tile = tiles_map[name]
         data = (manifest_path.parent / tile["path"]).read_bytes()
+        if expected_release is not None and hashlib.sha256(data).hexdigest() != tile.get("sha256"):
+            raise ValueError(f"tile {name} differs from the pinned manifest")
         h = struct.unpack_from("<16i", data)
         if h[0] != 0x31594142:
             raise ValueError("expected a raw BAY1 tile: " + tile["path"])
@@ -2785,7 +2793,10 @@ def main(argv=None):
     if args.mode == "priors-only" and (args.observations or args.views_dir or args.grammar_v2):
         raise SystemExit("priors-only mode refuses --observations, --views-dir, and --grammar-v2")
 
-    census = json.loads(args.manifest.expanduser().read_text())
+    census_bytes = args.manifest.expanduser().read_bytes()
+    census = json.loads(census_bytes)
+    if not census.get("release"):
+        raise ValueError("a building census needs a release")
     all_splits = bt.manifest_splits(census)
     target_splits = args.split or list(all_splits)
     for name in target_splits:
@@ -2803,6 +2814,7 @@ def main(argv=None):
         args.release,
         args.pin,
         target_bounds=target_bounds,
+        expected_release=census["release"],
     )
 
     model = bt.load_priors_model(args.priors_model) if args.priors_model else None
@@ -2835,6 +2847,8 @@ def main(argv=None):
     if summary_out is not None:
         clean_summary = {
             **{k: v for k, v in summary.items() if k != "skipped_by_id"},
+            "census_sha256": hashlib.sha256(census_bytes).hexdigest(),
+            "shopfront_trades": list(hp.SHOPFRONT_TRADES),
             "out_format": "hse1" if out.suffix.lower() in (".hse1", ".bin") else "json",
             "out_bytes": len(out_bytes),
             "out_sha256": out_sha,

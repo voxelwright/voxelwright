@@ -4,6 +4,7 @@ CPU-only: reads nothing outside the repository and launches no browser or vision
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import math
@@ -505,9 +506,11 @@ class HoldoutAndSafetyTests(unittest.TestCase):
                 ground_fn=lambda x, z: 500 + 0.05 * x,
             )
             manifest = root / "manifest.json"
-            manifest.write_text(json.dumps({"levels": [{"level": 0, "tiles": {"0_0": {"path": "0_0.bay"}}}]}))
+            tile = {"path": "0_0.bay", "sha256": hashlib.sha256(tile_path.read_bytes()).hexdigest()}
+            manifest.write_text(json.dumps({"levels": [{"level": 0, "tiles": {"0_0": tile}}]}))
+            release = hashlib.sha256(manifest.read_bytes()).hexdigest()
             pin = root / "current.json"
-            pin.write_text(json.dumps({"release": "rel-syn", "manifest": "manifest.json"}))
+            pin.write_text(json.dumps({"release": release, "manifest": "manifest.json"}))
 
             by_id, ground, _ = bh.read_tile_outlines(root, pin, target_bounds=[hc.bounds_of(verts)])
             self.assertEqual(len(by_id), 1)
@@ -528,7 +531,7 @@ class HoldoutAndSafetyTests(unittest.TestCase):
             outline = only
             bld = make_building_from_outline(1, outline, hood="Chinatown", year_built=1920, era="1907-1929", use="mixed", units=6, storeys_assessor=3, storeys_measured=None, eave_m=None, width_m=10.0)
             census_path = root / "census.json"
-            census_path.write_text(json.dumps({"version": 1, "release": "rel-syn", "splits": {"clay_powell": {"buildings": [bld]}}}))
+            census_path.write_text(json.dumps({"version": 1, "release": release, "splits": {"clay_powell": {"buildings": [bld]}}}))
             out_json = root / "out.json"
             out_bin = root / "out.hse1"
             out_sum = root / "summary.json"
@@ -543,6 +546,22 @@ class HoldoutAndSafetyTests(unittest.TestCase):
             summary_doc = json.loads(out_sum.read_text())
             self.assertEqual(summary_doc["counts"]["fitted"], 1)
             self.assertNotIn("skipped_by_id", summary_doc)
+            self.assertEqual(summary_doc["census_sha256"], hashlib.sha256(census_path.read_bytes()).hexdigest())
+
+            args = ["--manifest", str(census_path), "--release", str(root), "--pin", str(pin), "--out", str(root / "wrong.json")]
+            pin.write_text(json.dumps({"release": "other", "manifest": "manifest.json"}))
+            with self.assertRaisesRegex(ValueError, "release"):
+                bh.main(args)
+            pin.write_text(json.dumps({"release": release, "manifest": "manifest.json"}))
+            original = manifest.read_bytes()
+            manifest.write_bytes(original + b" ")
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                bh.main(args)
+            manifest.write_bytes(original)
+            tile_path.write_bytes(tile_path.read_bytes() + b"x")
+            with self.assertRaisesRegex(ValueError, "tile"):
+                bh.main(args)
+            self.assertFalse((root / "wrong.json").exists())
 
     def test_exclude_split_and_views_dir_holdout_leak_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
