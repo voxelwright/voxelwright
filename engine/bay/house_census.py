@@ -130,6 +130,14 @@ def canonical(verts):
     return (*rings[:1], *sorted(rings[1:]))
 
 
+class AuditedOutlines(list):
+    """Only accepted rows are iterable. Rejected shapes can still contest a parcel."""
+
+    def __init__(self):
+        super().__init__()
+        self.rejected = []
+
+
 def audit(raw):
     """One outline per key out of every tile's own rows, and what was wrong with the keys.
 
@@ -145,7 +153,7 @@ def audit(raw):
             broken += 1
             continue
         groups[pack_key(bounds_of(row["verts"]))][shape_].append(row)
-    found, collisions, full, copies = [], [], [], 0
+    found, collisions, full, copies = AuditedOutlines(), [], [], 0
     for key in sorted(groups):
         shapes = groups[key]
         name = f"{key:016x}"
@@ -154,6 +162,7 @@ def audit(raw):
         if any(map(saturated, bounds)):
             full.append({"id": name, "bounds": bounds, "collides": len(shapes) > 1})
         if len(shapes) > 1:
+            found.rejected.extend(rows[0]["verts"] for rows in shapes.values())
             collisions.append({"id": name, "bounds": bounds, "shapes": len(shapes), "saturated": any(map(saturated, bounds)),
                                "tiles": sorted({r["tile"] for rows in shapes.values() for r in rows})})
             continue
@@ -354,11 +363,17 @@ def join_parcels(outlines, parcels):
     """Attach each outline's parcel by largest overlap, and say when that parcel cannot speak for this one building."""
     parcels = sorted(parcels, key=lambda p: p["id"])
     names = [p["id"] for p in parcels]
-    found = overlap_join([o["shape"] for o in outlines], [p["shape"] for p in parcels], names)
+    shapes = [o["shape"] for o in outlines]
+    audited = isinstance(outlines, AuditedOutlines)
+    if audited:
+        shapes.extend(polygon(verts) for verts in outlines.rejected)
+    overlaps = overlap_join(shapes, [p["shape"] for p in parcels], names)
+    found = overlaps[:len(outlines)]
     on = Counter(names[row[0][1]] for row in found if row)
     # The name tie-break is useful for classification, but cannot settle which
     # parcel owns a second building. Withhold all plausible runners-up as well.
-    disputed = {names[j] for row in found for share, j in row[1:] if share >= row[0][0] / 2}
+    disputed = {names[j] for row in overlaps for share, j in row[1:] if share >= row[0][0] / 2}
+    disputed.update(names[row[0][1]] for row in overlaps[len(outlines):] if row)
     disputed.update(name for name, copies in Counter(names).items() if copies > 1)
     for o, row in zip(outlines, found):
         if not row:
@@ -368,7 +383,8 @@ def join_parcels(outlines, parcels):
         second = row[1][0] if len(row) > 1 else 0.0
         clear = share >= 0.5 and second < share / 2
         many = on[names[best]]
-        o["unit_dispute"] = names[best] in disputed
+        # A plain subset has lost the collision evidence. Keep its legacy join only.
+        o["unit_dispute"] = not audited or names[best] in disputed
         o["lot"] = parcels[best]
         o["parcel"] = {"id": names[best], "share": share, "second_share": second, "buildings": many,
                        "status": "ambiguous" if not clear else "multi_building" if many > 1 else "single"}

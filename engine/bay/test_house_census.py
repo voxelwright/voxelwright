@@ -186,6 +186,20 @@ class UnitEvidence(unittest.TestCase):
         # A tied neighbour goes to the lower name in the legacy join. It could belong to A too.
         self.assertIsNone(self.facts(parcels + [lot("0", 100, 100, 100, 100)], house(50, 110, 100, 80)).get("agreed_units"))
 
+    def test_a_rejected_neighbour_can_still_share_the_parcel(self):
+        parcels, _ = self.read((1, "1"))
+        for x, expected in ((0, None), (300, 1)):
+            rectangle = house(x, 110, 100, 80)
+            triangle = {**rectangle, "verts": [[x, 110, 0], [x + 100, 110, 0], [x, 190, 4]]}
+            facts = self.facts(parcels, triangle, rectangle)
+            self.assertEqual((facts["units"], facts["use"]), (1, "house"))
+            self.assertEqual(facts["agreed_units"], expected)
+        found, _ = hc.audit([house(0, 0, 100, 100)])
+        found[0]["shape"] = hc.polygon(found[0]["verts"])
+        hc.join_parcels(list(found), parcels)
+        self.assertEqual(found[0]["parcel"]["status"], "single")
+        self.assertIsNone(hc.unit_facts(found[0])["agreed_units"])
+
 
 class Records(unittest.TestCase):
     def joined(self, houses, lots):
