@@ -43,6 +43,7 @@ mod envelope;
 mod marks;
 mod pack;
 mod paint;
+mod plan;
 mod query;
 mod repair;
 mod state;

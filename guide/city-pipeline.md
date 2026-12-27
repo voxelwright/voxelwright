@@ -274,6 +274,12 @@ $PY engine/bay/city_traits.py --mode calibrated \
 
 `Noe Valley` (matched via both neighbourhood polygons and DataSF street `areas`) and every repeatable `--holdout-neighbourhood` are unconditionally protected from `--priors-model` `trained_on`, `--observations`, and `--views-dir` leakage: even under `--mode calibrated`, held-out buildings receive strictly open-data `priors-only` traits with survey-colour preservation (`wall_ci == 0`), or are omitted altogether when `--omit-holdouts` is passed. Both `--out` and `--summary` refuse paths inside a git repository.
 
+### Ordinary building floor plans
+
+The optional Rust kernel in `bay/plan.rs` fits an entrance and stairwell inside one decoded `BAY1` or `BAYC` outline. It checks the complete approach and stairwell against every ring, including courtyards. Slabs follow the selected front's `ARC1` upper bands or the building's legacy storey spacing. A raised entrance can consume a low band. The same plan yields 10 cm cells for the portal, landings, stairs and rooms on demand.
+
+The kernel has no effect until a caller selects a building and applies its cells. The caller owns local roof and setback clearance, grade, exterior connections and edits. A failed fit or an unanswered sample keeps the existing shell.
+
 ### Baking HSE1 whole buildings
 
 `engine/bay/bake_houses.py` (#2580) turns San Francisco `BAY1` building footprints, bare-earth terrain heightmaps, lidar eaves, DataSF parcel/assessor/trade/place open data, learned priors (`house_priors.py`), and — in `calibrated` mode on non-holdout neighbourhoods only — verified non-doubtful observations, rectified crop colours (`bake_traits.py`), and optional structured grammar (`house_grammar_vlm.py`) into data-driven 112-byte little-endian `HSE1` whole-building records plus an optional 16-byte/house `HSX2` extended grammar trailer (backward-compatible with 8-byte `HSX1`), encoded identically by Python (`encode_hse1_bytes`) and `engine/sf/houses.mjs` (`encodeHouses`, supporting both JSON lists and pre-encoded `.hse1` packs via `readHouses`). For a single [explicit corner fit-out](/sf-release#explicit-corner-fit-out), append the matching `HSU1` after `HSX2` and validate the combined file with the built core before use.
