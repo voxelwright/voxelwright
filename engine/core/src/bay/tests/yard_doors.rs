@@ -492,6 +492,30 @@ fn a_lawn_is_a_way_to_the_street() {
 }
 
 #[test]
+fn the_same_house_can_have_different_eave_words_across_the_seam() {
+    reset();
+    let lot = Lot { corner: [240 - SIDE, 0], ..Lot::plain() };
+    let left = SurveyTile::read(&lot.tile_at([0, 0])).unwrap();
+    let mut right = SurveyTile::read(&lot.tile_at([1, 0])).unwrap();
+    let streets = Streets::read(&format!("STREETS 1 1\n{FRONT}")).unwrap();
+    let start = [300, 244];
+    let path = |tile: &SurveyTile| {
+        let around = Around { tiles: vec![&left, tile], streets: &streets };
+        approach::Approach::survey(&around, (&left, 0), &[start]).unwrap().way(start, |_, _| true)
+    };
+    let quiet = path(&right).expect("the entrance is in the second tile");
+    // Clipped roof measurements can change the eave of the opposite wall
+    // without moving a single corner or changing which walls face a street.
+    right.0.verts[2][2] |= EAVE << 7;
+    assert_eq!(path(&right), Some(quiet));
+    // A different outline can have the very same bounds and corner count.
+    // It remains a separate owner of the ground before its walls.
+    right.0.verts[2][0] -= 10;
+    assert_eq!(path(&right), None);
+    reset();
+}
+
+#[test]
 fn a_seam_between_the_house_and_the_street_changes_nothing() {
     let whole = Lot::plain().fit().unwrap();
     // The tiles meet at z 220, in the garden. One has the house and the other the street.
