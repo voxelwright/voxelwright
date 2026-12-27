@@ -40,6 +40,7 @@ use crate::tunnels::Tunnels;
 mod boundary;
 mod detail;
 mod envelope;
+mod entrance;
 mod marks;
 mod pack;
 mod paint;
