@@ -964,16 +964,16 @@ fn the_tile_with_the_street_can_supply_one_plan_to_both_sides_of_a_seam() {
     assert!(rear.fit(row.key, 0, row.roof).is_err());
     let normal = front.fit(row.key, 0, row.roof).expect("a complete walk from the street");
     for pair in [[(&rear, 0), (&front, 0)], [(&front, 0), (&rear, 0)]] {
-        let c = SurveyTile::fit_copies(row.key, row.roof, &pair).unwrap();
+        let c = SurveyTile::fit_copies(row.key, row.roof, &pair, None).unwrap();
         assert_eq!(c.floors, normal.floors);
         assert_eq!(c.approach, normal.approach);
         assert_eq!(c.route, normal.route);
         assert_eq!(c.stair, normal.stair);
         assert_eq!(c.row, normal.row);
     }
-    assert_eq!(SurveyTile::fit_copies(row.key, row.roof, &[(&front, 0), (&rear, 1)]).err(), Some("missing-row"));
+    assert_eq!(SurveyTile::fit_copies(row.key, row.roof, &[(&front, 0), (&rear, 1)], None).err(), Some("missing-row"));
     rear.0.buildings[0].storey += 4;
-    assert_eq!(SurveyTile::fit_copies(row.key, row.roof, &[(&front, 0), (&rear, 0)]).err(), Some("copy-changed"));
-    assert!(SurveyTile::fit_copies(row.key, row.roof, &[(&rear, 0), (&front, 0)]).is_err());
+    assert_eq!(SurveyTile::fit_copies(row.key, row.roof, &[(&front, 0), (&rear, 0)], None).err(), Some("copy-changed"));
+    assert!(SurveyTile::fit_copies(row.key, row.roof, &[(&rear, 0), (&front, 0)], None).is_err());
     reset();
 }

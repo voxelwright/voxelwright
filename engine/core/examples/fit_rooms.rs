@@ -1,6 +1,6 @@
 //! Fit surveyed buildings with the production floor and entrance kernels (#2580).
 //!
-//! fit_rooms BAY RULES PLACEMENTS OUT.bpl1 [--copies] < candidates.txt
+//! fit_rooms BAY RULES PLACEMENTS OUT.bpl1 [--copies [--doorless WAYS STREETS]] < candidates.txt
 //! One input row per pinned outline, grouped by tile, in absolute decimetres.
 //! KEY_HEX ROW OCCUPIED_ROOF TILE_PATH
 //! With --copies, put the primary rows first, then all further copies
@@ -8,16 +8,27 @@
 //! another copy can offer one. Every copy must give the same placement.
 //! Output: KEY_HEX then either a refusal code, or "open", partition count,
 //! approach x/z, stair x/z, seven route x/z pairs and floor elevations.
+//! --doorless takes only buildings with no street wall of 2.2 m, and puts the
+//! door in a narrow street face or a wall on open ground with a walk to a
+//! public kerb. Its lines say "open-yard" where the others say "open". WAYS
+//! gets one line for each of them: KEY_HEX, then the corners x z of the walk,
+//! from the approach to the kerb. STREETS comes from bay/public_streets.py. The
+//! tiles next to each copy are read from its folder by name, X_Z.bay. Without
+//! the option every such building is refused, so keep the two kinds in
+//! separate lists.
 //! PLACEMENTS is one "sort x z foot turn" per authored daytime landmark,
 //! expressed in pack cells and microradians as for bay_hero.
 use std::{
-    collections::BTreeMap,
-    env, fs,
+    collections::{BTreeMap, btree_map::Entry},
+    env,
+    ffi::OsString,
+    fmt::Write,
+    fs,
     io,
-    path::Path,
+    path::{Path, PathBuf},
 };
 use village_core::bay::{
-    admission::{self, SurveyTile},
+    admission::{self, Around, Streets, SurveyTile},
     building_rules::encode_plans,
 };
 
@@ -54,14 +65,87 @@ fn sites(input: &str, copies: bool) -> Result<Vec<Site<'_>>, Box<dyn std::error:
     Ok(sites)
 }
 
+#[derive(Debug, PartialEq)]
+struct Options {
+    /// BAY RULES PLACEMENTS OUTPUT
+    files: [PathBuf; 4],
+    copies: bool,
+    /// WAYS STREETS
+    doorless: Option<[PathBuf; 2]>,
+}
+
+/// A forgotten value must not turn the next option into a file name.
+fn options(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
+    let option = |arg: &OsString| arg.as_encoded_bytes().starts_with(b"-");
+    let (mut files, mut copies, mut doorless) = (Vec::new(), false, None);
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--copies" && !copies {
+            copies = true;
+        } else if arg == "--doorless" && doorless.is_none() {
+            let mut value = |name| args.next().filter(|v| !option(v) && !v.is_empty()).map(PathBuf::from).ok_or(format!("--doorless needs {name}"));
+            doorless = Some([value("WAYS")?, value("STREETS")?]);
+        } else if option(&arg) || arg.is_empty() {
+            return Err(format!("unknown or repeated option {arg:?}"));
+        } else {
+            files.push(PathBuf::from(arg));
+        }
+    }
+    let files: [PathBuf; 4] = files.try_into().map_err(|_| "expected BAY RULES PLACEMENTS OUTPUT")?;
+    if let Some([ways, streets]) = &doorless {
+        if !copies {
+            return Err("--doorless needs --copies: the kerb can be in another tile".into());
+        }
+        if ways == streets || files.contains(ways) || files[3] == *streets {
+            return Err("WAYS, STREETS and OUTPUT must be different files".into());
+        }
+    }
+    Ok(Options { files, copies, doorless })
+}
+
+/// The file of the tile that many tiles away: tiles are named X_Z.bay.
+fn beside(path: &Path, [x, z]: [i32; 2]) -> Option<PathBuf> {
+    let (i, k) = path.file_name()?.to_str()?.strip_suffix(".bay")?.split_once('_')?;
+    let at = |v: &str, d: i32| v.parse::<i32>().ok()?.checked_add(d);
+    Some(path.with_file_name(format!("{}_{}.bay", at(i, x)?, at(k, z)?)))
+}
+
+type Loaded = BTreeMap<PathBuf, SurveyTile>;
+
+fn load(loaded: &mut Loaded, path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+    if let Entry::Vacant(slot) = loaded.entry(path) {
+        let tile = SurveyTile::read(&fs::read(slot.key())?).ok_or("invalid survey tile")?;
+        slot.insert(tile);
+    }
+    Ok(())
+}
+
+/// Read every tile that a walk from this building can reach, and say which. A
+/// tile that is not in the folder stays unknown, and no walk may come near it.
+fn surroundings(loaded: &mut Loaded, rows: &[(&str, usize)]) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let mut all = Vec::new();
+    for &(path, row) in rows {
+        let path = PathBuf::from(path);
+        for step in loaded[&path].reach(row).ok_or("a row outside its tile")? {
+            let next = beside(&path, step).ok_or_else(|| format!("{} is not named X_Z.bay", path.display()))?;
+            if all.contains(&next) || step != [0, 0] && !next.try_exists()? {
+                continue;
+            }
+            load(loaded, next.clone())?;
+            if !loaded[&path].lies_at(step, &loaded[&next]) {
+                return Err(format!("{} does not lie where its name says", next.display()).into());
+            }
+            all.push(next);
+        }
+    }
+    Ok(all)
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args: Vec<_> = env::args_os().skip(1).collect();
-    let copies = args.last().is_some_and(|arg| arg == "--copies");
-    if copies { args.pop(); }
-    let [bay, rules, placements, output] = args.as_slice() else {
-        return Err("expected BAY RULES PLACEMENTS OUTPUT".into());
-    };
-    let bay = Path::new(bay);
+    let Options { files: [bay, rules, placements, output], copies, doorless } = options(env::args_os().skip(1))?;
+    let doorless = doorless
+        .map(|[ways, streets]| Ok::<_, Box<dyn std::error::Error>>((ways, Streets::read(&fs::read_to_string(streets)?).ok_or("invalid street list")?)))
+        .transpose()?;
     let mut heroes = Vec::new();
     for line in fs::read_to_string(placements)?.lines() {
         let values: Vec<i32> = line.split_whitespace().map(str::parse).collect::<Result<_, _>>()?;
@@ -79,28 +163,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // A working set for a few adjoining tiles. A site only borrows
     // its copies until its door and every replay have been checked.
     let input = io::read_to_string(io::stdin().lock())?;
-    let mut loaded = BTreeMap::new();
+    let mut loaded = Loaded::new();
     let mut plans = Vec::new();
+    let mut walks = String::new();
     for site in sites(&input, copies)? {
         let Site { key, roof, copies: rows } = site;
-        if loaded.len() + rows.len() > 12 {
+        if loaded.len() + rows.len() > if doorless.is_some() { 24 } else { 12 } {
             loaded.clear();
         }
         for &(path, _) in &rows {
-            if let std::collections::btree_map::Entry::Vacant(slot) = loaded.entry(path) {
-                slot.insert(SurveyTile::read(&fs::read(path)?).ok_or("invalid survey tile")?);
-            }
+            load(&mut loaded, path.into())?;
         }
+        let near = doorless.is_some().then(|| surroundings(&mut loaded, &rows)).transpose()?;
         let fit = if copies {
-            let tiles: Vec<_> = rows.iter().map(|&(path, row)| (&loaded[path], row)).collect();
-            SurveyTile::fit_copies(key, roof, &tiles)
+            let tiles: Vec<_> = rows.iter().map(|&(path, row)| (&loaded[Path::new(path)], row)).collect();
+            let around = doorless.as_ref().zip(near).map(|((_, streets), near)| Around {
+                tiles: near.iter().map(|path| &loaded[path]).collect(),
+                streets,
+            });
+            SurveyTile::fit_copies(key, roof, &tiles, around.as_ref())
         } else {
             let (path, row) = rows[0];
-            loaded[path].fit(key, row, roof)
+            loaded[Path::new(path)].fit(key, row, roof)
         };
         match fit {
             Ok(c) => {
-                print!("{key:016x} open {}", c.banks);
+                print!("{key:016x} {} {}", if doorless.is_some() { "open-yard" } else { "open" }, c.banks);
                 for [x, z] in [c.approach, c.stair].into_iter().chain(c.route) {
                     print!(" {x} {z}");
                 }
@@ -108,6 +196,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     print!(" {y}");
                 }
                 println!();
+                if doorless.is_some() {
+                    if c.way.first() != Some(&c.approach) {
+                        return Err(format!("no walk from the approach of {key:016x}").into());
+                    }
+                    write!(walks, "{key:016x}")?;
+                    for [x, z] in c.way {
+                        write!(walks, " {x} {z}")?;
+                    }
+                    walks.push('\n');
+                }
                 plans.push(c.row);
             }
             Err("wrong-key" | "missing-row") => return Err(format!("source mismatch at {key:016x}").into()),
@@ -118,6 +216,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = encode_plans(&plans).ok_or("invalid or empty plan set")?;
     eprintln!("{} buildings, {} bytes", plans.len(), bytes.len());
     fs::write(output, bytes)?;
+    if let Some((ways, _)) = doorless {
+        fs::write(ways, walks)?;
+    }
     Ok(())
 }
 
@@ -149,5 +250,41 @@ mod tests {
             let input = format!("1 0 90 west\n{other}\n");
             assert!(sites(&input, true).is_err());
         }
+    }
+
+    fn parsed(line: &str) -> Result<Options, String> {
+        options(line.split(' ').map(OsString::from))
+    }
+
+    #[test]
+    fn an_option_without_its_values_is_refused() {
+        let full = parsed("bay rules at out --copies --doorless ways streets").unwrap();
+        assert_eq!(full.doorless, Some(["ways", "streets"].map(PathBuf::from)));
+        assert_eq!(parsed("--doorless ways streets --copies bay rules at out"), Ok(full));
+        assert_eq!(parsed("bay rules at out").unwrap().doorless, None);
+        for bad in [
+            "bay rules at out --doorless --copies",
+            "bay rules at out --doorless ways --copies",
+            "bay rules at out --copies --doorless ways",
+            "bay rules at out --copies --doorless",
+            "bay rules at out --doorless ways streets",
+            "bay rules at out --copies --doorless ways streets --doorless ways streets",
+            "bay rules at out --copies --copies",
+            "bay rules at out --copies --doorless out streets",
+            "bay rules at out --copies --doorless same same",
+            "bay rules at out --copy",
+            "bay rules at --copies",
+            "bay rules at out more --copies",
+        ] {
+            assert!(parsed(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_next_tile_is_found_by_name() {
+        let at = |path: &str, step| beside(Path::new(path), step);
+        assert_eq!(at("t/0/175_277.bay", [-1, 1]), Some("t/0/174_278.bay".into()));
+        assert_eq!(at("t/0/0_-3.bay", [-1, 0]), Some("t/0/-1_-3.bay".into()));
+        assert_eq!(at("t/0/first.bay", [1, 0]), None);
     }
 }

@@ -963,6 +963,15 @@ impl Pack {
         Some((i, p))
     }
 
+    /// Whether a column outside a building belongs to the porch of a door
+    /// that looks on open ground instead of the street (`plan::other_walls`).
+    /// Nothing else stands out from such a wall, so only these columns are
+    /// the building's.
+    fn yard_porch(&self, bi: usize, p: &Probe, x: i32, z: i32, size: i32) -> bool {
+        size == 1 && !p.inside && p.looks & 2 == 0
+            && self.buildings[bi].rooms().is_some_and(|r| self.verts[r.door.side()][2] & 2 == 0 && r.door.porch(x, z))
+    }
+
     pub(super) fn building_idx(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
         self.outline_idx(x, z, false)
     }
@@ -2125,6 +2134,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
                 None => vegetation(foliage),
             }
         }
+        Some((bi, probe)) if p.yard_porch(bi, &probe, x, z, size) => OwnedWhat::By(pi, bi, probe, p.buildings[bi].eave_med, false, tree()),
         _ if class & BUILT != 0 => match p.mass(x, z, g, tint) {
             Some((roof, tint, wall)) => OwnedWhat::Mass(roof, tint, wall),
             None => OwnedWhat::Open,
@@ -3208,7 +3218,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     let kerb_eligible = size <= 4 && matches!(raw_class & 7, ROAD | PAVEMENT);
     let facade = p.open_facade(packs, x, z, size);
     // Projecting walls also depend on the surveyed roadway above kerb height.
-    let by_wall = size <= 2 && facade.is_some_and(|(_, q)| !q.inside && q.looks & 2 != 0);
+    let by_wall = size <= 2 && facade.is_some_and(|(bi, q)| !q.inside && (q.looks & 2 != 0 || p.yard_porch(bi, &q, x, z, size)));
     let need_kerbs = kerb_eligible && (raw_class & CANOPY != 0 || by_wall
         || min_y.is_none_or(|y| y <= g + 1 || (!p.stems.is_empty() && p.has_stem_near(x, z, y))));
     let skipped_kerbs = kerb_eligible && !need_kerbs;
@@ -3273,6 +3283,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
                 None => vegetation(foliage),
             }
         }
+        Some((bi, probe)) if p.yard_porch(bi, &probe, x, z, size) => What::By(&p.buildings[bi], probe, p.buildings[bi].eave_med, false, tree()),
         _ if class & BUILT != 0 => match p.mass(x, z, g, tint) {
             Some((roof, tint, wall)) => What::Mass(roof, tint, wall),
             None => What::Open,
@@ -3519,6 +3530,10 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
             let on_road = material(c.ground) == ASPHALT || (c.kerb == 0 && material(c.ground) == STEEL);
             if !on_road && let Some(cell) = b.rooms().and_then(|r| r.door.cell(p, x, mid, z, size, c.g + c.kerb)) {
                 return if cell == 0 { foliage() } else { cell };
+            }
+            // Only the porch stands out from a wall on open ground.
+            if p.looks & 2 == 0 {
+                return foliage();
             }
             // Recessed residential entry portal surround (overhead portico hood + flanking pilasters + flush
             // 20 cm doorstep threshold — never intruding into navigable sidewalks or road carriageways, #834).

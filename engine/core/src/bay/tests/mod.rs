@@ -2,6 +2,8 @@ mod door_trim;
 mod occupied;
 mod crowns;
 mod shop_ground;
+#[cfg(not(target_arch = "wasm32"))]
+mod yard_doors;
 mod bay_clearance;
 mod towers;
 mod shop_rules;

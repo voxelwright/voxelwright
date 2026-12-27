@@ -30,6 +30,10 @@ const ROOM: f64 = 32.0;
 const MARK: f64 = 18.0;
 /// The nearest a door's middle comes to either end of its wall.
 const JAMB: f64 = 11.0;
+/// The least wall that keeps `JAMB` at both ends.
+const DOOR_WALL: f64 = 2. * JAMB;
+/// The least face of a bay front with room for the door and its casing.
+const FACE: f64 = 17.5;
 
 type Point = [f64; 2];
 
@@ -235,17 +239,39 @@ pub(super) fn alternative_cores(b: &Building, verts: &[[i32; 3]], roof: i32) -> 
 /// marks for one door: each decimetre of depth is another way to place the
 /// stair (`shaft`), so the rules still carry one point.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn door_marks(b: &Building, verts: &[[i32; 3]], roof: i32) -> Vec<[[i32; 2]; MARK as usize]> {
+pub(super) fn door_marks(b: &Building, verts: &[[i32; 3]], roof: i32) -> Vec<Marks> {
     let Some(outer) = verts.split_inclusive(|v| v[2] & 4 != 0).next() else { return Vec::new() };
-    let mut walls = fronts(outer);
+    doors_in(b, outer, roof, fronts(outer)).into_iter().map(|(marks, _)| marks).collect()
+}
+
+/// The same for the walls that `other_walls` allows, each with the column
+/// 1.2 m out from the middle of the door.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn other_marks(b: &Building, verts: &[[i32; 3]], roof: i32) -> Vec<(Marks, [i32; 2])> {
+    let Some(outer) = verts.split_inclusive(|v| v[2] & 4 != 0).next() else { return Vec::new() };
+    doors_in(b, outer, roof, other_walls(outer))
+}
+
+/// One door in a wall with each way to place the stair behind it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) type Marks = [[i32; 2]; MARK as usize];
+
+#[cfg(not(target_arch = "wasm32"))]
+fn doors_in(b: &Building, outer: &[[i32; 3]], roof: i32, mut walls: Vec<Front>) -> Vec<(Marks, [i32; 2])> {
     walls.sort_by_key(|f| outer[f.side][2] >> 24 & 8 == 0);
     let mut doors = Vec::new();
     for Front { side, edge, len } in walls {
         let p = Probe { looks: outer[side][2], side: (b.first + side) as u32, long: len as f32, ..Default::default() };
         let portal = super::stoop_spec(b, &p, roof - b.base)
             .map_or_else(|| super::frontage::paired_entry(len as f32), |v| v.center);
-        let n = ((len - 2. * JAMB) / 3.).ceil().clamp(1., 48.);
-        let mut along: Vec<f64> = (0..=n as i32).map(|i| JAMB + (len - 2. * JAMB) * f64::from(i) / n).collect();
+        let jamb = jamb(len);
+        let n = ((len - 2. * jamb) / 3.).ceil().clamp(1., 48.);
+        let mut along: Vec<f64> = if len < DOOR_WALL {
+            // The columns decide which of these keeps the casing on the face.
+            [0., -0.3, 0.3, -0.6, 0.6, -0.9, 0.9].map(|u| len * 0.5 + u).to_vec()
+        } else {
+            (0..=n as i32).map(|i| jamb + (len - 2. * jamb) * f64::from(i) / n).collect()
+        };
         along.sort_by(|a, c| (a - f64::from(portal)).abs().total_cmp(&(c - f64::from(portal)).abs()));
         // On a skew wall the column under a point can lie in the next row.
         let mark = |u: f64, way: usize| {
@@ -259,7 +285,7 @@ pub(super) fn door_marks(b: &Building, verts: &[[i32; 3]], roof: i32) -> Vec<[[i
                 .min_by(|a, c| off(a).partial_cmp(&off(c)).unwrap())
                 .unwrap()
         };
-        doors.extend(along.into_iter().map(|u| std::array::from_fn(|way| mark(u, way))));
+        doors.extend(along.into_iter().map(|u| (std::array::from_fn(|way| mark(u, way)), edge.column(u, -12.))));
     }
     doors
 }
@@ -269,7 +295,11 @@ pub(super) fn door_marks(b: &Building, verts: &[[i32; 3]], roof: i32) -> Vec<[[i
 pub(super) fn storeys(b: &Building, verts: &[[i32; 3]], floor: i32, roof: i32) -> usize {
     let Some(outer) = verts.split_inclusive(|v| v[2] & 4 != 0).next() else { return 0 };
     let over = |f: Front| levels(b, &Probe { looks: outer[f.side][2], ..Default::default() }, floor, roof);
-    fronts(outer).into_iter().filter_map(over).map(|(_, _, top)| top as usize).max().unwrap_or(0)
+    let mut walls = fronts(outer);
+    if walls.is_empty() {
+        walls = other_walls(outer);
+    }
+    walls.into_iter().filter_map(over).map(|(_, _, top)| top as usize).max().unwrap_or(0)
 }
 
 fn flight_run(floor_y: i32, first: i32, pitch: i32, top: i32) -> i32 {
@@ -287,9 +317,38 @@ struct Front {
 
 /// Every street wall a door fits in, the longest first.
 fn fronts(outer: &[[i32; 3]]) -> Vec<Front> {
+    walls(outer, |looks, len| looks & 2 != 0 && len >= DOOR_WALL)
+}
+
+fn jamb(len: f64) -> f64 {
+    if len < DOOR_WALL { FACE * 0.5 } else { JAMB }
+}
+
+/// Where else a marked door may stand, the longest first, but only for a
+/// building with no street wall of the usual length. Two kinds are like that.
+/// A front of bays has many narrow faces, and one of them can hold the casing.
+/// Behind a front garden the survey looks 2.2 m out from the wall and finds the
+/// garden, not the street, so the wall counts as open ground. The flags say
+/// nothing of a way to the street. The offline search has to walk it
+/// (`approach`), and the rules name the door. A plan without a marked door
+/// never stands here.
+fn other_walls(outer: &[[i32; 3]]) -> Vec<Front> {
+    if !fronts(outer).is_empty() {
+        return Vec::new();
+    }
+    walls(outer, |looks, len| looks & 2 != 0 && len >= FACE || looks & 1 != 0 && len >= DOOR_WALL)
+}
+
+/// Whether a marked door may be cut in this wall though it is no street wall.
+pub(super) fn other_side(outer: &[[i32; 3]], side: usize) -> bool {
+    other_walls(outer).iter().any(|f| f.side == side)
+}
+
+/// The walls with the right survey flags and length, the longest first.
+fn walls(outer: &[[i32; 3]], fits: impl Fn(i32, f64) -> bool) -> Vec<Front> {
     let area: f64 = edges(outer).map(|(_, [x, z], [a, b])| x * b - z * a).sum();
     let mut fronts: Vec<_> = edges(outer)
-        .filter(|(i, _, _)| area != 0. && outer[*i][2] & 2 != 0)
+        .filter(|_| area != 0.)
         .map(|(side, a, c)| {
             let (dx, dz) = (c[0] - a[0], c[1] - a[1]);
             let len = (dx * dx + dz * dz).sqrt();
@@ -297,7 +356,7 @@ fn fronts(outer: &[[i32; 3]]) -> Vec<Front> {
             let inward = [-along[1] * area.signum(), along[0] * area.signum()];
             Front { side, edge: Frame { origin: a, along, inward }, len }
         })
-        .filter(|f| f.len >= 22.)
+        .filter(|f| fits(outer[f.side][2], f.len))
         .collect();
     fronts.sort_by(|a, b| b.len.total_cmp(&a.len));
     fronts
@@ -360,6 +419,10 @@ pub(super) fn fit(
     }
     let outer = verts.split_inclusive(|v| v[2] & 4 != 0).next()?;
     let mut fronts = fronts(outer);
+    let other = fronts.is_empty();
+    if other && core.is_some() {
+        fronts = other_walls(outer);
+    }
     let centre = core.map_or_else(
         || std::array::from_fn(|i| (b.low[i] as f64 + b.high[i] as f64) * 0.5),
         |v| v.map(|x| x as f64 + 0.5),
@@ -375,6 +438,8 @@ pub(super) fn fit(
     }
     if let Some((i, _, _)) = mark {
         fronts = vec![fronts.swap_remove(i)];
+    } else if other {
+        return None;
     }
     for Front { side, edge, len } in fronts {
         let front = Probe {
@@ -400,7 +465,7 @@ pub(super) fn fit(
         };
         if let Some((_, u, d)) = mark {
             let lot: Vec<_> = edges(verts).map(|(_, a, b)| (edge.local(a), edge.local(b))).collect();
-            let u = u.clamp(JAMB, len - JAMB);
+            let u = u.clamp(jamb(len), len - jamb(len));
             let [x, z] = shaft(&lot, side, u, run, d as usize)?;
             let frame = Frame { origin: edge.world(x, z), ..edge };
             let door = [u - x, -z];
@@ -451,6 +516,10 @@ fn stands(edges: &[(Point, Point)], side: usize, [u, d]: Point, run: i32) -> boo
         .count()
         % 2
         == 1;
+    // The faces beside a narrow one meet it at the casing. Behind the wall
+    // they have to leave the same room as beside any other door.
+    let [a, b] = [edges[side].0, edges[side].1];
+    let within = if (b[0] - a[0]).hypot(b[1] - a[1]) < DOOR_WALL - 0.001 { 3.1 } else { 0. };
     inside
         && clear(edges, [-19., 19.], [-18., run as f64 + 19.], None)
         && clear(
@@ -459,7 +528,7 @@ fn stands(edges: &[(Point, Point)], side: usize, [u, d]: Point, run: i32) -> boo
             [-18., 4.],
             None,
         )
-        && clear(edges, [u - 10., u + 10.], [d - 0.1, -4.], Some(side))
+        && clear(edges, [u - 10., u + 10.], [d - 0.1 + within, -4.], Some(side))
 }
 
 /// A well can fit while sealing off the back of a narrow lot. Require
