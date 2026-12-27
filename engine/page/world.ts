@@ -1216,12 +1216,14 @@ export class World {
     this.movedShifts.length = 0
     const ex = eye[0], ey = eye[1], ez = eye[2]
     const prevEye = this.lastEye
-    if (prevEye) {
-      const dtMs = Number.isFinite(this.lastUpdateAt) ? now - this.lastUpdateAt : 0
+    if (prevEye && Number.isFinite(this.lastUpdateAt)) {
+      const dtMs = now - this.lastUpdateAt
       const horizJump = Math.hypot(ex - prevEye[0], ez - prevEye[2])
       const vertJump = Math.abs(ey - prevEye[1])
-      const maxNormalStep = Math.max(100, 4000 * Math.max(dtMs * 0.001, 0.001))
-      if (dtMs > 500 || horizJump > maxNormalStep || vertJump > 100) {
+      // Match createVelocityTracker's gap/speed teleport thresholds (perf-mode.ts: 500 ms, 400 m/s = 4000 cells/s)
+      // so centerBias never retains stale forward offset after an unannounced jump (#2580).
+      const horizTeleport = dtMs >= 1 ? horizJump / (dtMs * 0.001) > 4000 : horizJump > 100
+      if (dtMs > 500 || horizTeleport || vertJump > 100) {
         this.centerBias.reset()
         this.eyeTracker.reset()
       }
@@ -1267,24 +1269,23 @@ export class World {
             ox += Math.sign(this.biasOffScratch[0])
             oz += Math.sign(this.biasOffScratch[1])
           }
-        } else if (this.isDrivingFast) {
-          ox = Math.floor(ex / size) - (g[0] >> 1) + this.biasOffScratch[0]
-          oz = Math.floor(ez / size) - (g[2] >> 1) + this.biasOffScratch[1]
-        } else if (this.streamHint) {
-          // Align stationary/slow hinted small L0 and 4-wide grids with symmetric walking centering so
-          // toggling streamHint on non-compact 4-wide / 8-wide boxes does not oscillate (#2580),
-          // while preserving floor centering on coarse L3+ cascades during hinted startup.
-          const roundX = g[0] <= 4 || (level.index === 0 && g[0] <= 8)
-          const roundZ = g[2] <= 4 || (level.index === 0 && g[2] <= 8)
-          ox = (roundX ? Math.round(ex / size) : Math.floor(ex / size)) - (g[0] >> 1) + this.biasOffScratch[0]
-          oz = (roundZ ? Math.round(ez / size) : Math.floor(ez / size)) - (g[2] >> 1) + this.biasOffScratch[1]
         } else {
-          // Never stack walking deadband onto a still-decaying velocity bias offset during braking (#2580).
+          // Small axes (4-wide or <= 8-wide L0) use consistent Math.round centering across fast,
+          // hinted, and walking branches so crossing 10 m/s or toggling streamHint never oscillates
+          // on fixed orthogonal axes, while coarse/standard grids preserve floor centering at speed (#2580).
+          const smallX = g[0] <= 4 || (level.index === 0 && g[0] <= 8)
+          const smallZ = g[2] <= 4 || (level.index === 0 && g[2] <= 8)
           const bx = this.biasOffScratch[0], bz = this.biasOffScratch[1]
-          const deadbandX = bx !== 0 ? 0 : (g[0] <= 4 || (level.index === 0 && g[0] <= 8) ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
-          const deadbandZ = bz !== 0 ? 0 : (g[2] <= 4 || (level.index === 0 && g[2] <= 8) ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
-          ox = originWithHysteresis(ex / size + bx, o[0], g[0], deadbandX)
-          oz = originWithHysteresis(ez / size + bz, o[2], g[2], deadbandZ)
+          if (this.isDrivingFast || this.streamHint) {
+            ox = (smallX ? Math.round(ex / size) : Math.floor(ex / size)) - (g[0] >> 1) + bx
+            oz = (smallZ ? Math.round(ez / size) : Math.floor(ez / size)) - (g[2] >> 1) + bz
+          } else {
+            // Never stack walking deadband onto a still-decaying velocity bias offset during braking (#2580).
+            const deadbandX = bx !== 0 ? 0 : (smallX ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
+            const deadbandZ = bz !== 0 ? 0 : (smallZ ? COMPACT_ORIGIN_DEADBAND : WALK_ORIGIN_DEADBAND)
+            ox = originWithHysteresis(ex / size + bx, o[0], g[0], deadbandX)
+            oz = originWithHysteresis(ez / size + bz, o[2], g[2], deadbandZ)
+          }
         }
       }
       let oy: number

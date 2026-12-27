@@ -765,7 +765,7 @@ test('9. quadrant roofs and partial whole bounds refresh across non-shifting sec
   }
 })
 
-test('10. small non-compact 4-wide and 8-wide grids do not oscillate on stationary streamHint toggles', () => {
+test('10. small non-compact 4-wide and 8-wide grids do not oscillate on streamHint toggles or 10 m/s speed crossings', () => {
   const makeHint = (eye, sig) => ({
     segments: Float64Array.of(eye[0] / 10, eye[2] / 10, 150, 0, 1 / (150 * 150), 1),
     end: 6, race: false, braking: false, signature: sig,
@@ -774,9 +774,10 @@ test('10. small non-compact 4-wide and 8-wide grids do not oscillate on stationa
     ['4x4x4 non-compact', [4, 4, 4]],
     ['8x8x8 non-compact', [8, 8, 8]],
   ]) {
+    // 10a. Stationary streamHint toggles at 60/64: 0 L0 shifts.
     const h = harness({ grid, levels: 2, workers: 2, surveyedWalls: false, compactL0: false, farFrom: 2 })
     try {
-      const at = [60, 32, 60] // 60/64 = 0.9375 sectors (outside 0.82 compact threshold from floor=0)
+      const at = [60, 32, 60]
       h.settle(at)
       h.resetCounts()
       let l0Shifts = 0
@@ -787,12 +788,40 @@ test('10. small non-compact 4-wide and 8-wide grids do not oscillate on stationa
       }
       assert.equal(l0Shifts, 0, `${label}: 10x streamHint toggle at 60/64 caused ${l0Shifts} L0 shifts (expected 0)`)
     } finally { h.done() }
+
+    // 10b. Fixed X=60 while Z moves at alternating 9.5/10.5 m/s every 6 frames (both hinted and unhinted): 0 X shifts!
+    for (const hinted of [false, true]) {
+      const hm = harness({ grid, levels: 2, workers: 2, surveyedWalls: false, compactL0: false, farFrom: 2 })
+      try {
+        let z = 60
+        const x = 60, y = 32
+        if (hinted) hm.world.setStreamHint(makeHint([x, y, z], 1))
+        hm.settle([x, y, z])
+        const initOx = hm.world.levels[0].origin[0]
+        let xShifts = 0
+        const dtMs = 16.67
+        for (let f = 0; f < 240; f++) {
+          const speedMps = f < 40 ? 10.5 : (Math.floor(f / 6) % 2 === 0 ? 9.5 : 10.5)
+          z += speedMps * CELLS_PER_M * (dtMs / 1000)
+          if (hinted) hm.world.setStreamHint(makeHint([x, y, z], f + 2))
+          const prevOx = hm.world.levels[0].origin[0]
+          hm.step([x, y, z], dtMs)
+          if (hm.world.levels[0].origin[0] !== prevOx) xShifts++
+        }
+        assert.equal(xShifts, 0, `${label} (${hinted ? 'hinted' : 'unhinted'}): fixed X=60 across 9.5/10.5 m/s Z caused ${xShifts} X shifts (expected 0)`)
+        assert.equal(hm.world.levels[0].origin[0], initOx)
+      } finally { hm.done() }
+    }
   }
 })
 
-test('11. unannounced teleport after 36 m/s drive resets residual bias, and braking to walking preserves clean centering', () => {
-  // 11a. 16-wide L0: drive 3 s at 36 m/s (building +4 sector bias), then unannounced teleport without noteTeleport().
-  {
+test('11. unannounced teleports (including 80-cell jump matching velocity tracker) reset residual bias, and hard braking to walking preserves clean centering', () => {
+  // 11a. 16-wide L0: drive 3 s at 36 m/s (building +4 sector bias), then unannounced 80-cell jump over 16.67 ms
+  // (480 m/s > 400 m/s velocity-tracker reset threshold) AND +5000-cell jump without calling noteTeleport().
+  for (const [label, jumpCells] of [
+    ['80-cell jump (480 m/s)', 80],
+    ['5000-cell teleport', 5000],
+  ]) {
     const h = harness({ grid: [16, 8, 16], levels: 3, workers: 4, surveyedWalls: true, compactL0: false, farFrom: 3 })
     try {
       let x = 519_000
@@ -803,25 +832,23 @@ test('11. unannounced teleport after 36 m/s drive resets residual bias, and brak
         x += 360 * (dtMs / 1000) // 36 m/s
         h.step([x, y, z], dtMs)
       }
-      // Verify forward bias was actually active before the jump (origin shifted ahead of symmetric center).
       const preCenterErr = (h.world.levels[0].origin[0] + 8) - x / SIDE
-      assert.ok(preCenterErr >= 2.0, `36 m/s drive built forward centerBias (offset=${preCenterErr.toFixed(2)} sectors)`)
+      assert.ok(preCenterErr >= 2.0, `${label}: 36 m/s drive built forward centerBias (offset=${preCenterErr.toFixed(2)} sectors)`)
 
-      // Unannounced teleport +5000 cells (500 m) in a single frame without calling noteTeleport().
-      const dst = [x + 5000, y, z]
+      const dst = [x + jumpCells, y, z]
       h.tick(dtMs)
       h.look(dst)
       h.world.update(dst)
       const l0 = h.world.levels[0]
       const errX = Math.abs(dst[0] / SIDE - (l0.origin[0] + 8))
       const cl = h.clearances(0, dst)
-      assert.ok(errX <= 0.5 + 1e-9, `unannounced teleport centered cleanly without residual bias (err=${errX.toFixed(4)} sectors)`)
-      assert.ok(cl.minX >= 480 && cl.maxX >= 480, `unannounced teleport keeps >= 48 m front/rear clearance (minX=${(cl.minX / 10).toFixed(1)} m, maxX=${(cl.maxX / 10).toFixed(1)} m)`)
+      assert.ok(errX <= 0.5 + 1e-9, `${label}: unannounced jump centered cleanly without residual bias (err=${errX.toFixed(4)} sectors)`)
+      assert.ok(cl.minX >= 480 && cl.maxX >= 480, `${label}: keeps >= 48 m front/rear clearance (minX=${(cl.minX / 10).toFixed(1)} m, maxX=${(cl.maxX / 10).toFixed(1)} m)`)
     } finally { h.done() }
   }
 
-  // 11b. Smooth braking from 36 m/s down to 1.5 m/s walking on non-compact 8-wide L0:
-  // residual bias must decay cleanly without stacking walking deadband, then walking keeps >= 20.35 m and 0-shift seam pacing.
+  // 11b. Hard deceleration from 36 m/s -> 4 m/s on non-compact 8-wide L0 so low-speed (<10 m/s) runs while
+  // residual centerBias is still decaying, verifying deadband does not stack on bias and walking settles > 20 m.
   {
     const h = harness({ grid: [8, 8, 8], levels: 2, workers: 2, surveyedWalls: false, compactL0: false, farFrom: 2 })
     try {
@@ -829,18 +856,22 @@ test('11. unannounced teleport after 36 m/s drive resets residual bias, and brak
       const y = 180, z = 100 * SIDE
       h.settle([x, y, z])
       const dtMs = 16.67
-      // Cruise 2.5 s at 36 m/s.
       for (let f = 0; f < 150; f++) {
         x += 360 * (dtMs / 1000)
         h.step([x, y, z], dtMs)
       }
-      // Decelerate smoothly over 2.5 s down to 1.5 m/s walking, then walk 2 s at 1.5 m/s.
-      for (let f = 1; f <= 150; f++) {
-        const speedMps = 36 - (34.5 * f) / 150
+      // Abrupt hard brake: drop speed from 36 m/s to 4 m/s in 12 frames (0.2 s) so smoothed speed crosses < 10 m/s
+      // while centerBias (tau=0.22 s) still has non-zero residual sector offset.
+      let sawLowSpeedResidualBias = false
+      for (let f = 1; f <= 60; f++) {
+        const speedMps = f <= 12 ? 36 - (32 * f) / 12 : 4.0
         x += speedMps * CELLS_PER_M * (dtMs / 1000)
         h.step([x, y, z], dtMs)
+        const offset = (h.world.levels[0].origin[0] + 4) - x / SIDE
+        if (f > 18 && f < 40 && offset > 0.6) sawLowSpeedResidualBias = true
       }
-      // Continue walking 1.5 s at 1.5 m/s so residual bias is fully settled to 0, then verify > 20 m clearance + 0-shift pacing.
+      assert.ok(sawLowSpeedResidualBias, 'hard brake actually exercised low-speed (< 10 m/s) motion with decaying residual bias')
+      // Continue walking at 1.5 m/s until bias fully decays, then verify > 20 m clearance + bounded seam pacing.
       let minClearAfterSettle = Infinity
       for (let f = 0; f < 90; f++) {
         x += 1.5 * CELLS_PER_M * (dtMs / 1000)
@@ -851,7 +882,6 @@ test('11. unannounced teleport after 36 m/s drive resets residual bias, and brak
         }
       }
       assert.ok(minClearAfterSettle > 200, `post-braking walking on non-compact 8x8 keeps > 20 m clearance (got ${(minClearAfterSettle / 10).toFixed(2)} m)`)
-      // Pace +-1 m right where braking ended: 0 repeat shifts.
       const anchorX = x
       h.resetCounts()
       let paceShifts = 0
