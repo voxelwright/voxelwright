@@ -7,7 +7,7 @@ use super::envelope::Rooms;
 use super::*;
 
 /// The least share of a floor that must be open to someone at the stair.
-const REACH: f64 = 0.95;
+pub const REACH: f64 = 0.95;
 
 pub struct SurveyTile(pub(super) Pack);
 
@@ -125,6 +125,36 @@ impl SurveyTile {
         let mut rooms = Rooms::fit(&self.0, b, row).ok_or("copy-layout")?;
         rooms.door.for_comparison(b.first);
         Ok(Placement(rooms))
+    }
+
+    /// A street can be in another tile of this building. Let that tile
+    /// propose the entrance when the primary tile has no usable approach.
+    /// Whichever tile proposes it, replay the record on *every* copy.
+    pub fn fit_copies(key: u64, roof: i32, copies: &[(&Self, usize)]) -> Result<Candidate, &'static str> {
+        let (&(first, row), rest) = copies.split_first().ok_or("missing-row")?;
+        let agree = |c: Candidate| {
+            let layout = first.placement(row, &c.row)?;
+            for &(tile, other) in rest {
+                if tile.placement(other, &c.row)? != layout {
+                    return Err("copy-changed");
+                }
+            }
+            Ok(c)
+        };
+        let reason = match first.fit(key, row, roof) {
+            Ok(c) => return agree(c),
+            Err(e @ ("door" | "footprint" | "blocked-approach" | "no-approach" | "outside-core")) => e,
+            Err(e) => return Err(e),
+        };
+        for &(tile, other) in rest {
+            match tile.fit(key, other, roof).and_then(agree) {
+                Ok(c) if tile.0.holds(c.approach[0], c.approach[1]) => return Ok(c),
+                Ok(_) => (),
+                Err(e @ ("wrong-key" | "missing-row")) => return Err(e),
+                Err(_) => (),
+            }
+        }
+        Err(reason)
     }
 
     /// A candidate has to fit the real entrance, clear the terrain and
