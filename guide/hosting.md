@@ -106,6 +106,10 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 
 ### Rebuilt buildings
 
+**Run one server at a time on a world path.** The switch keeps separate files for the cities. They share the same door settings.
+
+If you first used an empty ordinary world for a rebuilt city without the switch, even an empty log can now have a release record. Stop the server and back up the whole folder. Keep that folder intact for the rebuilt world and choose a fresh ordinary world path, or restore the ordinary folder from the backup made before the switch. Deleting a record from a world with changes can put those edits into the wrong buildings.
+
 A release whose buildings were rebuilt ([how it is staged](/sf-release)) moves walls and floors. Changes made in one such city do not fit another, so a world on one stays on it. This holds for `server.mjs` and `serve.mjs`, and for each realm as well as the world. Ordinary releases and the generated town write no such record and open their files as before.
 
 - **A new or empty world** gets `world.log.release.json` before any change is kept. It holds two SHA-256 digests:
