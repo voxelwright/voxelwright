@@ -327,3 +327,46 @@ fn a_building_without_rooms_keeps_its_old_front() {
 
 /// The cells before the two sides shared a foot.
 const OLD_FRONT: u64 = 16_095_840_692_581_439_714;
+
+#[test]
+fn warmed_bay_height_follows_the_arrival_and_departure_of_its_neighbour() {
+    // A 4 m module centred at x 640 crosses into the next tile. Only the
+    // right half sees road. Reuse the left tile through a full round trip.
+    let street = Street { raster: |x| if x >= 645 { 195 } else { 100 }, ..LEVEL };
+    let form = BayForm::Canted;
+    let set_width = || STATE.with(|st| {
+        for p in st.packs.borrow_mut().iter_mut() {
+            p.buildings[0].module = 40;
+        }
+    });
+    let left = || {
+        (624..640).flat_map(|x| {
+            (188..204).flat_map(move |z| (172..206).map(move |y| kind_single(x, y, z)))
+        }).collect::<Vec<_>>()
+    };
+    street.load(&[640, 0], form);
+    set_width();
+    let whole = left();
+    assert_eq!(pack::drop(640, 0, 10), 1);
+    let alone = left();
+    assert!(whole != alone, "the second tile did not affect the tested bay");
+
+    // Warm the cached foot with only the left tile present. Loading the
+    // road must invalidate it, even without replacing that first tile.
+    assert!(left() == alone);
+    STATE.with(|st| *st.room.borrow_mut() = street.tile(640));
+    assert_eq!(load(), 2);
+    STATE.with(|st| {
+        let mut packs = st.packs.borrow_mut();
+        let p = packs.iter_mut().find(|p| p.tx0 == 640).unwrap();
+        p.class = Street::samples(p.tx0).map(|at| street.class(at)).collect();
+        p.restored_sidewalk.fill(0);
+        p.buildings[0].traits.bay_form = form;
+        p.buildings[0].traits.bay_count = 1;
+    });
+    set_width();
+    assert!(left() == whole);
+    assert_eq!(pack::drop(640, 0, 10), 1);
+    assert!(left() == alone);
+    reset();
+}
