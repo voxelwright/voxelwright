@@ -27,14 +27,22 @@ One San Francisco that the owner and friends share, always on, behind a password
 
 A page joins only a server on its own city release that speaks its protocol. Production deploys several times a day, so the server follows it, and nobody needs a key to the VPS for that:
 
-1. A production deploy (`.github/workflows/deploy.yml`) packs the server of its commit and adds it to the GitHub Release tagged `servers`, with a small file that gives its SHA-256. The last twelve stay there, so the site can go back to an earlier build and the server goes back with it.
+1. A production deploy (`.github/workflows/deploy.yml`) packs the server of its commit and adds it to the GitHub Release tagged `servers`, with a small file that gives its SHA-256 and that of the core in it. The last twelve stay there, so the site can go back to an earlier build and the server goes back with it.
 2. Every minute the VPS reads `https://voxels.world/build.json`. When the commit there is new, it downloads that server, checks it, and puts it beside the running one.
 3. If pages of the live site can no longer join the running server, it tells its players and starts again within five minutes, or at once when it is empty. Otherwise it waits until nobody is playing.
 4. A version has six looks, about six minutes, to show three in a row at which it answers and the master lists it. If it does not, the last good one is put back, and the failed one is tried again an hour later, then two, then four. Just after an install, the version in place has that time before the next one may follow. While the site or the master does not answer, nothing is counted, and nobody is sent out: a server needs both to come up.
 
 If a deploy puts no server out within 20 minutes, the old version starts again on the new city.
 
-What people built is kept across all of this. Someone who gave the password is let back in without it.
+**A city with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildings) names the one server core that may stand on it.** The updater reads that name (`buildings.serverCoreSha256`) from the city's manifest, once it has checked the manifest against the release's digest. Then:
+
+- It puts no server with another core in place, not even the last good one after a failed start. Where a version's deploy didn't name its core, the updater reads it from that version's files. If there is none to read, it counts as another.
+- It does nothing at all for such a city unless the unit's last start had `--separate-building-worlds`: no server is put in place and none is told to end, so players get no notice. `run.mjs` writes that down at each start from the arguments it passes on. Ordinary cities don't need the flag.
+- Until the right server is there, the running one stays up on its old city, for as long as that takes. Pages of the new city can't join it. If it ends in that time, nothing can start until the right server comes or the site goes back.
+- If the right server fails its six looks and the last good one has another core, the failed one stays in place. The next deploy, another archive of the same build, or the site going back then takes its place.
+- If the site's `current.json` or that manifest is missing or wrong, it changes nothing and counts nothing against any version.
+
+On ordinary cities, what people built is there again after all of this. On rebuilt ones it is [only kept on the disk](#before-the-site-moves-to-rebuilt-buildings). Someone who gave the password is let back in without it.
 
 ## Put it on the VPS
 
@@ -55,6 +63,53 @@ The site knows the master by `WORLD_MASTER` in [`public-routes.mjs`](../public-r
 
 `smoke.mjs` has two browsers join, from the link to seeing each other: on this machine before anything ships, or against the live one. With `--ride` they also have a car brought, drive a street in it together and hand over the wheel. Its first lines say how to run it.
 
+## Before the site moves to rebuilt buildings
+
+A city release with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildings) does not open a world made in another city. The unit names one world file, so without a change the server would stop at its next start there. The server's `--separate-building-worlds` flag gives it [a world for each such city](../../../guide/hosting.md#a-world-for-each-rebuilt-city) and leaves the ordinary one closed. The unit does not have the flag, and no deploy or install adds it. Do all of this **before** `https://voxels.world/current.json` names a rebuilt release:
+
+1. **Install a bundle with the updater that reads cores and checks the flag.** No deploy changes `update.mjs` or `run.mjs`, only `install.sh` does. `grep -c APART /opt/voxelwright-play/ops/{update,run}.mjs` must not print 0 for either. An older updater would start whatever server it has on the rebuilt city.
+2. **Stop the updater, then check the versions.** Stop its timer and its service: a look that has begun can still change what is in place.
+
+   ```sh
+   sudo systemctl stop voxelwright-update.timer voxelwright-update.service
+   ```
+
+   Look at `inPlace` and `lastGood` in `--status` (below). Both must be set, and this must not print 0 for either:
+
+   ```sh
+   grep -c separate-building-worlds /opt/voxelwright-play/servers/<commit>/engine/server.mjs
+   ```
+
+   If one is not set or prints 0, start the timer again, wait for a newer version to become the last good one, and repeat this step.
+3. **Copy the world**, with the updater still stopped:
+
+   ```sh
+   sudo systemctl stop voxelwright-play
+   sudo cp -a /var/lib/voxelwright-play /var/lib/voxelwright-play-before
+   ```
+
+4. **Add the flag in a drop-in.** Run `sudo systemctl edit voxelwright-play` and write `[Service]`, an empty `ExecStart=`, then the unit's whole `ExecStart=` command with `--separate-building-worlds` at the end. `install.sh` leaves a drop-in alone, but the drop-in also hides any later change to that command, so compare the two after each install.
+5. **Start it on the ordinary city.** Run `sudo systemctl start voxelwright-play voxelwright-update.timer`. The journal must name `/var/lib/voxelwright-play/world.log` as the shared world, and what people built must be there.
+6. **Check that the updater sees the flag.** `--status` must print `"separateWorlds": true`. `false` means the last start did not have it, so go back to step 4. `null` means nothing has started since the service was last stopped.
+
+`separateWorlds` is about the last start, not the unit file. After any change to the drop-in, restart the server and look again.
+
+Only then may the site change its release. The journal then says `rebuilt buildings: their world is kept apart`, and names the file under `world.rebuilt/`.
+
+**What is kept.** The ordinary world, its realms and everything named after them are not opened or written while the site is on a rebuilt city. The phrase, password, bans and admin settings hold in every city, so friends' links keep working.
+
+**What friends will notice.** A rebuilt city starts with nothing built. So does each later rebuilt release, and a changed server core always makes a new one, even if the streets look the same. With the flag on, the server tells players so before it starts again.
+
+**The earlier worlds are an archive, not a promise.** They stay on the disk, but nobody can enter one until its release and its server core are both live again. The servers' page keeps only the last twelve deploys, and the VPS only the versions it uses, so that build may be gone. To be able to open a world later, save its server's archive and a copy of its city release before they go. Nothing removes the worlds themselves: check `sudo du -sh /var/lib/voxelwright-play/world.rebuilt` now and then.
+
+**To get back:**
+
+- **To the ordinary city:** put the site back on a build with an ordinary release. The updater follows, and the ordinary world opens as it was. Leave the flag on.
+- **To an earlier rebuilt city:** put the site back on that build. Its world opens again if that build's server is still published, or still on the VPS.
+- **To a build from before the flag:** its server stops with `Unknown option '--separate-building-worlds'` and opens nothing. After about six looks the updater puts the last good version back, and it tries the older one again an hour later, then two, then four. Once the good one is back, hold the version to avoid those gaps.
+- **To run without the flag:** only once the site is on an ordinary release. Stop the timer, `voxelwright-update.service` and the server, take the flag out with `sudo systemctl edit voxelwright-play`, and start the server and the timer. Never remove the flag to get an older server up on a rebuilt release: one from before the records existed opens the ordinary world there and puts its holes and walls in the wrong places.
+- **If the ordinary world is ever in doubt:** stop all three, move `/var/lib/voxelwright-play` aside, and copy `/var/lib/voxelwright-play-before` back with `cp -a`.
+
 ## Look after it
 
 ```sh
@@ -64,7 +119,7 @@ sudo -u vwupdate /opt/voxelwright-play/ops/node /opt/voxelwright-play/ops/update
 ```
 
 - **Change the password**: write the new one to `/etc/voxelwright-play/password` and run `sudo systemctl restart voxelwright-play`. The file wins over one set in the game.
-- **Hold a version**: `sudo systemctl stop voxelwright-update.timer`. Pages can join until the site moves to another city release.
+- **Hold a version**: `sudo systemctl stop voxelwright-update.timer voxelwright-update.service`. Pages can join until the site moves to another city release.
 - **Keep `/etc/voxelwright-play/phrase-key`**: the links friends have are made from it and from the server's own file.
 - **Kick, ban, or stop others building**: join, open the server's panel, choose **Admin**, and give the admin password.
 - **Let players host from their own page**, the owner's decision: `sudo ./install.sh --page-origins "https://voxels.world"` in the bundle's folder. It opens Caddy's route and the master's switch together, and later runs keep it. `--page-origins ""` closes both. Either way the route changes, so a public Caddy whose unit has no reload is restarted once, which interrupts the other sites there for a moment. At most 200 such games, 2 from one address, of 8 players each, and none takes the server's place. Two homes find each other through the game server's ping port, which answers STUN (20 a second for one address, 200 in all): the installer names it to the master for these games alone (`--page-ice`).

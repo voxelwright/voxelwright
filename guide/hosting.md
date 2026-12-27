@@ -21,7 +21,7 @@ The server's WebRTC library (node-datachannel 0.33.7's prebuilt build) carries O
 
 ## Get the archives
 
-The Linux servers of the last deploys of voxels.world are on [one release](https://github.com/voxelwright/voxelwright/releases/tag/servers), each named by its commit, with its SHA-256 sum in the small JSON file beside it. The rest you build: from a checkout of the repository, `node scripts/packages.mjs` writes all four archives to `dist-packages/`, with their SHA-256 sums in `dist-packages/SHA256SUMS`. Building needs Rust with the `aarch64-apple-darwin` and `x86_64-unknown-linux-musl` targets (`rustup target add x86_64-unknown-linux-musl`), npm and a network connection. `--only master` or `--only server` builds one kind, and `--platforms linux-x64` one platform. On Linux it needs `bsdtar` (libarchive) and builds `linux-x64` only. A server built for the machine it is built on is started once before the command ends.
+The Linux servers of the last deploys of voxels.world are on [one release](https://github.com/voxelwright/voxelwright/releases/tag/servers), each named by its commit, with its SHA-256 sum in the small JSON file beside it. That file also gives the sum of the core inside (`serverCoreSha256`). The rest you build: from a checkout of the repository, `node scripts/packages.mjs` writes all four archives to `dist-packages/`, with their SHA-256 sums in `dist-packages/SHA256SUMS`. Building needs Rust with the `aarch64-apple-darwin` and `x86_64-unknown-linux-musl` targets (`rustup target add x86_64-unknown-linux-musl`), npm and a network connection. `--only master` or `--only server` builds one kind, and `--platforms linux-x64` one platform. On Linux it needs `bsdtar` (libarchive) and builds `linux-x64` only. A server built for the machine it is built on is started once before the command ends.
 
 Check an archive against its sum before you unpack it:
 
@@ -91,6 +91,7 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 - any realms (`world.realms/`) and the finer looks of living things (`world.fine/`);
 - reports from pages (`world.log.reports.jsonl`);
 - which release it was made on, if that release has rebuilt buildings (`world.log.release.json`, and one beside each realm's file);
+- the worlds of rebuilt cities (`world.rebuilt/`), only with `--separate-building-worlds`;
 - the city's pieces (`world.releases/`), about 18 MB at first and more as people walk further.
 
 `--release-cache` and `--reports` put the last two elsewhere. A flag given at start wins over a setting an admin changed. If `world.log.door.json` is there but can't be read, the server stops rather than write over its bans.
@@ -138,7 +139,28 @@ Give `--realms` a new folder too if you set it. The new world starts with nothin
 
 **To restore a copy,** put each `.log` back together with its `.release.json`, and its `.anchors.json` if it has one. A realm taken out keeps them in `world.realms/gone/`, so rename them all alike. Do not write a record by hand to get past a refusal: the changes would land in the wrong places.
 
-**If the server follows an address,** a new rebuilt release there stops it at its next restart, and `Restart=always` tries again until you give it a new file or the old release. A server update with a changed core does the same.
+**If the server follows an address,** a new rebuilt release there stops it at its next restart, and `Restart=always` tries again until you give it a new file or the old release. A server update with a changed core does the same. To let such a server go on by itself, use the flag below.
+
+#### A world for each rebuilt city
+
+`--separate-building-worlds` lets one always-on server follow an address from an ordinary city to rebuilt ones and back. It is off unless you give it. `server.mjs` and `serve.mjs` both take it, `serve.mjs` only with `--world` and without `--realms`.
+
+- **On an ordinary release** nothing changes: the server opens `--world`.
+- **On a rebuilt release** it leaves `--world` closed and opens `world.rebuilt/<release>/<core>/world.log` beside it. The two folder names are the whole digests that `world.log.release.json` holds. The first time, that world is new and empty. Each later start on the same release and core opens the same one.
+- **Each world has its own** changes, realms, finer looks, hour and weather, rules' people and list of what could not be done. Nothing is copied from one to another.
+- **The server stays the same server.** `world.log.door.json` is shared, so its phrase, password, bans and admin settings hold in every city. Reports and the city's pieces stay beside `--world` too.
+- **It still refuses** a file with a missing, unreadable or foreign record. It also refuses to start on a rebuilt release if the `--world` file is itself bound to one, because the flag would hide that world. Start that one without the flag, or name the ordinary world.
+
+**Before you turn it on,** check that every server version that could be started with it knows it: `grep -c separate-building-worlds engine/server.mjs` must not print 0. If something updates the server by itself, stop that before you check. An older `server.mjs` stops with `Unknown option '--separate-building-worlds'` and opens nothing. That is the safe outcome: a server from before the records existed would open your ordinary world on the rebuilt city. So do not take the flag off to get an older version running while the address names a rebuilt release. An older `serve.mjs` ignores flags it does not know, so check `engine/serve.mjs` the same way if you run that. Then stop the server and copy the whole folder.
+
+**What to expect:**
+
+- Each new release and each new server core means another empty world, even if the streets look the same. With the flag on, the notice before an update tells players that the city may start fresh.
+- The earlier worlds are an archive. Nobody can enter one until its release and its server core are both back, and nothing guarantees that they will be.
+- An address names only its newest release, and [the servers' page](https://github.com/voxelwright/voxelwright/releases/tag/servers) keeps only the last twelve deploys. To open a kept world later, you need a copy of its release folder and the server archive it was made with.
+- Nothing is ever removed. Each world can grow to the usual limits (256 MB for each world or realm file, 512 MB of finer looks), so watch the disk.
+
+**To go back** to the ordinary city, point `--release` at an ordinary release and restart. The flag can stay on. To drop the flag, first get back to an ordinary release, then restart without it. The folders in `world.rebuilt/` stay where they are.
 
 ### Every flag
 
@@ -173,6 +195,7 @@ Give `--realms` a new folder too if you set it. The new world starts with nothin
 | `--valet-left <s>` | 120 | How long a player's car stays after they have left, or a street car after its driver has |
 | `--valet-idle <s>` | 900 | How long a car nobody touches stays with nobody near it |
 | `--valet-minute <n>` | 6 | Cars one player may have the valet bring a minute |
+| `--separate-building-worlds` | off | Keeps a world of its own for each release with [rebuilt buildings](#a-world-for-each-rebuilt-city) and each server core |
 | `--waiting-per-address <n>` | 2 | Joins from one address that may wait for their hello at once |
 | `--release-cache <folder>` | `world.releases/` | Where the city's pieces are kept |
 | `--reports <file>` | `world.log.reports.jsonl` | Where pages' reports are kept |
