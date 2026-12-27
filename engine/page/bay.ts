@@ -257,7 +257,7 @@ const requests = createRequests()
 const { readTimed } = requests
 const manifest = createManifestSource(env, requests, pinned, BAKED)
 const worker = createWorkerPort(env, opened, clampWorkerKeep)
-const cache = createCoreCache(env, requests)
+const cache = createCoreCache(env, requests, () => packs.mayRequire())
 const packs = createStaticPacks(env, requests, worker, manifest.where)
 export const tally = createTally()
 const tiles = createTiles(env, requests, manifest, worker, cache, packs, tally, streamCentre)
@@ -319,6 +319,20 @@ export function keepsCore(): undefined | Promise<void> {
   })
 }
 
+/**
+ * A city with rebuilt buildings is played on a core its release names, or not at all (#2580): the one its own pages came
+ * with, or its servers'. Told by the bytes that were compiled, whatever their address says, before a core is made of
+ * them. An ordinary city is not asked.
+ */
+async function builtFor(url: string): Promise<void> {
+  if (!packs.mayRequire()) return
+  await compileCore(url)
+  const { buildingCore, buildingServerCore } = await where()
+  if (!buildingCore) return
+  const runs = await cache.compiledFrom(url)
+  if (!runs || (runs !== buildingCore && runs !== buildingServerCore)) throw new Error(`This city's buildings were built with engine core ${buildingCore.slice(0, 12)}, and this page has ${runs ? runs.slice(0, 12) : 'one it cannot check'}. Load the page again, or open the city from its own build.`)
+}
+
 export async function openPageCore<T>(stock: string): Promise<T> {
   packs.prefetch()
   if (!WORLD?.core) {
@@ -329,6 +343,7 @@ export async function openPageCore<T>(stock: string): Promise<T> {
         await new Promise((r) => setTimeout(r, 1000))
       }
     }
+    await builtFor(stock)
     runsOn(stock)
     return open<T>(stock, { deferSurvey: true })
   }
@@ -347,6 +362,7 @@ export async function openPageCore<T>(stock: string): Promise<T> {
     if (!core || core === WORLD.core || !/^[0-9a-f]{64}$/.test(core)) throw err
     url = `/page/core.wasm?v=${core}`
   }
+  await builtFor(url)
   const instance = await open<T>(url, { deferSurvey: true })
   cache.setStockURL(stock)
   bootCoreModule = await compileCore(url)

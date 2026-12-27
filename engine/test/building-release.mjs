@@ -15,7 +15,7 @@ const original = '{"version":1,"frame":"10n4250","levels":[]}'
 const source = sha(original)
 const wasm = join(import.meta.dirname, '../page/core.wasm')
 /** What a build binds besides the survey. `file` is one of its files that is another one. */
-const pinsOf = (rules = 'set', core = 'core', server = 'full core', file = '') => ({ rulesSha256: sha(rules), coreSha256: sha(core), serverCoreSha256: sha(server),
+const pinsOf = (rules = 'set', core = 'core', server = 'full core', file = '') => ({ rulesSha256: sha(rules), coreSha256: sha(core), serverCoreSha256: sha(server), placesSha256: sha(file === 'places.json' ? 'another' : 'places.json'),
   inputs: Object.fromEntries(BUILDING_INPUTS.map(name => [name, sha(name === file ? 'another' : name)])) })
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), 'sf-buildings-'))
@@ -100,7 +100,7 @@ for (const link of [linkSync, symlinkSync]) test(`derive a distinct, reproducibl
     assert.notEqual(statSync(old).ino, statSync(file).ino)
     assert.equal(readFileSync(join(sf, 'releases', pointer.release, 'tile'), 'utf8'), 'unchanged')
     // One staged before a core or the files were pinned is no candidate for the gameplay checks, even with a digest of its own.
-    for (const gone of ['coreSha256', 'serverCoreSha256', 'inputs']) {
+    for (const gone of ['coreSha256', 'serverCoreSha256', 'inputs', 'placesSha256']) {
       const old1 = JSON.stringify({ ...manifest, buildings: { ...manifest.buildings, [gone]: undefined } })
       assert.throws(() => checkBuildingIdentity({ ...pointer, release: sha(old1), manifest: `releases/${sha(old1)}/manifest.json` }, old1, rules, source), /cores, files/)
     }
@@ -113,8 +113,8 @@ for (const link of [linkSync, symlinkSync]) test(`derive a distinct, reproducibl
   const [now, next] = [bind('e', 'set'), bind('f', 'set', 'another core')]
   assert.equal(now, bind('g', 'set')); assert.notEqual(now, next)
   // So is one for another server core, or with any one of the files beside the tiles changed.
-  const others = [bind('h', 'set', 'core', 'another full core'), ...BUILDING_INPUTS.map(name => bind(`i-${name}`, 'set', 'core', 'full core', name))]
-  assert.equal(new Set([now, next, ...others]).size, 2 + 1 + BUILDING_INPUTS.length)
+  const others = [bind('h', 'set', 'core', 'another full core'), ...[...BUILDING_INPUTS, 'places.json'].map(name => bind(`i-${name}`, 'set', 'core', 'full core', name))]
+  assert.equal(new Set([now, next, ...others]).size, 2 + 1 + BUILDING_INPUTS.length + 1)
 })
 
 test('no core or not every file, no release: nothing of the build is touched', t => {
@@ -124,6 +124,7 @@ test('no core or not every file, no release: nothing of the build is touched', t
   for (const none of [undefined, null, '', sha('core').slice(1), sha('core').toUpperCase()]) {
     assert.throws(() => bindBuildings(sf, pointer, manifest, { ...pinsOf(), coreSha256: none }), /core was pinned/)
     assert.throws(() => bindBuildings(sf, pointer, manifest, { ...pinsOf(), serverCoreSha256: none }), /server core/)
+    assert.throws(() => bindBuildings(sf, pointer, manifest, { ...pinsOf(), placesSha256: none }), /every file/)
     assert.throws(() => bindBuildings(sf, pointer, manifest, { ...pinsOf(), inputs: { ...pinsOf().inputs, 'kerbs.bin': none } }), /every file/)
   }
   for (const inputs of [undefined, null, {}, [], { ...pinsOf().inputs, 'wires.bin': sha('wires') }]) assert.throws(() => bindBuildings(sf, pointer, manifest, { ...pinsOf(), inputs }), /every file/)
@@ -193,7 +194,7 @@ function build(t, { full, slim, built = true, flags = ['--browser-core'] }) {
   const bay = join(out, 'bay'), core = join(page, 'core.wasm'), releases = join(out, 'sf', 'releases'), assets = join(out, 'assets')
   assert.deepEqual(readdirSync(page).sort(), before, 'the build left something in page/')
   return {
-    written: BUILDING_INPUTS.every(name => existsSync(join(bay, name))) ? writtenInputs(bay) : null,
+    written: [...BUILDING_INPUTS, 'places.json'].every(name => existsSync(join(bay, name))) ? writtenInputs(bay) : null,
     status: ran.status, said: ran.stdout + ran.stderr, core: existsSync(core) ? readFileSync(core) : null,
     shipped: (existsSync(assets) ? readdirSync(assets) : []).filter(name => /^core-.*\.wasm$/.test(name)).map(name => sha(readFileSync(join(assets, name)))),
     bound: (existsSync(releases) ? readdirSync(releases) : []).filter(name => name !== id).map(name => JSON.parse(readFileSync(join(releases, name, 'manifest.json'))).buildings),
@@ -208,7 +209,7 @@ assert.match(b.said, /no junction graph/, b.said)
   assert.equal(b.bound.length, 1)
   assert.equal(b.bound[0].coreSha256, sha(slim)); assert.notEqual(sha(slim), sha(full))
   assert.equal(b.bound[0].serverCoreSha256, sha(full), 'a server runs the core that checked every tile')
-  assert.ok(b.written); assert.deepEqual(b.bound[0].inputs, b.written, 'the files as they lie beside the release')
+  assert.ok(b.written); assert.deepEqual({ inputs: b.bound[0].inputs, placesSha256: b.bound[0].placesSha256 }, b.written, 'the files as they lie beside the release')
   assert.deepEqual(b.shipped, [sha(slim)]); assert.equal(sha(b.core), sha(full), 'the full core is back in its place')
   // The full core did look: a survey without the building is refused.
   const none = build(t, { full, slim, built: false })
@@ -218,7 +219,7 @@ assert.match(b.said, /no junction graph/, b.said)
 test('a build that ships the full core checks with it and pins it', t => {
   const full = readFileSync(wasm), b = build(t, { full, flags: ['--full-core'] })
 assert.match(b.said, /no junction graph/, b.said)
-  assert.deepEqual(b.bound.map(is => [is.coreSha256, is.serverCoreSha256, is.inputs]), [[sha(full), sha(full), b.written]]); assert.deepEqual(b.shipped, [sha(full)]); assert.equal(sha(b.core), sha(full))
+  assert.deepEqual(b.bound.map(is => [is.coreSha256, is.serverCoreSha256, { inputs: is.inputs, placesSha256: is.placesSha256 }]), [[sha(full), sha(full), b.written]]); assert.deepEqual(b.shipped, [sha(full)]); assert.equal(sha(b.core), sha(full))
 })
 
 test('a building build with no full core says so and leaves the page folder as it was', t => {

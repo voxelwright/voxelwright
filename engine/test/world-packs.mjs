@@ -61,14 +61,16 @@ const NO_MARKS = marksBytes({ covers: [], segs: [] })
 const WHOLE = { 'heroes.json': Buffer.from(JSON.stringify([HERO])), 'marks-squares.bin': NO_MARKS, 'marks.bin': NO_MARKS, 'kerbs.bin': kerbsBytes([]), 'bridges.bin': bridgesBytes({}),
   'landmarks.bin': landmarksOf(Buffer.from(landmarksBin()), new Set([HERO.sort])), 'tunnels.bin': Buffer.from(encodeTunnels([TUNNEL])) }
 
+/** Its shops and plazas, which no world reads. */
+const PLACES = Buffer.from('{"this":"city\'s own"}')
 /**
  * Writes a release as a folder has one; `beside` is what lies in its bay/ (rebuilt: over `WHOLE`), `survey` what its buildings
  * were made from, `pages` the core its pages load (null: built before that was pinned), `server` the core its servers run.
  */
 function release(name, beside, said = {}, survey = 'survey', pages = 'core', server = OWN) {
-  if (said.buildings) beside = { ...WHOLE, ...beside }
+  if (said.buildings) beside = { ...WHOLE, 'places.json': PLACES, ...beside }
   const dir = join(scratch, name), body = tile(), path = `tiles/0/${tx}_${tz}.bay`
-  const buildings = said.buildings ? { version: 1, source: sha(survey), rulesSha256: said.rulesSha256, ...(pages && { coreSha256: sha(pages) }), serverCoreSha256: server, inputs: Object.fromEntries(BUILDING_INPUTS.map((file) => [file, sha(beside[file])])) } : undefined
+  const buildings = said.buildings ? { version: 1, source: sha(survey), rulesSha256: said.rulesSha256, ...(pages && { coreSha256: sha(pages) }), serverCoreSha256: server, placesSha256: sha(PLACES), inputs: Object.fromEntries(BUILDING_INPUTS.map((file) => [file, sha(beside[file])])) } : undefined
   const manifest = JSON.stringify({ version: 1, buildings, frame: '10n4250', names: {}, credits: [], levels: [{ level: 0, size: SIZE, gstep: 10, sea: [], tiles: { [`${tx}_${tz}`]: { path, bytes: body.length, sha256: sha(body) } } }] })
   const id = sha(manifest), root = join(dir, 'sf', 'releases', id)
   mkdirSync(join(root, 'tiles', '0'), { recursive: true }); mkdirSync(join(dir, 'bay'))
@@ -209,6 +211,10 @@ async function boundWorlds() {
   s = await running(A, alone); assert.equal((await s.ask('/realms', 'POST', { by: 'check', name: 'Cellar' })).status, 201); await s.dig(); await s.stop()
   assert.equal(markOf(join(loft, 'home.log')).release, a); assert.equal(markOf(join(loft, 'cellar.log')).release, a)
   s = await running(A, alone); assert.ok(await s.open())
+  // The shops and plazas are the release's own, not this engine's, and are looked at only as a page asks for them.
+  assert.equal(await (await s.fetch('/bay/places.json')).text(), String(PLACES))
+  writeFileSync(join(A, 'bay', 'places.json'), 'another'); assert.equal((await s.ask('/bay/places.json')).status, 404)
+  writeFileSync(join(A, 'bay', 'places.json'), PLACES); assert.equal((await s.ask('/bay/places.json')).status, 200)
   // While it runs: a mark left by a lost realm is not written over, and a sleeping realm is looked at again.
   writeFileSync(join(loft, 'lost.log.release.json'), JSON.stringify(mark(b)))
   const lost = await s.ask('/realms', 'POST', { by: 'check', name: 'Lost' })

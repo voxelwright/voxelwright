@@ -136,6 +136,8 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
     release, pointer, bytes, read, passed, heroes, squares, marks, kerbs, bridges, landmarks, tunnels, rules, map: mapBin, remote, cache, fetchOnce,
     /** An object the release lists, by its path in the manifest, checked (page/bay.ts `listed`), where this process reads an address's release itself: null till then. */
     listed: null,
+    /** The shops and plazas (`bay/places.json`) of rebuilt buildings, read and checked as a page asks for them, since no world does. Null on any other release: the page server makes its own. */
+    places: bound && (() => beside('places.json', bound.placesSha256, true)),
     /** Where one arrives: `--arrive x,y,z,yaw`, else the SF realm's own record (sf/realm.json). */
     arrive: arrive ?? realm.arrive,
     /** An object a page asks for under `/release/`: the pointer, or one of the pinned release's own. Null for anything else. */

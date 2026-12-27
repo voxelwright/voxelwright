@@ -525,11 +525,13 @@ const own = ownFar(landmarksPack)
 for (const { entry, bytes } of own) writeFileSync(join(out, 'bay', entry.file), bytes)
 realm.bay.far = own.map((o) => o.entry)
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
+writeFileSync(join(out, 'bay/places.json'), placesMade.bytes)
+console.log(`  neighborhoods: ${placesMade.summary}`)
 if (selected !== null) {
   // Everything its cells are made of is written: the release is named by all of it. The page's own address of its core,
   // from a folder beside sf/: assets/core-<hash>.wasm, or page/core.wasm unbundled.
   const coreSha256 = shippedCore(join(out, 'sf', coreAssetHref), coreWasmBytes), serverCoreSha256 = createHash('sha256').update(offlineCore).digest('hex')
-  bindBuildings(join(out, 'sf'), pointer, manifest, { rulesSha256: pointer.rulesSha256, coreSha256, serverCoreSha256, inputs: writtenInputs(join(out, 'bay')) }, skyline)
+  bindBuildings(join(out, 'sf'), pointer, manifest, { rulesSha256: pointer.rulesSha256, coreSha256, serverCoreSha256, ...writtenInputs(join(out, 'bay')) }, skyline)
   GRAPHS = arg('graphs') ?? cityGraphs(join(out, 'sf', dirname(pointer.manifest)), cachedGraphs)
   asides = releaseAsides()
   console.log(`  rebuilt buildings: release ${pointer.release.slice(0, 12)}, for servers with core ${serverCoreSha256.slice(0, 12)}`)
@@ -663,8 +665,6 @@ if (!noPacks) {
   }
 }
 stage('packs')
-writeFileSync(join(out, 'bay/places.json'), placesMade.bytes)
-console.log(`  neighborhoods: ${placesMade.summary}`)
 const mapMade = await asides.map
 writeFileSync(join(out, 'bay/map.bin'), mapMade.bytes)
 console.log(`  3D map & GPS: ${mapMade.summary}`)
@@ -677,6 +677,7 @@ const loader = loaderPage({ root, name: realm.name, release: pointer.release, pu
 // Inline the pinned release pointer so bay.ts fetches manifest.json immediately (0-RTT instead of waiting on current.json).
 // Keep <head> fetch preloads minimal and low-priority so the loader's first picture (fetchPriority="high" in <body>)
 // always arrives within 1 s of first paint without being queued behind 25+ chunk/binary preloads.
+realm.core = createHash('sha256').update(coreWasmBytes).digest('hex')
 realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest, rulesSha256: pointer.rulesSha256, buildings: pointer.buildings }
 const preloads = [
   `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,

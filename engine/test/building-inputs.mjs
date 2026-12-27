@@ -1,12 +1,13 @@
 // A city with rebuilt buildings is made of the files its release names and no others (#2580): on the page, in its
 // workers, in a server's hold of a release, on the landing's cut and in an offline copy. Each file is taken away, changed,
-// and left stale in a cache. An ordinary city takes what it finds, as before. Synthetic files and a core that writes down
+// and left stale in a cache. So with the core a page plays on and the list its garages are cut by. An ordinary city takes
+// what it finds, as before. Synthetic files and a core that writes down
 // what it is given: no built core, no city. The server's own start is test/world-packs.mjs.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { BUILDING_INPUTS } from '../page/building-inputs.ts'
-import { boundTo, sideFiles } from './lib/bound-city.mjs'
+import { boundTo, placesFile, sideFiles } from './lib/bound-city.mjs'
 
 const sha = data => createHash('sha256').update(data).digest('hex')
 const origin = 'https://example.test/', rules = Buffer.from('this city\'s rules')
@@ -102,6 +103,47 @@ test('the marks a page draws are the release\'s own or none', async () => {
   }
 })
 
+/** A module with nothing in it, told from another by its bytes alone. */
+const wasm = name => Buffer.concat([Buffer.from([0, 97, 115, 109, 1, 0, 0, 0, 0, name.length + 1, name.length]), Buffer.from(name)])
+const cored = cityOf({ ...buildings, coreSha256: sha(wasm('page')), serverCoreSha256: sha(wasm('server')) })
+/** Boots a page's core as the game does, on what its host gives at the one address, and counts the cores made of it. */
+async function booted(on, bytes, headers = {}) {
+  const bay = await opened(on, sideFiles), files = globalThis.fetch, { instantiate } = WebAssembly, { got, core: made } = core()
+  let cores = 0
+  globalThis.fetch = async url => String(url).endsWith('/core.wasm') ? new Response(bytes, { headers }) : files(url)
+  WebAssembly.instantiate = async () => { cores++; return { exports: made } }
+  try { return { opened: await bay.openPageCore(`${origin}assets/core.wasm`).then(() => true, e => e.message), cores, got } } finally { globalThis.fetch = files; WebAssembly.instantiate = instantiate }
+}
+
+test('a page plays a rebuilt city only on a core its release names, by the bytes it runs', () => quietly(async () => {
+  // Compiled as they stream in, or, where the host does not say what they are, once they are all there.
+  for (const headers of [{ 'content-type': 'application/wasm' }, {}]) {
+    for (const name of ['page', 'server']) { const is = await booted(cored, wasm(name), headers); assert.equal(is.opened, true); assert.equal(is.cores, 1); own(is.got) }
+    const other = await booted(cored, wasm('newer'), headers)
+    assert.match(other.opened, /built with engine core .* this page has/); assert.equal(other.cores, 0, 'no world was made on it')
+    assert.equal((await booted(PLAIN, wasm('newer'), headers)).opened, true, 'an ordinary city plays on any')
+  }
+  // Where a page cannot tell what it runs, it does not play it either.
+  const { crypto } = globalThis
+  Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true })
+  try { assert.equal((await booted(cored, wasm('page'))).cores, 0) } finally { Object.defineProperty(globalThis, 'crypto', { value: crypto, configurable: true }) }
+}))
+
+test('the shops and plazas a page asks for are the release\'s own or none', async () => {
+  const name = 'places.json', fresh = `${name}?v=${sha(placesFile)}`, text = bytes => bytes && Buffer.from(bytes).toString()
+  let bay = await opened(BUILT, { ...sideFiles, [name]: placesFile })
+  await bay.prepare(core().core); assert.ok(!asked.some(file => file.startsWith(name)), 'no core waits for them')
+  assert.equal(text(await bay.placesData()), String(placesFile)); assert.ok(!asked.includes(fresh))
+  bay = await opened(BUILT, { [name]: Buffer.from('an older one'), [fresh]: placesFile })
+  assert.equal(text(await bay.placesData()), String(placesFile), 'an older copy in a cache')
+  bay = await opened(BUILT, { [name]: Buffer.from('another') })
+  const [got, said] = await quietly(() => bay.placesData())
+  assert.equal(got, null); assert.match(said.join('\n'), /places\.json is not the one/)
+  host = { [name]: placesFile }; assert.equal(text(await bay.placesData()), String(placesFile), 'a refusal is not remembered')
+  bay = await opened(PLAIN, { [name]: Buffer.from('any') })
+  assert.equal(text(await bay.placesData()), 'any'); assert.deepEqual(asked, [name])
+})
+
 test('an ordinary city takes what it finds, or goes without, as before', async () => {
   let bay = await opened(PLAIN, { ...sideFiles, 'kerbs.bin': Buffer.from('any kerbs') }), { got, core: made } = core()
   await bay.prepare(made)
@@ -114,7 +156,7 @@ test('an ordinary city takes what it finds, or goes without, as before', async (
 test('a release that does not name them all is refused before a tile of it is asked for', async () => {
   const { inputs, serverCoreSha256, ...rest } = buildings, short = { ...inputs }
   delete short['kerbs.bin']
-  for (const said of [{ ...rest, serverCoreSha256 }, { ...rest, inputs }, { ...rest, serverCoreSha256, inputs: short }, { ...rest, serverCoreSha256, inputs: { ...inputs, 'kerbs.bin': 'no digest' } }, { ...rest, serverCoreSha256, inputs: { ...inputs, 'more.bin': sha('more') } }]) {
+  for (const said of [{ ...rest, serverCoreSha256 }, { ...rest, inputs }, { ...rest, serverCoreSha256, inputs: short }, { ...rest, serverCoreSha256, inputs: { ...inputs, 'kerbs.bin': 'no digest' } }, { ...rest, serverCoreSha256, inputs: { ...inputs, 'more.bin': sha('more') } }, { ...buildings, placesSha256: undefined }]) {
     const bay = await opened(cityOf(said), sideFiles)
     await assert.rejects(bay.where(), /does not name its server core and every file/); await assert.rejects(bay.prepare(core().core), /does not name/)
   }
@@ -155,10 +197,10 @@ test('a server\'s process holds the release with its own files, and with no othe
 
 test('an offline copy is whole only with each of them, as the release names it', async () => {
   const { planPlace } = await import('../page/offline.ts')
-  const base = new URL(`releases/${BUILT.pin.release}/manifest.json`, origin), objects = [[`rules-${sha(rules)}.bin`, rules], ...Object.entries(sideFiles)].map(([name, bytes]) => ({ path: `bay/${name}`, sha256: sha(bytes), bytes: bytes.length, wire: bytes.length }))
+  const base = new URL(`releases/${BUILT.pin.release}/manifest.json`, origin), objects = [[`rules-${sha(rules)}.bin`, rules], ...Object.entries(sideFiles), ['places.json', placesFile]].map(([name, bytes]) => ({ path: `bay/${name}`, sha256: sha(bytes), bytes: bytes.length, wire: bytes.length }))
   const plan = has => planPlace({ ...JSON.parse(BUILT.manifest), offline: { manifestBytes: 1, wire: 1, objects: has } }, BUILT.pin.release, base, 'desktop')
   assert.equal(plan(objects).city.buildingRules, sha(rules))
-  for (const name of BUILDING_INPUTS) {
+  for (const name of [...BUILDING_INPUTS, 'places.json']) {
     assert.throws(() => plan(objects.filter(o => o.path !== `bay/${name}`)), new RegExp(`missing the bound ${name}`))
     assert.throws(() => plan(objects.map(o => o.path === `bay/${name}` ? { ...o, sha256: sha('another') } : o)), new RegExp(`missing the bound ${name}`))
   }

@@ -206,7 +206,7 @@ for (const [name, place] of Object.entries(WAYS)) test(`merge into a release of 
     place(s.staged, from)
     const pointer = { release: s.source, manifest: `releases/${s.source}/manifest.json` }, manifest = structuredClone(s.manifest)
     const far = bands && readFarDelta(s.choose(`${out}-choice`, bands), from, manifest)
-    bindBuildings(join(s.dir, out), pointer, manifest, { rulesSha256: sha('rules'), coreSha256: sha('core'), serverCoreSha256: sha('full core'), inputs: Object.fromEntries(BUILDING_INPUTS.map((name) => [name, sha(name)])) }, far)
+    bindBuildings(join(s.dir, out), pointer, manifest, { rulesSha256: sha('rules'), coreSha256: sha('core'), serverCoreSha256: sha('full core'), placesSha256: sha('places.json'), inputs: Object.fromEntries(BUILDING_INPUTS.map((name) => [name, sha(name)])) }, far)
     return { pointer, manifest, dir: join(s.dir, out, dirname(pointer.manifest)) }
   }
   const { pointer, manifest, dir } = bind('a', raised), written = readFileSync(join(dir, 'manifest.json'))

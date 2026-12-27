@@ -5,8 +5,9 @@
 /** The files beside the release that every core takes (`prepare`), as the build writes them in `bay/`. The rules are named by `rulesSha256`. */
 export const BUILDING_INPUTS = ['heroes.json', 'marks-squares.bin', 'marks.bin', 'kerbs.bin', 'bridges.bin', 'landmarks.bin', 'tunnels.bin'] as const
 export type BuildingInputs = Record<string, string>
-/** A manifest's `buildings`. `coreSha256` is the core its pages load, `serverCoreSha256` the full core its tiles were checked with, which a server runs. */
-export interface Buildings { version: number; source: string; rulesSha256: string; coreSha256: string; serverCoreSha256: string; inputs: BuildingInputs; farSha256?: string }
+/** A manifest's `buildings`. `coreSha256` is the core its pages load, `serverCoreSha256` the full core its tiles were checked with, which a server runs.
+ * `placesSha256` is `bay/places.json`, the shops and plazas: no core takes it, but a page cuts its walk-in garages into the city by it, and asks for it late. */
+export interface Buildings { version: number; source: string; rulesSha256: string; coreSha256: string; serverCoreSha256: string; inputs: BuildingInputs; placesSha256: string; farSha256?: string }
 
 const DIGEST = /^[0-9a-f]{64}$/
 const isDigest = (said: unknown): said is string => typeof said === 'string' && DIGEST.test(said)
@@ -21,6 +22,6 @@ export const inputsWhole = (inputs: unknown): inputs is BuildingInputs => {
 export function checkBuildings(buildings: Partial<Buildings> | undefined, pointer: { buildings?: unknown; rulesSha256?: unknown }): Buildings {
   if (pointer.buildings !== 1 || buildings?.version !== 1 || !isDigest(pointer.rulesSha256) || pointer.rulesSha256 !== buildings.rulesSha256) throw new Error('building rules do not match the release')
   if (!isDigest(buildings.coreSha256)) throw new Error('this release was built before its core was pinned: build it again from its selection')
-  if (!isDigest(buildings.serverCoreSha256) || !inputsWhole(buildings.inputs)) throw new Error('this release does not name its server core and every file its cells are made of: build it again from its selection')
+  if (!isDigest(buildings.serverCoreSha256) || !inputsWhole(buildings.inputs) || !isDigest(buildings.placesSha256)) throw new Error('this release does not name its server core and every file its cells are made of: build it again from its selection')
   return buildings as Buildings
 }

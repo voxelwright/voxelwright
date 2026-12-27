@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.mjs'
-import { boundTo, sideFiles } from './lib/bound-city.mjs'
+import { boundTo, placesFile, sideFiles } from './lib/bound-city.mjs'
 import { DRIVE_REVERSE_GAP, DRIVE_STEADY_MS, DriveDetail, wantsFarDetail } from '../page/far-stream.ts'
 import { streamGroups } from '../page/stream-packs.ts'
 
@@ -168,7 +168,7 @@ if (loose) {
   const versioned = `rules-${sha(rules)}.bin`
   const offline = { manifestBytes: bound.length, wire: bound.length, objects: [
     { path: 'bay/' + versioned, sha256: sha(rules), bytes: rules.length, wire: rules.length },
-    ...Object.entries(sideFiles).map(([name, bytes]) => ({ path: `bay/${name}`, sha256: sha(bytes), bytes: bytes.length, wire: bytes.length })),
+    ...Object.entries({ ...sideFiles, 'places.json': placesFile }).map(([name, bytes]) => ({ path: `bay/${name}`, sha256: sha(bytes), bytes: bytes.length, wire: bytes.length })),
   ] }
   const download = () => planPlace({ ...JSON.parse(bound), offline }, sha(bound), base, 'desktop')
   const installed = download().city
@@ -177,7 +177,7 @@ if (loose) {
   tileStore.read = async hash => wire.has(hash) ? Uint8Array.of(0, ...wire.get(hash)).buffer : null
   tileStore.remember = async () => {}
   for (const [label, city] of [['old', { manifest: installed.manifest, files: installed.files }], ['new', installed]]) {
-    const tag = { textContent: JSON.stringify({ ...realm, id: 'sf', pinned: JSON.parse(files.get('current.json')) }) }
+    const tag = { textContent: JSON.stringify({ ...realm, id: 'sf', core: sha('core'), pinned: JSON.parse(files.get('current.json')) }) }
     globalThis.document = { getElementById: id => id === 'realm' ? tag : null }
     tileStore.place = async () => ({ complete: true, pointer: '/current.json', release: sha(bound), city })
     const reads = []
@@ -204,10 +204,20 @@ if (loose) {
     assert.equal(loaded.at(-1), 42)
     reopened.runsOn(`/page/core.wasm?v=${sha('core')}`)
     assert.equal(await reopened.buildingRelease(), sha(bound), 'its saved edits belong to the installed city')
-    // Today's page can bring a newer core to an older install. The city opens, and its edits have no release.
+    // A core that took the place of the first: its edits have no release.
     reopened.runsOn(`/page/core.wasm?v=${sha('newer core')}`)
     await assert.rejects(reopened.buildingRelease(), /engine core this city was built with/)
     assert.equal(Buffer.from(await reopened.tile(0, '-2_1')).toString(), '-2_1')
+    // Today's page can come with a newer core than an older install was built with. It cannot play that city, so it keeps its own.
+    const { warn } = console, today = { ...realm, id: 'sf', core: sha('newer core'), pinned: JSON.parse(files.get('current.json')) }
+    let said = ''
+    console.warn = what => { said = what }
+    for (const is of [today, { ...today, core: undefined }]) {
+      tag.textContent = JSON.stringify(is)
+      await openInstalledCity()
+      assert.deepEqual(JSON.parse(tag.textContent), JSON.parse(JSON.stringify(is))); assert.match(said, /another engine core/); said = ''
+    }
+    console.warn = warn
   }
   // An ordinary installed survey also carries a versioned rules file.
   // Its legacy alias is intentionally smaller and lacks shop exclusions.

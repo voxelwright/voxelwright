@@ -41,24 +41,25 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     }
     return bound
   }
-  /** Bytes a server or page already holds, as they are: refused where the release names others. Null only in an ordinary city. */
-  const same = async (name: string, bytes: TileBuffer | null, named: BuildingInputs | undefined): Promise<void> => {
+  /** Bytes a server or page already holds, as they are: refused where the release names others (`named`, by digest). Null only in an ordinary city. */
+  const same = async (name: string, bytes: TileBuffer | null, named: string | undefined): Promise<void> => {
     if (!named) return
     if (!bytes) throw new Error(`${name} is missing, and this city's buildings are bound to it`)
-    if (await digest(bytes instanceof ArrayBuffer ? bytes : new Uint8Array(bytes).slice().buffer) !== named[name]) throw new Error(`${name} is not the one this city's release names`)
+    if (await digest(bytes instanceof ArrayBuffer ? bytes : new Uint8Array(bytes).slice().buffer) !== named) throw new Error(`${name} is not the one this city's release names`)
   }
   /**
    * What came for a file beside the tiles (null: nothing), as an ordinary city takes it. A rebuilt city takes the one its
    * release names and no other: a cache may still hold an older one at that address, so it is asked for once more by its
    * digest, and then it is an error, never a city without it.
    */
-  const ours = async (name: string, bytes: ArrayBuffer | null): Promise<ArrayBuffer | null> => {
-    const named = await inputs()
-    if (!named || (bytes && await digest(bytes) === named[name])) return bytes
-    const again = await readTimed(`${BASE}${name}?v=${named[name]}`, async (r) => (r.ok ? r.arrayBuffer() : null), requests.fetchTimeout).catch(() => null)
+  const theOne = async (name: string, bytes: ArrayBuffer | null, named: string | undefined): Promise<ArrayBuffer | null> => {
+    if (!named || (bytes && await digest(bytes) === named)) return bytes
+    const again = await readTimed(`${BASE}${name}?v=${named}`, async (r) => (r.ok ? r.arrayBuffer() : null), requests.fetchTimeout).catch(() => null)
     await same(name, again, named)
     return again
   }
+  /** `theOne` for the files every core takes. */
+  const ours = async (name: string, bytes: ArrayBuffer | null): Promise<ArrayBuffer | null> => theOne(name, bytes, (await inputs())?.[name])
   /** Remembers what is on its way, and forgets it if it fails, so that it can be asked for again. */
   const keeping = <T>(got: Promise<T>, forget: (got: Promise<T>) => void): Promise<T> => { got.catch(() => forget(got)); return got }
 
@@ -309,7 +310,10 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
       if (buf || last || !(env.ON && FRAME === '10n4250')) return buf
       await new Promise((r) => setTimeout(r, 1000))
     }
-  })().then((buf) => {
+  })().then(async (buf) =>
+    // A rebuilt city's garages are cut by it: its release's own, or none and no garage opens.
+    mayRequire() ? theOne('places.json', buf, (await where()).buildingPlaces) : buf,
+  ).catch((e: Error) => { console.error(`no shops or plazas: ${e.message}`); return null }).then((buf) => {
     if (!buf) placesCache = null
     return buf
   }))
@@ -320,7 +324,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     const rules = await checkedRules(o.rules ?? null, expected)
     // One that is not there is an error for whoever makes a core of it: a server's own thread holds a release only to read its objects.
     const given = async <T extends TileBuffer>(name: string, bytes: T | null | undefined): Promise<Promise<T | null>[]> => {
-      if (bytes) await same(name, bytes, named)
+      if (bytes) await same(name, bytes, named?.[name])
       const is = bytes || !named ? Promise.resolve(bytes ?? null) : Promise.reject(new Error(`${name} is missing, and this city's buildings are bound to it`))
       is.catch(() => {})
       return [is]

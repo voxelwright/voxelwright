@@ -221,12 +221,16 @@ The new manifest binds everything the city's cells are made of, each by SHA-256:
 | `coreSha256` | The core file the built pages load: the browser core in a full build |
 | `serverCoreSha256` | The checkout's own full core, which checked every tile. A server of this city must run it ([hosting](/hosting#rebuilt-buildings)) |
 | `inputs` | The seven files written beside the release: `heroes.json`, `marks-squares.bin`, `marks.bin`, `kerbs.bin`, `bridges.bin`, `landmarks.bin` and `tunnels.bin` |
+| `placesSha256` | `<out>/bay/places.json`, the shops and plazas, which the game fits its walk-in garages to |
 | `farSha256` | The far model delta, if there is one |
 
 The build names the release only after those files are written. A page, its workers, a server and an offline install
 take exactly these files. If one does not match, a page asks for it once more by its digest, past any cached copy. If
 that fails too, the city does not load. It never falls back to the engine's own landmarks or to bare streets. The painted
-road lines are the one exception on a page: they are no cells, so without its own `marks.bin` a page draws none and logs an error.
+road lines are an exception on a page: they are no cells, so without its own `marks.bin` a page draws none and logs an error.
+So is the places file, which a page asks for after its first view: without the city's own there are no shops, plazas or walk-in garages until
+a later ask gets it. A server reads it only when a page asks for it, and does not need it to start.
+A page also hashes the core it compiled and stops before it makes a world if that is neither of the two cores named here.
 The landing shows a cut of the city, so its page record has a digest for each file as cut (`bay.cut`). An ordinary
 release names none of this and loads as before.
 
@@ -234,8 +238,9 @@ A change of geometry gives the world a new release digest, even when every surve
 change to either core or to one of those files, whether or not it moves a wall: edits saved before it stay with the build they were made in. A required rules file that goes
 missing, changes bytes or fails core validation blocks loading. The old palette fallback is only for
 releases without that requirement. An offline install checks that the inventory includes the exact rules
-file and the seven others. When the player reopens an older install, the page reads the rule requirement from the saved
-manifest after checking its digest. The storefront and garage checks verify the survey pin, manifest
+file, the seven others and the places file. When the player reopens an older install, the page reads the rule requirement from the saved
+manifest after checking its digest. If that install was built with another core than the page's own (`core` in its page record), the page opens its
+own city instead, which needs the network until the download is updated. The storefront and garage checks verify the survey pin, manifest
 and rules together for a measured trial. To roll back, select the earlier complete world and its save.
 Verify with `npm --prefix engine run check -- --only building-release,building-damage,building-skyline,walk-stairs,stream-packs` and
 `cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers bay::tests::occupied` before a city trial.
@@ -418,11 +423,11 @@ An edit is saved as plain cells. Replayed in a city with other buildings, a seal
 
 - `buildingRelease()` in `bay.ts` answers for the page, or for the shared world it joined. `requireSameBuildings` compares before the first edit, look, clock or game rule changes. A refusal says which city the link came from and leaves the link in the address bar.
 - Worlds without `buildings` still write and read `v1`, byte for byte. Older pages refuse `v2`.
-- Capture and restore also stop if the release cannot be read, or if the page has run a core other than the pinned one. That happens in a world `serve.mjs` hosts with its own core, and when today's page opens an older installed city. The city still plays.
+- Capture and restore also stop if the release cannot be read, or if the page has run a core other than the pinned one. That happens in a world `serve.mjs` hosts with a full core while the city's pages load the browser one. That city still plays, since its release names both cores.
 - **Live changes.** On a rebuilt release, `engine.reloadRules` and the house tuning sliders refuse any rules but the release's own, before the main core, the cache or a worker has them. Reloading the same bytes works. `engine.recore` and Studio's core swap refuse every core. Try other rules or cores on the original city, where both work as before.
 - **Older trials.** A rebuilt release staged before the cores and files were pinned lacks `coreSha256`, `serverCoreSha256` or `inputs`. Pages, servers and the gameplay checks refuse it, and nothing converts it. Build it again from the same selection. That gives it a new digest, so its old snapshots and world files are refused and left as they are. They still open with the older checkout and the older build together.
 - A server runs a rebuilt release only with the core and files it names, and binds each world's file to that release and core. [Hosting](/hosting#rebuilt-buildings) has the new file, the backup and the way back.
-- **Not covered:** a trial staged with `--houses` alone, or rules reloaded onto the original city, changes buildings without changing the release. Nor does the digest cover the build's other files: the overhead wires, the map, the junction graph, the far tiles of landmarks that ship with the page, and the places list, which the game fits its walk-in garages to. A page compares the core it runs when it saves or restores edits, not when it opens the city.
+- **Not covered:** a trial staged with `--houses` alone, or rules reloaded onto the original city, changes buildings without changing the release. Nor does the digest cover the build's other files: the overhead wires, the map, the junction graph, and the far tiles of landmarks that ship with the page.
 
 Check with `npm --prefix engine run check -- --only building-release,building-inputs,snapshot-buildings,bound-live-edits,stream-packs,world-packs,landing-folder`.
 

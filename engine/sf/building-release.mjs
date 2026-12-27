@@ -68,9 +68,10 @@ export function shippedCore(file, chosen) {
   return shipped
 }
 
-/** What this build wrote in `bay/` that every core takes, by the digest of each written file. */
+/** What this build wrote in `bay/` that a release is bound to, by the digest of each written file: what every core takes, and the shops and plazas. */
 export function writtenInputs(bay) {
-  return Object.fromEntries(BUILDING_INPUTS.map((name) => [name, sha(readFileSync(join(bay, name)))]))
+  const of = (name) => sha(readFileSync(join(bay, name)))
+  return { inputs: Object.fromEntries(BUILDING_INPUTS.map((name) => [name, of(name)])), placesSha256: of('places.json') }
 }
 
 /** Called only on build's private copy, before any release URLs are made.
@@ -78,15 +79,15 @@ export function writtenInputs(bay) {
  * be hard links. Replace directory entries without writing through either.
  * `pins` is what else the city is made of (page/building-inputs.ts): `rulesSha256`; `coreSha256`, the core the pages
  * of this build load (`shippedCore`); `serverCoreSha256`, the full core its tiles were checked with, which a server of
- * it runs; and `inputs`, the files beside the release (`writtenInputs`). Another core may stand the same rules
+ * it runs; and `inputs` and `placesSha256`, the files beside the release (`writtenInputs`). Another core may stand the same rules
  * differently, so a new core is a new release here, whether or not it does.
  * `far` is the selection's skyline as `readFarDelta` proved it against this
  * release, or null to keep the old one.
  */
-export function bindBuildings(sf, pointer, manifest, { rulesSha256, coreSha256, serverCoreSha256, inputs }, far = null) {
+export function bindBuildings(sf, pointer, manifest, { rulesSha256, coreSha256, serverCoreSha256, inputs, placesSha256 }, far = null) {
   const source = pointer.release
   const from = join(sf, 'releases', source)
-  const buildings = { version: 1, source, rulesSha256, coreSha256, serverCoreSha256, inputs, ...(far && { farSha256: far.sha256 }) }
+  const buildings = { version: 1, source, rulesSha256, coreSha256, serverCoreSha256, inputs, placesSha256, ...(far && { farSha256: far.sha256 }) }
   checkBuildings(buildings, { rulesSha256, buildings: 1 })
   if (!/^[0-9a-f]{64}$/.test(source) || pointer.manifest !== `releases/${source}/manifest.json` || !lstatSync(from).isDirectory() ||
       sha(readFileSync(join(from, 'manifest.json'))) !== source || manifest.buildings) throw Error('invalid building source manifest')

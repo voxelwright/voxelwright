@@ -36,10 +36,13 @@ export interface Source {
   manifest: string | null
   /** Present when the release's geometry requires these exact rules. */
   buildingRules?: string
-  /** Beside it: the core its pages load, which its saved edits were made in (bay.ts `buildingRelease`). */
+  /** Beside it: the core its pages load, which its saved edits were made in (bay.ts `buildingRelease`), and the one its servers run and give their pages. */
   buildingCore?: string
+  buildingServerCore?: string
   /** And the digest of each file beside the tiles that its cells are made of (building-inputs.ts). */
   buildingInputs?: BuildingInputs
+  /** And of its shops and plazas (`placesData`). */
+  buildingPlaces?: string
   /** Whether the release holds a far model (its manifest's `far`). */
   far: boolean
   /** Parsed `manifest.far` listing from the release manifest so `far.ts` skips a duplicate 800 KB fetch/parse. */
@@ -167,6 +170,8 @@ export function createManifestSource(env: StreamContext, requests: Requests, pin
       manifest: where.href,
       buildingRules: manifest.buildings?.rulesSha256,
       buildingCore: manifest.buildings?.coreSha256,
+      buildingServerCore: manifest.buildings?.serverCoreSha256,
+      buildingPlaces: manifest.buildings?.placesSha256,
       buildingInputs: manifest.buildings?.inputs,
       far: !!manifest.far,
       farListing: manifest.far ?? null,
