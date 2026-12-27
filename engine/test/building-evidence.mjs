@@ -677,4 +677,57 @@ test('reload prefix, recorded reload count, pre-resume summary verification, and
   assert.equal(c.run('decide', '--again', '2').code, 3)
   assert.deepEqual(readFileSync(log1At, 'utf8').trim().split('\n').map((l) => JSON.parse(l).id), [A, B])
   assert.ok(lineB.length > 0)
+
+  // Orphan atomic-write temp files for inputs.json / summary.json are refused by decide and cleaned up on resume.
+  writeFileSync(c.at('out/walks-1-of-2/inputs.json.99999.tmp'), '{"cut":')
+  writeFileSync(c.at('out/walks-1-of-2/summary.json.99999.tmp'), '{"cut":')
+  assert.equal(c.run('decide', '--again', '2').code, 1)
+  assert.equal(c.run('walks', '--part', '1/2', '--again', '2').code, 1)
+  assert.equal(c.run('decide', '--again', '2').code, 3)
+
+  // Non-boolean returned / settled.grounded flags are refused even with a recomputed log hash.
+  const passA = JSON.parse(lineA)
+  for (const bad of [{ ...passA, returned: 'false' }, { ...passA, settled: { grounded: 'false' } }]) {
+    const forgedLog = `${JSON.stringify(bad)}\n${lineB}\n`
+    const curSum = readFileSync(sum1At, 'utf8')
+    writeFileSync(log1At, forgedLog)
+    writeFileSync(sum1At, JSON.stringify({ ...JSON.parse(curSum), log: sha(forgedLog) }))
+    const r = c.run('decide', '--again', '2')
+    writeFileSync(log1At, `${lineA}\n${lineB}\n`)
+    writeFileSync(sum1At, curSum)
+    assert.equal(r.code, 1, r.said)
+    assert.match(r.said, /did not go all the way/)
+  }
+
+  // --again 0 is rejected before creating sharded evidence so a shard is never stranded.
+  const zeroAgain = city(t, [A], { walls: survey(read(A)), floors: survey(access(A)) })
+  zeroAgain.ok('walls'); zeroAgain.ok('access')
+  const z = zeroAgain.run('walks', '--part', '1/2', '--again', '0')
+  assert.equal(z.code, 1)
+  assert.match(z.said, /--again must be at least 1/)
+  assert.ok(!existsSync(zeroAgain.at('out/walks-1-of-2')))
+
+  // Unsummarized walk records copied from another route list or release after --seconds 0 are refused on resume and decide.
+  const alt = city(t, [A, B, C], {
+    walls: survey(read(A) + read(B) + read(C)),
+    floors: survey(access(A) + access(B) + access(C)),
+    boxes: [[2280, 2480, Y - 3, Y, 3800, 4200, 6]],
+    road: 'tertiary',
+  })
+  // Remove the wall blocking B in alt's street so alt produces passing walks for A and B on a different release.
+  writeFileSync(alt.at('street.mjs'), readFileSync(alt.at('street.mjs'), 'utf8').replace('[1500, 1700, 2400, 2440, 3970, 3973, 7], ', ''))
+  alt.ok('walls'); alt.ok('access')
+  alt.ok('walks', '--part', '1/2')
+  const foreignLog = readFileSync(alt.at('out/walks-1-of-2/walks.jsonl'), 'utf8')
+  const fresh = city(t, [A, B, C], {
+    walls: survey(read(A) + read(B) + read(C)),
+    floors: survey(access(A) + access(B) + access(C)),
+    boxes: [[2280, 2480, Y - 3, Y, 3800, 4200, 6]],
+  })
+  fresh.ok('walls'); fresh.ok('access')
+  assert.equal(fresh.run('walks', '--part', '1/2', '--seconds', '0').code, 3)
+  writeFileSync(fresh.at('out/walks-1-of-2/walks.jsonl'), foreignLog)
+  const injected = fresh.run('walks', '--part', '1/2')
+  assert.equal(injected.code, 1, injected.said)
+  assert.match(injected.said, /other inputs|stale/)
 })

@@ -27,7 +27,7 @@ import { ground } from '../ground.mjs'
 import { checkBuildingIdentity } from '../sf/building-release.mjs'
 import { placeLandmarks } from '../sf/landmarks.mjs'
 import { rulesFile } from '../sf/place-rules.mjs'
-import { cityFiles, sha, walkInputs } from './lib/walk-evidence.mjs'
+import { cityFiles, inputsDigest, sha, walkInputs } from './lib/walk-evidence.mjs'
 import { LEVEL, PATCH, openPlans, yardWays } from './lib/walker.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -257,11 +257,14 @@ export function walkPartitions(due, routes, of) {
 function parseAgain(raw, fallback = 1) {
   if (raw === undefined) return fallback
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) fail('--again needs a count')
-  return Number(raw)
+  const count = Number(raw)
+  if (count < 1) fail('--again must be at least 1')
+  return count
 }
 
-function validateWalkRecord(w, inputs, routes, seen, expectedSet = null, label = 'the walks') {
+function validateWalkRecord(w, inputs, routes, seen, { expectedSet = null, digest = inputsDigest(inputs), requireInputs = false, label = 'the walks' } = {}) {
   if (!w || typeof w !== 'object' || Array.isArray(w)) fail(`a walk in ${label} cannot be read`)
+  if (requireInputs ? w.inputs !== digest : (w.inputs !== undefined && w.inputs !== digest)) fail(`a walk of ${w.id ?? 'unknown'} in ${label} stood on other inputs`)
   const { floors, way: yard } = routes.get(w.id) ?? fail(`a walk of ${w.id}, which has no plan`)
   if (seen.has(w.id)) fail(`${w.id} was walked twice: name another folder and walk it once`)
   if (expectedSet && !expectedSet.has(w.id)) fail(`${w.id} does not belong in ${label}`)
@@ -273,8 +276,8 @@ function validateWalkRecord(w, inputs, routes, seen, expectedSet = null, label =
   }
   // Up to every landing and down again, on its own floor each time, and back in the street.
   const way = [...floors.map((y, n) => ['up', n, y]), ...floors.map((y, n) => ['down', n, y]).slice(0, -1).reverse()]
-  const went = w.reached?.length === way.length && way.every(([to, n, y], i) => { const [a, b, feet, tick] = w.reached[i]; return a === to && b === n && Math.abs(feet - y - 1) <= LEVEL && tick > (w.reached[i - 1]?.[3] ?? 0) && tick <= w.ticks })
-  if (w.stopped || w.cheats || !w.returned || !w.settled?.grounded || w.top !== floors.length - 1 || !went) fail(`the walk of ${w.id} says it passed and did not go all the way`)
+  const went = Number.isSafeInteger(w.ticks) && w.ticks >= 0 && w.reached?.length === way.length && way.every(([to, n, y], i) => { const [a, b, feet, tick] = w.reached[i]; return a === to && b === n && Math.abs(feet - y - 1) <= LEVEL && tick > (w.reached[i - 1]?.[3] ?? 0) && tick <= w.ticks })
+  if (w.stopped !== undefined || w.cheats !== undefined || w.returned !== true || w.settled?.grounded !== true || w.top !== floors.length - 1 || !went || typeof w.lowest !== 'number' || !Number.isFinite(w.lowest)) fail(`the walk of ${w.id} says it passed and did not go all the way`)
   if (yard && !fromKerb(w, yard)) fail(`the walk of ${w.id} says it passed and did not go from the kerb and back to it`)
   return w.lowest >= BODY ? null : 'walk: no headroom'
 }
@@ -288,11 +291,11 @@ export function readWalks({ inputs: stood, log, summary }, inputs, routes, { exp
   if (summary.left !== 0 || summary.walked !== summary.buildings) fail(`${summary.left} walks are left in ${label}: run them first`)
   if (!Number.isSafeInteger(summary.walked) || summary.walked < 1) fail(`${label} walked no buildings`)
   if (!Array.isArray(summary.again) || !summary.again.length || !summary.again.every((a) => a && a.here === true && a.wentAway === true && a.returned === true && a.same === true)) fail(`no walk came out the same once its tiles had gone and come again in ${label}`)
-  const expectedList = expected ? [...expected] : null, expectedSet = expectedList ? new Set(expectedList) : null
+  const expectedList = expected ? [...expected] : null, expectedSet = expectedList ? new Set(expectedList) : null, digest = inputsDigest(inputs)
   const out = new Map()
   for (const line of lines(log, `the log of ${label}`)) {
     const w = JSON.parse(line)
-    out.set(w.id, validateWalkRecord(w, inputs, routes, out, expectedSet, label))
+    out.set(w.id, validateWalkRecord(w, inputs, routes, out, { expectedSet, digest, requireInputs: Boolean(expectedList), label }))
   }
   if (out.size !== summary.walked) fail(`the summary of ${label} counts ${summary.walked} walks, and the log has ${out.size}`)
   if (expectedList) {
@@ -452,7 +455,7 @@ export function readRecords(city, out) {
 
 const toWalk = (reasons) => [...reasons].filter(([, held]) => !held.length).map(([key]) => key)
 const WALK_PART = /^walks-([1-9]\d*)-of-([1-9]\d*)$/
-const TEMP_FILE = /^(part\.json|to-walk\.txt|walks\.jsonl)\.\d+\.tmp$/
+const TEMP_FILE = /^(part\.json|to-walk\.txt|inputs\.json|summary\.json|walks\.jsonl)\.\d+\.tmp$/
 const UNSHARDED_FILES = new Set(['inputs.json', 'walks.jsonl', 'summary.json'])
 const SHARDED_FILES = new Set(['part.json', 'to-walk.txt', 'inputs.json', 'walks.jsonl', 'summary.json'])
 
@@ -563,10 +566,10 @@ function verifyBeforeResume(dir, expectedInputs, expectedKeys, routes, { label, 
       if (prev.log !== sha(prefix)) fail(`the log of ${label} does not match its previous summary`)
     }
   }
-  const seen = new Map()
+  const seen = new Map(), digest = inputsDigest(expectedInputs)
   for (const line of completeLines) {
     const w = JSON.parse(line)
-    seen.set(w.id, validateWalkRecord(w, expectedInputs, routes, seen, expectedSet, label))
+    seen.set(w.id, validateWalkRecord(w, expectedInputs, routes, seen, { expectedSet, digest, requireInputs: true, label }))
   }
   if (torn) {
     writeAtomic(logAt, complete)
