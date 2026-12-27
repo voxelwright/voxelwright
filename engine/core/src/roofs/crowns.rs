@@ -2,8 +2,9 @@
 //! The input is the 5 dm top grid of one building. The output is a map of few planes that share their edges.
 //!
 //! 1. Windows of the survey propose planes, level ones first. The plane that explains most of what is left goes next.
-//! 2. Every sample picks a plane so that height error plus the length of all edges is least (graph cuts, one plane
-//!    against the rest at a time). An edge costs the same at any drop, so a tall step is never smoothed over.
+//! 2. Every sample picks a plane so that height misses plus the length of all edges is least (graph cuts, one plane
+//!    against the rest at a time). An edge costs the same at any drop, so a tall step is never smoothed over. A miss
+//!    beyond the survey's noise weighs triple for the next 8 dm, so decks a metre apart stay apart.
 //! 3. Planes are fitted again to their samples. One that saves less than it costs joins a neighbour.
 //! 4. Edges become chains of straight walls shared by both sides, so neighbours can neither overlap nor leave a gap.
 //!
@@ -19,16 +20,18 @@ const NONE: i16 = i16::MIN;
 /// A cell outside the building.
 const OUT: u16 = u16::MAX;
 const MAX_PLANES: usize = 64;
-/// Six metres. A sample further off is as wrong as it can get, so stray returns cannot buy a surface.
+/// Six metres. A sample further off is hardly more wrong, so stray returns cannot buy a surface.
 const CAP: i32 = 60;
+/// What the survey's own noise may miss by.
+const NOISE: i32 = 3;
 /// What an edge between two samples must save, in decimetres over samples: side by side, then corner to corner.
 /// Together they price a wall near 20 a half metre in any direction.
 const EDGE: [i32; 2] = [8, 5];
 /// What a plane must save to be kept, and a separate face of a plane that is kept anyway.
-const PLANE: i64 = 350;
+const PLANE: i64 = 600;
 const FACE: i64 = 100;
 /// What a slope must save over a level deck.
-const SLOPE: i64 = 200;
+const SLOPE: i64 = 400;
 /// Samples in the smallest surface that is proposed, 3 square metres.
 const SEED: usize = 12;
 /// Slopes are stored in this part of a decimetre for each half decimetre of ground.
@@ -311,8 +314,19 @@ impl Survey {
         (i32::from(self.heights[i]) - plane.at(self.middle(), self.centre(i))).abs().min(CAP)
     }
 
+    /// What it costs to draw a sample on this plane. A metre is a real step, not noise, and has to outweigh the walls of a
+    /// strip a metre wide. Past `CAP` the price still creeps up, so that a wall among scattered returns ends up between
+    /// the high ones and the low ones and not wherever it is shortest.
+    fn loss(&self, plane: Plane, i: usize) -> i32 {
+        if self.heights[i] == NONE {
+            return 0;
+        }
+        let off = (i32::from(self.heights[i]) - plane.at(self.middle(), self.centre(i))).abs();
+        off.min(CAP) + (2 * (off - NOISE)).clamp(0, 16) + (off - CAP).max(0) / 8
+    }
+
     fn error(&self, plane: Plane, cells: &[usize]) -> i64 {
-        cells.iter().map(|&i| i64::from(self.off(plane, i))).sum()
+        cells.iter().map(|&i| i64::from(self.loss(plane, i))).sum()
     }
 
     /// A plane through the given cells that ignores what stands on it, from a first guess.
@@ -456,11 +470,11 @@ impl Survey {
         })
     }
 
-    /// Height error and edges over the building's cells.
+    /// Height misses and edges over the building's cells.
     fn cost(&self, planes: &[Plane], labels: &[u16], cells: &[usize]) -> i64 {
         let ahead = |&(way, _, _): &(usize, usize, i32)| way % 2 == 0;
         let edges = |i: usize| self.beside(i).filter(ahead).filter(move |&(_, j, _)| labels[i] != labels[j]);
-        let height = |i: usize| i64::from(self.off(planes[usize::from(labels[i])], i));
+        let height = |i: usize| i64::from(self.loss(planes[usize::from(labels[i])], i));
         cells.iter().map(|&i| height(i) + edges(i).map(|e| i64::from(e.2)).sum::<i64>()).sum()
     }
 
@@ -471,7 +485,7 @@ impl Survey {
         let mut cut = Cut { wide, room: vec![[0; 8]; n], from: vec![0; n], to: vec![0; n], depth };
         for &i in cells {
             let old = labels[i];
-            let mut change = self.off(planes[usize::from(new)], i) - self.off(planes[usize::from(old)], i);
+            let mut change = self.loss(planes[usize::from(new)], i) - self.loss(planes[usize::from(old)], i);
             for (way, j, price) in self.beside(i) {
                 let differ = |a: u16, b: u16| i32::from(a != b) * price;
                 // Each pair is counted once, from its first cell. Its second cell takes back what the first one paid.
@@ -1048,6 +1062,46 @@ mod tests {
         let crown = fit(&mut s);
         assert_eq!((crown.planes.len(), crown.chains.len(), sloped(&crown)), (1, 0, 0));
         assert!((499..=501).contains(&crown.planes[0].top));
+    }
+
+    /// Low ridges a metre wide and a metre high, like the ribs and kerbs of a real deck.
+    #[test]
+    fn a_strip_a_metre_high_is_not_flattened_into_its_deck() {
+        let ribs = |x: f64, z: f64| if (40.0..260.0).contains(&x) && (z - 20.0).rem_euclid(60.0) < 10.0 { 510.0 } else { 500.0 };
+        let mut s = survey(vec![block(0, 0, 300, 200)], ribs);
+        noisy(&mut s);
+        let crown = fit(&mut s);
+        assert_eq!((crown.planes.len(), sloped(&crown)), (2, 0), "{:?}", crown.planes);
+        assert!(wrong(&s, &crown, 3.0, ribs) * 100 < s.samples().count());
+    }
+
+    /// Stray returns, one to four samples each, from half a metre to 90 m off the deck.
+    #[test]
+    fn isolated_scars_leave_no_mark() {
+        let mut s = survey(vec![block(0, 0, 300, 200)], |_, _| 500.0);
+        for (k, off) in [5, -8, 12, 30, -40, 90, -200, 900].into_iter().enumerate() {
+            let at = (k as i32 % 4 * 14 + 8) + (k as i32 / 4 * 18 + 10) * s.width as i32;
+            let cells = [0, 1, s.width as i32, s.width as i32 + 1];
+            cells[..k % 4 + 1].iter().for_each(|d| s.heights[(at + d) as usize] += off);
+        }
+        let crown = fit(&mut s);
+        assert_eq!((crown.planes.as_slice(), crown.chains.len()), (&[Plane { top: 500, slope: [0; 2] }][..], 0));
+    }
+
+    /// Between a tower and its podium the returns fall over 3 m. The wall belongs halfway, and not a metre on, where the
+    /// building is narrower and a wall costs less.
+    #[test]
+    fn a_wall_among_scattered_returns_stands_between_high_and_low() {
+        let fall = |x: f64, z: f64| {
+            let stray = (x * 7.0 + z * 13.0).rem_euclid(17.0) / 17.0 - 0.5;
+            1500.0 - ((x - 150.0) / 30.0 + if (150.0..180.0).contains(&x) { stray / 2.0 } else { 0.0 }).clamp(0.0, 1.0) * 1000.0
+        };
+        let ring = vec![[0, 0], [175, 0], [175, 100], [300, 100], [300, 200], [0, 200]];
+        let mut s = survey(vec![ring], fall);
+        let crown = fit(&mut s);
+        let wall = |z: i32| (0..60).find(|&k| crown.height([10 * k + 5, 10 * z + 5]).unwrap() < 1000);
+        let walls: Vec<_> = (4..36).map(wall).collect();
+        assert!(walls.iter().all(|w| w.is_some_and(|w| (32..=34).contains(&w))), "{walls:?} {:?}", crown.planes);
     }
 
     #[test]
