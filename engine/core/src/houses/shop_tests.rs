@@ -824,6 +824,8 @@ fn rails_and_stations_stand_until_cut() {
         ("waiting seats", |b| goods::salon_waiting(b, kind(PLASTER, colour(10, 8)))),
         ("wrap desk", goods::wrap_desk),
         ("linen rack", |b| goods::linen_rack(b, true)),
+        ("salon worktop", |b| goods::folding_counter(b, ShopUse::Salon, 60)),
+        ("boutique worktop", |b| goods::folding_counter(b, ShopUse::Boutique, 88)),
     ] {
         let mut b = build::Builder::default();
         let id = part(&mut b);
@@ -1023,7 +1025,7 @@ fn fitted_return_preserves_the_belt_and_front_cloth() {
     let shades = h.fittings.iter().filter(|f| f.sort == Sort::Awning).collect::<Vec<_>>();
     let front = shades.iter().find(|f| f.at[2] == 0.0).unwrap();
     assert!(shades.iter().any(|f| f.at[2] > 0.0));
-    assert_eq!(shades.iter().filter(|f| f.at[2] == 0.0).count(), 3);
+    assert_eq!(shades.iter().filter(|f| f.at[2] == 0.0).count(), 7);
     assert!(shades.iter().filter(|f| f.at[2] > 0.0).all(|f| f.kinds == front.kinds));
 }
 
@@ -1040,22 +1042,36 @@ fn fitted_shops_carry_their_own_shades_and_daylight() {
             check_shop_anchors(&h, &site);
             let x = |a| if flip { 800 - a } else { a };
             let shades: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Awning && f.at[2] == 0.0).collect();
-            assert_eq!(shades.len(), 3, "one front rail per furnished room");
+            let mut count = 0;
+            let mut colours = Vec::new();
             // The stair hall occupies 455..545 q. The shop on its left has a partition at 229..234 q.
             for (i, (lo, hi, door)) in [(8, 229, 191), (234, 455, 417), (545, 792, 583)].into_iter().enumerate() {
                 let mid = x((lo + hi) / 2);
-                let shade = shades.iter().find(|f| (f.at[0] - mid as f32).abs() <= 1.0).unwrap();
-                let along = x(shade.at[0] as i32);
-                let half = i32::from(shade.size[0]) / 2;
-                assert!(along - half > lo && along + half < hi);
-                assert!(along - half <= door - 22 && along + half >= door + 22);
-                assert!(2 * half >= hi - lo - 28);
+                let mut pieces: Vec<_> = shades.iter().filter(|f| (lo..hi).contains(&x(f.at[0] as i32))).collect();
+                pieces.sort_by_key(|f| x(f.at[0] as i32));
+                assert!((2..=3).contains(&pieces.len()));
+                count += pieces.len();
+                let shade = pieces[0];
+                colours.push(shade.kinds[0]);
                 let board = h.fittings.iter().find(|f| f.sort == Sort::Fascia && (f.at[0] - mid as f32).abs() <= 1.0).unwrap();
                 assert!(board.at[1] - f32::from(board.size[1]) > shade.at[1]);
-                let at_hem = shade.at[1] - f32::from(shade.size[1]);
-                assert!((along - half..=along + half).all(|a| at_hem >= site.ground(0, x(a) as f32) + 88.0));
                 let solid = |a, o, y| h.kind_at(at(x(a), o), y as f32 / Q, 0.1);
-                assert_eq!(solid(door, -18, at_hem as i32 + 6), shade.kinds[0]);
+                let left = x(shade.at[0] as i32) - i32::from(shade.size[0]) / 2;
+                let mut right = left;
+                let mut stripes = shade.kinds;
+                for piece in pieces {
+                    assert_eq!(piece.at[1], shade.at[1]);
+                    assert_eq!(piece.kinds, stripes);
+                    stripes.swap(0, 1);
+                    let width = i32::from(piece.size[0]);
+                    assert!((72..=112).contains(&width));
+                    assert_eq!(x(piece.at[0] as i32) - width / 2, right, "gap or duplicate awning");
+                    right += width;
+                    let hem = piece.at[1] as i32 - i32::from(piece.size[1]);
+                    assert_eq!(solid(right - width / 2, -18, hem + 6), piece.kinds[0]);
+                }
+                assert!(lo < left && left <= door - 22 && door + 22 <= right && right < hi);
+                assert!(right - left >= hi - lo - 28);
                 if i == 0 {
                     // The downhill shop is tall enough for a second band of daylight into the sales floor.
                     let upper = (board.at[1] as i32 + 16)..332;
@@ -1066,8 +1082,61 @@ fn fitted_shops_carry_their_own_shades_and_daylight() {
                         .all(|f| f.kinds == shade.kinds));
                 }
             }
-            assert_ne!(shades[0].kinds, shades[1].kinds);
-            assert_ne!(shades[1].kinds, shades[2].kinds);
+            assert_eq!(shades.len(), count);
+            assert_ne!(colours[0], colours[1]);
+            assert_ne!(colours[1], colours[2]);
+        }
+    }
+}
+
+fn low_shop(rise: i16, storey: i16, ornament: bool) -> Site {
+    let mut ground = level_ground(50);
+    // Grade is in centimetres. Here the rise is 0, 10 or 20 cm.
+    ground[0] = std::array::from_fn(|i| 50 + rise * i as i16 / 8);
+    let mut site = data_site(HouseStyle::BrickCommercial, [2000, 1600], 2, 3, Grocery, 0, 0, 0, 0, 31, ground);
+    site.extras.ground_pattern = GroundPattern::ShopStair as u8;
+    if ornament { site.extras.ornament |= record::ORN_AWNING; }
+    let high = 20 + rise * 2 / 5;
+    if storey < common::SHOP_STOREY {
+        site.eave_2dm = ((high + storey + 216) / 8) as u8;
+    }
+    assert_eq!(common::allocate_floors(&site, high, common::SHOP_STOREY)[0] - high, storey);
+    site
+}
+
+#[test]
+fn fitted_shops_keep_their_shades_on_level_and_short_fronts() {
+    for &(rise, h) in &[(0, 176), (10, 176), (20, 176), (0, 148), (0, 156), (0, 164), (0, 172)] {
+        for ornament in [false, true] {
+            let site = low_shop(rise, h, ornament);
+            let house = House::brick_with_corner_shops(&site, [ShopUse::Salon; 3]).unwrap();
+            check_shop_anchors(&house, &site);
+            for door in [191, 417, 583] {
+                assert!(house.fittings.iter().any(|f| f.sort == Sort::Awning && f.at[2] == 0.0
+                    && (door as f32 - f.at[0]).abs() <= f32::from(f.size[0]) * 0.5),
+                    "missing shade at {door} on rise {rise}, height {h}, requested awnings {ornament}");
+            }
+        }
+    }
+}
+
+#[test]
+fn fitted_signs_stay_visible_below_the_first_slab() {
+    for height in [148, 156, 164, 172, 176] {
+        let lot = low_shop(0, height, false);
+        let h = House::brick_with_corner_shops(&lot, [ShopUse::Salon; 3]).unwrap();
+        let names: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Fascia).collect();
+        assert_eq!(names.len(), 3);
+        for name in names {
+            let [a, y, o] = name.at.map(|v| v as i32);
+            let [w, tall, depth] = name.size.map(i32::from);
+            assert!(y < 20 + i32::from(height));
+            for x in (a - w / 2 + 2..a + w / 2).step_by(4) {
+                for t in y - tall + 1..y {
+                    assert_eq!(h.kind_at(at(x, o - depth - 1), t as f32 / Q, 0.1), 0,
+                        "obstruction over lettering on {height} q storey, at {x}, {t}");
+                }
+            }
         }
     }
 }

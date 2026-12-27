@@ -203,7 +203,7 @@ A live `HSE1` addition, move or removal updates resident raw and cooked tiles wh
 
 #### Explicit corner fit-out
 
-Each fitted salon or boutique owns its entrance, displays, sign and staff room. Where there is space below the first storey, the plan hangs one striped awning across that shop’s openings with at least 2.2 m of clearance over the recorded grade. This replaces the optional per-window awnings for fitted rooms only. Tall downhill bays can admit light above the awning.
+Each fitted salon or boutique owns its entrance, displays, sign and staff room. Where the hem can clear the recorded grade by 2.2 m, two or three independently supported canvas sections shade that shop’s openings. The rail ends before the next room. This replaces the optional per-window awnings for fitted rooms only. Tall downhill bays can admit light above the awning. On short storeys the sign stands clear of the trim below the apartments.
 
 On an exposed side street, the corner room and the staff room get separate windows where the grade allows. The partition and the corner pier stay intact. A high sill guards a drop, and the worktop goes under a low staff window when one fits. These windows do not create a second shop entrance.
 
