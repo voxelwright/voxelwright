@@ -178,6 +178,21 @@ export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }, kerb
       const tx = Math.round(p[0] + (40 - left) * ix), tz = Math.round(p[1] + (40 - left) * iz)
       return Math.hypot(tx - a[0], tz - a[1]) <= 28 ? [tx, tz] : null
     }
+    // The shared node can be a junction of footpaths well inside a
+    // broad corner or island. Both outgoing arms must encounter a curb
+    // before their midpoints. Do not project back over a nearer street.
+    const bank = (end, ix, iz) => {
+      const reach = Math.min(90, 0.48 * Math.hypot(end[0] - a[0], end[1] - a[1]))
+      const { right, left } = kerbDistancesAt(kerbIndex, ...a, ix, iz, reach)
+      if (right === null || right < 34 || (left !== null && left < 26)) return null
+      return [Math.round(a[0] + ix * right), Math.round(a[1] + iz * right)]
+    }
+    const first = bank(b, x, z), second = bank(d, u, v)
+    if (first && second && !obbIntersects(...first, ...b, 15.5, ...second, ...d, 15.5)) {
+      a.splice(0, 2, ...first)
+      c.splice(0, 2, ...second)
+      continue
+    }
     for (const shift of [16, 19, 22, 25, 28]) {
       const p = fit(b, shift), q = fit(d, -shift)
       if (!p || !q || obbIntersects(...p, ...b, 15.5, ...q, ...d, 15.5)) continue
@@ -659,7 +674,10 @@ export function computeLaneLayout(block, dir, rightKerb, leftKerb = null, both =
   // carriageway. Keep the middle lane over the mapped axis unless
   // the near kerb itself forces the lanes farther over.
   const middle = (left + right) / 2
-  const shift = right - left - span <= 2 * 26 ? middle : Math.max(-LANE_WIDTH / 2, Math.min(LANE_WIDTH / 2, middle))
+  // A separately mapped transit lane already has its own axis. Moving
+  // it half a lane into the median shortens the stop across its tracks.
+  const limit = transit && !general ? 0 : LANE_WIDTH / 2
+  const shift = right - left - span <= 2 * 26 ? middle : Math.max(-limit, Math.min(limit, middle))
   const start = both ? 0 : Math.max(left, Math.min(right - span, shift - span / 2))
   const edge = start + general * width
   // Street life places parked cars 1.1 m inside the kerb (sf/life.py).
