@@ -535,6 +535,10 @@ pub(super) fn escape_min(pack: &Pack, b: &Building, p: &Probe) -> i32 {
             }
         }
     }
+    // The solver's cells and the drawn landing both start here, so neither can outlast the other over a real door.
+    if let Some(door) = Doorway::of(pack, b).filter(|d| d.edge == p.side as usize) {
+        lowest = lowest.max(door.lowest_landing([centre - half, centre + half]) - b.base);
+    }
     lowest
 }
 
@@ -1086,6 +1090,13 @@ impl<'a> Doorway<'a> {
         lane[0] < self.way[1] && lane[1] > self.way[0] && rows[0] < self.rows[1] && rows[1] > self.rows[0]
     }
 
+    /// The lowest row a fire escape's deck can take across `lane`. Its corbels reach two cells under it, and a drawn
+    /// landing is rounded to at most a quarter of a cell past either side of the stack.
+    fn lowest_landing(&self, lane: [f32; 2]) -> i32 {
+        let over = lane[0] - 0.25 < self.way[1] && lane[1] + 0.25 > self.way[0];
+        if over { self.rows[1] as i32 + 2 } else { i32::MIN / 2 }
+    }
+
     /// The part of the edge a level course gives up: the clear way and two cells of casing.
     pub(super) fn gap(&self) -> [f32; 2] {
         [self.way[0] - 2.0, self.way[1] + 2.0]
@@ -1255,12 +1266,6 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<(CityPart, PlacedFit
                         let anchor_half = (half.floor() as i16 - 1).clamp(2, 14);
                         let rise_q = (b.storey.min(60) * 4) as i16;
                         let mass = (width_cells as u16 * 6).clamp(90, 240);
-                        // A landing with its corbels and rail. The stair down from it ends on the landing below.
-                        let clear = |landing: i32| {
-                            let y = (b.base + landing) as f32;
-                            let side = f32::from(width_cells) * 0.5;
-                            !door.is_some_and(|d| d.blocked([centre - side, centre + side], [y - 2.0, y + 10.0]))
-                        };
                         let shifted_esc = b.traits.floors >= 2 && b.traits.upper_base > 0;
                         let mut k = if shifted_esc { 0i32 } else { 1i32 };
                         loop {
@@ -1272,11 +1277,10 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<(CityPart, PlacedFit
                             if landing + 10 >= top - 5 {
                                 break;
                             }
-                            if landing >= esc_min && b.base + landing - street_g >= 23 && clear(landing) {
+                            if landing >= esc_min && b.base + landing - street_g >= 23 {
                                 if let Some(pos32) = pos_on_wall(f64::from(centre), f64::from(b.base + landing + 10)) {
                                     let has_lower = landing - b.storey >= esc_min
-                                        && b.base + landing - b.storey - street_g >= 23
-                                        && clear(landing - b.storey);
+                                        && b.base + landing - b.storey - street_g >= 23;
                                     let sub = ((stack_idx as u32) << 8) | (k as u32 & 0xFF);
                                     out.push((part(0, [stack_idx as u32, k as u32]), PlacedFitting {
                                         id: fittings::fitting_id(bkey, city_ordinal(0, edge_rel, sub)),

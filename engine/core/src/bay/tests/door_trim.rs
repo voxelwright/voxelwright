@@ -85,13 +85,15 @@ impl Lot {
         rules
     }
 
-    /// Everything drawn on the building, seen from the street by the door.
+    /// Everything drawn on the building, seen from the street by the door. Once the tile is there it stays, and only
+    /// the rules change.
     fn drawn(&self, open: bool) -> (Vec<StreetFace>, Vec<PlacedFitting>) {
         STATE.with(|st| *st.room.borrow_mut() = self.rules(open));
         assert_eq!(load_rules(), 0);
-        // Loading rules leaves the resident ironwork alone. Streaming the tile lays it again, as in play.
-        STATE.with(|st| *st.room.borrow_mut() = self.raw());
-        assert_eq!(load(), 1);
+        if STATE.with(|st| st.packs.borrow().is_empty()) {
+            STATE.with(|st| *st.room.borrow_mut() = self.raw());
+            assert_eq!(load(), 1);
+        }
         assert_eq!(STATE.with(|st| st.packs.borrow()[0].buildings[0].has_rooms()), open, "wrong plan");
         let [x, z] = self.eye();
         let ptr = street_faces::bay_street_faces_local(x, z);
@@ -139,6 +141,20 @@ impl Lot {
     fn in_the_way(&self, [u, half, foot, head]: [f64; 4]) -> bool {
         let floor = f64::from(self.floor);
         (u - f64::from(self.door)).abs() < half + 6.0 && foot < floor + 22.0 && head > floor + 1.0
+    }
+
+    /// The solver's cells round the fire escape and the wall behind it, with their distance out from the wall.
+    fn cells(&self) -> Vec<([i32; 3], f64, Kind)> {
+        let ends = [[80, -12], [120, -12], [120, 1], [80, 1]].map(|p| self.world(p));
+        let range = |i: usize| ends.iter().map(|p| p[i]).min().unwrap()..=ends.iter().map(|p| p[i]).max().unwrap();
+        let mut cells = Vec::new();
+        for (x, z) in range(1).flat_map(|z| range(0).map(move |x| (x, z))) {
+            let [u, out] = self.along(f64::from(x) + 0.5, f64::from(z) + 0.5);
+            if (82.0..118.0).contains(&u) && (-1.0..11.5).contains(&out) {
+                cells.extend((160..216).map(|y| ([x, y, z], out, kind_single(x, y, z))));
+            }
+        }
+        cells
     }
 
     fn hung_span(&self, f: &PlacedFitting) -> [f64; 4] {
@@ -349,5 +365,48 @@ fn a_low_cornice_opens_over_a_door_right_under_the_eave() {
     assert!(kept.len() + 2 >= iron.len() && kept.iter().all(|f| iron.contains(f)));
     let front = |faces: &[StreetFace]| faces.iter().filter(|f| f.form == 13.0 && lot.span(f).is_some()).count();
     assert_eq!((front(&was), front(&now)), (1, 2));
+    fresh();
+}
+
+#[test]
+fn a_resident_tile_moves_the_landing_and_its_solid_cells_together() {
+    // Landings are at 170 and 202. A level door has its head at 162, a raised one at 170.
+    let turned = Lot { turned: true, reversed: true, ..HOUSE };
+    for (lot, lost) in [HOUSE, turned].into_iter().flat_map(|l| [(l, false), (Lot { floor: 148, ..l }, true)]) {
+        fresh();
+        let (faces, iron) = lot.drawn(false);
+        let was = lot.cells();
+        let steel = |cells: &[([i32; 3], f64, Kind)], low: bool| {
+            cells.iter().filter(|(at, _, k)| material(*k) == STEEL && (at[1] < 202) == low).count()
+        };
+        assert!(steel(&was, true) > 100 && steel(&was, false) > 100, "no solid fire escape");
+        let (_, open_iron) = lot.drawn(true);
+        let now = lot.cells();
+        assert_eq!(open_iron.len(), iron.len() - usize::from(lost), "ironwork is not the open building's");
+        assert_eq!(steel(&now, true) == 0, lost, "solid landing without its drawing, or the other way round");
+        for (&(at, out, a), &(_, _, b)) in was.iter().zip(&now) {
+            if at[1] < 174 {
+                continue; // The door and its lintel.
+            }
+            if out > 0.0 && material(a) == STEEL && at[1] < 202 && lost {
+                // Behind the iron there are still sills and belts, in relief on the wall.
+                assert!(b == 0 || out < 3.5 && material(b) != STEEL, "{b} was left at {at:?}");
+            } else {
+                // Panes turn clear where there are rooms behind them.
+                assert!(a == b || material(a) == GLASS && material(b) == GLASS, "{at:?} changed from {a} to {b}");
+            }
+        }
+        // Back again on the same tile, and once more for rules that change nothing.
+        let (back, all) = lot.drawn(false);
+        assert_eq!(all, iron, "rollback kept the open building's ironwork");
+        assert!(back.len() == faces.len() && less(&faces, &back).is_empty());
+        assert_eq!(lot.cells(), was);
+        let revision = fittings::revision();
+        assert_eq!(lot.drawn(false).1, iron);
+        assert_eq!(fittings::revision(), revision);
+        // A tile that streams in after the rules agrees with the one that was there.
+        fresh();
+        assert_eq!(lot.drawn(true).1, open_iron);
+    }
     fresh();
 }

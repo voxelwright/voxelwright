@@ -288,7 +288,7 @@ A room cut into a bank can sit entirely below the lowest surveyed ground in a se
 
 A building with an active plan uses clear glass. The page cannot add a sealed room behind a broken pane or stamp one over an adjoining occupied building. Load the matching release before replaying edits. Switching rules in an existing save cannot remove a previously stamped room.
 
-The drawn front is laid out before that door is cut. `frontage::Doorway` reads the finished entrance back, cell by cell, so street faces and city ironwork follow it. A painted stoop, garage, window or balconet that the door replaced goes whole, with its hood and rails. Foundations, belts and cornices stop at both casings, and a bay over a raised door starts above the lintel. A fire escape loses only a landing that hangs in the clear way. Other openings, upper storeys and buildings without a plan keep the same records and fitting ids.
+The drawn front is laid out before that door is cut. `frontage::Doorway` reads the finished entrance back, cell by cell, so street faces and city ironwork follow it. A painted stoop, garage, window or balconet that the door replaced goes whole, with its hood and rails. Foundations, belts and cornices stop at both casings, and a bay over a raised door starts above the lintel. A fire escape loses only a landing that hangs in the clear way, drawn and solid cells alike. Loading rules lays the ironwork of resident tiles again whenever a building gains or loses its plan or measured form. Other openings, upper storeys and buildings without a plan keep the same records and fitting ids.
 
 ### Baking HSE1 whole buildings
 
