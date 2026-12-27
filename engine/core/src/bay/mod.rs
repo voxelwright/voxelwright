@@ -21,6 +21,7 @@ mod vegetation;
 mod walk_cache;
 mod walk_grade;
 mod walk_returns;
+mod walk_seams;
 mod walk_widths;
 pub(crate) mod street_faces;
 pub(crate) mod upper_rooms;

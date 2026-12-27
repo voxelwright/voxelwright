@@ -471,7 +471,7 @@ const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsS
   ? join(reuse, 'bay/wires.bin') : null
 // In threads of their own while this one does the rest (sf/build-aside.mjs); each is awaited where it is written.
 const placesMade = buildPlaces()
-const kerbsAside = aside('kerbs', { graphs: GRAPHS })
+const kerbsAside = aside('kerbs', { graphs: GRAPHS, terrain: { release: RELEASE, wasm: coreWasmBytes } })
 const wiresAside = reusedWires ? null : aside('wires', { release: RELEASE, manifest })
 const mapAside = aside('map', { releaseDir: RELEASE, graphDir: GRAPHS, extraPlaces: placesMade.mapPlaces })
 const bridges = bridgesBin(undefined, GRAPHS, join(out, 'sf', dirname(pointer.manifest), 'tiles', '0'))

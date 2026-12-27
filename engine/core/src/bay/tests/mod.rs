@@ -2401,6 +2401,58 @@ fn the_painted_crossing_drops_the_voxel_cap_and_shoe_together_even_after_a_late_
     reset();
 }
 
+// A parallel curb is two metres downhill from a tile seam. Both tiles
+// own the same high row of the bank. Only one tile can see the gutter.
+#[test]
+fn a_pavement_spanning_a_bank_reads_the_same_gutter_on_both_tiles() {
+    reset();
+    let edges = [(false, vec![[10, 620], [630, 620]])];
+    assert_eq!(take_kerbs(&edges), 1);
+    let mut raw = pack();
+    let y = |x: usize, z: usize| (100 + x + if z >= 64 { 12 } else { 0 }) as i16;
+    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+        row.copy_from_slice(&y(i % 65, i / 65).to_le_bytes());
+    }
+    STATE.with(|s| *s.room.borrow_mut() = raw);
+    assert!(walk_seams::bay_gutter_samples() > 0);
+    let stations = STATE.with(|s| s.cooked.borrow().clone());
+    STATE.with(|s| *s.room.borrow_mut() = stations.clone());
+    assert!(walk_seams::bay_pack_gutters() > 0);
+    let survey = STATE.with(|s| s.cooked.borrow().clone());
+    let transect = |offset: usize| STATE.with(|s| {
+        // A 4 m land-cover collar on either side of the grid.
+        let mut p = Pack {
+            gx0: 0, gz0: offset as i32 * 10, gw: 65, gstep: 10,
+            tx0: -40, tz0: offset as i32 * 10 - 40, tw: 144, tstep: 5,
+            class: (0..144 * 144).map(|i| match offset * 10 + i / 144 * 5 {
+                0..660 => ROAD, 660..710 => PAVEMENT, _ => YARD,
+            }).collect(),
+            ground: (0..65 * 65).map(|i| y(i % 65, offset + i / 65)).collect(),
+            ..Default::default()
+        };
+        walk_grade::fit(&mut p, &s.kerbs.borrow());
+        [63, 64, 65].map(|row: usize| p.grade_sample((row.saturating_sub(offset).min(64)) * 65 + 32))
+    });
+    assert_eq!(transect(0)[1], 144., "with no stations the high edge survives");
+    assert_eq!(kerb_payload(&edges, &survey), 1);
+    let (left, right) = (transect(0), transect(64));
+    assert_eq!(left[1], right[1]);
+    assert!((left[1] - 132.28).abs() < 0.1, "{left:?}");
+    assert!((right[2] - left[0] - 0.28).abs() < 0.05, "{left:?} {right:?}");
+    for i in [4, 11, 15, survey.len() - 1] {
+        assert_eq!(kerb_payload(&edges, &survey[..i]), -1);
+    }
+    for (pos, value) in [(4, u32::MAX), (8, 1), (12, 1023), (12, 2048), (16, 1)] {
+        let mut bad = survey.clone();
+        bad[pos..pos + 4].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(kerb_payload(&edges, &bad), -1, "bad record at {pos}");
+    }
+    assert_eq!(transect(64), right, "bad survey changed the fitted grade");
+    STATE.with(|s| *s.room.borrow_mut() = stations.repeat(2));
+    assert_eq!(walk_seams::bay_pack_gutters(), -1, "duplicate station");
+    reset();
+}
+
 // The tile's survey extends into a collar. A landing centred one cell
 // across the seam must see the same fillet while both tiles fit it.
 #[test]

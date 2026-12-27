@@ -4,7 +4,7 @@
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 
 const JOBS = {
-  kerbs: async ({ graphs }) => { const { kerbsBytesIn } = await import('./kerbs.mjs'); return { bytes: kerbsBytesIn(graphs) } },
+  kerbs: async ({ graphs, terrain }) => { const { kerbsBytesIn } = await import('./kerbs.mjs'); return { bytes: kerbsBytesIn(graphs, terrain) } },
   wires: async ({ release, manifest }) => { const { wiresForRelease } = await import('./wires.mjs'); return { bytes: wiresForRelease(release, manifest).bytes } },
   map: async (input) => { const { buildMap } = await import('./map.mjs'); const { bytes, summary } = buildMap(input); return { bytes, summary } },
 }

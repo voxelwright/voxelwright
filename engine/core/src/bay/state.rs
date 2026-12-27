@@ -469,6 +469,7 @@ pub fn extra_mem_bytes() -> usize {
             k.verts.capacity() * 8
                 + k.widths.capacity()
                 + k.openings.bytes()
+                + k.seams.bytes()
                 + k.polys.capacity() * 8
                 + k.bucket_offsets.capacity() * 4
                 + k.bucket_segs.capacity() * 4

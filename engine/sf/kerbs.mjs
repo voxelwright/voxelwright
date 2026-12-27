@@ -19,6 +19,7 @@
 // Optional 'CW01', counts of painted crossings and driveway mouths (uint32),
 // then each crossing as four int32 cell coordinates, each mouth as four
 // int32 quarter-cell coordinates. Rust settles both against the survey.
+// Optional 'SG01' gutter runs (see core/src/bay/walk_seams.rs).
 // Optional 'SW01' followed by nVerts bytes. Each is the width in 10 cm
 // cells of the outgoing edge's sidewalk, zero when the match is unknown.
 //
@@ -27,6 +28,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { kerbLevels } from './kerb-levels.mjs'
 import { paintedCrossings } from './road-surface.mjs'
 import { blockWidth, widthAt } from './sidewalk-widths.mjs'
 
@@ -465,14 +467,14 @@ export function kerbsIn(dir, opts) {
 
 // Use the painter's merged, fitted mouths. Sector workers receive only
 // MARK coverage, so the geometry cannot depend on the page's paint window.
-export function kerbsBytesIn(dir) {
+export function kerbsBytesIn(dir, terrain) {
   const graphs = readGraphs(dir)
   const colours = JSON.parse(readFileSync(new URL('./crossing-colours.json', import.meta.url)))
-  return kerbsBytes(kerbsOf(graphs), paintedCrossings(graphs, colours))
+  return kerbsBytes(kerbsOf(graphs), paintedCrossings(graphs, colours), terrain)
 }
 
 /** Pack oriented kerb polylines into compact binary bytes for bay.rs `kerbs`. */
-export function kerbsBytes(polys, crossings = []) {
+export function kerbsBytes(polys, crossings = [], terrain) {
   let nVerts = 0
   let totalBytes = 16
   for (const p of polys) {
@@ -508,6 +510,8 @@ export function kerbsBytes(polys, crossings = []) {
     for (const { a, b } of crossings) for (const x of [...a, ...b]) off = buf.writeInt32LE(Math.round(x), off)
     for (const mouth of mouths) for (const x of mouth) off = buf.writeInt32LE(x, off)
   }
+  const levels = terrain && kerbLevels(buf.subarray(0, off), terrain)
+  const prefix = off
   if (widths) {
     off += buf.write('SW01', off)
     for (const p of polys) {
@@ -517,7 +521,7 @@ export function kerbsBytes(polys, crossings = []) {
       off += row.length
     }
   }
-  return buf
+  return levels?.length ? Buffer.concat([buf.subarray(0, prefix), levels, buf.subarray(prefix)]) : buf
 }
 
 /** Short human summary of a kerbs.bin buffer. */

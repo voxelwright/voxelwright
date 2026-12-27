@@ -21,7 +21,7 @@ impl Pack {
 
 // Bilinear, in the tile's small local frame. Always sample the original
 // survey, so results are independent of segment traversal and tile order.
-fn raw(p: &Pack, x: f32, z: f32) -> f32 {
+pub(super) fn raw(p: &Pack, x: f32, z: f32) -> f32 {
     let w = p.gw as usize;
     let x = (x * 0.1).clamp(0., (w - 1) as f32);
     let z = (z * 0.1).clamp(0., (w - 1) as f32);
@@ -38,7 +38,7 @@ fn raw(p: &Pack, x: f32, z: f32) -> f32 {
 
 // A symmetric filter reproduces a plane even on steep streets. Shorten
 // the baseline near a tile boundary, never repeat an endpoint on a hill.
-fn gutter(p: &Pack, x: f32, z: f32, u: f32, v: f32, side: f32) -> f32 {
+pub(super) fn gutter(p: &Pack, x: f32, z: f32, u: f32, v: f32, side: f32) -> f32 {
     let room = |a: f32, t: f32| a.min(side - a).max(0.) / t.abs().max(0.001);
     let step = (room(x, u).min(room(z, v)) * 0.5).min(10.);
     let at = |s: f32| raw(p, x + s * step * u, z + s * step * v);
@@ -168,7 +168,14 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                 }
                 let by = p.return_offset(p.gx0 as f32 + x + 0.5, p.gz0 as f32 + z + 0.5, d);
                 let d = d + by;
-                let Some(base) = boundary_gutter(p, x, z, u, v, d, side as f32) else {
+                let shared = if x.min(z).min((side as f32 - x).min(side as f32 - z)) <= d.abs() + 5.
+                {
+                    k.seams.gutter(k.polys[pi].0 as usize + si, s, len)
+                } else {
+                    None
+                };
+                let Some(base) = shared.or_else(|| boundary_gutter(p, x, z, u, v, d, side as f32))
+                else {
                     continue;
                 };
                 let fall = if d >= 0. { FALL * d } else { -0.012 * d };
@@ -183,8 +190,9 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                     if d < 10.
                         || delta.abs() > 64.
                         || here & 7 == ROAD
-                        || !support(class(d - inward - by))
-                        || (raw(p, x + inward * v, z - inward * u) - base).abs() > 3.5
+                        || !support(class(d - inward - by)) && !support(class(d - inward - by + 4.))
+                        || (shared.is_none()
+                            && (raw(p, x + inward * v, z - inward * u) - base).abs() > 3.5)
                     {
                         continue;
                     }
