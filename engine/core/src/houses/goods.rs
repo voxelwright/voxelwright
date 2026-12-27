@@ -543,3 +543,14 @@ pub fn linen_rack(b: &mut Builder, towels: bool) -> u16 {
         }
     })
 }
+
+/// A 90 cm worktop on base cupboards, with a stack from the rear linen rack.
+pub fn folding_counter(b: &mut Builder, usage: ShopUse, width: i16) -> u16 {
+    let cloth = kind(PLASTER, match usage { ShopUse::Salon => WHITE, ShopUse::Boutique => colour(14, 3) });
+    b.thing(format!("folding counter {width} {cloth}"), |b| {
+        let s = width / 2;
+        put(b, kind(WOOD, colour(2, 7)), [2 - s, s - 2], [0, 32], [0, 24]);
+        put(b, kind(STEEL, grey(2)), [-s, s], [32, 36], [0, 26]);
+        put(b, cloth, [s - 24, s - 4], [36, 44], [4, 20]);
+    })
+}

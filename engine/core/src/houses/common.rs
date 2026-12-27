@@ -1991,6 +1991,9 @@ pub fn build_roofline(
     }
 }
 
+#[path = "shopfront.rs"]
+mod shopfront;
+
 /// A zone has exactly one source of room contents and fascia text.
 #[derive(Clone, Copy, PartialEq)]
 pub enum ZoneUse {
@@ -2453,6 +2456,7 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
             // NEVER ballooning to 4.5..5.5 m downhill!), separated by solid 40..50 cm masonry piers so wide commercial
             // fronts read as authentic stepped SF storefronts with solid spandrel masonry above downhill bays.
             if !plan.seam_on(FRONT) {
+                let mut shades = Vec::new();
                 for (idx, z) in gp.zones.iter().enumerate() {
                     let is_cafe = z.usage == ZoneUse::Trade(HouseTrade::Cafe);
                     let wide = z.a[1] - z.a[0];
@@ -2496,6 +2500,7 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                             [span[0], door_mid - door_w / 2 - 14],
                             [door_mid + door_w / 2 + 14, span[1]],
                         ];
+                        let mut windows = Vec::new();
                         let mut zone_head_max = entry_y + door_h + 22;
                         for gspan in spans {
                             let gw = gspan[1] - gspan[0];
@@ -2540,12 +2545,21 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                                 };
                                 let mid_x = f32::from((b0 + b1) / 2);
                                 b.stand(win, mid_x, 0.0, 0.0, 0, false);
-                                if want_awning && cur_w >= 48 && bay_head - local_high >= 96 {
+                                if matches!(z.usage, ZoneUse::Fitted(_)) {
+                                    windows.push(((b0 + b1) / 2, cur_w));
+                                } else if want_awning && cur_w >= 48 && bay_head - local_high >= 96 {
                                     b.at(mid_x, f32::from(bay_head + 2), 0.0, 0, |b| {
                                         awning(b, p, cur_w + 4, site.seed ^ ((idx as u32) * 19 + (sub_i as u32) * 7 + k as u32));
                                     });
                                 }
                             }
+                        }
+                        if let ZoneUse::Fitted(usage) = z.usage {
+                            let front = shopfront::Front { usage, span, head: zone_head_max, windows };
+                            if let Some(shade) = front.finish(b, p, site, idx, head_cap) {
+                                shades.push(shade);
+                            }
+                            continue;
                         }
                         // Storefront fascia signboard mounted directly on the storefront entablature above `zone_head_max`
                         // (leaves clean solid brick/stucco spandrel masonry above downhill storefronts up to `belt_top`).
@@ -2559,14 +2573,8 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                             b.put(Solid::new(p.gilt, fa, [sign_top - 17, sign_top - 16], [-3, 0]).fine().seen(0b11));
                         }
                         if sub_w >= 104 && sign_top - zone_head_max >= 14 {
-                            let name = match z.usage {
-                                ZoneUse::Fitted(ShopUse::Salon) => "SALON",
-                                ZoneUse::Fitted(ShopUse::Boutique) => "BOUTIQUE",
-                                ZoneUse::Trade(_) => {
-                                    let signs = if is_cafe { ["CAFE", "COFFEE", "BAKERY", "BISTRO"] } else { ["DRY GOODS", "MERCHANT", "GROCERY", "MARKET"] };
-                                    signs[(site.seed as usize + idx + sub_i) % signs.len()]
-                                }
-                            };
+                            let signs = if is_cafe { ["CAFE", "COFFEE", "BAKERY", "BISTRO"] } else { ["DRY GOODS", "MERCHANT", "GROCERY", "MARKET"] };
+                            let name = signs[(site.seed as usize + idx + sub_i) % signs.len()];
                             let bw = board_width(name, 12).min(sub_w - 20);
                             if bw >= 36 {
                                 let mid = (span[0] + span[1]) / 2;
@@ -2579,6 +2587,9 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                         }
                     }
                 }
+                for shade in shades {
+                    shade.hang(b, p);
+                }
             }
 
             if choices.ground.side_ground == SideGround::Auto {
@@ -2589,6 +2600,9 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                 let corner_pier = (plan.d / 4).clamp(64, 96);
                 for (side_idx, active, wall_x, turn) in [(LEFT, plan.corner, 0.0f32, 6u8), (RIGHT, plan.right_street, f32::from(plan.w), 2u8)] {
                     if !active || plan.seam_on(side_idx) {
+                        continue;
+                    }
+                    if shopfront::side(b, p, plan, gp, site, side_idx, head_cap) {
                         continue;
                     }
                     let (ref_floor, is_cafe) = gp.side_shop(side_idx);
@@ -2980,6 +2994,9 @@ fn build_explicit_side_ground(
                 }
             }
             SideGround::Shop => {
+                if shopfront::side(b, p, plan, gp, site, side_idx, head_cap) {
+                    continue;
+                }
                 // Corner wrap-around commercial display glazing bays with solid masonry corner pier & rear windows.
                 let shop_back = plan.shop_back();
                 let corner_pier = (plan.d / 4).clamp(64, 96);
