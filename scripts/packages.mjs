@@ -6,8 +6,9 @@
 //   node scripts/packages.mjs [--platforms darwin-arm64,linux-x64] [--only master|server] [--built-core]
 //
 // Beside a server's archive it writes one of the same name ending in .json, which describes it: {version, commit,
-// proto (the wire's, page/wire.ts), file, size, sha256}. A deploy publishes both, and the shared server's updater reads
-// them (services/deploy/play-server/update.mjs). --built-core takes engine/page/core.wasm and brotli.wasm as they are,
+// proto (the wire's, page/wire.ts), file, size, sha256, serverCoreSha256 (of the page/core.wasm in it, which a city with
+// rebuilt buildings names)}. A deploy publishes both, and the shared server's updater reads them
+// (services/deploy/play-server/update.mjs). --built-core takes engine/page/core.wasm and brotli.wasm as they are,
 // for a deploy that has just built them.
 //
 // Needs: cargo with the rustup targets aarch64-apple-darwin and x86_64-unknown-linux-musl (the musl one links with
@@ -24,6 +25,7 @@ import { dirname, join, normalize, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { PROTO } from '../engine/page/wire.ts'
+import { offerOf } from '../services/deploy/play-server/update.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), ENGINE = join(ROOT, 'engine'), OUT = join(ROOT, 'dist-packages'), CACHE = join(OUT, '.cache')
 const { values: args } = parseArgs({ options: { platforms: { type: 'string', default: 'darwin-arm64,linux-x64' }, only: { type: 'string' }, 'built-core': { type: 'boolean', default: false } } })
@@ -258,7 +260,7 @@ async function server(platform, version, epoch, files) {
   ].join('\n'))
   const made = archive(stage, name, epoch, ['bin/voxelwright-server', 'node/bin/node'])
   if (platform === `${process.platform}-${process.arch}`) await starts(stage)
-  return made
+  return { ...made, core: readFileSync(join(engine, 'page', 'core.wasm')) }
 }
 
 /** Runs the server just packed, on the generated town, to its first word: a file left out of it stops it here. */
@@ -293,7 +295,7 @@ if (args.only !== 'master') {
   for (const p of platforms) {
     const one = await server(p, version, epoch, files)
     made.push(one)
-    writeFileSync(join(OUT, `voxelwright-server-${version}-${p}.json`), `${JSON.stringify({ version: 1, commit: version, proto: PROTO, file: one.file, size: one.size, sha256: one.sha256 })}\n`)
+    writeFileSync(join(OUT, `voxelwright-server-${version}-${p}.json`), `${JSON.stringify(offerOf(version, PROTO, one, one.core))}\n`)
   }
 }
 rmSync(join(OUT, '.stage'), { recursive: true, force: true })

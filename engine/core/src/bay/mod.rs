@@ -10,6 +10,7 @@ pub mod admission;
 mod booms;
 pub mod building_rules;
 mod coarse_roofs;
+pub mod crowns;
 mod decks;
 mod driveways;
 mod frontage;

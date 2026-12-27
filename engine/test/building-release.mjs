@@ -29,10 +29,17 @@ test('an unreadable sidewalk survey cannot certify building entrances', async t 
   await assert.rejects(checkBuildingTiles(scratch(t), {}, placeRulesBin(), readFileSync(wasm), invalid), /refused sidewalk survey/)
 })
 
+// Native writers' output for one 20 m synthetic outline (bay/tests/towers.rs): a podium and shaft, a crown of one sloped
+// and one level plane, and a floor plan.
+const native = {
+  towers: Buffer.from('VFdSMQEAAADIQAYyAEQGgIwABAACABgAAMgIAADICMgAACjIAP8AWAAABAUCLQAtAJsALQCbAJsALQCbAA==', 'base64'),
+  crowns: Buffer.from('Q1JOMQEAAADIQAYyAEQGgIwABAABAAEAKgAqAAIBAAEAABgAAMgIAADICMgAACjIAPQBAPwAAFgCAAAAAAAAAAEAAgAUAAAAFAAqAA==', 'base64'),
+  plans: Buffer.from('QlBMMQEAAADIQAYyAEQGgHOVbdjtTCCEjAAFAg==', 'base64'),
+}
+
 test('accept the native writer output only for its own source, digest and core', t => {
   const dir = scratch(t)
-  // Native building_rules writer, bay/tests/towers.rs synthetic podium and shaft.
-  const towers = Buffer.from('VFdSMQEAAADIQAYyAEQGgIwABAACABgAAMgIAADICMgAACjIAP8AWAAABAUCLQAtAJsALQCbAJsALQCbAA==', 'base64')
+  const { towers, plans } = native
   const file = join(dir, 'selection.json')
   const put = bytes => {
     writeFileSync(join(dir, 'towers.bin'), bytes)
@@ -42,9 +49,7 @@ test('accept the native writer output only for its own source, digest and core',
   const read = () => buildingRules(file, source, rules, wasm)
   put(towers)
   assert.deepEqual(read(), Buffer.concat([rules, towers]))
-  // Native writer for the very same synthetic outline. A single building may
-  // have both sections, and either can ship independently.
-  const plans = Buffer.from('QlBMMQEAAADIQAYyAEQGgHOVbdjtTCCEjAAFAg==', 'base64')
+  // A single building may have both sections, and either can ship independently.
   const both = JSON.parse(readFileSync(file, 'utf8'))
   both.plans = { file: 'plans.bin', sha256: sha(plans) }
   writeFileSync(join(dir, 'plans.bin'), plans)
@@ -68,6 +73,38 @@ test('accept the native writer output only for its own source, digest and core',
   assert.throws(read, /core refused/)
   put(Buffer.concat([towers, towers]))
   assert.throws(read, /core refused/)
+})
+
+test('a crown takes its place between the towers and the plans, and only one of the two shapes a building', t => {
+  const dir = scratch(t), file = join(dir, 'selection.json'), rules = placeRulesBin()
+  const read = (parts, edit = () => {}) => {
+    const plan = { version: 1, source }
+    // Named in another order than they are joined in.
+    for (const [name, bytes] of Object.entries(parts).reverse()) {
+      writeFileSync(join(dir, name), bytes)
+      plan[name] = { file: name, sha256: sha(bytes) }
+    }
+    edit(plan)
+    writeFileSync(file, JSON.stringify(plan))
+    return buildingRules(file, source, rules, wasm)
+  }
+  const { towers, crowns, plans } = native
+  assert.deepEqual(read({ crowns }), Buffer.concat([rules, crowns]))
+  assert.deepEqual(read({ crowns, plans }), Buffer.concat([rules, crowns, plans]))
+  // The same tower 100 m east: its corners count from its key.
+  const east = Buffer.from(towers)
+  east.writeBigUInt64LE(east.readBigUInt64LE(8) + (1000n << 43n), 8)
+  assert.deepEqual(read({ towers: east, crowns, plans }), Buffer.concat([rules, east, crowns, plans]))
+  assert.throws(() => read({ towers, crowns }), /core refused/, 'one building with tiers and a crown')
+  assert.throws(() => read({ crowns: towers }), /nonempty CRN1/)
+  assert.throws(() => read({ towers: crowns }), /nonempty TWR1/)
+  assert.throws(() => read({ crowns: Buffer.from('CRN1\0\0\0\0') }), /nonempty CRN1/)
+  assert.throws(() => read({ crowns: crowns.subarray(0, -1) }), /core refused/)
+  assert.throws(() => read({ crowns: Buffer.concat([crowns, crowns]) }), /core refused/)
+  assert.throws(() => read({ crowns }, plan => { plan.crowns.sha256 = sha('older crowns') }), /crowns changed since selection/)
+  assert.throws(() => read({ crowns }, plan => { plan.crowns = null }), /missing crowns file/)
+  // A name this builder does not know is refused, not left out.
+  assert.throws(() => read({ towers }, plan => { plan.crown = { file: 'crowns', sha256: sha(crowns) } }), /unknown part of a building selection: crown/)
 })
 
 for (const link of [linkSync, symlinkSync]) test(`derive a distinct, reproducible release without writing through ${link.name}`, t => {
@@ -188,7 +225,7 @@ function slimmed(full) {
   return slim
 }
 /** A build with these cores in the page's folder (null: none there), and what it leaves. */
-function build(t, { full, slim, built = true, flags = ['--browser-core'] }) {
+function build(t, { full, slim, built = true, flags = ['--browser-core'], roofs = 'towers' }) {
   const dir = scratch(t), here = join(import.meta.dirname, '..'), repo = join(dir, 'repo'), engine = join(repo, 'engine'), page = join(engine, 'page')
   mkdirSync(page, { recursive: true })
   for (const [from, to] of [[join(here, '..'), repo], [here, engine], [join(here, 'page'), page]]) for (const name of readdirSync(from)) {
@@ -209,8 +246,9 @@ function build(t, { full, slim, built = true, flags = ['--browser-core'] }) {
   mkdirSync(join(release, 'tiles', '0'), { recursive: true })
   writeFileSync(join(release, path), tile); writeFileSync(join(release, 'manifest.json'), survey)
   writeFileSync(join(staged, 'current.json'), JSON.stringify({ version: 1, release: id, manifest: `releases/${id}/manifest.json` }))
-  writeFileSync(join(dir, 'towers.bin'), TOWERS)
-  writeFileSync(join(dir, 'selection.json'), JSON.stringify({ version: 1, source: id, towers: { file: 'towers.bin', sha256: sha(TOWERS) } }))
+  const section = { towers: TOWERS, crowns: native.crowns }[roofs]
+  writeFileSync(join(dir, 'roofs.bin'), section)
+  writeFileSync(join(dir, 'selection.json'), JSON.stringify({ version: 1, source: id, [roofs]: { file: 'roofs.bin', sha256: sha(section) } }))
   const out = join(dir, 'out'), graphs = join(dir, 'graphs')
   mkdirSync(graphs)
   const ran = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', join(engine, 'sf/build.mjs'), '--fast', ...flags, '--staged', staged, '--buildings', join(dir, 'selection.json'), '--graphs', graphs, '--out', out],
@@ -237,6 +275,14 @@ assert.match(b.said, /no junction graph/, b.said)
   assert.deepEqual(b.shipped, [sha(slim)]); assert.equal(sha(b.core), sha(full), 'the full core is back in its place')
   // The full core did look: a survey without the building is refused.
   const none = build(t, { full, slim, built: false })
+  assert.equal(none.status, 1); assert.match(none.said, /selected buildings missing from survey: 1/); assert.deepEqual(none.bound, [])
+})
+
+test('a browser build holds a sloped crown to the same check and the same pin', t => {
+  const full = readFileSync(wasm), slim = slimmed(full), b = build(t, { full, slim, roofs: 'crowns' })
+  assert.match(b.said, /no street graphs/, b.said)
+  assert.deepEqual(b.bound.map(is => is.coreSha256), [sha(slim)]); assert.deepEqual(b.shipped, [sha(slim)]); assert.equal(sha(b.core), sha(full))
+  const none = build(t, { full, slim, built: false, roofs: 'crowns' })
   assert.equal(none.status, 1); assert.match(none.said, /selected buildings missing from survey: 1/); assert.deepEqual(none.bound, [])
 })
 

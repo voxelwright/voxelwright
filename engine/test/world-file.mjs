@@ -14,8 +14,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ECHO, LOG, frame, words } from '../serve/protocol.mjs'
-import { framesIn } from '../serve/world-file.mjs'
+import { framesIn, partingWords } from '../serve/world-file.mjs'
 import { here } from './kit.mjs'
+import { comesBack } from '../page/door.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -28,6 +29,13 @@ const done = (i) => {
 }
 const frames = Array.from({ length: COUNT }, (_, i) => done(i)), whole = Buffer.concat(frames), from = frames.map((_, i) => frames.slice(0, i).reduce((n, f) => n + f.length, 0))
 const ids = (all) => [...framesIn(all)].flatMap((f) => (f.is?.edit ? [(f.is.edit[2] - 700) / 2] : []))
+
+// ── What a server says when it ends for a newer version ──
+{
+  const [usual, apart] = [false, true].map((v) => Object.values(partingWords(v)))
+  check(usual.every((w) => /what you built is kept/i.test(w)) && apart.every((w) => /stays saved on the server, but the city may start fresh/.test(w) && !/is kept/.test(w)), 'a server that keeps rebuilt cities apart does not promise that what was built is there after a new version')
+  check([false, true].every((v) => { const { end } = partingWords(v); return comesBack(end) && end.length <= 200 }), 'and either way the page comes back by itself, and shows all of it')
+}
 
 // ── Read ──
 {

@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { COMMIT, ground, HERE, put } from './update.mjs'
+import { APART, COMMIT, ground, HERE, put } from './update.mjs'
 
 /** In ms: how often to look; how long a server may go without answering (it reads the city's index first when it starts, ten seconds today); how long one told to go soon has, a minute over its own five; how long an ending may take. */
 export const TIMES = { every: 5000, silent: 180_000, soon: 360_000, end: 20_000 }
@@ -22,11 +22,12 @@ export function run(argv, { at = HERE, times = TIMES, log = console.log } = {}) 
   const id = randomBytes(8).toString('hex')
   let commit
   // The updater lets go of versions that are neither in place nor running. So what runs is written down first, and the
-  // link read again: one that changed in between is the one to run.
+  // link read again: one that changed in between is the one to run. With it goes whether the server is told to keep rebuilt
+  // cities apart: these are the very arguments it gets, from the unit as it is, and the updater asks for no less.
   do {
     commit = readlinkSync(at.live)
     if (!COMMIT.test(commit)) throw new Error(`${at.live} names no version`)
-    put(at.running, `${commit} ${id}\n`)
+    put(at.running, `${commit} ${id}${argv.includes(APART) ? ' apart' : ''}\n`)
     chmodSync(at.running, 0o644)
   } while (readlinkSync(at.live) !== commit)
 
