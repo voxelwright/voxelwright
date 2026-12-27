@@ -1167,14 +1167,17 @@ def _cut_side(lot, side, quarters):
 
 
 def _fit_shared_boundaries(lots):
-    """Fit opposing residential walls in stable survey order before sampling any ground."""
+    """Fit opposing residential walls in stable order before final ground sampling."""
     counts = Counter()
     if not lots:
         return counts
     lots.sort(key=lambda lot: (tuple(lot["replaces"]), lot.get("wing_index", 0)))
     shapes = [_lot_polygon(lot) for lot in lots]
     pairs = STRtree(shapes).query(shapes, predicate="intersects").T
-    for i, j in sorted((i, j) for i, j in pairs if i < j):
+    contacts = []
+    for i, j in pairs:
+        if i >= j:
+            continue
         a, b = lots[i], lots[j]
         if a["replaces"] == b["replaces"]:
             continue
@@ -1194,11 +1197,22 @@ def _fit_shared_boundaries(lots):
             counts["unmatched"] += 1
             continue
 
-        # Split the required clearance equally unless one plan runs out of
-        # room. Recheck both ends after cm serialization and quarter-cell load.
+        flexible = bool(_cut_budget(a, sa) and _cut_budget(b, sb))
+        contacts.append((flexible, i, j, sa, sb))
+
+    # Reserve width for neighbours with a fixed wall first. A previous
+    # join can already have moved one of the sides, so measure again.
+    for _, i, j, sa, sb in sorted(contacts):
+        a, b = lots[i], lots[j]
+        overlap = shapes[i].intersection(shapes[j])
+        if not overlap.area:
+            continue
+        depth = max(_contact_edge(shape, overlap)[0] for shape in (shapes[i], shapes[j]))
+        if depth <= _PARTY_WALL:
+            continue
         cap_a, cap_b = _cut_budget(a, sa), _cut_budget(b, sb)
-        # Reserve 2 cm for rounding two subcell origins (including a later
-        # opposite-side cut or a corner turned onto its other street).
+        # Reserve 2 cm for rounding two subcell origins (including later
+        # cuts on the opposite sides of these plans).
         target = _PARTY_WALL - 0.2
         need = math.ceil((depth - target) * 4)
         for total in range(need, min(need + 4, cap_a + cap_b) + 1):
@@ -1748,6 +1762,7 @@ def map_house_record(
     if mode == "priors-only" and (obs_row is not None or view_files or grammar_v2_row is not None):
         raise ValueError("priors-only mode must never receive observations, grammar_v2, or photographs")
 
+    residential_lot = None
     if shared_building is not None:
         style_name = shared_building["style_name"]
         trade_name = shared_building["trade_name"]
@@ -2224,6 +2239,14 @@ def map_house_record(
                 bay_cols = 0
                 ornament &= ~ORN_TWIN_BAYS
 
+        # Only this resolved primary can admit a site to residential fitting.
+        # Keep the exact frame if the stair just turned onto a different street.
+        if (feat["use"] in hp.HOMES and feat["shopfront"] == "none" and not tile_shop
+                and trade_name in ("garages", "lobby", "stoop") and side_ground != "shop"
+                and ground_pattern != "shop_stair" and not shop_bays
+                and not ornament & ORN_AWNING and not ornament2 & (ORN2_FASCIA | ORN2_BLADE)):
+            residential_lot = lot
+
     wing_seams = int(lot.get("wing_seams") or 0)
     if lot.get("is_secondary"):
         ornament |= ORN_SECONDARY_WING
@@ -2309,6 +2332,7 @@ def map_house_record(
         "eave_m": eave_m,
     }
     meta = {
+        "residential_lot": residential_lot,
         "calibrated_fields": calibrated_fields,
         "colour_source": colour_source,
         "wall_ci_source": wall_ci_source,
@@ -2778,6 +2802,14 @@ def bake_houses(
     eave_vals = []
     rect_vals = []
 
+    def sample(lot, outline):
+        return sample_lot_ground(
+            lot["corner"], lot["along"], lot["back"], lot["width_cells"], lot["depth_cells"],
+            ground_grids, streets=lot["streets"], fallback_base=outline.get("base"),
+        )
+
+    # Resolve traits on the surveyed frontage. A fit must not reclassify the
+    # stair, shop, window count or roof by crossing a width or grade threshold.
     plans = []
     homes = []
     for sname, b in selected:
@@ -2792,32 +2824,12 @@ def bake_houses(
             continue
 
         is_protected = sname in prot_splits or bk in prot_id_set or b.get("neighbourhood") in prot_hood_set
-        plans.append((b, bk, outline_row, lots, is_protected))
-        if not is_protected:
-            features = hp.features(b)
-            grammar = grammar_v2_by_key.get(bk) or {}
-            evidence = grammar.get("consensus") or {}
-            if (features["use"] in hp.HOMES and features["shopfront"] == "none"
-                    and not evidence.get("shop_bays") and not evidence.get("awning")):
-                homes.extend(lots)
-
-    boundaries = _fit_shared_boundaries(homes)
-    for b, bk, outline_row, lots, is_protected in plans:
         b_mode = "priors-only" if (mode == "priors-only" or is_protected) else "calibrated"
 
         shared_state = None
         first_meta = None
         for lot in lots:
-            foot, ground = sample_lot_ground(
-                lot["corner"],
-                lot["along"],
-                lot["back"],
-                lot["width_cells"],
-                lot["depth_cells"],
-                ground_grids,
-                streets=lot["streets"],
-                fallback_base=outline_row.get("base"),
-            )
+            foot, ground = sample(lot, outline_row)
             rec, meta = map_house_record(
                 b,
                 outline_row,
@@ -2837,11 +2849,11 @@ def bake_houses(
             if shared_state is None:
                 shared_state = meta["shared"]
                 first_meta = meta
-            records.append(rec)
+            plans.append((b, outline_row, lot, lot["width_cells"], rec, shared_state))
             street_sides_counts["+".join(rec["streets"]) or "courtyard"] += 1
-            if rec["eave2dm"] > 0:
-                eaves_present += 1
-                eave_vals.append(rec["eave2dm"])
+        if not is_protected and first_meta["residential_lot"] is not None:
+            homes.append(first_meta["residential_lot"])
+            homes.extend(lots[1:])
 
         fitted_buildings += 1
         if len(lots) > 1:
@@ -2890,6 +2902,18 @@ def bake_houses(
             if len(slot["sample_ids"]) < 8:
                 slot["sample_ids"].append(b["id"])
         rect_vals.append(first_meta["rectangularity"])
+
+    boundaries = _fit_shared_boundaries(homes)
+    for b, outline_row, lot, original_width, rec, traits in plans:
+        if lot["width_cells"] != original_width:
+            # Reuse the same absolute eave and architecture, as for a joined
+            # wing. Only the frame, ground and foot-relative height can change.
+            foot, ground = sample(lot, outline_row)
+            rec, _ = map_house_record(b, outline_row, lot, foot, ground, shared_building=traits)
+        records.append(rec)
+        if rec["eave2dm"] > 0:
+            eaves_present += 1
+            eave_vals.append(rec["eave2dm"])
 
     records.sort(key=lambda r: (hc.pack_key(r["replaces"]), r["id"]))
     hse1_bytes = encode_hse1_bytes(records)
