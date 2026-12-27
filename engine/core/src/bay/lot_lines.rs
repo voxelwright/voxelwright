@@ -34,9 +34,22 @@ fn along_and_inward(line: &LotLine, v: &[i32; 3]) -> (f32, f32) {
     (dot(d, line.way), dot(d, line.inward))
 }
 
+/// A street line can extend far down the block. An edge already flush with
+/// another lot along that extension must stay there, even if it needed no fit.
+fn opens_joint(a: &[i32; 3], ends: [&[i32; 3]; 2], pull: Point, lots: &[[LotLine; 4]]) -> bool {
+    lots.iter().flatten().filter(|side| !side.street).any(|side| {
+        let (t, d) = along_and_inward(side, a);
+        d.abs() <= 1.0 && (d - dot(pull, side.inward)).abs() > 1.0
+            && (-BESIDE..side.long + BESIDE).contains(&t) && ends.iter().any(|b| {
+                let (u, e) = along_and_inward(side, b);
+                e.abs() <= 1.0 && (t - u).abs() > 1.0 && t.min(u) < side.long - 1.0 && t.max(u) > 1.0
+            })
+    })
+}
+
 /// Moves a neighbour's walls to one line of a lot beside it: back to a street's, or up to the side they share. Returns
 /// whether any moved.
-fn fit_line(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]>) -> bool {
+fn fit_line(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]>, lots: &[[LotLine; 4]]) -> bool {
     let at = |v: &[i32; 3]| along_and_inward(line, v);
     let beside = |v: &[i32; 3]| {
         let (t, off) = at(v);
@@ -106,18 +119,27 @@ fn fit_line(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]>
                 // A party-wall lap at the end of a stepped front is not a wall
                 // alongside this lot. Only pull the edge that actually runs along it.
                 let margin = LAP.min(line.long * 0.25);
-                over(&ring[i]) && (!stepped || neighbours(i).iter().any(|&j| {
+                let along = over(&ring[i]) && (!stepped || neighbours(i).iter().any(|&j| {
                     let (u, d) = at(&ring[j]);
                     t.min(u) < line.long - margin && t.max(u) > margin && d < -1.0
-                }))
+                }));
+                along && ((-BESIDE..line.long + BESIDE).contains(&t)
+                    || !opens_joint(&ring[i], neighbours(i).map(|j| &ring[j]), line.inward.map(|v| v * off), lots))
             } else {
                 // Past the end of this side, a corner between two street faces
-                // belongs to the projecting bay. Do not widen it over the walk.
-                let beyond = t < -1.0 || t > line.long + 1.0;
-                let exposed = ring[i][2] & 3 == 3 && ring[(i + n - 1) % n][2] & 3 == 3;
+                // belongs to the projecting bay. Keep its return back to the
+                // wall too, or a square bay acquires a diagonal cheek.
+                let exposed = |j: usize| ring[j][2] & 3 == 3 && ring[(j + n - 1) % n][2] & 3 == 3;
+                let tip = |j: usize| {
+                    let (u, d) = at(&ring[j]);
+                    (u < -1.0 || u > line.long + 1.0) && d < 0.0 && exposed(j)
+                };
+                let [a, b] = neighbours(i);
+                let reaches = |j: usize| (-1.0..LAP).contains(&at(&ring[j]).1);
+                let on_return = off < -1.0 && exposed(i) && ((tip(a) && reaches(b)) || (tip(b) && reaches(a)));
                 // A return can run a little past the end of the shared wall. A lone
                 // corner in that extension does not establish a shared wall.
-                !(beyond && exposed && off < 0.0)
+                !tip(i) && !on_return
                     && off.abs() > 1.0 && (-SLOT..LAP).contains(&off) && (-BESIDE..line.long + BESIDE).contains(&t)
                     && (spans(t, t) || neighbours(i).iter().any(|&j| {
                         let (u, d) = at(&ring[j]);
@@ -142,7 +164,7 @@ fn fit_line(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]>
 fn fit_sides(verts: &mut [[i32; 3]], survey: &[[i32; 3]], lot: &[LotLine]) -> bool {
     let mut moved = Vec::new();
     for line in lot {
-        if !line.street && fit_line(verts, line, None) {
+        if !line.street && fit_line(verts, line, None, &[]) {
             moved.push(line);
         }
     }
@@ -303,7 +325,7 @@ impl Pack {
                 moved |= fit_sides(&mut self.verts[own.clone()], &was, lot);
             }
             for line in lots.iter().flatten().filter(|l| l.street) {
-                moved |= fit_line(&mut self.verts[own.clone()], line, shop_lengths);
+                moved |= fit_line(&mut self.verts[own.clone()], line, shop_lengths, lots);
             }
             if moved {
                 // (Its bounds are its name to the rest of the city, so it stays in them.)

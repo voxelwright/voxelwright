@@ -196,7 +196,7 @@ Whole buildings are generated inside and out from a single rule plan (rooms, sta
 - Blasts, bullets, and vehicles carve cells like the rest of the city; orphaned thin trim (`> 2` cells from solid support) drops automatically on sector edit (`Scratch::drop_thin`).
 - Awnings and shop signs emit `Fitting` records rendered as meshes by default (`?fittings=0` disables for A/B), collapsing when half their backing rail breaks. Evening room lights match city window warmth (`engine/page/landmark-lamps.ts`).
 
-Where a new lot meets an existing building, the fit keeps projecting bays and exposed wall ends in place when a blank section of the shared wall can close the gap. Check both sides of a corner after installation and again after removing the new lot.
+Where a new lot meets an existing building, the fit keeps projecting bays and exposed wall ends in place when a blank section of the shared wall can close the gap. Check for skewed bay sides and for gaps where a long facade meets a second lot. Inspect both ends after installation and after removing the new lot.
 
 A live `HSE1` addition, move or removal updates resident raw and cooked tiles when the core accepts the rules. The core restores the affected survey rows, wall edges and terrain samples before applying the new lots in record order. It refreshes sidewalk and bridge repairs and city fittings without reloading tiles or discarding player edits. A late curb survey can update the sidewalk beneath a bridge, and an isolated tile recomputes bridge spans when a replacement changes its walls. Changing only the shop order skips that work. Reviewed vacancies, shop exclusions and `ARC1` building traits still take effect at tile ingest.
 

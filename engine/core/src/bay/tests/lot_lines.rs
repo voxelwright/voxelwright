@@ -2,7 +2,7 @@ use super::*;
 
 fn draw_back(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]>) -> bool {
     if line.street {
-        fit_line(verts, line, shop_lengths)
+        fit_line(verts, line, shop_lengths, &[])
     } else {
         let original = verts.to_vec();
         fit_sides(verts, &original, &[*line])
@@ -274,6 +274,64 @@ fn an_exposed_bay_corner_does_not_expand_onto_the_sidewalk() {
             want[6][0] = 0;
             assert!(draw_back(&mut ring, &side, None));
             assert_eq!(ring, want);
+        }
+    }
+}
+
+#[test]
+fn both_corners_of_a_square_bay_stay_on_its_return() {
+    let mut site = crate::houses::Site::level([0, 0], 0, 0);
+    site.streets = 1;
+    let [_, side, ..] = site.lot_lines();
+    for back in [false, true] {
+        let z = |d| if back { side.long as i32 - d } else { d };
+        for reverse in [false, true] {
+            let mut ring = [
+                [0, z(4), STREET], [-6, z(4), STREET], [-6, z(-9), STREET], [-40, z(-9), STREET],
+                [-40, z(4), STREET], [-70, z(4), 0], [-70, z(120), 0], [0, z(120), 0],
+            ];
+            if reverse {
+                ring.reverse();
+                let flags = ring.map(|p| p[2]);
+                for i in 0..ring.len() {
+                    ring[i][2] = flags[(i + 1) % ring.len()];
+                }
+            }
+            let was = ring;
+            draw_back(&mut ring, &side, None);
+            assert_eq!(ring, was);
+        }
+    }
+}
+
+/// A long building runs along the back of a lot and reaches the next street.
+/// Only its free end can move to that street. The far end must stay joined.
+#[test]
+fn a_distant_street_does_not_reopen_a_shared_wall() {
+    let mut neighbour = crate::houses::Site::level([-4800, -2160], 0, 0);
+    neighbour.streets = 1;
+    let street = crate::houses::Site::level([0, 0], 0, 0).lot_lines();
+    let lot = neighbour.lot_lines();
+    for lots in [[lot, street], [street, lot]] {
+        for z in [-11, -6] {
+            let mut pack = survey(0);
+            pack.verts = vec![
+                [-450, z, 0], [-340, z, 0], [-257, -11, STREET],
+                [-9, -11, 0], [-9, 80, 0], [-450, 80, 4],
+            ];
+            pack.buildings.truncate(1);
+            let b = &mut pack.buildings[0];
+            b.count = pack.verts.len();
+            b.eave_med = 100;
+            b.low = [-450, -11];
+            b.high = [-9, 80];
+            let was = pack.verts.clone();
+            pack.edge_len = wall_lengths(&was).collect();
+            pack.line_up(&lots);
+            assert_eq!(&pack.verts[..2], &[[-450, -6, 0], [-340, -6, 0]]);
+            assert_eq!(&pack.verts[2..4], &[[-257, 0, STREET], [-9, 0, 0]]);
+            pack.undo_lots();
+            assert_eq!(pack.verts, was);
         }
     }
 }
