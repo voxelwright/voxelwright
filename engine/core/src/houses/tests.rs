@@ -1913,27 +1913,160 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     assert!(has_leaves, "ORN2_PLANT planter must include LEAVES greenery");
 }
 
+fn side_panels(h: &House) -> Vec<(i16, i16, i16)> {
+    h.places.iter().filter_map(|p| {
+        if !matches!(p.turn & 7, 2 | 6) {
+            return None;
+        }
+        let part = h.parts[usize::from(p.part)];
+        let cut = h.solids[part.first as usize..(part.first + part.count) as usize].get(1)?;
+        (cut.kind == 0 && cut.lo[1] == 0 && matches!(cut.lo[2], -3 | -2) && cut.hi[2] == fittings::WALL + 1
+            && cut.hi[0] >= 44 && cut.hi[1] >= 72).then_some((p.at[2] / 8, p.at[1] / 8, cut.hi[0]))
+    }).collect()
+}
+
+#[test]
+fn requested_side_garage_needs_a_parking_room_on_that_wall() {
+    use crate::kinds::{GLASS, material};
+    for trade in [HouseTrade::Stoop, HouseTrade::Grocery, HouseTrade::Cafe, HouseTrade::Lobby] {
+        let mut lot = data_site(HouseStyle::StuccoApartment, [1400, 1400], 2, 3, trade, 0, 36, 0, 0, 81, level_ground(0));
+        lot.extras.side_ground = SideGround::Garages as u8;
+        for (site, x) in [(lot.clone(), 0.125), (lot.mirrored(), 13.875)] {
+            let h = make(&site);
+            assert!(side_panels(&h).is_empty(), "{trade:?}");
+            let glass = |o: i16| (36..120).any(|y| material(h.kind_at((x, f32::from(o) / Q), y as f32 / Q, 0.025)) == GLASS);
+            assert!((24..272).any(glass), "missing side daylight for {trade:?}");
+            if trade == HouseTrade::Stoop {
+                assert!(!(280..285).any(glass), "partition");
+                assert!((300..540).any(glass), "rear room");
+                let mut fresh = site;
+                fresh.extras.side_ground = SideGround::Windows as u8;
+                assert_eq!(deep_house_fingerprint(&h), deep_house_fingerprint(&make(&fresh)));
+            }
+        }
+    }
+    // The garage is across the stair, not against the street wall.
+    let mut lot = data_site(HouseStyle::ModernFlat, [1080, 900], 2, 3, HouseTrade::Garages, 0, 36, 0, 0, 81, level_ground(0));
+    lot.extras.side_ground = SideGround::Garages as u8;
+    assert!(side_panels(&make(&lot)).is_empty());
+}
+
+#[test]
+fn requested_side_garage_checks_the_exposed_wall_even_on_a_split_wing() {
+    let mut lot = data_site(HouseStyle::StuccoApartment, [1450, 800], 2, 3, HouseTrade::Garages, 0, 36, 0, 0, 91, level_ground(40));
+    lot.extras.side_ground = SideGround::Garages as u8;
+    lot.extras.wing_seams = 1 << record::FRONT;
+    for mut site in [lot.clone(), lot.mirrored()] {
+        let h = make(&site);
+        let [(mid, 16, radius)] = side_panels(&h)[..] else { panic!("expected a level return") };
+        let left = site.on_street(record::LEFT);
+        for a in 8..196 {
+            let x = if left { a as f32 + 0.5 } else { (site.width - a) as f32 - 0.5 };
+            for o in mid - 40..mid + 40 {
+                let at = (x / Q, (f32::from(o) + 0.5) / Q);
+                assert_ne!(h.kind_at(at, 0.38, 0.025), 0);
+                assert!((0..18).all(|y| h.kind_at(at, 0.45 + y as f32 * 0.1, 0.025) == 0));
+            }
+        }
+        assert!(mid - radius >= 112);
+        site.extras.wing_seams |= 1 << if left { record::LEFT } else { record::RIGHT };
+        assert!(side_panels(&make(&site)).is_empty());
+    }
+    lot.width = 400; // Less than 4.7 m to the hall.
+    assert!(side_panels(&make(&lot)).is_empty());
+}
+
+#[test]
+fn requested_side_garage_on_one_floor_respects_the_store_and_grade() {
+    // At depth 544 the grade knot lies between the regular samples.
+    for (rise, expected) in [(0, 1), (10, 1), (11, 0), (-11, 0)] {
+        let mut grade = level_ground(100);
+        grade[record::LEFT][4] += rise;
+        let mut lot = data_site(HouseStyle::StuccoApartment, [1200, 1360], 0, 3, HouseTrade::Garages, 0, 36, 0, 0, 91, grade);
+        lot.extras.side_ground = SideGround::Garages as u8;
+        let cuts = side_panels(&make(&lot));
+        assert_eq!(cuts.len(), expected);
+        for (mid, floor, radius) in cuts {
+            assert_eq!(floor, 40);
+            assert!(mid + radius <= common::garage_partition(lot.depth).unwrap() - 36);
+        }
+    }
+}
+
+#[test]
+fn requested_side_garage_moves_both_returns_ahead_of_the_store() {
+    let mut site = data_site(HouseStyle::ModernFlat, [1400, 2000], 0, 7, HouseTrade::Garages, 0, 36, 0, 0, 81, level_ground(0));
+    site.extras.side_ground = SideGround::Garages as u8;
+    for depth in [450, 800] {
+        site.depth = depth;
+        let cuts = side_panels(&make(&site));
+        assert_eq!(cuts.len(), 2);
+        for (mid, _, r) in cuts {
+            assert!(mid - r >= 112 && mid + r <= common::garage_partition(depth).unwrap() - 36);
+        }
+    }
+    site.depth = 248;
+    site.extras.entry_style = EntryStyle::Standard as u8;
+    let h = make(&site);
+    // The side leaf must clear the front door's full inward swing.
+    let entry = h.places.iter().find(|p| {
+        if p.turn != 6 || p.at[0] != 0 { return false; }
+        let part = h.parts[usize::from(p.part)];
+        let cut = h.solids[part.first as usize];
+        cut.kind == 0 && cut.lo == [-24, 0, -6] && cut.hi == [24, 98, 9]
+    }).expect("walk-in return");
+    assert!(entry.at[2] / 8 - 24 >= 46);
+}
+
+#[test]
+fn requested_side_garage_lights_the_entry_before_the_stairs() {
+    use crate::kinds::{GLASS, material};
+    for trade in [HouseTrade::Stoop, HouseTrade::Garages] {
+        let mut lot = data_site(HouseStyle::VictorianFlat, [760, 1100], 2, 3, trade, 0, 36, 0, 0, 81, level_ground(0));
+        lot.extras.side_ground = SideGround::Garages as u8;
+        let h = make(&lot);
+        assert!(side_panels(&h).is_empty());
+        let daylight = |h: &House| (20..54).any(|o| (60..100).any(|y| {
+            let at = |x| h.kind_at((x, o as f32 / Q), y as f32 / Q, 0.025);
+            material(at(0.1375)) == GLASS && at(0.3) == 0
+        }));
+        assert!(daylight(&h));
+        lot.extras.wing_seams = 1 << record::LEFT;
+        assert!(!daylight(&make(&lot)));
+    }
+}
+
+#[test]
+fn requested_side_garage_keeps_the_sash_and_clears_wall_art() {
+    let mut site = data_site(HouseStyle::VictorianFlat, [1400, 1000], 2, 3, HouseTrade::Stoop, 0, 36, 0, 0, 81, level_ground(0));
+    site.extras.side_ground = SideGround::Garages as u8;
+    let h = make(&site);
+    assert!(h.places.iter().any(|p| {
+        let cut = h.solids[h.parts[usize::from(p.part)].first as usize];
+        p.turn == 6 && p.at[0] == 0 && p.at[1] / 8 < 120 && cut.kind == 0 && cut.lo == [-17, 0, -6]
+    }), "parlor sash");
+    site.floors = 0;
+    site.trade = HouseTrade::Cafe.as_u8();
+    let h = make(&site);
+    assert!(h.places.iter().any(|p| {
+        let cut = h.solids[h.parts[usize::from(p.part)].first as usize];
+        p.turn == 6 && p.at[0] == 0 && p.at[1] / 8 >= 74 && cut.kind == 0 && cut.hi[2] == 9
+    }), "daylight above the print");
+}
+
 #[test]
 fn shallow_side_garage_keeps_the_corner_clear_until_a_door_fits() {
     let mut site = Site::level([0, 0], 0, 0);
     site.style = HouseStyle::StuccoApartment.as_u8();
+    site.trade = HouseTrade::Garages.as_u8();
     site.extras.side_ground = SideGround::Garages as u8;
     // Reserve 112 at the corner and 28 at the back. The first door needs another 120.
-    for (depth, expected) in [(160, 0), (231, 0), (232, 0), (259, 0), (260, 1), (520, 1), (521, 2)] {
+    // A store can shift the bay forward. Only one of two requests fits.
+    for (depth, expected) in [(160, 0), (231, 0), (232, 0), (259, 0), (260, 1), (520, 1), (521, 1)] {
         site.depth = depth;
         let h = make(&site);
         assert_eq!(h.lot, [site.width, depth]);
-        let doors = h.places.iter().filter(|p| {
-            // A vehicle opening cuts at least 2.2 m wide and 1.8 m high into the left wall.
-            if p.turn != 6 || p.at[0] != 0 {
-                return false;
-            }
-            let part = h.parts[usize::from(p.part)];
-            h.solids[part.first as usize..(part.first + part.count) as usize].iter().any(|s| {
-                s.kind == 0 && s.hi[0] - s.lo[0] >= 88 && s.hi[1] - s.lo[1] >= 72
-            })
-        }).count();
-        assert_eq!(doors, expected, "depth {depth}");
+        assert_eq!(side_panels(&h).len(), expected, "depth {depth}");
     }
 }
 
@@ -2092,7 +2225,7 @@ mod shops;
 
 #[test]
 fn recessed_apartment_entry_lights_the_stair_between_garages() {
-    use crate::kinds::{GLASS, WOOD, material};
+    use crate::kinds::{GLASS, material};
 
     let mut ground = level_ground(200);
     ground[record::FRONT] = [0, 40, 80, 120, 160, 200, 240, 280, 320];
@@ -2125,9 +2258,10 @@ fn recessed_apartment_entry_lights_the_stair_between_garages() {
         }
         assert!((0..32).any(|z| at(0.0, 2.4, z) == GLASS));
         assert!((100..120).any(|z| at(-0.5, 0.1, z) != 0));
-        for x in [-10.45, -4.15, 4.65] {
-            assert_eq!(at(x, 0.8, 4), WOOD, "sectional garage door at {x}");
-        }
+        // Even 2.2 m spans more than 20 cm of rise on this slope.
+        assert!(sectional_fronts(&h).is_empty());
+        assert!((20..70).any(|i| at(i as f32 * 0.1, 2.0, 4) == GLASS), "daylight in the single workroom");
+        assert!((-100..-40).any(|i| at(i as f32 * 0.1, 0.4, 4) == GLASS), "daylight in the uphill street's wide workroom");
     }
 }
 
@@ -2296,6 +2430,12 @@ fn recessed_doors_clear_the_first_tread() {
                 } else {
                     let length = match (entry, trade) {
                         (EntryStyle::RecessedAlcove, HouseTrade::Lobby) => 42,
+                        (EntryStyle::RecessedAlcove, HouseTrade::Garages) => {
+                            for edge in [-24..-16, 16..24] {
+                                assert!(edge.into_iter().any(|u| (24..43).all(|o| at(u, o, 8) != 0)), "missing paired leaf");
+                            }
+                            continue;
+                        }
                         (EntryStyle::RecessedAlcove, _) => 38,
                         (_, HouseTrade::Lobby) => 44,
                         (_, HouseTrade::Garages) => 42,
@@ -2350,5 +2490,275 @@ fn compact_stair_reaches_the_foyer_flats_and_roof() {
                 }), "depth {depth}, no access to side {sign} at height {y}");
             }
         }
+    }
+}
+
+/// Front jamb cuts in a sectional door, in the built house's frame.
+fn sectional_fronts(h: &House) -> Vec<(i16, i16, i16)> {
+    h.places.iter().filter_map(|p| {
+        if p.at[2] != 0 || p.turn & 7 != 0 {
+            return None;
+        }
+        let part = h.parts[usize::from(p.part)];
+        let solids = &h.solids[part.first as usize..(part.first + part.count) as usize];
+        let cut = solids.get(1)?;
+        (cut.kind == 0 && cut.lo[1..] == [0, -3] && cut.hi[1..] == [86, fittings::WALL + 1] && cut.hi[0] >= 38)
+            .then_some((p.at[0] / 8, p.at[1] / 8, cut.hi[0] * 2))
+    }).collect()
+}
+
+#[test]
+fn wide_front_uses_one_slab_across_both_openings() {
+    for (rise, count) in [(0, 2), (12, 1), (24, 1), (-24, 1), (60, 0)] {
+        let mut ground = level_ground(0);
+        ground[record::FRONT] = std::array::from_fn(|i| i as i16 * rise);
+        let site = data_site(HouseStyle::StuccoApartment, [2200, 1600], 3, 3, HouseTrade::Garages, 0, 36, 0, 0, 81, ground);
+        let choices = HouseChoices::resolve(&site);
+        let (door, stair) = common::layout_stair_for(&site, &choices, site.width, site.depth, true);
+        let gp = common::plan_ground(&site, &choices, site.width, stair, door);
+        let zone = gp.zones[0];
+        for (lot, reverse) in [(site.clone(), false), (site.mirrored(), true)] {
+            let h = make(&lot);
+            let local = |x: i16| if reverse { site.width - x } else { x };
+            let doors: Vec<_> = sectional_fronts(&h).into_iter().filter(|&(x, _, _)| local(x) < stair[0]).collect();
+            assert_eq!(doors.len(), count, "rise {rise}, {doors:?}");
+            for (x, y, width) in doors {
+                assert_eq!(y, zone.floor);
+                assert!(width >= 88);
+                if rise.abs() == 24 {
+                    assert_eq!(width, 88);
+                }
+                for a in x - width / 2..=x + width / 2 {
+                    assert!((lot.ground(record::FRONT, f32::from(a)) - f32::from(y)).abs() <= 4.0);
+                }
+                for a in x - 40..x + 40 {
+                    for o in (10..196).step_by(4) {
+                        let at = ((f32::from(a) + 0.5) / Q, (o as f32 + 0.5) / Q);
+                        assert_ne!(h.kind_at(at, (f32::from(y) - 0.5) / Q, 0.025), 0);
+                        for dy in (0..72).step_by(4) {
+                            assert_eq!(h.kind_at(at, (f32::from(y) + dy as f32 + 0.5) / Q, 0.025), 0);
+                        }
+                    }
+                }
+            }
+            if count == 0 {
+                use crate::kinds::{GLASS, WOOD, material};
+                let at = |a, y, o| material(h.kind_at((f32::from(local(a)) / Q, o as f32 / Q), f32::from(zone.floor + y) / Q, 0.025));
+                let mid = (zone.a[0] + zone.a[1]) / 2;
+                assert_eq!(at(mid, 34, 318), WOOD, "bench against the store partition");
+                assert!((40..stair[0] - 40).any(|a| at(a, 60, 5) == GLASS && at(a, 60, 12) == 0));
+                assert!((40..stair[0] - 40).all(|a| at(a, 3, 298) == 0), "no wheel stop");
+            }
+        }
+    }
+}
+
+#[test]
+fn wide_front_reserves_depth_before_the_store() {
+    let lot = data_site(HouseStyle::StuccoApartment, [2200, 900], 3, 3, HouseTrade::Garages, 0, 36, 0, 0, 81, level_ground(0));
+    assert_eq!(common::garage_partition(lot.depth), Some(200));
+    let h = make(&lot);
+    let doors: Vec<_> = sectional_fronts(&h).into_iter().filter(|&(x, _, _)| x < 500).collect();
+    assert_eq!(doors.len(), 2);
+    for (x, _, _) in doors {
+        for a in x - 40..x + 40 {
+            assert!((10..196).all(|o| h.kind_at(((f32::from(a) + 0.5) / Q, (o as f32 + 0.5) / Q), 0.05, 0.025) == 0));
+        }
+    }
+    let mut short = lot;
+    short.depth = 220;
+    assert!(sectional_fronts(&make(&short)).iter().all(|&(x, _, _)| x > 500));
+}
+
+#[test]
+fn wide_front_without_a_drive_keeps_a_level_side_bay() {
+    use crate::kinds::{WOOD, material};
+    // At the centre of the wide room the slab is 1.4 m above the foot.
+    let mut ground = level_ground(140);
+    ground[record::FRONT] = std::array::from_fn(|i| i as i16 * 60);
+    let mut lot = data_site(HouseStyle::StuccoApartment, [2200, 800], 2, 3, HouseTrade::Garages, 0, 36, 0, 0, 91, ground);
+    lot.extras.side_ground = SideGround::Garages as u8;
+    let h = make(&lot);
+    assert!(sectional_fronts(&h).iter().all(|&(x, _, _)| x > 500));
+    assert_eq!(material(h.kind_at((0.125, 5.05), 2.0, 0.025)), WOOD);
+    assert!((3..52).all(|i| h.kind_at((i as f32 * 0.1, 5.05), 2.0, 0.025) == 0));
+}
+
+#[test]
+fn wide_front_workroom_opens_before_the_short_halls_first_flight() {
+    let mut grade = level_ground(100);
+    grade[record::FRONT] = std::array::from_fn(|i| i as i16 * 50);
+    let mut site = data_site(HouseStyle::ModernFlat, [2000, 800], 2, 3, HouseTrade::Garages, 0, 36, 60, 0, 91, grade);
+    site.extras.entry_style = EntryStyle::RecessedAlcove as u8;
+    let choices = HouseChoices::resolve(&site);
+    let (door, stair) = common::layout_stair_for(&site, &choices, site.width, site.depth, true);
+    let gp = common::plan_ground(&site, &choices, site.width, stair, door);
+    let zone = gp.zones[0];
+    assert!(gp.workroom(zone.a));
+    let h = make(&site);
+    assert!(zone.floor < gp.lobby);
+    // A cut one quarter cell into the hall can leave a trench on some grid alignments.
+    for a in stair[0] - fittings::PARTITION..=stair[0] + 2 {
+        let at = (f32::from(a) / Q, 38.0 / Q);
+        assert_ne!(h.kind_at(at, (f32::from(gp.lobby) - 0.5) / Q, 0.025), 0);
+        assert_eq!(h.kind_at(at, (f32::from(gp.lobby) + 40.0) / Q, 0.025), 0);
+    }
+    let cells = Cells::on_grid(&h, &site, [0, 0], [200, 80], |x, z| ((x as f32 + 0.5) * 0.1, (z as f32 + 0.5) * 0.1));
+    let from = [i32::from(door / 4), i32::from(gp.lobby / 4), 10];
+    assert!(cells.stands(from[0], from[1], from[2]));
+    let walked = cells.walked_within(from, |x, y, z| (3..197).contains(&x) && (3..77).contains(&z) && y <= from[1]);
+    assert!(walked.contains(&[i32::from((zone.a[0] + zone.a[1]) / 8), i32::from(zone.floor / 4), 66]), "no route from the hall to the bench");
+}
+
+#[test]
+fn wide_front_checks_both_flanks_beside_a_raised_stoop() {
+    let mut grade = level_ground(0);
+    grade[record::FRONT] = std::array::from_fn(|i| i as i16 * 40);
+    let mut site = data_site(HouseStyle::StuccoApartment, [2200, 1600], 3, 1, HouseTrade::Garages, 0, 36, 0, 0, 81, grade);
+    site.extras.ground_pattern = GroundPattern::GarageStoop as u8;
+    assert!(sectional_fronts(&make(&site)).is_empty());
+    site.extras.wing_seams = 1 << record::FRONT;
+    assert_eq!(sectional_fronts(&make(&site)).len(), 4, "party frontage outside the street rule");
+}
+
+#[test]
+fn parking_room_keeps_a_supported_lane_past_the_open_hall_door() {
+    // Two 3.175 m rooms. The original rack and open leaf left only 79 q.
+    for style in [HouseStyle::Edwardian, HouseStyle::VictorianFlat, HouseStyle::StuccoApartment, HouseStyle::BrickCommercial, HouseStyle::ModernFlat] {
+        let lot = data_site(style, [900, 900], 2, 1, HouseTrade::Garages, 0, 26, 56, 0, 77, level_ground(40));
+        let mut h = make(&lot);
+        let mut cuts = Vec::new();
+        for p in &h.places {
+            let part = &mut h.parts[usize::from(p.part)];
+            let solids = &h.solids[part.first as usize..(part.first + part.count) as usize];
+            let Some(c) = solids.get(1) else { continue };
+            if p.at[2] == 0 && c.kind == 0 && c.lo[1] == 0 && matches!(c.lo[2], -3 | -2)
+                && c.hi[0] >= 38 && matches!(c.hi[1], 86 | 88) && c.hi[2] == fittings::WALL + 1 {
+                cuts.push((p.at[0] / 8, p.at[1] / 8, c.hi[0]));
+                part.count = 2; // raise only the shutter, leaving surround and cut
+            }
+        }
+        assert_eq!(cuts.len(), if style == HouseStyle::ModernFlat { 1 } else { 2 }, "{style:?}");
+        for (x, y, half) in cuts {
+            assert_eq!(y, 16);
+            assert!(half >= 44);
+            let mut run = 0;
+            for a in x - half..x + half {
+                let clear = (-2..196).all(|o| {
+                    let at = ((a as f32 + 0.5) / Q, (o as f32 + 0.5) / Q);
+                    let mut col = [0; 64];
+                    h.column(at, (y as f32 - 0.5) / Q, 0.025, 0..64, &mut col);
+                    if (o >= 8 && col[0] == 0) || col[1..].iter().any(|&k| k != 0) {
+                        return false;
+                    }
+                    col.fill(0);
+                    h.column(at, (y as f32 + 63.5) / Q, 0.025, 0..9, &mut col);
+                    col[..9].iter().all(|&k| k == 0)
+                });
+                run = if clear { run + 1 } else { 0 };
+                if run >= 80 { break; }
+            }
+            assert_eq!(run, 80, "{style:?} blocked at {x}");
+        }
+    }
+}
+
+#[test]
+fn parking_room_daylight_and_bench_on_both_sides_of_a_short_hall() {
+    use crate::kinds::{GLASS, WOOD, material};
+    let mut grade = level_ground(100);
+    grade[record::FRONT] = std::array::from_fn(|i| i as i16 * 40);
+    let lot = data_site(HouseStyle::StuccoApartment, [900, 900], 2, 1, HouseTrade::Garages, 0, 26, 56, 0, 77, grade);
+    let choices = HouseChoices::resolve(&lot);
+    let (door, stair) = common::layout_stair_for(&lot, &choices, lot.width, lot.depth, false);
+    let gp = common::plan_ground(&lot, &choices, lot.width, stair, door);
+    let h = make(&lot);
+    assert!(sectional_fronts(&h).is_empty());
+    let cells = Cells::on_grid(&h, &lot, [0, 0], [90, 90], |x, z| ((x as f32 + 0.5) * 0.1, (z as f32 + 0.5) * 0.1));
+    let from = [i32::from(door / 4), i32::from(gp.lobby / 4), 10];
+    assert!(cells.stands(from[0], from[1], from[2]) && cells.held(from[0], from[1] - 1, from[2]));
+    let been = cells.walked_within(from, |x, y, z| (3..87).contains(&x) && (3..87).contains(&z) && y <= 30);
+    assert_eq!(gp.zones.len(), 2);
+    for z in &gp.zones {
+        let [lo, hi] = z.a;
+        assert!(gp.workroom(z.a));
+        let at = |x, y, o| material(h.kind_at((f32::from(x) / Q, o as f32 / Q), f32::from(z.floor + y) / Q, 0.025));
+        assert!((lo..hi).any(|x| at(x, 58, 5) == GLASS && at(x, 58, 14) == 0));
+        let back = gp.garage_back(z.a, lot.depth).unwrap();
+        let reached = |x, o| been.contains(&[i32::from(x / 4), i32::from(z.floor / 4), i32::from(o / 4)]);
+        assert!((lo..hi).any(|x| at(x, 34, back - 12) == WOOD && reached(x, back - 48)), "bench {lo}");
+        assert!(reached((lo + hi) / 2, back + 52), "store {lo}");
+    }
+}
+
+#[test]
+fn parking_room_short_hall_reaches_both_flanks() {
+    let mut site = data_site(HouseStyle::ModernFlat, [1800, 900], 1, 1, HouseTrade::Garages, 0, 36, 32, 0, 17, level_ground(40));
+    for entry in [EntryStyle::RecessedAlcove, EntryStyle::ModernSide, EntryStyle::Standard, EntryStyle::DecoPortal, EntryStyle::ArchedPortal] {
+        site.extras.entry_style = entry as u8;
+        let h = make(&site);
+        let cells = Cells::on_grid(&h, &site, [0, 0], [180, 90], |x, z| ((x as f32 + 0.5) * 0.1, (z as f32 + 0.5) * 0.1));
+        let been = cells.walked_within([50, 4, 10], |x, y, z| (3..177).contains(&x) && (3..87).contains(&z) && y <= 5);
+        for x in [20, 120] {
+            assert!(been.contains(&[x, 4, 38]), "{entry:?} blocked at {x}");
+        }
+    }
+}
+
+#[test]
+fn parking_room_shifts_on_a_cross_slope_and_reserves_either_stair() {
+    let mut grade = level_ground(100);
+    grade[record::FRONT] = std::array::from_fn(|i| 46 + i as i16 * 10);
+    let site = data_site(HouseStyle::StuccoApartment, [1000, 1600], 2, 3, HouseTrade::Garages, 0, 36, 0, 0, 91, grade);
+    for (lot, flip) in [(site.clone(), false), (site.mirrored(), true)] {
+        let (x, floor, width) = sectional_fronts(&make(&lot)).into_iter().find(|&(x, _, _)| (x > 200) == flip).unwrap();
+        assert!((if flip { lot.width - x } else { x }) < 81);
+        assert!((88..116).contains(&width));
+        for a in x - width / 2..=x + width / 2 {
+            assert!((lot.ground(record::FRONT, f32::from(a)) - f32::from(floor)).abs() <= 4.0);
+        }
+    }
+    // The rise is confined to the hall. Both car thresholds are level.
+    for change in [-90, -70, 70, 90] {
+        let mut grade = level_ground(100);
+        grade[record::FRONT][4] += change;
+        let lot = data_site(HouseStyle::StuccoApartment, [900, 1600], 2, 1, HouseTrade::Garages, 0, 36, 0, 0, 91, grade);
+        assert_eq!(sectional_fronts(&make(&lot)).len(), if change.abs() == 70 { 2 } else { 0 }, "change {change}");
+    }
+}
+
+#[test]
+fn parking_room_return_faces_the_same_slab() {
+    use crate::kinds::{GLASS, WOOD, material};
+    // The left flank is just below the double-bay width, with enough
+    // depth across the room to park from the side.
+    let mut lot = data_site(HouseStyle::StuccoApartment, [1450, 800], 2, 3, HouseTrade::Garages, 0, 36, 0, 0, 91, level_ground(40));
+    lot.extras.side_ground = SideGround::Garages as u8;
+    let h = make(&lot);
+    assert_eq!(material(h.kind_at((0.125, 5.05), 1.0, 0.025)), WOOD);
+    for a in 10..196 {
+        let at = ((a as f32 + 0.5) / Q, 5.05);
+        assert_ne!(h.kind_at(at, 0.38, 0.025), 0);
+        assert!((0..18).all(|y| h.kind_at(at, 0.45 + y as f32 * 0.1, 0.025) == 0));
+    }
+
+    let mut grade = level_ground(40);
+    grade[record::FRONT] = std::array::from_fn(|i| i as i16 * 50);
+    let mut steep = data_site(HouseStyle::StuccoApartment, [1450, 800], 2, 3, HouseTrade::Garages, 0, 36, 0, 0, 91, grade);
+    steep.extras = lot.extras;
+    let h = make(&steep);
+    assert!(sectional_fronts(&h).is_empty());
+    assert_ne!(material(h.kind_at((0.125, 5.05), 1.0, 0.025)), WOOD);
+    assert!((20..72).any(|o| material(h.kind_at((0.125, o as f32 * 0.1), 2.6, 0.025)) == GLASS));
+}
+
+#[test]
+fn parking_room_paired_openings_leave_both_piers() {
+    // Odd room widths round the quarter points towards the outside walls.
+    let lot = data_site(HouseStyle::StuccoApartment, [2080, 1600], 3, 1, HouseTrade::Garages, 0, 36, 0, 0, 81, level_ground(40));
+    let cuts = sectional_fronts(&make(&lot));
+    assert_eq!(cuts.len(), 4);
+    for (x, _, width) in cuts {
+        assert!(x.min(lot.width - x) - width / 2 >= fittings::WALL + 12);
     }
 }

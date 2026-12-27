@@ -1843,7 +1843,7 @@ pub fn apartment_alcove(b: &mut Builder, p: &Paint, at: f32, y: f32) {
 
 /// Deep shadow-framed recessed stucco/masonry vestibule entry (`EntryStyle::RecessedAlcove`) for SF garage-level
 /// flats and apartments, with chamfered outer frame, tiled vestibule floor, soffit lamp, and open walkable door.
-pub fn recessed_alcove_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16, h: i16, stair_hall: bool) {
+pub fn recessed_alcove_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, [w, h]: [i16; 2], stair_hall: bool, leaves: i16) {
     let p = *p;
     let recess = 24i16;
     let part = b.thing(format!("recessed alcove {w} {h} {} {}", p.base, p.trim), |b| {
@@ -1862,8 +1862,8 @@ pub fn recessed_alcove_entry(b: &mut Builder, p: &Paint, at: f32, y: f32, w: i16
         b.put(Solid::new(kind(LAMP, colour(3, 1)), [-4, 4], [h + 11, h + 13], [recess / 2 - 4, recess / 2 + 4]).fine().seen(0b11));
     });
     b.stand(part, at, y, 0.0, 0, false);
-    let from = if stair_hall { -PIVOT_INSET } else { WALL - 2 };
-    let door = panelled_door(b, &p, (w - 4).max(34), h, 1, from);
+    let from = if leaves == 2 { 0 } else if stair_hall { -PIVOT_INSET } else { WALL - 2 };
+    let door = panelled_door(b, &p, (w - 4).max(34), h, leaves, from);
     // As in the modern entry, keep the leaf opposite the first flight, even on a mirrored lot.
     b.stand(door, at, y, f32::from(recess), 0, stair_hall);
     b.lamp(at, y + f32::from(h + 6), f32::from(recess / 2), 0.75);

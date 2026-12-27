@@ -269,11 +269,11 @@ fn folded_stair(b: &mut Builder, p: &Paint, plan: &Plan, steps: i16) -> (i16, i1
 /// The stair hall, from the street to the roof.
 fn stairs(b: &mut Builder, p: &Paint, plan: &Plan) -> i16 {
     let mezzanine = plan.low.map(|l| (FOOT + 130, l[1]));
-    stairs_with_doors(b, p, plan, &[], mezzanine.as_slice(), Access::Edwardian)
+    stairs_with_doors(b, p, plan, &[], mezzanine.as_slice(), Access::Edwardian, false)
 }
 
 /// The stair hall, from the street to the roof, with optional ground-floor foyer doors into flanking rooms.
-fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)], access: Access) -> i16 {
+fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16, i16)], right_doors: &[(i16, i16)], access: Access, garage_hall: bool) -> i16 {
     let edwardian_lobby = access == Access::Edwardian;
     if !edwardian_lobby && plan.floors.len() < 2 {
         return WALL;
@@ -429,6 +429,9 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
         }
     });
     let boxes_at = if edwardian_lobby || right_doors.is_empty() { 50 } else { 124.min(mid - 20).max(40) };
+    // On a short flight the usual bank can hang across the right-hand
+    // garage passage. Put it on the wall ahead of the jamb instead.
+    let boxes_at = if garage_hall && right_doors.iter().any(|&(at, _)| (boxes_at - at).abs() < 40) { 32 } else { boxes_at };
     lobby.set(b, Side::Right, boxes_at, 0, boxes);
     if edwardian_lobby {
         let hung = pendant(b, 60, 18, kind(PLASTER, WHITE));
@@ -444,7 +447,8 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
 pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, ground: &GroundPlan) {
     let (left, right) = ground_lobby_doors(plan, ground);
     let access = if ground.shop_wall.is_some() { Access::ShopStair } else { Access::Standard };
-    let end = stairs_with_doors(b, p, plan, &left, &right, access);
+    let garage_hall = ground.zones.iter().any(|z| ground.garage_front(z.a).is_some());
+    let end = stairs_with_doors(b, p, plan, &left, &right, access, garage_hall);
     // `corner_flat` lays out a 4-room street-side wing plus rear kitchen/bath/store (`k2 = 574 q`),
     // requiring `plan.d >= 640 q` (16.0 m). Shallower corner lots/wings route cleanly to `through_flat`.
     let use_corner_flat = plan.corner && plan.d >= 640;
@@ -463,9 +467,43 @@ pub fn stairs_and_flats(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, gr
     }
 }
 
-/// Connects a sloped flanking ground zone to the central stair lobby at `door_o = 74` with full-headroom
+/// Depth occupied by the steps or stair pocket inside a ground-floor room.
+pub(super) fn zone_step_run(diff: i16, width: i16) -> i16 {
+    if diff.abs() <= 12 {
+        return 0;
+    }
+    ((diff.abs() + RISE - 1) / RISE).min(((width - 24) / RUN).max(1)) * RUN
+}
+
+/// The last tread of a full run is flush with the room slab.
+pub(super) fn step_intrusion(diff: i16, width: i16) -> i16 {
+    let run = zone_step_run(diff, width);
+    if run > 0 && run / RUN * RISE >= diff.abs() { run - RUN } else { run }
+}
+
+pub(super) fn short_hall(plan: &Plan) -> bool {
+    let count = (plan.first() - plan.lobby + RISE - 1) / RISE;
+    FOOT + count * RUN + 40 > (plan.d - WALL - 56).max(180)
+}
+
+/// In a short hall the first flight can start at 60 q along the left wall.
+/// Put the garage passage and its level change entirely ahead of it.
+pub(super) fn garage_passage(plan: &Plan, gp: &GroundPlan, z: &GroundZone) -> i16 {
+    if z.a[1] <= plan.stair[0] && gp.garage_front(z.a).is_some() && short_hall(plan) {
+        38
+    } else {
+        74
+    }
+}
+
+/// Connects a sloped flanking ground zone to the central stair lobby with full-headroom
 /// steps in both uphill (`zone.floor > lobby_y`) and downhill (`zone.floor < lobby_y`) directions.
 fn connect_zone_step(b: &mut Builder, plan: &Plan, zone: &GroundZone, lobby_y: i16) {
+    connect_zone_step_at(b, plan, zone, lobby_y, 74);
+}
+
+fn connect_zone_step_at(b: &mut Builder, plan: &Plan, zone: &GroundZone, lobby_y: i16, at: i16) {
+    let opening = [at - 18, at + 18];
     let diff = lobby_y - zone.floor;
     let ceiling = plan.first() - SLAB;
     let on_right = zone.a[0] >= plan.stair[1];
@@ -474,30 +512,30 @@ fn connect_zone_step(b: &mut Builder, plan: &Plan, zone: &GroundZone, lobby_y: i
     let stone = kind(CONCRETE, grey(5));
     // Keep the doorway threshold solid at `lobby_y` and cut open headroom strictly above `lobby_y`.
     if diff.abs() > 4 {
-        b.put(Solid::new(stone, [wall_a - 2, wall_a + PARTITION + 1], [lo_y - 4, lobby_y], [56, 92]).fine().seen(NEAR));
-        b.cut([wall_a - 2, wall_a + PARTITION + 2], [lobby_y, (hi_y + DOOR.1).min(ceiling)], [56, 92]);
+        b.put(Solid::new(stone, [wall_a - 2, wall_a + PARTITION + 1], [lo_y - 4, lobby_y], opening).fine().seen(NEAR));
+        b.cut([wall_a - 2, wall_a + PARTITION + 2], [lobby_y, (hi_y + DOOR.1).min(ceiling)], opening);
     }
-    if diff.abs() <= 12 {
+    let steps = zone_step_run(diff, zone.a[1] - zone.a[0]) / RUN;
+    if steps == 0 {
         return;
     }
-    let steps = ((diff.abs() + RISE - 1) / RISE).min(((zone.a[1] - zone.a[0] - 24) / RUN).max(1));
     if diff > 0 {
         // Lobby is higher than zone: step down from doorway threshold (`lobby_y`) into the zone.
         for i in 0..steps {
             let step_y = lobby_y - (i + 1) * RISE;
             let x = if on_right { zone.a[0] + i * RUN } else { zone.a[1] - (i + 1) * RUN };
             if step_y > zone.floor {
-                b.put(Solid::new(stone, [x, x + RUN], [zone.floor, step_y], [56, 92]).fine().seen(NEAR));
+                b.put(Solid::new(stone, [x, x + RUN], [zone.floor, step_y], opening).fine().seen(NEAR));
             }
         }
     } else {
         // Zone is higher than lobby: cut a recessed stair pocket into the uphill zone floor and climb up into the zone.
         let pocket = if on_right { [zone.a[0], zone.a[0] + steps * RUN] } else { [zone.a[1] - steps * RUN, zone.a[1]] };
-        b.cut(pocket, [lobby_y, zone.floor + 2], [56, 92]);
+        b.cut(pocket, [lobby_y, zone.floor + 2], opening);
         for i in 0..steps {
             let step_y = (lobby_y + (i + 1) * RISE).min(zone.floor);
             let x = if on_right { zone.a[0] + i * RUN } else { zone.a[1] - (i + 1) * RUN };
-            b.put(Solid::new(stone, [x, x + RUN], [lobby_y, step_y], [56, 92]).fine().seen(NEAR));
+            b.put(Solid::new(stone, [x, x + RUN], [lobby_y, step_y], opening).fine().seen(NEAR));
         }
     }
 }
@@ -882,6 +920,9 @@ fn cafe_ground(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZo
     }
 }
 
+pub(super) const COMPACT_WORKROOM: i16 = 320;
+pub(super) const RACK_WIDTH: i16 = 72;
+
 /// Walkable & `LIGHT_BUILT` garage bays + storage rooms with sloped-floor steps in both directions (`HouseTrade::Garages`).
 fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site) {
     let ceiling = plan.first() - SLAB;
@@ -893,13 +934,43 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
     for (n, z) in gp.zones.iter().enumerate() {
         let own = n as u32 + site.seed % 7;
         if !gp.single_storey {
-            connect_zone_step(b, plan, z, gp.lobby);
+            connect_zone_step_at(b, plan, z, gp.lobby, garage_passage(plan, gp, z));
         }
         let on_right = z.a[0] >= plan.stair[1];
         let outer_side = if on_right { Side::Right } else { Side::Left };
-        let street_side = gp.has_garage_side(if on_right { RIGHT } else { LEFT });
+        let street_side = gp.has_side_openings(z.a);
         let from_outer = |offset| if on_right { z.a[1] - offset } else { z.a[0] + offset };
-        if let Some(back) = garage_partition(plan.d) {
+        let rear = gp.garage_back(z.a, plan.d);
+        let narrow_return = street_side && (gp.single_storey || z.a[1] - z.a[0] < garage_front::DOUBLE_GARAGE);
+        let rear_only = narrow_return || gp.garage_front(z.a).is_some_and(|front| front.rear_only);
+        if gp.workroom(z.a) {
+            // Keep the rear store and its side access. Work against its
+            // partition, leaving the lit front clear back to the lobby.
+            let r = Room { a: z.a, o: [WALL, rear.unwrap_or(plan.d - WALL)], y: z.floor, high: ceiling - z.floor };
+            // In a narrow room share the back wall with the store door.
+            // Keep the shelves in the store, or down the long wall if open.
+            let compact = r.wide() < COMPACT_WORKROOM;
+            let share = compact && rear.is_some();
+            let width = if share { (r.wide() - 64).min(96) } else { 96 };
+            let bench = workbench(b, width);
+            let rack = shelves(b, RACK_WIDTH, 68, rack_frame, 61 + own as i32);
+            r.set(b, Side::Back, if share { from_outer(4 + width / 2) } else { r.mid().0 }, 0, bench);
+            if !compact {
+                r.set(b, Side::Back, from_outer(72), 0, rack);
+            } else if rear.is_none() {
+                r.set(b, outer_side, r.o[1] - RACK_WIDTH, 0, rack);
+            }
+            r.ground_light(b, r.mid(), kind(PLASTER, WHITE), 0.7);
+            if let Some(back) = rear {
+                let door = from_outer(r.wide() - if compact { 34 } else { 54 });
+                partition(b, p, 0, Way::A, back, z.a, [z.floor - 32, ceiling], &[(door, z.floor)], None);
+                let store = Room { o: [back + PARTITION, plan.d - WALL], ..r };
+                store.set(b, Side::Back, store.mid().0, 0, rack);
+                store.ground_light(b, store.mid(), kind(PLASTER, WHITE), 0.7);
+            }
+            continue;
+        }
+        if let Some(back) = rear {
             // Offset rear storage doorway to the inner/stair side (clear of outer wall & main vehicle bay wheel curb).
             let rear_door_a = if on_right { (z.a[0] + 54).min(z.a[1] - 54) } else { (z.a[1] - 54).max(z.a[0] + 54) };
             partition(b, p, 0, Way::A, back, z.a, [z.floor - 32, ceiling], &[(rear_door_a, z.floor)], None);
@@ -915,7 +986,7 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
                 }
             }
             // Lived-in garage storage racks, utility workbench, breaker panel, and wheel curb clear of the rear doorway.
-            if r.wide() >= 110 && r.deep() >= 160 {
+            if !rear_only && r.wide() >= 110 && r.deep() >= 160 {
                 let rack_h = (r.high - 28).clamp(48, 76);
                 let rack = shelves(b, (r.deep() - 100).clamp(52, 96), rack_h, rack_frame, 61 + own as i32);
                 if street_side {
@@ -937,12 +1008,16 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
                     b.put(Solid::new(kind(CONCRETE, grey(5)), [curb_a0, curb_a1], [z.floor, z.floor + 5], [back - 36, back - 28]).fine().seen(NEAR));
                 }
             }
-            if street_side {
-                store.set(b, Side::Front, from_outer(100), 0, bench);
+            if narrow_return {
+                store.set(b, Side::Back, store.mid().0, 0, bench);
             } else {
-                store.set(b, Side::Left, store.o[0] + (store.deep() / 2), 0, bench);
+                if street_side {
+                    store.set(b, Side::Front, from_outer(100), 0, bench);
+                } else {
+                    store.set(b, Side::Left, store.o[0] + (store.deep() / 2), 0, bench);
+                }
+                store.set(b, Side::Back, store.mid().0, 2, boxes);
             }
-            store.set(b, Side::Back, store.mid().0, 2, boxes);
             for room in [r, store] {
                 room.ground_light(b, room.mid(), kind(PLASTER, WHITE), 0.7);
             }
@@ -951,7 +1026,7 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
             let boxes = cartons(b, own as i16 % 3);
             let tyres_p = tyres(b);
             r.set(b, Side::Back, r.mid().0, 2, boxes);
-            if r.wide() >= 110 && r.deep() >= 140 {
+            if !rear_only && r.wide() >= 110 && r.deep() >= 140 {
                 let rack_h = (r.high - 28).clamp(48, 76);
                 let rack = shelves(b, (r.deep() - 72).clamp(48, 84), rack_h, rack_frame, 67 + own as i32);
                 if street_side {
@@ -960,7 +1035,7 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
                     r.set(b, outer_side, r.mid().1, 0, rack);
                 }
             }
-            if r.wide() >= 130 {
+            if !rear_only && r.wide() >= 130 {
                 if street_side {
                     r.set(b, Side::Back, from_outer(32), 2, tyres_p);
                 } else {
@@ -970,6 +1045,12 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
             r.ground_light(b, r.mid(), kind(PLASTER, WHITE), 0.7);
         }
     }
+}
+
+/// A parlor or reception room can share its side wall with a rear room.
+pub(super) fn residential_partition(depth: i16) -> Option<i16> {
+    let back = (depth / 2).clamp(220.min(depth - 120), 340.min(depth - 120));
+    (depth - WALL - (back + PARTITION) >= 140).then_some(back)
 }
 
 /// Formal walkable apartment/office ground lobby (`HouseTrade::Lobby`): reception desk, brass mailboxes,
@@ -993,10 +1074,9 @@ fn lobby_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
         let is_left = a[1] <= plan.stair[0];
         let outer_side = if is_left || gp.single_storey { Side::Left } else { Side::Right };
         let seed_off = idx as u32 * 20;
-        let mid_o = (plan.d / 2).clamp(220.min(plan.d - 120), 340.min(plan.d - 120));
-        let has_rear = plan.d - WALL - (mid_o + PARTITION) >= 140;
-        let front_end = if has_rear { mid_o } else { plan.d - WALL };
-        if has_rear {
+        let back = residential_partition(plan.d);
+        let front_end = back.unwrap_or(plan.d - WALL);
+        if let Some(mid_o) = back {
             let door_a = if is_left { a[1] - 34 } else { a[0] + 34 };
             partition(b, p, 0, Way::A, mid_o, a, [y, ceiling], &[(door_a, y)], None);
         }
@@ -1051,7 +1131,7 @@ fn lobby_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
             front.set(b, Side::Back, front.mid().0, 0, books);
             front.ground_light(b, front.mid(), of[1], 0.9);
         }
-        if has_rear {
+        if let Some(mid_o) = back {
             let rear = Room { a, o: [mid_o + PARTITION, plan.d - WALL], y, high };
             let desk_part = desk(b);
             let books = bookcase(b, 44, 74, i16::from(taste(seed_off + 11) % 5));
@@ -1082,10 +1162,9 @@ fn stoop_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
         let is_left = a[1] <= plan.stair[0];
         let outer_side = if is_left || gp.single_storey { Side::Left } else { Side::Right };
         let seed_off = idx as u32 * 20;
-        let mid_o = (plan.d / 2).clamp(220.min(plan.d - 120), 340.min(plan.d - 120));
-        let has_rear = plan.d - WALL - (mid_o + PARTITION) >= 140;
-        let front_end = if has_rear { mid_o } else { plan.d - WALL };
-        if has_rear {
+        let back = residential_partition(plan.d);
+        let front_end = back.unwrap_or(plan.d - WALL);
+        if let Some(mid_o) = back {
             let door_a = if is_left { a[1] - 34 } else { a[0] + 34 };
             partition(b, p, 1, Way::A, mid_o, a, [y, ceiling], &[(door_a, y)], None);
         }
@@ -1100,7 +1179,7 @@ fn stoop_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
             front.set(b, Side::Back, front.mid().0, 0, books);
             front.ground_light(b, front.mid(), of[1], 1.0);
         }
-        if has_rear {
+        if let Some(mid_o) = back {
             let rear = Room { a, o: [mid_o + PARTITION, plan.d - WALL], y, high };
             if rear.wide() >= 130 && rear.deep() >= 160 && high <= 160 {
                 dining(b, rear, &|k| taste(seed_off + 10 + k));
