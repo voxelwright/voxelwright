@@ -1,14 +1,18 @@
 """Bakes the skyline of a building selection's measured towers (#2580): far tiles for `delta.mjs` to merge.
 
-The heights are the selection's own `TWR1` section, read back by the core's reader (`building_rules read`), so the
-distance shows the tiers the cells are built from. Each survey square that holds a chosen tile is baked twice from its
-archive: as it was, which must repack to the release's own faces, and with the towers' heights in it. A tower whose
-tiles cannot be proven that way, or that stands where the photograph, the first view or a landmark does, keeps its old
-skyline and is listed with the reason.
+The heights are the selection's own `TWR1` and `CRN1` sections. The core's readers print the tiers of one
+(`building_rules read`) and answer the roof over each column of the other (`crown_rules roofs`), so the distance shows
+what the cells are built from and no plane is worked out here. A tower is its survey key in both.
 
-    python engine/sf/far/towers.py --sf <dist>/sf --buildings <selection.json> --reader <building_rules> --out <new folder>
+Each survey square that holds a chosen tile is baked twice from its archive: as it was, which must repack to the
+release's own faces, and with the towers' heights in it. A tower whose tiles cannot be proven that way, or that stands
+where the photograph, the first view or a landmark does, keeps its old skyline and is listed with the reason.
 
-Writes <out>/buildings.json, the selection with its `far` record, and beside it the files it names. Nothing else.
+    python engine/sf/far/towers.py --sf <dist>/sf --buildings <selection.json> --reader <building_rules> \\
+        --crowns-reader <crown_rules> --out <new folder>
+
+`--reader` goes with a selection's towers and `--crowns-reader` with its crowns. Writes <out>/buildings.json, the
+selection with its `far` record, and beside it the files it names. Nothing else.
 """
 import argparse
 from collections import defaultdict
@@ -52,6 +56,31 @@ def read_towers(text):
     return towers
 
 
+def read_crowns(text):
+    """The buildings of `crown_rules read`: base and root. Their roofs are the core's to say (`ask_roofs`)."""
+    crowns = {}
+    for line in text.splitlines():
+        head, *words = line.split()
+        if head == 'crown':
+            crown = crowns[words[0]] = dict(base=int(words[1]), root=[])
+        elif head == 'v':
+            crown['root'].append([int(w) for w in words])
+        elif head not in ('plane', 'side', 'chain'):
+            raise ValueError(f'unknown row {head}')
+    return crowns
+
+
+def ask_roofs(reader, section, key):
+    """The core's roof over columns of a crowned building, in cells: a function of (xs, zs). None where its outline ends."""
+    def ask(xs, zs):
+        asked = ''.join(f'{key} {x} {z}\n' for x, z in zip(xs, zs))
+        said = subprocess.run([reader, 'roofs', section], input=asked, check=True, stdout=subprocess.PIPE, text=True).stdout.split()
+        if len(said) != len(xs):
+            raise ValueError(f'{len(said)} roofs for {len(xs)} columns of {key}')
+        return [None if roof == '-' else int(roof) for roof in said]
+    return ask
+
+
 def outline(verts):
     """The survey's corners as a shape, courtyards out. A courtyard closed down to nothing is none."""
     rings = [shapely.Polygon(r) for r in census.rings_of(verts)]
@@ -61,10 +90,36 @@ def outline(verts):
     return shape
 
 
+def metres(top):
+    """A roof in the far model's whole metres."""
+    return (top + 5) // 10
+
+
 def layers_of(tower):
     """Each tier's shape, its parent and its top in the far model's whole metres."""
-    return [(outline(tower['root']) if ring is None else shapely.Polygon(ring), parent, (top + 5) // 10)
+    return [(outline(tower['root']) if ring is None else shapely.Polygon(ring), parent, metres(top))
             for parent, top, ring in tower['tiers']]
+
+
+def tops_of(tower):
+    """What a tower's own section stands over its columns: a function of (xs, zs, old tops) to new ones. A column no roof
+    of it covers keeps its top."""
+    if 'roofs' in tower:
+        def crown(xs, zs, old):
+            return np.array([was if roof is None else metres(roof) for roof, was in zip(tower['roofs'](xs, zs), old)], old.dtype)
+        return crown
+    layers = layers_of(tower)
+
+    def tiers(xs, zs, old):
+        target, masks = old.copy(), []
+        for shape, parent, top in layers:
+            mask = shapely.contains_xy(shape, xs, zs)
+            if parent is not None:
+                mask &= masks[parent]
+            masks.append(mask)
+            target[mask] = top
+        return target
+    return tiers
 
 
 def join(features, towers):
@@ -97,22 +152,16 @@ def join(features, towers):
     return {k: v for k, v in found.items() if k not in refused}, refused
 
 
-def edits_of(layers, fid, xs, zs, h, floor, ids, excluded):
-    """The columns whose heights the tiers change: {(x, z): (row, column, top)}. A cell that is not the building's own, a
-    tree, water, or one that would bare or bury a neighbour's wall stays as the lidar has it."""
-    x, z, right, bottom = layers[0][0].bounds
+def edits_of(bounds, tops, fid, xs, zs, h, floor, ids, excluded):
+    """The columns whose heights a tower changes: {(x, z): (row, column, top)}, by its outline's bounds and its `tops_of`.
+    A cell that is not the building's own, a tree, water, or one that would bare or bury a neighbour's wall stays as the
+    lidar has it."""
+    x, z, right, bottom = bounds
     cols, rows = (np.flatnonzero((a[1:-1] >= lo) & (a[1:-1] <= hi)) + 1 for a, lo, hi in ((xs, x, right), (zs, z, bottom)))
     r, c = np.nonzero(ids[np.ix_(rows, cols)] == fid)
     r, c = rows[r], cols[c]
     old = h[r, c]
-    target = old.copy()
-    masks = []
-    for shape, parent, top in layers:
-        mask = shapely.contains_xy(shape, xs[c], zs[r])
-        if parent is not None:
-            mask &= masks[parent]
-        masks.append(mask)
-        target[mask] = top
+    target = tops(xs[c], zs[r], old)
     keep = (target != old) & (target > floor[r, c])
     for mask in excluded:
         keep &= ~mask[r, c]
@@ -200,7 +249,7 @@ def skyline(far, folder, bay, towers, work, plain):
         raise ValueError(f'no tower stands where the skyline may change: {kept}')
     tiles = {t for k in left for t in tiles_of(k)}
     squares = sorted({s for t in tiles for s in squares_of(t)})
-    layers = {k: layers_of(t) for k, t in left.items()}
+    shapes = {k: (outline(t['root']).bounds, tops_of(t)) for k, t in left.items()}
     found, edits, numbers = defaultdict(set), defaultdict(dict), defaultdict(set)
 
     def survey(square):
@@ -216,7 +265,7 @@ def skyline(far, folder, bay, towers, work, plain):
                 numbers[k].update(int(n) & NUMBER for n in np.unique(bid[ids == fid]))
                 if fid in names:
                     kept.setdefault(k, 'named landmark')
-                edits[k][square] = edits_of(layers[k], fid, xs, zs, h, floor, ids, excluded)
+                edits[k][square] = edits_of(*shapes[k], fid, xs, zs, h, floor, ids, excluded)
         return look
 
     for square in squares:
@@ -228,7 +277,7 @@ def skyline(far, folder, bay, towers, work, plain):
     for k in left:
         if proof[k]:
             kept.setdefault(k, proof[k])
-        elif {s for t in tiles_of(k) for s in squares_of(t) if any(owned(s, *p) for p in left[k]['root_cells'])} - found[k]:
+        elif {s for t in tiles_of(k) for s in squares_of(t) if any(owned(s, *v[:2]) for v in left[k]['root'])} - found[k]:
             kept.setdefault(k, 'no survey outline')
         elif len(numbers[k]) != 1:
             kept.setdefault(k, 'no single building number')
@@ -277,6 +326,30 @@ def meets(parts):
     return True
 
 
+def selected(plan, folder, readers):
+    """The buildings of a selection's towers and crowns by survey key, each section read by the core's own reader."""
+    if not plan.keys() & readers.keys() or 'far' in plan:
+        raise ValueError('want a selection of towers or crowns without a skyline')
+    buildings = {}
+    for name, (flag, reader) in readers.items():
+        if (name in plan) != (reader is not None):
+            raise ValueError(f'{flag} goes with a selection of {name}')
+        if name not in plan:
+            continue
+        section, reader = folder / plan[name]['file'], reader.resolve()
+        if sha256(section.read_bytes()).hexdigest() != plan[name]['sha256']:
+            raise ValueError(f'{name} changed since selection')
+        rows = subprocess.run([reader, 'read', section], check=True, stdout=subprocess.PIPE, text=True).stdout
+        if name == 'towers':
+            found = read_towers(rows)
+        else:
+            found = {k: dict(crown, roofs=ask_roofs(reader, section, k)) for k, crown in read_crowns(rows).items()}
+        if twice := buildings.keys() & found.keys():
+            raise ValueError(f'both a tower and a crown: {sorted(twice)}')
+        buildings |= found
+    return buildings
+
+
 def plain_band1(folder, far, towers):
     """Whether the release groups band 1 without deltas, as releases before the delta layout do (pack.mjs `--plain-band1`).
     One release packs one way, so any of the towers' tiles tells."""
@@ -291,7 +364,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--sf', type=Path, required=True, help='the sf folder of a build of the survey release')
     parser.add_argument('--buildings', type=Path, required=True, help='the selection the cells are built from')
-    parser.add_argument('--reader', type=Path, required=True, help='the built building_rules example')
+    parser.add_argument('--reader', type=Path, help='the built building_rules example, for a selection with towers')
+    parser.add_argument('--crowns-reader', type=Path, help='the built crown_rules example, for a selection with crowns')
     parser.add_argument('--out', type=Path, required=True, help='a folder that does not exist yet')
     args = parser.parse_args()
     if args.out.exists() or args.out.resolve().is_relative_to(args.sf.resolve().parent):
@@ -301,14 +375,7 @@ def main():
     plan = json.loads(args.buildings.read_bytes())
     if sha256(manifest).hexdigest() != pointer['release'] or plan.get('source') != pointer['release']:
         raise ValueError('the selection belongs to another release')
-    if 'towers' not in plan or 'far' in plan:
-        raise ValueError('want a selection of towers without a skyline')
-    section = args.buildings.parent / plan['towers']['file']
-    if sha256(section.read_bytes()).hexdigest() != plan['towers']['sha256']:
-        raise ValueError('towers changed since selection')
-    towers = read_towers(subprocess.run([args.reader.resolve(), 'read', section], check=True, stdout=subprocess.PIPE, text=True).stdout)
-    for tower in towers.values():
-        tower['root_cells'] = [tuple(v[:2]) for v in tower['root']]
+    towers = selected(plan, args.buildings.parent, dict(towers=('--reader', args.reader), crowns=('--crowns-reader', args.crowns_reader)))
     far = json.loads(manifest)['far']
     if far['size'] != SIZE or far['bands'] != [4, 1, 0]:
         raise ValueError('another far tile layout')

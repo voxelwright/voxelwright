@@ -7,22 +7,22 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { BUILDING_INPUTS } from '../page/building-inputs.ts'
 import { bindBuildings } from '../sf/building-release.mjs'
-import { packFaces, readFaces } from '../sf/far/codec.mjs'
-import { boxOf, changedTowers, notSurvey, numberAt, readFarDelta, roofsOf, splice, tilesOf } from '../sf/far/delta.mjs'
+import { extent, measure, packFaces, readFaces, sizeOf, wayOf } from '../sf/far/codec.mjs'
+import { boxOf, changedTowers, keysOf, notSurvey, numberAt, readFarDelta, roofsOf, splice, tilesOf } from '../sf/far/delta.mjs'
 import { makePack, streamPacks } from '../sf/stream-packs.mjs'
 import { buildingKey } from '../sf/place-rules.mjs'
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
-const LODS = 7
 /** A flat top of `wide` by `deep` metre cells at (x, z) metres in the tile, `y` metres up. */
 const top = (x, z, wide, deep, y, id = 1) => [(x | z << 11 | wide << 22) >>> 0, (y * 10 | y * 10 << 16) >>> 0, deep, 0x808080, id]
-/** One band from sections of {layer, faces, cell?, pos?}. */
+/** One band from sections of {layer, faces, cell?, pos?}, laid out and headed as pack.mjs does. */
 function band(parts, { delta = false, sun = null } = {}) {
   const sections = [], words = []
   for (const { layer, faces, cell = 10, pos = [0, 0, 0] } of parts) {
-    const start = words.length / 5, count = faces.length
-    sections.push({ layer, pos, cell, c0: [1, 0, 0], c2: [0, 0, 1], uw: [0, 0], start, count, runs: [{ way: 1, start, count, lods: Array(LODS).fill(count) }], lo: [0, 0, 0], hi: [5000, 500, 5000] })
-    words.push(...faces.flat())
+    const start = words.length / 5, count = faces.length, frame = { pos, cell, c0: [1, 0, 0], c2: [0, 0, 1] }, size = (f) => sizeOf(extent(...f), cell)
+    const flat = [...faces].sort((a, b) => wayOf(a[2]) - wayOf(b[2]) || size(b) - size(a)).flat()
+    sections.push({ layer, ...frame, uw: [0, 0], start, count, ...measure(flat, frame, start) })
+    words.push(...flat)
   }
   return packFaces({ version: 1, sections, styles: [], sun, grouped: true }, new Uint8Array(new Uint32Array(words).buffer), delta)
 }
@@ -33,11 +33,14 @@ const street = { layer: 'ground', cell: 20, faces: [top(0, 0, 200, 200, 3)] }
 const crowns = { layer: 'far-crown0', faces: [top(100, 100, 4, 4, 9)] }
 const hero = { layer: 'hero', faces: [top(300, 300, 9, 9, 90)] }
 const houses = (a, b = 30, more = []) => ({ layer: 'far', faces: [top(50, 50, 30, 30, a), top(200, 200, 30, 30, b, 2), top(400, 400, 20, 20, 12, 3), ...more] })
+/** Band 1's: a plant room on each of the two towers. */
+const plant = (a, b = 30) => ({ layer: 'far', faces: [top(60, 60, 3, 3, a), top(210, 210, 3, 3, b, 2)] })
 /** Tile 1_0's: the third tower and a house beside it. */
 const own = (c, beside = 8) => ({ layer: 'far', pos: [5000, 0, 0], faces: [top(100, 50, 30, 30, c, 9), top(140, 50, 9, 9, beside, 4)] })
-const old = { far0: band([houses(40), crowns, street, hero]), far1: band([houses(41), street], { delta: true }), other: band([own(20)]), photo: band([houses(40), { layer: 'near', faces: [top(9, 9, 2, 2, 5)] }]) }
-/** Not a sound section: only the core reads one. Here just its count and keys are looked for. */
-const towers = Buffer.concat([Buffer.from('TWR1\x03\0\0\0', 'latin1'), ...[A, B, C].map((id) => { const b = Buffer.alloc(20); b.writeBigUInt64LE(BigInt(`0x${id}`)); return b })])
+const old = { far0: band([houses(40), crowns, street, hero]), far1: band([plant(41), street], { delta: true }), other: band([own(20)]), photo: band([houses(40), { layer: 'near', faces: [top(9, 9, 2, 2, 5)] }]) }
+/** Rows without corners, which only the core would refuse. Here a section is its keys. */
+const section = (magic, row, ids) => Buffer.concat([Buffer.from(`${magic}${String.fromCharCode(ids.length)}\0\0\0`, 'latin1'), ...ids.map((id) => { const b = Buffer.alloc(row); b.writeBigUInt64LE(BigInt(`0x${id}`)); return b })])
+const twr = (...ids) => section('TWR1', 13, ids), crn = (...ids) => section('CRN1', 25, ids)
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), 'sf-far-delta-'))
@@ -59,16 +62,17 @@ function scratch(t) {
   put('staged/manifest.json', bytes)
   const source = sha(bytes)
   /** A selection with a delta of these new bands; `edit` spoils either before it is hashed. */
-  const choose = (name, bands, edit = () => {}) => {
-    put(`${name}/towers.twr1`, towers)
+  const choose = (name, bands, edit = () => {}, roofs = { towers: twr(A, B, C) }) => {
+    for (const [part, bytes] of Object.entries(roofs)) put(`${name}/${part}`, bytes)
+    const digests = Object.fromEntries(Object.entries(roofs).map(([part, bytes]) => [part, sha(bytes)]))
     const tiles = {}
     for (const [path, body] of Object.entries(bands)) {
       const [, at, file] = path.split('/'), tile = file.slice(0, -4)
       tiles[tile] ??= { towers: [A], bands: [null, null, null] }
       tiles[tile].bands[at] = { was: far.tiles[tile][at]?.sha256, ...put(`${name}/${path}`, body), path }
     }
-    const delta = { version: 1, source, towers: sha(towers), numbers: { [A]: 1 }, tiles, same: [C], kept: { [B]: 'first view' } }
-    const plan = { version: 1, source, towers: { file: 'towers.twr1', sha256: sha(towers) } }
+    const delta = { version: 1, source, ...digests, numbers: { [A]: 1 }, tiles, same: [C], kept: { [B]: 'first view' } }
+    const plan = { version: 1, source, ...Object.fromEntries(Object.entries(digests).map(([part, sha256]) => [part, { file: part, sha256 }])) }
     edit(delta, plan)
     const body = JSON.stringify(delta)
     put(`${name}/far.json`, body)
@@ -77,7 +81,7 @@ function scratch(t) {
   }
   return { dir, put, source, manifest, choose, staged: join(dir, 'staged'), read: (file) => readFarDelta(file, join(dir, 'staged'), manifest) }
 }
-const raised = { 'far/0/0_0.far': band([houses(60), crowns, street, hero]), 'far/1/0_0.far': band([houses(61), street], { delta: true }) }
+const raised = { 'far/0/0_0.far': band([houses(60), crowns, street, hero]), 'far/1/0_0.far': band([plant(61), street], { delta: true }) }
 
 test('a key gives its box, and a tile with nothing swapped its own bytes', () => {
   assert.deepEqual(boxOf(A), [500, 500, 800, 800])
@@ -86,7 +90,7 @@ test('a key gives its box, and a tile with nothing swapped its own bytes', () =>
 })
 
 test('only a tile that repacks from the lidar is the lidar\'s', () => {
-  const packed = [band([houses(40), crowns, street]), band([houses(41), street], { delta: true }), null]
+  const packed = [band([houses(40), crowns, street]), band([plant(41), street], { delta: true }), null]
   assert.equal(notSurvey([old.far0, old.far1, null], packed), null, 'landmarks stand beside it')
   assert.match(notSurvey([old.far0, old.far1, null], [band([houses(40), crowns]), packed[1], null]), /differs/)
   assert.match(notSurvey([old.far0, old.far1, null], [band([houses(39), crowns, street]), packed[1], null]), /differs/)
@@ -115,14 +119,28 @@ test('faces may change at the named towers and nowhere else', () => {
   assert.throws(() => changedTowers(was, [band([houses(60), crowns, street, hero], { sun: [1, 0, 0] }), null, null], { [A]: 1 }), /header/)
   assert.throws(() => changedTowers([null], now(houses(60)), { [A]: 1 }), /without a surveyed band/)
   assert.throws(() => changedTowers([old.photo], now(houses(60), { layer: 'near', faces: [top(9, 9, 2, 2, 5)] }), { [A]: 1 }), /photographed/)
-  // A face that moves to another band when its tower grows is no other change.
-  const small = top(60, 60, 5, 5, 40), pair = (a, b) => [band([houses(40, 30, a)]), band([houses(41, 30, b)]), null]
-  assert.deepEqual(changedTowers(pair([small], []), pair([], [small]), { [A]: 1 }), [])
+})
+
+test('a building cannot be hidden by a header or a band that does not fit its faces', () => {
+  const was = [old.far0, old.far1, null], one = { [A]: 1 }
+  const lie = (edit, from = raised['far/0/0_0.far'], delta = false) => { const { head: { delta: _, ...head }, words } = readFaces(from); edit(head.sections[0]); return packFaces(head, new Uint8Array(words.buffer), delta) }
+  const refused = (bytes, band = 0) => assert.throws(() => changedTowers(was, band ? [null, bytes, null] : [bytes, null, null], one), /does not fit its faces/)
+  assert.deepEqual(changedTowers(was, [lie(() => {}), null, null], one), [A])
+  refused(lie((s) => { s.runs[0].lods[0] = 1 }))
+  refused(lie((s) => { s.runs[0].count = 2 }))
+  refused(lie((s) => { s.runs[0].way = 2 }))
+  refused(lie((s) => { s.runs = [] }))
+  refused(lie((s) => { s.hi[1] = 1 }))
+  refused(lie((s) => { s.lo[0] += 10 }))
+  refused(lie((s) => { s.runs[0].lods = [2, 2, 2, 2, 2, 2, 2] }, raised['far/1/0_0.far'], true), 1)
+  // The house at (400, 400) goes to the band a far tile never asks for, every face of it still there.
+  const moved = top(400, 400, 20, 20, 12, 3), gone = { ...houses(60), faces: houses(60).faces.slice(0, 2) }
+  assert.throws(() => changedTowers(was, [band([gone, crowns, street, hero]), band([{ layer: 'far', faces: [...plant(61).faces, moved] }, street], { delta: true }), null], one), /does not fit its faces/)
 })
 
 test('an unselected neighbour inside a tower\'s box cannot change with it or for it', () => {
   // A turned or L-shaped tower leaves room in its box. Number 77 stands there, and another at its foot.
-  const lot = (tower, inner, beside) => band([{ layer: 'far', faces: [top(50, 50, 30, 9, tower), top(50, 59, 9, 21, tower), top(65, 65, 10, 10, inner, 77), top(80, 60, 3, 3, beside, 78)] }])
+  const lot = (tower, inner, beside) => band([{ layer: 'far', faces: [top(50, 50, 30, 9, tower), top(50, 59, 9, 21, tower), top(65, 65, 10, 10, inner, 77), top(80, 60, 4, 4, beside, 78)] }])
   const was = [lot(40, 10, 10)], one = { [A]: 1 }
   assert.equal(numberAt(A, [roofsOf(was)]), 1)
   assert.deepEqual(changedTowers(was, [lot(60, 10, 10)], one), [A])
@@ -169,6 +187,7 @@ test('a delta is read only against its own release, towers and bytes', (t) => {
   refused(/does not change/, (d) => { d.tiles['0_0'].towers = [A, B]; d.numbers = { [A]: 1, [B]: 2 }; d.kept = {} })
   refused(/does not number/, (d) => { delete d.numbers })
   refused(/does not number/, (d) => { d.numbers = { [A]: 1, [B]: 2 } })
+  refused(/no longer fills/, () => {}, { 'far/0/0_0.far': band([{ ...houses(60), faces: [top(50, 50, 30, 15, 60), ...houses(60).faces.slice(1)] }, crowns, street, hero]) })
   // Another building's number, named to let its faces change.
   refused(/not the release's tower/, (d) => { d.numbers = { [A]: 3 } }, { 'far/0/0_0.far': band([{ ...houses(40), faces: [...houses(40).faces.slice(0, 2), top(400, 400, 20, 20, 90, 3)] }, crowns, street, hero]) })
   refused(/no reason to change/, (d) => { d.tiles['1_0'] = { towers: [C], bands: [null, null, null] }; d.numbers = { [A]: 1, [C]: 9 }; d.same = [] })
@@ -190,6 +209,46 @@ test('a delta is read only against its own release, towers and bytes', (t) => {
   assert.throws(() => s.read(join(s.dir, 'good/buildings.json')), /changed source far tile/)
   s.put('plain.json', JSON.stringify({ version: 1, source: s.source }))
   assert.equal(s.read(join(s.dir, 'plain.json')), null, 'a selection without a skyline keeps the old one')
+})
+
+test('a section\'s keys are read row by row to its end', () => {
+  // The native writers' own: building-release.mjs has the same tower and crown.
+  const tower = Buffer.from('VFdSMQEAAADIQAYyAEQGgIwABAACABgAAMgIAADICMgAACjIAP8AWAAABAUCLQAtAJsALQCbAJsALQCbAA==', 'base64'), crown = Buffer.from('Q1JOMQEAAADIQAYyAEQGgIwABAABAAEAKgAqAAIBAAEAABgAAMgIAADICMgAACjIAPQBAPwAAFgCAAAAAAAAAAEAAgAUAAAAFAAqAA==', 'base64')
+  assert.deepEqual([keysOf(tower, 'TWR1'), keysOf(crown, 'CRN1')], [['80064400320640c8'], ['80064400320640c8']])
+  assert.deepEqual([keysOf(twr(A, B, C), 'TWR1'), keysOf(crn(A, B), 'CRN1')], [[A, B, C], [A, B]])
+  const more = Buffer.from(crown)
+  more.writeUInt32LE(2, 4)
+  for (const [bytes, magic] of [[tower.subarray(0, -1), 'TWR1'], [Buffer.concat([crown, crown]), 'CRN1'], [more, 'CRN1'], [Buffer.concat([tower, crown]), 'TWR1'], [Buffer.from('CRN1\x01\0'), 'CRN1']]) assert.throws(() => keysOf(bytes, magic), /unsound/)
+  assert.throws(() => keysOf(tower, 'CRN1'), /expected a CRN1/)
+})
+
+test('towers and crowns share one skyline, and each is accounted for in it by its own key', (t) => {
+  const s = scratch(t), both = { towers: twr(B, C), crowns: crn(A) }
+  let n = 0
+  const read = (roofs, edit) => s.read(s.choose(`crown${n++}`, raised, edit, roofs))
+  const refused = (why, edit, roofs = both) => assert.throws(() => read(roofs, edit), why)
+  for (const roofs of [both, { crowns: crn(A, B, C) }, { towers: twr(A), crowns: crn(B, C) }]) assert.deepEqual([read(roofs).towers, read(roofs).same], [1, 1])
+  // Baked for other roofs, or for only one of the two sections.
+  refused(/other crowns/, (d) => { d.crowns = sha(crn(B)) })
+  refused(/other crowns/, (d) => { delete d.crowns })
+  refused(/other crowns/, (d, plan) => { delete plan.crowns })
+  refused(/other towers/, (d) => { delete d.towers })
+  refused(/other towers/, (d, plan) => { delete plan.towers })
+  refused(/towers it was baked from/, (d, plan) => { delete plan.towers; delete plan.crowns })
+  refused(/crowns changed since selection/, (d, plan) => { d.crowns = plan.crowns.sha256 = sha('another file') })
+  refused(/expected a CRN1/, () => {}, { towers: twr(B, C), crowns: twr(A) })
+  // One left out, one that is in neither, and one in both.
+  refused(/every selected tower/, (d) => { d.kept = {} })
+  refused(/every selected tower/, (d) => { d.same = [] }, { crowns: crn(A, B, C) })
+  refused(/every selected tower/, () => {}, { towers: twr(B, C), crowns: crn(A, key([9000, 9000, 9100, 9100])) })
+  refused(/selected twice/, () => {}, { towers: twr(A, B, C), crowns: crn(A) })
+  // Bytes that straddle a row are no building, though the file holds them.
+  const straddling = crn(A, B, C), id = straddling.readBigUInt64LE(9).toString(16).padStart(16, '0')
+  refused(/every selected tower/, (d) => { d.kept = { [id]: 'first view' } }, { crowns: straddling })
+  // A crown is held to its own box and number as any tower is.
+  refused(/does not change/, (d) => { d.tiles['0_0'].towers = [A, B]; d.numbers = { [A]: 1, [B]: 2 }; d.kept = {} }, { towers: twr(C), crowns: crn(A, B) })
+  refused(/not the release's tower/, (d) => { d.numbers = { [A]: 2 } })
+  refused(/outside the selected towers/, (d) => { d.tiles['0_0'].towers = [B]; d.numbers = { [B]: 2 }; d.kept = { [A]: 'first view' } }, { crowns: crn(A, B, C) })
 })
 
 const tree = (dir) => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const f = join(e.parentPath, e.name); return [f, `${sha(readFileSync(f))} ${statSync(f).mtimeNs}`] }))

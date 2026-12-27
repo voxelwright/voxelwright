@@ -1,4 +1,5 @@
-//! Measured terraces and shafts belonging to an ordinary survey building.
+//! Measured roofs and floor plans belonging to an ordinary survey building:
+//! level terraces and shafts, or a crown of sloped planes.
 //! The whole outline is fitted offline. Never infer a second roof from the
 //! smaller raster visible to a neighbouring tile.
 use super::building_rules::{PlanRecord, Tier, Tower};
@@ -7,14 +8,23 @@ use super::*;
 use std::mem::size_of_val;
 use std::rc::Rc;
 
-/// One shared set of tiers per measured building in this world. Repeating a
-/// survey row on several tiles does not copy rings or generate any storeys.
+/// One shared roof per measured building in this world. Repeating a survey
+/// row on several tiles does not copy rings or generate any storeys.
 #[derive(Default)]
 pub(super) struct Forms {
-    pub(super) towers: Vec<Rc<Shape>>,
+    towers: Vec<Rc<Shape>>,
+    crowns: Vec<Rc<crowns::Shape>>,
     pub(super) plans: Vec<PlanRecord>,
     #[cfg(feature = "offline-tools")]
     checked: std::collections::BTreeMap<(u64, bool), Option<Box<Rooms>>>,
+}
+
+/// A building has one or the other. Tiles, distant blocks and the release
+/// check treat both alike.
+#[derive(Clone)]
+enum Measured {
+    Tower(Rc<Shape>),
+    Crown(Rc<crowns::Shape>),
 }
 
 pub(super) struct Shape {
@@ -41,7 +51,7 @@ pub(super) struct Stack {
 }
 
 pub(super) struct Form {
-    tower: Option<Rc<Shape>>,
+    roof: Option<Measured>,
     rooms: Option<Box<Rooms>>,
 }
 
@@ -72,6 +82,16 @@ impl Rooms {
         }
         let door = entrance::Entrance::fit(b, own, row.floor, plan.entrance())?;
         Some(Self { plan, door })
+    }
+
+    /// A plan is fitted against one roof. Under another a low plane could
+    /// cut the hall or the stair, and then the building stays closed. Play,
+    /// the release check and the native copies all ask this.
+    pub(super) fn clears(&self, crown: &crowns::Shape) -> bool {
+        let plan = &self.plan;
+        let over = |floor| plan.floor_y(floor).map(|y| y + plan::CLEAR);
+        let (Some(hall), Some(stair)) = (over(0), over(plan.top_floor())) else { return false };
+        plan.hall_bounds().into_iter().all(|quad| crown.clears(quad, hall)) && crown.clears(plan.stair_bounds(), stair)
     }
 
     pub(super) fn inside(
@@ -141,6 +161,14 @@ impl Shape {
             high = [high[0].max(x), high[1].max(z)];
         }
         Self { source, sides, cap, low, high }
+    }
+
+    /// The middle of every shaft and its deck. A stair can stand there when
+    /// it would not fit below the podium.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn shafts(&self) -> Vec<([i32; 2], i32)> {
+        let middle = |s: &Band| [0, 1].map(|k| s.low[k] + (s.high[k] - s.low[k]) / 2);
+        self.sides.iter().zip(&self.source.tiers).skip(1).map(|(s, t)| (middle(s), t.top)).collect()
     }
 
     fn matches(&self, b: &Building, verts: &[[i32; 3]]) -> bool {
@@ -231,21 +259,92 @@ impl Shape {
     }
 }
 
+impl Measured {
+    /// The survey row it was made for.
+    fn key(&self) -> u64 {
+        match self {
+            Self::Tower(t) => t.source.key,
+            Self::Crown(c) => c.source.key,
+        }
+    }
+
+    fn root(&self) -> &[[i32; 3]] {
+        match self {
+            Self::Tower(t) => &t.source.root,
+            Self::Crown(c) => &c.source.root,
+        }
+    }
+
+    fn bounds(&self) -> ([i32; 2], [i32; 2]) {
+        match self {
+            Self::Tower(t) => (t.low, t.high),
+            Self::Crown(c) => (c.low, c.high),
+        }
+    }
+
+    fn cap(&self) -> i32 {
+        match self {
+            Self::Tower(t) => t.cap,
+            Self::Crown(c) => c.cap,
+        }
+    }
+
+    fn matches(&self, b: &Building, verts: &[[i32; 3]]) -> bool {
+        match self {
+            Self::Tower(t) => t.matches(b, verts),
+            Self::Crown(c) => c.matches(b.base, verts),
+        }
+    }
+
+    /// The roof over a column the outline has already claimed.
+    fn height(&self, x: i32, z: i32, size: i32) -> i32 {
+        match self {
+            Self::Tower(t) => t.stack(x, z, size).0,
+            Self::Crown(c) => c.elevation_at(x, z, size),
+        }
+    }
+}
+
 impl Forms {
-    pub(super) fn set_towers(&mut self, rows: Vec<Tower>) {
-        self.towers = rows.into_iter().map(|row| Rc::new(Shape::new(row))).collect();
+    /// False when a building has both kinds of roof. Neither may win quietly.
+    #[must_use]
+    pub(super) fn set_roofs(&mut self, towers: Vec<Tower>, crowns: Vec<crowns::Shape>) -> bool {
+        if !crowns::apart(&towers, &crowns) {
+            return false;
+        }
+        self.towers = towers.into_iter().map(|row| Rc::new(Shape::new(row))).collect();
+        self.crowns = crowns.into_iter().map(Rc::new).collect();
+        true
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.towers.is_empty() && self.plans.is_empty()
+        self.flat() && self.plans.is_empty()
+    }
+
+    /// Whether no building has a measured roof.
+    fn flat(&self) -> bool {
+        self.towers.is_empty() && self.crowns.is_empty()
     }
 
     pub(super) fn owns(&self, key: u64) -> bool {
-        self.tower(key).is_some() || self.plan(key).is_some()
+        self.roof(key).is_some() || self.plan(key).is_some()
+    }
+
+    fn roofs(&self) -> impl Iterator<Item = Measured> + '_ {
+        let towers = self.towers.iter().cloned().map(Measured::Tower);
+        towers.chain(self.crowns.iter().cloned().map(Measured::Crown))
     }
 
     fn plan(&self, key: u64) -> Option<&PlanRecord> {
         self.plans.binary_search_by_key(&key, |p| p.key).ok().map(|i| &self.plans[i])
+    }
+
+    fn roof(&self, key: u64) -> Option<Measured> {
+        if let Ok(i) = self.towers.binary_search_by_key(&key, |s| s.source.key) {
+            return Some(Measured::Tower(self.towers[i].clone()));
+        }
+        let i = self.crowns.binary_search_by_key(&key, |s| s.source.key).ok()?;
+        Some(Measured::Crown(self.crowns[i].clone()))
     }
 
     /// The survey boxes of planned buildings that come near a box, with room for the steps before a street door.
@@ -262,12 +361,10 @@ impl Forms {
         })
     }
 
-    fn tower(&self, key: u64) -> Option<&Rc<Shape>> {
-        self.towers.binary_search_by_key(&key, |s| s.source.key).ok().map(|i| &self.towers[i])
-    }
-
     pub(super) fn heap_bytes(&self) -> usize {
         self.towers.capacity() * size_of::<Rc<Shape>>()
+            + self.crowns.capacity() * size_of::<Rc<crowns::Shape>>()
+            + self.crowns.iter().map(|c| size_of::<crowns::Shape>() + c.heap_bytes()).sum::<usize>()
             + self.plans.capacity() * size_of::<PlanRecord>()
             + self
                 .towers
@@ -290,13 +387,30 @@ impl Forms {
 impl Building {
     /// Survey trim belongs to the ground outline. Above its terrace
     /// the smaller shafts have their own walls and their own windows.
-    pub(super) fn facade_top(&self, survey: i32) -> i32 {
-        self.tower().map_or(survey, |t| survey.min(t.source.tiers[0].top))
+    /// A crown can reach the street at one height on this side of the
+    /// building, by its corner in the tile, and at another on the next.
+    pub(super) fn facade_top(&self, corner: usize, survey: i32) -> i32 {
+        match self.form.as_ref().and_then(|f| f.roof.as_ref()) {
+            None => survey,
+            Some(Measured::Tower(t)) => survey.min(t.source.tiers[0].top),
+            Some(Measured::Crown(c)) => c.side_eave(corner - self.first).unwrap_or(survey),
+        }
     }
 
     #[inline]
     pub(super) fn tower(&self) -> Option<&Shape> {
-        self.form.as_ref()?.tower.as_deref()
+        match self.form.as_ref()?.roof.as_ref()? {
+            Measured::Tower(t) => Some(t),
+            Measured::Crown(_) => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn crown(&self) -> Option<&crowns::Shape> {
+        match self.form.as_ref()?.roof.as_ref()? {
+            Measured::Crown(c) => Some(c),
+            Measured::Tower(_) => None,
+        }
     }
 
     #[inline]
@@ -322,7 +436,7 @@ impl Building {
 pub(super) fn refresh_coarse() {
     STATE.with(|st| {
         let forms = st.forms.borrow();
-        if !forms.towers.is_empty() {
+        if !forms.flat() {
             for p in st.packs.borrow_mut().iter_mut() {
                 p.apply_coarse(&forms);
             }
@@ -333,28 +447,25 @@ pub(super) fn refresh_coarse() {
 impl Pack {
     fn apply_coarse(&mut self, forms: &Forms) {
         self.coarse_roofs.clear();
-        if self.tstep <= 5 || !self.buildings.is_empty() || forms.towers.is_empty() {
+        if self.tstep <= 5 || !self.buildings.is_empty() || forms.flat() {
             return;
         }
-        let overlaps = |s: &&Rc<Shape>| {
-            s.high[0] > self.tx0
-                && s.high[1] > self.tz0
-                && i64::from(s.low[0]) < i64::from(self.tx0) + i64::from(self.tw) * i64::from(self.tstep)
-                && i64::from(s.low[1]) < i64::from(self.tz0) + i64::from(self.tw) * i64::from(self.tstep)
+        let overlaps = |roof: &Measured| {
+            let (low, high) = roof.bounds();
+            high[0] > self.tx0
+                && high[1] > self.tz0
+                && i64::from(low[0]) < i64::from(self.tx0) + i64::from(self.tw) * i64::from(self.tstep)
+                && i64::from(low[1]) < i64::from(self.tz0) + i64::from(self.tw) * i64::from(self.tstep)
         };
-        let shapes: Vec<_> = forms.towers.iter().filter(overlaps).collect();
-        let towers: Vec<_> = shapes
+        let roofs: Vec<_> = forms.roofs().filter(overlaps).collect();
+        let towers: Vec<_> = roofs
             .iter()
-            .map(|s| CoarseTower {
-                key: s.source.key,
-                low: s.low,
-                high: s.high,
-                root: &s.source.root,
-                wall: 0,
-                tint: Some(grey(5)),
+            .map(|r| {
+                let (low, high) = r.bounds();
+                CoarseTower { key: r.key(), low, high, root: r.root(), wall: 0, tint: Some(grey(5)) }
             })
             .collect();
-        self.coarse_roofs = CoarseRoofs::from_state(self, &towers, |i, x, z| Some(shapes[i].stack(x, z, self.tstep).0));
+        self.coarse_roofs = CoarseRoofs::from_state(self, &towers, |i, x, z| Some(roofs[i].height(x, z, self.tstep)));
     }
 
     pub(super) fn mass(&self, x: i32, z: i32, g: i32, tint: u8) -> Option<(i32, u8, Kind)> {
@@ -389,20 +500,25 @@ impl Pack {
             }
             let key = crate::houses::record::key(b.low, b.high);
             let verts = &self.verts[b.first..b.first + b.count];
-            let tower = forms.tower(key);
-            if tower.is_some_and(|t| !t.matches(b, verts)) {
+            let roof = forms.roof(key);
+            if roof.as_ref().is_some_and(|r| !r.matches(b, verts)) {
                 continue;
             }
-            let rooms = forms.plan(key).and_then(|row| Rooms::fit(self, b, row)).map(Box::new);
+            let rooms = forms
+                .plan(key)
+                .and_then(|row| Rooms::fit(self, b, row))
+                .filter(|rooms| !matches!(&roof, Some(Measured::Crown(c)) if !rooms.clears(c)))
+                .map(Box::new);
             if let Some(floor) = rooms.as_ref().and_then(|r| r.plan.floor_y(0)) {
                 self.lowest_floor = Some(self.lowest_floor.map_or(floor, |low| low.min(floor)));
             }
-            if tower.is_none() && rooms.is_none() {
+            if roof.is_none() && rooms.is_none() {
                 continue;
             }
+            let cap = roof.as_ref().map(Measured::cap);
             let b = &mut self.buildings[bi];
-            b.form = Some(Box::new(Form { tower: tower.cloned(), rooms }));
-            let Some(tower) = tower else { continue };
+            b.form = Some(Box::new(Form { roof, rooms }));
+            let Some(cap) = cap else { continue };
             if self.bw <= 0 {
                 continue;
             }
@@ -411,7 +527,7 @@ impl Pack {
             for bz in block(b.low[1] - self.gz0 - OUT)..=block(b.high[1] - self.gz0 + OUT) {
                 for bx in block(b.low[0] - self.gx0 - OUT)..=block(b.high[0] - self.gx0 + OUT) {
                     let k = (bz * self.bw + bx) as usize;
-                    self.form_caps[k] = self.form_caps[k].max(tower.cap as i16);
+                    self.form_caps[k] = self.form_caps[k].max(cap as i16);
                 }
             }
         }
@@ -421,7 +537,7 @@ impl Pack {
 /// Build-only check on a disposable core. Read one real fine tile at a time,
 /// using the same clearances, site placement and final corners as play.
 /// Count a key once, but reject *any* incompatible copy, in any order.
-/// A mismatched neighbour after an HSE1 reshape must not lose its tower
+/// A mismatched neighbour after an HSE1 reshape must not lose its roof
 /// silently. A positive final count means selected rows have gone missing.
 #[cfg(feature = "offline-tools")]
 pub fn check_building_tile() -> i32 {
@@ -436,9 +552,11 @@ pub fn check_building_tile() -> i32 {
             }
             let key = crate::houses::record::key(b.low, b.high);
             // A measured roof and a plan can share a key. All copies of the
-            // roof use one set of tiers. The stair and door are fitted per
-            // copy, so the builder must compare the actual results too.
-            if forms.tower(key).is_some() && (b.tower().is_none() || tile.insert((key, false), None).is_some()) {
+            // roof use one shape. The stair and door are fitted per copy,
+            // so the builder must compare the actual results too.
+            if forms.roof(key).is_some()
+                && ((b.tower().is_none() && b.crown().is_none()) || tile.insert((key, false), None).is_some())
+            {
                 return -1;
             }
             if forms.plan(key).is_some() {
@@ -453,6 +571,6 @@ pub fn check_building_tile() -> i32 {
             }
         }
         forms.checked.extend(tile);
-        (forms.towers.len() + forms.plans.len() - forms.checked.len()) as i32
+        (forms.towers.len() + forms.crowns.len() + forms.plans.len() - forms.checked.len()) as i32
     })
 }
