@@ -363,6 +363,8 @@ cargo run --release --example crown_rules -- roofs out.crn1 < columns.txt
 
 The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engine/core/examples/crown_rules.rs) gives the text formats. The writer refuses a map with a missing, open or crossing wall, and any roof at or below the base. `check` compares every sample with the height the core reads and fails if any differ. `read` prints a section back as its rows. `roofs` gives the height over each column asked for, so an offline tool never has to work out a plane itself.
 
+`engine/core/examples/tower_crowns.rs` fits the crowns offline from the half-metre survey, and `tower_crowns.mjs` scores each fit against the roof the game draws today. The fitter weighs height misses against the length of the walls. A miss beyond the survey's 3 dm of noise weighs triple for the next 8 dm, so a deck, kerb or parapet a metre up keeps its own surface, while a stray return or a small scar does not get one. Among scattered returns beside a tall wall, the wall lands between the high and the low ones. Where the survey falls gradually down a whole façade there is no roof surface to find. Such a tower fails the hidden-patch check and keeps its survey roof.
+
 Near cells, collision, walking spans and distant blocks all take the crown's height. A selected crown attaches only to the building with its exact base and corners. Any other copy keeps its survey roof in play and fails the offline release check. The core follows four rules, and any other reader has to as well:
 
 - Ask for a height only where the building's own outline has claimed the column. Planes run on past the outline, over ground that can belong to a neighbour.
