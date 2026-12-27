@@ -152,4 +152,11 @@ test('a clock tick between loading and dropping tiles cannot take away the groun
   assert.equal(bay.releaseMakerTiles(core), 4, 'the last visit released all pins')
   await assert.rejects(streamGround({ ...bay, holds: () => false }, core, 0, 0), /did not stay/)
   assert.equal(bay.releaseMakerTiles(core), 4, 'a failed check also released its pins')
+  let tries = 0
+  core.bay_load = () => {
+    if (++tries === 2) throw new Error('one tile did not load')
+    return 0
+  }
+  await assert.rejects(visit(0), /did not come: failed/)
+  assert.equal(bay.releaseMakerTiles(core), 3, 'a partial load released the three tiles that came')
 })
