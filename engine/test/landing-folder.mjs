@@ -72,12 +72,21 @@ try {
     const put = (path, body) => { mkdirSync(join(out, path, '..'), { recursive: true }); writeFileSync(join(out, path), body) }
     const whole = { ...sideFiles, 'landmarks.bin': Buffer.from(landmarksBin()) }
     for (const [name, body] of Object.entries(whole)) put(`bay/${name}`, body)
-    put('bay/rules.bin', 'rules'); put('assets/view.js', ''); put('sf/current.json', '{}'); put(`sf/${rel}/manifest.json`, '{}'); put('sf/CREDITS.txt', 'credits')
+    const rulesSha256 = sha('rules'), staged = '{"release":"survey","manifest":"releases/survey/manifest.json"}\n'
+    put(`bay/rules-${rulesSha256}.bin`, 'rules'); put('assets/view.js', ''); put('sf/current.json', staged); put(`sf/${rel}/manifest.json`, '{}'); put('sf/CREDITS.txt', 'credits')
     // One square of no street, round an arrival in its middle.
     put('graphs/549.0_4180.0.json', JSON.stringify({ square: '549.0_4180.0', nodes: [], roads: [], junctions: [], crossings: [], pavements: [], kerbs: [], tracks: [] }))
     const manifest = { levels: [0, 1, 2].map((t) => ({ size: 2500 << (2 * t), tiles: {} })), ...(rebuilt && { buildings: { version: 1, ...boundTo(whole) } }) }
-    const realm = { id: 'sf', arrive: { at: [495000, 700, 695000] }, bay: { heroes: [] } }
-    writeLanding({ out, realm, scripts: { view: 'view.js', extras: 'view.js' }, pointer: { manifest: `${rel}/manifest.json` }, manifest, graphs, quality: 1 })
+    const pinned = { version: 1, release: 'r', manifest: `${rel}/manifest.json`, rulesSha256, ...(rebuilt && { buildings: 1 }) }
+    const realm = { id: 'sf', arrive: { at: [495000, 700, 695000] }, bay: { heroes: [] }, pinned }
+    const pointer = { ...pinned, offline: { objects: [{ path: 'whole-city-only' }] } }
+    writeLanding({ out, realm, scripts: { view: 'view.js', extras: 'view.js' }, pointer, manifest, graphs, quality: 1 })
+    const current = readFileSync(join(out, 'landing/current.json'), 'utf8')
+    if (rebuilt) {
+      const pin = JSON.parse(current)
+      check(pin.release === pinned.release && pin.manifest === pinned.manifest && existsSync(join(out, 'landing', pin.manifest)), 'the landing names the rebuilt manifest in its own folder')
+      check(pin.buildings === 1 && pin.rulesSha256 === rulesSha256 && !pin.offline, 'the landing names its own rules and offers no whole-city download')
+    } else check(current === staged, 'an ordinary landing still copies the staged pointer byte for byte')
     const at = join(out, 'landing'), told = JSON.parse(readFileSync(join(at, readdirSync(at).find((f) => /^view-.*\.json$/.test(f))), 'utf8')).realm.bay
     if (!rebuilt) { check(!('cut' in told), 'an ordinary city\'s says nothing of its files'); continue }
     const is = (name) => { const file = join(at, 'bay', name); return sha(existsSync(file) ? readFileSync(file) : brotliDecompressSync(readFileSync(`${file}.br`))) }

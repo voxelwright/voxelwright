@@ -250,6 +250,7 @@ a later ask gets it. A server reads it only when a page asks for it, and does no
 On a phone, where each landmark's detail loads as someone comes near, a tile under one waits for it. If the detail does not load, or the core
 refuses it, that ground is not made and is asked for again. An ordinary release draws the ground without the landmark, as before.
 A page also hashes the core it compiled and stops before it makes a world if that is neither of the two cores named here.
+The landing’s `current.json` names the rebuilt manifest and rules that its page uses. It omits the offline download list because the landing carries only part of the city.
 The landing shows a cut of the city, so its page record has a digest for each file as cut (`bay.cut`). It has them only in its own `bay/`, so a landing tab left open through an update can stop rather than show another cut. An ordinary
 release names none of this and loads as before.
 
