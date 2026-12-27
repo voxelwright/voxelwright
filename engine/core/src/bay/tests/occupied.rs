@@ -1,0 +1,116 @@
+//! A player, the streaming worker and the release builder must all find
+//! the same door and rooms, even when the tile predates the rules.
+use super::*;
+use building_rules::{PlanRecord, encode_plans, outline};
+
+fn survey() -> (Vec<u8>, PlanRecord) {
+    let mut raw = pack();
+    for height in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
+        height.copy_from_slice(&140i16.to_le_bytes());
+    }
+    let mut p = pack::read(&raw).unwrap();
+    p.apply_placement(&[]);
+    let b = &p.buildings[0];
+    let row = PlanRecord {
+        key: crate::houses::record::key(b.low, b.high),
+        outline: outline(&p.verts[b.first..b.first + b.count]),
+        floor: 140,
+        roof: 260,
+        core: None,
+    };
+    (raw, row)
+}
+
+fn stage(bytes: &[u8]) {
+    STATE.with(|st| *st.room.borrow_mut() = bytes.to_vec());
+}
+
+fn rules(bytes: &[u8]) -> i32 {
+    stage(bytes);
+    load_rules()
+}
+
+fn read(x: i32, y: i32, z: i32) -> Kind {
+    let cell = kind_single(x, y, z);
+    assert_eq!(kind_single_paged(x, y, z), cell, "worker disagrees at {x} {y} {z}");
+    assert_eq!(solid_single(x, y, z), cell != 0, "collision disagrees at {x} {y} {z}");
+    cell
+}
+
+#[test]
+fn doors_floors_and_clear_glass_survive_tile_order_and_rollback() {
+    reset();
+    let (raw, plan) = survey();
+    let plain = PlaceRules::default().encode_wrl1();
+    let plans = encode_plans(&[plan]).unwrap();
+    let on = [plain.as_slice(), &plans].concat();
+    let mut reference = None;
+    for (first, cooked) in [(false, false), (true, false), (false, true), (true, true)] {
+        reset();
+        if first {
+            assert_eq!(rules(&on), 0);
+        }
+        stage(&raw);
+        if cooked {
+            assert!(cook(true) > 0);
+            STATE.with(|st| *st.room.borrow_mut() = st.cooked.borrow().clone());
+        }
+        assert_eq!(load(), 1);
+        if !first {
+            assert_ne!(read(300, 151, 220), 0);
+            assert_eq!(rules(&on), 0);
+        }
+        let (route, floors) = STATE.with(|st| {
+            let packs = st.packs.borrow();
+            let rooms = packs[0].buildings[0].rooms().expect("design missing on the occupied tile");
+            let p = &rooms.plan;
+            (p.route(), (0..=p.top_floor()).map(|i| p.floor_y(i).unwrap()).collect::<Vec<_>>())
+        });
+        assert!(floors.len() >= 3);
+        let [x, z] = route[0];
+        for dz in -6..=20 {
+            for dy in 1..=21 {
+                assert_eq!(read(x, 140 + dy, z + dz), 0, "blocked entrance at {dy} {dz}");
+            }
+        }
+        let [u, v] = route[2];
+        for y in floors {
+            assert_ne!(read(u, y, v), 0);
+            for h in 1..=20 {
+                assert_eq!(read(u, y + h, v), 0, "blocked landing at floor {y}");
+            }
+        }
+        let mut wall = Vec::new();
+        for (x, depth) in (208..392).flat_map(|x| (0..3).map(move |d| (x, d))) {
+            for y in (174..246).step_by(2) {
+                let k = read(x, y, 200 + depth);
+                assert!(material(k) != GLASS || !(242..=247).contains(&(k >> 8)), "printed room on a real pane");
+                wall.push(k);
+            }
+        }
+        assert!(wall.iter().any(|&k| material(k) == GLASS));
+        assert_eq!(&wall, reference.get_or_insert_with(|| wall.clone()));
+        assert_eq!(rules(&[on.as_slice(), &plans].concat()), -1);
+        assert_eq!(read(300, 151, 220), 0);
+        assert_eq!(rules(&plain), 0);
+        assert_ne!(read(300, 151, 220), 0);
+        assert!(!STATE.with(|st| st.packs.borrow()[0].buildings[0].has_rooms()));
+    }
+    reset();
+}
+
+#[test]
+#[cfg(feature = "offline-tools")]
+fn a_copy_with_a_different_entrance_edge_fails_before_release() {
+    reset();
+    let (mut raw, plan) = survey();
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[plan]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    stage(&raw);
+    assert_eq!(check_building_tile(), 0);
+    let flags = 64 + 65 * 65 * 2 + 128 * 128 * 4 + 24 + 8;
+    raw[flags] ^= 2;
+    stage(&raw);
+    assert_eq!(check_building_tile(), -1);
+    reset();
+}

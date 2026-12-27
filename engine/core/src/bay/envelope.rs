@@ -1,7 +1,7 @@
 //! Measured terraces and shafts belonging to an ordinary survey building.
 //! The whole outline is fitted offline. Never infer a second roof from the
 //! smaller raster visible to a neighbouring tile.
-use super::building_rules::{Tier, Tower};
+use super::building_rules::{PlanRecord, Tier, Tower};
 use super::coarse_roofs::{CoarseRoofs, CoarseTower};
 use super::*;
 use std::mem::size_of_val;
@@ -12,8 +12,9 @@ use std::rc::Rc;
 #[derive(Default)]
 pub(super) struct Forms {
     pub(super) towers: Vec<Rc<Shape>>,
+    pub(super) plans: Vec<PlanRecord>,
     #[cfg(feature = "offline-tools")]
-    checked: std::collections::BTreeSet<u64>,
+    checked: std::collections::BTreeSet<(u64, bool)>,
 }
 
 pub(super) struct Shape {
@@ -40,7 +41,69 @@ pub(super) struct Stack {
 }
 
 pub(super) struct Form {
-    pub(super) tower: Rc<Shape>,
+    tower: Option<Rc<Shape>>,
+    rooms: Option<Box<Rooms>>,
+}
+
+/// One entrance and a repeating floor plan per resident footprint.
+/// No voxel arrays, room list or per-storey memory.
+pub(super) struct Rooms {
+    pub(super) plan: plan::Plan,
+    pub(super) door: entrance::Entrance,
+}
+
+impl Rooms {
+    pub(super) fn fit(pack: &Pack, b: &Building, row: &PlanRecord) -> Option<Self> {
+        let own = &pack.verts[b.first..b.first + b.count];
+        if b.special != 0
+            || b.ground_floor == 1
+            || !pack.segments_for(b.first, b.count).is_empty()
+            || building_rules::outline(own) != row.outline
+        {
+            return None;
+        }
+        let plan = plan::fit(b, own, row.floor, row.roof, row.core)?;
+        let (edge, [x, z]) = plan.entrance();
+        let mut probe = pack.probe(b, x, z);
+        frontage::fit(pack, b, &mut probe);
+        if probe.side as usize != b.first + edge || !plan.matches_front(b, &probe) {
+            return None;
+        }
+        let door = entrance::Entrance::fit(b, own, row.floor, plan.entrance())?;
+        Some(Self { plan, door })
+    }
+
+    pub(super) fn inside(
+        &self,
+        b: &Building,
+        p: &Probe,
+        x: i32,
+        y: i32,
+        z: i32,
+        size: i32,
+        ground: i32,
+        roof: i32,
+    ) -> Option<Kind> {
+        if size != 1 {
+            return None;
+        }
+        if let Some(k) = self.door.cell(p, x, y, z, size, ground) {
+            return Some(k);
+        }
+        // An existing recessed stoop can be deeper than a wall. Preserve
+        // its back unless this entrance deliberately replaces it.
+        if p.far < 12.
+            && p.shop.is_none()
+            && (p.looks >> 24) & 8 != 0
+            && !self.door.covers(p.side, [p.along; 2], [y; 2])
+        {
+            let entry = p.house.steps.or(p.house.threshold).map_or(ground, |g| b.base + g);
+            if let Some(k) = stoop_alcove(b, p, roof - entry, y - entry, p.far, 1) {
+                return Some(k);
+            }
+        }
+        self.plan.cell(x, y, z, size, p.far)
+    }
 }
 
 impl Band {
@@ -168,11 +231,15 @@ impl Forms {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.towers.is_empty()
+        self.towers.is_empty() && self.plans.is_empty()
     }
 
     pub(super) fn owns(&self, key: u64) -> bool {
-        self.tower(key).is_some()
+        self.tower(key).is_some() || self.plan(key).is_some()
+    }
+
+    fn plan(&self, key: u64) -> Option<&PlanRecord> {
+        self.plans.binary_search_by_key(&key, |p| p.key).ok().map(|i| &self.plans[i])
     }
 
     fn tower(&self, key: u64) -> Option<&Rc<Shape>> {
@@ -181,6 +248,7 @@ impl Forms {
 
     pub(super) fn heap_bytes(&self) -> usize {
         self.towers.capacity() * size_of::<Rc<Shape>>()
+            + self.plans.capacity() * size_of::<PlanRecord>()
             + self
                 .towers
                 .iter()
@@ -208,7 +276,17 @@ impl Building {
 
     #[inline]
     pub(super) fn tower(&self) -> Option<&Shape> {
-        self.form.as_ref().map(|form| form.tower.as_ref())
+        self.form.as_ref()?.tower.as_deref()
+    }
+
+    #[inline]
+    pub(super) fn rooms(&self) -> Option<&Rooms> {
+        self.form.as_ref()?.rooms.as_deref()
+    }
+
+    #[inline]
+    pub(super) fn has_rooms(&self) -> bool {
+        self.rooms().is_some()
     }
 }
 
@@ -275,15 +353,25 @@ impl Pack {
     pub(super) fn apply_forms(&mut self, forms: &Forms) {
         self.form_caps.clear();
         self.apply_coarse(forms);
-        for b in &mut self.buildings {
-            b.form = None;
+        for bi in 0..self.buildings.len() {
+            self.buildings[bi].form = None;
+            let b = &self.buildings[bi];
             if !b.stands() || matches!(b.special, 1 | 2) || forms.is_empty() {
                 continue;
             }
             let key = crate::houses::record::key(b.low, b.high);
             let verts = &self.verts[b.first..b.first + b.count];
-            let Some(tower) = forms.tower(key).filter(|s| s.matches(b, verts)) else { continue };
-            b.form = Some(Box::new(Form { tower: Rc::clone(tower) }));
+            let tower = forms.tower(key);
+            if tower.is_some_and(|t| !t.matches(b, verts)) {
+                continue;
+            }
+            let rooms = forms.plan(key).and_then(|row| Rooms::fit(self, b, row)).map(Box::new);
+            if tower.is_none() && rooms.is_none() {
+                continue;
+            }
+            let b = &mut self.buildings[bi];
+            b.form = Some(Box::new(Form { tower: tower.cloned(), rooms }));
+            let Some(tower) = tower else { continue };
             if self.bw <= 0 {
                 continue;
             }
@@ -313,11 +401,17 @@ pub fn check_building_tile() -> i32 {
         let mut tile = std::collections::BTreeSet::new();
         for b in &pack.buildings {
             let key = crate::houses::record::key(b.low, b.high);
-            if forms.owns(key) && (b.tower().is_none() || !tile.insert(key)) {
-                return -1;
+            // The same key may carry both a measured roof and a plan.
+            for (room, selected, applied) in [
+                (false, forms.tower(key).is_some(), b.tower().is_some()),
+                (true, forms.plan(key).is_some(), b.has_rooms()),
+            ] {
+                if selected && (!applied || !tile.insert((key, room))) {
+                    return -1;
+                }
             }
         }
         forms.checked.extend(tile);
-        (forms.towers.len() - forms.checked.len()) as i32
+        (forms.towers.len() + forms.plans.len() - forms.checked.len()) as i32
     })
 }

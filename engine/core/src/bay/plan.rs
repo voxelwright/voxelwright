@@ -118,7 +118,6 @@ fn levels(b: &Building, front: &Probe, ground: i32, roof: i32) -> Option<(i32, i
 
 /// Use only this building's vertex slice, starting at local side zero.
 /// A supplied stair centre is binding. The caller checks local roof heights.
-#[cfg_attr(not(test), allow(dead_code))] // Dormant until the query opts in.
 pub(super) fn fit(
     b: &Building,
     verts: &[[i32; 3]],
@@ -270,14 +269,20 @@ fn layout(
     ))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Plan {
+    /// Number of partitioned rooms on a complete floor.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn room_count(&self) -> usize {
+        self.front.into_iter().chain(self.rear).sum::<i32>() as usize
+    }
+
     /// The vertex flags include the edge eave but not the resolved shop
     /// belt or house lintel. Check a decorated probe before accepting it.
     pub(super) fn matches_front(&self, b: &Building, front: &Probe) -> bool {
         levels(b, front, self.ground, self.roof) == Some((self.first, self.pitch, self.top))
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn top_floor(&self) -> i32 {
         self.top
     }
@@ -298,12 +303,14 @@ impl Plan {
         )
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn stair_centre(&self) -> [i32; 2] {
         self.frame.column(0., self.run as f64 * 0.5)
     }
 
     /// Padded rectangle around both landings and the flights in world dm.
     /// The caller checks the entire enclosed area against local setbacks.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn stair_bounds(&self) -> [[f64; 2]; 4] {
         let back = self.run as f64 + 19.;
         [
@@ -316,6 +323,7 @@ impl Plan {
 
     /// Follow on foot from the door through the ground hall. Repeat points
     /// 2..=6 for each ascent. Each lane reaches the same half-landing.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn route(&self) -> [[i32; 2]; 7] {
         let turn = self.run as f64 + 7.;
         let at = |u, d| self.frame.column(u, d);
@@ -417,6 +425,7 @@ mod tests {
     fn building() -> Building {
         Building {
             first: 71,
+            form: None,
             count: 4,
             wall: kind(PLASTER, grey(4)),
             trim: kind(CONCRETE, grey(3)),

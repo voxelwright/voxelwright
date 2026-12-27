@@ -1736,6 +1736,7 @@ impl Pack {
             + self.form_caps.capacity() * 2
             + self.coarse_roofs.heap_bytes()
             + self.buildings.iter().filter(|b| b.form.is_some()).count() * size_of::<envelope::Form>()
+            + self.buildings.iter().filter(|b| b.has_rooms()).count() * size_of::<envelope::Rooms>()
             + self.roofs.capacity() * std::mem::size_of::<FittedRoof>()
             + self.roof_boxes.capacity() * std::mem::size_of::<RoofBox>()
     }

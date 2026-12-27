@@ -56,7 +56,6 @@ impl Entrance {
     /// `verts` are the building's own, from local side zero. `floor` is the last
     /// solid cell of the ground floor, `door` a local side and the first column
     /// inside it. None is no safe way in: leave the whole building closed.
-    #[cfg_attr(not(test), allow(dead_code))] // Dormant until the query opts in.
     pub(super) fn fit(b: &Building, verts: &[[i32; 3]], floor: i32, door: (usize, [i32; 2])) -> Option<Self> {
         let (side, column) = door;
         let ring = verts.iter().position(|v| v[2] & 4 != 0).map_or(verts.len(), |i| i + 1);
@@ -191,7 +190,7 @@ impl Entrance {
     /// is None on a road, in a trunk or a fixture, off the map and wherever another
     /// building has the column, also in the wall: survey outlines overlap. It is
     /// asked from there to a metre past the porch. No step may pass 20 cm.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn connects(&self, walk: impl Fn(i32, i32) -> Option<i32>) -> bool {
         let far = self.reach + 10.0;
         let r = far.hypot(CASING).ceil() as i32 + 3;
@@ -234,7 +233,6 @@ impl Entrance {
 
     /// Whether something painted or hung on side `side` of the pack, from `along[0]`
     /// to `along[1]` and between two rows, lies on the door or on what it replaced.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn covers(&self, side: u32, along: [f32; 2], rows: [i32; 2]) -> bool {
         let [lo, hi] = along.map(|u| u - self.start);
         let hits = |a: f32, c: f32, top: i32| side == self.side && lo < c && hi > a && rows[0] <= top;
@@ -249,7 +247,6 @@ impl Entrance {
     /// `y` is the cell's middle and `ground` the last solid cell of the terrain or,
     /// outside, of the pavement with its kerb. Some(0) is air and None the ordinary
     /// building. Only at 10 cm: a coarser cell keeps the whole front.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn cell(&self, p: &Probe, x: i32, y: i32, z: i32, size: i32, ground: i32) -> Option<Kind> {
         if size != 1 || y <= ground || p.far >= if p.inside { WALL } else { self.reach } {
             return None;
@@ -427,7 +424,7 @@ mod tests {
                     let old = || {
                         let entry = p.house.steps.or(p.house.threshold).map_or(c.g, |g| b.base + g);
                         (p.looks >> 24 & 8 != 0 && !door.covers(p.side, [p.along; 2], [y; 2]))
-                            .then(|| stoop_alcove(b, p, roof - entry, y - entry, p.far, 1))?
+                            .then(|| stoop_alcove(b, p, roof.roof - entry, y - entry, p.far, 1))?
                     };
                     let h = y - self.floor;
                     old().or((p.far >= WALL && (0..=24).contains(&h)).then_some(if h % 24 == 0 { DECK } else { 0 }))

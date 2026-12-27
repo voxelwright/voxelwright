@@ -3273,7 +3273,9 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
             let cell = if mid > *roof {
                 0
             } else if let Some(tower) = b.tower().filter(|tower| mid > tower.source.tiers[0].top) {
-                tower.surface(b, *stack, x, mid, z, size, *roof).unwrap_or_else(|| wall_at(b, mid - c.g))
+                tower.surface(b, *stack, x, mid, z, size, *roof)
+                    .or_else(|| b.rooms()?.plan.cell(x, mid, z, size, f32::MAX))
+                    .unwrap_or_else(|| wall_at(b, mid - c.g))
             } else if mid > *roof - size || on_roof_slope {
                 if material(b.wall) == GLASS {
                     kind(GLASS, colour(14, 7))
@@ -3282,6 +3284,8 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 } else {
                     kind(ROOFING, style_c_deck(*tint, b, p.far, size))
                 }
+            } else if let Some(cell) = b.rooms().and_then(|r| r.inside(b, p, x, mid, z, size, c.g, *roof)) {
+                cell
             } else if let Some(form) = tower_base(b, p, mid - c.g, size) {
                 form
             } else if size <= 2 && p.shop.is_none() && p.far < 12.0 && mid - c.g <= 32 && (p.looks >> 24) & 8 != 0 {
@@ -3326,6 +3330,9 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
             let detail = p.looks >> 24;
             let street_y = mid - c.g;
             let on_road = material(c.ground) == ASPHALT || (c.kerb == 0 && material(c.ground) == STEEL);
+            if !on_road && let Some(cell) = b.rooms().and_then(|r| r.door.cell(p, x, mid, z, size, c.g + c.kerb)) {
+                return if cell == 0 { foliage() } else { cell };
+            }
             // Recessed residential entry portal surround (overhead portico hood + flanking pilasters + flush
             // 20 cm doorstep threshold — never intruding into navigable sidewalks or road carriageways, #834).
             if size <= 2 && detail & 8 != 0 && !on_road {

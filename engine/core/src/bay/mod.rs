@@ -5,6 +5,8 @@
 //! (`WRL1`), and streamed landmarks (`LND1`) anchored around a Place's local `(0, 0, 0)` origin
 //! (with optional geo-projection baseline translation via `world_source::PlaceOriginFrame`).
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod admission;
 mod booms;
 pub mod building_rules;
 mod coarse_roofs;
