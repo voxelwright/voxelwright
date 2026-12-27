@@ -125,8 +125,29 @@ fn sha256(bytes: &[u8]) -> io::Result<String> {
     }
 }
 
-/// The manifests of the releases that the tiles come from.
-type Releases = BTreeMap<PathBuf, String>;
+type TileList = BTreeMap<String, String>;
+type Releases = BTreeMap<PathBuf, TileList>;
+
+/// Use the same JSON reader as the public street extract. The tiles can
+/// be in any order, as can the fields of each tile. No JSON reader or
+/// dependency is added to the game.
+fn tile_list(manifest: &Path) -> Result<TileList, Box<dyn std::error::Error>> {
+    let out = Command::new("python3")
+        .args(["-I", "-B", "-c", include_str!("fit_tiles.py")])
+        .arg(manifest)
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("cannot read {}: {}", manifest.display(), String::from_utf8_lossy(&out.stderr)).into());
+    }
+    let mut tiles = TileList::new();
+    for line in std::str::from_utf8(&out.stdout)?.lines() {
+        let (name, digest) = line.split_once(' ').ok_or("invalid tile entry")?;
+        if tiles.insert(name.to_owned(), digest.to_owned()).is_some() {
+            return Err("duplicate tile entry".into());
+        }
+    }
+    Ok(tiles)
+}
 
 /// A tile of a release as its manifest promises it, or `None` for one that the
 /// release does not have. A tile that is only missing here is an error: the
@@ -135,26 +156,22 @@ fn pinned(releases: &mut Releases, path: &Path) -> Result<Option<Vec<u8>>, Box<d
     let shown = path.display();
     let root = path.ancestors().nth(3).filter(|root| path.strip_prefix(root).is_ok_and(|p| p.starts_with("tiles/0")));
     let root = root.ok_or_else(|| format!("{shown} is not in tiles/0 of a release"))?;
-    let manifest = match releases.entry(root.into()) {
+    if releases.keys().next().is_some_and(|known| known != root) {
+        return Err("yard survey mixes tiles from different releases".into());
+    }
+    let tiles = match releases.entry(root.into()) {
         Entry::Occupied(known) => known.into_mut(),
-        Entry::Vacant(slot) => {
-            let file = root.join("manifest.json");
-            slot.insert(fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?)
-        }
+        Entry::Vacant(slot) => slot.insert(tile_list(&root.join("manifest.json"))?),
     };
     let name = path.file_name().and_then(|name| name.to_str()).ok_or("tile name")?;
-    // The writer sorts the fields and adds no spaces. Any other form finds
-    // nothing, and then the tile that is here has no digest.
-    let field = format!("\"path\":\"tiles/0/{name}\",\"sha256\":\"");
-    let mut found = manifest.match_indices(&field).map(|(at, _)| manifest.get(at + field.len()..at + field.len() + 64));
-    let want = match (found.next(), found.next()) {
-        (None, _) if path.try_exists()? => return Err(format!("{shown} is not in the manifest").into()),
-        (None, _) => return Ok(None),
-        (Some(Some(want)), None) => want,
-        _ => return Err(format!("the manifest is not clear about {shown}").into()),
+    let Some(want) = tiles.get(name) else {
+        if path.try_exists()? {
+            return Err(format!("{shown} is not in the manifest").into());
+        }
+        return Ok(None);
     };
     let bytes = fs::read(path).map_err(|e| format!("{shown}: {e}"))?;
-    if sha256(&bytes)? != want {
+    if sha256(&bytes)? != *want {
         return Err(format!("{shown} is not the tile in the manifest").into());
     }
     Ok(Some(bytes))
@@ -205,6 +222,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // reader this binary contains, without relying on a manually advanced version or on the source path at build time.
         for (path, built) in [
             ("examples/fit_rooms.rs", include_str!("fit_rooms.rs")),
+            ("examples/fit_tiles.py", include_str!("fit_tiles.py")),
             ("src/bay/approach.rs", include_str!("../src/bay/approach.rs")),
             ("src/bay/admission.rs", include_str!("../src/bay/admission.rs")),
             ("src/bay/plan.rs", include_str!("../src/bay/plan.rs")),
@@ -372,14 +390,27 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let tile = |name: &str, sha: &str| format!(r#""{name}":{{"bytes":3,"path":"tiles/0/{name}.bay","sha256":"{sha}"}}"#);
         let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        let tiles = [tile("1_2", abc), tile("1_3", abc), tile("1_4", abc)].join(",");
-        fs::write(root.join("manifest.json"), format!(r#"{{"levels":[{{"tiles":{{{tiles}}}}}]}}"#)).unwrap();
+        // A space in just the missing tile used to make it disappear
+        // from the survey even though it is listed in the same manifest.
+        let missing = tile("1_4", abc).replace(",\"sha256", ", \"sha256");
+        let tiles = [tile("1_2", abc), tile("1_3", abc), missing].join(",");
+        let manifest = |entries: &str| format!(r#"{{"levels":[{{"level":0,"tiles":{{{entries}}}}}]}}"#);
+        fs::write(root.join("manifest.json"), manifest(&tiles)).unwrap();
         for (name, bytes) in [("1_2", "abc"), ("1_3", "abd"), ("1_5", "abc")] {
             fs::write(folder.join(name).with_extension("bay"), bytes).unwrap();
         }
         let read = |path: PathBuf| pinned(&mut Releases::new(), &path).map_err(|e| e.to_string());
         let got = ["1_2", "1_3", "1_4", "1_5", "1_6"].map(|name| read(folder.join(name).with_extension("bay")));
         let elsewhere = read(root.join("1_2.bay"));
+        let mut seen = Releases::new();
+        let original = pinned(&mut seen, &folder.join("1_2.bay")).unwrap();
+        let mixed = pinned(&mut seen, &root.join("other/tiles/0/1_2.bay"));
+        assert!(original.is_some());
+        assert!(mixed.unwrap_err().to_string().contains("different releases"));
+        fs::write(root.join("manifest.json"), manifest(&format!("{tiles},{tiles}"))).unwrap();
+        assert!(read(folder.join("1_2.bay")).is_err(), "repeated fields");
+        fs::write(root.join("manifest.json"), manifest(&tiles.replace("tiles/0/1_4", "tiles/0/0_0"))).unwrap();
+        assert!(read(folder.join("1_2.bay")).is_err(), "misplaced neighbour");
         fs::remove_file(root.join("manifest.json")).unwrap();
         let unpinned = read(folder.join("1_2.bay"));
         fs::remove_dir_all(&root).unwrap();
