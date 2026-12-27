@@ -2,6 +2,7 @@
 //! The shop floor follows the pavement in level sections. The flats above it still
 //! line up with the rest of the building, even where a hill buries the first storey.
 
+use super::entrance::Entrance;
 use super::segments::{self, Family, Use};
 use super::{BayForm, Building, Pack, Probe, RoofEdge, STATE, window_glass};
 use crate::arch::{self, VictorianPalette};
@@ -986,6 +987,122 @@ const fn city_ordinal(category: u32, edge_rel: u32, sub: u32) -> u32 {
     (category << 28) | ((edge_rel & 0x0FFF) << 16) | (sub & 0xFFFF)
 }
 
+/// The street door of a building whose rooms are open, for what is drawn or hung on its walls. The facade was laid out
+/// before the door was cut, so each piece asks here whether the wall it belongs to is still there (#2580). The answers
+/// are read from the entrance's own cells. Distances run along the edge from its first vertex.
+pub(super) struct Doorway<'a> {
+    pack: &'a Pack,
+    b: &'a Building,
+    door: &'a Entrance,
+    pub(super) edge: usize,
+    from: [f64; 2],
+    along: [f64; 2],
+    out: [f64; 2],
+    long: f32,
+    /// The clear way between the casings, and from the floor to the lintel.
+    way: [f32; 2],
+    rows: [f32; 2],
+}
+
+impl<'a> Doorway<'a> {
+    pub(super) fn of(pack: &'a Pack, b: &'a Building) -> Option<Self> {
+        let rooms = b.rooms()?;
+        let (side, column) = rooms.plan.entrance();
+        let floor = rooms.plan.floor_y(0)?;
+        let edge = b.first + side;
+        let a = pack.verts[edge];
+        // The door is always on the outer ring, which comes first.
+        let c = pack.verts[if a[2] & 4 != 0 || side + 1 == b.count { b.first } else { edge + 1 }];
+        let long = f64::from(c[0] - a[0]).hypot(f64::from(c[1] - a[1]));
+        if long < 1.0 {
+            return None;
+        }
+        let along = [f64::from(c[0] - a[0]) / long, f64::from(c[1] - a[1]) / long];
+        let inner = [0, 1].map(|i| f64::from(column[i]) + 0.5 - f64::from(a[i]));
+        let turn = if inner[0] * along[1] - inner[1] * along[0] > 0.0 { -1.0 } else { 1.0 };
+        let mut this = Self {
+            pack, b, door: &rooms.door, edge, along, out: [along[1] * turn, -along[0] * turn],
+            from: [f64::from(a[0]), f64::from(a[1])], long: long as f32,
+            way: [f32::MAX, f32::MIN], rows: [(floor + 1) as f32; 2],
+        };
+        let middle = (inner[0] * along[0] + inner[1] * along[1]) as f32;
+        // Of all the cells in the wall itself only the clear way is air. Terrain may lie one row over the floor.
+        let open = |u: f32, y: i32| {
+            let (p, x, z) = this.column(u);
+            (this.door.cell(&p, x, y, z, 1, floor) == Some(0)).then(|| {
+                ((f64::from(x) + 0.5 - this.from[0]) * along[0] + (f64::from(z) + 0.5 - this.from[1]) * along[1]) as f32
+            })
+        };
+        let mut way = this.way;
+        for u in (-20..=20).filter_map(|n| open(middle + n as f32 * 0.5, floor + 2)) {
+            way = [way[0].min(u - 0.5), way[1].max(u + 0.5)];
+        }
+        let head = (floor + 2..floor + 64).find(|&y| open(middle, y).is_none())?;
+        this.way = way;
+        this.rows[1] = head as f32;
+        (way[0] < way[1]).then_some(this)
+    }
+
+    /// The column a cell behind the face of the wall, as the facade would sample it.
+    fn column(&self, u: f32) -> (Probe, i32, i32) {
+        let at = [0, 1].map(|i| self.from[i] + self.along[i] * f64::from(u));
+        let [x, z] = [0, 1].map(|i| (at[i] - self.out[i]).floor() as i32);
+        let p = Probe {
+            inside: true, far: 1.0, along: u, round: u, long: self.long, looks: self.pack.verts[self.edge][2],
+            side: self.edge as u32, on: at.map(|v| v as f32), ..Default::default()
+        };
+        (p, x, z)
+    }
+
+    /// Whether the entrance took any of the painted wall across `lane` at row `y`, or at the first row over the
+    /// ground where `y` is buried. It takes whole openings from their foot up, so one low row answers for each.
+    pub(super) fn took(&self, lane: [f32; 2], y: i32) -> bool {
+        // `covers` allows for the height of the hood that hung there. The cells say where the wall is whole again.
+        if !self.door.covers(self.edge as u32, lane, [y; 2]) {
+            return false;
+        }
+        let steps = (lane[1] - lane[0]).ceil().max(1.0) as i32;
+        (0..=steps).map(|n| lane[0] + (lane[1] - lane[0]) * n as f32 / steps as f32).any(|u| {
+            if !(0.0..=self.long).contains(&u) {
+                return false;
+            }
+            let (mut p, x, z) = self.column(u);
+            fit(self.pack, self.b, &mut p);
+            let ground = self.pack.ground(x, z);
+            self.door.cell(&p, x, y.max(ground + 1), z, 1, ground).is_some()
+        })
+    }
+
+    /// The first row from `y` up where the wall across `lane` is as it was.
+    pub(super) fn above(&self, lane: [f32; 2], mut y: i32) -> i32 {
+        while self.took(lane, y) {
+            y += 1;
+        }
+        y
+    }
+
+    /// Whether something in front of the wall reaches into the clear way.
+    pub(super) fn blocked(&self, lane: [f32; 2], rows: [f32; 2]) -> bool {
+        lane[0] < self.way[1] && lane[1] > self.way[0] && rows[0] < self.rows[1] && rows[1] > self.rows[0]
+    }
+
+    /// The part of the edge a level course gives up: the clear way and two cells of casing.
+    pub(super) fn gap(&self) -> [f32; 2] {
+        [self.way[0] - 2.0, self.way[1] + 2.0]
+    }
+
+    /// Where a face at `at` lies along this wall and which way the edge runs across it, seen from the street.
+    /// None on any other wall.
+    pub(super) fn place(&self, at: [f64; 2], n: [f32; 2]) -> Option<(f32, f32)> {
+        let v = [at[0] - self.from[0], at[1] - self.from[1]];
+        let n = n.map(f64::from);
+        let depth = v[0] * self.out[0] + v[1] * self.out[1];
+        (n[0] * self.out[0] + n[1] * self.out[1] > 0.5 && (-4.0..15.0).contains(&depth)).then(|| {
+            ((v[0] * self.along[0] + v[1] * self.along[1]) as f32, (n[1] * self.along[0] - n[0] * self.along[1]) as f32)
+        })
+    }
+}
+
 /// Synchronizes all city-wide SF frontage fittings (fire escapes, balconets, stoop railings,
 /// and architectural brackets) from currently loaded fine Bay packs into `fittings::STORE`.
 pub(crate) fn sync_fittings() {
@@ -1034,6 +1151,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<(CityPart, PlacedFit
             continue;
         }
         let bkey = building_key(b);
+        let doorway = Doorway::of(pack, b);
         let end = b.first + b.count;
         let mut ring_start = b.first;
         while ring_start < end {
@@ -1111,6 +1229,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<(CityPart, PlacedFit
                     edge: edge_rel, category, slot,
                 };
                 let mid_p = probe_at(long * 0.5);
+                let door = doorway.as_ref().filter(|d| d.edge == edge);
 
                 // 1. Fire escapes (one independent fitting per storey so losing one storey leaves others standing).
                 if detail & 32 != 0 && top > b.storey + 15 {
@@ -1136,6 +1255,12 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<(CityPart, PlacedFit
                         let anchor_half = (half.floor() as i16 - 1).clamp(2, 14);
                         let rise_q = (b.storey.min(60) * 4) as i16;
                         let mass = (width_cells as u16 * 6).clamp(90, 240);
+                        // A landing with its corbels and rail. The stair down from it ends on the landing below.
+                        let clear = |landing: i32| {
+                            let y = (b.base + landing) as f32;
+                            let side = f32::from(width_cells) * 0.5;
+                            !door.is_some_and(|d| d.blocked([centre - side, centre + side], [y - 2.0, y + 10.0]))
+                        };
                         let shifted_esc = b.traits.floors >= 2 && b.traits.upper_base > 0;
                         let mut k = if shifted_esc { 0i32 } else { 1i32 };
                         loop {
@@ -1147,10 +1272,11 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<(CityPart, PlacedFit
                             if landing + 10 >= top - 5 {
                                 break;
                             }
-                            if landing >= esc_min && b.base + landing - street_g >= 23 {
+                            if landing >= esc_min && b.base + landing - street_g >= 23 && clear(landing) {
                                 if let Some(pos32) = pos_on_wall(f64::from(centre), f64::from(b.base + landing + 10)) {
                                     let has_lower = landing - b.storey >= esc_min
-                                        && b.base + landing - b.storey - street_g >= 23;
+                                        && b.base + landing - b.storey - street_g >= 23
+                                        && clear(landing - b.storey);
                                     let sub = ((stack_idx as u32) << 8) | (k as u32 & 0xFF);
                                     out.push((part(0, [stack_idx as u32, k as u32]), PlacedFitting {
                                         id: fittings::fitting_id(bkey, city_ordinal(0, edge_rel, sub)),
@@ -1185,7 +1311,9 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<(CityPart, PlacedFit
                         let g = pack.ground(entry_p.on[0].floor() as i32, entry_p.on[1].floor() as i32);
                         let entry_y = entry_p.house.steps.or(entry_p.house.threshold).map_or(g, |gr| b.base + gr);
                         if let Some(spec) = super::stoop_spec(b, &entry_p, eave - entry_y) {
-                            if !is_on_road(f64::from(spec.center), 3.0) {
+                            // The rails and the hood go with the stoop they belong to.
+                            let lane = [spec.center - spec.half_w, spec.center + spec.half_w];
+                            if !is_on_road(f64::from(spec.center), 3.0) && !door.is_some_and(|d| d.took(lane, entry_y + 1)) {
                                 // Left & right projecting stoop iron railings.
                                 if b.ground_floor == 0
                                     && detail & 12 == 8
@@ -1309,6 +1437,13 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<(CityPart, PlacedFit
                                 continue;
                             }
                             let w_cells = ((2.0 * wb.half + 2.0).round() as i16).clamp(8, 28);
+                            let side = f32::from(w_cells) * 0.5;
+                            if door.is_some_and(|d| {
+                                d.took([u - wb.half, u + wb.half], y_sill)
+                                    || d.blocked([u - side, u + side], [y_sill as f32, (y_sill + 8) as f32])
+                            }) {
+                                continue;
+                            }
                             let margin = u.min(long - u).floor() as i16;
                             let ah = (wb.half.floor() as i16).min(margin - 1).clamp(2, 12);
                             if let Some(pos32) = pos_on_wall(f64::from(u), f64::from(y_sill + 8)) {
@@ -1359,6 +1494,11 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<(CityPart, PlacedFit
                         }
                         let raw_u = f64::from(k) * long_f64 / f64::from(rhythm);
                         let u = raw_u.clamp(1.5, (long_f64 - 1.5).max(1.5));
+                        // Only an eave right over the lintel is low enough to meet the door.
+                        let rows = [(eave - 5) as f32, (eave - 1) as f32];
+                        if door.is_some_and(|d| d.blocked([u as f32 - 1.0, u as f32 + 1.0], rows)) {
+                            continue;
+                        }
                         let wx = (f64::from(a[0]) + dx * u - nx * 0.5).floor() as i32;
                         let wz = (f64::from(a[1]) + dz * u - nz * 0.5).floor() as i32;
                         let wall_roof = pack

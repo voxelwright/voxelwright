@@ -384,6 +384,7 @@ export interface CoreBrowserExports {
   world_podium(on: number): void
   town_shop_front(x: number, z: number, shop: number): number
   ground_at(x: number, z: number): number
+  bay_room_floor(x: number, z: number): number
   feet_at(x: number, z: number): number
   surface4_at(x: number, z: number): number
   paving_at(x: number, z: number): number

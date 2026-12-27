@@ -213,3 +213,80 @@ fn release_checks_each_copy_even_after_a_successful_match() {
     assert!(STATE.with(|st| st.packs.borrow().is_empty()));
     reset();
 }
+
+#[test]
+fn a_resident_coarse_tile_follows_streamed_landmark_ownership() {
+    reset();
+    landmarks(true);
+    let mut on = PlaceRules::default().encode_wrl1();
+    on.extend(encode_towers(&[tower()]).unwrap());
+    assert_eq!(rules(&on), 0);
+    STATE.with(|st| *st.room.borrow_mut() = blocks());
+    assert_eq!(load(), 1);
+    let mut landmark = landmarks::a_bridge(37);
+    landmark.flags |= landmarks::FLAG_OWNS_ALL;
+    let install = || {
+        STATE.with(|st| *st.room.borrow_mut() = landmark.encode_lnd1());
+        assert_eq!(crate::world_landmark_load(), 1);
+    };
+    let top = || STATE.with(|st| st.packs.borrow()[0].mass(300, 300, 110, 3).unwrap().0);
+    assert_eq!(top(), 687);
+    install();
+    assert_eq!(hero(37, 300, 300, 110, 0), 1);
+    assert_eq!(top(), 260);
+    #[cfg(feature = "offline-tools")]
+    {
+        STATE.with(|st| *st.room.borrow_mut() = pack());
+        assert_eq!(check_building_tile(), -1, "covered tower passed release preflight");
+    }
+    assert_eq!(crate::world_landmark_drop(37), 1);
+    assert_eq!(top(), 687);
+    install();
+    assert_eq!(top(), 260);
+    reset();
+}
+
+#[test]
+fn one_floor_plan_crosses_the_podium_into_the_shaft_below_the_crown() {
+    use crate::bay::building_rules::{PlanRecord, encode_plans, outline};
+    reset();
+    let t = tower();
+    let row = PlanRecord { key: t.key, outline: outline(&t.root), floor: 160, roof: 657, core: Some([300, 300]) };
+    let mut shell = PlaceRules::default().encode_wrl1();
+    shell.extend(encode_towers(&[t]).unwrap());
+    let with_rooms = [shell.as_slice(), &encode_plans(&[row]).unwrap()].concat();
+    assert_eq!(rules(&with_rooms), 0);
+    #[cfg(feature = "offline-tools")]
+    {
+        STATE.with(|st| *st.room.borrow_mut() = pack());
+        assert_eq!(check_building_tile(), 0, "both sections must bind to this tile");
+    }
+    load_survey(true);
+    let ([x, z], floors) = STATE.with(|st| {
+        let packs = st.packs.borrow();
+        let p = &packs[0].buildings[0].rooms().unwrap().plan;
+        (p.route()[2], (0..=p.top_floor()).map(|n| p.floor_y(n).unwrap()).collect::<Vec<_>>())
+    });
+    assert!(floors.len() >= 14);
+    let air = floors.last().unwrap() + 12;
+    for y in floors {
+        assert_ne!(kind_single(x, y, z), 0);
+        assert!(!solid_column_range(x, z, y + 1, y + 21), "blocked landing at {y}");
+        assert_eq!(kind_single_paged(x, y + 12, z), 0);
+    }
+    // The outermost cell can be a window recess. Require a real backing
+    // or pane within the thickness of the wall at every storey.
+    for y in 229..657 {
+        assert!((245..248).any(|u| kind_single(u, y, z) != 0), "lost the shaft wall at {y}");
+    }
+    assert_eq!(material(kind_single(260, 657, z)), ROOFING);
+    assert_eq!(material(kind_single(300, 687, 300)), ROOFING);
+    let mut scratch = Scratch::new();
+    for y in [228, 440, 657] {
+        check_streamed_sector(&mut scratch, 4, y >> 6, 4, 0);
+    }
+    assert_eq!(rules(&shell), 0);
+    assert_ne!(kind_single(x, air, z), 0, "rooms survived rollback");
+    assert_eq!(material(kind_single(300, 687, 300)), ROOFING);
+    reset();
+}

@@ -195,6 +195,9 @@ pub(super) fn is_upper_parallax_eligible(
     storefront: bool,
 ) -> bool {
     b.special == 0
+        // The glass palette itself selects printed rooms in the shader.
+        // Real floors keep the same light style in the clear glass range.
+        && !b.has_rooms()
         && !storefront
         && door == 0
         && floor >= 1

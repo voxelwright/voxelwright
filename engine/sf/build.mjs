@@ -46,6 +46,7 @@ import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
 import { bindBuildings, buildingRules, checkBuildingTiles } from './building-release.mjs'
+import { readFarDelta } from './far/delta.mjs'
 import { readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
@@ -460,13 +461,18 @@ const placeRules = Buffer.concat([
   housesAt < 0 ? Buffer.alloc(0) : readHouseSection(process.argv[housesAt + 1], pageCorePath, baseRules),
   traitsFile ? readBuildingTraits(resolve(traitsFile)) : Buffer.alloc(0),
 ])
+const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')
+const landmarksPack = landmarksBin()
+const tunnelsPack = tunnelsBin()
 const selected = arg('buildings', null)
 if (selected === undefined) fail('--buildings takes a selection file')
 const rulesPack = selected === null ? placeRules : buildingRules(resolve(selected), pointer.release, placeRules, pageCorePath)
 pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
 if (selected !== null) {
-  checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, savedCoreBackup ?? pageCorePath)
-  bindBuildings(join(out, 'sf'), pointer, manifest, pointer.rulesSha256)
+  await checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, savedCoreBackup ?? pageCorePath, JSON.parse(heroesRaw), landmarksPack, tunnelsPack)
+  const skyline = readFarDelta(resolve(selected), join(out, 'sf', dirname(surveyManifest)), manifest)
+  bindBuildings(join(out, 'sf'), pointer, manifest, pointer.rulesSha256, skyline)
+  if (skyline) console.log(`  far model: ${skyline.towers} measured towers in ${Object.keys(skyline.tiles).length} tiles, ${skyline.same} as surveyed, ${Object.keys(skyline.kept).length} keep the old skyline`)
 }
 const tiles = manifest.levels.reduce((n, l) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
 // Street life and its vehicles from the release where it has them (page/street.ts reads their indexes).
@@ -479,7 +485,6 @@ if (farApart) { cpSync(join(farFrom, 'far.json'), join(out, 'sf', 'far.json')); 
 else if (realm.far && !manifest.far) console.log(`  no far model in the release or at ${farFrom}: the realm draws cells all the way`)
 // Landmarks by rule (#450, core/src/heroes.rs): where each stands, embedded in the page record and copied beside tiles.
 mkdirSync(join(out, 'bay'), { recursive: true })
-const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')
 writeFileSync(join(out, 'bay/heroes.json'), heroesRaw)
 // Use the graph that clipped these tiles' kerbs. Older pins kept only six squares.
 const cachedGraphs = join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph')
@@ -510,13 +515,11 @@ writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
-const landmarksPack = landmarksBin()
 writeFileSync(join(out, 'bay/landmarks.bin'), landmarksPack)
 // The landmarks whose far model ships with the page and not in the release (#2325, page/far-own.ts).
 const own = ownFar(landmarksPack)
 for (const { entry, bytes } of own) writeFileSync(join(out, 'bay', entry.file), bytes)
 realm.bay.far = own.map((o) => o.entry)
-const tunnelsPack = tunnelsBin()
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
 // Keep the original length for older cores. The new shell and server
 // request an immutable pack, even on a previously visited deployment.

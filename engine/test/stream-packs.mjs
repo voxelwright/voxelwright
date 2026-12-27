@@ -146,6 +146,69 @@ if (loose) {
   LOCAL.pinned = { ...LOCAL.pinned, rulesSha256: sha(rules) }
   await wrong.applyPlacePacks(core())
   assert.deepEqual(loaded, [7, 42, 42])
+
+  // Reopening a completed download can pin a different city from the one
+  // in today's page. Recover the rules from that installation, even when
+  // the record predates measured buildings.
+  const { openInstalledCity, planPlace } = await import('../page/offline.ts')
+  const { tileStore } = await import('../page/tile-store.ts')
+  const base = new URL(`releases/${sha(bound)}/manifest.json`, origin)
+  const versioned = `rules-${sha(rules)}.bin`
+  const offline = { manifestBytes: bound.length, wire: bound.length, objects: [
+    { path: 'bay/' + versioned, sha256: sha(rules), bytes: rules.length, wire: rules.length },
+  ] }
+  const download = () => planPlace({ ...JSON.parse(bound), offline }, sha(bound), base, 'desktop')
+  const installed = download().city
+  const wire = new Map([[sha(bound), Buffer.from(bound)], [sha(rules), rules]])
+  Object.defineProperty(tileStore, 'enabled', { value: true })
+  tileStore.read = async hash => wire.has(hash) ? Uint8Array.of(0, ...wire.get(hash)).buffer : null
+  tileStore.remember = async () => {}
+  for (const [label, city] of [['old', { manifest: installed.manifest, files: installed.files }], ['new', installed]]) {
+    const tag = { textContent: JSON.stringify({ ...realm, id: 'sf', pinned: JSON.parse(files.get('current.json')) }) }
+    globalThis.document = { getElementById: id => id === 'realm' ? tag : null }
+    tileStore.place = async () => ({ complete: true, pointer: '/current.json', release: sha(bound), city })
+    const reads = []
+    globalThis.fetch = async url => {
+      const path = new URL(url).pathname
+      if (path.endsWith('.br')) return new Response(null, { status: 404 })
+      if (path.endsWith('.bin') && path.includes('rules')) {
+        reads.push(path.split('/').at(-1))
+        return new Response(path.endsWith(versioned) ? rules : Uint8Array.of(7))
+      }
+      if (path.endsWith('/tiles/0/-2_1.bay')) return new Response(files.get('tiles/0/-2_1.bay'))
+      return new Response(null, { status: 404 })
+    }
+    await openInstalledCity()
+    const fromStore = await fetch(new URL('bay/' + versioned, origin))
+    assert.deepEqual(new Uint8Array(await fromStore.arrayBuffer()), rules)
+    assert.deepEqual(reads, [], 'the installed copy answered without the network')
+    LOCAL.pinned = JSON.parse(tag.textContent).pinned
+    assert.deepEqual(LOCAL.pinned, { version: 1, release: sha(bound), manifest: base.pathname, buildings: 1, rulesSha256: sha(rules) })
+    const reopened = await import(`../page/bay.ts?installed-${label}`)
+    await reopened.applyPlacePacks(core())
+    assert.deepEqual(reads, [versioned])
+    assert.equal(loaded.at(-1), 42)
+    assert.equal(Buffer.from(await reopened.tile(0, '-2_1')).toString(), '-2_1')
+  }
+  // An ordinary installed survey also carries a versioned rules file.
+  // Its legacy alias is intentionally smaller and lacks shop exclusions.
+  const ordinary = new URL(`releases/${sha(json)}/manifest.json`, origin)
+  const plain = planPlace({ ...manifest, offline: { ...offline, manifestBytes: json.length } },
+    sha(json), ordinary, 'desktop').city
+  wire.set(sha(json), Buffer.from(json))
+  for (const [label, city] of [['old', { manifest: plain.manifest, files: plain.files }], ['new', plain]]) {
+    const tag = { textContent: JSON.stringify({ ...realm, id: 'sf', pinned: { ...LOCAL.pinned, rulesSha256: sha('other') } }) }
+    globalThis.document = { getElementById: id => id === 'realm' ? tag : null }
+    tileStore.place = async () => ({ complete: true, pointer: '/current.json', release: sha(json), city })
+    await openInstalledCity()
+    LOCAL.pinned = JSON.parse(tag.textContent).pinned
+    assert.deepEqual(LOCAL.pinned, { version: 1, release: sha(json), manifest: ordinary.pathname, rulesSha256: sha(rules) })
+    const reopened = await import(`../page/bay.ts?ordinary-${label}`)
+    await reopened.applyPlacePacks(core())
+    assert.equal(loaded.at(-1), 42)
+  }
+  offline.objects[0].sha256 = sha('stale')
+  assert.throws(download, /building rules/)
 } else {
   delete globalThis.document
   globalThis.self = new EventTarget()

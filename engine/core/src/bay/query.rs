@@ -15,6 +15,24 @@ pub(super) struct RoofColumn {
     pub(super) stack: envelope::Stack,
 }
 
+fn slope_reaches_wall(b: &Building, p: &Probe, size: i32, pitched: bool, rise: i32) -> bool {
+    let house = b.home && (b.high[0] - b.low[0]).max(b.high[1] - b.low[1]) <= 400;
+    let limit = if pitched { 48 } else if house { 20 } else { 4 };
+    (p.far >= 3.0 * size as f32 || (house && p.looks & 2 == 0)) && rise <= limit
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RoofColumn {
+    /// First solid row beneath the roof at full detail, including pitched infill.
+    pub(super) fn ceiling(&self, b: &Building, p: &Probe) -> i32 {
+        if self.wall_top < self.step_below && slope_reaches_wall(b, p, 1, self.pitched, self.roof - self.wall_top) {
+            self.roof.min(self.wall_top + 1)
+        } else {
+            self.roof
+        }
+    }
+}
+
 impl Pack {
     #[inline]
     fn roof_column(&self, bi: usize, probe: &Probe, x: i32, z: i32, size: i32, g: i32, tint: u8) -> RoofColumn {
@@ -2038,11 +2056,29 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     if let Some(soffit) = bridges.lowest_soffit_above(g) {
         fixtures.retain(|f| f.high < soffit - 2);
     }
+    let g = match &what {
+        OwnedWhat::In(pi, bi, face, _, false) if size == 1 && hero_n == 0 && bridges.is_empty() =>
+            foundation_ground(&packs[*pi].buildings[*bi], face, x, z, g),
+        _ => g,
+    };
     OwnedColumn { g, road_top4, ground, kerb, curb, graded, fixtures, what, heroes, hero_n, bridges }
 }
 
+/// A hillside can run through the lobby and the first flight. Both column
+/// readers excavate only inside the retaining wall after using the original
+/// terrain for the roof, fixtures and street. The floor supplies its material.
+fn foundation_ground(b: &Building, face: &Probe, x: i32, z: i32, g: i32) -> i32 {
+    if face.far >= 3. && let Some(floor) = b.rooms().and_then(|r| r.plan.floor_y(0))
+        && g >= floor && !STATE.with(|st| st.tunnels.borrow().near(x, z))
+    {
+        floor - 1
+    } else {
+        g
+    }
+}
+
 /// Zero-allocation fast solidity/air check for `(x, y, z)` in unedited Bay packs:
-/// - Returns `Some(true)` immediately when `y <= p.ground(x, z)` (ground/earth is always solid).
+/// - Ground is solid unless the room above an excavated foundation can reach it.
 /// - Returns `Some(false)` immediately when `y` is strictly above ground, lidar DSM/roofs, buildings, and fixtures.
 /// - Returns `None` on hero/bridge columns or in the thin surface/wall band where full `column()` detail is required.
 #[inline]
@@ -2065,6 +2101,11 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
     }
     let g = p.ground(x, z);
     if y <= g {
+        if p.lowest_floor.is_some_and(|low| y > low)
+            && p.building_inside(x, z).is_some_and(|(i, _)| p.buildings[i].has_rooms())
+        {
+            return None;
+        }
         return Some(true);
     }
     if y <= g + 4 {
@@ -3140,6 +3181,11 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     if let Some(soffit) = bridges.lowest_soffit_above(g) {
         fixtures.retain(|f| f.high < soffit - 2);
     }
+    let g = match &what {
+        What::In(b, face, _, false) if size == 1 && hero_n == 0 && bridges.is_empty() =>
+            foundation_ground(b, face, x, z, g),
+        _ => g,
+    };
     (Column { g, road_top4, ground, kerb, fixtures, what, heroes, hero_n, bridges }, skipped_kerbs)
 }
 
@@ -3266,14 +3312,14 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
             }
         }
         What::In(b, p, RoofColumn { roof, tint, pitched, wall_top, step_below, step_far, stack }, false) => {
-            let is_house = b.home && (b.high[0] - b.low[0]).max(b.high[1] - b.low[1]) <= 400;
-            let max_slope_h = if *pitched { 48 } else if is_house { 20 } else { 4 };
-            let on_roof_slope = (p.far >= 3.0 * size as f32 || (is_house && p.looks & 2 == 0))
-                && *roof - *wall_top <= max_slope_h && mid > *wall_top && mid <= *step_below;
+            let on_roof_slope = mid > *wall_top && mid <= *step_below
+                && slope_reaches_wall(b, p, size, *pitched, *roof - *wall_top);
             let cell = if mid > *roof {
                 0
             } else if let Some(tower) = b.tower().filter(|tower| mid > tower.source.tiers[0].top) {
-                tower.surface(b, *stack, x, mid, z, size, *roof).unwrap_or_else(|| wall_at(b, mid - c.g))
+                tower.surface(b, *stack, x, mid, z, size, *roof)
+                    .or_else(|| b.rooms()?.plan.cell(x, mid, z, size, f32::MAX))
+                    .unwrap_or_else(|| wall_at(b, mid - c.g))
             } else if mid > *roof - size || on_roof_slope {
                 if material(b.wall) == GLASS {
                     kind(GLASS, colour(14, 7))
@@ -3282,6 +3328,8 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 } else {
                     kind(ROOFING, style_c_deck(*tint, b, p.far, size))
                 }
+            } else if let Some(cell) = b.rooms().and_then(|r| r.inside(b, p, x, mid, z, size, c.g, *roof)) {
+                cell
             } else if let Some(form) = tower_base(b, p, mid - c.g, size) {
                 form
             } else if size <= 2 && p.shop.is_none() && p.far < 12.0 && mid - c.g <= 32 && (p.looks >> 24) & 8 != 0 {
@@ -3326,6 +3374,9 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
             let detail = p.looks >> 24;
             let street_y = mid - c.g;
             let on_road = material(c.ground) == ASPHALT || (c.kerb == 0 && material(c.ground) == STEEL);
+            if !on_road && let Some(cell) = b.rooms().and_then(|r| r.door.cell(p, x, mid, z, size, c.g + c.kerb)) {
+                return if cell == 0 { foliage() } else { cell };
+            }
             // Recessed residential entry portal surround (overhead portico hood + flanking pilasters + flush
             // 20 cm doorstep threshold — never intruding into navigable sidewalks or road carriageways, #834).
             if size <= 2 && detail & 8 != 0 && !on_road {
@@ -3487,6 +3538,18 @@ pub(super) fn tree_cell(tree: &TreeWhat, c: &Column, x: i32, z: i32, mid: i32, s
             }
         }
     }
+}
+
+/// First floor of the room containing this column. Terrain, pavement and
+/// vehicle contacts must continue to see the original survey through ground().
+pub(crate) fn room_floor(x: i32, z: i32) -> Option<i32> {
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        pick(packs, x, z, 1)?.lowest_floor?;
+        let c = column(packs, x, z, 1);
+        let What::In(b, face, _, false) = c.what else { return None };
+        let floor = b.rooms()?.plan.floor_y(0)?;
+        (face.far >= 3. && c.g < floor).then_some(floor)
+    }))
 }
 
 /// How high the ground is at a column: its top cell.
@@ -4088,6 +4151,17 @@ pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bo
         if top_mid >= lo - earth_margin {
             return false;
         }
+        // A basement can sit completely below the surveyed ground. Keep its
+        // slab and the strata immediately underneath it in the sector made for
+        // both players and cold pages. The other side of the block stays fast.
+        if lod == 0 && packs.iter().any(|p| {
+            p.lowest_floor.is_some_and(|floor| top_mid + earth_margin >= floor - 1)
+                && p.buildings.iter().any(|b| {
+                    x1 > b.low[0] && z1 > b.low[1] && x0 < b.high[0] && z0 < b.high[1] && b.has_rooms()
+                })
+        }) {
+            return false;
+        }
         if STATE.with(|st| st.tunnels.borrow().sector_near(x0, z0, x1 - 1, z1 - 1)) {
             return false;
         }
@@ -4110,6 +4184,9 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
             let wide = (p.gw - 1) * p.gstep;
             if x1 <= p.gx0 || z1 <= p.gz0 || x0 >= p.gx0 + wide || z0 >= p.gz0 + wide {
                 continue;
+            }
+            if lod == 0 && let Some(floor) = p.lowest_floor {
+                lo = lo.min(floor - 1);
             }
             if let Some(roof) = p.coarse_roofs.max_height_in(p, x0, z0, x1, z1) {
                 hi = hi.max(roof);

@@ -1,0 +1,244 @@
+//! Native selection of entrances and stair shafts on the same cleared,
+//! clipped survey that the game uses. Coordinates are absolute decimetres.
+//! There is no search for a different door when a player streams a tile.
+
+use super::building_rules::{PlanRecord, outline};
+use super::envelope::Rooms;
+use super::*;
+
+pub struct SurveyTile(pub(super) Pack);
+
+pub struct Candidate {
+    pub row: PlanRecord,
+    pub floors: Vec<i32>,
+    pub approach: [i32; 2],
+    pub route: [[i32; 2]; 7],
+    pub stair: [i32; 2],
+    pub banks: usize,
+}
+
+/// Start a disposable native world. Inputs are the same immutable files
+/// used by the game, with landmark positions already in the survey frame.
+pub fn prepare(
+    rules: Vec<u8>,
+    kerb: Vec<u8>,
+    spans: Vec<u8>,
+    tunnels: Vec<u8>,
+    marks: Vec<u8>,
+    authored: &[u8],
+    heroes: &[[i32; 5]],
+) -> Result<(), &'static str> {
+    reset();
+    begin();
+    let give = |bytes| STATE.with(|st| *st.room.borrow_mut() = bytes);
+    give(kerb);
+    if kerbs() < 0 {
+        return Err("kerbs");
+    }
+    give(spans);
+    if bridges() < 0 {
+        return Err("bridges");
+    }
+    give(tunnels);
+    if load_tunnels() < 0 {
+        return Err("tunnels");
+    }
+    give(marks);
+    if load_marks(false) < 0 {
+        return Err("marks");
+    }
+    if landmarks::load(authored) < 0 {
+        return Err("landmarks");
+    }
+    for &[sort, x, z, foot, angle] in heroes {
+        hero(sort as u32, x, z, foot, angle);
+    }
+    give(rules);
+    if load_rules() < 0 || STATE.with(|s| !s.forms.borrow().plans.is_empty()) {
+        return Err("start from rules without installed floor plans");
+    }
+    Ok(())
+}
+
+impl SurveyTile {
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        let mut pack = pack::read(bytes)?;
+        pack.apply_placement(&landmarks::lot_lines());
+        Some(Self(pack))
+    }
+
+    /// A candidate has to fit the real entrance, clear the terrain and
+    /// retain headroom throughout the stair, including both landings.
+    pub fn fit(&self, key: u64, bi: usize, survey_roof: i32) -> Result<Candidate, &'static str> {
+        let pack = &self.0;
+        let b = pack.buildings.get(bi).ok_or("missing-row")?;
+        if crate::houses::record::key(b.low, b.high) != key {
+            return Err("wrong-key");
+        }
+        if !b.stands() || b.special != 0 {
+            return Err("protected");
+        }
+        if b.over_tunnel() {
+            return Err("tunnel");
+        }
+        if b.ground_floor == 1 || !pack.segments_for(b.first, b.count).is_empty() {
+            return Err("shop");
+        }
+        let own = &pack.verts[b.first..b.first + b.count];
+        let hash = outline(own);
+        let fit = |core, roof| self.try_core(bi, PlanRecord { key, outline: hash, floor: b.base, roof, core });
+        // A distinct shaft can stand far to one side of a podium. Test
+        // its centre as well as the default plan's own candidates.
+        let mut best = fit(None, survey_roof);
+        if let Some(shape) = b.tower() {
+            for tier in shape.source.tiers.iter().skip(1) {
+                let mid = [0, 1].map(|axis| {
+                    let range = tier.ring.iter().map(|v| v[axis]);
+                    let low = range.clone().min().unwrap();
+                    low + (range.max().unwrap() - low) / 2
+                });
+                let Ok(candidate) = fit(Some(mid), tier.top.min(survey_roof)) else { continue };
+                if best.as_ref().ok().is_none_or(|old| old.floors.len() < candidate.floors.len()) {
+                    best = Ok(candidate);
+                }
+            }
+        }
+        // Only the native baker searches. If a different entrance fits, replay
+        // the winning integer stair centre on every copy of this footprint.
+        if best.is_err() && !matches!(best, Err("height")) {
+            for core in plan::alternative_cores(b, own, survey_roof) {
+                if let Ok(candidate) = fit(Some(core), survey_roof) {
+                    return Ok(candidate);
+                }
+            }
+        }
+        best
+    }
+
+    fn walk(&self, bi: usize, x: i32, z: i32) -> Option<i32> {
+        let p = &self.0;
+        p.cell(x, z)?;
+        let c = column(std::slice::from_ref(p), x, z, 1);
+        if !c.fixtures.is_empty() || p.has_stem_near(x, z, c.g + 5) {
+            return None;
+        }
+        match c.what {
+            What::In(b, _, _, false) if std::ptr::eq(b, &p.buildings[bi]) => return Some(c.g),
+            What::By(b, ..) if std::ptr::eq(b, &p.buildings[bi]) => (),
+            What::Open if p.building_idx(x, z).is_none_or(|(other, q)| other == bi && !q.inside) => (),
+            _ => return None,
+        }
+        matches!(p.surface(x, z).0 & 7, PAVEMENT | YARD).then_some(c.g + c.kerb)
+    }
+
+    fn try_core(&self, bi: usize, mut row: PlanRecord) -> Result<Candidate, &'static str> {
+        let pack = &self.0;
+        let b = &pack.buildings[bi];
+        let verts = &pack.verts[b.first..b.first + b.count];
+        // Changing the floor can move the entrance. Re-evaluate both
+        // together and refuse an oscillating choice.
+        for _ in 0..6 {
+            if !building_rules::sound_plan(&row) {
+                return Err("height");
+            }
+            let plan = plan::fit(b, verts, row.floor, row.roof, row.core).ok_or("footprint")?;
+            let (side, at) = plan.entrance();
+            let end = if verts[side][2] & 4 != 0 || side + 1 == verts.len() { 0 } else { side + 1 };
+            let [dx, dz] = [0, 1].map(|i| f64::from(verts[end][i] - verts[side][i]));
+            let length = dx.hypot(dz);
+            if length == 0. {
+                return Err("short-edge");
+            }
+            let mut out = [dz / length, -dx / length];
+            let point = |dir: [f64; 2], d: f64| [0, 1].map(|i| (f64::from(at[i]) + 0.5 + dir[i] * d).floor() as i32);
+            let [x, z] = point(out, 4.);
+            if pack.point_inside(b, x, z) {
+                out = out.map(|v| -v);
+            }
+            let [x, z] = point(out, 3.);
+            let street = self.walk(bi, x, z).ok_or("no-approach")?;
+            // Only the retaining wall and sill meet the exterior terrain.
+            // The lobby continues at this elevation into the uphill bank.
+            let floor = (0..5)
+                .map(|d| {
+                    let [x, z] = point(out, -f64::from(d));
+                    pack.ground(x, z)
+                })
+                .fold(street, i32::max);
+            if row.floor != floor {
+                row.floor = floor;
+                continue;
+            }
+            let rooms = Rooms::fit(pack, b, &row).ok_or("door")?;
+            if !rooms.door.connects(|x, z| self.walk(bi, x, z)) {
+                return Err("blocked-approach");
+            }
+            let p = &rooms.plan;
+            let floors: Vec<i32> = (0..=p.top_floor()).map(|n| p.floor_y(n).unwrap()).collect();
+            // A clear sill and a clear landing can still have a low or
+            // separately owned strip between them, even on one floor.
+            for hall in p.hall_bounds() {
+                if self.clearance(bi, p, hall)? < row.floor + plan::CLEAR {
+                    return Err("blocked-hall");
+                }
+            }
+            let low = self.clearance(bi, p, p.stair_bounds())?;
+            if low < floors.last().unwrap() + plan::CLEAR {
+                if low >= row.roof || low < row.floor + plan::CLEAR {
+                    return Err("low-roof");
+                }
+                // The survey peak can be a parapet or a small plant room.
+                // Refit with the deck over the stair. Its length can change.
+                row.roof = low;
+                continue;
+            }
+            let route = p.route();
+            let approach = point(out, 12. + 2. * f64::from((floor - street).max(0)));
+            return Ok(Candidate { row, floors, approach, route, stair: p.stair_centre(), banks: p.room_count() });
+        }
+        Err("grade-cycle")
+    }
+
+    /// Check every 10 cm column in a hall, flight or landing rectangle.
+    /// A courtyard or a low roof entirely inside it can miss corner tests.
+    fn clearance(&self, bi: usize, p: &plan::Plan, quad: [[f64; 2]; 4]) -> Result<i32, &'static str> {
+        let pack = &self.0;
+        let b = &pack.buildings[bi];
+        let bounds = [0, 1].map(|axis| {
+            let xs = quad.iter().map(|v| v[axis]);
+            xs.clone().fold(f64::INFINITY, f64::min).floor() as i32..xs.fold(f64::NEG_INFINITY, f64::max).ceil() as i32
+        });
+        let mut low = i32::MAX;
+        for z in bounds[1].clone() {
+            for x in bounds[0].clone() {
+                let inside = |i: usize, j: usize| {
+                    let [a, c] = quad[i];
+                    let [dx, dz] = [quad[j][0] - a, quad[j][1] - c];
+                    let u = (f64::from(x) + 0.5 - a) * dx + (f64::from(z) + 0.5 - c) * dz;
+                    0. <= u && u <= dx * dx + dz * dz
+                };
+                if !inside(0, 1) || !inside(0, 3) {
+                    continue;
+                }
+                let c = column(std::slice::from_ref(pack), x, z, 1);
+                let What::In(inside, face, roof, false) = c.what else {
+                    return Err("outside-core");
+                };
+                if !std::ptr::eq(b, inside) {
+                    return Err("neighbour-core");
+                }
+                if c.hero_n > 0 || !c.bridges.is_empty() || !c.fixtures.is_empty() {
+                    return Err("occupied-core");
+                }
+                if c.g > p.floor_y(0).unwrap() + 1 && face.far < 3. {
+                    return Err("high-ground");
+                }
+                low = low.min(roof.ceiling(b, &face));
+            }
+        }
+        if low == i32::MAX {
+            return Err("empty-core");
+        }
+        Ok(low)
+    }
+}
