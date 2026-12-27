@@ -188,7 +188,8 @@ pub(super) fn inspect_with(
             if face.far < 3. {
                 continue;
             }
-            let top = roof.ceiling(owner, face).min(roof.lower_roof.saturating_add(1));
+            // Under a crown that also leaves out its upper walls, which stand over the foot of each step.
+            let top = roof.ceiling(owner, face).min(roof.lower_roof.saturating_add(1)).min(wall_survey::crown_shell(owner, roof));
             let wall = |y| {
                 owner
                     .tower()

@@ -187,6 +187,12 @@ fn inward(verts: &[[i32; 3]], side: usize) -> [f64; 2] {
     if long == 0.0 { [0.0; 2] } else { [-(c - z) / long * turn, (a - x) / long * turn] }
 }
 
+/// The first row of a column that a measured crown keeps from the rooms: the foot of the upper wall it stands in, or the
+/// lid beside a step or under a slope. All of it from there to the roof is shell. No row where there is no crown.
+pub(super) fn crown_shell(b: &Building, roof: &RoofColumn) -> i32 {
+    if b.crown().is_some() { roof.lid.min(roof.step_below.saturating_add(1)) } else { i32::MAX }
+}
+
 struct Ring {
     foot: i32,
     top: i32,
@@ -194,7 +200,7 @@ struct Ring {
     lengths: Vec<f32>,
 }
 
-/// The measured setbacks above the podium, each over its own rows.
+/// The measured setbacks above the podium, each over its own rows. A crown has no rings and answers by `crown_shell`.
 fn setbacks(b: &Building) -> Vec<Ring> {
     let Some(tower) = b.tower() else { return Vec::new() };
     let tiers = &tower.source.tiers;
@@ -225,6 +231,8 @@ struct Lot {
     roof: i32,
     /// Read every row here: it is in the wall, or next to it.
     wall: bool,
+    /// From this row up it is the shell of a crown.
+    shell: i32,
 }
 
 /// The rows read of one column.
@@ -401,7 +409,7 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
     let mut shell = Shell { low, wide, rows, lots: Vec::new(), strip: Vec::new(), strips: Vec::new(), is: Vec::new(), marks: Vec::new() };
     for z in low[1]..low[1] + wide[1] {
         for x in low[0]..low[0] + wide[0] {
-            let lot = |owner, roof, wall| Lot { owner, roof, wall };
+            let lot = |owner, roof, wall| Lot { owner, roof, wall, shell: i32::MAX };
             let held = pick(packs, x, z, 1).is_some();
             let c = column(packs, x, z, 1);
             shell.lots.push(match &c.what {
@@ -409,7 +417,8 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
                 What::In(o, face, roof, false) if same(o) => {
                     let upper = |r: &Ring| rows[1] > r.foot && Pack::ring_probe(&r.verts, &r.lengths, 0, x, z).far < WALL + 1.0;
                     let deep = if face.looks >> 24 & 8 != 0 { PORCH } else { WALL } + 1.5;
-                    lot(Owner::Mine, roof.roof, face.far < deep || rings.iter().any(upper))
+                    let shell = crown_shell(o, roof);
+                    Lot { shell, ..lot(Owner::Mine, roof.roof, face.far < deep || rings.iter().any(upper)) }
                 }
                 What::By(o, face, roof, ..) if same(o) && face.far < REACH => lot(Owner::Beside, roof + 8, true),
                 What::In(_, _, roof, _) => lot(Owner::Next, roof.roof, false),
@@ -419,7 +428,9 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
         }
     }
 
-    // The rows to read of each: all of them in the wall, and elsewhere only where the roof next to it is lower.
+    // The rows to read of each: all of them in the wall, and elsewhere only where the roof next to it is lower. A crown
+    // tells its own shell. There the last row of a room under it and beside it is read too, or a leak would end in cells
+    // nobody looked at.
     shell.strip = vec![0; shell.lots.len()];
     for z in low[1] + 1..low[1] + wide[1] - 1 {
         for x in low[0] + 1..low[0] + wide[0] - 1 {
@@ -433,10 +444,12 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
                     continue;
                 }
                 Owner::Mine if lot.wall || beside.iter().any(|l| l.owner != Owner::Mine) => rows[0],
-                Owner::Mine => match beside.iter().map(|l| l.roof).min().unwrap() {
-                    low if low < lot.roof - 1 => rows[0].max(low + 1),
-                    _ => continue,
-                },
+                Owner::Mine => {
+                    let low = beside.iter().map(|l| l.roof).min().unwrap();
+                    let step = if low < lot.roof - 1 { low + 1 } else { i32::MAX };
+                    let shell = beside.iter().fold(lot.shell, |s, l| s.min(l.shell));
+                    rows[0].max(step.min(shell - 1))
+                }
                 Owner::Beside => rows[0],
                 _ if beside.iter().any(|l| l.owner == Owner::Mine) => rows[0],
                 _ => continue,
@@ -457,15 +470,17 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
         match &c.what {
             What::In(o, face, roof, false) if same(o) => {
                 let Rooms { plan, door } = o.rooms().unwrap();
-                let upper = o.tower().filter(|t| y > t.source.tiers[0].top);
-                // The wall of a setback is the tower's own answer. Its plan is asked as deep in a room.
-                let wall = match upper {
+                let tower = o.tower().filter(|t| y > t.source.tiers[0].top);
+                let crown = y >= crown_shell(o, roof);
+                let upper = tower.is_some() || crown;
+                // The wall of a setback is the tower's or the crown's own answer. Its plan is asked as deep in a room.
+                let wall = match tower {
                     Some(t) => t.surface(o, roof.stack, x, y, z, 1, roof.roof).is_some(),
-                    None => face.far < WALL,
+                    None => crown || face.far < WALL,
                 };
-                let planned = plan.cell(x, y, z, 1, if wall && upper.is_none() { face.far } else { f32::MAX });
-                let way = wall && upper.is_none() && (planned == Some(0) || door.cell(face, x, y, z, 1, roof.street) == Some(0));
-                let porch = face.looks >> 24 & 8 != 0 && face.far < PORCH && upper.is_none();
+                let planned = plan.cell(x, y, z, 1, if wall && !upper { face.far } else { f32::MAX });
+                let way = wall && !upper && (planned == Some(0) || door.cell(face, x, y, z, 1, roof.street) == Some(0));
+                let porch = face.looks >> 24 & 8 != 0 && face.far < PORCH && !upper;
                 match (air, wall) {
                     (true, true) if way => Is::Door,
                     (true, false) if !porch && planned == Some(0) => Is::Room,
@@ -501,7 +516,8 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
         let (p, b) = pick(packs, x, z, 1).and_then(|p| Some((p, p.buildings.iter().find(|b| same(b))?))).unwrap_or((home, b));
         inward(&p.verts[b.first..b.first + b.count], p.probe(b, x, z).side as usize - b.first)
     };
-    // The way in through the exact wall a cell belongs to: the survey's side, a setback's side, or the drop beside it.
+    // The way in through the exact wall a cell belongs to: the survey's side, a setback's side, a crown's front, or the
+    // drop beside it. The shell beside a crown's lower steps is three cells thick, so the drop can be that far.
     let way_in = |shell: &Shell, [x, y, z]: [i32; 3]| {
         let lot = shell.index(x, z).map(|i| shell.lots[i]);
         if lot.is_some_and(|l| l.owner == Owner::Mine) {
@@ -514,16 +530,26 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
             if let Some((p, r)) = near {
                 return inward(&r.verts, p.side as usize);
             }
-            if home.probe(b, x, z).far >= WALL {
-                let mut sum = [0.0; 2];
-                for [i, _, k] in &AROUND[..4] {
-                    if shell.what([x + i, y, z + k]) == Is::Open {
-                        sum = [sum[0] - f64::from(*i), sum[1] - f64::from(*k)];
+            let far = home.probe(b, x, z).far;
+            // The nearer wall is the one that shows, as in play.
+            if let Some(crown) = b.crown()
+                && let Some(face) = crown.face(x, z, 1, b.storey).filter(|f| f.far < far && y > f.foot)
+            {
+                return crown.inward(&face);
+            }
+            if far >= WALL {
+                let reach = if b.crown().is_some() { WALL as i32 } else { 1 };
+                for off in 1..=reach {
+                    let mut sum = [0.0; 2];
+                    for [i, _, k] in &AROUND[..4] {
+                        if shell.what([x + i * off, y, z + k * off]) == Is::Open {
+                            sum = [sum[0] - f64::from(*i), sum[1] - f64::from(*k)];
+                        }
                     }
-                }
-                let long = sum[0].hypot(sum[1]);
-                if long > 0.0 {
-                    return sum.map(|v| v / long);
+                    let long = sum[0].hypot(sum[1]);
+                    if long > 0.0 {
+                        return sum.map(|v| v / long);
+                    }
                 }
             }
         }
@@ -677,9 +703,10 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
         } else if 2 * planned >= behind.len() {
             out.planned += 1;
         } else {
-            let porch = |&[x, _, z]: &[i32; 3]| {
+            let porch = |&[x, y, z]: &[i32; 3]| {
                 let (_, face) = pick(packs, x, z, 1).and_then(|p| p.building_idx(x, z))?;
-                Some(face.inside && face.far >= WALL && face.looks >> 24 & 8 != 0)
+                let upper = y >= shell.lots[shell.index(x, z)?].shell;
+                Some(face.inside && face.far >= WALL && face.looks >> 24 & 8 != 0 && !upper)
             };
             let what = if group.iter().all(|at| porch(at) == Some(true)) {
                 "porch"
