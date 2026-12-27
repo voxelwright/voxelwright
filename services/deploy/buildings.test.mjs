@@ -256,10 +256,13 @@ test('only SF_BUILDINGS turns a build on, never a file in the repository', (t) =
   const c = checkout(t), kept = c.put('out/kept', 'the build before'), out = dirname(kept), packed = c.pack(c.choose()), { folder } = packed
   leaveInRepo(c, packed)
   // With --fresh-out an output that is there ends the build, right after it has decided on its buildings.
-  const BUILD = 'engine/sf/build.mjs', args = ['--br-only', 'releases/,bay/', '--out', out], said = /rebuilt buildings/
+  const placed = c.put('placed.mjs', "export const placedThings = () => [{ id: 'a', box: [0, 0, 1, 1], look: () => ({ held: [true], clear: [] }) }]")
+  const BUILD = 'engine/sf/build.mjs', plain = ['--br-only', 'releases/,bay/', '--out', out], args = [...plain, '--placed-things', placed], said = /rebuilt buildings/
   const decided = (env, ...more) => { const r = c.run(env, BUILD, ...args, '--fresh-out', ...more); c.refused(r, /Output already exists/); return r.said }
   for (const env of [{}, { SF_BUILDINGS: '' }, { CI: 'true', GITHUB_ACTIONS: 'true' }]) assert.equal(decided(env), '')
   assert.equal(decided({}, '--fast'), '')
+  // An ordinary build reads no module, whatever is named.
+  c.refused(c.run({}, BUILD, ...plain, '--placed-things', join(c.dir, 'gone.mjs'), '--fresh-out'), /Output already exists/)
   assert.ok(decided(c.SF_BUILDINGS).includes(`SF_BUILDINGS gives ${join(folder, 'buildings.json')}`))
   // Anything wrong stops the build before it clears its output. It never falls back to the original city.
   const stops = (why, env = c.SF_BUILDINGS, ...more) => { const r = c.run(env, BUILD, ...args, ...more); c.refused(r, why); assert.doesNotMatch(r.said, said); assert.equal(readFileSync(kept, 'utf8'), 'the build before') }
@@ -268,6 +271,12 @@ test('only SF_BUILDINGS turns a build on, never a file in the repository', (t) =
   stops(/outside the repository/, { SF_BUILDINGS: join(c.deploy, 'buildings.json') })
   stops(/names no file/, { SF_BUILDINGS: join(c.dir, 'gone.json') })
   for (const flag of ['--buildings', '--fast', '--staged', '--from', '--far', '--houses', '--traits', '--graphs']) stops(/leave out --/, c.SF_BUILDINGS, flag, c.dir)
+  // Whoever starts the build says what stands in the city, however the buildings are named.
+  const unsaid = [[[], /need --placed-things <module>/], [['--placed-things'], /need --placed-things <module>/], [['--placed-things', join(c.dir, 'gone.mjs')], /is not a file/],
+    [['--placed-things', c.put('empty.mjs', 'export const placedThings = () => []')], /lists nothing/], [['--placed-things', c.put('bad.mjs', 'export const')], /cannot be loaded/]]
+  for (const [env, how] of [[c.SF_BUILDINGS, []], [{}, ['--buildings', join(folder, 'buildings.json')]]]) for (const [more, why] of unsaid) {
+    c.refused(c.run(env, BUILD, ...plain, ...how, ...more), why); assert.equal(readFileSync(kept, 'utf8'), 'the build before')
+  }
   for (const more of [[], ['--out', join(c.root, 'engine', 'dist-sf')]]) c.refused(c.run(c.SF_BUILDINGS, BUILD, ...more), /an --out of its own/)
   writeFileSync(join(folder, 'plans.bpl1'), 'BPL1\x01\0\0\0b plan'); stops(/not the file that was packed/)
   assert.equal(c.opted('restore').why, ''); assert.match(decided(c.SF_BUILDINGS), said, 'a spoilt restore is replaced')

@@ -50,6 +50,7 @@ import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
 import { bindBuildings, buildingRules, checkBuildingTiles, fullCore, shelveInputs, shippedCore, writtenInputs } from './building-release.mjs'
+import { checkPlacedThings, loadPlacedThings, saidOfPlaced } from './placed-things.mjs'
 import { readFarDelta } from './far/delta.mjs'
 import { readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
@@ -166,6 +167,13 @@ if (process.env.SF_BUILDINGS) {
   if (!arg('out', null) || out === resolve(root, 'dist-sf')) fail('SF_BUILDINGS needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)')
   try { selected = (await import('../../services/deploy/buildings.mjs')).optedSelection() } catch (e) { fail(e.message) }
   console.log(`  rebuilt buildings: SF_BUILDINGS gives ${selected}`)
+}
+// What stands in the place at a height of its own, from the module the caller names. An ordinary build does not read it.
+let placedThings = null
+if (selected !== null) {
+  const module = arg('placed-things', null)
+  if (!module) fail('new buildings need --placed-things <module>: what the place holds at a height of its own (guide/sf-release.md)')
+  try { placedThings = await loadPlacedThings(module) } catch (e) { fail(e.message) }
 }
 if (process.argv.includes('--fresh-out')) {
   if (!createFreshSfOutput(out)) {
@@ -487,6 +495,9 @@ pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
 let skyline = null
 if (selected !== null) {
   await checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, offlineCore, JSON.parse(heroesRaw), landmarksPack, tunnelsPack)
+  // Beside the same build without the selection: what a trial's own --houses or --traits do is not the selection's fault.
+  const stood = await checkPlacedThings(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0], placeRules, rulesPack, offlineCore, JSON.parse(heroesRaw), landmarksPack, tunnelsPack, placedThings)
+  console.log(`  ${saidOfPlaced(stood)}${placeRules.length > baseRules.length ? '; what --houses and --traits change is not judged' : ''}`)
   skyline = readFarDelta(resolve(selected), join(out, 'sf', dirname(surveyManifest)), manifest, { requireMatch: !fast })
 }
 const tiles = manifest.levels.reduce((n, l) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
