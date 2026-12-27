@@ -297,6 +297,48 @@ The release, the street graphs and the kept car live in `~/.village`, not in git
 
 `./world` runs `fetch` with `HOME` set to `.voxelwright` in the checkout (`scripts/world.mjs`), so a local realm uses only its pinned inputs, even on the machine that packed them.
 
+### Rebuilt buildings
+
+No deploy ships a city with [rebuilt buildings](/sf-release) yet. [buildings.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/buildings.mjs) lets you rehearse one on your own machine: it packs a private selection, restores it from those bytes, and checks the city and the server built from it. It never uses the network.
+
+One environment variable turns it on, only for the commands it is set for. `SF_BUILDINGS` is the absolute path of the `buildings.json` that `pack` wrote, outside the repository. Without it every build is the ordinary city, whatever files the checkout holds. `./world` drops the variable, and it is refused in CI, by `publish.sh` and by `ship.mjs`.
+
+| Command | What it does |
+| --- | --- |
+| `node services/deploy/buildings.mjs pack SELECTION DIRECTORY` | Writes `DIRECTORY/<tag>/data.tar` and `DIRECTORY/buildings.json` (`pin`, `digest`, `tag`). It refuses a `DIRECTORY` inside the repository. The same selection gives the same archive. |
+| `node services/deploy/buildings.mjs restore` | Checks the archive beside `$SF_BUILDINGS` and restores it to `~/.village/engine/sf/buildings/<digest>/`. |
+| `node services/deploy/buildings.mjs check FOLDER [CORE...]` | Prints a built city's release, manifest and server core. With `SF_BUILDINGS` it fails unless the city is the pinned survey with exactly the packed buildings, and every `CORE` (a `core.wasm`, or the `.json` beside a packed server) is the [server core](/hosting#rebuilt-buildings) the city names. It compares the city’s hero placements, landmarks and tunnels with this checkout and refuses alternate street graphs at build time. The check also reads the landing’s pointer, first view, manifest, rules and local street and landmark files, including the compressed copies. Without the variable, only the ordinary pinned city passes. |
+
+An archive holds the selection and only the files it names, each under one fixed name: `towers.twr1`, `crowns.crn1`, `plans.bpl1`, `far.json` and the far bands that `far.json` replaces. A selection made for another survey, a changed file, a link, or any other file or field is refused, both when packing and when restoring. A selection with measured tiers or crowns needs its matching skyline. Packing checks both sections against the staged release and refuses any roofs left in `kept`. The landing carries the same release pin as the city, without the offline download list. `far.json` lists survey keys, so treat the archive as private.
+
+To rehearse, with the release staged:
+
+```sh
+OUT="$HOME/sf-rehearsal"
+npm --prefix engine run core -- --release
+node services/deploy/buildings.mjs pack "$SELECTION" "$OUT"
+export SF_BUILDINGS="$OUT/buildings.json"
+node services/deploy/buildings.mjs restore
+node engine/sf/build.mjs --br-only releases/,bay/ --out "$OUT/dist-sf" \
+  --placed-things games/voxels-world/places/sf/placed-things.mjs
+node scripts/packages.mjs --only server --platforms linux-x64 --built-core
+node services/deploy/buildings.mjs check "$OUT/dist-sf" engine/page/core.wasm dist-packages/voxelwright-server-*.json
+unset SF_BUILDINGS
+```
+
+With `SF_BUILDINGS`, `engine/sf/build.mjs` needs an `--out` of its own and [`--placed-things`](/sf-release), and takes none of `--buildings`, `--fast`, `--staged`, `--from`, `--far`, `--houses` and `--traits`. It stops before it clears its output if the selection is for another pin or is not restored exactly, or if the list of placed things is missing or broken.
+
+Nothing rebuilt can ship. `assemble.mjs` refuses a build whose city or landing has rebuilt buildings, with or without the variable, so none reaches the deploy folders. `publish.sh` and `ship.mjs` run `check` on every folder before they upload it.
+
+A later change can lift that once all of this is in place:
+
+- **A private source.** This repository's releases are public, and `data.mjs fetch` reads only them, so the archive has to come from the private media repository with the token the egg media uses. A rebuilt city's landing and Brotli copies must also stay out of the Actions caches: they hold its rules, and a pull request's run can restore what `main` saved.
+- **A choice in the workflow.** Turning it on needs an explicit input or variable that the build, the check and the cache keys all read. A committed file would switch every build at once, dev included, because a push to `main` deploys dev. A `target: site` run has to stay ordinary, or be checked too, since the landing carries the rules.
+- **The server first.** The `server` job runs after the site is live, and starts the packed server only on the generated town. A rebuilt city refuses a server with another core, so the order has to be: build, pack a server from the same core file, start it on the assembled city, publish the server, then the site. Pass that core on as an artifact, not through a cache.
+- **A ready host.** The shared server needs `--separate-building-worlds` first ([steps](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/play-server/README.md#before-the-site-moves-to-rebuilt-buildings)).
+- **A world that lasts.** The release's name covers the cores, landmarks, marks, kerbs, places and rules, so most merges to the engine core give the city a new name, and with it a new, empty world. A production deploy should compare the built release with the live one and stop unless an input names the new one. Pinning the core alone would let the page and the core drift apart: deploy from one commit for as long as a world should last.
+- **A way to follow the survey.** A selection fits one pin, and each new car moves the pin (`engine/sf/ship-cars.mjs`). A command has to prove that the building tiles and far bands are the same under the new pin and pack the selection again, before `ship-cars.mjs` writes the pin.
+
 ## Ship
 
 From a clean checkout with the pinned data present:
@@ -315,6 +357,7 @@ npm --prefix services/deploy run ship
     `npm --prefix engine run core` with `--release` (the full-LTO build, not the fast local one), `node engine/sf/build.mjs`, `npm --prefix services/site run build` and `node services/deploy/assemble.mjs`. It uses `VOXELWRIGHT_EGG_MEDIA`, or `~/.village/engine/sf/eggs/media` when that folder exists, unless `--public` is passed.
   </Step>
   <Step title="Deploy">
+    Each folder must hold the pinned release as it is (`buildings.mjs check`). A city with [rebuilt buildings](#rebuilt-buildings), or one built with other rules than this checkout's, stops here.
     A [measured building trial](/sf-release) has its own world identity. Keep its manifest, rules and survey tiles together. Rolling back restores the earlier release and its save.
     The public world deploy checks that the assembled game has every required Sonniss recording. Local builds read the private output of the [recording pack builder](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/packs/README.md) or the directory set in `VOXELWRIGHT_RECORDED_SOUND`.
 
@@ -361,7 +404,7 @@ Both paths share the same cached build pipeline. `site` and `production` stay in
 
 Before a world Worker deploys, `publish.sh` runs `node services/deploy/migrate.mjs <dev|production>`, which applies the feedback database's pending `services/deploy/migrations/NNNN_*.sql` files with `wrangler d1 migrations apply --remote` and records each in the database's `d1_migrations` table (Wrangler backs the database up first and rolls a failed migration back; a failure stops the deploy before any upload). If the deploy's Cloudflare token has no D1 access (code `7403`), nothing is applied: the step warns in the run and its summary and the Worker still deploys. Both databases had `0001`–`0004` recorded as applied on 2026-12-14. A migration runs while the old Worker still serves, so it only adds tables, columns and indexes. `node services/deploy/migrate.mjs dev --list` shows what is pending.
 
-[publish.sh](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/publish.sh) deploys either `voxelwright-dev` (`dev`) or `voxelwright` and `zahynailo` side by side (`production`), each with its own scratch files. Their builds take turns under a lock, because `cf deploy` writes into the same build output folder and two at once wipe each other's output. Each build and upload holds the lock; the live checks overlap. Each Worker is checked:
+[publish.sh](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/publish.sh) deploys either `voxelwright-dev` (`dev`) or `voxelwright` and `zahynailo` side by side (`production`), each with its own scratch files. Their builds take turns under a lock, because `cf deploy` writes into the same build output folder and two at once wipe each other's output. Each build and upload holds the lock; the live checks overlap. Before an upload, `buildings.mjs check` must find the pinned release as it is in the folder. Then each Worker is checked:
 
 1. `wrangler deployments status` shows the new commit on 100% of traffic.
 2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, a friend's link (`/foggy-pelican-trolley`), `/build.json`, `/current.json` (matching the pinned release) and the pinned manifest for `voxels.world` / `dev.voxels.world`, and `/`, `/blog/` and `/blog/feed.xml` for `zahynailo.dev`, where `/blog/notes.json` must also list a published post (passing `CF-Access-Client-Id` / `CF-Access-Client-Secret` when configured).

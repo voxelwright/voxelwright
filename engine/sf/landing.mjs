@@ -174,7 +174,10 @@ export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, b
 
   // ── The city: the pointer, the manifest, the tiles and names round the arrival, the far model's landing cut ──
   const rel = dirname(pointer.manifest), from = join(out, 'sf', rel)
-  copy(join(out, 'sf/current.json'), 'current.json')
+  // A rebuilt city already has its new manifest, but sf/current.json still names the survey until the
+  // offline inventory is written. Give this cut the same pin as its page, without a download of the whole city.
+  if (manifest.buildings) put('current.json', JSON.stringify(realm.pinned) + '\n')
+  else copy(join(out, 'sf/current.json'), 'current.json')
   copy(join(from, 'manifest.json'), `${rel}/manifest.json`)
   // The tiles: each one a sector the view sees reads (the world's columns, as worker.ts asks bay.ts `need`: the finest
   // tiles for cells up to 8, the next for 16, the coarsest past; a finest tile's neighbours within 96 cells too), every

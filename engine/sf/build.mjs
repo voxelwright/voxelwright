@@ -25,6 +25,10 @@
 // (`<file>.br`), for a host to send with `Content-Encoding: br` (player/serve.mjs does, as R2 objects stored with that
 // encoding would). A host that does not send the plain file, which is the same release: nothing is lost but bytes.
 //
+// `--buildings` stands a private selection of rebuilt buildings in the city (sf/building-release.mjs). SF_BUILDINGS does it
+// for a rehearsal of the pinned release, with the selection services/deploy/buildings.mjs packed and restored. Without
+// either, a build is the original city, whatever files are there. deploy/assemble.mjs ships neither.
+//
 // Modules are written as player/build.mjs writes them: Node's own stripper over each module the page reaches, with
 // `.ts` addresses written `.js`, nothing bundled. The tiles, the car and this folder never go in git.
 import { stripTypeScriptTypes } from 'node:module'
@@ -46,6 +50,7 @@ import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
 import { bindBuildings, buildingRules, checkBuildingTiles, fullCore, shelveInputs, shippedCore, writtenInputs } from './building-release.mjs'
+import { checkPlacedThings, loadPlacedThings, saidOfPlaced } from './placed-things.mjs'
 import { readFarDelta } from './far/delta.mjs'
 import { readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
@@ -153,6 +158,23 @@ const stages = []
 let stageFrom = performance.now()
 const stage = (name) => { const now = performance.now(); stages.push(`${name} ${((now - stageFrom) / 1000).toFixed(1)}`); stageFrom = now }
 const saidStages = () => `  seconds: ${stages.join(', ')}; ${(performance.now() / 1000).toFixed(1)} in all`
+// The buildings to stand in the survey's places (#2580), decided before anything is cleared.
+let selected = arg('buildings', null)
+if (selected === undefined) fail('--buildings takes a selection file')
+if (process.env.SF_BUILDINGS) {
+  const other = ['--buildings', '--fast', '--staged', '--from', '--far', '--houses', '--traits', '--graphs'].find((flag) => process.argv.includes(flag))
+  if (other) fail(`SF_BUILDINGS builds the pinned release with its own buildings: leave out ${other}, or unset it`)
+  if (!arg('out', null) || out === resolve(root, 'dist-sf')) fail('SF_BUILDINGS needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)')
+  try { selected = (await import('../../services/deploy/buildings.mjs')).optedSelection() } catch (e) { fail(e.message) }
+  console.log(`  rebuilt buildings: SF_BUILDINGS gives ${selected}`)
+}
+// What stands in the place at a height of its own, from the module the caller names. An ordinary build does not read it.
+let placedThings = null
+if (selected !== null) {
+  const module = arg('placed-things', null)
+  if (!module) fail('new buildings need --placed-things <module>: what the place holds at a height of its own (guide/sf-release.md)')
+  try { placedThings = await loadPlacedThings(module) } catch (e) { fail(e.message) }
+}
 if (process.argv.includes('--fresh-out')) {
   if (!createFreshSfOutput(out)) {
     fail(`Output already exists at ${out}. Use --no-build to check an existing build or select a new directory.`)
@@ -255,8 +277,6 @@ const restoreCore = () => {
 }
 const onSigInt = () => { restoreCore(); process.exit(130) }
 const onSigTerm = () => { restoreCore(); process.exit(143) }
-const selected = arg('buildings', null)
-if (selected === undefined) fail('--buildings takes a selection file')
 /** The full core every tile is checked with (`--buildings`), whichever core the build ships: read while it is surely in its place. */
 let offlineCore = null
 const readOfflineCore = () => { if (selected !== null) try { offlineCore = fullCore(pageCorePath) } catch (e) { fail(e.message) } }
@@ -518,9 +538,11 @@ const { bytes: kerbs } = await kerbsAside
 // The approach at a shop or a garage depends on the fitted sidewalk.
 // Validate against the exact geometry the build is about to bind.
 if (selected !== null) {
-  await checkBuildingTiles(surveyDir, manifest.levels[0].tiles, rulesPack, offlineCore, {
-    heroes: realm.bay.heroes, landmarks: landmarksPack, tunnels: tunnelsPack, kerbs, bridges, marks,
-  })
+  const site = { heroes: realm.bay.heroes, landmarks: landmarksPack, tunnels: tunnelsPack, kerbs, bridges, marks }
+  await checkBuildingTiles(surveyDir, manifest.levels[0].tiles, rulesPack, offlineCore, site)
+  // Compare the two selections on the same street with the same houses and traits.
+  const stood = await checkPlacedThings(surveyDir, manifest.levels[0], placeRules, rulesPack, offlineCore, site, placedThings)
+  console.log(`  ${saidOfPlaced(stood)}${placeRules.length > baseRules.length ? '; what --houses and --traits change is not judged' : ''}`)
 }
 writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)

@@ -126,18 +126,24 @@ export function shelveInputs(sf, pointer, manifest, bay) {
   }
 }
 
+// Lot admission and support under signs, lights and props must see the
+// same approaches. Synthetic surveys may contain no street data.
+export async function prepareSite(core, { heroes, landmarks, tunnels, kerbs, bridges, marks }) {
+  if (kerbs) give(core, kerbs, core.bay_kerbs, 'sidewalk survey')
+  if (bridges) give(core, bridges, core.bay_bridges, 'bridge survey')
+  give(core, tunnels, core.world_tunnel_load, 'tunnel reservation')
+  if (marks) give(core, marks, core.bay_marks, 'street marks')
+  await placeLandmarks(core, heroes, landmarks)
+}
+
 /** Prove that the selected geometry attaches to every real copy, including
  * neighbouring tiles and lots moved by another placement. The offline
  * core (`fullCore`) discards each tile immediately. The play core has no audit state.
  */
-export async function checkBuildingTiles(directory, tiles, rules, offline, { heroes, landmarks, tunnels, kerbs, bridges, marks }) {
+export async function checkBuildingTiles(directory, tiles, rules, offline, site) {
   const core = openCore(offline)
   if (!core.bay_check_buildings) throw Error('building preflight needs the full offline core')
-  give(core, kerbs, core.bay_kerbs, 'sidewalk survey')
-  give(core, bridges, core.bay_bridges, 'bridge survey')
-  give(core, tunnels, core.world_tunnel_load, 'tunnel reservation')
-  give(core, marks, core.bay_marks, 'street marks')
-  await placeLandmarks(core, heroes, landmarks)
+  await prepareSite(core, site)
   give(core, rules, core.world_rules_load, 'building preflight rules')
   let remaining
   for (const { path, bytes, sha256 } of Object.values(tiles)) {

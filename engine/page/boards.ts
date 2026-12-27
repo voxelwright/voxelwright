@@ -301,9 +301,9 @@ function asRowsFlat(xs: Int32Array, ys: Int32Array, zs: Int32Array, ks: Uint16Ar
 /**
  * A board's cells. Its face lies on a plane of the grid of 8 cells, and a phone's letters (the compact set, 8 cells a
  * cell) on that grid too, so that the world's coarser copies of it, which is what a far eye is shown, hold whole
- * letters and not a smear of them.
+ * letters and not a smear of them. `device` is the page's own, but for a build, which asks for each.
  */
-export function shape(b: Board, text = 'text' in b.content ? b.content.text : '', face?: Lettering): Shape {
+export function shape(b: Board, text = 'text' in b.content ? b.content.text : '', face?: Lettering, device: typeof DEVICE = DEVICE): Shape {
   if (b.type === 'logo' || b.type === 'neon') {
     // A face alone, flat on a wall: `at` is the middle of its lower edge, a little out from the wall.
     // (On a roof it stands on its frame's legs: its own lower edge is that much over the roof. A neon sign's lower edge is its point.)
@@ -350,7 +350,7 @@ export function shape(b: Board, text = 'text' in b.content ? b.content.text : ''
     // whole cells allow (4 cells, 2.8 m): from the park it is its face, never its cells, and at 8 cells (5.6 m) or 5 it
     // stood under a phone's column of tools.
     const said = lettered(text, face), metres = (b.size as number) * M
-    const px = (cell = face.size === 'display' ? Math.max(2, Math.round(metres / face.set.cap)) : DEVICE === 'phone' && Math.round(metres / DISPLAY_CAP) >= 4 ? Math.max(8, Math.round(metres / face.set.cap / 8) * 8) : DEVICE === 'phone' ? Math.max(4, Math.round(metres / face.set.cap)) : Math.max(4, Math.ceil(metres / face.set.cap))), line = face.layout(said)
+    const px = (cell = face.size === 'display' ? Math.max(2, Math.round(metres / face.set.cap)) : device === 'phone' && Math.round(metres / DISPLAY_CAP) >= 4 ? Math.max(8, Math.round(metres / face.set.cap / 8) * 8) : device === 'phone' ? Math.max(4, Math.round(metres / face.set.cap)) : Math.max(4, Math.ceil(metres / face.set.cap))), line = face.layout(said)
     // Each glyph where the face sets it, but never so close to the one before that their boxes share a column: a
     // letter is a part of its own, on a panel of its own (the face's kerning may tuck one under the next). What a
     // glyph is pushed along by that, everything after it is pushed too, a word space with it.
