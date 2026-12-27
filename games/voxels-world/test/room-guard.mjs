@@ -5,8 +5,13 @@
 //
 //   node --test test/room-guard.mjs
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { placeRulesBin } from '../../../engine/sf/place-rules.mjs'
 import { give as loadSection } from '../../../engine/sf/houses.mjs'
 import { synthesizeInteriorBlueprint } from '../../../engine/page/interior-blueprint.ts'
@@ -22,6 +27,27 @@ import { createCoreHandle } from '../places/sf/main/boot.ts'
 const module = new WebAssembly.Module(readFileSync(new URL('../../../engine/page/core.wasm', import.meta.url)))
 const GROUND = 100, ROOF = 300, YARD = 6
 const WEST = [100, 200, 260, 400], EAST = [260, 200, 420, 400]
+
+test('both driving checks reject a building release that lost its rules before driving in the old city', t => {
+  const dist = mkdtempSync(join(tmpdir(), 'sf-garage-'))
+  t.after(() => rmSync(dist, { recursive: true, force: true }))
+  const source = JSON.parse(readFileSync(new URL('../../../engine/sf/pilot/current.json', import.meta.url))).release
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+  const rulesSha256 = digest(PLANNED)
+  const buildings = { version: 1, source, rulesSha256, coreSha256: digest('test core') }
+  const bytes = JSON.stringify({ buildings, levels: [{ level: 0, tiles: {} }] })
+  const release = digest(bytes), manifest = `releases/${release}/manifest.json`
+  mkdirSync(join(dist, 'bay'))
+  mkdirSync(join(dist, 'sf/releases', release), { recursive: true })
+  writeFileSync(join(dist, 'bay/places.json'), '{"shops":[]}')
+  writeFileSync(join(dist, 'sf/current.json'), JSON.stringify({ buildings: 1, manifest, release, rulesSha256 }))
+  writeFileSync(join(dist, 'sf', manifest), bytes)
+  for (const file of ['sf-garage-doors.mjs', 'sf-showroom.mjs']) {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL(file, import.meta.url)), '--dist', dist], { encoding: 'utf8' })
+    assert.equal(result.status, 1, file)
+    assert.match(result.stderr, /building release does not match the pinned survey/, file)
+  }
+})
 
 /** Flat ground and two blocks with their fronts on z = 200, as a tile of the bake's own shape. */
 function tile() {
