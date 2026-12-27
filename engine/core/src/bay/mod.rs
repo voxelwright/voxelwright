@@ -8,6 +8,7 @@
 mod booms;
 pub mod building_rules;
 mod coarse_roofs;
+pub mod crowns;
 mod decks;
 mod frontage;
 pub mod furniture;
