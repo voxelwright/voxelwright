@@ -11,6 +11,7 @@
 //                                An explicit archive is always checked. --force downloads again. An ordinary fetch
 //                                reuses a verified local restore when its stamp, manifest and files match. In CI (or
 //                                with --prune-br), sf/br is pruned to current release packs plus a bounded bay/ budget.
+//                                Where deploy/buildings.json pins rebuilt buildings (buildings.mjs), it restores them too.
 import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib'
 import { createWriteStream } from 'node:fs'
 import { Transform } from 'node:stream'
@@ -22,6 +23,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { bundleHorizon, streamPacks } from '../../engine/sf/stream-packs.mjs'
+import { archiveBundle, fetchBuildings, safePath } from './buildings.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(dirname(here))
 const VILLAGE = join(homedir(), '.village', 'engine')
@@ -221,15 +223,6 @@ export function pruneBrotliCache({ cacheDir, releaseBrNames, pin: pinValue, pack
   return { keptPacks, keptOther, keptOtherBytes, prunedPacks, prunedOther, prunedLinks, hashedPacks: !reusePacks }
 }
 
-// macOS's default pax archive adds AppleDouble files and extended attributes for each member.
-// ustar needs only file bodies and portable headers. Give them a neutral owner on BSD and GNU tar.
-function archiveBundle(work, archive) {
-  const owner = process.platform === 'darwin'
-    ? ['--no-mac-metadata', '--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root']
-    : ['--owner=0', '--group=0', '--numeric-owner']
-  execFileSync('tar', [...owner, '--format', 'ustar', '-cf', archive, '-C', work, 'index.json', 'files'])
-}
-
 // Private Actions jobs already supply GH_TOKEN. Send it only to GitHub's API.
 async function download(tag, archive) {
   const base = process.env.VOXELWRIGHT_DATA_URL
@@ -266,9 +259,6 @@ function progress(total) {
     flush(done) { line(got); done() },
   })
 }
-
-/** A member path from the index, as a safe relative path: no absolute path, backslash, or empty, `.` or `..` part. */
-const safePath = (path) => typeof path === 'string' && !path.startsWith('/') && !path.includes('\\') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
 
 // What the build reads, under ~/.village/engine (sf/build.mjs: STAGED, GRAPHS and SHELF).
 const releasePath = (pinValue) => `bay/450-city-paint/sf/releases/${pinValue}`
@@ -417,6 +407,11 @@ if (isMain) {
     const prune = parsed.prune || Boolean(process.env.CI)
     const record = JSON.parse(readFileSync(RECORD, 'utf8'))
     if (record.pin !== pin) fail(`deploy/data.json is for pin ${record.pin.slice(0, 12)} but engine/sf/pilot/current.json pins ${pin.slice(0, 12)}: run node deploy/data.mjs pack and commit deploy/data.json`)
+    try {
+      // (A local archive is the release's alone: `buildings.mjs restore` takes the buildings'.)
+      const rebuilt = source ? null : await fetchBuildings(pin, download, { village: VILLAGE })
+      if (rebuilt) console.log(`${rebuilt.record.tag}: ${rebuilt.fetched ? 'restored' : 'already restored'} at ${rebuilt.folder}`)
+    } catch (error) { fail(error.message) }
     if (!source && !force && isRestored({ village: VILLAGE, pin, record })) {
       console.log(`${record.tag}: already restored for pin ${pin.slice(0, 12)} under ${VILLAGE} (--force downloads again)`)
       process.exit(0)

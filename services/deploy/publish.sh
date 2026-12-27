@@ -15,8 +15,12 @@ publish() (
     args+=(--mode "$mode")
   fi
   if [[ "$mode" == world || "$mode" == world-dev ]]; then
-    pin="$(node -p "require('../../engine/sf/pilot/current.json').release")"
-    manifest="/$(node -p "require('../../engine/sf/pilot/current.json').manifest")"
+    # The pinned release, or the one built from it with the buildings buildings.json pins. Anything else stops here,
+    # before the upload.
+    local city
+    city="$(node buildings.mjs check "$folder")"
+    read -r pin manifest _ <<< "$city"
+    manifest="/$manifest"
     # (The three words are any friend's link: the game answers at each, public-routes.mjs `phraseRedirects`.)
     pages=(/ /foggy-pelican-trolley /build.json /current.json "$manifest")
   else

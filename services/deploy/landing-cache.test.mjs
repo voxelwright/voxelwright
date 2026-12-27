@@ -188,9 +188,13 @@ const REQUIRED_LANDING_FILES = [
   'kits/weather/material.ts',
   // data bundle pin, egg overlay helper, and deploy workflow flags
   'services/deploy/data.json',
+  'services/deploy/buildings.mjs',
   'services/site/lib/egg-overlay.mjs',
   '.github/workflows/deploy.yml',
 ]
+
+/** Files that need not be there (and are not, for the ordinary city), but change the landing when they come or go. */
+const OPTIONAL_LANDING_FILES = ['services/deploy/buildings.json']
 
 const REQUIRED_NON_FILE_TOKENS = [
   'runner.os',
@@ -219,7 +223,7 @@ function verifyLandingKey(keyExpr) {
     if (!keyExpr.includes(token)) missing.push(`token:${token}`)
   }
   const patterns = parseHashFilesArgs(keyExpr)
-  for (const file of REQUIRED_LANDING_FILES) {
+  for (const file of [...REQUIRED_LANDING_FILES, ...OPTIONAL_LANDING_FILES]) {
     if (!matchesHashFiles(patterns, file)) missing.push(`file:${file}`)
   }
   return { missing, patterns }

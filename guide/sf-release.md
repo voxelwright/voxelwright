@@ -219,6 +219,7 @@ It refuses missing keys and any copy whose final boundary, after neighbour place
 matches. For plans, the fitted stair, floor heights and entrance have to agree on every copy, even where the building occupies a different row in its tile. The comparison uses local wall numbers and checks the entrance materials. It allows a change in the tint picked from neighbouring buildings. The production core carries no verification history. Coarser tiles retain the original
 survey except for occupied cells inside a tower, outside authored landmarks and bridges.
 Private source records and imagery stay out of the build.
+To rehearse a selection as a deploy would ship it, pack and pin it with `services/deploy/buildings.mjs` ([Deploy](/deploy#rebuilt-buildings)). An ordinary build of the pinned release then uses it without `--buildings`.
 
 The selection may also carry a `far` object with the `file` and `sha256` of a far model delta, made by
 `engine/sf/far/towers.py` from the same `TWR1` bytes ([far README](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/README.md#the-skyline-of-measured-towers)).

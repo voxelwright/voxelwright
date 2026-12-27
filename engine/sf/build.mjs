@@ -25,6 +25,10 @@
 // (`<file>.br`), for a host to send with `Content-Encoding: br` (player/serve.mjs does, as R2 objects stored with that
 // encoding would). A host that does not send the plain file, which is the same release: nothing is lost but bytes.
 //
+// `--buildings` stands a private selection of rebuilt buildings in the city (sf/building-release.mjs). A build of the pinned
+// release takes the one services/deploy/buildings.json pins, where that file is: the arguments stay the same, and
+// deleting the file gives the original city again. `--fast`, `--staged` and `--from` builds never read it.
+//
 // Modules are written as player/build.mjs writes them: Node's own stripper over each module the page reaches, with
 // `.ts` addresses written `.js`, nothing bundled. The tiles, the car and this folder never go in git.
 import { stripTypeScriptTypes } from 'node:module'
@@ -33,6 +37,7 @@ import { createHash } from 'node:crypto'
 import { availableParallelism, homedir } from 'node:os'
 import { Worker } from 'node:worker_threads'
 import { eggOverlay, landingVideos } from '../../services/site/lib/egg-overlay.mjs'
+import { pinnedSelection } from '../../services/deploy/buildings.mjs'
 import { memes } from './add-egg.mjs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -153,6 +158,17 @@ const stages = []
 let stageFrom = performance.now()
 const stage = (name) => { const now = performance.now(); stages.push(`${name} ${((now - stageFrom) / 1000).toFixed(1)}`); stageFrom = now }
 const saidStages = () => `  seconds: ${stages.join(', ')}; ${(performance.now() / 1000).toFixed(1)} in all`
+// The buildings to stand in the survey's places (#2580): a trial's own selection, or the one services/deploy/buildings.json
+// pins for the city this checkout ships. Without that file a build is the original city. Read before anything is cleared.
+let selected = arg('buildings', null)
+if (selected === undefined) fail('--buildings takes a selection file')
+if (selected === null && staged === STAGED && !fast) {
+  try { selected = pinnedSelection(JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8')).release) } catch (e) { fail(e.message) }
+  if (selected !== null) {
+    if (process.argv.includes('--houses') || process.argv.includes('--traits')) fail('services/deploy/buildings.json pins the buildings: --houses and --traits are for trials, with --staged or --fast')
+    console.log(`  rebuilt buildings: services/deploy/buildings.json pins ${selected}`)
+  }
+}
 if (process.argv.includes('--fresh-out')) {
   if (!createFreshSfOutput(out)) {
     fail(`Output already exists at ${out}. Use --no-build to check an existing build or select a new directory.`)
@@ -255,8 +271,6 @@ const restoreCore = () => {
 }
 const onSigInt = () => { restoreCore(); process.exit(130) }
 const onSigTerm = () => { restoreCore(); process.exit(143) }
-const selected = arg('buildings', null)
-if (selected === undefined) fail('--buildings takes a selection file')
 /** The full core every tile is checked with (`--buildings`), whichever core the build ships: read while it is surely in its place. */
 let offlineCore = null
 const readOfflineCore = () => { if (selected !== null) try { offlineCore = fullCore(pageCorePath) } catch (e) { fail(e.message) } }

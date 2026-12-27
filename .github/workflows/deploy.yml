@@ -50,6 +50,9 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # Empty for the ordinary city: the digest of the one core that servers of a city with rebuilt buildings may run.
+    outputs:
+      server-core: ${{ steps.city.outputs.server-core }}
     environment: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') != 'dev' && 'production' || 'staging' }}
     steps:
       # Shallow: the builds read no history (core/build.mjs only needs HEAD's tree). The release job keeps full history.
@@ -71,7 +74,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/dist-sf/landing
-          key: sf-landing-v1-${{ runner.os }}-node${{ env.NODE }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-egg-${{ vars.EGG_OVERLAY_TAG || 'none' }}-sound-${{ vars.SOUND_OVERLAY_TAG || 'none' }}-${{ hashFiles('engine/**', 'kits/**', 'games/**', 'services/deploy/data.json', 'services/site/lib/egg-overlay.mjs', '.github/workflows/deploy.yml', '!engine/dist-sf/**', '!engine/node_modules/**', '!engine/page/*.wasm', '!engine/**/*.md', '!kits/**/*.md', '!games/**/*.md') }}
+          key: sf-landing-v1-${{ runner.os }}-node${{ env.NODE }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-egg-${{ vars.EGG_OVERLAY_TAG || 'none' }}-sound-${{ vars.SOUND_OVERLAY_TAG || 'none' }}-${{ hashFiles('engine/**', 'kits/**', 'games/**', 'services/deploy/data.json', 'services/deploy/buildings.json', 'services/deploy/buildings.mjs', 'services/site/lib/egg-overlay.mjs', '.github/workflows/deploy.yml', '!engine/dist-sf/**', '!engine/node_modules/**', '!engine/page/*.wasm', '!engine/**/*.md', '!kits/**/*.md', '!games/**/*.md') }}
           lookup-only: ${{ inputs.target != 'site' }}
 
       # The private repo opts in before either build. The release tag pins the bytes we unpack, so it keys the cache.
@@ -152,7 +155,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.village/engine/sf/br
-          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.mjs', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.mjs', 'engine/sf/kerbs.mjs', 'engine/sf/bridges.mjs', 'engine/sf/tunnels.mjs', 'engine/sf/place-rules.mjs', 'engine/sf/wires.mjs', 'engine/sf/junctions.mjs', 'engine/sf/places.mjs', 'engine/sf/map.mjs', 'engine/sf/far/own.mjs') }}
+          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'services/deploy/buildings.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.mjs', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.mjs', 'engine/sf/kerbs.mjs', 'engine/sf/bridges.mjs', 'engine/sf/tunnels.mjs', 'engine/sf/place-rules.mjs', 'engine/sf/wires.mjs', 'engine/sf/junctions.mjs', 'engine/sf/places.mjs', 'engine/sf/map.mjs', 'engine/sf/far/own.mjs') }}
           restore-keys: |
             sf-br-v1-${{ runner.os }}-
       - name: install rust toolchain
@@ -203,6 +206,16 @@ jobs:
         working-directory: engine
         env:
           VW_REQUIRE_WASM_OPT: '1'
+
+      # The build has to be the pinned release, with the buildings services/deploy/buildings.json pins or, without that
+      # file, none. For rebuilt ones it names the core their tiles were checked with, which the server job compares.
+      - name: check the built city
+        id: city
+        if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
+        run: |
+          city="$(node services/deploy/buildings.mjs check engine/dist-sf engine/page/core.wasm)"
+          read -r _ _ core <<< "$city"
+          printf 'server-core=%s\n' "$core" >> "$GITHUB_OUTPUT"
 
       # Assemble target folder(s) before deploying.
       # --carry-from keeps the live build's and earlier builds' /assets/ chunks for a day (carry.mjs, #1732): a page open
@@ -302,7 +315,15 @@ jobs:
           key: core-wasm-v4-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
           fail-on-cache-miss: true
       - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends libarchive-tools # bsdtar
+      # Another run can have kept its own build of the same core. A server with one the city was not checked with would
+      # refuse a city with rebuilt buildings, so none is packed or handed on. The ordinary city passes with any.
+      - run: node services/deploy/buildings.mjs server-core "$SERVER_CORE" engine/page/core.wasm
+        env:
+          SERVER_CORE: ${{ needs.deploy.outputs.server-core }}
       - run: node scripts/packages.mjs --only server --platforms linux-x64 --built-core
+      - run: node services/deploy/buildings.mjs server-core "$SERVER_CORE" dist-packages/voxelwright-server-*.json
+        env:
+          SERVER_CORE: ${{ needs.deploy.outputs.server-core }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server
