@@ -1,3 +1,4 @@
+mod door_trim;
 mod occupied;
 mod towers;
 mod shop_rules;
