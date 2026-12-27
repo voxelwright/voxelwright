@@ -81,7 +81,14 @@ function checkout(t) {
     put(`${name}/sf/current.json`, JSON.stringify(pointer))
     put(`${name}/sf/index.html`, '<html></html>')
     // A rebuilt landing names the city's new manifest without the full download list.
-    put(`${name}/landing/view-0a.json`, '{}'); put(`${name}/landing/bay/rules-${sha(pack)}.bin.br`, 'x')
+    const cut = {}
+    for (const file of BUILDING_INPUTS) {
+      const body = `cut ${file}`
+      cut[file] = sha(body)
+      put(`${name}/landing/bay/${file}.br`, brotliCompressSync(body))
+    }
+    put(`${name}/landing/view-0a.json`, JSON.stringify({ realm: { pinned: pointer, bay: { cut } } }))
+    put(`${name}/landing/bay/rules-${sha(pack)}.bin.br`, brotliCompressSync(pack))
     put(`${name}/landing/current.json`, JSON.stringify(from ? pointer : { version: 1, release: pin, manifest: `releases/${pin}/manifest.json` }))
     put(`${name}/landing/${pointer.manifest}`, readFileSync(join(out, 'sf', pointer.manifest)))
     return { out, pointer }
@@ -311,6 +318,26 @@ test('without SF_BUILDINGS only the ordinary city passes, with it only the packe
   c.put(`rebuilt/sf/releases/${sha(changed)}/manifest.json`, changed)
   c.put('rebuilt/sf/current.json', JSON.stringify({ ...rebuilt.pointer, release: sha(changed), manifest: `releases/${sha(changed)}/manifest.json` }))
   c.refused(check(rebuilt.out), /in more than the packed buildings/)
+})
+
+test('a rehearsal rejects a stale first view and changed files in its landing', (t) => {
+  const c = checkout(t), selection = c.choose(), { out, pointer } = c.build('city', selection)
+  c.pack(selection)
+  const check = () => c.opted('check', out)
+  assert.equal(check().why, '')
+  function change(name, bytes, message) {
+    const path = join(out, 'landing', name), before = readFileSync(path)
+    writeFileSync(path, bytes)
+    c.refused(check(), message)
+    writeFileSync(path, before)
+  }
+  change('current.json', JSON.stringify({ ...pointer, release: c.pin }), /landing pointer/)
+  change(pointer.manifest, '{}', /landing manifest/)
+  change('view-0a.json', JSON.stringify({ realm: { pinned: { ...pointer, release: c.pin } } }), /landing view/)
+  change(`bay/rules-${pointer.rulesSha256}.bin.br`, brotliCompressSync('old rules'), /landing.*rules-/)
+  change('bay/marks.bin.br', brotliCompressSync('old marks'), /landing.*marks/)
+  c.put('city/landing/bay/marks.bin', 'stale plain file')
+  c.refused(check(), /landing.*marks/)
 })
 
 test('nothing rebuilt is assembled for a host: not the world, nor the landing of a site alone', (t) => {

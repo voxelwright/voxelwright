@@ -228,6 +228,27 @@ export function optedSelection() {
   return join(folder, SELECTION)
 }
 
+/** Check what the first view will read. The landing has its own smaller set of street and landmark files,
+ * but the same release, manifest and building rules. A host may serve either form of a file it keeps in both. */
+function checkLanding(folder, pointer, inputs) {
+  const root = join(folder, 'landing'), { offline: _, ...pinned } = pointer
+  const here = (file) => readFileSync(join(root, file))
+  must(isDeepStrictEqual(parsed(here('current.json'), 'landing pointer'), pinned), 'the landing pointer names another city')
+  must(sha(here(pinned.manifest)) === pinned.release, 'the landing manifest is not the one the city names')
+  const views = readdirSync(root).filter((name) => /^view-[0-9a-f]+\.json$/.test(name))
+  must(views.length === 1, 'expected one landing view')
+  const { realm } = parsed(here(views[0]), 'landing view')
+  must(isDeepStrictEqual(realm?.pinned, pinned), 'the landing view names another city')
+  const cut = realm?.bay?.cut
+  must(only(cut, inputs), 'the landing view lacks its street and landmark files')
+  for (const [name, digest] of Object.entries({ ...cut, [`rules-${pinned.rulesSha256}.bin`]: pinned.rulesSha256 })) {
+    const path = join(root, 'bay', name), raw = existsSync(path), br = existsSync(`${path}.br`)
+    must(raw || br, `the landing is missing ${name}`)
+    if (raw) must(sha(readFileSync(path)) === digest, `the landing has another ${name}`)
+    if (br) must(sha(brotliDecompressSync(readFileSync(`${path}.br`))) === digest, `the landing has another ${name}.br`)
+  }
+}
+
 /**
  * What city a folder holds: a build's (`dist-sf`), an assembled one (`dist-world`) or the landing's (`dist`). Without
  * SF_BUILDINGS it must be the pinned release with the ordinary place rules. With it, that release with exactly those
@@ -252,7 +273,7 @@ async function cityIn(folder, cores = []) {
     return { release: pin, manifest: pointer.manifest, serverCoreSha256: null }
   }
   must(pointer.buildings === 1 && manifest.buildings, `${folder} has the original buildings, not those SF_BUILDINGS names: build it again`)
-  const [{ checkBuildingIdentity }, { boundFiles }, { mergedFar }] = await Promise.all([
+  const [{ checkBuildingIdentity }, { boundFiles, BUILDING_INPUTS }, { mergedFar }] = await Promise.all([
     import('../../engine/sf/building-release.mjs'), import('../../engine/page/building-inputs.ts'), import('../../engine/sf/far/delta.mjs'),
   ])
   const selection = readRestored(folderOf(record), record), served = (path) => readFileSync(join(at, dirname(pointer.manifest), path))
@@ -270,6 +291,7 @@ async function cityIn(folder, cores = []) {
   must(sha(JSON.stringify({ ...source, ...(selection.far && { far: mergedFar(source.far, { tiles }) }), buildings }) + '\n') === pointer.release, `${folder} differs from the pinned survey in more than the packed buildings`)
   for (const [path, body] of selection.files) if (path.startsWith('far/')) must(served(path).equals(body), `${folder} holds another ${path} than the packed selection`)
   for (const [name, digest] of Object.entries(boundFiles(buildings))) must(sha(served(`bay/${name}`)) === digest, `${folder} holds another bay/${name} than its release names`)
+  checkLanding(folder, pointer, BUILDING_INPUTS)
   for (const file of cores) {
     const core = readFileSync(file), has = file.endsWith('.json') ? parsed(core, file).serverCoreSha256 : sha(core), wanted = buildings.serverCoreSha256
     must(has === wanted, `${file} has server core ${String(has).slice(0, 12)}, and the city was checked with ${wanted.slice(0, 12)}: servers with it refuse this city. Build both from one core`)
