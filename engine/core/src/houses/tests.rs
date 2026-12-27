@@ -1913,6 +1913,111 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     assert!(has_leaves, "ORN2_PLANT planter must include LEAVES greenery");
 }
 
+/// Sample the finished ground wall and the room 40 cm in, in quarter cells.
+fn lobby_side_glass(h: &House, right: bool, o: i16) -> Option<crate::tree::Kind> {
+    use crate::kinds::{GLASS, material};
+    let at = |x: f32| if right { f32::from(h.lot[0]) - x } else { x };
+    (28..116).step_by(4).find_map(|y| {
+        let sample = |x| h.kind_at((at(x) / Q, (f32::from(o) + 0.5) / Q), (y as f32 + 0.5) / Q, 0.025);
+        (material(sample(5.5)) == GLASS).then(|| sample(16.5))
+    })
+}
+
+#[test]
+fn lobby_side_windows_clear_the_painted_elevator_and_partition() {
+    use crate::kinds::{CONCRETE, material};
+    for (depth, back) in [(1600, 320), (1400, 280)] {
+        let mut lot = data_site(HouseStyle::StuccoApartment, [1400, depth], 2, 3, HouseTrade::Lobby, 0, 36, 0, 0, 81, level_ground(0));
+        lot.extras.side_ground = SideGround::Windows as u8;
+        for (site, right) in [(lot.clone(), false), (lot.mirrored(), true)] {
+            let h = make(&site);
+            let x = if right { 14.0 - 0.4125 } else { 0.4125 };
+            let glass = |o| lobby_side_glass(&h, right, o);
+            // Check the solid shaft itself, independently of the window planner.
+            for o in back - 64..back - 4 {
+                assert_eq!(material(h.kind_at((x, (f32::from(o) + 0.5) / Q), 1.6, 0.025)), CONCRETE);
+                assert_eq!(glass(o), None, "shaft at {o} on depth {depth}, right={right}");
+            }
+            assert!((back..back + fittings::PARTITION).all(|o| glass(o).is_none()), "partition");
+            assert!((40..back - 70).any(|o| glass(o) == Some(0)), "reception");
+            assert!((back + fittings::PARTITION..site.depth - 12).any(|o| glass(o) == Some(0)), "rear office");
+        }
+    }
+}
+
+#[test]
+fn lobby_side_windows_only_light_the_vestibule_on_a_stair_flank() {
+    let mut lot = data_site(HouseStyle::ModernFlat, [760, 1100], 2, 3, HouseTrade::Lobby, 0, 36, 0, 0, 81, level_ground(0));
+    lot.extras.side_ground = SideGround::Windows as u8;
+    let h = make(&lot);
+    assert!((60..lot.depth).all(|o| lobby_side_glass(&h, false, o).is_none()));
+    assert!((20..54).any(|o| lobby_side_glass(&h, false, o) == Some(0)));
+    lot.extras.wing_seams = 1 << record::LEFT;
+    let h = make(&lot);
+    assert!((20..54).all(|o| lobby_side_glass(&h, false, o).is_none()));
+}
+
+#[test]
+fn lobby_side_windows_on_a_deep_single_storey_reach_both_office_walls() {
+    let mut lot = data_site(HouseStyle::Edwardian, [1400, 6100], 0, 7, HouseTrade::Lobby, 0, 36, 0, 0, 81, level_ground(0));
+    lot.extras.side_ground = SideGround::Windows as u8;
+    let h = make(&lot);
+    for right in [false, true] {
+        let glass = |o| lobby_side_glass(&h, right, o);
+        assert!((40..340).any(|o| glass(o) == Some(0)));
+        assert!((340..345).all(|o| glass(o).is_none()));
+        assert!((2100..2400).any(|o| glass(o) == Some(0)));
+    }
+}
+
+#[test]
+fn lobby_side_windows_leave_the_waiting_room_and_office_fittings_on_solid_wall() {
+    let mut lot = data_site(HouseStyle::StuccoApartment, [1400, 1400], 2, 7, HouseTrade::Lobby, 0, 36, 0, 0, 81, level_ground(0));
+    lot.extras.side_ground = SideGround::Windows as u8;
+    let h = make(&lot);
+    // The right waiting room has a print over the sofa. Both offices have a bookcase.
+    assert!((130..170).all(|o| lobby_side_glass(&h, true, o).is_none()));
+    for right in [false, true] {
+        let glass = |o| lobby_side_glass(&h, right, o);
+        assert!((396..440).all(|o| glass(o).is_none()));
+        assert!((40..280).any(|o| glass(o) == Some(0)));
+        assert!((285..396).any(|o| glass(o) == Some(0)));
+        assert!((440..552).any(|o| glass(o) == Some(0)));
+    }
+}
+
+#[test]
+fn lobby_side_windows_use_the_clear_end_of_a_room_on_a_slope() {
+    for (right, depth, grade) in [
+        (false, 800, [0, 0, 20, 60, 140, 180, 200, 240, 280]),
+        (true, 1100, [0, 0, 70, 160, 200, 240, 280, 320, 360]),
+    ] {
+        let mut ground = level_ground(0);
+        ground[if right { record::RIGHT } else { record::LEFT }] = grade;
+        let mut lot = data_site(HouseStyle::StuccoApartment, [1400, depth], 2, 7, HouseTrade::Lobby, 0, 36, 43, 0, 81, ground);
+        lot.extras.side_ground = SideGround::Windows as u8;
+        let h = make(&lot);
+        // The middle of reception is too high outside. Across the hall
+        // only the short run between the bookcase and the print fits.
+        assert!((40..110).any(|o| lobby_side_glass(&h, right, o) == Some(0)), "right={right}");
+        assert!((160..lot.depth).all(|o| lobby_side_glass(&h, right, o).is_none()));
+    }
+}
+
+#[test]
+fn lobby_side_windows_keep_a_view_over_reception_at_minimum_height() {
+    let mut lot = data_site(HouseStyle::BrickCommercial, [1400, 1600], 2, 7, HouseTrade::Lobby, 0, 36, 43, 0, 81, level_ground(0));
+    lot.extras.side_ground = SideGround::Windows as u8;
+    lot.extras.wing_seams = 1 << record::RIGHT;
+    let h = make(&lot);
+    // The 128 q storey still fits a lower sash above the 53 q desk lamp.
+    assert!((40..250).any(|o| {
+        let at = |x| h.kind_at((x, o as f32 / Q), 1.55, 0.025);
+        crate::kinds::material(at(0.1375)) == crate::kinds::GLASS && at(0.4125) == 0
+    }));
+    assert!((20..lot.depth).all(|o| lobby_side_glass(&h, true, o).is_none()));
+}
+
 fn side_panels(h: &House) -> Vec<(i16, i16, i16)> {
     h.places.iter().filter_map(|p| {
         if !matches!(p.turn & 7, 2 | 6) {
