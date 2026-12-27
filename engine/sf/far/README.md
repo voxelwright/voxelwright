@@ -95,12 +95,11 @@ The two-metre ground cells use the same inland shorelines as the near bake. A ma
 
 A building selection ([the San Francisco release](../../../guide/sf-release.md#measured-towers-and-world-identity)) gives some towers measured tiers. Without the steps here their cells change up close and the far model keeps the lidar's old shape past 500 m. `towers.py` bakes the far tiles that go with a selection. `sf/build.mjs --buildings` merges them into the private release it makes.
 
-Run it from the repository root with the far bake's Python environment, Shapely 2, and the built core and Brotli Wasm modules. `$DIST` is a build of the survey release the selection names, which is only read. `$OUT` must not exist yet.
+Run it from the repository root with the far bake's Python environment, Shapely 2, and the built core and Brotli Wasm modules. `$DIST` is a build of the survey release the selection names, which is only read. `$READER` is the example the first line builds, `building_rules` in the debug examples of the Cargo target folder. `$OUT` must not exist yet. On a shared machine queue the bake with `node engine/heavy.mjs cpu`. The 54-tower pilot took about 1.2 GB.
 
 ```sh
 cargo build --manifest-path engine/core/Cargo.toml --example building_rules
-node engine/heavy.mjs cpu --ram 1800 -- python engine/sf/far/towers.py --sf "$DIST/sf" \
-  --buildings "$SELECTION" --reader engine/core/target/debug/examples/building_rules --out "$OUT"
+python engine/sf/far/towers.py --sf "$DIST/sf" --buildings "$SELECTION" --reader "$READER" --out "$OUT"
 node engine/sf/build.mjs --buildings "$OUT/buildings.json" --out "$PRIVATE_DIST"
 ```
 
@@ -123,7 +122,7 @@ The build proves the delta again before it merges anything. It refuses another r
 To go back, build with the selection that has no `far` record, or select the earlier release.
 
 ```sh
-npm --prefix engine run check -- --only far-delta,building-release
+npm --prefix engine run check -- --only building-skyline,building-release
 python engine/sf/far/test_towers.py
 cargo test --manifest-path engine/core/Cargo.toml --example building_rules
 ```

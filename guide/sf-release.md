@@ -213,7 +213,7 @@ The new manifest binds that pack's digest and source release. A change of geomet
 a new release digest, even when every survey tile stays the same. A required rules file that goes
 missing, changes bytes or fails core validation blocks loading. The old palette fallback is only for
 releases without that requirement. To roll back, select the earlier complete world and its save.
-Verify with `npm --prefix engine run check -- --only building-release,far-delta,stream-packs` and
+Verify with `npm --prefix engine run check -- --only building-release,building-skyline,stream-packs` and
 `cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers` before a city trial.
 
 ### Whole buildings

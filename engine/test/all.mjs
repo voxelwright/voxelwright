@@ -723,7 +723,7 @@ let checks = [
   ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
   ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
   ['building-release', 'node', ['--test', 'test/building-release.mjs'], false],
-  ['far-delta', 'node', ['--test', 'test/far-delta.mjs'], false],
+  ['building-skyline', 'node', ['--test', 'test/building-skyline.mjs'], false],
   ['select-homes', 'node', ['--test', 'test/select-homes.mjs'], false],
   ['shop-front', 'node', ['test/shop-front.mjs'], false],
   ['shop-front-blast', 'node', ['test/shop-front-blast.mjs'], false],
