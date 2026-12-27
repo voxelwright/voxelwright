@@ -971,10 +971,9 @@ fn the_tile_with_the_street_can_supply_one_plan_to_both_sides_of_a_seam() {
         assert_eq!(c.stair, normal.stair);
         assert_eq!(c.row, normal.row);
     }
-    let fit = |tile, index| SurveyTile::fit_copies(row.key, row.roof, &[(&front, 0), (tile, index)]).err();
-    assert_eq!(fit(&rear, 1), Some("missing-row"));
+    assert_eq!(SurveyTile::fit_copies(row.key, row.roof, &[(&front, 0), (&rear, 1)]).err(), Some("missing-row"));
     rear.0.buildings[0].storey += 4;
-    assert_eq!(fit(&rear, 0), Some("copy-changed"));
+    assert_eq!(SurveyTile::fit_copies(row.key, row.roof, &[(&front, 0), (&rear, 0)]).err(), Some("copy-changed"));
     assert!(SurveyTile::fit_copies(row.key, row.roof, &[(&rear, 0), (&front, 0)]).is_err());
     reset();
 }
