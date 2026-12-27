@@ -1,5 +1,6 @@
 // Early lobby join gating, GPU + WASM core boot, quality/tier resolution, WASM budgets,
 // arrival coordinates, World creation, opening frustum, and pass-flag setup extracted from `engine/page/main.ts`.
+import { grassGroundArrived } from '../../../../../engine/page/grass-touched.ts'
 import { openGpu, WebGpuUnavailable, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import { describe, environment, type Report } from '../../../../../engine/probe/tell.ts'
 import { goneWhenLeft } from '../../../../../engine/page/left-page.ts'
@@ -793,7 +794,10 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   if (podiumActive) getInner().world_podium?.(1)
   // A Bay tile this page's core takes after it was asked about the place (#398 box 4): its paths and anything its
   // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.mjs).
-  setTaken((c, x0, z0, size) => (c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96))
+  setTaken((c, x0, z0, size) => {
+    ;(c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96)
+    grassGroundArrived(x0, z0, size)
+  })
   // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, single L1 tile under the eye
   // matching mover.ts so L1 corners never spike to 4 packs against `pageKeep[1] = 1`, no L2) one place at a time (#255, #544).
   // A bigger device is also given the place ahead of a fast eye (`velocity`, cells a second).

@@ -18,6 +18,7 @@ import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { NIGHT_LIFT, NIGHT_LIFT_UP } from './style.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES, WIND_SAMPLE_WGSL, windFieldBindings, type WindFieldPass } from './wind-field.ts'
+import { watchGrassGround } from './grass-touched.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export const PATCH_TEXELS = 128
@@ -960,6 +961,11 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
   /** Rows of the patch (from `rebuildTz`, in the order `rebuildRow` gives) still to re-sample after a refresh; `PATCH_TEXELS` when none. */
   let rebuildNext = PATCH_TEXELS
   let rebuildTz = 0
+  let resurvey = false
+  const stopWatching = watchGrassGround((x, z, side) => {
+    const ox = originTx * CELLS_PER_TEXEL, oz = originTz * CELLS_PER_TEXEL
+    if (initialized && x < ox + PATCH_CELLS && z < oz + PATCH_CELLS && x + side > ox && z + side > oz) resurvey = true
+  })
   /** The `k`th row of a rebuild, nearest the eye's row first: 63, 64, 62, 65, ... 0, 127. */
   const rebuildRow = (k: number) => (PATCH_TEXELS >> 1) - 1 + ((k & 1) !== 0 ? (k + 1) >> 1 : -(k >> 1))
 
@@ -1027,6 +1033,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         maskCpu[i + 3] = 0
       }
     }
+    resurvey = false
     rebuildTz = originTz
     rebuildNext = 0
   }
@@ -1197,6 +1204,15 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
           updateCount++
         } else if (options?.touched) {
           for (const box of options.touched) resampleBox(box, sampleGround)
+        }
+        // Coalesce fine tiles arriving during a jump. Finish the current
+        // pass first so a stream of arrivals cannot starve the outer rows.
+        // Keep marks belonging to this place, including fire and wheel ruts.
+        if (resurvey && rebuildNext === PATCH_TEXELS) {
+          resurvey = false
+          rebuildTz = originTz
+          rebuildNext = 0
+          updateCount++
         }
         if (rebuildNext < PATCH_TEXELS) stepRebuild(sampleGround)
       }
@@ -1383,6 +1399,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       hasPrevClock = true
     },
     dispose() {
+      stopWatching()
       bladeVB.destroy(); bladeIB.destroy(); bladeSeeds.destroy()
       stemVB.destroy(); stemIB.destroy()
       quadVB.destroy(); quadIB.destroy(); flowerSeeds.destroy()

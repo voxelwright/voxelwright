@@ -5,7 +5,7 @@
 //
 //   node test/grass-refresh.mjs
 import { PATCH_TEXELS, REBUILD_ROWS, createGrass } from '../page/grass.ts'
-import { MOST_TOUCHED, touchGrass } from '../page/grass-touched.ts'
+import { MOST_TOUCHED, touchGrass, grassGroundArrived } from '../page/grass-touched.ts'
 
 // Object.assign, not `globalThis.X = …`: an assignment in a checked script would retype the page's WebGPU globals.
 const any = new Proxy({}, { get: () => 1 })
@@ -44,6 +44,21 @@ const eye = [3200, 200, 3200]
 const first = frames(grass, eye, 1)
 check(first[0] === ALL && grass.stats.grassTexels === ALL, `the first fill is whole before anything is drawn (${first[0]} texels, ${grass.stats.grassTexels} grass)`)
 check(frames(grass, eye, 3).every((n) => n === 0), 'standing still samples nothing')
+
+// Coarse land cover showed a lawn. A detailed tile reveals a street
+// while the camera is stationary. The patch should react without a reset.
+road = true
+grassGroundArrived(0, 0, 2500)
+check(frames(grass, eye, 2).every(n => n === 0), 'a remote street never re-samples the patch')
+grass.scorch([3000, 100, 3200], 24, 1)
+const fires = grass.stats.scorchedTexels
+grassGroundArrived(2500, 2500, 2500)
+const loaded = frames(grass, eye, 10)
+check(grass.stats.grassTexels === ALL - 48 ** 2 && Math.max(...loaded) <= REBUILD_ROWS * PATCH_TEXELS,
+  'a new fine street clears the old lawn within the row budget')
+check(fires > 0 && grass.stats.scorchedTexels === fires, 'fine ground keeps scorch marks on the adjoining lawn')
+road = false
+frames(grass, eye, 12, { forceRefresh: true })
 
 // The crash: the world is reset and the patch refreshed, with a road now where the lawn was.
 road = true
