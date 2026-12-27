@@ -448,6 +448,13 @@ if (parts.includes('walks')) {
 }
 
 if (parts.includes('shots')) {
+  const { motion } = await import('../sf/sidewalk-motion.mjs')
+  const { distributions: move, total, shaded, routes } = await motion(dist)
+  const mm = Math.max(move.windowMm.max, move.originMm.max, move.mitreMm.max, move.padMm.max)
+  const change = Math.max(move.windowColour.max, move.originColour.max, move.roughness.max, move.normal.max)
+  check(routes.length >= 36 && total >= 100000 && shaded >= 0.95 * total && mm <= 0.5,
+    `paving and crossing coordinates stay within 0.5 mm through moving windows and origin shifts (${total} hits, worst ${mm} mm)`)
+  check(change <= 1 / 255, `stable colour, roughness and normals at 1.5 and 13 m/s (largest channel change ${change})`)
   console.log('shots: the streets as drawn, measured in the pictures')
   const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'street-check'))
   rmSync(shots, { recursive: true, force: true })

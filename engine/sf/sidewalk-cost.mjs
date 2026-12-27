@@ -27,7 +27,7 @@ function workload(dist) {
 const reference = workload(values.reference ?? values.dist)
 const { api, area, times, identity } = streetCore(values.dist)
 if (reference.identity.release !== identity.release) throw Error('Use the same source release for both runs')
-const samples = { ...times, sector: [], field: [], pavement: [], contact: [], sectorBytes: [], surveyBytes: [] }
+const samples = { ...times, sector: [], field: [], pavement: [], contact: [], sectorBytes: [], surveyBytes: [], fieldBytes: [] }
 function run() {
   for (const { x, z, u, v, sectors } of reference.groups) {
     area(x, z, 620)
@@ -36,8 +36,13 @@ function run() {
     samples.sector.push((performance.now() - start) / sectors.length)
     samples.sectorBytes.push(words * 4 / sectors.length)
     start = performance.now()
-    for (let i = -5; i < 5; i++) api.bay_road_field(x + u * i * 10, z + v * i * 10)
+    words = 0
+    for (let i = -5; i < 5; i++) {
+      api.bay_road_field(x + u * i * 10, z + v * i * 10)
+      words += api.bay_road_field_words()
+    }
     samples.field.push((performance.now() - start) / 10)
+    samples.fieldBytes.push(words * 4 / 10)
     words = 0
     start = performance.now()
     for (let i = -5; i < 5; i++) {

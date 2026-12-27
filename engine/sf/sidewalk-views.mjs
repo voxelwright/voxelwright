@@ -12,7 +12,7 @@ import { settleStreet, streetFrame, watchStreetFrame } from './street-frame.mjs'
 
 const { values } = parseArgs({ options: {
   dist: { type: 'string' }, out: { type: 'string' }, only: { type: 'string', default: '.' },
-  additional: { type: 'boolean' }, resume: { type: 'boolean' }, measure: { type: 'boolean' }, quality: { type: 'string', default: 'high' },
+  additional: { type: 'boolean' }, dividers: { type: 'boolean' }, resume: { type: 'boolean' }, measure: { type: 'boolean' }, quality: { type: 'string', default: 'high' },
 } })
 if (!values.dist || !values.out) throw Error('Supply --dist and --out')
 const dist = resolve(values.dist), out = resolve(values.out)
@@ -24,7 +24,8 @@ identity.bundle = digest(JSON.stringify(sources.map(f => [f, digest(readFileSync
 mkdirSync(out, { recursive: true })
 const selected = new RegExp(values.only)
 const files = name => [join(out, name + '.json'), join(out, name + '.png')]
-const shots = values.additional ? JSON.parse(readFileSync(new URL('./sidewalk-extra.json', import.meta.url))) : cameras
+const shots = values.dividers ? JSON.parse(readFileSync(new URL('./sidewalk-dividers.json', import.meta.url)))
+  : values.additional ? JSON.parse(readFileSync(new URL('./sidewalk-extra.json', import.meta.url))) : cameras
 const list = shots.filter(shot => {
   const { name } = shot
   if (!selected.test(name)) return false

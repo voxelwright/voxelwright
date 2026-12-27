@@ -119,7 +119,7 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
                     walkBand(edge.y, select(0.080, 0.11, abs(uv.y) < 0.5), across));
   let clearance = smoothstep(0.25, 1.75, w.joint);
   let fitted = clearance * (1.0 - apron);
-  let seam = walkBand(w.joint, 0.098, foot);
+  let seam = walkBand(w.joint, 0.098, foot) * (1.0 - smoothstep(2.5, 6.0, foot));
   let cut = max(seam, max(score.x, score.y) * fitted);
   let curbCut = select(0.0, score.x, (number & 1) == 0) * (1.0 - apron);
   let tool = vec2f(walkBevel(edge.x, projected.x), walkBevel(edge.y, across));

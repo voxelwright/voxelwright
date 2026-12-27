@@ -16,10 +16,12 @@ fn walkAt(anchor: vec2i, p: vec2f) -> WalkFrame {
   var w: WalkFrame;
   w.axis = vec2f(1.0, 0.0);
   w.d = 100.0;
-  w.pad = 4096.0;
+  // Drop a panel after the last possible influence of its wings, joint
+  // and iron clearance. A distant record can leave the bin on a refresh.
+  w.pad = 24.0 * 24.0;
   ${roadAt === undefined ? `w.warning = vec2f(100.0);
   var nearestWarning = 100.0;` : ''}
-  w.joint = 100.0;
+  w.joint = 9.0;
   ${roadAt === undefined ? `let base = marks[6] + 5u * marks[7];
   if (marks[2] == 0u || base + 4u > arrayLength(&marks)) { return w; }` : `let base = ${roadAt}u;
   if (base + 4u > arrayLength(&roadField)) { return w; }`}
@@ -108,7 +110,7 @@ fn walkAt(anchor: vec2i, p: vec2f) -> WalkFrame {
     w.d = (w.d + offset) * scale;
     if (over > 0.0) { w.d = sign(w.d) * sqrt(best); }
     if (w.width > 0.0) { w.width += offset; }
-    w.joint = 0.7071 * max(0.0, sqrt(other) - sqrt(best));
+    w.joint = clamp(0.7071 * (sqrt(other) - sqrt(best)), 0.0, 9.0);
   }
   return w;
 }
